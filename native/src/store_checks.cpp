@@ -48,7 +48,10 @@ int64_t relative_records_needed(nb::handle source) {
 
 // The 'expr' of the params of each DETECTOR and LOGICAL_OBSERVABLE block with operations, in block
 // order, or None when one of them is not a dict with a str 'expr' (as store_detector_records).
-nb::object store_detector_exprs(ConstInt64Vector ends, ConstInt64Vector block_gid, nb::list params) {
+// On a fresh store also compute record_excess if all record requirements are cached.
+// A miss leaves the distinct-expression scan and its error order to Python.
+nb::object read_detector_exprs(ConstInt64Vector ends, ConstInt64Vector block_gid, nb::list params,
+                               PyObject* needs) {
     const size_t n_blocks = ends.shape(0);
     if (block_gid.shape(0) != n_blocks || params.size() != n_blocks) return nb::none();
     const int64_t* e = ends.data();
@@ -57,11 +60,14 @@ nb::object store_detector_exprs(ConstInt64Vector ends, ConstInt64Vector block_gi
     if (!expr_key) throw nb::python_error();
     nb::list out;
     int64_t start = 0;
+    int64_t measured = 0, detectors = 0, observables = 0, excess = 0;
     for (size_t b = 0; b < n_blocks; ++b) {
         const int64_t end = e[b];
-        const bool has_operations = end > start;
+        if (end < start) return nb::none();
+        const int64_t count = end - start;
         start = end;
-        if ((g[b] != 19 && g[b] != 20) || !has_operations) continue;
+        if (needs && (g[b] == 14 || g[b] == 15)) measured += count;
+        if ((g[b] != 19 && g[b] != 20) || !count) continue;
         // The dict lookup below can run Python code (a key's __eq__) that changes params.
         if (static_cast<size_t>(PyList_GET_SIZE(params.ptr())) != n_blocks) return nb::none();
         nb::object hold = nb::borrow(PyList_GET_ITEM(params.ptr(), static_cast<Py_ssize_t>(b)));
@@ -74,8 +80,25 @@ nb::object store_detector_exprs(ConstInt64Vector ends, ConstInt64Vector block_gi
         }
         if (!PyUnicode_CheckExact(expr)) return nb::none();
         if (PyList_Append(out.ptr(), expr) < 0) throw nb::python_error();
+        if (needs) {
+            PyObject* value = PyDict_GetItemWithError(needs, expr);
+            if (PyErr_Occurred()) throw nb::python_error();
+            int64_t required;
+            if (!value || !instruction_int64(value, required) || required < 0) {
+                needs = nullptr;
+            } else {
+                const int64_t delta = required - measured;
+                excess = detectors || observables ? std::max(excess, delta) : delta;
+                (g[b] == 19 ? detectors : observables) += count;
+            }
+        }
     }
+    if (needs) return nb::make_tuple(out, nb::make_tuple(excess, detectors, observables, measured));
     return out;
+}
+
+nb::object store_detector_exprs(ConstInt64Vector ends, ConstInt64Vector block_gid, nb::list params) {
+    return read_detector_exprs(ends, block_gid, params, nullptr);
 }
 
 // Read the gate IDs once. A T anywhere takes precedence over even a detector
@@ -338,6 +361,9 @@ void bind_store_checks(nb::module_& m) {
     m.def("store_params_same", &store_params_same, "blocks"_a, "count"_a, "snapshot"_a,
           "Whether the params of the first count blocks of a store equal a store_params_snapshot of them.");
     m.def("relative_records_needed", &relative_records_needed);
+    m.def("store_record_check", [](ConstInt64Vector ends, ConstInt64Vector ids, nb::list params, nb::dict needs) {
+        return read_detector_exprs(ends, ids, params, needs.ptr());
+    }, "ends"_a.noconvert(), "block_gid"_a.noconvert(), "params"_a, "needs"_a);
     m.def("list_checks", &list_checks, "operations"_a, "instruction"_a, "refuse"_a.noconvert(),
           "cache"_a, "needed"_a);
     m.def("store_detector_exprs", &store_detector_exprs, "ends"_a.noconvert(), "block_gid"_a.noconvert(),

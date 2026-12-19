@@ -2315,7 +2315,12 @@ def _check_record_references(circuits: list, *, check_gates: bool = False) -> No
                 # No detector blocks, hence no mutable expression to re-read.
                 seen_measurements += kept[1][3]
                 continue
-            if kept is not None or hasattr(native, "store_detector_exprs"):
+            if kept is None and hasattr(native, "store_record_check"):
+                exprs = native.store_record_check(arrays[0], arrays[1], arrays[3], _RECORDS_NEEDED)
+                if type(exprs) is tuple:
+                    kept = derived["record_excess"] = exprs
+                    exprs = kept[0]
+            elif kept is not None or hasattr(native, "store_detector_exprs"):
                 exprs = native.store_detector_exprs(arrays[0], arrays[1], arrays[3])
             if kept is not None and exprs is not None and kept[0] == exprs:
                 excess, num_detectors, num_observables, num_measured = kept[1]
