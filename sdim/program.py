@@ -1522,12 +1522,16 @@ class _TableRows:
         """The NoiseModel's (table_cdf, table_exponents) of the tables met so far."""
         if not self.cdf_parts:
             return np.zeros(0, dtype=np.float64), np.zeros((0, 4), dtype=np.int64)
+        if len(self.cdf_parts) == 1:
+            return self.cdf_parts[0].copy(), self.exponent_parts[0].copy()
         return np.concatenate(self.cdf_parts), np.concatenate(self.exponent_parts)
 
     def probabilities(self) -> np.ndarray:
         """The NoiseModel's table_probs of the tables met so far (as _build_ir makes them)."""
         if not self.prob_parts:
             return np.zeros(0, dtype=np.float64)
+        if len(self.prob_parts) == 1:
+            return self.prob_parts[0].copy()
         return np.concatenate(self.prob_parts)
 
 
