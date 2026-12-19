@@ -31,6 +31,13 @@ def _random_model(q, seed, n_det=60, n_mech=1500, n_probs=80, max_rank=4, always
 
 
 def _cases():
+    for n in (31, 32, 33):
+        # Interleave identical probabilities across a wide range of sort bins,
+        # including an always-on group. The mechanism order inside each chain matters.
+        groups = [list(range(n)), list(reversed(range(n)))]
+        mechs = [ErrorMechanism(1.0 if i == 0 else 2.0 ** (-2 * i), [{j % 7: 1}])
+                 for j, i in enumerate(groups[0] + groups[1])]
+        yield f"q2 {n} groups", DetectorErrorModel(2, 7, 0, mechs)
     yield "q2 few groups", _random_model(2, 1, n_probs=4)
     yield "q2 binned", _random_model(2, 2, n_probs=300, n_mech=4000)
     yield "q2 always", _random_model(2, 3, n_probs=50, always=3)

@@ -1786,6 +1786,7 @@ bool build_chains(int64_t q, const int64_t* info, size_t n_live, const int64_t* 
         bool exact;
     };
     std::vector<Group> groups;
+    groups.reserve(std::min<size_t>(n, 8));
     std::vector<int32_t> group_of(n);
     // An open-addressing table of the groups by key (size a power of 2, kept at most half full).
     std::vector<int32_t> table(64, -1);
@@ -1843,8 +1844,56 @@ bool build_chains(int64_t q, const int64_t* info, size_t n_live, const int64_t* 
         group_of[i] = last;
         ++groups[static_cast<size_t>(last)].count;
     }
-    if (groups.size() > 32)
-        for (Group& g : groups) g.exact = static_cast<double>(g.count) * g.prime >= 1.0 / 64.0;
+    auto chain_log = [&](double p) {
+        return p > 0.0 && p < 1.0 ? log_keep(p)
+                                  : (p >= 1.0 ? -std::numeric_limits<double>::infinity() : 0.0);
+    };
+    if (groups.size() <= 32) {
+        // All exact: one chain per group. The stable probability-bin sort preserves
+        // mechanism order within each group, including the always-on tail.
+        size_t indices[32];
+        const size_t nc = groups.size();
+        for (size_t i = 0; i < nc; ++i) indices[i] = i;
+        std::sort(indices, indices + nc, [&](size_t a, size_t b) {
+            const Group& x = groups[a];
+            const Group& y = groups[b];
+            if (x.kind != y.kind) return x.kind < y.kind;
+            if (x.rank != y.rank) return x.rank < y.rank;
+            return x.pbits < y.pbits;
+        });
+        out = ChainArrays();
+        out.ch_first.resize(nc);
+        out.ch_n.resize(nc);
+        out.ch_kind.resize(nc);
+        out.ch_rank.resize(nc);
+        out.ch_binned.resize(nc);
+        out.ch_p.resize(nc);
+        out.ch_lk.resize(nc);
+        int64_t first = 0;
+        for (size_t c = 0; c < nc; ++c) {
+            Group& g = groups[indices[c]];
+            out.ch_first[c] = first;
+            g.chain = first;
+            first += g.count;
+            out.ch_n[c] = g.count;
+            out.ch_kind[c] = g.kind;
+            out.ch_rank[c] = g.rank;
+            out.ch_p[c] = g.prime;
+            out.ch_lk[c] = chain_log(g.prime);
+        }
+        out.rec_off.resize(n);
+        if (full) {
+            out.rec_mech.resize(n);
+            out.rec_thr.assign(n, static_cast<int64_t>(kFull));
+        }
+        for (size_t i = 0; i < n; ++i) {
+            const auto at = static_cast<size_t>(groups[static_cast<size_t>(group_of[i])].chain++);
+            out.rec_off[at] = offset(i);
+            if (full) out.rec_mech[at] = order[i];
+        }
+        return true;
+    }
+    for (Group& g : groups) g.exact = static_cast<double>(g.count) * g.prime >= 1.0 / 64.0;
     // The chains: one per exact group, and one per (kind, rank, p' >> 49) of the binned groups, in
     // the order (exact first, kind, rank, key).
     struct ChainKey {
@@ -1896,16 +1945,15 @@ bool build_chains(int64_t q, const int64_t* info, size_t n_live, const int64_t* 
         out.ch_kind[c] = chain_keys[c].kind;
         out.ch_rank[c] = chain_keys[c].rank;
         out.ch_binned[c] = chain_keys[c].flag;
-        out.ch_lk[c] = pmax > 0.0 && pmax < 1.0 ? log_keep(pmax)
-                                                 : (pmax >= 1.0 ? -std::numeric_limits<double>::infinity() : 0.0);
+        out.ch_lk[c] = chain_log(pmax);
     }
-    std::vector<int64_t> thr(groups.size(), static_cast<int64_t>(kFull));
-    for (size_t g = 0; g < groups.size(); ++g)
-        if (!groups[g].exact) thr[g] = threshold_of(groups[g].prime, ch_pmax[static_cast<size_t>(groups[g].chain)]);
     // The records of each chain by mechanism: the records taken in mechanism order, each put at
     // the next place of its chain.
     bool any_binned = false;
     for (const Group& g : groups) any_binned |= !g.exact;
+    std::vector<int64_t> thr(groups.size(), static_cast<int64_t>(kFull));
+    for (size_t g = 0; g < groups.size(); ++g)
+        if (!groups[g].exact) thr[g] = threshold_of(groups[g].prime, ch_pmax[static_cast<size_t>(groups[g].chain)]);
     out.rec_off.resize(n);
     if (full) out.rec_mech.resize(n);
     if (full || any_binned) out.rec_thr.resize(n);

@@ -205,10 +205,11 @@ bool build_parts_as(PyObject* list, PyTypeObject* type, int64_t d, int64_t n_tar
             T* w = raw.data() + pos;
             Py_ssize_t it = 0;
             PyObject *key, *value;
-            size_t size = 0;
-            while (PyDict_Next(gen, &it, &key, &value)) {
+            // No Python calls while reading exact integer pairs, so the size stays fixed.
+            for (size_t size = 0; size < cap; ++size) {
                 int64_t t, v;
-                if (size == cap || !exact_int(key, t) || !exact_int(value, v) || t < 0 || t >= n_targets)
+                if (!PyDict_Next(gen, &it, &key, &value) || !exact_int(key, t) || !exact_int(value, v)
+                    || t < 0 || t >= n_targets)
                     return false;
                 if (v < 0 || v >= d) {
                     v %= d;
@@ -217,18 +218,15 @@ bool build_parts_as(PyObject* list, PyTypeObject* type, int64_t d, int64_t n_tar
                 if (odd) v = (v << 32) % d;
                 w[1 + 2 * size] = static_cast<T>(t);
                 w[2 + 2 * size] = static_cast<T>(v);
-                ++size;
             }
-            w[0] = static_cast<T>(size);
-            pos += 1 + 2 * size;
+            w[0] = static_cast<T>(cap);
+            pos += 1 + 2 * cap;
         }
         has_entries[i] = pos > rec_off[i] + 1 + k;
     }
     rec_off[n_mech] = pos;
     // The record copies below read as many values past the last record as they may write.
     raw.room(pos, kCopySpill<T>);
-    for (size_t i = 0; i < n_mech; ++i)
-        if (prob[i] != prob[i]) return false;
 
     auto bits = [&](int64_t i) {
         int64_t b;
@@ -241,6 +239,7 @@ bool build_parts_as(PyObject* list, PyTypeObject* type, int64_t d, int64_t n_tar
     size_t n_live = 0, n_always = 0, total = 0;
     int64_t always_work = 0;
     for (size_t i = 0; i < n_mech; ++i) {
+        if (prob[i] != prob[i]) return false;
         const auto len = static_cast<int64_t>(rec_off[i + 1] - rec_off[i]);
         const int64_t ents = (len - 1 - n_gens[i]) / 2;
         if (ents <= 0) continue;
@@ -293,6 +292,11 @@ bool build_parts_as(PyObject* list, PyTypeObject* type, int64_t d, int64_t n_tar
     pack = Buf<T>(total, kCopySpill<T>);
     std::vector<int64_t> info(2 * n_live), always_off(n_always), bin_ptr;
     std::vector<double> bin_pmax;
+    if (n_live) {
+        const size_t bins = std::min<size_t>(key_hi - key_lo + 1, 8);
+        bin_ptr.reserve(bins + 1);
+        bin_pmax.reserve(bins);
+    }
     T* w = pack.data();
     const T* r0 = raw.data();
     size_t at = 0;
@@ -394,24 +398,26 @@ nb::object block_states(uint64_t base, uint64_t gamma, size_t count) {
 
 // The bins' log(1 - pmax) of sdim.dem._cached_log_keep: a lookup in its dict `cache`, and on a
 // miss log_keep(p) stored there, the dict cleared first when it holds 4096 or more.
+double bin_keep(double pmax, nb::handle cache, nb::handle log_keep) {
+    nb::object key = nb::steal(PyFloat_FromDouble(pmax));
+    if (!key.is_valid()) throw nb::python_error();
+    PyObject* value = PyDict_GetItemWithError(cache.ptr(), key.ptr());
+    nb::object held;
+    if (value == nullptr) {
+        if (PyErr_Occurred()) throw nb::python_error();
+        if (PyDict_Size(cache.ptr()) >= 4096) PyDict_Clear(cache.ptr());
+        held = log_keep(key);
+        if (PyDict_SetItem(cache.ptr(), key.ptr(), held.ptr()) != 0) throw nb::python_error();
+        value = held.ptr();
+    }
+    const double v = PyFloat_AsDouble(value);
+    if (v == -1.0 && PyErr_Occurred()) throw nb::python_error();
+    return v;
+}
+
 std::vector<double> bins_keep(const double* pmax, size_t n_bins, nb::handle cache, nb::handle log_keep) {
     std::vector<double> keep(n_bins);
-    for (size_t b = 0; b < n_bins; ++b) {
-        nb::object key = nb::steal(PyFloat_FromDouble(pmax[b]));
-        if (!key.is_valid()) throw nb::python_error();
-        PyObject* value = PyDict_GetItemWithError(cache.ptr(), key.ptr());
-        nb::object held;
-        if (value == nullptr) {
-            if (PyErr_Occurred()) throw nb::python_error();
-            if (PyDict_Size(cache.ptr()) >= 4096) PyDict_Clear(cache.ptr());
-            held = log_keep(key);
-            if (PyDict_SetItem(cache.ptr(), key.ptr(), held.ptr()) != 0) throw nb::python_error();
-            value = held.ptr();
-        }
-        const double v = PyFloat_AsDouble(value);
-        if (v == -1.0 && PyErr_Occurred()) throw nb::python_error();
-        keep[b] = v;
-    }
+    for (size_t b = 0; b < n_bins; ++b) keep[b] = bin_keep(pmax[b], cache, log_keep);
     return keep;
 }
 
@@ -680,7 +686,7 @@ bool DemSamplerCore::chain_build(sdim_chain::ChainArrays& out, bool full) const 
     const void* pack = p.int32_pack ? static_cast<const void*>(data_or_zero(p.pack32))
                                     : static_cast<const void*>(data_or_zero(p.pack64));
     const size_t pack_len = p.int32_pack ? p.pack32.size() : p.pack64.size();
-    auto lk = [&](double x) { return bins_keep(&x, 1, cache, log_keep)[0]; };
+    auto lk = [&](double x) { return bin_keep(x, cache, log_keep); };
     return sdim_chain::build_chains(d, data_or_zero(p.info), p.n_live, data_or_zero(p.always_off),
                                     p.always_off.size(), data_or_zero(p.order), pack, p.int32_pack, pack_len, lk, out,
                                     full);
