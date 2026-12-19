@@ -364,15 +364,10 @@ class Groups:
             self.gate = np.zeros(0, dtype=np.int64)
             self.start = np.zeros(1, dtype=np.int64)
             head = np.zeros((0, 8), dtype=np.int64)
-        head = np.asarray(head, dtype=np.int64)
-        self.mode = np.ascontiguousarray(head[:, 0])
-        self.typ = np.ascontiguousarray(head[:, 1])
-        self.coords = np.ascontiguousarray(head[:, 2])
-        self.kind = np.ascontiguousarray(head[:, 3])
-        self.lq = np.ascontiguousarray(head[:, 4]).view(np.float64)
-        self.toff = np.ascontiguousarray(head[:, 5])
-        self.tsize = np.ascontiguousarray(head[:, 6])
-        self.coff = np.ascontiguousarray(head[:, 7])
+        # Pack all eight columns together; each field is a disjoint contiguous row.
+        columns = np.ascontiguousarray(np.asarray(head, dtype=np.int64).T)
+        self.mode, self.typ, self.coords, self.kind, bits, self.toff, self.tsize, self.coff = columns
+        self.lq = bits.view(np.float64)
 
     @property
     def arrays(self) -> tuple:
@@ -411,15 +406,25 @@ def _native_groups(native, d, stream, num_gates: int):
     probs = stream.memo.get("table_probs")
     tables, rows = [], []
     if probs is not None:
-        for kind, toff, tsize in native.chain_split_tables(kinds, modes, toffs, tsizes, num_gates, d).tolist():
+        candidates = native.chain_split_tables(kinds, modes, toffs, tsizes, num_gates, d)
+        for kind, toff, tsize in candidates.tolist():
             split = _split_rows(d, kind, toff, tsize, stream.table_exponents, probs)
             if split is not None:
                 tables.append((kind, toff, tsize))
                 rows.append(split)
-    split_tables = np.array(tables, dtype=np.int64).reshape(-1, 3)
-    split_rows = np.concatenate(rows) if rows else np.zeros((0, 8), dtype=np.int64)
-    starts = np.zeros(len(rows) + 1, dtype=np.int64)
-    np.cumsum([r.shape[0] for r in rows], out=starts[1:])
+    if not rows:
+        split_tables = np.empty((0, 3), dtype=np.int64)
+        split_rows = np.empty((0, 8), dtype=np.int64)
+        starts = np.zeros(1, dtype=np.int64)
+    else:
+        split_tables = candidates if len(rows) == len(candidates) else np.array(tables, dtype=np.int64)
+        if len(rows) == 1:
+            split_rows = rows[0]
+            starts = np.array((0, len(split_rows)), dtype=np.int64)
+        else:
+            split_rows = np.concatenate(rows)
+            starts = np.zeros(len(rows) + 1, dtype=np.int64)
+            np.cumsum([r.shape[0] for r in rows], out=starts[1:])
     start, gate, head = native.chain_groups_noise(
         kinds, modes, np.ascontiguousarray(stream.log_q, dtype=np.float64), i64(stream.cdf_offset), toffs, tsizes,
         num_gates, d, split_tables, split_rows, starts, np.ascontiguousarray(stream.table_cdf, dtype=np.float64),
