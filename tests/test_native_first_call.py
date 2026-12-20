@@ -1878,6 +1878,28 @@ def test_native_modulo_decides_as_the_kernel_after_an_array_changes(monkeypatch)
 
 
 @pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
+@pytest.mark.parametrize("before, after", [(0, 15), (15, 0), (17, 15)])
+def test_packed_frame_setup_declines_changed_slot_counts(before, after):
+    op = np.array([before], dtype=np.int64)
+    zero = np.zeros(1, dtype=np.int64)
+
+    class Target:
+        def __dlpack_device__(self):
+            return zero.__dlpack_device__()
+
+        def __dlpack__(self, *args, **kwargs):
+            op[0] = after
+            return zero.__dlpack__()
+
+    linear = (Target(), zero, zero, zero, zero)
+    result = _backend._native().packed_frame_setup(
+        op, zero, np.zeros(1, dtype=bool), zero, 1, 1, 0, int(before == 17), 0, 256, 2,
+        0.0, 1.0, 1, 1 << 20, 65536, 1 << 18, 1 << 18, True, linear, 1, None, 0)
+    assert op[0] == after
+    assert result is None
+
+
+@pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
 @pytest.mark.parametrize("q", [2, 3])
 def test_bounded_packed_frame_setup_decides_as_the_exact_rate(q, monkeypatch):
     """
