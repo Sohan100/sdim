@@ -72,10 +72,9 @@ from fractions import Fraction
 
 import numpy as np
 
-from . import _backend
+from . import _backend, frame_packed
 from ._geometric import _skip
 from ._lazy_jit import _kernel
-from .frame_packed import _event, _fill_planes, _packed_apply
 from .program import (
     _NOISE_GEOMETRIC,
     _NOISE_N1_D,
@@ -1087,9 +1086,9 @@ def packed_run(op, qa, qb, pa, zf, fill_slot, live_qudits, live_slots, draw_fill
                 if draw_fill[e]:
                     slot = draw_arg[e]
                     if q == 3:
-                        _fill_planes(fill, q, fill_lo[slot], fill_hi[slot], woff, width, buf)
+                        frame_packed._fill_planes(fill, q, fill_lo[slot], fill_hi[slot], woff, width, buf)
                     else:
-                        _fill_planes(fill, q, fill_lo[slot], fill_lo[slot], woff, width, buf)
+                        frame_packed._fill_planes(fill, q, fill_lo[slot], fill_lo[slot], woff, width, buf)
             while True:
                 m = walk_block(words, q, width, start, gate, mode, typ, coords, kind, lq, toff, tsize, coff, table_cdf,
                                table_exponents, cdf_data, cdf_len, _ALL_GROUPS, gens, ev_gate, ev_shot, ev_exp)
@@ -1107,12 +1106,13 @@ def packed_run(op, qa, qb, pa, zf, fill_slot, live_qudits, live_slots, draw_fill
                 events = grown
                 order = np.empty(n + m, dtype=np.int64)
             for i in range(m):
-                events[n + i] = _event(ev_gate[i], b0 - col0 + ev_shot[i], ev_exp[i, 0], ev_exp[i, 1], ev_exp[i, 2],
-                                       ev_exp[i, 3])
+                events[n + i] = frame_packed._event(ev_gate[i], b0 - col0 + ev_shot[i], ev_exp[i, 0],
+                                                    ev_exp[i, 1], ev_exp[i, 2], ev_exp[i, 3])
             n += m
             b0 += width
-        _packed_apply(op, qa, qb, pa, zf, fill_slot, live_qudits, live_slots, q, xl, xh, zl, zh, fill_lo, fill_hi,
-                      events, order, starts, n, rec_lo, rec_hi, (b0 - col0 + 63) >> 6, (col0 - first) >> 6, 0, n_ops)
+        frame_packed._packed_apply(op, qa, qb, pa, zf, fill_slot, live_qudits, live_slots, q, xl, xh, zl, zh,
+                                   fill_lo, fill_hi, events, order, starts, n, rec_lo, rec_hi,
+                                   (b0 - col0 + 63) >> 6, (col0 - first) >> 6, 0, n_ops)
         col0 = b0
 
 
