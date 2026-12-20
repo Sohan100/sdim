@@ -407,6 +407,27 @@ def test_event_samplers_match_the_frame_kernel(seed, shots, packed, chain, monke
             np.testing.assert_array_equal(a, b)
 
 
+@pytest.mark.parametrize("packed", [False, True])
+def test_mixed_geometric_windows_keep_group_streams(packed, chain, monkeypatch):
+    if not _native_isas():
+        pytest.skip("needs the C++ extension")
+    circuit = Circuit(6, 2)
+    for qudit, rate in enumerate((0.01, 0.01, 0.02, 0.03, 0.04, 0.05)):
+        circuit.add_gate("N1", qudit, noise_channel="f", prob=rate)
+    circuit.add_gate("M", list(range(6)))
+    # A two-window group, an invisible group, a wide mask, a detector/observable
+    # pair, and an out-of-line record must keep their original generator indices.
+    columns = {0: 0, 80: 0, 1: 1, 2: 3, 34: 3, 81: 3, 3: 4}
+    columns.update({i: 5 for i in (4, 68, 132, 196, 260)})
+    for i in range(261):
+        circuit.add_gate("DETECTOR", expr=f"rec[{columns[i]}]" if i in columns else "rec[0] + rec[0]")
+    circuit.add_gate("LOGICAL_OBSERVABLE", expr="rec[4]")
+    expected = _detectors(circuit, 17, "frame", 4103, packed, monkeypatch)
+    got = _detectors(circuit, 17, "native", 4103, packed, monkeypatch)
+    for a, b in zip(expected, got):
+        np.testing.assert_array_equal(a, b)
+
+
 def _fourier(q, px, pz, pxz):
     """F(x), F(z), F(xz) of the one-qudit class channel, exactly: at q = 2 summed over the four Paulis
     with signs (-1)**(u . P), at q > 2 from the class formula F(U) = sum_S p_S (-1/(q - 1))**|S and U|."""
@@ -601,14 +622,34 @@ def test_native_runners_refuse_inconsistent_groups(chain):
     bad = [
         (i64(0, 1), i64(1), *good[2:]),                       # a mechanism's gate past the gates
         (i64(0, 2), *good[1:]),                               # start past the mechanisms
+        (i64(0, np.iinfo(np.int64).max, 1), good[1], *(a.repeat(2) for a in good[2:])),  # interior boundary
         (*good[:4], i64(0), *good[5:]),                       # no coordinates
         (*good[:2], i64(3), *good[3:]),                       # mode 3 without a distribution
         (*good[:3], i64(1), *good[4:7], i64(0), i64(5), *good[9:]),  # a table past the tables
     ]
     for args in bad:
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="^ChainRunner:"):
             module.ChainRunner(*args, *tables, comp_off, np.zeros(1, dtype=np.int32), np.zeros(1, dtype=np.uint8), 1,
                                0, 64, *logs)
     with pytest.raises(ValueError):          # a column past the columns
         module.ChainRunner(*good, *tables, comp_off, np.full(1, 3, dtype=np.int32), np.zeros(1, dtype=np.uint8), 1, 0,
                            64, *logs)
+    # Even a cancelling pair must be validated before it can disappear.
+    with pytest.raises(ValueError, match="a column is out of range"):
+        module.ChainRunner(*good, *tables, i64(0, 2, 2, 2, 2), np.array([1, 1], np.int32),
+                           np.zeros(1, np.uint8), 1, 0, 64, *logs)
+
+    def draw(columns):
+        args = (i64(0, 2), i64(0, 1), *good[2:])
+        offsets = i64(0, 2, 2, 2, 2, 4, 4, 4, 4)
+        runner = module.ChainRunner(*args, *tables, offsets, np.array(columns, np.int32),
+                                    np.zeros(2, np.uint8), 1, 1, 64, *logs)
+        det, obs = np.empty((2, 1025, 1), np.uint8)
+        runner.run(0, 1025, 1025, 173, det, obs, False)
+        return det, obs
+
+    # The invisible prefix still takes its original place in the geometric stream.
+    det, obs = draw([1, 1, 1, 0])
+    assert det.any()
+    np.testing.assert_array_equal(det, obs)
+    np.testing.assert_array_equal(det, draw([0, 0, 0, 1])[0])
