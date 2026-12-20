@@ -156,10 +156,34 @@ bool build_parts_as(PyObject* list, PyTypeObject* type, int64_t d, int64_t n_tar
     // Mechanism i's record of `pack`, at raw[rec_off[i] .. rec_off[i + 1]): its number of
     // generators, then for each generator its number of entries and its (target, value) pairs,
     // each as T (as the pack holds them).
-    std::vector<size_t> rec_off(n_mech + 1);
-    Buf<T> raw(0, 12 * n_mech + 64);
+    Buf<size_t> offsets(n_mech + 1);
+    size_t* rec_off = offsets.data();
+    // Typical two-qudit noise has up to four generators with one or two entries each.
+    Buf<T> raw(0, 16 * n_mech + 64);
     size_t pos = 0;
     const bool odd = d % 2 == 1;
+    const nb::int_ one(1);
+    const T unit = static_cast<T>((odd ? (int64_t{1} << 32) : 1) % d);
+    // Most generators are single targets or pairs with coefficient one.
+    auto write_entry = [&](PyObject* gen, Py_ssize_t& it, T* w) {
+        PyObject *key, *value;
+        int64_t t, v;
+        if (!PyDict_Next(gen, &it, &key, &value) || !exact_int(key, t) || t < 0 || t >= n_targets)
+            return false;
+        w[0] = static_cast<T>(t);
+        if (value == one.ptr()) {
+            w[1] = unit;
+            return true;
+        }
+        if (!exact_int(value, v)) return false;
+        if (v < 0 || v >= d) {
+            v %= d;
+            if (v < 0) v += d;
+        }
+        if (odd) v = (v << 32) % d;
+        w[1] = static_cast<T>(v);
+        return true;
+    };
     for (size_t i = 0; i < n_mech; ++i) {
         // mechanism_type is the caller's: reading a field can run Python code (a property or
         // __getattribute__) that changes the list, so read it again for each mechanism and hold it.
@@ -195,29 +219,24 @@ bool build_parts_as(PyObject* list, PyTypeObject* type, int64_t d, int64_t n_tar
         const auto k = static_cast<size_t>(PyList_GET_SIZE(gens));
         n_gens[i] = static_cast<int64_t>(k);
         rec_off[i] = pos;
-        raw.room(pos, 1);
+        // Reserve a length and two pairs per generator for one- and two-qudit noise.
+        // Large arbitrary lists still grow incrementally as their entries are checked.
+        const size_t stride = k <= 4 ? 5 : 0;
+        raw.room(pos, 1 + stride * k);
         raw.data()[pos++] = static_cast<T>(k);
         for (size_t g = 0; g < k; ++g) {
             PyObject* gen = PyList_GET_ITEM(gens, static_cast<Py_ssize_t>(g));
             if (!PyDict_CheckExact(gen)) return false;
             const auto cap = static_cast<size_t>(PyDict_GET_SIZE(gen));
-            raw.room(pos, 1 + 2 * cap);
+            if (1 + 2 * cap > stride) raw.room(pos, 1 + 2 * cap + stride * (k - g - 1));
             T* w = raw.data() + pos;
             Py_ssize_t it = 0;
-            PyObject *key, *value;
             // No Python calls while reading exact integer pairs, so the size stays fixed.
-            for (size_t size = 0; size < cap; ++size) {
-                int64_t t, v;
-                if (!PyDict_Next(gen, &it, &key, &value) || !exact_int(key, t) || !exact_int(value, v)
-                    || t < 0 || t >= n_targets)
-                    return false;
-                if (v < 0 || v >= d) {
-                    v %= d;
-                    if (v < 0) v += d;
-                }
-                if (odd) v = (v << 32) % d;
-                w[1 + 2 * size] = static_cast<T>(t);
-                w[2 + 2 * size] = static_cast<T>(v);
+            if (cap == 2) {
+                if (!write_entry(gen, it, w + 1) || !write_entry(gen, it, w + 3)) return false;
+            } else {
+                for (size_t j = 0; j < cap; ++j)
+                    if (!write_entry(gen, it, w + 1 + 2 * j)) return false;
             }
             w[0] = static_cast<T>(cap);
             pos += 1 + 2 * cap;
@@ -234,8 +253,11 @@ bool build_parts_as(PyObject* list, PyTypeObject* type, int64_t d, int64_t n_tar
         return b;
     };
     // live, then always from the back: n_mech slots hold both.
-    std::vector<int64_t> live_always(n_mech), never;
-    std::vector<double> terms(n_mech);
+    std::vector<int64_t> never;
+    Buf<int64_t> indices(n_mech);
+    int64_t* live_always = indices.data();
+    Buf<double> costs(n_mech);
+    double* terms = costs.data();
     size_t n_live = 0, n_always = 0, total = 0;
     int64_t always_work = 0;
     for (size_t i = 0; i < n_mech; ++i) {
@@ -256,10 +278,10 @@ bool build_parts_as(PyObject* list, PyTypeObject* type, int64_t d, int64_t n_tar
             never.push_back(static_cast<int64_t>(i));
         }
     }
-    const double cost = static_cast<double>(always_work) + (n_live ? pairwise_sum(terms.data(), n_live) : 0.0);
+    const double cost = static_cast<double>(always_work) + (n_live ? pairwise_sum(terms, n_live) : 0.0);
     // A stable sort of live by bin key, then always in turn. The key of a probability in (0, 1)
     // is below 2**14.
-    const int64_t* live = live_always.data();
+    const int64_t* live = live_always;
     std::vector<int64_t> order(n_live + n_always);
     int64_t key_lo = INT64_MAX, key_hi = -1;
     for (size_t j = 0; j < n_live; ++j) {
