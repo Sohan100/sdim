@@ -853,6 +853,43 @@ def qn_entries(pack, rec_off, tab_info) -> tuple:
     return _qn_arrays(pack, rec_off, tab_info)
 
 
+@_kernel(nogil=True)
+def _walk_table(c_lo, c_hi, states, first, lk, tb, tab_info, tab_keep, tab_alias, shifts, det, obs):
+    """Draw a single table with the same skip lanes and auxiliary stream as the residue walk."""
+    lanes = np.empty((4, 4), dtype=np.uint64)
+    aux = np.empty(4, dtype=np.uint64)
+    words = np.empty(8, dtype=np.uint64)
+    logs = np.empty(8, dtype=np.float64)
+    inv = 1.0 / lk
+    slots = np.empty(BLOCK, dtype=np.uint8)
+    nd = det.shape[1]
+    for c in range(c_lo, c_hi):
+        _start_block(states[c], lanes, aux)
+        base = _block_start(first + c) - _block_start(first)
+        size = 1 << _block_shift(first + c)
+        rows = min(size, len(det) - base)
+        slots[:rows] = 0
+        total = float(size)
+        dmax = (total - inv) * _MARGIN
+        pos = -1.0
+        i = 8
+        while True:
+            if i == 8:
+                _refill(lanes, words, logs)
+                i = 0
+            pos += 1.0 + _chain_skip(words[i], logs[i], lk, inv, total, dmax, total - 1.0 - pos)
+            i += 1
+            if pos >= rows:
+                break
+            slots[int(pos)] = 1 + _table_slot(tab_info, tab_keep, tab_alias, tb, aux)
+        for s in range(rows):
+            row = slots[s]
+            for j in range(nd):
+                det[base + s, j] = shifts[row, j]
+            for j in range(obs.shape[1]):
+                obs[base + s, j] = shifts[row, nd + j]
+
+
 @_kernel(inline="always")
 def _listed(ev_c, rec_gen, ev_j, e):
     """How many numbers the fired lists give event e: its row for a table, else its coefficients."""
@@ -1254,6 +1291,41 @@ class ChainWalk:
         n_tasks = min(n_blocks, n_threads * dem._SAMPLE_TASKS_PER_THREAD) if n_threads > 1 else 1
         return n_blocks, n_threads, n_tasks, [n_blocks * i // n_tasks for i in range(n_tasks + 1)]
 
+    def _small_table_rows(self, dtype):
+        """Precompute the shifts of a single table, or the sum of fixed shifts. Row zero means no firing."""
+        plan = self.plan
+        if not (len(plan.ch_kind) == 1 and plan.ch_kind[0] == TABLE and not plan.ch_binned[0]
+                and len(self.pack) <= 4096 and self.num_detectors + self.num_observables <= 4096):
+            return None
+        tab_info, _, _, tab_coef = self.tables
+        q = self.q
+        pack = self.pack.tolist()
+        starts = plan.rec_off.tolist()
+        tb = -pack[starts[0]] - 1
+        count = int(tab_info[tb, 1])
+        fixed = plan.ch_p[0] == 1 and (tab_info[:, 1] == 1).all()
+        if not fixed and (len(starts) != 1 or count > 16 or count * len(pack) > 4096):
+            return None
+        # Odd-q generator values in pack have already been multiplied by 2**32.
+        scale = pow(1 << 32, -1, q) if q & 1 else 1
+        nd = self.num_detectors
+        shifts = np.zeros((count + 1, nd + self.num_observables), dtype=dtype)
+        for start in starts:
+            table = -pack[start] - 1
+            base, width = map(int, tab_info[table, 2:4])
+            for row in range(count):
+                shift = shifts[row + 1]
+                pos = start + 1
+                for g in range(width):
+                    a = int(tab_coef[base + row * width + g]) * scale % q
+                    size = pack[pos]
+                    pos += 1
+                    for _ in range(size):
+                        target = pack[pos]
+                        shift[target] = (int(shift[target]) + a * pack[pos + 1]) % q
+                        pos += 2
+        return shifts, tb, fixed
+
     def draw(self, stream, first: int, det, obs, bit_packed: bool, warm: bool = False) -> int:
         """
         Fills det and obs with the rows of blocks first, first + 1, ... of `stream`: bit-packed uint8
@@ -1301,6 +1373,16 @@ class ChainWalk:
             def task(i):
                 _walk_bits(bounds[i], bounds[i + 1], states, first, *self.chain_args, *self.q2, tab_info, tab_keep,
                            tab_alias, tab_coef, nd, no, det, obs, mode, little)
+        elif len(tab_info) and (table := self._small_table_rows(det.dtype)) is not None:
+            shifts, tb, fixed = table
+            if fixed:
+                det[:] = shifts[1, :nd]
+                obs[:] = shifts[1, nd:]
+                return first + n_blocks
+
+            def task(i):
+                _walk_table(bounds[i], bounds[i + 1], states, first, self.plan.ch_lk[0], tb, tab_info,
+                            tab_keep, tab_alias, shifts, det, obs)
         else:
             def task(i):
                 buf = np.zeros((BLOCK, nd + no), dtype=self.work_dtype)
