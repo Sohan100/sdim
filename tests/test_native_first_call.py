@@ -860,7 +860,12 @@ def test_packed_chain_keeps_draws_when_direct_construction_declines(monkeypatch)
 
     monkeypatch.setattr(native, "packed_draw2_from", checked)
     direct = sample()
-    assert built and all(drawer is not None for drawer in built)
+    assert built and all(drawer is not None and drawer.chain_only and drawer.chain for drawer in built)
+    with pytest.raises(ValueError, match="chain-only"):
+        built[0].draw(64, 0, 64, 0, 64, 64, np.zeros(3, np.int64), np.ones(4, np.uint64),
+                      np.zeros((1, 1), np.uint64), np.zeros(192, np.int64))
+    monkeypatch.setattr(native, "packed_draw2_from", lambda *args: make(*args[:5]))
+    assert sample() == direct
     monkeypatch.setattr(native, "packed_draw2_from", lambda *args: None)
     assert sample() == direct
 

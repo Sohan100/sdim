@@ -1230,12 +1230,15 @@ class PackedFrameShots:
         return rec_lo, rec_hi, count
 
 
-    def _make_drawer(self, module, isa, native):
+    def _make_drawer(self, module, isa, native, *, chain_only=False):
         """Construct a fresh drawer. Only a chain drawer gets groups before it is shared."""
         s = self.stream
         make = getattr(module, "packed_draw2_from", None) if native else None
         if make is not None:
-            drawer = make(s, self.draw_fill, self.draw_arg, _draw_constants(), isa)
+            if chain_only and hasattr(module.PackedDraw2, "chain_only"):
+                drawer = make(s, self.draw_fill, self.draw_arg, _draw_constants(), isa, True)
+            else:
+                drawer = make(s, self.draw_fill, self.draw_arg, _draw_constants(), isa)
             if drawer is not None:
                 return drawer
         i64, f64 = _I64, _F64
@@ -1290,7 +1293,7 @@ class PackedFrameShots:
         if kept is not None and kept[0] is self.draw_fill and kept[1] is self.draw_arg and kept[2] == isa:
             drawer = kept[3]
         elif module is not None and hasattr(module, "PackedDraw2") and hasattr(module.PackedDraw2, "set_chain"):
-            drawer = self._make_drawer(module, isa, _NATIVE_RUN)
+            drawer = self._make_drawer(module, isa, _NATIVE_RUN, chain_only=True)
             drawer.set_chain(*chain.groups_of(self.stream).arrays)
             if isinstance(memo, dict):
                 memo["_packed_draw2_chain"] = (self.draw_fill, self.draw_arg, isa, drawer)

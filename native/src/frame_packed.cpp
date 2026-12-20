@@ -515,7 +515,8 @@ public:
                           inv_c.shape(0), ln_c_lo.shape(0), inv_k_hi.shape(0), inv_k_lo.shape(0), ln2, ln2_lo},
                       isa, draw_fill.shape(0)) {}
 
-    PackedDraw2(const Raw& r, const std::string& isa, size_t n_fill) : cdf_len_(r.cdf_len) {
+    PackedDraw2(const Raw& r, const std::string& isa, size_t n_fill, bool chain_only = false)
+        : chain_only_(chain_only), num_kinds_(r.g), cdf_len_(r.cdf_len) {
         const size_t g = r.g;
         if (r.n_entries != n_fill || r.n_kinds_check[0] != g || r.n_kinds_check[1] != g ||
             r.n_kinds_check[2] != g || r.n_kinds_check[3] != g || r.n_kinds_check[4] != g ||
@@ -537,15 +538,18 @@ public:
         fill_kind_ = chosen == Isa::avx512 ? kFillAvx512 : (chosen == Isa::avx2 ? kFillAvx2 : kFillScalar);
         draw_fill_.assign(r.draw_fill, r.draw_fill + n_fill);
         draw_arg_.assign(r.draw_arg, r.draw_arg + r.n_entries);
-        kinds_.assign(r.kinds, r.kinds + g);
-        modes_.assign(r.modes, r.modes + g);
-        lk_.assign(r.log_q, r.log_q + g);
-        inv_.resize(g);
-        for (size_t k = 0; k < g; ++k) inv_[k] = 1.0 / lk_[k];
-        cdf_offset_.assign(r.cdf_offset, r.cdf_offset + g);
+        // walk_chain reads these parameters from ChainGroup, not from per-gate arrays.
+        if (!chain_only_) {
+            kinds_.assign(r.kinds, r.kinds + g);
+            modes_.assign(r.modes, r.modes + g);
+            lk_.assign(r.log_q, r.log_q + g);
+            inv_.resize(g);
+            for (size_t k = 0; k < g; ++k) inv_[k] = 1.0 / lk_[k];
+            cdf_offset_.assign(r.cdf_offset, r.cdf_offset + g);
+            table_offset_.assign(r.table_offset, r.table_offset + g);
+            table_size_.assign(r.table_size, r.table_size + g);
+        }
         cdf_data_.assign(r.cdf_data, r.cdf_data + r.n_cdf);
-        table_offset_.assign(r.table_offset, r.table_offset + g);
-        table_size_.assign(r.table_size, r.table_size + g);
         table_cdf_.assign(r.table_cdf, r.table_cdf + r.n_table_cdf);
         table_exp_.assign(r.table_exponents, r.table_exponents + 4 * r.n_table_exp);
         for (size_t e = 0; e < draw_arg_.size(); ++e) {
@@ -555,22 +559,28 @@ public:
             }
             if (!draw_fill_[e]) ++noise_entries_;
             else max_fill_arg_ = std::max(max_fill_arg_, k);
-            if (!draw_fill_[e] && modes_[k] == kGeometric) geometric_.push_back(k);
+            if (!chain_only_ && !draw_fill_[e] && modes_[k] == kGeometric) geometric_.push_back(k);
         }
         // The table or distribution of each gate a noise entry draws, as EventRunner checks them
         // (each test keeps its operands in range): run reads a per-shot gate's cdf_len entries at
         // cdf_offset, and draw_pauli the table of a firing table gate.
+        // The input buffer can be contiguous but unaligned. No borrowed pointer survives construction.
+        auto read = [](const int64_t* p, int64_t i) {
+            int64_t value;
+            std::memcpy(&value, reinterpret_cast<const char*>(p) + sizeof(value) * i, sizeof(value));
+            return value;
+        };
         for (size_t e = 0; e < draw_arg_.size(); ++e) {
             if (draw_fill_[e]) continue;
-            const int64_t k = draw_arg_[e], kind = kinds_[k], mode = modes_[k];
+            const int64_t k = draw_arg_[e], kind = read(r.kinds, k), mode = read(r.modes, k);
             if (mode == kNever) continue;
             if (mode == kPerShot) {
-                if (cdf_len_ < 1 || cdf_offset_[k] < 0 ||
-                    cdf_offset_[k] > static_cast<int64_t>(cdf_data_.size()) - cdf_len_) {
+                const int64_t offset = read(r.cdf_offset, k);
+                if (cdf_len_ < 1 || offset < 0 || offset > static_cast<int64_t>(cdf_data_.size()) - cdf_len_) {
                     throw nb::value_error("PackedDraw2: a gate's distribution is out of range");
                 }
             } else if (kind == kPauliTable || kind == kPauliClass) {
-                const int64_t off = table_offset_[k], size = table_size_[k];
+                const int64_t off = read(r.table_offset, k), size = read(r.table_size, k);
                 if (off < 0 || size < 1 || off > static_cast<int64_t>(table_cdf_.size()) - size ||
                     off > static_cast<int64_t>(r.n_table_exp) - size) {
                     throw nb::value_error("PackedDraw2: a gate's table is out of range");
@@ -583,6 +593,7 @@ public:
     std::tuple<int64_t, int64_t, int64_t> draw(int64_t block, int64_t col0, int64_t end, int64_t e_start,
                                                int64_t cap, int64_t shots, I64W next_hit, U64W rng, U64W2 fill_lo,
                                                I64W events) {
+        if (chain_only_) throw nb::value_error("PackedDraw2.draw: chain-only drawer");
         if (rng.shape(0) != 4 || next_hit.shape(0) != kinds_.size() || block < 64 || (block & 63) ||
             end - col0 > static_cast<int64_t>(fill_lo.shape(1)) * 64 ||
             col0 < 0 || end < col0 || e_start < 0 || cap < 0 ||
@@ -613,7 +624,8 @@ public:
         return result;
     }
 
-    size_t num_kinds() const { return kinds_.size(); }
+    size_t num_kinds() const { return num_kinds_; }
+    bool chain_only() const { return chain_only_; }
     size_t num_entries() const { return draw_arg_.size(); }
     int64_t noise_entries() const { return noise_entries_; }
     // Whether every fill entry's slot is below `rows` (the check of draw).
@@ -654,7 +666,7 @@ public:
             start.data()[0] != 0 || start.data()[ng] != static_cast<int64_t>(gate.shape(0))) {
             throw nb::value_error("PackedDraw2.set_chain: inconsistent groups");
         }
-        const int64_t g = static_cast<int64_t>(kinds_.size());
+        const int64_t g = static_cast<int64_t>(num_kinds());
         chain_gate_.assign(gate.data(), gate.data() + gate.shape(0));
         for (int64_t k : chain_gate_) {
             if (k < 0 || k >= g || k >= (int64_t{1} << 39)) throw nb::value_error("PackedDraw2.set_chain: a gate is out of range");
@@ -976,6 +988,8 @@ private:
     }
 
     bool chain_ = false;
+    bool chain_only_;
+    size_t num_kinds_;
     std::vector<ChainGroup> chain_groups_;
     std::vector<int64_t> chain_gate_;
     LogTables T_{};
@@ -1107,7 +1121,7 @@ nb::object attr_of(PyObject* o, const char* name) {
 // where every array already is what its conversions there give (the same values then), else
 // None, and None where the constructor refuses them (that code then raises the same error).
 nb::object packed_draw2_from(nb::handle stream, nb::handle draw_fill, nb::handle draw_arg, nb::tuple constants,
-                             const std::string& isa) {
+                             const std::string& isa, bool chain_only) {
     if (constants.size() != 7) return nb::none();
     static const char* names[10] = {"kinds", "modes", "log_q", "cdf_offset", "cdf_data", "cdf_len",
                                     "table_offset", "table_size", "table_cdf", "table_exponents"};
@@ -1147,7 +1161,7 @@ nb::object packed_draw2_from(nb::handle stream, nb::handle draw_fill, nb::handle
                        c[2].n(), c[3].n(), c[4].n(), PyFloat_AS_DOUBLE(ln2), PyFloat_AS_DOUBLE(ln2_lo)};
     PackedDraw2* made;
     try {
-        made = new PackedDraw2(r, isa, fill.n());
+        made = new PackedDraw2(r, isa, fill.n(), chain_only);
     } catch (const nb::builtin_exception&) {
         return nb::none();
     }
@@ -1566,6 +1580,7 @@ void apply_compact(const ApplyOps& c, const int64_t* live_qudits, const int64_t*
 nb::object packed_run2(nb::handle drawer_obj, nb::handle packed, int64_t first, int64_t last, nb::handle rec_lo) {
     PackedDraw2* drawer;
     if (!nb::try_cast<PackedDraw2*>(drawer_obj, drawer) || drawer == nullptr) return nb::none();
+    if (drawer->chain_only() && !drawer->chain()) return nb::none();
     PyObject* po = packed.ptr();
     nb::object stream = attr_of(po, "stream");
     if (!stream.is_valid()) return nb::none();
@@ -1925,7 +1940,8 @@ void bind_frame_packed(nb::module_& m) {
           "next_hit"_a, "constants"_a,
           "sdim.program._init_sampled_noise with sdim.frame_packed's draw constants: True, or None (nothing "
           "changed) where an argument is not as sdim.program._FrameStream makes it.");
-    m.def("packed_draw2_from", &packed_draw2_from, "stream"_a, "draw_fill"_a, "draw_arg"_a, "constants"_a, "isa"_a);
+    m.def("packed_draw2_from", &packed_draw2_from, "stream"_a, "draw_fill"_a, "draw_arg"_a, "constants"_a,
+          "isa"_a, "chain_only"_a = false);
     nb::class_<PackedDraw2>(m, "PackedDraw2", "The draw pass of sdim.frame_packed's q = 2 kernel for one layout.")
         .def(nb::init<PackedDraw2::U8, PackedDraw2::I64, PackedDraw2::I64, PackedDraw2::I64, PackedDraw2::F64,
                       PackedDraw2::I64, PackedDraw2::F64, int64_t, PackedDraw2::I64, PackedDraw2::I64,
@@ -1953,6 +1969,7 @@ void bind_frame_packed(nb::module_& m) {
              "typ"_a.noconvert(), "coords"_a.noconvert(), "kind"_a.noconvert(), "lq"_a.noconvert(),
              "toff"_a.noconvert(), "tsize"_a.noconvert(), "coff"_a.noconvert(),
              "Draws the chain stream of sdim.frame_chain with these groups (once, before the drawer is shared)")
+        .def_prop_ro("chain_only", &PackedDraw2::chain_only, "Requires set_chain and packed_run2.")
         .def_prop_ro("chain", &PackedDraw2::chain, "Whether the drawer draws the chain stream");
 }
 
