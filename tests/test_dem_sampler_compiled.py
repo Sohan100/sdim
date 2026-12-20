@@ -334,6 +334,31 @@ def test_serial_native_draw_defers_python_walk_until_fired_lists(q):
         np.testing.assert_array_equal(got, want)
 
 
+def test_large_native_draw_uses_the_current_number_of_workers(monkeypatch):
+    from sdim import _backend
+    if _backend._native() is None:
+        pytest.skip("no native extension")
+    model = _reference_models()["d7"]
+    sampler = model.compile_sampler(5)
+    monkeypatch.setattr(dem_module, "_thread_count", lambda: 1)
+    first = sampler.sample(17)
+    serial = sampler.sample(4096)
+    assert sampler._walk[0] is None
+    workers = []
+    run_tasks = dem_module._run_tasks
+
+    def record(task, n_tasks, n_threads):
+        workers.append(n_threads)
+        run_tasks(task, n_tasks, n_threads)
+
+    monkeypatch.setattr(dem_module, "_thread_count", lambda: 2)
+    monkeypatch.setattr(dem_module, "_run_tasks", record)
+    parallel = sampler.sample(4096)
+    assert 2 in workers
+    for a, b, c, want in zip(first, serial, parallel, model.sample(17 + 8192, seed=5)):
+        np.testing.assert_array_equal(np.concatenate([a, b, c]), want)
+
+
 @pytest.mark.parametrize("with_walk", [False, True])
 def test_a_call_that_raises_leaves_the_stream_where_it_was(monkeypatch, with_walk):
     dem = _reference_models()["d7"]

@@ -433,6 +433,10 @@ _MAX_PROB_DIST_ENTRIES = 10 ** 7
 _BACKWARD = True
 
 
+def _sample_threads(blocks: int, shots: int, cost: float) -> int:
+    return _thread_count() if blocks > 1 and shots * cost > _SAMPLE_PARALLEL_WORK else 1
+
+
 def _run_tasks(task, n_tasks: int, n_threads: int) -> None:
     """
     Calls task(i) for every i in range(n_tasks), on up to n_threads threads.
@@ -3186,11 +3190,13 @@ class CompiledDemSampler:
             if core.draw_block(block, det, obs, packed is not None, _backend.native_isa() or ""):
                 return block + 1
         # A serial native draw needs only the core's existing plan, not the Python walk or JIT kernels.
-        if core is not None and self._walk[0] is None and det.shape[0] * core.cost <= _SAMPLE_PARALLEL_WORK:
+        if core is not None and self._walk[0] is None:
             plan = core.chain()
-            native = _backend._native_chain() if plan is not None else None
+            shots = det.shape[0]
+            count = blocks_for(block, shots)
+            serial = plan is not None and _sample_threads(count, shots, core.cost) == 1
+            native = _backend._native_chain() if serial else None
             if native is not None:
-                count = blocks_for(block, det.shape[0])
                 states = self._stream.states(block, count)
                 if native.chain_walk(plan, block, 0, count, states, det, obs, packed is not None,
                                      _backend.native_isa(), warm):
@@ -4345,7 +4351,7 @@ def _draw_blocks(arrays: tuple, stream: _BlockStream, first: int, det, obs, axes
     shots = det.shape[0]
     n_chunks = -(-shots // _SAMPLE_CHUNK)
     states = stream.states(first, n_chunks)
-    n_threads = _thread_count() if n_chunks > 1 and shots * cost > _SAMPLE_PARALLEL_WORK else 1
+    n_threads = _sample_threads(n_chunks, shots, cost)
     n_tasks = min(n_chunks, n_threads * _SAMPLE_TASKS_PER_THREAD) if n_threads > 1 else 1
     native = _native_walk() if axes is None else None
     plan = None
@@ -4403,7 +4409,7 @@ def _draw_blocks_fired(arrays: tuple, fired_arrays: tuple, stream: _BlockStream,
     shots = det.shape[0]
     n_chunks = -(-shots // _SAMPLE_CHUNK)
     states = stream.states(first, n_chunks)
-    n_threads = _thread_count() if n_chunks > 1 and shots * cost > _SAMPLE_PARALLEL_WORK else 1
+    n_threads = _sample_threads(n_chunks, shots, cost)
     n_tasks = min(n_chunks, n_threads * _SAMPLE_TASKS_PER_THREAD) if n_threads > 1 else 1
     bounds = [n_chunks * i // n_tasks for i in range(n_tasks + 1)]
     parts = [None] * n_tasks
@@ -4447,7 +4453,7 @@ def _draw_blocks_sparse(arrays: tuple, fired_arrays: tuple, stream: _BlockStream
     shots = obs.shape[0]
     n_chunks = -(-shots // _SAMPLE_CHUNK)
     states = stream.states(first, n_chunks)
-    n_threads = _thread_count() if n_chunks > 1 and shots * cost > _SAMPLE_PARALLEL_WORK else 1
+    n_threads = _sample_threads(n_chunks, shots, cost)
     n_tasks = min(n_chunks, n_threads * _SAMPLE_TASKS_PER_THREAD) if n_threads > 1 else 1
     bounds = [n_chunks * i // n_tasks for i in range(n_tasks + 1)]
     parts = [None] * n_tasks
