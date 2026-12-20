@@ -359,6 +359,26 @@ def test_split_refused_without_a_product():
     assert frame_chain.split_one_qudit(2, [(0, 0, 1, 0)], [0.1]) is None
 
 
+@pytest.mark.parametrize("q", [2, 3, 2147483629])
+def test_split_rows_match_key_bits_after_table_edits(q):
+    from sdim.program import _event_probability_mode
+
+    rows = np.array([[0, 0, 1, 0], [0, 1, 0, 0], [1, 0, 0, 0], [1, 1, 0, 0]], dtype=np.int64)
+    probs = np.array([0.02, 0.01, 0.001, 0.001])
+    for rate in (0.01, 1e-300, 0.0):
+        probs[1:] = [rate, rate / 20, rate / 20]
+        split = frame_chain.split_one_qudit(q, rows[1:], probs[1:])
+        expected = []
+        for mask, p in split:
+            mode, log_q = _event_probability_mode(p)
+            bits = int(np.float64(log_q).view(np.int64))
+            expected.append((mode, frame_chain.SUBGROUP, mask, 0, bits, -1, 0, -1))
+        got = frame_chain._split_rows(q, _NOISE_PAULI_CLASS, 1, 3, rows, probs)
+        np.testing.assert_array_equal(got, np.array(expected, dtype=np.int64).reshape(-1, 8))
+    rows[1, 2] = 1
+    assert frame_chain._split_rows(q, _NOISE_PAULI_CLASS, 1, 3, rows, probs) is None
+
+
 def _detectors(circuit, seed, route, shots, packed, monkeypatch):
     import sdim.program as program_module
     from sdim import _backend, frame_events

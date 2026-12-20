@@ -68,6 +68,7 @@ each gate's events at its op, and a detector sampler can XOR their detector mask
 from __future__ import annotations
 
 import os
+import struct
 from fractions import Fraction
 
 import numpy as np
@@ -147,7 +148,7 @@ def split_one_qudit(d: int, rows, probs):
     """
     pX = pZ = pXZ = Fraction(0)
     for row, p in zip(rows, probs):
-        x1, z1, x2, z2 = (int(v) for v in row)
+        x1, z1, x2, z2 = map(int, row)
         if x2 or z2:
             return None
         f = Fraction(float(p))
@@ -377,17 +378,28 @@ class Groups:
 
 def _split_rows(d, kind, toff, tsize, table_exponents, table_probs):
     """The mechanism keys (an (m, 8) int64 array) of a table's split, or None where it has none."""
-    split = split_one_qudit(d, table_exponents[toff:toff + tsize], table_probs[toff:toff + tsize])
+    exponents = table_exponents[toff:toff + tsize]
+    probabilities = table_probs[toff:toff + tsize]
+    # A one-qudit class table has at most three rows. Convert them together
+    # instead of constructing a NumPy scalar per coordinate and probability.
+    if tsize <= 3 and type(exponents) is np.ndarray and type(probabilities) is np.ndarray:
+        exponents = exponents.tolist()
+        probabilities = probabilities.tolist()
+    split = split_one_qudit(d, exponents, probabilities)
     if split is None:
         return None
-    rows = []
+    # Write the binary64 log directly into the fifth int64 slot. The other
+    # fields are native-endian int64, just like the keys in mechanism_keys.
+    rows = np.empty((len(split), 8), dtype=np.int64)
+    count = 0
     for mask, p in split:
         m, lq = _event_probability_mode(p)
         if m == _NOISE_NEVER:
             continue
-        bits = int(np.float64(lq).view(np.int64)) if m == _NOISE_GEOMETRIC else 0
-        rows.append((m, SUBGROUP, mask, 0, bits, -1, 0, -1))
-    return np.array(rows, dtype=np.int64).reshape(-1, 8)
+        struct.pack_into("=4qd3q", rows, count * 64, m, SUBGROUP, mask, 0,
+                         lq if m == _NOISE_GEOMETRIC else 0.0, -1, 0, -1)
+        count += 1
+    return rows if count == len(split) else rows[:count]
 
 
 def _native_groups(native, d, stream, num_gates: int):
