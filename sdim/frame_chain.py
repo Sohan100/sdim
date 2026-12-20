@@ -72,6 +72,7 @@ from fractions import Fraction
 
 import numpy as np
 
+from . import _backend
 from ._geometric import _skip
 from ._lazy_jit import _kernel
 from .frame_packed import _event, _fill_planes, _packed_apply
@@ -399,7 +400,8 @@ def _native_groups(native, d, stream, num_gates: int):
     toffs, tsizes = i64(stream.table_offset), i64(stream.table_size)
     probs = stream.memo.get("table_probs")
     tables, rows = [], []
-    if probs is not None:
+    # A validated stream needs at least one CDF entry per active table.
+    if probs is not None and stream.table_cdf.size:
         for kind, toff, tsize in native.chain_split_tables(kinds, modes, toffs, tsizes, num_gates, d).tolist():
             split = _split_rows(d, kind, toff, tsize, stream.table_exponents, probs)
             if split is not None:
@@ -422,8 +424,7 @@ def groups_of(stream) -> Groups:
     groups = stream.memo.get("chain_groups")
     if groups is None:
         num_gates = stream.kinds.shape[0]
-        from ._backend import _native
-        native = _native()
+        native = _backend._native()
         if native is not None:
             groups = _native_groups(native, int(stream.plan.dimension), stream, num_gates)
             if groups is not None:
@@ -439,8 +440,7 @@ def groups_of(stream) -> Groups:
 
 def make_groups(parts: tuple, num_gates: int) -> Groups:
     """The Groups of mechanism_keys's parts, by sdim._native's chain_groups where it has it."""
-    from ._backend import _native
-    native = _native()
+    native = _backend._native()
     keys, count, split_of, split_keys = parts
     if native is not None and hasattr(native, "chain_groups"):
         rows = np.concatenate(split_keys) if split_keys else np.zeros((0, 8), dtype=np.int64)
