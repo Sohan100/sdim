@@ -391,7 +391,7 @@ from ._dem_primality import (
     _MILLER_RABIN_EXACT,
 )
 from ._geometric import _skip_unit, log_keep as _log_keep
-from ._blocks import SMALL_BLOCKS as _SMALL_BLOCKS, block_rows, whole_rows
+from ._blocks import SMALL_BLOCKS as _SMALL_BLOCKS, block_rows, blocks_for, whole_rows
 from . import _backend
 from ._lazy_jit import _kernel, njit, thread_count as _thread_count
 from ._sampling import (_MAX_SAMPLE_DIMENSION, _SAMPLE_DTYPES, _bit_packed_rows, _check_bit_packed,
@@ -3018,7 +3018,7 @@ class CompiledDemSampler:
                 self._arrays_made = _sampler_arrays(dem, flat)
         else:
             self._flat_made = []
-        # The chain walk of the model (sdim.dem_chain.ChainWalk), made on the first draw (see `_chain`).
+        # The Python walk wrapper, needed for parallel draws, fallback and fired lists (see `_chain`).
         self._walk = [None]
         # An int seed gives the same SeedSequence whenever it is made: the stream takes its key from
         # sdim._native and the fault-count draws make it on first use. Any other seed is made into one
@@ -3185,6 +3185,16 @@ class CompiledDemSampler:
             # stream's states or the ChainWalk object, and draws the same rows.
             if core.draw_block(block, det, obs, packed is not None, _backend.native_isa() or ""):
                 return block + 1
+        # A serial native draw needs only the core's existing plan, not the Python walk or JIT kernels.
+        if core is not None and self._walk[0] is None and det.shape[0] * core.cost <= _SAMPLE_PARALLEL_WORK:
+            plan = core.chain()
+            native = _backend._native_chain() if plan is not None else None
+            if native is not None:
+                count = blocks_for(block, det.shape[0])
+                states = self._stream.states(block, count)
+                if native.chain_walk(plan, block, 0, count, states, det, obs, packed is not None,
+                                     _backend.native_isa(), warm):
+                    return block + count
         return self._chain().draw(self._stream, block, det, obs, packed is not None, warm)
 
     def sample(self, shots: int, return_fired: bool = False, *, postselect=None, bit_packed: bool = False):

@@ -1146,23 +1146,8 @@ _walk_residues = _kernel(nogil=True)(_make_walk_residues("_walk_residues", False
 _walk_fired = _kernel(nogil=True)(_make_walk_residues("_walk_fired", True))
 
 
-_native_module = None
-
-
 def _native():
-    """sdim._native with the tables of `sdim._geometric` handed to its chain walk, or None."""
-    global _native_module
-    native = _backend._native()
-    if native is None or native is _native_module:
-        return native
-    from . import _geometric
-    from .dem_fast import _INV_C, _LN2, _LN_C
-    if not hasattr(native, "chain_walk"):
-        return None
-    native.chain_walk_tables(_LN_C, _geometric._LN_C_LO, _INV_C, _geometric._INV_K_HI, _geometric._INV_K_LO,
-                             float(_LN2), float(_geometric._LN2_LO))
-    _native_module = native
-    return native
+    return _backend._native_chain()
 
 
 @functools.cache
