@@ -1764,18 +1764,21 @@ def _store_build_ir(circuit, num_qudits: int, dimension, lazy_noise: bool, extra
         return ir_array, np.empty((1, extra_shots, 2), dtype=np.int64), detection_info
     count = noise_kind.shape[0]
     native = _backend._native()
-    defaults = None if native is None else native.noise_defaults(count)
+    supplied = len(fast) == 10 and tables is not None
+    make_defaults = getattr(native, "noise_defaults_with_columns" if supplied else "noise_defaults", None)
+    defaults = None if make_defaults is None else make_defaults(count)
     if defaults is not None:
         cdf_offset, cdf_data, table_offset, table_size, table_cdf, table_exponents = defaults
     else:
-        # np.full(count, -1) twice, without its Python wrapper.
         cdf_offset = np.empty(count, dtype=np.int64)
         cdf_offset.fill(-1)
-        table_offset = cdf_offset.copy()
-        cdf_data, table_size = np.zeros(0, dtype=np.float64), np.zeros(count, dtype=np.int64)
+        cdf_data = np.zeros(0, dtype=np.float64)
+        if not supplied:
+            table_offset = cdf_offset.copy()
+            table_size = np.zeros(count, dtype=np.int64)
         table_cdf, table_exponents = np.zeros(0, dtype=np.float64), np.zeros((0, 4), dtype=np.int64)
     table_probs = np.zeros(0, dtype=np.float64)
-    if len(fast) == 10 and tables is not None:
+    if supplied:
         # Empty tables have offset 0 when no entries were gathered; only non-table gates use -1.
         table_offset, table_size = fast[7], fast[8]
         if tables.entries:

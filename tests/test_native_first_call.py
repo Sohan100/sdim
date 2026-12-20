@@ -1660,6 +1660,33 @@ def test_native_noise_defaults_match_numpy(count):
 
 
 @pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
+@pytest.mark.parametrize("numpy_defaults", [False, True])
+def test_supplied_table_columns_need_no_per_row_defaults(numpy_defaults):
+    import tracemalloc
+    from contextlib import nullcontext
+    from sdim import program
+
+    if tracemalloc.is_tracing():
+        pytest.skip("needs an isolated allocation trace")
+    count = 32768
+    c = Circuit(2, 2)
+    c.add_gate("N1", [0] * count, prob=0.001)
+    tables = program._TableRows(2)
+    fast = program._store_ir(c, 2, 2, tables)
+    assert fast is not None and len(fast) == 10 and len(fast[1]) == count
+    with _backend._without_native() if numpy_defaults else nullcontext():
+        tracemalloc.start()
+        try:
+            model = program._store_build_ir(c, 2, 2, True, 1, fast=fast, tables=tables, ir=False)[3]
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+    assert model.table_offset is fast[7] and model.table_size is fast[8]
+    assert np.all(model.cdf_offset == -1)
+    assert peak < model.cdf_offset.nbytes + 64 * 1024
+
+
+@pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
 def test_native_tableau_identity_copies_and_basis_check_match_numpy():
     from sdim.program import _default_tableau
     from sdim.tableau import tableau_prime
