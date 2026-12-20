@@ -103,6 +103,13 @@ def _padded_entries(make, padded, expression_of, offsets, lengths, labels, logic
     return make(padded[expression_of] + offsets[:, None], lengths, labels, np.ascontiguousarray(logical), base)
 
 
+def _sum_entries(offsets, arguments, labels, logical) -> list:
+    """Recover the original record indices, not their measurement rows, for a frame sum batch."""
+    starts = offsets.tolist()
+    values = arguments.tolist()
+    return [(i, labels[i], values[starts[i]:starts[i + 1]], flag) for i, flag in enumerate(logical.tolist())]
+
+
 _PENDING_ENTRIES_LOCK = RLock()
 _FORK_MODULE_LOCKS.append(_PENDING_ENTRIES_LOCK)
 
@@ -1647,15 +1654,25 @@ def _store_detectors(operations, detector_at: np.ndarray, detector_seen: np.ndar
     store (store_ir's positions, with the measurements before each), in a batch or one by one.
     With `frame`, (dimension, measurement rows) of a frame plan, sdim._native also gives the
     linear rows of _DetectorProgram on them where it takes every detector (else None), last.
-    With `lazy`, the detector data of a native batch may be a _PendingEntries (see
-    _detector_batch), for a DetectorData to make when it is read.
+    With `lazy`, the detector data of a native batch may be a _PendingEntries for
+    DetectorData to make when read. A frame of resolved sums can build its linear
+    rows directly, retaining the record indices and labels for those entries.
     """
     record_templates, compiled_detectors = _detector_caches()
-    if frame is not None and 0 < detector_at.shape[0] < _BATCH_MIN_DETECTORS:
-        _native = _backend._native
-        native = _native()
+    if frame is not None and detector_at.shape[0]:
+        native = _backend._native()
         arrays = operations.block_arrays()
-        if native is not None and arrays is not None:
+        # A difference is a sum only at q=2. Avoid a speculative second scan for
+        # nonbinary checks and for short batches where the checks cost more than they save.
+        if (detector_at.shape[0] >= 32 and lazy and type(dimension) is int and dimension == frame[0] == 2
+                and arrays is not None and hasattr(native, "frame_sum_rows")):
+            sums = native.frame_sum_rows(arrays[0], arrays[1], arrays[3], detector_at, detector_seen,
+                                         record_templates, compiled_detectors, _LINEAR_FORMS, dimension, frame[1])
+            if sums is not None:
+                functions, offsets, arguments, labels, logical, count, linear = sums
+                entries = _PendingEntries((_sum_entries, offsets, arguments, labels, logical))
+                return entries, functions, None, [], logical.size - count, count, linear
+        if native is not None and arrays is not None and detector_at.shape[0] < _BATCH_MIN_DETECTORS:
             out = native.store_frame_detectors(arrays[0], arrays[1], arrays[3], detector_at, detector_seen,
                                                record_templates, compiled_detectors, dimension, frame[0],
                                                frame[1], _cached_linear_form)

@@ -531,6 +531,104 @@ def _detector_circuit(q, seed):
 
 
 @pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
+def test_frame_sum_checks_each_occurrence_before_gathering():
+    import sdim.program as program
+
+    expr = "rec[-2] + rec[-1]"
+    source, args, needed, shift = program._record_template(expr)
+    templates = {expr: (source, tuple(args), needed, shift)}
+    functions = {(source, 2): program._compile_detector(source, 2)}
+    forms = {(source, 2): program._linear_form(source, 2)}
+    params = [{"expr": expr}, {"expr": expr}]
+
+    def i64(*values):
+        return np.array(values, dtype=np.int64)
+
+    def rows(seen, measurements):
+        return _backend._native().frame_sum_rows(i64(1, 2), i64(19, 20), params, i64(0, 1), seen,
+                                                 templates, functions, forms, 2, measurements)
+
+    assert rows(i64(1, 3), i64(0, 2, 3)) is None
+    assert rows(i64(2, 3), i64(0, 2)) is None
+    out = rows(i64(2, 3), i64(0, 2, 3))
+    assert out[2].tolist() == [0, 1, 1, 2]
+    assert [part[1].tolist() for part in out[-1]] == [[0, 2], [2, 3]]
+
+
+@pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
+def test_frame_sum_batch_preserves_entries_and_mutable_expressions(monkeypatch):
+    import sdim.program as program
+
+    def circuit():
+        c = Circuit(3, 2)
+        for i in range(130):
+            c.add_gate("M", [0, 1, 2])
+            c.add_gate("DETECTOR", expr="rec[-2] + rec[-1]", label=i)
+            c.add_gate("LOGICAL_OBSERVABLE" if i % 7 == 0 else "DETECTOR", expr="rec[0]")
+        return c
+
+    def build(c):
+        return Program(c)._fused_reference(1)[2]
+
+    _frame_run(circuit(), 41, 1)
+    c = circuit()
+    fast = build(c)
+    assert type(vars(fast)["detector_data"]) is program._PendingEntries
+    assert "_linear" in vars(fast)
+    with monkeypatch.context() as m:
+        m.setattr(program, "_NATIVE_FRAME_DETECTORS", False)
+        slow = build(c)
+    params = _open_store(c).block_arrays()[3][1]
+    params["expr"] = "rec[-1] + rec[-1]"
+    params["label"] = "edited"
+    assert fast.detector_data == slow.detector_data
+    assert fast.detector_functions == slow.detector_functions
+    assert build(c).detector_data[0][2] == [2]
+    assert fast.detector_data[0][2] == [1, 2]
+    params["expr"] = "rec[-4]"
+    with pytest.raises(ValueError, match="DETECTOR 0"):
+        Program(c).sample_detectors(1)
+
+
+@pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
+def test_nonbinary_detector_batches_skip_the_binary_sum_scan(monkeypatch):
+    def unexpected(*args):
+        pytest.fail("nonbinary batch attempted the binary sum scan")
+
+    monkeypatch.setattr(_backend._native(), "frame_sum_rows", unexpected)
+    c = Circuit(3, 3)
+    for _ in range(32):
+        c.add_gate("M", [0, 1, 2])
+        c.add_gate("DETECTOR", expr="rec[-1] - rec[-2]")
+    det, _ = Program(c).sample_detectors(1)
+    np.testing.assert_array_equal(det, np.zeros((1, 32), dtype=np.int64))
+
+
+@pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
+@pytest.mark.parametrize("expr", ["rec[-2] + rec[-1]", "rec[-1] - rec[-2]", "rec[-1] + rec[-1]", "rec[-1] + 1"])
+def test_frame_sum_rows_match_grouped_and_eager_builds(expr, monkeypatch):
+    import sdim.program as program
+
+    def circuit():
+        c = Circuit(3, 2)
+        for _ in range(16):
+            c.add_gate("H", 0)
+            c.add_gate("N1", [0, 1], prob=0.2)
+            c.add_gate("M", [0, 1, 2])
+            c.add_gate("DETECTOR", expr=expr)
+            c.add_gate("LOGICAL_OBSERVABLE", expr="rec[1] + rec[0]")
+        return c
+
+    cold = _frame_run(circuit(), 73, 17)
+    warm = _frame_run(circuit(), 73, 17)
+    assert isinstance(warm[0], list)
+    monkeypatch.setattr(program, "_NATIVE_FRAME_DETECTORS", False)
+    assert warm == cold == _frame_run(circuit(), 73, 17)
+    monkeypatch.setattr(program, "_BATCH_MIN_DETECTORS", 1)
+    assert warm == _frame_run(circuit(), 73, 17)
+
+
+@pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
 @pytest.mark.parametrize("q", DIMENSIONS)
 def test_native_frame_detectors_match_the_python_build(q, monkeypatch):
     import sdim.program as program_module
