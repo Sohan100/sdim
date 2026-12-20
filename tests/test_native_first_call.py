@@ -740,6 +740,33 @@ def test_native_packed_run_matches_the_python_loop(monkeypatch):
     assert sum(drawers) > 20
 
 
+@pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
+def test_packed_chain_keeps_draws_when_direct_construction_declines(monkeypatch):
+    from sdim import frame_chain
+
+    monkeypatch.setattr(frame_chain, "ENABLED", True)
+    native = _backend._native()
+    make = native.packed_draw2_from
+    built = []
+
+    def checked(*args):
+        drawer = make(*args)
+        built.append(drawer)
+        return drawer
+
+    def sample():
+        circuit = Circuit(3, 2)
+        circuit.add_gate("N1", [0, 1, 2], pauli_probs={"X*": 0.02, "Z*": 0.04})
+        circuit.add_gate("M", [0, 1, 2])
+        return _packed_run(circuit, 29, 513, ("measurements", True, 64))
+
+    monkeypatch.setattr(native, "packed_draw2_from", checked)
+    direct = sample()
+    assert built and all(drawer is not None for drawer in built)
+    monkeypatch.setattr(native, "packed_draw2_from", lambda *args: None)
+    assert sample() == direct
+
+
 def _forked_runs(packed, drawer, state, python=True, **plan):
     """packed_run2 and (with python) _run_native of `drawer` on copies of `packed` from the noise state `state`,
     with `plan`'s arrays replaced: (what packed_run2 returned, its records and noise state, those of _run_native)."""
