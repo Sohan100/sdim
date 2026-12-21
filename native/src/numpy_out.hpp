@@ -248,6 +248,15 @@ struct RawArray {
 
 template <typename T>
 nb::object numpy_array(RawArray<T>&& values, size_t rows, size_t cols = 0) {
+    // A small copy needs no capsule: the caller still owns the source.
+    const size_t count = rows * (cols == 0 ? 1 : cols);
+    if (count <= numpy_out_detail::kCopyBytes / sizeof(T)) {
+        nb::object made = numpy_copy<T>(values.data.get(), rows, cols);
+        if (!made.is_none()) {
+            values.data.reset();
+            return made;
+        }
+    }
     nb::capsule owner(values.data.get(), [](void* p) noexcept { delete[] static_cast<T*>(p); });
     return numpy_wrap<T>(values.data.release(), rows, cols, owner);
 }

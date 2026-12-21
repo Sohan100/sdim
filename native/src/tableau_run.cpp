@@ -21,6 +21,7 @@
 #include <bit>
 #include <memory>
 #include <cstdint>
+#include <stdexcept>
 #include <vector>
 
 namespace nb = nanobind;
@@ -985,8 +986,22 @@ I64 tableau_run(Program program, ConstVector codes, Matrix x, Matrix z, Vector p
     return count;
 }
 
-nb::object reference_records(Program& program, std::vector<I64>&& ops, std::vector<I64>&& values, const bool* det,
-                             I64 count, ConstVector& qudits, ConstVector& record_qudit, I64 d);
+struct ReferenceRecords {
+    size_t capacity;
+    RawArray<I64> ops, values;
+    RawArray<bool> det;
+
+    explicit ReferenceRecords(size_t cap) : capacity(cap), ops(cap), values(cap), det(cap) {}
+
+    nb::object finish(Program& program, I64 count, ConstVector& qudits, ConstVector& record_qudit, I64 d);
+};
+
+size_t record_capacity(I64 cap) {
+    if (cap < 0) throw nb::value_error("bad dimension, phase order or capacity");
+    if (static_cast<U64>(cap) > std::vector<I64>().max_size())
+        throw std::length_error("reference record capacity too large");
+    return static_cast<size_t>(cap);
+}
 
 // One shot of `Program.simulate(shots=1)` at q = 2 without noise: `run_bits` on a tableau packed
 // from the initial arrays (or the |0...0> tableau, without reading any), which keeps the packed
@@ -1074,6 +1089,17 @@ struct DenseShot {
     }
 };
 
+// A draw can run another program on the same shot. Publish progress, but
+// never use the nested call's count to index this call's output buffers.
+struct ShotCount {
+    I64& visible;
+    I64 written = 0;
+
+    explicit ShotCount(I64& count) : visible(count) { visible = 0; }
+    void advance() { visible = ++written; }
+    ~ShotCount() { visible = written; }
+};
+
 template <class Shot>
 I64 shot_run(Shot& s, Program program, ConstVector codes, Vector out_ops, Vector out_values, BoolOut out_det,
              nb::handle draw, nb::handle getrandbits) {
@@ -1084,29 +1110,28 @@ I64 shot_run(Shot& s, Program program, ConstVector codes, Vector out_ops, Vector
     const I64 cap = static_cast<I64>(out_ops.shape(0));
     I64 *ops = out_ops.data(), *values = out_values.data();
     bool* det = out_det.data();
-    s.count = 0;
+    ShotCount count(s.count);
     auto record = [&](I64 i, I64 value, bool deterministic) {
-        if (s.count >= cap) throw nb::value_error("more measurements than outputs");
-        ops[s.count] = i;
-        values[s.count] = value;
-        det[s.count] = deterministic;
-        ++s.count;
+        if (count.written >= cap) throw nb::value_error("more measurements than outputs");
+        ops[count.written] = i;
+        values[count.written] = value;
+        det[count.written] = deterministic;
+        count.advance();
     };
     s.execute(program, k, Draw{draw, getrandbits.is_none() ? nullptr : getrandbits.ptr()}, record);
-    return s.count;
+    return count.written;
 }
 
 using ConstBool = nb::ndarray<const bool, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
 
 nb::object BitsShot::run_reference(Program program, ConstVector codes, I64 cap, ConstVector qudits,
                                    ConstVector record_qudit, nb::handle draw, nb::handle getrandbits) {
-    if (cap < 0) throw nb::value_error("bad dimension, phase order or capacity");
-    std::vector<I64> ops(static_cast<size_t>(cap)), values(static_cast<size_t>(cap));
-    std::unique_ptr<bool[]> det(new bool[static_cast<size_t>(cap) + 1]);
-    const size_t shape_cap[1] = {static_cast<size_t>(cap)};
-    const I64 k = shot_run(*this, program, codes, Vector(ops.data(), 1, shape_cap), Vector(values.data(), 1, shape_cap),
-                           BoolOut(det.get(), 1, shape_cap), draw, getrandbits);
-    return reference_records(program, std::move(ops), std::move(values), det.get(), k, qudits, record_qudit, 2);
+    ReferenceRecords out(record_capacity(cap));
+    const size_t shape[1] = {out.capacity};
+    const I64 k = shot_run(*this, program, codes, Vector(out.ops.data.get(), 1, shape),
+                           Vector(out.values.data.get(), 1, shape), BoolOut(out.det.data.get(), 1, shape),
+                           draw, getrandbits);
+    return out.finish(program, k, qudits, record_qudit, 2);
 }
 
 // `Program._run_tableau`'s results of one shot from the arrays of `run_records`: for each record in
@@ -1279,22 +1304,23 @@ nb::list shot_results(Shot& s, Program program, ConstVector codes, nb::handle dr
         values.reserve(static_cast<size_t>(capacity));
         det.reserve(static_cast<size_t>(capacity));
     }
-    s.count = 0;
+    ShotCount count(s.count);
     auto record = [&](I64 i, I64 value, bool deterministic) {
         ops.push_back(i);
         values.push_back(value);
         det.push_back(deterministic);
-        ++s.count;
+        count.advance();
     };
     const Draw d{draw, getrandbits.is_none() ? nullptr : getrandbits.ptr()};
     try {
         s.execute(program, k, d, record);
     } catch (...) {
-        fill_impl(cls, fast, measured, table, ops.data(), values.data(), det.data(), s.count, results);
+        s.count = count.written;
+        fill_impl(cls, fast, measured, table, ops.data(), values.data(), det.data(), count.written, results);
         throw;
     }
     const bool defer = !groups.is_none();
-    return fill_impl(cls, fast, measured, table, ops.data(), values.data(), det.data(), s.count,
+    return fill_impl(cls, fast, measured, table, ops.data(), values.data(), det.data(), count.written,
                      defer ? groups : results, defer);
 }
 
@@ -1330,28 +1356,26 @@ nb::object tableau_run_reference(Program program, ConstVector codes, Matrix x, M
     for (auto* a : {&x, &z, &dx, &dz})
         if (a->shape(0) * a->shape(1) != blocks) throw nb::value_error("the tableau blocks must be n x n");
     tableau_reduce(x, z, ph, dx, dz, dph, d, order);
-    std::vector<I64> ops(static_cast<size_t>(cap)), values(static_cast<size_t>(cap)), xcount(n);
-    std::unique_ptr<bool[]> det(new bool[static_cast<size_t>(cap) + 1]);
-    const size_t shape_cap[1] = {static_cast<size_t>(cap)};
+    ReferenceRecords out(record_capacity(cap));
+    std::vector<I64> xcount(n);
+    const size_t shape_cap[1] = {out.capacity};
     const size_t shape_n[1] = {n};
     const I64 count = tableau_run(program, codes, x, z, ph, dx, dz, dph, d, order, po, bits,
-                                  Vector(ops.data(), 1, shape_cap), Vector(values.data(), 1, shape_cap),
-                                  BoolOut(det.get(), 1, shape_cap), Vector(xcount.data(), 1, shape_n), draw,
-                                  getrandbits);
+                                  Vector(out.ops.data.get(), 1, shape_cap), Vector(out.values.data.get(), 1, shape_cap),
+                                  BoolOut(out.det.data.get(), 1, shape_cap), Vector(xcount.data(), 1, shape_n),
+                                  draw, getrandbits);
     tableau_reduce(x, z, ph, dx, dz, dph, d, order);
-    return reference_records(program, std::move(ops), std::move(values), det.get(), count, qudits, record_qudit, d);
+    return out.finish(program, count, qudits, record_qudit, d);
 }
 
 // The records of a reference run as tableau_run_reference returns them: (ops, values,
 // deterministic, the program's qudit of each measurement, qudits[op] of each, the values mod q
 // when the program's qudits are record_qudit, else None).
-nb::object reference_records(Program& program, std::vector<I64>&& ops, std::vector<I64>&& values, const bool* det,
-                             I64 count, ConstVector& qudits, ConstVector& record_qudit, I64 d) {
+nb::object ReferenceRecords::finish(Program& program, I64 count, ConstVector& qudits, ConstVector& record_qudit, I64 d) {
     const size_t k = static_cast<size_t>(count);
     const I64 rows = static_cast<I64>(program.shape(0));
     const I64 nq = static_cast<I64>(qudits.shape(0));
-    std::vector<I64> slots(k), qudit_of(k), reduced(k);
-    std::vector<uint8_t> det_out(k);
+    RawArray<I64> slots(k), qudit_of(k), reduced(k);
     bool same = record_qudit.shape(0) == k;
     for (size_t i = 0; i < k; ++i) {
         const I64 op = ops[i];
@@ -1359,13 +1383,12 @@ nb::object reference_records(Program& program, std::vector<I64>&& ops, std::vect
         slots[i] = program.data()[5 * op + 1];
         qudit_of[i] = qudits.data()[op];
         reduced[i] = floor_mod(values[i], d);
-        det_out[i] = det[i];
         if (same && record_qudit.data()[i] != slots[i]) same = false;
     }
-    ops.resize(k);
-    values.resize(k);
-    auto ints = [](std::vector<I64>&& v) { return numpy_array<I64>(std::move(v)); };
-    nb::object det_array = numpy_bools(std::move(det_out));
+    // Only the first k entries were written. Do not pin unused flag storage.
+    auto ints = [k](RawArray<I64>&& v) { return numpy_array(std::move(v), k); };
+    nb::object det_array = k == capacity ? numpy_array(std::move(det), k)
+                                         : numpy_bools(std::vector<uint8_t>(det.data.get(), det.data.get() + k));
     nb::object reference = nb::none();
     if (same) reference = ints(std::move(reduced));
     return nb::make_tuple(ints(std::move(ops)), ints(std::move(values)), det_array, ints(std::move(slots)),
