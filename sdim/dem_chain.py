@@ -174,47 +174,65 @@ class ChainPlan:
         rank = np.where(head < 0, tab_info[np.maximum(table, 0), 3] if len(tab_info) else 0, head)
         n_rec = len(off)
         is_table = table >= 0
-        if q == 2:
-            kind = np.where(rank == 1, LINE, np.where(rank <= MAX_BITS_RANK, BITS, WIDE))
-        else:
-            kind = np.where(rank == 1, ONE, MANY)
-        kind = np.where(is_table, TABLE, kind).astype(np.int64)
         # p' = min(p, 1) * k(q, r) for a subgroup mechanism (one multiplication), min(p, 1) for a table.
-        factor = np.ones(n_rec)
-        ranks = np.unique(rank[~is_table]) if n_rec else np.zeros(0, np.int64)
-        for r in ranks.tolist():
-            factor[(rank == r) & ~is_table] = keep_factor(q, int(r))
-        prime = np.where(is_table, p_eff, p_eff * factor)
-        rank_key = np.where(kind == TABLE, 0, rank)
         pbits = p_eff.view(np.int64)
-        # Groups of one (kind, r, p), in key order.
-        order_g = np.lexsort((pbits, rank_key, kind)) if n_rec else np.zeros(0, np.int64)
-        gk = np.stack((kind[order_g], rank_key[order_g], pbits[order_g])) if n_rec else np.zeros((3, 0), np.int64)
-        new = np.ones(n_rec, dtype=bool)
-        if n_rec > 1:
-            new[1:] = np.any(gk[:, 1:] != gk[:, :-1], axis=0)
-        starts = np.flatnonzero(new)
-        counts = np.diff(np.append(starts, n_rec))
-        exact_rec = np.ones(n_rec, dtype=bool)
-        if len(starts) > EXACT_GROUPS:
-            rate = counts.astype(np.float64) * prime[order_g[starts]]
-            exact_group = rate >= EXACT_MIN_RATE
-            exact_rec[order_g] = np.repeat(exact_group, counts)
-        # Chain keys: (0, kind, r, bits of p) for exact chains, (1, kind, r, class of p') for binned ones.
-        cls = prime.view(np.int64) >> 49
-        key3 = np.where(exact_rec, pbits, cls)
-        flag = (~exact_rec).astype(np.int64)
-        by = np.lexsort((mech, key3, rank_key, kind, flag)) if n_rec else np.zeros(0, np.int64)
-        keys = np.stack((flag[by], kind[by], rank_key[by], key3[by])) if n_rec else np.zeros((4, 0), np.int64)
-        new = np.ones(n_rec, dtype=bool)
-        if n_rec > 1:
-            new[1:] = np.any(keys[:, 1:] != keys[:, :-1], axis=0)
-        cstart = np.flatnonzero(new)
-        self.ch_first = cstart.astype(np.int64)
-        self.ch_n = np.diff(np.append(cstart, n_rec)).astype(np.int64)
-        self.ch_kind = kind[by][cstart].astype(np.int64)
-        self.ch_rank = rank_key[by][cstart].astype(np.int64)
-        self.ch_binned = flag[by][cstart].astype(np.int64)
+        if (0 < n_rec <= EXACT_GROUPS and rank.dtype == np.int64
+                and mech.shape == rank.shape == pbits.shape == (n_rec,)):
+            # At most one group per record. Keep rank evaluation order and NumPy's multiply diagnostics.
+            heads = head.tolist()
+            factors = {r: keep_factor(q, r) for r in sorted({r for r in heads if r >= 0})}
+            factor = np.array([factors.get(r, 1.0) for r in heads], dtype=np.float64)
+            prime = np.where(is_table, p_eff, p_eff * factor)
+            groups = [(kind_of(q, r, r < 0), max(r, 0), p) for r, p in zip(heads, pbits.tolist())]
+            records = list(zip(groups, mech.tolist()))
+            indices = sorted(range(n_rec), key=records.__getitem__)
+            starts = [0] + [i for i in range(1, n_rec) if groups[indices[i]] != groups[indices[i - 1]]]
+            by = np.array(indices, dtype=np.intp)
+            self.ch_first = cstart = np.array(starts, dtype=np.int64)
+            self.ch_n = np.diff(starts + [n_rec]).astype(np.int64)
+            self.ch_kind = np.array([groups[indices[i]][0] for i in starts], dtype=np.int64)
+            self.ch_rank = np.array([groups[indices[i]][1] for i in starts], dtype=np.int64)
+            self.ch_binned = np.zeros(len(starts), dtype=np.int64)
+        else:
+            if q == 2:
+                kind = np.where(rank == 1, LINE, np.where(rank <= MAX_BITS_RANK, BITS, WIDE))
+            else:
+                kind = np.where(rank == 1, ONE, MANY)
+            kind = np.where(is_table, TABLE, kind).astype(np.int64)
+            factor = np.ones(n_rec)
+            ranks = np.unique(rank[~is_table]) if n_rec else np.zeros(0, np.int64)
+            for r in ranks.tolist():
+                factor[(rank == r) & ~is_table] = keep_factor(q, int(r))
+            prime = np.where(is_table, p_eff, p_eff * factor)
+            rank_key = np.where(kind == TABLE, 0, rank)
+            # Groups of one (kind, r, p), in key order.
+            order_g = np.lexsort((pbits, rank_key, kind)) if n_rec else np.zeros(0, np.int64)
+            gk = np.stack((kind[order_g], rank_key[order_g], pbits[order_g])) if n_rec else np.zeros((3, 0), np.int64)
+            new = np.ones(n_rec, dtype=bool)
+            if n_rec > 1:
+                new[1:] = np.any(gk[:, 1:] != gk[:, :-1], axis=0)
+            starts = np.flatnonzero(new)
+            counts = np.diff(np.append(starts, n_rec))
+            exact_rec = np.ones(n_rec, dtype=bool)
+            if len(starts) > EXACT_GROUPS:
+                rate = counts.astype(np.float64) * prime[order_g[starts]]
+                exact_group = rate >= EXACT_MIN_RATE
+                exact_rec[order_g] = np.repeat(exact_group, counts)
+            # Chain keys: (0, kind, r, bits of p) for exact chains, (1, kind, r, class of p') for binned ones.
+            cls = prime.view(np.int64) >> 49
+            key3 = np.where(exact_rec, pbits, cls)
+            flag = (~exact_rec).astype(np.int64)
+            by = np.lexsort((mech, key3, rank_key, kind, flag)) if n_rec else np.zeros(0, np.int64)
+            keys = np.stack((flag[by], kind[by], rank_key[by], key3[by])) if n_rec else np.zeros((4, 0), np.int64)
+            new = np.ones(n_rec, dtype=bool)
+            if n_rec > 1:
+                new[1:] = np.any(keys[:, 1:] != keys[:, :-1], axis=0)
+            cstart = np.flatnonzero(new)
+            self.ch_first = cstart.astype(np.int64)
+            self.ch_n = np.diff(np.append(cstart, n_rec)).astype(np.int64)
+            self.ch_kind = kind[by][cstart].astype(np.int64)
+            self.ch_rank = rank_key[by][cstart].astype(np.int64)
+            self.ch_binned = flag[by][cstart].astype(np.int64)
         prime_by = prime[by]
         pmax = np.maximum.reduceat(prime_by, cstart) if n_rec else np.zeros(0)
         self.ch_p = np.ascontiguousarray(pmax, dtype=np.float64)

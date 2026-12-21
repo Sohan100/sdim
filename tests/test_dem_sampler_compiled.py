@@ -19,6 +19,37 @@ from sdim.dem import CompiledDemSampler, DetectorErrorModel, ErrorMechanism
 from tests.test_dem_fast_paths import _exact_distribution
 
 
+@pytest.mark.parametrize("n", [2, 31, 32, 33])
+def test_exact_chain_order_and_grouping_work(monkeypatch, n):
+    from sdim import dem_chain
+
+    info = np.empty((n, 2), dtype=np.int64)
+    info[:, 0] = np.arange(n)
+    info[:, 1].view(np.float64)[:] = 0.5
+    order = np.arange(n)[::-1]
+    pack = np.resize(np.array([2, 1]), n)
+    if n <= dem_chain.EXACT_GROUPS:
+        monkeypatch.setattr(np, "lexsort", lambda keys: pytest.fail("bounded plan used lexsort"))
+    logs = []
+    plan = dem_chain.ChainPlan(2, order, info, np.empty(0, np.int64), pack, np.empty((0, 4), np.int64),
+                              lambda p: logs.append(p) or -p)
+    assert logs == [0.25, 0.375]
+    assert plan.ch_n.tolist() == [n // 2, n - n // 2]
+    expected = sorted(range(n), key=lambda i: (pack[i], order[i]))
+    np.testing.assert_array_equal(plan.rec_off, expected)
+    np.testing.assert_array_equal(plan.rec_mech, order[expected])
+
+
+def test_small_chain_numpy_underflow_before_log():
+    from sdim.dem_chain import ChainPlan
+
+    info = np.array([[0, 1], [1, 0]], dtype=np.int64)  # First probability is the least subnormal.
+    info[:, 1].view(np.float64)[1] = 0.5
+    with np.errstate(under="raise"), pytest.raises(FloatingPointError, match="underflow encountered in multiply"):
+        ChainPlan(2, [0, 1], info, np.empty(0, np.int64), np.ones(2, np.int64), np.empty((0, 4), np.int64),
+                  lambda p: pytest.fail("log before multiply"))
+
+
 def _model(d, n_det, n_obs, n_mech, probs):
     """A model whose entries follow a fixed arithmetic pattern, so it needs no random number generator."""
     n = n_det + n_obs
