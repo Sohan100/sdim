@@ -4078,6 +4078,13 @@ _NO_TABLES = (np.zeros((0, 5), dtype=np.int64), np.zeros(0, dtype=np.uint64), np
               np.zeros(0, dtype=np.uint64))
 
 
+def _sampler_dimension(dem: DetectorErrorModel) -> int:
+    d = int(dem.dimension)
+    if not 1 <= d <= _MAX_SAMPLE_DIMENSION:
+        raise ValueError(f"sample() needs a dimension between 1 and 2**31 - 1, not {d}")
+    return d
+
+
 def _sampler_arrays(dem: DetectorErrorModel, flat: list | None = None) -> tuple:
     """
     Checks a model that has mechanisms and packs it for `_sample_chunks`.
@@ -4101,12 +4108,15 @@ def _sampler_arrays(dem: DetectorErrorModel, flat: list | None = None) -> tuple:
     Raises:
         ValueError: As `DetectorErrorModel.sample`.
     """
-    d = int(dem.dimension)
-    if not 1 <= d <= _MAX_SAMPLE_DIMENSION:
-        raise ValueError(f"sample() needs a dimension between 1 and 2**31 - 1, not {d}")
+    d = _sampler_dimension(dem)
     native = _native_sampler_plan(dem, d, flat)
     if native is not None:
         return native
+    return _python_sampler_arrays(dem, d, flat)
+
+
+def _python_sampler_arrays(dem: DetectorErrorModel, d: int, flat: list | None) -> tuple:
+    """Pack after a native miss without reading the mechanisms through the native reader again."""
     mech_prob, n_gens, sizes, ent_tgt, ent_val = dem._flatten()
     tables = dem._table_arrays()
     if flat is not None:
@@ -4146,10 +4156,11 @@ def _sampler_arrays(dem: DetectorErrorModel, flat: list | None = None) -> tuple:
 _NO_LOOSE = np.zeros(0, dtype=np.int64)
 
 
-def _native_sampler_plan(dem: DetectorErrorModel, d: int, flat: list | None = None):
+def _native_sampler_plan(dem: DetectorErrorModel, d: int, flat: list | None = None, direct=None):
     """
     `_sampler_arrays` of a model from sdim._native's `dem_sampler_setup`, or None: the same arrays,
-    value for value and dtype for dtype, and the same items appended to `flat`.
+    value for value and dtype for dtype, and the same items appended to `flat`. For a direct
+    walk with matching detector and observable counts, return the core instead of its arrays.
 
     None when there is no native module or the model is one that `_sampler_arrays` raises on or
     packs otherwise (tables, probabilities or entries that are not Python floats and ints, a
@@ -4162,14 +4173,13 @@ def _native_sampler_plan(dem: DetectorErrorModel, d: int, flat: list | None = No
     native = _backend._native()
     if native is None:
         return None
-    constants = _MONTGOMERY.get(d)
-    if constants is None:
-        montgomery = d % 2 == 1
-        nprime = np.uint64((-pow(d, -1, 1 << 32)) % (1 << 32) if montgomery else 0)
-        thresh = np.uint64((1 << 32) % d)
-        if len(_MONTGOMERY) >= 256:
-            _MONTGOMERY.clear()
-        constants = _MONTGOMERY[d] = (thresh, nprime)
+    constants = _MONTGOMERY.get(d) or _montgomery(d)
+    if direct is not None and hasattr(native, "dem_sampler_direct"):
+        nd, no, prepare_walk = direct
+        if nd >= 0 and no >= 0 and nd + no == n_targets:
+            return native.dem_sampler_direct(mechs, ErrorMechanism, d, nd, no, n_targets <= _INT32_MAX,
+                                             _LOG_KEEP_CACHE, _log_keep, _SAMPLE_CHUNK, constants,
+                                             _NO_TABLES, _NO_LOOSE, prepare_walk)
     # (thresh, nprime) as above, the bins' _cached_log_keep and the cost of the bins added.
     return native.dem_sampler_setup(mechs, ErrorMechanism, d, n_targets, n_targets <= _INT32_MAX, _LOG_KEEP_CACHE,
                                     _log_keep, _SAMPLE_CHUNK, constants, _NO_TABLES, _NO_LOOSE, flat)

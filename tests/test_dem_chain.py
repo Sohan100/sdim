@@ -68,3 +68,75 @@ def test_native_chains_are_the_chain_plan(name, dem):
             assert np.array_equal(a, b.astype(np.int64)), label
     if "binned" in name:
         assert np.any(np.asarray(native[6]) == 1)
+
+
+@pytest.mark.parametrize("q", [2, 3, 65537])
+def test_direct_sample_uses_one_native_plan_and_reads_fresh_edits(monkeypatch, q):
+    from sdim import dem_chain
+
+    model = DetectorErrorModel(q, 3, 1, [ErrorMechanism(0.25, [{0: 1, 3: 1}])])
+    expected = model.compile_sampler(7).sample(513)
+    with monkeypatch.context() as patch:
+        patch.setattr(dem_chain, "ChainPlan", lambda *args: pytest.fail("rebuilt the native plan in Python"))
+        actual = model.sample(513, seed=7)
+        model.mechanisms[0].generators[0] = {2: 1, 3: 1}
+        moved, obs = model.sample(513, seed=7)
+    np.testing.assert_array_equal(actual[0], expected[0])
+    np.testing.assert_array_equal(actual[1], expected[1])
+    assert np.any(moved[:, 2]) and not moved[:, :2].any()
+    np.testing.assert_array_equal(moved[:, 2], expected[0][:, 0])
+    np.testing.assert_array_equal(obs, expected[1])
+
+
+@pytest.mark.parametrize("p", [5e-324, 1.3e-318])
+def test_direct_walk_preserves_numpy_underflow(monkeypatch, p):
+    from sdim import dem, dem_chain
+
+    model = DetectorErrorModel(2, 3, 1, [ErrorMechanism(p, [{0: 1}])])
+    monkeypatch.setattr(dem, "_LOG_KEEP_CACHE", {})
+    with np.errstate(under="raise"), pytest.raises(FloatingPointError, match="underflow encountered in multiply"):
+        dem_chain.ChainWalk.of_model(model)
+    assert list(dem._LOG_KEEP_CACHE) == [p]
+    with np.errstate(under="warn"), pytest.warns(RuntimeWarning, match="underflow encountered in multiply"):
+        model.sample(0)
+
+
+@pytest.mark.parametrize("p", [0.3, 0.5])
+def test_direct_walk_logs_bins_before_chains(monkeypatch, p):
+    from sdim import dem, dem_chain
+
+    model = DetectorErrorModel(2, 3, 1, [ErrorMechanism(p, [{0: 1}])])
+    calls = []
+    log, cached = dem._log_keep, dem._cached_log_keep
+
+    def trace(x):
+        calls.append(("log", x))
+        return log(x)
+
+    def chain(x):
+        calls.append(("chain", x))
+        return cached(x)
+
+    monkeypatch.setattr(dem, "_LOG_KEEP_CACHE", {})
+    monkeypatch.setattr(dem, "_log_keep", trace)
+    monkeypatch.setattr(dem, "_cached_log_keep", chain)
+    for _ in range(2):
+        walk = dem_chain.ChainWalk.of_model(model)
+        assert walk.plan.ch_lk.tolist() == [log(p / 2)]
+        assert list(dem._LOG_KEEP_CACHE) == [p, p / 2]
+    assert calls == [("log", p), ("chain", p / 2), ("log", p / 2), ("chain", p / 2)]
+
+
+def test_direct_walk_stops_at_bin_log_error(monkeypatch):
+    from sdim import dem, dem_chain
+
+    model = DetectorErrorModel(2, 3, 1, [ErrorMechanism(0.5, [{0: 1}])])
+
+    def fail(p):
+        raise ArithmeticError(f"bin {p}")
+
+    monkeypatch.setattr(dem, "_LOG_KEEP_CACHE", {})
+    monkeypatch.setattr(dem, "_log_keep", fail)
+    with pytest.raises(ArithmeticError, match=r"bin 0\.5"):
+        dem_chain.ChainWalk.of_model(model)
+    assert not dem._LOG_KEEP_CACHE

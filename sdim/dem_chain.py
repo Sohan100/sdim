@@ -1188,21 +1188,49 @@ class ChainWalk:
     @classmethod
     def of_model(cls, dem):
         """
-        The walk of a model (an `EmptyWalk` for one without mechanisms), packed by
-        `sdim.dem._sampler_arrays`.
+        The walk of a model (an `EmptyWalk` for one without mechanisms), packed once per call.
 
         Raises:
             ValueError: As `DetectorErrorModel.sample`.
         """
-        from .dem import _MAX_SAMPLE_DIMENSION, _sampler_arrays
+        from .dem import _native_sampler_plan, _python_sampler_arrays, _sampler_dimension
         nd, no = int(dem.num_detectors), int(dem.num_observables)
         if not dem.mechanisms:
             return EmptyWalk(nd, no)
-        q = int(dem.dimension)
-        if not 1 <= q <= _MAX_SAMPLE_DIMENSION:
-            raise ValueError(f"sample() needs a dimension between 1 and 2**31 - 1, not {q}")
+        # Preserve both getter reads: the walk checked the dimension before the packer read it.
+        _sampler_dimension(dem)
+        d = _sampler_dimension(dem)
         flat = []
-        arrays = _sampler_arrays(dem, flat)
+        logs = []
+
+        def prepare_walk():
+            if _native() is None:
+                return None
+            from .dem import _cached_log_keep
+
+            def chain_log(p):
+                value = _cached_log_keep(p)
+                logs.append(value)
+                return value
+
+            return chain_log
+
+        packed = _native_sampler_plan(dem, d, flat, (nd, no, prepare_walk))
+        if packed is None:
+            arrays = _python_sampler_arrays(dem, d, flat)
+        elif isinstance(packed, tuple):
+            arrays = packed
+        elif packed.chain() is None and not logs:
+            # Tiny probabilities need NumPy's original rounding diagnostics on the same snapshot.
+            arrays, flat = packed.arrays(), packed.flat()
+        else:
+            def source():
+                info, always, _ = packed.flat()[1]
+                return packed.arrays(), np.concatenate((info, always))
+
+            walk = cls.from_core(packed, d, nd, no, lambda: packed.flat()[1][2], source)
+            walk._direct_logs = logs
+            return walk
         info_mech, always_mech, num_coefficients = flat[1]
         return cls(arrays, np.concatenate((info_mech, always_mech)), nd, no, num_coefficients)
 
@@ -1253,7 +1281,15 @@ class ChainWalk:
             from .dem import _cached_log_keep
             arrays, mech = self._source()
             (_, _, _, info, _, always_off, pack, d, _, nprime, tab_info, tab_keep, tab_alias, tab_coef) = arrays[1]
-            plan = ChainPlan(self.q, mech, info, always_off, pack, tab_info, _cached_log_keep)
+            # A declined direct draw must not call the log hooks or touch the cache twice.
+            logs = getattr(self, "_direct_logs", None)
+            log_keep = _cached_log_keep
+            if logs is not None:
+                values = iter(logs)
+
+                def log_keep(p):
+                    return next(values)
+            plan = ChainPlan(self.q, mech, info, always_off, pack, tab_info, log_keep)
             chain_args = (plan.ch_first, plan.ch_n, plan.ch_kind, plan.ch_rank, plan.ch_p, plan.ch_lk, plan.ch_binned,
                           plan.rec_off, plan.rec_thr)
             work_dtype = np.uint8 if self.q <= 1 << 8 else np.uint16 if self.q <= 1 << 16 else np.uint32
