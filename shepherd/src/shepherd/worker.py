@@ -312,7 +312,16 @@ def _decode_batch_counted(decoder: Any, detections: np.ndarray, num_observables:
         return np.asarray(decoder.decode_shots(rows))
     
     if getattr(decoder, "deduplicate_syndromes", True) and detections.shape[1] > 0:
-        unique, inverse = np.unique(detections, axis=0, return_inverse=True)
+        if detections.dtype == np.uint8:
+            # A bytewise comparison has the same order as a lexicographic
+            # comparison of uint8s. One opaque value per shot also keeps
+            # embedded and trailing zeros, without a dtype field per detector.
+            width = detections.shape[1]
+            rows = np.ascontiguousarray(detections).view(np.dtype((np.void, width))).reshape(-1)
+            distinct, inverse = np.unique(rows, return_inverse=True)
+            unique = distinct.view(np.uint8).reshape(-1, width)
+        else:
+            unique, inverse = np.unique(detections, axis=0, return_inverse=True)
         predictions = decode(for_decoder(unique))
         _check_shape(predictions, unique.shape[0], num_observables)
         mask = sparse_rows(unique.shape[0])

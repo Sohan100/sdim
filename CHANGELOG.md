@@ -1000,6 +1000,8 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
 
 ### Changed
 
+- Shepherd workers find distinct uint8 syndromes by comparing each detector row as a single byte string.
+  The order of the rows, predictions and error counts stay the same. See `benchmarks/bench_matching_rows.py`.
 - The numba kernels of the frame samplers load only when a draw needs them.
 - `Circuit` keeps the calls of `add_gate` and `add_gates` in flat arrays and makes the instruction objects when `Circuit.operations` is first read. Nothing changes in use. With the C++ extension a surface code memory circuit of distance 3 with 5,000 rounds builds in 150 ms instead of 346 ms and takes 19 MB instead of 65 MB. Without the extension the build takes as long as before
 - The package metadata names the three authors without their email addresses, so that PyPI's page shows Sohan Ghosh, Steven Nguyen and Adeeb Kabir. With addresses it showed only the first
