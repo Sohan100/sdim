@@ -242,9 +242,9 @@ def test_native_walk_gives_the_bytes_of_numba_for_every_isa(monkeypatch):
     cases = [(name, dem, shots, seed, packed) for name, dem in _walk_models().items()
              for shots in (0, 1, 63, 64, 65, 700) for seed in (0, 5)
              for packed in ((False, True) if dem.dimension == 2 else (False,))]
-    monkeypatch.setattr(dem_chain, "_native", lambda: None)
+    monkeypatch.setattr(_backend, "_native_chain", lambda: None)
     expected = [rows(dem, shots, seed, packed) for _, dem, shots, seed, packed in cases]
-    monkeypatch.setattr(dem_chain, "_native", lambda: Counted())
+    monkeypatch.setattr(_backend, "_native_chain", lambda: Counted())
     for isa in _backend.native_supported_isas():
         monkeypatch.setattr(_backend, "native_isa", lambda isa=isa: isa)
         calls[0] = 0
@@ -368,13 +368,60 @@ def test_calls_from_several_threads_take_turns():
     assert sorted(runs[r.tobytes()] for r in results) == list(range(0, len(det), 100))
 
 
-def test_a_call_that_raises_leaves_the_stream_where_it_was(monkeypatch):
+@pytest.mark.parametrize("q", [2, 7])
+def test_serial_native_draw_defers_python_walk_until_fired_lists(q):
+    from sdim import _backend
+    if _backend._native() is None:
+        pytest.skip("no native extension")
+    model = _reference_models()[f"d{q}"]
+    sampler = model.compile_sampler(5)
+    expected = model.compile_sampler(5)
+    packed = q == 2
+    first = sampler.sample(17, bit_packed=packed)
+    assert sampler._walk[0] is None
+    for got, want in zip(first, expected.sample(17, return_fired=True, bit_packed=packed)[:2]):
+        np.testing.assert_array_equal(got, want)
+    det, obs, fired = sampler.sample(300, return_fired=True)
+    ref_det, ref_obs, ref_fired = expected.sample(300, return_fired=True)
+    for got, want in zip((det, obs, *fired), (ref_det, ref_obs, *ref_fired)):
+        np.testing.assert_array_equal(got, want)
+    for got, want in zip(sampler.sample(256), expected.sample(256)):
+        np.testing.assert_array_equal(got, want)
+
+
+def test_large_native_draw_uses_the_current_number_of_workers(monkeypatch):
+    from sdim import _backend
+    if _backend._native() is None:
+        pytest.skip("no native extension")
+    model = _reference_models()["d7"]
+    sampler = model.compile_sampler(5)
+    monkeypatch.setattr(dem_module, "_thread_count", lambda: 1)
+    first = sampler.sample(17)
+    serial = sampler.sample(4096)
+    assert sampler._walk[0] is None
+    workers = []
+    run_tasks = dem_module._run_tasks
+
+    def record(task, n_tasks, n_threads):
+        workers.append(n_threads)
+        run_tasks(task, n_tasks, n_threads)
+
+    monkeypatch.setattr(dem_module, "_thread_count", lambda: 2)
+    monkeypatch.setattr(dem_module, "_run_tasks", record)
+    parallel = sampler.sample(4096)
+    assert 2 in workers
+    for a, b, c, want in zip(first, serial, parallel, model.sample(17 + 8192, seed=5)):
+        np.testing.assert_array_equal(np.concatenate([a, b, c]), want)
+
+
+@pytest.mark.parametrize("with_walk", [False, True])
+def test_a_call_that_raises_leaves_the_stream_where_it_was(monkeypatch, with_walk):
     dem = _reference_models()["d7"]
     det, obs = dem.sample(1000, seed=5)
     sampler = dem.compile_sampler(5)
     first = sampler.sample(100)
-    from sdim.dem_chain import ChainWalk
-    draw = ChainWalk.draw
+    cls, method = (type(sampler._chain()), "draw") if with_walk else (CompiledDemSampler, "_draw")
+    draw = getattr(cls, method)
     calls = []
 
     def interrupted(self, *args, **kwargs):
@@ -384,10 +431,10 @@ def test_a_call_that_raises_leaves_the_stream_where_it_was(monkeypatch):
             raise RuntimeError("interrupted")
         return draw(self, *args, **kwargs)
 
-    monkeypatch.setattr(ChainWalk, "draw", interrupted)
+    monkeypatch.setattr(cls, method, interrupted)
     with pytest.raises(RuntimeError, match="interrupted"):
         sampler.sample(600)
-    monkeypatch.setattr(ChainWalk, "draw", draw)
+    monkeypatch.setattr(cls, method, draw)
     rest = sampler.sample(900)
     np.testing.assert_array_equal(np.concatenate([first[0], rest[0]]), det)
     np.testing.assert_array_equal(np.concatenate([first[1], rest[1]]), obs)

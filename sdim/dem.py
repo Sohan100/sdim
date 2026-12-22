@@ -391,7 +391,7 @@ from ._dem_primality import (
     _MILLER_RABIN_EXACT,
 )
 from ._geometric import _skip_unit, log_keep as _log_keep
-from ._blocks import SMALL_BLOCKS as _SMALL_BLOCKS, block_rows, whole_rows
+from ._blocks import SMALL_BLOCKS as _SMALL_BLOCKS, block_rows, blocks_for, whole_rows
 from . import _backend
 from ._lazy_jit import _kernel, njit, thread_count as _thread_count
 from ._sampling import (_MAX_SAMPLE_DIMENSION, _SAMPLE_DTYPES, _bit_packed_rows, _check_bit_packed,
@@ -431,6 +431,10 @@ _MAX_PROB_DIST_ENTRIES = 10 ** 7
 # Compute unit-fault responses with one backward sweep (True) or by pushing every unit fault forward
 # to the end of the circuit (False). Both give the same model; the forward kernel is the reference.
 _BACKWARD = True
+
+
+def _sample_threads(blocks: int, shots: int, cost: float) -> int:
+    return _thread_count() if blocks > 1 and shots * cost > _SAMPLE_PARALLEL_WORK else 1
 
 
 def _run_tasks(task, n_tasks: int, n_threads: int) -> None:
@@ -3018,7 +3022,7 @@ class CompiledDemSampler:
                 self._arrays_made = _sampler_arrays(dem, flat)
         else:
             self._flat_made = []
-        # The chain walk of the model (sdim.dem_chain.ChainWalk), made on the first draw (see `_chain`).
+        # The Python walk wrapper, needed for parallel draws, fallback and fired lists (see `_chain`).
         self._walk = [None]
         # An int seed gives the same SeedSequence whenever it is made: the stream takes its key from
         # sdim._native and the fault-count draws make it on first use. Any other seed is made into one
@@ -3185,6 +3189,18 @@ class CompiledDemSampler:
             # stream's states or the ChainWalk object, and draws the same rows.
             if core.draw_block(block, det, obs, packed is not None, _backend.native_isa() or ""):
                 return block + 1
+        # A serial native draw needs only the core's existing plan, not the Python walk or JIT kernels.
+        if core is not None and self._walk[0] is None:
+            plan = core.chain()
+            shots = det.shape[0]
+            count = blocks_for(block, shots)
+            serial = plan is not None and _sample_threads(count, shots, core.cost) == 1
+            native = _backend._native_chain() if serial else None
+            if native is not None:
+                states = self._stream.states(block, count)
+                if native.chain_walk(plan, block, 0, count, states, det, obs, packed is not None,
+                                     _backend.native_isa(), warm):
+                    return block + count
         return self._chain().draw(self._stream, block, det, obs, packed is not None, warm)
 
     def sample(self, shots: int, return_fired: bool = False, *, postselect=None, bit_packed: bool = False):
@@ -4346,7 +4362,7 @@ def _draw_blocks(arrays: tuple, stream: _BlockStream, first: int, det, obs, axes
     shots = det.shape[0]
     n_chunks = -(-shots // _SAMPLE_CHUNK)
     states = stream.states(first, n_chunks)
-    n_threads = _thread_count() if n_chunks > 1 and shots * cost > _SAMPLE_PARALLEL_WORK else 1
+    n_threads = _sample_threads(n_chunks, shots, cost)
     n_tasks = min(n_chunks, n_threads * _SAMPLE_TASKS_PER_THREAD) if n_threads > 1 else 1
     native = _native_walk() if axes is None else None
     plan = None
@@ -4404,7 +4420,7 @@ def _draw_blocks_fired(arrays: tuple, fired_arrays: tuple, stream: _BlockStream,
     shots = det.shape[0]
     n_chunks = -(-shots // _SAMPLE_CHUNK)
     states = stream.states(first, n_chunks)
-    n_threads = _thread_count() if n_chunks > 1 and shots * cost > _SAMPLE_PARALLEL_WORK else 1
+    n_threads = _sample_threads(n_chunks, shots, cost)
     n_tasks = min(n_chunks, n_threads * _SAMPLE_TASKS_PER_THREAD) if n_threads > 1 else 1
     bounds = [n_chunks * i // n_tasks for i in range(n_tasks + 1)]
     parts = [None] * n_tasks
@@ -4448,7 +4464,7 @@ def _draw_blocks_sparse(arrays: tuple, fired_arrays: tuple, stream: _BlockStream
     shots = obs.shape[0]
     n_chunks = -(-shots // _SAMPLE_CHUNK)
     states = stream.states(first, n_chunks)
-    n_threads = _thread_count() if n_chunks > 1 and shots * cost > _SAMPLE_PARALLEL_WORK else 1
+    n_threads = _sample_threads(n_chunks, shots, cost)
     n_tasks = min(n_chunks, n_threads * _SAMPLE_TASKS_PER_THREAD) if n_threads > 1 else 1
     bounds = [n_chunks * i // n_tasks for i in range(n_tasks + 1)]
     parts = [None] * n_tasks

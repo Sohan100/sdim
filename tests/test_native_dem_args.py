@@ -139,7 +139,7 @@ def test_chain_walk_takes_what_sampler_arrays_makes(monkeypatch):
             took.append(native.chain_walk(*args))
             return took[-1]
 
-    monkeypatch.setattr(dem_chain, "_native", lambda: Counted())
+    monkeypatch.setattr(D._backend, "_native_chain", lambda: Counted())
     table = PauliTable(2, [[1, 0], [0, 1], [1, 1]], [0.2, 0.3, 0.1])
     empty = ErrorMechanism(0.0, [{0: 1}, {}], table=PauliTable(2, [], []))
     for d in (2, 3, 5):
