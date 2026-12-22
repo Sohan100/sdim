@@ -1565,15 +1565,22 @@ class DetectorErrorModel:
         Returns mech_prob (probability of each mechanism), n_gens (number of
         generators of each mechanism), sizes (number of entries of each
         generator), and ent_tgt / ent_val (targets, and coefficients reduced
-        mod q, of all entries, generator by generator, in dict order).
+        mod q, of all entries, generator by generator, in dict order). The
+        arrays of a model that holds a ModelStore are the store's, read-only.
 
         Raises:
             ValueError: If a target or coefficient is not an integer, or a
                 target is outside 0 .. num_detectors + num_observables - 1.
         """
-        mechs = self.mechanisms
         d = int(self.dimension)
         n_targets = int(self.num_detectors) + int(self.num_observables)
+        mechs = _held_mechanisms(self)
+        if type(mechs) is ModelStore:
+            top, low, high = mechs.ranges()
+            if top >= n_targets:
+                raise ValueError(self._bad_target_message(int(mechs.target[mechs.target >= n_targets][0])))
+            ent_val = mechs.coefficient if 0 <= low and high < d else np.remainder(mechs.coefficient, d)
+            return mechs.probability, np.diff(mechs.first), np.diff(mechs.offset), mechs.target, ent_val
         mech_prob = np.array([m.probability for m in mechs], dtype=np.float64)
         flat = _flat_generators(mechs)
         if flat is not None:
@@ -1642,8 +1649,8 @@ class DetectorErrorModel:
         Raises:
             ValueError: As `_tables`, or if a table has 2**32 rows or more.
         """
-        mechs = self.mechanisms
-        if not _any_table(mechs):
+        mechs = _held_mechanisms(self)
+        if type(mechs) is ModelStore or not _any_table(mechs):
             return None
         tabled = [i for i, m in enumerate(mechs) if m.table is not None]
         self._tables()
@@ -1882,7 +1889,7 @@ class DetectorErrorModel:
         nd = self.num_detectors
         det = _backend.output_zeros((shots, nd), dtype)
         obs = _backend.output_zeros((shots, self.num_observables), dtype)
-        if not self.mechanisms or shots == 0:
+        if not len(_held_mechanisms(self)) or shots == 0:
             return det, obs
         _draw_blocks(_sampler_arrays(self), _BlockStream(seed), 0, det, obs)
         return det, obs
@@ -1950,7 +1957,7 @@ class DetectorErrorModel:
             return _replay_arrays(n_gens, sizes, ent_tgt, ent_val, mech_table, tab_info, tab_coef, None)
 
         return _apply_fired(fired, _sample_dtype(dtype, self.dimension), d, self.num_detectors,
-                            self.num_observables, len(self.mechanisms), load)
+                            self.num_observables, len(_held_mechanisms(self)), load)
 
     def fault_count_distribution(self, *window: int, kmin: int | None = None, kmax: int | None = None):
         """
@@ -2381,6 +2388,14 @@ DetectorErrorModel.mechanisms = property(_get_mechanisms, _set_mechanisms, _del_
 def _held_mechanisms(dem):
     """The mechanisms of a model as it holds them, a ModelStore or a list: for their number, or to read the store."""
     return dem.__dict__["mechanisms"] if type(dem) is DetectorErrorModel else dem.mechanisms
+
+
+def _model_input(dem):
+    """What sdim._native's sampler set-up reads of a model: its list, or a ModelStore's columns (None without any)."""
+    held = _held_mechanisms(dem)
+    if type(held) is ModelStore:
+        return held.columns() if len(held) else None
+    return held if type(held) is list else None
 
 
 class FiredMechanisms(NamedTuple):
@@ -3055,11 +3070,11 @@ class CompiledDemSampler:
         self._arrays_made = None
         self._flat_made = None
         # Whether the sampler draws anything: the fast walk, or a model with mechanisms.
-        self._live = bool(fast or dem.mechanisms)
+        self._live = bool(fast or _held_mechanisms(dem))
         if fast:
             from .dem_fast import FastWalk
             self._fast = FastWalk(dem)
-        elif dem.mechanisms:
+        elif _held_mechanisms(dem):
             self._core = _native_sampler_core(dem, seed)
             if self._core is None:
                 flat = self._flat_made = []
@@ -4177,9 +4192,9 @@ def _native_sampler_plan(dem: DetectorErrorModel, d: int, flat: list | None = No
     packs otherwise (tables, probabilities or entries that are not Python floats and ints, a
     target out of range, a NaN), which then goes through its own steps.
     """
-    mechs = dem.mechanisms
+    mechs = _model_input(dem)
     n_targets = dem.num_detectors + dem.num_observables
-    if type(mechs) is not list or type(n_targets) is not int or not 0 <= n_targets < 1 << 62:
+    if mechs is None or type(n_targets) is not int or not 0 <= n_targets < 1 << 62:
         return None
     native = _backend._native()
     if native is None:
@@ -4210,10 +4225,10 @@ def _native_sampler_core(dem: DetectorErrorModel, seed):
     `_native_sampler_plan` is, and where the dimension is one `_sampler_arrays` raises on or the
     native walk is missing; the caller then takes `_sampler_arrays`' steps.
     """
-    mechs = dem.mechanisms
+    mechs = _model_input(dem)
     num_detectors, num_observables = dem.num_detectors, dem.num_observables
     d = dem.dimension
-    if (type(mechs) is not list or type(num_detectors) is not int or type(num_observables) is not int
+    if (mechs is None or type(num_detectors) is not int or type(num_observables) is not int
             or type(d) is not int or not 1 <= d <= _MAX_SAMPLE_DIMENSION
             or not 0 <= num_detectors + num_observables < 1 << 62 or num_detectors < 0 or num_observables < 0):
         return None
@@ -4260,9 +4275,9 @@ def _native_compiled_sampler(dem: DetectorErrorModel, seed: int, dtype):
     global _NATIVE_SAMPLER_CONTEXT
     d = dem.dimension
     dt = _sample_dtype(dtype, d)
-    mechs = dem.mechanisms
+    mechs = _model_input(dem)
     num_detectors, num_observables = dem.num_detectors, dem.num_observables
-    if (type(mechs) is not list or not mechs or type(num_detectors) is not int or type(num_observables) is not int
+    if (mechs is None or not mechs or type(num_detectors) is not int or type(num_observables) is not int
             or type(d) is not int or not 1 <= d <= _MAX_SAMPLE_DIMENSION
             or not 0 <= num_detectors + num_observables < 1 << 62 or num_detectors < 0 or num_observables < 0):
         return None
@@ -6502,9 +6517,9 @@ class _Compiled:
                 # The mechanisms below, made in one pass over the arrays.
                 out = native.dem_mechanisms(ErrorMechanism, _CLASS_NAME_LIST, d, merge,
                                             self.codes, self.channels, self.ir_index, self.q0, self.q1,
-                                            self.prob, pi, start, self.ptr, self.tgt, self.val)
+                                            self.prob, pi, start, self.ptr, self.tgt, self.val, store)
                 if out is not None:
-                    return out
+                    return ModelStore(*out) if store else out
         if has_table is None:
             has_table = _CODE_TABLE[np.array(self.codes, dtype=np.int64)]
         nonempty = np.diff(self.ptr) > 0

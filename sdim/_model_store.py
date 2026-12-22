@@ -10,6 +10,7 @@ from __future__ import annotations
 import numpy as np
 
 from . import _backend
+from ._gc import _gc_paused
 
 
 class ModelStore:
@@ -46,6 +47,10 @@ class ModelStore:
     def __len__(self) -> int:
         return len(self.probability)
 
+    def columns(self) -> tuple:
+        """The arrays that sdim._native's sampler set-up reads."""
+        return self.probability, self.first, self.offset, self.target, self.coefficient
+
     def materialize(self, fields: dict) -> list:
         """
         Puts the list of mechanisms in fields["mechanisms"] (a model's __dict__), in place of this
@@ -56,9 +61,11 @@ class ModelStore:
         made = self.made.get("list")
         if made is None:
             from .dem import ErrorMechanism
-            made = self.made.setdefault("list", _backend._native().model_mechanisms(
-                ErrorMechanism, self.probability, self.first, self.offset, self.target, self.coefficient,
-                self.source_first, self.source_rows, self.names, None))
+            with _gc_paused():
+                made = _backend._native().model_mechanisms(
+                    ErrorMechanism, self.probability, self.first, self.offset, self.target, self.coefficient,
+                    self.source_first, self.source_rows, self.names, None)
+            made = self.made.setdefault("list", made)
         if fields.get("mechanisms") is self:
             fields["mechanisms"] = made
         return made

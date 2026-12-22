@@ -206,3 +206,66 @@ def test_columns_that_do_not_fit_are_refused():
                       ("names", ()), ("names", ("\u00e9\u00e9",)), ("names", (3,)), ("tables", []), ("tables", ())]:
         with pytest.raises(ValueError):
             make(ErrorMechanism, **{**good, name: bad})
+
+
+@needs_native
+@pytest.mark.parametrize("q", PRIMES)
+def test_sampling_reads_the_arrays_and_makes_no_list(q):
+    reads = [lambda m: m.sample(500, seed=2), lambda m: m.sample(500, seed=2, dtype=np.int64),
+             lambda m: m.compile_sampler(seed=3).sample(400),
+             lambda m: m.compile_sampler(seed=3).sample(400, return_fired=True)[2],
+             lambda m: m.compile_sampler(seed=np.random.SeedSequence(3)).sample(40),
+             lambda m: m.compile_sampler(seed=3, fast=True).sample(400),
+             lambda m: m.compile_sampler(seed=3).sample_with_fault_count(2, 50)[:2],
+             lambda m: m.sample(500, seed=2, postselect=[0]),
+             lambda m: dem_module._sampler_arrays(m, [])[1],
+             lambda m: m._flatten()]
+    for merge in (True, False):
+        for read in reads:
+            model, listed = pair(q, 6, merge)
+            a, b = read(model), read(listed)
+            assert type(held(model)) is ModelStore
+            for x, y in zip(a, b, strict=True):
+                x, y = np.asarray(x), np.asarray(y)
+                assert x.dtype == y.dtype and x.shape == y.shape and x.tobytes() == y.tobytes()
+
+
+@needs_native
+def test_a_changed_model_is_checked_and_reduced_again():
+    for change in ({"num_observables": 0}, {"num_detectors": 3}, {"dimension": 3}, {"dimension": 2}):
+        model, listed = pair(5, 6)
+        for m in (model, listed):
+            m.__dict__.update(change)
+        for read in (lambda m: [a.tolist() for a in m.sample(200, seed=1)], lambda m: [a.tolist() for a in m._flatten()],
+                     lambda m: [a.tolist() for a in m.compile_sampler(seed=1).sample(9)]):
+            assert outcome(read, model) == outcome(read, listed)
+        assert type(held(model)) is ModelStore
+    # The arrays of a store stay as they are.
+    model, _ = pair(5, 6)
+    before = held(model).coefficient.tobytes()
+    model.dimension = 2
+    model._flatten()
+    assert held(model).coefficient.tobytes() == before
+
+
+@needs_native
+def test_reports_and_fault_counts_read_the_arrays():
+    from sdim.fault_count import _counted_mechanisms
+    from sdim.reports import _dem_part
+    model, listed = pair(3, 6)
+    assert _dem_part(model) == _dem_part(listed)
+    for a, b in zip(_counted_mechanisms(model), _counted_mechanisms(listed), strict=True):
+        assert a.tobytes() == b.tobytes() and a.dtype == b.dtype
+    assert type(held(model)) is ModelStore
+
+
+@needs_native
+@pytest.mark.parametrize("merge", [True, False])
+def test_every_way_to_build_a_model_gives_a_store(merge):
+    # The direct path, then the responses kept for a second build, then a circuit with too many
+    # calls for the direct path.
+    small, large = noisy_circuit(3, 4), noisy_circuit(3, 4, rounds=200)
+    for circuit in (small, small, small, large, large, large):
+        model = DetectorErrorModel.from_circuit(circuit, merge=merge)
+        assert type(held(model)) is ModelStore
+        assert model.mechanisms == dem_module._compile(circuit).mechanisms(merge)
