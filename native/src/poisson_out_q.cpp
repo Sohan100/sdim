@@ -20,7 +20,7 @@ namespace sdim_native {
 namespace {
 
 // Rows of up to this many bytes do not go around the caches.
-constexpr int64_t kShortRow = 512;
+[[maybe_unused]] constexpr int64_t kShortRow = 512;
 
 template <class From, class T>
 void widen_plain(const From* row, int64_t n, T* out, bool) {

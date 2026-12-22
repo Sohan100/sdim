@@ -268,6 +268,29 @@ def test_the_native_builder_gives_the_plan_of_the_numba_builder(q):
         _assert_equal_plans(_native_plan(_flat(dem), q, native.width), numba)
 
 
+def test_the_native_builder_reduces_every_shape_of_generators():
+    # The builder keeps the reduced form of small generators with the values 1 and -1 by their shape, for one q at a time.
+    # There are more shapes here than it keeps, rows that cancel, and values and sizes that have no shape.
+    if _native() is None:
+        return
+    rng = random.Random(8)
+    for q in (3, 5, 3, 7, 65537, 2147483629, 3):
+        mechanisms = []
+        for i in range(2000):
+            targets = rng.sample(range(40), rng.choice((2, 3, 4, 9)))
+            values = (1, q - 1) if i % 8 else (1, q - 1, 2 % q, 0, -1, q + 1)
+            rows = [{t: rng.choice(values) for t in rng.sample(targets, rng.randint(0, min(3, len(targets))))}
+                    for _ in range(rng.randint(1, 5))]
+            mechanisms.append(ErrorMechanism(rng.choice((0.001, 0.002, 0.3)), rows))
+        native, numba = _plans(DetectorErrorModel(q, 38, 2, mechanisms))
+        _assert_equal_plans(native, numba)
+        _assert_equal_plans(_native_plan(_flat(DetectorErrorModel(q, 38, 2, mechanisms)), q, 40), numba)
+        # The last target is outside the model.
+        assert _native_plan([ErrorMechanism(0.1, [{0: 1, 39: 1}])], q, 40) is not None
+        assert _native_plan([ErrorMechanism(0.1, [{0: 1, 40: 1}])], q, 40) is None
+        assert _native_plan([ErrorMechanism(0.1, [{0: 1, -1: 1}])], q, 40) is None
+
+
 def _flat(dem):
     """The mechanisms of a model as the flat arrays of the native builder, coefficients as they are."""
     generators = [g for m in dem.mechanisms for g in m.generators]
@@ -666,17 +689,19 @@ def test_every_kind_of_seed_gives_the_key_of_its_seed_sequence():
             EventStream(dem, bad)
 
 
-def test_a_few_shots_next_to_whole_tiles_on_other_threads(monkeypatch):
+@pytest.mark.parametrize("q", [2, 3, 257, 65537])
+def test_a_few_shots_next_to_whole_tiles_on_other_threads(monkeypatch, q):
     # One thread draws the last shots of the first tile alone while the others make the count tables. The model has many
     # events in few blocks of the same mean, so the tables are done first.
     monkeypatch.setattr("sdim._poisson_kernel._THREAD_NS", 1)
-    dem = DetectorErrorModel(2, 59, 1, [ErrorMechanism(0.02, [{i % 60: 1}]) for i in range(40000)])
+    dem = DetectorErrorModel(q, 59, 1, [ErrorMechanism(0.02, [{i % 60: 1 + i % (q - 1)}]) for i in range(40000)])
+    dtype = np.uint8 if q < 256 else np.uint32
     made = build.build_plan(dem, False)
     want = EventStream(dem, 3).rows(4 * 1024)[1000:]
     for _ in range(20):
         stream = EventStream(dem, 3, plan=made)
         stream._next = 1000
-        det, obs = stream.sample(len(want), np.uint8, threads=4)
+        det, obs = stream.sample(len(want), dtype, threads=4)
         assert np.array_equal(np.hstack((det, obs)), want)
 
 
