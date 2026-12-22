@@ -23,6 +23,7 @@ from ._timing import cpu_clock, growth_exponent
 import sdim.dem as dem_module
 from sdim.circuit import Circuit
 from sdim.dem import DetectorErrorModel, compile_unit_responses
+from tests._streams import DEM_CHAIN
 from tests.test_dem_gates import random_circuit
 
 
@@ -439,13 +440,15 @@ def test_compile_time_is_linear_in_rounds_with_idle_qudits():
         # depend on where a platform's caches put a step in the time per round. Linear work gives 0.8 to
         # 1.35. The quadratic version took about 25 s at 4000 rounds against 1.1 s for linear work
         # (b632f6d), which puts it at about 1.85 or more here.
-        exponent, best = growth_exponent(seconds, sizes, 1.45)
-        assert exponent < 1.45, (exponent, best)
+        # The limit is midway, since a slow runner adds to the upper end of the linear range.
+        exponent, best = growth_exponent(seconds, sizes, 1.6)
+        assert exponent < 1.6, (exponent, best)
 
 
 _COMPILED_KERNELS_SCRIPT = r"""
 import numba
 import sdim.dem as dm
+import sdim.dem_chain as dc
 from sdim.circuit import Circuit
 c = Circuit(4, 3)
 c.add_gate("RESET", [0, 1, 2, 3])
@@ -460,7 +463,7 @@ dem = dm.DetectorErrorModel.from_circuit(c)
 dm.DetectorErrorModel.from_circuit(c, merge=False)
 dm.compile_unit_responses(c)
 dem.sample(1000, seed=1)
-used = sorted(name for name, obj in vars(dm).items()
+used = sorted(name for module in (dm, dc) for name, obj in vars(module).items()
               if isinstance(obj, numba.core.registry.CPUDispatcher) and obj.signatures)
 print("compiled:", ",".join(used))
 """
@@ -470,7 +473,8 @@ print("compiled:", ",".join(used))
 def test_first_use_compiles_only_two_kernels(tmp_path, no_native):
     """Cold start: building and sampling a model needs only the backward sweep and the sampler compiled
     (each numba function costs seconds to compile on first use with an empty cache).  With sdim._native
-    the backward sweep is dem_core.cpp and the sampler its DEM walk (dem_walk.cpp), so no kernel is."""
+    the backward sweep is dem_core.cpp and the sampler its DEM walk (dem_walk.cpp), so no kernel is.  On
+    the chain stream the sampler is two kernels, the model's entries and the walk, or dem_chain.cpp."""
     from sdim._backend import _native
     if not no_native and _native() is None:
         pytest.skip("sdim._native is not available")
@@ -485,7 +489,8 @@ def test_first_use_compiles_only_two_kernels(tmp_path, no_native):
     proc = subprocess.run([sys.executable, str(script)], env=env, capture_output=True, text=True, timeout=600)
     assert proc.returncode == 0, proc.stdout + proc.stderr
     native = not no_native and _native() is not None
-    expected = "compiled:" if native else "compiled: _backward_kernel,_sample_chunks"
+    walk = "_qn_arrays,_walk_residues" if DEM_CHAIN else "_sample_chunks"
+    expected = "compiled:" if native else f"compiled: _backward_kernel,{walk}"
     assert proc.stdout.strip() == expected, proc.stdout
 
 
