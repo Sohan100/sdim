@@ -194,10 +194,12 @@ def test_seeded_outputs_of_new_processes():
         [root] + [p for p in [os.environ.get("PYTHONPATH")] if p]))
     env.pop("SDIM_NO_NATIVE", None)
     runs = []
-    for extra in ({}, {"SDIM_NO_NATIVE": "1"}):
+    # The kernel's AVX2 version where the CPU has it, its baseline one, and numba's.
+    env.pop("SDIM_NATIVE_ISA", None)
+    for extra in ({}, {"SDIM_NATIVE_ISA": _backend._native().supported_isas()[0]}, {"SDIM_NO_NATIVE": "1"}):
         out = subprocess.run([sys.executable, "-c", _SEEDED], env=dict(env, **extra), capture_output=True, text=True,
                              timeout=900)
         assert out.returncode == 0, out.stderr
         runs.append(out.stdout.splitlines())
-    assert runs[0][-1] == "False" and runs[1][-1] == "True"
-    assert runs[0][:-1] == runs[1][:-1]
+    assert [run[-1] for run in runs] == ["False", "False", "True"]
+    assert runs[0][:-1] == runs[1][:-1] == runs[2][:-1]

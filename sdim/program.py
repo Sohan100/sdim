@@ -922,7 +922,7 @@ def _run_frame_ops(*args):
         lazy = args[-1]
         constants = _sdim_module("frame_packed")._draw_constants() if lazy else ()
         try:
-            if native.frame_ops(*args, constants) is not None:
+            if native.frame_ops(*args, constants, _backend.native_isa()) is not None:
                 return
         except TypeError:
             # An array of a type or layout the extension has no version for: the numba kernel

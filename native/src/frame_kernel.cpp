@@ -5,11 +5,13 @@
 #include "frame_kernel.hpp"
 
 #include <nanobind/ndarray.h>
+#include <nanobind/stl/string.h>
 
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <string>
 
 #include "frame_events_shared.hpp"
 
@@ -73,7 +75,7 @@ inline i64 below(Rng& rng, i64 n) {
 }
 
 // sdim.program._rng_fill_below: the accepted draws are those of below().
-inline void fill_below(Rng& state, i64 n, i64* row, i64 width) {
+SDIM_FE_INLINE void fill_below(Rng& state, i64 n, i64* row, i64 width) {
     Rng rng = state;
     const std::uint64_t nn = static_cast<std::uint64_t>(n);
     const std::uint64_t threshold = (0x100000000ull - nn) % nn;
@@ -86,13 +88,13 @@ inline void fill_below(Rng& state, i64 n, i64* row, i64 width) {
     state = rng;
 }
 
-inline void add_mod(i64* row, const i64* values, i64 d, i64 width) {
+SDIM_FE_INLINE void add_mod(i64* row, const i64* values, i64 d, i64 width) {
     for (i64 s = 0; s < width; ++s) {
         const i64 v = row[s] + values[s];
         row[s] = v >= d ? v - d : v;
     }
 }
-inline void sub_mod(i64* row, const i64* values, i64 d, i64 width) {
+SDIM_FE_INLINE void sub_mod(i64* row, const i64* values, i64 d, i64 width) {
     for (i64 s = 0; s < width; ++s) {
         const i64 v = row[s] - values[s];
         row[s] = v < 0 ? v + d : v;
@@ -227,13 +229,174 @@ bool load_tables(const nb::tuple& constants, LogTables& T) {
     return nb::try_cast(constants[5], T.ln2) && nb::try_cast(constants[6], T.ln2_lo);
 }
 
+// What the op loop reads besides the frame.
+template <class R>
+struct Loop {
+    const i64 *op, *qa, *qb, *pa, *pb, *zf;
+    const bool* z_live0;
+    i64 num_live, start, end, block, first, last, shots;
+    R* out;
+    i64 width_records;
+    const i64* noise;
+    i64 columns, parts;
+    bool lazy;
+};
+
+// The blocks and ops of _frame_ops.
+template <class R>
+SDIM_FE_INLINE void run_loop(Frame& F, const Loop<R>& L) {
+    const i64 d = F.d, n = F.n, cap = F.width_cap;
+    for (i64 col0 = L.first; col0 < L.last;) {
+        i64 width;
+        if (L.lazy) {
+            width = std::min(L.block, L.last - col0);
+            std::fill_n(F.x, n * cap, 0);
+            for (std::size_t q = 0; q < static_cast<std::size_t>(L.num_live); ++q)
+                if (L.z_live0[q]) fill_below(F.rng, d, F.zr(static_cast<i64>(q)), width);
+        } else {
+            width = L.last - col0;
+        }
+        for (i64 i = L.start; i < L.end; ++i) {
+            const i64 g = L.op[i], a = L.qa[i], f = L.zf[i];
+            switch (g) {
+                case 9: {  // CNOT
+                    const i64 b = L.qb[i];
+                    add_mod(F.xr(b), F.xr(a), d, width);
+                    if (f & kZA) sub_mod(F.zr(a), F.zr(b), d, width);
+                    break;
+                }
+                case 10: {
+                    const i64 b = L.qb[i];
+                    sub_mod(F.xr(b), F.xr(a), d, width);
+                    if (f & kZA) add_mod(F.zr(a), F.zr(b), d, width);
+                    break;
+                }
+                case 17:
+                case 18: {
+                    const i64 b = L.qb[i], k = L.pa[i];
+                    if (L.lazy) {
+                        const i64 mode = F.modes[k];
+                        if (mode == kNever || (mode == kGeometric && F.next_hit[k] >= col0 + width)) break;
+                        F.lazy_noise(k, a, b, f, width, col0, L.shots);
+                    } else {
+                        for (i64 c = 0; c < (g == 18 ? 4 : 2); ++c) {
+                            const i64 q = c < 2 ? a : b;
+                            i64* row;
+                            if (c % 2 == 0) row = F.xr(q);
+                            else if (f & (c == 1 ? kZA : kZB)) row = F.zr(q);
+                            else continue;
+                            const i64* w_ = L.noise + (k * L.columns) * L.parts + c;
+                            for (i64 sh = 0; sh < width; ++sh) {
+                                i64 w = w_[sh * L.parts];
+                                if (w < 0 || w >= d) {
+                                    w %= d;
+                                    if (w < 0) w += d;
+                                }
+                                add_one(row, sh, w, d);
+                            }
+                        }
+                    }
+                    break;
+                }
+                case 14:
+                case 15:
+                case 16: {
+                    i64* row = g == 15 ? F.zr(a) : F.xr(a);
+                    R* rec = L.out + L.pa[i] * L.width_records + (col0 - L.first);
+                    for (i64 sh = 0; sh < width; ++sh) rec[sh] = static_cast<R>(row[sh]);
+                    if (g == 15) {
+                        if (L.lazy) fill_below(F.rng, d, F.xr(a), width);
+                    } else {
+                        if (g == 16) std::fill_n(row, width, 0);
+                        if (L.lazy && (f & kZA)) fill_below(F.rng, d, F.zr(a), width);
+                    }
+                    break;
+                }
+                case 5:
+                case 6: {
+                    i64 *xr = F.xr(a), *zr = F.zr(a);
+                    const bool keep = (f & kZA) != 0;
+                    if (g == 5) {
+                        for (i64 sh = 0; sh < width; ++sh) {
+                            const i64 t = xr[sh], v = zr[sh];
+                            xr[sh] = v != 0 ? d - v : 0;
+                            if (keep) zr[sh] = t;
+                        }
+                    } else {
+                        for (i64 sh = 0; sh < width; ++sh) {
+                            const i64 t = xr[sh];
+                            xr[sh] = zr[sh];
+                            if (keep) zr[sh] = t != 0 ? d - t : 0;
+                        }
+                    }
+                    break;
+                }
+                case 7:
+                    if (f & kZA) add_mod(F.zr(a), F.xr(a), d, width);
+                    break;
+                case 8:
+                    if (f & kZA) sub_mod(F.zr(a), F.xr(a), d, width);
+                    break;
+                case 11: {
+                    const i64 b = L.qb[i];
+                    if (f & kZB) add_mod(F.zr(b), F.xr(a), d, width);
+                    if (f & kZA) add_mod(F.zr(a), F.xr(b), d, width);
+                    break;
+                }
+                case 12: {
+                    const i64 b = L.qb[i];
+                    if (f & kZB) sub_mod(F.zr(b), F.xr(a), d, width);
+                    if (f & kZA) sub_mod(F.zr(a), F.xr(b), d, width);
+                    break;
+                }
+                case 13: {
+                    const i64 b = L.qb[i];
+                    if (a != b) {
+                        std::swap_ranges(F.xr(a), F.xr(a) + width, F.xr(b));
+                        std::swap_ranges(F.zr(a), F.zr(a) + width, F.zr(b));
+                    }
+                    break;
+                }
+                case 22: {
+                    const i64 ma = L.pa[i];
+                    i64* xr = F.xr(a);
+                    for (i64 sh = 0; sh < width; ++sh) xr[sh] = xr[sh] * ma % d;
+                    if (f & kZA) {
+                        const i64 mi = L.pb[i];
+                        i64* zr = F.zr(a);
+                        for (i64 sh = 0; sh < width; ++sh) zr[sh] = zr[sh] * mi % d;
+                    }
+                    break;
+                }
+                default:
+                    break;
+            }
+        }
+        col0 += width;
+    }
+}
+
+template <class R>
+void run_baseline(Frame& F, const Loop<R>& L) {
+    run_loop(F, L);
+}
+
+#if defined(SDIM_FE_X86)
+// The same code with AVX2, whose 64-bit compares let the row loops vectorize.
+template <class R>
+SDIM_FE_TARGET("avx2")
+void run_avx2(Frame& F, const Loop<R>& L) {
+    run_loop(F, L);
+}
+#endif
+
 template <class R>
 nb::object frame_ops(IV op, IV qa, IV qb, IV pa, IV pb, IV zf, i64 start, i64 end, i64 d, Array<i64, 2> x,
                      Array<i64, 2> z, Array<const bool, 1> z_live0, i64 block, Array<R, 2> records, i64 first, i64 last,
                      i64 shots, Array<const i64, 3> noise, IV kinds, IV modes, Array<const double, 1> log_q,
                      Array<i64, 1> next_hit, IV cdf_offset, Array<const double, 1> cdf_data, i64 cdf_len,
                      IV table_offset, IV table_size, Array<const double, 1> table_cdf, Array<const i64, 2> table_exponents,
-                     Array<std::uint64_t, 1> state, bool lazy, nb::tuple constants) {
+                     Array<std::uint64_t, 1> state, bool lazy, nb::tuple constants, const std::string& isa) {
     const i64 m = static_cast<i64>(op.shape(0)), n = static_cast<i64>(x.shape(0)), cap = static_cast<i64>(x.shape(1));
     // The bounds of everything the loop indexes.
     if (static_cast<i64>(qa.shape(0)) != m || static_cast<i64>(qb.shape(0)) != m ||
@@ -308,136 +471,21 @@ nb::object frame_ops(IV op, IV qa, IV qb, IV pa, IV pb, IV zf, i64 start, i64 en
     F.rng = Rng{s[0], s[1], s[2], s[3]};
     R* const out = records.data();
     const i64 columns = static_cast<i64>(noise.shape(1)), parts = static_cast<i64>(noise.shape(2));
+    Loop<R> loop{op.data(), qa.data(), qb.data(), pa.data(), pb.data(), zf.data(), z_live0.data(),
+                 static_cast<i64>(z_live0.shape(0)), start, end, block, first, last, shots, out, width_records,
+                 noise.data(), columns, parts, lazy};
+#if defined(SDIM_FE_X86)
+    const bool wide = isa == "avx2" || isa == "avx512";
+    if (wide && !isa_supported(Isa::avx2)) return nb::none();
+#endif
     {
         nb::gil_scoped_release release;
-        for (i64 col0 = first; col0 < last;) {
-            i64 width;
-            if (lazy) {
-                width = std::min(block, last - col0);
-                std::fill_n(F.x, n * cap, 0);
-                for (std::size_t q = 0; q < z_live0.shape(0); ++q)
-                    if (z_live0.data()[q]) fill_below(F.rng, d, F.zr(static_cast<i64>(q)), width);
-            } else {
-                width = last - col0;
-            }
-            for (i64 i = start; i < end; ++i) {
-                const i64 g = op.data()[i], a = qa.data()[i], f = zf.data()[i];
-                switch (g) {
-                    case 9: {  // CNOT
-                        const i64 b = qb.data()[i];
-                        add_mod(F.xr(b), F.xr(a), d, width);
-                        if (f & kZA) sub_mod(F.zr(a), F.zr(b), d, width);
-                        break;
-                    }
-                    case 10: {
-                        const i64 b = qb.data()[i];
-                        sub_mod(F.xr(b), F.xr(a), d, width);
-                        if (f & kZA) add_mod(F.zr(a), F.zr(b), d, width);
-                        break;
-                    }
-                    case 17:
-                    case 18: {
-                        const i64 b = qb.data()[i], k = pa.data()[i];
-                        if (lazy) {
-                            const i64 mode = F.modes[k];
-                            if (mode == kNever || (mode == kGeometric && F.next_hit[k] >= col0 + width)) break;
-                            F.lazy_noise(k, a, b, f, width, col0, shots);
-                        } else {
-                            for (i64 c = 0; c < (g == 18 ? 4 : 2); ++c) {
-                                const i64 q = c < 2 ? a : b;
-                                i64* row;
-                                if (c % 2 == 0) row = F.xr(q);
-                                else if (f & (c == 1 ? kZA : kZB)) row = F.zr(q);
-                                else continue;
-                                const i64* w_ = noise.data() + (k * columns) * parts + c;
-                                for (i64 sh = 0; sh < width; ++sh) {
-                                    i64 w = w_[sh * parts];
-                                    if (w < 0 || w >= d) {
-                                        w %= d;
-                                        if (w < 0) w += d;
-                                    }
-                                    add_one(row, sh, w, d);
-                                }
-                            }
-                        }
-                        break;
-                    }
-                    case 14:
-                    case 15:
-                    case 16: {
-                        i64* row = g == 15 ? F.zr(a) : F.xr(a);
-                        R* rec = out + pa.data()[i] * width_records + (col0 - first);
-                        for (i64 sh = 0; sh < width; ++sh) rec[sh] = static_cast<R>(row[sh]);
-                        if (g == 15) {
-                            if (lazy) fill_below(F.rng, d, F.xr(a), width);
-                        } else {
-                            if (g == 16) std::fill_n(row, width, 0);
-                            if (lazy && (f & kZA)) fill_below(F.rng, d, F.zr(a), width);
-                        }
-                        break;
-                    }
-                    case 5:
-                    case 6: {
-                        i64 *xr = F.xr(a), *zr = F.zr(a);
-                        const bool keep = (f & kZA) != 0;
-                        if (g == 5) {
-                            for (i64 sh = 0; sh < width; ++sh) {
-                                const i64 t = xr[sh], v = zr[sh];
-                                xr[sh] = v != 0 ? d - v : 0;
-                                if (keep) zr[sh] = t;
-                            }
-                        } else {
-                            for (i64 sh = 0; sh < width; ++sh) {
-                                const i64 t = xr[sh];
-                                xr[sh] = zr[sh];
-                                if (keep) zr[sh] = t != 0 ? d - t : 0;
-                            }
-                        }
-                        break;
-                    }
-                    case 7:
-                        if (f & kZA) add_mod(F.zr(a), F.xr(a), d, width);
-                        break;
-                    case 8:
-                        if (f & kZA) sub_mod(F.zr(a), F.xr(a), d, width);
-                        break;
-                    case 11: {
-                        const i64 b = qb.data()[i];
-                        if (f & kZB) add_mod(F.zr(b), F.xr(a), d, width);
-                        if (f & kZA) add_mod(F.zr(a), F.xr(b), d, width);
-                        break;
-                    }
-                    case 12: {
-                        const i64 b = qb.data()[i];
-                        if (f & kZB) sub_mod(F.zr(b), F.xr(a), d, width);
-                        if (f & kZA) sub_mod(F.zr(a), F.xr(b), d, width);
-                        break;
-                    }
-                    case 13: {
-                        const i64 b = qb.data()[i];
-                        if (a != b) {
-                            std::swap_ranges(F.xr(a), F.xr(a) + width, F.xr(b));
-                            std::swap_ranges(F.zr(a), F.zr(a) + width, F.zr(b));
-                        }
-                        break;
-                    }
-                    case 22: {
-                        const i64 ma = pa.data()[i];
-                        i64* xr = F.xr(a);
-                        for (i64 sh = 0; sh < width; ++sh) xr[sh] = xr[sh] * ma % d;
-                        if (f & kZA) {
-                            const i64 mi = pb.data()[i];
-                            i64* zr = F.zr(a);
-                            for (i64 sh = 0; sh < width; ++sh) zr[sh] = zr[sh] * mi % d;
-                        }
-                        break;
-                    }
-                    default:
-                        break;
-                }
-            }
-            col0 += width;
-        }
+#if defined(SDIM_FE_X86)
+        if (wide)
+            run_avx2(F, loop);
+        else
+#endif
+            run_baseline(F, loop);
     }
     s[0] = F.rng.s0;
     s[1] = F.rng.s1;
@@ -501,7 +549,7 @@ void bind_frame_kernel(nb::module_& m) {
               "noise"_a.noconvert(), "kinds"_a.noconvert(), "modes"_a.noconvert(), "log_q"_a.noconvert(),
               "next_hit"_a.noconvert(), "cdf_offset"_a.noconvert(), "cdf_data"_a.noconvert(), "cdf_len"_a,
               "table_offset"_a.noconvert(), "table_size"_a.noconvert(), "table_cdf"_a.noconvert(),
-              "table_exponents"_a.noconvert(), "rng"_a.noconvert(), "lazy"_a, "constants"_a);
+              "table_exponents"_a.noconvert(), "rng"_a.noconvert(), "lazy"_a, "constants"_a, "isa"_a);
     };
     bind(&frame_ops<std::int32_t>);
     bind(&frame_ops<std::int64_t>);
