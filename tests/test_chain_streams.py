@@ -29,6 +29,7 @@ def _files():
 
 
 def _environment(frame: str, dem: str) -> dict:
+    """The environment of a process with the two switches, which imports the sdim that this one does."""
     env = dict(os.environ, SDIM_FRAME_CHAIN=frame, SDIM_DEM_CHAIN=dem)
     source = os.path.dirname(os.path.dirname(os.path.abspath(sdim.__file__)))
     env["PYTHONPATH"] = os.pathsep.join([source] + [p for p in [env.get("PYTHONPATH")] if p])
@@ -40,8 +41,8 @@ def _environment(frame: str, dem: str) -> dict:
 @pytest.mark.skipif(DEM_CHAIN, reason="this run has the chain stream on")
 @pytest.mark.parametrize("name", _files())
 def test_file_passes_on_the_chain_streams(name):
-    result = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
-                             os.path.join(_TESTS_DIR, name)],
+    result = subprocess.run([sys.executable, "-P", "-m", "pytest", "-q", "-p", "no:cacheprovider",
+                             "--import-mode=append", os.path.join(_TESTS_DIR, name)],
                             env=_environment("1", "1"), cwd=_ROOT, capture_output=True, text=True, timeout=1800)
     assert result.returncode == 0, result.stdout[-6000:] + result.stderr[-2000:]
     assert " passed" in result.stdout
@@ -71,7 +72,7 @@ def test_each_switch_changes_its_own_stream_only():
     out = {}
     for frame in ("0", "1"):
         for dem in ("0", "1"):
-            result = subprocess.run([sys.executable, "-c", _SEEDED], env=_environment(frame, dem), cwd=_ROOT,
+            result = subprocess.run([sys.executable, "-P", "-c", _SEEDED], env=_environment(frame, dem), cwd=_ROOT,
                                     capture_output=True, text=True, timeout=600)
             assert result.returncode == 0, result.stderr
             out[frame + dem] = result.stdout.split()

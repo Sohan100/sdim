@@ -1,5 +1,5 @@
 """
-The blocks of a stream of the DEM sampler (`sdim.dem_chain`): block 0 holds shot 0, block b in
+The blocks of the DEM sampler's chain stream (`sdim.dem_chain`): block 0 holds shot 0, block b in
 1 .. 8 holds the 2**(b - 1) shots from 2**(b - 1), and block b >= 9 the 256 shots from 256 (b - 8).
 A module of its own, so that sdim.dem reads the block sizes without importing the walk.
 """
