@@ -15,6 +15,7 @@
 #include <string_view>
 #include <vector>
 
+#include "numpy_out.hpp"
 #include "text_write.hpp"
 
 namespace nb = nanobind;
@@ -112,6 +113,9 @@ nb::object made_int(std::vector<nb::object>& made, int64_t value) {
     return slot;
 }
 
+// The dimensions and targets below these can go into a ModelStore.
+constexpr int64_t kStoreDimension = int64_t{1} << 31, kStoreTargets = int64_t{1} << 26;
+
 struct Table {
     std::string name;
     nb::object table, probability;
@@ -134,11 +138,19 @@ struct Reader {
     // The floats of the last few distinct probability texts: a model repeats a handful over its lines.
     struct Parsed {
         std::string_view text;
-        nb::object value;
+        nb::object made;
+        double value;
     };
     std::vector<Parsed> parsed;
     std::size_t next_parsed = 0;
     std::vector<std::pair<int64_t, int64_t>> entries;
+    // Whether the mechanisms go into the arrays of a sdim._model_store.ModelStore, whose sources are
+    // the UTF-8 bytes source_first[i] .. source_first[i + 1] - 1 of source_text, and not into the list.
+    // A model that a store does not hold sets no_store, and is read again into the list.
+    bool arrays = false, no_store = false;
+    std::vector<double> probabilities;
+    std::vector<int64_t> first{0}, offset{0}, entry_target, entry_value, source_first{0};
+    std::vector<uint8_t> source_text;
 
     // Targets ascend in the text sdim writes, so an earlier entry is looked for only once one does not.
     int64_t last_target = -1;
@@ -173,13 +185,18 @@ struct Reader {
         return true;
     }
 
-    // One generator, or an invalid object for a bad target.
-    nb::object generator(std::string_view chunk) {
+    // Reads one generator into `entries`; false for a bad target.
+    bool read_generator(std::string_view chunk) {
         entries.clear();
         last_target = -1;
         ascending = true;
         for (std::string_view rest = chunk, item = token(rest); !item.empty(); item = token(rest))
-            if (!target(item)) return nb::object();
+            if (!target(item)) return false;
+        return true;
+    }
+
+    // The dict of `entries`, without those that are 0.
+    nb::object generator() {
         nb::object out = steal_checked(PyDict_New());
         for (const auto& [t, v] : entries) {
             if (!v) continue;
@@ -190,20 +207,52 @@ struct Reader {
         return out;
     }
 
-    // The float of the text between "ERROR(" and ")" if it is one in [0, 1], else an invalid object.
-    nb::object probability_value(std::string_view text) {
-        for (const Parsed& seen : parsed)
-            if (seen.text == text) return seen.value;
-        double p;
-        if (!probability_of(text, p) || !(p >= 0.0 && p <= 1.0)) return nb::object();
-        nb::object value = steal_checked(PyFloat_FromDouble(p));
-        if (parsed.size() < 16) {
-            parsed.push_back({text, value});
-        } else {
-            parsed[next_parsed] = {text, value};
-            next_parsed = (next_parsed + 1) % parsed.size();
+    // Puts `entries` in the arrays, without those that are 0.
+    void store_generator() {
+        for (const auto& [t, v] : entries) {
+            if (!v) continue;
+            if (t >= kStoreTargets) no_store = true;
+            entry_target.push_back(t);
+            entry_value.push_back(v);
         }
-        return value;
+        if (offset.back() != static_cast<int64_t>(entry_target.size()))
+            offset.push_back(static_cast<int64_t>(entry_target.size()));
+    }
+
+    // The number of the text between "ERROR(" and ")" if it is one in [0, 1], else null.
+    const Parsed* probability_value(std::string_view text) {
+        for (const Parsed& seen : parsed)
+            if (seen.text == text) return &seen;
+        double p;
+        if (!probability_of(text, p) || !(p >= 0.0 && p <= 1.0)) return nullptr;
+        nb::object made = arrays ? nb::object() : steal_checked(PyFloat_FromDouble(p));
+        if (parsed.size() < 16) {
+            parsed.push_back({text, made, p});
+            return &parsed.back();
+        }
+        Parsed& slot = parsed[next_parsed];
+        slot = {text, made, p};
+        next_parsed = (next_parsed + 1) % parsed.size();
+        return &slot;
+    }
+
+    // The "|" of the generators after "ERROR(...)", read into the arrays.
+    bool store_mechanism(std::string_view rest, double p, std::string_view source) {
+        any_mechanism = true;
+        for (std::size_t start = 0;;) {
+            const std::size_t bar = rest.find('|', start);
+            if (!read_generator(rest.substr(start, bar == std::string_view::npos ? bar : bar - start))) return false;
+            store_generator();
+            if (bar == std::string_view::npos) break;
+            start = bar + 1;
+        }
+        const auto generators = static_cast<int64_t>(offset.size()) - 1;
+        if (generators == first.back()) return true;     // read_from_file drops it
+        first.push_back(generators);
+        probabilities.push_back(p);
+        source_text.insert(source_text.end(), source.begin(), source.end());
+        source_first.push_back(static_cast<int64_t>(source_text.size()));
+        return true;
     }
 
     bool mechanism(std::string_view code, std::string_view source) {
@@ -214,9 +263,11 @@ struct Reader {
             const std::string_view inside = code.substr(6);
             const std::size_t closed = inside.find(')');
             if (closed == std::string_view::npos) return false;
-            probability = probability_value(inside.substr(0, closed));
-            if (!probability.is_valid()) return false;
+            const Parsed* found = probability_value(inside.substr(0, closed));
+            if (found == nullptr) return false;
             rest = inside.substr(closed + 1);
+            if (arrays) return store_mechanism(rest, found->value, source);
+            probability = found->made;
         } else {
             const std::string_view inside = code.substr(6);
             const std::size_t closed = inside.find(']');
@@ -237,8 +288,8 @@ struct Reader {
             std::string_view chunk = rest.substr(start, bar == std::string_view::npos ? bar : bar - start);
             if (table && strip(chunk) == "0") chunk = std::string_view();
             ++chunks;
-            nb::object g = generator(chunk);
-            if (!g.is_valid()) return false;
+            if (!read_generator(chunk)) return false;
+            nb::object g = generator();
             if (table || PyDict_GET_SIZE(g.ptr())) PyList_SET_ITEM(generators.ptr(), kept++, g.release().ptr());
             if (bar == std::string_view::npos) break;
             start = bar + 1;
@@ -298,6 +349,7 @@ struct Reader {
                 if (value < 2) return false;
                 on_dimension(number, value);
                 dimension = value;
+                if (dimension >= kStoreDimension) no_store = true;
             } else if (head == "DETECTORS") {
                 if (value > (int64_t{1} << 40)) return false;
                 num_detectors = value;
@@ -313,6 +365,8 @@ struct Reader {
             return true;
         }
         if (head == "TABLE") {
+            no_store = true;
+            if (arrays) return true;
             nb::object result = on_table(number, new_str(code), any_mechanism);
             nb::tuple t = nb::cast<nb::tuple>(result);
             tables.push_back({nb::cast<std::string>(t[0]), nb::object(t[1]), nb::object(t[2]),
@@ -332,7 +386,27 @@ struct Reader {
     }
 };
 
-nb::object read_dem(nb::handle text, nb::handle cls, nb::handle on_dimension, nb::handle on_table) {
+// Reads the lines of `all`; false where the Python loop has to, or where reader.no_store is set.
+bool read_lines(Reader& reader, std::string_view all) {
+    int64_t number = 0;
+    for (std::size_t start = 0; start < all.size();) {
+        std::size_t end = all.find('\n', start);
+        if (end == std::string_view::npos) end = all.size();
+        if (!reader.line(++number, all.substr(start, end - start))) return false;
+        if (reader.arrays && reader.no_store) return false;
+        start = end + 1;
+    }
+    return reader.has_dimension && reader.max_detector < reader.num_detectors &&
+           reader.max_observable < reader.num_observables;
+}
+
+template <typename T>
+nb::object column(const std::vector<T>& values) {
+    return numpy_copy<T>(values.data(), values.size());
+}
+
+// With `arrays`, the mechanisms are a tuple of the arrays of a ModelStore where one holds them.
+nb::object read_dem(nb::handle text, nb::handle cls, nb::handle on_dimension, nb::handle on_table, bool arrays) {
     Py_ssize_t size = 0;
     const char* data = PyUnicode_AsUTF8AndSize(text.ptr(), &size);
     if (!data) {
@@ -341,26 +415,34 @@ nb::object read_dem(nb::handle text, nb::handle cls, nb::handle on_dimension, nb
     }
     const std::string_view all(data, static_cast<std::size_t>(size));
     if (!PyType_Check(cls.ptr()) || other_line_break(all)) return nb::none();
-    Reader reader;
-    reader.cls = cls;
-    reader.on_dimension = on_dimension;
-    reader.on_table = on_table;
-    int64_t number = 0;
-    for (std::size_t start = 0; start < all.size();) {
-        std::size_t end = all.find('\n', start);
-        if (end == std::string_view::npos) end = all.size();
-        if (!reader.line(++number, all.substr(start, end - start))) return nb::none();
-        start = end + 1;
+    auto result = [&](Reader& reader, nb::object mechanisms) {
+        return nb::make_tuple(reader.dimension, reader.num_detectors, reader.num_observables, reader.approximate,
+                              reader.labels, mechanisms);
+    };
+    for (const bool stored : {true, false}) {
+        if (stored && !arrays) continue;
+        Reader reader;
+        reader.cls = cls;
+        reader.on_dimension = on_dimension;
+        reader.on_table = on_table;
+        reader.arrays = stored;
+        if (!read_lines(reader, all)) {
+            if (stored && reader.no_store) continue;
+            return nb::none();
+        }
+        if (!stored) return result(reader, reader.mechanisms);
+        return result(reader, nb::make_tuple(column(reader.probabilities), column(reader.first), column(reader.offset),
+                                             column(reader.entry_target), column(reader.entry_value),
+                                             column(reader.source_first), column(reader.source_text)));
     }
-    if (!reader.has_dimension || reader.max_detector >= reader.num_detectors ||
-        reader.max_observable >= reader.num_observables)
-        return nb::none();
-    return nb::make_tuple(reader.dimension, reader.num_detectors, reader.num_observables, reader.approximate,
-                          reader.labels, reader.mechanisms);
+    return nb::none();
 }
 
 }  // namespace
 
-void bind_text_read(nb::module_& m) { m.def("read_dem", &read_dem); }
+void bind_text_read(nb::module_& m) { 
+    m.def("read_dem", &read_dem, nb::arg("text"), nb::arg("cls"), nb::arg("on_dimension"), nb::arg("on_table"),
+          nb::arg("arrays") = false);
+ }
 
 }  // namespace sdim_native
