@@ -275,6 +275,37 @@ bool StoreWriter::row(std::int64_t head, std::int32_t gate, const std::int64_t* 
     return put(row, qudits, targets, n);
 }
 
+bool StoreWriter::rows(std::int64_t head, std::int32_t gate, const std::int64_t* qudits, const std::int64_t* targets,
+                       std::int64_t n, std::int64_t param) {
+    if (n <= 0) return true;
+    const Py_ssize_t row_bytes = PyByteArray_GET_SIZE(store_slot(store_, store_slots.rows));
+    const std::int64_t count = row_bytes / static_cast<Py_ssize_t>(sizeof(StoreRow));
+    if (n > kMaxRows - count) return too_many_rows();
+    const std::int64_t start =
+        count ? reinterpret_cast<const StoreRow*>(PyByteArray_AS_STRING(store_slot(store_, store_slots.rows)))[count - 1].end
+              : 0;
+    if (n > (PY_SSIZE_T_MAX >> 4) - start) {
+        PyErr_NoMemory();
+        return false;
+    }
+    const std::size_t bytes = static_cast<std::size_t>(n) * 8;
+    char* q = grow(store_slots.qudits, start * 8, n * 8);
+    if (q == nullptr) return false;
+    std::memcpy(q, qudits, bytes);
+    char* t = grow(store_slots.targets, start * 8, n * 8);
+    if (t == nullptr) return false;
+    if (targets) std::memcpy(t, targets, bytes);
+    else std::memset(t, 0, bytes);
+    char* at = grow(store_slots.rows, row_bytes, n * static_cast<Py_ssize_t>(sizeof(StoreRow)));
+    if (at == nullptr) return false;
+    StoreRow row{gate, static_cast<std::int32_t>(head), 0, param, kHasQudits | (targets ? kHasTargets : 0), 0};
+    for (std::int64_t i = 0; i < n; ++i) {
+        row.end = start + i + 1;
+        std::memcpy(at + i * static_cast<std::int64_t>(sizeof(StoreRow)), &row, sizeof(StoreRow));
+    }
+    return true;
+}
+
 bool StoreWriter::call(PyObject* gate_data, PyObject* id, std::int32_t gate, PyObject* name, PyObject* given,
                        PyObject* values, const std::int64_t* qudits, const std::int64_t* targets, std::int64_t n,
                        StoreHint& hint) {

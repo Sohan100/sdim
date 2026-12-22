@@ -112,6 +112,11 @@ public:
     bool row(std::int64_t head, std::int32_t gate, const std::int64_t* qudits, const std::int64_t* targets,
              std::int64_t n, std::int64_t param);
 
+    // n rows of one operand each, all with this head, gate and param: what n calls of row with n = 1 give.
+    // targets is nullptr for a gate without them.
+    bool rows(std::int64_t head, std::int32_t gate, const std::int64_t* qudits, const std::int64_t* targets,
+              std::int64_t n, std::int64_t param);
+
     // The row of an add_gate or add_gates call: the arguments of head, params an exact dict with str keys
     // and the operands of row. Keeps the dict itself only when it cannot be made again from its values.
     bool call(PyObject* gate_data, PyObject* id, std::int32_t gate, PyObject* name, PyObject* given, PyObject* params,

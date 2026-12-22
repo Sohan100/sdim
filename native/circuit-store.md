@@ -83,6 +83,8 @@ Nothing in sdim makes a loop or a block of terms yet.
 - A buffer that something views cannot grow. The append then puts a copy in its place, and the view keeps
   the old one. Views start at a multiple of 8 bytes. Nothing removes bytes from the front of a buffer.
 - A circuit holds at most 2^31 - 1 rows.
+- `StoreWriter::rows` appends many rows of one operand each that share a head and a slot, which the Stim
+  reader does for a line that names many qubits.
 - `StoreWriter::terms_row` appends a DETECTOR or LOGICAL_OBSERVABLE from numbers, in any order and with
   repeats. `StoreWriter::record_row` appends a FEEDBACK or DECISION. Both take lookbacks, inside and
   outside loops. `_append_terms` is both of them in Python.
