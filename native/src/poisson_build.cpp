@@ -1080,8 +1080,9 @@ private:
 // --------------------------------------------------------------------------
 // Choice tables (sdim._poisson_tables.choice_table).
 
-// Sets left[x] to the difference of the floors of 2**64 S / L for the partial sums S of k rates with the sum L. Source x has
-// the rate weights[rate(x)], and `share` and `seen` have room for each of the weights. seen[r] is not `stamp` before.
+// Sets left[x] to the difference of the floors of 2**64 S / L for the partial sums S of k rates with the sum L.
+// Source x has the rate weights[rate(x)]. `share` and `seen` have room for each of the weights, and seen[r] is not
+// `stamp` before.
 template <class Rate>
 void choice_weights(int64_t k, const Three& sum, const std::vector<Three>& weights, Rate rate, uint64_t* left,
                     std::vector<Pair>& share, std::vector<int64_t>& seen, int64_t stamp) {
@@ -1671,8 +1672,8 @@ nb::object poisson_plan(nb::handle mechanisms, nb::handle mechanism_type, int64_
         entry_out = entry_array(std::move(entry), static_cast<size_t>(packed + listed));
         entries_out = numpy_array<int64_t>(std::move(rows));
     } else {
-        // Each source as whole arrays of kSlack values, whose length the processor can predict. The next one covers what is
-        // too much.
+        // Each source as a whole array of kSlack values, whose length the processor can predict. The next source covers
+        // what is too much.
         constexpr int64_t kSlack = 8;
         int64_t n_rows = 0;
         for (const Source& s : sources) {

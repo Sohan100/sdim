@@ -69,7 +69,7 @@ With the extension, `sample` writes straight from the rows of the tiles. At q > 
 
 ## The first shots
 
-`EventRows.sample` has a shortcut for at most 32 shots of a tile that it has not read. `draw_few_rows(plan, tile, first, n, out, isa)` makes the words of all events of the tile, compares their shot fields, and looks up sources and rows for its own shots only. The bytes are those of the whole tile. If a second call wants shots of the same tile, the whole tile is drawn and kept.
+`EventRows.sample` has a shortcut for at most 32 shots, and at most half, of a tile that it has not read. `draw_few_rows(plan, tile, first, n, out, isa)` makes the words of all events of the tile, compares their shot fields, and looks up sources and rows for its own shots only. The bytes are those of the whole tile. If a second call wants shots of the same tile, the whole tile is drawn and kept.
 
 `draw_few_rows` needs no count tables. `quick_count(mean, u)` finds the number of events from a sum in doubles, or gives -1 if the word is too close to a threshold. Lemma 1a in `docs/noise-events.md` proves that the number is the one of the table. Its margin of 1e-10 covers every rounding mode and fused multiply-add. A change of the order of its operations needs a new look at the proof. The compiler must not use `-ffast-math`.
 
@@ -90,5 +90,26 @@ A row has one residue for each column, in 1, 2 or 4 bytes for q up to 2^8, 2^16 
 `draw_tiles` in `poisson_lanes.hpp` is the loop over tiles and blocks. A kernel gives it a function that adds the events of one round to the rows. The count without tables, the few shots and the choice of source and shot are in the loop, so every kernel has them.
 
 An event adds its factor times each entry, mod q. At odd q the values are in Montgomery form, which needs no division. Even q above 2 is never prime and takes a remainder.
+
+### Sources of 2 to 4 rows
+
+Such a source is read a second time as a small matrix. `make_grid` gives every source of a block one record of the same size, with the targets first and then the values, row by row. An event is then a product of its factors with this matrix, one reduction, and a fixed number of additions. The processor can predict all its branches. For q up to 128 the values are bytes, the sum of four products fits in 16 bits, and the reduction uses floor(65536 / q). Above that a record has values of 32 bits in Montgomery form, and one Montgomery reduction takes the sum of all products.
+
+A record has room for 4, 6, 8 or 16 targets. The free places have other columns near the targets, with the value 0. A target must not appear twice, since the second addition would then wait for the first.
+
+The records cost time to make, about as much as 2.5 events of each source for q up to 128 and 6 events above. `grid_tiles` finds the number of tiles from which this pays, and `EventRows` makes the records at the first call that needs them. The rows are the same with and without them.
+
+### Output
+
+`write_residues` in `poisson_out_q.cpp` widens the residues of a row to the type of the output with AVX2 or AVX-512. Long rows of a large array go around the caches. An array with new pages gets only the values that are not zero.
+
+### The builder
+
+Most of the time of a first shot is the plan, and most of that is reading the Python objects of the model. The builder does the rest as follows.
+
+- Most mechanisms have at most 8 entries, all 1 or q - 1. Their shape is the order of the targets, the signs and the ends of the rows. A surface code has 96 shapes at every distance. `Residues` keeps the reduced rows of each shape, so later mechanisms of the shape need no elimination. It is kept for the next plan on the same thread, as long as q is the same.
+- `choice_weights` adds the shares of the rates in fixed point with 63 bits below the point. Each share is less than 4 units too small. Where the error could change a floor, the sum of the rates decides, in whole numbers.
+
+### Tests
 
 Tests compare every instruction set with `event_vectors.json` and with the numba kernel on random models. Run them with the address and undefined behaviour sanitizers after a change.

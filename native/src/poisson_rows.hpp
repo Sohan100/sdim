@@ -42,7 +42,8 @@ struct EventPlanQ : EventPlan2<uint64_t> {
 // faster with them, and the rows are the same.
 struct SourceGrid {
     struct Block {
-        int32_t targets = 0;  // of a source, 4, 6, 8 or 16, the last ones repeated with zeros. 0 if the block has no matrices
+        // Of a source, 4, 6, 8 or 16. The free ones are other columns, with zeros. 0 if the block has no matrices.
+        int32_t targets = 0;
         int32_t rows = 0;     // of a source, 2 or 4
         int64_t size = 0;     // the bytes of a source
         int64_t first = 0;    // its first byte
