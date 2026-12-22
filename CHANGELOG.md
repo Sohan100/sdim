@@ -972,8 +972,9 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
 
 ### Added
 
-- Two optional sampler streams, both off by default. Each has the exact law of the default stream
-  and gives other rows for a seed. With both off, every seeded output is that of 2.0.0. The
+- Two experimental sampler streams, both off by default. Each has the exact law of the default
+  stream, and the rows for a seed differ when it is on. With both off, every seeded output is that of
+  2.0.0. A later release may remove the switches or make a stream the default. The
   switches are environment variables that sdim reads when it loads. Native and numba kernels give
   the same bytes on every instruction set.
   - `SDIM_FRAME_CHAIN=1` turns on the chain stream of the frame samplers (`sdim.frame_chain`):
