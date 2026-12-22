@@ -10,8 +10,11 @@ This page is for work on the native code of the event sampler. The law and the r
 | `sdim/_poisson_build.py` | `build_plan`, from a model to an `EventPlan`, in numba |
 | `sdim/_poisson_kernel.py` | `EventStream` and the numba kernel for every q |
 | `native/src/poisson_build.cpp` | the native builder for prime q, and `make_counts` |
-| `native/src/poisson_rows.cpp` | the native kernel at q = 2, `draw_few_rows`, `quick_count` and the class `EventRows` |
+| `native/src/poisson_lanes.hpp` | what the native kernels share: the generator, the choice of source and shot, and the loop over tiles and blocks |
+| `native/src/poisson_rows.cpp` | the native kernel at q = 2, `quick_count` and the class `EventRows` for every q |
+| `native/src/poisson_rows_q.cpp` | the native kernel at q > 2 |
 | `native/src/poisson_out.cpp` | `write_columns`, from bit rows to the arrays of a caller |
+| `native/src/poisson_out_q.cpp` | `write_residues`, from rows of residues to the arrays of a caller |
 
 ## What may never change for a seed
 
@@ -45,7 +48,7 @@ These may change, since no row depends on them: the instruction set, the threads
 
 Python has these as `B_KIND` to `B_ENTRY`, and both C++ files have them as `kKind` to `kEntry`. The numbers must agree.
 
-`mean` holds the rate of each block in three limbs of 64 bits, the lowest first, in units of 2^-128. The mean number of events in a tile is that times `shots`. With `counts=False` the native builder leaves `counts` and `guide` empty, and columns 6 to 8 are 0. This works for every q, but the numba kernel needs the tables, so `EventStream` asks for them at q > 2.
+`mean` holds the rate of each block in three limbs of 64 bits, the lowest first, in units of 2^-128. The mean number of events in a tile is that times `shots`. With `counts=False` the native builder leaves `counts` and `guide` empty, and columns 6 to 8 are 0. The numba kernel needs the tables, so `EventStream` asks for them when there is no extension.
 
 At q = 2 an entry is the target times 16 plus a mask of the rows of its source that have it. It is `uint32`, or `uint64` for wide models. Otherwise an entry is `uint64`, with the target in the low half and the value in the high half. At odd q the value is multiplied by 2^32 mod q.
 
@@ -60,7 +63,7 @@ At q = 2 an entry is the target times 16 plus a mask of the rows of its source t
 - `rows(shots)` gives them together as one value for each column.
 - `tiles(first, n)` gives whole tiles by number and does not move the stream.
 
-At q = 2 with the extension, `sample` writes straight from the bit rows. Every other case goes through `packed` and a conversion.
+With the extension, `sample` writes straight from the rows of the tiles. At q > 2 this holds for integer types that are at least as wide as a residue of a row. Every other case goes through `packed` and a conversion.
 
 `native.EventRows` holds the arrays of a plan and the key of a stream. `draw(first, n, out, isa)` writes whole tiles. `sample(first, from, to, det, obs, detectors, observables, packed, write, isa)` writes the shots `first + from` to `first + to - 1` of the stream to rows `from` to `to - 1` of the arrays. Threads can call it at the same time for ranges that do not overlap. It keeps the last tile that a call used in part.
 
@@ -80,12 +83,12 @@ After a -1, and before the first whole tile, `make_counts` makes the tables and 
 - `stream` does the same and sends long rows past the caches. It pays when the pages exist and the array is larger than the caches. Call `write_fence` after the last one.
 - `ones` writes only the ones, and the array must be zero before. It pays for arrays above the 512 MiB of the pool, whose pages are new.
 
-## A kernel for q > 2
+## The kernel for q > 2
 
-The parts that can be used as they are: the builder with `counts=False`, `quick_count`, `make_counts`, the generator, and the choice of source and shot in `locate`. The following parts are for q = 2 only.
+A row has one residue for each column, in 1, 2 or 4 bytes for q up to 2^8, 2^16 and 2^31. `EventPlanQ` is the plan with q, `nprime` and the number of residues of one value word. `EventRows` has the same calls as at q = 2 and picks the kernel by q.
 
-- `flip` and `flip_lists` XOR bits. For other q they have to add mod q, with the value words of lines and spans.
-- `draw_few_rows` has the same loop as the whole tile, so a new kernel gets it through the same template argument.
-- `write_columns` reads bits. Rows of residues need a widening copy, or a direct draw when the type of the caller is that of the row.
+`draw_tiles` in `poisson_lanes.hpp` is the loop over tiles and blocks. A kernel gives it a function that adds the events of one round to the rows. The count without tables, the few shots and the choice of source and shot are in the loop, so every kernel has them.
 
-Test it against `event_vectors.json`, against the numba kernel on random models with every instruction set, and with the address and undefined behaviour sanitizers.
+An event adds its factor times each entry, mod q. At odd q the values are in Montgomery form, which needs no division. Even q above 2 is never prime and takes a remainder.
+
+Tests compare every instruction set with `event_vectors.json` and with the numba kernel on random models. Run them with the address and undefined behaviour sanitizers after a change.

@@ -1,4 +1,4 @@
-// The event sampler of docs/noise-events.md at q = 2, the native twin of sdim/_poisson_kernel.py.
+// The event sampler of docs/noise-events.md at prime q, the native twin of sdim/_poisson_kernel.py.
 #pragma once
 
 #include <nanobind/nanobind.h>
@@ -31,6 +31,15 @@ struct EventPlan2 {
 
 constexpr int kBlockFields = 13;
 
+// The same at q > 2. A row has `stride` / residue_bytes(q) residues.
+struct EventPlanQ : EventPlan2<uint64_t> {
+    uint64_t q, nprime;  // nprime = -1 / q mod 2**32 at odd q
+    int64_t per_word;    // residues of one value word
+};
+
+// The bytes of a residue in a row: 1, 2 or 4.
+int residue_bytes(uint64_t q);
+
 // Writes tiles first .. first + n - 1 to out, n * shots * stride bytes. Every instruction set gives the same
 // bytes, and one without a kernel here runs the portable one.
 template <class Entry>
@@ -40,6 +49,10 @@ void draw_event_rows(const EventPlan2<Entry>& plan, int64_t first, int64_t n, ui
 // guide nor the columns of the blocks for them. False, with nothing useful written, if a number of events needs them.
 template <class Entry>
 bool draw_few_rows(const EventPlan2<Entry>& plan, int64_t tile, int64_t first, int64_t n, uint8_t* out, Isa isa);
+
+// The same at q > 2 (poisson_rows_q.cpp).
+void draw_event_rows(const EventPlanQ& plan, int64_t first, int64_t n, uint8_t* out, Isa isa);
+bool draw_few_rows(const EventPlanQ& plan, int64_t tile, int64_t first, int64_t n, uint8_t* out, Isa isa);
 
 // The number of events of a Poisson law with this mean for the word u, if doubles settle it, else -1. It is the number of
 // n with floor(2**64 P(N <= n)) <= u, as with a count table.
@@ -61,7 +74,12 @@ void write_columns(const uint8_t* rows, int64_t stride, int64_t n, int64_t begin
                    Write how, Isa isa);
 void write_fence();
 
-// Adds the class EventRows, the plan of a model with its draw(first, n, out, isa) and its sample,
+// Columns begin .. begin + width - 1 of n rows of `stride` bytes with residues of `from` bytes, as values of `item` >= `from`
+// bytes (poisson_out_q.cpp). An array for `ones` was zero before.
+void write_residues(const uint8_t* rows, int from, int64_t stride, int64_t n, int64_t begin, int64_t width, int item,
+                    uint8_t* out, Write how, Isa isa);
+
+// Adds the class EventRows, the plan of a model at any q with its draw(first, n, out, isa) and its sample,
 // which writes detectors and observables.
 void bind_poisson_rows(nanobind::module_& m);
 

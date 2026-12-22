@@ -1,6 +1,6 @@
 """
-The numba kernels of the event sampler, and the stream of rows that they draw. native/src/poisson_rows.cpp has the
-native kernel at q = 2, with the same bytes.
+The numba kernels of the event sampler, and the stream of rows that they draw. At prime q the native kernels draw the
+same bytes: native/src/poisson_rows.cpp at q = 2 and native/src/poisson_rows_q.cpp above.
 
 `docs/noise-events.md` has the rules that fix every bit. A tile of shots is drawn block by block into packed
 rows: bits at q = 2, the smallest unsigned integers that hold a residue otherwise. Each pair of a tile and a
@@ -357,7 +357,7 @@ class EventStream:
         native = _native()
         if plan is None:
             # The native kernel makes count tables when it needs them.
-            plan = build_plan(dem, native is None or dem.dimension != 2)
+            plan = build_plan(dem, native is None)
         self.plan = plan
         key = native.seed_stream_key(seed) if native is not None and type(seed) is int else None
         self._start, self._gamma = _stream_key(seed) if key is None else key
@@ -372,18 +372,20 @@ class EventStream:
         self._stride = rules.row_bytes(self.plan.width, 2) if q == 2 else self.plan.width
         self._dtype = np.dtype(f"u{1 if q == 2 else rules.value_bytes(q)}")
         self._tile_ns = None
-        # The native kernel, at q = 2, and its instruction set.
+        # The native kernel and its instruction set.
         self._rows = None
-        if native is not None and q == 2 and self._stride:
+        if native is not None and self._stride and q > 1:
             p = self.plan
             self._isa = native_isa() if isa is None else isa
             self._rows = native.EventRows(p.blocks, p.cells, p.counts, p.guide, p.entries, p.entry, p.choice, p.choices,
-                                          p.factors, p.mean, _slow_counts, p.shots, self._stride, int(self._start), int(self._gamma), stream)
+                                          p.factors, p.mean, _slow_counts, p.shots, self._stride * self._dtype.itemsize,
+                                          int(self._start), int(self._gamma), stream, q, self._nprime,
+                                          rules.values_per_word(q))
 
     def _draw(self, first: int, n_tiles: int, out) -> None:
         p = self.plan
         if self._rows is not None:
-            self._rows.draw(first, n_tiles, out, self._isa)
+            self._rows.draw(first, n_tiles, out.view(np.uint8), self._isa)
             return
         _draw_tiles(first, n_tiles, np.uint64(self._start), np.uint64(self._gamma), self._stream, p.dimension, p.shots,
                     self._stride, rules.values_per_word(p.dimension) if p.dimension > 1 else 1,
@@ -464,7 +466,8 @@ class EventStream:
 
         p, dtype = self.plan, np.dtype(np.uint8 if bit_packed else dtype)
         columns = self._columns
-        if self._rows is None or dtype.kind not in "biu" or not dtype.isnative:
+        if (self._rows is None or dtype.kind not in "biu" or not dtype.isnative
+                or p.dimension > 2 and (bit_packed or dtype.kind == "b" or dtype.itemsize < self._dtype.itemsize)):
             return self._split(self.packed(shots, threads), columns, dtype, bit_packed)
         nd, no = [(c + 7) // 8 for c in columns] if bit_packed else columns
         shape, obs_shape = (shots, nd), (shots, no)
