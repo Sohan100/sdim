@@ -13,6 +13,7 @@ import threading
 
 import numpy as np
 
+from . import _backend
 from . import _poisson_plan as rules
 from ._lazy_jit import _kernel, njit, thread_count
 from ._poisson_build import (B_BITS, B_CELL, B_COUNT, B_ENTRY, B_EVERY, B_FIRST, B_KIND, B_RANK, B_ROOM, B_ROW,
@@ -337,6 +338,9 @@ _BYTE_NS = 0.05
 _STREAM_BYTES = 1 << 20
 # The most that the pool of output buffers keeps (native/src/output_pool.hpp).
 _POOL_BYTES = 512 << 20
+# A call for so few shots and bytes of detectors goes straight to one native call.
+_SMALL_SHOTS, _SMALL_BYTES = 64, 1 << 16
+_BITS = np.dtype(np.uint8)
 # The ways of the native kernel to write a sample (Write in native/src/poisson_rows.hpp).
 _WRITE_ALL, _WRITE_STREAM, _WRITE_ONES = range(3)
 
@@ -351,10 +355,9 @@ class EventStream:
     """
 
     def __init__(self, dem, seed=None, stream: int = rules.DEM_STREAM, plan=None, isa: str | None = None):
-        from ._backend import _native, native_isa
         from .dem import _stream_key
 
-        native = _native()
+        native = _backend._native()
         if plan is None:
             # The native kernel makes count tables when it needs them.
             plan = build_plan(dem, native is None or dem.dimension != 2)
@@ -376,7 +379,7 @@ class EventStream:
         self._rows = None
         if native is not None and q == 2 and self._stride:
             p = self.plan
-            self._isa = native_isa() if isa is None else isa
+            self._isa = _backend.native_isa() if isa is None else isa
             self._rows = native.EventRows(p.blocks, p.cells, p.counts, p.guide, p.entries, p.entry, p.choice, p.choices,
                                           p.factors, p.mean, _slow_counts, p.shots, self._stride, int(self._start), int(self._gamma), stream)
 
@@ -397,13 +400,11 @@ class EventStream:
         Raises:
             ValueError: If the stream has no such tiles.
         """
-        from ._backend import output_empty
-
         size, blocks = self.plan.shots, len(self.plan.blocks)
         self._check(first + n_tiles)
         if not blocks or not self._stride:
             return np.zeros((n_tiles * size, self._stride), dtype=self._dtype)
-        out = output_empty((n_tiles * size, self._stride), self._dtype)
+        out = _backend.output_empty((n_tiles * size, self._stride), self._dtype)
         flat = out.reshape(-1)
 
         def task(lo, hi):
@@ -460,21 +461,30 @@ class EventStream:
         The next `shots` rows as two arrays, the detectors and the observables: residues of `dtype`, or at q = 2 and
         with `bit_packed` bits in little-endian order.
         """
-        from ._backend import output_empty, output_empty_warm
-
-        p, dtype = self.plan, np.dtype(np.uint8 if bit_packed else dtype)
-        columns = self._columns
+        dtype = _BITS if bit_packed else np.dtype(dtype)
+        nd, no = columns = self._columns
         if self._rows is None or dtype.kind not in "biu" or not dtype.isnative:
             return self._split(self.packed(shots, threads), columns, dtype, bit_packed)
-        nd, no = [(c + 7) // 8 for c in columns] if bit_packed else columns
+        if bit_packed:
+            nd, no = (nd + 7) // 8, (no + 7) // 8
+        size, bytes_ = self.plan.shots, nd * dtype.itemsize
+        if 0 < shots <= _SMALL_SHOTS and shots * bytes_ <= _SMALL_BYTES:
+            # The usual small call costs little more than its two arrays. It makes them without the pool.
+            det, obs = np.empty((shots, nd), dtype), np.empty((shots, no), dtype)
+            with self._lock:
+                first, stop = self._next, self._next + shots
+                if first // size == (stop - 1) // size:
+                    self._check(first // size + 1)
+                    self._rows.sample(first, 0, shots, det, obs, *columns, bit_packed, _WRITE_ALL, self._isa)
+                    self._next = stop
+                    return det, obs
         shape, obs_shape = (shots, nd), (shots, no)
-        size, bytes_ = p.shots, nd * dtype.itemsize
         # An array too large for the pool of buffers has new pages, which are zero before the first write to them.
         if shots * bytes_ > _POOL_BYTES and not bit_packed:
             det, obs, write = np.zeros(shape, dtype), np.zeros(obs_shape, dtype), _WRITE_ONES
         else:
-            det, warm = output_empty_warm(shape, dtype)
-            obs = output_empty(obs_shape, dtype)
+            det, warm = _backend.output_empty_warm(shape, dtype)
+            obs = _backend.output_empty(obs_shape, dtype)
             write = _WRITE_STREAM if warm and shots * bytes_ >= _STREAM_BYTES else _WRITE_ALL
         with self._lock:
             first, stop = self._next, self._next + shots

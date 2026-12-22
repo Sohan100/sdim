@@ -648,3 +648,17 @@ def test_threads_read_random_ranges_of_one_stream():
         for thread in threads:
             thread.join()
         assert not errors
+
+
+@pytest.mark.parametrize("dtype, bit_packed", [(np.int64, False), (np.bool_, False), (np.uint8, True)])
+def test_small_calls_give_the_rows_of_a_large_one(dtype, bit_packed):
+    # Calls of up to 64 shots inside a tile take a short way. The others cross tiles or are larger.
+    dem = _random_model(2, 70, 60, 8)
+    want = EventStream(dem, 2).sample(5000, dtype, bit_packed)
+    for stream in _streams(dem, 2):
+        at = 0
+        for n in [1, 64, 65, 0, 890, 4, 1, 63, 64, 900, 32, 33, 1, 0, 64]:
+            got = stream.sample(n, dtype, bit_packed)
+            for a, b in zip(got, want):
+                assert a.dtype == b.dtype and np.array_equal(a, b[at:at + n])
+            at += n
