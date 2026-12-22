@@ -31,12 +31,14 @@ from .tableau.tableau_prime import PendingIdentity
 _N2 = 18
 _MUL = 22
 _DETECTOR, _OBSERVABLE = 19, 20
+# Outputs of this size are written around the caches.
+_STREAM_BYTES = 1 << 22
 _ONE = 1 << RATE_BITS      # the rate 1
 _NO_CELLS, _NO_CHOICES = np.empty(0, dtype=np.uint64), np.empty(0, dtype=np.int64)
 # From this many shots on, at q = 2 and above, the table of ForwardPlan.make_table pays for itself. Its size is at most
 # _TABLE_SIZE and 32 for each gate, and that of its fills one for _GATES_PER_FILL gates. Its sets have at most
 # _MEAN_PLACES places on average, or at q = 2 they are rows of at most _ROW_WORDS words.
-_TABLE_SHOTS = 512, 128
+_TABLE_SHOTS = 256, 64
 _TABLE_SIZE = 1 << 22
 _GATES_PER_FILL = 16
 _MEAN_PLACES = 16
@@ -591,9 +593,10 @@ class ForwardShots:
                 out[...] = np.packbits(part.astype(np.uint8), axis=1, bitorder="little") if packed else part
             return
         det, obs = outs
+        stream = det.nbytes + obs.nbytes >= _STREAM_BYTES
 
         def task(lo, hi):
-            plan.native.sample(*self.key, first + lo, hi - lo, det[lo:hi], obs[lo:hi], packed, self.isa, self.from_table)
+            plan.native.sample(*self.key, first + lo, hi - lo, det[lo:hi], obs[lo:hi], packed, self.isa, self.from_table, stream)
 
         size = self.alignment
         parts = 1

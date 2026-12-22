@@ -30,7 +30,7 @@ A run takes W words of 64 shots through the gates, with W = 1, 2, 4, 8 or 16 and
 
 ## The table
 
-For many shots `make_table` goes backwards through the gates once and finds the columns that each X and Z of a noise gate reaches. `ForwardShots` asks for it from 512 shots on, or 128 at q > 2. Then `scatter` adds the events of the same draws to the rows, and no gate is run. Tests compare the rows of both ways with each other and with the plain Python reference, so the choice changes the time only.
+For many shots `make_table` goes backwards through the gates once and finds the columns that each X and Z of a noise gate reaches. `ForwardShots` asks for it from 256 shots on, or 64 at q > 2. Then `scatter` adds the events of the same draws to the rows, and no gate is run. Tests compare the rows of both ways with each other and with the plain Python reference, so the choice changes the time only.
 
 `Sweep` keeps a set and a factor for each X and Z of a qudit. A set never changes once it is made. H, SWAP and MUL move or scale these pairs and copy no set. A CNOT makes a new set only if both of its inputs have one. So the table has about two places for each gate of a surface code circuit.
 

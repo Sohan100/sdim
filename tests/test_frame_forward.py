@@ -115,7 +115,7 @@ def test_the_choice_of_the_way_depends_on_the_circuit_and_the_shots(q):
         return [ForwardShots(plan, 1, n).from_table for n in shots]
 
     checks = surface_like(q, 30, 24)
-    least = 512 if q == 2 else 128
+    least = 256 if q == 2 else 64
     assert chosen(checks, (1, least - 1, least, 5000)) == [False, False, True, True]
     assert chosen(checks, (5000, 1, least)) == [True, False, True]        # whatever came before
     assert chosen(checks, (5000,), records=True) == [False]

@@ -1532,6 +1532,7 @@ struct Target {
     uint8_t* data[2];       // the row of the first wanted shot
     int64_t width[2];       // columns
     int item;
+    Write how = Write::all;
 };
 
 inline void put(uint8_t* out, int item, int64_t i, uint64_t v) {
@@ -1568,7 +1569,7 @@ SDIM_FF_INLINE void write_rows(const Run<R>& run, int64_t from, int64_t to, cons
             }
             if (width) {
                 write_columns(reinterpret_cast<const uint8_t*>(rows.data() + from * stride), 8 * stride, to - from, 0, width,
-                              out.item, out.data[part], Write::all, isa);
+                              out.item, out.data[part], out.how, isa);
             }
         } else {
             for (int64_t c = 0; c < width; ++c) {
@@ -1592,7 +1593,7 @@ SDIM_FF_INLINE void write_table_rows(const typename R::Value* rows, int64_t stri
         if (width == 0) continue;
         if constexpr (R::kUnits == 1) {
             write_columns(reinterpret_cast<const uint8_t*>(rows + base), 8 * stride, count, 0, width, out.item, out.data[part],
-                          Write::all, isa);
+                          out.how, isa);
             base += (width + 63) / 64;
         } else {
             for (int64_t s = 0; s < count; ++s) {
@@ -1871,7 +1872,7 @@ public:
 
     // Shots first .. first + count - 1 of the stream of a key, to the first rows of det and obs.
     void sample(uint64_t start, uint64_t gamma, int64_t first, int64_t count, nb::handle det, nb::handle obs, bool packed,
-                const std::string& isa_text, bool from_table) const {
+                const std::string& isa_text, bool from_table, bool stream) const {
         const Circuit& c = plan_.circuit;
         Isa isa;
         if (!ready_ || (from_table && !table_) || !isa_from_name(isa_text, isa) || !isa_supported(isa) || first < 0 || count < 0 ||
@@ -1909,7 +1910,9 @@ public:
         }
         const auto draw = [&](auto ring) {
             nb::gil_scoped_release unlocked;
+            out.how = stream ? Write::stream : Write::all;
             sample_as(plan_, from_table ? table_.get() : nullptr, ring, start, gamma, slow_count_, first, count, out, isa);
+            if (stream) write_fence();
         };
         try {
             if (count == 0) {
