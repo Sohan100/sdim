@@ -1,5 +1,6 @@
 """
-The numba kernels of the event sampler, and the stream of rows that they draw.
+The numba kernels of the event sampler, and the stream of rows that they draw. native/src/poisson_rows.cpp has the
+native kernel at q = 2, with the same bytes.
 
 `docs/noise-events.md` has the rules that fix every bit. A tile of shots is drawn block by block into packed
 rows: bits at q = 2, the smallest unsigned integers that hold a residue otherwise. Each pair of a tile and a
@@ -329,6 +330,10 @@ def _draw_tiles(first_tile, n_tiles, start, gamma, stream, q, shots, stride, per
     return total
 
 
+# A call uses one thread for each this many ns of work at most, since waking a thread takes some 10 us.
+_THREAD_NS = 100_000
+
+
 class EventStream:
     """
     The rows of a model and a seed, drawn from noise events. Internal: no public sampler uses it.
@@ -338,7 +343,8 @@ class EventStream:
     from several threads take turns.
     """
 
-    def __init__(self, dem, seed=None, stream: int = rules.DEM_STREAM, plan=None):
+    def __init__(self, dem, seed=None, stream: int = rules.DEM_STREAM, plan=None, isa: str | None = None):
+        from ._backend import _native, native_isa
         from .dem import _stream_key
 
         self.plan = build_plan(dem) if plan is None else plan
@@ -352,9 +358,26 @@ class EventStream:
         self._nprime = (-pow(q, -1, 1 << 32)) % (1 << 32) if q % 2 and q > 1 else 0
         self._stride = rules.row_bytes(self.plan.width, 2) if q == 2 else self.plan.width
         self._dtype = np.dtype(f"u{1 if q == 2 else rules.value_bytes(q)}")
+        # About the time of a tile: 0.05 ns for each byte, 20 ns for each block and 6 ns for each event, whose median
+        # number is in the middle of the guide.
+        blocks = self.plan.blocks
+        middle = self.plan.guide[(1 << GUIDE_BITS - 1)::1 << GUIDE_BITS]
+        self._tile_ns = (0.05 * self.plan.shots * self._stride * self._dtype.itemsize + 20 * len(blocks)
+                         + 6 * int(blocks[:, B_COUNT].sum() + middle.sum()))
+        # The native kernel, at q = 2, and its instruction set.
+        self._rows = None
+        native = _native()
+        if native is not None and q == 2 and self._stride:
+            p = self.plan
+            self._isa = native_isa() if isa is None else isa
+            self._rows = native.EventRows(p.blocks, p.cells, p.counts, p.guide, p.entries, p.entry, p.choice, p.choices,
+                                          p.factors, p.shots, self._stride, int(self._start), int(self._gamma), stream)
 
     def _draw(self, first: int, n_tiles: int, out) -> None:
         p = self.plan
+        if self._rows is not None:
+            self._rows.draw(first, n_tiles, out, self._isa)
+            return
         _draw_tiles(first, n_tiles, np.uint64(self._start), np.uint64(self._gamma), self._stream, p.dimension, p.shots,
                     self._stride, rules.values_per_word(p.dimension) if p.dimension > 1 else 1,
                     np.uint64(self._nprime), p.blocks, p.cells, p.counts, p.guide, p.entries, p.entry,
@@ -367,6 +390,7 @@ class EventStream:
         Raises:
             ValueError: If the stream has no such tiles.
         """
+        from ._backend import output_empty
         from .dem import _run_tasks
 
         size, blocks = self.plan.shots, len(self.plan.blocks)
@@ -374,9 +398,10 @@ class EventStream:
             raise ValueError("the stream of this seed has no more shots")
         if not blocks or not self._stride:
             return np.zeros((n_tiles * size, self._stride), dtype=self._dtype)
-        out = np.empty((n_tiles * size, self._stride), dtype=self._dtype)
+        out = output_empty((n_tiles * size, self._stride), self._dtype)
         flat = out.reshape(-1)
         threads = thread_count() if threads is None else threads
+        threads = min(threads, max(1, int(n_tiles * self._tile_ns / _THREAD_NS)))
         parts = min(n_tiles, 1 if threads <= 1 else 8 * threads)
         edges = [n_tiles * i // parts for i in range(parts + 1)] if parts else []
 

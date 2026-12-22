@@ -9,6 +9,7 @@ import pytest
 from sdim import _poisson_build as build
 from sdim import _poisson_plan as plan
 from sdim import _poisson_rates as rates
+from sdim._backend import _native, _without_native, native_supported_isas
 from sdim._poisson_kernel import EventStream
 from sdim._poisson_tables import choice_table, count_table
 from sdim.dem import DetectorErrorModel, ErrorMechanism, PauliTable, _block_states, _stream_key
@@ -18,6 +19,15 @@ from . import _poisson_reference as reference
 from .testdata import make_event_vectors as vectors
 
 CASES = json.loads(vectors.PATH.read_text(encoding="utf-8"))
+
+
+def _streams(dem, seed):
+    """A stream of each kernel: numba's, and at q = 2 the native one with every instruction set of this CPU."""
+    with _without_native():
+        streams = [EventStream(dem, seed)]
+    if dem.dimension == 2:
+        streams += [EventStream(dem, seed, isa=isa) for isa in native_supported_isas()]
+    return streams
 
 
 def _name(case):
@@ -134,8 +144,58 @@ def test_the_builder_gives_the_sources_of_random_models(q, most, tables):
 @pytest.mark.parametrize("q", [2, 3])
 def test_the_kernel_equals_the_reference_on_random_models(q, most, tables):
     dem = _random_model(q, 30, 60, 5, most, tables)
-    got = EventStream(dem, 4).rows(300)
-    assert got.tolist() == [list(row) for row in reference.rows(dem, 4, 300)]
+    want = [list(row) for row in reference.rows(dem, 4, 300)]
+    for stream in _streams(dem, 4):
+        assert stream.rows(300).tolist() == want
+
+
+@pytest.mark.parametrize("most, tables", [(1, False), (3, False), (4, False), (7, True), (40, True)])
+@pytest.mark.parametrize("width", [30, 900, 20_000])
+def test_every_native_kernel_equals_the_numba_kernel(width, most, tables):
+    """Models with every size class, more events in a block than one round has, and tiles of few shots."""
+    dem = _random_model(2, width, 400, most, most, tables)
+    first, *others = _streams(dem, 3)
+    want = first.packed(3000, 2)
+    assert want.any()
+    for stream in others:
+        assert np.array_equal(stream.packed(3000, 2), want)
+
+
+def test_entries_of_64_bits():
+    """The entries of a model with 2**28 values in a row or more do not fit in 32 bits."""
+    dem = _random_model(2, 900, 200, 6, 6, True)
+    narrow = build.build_plan(dem)
+    assert narrow.entry.dtype == np.uint32
+    want = EventStream(dem, 3, plan=narrow).packed(3000, 1)
+    wide = narrow._replace(entry=narrow.entry.astype(np.uint64))
+    with _without_native():
+        streams = [EventStream(dem, 3, plan=wide)]
+    streams += [EventStream(dem, 3, plan=wide, isa=isa) for isa in native_supported_isas()]
+    for stream in streams:
+        assert np.array_equal(stream.packed(3000, 1), want)
+
+
+def test_small_calls_use_one_thread(monkeypatch):
+    """Waking threads for a few microseconds of work would make the call slower."""
+    import sdim.dem
+    asked = []
+    run = sdim.dem._run_tasks
+    monkeypatch.setattr(sdim.dem, "_run_tasks", lambda task, n, threads: (asked.append(threads), run(task, n, threads)))
+    stream = EventStream(vectors.mixed_model(2), 1)
+    stream.packed(1, 4)
+    stream.packed(1_000_000, 4)
+    assert asked == [1, 4]
+
+
+def test_the_native_kernel_checks_its_arguments():
+    if _native() is None:
+        return
+    stream = EventStream(vectors.mixed_model(2), 1)
+    size = stream.plan.shots * stream._stride
+    for first, n, bytes_, isa in ((0, 1, size - 1, "scalar"), (0, 2, size, "scalar"), (-1, 1, size, "scalar"),
+                                  (0, 1, size, "mmx")):
+        with pytest.raises(ValueError):
+            stream._rows.draw(first, n, np.empty(bytes_, np.uint8), isa)
 
 
 @pytest.mark.parametrize("q", [2, 3])
@@ -178,21 +238,22 @@ def test_the_count_tables_in_words_equal_the_exact_ones(monkeypatch):
 
 @pytest.mark.parametrize("case", CASES, ids=_name)
 def test_the_kernel_gives_the_stored_rows(case):
-    stream = EventStream(vectors.MODELS[case["model"]][0](case["q"]), case["seed"])
-    stream.rows(case["first"])
-    assert vectors.digest(stream.rows(case["shots"])) == case["sha256"]
+    for stream in _streams(vectors.MODELS[case["model"]][0](case["q"]), case["seed"]):
+        stream.rows(case["first"])
+        assert vectors.digest(stream.rows(case["shots"])) == case["sha256"]
 
 
 @pytest.mark.parametrize("q", [2, 3, 65537, 2147483629])
 def test_threads_and_calls_do_not_change_the_rows(q):
     dem = vectors.mixed_model(q)
-    whole = EventStream(dem, 9).packed(5000, 1)
-    for threads in (2, 3, 8):
-        assert np.array_equal(EventStream(dem, 9).packed(5000, threads), whole)
-    stream = EventStream(dem, 9)
-    parts = [stream.packed(n, 2) for n in (1, 0, 7, 1015, 1, 1024, 1500, 3, 1449)]
-    assert [len(p) for p in parts] == [1, 0, 7, 1015, 1, 1024, 1500, 3, 1449]
-    assert np.array_equal(np.concatenate(parts), whole)
+    whole = _streams(dem, 9)[0].packed(5000, 1)
+    for threads in (1, 2, 3, 8):
+        for stream in _streams(dem, 9):
+            assert np.array_equal(stream.packed(5000, threads), whole)
+    for stream in _streams(dem, 9):
+        parts = [stream.packed(n, 2) for n in (1, 0, 7, 1015, 1, 1024, 1500, 3, 1449)]
+        assert [len(p) for p in parts] == [1, 0, 7, 1015, 1, 1024, 1500, 3, 1449]
+        assert np.array_equal(np.concatenate(parts), whole)
     assert not np.array_equal(EventStream(dem, 10).packed(5000, 1), whole)
 
 
