@@ -29,7 +29,9 @@ A cell is (circuit, step, batch, output).
   `decoder_setup`, `decode`, `one_shot` and `one_shot_again`.
 - Batches of the shot steps: 1, 64, 1,024, 65,536 and 1,048,576 shots, or `--batches grown`, the
   batch of the first 2.1 measurements.
-- Output: `default` is what a call returns when asked for nothing, `packed` is bit-packed.
+- Output: `default` is one value per detector in the smallest type the tool has (sdim's
+  `dtype="auto"`, Stim's bool), `packed` is bit-packed. `int64` is what sdim returns when asked
+  for nothing. Only sdim runs it.
 - A call whose output is over `--max-gb` is "too large" for every tool alike.
 
 ## How a time is taken
@@ -52,8 +54,10 @@ A cell is (circuit, step, batch, output).
 
 `wins.py` holds sdim against each tool, cell by cell. A row is won when sdim's median is at least
 3 percent faster in both orders. Every other row is listed, and so is every sdim cell with no
-time. sdim's default output is held against the other tool's fastest form. Peak memory has rows of
-its own, from mode `first` only, where a process has run nothing else.
+time. sdim's `default` time is held against the other tool's fastest form. Peak memory has rows of
+its own, from mode `first` only, where a process has run nothing else. It compares the same forms
+of output only, shows what the step added next to the peak of the process, and lists sdim's int64
+output in a table of its own.
 
 ## The speed check
 

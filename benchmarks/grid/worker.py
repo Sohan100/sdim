@@ -62,7 +62,7 @@ def output_bytes(step: str, batch: int, output, ir) -> float:
     out for every tool alike when it does not fit in the memory limit.
     """
     width = ir.num_records if step == "measure_sample" else ir.num_detectors + ir.num_observables
-    return batch * width / (8 if output == "packed" else 1)
+    return batch * width * {"packed": 1 / 8, "int64": 8}.get(output, 1)
 
 
 def reset_peak() -> float | None:

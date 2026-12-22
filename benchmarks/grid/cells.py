@@ -25,10 +25,13 @@ STEPS = {
     "one_shot_again": "the same, on a circuit that has run before",
 }
 SHOT_STEPS = ("frame_sample", "measure_sample", "dem_sample", "decode")
-# Steps whose output form matters. "default" is what the tool returns when asked for nothing,
-# "packed" is eight detectors (or qubits) per byte.
+# Steps whose output form matters. "default" is one value per detector (or qubit) in the smallest
+# type the tool has: sdim's dtype="auto", Stim's bool. "packed" is eight of them per byte.
 OUTPUT_STEPS = ("frame_sample", "measure_sample", "dem_sample")
 OUTPUTS = ("default", "packed")
+# What sdim returns when asked for nothing. Only the reference tool runs it, and it is not held
+# against the other tools: the win table lists it apart.
+INT64 = "int64"
 # Steps that read text with REPEAT kept, so only circuits marked `loop` have them.
 LOOP_STEPS = ("read", "loop_dem")
 
@@ -133,7 +136,7 @@ def cells(names, *, steps=None, batches=None, outputs=OUTPUTS):
                 continue
             if step in LOOP_STEPS and "loop" not in c["sets"]:
                 continue
-            forms = tuple(o for o in ("packed", "default") if o in outputs) if step in OUTPUT_STEPS else (None,)
+            forms = tuple(o for o in ("packed", "default", INT64) if o in outputs) if step in OUTPUT_STEPS else (None,)
             sizes = tuple(batches or c["batches"]) if step in SHOT_STEPS else (None,)
             for output in forms:
                 for batch in sizes:

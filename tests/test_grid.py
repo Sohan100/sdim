@@ -37,6 +37,8 @@ def test_cells_cover_every_step_batch_and_output_once():
         assert sizes == set(cells.BATCHES)
     for step in cells.OUTPUT_STEPS:
         assert [o for _, s, b, o in got if s == step and b == 1] == ["packed", "default"]
+    every = cells.cells(["rot-d5"], outputs=("default", "packed", "int64"))
+    assert [o for _, s, b, o in every if s == "dem_sample" and b == 1] == ["packed", "default", "int64"]
 
 
 def test_loop_steps_are_on_loop_circuits_only():
@@ -281,3 +283,24 @@ def test_speed_baseline_covers_the_checked_cells():
     import speedcheck
     ratios = json.loads(speedcheck.BASELINE.read_text())["ratios"]
     assert set(ratios) == {speedcheck.name_of(c) for c in speedcheck.CELLS}
+
+
+def test_memory_is_compared_in_the_same_form_and_int64_is_listed_apart(tmp_path):
+    import results
+    import wins
+    lines = []
+    for tool, output, peak in (("sdim", "default", 80.0), ("sdim", "packed", 70.0), ("sdim", "int64", 150.0),
+                               ("stim", "default", 100.0), ("stim", "packed", 50.0), ("xtim", "packed", 90.0)):
+        for order in (0, 1):
+            lines.append({"event": "cell", "tool": tool, "circuit": "rot-d5", "step": "dem_sample", "batch": 64,
+                          "output": output, "mode": "first", "order": order, "threads": 1, "status": "ok",
+                          "values": [1.0], "peaks": [peak], "added": [peak - 30.0]})
+    path = tmp_path / "r.jsonl"
+    path.write_text("".join(json.dumps(row) + "\n" for row in lines))
+    data = results.load(str(path))
+    got = {(r["output"], r["tool"]): r["verdict"] for r in wins.table(data) if r["mode"] == "memory"}
+    # xtim has no unpacked output, so sdim's unpacked memory has no row against it.
+    assert got == {("default", "stim"): "win", ("packed", "stim"): "loss", ("packed", "xtim"): "win"}
+    text = wins.report(data)
+    assert "| rot-d5 | dem_sample | 64 | 1 | sdim int64 | 150 MiB (+120) / 150 MiB (+120) |" in text
+    assert "int64 by default" in text

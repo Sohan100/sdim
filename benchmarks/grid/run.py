@@ -28,7 +28,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.append(str(HERE.parent / "compare"))
 
-from cells import CIRCUITS, GROWN, OUTPUTS, SETS, cells, circuits_of  # noqa: E402
+from cells import CIRCUITS, GROWN, INT64, OUTPUTS, SETS, cells, circuits_of  # noqa: E402
 from worker import load_tool  # noqa: E402
 
 THREAD_ENV = ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMBA_NUM_THREADS",
@@ -125,7 +125,7 @@ def parse_args(argv=None):
     ap.add_argument("--circuits", help="names from cells.py, comma separated, instead of --set")
     ap.add_argument("--steps", help="comma separated")
     ap.add_argument("--batches", help=f"comma separated shot counts, or '{GROWN}'")
-    ap.add_argument("--outputs", default=",".join(OUTPUTS))
+    ap.add_argument("--outputs", default=",".join(OUTPUTS + (INT64,)))
     ap.add_argument("--tools", help="comma separated; the default is every file in tools/")
     ap.add_argument("--python", action="append", default=[], metavar="TOOL=PATH")
     ap.add_argument("--mode", choices=("warm", "first"), default="warm")
@@ -189,12 +189,14 @@ def main(argv=None) -> None:
                         {"step": s, "batch": b, "output": o, "status": "unavailable",
                          "reason": f"set {found[name][1].PYTHON_ENV[0]} or --python {name}=PATH"}
                         for s, b, o in todo], None)
+            # int64 is the reference's own default, so only it runs those cells.
+            mine = {name: [c for c in todo if c[2] != INT64 or found[name][1].REFERENCE] for name in available}
             for order in range(args.orders):
                 print(f"{circuit} threads={threads} order={order}", file=sys.stderr, flush=True)
                 if args.mode == "warm":
                     for name in run_order(available, order):
                         path, module = found[name]
-                        records, hello = run_worker(python_of(module, given), path, {**job, "cells": todo},
+                        records, hello = run_worker(python_of(module, given), path, {**job, "cells": mine[name]},
                                                     args.timeout)
                         store(name, circuit, order, threads, records, hello)
                     continue
@@ -203,7 +205,7 @@ def main(argv=None) -> None:
                     last = {}
                     for _ in range(args.repeats):
                         for name in run_order(available, order):
-                            if name in last and last[name]["status"] != "ok":
+                            if cell not in mine[name] or (name in last and last[name]["status"] != "ok"):
                                 continue
                             path, module = found[name]
                             records, hello = run_worker(python_of(module, given), path,

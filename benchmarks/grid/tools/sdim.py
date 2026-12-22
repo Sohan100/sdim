@@ -104,23 +104,27 @@ class Runner:
         from sdim import Program
         return Case(lambda c: Program(c).sample_detectors(1, dtype="auto"), lambda: self.to_sdim(self.ir))
 
+    def _dtype(self, output):
+        """dtype="auto", the smallest type, except in the cells of sdim's own default."""
+        return "int64" if output == "int64" else "auto"
+
     def frame_sample(self, batch, output):
-        packed = self._packed(output)
+        packed, dtype = self._packed(output), self._dtype(output)
         program = self._program()
-        return Case(lambda: program.sample_detectors(batch, dtype="auto", bit_packed=packed))
+        return Case(lambda: program.sample_detectors(batch, dtype=dtype, bit_packed=packed))
 
     def measure_sample(self, batch, output):
-        packed = self._packed(output)
+        packed, dtype = self._packed(output), self._dtype(output)
         program = self._program()
-        return Case(lambda: program.sample_measurements(batch, dtype="auto", bit_packed=packed))
+        return Case(lambda: program.sample_measurements(batch, dtype=dtype, bit_packed=packed))
 
     def dem_setup(self, batch, output):
         seed = self.args.seed
         return Case(lambda dem: dem.compile_sampler(seed, dtype="auto").sample(1), self._fresh_dem)
 
     def dem_sample(self, batch, output):
-        packed = self._packed(output)
-        sampler = self._get("sampler", lambda: self._dem().compile_sampler(self.args.seed, dtype="auto"))
+        packed, dtype = self._packed(output), self._dtype(output)
+        sampler = self._get("sampler " + dtype, lambda: self._dem().compile_sampler(self.args.seed, dtype=dtype))
         return Case(lambda: sampler.sample(batch, bit_packed=packed))
 
     def _make_decoder(self, dem):

@@ -7,10 +7,11 @@ A row is one cell of sdim against one other tool. sdim wins it when its median i
 3 percent below the other's in both run orders, and loses it when it is at least 3 percent above
 in both, or when sdim has no time where the other tool has one. Anything else is a tie. Every
 row that is not a win is listed. A call that is bit-packed is compared with bit-packed calls,
-and sdim's default output with the fastest form the other tool has.
+and sdim's unpacked output (dtype="auto") with the fastest form the other tool has.
 
 Peak memory makes rows of its own, of mode "memory", by the same rule, from the cells of mode
-"first", where a process has run nothing else. Runs with more than one thread get rows of their
+"first", where a process has run nothing else, and only between the same forms of output. sdim's
+own default output, int64, is in a table of its own. Runs with more than one thread get rows of their
 own, and a table of how much faster each tool is with them.
 """
 
@@ -70,6 +71,16 @@ def _peaks(orders: dict) -> list:
     return out
 
 
+def _added(orders: dict) -> list:
+    """For each order the median memory the step added to its process in MiB."""
+    out = []
+    for order in ORDERS:
+        row = orders.get(order)
+        added = row.get("added") if row and row.get("status") == "ok" else None
+        out.append(statistics.median(added) if added else None)
+    return out
+
+
 def _best(forms: list) -> list:
     """For each order the smallest time of several output forms."""
     return [min((t for t in times if t is not None), default=None) for times in zip(*forms)]
@@ -110,13 +121,14 @@ def table(data) -> list[dict]:
                         "reason": reason})
             if mode != "first":
                 continue
-            used = _peaks(tools[REFERENCE])
-            other = _best([_peaks(rows.get((circuit, step, batch, form, mode, threads), {}).get(tool, {}))
-                           for form in forms])
+            # Memory is held only between the same forms of output.
+            same = rows.get(key, {}).get(tool, {})
+            used, other = _peaks(tools[REFERENCE]), _peaks(same)
             if all(u is not None for u in used) and any(o is not None for o in other):
                 out.append({"circuit": circuit, "step": step, "batch": batch, "output": output,
                             "mode": "memory", "threads": threads, "tool": tool, "verdict": verdict(used, other),
-                            "ours": used, "theirs": other, "reason": ""})
+                            "ours": used, "theirs": other, "reason": "",
+                            "ours_added": _added(tools[REFERENCE]), "theirs_added": _added(same)})
     return out
 
 
@@ -149,6 +161,38 @@ def not_compared(data) -> list[tuple]:
     return sorted(out, key=str)
 
 
+def _memory(peak, added) -> str:
+    if peak is None:
+        return "-"
+    return f"{peak:,.0f} MiB" + ("" if added is None else f" (+{added:,.0f})")
+
+
+def int64_memory(data) -> list[str]:
+    """
+    Peak memory of sdim in its default output, int64, next to its smallest form and every other
+    tool's unpacked form. These are not rows of the win table: the types differ.
+    """
+    rows = _by_row(data)
+    lines = []
+    for key, tools in sorted(rows.items(), key=lambda kv: tuple(str(x) for x in kv[0])):
+        circuit, step, batch, output, mode, threads = key
+        if output != "int64" or mode != "first" or REFERENCE not in tools:
+            continue
+        small = rows.get((circuit, step, batch, "default", mode, threads), {})
+        shown = [("sdim int64", tools[REFERENCE]), ("sdim auto", small.get(REFERENCE, {}))]
+        shown += [(tool, orders) for tool, orders in sorted(small.items()) if tool != REFERENCE]
+        for name, orders in shown:
+            peak, added = _peaks(orders), _added(orders)
+            if any(p is not None for p in peak):
+                lines.append(f"| {circuit} | {step} | {batch} | {threads} | {name} | "
+                             + " / ".join(_memory(p, a) for p, a in zip(peak, added)) + " |")
+    if not lines:
+        return []
+    return ["", "## int64 by default (sdim's own default output, not counted)", "",
+            "Peak of the process, and in brackets what the step added, both orders.", "",
+            "| circuit | step | batch | threads | tool and form | peak (added) |", "|---|---|---:|---:|---|---:|"] + lines
+
+
 def _time(seconds, shot: bool) -> str:
     if seconds is None:
         return "-"
@@ -157,20 +201,17 @@ def _time(seconds, shot: bool) -> str:
     return f"{seconds * 1e3:,.3g} ms" if seconds < 1 else f"{seconds:,.3g} s"
 
 
-def _value(value, shot: bool, memory: bool) -> str:
-    if memory:
-        return "-" if value is None else f"{value:,.0f} MiB"
-    return _time(value, shot)
-
-
 def _line(row) -> str:
     memory = row["mode"] == "memory"
     shot = row["batch"] is not None
     ratios = [a / b for a, b in zip(row["ours"], row["theirs"]) if a is not None and b is not None]
+    if memory:
+        ours, theirs = ([_memory(v, a) for v, a in zip(row[side], row[side + "_added"])]
+                        for side in ("ours", "theirs"))
+    else:
+        ours, theirs = ([_time(v, shot) for v in row[side]] for side in ("ours", "theirs"))
     cells = [row["circuit"], row["step"], str(row["batch"] or ""), row["output"] or "", row["mode"],
-             str(row["threads"]), row["tool"],
-             " / ".join(_value(t, shot, memory) for t in row["ours"]),
-             " / ".join(_value(t, shot, memory) for t in row["theirs"]),
+             str(row["threads"]), row["tool"], " / ".join(ours), " / ".join(theirs),
              " / ".join(f"{r:.2f}" for r in ratios),
              row["verdict"] + (f" ({row['reason'][:80]})" if row["reason"] else "")]
     return "| " + " | ".join(cells) + " |"
@@ -211,6 +252,7 @@ def report(data, *, every_row: bool = False) -> str:
                   for key, status, reason in missing]
     if not any(r["mode"] == "memory" for r in rows):
         lines += ["", "Peak memory: not measured. It needs a run of mode first on Linux."]
+    lines += int64_memory(data)
     faster = scaling(data)
     if faster:
         lines += ["", "## Thread scaling", "", "| circuit | step | batch | output | mode | tool | threads "
