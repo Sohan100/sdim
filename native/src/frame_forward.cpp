@@ -365,6 +365,45 @@ struct Circuit {
     std::vector<Term> terms;                    // of the detectors, then of the observables
     std::vector<int64_t> ends;
     int64_t detectors = 0;
+    std::vector<Group> spare_groups;            // empty ones with room, see Room
+
+    void add_group() {
+        if (spare_groups.empty()) {
+            groups.emplace_back();
+        } else {
+            groups.push_back(std::move(spare_groups.back()));
+            spare_groups.pop_back();
+        }
+    }
+
+    // Empties it, but keeps the memory of its arrays.
+    void clear() {
+        n = records = detectors = 0;
+        q = 2;
+        gates.clear();
+        gate_runs.clear();
+        factors.clear();
+        terms.clear();
+        ends.clear();
+        while (!groups.empty()) {
+            Group& g = groups.back();
+            g.pairs.clear();
+            g.runs.clear();
+            g.guide.clear();
+            spare_groups.push_back(std::move(g));
+            groups.pop_back();
+        }
+    }
+    size_t bytes() const {
+        size_t all = gates.capacity() * sizeof(Group::Pair) + gate_runs.capacity() * sizeof(GateRun) + factors.capacity() * 8 +
+                     terms.capacity() * sizeof(Term) + ends.capacity() * 8;
+        for (const std::vector<Group>* some : {&groups, &spare_groups}) {
+            for (const Group& g : *some) {
+                all += g.pairs.capacity() * sizeof(Group::Pair) + g.runs.capacity() * sizeof(Group::Run) + g.guide.capacity() * 4;
+            }
+        }
+        return all;
+    }
 
     // Room for n gates of a code.
     Group::Pair* add(uint32_t code, int64_t n) {
@@ -376,6 +415,28 @@ struct Circuit {
             gate_runs.push_back({code, gates.size()});
         }
         return gates.data() + old;
+    }
+};
+
+// The arrays of the last circuit that a thread has let go of, empty, for the next one. The first touch of a page of new memory
+// takes longer than to write it, and that would be a fourth of the time to the first shot at distance 21.
+class Room {
+public:
+    static void take(Circuit& c) {
+        c = std::move(kept());
+        kept() = Circuit{};
+    }
+    static void give(Circuit&& c) {
+        if (c.bytes() > kMost || c.bytes() < kept().bytes()) return;
+        c.clear();
+        kept() = std::move(c);
+    }
+
+private:
+    static constexpr size_t kMost = size_t{16} << 20;
+    static Circuit& kept() {
+        thread_local Circuit circuit;
+        return circuit;
     }
 };
 
@@ -815,7 +876,7 @@ Reading read_store(nb::handle store, Circuit& c, nb::handle kind_of, nb::handle 
                             for (const Plain& before_it : *plain) {
                                 if (before_it.form == now.form && before_it.rate_class == now.rate_class) now.group = before_it.group;
                             }
-                            if (now.group == static_cast<int64_t>(c.groups.size())) c.groups.emplace_back();
+                            if (now.group == static_cast<int64_t>(c.groups.size())) c.add_group();
                             last = Made{now.group, static_cast<uint32_t>(plain->size())};
                             plain->push_back(now);
                         }
@@ -844,7 +905,7 @@ Reading read_store(nb::handle store, Circuit& c, nb::handle kind_of, nb::handle 
                 if (!(two ? take_pairs(view, from, end, n, unused.data()) : take_qudits(view, from, end, n, 0, unused.data()))) return kNo;
                 continue;
             }
-            while (c.groups.size() <= static_cast<size_t>(last.group)) c.groups.emplace_back();
+            while (c.groups.size() <= static_cast<size_t>(last.group)) c.add_group();
             if (end == from) continue;
             if (plain) (*plain)[last.kind].count += end - from;
             Group::Pair* to = c.groups[static_cast<size_t>(last.group)].add(end - from, static_cast<uint32_t>(c.gates.size()),
@@ -1929,9 +1990,14 @@ class FrameForward {
 public:
     FrameForward(int64_t n, int64_t q) {
         if (n < 0 || q < 2 || q >= int64_t{1} << 31) throw nb::value_error("FrameForward: a size is out of range");
+        Room::take(plan_.circuit);
         plan_.circuit.n = n;
         plan_.circuit.q = q;
     }
+
+    ~FrameForward() { Room::give(std::move(plan_.circuit)); }
+    FrameForward(const FrameForward&) = delete;
+    FrameForward& operator=(const FrameForward&) = delete;
 
     // Whether it could read the store, see read_store. finish() comes next.
     bool read(nb::handle store, nb::handle kind_of, nb::handle factor_of) {
@@ -2074,7 +2140,7 @@ public:
         for (size_t i = 0; i < sites.shape(0); i += 5) {
             const int64_t* s = sites.data() + i;
             const auto group = static_cast<size_t>(index(s[0], static_cast<int64_t>(sites.shape(0))));
-            while (c.groups.size() <= group) c.groups.emplace_back();
+            while (c.groups.size() <= group) c.add_group();
             const auto at = static_cast<uint32_t>(index(s[1], static_cast<int64_t>(c.gates.size()) + 1));
             const auto kind = static_cast<uint32_t>(index(s[4], int64_t{1} << 31));
             const Group::Pair pair{static_cast<uint32_t>(index(s[2], n)), static_cast<uint32_t>(index(s[3], n))};
