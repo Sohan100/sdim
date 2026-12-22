@@ -2356,14 +2356,14 @@ def _refuse_non_clifford_gates(circuits: list, where: str) -> None:
     _native, compile_operations, is_store, shared_fields = (
         _backend._native, _backend.compile_operations, _backend.is_store, _backend.shared_fields)
     native = _native()
-    if native is not None and type(circuits) is list and len(circuits) == 1:
+    if type(circuits) is list and len(circuits) == 1 and (native is not None or _frame_events_on()):
         store = _open_store(circuits[0])
         if (store is not None and _frame_events_on() and not store.pending and not store.odd
                 and _NON_CLIFFORD_ID_SET.isdisjoint([head[1] for head in store.heads])):
             # Every call has its gate id in one of the few heads. block_arrays would make a dict for each call,
             # which the forward frame sampler does not need.
             return
-        if store is not None and store.block_arrays() is not None and store._derived.get("non_clifford") is False:
+        if native is not None and store is not None and store.block_arrays() is not None and store._derived.get("non_clifford") is False:
             return
     offset = 0
     for circuit in circuits:

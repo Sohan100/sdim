@@ -6,7 +6,7 @@ from ._frame_reference import Frame
 from .test_frame_draws import DIMENSIONS, random_circuit
 
 from sdim import Circuit, _backend
-from sdim._frame_forward import ForwardShots, _Kinds, plan_of
+from sdim._frame_forward import ForwardShots, _Kinds, _read_operations, plan_of
 
 NATIVE = _backend._native() is not None
 ISAS = _backend.native_supported_isas()
@@ -24,7 +24,7 @@ def rows(plan, seed, first, shots, isa=None, dtype=np.int64, packed=False, threa
 
 def ways(plan):
     """The kinds of tables, and None for the run through the gates."""
-    return (None,) if plan.native is None else (None, "places", "bits") if plan.q == 2 else (None, "places")
+    return (None, "places", "bits") if plan.q == 2 and plan.native is not None else (None, "places")
 
 
 def plans(circuit):
@@ -106,7 +106,6 @@ def test_rows_do_not_depend_on_how_they_are_drawn(q):
         assert (np.concatenate(rows(other, 5, 60, 70), axis=1) == whole[60:130]).all()
 
 
-@pytest.mark.skipif(not NATIVE, reason="only the extension has the table")
 @pytest.mark.parametrize("q", (2, 3, 5))
 def test_the_choice_of_the_way_depends_on_the_circuit_and_the_shots(q):
     """A table is for many shots, and not for circuits whose detectors are random without noise."""
@@ -128,7 +127,6 @@ def test_the_choice_of_the_way_depends_on_the_circuit_and_the_shots(q):
     assert all((first == other).all() for other in others) and len(np.unique(first[:, 24 * 30:-1])) == q
 
 
-@pytest.mark.skipif(not NATIVE, reason="only the extension has the table")
 @pytest.mark.parametrize("q", (2, 3))
 def test_a_table_that_would_be_too_large_is_left_out(q, monkeypatch):
     monkeypatch.setattr("sdim._frame_forward._TABLE_SIZE", 0)
@@ -140,8 +138,8 @@ def test_a_table_that_would_be_too_large_is_left_out(q, monkeypatch):
         circuit.add_gate("DETECTOR", expr="rec[-1]")
     plan = plan_of([circuit], 1, q)
     source = ForwardShots(plan, 0, 1000)
-    # At q = 2 the rows have seven words, which are 32 or fewer for each gate.
-    assert source.from_table == (q == 2) and not plan.make_table("places")
+    # At q = 2 the rows have seven words, which are 32 or fewer for each gate. Only the extension has such rows.
+    assert source.from_table == (q == 2 and NATIVE) and not plan.make_table("places")
     outs = tuple(np.empty((1000, w), dtype=np.uint8) for w in plan.widths)
     ForwardShots(plan, 0, 1000, from_table=False).fill((0, 1000), outs, False)
     assert (outs[0][:, -1] != 0).mean() > 0.4
@@ -210,3 +208,42 @@ def test_a_few_shots_anywhere_in_the_stream(q, large):
                          (1000, 24), (1000, 25), (1023, 2), (1100, 1), (1300, 700), (2099, 1)):
         part = np.concatenate(rows(plan, 8, first, count), axis=1)
         assert (part == whole[first:first + count]).all(), (first, count)
+
+
+@pytest.mark.skipif(not NATIVE, reason="compares the extension with the numba twin")
+@pytest.mark.parametrize("q", (2, 3, 6, 65537, 2147483629))
+def test_the_numba_twin_gives_the_rows_of_the_extension(q):
+    """Through the gates and from the table, one or several tiles at a time, dense and packed."""
+    for seed, circuit in enumerate((surface_like(q, 12, 5), surface_like(q, 30, 6, 0.05), random_circuit(q, 3))):
+        n = circuit.num_qudits
+        plan, twin = plan_of([circuit], n, q), plan_of([circuit], n, q, use_native=False)
+        assert twin.native is None
+        for first, shots in ((0, 1), (70, 3), (500, 1100), (0, 3000)):
+            for packed in (False, True)[:1 + (q == 2)]:
+                dtype = np.uint8 if packed else np.int64
+                expected = rows(plan, seed, first, shots, packed=packed, dtype=dtype)
+                for table in ways(twin):
+                    got = rows(twin, seed, first, shots, packed=packed, dtype=dtype, table=table)
+                    assert all((a == b).all() for a, b in zip(got, expected))
+
+
+@pytest.mark.parametrize("use_native", (False, True)[:1 + NATIVE])
+def test_a_store_is_read_as_the_list_is(use_native):
+    """The Python reader leaves a store open, and knows a detector's text by how far it looks back."""
+    for q in (2, 3, 5):
+        circuit = surface_like(q, 6, 5)
+        circuit.add_gate("DETECTOR", expr="rec[0] + rec[-1]")
+        circuit.add_gate("M", 0)
+        circuit.add_gate("DETECTOR", expr="rec[0] + rec[-1]")
+        circuit.add_gate("LOGICAL_OBSERVABLE", expr=" rec[ -2 ]  +  rec[-1]")
+        listed = surface_like(q, 6, 5)
+        listed.operations = list(circuit.operations)
+        again = surface_like(q, 6, 5)
+        for expr in ("rec[0] + rec[-1]", None, "rec[0] + rec[-1]"):
+            again.add_gate(*(("M", 0) if expr is None else ("DETECTOR",)), **({} if expr is None else dict(expr=expr)))
+        again.add_gate("LOGICAL_OBSERVABLE", expr=" rec[ -2 ]  +  rec[-1]")
+        kinds = _Kinds(q)
+        got = _read_operations([again], again.num_qudits, q, kinds, use_native)
+        assert not again.__dict__["operations"].closed
+        other = _read_operations([listed], listed.num_qudits, q, _Kinds(q), use_native)
+        assert all(np.array_equal(a, b) for a, b in zip(got, other)) and len(got) == len(other)

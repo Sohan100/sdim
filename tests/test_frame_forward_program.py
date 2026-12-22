@@ -317,3 +317,40 @@ def test_the_seed_is_what_randint_draws():
         expected = [int(np.random.randint(0, 2 ** 64, dtype=np.uint64)) for _ in range(4)]
         np.random.set_state(state)
         assert [_draw_seed() for _ in range(4)] == expected
+
+
+@pytest.mark.parametrize("q", (2, 3))
+def test_a_change_of_a_circuit_that_is_a_list_or_has_a_table_is_seen(q):
+    """The plan is kept between calls, and made again after any change."""
+    def fresh():
+        circuit = Circuit(2, q)
+        circuit.add_gate("N1", 0, pauli_probs={"X": 1.0})
+        circuit.add_gate("N1", 1, noise_channel="f", prob=0.0)
+        circuit.add_gate("M", 0)
+        circuit.add_gate("DETECTOR", expr="rec[-1]")
+        circuit.add_gate("M", 1)
+        circuit.add_gate("DETECTOR", expr="rec[-1]")
+        return circuit
+
+    for listed in (False, True):
+        circuit = fresh()
+        table = circuit.operations[0].params if listed else None
+        program = Program(circuit)
+        for _ in range(4):
+            det, _ = program.sample_detectors(3)
+            assert (det == [1, 0]).all()
+        if listed:
+            assert program.__dict__["_forward_plan"][1] is not None     # the third call took it
+            table["pauli_probs"] = {"X": 0.0}
+            for _ in range(3):
+                assert not program.sample_detectors(3)[0].any()
+            circuit.operations[2].qudit_index = 1
+            circuit.operations[4].qudit_index = 0
+            table["pauli_probs"] = {"X": 1.0}
+            for _ in range(3):
+                assert (program.sample_detectors(3)[0] == [0, 1]).all()
+        circuit.add_gate("X", 0)
+        circuit.add_gate("M", 0)
+        circuit.add_gate("DETECTOR", expr="rec[-1]")
+        for _ in range(3):
+            assert program.sample_detectors(3)[0].shape == (3, 3)

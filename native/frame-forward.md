@@ -7,7 +7,7 @@ This page is for work on the native code of the forward frame sampler. The law a
 | `sdim/_frame_draws.py` | the constants of the draws |
 | `sdim/_frame_forward.py` | kinds of noise gates, blocks, the reader for circuits that are lists, `PendingFrame`, the threads |
 | `native/src/frame_forward.cpp` | the class `FrameForward`: the reader of a store, the draws, the gates, the output |
-| `sdim/_frame_forward_kernel.py` | the numba twin, one int64 for each value, with no table. It is slower than the default sampler and has to be made faster before the stream can be a default |
+| `sdim/_frame_forward_kernel.py` | the numba twin, for installs without the extension |
 | `tests/_frame_reference.py` | the draws in plain Python, forwards and backwards |
 
 ## From a circuit to a plan
@@ -21,6 +21,12 @@ The reader returns false for what it does not know: odd rows, an index outside t
 The text of a detector is compared with the one that came after the text before it the last time. Each round of a memory circuit has the texts of the round before, so few of them are parsed.
 
 `Program` must not call `block_arrays` before the first shot. It makes a dict for each call of the circuit, which takes longer than the shot.
+
+A thread keeps the empty arrays of the last circuit it has let go of, up to 16 MiB, and the next reader fills them again. The first touch of new pages was a fourth of the time to the first shot at distance 21.
+
+## A plan that is kept
+
+A `Program` keeps its plan while nothing can have changed: the same open store with as many rows, and no dict of a noise table, which its owner can change. For a circuit that is a list, or has such a table, `_kept_plan` copies the instructions at the second call and compares them with the copy at every later one. The copy takes about as long as the plan, so the first call makes none.
 
 ## A run
 
@@ -49,6 +55,20 @@ There is no table for the records of `sample_measurements`, since a fault reache
 At q = 2 `scatter_bits` takes the events of uniform noise in steps without branches. The four bits of a two-qudit Pauli are random, so a branch on each would be wrong half of the time.
 
 Every kernel is compiled for five ring types, five run widths and three instruction sets. `scatter` takes the width at run time, because the file took more than three minutes to compile otherwise.
+
+## The numba twin
+
+`write_rows` draws the same events and takes the same choice between the gates and the table. At q = 2 a run has 64 shots to a word, and at other q one int64 for each value. There is no table of bits, so a dense circuit goes through the gates. `_read_operations` reads an open store from its arrays and leaves it open. It knows the text of a detector by how far each record looks back, so it parses each text once.
+
+On one core of a Xeon at 2.1 GHz, without the extension, a call with the option takes the following part of the time of the default sampler. The circuits are surface codes, and "first" is a new circuit with one shot.
+
+| Circuit | first | 1 shot | 64 shots | 1,024 shots | 65,536 shots |
+|---|---|---|---|---|---|
+| d = 5, q = 2 | 0.94 | 0.84 | 0.90 | 0.77 | 0.83 |
+| d = 11, q = 2 | 0.80 | 0.82 | 0.79 | 0.83 | 0.95 |
+| d = 21, q = 2 | 0.83 | 0.84 | 0.76 | 0.92 | 0.98 |
+| d = 5, q = 3 | 1.09 | 1.30 | 0.69 | 0.45 | 0.16 |
+| d = 5, q = 65537 | 1.01 | 1.45 | 0.83 | 0.31 | 0.21 |
 
 ## Why there is no cut in the middle
 

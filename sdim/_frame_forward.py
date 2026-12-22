@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import copy
 import random
+import re
 import threading
 from fractions import Fraction
 from functools import lru_cache
@@ -256,6 +257,7 @@ class ForwardPlan:
         self.n, self.q, self.native, self.arrays = n, q, native, arrays
         self.of_records = of_records        # a fault reaches every later record of a check, so the sets would be long
         self._table: bool | None = None
+        self._arrays = None                 # of the numba twin
         self._lock = threading.Lock()
         if kinds is None:
             self.per_word, self.fill_width = _digits(q)
@@ -345,26 +347,35 @@ class ForwardPlan:
 
     def make_table(self, sets: str | None = None) -> bool:
         """
-        Makes the table of what each noise gate reaches, once. False without the extension, if the table would be too
-        large, or if the run through the gates is faster: when many detectors are random without noise, or when the
-        gates reach many of a large number of detectors.
+        Makes the table of what each noise gate reaches, once. False if the table would be too large, or if the run
+        through the gates is faster: when many detectors are random without noise, or when the gates reach many of a large
+        number of detectors.
 
         Args:
             sets (str | None): "places" or "bits" makes the table again with that kind of sets even if it is slower, for
-                tests. No other thread may use the plan then.
+                tests. No other thread may use the plan then. The numba twin has no "bits".
         """
-        if self.native is None:
-            return False
         with self._lock:
             if self._table is None or sets:
-                gates = self.native.gate_count()
+                gates = len(self.arrays[0]) // 3 if self.native is None else self.native.gate_count()
                 most = min((1 << 31) - 1, _TABLE_SIZE + 32 * gates)
                 if sets:
                     limits = 1 << 60, 1 << 32 if sets == "places" else 0, 1 << 60 if sets == "bits" else 0
                 else:
                     limits = gates // _GATES_PER_FILL, _MEAN_PLACES, _ROW_WORDS
-                self._table = self.native.make_table(most, *limits)
+                if self.native is None:
+                    self._table = self.kernel_arrays().make_table(self, most, *limits[:2])
+                else:
+                    self._table = self.native.make_table(most, *limits)
             return self._table
+
+    def kernel_arrays(self):
+        """The arrays of the numba twin."""
+        if self._arrays is None:
+            from ._frame_forward_kernel import Arrays
+
+            self._arrays = Arrays(self)
+        return self._arrays
 
     def takes_table(self, shots: int) -> bool:
         """
@@ -483,8 +494,31 @@ def _fields(operations: list) -> tuple:
     return tuple(out)
 
 
+def _store_fields(circuit):
+    """
+    `_fields` of a circuit whose operations are still a store, and the params of operation i as a function of i. The store
+    stays as it is. None for a circuit that has a list, or indices outside int64.
+    """
+    store = circuit.__dict__.get("operations")
+    if type(store) is not _OperationStore or store.closed:
+        return None
+    arrays = store.block_arrays()
+    if arrays is None:
+        return None
+    ends, gates, flags, params, size, a, b = arrays[:7]
+    acts = (gates >= 1) & (gates <= 18) | (gates == _MUL)
+    two = (gates >= 9) & (gates <= 13) | (gates == _N2)
+    if (acts & (flags & 1 == 0) | two & (flags & 2 == 0)).any():
+        raise _Unusual
+    block = np.repeat(np.arange(len(ends)), np.diff(ends, prepend=0))
+    return (gates[block], a[:size], b[:size]), lambda i: params[block[i]]
+
+
+_ABSOLUTE_RECORD = re.compile(r"rec\s*\[(?!\s*-\s*\d+\s*\])")
+
+
 def _read_operations(circuits: list, n: int, q: int, kinds: _Kinds, use_native: bool = True) -> tuple:
-    """The arguments of FrameForward.load, from the lists of operations."""
+    """The arguments of FrameForward.load, from stores or lists of operations."""
     from .program import _cached_linear_form, _compile_detector, _resolve_record_references
 
     gate_parts, site_parts, factors = [], [], []
@@ -493,8 +527,16 @@ def _read_operations(circuits: list, n: int, q: int, kinds: _Kinds, use_native: 
     n_gates = n_records = 0
     native, sums = _backend._native() if use_native else None, None
     for circuit in circuits:
-        operations = circuit.operations
-        gate, a, b = _fields(operations)
+        found = _store_fields(circuit)
+        if found is None:
+            operations = circuit.operations
+            gate, a, b = _fields(operations)
+
+            def params_of(i, operations=operations):
+                return operations[i].params
+        else:
+            operations = None
+            (gate, a, b), params_of = found
         two = (gate >= 9) & (gate <= 13) | (gate == _N2)
         noise = (gate == 17) | (gate == _N2)
         acts = (gate >= 1) & (gate <= 16) | (gate == _MUL)
@@ -510,12 +552,12 @@ def _read_operations(circuits: list, n: int, q: int, kinds: _Kinds, use_native: 
         place = n_gates + np.cumsum(acts) - acts
         for at in np.flatnonzero(gate == _MUL).tolist():
             b[at] = len(factors) // 2
-            factors += kinds.factor(operations[at].params)
+            factors += kinds.factor(params_of(at))
         gate_parts.append(np.stack((gate, a, b), axis=1)[acts])
         n_gates += int(acts.sum())
         # The kinds of the noise gates, made once for each dict of params.
         at_noise = np.flatnonzero(noise)
-        params = [operations[at].params for at in at_noise.tolist()]
+        params = list(map(params_of, at_noise.tolist()))
         two_noise = gate[at_noise] == _N2
         ids = 2 * np.array(list(map(id, params)), dtype=np.int64) + two_noise
         _, where, which = np.unique(ids, return_index=True, return_inverse=True)
@@ -537,10 +579,18 @@ def _read_operations(circuits: list, n: int, q: int, kinds: _Kinds, use_native: 
             sums = native.read_list_sums(operations, at_sums, seen[at_sums].astype(np.int64), measured, _OBSERVABLE, q)
             if sums is not None:
                 break
+        known: dict = {}        # how far a text looks back, and its coefficients
         for at in at_sums.tolist():
-            op = operations[at]
+            before = int(seen[at])
             try:
-                source, used = _resolve_record_references(op.params["expr"], int(seen[at]), op.name)
+                text = params_of(at)["expr"]
+                form = known.get(text) if type(text) is str else None
+                if form is not None:
+                    if form and max(form)[0] > before:
+                        raise _Unusual      # a record that does not exist
+                    columns[int(gate[at] == _OBSERVABLE)].append([(int(measured[before - back]), c) for back, c in form])
+                    continue
+                source, used = _resolve_record_references(text, before, "DETECTOR")
                 form = _cached_linear_form(source, q)
                 # A source that does not compile as a whole is another expression than the one that was read.
                 whole = form is not None and hasattr(_compile_detector(source, q), "compiled_from")
@@ -548,7 +598,10 @@ def _read_operations(circuits: list, n: int, q: int, kinds: _Kinds, use_native: 
                 raise _Unusual from error
             if not whole:
                 raise _Unusual
-            columns[op.gate_id == _OBSERVABLE].append([(int(measured[used[j]]), c) for j, c in form[1].items()])
+            terms = [(used[j], c) for j, c in form[1].items()]
+            columns[int(gate[at] == _OBSERVABLE)].append([(int(measured[record]), c) for record, c in terms])
+            if type(text) is str and not _ABSOLUTE_RECORD.search(text):
+                known[text] = [(before - int(record), c) for record, c in terms]
     gates = np.concatenate(gate_parts).reshape(-1) if gate_parts else np.empty(0, dtype=np.int64)
     sites = np.concatenate(site_parts).reshape(-1) if site_parts else np.empty(0, dtype=np.int64)
     if sums is not None:
@@ -633,17 +686,15 @@ class ForwardShots:
         """Writes the rows of the shots (first, count) to the arrays of the detectors and the observables."""
         first, count = records
         plan = self.plan
-        if plan.native is None:
-            from ._frame_forward_kernel import rows
-
-            det, obs = rows(plan, self.key, first, count)
-            for out, part in zip(outs, (det, obs)):
-                out[...] = np.packbits(part.astype(np.uint8), axis=1, bitorder="little") if packed else part
-            return
         det, obs = outs
         stream = det.nbytes + obs.nbytes >= _STREAM_BYTES
 
         def task(lo, hi):
+            if plan.native is None:
+                from ._frame_forward_kernel import write_rows
+
+                write_rows(plan, self.key, first + lo, hi - lo, det[lo:hi], obs[lo:hi], packed, self.from_table)
+                return
             plan.native.sample(*self.key, first + lo, hi - lo, det[lo:hi], obs[lo:hi], packed, self.isa, self.from_table, stream)
 
         size = self.alignment
@@ -753,17 +804,41 @@ def frame_sampler(program, shots: int, detectors: bool, bit_packed: bool):
     return source, compute, plan.widths[:1]
 
 
+def _snapshot(circuits: list):
+    """What the plan of these circuits depends on, with `same_circuits(circuits)` to compare it later."""
+    from .program import _FrameCache
+
+    made = object.__new__(_FrameCache)
+    made.circuits, made.fields, params, copies, plain, _ = _FrameCache.snapshot_and_kind(circuits)
+    made.params, made.param_copies, made.store_params = params, copies, ()
+    made.params_by_kind = (params, copies, [], []) if plain else ([], [], params, copies)
+    return made
+
+
 def _kept_plan(program, circuits: list, n: int, q: int, records: bool) -> ForwardPlan | None:
     """`plan_of` for a call, or the plan of the call before it if nothing can have changed since."""
     store = circuits[0].__dict__.get("operations") if len(circuits) == 1 else None
-    key = None
-    if type(store) is _OperationStore and not store.closed:
+    kept = program.__dict__.get("_forward_plan")
+    # Other circuits than open stores without tables are compared with a copy of what the plan was made from. The copy takes
+    # about as long as the plan, so the first call leaves only a note that there was one.
+    copied = "copy", n, q, records
+    noted = kept is not None and kept[0] == copied
+    plan = copy_of = None
+    if type(store) is _OperationStore and not store.closed and not noted:
         # Rows are only added to an open store. A dict of a noise table can be changed by its owner.
         key = store, len(store.rows), len(store.pending), n, q, records
-        kept = program.__dict__.get("_forward_plan")
         if kept is not None and kept[0][0] is store and kept[0][1:] == key[1:]:
             return kept[1]
-    plan = plan_of(circuits, n, q, records=records)
-    keep = key is not None and plan is not None and not plan.has_tables and not store.closed
-    program.__dict__["_forward_plan"] = ((store, len(store.rows), len(store.pending), n, q, records), plan) if keep else None
+        plan = plan_of(circuits, n, q, records=records)
+        if plan is not None and not plan.has_tables and not store.closed:
+            program.__dict__["_forward_plan"] = (store, len(store.rows), len(store.pending), n, q, records), plan
+            return plan
+    elif noted:
+        if kept[1] is not None and kept[2].same_circuits(circuits):
+            return kept[1]
+        copy_of = _snapshot(circuits)
+        plan = plan_of(circuits, n, q, records=records)
+    else:
+        plan = plan_of(circuits, n, q, records=records)
+    program.__dict__["_forward_plan"] = None if plan is None else (copied, None if copy_of is None else plan, copy_of)
     return plan
