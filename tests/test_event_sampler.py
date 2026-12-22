@@ -469,6 +469,44 @@ def test_the_kernel_has_the_law_of_the_model(q):
     assert _law.chi_square_test(rows, rows[:, :0], _law.dem_law(dem)).passed
 
 
+def _models_of_each_kind(q):
+    """Models of one or two mechanisms on four detectors, each with sources of one kind."""
+    a, b = q - 1, max(1, q // 2)
+    rows = [{0: 1, 1: a}, {1: 1, 2: b}, {2: 1, 3: 1}, {3: 1}]
+    others = [{3: 1, 0: b}, {2: 1, 1: 1}, {1: 1}, {0: 1}]
+    # At q = 2 a table with every combination has a rate for each, and one with few of them has none.
+    pairs = [(c, d) for c in range(q) for d in range(q) if c or d]
+    small = PauliTable(2, pairs, [(1 + i % 3) / 64 / q for i in range(len(pairs))])
+    large = PauliTable(2, [(1, 0), (a, 1), (0, b)], [0.3, 0.25, 0.2])
+    sure = PauliTable(2, [(1, 0), (0, 1), (a, b)], [0.25, 0.5, 0.25])
+    models = {"full table": [ErrorMechanism(small.probability, rows[:2], table=small)],
+              "line": [ErrorMechanism(0.2, rows[:1]), ErrorMechanism(0.1, others[1:2])],
+              "once": [ErrorMechanism(large.probability, rows[1:3], table=large)],
+              "sure once": [ErrorMechanism(sure.probability, rows[:2], table=sure)],
+              "sure span": [ErrorMechanism(1.0, rows[:2])]}
+    for n in (2, 3, 4):
+        models[f"span {n}"] = [ErrorMechanism(0.2, rows[:n]), ErrorMechanism(0.1, others[:n])]
+    return models
+
+
+@pytest.mark.parametrize("name", list(_models_of_each_kind(3)))
+@pytest.mark.parametrize("q", [2, 3, 4, 5, 6])
+def test_each_kind_of_source_has_its_law(q, name):
+    """Against the exact law of the model, from the lists of the numba kernel and the matrices of the native one."""
+    dem = DetectorErrorModel(q, 4, 0, _models_of_each_kind(q)[name])
+    kinds = {(s.kind, s.rate is None) for s in rates.event_sources(dem)}
+    # At q = 2 a line has one row other than 0, and a table can have rates.
+    kind = {"full": rates.ONCE if q > 2 else rates.FIXED, "line": rates.LINE if q > 2 else rates.FIXED,
+            "once": rates.ONCE, "span": rates.SPAN}[name.replace("sure ", "").split()[0]]
+    assert kinds == {(kind, "sure" in name)}
+    law = _law.dem_law(dem)
+    with _without_native():
+        streams = [EventStream(dem, 17)]
+    for stream in streams + [EventStream(dem, 18)]:
+        rows = stream.rows(2_000_000)
+        assert _law.chi_square_test(rows, rows[:, :0], law).passed
+
+
 @pytest.mark.parametrize("q", [65537, 2147483629])
 def test_the_kernel_has_the_law_at_large_dimensions(q):
     """The rate of non-zero values, their spread over Z_q, and fixed ratios, which need no list of all outcomes."""
