@@ -972,4 +972,5 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
 
 ### Changed
 
+- Writing DEM text (`str` of a `DetectorErrorModel`) and Stim text (`to_stim`), and reading them back (the DEM text reader and `Circuit.from_stim`), run in C++ when the compiled part is present. The text written, the circuits and models read and the errors are unchanged. Any line the C++ code does not handle is read or written by the Python code as before.
 - The package metadata names the three authors without their email addresses, so that PyPI's page shows Sohan Ghosh, Steven Nguyen and Adeeb Kabir. With addresses it showed only the first
