@@ -15,7 +15,15 @@ per word (an XOR at q = 2) instead of a modular add per shot.  Measurement recor
 same way, one word per 64 shots per record, and the detectors are XORs (q = 2) or bit-sliced sums
 (q = 3) of record words, so a detector costs a few operations per 64 shots per term.
 
-Random numbers.  The int64 kernel runs the shots in blocks of `_frame_block_size` shots (64 to
+Random numbers.  By default every frame kernel draws the chain stream of `sdim.frame_chain`: each
+block of `_frame_block_size` shots draws its fills, in op order, from its own fill generator and
+the noise of each group of equal mechanisms from that group's own generators, all keyed by the
+stream's seed and the block.  The packed kernels draw the fills into their words and the noise
+events with `sdim.frame_chain.packed_run` (or sdim._native's PackedDraw2 after `set_chain`), and
+then apply them as below.  The rest of this paragraph and the next describe the previous stream,
+which SDIM_FRAME_CHAIN=0 (or a shot count beyond int64) still selects.
+
+The int64 kernel runs the shots in blocks of `_frame_block_size` shots (64 to
 4096, a multiple of 64), and within a block it visits the ops in circuit order.  Each block starts
 by filling the live random Z rows, one draw per shot, an M or RESET with a live Z refills that row,
 an M_X refills the X row, and a noise gate applies its errors on the shots where it fires, which
@@ -1193,6 +1201,16 @@ class PackedFrameShots:
             hi = np.empty((self.num_records, nw) if self.dimension == 3 else (1, 1), dtype=np.uint64)
             self._buffers = (lo, hi)
         rec_lo, rec_hi = self._buffers
+        chain = getattr(stream, "chain", None)
+        if chain is not None:
+            if count:
+                drawer = self._chain_drawer(chain) if self.dimension == 2 else None
+                run = _backend._native()
+                run = None if drawer is None or run is None else getattr(run, "packed_run2", None)
+                if run is None or run(drawer, self, first, last, rec_lo) is None:
+                    chain.run_packed(self, first, last, rec_lo, rec_hi)
+            stream.position = last
+            return rec_lo, rec_hi, count
         drawer = self._drawer() if count and self.dimension == 2 else None
         if drawer is not None:
             run = _PACKED_RUN2[0] if _NATIVE_RUN else None
@@ -1212,6 +1230,30 @@ class PackedFrameShots:
         return rec_lo, rec_hi, count
 
 
+    def _make_drawer(self, module, isa, native, *, chain_only=False):
+        """Construct a fresh drawer. Only a chain drawer gets groups before it is shared."""
+        s = self.stream
+        make = getattr(module, "packed_draw2_from", None) if native else None
+        if make is not None:
+            if chain_only and hasattr(module.PackedDraw2, "chain_only"):
+                drawer = make(s, self.draw_fill, self.draw_arg, _draw_constants(), isa, True)
+            else:
+                drawer = make(s, self.draw_fill, self.draw_arg, _draw_constants(), isa)
+            if drawer is not None:
+                return drawer
+        i64, f64 = _I64, _F64
+        table_exponents = s.table_exponents
+        if not (type(table_exponents) is np.ndarray and table_exponents.dtype is i64
+                and table_exponents.ndim == 2 and table_exponents.shape[1] == 4
+                and table_exponents.flags.c_contiguous):
+            table_exponents = np.ascontiguousarray(np.asarray(table_exponents, dtype=np.int64).reshape(-1, 4))
+        return module.PackedDraw2(
+            np.ascontiguousarray(self.draw_fill, dtype=np.bool_).view(np.uint8),
+            _contiguous(self.draw_arg, i64), _contiguous(s.kinds, i64), _contiguous(s.modes, i64),
+            _contiguous(s.log_q, f64), _contiguous(s.cdf_offset, i64), _contiguous(s.cdf_data, f64),
+            int(s.cdf_len), _contiguous(s.table_offset, i64), _contiguous(s.table_size, i64),
+            _contiguous(s.table_cdf, f64), table_exponents, *_draw_constants(), isa)
+
     def _drawer(self):
         """sdim._native's PackedDraw2 for this layout and noise (q = 2), or None without the extension."""
         drawer = self.__dict__.get("_native_draw")
@@ -1230,28 +1272,32 @@ class PackedFrameShots:
                 self._native_draw = kept[4]
                 return kept[4]
             if module is not None and hasattr(module, "PackedDraw2"):
-                s = self.stream
-                made = getattr(module, "packed_draw2_from", None) if how else None
                 _PACKED_RUN2[0] = getattr(module, "packed_run2", None)
-                if made is not None:
-                    drawer = made(s, self.draw_fill, self.draw_arg, _draw_constants(), isa)
-                if made is None or drawer is None:
-                    i64, f64 = _I64, _F64
-                    table_exponents = s.table_exponents
-                    if not (type(table_exponents) is np.ndarray and table_exponents.dtype is i64
-                            and table_exponents.ndim == 2 and table_exponents.shape[1] == 4
-                            and table_exponents.flags.c_contiguous):
-                        table_exponents = np.ascontiguousarray(
-                            np.asarray(table_exponents, dtype=np.int64).reshape(-1, 4))
-                    drawer = module.PackedDraw2(
-                        np.ascontiguousarray(self.draw_fill, dtype=np.bool_).view(np.uint8),
-                        _contiguous(self.draw_arg, i64), _contiguous(s.kinds, i64), _contiguous(s.modes, i64),
-                        _contiguous(s.log_q, f64), _contiguous(s.cdf_offset, i64), _contiguous(s.cdf_data, f64),
-                        int(s.cdf_len), _contiguous(s.table_offset, i64), _contiguous(s.table_size, i64),
-                        _contiguous(s.table_cdf, f64), table_exponents, *_draw_constants(), isa)
+                drawer = self._make_drawer(module, isa, how)
                 if isinstance(memo, dict):
                     memo["_packed_draw2"] = (self.draw_fill, self.draw_arg, isa, how, drawer)
             self._native_draw = drawer
+        return drawer or None
+
+    def _chain_drawer(self, chain):
+        """sdim._native's PackedDraw2 for this layout drawing the chain stream (set_chain), kept in the
+        stream's noise memo, or None without the extension."""
+        drawer = self.__dict__.get("_native_chain_draw")
+        if drawer is not None:
+            return drawer or None
+        module = _backend._native()
+        drawer = False
+        memo = getattr(self.stream, "memo", None)
+        isa = _backend.native_isa() if module is not None else None
+        kept = memo.get("_packed_draw2_chain") if isinstance(memo, dict) else None
+        if kept is not None and kept[0] is self.draw_fill and kept[1] is self.draw_arg and kept[2] == isa:
+            drawer = kept[3]
+        elif module is not None and hasattr(module, "PackedDraw2") and hasattr(module.PackedDraw2, "set_chain"):
+            drawer = self._make_drawer(module, isa, _NATIVE_RUN, chain_only=True)
+            drawer.set_chain(*chain.groups_of(self.stream).arrays)
+            if isinstance(memo, dict):
+                memo["_packed_draw2_chain"] = (self.draw_fill, self.draw_arg, isa, drawer)
+        self._native_chain_draw = drawer
         return drawer or None
 
     def _run_native(self, drawer, first, last, rec_lo, rec_hi):

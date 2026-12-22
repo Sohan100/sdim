@@ -18,7 +18,13 @@ fill (and no initial Z row) reaches any column, the columns of a shot are their 
 effects of its noise events, which `_analyze` lists at every noise gate (one sparse column list per
 X and Z part of each of its qudits).  Otherwise the program keeps the frame kernels.
 
-Random numbers.  The events must be the frame kernels' own, so this sampler draws every number
+Random numbers.  On the chain stream of `sdim.frame_chain` (the default), each group of equal noise
+mechanisms draws from its own generators, keyed by the stream's seed and the block, and no fill
+draws from them, so this sampler walks only the groups with a mechanism that reaches a column
+(`frame_chain.visible_groups`) and never draws a fill: sdim._native's ChainRunner (q = 2) and
+ChainRunnerQ (q > 2), or `frame_chain.event_run` in numba at q = 2.  The rest of this paragraph,
+and the jumps and runners below, are those of the previous stream (SDIM_FRAME_CHAIN=0, or a shot
+count beyond int64).  The events must be the frame kernels' own, so this sampler draws every number
 they draw, in the same order: block by block of the stream's block size, and within a block in op
 order, a noise gate drawing its errors on the shots of the block where it fires (geometric skips
 over all the shots, as there).  A fill draws one xoshiro256** output per shot and, at q = 2, keeps
@@ -1229,6 +1235,10 @@ class EventFrameShots:
         # A noise model may describe more gates than the circuit has; the others never draw.
         g = int(plan.noise_ops.shape[0])
         self.num_gates = g
+        self._chain = getattr(stream, "chain", None)
+        if self._chain is not None:
+            self._chain_setup()
+            return
         layout = model.layout(stream, g)
         self.every, self.flips, self.toggles, self._rows = layout.every, layout.flips, layout.toggles, layout.rows
         self._layout = layout
@@ -1284,10 +1294,66 @@ class EventFrameShots:
             rows = self._rows[key] = tuple(rows)
         return rows
 
+    def _chain_setup(self):
+        """The chain stream's groups, which of them reach a column, and sdim._native's ChainRunner
+        for them (kept on the model while the block and the groups stay)."""
+        chain = self._chain
+        stream, model = self.stream, self.model
+        groups = chain.groups_of(stream)
+        from ._backend import _native, native_isa
+        module = _native()
+        isa = native_isa() if module is not None else None
+        cached = getattr(model, "_chain_runner", None)
+        if cached is not None and cached[0] == (stream.block, isa) and cached[1] is groups:
+            self._groups, self._visible, self._runner = cached[1:]
+            return
+        visible = chain.visible_groups(groups, model.comp_off)
+        runner = None
+        if module is not None and hasattr(module, "ChainRunner"):
+            from . import _geometric as geo
+            from .dem_fast import _INV_C, _LN2, _LN_C
+            table_exponents = np.ascontiguousarray(np.asarray(stream.table_exponents, dtype=np.int64).reshape(-1, 4))
+            runner = module.ChainRunner(
+                *groups.arrays, np.ascontiguousarray(stream.table_cdf, dtype=np.float64), table_exponents,
+                np.ascontiguousarray(stream.cdf_data, dtype=np.float64), int(stream.cdf_len),
+                np.ascontiguousarray(model.comp_off, dtype=np.int64), np.ascontiguousarray(model.comp_cols, dtype=np.int32),
+                np.ascontiguousarray(model.consts, dtype=np.uint8), int(model.n_det), int(model.n_obs), int(stream.block),
+                np.ascontiguousarray(_LN_C), np.ascontiguousarray(_INV_C), np.ascontiguousarray(geo._LN_C_LO),
+                np.ascontiguousarray(geo._INV_K_HI), np.ascontiguousarray(geo._INV_K_LO), float(_LN2),
+                float(geo._LN2_LO), isa)
+        model._chain_runner = ((stream.block, isa), groups, visible, runner)
+        self._groups, self._visible, self._runner = groups, visible, runner
+
+    def _chain_compute(self, first: int, last: int, outs: tuple, bit_packed: bool):
+        stream, model = self.stream, self.model
+        if self._runner is not None and all(o.dtype.kind in "biu" for o in outs):
+            self._runner.run(first, last, self.shots, int(stream.seed), outs[0], outs[1], bit_packed)
+            return
+        groups = self._groups
+        width = min(stream.block, self.shots)
+        cap = int(groups.expected_events(width) * 1.25) + 64
+        consts = np.asarray(model.consts, dtype=np.uint8)
+        flips, views = [], []
+        for flip, out in zip((consts[:model.n_det], consts[model.n_det:]), outs):
+            flips.append(np.packbits(flip, bitorder="little"))
+            if (not bit_packed and out.dtype == np.uint8 and out.shape[1] % 8 == 0 and out.flags.c_contiguous
+                    and out.shape[0]):
+                views.append(out.view(np.uint64))
+            else:
+                views.append(_NO_WORDS)
+        self._chain.event_run(np.int64(first), np.int64(last), np.int64(stream.block), np.int64(self.shots),
+                              np.uint64(stream.seed), *groups.arrays, stream.table_cdf, stream.table_exponents,
+                              stream.cdf_data, np.int64(stream.cdf_len), self._visible, model.comp_off,
+                              model.comp_cols, np.int64(model.n_det), np.int64(model.n_obs), flips[0], flips[1],
+                              outs[0], views[0], outs[1], views[1], bit_packed, self._chain._SPREAD, np.int64(cap))
+
     def compute(self, span: tuple, outs: tuple, bit_packed: bool, warm: bool = False):
         """Writes the rows of the shots of span into outs (detectors, observables)."""
         first, last = span
         if last == first:
+            return
+        if self._chain is not None:
+            self._chain_compute(first, last, outs, bit_packed)
             return
         stream = self.stream
         model = self.model
@@ -1435,6 +1501,35 @@ class EventModelQ:
         total_fills = n_live0 + int(fills.sum())
         return EventModelQ(comp_off, comp_cols, comp_coefs, fills_before, total_fills, consts, n_det, n_obs, q)
 
+    def chain_runner(self, stream, chain, module):
+        """sdim._native's ChainRunnerQ of the model for a stream's chain groups, kept while the block and
+        the groups stay, or None without it."""
+        groups = chain.groups_of(stream)
+        from ._backend import native_isa
+        isa = native_isa()
+        cached = getattr(self, "_chain_runner", None)
+        if cached is not None and cached[0] == (stream.block, isa) and cached[1] is groups:
+            return cached[2]
+        runner = None
+        if hasattr(module, "ChainRunnerQ"):
+            from . import _geometric as geo
+            from .dem_fast import _INV_C, _LN2, _LN_C
+            try:
+                runner = module.ChainRunnerQ(
+                    *groups.arrays, np.ascontiguousarray(stream.table_cdf, dtype=np.float64),
+                    np.ascontiguousarray(np.asarray(stream.table_exponents, dtype=np.int64).reshape(-1, 4)),
+                    np.ascontiguousarray(stream.cdf_data, dtype=np.float64), min(int(stream.cdf_len), 1 << 62),
+                    np.ascontiguousarray(self.comp_off, dtype=np.int64),
+                    np.ascontiguousarray(self.comp_cols, dtype=np.int32),
+                    np.ascontiguousarray(self.comp_coefs, dtype=np.int64), self.consts, self.n_det, self.n_obs,
+                    int(stream.block), self.dimension, np.ascontiguousarray(_LN_C), np.ascontiguousarray(_INV_C),
+                    np.ascontiguousarray(geo._LN_C_LO), np.ascontiguousarray(geo._INV_K_HI),
+                    np.ascontiguousarray(geo._INV_K_LO), float(_LN2), float(geo._LN2_LO), isa)
+            except ValueError:
+                runner = None
+        self._chain_runner = ((stream.block, isa), groups, runner)
+        return runner
+
     def runner(self, stream, g: int, module):
         """The EventRunnerQ of the model for a stream, kept for later streams with the same block and
         noise, or None where it rejects the noise (a distribution it cannot read)."""
@@ -1508,6 +1603,9 @@ class EventFrameShotsQ:
         if last == first:
             return
         stream = self.stream
+        if isinstance(self.runner, _backend._native().ChainRunnerQ):
+            self.runner.run(first, last, self.shots, int(stream.seed), outs[0], outs[1])
+            return
         next_hit = stream.next_hit[:self.num_gates]
         self.runner.run(first, last, self.shots, stream.rng, next_hit, outs[0], outs[1])
 
@@ -1555,6 +1653,7 @@ def _event_frame_q(stream, program, widths, bit_packed: bool):
     plan = stream.plan
     if bit_packed or not plan.shots:
         return None
+    chain = getattr(stream, "chain", None)
     from ._backend import _native
     module = _native()
     if module is None or not hasattr(module, "EventRunnerQ"):
@@ -1569,6 +1668,12 @@ def _event_frame_q(stream, program, widths, bit_packed: bool):
         program._event_model = (plan.op, model)
     if not isinstance(model, EventModelQ):
         return None
+    if chain is not None:
+        runner = model.chain_runner(stream, chain, module)
+        if runner is None:
+            return None
+        source = EventFrameShotsQ(stream, model, runner)
+        return source, source.compute
     g = int(plan.noise_ops.shape[0])
     runner = model.runner(stream, g, module)
     if runner is None:
