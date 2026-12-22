@@ -17,6 +17,7 @@ from typing import NamedTuple
 
 import numpy as np
 
+from . import _backend
 from . import _poisson_plan as rules
 from ._lazy_jit import _kernel, njit
 from ._poisson_rates import (FIXED, LINE, ONCE, RATE_BITS, SPAN, event_sources, once_rate, subgroup_rate,
@@ -1068,33 +1069,50 @@ def _choice_sets(sets: list, first_cell: int) -> tuple:
     return np.concatenate(cells), choices, np.concatenate(factors)
 
 
-def _native_plan(mechanisms, q: int, width: int, shots: int, counts: bool = True) -> EventPlan | None:
-    """`build_plan` from sdim._native, or None without it and for a model that it leaves to Python."""
-    from ._backend import _native
+@functools.lru_cache(maxsize=1)
+def _error_mechanism() -> type:
+    # sdim.dem is large, and a program without models does not import it.
     from .dem import ErrorMechanism
 
-    native = _native()
+    return ErrorMechanism
+
+
+@functools.lru_cache(maxsize=64)
+def _plan_rules(q: int, shots: int) -> tuple:
+    """Most sources of a block, the top limb of its largest rate, and the values of a word."""
+    limit = (rules.MAX_BLOCK_EVENTS << RATE_BITS) // shots
+    return rules.MAX_BLOCK_WORK // shots, limit >> 128, rules.values_per_word(q)
+
+
+class _Tables:
+    """What the native builder asks about the tables of a model."""
+
+    def __init__(self, q: int):
+        self.q = q
+        self.numbers: dict = {}
+        self.sets: list = []
+
+    def index(self, table) -> int:
+        return self.numbers.setdefault(table, len(self.numbers))
+
+    def parts(self, number: int, rank: int, responses: list) -> list:
+        return [(kind, rate is None, element, *_limbs(rate or 0), chosen) for kind, element, rate, chosen
+                in _table_parts(list(self.numbers)[number], responses, self.q, self.sets)]
+
+
+def _native_plan(mechanisms, q: int, width: int, shots: int, counts: bool = True) -> EventPlan | None:
+    """`build_plan` from sdim._native, or None without it and for a model that it leaves to Python."""
+    native = _backend._native()
     if native is None:
         return None
-    limit = (rules.MAX_BLOCK_EVENTS << RATE_BITS) // shots
-    tables: dict = {}
-    sets: list = []
-
-    def index(table) -> int:
-        return tables.setdefault(table, len(tables))
-
-    def parts(number: int, rank: int, responses: list) -> list:
-        return [(kind, rate is None, element, *_limbs(rate or 0), chosen) for kind, element, rate, chosen
-                in _table_parts(list(tables)[number], responses, q, sets)]
-
-    made = native.poisson_plan(mechanisms, ErrorMechanism, q, width, shots, rules.MAX_BLOCK_WORK // shots,
-                               limit >> 128, rules.values_per_word(q), _rate_words, _slow_counts, index, parts,
-                               counts)
+    tables = _Tables(q)
+    made = native.poisson_plan(mechanisms, _error_mechanism(), q, width, shots, *_plan_rules(q, shots), _rate_words,
+                               _slow_counts, tables.index, tables.parts, counts)
     if made is None:
         return None
     blocks, cells, thresholds, guide, entries, entry, choice, mean = made
-    set_cells, choices, factors = _choice_sets(sets, len(cells))
-    if sets:
+    set_cells, choices, factors = _choice_sets(tables.sets, len(cells))
+    if tables.sets:
         cells = np.concatenate((cells, set_cells))
     return EventPlan(q, width, shots, blocks, cells, thresholds, guide, entries, entry, choice, choices, factors, mean)
 

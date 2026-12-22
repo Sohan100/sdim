@@ -782,7 +782,7 @@ public:
               nb::ndarray<nb::ndim<1>, nb::c_contig, nb::device::cpu, nb::ro> entry, Array<int64_t> choice,
               Table choices, Array<uint64_t> factors, Mean mean, nb::object slow_counts, int64_t shots, int64_t stride,
               uint64_t start, uint64_t gamma, uint64_t stream)
-        : blocks_(blocks.data(), blocks.data() + blocks.size()), n_blocks_(static_cast<int64_t>(blocks.shape(0))),
+        : blocks_(blocks), n_blocks_(static_cast<int64_t>(blocks.shape(0))),
           cells_(cells), counts_(counts), guide_(guide), entries_(entries), entry_(entry), mean_(mean),
           slow_counts_(std::move(slow_counts)),
           choice_(choice), choices_(choices), factors_(factors), shots_(shots), stride_(stride), start_(start),
@@ -861,8 +861,9 @@ public:
         if (alone) {
             std::unique_ptr<uint8_t[]> few(new uint8_t[static_cast<size_t>((to - from) * stride_)]);
             nb::gil_scoped_release release;
-            const bool drawn = wide_ ? draw_few_rows(plan<uint64_t>(), only, begin, to - from, few.get(), isa)
-                                     : draw_few_rows(plan<uint32_t>(), only, begin, to - from, few.get(), isa);
+            // Another thread can make the count tables now, so this reads the arrays of the constructor only.
+            const bool drawn = wide_ ? draw_few_rows(plan<uint64_t>(false), only, begin, to - from, few.get(), isa)
+                                     : draw_few_rows(plan<uint32_t>(false), only, begin, to - from, few.get(), isa);
             if (drawn) {
                 put(few.get(), from, to - from);
                 return;
@@ -906,13 +907,13 @@ private:
         if (ready_) {
             return;
         }
-        std::vector<int64_t> blocks = blocks_;
+        std::vector<int64_t> blocks(blocks_.data(), blocks_.data() + n_blocks_ * kBlockFields);
         std::vector<uint64_t> counts;
         std::vector<int32_t> guide;
         make_counts(blocks.data(), static_cast<size_t>(n_blocks_), mean_.data(), shots_, slow_counts_, counts, guide);
         // Another thread can have been here, if the tables needed Python.
         if (!ready_) {
-            blocks_.swap(blocks);
+            own_blocks_.swap(blocks);
             own_counts_.swap(counts);
             own_guide_.swap(guide);
             ready_ = true;
@@ -927,10 +928,11 @@ private:
         }
     }
 
+    // Without `counted` it has the arrays of the constructor, which can lack the count tables.
     template <class Entry>
-    EventPlan2<Entry> plan() const {
-        const bool own = !own_guide_.empty();
-        return {blocks_.data(),  n_blocks_,
+    EventPlan2<Entry> plan(bool counted = true) const {
+        const bool own = counted && !own_guide_.empty();
+        return {own ? own_blocks_.data() : blocks_.data(), n_blocks_,
                 cells_.data(),   own ? own_counts_.data() : counts_.data(),
                 own ? own_guide_.data() : guide_.data(),
                 entries_.data(),
@@ -942,7 +944,7 @@ private:
                 mean_.data()};
     }
 
-    std::vector<int64_t> blocks_;
+    Table blocks_;
     int64_t n_blocks_;
     Cells cells_;
     Array<uint64_t> counts_;
@@ -956,6 +958,8 @@ private:
     Array<uint64_t> factors_;
     int64_t shots_, stride_;
     uint64_t start_, gamma_, stream_;
+    // The blocks with their count tables, if the plan came without. Written once, before the first read.
+    std::vector<int64_t> own_blocks_;
     std::vector<uint64_t> own_counts_;
     std::vector<int32_t> own_guide_;
     bool ready_ = false;    // the count tables are there

@@ -598,3 +598,17 @@ def test_every_kind_of_seed_gives_the_key_of_its_seed_sequence():
     for bad in (-1, 1.5, "a"):
         with pytest.raises((TypeError, ValueError)):
             EventStream(dem, bad)
+
+
+def test_a_few_shots_next_to_whole_tiles_on_other_threads(monkeypatch):
+    # One thread draws the last shots of the first tile alone while the others make the count tables. The model has many
+    # events in few blocks of the same mean, so the tables are done first.
+    monkeypatch.setattr("sdim._poisson_kernel._THREAD_NS", 1)
+    dem = DetectorErrorModel(2, 59, 1, [ErrorMechanism(0.02, [{i % 60: 1}]) for i in range(40000)])
+    made = build.build_plan(dem, False)
+    want = EventStream(dem, 3).rows(4 * 1024)[1000:]
+    for _ in range(20):
+        stream = EventStream(dem, 3, plan=made)
+        stream._next = 1000
+        det, obs = stream.sample(len(want), np.uint8, threads=4)
+        assert np.array_equal(np.hstack((det, obs)), want)
