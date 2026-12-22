@@ -38,6 +38,7 @@
 #include "frame_kernel.hpp"
 #include "tableau_gates.hpp"
 #include "text_write.hpp"
+#include "poisson_rows.hpp"
 
 namespace nb = nanobind;
 using namespace nb::literals;
@@ -1084,6 +1085,9 @@ NB_MODULE(_native, m) {
     sdim_native::bind_tableau_gates(m);
 
     sdim_native::bind_frame_events(m);
+    sdim_native::bind_poisson_rows(m);
+    sdim_native::bind_poisson_build(m);
+    sdim_native::bind_frame_forward(m);
 
     bind_dense_rows<uint8_t>(m);
     bind_dense_rows<uint16_t>(m);
