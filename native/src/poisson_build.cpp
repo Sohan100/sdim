@@ -515,7 +515,83 @@ private:
     }
 
     // The reduced row echelon form of the generators.
+    // Appends the rows of up to kFieldRows generators that need no elimination: the smallest target of each is in no
+    // other. The rows only have to be scaled and sorted then. False, with nothing appended, for other generators.
+    bool add_reduced(int32_t which, size_t r, const int64_t* offset, const int64_t* target, const int64_t* value) {
+        const auto q = static_cast<int64_t>(q_);
+        const auto most = static_cast<size_t>(offset[r] - offset[0]);
+        if (r > kFieldRows || most > 24) {
+            return false;
+        }
+        Term read[24];
+        size_t end[kFieldRows + 1] = {}, order[kFieldRows], rows = 0, n = 0;
+        for (size_t g = 0; g < r; ++g) {
+            const size_t begin = n;
+            for (int64_t e = offset[g]; e < offset[g + 1]; ++e) {
+                int64_t v = value[e];
+                if (outside(target[e])) {
+                    return false;
+                }
+                if (v < 0 || v >= q) {
+                    v %= q;
+                    v += v < 0 ? q : 0;
+                }
+                if (v == 0) {
+                    continue;
+                }
+                const Term x{static_cast<int32_t>(target[e]), static_cast<int32_t>(v)};
+                size_t j = n++;
+                for (; j > begin && read[j - 1].target > x.target; --j) {
+                    read[j] = read[j - 1];
+                }
+                read[j] = x;
+            }
+            if (n > begin) {
+                size_t k = rows++;
+                for (; k > 0 && read[end[order[k - 1]]].target > read[begin].target; --k) {
+                    order[k] = order[k - 1];
+                }
+                order[k] = rows - 1;
+                end[rows] = n;
+            }
+        }
+        for (size_t p = 0; rows > 1 && p < rows; ++p) {
+            int same = 0;
+            for (size_t i = 0; i < n; ++i) {
+                same += read[i].target == read[end[p]].target;
+            }
+            if (same > 1) {
+                return false;
+            }
+        }
+        if (rows == 0) {
+            return true;
+        }
+        Source made{static_cast<int64_t>(terms.n), static_cast<int32_t>(n), which, read[end[order[0]]].target,
+                    static_cast<int32_t>(row_end.size()), static_cast<int32_t>(rows)};
+        Term* out = terms.need(n);
+        for (size_t p = 0; p < rows; ++p) {
+            const Term* from = read + end[order[p]];
+            const size_t size = end[order[p] + 1] - end[order[p]];
+            const auto lead = static_cast<uint64_t>(from[0].value);
+            const uint64_t scale = lead == 1 ? 1 : inverse_mod(lead, q_);
+            for (size_t i = 0; i < size; ++i) {
+                *out++ = {from[i].target, static_cast<int32_t>(times(static_cast<uint64_t>(from[i].value), scale))};
+            }
+            terms.n += size;
+            row_end.push_back(static_cast<int32_t>(terms.n));
+        }
+        sources.push_back(made);
+        return true;
+    }
+
     bool add_odd(int32_t which, size_t r, const int64_t* offset, const int64_t* target, const int64_t* value) {
+        if (terms.n > INT32_MAX - 24 || row_end.size() > INT32_MAX - kFieldRows) {
+            return false;
+        }
+        if (add_reduced(which, r, offset, target, value)) {
+            return true;
+        }
         const auto q = static_cast<int64_t>(q_);
         read_.clear();
         for (size_t g = 0; g < r; ++g) {
@@ -779,18 +855,38 @@ bool count_table(const Wide& mean, Counts& out) {
     }
     term = start;
     const uint64_t digits[4] = {mean.w[1] >> 32, mean.w[1] & 0xFFFFFFFFu, mean.w[0] >> 32, mean.w[0] & 0xFFFFFFFFu};
-    for (uint64_t n = static_cast<uint64_t>(middle); (term.hi | term.lo) != 0;) {
-        up.push_back(term);
-        ++n;
-        uint64_t rest = mean.w[2] % n, f[4];
-        for (int i = 0; i < 4; ++i) {
-            // The number and n are below 2**49 and 2**17, so the quotient is at least 2**-17 below the next integer,
-            // and the rounding of the division, below 2**-20, does not reach that.
-            rest = rest << 32 | digits[i];
-            f[i] = static_cast<uint64_t>(static_cast<double>(static_cast<int64_t>(rest)) / static_cast<double>(n));
-            rest -= f[i] * n;
+    // The factors mean / n in digits of 32 bits, by long division for 8 numbers n at once.
+    //
+    // Every number here is a whole double. n is below 2**17 and a rest below n, so x is below 2**49, and x / n is a
+    // whole number or at least 2**-17 away from one, far more than the errors of rounding. So the whole number
+    // nearest to x / n - 1/2 is the floor, or 1 less if x / n is whole. Adding 3 * 2**51 rounds to it, since the
+    // doubles from 2**52 to 2**53 are the whole numbers.
+    constexpr int kBatch = 8;
+    constexpr double kWhole = 6755399441055744.0;   // 3 * 2**51
+    for (uint64_t n = static_cast<uint64_t>(middle) + 1; (term.hi | term.lo) != 0; n += kBatch) {
+        double by[kBatch], rest[kBatch], f[4][kBatch];
+        for (int j = 0; j < kBatch; ++j) {
+            by[j] = static_cast<double>(static_cast<int64_t>(n + static_cast<uint64_t>(j)));
+            rest[j] = static_cast<double>(middle);     // below every n
         }
-        term = mul_high(term, Pair{f[0] << 32 | f[1], f[2] << 32 | f[3]});
+        for (int i = 0; i < 4; ++i) {
+            const auto digit = static_cast<double>(static_cast<int64_t>(digits[i]));
+            for (int j = 0; j < kBatch; ++j) {
+                const double x = rest[j] * 4294967296.0 + digit;
+                const double near = (x / by[j] - 0.5 + kWhole) - kWhole;
+                const double left = x - near * by[j];
+                f[i][j] = left >= by[j] ? near + 1.0 : near;
+                rest[j] = left >= by[j] ? left - by[j] : left;
+            }
+        }
+        const auto word = [&f](int i, int j) {
+            return static_cast<uint64_t>(static_cast<int64_t>(f[i][j])) << 32 |
+                   static_cast<uint64_t>(static_cast<int64_t>(f[i + 1][j]));
+        };
+        for (int j = 0; j < kBatch && (term.hi | term.lo) != 0; ++j) {
+            up.push_back(term);
+            term = mul_high(term, Pair{word(0, j), word(2, j)});
+        }
     }
     const auto n_down = static_cast<uint64_t>(down.size()), n_up = static_cast<uint64_t>(up.size());
     const uint64_t first = static_cast<uint64_t>(middle) - n_down, n = static_cast<uint64_t>(middle) + n_up;
@@ -1121,13 +1217,16 @@ nb::object poisson_plan(nb::handle mechanisms, nb::handle mechanism_type, int64_
         }
         f[kCount] = c.first;
         f[kRoom] = c.first + static_cast<int64_t>(c.thresholds.size());
-        size_t at = 0;
-        for (size_t g = 0; g < kGuide; ++g) {
-            const uint64_t mark = static_cast<uint64_t>(g) << (64 - kGuideBits);
-            while (at < c.thresholds.size() && c.thresholds[at] <= mark) {
-                ++at;
+        // Entry g is the number of thresholds that are at most g 2**(64 - kGuideBits).
+        size_t g = 0;
+        for (size_t k = 0; k < c.thresholds.size() && g < kGuide; ++k) {
+            const auto end = static_cast<size_t>(((c.thresholds[k] - 1) >> (64 - kGuideBits)) + 1);
+            for (; g < end; ++g) {
+                guide[b * kGuide + g] = static_cast<int32_t>(k);
             }
-            guide[b * kGuide + g] = static_cast<int32_t>(at);
+        }
+        for (; g < kGuide; ++g) {
+            guide[b * kGuide + g] = static_cast<int32_t>(c.thresholds.size());
         }
         counts.insert(counts.end(), c.thresholds.begin(), c.thresholds.end());
         made.push_back(b);
