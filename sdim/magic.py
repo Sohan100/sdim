@@ -5290,15 +5290,8 @@ class MagicSampler:
             # `magic_walk` stays faster for a small model with one or two bins and more than one candidate per shot.
             fits = len(bin_pmax) > 2 or self._model.num_mechanisms > 64 or candidates <= 1
             if isa == "avx2":
-                # Eight lanes take two registers here, so a block costs more per candidate. The plan pays when
-                # candidates are rare, when most of the time goes to the rotations, and where `magic_walk` has no
-                # table (more than 128 chain positions, or a large model without axes).
-                mechanisms, few = self._model.num_mechanisms, len(bin_pmax) <= 8
-                if self._axis_free:
-                    fits = fits and mechanisms > 64
-                else:
-                    fits = fits and ((few and (candidates < 0.7 or len(self._arrays.axes[3]) > 128))
-                                     or (candidates > 2 and mechanisms > 1000))
+                # The walk of `sdim.dem` stays faster for a small model without axes.
+                fits = fits and not (self._axis_free and self._model.num_mechanisms <= 64)
             elif isa != "avx512":
                 fits = False
             plan = self._make_kept_plan(np.zeros(0, dtype=np.int64)) if fits else None

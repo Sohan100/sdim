@@ -307,41 +307,43 @@ void ln_batch_avx512(const GeoTables& g, const uint64_t* r, double* out, int64_t
     ln_batch_scalar(g, r + j, out + j, count - j);
 }
 
-// ln_batch_scalar four lanes at a time with AVX2 (no FMA), as ln_avx512. AVX2 has no 64-bit integer to double
+// ln_fast(unit_n(r)) of four numbers with AVX2 (no FMA), as ln_avx512. AVX2 has no 64-bit integer to double
 // conversions. t + 0.5 is hi 2**32 + (lo + 0.5) of exact doubles, rounded once, as the scalar sum rounds it.
-SDIM_WALK_TARGET("avx2")
-void ln_batch_avx2(const GeoTables& g, const uint64_t* r, double* out, int64_t count) {
+[[gnu::always_inline]] SDIM_WALK_TARGET("avx2") inline __m256d ln_avx2(const GeoTables& g, __m256i rv) {
     const auto all = [](double v) SDIM_WALK_TARGET("avx2") { return _mm256_set1_pd(v); };
     const auto bits_of = [](int64_t v) SDIM_WALK_TARGET("avx2") { return _mm256_set1_epi64x(v); };
     const __m256i exp52 = bits_of(0x4330000000000000LL), exp84 = bits_of(0x4530000000000000LL);  // of 2**52 and 2**84
     const __m256i first8 = bits_of(int64_t{255} << 44), significand = bits_of((int64_t{1} << 52) - 1);
     const __m256i centre = bits_of(0x3ff0080000000000LL), unit = bits_of(0x3ff0000000000000LL);  // of 1 + 2**-9 and 1
-    const __m256d d84 = all(0x1p84), d52 = all(0x1p52 - 0.5), bias = all(0x1p52 + 1023.0 + 53.0);
-    const __m256d c_half = all(-0.5), c_third = all(0.3333333333333333), c_quarter = all(-0.25), c_fifth = all(0.2);
-    const __m256d ln2 = all(g.ln2);
+    const __m256i t = _mm256_srli_epi64(rv, 11);
+    const __m256d high = _mm256_sub_pd(_mm256_castsi256_pd(_mm256_or_si256(_mm256_srli_epi64(t, 32), exp84)), all(0x1p84));
+    const __m256d low = _mm256_sub_pd(_mm256_castsi256_pd(_mm256_blend_epi32(t, exp52, 0xAA)), all(0x1p52 - 0.5));
+    const __m256i bits = _mm256_castpd_si256(_mm256_add_pd(high, low));
+    const __m256d k = _mm256_sub_pd(_mm256_castsi256_pd(_mm256_or_si256(_mm256_srli_epi64(bits, 52), exp52)),
+                                    all(0x1p52 + 1023.0 + 53.0));
+    const __m256d M = _mm256_castsi256_pd(_mm256_or_si256(_mm256_and_si256(bits, significand), unit));
+    const __m256d c = _mm256_castsi256_pd(_mm256_or_si256(_mm256_and_si256(bits, first8), centre));
+    // Four loads of a pair cost less than two gathers.
+    const __m256i index = _mm256_srli_epi64(_mm256_and_si256(bits, first8), 44);
+    const __m128i i01 = _mm256_castsi256_si128(index), i23 = _mm256_extracti128_si256(index, 1);
+    const auto pair = [&](int64_t i) SDIM_WALK_TARGET("avx2") { return _mm_load_pd(g.pair[i]); };
+    const __m256d p02 = _mm256_insertf128_pd(_mm256_castpd128_pd256(pair(_mm_cvtsi128_si64(i01))), pair(_mm_cvtsi128_si64(i23)), 1);
+    const __m256d p13 = _mm256_insertf128_pd(_mm256_castpd128_pd256(pair(_mm_extract_epi64(i01, 1))), pair(_mm_extract_epi64(i23, 1)), 1);
+    const __m256d inv_c = _mm256_unpacklo_pd(p02, p13), ln_c = _mm256_unpackhi_pd(p02, p13);
+    const __m256d tt = _mm256_mul_pd(_mm256_sub_pd(M, c), inv_c);
+    const __m256d t2 = _mm256_mul_pd(tt, tt);
+    const __m256d lo = _mm256_add_pd(tt, _mm256_mul_pd(t2, all(-0.5)));
+    const __m256d hi = _mm256_add_pd(_mm256_add_pd(all(0.3333333333333333), _mm256_mul_pd(tt, all(-0.25))),
+                                     _mm256_mul_pd(t2, all(0.2)));
+    const __m256d p = _mm256_add_pd(lo, _mm256_mul_pd(_mm256_mul_pd(t2, tt), hi));
+    return _mm256_add_pd(_mm256_mul_pd(k, all(g.ln2)), _mm256_add_pd(ln_c, p));
+}
+
+SDIM_WALK_TARGET("avx2")
+void ln_batch_avx2(const GeoTables& g, const uint64_t* r, double* out, int64_t count) {
     int64_t j = 0;
-    for (; j + 4 <= count; j += 4) {
-        const __m256i t = _mm256_srli_epi64(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(r + j)), 11);
-        const __m256d high = _mm256_sub_pd(_mm256_castsi256_pd(_mm256_or_si256(_mm256_srli_epi64(t, 32), exp84)), d84);
-        const __m256d low = _mm256_sub_pd(_mm256_castsi256_pd(_mm256_blend_epi32(t, exp52, 0xAA)), d52);
-        const __m256i bits = _mm256_castpd_si256(_mm256_add_pd(high, low));
-        const __m256d k = _mm256_sub_pd(_mm256_castsi256_pd(_mm256_or_si256(_mm256_srli_epi64(bits, 52), exp52)), bias);
-        const __m256d M = _mm256_castsi256_pd(_mm256_or_si256(_mm256_and_si256(bits, significand), unit));
-        const __m256d c = _mm256_castsi256_pd(_mm256_or_si256(_mm256_and_si256(bits, first8), centre));
-        // Four loads of a pair cost less than two gathers.
-        const __m256i index = _mm256_srli_epi64(_mm256_and_si256(bits, first8), 44);
-        const __m128i i01 = _mm256_castsi256_si128(index), i23 = _mm256_extracti128_si256(index, 1);
-        const auto pair = [&](int64_t i) SDIM_WALK_TARGET("avx2") { return _mm_load_pd(g.pair[i]); };
-        const __m256d p02 = _mm256_insertf128_pd(_mm256_castpd128_pd256(pair(_mm_cvtsi128_si64(i01))), pair(_mm_cvtsi128_si64(i23)), 1);
-        const __m256d p13 = _mm256_insertf128_pd(_mm256_castpd128_pd256(pair(_mm_extract_epi64(i01, 1))), pair(_mm_extract_epi64(i23, 1)), 1);
-        const __m256d inv_c = _mm256_unpacklo_pd(p02, p13), ln_c = _mm256_unpackhi_pd(p02, p13);
-        const __m256d tt = _mm256_mul_pd(_mm256_sub_pd(M, c), inv_c);
-        const __m256d t2 = _mm256_mul_pd(tt, tt);
-        const __m256d lo = _mm256_add_pd(tt, _mm256_mul_pd(t2, c_half));
-        const __m256d hi = _mm256_add_pd(_mm256_add_pd(c_third, _mm256_mul_pd(tt, c_quarter)), _mm256_mul_pd(t2, c_fifth));
-        const __m256d p = _mm256_add_pd(lo, _mm256_mul_pd(_mm256_mul_pd(t2, tt), hi));
-        _mm256_storeu_pd(out + j, _mm256_add_pd(_mm256_mul_pd(k, ln2), _mm256_add_pd(ln_c, p)));
-    }
+    for (; j + 4 <= count; j += 4)
+        _mm256_storeu_pd(out + j, ln_avx2(g, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(r + j))));
     ln_batch_scalar(g, r + j, out + j, count - j);
 }
 

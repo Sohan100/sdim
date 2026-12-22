@@ -187,3 +187,29 @@ def test_a_used_buffer_does_not_show(text):
         with _backend._without_pool():
             for rows in want:
                 assert again.sample(100_000, bit_packed=packed)[0].tobytes() == rows.tobytes()
+
+
+@pytest.mark.parametrize("nd, no", [(31, 2), (32, 1), (33, 5), (40, 88), (63, 65), (64, 64), (65, 3), (96, 1), (100, 28),
+                                    (127, 1), (128, 0)])
+def test_rows_of_every_width(nd, no, monkeypatch):
+    """Every detector and observable is hit, next to a detector that a gauge coin decides."""
+    from sdim.stim_io import from_stim
+
+    if not _backend.native_available():
+        pytest.skip("needs sdim._native")
+    n = nd + no
+    text = (f"RX 0\nR {' '.join(map(str, range(1, n)))}\nT 0\nX_ERROR(0.1) 0\nT_DAG 0\nX_ERROR(0.01) {' '.join(map(str, range(1, n)))}\n"
+            f"MX 0\nM {' '.join(map(str, range(1, n)))}\n"
+            + "".join(f"DETECTOR rec[{t - n}]\n" for t in range(nd))
+            + "".join(f"OBSERVABLE_INCLUDE({t}) rec[{nd + t - n}]\n" for t in range(no)))
+    model = magic.model(from_stim(text))
+    rows = {}
+    for isa in _backend.native_supported_isas():
+        monkeypatch.setattr(_backend, "native_isa", lambda isa=isa: isa)
+        sampler = magic.compile_sampler(model, seed=5, dtype="auto")
+        rows[isa] = sampler.sample(30_000)
+        assert bool(sampler._lanes) == (isa in ("avx2", "avx512"))
+    det, obs = rows.pop("scalar")
+    assert det.any(axis=0).all() and obs.any(axis=0).all()
+    for isa, (d, o) in rows.items():
+        assert d.tobytes() == det.tobytes() and o.tobytes() == obs.tobytes(), isa

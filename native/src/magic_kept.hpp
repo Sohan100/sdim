@@ -390,13 +390,13 @@ struct KeptStreams {
     int64_t step;  // the draws of a refill, a multiple of 8
     int level;
     bool together;
-    bool logs;  // whether `ln` is filled
+    bool logs;  // whether `ln` is filled: the lanes with vectors take the logarithms they need themselves
     unsigned live = 0;  // the lanes in use
     alignas(64) uint64_t buf[kKeptLanes][kCap];
     alignas(64) double ln[kKeptLanes][kCap];
     alignas(64) uint64_t unused[kCap];
 
-    KeptStreams(double candidates, int level_, bool logs_) : level(level_), logs(logs_) {
+    KeptStreams(double candidates, int level_) : level(level_), logs(level_ == kLevelScalar) {
         together = level != kLevelScalar && candidates > 128;
         step = std::clamp(static_cast<int64_t>(candidates / 32), int64_t{2}, int64_t{32}) * 8;
     }
@@ -441,21 +441,8 @@ struct KeptStreams {
                 s[2][l] = rng.s2;
                 s[3][l] = rng.s3;
             }
-            for (int j = 0; j < kKeptLanes; ++j) {
-                if (!logs || !((mask >> j) & 1)) continue;
-                double* to = ln[j] + (n[j] - step);
-#if SDIM_WALK_X86
-                if (level == kLevelAvx512) {
-                    ln_batch_avx512(g, out[j], to, step);
-                    continue;
-                }
-                if (level == kLevelAvx2) {
-                    ln_batch_avx2(g, out[j], to, step);
-                    continue;
-                }
-#endif
-                ln_batch_scalar(g, out[j], to, step);
-            }
+            for (int j = 0; logs && j < kKeptLanes; ++j)
+                if ((mask >> j) & 1) ln_batch_scalar(g, out[j], ln[j] + (n[j] - step), step);
         } while (i[l] + 2 > n[l]);
     }
 
@@ -568,6 +555,31 @@ struct RowsOut {
         if (low) _mm512_mask_storeu_epi8(obs + row * os, low, ones);
         if (high) [[unlikely]] _mm512_mask_storeu_epi8(obs + row * os + 64, high, ones);
     }
+
+    // The same with AVX2, for 32 detectors or more. The last store takes the last 32 of them, so none leaves the row.
+    SDIM_WALK_TARGET("avx2") void put_bytes_avx2(int64_t row, const sdim_magic::Image& image) const {
+        const __m256i order = _mm256_setr_epi64x(0, 0x0101010101010101, 0x0202020202020202, 0x0303030303030303);
+        const __m256i bit = _mm256_set1_epi64x(static_cast<int64_t>(0x8040201008040201ull)), one = _mm256_set1_epi8(1);
+        const auto bits = [&](int from) {
+            const uint64_t low = image.word[from >> 6] >> (from & 63);
+            return low | ((from & 63) && from < 64 ? image.word[1] << (64 - (from & 63)) : 0);
+        };
+        for (int at = 0; at < nd; at += 32) {
+            const int from = std::min(at, nd - 32);
+            const __m256i v = _mm256_shuffle_epi8(_mm256_set1_epi32(static_cast<int>(bits(from))), order);
+            _mm256_storeu_si256(reinterpret_cast<__m256i*>(det + row * ds + from),
+                                _mm256_and_si256(_mm256_cmpeq_epi8(_mm256_and_si256(v, bit), bit), one));
+        }
+        if (nd == 128) return;
+        uint64_t rest = bits(nd);
+        if (os <= 2) {
+            for (int64_t t = 0; t < os; ++t) obs[row * os + t] = (rest >> t) & 1;
+            return;
+        }
+        for (; rest; rest &= rest - 1) obs[row * os + std::countr_zero(rest)] = 1;
+        if (nd < 64)
+            for (uint64_t v = image.word[1] >> nd; v; v &= v - 1) obs[row * os + 64 + std::countr_zero(v)] = 1;
+    }
 #endif
 
     void put(int64_t row, const sdim_magic::Image& image) const {
@@ -592,6 +604,9 @@ struct RowsOut {
         if constexpr (Level == kLevelAvx512) {
             if (item == 1) return put_bytes(row, image);
         }
+        if constexpr (Level == kLevelAvx2) {
+            if (item == 1 && nd >= 32) return put_bytes_avx2(row, image);
+        }
 #endif
         put(row, image);
     }
@@ -612,9 +627,10 @@ inline void first_kept(const GeoTables& g, const KeptPlan& p, KeptStreams& st, i
     }
 }
 
-template <int Level, int Words, typename Out>
-[[gnu::always_inline]] inline void walk_kept_body(const GeoTables& g, const KeptPlan& p, int64_t chunk,
-                                                  const uint64_t* states, int64_t n_blocks, const Out& out) {
+// The lanes in turn, without vectors.
+template <int Words, typename Out>
+SDIM_WALK_ALIGN void walk_kept_scalar(const GeoTables& g, const KeptPlan& p, int64_t chunk, const uint64_t* states,
+                                      int64_t n_blocks, const Out& out) {
     constexpr int kStride = KeptPlan::kStride<Words>;
     struct alignas(64) State {
         uint64_t acc[kStride];  // the words of the entries of the shot's faults, added and collected
@@ -625,7 +641,7 @@ template <int Level, int Words, typename Out>
         int64_t tot[kKeptBins];
     };
     State lanes[kKeptLanes];
-    const auto streams = std::make_unique<KeptStreams>(p.candidates, Level, true);
+    const auto streams = std::make_unique<KeptStreams>(p.candidates, kLevelScalar);
     KeptStreams& st = *streams;
     const int busy = static_cast<int>(std::min<int64_t>(kKeptLanes, n_blocks));
     int64_t next_c = 0;
@@ -669,7 +685,7 @@ template <int Level, int Words, typename Out>
             int64_t clean = s - L.shot - 1;
             uint64_t past = -static_cast<uint64_t>(next);
             if (next & (open | (L.mixed != 0) | (s >= chunk))) [[unlikely]] {
-                out.template end<Level, Words>(g, p, st, l, l, L.c, L.shot, L.acc, L.mixed != 0, L.kept);
+                out.template end<kLevelScalar, Words>(g, p, st, l, l, L.c, L.shot, L.acc, L.mixed != 0, L.kept);
                 clear(L);
                 L.kept += std::min(s, chunk) - L.shot - 1;
                 L.shot = s;
@@ -713,7 +729,7 @@ template <int Level, int Words, typename Out>
             const int64_t left = L.tot[b] - 1 - pos;
             const double x = st.ln[l][at] * B.inv;
             const double delta = (x + B.abs_inv) * kMargin;
-            const double f = floor_lane<(Level >= kLevelAvx2)>(x);
+            const double f = floor_exact(x);
             int64_t skip;
             if (static_cast<int>(x - f > delta) & static_cast<int>((f + 1.0) - x > delta)) [[likely]] {
                 skip = static_cast<int64_t>(std::min(f, 4611686018427387904.0));
@@ -732,7 +748,7 @@ template <int Level, int Words, typename Out>
 }
 
 #if SDIM_WALK_X86
-// walk_kept_body with the eight lanes in one register. Each step takes the next candidate of every
+// walk_kept_scalar with the eight lanes in one register. Each step takes the next candidate of every
 // lane. The end of a shot that is not rejected on `fixed` alone, or whose faults share a chain, is left to
 // Out::end.
 template <int Words, typename Out>
@@ -750,7 +766,7 @@ void walk_kept_lanes(const GeoTables& g, const KeptPlan& p, int64_t chunk, const
         int first_lane;  // of the group
         unsigned live = 0, open = 0, mixed = 0;
         KeptStreams st;
-        explicit Group(double candidates) : st(candidates, kLevelAvx512, false) {}
+        explicit Group(double candidates) : st(candidates, kLevelAvx512) {}
     };
     // The numbers of the bins, two registers each.
     struct Tables {
@@ -952,20 +968,248 @@ void walk_kept_lanes(const GeoTables& g, const KeptPlan& p, int64_t chunk, const
         G.key = key;
     }
 }
-#endif
 
-template <int Words, typename Out>
-SDIM_WALK_ALIGN void walk_kept_scalar(const GeoTables& g, const KeptPlan& p, int64_t chunk, const uint64_t* states,
-                                      int64_t n_blocks, const Out& out) {
-    walk_kept_body<kLevelScalar, Words>(g, p, chunk, states, n_blocks, out);
+// walk_kept_lanes with AVX2, eight lanes too. A key has 32 bits: shot << 24 | bin << 20 | the place in the bin, all ones
+// for a bin that has no candidate left. The numbers of the next candidate are doubles, and exact, as they are
+// below 2**32. It takes blocks of at most 256 shots and bins of fewer than 2**20 mechanisms (lanes_avx2).
+struct NextPlace {
+    double inv;    // LaneBin::inv
+    double wide;   // more than the error of a skip, see walk_even_avx2
+    double up;     // a little more than 1 / n_b, so that floor(t * up) = floor(t / n_b) for t < 2**31
+    double n_b;
+};
+
+inline bool lanes_avx2(const KeptPlan& p, int64_t chunk) {
+    bool fits = chunk <= 256;
+    for (int b = 0; b < p.n_bins; ++b) fits = fits && p.bins[b].n_b < (int64_t{1} << 20) - 1 && p.bins[b].first < (int64_t{1} << 31);
+    return fits;
 }
 
-#if SDIM_WALK_X86
 template <int Words, typename Out>
-SDIM_WALK_TARGET("avx2") SDIM_WALK_ALIGN
-void walk_kept_avx2(const GeoTables& g, const KeptPlan& p, int64_t chunk, const uint64_t* states, int64_t n_blocks,
-                    const Out& out) {
-    walk_kept_body<kLevelAvx2, Words>(g, p, chunk, states, n_blocks, out);
+SDIM_WALK_TARGET("avx2,bmi,bmi2,lzcnt,popcnt") SDIM_WALK_ALIGN
+void walk_kept_lanes_avx2(const GeoTables& g, const KeptPlan& p, int64_t chunk, const uint64_t* states, int64_t n_blocks,
+                          const Out& out) {
+    constexpr int kStride = KeptPlan::kStride<Words>;
+    constexpr uint32_t kNone = ~uint32_t{0};
+    struct Group {
+        alignas(32) uint32_t K[kKeptBins][8];
+        alignas(64) uint64_t acc[8][kStride];
+        alignas(32) int32_t shot[8], clean[8];  // clean: shots kept since `kept` was last written
+        alignas(32) int32_t coins[8];           // of the shot, unless its faults share a chain
+        int64_t kept[8];
+        __m256i key;
+        int64_t c[8];
+        int first_lane;  // of the group
+        unsigned live = 0, open = 0, mixed = 0;
+        KeptStreams st;
+        explicit Group(double candidates) : st(candidates, kLevelAvx2) {}
+    };
+    const auto at = [](auto* q) SDIM_WALK_TARGET("avx2") { return reinterpret_cast<__m256i*>(q); };
+    const auto load = [](const auto* q) SDIM_WALK_TARGET("avx2") { return _mm256_load_si256(reinterpret_cast<const __m256i*>(q)); };
+    const auto mask_of = [](__m256i v) SDIM_WALK_TARGET("avx2") {
+        return static_cast<unsigned>(_mm256_movemask_ps(_mm256_castsi256_ps(v)));
+    };
+    const auto lanes_of = [](unsigned m) SDIM_WALK_TARGET("avx2") {
+        const __m256i bit = _mm256_setr_epi32(1, 2, 4, 8, 16, 32, 64, 128);
+        return _mm256_cmpeq_epi32(_mm256_and_si256(_mm256_set1_epi32(static_cast<int>(m)), bit), bit);
+    };
+    const int n_bins = p.n_bins;
+    alignas(32) NextPlace places[kKeptBins]{};
+    alignas(32) int32_t firsts[kKeptBins]{};
+    for (int b = 0; b < n_bins; ++b) {
+        const LaneBin& B = p.bins[b];
+        const double n_b = static_cast<double>(B.n_b);
+        places[b] = {B.inv, (0x1p31 + 2 * B.abs_inv) * kMargin, 1.0 / n_b * (1.0 + 0x1p-50), n_b};
+        firsts[b] = static_cast<int32_t>(B.first);
+    }
+    std::unique_ptr<Group> groups[kKeptGroups];
+    int64_t next_c = 0;
+    const auto start = [&](Group& G, int l) {
+        KeptStreams& st = G.st;
+        const unsigned bit = 1u << l;
+        G.mixed &= ~bit;
+        G.shot[l] = G.clean[l] = G.coins[l] = 0;
+        G.kept[l] = 0;
+        std::memset(G.acc[l], 0, sizeof G.acc[l]);
+        if (next_c >= n_blocks) {
+            // The lane takes no part any more.
+            for (int b = 0; b < n_bins; ++b) G.K[b][l] = kNone;
+            G.live &= ~bit;
+            G.open &= ~bit;
+            st.live &= ~bit;
+            st.i[l] = st.n[l] = 0;
+            return;
+        }
+        G.live |= bit;
+        G.open |= bit;
+        G.c[l] = next_c++;
+        st.start(l, states + 4 * G.c[l]);
+        first_kept(g, p, st, l, chunk, [&](int b, uint64_t key) {
+            const uint64_t shot = key >> 40, place = (key & 0xFFFFFFFFull) - shot * static_cast<uint64_t>(p.bins[b].n_b);
+            G.K[b][l] = shot >= static_cast<uint64_t>(chunk) ? kNone : static_cast<uint32_t>(shot << 24 | static_cast<uint64_t>(b) << 20 | place);
+        });
+        out.start(G.c[l], G.first_lane + l);
+    };
+    const auto least = [&](const Group& G) SDIM_WALK_TARGET("avx2") {
+        __m256i key = load(G.K[0]);
+        for (int b = 1; b < n_bins; ++b) key = _mm256_min_epu32(key, load(G.K[b]));
+        return key;
+    };
+    const __m256i ones = _mm256_set1_epi32(-1), fixed = _mm256_setr_epi64x(static_cast<int64_t>(p.fixed.word[0]),
+                                                                           static_cast<int64_t>(p.fixed.word[1]), 0, 0);
+    alignas(64) static constexpr uint64_t kEmpty[16]{};
+    int n_groups = 0;
+    for (auto& group : groups) {
+        if (n_groups && next_c >= n_blocks) break;
+        group = std::make_unique<Group>(p.candidates);
+        group->first_lane = 8 * n_groups++;
+        for (int l = 0; l < 8; ++l) start(*group, l);
+        group->key = least(*group);
+    }
+    for (int turn = 0, idle = 0; idle < n_groups; turn = turn + 1 < n_groups ? turn + 1 : 0) {
+        Group& G = *groups[turn];
+        KeptStreams& st = G.st;
+        if (!G.live) {
+            ++idle;
+            continue;
+        }
+        idle = 0;
+        const __m256i key = G.key;
+        const __m256i s = _mm256_srli_epi32(key, 24);
+        __m256i shot = load(G.shot);
+        const unsigned over = mask_of(_mm256_cmpeq_epi32(key, ones)) & G.live;
+        unsigned next = (~mask_of(_mm256_cmpeq_epi32(s, shot)) | over) & G.live;
+        if (unsigned slow = next & (G.open | G.mixed | over)) {
+            alignas(32) int32_t to[8];
+            _mm256_store_si256(at(to), s);
+            for (; slow; slow &= slow - 1) {
+                const int l = std::countr_zero(slow);
+                const unsigned bit = 1u << l;
+                G.kept[l] += G.clean[l];
+                G.clean[l] = 0;
+                out.template end<kLevelAvx2, Words>(g, p, st, l, G.first_lane + l, G.c[l], G.shot[l], G.acc[l],
+                                                    (G.mixed & bit) != 0, G.kept[l]);
+                // Shots between two shots with a candidate have no fault, and stay.
+                G.kept[l] += ((over & bit) ? chunk : to[l]) - G.shot[l] - 1;
+                if (over & bit) {
+                    out.stop(G.c[l], G.first_lane + l, G.kept[l]);
+                    start(G, l);
+                    continue;
+                }
+                next &= ~bit;
+                G.shot[l] = to[l];
+                G.mixed &= ~bit;
+                G.coins[l] = 0;
+                std::memset(G.acc[l], 0, sizeof G.acc[l]);
+            }
+            if (over) {
+                G.key = least(G);
+                continue;
+            }
+            shot = load(G.shot);
+        }
+        // The shots of `next` are rejected, and no two of the faults of one share a chain.
+        const __m256i past = lanes_of(next), dead = _mm256_xor_si256(lanes_of(G.live), ones);
+        const __m256i clean = _mm256_add_epi32(_mm256_sub_epi32(s, shot), ones);
+        _mm256_store_si256(at(G.clean), _mm256_add_epi32(load(G.clean), _mm256_and_si256(clean, past)));
+        _mm256_store_si256(at(G.shot), _mm256_blendv_epi8(s, shot, dead));
+        const __m256i skipped = _mm256_and_si256(load(G.coins), past);
+        unsigned dry = 0;
+        for (int h = 0; h < 2; ++h) {
+            const __m128i half = h ? _mm256_extracti128_si256(skipped, 1) : _mm256_castsi256_si128(skipped);
+            const __m256i i = _mm256_add_epi64(load(st.i + 4 * h), _mm256_cvtepi32_epi64(half));
+            _mm256_store_si256(at(st.i + 4 * h), i);
+            const __m256i short_of = _mm256_cmpgt_epi64(_mm256_add_epi64(i, _mm256_set1_epi64x(2)), load(st.n + 4 * h));
+            dry |= static_cast<unsigned>(_mm256_movemask_pd(_mm256_castsi256_pd(short_of))) << (4 * h);
+        }
+        for (dry &= G.live; dry; dry &= dry - 1) [[unlikely]] {
+            const int l = std::countr_zero(dry);
+            if (st.i[l] + 2 > st.n[l]) st.refill(g, l);
+        }
+        const __m256i b = _mm256_and_si256(_mm256_srli_epi32(key, 20), _mm256_set1_epi32(15));
+        const __m256i place = _mm256_and_si256(key, _mm256_set1_epi32((1 << 20) - 1));
+        __m256i first = _mm256_permutevar8x32_epi32(load(firsts), b);
+        if (n_bins > 8)
+            first = _mm256_blendv_epi8(first, _mm256_permutevar8x32_epi32(load(firsts + 8), b), _mm256_cmpgt_epi32(b, _mm256_set1_epi32(7)));
+        alignas(32) int32_t ks[8], bs[8];
+        alignas(32) uint64_t rs[8];
+        _mm256_store_si256(at(ks), _mm256_andnot_si256(dead, _mm256_add_epi32(first, place)));
+        _mm256_store_si256(at(bs), b);
+        unsigned open = 0, mixed = 0;
+        SDIM_WALK_UNROLL(8)
+        for (int l = 0; l < 8; ++l) {
+            const uint64_t info = p.info[static_cast<size_t>(static_cast<uint32_t>(ks[l]))];
+            const int64_t i = st.i[l];
+            const uint64_t r0 = st.buf[l][i];
+            const uint64_t coin = (info >> 16) & 1;
+            const bool fires = (r0 >> 11) < p.bins[bs[l]].thr[(info >> 8) & 3];
+            const uint64_t r = st.buf[l][i + static_cast<int64_t>(coin)];
+            rs[l] = r;
+            st.i[l] = i + static_cast<int64_t>((1 + coin) & (uint64_t{0} - ((G.live >> l) & 1)));
+            const uint64_t entry = (info >> 32) + (r & info & 63 & (uint64_t{0} - fires));
+            const uint64_t* const e = p.words + kStride * entry;
+            const uint64_t* const a = (next >> l) & 1 ? kEmpty : G.acc[l];
+            mixed |= static_cast<unsigned>((a[7] & e[7]) != 0) << l;
+            const __m256i sum = _mm256_xor_si256(load(a), load(e));
+            open |= static_cast<unsigned>(_mm256_testz_si256(sum, fixed)) << l;
+            G.coins[l] = std::popcount(a[6] | e[6]);
+            const __m256i all = _mm256_or_si256(load(a + 4), load(e + 4));
+            if constexpr (Words == 4) {
+                const __m256i sum2 = _mm256_xor_si256(load(a + 8), load(e + 8)), all2 = _mm256_or_si256(load(a + 12), load(e + 12));
+                _mm256_store_si256(at(G.acc[l] + 8), sum2);
+                _mm256_store_si256(at(G.acc[l] + 12), all2);
+            }
+            _mm256_store_si256(at(G.acc[l]), sum);
+            _mm256_store_si256(at(G.acc[l] + 4), all);
+        }
+        G.open = (Out::kAll ? 255u : open) & G.live;
+        G.mixed = ((G.mixed & ~next) | mixed) & G.live;
+        // The next candidate of the bin.
+        __m128i shots[2], spots[2];
+        SDIM_WALK_UNROLL(2)
+        for (int h = 0; h < 2; ++h) {
+            const __m256d ln = ln_avx2(g, load(rs + 4 * h));
+            const auto of = [&](int l) SDIM_WALK_TARGET("avx2") { return _mm256_load_pd(&places[bs[4 * h + l]].inv); };
+            const __m256d q0 = of(0), q1 = of(1), q2 = of(2), q3 = of(3);
+            const __m256d u0 = _mm256_unpacklo_pd(q0, q1), u1 = _mm256_unpackhi_pd(q0, q1);
+            const __m256d u2 = _mm256_unpacklo_pd(q2, q3), u3 = _mm256_unpackhi_pd(q2, q3);
+            const __m256d inv = _mm256_permute2f128_pd(u0, u2, 0x20), wide = _mm256_permute2f128_pd(u1, u3, 0x20);
+            const __m256d up = _mm256_permute2f128_pd(u0, u2, 0x31), n_b = _mm256_permute2f128_pd(u1, u3, 0x31);
+            const __m256d x = _mm256_min_pd(_mm256_mul_pd(ln, inv), _mm256_set1_pd(1073741824.5));
+            const __m256d low = _mm256_floor_pd(_mm256_sub_pd(x, wide));
+            __m256d skip = _mm256_floor_pd(_mm256_add_pd(x, wide));
+            const unsigned sure = static_cast<unsigned>(_mm256_movemask_pd(_mm256_cmp_pd(low, skip, _CMP_EQ_OQ)));
+            if (unsigned rest = ~sure & (G.live >> (4 * h)) & 15) [[unlikely]] {
+                alignas(32) double skips[4], lns[4];
+                _mm256_store_pd(skips, skip);
+                _mm256_store_pd(lns, ln);
+                for (; rest; rest &= rest - 1) {
+                    const int l = std::countr_zero(rest), lane = 4 * h + l;
+                    const LaneBin& B = p.bins[bs[lane]];
+                    const int64_t left = B.n_b * (chunk - G.shot[lane]) - 1 - (ks[lane] - B.first);
+                    skips[l] = std::min(skip_from_ln(g, lns[l], rs[lane], B.lk, B.inv, left), static_cast<double>(left));
+                }
+                skip = _mm256_floor_pd(_mm256_load_pd(skips));
+            }
+            const __m128i spot = h ? _mm256_extracti128_si256(place, 1) : _mm256_castsi256_si128(place);
+            const __m256d t = _mm256_add_pd(_mm256_add_pd(_mm256_cvtepi32_pd(spot), _mm256_set1_pd(1.0)), skip);
+            const __m256d q = _mm256_floor_pd(_mm256_mul_pd(t, up));
+            shots[h] = _mm256_cvttpd_epi32(q);
+            spots[h] = _mm256_cvttpd_epi32(_mm256_sub_pd(t, _mm256_mul_pd(q, n_b)));
+        }
+        const __m256i then = _mm256_add_epi32(s, _mm256_set_m128i(shots[1], shots[0]));
+        const __m256i done = _mm256_or_si256(dead, _mm256_cmpgt_epi32(then, _mm256_set1_epi32(static_cast<int>(chunk) - 1)));
+        const __m256i nk = _mm256_or_si256(_mm256_or_si256(_mm256_slli_epi32(then, 24), _mm256_slli_epi32(b, 20)),
+                                           _mm256_or_si256(_mm256_set_m128i(spots[1], spots[0]), done));
+        __m256i least_key = ones;
+        SDIM_WALK_UNROLL(8)
+        for (int a = 0; a < n_bins; ++a) {
+            const __m256i now = _mm256_blendv_epi8(load(G.K[a]), nk, _mm256_cmpeq_epi32(b, _mm256_set1_epi32(a)));
+            _mm256_store_si256(at(G.K[a]), now);
+            least_key = _mm256_min_epu32(least_key, now);
+        }
+        G.key = least_key;
+    }
 }
 #endif
 
@@ -973,7 +1217,8 @@ template <int Words, typename Out>
 void walk_kept_words(const KeptPlan& p, const uint64_t* states, int64_t n_blocks, const Out& out, int level) {
 #if SDIM_WALK_X86
     if (level == kLevelAvx512) return walk_kept_lanes<Words>(g_tables, p, kKeptChunk, states, n_blocks, out);
-    if (level == kLevelAvx2) return walk_kept_avx2<Words>(g_tables, p, kKeptChunk, states, n_blocks, out);
+    if (level == kLevelAvx2 && lanes_avx2(p, kKeptChunk))
+        return walk_kept_lanes_avx2<Words>(g_tables, p, kKeptChunk, states, n_blocks, out);
 #endif
     walk_kept_scalar<Words>(g_tables, p, kKeptChunk, states, n_blocks, out);
 }
