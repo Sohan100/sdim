@@ -15,8 +15,8 @@ import numpy as np
 from ._poisson_rates import RATE_BITS
 
 _WORD = 1 << 64
-# The largest count table that `count_table` makes has a mean of about this many events.
-MAX_MEAN = 1 << 24
+# The largest mean of a count table, in events: 1024 shots of a source with rate _poisson_rates.MAX_RATE.
+MAX_MEAN = 1 << 16
 
 
 class CountTable(NamedTuple):
@@ -161,10 +161,12 @@ def choice_table(weights: list) -> ChoiceTable:
         weights (list): Integers of at least 0 with a positive sum, at most 2**32 of them.
 
     Returns:
-        ChoiceTable: 2**bits cells, the smallest power of two that holds all weights.
+        ChoiceTable: 2**bits cells, at least 2 and the smallest power of two that holds all weights.
     """
     left = choice_weights(weights)
-    bits = (len(left) - 1).bit_length()
+    # One cell would need a shift by 64 bits and room for 2**64. With two or more, only a weight on its
+    # way through `left` can be 2**64, when it is the only one above 0.
+    bits = max(1, (len(left) - 1).bit_length())
     if bits > 32:
         raise ValueError("a choice table holds at most 2**32 weights")
     cells = 1 << bits

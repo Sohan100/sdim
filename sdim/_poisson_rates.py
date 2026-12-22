@@ -24,9 +24,13 @@ RATE_BITS = 128
 _GUARD = _class_math._BITS - RATE_BITS
 
 # What one event of a source adds. FIXED: always the same row. LINE: a uniform non-zero multiple of one
-# row. SPAN: a uniform combination of its rows, zero included. ONCE: one of its rows, by weight, and only
-# the first event of the source in a shot counts.
+# row. SPAN: a uniform combination of its rows, zero included. ONCE: one of the listed combinations of its
+# rows, by weight, and only the first event of the source in a shot counts.
 FIXED, LINE, SPAN, ONCE = range(4)
+
+# Equal sources are merged as long as their rate stays within this many events in a shot. One mechanism
+# has at most 53 ln 2 = 36.7 of them.
+MAX_RATE = 64 << RATE_BITS
 
 # At q = 2 a span of at most this many rows is written out as its non-zero elements.
 QUBIT_SPAN_ROWS = 4
@@ -39,15 +43,17 @@ class Source(NamedTuple):
     Attributes:
         kind (int): FIXED, LINE, SPAN or ONCE.
         rate (int or None): Mean number of events in a shot, in units of 2**-RATE_BITS. None for a source
-            that has exactly one event in every shot.
+            that has exactly one event in every shot, which is always a SPAN or a ONCE source.
         rows (tuple): The rows, each a tuple of (target, value) pairs in increasing target order, with
-            values 1 .. q - 1.
-        weights (tuple): For ONCE the weight of each row, positive integers. Empty otherwise.
+            values 1 .. q - 1. At prime q the rows of a source with several are in reduced row echelon form.
+        choices (tuple): For ONCE the coefficients of the rows in each choice, as tuples. Empty otherwise.
+        weights (tuple): For ONCE the weight of each choice, positive integers. Empty otherwise.
     """
 
     kind: int
     rate: int | None
     rows: tuple
+    choices: tuple = ()
     weights: tuple = ()
 
 
@@ -192,55 +198,81 @@ def _frozen(row: dict) -> tuple:
     return tuple(sorted(row.items()))
 
 
-def _table_alternatives(mechanism, generators: list, q: int) -> dict:
-    """The visible rows of a table mechanism, {row: probability}, exact and without the zero row."""
-    table = mechanism.table
+def table_choices(table, coordinates: list, q: int) -> dict:
+    """
+    What the rows of a table do to the visible rows of a mechanism.
+
+    Args:
+        table (sdim.dem.PauliTable): The table.
+        coordinates (list): For each coordinate of the table its response, as a tuple of residues.
+        q (int): The dimension.
+
+    Returns:
+        dict: {response: probability} with exact Fractions, in the order of the table. Rows without a
+            response are left out, and rows with equal responses are added.
+    """
     out: dict = {}
     for coefficients, probability in zip(table.coefficients.tolist(), table.probabilities.tolist()):
         if probability <= 0.0:
             continue
-        row: dict = {}
-        for coefficient, generator in zip(coefficients, generators):
-            _add_row(row, generator, coefficient, q)
-        if row:
-            key = _frozen(row)
-            out[key] = out.get(key, 0) + Fraction(probability)
+        response = tuple(sum(c * v for c, v in zip(coefficients, column)) % q for column in zip(*coordinates))
+        if any(response):
+            out[response] = out.get(response, 0) + Fraction(probability)
     return out
 
 
-def _table_sources(alternatives: dict, q: int) -> list:
-    """The sources of one table mechanism: FIXED rows at q = 2 when it has rates, one ONCE source otherwise."""
-    if not alternatives:
-        return []
-    total = sum(alternatives.values())
+def table_rates(choices: dict, q: int) -> list | None:
+    """
+    The rates of a table at q = 2, one for each element of Z_2^r (bit j is row j), or None without rates.
+
+    Raises:
+        ValueError: If the choices sum to more than 1.
+    """
+    total = sum(choices.values())
     if total > 1:
         raise ValueError("the probabilities of a table sum to more than 1")
-    if q == 2 and total < 1:
-        sources = _qubit_table_sources(alternatives, total)
-        if sources is not None:
-            return sources
-    scale = 1
-    for p in alternatives.values():
-        scale = max(scale, p.denominator)      # powers of two, so the largest is a multiple of all
-    weights = tuple(p.numerator * (scale // p.denominator) for p in alternatives.values())
-    rate = None if total == 1 else neg_log_ratio((1 - total).numerator, (1 - total).denominator)
-    return [Source(ONCE, rate, tuple(alternatives), weights)]
-
-
-def _qubit_table_sources(alternatives: dict, total: Fraction) -> list | None:
-    basis = _reduced_rows([dict(row) for row in alternatives], 2)
-    pivots = [min(row) for row in basis]
-    size = 1 << len(basis)
-    probabilities = [Fraction(0)] * size
-    probabilities[0] = 1 - total
-    for row, p in alternatives.items():
-        targets = dict(row)
-        # In reduced form a row is the sum of the basis rows whose pivots it contains.
-        probabilities[sum(1 << j for j, pivot in enumerate(pivots) if pivot in targets)] += p
-    rates = qubit_channel_rates(probabilities)
-    if rates is None:
+    if q != 2 or total == 1 or not choices:
         return None
-    return [Source(FIXED, rate, (_combination(basis, element),)) for element, rate in enumerate(rates) if rate]
+    probabilities = [Fraction(0)] * (1 << len(next(iter(choices))))
+    probabilities[0] = 1 - total
+    for response, p in choices.items():
+        probabilities[sum(1 << j for j, bit in enumerate(response) if bit)] = p
+    return qubit_channel_rates(probabilities)
+
+
+def once_rate(choices: dict) -> tuple:
+    """(rate, weights) of the first events of a table: rate None if its choices sum to 1."""
+    total = sum(choices.values())
+    scale = max(p.denominator for p in choices.values())    # powers of two: a multiple of every one
+    weights = tuple(p.numerator * (scale // p.denominator) for p in choices.values())
+    keep = 1 - total
+    return None if total == 1 else neg_log_ratio(keep.numerator, keep.denominator), weights
+
+
+def _table_sources(mechanism, generators: list, q: int, prime: bool) -> list:
+    """The sources of one table mechanism: FIXED rows at q = 2 when it has rates, one ONCE source otherwise."""
+    if prime:
+        rows = _reduced_rows(generators, q)
+        # In reduced form the coefficients of a combination are its values at the pivots.
+        pivots = [min(row) for row in rows]
+        coordinates = [tuple(g.get(pivot, 0) for pivot in pivots) for g in generators]
+    else:
+        rows = [g for g in generators if g]
+        seen = iter(range(len(rows)))
+        units = [next(seen) if g else None for g in generators]
+        coordinates = [tuple(int(j == u) for j in range(len(rows))) for u in units]
+    if not rows:
+        return []
+    choices = table_choices(mechanism.table, coordinates, q)
+    if not choices:
+        return []
+    rates = table_rates(choices, q)
+    if rates is not None:
+        return [Source(FIXED, rate, (_combination(rows, element),)) for element, rate in enumerate(rates) if rate]
+    rate, weights = once_rate(choices)
+    if rate == 0:
+        return []
+    return [Source(ONCE, rate, tuple(map(_frozen, rows)), tuple(choices), weights)]
 
 
 def _combination(rows: list, element: int) -> tuple:
@@ -273,7 +305,8 @@ def event_sources(dem) -> list:
     """
     The sources of noise events of a detector error model.
 
-    Sources of one kind with the same rows are merged, and their rates add. ONCE sources and sources with
+    Sources of one kind with the same rows are merged, and their rates add. When the sum would pass
+    MAX_RATE, a new source with the same rows starts, and later ones join it. ONCE sources and sources with
     one event in every shot are never merged. The order is that of first appearance in the model.
 
     Args:
@@ -287,19 +320,27 @@ def event_sources(dem) -> list:
     """
     q = int(dem.dimension)
     prime = isprime(q)
-    merged: dict = {}
-    for index, mechanism in enumerate(dem.mechanisms):
+    out: list = []
+    latest: dict = {}
+    for mechanism in dem.mechanisms:
         generators = []
         for generator in mechanism.generators:
             row: dict = {}
             _add_row(row, generator, 1, q)
             generators.append(row)
         if mechanism.table is not None:
-            sources = _table_sources(_table_alternatives(mechanism, generators, q), q)
+            sources = _table_sources(mechanism, generators, q, prime)
         else:
             sources = _subgroup_sources(mechanism.probability, generators, q, prime)
         for source in sources:
-            key = index if source.kind == ONCE or source.rate is None else (source.kind, source.rows)
-            old = merged.get(key)
-            merged[key] = source if old is None else source._replace(rate=old.rate + source.rate)
-    return list(merged.values())
+            if source.kind == ONCE or source.rate is None:
+                out.append(source)
+                continue
+            key = (source.kind, source.rows)
+            at = latest.get(key)
+            if at is not None and out[at].rate + source.rate <= MAX_RATE:
+                out[at] = out[at]._replace(rate=out[at].rate + source.rate)
+            else:
+                latest[key] = len(out)
+                out.append(source)
+    return out

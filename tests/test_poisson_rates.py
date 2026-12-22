@@ -86,7 +86,9 @@ def _elements(source, q, n):
     if source.kind == rates.LINE:
         return {vector(source.rows[0], a): Fraction(1, q - 1) for a in range(1, q)}
     if source.kind == rates.ONCE:
-        return {vector(row): Fraction(w, sum(source.weights)) for row, w in zip(source.rows, source.weights)}
+        rows = [vector(row) for row in source.rows]
+        return {tuple(sum(a * v for a, v in zip(choice, column)) % q for column in zip(*rows)):
+                Fraction(w, sum(source.weights)) for choice, w in zip(source.choices, source.weights)}
     out = {}
     for factors in itertools.product(range(q), repeat=len(source.rows)):
         shift = tuple(sum(v) % q for v in zip(*(vector(row, a) for row, a in zip(source.rows, factors))))
@@ -289,6 +291,29 @@ def test_equal_effects_are_merged():
     assert sources[0].rate == rates.subgroup_rate(0.1) * 4 // 5 + rates.subgroup_rate(0.2) * 4 // 5
     law = _event_law(sources, q, 2)
     assert np.abs(law - _law.dem_law(dem)).max() < 1e-13
+
+
+@pytest.mark.parametrize("q", [2, 3])
+def test_only_spans_and_first_events_happen_in_every_shot(q):
+    """pi = 1 is uniform with the zero element, so it is no FIXED row and no LINE, whatever its rank."""
+    full = PauliTable(2, [(1, 0), (0, 1)], [0.25, 0.75])
+    for m in ([{0: 1}], [{0: 1}, {1: 1}], [{0: 1}, {1: 1}, {0: 1, 1: 1}]):
+        dem = DetectorErrorModel(q, 2, 0, [ErrorMechanism(1.0, m)])
+        source, = rates.event_sources(dem)
+        assert source.kind == rates.SPAN and source.rate is None and len(source.rows) == min(len(m), 2)
+        assert np.abs(_event_law([source], q, 2) - _law.dem_law(dem)).max() < 1e-15
+    source, = rates.event_sources(DetectorErrorModel(q, 2, 0, [ErrorMechanism(1.0, [{0: 1}, {1: 1}], table=full)]))
+    assert source.kind == rates.ONCE and source.rate is None and source.weights == (1, 3)
+
+
+def test_merging_stops_at_the_largest_rate():
+    top = 1.0 - 2.0 ** -53
+    for q, kind in ((2, rates.FIXED), (3, rates.LINE)):
+        dem = DetectorErrorModel(q, 1, 0, [ErrorMechanism(top, [{0: 1}]) for _ in range(10)])
+        sources = rates.event_sources(dem)
+        assert len(sources) > 1 and all(s.kind == kind and s.rate <= rates.MAX_RATE for s in sources)
+        share = rates.subgroup_rate(top) * (q - 1) // q
+        assert sum(s.rate for s in sources) == 10 * share
 
 
 def test_a_table_above_one_is_refused():

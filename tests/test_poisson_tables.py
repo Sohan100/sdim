@@ -20,7 +20,7 @@ ONE = 1 << rates.RATE_BITS
 BOUND = Fraction(1, 1 << 60)
 
 MEANS = [1, ONE >> 100, ONE >> 64, ONE >> 40, ONE // 1000, ONE // 3, ONE - 1, ONE, ONE + 1, 5 * ONE // 2,
-         9 * ONE, 44 * ONE, 45 * ONE, 100 * ONE + 12345, 1000 * ONE // 7, 4096 * ONE + 1]
+         1024 * rates.subgroup_rate(1.0 - 2.0 ** -53), 9 * ONE, 44 * ONE, 45 * ONE, 100 * ONE + 12345, 1000 * ONE // 7, 4096 * ONE + 1]
 
 
 def _exact_floors(mean, counts):
@@ -114,7 +114,8 @@ def test_choices_have_their_probability(weights):
     for w, words in zip(weights, drawn):
         assert abs(words * total - (w << 64)) < total          # within 2**-64
         assert w > 0 or words == 0
-    assert 1 << table.bits >= len(weights) > (1 << table.bits) // 2
+    assert table.bits >= 1 and 1 << table.bits >= len(weights)
+    assert table.bits == 1 or len(weights) > (1 << table.bits) // 2
     assert table.alias.max() < len(weights)
 
 
@@ -137,7 +138,7 @@ def test_events_per_shot_from_tables_are_within_the_bound():
 
 
 # The bytes of tables that cover small and large means, many weights and all rates of the noise channels.
-DIGEST = "6e631dbb58218413986409de8175c3fe94816d13a1bd288cb824637d107e8438"
+DIGEST = "35de65626cf091607880ab7dc4f2a7f88a1aebdf5ec9f671f39191f68e5209b1"
 
 
 def test_the_bytes_are_the_same_on_every_platform():

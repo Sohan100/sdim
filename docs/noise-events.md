@@ -2,7 +2,7 @@
 
 Part of the [sdim documentation](../README.md).
 
-This page has the theory and the random streams of a sampler that draws noise events directly. `sdim/_poisson_rates.py` holds the rates. No public sampler uses it yet, so seeded output is what it was.
+This page has the theory and the random streams of a sampler that draws noise events directly. `sdim/_poisson_rates.py` holds the rates, `sdim/_poisson_tables.py` the tables and `sdim/_poisson_plan.py` every constant of the rules. `tests/_poisson_reference.py` is the whole sampler in plain Python. No public sampler uses it yet, so seeded output is what it was.
 
 Today's samplers ask of every mechanism in which shots it fires. The event sampler takes a block of many mechanisms and a tile of many shots together. It draws how many events fall into the block and tile, and then the mechanism and the shot of each event. The cost follows the number of events. It does not depend on q, or on how many different probabilities the model has.
 
@@ -54,7 +54,7 @@ A detector error model keeps $\pi$ as a binary64 number. The rates here are thos
 | Channel | Why | What to do |
 |---|---|---|
 | `N1` or `N2` with `prob` above $1 - 1/\lvert H \rvert$, which is $\frac{q-1}{q}$ for a flip | $F(\chi) < 0$ | The model refuses it already. The frame sampler keeps its present route |
-| The same at exactly $1 - 1/\lvert H \rvert$, so $\pi = 1$ | $F(\chi) = 0$, the rate is infinite | One event in every shot |
+| The same at exactly $1 - 1/\lvert H \rvert$, so $\pi = 1$ | $F(\chi) = 0$, the rate is infinite | One event in every shot, uniform on all of $H$ |
 | Class keys without a split | some $\lambda_T < 0$ | The model refuses it already. The frame sampler keeps its present route |
 | Table at $q = 2$ with some $\nu(a) < 0$ or $F(c) \le 0$ | for example `{"X": 0.01, "Z": 0.1}` with no `XZ` | First events, below |
 | Table at $q > 2$ | the listed Paulis are rarely a whole subgroup. A single Pauli with probability $p$ has $\nu(2a) \approx -p^2/2$ | First events, below |
@@ -83,19 +83,26 @@ Rates are integers in units of $2^{-128}$, as above. A block has sources $0 .. k
 
 **Count table.** It belongs to a mean $M = T\Lambda$, an exact integer in the same units. Let $c_n = \lfloor 2^{64} \, \mathrm{Prob}(\mathrm{Poisson}(M) \le n) \rfloor$. Let $n_0$ be the first $n$ with $c_n > 0$, and $n_1$ the first with $c_n = 2^{64} - 1$. The table is $n_0$ and the list $c_{n_0}, \dots, c_{n_1}$. A word $u$ gives the count $n_0 + \#\{n : c_n \le u\}$. Every probability is within $2^{-64}$ of the Poisson one.
 
-**Choice table.** It picks one of $k$ sources with weights $\lambda_i$. Let $S_i = \lambda_0 + \dots + \lambda_{i-1}$, $R_i = \lfloor 2^{64} S_i / \Lambda \rfloor$ and $W_i = R_{i+1} - R_i$. These add up to $2^{64}$, and $W_i / 2^{64}$ is within $2^{-64}$ of $\lambda_i / \Lambda$. The table has $2^b$ cells, with $2^b$ the smallest power of two that is at least $k$. Cells from $k$ on have weight 0. Every cell has room for $C = 2^{64-b}$, and the alias table is filled as follows.
+**Choice table.** It picks one of $k$ sources with weights $\lambda_i$. Let $S_i = \lambda_0 + \dots + \lambda_{i-1}$, $R_i = \lfloor 2^{64} S_i / \Lambda \rfloor$ and $W_i = R_{i+1} - R_i$. These add up to $2^{64}$, and $W_i / 2^{64}$ is within $2^{-64}$ of $\lambda_i / \Lambda$. The table has $2^b$ cells, with $b \ge 1$ and $2^b$ the smallest power of two that is at least $k$. Cells from $k$ on have weight 0. Every cell has room for $C = 2^{64-b}$, and the alias table is filled as follows.
 
 1. Put the cells with weight below $C$ on the list "small" and the others on the list "large", both in increasing order.
 2. While "small" is not empty, take its last cell $s$ and look at the last cell $g$ of "large". Set `threshold[s]` to the weight of $s$ and `alias[s] = g`, and take $C$ minus the weight of $s$ away from the weight of $g$. If the weight of $g$ is now below $C$, move $g$ from "large" to the end of "small".
 3. The cells left on "large" have weight exactly $C$. They get `threshold = 0` and `alias` equal to the cell itself.
 
-A word $u$ gives the cell $c = \lfloor u / 2^{64-b} \rfloor$ (0 when $b = 0$) and the rest $f = u \bmod 2^{64-b}$. The choice is $c$ if $f <$ `threshold[c]`, and `alias[c]` otherwise. Source $i$ has probability exactly $W_i / 2^{64}$.
+A word $u$ gives the cell $c = \lfloor u / 2^{64-b} \rfloor$ and the rest $f = u \bmod 2^{64-b}$. The choice is $c$ if $f <$ `threshold[c]`, and `alias[c]` otherwise. Source $i$ has probability exactly $W_i / 2^{64}$.
 
-**First-event sources** have a second choice table for their rows, made the same way from the row weights.
+A block with one source has $W_0 = 2^{64}$, one more than 64 bits hold. This happens only when one source has all of the weight, and only while the table is made. Its cell is "large" and gives $C$ away to every other cell. A program can keep the weights in 65 bits or more, or subtract the first $C$ before it stores the weight. No finished threshold is above $2^{63}$, because $b \ge 1$.
+
+**First-event sources** have a second choice table for the visible rows of their channel, made the same way from the row probabilities. Rows with equal effect are one choice, and the choices are in order of first appearance.
 
 ## Seeds and streams
 
-These rules fix every random bit. A row depends on the model, the seed and the number of the shot in its stream. It does not depend on the thread count, on `chunk_size`, on the sizes of earlier calls, on the output type, on the instruction set, or on whether the kernel is compiled C++ or numba.
+These rules fix every random bit. A row depends on the model, the seed and the number of the shot in its stream. It does not depend on anything else. In particular the rows of a seed are the same
+
+- as dense, sparse and bit-packed rows, and in every `dtype`,
+- for every `chunk_size`, every number of threads and every way to split the shots over calls,
+- with and without `return_fired`, and with and without post-selection, which only leaves rows out,
+- on every instruction set, and in compiled C++, numba and plain Python.
 
 ### 1. Tiles
 
@@ -105,22 +112,26 @@ A tile is always drawn whole. A call that ends inside a tile returns the first p
 
 ### 2. Blocks
 
-The sources come from `event_sources`, merged and in order of first appearance in the model. They are sorted by the following keys, and ties keep their order.
+The sources come from `event_sources`, in order of first appearance in the model. A source without any entry, or with a rate that rounds to 0, is dropped. Equal sources are merged while their rate stays at most 64 events in a shot. The next one then starts a new source. The rows of a source are in reduced row echelon form at prime $q$, so equal groups have equal rows.
+
+Only a span or a first-event source can have one event in every shot. A mechanism with $\pi = 1$ is uniform on its group with the zero element, so it is a span also at rank 1, and also at $q = 2$.
+
+The sources are sorted by the following keys, and ties keep their order.
 
 1. Sources with a rate come before sources with one event in every shot.
 2. The kind, in the order fixed row, line, span, first event.
-3. The number of rows, for a span. It is 0 for the other kinds.
+3. The number of rows, for a span and for first events. It is 0 for the other kinds.
 4. The size class of the source. It is the number of entries of all its rows, rounded up to 1, 2, 3, 4, 8, 16, 32 and so on.
-5. The smallest target of the source.
+5. The smallest target over all rows of the source.
 
-A block is a run of sources that agree in keys 1 to 4. A new block starts when the block would pass $2^{20} / T$ sources, or when it would pass a mean of $2^{14}$ events in a tile. A source with one event in every shot is a block of its own. $B$ is the number of blocks.
+A block is a run of sources that agree in keys 1 to 4. A new block starts when the block would pass $2^{20} / T$ sources, or when it would pass a mean of $2^{14}$ events in a tile. A single source can pass that mean, when its $\pi$ is very close to 1 or when many sources were merged. It is then a block of its own, with a mean of at most $2^{16}$. A source with one event in every shot is a block of its own. $B$ is the number of blocks.
 
 ### 3. The generator
 
 Each pair of a tile $j$ and a block $b$ has its own generator. So tiles and blocks can run in any order and on any thread.
 
 - `_stream_key(seed)` gives the 64-bit words `start` and `gamma`, as for today's samplers. Word $n$ of the seeding sequence is `mix(start + (n + 1) * gamma)` mod $2^{64}$, with the output function `mix` of SplitMix64. `gamma` is odd and `mix` is one to one, so all $2^{64}$ words differ.
-- The generator of $(j, b)$ has eight lanes. Lane $l$ is a xoshiro256++ generator whose state is the four words from $2^{63} + 2^{61} D + 32 (jB + b) + 4l$ on. $D$ is 0 for the DEM sampler, 1 for the frame sampler, 2 for circuits with T gates, and 3 is free.
+- The generator of $(j, b)$ has eight lanes. Lane $l$ is a xoshiro256++ generator whose state is the four words from $2^{63} + 2^{61} D + 32 (jB + b) + 4l$ on. $D$ is 0 for the DEM sampler, 1 for the frame sampler, 2 for circuits with T gates, and 3 for the lists of fired mechanisms.
 - $jB + b$ has to stay below $2^{56}$, and a call that would pass this raises an error.
 - A step advances all eight lanes once. Step $r$ gives the words $8r + l$, $l = 0 .. 7$.
 
@@ -135,7 +146,7 @@ The events $i = 0 .. N - 1$ come in batches of 8, event $i$ in batch $g = \lfloo
 1. One shot step. Batch $g$ takes the bits from $16 (g \bmod 4)$ on in the word of its lane, and the shot is their value mod $T$. In a block with one event in every shot, event $i$ lands on shot $i$ and this step is drawn and not used.
 2. For each of the 4 batches, one source step and then $V$ value steps. The word of lane $l$ in the source step picks the source from the choice table of the block.
 
-So the source step of batch $g$ is step $1 + \lfloor g/4 \rfloor (1 + 4(1 + V)) + 1 + (g \bmod 4)(1 + V)$. Lanes past the last event are drawn and not used.
+So the source step of batch $g$ is step $1 + \lfloor g/4 \rfloor (1 + 4(1 + V)) + 1 + (g \bmod 4)(1 + V)$. Lanes past the last event are drawn and not used. A program need not make words that nobody uses. With $N = 0$ only lane 0 is ever needed, and with $N < 8$ only the lanes below $N$.
 
 ### 5. The values
 
@@ -144,7 +155,7 @@ So the source step of batch $g$ is step $1 + \lfloor g/4 \rfloor (1 + 4(1 + V)) 
 | Fixed row | 0 | the row |
 | Line | 1 | the row times $1 + \lfloor x (q-1) / 2^{64} \rfloor$ |
 | Span of $r$ rows | $\lceil r/m \rceil$ | the sum of $a_t$ times row $t$ |
-| First event | 1 | the row that $x$ picks from the row table of the source |
+| First event | 1 | the choice that $x$ picks from the row table of the source |
 
 $x$ is the word of the lane in the value step. For a span, $m$ is the largest integer with $q^m \le 2^{32}$. Row $t$ takes its $a_t$ from value step $\lfloor t/m \rfloor$. The first row of a step gets $a = \lfloor xq / 2^{64} \rfloor$ and leaves $x' = xq \bmod 2^{64}$ for the next one. The $m$ values of a word are the first $m$ digits of $x / 2^{64}$ in base $q$. Every combination of them has its probability within $2^{-64}$ of $q^{-m}$, so the values of one word are within $2^{-33}$ of uniform in total variation.
 
@@ -154,7 +165,43 @@ The row of a shot is the sum mod $q$ of what its events add. Addition commutes, 
 
 ### 6. What is fixed when
 
-The constants 1024, $2^{19}$, $2^{20}$ and $2^{14}$ and the sort keys can still change while no public sampler uses the engine. From the release that switches it on they are part of the seeded output.
+The constants 1024, $2^{19}$, $2^{20}$, $2^{14}$ and 64 and the sort keys can still change while no public sampler uses the engine. From the release that switches it on they are part of the seeded output.
+
+## Lists of fired mechanisms
+
+`return_fired` asks which mechanisms fired and what each of them drew. The events above do not say it. Equal sources are merged, and events that add nothing are left out, but a mechanism that fires and draws the zero element belongs in the list. A second draw adds what is missing. It reads the events of the first one and has its own words, $D = 3$. So it cannot change a row. Nothing of it is built yet.
+
+### The law
+
+Take a subgroup mechanism $m$ with probability $\pi_m$, rate $\lambda_m$ and $r$ generators. When it fires it draws coefficients $a$, uniform on $\mathbb{Z}_q^r$, and adds $\varphi(a) = \sum_t a_t g_t$. Let $H$ be the image of $\varphi$ and $K$ its kernel, so $|H| \, |K| = q^r$.
+
+**Lemma 4.** Do the following for every shot.
+
+1. Every event of a source goes to one of the mechanisms that were merged into it, with probability equal to the mechanism's share of the rate. If the event added $h$, it gets coefficients that are uniform on $\varphi^{-1}(h)$.
+2. Every mechanism whose sources leave out the zero element has more events, a Poisson number with mean $\lambda_m / |H|$. Each gets coefficients uniform on $K$.
+
+A mechanism is fired if it got at least one event, and its coefficients are the sum mod $q$ over its events. Then the mechanisms are independent, $m$ is fired with probability $\pi_m$, the coefficients of a fired mechanism are uniform on $\mathbb{Z}_q^r$, and the row of the shot is the sum of $\varphi(a)$ over the fired mechanisms.
+
+Proof. Give each pair $(m, a)$ its own source with rate $\lambda_m / q^r$. By Lemma 2 these are independent. A merged source of the first draw is the union of the pairs with one effect $h$ (a fixed row), with an effect on one line except 0 (a line), or with an effect in one group (a span). Given an event of the source, and given $h$, each pair with effect $h$ has probability in proportion to its rate. Mechanism $m$ has $|K|$ such pairs with equal rates, which is step 1. The pairs of $m$ with effect 0 have the total rate $|K| \lambda_m / q^r = \lambda_m / |H|$, and they are independent of all others, which is step 2. So all pairs have their right law, and $m$ has a Poisson number of events with mean $\lambda_m$, each uniform on $\mathbb{Z}_q^r$. Lemma 1 on the group $\mathbb{Z}_q^r$ gives $\pi_m$ and the uniform coefficients. The row is a sum of effects, and $\varphi$ is linear. $\square$
+
+The number of fired mechanisms is then a sum of independent indicators with probabilities $\pi_m$, which is the law of `fault_count_distribution`.
+
+**Lemma 5 (tables).** Let a table have visible rows with total probability $s'$ and rows without effect with total $z$. Let $h$ be the sum of what the events of the table added in a shot. If $h \ne 0$, the table is fired, and its row is one of those with effect $h$, in proportion to their probabilities. If $h = 0$, it is fired with probability $z / (1 - s')$, and its row is one of those without effect, in proportion to theirs. This is the law of the table.
+
+Proof. The events give $h$ the law of the effect of the table, by Lemma 3 or by the rates of the table. So $h = 0$ has probability $1 - s'$, and the step above is the conditional law of the row given its effect. $\square$
+
+The second case uses events too, with rate $-\ln(1 - z / (1 - s'))$. The first such event in a shot counts, and only if $h = 0$. With $z = 1 - s'$ there is one in every shot.
+
+A mechanism without any entry in its generators is not in the lists, as today. A mechanism with $\pi = 1$ has exactly one event in every shot, a span or a first event, and only step 1 applies to it.
+
+### The draws
+
+The stream $D = 3$ has $B$ blocks of marks, one for each block of the first draw, and $B'$ blocks of zero events. In tile $j$ their pair numbers are $j(B + B') + b$ and $j(B + B') + B + b'$.
+
+- **Generators and solutions.** Go through the generators of a mechanism in order. One that is a combination of the basic ones before it is free, and the others are basic. $\varphi^{-1}(h)$ is one solution that uses basic generators only, plus $\sum_f c_f k_f$ over the free generators in order. $k_f$ has 1 at $f$ and minus the combination that makes $g_f$ at the basic ones. The $c_f$ are the values of the event's value words, as for a span.
+- **Marks of block $b$.** Event $i$ keeps its batch and lane. Each batch has one part step and then $V'$ value steps, and there is no count and no shot step. The part word picks the mechanism from a choice table of the rates that were added up, in model order. $V'$ is 1 or the largest number of value words that a mechanism of the block needs for its $c_f$, if that is more.
+- **Rows of tables with $h \ne 0$.** The first value word of the table's first event in the shot picks the row, from a choice table of the rows with effect $h$. First means the smallest pair of block and event number.
+- **Zero events.** The sources are the mechanisms of step 2 with rate $\lfloor \lambda_m / |H| \rfloor$, and the tables with $z > 0$ and a generator entry. They are sorted by these keys: with a rate before one in every shot, mechanisms before tables, the number of value steps, model order. They are cut into blocks as in rule 2, and drawn as in rule 4 with $D = 3$. Their value words give the $c_f$, or pick the row from the table's rows without effect.
 
 ## Credit
 
