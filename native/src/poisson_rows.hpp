@@ -34,7 +34,19 @@ constexpr int kBlockFields = 13;
 template <class Entry>
 void draw_event_rows(const EventPlan2<Entry>& plan, int64_t first, int64_t n, uint8_t* out, Isa isa);
 
-// Adds the class EventRows, the plan of a model with its draw(first, n, out, isa).
+// Columns begin .. begin + width - 1 of n rows of `stride` bytes, as values of `item` bytes, 1, 2, 4 or 8, or packed
+// with item 0 (poisson_out.cpp). out is aligned to the values. write_fence comes after the last call with `stream`.
+enum class Write {
+    all,     // every value
+    stream,  // the same, long rows around the caches
+    ones,    // only the ones, to an array of zeros. Packed rows are written in full
+};
+void write_columns(const uint8_t* rows, int64_t stride, int64_t n, int64_t begin, int64_t width, int item, uint8_t* out,
+                   Write how, Isa isa);
+void write_fence();
+
+// Adds the class EventRows, the plan of a model with its draw(first, n, out, isa) and its sample,
+// which writes detectors and observables.
 void bind_poisson_rows(nanobind::module_& m);
 
 // Adds poisson_plan, the arrays of a plan from the mechanisms of a model (poisson_build.cpp).

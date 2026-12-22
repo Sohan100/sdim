@@ -12,6 +12,8 @@
 
 #include <algorithm>
 #include <cstring>
+#include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -618,6 +620,16 @@ using Table = nb::ndarray<const int64_t, nb::ndim<2>, nb::c_contig, nb::device::
 using Cells = nb::ndarray<const uint64_t, nb::shape<-1, 2>, nb::c_contig, nb::device::cpu>;
 using Out = nb::ndarray<uint8_t, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
 
+Isa checked_isa(const std::string& text) {
+    Isa isa;
+    if (!isa_from_name(text, isa) || !isa_supported(isa)) {
+        throw std::invalid_argument("isa \"" + text + "\" is not supported on this CPU");
+    }
+    return isa;
+}
+
+using Values = nb::ndarray<nb::ndim<2>, nb::c_contig, nb::device::cpu>;
+
 // A plan of sdim._poisson_build at q = 2 and the key of a stream. It holds the arrays, whose contents it trusts.
 class EventRows {
 public:
@@ -642,10 +654,7 @@ public:
     }
 
     void draw(int64_t first, int64_t n, Out out, const std::string& isa_text) const {
-        Isa isa;
-        if (!isa_from_name(isa_text, isa) || !isa_supported(isa)) {
-            throw std::invalid_argument("isa \"" + isa_text + "\" is not supported on this CPU");
-        }
+        const Isa isa = checked_isa(isa_text);
         if (first < 0 || n < 0 || out.shape(0) != static_cast<size_t>(n * shots_ * stride_)) {
             throw std::invalid_argument("out must hold exactly the rows of the tiles");
         }
@@ -658,7 +667,76 @@ public:
         }
     }
 
+    // Writes shots first + from .. first + to - 1 of the stream to rows from .. to - 1 of `det` and `obs`, the detectors
+    // and the observables. The arrays have numbers of 1, 2, 4 or 8 bytes, or packed bits in uint8. `write` is a number
+    // of Write. A tile of which only a part is wanted is kept for the next call.
+    void sample(int64_t first, int64_t from, int64_t to, Values det, Values obs, int64_t detectors, int64_t observables,
+                bool packed, int write, const std::string& isa_text) {
+        const Isa isa = checked_isa(isa_text);
+        const int item = packed ? 0 : static_cast<int>(det.dtype().bits) / 8;
+        const auto bytes = [&](int64_t width) { return packed ? (width + 7) >> 3 : width; };
+        if (detectors < 0 || observables < 0 || (detectors + observables + 7) >> 3 > stride_) {
+            throw std::invalid_argument("the rows do not have these columns");
+        }
+        if ((item != 0 && item != 1 && item != 2 && item != 4 && item != 8) || det.dtype() != obs.dtype() ||
+            (packed && det.dtype().bits != 8)) {
+            throw std::invalid_argument("the arrays must have one type, of 1, 2, 4 or 8 bytes, or uint8 for bits");
+        }
+        if (static_cast<int64_t>(det.shape(1)) != bytes(detectors) ||
+            static_cast<int64_t>(obs.shape(1)) != bytes(observables) || first < 0 || from < 0 || from > to ||
+            to > static_cast<int64_t>(std::min(det.shape(0), obs.shape(0)))) {
+            throw std::invalid_argument("det and obs must have the columns and hold the shots");
+        }
+        if (write < 0 || write > static_cast<int>(Write::ones)) {
+            throw std::invalid_argument("write must be a way to write");
+        }
+        const auto how = static_cast<Write>(write);
+        const int64_t size = item ? item : 1, det_row = bytes(detectors) * size, obs_row = bytes(observables) * size;
+        auto* det_out = static_cast<uint8_t*>(det.data());
+        auto* obs_out = static_cast<uint8_t*>(obs.data());
+        const auto put = [&](const uint8_t* rows, int64_t at, int64_t n) {
+            write_columns(rows, stride_, n, 0, detectors, item, det_out + at * det_row, how, isa);
+            write_columns(rows, stride_, n, detectors, observables, item, obs_out + at * obs_row, how, isa);
+        };
+        const auto room = static_cast<size_t>(shots_ * stride_);
+        nb::gil_scoped_release release;
+        std::unique_ptr<uint8_t[]> rows;
+        for (int64_t at = from; at < to;) {
+            const int64_t tile = (first + at) / shots_, skip = (first + at) % shots_;
+            const int64_t n = std::min(shots_ - skip, to - at);
+            if (n == shots_) {
+                if (!rows) {
+                    rows.reset(new uint8_t[room]);
+                }
+                draw_tile(tile, rows.get(), isa);
+                put(rows.get(), at, n);
+            } else {
+                const std::lock_guard<std::mutex> hold(kept_lock_);
+                if (kept_tile_ != tile) {
+                    if (!kept_) {
+                        kept_.reset(new uint8_t[room]);
+                    }
+                    draw_tile(tile, kept_.get(), isa);
+                    kept_tile_ = tile;
+                }
+                put(kept_.get() + skip * stride_, at, n);
+            }
+            at += n;
+        }
+        if (how == Write::stream) {
+            write_fence();
+        }
+    }
+
 private:
+    void draw_tile(int64_t tile, uint8_t* out, Isa isa) const {
+        if (wide_) {
+            draw_event_rows(plan<uint64_t>(), tile, 1, out, isa);
+        } else {
+            draw_event_rows(plan<uint32_t>(), tile, 1, out, isa);
+        }
+    }
+
     template <class Entry>
     EventPlan2<Entry> plan() const {
         return {blocks_.data(),  static_cast<int64_t>(blocks_.shape(0)),
@@ -683,6 +761,10 @@ private:
     int64_t shots_, stride_;
     uint64_t start_, gamma_, stream_;
     bool wide_ = false;
+    // The rows of the tile that the last sample ended in.
+    std::mutex kept_lock_;
+    std::unique_ptr<uint8_t[]> kept_;
+    int64_t kept_tile_ = -1;
 };
 
 }  // namespace
@@ -692,7 +774,8 @@ void bind_poisson_rows(nb::module_& m) {
         .def(nb::init<Table, Cells, Array<uint64_t>, Array<int32_t>, Array<int64_t>,
                       nb::ndarray<nb::ndim<1>, nb::c_contig, nb::device::cpu, nb::ro>, Array<int64_t>, Table,
                       Array<uint64_t>, int64_t, int64_t, uint64_t, uint64_t, uint64_t>())
-        .def("draw", &EventRows::draw);
+        .def("draw", &EventRows::draw)
+        .def("sample", &EventRows::sample);
 }
 
 }  // namespace sdim_native

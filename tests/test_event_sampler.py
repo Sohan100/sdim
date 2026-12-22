@@ -435,3 +435,72 @@ def test_the_kernel_has_the_law_at_large_dimensions(q):
         cells = np.bincount(hit * 16 // q, minlength=16)
         # 15 degrees of freedom: above 60 has probability below 1e-6.
         assert ((cells - len(hit) / 16) ** 2 / (len(hit) / 16)).sum() < 60
+
+
+@pytest.mark.parametrize("columns", [(0, 1), (1, 0), (7, 1), (8, 3), (61, 5), (64, 1), (130, 70), (1000, 9)])
+def test_samples_in_every_type_are_the_packed_rows(columns):
+    width = sum(columns)
+    rng = random.Random(width)
+    dem = DetectorErrorModel(2, *columns, [ErrorMechanism(0.2, [{rng.randrange(width): 1, rng.randrange(width): 1}])
+                                           for _ in range(2 * width)])
+    calls = (3, 1021, 1, 5000, 0, 1024, 700)
+    expected = _streams(dem, 5)[0].rows(sum(calls))
+    det, obs = expected[:, :columns[0]], expected[:, columns[0]:]
+    for number, stream in enumerate(_streams(dem, 5)):
+        for dtype in (np.bool_, np.uint8, np.int16, np.uint32, np.int64, np.float32, ">i4"):
+            stream._next = 0
+            got = [stream.sample(n, dtype, threads=1 + i % 3) for i, n in enumerate(calls)]
+            for part, whole in zip(zip(*got), (det, obs)):
+                assert all(x.dtype == np.dtype(dtype) for x in part)
+                assert np.array_equal(np.concatenate(part), whole.astype(dtype)), (number, dtype)
+        stream._next = 0
+        got = [stream.sample(n, bit_packed=True) for n in calls]
+        for part, whole in zip(zip(*got), (det, obs)):
+            assert np.array_equal(np.concatenate(part), np.packbits(whole.astype(np.uint8), axis=1, bitorder="little"))
+
+
+def test_samples_mix_with_packed_rows_and_other_dimensions():
+    for q in (2, 3, 257):
+        dem = _random_model(q, 40, 60, 3)
+        whole = EventStream(dem, 9).rows(6000)
+        for stream in _streams(dem, 9):
+            det, obs = stream.sample(100)
+            assert det.dtype == np.int64 and obs.shape == (100, 1)
+            assert np.array_equal(np.hstack((det, obs)), whole[:100])
+            assert np.array_equal(stream.rows(1500), whole[100:1600])
+            assert np.array_equal(np.hstack(stream.sample(4400, np.uint16)), whole[1600:])
+
+
+def test_rows_go_around_the_caches_unchanged(monkeypatch):
+    monkeypatch.setattr("sdim._poisson_kernel._STREAM_BYTES", 0)
+    dem = _random_model(2, 700, 900, 4)
+    expected = EventStream(dem, 2).rows(1 << 14)
+    for stream in _streams(dem, 2)[1:]:
+        for dtype in (np.uint8, np.int16, np.int32, np.int64):
+            for _ in range(2):      # the second array takes the pages of the first
+                stream._next = 0
+                got = stream.sample(1 << 14, dtype)
+                assert np.array_equal(np.hstack(got), expected)
+                del got
+            with monkeypatch.context() as patch:
+                patch.setattr("sdim._poisson_kernel._POOL_BYTES", 0)
+                stream._next = 0
+                assert np.array_equal(np.hstack(stream.sample((1 << 14) - 5, dtype)), expected[:-5])
+
+
+def test_the_native_writer_checks_its_arrays():
+    if _native() is None:
+        return
+    rows = EventStream(_random_model(2, 11, 20, 1), 1, isa="scalar")._rows
+    det, obs = np.zeros((40, 10), dtype=np.int64), np.zeros((40, 1), dtype=np.int64)
+    good = (0, 0, 40, det, obs, 10, 1, False, 0, "scalar")
+    rows.sample(*good)
+    bad = {0: -1, 1: -1, 2: 41, 3: det[:, :9].copy(), 4: obs.astype(np.uint8), 5: 9, 6: 0, 7: True, 8: 3, 9: "none"}
+    for at, value in bad.items():
+        with pytest.raises(ValueError):
+            rows.sample(*good[:at], value, *good[at + 1:])
+    with pytest.raises(ValueError):
+        rows.sample(0, 0, 40, det, obs, 10, 70, False, 0, "scalar")
+    with pytest.raises(ValueError):
+        rows.sample(0, 0, 40, np.zeros((40, 10), np.complex128), np.zeros((40, 1), np.complex128), 10, 1, False, 0,
+                    "scalar")

@@ -332,6 +332,13 @@ def _draw_tiles(first_tile, n_tiles, start, gamma, stream, q, shots, stride, per
 
 # A call uses one thread for each this many ns of work at most, since waking a thread takes some 10 us.
 _THREAD_NS = 100_000
+# The time to write a byte of a dense sample, and the size from which its rows go around the caches.
+_BYTE_NS = 0.05
+_STREAM_BYTES = 1 << 20
+# The most that the pool of output buffers keeps (native/src/output_pool.hpp).
+_POOL_BYTES = 512 << 20
+# The ways of the native kernel to write a sample (Write in native/src/poisson_rows.hpp).
+_WRITE_ALL, _WRITE_STREAM, _WRITE_ONES = range(3)
 
 
 class EventStream:
@@ -350,6 +357,7 @@ class EventStream:
         self.plan = build_plan(dem) if plan is None else plan
         self._start, self._gamma = _stream_key(seed)
         self._stream = stream
+        self._columns = (dem.num_detectors, dem.num_observables)
         self._next = 0
         # The last tile drawn, when a call ended inside it.
         self._kept = (-1, None)
@@ -391,26 +399,34 @@ class EventStream:
             ValueError: If the stream has no such tiles.
         """
         from ._backend import output_empty
-        from .dem import _run_tasks
 
         size, blocks = self.plan.shots, len(self.plan.blocks)
-        if (first + n_tiles) * max(1, blocks) > rules.MAX_PAIRS:
-            raise ValueError("the stream of this seed has no more shots")
+        self._check(first + n_tiles)
         if not blocks or not self._stride:
             return np.zeros((n_tiles * size, self._stride), dtype=self._dtype)
         out = output_empty((n_tiles * size, self._stride), self._dtype)
         flat = out.reshape(-1)
-        threads = thread_count() if threads is None else threads
-        threads = min(threads, max(1, int(n_tiles * self._tile_ns / _THREAD_NS)))
-        parts = min(n_tiles, 1 if threads <= 1 else 8 * threads)
-        edges = [n_tiles * i // parts for i in range(parts + 1)] if parts else []
 
-        def task(i):
-            lo, hi = edges[i], edges[i + 1]
+        def task(lo, hi):
             self._draw(first + lo, hi - lo, flat[lo * size * self._stride:hi * size * self._stride])
 
-        _run_tasks(task, parts, threads)
+        self._share(task, n_tiles, self._tile_ns, threads)
         return out
+
+    def _check(self, end: int) -> None:
+        """Raises if the stream does not have the tiles before `end`."""
+        if end * max(1, len(self.plan.blocks)) > rules.MAX_PAIRS:
+            raise ValueError("the stream of this seed has no more shots")
+
+    def _share(self, task, n_tiles: int, tile_ns: float, threads: int | None) -> None:
+        """Runs task(lo, hi) for ranges of the tiles 0 .. n_tiles - 1, on as many threads as the work is worth."""
+        from .dem import _run_tasks
+
+        threads = thread_count() if threads is None else threads
+        threads = min(threads, max(1, int(n_tiles * tile_ns / _THREAD_NS)))
+        parts = min(n_tiles, 1 if threads <= 1 else 8 * threads)
+        edges = [n_tiles * i // parts for i in range(parts + 1)] if parts else []
+        _run_tasks(lambda i: task(edges[i], edges[i + 1]), parts, threads)
 
     def packed(self, shots: int, threads: int | None = None) -> np.ndarray:
         """The next `shots` rows: bits in little-endian order at q = 2, residues otherwise."""
@@ -431,6 +447,54 @@ class EventStream:
             skip = 0 if head else first % size
             body = drawn[skip:skip + shots - sum(map(len, head))]
             return np.concatenate(head + [body]) if head else body
+
+    def sample(self, shots: int, dtype=np.int64, bit_packed: bool = False, threads: int | None = None) -> tuple:
+        """
+        The next `shots` rows as two arrays, the detectors and the observables: residues of `dtype`, or at q = 2 and
+        with `bit_packed` bits in little-endian order.
+        """
+        from ._backend import output_empty, output_empty_warm
+
+        p, dtype = self.plan, np.dtype(np.uint8 if bit_packed else dtype)
+        columns = self._columns
+        if self._rows is None or dtype.kind not in "biu" or not dtype.isnative:
+            return self._split(self.packed(shots, threads), columns, dtype, bit_packed)
+        nd, no = [(c + 7) // 8 for c in columns] if bit_packed else columns
+        shape, obs_shape = (shots, nd), (shots, no)
+        size, bytes_ = p.shots, nd * dtype.itemsize
+        # An array too large for the pool of buffers has new pages, which are zero before the first write to them.
+        if shots * bytes_ > _POOL_BYTES and not bit_packed:
+            det, obs, write = np.zeros(shape, dtype), np.zeros(obs_shape, dtype), _WRITE_ONES
+        else:
+            det, warm = output_empty_warm(shape, dtype)
+            obs = output_empty(obs_shape, dtype)
+            write = _WRITE_STREAM if warm and shots * bytes_ >= _STREAM_BYTES else _WRITE_ALL
+        with self._lock:
+            first, stop = self._next, self._next + shots
+            self._check(-(-stop // size))
+            # The tiles from the first shot on, with a part of a tile at each end.
+            begin = first // size
+            n_tiles = -(-stop // size) - begin
+            if n_tiles == 1:
+                self._rows.sample(first, 0, shots, det, obs, *columns, bit_packed, write, self._isa)
+                self._next = stop
+                return det, obs
+
+            def task(lo, hi):
+                self._rows.sample(first, max(0, (begin + lo) * size - first), min(shots, (begin + hi) * size - first),
+                                  det, obs, *columns, bit_packed, write, self._isa)
+
+            self._share(task, n_tiles, self._tile_ns + _BYTE_NS * size * bytes_, threads)
+            self._next = stop
+        return det, obs
+
+    def _split(self, rows, columns, dtype, bit_packed: bool) -> tuple:
+        if self.plan.dimension == 2:
+            rows = np.unpackbits(rows, axis=1, count=self.plan.width, bitorder="little")
+        parts = rows[:, :columns[0]], rows[:, columns[0]:]
+        if bit_packed:
+            return tuple(np.packbits(x, axis=1, bitorder="little") for x in parts)
+        return tuple(x.astype(dtype) for x in parts)
 
     def rows(self, shots: int, threads: int | None = None) -> np.ndarray:
         """The next `shots` rows as int64 residues, detectors first."""
