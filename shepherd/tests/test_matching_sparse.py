@@ -77,6 +77,25 @@ def test_bad_sparse_input(ptr, idx, val):
 
 
 @pytest.mark.parametrize("name", ["union_find", "pymatching"])
+def test_single_sparse_defect_uses_one_element_lists(name):
+    dem = DetectorErrorModel.from_circuit(repetition_circuit(d=3, p=0.08))
+    decoder = Decoder.create(name).compile_decoder_for_dem(dem)
+    dense = np.zeros((1, dem.num_detectors), dtype=np.int64)
+    dense[0, 1] = 1
+    expected = decoder.decode_shots(dense)
+    assert expected.any()
+    rows = ([0, 1], [1], [1])
+    np.testing.assert_array_equal(decoder.decode_shots_sparse(*rows), expected)
+    with pytest.raises(ValueError, match="1-D"):
+        decoder.decode_shots_sparse([0, 1], 1, 1)
+    for i in range(3):
+        bad = list(rows)
+        bad[i] = np.array(rows[i], dtype=object)
+        with pytest.raises(ValueError):
+            decoder.decode_shots_sparse(*bad)
+
+
+@pytest.mark.parametrize("name", ["union_find", "pymatching"])
 @pytest.mark.parametrize("q", [2, 3, 5])
 def test_sparse_input_types_on_nonempty_model(name, q):
     dem = DetectorErrorModel.from_circuit(repetition_circuit(d=q, p=0.08))

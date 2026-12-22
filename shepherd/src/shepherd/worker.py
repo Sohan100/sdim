@@ -435,11 +435,11 @@ def run_fault_count_batch(strong_id: str, strata: list[tuple[int, int]], state: 
     """
     Draws and decodes shots of a task with a fixed fault count, for each (k, shots) of `strata`.
 
-    Each stratum's shots come from `CompiledDemSampler.sample_with_fault_count(k, shots)`, with
-    the task's post-selection and the same decoding as `run_batch`: the non-zero detectors of each
-    row for a decoder with `decode_shots_sparse` (the sampler draws these shots as dense rows, and
-    one pass finds them), dense rows with deduplicated syndromes for the others, and fired lists
-    for a decoder that `needs_fired`.
+    `CompiledDemSampler.sample_with_fault_count(k, shots)` draws dense rows for each stratum
+    with the task's post-selection. A decoder that `needs_fired` also gets the fired lists.
+    Otherwise, if the decoder provides `decode_shots_sparse` and `prefers_dense_samples` is
+    false, the worker finds the non-zero detectors in one pass over the rows. Other decoders
+    get dense rows, deduplicated if requested.
 
     Each stratum is drawn in chunks of `fault_count_chunk_shots` shots, so the memory of a
     batch is that of one chunk, about FAULT_COUNT_CHUNK_VALUES detector and observable values,

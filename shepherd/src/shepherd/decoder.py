@@ -54,8 +54,8 @@ class CompiledDecoder(ABC):
     """
     A decoder prepared for one detector error model, made by `Decoder.compile_decoder_for_dem`.
 
-    The collector builds one per task in each worker process and calls `decode_shots` on every
-    batch, so expensive setup belongs in `compile_decoder_for_dem`, not here.
+    The collector builds one per task in each worker process and reuses it for every batch,
+    so expensive setup belongs in `compile_decoder_for_dem`.
 
     A compiled decoder is fixed once built: its structure (graph, trellis, weights, table) depends
     only on the decoder's settings and the DEM, never on the syndromes it has decoded. Workers
@@ -70,6 +70,11 @@ class CompiledDecoder(ABC):
     # syndrome of a batch once. Set to False for decoders that break ties randomly, or that cannot
     # avoid carrying state from one shot to the next.
     deduplicate_syndromes: ClassVar[bool] = True
+
+    # Workers use decode_shots_sparse when the decoder provides it and the sampler supports
+    # sparse rows. Set this to True to keep dense batches in the worker, including fixed
+    # fault counts. Callers with sparse rows can still call decode_shots_sparse directly.
+    prefers_dense_samples: ClassVar[bool] = False
 
     # True if decode_shots takes detections of any integer dtype that holds q - 1, such as the
     # uint8 arrays the worker samples for q <= 256 (dtype="auto" in sdim). A decoder that sets it
