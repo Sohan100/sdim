@@ -22,9 +22,22 @@ struct I64Span {
 inline I64Span span(const DemInt64& a) { return {a.data(), a.shape(0)}; }
 inline I64Span span(const std::vector<int64_t>& v) { return {v.data(), v.size()}; }
 
+// sdim.dem._merge_pair: a + b - a b rounded once.  Throws a ValueError outside [0, 1].
+double merge_probabilities(double a, double b);
+
 nanobind::object store_columns(nanobind::list blocks, Py_ssize_t count, std::vector<int64_t>& ends,
                                std::vector<int64_t>& gate_ids, std::vector<int64_t>& kinds,
                                std::vector<int64_t>& qudits, std::vector<int64_t>& targets, bool plain_only);
+
+// The columns of blocks, an _OperationStore without odd rows and loops or a list of tuples of calls, and the
+// params of each block (a list), or None when a value of the params is not plain.  With `indices` a list or
+// tuple of plain values is plain too.
+nanobind::object block_columns(nanobind::handle blocks, std::vector<int64_t>& ends, std::vector<int64_t>& ids,
+                               std::vector<int64_t>& kinds, std::vector<int64_t>& qudits,
+                               std::vector<int64_t>& targets, bool indices = false);
+
+// sdim.dem._pairwise_sum of non-negative numbers: the additions of NumPy's sum, in its order.
+double numpy_sum(const std::vector<double>& x);
 
 nanobind::object mechanisms_core(nanobind::handle cls, nanobind::handle class_names, int64_t d, bool merge,
                                  nanobind::handle codes, nanobind::handle channels, nanobind::handle ir,

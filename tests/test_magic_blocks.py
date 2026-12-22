@@ -166,3 +166,24 @@ def test_the_rows_do_not_depend_on_what_the_memory_held(packed, lanes):
         del rows
         clean.sample(shots, bit_packed=packed)
         assert_rows(used.sample(shots, bit_packed=packed), clean.sample(shots, bit_packed=packed))
+
+
+@pytest.mark.parametrize("text", [
+    "RX 0\nR 1\nT 0\nX_ERROR(0.02) 0\nX_ERROR(0.1) 1\nT_DAG 0\nMX 0\nM 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+    "RX 0\nR 1\nT 0\nZ_ERROR(0.02) 0\nX_ERROR(0.1) 1\nT_DAG 0\nMX 0\nM 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n"])
+def test_a_used_buffer_does_not_show(text):
+    """The rows come from the output pool, where a buffer still holds what its last user wrote."""
+    from sdim.stim_io import from_stim
+
+    circuit = from_stim(text)
+    for packed in (False, True):
+        sampler, again = (magic.compile_sampler(circuit, seed=4, dtype="auto") for _ in range(2))
+        want = []
+        for _ in range(4):
+            det, obs = sampler.sample(100_000, bit_packed=packed)
+            want.append(det.copy())
+            det[:] = 255
+            del det, obs
+        with _backend._without_pool():
+            for rows in want:
+                assert again.sample(100_000, bit_packed=packed)[0].tobytes() == rows.tobytes()

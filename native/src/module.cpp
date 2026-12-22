@@ -31,6 +31,10 @@
 #include "dem_chain.hpp"
 #include "frame_events.hpp"
 
+namespace sdim_native {
+void bind_magic_compile(nanobind::module_& m);   // magic_compile.cpp
+}
+
 namespace nb = nanobind;
 using namespace nb::literals;
 
@@ -1063,6 +1067,7 @@ void xor_xdem_ranges(PackedRows det, PackedRows obs, size_t nd, ConstInt64Vector
 
 NB_MODULE(_native, m) {
     sdim_native::bind_qubit_sweep(m);
+    sdim_native::bind_magic_compile(m);
     tls_generation_touch = 1;
     m.doc() = "The optional C++ kernels of sdim. Use them through sdim._backend.";
     m.def("plain_xdem", &plain_xdem<false>);
