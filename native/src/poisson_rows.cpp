@@ -348,7 +348,7 @@ public:
         }
         uint8_t* to = out.data();
         need_counts();
-        need_grid();
+        need_grid(n);
         nb::gil_scoped_release release;
         draw_tiles(first, n, to, isa);
     }
@@ -398,7 +398,8 @@ public:
         // A few shots of a tile that no call read yet are drawn alone, without count tables. If more of the tile is
         // wanted later, it is drawn whole.
         const int64_t only = (first + from) / shots_, begin = (first + from) % shots_;
-        bool alone = to > from && to - from <= kFewShots && begin + to - from <= shots_ && shots_ > kFewShots;
+        bool alone = to > from && to - from <= std::min(kFewShots, shots_ / 2) &&
+                     begin + to - from <= shots_;
         if (alone) {
             const std::lock_guard<std::mutex> hold(kept_lock_);
             alone = only != kept_tile_ && only != begun_tile_;
@@ -416,7 +417,7 @@ public:
             }
         }
         need_counts();
-        need_grid();
+        need_grid(static_cast<int64_t>(det.shape(0)) / shots_ + 1);
         nb::gil_scoped_release release;
         std::unique_ptr<uint8_t[]> rows;
         for (int64_t at = from; at < to;) {
@@ -467,11 +468,20 @@ private:
         }
     }
 
-    // Makes the matrices of the sources at q > 2, once. The caller holds the GIL.
-    void need_grid() {
-        if (q_ != 2 && !own_grid_) {
-            const EventPlanQ p{plan<uint64_t>(true), q_, nprime_, per_word_, nullptr};
-            own_grid_ = std::make_unique<SourceGrid>(make_grid(p, static_cast<int64_t>(entries_.shape(0)) - 1));
+    // Makes the matrices of the sources at q > 2, once, when a call for this many tiles and the calls before it are worth
+    // them. The caller holds the GIL.
+    void need_grid(int64_t tiles) {
+        if (q_ == 2 || own_grid_) {
+            return;
+        }
+        const EventPlanQ p{plan<uint64_t>(true), q_, nprime_, per_word_, nullptr};
+        const auto rows = static_cast<int64_t>(entries_.shape(0)) - 1;
+        if (grid_from_ < 0) {
+            grid_from_ = grid_tiles(p, rows);
+        }
+        tiles_ += tiles;
+        if (tiles_ >= grid_from_) {
+            own_grid_ = std::make_unique<SourceGrid>(make_grid(p, rows));
             grid_.store(own_grid_.get(), std::memory_order_release);
         }
     }
@@ -533,6 +543,7 @@ private:
     bool wide_ = false;
     // Threads that draw read grid_, also while need_grid sets it.
     std::unique_ptr<SourceGrid> own_grid_;
+    int64_t tiles_ = 0, grid_from_ = -1;
     std::atomic<const SourceGrid*> grid_{nullptr};
     // The rows of the tile that the last sample ended in.
     std::mutex kept_lock_;

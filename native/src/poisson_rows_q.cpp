@@ -102,6 +102,12 @@ void add_lists(const EventPlanQ& p, const int64_t* f, const Where& w, const uint
 // Up to this q the sum of four products of residues fits in 16 bits.
 constexpr uint64_t kSmallResidue = 128;
 
+// Whether a block can have matrices.
+bool has_matrices(const EventPlanQ& p, const int64_t* f) {
+    return (f[kKind] == kSpan || f[kKind] == kOnce) && f[kRank] >= 2 && f[kRank] <= 4 && !f[kEvery] &&
+           (p.q <= kSmallResidue || p.q % 2 != 0);
+}
+
 // The targets that a source has room for, for a number of them that a loop adds.
 constexpr int room_for(int targets) { return targets <= 4 ? 4 : targets <= 8 ? 8 : 16; }
 
@@ -486,89 +492,105 @@ bool draw_with(const EventPlanQ& p, int64_t first, int64_t n, uint8_t* out, Few*
 
 }  // namespace
 
+namespace {
+
+constexpr int kMostTargets = 16;
+
+// Writes the record of the source whose rows are row[0] .. row[rank], with g.targets targets. False if it has more.
+bool put_source(const EventPlanQ& p, const int64_t* row, int64_t rank, const SourceGrid::Block& g, bool small,
+                uint32_t width, uint8_t* to) {
+    const int room = room_for(g.targets);
+    uint32_t target[kMostTargets], value[4 * kMostTargets] = {};
+    int found = 0;
+    for (int64_t r = 0; r < rank; ++r) {
+        for (int64_t e = row[r]; e < row[r + 1]; ++e) {
+            const auto at = static_cast<uint32_t>(p.entry[e]);
+            const uint64_t v = p.entry[e] >> 32;
+            int k = 0;
+            while (k < found && target[k] != at) {
+                ++k;
+            }
+            if (k == found) {
+                if (found == g.targets) {
+                    return false;
+                }
+                target[found++] = at;
+            }
+            value[r * room + k] = static_cast<uint32_t>(small && p.nprime ? Odd{p.q, p.nprime}.times(1, v) : v);
+        }
+    }
+    // Columns near the first target that the source does not have, if the row is wide enough. Two additions to one column
+    // in a row would make the CPU wait.
+    uint32_t column = found ? target[0] / kMostTargets * kMostTargets : 0;
+    for (uint32_t tries = 0; found < room; ++tries, column = column + 1 < width ? column + 1 : 0) {
+        if (tries >= width || std::find(target, target + found, column) == target + found) {
+            target[found++] = column;
+        }
+    }
+    const auto columns = static_cast<size_t>(room), values = columns * static_cast<size_t>(g.rows);
+    std::memcpy(to, target, 4 * columns);
+    if (small) {
+        std::copy(value, value + values, to + 4 * columns);
+    } else {
+        std::memcpy(to + 4 * columns, value, 4 * values);
+    }
+    return true;
+}
+
+}  // namespace
+
 SourceGrid make_grid(const EventPlanQ& p, int64_t rows) {
-    constexpr int kMost = 16;
     SourceGrid grid;
     grid.blocks.resize(static_cast<size_t>(p.n_blocks));
     const bool small = p.q <= kSmallResidue;
-    if (!small && p.q % 2 == 0) {
-        return grid;
-    }
-    const Odd odd{p.q, p.nprime};
-    std::vector<uint32_t> target, value;
+    const auto width = static_cast<uint32_t>(p.stride / residue_bytes(p.q));
     for (int64_t b = 0; b < p.n_blocks; ++b) {
         const int64_t* f = p.blocks + b * kBlockFields;
         const int64_t rank = f[kRank], end = b + 1 < p.n_blocks ? f[kBlockFields + kRow] : rows;
-        if ((f[kKind] != kSpan && f[kKind] != kOnce) || rank < 2 || rank > 4 || f[kEvery]) {
+        if (!has_matrices(p, f)) {
             continue;
         }
-        const auto n = static_cast<size_t>((end - f[kRow]) / rank);
-        target.assign(n * kMost, 0);
-        value.assign(n * kMost * 4, 0);
-        int most = 0;
-        for (size_t i = 0; i < n && most <= kMost; ++i) {
-            uint32_t* t = target.data() + i * kMost;
-            int found = 0;
-            for (int64_t r = 0; r < rank; ++r) {
-                const int64_t row = f[kRow] + static_cast<int64_t>(i) * rank + r;
-                for (int64_t e = p.entries[row]; e < p.entries[row + 1] && found <= kMost; ++e) {
-                    const auto to = static_cast<uint32_t>(p.entry[e]);
-                    const uint64_t v = p.entry[e] >> 32;
-                    int k = 0;
-                    while (k < found && t[k] != to) {
-                        ++k;
-                    }
-                    if (k == found && ++found <= kMost) {
-                        t[k] = to;
-                    }
-                    if (k < kMost) {
-                        value[(i * 4 + static_cast<size_t>(r)) * kMost + static_cast<size_t>(k)] =
-                            static_cast<uint32_t>(small && p.q % 2 ? odd.times(1, v) : v);
-                    }
-                }
+        const int64_t n = (end - f[kRow]) / rank;
+        const size_t first = grid.bytes.size();
+        // The smallest shape that holds every source.
+        for (const int targets : {4, 6, 8, kMostTargets}) {
+            SourceGrid::Block g;
+            g.targets = targets;
+            g.rows = rank == 2 && targets == 4 ? 2 : 4;
+            g.first = static_cast<int64_t>(first);
+            g.size = static_cast<int64_t>(room_for(targets)) * (4 + g.rows * (small ? 1 : 4));
+            grid.bytes.resize(first + static_cast<size_t>(n * g.size));
+            int64_t i = 0;
+            while (i < n && put_source(p, p.entries + f[kRow] + i * rank, rank, g, small, width,
+                                       grid.bytes.data() + g.first + i * g.size)) {
+                ++i;
             }
-            most = std::max(most, found);
-            if (most > kMost) {
+            if (i == n) {
+                grid.blocks[static_cast<size_t>(b)] = g;
                 break;
             }
-            // Columns near the first target that the source does not have, if the row is wide enough. Two additions to one
-            // column in a row would make the CPU wait.
-            const auto width = static_cast<int64_t>(p.stride / residue_bytes(p.q));
-            const auto near = static_cast<int64_t>(t[0]) / kMost * kMost;
-            for (int64_t step = 0; found < kMost; ++step) {
-                const auto column = static_cast<uint32_t>((near + step) % width);
-                if (step >= width || std::find(t, t + found, column) == t + found) {
-                    t[found++] = column;
-                }
-            }
         }
-        if (most > kMost) {
-            continue;
-        }
-        SourceGrid::Block& g = grid.blocks[static_cast<size_t>(b)];
-        g.targets = most <= 4 ? 4 : most <= 6 ? 6 : most <= 8 ? 8 : 16;
-        g.rows = rank == 2 && g.targets == 4 ? 2 : 4;
-        const auto room = static_cast<size_t>(room_for(g.targets)), count = static_cast<size_t>(g.rows);
-        g.size = static_cast<int64_t>(4 * room + count * room * (small ? 1 : 4));
-        g.first = static_cast<int64_t>(grid.bytes.size());
-        grid.bytes.resize(grid.bytes.size() + n * static_cast<size_t>(g.size));
-        uint8_t* to = grid.bytes.data() + g.first;
-        for (size_t i = 0; i < n; ++i) {
-            std::memcpy(to, target.data() + i * kMost, 4 * room);
-            to += 4 * room;
-            for (size_t t = 0; t < count; ++t) {
-                const uint32_t* v = value.data() + (i * 4 + t) * kMost;
-                if (small) {
-                    std::copy(v, v + room, to);
-                    to += room;
-                } else {
-                    std::memcpy(to, v, 4 * room);
-                    to += 4 * room;
-                }
-            }
+        if (grid.blocks[static_cast<size_t>(b)].targets == 0) {
+            grid.bytes.resize(first);
         }
     }
     return grid;
+}
+
+int64_t grid_tiles(const EventPlanQ& p, int64_t rows) {
+    double sources = 0, events = 0;
+    for (int64_t b = 0; b < p.n_blocks; ++b) {
+        const int64_t* f = p.blocks + b * kBlockFields;
+        if (has_matrices(p, f)) {
+            const uint64_t* m = p.mean + 3 * b;
+            const int64_t end = b + 1 < p.n_blocks ? f[kBlockFields + kRow] : rows;
+            sources += static_cast<double>((end - f[kRow]) / f[kRank]);
+            events += (static_cast<double>(m[2]) + static_cast<double>(m[1]) * 0x1p-64) * static_cast<double>(p.shots);
+        }
+    }
+    // The time to make the matrix of a source, in units of what they save for one event. Measured on surface codes.
+    const double pay = p.q <= kSmallResidue ? 2.5 : 6.0;
+    return sources == 0 ? INT64_MAX : static_cast<int64_t>(std::min(pay * sources / std::max(events, 1e-9), 1e15));
 }
 
 int residue_bytes(uint64_t q) { return q <= 1 << 8 ? 1 : q <= 1 << 16 ? 2 : 4; }

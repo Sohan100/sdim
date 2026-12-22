@@ -174,6 +174,18 @@ def test_the_native_kernel_at_other_dimensions(q):
         assert np.array_equal(stream.packed(3000, 2), want)
 
 
+@pytest.mark.parametrize("q", [3, 127, 131, 251, 257, 2147483629])
+def test_the_matrices_of_the_sources_do_not_change_the_rows(q):
+    """A stream draws its first tiles from the lists of a source and later ones from matrices."""
+    for width, most in ((5, 2), (17, 3), (400, 4)):
+        dem = _random_model(q, width, 300, most, most, True)
+        first, *others = _streams(dem, 3)
+        want = first.packed(1 << 15, 2)
+        for stream in others:
+            parts = [stream.packed(n, 1) for n in (40, 1000, 1000, 6000, (1 << 15) - 8040)]
+            assert np.array_equal(np.concatenate(parts), want)
+
+
 def test_entries_of_64_bits():
     """The entries of a model with 2**28 values in a row or more do not fit in 32 bits."""
     dem = _random_model(2, 900, 200, 6, 6, True)
@@ -520,21 +532,23 @@ def test_samples_mix_with_packed_rows_and_other_dimensions():
             assert np.array_equal(np.hstack(stream.sample(4400, np.uint16)), whole[1600:])
 
 
-def test_rows_go_around_the_caches_unchanged(monkeypatch):
+@pytest.mark.parametrize("q", [2, 3, 257, 65537])
+def test_rows_go_around_the_caches_unchanged(q, monkeypatch):
     monkeypatch.setattr("sdim._poisson_kernel._STREAM_BYTES", 0)
-    dem = _random_model(2, 700, 900, 4)
-    expected = EventStream(dem, 2).rows(1 << 14)
+    dem = _random_model(q, 700, 900, 4)
+    with _without_native():
+        expected = EventStream(dem, 2).rows(1 << 14)
     for stream in _streams(dem, 2)[1:]:
-        for dtype in (np.uint8, np.int16, np.int32, np.int64):
+        for dtype in (np.uint8, np.int16, np.int32, np.int64)[0 if q < 257 else 1 if q < 65537 else 2:]:
             for _ in range(2):      # the second array takes the pages of the first
                 stream._next = 0
                 got = stream.sample(1 << 14, dtype)
-                assert np.array_equal(np.hstack(got), expected)
+                assert np.array_equal(np.hstack(got), expected.astype(dtype))
                 del got
             with monkeypatch.context() as patch:
                 patch.setattr("sdim._poisson_kernel._POOL_BYTES", 0)
                 stream._next = 0
-                assert np.array_equal(np.hstack(stream.sample((1 << 14) - 5, dtype)), expected[:-5])
+                assert np.array_equal(np.hstack(stream.sample((1 << 14) - 5, dtype)), expected[:-5].astype(dtype))
 
 
 def test_the_native_writer_checks_its_arrays():

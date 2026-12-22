@@ -56,6 +56,9 @@ struct SourceGrid {
 // The matrices of a plan with `rows` rows in all.
 SourceGrid make_grid(const EventPlanQ& plan, int64_t rows);
 
+// The number of tiles from which the matrices save the time that it takes to make them.
+int64_t grid_tiles(const EventPlanQ& plan, int64_t rows);
+
 // The bytes of a residue in a row: 1, 2 or 4.
 int residue_bytes(uint64_t q);
 
