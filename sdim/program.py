@@ -4437,7 +4437,9 @@ class _FrameCache:
             if plain != plain_copies or (other and not all(map(_same_value, other, other_copies))):
                 return False
         if self.store_params:
-            same = _backend._native().store_params_same
+            same = getattr(_backend._native(), "store_params_same", None)
+            if same is None:
+                return False
             for (fields, count), held in zip(self.fields, self.store_params):
                 if held is not None and not same(fields.blocks, count, held):
                     return False

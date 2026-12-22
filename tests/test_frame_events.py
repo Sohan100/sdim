@@ -15,7 +15,7 @@ import numpy as np
 import pytest
 
 import sdim.program as program_module
-from sdim import frame_events
+from sdim import _backend, frame_chain, frame_events
 from sdim.circuit import Circuit
 from sdim.program import Program
 
@@ -359,6 +359,84 @@ def test_native_runner_isas(monkeypatch):
     assert sorted(set(built)) == sorted(isas)
 
 
+@pytest.mark.skipif(not _native_runner(), reason="needs the C++ extension")
+@pytest.mark.parametrize("packed", [False, True])
+def test_chain_runner_switches_backend_on_warm_program(packed, monkeypatch):
+    """Exercise each native ISA and the Numba chain kernel on the same cached model."""
+    monkeypatch.setattr(frame_chain, "ENABLED", True)
+    monkeypatch.setattr(frame_events, "_MIN_SHOTS_PER_WORD", 0)
+    monkeypatch.setattr(program_module, "_EVENT_FRAME", True)
+    module = _backend._native()
+    original = module.ChainRunner
+    kernel = frame_chain.event_run
+    calls = []
+
+    class TracedRunner:
+        def __init__(self, *args):
+            self.runner = original(*args)
+            self.isa = args[-1]
+
+        def run(self, *args):
+            calls.append(self.isa)
+            return self.runner.run(*args)
+
+    def traced_kernel(*args):
+        calls.append("numba")
+        return kernel(*args)
+
+    monkeypatch.setattr(module, "ChainRunner", TracedRunner)
+    monkeypatch.setattr(frame_chain, "event_run", traced_kernel)
+    program = Program(_memory(3, 9, 0.002, seed=11))
+
+    def sample():
+        calls.clear()
+        random.seed(8)
+        np.random.seed(8)
+        return program.sample_detectors(5003, bit_packed=packed, dtype="auto")
+
+    expected = sample()
+    for isa in _backend.native_supported_isas():
+        monkeypatch.setattr(_backend, "_default_isa", isa)
+        _same(expected, sample())
+        assert set(calls) == {isa}
+    with _backend._without_native():
+        _same(expected, sample())
+        assert set(calls) == {"numba"}
+    _same(expected, sample())
+    assert set(calls) == {_backend.native_isa()}
+
+
+@pytest.mark.skipif(not _native_runner(), reason="needs the C++ extension")
+def test_fallback_rebuilds_a_native_parameter_snapshot(monkeypatch):
+    monkeypatch.setattr(frame_chain, "ENABLED", True)
+    c = Circuit(2, 2)
+    c.add_gates("N1", [0, 1], prob=0.1, noise_channel="d")
+    c.add_gates("M", [0, 1])
+    c.add_gate("DETECTOR", expr="rec[-1] + rec[-2]")
+    program = Program(c)
+    program.sample_detectors(4097)
+    random.seed(5)
+    np.random.seed(5)
+    expected = program.sample_detectors(4097)
+    assert program._frame_cache.store_params
+    with _backend._without_native():
+        random.seed(5)
+        np.random.seed(5)
+        _same(expected, program.sample_detectors(4097))
+
+
+@pytest.mark.skipif(not _native_runner(), reason="needs the C++ extension")
+def test_chain_runner_rejects_invalid_spans_before_writing(monkeypatch):
+    monkeypatch.setattr(frame_chain, "ENABLED", True)
+    source = _event_source(_memory(3, 5, 0.01), 4096, monkeypatch)
+    det = np.full((4, source.model.n_det), 17, dtype=np.uint8)
+    obs = np.full((4, source.model.n_obs), 17, dtype=np.uint8)
+    for first, last, shots in ((1, 4, 4), (0, 5, 4), (0, 5, 5)):
+        with pytest.raises(ValueError):
+            source._runner.run(first, last, shots, 7, det, obs, False)
+        assert (det == 17).all() and (obs == 17).all()
+
+
 # --------------------------------------------------------------------------
 # q > 2 (EventRunnerQ)
 
@@ -366,6 +444,25 @@ def _native_runner_q():
     from sdim._backend import _native
     module = _native()
     return module is not None and hasattr(module, "EventRunnerQ")
+
+
+@pytest.mark.skipif(not _native_runner_q(), reason="needs the C++ extension")
+@pytest.mark.parametrize("chain", [False, True])
+def test_qudit_iterator_keeps_runner_across_backend_contexts(chain, monkeypatch):
+    monkeypatch.setattr(frame_chain, "ENABLED", chain)
+    monkeypatch.setattr(frame_events, "_MIN_SHOTS_PER_WORD_Q", 0)
+    built = _spy(monkeypatch)
+    circuit = _memory_q(3, 3, 4, seed=1)
+    expected = _sample(circuit, False, 7, monkeypatch, shots=4200, dtype="auto")
+    monkeypatch.setattr(program_module, "_EVENT_FRAME", True)
+    random.seed(7)
+    np.random.seed(7)
+    it = Program(circuit).iter_detectors(4200, chunk_size=4096, dtype="auto")
+    first = next(it)
+    assert built[-1] is not None
+    with _backend._without_native():
+        tail = next(it)
+    _same(expected, tuple(np.concatenate(parts) for parts in zip(first, tail, strict=True)))
 
 
 def _memory_q(q, rounds, n, seed):
