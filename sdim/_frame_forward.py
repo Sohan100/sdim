@@ -9,9 +9,12 @@ gives the same rows.
 
 from __future__ import annotations
 
+import copy
+import random
 import threading
 from fractions import Fraction
 from functools import lru_cache
+from itertools import groupby
 from math import lcm
 from typing import NamedTuple
 
@@ -23,6 +26,7 @@ from . import _poisson_plan as events
 from ._poisson_rates import RATE_BITS, neg_log_ratio, subgroup_rate
 from ._poisson_tables import choice_table, count_table
 from .circuit import _OperationStore
+from .tableau.tableau_prime import PendingIdentity
 
 _N2 = 18
 _MUL = 22
@@ -30,6 +34,10 @@ _DETECTOR, _OBSERVABLE = 19, 20
 # A thread is worth it for this many ns of work. A gate or a record takes about _GATE_NS for 64 shots.
 _THREAD_NS = 200_000
 _GATE_NS = 4
+
+
+class _Unusual(Exception):
+    """The circuit has something that the forward sampler leaves to the other one."""
 
 
 class Kind(NamedTuple):
@@ -62,7 +70,10 @@ def _first_rate(s: Fraction) -> int | None:
 
 @lru_cache(maxsize=4096)
 def _uniform_kind(channel: str, p: float, q: int) -> Kind | None:
-    form, rank = {"f": (rules.FLIP, 1), "p": (rules.PHASE, 1), "d": (rules.ONE, 2), "2": (rules.TWO, 4)}[channel]
+    forms = {"f": (rules.FLIP, 1), "p": (rules.PHASE, 1), "d": (rules.ONE, 2), "2": (rules.TWO, 4)}
+    if channel not in forms:
+        raise _Unusual
+    form, rank = forms[channel]
     if p <= 0:
         return None
     exact = Fraction(min(p, 2.0) if p == p else 2.0) / (1 - Fraction(1, q ** rank))
@@ -169,7 +180,14 @@ class _Kinds:
         return dict(zip(keys, value)) if type(value) is tuple else {keys[0]: value} if keys else {}
 
     def store_row(self, head: tuple, value, gate: int):
-        return self.add(kind_of(self.params(head, value), gate == _N2, self.q))
+        return self.noise(self.params(head, value), gate == _N2)
+
+    def noise(self, params: dict, two: bool):
+        """(group, number) of the kind of a noise gate, or None if it never fires."""
+        try:
+            return self.add(kind_of(params, two, self.q))
+        except (ValueError, TypeError, KeyError) as error:
+            raise _Unusual from error       # the other sampler refuses it with its own message
 
     def store_factor(self, head: tuple, value) -> tuple:
         return self.factor(self.params(head, value))
@@ -262,6 +280,27 @@ class ForwardPlan:
             self.records = int(((codes >= 14) & (codes <= 16)).sum())
             self.widths = arrays[6], len(arrays[3]) - 1 - arrays[6]
 
+    def gates(self) -> list:
+        """The gates as (gate id, qudits, targets) for each run of equal ones. The target of a MUL is its number."""
+        if self.native is not None:
+            return self.native.gates()
+        return [(code, *map(list, zip(*((a, b) for _, a, b in run))))
+                for code, run in groupby(self.arrays[0].reshape(-1, 3).tolist(), key=lambda gate: gate[0])]
+
+    def circuit(self):
+        """The circuit without its noise and its detectors."""
+        from .circuit import Circuit
+
+        out = Circuit(self.n, self.q)
+        factors = self.native.factors() if self.native is not None else self.arrays[1].tolist()
+        for code, a, b in self.gates():
+            if code == _MUL:
+                for qudit, number in zip(a, b):
+                    out.add_gate("MUL", qudit, a=factors[2 * number])
+            else:
+                out.add_gates(_NAMES[code], a, *([b] if 9 <= code <= 13 else []))
+        return out
+
     @property
     def pairs(self) -> int:
         """The pair numbers of a tile."""
@@ -274,81 +313,185 @@ def _native_class():
     return None if native is None else getattr(native, "FrameForward", None)
 
 
-def plan_of(circuits: list, n: int, q: int, use_native: bool = True) -> ForwardPlan | None:
+def plan_of(circuits: list, n: int, q: int, use_native: bool = True, records: bool = False) -> ForwardPlan | None:
     """
-    The plan of circuits run one after the other on n qudits, or None if a detector is not a linear sum of records
-    or q is 2**31 or more. The record references must have been checked, but for what `plan_of` can read natively,
-    which it checks itself.
+    The plan of circuits run one after the other on n qudits, or None for a circuit that is left to the frame sampler of
+    `sdim.program`: one with a detector that is not a linear sum of records, with a gate outside the qudits, or with
+    anything that this sampler would have to refuse.
 
-    Raises:
-        ValueError: If a noise table is not valid.
+    Args:
+        circuits (list): The circuits.
+        n (int): The number of qudits.
+        q (int): The dimension.
+        use_native (bool): False leaves out the extension.
+        records (bool): Whether the columns are the M, M_X and RESET outcomes, as shifts from the reference shot, in
+            the place of the detectors and observables.
     """
     if not 2 <= q < 1 << 31:
         return None
     native = _native_class() if use_native else None
-    kinds = _Kinds(q)
-    if native is not None and len(circuits) == 1 and circuits[0].dimension == q:
-        # The store itself: compile_operations would first make a dict for each call.
-        store = circuits[0].__dict__.get("operations")
-        if type(store) is _OperationStore and not store.closed:
-            made = native(n, q)
-            with store:
-                store._packed()
-                good = made.read(store, kinds.store_row, kinds.store_factor)
-            if good:
-                return ForwardPlan(n, q, made, None, kinds, made.counts(len(kinds.kinds)))
-            kinds = _Kinds(q)
-    arrays = _read_operations(circuits, n, q, kinds)
-    if arrays is None:
+    try:
+        kinds = _Kinds(q)
+        made = None
+        if native is not None and len(circuits) == 1:
+            # The store itself: compile_operations would first make a dict for each call.
+            store = circuits[0].__dict__.get("operations")
+            if type(store) is _OperationStore and not store.closed:
+                made = native(n, q)
+                with store:
+                    store._packed()
+                    if not made.read(store, kinds.store_row, kinds.store_factor):
+                        made = None
+                        kinds = _Kinds(q)
+        arrays = None
+        if made is None:
+            arrays = _read_operations(circuits, n, q, kinds)
+            if native is not None:
+                made = native(n, q)
+                made.load(*arrays)
+    except _Unusual:
         return None
-    *arrays, detectors = arrays
-    if native is not None:
-        made = native(n, q)
-        made.load(*arrays, detectors)
+    if made is not None:
+        if records:
+            made.take_records()
         return ForwardPlan(n, q, made, None, kinds, made.counts(len(kinds.kinds)))
+    if records:
+        count = int(((arrays[0][::3] >= 14) & (arrays[0][::3] <= 16)).sum())
+        arrays = (*arrays[:3], np.arange(count + 1), np.arange(count), np.ones(count, dtype=np.int64), count)
     counts = np.bincount(arrays[2][4::5], minlength=len(kinds.kinds)).tolist()
-    return ForwardPlan(n, q, None, (*arrays, detectors), kinds, counts)
+    return ForwardPlan(n, q, None, arrays, kinds, counts)
 
 
-def _read_operations(circuits: list, n: int, q: int, kinds: _Kinds):
-    """The arrays of FrameForward.load, from the operations one by one, or None (see plan_of)."""
-    from .program import _cached_linear_form, _resolve_record_references
+def _fields(operations: list) -> tuple:
+    """The gate ids and the qudit and target indices of a list of operations, with 0 for a missing index."""
+    fields = _backend.instruction_fields(operations)
+    if fields is not None:
+        gate, a, b, no_a, no_b = fields
+        acts = (gate >= 1) & (gate <= 18) | (gate == _MUL)
+        two = (gate >= 9) & (gate <= 13) | (gate == _N2)
+        if (acts & no_a | two & no_b).any():
+            raise _Unusual
+        return gate, a, b
+    out = np.zeros((3, len(operations)), dtype=np.int64)
+    try:
+        for i, op in enumerate(operations):
+            g = out[0, i] = op.gate_id
+            if 1 <= g <= 18 or g == _MUL:
+                out[1, i] = op.qudit_index
+                if 9 <= g <= 13 or g == _N2:
+                    out[2, i] = op.target_index
+    except (TypeError, ValueError, OverflowError) as error:
+        raise _Unusual from error
+    return tuple(out)
 
-    gates, factors, sites = [], [], []
+
+def _read_operations(circuits: list, n: int, q: int, kinds: _Kinds) -> tuple:
+    """The arguments of FrameForward.load, from the lists of operations."""
+    from .program import _cached_linear_form, _compile_detector, _resolve_record_references
+
+    gate_parts, site_parts, factors = [], [], []
     columns: tuple = ([], [])
-    measured: list = []
-    records = 0
+    measured = np.empty(0, dtype=np.int64)
+    n_gates = n_records = 0
     for circuit in circuits:
-        for op in circuit.operations:
-            g, a, b = op.gate_id, op.qudit_index, op.target_index
-            if g in (_DETECTOR, _OBSERVABLE):
-                source, used = _resolve_record_references(op.params["expr"], len(measured), "DETECTOR")
+        operations = circuit.operations
+        gate, a, b = _fields(operations)
+        two = (gate >= 9) & (gate <= 13) | (gate == _N2)
+        noise = (gate == 17) | (gate == _N2)
+        acts = (gate >= 1) & (gate <= 16) | (gate == _MUL)
+        annotation = (gate == _DETECTOR) | (gate == _OBSERVABLE)
+        if not (noise | acts | annotation | (gate == 0) | (gate == 21)).all():
+            raise _Unusual
+        a, b = np.where(noise | acts, a, 0), np.where(two, b, 0)
+        if len(a) and (min(a.min(), b.min()) < -n or max(a.max(), b.max()) >= n) and (noise | acts).any():
+            raise _Unusual
+        a, b = np.where(a < 0, a + n, a), np.where(b < 0, b + n, b)
+        if (two & (a == b)).any():
+            raise _Unusual
+        place = n_gates + np.cumsum(acts) - acts
+        for at in np.flatnonzero(gate == _MUL).tolist():
+            b[at] = len(factors) // 2
+            factors += kinds.factor(operations[at].params)
+        gate_parts.append(np.stack((gate, a, b), axis=1)[acts])
+        n_gates += int(acts.sum())
+        # The kinds of the noise gates, made once for each dict of params.
+        at_noise = np.flatnonzero(noise)
+        made: dict = {}
+        found = []
+        for at in at_noise.tolist():
+            op = operations[at]
+            key = id(op.params), op.gate_id
+            if key not in made:
+                made[key] = kinds.noise(op.params, op.gate_id == _N2) or (-1, -1)
+            found.append(made[key])
+        group, kind = np.array(found, dtype=np.int64).reshape(-1, 2).T
+        sites = np.stack((group, place[at_noise], a[at_noise], b[at_noise], kind), axis=1)
+        site_parts.append(sites[group >= 0])
+        # The number of the record of each M and M_X.
+        recorded = (gate >= 14) & (gate <= 16)
+        number = n_records + np.cumsum(recorded) - recorded
+        measuring = recorded & (gate != 16)
+        seen = len(measured) + np.cumsum(measuring)
+        measured = np.concatenate((measured, number[measuring]))
+        n_records += int(recorded.sum())
+        for at in np.flatnonzero(annotation).tolist():
+            op = operations[at]
+            try:
+                source, used = _resolve_record_references(op.params["expr"], int(seen[at]), op.name)
                 form = _cached_linear_form(source, q)
-                if form is None:
-                    return None
-                columns[g == _OBSERVABLE].append([(measured[used[j]], c) for j, c in form[1].items()])
-            elif g in (17, _N2):
-                made = kinds.add(kind_of(op.params, g == _N2, q))
-                if made is not None:
-                    sites += made[0], len(gates) // 3, a % n, b % n if g == _N2 else 0, made[1]
-            elif 1 <= g <= 16 or g == _MUL:
-                second = b % n if 9 <= g <= 13 else 0
-                if g == _MUL:
-                    second = len(factors) // 2
-                    factors += kinds.factor(op.params)
-                gates += g, a % n, second
-                if g >= 14 and g != _MUL:
-                    if g != 16:
-                        measured.append(records)
-                    records += 1
-            elif g not in (0, 21):
-                return None
+                # A source that does not compile as a whole is another expression than the one that was read.
+                whole = form is not None and hasattr(_compile_detector(source, q), "compiled_from")
+            except (ValueError, TypeError, KeyError, SyntaxError) as error:
+                raise _Unusual from error
+            if not whole:
+                raise _Unusual
+            columns[op.gate_id == _OBSERVABLE].append([(int(measured[used[j]]), c) for j, c in form[1].items()])
     ends, rows, coefs = [0], [], []
     for column in columns[0] + columns[1]:
         rows += [j for j, _ in column]
         coefs += [c for _, c in column]
         ends.append(len(rows))
-    return (*(np.array(part, dtype=np.int64) for part in (gates, factors, sites, ends, rows, coefs)), len(columns[0]))
+    gates = np.concatenate(gate_parts).reshape(-1) if gate_parts else np.empty(0, dtype=np.int64)
+    sites = np.concatenate(site_parts).reshape(-1) if site_parts else np.empty(0, dtype=np.int64)
+    return (gates, np.array(factors, dtype=np.int64), sites,
+            *(np.array(part, dtype=np.int64) for part in (ends, rows, coefs)), len(columns[0]))
+
+
+# The gates of a plan by id.
+_NAMES = {1: "X", 2: "X_INV", 3: "Z", 4: "Z_INV", 5: "H", 6: "H_INV", 7: "P", 8: "P_INV", 9: "CNOT", 10: "CNOT_INV",
+          11: "CZ", 12: "CZ_INV", 13: "SWAP", 14: "M", 15: "M_X", 16: "RESET"}
+
+
+class PendingFrame:
+    """
+    The reference shot of a call, in the place of a `sdim.program._PendingReference`: it runs from a 64-bit number when
+    the program's results or tableau are read. The gates are those of the plan, so later changes of the circuits do not
+    matter.
+    """
+
+    class _Size(NamedTuple):
+        size: tuple
+
+    def __init__(self, plan: ForwardPlan, seed: int, initial):
+        self.plan, self.seed, self.initial = plan, seed, initial
+        self.cache = self._Size((plan.n, plan.q))
+        self.results = self.tableau = True
+
+    def shot(self):
+        """A Program whose last shot is the reference shot."""
+        from .program import Program, SimulationOptions
+        from .tableau._draws import private_draws
+
+        helper = Program(self.plan.circuit(), None if self.initial is None else self.initial)
+        with private_draws(random.Random(self.seed)):
+            helper._simulate_tableau(SimulationOptions(shots=1))
+        return helper
+
+    def values(self, results: list) -> np.ndarray:
+        """The outcomes of `Program.measurement_results` in the order of the circuit."""
+        rounds = [iter(own) for own in results]
+        return np.array([next(rounds[a])[0].measurement_value
+                         for code, own, _ in self.plan.gates() if 14 <= code <= 16 for a in own], dtype=np.int64)
 
 
 class ForwardShots:
@@ -411,3 +554,59 @@ class ForwardShots:
         edges = [min(count, max(0, groups * i // parts * size - first % size)) for i in range(parts + 1)]
         edges[-1] = count
         _run_tasks(lambda i: task(edges[i], edges[i + 1]) if edges[i] < edges[i + 1] else None, parts, threads)
+
+
+def frame_sampler(program, shots: int, detectors: bool, bit_packed: bool):
+    """
+    The source, the compute function and the widths of an `_ArraySampler` for a call of a Program, or None for one that is
+    left to the other frame sampler. Nothing has been drawn then, and nothing about the program has changed.
+
+    A call takes one draw of 64 bits from NumPy's global generator and one from `random`.
+    """
+    n, q = program._tableau_size()
+    circuits = program.circuits
+    if not program._starts_in_basis_state() or any(circuit.dimension != q for circuit in circuits):
+        return None
+    plan = _kept_plan(program, circuits, n, q, not detectors)
+    if plan is None:
+        return None
+    initial = program._shot_initial()
+    seed = int(np.random.randint(0, 2 ** 64, dtype=np.uint64))
+    pending = PendingFrame(plan, random.getrandbits(64), None if type(initial) is PendingIdentity else copy.deepcopy(initial))
+    source = ForwardShots(plan, seed, shots)
+    program._pending_reference = pending
+    program._measurement_results = program._stabilizer_tableau = None
+    if detectors:
+        def compute(records, outs):
+            source.fill(records, outs, bit_packed)
+        return source, compute, plan.widths
+    # The records themselves need the reference shot at once.
+    reference = pending.values(program.measurement_results)
+    packed = np.packbits(reference.astype(np.uint8), bitorder="little") if bit_packed else None
+
+    def compute(records, outs):
+        out, = outs
+        source.fill(records, (out, out[:, :0]), bit_packed)
+        if bit_packed:
+            out ^= packed
+            return
+        for lo in range(0, len(out), 1024):
+            part = out[lo:lo + 1024]
+            part[...] = (part.astype(np.int64) + reference) % q
+    return source, compute, plan.widths[:1]
+
+
+def _kept_plan(program, circuits: list, n: int, q: int, records: bool) -> ForwardPlan | None:
+    """`plan_of` for a call, or the plan of the call before it if nothing can have changed since."""
+    store = circuits[0].__dict__.get("operations") if len(circuits) == 1 else None
+    key = None
+    if type(store) is _OperationStore and not store.closed:
+        # Rows are only added to an open store. A dict of a noise table can be changed by its owner.
+        key = store, len(store.rows), len(store.pending), n, q, records
+        kept = program.__dict__.get("_forward_plan")
+        if kept is not None and kept[0][0] is store and kept[0][1:] == key[1:]:
+            return kept[1]
+    plan = plan_of(circuits, n, q, records=records)
+    keep = key is not None and plan is not None and not any(kind[4] for kind in plan.kinds) and not store.closed
+    program.__dict__["_forward_plan"] = ((store, len(store.rows), len(store.pending), n, q, records), plan) if keep else None
+    return plan

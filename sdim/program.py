@@ -912,6 +912,17 @@ def _chain():
     return frame_chain if frame_chain.ENABLED else None
 
 
+def _frame_events_on() -> bool:
+    return os.environ.get("SDIM_FRAME_EVENTS", "") == "1"
+
+
+def _frame_forward():
+    """sdim._frame_forward when the frame samplers draw noise events (SDIM_FRAME_EVENTS=1), else None."""
+    if not _frame_events_on() or _chain() is not None:
+        return None
+    return _sdim_module("_frame_forward")
+
+
 def _frame_block_size(n_qudits: int, z_used: bool) -> int:
     """
     Shots per block in the sampled-noise kernel: keep the frame rows a block works on near 1 MiB
@@ -2329,6 +2340,11 @@ def _refuse_non_clifford_gates(circuits: list, where: str) -> None:
     native = _native()
     if native is not None and type(circuits) is list and len(circuits) == 1:
         store = _open_store(circuits[0])
+        if (store is not None and _frame_events_on() and not store.pending and not store.odd
+                and _NON_CLIFFORD_ID_SET.isdisjoint([head[1] for head in store.heads])):
+            # Every call has its gate id in one of the few heads. block_arrays would make a dict for each call,
+            # which the forward frame sampler does not need.
+            return
         if store is not None and store.block_arrays() is not None and store._derived.get("non_clifford") is False:
             return
     offset = 0
@@ -5040,7 +5056,8 @@ class Program:
         for name in ("stabilizer_tableau", "measurement_results"):
             if "_" + name in state:
                 state[name] = state.pop("_" + name)
-        for name in ("_pending_reference", "_frame_cache", "_frame_signature", "_dem_cache", "_point_cache"):
+        for name in ("_pending_reference", "_frame_cache", "_frame_signature", "_dem_cache", "_point_cache",
+                     "_forward_plan"):
             state.pop(name, None)
         return state
 
@@ -5082,6 +5099,14 @@ class Program:
         pending = self._pending_reference
         self._pending_reference = None
         cache = pending.cache
+        if (shot := getattr(pending, "shot", None)) is not None:
+            # The forward frame sampler has the gates of the call (see sdim._frame_forward.PendingFrame).
+            helper = shot()
+            if pending.results:
+                self._measurement_results = helper._measurement_results
+            if pending.tableau:
+                self._stabilizer_tableau = helper._stabilizer_tableau
+            return
         # A shot of the phase space engine (sdim._phase_shots.PendingShot) gives the values itself.
         # The flags and the X and Z blocks come from the shot below, with any draws.
         point_shot = None if type(pending) is _PendingReference else pending
@@ -5862,6 +5887,11 @@ class Program:
             chunk_size = operator.index(chunk_size)
             if chunk_size < 1:
                 raise ValueError(f"chunk_size must be at least 1, not {chunk_size}.")
+        forward = _frame_forward() if engine == "tableau" and shots < _BEYOND_INT64 else None
+        if forward is not None:
+            sampler = self._forward_sampler(forward, shots, chunk_size, dtype, detectors, bit_packed)
+            if sampler is not None:
+                return sampler
         # A cache from an earlier call, when nothing it was built from has changed (see _FrameCache):
         # the program's own, or the one kept for its circuit.  Its first use checks the reference
         # shot's draws (see _FrameCache.draws_hold).
@@ -5957,6 +5987,24 @@ class Program:
                        and (bit_packed or widths[0] % 8 == 0))
         sampler = sampler_type(source, compute, widths, dtype, piece, warm_output=warm_output)
         sampler.chunk_size = chunk_size
+        return sampler
+
+    def _forward_sampler(self, forward, shots, chunk_size, dtype, detectors: bool, bit_packed: bool):
+        """The sampler of a call that draws noise events (see sdim._frame_forward), or None to go on without them."""
+        dimension = self._tableau_size()[1]
+        dtype = _sample_dtype(dtype, dimension)
+        if bit_packed:
+            _check_bit_packed(dimension)
+        made = forward.frame_sampler(self, shots, detectors, bit_packed)
+        if made is None:
+            return None
+        source, compute, widths = made
+        if bit_packed:
+            widths = tuple((width + 7) // 8 for width in widths)
+            dtype = np.dtype(np.uint8)
+        sampler = _ArraySampler(source, compute, widths, dtype, source.piece)
+        sampler.chunk_size = (_default_chunk_size(sum(widths), dtype.itemsize, source.alignment)
+                              if chunk_size is None else chunk_size)
         return sampler
 
     @staticmethod

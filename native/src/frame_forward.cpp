@@ -14,6 +14,7 @@
 
 #include <nanobind/ndarray.h>
 #include <nanobind/stl/string.h>
+#include <nanobind/stl/vector.h>
 
 #include <algorithm>
 #include <array>
@@ -1227,6 +1228,35 @@ public:
         c.detectors = detectors;
     }
 
+    // The gates in order, as (code, a, b) in runs of one code: code, then the lists of a and b.
+    nb::list gates() const {
+        nb::list out;
+        const Circuit& c = plan_.circuit;
+        size_t at = 0;
+        for (const GateRun& run : c.gate_runs) {
+            nb::list a, b;
+            for (; at < run.end; ++at) {
+                a.append(c.gates[at].a);
+                b.append(c.gates[at].b);
+            }
+            out.append(nb::make_tuple(run.code, a, b));
+        }
+        return out;
+    }
+    std::vector<int64_t> factors() const { return {plan_.circuit.factors.begin(), plan_.circuit.factors.end()}; }
+
+    // Makes every record a column of its own, in the place of the detectors and the observables.
+    void take_records() {
+        Circuit& c = plan_.circuit;
+        c.terms.clear();
+        c.ends.assign(1, 0);
+        for (int64_t r = 0; r < c.records; ++r) {
+            c.terms.push_back({static_cast<int32_t>(r), 1});
+            c.ends.push_back(r + 1);
+        }
+        c.detectors = c.records;
+    }
+
     // The number of sites of each kind.
     nb::list counts(int64_t kinds) const {
         std::vector<int64_t> found(static_cast<size_t>(std::max<int64_t>(kinds, 0)), 0);
@@ -1376,6 +1406,9 @@ void bind_frame_forward(nb::module_& m) {
         .def("read", &FrameForward::read)
         .def("load", &FrameForward::load)
         .def("counts", &FrameForward::counts)
+        .def("gates", &FrameForward::gates)
+        .def("factors", &FrameForward::factors)
+        .def("take_records", &FrameForward::take_records)
         .def("finish", &FrameForward::finish, "shots"_a, "fill_width"_a, "per_word"_a, "blocks"_a, "kinds"_a, "cells"_a,
              "choices"_a, "slow_count"_a.none())
         .def("sample", &FrameForward::sample)
