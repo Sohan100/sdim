@@ -69,7 +69,7 @@ With the extension, `sample` writes straight from the rows of the tiles. At q > 
 
 ## The first shots
 
-`EventRows.sample` has a shortcut for at most 32 shots, and at most half, of a tile that it has not read. `draw_few_rows(plan, tile, first, n, out, isa)` makes the words of all events of the tile, compares their shot fields, and looks up sources and rows for its own shots only. The bytes are those of the whole tile. If a second call wants shots of the same tile, the whole tile is drawn and kept.
+`EventRows.sample` has a shortcut for at most 32 shots, and at most half, of a tile that it has not read. `draw_few_rows(plan, tile, first, n, out, isa)` makes the words of all events of the tile, compares their shot fields, and looks up sources and rows for its own shots only. The bytes are those of the whole tile. If a second call wants shots of the same tile, the whole tile is drawn and kept. The tile after a kept one is drawn whole at once, since small calls then go through the tiles in turn.
 
 `draw_few_rows` needs no count tables. `quick_count(mean, u)` finds the number of events from a sum in doubles, or gives -1 if the word is too close to a threshold. Lemma 1a in `docs/noise-events.md` proves that the number is the one of the table. Its margin of 1e-10 covers every rounding mode and fused multiply-add. A change of the order of its operations needs a new look at the proof. The compiler must not use `-ffast-math`.
 

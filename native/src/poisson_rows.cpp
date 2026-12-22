@@ -402,7 +402,8 @@ public:
                      begin + to - from <= shots_;
         if (alone) {
             const std::lock_guard<std::mutex> hold(kept_lock_);
-            alone = only != kept_tile_ && only != begun_tile_;
+            // After a kept tile the calls go on through this one.
+            alone = only != kept_tile_ && only != begun_tile_ && only != kept_tile_ + 1;
             begun_tile_ = only;
         }
         if (alone) {
@@ -548,7 +549,7 @@ private:
     // The rows of the tile that the last sample ended in.
     std::mutex kept_lock_;
     std::unique_ptr<uint8_t[]> kept_;
-    int64_t kept_tile_ = -1;
+    int64_t kept_tile_ = -2;    // none, and not the one before tile 0
     int64_t begun_tile_ = -1;   // the last tile of which a few shots were drawn alone
 };
 

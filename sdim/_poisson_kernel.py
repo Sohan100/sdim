@@ -337,6 +337,8 @@ _BYTE_NS = 0.05
 _STREAM_BYTES = 1 << 20
 # The most that the pool of output buffers keeps (native/src/output_pool.hpp).
 _POOL_BYTES = 512 << 20
+# Arrays below this size never come from the pool.
+_SMALL_BYTES = 1 << 16
 # The ways of the native kernel to write a sample (Write in native/src/poisson_rows.hpp).
 _WRITE_ALL, _WRITE_STREAM, _WRITE_ONES = range(3)
 
@@ -473,7 +475,9 @@ class EventStream:
         shape, obs_shape = (shots, nd), (shots, no)
         size, bytes_ = p.shots, nd * dtype.itemsize
         # An array too large for the pool of buffers has new pages, which are zero before the first write to them.
-        if shots * bytes_ > _POOL_BYTES and not bit_packed:
+        if shots * bytes_ < _SMALL_BYTES:
+            det, obs, write = np.empty(shape, dtype), np.empty(obs_shape, dtype), _WRITE_ALL
+        elif shots * bytes_ > _POOL_BYTES and not bit_packed:
             det, obs, write = np.zeros(shape, dtype), np.zeros(obs_shape, dtype), _WRITE_ONES
         else:
             det, warm = output_empty_warm(shape, dtype)
