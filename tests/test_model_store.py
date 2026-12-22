@@ -160,9 +160,14 @@ def test_a_subclass_keeps_a_list():
 @needs_native
 def test_the_arrays_of_a_store_are_read_only():
     store = held(pair(3)[0])
-    for name in ("probability", "first", "offset", "target", "coefficient", "source_first", "source_rows"):
-        with pytest.raises(ValueError):
-            getattr(store, name)[0] = 1
+    lines = held(pair(3)[0].to_lines())
+    for part, names in [(store, ("probability", "first", "offset", "target", "coefficient")),
+                        (store.sources, ("first", "rows")),
+                        (lines, ("probability", "first", "offset", "target", "coefficient")),
+                        (lines.sources, ("first", "rows", "pick_first", "pick"))]:
+        for name in names:
+            with pytest.raises(ValueError):
+                getattr(part, name)[0] = 1
 
 
 @needs_native
@@ -198,14 +203,28 @@ def test_columns_that_do_not_fit_are_refused():
     make = _backend._native().model_mechanisms
     ints = lambda *v: np.array(v, dtype=np.int64)       # noqa: E731
     good = dict(probability=np.array([0.5]), first=ints(0, 1), offset=ints(0, 1), target=ints(0), coefficient=ints(1),
-                source_first=ints(0, 1), source_rows=ints(0, 7, 2, -1), names=("N1[d]@",), tables=None)
+                source_first=ints(0, 1), source_rows=ints(0, 7, 2, -1), names=("N1[d]@",),
+                pick_first=None, pick=None, share=0)
     assert make(ErrorMechanism, **good) == [ErrorMechanism(0.5, [{0: 1}], "N1[d]@7:q2")]
     for name, bad in [("first", ints(0, 2)), ("first", ints(1, 1)), ("first", ints(0)), ("offset", ints()),
                       ("offset", ints(0, 2)), ("target", ints(-1)), ("target", ints(0, 1)), ("target", ints(1 << 26)),
                       ("source_first", ints(0, 5)), ("source_rows", ints(1, 7, 2, -1)), ("source_rows", ints(0, 7)),
-                      ("names", ()), ("names", ("\u00e9\u00e9",)), ("names", (3,)), ("tables", []), ("tables", ())]:
+                      ("names", ()), ("names", ("\u00e9\u00e9",)), ("names", (3,))]:
         with pytest.raises(ValueError):
             make(ErrorMechanism, **{**good, name: bad})
+    picked = dict(good, pick_first=ints(0, 2), pick=ints(0, 0))
+    assert make(ErrorMechanism, **picked)[0].source == "N1[d]@7:q2+N1[d]@7:q2"
+    for name, bad in [("pick", ints(0, 1)), ("pick", ints(-1, 0)), ("pick", ints(0)), ("pick_first", ints(0, 1)),
+                      ("pick_first", ints(0))]:
+        with pytest.raises(ValueError):
+            make(ErrorMechanism, **{**picked, name: bad})
+    merge = _backend._native().merge_line_groups
+    assert [a.tolist() for a in merge(ints(0, 1, 0), np.array([0.5, 0.25, 0.5]))] == [[0.75, 0.25], [0, 1]]
+    for group in (ints(1), ints(-1), ints(0, 2)):
+        with pytest.raises(ValueError):
+            merge(group, np.full(len(group), 0.5))
+    with pytest.raises(ValueError):
+        merge(ints(0, 0), np.array([0.5, 1.5]))
 
 
 @needs_native
@@ -269,3 +288,63 @@ def test_every_way_to_build_a_model_gives_a_store(merge):
         model = DetectorErrorModel.from_circuit(circuit, merge=merge)
         assert type(held(model)) is ModelStore
         assert model.mechanisms == dem_module._compile(circuit).mechanisms(merge)
+
+
+def chain(*names):
+    """The model after the methods `names`, each a new model or a change in place."""
+    def run(model):
+        for name in names:
+            made = getattr(model, name)(**({"approximate": True} if name == "to_generator_lines" else {}))
+            model = model if made is None else made
+        return model
+    return run
+
+
+CHAINS = [("to_lines",), ("to_generator_lines",), ("merge_lines",), ("to_generator_lines", "merge_lines"),
+          ("to_lines", "merge_lines"), ("to_lines", "to_lines"), ("to_lines", "to_generator_lines", "merge_lines"),
+          ("to_generator_lines", "to_lines")]
+
+
+@needs_native
+@pytest.mark.parametrize("q", (2, 3, 5, 7, 2147483629))
+@pytest.mark.parametrize("names", CHAINS, ids="-".join)
+def test_models_of_lines_are_made_from_the_arrays(q, names):
+    run = chain(*names)
+    for merge in (True, False):
+        model, listed = pair(q, 11, merge)
+        a, b = outcome(run, model), outcome(run, listed)
+        if type(a) is str:
+            assert a == b and q > 1000      # too many lines for one mechanism
+            continue
+        assert type(held(a)) is ModelStore and type(a) is type(b)
+        assert "merge_lines" == names[0] or type(held(model)) is ModelStore
+        assert pickle.dumps(a) == pickle.dumps(b) and a == b
+        assert vars(a).keys() == vars(b).keys()
+
+
+@needs_native
+def test_many_lines_share_their_sources_as_before(monkeypatch):
+    # The lines are made a batch at a time beyond _LINE_BATCH of them, and those of one batch that
+    # come from the same mechanisms share one str, which a pickle shows.
+    for batch in (7, 64, 1000):
+        monkeypatch.setattr(dem_module, "_LINE_BATCH", batch)
+        model, listed = pair(3, 12, False)
+        assert pickle.dumps(model.to_lines()) == pickle.dumps(listed.to_lines())
+        assert model._line_arrays()[0].tolist() == [m.probability for m in listed.to_lines().mechanisms]
+
+
+@needs_native
+def test_merging_refuses_a_probability_as_before():
+    for bad in (1.5, -0.25, float("nan")):
+        messages = []
+        for model in pair(3, 5, False):
+            store = held(model)
+            if type(store) is ModelStore:
+                probability = np.full(len(store), bad)
+                model.mechanisms = ModelStore(probability, *store.columns()[1:], store.sources)
+            else:
+                for m in store:
+                    m.probability = bad
+            for read in (chain("merge_lines"), chain("to_lines")):
+                messages.append(outcome(read, model))
+        assert messages[:2] == messages[2:] and all(type(m) is str for m in messages)
