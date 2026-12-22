@@ -705,6 +705,64 @@ bool read_store(nb::handle store, Circuit& c, nb::handle kind_of, nb::handle fac
     return true;
 }
 
+// The detectors and observables of a list of operations, as (ends, rows, coefs) with the detectors first. at are their
+// positions, seen the records before each of them (which never decrease), and measured the rows of all records. None if one
+// is not a sum, as in read_store.
+nb::object read_list_sums(nb::list operations, I64 at, I64 seen, I64 measured, int64_t observable, int64_t q) {
+    const auto n = static_cast<int64_t>(at.shape(0)), records = static_cast<int64_t>(measured.shape(0));
+    if (static_cast<int64_t>(seen.shape(0)) != n || q < 2 || q >= int64_t{1} << 31) {
+        throw nb::value_error("read_list_sums: inconsistent arguments");
+    }
+    std::vector<int32_t> before;
+    before.reserve(static_cast<size_t>(records));
+    std::vector<Term> terms[2];
+    std::vector<int64_t> ends[2];
+    std::vector<nb::object> kept;       // the texts, which Texts points to
+    kept.reserve(static_cast<size_t>(n));
+    Texts texts;
+    const nb::str params_name("params"), expr("expr"), gate_name("gate_id");
+    for (int64_t i = 0; i < n; ++i) {
+        const int64_t position = at.data()[i], count = seen.data()[i];
+        if (position < 0 || position >= static_cast<int64_t>(nb::len(operations)) || count > records ||
+            count < static_cast<int64_t>(before.size())) {
+            throw nb::value_error("read_list_sums: an index is out of range");
+        }
+        while (static_cast<int64_t>(before.size()) < count) {
+            const int64_t row = measured.data()[before.size()];
+            if (row < 0 || row >= kMaxIndex) return nb::none();
+            before.push_back(static_cast<int32_t>(row));
+        }
+        const nb::object op = nb::borrow(PyList_GET_ITEM(operations.ptr(), position));
+        const nb::object params = op.attr(params_name);
+        if (!PyDict_CheckExact(params.ptr())) return nb::none();
+        PyObject* text = PyDict_GetItemWithError(params.ptr(), expr.ptr());
+        if (!text) {
+            if (PyErr_Occurred()) throw nb::python_error();
+            return nb::none();
+        }
+        if (!PyUnicode_CheckExact(text) || !PyUnicode_IS_ASCII(text)) return nb::none();
+        kept.push_back(nb::borrow(text));
+        const bool logical = nb::cast<int64_t>(op.attr(gate_name)) == observable;
+        if (!texts.read(reinterpret_cast<const char*>(PyUnicode_1BYTE_DATA(text)), PyUnicode_GET_LENGTH(text), q, before,
+                        terms[logical])) {
+            return nb::none();
+        }
+        ends[logical].push_back(static_cast<int64_t>(terms[logical].size()));
+    }
+    std::vector<int64_t> all{0}, rows, coefs;
+    for (int part = 0; part < 2; ++part) {
+        const auto base = static_cast<int64_t>(rows.size());
+        for (const int64_t e : ends[part]) all.push_back(base + e);
+        for (const Term& t : terms[part]) {
+            rows.push_back(t.row);
+            coefs.push_back(t.coef);
+        }
+    }
+    const auto detectors = static_cast<int64_t>(ends[0].size());
+    return nb::make_tuple(numpy_array<int64_t>(std::move(all)), numpy_array<int64_t>(std::move(rows)),
+                          numpy_array<int64_t>(std::move(coefs)), detectors);
+}
+
 // --------------------------------------------------------------------------
 // The run.
 
@@ -1890,6 +1948,7 @@ private:
 }  // namespace
 
 void bind_frame_forward(nb::module_& m) {
+    m.def("read_list_sums", &read_list_sums);
     nb::class_<FrameForward>(m, "FrameForward")
         .def(nb::init<int64_t, int64_t>())
         .def("read", &FrameForward::read)

@@ -380,7 +380,7 @@ def plan_of(circuits: list, n: int, q: int, use_native: bool = True, records: bo
                         kinds = _Kinds(q)
         arrays = None
         if made is None:
-            arrays = _read_operations(circuits, n, q, kinds)
+            arrays = _read_operations(circuits, n, q, kinds, use_native)
             if native is not None:
                 made = native(n, q)
                 made.load(*arrays)
@@ -420,7 +420,7 @@ def _fields(operations: list) -> tuple:
     return tuple(out)
 
 
-def _read_operations(circuits: list, n: int, q: int, kinds: _Kinds) -> tuple:
+def _read_operations(circuits: list, n: int, q: int, kinds: _Kinds, use_native: bool = True) -> tuple:
     """The arguments of FrameForward.load, from the lists of operations."""
     from .program import _cached_linear_form, _compile_detector, _resolve_record_references
 
@@ -428,6 +428,7 @@ def _read_operations(circuits: list, n: int, q: int, kinds: _Kinds) -> tuple:
     columns: tuple = ([], [])
     measured = np.empty(0, dtype=np.int64)
     n_gates = n_records = 0
+    native, sums = _backend._native() if use_native else None, None
     for circuit in circuits:
         operations = circuit.operations
         gate, a, b = _fields(operations)
@@ -451,15 +452,14 @@ def _read_operations(circuits: list, n: int, q: int, kinds: _Kinds) -> tuple:
         n_gates += int(acts.sum())
         # The kinds of the noise gates, made once for each dict of params.
         at_noise = np.flatnonzero(noise)
-        made: dict = {}
-        found = []
-        for at in at_noise.tolist():
-            op = operations[at]
-            key = id(op.params), op.gate_id
-            if key not in made:
-                made[key] = kinds.noise(op.params, op.gate_id == _N2) or (-1, -1)
-            found.append(made[key])
-        group, kind = np.array(found, dtype=np.int64).reshape(-1, 2).T
+        params = [operations[at].params for at in at_noise.tolist()]
+        two_noise = gate[at_noise] == _N2
+        ids = 2 * np.array(list(map(id, params)), dtype=np.int64) + two_noise
+        _, where, which = np.unique(ids, return_index=True, return_inverse=True)
+        found = np.empty((len(where), 2), dtype=np.int64)
+        for k in np.argsort(where).tolist():        # in the order of the circuit
+            found[k] = kinds.noise(params[where[k]], bool(two_noise[where[k]])) or (-1, -1)
+        group, kind = found[which.reshape(-1)].T
         sites = np.stack((group, place[at_noise], a[at_noise], b[at_noise], kind), axis=1)
         site_parts.append(sites[group >= 0])
         # The number of the record of each M and M_X.
@@ -469,7 +469,12 @@ def _read_operations(circuits: list, n: int, q: int, kinds: _Kinds) -> tuple:
         seen = len(measured) + np.cumsum(measuring)
         measured = np.concatenate((measured, number[measuring]))
         n_records += int(recorded.sum())
-        for at in np.flatnonzero(annotation).tolist():
+        at_sums = np.flatnonzero(annotation)
+        if native is not None and type(operations) is list and len(circuits) == 1:
+            sums = native.read_list_sums(operations, at_sums, seen[at_sums].astype(np.int64), measured, _OBSERVABLE, q)
+            if sums is not None:
+                break
+        for at in at_sums.tolist():
             op = operations[at]
             try:
                 source, used = _resolve_record_references(op.params["expr"], int(seen[at]), op.name)
@@ -481,13 +486,15 @@ def _read_operations(circuits: list, n: int, q: int, kinds: _Kinds) -> tuple:
             if not whole:
                 raise _Unusual
             columns[op.gate_id == _OBSERVABLE].append([(int(measured[used[j]]), c) for j, c in form[1].items()])
+    gates = np.concatenate(gate_parts).reshape(-1) if gate_parts else np.empty(0, dtype=np.int64)
+    sites = np.concatenate(site_parts).reshape(-1) if site_parts else np.empty(0, dtype=np.int64)
+    if sums is not None:
+        return gates, np.array(factors, dtype=np.int64), sites, *sums
     ends, rows, coefs = [0], [], []
     for column in columns[0] + columns[1]:
         rows += [j for j, _ in column]
         coefs += [c for _, c in column]
         ends.append(len(rows))
-    gates = np.concatenate(gate_parts).reshape(-1) if gate_parts else np.empty(0, dtype=np.int64)
-    sites = np.concatenate(site_parts).reshape(-1) if site_parts else np.empty(0, dtype=np.int64)
     return (gates, np.array(factors, dtype=np.int64), sites,
             *(np.array(part, dtype=np.int64) for part in (ends, rows, coefs)), len(columns[0]))
 
