@@ -195,14 +195,18 @@ def test_the_plan_of_the_extension_is_the_plan_of_python(q):
     assert len(seen) > 1 and checked > 40
 
 
-@pytest.mark.parametrize("q", (2, 3, 11))
-def test_a_few_shots_anywhere_in_the_stream(q):
-    """A short piece runs only the words that hold it."""
-    circuit = surface_like(q, 5, 4)
+@pytest.mark.parametrize("large", (False, True))
+@pytest.mark.parametrize("q", (2, 3, 11, 257, 2147483629))
+def test_a_few_shots_anywhere_in_the_stream(q, large):
+    """A short piece runs only the words that hold it, and draws only the fills of its shots."""
+    circuit = surface_like(q, 30, 6, 0.05) if large else surface_like(q, 5, 4)
+    circuit.add_gate("M_X", 0)          # random without noise
+    circuit.add_gate("DETECTOR", expr="rec[-1]")
     plan = plan_of([circuit], circuit.num_qudits, q, use_native=NATIVE)
+    assert (plan.shots == 64) == large
     whole = np.concatenate(rows(plan, 8, 0, 2100), axis=1)
     assert len(np.unique(whole)) > 1
-    for first, count in ((0, 1), (1, 62), (63, 1), (63, 2), (64, 64), (100, 100), (191, 2), (200, 300), (1000, 24), (1000, 25),
-                         (1023, 2), (1100, 1), (1300, 700), (2099, 1)):
+    for first, count in ((0, 1), (1, 62), (5, 8), (5, 9), (63, 1), (63, 2), (64, 64), (100, 100), (191, 2), (200, 300),
+                         (1000, 24), (1000, 25), (1023, 2), (1100, 1), (1300, 700), (2099, 1)):
         part = np.concatenate(rows(plan, 8, first, count), axis=1)
         assert (part == whole[first:first + count]).all(), (first, count)

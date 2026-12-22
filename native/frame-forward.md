@@ -14,7 +14,7 @@ This page is for work on the native code of the forward frame sampler. The law a
 
 `FrameForward.read` goes through the rows of the store once. It keeps the gates in runs of one code with 8 bytes for each gate, the noise gates in one `Group` for each form and rate class, and the terms of the detectors. A row of noise gates is one run in its group, so a group has 8 bytes for each gate and 16 for each row.
 
-`kind_of` is Python code. The reader calls it once for each new pair of a gate and its parameters, and compares floats by their bits after that. The rates are integers from `sdim/_poisson_rates.py`.
+`FrameForward.read_plain` is for circuits whose noise is all uniform Paulis with rates below 1/2. It asks `_plain_rate` for the rate of each new channel and probability, and a thread keeps the last answers. `prepare` then makes the tiles, blocks and means in integers of 192 bits. For any other noise it stops, and `read` starts again on a new object. There `kind_of` is Python code, called once for each new pair of a gate and its parameters, and `ForwardPlan` makes the blocks. A test compares the blocks of both ways. The rates are integers from `sdim/_poisson_rates.py`.
 
 The reader returns false for what it does not know: odd rows, an index outside the qudits, a record that does not exist, or a detector that is not a sum of `rec[k]` with integer factors. `_read_operations` then reads the list of operations. If that finds something it cannot run, the call goes to the default sampler, which also raises the errors.
 
@@ -24,7 +24,15 @@ The text of a detector is compared with the one that came after the text before 
 
 ## A run
 
-A run takes W words of 64 shots through the gates, with W = 1, 2, 4, 8 or 16 and at least one tile. It draws the events of its tiles, sorts them by their place, and runs the gates up to the next event. Fills are made 1,024 at a time. A few shots of a tile use the same run and drop the events of other shots.
+A run takes W words of 64 shots through the gates, with W = 1, 2, 4, 8 or 16. It draws the events of its tiles, sorts them by their place, and runs the gates up to the next event. Fills are made 1,024 at a time. A call for a few shots of a tile runs only the words that hold them and drops the events of other shots. Up to 8 shots in one word also have only their own fills drawn at q > 2.
+
+The arrays of a run stay with the thread, up to 4 MiB, since the pages of new ones cost a small circuit more than one shot.
+
+## A call for a few shots
+
+`Program.sample_detectors` hands calls of at most 512 shots to `few_detectors`, which skips the general sampler and gives the same rows. It draws the seed from the bit generator of NumPy through its capsule, with the value that `np.random.randint` would give. A test compares both.
+
+A call into the extension costs about 0.1 microseconds. On a new circuit of distance 3 the times on a Xeon at 2.1 GHz are about 4 microseconds for `Program(circuit)`, 5 for the reader, 1 for `prepare`, 4 for the shot and 7 for the Python code around them.
 
 `Bits`, `Trits` and `Residues` are the three ways to hold a row. At q > 3 a value has 1, 2 or 4 bytes, and a sum of two values must fit, so the limits are q = 128 and 32,768.
 

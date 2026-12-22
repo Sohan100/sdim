@@ -25,6 +25,7 @@ from . import _frame_draws as rules
 from . import _poisson_plan as events
 from ._poisson_rates import RATE_BITS, neg_log_ratio, subgroup_rate
 from ._poisson_tables import choice_table, count_table
+from ._sampling import _check_bit_packed, _sample_dtype
 from .circuit import _OperationStore
 from .tableau.tableau_prime import PendingIdentity
 
@@ -684,8 +685,6 @@ def few_detectors(program, shots: int, dtype, bit_packed: bool):
     `frame_sampler` or the other frame sampler has to answer. It gives what `frame_sampler` gives and leaves the program
     and both generators in the same state, with less work before the first shot.
     """
-    from .program import _check_bit_packed, _sample_dtype
-
     native = _backend._native()
     if native is None or type(program.__dict__.get("initial_tableau")) is not PendingIdentity:
         return None

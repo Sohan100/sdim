@@ -53,6 +53,7 @@ enum { kH = 5, kHInv, kP, kPInv, kCnot, kCnotInv, kCz, kCzInv, kSwap, kM, kMX, k
 constexpr int kLanes = 8, kBatches = 4, kGroups = 8, kCoefficientBit = 12;
 constexpr int kEvents = kGroups * kBatches * kLanes;    // of one round
 constexpr int64_t kFillBlock = 1024;
+constexpr int64_t kFewShots = 8;     // up to here a fill is drawn for each shot alone
 constexpr int64_t kMaxIndex = int64_t{1} << 29;
 
 inline uint64_t high(uint64_t x, uint64_t y) {      // floor(x * y / 2**64) for y < 2**32
@@ -135,6 +136,8 @@ struct Bits {
     SDIM_FF_INLINE void add_at(Unit* a, int64_t shot, uint64_t v) const { a[shot >> 6] ^= v << (shot & 63); }
     // The units of a fill for 64 shots from its words.
     SDIM_FF_INLINE void draw(const uint64_t* words, int, Unit* out) const { out[0] = words[0]; }
+    // The same with any values for the shots outside from .. to - 1.
+    SDIM_FF_INLINE void draw_some(const uint64_t* words, int width, Unit* out, int, int) const { draw(words, width, out); }
     static uint64_t value(const Unit* a, int64_t shot) { return a[shot >> 6] >> (shot & 63) & 1; }
 };
 
@@ -180,6 +183,16 @@ struct Trits {      // the first word has the shots with 1, the second those wit
         }
         out[0] = one;
         out[1] = two;
+    }
+    SDIM_FF_INLINE void draw_some(const uint64_t* words, int width, Unit* out, int from, int to) const {
+        out[0] = out[1] = 0;
+        for (int s = from; s < to; ++s) {
+            uint64_t x = words[s % width];
+            for (int k = s / width; k > 0; --k) x *= 3;
+            const uint64_t v = high(x, 3);
+            out[0] |= (v & 1) << s;
+            out[1] |= (v >> 1) << s;
+        }
     }
     static uint64_t value(const Unit* a, int64_t shot) {
         const Unit* w = a + 2 * (shot >> 6);
@@ -227,6 +240,14 @@ struct Residues {
                 out[s + i] = static_cast<T>(high(x[i], q));
                 x[i] *= q;
             }
+        }
+    }
+    SDIM_FF_INLINE void draw_some(const uint64_t* words, int width, Unit* out, int from, int to) const {
+        std::memset(out, 0, kUnits * sizeof(Unit));
+        for (int s = from; s < to; ++s) {
+            uint64_t x = words[s % width];
+            for (int k = s / width; k > 0; --k) x *= q;
+            out[s] = static_cast<T>(high(x, q));
         }
     }
     static uint64_t value(const Unit* a, int64_t shot) { return a[shot]; }
@@ -485,9 +506,15 @@ private:
         return entry.length == length && std::memcmp(entry.text, text, static_cast<size_t>(length)) == 0;
     }
     uint64_t hash(const char* text, int64_t length) const {
-        uint64_t h = static_cast<uint64_t>(length);
-        for (int64_t i = 0; i < length; ++i) h = (h ^ static_cast<unsigned char>(text[i])) * 0x100000001B3ull;
-        return h * 0x9E3779B97F4A7C15ull >> (64 - slot_bits_);
+        uint64_t h = static_cast<uint64_t>(length), part = 0;
+        int64_t i = 0;
+        for (; i + 8 <= length; i += 8) {
+            std::memcpy(&part, text + i, 8);
+            h = mix(h ^ part);
+        }
+        part = 0;
+        std::memcpy(&part, text + i, static_cast<size_t>(length - i));
+        return mix(h ^ part) >> (64 - slot_bits_);
     }
 
     std::vector<Entry> entries_;
@@ -625,6 +652,29 @@ PlainRate plain_rate(nb::handle rate_of, PyObject* text, uint64_t bits, int64_t 
     return rate;
 }
 
+// Writes the entries from .. end - 1 of the qudits, with b, and returns whether all qudits are below n. The loops here and in
+// take_pairs have no branches, so that compilers use vectors.
+bool take_qudits(const StoreView& view, int64_t from, int64_t end, int64_t n, int64_t b, Group::Pair* to) {
+    int64_t bad = 0;        // negative if a qudit is negative or above n - 1
+    for (int64_t i = 0; i < end - from; ++i) {
+        const int64_t a = view.qudits.at(from + i);
+        bad |= a | (n - 1 - a);
+        to[i] = {static_cast<uint32_t>(a), static_cast<uint32_t>(b)};
+    }
+    return bad >= 0;
+}
+
+// The same for the qudits and targets of gates on two qudits, which have to differ.
+bool take_pairs(const StoreView& view, int64_t from, int64_t end, int64_t n, Group::Pair* to) {
+    int64_t bad = 0;
+    for (int64_t i = 0; i < end - from; ++i) {
+        const int64_t a = view.qudits.at(from + i), b = view.targets.at(from + i);
+        bad |= a | (n - 1 - a) | b | (n - 1 - b) | ((a ^ b) - 1);       // the last one is negative for a = b >= 0
+        to[i] = {static_cast<uint32_t>(a), static_cast<uint32_t>(b)};
+    }
+    return bad >= 0;
+}
+
 enum class Reading { left_to_python, done, needs_kinds };
 
 // Reads the operations of a store. kind_of(head, value, gate id) gives (group, kind) of a noise gate, or None if it never
@@ -734,16 +784,6 @@ Reading read_store(nb::handle store, Circuit& c, nb::handle kind_of, nb::handle 
             continue;
         }
         if (code > kMul || !(r.kind & kHasQudits) || (two && !(r.kind & kHasTargets))) return kNo;
-        uint64_t bad = 0;
-        const auto outside = [n](int64_t a) { return static_cast<uint64_t>(a | (n - 1 - a)) >> 63; };
-        for (int64_t i = from; i < end; ++i) bad |= outside(view.qudits.at(i));
-        if (two) {
-            for (int64_t i = from; i < end; ++i) {
-                const int64_t a = view.qudits.at(i), b = view.targets.at(i);
-                bad |= outside(b) | static_cast<uint64_t>((a ^ b) - 1) >> 63;   // the last one for a = b >= 0
-            }
-        }
-        if (bad) return kNo;
         if (code == kN1 || code == kN2) {
             const uint64_t key = static_cast<uint64_t>(r.head) << 33 | static_cast<uint64_t>(r.param + 1);
             if (key != last_key) {
@@ -799,19 +839,17 @@ Reading read_store(nb::handle store, Circuit& c, nb::handle kind_of, nb::handle 
                 }
                 last_key = key;
             }
-            if (last.group < 0) continue;
+            if (last.group < 0) {       // no noise, but its qudits have to be there
+                std::vector<Group::Pair> unused(static_cast<size_t>(end - from));
+                if (!(two ? take_pairs(view, from, end, n, unused.data()) : take_qudits(view, from, end, n, 0, unused.data()))) return kNo;
+                continue;
+            }
             while (c.groups.size() <= static_cast<size_t>(last.group)) c.groups.emplace_back();
             if (end == from) continue;
             if (plain) (*plain)[last.kind].count += end - from;
             Group::Pair* to = c.groups[static_cast<size_t>(last.group)].add(end - from, static_cast<uint32_t>(c.gates.size()),
                                                                             last.kind);
-            if (code == kN2) {
-                for (int64_t i = from; i < end; ++i) {
-                    *to++ = {static_cast<uint32_t>(view.qudits.at(i)), static_cast<uint32_t>(view.targets.at(i))};
-                }
-            } else {
-                for (int64_t i = from; i < end; ++i) *to++ = {static_cast<uint32_t>(view.qudits.at(i)), 0};
-            }
+            if (!(two ? take_pairs(view, from, end, n, to) : take_qudits(view, from, end, n, 0, to))) return kNo;
             continue;
         }
         int64_t factor = 0;
@@ -825,10 +863,8 @@ Reading read_store(nb::handle store, Circuit& c, nb::handle kind_of, nb::handle 
             if (!view.read(store.ptr())) throw nb::python_error();
             if (view.count != count || factor >= kMaxIndex) return kNo;
         }
-        Group::Pair* gate = c.add(static_cast<uint32_t>(code), end - from);
-        for (int64_t i = from; i < end; ++i) {
-            *gate++ = {static_cast<uint32_t>(view.qudits.at(i)), static_cast<uint32_t>(two ? view.targets.at(i) : factor)};
-        }
+        Group::Pair* const gate = c.add(static_cast<uint32_t>(code), end - from);
+        if (!(two ? take_pairs(view, from, end, n, gate) : take_qudits(view, from, end, n, factor, gate))) return kNo;
         if (code >= kM && code <= kReset) {
             if (code != kReset) {
                 for (int64_t i = from; i < end; ++i) measured.push_back(static_cast<int32_t>(c.records + i - from));
@@ -1249,6 +1285,10 @@ public:
         const Circuit& c = p_.circuit;
         constexpr int U = W * R::kUnits;
         take(first, tiles, low, W);
+        if (W == 1 && to - from <= kFewShots) {
+            some_from_ = static_cast<int>(from - 64 * low);
+            some_to_ = static_cast<int>(to - 64 * low);
+        }
         events_.clear();
         order_.clear();
         draw_events(first, tiles_, from, to, [this, low](const Block&, const Group::Run& run, const Group::Pair& pair, uint64_t,
@@ -1376,6 +1416,7 @@ private:
         low_ = tiles ? 0 : low;
         groups_ = tiles ? p_.shots / 64 : words;
         filled_ = -1;
+        some_to_ = 0;
     }
 
     // Gates of one code.
@@ -1475,6 +1516,12 @@ private:
                     lanes.fill(words_.data(), steps);
                     if (g < low_) continue;
                     Unit* out = fills_.data() + (t * groups_ + g - low_) * R::kUnits;
+                    if (some_to_) {
+                        for (int64_t k = 0; k < last; ++k) {
+                            r_.draw_some(words_.data() + k * width, static_cast<int>(width), out + k * U, some_from_, some_to_);
+                        }
+                        continue;
+                    }
                     for (int64_t k = 0; k < last; ++k) r_.draw(words_.data() + k * width, static_cast<int>(width), out + k * U);
                 }
             }
@@ -1684,6 +1731,7 @@ private:
     uint64_t start_, gamma_;
     nb::handle slow_count_;
     int64_t low_ = 0, groups_ = 0;
+    int some_from_ = 0, some_to_ = 0;       // the wanted shots of a run of one word, or 0 for all of them
     int64_t first_ = 0, tiles_ = 1, filled_ = -1;
     ScratchLease<Work<Unit>> work_;
     std::vector<Event>& events_ = work_->events;

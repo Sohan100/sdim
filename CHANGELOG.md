@@ -996,7 +996,8 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
   `Program.sample_detectors`, `iter_detectors`, `sample_measurements` and `iter_measurements`. The
   frame goes forwards through the gates and draws noise events, so nothing has to be known about the
   detectors before the first shot. From 256 shots on (64 at q > 2) the extension first finds what
-  each noise gate reaches, with the same rows. The rows have the exact law of the default stream. They depend on
+  each noise gate reaches, with the same rows. A new circuit of distance 5 gives its first shot in
+  0.04 ms, one of distance 21 in 0.8 ms. The rows have the exact law of the default stream. They depend on
   the circuit, q and the seed only, not on earlier calls, the chunk size or the number of threads.
   With the option on, the reference shot runs only when `measurement_results` or
   `stabilizer_tableau` is read. `docs/frame-events.md` has the rules. Native and numba kernels give
