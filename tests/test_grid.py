@@ -320,3 +320,14 @@ def test_one_shot_is_judged_by_the_mean_and_marked_where_the_median_disagrees(tm
     row, = wins.table(results.load(str(path)))
     assert (row["verdict"], row["by_median"]) == ("loss", "win")
     assert "loss, median says win" in wins.report(results.load(str(path)))
+
+
+def test_an_option_of_sdim_has_a_table_of_its_own(tmp_path):
+    import results
+    import wins
+    rows = _both("sdim", "one_shot", [2.0]) + _both("stim", "one_shot", [4.0])
+    rows += _both("sdim_method_phase", "one_shot", [1.0])
+    data = results.load(_results(tmp_path / "r.jsonl", rows))
+    assert [(r["tool"], r["verdict"]) for r in wins.table(data)] == [("stim", "win")]
+    got = [(r["tool"], r["verdict"]) for r in wins.table(data, "sdim_method_phase")]
+    assert got == [("sdim", "win"), ("stim", "win")]

@@ -95,7 +95,7 @@ def _best(forms: list) -> list:
     return [min((t for t in times if t is not None), default=None) for times in zip(*forms)]
 
 
-def table(data) -> list[dict]:
+def table(data, reference: str = REFERENCE) -> list[dict]:
     """
     Every row: circuit, step, batch, output, mode, threads, tool, verdict, the medians of both
     orders of each side, and sdim's reason when it has no time. A cell where the other tool has
@@ -105,17 +105,20 @@ def table(data) -> list[dict]:
     out = []
     for key, tools in sorted(rows.items(), key=lambda kv: tuple(str(x) for x in kv[0])):
         circuit, step, batch, output, mode, threads = key
-        if REFERENCE not in tools:
+        if reference not in tools:
             # sdim records only one of the forms a competitor has: handled from sdim's own rows.
             continue
-        ours = _medians(tools[REFERENCE])
+        ours = _medians(tools[reference])
         forms = [output]
         if output == "default":
             forms.append("packed")
         names = set()
         for form in forms:
             names |= set(rows.get((circuit, step, batch, form, mode, threads), {}))
-        for tool in sorted(names - {REFERENCE}):
+        # sdim's table leaves out sdim with other options, which has tables of its own.
+        if reference == REFERENCE:
+            names = {n for n in names if not n.startswith(REFERENCE + "_")}
+        for tool in sorted(names - {reference}):
             theirs = _best([_medians(rows.get((circuit, step, batch, form, mode, threads), {}).get(tool, {}))
                             for form in forms])
             if all(t is None for t in theirs):
@@ -123,7 +126,7 @@ def table(data) -> list[dict]:
             result = verdict(ours, theirs)
             # At one shot the values are means over every call. The median call is shown too, and
             # a row is marked where it gives another verdict.
-            middle = _call_medians(tools[REFERENCE])
+            middle = _call_medians(tools[reference])
             other_middle = _best([_call_medians(rows.get((circuit, step, batch, form, mode, threads), {})
                                                 .get(tool, {})) for form in forms])
             by_median = None
@@ -131,7 +134,7 @@ def table(data) -> list[dict]:
                 by_median = verdict(middle, other_middle)
             reason = ""
             if result == "failed":
-                reason = next((f"{c['status']}: {c.get('reason', '')}" for c in tools[REFERENCE].values()
+                reason = next((f"{c['status']}: {c.get('reason', '')}" for c in tools[reference].values()
                                if c.get("status") != "ok"), "")
             out.append({"circuit": circuit, "step": step, "batch": batch, "output": output, "mode": mode,
                         "threads": threads, "tool": tool, "verdict": result, "ours": ours, "theirs": theirs,
@@ -141,12 +144,12 @@ def table(data) -> list[dict]:
                 continue
             # Memory is held only between the same forms of output.
             same = rows.get(key, {}).get(tool, {})
-            used, other = _peaks(tools[REFERENCE]), _peaks(same)
+            used, other = _peaks(tools[reference]), _peaks(same)
             if all(u is not None for u in used) and any(o is not None for o in other):
                 out.append({"circuit": circuit, "step": step, "batch": batch, "output": output,
                             "mode": "memory", "threads": threads, "tool": tool, "verdict": verdict(used, other),
                             "ours": used, "theirs": other, "reason": "",
-                            "ours_added": _added(tools[REFERENCE]), "theirs_added": _added(same)})
+                            "ours_added": _added(tools[reference]), "theirs_added": _added(same)})
     return out
 
 
@@ -167,12 +170,12 @@ def scaling(data) -> list[tuple]:
     return out
 
 
-def not_compared(data) -> list[tuple]:
+def not_compared(data, reference: str = REFERENCE) -> list[tuple]:
     """sdim's cells that have no time and that no other tool has either: (row key, status, reason)."""
-    compared = {(r["circuit"], r["step"], r["batch"], r["output"], r["mode"], r["threads"]) for r in table(data)}
+    compared = {(r["circuit"], r["step"], r["batch"], r["output"], r["mode"], r["threads"]) for r in table(data, reference)}
     out = []
     for key, tools in _by_row(data).items():
-        for cell in tools.get(REFERENCE, {}).values():
+        for cell in tools.get(reference, {}).values():
             if key not in compared and cell.get("status") != "ok":
                 out.append((key, cell["status"], cell.get("reason", "")))
                 break
@@ -242,9 +245,9 @@ HEADER = ("| circuit | step | batch | output | mode | threads | against | sdim, 
           "| sdim / other | verdict |\n|---|---|---:|---|---|---:|---|---:|---:|---:|---|")
 
 
-def report(data, *, every_row: bool = False) -> str:
-    rows = table(data)
-    lines = ["# Win table", ""]
+def report(data, *, every_row: bool = False, reference: str = REFERENCE) -> str:
+    rows = table(data, reference)
+    lines = ["# Win table" + ("" if reference == REFERENCE else f" of {reference}"), ""]
     for tool, version in sorted(data["versions"].items()):
         lines.append(f"- {tool}: " + ", ".join(f"{k} {v}" for k, v in version.items() if k != "file"))
     for header in data["header"]:
@@ -263,17 +266,17 @@ def report(data, *, every_row: bool = False) -> str:
     lost = [r for r in rows if r["verdict"] != "win"]
     lines += ["", f"## Rows that are not won ({len(lost)} of {len(rows)})", ""]
     if lost:
-        lines += [HEADER] + [_line(r) for r in lost]
+        lines += [HEADER.replace("sdim", reference)] + [_line(r) for r in lost]
     else:
         lines.append("None.")
-    missing = not_compared(data)
+    missing = not_compared(data, reference)
     if missing:
         lines += ["", f"## sdim cells without a time and without a competitor ({len(missing)})", ""]
         lines += [f"- {' '.join(str(x) for x in key if x is not None)}: {status} {reason}"
                   for key, status, reason in missing]
     if not any(r["mode"] == "memory" for r in rows):
         lines += ["", "Peak memory: not measured. It needs a run of mode first on Linux."]
-    lines += int64_memory(data)
+    lines += int64_memory(data) if reference == REFERENCE else []
     faster = scaling(data)
     if faster:
         lines += ["", "## Thread scaling", "", "| circuit | step | batch | output | mode | tool | threads "
@@ -283,7 +286,7 @@ def report(data, *, every_row: bool = False) -> str:
     else:
         lines += ["", "Thread scaling: not measured. It needs a run with --threads 1,N."]
     if every_row:
-        lines += ["", "## Every row", "", HEADER] + [_line(r) for r in rows]
+        lines += ["", "## Every row", "", HEADER.replace("sdim", reference)] + [_line(r) for r in rows]
     return "\n".join(lines) + "\n"
 
 
@@ -291,8 +294,9 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="The win table of a results file.")
     ap.add_argument("results", nargs="+")
     ap.add_argument("--every-row", action="store_true", help="also list the rows that are won")
+    ap.add_argument("--reference", default=REFERENCE, help="the tool whose rows these are, such as sdim_method_phase")
     args = ap.parse_args(argv)
-    sys.stdout.write(report(load(args.results), every_row=args.every_row))
+    sys.stdout.write(report(load(args.results), every_row=args.every_row, reference=args.reference))
     return 0
 
 

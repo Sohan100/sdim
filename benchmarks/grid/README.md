@@ -62,6 +62,10 @@ its own, from mode `first` only, where a process has run nothing else. It compar
 of output only, shows what the step added next to the peak of the process, and lists sdim's int64
 output in a table of its own.
 
+`wins.py --reference sdim_method_phase` (or `sdim_reference_phase`) makes the table of sdim
+with `method="phase_space"` or `reference="phase_space"` at odd q, against every tool, sdim's
+defaults included. The default table leaves those two out.
+
 ## The speed check
 
 `speedcheck.py` times a few cells of sdim and of Stim (PyMatching for decoding) on the same
