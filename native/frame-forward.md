@@ -7,7 +7,7 @@ This page is for work on the native code of the forward frame sampler. The law a
 | `sdim/_frame_draws.py` | the constants of the draws |
 | `sdim/_frame_forward.py` | kinds of noise gates, blocks, the reader for circuits that are lists, `PendingFrame`, the threads |
 | `native/src/frame_forward.cpp` | the class `FrameForward`: the reader of a store, the draws, the gates, the output |
-| `sdim/_frame_forward_kernel.py` | the numba twin, one int64 for each value |
+| `sdim/_frame_forward_kernel.py` | the numba twin, one int64 for each value, with no table. It is slower than the default sampler and has to be made faster before the stream can be a default |
 | `tests/_frame_reference.py` | the draws in plain Python, forwards and backwards |
 
 ## From a circuit to a plan

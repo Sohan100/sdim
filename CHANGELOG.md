@@ -999,8 +999,8 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
   each noise gate reaches, with the same rows. The rows have the exact law of the default stream. They depend on
   the circuit, q and the seed only, not on earlier calls, the chunk size or the number of threads.
   With the option on, the reference shot runs only when `measurement_results` or
-  `stabilizer_tableau` is read. `docs/frame-events.md` has the rules, and native and numba kernels
-  give the same rows.
+  `stabilizer_tableau` is read. `docs/frame-events.md` has the rules. Native and numba kernels give
+  the same rows, but without the extension the option is slower than the default stream.
 - `benchmarks/fingerprints.py --chains` turns both streams on. The 670 keys whose values they change
   are in `benchmarks/fingerprints-chains.json`, and `--check --chains` checks them and that every
   other key keeps its value.
