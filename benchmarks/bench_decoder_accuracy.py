@@ -2,6 +2,7 @@
 
     python benchmarks/bench_decoder_accuracy.py --shots 10000 --batch 1024 --seed 12345
 
+Use the installed sdim and shepherd packages. Report the sdim backend on stderr.
 Print one JSON line per full-grid decoding circuit, or pass circuit names to select a subset.
 """
 
@@ -15,12 +16,12 @@ import pymatching
 import stim
 
 BENCH = Path(__file__).resolve().parent
-sys.path[:0] = [str(BENCH), str(BENCH / "compare"), str(BENCH.parent),
-                str(BENCH.parent / "shepherd/src")]
+sys.path[:0] = [str(BENCH), str(BENCH / "compare")]
 
 from adapters.sdim_adapter import to_sdim  # noqa: E402
 from circuits import Spec, build, to_stim_text  # noqa: E402
 from grid.cells import CIRCUITS, circuits_of  # noqa: E402
+from sdim import _backend  # noqa: E402
 from sdim.dem import DetectorErrorModel  # noqa: E402
 from shepherd.decoder import Decoder  # noqa: E402
 
@@ -79,6 +80,7 @@ def main():
     for name in args.names:
         if name not in CASES:
             parser.error(f"unknown q=2 decoding circuit {name!r}, choose from {', '.join(CASES)}")
+    print(_backend.report(), file=sys.stderr)
     for name in args.names or CASES:
         print(json.dumps(compare(name, args.shots, args.batch, args.seed)), flush=True)
 

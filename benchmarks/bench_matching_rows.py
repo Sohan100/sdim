@@ -29,7 +29,7 @@ from shepherd.worker import decode_batch  # noqa: E402
 
 
 def measure(name, shots, repeats):
-    dem = DetectorErrorModel.from_circuit(to_sdim(build(Spec(d=2, **CIRCUITS[name]["spec"]))))
+    dem = DetectorErrorModel.from_circuit(to_sdim(build(Spec(**CIRCUITS[name]["spec"]))))
 
     def make(route):
         sampler = dem.compile_sampler(12345, dtype="auto")
@@ -72,5 +72,11 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.shots < 1 or args.repeats < 1:
         parser.error("shots and repeats must be positive")
+    for name in args.names:
+        if name not in CIRCUITS:
+            parser.error(f"unknown circuit {name!r}")
+        q = CIRCUITS[name]["spec"].get("d", 2)
+        if q != 2:
+            parser.error(f"this benchmark requires q=2, got q={q} for {name!r}")
     for name in args.names:
         measure(name, args.shots, args.repeats)
