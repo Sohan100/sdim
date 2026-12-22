@@ -665,6 +665,33 @@ def test_native_split_tables_without_candidates():
 
 
 @pytest.mark.skipif(not _native_isas(), reason="needs the C++ extension")
+def test_grouping_skips_split_scan_only_without_table_entries(chain, monkeypatch):
+    from sdim import _backend
+
+    native = _backend._native()
+    scan = native.chain_split_tables
+    calls = []
+
+    def observe(*args):
+        calls.append(args[4])
+        return scan(*args)
+
+    monkeypatch.setattr(native, "chain_split_tables", observe)
+    circuit = Circuit(2, 2)
+    circuit.add_gate("N1", [0, 1], prob=0.01)
+    circuit.add_gate("M", [0, 1])
+    program = Program(circuit)
+    plain = frame_chain.groups_of(_stream(program, 1))
+    assert plain.gate.tolist() == [0, 1]
+    assert not calls
+    circuit.add_gate("N1", 0, pauli_probs={"X": 0.2})
+    circuit.add_gate("M", 0)
+    edited = frame_chain.groups_of(_stream(program, 1))
+    assert calls == [3]
+    np.testing.assert_allclose(-np.expm1(edited.lq), [0.01, 0.2])
+
+
+@pytest.mark.skipif(not _native_isas(), reason="needs the C++ extension")
 def test_native_runners_refuse_inconsistent_groups(chain):
     from sdim import _backend
     from sdim import _geometric as geo
