@@ -456,7 +456,7 @@ class CompiledMatchingDecoder(CompiledDecoder):
         only the event lists and bit-packed rows. Other graphs need the
         ordinary lift, so they expand one bounded block at a time.
         """
-        ptr, idx, val = checked_sparse_rows(shot_ptr, detectors, values, self.num_detectors)
+        ptr, idx, val = checked_sparse_rows(shot_ptr, detectors, values, self.num_detectors, self.dimension)
         shots = len(ptr) - 1
         out = np.zeros((shots, self.num_observables), dtype=np.int64)
         if not shots or not self._num_nodes or not self.num_observables or not len(idx):

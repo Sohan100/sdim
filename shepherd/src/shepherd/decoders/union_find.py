@@ -1438,7 +1438,7 @@ class CompiledUnionFind(CompiledDecoder):
                 increasing. Also in the case `decode_shots` describes, a sparse elimination
                 above 2**31 - 1 entries.
         """
-        ptr, idx, val = checked_sparse_rows(shot_ptr, detectors, values, self.num_detectors)
+        ptr, idx, val = checked_sparse_rows(shot_ptr, detectors, values, self.num_detectors, self.dimension)
         return self._decode_sparse(ptr, idx, val)
 
     def decode_shots_with_lines(self, detections: np.ndarray) -> tuple:

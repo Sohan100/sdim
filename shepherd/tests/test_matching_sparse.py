@@ -66,10 +66,28 @@ def test_sparse_qubits_need_no_dense_rows(monkeypatch):
     ([], [], []), ([0, 1], [], []), ([0, 1, 0], [], []), ([0, 1], [-1], [1]),
     ([0, 1], [999], [1]), ([0, 1], [0], []), ([0, 2], [1, 1], [1, 1]),
     ([0, 2], [7, 1], [1, 1]), ([0, 1], [[0]], [1]),
+    (0, [], []), ([0, 1], 0, [1]), ([0, 1], [0], 1),
+    ([0, 1.5], [0], [1]), ([0, 1], [0.5], [1]), ([0, 1], [0], [1.5]),
+    ([0, 2**63 - 1, -2, 1], [0], [1]),
 ])
 def test_bad_sparse_input(ptr, idx, val):
     with pytest.raises(ValueError):
         hand_built("repetition", 2, 5).decode_shots_sparse(ptr, idx, val)
+
+
+@pytest.mark.parametrize("passes", [1, 4])
+@pytest.mark.parametrize("fast", [False, True])
+def test_unsigned_values_reduce_before_narrowing(passes, fast):
+    decoder = hand_built("surface", 3, 13, fast)
+    decoder.matching_passes = passes
+    dense = hand_built_faults(decoder, 100, 31) % 3
+    rows = worker._sparse_rows(dense)
+    # 2**64 - 4 is a multiple of 3. Include a zero residue in a final shot.
+    values = np.append(rows.value.astype(np.uint64) + np.uint64(2**64 - 4), np.uint64(2**64 - 1))
+    result = decoder.decode_shots_sparse(np.append(rows.offsets, len(values)),
+                                         np.append(rows.detector_index, 0), values)
+    np.testing.assert_array_equal(result[:-1], decoder.decode_shots(dense))
+    assert not result[-1].any()
 
 
 def test_worker_keeps_matching_on_dense_samples_and_counts_sparse_rows_equally(monkeypatch):
