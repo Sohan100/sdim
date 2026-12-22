@@ -372,6 +372,7 @@ import itertools
 import math
 import opcode
 import operator
+import os
 import re
 import threading
 import types
@@ -435,6 +436,14 @@ _MAX_PROB_DIST_ENTRIES = 10 ** 7
 # Compute unit-fault responses with one backward sweep (True) or by pushing every unit fault forward
 # to the end of the circuit (False). Both give the same model; the forward kernel is the reference.
 _BACKWARD = True
+
+# Whether the samplers draw with the chain walk of `sdim.dem_chain`: another random stream of the
+# same law. Off unless SDIM_DEM_CHAIN is 1 when this module loads.
+_CHAIN_STREAM = os.environ.get("SDIM_DEM_CHAIN", "") == "1"
+
+
+def _sample_threads(blocks: int, shots: int, cost: float) -> int:
+    return _thread_count() if blocks > 1 and shots * cost > _SAMPLE_PARALLEL_WORK else 1
 
 
 def _run_tasks(task, n_tasks: int, n_threads: int) -> None:
@@ -1887,13 +1896,18 @@ class DetectorErrorModel:
                 as in `CompiledDemSampler.sample`.
         """
         self._refuse_sampling("sample")
-        if fast:
+        if fast and not _CHAIN_STREAM:
             sampler = CompiledDemSampler(self, seed, dtype, fast=True)
             return sampler.sample(shots, postselect=postselect, bit_packed=bit_packed)
         dtype = _sample_dtype(dtype, self.dimension)
         shots = operator.index(shots)
         if shots < 0:
             raise ValueError(f"cannot draw {shots} shots")
+        if _CHAIN_STREAM:
+            if bit_packed:
+                _check_bit_packed(self.dimension)
+            from ._dem_chain_sampler import sample_model
+            return sample_model(self, shots, seed, dtype, postselect, bit_packed)
         if bit_packed:
             _check_bit_packed(self.dimension)
             if postselect is not None:
@@ -2087,9 +2101,11 @@ class DetectorErrorModel:
                 cannot be sampled.
         """
         self._refuse_sampling("compile_sampler")
-        if not fast and type(seed) is int and 0 <= seed < 1 << 64:
+        if (not fast or _CHAIN_STREAM) and type(seed) is int and 0 <= seed < 1 << 64:
             sampler = _native_compiled_sampler(self, seed, dtype)
             if sampler is not None:
+                if fast:
+                    sampler._fast = True
                 return sampler
         return CompiledDemSampler(self, seed, dtype, fast=fast)
 
@@ -2919,13 +2935,18 @@ class _Rest(NamedTuple):
     used: int
     packed: int | None = None
 
+    @property
+    def size(self) -> int:
+        """The number of rows of the block."""
+        return self.obs.shape[0]
+
     def advanced(self, n: int):
         """The rest after n more rows were returned, or None when the block is used up."""
         used = self.used + n
         return self._replace(used=used) if used < self.obs.shape[0] else None
 
     def take_dense(self, det, obs) -> None:
-        """Writes the next len(det) rows into det and obs, zero arrays of that many rows."""
+        """Writes the next len(det) rows into det and obs, arrays of that many rows."""
         lo, hi = self.used, self.used + det.shape[0]
         if self.packed is not None:
             obs[:] = _unpacked_rows(self.obs[lo:hi], obs.shape[1])
@@ -2935,6 +2956,7 @@ class _Rest(NamedTuple):
         if self.det is not None:
             det[:] = self.det[lo:hi]
         else:
+            det[:] = 0
             _densify(_sparse_rows(self.sparse, lo, hi), det)
 
     def take_bit_packed(self, det, obs) -> None:
@@ -3081,8 +3103,16 @@ class CompiledDemSampler:
         ValueError: As `DetectorErrorModel.compile_sampler`.
     """
 
+    # Whether the class draws with the chain walk (`sdim._dem_chain_sampler.ChainDemSampler` does).
+    _on_chain = False
+
     def __init__(self, dem: DetectorErrorModel, seed: int | Sequence[int] | np.random.SeedSequence | None = None,
                  dtype=np.int64, *, fast: bool = False):
+        if _CHAIN_STREAM and type(self) is CompiledDemSampler:
+            from ._dem_chain_sampler import ChainDemSampler
+            self.__class__ = ChainDemSampler
+            self.__init__(dem, seed, dtype, fast=fast)
+            return
         self._dtype = _sample_dtype(dtype, dem.dimension)
         # The packed targets are fixed, so the widths of the arrays the kernel writes into must be too.
         self._num_detectors = dem.num_detectors
@@ -3102,7 +3132,7 @@ class CompiledDemSampler:
             from .dem_fast import FastWalk
             self._fast = FastWalk(dem)
         elif _held_mechanisms(dem):
-            self._core = _native_sampler_core(dem, seed)
+            self._core = _native_sampler_core(dem, seed, self._on_chain)
             if self._core is None:
                 flat = self._flat_made = []
                 self._arrays_made = _sampler_arrays(dem, flat)
@@ -4142,6 +4172,13 @@ _NO_TABLES = (np.zeros((0, 5), dtype=np.int64), np.zeros(0, dtype=np.uint64), np
               np.zeros(0, dtype=np.uint64))
 
 
+def _sampler_dimension(dem: DetectorErrorModel) -> int:
+    d = int(dem.dimension)
+    if not 1 <= d <= _MAX_SAMPLE_DIMENSION:
+        raise ValueError(f"sample() needs a dimension between 1 and 2**31 - 1, not {d}")
+    return d
+
+
 def _sampler_arrays(dem: DetectorErrorModel, flat: list | None = None) -> tuple:
     """
     Checks a model that has mechanisms and packs it for `_sample_chunks`.
@@ -4165,12 +4202,15 @@ def _sampler_arrays(dem: DetectorErrorModel, flat: list | None = None) -> tuple:
     Raises:
         ValueError: As `DetectorErrorModel.sample`.
     """
-    d = int(dem.dimension)
-    if not 1 <= d <= _MAX_SAMPLE_DIMENSION:
-        raise ValueError(f"sample() needs a dimension between 1 and 2**31 - 1, not {d}")
+    d = _sampler_dimension(dem)
     native = _native_sampler_plan(dem, d, flat)
     if native is not None:
         return native
+    return _python_sampler_arrays(dem, d, flat)
+
+
+def _python_sampler_arrays(dem: DetectorErrorModel, d: int, flat: list | None) -> tuple:
+    """Pack after a native miss without reading the mechanisms through the native reader again."""
     mech_prob, n_gens, sizes, ent_tgt, ent_val = dem._flatten()
     tables = dem._table_arrays()
     if flat is not None:
@@ -4210,10 +4250,11 @@ def _sampler_arrays(dem: DetectorErrorModel, flat: list | None = None) -> tuple:
 _NO_LOOSE = np.zeros(0, dtype=np.int64)
 
 
-def _native_sampler_plan(dem: DetectorErrorModel, d: int, flat: list | None = None):
+def _native_sampler_plan(dem: DetectorErrorModel, d: int, flat: list | None = None, direct=None):
     """
     `_sampler_arrays` of a model from sdim._native's `dem_sampler_setup`, or None: the same arrays,
-    value for value and dtype for dtype, and the same items appended to `flat`.
+    value for value and dtype for dtype, and the same items appended to `flat`. For a direct
+    walk with matching detector and observable counts, return the core instead of its arrays.
 
     None when there is no native module or the model is one that `_sampler_arrays` raises on or
     packs otherwise (tables, probabilities or entries that are not Python floats and ints, a
@@ -4226,14 +4267,13 @@ def _native_sampler_plan(dem: DetectorErrorModel, d: int, flat: list | None = No
     native = _backend._native()
     if native is None:
         return None
-    constants = _MONTGOMERY.get(d)
-    if constants is None:
-        montgomery = d % 2 == 1
-        nprime = np.uint64((-pow(d, -1, 1 << 32)) % (1 << 32) if montgomery else 0)
-        thresh = np.uint64((1 << 32) % d)
-        if len(_MONTGOMERY) >= 256:
-            _MONTGOMERY.clear()
-        constants = _MONTGOMERY[d] = (thresh, nprime)
+    constants = _MONTGOMERY.get(d) or _montgomery(d)
+    if direct is not None and hasattr(native, "dem_sampler_direct"):
+        nd, no, prepare_walk = direct
+        if nd >= 0 and no >= 0 and nd + no == n_targets:
+            return native.dem_sampler_direct(mechs, ErrorMechanism, d, nd, no, n_targets <= _INT32_MAX,
+                                             _LOG_KEEP_CACHE, _log_keep, _SAMPLE_CHUNK, constants,
+                                             _NO_TABLES, _NO_LOOSE, prepare_walk)
     # (thresh, nprime) as above, the bins' _cached_log_keep and the cost of the bins added.
     return native.dem_sampler_setup(mechs, ErrorMechanism, d, n_targets, n_targets <= _INT32_MAX, _LOG_KEEP_CACHE,
                                     _log_keep, _SAMPLE_CHUNK, constants, _NO_TABLES, _NO_LOOSE, flat)
@@ -4242,15 +4282,16 @@ def _native_sampler_plan(dem: DetectorErrorModel, d: int, flat: list | None = No
 _INT32_MAX = int(np.iinfo(np.int32).max)
 
 
-def _native_sampler_core(dem: DetectorErrorModel, seed):
+def _native_sampler_core(dem: DetectorErrorModel, seed, chain: bool = False):
     """
     The DemSamplerCore of sdim._native for a model with mechanisms, or None.
 
     The core holds what `_native_sampler_plan` returns and appends to `flat` (made as Python arrays
     by its `arrays` and `flat` on demand, the same arrays), the DemWalkPlan of those arrays, and the
-    stream key of `seed` when it is an int in [0, 2**64) (else the caller sets it). None where
-    `_native_sampler_plan` is, and where the dimension is one `_sampler_arrays` raises on or the
-    native walk is missing; the caller then takes `_sampler_arrays`' steps.
+    stream key of `seed` when it is an int in [0, 2**64) (else the caller sets it). With `chain`, the
+    plan is that of the chain walk (`sdim.dem_chain`) instead. None where `_native_sampler_plan` is,
+    and where the dimension is one `_sampler_arrays` raises on or the native walk is missing; the
+    caller then takes `_sampler_arrays`' steps.
     """
     mechs = _model_input(dem)
     num_detectors, num_observables = dem.num_detectors, dem.num_observables
@@ -4265,7 +4306,7 @@ def _native_sampler_core(dem: DetectorErrorModel, seed):
     constants = _MONTGOMERY.get(d) or _montgomery(d)
     return native.dem_sampler_core(mechs, ErrorMechanism, d, num_detectors, num_observables,
                                    num_detectors + num_observables <= _INT32_MAX, _LOG_KEEP_CACHE, _log_keep,
-                                   _SAMPLE_CHUNK, constants, _NO_TABLES, _NO_LOOSE, seed)
+                                   _SAMPLE_CHUNK, constants, _NO_TABLES, _NO_LOOSE, seed, chain)
 
 
 # (thresh, nprime) of _sampler_arrays by dimension.
@@ -4289,6 +4330,8 @@ _SAMPLER_FIELDS = ("_dtype", "_num_detectors", "_num_observables", "_fast", "_co
                    "_next_block", "_rest", "_rest_fired", "_scratch_made", "_lock", "_made_lock")
 # The tuple `ctx` of sdim._native's dem_sampler_new, made on first use.
 _NATIVE_SAMPLER_CONTEXT = None
+# The same for the class of the chain walk.
+_NATIVE_CHAIN_CONTEXT = None
 
 
 def _native_compiled_sampler(dem: DetectorErrorModel, seed: int, dtype):
@@ -4299,7 +4342,7 @@ def _native_compiled_sampler(dem: DetectorErrorModel, seed: int, dtype):
     is, and for a model without mechanisms; the caller then makes it with __init__. Raises what
     `_sample_dtype`, the first step of __init__, raises.
     """
-    global _NATIVE_SAMPLER_CONTEXT
+    global _NATIVE_SAMPLER_CONTEXT, _NATIVE_CHAIN_CONTEXT
     d = dem.dimension
     dt = _sample_dtype(dtype, d)
     mechs = _model_input(dem)
@@ -4311,15 +4354,22 @@ def _native_compiled_sampler(dem: DetectorErrorModel, seed: int, dtype):
     native = _backend._native()
     if native is None or _native_walk() is None:
         return None
-    ctx = _NATIVE_SAMPLER_CONTEXT
+    chain = _CHAIN_STREAM
+    ctx = _NATIVE_CHAIN_CONTEXT if chain else _NATIVE_SAMPLER_CONTEXT
     if ctx is None:
+        sampler_type = CompiledDemSampler
+        if chain:
+            from ._dem_chain_sampler import ChainDemSampler as sampler_type
         # Made whole, then published in one step.
-        ctx = (CompiledDemSampler, _BlockStream, (0, _NO_STATES), ErrorMechanism, _LOG_KEEP_CACHE, _log_keep,
+        ctx = (sampler_type, _BlockStream, (0, _NO_STATES), ErrorMechanism, _LOG_KEEP_CACHE, _log_keep,
                _SAMPLE_CHUNK, _NO_TABLES, _NO_LOOSE, threading.Lock, _SAMPLER_FIELDS, ("_key", "_ahead", "_kept"), 64)
-        _NATIVE_SAMPLER_CONTEXT = ctx
+        if chain:
+            _NATIVE_CHAIN_CONTEXT = ctx
+        else:
+            _NATIVE_SAMPLER_CONTEXT = ctx
     return native.dem_sampler_new(ctx, mechs, d, num_detectors, num_observables,
                                   num_detectors + num_observables <= _INT32_MAX, _MONTGOMERY.get(d) or _montgomery(d),
-                                  seed, dt)
+                                  seed, dt, chain)
 
 
 _native_walk_module = None
@@ -4475,7 +4525,7 @@ def _draw_blocks(arrays: tuple, stream: _BlockStream, first: int, det, obs, axes
     shots = det.shape[0]
     n_chunks = -(-shots // _SAMPLE_CHUNK)
     states = stream.states(first, n_chunks)
-    n_threads = _thread_count() if n_chunks > 1 and shots * cost > _SAMPLE_PARALLEL_WORK else 1
+    n_threads = _sample_threads(n_chunks, shots, cost)
     n_tasks = min(n_chunks, n_threads * _SAMPLE_TASKS_PER_THREAD) if n_threads > 1 else 1
     native = _native_walk() if axes is None else _native_magic_walk(axes, pack, d, tab_info)
     plan = None
@@ -4566,7 +4616,7 @@ def _draw_blocks_fired(arrays: tuple, fired_arrays: tuple, stream: _BlockStream,
     shots = det.shape[0]
     n_chunks = -(-shots // _SAMPLE_CHUNK)
     states = stream.states(first, n_chunks)
-    n_threads = _thread_count() if n_chunks > 1 and shots * cost > _SAMPLE_PARALLEL_WORK else 1
+    n_threads = _sample_threads(n_chunks, shots, cost)
     n_tasks = min(n_chunks, n_threads * _SAMPLE_TASKS_PER_THREAD) if n_threads > 1 else 1
     bounds = [n_chunks * i // n_tasks for i in range(n_tasks + 1)]
     parts = [None] * n_tasks
@@ -4610,7 +4660,7 @@ def _draw_blocks_sparse(arrays: tuple, fired_arrays: tuple, stream: _BlockStream
     shots = obs.shape[0]
     n_chunks = -(-shots // _SAMPLE_CHUNK)
     states = stream.states(first, n_chunks)
-    n_threads = _thread_count() if n_chunks > 1 and shots * cost > _SAMPLE_PARALLEL_WORK else 1
+    n_threads = _sample_threads(n_chunks, shots, cost)
     n_tasks = min(n_chunks, n_threads * _SAMPLE_TASKS_PER_THREAD) if n_threads > 1 else 1
     bounds = [n_chunks * i // n_tasks for i in range(n_tasks + 1)]
     parts = [None] * n_tasks
