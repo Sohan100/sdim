@@ -71,7 +71,7 @@ So every model that `sdim.dem` accepts can be sampled from events, and only gate
 
 ## How exact the rates are
 
-`event_sources` works in integers in units of $2^{-128}$. A logarithm is the floor of the exact value, decided by an enclosure that is refined until it is certain, so every platform finds the same integer. Merging adds these integers. The rate of a source with $m$ parts is therefore within $2m$ units of the exact one. In a table at $q = 2$ a rate within $2^{-128}$ of 0 counts as 0, and any rate below that makes the table use first events.
+`event_sources` works in integers in units of $2^{-128}$. A logarithm is the floor of the exact value, decided by an enclosure that is refined until it is certain, so every platform finds the same integer. The rate of a source is within 2 units of the exact one. In a table at $q = 2$ a rate within $2^{-128}$ of 0 counts as 0, and any rate below that makes the table use first events.
 
 `tests/test_poisson_rates.py` compares the events with exact enumeration of the circuit and of the model at q = 2, 3 and 5. It also compares every Fourier component of the law with the exact one, to 35 digits.
 
@@ -112,7 +112,15 @@ A tile is always drawn whole. A call that ends inside a tile returns the first p
 
 ### 2. Blocks
 
-The sources come from `event_sources`, in order of first appearance in the model. A source without any entry, or with a rate that rounds to 0, is dropped. Equal sources are merged while their rate stays at most 64 events in a shot. The next one then starts a new source. The rows of a source are in reduced row echelon form at prime $q$, so equal groups have equal rows.
+The sources come from `event_sources`, in the order of the model. They are the following.
+
+- A mechanism of rank 1 without a table is a fixed row at $q = 2$ with rate $\lambda / 2$, and a line at $q > 2$ with rate $\lambda (q-1)/q$. The rank is that of its generators, and events that add zero are left out.
+- A mechanism of higher rank without a table is a span with rate $\lambda$, zero included.
+- A table with rates is one fixed row for each element with a rate above 0. Any other table is a first-event source.
+
+A source without any entry, or with a rate that rounds to 0, is dropped. Sources that do the same are not merged, so a source belongs to one mechanism. Merging would save about 10 percent of the events at $q = 2$ for surface codes. But every span has to be written out as fixed rows first, and that made the set-up at distance 21 almost twice as long.
+
+At $q = 2$ the rows of a mechanism without a table are its first independent generators, the ones that are not a sum of generators before them. At other prime $q$, and for tables, the rows are in reduced row echelon form.
 
 Only a span or a first-event source can have one event in every shot. A mechanism with $\pi = 1$ is uniform on its group with the zero element, so it is a span also at rank 1, and also at $q = 2$.
 
@@ -120,11 +128,11 @@ The sources are sorted by the following keys, and ties keep their order.
 
 1. Sources with a rate come before sources with one event in every shot.
 2. The kind, in the order fixed row, line, span, first event.
-3. The number of rows, for a span and for first events. It is 0 for the other kinds.
-4. The size class of the source. It is the number of entries of all its rows, rounded up to 1, 2, 3, 4, 8, 16, 32 and so on.
+3. The number of rows, for a span and for first events. It is 0 for the other kinds, and for a span of at most 4 rows at $q = 2$.
+4. The size class of the source. It is the number of entries of all its rows, rounded up to 1, 2, 4, 6, 8, 16, 32 and so on. For a span of at most 4 rows at $q = 2$ it is the number of targets that are in some row, rounded in the same way.
 5. The smallest target over all rows of the source.
 
-A block is a run of sources that agree in keys 1 to 4. A new block starts when the block would pass $2^{20} / T$ sources, or when it would pass a mean of $2^{14}$ events in a tile. A single source can pass that mean, when its $\pi$ is very close to 1 or when many sources were merged. It is then a block of its own, with a mean of at most $2^{16}$. A source with one event in every shot is a block of its own. $B$ is the number of blocks.
+A block is a run of sources that agree in keys 1 to 4. A new block starts when the block would pass $2^{20} / T$ sources, or when it would pass a mean of $2^{14}$ events in a tile. A single source can pass that mean, when its $\pi$ is very close to 1. It is then a block of its own. A source with one event in every shot is a block of its own. $B$ is the number of blocks.
 
 ### 3. The generator
 
@@ -143,7 +151,7 @@ Step 0 gives the count. Word 0 picks the number of events $N$ from the count tab
 
 The events $i = 0 .. N - 1$ come in batches of 8, event $i$ in batch $g = \lfloor i/8 \rfloor$ and lane $l = i \bmod 8$. The batches come in groups of 4. Every group has the following steps.
 
-1. One shot step. Batch $g$ takes the bits from $16 (g \bmod 4)$ on in the word of its lane, and the shot is their value mod $T$. In a block with one event in every shot, event $i$ lands on shot $i$ and this step is drawn and not used.
+1. One shot step. Batch $g$ takes the bits from $16 (g \bmod 4)$ on in the word of its lane, and the shot is their value mod $T$. In a block with one event in every shot, event $i$ lands on shot $i$ and these bits mean nothing. The 16 bits are the field of the event. Its bits 12 to 15 are the coefficients of a small span, below.
 2. For each of the 4 batches, one source step and then $V$ value steps. The word of lane $l$ in the source step picks the source from the choice table of the block.
 
 So the source step of batch $g$ is step $1 + \lfloor g/4 \rfloor (1 + 4(1 + V)) + 1 + (g \bmod 4)(1 + V)$. Lanes past the last event are drawn and not used. A program need not make words that nobody uses. With $N = 0$ only lane 0 is ever needed, and with $N < 8$ only the lanes below $N$.
@@ -154,10 +162,13 @@ So the source step of batch $g$ is step $1 + \lfloor g/4 \rfloor (1 + 4(1 + V)) 
 |---|---|---|
 | Fixed row | 0 | the row |
 | Line | 1 | the row times $1 + \lfloor x (q-1) / 2^{64} \rfloor$ |
-| Span of $r$ rows | $\lceil r/m \rceil$ | the sum of $a_t$ times row $t$ |
+| Span of $r \le 4$ rows at $q = 2$ | 0 | the sum of the rows $t$ with bit $12 + t$ of the field set |
+| Any other span of $r$ rows | $\lceil r/m \rceil$ | the sum of $a_t$ times row $t$ |
 | First event | 1 | the choice that $x$ picks from the row table of the source |
 
-$x$ is the word of the lane in the value step. For a span, $m$ is the largest integer with $q^m \le 2^{32}$. Row $t$ takes its $a_t$ from value step $\lfloor t/m \rfloor$. The first row of a step gets $a = \lfloor xq / 2^{64} \rfloor$ and leaves $x' = xq \bmod 2^{64}$ for the next one. The $m$ values of a word are the first $m$ digits of $x / 2^{64}$ in base $q$. Every combination of them has its probability within $2^{-64}$ of $q^{-m}$, so the values of one word are within $2^{-33}$ of uniform in total variation.
+The shot takes at most 10 bits of the field, because $T \le 1024$, so it is independent of the coefficients.
+
+$x$ is the word of the lane in the value step. For a span with value steps, $m$ is the largest integer with $q^m \le 2^{32}$. Row $t$ takes its $a_t$ from value step $\lfloor t/m \rfloor$. The first row of a step gets $a = \lfloor xq / 2^{64} \rfloor$ and leaves $x' = xq \bmod 2^{64}$ for the next one. The $m$ values of a word are the first $m$ digits of $x / 2^{64}$ in base $q$. Every combination of them has its probability within $2^{-64}$ of $q^{-m}$, so the values of one word are within $2^{-33}$ of uniform in total variation.
 
 In a first-event block, an event counts only if no event with a smaller $i$ in the same tile and block has the same source and shot.
 
@@ -165,11 +176,11 @@ The row of a shot is the sum mod $q$ of what its events add. Addition commutes, 
 
 ### 6. What is fixed when
 
-The constants 1024, $2^{19}$, $2^{20}$, $2^{14}$ and 64 and the sort keys can still change while no public sampler uses the engine. From the release that switches it on they are part of the seeded output.
+The constants 1024, $2^{19}$, $2^{20}$ and $2^{14}$, the bits of the field and the sort keys can still change while no public sampler uses the engine. From the release that switches it on they are part of the seeded output.
 
 ## Lists of fired mechanisms
 
-`return_fired` asks which mechanisms fired and what each of them drew. The events above do not say it. Equal sources are merged, and events that add nothing are left out, but a mechanism that fires and draws the zero element belongs in the list. A second draw adds what is missing. It reads the events of the first one and has its own words, $D = 3$. So it cannot change a row. Nothing of it is built yet.
+`return_fired` asks which mechanisms fired and what each of them drew. The events above do not say all of it. A mechanism of rank 1 leaves out the events that add nothing, but a mechanism that fires and draws the zero element belongs in the list. Generators that depend on each other can give one effect in several ways. A second draw adds what is missing. It reads the events of the first one and has its own words, $D = 3$. So it cannot change a row. Nothing of it is built yet.
 
 ### The law
 
@@ -177,12 +188,12 @@ Take a subgroup mechanism $m$ with probability $\pi_m$, rate $\lambda_m$ and $r$
 
 **Lemma 4.** Do the following for every shot.
 
-1. Every event of a source goes to one of the mechanisms that were merged into it, with probability equal to the mechanism's share of the rate. If the event added $h$, it gets coefficients that are uniform on $\varphi^{-1}(h)$.
+1. An event that added $h$ gets coefficients that are uniform on $\varphi^{-1}(h)$.
 2. Every mechanism whose sources leave out the zero element has more events, a Poisson number with mean $\lambda_m / |H|$. Each gets coefficients uniform on $K$.
 
 A mechanism is fired if it got at least one event, and its coefficients are the sum mod $q$ over its events. Then the mechanisms are independent, $m$ is fired with probability $\pi_m$, the coefficients of a fired mechanism are uniform on $\mathbb{Z}_q^r$, and the row of the shot is the sum of $\varphi(a)$ over the fired mechanisms.
 
-Proof. Give each pair $(m, a)$ its own source with rate $\lambda_m / q^r$. By Lemma 2 these are independent. A merged source of the first draw is the union of the pairs with one effect $h$ (a fixed row), with an effect on one line except 0 (a line), or with an effect in one group (a span). Given an event of the source, and given $h$, each pair with effect $h$ has probability in proportion to its rate. Mechanism $m$ has $|K|$ such pairs with equal rates, which is step 1. The pairs of $m$ with effect 0 have the total rate $|K| \lambda_m / q^r = \lambda_m / |H|$, and they are independent of all others, which is step 2. So all pairs have their right law, and $m$ has a Poisson number of events with mean $\lambda_m$, each uniform on $\mathbb{Z}_q^r$. Lemma 1 on the group $\mathbb{Z}_q^r$ gives $\pi_m$ and the uniform coefficients. The row is a sum of effects, and $\varphi$ is linear. $\square$
+Proof. Give each pair $(m, a)$ its own source with rate $\lambda_m / q^r$. By Lemma 2 these are independent. A source of the first draw is the union of the pairs of one mechanism with an effect in one group (a span), or with an effect in it other than 0 (a fixed row or a line). Given an event of the source, and given $h$, the $|K|$ pairs with effect $h$ have equal rates, so the coefficients are uniform on $\varphi^{-1}(h)$, which is step 1. The pairs of $m$ with effect 0 have the total rate $|K| \lambda_m / q^r = \lambda_m / |H|$, and they are independent of all others, which is step 2. So all pairs have their right law, and $m$ has a Poisson number of events with mean $\lambda_m$, each uniform on $\mathbb{Z}_q^r$. Lemma 1 on the group $\mathbb{Z}_q^r$ gives $\pi_m$ and the uniform coefficients. The row is a sum of effects, and $\varphi$ is linear. $\square$
 
 The number of fired mechanisms is then a sum of independent indicators with probabilities $\pi_m$, which is the law of `fault_count_distribution`.
 
@@ -199,8 +210,8 @@ A mechanism without any entry in its generators is not in the lists, as today. A
 The stream $D = 3$ has $B$ blocks of marks, one for each block of the first draw, and $B'$ blocks of zero events. In tile $j$ their pair numbers are $j(B + B') + b$ and $j(B + B') + B + b'$.
 
 - **Generators and solutions.** Go through the generators of a mechanism in order. One that is a combination of the basic ones before it is free, and the others are basic. $\varphi^{-1}(h)$ is one solution that uses basic generators only, plus $\sum_f c_f k_f$ over the free generators in order. $k_f$ has 1 at $f$ and minus the combination that makes $g_f$ at the basic ones. The $c_f$ are the values of the event's value words, as for a span.
-- **Marks of block $b$.** Event $i$ keeps its batch and lane. Each batch has one part step and then $V'$ value steps, and there is no count and no shot step. The part word picks the mechanism from a choice table of the rates that were added up, in model order. $V'$ is 1 or the largest number of value words that a mechanism of the block needs for its $c_f$, if that is more.
-- **Rows of tables with $h \ne 0$.** The first value word of the table's first event in the shot picks the row, from a choice table of the rows with effect $h$. First means the smallest pair of block and event number.
+- **Marks of block $b$.** Event $i$ keeps its batch and lane. Each batch has $V'$ value steps, and there is no part for the count or the shot. $V'$ is 1 for a block of tables, and otherwise the largest number of value words that a mechanism of the block needs for its $c_f$. Without free generators there is one solution, $V' = 0$ and nothing is drawn. This is the usual case, and at $q = 2$ the coefficients in the field are then the answer.
+- **Rows of tables with $h \ne 0$.** The value word of the table's first event in the shot picks the row, from a choice table of the rows with effect $h$. First means the smallest pair of block and event number.
 - **Zero events.** The sources are the mechanisms of step 2 with rate $\lfloor \lambda_m / |H| \rfloor$, and the tables with $z > 0$ and a generator entry. They are sorted by these keys: with a rate before one in every shot, mechanisms before tables, the number of value steps, model order. They are cut into blocks as in rule 2, and drawn as in rule 4 with $D = 3$. Their value words give the $c_f$, or pick the row from the table's rows without effect.
 
 ## Credit

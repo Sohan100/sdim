@@ -15,8 +15,10 @@ import numpy as np
 from ._poisson_rates import RATE_BITS
 
 _WORD = 1 << 64
-# The largest mean of a count table, in events: 1024 shots of a source with rate _poisson_rates.MAX_RATE.
-MAX_MEAN = 1 << 16
+# The largest mean of a count table, in events. A tile has at most 1024 shots. A mechanism without a table has a rate
+# of at most 53 ln 2 < 37. The probabilities of a table are multiples of 2**-1074, so 1 minus their sum is 0 or at
+# least 2**-1074, and its rate is at most 1074 ln 2 < 745.
+MAX_MEAN = 1 << 20
 
 
 class CountTable(NamedTuple):

@@ -2,13 +2,12 @@
 Rates of the noise events of a detector error model, as exact integers.
 
 A mechanism that adds a uniform element of a group H with probability pi has the law of a Poisson
-number of events with mean -ln(1 - pi), each adding its own uniform element of H. Independent
-mechanisms on one group add their means. `docs/noise-events.md` has the proof, the rate of every
-noise channel and the channels without a rate.
+number of events with mean -ln(1 - pi), each adding its own uniform element of H. `docs/noise-events.md` has
+the proof, the rate of every noise channel and the channels without a rate.
 
-`event_sources` turns a model into a list of `Source`s, one for every distinct thing an event can
-do. A rate is an integer in units of 2**-RATE_BITS. It is computed in integer arithmetic only, so it is
-the same on every platform.
+`event_sources` turns a model into a list of `Source`s, in most cases one for each mechanism. A rate is an
+integer in units of 2**-RATE_BITS. It is computed in integer arithmetic only, so it is the same on every
+platform.
 """
 
 from __future__ import annotations
@@ -28,13 +27,6 @@ _GUARD = _class_math._BITS - RATE_BITS
 # rows, by weight, and only the first event of the source in a shot counts.
 FIXED, LINE, SPAN, ONCE = range(4)
 
-# Equal sources are merged as long as their rate stays within this many events in a shot. One mechanism
-# has at most 53 ln 2 = 36.7 of them.
-MAX_RATE = 64 << RATE_BITS
-
-# At q = 2 a span of at most this many rows is written out as its non-zero elements.
-QUBIT_SPAN_ROWS = 4
-
 
 class Source(NamedTuple):
     """
@@ -45,7 +37,8 @@ class Source(NamedTuple):
         rate (int or None): Mean number of events in a shot, in units of 2**-RATE_BITS. None for a source
             that has exactly one event in every shot, which is always a SPAN or a ONCE source.
         rows (tuple): The rows, each a tuple of (target, value) pairs in increasing target order, with
-            values 1 .. q - 1. At prime q the rows of a source with several are in reduced row echelon form.
+            values 1 .. q - 1. They are independent at prime q: the first independent generators of a
+            mechanism at q = 2, and the reduced row echelon form of a span at q > 2 and of a table.
         choices (tuple): For ONCE the coefficients of the rows in each choice, as tuples. Empty otherwise.
         weights (tuple): For ONCE the weight of each choice, positive integers. Empty otherwise.
     """
@@ -175,7 +168,7 @@ def _add_row(into: dict, row: dict, factor: int, q: int) -> None:
 
 
 def _reduced_rows(rows: list, q: int) -> list:
-    """The reduced row echelon form of rows over a prime q, by increasing pivot: equal for equal spans."""
+    """The reduced row echelon form of rows over a prime q, by increasing pivot."""
     basis: dict = {}
     for row in rows:
         row = dict(row)
@@ -287,27 +280,39 @@ def _combination(rows: list, element: int) -> tuple:
 def _subgroup_sources(pi, generators: list, q: int, prime: bool) -> list:
     """The sources of a mechanism that adds a uniform combination of its generators with probability pi."""
     rate = subgroup_rate(pi)
-    rows = _reduced_rows(generators, q) if prime else [g for g in generators if g]
+    if q == 2:
+        rows = _independent_rows(generators)
+    else:
+        rows = _reduced_rows(generators, q) if prime else [g for g in generators if g]
     if rate == 0 or not rows:
         return []
-    if rate is None:
-        return [Source(SPAN, None, tuple(map(_frozen, rows)))]
-    if q == 2 and len(rows) <= QUBIT_SPAN_ROWS:
-        share = rate >> len(rows)
-        return [Source(FIXED, share, (_combination(rows, e),)) for e in range(1, 1 << len(rows))] if share else []
-    if len(rows) == 1:
+    if rate is not None and len(rows) == 1:
+        # Without the events that add zero.
         share = rate * (q - 1) // q
-        return [Source(LINE, share, (_frozen(rows[0]),))] if share else []
+        return [Source(FIXED if q == 2 else LINE, share, (_frozen(rows[0]),))] if share else []
     return [Source(SPAN, rate, tuple(map(_frozen, rows)))]
+
+
+def _independent_rows(rows: list) -> list:
+    """The rows mod 2 that are not a sum of rows before them."""
+    basis: dict = {}
+    out = []
+    for row in rows:
+        rest = dict(row)
+        while rest and min(rest) in basis:
+            _add_row(rest, basis[min(rest)], 1, 2)
+        if rest:
+            basis[min(rest)] = rest
+            out.append(row)
+    return out
 
 
 def event_sources(dem) -> list:
     """
     The sources of noise events of a detector error model.
 
-    Sources of one kind with the same rows are merged, and their rates add. When the sum would pass
-    MAX_RATE, a new source with the same rows starts, and later ones join it. ONCE sources and sources with
-    one event in every shot are never merged. The order is that of first appearance in the model.
+    Every mechanism has its own sources, in the order of the model: one for each mechanism without a table and for
+    each first-event table, and one for each row of a table with rates.
 
     Args:
         dem (sdim.dem.DetectorErrorModel): An exact model.
@@ -321,7 +326,6 @@ def event_sources(dem) -> list:
     q = int(dem.dimension)
     prime = isprime(q)
     out: list = []
-    latest: dict = {}
     for mechanism in dem.mechanisms:
         generators = []
         for generator in mechanism.generators:
@@ -329,18 +333,7 @@ def event_sources(dem) -> list:
             _add_row(row, generator, 1, q)
             generators.append(row)
         if mechanism.table is not None:
-            sources = _table_sources(mechanism, generators, q, prime)
+            out += _table_sources(mechanism, generators, q, prime)
         else:
-            sources = _subgroup_sources(mechanism.probability, generators, q, prime)
-        for source in sources:
-            if source.kind == ONCE or source.rate is None:
-                out.append(source)
-                continue
-            key = (source.kind, source.rows)
-            at = latest.get(key)
-            if at is not None and out[at].rate + source.rate <= MAX_RATE:
-                out[at] = out[at]._replace(rate=out[at].rate + source.rate)
-            else:
-                latest[key] = len(out)
-                out.append(source)
+            out += _subgroup_sources(mechanism.probability, generators, q, prime)
     return out

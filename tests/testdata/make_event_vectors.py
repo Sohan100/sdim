@@ -23,7 +23,7 @@ DIMENSIONS = (2, 3, 5, 65537, 2147483629)
 
 
 def mixed_model(q):
-    """Every kind of source: merged lines, spans of rank 1 to 5, tables, sure events and rows of many sizes."""
+    """Every kind of source: equal lines, spans of rank 1 to 5, tables, sure events and rows of many sizes."""
     a, b = q - 1, max(1, q // 3)
     rates = PauliTable(2, [(1, 0), (0, 1), (1, 1)], [0.02, 0.03, 0.01])
     no_rates = PauliTable(4, [(1, 0, 0, 0), (a, 0, 0, 1), (0, b, 1, 0), (0, 0, 0, 1)], [0.05, 0.1, 0.02, 0.04])

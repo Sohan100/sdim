@@ -55,19 +55,27 @@ def choose(table, word):
     return cell if word & (1 << rest) - 1 < int(table.threshold[cell]) else int(table.alias[cell])
 
 
-def sort_key(source):
-    entries = sum(map(len, source.rows))
-    rank = len(source.rows) if source.kind in (SPAN, ONCE) else 0
-    return (source.rate is None, source.kind, rank, plan.size_class(entries), min(t for row in source.rows for t, _ in row))
+def in_field(source, q):
+    """Whether the coefficients of a span are in the field of the shot."""
+    return q == 2 and source.kind == SPAN and len(source.rows) <= plan.FIELD_ROWS
 
 
-def blocks(sources, shots):
+def sort_key(source, q):
+    targets = [t for row in source.rows for t, _ in row]
+    if in_field(source, q):
+        rank, entries = 0, len(set(targets))
+    else:
+        rank, entries = len(source.rows) if source.kind in (SPAN, ONCE) else 0, len(targets)
+    return (source.rate is None, source.kind, rank, plan.size_class(entries), min(targets))
+
+
+def blocks(sources, shots, q):
     """The sources in blocks, as a list of lists."""
     out = []
     last = None
     mean = 0
-    for source in sorted(sources, key=sort_key):
-        key = sort_key(source)[:4]
+    for source in sorted(sources, key=lambda source: sort_key(source, q)):
+        key = sort_key(source, q)[:4]
         rate = source.rate or 0
         if (key != last or source.rate is None or len(out[-1]) == plan.MAX_BLOCK_WORK // shots
                 or (mean + rate) * shots > plan.MAX_BLOCK_EVENTS << RATE_BITS):
@@ -80,15 +88,19 @@ def blocks(sources, shots):
 
 
 def value_steps(source, q):
+    if in_field(source, q):
+        return 0
     if source.kind == SPAN:
         return -(-len(source.rows) // plan.values_per_word(q))
     return 0 if source.kind == FIXED else 1
 
 
-def coefficients(source, words, q):
-    """The factor of each row of the source, from the words of the event's value steps."""
+def coefficients(source, field, words, q):
+    """The factor of each row of the source, from the field of the shot and the words of the event's value steps."""
     if source.kind == FIXED:
         return [1]
+    if in_field(source, q):
+        return [field >> plan.COEFFICIENT_BIT + t & 1 for t in range(len(source.rows))]
     if source.kind == LINE:
         return [1 + (words[0] * (q - 1) >> 64)]
     if source.kind == ONCE:
@@ -122,20 +134,21 @@ def events(block, generator, shots, q):
         picks = generator.step()
         values = [generator.step() for _ in range(steps)]
         for lane in range(min(8, n - i)):
-            shot = i + lane if every else (where[lane] >> 16 * (batch % 4) & 0xFFFF) % shots
+            field = where[lane] >> 16 * (batch % 4) & 0xFFFF
+            shot = i + lane if every else field % shots
             index = 0 if every else choose(table, picks[lane])
             if block[index].kind == ONCE:
                 if (index, shot) in seen:
                     continue
                 seen.add((index, shot))
-            yield block[index], shot, coefficients(block[index], [v[lane] for v in values], q)
+            yield block[index], shot, coefficients(block[index], field, [v[lane] for v in values], q)
 
 
 def tile(sources, key, stream, number, n, q):
     """The rows of one tile."""
     shots = plan.tile_shots(n, q)
     out = [[0] * n for _ in range(shots)]
-    parts = blocks(sources, shots)
+    parts = blocks(sources, shots, q)
     for b, block in enumerate(parts):
         pair = number * len(parts) + b
         assert pair < plan.MAX_PAIRS

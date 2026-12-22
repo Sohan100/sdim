@@ -15,13 +15,15 @@ import numpy as np
 from . import _poisson_plan as rules
 from ._lazy_jit import _kernel, njit, thread_count
 from ._poisson_build import (B_BITS, B_CELL, B_COUNT, B_ENTRY, B_EVERY, B_FIRST, B_KIND, B_RANK, B_ROOM, B_ROW,
-                             B_THRESHOLD, B_VALUES, B_WIDTH, C_BITS, C_CELL, C_FACTOR, C_WIDTH, GUIDE_BITS, build_plan)
+                             B_THRESHOLD, B_VALUES, B_WIDTH, C_BITS, C_CELL, C_FACTOR, C_WIDTH, GUIDE_BITS, MASK_BITS,
+                             build_plan)
 from ._poisson_rates import FIXED, LINE, ONCE
 
 _LANES = rules.LANES
 _BATCHES = rules.BATCHES
 # Words are made this many groups of batches at a time.
 _GROUPS = 16
+_COEFFICIENT_BIT = rules.COEFFICIENT_BIT
 
 
 @njit(inline="always")
@@ -101,8 +103,9 @@ def _add_scaled(out, base, factor, first, last, entry, q, nprime):
     """out[base + target] += factor * value mod q for a run of entries. At odd q the values are in Montgomery form."""
     mask = np.uint64(0xFFFFFFFF)
     shift = np.uint64(32)
-    for e in range(first, last):
-        x = np.uint64(entry[e])
+    start = np.uint64(first)
+    for k in range(last - first):
+        x = np.uint64(entry[start + np.uint64(k)])
         t = factor * (x >> shift)
         if nprime:
             t = (t + ((t & mask) * nprime & mask) * q) >> shift
@@ -121,8 +124,47 @@ def _add_scaled(out, base, factor, first, last, entry, q, nprime):
 def _flip(out, base, first, last, entry):
     """Flips the bits of a run of entries in the packed row that starts at byte `base`."""
     for e in range(first, last):
-        t = np.uint64(entry[e])
+        t = np.uint64(entry[e]) >> np.uint64(MASK_BITS)
         out[base + (t >> np.uint64(3))] ^= np.uint8(1) << np.uint8(t & np.uint64(7))
+
+
+@njit(inline="always")
+def _flip_masks(out, entry, entry0, size, sources, bases, picks, n):
+    """
+    n events at q = 2. Source s has the entries entry0 + s * size + k for k < size. Event i flips the targets whose
+    mask has an odd number of bits in common with picks[i], which is below 1 << MASK_BITS.
+    """
+    one = np.uint64(1)
+    parity = np.uint64(0x6996)
+    seven = np.uint64(7)
+    start = np.uint64(entry0)
+    wide = np.uint64(size)
+    for i in range(n):
+        first = start + sources[i] * wide
+        pick = picks[i]
+        base = bases[i]
+        for k in range(size):
+            x = np.uint64(entry[first + np.uint64(k)])
+            bit = parity >> (x & pick) & one
+            out[base + (x >> np.uint64(MASK_BITS + 3))] ^= np.uint8(bit << (x >> np.uint64(MASK_BITS) & seven))
+
+
+@njit(nogil=True)
+def _flip_block(out, entry, entry0, size, sources, bases, picks, n):
+    """`_flip_masks` for any size. Not inlined, which gives faster code."""
+    # A loop of its own for each small size, so that the compiler can unroll it.
+    if size == 1:
+        _flip_masks(out, entry, entry0, 1, sources, bases, picks, n)
+    elif size == 2:
+        _flip_masks(out, entry, entry0, 2, sources, bases, picks, n)
+    elif size == 4:
+        _flip_masks(out, entry, entry0, 4, sources, bases, picks, n)
+    elif size == 6:
+        _flip_masks(out, entry, entry0, 6, sources, bases, picks, n)
+    elif size == 8:
+        _flip_masks(out, entry, entry0, 8, sources, bases, picks, n)
+    else:
+        _flip_masks(out, entry, entry0, size, sources, bases, picks, n)
 
 
 @_kernel(nogil=True)
@@ -155,8 +197,10 @@ def _draw_tiles(first_tile, n_tiles, start, gamma, stream, q, shots, stride, per
         longest = max(longest, blocks[b, B_VALUES])
     words = np.empty(_LANES * _GROUPS * (1 + _BATCHES * (1 + longest)), dtype=np.uint64)
     shot_mask = np.uint64(shots - 1)
-    sources = np.empty(_GROUPS * _BATCHES * _LANES, dtype=np.int64)
+    row_mask = np.uint64((1 << MASK_BITS) - 1)
+    sources = np.empty(_GROUPS * _BATCHES * _LANES, dtype=np.uint64)
     bases = np.empty(_GROUPS * _BATCHES * _LANES, dtype=np.uint64)
+    picks = np.empty(_GROUPS * _BATCHES * _LANES, dtype=np.uint64)
     wide = np.uint64(stride)
     total = 0
     for j in range(n_tiles):
@@ -197,6 +241,8 @@ def _draw_tiles(first_tile, n_tiles, start, gamma, stream, q, shots, stride, per
                 state[3, 0] = kept3
             steps = blocks[b, B_VALUES]
             group = 1 + _BATCHES * (1 + steps)
+            group_words = np.uint64(8 * group)
+            batch_words = np.uint64(8 * (1 + steps))
             source0 = blocks[b, B_FIRST]
             row0 = blocks[b, B_ROW]
             rank = blocks[b, B_RANK]
@@ -205,42 +251,44 @@ def _draw_tiles(first_tile, n_tiles, start, gamma, stream, q, shots, stride, per
             cell0 = np.uint64(blocks[b, B_CELL])
             rest = np.uint64(63) if every else np.uint64(64 - blocks[b, B_BITS])
             low = (one << rest) - one
+            # A fixed row is always taken.
+            first_row = one if kind == FIXED else np.uint64(0)
             stamp += 1
             done = 0
             while done < n:
                 now = min(n - done, _GROUPS * _BATCHES * _LANES)
                 _fill_words(state, words, (now + _BATCHES * _LANES - 1) // (_BATCHES * _LANES) * group, lanes)
-                # Which source of the block, and where the row of the shot starts.
+                # Which source of the block, where the row of the shot starts, and the coefficients in the field.
                 if every:
                     for i in range(now):
                         sources[i] = 0
                         bases[i] = tile_base + np.uint64(done + i) * wide
+                        field = words[8 * (i >> 5) * group + (i & 7)] >> np.uint64(16 * ((i >> 3) & 3))
+                        picks[i] = field >> np.uint64(_COEFFICIENT_BIT) & row_mask
                 else:
+                    # With unsigned indices numba need not look for negative ones.
                     for i in range(now):
-                        lane = i & 7
-                        batch = (i >> 3) & 3
-                        g = (i >> 5) * group
-                        shot = (words[8 * g + lane] >> np.uint64(16 * batch)) & shot_mask
-                        x = words[8 * (g + 1 + batch * (1 + steps)) + lane]
+                        event = np.uint64(i)
+                        lane = event & np.uint64(7)
+                        batch = (event >> np.uint64(3)) & np.uint64(3)
+                        at = (event >> np.uint64(5)) * group_words + lane
+                        field = words[at] >> (batch << np.uint64(4))
+                        x = words[at + np.uint64(8) + batch * batch_words]
                         cell = x >> rest
                         other = cells[cell0 + cell, 1]
-                        sources[i] = np.int64(cell if (x & low) < cells[cell0 + cell, 0] else other)
-                        bases[i] = tile_base + shot * wide
-                if kind == FIXED:
-                    if size:
-                        for i in range(now):
-                            e = entry0 + sources[i] * size
-                            _flip(out, bases[i], e, e + size, entry)
-                    else:
-                        for i in range(now):
-                            r = row0 + sources[i]
-                            _flip(out, bases[i], entries[r], entries[r + 1], entry)
+                        sources[i] = cell if (x & low) < cells[cell0 + cell, 0] else other
+                        bases[i] = tile_base + (field & shot_mask) * wide
+                        picks[i] = field >> np.uint64(_COEFFICIENT_BIT) & row_mask | first_row
+                if q == 2 and size:
+                    _flip_block(out, entry, entry0, size, sources, bases, picks, now)
                     done += now
                     continue
                 for i in range(now):
-                    s = sources[i]
+                    s = np.int64(sources[i])
                     base = bases[i]
-                    at = 8 * ((i >> 5) * group + 2 + ((i >> 3) & 3) * (1 + steps)) + (i & 7)
+                    event = np.uint64(i)
+                    at = (event >> np.uint64(5)) * group_words + (event & np.uint64(7)) + np.uint64(16)
+                    at += (event >> np.uint64(3) & np.uint64(3)) * batch_words
                     if kind == LINE:
                         a = one + _high(words[at], qu - one)
                         if size:
@@ -268,7 +316,7 @@ def _draw_tiles(first_tile, n_tiles, start, gamma, stream, q, shots, stride, per
                             a = factors[f + p]
                         else:
                             if p % per_word == 0:
-                                x = words[at + 8 * (p // per_word)]
+                                x = words[at + np.uint64(8 * (p // per_word))]
                             a = _high(x, qu)
                             x = x * qu
                         if a == 0:

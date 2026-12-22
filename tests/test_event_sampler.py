@@ -11,7 +11,7 @@ from sdim import _poisson_plan as plan
 from sdim import _poisson_rates as rates
 from sdim._poisson_kernel import EventStream
 from sdim._poisson_tables import choice_table, count_table
-from sdim.dem import DetectorErrorModel, ErrorMechanism, _block_states, _stream_key
+from sdim.dem import DetectorErrorModel, ErrorMechanism, PauliTable, _block_states, _stream_key
 
 from . import _law
 from . import _poisson_reference as reference
@@ -34,12 +34,12 @@ def test_the_stored_rows_cover_every_kind_of_source():
     for q in vectors.DIMENSIONS:
         sources = rates.event_sources(vectors.mixed_model(q))
         kinds = {(s.kind, s.rate is None) for s in sources}
-        few = {(rates.FIXED, False)} if q == 2 else {(rates.LINE, False)}
+        few = {(rates.FIXED if q == 2 else rates.LINE, False)}
         assert kinds == few | {(rates.SPAN, False), (rates.ONCE, False), (rates.SPAN, True), (rates.ONCE, True)}
         steps = {reference.value_steps(s, q) for s in sources if s.kind == rates.SPAN}
         assert max(steps) == (1 if q < 65537 else 5)
         assert any(plan.size_class(sum(map(len, s.rows))) > 8 for s in sources)
-        full = reference.blocks(rates.event_sources(vectors.full_model(q)), 1024)
+        full = reference.blocks(rates.event_sources(vectors.full_model(q)), 1024, q)
         assert max(1024 * s.rate >> rates.RATE_BITS for b in full for s in b if len(b) == 1) > plan.MAX_BLOCK_EVENTS
 
 
@@ -49,7 +49,9 @@ def test_tile_sizes():
     assert [plan.tile_shots(1000, q) for q in (3, 256, 257, 65536, 65537)] == [512, 512, 256, 256, 128]
     assert [plan.values_per_word(q) for q in (2, 3, 5, 7, 256, 257, 65536, 65537, 2147483629)] == \
         [32, 20, 13, 11, 4, 3, 2, 1, 1]
-    assert [plan.size_class(k) for k in (1, 2, 3, 4, 5, 8, 9, 16, 17)] == [1, 2, 3, 4, 8, 8, 16, 16, 32]
+    assert [plan.size_class(k) for k in (1, 2, 3, 4, 5, 7, 8, 9, 16, 17)] == [1, 2, 4, 4, 6, 8, 8, 16, 16, 32]
+    # The coefficients of a span at q = 2 are bits of the field that the shot does not use.
+    assert plan.MAX_TILE_SHOTS <= 1 << plan.COEFFICIENT_BIT and plan.COEFFICIENT_BIT + plan.FIELD_ROWS <= 16
 
 
 def test_no_two_generators_share_a_state():
@@ -76,27 +78,38 @@ def test_the_reference_has_the_law_of_the_model(q):
     assert _law.chi_square_test(rows, rows[:, :0], _law.dem_law(dem)).passed
 
 
-def _random_model(q, width, mechanisms, seed, hub=False):
-    """Mechanisms of one to three generators, many of them equal. With `hub` target 0 is in every one."""
+def _random_model(q, width, mechanisms, seed, most=3, tables=False):
+    """Mechanisms of one to `most` generators, with probabilities 0 and 1 among them, and tables if asked."""
     rng = random.Random(seed)
     out = []
-    for _ in range(mechanisms):
-        generators = []
-        for _ in range(rng.choice((1, 1, 2, 3))):
-            row = {t: rng.randrange(1, q) for t in rng.sample(range(width), rng.randint(1, 4))}
-            if hub:
-                row[0] = 1
-            generators.append(row)
-        out.append(ErrorMechanism(rng.choice((0.0, 0.001, 0.02, 0.3)), generators))
+    table = PauliTable(2, [(1, 0), (0, 1), (1, 1)], [0.02, 0.03, 0.01])
+    for i in range(mechanisms):
+        n = rng.randint(1, most)
+        generators = [{t: rng.randrange(1, q) for t in rng.sample(range(width), rng.randint(1, 4))} for _ in range(n)]
+        if n > 2 and rng.random() < 0.3:
+            # Dependent generators and an empty one.
+            generators[1:3] = [dict(generators[0]), {}]
+        if tables and i % 5 == 0:
+            out.append(ErrorMechanism(table.probability, (generators * 2)[:2], table=table))
+        else:
+            out.append(ErrorMechanism(rng.choice((0.0, 1e-40, 0.001, 0.02, 0.3, 1.0)), generators))
     return DetectorErrorModel(q, width - 1, 1, out)
 
 
 def _same_sources(dem):
-    q = dem.dimension
+    q, width = dem.dimension, dem.num_detectors + dem.num_observables
     fast = build._prime_sources(dem, q)
-    plain = build._listed_sources(rates.event_sources(dem), dem.num_detectors + dem.num_observables)
-    for name in ("kind", "every", "rate", "rows", "entries", "target", "value"):
+    plain = build._listed_sources(rates.event_sources(dem), q, width)
+    names = ["kind", "every", "rate", "rank"]
+    names += ["mask_ptr"] if q == 2 else []
+    names += ["rows", "entries", "target", "value"] if fast.rows is not None else []
+    for name in names:
         assert np.array_equal(getattr(fast, name), getattr(plain, name)), name
+    if q == 2:
+        # The entries of a source can come in any order.
+        source = np.repeat(np.arange(len(fast.kind)), np.diff(fast.mask_ptr))
+        got, expected = (e[np.lexsort((e, source))] for e in (fast.mask_entry, plain.mask_entry))
+        assert np.array_equal(got, expected)
     assert [fast.sets[i] if i >= 0 else None for i in fast.choice] == \
         [plain.sets[i] if i >= 0 else None for i in plain.choice]
     return fast
@@ -107,21 +120,29 @@ def test_the_builder_gives_the_sources_of_the_stored_models(case):
     _same_sources(vectors.MODELS[case["model"]][0](case["q"]))
 
 
-@pytest.mark.parametrize("hub", [False, True])
+@pytest.mark.parametrize("most, tables", [(1, False), (4, False), (7, False), (4, True)])
 @pytest.mark.parametrize("q", [2, 3, 5, 7, 65537, 2147483629])
-def test_the_builder_merges_as_the_definition(q, hub):
-    # Few targets give many equal sources. Many targets, all with target 0, fill the slots of that target.
-    few = _same_sources(_random_model(2 if q == 2 else 3, 6, 400, q, hub))
-    assert len(few.kind) < 400
-    many = _same_sources(_random_model(q, 300, 400, q + 1, hub))
-    assert len(many.kind) > 250
+def test_the_builder_gives_the_sources_of_random_models(q, most, tables):
+    for width in (6, 300):
+        made = _same_sources(_random_model(q, width, 400, q + most, most, tables))
+        assert len(made.kind) > 200
+        # The short way at q = 2 is for few generators and no tables.
+        assert (made.rows is None) == (q == 2 and most <= 4 and not tables)
+
+
+@pytest.mark.parametrize("most, tables", [(4, False), (7, True)])
+@pytest.mark.parametrize("q", [2, 3])
+def test_the_kernel_equals_the_reference_on_random_models(q, most, tables):
+    dem = _random_model(q, 30, 60, 5, most, tables)
+    got = EventStream(dem, 4).rows(300)
+    assert got.tolist() == [list(row) for row in reference.rows(dem, 4, 300)]
 
 
 @pytest.mark.parametrize("q", [2, 3])
 def test_the_plan_has_the_tables_of_the_definition(q):
-    dem = _random_model(q, 40, 300, 11)
+    dem = _random_model(q, 40, 300, 11, 6, True)
     made = build.build_plan(dem)
-    expected = reference.blocks(rates.event_sources(dem), made.shots)
+    expected = reference.blocks(rates.event_sources(dem), made.shots, q)
     assert len(made.blocks) == len(expected)
     for row, block in zip(made.blocks, expected):
         if row[build.B_EVERY]:
@@ -181,6 +202,15 @@ def test_the_kernel_equals_the_reference_at_other_dimensions(q):
                                        ErrorMechanism(1.0, [{2: 1, 3: 1}])])
     got = EventStream(dem, 4).rows(1500)
     assert got.tolist() == [list(row) for row in reference.rows(dem, 4, 1500)]
+
+
+def test_a_table_with_a_sum_close_to_one():
+    """1 minus the sum is 2**-106, so the rate is 73.5, above that of any other mechanism."""
+    table = PauliTable(2, [(1, 0), (0, 1)], [1.0 - 2.0 ** -53, 2.0 ** -53 - 2.0 ** -106])
+    dem = DetectorErrorModel(3, 2, 0, [ErrorMechanism(1.0, [{0: 1}, {1: 1}], table=table)])
+    source, = rates.event_sources(dem)
+    assert 73 << rates.RATE_BITS < source.rate < 74 << rates.RATE_BITS
+    assert (EventStream(dem, 1).rows(2000) == [1, 0]).all()
 
 
 def test_models_without_events():

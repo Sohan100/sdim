@@ -277,20 +277,32 @@ def test_independent_flips_written_as_a_table_have_no_joint_rate():
     assert rates.qubit_channel_rates(table) is None
 
 
-def test_equal_effects_are_merged():
-    q = 5
+@pytest.mark.parametrize("q", [2, 5])
+def test_every_mechanism_has_its_own_source(q):
     dem = DetectorErrorModel(q, 2, 0, [
-        ErrorMechanism(0.1, [{0: 1, 1: 2}]), ErrorMechanism(0.2, [{0: 3, 1: 1}]),      # one line
-        ErrorMechanism(0.1, [{0: 1}, {1: 1}]), ErrorMechanism(0.1, [{0: 1, 1: 1}, {1: 4}]),    # one plane
-        ErrorMechanism(0.1, [{0: 1}, {0: 2}]), ErrorMechanism(0.3, [{}]), ErrorMechanism(0.0, [{1: 1}]),
+        ErrorMechanism(0.1, [{0: 1, 1: 2}]), ErrorMechanism(0.2, [{0: 3, 1: 1}]),
+        ErrorMechanism(0.1, [{0: 1}, {1: 1}]), ErrorMechanism(0.1, [{0: 1, 1: 1}, {1: 4}]),
+        ErrorMechanism(0.1, [{0: 1}, {0: 3}]), ErrorMechanism(0.3, [{}]), ErrorMechanism(0.0, [{1: 1}]),
         ErrorMechanism(1.0, [{1: 1}]), ErrorMechanism(1.0, [{1: 1}])])
     sources = rates.event_sources(dem)
-    assert [s.kind for s in sources] == [rates.LINE, rates.SPAN, rates.LINE, rates.SPAN, rates.SPAN]
-    assert [s.rate is None for s in sources] == [False, False, False, True, True]
-    assert sources[1].rate == 2 * rates.subgroup_rate(0.1)
-    assert sources[0].rate == rates.subgroup_rate(0.1) * 4 // 5 + rates.subgroup_rate(0.2) * 4 // 5
+    one = rates.FIXED if q == 2 else rates.LINE
+    # {1: 4} is empty at q = 2.
+    fourth = one if q == 2 else rates.SPAN
+    assert [s.kind for s in sources] == [one, one, rates.SPAN, fourth, one, rates.SPAN, rates.SPAN]
+    assert [s.rate is None for s in sources] == [False] * 5 + [True] * 2
+    assert sources[2].rate == rates.subgroup_rate(0.1)
+    assert [s.rate for s in sources[:2]] == [rates.subgroup_rate(p) * (q - 1) // q for p in (0.1, 0.2)]
     law = _event_law(sources, q, 2)
     assert np.abs(law - _law.dem_law(dem)).max() < 1e-13
+
+
+def test_the_rows_at_two_are_the_first_independent_generators():
+    a, b, c = {0: 1, 5: 1}, {3: 1, 5: 1}, {1: 1}
+    both = {0: 1, 3: 1}
+    dem = DetectorErrorModel(2, 6, 0, [ErrorMechanism(0.1, [b, a, both, c]), ErrorMechanism(0.1, [both, both, a, b]),
+                                       ErrorMechanism(0.1, [{2: 2}, c, c])])
+    frozen = [tuple(tuple(sorted(row.items())) for row in rows) for rows in ([b, a, c], [both, a], [c])]
+    assert [s.rows for s in rates.event_sources(dem)] == frozen
 
 
 @pytest.mark.parametrize("q", [2, 3])
@@ -306,14 +318,14 @@ def test_only_spans_and_first_events_happen_in_every_shot(q):
     assert source.kind == rates.ONCE and source.rate is None and source.weights == (1, 3)
 
 
-def test_merging_stops_at_the_largest_rate():
+def test_the_largest_rate_of_a_mechanism():
     top = 1.0 - 2.0 ** -53
     for q, kind in ((2, rates.FIXED), (3, rates.LINE)):
         dem = DetectorErrorModel(q, 1, 0, [ErrorMechanism(top, [{0: 1}]) for _ in range(10)])
         sources = rates.event_sources(dem)
-        assert len(sources) > 1 and all(s.kind == kind and s.rate <= rates.MAX_RATE for s in sources)
+        assert len(sources) == 10 and all(s.kind == kind for s in sources)
         share = rates.subgroup_rate(top) * (q - 1) // q
-        assert sum(s.rate for s in sources) == 10 * share
+        assert all(s.rate == share < 37 << rates.RATE_BITS for s in sources)
 
 
 def test_a_table_above_one_is_refused():
@@ -328,4 +340,4 @@ def test_the_number_of_sources_does_not_grow_with_q(q):
     noise = [("N1", (0,), dict(noise_channel="d", prob=0.05)), ("N2", (0, 2), dict(prob=0.03)),
              ("N1", (2,), dict(noise_channel="f", prob=0.1)), ("N1", (2,), dict(pauli_probs={"X": 0.1}))]
     sources = rates.event_sources(DetectorErrorModel.from_circuit(_circuit(q, *noise)))
-    assert len(sources) == (15 if q == 2 else 4)
+    assert len(sources) == 4

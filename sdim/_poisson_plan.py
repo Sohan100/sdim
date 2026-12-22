@@ -19,6 +19,10 @@ LANES = 8
 BATCHES = 4
 # A pair of a tile and a block has a number below this.
 MAX_PAIRS = 1 << 56
+# The shot of an event is in the low bits of a field of 16 bits. At q = 2 the bits from COEFFICIENT_BIT on are the
+# coefficients of a span with at most FIELD_ROWS rows.
+COEFFICIENT_BIT = 12
+FIELD_ROWS = 4
 # The values of one word have at most 2**VALUE_BITS joint outcomes (but one value always fits).
 VALUE_BITS = 32
 # The streams of the seeding sequence: rows from a model, frame rows, T-gate circuits, fired lists.
@@ -52,5 +56,7 @@ def values_per_word(q: int) -> int:
 
 
 def size_class(entries: int) -> int:
-    """The number of entries of a source, rounded up to 1, 2, 3, 4, 8, 16, 32, ..."""
-    return entries if entries <= 4 else 1 << (entries - 1).bit_length()
+    """The number of entries of a source, rounded up to 1, 2, 4, 6, 8, 16, 32, ..."""
+    if entries <= 8:
+        return entries + (entries & 1 if entries > 1 else 0)
+    return 1 << (entries - 1).bit_length()

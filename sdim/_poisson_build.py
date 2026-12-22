@@ -17,16 +17,17 @@ import numpy as np
 
 from . import _poisson_plan as rules
 from ._lazy_jit import _kernel, njit
-from ._poisson_rates import (FIXED, LINE, MAX_RATE, ONCE, QUBIT_SPAN_ROWS, RATE_BITS, SPAN, event_sources, once_rate,
-                             subgroup_rate, table_choices, table_rates)
-from ._poisson_tables import MAX_MEAN, CountTable, choice_table, count_table
+from ._poisson_rates import (FIXED, LINE, ONCE, RATE_BITS, SPAN, event_sources, once_rate, subgroup_rate,
+                             table_choices, table_rates)
+from ._poisson_tables import CountTable, choice_table, count_table
 from ._primes import isprime
 
 _LIMB = (1 << 64) - 1
 # The count of a block is looked up from the top GUIDE_BITS bits of its word, then by stepping. This is
 # a matter of speed only.
 GUIDE_BITS = 10
-_NEAR = 16
+# At q = 2 the low bits of an entry are a mask of the rows of its source that have the target.
+MASK_BITS = rules.FIELD_ROWS
 # The columns of EventPlan.blocks.
 (B_KIND, B_EVERY, B_VALUES, B_FIRST, B_BITS, B_CELL, B_COUNT, B_THRESHOLD, B_ROOM, B_RANK, B_ROW, B_WIDTH,
  B_ENTRY) = range(13)
@@ -46,15 +47,18 @@ class EventPlan(NamedTuple):
         blocks (np.ndarray): int64, one row for each block: kind, whether every shot has one event,
             value steps, first source, bits of its choice table, its first cell, smallest count, first count
             threshold, the largest number of events that the count table can give, rows of a source, first
-            row, entries of a source if all have the same number of at most 4 (else 0), and first entry.
+            row, entries of a source if all have the same number (else 0), and first entry.
         cells (np.ndarray): uint64, threshold and alias of each cell, side by side: the choice tables of
             all blocks, then those of all first-event sources.
         counts (np.ndarray): uint64, the count thresholds of all blocks.
         guide (np.ndarray): int32, 2**GUIDE_BITS for each block: the number of thresholds that are at most
             the smallest word with these top bits.
-        entries (np.ndarray): int64, the first entry of each row, and the number of entries.
-        entry (np.ndarray): The entries of all rows: the target as uint32 at q = 2. Otherwise uint64, with the
-            target in the low half and the value in the high half, times 2**32 mod q at odd q.
+        entries (np.ndarray): int64, the first entry of each row, and the end of the last one. At q = 2 only the
+            blocks without a number of entries have rows here.
+        entry (np.ndarray): The entries of all sources. At q = 2 the target times 16, plus the mask of the rows of
+            the source that have it, or 1 where the block has a list of rows. A source with fewer entries than
+            its block says has zeros at the end. Otherwise uint64, with the target in the low half and the value
+            in the high half, times 2**32 mod q at odd q.
         choice (np.ndarray): int64, for a first-event source the row of `choices` with its table, else -1.
         choices (np.ndarray): int64: bits, first cell, first factor and number of rows of each table.
         factors (np.ndarray): uint64, the coefficients of the rows, choice by choice.
@@ -75,17 +79,26 @@ class EventPlan(NamedTuple):
 
 
 class _Sources(NamedTuple):
-    """Sources in the order of the model. `sets` holds the (choices, weights) of each first-event table."""
+    """
+    Sources in the order of the model. `sets` holds the (choices, weights) of each first-event table.
+
+    At q = 2 a source with its coefficients in the field of the shot has its entries in `mask_entry` from
+    mask_ptr[s] to mask_ptr[s + 1], as in EventPlan. The other sources have none there. If every source is of
+    this kind, there may be no list of rows.
+    """
 
     kind: np.ndarray
     every: np.ndarray
     rate: np.ndarray
-    rows: np.ndarray
-    entries: np.ndarray
-    target: np.ndarray
-    value: np.ndarray
+    rank: np.ndarray
     choice: np.ndarray
     sets: list
+    rows: np.ndarray | None = None
+    entries: np.ndarray | None = None
+    target: np.ndarray | None = None
+    value: np.ndarray | None = None
+    mask_ptr: np.ndarray | None = None
+    mask_entry: np.ndarray | None = None
 
 
 def _limbs(rate: int) -> tuple:
@@ -101,7 +114,8 @@ def _from_limbs(limbs) -> int:
 def _reduce_mechanisms(n_gens, sizes, tgt, val, tabled, q, rank, col_ptr, cols, mat_ptr, mat, coord_ptr, coord, order,
                        work, original):
     """
-    The reduced row echelon form of the generators of each mechanism, over the prime q.
+    The reduced row echelon form of the generators of each mechanism, over the prime q. At q = 2 a mechanism
+    without a table keeps its first independent generators instead.
 
     cols[col_ptr[m]:col_ptr[m + 1]] are the targets of mechanism m, increasing, and mat has its rank[m] rows over
     them. For a table mechanism, coord has the response of each generator in terms of these rows.
@@ -164,8 +178,25 @@ def _reduce_mechanisms(n_gens, sizes, tgt, val, tabled, q, rank, col_ptr, cols, 
             for i in range(r * w):
                 original[i] = work[i]
         done = 0
+        if q == 2 and not tabled[m]:
+            # original gets the generators in echelon form, with their pivots in order[w:]. work keeps the
+            # generators themselves.
+            for g in range(r):
+                for i in range(w):
+                    original[done * w + i] = work[g * w + i]
+                for p in range(done):
+                    if original[done * w + order[w + p]]:
+                        for i in range(w):
+                            original[done * w + i] ^= original[p * w + i]
+                for i in range(w):
+                    if original[done * w + i]:
+                        order[w + done] = i
+                        for c in range(w):
+                            work[done * w + c] = work[g * w + c]
+                        done += 1
+                        break
         first_coord = nk
-        for c in range(w):
+        for c in range(w if q != 2 or tabled[m] else 0):
             if done == r:
                 break
             p = done
@@ -218,23 +249,15 @@ def _reduce_mechanisms(n_gens, sizes, tgt, val, tabled, q, rank, col_ptr, cols, 
 
 @_kernel(nogil=True)
 def _emit_sources(recipe, rank, col_ptr, cols, mat_ptr, mat, rec_ptr, rec_kind, rec_element, rec_rate, rec_every,
-                  rec_choice, limit, width, slots, kind, every, rate, rows, entries, target, value, choice, size):
+                  rec_choice, kind, every, rate, ranks, choice, rows, entries, target, value, size):
     """
-    The sources of all mechanisms in order, with equal ones merged. Entry x of the recipe of a mechanism says
-    what it adds: the sum of the rows in the bits of rec_element[x] for a FIXED source, else all rows.
-    size returns the numbers of sources, rows and entries.
-
-    `slots` is a hash table with open addressing. Equal sources are mostly close in the model and have the same
-    first target, so a source is first looked up in _NEAR slots that belong to this target, which are in the
-    cache. Only then come the slots after a place that depends on the whole source.
+    The sources of all mechanisms in order. Entry x of the recipe of a mechanism says what it adds: the sum of the
+    rows in the bits of rec_element[x] for a FIXED source, else all rows. size returns the numbers of sources,
+    rows and entries.
     """
-    mask = np.uint64(slots.shape[0] - 1)
-    share = np.uint64(1)
-    while np.int64(share) * 2 * width <= slots.shape[0]:
-        share = share * np.uint64(2)
     ns = 0
     nr = 0
-    ne = 0
+    e = 0
     for m in range(recipe.shape[0]):
         if recipe[m] < 0:
             continue
@@ -243,21 +266,24 @@ def _emit_sources(recipe, rank, col_ptr, cols, mat_ptr, mat, rec_ptr, rec_kind, 
         w = col_ptr[m + 1] - c0
         a0 = mat_ptr[m]
         for x in range(rec_ptr[recipe[m]], rec_ptr[recipe[m] + 1]):
-            k = rec_kind[x]
-            # Write the source behind the last one, and keep it if it is new.
-            e = ne
-            if k == FIXED:
+            kind[ns] = rec_kind[x]
+            every[ns] = rec_every[x]
+            choice[ns] = rec_choice[x]
+            for i in range(3):
+                rate[ns, i] = rec_rate[x, i]
+            if rec_kind[x] == FIXED:
                 element = rec_element[x]
-                # Without a branch on the bits, which follow no pattern. There is room for all w entries.
                 for c in range(w):
                     v = np.int64(0)
                     for p in range(r):
                         v ^= mat[a0 + p * w + c] & (element >> p)
-                    target[e] = cols[c0 + c]
-                    value[e] = 1
-                    e += v & 1
-                n_rows = 1
-                entries[nr + 1] = e
+                    if v & 1:
+                        target[e] = cols[c0 + c]
+                        value[e] = 1
+                        e += 1
+                nr += 1
+                entries[nr] = e
+                ranks[ns] = 1
             else:
                 for p in range(r):
                     for c in range(w):
@@ -266,67 +292,101 @@ def _emit_sources(recipe, rank, col_ptr, cols, mat_ptr, mat, rec_ptr, rec_kind, 
                             target[e] = cols[c0 + c]
                             value[e] = v
                             e += 1
-                    entries[nr + p + 1] = e
-                n_rows = r
-            merge = k != ONCE and not rec_every[x]
-            if merge:
-                h = np.uint64(k * 8 + n_rows)
-                for i in range(ne, e):
-                    h = (h ^ np.uint64(target[i])) * np.uint64(0x9E3779B97F4A7C15)
-                    h = (h ^ (h >> np.uint64(29)) ^ np.uint64(value[i])) * np.uint64(0xBF58476D1CE4E5B9)
-                h ^= h >> np.uint64(32)
-                near = np.uint64(target[ne]) * share
-                step = np.uint64(0)
-                slot = (near + (h & (share - np.uint64(1)))) & mask
-                found = False
-                while slots[slot] >= 0:
-                    s = slots[slot]
-                    # Equal kinds, numbers of rows and entries, row by row.
-                    if kind[s] == k and rows[s + 1] - rows[s] == n_rows:
-                        r0 = rows[s]
-                        same = True
-                        for p in range(n_rows + 1):
-                            if entries[r0 + p] - entries[r0] != entries[nr + p] - ne:
-                                same = False
-                                break
-                        if same:
-                            e0 = entries[r0]
-                            for i in range(e - ne):
-                                if target[e0 + i] != target[ne + i] or value[e0 + i] != value[ne + i]:
-                                    same = False
-                                    break
-                        if same:
-                            found = True
-                            break
-                    step += np.uint64(1)
-                    slot = (slot + np.uint64(1) if step != np.uint64(_NEAR) else h >> np.uint64(20)) & mask
-                if found:
-                    low = rate[s, 0] + rec_rate[x, 0]
-                    carry = np.uint64(1) if low < rate[s, 0] else np.uint64(0)
-                    middle = rate[s, 1] + rec_rate[x, 1]
-                    over = np.uint64(1) if middle < rate[s, 1] else np.uint64(0)
-                    middle += carry
-                    if middle < carry:
-                        over += np.uint64(1)
-                    high = rate[s, 2] + rec_rate[x, 2] + over
-                    if high < limit or (high == limit and middle == 0 and low == 0):
-                        rate[s, 0] = low
-                        rate[s, 1] = middle
-                        rate[s, 2] = high
-                        continue
-                slots[slot] = ns
-            kind[ns] = k
-            every[ns] = rec_every[x]
-            choice[ns] = rec_choice[x]
-            for i in range(3):
-                rate[ns, i] = rec_rate[x, i]
+                    nr += 1
+                    entries[nr] = e
+                ranks[ns] = r
             ns += 1
-            nr += n_rows
-            ne = e
             rows[ns] = nr
     size[0] = ns
     size[1] = nr
-    size[2] = ne
+    size[2] = e
+
+
+@_kernel(nogil=True)
+def _qubit_mechanisms(n_gens, sizes, tgt, val, least_rank, width, origin, rank, ptr, entry):
+    """
+    The sources of mechanisms with at most FIELD_ROWS generators at q = 2, in one pass, with the masks of
+    EventPlan.entry: one source for each mechanism m of rank at least least_rank[m] > 0. Returns the number of them.
+    """
+    seen = np.full(width, -1, dtype=np.int64)       # the last mechanism with the target
+    place = np.empty(width, dtype=np.int64)         # and the entry it has there
+    basis = np.empty(MASK_BITS, dtype=np.int64)
+    every_row = (1 << MASK_BITS) - 1
+    gen = 0
+    e = 0
+    ns = 0
+    end = 0
+    for m in range(n_gens.shape[0]):
+        r = n_gens[m]
+        begin = end
+        for g in range(r):
+            for _ in range(sizes[gen + g]):
+                t = tgt[e]
+                if val[e] & 1:
+                    if seen[t] != m:
+                        seen[t] = m
+                        place[t] = end
+                        entry[end] = t << MASK_BITS
+                        end += 1
+                    entry[place[t]] ^= 1 << g
+                e += 1
+        gen += r
+        # The masks are the columns of the generators. In echelon form their lowest bits are the first
+        # independent generators.
+        kept = 0
+        for p in range(r):
+            basis[p] = 0
+        for i in range(begin, end):
+            x = np.int64(entry[i]) & every_row
+            p = 0
+            while x:
+                while not x >> p & 1:
+                    p += 1
+                if basis[p] == 0:
+                    basis[p] = x
+                    kept += 1
+                    break
+                x ^= basis[p]
+        if kept < least_rank[m]:
+            end = begin
+            continue
+        if kept < r:
+            for i in range(begin, end):
+                x = np.int64(entry[i])
+                y = 0
+                k = 0
+                for p in range(r):
+                    if basis[p]:
+                        y |= (x >> p & 1) << k
+                        k += 1
+                entry[i] = x >> MASK_BITS << MASK_BITS | y
+        origin[ns] = m
+        rank[ns] = kept
+        ns += 1
+        ptr[ns] = end
+    return ns
+
+
+@_kernel(nogil=True)
+def _row_masks(kind, rows, entries, target, width, ptr, entry):
+    """Sets the masks of EventPlan.entry of the sources that have them, from lists of rows."""
+    seen = np.full(width, -1, dtype=np.int64)
+    place = np.empty(width, dtype=np.int64)
+    end = 0
+    for s in range(kind.shape[0]):
+        n = rows[s + 1] - rows[s]
+        if kind[s] == FIXED or (kind[s] == SPAN and n <= MASK_BITS):
+            for g in range(n):
+                for e in range(entries[rows[s] + g], entries[rows[s] + g + 1]):
+                    t = np.int64(target[e])
+                    if seen[t] != s:
+                        seen[t] = s
+                        place[t] = end
+                        entry[end] = t << MASK_BITS
+                        end += 1
+                    entry[place[t]] ^= 1 << g
+        ptr[s + 1] = end
+    return end
 
 
 def _recipes(dem, mech_prob, rank, table_of, tables, coord_ptr, coord, q: int) -> tuple:
@@ -355,12 +415,9 @@ def _recipes(dem, mech_prob, rank, table_of, tables, coord_ptr, coord, q: int) -
             rate, r = known[pair // span], pair % span
             if rate is None:
                 add(SPAN, 0, None)
-            elif q == 2 and r <= QUBIT_SPAN_ROWS:
-                for element in range(1, 1 << r) if rate >> r else ():
-                    add(FIXED, element, rate >> r)
             elif r == 1:
                 if rate * (q - 1) // q:
-                    add(LINE, 0, rate * (q - 1) // q)
+                    add(FIXED if q == 2 else LINE, 1, rate * (q - 1) // q)
             elif rate:
                 add(SPAN, 0, rate)
             ptr.append(len(kinds))
@@ -396,6 +453,9 @@ def _prime_sources(dem, q: int) -> _Sources:
     """`event_sources` at a prime q, as arrays."""
     mech_prob, n_gens, sizes, tgt, val = dem._flatten()
     n = len(n_gens)
+    width = dem.num_detectors + dem.num_observables
+    if q == 2 and n and n_gens.max() <= rules.FIELD_ROWS and all(m.table is None for m in dem.mechanisms):
+        return _qubit_sources(mech_prob, n_gens, sizes, tgt, val, width)
     table_of = np.full(n, -1, dtype=np.int64)
     tables: dict = {}
     for m, mechanism in enumerate(dem.mechanisms):
@@ -413,11 +473,10 @@ def _prime_sources(dem, q: int) -> _Sources:
     mat = np.empty(int(cells.sum()), dtype=np.int64)
     coord = np.empty(int((n_gens[tabled] ** 2).sum()), dtype=np.int64)
     _reduce_mechanisms(n_gens, sizes, tgt, val, tabled, q, rank, col_ptr, cols, mat_ptr, mat, coord_ptr, coord,
-                       np.empty(int(mech_ent.max(initial=0)) + 1, dtype=np.int64), np.empty(most, dtype=np.int64),
-                       np.empty(most, dtype=np.int64))
+                       np.empty(int((mech_ent + n_gens).max(initial=0)) + 1, dtype=np.int64),
+                       np.empty(most, dtype=np.int64), np.empty(most, dtype=np.int64))
     recipe, arrays, sets = _recipes(dem, mech_prob, rank, table_of, list(tables), coord_ptr, coord, q)
     rec_ptr, rec_kind = arrays[:2]
-    # Room for every source, as if none were merged.
     fixed = np.concatenate(([0], np.cumsum(rec_kind == FIXED)))[rec_ptr]
     fixed = np.diff(fixed)
     other = np.diff(rec_ptr) - fixed
@@ -425,64 +484,103 @@ def _prime_sources(dem, q: int) -> _Sources:
     used = recipe >= 0
     room = int(fixed[live].sum() + other[live].sum())
     room_rows = int(fixed[live].sum() + (other[live] * rank[used]).sum())
-    width = np.diff(col_ptr)[used]
-    room_entries = int((fixed[live] * width).sum() + (other[live] * rank[used] * width).sum())
-    # A source is written behind the last one before it is known to be new.
-    target_type = np.int32 if dem.num_detectors + dem.num_observables <= 1 << 31 else np.int64
-    out = (np.empty(room, dtype=np.int64), np.empty(room, dtype=np.bool_), np.empty((room, 3), dtype=np.uint64),
-           np.zeros(room + 1, dtype=np.int64), np.zeros(room_rows + 1, dtype=np.int64),
-           np.empty(room_entries, dtype=target_type), np.empty(room_entries, dtype=np.uint64),
-           np.empty(room, dtype=np.int64))
+    columns = np.diff(col_ptr)[used]
+    room_entries = int((fixed[live] * columns).sum() + (other[live] * rank[used] * columns).sum())
+    target_type = np.int32 if width <= 1 << 31 else np.int64
+    each = (np.empty(room, dtype=np.int64), np.empty(room, dtype=np.bool_), np.empty((room, 3), dtype=np.uint64),
+            np.empty(room, dtype=np.int64), np.empty(room, dtype=np.int64))
+    lists = (np.zeros(room + 1, dtype=np.int64), np.zeros(room_rows + 1, dtype=np.int64),
+             np.empty(room_entries, dtype=target_type), np.empty(room_entries, dtype=np.uint64))
     size = np.zeros(3, dtype=np.int64)
-    slots = np.full(1 << max(4, (2 * room).bit_length()), -1, dtype=np.int64)
-    _emit_sources(recipe, rank, col_ptr, cols, mat_ptr, mat, *arrays, np.uint64(MAX_RATE >> 128),
-                  max(1, dem.num_detectors + dem.num_observables), slots, *out, size)
+    _emit_sources(recipe, rank, col_ptr, cols, mat_ptr, mat, *arrays, *each, *lists, size)
     ns, nr, ne = size.tolist()
-    kind, every, rate, rows, entries, target, value, choice = out
-    return _Sources(kind[:ns], every[:ns], rate[:ns], rows[:ns + 1], entries[:nr + 1], target[:ne], value[:ne],
-                    choice[:ns], sets)
+    rows, entries, target, value = lists
+    return _with_masks(_Sources(*(a[:ns] for a in each), sets, rows[:ns + 1], entries[:nr + 1], target[:ne],
+                                value[:ne]), q, width)
 
 
-def _listed_sources(sources: list, width: int) -> _Sources:
+def _mask_type(width: int):
+    return np.uint32 if width <= 1 << 32 - MASK_BITS else np.uint64
+
+
+def _with_masks(source: _Sources, q: int, width: int) -> _Sources:
+    if q != 2:
+        return source
+    ptr = np.zeros(len(source.kind) + 1, dtype=np.int64)
+    entry = np.empty(len(source.target), dtype=_mask_type(width))
+    end = _row_masks(source.kind, source.rows, source.entries, source.target, width, ptr, entry)
+    return source._replace(mask_ptr=ptr, mask_entry=entry[:end])
+
+
+def _qubit_sources(mech_prob, n_gens, sizes, tgt, val, width: int) -> _Sources:
+    """The sources of a model at q = 2 without tables and without a mechanism of more than FIELD_ROWS generators."""
+    n = len(n_gens)
+    origin, rank, ptr = np.empty(n, dtype=np.int64), np.empty(n, dtype=np.int64), np.zeros(n + 1, dtype=np.int64)
+    entry = np.empty(len(tgt), dtype=_mask_type(width))
+    probabilities, which = np.unique(mech_prob, return_inverse=True)
+    rates = [subgroup_rate(p) for p in probabilities.tolist()]
+    # A rate of 0 gives no source. Half of a rate of 1 is 0.
+    least = np.array([1 if r is None or r > 1 else 2 if r else MASK_BITS + 1 for r in rates], dtype=np.int64)[which]
+    ns = _qubit_mechanisms(n_gens, sizes, tgt, val, least, width, origin, rank, ptr, entry)
+    which, rank = which[origin[:ns]], rank[:ns]
+    # A source of one row leaves out the events that add zero, except where every shot has one.
+    fixed = np.array([r is not None for r in rates], dtype=np.bool_)[which] & (rank == 1)
+    limbs = np.array([_limbs(r or 0) + _limbs((r or 0) >> 1) for r in rates], dtype=np.uint64).reshape(-1, 2, 3)
+    return _Sources(np.where(fixed, FIXED, SPAN), ~fixed & np.array([r is None for r in rates], dtype=np.bool_)[which],
+                    limbs[which, fixed.astype(np.int64)], rank, np.full(ns, -1, dtype=np.int64), [],
+                    mask_ptr=ptr[:ns + 1], mask_entry=entry[:ptr[ns]])
+
+
+def _listed_sources(sources: list, q: int, width: int) -> _Sources:
     """The arrays of a list of `Source`s."""
     rows = [row for s in sources for row in s.rows]
     pairs = [pair for row in rows for pair in row]
     sets: dict = {}
     choice = [sets.setdefault((s.choices, s.weights), len(sets)) if s.kind == ONCE else -1 for s in sources]
-    return _Sources(np.array([s.kind for s in sources], dtype=np.int64),
-                    np.array([s.rate is None for s in sources], dtype=np.bool_),
-                    np.array([_limbs(s.rate or 0) for s in sources], dtype=np.uint64).reshape(-1, 3),
-                    np.cumsum([0] + [len(s.rows) for s in sources], dtype=np.int64),
-                    np.cumsum([0] + [len(row) for row in rows], dtype=np.int64),
-                    np.array([t for t, _ in pairs], dtype=np.int32 if width <= 1 << 31 else np.int64),
-                    np.array([v for _, v in pairs], dtype=np.uint64), np.array(choice, dtype=np.int64), list(sets))
+    listed = _Sources(np.array([s.kind for s in sources], dtype=np.int64),
+                      np.array([s.rate is None for s in sources], dtype=np.bool_),
+                      np.array([_limbs(s.rate or 0) for s in sources], dtype=np.uint64).reshape(-1, 3),
+                      np.array([len(s.rows) for s in sources], dtype=np.int64), np.array(choice, dtype=np.int64),
+                      list(sets), np.cumsum([0] + [len(s.rows) for s in sources], dtype=np.int64),
+                      np.cumsum([0] + [len(row) for row in rows], dtype=np.int64),
+                      np.array([t for t, _ in pairs], dtype=np.int32 if width <= 1 << 31 else np.int64),
+                      np.array([v for _, v in pairs], dtype=np.uint64))
+    return _with_masks(listed, q, width)
 
 
 @_kernel(nogil=True)
-def _source_keys(kind, every, rows, entries, target, keys, targets):
-    """Keys 1 to 4 of the order of the sources, as one number, and key 5."""
+def _source_keys(kind, every, rank, ptr, items, lists, shift, keys, targets):
+    """
+    Keys 1 to 4 of the order of the sources, as one number, and key 5. The targets of source s are items[i] >> shift
+    for i from ptr[s] to ptr[s + 1]. A source without any is left
+    alone. At q > 2 every span has a list of rows, and `lists` is set.
+    """
     for s in range(kind.shape[0]):
-        first = entries[rows[s]]
-        last = entries[rows[s + 1]]
-        n = last - first
-        size = n
-        if n > 4:
-            size = 5
-            room = 8
+        n = ptr[s + 1] - ptr[s]
+        if n == 0:
+            continue
+        # rules.size_class, with 9, 10, ... for 16, 32, ...
+        size = n + (n & 1 if n > 1 else 0)
+        if n > 8:
+            size = 9
+            room = 16
             while room < n:
                 room *= 2
                 size += 1
-        rank = rows[s + 1] - rows[s] if kind[s] == SPAN or kind[s] == ONCE else 0
-        keys[s] = ((np.int64(every[s]) << 2 | kind[s]) << 48) | rank << 8 | size
-        least = np.int64(target[first])
-        for r in range(rows[s] + 1, rows[s + 1]):
-            least = min(least, np.int64(target[entries[r]]))
+        listed = kind[s] == ONCE or (kind[s] == SPAN and (lists or rank[s] > MASK_BITS))
+        keys[s] = ((np.int64(every[s]) << 2 | kind[s]) << 48) | (rank[s] if listed else 0) << 8 | size
+        least = np.int64(items[ptr[s]] >> shift)
+        for i in range(ptr[s] + 1, ptr[s + 1]):
+            least = min(least, np.int64(items[i] >> shift))
         targets[s] = least
 
 
 @_kernel(nogil=True)
-def _sorted_order(keys, targets, width):
-    """The stable order by key, then target, for targets below `width`: a counting sort by target, then by key."""
+def _sorted_order(keys, distinct, targets, width):
+    """
+    The stable order by key, then target, for targets below `width`: a counting sort by target, then by key.
+    `distinct` has the different keys in order.
+    """
     n = keys.shape[0]
     start = np.zeros(width + 1, dtype=np.int64)
     for s in range(n):
@@ -493,14 +591,6 @@ def _sorted_order(keys, targets, width):
     for s in range(n):
         by_target[start[targets[s]]] = s
         start[targets[s]] += 1
-    # There are few distinct keys, and most are like the one before.
-    seen = set()
-    last = np.int64(-1)
-    for i in range(n):
-        if keys[i] != last:
-            last = keys[i]
-            seen.add(last)
-    distinct = np.sort(np.array(list(seen), dtype=np.int64))
     place = np.empty(n, dtype=np.int64)
     ends = np.zeros(distinct.shape[0] + 1, dtype=np.int64)
     last = np.int64(-1)
@@ -684,26 +774,60 @@ def _fill_choices(order, rate, first, mean, bits, cell, table, left, small, larg
 
 
 @_kernel(nogil=True)
-def _sorted_entries(order, rows, entries, target, value, q, new_rows, new_entries, entry):
-    """The rows and packed entries of the sources, in the order of the blocks."""
+def _lay_masks(order, ptr, entry, first, width, start, out):
+    """
+    The entries of the blocks b with width[b] > 0 in EventPlan.entry at q = 2, from start[b] on. Block b has the
+    sources first[b] .. first[b + 1] - 1 of the order.
+    """
+    for b in range(width.shape[0]):
+        at = start[b]
+        for i in range(first[b], first[b + 1] if width[b] else first[b]):
+            s = order[i]
+            n = ptr[s + 1] - ptr[s]
+            for k in range(n):
+                out[at + k] = entry[ptr[s] + k]
+            for k in range(n, width[b]):
+                out[at + k] = 0
+            at += width[b]
+
+
+@_kernel(nogil=True)
+def _lay_rows(order, rows, entries, target, value, q, block_of, width, ne, block_row, block_entry, new_entries, entry):
+    """
+    The rows and entries of the blocks without masks, in the order of the sources, from entry ne on. Returns the
+    numbers of rows and entries. block_row and block_entry get the first row and entry of each block. A source has
+    width[b] entries in a block b with width[b] > 0, with zeros at the end.
+    """
     nr = 0
-    ne = 0
     shift = np.uint64(32)
+    last = -1
+    new_entries[0] = ne
     for i in range(order.shape[0]):
+        b = block_of[i]
+        if q == 2 and width[b]:
+            continue
+        if b != last:
+            block_row[b] = nr
+            block_entry[b] = ne
+            last = b
         s = order[i]
         for r in range(rows[s], rows[s + 1]):
             for e in range(entries[r], entries[r + 1]):
                 if q == 2:
-                    entry[ne] = target[e]
+                    entry[ne] = np.int64(target[e]) << MASK_BITS | 1
                 else:
                     v = value[e]
                     if q % 2:
                         v = (v << shift) % np.uint64(q)
                     entry[ne] = v << shift | np.uint64(target[e])
                 ne += 1
+            if width[b]:
+                for _ in range(entries[r + 1] - entries[r], width[b]):
+                    entry[ne] = 0
+                    ne += 1
             nr += 1
             new_entries[nr] = ne
-        new_rows[i + 1] = nr
+    return nr, ne
 
 
 @njit(inline="always")
@@ -850,7 +974,7 @@ def _fast_count_table(mean: int) -> CountTable:
     `count_table`, in words of 64 bits. It has the same bytes, since each floor is known from two bounds. If they
     differ for one floor, `count_table` itself makes the table.
     """
-    if not 0 < mean <= MAX_MEAN << RATE_BITS:
+    if not 0 < mean <= 1 << 16 + RATE_BITS:     # the error bound below needs it
         return count_table(mean)
     middle = mean >> RATE_BITS
     room = 144 + 13 * math.isqrt(middle + 1)
@@ -890,7 +1014,7 @@ def _fast_count_table(mean: int) -> CountTable:
 
 def _value_steps(kind: int, rank: int, q: int) -> int:
     if kind == SPAN:
-        return -(-rank // rules.values_per_word(q))
+        return 0 if q == 2 and rank <= rules.FIELD_ROWS else -(-rank // rules.values_per_word(q))
     return 0 if kind == FIXED else 1
 
 
@@ -912,12 +1036,22 @@ def build_plan(dem) -> EventPlan:
     width = int(dem.num_detectors) + int(dem.num_observables)
     if width > 1 << 32:
         raise ValueError("the event sampler takes at most 2**32 detectors and observables")
-    source = _prime_sources(dem, q) if isprime(q) else _listed_sources(event_sources(dem), width)
+    source = _prime_sources(dem, q) if isprime(q) else _listed_sources(event_sources(dem), q, width)
     shots = rules.tile_shots(width, q)
     n = len(source.kind)
     keys, targets = np.empty(n, dtype=np.int64), np.empty(n, dtype=np.int64)
-    _source_keys(source.kind, source.every, source.rows, source.entries, source.target, keys, targets)
-    order = _sorted_order(keys, targets, width) if width <= 16 * n else np.lexsort((targets, keys))
+    if source.rows is not None:
+        _source_keys(source.kind, source.every, source.rank, source.entries[source.rows], source.target, q != 2, 0,
+                     keys, targets)
+    if q == 2:
+        # After the lists: the number of targets of a source counts, not that of its entries.
+        _source_keys(source.kind, source.every, source.rank, source.mask_ptr, source.mask_entry, False, MASK_BITS,
+                     keys, targets)
+    if 0 < width <= 16 * n:
+        distinct = np.unique(keys[np.concatenate(([True], keys[1:] != keys[:-1]))])
+        order = _sorted_order(keys, distinct, targets, width)
+    else:
+        order = np.lexsort((targets, keys))
     first = np.empty(n + 1, dtype=np.int64)
     mean = np.zeros((n, 3), dtype=np.uint64)
     limit = (rules.MAX_BLOCK_EVENTS << RATE_BITS) // shots
@@ -928,7 +1062,7 @@ def build_plan(dem) -> EventPlan:
     lead = order[first[:-1]]
     every = source.every[lead]
     kinds = source.kind[lead].tolist()
-    ranks = (source.rows[lead + 1] - source.rows[lead]).tolist()
+    ranks = source.rank[lead].tolist()
     blocks = np.zeros((nb, BLOCK_FIELDS), dtype=np.int64)
     blocks[:, B_KIND] = kinds
     blocks[:, B_EVERY] = every
@@ -975,15 +1109,35 @@ def build_plan(dem) -> EventPlan:
         counts.append(table.thresholds)
         start += len(table.thresholds)
 
-    rows = np.zeros(n + 1, dtype=np.int64)
-    entries = np.zeros(len(source.entries), dtype=np.int64)
-    entry = np.empty(len(source.target), dtype=np.uint32 if q == 2 else np.uint64)
-    _sorted_entries(order, source.rows, source.entries, source.target, source.value, q, rows, entries, entry)
+    # The number of entries of each source of a block, if it is the same for all.
     size = keys[lead] & 0xFF
+    masks = np.array([k == FIXED or (k == SPAN and r <= MASK_BITS) for k, r in zip(kinds, ranks)], dtype=np.bool_)
+    if q == 2:
+        size = np.where(masks, np.where(size <= 8, size, np.int64(8) << np.maximum(size - 8, 0)), 0)
+        ends = np.concatenate(([0], np.cumsum(size * np.diff(first)))).astype(np.int64)
+        blocks[:, B_ENTRY] = ends[:-1]
+        listed = 0 if source.rows is None else len(source.target)
+        entry = np.empty(int(ends[-1]) + listed, dtype=source.mask_entry.dtype)
+        _lay_masks(order, source.mask_ptr, source.mask_entry, first, size, ends[:-1], entry)
+        ne = int(ends[-1])
+    else:
+        size = np.where((size <= 8) & (np.array(ranks, dtype=np.int64) == 1), size, 0)
+        entry = np.empty(len(source.target) + int((size * np.diff(first)).sum()), dtype=np.uint64)
+        ne = 0
     blocks[:, B_RANK] = ranks
-    blocks[:, B_ROW] = rows[first[:-1]]
-    blocks[:, B_WIDTH] = np.where((size <= 4) & (np.array(ranks, dtype=np.int64) == 1), size, 0)
-    blocks[:, B_ENTRY] = entries[rows[first[:-1]]]
+    blocks[:, B_WIDTH] = size
+    entries = np.zeros(1, dtype=np.int64)
+    if source.rows is not None and not (q == 2 and masks.all()):
+        block_row, block_entry = np.zeros(nb, dtype=np.int64), np.zeros(nb, dtype=np.int64)
+        entries = np.zeros(len(source.entries), dtype=np.int64)
+        nr, ne = _lay_rows(order, source.rows, source.entries, source.target, source.value, q,
+                           np.repeat(np.arange(nb), np.diff(first)), size, ne, block_row, block_entry,
+                           entries, entry)
+        entries = entries[:nr + 1]
+        blocks[:, B_ROW] = block_row
+        if q != 2:
+            blocks[:, B_ENTRY] = block_entry
+    entry = entry[:ne]
     thresholds = np.concatenate(counts) if counts else np.zeros(0, dtype=np.uint64)
     return EventPlan(q, width, shots, blocks, cells, thresholds, guide.reshape(-1), entries, entry,
                      source.choice[order], choices, np.concatenate(factors))
