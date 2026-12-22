@@ -30,6 +30,7 @@
 #include "dem_walk.hpp"
 #include "dem_chain.hpp"
 #include "frame_events.hpp"
+#include "poisson_rows.hpp"
 
 namespace nb = nanobind;
 using namespace nb::literals;
@@ -1121,6 +1122,8 @@ NB_MODULE(_native, m) {
     sdim_native::bind_output_pool(m);
 
     sdim_native::bind_frame_events(m);
+    sdim_native::bind_poisson_rows(m);
+    sdim_native::bind_poisson_build(m);
 
     bind_dense_rows<uint8_t>(m);
     bind_dense_rows<uint16_t>(m);
