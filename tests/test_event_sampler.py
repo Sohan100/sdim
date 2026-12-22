@@ -1,13 +1,17 @@
 """The event sampler: its reference in plain Python, the stored rows, and the law of both."""
 
 import json
+import random
 
 import numpy as np
 import pytest
 
+from sdim import _poisson_build as build
 from sdim import _poisson_plan as plan
 from sdim import _poisson_rates as rates
-from sdim.dem import DetectorErrorModel, _block_states, _stream_key
+from sdim._poisson_kernel import EventStream
+from sdim._poisson_tables import choice_table, count_table
+from sdim.dem import DetectorErrorModel, ErrorMechanism, _block_states, _stream_key
 
 from . import _law
 from . import _poisson_reference as reference
@@ -70,3 +74,128 @@ def test_the_reference_has_the_law_of_the_model(q):
     assert len(kept) >= 4
     rows = np.array(reference.rows(dem, 3, 20_000), dtype=np.int64)
     assert _law.chi_square_test(rows, rows[:, :0], _law.dem_law(dem)).passed
+
+
+def _random_model(q, width, mechanisms, seed, hub=False):
+    """Mechanisms of one to three generators, many of them equal. With `hub` target 0 is in every one."""
+    rng = random.Random(seed)
+    out = []
+    for _ in range(mechanisms):
+        generators = []
+        for _ in range(rng.choice((1, 1, 2, 3))):
+            row = {t: rng.randrange(1, q) for t in rng.sample(range(width), rng.randint(1, 4))}
+            if hub:
+                row[0] = 1
+            generators.append(row)
+        out.append(ErrorMechanism(rng.choice((0.0, 0.001, 0.02, 0.3)), generators))
+    return DetectorErrorModel(q, width - 1, 1, out)
+
+
+def _same_sources(dem):
+    q = dem.dimension
+    fast = build._prime_sources(dem, q)
+    plain = build._listed_sources(rates.event_sources(dem), dem.num_detectors + dem.num_observables)
+    for name in ("kind", "every", "rate", "rows", "entries", "target", "value"):
+        assert np.array_equal(getattr(fast, name), getattr(plain, name)), name
+    assert [fast.sets[i] if i >= 0 else None for i in fast.choice] == \
+        [plain.sets[i] if i >= 0 else None for i in plain.choice]
+    return fast
+
+
+@pytest.mark.parametrize("case", CASES, ids=_name)
+def test_the_builder_gives_the_sources_of_the_stored_models(case):
+    _same_sources(vectors.MODELS[case["model"]][0](case["q"]))
+
+
+@pytest.mark.parametrize("hub", [False, True])
+@pytest.mark.parametrize("q", [2, 3, 5, 7, 65537, 2147483629])
+def test_the_builder_merges_as_the_definition(q, hub):
+    # Few targets give many equal sources. Many targets, all with target 0, fill the slots of that target.
+    few = _same_sources(_random_model(2 if q == 2 else 3, 6, 400, q, hub))
+    assert len(few.kind) < 400
+    many = _same_sources(_random_model(q, 300, 400, q + 1, hub))
+    assert len(many.kind) > 250
+
+
+@pytest.mark.parametrize("q", [2, 3])
+def test_the_plan_has_the_tables_of_the_definition(q):
+    dem = _random_model(q, 40, 300, 11)
+    made = build.build_plan(dem)
+    expected = reference.blocks(rates.event_sources(dem), made.shots)
+    assert len(made.blocks) == len(expected)
+    for row, block in zip(made.blocks, expected):
+        if row[build.B_EVERY]:
+            assert block[0].rate is None
+            continue
+        table = choice_table([s.rate for s in block])
+        assert row[build.B_BITS] == table.bits
+        cells = made.cells[row[build.B_CELL]:row[build.B_CELL] + (1 << table.bits)]
+        assert np.array_equal(cells[:, 0], table.threshold)
+        assert np.array_equal(cells[:, 1], table.alias)
+        counts = count_table(made.shots * sum(s.rate for s in block))
+        assert row[build.B_COUNT] == counts.first
+        at = row[build.B_THRESHOLD]
+        assert np.array_equal(made.counts[at:at + len(counts.thresholds)], counts.thresholds)
+
+
+@pytest.mark.parametrize("case", CASES, ids=_name)
+def test_the_kernel_gives_the_stored_rows(case):
+    stream = EventStream(vectors.MODELS[case["model"]][0](case["q"]), case["seed"])
+    stream.rows(case["first"])
+    assert vectors.digest(stream.rows(case["shots"])) == case["sha256"]
+
+
+@pytest.mark.parametrize("q", [2, 3, 65537, 2147483629])
+def test_threads_and_calls_do_not_change_the_rows(q):
+    dem = vectors.mixed_model(q)
+    whole = EventStream(dem, 9).packed(5000, 1)
+    for threads in (2, 3, 8):
+        assert np.array_equal(EventStream(dem, 9).packed(5000, threads), whole)
+    stream = EventStream(dem, 9)
+    parts = [stream.packed(n, 2) for n in (1, 0, 7, 1015, 1, 1024, 1500, 3, 1449)]
+    assert [len(p) for p in parts] == [1, 0, 7, 1015, 1, 1024, 1500, 3, 1449]
+    assert np.array_equal(np.concatenate(parts), whole)
+    assert not np.array_equal(EventStream(dem, 10).packed(5000, 1), whole)
+
+
+@pytest.mark.parametrize("q", [4, 6, 7, 9])
+def test_the_kernel_equals_the_reference_at_other_dimensions(q):
+    dem = DetectorErrorModel(q, 3, 1, [ErrorMechanism(0.2, [{0: 1, 3: q - 1}]), ErrorMechanism(0.1, [{1: 2}, {2: 1}]),
+                                       ErrorMechanism(1.0, [{2: 1, 3: 1}])])
+    got = EventStream(dem, 4).rows(1500)
+    assert got.tolist() == [list(row) for row in reference.rows(dem, 4, 1500)]
+
+
+def test_models_without_events():
+    for q in (2, 3):
+        for mechanisms in ([], [ErrorMechanism(0.0, [{0: 1}])], [ErrorMechanism(0.5, [{}])]):
+            rows = EventStream(DetectorErrorModel(q, 3, 1, mechanisms), 1).rows(2000)
+            assert rows.shape == (2000, 4)
+            assert not rows.any()
+        assert EventStream(DetectorErrorModel(q, 0, 0, []), 1).rows(10).shape == (10, 0)
+
+
+@pytest.mark.parametrize("q", [2, 3, 5, 7])
+def test_the_kernel_has_the_law_of_the_model(q):
+    n = 4 if q < 7 else 3
+    mechanisms = [m for m in vectors.mixed_model(q).mechanisms if all(t < n for g in m.generators for t in g)]
+    dem = DetectorErrorModel(q, n, 0, mechanisms)
+    assert len(mechanisms) >= 3
+    rows = EventStream(dem, 21).rows(1_000_000)
+    assert _law.chi_square_test(rows, rows[:, :0], _law.dem_law(dem)).passed
+
+
+@pytest.mark.parametrize("q", [65537, 2147483629])
+def test_the_kernel_has_the_law_at_large_dimensions(q):
+    """The rate of non-zero values, their spread over Z_q, and fixed ratios, which need no list of all outcomes."""
+    p, shots = 0.3, 400_000
+    dem = DetectorErrorModel(q, 4, 0, [ErrorMechanism(p, [{0: 1, 1: 5}]), ErrorMechanism(p, [{2: 1}, {3: 1}])])
+    rows = EventStream(dem, 8).rows(shots)
+    assert np.array_equal(rows[:, 0] * 5 % q, rows[:, 1])
+    for t in (0, 2, 3):
+        hit = rows[:, t][rows[:, t] != 0]
+        expected = shots * p * (1 - 1 / q)
+        assert abs(len(hit) - expected) < 6 * (shots * p * (1 - p)) ** 0.5
+        cells = np.bincount(hit * 16 // q, minlength=16)
+        # 15 degrees of freedom: above 60 has probability below 1e-6.
+        assert ((cells - len(hit) / 16) ** 2 / (len(hit) / 16)).sum() < 60
