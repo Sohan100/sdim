@@ -482,6 +482,27 @@ def _native_isas():
 
 
 @pytest.mark.skipif(not _native_isas(), reason="needs the C++ extension")
+def test_native_chain_gap_at_integer_boundary(chain, monkeypatch):
+    from sdim import _backend
+
+    # At the higher rate the first draw of seed 1 gives a quotient just
+    # below 255 by division, but 255.0 by multiplication by the reciprocal.
+    p = 0.005063404632143307
+    for isa in _native_isas():
+        monkeypatch.setattr(_backend, "_default_isa", isa)
+        for rate, first in ((p, 255), (float(np.nextafter(p, 1.0)), 254)):
+            c = Circuit(1, 2)
+            c.add_gate("N1", 0, noise_channel="f", prob=rate)
+            c.add_gate("M", 0)
+            c.add_gate("DETECTOR", expr="rec[-1]")
+            source = Program(c)._array_sampler(513, None, "auto", True).source
+            det = np.empty((513, 1), np.uint8)
+            obs = np.empty((513, 0), np.uint8)
+            source._runner.run(0, 513, 513, 1, det, obs, False)
+            assert np.flatnonzero(det)[0] == first
+
+
+@pytest.mark.skipif(not _native_isas(), reason="needs the C++ extension")
 @pytest.mark.parametrize("q", [2, 3])
 def test_native_kernels_give_the_same_bytes_on_every_isa(q, chain, monkeypatch):
     from sdim import _backend, frame_events
@@ -557,6 +578,24 @@ def test_the_native_and_python_builds_split_the_same_tables(q, chain):
         np.testing.assert_array_equal(a, b)
     # Split: subgroup mechanisms only.
     assert (arrays[0][3] == frame_chain.SUBGROUP).all()
+
+
+@pytest.mark.skipif(not _native_isas(), reason="needs the C++ extension")
+def test_geometric_runs_keep_table_and_probability_boundaries(chain):
+    from sdim import _backend
+
+    circuit = Circuit(3, 2)
+    for word in ("X", "Z", "X"):
+        circuit.add_gate("N1", [0, 1, 2], pauli_probs={word: 0.03})
+    for p in (0.01, 0.0, 0.02, 0.01):
+        circuit.add_gate("N1", [0, 1, 2], prob=p)
+    circuit.add_gate("M", [0, 1, 2])
+    stream = _stream(Program(circuit), 100)
+    native = frame_chain.groups_of(stream)
+    with _backend._without_native():
+        reference = frame_chain.groups_of(_stream(Program(circuit), 100))
+    for actual, expected in zip(native.arrays, reference.arrays):
+        np.testing.assert_array_equal(actual, expected)
 
 
 def test_equal_noise_draws_the_same_however_it_is_held(chain):
