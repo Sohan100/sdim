@@ -12,6 +12,7 @@ import sys
 import pytest
 
 import sdim
+from sdim import _backend
 from tests._streams import DEM_CHAIN
 
 _TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -45,7 +46,8 @@ def test_file_passes_on_the_chain_streams(name):
                              "--import-mode=append", os.path.join(_TESTS_DIR, name)],
                             env=_environment("1", "1"), cwd=_ROOT, capture_output=True, text=True, timeout=1800)
     assert result.returncode == 0, result.stdout[-6000:] + result.stderr[-2000:]
-    assert " passed" in result.stdout
+    if _backend._native() is not None:     # without the extension a whole file may be skipped
+        assert " passed" in result.stdout
 
 
 _SEEDED = """
