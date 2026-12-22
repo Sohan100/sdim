@@ -133,3 +133,71 @@ def test_first_calls_leave_numba_unimported():
     out = subprocess.run([sys.executable, "-c", _ROUTES], env=env, capture_output=True, text=True, timeout=600)
     assert out.returncode == 0, out.stderr
     assert out.stdout.splitlines() == [f"{q} False" for q in (2, 3, 5, 65537)]
+
+
+# Seeded outputs of every route in a new process, where nothing has loaded numba: at q = 3 the small calls
+# then take the unpacked kernel.  Printed as hashes, with whether numba got loaded on the last line.
+_SEEDED = """
+import hashlib, random, sys
+import numpy as np
+from sdim import Circuit, Program
+
+def digest(value):
+    if isinstance(value, np.ndarray):
+        value = (str(value.dtype), value.shape, value.tobytes())
+    elif isinstance(value, dict):
+        value = [(key, digest(item)) for key, item in value.items()]
+    elif isinstance(value, (list, tuple)):
+        value = [digest(item) for item in value]
+    elif hasattr(value, "measurement_value"):
+        value = (value.deterministic, int(value.measurement_value))
+    elif hasattr(value, "x_block"):
+        value = [digest(getattr(value, name)) for name in sorted(vars(value)) if name.endswith(("_block", "_vector"))]
+    return hashlib.sha256(repr(value).encode()).hexdigest()
+
+def circuit(q):
+    c = Circuit(4, q)
+    for i in range(3):
+        c.add_gate("H", i)
+        c.add_gate("CNOT", i, i + 1)
+    c.add_gate("P", 1)
+    c.add_gate("N1", 0, noise_channel="d", prob=0.2)
+    c.add_gate("N2", 1, 2, prob=0.2)
+    c.add_gate("MR", [0, 1])
+    c.add_gate("H", 0)
+    c.add_gate("CZ", 0, 2)
+    c.add_gate("M_X", 0)
+    c.add_gate("M", [1, 2, 3])
+    c.add_gate("DETECTOR", expr="rec[-1] - rec[-2]" if q > 2 else "rec[-1] + rec[-2]")
+    return c
+
+for q in (2, 3, 5, 65537, 2147483629):
+    random.seed(3)
+    np.random.seed(3)
+    out = []
+    for shots in (1, 70, 2000):
+        out.append(digest(Program(circuit(q)).sample_measurements(shots)))
+        out.append(digest(Program(circuit(q)).sample_detectors(shots)))
+        out.append(digest(list(Program(circuit(q)).iter_measurements(shots, chunk_size=64))))
+    program = Program(circuit(q))
+    out.append(digest(program.simulate(shots=3)))
+    out.append(digest(program.stabilizer_tableau))
+    out.append(digest(Program(circuit(q)).sample_measurements(2, method="tableau")))
+    print(q, digest(out), digest(np.random.get_state()[1]), digest(random.getstate()))
+print("numba" in sys.modules)
+"""
+
+
+def test_seeded_outputs_of_new_processes():
+    root = os.path.dirname(os.path.dirname(os.path.abspath(sdim.__file__)))
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join(
+        [root] + [p for p in [os.environ.get("PYTHONPATH")] if p]))
+    env.pop("SDIM_NO_NATIVE", None)
+    runs = []
+    for extra in ({}, {"SDIM_NO_NATIVE": "1"}):
+        out = subprocess.run([sys.executable, "-c", _SEEDED], env=dict(env, **extra), capture_output=True, text=True,
+                             timeout=900)
+        assert out.returncode == 0, out.stderr
+        runs.append(out.stdout.splitlines())
+    assert runs[0][-1] == "False" and runs[1][-1] == "True"
+    assert runs[0][:-1] == runs[1][:-1]
