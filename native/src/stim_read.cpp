@@ -203,6 +203,14 @@ std::int64_t natural(std::string_view s, std::int64_t limit) {
 double number(std::string_view field) {
     field = strip(field);
     if (field.empty()) return 0.0;
+    // A short whole number, which most coordinates are, needs no general conversion.
+    const bool minus = field.front() == '-';
+    const std::string_view digits = field.substr(minus ? 1 : 0);
+    if (!digits.empty() && digits.size() <= 15 && std::all_of(digits.begin(), digits.end(), is_digit)) {
+        std::int64_t whole = 0;
+        for (char c : digits) whole = whole * 10 + (c - '0');
+        return minus ? -static_cast<double>(whole) : static_cast<double>(whole);
+    }
     for (char c : field)
         if (!(is_digit(c) || c == '.' || c == '-' || c == '+' || c == 'e' || c == 'E')) throw Bail{};
     const std::string copy(field);
@@ -230,6 +238,7 @@ public:
           tick_(tables.gate("TICK")) {}
 
     void parse(const std::vector<std::string_view>& lines, bool braces) {
+        out_.steps.reserve(lines.size());
         std::size_t at = 0;
         block(lines, at, 0, braces);
     }
@@ -520,9 +529,23 @@ private:
             targets_.push_back(rest.substr(j, k - j));
             j = k;
         }
+        // Half the lines of a flat circuit are detectors, which none of the tables below name.
+        if (name_ == "DETECTOR") {
+            detector();
+            return;
+        }
         auto alias = t_.aliases.find(name_);
         if (alias != t_.aliases.end()) name_ = alias->second;
         lower();
+    }
+
+    void detector() {
+        Step s{Kind::Detector};
+        coords(s);
+        s.first = static_cast<std::uint32_t>(out_.ints.size());
+        s.size = static_cast<std::uint32_t>(targets_.size());
+        for (std::string_view t : targets_) out_.ints.push_back(record(t));
+        add(s);
     }
 
     void lower() {
@@ -577,15 +600,6 @@ private:
         if (name == "SHIFT_COORDS") {
             Step s{Kind::Shift};
             coords(s);
-            add(s);
-            return;
-        }
-        if (name == "DETECTOR") {
-            Step s{Kind::Detector};
-            coords(s);
-            s.first = static_cast<std::uint32_t>(out_.ints.size());
-            s.size = static_cast<std::uint32_t>(targets_.size());
-            for (std::string_view t : targets_) out_.ints.push_back(record(t));
             add(s);
             return;
         }
@@ -926,6 +940,27 @@ public:
                 i = end;
                 continue;
             }
+            if (s.kind == Kind::Detector) {
+                // The detectors up to the next step that adds a row go in together.
+                lookbacks_.clear();
+                ends_.clear();
+                for (;; ++i) {
+                    const Step& t = p_.steps[i];
+                    if (t.kind == Kind::Detector) {
+                        lookbacks_.insert(lookbacks_.end(), p_.ints.begin() + t.first, p_.ints.begin() + t.first + t.size);
+                        ends_.push_back(static_cast<std::int64_t>(lookbacks_.size()));
+                    } else if (t.kind != Kind::Coords && t.kind != Kind::Shift && t.kind != Kind::Observable) {
+                        break;
+                    }
+                    if (i + 1 == to) {
+                        ++i;
+                        break;
+                    }
+                }
+                --i;
+                detectors(records);
+                continue;
+            }
             row(s, records);
         }
     }
@@ -984,14 +1019,25 @@ private:
 
     std::int64_t qubit(std::int32_t q) const { return q == kAncilla ? ancilla_ : q; }
 
-    void terms_row(const char* name, std::int64_t& head, std::int64_t records) {
-        Gate& g = named(name, name[0] == 'D' ? detector_ : observable_);
+    std::int64_t terms_head(Gate& g, std::int64_t& head) {
         if (head < 0) {
             nb::object keys = take(PyTuple_Pack(1, interned("expr").ptr()));
             nb::object fixed = take(PyTuple_Pack(1, Py_None));
             head = store_.head(gate_data_.ptr(), g.id.ptr(), g.name.ptr(), g.given.ptr(), keys.ptr(), -1, fixed.ptr());
             check(head >= 0);
         }
+        return head;
+    }
+
+    void detectors(std::int64_t records) {
+        Gate& g = named("DETECTOR", detector_);
+        check(store_.terms_rows(terms_head(g, detector_head_), g.number, lookbacks_.data(), ends_.data(),
+                                static_cast<std::int64_t>(ends_.size()), d_, records));
+    }
+
+    void terms_row(const char* name, std::int64_t& head, std::int64_t records) {
+        Gate& g = named(name, name[0] == 'D' ? detector_ : observable_);
+        terms_head(g, head);
         coefs_.assign(lookbacks_.size(), 1);
         check(store_.terms_row(head, g.number, lookbacks_.data(), coefs_.data(),
                                static_cast<std::int64_t>(lookbacks_.size()), d_, records));
@@ -1155,10 +1201,6 @@ private:
                 call(named("OUTPUT_QUBITS", output_), params, nullptr, nullptr);
                 return;
             }
-            case Kind::Detector:
-                lookbacks_.assign(p_.ints.begin() + s.first, p_.ints.begin() + s.first + s.size);
-                terms_row("DETECTOR", detector_head_, records);
-                return;
             default:
                 return;      // Coords, Shift and Observable add no row where they stand
         }
@@ -1187,7 +1229,7 @@ private:
     std::unordered_map<std::string, Noise> tables_;
     std::unordered_map<std::int64_t, std::int64_t> decision_heads_;
     std::int64_t detector_head_ = -1, observable_head_ = -1;
-    std::vector<std::int64_t> lookbacks_, coefs_;
+    std::vector<std::int64_t> lookbacks_, coefs_, ends_;
     nb::object empty_keys_;
 };
 

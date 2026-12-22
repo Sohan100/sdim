@@ -431,6 +431,68 @@ bool StoreWriter::terms_row(std::int64_t head, std::int32_t gate, const std::int
            && put(StoreRow{gate, static_cast<std::int32_t>(head), 0, param, kAbsoluteTerms, 0}, nullptr, nullptr, 1);
 }
 
+bool StoreWriter::terms_rows(std::int64_t head, std::int32_t gate, const std::int64_t* records,
+                             const std::int64_t* ends, std::int64_t count, std::int64_t q, std::int64_t records_before) {
+    if (count <= 0) return true;
+    if (q < 2) {
+        PyErr_SetString(PyExc_ValueError, "the dimension of a sum of records is at least 2");
+        return false;
+    }
+    const Py_ssize_t row_bytes = PyByteArray_GET_SIZE(store_slot(store_, store_slots.rows));
+    const std::int64_t held = row_bytes / static_cast<Py_ssize_t>(sizeof(StoreRow));
+    if (count > kMaxRows - held) return too_many_rows();
+    const Py_ssize_t blocks = PyByteArray_GET_SIZE(store_slot(store_, store_slots.term_ends)) / 8;
+    const std::int64_t start =
+        held ? reinterpret_cast<const StoreRow*>(PyByteArray_AS_STRING(store_slot(store_, store_slots.rows)))[held - 1].end
+             : 0;
+    const std::int64_t first_pair =
+        blocks ? reinterpret_cast<const std::int64_t*>(
+                     PyByteArray_AS_STRING(store_slot(store_, store_slots.term_ends)))[blocks - 1]
+               : 0;
+    std::vector<std::int64_t> pairs, pair_ends(static_cast<std::size_t>(count)), one;
+    pairs.reserve(static_cast<std::size_t>(2 * ends[count - 1]));
+    std::int64_t from = 0, used = 0;
+    for (std::int64_t i = 0; i < count; ++i) {
+        one.assign(records + from, records + ends[i]);
+        from = ends[i];
+        for (std::int64_t& record : one)
+            if (!lookback(record, records_before)) return false;
+        std::sort(one.begin(), one.end());
+        for (std::size_t j = 0; j < one.size();) {
+            const std::int64_t record = one[j];
+            std::int64_t coef = 0;
+            for (; j < one.size() && one[j] == record; ++j) coef = coef + 1 == q ? 0 : coef + 1;
+            if (coef) {
+                pairs.push_back(record);
+                pairs.push_back(coef);
+                ++used;
+            }
+        }
+        pair_ends[static_cast<std::size_t>(i)] = first_pair + used;
+    }
+    if (used) {
+        char* at = grow(store_slots.terms, first_pair * 16, used * 16);
+        if (at == nullptr) return false;
+        std::memcpy(at, pairs.data(), static_cast<std::size_t>(used) * 16);
+    }
+    char* at = grow(store_slots.term_ends, blocks * 8, count * 8);
+    if (at == nullptr) return false;
+    std::memcpy(at, pair_ends.data(), static_cast<std::size_t>(count) * 8);
+    const std::size_t bytes = static_cast<std::size_t>(count) * 8;
+    for (const Py_ssize_t slot : {store_slots.qudits, store_slots.targets}) {
+        char* operands = grow(slot, start * 8, count * 8);
+        if (operands == nullptr) return false;
+        std::memset(operands, 0, bytes);
+    }
+    at = grow(store_slots.rows, row_bytes, count * static_cast<Py_ssize_t>(sizeof(StoreRow)));
+    if (at == nullptr) return false;
+    for (std::int64_t i = 0; i < count; ++i) {
+        const StoreRow row{gate, static_cast<std::int32_t>(head), start + i + 1, -2 - (blocks + i), kAbsoluteTerms, 0};
+        std::memcpy(at + i * static_cast<std::int64_t>(sizeof(StoreRow)), &row, sizeof(StoreRow));
+    }
+    return true;
+}
+
 bool StoreWriter::record_row(std::int64_t head, std::int32_t gate, const std::int64_t* qudits,
                              const std::int64_t* targets, std::int64_t n, std::int64_t record,
                              std::int64_t records_before) {
