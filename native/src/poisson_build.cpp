@@ -1100,6 +1100,70 @@ nb::object entry_array(RawArray<uint32_t>&& values, size_t n) {
     return nb::ndarray<nb::numpy, uint32_t, nb::ndim<1>>(values.data.release(), {n}, owner).cast();
 }
 
+}  // namespace
+
+void make_counts(int64_t* blocks, size_t nb, const uint64_t* mean, int64_t shots, nb::handle slow_counts,
+                 std::vector<uint64_t>& counts, std::vector<int32_t>& guide) {
+    // Blocks of equal means share the work, not the table.
+    constexpr size_t kGuide = size_t{1} << kGuideBits;
+    counts.clear();
+    guide.assign(nb * kGuide, 0);
+    std::vector<size_t> made;
+    const int shift = std::countr_zero(static_cast<uint64_t>(shots));
+    for (size_t b = 0; b < nb; ++b) {
+        int64_t* f = blocks + b * kBlockFields;
+        f[kThreshold] = static_cast<int64_t>(counts.size());
+        if (f[kEvery]) {
+            f[kRoom] = shots;
+            continue;
+        }
+        const auto same = std::find_if(made.begin(), made.end(), [&](size_t o) {
+            return std::equal(mean + 3 * o, mean + 3 * o + 3, mean + 3 * b);
+        });
+        if (same != made.end()) {
+            const int64_t* o = blocks + *same * kBlockFields;
+            const int64_t k = o[kRoom] - o[kCount];
+            f[kCount] = o[kCount];
+            f[kRoom] = o[kRoom];
+            const size_t at = counts.size();
+            counts.resize(at + static_cast<size_t>(k));
+            std::copy_n(counts.begin() + o[kThreshold], k, counts.begin() + static_cast<int64_t>(at));
+            std::copy_n(guide.begin() + static_cast<int64_t>(*same * kGuide), kGuide,
+                        guide.begin() + static_cast<int64_t>(b * kGuide));
+            continue;
+        }
+        Wide total;
+        std::copy(mean + 3 * b, mean + 3 * b + 3, total.w);
+        total = total.shifted(shift);
+        Counts c;
+        if (!count_table(total, c)) {
+            const nb::object slow = slow_counts(total.w[0], total.w[1], total.w[2]);
+            c.first = nb::cast<int64_t>(slow[0]);
+            c.thresholds.clear();
+            for (nb::handle t : nb::cast<nb::list>(slow[1])) {
+                c.thresholds.push_back(nb::cast<uint64_t>(t));
+            }
+        }
+        f[kCount] = c.first;
+        f[kRoom] = c.first + static_cast<int64_t>(c.thresholds.size());
+        // Entry g is the number of thresholds that are at most g 2**(64 - kGuideBits).
+        size_t g = 0;
+        for (size_t k = 0; k < c.thresholds.size() && g < kGuide; ++k) {
+            const auto end = static_cast<size_t>(((c.thresholds[k] - 1) >> (64 - kGuideBits)) + 1);
+            for (; g < end; ++g) {
+                guide[b * kGuide + g] = static_cast<int32_t>(k);
+            }
+        }
+        for (; g < kGuide; ++g) {
+            guide[b * kGuide + g] = static_cast<int32_t>(c.thresholds.size());
+        }
+        counts.insert(counts.end(), c.thresholds.begin(), c.thresholds.end());
+        made.push_back(b);
+    }
+}
+
+namespace {
+
 using Doubles = nb::ndarray<const double, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
 using Integers = nb::ndarray<const int64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
 
@@ -1113,7 +1177,7 @@ bool offsets(const Integers& x, size_t n, size_t end) {
     return ok;
 }
 
-// The arrays blocks, cells, counts, guide, entries, entry and choice of build_plan, without the cells of the sets, or None for a model that the Python
+// The arrays blocks, cells, counts, guide, entries, entry, choice and mean of build_plan, without the cells of the sets, or None for a model that the Python
 // builder takes. `mechanisms` is the list of a model, or its flat arrays as a tuple: the probability of each mechanism,
 // its first generator, the first entry of each generator, both with the end of the last one, the target and the
 // coefficient, any integer, of each entry, then the table of each mechanism, negative for none, or None for a model
@@ -1121,7 +1185,8 @@ bool offsets(const Integers& x, size_t n, size_t end) {
 // one row), and slow_counts(low, middle, high) the first count and the thresholds of a mean in limbs.
 nb::object poisson_plan(nb::handle mechanisms, nb::handle mechanism_type, int64_t q, int64_t width, int64_t shots,
                         int64_t block_sources, uint64_t limit, int64_t per_word, nb::handle rates,
-                        nb::handle slow_counts, nb::handle table_index, nb::handle table_parts) {
+                        nb::handle slow_counts, nb::handle table_index, nb::handle table_parts,
+                        bool with_counts) {
     if (!PyType_Check(mechanism_type.ptr()) || q < 2 || q > INT32_MAX ||
         width < 1 || width > (q == 2 ? int64_t{1} << (32 - kMaskBits) : int64_t{INT32_MAX}) || !names.ok()) {
         return nb::none();
@@ -1327,61 +1392,10 @@ nb::object poisson_plan(nb::handle mechanisms, nb::handle mechanism_type, int64_
         }
     }
 
-    // The counts. Blocks of equal means share the work, not the table.
     std::vector<uint64_t> counts;
-    constexpr size_t kGuide = size_t{1} << kGuideBits;
-    std::vector<int32_t> guide(nb_ * kGuide, 0);
-    std::vector<size_t> made;
-    const int shift = std::countr_zero(static_cast<uint64_t>(shots));
-    for (size_t b = 0; b < nb_; ++b) {
-        int64_t* f = blocks.data() + b * kBlockFields;
-        f[kThreshold] = static_cast<int64_t>(counts.size());
-        if (f[kEvery]) {
-            f[kRoom] = shots;
-            continue;
-        }
-        const auto same = std::find_if(made.begin(), made.end(), [&](size_t o) {
-            return std::equal(mean[o].w, mean[o].w + 3, mean[b].w);
-        });
-        if (same != made.end()) {
-            const int64_t* o = blocks.data() + *same * kBlockFields;
-            const int64_t k = o[kRoom] - o[kCount];
-            f[kCount] = o[kCount];
-            f[kRoom] = o[kRoom];
-            const size_t at = counts.size();
-            counts.resize(at + static_cast<size_t>(k));
-            std::copy_n(counts.begin() + o[kThreshold], k, counts.begin() + static_cast<int64_t>(at));
-            std::copy_n(guide.begin() + static_cast<int64_t>(*same * kGuide), kGuide,
-                        guide.begin() + static_cast<int64_t>(b * kGuide));
-            continue;
-        }
-        Wide total;
-        std::copy(mean[b].w, mean[b].w + 3, total.w);
-        total = total.shifted(shift);
-        Counts c;
-        if (!count_table(total, c)) {
-            const nb::object slow = slow_counts(total.w[0], total.w[1], total.w[2]);
-            c.first = nb::cast<int64_t>(slow[0]);
-            c.thresholds.clear();
-            for (nb::handle t : nb::cast<nb::list>(slow[1])) {
-                c.thresholds.push_back(nb::cast<uint64_t>(t));
-            }
-        }
-        f[kCount] = c.first;
-        f[kRoom] = c.first + static_cast<int64_t>(c.thresholds.size());
-        // Entry g is the number of thresholds that are at most g 2**(64 - kGuideBits).
-        size_t g = 0;
-        for (size_t k = 0; k < c.thresholds.size() && g < kGuide; ++k) {
-            const auto end = static_cast<size_t>(((c.thresholds[k] - 1) >> (64 - kGuideBits)) + 1);
-            for (; g < end; ++g) {
-                guide[b * kGuide + g] = static_cast<int32_t>(k);
-            }
-        }
-        for (; g < kGuide; ++g) {
-            guide[b * kGuide + g] = static_cast<int32_t>(c.thresholds.size());
-        }
-        counts.insert(counts.end(), c.thresholds.begin(), c.thresholds.end());
-        made.push_back(b);
+    std::vector<int32_t> guide;
+    if (with_counts) {
+        make_counts(blocks.data(), nb_, mean.empty() ? nullptr : mean[0].w, shots, slow_counts, counts, guide);
     }
 
     // The entries.
@@ -1468,6 +1482,11 @@ nb::object poisson_plan(nb::handle mechanisms, nb::handle mechanism_type, int64_
         entry_out = numpy_array<uint64_t>(std::move(entry), static_cast<size_t>(packed + listed));
         entries_out = numpy_array<int64_t>(std::move(rows));
     }
+    RawArray<uint64_t> mean_words(3 * nb_);
+    for (size_t b = 0; b < nb_; ++b) {
+        std::copy(mean[b].w, mean[b].w + 3, mean_words.data.get() + 3 * b);
+    }
+    const nb::object means = numpy_array<uint64_t>(std::move(mean_words), nb_, 3);
     std::vector<int64_t> choice;    // of each source, if there are any
     if (std::any_of(sources.begin(), sources.end(), [](const Source& s) { return s.set >= 0; })) {
         choice.resize(n);
@@ -1478,14 +1497,15 @@ nb::object poisson_plan(nb::handle mechanisms, nb::handle mechanism_type, int64_
     return nb::make_tuple(numpy_array<int64_t>(std::move(blocks), nb_, kBlockFields),
                           numpy_array<uint64_t>(std::move(table), static_cast<size_t>(cells), 2),
                           numpy_array<uint64_t>(std::move(counts)), numpy_array<int32_t>(std::move(guide)), entries_out,
-                          entry_out, numpy_array<int64_t>(std::move(choice)));
+                          entry_out, numpy_array<int64_t>(std::move(choice)), means);
 }
 
 }  // namespace
 
 void bind_poisson_build(nb::module_& m) {
     m.def("poisson_plan", &poisson_plan, "mechanisms"_a, "mechanism_type"_a, "q"_a, "width"_a, "shots"_a,
-          "block_sources"_a, "limit"_a, "per_word"_a, "rates"_a, "slow_counts"_a, "table_index"_a, "table_parts"_a);
+          "block_sources"_a, "limit"_a, "per_word"_a, "rates"_a, "slow_counts"_a, "table_index"_a, "table_parts"_a,
+          "with_counts"_a);
 }
 
 }  // namespace sdim_native

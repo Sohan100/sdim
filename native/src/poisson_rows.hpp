@@ -4,6 +4,7 @@
 #include <nanobind/nanobind.h>
 
 #include <cstdint>
+#include <vector>
 
 #include "cpu.hpp"
 
@@ -25,6 +26,7 @@ struct EventPlan2 {
     int64_t shots;   // of a tile, a power of two
     int64_t stride;  // bytes of a row
     uint64_t start, gamma, stream;
+    const uint64_t* mean;   // the rate of each block in 3 limbs, in units of 2**-128
 };
 
 constexpr int kBlockFields = 13;
@@ -33,6 +35,20 @@ constexpr int kBlockFields = 13;
 // bytes, and one without a kernel here runs the portable one.
 template <class Entry>
 void draw_event_rows(const EventPlan2<Entry>& plan, int64_t first, int64_t n, uint8_t* out, Isa isa);
+
+// Writes shots first .. first + n - 1 of a tile, the bytes that they have in draw_event_rows. It reads neither counts nor
+// guide nor the columns of the blocks for them. False, with nothing useful written, if a number of events needs them.
+template <class Entry>
+bool draw_few_rows(const EventPlan2<Entry>& plan, int64_t tile, int64_t first, int64_t n, uint8_t* out, Isa isa);
+
+// The number of events of a Poisson law with this mean for the word u, if doubles settle it, else -1. It is the number of
+// n with floor(2**64 P(N <= n)) <= u, as with a count table.
+int64_t quick_count(double mean, uint64_t u);
+
+// Sets the count tables and the guides of the blocks, and the columns of `blocks` for them (poisson_build.cpp). `mean` is
+// EventPlan2::mean. slow_counts(limbs) gives the table of a mean that this leaves to Python.
+void make_counts(int64_t* blocks, size_t nb, const uint64_t* mean, int64_t shots, nanobind::handle slow_counts,
+                 std::vector<uint64_t>& counts, std::vector<int32_t>& guide);
 
 // Columns begin .. begin + width - 1 of n rows of `stride` bytes, as values of `item` bytes, 1, 2, 4 or 8, or packed
 // with item 0 (poisson_out.cpp). out is aligned to the values. write_fence comes after the last call with `stream`.

@@ -65,6 +65,9 @@ class EventPlan(NamedTuple):
             the model has no such source.
         choices (np.ndarray): int64: bits, first cell, first factor and number of rows of each table.
         factors (np.ndarray): uint64, the coefficients of the rows, choice by choice.
+        mean (np.ndarray): uint64, three limbs for each block, the lowest first: the sum of the rates of its sources.
+
+    With `counts` and `guide` empty, the count tables are not made yet, and the columns of `blocks` for them are 0.
     """
 
     dimension: int
@@ -79,6 +82,7 @@ class EventPlan(NamedTuple):
     choice: np.ndarray
     choices: np.ndarray
     factors: np.ndarray
+    mean: np.ndarray
 
 
 class _Sources(NamedTuple):
@@ -1043,8 +1047,14 @@ def _slow_counts(low: int, middle: int, high: int) -> tuple:
     return table.first, table.thresholds.tolist()
 
 
+# `_choice_sets` of a model without first-event tables.
+_NO_SETS = (np.zeros((0, 2), dtype=np.uint64), np.zeros((0, 4), dtype=np.int64), np.zeros(0, dtype=np.uint64))
+
+
 def _choice_sets(sets: list, first_cell: int) -> tuple:
     """The cells of the first-event tables, EventPlan.choices, whose cells start at first_cell, and EventPlan.factors."""
+    if not sets:
+        return _NO_SETS
     choices = np.zeros((len(sets), 4), dtype=np.int64)
     cells, factors = [np.zeros((0, 2), dtype=np.uint64)], [np.zeros(0, dtype=np.uint64)]
     at = 0
@@ -1058,7 +1068,7 @@ def _choice_sets(sets: list, first_cell: int) -> tuple:
     return np.concatenate(cells), choices, np.concatenate(factors)
 
 
-def _native_plan(mechanisms, q: int, width: int, shots: int) -> EventPlan | None:
+def _native_plan(mechanisms, q: int, width: int, shots: int, counts: bool = True) -> EventPlan | None:
     """`build_plan` from sdim._native, or None without it and for a model that it leaves to Python."""
     from ._backend import _native
     from .dem import ErrorMechanism
@@ -1078,22 +1088,24 @@ def _native_plan(mechanisms, q: int, width: int, shots: int) -> EventPlan | None
                 in _table_parts(list(tables)[number], responses, q, sets)]
 
     made = native.poisson_plan(mechanisms, ErrorMechanism, q, width, shots, rules.MAX_BLOCK_WORK // shots,
-                               limit >> 128, rules.values_per_word(q), _rate_words, _slow_counts, index, parts)
+                               limit >> 128, rules.values_per_word(q), _rate_words, _slow_counts, index, parts,
+                               counts)
     if made is None:
         return None
-    blocks, cells, counts, guide, entries, entry, choice = made
+    blocks, cells, thresholds, guide, entries, entry, choice, mean = made
     set_cells, choices, factors = _choice_sets(sets, len(cells))
     if sets:
         cells = np.concatenate((cells, set_cells))
-    return EventPlan(q, width, shots, blocks, cells, counts, guide, entries, entry, choice, choices, factors)
+    return EventPlan(q, width, shots, blocks, cells, thresholds, guide, entries, entry, choice, choices, factors, mean)
 
 
-def build_plan(dem) -> EventPlan:
+def build_plan(dem, counts: bool = True) -> EventPlan:
     """
     The plan of the event sampler for a model.
 
     Args:
         dem (sdim.dem.DetectorErrorModel): An exact model.
+        counts (bool): Whether the plan needs count tables. Without them the native builder leaves them out.
 
     Returns:
         EventPlan: Its arrays. They depend on the model alone.
@@ -1108,7 +1120,7 @@ def build_plan(dem) -> EventPlan:
         raise ValueError("the event sampler takes at most 2**32 detectors and observables")
     shots = rules.tile_shots(width, q)
     prime = isprime(q)
-    plan = _native_plan(dem.mechanisms, q, width, shots) if prime else None
+    plan = _native_plan(dem.mechanisms, q, width, shots, counts) if prime else None
     if plan is not None:
         return plan
     source = _prime_sources(dem, q) if prime else _listed_sources(event_sources(dem), q, width)
@@ -1155,7 +1167,7 @@ def build_plan(dem) -> EventPlan:
     _fill_choices(order, source.rate, first, mean, bits, cell, cells, np.empty(most, dtype=np.uint64),
                   np.empty(most, dtype=np.int64), np.empty(most, dtype=np.int64))
 
-    counts, guide, start, known = [], np.zeros((nb, 1 << GUIDE_BITS), dtype=np.int32), 0, {}
+    parts, guide, start, known = [], np.zeros((nb, 1 << GUIDE_BITS), dtype=np.int32), 0, {}
     marks = np.arange(1 << GUIDE_BITS, dtype=np.uint64) << np.uint64(64 - GUIDE_BITS)
     for b, limbs in enumerate(mean.tolist()):
         blocks[b, B_THRESHOLD] = start
@@ -1170,7 +1182,7 @@ def build_plan(dem) -> EventPlan:
         table, guide[b] = made
         blocks[b, B_COUNT] = table.first
         blocks[b, B_ROOM] = table.first + len(table.thresholds)
-        counts.append(table.thresholds)
+        parts.append(table.thresholds)
         start += len(table.thresholds)
 
     # The number of entries of each source of a block, if it is the same for all.
@@ -1202,6 +1214,6 @@ def build_plan(dem) -> EventPlan:
         if q != 2:
             blocks[:, B_ENTRY] = block_entry
     entry = entry[:ne]
-    thresholds = np.concatenate(counts) if counts else np.zeros(0, dtype=np.uint64)
+    thresholds = np.concatenate(parts) if parts else np.zeros(0, dtype=np.uint64)
     return EventPlan(q, width, shots, blocks, cells, thresholds, guide.reshape(-1), entries, entry,
-                     source.choice[order] if source.sets else np.zeros(0, dtype=np.int64), choices, factors)
+                     source.choice[order] if source.sets else np.zeros(0, dtype=np.int64), choices, factors, mean)

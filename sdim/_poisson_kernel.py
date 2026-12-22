@@ -17,7 +17,7 @@ from . import _poisson_plan as rules
 from ._lazy_jit import _kernel, njit, thread_count
 from ._poisson_build import (B_BITS, B_CELL, B_COUNT, B_ENTRY, B_EVERY, B_FIRST, B_KIND, B_RANK, B_ROOM, B_ROW,
                              B_THRESHOLD, B_VALUES, B_WIDTH, C_BITS, C_CELL, C_FACTOR, C_WIDTH, GUIDE_BITS, MASK_BITS,
-                             build_plan)
+                             _slow_counts, build_plan)
 from ._poisson_rates import FIXED, LINE, ONCE
 
 _LANES = rules.LANES
@@ -354,8 +354,13 @@ class EventStream:
         from ._backend import _native, native_isa
         from .dem import _stream_key
 
-        self.plan = build_plan(dem) if plan is None else plan
-        self._start, self._gamma = _stream_key(seed)
+        native = _native()
+        if plan is None:
+            # The native kernel makes count tables when it needs them.
+            plan = build_plan(dem, native is None or dem.dimension != 2)
+        self.plan = plan
+        key = native.seed_stream_key(seed) if native is not None and type(seed) is int else None
+        self._start, self._gamma = _stream_key(seed) if key is None else key
         self._stream = stream
         self._columns = (dem.num_detectors, dem.num_observables)
         self._next = 0
@@ -366,20 +371,14 @@ class EventStream:
         self._nprime = (-pow(q, -1, 1 << 32)) % (1 << 32) if q % 2 and q > 1 else 0
         self._stride = rules.row_bytes(self.plan.width, 2) if q == 2 else self.plan.width
         self._dtype = np.dtype(f"u{1 if q == 2 else rules.value_bytes(q)}")
-        # About the time of a tile: 0.05 ns for each byte, 20 ns for each block and 6 ns for each event, whose median
-        # number is in the middle of the guide.
-        blocks = self.plan.blocks
-        middle = self.plan.guide[(1 << GUIDE_BITS - 1)::1 << GUIDE_BITS]
-        self._tile_ns = (0.05 * self.plan.shots * self._stride * self._dtype.itemsize + 20 * len(blocks)
-                         + 6 * int(blocks[:, B_COUNT].sum() + middle.sum()))
+        self._tile_ns = None
         # The native kernel, at q = 2, and its instruction set.
         self._rows = None
-        native = _native()
         if native is not None and q == 2 and self._stride:
             p = self.plan
             self._isa = native_isa() if isa is None else isa
             self._rows = native.EventRows(p.blocks, p.cells, p.counts, p.guide, p.entries, p.entry, p.choice, p.choices,
-                                          p.factors, p.shots, self._stride, int(self._start), int(self._gamma), stream)
+                                          p.factors, p.mean, _slow_counts, p.shots, self._stride, int(self._start), int(self._gamma), stream)
 
     def _draw(self, first: int, n_tiles: int, out) -> None:
         p = self.plan
@@ -410,7 +409,7 @@ class EventStream:
         def task(lo, hi):
             self._draw(first + lo, hi - lo, flat[lo * size * self._stride:hi * size * self._stride])
 
-        self._share(task, n_tiles, self._tile_ns, threads)
+        self._share(task, n_tiles, 0, threads)
         return out
 
     def _check(self, end: int) -> None:
@@ -418,12 +417,20 @@ class EventStream:
         if end * max(1, len(self.plan.blocks)) > rules.MAX_PAIRS:
             raise ValueError("the stream of this seed has no more shots")
 
-    def _share(self, task, n_tiles: int, tile_ns: float, threads: int | None) -> None:
-        """Runs task(lo, hi) for ranges of the tiles 0 .. n_tiles - 1, on as many threads as the work is worth."""
+    def _share(self, task, n_tiles: int, more_ns: float, threads: int | None) -> None:
+        """
+        Runs task(lo, hi) for ranges of the tiles 0 .. n_tiles - 1, on as many threads as the work is worth. A tile takes
+        `more_ns` on top of its packed rows.
+        """
         from .dem import _run_tasks
 
         threads = thread_count() if threads is None else threads
-        threads = min(threads, max(1, int(n_tiles * tile_ns / _THREAD_NS)))
+        if self._tile_ns is None:
+            # About the time of a tile: 0.05 ns for each byte, 20 ns for each block and 6 ns for each event.
+            p = self.plan
+            events = p.shots * (float(p.mean[:, 2].sum()) + float(p.mean[:, 1].sum(dtype=float)) / 2 ** 64)
+            self._tile_ns = (0.05 * p.shots * self._stride * self._dtype.itemsize + 20 * len(p.blocks) + 6 * events)
+        threads = min(threads, max(1, int(n_tiles * (self._tile_ns + more_ns) / _THREAD_NS)))
         parts = min(n_tiles, 1 if threads <= 1 else 8 * threads)
         edges = [n_tiles * i // parts for i in range(parts + 1)] if parts else []
         _run_tasks(lambda i: task(edges[i], edges[i + 1]), parts, threads)
@@ -484,7 +491,7 @@ class EventStream:
                 self._rows.sample(first, max(0, (begin + lo) * size - first), min(shots, (begin + hi) * size - first),
                                   det, obs, *columns, bit_packed, write, self._isa)
 
-            self._share(task, n_tiles, self._tile_ns + _BYTE_NS * size * bytes_, threads)
+            self._share(task, n_tiles, _BYTE_NS * size * bytes_, threads)
             self._next = stop
         return det, obs
 

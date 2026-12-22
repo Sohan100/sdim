@@ -7,6 +7,8 @@ the finished plan and know none of these numbers. They are part of the seeded ou
 
 from __future__ import annotations
 
+from functools import lru_cache
+
 # A tile has at most this many shots, and its packed rows at most this many bytes.
 MAX_TILE_SHOTS = 1 << 10
 MAX_TILE_BYTES = 1 << 19
@@ -47,6 +49,7 @@ def tile_shots(n: int, q: int) -> int:
     return shots
 
 
+@lru_cache(maxsize=64)
 def values_per_word(q: int) -> int:
     """How many uniform values below q one 64-bit word gives."""
     m = 1

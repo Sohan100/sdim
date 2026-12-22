@@ -12,7 +12,7 @@ from sdim import _poisson_rates as rates
 from sdim._backend import _native, _without_native, native_supported_isas
 from sdim._poisson_kernel import EventStream
 from sdim._poisson_tables import choice_table, count_table
-from sdim.dem import DetectorErrorModel, ErrorMechanism, PauliTable, _block_states, _stream_key
+from sdim.dem import DetectorErrorModel, ErrorMechanism, PauliTable, _block_states, _stream_key, _stream_key
 
 from . import _law
 from . import _poisson_reference as reference
@@ -504,3 +504,63 @@ def test_the_native_writer_checks_its_arrays():
     with pytest.raises(ValueError):
         rows.sample(0, 0, 40, np.zeros((40, 10), np.complex128), np.zeros((40, 1), np.complex128), 10, 1, False, 0,
                     "scalar")
+
+
+def test_a_count_in_doubles_is_the_count_of_the_table():
+    if _native() is None:
+        return
+    rng = random.Random(8)
+    settled = 0
+    for mean in (1e-300, 1e-13, 1e-6, 0.3, 1.0, 1.5, 7.0, 63.99, 700.2, 9000.0, 65535.5, 65536.0):
+        table = count_table(int(mean * 2.0 ** 128) if mean > 1e-30 else 1)
+        words = [0, 1, (1 << 64) - 1] + [rng.randrange(1 << 64) for _ in range(300)]
+        # Next to thresholds, where doubles cannot tell.
+        words += [int(t) + d for t in table.thresholds[::max(1, len(table.thresholds) // 40)].tolist() for d in (-1, 0)]
+        for u in words:
+            got = _native().poisson_quick_count(mean, u % (1 << 64))
+            if got >= 0:
+                assert got == table.first + int(np.searchsorted(table.thresholds, np.uint64(u % (1 << 64)), side="right"))
+                settled += 1
+    assert settled >= 12 * 295
+    assert [_native().poisson_quick_count(m, 1 << 63) for m in (0.0, -1.0, 65537.0, float("nan"), float("inf"))] == [-1] * 5
+
+
+@pytest.mark.parametrize("columns", [(20, 1), (130, 3)])
+def test_a_few_shots_are_those_of_the_whole_tile(columns):
+    # Tables, lists of rows and mechanisms that always fire, with calls that begin, end and cross tiles.
+    width = sum(columns)
+    models = [DetectorErrorModel(2, *columns, _random_model(2, width, 90, seed, 7, True).mechanisms) for seed in range(3)]
+    models += [_random_model(2, width, 40, 1)]
+    for dem in models:
+        whole = EventStream(dem, 4).rows(4096)
+        for calls in ([1, 1, 1, 1021, 2, 1], [32], [33, 31], [1020, 9, 5], [1000, 20, 1, 1030], [1024, 7, 7], [2047, 1, 3]):
+            for stream in _streams(dem, 4):
+                at = 0
+                for n in calls:
+                    det, obs = stream.sample(n, np.uint8)
+                    assert np.array_equal(np.hstack((det, obs)), whole[at:at + n]), (calls, at)
+                    at += n
+
+
+def test_the_count_tables_come_when_they_are_needed():
+    if _native() is None:
+        return
+    dem = _random_model(2, 60, 90, 2)
+    stream = EventStream(dem, 1)
+    assert not len(stream.plan.guide) and not stream.plan.blocks[:, build.B_COUNT].any()
+    full = build.build_plan(dem)
+    assert len(full.guide) and np.array_equal(full.mean, stream.plan.mean)
+    assert np.array_equal(stream.rows(2000), EventStream(dem, 1, plan=full).rows(2000))
+
+
+def test_every_kind_of_seed_gives_the_key_of_its_seed_sequence():
+    dem = _random_model(2, 20, 10, 0)
+    for seed in (0, 1, 7, (1 << 32) - 1, 1 << 32, (1 << 64) - 1, 1 << 64, 1 << 200, np.int64(5), np.uint64(1 << 63), [1, 2, 3],
+                 (4,), True, np.random.SeedSequence(9), np.random.SeedSequence(9, spawn_key=(1,)),
+                 np.random.SeedSequence(3, pool_size=8)):
+        stream = EventStream(dem, seed)
+        assert (stream._start, stream._gamma) == _stream_key(seed), seed
+    assert EventStream(dem)._start != EventStream(dem)._start
+    for bad in (-1, 1.5, "a"):
+        with pytest.raises((TypeError, ValueError)):
+            EventStream(dem, bad)

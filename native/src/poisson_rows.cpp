@@ -123,20 +123,57 @@ struct Scalar {
     }
 
     static void locate(const Where& w, const uint64_t* words, int n, Round& to) {
-        const uint64_t low = (uint64_t{1} << w.rest) - 1;
         for (int i = 0; i < n; ++i) {
-            const uint64_t* group = words + (i >> 5) * w.group;
-            const int lane = i & 7, batch = (i >> 3) & 3;
-            const uint64_t field = group[lane] >> (16 * batch);
-            const uint64_t x = group[8 + batch * w.batch + lane];
-            const uint64_t cell = x >> w.rest;
-            const uint64_t* c = w.cells + 2 * cell;
-            to.source[i] = static_cast<uint32_t>((x & low) < c[0] ? cell : c[1]);
-            to.base[i] = w.base + (field & w.shot_mask) * w.stride;
-            to.pick[i] = static_cast<uint8_t>(((field >> kCoefficientBit) & 15) | w.always);
+            locate_one(w, words, i, to, i);
         }
     }
+
+    // Event i of a round as event j of `to`.
+    static SDIM_PR_INLINE void locate_one(const Where& w, const uint64_t* words, int i, Round& to, int j) {
+        const uint64_t* group = words + (i >> 5) * w.group;
+        const int lane = i & 7, batch = (i >> 3) & 3;
+        const uint64_t field = group[lane] >> (16 * batch);
+        const uint64_t x = group[8 + batch * w.batch + lane];
+        const uint64_t cell = x >> w.rest;
+        const uint64_t* c = w.cells + 2 * cell;
+        to.source[j] = static_cast<uint32_t>((x & ((uint64_t{1} << w.rest) - 1)) < c[0] ? cell : c[1]);
+        to.base[j] = w.base + (field & w.shot_mask) * w.stride;
+        to.pick[j] = static_cast<uint8_t>(((field >> kCoefficientBit) & 15) | w.always);
+    }
 };
+
+// Some shots of a tile.
+struct Few {
+    int64_t first, n;
+    int which[kEvents];     // the events of a round in them, in order
+};
+
+// Locates the events of a round of n that are in the shots of `few`, with rows from its first shot on. Returns how many.
+SDIM_PR_INLINE int locate_few(const Where& w, const uint64_t* words, int n, Few& few, Round& to) {
+    const auto lo = static_cast<uint64_t>(few.first), size = static_cast<uint64_t>(few.n);
+    int found = 0;
+    for (int g = 0; 32 * g < n; ++g) {
+        const uint64_t* group = words + g * w.group;
+        uint64_t any = 0;
+        for (int batch = 0; batch < kBatches; ++batch) {
+            for (int lane = 0; lane < kLanes; ++lane) {
+                any |= static_cast<uint64_t>((((group[lane] >> (16 * batch)) - lo) & w.shot_mask) < size);
+            }
+        }
+        if (!any) {
+            continue;
+        }
+        for (int i = 32 * g; i < std::min(n, 32 * g + 32); ++i) {
+            const uint64_t shot = (group[i & 7] >> (16 * ((i >> 3) & 3))) & w.shot_mask;
+            if (shot - lo < size) {
+                Scalar::locate_one(w, words, i, to, found);
+                to.base[found] = (shot - lo) * w.stride;
+                few.which[found++] = i;
+            }
+        }
+    }
+    return found;
+}
 
 template <class Entry, int kSize>
 void flip_small(uint8_t* out, const Entry* entry, const Round& at, int n) {
@@ -212,19 +249,21 @@ struct Seen {
     }
 };
 
-// Spans with value steps and first events, whose rows are lists.
+// Spans with value steps and first events, whose rows are lists. The events are number which[0], which[1], ... of the
+// round, or all of the first n.
 template <class Entry>
 void flip_lists(const EventPlan2<Entry>& p, const int64_t* b, const Where& w, const uint64_t* words, const Round& at,
-                int n, Seen& seen, uint8_t* out) {
+                int n, const int* which, Seen& seen, uint8_t* out) {
     const int64_t rank = b[kRank];
     const bool once = b[kKind] == kOnce;
-    for (int i = 0; i < n; ++i) {
-        const uint64_t source = at.source[i];
+    for (int j = 0; j < n; ++j) {
+        const int i = which ? which[j] : j;     // in the round
+        const uint64_t source = at.source[j];
         const uint64_t* value = words + (i >> 5) * w.group + 8 + ((i >> 3) & 3) * w.batch + 8 + (i & 7);
         const int64_t* row = p.entries + b[kRow] + static_cast<int64_t>(source) * rank;
         const uint64_t* factor = nullptr;
         if (once) {
-            const uint64_t shot = (at.base[i] - w.base) / w.stride;
+            const uint64_t shot = (at.base[j] - w.base) / w.stride;
             if (!b[kEvery] && !seen.first(source * static_cast<uint64_t>(p.shots) + shot)) {
                 continue;
             }
@@ -235,7 +274,7 @@ void flip_lists(const EventPlan2<Entry>& p, const int64_t* b, const Where& w, co
             const uint64_t pick = (x & ((uint64_t{1} << rest) - 1)) < t[0] ? cell : t[1];
             factor = p.factors + c[kChoiceFactor] + static_cast<int64_t>(pick) * c[kChoiceWidth];
         }
-        uint8_t* to = out + at.base[i];
+        uint8_t* to = out + at.base[j];
         for (int64_t r = 0; r < rank; ++r) {
             // The digits of a word in base 2 are its bits from the top.
             const bool take = once ? factor[r] != 0 : (value[8 * (r >> 5)] >> (63 - (r & 31))) & 1;
@@ -250,7 +289,7 @@ void flip_lists(const EventPlan2<Entry>& p, const int64_t* b, const Where& w, co
 }
 
 template <class Entry, class V>
-SDIM_PR_INLINE void draw(const EventPlan2<Entry>& p, int64_t first_tile, int64_t n_tiles, uint8_t* out) {
+SDIM_PR_INLINE bool draw(const EventPlan2<Entry>& p, int64_t first_tile, int64_t n_tiles, uint8_t* out, Few* few) {
     int64_t longest = 0, most = 0;
     for (int64_t b = 0; b < p.n_blocks; ++b) {
         const int64_t* f = p.blocks + b * kBlockFields;
@@ -267,7 +306,7 @@ SDIM_PR_INLINE void draw(const EventPlan2<Entry>& p, int64_t first_tile, int64_t
     }
     State st;
     Round at;
-    const size_t tile_bytes = static_cast<size_t>(p.shots) * static_cast<size_t>(p.stride);
+    const size_t tile_bytes = static_cast<size_t>(few ? few->n : p.shots) * static_cast<size_t>(p.stride);
     for (int64_t j = 0; j < n_tiles; ++j) {
         uint8_t* tile = out + static_cast<size_t>(j) * tile_bytes;
         std::memset(tile, 0, tile_bytes);
@@ -279,7 +318,21 @@ SDIM_PR_INLINE void draw(const EventPlan2<Entry>& p, int64_t first_tile, int64_t
             seed_lanes(st, p.start, p.gamma, first, 0, 1);
             const uint64_t u = step_lane(st, 0);
             int64_t n = p.shots;
-            if (!f[kEvery]) {
+            if (few && !f[kEvery]) {
+                const uint64_t* m = p.mean + 3 * b;
+                const double mean = (static_cast<double>(m[2]) + static_cast<double>(m[1]) * 0x1p-64 +
+                                     static_cast<double>(m[0]) * 0x1p-128) * static_cast<double>(p.shots);
+                n = quick_count(mean, u);
+                if (n < 0) {
+                    return false;
+                }
+                if (n == 0) {
+                    continue;
+                }
+                if (f[kKind] == kOnce && 2 * static_cast<size_t>(n) > seen.key.size()) {
+                    seen.reserve(n);
+                }
+            } else if (!f[kEvery]) {
                 int64_t k = p.guide[(b << kGuideBits) + static_cast<int64_t>(u >> (64 - kGuideBits))];
                 const uint64_t* c = p.counts + f[kThreshold];
                 const int64_t last = f[kRoom] - f[kCount];
@@ -309,8 +362,22 @@ SDIM_PR_INLINE void draw(const EventPlan2<Entry>& p, int64_t first_tile, int64_t
             for (int64_t done = 0; done < n; done += kEvents) {
                 const int now = static_cast<int>(std::min<int64_t>(n - done, kEvents));
                 const int64_t groups = (now + kBatches * kLanes - 1) / (kBatches * kLanes);
+                int events = now;
                 V::fill(st, words, groups * w.group / kLanes, lanes);
-                if (f[kEvery]) {
+                if (few && f[kEvery]) {
+                    events = 0;
+                    for (int i = 0; i < now; ++i) {
+                        if (done + i >= few->first && done + i < few->first + few->n) {
+                            at.source[events] = 0;
+                            at.base[events] = static_cast<uint64_t>(done + i - few->first) * w.stride;
+                            at.pick[events] =
+                                (words[(i >> 5) * w.group + (i & 7)] >> (16 * ((i >> 3) & 3) + kCoefficientBit)) & 15;
+                            few->which[events++] = i;
+                        }
+                    }
+                } else if (few) {
+                    events = locate_few(w, words, now, *few, at);
+                } else if (f[kEvery]) {
                     for (int i = 0; i < now; ++i) {
                         at.source[i] = 0;
                         at.base[i] = static_cast<uint64_t>(done + i) * w.stride;
@@ -320,13 +387,14 @@ SDIM_PR_INLINE void draw(const EventPlan2<Entry>& p, int64_t first_tile, int64_t
                     V::locate(w, words, now, at);
                 }
                 if (f[kWidth]) {
-                    flip_block<Entry, V>(tile, p.entry + f[kEntry], f[kWidth], at, now);
+                    flip_block<Entry, V>(tile, p.entry + f[kEntry], f[kWidth], at, events);
                 } else {
-                    flip_lists(p, f, w, words, at, now, seen, tile);
+                    flip_lists(p, f, w, words, at, events, few ? few->which : nullptr, seen, tile);
                 }
             }
         }
     }
+    return true;
 }
 
 #if defined(SDIM_PR_X86)
@@ -584,30 +652,107 @@ struct Neon {
 #if defined(SDIM_PR_X86)
 template <class Entry>
 SDIM_PR_TARGET("avx2")
-void draw_avx2(const EventPlan2<Entry>& p, int64_t first, int64_t n, uint8_t* out) {
-    draw<Entry, Avx2>(p, first, n, out);
+bool draw_avx2(const EventPlan2<Entry>& p, int64_t first, int64_t n, uint8_t* out, Few* few) {
+    return few ? draw<Entry, Avx2>(p, first, n, out, few) : draw<Entry, Avx2>(p, first, n, out, nullptr);
 }
 
 template <class Entry>
 SDIM_PR_TARGET(SDIM_PR_512)
-void draw_avx512(const EventPlan2<Entry>& p, int64_t first, int64_t n, uint8_t* out) {
-    draw<Entry, Avx512>(p, first, n, out);
+bool draw_avx512(const EventPlan2<Entry>& p, int64_t first, int64_t n, uint8_t* out, Few* few) {
+    return few ? draw<Entry, Avx512>(p, first, n, out, few) : draw<Entry, Avx512>(p, first, n, out, nullptr);
 }
 #endif
+
+template <class Entry>
+bool draw_with(const EventPlan2<Entry>& p, int64_t first, int64_t n, uint8_t* out, Few* few, Isa isa) {
+    switch (isa) {
+#if defined(SDIM_PR_X86)
+        case Isa::avx512: return draw_avx512(p, first, n, out, few);
+        case Isa::avx2: return draw_avx2(p, first, n, out, few);
+#elif defined(SDIM_PR_NEON)
+        case Isa::neon: return draw<Entry, Neon>(p, first, n, out, few);
+#endif
+        default: return draw<Entry, Scalar>(p, first, n, out, few);
+    }
+}
 
 }  // namespace
 
 template <class Entry>
 void draw_event_rows(const EventPlan2<Entry>& plan, int64_t first, int64_t n, uint8_t* out, Isa isa) {
-    switch (isa) {
-#if defined(SDIM_PR_X86)
-        case Isa::avx512: return draw_avx512(plan, first, n, out);
-        case Isa::avx2: return draw_avx2(plan, first, n, out);
-#elif defined(SDIM_PR_NEON)
-        case Isa::neon: return draw<Entry, Neon>(plan, first, n, out);
-#endif
-        default: return draw<Entry, Scalar>(plan, first, n, out);
+    draw_with(plan, first, n, out, nullptr, isa);
+}
+
+template <class Entry>
+bool draw_few_rows(const EventPlan2<Entry>& plan, int64_t tile, int64_t first, int64_t n, uint8_t* out, Isa isa) {
+    Few few;
+    few.first = first;
+    few.n = n;
+    return draw_with(plan, tile, 1, out, &few, isa);
+}
+
+int64_t quick_count(double mean, uint64_t u) {
+    // The terms P(N = n) / P(N = m) for m = floor(mean), up to the first below 2**-60 on each side, which is at most
+    // 2,400 terms from m for the means of a block, at most 2**16. A step to the next term has at most 3 roundings, and
+    // the error of the mean, which has at most 3 more, enters it once. With one more for each sum, the terms and their
+    // sums have relative errors below 2,400 * 7 * 2**-53 < 2e-12, and a quotient of two sums below 4e-12. The terms left out are below 1e-14 of the sum.
+    constexpr double kError = 1e-11;
+    constexpr int kMost = 2500;
+    if (!(mean > 0.0 && mean <= 65536.0)) {
+        return -1;
     }
+    const auto middle = static_cast<int64_t>(mean);
+    double up[kMost];
+    double term = 1.0, below = 0.0, above = 0.0;
+    const double inverse = 1.0 / mean;
+    int n_up = 0;
+    int64_t low = middle;       // the first term of `below`
+    for (; low > 0 && term > 0x1p-60; --low) {
+        term *= static_cast<double>(low) * inverse;
+        below += term;
+        if (middle - low >= kMost) {
+            return -1;
+        }
+    }
+    term = 1.0;
+    while (term > 0x1p-60) {
+        if (n_up == kMost) {
+            return -1;
+        }
+        up[n_up++] = term;      // of middle + n_up - 1
+        above += term;
+        term *= mean / static_cast<double>(middle + n_up);
+    }
+    const double sum = below + above;
+    const double x = (static_cast<double>(u >> 32) * 0x1p-32 + static_cast<double>(u & 0xFFFFFFFFu) * 0x1p-64) * sum;
+    const double error = kError * sum;
+    // P(N <= n) * sum, down or up from the middle, to the first n on the other side of x.
+    double reached = below;     // for n = middle - 1
+    if (x < reached) {
+        int64_t n = middle - 1;
+        term = 1.0;
+        for (; n >= low; --n) {
+            term *= static_cast<double>(n + 1) * inverse;
+            if (reached - term <= x) {
+                break;
+            }
+            reached -= term;
+        }
+        // reached is the value for n, and reached - term that for n - 1.
+        if (n < low || reached - x <= error || (n > 0 && x - (reached - term) <= error)) {
+            return -1;
+        }
+        return n;
+    }
+    for (int k = 0; k < n_up; ++k) {
+        const double next = reached + up[k];
+        if (x < next) {
+            const int64_t n = middle + k;
+            return next - x <= error || (n > 0 && x - reached <= error) ? -1 : n;
+        }
+        reached = next;
+    }
+    return -1;
 }
 
 namespace {
@@ -618,6 +763,7 @@ template <class T>
 using Array = nb::ndarray<const T, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
 using Table = nb::ndarray<const int64_t, nb::ndim<2>, nb::c_contig, nb::device::cpu>;
 using Cells = nb::ndarray<const uint64_t, nb::shape<-1, 2>, nb::c_contig, nb::device::cpu>;
+using Mean = nb::ndarray<const uint64_t, nb::shape<-1, 3>, nb::c_contig, nb::device::cpu>;
 using Out = nb::ndarray<uint8_t, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
 
 Isa checked_isa(const std::string& text) {
@@ -635,9 +781,11 @@ class EventRows {
 public:
     EventRows(Table blocks, Cells cells, Array<uint64_t> counts, Array<int32_t> guide, Array<int64_t> entries,
               nb::ndarray<nb::ndim<1>, nb::c_contig, nb::device::cpu, nb::ro> entry, Array<int64_t> choice,
-              Table choices, Array<uint64_t> factors, int64_t shots, int64_t stride, uint64_t start, uint64_t gamma,
-              uint64_t stream)
-        : blocks_(blocks), cells_(cells), counts_(counts), guide_(guide), entries_(entries), entry_(entry),
+              Table choices, Array<uint64_t> factors, Mean mean, nb::object slow_counts, int64_t shots, int64_t stride,
+              uint64_t start, uint64_t gamma, uint64_t stream)
+        : blocks_(blocks.data(), blocks.data() + blocks.size()), n_blocks_(static_cast<int64_t>(blocks.shape(0))),
+          cells_(cells), counts_(counts), guide_(guide), entries_(entries), entry_(entry), mean_(mean),
+          slow_counts_(std::move(slow_counts)),
           choice_(choice), choices_(choices), factors_(factors), shots_(shots), stride_(stride), start_(start),
           gamma_(gamma), stream_(stream) {
         wide_ = entry.dtype() == nb::dtype<uint64_t>();
@@ -645,20 +793,23 @@ public:
             throw std::invalid_argument("entry must be uint32 or uint64");
         }
         if (blocks.shape(1) != kBlockFields || choices.shape(1) != 4 ||
-            guide.shape(0) != blocks.shape(0) << kGuideBits) {
+            (guide.shape(0) != 0 && guide.shape(0) != blocks.shape(0) << kGuideBits) ||
+            mean.shape(0) != blocks.shape(0)) {
             throw std::invalid_argument("the arrays do not have the shapes of a plan");
         }
         if (shots < 1 || (shots & (shots - 1)) != 0 || stride < 1) {
             throw std::invalid_argument("shots must be a power of two and stride positive");
         }
+        ready_ = guide.shape(0) != 0 || blocks.shape(0) == 0;
     }
 
-    void draw(int64_t first, int64_t n, Out out, const std::string& isa_text) const {
+    void draw(int64_t first, int64_t n, Out out, const std::string& isa_text) {
         const Isa isa = checked_isa(isa_text);
         if (first < 0 || n < 0 || out.shape(0) != static_cast<size_t>(n * shots_ * stride_)) {
             throw std::invalid_argument("out must hold exactly the rows of the tiles");
         }
         uint8_t* to = out.data();
+        need_counts();
         nb::gil_scoped_release release;
         if (wide_) {
             draw_event_rows(plan<uint64_t>(), first, n, to, isa);
@@ -699,6 +850,26 @@ public:
             write_columns(rows, stride_, n, detectors, observables, item, obs_out + at * obs_row, how, isa);
         };
         const auto room = static_cast<size_t>(shots_ * stride_);
+        // A few shots of a tile that no call read yet are drawn alone, without count tables. If more of the tile is
+        // wanted later, it is drawn whole.
+        const int64_t only = (first + from) / shots_, begin = (first + from) % shots_;
+        bool alone = to > from && to - from <= kFewShots && begin + to - from <= shots_ && shots_ > kFewShots;
+        if (alone) {
+            const std::lock_guard<std::mutex> hold(kept_lock_);
+            alone = only != kept_tile_ && only != begun_tile_;
+            begun_tile_ = only;
+        }
+        if (alone) {
+            std::unique_ptr<uint8_t[]> few(new uint8_t[static_cast<size_t>((to - from) * stride_)]);
+            nb::gil_scoped_release release;
+            const bool drawn = wide_ ? draw_few_rows(plan<uint64_t>(), only, begin, to - from, few.get(), isa)
+                                     : draw_few_rows(plan<uint32_t>(), only, begin, to - from, few.get(), isa);
+            if (drawn) {
+                put(few.get(), from, to - from);
+                return;
+            }
+        }
+        need_counts();
         nb::gil_scoped_release release;
         std::unique_ptr<uint8_t[]> rows;
         for (int64_t at = from; at < to;) {
@@ -729,6 +900,26 @@ public:
     }
 
 private:
+    static constexpr int64_t kFewShots = 32;
+
+    // Makes the count tables, if the plan came without them. The caller holds the GIL.
+    void need_counts() {
+        if (ready_) {
+            return;
+        }
+        std::vector<int64_t> blocks = blocks_;
+        std::vector<uint64_t> counts;
+        std::vector<int32_t> guide;
+        make_counts(blocks.data(), static_cast<size_t>(n_blocks_), mean_.data(), shots_, slow_counts_, counts, guide);
+        // Another thread can have been here, if the tables needed Python.
+        if (!ready_) {
+            blocks_.swap(blocks);
+            own_counts_.swap(counts);
+            own_guide_.swap(guide);
+            ready_ = true;
+        }
+    }
+
     void draw_tile(int64_t tile, uint8_t* out, Isa isa) const {
         if (wide_) {
             draw_event_rows(plan<uint64_t>(), tile, 1, out, isa);
@@ -739,32 +930,42 @@ private:
 
     template <class Entry>
     EventPlan2<Entry> plan() const {
-        return {blocks_.data(),  static_cast<int64_t>(blocks_.shape(0)),
-                cells_.data(),   counts_.data(),
-                guide_.data(),   entries_.data(),
+        const bool own = !own_guide_.empty();
+        return {blocks_.data(),  n_blocks_,
+                cells_.data(),   own ? own_counts_.data() : counts_.data(),
+                own ? own_guide_.data() : guide_.data(),
+                entries_.data(),
                 static_cast<const Entry*>(entry_.data()),
                 choice_.data(),  choices_.data(),
                 factors_.data(), shots_,
                 stride_,         start_,
-                gamma_,          stream_};
+                gamma_,          stream_,
+                mean_.data()};
     }
 
-    Table blocks_;
+    std::vector<int64_t> blocks_;
+    int64_t n_blocks_;
     Cells cells_;
     Array<uint64_t> counts_;
     Array<int32_t> guide_;
     Array<int64_t> entries_;
     nb::ndarray<nb::ndim<1>, nb::c_contig, nb::device::cpu, nb::ro> entry_;
+    Mean mean_;
+    nb::object slow_counts_;
     Array<int64_t> choice_;
     Table choices_;
     Array<uint64_t> factors_;
     int64_t shots_, stride_;
     uint64_t start_, gamma_, stream_;
+    std::vector<uint64_t> own_counts_;
+    std::vector<int32_t> own_guide_;
+    bool ready_ = false;    // the count tables are there
     bool wide_ = false;
     // The rows of the tile that the last sample ended in.
     std::mutex kept_lock_;
     std::unique_ptr<uint8_t[]> kept_;
     int64_t kept_tile_ = -1;
+    int64_t begun_tile_ = -1;   // the last tile of which a few shots were drawn alone
 };
 
 }  // namespace
@@ -773,9 +974,10 @@ void bind_poisson_rows(nb::module_& m) {
     nb::class_<EventRows>(m, "EventRows")
         .def(nb::init<Table, Cells, Array<uint64_t>, Array<int32_t>, Array<int64_t>,
                       nb::ndarray<nb::ndim<1>, nb::c_contig, nb::device::cpu, nb::ro>, Array<int64_t>, Table,
-                      Array<uint64_t>, int64_t, int64_t, uint64_t, uint64_t, uint64_t>())
+                      Array<uint64_t>, Mean, nb::object, int64_t, int64_t, uint64_t, uint64_t, uint64_t>())
         .def("draw", &EventRows::draw)
         .def("sample", &EventRows::sample);
+    m.def("poisson_quick_count", &quick_count);
 }
 
 }  // namespace sdim_native
