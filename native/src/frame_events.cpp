@@ -1691,6 +1691,11 @@ struct alignas(64) CMech {
 };
 static_assert(sizeof(CMech) == 64);
 
+struct FixedWindows {
+    uint32_t off[2];
+    uint32_t mask[2];
+};
+
 struct CGroup {
     int64_t m0 = 0, n = 0;  // its mechanisms
     int mode = 0, typ = 0, coords = 0, kind = 0, r = 0, nout = 0;
@@ -1701,6 +1706,7 @@ struct CGroup {
     uint64_t lim = 0;       // ChainRunnerQ, bound >= 2**32: the largest multiple of it below 2**63
     uint64_t rinv = 0;      // ChainRunnerQ, bound >= 2**32: floor((2**64 - 1) / bound)
     int nwin = 0;           // ChainRunner: the most inline windows of its mechanisms
+    bool fixed = false;     // m0 indexes fixed_ instead of recs_
 };
 
 struct ChainScratch {
@@ -1771,11 +1777,14 @@ public:
         table_cdf_.assign(table_cdf.data(), table_cdf.data() + table_cdf.shape(0));
         table_exp_.assign(table_exponents.data(), table_exponents.data() + 4 * table_exponents.shape(0));
         cdf_data_.assign(cdf_data.data(), cdf_data.data() + cdf_data.shape(0));
+        std::vector<CWin> wins;
         for (size_t gi = 0; gi < ng; ++gi) {
             CGroup G;
             G.index = static_cast<int64_t>(gi);
-            G.m0 = g_start.data()[gi];
-            G.n = g_start.data()[gi + 1] - G.m0;
+            const int64_t first = g_start.data()[gi], end = g_start.data()[gi + 1];
+            if (end < first || end > n_mech) throw nb::value_error("ChainRunner: inconsistent groups");
+            G.m0 = static_cast<int64_t>(recs_.size());
+            G.n = end - first;
             G.mode = static_cast<int>(g_mode.data()[gi]);
             G.typ = static_cast<int>(g_typ.data()[gi]);
             G.coords = static_cast<int>(g_coords.data()[gi]);
@@ -1785,7 +1794,7 @@ public:
             G.toff = g_toff.data()[gi];
             G.tsize = g_tsize.data()[gi];
             G.coff = g_coff.data()[gi];
-            if (G.n < 0 || G.coords < 1 || G.coords > 15 || (G.mode != kAlways && G.mode != kGeometric && G.mode != kPerShot) ||
+            if (G.coords < 1 || G.coords > 15 || (G.mode != kAlways && G.mode != kGeometric && G.mode != kPerShot) ||
                 G.typ < 0 || G.typ > 2) {
                 throw nb::value_error("ChainRunner: inconsistent groups");
             }
@@ -1807,24 +1816,23 @@ public:
                 if ((G.coords >> j) & 1) place[nplace++] = j;
             }
             bool visible = false;
-            if (recs_.size() < static_cast<size_t>(G.m0 + G.n)) recs_.resize(static_cast<size_t>(G.m0 + G.n));
+            bool fixed = G.mode == kGeometric && G.typ == kSubgroup && G.nout == 1;
             for (int64_t j = 0; j < G.n; ++j) {
-                const int64_t k = g_gate.data()[G.m0 + j];
+                const int64_t k = g_gate.data()[first + j];
                 if (k < 0 || k >= num_gates) throw nb::value_error("ChainRunner: a mechanism's gate is out of range");
                 // Each place's windows of 64 bits, from the byte of each first column not yet covered.
-                std::vector<CWin> wins;
+                wins.clear();
                 uint8_t start[5] = {0, 0, 0, 0, 0};
                 for (int b = 0; b < nplace; ++b) {
                     const int comp = place[b];
-                    std::map<int64_t, int> parity;
-                    for (int64_t t = off[4 * k + comp]; t < off[4 * k + comp + 1]; ++t) {
+                    const int64_t begin = off[4 * k + comp], stop = off[4 * k + comp + 1];
+                    auto column = [&](int64_t t) {
                         const int64_t c = comp_cols.data()[t];
                         if (c < 0 || c >= n_det + n_obs) throw nb::value_error("ChainRunner: a column is out of range");
-                        parity[c] ^= 1;
-                    }
+                        return c;
+                    };
                     int64_t open = -1, region = -1;
-                    for (const auto& [c, odd] : parity) {
-                        if (!odd) continue;
+                    auto append = [&](int64_t c) {
                         const int64_t reg = c < n_det ? 0 : 1;
                         const int64_t i = c < n_det ? c : c - n_det;
                         if (open < 0 || reg != region || i >= 8 * open + 64) {
@@ -1833,9 +1841,31 @@ public:
                             wins.push_back(CWin{0, static_cast<uint32_t>(open), static_cast<uint32_t>(reg)});
                         }
                         wins.back().mask ^= uint64_t{1} << (i - 8 * open);
+                    };
+                    // A single edge needs only ordering and cancellation, not a parity map.
+                    if (stop - begin == 1) {
+                        append(column(begin));
+                    } else if (stop - begin == 2) {
+                        const int64_t a = column(begin), z = column(begin + 1);
+                        if (a != z) {
+                            append(std::min(a, z));
+                            append(std::max(a, z));
+                        }
+                    } else if (stop > begin) {
+                        std::map<int64_t, int> parity;
+                        for (int64_t t = begin; t < stop; ++t) parity[column(t)] ^= 1;
+                        for (const auto& [c, odd] : parity) {
+                            if (odd) append(c);
+                        }
                     }
                     if (wins.size() > 255) throw nb::value_error("ChainRunner: too many columns");
                     start[b + 1] = static_cast<uint8_t>(wins.size());
+                }
+                if (!visible) {
+                    if (wins.empty()) continue;
+                    // Value-initialize any invisible prefix, keeping mechanism indices unchanged.
+                    recs_.resize(static_cast<size_t>(G.m0 + G.n));
+                    visible = true;
                 }
                 for (int b = nplace; b < 4; ++b) start[b + 1] = start[nplace];
                 CMech& R = recs_[static_cast<size_t>(G.m0 + j)];
@@ -1855,11 +1885,26 @@ public:
                     R.xbase = static_cast<uint32_t>(xwins_.size());
                     xwins_.insert(xwins_.end(), wins.begin(), wins.end());
                 }
-                visible = visible || !wins.empty();
+                if (fixed && (wins.size() > 2 || (R.mask[0] | R.mask[1]) > UINT32_MAX)) fixed = false;
                 if (R.fmt == 0) G.nwin = std::max(G.nwin, static_cast<int>(wins.size()));
             }
-            if (visible) groups_.push_back(G);
+            if (!visible) continue;
+            if (fixed && G.nwin == 2) {
+                // Rank one always fires the same outcome. Retain only its validated
+                // windows, including the zero padding of shorter records.
+                const size_t base = fixed_.size();
+                for (int64_t j = 0; j < G.n; ++j) {
+                    const auto& r = recs_[G.m0 + j];
+                    fixed_.push_back({{r.off[0], r.off[1]},
+                                      {static_cast<uint32_t>(r.mask[0]), static_cast<uint32_t>(r.mask[1])}});
+                }
+                recs_.resize(G.m0);
+                G.m0 = static_cast<int64_t>(base);
+                G.fixed = true;
+            }
+            groups_.push_back(G);
         }
+        if (recs_.size() < static_cast<size_t>(n_mech)) recs_.shrink_to_fit();
         far_ = recs_.size() * sizeof(CMech) > (size_t{1} << 20);
     }
 
@@ -2016,6 +2061,22 @@ private:
                 epos[ne] = x;
                 eraw[ne] = raw[i];
                 ++ne;
+            }
+            if (G.fixed) {
+                const FixedWindows* windows = fixed_.data() + G.m0;
+                for (int e = 0; e < ne; ++e) {
+                    const int64_t xe = epos[e];
+                    const int64_t jm = Shift ? xe >> shift : xe / width;
+                    const int64_t s = Shift ? xe & (width - 1) : xe - jm * width;
+                    const auto& r = windows[jm];
+                    for (int w = 0; w < 2; ++w) {
+                        const uint32_t o = r.off[w];
+                        uint8_t* base = (o & kObsWin) ? orows + s * nbo_ : drows + s * nbd_;
+                        xor64(base + (o & ~kObsWin), r.mask[w]);
+                    }
+                }
+                batch = 64;
+                continue;
             }
             const CMech* recs = recs_.data() + G.m0;
             for (int e = 0; e < ne && e < kAhead && far_; ++e) {
@@ -2229,6 +2290,7 @@ private:
     Isa isa_ = Isa::scalar;
     std::vector<CGroup> groups_;
     std::vector<CMech> recs_;
+    std::vector<FixedWindows> fixed_;
     std::vector<CWin> xwins_;
     bool far_ = true;   // whether the records are too many to stay in the cache (then fetched ahead)
     std::vector<double> cdf_data_, table_cdf_;
@@ -3141,10 +3203,12 @@ nb::tuple chain_groups_noise(CI64 kinds, CI64 modes, CF64 log_q, CI64 cdf_offset
             key[2] = 15;
             key[3] = kind;
             key[4] = bits;
-            key[5] = canon_table(kind, table_offset.data()[k], table_size.data()[k]);
+            const int64_t offset = table_offset.data()[k];
+            key[5] = canon_table(kind, offset, table_size.data()[k]);
             key[6] = table_size.data()[k];
             key[7] = -1;
-            auto it = tables.find(static_cast<uint64_t>(key[5]));
+            // Only the conditional draw can share a CDF. A split uses the original absolute rates.
+            auto it = tables.find(static_cast<uint64_t>(offset));
             if (it != tables.end() && mode == kGeometric) {
                 for (size_t t : it->second) {
                     if (split_tables.data()[3 * t] == kind && split_tables.data()[3 * t + 2] == key[6]) {

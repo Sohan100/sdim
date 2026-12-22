@@ -68,6 +68,7 @@ each gate's events at its op, and a detector sampler can XOR their detector mask
 from __future__ import annotations
 
 import os
+import struct
 
 import numpy as np
 
@@ -149,7 +150,7 @@ def split_one_qudit(d: int, rows, probs):
     pX = pZ = pXZ = 0
     scale = 1
     for row, p in zip(rows, probs):
-        x1, z1, x2, z2 = (int(v) for v in row)
+        x1, z1, x2, z2 = map(int, row)
         if x2 or z2:
             return None
         f, den = float(p).as_integer_ratio()
@@ -237,7 +238,8 @@ def mechanism_keys(d, kinds, modes, log_q, cdf_offset, table_offset, table_size,
     keys[:, 2] = coords
     keys[:, 3] = np.where(typ == SUBGROUP, 0, kinds)
     keys[:, 4] = np.where(geometric & ~per_shot, np.ascontiguousarray(log_q[:n], dtype=np.float64).view(np.int64), 0)
-    keys[:, 5] = np.where(typ == TABLE, np.asarray(table_offset[:n], dtype=np.int64), -1)
+    offsets = np.asarray(table_offset[:n], dtype=np.int64)
+    keys[:, 5] = np.where(typ == TABLE, offsets, -1)
     keys[:, 6] = np.where(typ == TABLE, np.asarray(table_size[:n], dtype=np.int64), 0)
     keys[:, 7] = np.where(per_shot, np.asarray(cdf_offset[:n], dtype=np.int64), -1)
     # A table or distribution goes by its content, not its offset (sdim._native's chain_groups_noise).
@@ -267,7 +269,8 @@ def mechanism_keys(d, kinds, modes, log_q, cdf_offset, table_offset, table_size,
             candidates &= kinds == _NOISE_PAULI_CLASS
         if candidates.any():
             at = np.flatnonzero(candidates)
-            distinct, inverse = _distinct_rows(np.stack([kinds[at], keys[at, 5], keys[at, 6]], axis=1))
+            # The split uses absolute probabilities. Equal conditional CDFs can have different totals.
+            distinct, inverse = _distinct_rows(np.stack([kinds[at], offsets[at], keys[at, 6]], axis=1))
             ids = np.full(distinct.shape[0], -1, dtype=np.int64)
             for i, (kind, toff, tsize) in enumerate(distinct.tolist()):
                 rows = _split_rows(d, kind, toff, tsize, table_exponents, table_probs)
@@ -383,17 +386,28 @@ class Groups:
 
 def _split_rows(d, kind, toff, tsize, table_exponents, table_probs):
     """The mechanism keys (an (m, 8) int64 array) of a table's split, or None where it has none."""
-    split = split_one_qudit(d, table_exponents[toff:toff + tsize], table_probs[toff:toff + tsize])
+    exponents = table_exponents[toff:toff + tsize]
+    probabilities = table_probs[toff:toff + tsize]
+    # A one-qudit class table has at most three rows. Convert them together
+    # instead of constructing a NumPy scalar per coordinate and probability.
+    if tsize <= 3 and type(exponents) is np.ndarray and type(probabilities) is np.ndarray:
+        exponents = exponents.tolist()
+        probabilities = probabilities.tolist()
+    split = split_one_qudit(d, exponents, probabilities)
     if split is None:
         return None
-    rows = []
+    # Write the binary64 log directly into the fifth int64 slot. The other
+    # fields are native-endian int64, just like the keys in mechanism_keys.
+    rows = np.empty((len(split), 8), dtype=np.int64)
+    count = 0
     for mask, p in split:
         m, lq = _event_probability_mode(p)
         if m == _NOISE_NEVER:
             continue
-        bits = int(np.float64(lq).view(np.int64)) if m == _NOISE_GEOMETRIC else 0
-        rows.append((m, SUBGROUP, mask, 0, bits, -1, 0, -1))
-    return np.array(rows, dtype=np.int64).reshape(-1, 8)
+        struct.pack_into("=4qd3q", rows, count * 64, m, SUBGROUP, mask, 0,
+                         lq if m == _NOISE_GEOMETRIC else 0.0, -1, 0, -1)
+        count += 1
+    return rows if count == len(split) else rows[:count]
 
 
 def _native_groups(native, d, stream, num_gates: int):

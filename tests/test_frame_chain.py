@@ -359,6 +359,26 @@ def test_split_refused_without_a_product():
     assert frame_chain.split_one_qudit(2, [(0, 0, 1, 0)], [0.1]) is None
 
 
+@pytest.mark.parametrize("q", [2, 3, 2147483629])
+def test_split_rows_match_key_bits_after_table_edits(q):
+    from sdim.program import _event_probability_mode
+
+    rows = np.array([[0, 0, 1, 0], [0, 1, 0, 0], [1, 0, 0, 0], [1, 1, 0, 0]], dtype=np.int64)
+    probs = np.array([0.02, 0.01, 0.001, 0.001])
+    for rate in (0.01, 1e-300, 0.0):
+        probs[1:] = [rate, rate / 20, rate / 20]
+        split = frame_chain.split_one_qudit(q, rows[1:], probs[1:])
+        expected = []
+        for mask, p in split:
+            mode, log_q = _event_probability_mode(p)
+            bits = int(np.float64(log_q).view(np.int64))
+            expected.append((mode, frame_chain.SUBGROUP, mask, 0, bits, -1, 0, -1))
+        got = frame_chain._split_rows(q, _NOISE_PAULI_CLASS, 1, 3, rows, probs)
+        np.testing.assert_array_equal(got, np.array(expected, dtype=np.int64).reshape(-1, 8))
+    rows[1, 2] = 1
+    assert frame_chain._split_rows(q, _NOISE_PAULI_CLASS, 1, 3, rows, probs) is None
+
+
 def _detectors(circuit, seed, route, shots, packed, monkeypatch):
     import sdim.program as program_module
     from sdim import _backend, frame_events
@@ -385,6 +405,27 @@ def test_event_samplers_match_the_frame_kernel(seed, shots, packed, chain, monke
         for a, b in zip(expected, got):
             assert a.dtype == b.dtype and a.shape == b.shape
             np.testing.assert_array_equal(a, b)
+
+
+@pytest.mark.parametrize("packed", [False, True])
+def test_mixed_geometric_windows_keep_group_streams(packed, chain, monkeypatch):
+    if not _native_isas():
+        pytest.skip("needs the C++ extension")
+    circuit = Circuit(6, 2)
+    for qudit, rate in enumerate((0.01, 0.01, 0.02, 0.03, 0.04, 0.05)):
+        circuit.add_gate("N1", qudit, noise_channel="f", prob=rate)
+    circuit.add_gate("M", list(range(6)))
+    # A two-window group, an invisible group, a wide mask, a detector/observable
+    # pair, and an out-of-line record must keep their original generator indices.
+    columns = {0: 0, 80: 0, 1: 1, 2: 3, 34: 3, 81: 3, 3: 4}
+    columns.update({i: 5 for i in (4, 68, 132, 196, 260)})
+    for i in range(261):
+        circuit.add_gate("DETECTOR", expr=f"rec[{columns[i]}]" if i in columns else "rec[0] + rec[0]")
+    circuit.add_gate("LOGICAL_OBSERVABLE", expr="rec[4]")
+    expected = _detectors(circuit, 17, "frame", 4103, packed, monkeypatch)
+    got = _detectors(circuit, 17, "native", 4103, packed, monkeypatch)
+    for a, b in zip(expected, got):
+        np.testing.assert_array_equal(a, b)
 
 
 def _fourier(q, px, pz, pxz):
@@ -477,6 +518,27 @@ def test_native_kernels_give_the_same_bytes_on_every_isa(q, chain, monkeypatch):
             np.testing.assert_array_equal(a, b, err_msg=isa)
 
 
+@pytest.mark.parametrize("q,word", [(2, "X"), (3, "X*")])
+@pytest.mark.parametrize("rates", [(0.01, 0.2, 0.01, 0.8), (0.8, 0.2, 0.01, 0.8)])
+def test_equal_conditional_tables_split_at_their_own_rates(q, word, rates, chain):
+    from sdim import _backend
+
+    circuit = Circuit(4, q)
+    for i, p in enumerate(rates):
+        circuit.add_gate("N1", i, pauli_probs={word: p})
+    circuit.add_gate("M", [0, 1, 2, 3])
+    stream = _stream(Program(circuit), 256)
+    native = frame_chain.groups_of(stream)
+    with _backend._without_native():
+        fallback = frame_chain.groups_of(_stream(Program(circuit), 256))
+    for groups in (native, fallback):
+        # All four tables have CDF [1]. Only the 80% channel cannot split.
+        distinct = list(dict.fromkeys(rates))
+        np.testing.assert_allclose(-np.expm1(groups.lq), distinct, rtol=1e-14)
+        assert groups.typ.tolist() == [frame_chain.TABLE if p == 0.8 else frame_chain.SUBGROUP for p in distinct]
+        assert groups.gate.tolist() == [i for p in distinct for i, rate in enumerate(rates) if rate == p]
+
+
 @pytest.mark.parametrize("q", [2, 3])
 def test_the_native_and_python_builds_split_the_same_tables(q, chain):
     from sdim import _backend
@@ -560,14 +622,34 @@ def test_native_runners_refuse_inconsistent_groups(chain):
     bad = [
         (i64(0, 1), i64(1), *good[2:]),                       # a mechanism's gate past the gates
         (i64(0, 2), *good[1:]),                               # start past the mechanisms
+        (i64(0, np.iinfo(np.int64).max, 1), good[1], *(a.repeat(2) for a in good[2:])),  # interior boundary
         (*good[:4], i64(0), *good[5:]),                       # no coordinates
         (*good[:2], i64(3), *good[3:]),                       # mode 3 without a distribution
         (*good[:3], i64(1), *good[4:7], i64(0), i64(5), *good[9:]),  # a table past the tables
     ]
     for args in bad:
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="^ChainRunner:"):
             module.ChainRunner(*args, *tables, comp_off, np.zeros(1, dtype=np.int32), np.zeros(1, dtype=np.uint8), 1,
                                0, 64, *logs)
     with pytest.raises(ValueError):          # a column past the columns
         module.ChainRunner(*good, *tables, comp_off, np.full(1, 3, dtype=np.int32), np.zeros(1, dtype=np.uint8), 1, 0,
                            64, *logs)
+    # Even a cancelling pair must be validated before it can disappear.
+    with pytest.raises(ValueError, match="a column is out of range"):
+        module.ChainRunner(*good, *tables, i64(0, 2, 2, 2, 2), np.array([1, 1], np.int32),
+                           np.zeros(1, np.uint8), 1, 0, 64, *logs)
+
+    def draw(columns):
+        args = (i64(0, 2), i64(0, 1), *good[2:])
+        offsets = i64(0, 2, 2, 2, 2, 4, 4, 4, 4)
+        runner = module.ChainRunner(*args, *tables, offsets, np.array(columns, np.int32),
+                                    np.zeros(2, np.uint8), 1, 1, 64, *logs)
+        det, obs = np.empty((2, 1025, 1), np.uint8)
+        runner.run(0, 1025, 1025, 173, det, obs, False)
+        return det, obs
+
+    # The invisible prefix still takes its original place in the geometric stream.
+    det, obs = draw([1, 1, 1, 0])
+    assert det.any()
+    np.testing.assert_array_equal(det, obs)
+    np.testing.assert_array_equal(det, draw([0, 0, 0, 1])[0])
