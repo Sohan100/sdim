@@ -2387,7 +2387,7 @@ def _get_mechanisms(self) -> list:
     except KeyError:
         raise AttributeError(f"'{type(self).__name__}' object has no attribute 'mechanisms'") from None
     if type(mechanisms) is ModelStore:
-        mechanisms = mechanisms.materialize(fields)
+        mechanisms = mechanisms.materialize(fields, ErrorMechanism)
     return mechanisms
 
 
@@ -6969,7 +6969,7 @@ def _store_compiled(operations, circuit: Circuit, n_qudits: int, d: int, merge: 
     if merge is not None:
         out = native.dem_from_blocks(operations.flat(), n_qudits, circuit.dimension, d, _store_resolver(d), _N1,
                                      *den, _PROBE_COUNT, _PROBE_QUDIT_FLAT, _PROBE_KIND_FLAT, _CODE_TWO_QUDIT_INT,
-                                     _class_rows(d), ErrorMechanism, _CLASS_NAME_LIST, merge,
+                                     _class_rows(d), _CLASS_NAME_LIST, merge,
                                      _program_module._NON_CLIFFORD_SCAN)
     else:
         arrays = operations.block_arrays()

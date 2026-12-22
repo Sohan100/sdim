@@ -365,3 +365,30 @@ def test_the_sampler_set_up_refuses_columns_that_do_not_fit():
             assert plan(columns[:k] + (bad,) + columns[k + 1:]) is None
     assert plan(columns[:4]) is None
     assert plan((np.full(len(columns[0]), np.nan),) + columns[1:]) is None
+
+
+@needs_native
+@pytest.mark.parametrize("merge", [True, False])
+@pytest.mark.parametrize("q", PRIMES)
+def test_channels_of_class_keys(q, merge):
+    one = [{"X*": 0.01}, {"X*": 0.01, "Z*": 0.03, "X*Z*": 0.01}]
+    two = [{"Z*,I": 0.02}, {"X*,I": 0.02, "I,X*": 0.01, "X*,X*": 0.01}]
+    names = set()
+    for a in one:
+        for b in two:
+            circuit = Circuit(3, q)
+            circuit.add_gate("RESET", [0, 1, 2])
+            circuit.add_gate("N1", [0, 1], pauli_probs=a)
+            circuit.add_gate("N1", [0, 2], prob=0.02, noise_channel="f")
+            circuit.add_gate("N2", 0, 1, pauli_probs=b)
+            circuit.add_gate("N2", 1, 2, prob=0.03)
+            circuit.add_gate("M", [0, 1, 2])
+            for k in range(3):
+                circuit.add_gate("DETECTOR", expr=f"rec[{k}]")
+            model = DetectorErrorModel.from_circuit(circuit, merge=merge)
+            assert type(held(model)) is ModelStore
+            listed = dem_module._compile(circuit).mechanisms(merge)
+            assert type(listed) is list and listed
+            assert repr(model.mechanisms) == repr(listed)
+            names |= {part.split("@")[0] for m in listed for part in m.source.split("+")}
+    assert {"N1[X*]", "N1[X*Z*]", "N1[f]", "N2", "N2[X*,X*]"} <= names

@@ -13,6 +13,10 @@ from . import _backend
 from ._gc import _gc_paused
 
 
+# Fewer mechanisms than this are made without pausing the garbage collector, which costs more than it saves.
+_FEW = 400
+
+
 class ModelSources:
     """
     The sources of the mechanisms of a ModelStore, whose texts are made with the list.
@@ -85,25 +89,30 @@ class ModelStore:
         """The arrays that sdim._native's sampler set-up reads."""
         return self.probability, self.first, self.offset, self.target, self.coefficient
 
-    def materialize(self, fields: dict) -> list:
+    def materialize(self, fields: dict, cls: type) -> list:
         """
-        Puts the list of mechanisms in fields["mechanisms"] (a model's __dict__), in place of this
-        store, and returns it. Threads that read it at the same time get one list: each may make
-        one, and dict.setdefault, which is atomic, picks it. So there is no lock for a fork to
-        leave held.
+        Puts the list of mechanisms, instances of `cls`, in fields["mechanisms"] (a model's __dict__), in
+        place of this store, and returns it. Threads that read it at the same time get one list: each
+        may make one, and dict.setdefault, which is atomic, picks it. So there is no lock for a fork
+        to leave held.
         """
         made = self.made.get("list")
         if made is None:
-            from .dem import ErrorMechanism
-            sources = self.sources
-            with _gc_paused():
-                made = _backend._native().model_mechanisms(
-                    ErrorMechanism, *self.columns(), sources.first, sources.rows, sources.names,
-                    sources.pick_first, sources.pick, sources.share)
+            if len(self.probability) < _FEW:
+                made = self._list(cls)
+            else:
+                with _gc_paused():
+                    made = self._list(cls)
             made = self.made.setdefault("list", made)
         if fields.get("mechanisms") is self:
             fields["mechanisms"] = made
         return made
+
+    def _list(self, cls: type) -> list:
+        sources = self.sources
+        return _backend._native().model_mechanisms(
+            cls, self.probability, self.first, self.offset, self.target, self.coefficient,
+            sources.first, sources.rows, sources.names, sources.pick_first, sources.pick, sources.share)
 
     def merged(self, d: int) -> ModelStore | None:
         """The store of `DetectorErrorModel.merge_lines` at dimension q (`d`), or None where it needs the list."""
