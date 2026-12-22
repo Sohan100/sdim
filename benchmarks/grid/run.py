@@ -132,6 +132,8 @@ def parse_args(argv=None):
     ap.add_argument("--orders", type=int, default=2, choices=(1, 2))
     ap.add_argument("--repeats", type=int, default=5, help="timed samples, or processes in mode first")
     ap.add_argument("--threads", default="1", help="comma separated thread counts")
+    ap.add_argument("--one-shot-calls", type=int, default=20000,
+                    help="calls of a shot step at one shot, each timed by itself")
     ap.add_argument("--seed", type=int, default=12345)
     ap.add_argument("--max-gb", type=float, default=2.0, help="largest output of a call")
     ap.add_argument("--timeout", type=float, default=900.0, help="seconds for a cell, set-up included")
@@ -181,7 +183,8 @@ def main(argv=None) -> None:
                          outputs=args.outputs.split(","))
             todo = [(step, batch, output) for _, step, batch, output in todo]
             job = {"spec": CIRCUITS[circuit]["spec"], "mode": args.mode, "repeats": args.repeats,
-                   "seed": args.seed, "threads": threads, "max_gb": args.max_gb, "repo": repo}
+                   "seed": args.seed, "threads": threads, "max_gb": args.max_gb, "repo": repo,
+                   "one_shot_calls": args.one_shot_calls}
             available = [n for n in chosen if python_of(found[n][1], given)]
             for name in chosen:
                 if name not in available:

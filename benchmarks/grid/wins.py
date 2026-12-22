@@ -71,6 +71,15 @@ def _peaks(orders: dict) -> list:
     return out
 
 
+def _call_medians(orders: dict) -> list:
+    """For each order the median call of a cell timed call by call, None for other cells."""
+    out = []
+    for order in ORDERS:
+        row = orders.get(order)
+        out.append(row.get("call_median") if row and row.get("status") == "ok" else None)
+    return out
+
+
 def _added(orders: dict) -> list:
     """For each order the median memory the step added to its process in MiB."""
     out = []
@@ -112,13 +121,22 @@ def table(data) -> list[dict]:
             if all(t is None for t in theirs):
                 continue
             result = verdict(ours, theirs)
+            # At one shot the values are means over every call. The median call is shown too, and
+            # a row is marked where it gives another verdict.
+            middle = _call_medians(tools[REFERENCE])
+            other_middle = _best([_call_medians(rows.get((circuit, step, batch, form, mode, threads), {})
+                                                .get(tool, {})) for form in forms])
+            by_median = None
+            if any(m is not None for m in middle) and any(m is not None for m in other_middle):
+                by_median = verdict(middle, other_middle)
             reason = ""
             if result == "failed":
                 reason = next((f"{c['status']}: {c.get('reason', '')}" for c in tools[REFERENCE].values()
                                if c.get("status") != "ok"), "")
             out.append({"circuit": circuit, "step": step, "batch": batch, "output": output, "mode": mode,
                         "threads": threads, "tool": tool, "verdict": result, "ours": ours, "theirs": theirs,
-                        "reason": reason})
+                        "reason": reason, "ours_median": middle, "theirs_median": other_middle,
+                        "by_median": by_median})
             if mode != "first":
                 continue
             # Memory is held only between the same forms of output.
@@ -209,11 +227,14 @@ def _line(row) -> str:
         ours, theirs = ([_memory(v, a) for v, a in zip(row[side], row[side + "_added"])]
                         for side in ("ours", "theirs"))
     else:
-        ours, theirs = ([_time(v, shot) for v in row[side]] for side in ("ours", "theirs"))
+        ours, theirs = ([_time(v, shot) + (f" (median {_time(m, shot)})" if m is not None else "")
+                         for v, m in zip(row[side], row.get(side + "_median", [None] * len(row[side])))]
+                        for side in ("ours", "theirs"))
     cells = [row["circuit"], row["step"], str(row["batch"] or ""), row["output"] or "", row["mode"],
              str(row["threads"]), row["tool"], " / ".join(ours), " / ".join(theirs),
              " / ".join(f"{r:.2f}" for r in ratios),
-             row["verdict"] + (f" ({row['reason'][:80]})" if row["reason"] else "")]
+             row["verdict"] + (f" ({row['reason'][:80]})" if row["reason"] else "")
+             + (f", median says {row['by_median']}" if row.get("by_median") not in (None, row["verdict"]) else "")]
     return "| " + " | ".join(cells) + " |"
 
 

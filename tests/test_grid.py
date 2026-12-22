@@ -304,3 +304,19 @@ def test_memory_is_compared_in_the_same_form_and_int64_is_listed_apart(tmp_path)
     text = wins.report(data)
     assert "| rot-d5 | dem_sample | 64 | 1 | sdim int64 | 150 MiB (+120) / 150 MiB (+120) |" in text
     assert "int64 by default" in text
+
+
+def test_one_shot_is_judged_by_the_mean_and_marked_where_the_median_disagrees(tmp_path):
+    import results
+    import wins
+    lines = []
+    for tool, mean, middle in (("sdim", 2.0, 1.0), ("stim", 1.0, 3.0)):
+        for order in (0, 1):
+            lines.append({"event": "cell", "tool": tool, "circuit": "rot-d5", "step": "dem_sample", "batch": 1,
+                          "output": "packed", "mode": "warm", "order": order, "threads": 1, "status": "ok",
+                          "values": [mean], "call_median": middle})
+    path = tmp_path / "r.jsonl"
+    path.write_text("".join(json.dumps(row) + "\n" for row in lines))
+    row, = wins.table(results.load(str(path)))
+    assert (row["verdict"], row["by_median"]) == ("loss", "win")
+    assert "loss, median says win" in wins.report(results.load(str(path)))

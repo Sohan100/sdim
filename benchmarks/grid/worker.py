@@ -4,7 +4,9 @@ Runs the cells of one tool and one circuit, in the tool's own Python environment
     python worker.py TOOL_FILE      (the job is JSON on stdin)
 
 It writes one JSON object per line: "hello", then "start" and "result" for each cell, then
-"done". In mode "warm" each cell is called once before timing and then `repeats` samples are
+"done". A shot step at one shot is timed call by call instead, because a sampler that draws ahead
+is cheap for most calls and dear for a few: its value is the mean over all calls, and the record
+also holds the median call. In mode "warm" each cell is called once before timing and then `repeats` samples are
 taken. In mode "first" each cell is called once, in a process that has not run that step before,
 so a job holds one cell.
 
@@ -21,6 +23,7 @@ import json
 import math
 import os
 import platform
+import statistics
 import sys
 import time
 import traceback
@@ -125,6 +128,18 @@ def measure(case, repeats: int, first_only: bool):
     return values, calls
 
 
+def measure_each(case, calls: int):
+    """The mean and the median of `calls` single calls, after one that is thrown away."""
+    _once(case)
+    run, clock = case.run, time.perf_counter
+    times = []
+    for _ in range(calls):
+        t = clock()
+        run()
+        times.append(clock() - t)
+    return [sum(times) / calls], statistics.median(times)
+
+
 def main() -> None:
     sys.stdout.flush()
     out = os.fdopen(os.dup(1), "w", buffering=1)
@@ -183,7 +198,12 @@ def main() -> None:
             gc.collect()
             held = reset_peak()
             case = method(size, output)
-            values, calls = measure(case, job["repeats"], job["mode"] == "first")
+            if size == 1 and job["mode"] == "warm" and case.prepare is None:
+                values, middle = measure_each(case, job["one_shot_calls"])
+                calls = job["one_shot_calls"]
+                record["call_median"] = middle
+            else:
+                values, calls = measure(case, job["repeats"], job["mode"] == "first")
             del case
             if held is not None:
                 peak = _status_mb("VmHWM")
