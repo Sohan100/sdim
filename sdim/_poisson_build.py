@@ -10,15 +10,16 @@ A rate is held as three uint64 limbs, lowest first, in units of 2**-RATE_BITS.
 
 from __future__ import annotations
 
+import math
 from typing import NamedTuple
 
 import numpy as np
 
 from . import _poisson_plan as rules
-from ._lazy_jit import _kernel
+from ._lazy_jit import _kernel, njit
 from ._poisson_rates import (FIXED, LINE, MAX_RATE, ONCE, QUBIT_SPAN_ROWS, RATE_BITS, SPAN, event_sources, once_rate,
                              subgroup_rate, table_choices, table_rates)
-from ._poisson_tables import choice_table, count_table
+from ._poisson_tables import MAX_MEAN, CountTable, choice_table, count_table
 from ._primes import isprime
 
 _LIMB = (1 << 64) - 1
@@ -705,6 +706,188 @@ def _sorted_entries(order, rows, entries, target, value, q, new_rows, new_entrie
         new_rows[i + 1] = nr
 
 
+@njit(inline="always")
+def _high_word(x, y):
+    """floor(x * y / 2**64) for two words."""
+    mask = np.uint64(0xFFFFFFFF)
+    shift = np.uint64(32)
+    x0 = x & mask
+    x1 = x >> shift
+    y0 = y & mask
+    y1 = y >> shift
+    t = x1 * y0 + (x0 * y0 >> shift)
+    return x1 * y1 + (t >> shift) + ((x0 * y1 + (t & mask)) >> shift)
+
+
+@njit(inline="always")
+def _high_pair(xh, xl, yh, yl):
+    """floor(x * y / 2**128) for two numbers of two words each, as (high, low)."""
+    one = np.uint64(1)
+    zero = np.uint64(0)
+    a = xh * yl
+    b = xl * yh
+    # The sum of the parts that count 2**64: only its carries matter.
+    t = _high_word(xl, yl) + a
+    carry = one if t < a else zero
+    t += b
+    if t < b:
+        carry += one
+    low = xh * yh + carry
+    high = _high_word(xh, yh) + (one if low < carry else zero)
+    for part in (_high_word(xh, yl), _high_word(xl, yh)):
+        low += part
+        if low < part:
+            high += one
+    return high, low
+
+
+@_kernel(nogil=True)
+def _count_terms(middle, inverse_high, inverse_low, digits, down, up):
+    """
+    The terms P(N = n) / P(N = middle) in units of 2**-112, as pairs of words, rounded down.
+
+    Row k of `down` is for n = middle - 1 - k, and row k of `up` for n = middle + k. `inverse` is 1 / mean in
+    units of 2**-128, and `digits` has the mean in these units, 32 bits each. Returns the numbers of terms above 0,
+    or -1 if there is no room for them.
+    """
+    shift = np.uint64(32)
+    zero = np.uint64(0)
+    high = np.uint64(1) << np.uint64(48)
+    low = zero
+    up[0, 0] = high
+    up[0, 1] = low
+    nd = 0
+    for n in range(middle, 0, -1):
+        # The factor n / mean < 1.
+        k = np.uint64(n)
+        high, low = _high_pair(high, low, inverse_high * k + _high_word(inverse_low, k), inverse_low * k)
+        if high == zero and low == zero:
+            break
+        if nd == down.shape[0]:
+            return -1, -1
+        down[nd, 0] = high
+        down[nd, 1] = low
+        nd += 1
+    high = up[0, 0]
+    low = up[0, 1]
+    nu = 1
+    n = np.uint64(middle)
+    while True:
+        n += np.uint64(1)
+        # The factor mean / n < 1, by long division. The first digits of the quotient are 0.
+        rest = digits[4] % n
+        fh = zero
+        fl = zero
+        for i in range(3, -1, -1):
+            rest = rest << shift | digits[i]
+            fh = fh << shift | fl >> shift
+            fl = fl << shift | rest // n
+            rest %= n
+        high, low = _high_pair(high, low, fh, fl)
+        if high == zero and low == zero:
+            return nd, nu
+        if nu == up.shape[0]:
+            return -1, -1
+        up[nu, 0] = high
+        up[nu, 1] = low
+        nu += 1
+
+
+@_kernel(nogil=True)
+def _sum_terms(terms, total):
+    """The partial sums of the terms, in place, and the last one also in `total`."""
+    high = np.uint64(0)
+    low = np.uint64(0)
+    for k in range(terms.shape[0]):
+        low += terms[k, 1]
+        high += terms[k, 0] + (np.uint64(1) if low < terms[k, 1] else np.uint64(0))
+        terms[k, 0] = high
+        terms[k, 1] = low
+    total[0] = high
+    total[1] = low
+
+
+@_kernel(nogil=True)
+def _count_floors(sums, error, below, below_shift, above, above_shift, out):
+    """
+    Lower bounds of floor(2**64 * sums / (total + error)), and whether each equals an upper bound of
+    floor(2**64 * (sums + error) / total), so that it is the floor in between. Returns the number of them up to the
+    first 2**64 - 1, or -1 if two bounds differ or none is 2**64 - 1.
+
+    below / 2**127 and above / 2**127 bound the inverses of the two divisors, shifted left until they have 128 bits.
+    """
+    one = np.uint64(1)
+    zero = np.uint64(0)
+    word = np.uint64(64)
+    ones = ~zero
+    top = np.uint64(63)
+    for k in range(sums.shape[0]):
+        h = sums[k, 0]
+        v = sums[k, 1]
+        a, b = _high_pair(h << below_shift | v >> (word - below_shift), v << below_shift, below[0], below[1])
+        low = a << one | b >> top
+        v += error
+        if v < error:
+            h += one
+        if h >> (word - above_shift):
+            high = ones
+        else:
+            a, b = _high_pair(h << above_shift | v >> (word - above_shift), v << above_shift, above[0], above[1])
+            b += one
+            if b == zero:
+                a += one
+            high = ones if a >> top else a << one | b >> top
+        if low != high:
+            return -1
+        out[k] = low
+        if low == ones:
+            return k + 1
+    return -1
+
+
+def _fast_count_table(mean: int) -> CountTable:
+    """
+    `count_table`, in words of 64 bits. It has the same bytes, since each floor is known from two bounds. If they
+    differ for one floor, `count_table` itself makes the table.
+    """
+    if not 0 < mean <= MAX_MEAN << RATE_BITS:
+        return count_table(mean)
+    middle = mean >> RATE_BITS
+    room = 144 + 13 * math.isqrt(middle + 1)
+    down, up = np.empty((min(room, middle), 2), dtype=np.uint64), np.empty((room, 2), dtype=np.uint64)
+    # Rounded so that inverse * n < 2**128 for every n <= mean. It is at most 2 too small if mean >= 1.
+    inverse = (_LIMB << 64 | _LIMB) * (1 << RATE_BITS) // mean if middle else 0
+    digits = np.array([mean >> 32 * i & 0xFFFFFFFF for i in range(5)], dtype=np.uint64)
+    n_down, n_up = _count_terms(middle, np.uint64(inverse >> 64), np.uint64(inverse & _LIMB), digits, down, up)
+    if n_down < 0:
+        return count_table(mean)
+    # Every factor is at most 1 and at most 2**-111 too small, on a term of at most 2**112 units, and
+    # the product is rounded down. So the k-th step away from the middle makes a term at most 3 k units too small.
+    # The terms that are not listed are bounded as in _poisson_tables._count_table, with 3 units for each step.
+    first, n = middle - n_down, middle + n_up
+    error = n_up * ((n + 1 << RATE_BITS) // ((n + 1 << RATE_BITS) - mean) + 1)
+    if first:
+        error += (n_down + 1) * min(first, mean // (mean - (first << RATE_BITS)) + 1)
+    error = 3 * (error + n_down * (n_down + 1) // 2 + n_up * (n_up + 1) // 2)
+    sums = np.concatenate((down[:n_down][::-1], up[:n_up]))
+    total = np.empty(2, dtype=np.uint64)
+    _sum_terms(sums, total)
+    total = int(total[0]) << 64 | int(total[1])
+    more, less = (total + error).bit_length(), total.bit_length()
+    below = min((1 << more + 127) // (total + error), (1 << 128) - 1)
+    above = (1 << less + 127) // total + 1
+    if above >> 128:
+        return count_table(mean)
+    out = np.empty(len(sums), dtype=np.uint64)
+    stop = _count_floors(sums, np.uint64(error), np.array([below >> 64, below & _LIMB], dtype=np.uint64),
+                         np.uint64(128 - more), np.array([above >> 64, above & _LIMB], dtype=np.uint64),
+                         np.uint64(128 - less), out)
+    skip = int(np.count_nonzero(out[:stop] == 0)) if stop > 0 else 0
+    if stop < 0 or (skip == 0 and first > 0):
+        return count_table(mean)
+    return CountTable(first + skip, out[skip:stop].copy())
+
+
 def _value_steps(kind: int, rank: int, q: int) -> int:
     if kind == SPAN:
         return -(-rank // rules.values_per_word(q))
@@ -784,7 +967,7 @@ def build_plan(dem) -> EventPlan:
         total = shots * _from_limbs(limbs)
         made = known.get(total)
         if made is None:
-            table = count_table(total)
+            table = _fast_count_table(total)
             made = known[total] = (table, np.searchsorted(table.thresholds, marks, side="right"))
         table, guide[b] = made
         blocks[b, B_COUNT] = table.first

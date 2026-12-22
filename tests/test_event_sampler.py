@@ -138,6 +138,23 @@ def test_the_plan_has_the_tables_of_the_definition(q):
         assert np.array_equal(made.counts[at:at + len(counts.thresholds)], counts.thresholds)
 
 
+def test_the_count_tables_in_words_equal_the_exact_ones(monkeypatch):
+    one = 1 << rates.RATE_BITS
+    rng = random.Random(3)
+    means = [1, 2, 1 << 64, one - 1, one, one + 1, 3 * one, 4096 * one, 65535 * one + 7, (1 << 16) * one]
+    means += [int(one * 2.0 ** rng.uniform(-60, 16)) for _ in range(150)]
+    means += [rng.randrange(1, 1 << 14) * one for _ in range(30)]
+    exact = []
+    monkeypatch.setattr(build, "count_table", lambda mean: exact.append(mean) or count_table(mean))
+    for mean in means:
+        got, expected = build._fast_count_table(mean), count_table(mean)
+        assert got.first == expected.first
+        assert got.thresholds.dtype == expected.thresholds.dtype
+        assert np.array_equal(got.thresholds, expected.thresholds)
+    # The exact way is for tiny means, where 2**64 * exp(-mean) can be within 2**-64 of an integer.
+    assert exact and max(exact) < one >> 50
+
+
 @pytest.mark.parametrize("case", CASES, ids=_name)
 def test_the_kernel_gives_the_stored_rows(case):
     stream = EventStream(vectors.MODELS[case["model"]][0](case["q"]), case["seed"])
