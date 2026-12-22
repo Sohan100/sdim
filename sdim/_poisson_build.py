@@ -392,6 +392,24 @@ def _row_masks(kind, rows, entries, target, width, ptr, entry):
     return end
 
 
+def _table_parts(table, responses: list, q: int, sets: list) -> list:
+    """
+    The sources of a mechanism with a table, as tuples of a kind, the element of a FIXED source, a rate, and the set of
+    choices in `sets`, which gets the new one, or -1. `responses` has those of the generators in terms of the rows.
+    """
+    choices = table_choices(table, responses, q)
+    rates = table_rates(choices, q)
+    if rates is not None:
+        return [(FIXED, element, rate, -1) for element, rate in enumerate(rates) if rate]
+    if not choices:
+        return []
+    rate, weights = once_rate(choices)
+    if rate == 0:
+        return []
+    sets.append((tuple(choices), weights))
+    return [(ONCE, 0, rate, len(sets) - 1)]
+
+
 def _recipes(dem, mech_prob, rank, table_of, tables, coord_ptr, coord, q: int) -> tuple:
     """
     The recipe of each mechanism (-1 for none) and the recipes as arrays. There is one for each distinct
@@ -433,17 +451,8 @@ def _recipes(dem, mech_prob, rank, table_of, tables, coord_ptr, coord, q: int) -
         if known is None:
             known = seen[key] = len(ptr) - 1
             coordinates = [tuple(row[:r]) for row in block.reshape(n, n).tolist()]
-            choices = table_choices(tables[key[0]], coordinates, q)
-            rates_of = table_rates(choices, q)
-            if rates_of is not None:
-                for element, rate in enumerate(rates_of):
-                    if rate:
-                        add(FIXED, element, rate)
-            elif choices:
-                rate, weights = once_rate(choices)
-                if rate != 0:
-                    add(ONCE, 0, rate, len(sets))
-                    sets.append((tuple(choices), weights))
+            for part in _table_parts(tables[key[0]], coordinates, q, sets):
+                add(*part)
             ptr.append(len(kinds))
         recipe[m] = known
     arrays = (np.array(ptr, dtype=np.int64), np.array(kinds, dtype=np.int64), np.array(elements, dtype=np.int64),
@@ -1034,7 +1043,22 @@ def _slow_counts(low: int, middle: int, high: int) -> tuple:
     return table.first, table.thresholds.tolist()
 
 
-def _native_plan(dem, q: int, width: int, shots: int) -> EventPlan | None:
+def _choice_sets(sets: list, first_cell: int) -> tuple:
+    """The cells of the first-event tables, EventPlan.choices, whose cells start at first_cell, and EventPlan.factors."""
+    choices = np.zeros((len(sets), 4), dtype=np.int64)
+    cells, factors = [np.zeros((0, 2), dtype=np.uint64)], [np.zeros(0, dtype=np.uint64)]
+    at = 0
+    for i, (listed, weights) in enumerate(sets):
+        table = choice_table(weights)
+        choices[i] = (table.bits, first_cell, at, len(listed[0]))
+        cells.append(np.stack((table.threshold, table.alias.astype(np.uint64)), axis=1))
+        factors.append(np.array(listed, dtype=np.uint64).reshape(-1))
+        first_cell += len(table.alias)
+        at += len(factors[-1])
+    return np.concatenate(cells), choices, np.concatenate(factors)
+
+
+def _native_plan(mechanisms, q: int, width: int, shots: int) -> EventPlan | None:
     """`build_plan` from sdim._native, or None without it and for a model that it leaves to Python."""
     from ._backend import _native
     from .dem import ErrorMechanism
@@ -1043,12 +1067,25 @@ def _native_plan(dem, q: int, width: int, shots: int) -> EventPlan | None:
     if native is None:
         return None
     limit = (rules.MAX_BLOCK_EVENTS << RATE_BITS) // shots
-    made = native.poisson_plan(dem.mechanisms, ErrorMechanism, q, width, shots, rules.MAX_BLOCK_WORK // shots,
-                               limit >> 128, rules.values_per_word(q), _rate_words, _slow_counts)
+    tables: dict = {}
+    sets: list = []
+
+    def index(table) -> int:
+        return tables.setdefault(table, len(tables))
+
+    def parts(number: int, rank: int, responses: list) -> list:
+        return [(kind, rate is None, element, *_limbs(rate or 0), chosen) for kind, element, rate, chosen
+                in _table_parts(list(tables)[number], responses, q, sets)]
+
+    made = native.poisson_plan(mechanisms, ErrorMechanism, q, width, shots, rules.MAX_BLOCK_WORK // shots,
+                               limit >> 128, rules.values_per_word(q), _rate_words, _slow_counts, index, parts)
     if made is None:
         return None
-    return EventPlan(q, width, shots, *made, np.zeros(0, dtype=np.int64), np.zeros((0, 4), dtype=np.int64),
-                     np.zeros(0, dtype=np.uint64))
+    blocks, cells, counts, guide, entries, entry, choice = made
+    set_cells, choices, factors = _choice_sets(sets, len(cells))
+    if sets:
+        cells = np.concatenate((cells, set_cells))
+    return EventPlan(q, width, shots, blocks, cells, counts, guide, entries, entry, choice, choices, factors)
 
 
 def build_plan(dem) -> EventPlan:
@@ -1071,7 +1108,7 @@ def build_plan(dem) -> EventPlan:
         raise ValueError("the event sampler takes at most 2**32 detectors and observables")
     shots = rules.tile_shots(width, q)
     prime = isprime(q)
-    plan = _native_plan(dem, q, width, shots) if prime else None
+    plan = _native_plan(dem.mechanisms, q, width, shots) if prime else None
     if plan is not None:
         return plan
     source = _prime_sources(dem, q) if prime else _listed_sources(event_sources(dem), q, width)
@@ -1111,22 +1148,12 @@ def build_plan(dem) -> EventPlan:
     cell = np.concatenate(([0], np.cumsum(sizes))).astype(np.int64)
     blocks[:, B_BITS] = bits
     blocks[:, B_CELL] = cell[:-1]
-    sets = [choice_table(weights) for _, weights in source.sets]
-    set_cells = np.cumsum([int(cell[-1])] + [len(t.alias) for t in sets], dtype=np.int64)
-    cells = np.empty((int(set_cells[-1]), 2), dtype=np.uint64)
+    set_cells, choices, factors = _choice_sets(source.sets, int(cell[-1]))
+    cells = np.empty((int(cell[-1]) + len(set_cells), 2), dtype=np.uint64)
+    cells[int(cell[-1]):] = set_cells
     most = int(sizes.max(initial=0))
     _fill_choices(order, source.rate, first, mean, bits, cell, cells, np.empty(most, dtype=np.uint64),
                   np.empty(most, dtype=np.int64), np.empty(most, dtype=np.int64))
-
-    choices = np.zeros((len(sets), 4), dtype=np.int64)
-    factors = [np.zeros(0, dtype=np.uint64)]
-    at = 0
-    for i, ((listed, _), table) in enumerate(zip(source.sets, sets)):
-        choices[i] = (table.bits, set_cells[i], at, len(listed[0]))
-        cells[set_cells[i]:set_cells[i + 1], 0] = table.threshold
-        cells[set_cells[i]:set_cells[i + 1], 1] = table.alias
-        factors.append(np.array(listed, dtype=np.uint64).reshape(-1))
-        at += len(factors[-1])
 
     counts, guide, start, known = [], np.zeros((nb, 1 << GUIDE_BITS), dtype=np.int32), 0, {}
     marks = np.arange(1 << GUIDE_BITS, dtype=np.uint64) << np.uint64(64 - GUIDE_BITS)
@@ -1177,4 +1204,4 @@ def build_plan(dem) -> EventPlan:
     entry = entry[:ne]
     thresholds = np.concatenate(counts) if counts else np.zeros(0, dtype=np.uint64)
     return EventPlan(q, width, shots, blocks, cells, thresholds, guide.reshape(-1), entries, entry,
-                     source.choice[order] if sets else np.zeros(0, dtype=np.int64), choices, np.concatenate(factors))
+                     source.choice[order] if source.sets else np.zeros(0, dtype=np.int64), choices, factors)

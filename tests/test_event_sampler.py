@@ -198,10 +198,14 @@ def test_the_native_kernel_checks_its_arguments():
             stream._rows.draw(first, n, np.empty(bytes_, np.uint8), isa)
 
 
+def _native_plan(mechanisms, q, width):
+    return build._native_plan(mechanisms, q, width, plan.tile_shots(width, q))
+
+
 def _plans(dem):
     """The plan of the native builder, or None where it leaves the model to Python, and the plan of the numba builder."""
     width = dem.num_detectors + dem.num_observables
-    native = build._native_plan(dem, dem.dimension, width, plan.tile_shots(width, dem.dimension))
+    native = _native_plan(dem.mechanisms, dem.dimension, width)
     with _without_native():
         return native, build.build_plan(dem)
 
@@ -236,49 +240,76 @@ def test_the_native_builder_gives_the_plan_of_the_numba_builder(q):
         native, numba = _plans(dem)
         assert native is not None
         _assert_equal_plans(native, numba)
-        for one, other in zip(_plan_of_arrays(q, native.width, *_flat(dem)), native[3:9]):
-            assert np.array_equal(one, other)
+        _assert_equal_plans(_native_plan(_flat(dem), q, native.width), numba)
 
 
 def _flat(dem):
     """The mechanisms of a model as the flat arrays of the native builder, coefficients as they are."""
     generators = [g for m in dem.mechanisms for g in m.generators]
+    tables = [m.table for m in dem.mechanisms if m.table is not None]
+    index = iter(range(len(tables)))
     return (np.array([m.probability for m in dem.mechanisms], dtype=np.float64),
             np.cumsum([0] + [len(m.generators) for m in dem.mechanisms], dtype=np.int64),
             np.cumsum([0] + [len(g) for g in generators], dtype=np.int64),
             np.array([t for g in generators for t in g], dtype=np.int64),
-            np.array([v for g in generators for v in g.values()], dtype=np.int64))
-
-
-def _plan_of_arrays(q, width, *arrays):
-    shots = plan.tile_shots(width, q)
-    return _native().poisson_plan(arrays, ErrorMechanism, q, width, shots, plan.MAX_BLOCK_WORK // shots,
-                                  plan.MAX_BLOCK_EVENTS // shots, plan.values_per_word(q), build._rate_words,
-                                  build._slow_counts)
+            np.array([v for g in generators for v in g.values()], dtype=np.int64),
+            np.array([-1 if m.table is None else next(index) for m in dem.mechanisms], dtype=np.int64)
+            if tables else None, tables)
 
 
 def test_the_native_builder_checks_flat_arrays():
     if _native() is None:
         return
-    probability, first, offset, target, value = _flat(DetectorErrorModel(2, 3, 0, [
+    probability, first, offset, target, value, _, _ = _flat(DetectorErrorModel(2, 3, 0, [
         ErrorMechanism(0.1, [{0: 1, 1: 1}, {2: 1}]), ErrorMechanism(0.2, [{1: 1}])]))
-    assert _plan_of_arrays(2, 3, probability, first, offset, target, value) is not None
+    good = (probability, first, offset, target, value)
+    assert _native_plan((*good, None, []), 2, 3) is not None
+    assert _native_plan((*good, np.array([-1, -1]), []), 2, 3) is not None
     for bad in ((probability, first[:-1], offset, target, value), (probability, first + 1, offset, target, value),
                 (probability, first, offset[::-1].copy(), target, value), (probability, first, offset, target[:-1], value),
                 (probability, first, offset[:0], target, value), (probability, first, offset, target, value[:-1])):
         with pytest.raises(ValueError):
-            _plan_of_arrays(2, 3, *bad)
+            _native_plan((*bad, None, []), 2, 3)
+    for table in ([-1, 0], [-1], [-1, -1, -1]):
+        with pytest.raises(ValueError):
+            _native_plan((*good, np.array(table), []), 2, 3)
     # What Python has to refuse.
-    assert _plan_of_arrays(2, 2, probability, first, offset, target, value) is None
-    assert _plan_of_arrays(2, 3, probability + 1, first, offset, target, value) is None
+    assert _native_plan((*good, None, []), 2, 2) is None
+    assert _native_plan((probability + 1, *good[1:], None, []), 2, 3) is None
+
+
+def _with_sorted_entries(made):
+    """A plan at q = 2 with the entries of each source in order. They are XORed, so any order gives the same rows."""
+    entry = made.entry.copy()
+    laid = made.blocks[made.blocks[:, build.B_WIDTH] > 0]
+    starts = laid[:, build.B_ENTRY].tolist()
+    # The rows of the other blocks follow. They have a fixed order.
+    ends = starts[1:] + [int(made.entries[0]) or len(entry)]
+    for size, start, end in zip(laid[:, build.B_WIDTH], starts, ends):
+        entry[start:end].reshape(-1, size).sort(axis=1)
+    return made._replace(entry=entry)
+
+
+@pytest.mark.parametrize("q", [2, 3, 5])
+def test_the_native_builder_takes_tables_and_many_generators(q):
+    if _native() is None:
+        return
+    for seed in range(12):
+        dem = _random_model(q, 30, 80, seed, 7 if seed % 2 else 4, seed % 3 != 0)
+        native, numba = _plans(dem)
+        assert native is not None
+        flat = _native_plan(_flat(dem), q, native.width)
+        if q == 2:
+            assert np.array_equal(EventStream(dem, 1, plan=native).rows(3000), EventStream(dem, 1, plan=numba).rows(3000))
+            native, flat, numba = map(_with_sorted_entries, (native, flat, numba))
+        _assert_equal_plans(native, numba)
+        _assert_equal_plans(flat, numba)
 
 
 def test_what_the_native_builder_leaves_to_python():
     if _native() is None:
         return
     for q in (2, 3):
-        dem = _random_model(q, 30, 60, 5, 4, True)
-        assert _plans(dem)[0] is None
         one = DetectorErrorModel(q, 2, 0, [ErrorMechanism(0.5, [{0: 1}])])
         one.mechanisms.append(ErrorMechanism(0.5, [{np.int64(1): np.int64(1)}]))
         assert _plans(one)[0] is None
@@ -293,7 +324,6 @@ def test_what_the_native_builder_leaves_to_python():
             one.mechanisms[1] = bad
             with pytest.raises(ValueError):
                 EventStream(one, 1)
-    assert _plans(_random_model(2, 30, 60, 5, 7))[0] is None    # more generators than the field has bits
 
 
 @pytest.mark.parametrize("q", [2, 3])
