@@ -967,3 +967,9 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
 - shepherd: the decoder cache records the SHA-256 of each entry's payload in its meta.json and removes an entry only when the entry is damaged: meta.json unreadable or not matching its key, schema and versions, a payload that is missing or does not match the hash, or no hash at all (entries written by earlier versions, which are compiled again once). The hash is checked before anything is unpickled. When a process fails to load an entry whose hash matches, for example because it cannot import a class, it warns, leaves the entry for the processes that can load it and compiles the decoder in memory. Before, any failure removed the entry, so one misconfigured worker could delete an entry the others were using.
 
 [2.0.0]: https://pypi.org/project/sdim/2.0.0/
+
+## Unreleased
+
+### Fixed
+
+- `sdim.stim_io.to_stim` and `sdim.magic.canonical_report` of a `Circuit` leave NumPy's global generator alone. Both build the circuit with one sample of noise that nobody reads, drawn from a private generator. An `N2` gate with `prob` draws its four exponents again when all are 0 (1 time in q**4), and that second draw came from the global generator, so a program's later seeded draws could shift. `DetectorErrorModel.from_circuit` and the builds of `sdim.magic` leave such gates out, and could reach the draw only for a circuit with a noise gate that they then refuse. Draws from the global generator itself, as in `Program.simulate`, are unchanged.
