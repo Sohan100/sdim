@@ -334,6 +334,12 @@ def _decode_batch_counted(decoder: Any, detections: np.ndarray, num_observables:
     return predictions, 0 if mask is None else int(mask.sum())
 
 
+def _use_sparse_rows(decoder: Any) -> bool:
+    """Decoders that accept either form can prefer the faster dense sampler."""
+    return (callable(getattr(decoder, "decode_shots_sparse", None))
+            and not getattr(decoder, "prefers_dense_samples", False))
+
+
 def _decode_sparse_batch_counted(decoder: Any, sparse: Any, num_observables: int) -> tuple[np.ndarray, int]:
     """
     `_decode_batch_counted` for a batch in the sampler's sparse form, through the decoder's
@@ -488,7 +494,7 @@ def _fault_count_chunk(compiled: _Compiled, k: int, shots: int) -> tuple[int, in
     else:
         detections, observables, discards = compiled.sampler.sample_with_fault_count(
             k, shots, postselect=compiled.postselection)
-        if callable(getattr(compiled.decoder, "decode_shots_sparse", None)):
+        if _use_sparse_rows(compiled.decoder):
             # As in run_batch, the decoder reads the non-zero detectors of each shot.
             predictions, sparse_path_shots = _decode_sparse_batch_counted(
                 compiled.decoder, _sparse_rows(detections), observables.shape[1])
@@ -524,7 +530,7 @@ def run_batch(strong_id: str, shots: int, state: WorkerState | None = None) -> t
         sparse_path_shots = 0
     # The exact sampler of a circuit with T gates has no sparse form, so its batches are dense,
     # as are those corrected after decoding.
-    elif (compiled.corrector is None and callable(getattr(compiled.decoder, "decode_shots_sparse", None))
+    elif (compiled.corrector is None and _use_sparse_rows(compiled.decoder)
             and callable(getattr(compiled.sampler, "sample_sparse", None))):
         # The decoder reads the non-zero detectors of each shot, so the batch never becomes a dense
         # (shots, num_detectors) array. The shots are those of the dense path for the same stream.

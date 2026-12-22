@@ -181,7 +181,7 @@ import numpy as np
 
 from shepherd import gf_q
 from shepherd.decoders._jit import _kernel, sdim_native
-from shepherd.decoder import CompiledDecoder, Decoder
+from shepherd.decoder import CompiledDecoder, Decoder, checked_sparse_rows
 from shepherd.decoders.edges import check_edges, edge_model, has_tables
 from shepherd.decoders.edges import edge_sources
 
@@ -1438,22 +1438,7 @@ class CompiledUnionFind(CompiledDecoder):
                 increasing. Also in the case `decode_shots` describes, a sparse elimination
                 above 2**31 - 1 entries.
         """
-        ptr = np.ascontiguousarray(shot_ptr, dtype=np.int64)
-        idx = np.ascontiguousarray(detectors, dtype=np.int64)
-        val = np.ascontiguousarray(values, dtype=np.int64)
-        if ptr.ndim != 1 or idx.ndim != 1 or val.ndim != 1:
-            raise ValueError("shot_ptr, detectors and values must be 1-D")
-        if idx.size != val.size:
-            raise ValueError(f"detectors has {idx.size} entries but values has {val.size}")
-        if ptr.size == 0 or ptr[0] != 0 or ptr[-1] != idx.size or (np.diff(ptr) < 0).any():
-            raise ValueError("shot_ptr must start at 0, end at len(detectors) and not decrease")
-        if idx.size and (idx.min() < 0 or idx.max() >= self.num_detectors):
-            raise ValueError(f"detector indices must lie in [0, {self.num_detectors})")
-        if idx.size > 1:
-            ordered = np.diff(idx) > 0
-            ordered[ptr[1:-1][(ptr[1:-1] > 0) & (ptr[1:-1] < idx.size)] - 1] = True
-            if not ordered.all():
-                raise ValueError("the detectors of each shot must be strictly increasing")
+        ptr, idx, val = checked_sparse_rows(shot_ptr, detectors, values, self.num_detectors)
         return self._decode_sparse(ptr, idx, val)
 
     def decode_shots_with_lines(self, detections: np.ndarray) -> tuple:

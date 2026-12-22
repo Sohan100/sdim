@@ -14,6 +14,27 @@ if TYPE_CHECKING:
     from sdim.dem import DetectorErrorModel
 
 
+def checked_sparse_rows(shot_ptr, detectors, values, num_detectors):
+    """Check a batch of sparse syndromes and return its three contiguous int64 arrays."""
+    ptr = np.ascontiguousarray(shot_ptr, dtype=np.int64)
+    idx = np.ascontiguousarray(detectors, dtype=np.int64)
+    val = np.ascontiguousarray(values, dtype=np.int64)
+    if ptr.ndim != 1 or idx.ndim != 1 or val.ndim != 1:
+        raise ValueError("shot_ptr, detectors and values must be 1-D")
+    if idx.size != val.size:
+        raise ValueError(f"detectors has {idx.size} entries but values has {val.size}")
+    if ptr.size == 0 or ptr[0] != 0 or ptr[-1] != idx.size or (ptr[1:] < ptr[:-1]).any():
+        raise ValueError("shot_ptr must start at 0, end at len(detectors) and not decrease")
+    if idx.size and (idx.min() < 0 or idx.max() >= num_detectors):
+        raise ValueError(f"detector indices must lie in [0, {num_detectors})")
+    if idx.size > 1:
+        ordered = np.diff(idx) > 0
+        ordered[ptr[1:-1][(ptr[1:-1] > 0) & (ptr[1:-1] < idx.size)] - 1] = True
+        if not ordered.all():
+            raise ValueError("the detectors of each shot must be strictly increasing")
+    return ptr, idx, val
+
+
 class CompiledDecoder(ABC):
     """
     A decoder prepared for one detector error model, made by `Decoder.compile_decoder_for_dem`.

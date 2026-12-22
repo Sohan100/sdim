@@ -3,7 +3,8 @@
     python benchmarks/bench_matching_rows.py --shots 2048 rep-d9 rot-d5 rot-d11
 
 Run on one core. The reference reproduces the worker's per-column sort. The
-worker draws the rows in the timed call, with the decoder already compiled. Each comparison checks predictions and observables for every shot.
+worker and sparse cases include drawing the rows, with the decoder already
+compiled. Each comparison checks predictions and observables for every shot.
 """
 from __future__ import annotations
 
@@ -35,6 +36,9 @@ def measure(name, shots, repeats):
         decoder = Decoder.create("pymatching").compile_decoder_for_dem(dem)
 
         def run():
+            if route == "sparse":
+                rows, obs = sampler.sample_sparse(shots)
+                return decoder.decode_shots_sparse(*rows), obs
             rows, obs = sampler.sample(shots)
             if route == "worker":
                 return decode_batch(decoder, rows, dem.num_observables), obs
@@ -43,7 +47,7 @@ def measure(name, shots, repeats):
 
         return run
 
-    routes = ["reference", "worker"]
+    routes = ["reference", "worker", "sparse"]
     calls = {key: make(key) for key in routes}
     for order in (routes, routes[::-1]):
         times = {key: [] for key in order}
