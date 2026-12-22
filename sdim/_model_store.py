@@ -134,4 +134,4 @@ class ModelStore:
 
 def _read_only(*arrays) -> None:
     for array in arrays:
-        array.setflags(write=False)
+        array.setflags(False)           # its first argument is `write`; by name it takes twice as long

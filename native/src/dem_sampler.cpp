@@ -155,20 +155,31 @@ struct ModelColumnsView {
     // False for anything but five arrays that fit together.
     bool read(PyObject* columns) {
         if (!PyTuple_CheckExact(columns) || PyTuple_GET_SIZE(columns) != 5) return false;
-        nb::ndarray<const double, nb::ndim<1>, nb::c_contig, nb::device::cpu> prob;
-        if (!nb::try_cast(nb::handle(PyTuple_GET_ITEM(columns, 0)), prob, false)) return false;
-        sdim_walk::ConstI64_1 ints[4];
-        for (Py_ssize_t k = 0; k < 4; ++k)
-            if (!nb::try_cast(nb::handle(PyTuple_GET_ITEM(columns, k + 1)), ints[k], false)) return false;
-        n_mech = prob.shape(0);
-        probability = prob.data();
-        first = ints[0].data();
-        offset = ints[1].data();
-        target = ints[2].data();
-        coefficient = ints[3].data();
-        return ints[2].shape(0) == ints[3].shape(0) && ints[1].shape(0) > 0 &&
-               splits(first, ints[0].shape(0), n_mech, ints[1].shape(0) - 1) &&
-               splits(offset, ints[1].shape(0), ints[1].shape(0) - 1, ints[2].shape(0));
+        const void* data[5];
+        size_t n[5];
+        for (Py_ssize_t k = 0; k < 5; ++k) {
+            // The buffer protocol, which costs a fraction of a cast to nb::ndarray.
+            Py_buffer view;
+            if (PyObject_GetBuffer(PyTuple_GET_ITEM(columns, k), &view, PyBUF_C_CONTIGUOUS | PyBUF_FORMAT) != 0) {
+                PyErr_Clear();
+                return false;
+            }
+            const char kind = view.format != nullptr && view.format[0] != 0 && view.format[1] == 0 ? view.format[0] : 0;
+            const bool good = view.ndim == 1 && view.itemsize == 8 && (k == 0 ? kind == 'd' : kind == 'l' || kind == 'q') &&
+                              reinterpret_cast<uintptr_t>(view.buf) % alignof(int64_t) == 0;
+            data[k] = view.buf;
+            n[k] = static_cast<size_t>(view.len) / 8;
+            PyBuffer_Release(&view);
+            if (!good) return false;
+        }
+        n_mech = n[0];
+        probability = static_cast<const double*>(data[0]);
+        first = static_cast<const int64_t*>(data[1]);
+        offset = static_cast<const int64_t*>(data[2]);
+        target = static_cast<const int64_t*>(data[3]);
+        coefficient = static_cast<const int64_t*>(data[4]);
+        return n[3] == n[4] && n[2] > 0 && splits(first, n[1], n_mech, n[2] - 1) &&
+               splits(offset, n[2], n[2] - 1, n[3]);
     }
 
     // Whether the `count` numbers at `ptr` split `size` things into n ranges.

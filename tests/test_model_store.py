@@ -348,3 +348,20 @@ def test_merging_refuses_a_probability_as_before():
             for read in (chain("merge_lines"), chain("to_lines")):
                 messages.append(outcome(read, model))
         assert messages[:2] == messages[2:] and all(type(m) is str for m in messages)
+
+
+@needs_native
+def test_the_sampler_set_up_refuses_columns_that_do_not_fit():
+    model, _ = pair(3)
+    columns = held(model).columns()
+    n = model.num_detectors + model.num_observables
+
+    def plan(cols, targets=n):
+        return _backend._native().dem_sampler_plan(cols, ErrorMechanism, 3, targets, True)
+
+    assert plan(columns) is not None and plan(columns, 2) is None
+    for k, array in enumerate(columns):
+        for bad in (array[:-1], array[::2], array.astype(np.float32), array.reshape(1, -1), array.tolist(), None):
+            assert plan(columns[:k] + (bad,) + columns[k + 1:]) is None
+    assert plan(columns[:4]) is None
+    assert plan((np.full(len(columns[0]), np.nan),) + columns[1:]) is None

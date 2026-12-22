@@ -2418,9 +2418,10 @@ def _held_mechanisms(dem):
 
 def _model_input(dem):
     """What sdim._native's sampler set-up reads of a model: its list, or a ModelStore's columns (None without any)."""
-    held = _held_mechanisms(dem)
+    held = dem.__dict__.get("mechanisms")
     if type(held) is ModelStore:
-        return held.columns() if len(held) else None
+        return held.columns() if len(held.probability) else None
+    held = dem.mechanisms
     return held if type(held) is list else None
 
 
