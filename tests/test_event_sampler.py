@@ -2,6 +2,7 @@
 
 import json
 import random
+import threading
 
 import numpy as np
 import pytest
@@ -612,3 +613,38 @@ def test_a_few_shots_next_to_whole_tiles_on_other_threads(monkeypatch):
         stream._next = 1000
         det, obs = stream.sample(len(want), np.uint8, threads=4)
         assert np.array_equal(np.hstack((det, obs)), want)
+
+
+def test_threads_read_random_ranges_of_one_stream():
+    # Every thread writes its own rows, from calls of one shot to several tiles, in a random order.
+    if _native() is None:
+        return
+    dem = DetectorErrorModel(2, 57, 3, _random_model(2, 60, 400, 6, 7, True).mechanisms)
+    end = 12 * 1024
+    want = EventStream(dem, 9).rows(end)
+    made = build.build_plan(dem, False)
+    for round_ in range(6):
+        rows = EventStream(dem, 9, plan=made)
+        errors = []
+
+        def work(number, rows=rows, errors=errors, round_=round_):
+            rng = random.Random(100 * round_ + number)
+            try:
+                for _ in range(40):
+                    n = rng.choice((1, 2, 7, 32, 33, 500, 1024, 3000))
+                    first = rng.randrange(end - n)
+                    det, obs = np.empty((n, 57), np.uint8), np.empty((n, 3), np.uint8)
+                    middle = rng.randrange(n + 1)
+                    for lo, hi in ((0, middle), (middle, n)):
+                        rows._rows.sample(first, lo, hi, det, obs, 57, 3, False, 0, rows._isa)
+                    if not np.array_equal(np.hstack((det, obs)), want[first:first + n]):
+                        errors.append((first, n, middle))
+            except Exception as error:
+                errors.append(error)
+
+        threads = [threading.Thread(target=work, args=(i,)) for i in range(6)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        assert not errors
