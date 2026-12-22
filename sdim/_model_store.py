@@ -23,7 +23,9 @@ class ModelSources:
 
     Text k joins the gates first[k] .. first[k + 1] - 1 with "+". A gate is four numbers of rows: an
     index into names, the gate's row in the circuit's IR, its qudit and its second qudit. names[j] is
-    "N1[...]@" or "N2[...]@", and the second qudit is part of the text for N2 only.
+    "N1[...]@" or "N2[...]@", and the second qudit is part of the text for N2 only. Without names
+    (None), as `DetectorErrorModel.read_from_file` makes them, rows holds uint8 numbers instead and text k
+    is the UTF-8 bytes first[k] .. first[k + 1] - 1 of it, which have no line break.
 
     Mechanism i has text i, or, with picks, the texts pick[pick_first[i]] .. pick[pick_first[i + 1] - 1]
     joined with "+". Mechanisms with the same picks share one str within each run of `share` mechanisms
@@ -82,6 +84,11 @@ class ModelStore:
         """The store of what sdim._native's dem_mechanisms and dem_from_blocks return."""
         return cls(probability, first, offset, target, coefficient, ModelSources(source_first, source_rows, names))
 
+    @classmethod
+    def read(cls, probability, first, offset, target, coefficient, source_first, source_text) -> ModelStore:
+        """The store of what sdim._native's read_dem returns."""
+        return cls(probability, first, offset, target, coefficient, ModelSources(source_first, source_text, None))
+
     def __len__(self) -> int:
         return len(self.probability)
 
@@ -108,15 +115,25 @@ class ModelStore:
             fields["mechanisms"] = made
         return made
 
+    def text(self, num_detectors: int) -> str | None:
+        """The ERROR lines of `str` of the model, each ending in a line break."""
+        sources = self.sources
+        return _backend._native().dem_text_columns(
+            *self.columns(), num_detectors, sources.first, sources.rows, sources.names, sources.pick_first,
+            sources.pick)
+
     def _list(self, cls: type) -> list:
         sources = self.sources
-        return _backend._native().model_mechanisms(
+        # The extension that made this store, also where `_backend._native` is told to give none.
+        from . import _native
+        return _native.model_mechanisms(
             cls, self.probability, self.first, self.offset, self.target, self.coefficient,
             sources.first, sources.rows, sources.names, sources.pick_first, sources.pick, sources.share)
 
     def merged(self, d: int) -> ModelStore | None:
         """The store of `DetectorErrorModel.merge_lines` at dimension q (`d`), or None where it needs the list."""
-        out = _backend._native().model_merge_lines(d, *self.columns())
+        native = _backend._native()
+        out = None if native is None else native.model_merge_lines(d, *self.columns())
         if out is None:
             return None
         *columns, pick_first, pick = out

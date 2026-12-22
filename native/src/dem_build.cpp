@@ -6,6 +6,7 @@
 // sdim.dem._merge_pair merges them (merge_pair_exact, with its ValueError).
 #include "compile.hpp"
 #include "dem_parts.hpp"
+#include "model_store.hpp"
 #include "numpy_out.hpp"
 #include "scratch_lease.hpp"
 
@@ -28,7 +29,6 @@ using namespace nb::literals;
 namespace sdim_native {
 namespace {
 
-using ConstInt64Vector = nb::ndarray<const int64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
 
 bool exact_int(PyObject* value, int64_t& out) {
     if (!PyLong_CheckExact(value)) return false;
@@ -277,19 +277,6 @@ bool probe_layout_ok(Py_ssize_t n, int64_t d, const int64_t* start, const int64_
 
 // The source names, written out by hand: PyUnicode_FromFormat costs more than the rest of a
 // mechanism.
-void put_int(char*& at, int64_t v) {
-    char digits[24];
-    int k = 0;
-    const bool negative = v < 0;
-    uint64_t u = negative ? 0 - static_cast<uint64_t>(v) : static_cast<uint64_t>(v);
-    do {
-        digits[k++] = static_cast<char>('0' + u % 10);
-        u /= 10;
-    } while (u != 0);
-    if (negative) *at++ = '-';
-    while (k > 0) *at++ = digits[--k];
-}
-
 void put_text(char*& at, const char* text, Py_ssize_t size) {
     for (Py_ssize_t k = 0; k < size; ++k) *at++ = text[k];
 }
@@ -314,12 +301,12 @@ Py_ssize_t write_source(char (&buffer)[160], bool two, PyObject* text, int64_t i
         *at++ = ']';
     }
     *at++ = '@';
-    put_int(at, ir);
+    write_int(at, ir);
     put_text(at, ":q", 2);
-    put_int(at, q0);
+    write_int(at, q0);
     if (two) {
         put_text(at, ",q", 2);
-        put_int(at, q1);
+        write_int(at, q1);
     }
     return at - buffer;
 }
@@ -678,117 +665,42 @@ nb::object model_columns_of_lists(MechScratch& w, Py_ssize_t n, int64_t d, bool 
                          name.data(), std::move(names));
 }
 
-using ConstDoubleVector = nb::ndarray<const double, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
-
-// Whether `first` (n + 1 numbers) splits `size` things into n ranges.
-bool splits(I64Span first, std::size_t n, std::size_t size) {
-    if (first.n != n + 1 || first.p[0] != 0 || first.p[n] != static_cast<int64_t>(size)) return false;
-    for (std::size_t i = 0; i < n; ++i)
-        if (first.p[i + 1] < first.p[i]) return false;
-    return true;
-}
-
-// The sources of a sdim._model_store.ModelStore: text k is gates first[k] .. first[k + 1] - 1 joined
-// with "+", a gate being four numbers of rows (a number of `starts`, the IR index, two qudits).
-struct SourceTexts {
-    I64Span first, rows;
-    std::vector<std::string> starts;
-
-    SourceTexts(I64Span first_in, I64Span rows_in, nb::tuple names) : first(first_in), rows(rows_in) {
-        if (first.n == 0 || rows.n % 4 != 0 || !splits(first, first.n - 1, rows.n / 4))
-            throw nb::value_error("the sources of the model do not fit together");
-        for (nb::handle name : names) {
-            Py_ssize_t size = 0;
-            const char* chars = PyUnicode_CheckExact(name.ptr()) ? ascii_chars(name.ptr(), size) : nullptr;
-            if (chars == nullptr || size < 2) throw nb::value_error("a source name must be an ASCII text");
-            starts.emplace_back(chars, static_cast<std::size_t>(size));
-        }
-        for (std::size_t r = 0; r < rows.n; r += 4)
-            if (rows.p[r] < 0 || rows.p[r] >= static_cast<int64_t>(starts.size()))
-                throw nb::value_error("a source name is missing");
-    }
-    std::size_t size() const { return first.n - 1; }
-    // At most this many characters are written by write(at, k).
-    std::size_t room(int64_t k) const {
-        std::size_t most = 0;
-        for (int64_t s = first.p[k]; s < first.p[k + 1]; ++s)
-            most += starts[static_cast<std::size_t>(rows.p[4 * s])].size() + 72;
-        return most;
-    }
-    void write(char*& at, int64_t k) const {
-        for (int64_t s = first.p[k]; s < first.p[k + 1]; ++s) {
-            const int64_t* row = rows.p + 4 * s;
-            const std::string& start = starts[static_cast<std::size_t>(row[0])];
-            if (s != first.p[k]) *at++ = '+';
-            put_text(at, start.data(), static_cast<Py_ssize_t>(start.size()));
-            put_int(at, row[1]);
-            put_text(at, ":q", 2);
-            put_int(at, row[2]);
-            if (start[1] == '2') {
-                put_text(at, ",q", 2);
-                put_int(at, row[3]);
-            }
-        }
-    }
-};
-
-// The str of `size` ASCII characters.
-nb::object ascii_str(const char* data, std::size_t size) {
-    PyObject* made = PyUnicode_New(static_cast<Py_ssize_t>(size), 127);
-    if (made == nullptr) throw nb::python_error();
-    std::memcpy(PyUnicode_1BYTE_DATA(made), data, size);
-    return nb::steal(made);
-}
-
-// The str of every mechanism's source.  Without picks mechanism i has text i.  With them it joins
-// the texts pick[pick_first[i]] .. with "+": a mechanism of one text shares its str with the others
-// of that text, and with share > 0 those of the same picks share theirs within each run of `share`
-// mechanisms, as sdim.dem._unpack_line_batches does.
+// The str of every mechanism's source (see SourceTexts). A mechanism of one pick shares its str with
+// the others of that text, and with share > 0 those of the same picks share theirs within each run
+// of `share` mechanisms, as sdim.dem._unpack_line_batches does.
 class SourceStrs {
 public:
-    SourceStrs(const SourceTexts& texts, I64Span pick_first, I64Span pick, bool picked, int64_t share)
-        : texts_(texts), first_(pick_first), pick_(pick), picked_(picked), share_(share),
-          made_(picked ? texts.size() : 0) {}
+    SourceStrs(const SourceTexts& texts, int64_t share)
+        : texts_(texts), share_(share), made_(texts.picked() ? texts.texts() : 0) {}
 
     nb::object get(std::size_t i) {
-        if (!picked_) {
-            const auto k = static_cast<int64_t>(i);
-            return joined(&k, 1);
-        }
-        const int64_t* picks = pick_.p + first_.p[i];
-        const int64_t count = first_.p[i + 1] - first_.p[i];
+        if (!texts_.picked()) return made(i);
+        const int64_t* picks = texts_.picks(i);
+        const std::size_t count = texts_.count(i);
         if (count == 1) {
-            nb::object& made = made_[static_cast<std::size_t>(*picks)];
-            if (!made.is_valid()) made = joined(picks, 1);
-            return made;
+            nb::object& one = made_[static_cast<std::size_t>(*picks)];
+            if (!one.is_valid()) one = made(i);
+            return one;
         }
-        if (share_ <= 0) return joined(picks, count);
+        if (share_ <= 0) return made(i);
         if (i % static_cast<std::size_t>(share_) == 0) shared_.clear();
-        nb::object& made = shared_[std::string(reinterpret_cast<const char*>(picks),
-                                               static_cast<std::size_t>(count) * sizeof(int64_t))];
-        if (!made.is_valid()) made = joined(picks, count);
-        return made;
+        nb::object& one = shared_[std::string(reinterpret_cast<const char*>(picks), count * sizeof(int64_t))];
+        if (!one.is_valid()) one = made(i);
+        return one;
     }
 
 private:
-    const SourceTexts& texts_;
-    I64Span first_, pick_;
-    bool picked_;
-    // The texts of `count` picks joined with "+".
-    nb::object joined(const int64_t* picks, int64_t count) {
-        std::size_t most = static_cast<std::size_t>(count);
-        for (int64_t k = 0; k < count; ++k) most += texts_.room(picks[k]);
-        if (text_.size() < most) text_.resize(2 * most);
-        char* at = text_.data();
-        for (int64_t k = 0; k < count; ++k) {
-            if (k != 0) *at++ = '+';
-            texts_.write(at, picks[k]);
-        }
-        return ascii_str(text_.data(), static_cast<std::size_t>(at - text_.data()));
+    nb::object made(std::size_t i) {
+        text_.clear();
+        texts_.append(text_, i);
+        PyObject* text = PyUnicode_DecodeUTF8(text_.data(), static_cast<Py_ssize_t>(text_.size()), nullptr);
+        if (text == nullptr) throw nb::python_error();
+        return nb::steal(text);
     }
 
+    const SourceTexts& texts_;
     int64_t share_;
-    std::vector<char> text_;
+    std::string text_;
     std::vector<nb::object> made_;
     std::unordered_map<std::string, nb::object> shared_;
 };
@@ -796,7 +708,7 @@ private:
 // The list of mechanisms that the columns of a ModelStore hold, made as mechanisms_core makes it.
 nb::object model_mechanisms(nb::handle cls, ConstDoubleVector probability, ConstInt64Vector first_arr,
                             ConstInt64Vector offset_arr, ConstInt64Vector target_arr, ConstInt64Vector coef_arr,
-                            ConstInt64Vector source_first, ConstInt64Vector source_rows, nb::tuple names,
+                            ConstInt64Vector source_first, nb::handle source_rows, nb::handle names,
                             std::optional<ConstInt64Vector> pick_first_arr, std::optional<ConstInt64Vector> pick_arr,
                             int64_t share) {
     // cls.__new__ can run Python code, but the arrays of a store are read-only and held by the caller.
@@ -805,22 +717,16 @@ nb::object model_mechanisms(nb::handle cls, ConstDoubleVector probability, Const
     const I64Span coef = span(coef_arr);
     if (!PyType_Check(cls.ptr()) || reinterpret_cast<PyTypeObject*>(cls.ptr())->tp_new == nullptr)
         throw nb::type_error("cls must be a class");
-    const SourceTexts texts(span(source_first), span(source_rows), names);
-    const bool picked = pick_first_arr.has_value() && pick_arr.has_value();
-    const I64Span pick_first = picked ? span(*pick_first_arr) : I64Span{};
-    const I64Span pick = picked ? span(*pick_arr) : I64Span{};
+    const SourceTexts texts(m, source_first, source_rows, names, pick_first_arr, pick_arr);
     if (offset.n == 0 || coef.n != target.n || !splits(first, m, offset.n - 1) ||
-        !splits(offset, offset.n - 1, target.n) || (picked ? !splits(pick_first, m, pick.n) : texts.size() != m))
+        !splits(offset, offset.n - 1, target.n))
         throw nb::value_error("the columns of the model do not fit together");
-    for (std::size_t k = 0; k < pick.n; ++k)
-        if (pick.p[k] < 0 || pick.p[k] >= static_cast<int64_t>(texts.size()))
-            throw nb::value_error("a source is missing");
     int64_t max_target = -1;
     if (!max_target_of(target.p, static_cast<int64_t>(target.n), max_target) || max_target >= (int64_t{1} << 26))
         throw nb::value_error("a target is negative or 2**26 or more");
     auto* type = reinterpret_cast<PyTypeObject*>(cls.ptr());
     TargetInts targets(max_target);
-    SourceStrs sources(texts, pick_first, pick, picked, share);
+    SourceStrs sources(texts, share);
     nb::object empty = nb::steal(PyTuple_New(0));
     if (!empty.is_valid()) throw nb::python_error();
     PyObject** fields = mechanism_fields();
@@ -1500,7 +1406,7 @@ namespace {
 void bind_dem_build(nb::module_& m) {
     m.def("model_mechanisms", &model_mechanisms, "cls"_a, "probability"_a.noconvert(), "first"_a.noconvert(),
           "offset"_a.noconvert(), "target"_a.noconvert(), "coefficient"_a.noconvert(), "source_first"_a.noconvert(),
-          "source_rows"_a.noconvert(), "names"_a, "pick_first"_a.noconvert().none(), "pick"_a.noconvert().none(),
+          "source_rows"_a.noconvert(), "names"_a.none(), "pick_first"_a.noconvert().none(), "pick"_a.noconvert().none(),
           "share"_a,
           "The list of mechanisms (instances of `cls`) that the columns of a sdim._model_store.ModelStore hold.");
     m.def("model_merge_lines", &model_merge_lines, "d"_a, "probability"_a.noconvert(), "first"_a.noconvert(),

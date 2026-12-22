@@ -1072,7 +1072,7 @@ def _read_dem_native(cls, text: str, check_dimension_prime: bool):
         return name, table, table.probability, width
 
     with _gc_paused():
-        out = native.read_dem(text, ErrorMechanism, on_dimension, on_table)
+        out = native.read_dem(text, ErrorMechanism, on_dimension, on_table, cls is DetectorErrorModel)
     if out is None:
         return None
     q, num_detectors, num_observables, approximate, labels, mechanisms = out
@@ -1083,7 +1083,7 @@ def _read_dem_native(cls, text: str, check_dimension_prime: bool):
     det_labels, obs_labels = {}, {}
     for detector, index, label in labels:
         (det_labels if detector else obs_labels)[index] = label if verbatim or not label else _read_label(label)
-    dem.mechanisms = mechanisms
+    dem.mechanisms = ModelStore.read(*mechanisms) if type(mechanisms) is tuple else mechanisms
     dem.detector_labels = [det_labels.get(i, "") for i in range(num_detectors)]
     dem.observable_labels = [obs_labels.get(i, "") for i in range(num_observables)]
     return dem
@@ -2263,6 +2263,10 @@ class DetectorErrorModel:
         nd = _plain_int(self.num_detectors)
         if native is None or type(nd) is not int or not 0 <= nd < 2 ** 63:
             return None
+        held = _held_mechanisms(self)
+        if type(held) is ModelStore:
+            text = held.text(nd)
+            return None if text is None else ([], {}, text)
         try:
             tables, names = self._tables()
             text = native.dem_text(self.mechanisms, nd, names, ErrorMechanism)
@@ -2296,7 +2300,8 @@ class DetectorErrorModel:
             "# Coefficients are residues mod DIMENSION.  Targets Dk are detectors, Lk observables.",
             "# Labels are JSON string literals.",
         ]
-        if any(m.table is not None for m in self.mechanisms):
+        held = _held_mechanisms(self)
+        if type(held) is not ModelStore and any(m.table is not None for m in held):
             header += [
                 "# TABLE Tk n p:c_1,...,c_n ... : the disjoint alternatives of a general Pauli channel.",
                 "# ERROR[Tk] g_1 | ... | g_n : with probability p of a row, add sum_j c_j g_j; a generator",
@@ -5964,14 +5969,16 @@ def _line_store(held: ModelStore, pls: np.ndarray, d: int) -> ModelStore | None:
     """
     The mechanisms of `DetectorErrorModel.to_lines` for a model that holds a ModelStore, as a store.
 
-    pls[i] is the line probability of mechanism i, in [0, 1]. None where `_expanded_lines` gives none.
+    pls[i] is the line probability of mechanism i, in [0, 1]. None where `_expanded_lines` gives none
+    and without the extension.
     """
-    expanded = _expanded_lines(held, d)
+    native = _backend._native()
+    expanded = None if native is None else _expanded_lines(held, d)
     if expanded is None:
         return None
     line_mech, lptr, ltgt, lval = expanded
     group = _line_groups(lptr, ltgt, lval)
-    probability, first = _backend._native().merge_line_groups(np.ascontiguousarray(group, dtype=np.int64),
+    probability, first = native.merge_line_groups(np.ascontiguousarray(group, dtype=np.int64),
                                                               pls[line_mech])
     sizes = lptr[first + 1] - lptr[first]
     offset = np.zeros(len(first) + 1, dtype=np.int64)

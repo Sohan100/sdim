@@ -15,6 +15,7 @@
 #include <string_view>
 #include <vector>
 
+#include "model_store.hpp"
 #include "text_write.hpp"
 
 namespace nb = nanobind;
@@ -189,6 +190,79 @@ nb::object dem_text(nb::handle mechanisms, int64_t num_detectors, nb::handle tab
             out += " # ";
             out.append(data, static_cast<std::size_t>(size));
         }
+        out += '\n';
+    }
+    return to_str(out);
+}
+
+// dem_text of the arrays of a sdim._model_store.ModelStore, whose sources hold no line break.
+nb::object dem_text_columns(ConstDoubleVector probability, ConstInt64Vector first_in, ConstInt64Vector offset_in,
+                            ConstInt64Vector target_in, ConstInt64Vector value_in, int64_t num_detectors,
+                            ConstInt64Vector source_first, nb::handle source_rows, nb::handle names,
+                            std::optional<ConstInt64Vector> pick_first, std::optional<ConstInt64Vector> pick) {
+    const std::size_t m = probability.shape(0);
+    const I64Span first{first_in.data(), first_in.shape(0)}, offset{offset_in.data(), offset_in.shape(0)};
+    const int64_t *target = target_in.data(), *value = value_in.data();
+    if (offset.n == 0 || value_in.shape(0) != target_in.shape(0) || !splits(first, m, offset.n - 1) ||
+        !splits(offset, offset.n - 1, target_in.shape(0)))
+        throw nb::value_error("the columns of the model do not fit together");
+    const SourceTexts sources(m, source_first, source_rows, names, pick_first, pick);
+    std::string out;
+    out.reserve(m * 64);
+    // The texts of the last few distinct probabilities: a model repeats a handful over its lines.
+    std::vector<std::pair<uint64_t, std::string>> written;
+    std::size_t next = 0;
+    std::vector<std::pair<int64_t, int64_t>> items;
+    auto put = [&](int64_t t, int64_t v) {
+        char text[48];
+        char* at = text;
+        *at++ = t < num_detectors ? 'D' : 'L';
+        write_int(at, t < num_detectors ? t : t - num_detectors);
+        *at++ = '=';
+        write_int(at, v);
+        out.append(text, static_cast<std::size_t>(at - text));
+    };
+    for (std::size_t i = 0; i < m; ++i) {
+        uint64_t bits;
+        std::memcpy(&bits, probability.data() + i, sizeof bits);
+        std::size_t k = 0;
+        while (k < written.size() && written[k].first != bits) ++k;
+        if (k == written.size()) {
+            std::string text = "ERROR(";
+            if (!append_repr(text, probability.data()[i])) return nb::none();
+            text += ") ";
+            if (written.size() < 16) {
+                written.emplace_back(bits, std::move(text));
+            } else {
+                k = next;
+                next = (next + 1) % written.size();
+                written[k] = {bits, std::move(text)};
+            }
+        }
+        out += written[k].second;
+        for (int64_t g = first.p[i]; g < first.p[i + 1]; ++g) {
+            if (g != first.p[i]) out += " | ";
+            const int64_t lo = offset.p[g], hi = offset.p[g + 1];
+            if (std::is_sorted(target + lo, target + hi)) {
+                for (int64_t e = lo; e < hi; ++e) {
+                    if (e != lo) out += ' ';
+                    put(target[e], value[e]);
+                }
+                continue;
+            }
+            items.clear();
+            for (int64_t e = lo; e < hi; ++e) items.emplace_back(target[e], value[e]);
+            std::sort(items.begin(), items.end());
+            for (std::size_t e = 0; e < items.size(); ++e) {
+                if (e != 0) out += ' ';
+                put(items[e].first, items[e].second);
+            }
+        }
+        // An empty source has no comment.
+        const std::size_t before = out.size();
+        out += " # ";
+        sources.append(out, i);
+        if (out.size() == before + 3) out.resize(before);
         out += '\n';
     }
     return to_str(out);
@@ -599,6 +673,10 @@ nb::object stim_text(nb::handle operations, int64_t num_qudits, nb::handle gates
 
 void bind_text_write(nb::module_& m) {
     m.def("dem_text", &dem_text);
+    m.def("dem_text_columns", &dem_text_columns, nb::arg("probability").noconvert(), nb::arg("first").noconvert(),
+          nb::arg("offset").noconvert(), nb::arg("target").noconvert(), nb::arg("coefficient").noconvert(),
+          nb::arg("num_detectors"), nb::arg("source_first").noconvert(), nb::arg("source_rows"),
+          nb::arg("names").none(), nb::arg("pick_first").noconvert().none(), nb::arg("pick").noconvert().none());
     m.def("stim_text", &stim_text);
 }
 

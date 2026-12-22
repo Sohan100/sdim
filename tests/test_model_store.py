@@ -392,3 +392,110 @@ def test_channels_of_class_keys(q, merge):
             assert repr(model.mechanisms) == repr(listed)
             names |= {part.split("@")[0] for m in listed for part in m.source.split("+")}
     assert {"N1[X*]", "N1[X*Z*]", "N1[f]", "N2", "N2[X*,X*]"} <= names
+
+
+def random_text(q: int, seed: int) -> str:
+    """A model's text that sdim would not write: entries out of order, repeated or 0, dependent generators, ..."""
+    rng = random.Random(seed)
+    nd, no = 5, 2
+    lines = [f"DIMENSION {q}", f"DETECTORS {nd}", f"OBSERVABLES {no}", "DETECTOR D1 \"a\""]
+
+    def generator():
+        targets = [rng.choice([f"D{rng.randrange(nd)}", f"L{rng.randrange(no)}"]) for _ in range(rng.randrange(5))]
+        return " ".join(f"{t}={rng.choice([0, 1, 1, 1, q - 1, -1, q, rng.randrange(q)])}" for t in targets)
+
+    for _ in range(rng.randrange(25)):
+        p = rng.choice(["0.01", "1e-3", "0.02", "0.0", "1.0", "0", repr(rng.random())])
+        gens = [generator() for _ in range(rng.choice([1, 1, 1, 2, 2, 3]))]
+        if len(gens) > 1 and rng.random() < 0.3:
+            gens[1] = gens[0]
+        source = rng.choice(["", " # ", " # N1[d]@3:q1", " # x", " # a \u00e9\u4e2d b", " # p # q", " # +\U0001f600+"])
+        lines.append(f"ERROR({p}) {' | '.join(gens)}{source}")
+    return "\n".join(lines) + "\n"
+
+
+@needs_native
+@pytest.mark.parametrize("q", [*PRIMES, 4, 6, 9, 2 ** 31 - 2])
+def test_a_model_read_from_text_is_the_model_of_its_list(q, tmp_path):
+    path = tmp_path / "model.dem"
+
+    def merged(m):
+        m.merge_lines()
+        return m
+
+    def written(m):
+        m.write_to_file(tmp_path / "again.dem", comment="c")
+        return (tmp_path / "again.dem").read_bytes()
+
+    def sampled(m):
+        return [a.tobytes() for a in m.sample(300, seed=4)]
+
+    steps = [lambda m: repr(m), lambda m: str(m), written, lambda m: pickle.dumps(m), lambda m: repr(copy.deepcopy(m)),
+             sampled, lambda m: m.compile_sampler(seed=1).sample(200)[0].tobytes(),
+             lambda m: repr(merged(m)), lambda m: str(merged(merged(m))), lambda m: sampled(merged(m)),
+             lambda m: repr(m.to_lines()), lambda m: str(m.to_lines()), lambda m: repr(merged(m).to_lines()),
+             lambda m: repr(m.to_generator_lines()), lambda m: str(m.to_generator_lines()),
+             lambda m: repr(m.to_generator_lines().line_mechanism),
+             lambda m: repr(m == copy.deepcopy(m)), lambda m: [x.source for x in m.mechanisms]]
+    results = set()
+    for seed in range(3 if q == 65537 else 30):      # to_lines makes 65538 lines of each plane
+        path.write_text(random_text(q, seed), encoding="utf-8")
+        for step in steps:
+            stored = DetectorErrorModel.read_from_file(path, check_dimension_prime=False)
+            with _backend._without_native():
+                listed = DetectorErrorModel.read_from_file(path, check_dimension_prime=False)
+            assert type(held(stored)) is ModelStore and type(held(listed)) is list
+            got = result_of(lambda: step(stored))
+            assert got == result_of(lambda: step(listed)), (seed, steps.index(step))
+            results.add(got[0])
+    assert "ok" in results
+
+
+def result_of(call):
+    try:
+        return "ok", call()
+    except Exception as error:
+        return "raised", type(error), str(error)
+
+
+@needs_native
+def test_a_text_that_no_store_holds_is_read_into_the_list(tmp_path):
+    path = tmp_path / "model.dem"
+    for text in ["DIMENSION 2147483659\nDETECTORS 1\nERROR(0.5) D0=1 # a\n",
+                 "DIMENSION 2\nDETECTORS 1\nTABLE T0 2 0.25:0,1\nERROR[T0] D0=1 | 0 # a\nERROR(0.5) D0=1\n"]:
+        path.write_text(text, encoding="utf-8")
+        model = DetectorErrorModel.read_from_file(path)
+        assert type(held(model)) is list
+        with _backend._without_native():
+            assert DetectorErrorModel.read_from_file(path) == model
+
+    # Only the native part, since the model would hold a list of 2**26 labels.
+    text = f"DIMENSION 3\nDETECTORS {(1 << 26) + 1}\nERROR(0.5) D0=1 | D%d=2 # a\n"
+    for target, held_as in [((1 << 26) - 1, tuple), (1 << 26, list)]:
+        read = _backend._native().read_dem(text % target, ErrorMechanism, lambda number, q: None, print, True)
+        assert type(read[-1]) is held_as
+    assert read[-1] == [ErrorMechanism(0.5, [{0: 1}, {1 << 26: 2}], "a")]
+
+    class Mine(DetectorErrorModel):
+        pass
+
+    path.write_text("DIMENSION 3\nDETECTORS 1\nERROR(0.5) D0=1 # a\n", encoding="utf-8")
+    assert type(held(Mine.read_from_file(path))) is list
+    assert type(held(DetectorErrorModel.read_from_file(path))) is ModelStore
+
+
+@needs_native
+@pytest.mark.parametrize("q", PRIMES)
+def test_writing_reads_the_arrays_and_makes_no_list(q, tmp_path):
+    path = tmp_path / "model.dem"
+    model = DetectorErrorModel.from_circuit(noisy_circuit(q, 3))
+    for chain in (model, model.to_generator_lines()):
+        text = str(chain)
+        chain.write_to_file(path)
+        assert type(held(chain)) is ModelStore
+        again = DetectorErrorModel.read_from_file(path)
+        assert str(again) == text and type(held(again)) is ModelStore
+        copied = copy.deepcopy(chain)
+        assert type(held(copied)) is list and str(copied) == text
+        with _backend._without_native():
+            assert str(copied) == text
