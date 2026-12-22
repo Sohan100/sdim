@@ -986,7 +986,7 @@ inline bool lanes_avx2(const KeptPlan& p, int64_t chunk) {
 }
 
 template <int Words, typename Out>
-SDIM_WALK_TARGET("avx2,bmi,bmi2,lzcnt,popcnt") SDIM_WALK_ALIGN
+SDIM_WALK_TARGET("avx2,popcnt") SDIM_WALK_ALIGN
 void walk_kept_lanes_avx2(const GeoTables& g, const KeptPlan& p, int64_t chunk, const uint64_t* states, int64_t n_blocks,
                           const Out& out) {
     constexpr int kStride = KeptPlan::kStride<Words>;
