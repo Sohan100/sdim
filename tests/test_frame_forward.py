@@ -1,0 +1,96 @@
+"""The forward frame sampler (sdim._frame_forward) gives the rows of the plain Python reference of its draws."""
+
+import numpy as np
+import pytest
+from ._frame_reference import Frame
+from .test_frame_draws import DIMENSIONS, random_circuit
+
+from sdim import Circuit, _backend
+from sdim._frame_forward import ForwardShots, _Kinds, plan_of
+
+NATIVE = _backend._native() is not None
+ISAS = _backend.native_supported_isas()
+
+
+def rows(plan, seed, first, shots, isa=None, dtype=np.int64, packed=False, threads=None):
+    source = ForwardShots(plan, seed, first + shots, isa)
+    source.next(first)
+    outs = tuple(np.empty((shots, (w + 7) // 8 if packed else w), dtype=dtype) for w in plan.widths)
+    source.fill(source.next(shots), outs, packed, threads)
+    return outs
+
+
+def plans(circuit):
+    """The plan of every way to read the circuit and of every kernel."""
+    n, q = circuit.num_qudits, circuit.dimension
+    if NATIVE:
+        # From the arrays of the circuit, which a read of its operations turns into a list.
+        kinds = _Kinds(q)
+        assert _backend._native().FrameForward(n, q).read(circuit.__dict__["operations"], kinds.store_row,
+                                                         kinds.store_factor)
+        yield plan_of([circuit], n, q)
+    assert circuit.operations
+    if NATIVE:
+        yield plan_of([circuit], n, q)
+    yield plan_of([circuit], n, q, use_native=False)
+
+
+@pytest.mark.parametrize("q", DIMENSIONS)
+def test_every_kernel_gives_the_rows_of_the_reference(q):
+    for seed in range(8):
+        circuit = random_circuit(q, seed)
+        frame = Frame(random_circuit(q, seed))      # one of its own, since it reads the operations
+        first, shots = ((0, 1), (0, 65), (63, 2), (100, 64))[seed % 4]
+        _, expected = frame.forward(seed, first, shots)
+        for plan in plans(circuit):
+            assert plan.shots == frame.shots
+            got = np.concatenate(rows(plan, seed, first, shots), axis=1)
+            # The reference has the detectors first, as the plan does.
+            assert got.tolist() == expected
+
+
+def surface_like(q, qudits, rounds, p=0.01):
+    """Rounds of parity checks on a ring with all kinds of noise. Large enough for tiles of 64 shots and several fill blocks."""
+    circuit = Circuit(2 * qudits, q)
+    data, ancillas = range(qudits), range(qudits, 2 * qudits)
+    for r in range(rounds):
+        circuit.add_gates("N1", list(data), noise_channel="d", prob=p)
+        for step in (0, 1):
+            targets = [(k + step) % qudits for k in data]
+            circuit.add_gates("CNOT" if step == 0 else "CNOT_INV", targets, list(ancillas))
+            circuit.add_gates("N2", targets, list(ancillas), prob=p / 2)
+        circuit.add_gates("N1", list(ancillas), noise_channel="f", prob=p)
+        circuit.add_gates("M", list(ancillas))
+        circuit.add_gates("RESET", list(ancillas))
+        for k in data:
+            back = f" - rec[{k - 2 * qudits}]" if r else ""
+            circuit.add_gate("DETECTOR", expr=f"rec[{k - qudits}]{back}")
+    circuit.add_gates("M", list(data))
+    circuit.add_gate("LOGICAL_OBSERVABLE", expr=" + ".join(f"{1 + k % (q - 1)}*rec[{k - qudits}]" for k in data))
+    return circuit
+
+
+@pytest.mark.parametrize("q", (2, 3, 5, 7, 257, 65537, 2147483629))
+def test_rows_do_not_depend_on_how_they_are_drawn(q):
+    circuit = surface_like(q, 30, 24)
+    plan = plan_of([circuit], circuit.num_qudits, q)
+    assert plan.shots < 1024 and plan.n + plan.records > 1024
+    shots = 1100 if NATIVE else 130
+    whole = np.concatenate(rows(plan, 5, 0, shots), axis=1)
+    assert whole.any(axis=0).mean() > 0.9
+    for first, count in ((0, 1), (0, 63), (0, 64), (0, 65), (7, 100), (64, 64)):
+        assert (np.concatenate(rows(plan, 5, first, count), axis=1) == whole[first:first + count]).all()
+    for isa in ISAS:
+        assert (np.concatenate(rows(plan, 5, 0, shots, isa), axis=1) == whole).all()
+    for threads in (1, 3):
+        assert (np.concatenate(rows(plan, 5, 3, shots - 3, threads=threads), axis=1) == whole[3:]).all()
+    for dtype in (np.uint8, np.int16, np.int32):
+        if q <= np.iinfo(dtype).max:
+            assert (np.concatenate(rows(plan, 5, 0, 90, dtype=dtype), axis=1) == whole[:90]).all()
+    if q == 2:
+        det, obs = rows(plan, 5, 0, shots, dtype=np.uint8, packed=True)
+        assert (det == np.packbits(whole[:, :-1], axis=1, bitorder="little")).all()
+        assert (obs == np.packbits(whole[:, -1:], axis=1, bitorder="little")).all()
+    if NATIVE:
+        other = plan_of([circuit], circuit.num_qudits, q, use_native=False)
+        assert (np.concatenate(rows(other, 5, 60, 70), axis=1) == whole[60:130]).all()
