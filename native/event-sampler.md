@@ -99,6 +99,10 @@ A record has room for 4, 6, 8 or 16 targets. The free places have other columns 
 
 The records cost time to make, about as much as 2.5 events of each source for q up to 128 and 6 events above. `grid_tiles` finds the number of tiles from which this pays, and `EventRows` makes the records at the first call that needs them. The rows are the same with and without them.
 
+### Why no bit planes at q = 3
+
+A prototype added the same events to a tile of bytes and to one with 2 bits for each residue, and wrote the output from both. The small tile was 9 to 14 percent faster for bytes at d = 11 and 21, up to 5 percent slower for int64 there, and slower at d = 5. Most of the gain was that a smaller tile is cleared faster. Bytes reach the same time when the rows are cleared right after they are written, but in the real kernel this changed no time, since memory limits large outputs. So the tile has bytes at every q up to 256.
+
 ### Output
 
 `write_residues` in `poisson_out_q.cpp` widens the residues of a row to the type of the output with AVX2 or AVX-512. Long rows of a large array go around the caches. An array with new pages gets only the values that are not zero.
