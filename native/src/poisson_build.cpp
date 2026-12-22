@@ -890,8 +890,15 @@ void choice_weights(int64_t k, const Three& sum, Weight weight, uint64_t* left) 
     top.add(Wide(1));
     const Pair inverse = quotient(Wide(1).shifted(255), top).low();
     constexpr uint64_t below = (uint64_t{1} << 63) - 1;
-    Wide part;
+    Wide part;      // S, below 2**192
     uint64_t reached = 0;
+    // Limbs 1 and 2 of S shifted left, for a shift of `limbs` limbs and `bits` bits.
+    const int limbs = shift / 64, bits = shift % 64;
+    const auto high = [&] {
+        const uint64_t z[5] = {0, 0, part.w[0], part.w[1], part.w[2]};
+        const uint64_t *at = z + 2 - limbs, a = at[0], b = at[1], c = at[2];
+        return Pair{c << bits | b >> 1 >> (63 - bits), b << bits | a >> 1 >> (63 - bits)};
+    };
     for (int64_t x = 0; x < k; ++x) {
         const uint64_t before = reached;
         if (x == k - 1) {
@@ -908,8 +915,7 @@ void choice_weights(int64_t k, const Three& sum, Weight weight, uint64_t* left) 
         carry += t < add.w[1];
         part.w[1] = t;
         part.w[2] += add.w[2] + carry;
-        const Wide s = part.shifted(shift);
-        const Pair product = mul_high(Pair{s.w[2], s.w[1]}, inverse);
+        const Pair product = mul_high(high(), inverse);
         reached = product.hi << 1 | product.lo >> 63;
         if ((product.lo & below) >= below - 4) {
             // The floor is this or one more, which is common: equal rates in a block of 2**k sources. It is below 2**64,
