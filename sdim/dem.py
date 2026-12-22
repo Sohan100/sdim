@@ -2092,15 +2092,21 @@ class DetectorErrorModel:
         for i, label in enumerate(self.observable_labels):
             if label:
                 lines.append(f"LOGICAL_OBSERVABLE L{i} {json.dumps(str(label))}")
-        # Mechanisms added after the constructor may hold NumPy integers (a uint64 target minus
-        # num_detectors is a float under NumPy 1.x).
-        _normalize_generators(self.mechanisms)
+        written = self._native_mechanism_lines()
+        if written is not None:
+            tables, names, mechanism_text = written
+        else:
+            # Mechanisms added after the constructor may hold NumPy integers (a uint64 target minus
+            # num_detectors is a float under NumPy 1.x).
+            _normalize_generators(self.mechanisms)
+            tables, names = self._tables()
         nd = _plain_int(self.num_detectors)
-        tables, names = self._tables()
         for table in tables:
             rows = [f"{p!r}:{','.join(map(str, row))}"
                     for p, row in zip(table.probabilities.tolist(), table.coefficients.tolist())]
             lines.append(" ".join([f"TABLE {names[id(table)]} {table.num_coords}"] + rows))
+        if written is not None:
+            return "\n".join(lines) + "\n" + mechanism_text
         for m in self.mechanisms:
             tag = f" # {' '.join(str(m.source).splitlines())}" if m.source else ""
             if m.table is None:
@@ -2112,6 +2118,23 @@ class DetectorErrorModel:
                                              for t, v in sorted(g.items())]) or "0" for g in m.generators])
                 lines.append(f"ERROR[{names[id(m.table)]}] {gens}{tag}")
         return "\n".join(lines) + "\n"
+
+    def _native_mechanism_lines(self):
+        """
+        (tables, names, the ERROR lines of `str(self)`), written in one native pass, or None without
+        the extension and for a model that pass does not read (entries that are not Python ints, a
+        source with a line break, a table that fails `_tables`, ...), which `str` then writes or refuses.
+        """
+        native = _backend._native()
+        nd = _plain_int(self.num_detectors)
+        if native is None or type(nd) is not int or not 0 <= nd < 2 ** 63:
+            return None
+        try:
+            tables, names = self._tables()
+            text = native.dem_text(self.mechanisms, nd, names, ErrorMechanism)
+        except Exception:
+            return None
+        return None if text is None else (tables, names, text)
 
     def write_to_file(self, path: str | Path, comment: str = "") -> None:
         """

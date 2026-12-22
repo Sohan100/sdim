@@ -29,6 +29,7 @@
 #include "cpu.hpp"
 #include "dem_walk.hpp"
 #include "frame_events.hpp"
+#include "text_write.hpp"
 
 namespace nb = nanobind;
 using namespace nb::literals;
@@ -1114,6 +1115,7 @@ NB_MODULE(_native, m) {
     sdim_native::bind_decode_presolve(m);
     sdim_native::bind_decode_tables(m);
     sdim_native::bind_output_pool(m);
+    sdim_native::bind_text_write(m);
 
     sdim_native::bind_frame_events(m);
 
