@@ -77,11 +77,27 @@ So every model that `sdim.dem` accepts can be sampled from events, and only gate
 
 ## Tables
 
-Every random choice is a comparison of 64-bit integers. This section fixes the tables that the draws below read. They are defined by exact integers and floors, so any correct program makes the same bytes. No step uses floating point or a math library.
+Every random choice is a comparison of 64-bit integers. This section fixes the tables that the draws below read. They are defined by exact integers and floors, so any correct program makes the same bytes. No step needs floating point or a math library. A program can use doubles where it can prove that the result is the same, as in Lemma 1a.
 
 Rates are integers in units of $2^{-128}$, as above. A block has sources $0 .. k-1$ with rates $\lambda_i$, and $\Lambda$ is their exact sum.
 
 **Count table.** It belongs to a mean $M = T\Lambda$, an exact integer in the same units. Let $c_n = \lfloor 2^{64} \, \mathrm{Prob}(\mathrm{Poisson}(M) \le n) \rfloor$. Let $n_0$ be the first $n$ with $c_n > 0$, and $n_1$ the first with $c_n = 2^{64} - 1$. The table is $n_0$ and the list $c_{n_0}, \dots, c_{n_1}$. A word $u$ gives the count $n_0 + \#\{n : c_n \le u\}$. Every probability is within $2^{-64}$ of the Poisson one.
+
+**A count without its table.** A call for a few shots can find $N$ from a sum in doubles. Let $m = \lfloor M \rfloor$ and $t_n = \mathrm{Prob}(N = n) / \mathrm{Prob}(N = m)$, so $t_m = 1$. The program makes $t_n$ from its neighbour on both sides of $m$, up to the first term below $2^{-60}$, and gives up if a side needs more than 2,500 steps. Let $S$ be the sum of all exact terms and $S_n$ that of the terms up to $n$, so $\mathrm{Prob}(N \le n) = S_n / S$. The program compares sums $\hat S_n$ with $\hat x$, its value of $u \hat S / 2^{64}$. It takes $n$ only if $\hat S_n - \hat x$ and, for $n > 0$, $\hat x - \hat S_{n-1}$ are both above $10^{-10} \hat S$. Otherwise the count table decides.
+
+**Lemma 1a.** A number that the program takes is the one of the count table, for any rounding of the single operations, and with or without fused multiply-add.
+
+Proof. Let $\eta = 2^{-52}$. An operation in doubles has a relative error of at most $\eta$ in every rounding mode, and nothing here underflows. A fused multiply-add leaves out the rounding of a product, which is an error of 0 and so allowed. We count errors to first order. The terms of second order are smaller by a factor of $10^{-11}$.
+
+1. The mean is a sum of three limbs. Two of them are rounded, and there are two additions, so its error is at most $3\eta$. The products with powers of two are exact.
+2. A step to the next term uses the mean once and has at most three roundings (the inverse of the mean and two products going down, a quotient and a product going up). So a step adds at most $6\eta$, and a term has a relative error of at most $6 \cdot 2500\,\eta = 15000\,\eta$.
+3. The sum below $m$ has at most 2,500 additions of positive terms, so its error is at most $17500\,\eta S$. Going up from it adds the errors of other terms and 2,500 more additions, together at most $20000\,\eta S$. Going down takes the terms away again, with their errors and 2,500 more roundings, together at most $35000\,\eta S$. So $\hat S_n$ is within $35000\,\eta S$ of its exact value in each case.
+4. $\hat S$ is within $17501\,\eta S$ of $S$, and $\hat x$ has two more roundings, so it is within $17503\,\eta S$ of $u S / 2^{64}$. The difference of the two sides has one more rounding.
+5. The ratios $t_{n+1}/t_n$ fall with $n$. If the last of $K \le 2500$ steps on a side ends below $2^{-60}$, its ratio is at most $2^{-60/K} < 0.984$, so the terms left out on this side add up to less than $61 \cdot 2^{-60}$. Since $S \ge 1$, both sides together are below $2^{-52} S = \eta S$, up to the error of the last term.
+
+The sum is below $53000\,\eta S < 1.2 \cdot 10^{-11} S$. A taken $n$ therefore has $\mathrm{Prob}(N \le n) - u/2^{64} > 8 \cdot 10^{-11} > 2^{-64}$, so $c_n \ge u + 1 > u$. For $n > 0$ it has $\mathrm{Prob}(N \le n-1) < u/2^{64}$, so $c_{n-1} \le u$. This is the definition of the number that the count table gives. $\square$
+
+A block leaves the decision to the table with a probability of about $4 \cdot 10^{-10}$ or less.
 
 **Choice table.** It picks one of $k$ sources with weights $\lambda_i$. Let $S_i = \lambda_0 + \dots + \lambda_{i-1}$, $R_i = \lfloor 2^{64} S_i / \Lambda \rfloor$ and $W_i = R_{i+1} - R_i$. These add up to $2^{64}$, and $W_i / 2^{64}$ is within $2^{-64}$ of $\lambda_i / \Lambda$. The table has $2^b$ cells, with $b \ge 1$ and $2^b$ the smallest power of two that is at least $k$. Cells from $k$ on have weight 0. Every cell has room for $C = 2^{64-b}$, and the alias table is filled as follows.
 

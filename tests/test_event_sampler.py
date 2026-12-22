@@ -12,7 +12,7 @@ from sdim import _poisson_rates as rates
 from sdim._backend import _native, _without_native, native_supported_isas
 from sdim._poisson_kernel import EventStream
 from sdim._poisson_tables import choice_table, count_table
-from sdim.dem import DetectorErrorModel, ErrorMechanism, PauliTable, _block_states, _stream_key, _stream_key
+from sdim.dem import DetectorErrorModel, ErrorMechanism, PauliTable, _block_states, _stream_key
 
 from . import _law
 from . import _poisson_reference as reference
@@ -506,23 +506,57 @@ def test_the_native_writer_checks_its_arrays():
                     "scalar")
 
 
-def test_a_count_in_doubles_is_the_count_of_the_table():
+@pytest.mark.parametrize("mean", [1e-300, 1e-30, 1e-13, 1e-6, 0.01, 0.3, 0.999999, 1.0, 1.5, 7.0, 63.99, 700.2, 9000.0,
+                                  16383.99, 16384.0, 65535.5, 65536.0])
+def test_a_count_in_doubles_is_the_count_of_the_table(mean):
+    # docs/noise-events.md, Lemma 1a.
     if _native() is None:
         return
-    rng = random.Random(8)
-    settled = 0
-    for mean in (1e-300, 1e-13, 1e-6, 0.3, 1.0, 1.5, 7.0, 63.99, 700.2, 9000.0, 65535.5, 65536.0):
-        table = count_table(int(mean * 2.0 ** 128) if mean > 1e-30 else 1)
-        words = [0, 1, (1 << 64) - 1] + [rng.randrange(1 << 64) for _ in range(300)]
-        # Next to thresholds, where doubles cannot tell.
-        words += [int(t) + d for t in table.thresholds[::max(1, len(table.thresholds) // 40)].tolist() for d in (-1, 0)]
-        for u in words:
-            got = _native().poisson_quick_count(mean, u % (1 << 64))
-            if got >= 0:
-                assert got == table.first + int(np.searchsorted(table.thresholds, np.uint64(u % (1 << 64)), side="right"))
-                settled += 1
-    assert settled >= 12 * 295
-    assert [_native().poisson_quick_count(m, 1 << 63) for m in (0.0, -1.0, 65537.0, float("nan"), float("inf"))] == [-1] * 5
+    count, rng = _native().poisson_quick_count, random.Random(8)
+    numerator, denominator = mean.as_integer_ratio()
+    table = count_table(max(1, (numerator << 128) // denominator))
+    thresholds = table.thresholds.tolist()
+
+    def right(word):
+        return table.first + int(np.searchsorted(table.thresholds, np.uint64(word), side="right"))
+
+    for t in thresholds:
+        # Right at a threshold, one below and one above, the doubles must leave it to the table.
+        assert [count(mean, w) for w in (t - 1, t, min(t + 1, (1 << 64) - 1))] == [-1] * 3
+        for bit in range(1, 63):
+            for w in (t - (1 << bit), t + (1 << bit)):
+                if 0 <= w < 1 << 64:
+                    assert count(mean, w) in (-1, right(w))
+    words = [rng.randrange(1 << 64) for _ in range(2000)]
+    settled = [(count(mean, w), right(w)) for w in words]
+    assert all(got == want for got, want in settled)
+
+
+def test_a_count_in_doubles_has_bounds():
+    if _native() is None:
+        return
+    for mean in (0.0, -1.0, 65537.0, float("nan"), float("inf")):
+        assert _native().poisson_quick_count(mean, 1 << 63) == -1
+
+
+def test_a_word_next_to_a_threshold_goes_to_the_table():
+    # One mechanism whose rate puts the threshold of no event as close to the word of the count as a double can.
+    if _native() is None:
+        return
+    left = 0
+    for seed in range(12):
+        word = reference.Generator(_stream_key(seed), plan.DEM_STREAM, 0).step()[0]
+        # Half of the values that the mechanism draws are 0 and leave no event.
+        start = -np.expm1(2 * np.log(word / 2 ** 64) / 1024)
+        for step in range(-3, 4):
+            dem = DetectorErrorModel(2, 1, 1, [ErrorMechanism(float(start) * (1 + step * 2.0 ** -52), [{0: 1}])])
+            stream = EventStream(dem, seed)
+            mean = 1024 * (int(stream.plan.mean[0, 2]) + int(stream.plan.mean[0, 1]) / 2 ** 64)
+            left += _native().poisson_quick_count(mean, word) == -1
+            whole = EventStream(dem, seed).rows(1024)
+            got = [np.hstack(stream.sample(1, np.uint8))[0] for _ in range(3)]
+            assert np.array_equal(got, whole[:3])
+    assert left == 12 * 7
 
 
 @pytest.mark.parametrize("columns", [(20, 1), (130, 3)])

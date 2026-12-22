@@ -692,11 +692,10 @@ bool draw_few_rows(const EventPlan2<Entry>& plan, int64_t tile, int64_t first, i
 }
 
 int64_t quick_count(double mean, uint64_t u) {
-    // The terms P(N = n) / P(N = m) for m = floor(mean), up to the first below 2**-60 on each side, which is at most
-    // 2,400 terms from m for the means of a block, at most 2**16. A step to the next term has at most 3 roundings, and
-    // the error of the mean, which has at most 3 more, enters it once. With one more for each sum, the terms and their
-    // sums have relative errors below 2,400 * 7 * 2**-53 < 2e-12, and a quotient of two sums below 4e-12. The terms left out are below 1e-14 of the sum.
-    constexpr double kError = 1e-11;
+    // The terms P(N = n) / P(N = m) for m = floor(mean), up to the first below 2**-60 on each side, at most kMost of them.
+    // docs/noise-events.md proves that every sum below, over the sum of all terms, is within 2e-11 of the exact
+    // probability, for any rounding of the single operations and with or without fused multiply-add.
+    constexpr double kError = 1e-10;
     constexpr int kMost = 2500;
     if (!(mean > 0.0 && mean <= 65536.0)) {
         return -1;
