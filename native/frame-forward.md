@@ -27,3 +27,15 @@ The text of a detector is compared with the one that came after the text before 
 A run takes W words of 64 shots through the gates, with W = 1, 2, 4, 8 or 16 and at least one tile. It draws the events of its tiles, sorts them by their place, and runs the gates up to the next event. Fills are made 1,024 at a time. A few shots of a tile use the same run and drop the events of other shots.
 
 `Bits`, `Trits` and `Residues` are the three ways to hold a row. At q > 3 a value has 1, 2 or 4 bytes, and a sum of two values must fit, so the limits are q = 128 and 32,768.
+
+## The table
+
+For many shots `make_table` goes backwards through the gates once and finds the columns that each X and Z of a noise gate reaches. `ForwardShots` asks for it from 512 shots on, or 128 at q > 2. Then `scatter` adds the events of the same draws to the rows, and no gate is run. Tests compare the rows of both ways with each other and with the plain Python reference, so the choice changes the time only.
+
+`Sweep` keeps a set and a factor for each X and Z of a qudit. A set never changes once it is made. H, SWAP and MUL move or scale these pairs and copy no set. A CNOT makes a new set only if both of its inputs have one. So the table has about two places for each gate of a surface code circuit.
+
+There is no table for the records of `sample_measurements`, since a fault reaches every later record of its check. There is none either if the fills reach more than one place for each 16 gates, which happens when many detectors are random without noise, or if there are more than $2^{22}$ places and 32 for each gate. The sweep stops as soon as it knows.
+
+At q = 2 `scatter_bits` takes the events of uniform noise in steps without branches. The four bits of a two-qudit Pauli are random, so a branch on each would be wrong half of the time.
+
+Every kernel is compiled for five ring types, five run widths and three instruction sets. `scatter` takes the width at run time, because the file took more than three minutes to compile otherwise.

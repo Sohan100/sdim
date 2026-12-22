@@ -12,8 +12,10 @@ NATIVE = _backend._native() is not None
 ISAS = _backend.native_supported_isas()
 
 
-def rows(plan, seed, first, shots, isa=None, dtype=np.int64, packed=False, threads=None):
-    source = ForwardShots(plan, seed, first + shots, isa)
+def rows(plan, seed, first, shots, isa=None, dtype=np.int64, packed=False, threads=None, table=False):
+    """The rows from the run through the gates, or from the table of what each noise gate reaches."""
+    assert not table or plan.make_table(anyway=True)
+    source = ForwardShots(plan, seed, first + shots, isa, from_table=table)
     source.next(first)
     outs = tuple(np.empty((shots, (w + 7) // 8 if packed else w), dtype=dtype) for w in plan.widths)
     source.fill(source.next(shots), outs, packed, threads)
@@ -44,9 +46,10 @@ def test_every_kernel_gives_the_rows_of_the_reference(q):
         _, expected = frame.forward(seed, first, shots)
         for plan in plans(circuit):
             assert plan.shots == frame.shots
-            got = np.concatenate(rows(plan, seed, first, shots), axis=1)
-            # The reference has the detectors first, as the plan does.
-            assert got.tolist() == expected
+            for table in (False, True) if plan.native is not None else (False,):
+                got = np.concatenate(rows(plan, seed, first, shots, table=table), axis=1)
+                # The reference has the detectors first, as the plan does.
+                assert got.tolist() == expected
 
 
 def surface_like(q, qudits, rounds, p=0.01):
@@ -78,19 +81,60 @@ def test_rows_do_not_depend_on_how_they_are_drawn(q):
     shots = 1100 if NATIVE else 130
     whole = np.concatenate(rows(plan, 5, 0, shots), axis=1)
     assert whole.any(axis=0).mean() > 0.9
-    for first, count in ((0, 1), (0, 63), (0, 64), (0, 65), (7, 100), (64, 64)):
-        assert (np.concatenate(rows(plan, 5, first, count), axis=1) == whole[first:first + count]).all()
-    for isa in ISAS:
-        assert (np.concatenate(rows(plan, 5, 0, shots, isa), axis=1) == whole).all()
-    for threads in (1, 3):
-        assert (np.concatenate(rows(plan, 5, 3, shots - 3, threads=threads), axis=1) == whole[3:]).all()
-    for dtype in (np.uint8, np.int16, np.int32):
-        if q <= np.iinfo(dtype).max:
-            assert (np.concatenate(rows(plan, 5, 0, 90, dtype=dtype), axis=1) == whole[:90]).all()
-    if q == 2:
-        det, obs = rows(plan, 5, 0, shots, dtype=np.uint8, packed=True)
-        assert (det == np.packbits(whole[:, :-1], axis=1, bitorder="little")).all()
-        assert (obs == np.packbits(whole[:, -1:], axis=1, bitorder="little")).all()
+    for table in (False, True) if NATIVE else (False,):
+        for first, count in ((0, 1), (0, 63), (0, 64), (0, 65), (7, 100), (64, 64)):
+            assert (np.concatenate(rows(plan, 5, first, count, table=table), axis=1) == whole[first:first + count]).all()
+        for isa in ISAS:
+            assert (np.concatenate(rows(plan, 5, 0, shots, isa, table=table), axis=1) == whole).all()
+        for threads in (1, 3):
+            assert (np.concatenate(rows(plan, 5, 3, shots - 3, threads=threads, table=table), axis=1) == whole[3:]).all()
+        for dtype in (np.uint8, np.int16, np.int32):
+            if q <= np.iinfo(dtype).max:
+                assert (np.concatenate(rows(plan, 5, 0, 90, dtype=dtype, table=table), axis=1) == whole[:90]).all()
+        if q == 2:
+            det, obs = rows(plan, 5, 0, shots, dtype=np.uint8, packed=True,
+                            table=table)
+            assert (det == np.packbits(whole[:, :-1], axis=1, bitorder="little")).all()
+            assert (obs == np.packbits(whole[:, -1:], axis=1, bitorder="little")).all()
     if NATIVE:
         other = plan_of([circuit], circuit.num_qudits, q, use_native=False)
         assert (np.concatenate(rows(other, 5, 60, 70), axis=1) == whole[60:130]).all()
+
+
+@pytest.mark.skipif(not NATIVE, reason="only the extension has the table")
+@pytest.mark.parametrize("q", (2, 3, 5))
+def test_the_choice_of_the_way_depends_on_the_circuit_and_the_shots(q):
+    """A table is for many shots, and not for circuits whose detectors are random without noise."""
+    def chosen(circuit, shots, records=False):
+        plan = plan_of([circuit], circuit.num_qudits, q, records=records)
+        return [ForwardShots(plan, 1, n).from_table for n in shots]
+
+    checks = surface_like(q, 30, 24)
+    least = 512 if q == 2 else 128
+    assert chosen(checks, (1, least - 1, least, 5000)) == [False, False, True, True]
+    assert chosen(checks, (5000, 1, least)) == [True, False, True]        # whatever came before
+    assert chosen(checks, (5000,), records=True) == [False]
+    for k in range(200):
+        checks.add_gate("M_X" if k % 2 else "M", 0)
+        checks.add_gate("DETECTOR", expr="rec[-1]")
+    assert chosen(checks, (5000,)) == [False]
+    plan = plan_of([checks], checks.num_qudits, q)
+    ways = [np.concatenate(rows(plan, 2, 10, 600, table=table), axis=1) for table in (False, True)]
+    assert (ways[0] == ways[1]).all() and len(np.unique(ways[0][:, 24 * 30:-1])) == q
+
+
+@pytest.mark.skipif(not NATIVE, reason="only the extension has the table")
+def test_a_table_that_would_be_too_large_is_left_out(monkeypatch):
+    monkeypatch.setattr("sdim._frame_forward._TABLE_PLACES", 0)
+    # Every fault at the start reaches each of the detectors.
+    circuit = Circuit(1, 2)
+    for _ in range(400):
+        circuit.add_gate("N1", 0, noise_channel="d", prob=0.01)
+        circuit.add_gate("M", 0)
+        circuit.add_gate("DETECTOR", expr="rec[-1]")
+    plan = plan_of([circuit], 1, 2)
+    source = ForwardShots(plan, 0, 1000)
+    assert not source.from_table and not plan.make_table(anyway=True)
+    outs = tuple(np.empty((1000, w), dtype=np.uint8) for w in plan.widths)
+    source.fill(source.next(1000), outs, False)
+    assert outs[0].mean(axis=0)[-1] > 0.4

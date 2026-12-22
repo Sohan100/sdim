@@ -31,6 +31,11 @@ from .tableau.tableau_prime import PendingIdentity
 _N2 = 18
 _MUL = 22
 _DETECTOR, _OBSERVABLE = 19, 20
+# From this many shots on, at q = 2 and above, the table of ForwardPlan.make_table pays for itself. It has at most _TABLE_PLACES places more
+# than 32 for each gate, and its fills at most one for _GATES_PER_FILL gates.
+_TABLE_SHOTS = 512, 128
+_TABLE_PLACES = 1 << 22
+_GATES_PER_FILL = 16
 # A thread is worth it for this many ns of work. A gate or a record takes about _GATE_NS for 64 shots.
 _THREAD_NS = 200_000
 _GATE_NS = 4
@@ -199,7 +204,8 @@ class _Kinds:
 
 class ForwardPlan:
     """
-    A circuit ready for its shots. It never changes, so threads can share it.
+    A circuit ready for its shots. Threads can share it. Its rows never change, and `make_table` only adds a faster way to
+    them.
 
     Attributes:
         q (int): The dimension.
@@ -208,8 +214,11 @@ class ForwardPlan:
         records (int): The M, M_X and RESET operations.
     """
 
-    def __init__(self, n: int, q: int, native, arrays, kinds: _Kinds, counts: list):
+    def __init__(self, n: int, q: int, native, arrays, kinds: _Kinds, counts: list, of_records: bool = False):
         self.n, self.q, self.native, self.arrays = n, q, native, arrays
+        self.of_records = of_records        # a fault reaches every later record of a check, so the sets would be long
+        self._table: bool | None = None
+        self._lock = threading.Lock()
         total = sum(count * (1 << RATE_BITS if kind.rate is None else kind.rate)
                     for count, kind in zip(counts, kinds.kinds))
         self.shots = shots = rules.tile_shots(total, RATE_BITS)
@@ -279,6 +288,23 @@ class ForwardPlan:
             codes = arrays[0].reshape(-1, 3)[:, 0]
             self.records = int(((codes >= 14) & (codes <= 16)).sum())
             self.widths = arrays[6], len(arrays[3]) - 1 - arrays[6]
+
+    def make_table(self, anyway: bool = False) -> bool:
+        """
+        Makes the table of what each noise gate reaches, once. False without the extension, if the table would be too
+        large, or if so many detectors are random without noise that the run through the gates is faster.
+
+        Args:
+            anyway (bool): Whether to make it for any number of random detectors.
+        """
+        if self.native is None:
+            return False
+        with self._lock:
+            if self._table is None or anyway and not self._table:
+                gates = self.native.gate_count()
+                most = min((1 << 31) - 1, _TABLE_PLACES + 32 * gates)
+                self._table = self.native.make_table(most, 1 << 62 if anyway else gates // _GATES_PER_FILL)
+            return self._table
 
     def gates(self) -> list:
         """The gates as (gate id, qudits, targets) for each run of equal ones. The target of a MUL is its number."""
@@ -354,12 +380,12 @@ def plan_of(circuits: list, n: int, q: int, use_native: bool = True, records: bo
     if made is not None:
         if records:
             made.take_records()
-        return ForwardPlan(n, q, made, None, kinds, made.counts(len(kinds.kinds)))
+        return ForwardPlan(n, q, made, None, kinds, made.counts(len(kinds.kinds)), records)
     if records:
         count = int(((arrays[0][::3] >= 14) & (arrays[0][::3] <= 16)).sum())
         arrays = (*arrays[:3], np.arange(count + 1), np.arange(count), np.ones(count, dtype=np.int64), count)
     counts = np.bincount(arrays[2][4::5], minlength=len(kinds.kinds)).tolist()
-    return ForwardPlan(n, q, None, arrays, kinds, counts)
+    return ForwardPlan(n, q, None, arrays, kinds, counts, records)
 
 
 def _fields(operations: list) -> tuple:
@@ -497,7 +523,8 @@ class PendingFrame:
 class ForwardShots:
     """The shots of a plan and a seed, in order, as a source of `sdim.program._ArraySampler`."""
 
-    def __init__(self, plan: ForwardPlan, seed, shots: int, isa: str | None = None):
+    def __init__(self, plan: ForwardPlan, seed, shots: int, isa: str | None = None,
+                 from_table: bool | None = None):
         from .dem import _stream_key
 
         self.plan, self.shots, self.dimension = plan, shots, plan.q
@@ -511,6 +538,11 @@ class ForwardShots:
         self.piece = 1 << 62
         self.isa = isa or _backend.native_isa()
         self._lock = threading.Lock()
+        if from_table is None:
+            # The rows are the same either way, so this rule only has to be fast. It uses nothing but the circuit, q and
+            # the number of shots.
+            from_table = shots >= _TABLE_SHOTS[plan.q > 2] and not plan.of_records and plan.make_table()
+        self.from_table = bool(from_table)
         if (shots // plan.shots + 1) * max(1, plan.pairs) > events.MAX_PAIRS:
             raise ValueError("the stream of this seed has no more shots")
 
@@ -534,7 +566,7 @@ class ForwardShots:
         det, obs = outs
 
         def task(lo, hi):
-            plan.native.sample(*self.key, first + lo, hi - lo, det[lo:hi], obs[lo:hi], packed, self.isa)
+            plan.native.sample(*self.key, first + lo, hi - lo, det[lo:hi], obs[lo:hi], packed, self.isa, self.from_table)
 
         size = self.alignment
         parts = 1

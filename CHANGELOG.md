@@ -995,7 +995,8 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
 - `SDIM_FRAME_EVENTS=1` turns on a third experimental stream, off by default, for
   `Program.sample_detectors`, `iter_detectors`, `sample_measurements` and `iter_measurements`. The
   frame goes forwards through the gates and draws noise events, so nothing has to be known about the
-  detectors before the first shot. The rows have the exact law of the default stream. They depend on
+  detectors before the first shot. From 512 shots on (128 at q > 2) the extension first finds what
+  each noise gate reaches, with the same rows. The rows have the exact law of the default stream. They depend on
   the circuit, q and the seed only, not on earlier calls, the chunk size or the number of threads.
   With the option on, the reference shot runs only when `measurement_results` or
   `stabilizer_tableau` is read. `docs/frame-events.md` has the rules, and native and numba kernels
