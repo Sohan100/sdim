@@ -267,3 +267,53 @@ def test_the_option_is_off_by_default(monkeypatch):
     assert _frame_forward() is None
     monkeypatch.setenv("SDIM_FRAME_EVENTS", "0")
     assert _frame_forward() is None
+
+
+def test_a_call_for_a_few_shots_gives_what_a_long_way_gives(monkeypatch):
+    """The arrays, the state of both generators and the reference shot."""
+    from sdim import program as module
+
+    for q in (2, 3, 7):
+        for shots in (1, 5, 64, 200, 512):
+            for options in ({}, dict(dtype="auto"), dict(dtype=np.uint16), dict(bit_packed=True))[:4 if q == 2 else 3]:
+                found = []
+                for few in (512, 0):
+                    monkeypatch.setattr(module, "_FEW_SHOTS", few)
+                    seeded(shots)
+                    program = Program(random_circuit(q, 5))
+                    program.sample_detectors(3)     # whose reference shot nobody reads
+                    det, obs = program.sample_detectors(shots, **options)
+                    after = int(np.random.randint(1 << 60)), random.random()
+                    found.append((det.dtype, obs.dtype, det.tolist(), obs.tolist(), after, outcomes(program)))
+                assert found[0] == found[1]
+
+
+@pytest.mark.skipif(not hasattr(np.random, "set_bit_generator"), reason="NumPy 1.24 brought it")
+def test_the_seed_is_what_randint_draws_from_any_generator():
+    from sdim._frame_forward import _draw_seed
+
+    old = np.random.get_bit_generator()
+    try:
+        for generator in (np.random.MT19937(5), np.random.PCG64(5), np.random.Philox(5)):
+            np.random.set_bit_generator(generator)
+            state = generator.state
+            np.random.random(3)
+            expected = [int(np.random.randint(0, 2 ** 64, dtype=np.uint64)) for _ in range(4)]
+            generator.state = state
+            np.random.random(3)
+            assert [_draw_seed() for _ in range(4)] == expected
+    finally:
+        np.random.set_bit_generator(old)
+
+
+def test_the_seed_is_what_randint_draws():
+    from sdim._frame_forward import _draw_seed
+
+    for seed in range(20):
+        np.random.seed(seed)
+        np.random.random(seed)
+        np.random.randint(5)
+        state = np.random.get_state()
+        expected = [int(np.random.randint(0, 2 ** 64, dtype=np.uint64)) for _ in range(4)]
+        np.random.set_state(state)
+        assert [_draw_seed() for _ in range(4)] == expected

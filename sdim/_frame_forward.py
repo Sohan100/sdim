@@ -98,6 +98,33 @@ def _uniform_kind(channel: str, p: float, q: int) -> Kind | None:
     return None if rate == 0 else Kind(form, rate, rank, channel == "p")
 
 
+@lru_cache(maxsize=4096)
+def _plain_rate(channel: str, p: float, q: int):
+    """
+    `_uniform_kind` for FrameForward.read_plain: (form, low and high 64 bits of the rate, class, rank, phase), None for a
+    gate that never fires, or False for a kind that ForwardPlan has to set up.
+    """
+    kind = _uniform_kind(channel, p, q)
+    if kind is None:
+        return None
+    if kind.form >= rules.FIRST or kind.rate is None or kind.rate.bit_length() > 127:
+        return False
+    return (kind.form, kind.rate & (1 << 64) - 1, kind.rate >> 64, rules.rate_class(kind.rate), kind.rank, kind.phase)
+
+
+def _slow_count(low: int, middle: int, high: int, word: int) -> int:
+    """The number of candidates of a block with this mean for the first word of its stream."""
+    table = _counts(low | middle << 64 | high << 128)
+    return table.first + int(np.searchsorted(table.thresholds, np.uint64(word), side="right"))
+
+
+@lru_cache(maxsize=64)
+def _digits(q: int) -> tuple:
+    """The coefficients of one word, and the words of a fill."""
+    per_word = events.values_per_word(q)
+    return per_word, 1 if q == 2 else rules.fill_words(per_word)
+
+
 def _table_kind(params: dict, two: bool, q: int) -> Kind | None:
     from .pauli_channel import pauli_table_sampler
 
@@ -219,13 +246,23 @@ class ForwardPlan:
         shots (int): The shots of a tile.
         widths (tuple): The numbers of detectors and observables.
         records (int): The M, M_X and RESET operations.
+        n_blocks (int): The blocks of noise sources in a tile.
+        has_tables (bool): Whether some noise has a table of Paulis.
     """
 
-    def __init__(self, n: int, q: int, native, arrays, kinds: _Kinds, counts: list, of_records: bool = False):
+    def __init__(self, n: int, q: int, native, arrays, kinds: _Kinds | None, counts: list | None,
+                 of_records: bool = False):
         self.n, self.q, self.native, self.arrays = n, q, native, arrays
         self.of_records = of_records        # a fault reaches every later record of a check, so the sets would be long
         self._table: bool | None = None
         self._lock = threading.Lock()
+        if kinds is None:
+            self.per_word, self.fill_width = _digits(q)
+            self.expected = native.prepare(self.per_word, self.fill_width, rules.MIN_EVENTS, rules.MAX_BLOCK_WORK,
+                                           rules.MAX_BLOCK_EVENTS, _slow_count)
+            self.shots, self.records, self.widths = native.shots(), native.records(), native.widths()
+            self.n_blocks, self.has_tables = native.block_count(), False
+            return
         total = 0
         in_group: list = [[] for _ in kinds.groups]
         for k, count in enumerate(counts):
@@ -234,7 +271,7 @@ class ForwardPlan:
                 total += count * (_ONE if rate is None else rate)
                 in_group[kinds.of_kind[k]].append(k)
         self.shots = shots = rules.tile_shots(total, RATE_BITS)
-        per_word = events.values_per_word(q)
+        per_word, self.fill_width = _digits(q)
         keep: list = [None] * len(counts)
         blocks, self.means = [], []
         for group in sorted(range(len(in_group)), key=kinds.groups.__getitem__):
@@ -292,9 +329,9 @@ class ForwardPlan:
             n_cells += len(own)
         self.cells = np.concatenate(cells) if cells else _NO_CELLS
         self.choices = np.concatenate(choices) if choices else _NO_CHOICES
-        self.fill_width = 1 if q == 2 else rules.fill_words(per_word)
         self.per_word = per_word
         self.blocks, self.kinds = blocks, table
+        self.n_blocks, self.has_tables = len(blocks), any(kind[4] for kind in table)
         self.expected = total / _ONE
         if native is not None:
             native.finish(shots, self.fill_width, per_word, blocks, table, self.cells, self.choices,
@@ -328,6 +365,13 @@ class ForwardPlan:
                 self._table = self.native.make_table(most, *limits)
             return self._table
 
+    def takes_table(self, shots: int) -> bool:
+        """
+        Whether a call of this many shots uses the table. The rows are the same either way, so this rule only has to be
+        fast. It uses nothing but the circuit, q and the number of shots.
+        """
+        return shots >= _TABLE_SHOTS[self.q > 2] and not self.of_records and self.make_table()
+
     def gates(self) -> list:
         """The gates as (gate id, qudits, targets) for each run of equal ones. The target of a MUL is its number."""
         if self.native is not None:
@@ -352,7 +396,7 @@ class ForwardPlan:
     @property
     def pairs(self) -> int:
         """The pair numbers of a tile."""
-        return len(self.blocks) - (-(self.n + self.records) // rules.FILL_BLOCK)
+        return self.n_blocks - (-(self.n + self.records) // rules.FILL_BLOCK)
 
 
 
@@ -388,7 +432,12 @@ def plan_of(circuits: list, n: int, q: int, use_native: bool = True, records: bo
                 made = native(n, q)
                 with store:
                     store._packed()
-                    if not made.read(store, kinds.store_row, kinds.store_factor):
+                    found = made.read_plain(store, _plain_rate, kinds.store_factor)
+                    if found == 1:
+                        kinds = None
+                    elif found == 0:
+                        made = None
+                    elif not (made := native(n, q)).read(store, kinds.store_row, kinds.store_factor):
                         made = None
                         kinds = _Kinds(q)
         arrays = None
@@ -402,7 +451,7 @@ def plan_of(circuits: list, n: int, q: int, use_native: bool = True, records: bo
     if made is not None:
         if records:
             made.take_records()
-        return ForwardPlan(n, q, made, None, kinds, made.counts(len(kinds.kinds)), records)
+        return ForwardPlan(n, q, made, None, kinds, None if kinds is None else made.counts(len(kinds.kinds)), records)
     if records:
         count = int(((arrays[0][::3] >= 14) & (arrays[0][::3] <= 16)).sum())
         arrays = (*arrays[:3], np.arange(count + 1), np.arange(count), np.ones(count, dtype=np.int64), count)
@@ -568,9 +617,7 @@ class ForwardShots:
         self.isa = isa or _backend.native_isa()
         self._lock = threading.Lock()
         if from_table is None:
-            # The rows are the same either way, so this rule only has to be fast. It uses nothing but the circuit, q and
-            # the number of shots.
-            from_table = shots >= _TABLE_SHOTS[plan.q > 2] and not plan.of_records and plan.make_table()
+            from_table = plan.takes_table(shots)
         self.from_table = bool(from_table)
         if (shots // plan.shots + 1) * max(1, plan.pairs) > events.MAX_PAIRS:
             raise ValueError("the stream of this seed has no more shots")
@@ -618,6 +665,55 @@ class ForwardShots:
         _run_tasks(lambda i: task(edges[i], edges[i + 1]) if edges[i] < edges[i + 1] else None, parts, threads)
 
 
+_bit_generator = getattr(np.random, "get_bit_generator", None)     # from NumPy 1.24 on
+
+
+def _draw_seed() -> int:
+    """int(np.random.randint(0, 2 ** 64, dtype=np.uint64)), without the arrays that randint makes."""
+    native = _backend._native()
+    if native is not None and _bit_generator is not None:
+        generator = _bit_generator()
+        with generator.lock:
+            return native.next_uint64(generator.capsule)
+    return int(np.random.randint(0, 2 ** 64, dtype=np.uint64))
+
+
+def few_detectors(program, shots: int, dtype, bit_packed: bool):
+    """
+    The arrays of `Program.sample_detectors` for at most `sdim.program._FEW_SHOTS` shots, or None for a call that
+    `frame_sampler` or the other frame sampler has to answer. It gives what `frame_sampler` gives and leaves the program
+    and both generators in the same state, with less work before the first shot.
+    """
+    from .program import _check_bit_packed, _sample_dtype
+
+    native = _backend._native()
+    if native is None or type(program.__dict__.get("initial_tableau")) is not PendingIdentity:
+        return None
+    n, q = program._tableau_size()
+    circuits = program.circuits
+    if len(circuits) != 1 or circuits[0].dimension != q:
+        return None
+    dtype = _sample_dtype(dtype, q)
+    if bit_packed:
+        _check_bit_packed(q)
+    plan = _kept_plan(program, circuits, n, q, False)
+    if plan is None or plan.native is None:
+        return None
+    key = native.seed_stream_key(_draw_seed())
+    pending = PendingFrame(plan, random.getrandbits(64), None)
+    widths = plan.widths
+    if bit_packed:
+        widths, dtype = [(width + 7) // 8 for width in widths], np.dtype(np.uint8)
+    det, obs = _backend.output_empty((shots, widths[0]), dtype), _backend.output_empty((shots, widths[1]), dtype)
+    plan.native.sample(*key, 0, shots, det, obs, bit_packed, _backend.native_isa(), plan.takes_table(shots), False)
+    state = program.__dict__
+    state["_pending_reference"] = pending
+    state["_reference_records"] = state["_measurement_results"] = None
+    state.pop("_lazy_tableau", None)
+    state["_stabilizer_tableau"] = None
+    return det, obs
+
+
 def frame_sampler(program, shots: int, detectors: bool, bit_packed: bool):
     """
     The source, the compute function and the widths of an `_ArraySampler` for a call of a Program, or None for one that is
@@ -633,7 +729,7 @@ def frame_sampler(program, shots: int, detectors: bool, bit_packed: bool):
     if plan is None:
         return None
     initial = program._shot_initial()
-    seed = int(np.random.randint(0, 2 ** 64, dtype=np.uint64))
+    seed = _draw_seed()
     pending = PendingFrame(plan, random.getrandbits(64), None if type(initial) is PendingIdentity else copy.deepcopy(initial))
     source = ForwardShots(plan, seed, shots)
     program._pending_reference = pending
@@ -669,6 +765,6 @@ def _kept_plan(program, circuits: list, n: int, q: int, records: bool) -> Forwar
         if kept is not None and kept[0][0] is store and kept[0][1:] == key[1:]:
             return kept[1]
     plan = plan_of(circuits, n, q, records=records)
-    keep = key is not None and plan is not None and not any(kind[4] for kind in plan.kinds) and not store.closed
+    keep = key is not None and plan is not None and not plan.has_tables and not store.closed
     program.__dict__["_forward_plan"] = ((store, len(store.rows), len(store.pending), n, q, records), plan) if keep else None
     return plan

@@ -903,17 +903,35 @@ def _frame_ops(op, qa, qb, pa, pb, zf, start, end, d, x, z, z_live0, block, reco
         col0 += width
 
 
+def _switched_on(name: str) -> bool:
+    """Whether the environment variable is 1."""
+    environ = os.environ
+    try:
+        # os.environ raises and catches two errors for a variable that is not set, which takes microseconds.
+        return environ._data.get(_ENCODED[name]) in ("1", b"1")
+    except (AttributeError, KeyError):
+        return environ.get(name, "") == "1"
+
+
+_ENCODED = {name: os.environ.encodekey(name) if hasattr(os.environ, "encodekey") else name
+            for name in ("SDIM_FRAME_CHAIN", "SDIM_FRAME_EVENTS")}
+
+
 def _chain():
     """sdim.frame_chain when the frame samplers draw its chain stream (SDIM_FRAME_CHAIN=1), else None."""
     # Not loaded for the default stream. The import, unlike sys.modules, waits for another thread's.
-    if "sdim.frame_chain" not in sys.modules and os.environ.get("SDIM_FRAME_CHAIN", "") != "1":
+    if "sdim.frame_chain" not in sys.modules and not _switched_on("SDIM_FRAME_CHAIN"):
         return None
     from . import frame_chain
     return frame_chain if frame_chain.ENABLED else None
 
 
+# Calls of at most this many shots have a shorter way to the forward frame sampler (sdim._frame_forward.few_detectors).
+_FEW_SHOTS = 512
+
+
 def _frame_events_on() -> bool:
-    return os.environ.get("SDIM_FRAME_EVENTS", "") == "1"
+    return _switched_on("SDIM_FRAME_EVENTS")
 
 
 def _frame_forward():
@@ -5384,6 +5402,11 @@ class Program:
             IndexError: If a gate acts on a qudit outside the program.
         """
         with self._lock, _circuit_locks(self.circuits):
+            if (type(shots) is int and 0 < shots <= _FEW_SHOTS and chunk_size is None and method == "frame"
+                    and reference == "tableau" and (forward := _frame_forward()) is not None):
+                rows = forward.few_detectors(self, shots, dtype, bool(bit_packed))
+                if rows is not None:
+                    return rows
             sampler = self._detector_sampler(shots, chunk_size, dtype, bool(bit_packed), method, reference)
             return sampler.take(sampler.shots)
 

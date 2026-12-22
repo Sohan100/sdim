@@ -145,3 +145,64 @@ def test_a_table_that_would_be_too_large_is_left_out(q, monkeypatch):
     outs = tuple(np.empty((1000, w), dtype=np.uint8) for w in plan.widths)
     ForwardShots(plan, 0, 1000, from_table=False).fill((0, 1000), outs, False)
     assert (outs[0][:, -1] != 0).mean() > 0.4
+
+
+def noisy_circuit(q, noise, gates=60):
+    """Gates with the noise (name, params) in turn, and a detector for each measurement."""
+    circuit = Circuit(5, q)
+    for i in range(gates):
+        name, params = noise[i % len(noise)]
+        a, b = i % 5, (i + 1 + i // 5 % 4) % 5
+        circuit.add_gate("CNOT", a, b)
+        circuit.add_gate(name, a, *([b] if name == "N2" else []), **params)
+    for a in range(5):
+        circuit.add_gate("M", a)
+        circuit.add_gate("DETECTOR", expr="rec[-1]")
+    return circuit
+
+
+@pytest.mark.skipif(not NATIVE, reason="the extension has a plan of its own")
+@pytest.mark.parametrize("q", (2, 3, 7, 65537, 2147483629))
+def test_the_plan_of_the_extension_is_the_plan_of_python(q):
+    """Tiles, blocks, their means and the parts of the candidates that are kept, for one or many rates."""
+    rng = np.random.default_rng(q % 1000)
+    cases = [[("N1", dict(noise_channel=c, prob=p))] for c in "fpd" for p in (1e-300, 1e-9, 0.001, 0.3)]
+    cases += [[("N2", dict(prob=p))] for p in (5e-324, 1e-3, 0.5)]
+    for _ in range(40):
+        size = 10.0 ** -rng.integers(0, 12)
+        noise = []
+        for _ in range(rng.integers(1, 9)):
+            p = float(rng.random() * size * 0.45)
+            channel = "fpd2"[rng.integers(4)]
+            noise.append(("N2", dict(prob=p)) if channel == "2" else ("N1", dict(noise_channel=channel, prob=p)))
+        cases.append(noise)
+    seen, checked = set(), 0
+    for noise in cases:
+        circuit = noisy_circuit(q, noise, int(rng.integers(1, 200)))
+        plan, other = plan_of([circuit], 5, q), plan_of([circuit], 5, q, use_native=False)
+        if hasattr(plan, "blocks"):     # a rate of 1/2 or more, which the extension leaves to Python
+            assert any(params["prob"] > 0.2 for _, params in noise)
+            continue
+        checked += 1
+        blocks, kinds = plan.native.parts()
+        # Python makes one kind of equal parameters, and numbers the kinds and groups in the same order.
+        assert [tuple(b) for b in blocks] == [tuple(b) for b in other.blocks]
+        assert [tuple(k) for k in kinds] == [(limit, *row) for limit, *row in other.kinds]
+        assert (plan.shots, plan.pairs, plan.widths, plan.records) == (other.shots, other.pairs, other.widths, other.records)
+        assert (plan.fill_width, plan.per_word) == (other.fill_width, other.per_word)
+        assert plan.expected == pytest.approx(other.expected, rel=1e-15)
+        seen.add(plan.shots)
+    assert len(seen) > 1 and checked > 40
+
+
+@pytest.mark.parametrize("q", (2, 3, 11))
+def test_a_few_shots_anywhere_in_the_stream(q):
+    """A short piece runs only the words that hold it."""
+    circuit = surface_like(q, 5, 4)
+    plan = plan_of([circuit], circuit.num_qudits, q, use_native=NATIVE)
+    whole = np.concatenate(rows(plan, 8, 0, 2100), axis=1)
+    assert len(np.unique(whole)) > 1
+    for first, count in ((0, 1), (1, 62), (63, 1), (63, 2), (64, 64), (100, 100), (191, 2), (200, 300), (1000, 24), (1000, 25),
+                         (1023, 2), (1100, 1), (1300, 700), (2099, 1)):
+        part = np.concatenate(rows(plan, 8, first, count), axis=1)
+        assert (part == whole[first:first + count]).all(), (first, count)
