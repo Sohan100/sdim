@@ -15,14 +15,14 @@ per word (an XOR at q = 2) instead of a modular add per shot.  Measurement recor
 same way, one word per 64 shots per record, and the detectors are XORs (q = 2) or bit-sliced sums
 (q = 3) of record words, so a detector costs a few operations per 64 shots per term.
 
-Random numbers.  By default every frame kernel draws the chain stream of `sdim.frame_chain`: each
+Random numbers.  With SDIM_FRAME_CHAIN=1 every frame kernel draws the chain stream of `sdim.frame_chain`: each
 block of `_frame_block_size` shots draws its fills, in op order, from its own fill generator and
 the noise of each group of equal mechanisms from that group's own generators, all keyed by the
 stream's seed and the block.  The packed kernels draw the fills into their words and the noise
 events with `sdim.frame_chain.packed_run` (or sdim._native's PackedDraw2 after `set_chain`), and
 then apply them as below. The fallback passes live in `sdim._frame_packed_kernel` so native
-draws need not load their code. The rest of this paragraph and the next describe the previous stream,
-which SDIM_FRAME_CHAIN=0 (or a shot count beyond int64) still selects.
+draws need not load their code. The rest of this paragraph and the next describe the default stream,
+which a shot count beyond int64 always takes.
 
 The int64 kernel runs the shots in blocks of `_frame_block_size` shots (64 to
 4096, a multiple of 64), and within a block it visits the ops in circuit order.  Each block starts

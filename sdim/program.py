@@ -31,8 +31,10 @@ import dataclasses
 import functools
 import math
 import operator
+import os
 import random
-import re 
+import re
+import sys
 
 _SDIM_MODULES: dict = {}
 
@@ -902,7 +904,10 @@ def _frame_ops(op, qa, qb, pa, pb, zf, start, end, d, x, z, z_live0, block, reco
 
 
 def _chain():
-    """sdim.frame_chain when the frame samplers draw its chain stream, else None."""
+    """sdim.frame_chain when the frame samplers draw its chain stream (SDIM_FRAME_CHAIN=1), else None."""
+    # Not loaded for the default stream. The import, unlike sys.modules, waits for another thread's.
+    if "sdim.frame_chain" not in sys.modules and os.environ.get("SDIM_FRAME_CHAIN", "") != "1":
+        return None
     from . import frame_chain
     return frame_chain if frame_chain.ENABLED else None
 
