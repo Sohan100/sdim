@@ -15,7 +15,7 @@ them through `native/src/circuit_store.hpp`. They are private and may change bet
 | `head` | int32 | index into `heads` | 0 |
 | `end` | int64 | end of the call's entries in `qudits` and `targets` | the end of the row before |
 | `param` | int64 | slot in `params`, -1 for a call without parameters, or `-2 - t` for block `t` of `terms` | the number of repetitions |
-| `kind` | int32 | 1 if it has qudits, 2 if it has targets, 4 for an odd row, 16 for terms whose lookbacks come out as absolute record numbers | 0 |
+| `kind` | int32 | 1 if it has qudits, 2 if it has targets, 4 for an odd row, 16 for terms whose lookbacks come out as absolute record numbers, 32 where each operation gets a params dict of its own | 0 |
 | `body` | int32 | 0 | the number of rows in its body, nested loops included |
 
 The entries of a row start at the `end` of the row before it.
@@ -89,3 +89,8 @@ Nothing in sdim makes a loop or a block of terms yet.
   repeats. `StoreWriter::record_row` appends a FEEDBACK or DECISION. Both take lookbacks, inside and
   outside loops. `_append_terms` is both of them in Python.
 - The `kind` bit 8 is reserved for loops whose rounds share their instruction objects.
+- A row of `add_gate` or `add_gates` on several qudits gives all its instructions one params dict. A row of
+  the Stim reader holds a whole source line, which the Python reader reads as one call per operation, so it
+  has `kind` bit 32. Each of its instructions then gets a params dict of its own when the instructions are
+  made, with its own copy of a Pauli table. The compile passes only read the values and use one dict per row.
+  A row with a Pauli table has the bit even with one operation, because rows can share a slot's table.

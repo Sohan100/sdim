@@ -2,12 +2,14 @@
 The native Stim reader gives the circuit and the StimInfo of the Python reader, and leaves to it every
 text that it refuses, so the errors and their line numbers are that reader's.
 """
+import copy
 import pickle
 import random
 
 import pytest
 
 from sdim import Circuit, Program, _backend, stim_io
+from sdim import circuit as circuit_module
 from sdim.dem import DetectorErrorModel
 from sdim.stim_io import from_stim, to_stim
 
@@ -250,3 +252,49 @@ def test_damaged_texts():
         if "99999999999" in text:
             continue    # a count of rounds that the Python reader would run
         _same(text)
+
+
+def _probs(c):
+    return [dict(o.params.get("pauli_probs", {})) for o in c.operations]
+
+
+@pytest.mark.parametrize("native", [True, False])
+def test_each_instruction_has_a_noise_table_of_its_own(native):
+    text = "PAULI_CHANNEL_1(0.1, 0, 0.2) 0 1 2\nPAULI_CHANNEL_1(0.1, 0, 0.2) 3\nDEPOLARIZE1(0.1) 0 1\nM 0 1 2 3\n"
+
+    def read():
+        if native:
+            return from_stim(text)
+        with _backend._without_native():
+            return from_stim(text)
+
+    for make in (lambda c: c, copy.copy, copy.deepcopy, lambda c: pickle.loads(pickle.dumps(c)), lambda c: c * 2,
+                 lambda c: c + from_stim(text)):
+        c = make(read())
+        tables = [o.params["pauli_probs"] for o in c.operations if "pauli_probs" in o.params]
+        assert len(tables) >= 4
+        dicts = [o.params for o in c.operations]
+        # Copies of a circuit share their instructions, and * and + repeat them, as before.
+        distinct = {id(o) for o in c.operations}
+        assert len({id(d) for d in dicts}) == len(distinct)
+        assert len({id(t) for t in tables}) == len({id(o) for o in c.operations if "pauli_probs" in o.params})
+        before = _probs(c)
+        first = c.operations[0]
+        first.params["pauli_probs"]["X"] = 0.5
+        changed = [i for i, (a, b) in enumerate(zip(before, _probs(c))) if a != b]
+        assert changed == [i for i, o in enumerate(c.operations) if o is first]
+
+
+def test_a_line_is_one_row_and_still_reads_as_one_call_per_operation():
+    text = "H 0 1 2\nPAULI_CHANNEL_1(0.1, 0, 0.2) 0 1\nX_ERROR(0.1) 0 1\nCX 0 1 2 3\nM 0 1 2\n"
+    with _backend._without_native():
+        wanted = pickle.dumps(list(from_stim(text).operations))
+    circuit = from_stim(text)
+    store = circuit_module.operations_of(circuit)
+    assert len(store.rows) // 32 == 5
+    assert pickle.dumps(list(circuit.operations)) == wanted
+    # The same when another row is held as a tuple, which sends the read through the tuples.
+    for row in range(5):
+        circuit = from_stim(text)
+        circuit_module.operations_of(circuit)._keep(row)
+        assert pickle.dumps(list(circuit.operations)) == wanted

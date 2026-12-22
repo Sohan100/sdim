@@ -11,6 +11,7 @@
 #include <nanobind/nanobind.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -156,6 +157,14 @@ std::string_view strip(std::string_view s) {
     return s;
 }
 
+// The bytes split_lines passes over: all but the controls, '#' and the bytes of non-ASCII text.
+constexpr auto kPlainByte = [] {
+    std::array<bool, 256> plain{};
+    for (int c = 0x20; c < 0x80; ++c) plain[static_cast<std::size_t>(c)] = c != '#';
+    plain['\t'] = true;
+    return plain;
+}();
+
 // The text's lines without comments and surrounding space, the empty ones left out. Only the line ends
 // and the spaces that every line of Stim text uses are read here.
 std::vector<std::string_view> split_lines(std::string_view text) {
@@ -167,6 +176,7 @@ std::vector<std::string_view> split_lines(std::string_view text) {
         std::size_t comment = std::string_view::npos;
         for (; i < n; ++i) {
             const auto c = static_cast<unsigned char>(text[i]);
+            if (kPlainByte[c]) continue;
             if (c == '\n' || c == '\r') break;
             if (c < 0x20 && c != '\t') throw Bail{};
             if (c >= 0x80) {
@@ -496,9 +506,7 @@ private:
         std::size_t i = 0;
         if (!is_word_start(line[0])) throw Bail{};
         while (i < line.size() && is_word(line[i])) ++i;
-        name_.assign(line.substr(0, i));
-        for (char& c : name_)
-            if (c >= 'a' && c <= 'z') c = static_cast<char>(c - 'a' + 'A');
+        const Name& named = resolve(line.substr(0, i));
         args_.clear();
         std::string_view rest = line.substr(i);
         if (!rest.empty() && rest[0] == '(') {
@@ -530,13 +538,43 @@ private:
             j = k;
         }
         // Half the lines of a flat circuit are detectors, which none of the tables below name.
-        if (name_ == "DETECTOR") {
+        if (named.detector) {
             detector();
             return;
         }
-        auto alias = t_.aliases.find(name_);
-        if (alias != t_.aliases.end()) name_ = alias->second;
-        lower();
+        lower(named);
+    }
+
+    // What an instruction's word names: the same for every line that starts with it.
+    struct Name {
+        std::string name;        // upper case, an alias replaced
+        bool detector = false, refused = false, qudit_ok = false, no_arguments = false;
+        const std::vector<WordStep>* one = nullptr;
+        const std::vector<WordStep>* two = nullptr;
+    };
+
+    const Name& resolve(std::string_view word) {
+        if (word == last_word_) return *last_name_;
+        auto found = names_.find(word);
+        if (found == names_.end()) {
+            Name n;
+            n.name.assign(word);
+            for (char& c : n.name)
+                if (c >= 'a' && c <= 'z') c = static_cast<char>(c - 'a' + 'A');
+            n.detector = n.name == "DETECTOR";
+            const auto alias = t_.aliases.find(n.name);
+            if (alias != t_.aliases.end()) n.name = alias->second;
+            n.refused = t_.refused.count(n.name) != 0;
+            n.qudit_ok = t_.qudit_ok.count(n.name) != 0;
+            n.no_arguments = t_.no_arguments.count(n.name) != 0;
+            const auto one = t_.one.find(n.name);
+            if (one != t_.one.end()) n.one = &one->second;
+            else if (const auto two = t_.two.find(n.name); two != t_.two.end()) n.two = &two->second;
+            found = names_.emplace(word, std::move(n)).first;
+        }
+        last_word_ = found->first;
+        last_name_ = &found->second;
+        return found->second;
     }
 
     void detector() {
@@ -548,8 +586,9 @@ private:
         add(s);
     }
 
-    void lower() {
-        const std::string& name = name_;
+    void lower(const Name& named) {
+        current_ = &named;
+        const std::string& name = named.name;
         if (name == "E") {
             // A lone E. A chain goes on with ELSE_CORRELATED_ERROR, which Python reads.
             if (args_.size() != 1 || !(args_[0] >= 0 && args_[0] <= 1)) throw Bail{};
@@ -579,9 +618,9 @@ private:
             }
             return;
         }
-        if (t_.refused.count(name)) throw Bail{};
-        if (d_ != 2 && !t_.qudit_ok.count(name)) throw Bail{};
-        if (!args_.empty() && t_.no_arguments.count(name)) throw Bail{};
+        if (named.refused) throw Bail{};
+        if (d_ != 2 && !named.qudit_ok) throw Bail{};
+        if (!args_.empty() && named.no_arguments) throw Bail{};
         if (name == "TICK") {
             Step s{Kind::Gate1};
             s.gate = tick_;
@@ -643,32 +682,32 @@ private:
             return;
         }
         if (name == "I_ERROR" || name == "II_ERROR") return;
-        auto one = t_.one.find(name);
-        auto two = one == t_.one.end() ? t_.two.find(name) : t_.two.end();
-        if (one != t_.one.end() || two != t_.two.end()) {
+        const std::vector<WordStep>* const one = named.one;
+        const std::vector<WordStep>* const two = named.two;
+        if (one != nullptr || two != nullptr) {
             for (std::string_view t : targets_)
                 if (t.compare(0, 4, "rec[") == 0) {
                     feedback();
                     return;
                 }
-            if (one != t_.one.end() && one->second.size() <= 1 && !(d_ != 2 && (name == "S" || name == "S_DAG"))) {
+            if (one != nullptr && (*one).size() <= 1 && !(d_ != 2 && (name == "S" || name == "S_DAG"))) {
                 qubit_list(qubits_);
-                if (!one->second.empty()) run_gate(one->second[0].gate, false);
-            } else if (one == t_.one.end() && two->second.size() == 1 && two->second[0].second >= 0) {
+                if (!(*one).empty()) run_gate((*one)[0].gate, false);
+            } else if (one == nullptr && (*two).size() == 1 && (*two)[0].second >= 0) {
                 pair_list(qubits_);
-                run_gate(two->second[0].gate, true, two->second[0].first == 1);
-            } else if (one != t_.one.end()) {
+                run_gate((*two)[0].gate, true, (*two)[0].first == 1);
+            } else if (one != nullptr) {
                 const bool qudit_phase = d_ != 2 && (name == "S" || name == "S_DAG");
                 for (std::string_view t : targets_) {
                     const std::int32_t q = qubit(t);
                     if (qudit_phase) gate1(name == "S" ? p_ : p_inv_, q);
                     else
-                        for (const WordStep& w : one->second) gate1(w.gate, q);
+                        for (const WordStep& w : (*one)) gate1(w.gate, q);
                 }
             } else {
                 pair_list(qubits_);
                 for (std::size_t i = 0; i < qubits_.size(); i += 2)
-                    for (const WordStep& w : two->second) {
+                    for (const WordStep& w : (*two)) {
                         if (w.second < 0) gate1(w.gate, qubits_[i + w.first]);
                         else gate2(w.gate, qubits_[i + w.first], qubits_[i + w.second]);
                     }
@@ -722,7 +761,7 @@ private:
     }
 
     void noise_and_measurements() {
-        const std::string& name = name_;
+        const std::string& name = current_->name;
         const bool one_probability = name == "X_ERROR" || name == "Y_ERROR" || name == "Z_ERROR"
                                      || name == "DEPOLARIZE1" || name == "DEPOLARIZE2";
         const bool single = name == "M" || name == "MX" || name == "MY" || name == "MR" || name == "MRX"
@@ -846,16 +885,16 @@ private:
     }
 
     void feedback() {
-        if (name_ != "CX" && name_ != "CY" && name_ != "CZ") throw Bail{};
+        if (current_->name != "CX" && current_->name != "CY" && current_->name != "CZ") throw Bail{};
         if (targets_.size() % 2) throw Bail{};
-        const std::vector<WordStep>& word = t_.two.at(name_);
+        const std::vector<WordStep>& word = t_.two.at(current_->name);
         for (std::size_t i = 0; i < targets_.size(); i += 2) {
             std::string_view control = targets_[i], target = targets_[i + 1];
             const bool control_record = control.compare(0, 4, "rec[") == 0;
             const bool target_record = target.compare(0, 4, "rec[") == 0;
             if (control_record && target_record) throw Bail{};
             if (target_record) {
-                if (name_ != "CZ") throw Bail{};
+                if (current_->name != "CZ") throw Bail{};
                 std::swap(control, target);
             } else if (!control_record) {
                 const std::int32_t pair[2] = {qubit(control), qubit(target)};
@@ -869,7 +908,7 @@ private:
             Step s{Kind::Feedback};
             s.x = record(control);
             s.a = qubit(target);
-            s.gate = static_cast<std::uint16_t>(name_[1]);
+            s.gate = static_cast<std::uint16_t>(current_->name[1]);
             add(s);
         }
     }
@@ -878,7 +917,10 @@ private:
     Program& out_;
     std::int64_t d_, max_instructions_, max_observables_;
     std::uint16_t h_, h_inv_, p_, p_inv_, x_, z_, m_, m_x_, reset_, cnot_, cz_, tick_;
-    std::string name_;
+    const Name* current_ = nullptr;
+    std::map<std::string, Name, std::less<>> names_;
+    std::string_view last_word_;
+    const Name* last_name_ = nullptr;
     std::vector<double> args_;
     std::vector<std::string_view> targets_;
     std::vector<std::int32_t> qubits_;
@@ -910,6 +952,8 @@ void check(bool ok) {
 struct Gate {
     nb::object id, name, given;
     std::int32_t number = 0;
+    std::int32_t records = 0;       // records per operation of a gate without parameters
+    bool qudits = true;
     std::int64_t head = -1;
     StoreHint hint;
 };
@@ -961,6 +1005,10 @@ public:
                 detectors(records);
                 continue;
             }
+            if (s.kind == Kind::Gate1 || s.kind == Kind::Gate2) {
+                i = gates(i, to, records) - 1;
+                continue;
+            }
             row(s, records);
         }
     }
@@ -1002,14 +1050,36 @@ private:
         g.id = nb::borrow(PyTuple_GET_ITEM(entry, 0));
         g.name = nb::borrow(PyTuple_GET_ITEM(entry, 1));
         g.number = nb::cast<std::int32_t>(g.id);
+        const std::string_view word(name);
+        g.qudits = word != "TICK";
+        g.records = word == "M" || word == "M_X";
     }
 
-    void plain(Gate& g, const std::int64_t* qudits, const std::int64_t* targets) {
-        if (g.head < 0) {
-            g.head = store_.head(gate_data_.ptr(), g.id.ptr(), g.name.ptr(), g.given.ptr(), empty_keys_.ptr());
-            check(g.head >= 0);
+    // The rows of the one-operation steps from `from` on, appended together. Returns the step after them.
+    std::size_t gates(std::size_t from, std::size_t to, std::int64_t& records) {
+        batch_.clear();
+        batch_qudits_.clear();
+        batch_targets_.clear();
+        std::size_t i = from;
+        for (; i < to; ++i) {
+            const Step& s = p_.steps[i];
+            if (s.kind != Kind::Gate1 && s.kind != Kind::Gate2) break;
+            Gate& g = gate(s.gate);
+            if (g.head < 0) {
+                g.head = store_.head(gate_data_.ptr(), g.id.ptr(), g.name.ptr(), g.given.ptr(), empty_keys_.ptr());
+                check(g.head >= 0);
+            }
+            const bool two = s.kind == Kind::Gate2;
+            // A gate without qudits, TICK, has its entry too, holding 0.
+            batch_.push_back(StoreRow{g.number, static_cast<std::int32_t>(g.head), 1, kNoParams,
+                                      (g.qudits ? kHasQudits : 0) | (two ? kHasTargets : 0), 0});
+            batch_qudits_.push_back(g.qudits ? qubit(s.a) : 0);
+            batch_targets_.push_back(two ? qubit(s.b) : 0);
+            records += g.records;
         }
-        check(store_.row(g.head, g.number, qudits, targets, 1, kNoParams));
+        check(store_.append_rows(batch_.data(), static_cast<std::int64_t>(batch_.size()), batch_qudits_.data(),
+                                 batch_targets_.data(), static_cast<std::int64_t>(batch_.size())));
+        return i;
     }
 
     void call(Gate& g, nb::handle params, const std::int64_t* qudits, const std::int64_t* targets) {
@@ -1046,20 +1116,6 @@ private:
     void row(const Step& s, std::int64_t& records) {
         const std::int64_t a = qubit(s.a), b = qubit(s.b);
         switch (s.kind) {
-            case Kind::Gate1: {
-                Gate& g = gate(s.gate);
-                const std::string& name = t_.gates[s.gate];
-                if (name == "TICK") {
-                    plain(g, nullptr, nullptr);
-                } else {
-                    plain(g, &a, nullptr);
-                    if (name == "M" || name == "M_X") ++records;
-                }
-                return;
-            }
-            case Kind::Gate2:
-                plain(gate(s.gate), &a, &b);
-                return;
             case Kind::Run1:
             case Kind::Run2: {
                 Gate& g = gate(s.gate);
@@ -1068,7 +1124,7 @@ private:
                     check(g.head >= 0);
                 }
                 const std::int64_t* first = p_.ints.data() + s.first;
-                check(store_.rows(g.head, g.number, first, s.kind == Kind::Run2 ? first + s.size : nullptr, s.size,
+                check(store_.line_row(g.head, g.number, first, s.kind == Kind::Run2 ? first + s.size : nullptr, s.size,
                                   kNoParams));
                 if (s.kind == Kind::Run1 && (t_.gates[s.gate] == "M" || t_.gates[s.gate] == "M_X")) records += s.size;
                 return;
@@ -1094,7 +1150,7 @@ private:
                     check(noise.slot >= 0);
                 }
                 const std::int64_t* first = p_.ints.data() + s.first;
-                check(store_.rows(noise.head, g.number, first, two ? first + s.size : nullptr, s.size, noise.slot));
+                check(store_.line_row(noise.head, g.number, first, two ? first + s.size : nullptr, s.size, noise.slot));
                 return;
             }
             case Kind::Noise1: {
@@ -1142,8 +1198,8 @@ private:
                 const std::int64_t* first = p_.ints.data() + s.first;
                 // A flip of the ancilla is the one run that can name it, alone.
                 const std::int64_t alone = s.size == 1 && first[0] == kAncilla ? ancilla_ : -1;
-                check(store_.rows(noise.head, g.number, alone >= 0 ? &alone : first, two ? first + s.size : nullptr,
-                                  s.size, noise.slot));
+                check(store_.line_row(noise.head, g.number, alone >= 0 ? &alone : first, two ? first + s.size : nullptr,
+                                  s.size, noise.slot, true));
                 return;
             }
             case Kind::Feedback: {
@@ -1229,7 +1285,8 @@ private:
     std::unordered_map<std::string, Noise> tables_;
     std::unordered_map<std::int64_t, std::int64_t> decision_heads_;
     std::int64_t detector_head_ = -1, observable_head_ = -1;
-    std::vector<std::int64_t> lookbacks_, coefs_, ends_;
+    std::vector<std::int64_t> lookbacks_, coefs_, ends_, batch_qudits_, batch_targets_;
+    std::vector<StoreRow> batch_;
     nb::object empty_keys_;
 };
 
