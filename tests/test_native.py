@@ -1322,3 +1322,64 @@ def test_dem_mechanisms_takes_int64_arrays_only(place):
         arrays[place] = arrays[place].astype(dtype)
         with pytest.raises(TypeError):
             made()
+
+
+def test_portable_128_bit_integer_against_python_integers():
+    """The type that stands for unsigned __int128 where the compiler has none, on every compiler."""
+    _require_native()
+    u128_ops = _backend._native().u128_ops
+    words = (0, 1, 2, 3, 2 ** 31 - 1, 2 ** 31, 2 ** 32 - 1, 2 ** 32, 2 ** 63 - 1, 2 ** 63, 2 ** 64 - 2, 2 ** 64 - 1)
+    rng = np.random.default_rng(128)
+
+    def word():
+        kind = rng.integers(3)
+        if kind == 0:
+            return words[rng.integers(len(words))]
+        return int(rng.integers(0, 2 ** 64, dtype=np.uint64)) >> (int(rng.integers(64)) if kind == 1 else 0)
+
+    def pair(v):
+        v %= 2 ** 128
+        return v >> 64, v & (2 ** 64 - 1)
+
+    for trial in range(20000):
+        parts = [word() for _ in range(4)]
+        if trial % 10 == 0:
+            parts[2:] = parts[:2]
+        a, b = parts[0] << 64 | parts[1], parts[2] << 64 | parts[3]
+        shift = trial % 128
+        want = (pair(a + b), pair(a * b), pair(a | b), pair(a ^ b), pair(a & b), pair(a << shift), pair(a >> shift),
+                a == b, a < b, pair(parts[1] * parts[3]))
+        assert u128_ops(*parts, shift) == want, (parts, shift)
+
+
+def test_coin_bits_and_one_shot_exist_on_every_64_bit_build():
+    """The routes that need 128-bit integers, against NumPy and against the Python code."""
+    _require_native()
+    if sys.maxsize < 2 ** 32:
+        pytest.skip("a 32-bit build has neither route")
+    native = _backend._native()
+    for seed in (0, 1, 2 ** 32, 2 ** 64 - 1, 2 ** 100 + 7):
+        prefix = np.random.SeedSequence(seed, spawn_key=(1,)).pool
+        blocks = np.array([0, 1, 7, 2 ** 32 - 1], dtype=np.int64)
+        ptr = np.array([0, 3, 40, 41, 200], dtype=np.int64)
+        want = [np.random.default_rng(np.random.SeedSequence(seed, spawn_key=(1, int(block)))).integers(
+            0, 2, size=int(size), dtype=np.uint8) for block, size in zip(blocks, np.diff(ptr))]
+        np.testing.assert_array_equal(native.xdem_coin_bits(prefix, blocks, ptr), np.concatenate(want))
+
+    from sdim import _magic_xdem as mx
+
+    path = os.path.join(os.path.dirname(__file__), "testdata", "xtim", "xdem", "cultivation_d5.xdem")
+    with open(path, encoding="utf-8") as handle:
+        text = handle.read().replace("\r\n", "\n")
+    fast = mx._from_bytes(native.xdem_read, text.encode(), False)
+    slow = mx.read_xdem(text)
+    slow.lines, slow.axes   # made: answered by the Python code
+    assert fast._as_read("xdem_one") is not None
+    for seed in (*range(200), 2 ** 64 - 1):
+        for got, want in zip(fast.sample(1, seed=seed, bit_packed=True), slow.sample(1, seed=seed, bit_packed=True)):
+            np.testing.assert_array_equal(got, want)
+    for first in range(0, 200, 7):
+        chosen = list(range(first, first + 9))
+        got, want = fast.law(chosen), slow.law(chosen)
+        np.testing.assert_array_equal(got.offset, want.offset)
+        np.testing.assert_array_equal(got.coins, want.coins)

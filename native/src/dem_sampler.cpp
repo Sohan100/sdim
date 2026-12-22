@@ -3,6 +3,7 @@
 // of the fired lists), and the block states of _block_states.  Integer work and comparisons of
 // doubles only, except the cost, which repeats NumPy's pairwise sum operation for operation.
 #include "seed_mixer.hpp"
+#include "u128.hpp"
 #include "compile.hpp"
 #include "dem_walk.hpp"
 #include "dem_chain.hpp"
@@ -537,7 +538,7 @@ nb::object seed_stream_key(nb::handle seed) {
     return nb::make_tuple(nb::int_(start), nb::int_(gamma));
 }
 
-#if defined(__SIZEOF_INT128__) && SIZE_MAX == UINT64_MAX
+#if SIZE_MAX == UINT64_MAX
 // PCG64 seeded by the child (1, block). NumPy's uint8 draw in [0, 2) consumes
 // the high bit of each byte, low byte first, and starts a fresh stream per block.
 void fill_coin_bits(const uint32_t* prefix, uint32_t block, uint8_t* out, size_t count) {
@@ -556,13 +557,12 @@ void fill_coin_bits(const uint32_t* prefix, uint32_t block, uint8_t* out, size_t
         v *= h;
         seed[i / 2] |= static_cast<uint64_t>(v ^ (v >> 16)) << (32 * (i % 2));
     }
-    using U128 = unsigned __int128;
     constexpr U128 multiplier = (U128{0x2360ed051fc65da4ULL} << 64) | 0x4385df649fccf645ULL;
     const U128 inc = ((U128{seed[2]} << 64 | seed[3]) << 1) | 1;
     U128 state = ((U128{seed[0]} << 64 | seed[1]) + inc) * multiplier + inc;
     for (size_t i = 0; i < count;) {
         state = state * multiplier + inc;
-        const auto bits = std::rotr(static_cast<uint64_t>(state ^ (state >> 64)), static_cast<int>(state >> 122));
+        const auto bits = std::rotr(static_cast<uint64_t>(state ^ (state >> 64)), static_cast<int>(static_cast<uint64_t>(state >> 122)));
         for (int j = 7; j < 64 && i < count; j += 8) out[i++] = (bits >> j) & 1;
     }
 }
@@ -1020,7 +1020,7 @@ void bind_dem_sampler(nb::module_& m) {
           "int32_pack"_a, "cache"_a, "log_keep"_a, "chunk"_a, "constants"_a, "no_tables"_a, "no_loose"_a,
           "flat"_a.none());
     m.def("seed_stream_key", &seed_stream_key, "seed"_a);
-#if defined(__SIZEOF_INT128__) && SIZE_MAX == UINT64_MAX
+#if SIZE_MAX == UINT64_MAX
     m.def("xdem_coin_bits", &xdem_coin_bits, "prefix"_a.noconvert(), "blocks"_a.noconvert(), "ptr"_a.noconvert());
 #endif
     nb::class_<DemSamplerCore>(m, "DemSamplerCore", "The state of a CompiledDemSampler packed by dem_sampler_core.")
