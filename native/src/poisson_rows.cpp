@@ -13,6 +13,7 @@
 #include <nanobind/stl/string.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <memory>
 #include <mutex>
@@ -347,6 +348,7 @@ public:
         }
         uint8_t* to = out.data();
         need_counts();
+        need_grid();
         nb::gil_scoped_release release;
         draw_tiles(first, n, to, isa);
     }
@@ -414,6 +416,7 @@ public:
             }
         }
         need_counts();
+        need_grid();
         nb::gil_scoped_release release;
         std::unique_ptr<uint8_t[]> rows;
         for (int64_t at = from; at < to;) {
@@ -464,6 +467,15 @@ private:
         }
     }
 
+    // Makes the matrices of the sources at q > 2, once. The caller holds the GIL.
+    void need_grid() {
+        if (q_ != 2 && !own_grid_) {
+            const EventPlanQ p{plan<uint64_t>(true), q_, nprime_, per_word_, nullptr};
+            own_grid_ = std::make_unique<SourceGrid>(make_grid(p, static_cast<int64_t>(entries_.shape(0)) - 1));
+            grid_.store(own_grid_.get(), std::memory_order_release);
+        }
+    }
+
     void draw_tiles(int64_t first, int64_t n, uint8_t* out, Isa isa) const {
         with_plan(true, [&](const auto& p) {
             draw_event_rows(p, first, n, out, isa);
@@ -475,7 +487,8 @@ private:
     template <class Use>
     bool with_plan(bool counted, Use use) const {
         if (q_ != 2) {
-            return use(EventPlanQ{plan<uint64_t>(counted), q_, nprime_, per_word_});
+            const SourceGrid* grid = counted ? grid_.load(std::memory_order_acquire) : nullptr;
+            return use(EventPlanQ{plan<uint64_t>(counted), q_, nprime_, per_word_, grid});
         }
         return wide_ ? use(plan<uint64_t>(counted)) : use(plan<uint32_t>(counted));
     }
@@ -518,6 +531,9 @@ private:
     std::vector<int32_t> own_guide_;
     bool ready_ = false;    // the count tables are there
     bool wide_ = false;
+    // Threads that draw read grid_, also while need_grid sets it.
+    std::unique_ptr<SourceGrid> own_grid_;
+    std::atomic<const SourceGrid*> grid_{nullptr};
     // The rows of the tile that the last sample ended in.
     std::mutex kept_lock_;
     std::unique_ptr<uint8_t[]> kept_;

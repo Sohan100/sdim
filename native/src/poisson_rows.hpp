@@ -35,7 +35,26 @@ constexpr int kBlockFields = 13;
 struct EventPlanQ : EventPlan2<uint64_t> {
     uint64_t q, nprime;  // nprime = -1 / q mod 2**32 at odd q
     int64_t per_word;    // residues of one value word
+    const struct SourceGrid* grid;  // or null
 };
+
+// The sources of 2 to 4 rows at q > 2 a second time, as small matrices of one shape for each block. The kernel is
+// faster with them, and the rows are the same.
+struct SourceGrid {
+    struct Block {
+        int32_t targets = 0;  // of a source, 4, 6, 8 or 16, the last ones repeated with zeros. 0 if the block has no matrices
+        int32_t rows = 0;     // of a source, 2 or 4
+        int64_t size = 0;     // the bytes of a source
+        int64_t first = 0;    // its first byte
+    };
+    std::vector<Block> blocks;
+    // For each source its targets in uint32, then row by row the values at them. The values are residues in uint8 for
+    // q <= kSmallResidue, else in Montgomery form in uint32.
+    std::vector<uint8_t> bytes;
+};
+
+// The matrices of a plan with `rows` rows in all.
+SourceGrid make_grid(const EventPlanQ& plan, int64_t rows);
 
 // The bytes of a residue in a row: 1, 2 or 4.
 int residue_bytes(uint64_t q);

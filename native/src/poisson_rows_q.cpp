@@ -4,6 +4,11 @@
 
 #include "poisson_lanes.hpp"
 
+#include <algorithm>
+#include <cstring>
+#include <type_traits>
+#include <vector>
+
 namespace sdim_native {
 namespace {
 
@@ -94,23 +99,352 @@ void add_lists(const EventPlanQ& p, const int64_t* f, const Where& w, const uint
     }
 }
 
+// Up to this q the sum of four products of residues fits in 16 bits.
+constexpr uint64_t kSmallResidue = 128;
+
+// The targets that a source has room for, for a number of them that a loop adds.
+constexpr int room_for(int targets) { return targets <= 4 ? 4 : targets <= 8 ? 8 : 16; }
+
+SDIM_PR_INLINE void prefetch(const uint8_t* at) {
+#if defined(__GNUC__) || defined(__clang__)
+    __builtin_prefetch(at);
+#else
+    (void)at;
+#endif
+}
+
+// The source of the event that is this far ahead is brought into the cache.
+constexpr int kAhead = 12;
+
+struct alignas(64) Factors {
+    uint32_t a[4][kEvents];  // of row t for each event
+};
+
+// The factors of the rows of n events, 0 for an event that does not count.
+SDIM_PR_INLINE void find_factors(const EventPlanQ& p, const int64_t* f, const Where& w, const uint64_t* words,
+                                 const Round& at, int n, Seen& seen, Factors& to) {
+    const auto rank = static_cast<int>(f[kRank]);
+    if (f[kKind] == kOnce) {
+        for (int i = 0; i < n; ++i) {
+            const uint64_t* factor = first_event_factors(p, f, w, at, i, w.values(words, i)[0], seen);
+            for (int t = 0; t < rank; ++t) {
+                to.a[t][i] = factor ? static_cast<uint32_t>(factor[t]) : 0;
+            }
+        }
+        return;
+    }
+    constexpr uint64_t kLow = 0xFFFFFFFFu;
+    for (int i = 0; i < n; i += kLanes) {
+        const uint64_t* value = w.values(words, i);
+        uint64_t x[kLanes];
+        for (int t = 0; t < rank; ++t) {
+            if (t % p.per_word == 0) {
+                std::memcpy(x, value + kLanes * (t / p.per_word), sizeof x);
+            }
+            uint32_t* a = to.a[t] + i;
+            for (int lane = 0; lane < kLanes; ++lane) {
+                const uint64_t low = (x[lane] & kLow) * p.q, high = (x[lane] >> 32) * p.q + (low >> 32);
+                a[lane] = static_cast<uint32_t>(high >> 32);
+                x[lane] = high << 32 | (low & kLow);
+            }
+        }
+    }
+}
+
+// What a combine function reads: the records of a block, the sources of n events and their factors.
+struct Records {
+    const uint8_t* first;
+    size_t size;
+    const uint32_t* source;
+    const Factors* by;
+    int n;
+    uint32_t q, nprime;
+
+    const uint8_t* at(int i) const { return first + source[i] * size; }
+
+    // The values of the source of event i. This also brings a later record into the cache.
+    SDIM_PR_INLINE const uint8_t* values(int i, int room) const {
+        if (i + kAhead < n) {
+            prefetch(at(i + kAhead));
+        }
+        return at(i) + 4 * room;
+    }
+};
+
+// Combine functions. small<kRoom, kRows> writes for each event kRoom sums of kRows values times their factors, mod
+// q <= kSmallResidue. The quotient by inverse = floor(2**16 / q) is at most 1 too small. large does the same for
+// odd q < 2**31 and values in Montgomery form. Its sums are below 4 q**2, so their high halves are below 2 q.
+struct PlainSums : Scalar {
+    template <int kRoom, int kRows>
+    static void small(const Records& r, uint16_t* sums) {
+        const uint32_t inverse = 65536 / r.q;
+        for (int i = 0; i < r.n; ++i, sums += kRoom) {
+            const uint8_t* value = r.values(i, kRoom);
+            for (int k = 0; k < kRoom; ++k) {
+                uint32_t sum = 0;
+                for (int t = 0; t < kRows; ++t) {
+                    sum += r.by->a[t][i] * value[t * kRoom + k];
+                }
+                const uint32_t rest = sum - (sum * inverse >> 16) * r.q;
+                sums[k] = static_cast<uint16_t>(std::min(rest, rest - r.q));
+            }
+        }
+    }
+
+    template <int kRoom, int kRows>
+    static void large(const Records& r, uint32_t* sums) {
+        for (int i = 0; i < r.n; ++i, sums += kRoom) {
+            uint32_t value[kRows * kRoom];
+            std::memcpy(value, r.values(i, kRoom), sizeof value);
+            for (int k = 0; k < kRoom; ++k) {
+                uint64_t sum = 0;
+                for (int t = 0; t < kRows; ++t) {
+                    sum += static_cast<uint64_t>(r.by->a[t][i]) * value[t * kRoom + k];
+                }
+                const uint64_t top = static_cast<uint64_t>(r.q) << 32;
+                sum = sum >= top ? sum - top : sum;
+                const uint32_t m = static_cast<uint32_t>(sum) * r.nprime;
+                const auto high = static_cast<uint32_t>((sum + static_cast<uint64_t>(m) * r.q) >> 32);
+                sums[k] = std::min(high, high - r.q);
+            }
+        }
+    }
+};
+
+#if defined(SDIM_PR_X86)
+struct Avx2Sums : Avx2 {
+    template <int kRoom, int kRows>
+    SDIM_PR_TARGET("avx2") static void small(const Records& r, uint16_t* sums) {
+        const auto q = static_cast<short>(r.q), inverse = static_cast<short>(65536 / r.q);
+        for (int i = 0; i < r.n; ++i, sums += kRoom) {
+            const uint8_t* value = r.values(i, kRoom);
+            if constexpr (kRoom == 16) {
+                __m256i sum = _mm256_setzero_si256();
+                for (int t = 0; t < kRows; ++t) {
+                    const __m256i v = _mm256_cvtepu8_epi16(_mm_loadu_si128(reinterpret_cast<const __m128i*>(value + 16 * t)));
+                    sum = _mm256_add_epi16(sum, _mm256_mullo_epi16(v, _mm256_set1_epi16(static_cast<short>(r.by->a[t][i]))));
+                }
+                const __m256i quotient = _mm256_mulhi_epu16(sum, _mm256_set1_epi16(inverse));
+                const __m256i rest = _mm256_sub_epi16(sum, _mm256_mullo_epi16(quotient, _mm256_set1_epi16(q)));
+                _mm256_storeu_si256(reinterpret_cast<__m256i*>(sums),
+                                    _mm256_min_epu16(rest, _mm256_sub_epi16(rest, _mm256_set1_epi16(q))));
+            } else {
+                __m128i sum = _mm_setzero_si128();
+                for (int t = 0; t < kRows; ++t) {
+                    __m128i v;
+                    if constexpr (kRoom == 8) {
+                        v = _mm_loadl_epi64(reinterpret_cast<const __m128i*>(value + 8 * t));
+                    } else {
+                        int32_t four;
+                        std::memcpy(&four, value + 4 * t, 4);
+                        v = _mm_cvtsi32_si128(four);
+                    }
+                    const __m128i a = _mm_set1_epi16(static_cast<short>(r.by->a[t][i]));
+                    sum = _mm_add_epi16(sum, _mm_mullo_epi16(_mm_cvtepu8_epi16(v), a));
+                }
+                const __m128i quotient = _mm_mulhi_epu16(sum, _mm_set1_epi16(inverse));
+                __m128i rest = _mm_sub_epi16(sum, _mm_mullo_epi16(quotient, _mm_set1_epi16(q)));
+                rest = _mm_min_epu16(rest, _mm_sub_epi16(rest, _mm_set1_epi16(q)));
+                if constexpr (kRoom == 8) {
+                    _mm_storeu_si128(reinterpret_cast<__m128i*>(sums), rest);
+                } else {
+                    _mm_storel_epi64(reinterpret_cast<__m128i*>(sums), rest);
+                }
+            }
+        }
+    }
+
+    template <int kRoom, int kRows>
+    SDIM_PR_TARGET("avx2") static void large(const Records& r, uint32_t* sums) {
+        const __m256i q = _mm256_set1_epi64x(r.q), top = _mm256_slli_epi64(q, 32);
+        const __m256i nprime = _mm256_set1_epi64x(r.nprime);
+        const __m256i evens = _mm256_setr_epi32(0, 2, 4, 6, 0, 2, 4, 6);
+        for (int i = 0; i < r.n; ++i, sums += kRoom) {
+            const uint8_t* value = r.values(i, kRoom);
+            for (int k = 0; k < kRoom; k += 4) {
+                __m256i sum = _mm256_setzero_si256();
+                for (int t = 0; t < kRows; ++t) {
+                    const __m256i v = _mm256_cvtepu32_epi64(
+                        _mm_loadu_si128(reinterpret_cast<const __m128i*>(value + 4 * (t * kRoom + k))));
+                    const __m256i a = _mm256_set1_epi32(static_cast<int>(r.by->a[t][i]));
+                    sum = _mm256_add_epi64(sum, _mm256_mul_epu32(v, a));
+                }
+                sum = _mm256_min_epu32(sum, _mm256_sub_epi32(sum, top));
+                const __m256i m = _mm256_mul_epu32(sum, nprime);
+                const __m256i high = _mm256_srli_epi64(_mm256_add_epi64(sum, _mm256_mul_epu32(m, q)), 32);
+                const __m256i rest = _mm256_min_epu32(high, _mm256_sub_epi32(high, q));
+                _mm_storeu_si128(reinterpret_cast<__m128i*>(sums + k),
+                                 _mm256_castsi256_si128(_mm256_permutevar8x32_epi32(rest, evens)));
+            }
+        }
+    }
+};
+
+struct Avx512Sums : Avx512 {
+    template <int kRoom, int kRows>
+    SDIM_PR_TARGET(SDIM_PR_512) static void small(const Records& r, uint16_t* sums) {
+        Avx2Sums::small<kRoom, kRows>(r, sums);
+    }
+
+    template <int kRoom, int kRows>
+    SDIM_PR_TARGET(SDIM_PR_512) static void large(const Records& r, uint32_t* sums) {
+        if constexpr (kRoom == 4) {
+            Avx2Sums::large<kRoom, kRows>(r, sums);
+        } else {
+            const __m512i q = _mm512_set1_epi64(r.q), top = _mm512_slli_epi64(q, 32);
+            const __m512i nprime = _mm512_set1_epi64(r.nprime);
+            for (int i = 0; i < r.n; ++i, sums += kRoom) {
+                const uint8_t* value = r.values(i, kRoom);
+                for (int k = 0; k < kRoom; k += 8) {
+                    __m512i sum = _mm512_setzero_si512();
+                    for (int t = 0; t < kRows; ++t) {
+                        const __m512i v = _mm512_cvtepu32_epi64(
+                            _mm256_loadu_si256(reinterpret_cast<const __m256i*>(value + 4 * (t * kRoom + k))));
+                        const __m512i a = _mm512_set1_epi32(static_cast<int>(r.by->a[t][i]));
+                        sum = _mm512_add_epi64(sum, _mm512_mul_epu32(v, a));
+                    }
+                    sum = _mm512_min_epu32(sum, _mm512_sub_epi32(sum, top));
+                    const __m512i m = _mm512_mul_epu32(sum, nprime);
+                    const __m512i high = _mm512_srli_epi64(_mm512_add_epi64(sum, _mm512_mul_epu32(m, q)), 32);
+                    const __m512i rest = _mm512_min_epu32(high, _mm512_sub_epi32(high, q));
+                    _mm256_storeu_si256(reinterpret_cast<__m256i*>(sums + k), _mm512_cvtepi64_epi32(rest));
+                }
+            }
+        }
+    }
+};
+#elif defined(SDIM_PR_NEON)
+struct NeonSums : Neon {
+    template <int kRoom, int kRows>
+    static void small(const Records& r, uint16_t* sums) {
+        const auto q = static_cast<uint16_t>(r.q), inverse = static_cast<uint16_t>(65536 / r.q);
+        for (int i = 0; i < r.n; ++i, sums += kRoom) {
+            const uint8_t* value = r.values(i, kRoom);
+            for (int k = 0; k < kRoom; k += 8) {
+                uint16x8_t sum = vdupq_n_u16(0);
+                for (int t = 0; t < kRows; ++t) {
+                    uint8x8_t v;
+                    if constexpr (kRoom == 4) {
+                        uint32_t four;
+                        std::memcpy(&four, value + 4 * t, 4);
+                        v = vcreate_u8(four);
+                    } else {
+                        v = vld1_u8(value + t * kRoom + k);
+                    }
+                    sum = vmlal_u8(sum, v, vdup_n_u8(static_cast<uint8_t>(r.by->a[t][i])));
+                }
+                const uint16x8_t quotient = vcombine_u16(vshrn_n_u32(vmull_n_u16(vget_low_u16(sum), inverse), 16),
+                                                         vshrn_n_u32(vmull_n_u16(vget_high_u16(sum), inverse), 16));
+                uint16x8_t rest = vsubq_u16(sum, vmulq_n_u16(quotient, q));
+                rest = vminq_u16(rest, vsubq_u16(rest, vdupq_n_u16(q)));
+                if constexpr (kRoom == 4) {
+                    vst1_u16(sums, vget_low_u16(rest));
+                } else {
+                    vst1q_u16(sums + k, rest);
+                }
+            }
+        }
+    }
+
+    template <int kRoom, int kRows>
+    static void large(const Records& r, uint32_t* sums) {
+        const uint32x2_t q = vdup_n_u32(r.q), nprime = vdup_n_u32(r.nprime);
+        const uint64x2_t top = vdupq_n_u64(static_cast<uint64_t>(r.q) << 32);
+        for (int i = 0; i < r.n; ++i, sums += kRoom) {
+            const uint8_t* value = r.values(i, kRoom);
+            for (int k = 0; k < kRoom; k += 2) {
+                uint64x2_t sum = vdupq_n_u64(0);
+                for (int t = 0; t < kRows; ++t) {
+                    const uint32x2_t v = vreinterpret_u32_u8(vld1_u8(value + 4 * (t * kRoom + k)));
+                    sum = vmlal_u32(sum, v, vdup_n_u32(r.by->a[t][i]));
+                }
+                const uint32x4_t whole = vreinterpretq_u32_u64(sum);
+                sum = vreinterpretq_u64_u32(vminq_u32(whole, vsubq_u32(whole, vreinterpretq_u32_u64(top))));
+                const uint32x2_t m = vmul_u32(vmovn_u64(sum), nprime);
+                const uint32x2_t high = vshrn_n_u64(vmlal_u32(sum, m, q), 32);
+                vst1_u32(sums + k, vmin_u32(high, vsub_u32(high, q)));
+            }
+        }
+    }
+};
+#endif
+
+// The events of a block with matrices: kAdd targets, in records with room for more.
+template <class V, int kAdd, int kRows, class T, bool kSmall>
+SDIM_PR_INLINE void add_grid(const EventPlanQ& p, const SourceGrid::Block& g, const Round& at, int n,
+                             const Factors& by, uint8_t* out) {
+    constexpr int kRoom = room_for(kAdd);
+    const auto q = static_cast<uint32_t>(p.q);
+    const Records r{p.grid->bytes.data() + g.first, static_cast<size_t>(g.size), at.source, &by, n, q,
+                    static_cast<uint32_t>(p.nprime)};
+    alignas(64) std::conditional_t<kSmall, uint16_t, uint32_t> sums[kEvents * kRoom];
+    if constexpr (kSmall) {
+        V::template small<kRoom, kRows>(r, sums);
+    } else {
+        V::template large<kRoom, kRows>(r, sums);
+    }
+    for (int i = 0; i < n; ++i) {
+        const uint8_t* target = r.at(i);
+        T* row = reinterpret_cast<T*>(out + at.base[i]);
+        for (int k = 0; k < kAdd; ++k) {
+            uint32_t to;
+            std::memcpy(&to, target + 4 * k, 4);
+            const uint32_t x = static_cast<uint32_t>(row[to]) + sums[i * kRoom + k];
+            row[to] = static_cast<T>(std::min(x, x - q));
+        }
+    }
+}
+
+template <class V, class T, bool kSmall>
+SDIM_PR_INLINE void add_matrices(const EventPlanQ& p, const SourceGrid::Block& g, const Round& at, int n,
+                                 const Factors& by, uint8_t* out) {
+    switch (g.targets + g.rows) {
+        case 4 + 2: return add_grid<V, 4, 2, T, kSmall>(p, g, at, n, by, out);
+        case 4 + 4: return add_grid<V, 4, 4, T, kSmall>(p, g, at, n, by, out);
+        case 6 + 4: return add_grid<V, 6, 4, T, kSmall>(p, g, at, n, by, out);
+        case 8 + 4: return add_grid<V, 8, 4, T, kSmall>(p, g, at, n, by, out);
+        default: return add_grid<V, 16, 4, T, kSmall>(p, g, at, n, by, out);
+    }
+}
+
+// Adds the events of one round. A struct and not a lambda, so that it is always compiled for the instruction set of its
+// caller.
+template <class V, class T, class Mod>
+struct Add {
+    const EventPlanQ& p;
+    Mod mod;
+
+    SDIM_PR_INLINE void operator()(const int64_t* f, const Where& w, const uint64_t* words, const Round& at, int n,
+                                   const int* which, Seen& seen, uint8_t* tile) const {
+        if (p.grid && !which) {
+            const SourceGrid::Block& g = p.grid->blocks[static_cast<size_t>((f - p.blocks) / kBlockFields)];
+            if (g.targets) {
+                Factors by;
+                std::memset(by.a[2], 0, 2 * sizeof by.a[2]);
+                find_factors(p, f, w, words, at, n, seen, by);
+                if (p.q <= kSmallResidue) {
+                    add_matrices<V, T, true>(p, g, at, n, by, tile);
+                } else {
+                    add_matrices<V, T, false>(p, g, at, n, by, tile);
+                }
+                return;
+            }
+        }
+        const uint64_t* entry = p.entry + f[kEntry];
+        switch (f[kKind] == kLine ? f[kWidth] : 0) {
+            case 1: return add_lines<1, T>(tile, entry, w, words, at, n, which, mod);
+            case 2: return add_lines<2, T>(tile, entry, w, words, at, n, which, mod);
+            case 4: return add_lines<4, T>(tile, entry, w, words, at, n, which, mod);
+            case 6: return add_lines<6, T>(tile, entry, w, words, at, n, which, mod);
+            case 8: return add_lines<8, T>(tile, entry, w, words, at, n, which, mod);
+            default: return add_lists<T>(p, f, w, words, at, n, which, seen, tile, mod);
+        }
+    }
+};
+
 template <class V, class T, class Mod>
 SDIM_PR_INLINE bool draw(const EventPlanQ& p, int64_t first, int64_t n, uint8_t* out, Few* few) {
-    const Mod mod{p.q, p.nprime};
-    return draw_tiles<V>(
-        p, first, n, out, few,
-        [&p, mod](const int64_t* f, const Where& w, const uint64_t* words, const Round& at, int events,
-                  const int* which, Seen& seen, uint8_t* tile) {
-            const uint64_t* entry = p.entry + f[kEntry];
-            switch (f[kKind] == kLine ? f[kWidth] : 0) {
-                case 1: return add_lines<1, T>(tile, entry, w, words, at, events, which, mod);
-                case 2: return add_lines<2, T>(tile, entry, w, words, at, events, which, mod);
-                case 4: return add_lines<4, T>(tile, entry, w, words, at, events, which, mod);
-                case 6: return add_lines<6, T>(tile, entry, w, words, at, events, which, mod);
-                case 8: return add_lines<8, T>(tile, entry, w, words, at, events, which, mod);
-                default: return add_lists<T>(p, f, w, words, at, events, which, seen, tile, mod);
-            }
-        });
+    return draw_tiles<V>(p, first, n, out, few, Add<V, T, Mod>{p, {p.q, p.nprime}});
 }
 
 // `draw` for the type of a row and the parity of q.
@@ -129,12 +463,12 @@ SDIM_PR_INLINE bool draw_typed(const EventPlanQ& p, int64_t first, int64_t n, ui
 #if defined(SDIM_PR_X86)
 SDIM_PR_TARGET("avx2")
 bool draw_avx2(const EventPlanQ& p, int64_t first, int64_t n, uint8_t* out, Few* few) {
-    return draw_typed<Avx2>(p, first, n, out, few);
+    return draw_typed<Avx2Sums>(p, first, n, out, few);
 }
 
 SDIM_PR_TARGET(SDIM_PR_512)
 bool draw_avx512(const EventPlanQ& p, int64_t first, int64_t n, uint8_t* out, Few* few) {
-    return draw_typed<Avx512>(p, first, n, out, few);
+    return draw_typed<Avx512Sums>(p, first, n, out, few);
 }
 #endif
 
@@ -144,13 +478,98 @@ bool draw_with(const EventPlanQ& p, int64_t first, int64_t n, uint8_t* out, Few*
         case Isa::avx512: return draw_avx512(p, first, n, out, few);
         case Isa::avx2: return draw_avx2(p, first, n, out, few);
 #elif defined(SDIM_PR_NEON)
-        case Isa::neon: return draw_typed<Neon>(p, first, n, out, few);
+        case Isa::neon: return draw_typed<NeonSums>(p, first, n, out, few);
 #endif
-        default: return draw_typed<Scalar>(p, first, n, out, few);
+        default: return draw_typed<PlainSums>(p, first, n, out, few);
     }
 }
 
 }  // namespace
+
+SourceGrid make_grid(const EventPlanQ& p, int64_t rows) {
+    constexpr int kMost = 16;
+    SourceGrid grid;
+    grid.blocks.resize(static_cast<size_t>(p.n_blocks));
+    const bool small = p.q <= kSmallResidue;
+    if (!small && p.q % 2 == 0) {
+        return grid;
+    }
+    const Odd odd{p.q, p.nprime};
+    std::vector<uint32_t> target, value;
+    for (int64_t b = 0; b < p.n_blocks; ++b) {
+        const int64_t* f = p.blocks + b * kBlockFields;
+        const int64_t rank = f[kRank], end = b + 1 < p.n_blocks ? f[kBlockFields + kRow] : rows;
+        if ((f[kKind] != kSpan && f[kKind] != kOnce) || rank < 2 || rank > 4 || f[kEvery]) {
+            continue;
+        }
+        const auto n = static_cast<size_t>((end - f[kRow]) / rank);
+        target.assign(n * kMost, 0);
+        value.assign(n * kMost * 4, 0);
+        int most = 0;
+        for (size_t i = 0; i < n && most <= kMost; ++i) {
+            uint32_t* t = target.data() + i * kMost;
+            int found = 0;
+            for (int64_t r = 0; r < rank; ++r) {
+                const int64_t row = f[kRow] + static_cast<int64_t>(i) * rank + r;
+                for (int64_t e = p.entries[row]; e < p.entries[row + 1] && found <= kMost; ++e) {
+                    const auto to = static_cast<uint32_t>(p.entry[e]);
+                    const uint64_t v = p.entry[e] >> 32;
+                    int k = 0;
+                    while (k < found && t[k] != to) {
+                        ++k;
+                    }
+                    if (k == found && ++found <= kMost) {
+                        t[k] = to;
+                    }
+                    if (k < kMost) {
+                        value[(i * 4 + static_cast<size_t>(r)) * kMost + static_cast<size_t>(k)] =
+                            static_cast<uint32_t>(small && p.q % 2 ? odd.times(1, v) : v);
+                    }
+                }
+            }
+            most = std::max(most, found);
+            if (most > kMost) {
+                break;
+            }
+            // Columns near the first target that the source does not have, if the row is wide enough. Two additions to one
+            // column in a row would make the CPU wait.
+            const auto width = static_cast<int64_t>(p.stride / residue_bytes(p.q));
+            const auto near = static_cast<int64_t>(t[0]) / kMost * kMost;
+            for (int64_t step = 0; found < kMost; ++step) {
+                const auto column = static_cast<uint32_t>((near + step) % width);
+                if (step >= width || std::find(t, t + found, column) == t + found) {
+                    t[found++] = column;
+                }
+            }
+        }
+        if (most > kMost) {
+            continue;
+        }
+        SourceGrid::Block& g = grid.blocks[static_cast<size_t>(b)];
+        g.targets = most <= 4 ? 4 : most <= 6 ? 6 : most <= 8 ? 8 : 16;
+        g.rows = rank == 2 && g.targets == 4 ? 2 : 4;
+        const auto room = static_cast<size_t>(room_for(g.targets)), count = static_cast<size_t>(g.rows);
+        g.size = static_cast<int64_t>(4 * room + count * room * (small ? 1 : 4));
+        g.first = static_cast<int64_t>(grid.bytes.size());
+        grid.bytes.resize(grid.bytes.size() + n * static_cast<size_t>(g.size));
+        uint8_t* to = grid.bytes.data() + g.first;
+        for (size_t i = 0; i < n; ++i) {
+            std::memcpy(to, target.data() + i * kMost, 4 * room);
+            to += 4 * room;
+            for (size_t t = 0; t < count; ++t) {
+                const uint32_t* v = value.data() + (i * 4 + t) * kMost;
+                if (small) {
+                    std::copy(v, v + room, to);
+                    to += room;
+                } else {
+                    std::memcpy(to, v, 4 * room);
+                    to += 4 * room;
+                }
+            }
+        }
+    }
+    return grid;
+}
 
 int residue_bytes(uint64_t q) { return q <= 1 << 8 ? 1 : q <= 1 << 16 ? 2 : 4; }
 
