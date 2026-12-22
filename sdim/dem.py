@@ -1010,6 +1010,85 @@ class ErrorMechanism:
         return len(self.generators)
 
 
+def _read_table_line(line: str, number: int, tables: dict, has_mechanisms: bool, dimension: int) -> tuple:
+    """Reads one TABLE line into `tables` and returns (name, table, coordinates)."""
+    fields = line.split()
+    if (len(fields) < 3 or fields[1][:1] != "T" or not fields[1][1:].isascii()
+            or not fields[1][1:].isdigit() or not fields[2].isascii() or not fields[2].isdigit()):
+        raise ValueError(f"line {number}: expected TABLE T<index> <coordinates> <probability>:"
+                         f"<c_1>,...,<c_n> ..., not {line!r}")
+    if fields[1] in tables:
+        raise ValueError(f"line {number}: table {fields[1]} is given twice")
+    if has_mechanisms:
+        raise ValueError(f"line {number}: TABLE lines must come before the first ERROR line")
+    if fields[2] not in ("2", "4"):
+        raise ValueError(f"line {number}: table {fields[1]} has {fields[2][:20]} coordinates; a table "
+                         "has 2 (one qudit) or 4 (two qudits)")
+    width = int(fields[2])
+    rows, row_probs = [], []
+    for item in fields[3:]:
+        prob_text, _, coeff_text = item.partition(":")
+        coeffs = coeff_text.split(",")
+        try:
+            row_probs.append(_read_probability(prob_text))
+        except ValueError:
+            coeffs = ()
+        if len(coeffs) != width or not all(c.isascii() and c.isdigit() for c in coeffs):
+            raise ValueError(f"line {number}: bad table row {item[:80]!r}; expected <probability>:"
+                             f"<c_1>,...,<c_{width}> with coefficients written as residues")
+        rows.append([int(c) for c in coeffs])
+    try:
+        if rows and max(map(max, rows)) >= dimension:
+            # Before NumPy sees it: a coefficient may not fit in int64.
+            raise ValueError(f"a coefficient is outside 0 .. {dimension - 1}")
+        table = PauliTable(width, rows, row_probs)
+        table.check(dimension)
+    except ValueError as error:
+        raise ValueError(f"line {number}: table {fields[1]}: {error}") from None
+    tables[fields[1]] = table
+    return fields[1], table, width
+
+
+def _read_dem_native(cls, text: str, check_dimension_prime: bool):
+    """
+    The model of `text` read by sdim._native's read_dem, or None without the extension or for text
+    that reader does not take, which `read_from_file`'s loop then reads or refuses. Errors of a
+    DIMENSION or TABLE line are raised here, as that loop raises them.
+    """
+    native = _backend._native()
+    if native is None:
+        return None
+    tables: dict = {}
+    dimension = []
+
+    def on_dimension(number, value):
+        if check_dimension_prime and not _is_prime(value):
+            raise ValueError(f"line {number}: DIMENSION {value} is not prime; compact qudit DEMs "
+                             "require a prime dimension (Z_d must be a field)")
+        dimension.append(value)
+
+    def on_table(number, line, has_mechanisms):
+        name, table, width = _read_table_line(line, number, tables, has_mechanisms, dimension[0])
+        return name, table, table.probability, width
+
+    with _gc_paused():
+        out = native.read_dem(text, ErrorMechanism, on_dimension, on_table)
+    if out is None:
+        return None
+    q, num_detectors, num_observables, approximate, labels, mechanisms = out
+    dem = cls(q)
+    dem.num_detectors, dem.num_observables, dem.approximate = num_detectors, num_observables, approximate
+    lines = text.split("\n", 1)[0]
+    verbatim = lines.lstrip().startswith("#") and _V1_HEADER_TAG in lines
+    det_labels, obs_labels = {}, {}
+    for detector, index, label in labels:
+        (det_labels if detector else obs_labels)[index] = label if verbatim or not label else _read_label(label)
+    dem.mechanisms = mechanisms
+    dem.detector_labels = [det_labels.get(i, "") for i in range(num_detectors)]
+    dem.observable_labels = [obs_labels.get(i, "") for i in range(num_observables)]
+    return dem
+
+
 @dataclass
 class DetectorErrorModel:
     """
@@ -2147,15 +2226,21 @@ class DetectorErrorModel:
         for i, label in enumerate(self.observable_labels):
             if label:
                 lines.append(f"LOGICAL_OBSERVABLE L{i} {json.dumps(str(label))}")
-        # Mechanisms added after the constructor may hold NumPy integers (a uint64 target minus
-        # num_detectors is a float under NumPy 1.x).
-        _normalize_generators(self.mechanisms)
+        written = self._native_mechanism_lines()
+        if written is not None:
+            tables, names, mechanism_text = written
+        else:
+            # Mechanisms added after the constructor may hold NumPy integers (a uint64 target minus
+            # num_detectors is a float under NumPy 1.x).
+            _normalize_generators(self.mechanisms)
+            tables, names = self._tables()
         nd = _plain_int(self.num_detectors)
-        tables, names = self._tables()
         for table in tables:
             rows = [f"{p!r}:{','.join(map(str, row))}"
                     for p, row in zip(table.probabilities.tolist(), table.coefficients.tolist())]
             lines.append(" ".join([f"TABLE {names[id(table)]} {table.num_coords}"] + rows))
+        if written is not None:
+            return "\n".join(lines) + "\n" + mechanism_text
         for m in self.mechanisms:
             tag = f" # {' '.join(str(m.source).splitlines())}" if m.source else ""
             if m.table is None:
@@ -2167,6 +2252,23 @@ class DetectorErrorModel:
                                              for t, v in sorted(g.items())]) or "0" for g in m.generators])
                 lines.append(f"ERROR[{names[id(m.table)]}] {gens}{tag}")
         return "\n".join(lines) + "\n"
+
+    def _native_mechanism_lines(self):
+        """
+        (tables, names, the ERROR lines of `str(self)`), written in one native pass, or None without
+        the extension and for a model that pass does not read (entries that are not Python ints, a
+        source with a line break, a table that fails `_tables`, ...), which `str` then writes or refuses.
+        """
+        native = _backend._native()
+        nd = _plain_int(self.num_detectors)
+        if native is None or type(nd) is not int or not 0 <= nd < 2 ** 63:
+            return None
+        try:
+            tables, names = self._tables()
+            text = native.dem_text(self.mechanisms, nd, names, ErrorMechanism)
+        except Exception:
+            return None
+        return None if text is None else (tables, names, text)
 
     def write_to_file(self, path: str | Path, comment: str = "") -> None:
         """
@@ -2251,7 +2353,11 @@ class DetectorErrorModel:
         obs_labels: dict = {}
         mechanisms = []
         seen = set()
-        lines = Path(path).read_text(encoding="utf-8").splitlines()
+        text = Path(path).read_text(encoding="utf-8")
+        read = _read_dem_native(cls, text, check_dimension_prime)
+        if read is not None:
+            return read
+        lines = text.splitlines()
         # Format v1 wrote labels verbatim; its files start with this header line.
         verbatim_labels = bool(lines) and lines[0].lstrip().startswith("#") and _V1_HEADER_TAG in lines[0]
         for number, raw in enumerate(lines, start=1):
@@ -2305,40 +2411,7 @@ class DetectorErrorModel:
                 seen.add(head)
                 dem.approximate = True
             elif head == "TABLE":
-                fields = line.split()
-                if (len(fields) < 3 or fields[1][:1] != "T" or not fields[1][1:].isascii()
-                        or not fields[1][1:].isdigit() or not fields[2].isascii() or not fields[2].isdigit()):
-                    raise ValueError(f"line {number}: expected TABLE T<index> <coordinates> <probability>:"
-                                     f"<c_1>,...,<c_n> ..., not {line!r}")
-                if fields[1] in tables:
-                    raise ValueError(f"line {number}: table {fields[1]} is given twice")
-                if mechanisms:
-                    raise ValueError(f"line {number}: TABLE lines must come before the first ERROR line")
-                if fields[2] not in ("2", "4"):
-                    raise ValueError(f"line {number}: table {fields[1]} has {fields[2][:20]} coordinates; a table "
-                                     "has 2 (one qudit) or 4 (two qudits)")
-                width = int(fields[2])
-                rows, row_probs = [], []
-                for item in fields[3:]:
-                    prob_text, _, coeff_text = item.partition(":")
-                    coeffs = coeff_text.split(",")
-                    try:
-                        row_probs.append(_read_probability(prob_text))
-                    except ValueError:
-                        coeffs = ()
-                    if len(coeffs) != width or not all(c.isascii() and c.isdigit() for c in coeffs):
-                        raise ValueError(f"line {number}: bad table row {item[:80]!r}; expected <probability>:"
-                                         f"<c_1>,...,<c_{width}> with coefficients written as residues")
-                    rows.append([int(c) for c in coeffs])
-                try:
-                    if rows and max(map(max, rows)) >= dem.dimension:
-                        # Before NumPy sees it: a coefficient may not fit in int64.
-                        raise ValueError(f"a coefficient is outside 0 .. {dem.dimension - 1}")
-                    table = PauliTable(width, rows, row_probs)
-                    table.check(dem.dimension)
-                except ValueError as error:
-                    raise ValueError(f"line {number}: table {fields[1]}: {error}") from None
-                tables[fields[1]] = table
+                _read_table_line(line, number, tables, bool(mechanisms), dem.dimension)
             elif head.startswith("ERROR(") or head.startswith("ERROR["):
                 if head[5] == "(":
                     table = None
