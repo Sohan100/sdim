@@ -291,6 +291,46 @@ std::int64_t StoreWriter::recent_slot(std::int64_t head, std::int32_t gate, Hold
     return -1;
 }
 
+bool StoreWriter::append_rows(StoreRow* made, std::int64_t n, const std::int64_t* qudits, const std::int64_t* targets,
+                              std::int64_t operands) {
+    if (n <= 0) return true;
+    const Py_ssize_t row_bytes = PyByteArray_GET_SIZE(store_slot(store_, store_slots.rows));
+    const std::int64_t count = row_bytes / static_cast<Py_ssize_t>(sizeof(StoreRow));
+    if (n > kMaxRows - count) return too_many_rows();
+    std::int64_t end =
+        count ? reinterpret_cast<const StoreRow*>(PyByteArray_AS_STRING(store_slot(store_, store_slots.rows)))[count - 1].end
+              : 0;
+    if (operands > (PY_SSIZE_T_MAX >> 4) - end) {
+        PyErr_NoMemory();
+        return false;
+    }
+    if (operands) {
+        const std::size_t bytes = static_cast<std::size_t>(operands) * 8;
+        char* q = grow(store_slots.qudits, end * 8, operands * 8);
+        if (q == nullptr) return false;
+        std::memcpy(q, qudits, bytes);
+        char* t = grow(store_slots.targets, end * 8, operands * 8);
+        if (t == nullptr) return false;
+        std::memcpy(t, targets, bytes);
+    }
+    for (std::int64_t i = 0; i < n; ++i) {
+        end += made[i].end;
+        made[i].end = end;
+    }
+    char* at = grow(store_slots.rows, row_bytes, n * static_cast<Py_ssize_t>(sizeof(StoreRow)));
+    if (at == nullptr) return false;
+    std::memcpy(at, made, static_cast<std::size_t>(n) * sizeof(StoreRow));
+    return true;
+}
+
+bool StoreWriter::line_row(std::int64_t head, std::int32_t gate, const std::int64_t* qudits, const std::int64_t* targets,
+                           std::int64_t n, std::int64_t param, bool table) {
+    if (n <= 0) return true;
+    const StoreRow row{gate, static_cast<std::int32_t>(head), 0, param,
+                       kHasQudits | (targets ? kHasTargets : 0) | (n > 1 || table ? kOwnValues : 0), 0};
+    return put(row, qudits, targets, n);
+}
+
 bool StoreWriter::call(PyObject* gate_data, PyObject* id, std::int32_t gate, PyObject* name, PyObject* given,
                        PyObject* values, const std::int64_t* qudits, const std::int64_t* targets, std::int64_t n,
                        StoreHint& hint) {
@@ -424,6 +464,68 @@ bool StoreWriter::terms_row(std::int64_t head, std::int32_t gate, const std::int
     const std::int64_t param = block(pairs.data(), static_cast<std::int64_t>(used / 2));
     return param != 0
            && put(StoreRow{gate, static_cast<std::int32_t>(head), 0, param, kAbsoluteTerms, 0}, nullptr, nullptr, 1);
+}
+
+bool StoreWriter::terms_rows(std::int64_t head, std::int32_t gate, const std::int64_t* records,
+                             const std::int64_t* ends, std::int64_t count, std::int64_t q, std::int64_t records_before) {
+    if (count <= 0) return true;
+    if (q < 2) {
+        PyErr_SetString(PyExc_ValueError, "the dimension of a sum of records is at least 2");
+        return false;
+    }
+    const Py_ssize_t row_bytes = PyByteArray_GET_SIZE(store_slot(store_, store_slots.rows));
+    const std::int64_t held = row_bytes / static_cast<Py_ssize_t>(sizeof(StoreRow));
+    if (count > kMaxRows - held) return too_many_rows();
+    const Py_ssize_t blocks = PyByteArray_GET_SIZE(store_slot(store_, store_slots.term_ends)) / 8;
+    const std::int64_t start =
+        held ? reinterpret_cast<const StoreRow*>(PyByteArray_AS_STRING(store_slot(store_, store_slots.rows)))[held - 1].end
+             : 0;
+    const std::int64_t first_pair =
+        blocks ? reinterpret_cast<const std::int64_t*>(
+                     PyByteArray_AS_STRING(store_slot(store_, store_slots.term_ends)))[blocks - 1]
+               : 0;
+    std::vector<std::int64_t> pairs, pair_ends(static_cast<std::size_t>(count)), one;
+    pairs.reserve(static_cast<std::size_t>(2 * ends[count - 1]));
+    std::int64_t from = 0, used = 0;
+    for (std::int64_t i = 0; i < count; ++i) {
+        one.assign(records + from, records + ends[i]);
+        from = ends[i];
+        for (std::int64_t& record : one)
+            if (!lookback(record, records_before)) return false;
+        std::sort(one.begin(), one.end());
+        for (std::size_t j = 0; j < one.size();) {
+            const std::int64_t record = one[j];
+            std::int64_t coef = 0;
+            for (; j < one.size() && one[j] == record; ++j) coef = coef + 1 == q ? 0 : coef + 1;
+            if (coef) {
+                pairs.push_back(record);
+                pairs.push_back(coef);
+                ++used;
+            }
+        }
+        pair_ends[static_cast<std::size_t>(i)] = first_pair + used;
+    }
+    if (used) {
+        char* at = grow(store_slots.terms, first_pair * 16, used * 16);
+        if (at == nullptr) return false;
+        std::memcpy(at, pairs.data(), static_cast<std::size_t>(used) * 16);
+    }
+    char* at = grow(store_slots.term_ends, blocks * 8, count * 8);
+    if (at == nullptr) return false;
+    std::memcpy(at, pair_ends.data(), static_cast<std::size_t>(count) * 8);
+    const std::size_t bytes = static_cast<std::size_t>(count) * 8;
+    for (const Py_ssize_t slot : {store_slots.qudits, store_slots.targets}) {
+        char* operands = grow(slot, start * 8, count * 8);
+        if (operands == nullptr) return false;
+        std::memset(operands, 0, bytes);
+    }
+    at = grow(store_slots.rows, row_bytes, count * static_cast<Py_ssize_t>(sizeof(StoreRow)));
+    if (at == nullptr) return false;
+    for (std::int64_t i = 0; i < count; ++i) {
+        const StoreRow row{gate, static_cast<std::int32_t>(head), start + i + 1, -2 - (blocks + i), kAbsoluteTerms, 0};
+        std::memcpy(at + i * static_cast<std::int64_t>(sizeof(StoreRow)), &row, sizeof(StoreRow));
+    }
+    return true;
 }
 
 bool StoreWriter::record_row(std::int64_t head, std::int32_t gate, const std::int64_t* qudits,
@@ -688,7 +790,7 @@ nb::object store_tuples(nb::handle store, std::int64_t start, std::int64_t stop)
             nb::object targets = row.kind & kHasTargets ? int_list(view.targets, from, row.end) : nb::none();
             nb::object params = row_params(store.ptr(), b);
             nb::object upper = nb::steal(PyObject_CallMethod(PyTuple_GET_ITEM(head.ptr(), 3), "upper", nullptr));
-            nb::object kind = nb::steal(PyLong_FromLong(row.kind & (kHasQudits | kHasTargets)));
+            nb::object kind = nb::steal(PyLong_FromLong(row.kind & (kHasQudits | kHasTargets | kOwnValues)));
             if (!controls.is_valid() || !upper.is_valid() || !kind.is_valid()) throw nb::python_error();
             block = nb::steal(PyTuple_Pack(8, controls.ptr(), targets.ptr(), PyTuple_GET_ITEM(head.ptr(), 1), kind.ptr(),
                                            params.ptr(), PyTuple_GET_ITEM(head.ptr(), 0), upper.ptr(),
@@ -698,6 +800,35 @@ nb::object store_tuples(nb::handle store, std::int64_t start, std::int64_t stop)
         if (PyList_Append(out.ptr(), block.ptr()) < 0) throw nb::python_error();
     }
     return out;
+}
+
+// The params of one operation of a row marked kOwnValues: a copy of the row's dict and of the dicts in it.
+nb::object own_params(PyObject* params) {
+    nb::object made = nb::steal(PyDict_Copy(params));
+    if (!made.is_valid()) throw nb::python_error();
+    PyObject *key, *value;
+    Py_ssize_t at = 0;
+    while (PyDict_Next(made.ptr(), &at, &key, &value)) {
+        if (!PyDict_CheckExact(value)) continue;
+        // A table as add_gate makes one for each call: with key tuples of its own too.
+        nb::object copy = nb::steal(PyDict_New());
+        if (!copy.is_valid()) throw nb::python_error();
+        PyObject *word, *probability;
+        Py_ssize_t entry = 0;
+        while (PyDict_Next(value, &entry, &word, &probability)) {
+            nb::object fresh = nb::borrow(word);
+            if (PyTuple_CheckExact(word)) {
+                const Py_ssize_t n = PyTuple_GET_SIZE(word);
+                fresh = nb::steal(PyTuple_New(n));
+                if (!fresh.is_valid()) throw nb::python_error();
+                for (Py_ssize_t i = 0; i < n; ++i)
+                    PyTuple_SET_ITEM(fresh.ptr(), i, Py_NewRef(PyTuple_GET_ITEM(word, i)));
+            }
+            if (PyDict_SetItem(copy.ptr(), fresh.ptr(), probability) < 0) throw nb::python_error();
+        }
+        if (PyDict_SetItem(made.ptr(), key, copy.ptr()) < 0) throw nb::python_error();
+    }
+    return made;
 }
 
 // The instructions of the rows start to stop, as sdim.circuit._block_instructions makes them from the
@@ -736,15 +867,21 @@ nb::object store_instructions(nb::handle store, nb::handle cls, std::int64_t sta
         targets.resize(n);
         for (std::int64_t i = 0; i < n; ++i) qudits[i] = view.qudits.at(from + i);
         for (std::int64_t i = 0; i < n; ++i) targets[i] = view.targets.at(from + i);
-        nb::object upper = nb::steal(PyObject_CallMethod(PyTuple_GET_ITEM(head.ptr(), 3), "upper", nullptr));
-        if (!upper.is_valid()) throw nb::python_error();
+        const bool own = row.kind & kOwnValues;
+        nb::object upper;
         for (std::int64_t i = 0; i < n; ++i) {
+            // As a call per operation would: its own upper-case name, and its own dict.
+            if (own || i == 0) {
+                upper = nb::steal(PyObject_CallMethod(PyTuple_GET_ITEM(head.ptr(), 3), "upper", nullptr));
+                if (!upper.is_valid()) throw nb::python_error();
+            }
+            nb::object values_of = own ? own_params(params.ptr()) : params;
             nb::object made = nb::steal(type->tp_new(type, empty.ptr(), nullptr));
             nb::object q = row.kind & kHasQudits ? nb::steal(PyLong_FromLongLong(qudits[i])) : nb::none();
             nb::object t = row.kind & kHasTargets ? nb::steal(PyLong_FromLongLong(targets[i])) : nb::none();
             if (!made.is_valid() || !q.is_valid() || !t.is_valid()) throw nb::python_error();
             PyObject* values[7] = {PyTuple_GET_ITEM(head.ptr(), 0), upper.ptr(), q.ptr(), t.ptr(),
-                                   PyTuple_GET_ITEM(head.ptr(), 1), PyTuple_GET_ITEM(head.ptr(), 2), params.ptr()};
+                                   PyTuple_GET_ITEM(head.ptr(), 1), PyTuple_GET_ITEM(head.ptr(), 2), values_of.ptr()};
             for (int f = 0; f < 7; ++f)
                 if (PyObject_SetAttr(made.ptr(), names[f], values[f]) < 0) throw nb::python_error();
             if (PyList_Append(out.ptr(), made.ptr()) < 0) throw nb::python_error();
