@@ -99,7 +99,8 @@ set(SDIM_SOURCES src/module.cpp src/cpu.cpp src/axpy_mod.cpp src/tableau_run.cpp
     src/output_pool.cpp
     src/text_write.cpp
     src/text_read.cpp
-    src/stim_read.cpp)
+    src/stim_read.cpp
+    src/tableau_gates.cpp)
 
 # A build that fails is retried without CMake (pyproject.toml), and for an editable install that
 # retry has no .pth file, so it falls back to scikit-build-core's own import hook, which imports
