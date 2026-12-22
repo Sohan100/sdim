@@ -609,20 +609,101 @@ SDIM_CHAIN_INLINE void spread_from(const uint64_t* w, uint8_t* out, int64_t t0, 
 SDIM_CHAIN_INLINE void spread_scalar(const uint64_t* w, uint8_t* out, int64_t n) { spread_from(w, out, 0, n); }
 
 #if SDIM_CHAIN_X86
-SDIM_CHAIN_TARGET("avx2") void spread_avx2(const uint64_t* w, uint8_t* out, int64_t n) {
+template <bool stream = false>
+SDIM_CHAIN_TARGET("avx2") SDIM_CHAIN_INLINE void spread32(const uint8_t* src, uint8_t* dst) {
     const __m256i shuffle = _mm256_setr_epi8(0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 3,
                                              3, 3, 3, 3, 3, 3, 3);
     const __m256i bits = _mm256_set1_epi64x(static_cast<int64_t>(0x8040201008040201ull));
     const __m256i one = _mm256_set1_epi8(1);
+    uint32_t word;
+    std::memcpy(&word, src, 4);
+    const __m256i v = _mm256_shuffle_epi8(_mm256_set1_epi32(static_cast<int>(word)), shuffle);
+    const __m256i m = _mm256_min_epu8(_mm256_and_si256(v, bits), one);
+    if constexpr (stream) _mm256_stream_si256(reinterpret_cast<__m256i*>(dst), m);
+    else _mm256_storeu_si256(reinterpret_cast<__m256i*>(dst), m);
+}
+
+SDIM_CHAIN_TARGET("avx2") void spread_avx2(const uint64_t* w, uint8_t* out, int64_t n) {
     int64_t t = 0;
-    for (; t + 32 <= n; t += 32) {
-        uint32_t word;
-        std::memcpy(&word, reinterpret_cast<const uint8_t*>(w) + (t >> 3), 4);
-        const __m256i v = _mm256_shuffle_epi8(_mm256_set1_epi32(static_cast<int>(word)), shuffle);
-        const __m256i m = _mm256_cmpeq_epi8(_mm256_and_si256(v, bits), bits);
-        _mm256_storeu_si256(reinterpret_cast<__m256i*>(out + t), _mm256_and_si256(m, one));
-    }
+    for (; t + 32 <= n; t += 32) spread32(reinterpret_cast<const uint8_t*>(w) + (t >> 3), out + t);
     spread_from(w, out, t, n);
+}
+
+// The input rows are word padded. A vector extending beyond an output row
+// lands in the following rows, which we overwrite, never outside this block.
+template <int chunks, bool stream = false>
+SDIM_CHAIN_TARGET("avx2") SDIM_CHAIN_INLINE int64_t spread_vectors(const uint64_t* buf, int64_t stride,
+                                                                 uint8_t* out, int64_t n, int64_t rows) {
+    const int64_t count = chunks ? chunks : (n + 31) / 32;
+    int64_t s = 0;
+    for (const int64_t end = rows * n - 32 * count; s * n <= end; ++s) {
+        const auto* row = reinterpret_cast<const uint8_t*>(buf + s * stride);
+        uint8_t* dst = out + s * n;
+        int64_t k = 0;
+        for (; k + 4 <= count; k += 4)
+            for (int j = 0; j < 4; ++j) spread32<stream>(row + 4 * (k + j), dst + 32 * (k + j));
+        for (; k < count; ++k) spread32<stream>(row + 4 * k, dst + 32 * k);
+    }
+    return s;
+}
+
+SDIM_CHAIN_TARGET("avx2") void spread_rows_avx2(const uint64_t* buf, int64_t stride, uint8_t* out,
+                                               int64_t n, int64_t rows, bool stream = false) {
+    if (stream) {
+        if (!(n & 31) && !(reinterpret_cast<uintptr_t>(out) & 31)) {
+            spread_vectors<0, true>(buf, stride, out, n, rows);
+            return;
+        }
+        // Two rows with half-vector tails fill whole vectors together.
+        // Join the middle halves without reading across the input padding.
+        if ((n & 31) == 16 && !(reinterpret_cast<uintptr_t>(out) & 31)) {
+            const int64_t full = n - 16;
+            for (; rows >= 2; rows -= 2, buf += 2 * stride, out += 2 * n) {
+                const auto* a = reinterpret_cast<const uint8_t*>(buf);
+                const auto* b = reinterpret_cast<const uint8_t*>(buf + stride);
+                for (int64_t t = 0; t < full; t += 32) spread32<true>(a + (t >> 3), out + t);
+                uint8_t middle[4];
+                std::memcpy(middle, a + (full >> 3), 2);
+                std::memcpy(middle + 2, b, 2);
+                spread32<true>(middle, out + full);
+                for (int64_t t = 0; t < full; t += 32) spread32<true>(b + 2 + (t >> 3), out + n + 16 + t);
+            }
+        }
+        // All rows start and end on 8-byte boundaries. Stream the edges
+        // too, rather than mixing ordinary and streaming stores to a line.
+        for (int64_t s = 0; s < rows; ++s) {
+            const auto* src = reinterpret_cast<const uint8_t*>(buf + s * stride);
+            uint8_t* dst = out + s * n;
+            int64_t t = 0;
+            for (; t < n && (reinterpret_cast<uintptr_t>(dst + t) & 31); t += 8)
+                _mm_stream_si64(reinterpret_cast<long long*>(dst + t), spread8(src[t >> 3]));
+            for (; t + 32 <= n; t += 32) spread32<true>(src + (t >> 3), dst + t);
+            for (; t < n; t += 8)
+                _mm_stream_si64(reinterpret_cast<long long*>(dst + t), spread8(src[t >> 3]));
+        }
+        return;
+    }
+    int64_t s = 0;
+    if (n == 1) {
+        for (; s < rows; ++s) out[s] = buf[s * stride] & 1;
+        return;
+    }
+    if (n <= 8) {
+        if (n == 0) return;
+        for (const int64_t end = rows * n - 8; s * n <= end; ++s) {
+            const uint64_t v = spread8(buf[s * stride] & 255);
+            std::memcpy(out + s * n, &v, 8);
+        }
+    } else if (n <= 32) {
+        s = spread_vectors<1>(buf, stride, out, n, rows);
+    } else if (n <= 64) {
+        s = spread_vectors<2>(buf, stride, out, n, rows);
+    } else if (n <= 96) {
+        s = spread_vectors<3>(buf, stride, out, n, rows);
+    } else {
+        s = spread_vectors<0>(buf, stride, out, n, rows);
+    }
+    for (; s < rows; ++s) spread_avx2(buf + s * stride, out + s * n, n);
 }
 
 SDIM_CHAIN_TARGET("avx512f,avx512bw") void spread_avx512(const uint64_t* w, uint8_t* out, int64_t n) {
@@ -692,22 +773,29 @@ struct Out {
     int64_t itemsize = 1;
     bool packed = false;
     bool warm = false;    // every page of the outputs was touched before
-    bool stream = false;  // warm dense uint8 rows of kStreamBytes or more: det goes through `stage`
+    bool stream = false;  // warm dense uint8 rows of kStreamBytes or more
     uint8_t* stage = nullptr;
 };
 
 template <typename T>
 void write_values(const uint64_t* w, T* out, int64_t n) {
-    for (int64_t t = 0; t < n; ++t) out[t] = static_cast<T>((w[t >> 6] >> (t & 63)) & 1);
+    int64_t t = 0;
+    for (; t + 8 <= n; t += 8) {
+        const uint64_t bits = w[t >> 6] >> (t & 63);
+        for (int k = 0; k < 8; ++k) out[t + k] = static_cast<T>((bits >> k) & 1);
+    }
+    for (; t < n; ++t) out[t] = static_cast<T>((w[t >> 6] >> (t & 63)) & 1);
 }
 
-void write_dense_any(const uint64_t* w, uint8_t* out, int64_t n, int bytes) {
-    switch (bytes) {
-        case 2: return write_values(w, reinterpret_cast<uint16_t*>(out), n);
-        case 4: return write_values(w, reinterpret_cast<uint32_t*>(out), n);
-        case 8: return write_values(w, reinterpret_cast<uint64_t*>(out), n);
-        default: return write_values(w, out, n);
-    }
+// Dispatch once per output per block, rather than once per row.
+void write_dense_rows(const uint64_t* buf, int64_t stride, uint8_t* dst, int64_t n, int64_t n_rows, int64_t bytes) {
+    auto write = [&](auto* out) {
+        for (int64_t s = 0; s < n_rows; ++s)
+            write_values(buf + s * stride, out + s * n, n);
+    };
+    if (bytes == 2) return write(reinterpret_cast<uint16_t*>(dst));
+    if (bytes == 4) return write(reinterpret_cast<uint32_t*>(dst));
+    write(reinterpret_cast<uint64_t*>(dst));
 }
 
 // n bytes from src to dst, eight at a time (the last eight may overlap the ones before).
@@ -724,6 +812,12 @@ SDIM_CHAIN_INLINE void copy_bytes(uint8_t* dst, const uint8_t* src, int64_t n) {
 template <class L>
 SDIM_CHAIN_INLINE void rows_out_q2(const Plan& P, const uint64_t* buf, int64_t row0, int64_t n_rows, const Out& o) {
     const int64_t nd = P.nd, no = P.no, W = P.width;
+    const int64_t isz = o.itemsize;
+    if (isz != 1) {
+        write_dense_rows(buf, W, o.det + row0 * nd * isz, nd, n_rows, isz);
+        write_dense_rows(buf + P.dw, W, o.obs + row0 * no * isz, no, n_rows, isz);
+        return;
+    }
     if (o.packed) {
         const int64_t nbd = (nd + 7) >> 3, nbo = (no + 7) >> 3;
         // Narrow rows (1 to 8 bytes): one 8-byte store per row, whose bytes past the row fall in
@@ -732,7 +826,7 @@ SDIM_CHAIN_INLINE void rows_out_q2(const Plan& P, const uint64_t* buf, int64_t r
         auto narrow = [&](uint8_t* out, int64_t nb, int64_t word) {
             int64_t s = 0;
             if (nb >= 1 && nb <= 8)
-                for (const int64_t end = n_rows * nb - 8; s < n_rows && s * nb <= end; ++s)
+                for (const int64_t end = n_rows * nb - 8; s * nb <= end; ++s)
                     std::memcpy(out + s * nb, buf + s * W + word, 8);
             for (; s < n_rows; ++s)
                 copy_bytes(out + s * nb, reinterpret_cast<const uint8_t*>(buf + s * W + word), nb);
@@ -741,7 +835,15 @@ SDIM_CHAIN_INLINE void rows_out_q2(const Plan& P, const uint64_t* buf, int64_t r
         narrow(o.obs + row0 * nbo, nbo, P.dw);
         return;
     }
-    const int64_t isz = o.itemsize;
+#if SDIM_CHAIN_X86
+    if constexpr (L::vector_rows) {
+        uint8_t* det = o.det + row0 * nd;
+        spread_rows_avx2(buf, W, o.stage ? o.stage : det, nd, n_rows, o.stream && !o.stage);
+        spread_rows_avx2(buf + P.dw, W, o.obs + row0 * no, no, n_rows);
+        if (o.stage) L::stream_copy(det, o.stage, n_rows * nd);
+        return;
+    }
+#endif
     if (o.stream) {
         for (int64_t s = 0; s < n_rows; ++s) {
             const uint64_t* row = buf + s * W;
@@ -751,7 +853,7 @@ SDIM_CHAIN_INLINE void rows_out_q2(const Plan& P, const uint64_t* buf, int64_t r
         L::stream_copy(o.det + row0 * nd, o.stage, n_rows * nd);
         return;
     }
-    if (isz == 1) {
+    {
         // Rows of fewer than 64 values: each 8 values from a byte of the row by a multiply, as one
         // 8-byte store whose bytes past the row fall in the block's next rows, written after it.
         // The last rows, whose stores would pass the block's end, are spread exactly.
@@ -773,18 +875,6 @@ SDIM_CHAIN_INLINE void rows_out_q2(const Plan& P, const uint64_t* buf, int64_t r
         narrow(o.det + row0 * nd, nd, 0);
         narrow(o.obs + row0 * no, no, P.dw);
         return;
-    }
-    for (int64_t s = 0; s < n_rows; ++s) {
-        const uint64_t* row = buf + s * W;
-        uint8_t* drow = o.det + (row0 + s) * nd * isz;
-        uint8_t* orow = o.obs + (row0 + s) * no * isz;
-        if (isz == 1) {
-            L::spread(row, drow, nd);
-            L::spread(row + P.dw, orow, no);
-        } else {
-            write_dense_any(row, drow, nd, static_cast<int>(isz));
-            write_dense_any(row + P.dw, orow, no, static_cast<int>(isz));
-        }
     }
 }
 
@@ -824,9 +914,12 @@ SDIM_CHAIN_INLINE void walk_q2_t(const Plan& P, int64_t c_lo, int64_t c_hi, cons
     Out out = o;
     std::vector<uint8_t> stage;
     if (o.warm && !o.packed && o.itemsize == 1 && rows * (P.nd + P.no) >= kStreamBytes) {
-        stage.resize(static_cast<size_t>(kBlock * P.nd) + 64);
         out.stream = true;
-        out.stage = stage.data();
+        // Stream word-aligned rows directly. Overlapping tails still need staging.
+        if (!L::vector_rows || P.nd < 32 || (P.nd & 7) || (reinterpret_cast<uintptr_t>(o.det) & 7)) {
+            stage.resize(static_cast<size_t>(kBlock * P.nd) + 64);
+            out.stage = stage.data();
+        }
     }
     for (int64_t c = c_lo; c < c_hi; ++c) {
         const uint64_t* state = states + 4 * c;
@@ -1010,6 +1103,7 @@ SDIM_CHAIN_INLINE void walk_any_t(const Plan& P, int64_t c_lo, int64_t c_hi, con
 
 // The levels: what fills the skip stream, precomputes skips and spreads bits into bytes.
 struct LScalar {
+    static constexpr bool vector_rows = false;
     static SDIM_CHAIN_INLINE void fill(Lanes& l, uint64_t* r, double* ln, const Tables& g) { fill_scalar(l, r, ln, g); }
     static SDIM_CHAIN_INLINE void pre(const double* ln, int64_t* sk, int from, double inv, double total, double dmax) {
         pre_scalar(ln, sk, from, inv, total, dmax);
@@ -1026,6 +1120,7 @@ void walk_scalar(const Plan& P, int64_t c_lo, int64_t c_hi, const uint64_t* stat
 
 #if SDIM_CHAIN_X86
 struct LAvx2 {
+    static constexpr bool vector_rows = true;
     static SDIM_CHAIN_INLINE void fill(Lanes& l, uint64_t* r, double* ln, const Tables& g) { fill_avx2(l, r, ln, g); }
     static SDIM_CHAIN_INLINE void pre(const double* ln, int64_t* sk, int from, double inv, double total, double dmax) {
         pre_avx2(ln, sk, from, inv, total, dmax);
@@ -1037,6 +1132,7 @@ struct LAvx2 {
 };
 
 struct LAvx512 {
+    static constexpr bool vector_rows = false;
     static SDIM_CHAIN_INLINE void fill(Lanes& l, uint64_t* r, double* ln, const Tables& g) { fill_avx512(l, r, ln, g); }
     static SDIM_CHAIN_INLINE void pre(const double* ln, int64_t* sk, int from, double inv, double total, double dmax) {
         pre_avx512(ln, sk, from, inv, total, dmax);
