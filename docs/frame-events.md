@@ -40,9 +40,11 @@ Tables always use first events here, also those that have rates. A forward run t
 
 A tile has $T$ shots, a power of two from 64 to 1024. It is the smallest one with $T \sum_g \lambda_g \ge 256$, and 1024 if there is none. A source with one event in every shot counts as $\lambda_g = 1$. So a large circuit has short tiles, and its first shot does not pay for 1024.
 
-The sources have a form (flip, phase, one-qudit uniform, two-qudit uniform, then the first events by the number of value words) and a rate class, the integer $e$ with $2^{e-1} < \lambda \le 2^e$. Sources with one event in every shot have a class of their own. The sources of one form and class, in circuit order, are cut into blocks. A new block starts when the block would have more than $2^{20}/T$ sources, or when $k \lambda_{\max} T$ would pass $2^{14}$ events. Here $k$ is the number of its sources and $\lambda_{\max}$ their largest rate. A source with one event in every shot is a block of its own. The $B$ blocks are numbered by form, then class from the largest rate down, then circuit order.
+The sources have a form (flip, phase, one-qudit uniform, two-qudit uniform, then the first events by the number of value words) and a rate class, the integer $e$ with $2^{e-1} < \lambda \le 2^e$. Sources with one event in every shot have a class of their own. $\lambda_{\max}$ is the largest rate of the form and class in the whole circuit. The sources of one form and class, in circuit order, are cut into blocks of $K$ sources, and the last block can have fewer. $K$ is the smaller of $2^{20}/T$ and $\lfloor 2^{14} / (T \lambda_{\max}) \rfloor$, and at least 1. A source with one event in every shot is a block of its own. The $B$ blocks are numbered by form, then class from the largest rate down with one event in every shot first, then circuit order.
 
 This needs one pass over the noise gates, and no sort and no alias table.
+
+In a circuit with loops each count grows by the same number in every round of a loop. So the number of a source in its form and class gives its round and its place in the loop body with one division, and so does the number of a record in rule 5. The limits of the blocks are multiples of $K$, and $K$ and $T$ follow from sums over the loop bodies. Nothing has to be written out.
 
 **Lemma 7 (thinning).** Let a block have $k$ sources and $\lambda_{\max} \ge \lambda_i$. Draw $N$ candidates from the Poisson law with mean $T k \lambda_{\max}$. Give each a uniform shot and a uniform source $i$, and keep it with probability $\lambda_i / \lambda_{\max}$, all independent. Then the numbers of kept candidates of source $i$ in shot $s$ are independent Poisson numbers with means $\lambda_i$.
 
@@ -61,7 +63,7 @@ The count, the groups of batches, the shot in the low bits of the 16-bit field a
 - The source is $i = \lfloor x k / 2^{64} \rfloor$, in the order of the block.
 - The candidate is kept if $xk \bmod 2^{64} < \lfloor 2^{64} \lambda_i / \lambda_{\max} \rfloor$, or if $\lambda_i = \lambda_{\max}$.
 
-Each pair of a source and "kept" has its probability within $2^{-63}$ of the exact one.
+Each pair of a source and "kept" has its probability within $2^{-63}$ of the exact one. Here $k$ is the number of sources of the block.
 
 | Form | Value words | Pauli of the event |
 |---|---|---|
@@ -76,7 +78,7 @@ A first event counts only if no kept candidate with a smaller number in the same
 
 ## 5. Fills
 
-Fills are numbered in circuit order without looking at the gates between them. Qudit $i$ has fill $i$ for its Z part at the start. Record $r$ has fill $n + r$. It replaces the Z part after `M` and `RESET`, and the X part after `M_X`. Every record has its fill, also where it can reach nothing.
+Fills are numbered in circuit order without looking at the gates between them. The n qudits have the fills 0 to n - 1 for their Z parts at the start. After them each `M`, `M_X` and `RESET` of a qudit has one fill, numbered in the order of the source circuits, before any pass joins or removes operations. A `RESET` counts here, although it leaves no record for `rec[k]`. This is the numbering of the columns of `Program.sample_measurements`. The fill replaces the Z part after `M` and `RESET`, and the X part after `M_X`. Every one of these operations has its fill, also where it can reach nothing. No other operation has one.
 
 A fill block has 1024 fills. In it, fill $f$ has the values of the 64 shots $64u .. 64u + 63$ of the tile as follows.
 
@@ -92,6 +94,7 @@ A run that asks for detectors can leave out all fills once it knows that none re
 - `shots` never plays a part in a rule above. The direction can therefore depend on it, and on nothing else but the circuit and q.
 - A call takes its seed from NumPy's global generator, with the one draw that it makes today.
 - Detectors are shifts from the reference shot, so their values do not need it.
+- The call takes one draw of 64 bits from `random`. The reference shot runs from that number when `measurement_results` or `stabilizer_tableau` is read, or at once if the call returns records. It is the shot of the circuits as they were at the call.
 
 ## Cost
 
