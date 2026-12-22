@@ -1,0 +1,306 @@
+"""
+The law of noise events (sdim/_poisson_rates.py, docs/noise-events.md).
+
+Every circuit below has two Bell pairs whose four detectors read the X and Z part of a Pauli on each of two
+qudits, so its law shows a channel completely. The law of the events is worked out here from the
+rates alone and compared with the exact laws of tests/_law.py, which know nothing about events.
+"""
+
+import itertools
+import math
+from fractions import Fraction
+
+import mpmath
+import numpy as np
+import pytest
+
+from . import _law
+from sdim import Circuit
+from sdim import _poisson_rates as rates
+from sdim.dem import DetectorErrorModel, ErrorMechanism, PauliTable, _class_split
+from sdim.pauli_channel import STAR
+
+UNIT = 2.0 ** -rates.RATE_BITS
+
+
+def _circuit(q, *noise):
+    """Two Bell pairs on (0, 1) and (2, 3), noise on 0 and 2, and a detector for each exponent."""
+    circuit = Circuit(4, q)
+    circuit.add_gate("RESET", [0, 1, 2, 3])
+    for a in (0, 2):
+        circuit.add_gate("H", a)
+        circuit.add_gate("CNOT", a, a + 1)
+    for name, qudits, params in noise:
+        circuit.add_gate(name, *qudits, **params)
+    for a in (0, 2):
+        circuit.add_gate("CNOT_INV", a, a + 1)
+        circuit.add_gate("H_INV", a)
+    circuit.add_gate("M", [0, 1, 2, 3])
+    for k in range(4):
+        circuit.add_gate("DETECTOR", expr=f"rec[{k - 4}]")
+    return circuit
+
+
+def _noises(q):
+    n1, n2 = (0,), (0, 2)
+    both = {(a, b): 0.001 * (1 + a) + 0.002 * b for a, b in itertools.product(range(q), repeat=2) if a or b}
+    distribution = [0.0] * q ** 4
+    distribution[1], distribution[q + 1], distribution[q ** 3] = 0.01, 0.002, 0.03
+    distribution[0] = 1.0 - sum(distribution)
+    out = {
+        "depolarizing one": [("N1", n1, dict(noise_channel="d", prob=0.05))],
+        "flip": [("N1", n1, dict(noise_channel="f", prob=0.1))],
+        "phase": [("N1", n1, dict(noise_channel="p", prob=0.2))],
+        "flip near full mixing": [("N1", n1, dict(noise_channel="f", prob=(q - 1) / q - 1e-9))],
+        "depolarizing two": [("N2", n2, dict(prob=0.03))],
+        "classes": [("N1", n1, dict(pauli_probs={"X*": 0.01, "Z*": 0.02, "X*Z*": 0.003}))],
+        "classes two": [("N2", n2, dict(pauli_probs={"Z*,I": 0.02, "I,Z*": 0.03, "Z*,Z*": 0.01}))],
+        "one Pauli": [("N1", n1, dict(pauli_probs={"X": 0.1}))],
+        "two Paulis": [("N1", n1, dict(pauli_probs={"X": 0.01, "Z": 0.1}))],
+        "every Pauli": [("N1", n1, dict(pauli_probs=both))],
+        "two-qudit table": [("N2", n2, dict(pauli_probs={"X,Z": 0.3, "I,X": 0.05}))],
+        "prob_dist": [("N2", n2, dict(prob_dist=distribution))],
+        "full table": [("N1", n1, dict(pauli_probs={"X": 0.25, "Z": 0.75}))],
+        "several": [("N1", n1, dict(noise_channel="d", prob=0.05)), ("N1", n1, dict(noise_channel="f", prob=0.1)),
+                    ("N1", (2,), dict(pauli_probs={"X": 0.1, "XZ": 0.02})), ("N2", n2, dict(prob=0.03)),
+                    ("N1", (2,), dict(noise_channel="p", prob=0.01)), ("N1", n1, dict(noise_channel="f", prob=0.02))],
+    }
+    return out
+
+
+def _model(q, noise):
+    circuit = _circuit(q, *noise)
+    return circuit, DetectorErrorModel.from_circuit(circuit)
+
+
+def _elements(source, q, n):
+    """What one event adds, as {shift: probability}."""
+    def vector(row, factor=1):
+        shift = [0] * n
+        for target, value in row:
+            shift[target] = factor * value % q
+        return tuple(shift)
+
+    if source.kind == rates.FIXED:
+        return {vector(source.rows[0]): Fraction(1)}
+    if source.kind == rates.LINE:
+        return {vector(source.rows[0], a): Fraction(1, q - 1) for a in range(1, q)}
+    if source.kind == rates.ONCE:
+        return {vector(row): Fraction(w, sum(source.weights)) for row, w in zip(source.rows, source.weights)}
+    out = {}
+    for factors in itertools.product(range(q), repeat=len(source.rows)):
+        shift = tuple(sum(v) % q for v in zip(*(vector(row, a) for row, a in zip(source.rows, factors))))
+        out[shift] = out.get(shift, 0) + Fraction(1, q ** len(source.rows))
+    return out
+
+
+def _shifted_sum(law, elements):
+    return sum(float(p) * np.roll(law, shift, axis=tuple(range(law.ndim))) for shift, p in elements.items())
+
+
+def _event_law(sources, q, n):
+    """The law of the events: for every source the sum over its number of events, term by term."""
+    law = np.zeros((q,) * n)
+    law[(0,) * n] = 1.0
+    for source in sources:
+        elements = _elements(source, q, n)
+        if source.rate is None:
+            law = _shifted_sum(law, elements)
+            continue
+        mean = source.rate * UNIT
+        if source.kind == rates.ONCE:
+            law = math.exp(-mean) * law - math.expm1(-mean) * _shifted_sum(law, elements)
+            continue
+        weight, term, total, k = math.exp(-mean), law, 0.0, 0
+        while k < 10 + 12 * mean or weight > 1e-20:
+            total = total + weight * term
+            k += 1
+            weight *= mean / k
+            term = _shifted_sum(term, elements)
+        law = total
+    return law
+
+
+NOISES = list(_noises(2))
+
+
+@pytest.mark.parametrize("q", [2, 3, 5])
+@pytest.mark.parametrize("name", NOISES)
+def test_events_have_the_law_of_the_channel(q, name):
+    circuit, dem = _model(q, _noises(q)[name])
+    law = _event_law(rates.event_sources(dem), q, 4)
+    # The first law reads the circuit and the second one the model.
+    assert np.abs(law - _law.circuit_law(circuit)).max() < 1e-12
+    assert np.abs(law - _law.dem_law(dem)).max() < 1e-12
+
+
+@pytest.mark.parametrize("q", [2, 3, 5])
+@pytest.mark.parametrize("name", NOISES)
+def test_rates_are_exact_to_35_digits(q, name):
+    """Every character of the event law, from the integer rates, against the exact one of the model."""
+    _, dem = _model(q, _noises(q)[name])
+    sources = [(s, _elements(s, q, 4)) for s in rates.event_sources(dem)]
+    channels = []
+    for m in dem.mechanisms:
+        rows = [tuple(g.get(t, 0) for t in range(4)) for g in m.generators]
+        if m.table is None:
+            choices = [(Fraction(m.probability) / q ** len(rows), a) for a in itertools.product(range(q), repeat=len(rows))]
+        else:
+            choices = list(zip(map(Fraction, m.table.probabilities.tolist()), m.table.coefficients.tolist()))
+        shifts = {}
+        for p, a in choices:
+            shift = tuple(sum(x * r[t] for x, r in zip(a, rows)) % q for t in range(4))
+            shifts[shift] = shifts.get(shift, 0) + p
+        channels.append(shifts)
+    with mpmath.workdps(50):
+        roots = [mpmath.expjpi(mpmath.mpf(2 * k) / q) if q > 2 else mpmath.mpf((-1) ** k) for k in range(q)]
+
+        def transform(elements, c):
+            by_phase = [Fraction(0)] * q
+            for shift, p in elements.items():
+                by_phase[sum(x * y for x, y in zip(shift, c)) % q] += p
+            return mpmath.fsum(mpmath.mpf(p.numerator) / p.denominator * r for p, r in zip(by_phase, roots))
+
+        for c in itertools.islice(itertools.product(range(q), repeat=4), 0, None, 1 if q < 5 else 13):
+            exact = mpmath.mpf(1)
+            for shifts in channels:
+                p = sum(shifts.values())
+                exact *= 1 - mpmath.mpf(p.numerator) / p.denominator + transform(shifts, c)
+            events = mpmath.mpf(1)
+            for source, elements in sources:
+                f = transform(elements, c)
+                if source.rate is None:
+                    events *= f
+                elif source.kind == rates.ONCE:
+                    keep = mpmath.exp(-mpmath.ldexp(source.rate, -rates.RATE_BITS))
+                    events *= keep + (1 - keep) * f
+                else:
+                    events *= mpmath.exp(-mpmath.ldexp(source.rate, -rates.RATE_BITS) * (1 - f))
+            assert abs(exact - events) < mpmath.mpf(10) ** -35
+
+
+@pytest.mark.parametrize("q", [2, 3, 5])
+def test_events_of_a_tile_are_independent_between_shots(q):
+    """
+    A Poisson number of events for three shots together, each thrown on a uniform shot, gives three
+    independent shots with the right law.
+    """
+    sources = [rates.Source(rates.LINE, 0, (((0, 1),),)), rates.Source(rates.SPAN, 0, (((0, 1),),))]
+    means, shots = [0.3, 0.2], 3
+    event = {}
+    for source, mean in zip(sources, means):
+        for shift, p in _elements(source, q, 1).items():
+            for shot in range(shots):
+                where = tuple(shift[0] if s == shot else 0 for s in range(shots))
+                event[where] = event.get(where, 0.0) + float(p) * mean / sum(means) / shots
+    total = shots * sum(means)
+    term = np.zeros((q,) * shots)
+    term[(0,) * shots] = 1.0
+    joint, weight = 0.0, math.exp(-total)
+    for k in range(1, 60):
+        joint = joint + weight * term
+        weight *= total / k
+        term = _shifted_sum(term, event)
+    one = _event_law([s._replace(rate=int(m / UNIT)) for s, m in zip(sources, means)], q, 1)
+    assert np.abs(joint - np.einsum("a,b,c->abc", one, one, one)).max() < 1e-13
+
+
+def test_closed_forms():
+    with mpmath.workdps(60):
+        for q, m, p in itertools.product([2, 3, 5, 7, 65537, 2147483629], [1, 2, 4], [1e-300, 1e-9, 0.001, 0.3]):
+            size = q ** m
+            pi = p / (1.0 - 1 / size)
+            expected = mpmath.floor(-mpmath.log1p(-mpmath.mpf(pi)) * 2 ** rates.RATE_BITS)
+            assert rates.subgroup_rate(pi) == expected
+        top = 1.0 - 2.0 ** -53
+        assert rates.subgroup_rate(top) == mpmath.floor(53 * mpmath.log(2) * 2 ** rates.RATE_BITS)
+    assert rates.subgroup_rate(0.0) == 0
+    assert rates.subgroup_rate(1.0) is None
+    for bad in (-1e-9, 1.0000001, math.nan):
+        with pytest.raises(ValueError):
+            rates.subgroup_rate(bad)
+
+
+def test_the_slow_logarithm_agrees():
+    rng = np.random.default_rng(1)
+    for p in rng.random(200).tolist() + [1e-18, 1e-40, 0.5]:
+        n, d = p.as_integer_ratio()
+        assert rates._neg_log_slow(d - n, d) == rates.neg_log_ratio(d - n, d)
+
+
+def test_class_keys_give_the_rates_of_the_split():
+    """At any q a class channel has the rates of its subgroups, with no loop over residues."""
+    star = {(STAR, 0): 0.01, (0, STAR): 0.02, (STAR, STAR): 0.003}
+    for q in (3, 5, 65537, 2147483629):
+        circuit = _circuit(q, ("N1", (0,), dict(pauli_probs={"X*": 0.01, "Z*": 0.02, "X*Z*": 0.003})))
+        sources = rates.event_sources(DetectorErrorModel.from_circuit(circuit))
+        expected = sorted(rates.subgroup_rate(pi) for _, pi in _class_split(star, q, 1, "N1"))
+        got = sorted(s.rate if s.kind == rates.SPAN else -(-s.rate * q // (q - 1)) for s in sources)
+        assert len(got) == 3 and all(abs(a - b) <= 2 for a, b in zip(got, expected))
+
+
+# --------------------------------------------------------------------------
+# Channels without a rate
+
+def _channel_rates(probabilities, q):
+    """
+    The rates of a channel on Z_q^k from the principal logarithms of its Fourier transform, in floating point:
+    the general formula of the note.
+    """
+    values = np.fft.fftn(probabilities)
+    return np.fft.ifftn(np.log(values)).real
+
+
+@pytest.mark.parametrize("q", [3, 5, 7])
+def test_a_single_pauli_has_a_negative_rate_above_two(q):
+    channel = np.zeros(q)
+    channel[0], channel[1] = 0.9, 0.1
+    assert _channel_rates(channel, q)[2] < -0.005
+
+
+def test_a_single_pauli_has_a_rate_at_two():
+    found = rates.qubit_channel_rates([Fraction(9, 10), Fraction(1, 10)])
+    assert found[1] * UNIT == pytest.approx(-0.5 * math.log1p(-0.2), rel=1e-15)
+    assert rates.qubit_channel_rates([Fraction(1, 2), Fraction(1, 2)]) is None
+    assert rates.qubit_channel_rates([Fraction(1, 10), Fraction(9, 10)]) is None
+
+
+def test_independent_flips_written_as_a_table_have_no_joint_rate():
+    x, z = Fraction(1, 8), Fraction(1, 16)
+    table = [(1 - x) * (1 - z), x * (1 - z), (1 - x) * z, x * z]
+    found = rates.qubit_channel_rates(table)
+    assert found[3] == 0 and found[1] > found[2] > 0
+    table[3] -= Fraction(1, 2 ** 60)
+    table[0] += Fraction(1, 2 ** 60)
+    assert rates.qubit_channel_rates(table) is None
+
+
+def test_equal_effects_are_merged():
+    q = 5
+    dem = DetectorErrorModel(q, 2, 0, [
+        ErrorMechanism(0.1, [{0: 1, 1: 2}]), ErrorMechanism(0.2, [{0: 3, 1: 1}]),      # one line
+        ErrorMechanism(0.1, [{0: 1}, {1: 1}]), ErrorMechanism(0.1, [{0: 1, 1: 1}, {1: 4}]),    # one plane
+        ErrorMechanism(0.1, [{0: 1}, {0: 2}]), ErrorMechanism(0.3, [{}]), ErrorMechanism(0.0, [{1: 1}]),
+        ErrorMechanism(1.0, [{1: 1}]), ErrorMechanism(1.0, [{1: 1}])])
+    sources = rates.event_sources(dem)
+    assert [s.kind for s in sources] == [rates.LINE, rates.SPAN, rates.LINE, rates.SPAN, rates.SPAN]
+    assert [s.rate is None for s in sources] == [False, False, False, True, True]
+    assert sources[1].rate == 2 * rates.subgroup_rate(0.1)
+    assert sources[0].rate == rates.subgroup_rate(0.1) * 4 // 5 + rates.subgroup_rate(0.2) * 4 // 5
+    law = _event_law(sources, q, 2)
+    assert np.abs(law - _law.dem_law(dem)).max() < 1e-13
+
+
+def test_a_table_above_one_is_refused():
+    table = PauliTable(2, [(1, 0), (0, 1)], [0.6, 0.6])
+    dem = DetectorErrorModel(3, 2, 0, [ErrorMechanism(1.2, [{0: 1}, {1: 1}], table=table)])
+    with pytest.raises(ValueError, match="more than 1"):
+        rates.event_sources(dem)
+
+
+@pytest.mark.parametrize("q", [2, 3, 5, 7, 65537, 2147483629])
+def test_the_number_of_sources_does_not_grow_with_q(q):
+    noise = [("N1", (0,), dict(noise_channel="d", prob=0.05)), ("N2", (0, 2), dict(prob=0.03)),
+             ("N1", (2,), dict(noise_channel="f", prob=0.1)), ("N1", (2,), dict(pauli_probs={"X": 0.1}))]
+    sources = rates.event_sources(DetectorErrorModel.from_circuit(_circuit(q, *noise)))
+    assert len(sources) == (15 if q == 2 else 4)
