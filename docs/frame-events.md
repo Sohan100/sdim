@@ -68,6 +68,7 @@ Each pair of a source and "kept" has its probability within $2^{-63}$ of the exa
 | Form | Value words | Pauli of the event |
 |---|---|---|
 | Flip, phase | 0 at q = 2, else 1 | $a = 1 + \lfloor x (q-1) / 2^{64} \rfloor$ on X or Z |
+| The same with one event in every shot | the same | uniform with zero included: bit 12 of the field at q = 2, else $\lfloor x q / 2^{64} \rfloor$ |
 | Uniform, $r$ coefficients | 0 at q = 2, else $\lceil r/m \rceil$ | $(x_1, z_1, x_2, z_2)$ from the field at q = 2, else the digits of the words |
 | First event, uniform | $1 + r$ | the first coefficient that is not 0, then the values, see below |
 | First event, table | 1 plus the number of stars, at q = 2 only 1 | the row that $x$ picks from the choice table of the gate, then $1 + \lfloor x'(q-1)/2^{64} \rfloor$ for each star of a class key |
