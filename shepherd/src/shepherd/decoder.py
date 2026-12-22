@@ -15,16 +15,21 @@ if TYPE_CHECKING:
 
 
 def checked_sparse_rows(shot_ptr, detectors, values, num_detectors, dimension):
-    """Check a batch of sparse syndromes and return its three contiguous int64 arrays."""
+    """Return contiguous int64 arrays, accepting whole-number floats that fit in int64."""
     # Check before casting. ascontiguousarray promotes scalars to 1-D and
     # casting fractional indices silently changes which detector fired.
     ptr, idx, val = np.asarray(shot_ptr), np.asarray(detectors), np.asarray(values)
     if ptr.ndim != 1 or idx.ndim != 1 or val.ndim != 1:
         raise ValueError("shot_ptr, detectors and values must be 1-D")
-    # Empty Python lists have a floating dtype by default.
-    if (ptr.dtype.kind not in "iu" or (idx.size and idx.dtype.kind not in "iu")
-            or (val.size and val.dtype.kind not in "biu")):
-        raise ValueError("shot_ptr, detectors and values must contain integers")
+    # Older callers pass whole numbers in floating arrays. Check finiteness
+    # and int64 bounds before casting, including for float32 and float16.
+    for array, kinds in ((ptr, "iu"), (idx, "iu"), (val, "biu")):
+        if array.dtype.kind in kinds or not array.size:
+            continue
+        if (array.dtype.kind != "f" or not np.isfinite(array).all()
+                or not np.equal(array, np.trunc(array)).all()
+                or int(array.min()) < -(2**63) or int(array.max()) >= 2**63):
+            raise ValueError("shot_ptr, detectors and values must contain integers")
     ptr = np.ascontiguousarray(ptr, dtype=np.int64)
     idx = np.ascontiguousarray(idx, dtype=np.int64)
     # Large unsigned values can change residue when cast to signed int64.

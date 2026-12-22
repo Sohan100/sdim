@@ -8,6 +8,7 @@ pytest.importorskip("pymatching")
 
 from sdim.dem import DetectorErrorModel, SparseDetectors
 from shepherd import worker
+from shepherd.decoder import Decoder
 from shepherd.decoders import pymatching_binarized_qudit_syndromes as matching
 from test_collect import repetition_circuit
 from test_pymatching_lift import hand_built, hand_built_faults
@@ -73,6 +74,41 @@ def test_sparse_qubits_need_no_dense_rows(monkeypatch):
 def test_bad_sparse_input(ptr, idx, val):
     with pytest.raises(ValueError):
         hand_built("repetition", 2, 5).decode_shots_sparse(ptr, idx, val)
+
+
+@pytest.mark.parametrize("name", ["union_find", "pymatching"])
+@pytest.mark.parametrize("q", [2, 3, 5])
+def test_sparse_input_types_on_nonempty_model(name, q):
+    dem = DetectorErrorModel.from_circuit(repetition_circuit(d=q, p=0.08))
+    decoder = Decoder.create(name).compile_decoder_for_dem(dem)
+    dense, _ = dem.compile_sampler(123, dtype="auto").sample(400)
+    expected = decoder.decode_shots(dense)
+    assert expected.any()
+    rows = worker._sparse_rows(dense)
+    ptr, idx, val = rows.offsets, rows.detector_index, rows.value
+    for args in ((ptr, idx, val), (ptr.tolist(), idx.tolist(), val.tolist()),
+                 (ptr.astype(np.int32), idx.astype(np.uint8), val.astype(np.uint8))):
+        np.testing.assert_array_equal(decoder.decode_shots_sparse(*args), expected)
+
+    # Boolean values lose the distinction between nonzero residues for q > 2.
+    binary = decoder.decode_shots(dense.astype(bool))
+    assert binary.any()
+    np.testing.assert_array_equal(decoder.decode_shots_sparse(ptr, idx, val.astype(bool)), binary)
+
+    # Shift each value by the largest multiple of q that leaves room for q - 1.
+    shift = np.uint64(((2**64 - q) // q) * q)
+    np.testing.assert_array_equal(decoder.decode_shots_sparse(ptr, idx, val.astype(np.uint64) + shift), expected)
+
+    floats = [rows.offsets * 1.0, rows.detector_index.astype(np.float32), rows.value.astype(float) - q]
+    np.testing.assert_array_equal(decoder.decode_shots_sparse(*floats), expected)
+    np.testing.assert_array_equal(decoder.decode_shots_sparse(floats[0], rows.detector_index, rows.value), expected)
+    for array in floats:
+        first = array[0]
+        for bad in (0.5, np.nan, np.inf, -np.inf, float(2**63), -float(2**64)):
+            array[0] = bad
+            with pytest.raises(ValueError):
+                decoder.decode_shots_sparse(*floats)
+        array[0] = first
 
 
 @pytest.mark.parametrize("passes", [1, 4])
