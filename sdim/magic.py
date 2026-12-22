@@ -848,7 +848,7 @@ class _Sweep:
         return (d, n_qudits, gid, qa, qb, mul_a, mul_inv, instruction, t_qudit, t_sign, t_instr, t_source, t_parent,
                 noise, None, len(dets), len(obs), dets + obs, det_labels, obs_labels)
 
-    def __init__(self, circuit: Circuit, merge: bool = False, fires=frozenset(), across=frozenset(),
+    def __init__(self, circuit: Circuit, merge: bool = False, fires=frozenset(), across=frozenset(), frame=None,
                  written: tuple | None = None, records: tuple | None = None):
         # `written` is the `_parse` of the circuit, when the caller has it: the retry with merging
         # starts from the op list of the sweep as written.
@@ -864,7 +864,7 @@ class _Sweep:
             if type(noise) is np.ndarray:
                 noise = [tuple(gate) for gate in noise.tolist()]
             merged = _merge(circuit, gid, qa, qb, mul_a, mul_inv, instruction, t_qudit, t_sign, t_instr, t_source,
-                            noise, d, n_qudits, fires, across)
+                            noise, d, n_qudits, fires, across, frame)
             gid, qa, qb, mul_a, mul_inv, instruction = merged[:6]
             t_qudit, t_sign, t_instr, t_source, t_parent, noise = merged[6:12]
             self.merge_report = merged.report
@@ -2146,7 +2146,8 @@ def _analysis_of(sweep: _Sweep, phase, img: tuple, zeta_kappa, target_phase, ref
 
 
 def _analyze(circuit: Circuit, compress: bool, check: bool = True, noise: bool = False, chains: bool = True,
-             merge: bool | None = False, fires=frozenset(), across=frozenset(), written: tuple | None = None):
+             merge: bool | None = False, fires=frozenset(), across=frozenset(), frame=None,
+             written: tuple | None = None):
     """
     `analyze` without the garbage collector pause. With `check=False` a circuit with random
     detectors or observables is not refused: its objects are returned, with c_j in place of
@@ -2164,9 +2165,10 @@ def _analyze(circuit: Circuit, compress: bool, check: bool = True, noise: bool =
     the sweep as written parsed. With `merge=None` it is refused as written, as before merging
     existed, for tests that compare with reference code that does not merge. `fires` holds the
     instruction indices of noise gates that keep two gates apart whatever their probability. The T
-    gates at the instructions `across` merge across them all the same (section 24.8).
+    gates at the instructions `across` merge across them all the same, and with a `frame` only where that
+    input frame commutes with their axis (section 24.8).
     """
-    sweep = _Sweep(circuit, merge=bool(merge), fires=fires, across=across, written=written)
+    sweep = _Sweep(circuit, merge=bool(merge), fires=fires, across=across, frame=frame, written=written)
     parsed = _read_noise(circuit, sweep) if noise else None
     d = sweep.dimension
     n_qudits = sweep.num_qudits
@@ -2211,7 +2213,7 @@ def _analyze(circuit: Circuit, compress: bool, check: bool = True, noise: bool =
     if len(clash):
         if merge is False:
             return _analyze(circuit, compress, check, noise, chains, merge=True, fires=fires, across=across,
-                            written=sweep.written)
+                            frame=frame, written=sweep.written)
         _refuse_noncommuting(circuit, sweep, ptr, tgt, n_real, n_axes, int(clash[0]))
     img_ptr = ptr[:n_axes + 1].copy()
     img_tgt = tgt[:end].copy()
