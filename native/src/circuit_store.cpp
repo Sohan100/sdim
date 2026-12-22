@@ -206,7 +206,22 @@ std::int64_t StoreWriter::param(PyObject* value) {
 
 // The bytes of a buffer from old_size on, after it has grown to old_size + added. A buffer that something
 // views cannot grow: a copy takes its place, and the view keeps the old one.
-char* StoreWriter::grow(Py_ssize_t offset, Py_ssize_t old_size, Py_ssize_t added) {
+inline char* StoreWriter::grow(Py_ssize_t offset, Py_ssize_t old_size, Py_ssize_t added) {
+    PyObject* buffer = store_slot(store_, offset);
+#if PY_VERSION_HEX < 0x030F0000
+    // With room for it and no view, the size is set as PyByteArray_Resize sets it.
+    auto* bytes = reinterpret_cast<PyByteArrayObject*>(buffer);
+    if (added < bytes->ob_alloc - old_size && bytes->ob_exports == 0 && bytes->ob_start == bytes->ob_bytes) {
+        const Py_ssize_t now = old_size + added;
+        Py_SET_SIZE(reinterpret_cast<PyVarObject*>(buffer), now);
+        bytes->ob_start[now] = '\0';
+        return bytes->ob_start + old_size;
+    }
+#endif
+    return grow_slowly(offset, old_size, added);
+}
+
+char* StoreWriter::grow_slowly(Py_ssize_t offset, Py_ssize_t old_size, Py_ssize_t added) {
     PyObject* buffer = store_slot(store_, offset);
     if (added > PY_SSIZE_T_MAX - old_size) {
         PyErr_NoMemory();

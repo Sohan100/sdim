@@ -140,6 +140,7 @@ public:
 
 private:
     char* grow(Py_ssize_t offset, Py_ssize_t old_size, Py_ssize_t added);
+    char* grow_slowly(Py_ssize_t offset, Py_ssize_t old_size, Py_ssize_t added);
     std::int64_t block(const std::int64_t* pairs, std::int64_t n);
     template <class Holds>
     std::int64_t recent_slot(std::int64_t head, std::int32_t gate, Holds holds) const;
