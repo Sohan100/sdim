@@ -186,10 +186,23 @@ struct Turn {
     }
 };
 
+// The law of the shots with one set of odd axes. The image is `shift` and the sum of the vectors row[j] whose
+// mask holds an odd number of the coins that are 1, where coin c is the c-th one the shot draws.
+struct OddLaw {
+    static constexpr int kRank = 8, kDraws = 32;
+    // In place of the rank: more than kDraws coins, more than kRank vectors, and vectors not made yet.
+    static constexpr int kNone = -1, kLong = -2, kLater = -3;
+    uint64_t odd[2]{};  // empty for no law
+    sdim_magic::Image shift;
+    int draws = 0, rank = 0;
+    std::array<uint32_t, kRank> mask;
+    std::array<sdim_magic::Image, kRank> row;
+};
+
 // The rotations of shots with several faults that came up lately. One thread uses it at a time. What it holds
 // changes the time of a shot, never its image or its draws.
 class TurnCache {
-    static constexpr size_t kPlaces = 4096, kSeen = 65536;
+    static constexpr size_t kPlaces = 4096, kSeen = 65536, kLaws = 65536;
     struct Place {
         Turn turn;
         int credit = 0;  // the misses it outlives
@@ -201,6 +214,23 @@ class TurnCache {
     bool off = false;
 
 public:
+    // The laws of the plan's OddMap, the last one of each place. The table grows with the laws it has to replace.
+    std::vector<OddLaw> laws = std::vector<OddLaw>(1024);
+    size_t fresh = 0;
+
+    template <typename Hash>
+    OddLaw& law(uint64_t hash, Hash&& hash_of) {
+        if (fresh > laws.size() && laws.size() < kLaws) [[unlikely]] {
+            std::vector<OddLaw> wide(4 * laws.size());
+            for (const OddLaw& l : laws)
+                if (l.odd[0] | l.odd[1]) wide[hash_of(l.odd) % wide.size()] = l;
+            laws = std::move(wide);
+            fresh = 0;
+        }
+        return laws[hash & (laws.size() - 1)];
+    }
+
+
     // The rotation, or null when the shot has to work it out.
     const Turn* find(const sdim_magic::Axes& axes, const EntryView& v, uint64_t hash) {
         if (off) return nullptr;
@@ -236,6 +266,207 @@ public:
     }
 };
 
+// For a chain of at most 128 positions in runs of one position, or of two positions of odd weight. The positions
+// where a shot is active, the odd axes and the signs are then linear in its faults, so an entry holds them for its
+// fault: its image with the signs of its active positions, and these positions in place of the values. Two active
+// positions of a run are no odd axis, and add the image of the run once more.
+struct OddMap {
+    bool fits = false;
+    uint64_t first[2]{};   // the first position of each chain
+    uint64_t second[2]{};  // the second position of each run of two
+    uint64_t turns[2]{};   // the first positions of the runs with an odd axis
+    std::array<sdim_magic::Image, 128> sign{}, img{};
+    std::array<uint64_t, 128> gauge{};
+
+    void read(const sdim_magic::Axes& axes) {
+        if (!axes.size || axes.size > 128) return;
+        for (int i = 0, chain = 0, run = 0; i < axes.size; ++i) {
+            const auto& a = axes.at[i];
+            const uint64_t bit = uint64_t{1} << (i & 63);
+            const int w = i >> 6;
+            if (i == chain) {
+                first[w] |= bit;
+                chain = a.chain_end;
+            }
+            const unsigned eta = (axes.prefix[i] - axes.prefix[i + 1]) & 3;
+            if (i < run) {
+                second[w] |= bit;
+            } else {
+                run = a.run_end;
+                if (run > i + 2) return;
+                if ((eta & 1) && a.img) turns[w] |= bit;
+            }
+            if (run == i + 2 || (second[w] & bit)) {
+                if (!(eta & 1)) return;
+            }
+            img[i] = a.img;
+            gauge[i] = a.gauge;
+            if (eta == 2 || ((eta & 1) && (((eta >> 1) ^ a.phase) & 1))) sign[i] = a.img;
+        }
+        fits = true;
+    }
+
+    // The positions where these values make a shot active.
+    void activate(const sdim_magic::Axes& axes, const uint64_t* value, uint64_t* active) const {
+        bool on = false;
+        active[0] = active[1] = 0;
+        for (int i = 0; i < axes.size; ++i) {
+            on = (on && !((first[i >> 6] >> (i & 63)) & 1)) != (((value[i >> 6] >> (i & 63)) & 1) != 0);
+            active[i >> 6] |= uint64_t{on} << (i & 63);
+        }
+    }
+
+    sdim_magic::Image signs(const uint64_t* active) const {
+        sdim_magic::Image out;
+        for (int w = 0; w < 2; ++w)
+            for (uint64_t v = active[w]; v; v &= v - 1) out ^= sign[64 * w + std::countr_zero(v)];
+        return out;
+    }
+
+    // The first positions of the runs that are odd, and the second positions of those with two active positions.
+    [[gnu::always_inline]] void split(const uint64_t* active, uint64_t* odd, uint64_t* both) const {
+        const uint64_t a = active[0], b = active[1], a2 = a & second[0], b2 = b & second[1];
+        odd[0] = (a ^ (a2 >> 1 | b2 << 63)) & turns[0];
+        odd[1] = (b ^ (b2 >> 1)) & turns[1];
+        both[0] = a2 & (a << 1);
+        both[1] = b2 & (b << 1 | a >> 63);
+    }
+
+    // The gauge columns whose coins a shot draws. Pieces of a run that a touched position separates draw as well.
+    uint64_t columns(const uint64_t* active, const uint64_t* touched) const {
+        uint64_t odd[2], both[2], seen = 0;
+        split(active, odd, both);
+        for (int w = 0; w < 2; ++w)
+            for (uint64_t v = odd[w] | (both[w] & touched[w]); v; v &= v - 1) seen |= gauge[64 * w + std::countr_zero(v)];
+        return seen;
+    }
+
+    // The shot that Shot::rotate takes, from the sums of its entries.
+    sdim_magic::Shot shot(const uint64_t* acc) const {
+        sdim_magic::Shot out;
+        const uint64_t a = acc[2], b = acc[3];
+        out.image = {{acc[0], acc[1]}};
+        out.image ^= signs(acc + 2);
+        out.value[0] = a ^ ((a << 1) & ~first[0]);
+        out.value[1] = b ^ ((b << 1 | a >> 63) & ~first[1]);
+        out.touched[0] = acc[4];
+        out.touched[1] = acc[5];
+        return out;
+    }
+
+    // Sets the shift and the number of coins of a set of odd axes, and leaves the vectors for reduce. Most sets come
+    // up once, and `once` gives the image of that shot without them.
+    template <int Level>
+    void start(const sdim_magic::Axes& axes, const uint64_t* odd, OddLaw& law) const {
+#if SDIM_WALK_X86
+        if constexpr (Level >= kLevelAvx2) return start_avx2(axes, odd, law);
+#endif
+        start_body(axes, odd, law);
+    }
+
+    template <int Level>
+    void reduce(OddLaw& law) const {
+#if SDIM_WALK_X86
+        if constexpr (Level >= kLevelAvx2) return reduce_avx2(law);
+#endif
+        reduce_body(law);
+    }
+
+    // The sum of the images of the odd axes whose gauge row holds an odd number of the coins that are 1.
+    template <int Level>
+    sdim_magic::Image once(const OddLaw& law, uint32_t coins) const {
+#if SDIM_WALK_X86
+        if constexpr (Level >= kLevelAvx2) return once_avx2(law, coins);
+#endif
+        return once_body(law, coins);
+    }
+
+#if SDIM_WALK_X86
+    SDIM_WALK_TARGET("avx2,popcnt") SDIM_WALK_FLATTEN
+    void start_avx2(const sdim_magic::Axes& axes, const uint64_t* odd, OddLaw& law) const { start_body(axes, odd, law); }
+    SDIM_WALK_TARGET("avx2,popcnt") SDIM_WALK_FLATTEN
+    void reduce_avx2(OddLaw& law) const { reduce_body(law); }
+    SDIM_WALK_TARGET("avx2,popcnt") SDIM_WALK_FLATTEN
+    sdim_magic::Image once_avx2(const OddLaw& law, uint32_t coins) const { return once_body(law, coins); }
+#endif
+
+    void start_body(const sdim_magic::Axes& axes, const uint64_t* odd, OddLaw& law) const {
+        const sdim_magic::Axis* terms[128];
+        uint64_t seen = 0;
+        int n = 0;
+        for (int w = 0; w < 2; ++w)
+            for (uint64_t v = odd[w]; v; v &= v - 1) {
+                terms[n] = &axes.at[64 * w + std::countr_zero(v)];
+                seen |= terms[n++]->gauge;
+            }
+        law.odd[0] = odd[0];
+        law.odd[1] = odd[1];
+        law.draws = std::popcount(seen);
+        law.rank = law.draws > OddLaw::kDraws ? OddLaw::kNone : OddLaw::kLater;
+        law.shift = n <= 32 && !(seen >> 32) ? sdim_magic::correction_of_word(terms, n) : sdim_magic::correction(terms, n);
+    }
+
+    // Calls f(i, columns) for each odd axis i, with the gauge columns that no earlier one has.
+    template <typename F>
+    void each(const OddLaw& law, F&& f) const {
+        uint64_t seen = 0;
+        for (int w = 0; w < 2; ++w)
+            for (uint64_t v = law.odd[w]; v; v &= v - 1) {
+                const int i = 64 * w + std::countr_zero(v);
+                f(i, gauge[i] & ~seen);
+                seen |= gauge[i];
+            }
+    }
+
+    sdim_magic::Image once_body(const OddLaw& law, uint32_t coins) const {
+        sdim_magic::Image out;
+        uint64_t ones = 0;  // the columns whose coin is 1
+        each(law, [&](int i, uint64_t columns) {
+            for (; columns; columns &= columns - 1, coins >>= 1) ones |= (columns & -columns) & (uint64_t{0} - (coins & 1));
+            const uint64_t on = uint64_t{0} - (std::popcount(gauge[i] & ones) & 1);
+            out.word[0] ^= img[i].word[0] & on;
+            out.word[1] ^= img[i].word[1] & on;
+        });
+        return out;
+    }
+
+    void reduce_body(OddLaw& law) const {
+        std::array<sdim_magic::Image, 64> sum{};
+        std::array<uint8_t, OddLaw::kDraws> order;
+        int n = 0;
+        each(law, [&](int i, uint64_t columns) {
+            for (; columns; columns &= columns - 1) order[n++] = static_cast<uint8_t>(std::countr_zero(columns));
+            for (uint64_t c = gauge[i]; c; c &= c - 1) sum[std::countr_zero(c)] ^= img[i];
+        });
+        std::array<sdim_magic::Image, OddLaw::kDraws> column;
+        for (int c = 0; c < n; ++c) column[c] = sum[order[c]];
+        law.rank = 0;
+        for (int c = 0; c < n; ++c) {
+            const sdim_magic::Image v = column[c];
+            if (!v) continue;
+            if (law.rank == OddLaw::kRank) {
+                law.rank = OddLaw::kLong;
+                return;
+            }
+            const int p = v.word[0] ? std::countr_zero(v.word[0]) : 64 + std::countr_zero(v.word[1]);
+            uint32_t mask = uint32_t{1} << c;
+            for (int k = c + 1; k < n; ++k) {
+                const uint64_t bit = (column[k].word[p >> 6] >> (p & 63)) & 1;
+                mask |= static_cast<uint32_t>(bit) << k;
+                column[k].word[0] ^= v.word[0] & (uint64_t{0} - bit);
+                column[k].word[1] ^= v.word[1] & (uint64_t{0} - bit);
+            }
+            law.mask[law.rank] = mask;
+            law.row[law.rank++] = v;
+        }
+    }
+
+    static uint64_t hash(const uint64_t* odd) {
+        const uint64_t h = (odd[0] ^ std::rotl(odd[1] * 0xBF58476D1CE4E5B9ull, 31)) * 0x9E3779B97F4A7C15ull;
+        return h ^ h >> 32;
+    }
+};
+
 struct KeptPlan {
     template <int Words>
     static constexpr int kStride = 4 * Words;
@@ -251,6 +482,7 @@ struct KeptPlan {
     const uint64_t* words = nullptr;  // in `store`, on a cache line
     sdim_magic::Axes axes;
     CoinMap coins;  // with Words = 2
+    OddMap odd;     // when it fits, `turns` is empty
     std::vector<Turn> turns;  // those of single faults, by turn_slot. A free place touches nothing
 
     // The place of these positions, or the free one where they belong.
@@ -452,12 +684,70 @@ struct KeptStreams {
     }
 };
 
-// The image of a shot of lane l with the sums `acc` (the words of an entry). Takes its coins from the stream.
-template <int Words>
-inline sdim_magic::Image shot_image(const GeoTables& g, const KeptPlan& p, TurnCache& cache, KeptStreams& st, int l,
-                                    const uint64_t* acc) {
+// The next `count` coins of lane l, at most OddLaw::kDraws, the first in the lowest bit.
+template <int Level>
+[[gnu::always_inline]] inline uint32_t take_coins(const GeoTables& g, KeptStreams& st, int l, int count) {
+    uint32_t coins = 0;
+    if (st.i[l] + count > st.n[l]) [[unlikely]] {
+        for (int c = 0; c < count; ++c) coins |= static_cast<uint32_t>(st.draw(g, l) >> 63) << c;
+        return coins;
+    }
+    const uint64_t* const r = st.buf[l] + st.i[l];
+    st.i[l] += count;
+    for (int c = 0; c < count; ++c) coins |= static_cast<uint32_t>(r[c] >> 63) << c;
+    return coins;
+}
+
+// The image of a shot without the laws of the OddMap.
+inline sdim_magic::Image rotated_image(const GeoTables& g, const KeptPlan& p, KeptStreams& st, int l, const uint64_t* acc) {
+    sdim_magic::Shot shot = p.odd.shot(acc);
+    shot.rotate(p.axes, [&]() { return st.draw(g, l); });
+    return shot.image;
+}
+
+// shot_image with an OddMap.
+template <int Level>
+[[gnu::always_inline]] inline sdim_magic::Image odd_image(const GeoTables& g, const KeptPlan& p, TurnCache& cache, KeptStreams& st, int l,
+                                   const uint64_t* acc) {
     sdim_magic::Image image{{acc[0], acc[1]}};
-    if (!acc[7]) return image;
+    uint64_t odd[2], both[2];
+    p.odd.split(acc + 2, odd, both);
+    if (!((both[0] & acc[4]) | (both[1] & acc[5]))) [[likely]] {
+        for (int w = 0; w < 2; ++w)
+            for (uint64_t v = both[w]; v; v &= v - 1) image ^= p.odd.img[64 * w + std::countr_zero(v)];
+        if (!(odd[0] | odd[1])) return image;
+        OddLaw& law = cache.law(OddMap::hash(odd), OddMap::hash);
+        if ((law.odd[0] ^ odd[0]) | (law.odd[1] ^ odd[1])) {
+            ++cache.fresh;
+            p.odd.start<Level>(p.axes, odd, law);
+            if (law.rank != OddLaw::kNone) {
+                image ^= law.shift;
+                image ^= p.odd.once<Level>(law, take_coins<Level>(g, st, l, law.draws));
+                return image;
+            }
+        } else if (law.rank == OddLaw::kLater) {
+            p.odd.reduce<Level>(law);
+        }
+        if (law.rank != OddLaw::kNone) [[likely]] {
+            const uint32_t coins = take_coins<Level>(g, st, l, law.draws);
+            if (law.rank == OddLaw::kLong) image ^= p.odd.once<Level>(law, coins);
+            image ^= law.shift;
+            for (int j = 0; j < law.rank; ++j) {
+                const uint64_t on = uint64_t{0} - (std::popcount(coins & law.mask[j]) & 1);
+                image.word[0] ^= law.row[j].word[0] & on;
+                image.word[1] ^= law.row[j].word[1] & on;
+            }
+            return image;
+        }
+    }
+    return rotated_image(g, p, st, l, acc);
+}
+
+// shot_image without an OddMap.
+template <int Words>
+sdim_magic::Image turned_image(const GeoTables& g, const KeptPlan& p, TurnCache& cache, KeptStreams& st, int l,
+                               const uint64_t* acc) {
+    sdim_magic::Image image{{acc[0], acc[1]}};
     const EntryView v = EntryView::of<Words>(acc);
     const uint64_t hash = Turn::hash(v);
     const Turn* t = &p.turn(v, hash);
@@ -477,6 +767,16 @@ inline sdim_magic::Image shot_image(const GeoTables& g, const KeptPlan& p, TurnC
     std::copy(v.touched, v.touched + 4, shot.touched);
     shot.rotate(p.axes, [&]() { return st.draw(g, l); });
     return shot.image;
+}
+
+// The image of a shot of lane l with the sums `acc` (the words of an entry). Takes its coins from the stream.
+template <int Level, int Words>
+[[gnu::always_inline]] inline sdim_magic::Image shot_image(const GeoTables& g, const KeptPlan& p, TurnCache& cache, KeptStreams& st, int l,
+                                    const uint64_t* acc) {
+    sdim_magic::Image image{{acc[0], acc[1]}};
+    if (!acc[7]) return image;
+    if (Words == 2 && p.odd.fits) return odd_image<Level>(g, p, cache, st, l, acc);
+    return turned_image<Words>(g, p, cache, st, l, acc);
 }
 
 // What a walk does with the end of a shot. KeptOut lists the rows of the kept shots that are not zero.
@@ -502,7 +802,7 @@ struct KeptOut {
             uint64_t seen = acc[6];
             if (mixed) {
                 if constexpr (Words == 2) {
-                    seen = p.coins.columns(acc + 2, acc + 4);
+                    seen = p.odd.fits ? p.odd.columns(acc + 2, acc + 4) : p.coins.columns(acc + 2, acc + 4);
                 } else {
                     const EntryView v = EntryView::of<Words>(acc);
                     seen = coin_columns(p.axes, v.value, v.touched, Words);
@@ -511,7 +811,7 @@ struct KeptOut {
             st.i[l] += std::popcount(seen);
             return;
         }
-        const auto image = shot_image<Words>(g, p, *cache, st, l, acc);
+        const auto image = shot_image<Level, Words>(g, p, *cache, st, l, acc);
         if ((image.word[0] & p.masked.word[0]) | (image.word[1] & p.masked.word[1])) return;
         if (image) rows[lane].push_back({kept, image});
         ++kept;
@@ -598,7 +898,7 @@ struct RowsOut {
     template <int Level, int Words>
     void end(const GeoTables& g, const KeptPlan& p, KeptStreams& st, int l, int, int64_t c, int64_t shot, const uint64_t* acc,
              bool, int64_t&) const {
-        const auto image = shot_image<Words>(g, p, *cache, st, l, acc);
+        const auto image = shot_image<Level, Words>(g, p, *cache, st, l, acc);
         const int64_t row = c * kKeptChunk + shot;
 #if SDIM_WALK_X86
         if constexpr (Level == kLevelAvx512) {

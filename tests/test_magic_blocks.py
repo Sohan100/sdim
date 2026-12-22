@@ -14,7 +14,7 @@ from sdim import _backend, magic
 from sdim.stim_io import from_stim
 
 from .test_magic_model import noisy_memory
-from .test_magic_postselect import cultivation
+from .test_magic_postselect import check, cultivation
 from .test_magic_sampler_options import noisy_protocol, spp_circuit
 
 SIZES = (100, 300, 20_000, 1, 257, 9000)
@@ -48,6 +48,27 @@ def wide(n: int, detectors: int):
     return magic.model(from_stim(text), merge=False)
 
 
+def groups(n: int, size: int):
+    """n axes with a gauge each. A fault makes `size` of them odd, another one a single axis."""
+    sites = " ".join(map(str, range(n)))
+    text = "\n".join([f"RX {sites}", f"T {sites}",
+                      *(f"E(0.3) {' '.join(f'X{q}' for q in range(i, i + size))}" for i in range(0, n, size)),
+                      f"X_ERROR(0.02) {sites}", f"T_DAG {sites}", f"MX {sites}",
+                      *(f"DETECTOR rec[-{i + 1}]" for i in range(n - 1)), f"OBSERVABLE_INCLUDE(0) rec[-{n}]"])
+    return magic.model(from_stim(text), merge=False)
+
+
+def cut(n: int):
+    """Two chain positions in a row on each of n Bell pairs, with two faults between them that may cancel there."""
+    sites, others = " ".join(map(str, range(n))), " ".join(map(str, range(n, 2 * n)))
+    links = "CX " + " ".join(f"{q} {q + n}" for q in range(n))
+    text = "\n".join([f"RX {sites}", f"R {others}", links, f"X_ERROR(0.2) {sites}", f"T {sites}", f"X_ERROR(0.2) {sites}",
+                      *(f"E(0.2) X{q} X{q + n}" for q in range(n)), f"T {sites}", f"S_DAG {sites}", links,
+                      f"MX {sites}", f"M {others}", *(f"DETECTOR rec[-{i + 1}]" for i in range(2 * n - 1)),
+                      f"OBSERVABLE_INCLUDE(0) rec[-{2 * n}]"])
+    return magic.model(from_stim(text), merge=False)
+
+
 MODELS = {
     "memory": lambda: magic.model(noisy_memory(2, 5, 4)),
     "protocol": lambda: magic.model(noisy_protocol(2)),
@@ -57,6 +78,9 @@ MODELS = {
     "four words": lambda: chain(100),
     "three gauges": lambda: gauges(3),
     "six gauges": lambda: gauges(6),
+    "10 coins at a time": lambda: groups(40, 10),
+    "20 coins at a time": lambda: groups(60, 20),
+    "faults that cancel in a run": lambda: cut(5),
     "64 detectors": lambda: wide(67, 64),
     "128 detectors": lambda: wide(128, 128),
     "no detectors": lambda: wide(70, 0),
@@ -114,6 +138,17 @@ def test_blocks_are_the_rows_of_the_python_walk(name, isa, lanes, monkeypatch):
                 assert_rows(packed.sample(shots, bit_packed=True, threads=threads), rows, packed=True)
             # The kernel does not take the outcome tables of the protocol.
             assert bool(dense._lanes) == bool(packed._lanes) == (name != "protocol")
+
+
+@pytest.mark.parametrize("isa", ["scalar", "avx2", "avx512"])
+@pytest.mark.parametrize("name", ["six gauges", "10 coins at a time", "20 coins at a time", "faults that cancel in a run"])
+def test_kept_rows_are_the_filtered_rows(name, isa, monkeypatch):
+    if not _backend.native_available():
+        pytest.skip("needs sdim._native")
+    if isa not in _backend.native_supported_isas():
+        pytest.skip(f"this CPU has no {isa}")
+    monkeypatch.setattr(_backend, "native_isa", lambda: isa)
+    assert "native" in check(MODELS[name](), sizes=(100, 9000, 257, 3000))
 
 
 @pytest.mark.parametrize("isa", ["scalar", "avx2", "avx512"])

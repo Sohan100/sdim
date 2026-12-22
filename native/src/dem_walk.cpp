@@ -41,17 +41,20 @@
 // start at 32 mod 64 instead of 0 cost 1-2 % per shot).
 #if defined(__GNUC__) || defined(__clang__)
 #define SDIM_WALK_TARGET(x) __attribute__((target(x)))
+#define SDIM_WALK_FLATTEN __attribute__((flatten))
 #define SDIM_WALK_PREFETCH(p) __builtin_prefetch(p)
 #define SDIM_WALK_ALIGN __attribute__((aligned(64)))
 #define SDIM_WALK_PRAGMA(x) _Pragma(#x)
 #define SDIM_WALK_UNROLL(n) SDIM_WALK_PRAGMA(GCC unroll n)
 #elif defined(SDIM_WALK_X86)
 #define SDIM_WALK_TARGET(x)
+#define SDIM_WALK_FLATTEN
 #define SDIM_WALK_PREFETCH(p) _mm_prefetch(reinterpret_cast<const char*>(p), _MM_HINT_T0)
 #define SDIM_WALK_ALIGN
 #define SDIM_WALK_UNROLL(n)
 #else
 #define SDIM_WALK_TARGET(x)
+#define SDIM_WALK_FLATTEN
 #define SDIM_WALK_PREFETCH(p) ((void)(p))
 #define SDIM_WALK_ALIGN
 #define SDIM_WALK_UNROLL(n)
@@ -3740,6 +3743,7 @@ nb::object magic_kept_plan(const Plan& plan, ConstI64_1 bin_ptr, ConstF64_1 bin_
         chain_of[i] = uint64_t{1} << (c & 63);
     }
     if (words == 2) kept->coins.read(kept->axes);
+    kept->odd.read(kept->axes);
     for (int64_t b = 0; b < n_bins; ++b)
         kept->candidates += bin_pmax.data()[b] * static_cast<double>(kept->bins[b].n_b * kKeptChunk);
     size_t total = 0;
@@ -3772,6 +3776,12 @@ nb::object magic_kept_plan(const Plan& plan, ConstI64_1 bin_ptr, ConstF64_1 bin_
             for (int i = 0; i < kept->axes.size; ++i)
                 if ((shot.touched[i >> 6] >> (i & 63)) & 1) chains |= chain_of[i];
             const uint64_t seen = coin_columns(kept->axes, shot.value, shot.touched, words);
+            if (kept->odd.fits) {
+                uint64_t active[2];
+                kept->odd.activate(kept->axes, shot.value, active);
+                shot.image ^= kept->odd.signs(active);
+                std::copy(active, active + 2, shot.value);
+            }
             const uint64_t first[8] = {shot.image.word[0], shot.image.word[1], shot.value[0], shot.value[1],
                                        shot.touched[0],    shot.touched[1],    seen,          chains};
             to = std::copy(first, first + 8, to);
@@ -3779,7 +3789,7 @@ nb::object magic_kept_plan(const Plan& plan, ConstI64_1 bin_ptr, ConstF64_1 bin_
                 const uint64_t second[8] = {shot.value[2], shot.value[3], 0, 0, shot.touched[2], shot.touched[3], 0, 0};
                 to = std::copy(second, second + 8, to);
             }
-            if (chains) turning.push_back(shot);
+            if (chains && !kept->odd.fits) turning.push_back(shot);
         }
     }
     size_t places = 1;
