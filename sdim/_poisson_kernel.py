@@ -331,8 +331,10 @@ def _draw_tiles(first_tile, n_tiles, start, gamma, stream, q, shots, stride, per
     return total
 
 
-# A call uses one thread for each this many ns of work at most, since waking a thread takes some 10 us.
-_THREAD_NS = 100_000
+# A call with less than _SERIAL_NS ns of work runs on the calling thread: starting threads and handing them the ranges
+# costs more than they save up to about 1 ms. Above that it uses one thread for each _THREAD_NS ns at most.
+_SERIAL_NS = 1_000_000
+_THREAD_NS = 300_000
 # The time to write a byte of a dense sample, and the size from which its rows go around the caches.
 _BYTE_NS = 0.05
 _STREAM_BYTES = 1 << 20
@@ -431,7 +433,8 @@ class EventStream:
             p = self.plan
             events = p.shots * (float(p.mean[:, 2].sum()) + float(p.mean[:, 1].sum(dtype=float)) / 2 ** 64)
             self._tile_ns = (0.05 * p.shots * self._stride * self._dtype.itemsize + 20 * len(p.blocks) + 6 * events)
-        threads = min(threads, max(1, int(n_tiles * (self._tile_ns + more_ns) / _THREAD_NS)))
+        work = n_tiles * (self._tile_ns + more_ns)
+        threads = 1 if work < _SERIAL_NS else min(threads, int(work / _THREAD_NS))
         parts = min(n_tiles, 1 if threads <= 1 else 8 * threads)
         edges = [n_tiles * i // parts for i in range(parts + 1)] if parts else []
         _run_tasks(lambda i: task(edges[i], edges[i + 1]), parts, threads)

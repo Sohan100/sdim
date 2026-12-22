@@ -22,6 +22,13 @@ from .testdata import make_event_vectors as vectors
 CASES = json.loads(vectors.PATH.read_text(encoding="utf-8"))
 
 
+@pytest.fixture
+def always_threads(monkeypatch):
+    """Every call of more than one tile runs on as many threads as it may, however little work it is."""
+    monkeypatch.setattr("sdim._poisson_kernel._SERIAL_NS", 0)
+    monkeypatch.setattr("sdim._poisson_kernel._THREAD_NS", 1)
+
+
 def _streams(dem, seed):
     """A stream of each kernel: numba's, and at q = 2 the native one with every instruction set of this CPU."""
     with _without_native():
@@ -150,6 +157,7 @@ def test_the_kernel_equals_the_reference_on_random_models(q, most, tables):
         assert stream.rows(300).tolist() == want
 
 
+@pytest.mark.usefixtures("always_threads")
 @pytest.mark.parametrize("most, tables", [(1, False), (3, False), (4, False), (7, True), (40, True)])
 @pytest.mark.parametrize("width", [30, 900, 20_000])
 def test_every_native_kernel_equals_the_numba_kernel(width, most, tables):
@@ -365,6 +373,7 @@ def test_the_count_tables_in_words_equal_the_exact_ones(monkeypatch):
     assert exact and max(exact) < one >> 50
 
 
+@pytest.mark.usefixtures("always_threads")
 @pytest.mark.parametrize("case", CASES, ids=_name)
 def test_the_kernel_gives_the_stored_rows(case):
     for stream in _streams(vectors.MODELS[case["model"]][0](case["q"]), case["seed"]):
@@ -372,6 +381,7 @@ def test_the_kernel_gives_the_stored_rows(case):
         assert vectors.digest(stream.rows(case["shots"])) == case["sha256"]
 
 
+@pytest.mark.usefixtures("always_threads")
 @pytest.mark.parametrize("q", [2, 3, 65537, 2147483629])
 def test_threads_and_calls_do_not_change_the_rows(q):
     dem = vectors.mixed_model(q)
@@ -438,6 +448,7 @@ def test_the_kernel_has_the_law_at_large_dimensions(q):
         assert ((cells - len(hit) / 16) ** 2 / (len(hit) / 16)).sum() < 60
 
 
+@pytest.mark.usefixtures("always_threads")
 @pytest.mark.parametrize("columns", [(0, 1), (1, 0), (7, 1), (8, 3), (61, 5), (64, 1), (130, 70), (1000, 9)])
 def test_samples_in_every_type_are_the_packed_rows(columns):
     width = sum(columns)
@@ -601,10 +612,10 @@ def test_every_kind_of_seed_gives_the_key_of_its_seed_sequence():
             EventStream(dem, bad)
 
 
-def test_a_few_shots_next_to_whole_tiles_on_other_threads(monkeypatch):
+@pytest.mark.usefixtures("always_threads")
+def test_a_few_shots_next_to_whole_tiles_on_other_threads():
     # One thread draws the last shots of the first tile alone while the others make the count tables. The model has many
     # events in few blocks of the same mean, so the tables are done first.
-    monkeypatch.setattr("sdim._poisson_kernel._THREAD_NS", 1)
     dem = DetectorErrorModel(2, 59, 1, [ErrorMechanism(0.02, [{i % 60: 1}]) for i in range(40000)])
     made = build.build_plan(dem, False)
     want = EventStream(dem, 3).rows(4 * 1024)[1000:]
