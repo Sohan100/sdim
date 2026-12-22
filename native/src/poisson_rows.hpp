@@ -37,4 +37,7 @@ void draw_event_rows(const EventPlan2<Entry>& plan, int64_t first, int64_t n, ui
 // Adds the class EventRows, the plan of a model with its draw(first, n, out, isa).
 void bind_poisson_rows(nanobind::module_& m);
 
+// Adds poisson_plan, the arrays of a plan from the mechanisms of a model (poisson_build.cpp).
+void bind_poisson_build(nanobind::module_& m);
+
 }  // namespace sdim_native

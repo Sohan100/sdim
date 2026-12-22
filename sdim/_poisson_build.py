@@ -2,14 +2,16 @@
 From a detector error model to the arrays that the kernels of the event sampler read.
 
 `build_plan` gives the sources of `_poisson_rates.event_sources`, sorted into the blocks of
-`docs/noise-events.md`, with their tables. At prime q the work on each mechanism is in numba. The
-arithmetic is on integers throughout, so the arrays are the same everywhere.
+`docs/noise-events.md`, with their tables. At prime q native/src/poisson_build.cpp makes the arrays of a model
+without tables, and numba those of any other model and without the extension. All of it is exact, so the arrays are
+the same everywhere.
 
 A rate is held as three uint64 limbs, lowest first, in units of 2**-RATE_BITS.
 """
 
 from __future__ import annotations
 
+import functools
 import math
 from typing import NamedTuple
 
@@ -59,7 +61,8 @@ class EventPlan(NamedTuple):
             the source that have it, or 1 where the block has a list of rows. A source with fewer entries than
             its block says has zeros at the end. Otherwise uint64, with the target in the low half and the value
             in the high half, times 2**32 mod q at odd q.
-        choice (np.ndarray): int64, for a first-event source the row of `choices` with its table, else -1.
+        choice (np.ndarray): int64, for a first-event source the row of `choices` with its table, else -1. Empty if
+            the model has no such source.
         choices (np.ndarray): int64: bits, first cell, first factor and number of rows of each table.
         factors (np.ndarray): uint64, the coefficients of the rows, choice by choice.
     """
@@ -1018,6 +1021,36 @@ def _value_steps(kind: int, rank: int, q: int) -> int:
     return 0 if kind == FIXED else 1
 
 
+@functools.lru_cache(maxsize=4096)
+def _rate_words(probability: float, q: int) -> tuple:
+    """`subgroup_rate` for the native builder: whether it is None, its limbs, and those of a source of one row."""
+    rate = subgroup_rate(probability)
+    return (rate is None, *_limbs(rate or 0), *_limbs((rate or 0) * (q - 1) // q))
+
+
+def _slow_counts(low: int, middle: int, high: int) -> tuple:
+    """`count_table` for the native builder."""
+    table = count_table(_from_limbs((low, middle, high)))
+    return table.first, table.thresholds.tolist()
+
+
+def _native_plan(dem, q: int, width: int, shots: int) -> EventPlan | None:
+    """`build_plan` from sdim._native, or None without it and for a model that it leaves to Python."""
+    from ._backend import _native
+    from .dem import ErrorMechanism
+
+    native = _native()
+    if native is None:
+        return None
+    limit = (rules.MAX_BLOCK_EVENTS << RATE_BITS) // shots
+    made = native.poisson_plan(dem.mechanisms, ErrorMechanism, q, width, shots, rules.MAX_BLOCK_WORK // shots,
+                               limit >> 128, rules.values_per_word(q), _rate_words, _slow_counts)
+    if made is None:
+        return None
+    return EventPlan(q, width, shots, *made, np.zeros(0, dtype=np.int64), np.zeros((0, 4), dtype=np.int64),
+                     np.zeros(0, dtype=np.uint64))
+
+
 def build_plan(dem) -> EventPlan:
     """
     The plan of the event sampler for a model.
@@ -1036,8 +1069,12 @@ def build_plan(dem) -> EventPlan:
     width = int(dem.num_detectors) + int(dem.num_observables)
     if width > 1 << 32:
         raise ValueError("the event sampler takes at most 2**32 detectors and observables")
-    source = _prime_sources(dem, q) if isprime(q) else _listed_sources(event_sources(dem), q, width)
     shots = rules.tile_shots(width, q)
+    prime = isprime(q)
+    plan = _native_plan(dem, q, width, shots) if prime else None
+    if plan is not None:
+        return plan
+    source = _prime_sources(dem, q) if prime else _listed_sources(event_sources(dem), q, width)
     n = len(source.kind)
     keys, targets = np.empty(n, dtype=np.int64), np.empty(n, dtype=np.int64)
     if source.rows is not None:
@@ -1140,4 +1177,4 @@ def build_plan(dem) -> EventPlan:
     entry = entry[:ne]
     thresholds = np.concatenate(counts) if counts else np.zeros(0, dtype=np.uint64)
     return EventPlan(q, width, shots, blocks, cells, thresholds, guide.reshape(-1), entries, entry,
-                     source.choice[order], choices, np.concatenate(factors))
+                     source.choice[order] if sets else np.zeros(0, dtype=np.int64), choices, np.concatenate(factors))
