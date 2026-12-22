@@ -31,6 +31,8 @@ from .tableau.tableau_prime import PendingIdentity
 _N2 = 18
 _MUL = 22
 _DETECTOR, _OBSERVABLE = 19, 20
+_ONE = 1 << RATE_BITS      # the rate 1
+_NO_CELLS, _NO_CHOICES = np.empty(0, dtype=np.uint64), np.empty(0, dtype=np.int64)
 # From this many shots on, at q = 2 and above, the table of ForwardPlan.make_table pays for itself. Its size is at most
 # _TABLE_SIZE and 32 for each gate, and that of its fills one for _GATES_PER_FILL gates. Its sets have at most
 # _MEAN_PLACES places on average, or at q = 2 they are rows of at most _ROW_WORDS words.
@@ -222,14 +224,15 @@ class ForwardPlan:
         self.of_records = of_records        # a fault reaches every later record of a check, so the sets would be long
         self._table: bool | None = None
         self._lock = threading.Lock()
-        total = sum(count * (1 << RATE_BITS if kind.rate is None else kind.rate)
-                    for count, kind in zip(counts, kinds.kinds))
+        total = 0
+        in_group: list = [[] for _ in kinds.groups]
+        for k, count in enumerate(counts):
+            if count:
+                rate = kinds.kinds[k].rate
+                total += count * (_ONE if rate is None else rate)
+                in_group[kinds.of_kind[k]].append(k)
         self.shots = shots = rules.tile_shots(total, RATE_BITS)
         per_word = events.values_per_word(q)
-        in_group: list = [[] for _ in kinds.groups]
-        for k, (kind, count) in enumerate(zip(kinds.kinds, counts)):
-            if count:
-                in_group[kinds.of_kind[k]].append((k, kind, count))
         keep: list = [None] * len(counts)
         blocks, self.means = [], []
         for group in sorted(range(len(in_group)), key=kinds.groups.__getitem__):
@@ -237,32 +240,40 @@ class ForwardPlan:
             if not members:
                 continue
             form = kinds.groups[group][0]
-            size = sum(count for _, _, count in members)
+            first = kinds.kinds[members[0]]
+            size = sum([counts[k] for k in members])
             if form >= rules.FIRST:
                 words = form - rules.FIRST
             elif q == 2:
                 words = 0
             else:
-                words = -(-members[0][1].rank // per_word)
-            if members[0][1].rate is None:
+                words = -(-first.rank // per_word)
+            largest = first.rate
+            if largest is None:
                 blocks += [(form, words, group, i, 1, True, True, 0.0) for i in range(size)]
                 self.means += [0] * size
                 continue
-            largest = max(kind.rate for _, kind, _ in members)
-            for k, kind, _ in members:
-                if kind.rate != largest:
-                    keep[k] = (kind.rate << 64) // largest
-            equal = all(keep[k] is None for k, _, _ in members)
+            equal = True
+            if len(members) > 1:
+                rates = [kinds.kinds[k].rate for k in members]
+                largest = max(rates)
+                for k, rate in zip(members, rates):
+                    if rate != largest:
+                        keep[k] = (rate << 64) // largest
+                        equal = False
             step = rules.block_sources(largest, shots, RATE_BITS)
             for i in range(0, size, step):
                 count = min(step, size - i)
                 mean = shots * count * largest
-                blocks.append((form, words, group, i, count, False, equal, mean / (1 << RATE_BITS)))
+                blocks.append((form, words, group, i, count, False, equal, mean / _ONE))
                 self.means.append(mean)
         cells, choices, table = [], [], []
         n_cells = n_choices = 0
         for kind, limit in zip(kinds.kinds, keep):
-            row = limit, kind.rank if kind.form >= rules.FIRST else 0, kind.phase, kind.stars
+            if kind.form < rules.FIRST:         # a uniform Pauli needs no table
+                table.append((limit, 0, kind.phase, kind.stars, 0, 0, 0))
+                continue
+            row = limit, kind.rank, kind.phase, kind.stars
             if kind.rows:
                 bits, own = _choice_cells(kind.weights)
                 table.append((*row, bits, n_cells, n_choices))
@@ -277,12 +288,12 @@ class ForwardPlan:
                 table.append((*row, 0, n_cells, 0))
             cells.append(own)
             n_cells += len(own)
-        self.cells = np.concatenate(cells) if cells else np.empty(0, dtype=np.uint64)
-        self.choices = np.concatenate(choices) if choices else np.empty(0, dtype=np.int64)
+        self.cells = np.concatenate(cells) if cells else _NO_CELLS
+        self.choices = np.concatenate(choices) if choices else _NO_CHOICES
         self.fill_width = 1 if q == 2 else rules.fill_words(per_word)
         self.per_word = per_word
         self.blocks, self.kinds = blocks, table
-        self.expected = total / (1 << RATE_BITS)
+        self.expected = total / _ONE
         if native is not None:
             native.finish(shots, self.fill_width, per_word, blocks, table, self.cells, self.choices,
                           _counter(self.means))
