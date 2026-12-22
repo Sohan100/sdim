@@ -380,6 +380,7 @@ import weakref
 from typing import NamedTuple
 
 import numpy as np
+import numpy.random  # loaded here so that a first sample does not pay for it
 
 from . import _tls  # noqa: F401  (right after NumPy loads; see sdim/_tls.py)
 from ._dem_primality import (

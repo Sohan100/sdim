@@ -24,6 +24,8 @@ from itertools import chain, product, repeat
 from ._primes import isprime
 from ._gc import _gc_paused
 import numpy as np
+# NumPy loads its random module on first use; load it here so that no first call pays for it.
+import numpy.random
 import ast
 import contextlib
 import copy
@@ -31,6 +33,7 @@ import dataclasses
 import functools
 import math
 import operator
+import sys
 import random
 import re 
 
@@ -886,6 +889,32 @@ def _frame_ops(op, qa, qb, pa, pb, zf, start, end, d, x, z, z_live0, block, reco
         col0 += width
 
 
+def _z_liveness_run(op, qa, qb, flags, live):
+    """_z_liveness, by sdim._native where it has one (the same flags)."""
+    native = _backend._native()
+    if native is None or native.frame_z_liveness(op, qa, qb, flags, live) is None:
+        _z_liveness(op, qa, qb, flags, live)
+
+
+def _run_frame_ops(*args):
+    """
+    _frame_ops(*args), by sdim._native's frame_ops where it takes the arguments (the same records and
+    generator state, without loading numba).
+    """
+    native = _backend._native()
+    if native is not None:
+        lazy = args[-1]
+        constants = _sdim_module("frame_packed")._draw_constants() if lazy else ()
+        try:
+            if native.frame_ops(*args, constants) is not None:
+                return
+        except TypeError:
+            # An array of a type or layout the extension has no version for: the numba kernel
+            # takes it or raises its own error.
+            pass
+    _frame_ops(*args)
+
+
 def _frame_block_size(n_qudits: int, z_used: bool) -> int:
     """
     Shots per block in the sampled-noise kernel: keep the frame rows a block works on near 1 MiB
@@ -1154,7 +1183,7 @@ def _prepare_frame(ir_array: np.ndarray, max_rounds: int, n_qudits: int, dimensi
 
     zf = np.zeros(num_ops, dtype=np.int64)
     z_live0 = np.zeros(n_qudits, dtype=np.bool_)
-    _z_liveness(op, qa, qb, zf, z_live0)
+    _z_liveness_run(op, qa, qb, zf, z_live0)
     return _FramePlan(d, n_qudits, shots, gate_ids, op, qa, qb, pa, pb, zf, z_live0, record_ops,
                       record_qudit, record_round, measurement_rows, noise_ops)
 
@@ -1253,7 +1282,7 @@ class _FrameStream:
                 z = np.zeros((plan.n_qudits, width), dtype=np.int64)
                 self.z = z
                 self.x = np.zeros((plan.n_qudits, width), dtype=np.int64)
-            _frame_ops(plan.op, plan.qa, plan.qb, plan.pa, plan.pb, plan.zf, 0, plan.op.shape[0], plan.dimension,
+            _run_frame_ops(plan.op, plan.qa, plan.qb, plan.pa, plan.pb, plan.zf, 0, plan.op.shape[0], plan.dimension,
                        self.x, self.z, plan.z_live0, self.block, records, first, last, plan.shots,
                        np.zeros((0, 0, 4), dtype=np.int64), self.kinds, self.modes, self.log_q, self.next_hit,
                        self.cdf_offset, self.cdf_data, self.cdf_len, self.table_offset, self.table_size,
@@ -1303,7 +1332,7 @@ def _run_frame(ir_array: np.ndarray, reference_results: np.ndarray, n_qudits: in
         z = np.ascontiguousarray(_randint(0, d, size=(n_qudits, shots)), dtype=np.int64)
         start = 0
         for pos in record_ops.tolist():
-            _frame_ops(op, qa, qb, pa, pb, zf, start, pos + 1, d, x, z, z_live0, shots, records, 0, shots, shots,
+            _run_frame_ops(op, qa, qb, pa, pb, zf, start, pos + 1, d, x, z, z_live0, shots, records, 0, shots, shots,
                        noise, empty_i, empty_i, empty_f, empty_i, empty_i, empty_f, 0,
                        empty_i, empty_i, empty_f, empty_table, rng, False)
             row = _randint(0, d, size=shots)
@@ -1312,7 +1341,7 @@ def _run_frame(ir_array: np.ndarray, reference_results: np.ndarray, n_qudits: in
             else:
                 z[qa[pos]] = row
             start = pos + 1
-        _frame_ops(op, qa, qb, pa, pb, zf, start, num_ops, d, x, z, z_live0, shots, records, 0, shots, shots,
+        _run_frame_ops(op, qa, qb, pa, pb, zf, start, num_ops, d, x, z, z_live0, shots, records, 0, shots, shots,
                    noise, empty_i, empty_i, empty_f, empty_i, empty_i, empty_f, 0,
                    empty_i, empty_i, empty_f, empty_table, rng, False)
 
@@ -1366,7 +1395,11 @@ def _detector_mod(value, d: int):
         if flat.ndim > 1:
             flat = flat.reshape(-1)
         out = np.empty(flat.shape[0], dtype=_INT64)
-        _floor_mod_int64(flat, d, out)
+        native = _backend._native()
+        if native is None or not flat.flags.writeable:
+            _floor_mod_int64(flat, d, out)
+        else:
+            native.frame_floor_mod(flat, d, out)
         # Detector values are rows, and reshaping costs as much as the remainder for a few shots.
         return out if value.ndim == 1 else out.reshape(value.shape)
     return value % d
@@ -3262,6 +3295,18 @@ def _records_by_shot(shifts, reference, d, out):
                 out[s, r] = value
 
 
+def _records_by_shot_run(shifts, reference, d, out):
+    """_records_by_shot, by sdim._native where it takes the arrays (the same values)."""
+    native = _backend._native()
+    if native is not None:
+        try:
+            native.frame_records_by_shot(shifts, reference, d, out)
+            return
+        except TypeError:
+            pass
+    _records_by_shot(shifts, reference, d, out)
+
+
 _FIRST = operator.itemgetter(0)
 
 
@@ -3687,6 +3732,19 @@ def _packing_pays(stream) -> bool:
     """Whether the packed frame kernel is expected to be faster on stream (see sdim.frame_packed)."""
     from . import frame_packed
     return frame_packed.packing_pays(stream)
+
+
+# Ops times shots up to which the int64 kernel of sdim._native takes a few milliseconds at most.
+_SMALL_FRAME_WORK = 1 << 20
+
+
+def _small_without_numba(plan) -> bool:
+    """
+    Whether to run a q = 3 frame with the int64 kernel of sdim._native rather than the packed one,
+    which is numba's and would cost more to load than the whole run.  The records are the same.
+    """
+    return (plan.dimension == 3 and "numba" not in sys.modules and _backend._native() is not None
+            and plan.op.shape[0] * plan.shots <= _SMALL_FRAME_WORK)
 
 
 def _bit_packed_compute(compute, widths):
@@ -5724,7 +5782,8 @@ class Program:
             events = frame_events.event_frame(source.stream, program, widths, bit_packed)
         packed = (events is None and _PACKED_FRAME and type(source) is _FrameShots
                   and source.dimension in _PACKED_DIMENSIONS
-                  and (program is None or not (program.other[False] or program.other[True])))
+                  and (program is None or not (program.other[False] or program.other[True]))
+                  and not _small_without_numba(source.stream.plan))
         native_packed = None
         cache = self._frame_cache
         if packed and _NATIVE_PACKED_SETUP and (cache is None or cache.packed_layout is None):
@@ -5750,7 +5809,7 @@ class Program:
 
             def compute(records, outs):
                 if outs[0].size:
-                    _records_by_shot(records, reference, d, outs[0])
+                    _records_by_shot_run(records, reference, d, outs[0])
         if bit_packed and not packed and events is None:
             compute = _bit_packed_compute(compute, widths)
         if bit_packed:
@@ -6980,3 +7039,9 @@ _PROGRAM_RESULTS = Program.measurement_results
 _PROGRAM_TABLEAU = Program.stabilizer_tableau
 
 from . import _program_ir as _program_ir
+
+
+# Modules that a first simulation needs and that are cheap to load.  Loaded here, at the end, because
+# frame_packed imports from this module.
+from . import frame_packed as _frame_packed  # noqa: E402,F401
+from .tableau import tableau_runner as _tableau_runner  # noqa: E402,F401
