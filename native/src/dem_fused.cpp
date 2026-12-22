@@ -228,7 +228,7 @@ nb::object dem_compile_store(const Column& ends, const Column& gate_ids, const C
     if (!cls.is_none()) {
         nb::object mechanisms = mechanisms_core(cls, names, d, merge, rows[5], rows[4], rows[0], rows[2], rows[3],
                                                 rows[6], rows[7], span(out.probe_start), span(out.ptr),
-                                                span(out.tgt), span(out.val));
+                                                span(out.tgt), span(out.val), true);
         if (!mechanisms.is_none())
             return nb::make_tuple(terms.n_det, terms.n_obs, terms.det_labels, terms.obs_labels, mechanisms);
     }

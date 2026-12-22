@@ -6,6 +6,7 @@
 // sdim.dem._merge_pair merges them (merge_pair_exact, with its ValueError).
 #include "compile.hpp"
 #include "dem_parts.hpp"
+#include "numpy_out.hpp"
 #include "scratch_lease.hpp"
 
 #include <nanobind/ndarray.h>
@@ -16,6 +17,7 @@
 #include <cstdint>
 #include <cstring>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace nb = nanobind;
@@ -529,11 +531,199 @@ bool read_source_texts(PyObject* const* lists, PyObject* names, Py_ssize_t n, co
     return true;
 }
 
+// The columns of a sdim._model_store.ModelStore of a built model.
+struct ModelColumns {
+    std::vector<double> probability;
+    std::vector<int64_t> first{0}, offset{0}, target, coefficient, source_first{0}, source_rows;
+    std::vector<std::string> names;     // "N1[ch]@" or "N2[ch]@", what a source starts with
+
+    nb::object finish() {
+        nb::object texts = nb::steal(PyTuple_New(static_cast<Py_ssize_t>(names.size())));
+        if (!texts.is_valid()) throw nb::python_error();
+        for (std::size_t k = 0; k < names.size(); ++k)
+            PyTuple_SET_ITEM(texts.ptr(), static_cast<Py_ssize_t>(k),
+                             source_name(names[k].data(), static_cast<Py_ssize_t>(names[k].size())).release().ptr());
+        return nb::make_tuple(numpy_array<double>(std::move(probability)), numpy_array<int64_t>(std::move(first)),
+                              numpy_array<int64_t>(std::move(offset)), numpy_array<int64_t>(std::move(target)),
+                              numpy_array<int64_t>(std::move(coefficient)), numpy_array<int64_t>(std::move(source_first)),
+                              numpy_array<int64_t>(std::move(source_rows)), texts);
+    }
+};
+
+// mechanisms_core's result as columns: the same mechanisms in the same order.
+nb::object model_columns(MechScratch& w, Py_ssize_t n, int64_t d, bool merge, const int64_t* start, const int64_t* ptr,
+                         const int64_t* tgt, const int64_t* val, const std::vector<nb::object>& pi_of,
+                         const std::vector<char>& two_of, const std::vector<nb::object>& text_of) {
+    ModelColumns out;
+    const auto gates = static_cast<std::size_t>(n);
+    out.probability.reserve(gates);
+    out.first.reserve(gates + 1);
+    out.offset.reserve(static_cast<std::size_t>(ptr[start[n]] < start[n] ? ptr[start[n]] : start[n]) + 1);
+    out.target.reserve(static_cast<std::size_t>(ptr[start[n]]));
+    out.coefficient.reserve(static_cast<std::size_t>(ptr[start[n]]));
+    out.source_first.reserve(gates + 1);
+    out.source_rows.reserve(4 * gates);
+    // The number of each (text, one or two qudits) met, looked up by object before by text: gates
+    // of one kind share their channel's str.
+    std::unordered_map<PyObject*, int64_t> known[2];
+    std::unordered_map<std::string, int64_t> numbered;
+    PyObject* last_text = nullptr;
+    int last_two = -1;
+    int64_t last_name = 0;
+    auto add_source = [&](Py_ssize_t i) {
+        const auto at = static_cast<std::size_t>(i);
+        PyObject* text = text_of[at].ptr();
+        const int two = two_of[at] ? 1 : 0;
+        if (last_two != two || last_text != text) {
+            auto [found, added] = known[two].try_emplace(text, 0);
+            if (added) {
+                std::string name = two ? "N2" : "N1";
+                if (text != nullptr) {
+                    Py_ssize_t size = 0;
+                    const char* chars = ascii_chars(text, size);
+                    name.append("[").append(chars, static_cast<std::size_t>(size)).append("]");
+                }
+                name.push_back('@');
+                auto [number, first_seen] = numbered.try_emplace(name, static_cast<int64_t>(out.names.size()));
+                if (first_seen) out.names.push_back(name);
+                found->second = number->second;
+            }
+            last_text = text;
+            last_two = two;
+            last_name = found->second;
+        }
+        const int64_t row[4] = {last_name, w.ir[at], w.q0[at], w.q1[at]};
+        out.source_rows.insert(out.source_rows.end(), row, row + 4);
+    };
+    auto add_line = [&](int64_t lo, int64_t hi, const int64_t* values) {
+        out.target.insert(out.target.end(), tgt + lo, tgt + hi);
+        if (values)
+            out.coefficient.insert(out.coefficient.end(), values + lo, values + hi);
+        else
+            out.coefficient.insert(out.coefficient.end(), static_cast<std::size_t>(hi - lo), 1);
+        out.offset.push_back(static_cast<int64_t>(out.target.size()));
+    };
+    auto close = [&](PyObject* probability) {
+        out.probability.push_back(PyFloat_AS_DOUBLE(probability));
+        out.first.push_back(static_cast<int64_t>(out.offset.size()) - 1);
+        out.source_first.push_back(static_cast<int64_t>(out.source_rows.size() / 4));
+    };
+    if (merge) {
+        const int64_t* sv = scale_rank_one(w, n, d, start, ptr, val, ptr[start[n]]);
+        const std::vector<nb::object> prob = group_rank_one(w, pi_of, tgt, sv);
+        for (std::size_t g = 0; g < prob.size(); ++g) {
+            const std::size_t j = w.first[g];
+            add_line(w.lo[j], w.hi[j], sv);
+            for (std::size_t m = j; m != kNoLine; m = w.next[m]) add_source(w.ones[m]);
+            close(prob[g].ptr());
+        }
+    }
+    for (Py_ssize_t i = 0; i < n; ++i) {
+        const auto at = static_cast<std::size_t>(i);
+        if (!w.keep[at] || (merge && w.rank[at] == 1)) continue;
+        for (int64_t k = start[i]; k < start[i + 1]; ++k)
+            if (ptr[k + 1] != ptr[k]) add_line(ptr[k], ptr[k + 1], val);
+        add_source(i);
+        close(pi_of[at].ptr());
+    }
+    return out.finish();
+}
+
+using ConstDoubleVector = nb::ndarray<const double, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
+
+// Whether `first` (n + 1 numbers) splits `size` things into n ranges.
+bool splits(I64Span first, std::size_t n, std::size_t size) {
+    if (first.n != n + 1 || first.p[0] != 0 || first.p[n] != static_cast<int64_t>(size)) return false;
+    for (std::size_t i = 0; i < n; ++i)
+        if (first.p[i + 1] < first.p[i]) return false;
+    return true;
+}
+
+// The list of mechanisms that the columns of a ModelStore hold, made as mechanisms_core makes it.
+// `tables` is None or a list with the table (or None) of each mechanism.
+nb::object model_mechanisms(nb::handle cls, ConstDoubleVector probability, ConstInt64Vector first_arr,
+                            ConstInt64Vector offset_arr, ConstInt64Vector target_arr, ConstInt64Vector coef_arr,
+                            ConstInt64Vector source_first_arr, ConstInt64Vector source_rows, nb::tuple names,
+                            nb::handle tables) {
+    // cls.__new__ can run Python code, but the arrays of a store are read-only and held by the caller.
+    const std::size_t m = probability.shape(0);
+    const I64Span first = span(first_arr), offset = span(offset_arr), target = span(target_arr);
+    const I64Span coef = span(coef_arr), source_first = span(source_first_arr), rows = span(source_rows);
+    if (!PyType_Check(cls.ptr()) || reinterpret_cast<PyTypeObject*>(cls.ptr())->tp_new == nullptr)
+        throw nb::type_error("cls must be a class");
+    if (offset.n == 0 || rows.n % 4 != 0 || coef.n != target.n || !splits(first, m, offset.n - 1) ||
+        !splits(offset, offset.n - 1, target.n) || !splits(source_first, m, rows.n / 4))
+        throw nb::value_error("the columns of the model do not fit together");
+    if (!tables.is_none() && (!PyList_CheckExact(tables.ptr()) || PyList_GET_SIZE(tables.ptr()) != static_cast<Py_ssize_t>(m)))
+        throw nb::value_error("tables must be None or a list with one entry per mechanism");
+    int64_t max_target = -1;
+    if (!max_target_of(target.p, static_cast<int64_t>(target.n), max_target) || max_target >= (int64_t{1} << 26))
+        throw nb::value_error("a target is negative or 2**26 or more");
+    std::vector<std::string> starts;
+    for (nb::handle name : names) {
+        Py_ssize_t size = 0;
+        const char* chars = PyUnicode_CheckExact(name.ptr()) ? ascii_chars(name.ptr(), size) : nullptr;
+        if (chars == nullptr || size < 2) throw nb::value_error("a source name must be an ASCII text");
+        starts.emplace_back(chars, static_cast<std::size_t>(size));
+    }
+    for (std::size_t r = 0; r < rows.n; r += 4)
+        if (rows.p[r] < 0 || rows.p[r] >= static_cast<int64_t>(starts.size()))
+            throw nb::value_error("a source name is missing");
+    auto* type = reinterpret_cast<PyTypeObject*>(cls.ptr());
+    TargetInts targets(max_target);
+    nb::object empty = nb::steal(PyTuple_New(0));
+    if (!empty.is_valid()) throw nb::python_error();
+    PyObject** fields = mechanism_fields();
+    nb::list out;
+    std::string text;
+    char digits[80];
+    for (std::size_t i = 0; i < m; ++i) {
+        nb::object obj = nb::steal(type->tp_new(type, empty.ptr(), nullptr));
+        if (!obj.is_valid()) throw nb::python_error();
+        const int64_t lo = first.p[i], hi = first.p[i + 1];
+        nb::object gens = nb::steal(PyList_New(static_cast<Py_ssize_t>(hi - lo)));
+        if (!gens.is_valid()) throw nb::python_error();
+        for (int64_t g = lo; g < hi; ++g)
+            PyList_SET_ITEM(gens.ptr(), static_cast<Py_ssize_t>(g - lo),
+                            generator_line(offset.p[g], offset.p[g + 1], target.p, coef.p, targets));
+        text.clear();
+        for (int64_t s = source_first.p[i]; s < source_first.p[i + 1]; ++s) {
+            const int64_t* row = rows.p + 4 * s;
+            const std::string& start = starts[static_cast<std::size_t>(row[0])];
+            if (s != source_first.p[i]) text.push_back('+');
+            text.append(start);
+            char* at = digits;
+            put_int(at, row[1]);
+            put_text(at, ":q", 2);
+            put_int(at, row[2]);
+            if (start[1] == '2') {
+                put_text(at, ",q", 2);
+                put_int(at, row[3]);
+            }
+            text.append(digits, static_cast<std::size_t>(at - digits));
+        }
+        nb::object source = source_name(text.data(), static_cast<Py_ssize_t>(text.size()));
+        nb::object p = nb::steal(PyFloat_FromDouble(probability.data()[i]));
+        if (!p.is_valid()) throw nb::python_error();
+        nb::object table = tables.is_none() ? nb::none()
+                                            : nb::borrow(PyList_GET_ITEM(tables.ptr(), static_cast<Py_ssize_t>(i)));
+        PyObject* values[4] = {p.ptr(), gens.ptr(), source.ptr(), table.ptr()};
+        for (int f = 0; f < 4; ++f)
+            if (PyObject_SetAttr(obj.ptr(), fields[f], values[f]) < 0) throw nb::python_error();
+        out.append(obj);
+    }
+    return out;
+}
+
 // See dem_mechanisms below.
 nb::object dem_mechanisms(nb::handle cls, nb::handle class_names, int64_t d, bool merge,
                           nb::handle codes_obj, nb::handle channels_obj, nb::handle ir_obj, nb::handle q0_obj,
                           nb::handle q1_obj, nb::handle prob_obj, nb::handle pi_obj, ConstInt64Vector probe_start,
-                          ConstInt64Vector ptr_arr, ConstInt64Vector tgt_arr, ConstInt64Vector val_arr) {
+                          ConstInt64Vector ptr_arr, ConstInt64Vector tgt_arr, ConstInt64Vector val_arr,
+                          bool arrays) {
+    if (arrays)     // no Python code runs before the arrays are made
+        return mechanisms_core(cls, class_names, d, merge, codes_obj, channels_obj, ir_obj, q0_obj, q1_obj, prob_obj,
+                               pi_obj, span(probe_start), span(ptr_arr), span(tgt_arr), span(val_arr), true);
     // Python constructors can edit the arrays after validation. The fused path already owns its responses.
     auto snapshot = [](ConstInt64Vector a) {
         if (a.shape(0) == 0) return std::vector<int64_t>{};
@@ -550,7 +740,7 @@ nb::object dem_mechanisms(nb::handle cls, nb::handle class_names, int64_t d, boo
 nb::object mechanisms_core(nb::handle cls, nb::handle class_names, int64_t d, bool merge,
                            nb::handle codes_obj, nb::handle channels_obj, nb::handle ir_obj, nb::handle q0_obj,
                            nb::handle q1_obj, nb::handle prob_obj, nb::handle pi_obj, I64Span probe_start,
-                           I64Span ptr_arr, I64Span tgt_arr, I64Span val_arr) {
+                           I64Span ptr_arr, I64Span tgt_arr, I64Span val_arr, bool arrays) {
     if (!PyType_Check(cls.ptr()) || d < 2 || d >= (int64_t{1} << 31)) return nb::none();
     auto* type = reinterpret_cast<PyTypeObject*>(cls.ptr());
     if (type->tp_new == nullptr) return nb::none();
@@ -572,7 +762,7 @@ nb::object mechanisms_core(nb::handle cls, nb::handle class_names, int64_t d, bo
     const auto n_probes = static_cast<int64_t>(ptr_arr.n) - 1;
     const auto n_entries = static_cast<int64_t>(tgt_arr.n);
     if (n_probes < 0 || static_cast<int64_t>(val_arr.n) != n_entries) return nb::none();
-    if (n == 0) return nb::steal(PyList_New(0));
+    if (n == 0) return arrays ? ModelColumns().finish() : nb::steal(PyList_New(0));
     if (!probe_layout_ok(n, d, start, ptr, val, n_probes, n_entries)) return nb::none();
 
     // Per gate: code, IR index, qudits, rank, and whether it gives a mechanism.
@@ -598,6 +788,7 @@ nb::object mechanisms_core(nb::handle cls, nb::handle class_names, int64_t d, bo
     int64_t max_target = -1;
     if (!max_target_of(tgt, ptr[n_probes], max_target)) return nb::none();
     if (max_target >= (int64_t{1} << 26)) return nb::none();
+    if (arrays) return model_columns(w, n, d, merge, start, ptr, tgt, val, pi_of, two_of, text_of);
     TargetInts targets(max_target);
     nb::object empty = nb::steal(PyTuple_New(0));
     if (!empty.is_valid()) throw nb::python_error();
@@ -997,13 +1188,18 @@ namespace {
 }  // namespace
 
 void bind_dem_build(nb::module_& m) {
+    m.def("model_mechanisms", &model_mechanisms, "cls"_a, "probability"_a.noconvert(), "first"_a.noconvert(),
+          "offset"_a.noconvert(), "target"_a.noconvert(), "coefficient"_a.noconvert(), "source_first"_a.noconvert(),
+          "source_rows"_a.noconvert(), "names"_a, "tables"_a.none(),
+          "The list of mechanisms (instances of `cls`) that the columns of a sdim._model_store.ModelStore hold.");
     m.def("dem_mechanisms", &dem_mechanisms, "cls"_a, "class_names"_a, "d"_a, "merge"_a,
           "codes"_a, "channels"_a, "ir_index"_a, "q0"_a, "q1"_a, "prob"_a, "pi"_a,
-          "probe_start"_a.noconvert(), "ptr"_a.noconvert(), "tgt"_a.noconvert(), "val"_a.noconvert(),
+          "probe_start"_a.noconvert(), "ptr"_a.noconvert(), "tgt"_a.noconvert(), "val"_a.noconvert(), "arrays"_a = false,
           "The mechanisms of sdim.dem._Compiled.mechanisms for gates without a table, made as instances of "
           "`cls` (cls.__new__ and the attributes probability, generators, source and table), merging as "
           "sdim.dem._merge_pair does (merge_pair below). Response arrays are read before the first constructor "
-          "runs. None, with nothing made, for anything else.");
+          "runs. None, with nothing made, for anything else. With `arrays`, the columns of a "
+          "sdim._model_store.ModelStore instead of the list.");
     m.def("merge_pair", &merge_pair_exact, "a"_a, "b"_a,
           "sdim.dem._merge_pair: a + b - a * b of two floats in [0, 1] rounded once (ties to even), in integer "
           "arithmetic, with the same ValueError outside [0, 1].");

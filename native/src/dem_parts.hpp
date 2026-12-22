@@ -29,7 +29,7 @@ nanobind::object store_columns(nanobind::list blocks, Py_ssize_t count, std::vec
 nanobind::object mechanisms_core(nanobind::handle cls, nanobind::handle class_names, int64_t d, bool merge,
                                  nanobind::handle codes, nanobind::handle channels, nanobind::handle ir,
                                  nanobind::handle q0, nanobind::handle q1, nanobind::handle prob, nanobind::handle pi,
-                                 I64Span probe_start, I64Span ptr, I64Span tgt, I64Span val);
+                                 I64Span probe_start, I64Span ptr, I64Span tgt, I64Span val, bool arrays = false);
 
 // store_ir's results (see first_call.cpp): IR rows (4 per row), noise columns, detector positions.
 struct StoreIr {

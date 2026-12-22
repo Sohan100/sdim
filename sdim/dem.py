@@ -390,6 +390,7 @@ from ._dem_primality import (
     _MILLER_RABIN_EXACT,
 )
 from ._gc import _gc_paused
+from ._model_store import ModelStore
 from ._geometric import _skip_unit, log_keep as _log_keep
 from .dem_fast import _table_row
 from . import _backend
@@ -1156,7 +1157,8 @@ class DetectorErrorModel:
                 dem = object.__new__(cls)
                 dem.dimension = _plain_int(d)
                 if type(compiled) is tuple:
-                    nd, no, det, obs, dem.mechanisms = compiled
+                    nd, no, det, obs, columns = compiled
+                    dem.mechanisms = ModelStore(*columns)
                     dem.num_detectors, dem.num_observables = nd, no
                     dem.detector_labels = _padded_labels(det, nd)
                     dem.observable_labels = _padded_labels(obs, no)
@@ -1176,8 +1178,13 @@ class DetectorErrorModel:
                           observable_labels=list(compiled.observable_labels))
             # Same result as keeping every noise gate with prob > 0 and a visible unit fault, then
             # calling merge_lines(), but built from flat arrays.
-            dem.mechanisms = compiled.mechanisms(merge)
+            dem.mechanisms = compiled.mechanisms(merge, cls is DetectorErrorModel)
         return dem
+
+    def __getstate__(self):
+        # Pickles and copies hold the list of mechanisms.
+        self.mechanisms
+        return self.__dict__
 
     def merge_lines(self) -> None:
         """
@@ -1863,7 +1870,7 @@ class DetectorErrorModel:
             nd = self.num_detectors
             det = _backend.output_zeros((shots, (nd + 7) // 8), np.uint8)
             obs = _backend.output_zeros((shots, (self.num_observables + 7) // 8), np.uint8)
-            if self.mechanisms and shots:
+            if len(_held_mechanisms(self)) and shots:
                 _draw_blocks(_sampler_arrays(self), _BlockStream(seed), 0, det, obs, bits=nd)
             return det, obs
         if postselect is not None:
@@ -2339,6 +2346,41 @@ class DetectorErrorModel:
         dem.detector_labels = [det_labels.get(i, "") for i in range(dem.num_detectors)]
         dem.observable_labels = [obs_labels.get(i, "") for i in range(dem.num_observables)]
         return dem
+
+
+def _get_mechanisms(self) -> list:
+    fields = self.__dict__
+    try:
+        mechanisms = fields["mechanisms"]
+    except KeyError:
+        raise AttributeError(f"'{type(self).__name__}' object has no attribute 'mechanisms'") from None
+    if type(mechanisms) is ModelStore:
+        mechanisms = mechanisms.materialize(fields)
+    return mechanisms
+
+
+def _set_mechanisms(self, mechanisms) -> None:
+    self.__dict__["mechanisms"] = mechanisms
+
+
+def _del_mechanisms(self) -> None:
+    try:
+        del self.__dict__["mechanisms"]
+    except KeyError:
+        raise AttributeError("mechanisms") from None
+
+
+# The list of mechanisms.  from_circuit keeps a new model's in a ModelStore, and the list is made
+# from it when it is first read: from then on the list is the model's, and changes to it are the
+# model's changes, as for any list.
+DetectorErrorModel.mechanisms = property(_get_mechanisms, _set_mechanisms, _del_mechanisms,
+                                         doc=DetectorErrorModel.__doc__ and
+                                         "list[ErrorMechanism]: The error mechanisms of the model.")
+
+
+def _held_mechanisms(dem):
+    """The mechanisms of a model as it holds them, a ModelStore or a list: for their number, or to read the store."""
+    return dem.__dict__["mechanisms"] if type(dem) is DetectorErrorModel else dem.mechanisms
 
 
 class FiredMechanisms(NamedTuple):
@@ -6429,9 +6471,10 @@ class _Compiled:
                                      self.pi[i], responses[start[i]:start[i + 1]], self.source(i), self.tables[i]))
         return out
 
-    def mechanisms(self, merge: bool) -> list:
+    def mechanisms(self, merge: bool, store: bool = False) -> list | ModelStore:
         """
-        The mechanisms of `DetectorErrorModel.from_circuit`.
+        The mechanisms of `DetectorErrorModel.from_circuit`, with `store` as a ModelStore where
+        sdim._native can make one.
 
         Every noise gate with prob > 0 and a visible unit fault gives one mechanism whose
         generators are its non-empty responses. A subgroup of the split of a gate with class

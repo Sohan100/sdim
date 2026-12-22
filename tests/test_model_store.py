@@ -1,0 +1,208 @@
+"""
+A DetectorErrorModel held as flat arrays (sdim._model_store) against one that holds its list.
+
+The reference is the list that `_Compiled.mechanisms` makes, which no store takes part in.
+"""
+import copy
+import dataclasses
+import pickle
+import random
+import threading
+
+import numpy as np
+import pytest
+
+from sdim import Circuit, _backend, dem as dem_module
+from sdim._model_store import ModelStore
+from sdim.dem import DetectorErrorModel, ErrorMechanism
+
+PRIMES = (2, 3, 5, 7, 65537, 2147483629)
+needs_native = pytest.mark.skipif(_backend._native() is None, reason="needs the C++ extension")
+
+
+def noisy_circuit(q: int, seed: int, rounds: int = 3, qudits: int = 5) -> Circuit:
+    """A random repetition-code-like circuit whose detectors are deterministic without noise."""
+    rng = random.Random(seed)
+    data, anc = qudits, qudits - 1
+    circuit = Circuit(data + anc, q)
+    circuit.add_gate("RESET", list(range(data + anc)))
+    m = 0
+    for r in range(rounds):
+        for a in range(anc):
+            if rng.random() < 0.7:
+                circuit.add_gate("N1", rng.randrange(data), prob=rng.choice([0.01, 0.02, 0.1]),
+                                 noise_channel=rng.choice(["d", "f", "p"]))
+            circuit.add_gate("CNOT", a, data + a)
+            if rng.random() < 0.7:
+                circuit.add_gate("N2", a, data + a, prob=rng.choice([0.01, 0.03]))
+            circuit.add_gate("CNOT_INV", a + 1, data + a)
+        circuit.add_gate("N1", list(range(data)), prob=0.005, noise_channel="d")
+        for a in range(anc):
+            circuit.add_gate("M", data + a)
+            circuit.add_gate("DETECTOR", expr=f"rec[{m + a}]")
+        circuit.add_gate("RESET", list(range(data, data + anc)))
+        m += anc
+    circuit.add_gate("M", list(range(data)))
+    for a in range(anc):
+        circuit.add_gate("DETECTOR", expr=f"rec[{m + a}] - rec[{m + a + 1}]", label=f"end {a}")
+    circuit.add_gate("LOGICAL_OBSERVABLE", expr=f"rec[{m}]")
+    return circuit
+
+
+def outcome(read, model):
+    """What read(model) gives, or the error it raises."""
+    try:
+        return read(model)
+    except ValueError as error:
+        return str(error)
+
+
+def held(model):
+    return model.__dict__["mechanisms"]
+
+
+def pair(q, seed=0, merge=True, **kwargs):
+    """The same model twice: as from_circuit gives it, and holding a list from the start."""
+    circuit = noisy_circuit(q, seed, **kwargs)
+    model = DetectorErrorModel.from_circuit(circuit, merge=merge)
+    listed = object.__new__(DetectorErrorModel)
+    listed.__dict__.update(model.__dict__)      # in the same order, which pickles keep
+    listed.mechanisms = dem_module._compile(circuit).mechanisms(merge)
+    assert type(held(listed)) is list
+    return model, listed
+
+
+@needs_native
+@pytest.mark.parametrize("q", PRIMES)
+@pytest.mark.parametrize("merge", [True, False])
+def test_the_list_made_from_a_store_is_the_list_of_the_mechanisms(q, merge):
+    for seed in range(8):
+        model, listed = pair(q, seed, merge)
+        assert type(held(model)) is ModelStore
+        assert len(held(model)) == len(listed.mechanisms)
+        made = model.mechanisms
+        assert held(model) is made and model.mechanisms is made
+        assert made == listed.mechanisms and len(made) > 5
+        for a, b in zip(made, listed.mechanisms):
+            assert type(a) is ErrorMechanism and list(a.__dict__) == list(b.__dict__)
+            assert type(a.probability) is float and type(a.source) is str
+            assert [list(g.items()) for g in a.generators] == [list(g.items()) for g in b.generators]
+            assert {type(x) for g in a.generators for item in g.items() for x in item} == {int}
+
+
+@needs_native
+@pytest.mark.parametrize("q", PRIMES)
+def test_a_store_and_a_list_give_the_same_texts_pickles_copies_and_rows(q):
+    def fresh():
+        return pair(q, 3)
+
+    readers = [repr, str, pickle.dumps, lambda m: pickle.dumps(m, 0), dataclasses.asdict,
+               lambda m: pickle.dumps(copy.copy(m)), lambda m: pickle.dumps(copy.deepcopy(m)),
+               lambda m: repr(dataclasses.replace(m, approximate=True)),
+               lambda m: repr(m.to_lines()), lambda m: repr(m.to_generator_lines(approximate=True)),
+               lambda m: (m.merge_lines(), repr(m))]
+    for read in readers:
+        model, listed = fresh()
+        assert type(held(model)) is ModelStore
+        assert outcome(read, model) == outcome(read, listed)
+    model, listed = fresh()
+    for a, b in zip(model.sample(3000, seed=4), listed.sample(3000, seed=4)):
+        assert a.tobytes() == b.tobytes() and a.dtype == b.dtype
+    model, listed = fresh()
+    a, b = model.compile_sampler(seed=9), listed.compile_sampler(seed=9)
+    for shots in (1, 700):
+        assert all(x.tobytes() == y.tobytes() for x, y in zip(a.sample(shots), b.sample(shots)))
+    model, listed = fresh()
+    assert model == listed and listed == model
+
+
+@needs_native
+def test_dataclass_fields_and_the_constructor_are_unchanged():
+    names = ["dimension", "num_detectors", "num_observables", "mechanisms", "detector_labels", "observable_labels",
+             "approximate"]
+    assert [f.name for f in dataclasses.fields(DetectorErrorModel)] == names
+    a, b = DetectorErrorModel(3), DetectorErrorModel(3)
+    assert a.mechanisms == [] and a.mechanisms is not b.mechanisms
+    given = [ErrorMechanism(0.1, [{0: 1}])]
+    assert DetectorErrorModel(3, 1, 0, given).mechanisms is given
+    model, _ = pair(3)
+    assert sorted(vars(model)) == sorted(names)
+    del model.mechanisms
+    with pytest.raises(AttributeError):
+        model.mechanisms
+
+
+@needs_native
+def test_changes_after_the_first_read_belong_to_the_model():
+    model, listed = pair(5)
+    for m in (model, listed):
+        m.mechanisms[0].probability = 0.5
+        m.mechanisms.append(ErrorMechanism(0.25, [{0: 1}], "mine"))
+        del m.mechanisms[2]
+    assert str(model) == str(listed)
+    model.mechanisms = []
+    assert model.mechanisms == [] and not model.sample(5, seed=1)[0].any()
+    shared = pair(3)[0]
+    assert copy.copy(shared).mechanisms is shared.mechanisms
+
+
+@needs_native
+def test_a_subclass_keeps_a_list():
+    class Mine(DetectorErrorModel):
+        pass
+
+    circuit = noisy_circuit(3, 1)
+    mine = Mine.from_circuit(circuit)
+    assert type(held(mine)) is list
+    assert mine.mechanisms == DetectorErrorModel.from_circuit(circuit).mechanisms
+
+
+@needs_native
+def test_the_arrays_of_a_store_are_read_only():
+    store = held(pair(3)[0])
+    for name in ("probability", "first", "offset", "target", "coefficient", "source_first", "source_rows"):
+        with pytest.raises(ValueError):
+            getattr(store, name)[0] = 1
+
+
+@needs_native
+def test_threads_that_read_at_the_same_time_get_one_list():
+    circuit = noisy_circuit(3, 2, rounds=30)
+    for _ in range(20):
+        model = DetectorErrorModel.from_circuit(circuit)
+        gate, seen = threading.Barrier(4), []
+
+        def read():
+            gate.wait()
+            seen.append(model.mechanisms)
+
+        threads = [threading.Thread(target=read) for _ in range(4)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        assert len(seen) == 4 and all(s is model.mechanisms for s in seen)
+
+
+@needs_native
+def test_an_empty_model():
+    circuit = Circuit(1, 3)
+    circuit.add_gate("M", 0)
+    circuit.add_gate("DETECTOR", expr="rec[0]")
+    model = DetectorErrorModel.from_circuit(circuit)
+    assert model.mechanisms == [] and not model.sample(4, seed=0)[0].any()
+
+
+@needs_native
+def test_columns_that_do_not_fit_are_refused():
+    make = _backend._native().model_mechanisms
+    ints = lambda *v: np.array(v, dtype=np.int64)       # noqa: E731
+    good = dict(probability=np.array([0.5]), first=ints(0, 1), offset=ints(0, 1), target=ints(0), coefficient=ints(1),
+                source_first=ints(0, 1), source_rows=ints(0, 7, 2, -1), names=("N1[d]@",), tables=None)
+    assert make(ErrorMechanism, **good) == [ErrorMechanism(0.5, [{0: 1}], "N1[d]@7:q2")]
+    for name, bad in [("first", ints(0, 2)), ("first", ints(1, 1)), ("first", ints(0)), ("offset", ints()),
+                      ("offset", ints(0, 2)), ("target", ints(-1)), ("target", ints(0, 1)), ("target", ints(1 << 26)),
+                      ("source_first", ints(0, 5)), ("source_rows", ints(1, 7, 2, -1)), ("source_rows", ints(0, 7)),
+                      ("names", ()), ("names", ("\u00e9\u00e9",)), ("names", (3,)), ("tables", []), ("tables", ())]:
+        with pytest.raises(ValueError):
+            make(ErrorMechanism, **{**good, name: bad})
