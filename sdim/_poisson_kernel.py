@@ -474,10 +474,11 @@ class EventStream:
         nd, no = [(c + 7) // 8 for c in columns] if bit_packed else columns
         shape, obs_shape = (shots, nd), (shots, no)
         size, bytes_ = p.shots, nd * dtype.itemsize
-        # An array too large for the pool of buffers has new pages, which are zero before the first write to them.
+        # An array too large for the pool of buffers has new pages, which are zero before the first write to them. To
+        # write only the ones pays for the wide types at q = 2.
         if shots * bytes_ < _SMALL_BYTES:
             det, obs, write = np.empty(shape, dtype), np.empty(obs_shape, dtype), _WRITE_ALL
-        elif shots * bytes_ > _POOL_BYTES and not bit_packed:
+        elif shots * bytes_ > _POOL_BYTES and p.dimension == 2 and dtype.itemsize >= 4:
             det, obs, write = np.zeros(shape, dtype), np.zeros(obs_shape, dtype), _WRITE_ONES
         else:
             det, warm = output_empty_warm(shape, dtype)

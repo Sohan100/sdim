@@ -33,27 +33,6 @@ void widen_plain(const From* row, int64_t n, T* out, bool) {
     }
 }
 
-// Writes the values that are not 0 only, to an array of zeros.
-template <class From, class T>
-void widen_ones(const From* row, int64_t n, T* out, bool) {
-    constexpr int64_t kValues = 8 / static_cast<int64_t>(sizeof(From));
-    int64_t k = 0;
-    for (; k + kValues <= n; k += kValues) {
-        uint64_t some;
-        std::memcpy(&some, row + k, 8);
-        for (int64_t i = 0; some && i < kValues; ++i) {
-            if (row[k + i]) {
-                out[k + i] = row[k + i];
-            }
-        }
-    }
-    for (; k < n; ++k) {
-        if (row[k]) {
-            out[k] = row[k];
-        }
-    }
-}
-
 #if defined(SDIM_PO_X86)
 template <class From, class T>
 SDIM_PO_TARGET("avx2")
@@ -148,14 +127,15 @@ void widen_avx512(const From* row, int64_t n, T* out, bool stream) {
 template <class From, class T>
 void widen_rows(const uint8_t* rows, int64_t stride, int64_t n, int64_t begin, int64_t width, uint8_t* out, Write how,
                 Isa isa) {
-    auto widen = how == Write::ones ? &widen_ones<From, T> : &widen_plain<From, T>;
+    auto widen = &widen_plain<From, T>;
     bool stream = false;
 #if defined(SDIM_PO_X86)
-    if (how != Write::ones && (isa == Isa::avx2 || isa == Isa::avx512)) {
+    if (isa == Isa::avx2 || isa == Isa::avx512) {
         widen = isa == Isa::avx512 ? &widen_avx512<From, T> : &widen_avx2<From, T>;
         stream = how == Write::stream && width * static_cast<int64_t>(sizeof(T)) > kShortRow;
     }
 #else
+    (void)how;
     (void)isa;
 #endif
     T* to = reinterpret_cast<T*>(out);

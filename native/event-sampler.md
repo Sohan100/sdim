@@ -81,7 +81,7 @@ After a -1, and before the first whole tile, `make_counts` makes the tables and 
 
 - `all` writes every value.
 - `stream` does the same and sends long rows past the caches. It pays when the pages exist and the array is larger than the caches. Call `write_fence` after the last one.
-- `ones` writes only the ones, and the array must be zero before. It pays for arrays above the 512 MiB of the pool, whose pages are new.
+- `ones` writes only the ones, and the array must be zero before. It pays at q = 2 for values of 4 and 8 bytes in arrays above the 512 MiB of the pool, whose pages are new. Smaller values are faster with `all`, by 17 to 30 percent for bytes.
 
 ## The kernel for q > 2
 
@@ -105,7 +105,7 @@ A prototype added the same events to a tile of bytes and to one with 2 bits for 
 
 ### Output
 
-`write_residues` in `poisson_out_q.cpp` widens the residues of a row to the type of the output with AVX2 or AVX-512. Long rows of a large array go around the caches. An array with new pages gets only the values that are not zero.
+`write_residues` in `poisson_out_q.cpp` widens the residues of a row to the type of the output with AVX2 or AVX-512. Long rows of a large array go around the caches if its pages were used before. It always writes every value. To look for the values that are not zero took up to twice the time in arrays with new pages.
 
 ### The builder
 

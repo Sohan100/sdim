@@ -98,7 +98,7 @@ void write_columns(const uint8_t* rows, int64_t stride, int64_t n, int64_t begin
 void write_fence();
 
 // Columns begin .. begin + width - 1 of n rows of `stride` bytes with residues of `from` bytes, as values of `item` >= `from`
-// bytes (poisson_out_q.cpp). An array for `ones` was zero before.
+// bytes (poisson_out_q.cpp). `ones` writes every value too.
 void write_residues(const uint8_t* rows, int from, int64_t stride, int64_t n, int64_t begin, int64_t width, int item,
                     uint8_t* out, Write how, Isa isa);
 
