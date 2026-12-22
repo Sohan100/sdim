@@ -17,7 +17,7 @@ from tests._streams import DEM_CHAIN
 
 _TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.path.dirname(_TESTS_DIR)
-_MARK = "from tests._streams import"
+_MARK = ("from tests._streams import", "from ._streams import")
 
 
 def _files():
