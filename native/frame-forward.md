@@ -34,8 +34,27 @@ For many shots `make_table` goes backwards through the gates once and finds the 
 
 `Sweep` keeps a set and a factor for each X and Z of a qudit. A set never changes once it is made. H, SWAP and MUL move or scale these pairs and copy no set. A CNOT makes a new set only if both of its inputs have one. So the table has about two places for each gate of a surface code circuit.
 
-There is no table for the records of `sample_measurements`, since a fault reaches every later record of its check. There is none either if the fills reach more than one place for each 16 gates, which happens when many detectors are random without noise, or if there are more than $2^{22}$ places and 32 for each gate. The sweep stops as soon as it knows.
+In a dense circuit a fault reaches about half of the detectors. The sweep stops when the sets have more than 16 places on average. At q = 2 it then starts again with a row of bits for each set, if a row has at most 64 words. A CNOT then costs one XOR of two rows, and so does each X or Z of an event.
+
+There is no table for the records of `sample_measurements`, since a fault reaches every later record of its check. There is none either if the fills reach more than one place for each 16 gates, which happens when many detectors are random without noise, or if the table has more than $2^{22}$ places or words and 32 for each gate. Then every shot runs through the gates.
 
 At q = 2 `scatter_bits` takes the events of uniform noise in steps without branches. The four bits of a two-qudit Pauli are random, so a branch on each would be wrong half of the time.
 
 Every kernel is compiled for five ring types, five run widths and three instruction sets. `scatter` takes the width at run time, because the file took more than three minutes to compile otherwise.
+
+## Why there is no cut in the middle
+
+A cut would take each fault forwards to the middle and each detector backwards to it, and join the two there. It was considered for dense circuits and long memories, and it was left out without a prototype.
+
+- In a long memory a fault reaches a few detectors that are near it. The table has two places for each gate, and a cut has nothing to save.
+- In a dense circuit an event costs one or two XORs of a row from the table. With a cut it costs at least one such XOR for each row of the frame that the fault has at the middle, which is about n rows for n qudits.
+- A run through the gates up to the middle and a product with a matrix there still needs all gates of its part, for every shot.
+
+The table of bits took the place of the experiment. The circuits below are random Clifford circuits followed by their inverse, with depolarizing noise after each layer and one detector for each qudit. The times are in microseconds for a shot, from 8,192 shots on one core of a Xeon at 2.1 GHz.
+
+| Qudits | Gates | Events in a shot | Through the gates | Table of places | Table of bits |
+|---|---|---|---|---|---|
+| 20 | 1,220 | 21.5 | 1.15 | 0.79 | not chosen |
+| 100 | 7,600 | 13.3 | 0.72 | 1.28 | 0.20 |
+| 100 | 60,100 | 107 | 5.96 | 16.6 | 1.84 |
+| 400 | 60,400 | 107 | 5.86 | too large | 2.41 |

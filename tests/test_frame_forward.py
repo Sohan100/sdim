@@ -12,14 +12,19 @@ NATIVE = _backend._native() is not None
 ISAS = _backend.native_supported_isas()
 
 
-def rows(plan, seed, first, shots, isa=None, dtype=np.int64, packed=False, threads=None, table=False):
-    """The rows from the run through the gates, or from the table of what each noise gate reaches."""
-    assert not table or plan.make_table(anyway=True)
-    source = ForwardShots(plan, seed, first + shots, isa, from_table=table)
+def rows(plan, seed, first, shots, isa=None, dtype=np.int64, packed=False, threads=None, table=None):
+    """The rows from the run through the gates, or from the table of what each noise gate reaches with one kind of sets."""
+    assert not table or plan.make_table(table)
+    source = ForwardShots(plan, seed, first + shots, isa, from_table=table is not None)
     source.next(first)
     outs = tuple(np.empty((shots, (w + 7) // 8 if packed else w), dtype=dtype) for w in plan.widths)
     source.fill(source.next(shots), outs, packed, threads)
     return outs
+
+
+def ways(plan):
+    """The kinds of tables, and None for the run through the gates."""
+    return (None,) if plan.native is None else (None, "places", "bits") if plan.q == 2 else (None, "places")
 
 
 def plans(circuit):
@@ -46,7 +51,7 @@ def test_every_kernel_gives_the_rows_of_the_reference(q):
         _, expected = frame.forward(seed, first, shots)
         for plan in plans(circuit):
             assert plan.shots == frame.shots
-            for table in (False, True) if plan.native is not None else (False,):
+            for table in ways(plan):
                 got = np.concatenate(rows(plan, seed, first, shots, table=table), axis=1)
                 # The reference has the detectors first, as the plan does.
                 assert got.tolist() == expected
@@ -81,7 +86,7 @@ def test_rows_do_not_depend_on_how_they_are_drawn(q):
     shots = 1100 if NATIVE else 130
     whole = np.concatenate(rows(plan, 5, 0, shots), axis=1)
     assert whole.any(axis=0).mean() > 0.9
-    for table in (False, True) if NATIVE else (False,):
+    for table in ways(plan):
         for first, count in ((0, 1), (0, 63), (0, 64), (0, 65), (7, 100), (64, 64)):
             assert (np.concatenate(rows(plan, 5, first, count, table=table), axis=1) == whole[first:first + count]).all()
         for isa in ISAS:
@@ -119,22 +124,24 @@ def test_the_choice_of_the_way_depends_on_the_circuit_and_the_shots(q):
         checks.add_gate("DETECTOR", expr="rec[-1]")
     assert chosen(checks, (5000,)) == [False]
     plan = plan_of([checks], checks.num_qudits, q)
-    ways = [np.concatenate(rows(plan, 2, 10, 600, table=table), axis=1) for table in (False, True)]
-    assert (ways[0] == ways[1]).all() and len(np.unique(ways[0][:, 24 * 30:-1])) == q
+    first, *others = [np.concatenate(rows(plan, 2, 10, 600, table=table), axis=1) for table in ways(plan)]
+    assert all((first == other).all() for other in others) and len(np.unique(first[:, 24 * 30:-1])) == q
 
 
 @pytest.mark.skipif(not NATIVE, reason="only the extension has the table")
-def test_a_table_that_would_be_too_large_is_left_out(monkeypatch):
-    monkeypatch.setattr("sdim._frame_forward._TABLE_PLACES", 0)
-    # Every fault at the start reaches each of the detectors.
-    circuit = Circuit(1, 2)
+@pytest.mark.parametrize("q", (2, 3))
+def test_a_table_that_would_be_too_large_is_left_out(q, monkeypatch):
+    monkeypatch.setattr("sdim._frame_forward._TABLE_SIZE", 0)
+    # A fault reaches every later detector.
+    circuit = Circuit(1, q)
     for _ in range(400):
         circuit.add_gate("N1", 0, noise_channel="d", prob=0.01)
         circuit.add_gate("M", 0)
         circuit.add_gate("DETECTOR", expr="rec[-1]")
-    plan = plan_of([circuit], 1, 2)
+    plan = plan_of([circuit], 1, q)
     source = ForwardShots(plan, 0, 1000)
-    assert not source.from_table and not plan.make_table(anyway=True)
+    # At q = 2 the rows have seven words, which are 32 or fewer for each gate.
+    assert source.from_table == (q == 2) and not plan.make_table("places")
     outs = tuple(np.empty((1000, w), dtype=np.uint8) for w in plan.widths)
-    source.fill(source.next(1000), outs, False)
-    assert outs[0].mean(axis=0)[-1] > 0.4
+    ForwardShots(plan, 0, 1000, from_table=False).fill((0, 1000), outs, False)
+    assert (outs[0][:, -1] != 0).mean() > 0.4

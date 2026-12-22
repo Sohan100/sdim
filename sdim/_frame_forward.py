@@ -31,11 +31,14 @@ from .tableau.tableau_prime import PendingIdentity
 _N2 = 18
 _MUL = 22
 _DETECTOR, _OBSERVABLE = 19, 20
-# From this many shots on, at q = 2 and above, the table of ForwardPlan.make_table pays for itself. It has at most _TABLE_PLACES places more
-# than 32 for each gate, and its fills at most one for _GATES_PER_FILL gates.
+# From this many shots on, at q = 2 and above, the table of ForwardPlan.make_table pays for itself. Its size is at most
+# _TABLE_SIZE and 32 for each gate, and that of its fills one for _GATES_PER_FILL gates. Its sets have at most
+# _MEAN_PLACES places on average, or at q = 2 they are rows of at most _ROW_WORDS words.
 _TABLE_SHOTS = 512, 128
-_TABLE_PLACES = 1 << 22
+_TABLE_SIZE = 1 << 22
 _GATES_PER_FILL = 16
+_MEAN_PLACES = 16
+_ROW_WORDS = 64
 # A thread is worth it for this many ns of work. A gate or a record takes about _GATE_NS for 64 shots.
 _THREAD_NS = 200_000
 _GATE_NS = 4
@@ -289,21 +292,27 @@ class ForwardPlan:
             self.records = int(((codes >= 14) & (codes <= 16)).sum())
             self.widths = arrays[6], len(arrays[3]) - 1 - arrays[6]
 
-    def make_table(self, anyway: bool = False) -> bool:
+    def make_table(self, sets: str | None = None) -> bool:
         """
         Makes the table of what each noise gate reaches, once. False without the extension, if the table would be too
-        large, or if so many detectors are random without noise that the run through the gates is faster.
+        large, or if the run through the gates is faster: when many detectors are random without noise, or when the
+        gates reach many of a large number of detectors.
 
         Args:
-            anyway (bool): Whether to make it for any number of random detectors.
+            sets (str | None): "places" or "bits" makes the table again with that kind of sets even if it is slower, for
+                tests. No other thread may use the plan then.
         """
         if self.native is None:
             return False
         with self._lock:
-            if self._table is None or anyway and not self._table:
+            if self._table is None or sets:
                 gates = self.native.gate_count()
-                most = min((1 << 31) - 1, _TABLE_PLACES + 32 * gates)
-                self._table = self.native.make_table(most, 1 << 62 if anyway else gates // _GATES_PER_FILL)
+                most = min((1 << 31) - 1, _TABLE_SIZE + 32 * gates)
+                if sets:
+                    limits = 1 << 60, 1 << 32 if sets == "places" else 0, 1 << 60 if sets == "bits" else 0
+                else:
+                    limits = gates // _GATES_PER_FILL, _MEAN_PLACES, _ROW_WORDS
+                self._table = self.native.make_table(most, *limits)
             return self._table
 
     def gates(self) -> list:

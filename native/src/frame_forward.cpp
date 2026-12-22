@@ -23,6 +23,7 @@
 #include <numeric>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <unordered_map>
 #include <vector>
 
@@ -730,6 +731,8 @@ struct Table {
     std::vector<uint32_t> ends{0, 0};   // set i has the places ends[i] .. ends[i + 1] - 1
     std::vector<uint32_t> places;       // of a column in a row: see `place`
     std::vector<uint32_t> coefs;        // of the places, at q > 2
+    std::vector<uint64_t> bits;         // or set i is the row i of `words` words, at q = 2 for sets with many columns
+    int64_t words = 0;                  // 0 for places
     struct Sources {
         int rank = 0;                   // 2 for noise on one qudit, 4 if a gate of the group can act on two
         std::vector<uint32_t> sets, scales;     // of X_a, Z_a, X_b, Z_b for each gate. No scales at q = 2.
@@ -743,17 +746,33 @@ struct Table {
     int64_t fill_places = 0;            // the sum of their sizes
 };
 
+// The words of a row at q = 2.
+inline int64_t row_words(const Circuit& c) {
+    return (c.detectors + 63) / 64 + (static_cast<int64_t>(c.ends.size()) - 1 - c.detectors + 63) / 64;
+}
+
 // The place of a column in a row: a bit at q = 2, where the observables start at a new word, or a value.
 inline uint32_t place(const Circuit& c, int64_t column) {
     if (c.q == 2 && column >= c.detectors) column += (c.detectors + 63) / 64 * 64 - c.detectors;
     return static_cast<uint32_t>(column);
 }
 
-// Makes a Table, or stops when it has more than `most` places, or the fills reach more than `most_fills`.
-template <bool kBits>
+// The limits of a table: the numbers in it, those of its fills, and the mean number of places of a set.
+struct Limits {
+    size_t size;
+    int64_t fills, mean;
+};
+
+// Makes a Table, or stops at a limit. The sets are places at q = 2 or above, or rows of bits.
+enum class Sets { bits, places, values };
+template <Sets kSets>
 class Sweep {
+    static constexpr bool kBits = kSets != Sets::values, kRows = kSets == Sets::bits;
+
 public:
-    Sweep(const Plan& p, Table& t, size_t most, int64_t most_fills) : p_(p), c_(p.circuit), t_(t), q_(static_cast<uint64_t>(p.circuit.q)), most_(most), most_fills_(most_fills) {}
+    Sweep(const Plan& p, Table& t, const Limits& most) : p_(p), c_(p.circuit), t_(t), q_(static_cast<uint64_t>(p.circuit.q)), most_(most) {
+        if (kRows) t.words = words_ = static_cast<size_t>(std::max<int64_t>(1, row_words(c_)));
+    }
 
     bool run() {
         const auto n = static_cast<size_t>(c_.n);
@@ -766,7 +785,7 @@ public:
         const auto fill = [&](int64_t index, Reach& r) {
             if (r.set) {
                 fills.push_back({index, r});
-                t_.fill_places += t_.ends[r.set + 1] - t_.ends[r.set];
+                t_.fill_places += kRows ? static_cast<int64_t>(words_) : t_.ends[r.set + 1] - t_.ends[r.set];
             }
             r = {};
         };
@@ -816,12 +835,12 @@ public:
                         break;
                     default: break;
                 }
-                if (t_.places.size() > most_ || t_.fill_places > most_fills_) return false;
+                if (too_large()) return false;
             }
         }
         take(0);
         for (size_t a = n; a-- > 0;) fill(static_cast<int64_t>(a), f[2 * a + 1]);
-        if (t_.fill_places > most_fills_) return false;
+        if (too_large()) return false;
         std::reverse(fills.begin(), fills.end());
         t_.places.resize(t_.places.size() + 4);     // a reader copies four places at once
         return true;
@@ -833,9 +852,27 @@ private:
         int64_t first, end;
     };
 
+    bool too_large() const {
+        if (t_.fill_places > most_.fills) return true;
+        if (kRows) return t_.bits.size() > most_.size;
+        return t_.places.size() > most_.size ||
+               static_cast<int64_t>(t_.places.size()) > 4096 + most_.mean * static_cast<int64_t>(t_.ends.size());
+    }
+
     // The sets of the records, from the terms of the columns.
     void read_records() {
         const auto records = static_cast<size_t>(c_.records);
+        if (kRows) {
+            t_.bits.assign((records + 1) * words_, 0);
+            for (size_t column = 0; column + 1 < c_.ends.size(); ++column) {
+                const uint32_t to = place(c_, static_cast<int64_t>(column));
+                for (int64_t i = c_.ends[column]; i < c_.ends[column + 1]; ++i) {
+                    const auto row = static_cast<size_t>(c_.terms[static_cast<size_t>(i)].row) + 1;
+                    t_.bits[row * words_ + (to >> 6)] ^= uint64_t{1} << (to & 63);
+                }
+            }
+            return;
+        }
         std::vector<uint32_t> at(records + 1, 0);
         for (const Term& term : c_.terms) ++at[static_cast<size_t>(term.row) + 1];
         for (size_t r = 0; r < records; ++r) at[r + 1] += at[r];
@@ -857,6 +894,10 @@ private:
     }
     Reach of_record(int64_t r) const {
         const auto set = static_cast<uint32_t>(1 + r);
+        if (kRows) {
+            const uint64_t* row = t_.bits.data() + set * words_;
+            return {std::any_of(row, row + words_, [](uint64_t w) { return w != 0; }) ? set : 0, 1};
+        }
         return {t_.ends[set] == t_.ends[set + 1] ? 0 : set, 1};
     }
 
@@ -914,6 +955,19 @@ private:
             if (s == 0) return {};
             if (std::gcd(s, q_) == 1) return {a.set, static_cast<uint32_t>(s)};
         }
+        if (kRows) {
+            const size_t end = t_.bits.size();
+            if (t_.bits.capacity() < end + words_) t_.bits.reserve(2 * end + words_);
+            t_.bits.resize(end + words_);
+            uint64_t *to = t_.bits.data() + end, some = 0;
+            const uint64_t *u = t_.bits.data() + a.set * words_, *v = t_.bits.data() + b.set * words_;
+            for (size_t w = 0; w < words_; ++w) some |= to[w] = u[w] ^ v[w];
+            if (!some) {
+                t_.bits.resize(end);
+                return {};
+            }
+            return {static_cast<uint32_t>(end / words_), 1};
+        }
         const size_t old = t_.places.size();
         size_t i = t_.ends[a.set], j = t_.ends[b.set], k = old;
         const size_t i1 = t_.ends[a.set + 1], j1 = t_.ends[b.set + 1];
@@ -954,8 +1008,8 @@ private:
     const Circuit& c_;
     Table& t_;
     uint64_t q_;
-    size_t most_;
-    int64_t most_fills_;
+    Limits most_;
+    size_t words_ = 1;
 };
 
 template <class R>
@@ -1018,6 +1072,13 @@ public:
         const uint64_t q = r_.q;
         const auto add = [&](int64_t shot, uint32_t set, uint64_t v) {
             typename R::Value* row = rows + shot * stride;
+            if constexpr (R::kUnits == 1) {
+                if (table.words) {
+                    const uint64_t* own = table.bits.data() + static_cast<size_t>(set) * static_cast<size_t>(stride);
+                    for (int64_t w = 0; w < stride; ++w) row[w] ^= own[w];
+                    return;
+                }
+            }
             for (uint32_t k = ends[set]; k < ends[set + 1]; ++k) {
                 if constexpr (R::kUnits == 1) {
                     row[places[k] >> 6] ^= uint64_t{1} << (places[k] & 63);
@@ -1233,6 +1294,14 @@ private:
                     set_at[n] = at[i];
                     n += static_cast<size_t>((own[k] != 0) & (bits[i] >> k));
                 }
+            }
+            if (table.words) {
+                for (size_t i = 0; i < n; ++i) {
+                    uint64_t* row = rows + (set_at[i] >> 6);
+                    const uint64_t* own = table.bits.data() + static_cast<size_t>(set[i]) * static_cast<size_t>(stride);
+                    for (int64_t w = 0; w < stride; ++w) row[w] ^= own[w];
+                }
+                continue;
             }
             size_t m = 0;
             for (size_t i = 0; i < n; ++i) {
@@ -1717,22 +1786,28 @@ public:
         ready_ = true;
     }
 
-    // Makes the table that sample() needs with `from_table`. Whether there is one now: it would not be made with more than
-    // `most` places, or more than `most_fills` for the fills. One thread at a time.
-    bool make_table(int64_t most, int64_t most_fills) {
+    // Makes the table that sample() needs with `from_table`, and returns whether there is one now. It would not be made with
+    // more than `most` places or words, with more than `most_fills` for the fills, or with more than `mean` places for a
+    // set. At q = 2 long sets become rows of bits if a row has at most `most_words` words. One thread at a time.
+    bool make_table(int64_t most, int64_t most_fills, int64_t mean, int64_t most_words) {
         if (!ready_ || most < 0 || most >= int64_t{1} << 31) throw nb::value_error("FrameForward: there is no plan yet");
-        if (table_) return true;
-        auto made = std::make_unique<Table>();
-        bool whole;
+        std::unique_ptr<Table> made;
         {
             nb::gil_scoped_release unlocked;
-            const auto limit = static_cast<size_t>(most);
-            whole = plan_.circuit.q == 2 ? Sweep<true>(plan_, *made, limit, most_fills).run()
-                                           : Sweep<false>(plan_, *made, limit, most_fills).run();
+            const Limits limits{static_cast<size_t>(most), most_fills, mean};
+            const auto sweep = [&](auto kind) {
+                made = std::make_unique<Table>();
+                if (!Sweep<kind.value>(plan_, *made, limits).run()) made.reset();
+            };
+            if (plan_.circuit.q > 2) {
+                sweep(std::integral_constant<Sets, Sets::values>{});
+            } else {
+                if (mean > 0) sweep(std::integral_constant<Sets, Sets::places>{});
+                if (!made && row_words(plan_.circuit) <= most_words) sweep(std::integral_constant<Sets, Sets::bits>{});
+            }
         }
-        if (!whole) return false;
         table_ = std::move(made);
-        return true;
+        return table_ != nullptr;
     }
     int64_t gate_count() const { return static_cast<int64_t>(plan_.circuit.gates.size()); }
 
