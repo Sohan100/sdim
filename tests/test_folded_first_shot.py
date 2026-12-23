@@ -245,3 +245,35 @@ def test_nothing_is_written_out(folded, monkeypatch):
     monkeypatch.setattr(program_module, "_FIRST_CALL_CACHE_BYTES", 0)
     Program(circuit).sample_detectors(1)
     assert folded == [True]
+
+
+@pytest.mark.parametrize("q", [2, 3, 5])
+@pytest.mark.parametrize("nested", [False, True])
+@pytest.mark.parametrize("text", ["rec[-0]", "rec[-0] + rec[-1]", "2*rec[-0]", "rec[ -0 ]", "rec[-00]",
+                                  "2*rec[-0] + rec[-2]", "rec[0] + rec[-0]"])
+def test_minus_zero_is_the_first_record_in_every_round(q, nested, text):
+    """`rec[-0]` is `rec[0]`, record 0 of the whole circuit, and not a record of the round."""
+    def make(expr, listed=False):
+        body = Circuit(2, q)
+        for name, *qudits in (("CNOT", 0, 1), ("M", 1), ("M", 0)):
+            body.add_gate(name, *qudits)
+        body.add_gates("N1", [0, 1], prob=0.2)
+        body.add_gate("DETECTOR", expr=expr)
+        body = body * 5 if nested else body
+        circuit = Circuit(2, q)
+        circuit.add_gate("N1", 0, prob=0.7)     # so that record 0 flips in some shots
+        circuit.add_gate("M", 0)
+        circuit = circuit + body * 3000
+        if listed:
+            circuit.operations
+        return circuit
+
+    plain = text.replace("-00", "0").replace("-0", "0")
+    results = []
+    for circuit in (make(text), make(text, True), make(plain)):
+        np.random.seed(1)
+        random.seed(2)
+        results.append(Program(circuit).sample_detectors(20)[0])
+    # Twice record 0 is 0 at q = 2.
+    assert results[0].any() == (q != 2 or text not in ("2*rec[-0]", "rec[0] + rec[-0]"))
+    assert np.array_equal(results[0], results[1]) and np.array_equal(results[0], results[2])
