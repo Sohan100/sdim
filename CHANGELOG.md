@@ -996,6 +996,11 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
   `Segment.decision_table` says what each decision is without noise. `compile_attempts(...,
   decisions=True)` gives a program whose sampler returns the decisions as a third array. With
   decisions the rows come from another stream. Without them nothing changes.
+- `CliffordCorrection.arrays(q)` gives the correction of each shot as flat arrays under the names of xtim's
+  `XdemCorrection` (`axes`, `pivots`, `y`, `frame`, `lossy`, `late`, `late_tau`, `applied`, `c`), with coefficients
+  mod q. `MagicStatus.spaces()` gives the distinct coin spaces and the index of each shot's
+  space, and `XdemLaw.dim` the dimension of a coin space. The details of an "r2b" correction have
+  the new key `exponent`, and those of an "optimal" one the key `y`.
 - Shepherd's `pymatching` decoder accepts the output of `sample_sparse` through
   `decode_shots_sparse(*rows)`. For qubit graphs that support batch matching the decoder works
   directly with event lists and packed bits. Predictions agree with dense input.

@@ -117,6 +117,11 @@ class XdemLaw(NamedTuple):
     observable_marginals: np.ndarray
     p_observables_all_zero: float
 
+    @property
+    def dim(self) -> int:
+        """The dimension of the coin space, the number of rows of `coins`."""
+        return len(self.coins)
+
 
 def _ordinary_lines(lines):
     for line in lines:
