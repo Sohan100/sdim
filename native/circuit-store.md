@@ -73,10 +73,6 @@ All rounds of a loop written out share the block of terms of a row, since its lo
 round stands. The gates M and M_X leave one record per qudit, and no other gate leaves one. RESET leaves none,
 also when it is called MR. A lookback past the first record is a ValueError.
 
-`Circuit._append_rows(rows)` adds many calls in one call from Python, with loops as `(times, rows)`. It adds
-all of them or none. Code that builds whole circuits should use it.
-Nothing in sdim calls it yet.
-
 The Stim reader makes a loop for each `REPEAT` block.
 
 Four readers in C++ take the rows with their loops:
