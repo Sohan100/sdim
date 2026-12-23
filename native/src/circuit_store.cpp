@@ -646,7 +646,11 @@ nb::object numpy_vector(std::vector<T>&& values) {
 void check_store(nb::handle store) {
     if (store_slots.rows < 0) throw nb::type_error("circuit_append_configure has not been called");
     PyTypeObject* type = Py_TYPE(store.ptr());
-    if (reinterpret_cast<PyObject*>(type) == store_class) return;
+    if (reinterpret_cast<PyObject*>(type) == store_class) {
+        // The store of a sum or copy that nothing has read yet: reading a slot in Python fills all of them.
+        if (store_slot(store.ptr(), store_slots.rows) == nullptr) nb::object(store.attr("rows"));
+        return;
+    }
     if (slot_offset(reinterpret_cast<PyObject*>(type), "open_loops") != store_slots.open_loops) {
         PyErr_Clear();
         throw nb::type_error("not an _OperationStore");

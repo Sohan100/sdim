@@ -595,13 +595,56 @@ char* extend(nb::handle store, const char* name, Py_ssize_t offset, std::int64_t
     return PyByteArray_AS_STRING(store_slot(store.ptr(), offset)) + size;
 }
 
-// _OperationStore._put_calls: appends the rows of the store `calls`.  `known` is what an earlier call for
+// Calls to append: those of a store, or of the tuple of arrays that shared_of keeps for one.
+struct CallArrays {
+    explicit CallArrays(PyObject* calls) {
+        if (!PyTuple_CheckExact(calls)) {
+            check_store(calls);
+            if (!view.read(calls)) throw nb::python_error();
+            qudits = PyByteArray_AS_STRING(store_slot(calls, store_slots.qudits));
+            targets = PyByteArray_AS_STRING(store_slot(calls, store_slots.targets));
+            odd = store_slot(calls, store_slots.odd);
+            return;
+        }
+        const char* data[5];
+        Py_ssize_t size[5];
+        bool good = PyTuple_GET_SIZE(calls) == 8;
+        for (int i = 0; good && i < 5; ++i) {
+            PyObject* held = PyTuple_GET_ITEM(calls, i);
+            if (PyBytes_CheckExact(held)) data[i] = PyBytes_AS_STRING(held), size[i] = PyBytes_GET_SIZE(held);
+            else if (PyByteArray_CheckExact(held)) data[i] = PyByteArray_AS_STRING(held), size[i] = PyByteArray_GET_SIZE(held);
+            else good = false;
+        }
+        if (!good || !PyList_CheckExact(PyTuple_GET_ITEM(calls, 5)) || !PyList_CheckExact(PyTuple_GET_ITEM(calls, 6))
+            || !PyDict_CheckExact(PyTuple_GET_ITEM(calls, 7)))
+            throw nb::type_error("not the arrays of calls");
+        view.rows = reinterpret_cast<const StoreRow*>(data[0]);
+        view.count = size[0] / static_cast<Py_ssize_t>(sizeof(StoreRow));
+        view.heads = PyTuple_GET_ITEM(calls, 5);
+        view.params = PyTuple_GET_ITEM(calls, 6);
+        view.terms = reinterpret_cast<const std::int64_t*>(data[3]);
+        view.term_ends = reinterpret_cast<const std::int64_t*>(data[4]);
+        view.term_blocks = size[4] / 8;
+        const std::int64_t end = view.start(view.count);
+        if (end > size[1] / 8 || end > size[2] / 8
+            || (view.term_blocks && view.term_ends[view.term_blocks - 1] > size[3] / 16))
+            throw nb::value_error("the arrays of calls are too short");
+        qudits = data[1], targets = data[2], odd = PyTuple_GET_ITEM(calls, 7);
+    }
+
+    StoreView view;
+    const char *qudits = nullptr, *targets = nullptr;
+    PyObject* odd = nullptr;
+};
+
+// _OperationStore._put_calls: appends the rows of the store `calls`, or of arrays of calls.  `known` is what an earlier call for
 // the same store returned, or None: (its heads here, its first slot of params, its first block of terms).
 nb::object store_put_calls(nb::handle store, nb::handle calls, nb::object known) {
     check_store(store);
-    check_store(calls);
-    StoreView from, view;
-    if (!from.read(calls.ptr()) || !view.read(store.ptr())) throw nb::python_error();
+    CallArrays held(calls.ptr());
+    const StoreView& from = held.view;
+    StoreView view;
+    if (!view.read(store.ptr())) throw nb::python_error();
     const std::int64_t end = view.start(view.count), count = view.count;
     if (known.is_none()) {
         nb::object index = take(PyBytes_FromStringAndSize(nullptr, 4 * PyList_GET_SIZE(from.heads)));
@@ -644,13 +687,12 @@ nb::object store_put_calls(nb::handle store, nb::handle calls, nb::object known)
         to[i] = row;
     }
     const std::int64_t size = 8 * from.start(from.count);
-    nb::object operands = take(PyByteArray_FromStringAndSize(
-        PyByteArray_AS_STRING(store_slot(calls.ptr(), store_slots.qudits)), size));
+    nb::object operands = take(PyByteArray_FromStringAndSize(held.qudits, size));
     extend(store, "qudits", store_slots.qudits, 8 * end, operands);
-    operands = take(PyByteArray_FromStringAndSize(PyByteArray_AS_STRING(store_slot(calls.ptr(), store_slots.targets)), size));
+    operands = take(PyByteArray_FromStringAndSize(held.targets, size));
     extend(store, "targets", store_slots.targets, 8 * end, operands);
     if (any_odd) {
-        const nb::object odd = nb::borrow(store_slot(calls.ptr(), store_slots.odd));
+        const nb::object odd = nb::borrow(held.odd);
         for (std::int64_t i = 0; i < from.count; ++i) {
             if (!(to[i].kind & kOddRow) || to[i].gate == kLoopGate) continue;
             const nb::object held = nb::borrow(odd_tuple(odd.ptr(), i)), at = index_object(count + i);
@@ -843,6 +885,66 @@ bool cover(PyObject* x, std::int64_t covered, std::int64_t rows) {
     return true;
 }
 
+// Appends the calls of a leaf, whose rows are `calls` (a store or arrays), behind the count_x covered rows of x.
+// False, with no change, where they are one more round of the end of x.
+bool put_leaf(PyObject* x, const nb::object& leaf, const nb::object& calls, std::int64_t count_x, std::int64_t count_calls,
+              std::int64_t made) {
+    const nb::object key = take(PyLong_FromVoidPtr(leaf.ptr())), at = index_object(count_x);
+    const nb::object count = index_object(made), covered = index_object(count_x + count_calls);
+    // One more round of a loop, or the second one, is store_again's or Python's.
+    const Py_ssize_t held = PyList_GET_SIZE(store_slot(x, store_slots.nodes));
+    PyObject* last = held ? PyList_GET_ITEM(store_slot(x, store_slots.nodes), held - 1) : nullptr;
+    if (last == leaf.ptr()) return false;
+    if (last != nullptr && PyTuple_CheckExact(last)) {
+        PyObject* body = PyTuple_GET_SIZE(last) == 2 ? PyTuple_GET_ITEM(last, 0) : nullptr;
+        if (body == nullptr || !PyTuple_CheckExact(body)
+            || (PyTuple_GET_SIZE(body) == 1 && PyTuple_GET_ITEM(body, 0) == leaf.ptr()))
+            return false;
+    }
+    PyObject* known = PyDict_GetItemWithError(store_slot(x, store_slots.joined), key.ptr());
+    if (known == nullptr && PyErr_Occurred()) throw nb::python_error();
+    // All that can fail comes before the rows, which store_put_calls appends last.  None in `joined` is as good
+    // as no entry, and a value in the place of another needs no allocation.
+    const nb::object before_calls = known == nullptr ? nb::none() : nb::borrow(known), fresh = take(PyDict_New());
+    if (known == nullptr && PyDict_SetItem(store_slot(x, store_slots.joined), key.ptr(), Py_None) < 0) throw nb::python_error();
+    NewNode node(x, leaf, at, count_x);
+    const nb::object now = store_put_calls(x, calls, before_calls);
+    node.keep();
+    set_slot(x, store_slots.covered, covered);
+    set_slot(x, store_slots.checked, count);
+    if (PyDict_SetItem(store_slot(x, store_slots.joined), key.ptr(), now.ptr()) < 0) PyErr_Clear();
+    // Last, as dropping what they hold can run other code.
+    set_slot(x, store_slots.cache, nb::none());
+    set_slot(x, store_slots.bare, nb::none());
+    set_slot(x, store_slots.derived, fresh);
+    return true;
+}
+
+// store_put_calls and a node for items[start:stop], pairs (_Shared, its arrays or store), into a store that only
+// this thread knows and whose rows are all covered. Gives the index of the first item it leaves to Python: one that
+// is no such pair, that has a loop, or that repeats the end of the store.
+std::int64_t store_join_items(nb::handle store, nb::handle items, std::int64_t start, std::int64_t stop, std::int64_t made) {
+    check_store(store);
+    if (!PyList_CheckExact(items.ptr())) throw nb::type_error("not a list");
+    const NoCollection guard;
+    for (; start < stop && start < PyList_GET_SIZE(items.ptr()); ++start) {
+        const nb::object item = nb::borrow(PyList_GET_ITEM(items.ptr(), start));
+        if (!PyTuple_CheckExact(item.ptr()) || PyTuple_GET_SIZE(item.ptr()) != 2) break;
+        const nb::object leaf = nb::borrow(PyTuple_GET_ITEM(item.ptr(), 0)), calls = nb::borrow(PyTuple_GET_ITEM(item.ptr(), 1));
+        if (PyTuple_CheckExact(leaf.ptr())) break;
+        StoreView view;
+        if (!view.read(store.ptr())) throw nb::python_error();
+        std::int64_t count;
+        {
+            const CallArrays held(calls.ptr());
+            count = held.view.count;
+            if (PyTuple_CheckExact(calls.ptr()) ? false : store_slot(calls.ptr(), store_slots.folded) != Py_False) break;
+        }
+        if (!count || view.count + count >= kMaxRows || !put_leaf(store.ptr(), leaf, calls, view.count, count, made)) break;
+    }
+    return start;
+}
+
 // _OperationStore.join in its commonest other case, `a += b` for a b without loops that a does not end with,
 // both read by nobody.  In every other case False, and the calls are as they were.
 bool store_behind(PyObject* x, PyObject* y, std::int64_t made, PyObject* shared) {
@@ -909,34 +1011,7 @@ bool store_behind(PyObject* x, PyObject* y, std::int64_t made, PyObject* shared)
         leaf = nb::borrow(held);
         calls = nb::borrow(store);
     }
-    const nb::object key = take(PyLong_FromVoidPtr(leaf.ptr())), at = index_object(rows[0]);
-    const nb::object count = index_object(made), covered = index_object(rows[0] + rows[1]);
-    // One more round of a loop, or the second one, is store_again's or Python's.
-    PyObject* last = PyList_GET_ITEM(store_slot(x, store_slots.nodes), list(x, store_slots.nodes) - 1);
-    if (last == leaf.ptr()) return false;
-    if (PyTuple_CheckExact(last)) {
-        PyObject* body = PyTuple_GET_SIZE(last) == 2 ? PyTuple_GET_ITEM(last, 0) : nullptr;
-        if (body == nullptr || !PyTuple_CheckExact(body)
-            || (PyTuple_GET_SIZE(body) == 1 && PyTuple_GET_ITEM(body, 0) == leaf.ptr()))
-            return false;
-    }
-    PyObject* known = PyDict_GetItemWithError(store_slot(x, store_slots.joined), key.ptr());
-    if (known == nullptr && PyErr_Occurred()) throw nb::python_error();
-    // All that can fail comes before the rows, which store_put_calls appends last.  None in `joined` is as good
-    // as no entry, and a value in the place of another needs no allocation.
-    const nb::object before_calls = known == nullptr ? nb::none() : nb::borrow(known), fresh = take(PyDict_New());
-    if (known == nullptr && PyDict_SetItem(store_slot(x, store_slots.joined), key.ptr(), Py_None) < 0) throw nb::python_error();
-    NewNode node(x, leaf, at, rows[0]);
-    const nb::object now = store_put_calls(x, calls, before_calls);
-    node.keep();
-    set_slot(x, store_slots.covered, covered);
-    set_slot(x, store_slots.checked, count);
-    if (PyDict_SetItem(store_slot(x, store_slots.joined), key.ptr(), now.ptr()) < 0) PyErr_Clear();
-    // Last, as dropping what they hold can run other code.
-    set_slot(x, store_slots.cache, nb::none());
-    set_slot(x, store_slots.bare, nb::none());
-    set_slot(x, store_slots.derived, fresh);
-    return true;
+    return put_leaf(x, leaf, calls, rows[0], rows[1], made);
 }
 
 PyObject* interned(const char* text) { return take(PyUnicode_InternFromString(text)).release().ptr(); }
@@ -978,6 +1053,25 @@ void bind_circuit_loops(nb::module_& m) {
     m.def("store_again", &store_again, "store"_a, "more"_a, "made"_a);
     m.def("circuit_again", &circuit_again, "circuit"_a, "more"_a, "made"_a, "shared"_a);
     m.def("store_heads_compared", [] { return heads_compared; }, "How many pairs of heads the joins have compared, for the tests.");
+    m.def("store_join_items", &store_join_items, "store"_a, "items"_a, "start"_a, "stop"_a, "made"_a);
+    m.def("store_cover", [](nb::handle store, nb::handle shared) {
+        check_store(store);
+        PyObject *x = store.ptr(), *nodes = store_slot(x, store_slots.nodes);
+        std::int64_t readers = 1;
+        const auto free_bytes = [&](Py_ssize_t offset) {
+            PyObject* held = store_slot(x, offset);
+            return held != nullptr && PyByteArray_CheckExact(held);
+        };
+        // _cover of a store that shares no calls yet and holds no loop. False, with no change, for others.
+        if (!shared_slots.read(shared.ptr()) || nodes == nullptr || !PyList_CheckExact(nodes) || PyList_GET_SIZE(nodes)
+            || store_slot(x, store_slots.closed) != Py_False || store_slot(x, store_slots.folded) != Py_False
+            || store_slot(x, store_slots.short_form) != Py_None || !free_bytes(store_slots.rows)
+            || !instruction_int64(store_slot(x, store_slots.readers), readers) || readers
+            || PyList_GET_SIZE(store_slot(x, store_slots.pending)) || PyList_GET_SIZE(store_slot(x, store_slots.open_loops)))
+            return false;
+        const NoCollection guard;
+        return cover(x, 0, PyByteArray_GET_SIZE(store_slot(x, store_slots.rows)) / static_cast<Py_ssize_t>(sizeof(StoreRow)));
+    }, "store"_a, "shared"_a);
     m.def("store_cut", [](nb::handle store, std::int64_t nodes, std::int64_t rows) {
         check_store(store);
         if (nodes < 0 || rows < 0) throw nb::value_error("a negative number of nodes or rows");
