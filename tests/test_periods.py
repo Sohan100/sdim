@@ -585,3 +585,18 @@ def test_coords_that_floats_do_not_hold(coords):
     for k in range(20):
         calls += [("H", (0,), {}), ("M", (0,), {}), ("DETECTOR", (), {"expr": "rec[-1]", "coords": coords[k % 2]})]
     assert find_periods(circuit_of(calls, 1)) == ()
+
+
+def test_rounds_with_probabilities_of_their_own(monkeypatch):
+    """Where every probability differs the search gives up without the exact columns."""
+    calls = []
+    for r in range(200):
+        calls += [("H", (0,), {}), ("N1", (0,), {"prob": (r + 1) / 1000}), ("M", (0,), {}),
+                  ("DETECTOR", (), {"expr": "rec[-1]"})]
+    circuit = circuit_of(calls, 1)
+    with monkeypatch.context() as patched:
+        patched.setattr(_periods._Rows, "columns", lambda self: pytest.fail("made the columns"))
+        assert find_periods(circuit) == ()
+    # One probability for half of the rounds is a loop again.
+    same = [(n, a, {"prob": 0.25} if n == "N1" and i < 400 else p) for i, (n, a, p) in enumerate(calls)]
+    assert saved(check(same, 1)) == 99 * 4

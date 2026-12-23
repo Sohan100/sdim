@@ -65,6 +65,7 @@ _PEEK = 256             # rows from the end of a chunk searched for a noise row 
 _WINDOW = 8             # rows a probe compares before it takes a distance as a candidate
 _CANDIDATES = 8         # distances tried per probe
 _MULTIPLES = 2          # p, 2p, ... tried where the rows at distance p differ in their parameters
+_SAMPLES, _LOOK = 64, 32    # noise rows compared before the columns are made, and rows searched for one
 _DEPTH = 8              # loops inside loops
 _FRACTION = 8            # a loop must also leave out this part of the rows around it
 # Below this many rows nothing is searched, since keeping a loop could not pay.  A folded error model
@@ -135,6 +136,7 @@ class _Rows:
         self._coords = {}
         self._keys = {}
         self._arrays = {}
+        self.noise = None           # row -> its parameters where they can be had without the columns
 
     def columns(self):
         if self.gates is not None:
@@ -150,6 +152,27 @@ class _Rows:
         # it (sums kept as numbers) belong to detectors, which are read row by row.
         self.slots = slots
         self._slot_ids = None if slots is None else np.full(slot_count + 1, _UNKNOWN)
+
+    def hopeless(self, a: int, b: int, p: int) -> bool:
+        """
+        Whether noise rows spread over [a, b) all differ from the rows p and 2p later, as they do where
+        every probability is its own.  The columns are then not worth making.  A loop in a small part of
+        the stretch can be missed.
+        """
+        if self.noise is None or self.gates is not None:
+            return False
+        differs = False
+        for at in range(a, b, max(1, (b - a) // _SAMPLES)):
+            for row in range(at, min(at + _LOOK, b)):
+                params = self.noise(row)
+                if params:
+                    if any(row + k * p < self.n and self.noise(row + k * p) is not None
+                           and _value_key(self.noise(row + k * p), self._arrays) == _value_key(params, self._arrays)
+                           for k in range(1, _MULTIPLES + 1)):
+                        return False
+                    differs = True
+                    break
+        return differs
 
     # -- the exact comparison ----------------------------------------------------------------
     def records_before(self):
@@ -390,7 +413,7 @@ class _Rows:
                 if span is None:
                     a, b = self.sig_extent(i, p, lo, hi)
                     spans.append((a, max(b, i + 1)))
-                    if b - a >= max(need, p):
+                    if b - a >= max(need, p) and not self.hopeless(a, b, p):
                         self._check(a, b, p, hi, need, found)
                 else:
                     a, b = span
@@ -543,7 +566,13 @@ def _from_tuples(blocks) -> _Rows:
         exact = [np.array(x, dtype=np.int64) for x in (gates, heads, kinds, ends, qudits, targets)]
         return (*exact, lambda row: (blocks[row][4], None), None, 0)
 
-    return _Rows(sig, columns)
+    def noise(row):
+        block = blocks[row]
+        return None if block[2] in _RECORD_GATES or block[2] == _OBSERVABLE else block[4]
+
+    found = _Rows(sig, columns)
+    found.noise = noise
+    return found
 
 
 def _from_list(operations) -> _Rows:
