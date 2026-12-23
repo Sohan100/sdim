@@ -425,6 +425,14 @@ class MagicAnalysis:
         report = getattr(self._sweep, "merge_report", None)
         return report.folded if report is not None else ()
 
+    @property
+    def dropped_gates(self) -> tuple:
+        """
+        The instruction indices of the T gates that change no law and were left out (section 17.9 of
+        `MAGIC.md`), in circuit order. Empty without `drop_gates=True`.
+        """
+        return tuple(getattr(self._sweep, "dropped_gates", ()))
+
     def img(self, g: int) -> dict:
         """
         The row img_g of axis g.
@@ -857,6 +865,7 @@ class _Sweep:
          self.noise_rows, self.num_detectors, self.num_observables, targets, det_labels, obs_labels) = self.written
         n_axes = len(t_sign)
         self.merge_report = None
+        self.dropped_gates = ()  # instructions of the T gates that `_analyze` left out
         if merge:
             # Runs of T gates about one axis whose net weight is Clifford become that Clifford gate
             # (section 17 of the note). Called only when the gates as written do not commute.
@@ -1970,7 +1979,7 @@ def _determinism(d, lam, n_real, n_cols, axis_sign, b, c, img_ptr, img_tgt, img_
     return random, reference
 
 
-def analyze(circuit: Circuit, *, compress: bool = True) -> MagicAnalysis:
+def analyze(circuit: Circuit, *, compress: bool = True, drop_gates: bool = False) -> MagicAnalysis:
     """
     Analyzes a Clifford+T circuit and builds its sparse extended detector error model.
 
@@ -1998,6 +2007,9 @@ def analyze(circuit: Circuit, *, compress: bool = True) -> MagicAnalysis:
         compress (bool): Restrict the gauge rows to a column basis (section 5.5 of `MAGIC.md`).
             With False every gauge event with a non-empty column is a gauge column. The law and
             the determinism test are the same either way. Defaults to True.
+        drop_gates (bool): Leave out the T gates that change no law of the detectors and observables first
+            (section 17.9 of `MAGIC.md`). Some circuits that are refused otherwise are accepted then.
+            `MagicAnalysis.dropped_gates` names the gates. Defaults to False.
 
     Returns:
         MagicAnalysis: The model of the accepted circuit.
@@ -2017,7 +2029,7 @@ def analyze(circuit: Circuit, *, compress: bool = True) -> MagicAnalysis:
         TypeError: If `circuit` is not a `Circuit`.
     """
     with _gc_paused():
-        return _analyze(circuit, compress)
+        return _analyze(circuit, compress, drop=bool(drop_gates))
 
 
 def _gauge_rows(sweep: _Sweep, events, ptr, tgt, val, rep, gauge_end: int, compress: bool, n_real: int) -> tuple:
@@ -2091,6 +2103,62 @@ def _gauge_rows(sweep: _Sweep, events, ptr, tgt, val, rep, gauge_end: int, compr
             gauge_qudit.astype(np.int64))
 
 
+def _droppable(sweep: _Sweep) -> np.ndarray:
+    """
+    The axes of a sweep whose gates change no law (section 17.9 of the note), as a mask.
+
+    A gate goes when its axis is a stabilizer of the start state, records included, and commutes with every
+    earlier gate that stays, or when its axis commutes with every detector and observable and with every later
+    gate that stays. This repeats until no gate goes.
+    """
+    n_axes, n_qudits, gid = sweep.num_axes, sweep.num_qudits, sweep.gid
+    n_real = sweep.num_detectors + sweep.num_observables
+    events = np.flatnonzero((gid == _M) | (gid == _M_X) | (gid == _RESET))
+    probe_op = np.concatenate((sweep.axis_op, np.full(n_qudits, -1, dtype=np.int64), events))
+    probe_qudit = np.concatenate((sweep.axis_qudit, np.arange(n_qudits, dtype=np.int64), sweep.qa[events]))
+    probe_kind = np.concatenate((np.ones(n_axes + n_qudits, dtype=np.int64),
+                                 np.where(gid[events] == _M_X, 0, 1).astype(np.int64)))
+    if sweep.dimension == 2:
+        ptr, tgt = _magic_qubit.run_sweep(sweep, probe_op, probe_qudit, probe_kind, np.zeros_like(probe_op))[:2]
+    else:
+        ptr, tgt = sweep.run(probe_op, probe_qudit, probe_kind)[:2]
+    end = int(ptr[n_axes])
+    moved = np.zeros(n_axes, dtype=bool)  # by a stabilizer of the start state or the outcome of a record
+    moved[tgt[end:][tgt[end:] >= n_real] - n_real] = True
+    row = np.repeat(np.arange(n_axes), np.diff(ptr[:n_axes + 1]))
+    seen = np.zeros(n_axes, dtype=bool)
+    seen[row[tgt[:end] < n_real]] = True
+    clash = tgt[:end] >= n_real
+    first, second = row[clash], tgt[:end][clash] - n_real
+    gone = np.zeros(n_axes, dtype=bool)
+    while True:
+        before, after = np.zeros(n_axes, dtype=bool), np.zeros(n_axes, dtype=bool)
+        before[second], after[first] = True, True
+        more = ~gone & (~(moved | before) | ~(seen | after))
+        if not more.any():
+            return gone
+        gone |= more
+        stay = ~(gone[first] | gone[second])
+        first, second = first[stay], second[stay]
+
+
+def _without_gates(sweep: _Sweep, gone: np.ndarray) -> tuple:
+    """The op list of a sweep without the T gates of the axes `gone`, in the form of `_Sweep._parse`."""
+    from ._magic_merge import _t_parents
+    keep = np.ones(len(sweep.gid), dtype=bool)
+    keep[sweep.axis_op[gone]] = False
+    ahead = np.concatenate(([0], np.cumsum(~keep)))  # the removed ops before each place
+    noise = [(index, place - int(ahead[place]), ir) for index, place, ir in np.asarray(
+        sweep.noise, dtype=np.int64).reshape(-1, 3).tolist()]
+    stay = np.flatnonzero(~gone)
+    targets, det_labels, obs_labels = sweep.written[17:]
+    ops = [a[keep] for a in (sweep.gid, sweep.qa, sweep.qb, sweep.mul_a, sweep.mul_inv, sweep.instruction)]
+    return (sweep.dimension, sweep.num_qudits, *ops,
+            sweep.axis_qudit[stay].tolist(), sweep.axis_sign[stay].tolist(), sweep.axis_instruction[stay].tolist(),
+            [sweep.axis_source[g] for g in stay], list(_t_parents(ops[0], ops[1])), noise, sweep.noise_rows, sweep.num_detectors,
+            sweep.num_observables, targets, det_labels, obs_labels)
+
+
 def _refuse_noncommuting(circuit: Circuit, sweep: _Sweep, ptr, tgt, n_real: int, n_axes: int, e: int):
     """Raises the refusal of a circuit whose axes do not commute after merging (section 17 of the note)."""
     report = sweep.merge_report
@@ -2147,7 +2215,7 @@ def _analysis_of(sweep: _Sweep, phase, img: tuple, zeta_kappa, target_phase, ref
 
 def _analyze(circuit: Circuit, compress: bool, check: bool = True, noise: bool = False, chains: bool = True,
              merge: bool | None = False, fires=frozenset(), across=frozenset(), frame=None,
-             written: tuple | None = None):
+             written: tuple | None = None, drop: bool = False):
     """
     `analyze` without the garbage collector pause. With `check=False` a circuit with random
     detectors or observables is not refused: its objects are returned, with c_j in place of
@@ -2167,8 +2235,21 @@ def _analyze(circuit: Circuit, compress: bool, check: bool = True, noise: bool =
     instruction indices of noise gates that keep two gates apart whatever their probability. The T
     gates at the instructions `across` merge across them all the same, and with a `frame` only where that
     input frame commutes with their axis (section 24.8).
+
+    With `drop=True` the T gates that change no law of the detectors and observables are left out
+    first, and again after merging (section 17.9 of the note).
     """
     sweep = _Sweep(circuit, merge=bool(merge), fires=fires, across=across, frame=frame, written=written)
+    if drop and sweep.num_axes:
+        gone = _droppable(sweep)
+        if gone.any():
+            found = _analyze(circuit, compress, check, noise, chains, merge, fires, across, frame,
+                             _without_gates(sweep, gone), True)
+            last, report = (found[0] if noise else found)._sweep, sweep.merge_report
+            last.dropped_gates = sorted(set(sweep.axis_instruction[gone].tolist()) | set(last.dropped_gates))
+            if report is not None:
+                last.merge_report = last.merge_report._replace(folded=report.folded + last.merge_report.folded)
+            return found
     parsed = _read_noise(circuit, sweep) if noise else None
     d = sweep.dimension
     n_qudits = sweep.num_qudits
@@ -2213,7 +2294,7 @@ def _analyze(circuit: Circuit, compress: bool, check: bool = True, noise: bool =
     if len(clash):
         if merge is False:
             return _analyze(circuit, compress, check, noise, chains, merge=True, fires=fires, across=across,
-                            frame=frame, written=sweep.written)
+                            frame=frame, written=sweep.written, drop=drop)
         _refuse_noncommuting(circuit, sweep, ptr, tgt, n_real, n_axes, int(clash[0]))
     img_ptr = ptr[:n_axes + 1].copy()
     img_tgt = tgt[:end].copy()
@@ -3575,7 +3656,7 @@ def _native_model(circuit: Circuit, compress: bool, merge: bool) -> tuple:
     return _model_of(analysis, merge, arrays, [], faults), written, False
 
 
-def model(circuit: Circuit, *, merge: bool = True, compress: bool = True) -> MagicModel:
+def model(circuit: Circuit, *, merge: bool = True, compress: bool = True, drop_gates: bool = False) -> MagicModel:
     """
     Builds the extended detector error model of a noisy Clifford+T circuit.
 
@@ -3603,6 +3684,8 @@ def model(circuit: Circuit, *, merge: bool = True, compress: bool = True) -> Mag
             as `DetectorErrorModel.merge_lines` does for detector error models. The law of a
             fault set depends on the summed rows only, so this is exact. Defaults to True.
         compress (bool): As in `analyze`. Defaults to True.
+        drop_gates (bool): As in `analyze`. The law of every fault set is the same. The sampled rows of a
+            seed can differ from those of the model with all gates. Defaults to False.
 
     Returns:
         MagicModel: The model.
@@ -3617,10 +3700,10 @@ def model(circuit: Circuit, *, merge: bool = True, compress: bool = True) -> Mag
         TypeError: If `circuit` is not a `Circuit`.
     """
     with _gc_paused():
-        made, written, clash = _native_model(circuit, compress, merge)
+        made, written, clash = (None, None, False) if drop_gates else _native_model(circuit, compress, merge)
         if made is not None:
             return made
-        analysis, faults = _analyze(circuit, compress, noise=True, merge=clash, written=written)
+        analysis, faults = _analyze(circuit, compress, noise=True, merge=clash, written=written, drop=bool(drop_gates))
         return _build_model(analysis, faults, merge)
 
 

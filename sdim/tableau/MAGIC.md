@@ -1252,6 +1252,27 @@ At $q = 2$ two gates with the same sign have $e = 2$ and give $S$, and two with 
 
 All tests are in `tests/test_magic_merge.py`.
 
+#### 17.9 Gates that change no law
+
+With `drop_gates=True`, `sdim.magic.model` and `analyze` leave out some T gates before the commutation test and once more after the merge. We drop gate $g$ in one of two cases:
+
+1. $\kappa_g = 0$, and $Q_g$ commutes with the axis of every earlier gate that stays.
+2. $\mathrm{img}_g = 0$, and $Q_g$ commutes with the axis of every later gate that stays.
+
+We repeat this until no gate goes. Here $\kappa_g$ has all gauge events as its columns, before the compression of section 5.5.
+
+Proposition 17.4. Dropping such a gate changes the joint law of the detectors and observables for no fault set, at every prime $q$.
+
+Proof. We use the normal form of section 1.4, where the records are Clifford gates onto fresh qudits. A rotation $T_{Q}^{w}$ is a function $h(Q)$ of its axis, a unitary with the eigenspaces of $Q$. A Pauli fault $E$ gives $Q E = \omega^{a} E Q$ for some $a$, so $h(Q)E = E\,h(\omega^{a}Q)$, and the gate stays a function of the same Pauli when we move it through a fault. It commutes with every rotation whose axis commutes with $Q$.
+
+In case 1 we move the gate to the start of the circuit. It passes the earlier gates that stay and all faults, and it arrives as a function $h'$ of $B_g = C^{\dagger}Q_gC = \omega^{b_g}\widehat W(x_g, z_g)$. The X part $x_g$ is $-\kappa_g = 0$, so $B_g$ is a product of $Z$'s with a phase and $h'(B_g)\lvert 0\cdots0\rangle$ is $\lvert 0\cdots0\rangle$ times a phase.
+
+In case 2 we move the gate to the end of the circuit. It passes the later gates that stay and all faults, and it arrives as a function of $Q_g$ after the last gate. The detectors and observables are Paulis $O_j$ there, and $\mathrm{img}_{gj} = [o_j, v_g] = 0$ says that each of them commutes with $Q_g$. A unitary that commutes with every $O_j$ changes none of their joint outcome probabilities.
+
+One gate that goes only removes conditions for the others, so we can test all gates at once in each round. The rule asks nothing of $q$. The records that no detector reads can change their law, and the model does not hold them.
+
+The sweep without chains (section 11) gives $\kappa_g$, $\mathrm{img}_g$ and the pairs that do not commute. `drop_gates` is off by default, because a circuit with fewer axes draws other coins, so its rows for a seed change. The operator model, ports and carried states do not use the rule. The tests are in `tests/test_magic_drop_gates.py`. They compare the law of single faults and of random sets of 2 and 3 on random circuits with the statevector at $q = 2, 3, 5$, and check which gates go at $q = 2, 3, 5, 7, 65537$ and $2147483629$.
+
 ### 18. Paulis controlled by measurement records
 
 xtim reads Stim's feedback, `CX rec[-k] q`, `CY rec[-k] q` and `CZ rec[-k] q`, which apply a Pauli to qubit `q` when record `rec[-k]` is 1. This section gives the qudit version, shows that the sweep of section 5 follows it with one change, and shows that every result of sections 2 to 17 holds for circuits with feedback, also when the Pauli of a feedback reaches a T gate. `sdim/_magic_feedback.py` reads the gates, and `_magic_kernel` follows them.
