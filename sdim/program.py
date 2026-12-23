@@ -1399,7 +1399,8 @@ def _run_frame(ir_array: np.ndarray, reference_results: np.ndarray, n_qudits: in
     empty_i = np.zeros(0, dtype=np.int64)
     empty_f = np.zeros(0, dtype=np.float64)
     empty_table = np.zeros((0, 4), dtype=np.int64)
-    if records is not None:
+    known = records is not None
+    if known:
         pass
     elif noise_array is None:
         records = _FrameStream(plan, noise_model).run(shots)
@@ -1441,7 +1442,14 @@ def _run_frame(ir_array: np.ndarray, reference_results: np.ndarray, n_qudits: in
                    noise, empty_i, empty_i, empty_f, empty_i, empty_i, empty_f, 0,
                    empty_i, empty_i, empty_f, empty_table, rng, False)
 
-    detector_results = _evaluate_detectors(plan.gate_ids, records, plan.measurement_rows, detector_info, shots)
+    if known and _backend._native() is not None:
+        # One compiled loop, as in Program.sample_detectors, whose values these are.
+        program = _DetectorProgram(detector_info, plan.measurement_rows, d)
+        outs = [np.zeros((shots, width), dtype=np.int64) for width in (program.num_detectors, program.num_observables)]
+        program.fill(records, *outs)
+        detector_results = DetectorResults(*(np.ascontiguousarray(out.T) for out in outs))
+    else:
+        detector_results = _evaluate_detectors(plan.gate_ids, records, plan.measurement_rows, detector_info, shots)
     return _FrameRun(records, plan.record_qudit, plan.record_round, detector_results)
 
 
@@ -7660,6 +7668,19 @@ class Program:
         shots = frame_run.records.shape[1]
         values = np.empty(shots, dtype=np.int64)
         results = self.measurement_results
+        native = _backend._native()
+        extend = None if native is None else getattr(native, "extend_results", None)
+        if (extend is not None and frame_run.records.dtype == np.int32 and dimension < 1 << 31
+                and _fast_result_class(MeasurementResult)):
+            places = frame_run.record_qudit, frame_run.record_round
+            if not len(places[0]) or places[1].max() < reference_results.shape[1]:
+                of_reference = reference_results[places]
+                with _gc_paused():
+                    if extend(MeasurementResult, results, *(place.astype(np.int64) for place in places),
+                              of_reference['deterministic'].astype(bool),
+                              of_reference['measurement_value'].astype(np.int64) % dimension,
+                              np.ascontiguousarray(frame_run.records), dimension):
+                        return results
         with _gc_paused():
             for r in range(frame_run.records.shape[0]):
                 q = int(frame_run.record_qudit[r])

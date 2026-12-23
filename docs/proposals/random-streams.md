@@ -126,4 +126,4 @@ Raw records must not take the events of the frame sampler alone. On the grid tha
 2. `simulate` with several shots. This is done.
 3. One internal switch for all of it, on the merged tree.
 4. Rows of the 2.0.2 wheel at $q = 2$, 3, 5 and 2147483629 as stored results for the internal switch.
-5. The whole grid, old against new. Then the default with its changelog entry.
+5. The whole grid, old against new. Then the default with its changelog entry. The docstring of `sample_detectors` and the changelog name the one case where `simulate` has other values, a linear detector that is random without noise. A user who needs equal values there computes the detectors from the records of `sample_measurements`, or calls `simulate`.
