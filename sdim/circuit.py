@@ -12,7 +12,7 @@ from _thread import RLock, get_ident
 import math
 import os
 import re
-import struct
+import struct as _struct
 import sys
 import operator
 
@@ -490,10 +490,10 @@ def _backend_module():
 
 # One row of an _OperationStore, the StoreRow of native/src/circuit_store.hpp: gate, head, end, param,
 # kind, body.
-_ROW = struct.Struct("=iiqqii")
+_ROW = _struct.Struct("=iiqqii")
 # The same for NumPy, which `import sdim` does not load.
 _ROW_TYPE = [("gate", "i4"), ("head", "i4"), ("end", "i8"), ("param", "i8"), ("kind", "i4"), ("body", "i4")]
-_INT64 = struct.Struct("=q")
+_INT64 = _struct.Struct("=q")
 _NO_OPERAND = bytes(8)
 _ZEROS = [[0] * n for n in range(64)]
 _LOOP_GATE, _NO_GATE = -1, -2
@@ -564,15 +564,21 @@ def _head_key(head: tuple) -> tuple:
     return (id(head[0]), head[1], id(head[2]), head[3], head[4], tuple(map(repr, head[5])) if head[5] else ())
 
 
+# Loops and not sums over a generator, since CPython 3.13 can crash when there is no memory for a new function.
 def _node_rows(nodes) -> int:
     """The number of calls of a list of nodes (see _OperationStore.nodes)."""
-    return sum(node.rows if type(node) is _Shared else node[1] * _node_rows(node[0]) for node in nodes)
+    rows = 0
+    for node in nodes:
+        rows += node.rows if type(node) is _Shared else node[1] * _node_rows(node[0])
+    return rows
 
 
 def _stored_rows(nodes, stores) -> int:
     """At most how many rows _OperationStore._put appends for these nodes."""
-    return sum(1 + (len(stores[id(node)].rows) >> 5 if type(node) is _Shared else _stored_rows(node[0], stores))
-               for node in nodes)
+    rows = 0
+    for node in nodes:
+        rows += 1 + (len(stores[id(node)].rows) >> 5 if type(node) is _Shared else _stored_rows(node[0], stores))
+    return rows
 
 
 def _node_leaves(nodes, found: dict) -> dict:
@@ -1089,11 +1095,13 @@ class _OperationStore:
         if self.short is None:
             return
         rows, qudits, targets, odd, covered = self._short_arrays()
+        rows, qudits, targets, odd, derived = bytearray(rows), bytearray(qudits), bytearray(targets), dict(odd), {}
+        # Nothing from here on can fail.
         self.short = None
-        self.rows, self.qudits, self.targets = bytearray(rows), bytearray(qudits), bytearray(targets)
-        self.odd, self.covered, self.folded = dict(odd), covered, True
+        self.rows, self.qudits, self.targets = rows, qudits, targets
+        self.odd, self.covered, self.folded = odd, covered, True
         self._cache = self._bare = None
-        self._derived = {}
+        self._derived = derived
 
     def folded_store(self) -> "_OperationStore":
         """
@@ -1169,15 +1177,40 @@ class _OperationStore:
         if self.pending:
             self._pack()
         if self.covered < len(self.rows) >> 5:
-            view = self.folded_store()
+            view, covered = self.folded_store(), len(self.rows) >> 5
             count = len(view.rows) >> 5
             if view.covered < count:
                 leaf = _Shared(view._slice(view.covered, count))
-                self.starts.append(view.covered)
-                self.nodes.append(leaf)
                 self.leaves[id(leaf)] = leaf
-            self.covered = len(self.rows) >> 5
+                self._add_node(leaf, view.covered, covered)
+            self.covered = covered
         return True
+
+    def _add_node(self, node, start, rows) -> None:
+        """Appends to nodes and starts, to both or, with an error, to neither.  The store has `rows` rows."""
+        count = len(self.nodes)
+        try:
+            self.starts.append(start)
+            self.nodes.append(node)
+        except BaseException:
+            self._cut(count, rows)
+            raise
+
+    def _cut(self, nodes: int, rows: int) -> None:
+        """
+        Takes the nodes from `nodes` on and the rows from `rows` on out, after a join that failed.  Out of
+        memory a list may not even get shorter, which the C++ function does without the allocator.
+        """
+        native = _NATIVE_STORE[0]
+        if native is not None:
+            native.store_cut(self, nodes, rows)
+            return
+        for held in (self.nodes, self.starts):
+            while len(held) > nodes:
+                held.pop()
+        while self.odd and next(reversed(self.odd)) >= rows:
+            self.odd.popitem()
+        del self.rows[32 * rows:]
 
     def join(self, nodes) -> bool:
         """
@@ -1185,10 +1218,10 @@ class _OperationStore:
         more round of it.  False, with no change, if the instructions of one have been made.
         """
         with self:
-            made = _SHARED_MADE[0]
+            made, derived = _SHARED_MADE[0], {}
             if not self.rows and not self.pending and not self.closed and len(nodes) == 1 and self._start(nodes[0]):
                 self._cache = self._bare = None
-                self._derived, self._checked = {}, made
+                self._derived, self._checked = derived, made
                 return True
             leaves = _node_leaves(nodes, {})
             stores = {key: leaf.store for key, leaf in leaves.items()}
@@ -1199,31 +1232,42 @@ class _OperationStore:
             self._refold()
             if (len(self.rows) >> 5) + _stored_rows(nodes, stores) > _MAX_ROWS:
                 return False
+            # An error (out of memory) leaves the calls as they were: what can fail comes first, or is undone.
             count, size = len(self.nodes), len(nodes)
             ends_with = self.nodes[-1] if count else None
             if type(ends_with) is tuple and ends_with[0] == nodes and ends_with[1] < 2 ** 62:
                 at = self.starts[-1]
                 row = _ROW.unpack_from(self.rows, 32 * at)
+                loop, covered = (nodes, ends_with[1] + 1), len(self.rows) >> 5
                 _ROW.pack_into(self.rows, 32 * at, *row[:3], row[3] + 1, *row[4:])
-                self.nodes[-1] = (nodes, ends_with[1] + 1)
+                self.nodes[-1] = loop
             elif size <= count and tuple(self.nodes[count - size:]) == nodes and len(self.rows) >> 5 < _MAX_ROWS:
                 at, rows = self.starts[count - size], len(self.rows) >> 5
                 end = _ROW.unpack_from(self.rows, 32 * at - 32)[2] if at else 0
                 loop = _ROW.pack(_LOOP_GATE, 0, end, 2, _SHARED_ROUNDS, rows - at)
-                self.rows = self.rows[:32 * at] + loop + self.rows[32 * at:32 * rows]
-                self.odd = {row + (row >= at): block for row, block in self.odd.items()}
-                self.nodes[count - size:] = [(nodes, 2)]
-                del self.starts[count - size + 1:]
+                loops = self.rows[:32 * at] + loop + self.rows[32 * at:32 * rows]
+                odd = {row + (row >= at): block for row, block in self.odd.items()}
+                kept, starts = self.nodes[:count - size] + [(nodes, 2)], self.starts[:count - size + 1]
+                covered = rows + 1
+                self.rows, self.odd = loops, odd
+                self.nodes, self.starts = kept, starts
                 self.folded = True
             else:
-                for node in nodes:
-                    self.starts.append(len(self.rows) >> 5)
-                    self._put(node, stores, 0)
-                    self.nodes.append(node)
+                before, folded = len(self.rows) >> 5, self.folded
                 self.leaves.update(leaves)
-            self.covered = len(self.rows) >> 5
+                try:
+                    for node in nodes:
+                        start = len(self.rows) >> 5
+                        self._put(node, stores, 0)
+                        self._add_node(node, start, start)
+                    covered = len(self.rows) >> 5
+                except BaseException:
+                    self.folded = folded
+                    self._cut(count, before)
+                    raise
+            self.covered = covered
             self._cache = self._bare = None
-            self._derived, self._checked = {}, made
+            self._derived, self._checked = derived, made
             return True
 
     def start_with(self, other) -> bool:
@@ -1259,21 +1303,21 @@ class _OperationStore:
             return False
         count = len(store.rows) >> 5
         if loop is None:
-            self.rows, self.folded = store.rows[:], store.folded
-            self.odd = store.odd.copy()
+            rows, odd = store.rows[:], store.odd.copy()
         else:
             if count >= _MAX_ROWS:
                 return False
-            self.rows = bytearray(_ROW.pack(_LOOP_GATE, 0, 0, loop, _SHARED_ROUNDS, count))
-            self.rows += store.rows
-            self.odd = {row + 1: block for row, block in store.odd.items()} if store.odd else {}
-            self.folded = True
+            rows = bytearray(_ROW.pack(_LOOP_GATE, 0, 0, loop, _SHARED_ROUNDS, count))
+            rows += store.rows
+            odd = {row + 1: block for row, block in store.odd.items()} if store.odd else {}
         self.qudits, self.targets = store.qudits[:], store.targets[:]
         self.heads, self.params = store.heads[:], store.params[:]
         self.terms, self.term_ends = store.terms[:], store.term_ends[:]
         self.joined = {id(leaf): (array("i", range(len(self.heads) or 1)).tobytes(), 0, 0)}
-        self.nodes, self.starts, self.leaves = [node], [0], {id(leaf): leaf}
-        self.covered = len(self.rows) >> 5
+        nodes, starts, leaves, covered = [node], [0], {id(leaf): leaf}, len(rows) >> 5
+        # Nothing from here on can fail, and until here the store has no rows.
+        self.nodes, self.starts, self.leaves, self.covered = nodes, starts, leaves, covered
+        self.rows, self.odd, self.folded = rows, odd, loop is not None or store.folded
         return True
 
     def repeat(self, times: int) -> bool:
@@ -1288,15 +1332,15 @@ class _OperationStore:
                 return False
             if times == 1 or not nodes:
                 return True
-            store = _OperationStore()
+            store, derived = _OperationStore(), {}
             if not store.join(((nodes, times),)):
                 return False
             for name in ("rows", "qudits", "targets", "heads", "params", "odd", "terms", "term_ends", "folded", "nodes",
                          "starts", "covered", "leaves", "joined"):
                 setattr(self, name, getattr(store, name))
-            self.short, self._known_heads, self._head_table = None, {}, None
+            self.short, self._known_heads, self._head_table = None, store._known_heads, store._head_table
             self._cache = self._bare = None
-            self._derived, self._checked = {}, made
+            self._derived, self._checked = derived, made
             return True
 
     def _put(self, node, stores, scope) -> None:

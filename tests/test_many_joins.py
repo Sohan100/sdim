@@ -183,7 +183,46 @@ def test_a_program_of_many_pieces(mode):
     assert out[0] == out[1]
 
 
-@pytest.mark.parametrize("name", ["dem", "program", "fault_count"])
-def test_numpy_is_no_public_name(name):
+def _calls(circuit):
+    return [(op.gate_name, op.qudit_index, op.target_index, op.params) for op in circuit.operations]
+
+
+@pytest.mark.parametrize("fails_at", [0, 1, 2])
+def test_a_join_that_runs_out_of_memory_changes_nothing(mode, monkeypatch, fails_at):
+    def pair():
+        rng = random.Random(5)
+        a, b = _piece(rng) * 2 + _piece(rng), _piece(rng) + _piece(rng) * 3 + _piece(rng)
+        a.add_gate("X", 2 ** 70)
+        b.add_gate("X", 2 ** 70)
+        return a, b
+
+    (a, b), (c, d) = pair(), pair()
+    left = [fails_at]
+    put = _OperationStore._put
+
+    def failing(self, node, stores, scope):
+        put(self, node, stores, scope)
+        if scope == 0:
+            left[0] -= 1
+            if left[0] < 0:
+                raise MemoryError
+
+    a.copy(), b.copy()          # so that each holds nodes, and only the join puts any
+    store = operations_of(a)
+    before = (bytes(store.rows), list(store.nodes), list(store.starts), dict(store.odd), store.covered, store.folded)
+    with monkeypatch.context() as patch:
+        patch.setattr(_OperationStore, "_put", failing)
+        with pytest.raises(MemoryError):
+            a += b
+    after = (bytes(store.rows), list(store.nodes), list(store.starts), dict(store.odd), store.covered, store.folded)
+    assert after == before
+    a += b
+    assert _calls(a) == _calls(c) + _calls(d) and _calls(b) == _calls(d)
+
+
+@pytest.mark.parametrize("name, hidden", [
+    ("circuit", "struct"), ("dem", "numpy os ModelStore"), ("fault_count", "numpy ModelStore"), ("gatedata", "sys"),
+    ("pauli_channel", "sys"), ("program", "numpy os sys")])
+def test_imports_are_no_public_names(name, hidden):
     import importlib
-    assert "numpy" not in vars(importlib.import_module("sdim." + name))
+    assert not set(hidden.split()) & set(vars(importlib.import_module("sdim." + name)))

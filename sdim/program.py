@@ -33,10 +33,10 @@ import dataclasses
 import functools
 import math
 import operator
-import os
+import os as _os
 import random
 import re
-import sys
+import sys as _sys
 
 _SDIM_MODULES: dict = {}
 
@@ -934,7 +934,7 @@ def _run_frame_ops(*args):
 def _chain():
     """sdim.frame_chain when the frame samplers draw its chain stream (SDIM_FRAME_CHAIN=1), else None."""
     # Not loaded for the default stream. The import, unlike sys.modules, waits for another thread's.
-    if "sdim.frame_chain" not in sys.modules and os.environ.get("SDIM_FRAME_CHAIN", "") != "1":
+    if "sdim.frame_chain" not in _sys.modules and _os.environ.get("SDIM_FRAME_CHAIN", "") != "1":
         return None
     from . import frame_chain
     return frame_chain if frame_chain.ENABLED else None
@@ -3936,7 +3936,7 @@ def _small_without_numba(plan) -> bool:
     Whether to run a q = 3 frame with the int64 kernel of sdim._native rather than the packed one,
     which is numba's and would cost more to load than the whole run.  The records are the same.
     """
-    return (plan.dimension == 3 and "numba" not in sys.modules and _backend._native() is not None
+    return (plan.dimension == 3 and "numba" not in _sys.modules and _backend._native() is not None
             and plan.op.shape[0] * plan.shots <= _SMALL_FRAME_WORK)
 
 

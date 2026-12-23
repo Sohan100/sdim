@@ -104,7 +104,10 @@ Circuits of a few operations are joined as lists all the same, since that takes 
 - `share()` puts the calls that the store has so far in a `_Shared`, which the store and every circuit
   joined from it point to. Its calls never change. The C++ `circuit_again` gives it the arrays alone, and
   `_Shared.store` makes a store of them when it is first asked for.
-- `a + b` and `c.copy()` copy the arrays of the first circuit whole (`start_with`), however many nodes it has.
+- `a + b` and `c.copy()` copy the arrays of the first circuit whole (`start_with`), so they take time in proportion to
+  its calls. Only `a += b` takes time in proportion to `b`.
+- A join that runs out of memory leaves the calls as they were. What can fail comes first, and `store_cut`
+  takes out what was appended without a use of the allocator.
 - A join looks up each head of the new calls in a hash table that the store keeps (`_head_table`, and in
   Python `_known_heads`), so it takes as long with many heads as with few. Two heads are one only if they
   hold the same gate table object, since an instruction shows the gate table of the circuit it was added to.

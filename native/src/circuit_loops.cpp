@@ -53,6 +53,87 @@ bool is_dict(PyObject* params, std::int64_t slot) {
 
 nb::object index_object(std::int64_t v) { return take(PyLong_FromLongLong(v)); }
 
+// Makes a list of exact type list shorter, without an allocation, so that it cannot fail.
+void cut(PyObject* list, Py_ssize_t size) {
+    while (PyList_GET_SIZE(list) > size) {
+        const Py_ssize_t last = PyList_GET_SIZE(list) - 1;
+        PyObject* item = PyList_GET_ITEM(list, last);
+        Py_SET_SIZE(list, last);
+        Py_DECREF(item);
+    }
+}
+
+// Takes the nodes from `nodes` on and the rows from `rows` on out of a store, after a join that failed. No step
+// allocates or shrinks memory, so that this works also while there is none.
+void cut_store(PyObject* store, Py_ssize_t nodes, std::int64_t rows) {
+    for (const Py_ssize_t offset : {store_slots.nodes, store_slots.starts}) {
+        PyObject* list = store_slot(store, offset);
+        if (list != nullptr && PyList_CheckExact(list)) cut(list, nodes);
+    }
+    PyObject *array = store_slot(store, store_slots.rows), *odd = store_slot(store, store_slots.odd);
+    const auto size = static_cast<Py_ssize_t>(rows * static_cast<std::int64_t>(sizeof(StoreRow)));
+    if (array != nullptr && PyByteArray_CheckExact(array) && PyByteArray_GET_SIZE(array) > size) {
+        Py_SET_SIZE(array, size);
+        PyByteArray_AS_STRING(array)[size] = '\0';
+    }
+    if (odd == nullptr || !PyDict_CheckExact(odd)) return;
+    for (bool found = true; found;) {
+        found = false;
+        Py_ssize_t at = 0;
+        PyObject *key = nullptr, *value = nullptr;
+        while (!found && PyDict_Next(odd, &at, &key, &value)) {
+            std::int64_t row = 0;
+            found = instruction_int64(key, row) && row >= rows;
+        }
+        if (!found) return;
+        const nb::object held = nb::borrow(key);
+        if (PyDict_DelItem(odd, held.ptr()) < 0) {
+            PyErr_Clear();
+            return;
+        }
+    }
+}
+
+// Enters a node that starts at row `at` in nodes, starts and leaves. Takes it out again if it is destroyed
+// before keep(), which an allocation that fails in between does.
+class NewNode {
+public:
+    // `rows` is the number of rows that the store has now.
+    NewNode(PyObject* store, const nb::object& leaf, const nb::object& at, std::int64_t rows)
+        : store_(nb::borrow(store)), rows_(rows), nodes_(nb::borrow(store_slot(store, store_slots.nodes))), starts_(nb::borrow(store_slot(store, store_slots.starts))),
+          leaves_(nb::borrow(store_slot(store, store_slots.leaves))), key_(take(PyLong_FromVoidPtr(leaf.ptr()))),
+          size_(PyList_GET_SIZE(nodes_.ptr())) {
+        const int held = PyDict_Contains(leaves_.ptr(), key_.ptr());
+        if (held < 0) throw nb::python_error();
+        fresh_ = held == 0;
+        if (PyDict_SetItem(leaves_.ptr(), key_.ptr(), leaf.ptr()) < 0 || PyList_Append(starts_.ptr(), at.ptr()) < 0
+            || PyList_Append(nodes_.ptr(), leaf.ptr()) < 0) {
+            nb::python_error error;
+            undo();
+            throw error;
+        }
+    }
+    ~NewNode() {
+        if (!kept_) undo();
+    }
+    NewNode(const NewNode&) = delete;
+    NewNode& operator=(const NewNode&) = delete;
+
+    void keep() { kept_ = true; }
+
+private:
+    void undo() {
+        cut_store(store_.ptr(), size_, rows_);
+        if (fresh_ && PyDict_DelItem(leaves_.ptr(), key_.ptr()) < 0) PyErr_Clear();
+    }
+
+    nb::object store_;
+    std::int64_t rows_;
+    nb::object nodes_, starts_, leaves_, key_;
+    Py_ssize_t size_;
+    bool fresh_ = false, kept_ = false;
+};
+
 // The tuple of the odd row b.
 PyObject* odd_tuple(PyObject* odd, std::int64_t b) {
     const nb::object index = index_object(b);
@@ -591,8 +672,6 @@ bool second_round(PyObject* x, PyObject* more) {
         return false;
     const nb::object body = take(PyList_AsTuple(more)), two = index_object(2);
     const nb::object node = take(PyTuple_Pack(2, body.ptr(), two.ptr()));
-    const nb::object made = take(PyList_New(0));
-    if (PyList_Append(made.ptr(), node.ptr()) < 0) throw nb::python_error();
     // Making them can run a collection, and that Python code: look again.
     const Py_ssize_t size = PyTuple_GET_SIZE(body.ptr()), count = PyList_GET_SIZE(nodes);
     PyObject* held = get(store_slots.rows);
@@ -616,9 +695,10 @@ bool second_round(PyObject* x, PyObject* more) {
     loop.kind = kSharedRounds;
     loop.body = static_cast<std::int32_t>(rows - at);
     all[at] = loop;
-    if (PyList_SetSlice(starts, count - size + 1, count, nullptr) < 0
-        || PyList_SetSlice(nodes, count - size, count, made.ptr()) < 0)
-        throw nb::python_error();
+    // Nothing from the resize on can fail.
+    PyList_SetItem(nodes, count - size, Py_NewRef(node.ptr()));
+    cut(nodes, count - size + 1);
+    cut(starts, count - size + 1);
     set_slot(x, store_slots.covered, covered);
     set_slot(x, store_slots.folded, nb::borrow(Py_True));
     return true;
@@ -714,7 +794,7 @@ private:
 };
 
 nb::object new_object(PyObject* type) {
-    static PyObject* const none = PyTuple_New(0);
+    static PyObject* const none = take(PyTuple_New(0)).release().ptr();
     auto* t = reinterpret_cast<PyTypeObject*>(type);
     return take(t->tp_new(t, none, nullptr));
 }
@@ -756,19 +836,21 @@ bool cover(PyObject* x, std::int64_t covered, std::int64_t rows) {
         if (some.folded) return false;
         arrays = nb::make_tuple(some.rows, some.qudits, some.targets, some.terms, some.ends, some.heads, some.params, some.odd);
     }
-    const nb::object leaf = shared_of(arrays, rows - covered), key = take(PyLong_FromVoidPtr(leaf.ptr()));
-    if (PyList_Append(store_slot(x, store_slots.starts), index_object(covered).ptr()) < 0
-        || PyList_Append(store_slot(x, store_slots.nodes), leaf.ptr()) < 0
-        || PyDict_SetItem(store_slot(x, store_slots.leaves), key.ptr(), leaf.ptr()) < 0)
-        throw nb::python_error();
-    set_slot(x, store_slots.covered, index_object(rows));
+    const nb::object leaf = shared_of(arrays, rows - covered), all = index_object(rows);
+    NewNode node(x, leaf, index_object(covered), rows);
+    set_slot(x, store_slots.covered, all);
+    node.keep();
     return true;
 }
 
 // _OperationStore.join in its commonest other case, `a += b` for a b without loops that a does not end with,
 // both read by nobody.  In every other case False, and the calls are as they were.
 bool store_behind(PyObject* x, PyObject* y, std::int64_t made, PyObject* shared) {
-    if (x == y || !shared_slots.read(shared)) return false;
+    if (x == y) return false;
+    if (!shared_slots.read(shared)) {
+        if (PyErr_Occurred()) throw nb::python_error();
+        return false;
+    }
     const auto list = [](PyObject* s, Py_ssize_t offset) {
         PyObject* held = store_slot(s, offset);
         return held != nullptr && PyList_CheckExact(held) ? PyList_GET_SIZE(held) : Py_ssize_t{-1};
@@ -840,28 +922,31 @@ bool store_behind(PyObject* x, PyObject* y, std::int64_t made, PyObject* shared)
     }
     PyObject* known = PyDict_GetItemWithError(store_slot(x, store_slots.joined), key.ptr());
     if (known == nullptr && PyErr_Occurred()) throw nb::python_error();
-    const nb::object now = store_put_calls(x, calls, known == nullptr ? nb::none() : nb::borrow(known));
-    if (PyList_Append(store_slot(x, store_slots.starts), at.ptr()) < 0
-        || PyList_Append(store_slot(x, store_slots.nodes), leaf.ptr()) < 0
-        || PyDict_SetItem(store_slot(x, store_slots.leaves), key.ptr(), leaf.ptr()) < 0
-        || PyDict_SetItem(store_slot(x, store_slots.joined), key.ptr(), now.ptr()) < 0)
-        throw nb::python_error();
+    // All that can fail comes before the rows, which store_put_calls appends last.  None in `joined` is as good
+    // as no entry, and a value in the place of another needs no allocation.
+    const nb::object before_calls = known == nullptr ? nb::none() : nb::borrow(known), fresh = take(PyDict_New());
+    if (known == nullptr && PyDict_SetItem(store_slot(x, store_slots.joined), key.ptr(), Py_None) < 0) throw nb::python_error();
+    NewNode node(x, leaf, at, rows[0]);
+    const nb::object now = store_put_calls(x, calls, before_calls);
+    node.keep();
     set_slot(x, store_slots.covered, covered);
     set_slot(x, store_slots.checked, count);
+    if (PyDict_SetItem(store_slot(x, store_slots.joined), key.ptr(), now.ptr()) < 0) PyErr_Clear();
     // Last, as dropping what they hold can run other code.
-    const nb::object fresh = take(PyDict_New());
     set_slot(x, store_slots.cache, nb::none());
     set_slot(x, store_slots.bare, nb::none());
     set_slot(x, store_slots.derived, fresh);
     return true;
 }
 
+PyObject* interned(const char* text) { return take(PyUnicode_InternFromString(text)).release().ptr(); }
+
 // store_again or else store_behind for two circuits given by their __dict__: also what Circuit.__iadd__ checks
 // before them.  `shared` is the class _Shared.
 bool circuit_again(nb::handle a, nb::handle b, std::int64_t made, nb::handle shared) {
     if (!PyDict_CheckExact(a.ptr()) || !PyDict_CheckExact(b.ptr())) return false;
-    static PyObject* const names[3] = {PyUnicode_InternFromString("dimension"), PyUnicode_InternFromString("num_qudits"),
-                                       PyUnicode_InternFromString("operations")};
+    // An initialization that throws is run again by the next call.
+    static PyObject* const names[3] = {interned("dimension"), interned("num_qudits"), interned("operations")};
     nb::object held[2][3];
     for (int i = 0; i < 3; ++i) {
         for (int k = 0; k < 2; ++k) {
@@ -893,6 +978,11 @@ void bind_circuit_loops(nb::module_& m) {
     m.def("store_again", &store_again, "store"_a, "more"_a, "made"_a);
     m.def("circuit_again", &circuit_again, "circuit"_a, "more"_a, "made"_a, "shared"_a);
     m.def("store_heads_compared", [] { return heads_compared; }, "How many pairs of heads the joins have compared, for the tests.");
+    m.def("store_cut", [](nb::handle store, std::int64_t nodes, std::int64_t rows) {
+        check_store(store);
+        if (nodes < 0 || rows < 0) throw nb::value_error("a negative number of nodes or rows");
+        cut_store(store.ptr(), nodes, rows);
+    }, "store"_a, "nodes"_a, "rows"_a);
     m.def("store_put_calls", &store_put_calls, "store"_a, "calls"_a, "known"_a.none());
 }
 
