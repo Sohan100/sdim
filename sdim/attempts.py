@@ -115,6 +115,7 @@ multiplies fractions whose denominators are powers of q and of 2 without a loop 
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import math
 import operator
@@ -383,12 +384,18 @@ def _rank(vectors: list, d: int) -> int:
     return rank
 
 
+@functools.lru_cache(maxsize=1024)
+def _harmless_uniform(p: float, k: int, d: int) -> Fraction:
+    """1 - p + p / d^k. The mechanisms of a circuit share few values of p and k."""
+    p = Fraction(p)
+    return 1 - p + p / Fraction(d) ** k
+
+
 def _harmless(p: float, rows: list, table, d: int) -> Fraction:
     """h of one mechanism: rows are the restricted rows (dicts), one per generator or table coordinate."""
-    p = Fraction(float(p))
     if table is None:
-        k = _rank(rows, d)
-        return 1 - p + p / Fraction(d) ** k
+        return _harmless_uniform(float(p), _rank(rows, d), d)
+    p = Fraction(float(p))
     # The exact sum of the rows, not the float total: the float total can round below the sum, and
     # the ratio good / total would then exceed 1.
     total = Fraction(0)

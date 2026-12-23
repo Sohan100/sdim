@@ -308,6 +308,7 @@ def _share_pauli_probs(circuit: Circuit, gate_name: str, params: dict, stored_ta
 
 # The names of the gates that take a Pauli product (with their aliases), and a measurement record word.
 _PAULI_PRODUCT_NAMES = frozenset(PAULI_PRODUCT_GATES) | {"TPP_DAG", "SPP_DAG"}
+_NAMES_WITH_PAULI = frozenset((*_PAULI_PRODUCT_NAMES, "PAULI_EXPECTATION"))
 _RECORD_WORD = re.compile(r"rec\[[+-]?[0-9]+\]")
 # A qudit index. No index has more than 18 digits, and int() refuses text of thousands of digits.
 _INDEX = re.compile(r"-?[0-9]{1,18}")
@@ -516,7 +517,7 @@ def _read_circuit(filename) -> Circuit:
                      + [qudit + 1 for _, qubits, _, line in gates for q in qubits if type(q) is _PauliText
                         for qudit in _pauli_qudits(q)]
                      + [qudit + 1 for name, _, params, _ in gates
-                        if name in (*_PAULI_PRODUCT_NAMES, "PAULI_EXPECTATION") and params and isinstance(params.get("pauli"), str)
+                        if name in _NAMES_WITH_PAULI and params and isinstance(params.get("pauli"), str)
                         for qudit in _pauli_qudits(params["pauli"])])
     circuit = Circuit(num_qudits, dimension)
 
@@ -637,7 +638,7 @@ def _circuit_text(circuit: Circuit) -> str:
     return "".join(lines)
 
 
-_FIELDS = attrgetter("gate_name", "qudit_index", "target_index")
+_FIELDS = tuple(attrgetter(name) for name in ("gate_name", "qudit_index", "target_index"))
 _PARAMS = attrgetter("params")
 
 
@@ -658,13 +659,16 @@ def _snapshot(circuit: Circuit):
             return _circuit_text(head)
         return text
     operations = list(circuit.operations)
-    fields = list(map(_FIELDS, operations))
-    has_params = list(map(bool, map(_PARAMS, operations)))
-    params = list(map(dict.copy, filter(None, map(_PARAMS, operations))))
+    # Flat lists and one dict per instruction with parameters: a tuple per instruction would set off
+    # more passes of the garbage collector.
+    names, qudits, targets = (list(map(field, operations)) for field in _FIELDS)
+    params = list(map(_PARAMS, operations))
+    has_params = list(map(bool, params))
+    params = list(map(dict.copy, filter(None, params)))
 
     def text():
         values, made = iter(params), []
-        for op, (name, qudit, target), some in zip(operations, fields, has_params):
+        for op, name, qudit, target, some in zip(operations, names, qudits, targets, has_params):
             op = copy.copy(op)
             op.gate_name, op.qudit_index, op.target_index = name, qudit, target
             op.params = next(values) if some else None
