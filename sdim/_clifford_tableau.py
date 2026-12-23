@@ -13,6 +13,8 @@ number of gates is O(n^2) at every q.
 
 from __future__ import annotations
 
+import math
+
 import numpy as np
 
 from . import _backend
@@ -376,7 +378,7 @@ class CliffordTableau:
         q, n = self.dimension, len(self)
         if q > 2:
             # Weyl operators go to Weyl operators, and their phases are linear in the labels.
-            m = np.concatenate([strings.x, strings.z], axis=-1).reshape(-1, 2 * n)
+            m = np.concatenate([strings.x, strings.z], axis=-1).reshape(math.prod(strings.shape), 2 * n)
             labels = matmul(m, np.block([[self.xs.x, self.xs.z], [self.zs.x, self.zs.z]]), q)
             phase = dot(m, np.concatenate([self.xs.weyl_phase, self.zs.weyl_phase]), q)
             x, z = (part.reshape(strings.shape + (n,)) for part in (labels[:, :n], labels[:, n:]))
@@ -385,14 +387,15 @@ class CliffordTableau:
         module = _backend._choose(_BACKEND)
         if module is not None:
             rows = strings if len(strings.shape) == 1 else PauliString._of(
-                strings.x.reshape(-1, n), strings.z.reshape(-1, n), strings.phase.reshape(-1), 2)
+                *(part.reshape(math.prod(strings.shape), n) for part in (strings.x, strings.z)),
+                strings.phase.reshape(-1), 2)
             made = self._products_native(module, rows)
             return made if rows is strings else PauliString._of(
                 made.x.reshape(strings.x.shape), made.z.reshape(strings.x.shape), made.phase.reshape(strings.shape), 2)
         order = strings.phase_order
         rows_x, rows_z = np.concatenate([self.xs.x, self.zs.x]), np.concatenate([self.xs.z, self.zs.z])
         phases = np.concatenate([self.xs.phase, self.zs.phase])
-        m = np.concatenate([strings.x, strings.z], axis=-1).reshape(-1, 2 * n)
+        m = np.concatenate([strings.x, strings.z], axis=-1).reshape(math.prod(strings.shape), 2 * n)
         # The product of R_0^m0 R_1^m1 ... for the rows R: each power, and w^(z x) for each pair in order.
         pairs = np.triu(matmul(rows_z, rows_x.T, q), 1)
         phase = m * phases % order
@@ -469,7 +472,7 @@ class CliffordTableau:
     @classmethod
     def from_state(cls, state: ExtendedTableau) -> CliffordTableau:
         """A tableau U with U|0...0> the state."""
-        q = state.dimension
+        q = check_dimension(state.dimension)
         return cls._of(PauliString(state.destab_x_block.T, state.destab_z_block.T, q, state.destab_phase_vector),
                        PauliString(state.x_block.T, state.z_block.T, q, state.phase_vector))
 
@@ -639,8 +642,9 @@ def postselect(state: ExtendedTableau, qudits, value: int = 0) -> None:
 
     Raises:
         ValueError: If that cannot happen, naming the first qudit that has another value.
+        IndexError: If there is no such qudit.
     """
-    n, q = state.num_qudits, state.dimension
+    n, q = state.num_qudits, check_dimension(state.dimension)
     names = ("x_block", "z_block", "phase_vector", "destab_x_block", "destab_z_block", "destab_phase_vector")
     before = {name: getattr(state, name) for name in names}
     try:

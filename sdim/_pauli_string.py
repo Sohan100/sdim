@@ -26,7 +26,9 @@ _SIGN_TEXT = ("+", "+i", "-", "-i")
 
 
 def check_dimension(q) -> int:
-    q = int(q)
+    q, given = int(q), q
+    if q != given:
+        raise ValueError(f"the dimension must be an integer, not {given}.")
     if not (2 <= q < 2 ** 31 and isprime(q)):
         raise ValueError(f"Pauli strings need a prime dimension below 2**31 here, not {q}.")
     return q
@@ -51,6 +53,10 @@ def _integers(values, name):
     values = np.asarray(values)
     if values.dtype.kind not in "iub" and not (values.size == 0 or values.dtype == object):
         raise ValueError(f"{name} must hold integers, not {values.dtype}.")
+    if values.dtype == object:
+        for v in values.flat:
+            if not isinstance(v, (int, np.integer, np.bool_)):
+                raise ValueError(f"{name} must hold integers, not {v!r}.")
     return values
 
 
@@ -167,7 +173,7 @@ class PauliString:
             raise ValueError(f"qudit {wrong[0]} is not one of {n}.")
         x, z = np.zeros((2, n), dtype=np.int64)
         for qudit, (a, b) in factors.items():
-            x[qudit], z[qudit] = a % q, b % q
+            x[qudit], z[qudit] = _reduce((a, b), q, f"the factor of qudit {qudit}")
         return cls.weyl(x, z, q, int(phase) % q * (2 if q == 2 else 1))
 
     @classmethod

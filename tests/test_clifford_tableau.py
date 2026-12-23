@@ -11,6 +11,7 @@ from sdim import Circuit, _backend, _clifford_tableau
 from sdim._clifford_tableau import (CliffordTableau, _square_root, postselect, postselect_observable,
                                     state_from_stabilizers)
 from sdim._pauli_string import PauliString
+from sdim.tableau.tableau_composite import WeylTableau
 from sdim.tableau.tableau_prime import default_extended_tableau
 from tests import _statevector
 from tests.test_pauli_run import random_circuit
@@ -456,3 +457,29 @@ def test_postselection_as_in_stim():
                 postselect_observable(ours, p, value)
             for z in CliffordTableau.from_state(ours).zs:
                 assert sim.peek_observable_expectation(to_stim(z)) == 1
+
+
+@pytest.mark.parametrize("q", (2, 3))
+def test_a_tableau_without_qudits(q, monkeypatch):
+    for backend in ("auto", "numba"):
+        monkeypatch.setattr(_clifford_tableau, "_BACKEND", backend)
+        empty = CliffordTableau(0, q)
+        assert empty.inverse() == empty == empty.then(empty)
+        assert empty(PauliString.identity(0, q, (2, 3))).shape == (2, 3)
+        assert empty(PauliString.identity(0, q)).shape == ()
+
+
+def test_refusals_of_other_numbers_and_states():
+    for values in ([1.5], [1.0], [None]):
+        with pytest.raises(ValueError, match="integers"):
+            PauliString(np.array(values, dtype=object), [1], 3)
+    with pytest.raises(ValueError, match="integers"):
+        PauliString.from_factors({0: (1.5, 0.7)}, 3)
+    with pytest.raises(ValueError, match="integer"):
+        PauliString([1], [1], 2.7)
+    assert PauliString(np.array([2 ** 70], dtype=object), [1], 3) == PauliString([2 ** 70 % 3], [1], 3)
+    composite = WeylTableau(2, 4)
+    with pytest.raises(ValueError, match="prime dimension"):
+        postselect(composite, 0, 0)
+    with pytest.raises(ValueError, match="prime dimension"):
+        CliffordTableau.from_state(composite)

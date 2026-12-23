@@ -443,8 +443,12 @@ class PauliRun:
         n, q = self.num_qudits, self.dimension
         x, z = np.asarray(x), np.asarray(z)
         for name, part in (("x", x), ("z", z)):
-            if part.shape != (n,) or part.dtype.kind not in "iub":
+            whole = part.dtype.kind in "iub" or (
+                part.dtype == object and all(isinstance(v, (int, np.integer, np.bool_)) for v in part.flat))
+            if part.shape != (n,) or not whole:
                 raise ValueError(f"{name} must hold {n} integers.")
+        # Python integers beyond 64 bits come as objects.
+        x, z = ((part % q).astype(np.int64) if part.dtype == object else part for part in (x, z))
         if q == 2:
             state = (x & 1).astype(np.uint8) | (z & 1).astype(np.uint8) << 1
         else:
