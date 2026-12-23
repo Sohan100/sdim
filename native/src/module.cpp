@@ -59,6 +59,7 @@ void bind_pauli_run(nb::module_& m);    // pauli_run.cpp
 void bind_pauli_rows(nb::module_& m);   // pauli_rows.cpp
 void bind_symbol_run(nb::module_& m);   // symbol_run.cpp
 void bind_symbol_shots(nb::module_& m); // symbol_shots.cpp
+void bind_feedback_rewrite(nb::module_& m); // feedback_rewrite.cpp
 }
 
 namespace {
@@ -1102,6 +1103,7 @@ NB_MODULE(_native, m) {
     sdim_native::bind_pauli_rows(m);
     sdim_native::bind_symbol_run(m);
     sdim_native::bind_symbol_shots(m);
+    sdim_native::bind_feedback_rewrite(m);
     sdim_native::bind_output_pool(m);
     sdim_native::bind_text_write(m);
     sdim_native::bind_periods(m);

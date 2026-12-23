@@ -8,6 +8,10 @@ does.  The record is copied to a spare qudit with a SUM when the measured qudit 
 its last reader, and after M_X always.  A feedback that sends the qudit just measured back to |0>
 becomes a RESET.  `FeedbackProgram` and `detector_error_model` run the rewritten circuit and hide
 the spare qudits and the records of the added RESETs.
+
+A circuit that keeps its calls in flat arrays (see native/circuit-store.md) is rewritten in C++ over
+those arrays, into a circuit that keeps them too.  The Python pass is the reference: it does every
+other circuit, and words every error.
 """
 
 from __future__ import annotations
@@ -22,15 +26,19 @@ import numpy as np
 from . import _backend
 from ._magic_feedback import FEEDBACK_GATE_ID, read
 from ._primes import isprime
-from .circuit import Circuit, CircuitInstruction
+from .circuit import Circuit, CircuitInstruction, _NO_PARAMS, _ROW_TYPE, _OperationStore
 from .gatedata import (FEEDBACK_PAULI_NAMES, FEEDBACK_PAULIS, NON_CLIFFORD_GATE_IDS,
                        MAGIC_ONLY_CLIFFORD_GATE_IDS, _non_clifford_gate_error)
 from .program import Program, _FrameCache, _FrameShots, _FrameStream, _PROGRAM_REFUSAL
+from .tableau.tableau_gates import _apply_pauli_powers
 
 _UNITS = {FEEDBACK_PAULI_NAMES[gate]: units for gate, units in FEEDBACK_PAULIS.items()}
 _M, _M_X, _RESET = 14, 15, 16
 _REFUSED = frozenset(NON_CLIFFORD_GATE_IDS + MAGIC_ONLY_CLIFFORD_GATE_IDS) - {FEEDBACK_GATE_ID}
 _TWO_QUDIT = (9, 10, 11, 12, 13, 18)
+_REFUSED_BITS = sum(1 << gate for gate in _REFUSED)
+# The calls the C++ pass adds, in the order of its enum Added: (gate name, kind).
+_ADDED = (("RESET", 1), ("CNOT", 3), ("CNOT_INV", 3), ("CZ", 3), ("CZ_INV", 3), ("H", 1), ("H_INV", 1))
 
 
 class Rewritten:
@@ -39,19 +47,29 @@ class Rewritten:
 
     Attributes:
         circuit (Circuit): The rewritten circuit.  Its first num_qudits qudits are the original's.
-        stripped (Circuit): The original with a TICK in the place of each FEEDBACK.
+        stripped (Circuit): The original with a TICK in the place of each FEEDBACK, made when
+            first asked for.
         num_qudits (int): The original's number of qudits.
         kept (np.ndarray): For each record of the rewritten circuit, counting RESET, whether the
             original has it.
         ir_rows (list): For each IR row of the rewritten circuit, the original's row it came from.
+        frozen (Circuit): A copy of the original as it was, or None where the Python pass made
+            none (see FeedbackProgram).
     """
 
     def __init__(self, circuit, stripped, num_qudits, kept, ir_rows):
         self.circuit = circuit
-        self.stripped = stripped
+        self._stripped = stripped       # a function that makes it
         self.num_qudits = num_qudits
         self.kept = np.asarray(kept, dtype=bool)
         self.ir_rows = ir_rows
+        self.frozen = None
+
+    @property
+    def stripped(self) -> Circuit:
+        if callable(self._stripped):
+            self._stripped = self._stripped()
+        return self._stripped
 
 
 def _parse(circuit: Circuit) -> tuple:
@@ -150,6 +168,96 @@ def _find_resets(used, measured, records, feedback, next_use, d: int) -> dict:
     return resets
 
 
+def _store_of(circuit: Circuit):
+    """
+    The circuit's flat arrays, if its operations can be read from them, else None.  All reading of
+    a store is here and in _rewrite_store.
+    """
+    store = circuit.__dict__.get("operations")
+    if type(store) is not _OperationStore:
+        return None
+    # A store that has given out instructions it shares may not say what the circuit holds.
+    exposed = getattr(store, "exposed", None)
+    return None if exposed is not None and exposed() else store
+
+
+def _copy_store(store: _OperationStore) -> _OperationStore:
+    """
+    A store with the same calls, which later calls and changes of params do not reach.  For a store
+    whose calls are all in its arrays, none of them odd.
+    """
+    with store:
+        copied = _OperationStore()
+        copied.rows = store.rows[:]
+        copied.qudits = store.qudits[:]
+        copied.targets = store.targets[:]
+        copied.heads = list(store.heads)
+        copied.params = [dict(value) if type(value) is dict else value for value in store.params]
+        copied.terms = store.terms[:]
+        copied.term_ends = store.term_ends[:]
+    return copied
+
+
+def _circuit_of(num_qudits: int, dimension: int, gate_data, operations) -> Circuit:
+    circuit = Circuit(num_qudits, dimension)
+    circuit.gate_data = gate_data
+    circuit.operations = operations
+    return circuit
+
+
+def _rewrite_store(circuit: Circuit, store: _OperationStore):
+    """rewrite() by sdim._native over the store's arrays, or None where the Python pass must do it."""
+    native = _backend._native()
+    n, d = circuit.num_qudits, circuit.dimension
+    if native is None or not hasattr(native, "feedback_rewrite"):
+        return None
+    with store:
+        arrays = store.block_arrays()       # packs the calls and writes loops out
+        if arrays is None or store.odd:
+            return None
+        ends, gates, kinds, params, size, qudits, targets, _ = arrays
+        feedback = gates == FEEDBACK_GATE_ID
+        if feedback.any() and not isprime(d):
+            return None
+        made = native.feedback_rewrite(ends, gates, kinds, qudits[:size], targets[:size], params, n, d,
+                                       FEEDBACK_GATE_ID, _REFUSED_BITS, _UNITS)
+        if made is None:
+            return None
+        source, new_ends, new_qudits, new_targets, ir_rows, kept, spares = made
+        frozen = _copy_store(store)
+        rows = np.frombuffer(bytes(store.rows[:32 * len(ends)]), dtype=_ROW_TYPE)
+
+    gate_data = circuit.gate_data
+    out = _OperationStore()
+    out.heads = list(frozen.heads)
+    added = np.zeros(len(_ADDED), dtype=_ROW_TYPE)
+    for row, (name, kind) in zip(added, _ADDED):
+        gate_id = gate_data.get_gate_id(name)
+        row["gate"], row["head"], row["param"], row["kind"] = gate_id, len(out.heads), _NO_PARAMS, kind
+        out.heads.append((gate_data, gate_id, gate_data.get_gate_name(gate_id), name, (), ()))
+    new_rows = np.empty(len(source), dtype=_ROW_TYPE)
+    copied = source >= 0
+    new_rows[copied] = rows[source[copied]]
+    new_rows[~copied] = added[-1 - source[~copied]]
+    new_rows["end"] = new_ends
+    out.rows = bytearray(new_rows.tobytes())
+    out.qudits = bytearray(new_qudits.tobytes())
+    out.targets = bytearray(new_targets.tobytes())
+    out.params = list(frozen.params)
+    out.terms = frozen.terms
+    out.term_ends = frozen.term_ends
+
+    def stripped():
+        operations = _circuit_of(n, d, gate_data, _copy_store(frozen)).operations
+        tick = CircuitInstruction(gate_data, "TICK")
+        return _circuit_of(n, d, gate_data,
+                           [tick if instr.gate_id == FEEDBACK_GATE_ID else instr for instr in operations])
+
+    rewritten = Rewritten(_circuit_of(n + spares, d, gate_data, out), stripped, n, kept, ir_rows)
+    rewritten.frozen = _circuit_of(n, d, gate_data, frozen)
+    return rewritten
+
+
 def rewrite(circuit: Circuit) -> Rewritten:
     """
     Time and memory are linear in the circuit.
@@ -160,6 +268,16 @@ def rewrite(circuit: Circuit) -> Rewritten:
             Clifford.
         IndexError: If a gate acts on a qudit outside the circuit.
     """
+    # Sizes set by hand since the circuit was made, in the words of Circuit.
+    for name in ("num_qudits", "dimension"):
+        value = getattr(circuit, name)
+        if not hasattr(value, "__index__"):
+            raise TypeError(f"{name} must be an integer, not {value!r}")
+    store = _store_of(circuit)
+    if store is not None:
+        made = _rewrite_store(circuit, store)
+        if made is not None:
+            return made
     n, d = circuit.num_qudits, circuit.dimension
     operations, used, measured, feedback, records, identities, from_end = _parse(circuit)
     # add_gate checks this, but the dimension may have been set since.
@@ -184,9 +302,11 @@ def rewrite(circuit: Circuit) -> Rewritten:
         source = operations.copy()
         for i in from_end:
             instr, qudits = operations[i], used[i]
-            source[i] = CircuitInstruction(gate_data, instr.name, qudits[0],
-                                           qudits[1] if len(qudits) == 2 else instr.target_index,
-                                           params=instr.params)
+            # A copy, which keeps the gate_id and names as they are now.
+            source[i] = copy.copy(instr)
+            source[i].qudit_index = qudits[0]
+            if len(qudits) == 2:
+                source[i].target_index = qudits[1]
 
     out, ir_rows, kept = [], [], []
     record_of = {at: record for record, at in enumerate(measured)}
@@ -252,16 +372,14 @@ def rewrite(circuit: Circuit) -> Rewritten:
     out.extend(source[start:])
     ir_rows.extend(range(row, row + len(source) - start))
 
-    rewritten = Circuit(n + spares, d)
-    rewritten.gate_data = gate_data
-    rewritten.operations = out
-    tick = CircuitInstruction(gate_data, "TICK")
-    stripped = Circuit(n, d)
-    stripped.gate_data = gate_data
-    stripped.operations = operations.copy()
-    for i in feedback:
-        stripped.operations[i] = tick
-    return Rewritten(rewritten, stripped, n, kept, ir_rows)
+    source_operations = operations.copy()
+
+    def stripped():
+        tick = CircuitInstruction(gate_data, "TICK")
+        return _circuit_of(n, d, gate_data,
+                           [tick if i in feedback else instr for i, instr in enumerate(source_operations)])
+
+    return Rewritten(_circuit_of(n + spares, d, gate_data, out), stripped, n, kept, ir_rows)
 
 
 # The state of `random` for the one reference shot of the frame sampler.
@@ -325,23 +443,28 @@ class FeedbackProgram:
         """Rewrites the circuit, and notes what it was."""
         circuit = self.circuits[0]
         rewritten = rewrite(circuit)
-        # The checks of the circuit as it was written, with their messages.
-        Program(rewritten.stripped)
-        Program._build_ir([rewritten.stripped], 1, sample_noise=False)
         # Program's test for a changed circuit (see _FrameCache), and nothing else of its cache.
         entries, fields, params, copies, plain, _ = _FrameCache.snapshot_and_kind(self.circuits)
         self._seen = _FrameCache(entries, fields, params, copies, None, None, None, None, None, None, 0, None, None,
                                  plain)
         # The circuit for the replay of the reference shot, which may come after a change.
-        frozen = Circuit(circuit.num_qudits, circuit.dimension)
-        frozen.gate_data = circuit.gate_data
-        frozen.operations = [_frozen(instr) for instr in circuit.operations]
-        self._frozen = frozen
+        self._frozen = rewritten.frozen
+        if self._frozen is None:
+            self._frozen = _circuit_of(circuit.num_qudits, circuit.dimension, circuit.gate_data,
+                                       [_frozen(instr) for instr in circuit.operations])
         self.num_qudits, self.dimension = circuit.num_qudits, circuit.dimension
         self._rewritten = rewritten
         self._program = _OneReference(rewritten.circuit)
         self._state = None
         self._shot = None
+        try:
+            # The reference shot, which checks the circuit on the way.
+            self._program.keep()
+        except (ValueError, IndexError):
+            # Raise what Program says about the circuit as it was written.
+            Program(rewritten.stripped)
+            Program._build_ir([rewritten.stripped], 1, sample_noise=False)
+            raise
 
     def _refresh(self):
         if not self._seen.same_circuits(self.circuits):
@@ -419,7 +542,8 @@ def _frozen(instr):
 def _run_on_tableau(circuit: Circuit) -> tuple:
     """
     One noiseless shot of a circuit with FEEDBACK on the tableau: (the tableau, the results by qudit
-    and round).  At any prime q a power of a Pauli is the Pauli between two MUL gates.
+    and round).  A RESET runs as M and then X^-m here, so that the shot does not depend on what
+    Program.apply_gate does with RESET.
     """
     n, d, gate_data = circuit.num_qudits, circuit.dimension, circuit.gate_data
     operations, _, _, feedback, *_ = _parse(circuit)
@@ -427,33 +551,21 @@ def _run_on_tableau(circuit: Circuit) -> tuple:
     results = [[] for _ in range(n)]
     values = []                         # the M and M_X records
 
-    def apply(name, qudit, **params):
-        return program.apply_gate(CircuitInstruction(gate_data, name, qudit, params=params or None))
-
-    def apply_power(name, qudit, power):
-        """name^power for X or Z, with 0 < power < d."""
-        if d == 2:
-            apply(name, qudit)
-            return
-        # MUL(c) X MUL(c)^-1 = X^c, and MUL(c) Z MUL(c)^-1 = Z^(1/c).
-        c = power if name == "X" else pow(power, -1, d)
-        apply("MUL", qudit, a=pow(c, -1, d))
-        apply(name, qudit)
-        apply("MUL", qudit, a=c)
-
     for i, instr in enumerate(operations):
+        gate = instr.gate_id
         if i in feedback:
             record, qudit, x, z = feedback[i]
             value = values[record]
-            for unit, name in ((x, "X"), (z, "Z")):
-                if unit * value % d:
-                    apply_power(name, qudit, unit * value % d)
-        elif 1 <= instr.gate_id <= 16 or instr.gate_id == 22:
+            _apply_pauli_powers(program.stabilizer_tableau, qudit, x * value, z * value)
+        elif gate == _RESET:
+            result = program.apply_gate(CircuitInstruction(gate_data, "M", instr.qudit_index))
+            results[result.qudit_index].append([result])
+            _apply_pauli_powers(program.stabilizer_tableau, result.qudit_index, -result.measurement_value, 0)
+        elif 1 <= gate <= 15 or gate == 22:
             result = program.apply_gate(instr)
-            if instr.gate_id in (_M, _M_X, _RESET):
+            if gate in (_M, _M_X):
                 results[result.qudit_index].append([result])
-                if instr.gate_id != _RESET:
-                    values.append(result.measurement_value)
+                values.append(result.measurement_value)
     return program.stabilizer_tableau, results
 
 
