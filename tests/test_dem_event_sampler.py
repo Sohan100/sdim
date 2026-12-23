@@ -255,6 +255,8 @@ _HALF = PauliTable(2, [(1, 0), (0, 1)], [0.2, 0.3])
 _KEPT = {"below 0": (2, [ErrorMechanism(-0.1, [{0: 1}]), ErrorMechanism(0.2, [{1: 1}])]),
          "above 1": (3, [ErrorMechanism(1.5, [{0: 1}])]),
          "below 0 at a composite q": (4, [ErrorMechanism(-0.1, [{0: 1}])]),
+         "below 0 without targets": (2, [ErrorMechanism(-0.1, []), ErrorMechanism(0.2, [{1: 1}])]),
+         "above 1 without targets": (3, [ErrorMechanism(1.5, [{}]), ErrorMechanism(0.2, [{1: 1}])]),
          "dimension 1": (1, [ErrorMechanism(0.5, [{0: 1}])])}
 _WRONG = {"nan": (2, [ErrorMechanism(float("nan"), [{0: 1}])]), "target": (2, [ErrorMechanism(0.1, [{9: 1}])]),
           "table above 1": (2, [ErrorMechanism(_ABOVE_1.probability, [{0: 1}, {1: 1}], table=_ABOVE_1)]),
@@ -623,3 +625,26 @@ def test_the_arrays_can_hold_any_integers(q):
 def _equal_plans(a, b):
     for name, x, y in zip(a._fields, a, b):
         assert np.array_equal(x, y), name
+
+
+@pytest.mark.parametrize("native", [True, False])
+@pytest.mark.parametrize("q", [2, 3, 4, 65537])
+@pytest.mark.parametrize("p, drawn_as", [(7.5, 1.0), (float("inf"), 1.0), (1.0000000000000002, 1.0),
+                                         (-0.5, 0.0), (float("-inf"), 0.0), (-5e-324, 0.0)])
+def test_probabilities_outside_the_range_keep_the_rows_of_the_default_walk(monkeypatch, p, drawn_as, q, native):
+    """The walks draw a probability above 1 as 1 and one below 0 as 0, and so does the switch."""
+    if not native:
+        monkeypatch.setattr(_backend, "_native", lambda: None)
+    for generators in ([{0: 1}], [{0: 1, 2: 1}, {1: 1}], []):
+        def rows(probability, events, fast):
+            monkeypatch.setattr(dem_module, "_EVENT_STREAM", events)
+            dem = DetectorErrorModel(q, 2, 1, [ErrorMechanism(0.2, [{1: 1}]), ErrorMechanism(probability, generators),
+                                               ErrorMechanism(0.3, [{1: 1, 2: 1}])])
+            sampler = dem.compile_sampler(5, fast=fast)
+            return [sampler.sample(300), sampler.sample(300), dem.sample(600, 5, fast=fast)]
+
+        for fast in (False, True):
+            want = rows(p, False, fast)
+            for other in (rows(drawn_as, False, fast), rows(p, True, fast)):
+                for a, b in zip(other, want, strict=True):
+                    _equal(a, b)

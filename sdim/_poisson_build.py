@@ -470,6 +470,8 @@ def _recipes(dem, mech_prob, rank, table_of, tables, coord_ptr, coord, q: int) -
 def _prime_sources(dem, q: int) -> _Sources:
     """`event_sources` at a prime q, as arrays."""
     mech_prob, n_gens, sizes, tgt, val = dem._flatten()
+    if not ((mech_prob >= 0.0) & (mech_prob <= 1.0)).all():     # also of a mechanism without a visible row
+        raise ValueError("a probability must be in [0, 1]")
     n = len(n_gens)
     width = dem.num_detectors + dem.num_observables
     listed = [] if type(dem.__dict__.get("mechanisms")) is ModelStore else dem.mechanisms
