@@ -7,6 +7,10 @@ as in `sdim.unitary`).  The tableau holds U X_k U^dag and U Z_k U^dag as `Pauli`
 
 from __future__ import annotations
 
+import cmath
+import functools
+import math
+
 import numpy as np
 
 from ._pauli import Pauli
@@ -51,6 +55,16 @@ class CliffordTableau:
         lines = [f"X{k} -> {pauli}" for k, pauli in enumerate(self.x_images)]
         lines += [f"Z{k} -> {pauli}" for k, pauli in enumerate(self.z_images)]
         return "\n".join(lines)
+
+
+def _close(a, b, atol: float) -> bool:
+    return np.abs(a - b).max() <= atol
+
+
+@functools.lru_cache(maxsize=8)
+def _space(q: int, n: int):
+    """The `_Space` of n qudits, shared and not to be changed."""
+    return _Space(q, n)
 
 
 class _Space:
@@ -108,9 +122,9 @@ def tableau_from_unitary(matrix, dimension: int = 2, *, atol: float = 1e-6) -> C
         raise ValueError(f"expected a square matrix of q^n rows with q = {q}, got shape {u.shape}")
     if size > _MAX_DIMENSION:
         raise ValueError(f"a matrix of {size} rows is above the limit of {_MAX_DIMENSION}")
-    if not np.allclose(u @ u.conj().T, np.eye(size), rtol=0, atol=atol):
+    if not _close(u @ u.conj().T, np.eye(size), atol):
         raise ValueError("the matrix is not unitary")
-    space = _Space(q, n)
+    space = _space(q, n)
     refused = ValueError("the unitary is not a Clifford operation")
     # The columns 0 and e_k of U^dag, which give the columns of an image M = U P U^dag.
     probes = u.conj().T[:, np.concatenate([[0], space.weight])]
@@ -130,20 +144,20 @@ def tableau_from_unitary(matrix, dimension: int = 2, *, atol: float = 1e-6) -> C
             ratio = columns[digits @ space.weight, k + 1] / columns[top, 0]
             if not abs(abs(ratio) - 1) < 1e-3:
                 raise refused
-            z[k] = int(round(np.angle(ratio) * q / (2 * np.pi))) % q
+            z[k] = int(round(cmath.phase(ratio) * q / (2 * np.pi))) % q
         factors = {k: (int(x[k]), int(z[k])) for k in range(n)}
         bare = Pauli(factors, q)
         _, plain = space.weyl(bare)
         ratio = columns[top, 0] / plain[0]
         steps = 2 if q == 2 else q
-        found = Pauli(factors, q, int(round(np.angle(ratio) * steps / (2 * np.pi))) % steps)
+        found = Pauli(factors, q, int(round(cmath.phase(ratio) * steps / (2 * np.pi))) % steps)
         # U P = M U over the whole matrix.
         p_target, p_factor = target, factor
         m_target, m_factor = space.weyl(found)
         left = u[:, p_target] * p_factor
         right = np.empty_like(u)
         right[m_target] = m_factor[:, None] * u
-        if not np.allclose(left, right, rtol=0, atol=atol):
+        if not _close(left, right, atol):
             raise refused
         return found
 
@@ -185,7 +199,7 @@ def unitary_from_tableau(tableau: CliffordTableau) -> np.ndarray:
     if q ** n > _MAX_DIMENSION:
         raise ValueError(f"a matrix of {q ** n} rows is above the limit of {_MAX_DIMENSION}")
     _check_commutators(tableau)
-    space = _Space(q, n)
+    space = _space(q, n)
 
     def apply(action, vectors):
         target, factor = action
@@ -204,7 +218,7 @@ def unitary_from_tableau(tableau: CliffordTableau) -> np.ndarray:
                 term = apply(action, term)
                 state = state + term
             state = state / q
-        norm = np.linalg.norm(state)
+        norm = math.sqrt(np.vdot(state, state).real)
         if norm > 0.5 / np.sqrt(space.size):
             break
     state = state / norm
