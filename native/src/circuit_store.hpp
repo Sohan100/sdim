@@ -27,7 +27,8 @@ static_assert(sizeof(StoreRow) == 32 && alignof(StoreRow) == 8, "sdim.circuit._R
 
 constexpr std::int32_t kLoopGate = -1, kNoGate = -2;
 constexpr std::int64_t kNoParams = -1;
-constexpr std::int32_t kHasQudits = 1, kHasTargets = 2, kOddRow = 4, kAbsoluteTerms = 16;    // 8 is reserved
+constexpr std::int32_t kHasQudits = 1, kHasTargets = 2, kOddRow = 4, kAbsoluteTerms = 16,
+                       kOwnValues = 32;    // 8 is reserved
 constexpr std::int64_t kMaxRows = 2147483647;      // a body's size is an int32
 
 // The offsets of the store's slots, set by circuit_append_configure.
@@ -112,6 +113,17 @@ public:
     bool row(std::int64_t head, std::int32_t gate, const std::int64_t* qudits, const std::int64_t* targets,
              std::int64_t n, std::int64_t param);
 
+    // n rows of one operand each, rows[i] with end = 1 and entry i of qudits and targets, 0 where the row has
+    // none. What n calls of row with n = 1 give.
+    bool append_rows(StoreRow* rows, std::int64_t n, const std::int64_t* qudits, const std::int64_t* targets,
+                     std::int64_t operands);
+
+    // One row of a reader's source line: n operations, each of which gets a params dict of its own when
+    // the instructions are made, as n calls of add_gate would give. table: the slot holds a dict (a Pauli
+    // table), which each of them gets a copy of too. targets is nullptr for a gate without them.
+    bool line_row(std::int64_t head, std::int32_t gate, const std::int64_t* qudits, const std::int64_t* targets,
+                  std::int64_t n, std::int64_t param, bool table = false);
+
     // The row of an add_gate or add_gates call: the arguments of head, params an exact dict with str keys
     // and the operands of row. Keeps the dict itself only when it cannot be made again from its values.
     bool call(PyObject* gate_data, PyObject* id, std::int32_t gate, PyObject* name, PyObject* given, PyObject* params,
@@ -129,6 +141,11 @@ public:
     bool terms_row(std::int64_t head, std::int32_t gate, const std::int64_t* records, const std::int64_t* coefs,
                    std::int64_t n, std::int64_t q, std::int64_t records_before);
 
+    // count rows of terms_row, one after another and with the same head, gate and records_before: row i
+    // sums, with coefficient 1, the lookbacks records[ends[i - 1]] to records[ends[i] - 1].
+    bool terms_rows(std::int64_t head, std::int32_t gate, const std::int64_t* records, const std::int64_t* ends,
+                    std::int64_t count, std::int64_t q, std::int64_t records_before);
+
     // A row with one record as a parameter, the None in the head's fixed: FEEDBACK or DECISION, with the
     // operands of row. The params give the absolute record number, as sdim.stim_io does.
     bool record_row(std::int64_t head, std::int32_t gate, const std::int64_t* qudits, const std::int64_t* targets,
@@ -140,6 +157,7 @@ public:
 
 private:
     char* grow(Py_ssize_t offset, Py_ssize_t old_size, Py_ssize_t added);
+    char* grow_slowly(Py_ssize_t offset, Py_ssize_t old_size, Py_ssize_t added);
     std::int64_t block(const std::int64_t* pairs, std::int64_t n);
     template <class Holds>
     std::int64_t recent_slot(std::int64_t head, std::int32_t gate, Holds holds) const;

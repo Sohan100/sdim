@@ -16,6 +16,7 @@ import numpy as np
 import pytest
 
 from sdim import Circuit, _backend, _magic_qubit, magic
+from sdim import dem as dem_module
 from sdim.dem import is_store
 from sdim.stim_io import from_stim
 
@@ -654,3 +655,26 @@ def test_the_compile_in_one_call_of_small_and_merged_circuits(d, native, monkeyp
 
     assert [both_ways(monkeypatch, make) for make in (empty, only_noise, certain, merged, random_target)] == [
         True, True, True, True, False]
+
+
+@pytest.mark.parametrize("name", ("color5_cultivation", "cultivation_d5"))
+def test_the_cost_of_a_sampler_changes_no_row(name, monkeypatch):
+    """The cost is a float sum that only sets the number of threads, so any cost gives the same rows."""
+    monkeypatch.setattr(dem_module, "_thread_count", lambda: 4)
+    circuit = from_stim(next(p for p in CIRCUITS if p.stem == name).read_text(encoding="utf-8"))
+    shots = 20000
+
+    def rows(cost=None, **options):
+        sampler = magic.compile_sampler(circuit, seed=8)
+        if cost is not None:
+            sampler._arrays = sampler._arrays._replace(cost=cost)
+            pieces.append(sampler._draws_in_pieces(shots, None))
+        return sampler.sample(shots, **options)
+
+    pieces: list = []
+    want = rows(threads=1)
+    assert want[0].any()
+    for got in (rows(), rows(threads=4), rows(cost=0.0), rows(cost=1e9)):
+        np.testing.assert_array_equal(got[0], want[0])
+        np.testing.assert_array_equal(got[1], want[1])
+    assert pieces == [True, False]

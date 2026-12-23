@@ -123,6 +123,17 @@ def test_a_model_that_drew_shots_can_be_copied():
             assert np.array_equal(a, b)
 
 
+def test_an_extension_without_the_class_gives_the_same_rows(monkeypatch):
+    """A big-endian build has no XdemShots, and its shots come from the numba path."""
+    model = mx.XdemModel.from_file(next(p for p in FILES if p.stem == "rm15rep"))
+    rows = [model.sample(5000, seed=1, bit_packed=packed) for packed in (False, True)]
+    monkeypatch.delattr(_backend._native(), "XdemShots")
+    fresh = mx.XdemModel.from_file(next(p for p in FILES if p.stem == "rm15rep"))
+    for packed in (False, True):
+        for a, b in zip(rows[packed], fresh.sample(5000, seed=1, bit_packed=packed)):
+            assert a.dtype == b.dtype and np.array_equal(a, b)
+
+
 def test_the_rows_follow_the_exact_law():
     """Shots of a file with interacting lines against `exact_law`, by a chi-square of all outcomes."""
     model = _model(random.Random(8), 3, 1, 4, 3, 7, 0.9)

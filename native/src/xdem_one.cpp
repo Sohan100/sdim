@@ -21,11 +21,11 @@
 
 #include "numpy_out.hpp"
 #include "seed_mixer.hpp"
+#include "u128.hpp"
 #include "xdem_one.hpp"
 
 namespace nb = nanobind;
 
-#if defined(__SIZEOF_INT128__)
 namespace {
 
 using Indices = nb::ndarray<const int64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
@@ -35,7 +35,7 @@ using Row = nb::ndarray<uint8_t, nb::ndim<2>, nb::c_contig, nb::device::cpu>;
 // ------------------------------------------------------------------- NumPy's stream
 // np.random.default_rng(np.random.SeedSequence(seed, spawn_key=key)) for a seed below 2**64.
 struct Pcg64 {
-    using U128 = unsigned __int128;
+    using U128 = sdim_native::U128;
     U128 state, inc;
 
     Pcg64(uint64_t value, std::initializer_list<uint32_t> key) {
@@ -65,7 +65,7 @@ struct Pcg64 {
 
     uint64_t next() {
         state = state * multiplier() + inc;
-        return std::rotr(static_cast<uint64_t>(state ^ (state >> 64)), static_cast<int>(state >> 122));
+        return std::rotr(static_cast<uint64_t>(state ^ (state >> 64)), static_cast<int>(static_cast<uint64_t>(state >> 122)));
     }
 
     double uniform() { return static_cast<double>(next() >> 11) * (1.0 / 9007199254740992.0); }
@@ -425,6 +425,18 @@ nb::object xdem_law(nb::list lines, nb::handle p, nb::handle ptr, nb::handle idx
                           sdim_native::numpy_array(std::move(marginals)), all_zero);
 }
 
+// Portable128 on two numbers, for its tests: every operation, each result as (hi, lo).
+nb::tuple u128_ops(uint64_t a_hi, uint64_t a_lo, uint64_t b_hi, uint64_t b_lo, int shift) {
+    using P = sdim_native::Portable128;
+    if (shift < 0 || shift > 127) throw nb::value_error("u128_ops: a shift is 0 to 127");
+    const P a(a_hi, a_lo), b(b_hi, b_lo);
+    auto pair = [](P v) { return nb::make_tuple(v.hi, v.lo); };
+    uint64_t high = 0;
+    const uint64_t low = sdim_native::mul_64(a_lo, b_lo, high);
+    return nb::make_tuple(pair(a + b), pair(a * b), pair(a | b), pair(a ^ b), pair(a & b), pair(a << shift),
+                          pair(a >> shift), a == b, a < b, nb::make_tuple(high, low));
+}
+
 // The number of lines with a rot or late field.
 size_t xdem_rotating(nb::tuple special) {
     const Indices rot_ptr = nb::cast<Indices>(special[3]), late_ptr = nb::cast<Indices>(special[5]);
@@ -446,11 +458,7 @@ void register_xdem_one(nb::module_& m) {
     m.def("xdem_law", &xdem_law, nb::arg("lines"), nb::arg("p"), nb::arg("ptr"), nb::arg("idx"),
           nb::arg("special").none(), nb::arg("axes"), nb::arg("nd"), nb::arg("no"));
     m.def("xdem_rotating", &xdem_rotating);
+    m.def("u128_ops", &u128_ops);
 }
 
 }  // namespace sdim_native
-#else
-namespace sdim_native {
-void register_xdem_one(nb::module_&) {}
-}  // namespace sdim_native
-#endif

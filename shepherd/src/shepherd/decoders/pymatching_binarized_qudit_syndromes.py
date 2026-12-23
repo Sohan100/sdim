@@ -89,7 +89,7 @@ except ImportError as e:
 
 from sdim.dem import _merge_pair, _mod_inverse, merge_subgroup_probabilities
 
-from shepherd.decoder import CompiledDecoder, Decoder
+from shepherd.decoder import CompiledDecoder, Decoder, checked_sparse_rows
 from shepherd.decoders._jit import _kernel, jit_enabled
 from shepherd.decoders.edges import AUTO_MAX_LINES_PER_MECHANISM, check_edges, edge_model, has_tables
 from shepherd.decoders.edges import resolve_edges, resolved_settings
@@ -441,6 +441,94 @@ class CompiledMatchingDecoder(CompiledDecoder):
                 residuals = _residuals(detections[at:min(at + step, stop)], self.dimension)
                 self._match_and_lift(residuals, out[at:min(at + step, stop)], self.matching_passes)
         return out
+
+    # The native dense sampler is faster than sample_sparse on the matching
+    # grid. A caller that already has sparse rows can use them directly.
+    prefers_dense_samples = True
+
+    def decode_shots_sparse(self, shot_ptr: np.ndarray, detectors: np.ndarray,
+                            values: np.ndarray) -> np.ndarray:
+        """Predict observable shifts from the three arrays of a SparseDetectors batch.
+
+        Use `decoder.decode_shots_sparse(*rows)` for the rows from `sample_sparse`.
+        Detector indices must be strictly increasing within each shot. Values
+        are reduced mod q. At q = 2, graphs eligible for batch matching use
+        only the event lists and bit-packed rows. Other graphs need the
+        ordinary lift, so they expand one bounded block at a time.
+        """
+        ptr, idx, val = checked_sparse_rows(shot_ptr, detectors, values, self.num_detectors, self.dimension)
+        shots = len(ptr) - 1
+        out = np.zeros((shots, self.num_observables), dtype=np.int64)
+        if not shots or not self._num_nodes or not self.num_observables or not len(idx):
+            return out
+        if not self._batch:
+            from sdim.dem import SparseDetectors
+            step = max(1, _BLOCK_ENTRIES // self.num_detectors)
+            for start in range(0, shots, step):
+                stop = min(start + step, shots)
+                lo, hi = ptr[start], ptr[stop]
+                rows = SparseDetectors(ptr[start:stop + 1] - lo, idx[lo:hi], val[lo:hi])
+                out[start:stop] = self.decode_shots(rows.to_dense(self.num_detectors))
+            return out
+
+        # Keep exactly the events _fired_mod2 would set. A prefix sum
+        # remaps the offsets, including consecutive empty shots.
+        n = self._num_nodes
+        keep = (val & 1).astype(bool)
+        if n < self.num_detectors:
+            keep &= idx < n
+        if not self._matchable.all():
+            keep[keep] = self._matchable[idx[keep]]
+        if not keep.all():
+            counts = np.empty(len(keep) + 1, dtype=np.int64)
+            counts[0] = 0
+            np.cumsum(keep, out=counts[1:])
+            ptr = counts[ptr]
+            idx = idx[keep]
+
+        width = (n + 7) // 8
+        step = max(1, _BLOCK_ENTRIES // width)
+        match = getattr(_sdim_native(), "decode_match_sparse", None)
+        for start in range(0, shots, step):
+            stop = min(start + step, shots)
+            lo, hi = ptr[start], ptr[stop]
+            if lo == hi:
+                continue
+            offsets = ptr[start:stop + 1] - lo
+            events = idx[lo:hi]
+            target = out[start:stop]
+            use_solver = match is not None and self._certifies(shots - start, start == 0) and self._near is not None
+            began = time.perf_counter()
+            if use_solver:
+                packed = np.empty((len(target), width), dtype=np.uint8)
+                rest = np.empty(len(target), dtype=np.int64)
+                left = match(self._near, offsets, events, packed, target, rest)
+                self._certified[2] = left / len(target)
+                if left:
+                    target[rest[:left]] = self._predict_packed(packed[:left])
+            else:
+                packed = np.zeros((len(target), width), dtype=np.uint8)
+                shot = np.repeat(np.arange(len(target)), np.diff(offsets))
+                np.bitwise_or.at(packed, (shot, events >> 3), (1 << (events & 7)).astype(np.uint8))
+                target[:] = self._predict_packed(packed)
+            if match is not None:
+                self._timed(use_solver, began, len(target), start == 0 or len(target) == step)
+        return out
+
+    def _predict_packed(self, packed):
+        """Use the original graph for ties. Isolate an unmatchable shot on refusal."""
+        try:
+            return self._matching.decode_batch(packed, bit_packed_shots=True)[:, :self.num_observables]
+        except ValueError:
+            # Odd parity in a component without a boundary predicts no shift.
+            predictions = np.zeros((len(packed), self.num_observables), dtype=np.int64)
+            for i, row in enumerate(packed):
+                try:
+                    result = self._matching.decode_batch(row[None, :], bit_packed_shots=True)
+                    predictions[i] = result[0, :self.num_observables]
+                except ValueError:
+                    pass
+            return predictions
 
     def _decode_batch(self, fired: np.ndarray, out: np.ndarray) -> bool:
         """

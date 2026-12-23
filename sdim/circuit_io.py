@@ -1,4 +1,6 @@
-from .circuit import Circuit
+from . import _backend
+from .circuit import Circuit, _OperationStore
+from ._gc import _gc_paused
 from .pauli_channel import canonical_pauli_probs as _canonical_pauli_probs
 from .pauli_channel import format_pauli_key as _format_pauli_key
 from .gatedata import _check_t_dimension, PAULI_PRODUCT_GATES, FEEDBACK_GATE_OF_PAULI
@@ -391,6 +393,12 @@ def read_circuit(filename):
             not arithmetic on the records, or a gate line is not a valid gate (Circuit.add_gate
             rejects it).
     """
+    with _gc_paused():     # many small objects and no reference cycles
+        return _read_circuit(filename)
+
+
+def _read_circuit(filename) -> Circuit:
+    """read_circuit, with the collector paused."""
     path = filename
     if not os.path.exists(path):
         # Older versions resolved every name against the folder above the package.
@@ -425,7 +433,23 @@ def read_circuit(filename):
     # are words too.
     gates = []
     prob_dist_cache = {}
-    for line in gate_lines:
+    native = _backend._native()
+    split = (native.read_chp_lines(gate_lines) if native is not None and hasattr(native, "read_chp_lines")
+             else [None] * len(gate_lines))
+    parsed = {}     # the parameters of plain lines, by their tokens
+    for line, known in zip(gate_lines, split):
+        if known is not None:
+            # A plain line that native has split: what is left is what its parameters mean.
+            gate_name, gate_qubits, tokens, stripped = known
+            params_dict = None
+            if tokens is not None:
+                written_as = tuple(tokens[1:])
+                params_dict = parsed.get(written_as)
+                if params_dict is None:
+                    params_dict = parsed[written_as] = _line_params(tokens, filename, line, prob_dist_cache)
+                params_dict = dict(params_dict)     # add_gate and _share_pauli_probs may change it
+            gates.append((gate_name, gate_qubits, params_dict, stripped))
+            continue
         if line.split(None, 1)[0].upper() == "OUTPUT_QUBITS":
             # The name may hold any character but a space, so the line is not split like a gate line.
             words = line.split()[1:]
@@ -556,6 +580,23 @@ def _magic_gate_words(gate):
     return None
 
 
+def _write_native(circuit: Circuit, pauli_texts: dict):
+    """
+    The gate lines of a circuit whose operations are still in its store, written by sdim._native from the
+    rows, or None for the loop over the instructions.
+    """
+    store = circuit.__dict__.get("operations")
+    native = _backend._native()
+    if (type(store) is not _OperationStore or native is None or not hasattr(native, "write_chp")
+            or store.pending or store.odd):
+        return None
+
+    def suffix(row):
+        return "".join(" " + _format_param(key, value, pauli_texts) for key, value in store._params(row).items())
+
+    return native.write_chp(store, suffix)
+
+
 def write_circuit(circuit: Circuit, output_file: str = "random_circuit.chp", comment: str = "", directory: str = None):
     """
     Writes a Circuit object to a file in the .chp format.
@@ -594,7 +635,10 @@ def write_circuit(circuit: Circuit, output_file: str = "random_circuit.chp", com
     chp_content += f"d {circuit.dimension} qudits={circuit.num_qudits}\n"
 
     pauli_texts = {}
-    for gate in circuit.operations:
+    written = _write_native(circuit, pauli_texts)
+    if written is not None:
+        chp_content += written
+    for gate in circuit.operations if written is None else ():
         gate_str = gate.gate_name
         special = _magic_gate_words(gate)
         if special is not None:

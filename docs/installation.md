@@ -12,9 +12,10 @@ With the extension, large sampler outputs reuse memory. An array of 64 KiB or mo
 
 ## Experimental sampler streams
 
-Two environment variables turn on other random streams in the samplers. Both are experimental and off by default, and a later release may remove them or make a stream the default. sdim reads them when it loads, so set them before the first import.
+Three environment variables turn on other random streams in the samplers. They are experimental and off by default, and a later release may remove them or make a stream the default. sdim reads the first two when it loads, so set them before the first import. It reads `SDIM_FRAME_EVENTS` at every call.
 
 - `SDIM_FRAME_CHAIN=1` changes the stream of the frame samplers (`Program.sample_detectors`, `iter_detectors`, `sample_measurements`, `iter_measurements` and the frame shots of `simulate`).
 - `SDIM_DEM_CHAIN=1` changes the stream of the DEM samplers (`DetectorErrorModel.sample`, `CompiledDemSampler` and `method="dem"`), and of `sdim.attempts`, `sdim.port` and the samplers of magic decisions, which draw their faults with one.
+- `SDIM_FRAME_EVENTS=1` makes `Program.sample_detectors`, `iter_detectors`, `sample_measurements` and `iter_measurements` draw noise events instead of a skip for each noise gate. The first shot of a large circuit is then ready many times sooner. [frame-events.md](frame-events.md) fixes the draws. Circuits with a detector that is not a linear sum of records keep the default stream, and so do initial tableaus that are not a computational basis state, `simulate`, `reference="phase_space"` and any call with `SDIM_FRAME_CHAIN=1`. Without the extension the rows are the same. A call then took 0.16 to 1.1 times as long as without the option in our tests, and one shot at q > 2 up to 1.5 times. A call takes one 64-bit draw from `random`, and the reference shot runs when `measurement_results` or `stabilizer_tableau` is read.
 
 The law of the rows is the same, but the rows for a seed differ when a switch is on. Don't compare seeded output across the two settings.

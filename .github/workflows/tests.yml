@@ -35,6 +35,8 @@ jobs:
           python-version: "3.11"
       - run: pip install ruff==0.17.7 actionlint-py==1.7.12.25 shellcheck-py==0.11.0.1 zizmor==1.33.1 pip-audit==2.10.1
       - run: ruff check sdim shepherd/src
+      # No tracked file has a merge conflict marker left in it.
+      - run: '! git grep -nE "^(<<<<<<<|>>>>>>>) "'
       # The workflows: actionlint (with shellcheck on their scripts), and zizmor's offline audits
       # at its default persona. Any finding fails the job. .github/zizmor.yml lists the accepted
       # ones and says why.

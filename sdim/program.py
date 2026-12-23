@@ -24,6 +24,8 @@ from itertools import chain, product, repeat
 from ._primes import isprime
 from ._gc import _gc_paused
 import numpy as np
+# NumPy loads its random module on first use; load it here so that no first call pays for it.
+import numpy.random
 import ast
 import contextlib
 import copy
@@ -903,13 +905,68 @@ def _frame_ops(op, qa, qb, pa, pb, zf, start, end, d, x, z, z_live0, block, reco
         col0 += width
 
 
+def _z_liveness_run(op, qa, qb, flags, live):
+    """_z_liveness, by sdim._native where it has one (the same flags)."""
+    native = _backend._native()
+    if native is None or native.frame_z_liveness(op, qa, qb, flags, live) is None:
+        _z_liveness(op, qa, qb, flags, live)
+
+
+def _run_frame_ops(*args):
+    """
+    _frame_ops(*args), by sdim._native's frame_ops where it takes the arguments (the same records and
+    generator state, without loading numba).
+    """
+    native = _backend._native()
+    if native is not None:
+        lazy = args[-1]
+        constants = _sdim_module("frame_packed")._draw_constants() if lazy else ()
+        try:
+            if native.frame_ops(*args, constants, _backend.native_isa()) is not None:
+                return
+        except TypeError:
+            # An array of a type or layout the extension has no version for: the numba kernel
+            # takes it or raises its own error.
+            pass
+    _frame_ops(*args)
+
+
+def _switched_on(name: str) -> bool:
+    """Whether the environment variable is 1."""
+    environ = os.environ
+    try:
+        # os.environ raises and catches two errors for a variable that is not set, which takes microseconds.
+        return environ._data.get(_ENCODED[name]) in ("1", b"1")
+    except (AttributeError, KeyError):
+        return environ.get(name, "") == "1"
+
+
+_ENCODED = {name: os.environ.encodekey(name) if hasattr(os.environ, "encodekey") else name
+            for name in ("SDIM_FRAME_CHAIN", "SDIM_FRAME_EVENTS")}
+
+
 def _chain():
     """sdim.frame_chain when the frame samplers draw its chain stream (SDIM_FRAME_CHAIN=1), else None."""
     # Not loaded for the default stream. The import, unlike sys.modules, waits for another thread's.
-    if "sdim.frame_chain" not in sys.modules and os.environ.get("SDIM_FRAME_CHAIN", "") != "1":
+    if "sdim.frame_chain" not in sys.modules and not _switched_on("SDIM_FRAME_CHAIN"):
         return None
     from . import frame_chain
     return frame_chain if frame_chain.ENABLED else None
+
+
+# Calls of at most this many shots have a shorter way to the forward frame sampler (sdim._frame_forward.few_detectors).
+_FEW_SHOTS = 512
+
+
+def _frame_events_on() -> bool:
+    return _switched_on("SDIM_FRAME_EVENTS")
+
+
+def _frame_forward():
+    """sdim._frame_forward when the frame samplers draw noise events (SDIM_FRAME_EVENTS=1), else None."""
+    if not _frame_events_on() or _chain() is not None:
+        return None
+    return _sdim_module("_frame_forward")
 
 
 def _frame_block_size(n_qudits: int, z_used: bool) -> int:
@@ -1180,7 +1237,7 @@ def _prepare_frame(ir_array: np.ndarray, max_rounds: int, n_qudits: int, dimensi
 
     zf = np.zeros(num_ops, dtype=np.int64)
     z_live0 = np.zeros(n_qudits, dtype=np.bool_)
-    _z_liveness(op, qa, qb, zf, z_live0)
+    _z_liveness_run(op, qa, qb, zf, z_live0)
     return _FramePlan(d, n_qudits, shots, gate_ids, op, qa, qb, pa, pb, zf, z_live0, record_ops,
                       record_qudit, record_round, measurement_rows, noise_ops)
 
@@ -1299,11 +1356,11 @@ class _FrameStream:
             if chain is not None:
                 chain.run_frame(self, first, last, records)
             else:
-                _frame_ops(plan.op, plan.qa, plan.qb, plan.pa, plan.pb, plan.zf, 0, plan.op.shape[0],
-                           plan.dimension, self.x, self.z, plan.z_live0, self.block, records, first, last,
-                           plan.shots, np.zeros((0, 0, 4), dtype=np.int64), self.kinds, self.modes, self.log_q,
-                           self.next_hit, self.cdf_offset, self.cdf_data, self.cdf_len, self.table_offset,
-                           self.table_size, self.table_cdf, self.table_exponents, self.rng, True)
+                _run_frame_ops(plan.op, plan.qa, plan.qb, plan.pa, plan.pb, plan.zf, 0, plan.op.shape[0],
+                               plan.dimension, self.x, self.z, plan.z_live0, self.block, records, first, last,
+                               plan.shots, np.zeros((0, 0, 4), dtype=np.int64), self.kinds, self.modes, self.log_q,
+                               self.next_hit, self.cdf_offset, self.cdf_data, self.cdf_len, self.table_offset,
+                               self.table_size, self.table_cdf, self.table_exponents, self.rng, True)
         self.position = last
         return records
 
@@ -1349,7 +1406,7 @@ def _run_frame(ir_array: np.ndarray, reference_results: np.ndarray, n_qudits: in
         z = np.ascontiguousarray(_randint(0, d, size=(n_qudits, shots)), dtype=np.int64)
         start = 0
         for pos in record_ops.tolist():
-            _frame_ops(op, qa, qb, pa, pb, zf, start, pos + 1, d, x, z, z_live0, shots, records, 0, shots, shots,
+            _run_frame_ops(op, qa, qb, pa, pb, zf, start, pos + 1, d, x, z, z_live0, shots, records, 0, shots, shots,
                        noise, empty_i, empty_i, empty_f, empty_i, empty_i, empty_f, 0,
                        empty_i, empty_i, empty_f, empty_table, rng, False)
             row = _randint(0, d, size=shots)
@@ -1358,7 +1415,7 @@ def _run_frame(ir_array: np.ndarray, reference_results: np.ndarray, n_qudits: in
             else:
                 z[qa[pos]] = row
             start = pos + 1
-        _frame_ops(op, qa, qb, pa, pb, zf, start, num_ops, d, x, z, z_live0, shots, records, 0, shots, shots,
+        _run_frame_ops(op, qa, qb, pa, pb, zf, start, num_ops, d, x, z, z_live0, shots, records, 0, shots, shots,
                    noise, empty_i, empty_i, empty_f, empty_i, empty_i, empty_f, 0,
                    empty_i, empty_i, empty_f, empty_table, rng, False)
 
@@ -1412,7 +1469,11 @@ def _detector_mod(value, d: int):
         if flat.ndim > 1:
             flat = flat.reshape(-1)
         out = np.empty(flat.shape[0], dtype=_INT64)
-        _floor_mod_int64(flat, d, out)
+        native = _backend._native()
+        if native is None or not flat.flags.writeable:
+            _floor_mod_int64(flat, d, out)
+        else:
+            native.frame_floor_mod(flat, d, out)
         # Detector values are rows, and reshaping costs as much as the remainder for a few shots.
         return out if value.ndim == 1 else out.reshape(value.shape)
     return value % d
@@ -2327,9 +2388,14 @@ def _refuse_non_clifford_gates(circuits: list, where: str) -> None:
     _native, compile_operations, is_store, shared_fields = (
         _backend._native, _backend.compile_operations, _backend.is_store, _backend.shared_fields)
     native = _native()
-    if native is not None and type(circuits) is list and len(circuits) == 1:
+    if type(circuits) is list and len(circuits) == 1 and (native is not None or _frame_events_on()):
         store = _open_store(circuits[0])
-        if store is not None and store.block_arrays() is not None and store._derived.get("non_clifford") is False:
+        if (store is not None and _frame_events_on() and not store.pending and not store.odd
+                and _NON_CLIFFORD_ID_SET.isdisjoint([head[1] for head in store.heads])):
+            # Every call has its gate id in one of the few heads. block_arrays would make a dict for each call,
+            # which the forward frame sampler does not need.
+            return
+        if native is not None and store is not None and store.block_arrays() is not None and store._derived.get("non_clifford") is False:
             return
     offset = 0
     for circuit in circuits:
@@ -3355,6 +3421,18 @@ def _records_by_shot(shifts, reference, d, out):
                 out[s, r] = value
 
 
+def _records_by_shot_run(shifts, reference, d, out):
+    """_records_by_shot, by sdim._native where it takes the arrays (the same values)."""
+    native = _backend._native()
+    if native is not None:
+        try:
+            native.frame_records_by_shot(shifts, reference, d, out)
+            return
+        except TypeError:
+            pass
+    _records_by_shot(shifts, reference, d, out)
+
+
 _FIRST = operator.itemgetter(0)
 
 
@@ -3780,6 +3858,19 @@ def _packing_pays(stream) -> bool:
     """Whether the packed frame kernel is expected to be faster on stream (see sdim.frame_packed)."""
     from . import frame_packed
     return frame_packed.packing_pays(stream)
+
+
+# Ops times shots up to which the int64 kernel of sdim._native takes a few milliseconds at most.
+_SMALL_FRAME_WORK = 1 << 20
+
+
+def _small_without_numba(plan) -> bool:
+    """
+    Whether to run a q = 3 frame with the int64 kernel of sdim._native rather than the packed one,
+    which is numba's and would cost more to load than the whole run.  The records are the same.
+    """
+    return (plan.dimension == 3 and "numba" not in sys.modules and _backend._native() is not None
+            and plan.op.shape[0] * plan.shots <= _SMALL_FRAME_WORK)
 
 
 def _bit_packed_compute(compute, widths):
@@ -5040,7 +5131,8 @@ class Program:
         for name in ("stabilizer_tableau", "measurement_results"):
             if "_" + name in state:
                 state[name] = state.pop("_" + name)
-        for name in ("_pending_reference", "_frame_cache", "_frame_signature", "_dem_cache", "_point_cache"):
+        for name in ("_pending_reference", "_frame_cache", "_frame_signature", "_dem_cache", "_point_cache",
+                     "_forward_plan"):
             state.pop(name, None)
         return state
 
@@ -5082,6 +5174,14 @@ class Program:
         pending = self._pending_reference
         self._pending_reference = None
         cache = pending.cache
+        if (shot := getattr(pending, "shot", None)) is not None:
+            # The forward frame sampler has the gates of the call (see sdim._frame_forward.PendingFrame).
+            helper = shot()
+            if pending.results:
+                self._measurement_results = helper._measurement_results
+            if pending.tableau:
+                self._stabilizer_tableau = helper._stabilizer_tableau
+            return
         # A shot of the phase space engine (sdim._phase_shots.PendingShot) gives the values itself.
         # The flags and the X and Z blocks come from the shot below, with any draws.
         point_shot = None if type(pending) is _PendingReference else pending
@@ -5359,6 +5459,11 @@ class Program:
             IndexError: If a gate acts on a qudit outside the program.
         """
         with self._lock, _circuit_locks(self.circuits):
+            if (type(shots) is int and 0 < shots <= _FEW_SHOTS and chunk_size is None and method == "frame"
+                    and reference == "tableau" and (forward := _frame_forward()) is not None):
+                rows = forward.few_detectors(self, shots, dtype, bool(bit_packed))
+                if rows is not None:
+                    return rows
             sampler = self._detector_sampler(shots, chunk_size, dtype, bool(bit_packed), method, reference)
             return sampler.take(sampler.shots)
 
@@ -5862,6 +5967,11 @@ class Program:
             chunk_size = operator.index(chunk_size)
             if chunk_size < 1:
                 raise ValueError(f"chunk_size must be at least 1, not {chunk_size}.")
+        forward = _frame_forward() if engine == "tableau" and shots < _BEYOND_INT64 else None
+        if forward is not None:
+            sampler = self._forward_sampler(forward, shots, chunk_size, dtype, detectors, bit_packed)
+            if sampler is not None:
+                return sampler
         # A cache from an earlier call, when nothing it was built from has changed (see _FrameCache):
         # the program's own, or the one kept for its circuit.  Its first use checks the reference
         # shot's draws (see _FrameCache.draws_hold).
@@ -5910,7 +6020,8 @@ class Program:
             events = frame_events.event_frame(source.stream, program, widths, bit_packed)
         packed = (events is None and _PACKED_FRAME and type(source) is _FrameShots
                   and source.dimension in _PACKED_DIMENSIONS
-                  and (program is None or not (program.other[False] or program.other[True])))
+                  and (program is None or not (program.other[False] or program.other[True]))
+                  and not _small_without_numba(source.stream.plan))
         native_packed = None
         cache = kept
         if packed and _NATIVE_PACKED_SETUP and (cache is None or cache.packed_layout is None):
@@ -5936,7 +6047,7 @@ class Program:
 
             def compute(records, outs):
                 if outs[0].size:
-                    _records_by_shot(records, reference, d, outs[0])
+                    _records_by_shot_run(records, reference, d, outs[0])
         if bit_packed and not packed and events is None:
             compute = _bit_packed_compute(compute, widths)
         if bit_packed:
@@ -5957,6 +6068,24 @@ class Program:
                        and (bit_packed or widths[0] % 8 == 0))
         sampler = sampler_type(source, compute, widths, dtype, piece, warm_output=warm_output)
         sampler.chunk_size = chunk_size
+        return sampler
+
+    def _forward_sampler(self, forward, shots, chunk_size, dtype, detectors: bool, bit_packed: bool):
+        """The sampler of a call that draws noise events (see sdim._frame_forward), or None to go on without them."""
+        dimension = self._tableau_size()[1]
+        dtype = _sample_dtype(dtype, dimension)
+        if bit_packed:
+            _check_bit_packed(dimension)
+        made = forward.frame_sampler(self, shots, detectors, bit_packed)
+        if made is None:
+            return None
+        source, compute, widths = made
+        if bit_packed:
+            widths = tuple((width + 7) // 8 for width in widths)
+            dtype = np.dtype(np.uint8)
+        sampler = _ArraySampler(source, compute, widths, dtype, source.piece)
+        sampler.chunk_size = (_default_chunk_size(sum(widths), dtype.itemsize, source.alignment)
+                              if chunk_size is None else chunk_size)
         return sampler
 
     @staticmethod
@@ -7170,3 +7299,9 @@ _PROGRAM_RESULTS = Program.measurement_results
 _PROGRAM_TABLEAU = Program.stabilizer_tableau
 
 from . import _program_ir as _program_ir
+
+
+# Modules that a first simulation needs and that are cheap to load.  Loaded here, at the end, because
+# frame_packed imports from this module.
+from . import frame_packed as _frame_packed  # noqa: E402,F401
+from .tableau import tableau_runner as _tableau_runner  # noqa: E402,F401

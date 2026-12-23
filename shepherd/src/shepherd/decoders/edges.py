@@ -74,6 +74,10 @@ def largest_mechanism_lines(dem: DetectorErrorModel) -> int:
     Exact, in Python ints, one pass over the mechanisms.
     """
     q = int(dem.dimension)
+    store = model_store(dem)
+    if store is not None:
+        k = int(np.diff(store.first).max(initial=0))
+        return (q ** k - 1) // (q - 1)
     mechanisms = dem.mechanisms
     if _has_tables(mechanisms):
         k = max((len(mech.generators) for mech in mechanisms
@@ -88,7 +92,34 @@ def has_tables(dem: DetectorErrorModel) -> bool:
     Whether `dem` has a table mechanism, which every edge form replaces by first-order lines (see
     the module docstring). One pass over the mechanisms.
     """
-    return _has_tables(dem.mechanisms)
+    return model_store(dem) is None and _has_tables(dem.mechanisms)
+
+
+def model_store(dem: DetectorErrorModel):
+    """
+    The arrays that hold the mechanisms of `dem` (a sdim._model_store.ModelStore, which has no table
+    mechanism), or None for a model that holds a list. Reading `dem.mechanisms` of a model with
+    arrays makes an object per mechanism.
+    """
+    global _MODEL_STORE
+    if _MODEL_STORE is None:
+        try:
+            from sdim._model_store import ModelStore
+        except ImportError:              # an sdim whose models always hold a list
+            ModelStore = ()
+        _MODEL_STORE = ModelStore
+    held = getattr(dem, "__dict__", {}).get("mechanisms")
+    return held if _MODEL_STORE and type(held) is _MODEL_STORE else None
+
+
+# sdim's ModelStore, imported on the first call: () for an sdim without it.
+_MODEL_STORE = None
+
+
+def native_input(dem: DetectorErrorModel):
+    """The mechanisms of `dem` as sdim._native reads them: the columns of its arrays, or its list."""
+    store = model_store(dem)
+    return dem.mechanisms if store is None else store.columns()
 
 
 def _has_tables(mechanisms) -> bool:
