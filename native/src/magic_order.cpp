@@ -123,6 +123,10 @@ struct Matrix {
         std::copy(r, r + w, d.data() + at);
         n++;
     }
+    void insert(int k, const T* r) {
+        d.insert(d.begin() + static_cast<std::ptrdiff_t>(k * w), r, r + w);
+        n++;
+    }
     void drop(int k) {
         d.erase(d.begin() + static_cast<std::ptrdiff_t>(k * w), d.begin() + static_cast<std::ptrdiff_t>((k + 1) * w));
         n--;
@@ -140,8 +144,8 @@ struct Algebra {
     using M = Matrix<F>;
     F f;
 
-    // The reduced row echelon form, without zero rows. Returns the pivots.
-    vector<int> reduce(M& a, int cols) const {
+    // The reduced row echelon form, without zero rows unless `keep`. Returns the pivots.
+    vector<int> reduce(M& a, int cols, bool keep = false) const {
         vector<int> pivots;
         int r = 0;
         for (int c = 0; c < cols && r < a.n; c++) {
@@ -156,8 +160,10 @@ struct Algebra {
             pivots.push_back(c);
             r++;
         }
-        a.d.resize(static_cast<size_t>(r) * a.w);
-        a.n = r;
+        if (!keep) {
+            a.d.resize(static_cast<size_t>(r) * a.w);
+            a.n = r;
+        }
         return pivots;
     }
     M transpose(const M& a, int cols) const {
@@ -218,17 +224,15 @@ template <class F>
 struct Search {
     using T = typename F::T;
     using M = Matrix<F>;
-    // A reduced echelon basis that takes its rows one at a time.
-    struct Echelon {
-        M rows;
-        vector<int> pivots, row_of;
-    };
-    // The span of the outputs and of the rotations left, as rows <v, .>, and what commutes with all of it. The basis
-    // takes the last rotations first, so it holds for most of the rotations that go: only `members` change the span.
+    // What commutes with the outputs and with all rotations left.
+    //
+    // `members` are rotations left whose rows <v, .> are, with those of the outputs, a basis of the span of all. Row k
+    // of `partners` commutes with the outputs and with every member but members[k], which gives 1. So when a member
+    // goes, the last rotation left that does not commute with its partner takes its place, or, if there is none, the
+    // partner joins `apart`. The rows of `apart` are reduced with their last entries as pivots, in ascending order.
     struct Span {
-        Echelon rows;
-        M apart, dual;  // `dual` holds the rows <v, .> of `apart`
-        vector<char> members;
+        M apart, dual, partners;  // `dual` holds the rows <v, .> of `apart`
+        vector<int> pivots, members, member_of;
     };
     // The stabilizer group, always in reduced echelon form.
     struct Group : M {
@@ -237,8 +241,8 @@ struct Search {
     struct State {
         Group group;
         vector<int> left;
-        vector<uint64_t> mask;             // the bits of `left`
-        std::shared_ptr<const Span> span;  // of `left`, or null when it is not known
+        vector<uint64_t> mask;       // the bits of `left`
+        std::shared_ptr<Span> span;  // shared by all copies, so `own` comes before a change
     };
 
     F f;
@@ -251,7 +255,7 @@ struct Search {
     M* found = nullptr;       // gets every Pauli that is measured
     vector<T> spare;
     vector<uint32_t> values;
-    Echelon ends;  // the span of the outputs
+    std::shared_ptr<Span> whole;  // the span of all rotations
 
     Search(F field, int size_, const M& form_, const M& axes_, const M& outs_, const M& start_)
         : f(field),
@@ -281,8 +285,20 @@ struct Search {
                     break;
                 }
         }
-        ends = empty();
-        for (int i = 0; i < no; i++) join(ends, dual_out[i]);
+        whole = std::make_shared<Span>();
+        Span& p = *whole;
+        p.apart = M(size, size);
+        p.partners = M(0, size);
+        p.member_of.assign(m, -1);
+        for (int i = 0; i < size; i++) {
+            F::set(p.apart[i], i, 1);
+            p.pivots.push_back(i);
+        }
+        for (int i = 0; i < no; i++) take(p, dual_out[i], -1);
+        // The last ones first, so that most rotations that go are no members.
+        for (int i = m; i-- > 0 && p.apart.n;) take(p, dual[i], i);
+        p.dual = M(p.apart.n, size);
+        for (int k = 0; k < p.apart.n; k++) image(p.apart[k], p.dual[k]);
     }
 
     // out = the row of <v, .>
@@ -290,55 +306,74 @@ struct Search {
         std::fill(out, out + W, T(0));
         F::each(v, size, [&](int j, uint32_t x) { f.add(out, form[j], x, W); });
     }
-    Echelon empty() const { return {M(0, size), {}, vector<int>(size, -1)}; }
-    bool join(Echelon& e, const T* row) {
-        spare.assign(row, row + W);
-        T* r = spare.data();
-        for (int i = 0; i < e.rows.n; i++) f.add(r, e.rows[i], f.neg(F::get(r, e.pivots[i])), W);
-        const int p = F::lead(r, W);
-        if (p < 0) return false;
-        f.scale(r, f.inv(F::get(r, p)), W);
-        for (int i = 0; i < e.rows.n; i++) f.add(e.rows[i], r, f.neg(F::get(e.rows[i], p)), W);
-        e.row_of[p] = e.rows.n;
-        e.pivots.push_back(p);
-        e.rows.push(r);
-        return true;
+    static int last(const T* a, int cols) {
+        while (cols-- > 0)
+            if (F::get(a, cols)) return cols;
+        return -1;
     }
-    M kernel(const Echelon& e) const {
-        M k(size - e.rows.n, size);
-        int r = 0;
-        for (int c = 0; c < size; c++) {
-            if (e.row_of[c] >= 0) continue;
-            F::set(k[r], c, 1);
-            for (int i = 0; i < e.rows.n; i++)
-                if (const uint32_t x = F::get(e.rows[i], c)) F::set(k[r], e.pivots[i], f.neg(x));
-            r++;
-        }
-        return k;
+    // Adds the row <v, .> of rotation i, or of an output for i = -1, to a span.
+    void take(Span& p, const T* row, int i) {
+        values.resize(p.apart.n);
+        int k = -1;
+        for (int a = 0; a < p.apart.n; a++)
+            if ((values[a] = f.dot(row, p.apart[a], W)) && k < 0) k = a;
+        if (k < 0) return;
+        spare.assign(p.apart[k], p.apart[k] + W);
+        f.scale(spare.data(), f.inv(values[k]), W);
+        // Row k has the first pivot of these, so the others stay reduced.
+        for (int a = k + 1; a < p.apart.n; a++) f.add(p.apart[a], spare.data(), f.neg(values[a]), W);
+        p.apart.drop(k);
+        p.pivots.erase(p.pivots.begin() + k);
+        for (int a = 0; a < p.partners.n; a++) f.add(p.partners[a], spare.data(), f.neg(f.dot(row, p.partners[a], W)), W);
+        if (i < 0) return;
+        p.member_of[i] = p.partners.n;
+        p.members.push_back(i);
+        p.partners.push(spare.data());
     }
-    const Span& span(State& s) {
-        if (!s.span) {
-            auto p = std::make_shared<Span>();
-            p->rows = ends;
-            p->members.assign(m, 0);
-            vector<char> seen(m, 0);
-            for (size_t k = s.left.size(); k-- > 0 && p->rows.rows.n < size;) {
-                const int i = s.left[k];
-                if (seen[same[i]]) continue;
-                seen[same[i]] = 1;
-                if (join(p->rows, dual[i])) p->members[i] = 1;
-            }
-            p->apart = kernel(p->rows);
-            p->dual = M(p->apart.n, size);
-            for (int k = 0; k < p->apart.n; k++) image(p->apart[k], p->dual[k]);
-            s.span = std::move(p);
-        }
-        return *s.span;
-    }
-    static void remove(State& s, int i) {
+    void remove(State& s, int i) {
         s.left.erase(std::lower_bound(s.left.begin(), s.left.end(), i));
         s.mask[i / 64] &= ~(uint64_t(1) << (i % 64));
-        if (s.span && s.span->members[i]) s.span.reset();
+        const int k = s.span->member_of[i];
+        if (k < 0) return;
+        if (s.span.use_count() > 1) s.span = std::make_shared<Span>(*s.span);
+        Span& p = *s.span;
+        p.member_of[i] = -1;
+        for (size_t a = s.left.size(); a-- > 0;) {
+            const int j = s.left[a];
+            const uint32_t x = f.dot(dual[j], p.partners[k], W);
+            if (!x) continue;
+            f.scale(p.partners[k], f.inv(x), W);
+            for (int b = 0; b < p.partners.n; b++)
+                if (b != k) f.add(p.partners[b], p.partners[k], f.neg(f.dot(dual[j], p.partners[b], W)), W);
+            p.members[k] = j;
+            p.member_of[j] = k;
+            return;
+        }
+        spare.assign(p.partners[k], p.partners[k] + W);
+        const int end = p.partners.n - 1;
+        if (k != end) {
+            std::copy(p.partners[end], p.partners[end] + W, p.partners[k]);
+            p.members[k] = p.members[end];
+            p.member_of[p.members[k]] = k;
+        }
+        p.partners.drop(end);
+        p.members.pop_back();
+
+        T* v = spare.data();
+        for (int a = 0; a < p.apart.n; a++) f.add(v, p.apart[a], f.neg(F::get(v, p.pivots[a])), W);
+        const int pivot = last(v, size);
+        f.scale(v, f.inv(F::get(v, pivot)), W);
+        vector<T> d(W);
+        image(v, d.data());
+        for (int a = 0; a < p.apart.n; a++)
+            if (const uint32_t x = F::get(p.apart[a], pivot)) {
+                f.add(p.apart[a], v, f.neg(x), W);
+                f.add(p.dual[a], d.data(), f.neg(x), W);
+            }
+        const auto at = std::lower_bound(p.pivots.begin(), p.pivots.end(), pivot) - p.pivots.begin();
+        p.pivots.insert(p.pivots.begin() + at, pivot);
+        p.apart.insert(static_cast<int>(at), v);
+        p.dual.insert(static_cast<int>(at), d.data());
     }
     bool meets(const State& s, int i) const {
         for (int k = 0; k < s.group.n; k++)
@@ -386,27 +421,48 @@ struct Search {
         g.pivots.push_back(p);
         return true;
     }
-    // The Pauli to measure before rotation i, see `_swap_for`. False when there is none.
-    bool swap_for(const State& s, int i, const Span& span, vector<T>& out) const {
-        const M& apart = span.apart;
-        const int c = apart.n;
-        M t(s.group.n, c + 1);
+    // The Paulis to measure before each of some rotations, see `_swap_for`, from one elimination.
+    struct Swaps {
+        M t;
+        vector<int> pivots;
+        int c = 0;
+    };
+    Swaps swaps(const State& s, const vector<int>& rotations) const {
+        const Span& p = *s.span;
+        Swaps out;
+        out.c = p.apart.n;
+        out.t = M(s.group.n, out.c + static_cast<int>(rotations.size()));
         for (int r = 0; r < s.group.n; r++) {
-            for (int k = 0; k < c; k++) F::set(t[r], k, f.neg(f.dot(span.dual[k], s.group[r], W)));
-            F::set(t[r], c, f.neg(f.dot(dual[i], s.group[r], W)));
+            for (int k = 0; k < out.c; k++)
+                if (const uint32_t x = f.dot(p.dual[k], s.group[r], W)) F::set(out.t[r], k, f.neg(x));
+            for (size_t k = 0; k < rotations.size(); k++)
+                if (const uint32_t x = f.dot(dual[rotations[k]], s.group[r], W))
+                    F::set(out.t[r], out.c + static_cast<int>(k), f.neg(x));
         }
-        const vector<int> pivots = Algebra<F>{f}.reduce(t, c + 1);
-        if (!pivots.empty() && pivots.back() == c) return false;
+        out.pivots = Algebra<F>{f}.reduce(out.t, out.c, true);
+        return out;
+    }
+    // The Pauli for the rotation in place `column` of `rotations`. False when there is none.
+    bool swap_for(const Swaps& w, const M& apart, int column, vector<T>& out) const {
+        const int rank = static_cast<int>(w.pivots.size());
+        for (int r = rank; r < w.t.n; r++)
+            if (F::get(w.t[r], w.c + column)) return false;
         out.assign(W, 0);
-        for (int r = 0; r < t.n; r++) f.add(out.data(), apart[pivots[r]], F::get(t[r], c), W);
+        for (int r = 0; r < rank; r++)
+            if (const uint32_t x = F::get(w.t[r], w.c + column)) f.add(out.data(), apart[w.pivots[r]], x, W);
         return true;
     }
-    // Rotation i. True when it opens a qudit.
-    bool rotate(State& s, int i) {
+    // Rotation i. True when it opens a qudit. `all` are the swaps of the state, with that of i in place `column`.
+    bool rotate(State& s, int i, const Swaps* all = nullptr, int column = 0) {
         bool grew = false;
         if (meets(s, i)) {
+            Swaps own;
+            if (!all) {
+                own = swaps(s, {i});
+                all = &own;
+            }
             vector<T> v;
-            if (swap_for(s, i, span(s), v)) {
+            if (swap_for(*all, s.span->apart, column, v)) {
                 vector<T> d(W);
                 image(v.data(), d.data());
                 restrict(s.group, d.data());
@@ -423,7 +479,7 @@ struct Search {
     // Measures all that commutes with what is left, the outputs and the group.
     bool forget(State& s) {
         if (s.group.n == half) return false;
-        const Span& now = span(s);
+        const Span& now = *s.span;
         const int c = now.apart.n;
         if (!c) return false;
         // The combinations of `apart` that commute with the group.
@@ -475,7 +531,7 @@ struct Search {
         }
     }
     State first() const {
-        State s{{start, {}}, vector<int>(m), vector<uint64_t>(words), nullptr};
+        State s{{start, {}}, vector<int>(m), vector<uint64_t>(words), whole};
         for (int k = 0; k < start.n; k++) s.group.pivots.push_back(F::lead(start[k], W));
         std::iota(s.left.begin(), s.left.end(), 0);
         for (int i = 0; i < m; i++) s.mask[i / 64] |= uint64_t(1) << (i % 64);
@@ -502,7 +558,7 @@ struct Search {
         int peak = 0;
         while (!s.left.empty()) {
             const vector<int> can = ready(s);
-            span(s);  // once for all the copies
+            const Swaps all = swaps(s, can);
             State best_state;
             vector<int> best_taken;
             int chosen = -1;
@@ -514,7 +570,7 @@ struct Search {
                 for (size_t b = 0; b < a && !seen; b++) seen = same[can[b]] == same[i];
                 if (seen) continue;
                 State t = s;
-                const bool grew = rotate(t, i);
+                const bool grew = rotate(t, i, &all, static_cast<int>(a));
                 vector<int> taken;
                 settle(t, taken);
                 const std::pair<int, size_t> key(half - t.group.n, t.left.size());
