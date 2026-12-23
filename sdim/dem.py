@@ -443,6 +443,8 @@ _CHAIN_STREAM = os.environ.get("SDIM_DEM_CHAIN", "") == "1"
 # Whether the DEM samplers draw noise events (`sdim._dem_event_sampler`), another random stream for the same
 # law. Off unless SDIM_DEM_EVENTS is 1 when this module loads. The chain walk goes first.
 _EVENT_STREAM = os.environ.get("SDIM_DEM_EVENTS", "") == "1"
+# `sdim._dem_event_sampler.start`, set on the first use, since that module imports this one.
+_EVENT_START = None
 
 
 def _sample_threads(blocks: int, shots: int, cost: float) -> int:
@@ -3203,8 +3205,10 @@ class CompiledDemSampler:
             self.__init__(dem, seed, dtype, fast=fast)
             return
         if _EVENT_STREAM and not _CHAIN_STREAM and type(self) is CompiledDemSampler:
-            from ._dem_event_sampler import start
-            if start(self, dem, seed, dtype, fast):
+            global _EVENT_START
+            if _EVENT_START is None:
+                from ._dem_event_sampler import start as _EVENT_START
+            if _EVENT_START(self, dem, seed, dtype, fast):
                 return
         self._dtype = _sample_dtype(dtype, dem.dimension)
         # The packed targets are fixed, so the widths of the arrays the kernel writes into must be too.

@@ -22,6 +22,7 @@ from sdim._model_store import ModelStore
 from sdim._poisson_build import build_plan, native_rows
 from sdim._poisson_kernel import EventStream
 from sdim._poisson_plan import DEM_STREAM
+from sdim._poisson_plan import value_bytes as plan_value_bytes
 from sdim.circuit import Circuit
 from sdim.dem import CompiledDemSampler, DetectorErrorModel, ErrorMechanism, PauliTable
 from sdim.program import Program
@@ -438,6 +439,103 @@ def test_the_rows_made_in_one_call_are_those_of_the_plan(q):
     gc.collect()
     rows.draw(2, 3, out, _backend.native_isa())
     assert out.tobytes() == stream.tiles(2, 3).tobytes()
+
+
+def _every_shape(q, repeats):
+    """A model with sources of one to three rows and one to seven entries, some with repeated or zero coefficients."""
+    rng = random.Random(q)
+    mechanisms = []
+    for _ in range(repeats):
+        for rank in (1, 1, 2, 2, 3):
+            shift = rng.randrange(40)
+            generators = []
+            for g in range(rank):
+                size = rng.choice((1, 2, 2, 3, 7))
+                generators.append({(shift + g + t) % 60: rng.choice((1, 1, 1, q - 1, 2, q)) for t in range(size)})
+            if rng.random() < 0.1:
+                generators[-1] = dict(generators[0])
+            mechanisms.append(ErrorMechanism(rng.choice((0.0, 0.001, 0.01, 0.02, 0.3)), generators))
+    mechanisms += [ErrorMechanism((q - 1) / q, [{3: 1}]), ErrorMechanism(0.01, [{}]), ErrorMechanism(0.01, [])]
+    list_model = DetectorErrorModel(q, 57, 3, mechanisms)
+    columns = _backend._native().model_columns(list_model.mechanisms, ErrorMechanism)
+    assert columns is not None
+    return events_module._held_as_arrays(list_model)
+
+
+@pytest.mark.parametrize("q", [2, 3, 5, 7, 257, 65537, 2147483629])
+@pytest.mark.parametrize("repeats", [1, 60])
+def test_a_plan_written_piece_by_piece_has_the_rows_of_the_whole_plan(q, repeats):
+    """The blocks and the sources are written when a draw needs them, in whatever order the calls come."""
+    if _backend._native() is None:
+        pytest.skip("a call of the extension")
+    dem = _every_shape(q, repeats)
+    plan = build_plan(dem)
+    want = EventStream(dem, 5, plan=plan).sample(6000, np.int64)
+    for sizes in ([6000], [1] * 40 + [5960], [32, 1, 3000, 1, 2966], [1] * 3 + [30, 31, 32] * 20 + [2048, 2089]):
+        sampler = dem.compile_sampler(5)
+        assert type(sampler) is EventDemSampler and sampler._events._made is not None
+        at = 0
+        for n in sizes:
+            _equal(sampler.sample(n), tuple(x[at:at + n] for x in want))
+            at += n
+    # Shots from anywhere, each on a plan of which nothing is written.
+    for first in (0, 1023, 1024, 2500, 5999):
+        sampler = dem.compile_sampler(5)
+        sampler._events._next = first
+        _equal(sampler.sample(1), tuple(x[first:first + 1] for x in want))
+        assert sampler._events._next == first + 1
+
+
+@pytest.mark.parametrize("q", [2, 3])
+def test_threads_that_write_the_plan_together(q):
+    if _backend._native() is None:
+        pytest.skip("a call of the extension")
+    dem = _every_shape(q, 60)
+    want = EventStream(dem, 5, plan=build_plan(dem)).sample(4096, np.int64)
+    native, columns, isa = _backend._native(), (dem.num_detectors, dem.num_observables), _backend.native_isa()
+    key = native.seed_stream_key(5)
+    for _ in range(20):
+        rows = native_rows(dem, *key, DEM_STREAM)[3]
+        gate, wrong = threading.Barrier(4), []
+
+        def work(k, rows=rows, gate=gate, wrong=wrong):
+            gate.wait()
+            for i in range(30):
+                first = (977 * i + 311 * k) % 4000
+                n = 4000 - first if i == 20 + k else 1 + i % 32
+                det, obs = np.empty((n, columns[0]), np.int64), np.empty((n, columns[1]), np.int64)
+                rows.sample(first, 0, n, det, obs, *columns, False, 0, isa)
+                if (det != want[0][first:first + n]).any() or (obs != want[1][first:first + n]).any():
+                    wrong.append((k, i))
+
+        threads = [threading.Thread(target=work, args=(k,)) for k in range(4)]
+        for x in threads:
+            x.start()
+        for x in threads:
+            x.join()
+        assert not wrong
+
+
+@pytest.mark.parametrize("q", [2, 3, 257])
+def test_the_call_that_makes_its_arrays(q):
+    if _backend._native() is None:
+        pytest.skip("a call of the extension")
+    dem = _every_shape(q, 1)
+    columns, isa = (dem.num_detectors, dem.num_observables), _backend.native_isa()
+    size, width, shots, rows = native_rows(dem, *_backend._native().seed_stream_key(5), DEM_STREAM)
+    want = EventStream(dem, 5, plan=build_plan(dem)).sample(shots, np.int64)
+    for dtype in (np.uint8, np.int16, np.uint32, np.int64):
+        made = rows.sample_new(3, 9, np.dtype(dtype), *columns, isa)
+        if np.dtype(dtype).itemsize < (1 if q == 2 else plan_value_bytes(q)):
+            assert made is None
+            continue
+        for x, y in zip(made, want):
+            assert type(x) is np.ndarray and x.dtype == dtype and x.flags.owndata and x.flags.writeable
+            assert x.flags.c_contiguous and np.array_equal(x, y[3:12])
+    good = [3, 9, np.dtype(np.int64), *columns, isa]
+    for at, value in ((0, -1), (0, shots - 5), (1, 0), (1, shots + 1), (2, "int64"), (2, np.int64), (3, -1),
+                      (3, width + 64), (4, 1 << 40)):
+        assert rows.sample_new(*good[:at], value, *good[at + 1:]) is None
 
 
 def test_the_native_call_checks_its_arguments():

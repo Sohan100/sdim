@@ -12,6 +12,7 @@ reads as never and always, and one that it refuses with its own error. So do the
 
 from __future__ import annotations
 
+import functools
 import operator
 import threading
 
@@ -44,6 +45,8 @@ from .dem import (
 _SPARSE_PIECE_BYTES = 1 << 22
 # The types of the rows of a tile by the bytes of a value.
 _ROW_TYPES = {n: np.dtype(f"u{n}") for n in (1, 2, 4)}
+# Dense calls of at most this many shots go through `_EventRows.sample_small`.
+_SMALL_SHOTS = 32
 # The shots of a block of the default walk.
 _DEFAULT_BLOCK = 256
 
@@ -74,6 +77,24 @@ class _NativePlan:
 class _EventRows(kernel.EventStream):
     """An `EventStream` that writes to arrays of the caller."""
 
+    # What `EventStream.__init__` sets, for the streams of `native_rows`. The cached properties are for later calls.
+    _stream, _next, _kept, _tile_ns = DEM_STREAM, 0, (-1, None), None
+    _nprime = None      # of the numba kernel
+
+    @functools.cached_property
+    def plan(self) -> _NativePlan:
+        return _NativePlan(*self._made)
+
+    @functools.cached_property
+    def _stride(self) -> int:
+        q, width = self._made[:2]
+        return (width + 7) // 8 if q == 2 else width
+
+    @functools.cached_property
+    def _dtype(self) -> np.dtype:
+        q = self._made[0]
+        return _ROW_TYPES[1 if q == 2 else value_bytes(q)]
+
     def __init__(self, dem, seed, plan=None):
         if plan is not None:
             super().__init__(dem, seed, plan=plan)
@@ -84,20 +105,23 @@ class _EventRows(kernel.EventStream):
         if made is None:
             super().__init__(dem, seed)
             return
-        q, width, shots, rows = made
-        self.plan = _NativePlan(*made)
+        self._made, self._rows = made, made[3]
         self._start, self._gamma = key
-        self._stream = DEM_STREAM
         self._columns = (dem.num_detectors, dem.num_observables)
-        self._next = 0
-        self._kept = (-1, None)
         self._lock = threading.Lock()
-        self._nprime = None     # of the numba kernel
-        self._stride = (width + 7) // 8 if q == 2 else width
-        self._dtype = _ROW_TYPES[1 if q == 2 else value_bytes(q)]
-        self._tile_ns = None
         self._isa = _backend.native_isa()
-        self._rows = rows
+
+    def sample_small(self, shots: int, dtype) -> tuple | None:
+        """`sample` for a few shots, by one native call that makes the arrays. None if it does not take them."""
+        rows = self._rows
+        if rows is None:
+            return None
+        with self._lock:
+            first = self._next
+            made = rows.sample_new(first, shots, dtype, *self._columns, self._isa)
+            if made is not None:
+                self._next = first + shots
+            return made
 
     def fill(self, det, obs, bit_packed: bool, write: int = kernel._WRITE_ALL) -> None:
         """Writes the next len(det) shots to every row of two C-contiguous arrays of one type."""
@@ -138,9 +162,11 @@ def _held_as_arrays(dem):
     The model with its mechanisms as arrays that never change, or `dem` where the native code does not make them from its
     list: for a list with tables or with other numbers than plain ones. The sources of the copy have empty texts.
     """
-    held, q, size = dem.__dict__.get("mechanisms"), dem.dimension, (dem.num_detectors, dem.num_observables)
-    native = _backend._native()
-    if (native is None or type(held) is ModelStore or type(q) is not int or not 2 <= q < 1 << 31
+    held = dem.__dict__.get("mechanisms")
+    if type(held) is ModelStore:
+        return dem
+    native, q, size = _backend._native(), dem.dimension, (dem.num_detectors, dem.num_observables)
+    if (native is None or type(q) is not int or not 2 <= q < 1 << 31
             or type(size[0]) is not int or type(size[1]) is not int or min(size) < 0 or _row_rules(q, sum(size)) is None):
         return dem      # at a composite dimension the plan is made from the list
     columns = native.model_columns(held, ErrorMechanism)
@@ -244,9 +270,7 @@ class EventDemSampler(CompiledDemSampler):
         self._fast = True if fast else None
         self._events = rows
         self._default_made = default
-        self._default_args = None
-        if default is None:
-            self._default_args = dem.__dict__.get("mechanisms"), seed
+        self._default_args = None if default is not None else (dem.__dict__.get("mechanisms"), seed)
         self._default_next = 0
         self._lock = threading.Lock()
         self._made_lock = threading.Lock()
@@ -285,6 +309,11 @@ class EventDemSampler(CompiledDemSampler):
             return _postselected(result, mask)
         if return_fired:
             return self._with_default(shots, lambda sampler, n: sampler.sample(n, True), self._cut_dense)
+        if 0 < shots <= _SMALL_SHOTS and not bit_packed:
+            with self._lock:
+                result = self._events.sample_small(shots, self._dtype)
+            if result is not None:
+                return result
         with self._lock:
             return self._events.sample(shots, self._dtype, bool(bit_packed))
 
