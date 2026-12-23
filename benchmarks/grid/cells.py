@@ -73,6 +73,7 @@ CIRCUITS = {
     "rep-d81": _c(_rep(81), sets=("full", "section1")),
     "rot-d11-q3": _c(_surface(11, d=3), sets=("full", "section1")),
     "rot-d21-q3": _c(_surface(21, d=3), sets=("full", "section1")),
+    "rot-d11-q5": _c(_surface(11, d=5), sets=("full",)),
     "rot-d21-q65537": _c(_surface(21, d=65537), sets=("full",), batches=(1, 64, 1024)),
     # Every round with its own ancillas and one-qudit noise, which QuickQudits can run.
     "fresh-rot-d5": _c(_surface(5, noise="dep1", fresh_ancillas=True), sets=("full",), steps=_RECORDS),
