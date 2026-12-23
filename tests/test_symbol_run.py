@@ -345,7 +345,7 @@ def test_signals_are_handled_during_a_run(q):
     rng = np.random.default_rng(q)
     n = {2: 6000, 3: 1500, 5: 1500}[q]
     circuit = Circuit(n, q)
-    for _ in range(100):
+    for _ in range(400):       # A run of several tenths of a second, as it looks for signals in every one of them.
         order = rng.permutation(n)
         circuit.add_gates("H", order[::2].tolist())
         circuit.add_gates("P", order[::3].tolist())
