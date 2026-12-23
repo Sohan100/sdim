@@ -281,3 +281,26 @@ def test_multiple_active_lists_grow(cycle):
     if not cycle:
         assert (weights >= 0).all()
     np.testing.assert_array_equal(compiled.decode_shots(fired), per_shot(compiled).decode_shots(fired))
+
+
+@pytest.mark.parametrize("tail", [1, 64])
+@pytest.mark.parametrize("same", [True, False])
+def test_pair_projection_beyond_the_shortest_cycle(tail, same):
+    """Two shortest paths meet at 3. Their labels must agree even along a shared tail."""
+    last = 3 + tail
+    # A short cycle elsewhere has nonzero label. It cannot affect the fired pair.
+    edges = [(0, 1, 1, 1), (0, 2, 1, int(same)), (1, 3, 1, 0), (2, 3, 1, 0),
+             (0, -1, last, 0), (last, -1, last, 0),
+             (last + 1, last + 2, 1, 1), (last + 2, last + 3, 1, 0), (last + 1, last + 3, 1, 0),
+             (last + 1, -1, last, 0)]
+    edges.extend((k, k + 1, 1, 0) for k in range(3, last))
+    u, v, weight, obs = np.asarray(edges, dtype=np.int64).T.copy()
+    compiled = decoder_of(last + 4, u, v, weight.astype(np.float64), obs[:, None])
+    fired = np.zeros((1, last + 4), dtype=np.uint8)
+    fired[0, [0, last]] = 1
+    status = assert_exact(compiled, fired)[0]
+    if same:
+        assert status >= 0
+    else:
+        assert status == AMBIGUOUS
+    np.testing.assert_array_equal(compiled.decode_shots(fired), per_shot(compiled).decode_shots(fired))
