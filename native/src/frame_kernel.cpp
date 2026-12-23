@@ -441,6 +441,8 @@ nb::object frame_ops(IV op, IV qa, IV qb, IV pa, IV pb, IV zf, i64 start, i64 en
         const i64 entries = static_cast<i64>(table_cdf.shape(0));
         for (std::size_t i = 0; i < k; ++i) {
             const i64 mode = modes.data()[i], kind = kinds.data()[i];
+            // Tables that mix * with fixed exponents (kind 7), and any later kind.
+            if (kind < 0 || kind > kPauliClass) return nb::none();
             if (mode == kGeometric && !(log_q.data()[i] < 0.0 && log_q.data()[i] > -HUGE_VAL)) return nb::none();
             if ((mode == kGeometric || mode == kAlways) && (kind == kPauliTable || kind == kPauliClass)) {
                 const i64 at = table_offset.data()[i], len = table_size.data()[i];

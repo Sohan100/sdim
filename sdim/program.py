@@ -190,7 +190,8 @@ class NoiseModel:
 
     Entry j describes the j-th noise gate (N1 or N2) of the IR, in circuit order:
         kind[j]: 0 = N1 'd', 1 = N1 'f', 2 = N1 'p', 3 = N2 with prob, 4 = N2 with prob_dist,
-            5 = N1 or N2 with pauli_probs, 6 = N1 or N2 with a pauli_probs table of class keys.
+            5 = N1 or N2 with pauli_probs, 6 = N1 or N2 with a pauli_probs table of class keys,
+            7 = N1 or N2 with a pauli_probs table that mixes `*` with fixed exponents.
         mode[j]: 0 = never fires, 1 = fires on every shot, 2 = fires with probability p
             (sampled by geometric skipping with log_q[j] = log(1 - p)), 3 = prob_dist draw per shot.
             For kind 5, p is the table's total probability.
@@ -205,7 +206,8 @@ class NoiseModel:
     given that the gate fires, ending in 1.0, and table_exponents (shape (entries, 4)) holds the
     exponents (x1, z1, x2, z2) of each entry, with x2 = z2 = 0 for N1.  For a table of class keys
     (kind 6) a row holds the class's support pattern instead, 1 on a starred coordinate and 0
-    elsewhere, and the kernel draws each starred exponent uniformly from 1 .. q - 1.  Gates whose
+    elsewhere, and the kernel draws each starred exponent uniformly from 1 .. q - 1.  A row of kind 7
+    holds -1 on a starred coordinate, drawn the same way, and its fixed exponents elsewhere.  Gates whose
     tables have equal content share one copy.  The table fields may be left out (None) when no
     gate has kind 5 or 6.  table_probs, when given, holds the probability of each entry of
     table_cdf (the table's float probabilities), from which the chain stream of `sdim.frame_chain`
@@ -249,6 +251,9 @@ _NOISE_N2_UNIFORM = 3
 _NOISE_N2_DIST = 4
 _NOISE_PAULI_TABLE = 5
 _NOISE_PAULI_CLASS = 6
+# A pauli_probs table that mixes * with fixed exponents: -1 in table_exponents stands for *.  Only the
+# int64 frame kernel below draws it (see _FrameStream.mixed).
+_NOISE_PAULI_MIXED = 7
 
 # Noise modes in NoiseModel.mode
 _NOISE_NEVER = 0
@@ -610,7 +615,7 @@ def _apply_sampled_pauli(kind, a, b, s, za_live, zb_live, x, z, d, rng, table_st
         v = 1 + _rng_below(rng, d - 1)
         if za_live:
             _add_one(z[a], s, v, d)
-    elif kind == _NOISE_PAULI_TABLE or kind == _NOISE_PAULI_CLASS:
+    elif kind == _NOISE_PAULI_TABLE or kind == _NOISE_PAULI_CLASS or kind == _NOISE_PAULI_MIXED:
         u = _rng_double(rng)
         lo = table_start
         hi = table_start + table_len - 1
@@ -634,6 +639,16 @@ def _apply_sampled_pauli(kind, a, b, s, za_live, zb_live, x, z, d, rng, table_st
             if x2 != 0:
                 x2 = 1 + _rng_below(rng, d - 1)
             if z2 != 0:
+                z2 = 1 + _rng_below(rng, d - 1)
+        elif kind == _NOISE_PAULI_MIXED:
+            # Each -1 is a * of the row, with its own exponent uniform on 1 .. q - 1.
+            if x1 < 0:
+                x1 = 1 + _rng_below(rng, d - 1)
+            if z1 < 0:
+                z1 = 1 + _rng_below(rng, d - 1)
+            if x2 < 0:
+                x2 = 1 + _rng_below(rng, d - 1)
+            if z2 < 0:
                 z2 = 1 + _rng_below(rng, d - 1)
         if x1 != 0:
             _add_one(x[a], s, x1, d)
@@ -1026,9 +1041,10 @@ def _table_arrays(noise_model: NoiseModel, kinds: np.ndarray, modes: np.ndarray,
         if table_exponents.shape != (table_cdf.shape[0], 4):
             raise ValueError(f"The noise model's table_exponents has shape {table_exponents.shape}, "
                              f"not ({table_cdf.shape[0]}, 4).")
-        if table_exponents.size and (table_exponents.min() < 0 or table_exponents.max() >= d):
+        least = -1 if (kinds == _NOISE_PAULI_MIXED).any() else 0
+        if table_exponents.size and (table_exponents.min() < least or table_exponents.max() >= d):
             raise ValueError(f"The noise model's table_exponents must be in 0 .. {d - 1}.")
-    tables = (kinds == _NOISE_PAULI_TABLE) | (kinds == _NOISE_PAULI_CLASS)
+    tables = (kinds == _NOISE_PAULI_TABLE) | (kinds == _NOISE_PAULI_CLASS) | (kinds == _NOISE_PAULI_MIXED)
     if (tables & (modes == _NOISE_PER_SHOT)).any():
         k = int(np.argmax(tables & (modes == _NOISE_PER_SHOT)))
         raise ValueError(f"Noise gate {k} has a pauli_probs table and mode {_NOISE_PER_SHOT}, which is for "
@@ -1059,6 +1075,14 @@ def _table_arrays(noise_model: NoiseModel, kinds: np.ndarray, modes: np.ndarray,
             k = int(used[np.argmax(bad)])
             raise ValueError(f"Noise gate {k} has a pauli_probs table whose cumulative distribution in "
                              "table_cdf is not finite, non-decreasing and ending at 1.0.")
+        if (kinds == _NOISE_PAULI_MIXED).any():
+            # Only the gates of kind 7 may have rows with -1.
+            starred = np.zeros(n + 1, dtype=np.int64)
+            np.cumsum((table_exponents < 0).any(axis=1), out=starred[1:])
+            bad = (kinds[used] != _NOISE_PAULI_MIXED) & (starred[end] - starred[start] > 0)
+            if bad.any():
+                raise ValueError(f"Noise gate {int(used[np.argmax(bad)])} has a pauli_probs table with an exponent "
+                                 "below 0 in table_exponents.")
         # The rows of a class table are support patterns: entries 0 and 1 only.
         classes = kinds[used] == _NOISE_PAULI_CLASS
         if classes.any():
@@ -1278,7 +1302,7 @@ class _FrameStream:
         self.seed = seed
         # sdim.frame_chain when this stream is the chain stream.  A count beyond int64 keeps the
         # previous stream, whose kernels raise for it as they always did.
-        self.chain = _chain() if plan.shots < _BEYOND_INT64 else None
+        self.chain = _chain() if plan.shots < _BEYOND_INT64 and not self.mixed else None
         if plan.shots:
             self.rng = np.zeros(4, dtype=np.uint64)
             self.next_hit = np.zeros(self.kinds.shape[0], dtype=np.int64)
@@ -1290,6 +1314,11 @@ class _FrameStream:
                 _seed_sampled_noise(self.rng, seed, _NO_GATES_I64, _NO_GATES_F64, plan.shots, _NO_GATES_I64)
                 # The chain stream keeps no generator state: rng[0] holds its seed (for sdim._native's packed_run2).
                 self.rng[0] = seed
+
+    @property
+    def mixed(self) -> bool:
+        """Whether a gate has a table that mixes `*` with fixed exponents, which only _frame_ops draws."""
+        return self.memo.get("mixed", False)
 
     @property
     def noise(self) -> tuple:
@@ -1320,6 +1349,8 @@ class _FrameStream:
             self.cdf_len = d ** 4 if self.cdf_data.shape[0] else 0
             self.table_offset, self.table_size, self.table_cdf, self.table_exponents = _table_arrays(
                 noise_model, self.kinds, self.modes, d)
+            if (self.kinds == _NOISE_PAULI_MIXED).any():
+                self.memo["mixed"] = True
             probs = getattr(noise_model, "table_probs", None)
             if probs is not None:
                 probs = np.ascontiguousarray(probs, dtype=np.float64)
@@ -1356,11 +1387,12 @@ class _FrameStream:
             if chain is not None:
                 chain.run_frame(self, first, last, records)
             else:
-                _run_frame_ops(plan.op, plan.qa, plan.qb, plan.pa, plan.pb, plan.zf, 0, plan.op.shape[0],
-                               plan.dimension, self.x, self.z, plan.z_live0, self.block, records, first, last,
-                               plan.shots, np.zeros((0, 0, 4), dtype=np.int64), self.kinds, self.modes, self.log_q,
-                               self.next_hit, self.cdf_offset, self.cdf_data, self.cdf_len, self.table_offset,
-                               self.table_size, self.table_cdf, self.table_exponents, self.rng, True)
+                run = _frame_ops if self.mixed else _run_frame_ops
+                run(plan.op, plan.qa, plan.qb, plan.pa, plan.pb, plan.zf, 0, plan.op.shape[0],
+                    plan.dimension, self.x, self.z, plan.z_live0, self.block, records, first, last,
+                    plan.shots, np.zeros((0, 0, 4), dtype=np.int64), self.kinds, self.modes, self.log_q,
+                    self.next_hit, self.cdf_offset, self.cdf_data, self.cdf_len, self.table_offset,
+                    self.table_size, self.table_cdf, self.table_exponents, self.rng, True)
         self.position = last
         return records
 
@@ -1668,6 +1700,8 @@ class _TableRows:
                                             "N1 pauli_probs" if num_qudits == 1 else "N2 pauli_probs")
         except Exception:
             return None
+        if sampler.mixed:
+            return None                     # the Python build takes it
         known = self.sampler_rows.get(id(sampler))
         if known is not None:
             self.rows[(id(table), num_qudits)] = (table, known[1])
@@ -4787,10 +4821,12 @@ class _DemCache(_FrameCache):
     SDIM_DEM_CHAIN=1 they are those of the chain walk (`sdim.dem_chain.ChainWalk`).
     """
 
-    def __init__(self, snapshot, size, arrays, num_detectors: int, num_observables: int, chain: bool = False):
+    def __init__(self, snapshot, size, arrays, num_detectors: int, num_observables: int, chain: bool = False,
+                 switched: bool | None = None):
         super().__init__(*snapshot, None, size, None, None, None, None, None, None, None)
         self.arrays = arrays              # the model packed for the fast walk (sdim.dem_fast.FastWalk)
         self.chain = chain                # whether `arrays` is a ChainWalk instead
+        self.switched = chain if switched is None else switched   # the switch it was made under
         self.num_detectors = num_detectors
         self.num_observables = num_observables
 
@@ -5876,7 +5912,7 @@ class Program:
             raise ValueError('method="dem" needs an initial tableau that is a computational basis state, the '
                              'state a detector error model starts from; method="frame" samples any initial state.')
         cache = self._dem_cache
-        if cache is None or cache.chain != _CHAIN_STREAM or not cache.matches(self):
+        if cache is None or cache.switched != _CHAIN_STREAM or not cache.matches(self):
             self._dem_cache = None
             cache = self._new_dem_cache(size)
         stream = _BlockStream(int(np.random.randint(0, 2 ** 64, dtype=np.uint64)))
@@ -5910,7 +5946,7 @@ class Program:
             ValueError: If `DetectorErrorModel.from_circuit` or `_sampler_arrays` refuses the circuits.
             IndexError: If a gate acts on a qudit outside the program.
         """
-        from .dem import _CHAIN_STREAM, DetectorErrorModel
+        from .dem import _CHAIN_STREAM, DetectorErrorModel, _has_mixed_table, _held_mechanisms
         num_qudits, dimension = size
         circuits = self.circuits
         if len(circuits) == 1 and (circuits[0].num_qudits, circuits[0].dimension) == (num_qudits, dimension):
@@ -5921,7 +5957,9 @@ class Program:
             circuit.operations = [instruction for c in circuits for instruction in c.operations]
         try:
             dem = DetectorErrorModel.from_circuit(circuit)
-            if _CHAIN_STREAM:
+            # The chain walk does not draw tables that mix * with fixed exponents. The fast walk does.
+            chain = _CHAIN_STREAM and not _has_mixed_table(_held_mechanisms(dem))
+            if chain:
                 from .dem_chain import ChainWalk
                 arrays = ChainWalk.of_model(dem)
             else:
@@ -5935,7 +5973,7 @@ class Program:
         except Exception:
             snapshot = None                 # params that cannot be copied: nothing is kept
         cache = _DemCache(snapshot or ([], [], [], []), size, arrays, dem.num_detectors, dem.num_observables,
-                          _CHAIN_STREAM)
+                          chain, _CHAIN_STREAM)
         if snapshot is not None:
             self._dem_cache = cache
         return cache
@@ -6015,11 +6053,12 @@ class Program:
         events = None
         # Counts beyond int64 fail (or, without the JIT, run) in the frame kernels as before the event sampler.
         if (_EVENT_FRAME and program is not None and type(source) is _FrameShots and source.dimension >= 2
-                and not (program.other[False] or program.other[True]) and source.shots < _BEYOND_INT64):
+                and not (program.other[False] or program.other[True]) and source.shots < _BEYOND_INT64
+                and not source.stream.mixed):
             frame_events = _sdim_module("frame_events")
             events = frame_events.event_frame(source.stream, program, widths, bit_packed)
         packed = (events is None and _PACKED_FRAME and type(source) is _FrameShots
-                  and source.dimension in _PACKED_DIMENSIONS
+                  and source.dimension in _PACKED_DIMENSIONS and not source.stream.mixed
                   and (program is None or not (program.other[False] or program.other[True]))
                   and not _small_without_numba(source.stream.plan))
         native_packed = None

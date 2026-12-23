@@ -42,6 +42,33 @@ __all__ = ["parse_pauli_key", "format_pauli_key", "canonical_pauli_probs", "is_c
            "pauli_table_sampler", "STAR"]
 
 
+# Whether a table may mix `*` with fixed exponents: keys such as `X,X*` (the ancilla gets X, the other
+# qudit X^a with a uniform on 1 .. q - 1), and class keys next to Pauli keys.  Off until the form is
+# settled, and then every such key is refused as before.  Each `*` of a key draws its own number, so
+# `X,X*Z*` has two independent ones.
+_MIXED_KEYS = False
+
+
+class _MixedProbs(dict):
+    """
+    The stored form of a `pauli_probs` table that mixes `*` with fixed exponents (see _MIXED_KEYS).
+
+    Row k is applied with its probability, and each `*` in it is then drawn on its own, uniformly from
+    1 .. q - 1.  The rows are disjoint outcomes, though two of them can name the same Pauli.  The type
+    tells the table from the two plain kinds, and code that takes a plain dict only leaves it alone.
+    """
+
+    __slots__ = ()
+
+
+class MixedTableError(ValueError):
+    """A table that mixes `*` with fixed exponents reached a part of sdim that does not take it."""
+
+    def __init__(self, what: str):
+        super().__init__(f"{what} does not take a pauli_probs table that mixes * with fixed exponents. "
+                         "sdim.dem and the frame simulator do. At a small dimension, list every Pauli instead.")
+
+
 def _numpy_type(name: str):
     """
     numpy.<name>, or None while NumPy is not loaded (or still loading in another thread): until then
@@ -142,7 +169,7 @@ def _parse_word(word: str, d: int, key) -> tuple:
     if word == "I":
         return 0, 0
     if STAR in word:
-        return _parse_class_word(word, key)
+        return _parse_class_word(word, d, key)
     match = _WORD.fullmatch(word)
     if match is not None and word:
         x, a, z, b = match.groups()
@@ -156,7 +183,7 @@ def _parse_word(word: str, d: int, key) -> tuple:
     return _parse_word_slowly(word, d, key)
 
 
-def _parse_class_word(word: str, key) -> tuple:
+def _parse_class_word(word: str, d: int, key) -> tuple:
     """
     The entries (a, b) of a class word: STAR for a starred letter and 0 for a missing one.
 
@@ -172,6 +199,11 @@ def _parse_class_word(word: str, key) -> tuple:
     if word in ("I*", "I^*"):
         raise ValueError(f"Pauli key {key!r} has the word {word!r}, which puts * on I. * stands for the non-zero "
                          "exponents of X or Z, and I, the identity on its qudit, has none.")
+    mixed = re.fullmatch(r"(X(?:\^?(\*|[0-9]+))?)?(Z(?:\^?(\*|[0-9]+))?)?", word, re.ASCII)
+    if mixed is not None and _MIXED_KEYS:
+        x, a, z, b = mixed.groups()
+        return tuple(0 if letter is None else 1 if text is None else STAR if text == STAR
+                     else _exponent(text, letter[0], d, key) for letter, text in ((x, a), (z, b)))
     if re.fullmatch(r"(X(\^?(\*|[0-9]+))?)?(Z(\^?(\*|[0-9]+))?)?", word):
         raise ValueError(f"Pauli key {key!r} has the word {word!r}, which mixes * with a fixed exponent. A class "
                          "key puts * on every letter it has, such as X*Z* or X*, and names the Paulis whose "
@@ -239,7 +271,7 @@ def _parse_string_key(key: str, d: int, num_qudits: int) -> tuple:
         entries = _parse_word(word, d, key)
         kinds.add(_word_kind(entries))
         exponents += entries
-    if 1 in kinds and 2 in kinds:
+    if 1 in kinds and 2 in kinds and not _MIXED_KEYS:
         raise ValueError(f"Pauli key {key!r} mixes a class word with * and a word with fixed exponents. A class "
                          "key puts * on every letter it has, such as 'X*,Z*', or I on a qudit, such as 'X*,I'.")
     return exponents
@@ -263,7 +295,7 @@ def _parse_tuple_key(key: tuple, d: int, num_qudits: int) -> tuple:
             raise ValueError(f"Pauli key {key!r} holds the exponent {value}, which is not in 0 to "
                              f"d - 1 = {d - 1}. Exponents are not reduced mod d.")
         exponents.append(value)
-    if STAR in exponents and any(value != 0 and value != STAR for value in exponents):
+    if STAR in exponents and not _MIXED_KEYS and any(value != 0 and value != STAR for value in exponents):
         raise ValueError(f"Pauli key {key!r} mixes '{STAR}' with a fixed exponent. A class key holds '{STAR}' on "
                          "each coordinate of its class and 0 on the others.")
     return tuple(exponents)
@@ -382,7 +414,7 @@ def is_class_table(pauli_probs) -> bool:
     Whether a stored `pauli_probs` table (see `canonical_pauli_probs`) holds class keys.
 
     A stored table holds class keys only or Pauli keys only, so its first key tells.  An empty
-    table holds neither and gives False.
+    table holds neither and gives False, and so does a table that mixes them (see _MixedProbs).
 
     Args:
         pauli_probs (dict): A table in the stored form.
@@ -390,9 +422,21 @@ def is_class_table(pauli_probs) -> bool:
     Returns:
         bool: True if the first key holds '*'.
     """
+    if type(pauli_probs) is _MixedProbs:
+        return False
     for key in pauli_probs:
         return STAR in key
     return False
+
+
+def _mixed_order(key: tuple) -> tuple:
+    """The sort key of a stored key of a table that mixes `*` with fixed exponents: `*` comes last."""
+    return tuple(math.inf if entry == STAR else entry for entry in key)
+
+
+def _is_mixed_key(key: tuple) -> bool:
+    """Whether a parsed key holds `*` and a fixed non-zero exponent."""
+    return STAR in key and any(entry != 0 and entry != STAR for entry in key)
 
 
 def _is_stored_form(pauli_probs, d: int, num_qudits: int) -> bool:
@@ -539,7 +583,11 @@ def _reuse_or_canonical(pauli_probs, d: int, num_qudits: int, name: str) -> dict
     if len(_RECIPES) >= _RECIPES_SIZE:
         _RECIPES.clear()
     checked_d = _check_dimension_and_arity(d, num_qudits)
+    if type(table) is not dict:
+        return table                # the readers of a recipe make plain dicts
     position = {_parse_key(key, checked_d, num_qudits): i for i, (key, _) in enumerate(items)}
+    if any(exponents not in position for exponents in table):
+        return table                # * was read as 1 at q = 2
     _RECIPES[cache_key] = tuple((exponents, position[exponents]) for exponents in table)
     return table
 
@@ -596,6 +644,7 @@ def canonical_pauli_probs(pauli_probs, d, num_qudits, name: str = "pauli_probs")
     keys = {}
     probabilities = {}
     first_class = first_pauli = None
+    mixed = False
     for key, value in pauli_probs.items():
         try:
             exponents = _parse_key(key, d, num_qudits)
@@ -610,7 +659,8 @@ def canonical_pauli_probs(pauli_probs, d, num_qudits, name: str = "pauli_probs")
             first_class = key if first_class is None else first_class
         elif first_pauli is None:
             first_pauli = key
-        if first_class is not None and first_pauli is not None:
+        mixed = mixed or _is_mixed_key(exponents) or (first_class is not None and first_pauli is not None)
+        if mixed and not _MIXED_KEYS:
             raise ValueError(f"{name} mixes the class key {first_class!r} with the Pauli key {first_pauli!r}. A "
                              "channel of class keys is uniform on each class, which the detector error model "
                              "splits exactly into independent mechanisms, and a mixed one has no such split. Give "
@@ -632,9 +682,36 @@ def canonical_pauli_probs(pauli_probs, d, num_qudits, name: str = "pauli_probs")
         total = math.fsum(probabilities.values())
         raise ValueError(f"{name} sums to {total!r}, which is more than 1 by {excess!r}. The entries are disjoint "
                          "outcomes, and their sum is the probability that the gate applies a non-identity Pauli.")
-    table = {exponents: probabilities[exponents] for exponents in sorted(probabilities, key=_order)}
+    if mixed:
+        table = _stored_mixed(probabilities, d, name)
+        if type(pauli_probs) is type(table) and list(pauli_probs.items()) == list(table.items()):
+            table = pauli_probs
+    else:
+        table = {exponents: probabilities[exponents] for exponents in sorted(probabilities, key=_order)}
     _remember(table, d, num_qudits)
     return table
+
+
+def _stored_mixed(probabilities: dict, d: int, name: str) -> dict:
+    """
+    The stored form of a table whose keys mix `*` with fixed exponents.
+
+    At q = 2 every `*` is 1, so the table is one of Pauli keys.  Zero entries are gone already, and what
+    is left may hold class keys only or Pauli keys only, which then give the plain stored form.
+    """
+    if d == 2:
+        table = {}
+        for key, probability in probabilities.items():
+            pauli = tuple(1 if entry == STAR else entry for entry in key)
+            if pauli in table:
+                raise ValueError(f"{name} names the Pauli {format_pauli_key(pauli)} twice, once with *, which is 1 "
+                                 "at d = 2.")
+            table[pauli] = probability
+        return {key: table[key] for key in sorted(table)}
+    starred = [STAR in key for key in probabilities]
+    if not any(starred) or (all(starred) and not any(map(_is_mixed_key, probabilities))):
+        return {key: probabilities[key] for key in sorted(probabilities, key=_order)}
+    return _MixedProbs((key, probabilities[key]) for key in sorted(probabilities, key=_mixed_order))
 
 
 class PauliTableSampler:
@@ -664,7 +741,8 @@ class PauliTableSampler:
         uniform (bool): True for a table of class keys.
         exponents (np.ndarray): The same exponents as an int64 array of shape
             (entries, 2 * num_qudits), or for a table of class keys their support patterns,
-            1 for '*' and 0 for 0.
+            1 for '*' and 0 for 0.  For a table with mixed True, -1 stands for '*'.
+        mixed (bool): True for a table that mixes `*` with fixed exponents (uniform is then False).
         probabilities (np.ndarray): The entries' probabilities, float64.
         total (float): The exactly rounded sum of the probabilities (math.fsum), the probability
             that the gate applies a non-identity Pauli.  It is at most 1.
@@ -674,7 +752,7 @@ class PauliTableSampler:
             distribution of the entry given that the gate fires.
     """
 
-    __slots__ = ("num_qudits", "key", "paulis", "uniform", "exponents", "probabilities", "total", "cumulative",
+    __slots__ = ("num_qudits", "key", "paulis", "uniform", "mixed", "exponents", "probabilities", "total", "cumulative",
                  "conditional", "_cumulative_list")
 
     def __init__(self, table: dict, num_qudits: int):
@@ -700,8 +778,12 @@ class PauliTableSampler:
         self.key = tuple(table.items())
         self.paulis = list(table)
         self.uniform = is_class_table(table)
+        self.mixed = type(table) is _MixedProbs
         width = 2 * num_qudits
-        rows = [_order(key) for key in self.paulis] if self.uniform else self.paulis
+        if self.mixed:
+            rows = [tuple(-1 if entry == STAR else entry for entry in key) for key in self.paulis]
+        else:
+            rows = [_order(key) for key in self.paulis] if self.uniform else self.paulis
         self.exponents = np.array(rows, dtype=np.int64).reshape(len(self.paulis), width)
         self.probabilities = np.array(list(table.values()), dtype=np.float64)
         self.total = math.fsum(table.values())

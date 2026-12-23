@@ -6,7 +6,7 @@ from typing import Tuple, Optional, List
 from .tableau_composite import WeylTableau
 from .tableau_prime import ExtendedTableau
 from .dataclasses import MeasurementResult, Tableau
-from ..pauli_channel import PauliTableSampler, pauli_table_sampler
+from ..pauli_channel import STAR, PauliTableSampler, pauli_table_sampler
 from .._random import randint as _randint
 import numpy as np
 import random
@@ -608,6 +608,10 @@ def apply_pauli_table_noise(tableau: Tableau, qudit_index: int, target_index: Op
             pauli = tuple(int(_randint(1, d)) if entry else 0 for entry in sampler.exponents[i].tolist())
         else:
             pauli = tuple(random.randrange(1, d) if entry else 0 for entry in sampler.exponents[i].tolist())
+    elif sampler.mixed:
+        d = tableau.dimension
+        pauli = tuple(entry if entry != STAR else int(_randint(1, d)) if two_qudit else random.randrange(1, d)
+                      for entry in pauli)
     if pauli[0] or pauli[1]:
         _apply_pauli_powers(tableau, qudit_index, pauli[0], pauli[1])
     if two_qudit and (pauli[2] or pauli[3]):

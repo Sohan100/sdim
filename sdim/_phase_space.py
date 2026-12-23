@@ -1013,7 +1013,8 @@ def compile_ir(ir_array, n: int, q: int, noise_model=None, start=None) -> PointP
             PHASE_SPACE.md, a scalar has no inverse mod q or the noise model is not valid.
         IndexError: If a gate is on a qudit outside [-n, n), or the noise model is too short.
     """
-    from .program import _table_arrays
+    from .pauli_channel import MixedTableError
+    from .program import _NOISE_PAULI_MIXED, _table_arrays
 
     q, n = int(q), int(n)
     gid = np.asarray(ir_array["gate_id"], dtype=np.int64)
@@ -1056,6 +1057,8 @@ def compile_ir(ir_array, n: int, q: int, noise_model=None, start=None) -> PointP
             raise IndexError(f"The noise model describes {len(noise_model.kind)} noise gates, "
                              f"but the circuit has {count}.")
         kinds, modes = _as(noise_model.kind), _as(noise_model.mode)
+        if (kinds == _NOISE_PAULI_MIXED).any():
+            raise MixedTableError("The phase space method")
         noise = (kinds, modes, _as(noise_model.log_q, np.float64), _as(noise_model.cdf_offset),
                  _as(noise_model.cdf_data, np.float64), *_table_arrays(noise_model, kinds, modes, q))
     return PointPlan(q, n, gid, qa, qb, pa, pb, noise, start)

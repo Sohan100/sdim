@@ -84,6 +84,7 @@ from fractions import Fraction
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import pauli_channel as _pauli_channel
 from ._gc import _gc_paused
 from .circuit import Circuit
 
@@ -186,6 +187,23 @@ for _a in "IXYZ":
         else:
             _c = ({"X", "Y", "Z"} - {_a, _b}).pop()
             _TIMES[(_a, _b)] = (1 if (_a, _b) in (("X", "Y"), ("Y", "Z"), ("Z", "X")) else 3, _c)
+
+
+def _erasure_table(p: float, d: int) -> dict:
+    """
+    The pauli_probs of a heralded erasure of probability p on (ancilla, qudit) at any q.
+
+    An erased qudit is fully mixed: it gets X^a Z^b with a and b uniform on 0 .. q - 1. The four keys are
+    the cases of a and b being 0 or not, all with an X on the ancilla. The largest entry takes the
+    rounding, so that the entries add up to p at most.
+    """
+    if not p:
+        return {}
+    one, more = p / d / d, p * ((d - 1) / d) / d
+    both = p - math.fsum((one, more, more))
+    while math.fsum((one, more, more, both, -p)) > 0:
+        both = math.nextafter(both, 0.0)
+    return {"X,I": one, "X,X*": more, "X,Z*": more, "X,X*Z*": both}
 
 
 def _multiply(factors):
@@ -486,7 +504,7 @@ class _Reader:
         # Skip the token scan when the prefix is absent. Embedded matches are not targets.
         if "sweep[" in target_text and any(t.startswith("sweep[") for t in targets):
             self.fail(line_no, f"{name}: sweep[k] targets are refused (sdim has no sweep bits)")
-        if d != 2 and name not in _QUDIT_OK:
+        if d != 2 and name not in _QUDIT_OK and not (name == "HERALDED_ERASE" and _pauli_channel._MIXED_KEYS):
             self.fail(line_no, f"{name} is a qubit instruction: at d = {d} sdim reads only the instructions "
                                "with a qudit meaning (see sdim.stim_io)")
         if args and name in _NO_ARGUMENTS:
@@ -692,6 +710,11 @@ class _Reader:
             if len(args) != _HERALDED[name]:
                 self.fail(line_no, f"{name} takes {_HERALDED[name]} probabilit"
                                    f"{'y' if _HERALDED[name] == 1 else 'ies'}, not {len(args)}")
+            if d != 2:
+                table = _erasure_table(p, d)
+                for q in [self.qubit(t, line_no) for t in targets]:
+                    self.herald(q, table)
+                return
             cases = [p / 4] * 4 if name == "HERALDED_ERASE" else args
             if sum(cases) > 1 + 1e-12:
                 self.fail(line_no, f"{name} probabilities sum to {sum(cases)}, more than 1")
