@@ -18,10 +18,11 @@ model when there is no native module.
 from __future__ import annotations
 
 import numpy as np
-from numba import njit
+
+from shepherd.decoders._jit import _kernel, njit
 
 
-@njit(cache=True)
+@_kernel
 def _keep_kernel(channel, lptr, ltgt, lval, nd, group, keep):
     """
     Sets keep[g] for every merged line g that some channel holds without splitting it. The lines
@@ -54,7 +55,7 @@ def _keep_kernel(channel, lptr, ltgt, lval, nd, group, keep):
         start = stop
 
 
-@njit(cache=True)
+@njit(inline="always")
 def _two_detectors(lptr, ltgt, line, nd):
     """Whether `line` touches two detectors."""
     first = lptr[line]
@@ -62,7 +63,7 @@ def _two_detectors(lptr, ltgt, line, nd):
     return end - first >= 2 and ltgt[first + 1] < nd and (end - first == 2 or ltgt[first + 2] >= nd)
 
 
-@njit(cache=True)
+@njit(inline="always")
 def _one_detector(lptr, ltgt, line, detector, nd):
     """Whether `line` touches the detector `detector` and no other."""
     first = lptr[line]
@@ -70,7 +71,7 @@ def _one_detector(lptr, ltgt, line, detector, nd):
     return end > first and ltgt[first] == detector and (end - first == 1 or ltgt[first + 1] >= nd)
 
 
-@njit(cache=True)
+@njit(inline="always")
 def _adds_up(lptr, ltgt, i, j, line):
     """Whether the observables of the lines i and j add up, mod 2, to those of `line`."""
     x = lptr[i] + 1
