@@ -346,8 +346,50 @@ void symbol_shots(I64 q, U64 key, U64 gamma, I64 digit_words, I64 first, I64 las
     run_shots(job);
 }
 
+// The forms of the fixed records as relations: the terms with random records in the place of their symbols and with the
+// other sign, and then the record itself.
+void forms_as_relations(I64 q, In<I64> constant, In<I64> start, In<std::int32_t> symbol, In<I64> coef, In<I64> random,
+                        nb::ndarray<I64, nb::ndim<1>, nb::c_contig, nb::device::cpu> ends,
+                        nb::ndarray<I64, nb::ndim<1>, nb::c_contig, nb::device::cpu> rows,
+                        nb::ndarray<I64, nb::ndim<1>, nb::c_contig, nb::device::cpu> factors,
+                        nb::ndarray<I64, nb::ndim<1>, nb::c_contig, nb::device::cpu> constants) {
+    const I64 records = static_cast<I64>(constant.shape(0)), terms = static_cast<I64>(symbol.shape(0));
+    const I64 count = static_cast<I64>(constants.shape(0)), size = static_cast<I64>(rows.shape(0));
+    bool good = static_cast<I64>(start.shape(0)) == records + 1 && static_cast<I64>(random.shape(0)) == records &&
+                static_cast<I64>(ends.shape(0)) == count + 1 && static_cast<I64>(factors.shape(0)) == size &&
+                (static_cast<I64>(coef.shape(0)) == terms || (q == 2 && coef.shape(0) == 0));
+    std::vector<I64> free;
+    I64 at = 0, d = 0;
+    if (good) ends.data()[0] = 0;
+    for (I64 r = 0; good && r < records; ++r) {
+        if (random.data()[r] >= 0) {
+            good = random.data()[r] == static_cast<I64>(free.size());
+            free.push_back(r);
+            continue;
+        }
+        const I64 from = start.data()[r], to = start.data()[r + 1];
+        good = from >= 0 && from <= to && to <= terms && d < count && at + to - from < size;
+        for (I64 k = from; good && k < to; ++k, ++at) {
+            const I64 s = symbol.data()[k];
+            good = s >= 0 && s < static_cast<I64>(free.size());
+            if (!good) break;
+            rows.data()[at] = free[static_cast<std::size_t>(s)];
+            factors.data()[at] = q == 2 ? 1 : q - coef.data()[k];
+        }
+        if (!good) break;
+        rows.data()[at] = r;
+        factors.data()[at++] = 1;
+        constants.data()[d++] = constant.data()[r];
+        ends.data()[d] = at;
+    }
+    if (!good || d != count || at != size) throw std::invalid_argument("the arrays do not belong together");
+}
+
 }  // namespace
 
-void bind_symbol_shots(nb::module_& m) { m.def("symbol_shots", &symbol_shots); }
+void bind_symbol_shots(nb::module_& m) {
+    m.def("symbol_shots", &symbol_shots);
+    m.def("forms_as_relations", &forms_as_relations);
+}
 
 }  // namespace sdim_native

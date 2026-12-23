@@ -1,4 +1,4 @@
-"""The shots from forms (sdim._form_shots) and from relations (sdim._measurement_records) are the same bytes."""
+"""The shots from forms (sdim._symbol_run and sdim._form_shots) and from relations (sdim._measurement_records) are the same bytes."""
 import random
 from concurrent.futures import ThreadPoolExecutor
 
@@ -6,8 +6,8 @@ import numpy as np
 import pytest
 
 from sdim import Circuit, Program, _backend
+from sdim import _form_shots
 from sdim import _measurement_records as records
-from sdim._form_shots import sample_measurements
 from sdim._symbol_run import SymbolRun, stream_key
 
 PAIRS = ("CNOT", "CNOT_INV", "CZ", "CZ_INV", "SWAP")
@@ -119,9 +119,13 @@ def test_programs_give_the_same_and_leave_the_same_generators(q, monkeypatch):
         for shots in (1, 300, 3000):
             for options in ({}, {"dtype": "auto"}) + (({"bit_packed": True},) if q == 2 else ()):
                 results = []
-                for sample in (Program.sample_measurements, sample_measurements):
+                for make in (records.plan_of, _form_shots.form_plan):
+                    monkeypatch.setattr(_form_shots, "first_plan", make)
+                    program = Program(circuit)
                     np.random.seed(case)
                     random.seed(case)
-                    values = sample(Program(circuit), shots, **options)
-                    results.append((values.dtype, values.tobytes(), random.random(), np.random.random()))
-                assert results[0] == results[1]
+                    for _ in range(2):
+                        values = program.sample_measurements(shots, **options)
+                        results.append((values.dtype, values.tobytes(), random.random(), np.random.random()))
+                    assert (type(program._record_plan[1]) is _form_shots.FormPlan) == (make is not records.plan_of)
+                assert results[:2] == results[2:]

@@ -410,6 +410,8 @@ def record_sampler(program, shots: int, bit_packed: bool):
 
 def _kept_plan(program, circuits: list, n: int, q: int, initial) -> RecordPlan | None:
     """`plan_of` for a call, or the plan of the call before it if nothing can have changed since."""
+    from ._form_shots import first_plan
+
     store = circuits[0].__dict__.get("operations") if len(circuits) == 1 else None
     kept = program.__dict__.get("_record_plan")
     if initial is not None:
@@ -419,14 +421,14 @@ def _kept_plan(program, circuits: list, n: int, q: int, initial) -> RecordPlan |
         key = store, len(store.rows), len(store.pending), n, q
         if kept is not None and kept[0][0] is store and kept[0][1:] == key[1:] and kept[1].same_noise():
             return kept[1]
-        plan = plan_of(circuits, n, q)
+        plan = first_plan(circuits, n, q)
         if plan is not None and plan.tables is not None and not store.closed:
             program.__dict__["_record_plan"] = (store, len(store.rows), len(store.pending), n, q), plan
             return plan
     elif kept is not None and kept[0] == ("copy", n, q) and kept[2].same_circuits(circuits):
         return kept[1]
     else:
-        plan = plan_of(circuits, n, q)
+        plan = first_plan(circuits, n, q)
     program.__dict__["_record_plan"] = None if plan is None else (("copy", n, q), plan, frame._snapshot(circuits))
     return plan
 

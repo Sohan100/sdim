@@ -1,4 +1,4 @@
-"""sdim._form_shots against Program.sample_measurements: the same records, fixed and random alike, and the same law."""
+"""sdim._form_shots: the records of a program from forms, their law, and the choice between forms and relations."""
 import itertools
 import random
 from concurrent.futures import ThreadPoolExecutor
@@ -7,12 +7,39 @@ import numpy as np
 import pytest
 
 from sdim import Circuit, Program, _backend, _form_shots
-from sdim._form_shots import forms_for, program_forms, sample_measurements, sample_records
-from sdim._symbol_run import SymbolRun
+from sdim import _measurement_records as records
+from sdim._form_shots import FormPlan, first_plan, form_plan
+from sdim._symbol_run import SymbolRun, stream_key
 from tests import _statevector
 from tests.test_fixed_records import random_circuit
 from tests.test_symbol_run import random_circuit as mixed_circuit
 from tests.test_symbol_run import values
+
+
+@pytest.fixture(autouse=True)
+def switch(monkeypatch):
+    monkeypatch.setenv("SDIM_RECORD_FILLS", "1")
+    # Forms come first for circuits of any size.
+    monkeypatch.setattr(_form_shots, "_SMALL", (0, 0))
+
+
+def without_switch(program, shots):
+    """Shots of the default sampler."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.delenv("SDIM_RECORD_FILLS")
+        return program.sample_measurements(shots)
+
+
+def plan_for(program):
+    n, q = program._tableau_size()
+    return form_plan(program.circuits, n, q)
+
+
+def rows_of(plan, shots, seed, *, packed=False):
+    dtype = np.uint8 if packed else np.dtype(np.uint8 if plan.q < 128 else np.uint32)
+    out = np.empty((shots, plan.packed_width if packed else plan.records), dtype=dtype)
+    plan.fill(stream_key(seed), 0, out, packed)
+    return out
 
 
 def clifford(rng, n, size):
@@ -30,9 +57,11 @@ def test_the_law_is_that_of_the_frame_sampler():
     np.random.seed(1)
     for _ in range(40):
         circuit = clifford(rng, 3, 12)
-        run = forms_for(circuit)
-        theirs = Program(circuit).sample_measurements(4000)
-        ours = sample_records(run, 4000, 7)
+        run = SymbolRun(circuit)
+        theirs = without_switch(Program(circuit), 4000)
+        program = Program(circuit)
+        ours = program.sample_measurements(4000)
+        assert type(program._record_plan[1]) is FormPlan
         assert ours.dtype == theirs.dtype and ours.shape == theirs.shape
         if not ours.shape[1] or ours.shape[1] > 12:
             continue
@@ -46,47 +75,51 @@ def test_the_law_is_that_of_the_frame_sampler():
             assert abs(a[a > 0] - expected).max() < 6 * np.sqrt(expected)
 
 
-def test_forms_chunks_and_refusals():
-    rng = np.random.default_rng(2)
-    circuit = clifford(rng, 5, 60)
-    run = forms_for(circuit)
-    whole = sample_records(run, 1500, 3, dtype="auto")
-    parts = [sample_records(run, k, 3, first=f, dtype="auto") for f, k in ((0, 700), (700, 800))]
-    assert whole.dtype == np.uint8 and np.array_equal(whole, np.concatenate(parts))
-    packed = sample_records(run, 1500, 3, bit_packed=True)
-    assert np.array_equal(packed, np.packbits(whole, axis=1, bitorder="little"))
-    assert isinstance(run, SymbolRun)
-    for name, q, params in (("N1", 2, {"prob": 0.1}), ("T", 2, {}), ("H", 4, {})):
-        other = Circuit(1, q)
-        other.add_gate(name, 0, **params)
-        assert forms_for(other) is None
-
-
 def test_a_program_keeps_its_forms():
     circuit = Circuit(2, 2)
     circuit.add_gate("H", 0)
     circuit.add_gate("CNOT", 0, 1)
     circuit.add_gate("M", [0, 1])
     program = Program(circuit)
-    shots = sample_measurements(program, 200)
+    shots = program.sample_measurements(200)
     assert shots.dtype == np.int64 and (shots[:, 0] == shots[:, 1]).all() and 0 < shots[:, 0].sum() < 200
-    run = program_forms(program)
-    assert program_forms(program) is run
+    plan = program._record_plan[1]
+    assert type(plan) is FormPlan
+    program.sample_measurements(200)
+    program.sample_measurements(2000)
+    assert program._record_plan[1] is plan
     # A change of the circuit, also in place, makes new forms.
     circuit.add_gate("X", 0)
     circuit.add_gate("M", 0)
-    shots = sample_measurements(program, 200, "auto")
+    shots = program.sample_measurements(200, dtype="auto")
     assert shots.dtype == np.uint8 and shots.shape == (200, 3) and (shots[:, 2] == 1 - shots[:, 0]).all()
-    assert program_forms(program) is not run
-    packed = sample_measurements(program, 9, bit_packed=True)
-    assert packed.shape == (9, 1)
-    for seeds in ((1, 2), (2, 1), (1, 1)):
-        random.seed(seeds[0])
-        np.random.seed(seeds[1])
-        first = sample_measurements(program, 100)
-        random.seed(seeds[0])
-        np.random.seed(seeds[1])
-        assert np.array_equal(first, sample_measurements(program, 100))
+    assert program._record_plan[1] is not plan
+    assert program.sample_measurements(9, bit_packed=True).shape == (9, 1)
+
+
+def test_the_shot_that_a_call_leaves():
+    # The gates of a FormPlan run the shot that the results and the tableau of the program come from.
+    for q in (2, 5):
+        rng = np.random.default_rng(q)
+        for case in range(6):
+            circuit = without_feedback(mixed_circuit(q, 4, 60, rng))[0]
+            if case % 2:
+                circuit.operations          # a list from now on
+            circuit.add_gate("M", [0, 3])
+            found = []
+            for forms in (True, False):
+                with pytest.MonkeyPatch.context() as patch:
+                    if not forms:
+                        patch.setattr(_form_shots, "first_plan", records.plan_of)
+                    program = Program(circuit)
+                    random.seed(case)
+                    np.random.seed(case)
+                    rows = program.sample_measurements(3)
+                    assert (type(program._record_plan[1]) is FormPlan) == forms
+                    state = program.stabilizer_tableau
+                    found.append((rows.tolist(), str(program.measurement_results), state.x_block.tolist(),
+                                  state.z_block.tolist(), state.phase_vector.tolist()))
+            assert found[0] == found[1]
 
 
 def test_a_program_of_several_circuits():
@@ -96,9 +129,9 @@ def test_a_program_of_several_circuits():
     program = Program(parts[0])
     for part in parts[1:]:
         program.append_circuit(part)
-    ours, theirs = program_forms(program), SymbolRun(joined)
-    for name in ("constant", "start", "symbol", "coef", "random"):
-        assert np.array_equal(getattr(ours, name), getattr(theirs, name))
+    ours, theirs = plan_for(program), plan_for(Program(joined))
+    assert all(map(np.array_equal, ours.relations, theirs.relations))
+    assert np.array_equal(rows_of(ours, 100, 1), rows_of(records.plan_of([joined], 3, 2), 100, 1))
 
 
 def test_programs_that_the_forms_do_not_serve():
@@ -106,15 +139,28 @@ def test_programs_that_the_forms_do_not_serve():
         circuit = Circuit(1, q)
         circuit.add_gate(name, 0, **params)
         circuit.add_gate("M", 0)
-        assert sample_measurements(Program(circuit), 5) is None
+        assert plan_for(Program(circuit)) is None
+        assert Program(circuit).sample_measurements(5).shape == (5, 1)
     circuit = Circuit(1, 2)
     circuit.add_gate("X", 0)
     first = Program(circuit)
     first.simulate()
     measured = Circuit(1, 2)
     measured.add_gate("M", 0)
-    assert sample_measurements(Program(measured, tableau=first.stabilizer_tableau), 5) is None
-    assert (sample_measurements(Program(measured), 5) == 0).all()
+    assert (Program(measured, tableau=first.stabilizer_tableau).sample_measurements(5) == 1).all()
+    assert (Program(measured).sample_measurements(5) == 0).all()
+
+
+def test_a_detector_of_a_record_that_is_not_there():
+    for gate in ("DETECTOR", "LOGICAL_OBSERVABLE"):
+        circuit = Circuit(1, 2)
+        circuit.add_gate("M", 0)
+        circuit.add_gate(gate, 0, expr="rec[-2]")
+        with pytest.raises(ValueError) as ours:
+            Program(circuit).sample_measurements(3)
+        with pytest.raises(ValueError) as theirs:
+            without_switch(Program(circuit), 3)
+        assert str(ours.value) == str(theirs.value)
 
 
 def without_feedback(circuit):
@@ -142,8 +188,7 @@ def test_the_exact_law_and_that_of_the_frame_sampler(q, circuits, records):
     for _ in range(circuits):
         plain, written = without_feedback(
             mixed_circuit(q, int(rng.integers(1, 4 if q < 5 else 3)), int(rng.integers(8, 40)), rng, records))
-        program = Program(plain)
-        run = program_forms(program)
+        program, run = Program(plain), SymbolRun(plain)
         law = {tuple(k): p for k, p in _statevector.record_law(written).items() if p > 1e-9}
         symbols = np.array(list(itertools.product(range(q), repeat=run.num_symbols)), dtype=np.int64)
         rows = values(run, symbols.reshape(q ** run.num_symbols, run.num_symbols))
@@ -152,7 +197,7 @@ def test_the_exact_law_and_that_of_the_frame_sampler(q, circuits, records):
         if run.num_records == 0:
             continue
         # Shots of both samplers lie in the law, and find all of it when it is small.
-        for shots in (sample_measurements(program, 600), program.sample_measurements(600)):
+        for shots in (program.sample_measurements(600), without_switch(Program(plain), 600)):
             seen = set(map(tuple, shots.tolist()))
             assert seen <= set(law)
             if len(law) <= 25:
@@ -166,26 +211,22 @@ def test_the_exact_law_and_that_of_the_frame_sampler(q, circuits, records):
 @pytest.mark.parametrize("q", (2, 3, 5, 65537))
 def test_rows_depend_on_the_seed_and_their_number_only(q, monkeypatch):
     circuit = without_feedback(mixed_circuit(q, 12, 400, np.random.default_rng(q)))[0]
-    program = Program(circuit)
-    whole = sample_measurements(program, 2000, seed=5)
-    for split in ((1, 999, 1000), (511, 1, 2, 1486), (2000,)):
-        first, parts = 0, []
-        for shots in split:
-            parts.append(sample_measurements(program, shots, seed=5, first=first))
-            first += shots
-        assert np.array_equal(np.concatenate(parts), whole)
-    assert np.array_equal(sample_measurements(Program(circuit), 2000, "auto", seed=5), whole)
-    assert not np.array_equal(sample_measurements(program, 2000, seed=6), whole)
+    plan = plan_for(Program(circuit))
+    whole = rows_of(plan, 2000, 5)
+    assert np.array_equal(whole, SymbolRun(circuit).sample(2000, 5))
+    assert not np.array_equal(rows_of(plan, 2000, 6), whole)
+    # Parts drawn at the same time, by several threads from one plan.
+
+    def part(first):
+        out = np.empty((min(192, 2000 - first), plan.records), dtype=whole.dtype)
+        plan.fill(stream_key(5), first, out, False)
+        return out
+    with ThreadPoolExecutor(4) as pool:
+        assert np.array_equal(np.concatenate(list(pool.map(part, range(0, 2000, 192)))), whole)
     if _backend._native() is not None:
         for isa in _backend.native_supported_isas():
             monkeypatch.setattr(_backend, "_default_isa", isa)
-            assert np.array_equal(sample_measurements(Program(circuit), 2000, seed=5), whole)
-    # Parts drawn at the same time, by several threads from one program.
-    with ThreadPoolExecutor(4) as pool:
-        parts = pool.map(lambda first: sample_measurements(program, 125, seed=5, first=first), range(0, 2000, 125))
-        assert np.array_equal(np.concatenate(list(parts)), whole)
-    run = SymbolRun(circuit, backend="numba")
-    assert np.array_equal(sample_records(run, 2000, 5), whole)
+            assert np.array_equal(rows_of(plan_for(Program(circuit)), 2000, 5), whole)
 
 
 def test_a_new_scalar_makes_new_forms():
@@ -194,39 +235,72 @@ def test_a_new_scalar_makes_new_forms():
     circuit.add_gate("MUL", 0, a=2)
     circuit.add_gate("M", 0)
     program = Program(circuit)
-    assert (sample_measurements(program, 3) == 2).all()
+    assert (program.sample_measurements(3) == 2).all()
     circuit.operations[1].params["a"] = 3
-    assert sample_measurements(program, 3).tolist() == program.sample_measurements(3).tolist()
+    assert (program.sample_measurements(3) == 3).all()
 
 
-@pytest.mark.parametrize("q", (2, 3))
-def test_large_forms_are_refused_once(q, monkeypatch):
-    # Record 2 t + 1 is a sum of t + 1 random digits, so the terms grow with the square of the rounds.
+def parity(q, rounds):
+    """Record 2 t + 1 is a sum of t + 1 random digits, so the terms of the forms grow with the square of the rounds."""
     circuit = Circuit(2, q)
-    for _ in range(40):
+    for _ in range(rounds):
         circuit.add_gate("H", 0)
         circuit.add_gate("M", 0)
         circuit.add_gate("CNOT", 0, 1)
         circuit.add_gate("M", 1)
-    terms = len(program_forms(Program(circuit)).symbol)
+    return circuit
+
+
+@pytest.mark.parametrize("q", (2, 3))
+@pytest.mark.parametrize("native", (True, False))
+def test_the_choice_between_forms_and_relations(q, native, monkeypatch):
+    circuit = parity(q, 40)
+    if not native:
+        monkeypatch.setattr(_backend, "_choose", lambda name: None)
+        monkeypatch.setattr(_backend, "_native", lambda: None)
+    terms = len(SymbolRun(circuit).symbol)
     assert terms == 40 + 40 * 41 // 2
-    made = []
-    of_arrays = SymbolRun._of_arrays.__func__
-    monkeypatch.setattr(SymbolRun, "_of_arrays", classmethod(
-        lambda cls, *args, **kwargs: made.append(1) or of_arrays(cls, *args, **kwargs)))
-    for backend in (True, False):
+    whole = rows_of(form_plan([circuit], 2, q), 300, 4)
+
+    def takes_forms():
+        found = first_plan([circuit], 2, q)
+        assert np.array_equal(rows_of(found, 300, 4), whole)
+        return type(found) is FormPlan
+    # Short forms are kept, up to 4 terms for each of the 80 records and 1024 more.
+    assert takes_forms()
+    monkeypatch.setattr(_form_shots, "LONG", (terms - 1024) / 80)
+    assert takes_forms()
+    monkeypatch.setattr(_form_shots, "LONG", (terms - 1025) / 80)
+    assert not takes_forms()
+    # Forms do not serve a run that could take too much memory.
+    monkeypatch.setattr(_form_shots, "LONG", 4)
+    size = 2 * 80 // 8 * (1 if q == 2 else 2)
+    for work in (size, size - 1):
         with monkeypatch.context() as patch:
-            if not backend:
-                patch.setattr(_backend, "_choose", lambda name: None)
-            patch.setattr(_form_shots, "MOST_TERMS", terms)
-            assert program_forms(Program(circuit)).num_records == 80
-            patch.setattr(_form_shots, "MOST_TERMS", terms - 1)
-            program = Program(circuit)
-            made.clear()
-            assert sample_measurements(program, 5) is None and sample_measurements(program, 5) is None
-            assert len(made) == 1
-            patch.setattr(_form_shots, "MOST_TERMS", terms)
-            patch.setattr(_form_shots, "MOST_WORK", 2 * 80 // 8 * (1 if q == 2 else 2))
-            assert program_forms(Program(circuit)) is not None
-            patch.setattr(_form_shots, "MOST_WORK", 2 * 80 // 8 * (1 if q == 2 else 2) - 1)
-            assert program_forms(Program(circuit)) is None
+            patch.setattr(_form_shots, "MOST_WORK", work)
+            assert takes_forms() == (work == size)
+    # Long forms serve a circuit if its relations are over the limit, and the default sampler if both are.  An
+    # operation adds the second number to the limit.
+    monkeypatch.setattr(_form_shots, "LONG", -100)
+    usual = records.plan_of
+    for most in ((terms, 0), (terms - 160, 1), (terms - 1, 0), (terms - 161, 1)):
+        with monkeypatch.context() as patch:
+            patch.setattr(records, "plan_of", lambda *args: None)
+            patch.setattr(records, "_MOST_TERMS", most)
+            if most[0] + 160 * most[1] >= terms:
+                assert takes_forms()
+            else:
+                assert first_plan([circuit], 2, q) is None
+                assert Program(circuit).sample_measurements(5).shape == (5, 80)
+    assert records.plan_of is usual
+
+
+def test_small_circuits_look_for_relations_first(monkeypatch):
+    monkeypatch.undo()
+    few = parity(2, 10)
+    many = clifford(np.random.default_rng(8), 6, 6000)
+    assert type(first_plan([few], 2, 2)) is records.RecordPlan
+    assert type(first_plan([many], 6, 2)) is FormPlan
+    assert type(first_plan([few], 300, 2)) is FormPlan
+    # Long forms of a large circuit stop early.
+    assert type(first_plan([parity(2, 1100)], 2, 2)) is records.RecordPlan
