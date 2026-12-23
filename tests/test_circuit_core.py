@@ -384,10 +384,10 @@ def test_the_table_stays_until_the_circuit_changes(q):
         core = core_of_text(text, q)
         for a, b in zip(frame_shots(core, few, 8), plain):
             assert np.array_equal(a, b)
-        assert core.table_bytes() == 0                      # a small call makes none
+        plan = core.table_bytes()                           # a small call makes a plan without a table
         want = frame_shots(core, 1000, 8)
         size = core.table_bytes()
-        assert size > 0
+        assert size != plan and size > 0 and plan > 0       # the one with a table holds no gates
         for shots in few, 1000, 300:                        # and takes one that is there
             for a, b in zip(frame_shots(core, shots, 8), want):
                 assert np.array_equal(a, b[:shots])
@@ -402,6 +402,31 @@ def test_the_table_stays_until_the_circuit_changes(q):
                 assert np.array_equal(a, b)
         for a, b in zip(frame_shots(core, 1000, 8), want):
             assert np.array_equal(a, b)
+
+
+@pytest.mark.parametrize("q, limit", [(2, 256), (3, 64)])
+@pytest.mark.parametrize("line", ["", "X_ERROR(0.45) 0\nM 0\nDETECTOR rec[-1]\n"])     # the rate needs a plan from Python
+def test_many_small_calls_make_the_table(q, limit, line):
+    core = core_of_text(MEMORY + line, q)
+    want = frame_shots(core.copy(), 1000, 8)
+    sizes = []
+    for shots in [1, 7, 1, limit - 10, 1, 1, 5, 1]:         # they pass the limit with the fifth
+        for a, b in zip(frame_shots(core, shots, 8), want):
+            assert np.array_equal(a, b[:shots])
+        sizes.append(core.table_bytes())
+    assert len(set(sizes[:4])) == 1 and len(set(sizes[4:])) == 1 and 0 < sizes[0] != sizes[4] > 0
+    # A copy goes on with the count, and a change starts a new one.
+    core = core_of_text(MEMORY + line, q)
+    frame_shots(core, limit - 1, 8)
+    small, other = core.table_bytes(), core.copy()
+    frame_shots(other, 1, 8)
+    assert other.table_bytes() != small == core.table_bytes()
+    core.append_row(5, 1, [0])
+    assert core.table_bytes() == 0
+    frame_shots(core, limit - 1, 8)
+    plan = core.table_bytes()
+    frame_shots(core, 1, 8)
+    assert 0 < plan != core.table_bytes()
 
 
 def test_a_change_during_the_first_batch(monkeypatch):

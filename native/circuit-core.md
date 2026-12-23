@@ -45,7 +45,7 @@ The shot keeps its outcomes and errors, 24 bytes for an error, and shares the ob
 
 The first shots run through the gates. A call of at least 256 shots at q = 2, or 64 above, makes the table of the frame sampler from the circuit with its loops written out. That takes the memory of `FrameForward`, so a circuit with more than 2^26 operations runs through the gates in every call, with its loops as blocks. Both ways use the same draws, so the rows agree. A large call is spread over threads by the rule of `ForwardShots.fill`.
 
-The object keeps its table, and copies share it until one of them changes. Any change of the circuit drops it. A call with few shots makes none, but uses one that is there. `table_bytes()` says how much memory it takes. A second call of 1,024 shots then takes as long as one with a kept `ForwardPlan`:
+The object keeps its table, and copies share it until one of them changes. Any change of the circuit drops it. Calls with few shots keep their plan without a table, and the object counts their shots. The call in which the sum since the last change passes the limit makes the table. `table_bytes()` says how much memory plan and table take. A second call of 1,024 shots then takes as long as one with a kept `ForwardPlan`:
 
 | d | rounds | p | object, 1 thread | FrameForward, 1 thread | object, 2 threads | FrameForward, 2 threads | table in MB |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -60,14 +60,23 @@ With one thread and rounds = d, in µs, for noise that needs a plan. "Large rate
 
 | d | noise | first 1,024 shots, object / FrameForward | the next 1,024 | one shot | one more shot |
 | --- | --- | --- | --- | --- | --- |
-| 5 | large rates | 1,288 / 1,408 | 1,143 / 1,202 | 140 / 205 | 127 / 81 |
-| 5 | table | 402 / 416 | 95 / 101 | 304 / 274 | 265 / 54 |
-| 11 | large rates | 11,524 / 11,798 | 11,028 / 11,168 | 374 / 514 | 312 / 239 |
-| 11 | table | 1,050 / 1,163 | 433 / 415 | 412 / 581 | 355 / 111 |
-| 21 | large rates | 79,645 / 77,358 | 76,953 / 76,935 | 1,604 / 2,376 | 1,430 / 1,198 |
-| 21 | table | 5,206 / 5,402 | 2,403 / 2,567 | 969 / 1,866 | 768 / 351 |
+| 5 | large rates | 1,364 / 1,370 | 1,200 / 1,184 | 158 / 209 | 57 / 82 |
+| 5 | table | 415 / 508 | 94 / 135 | 300 / 367 | 35 / 69 |
+| 11 | large rates | 11,304 / 11,559 | 10,684 / 10,993 | 371 / 491 | 194 / 231 |
+| 11 | table | 1,071 / 1,151 | 399 / 420 | 396 / 577 | 87 / 109 |
+| 21 | large rates | 81,203 / 81,460 | 77,253 / 77,407 | 1,681 / 2,314 | 1,165 / 1,213 |
+| 21 | table | 5,078 / 6,027 | 2,142 / 2,556 | 1,031 / 2,181 | 381 / 406 |
 
-The last column is slower than with a kept `ForwardPlan`, since a small call keeps nothing and makes the plan again.
+The last column has a kept `ForwardPlan` on the right side.
+
+1,000 calls of one shot each at q = 2 and p = 0.001 with one thread, from the object or the `Circuit`:
+
+| d | rounds | object, ms | kept `ForwardPlan`, ms | plan in MB | with table |
+| --- | --- | --- | --- | --- | --- |
+| 5 | 5 | 2.9 | 11.1 | 0.02 | 0.03 |
+| 11 | 11 | 9.3 | 49.7 | 0.12 | 0.35 |
+| 21 | 21 | 55.8 | 327 | 0.80 | 2.5 |
+| 21 | 100 | 259 | 1,554 | 3.2 | 11 |
 
 From the object or the `Circuit` to 1,024 detector shots at q = 2, in ms, each program timed alone. `FrameForward` makes its table too.
 

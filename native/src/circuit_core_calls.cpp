@@ -30,11 +30,16 @@ using U64 = std::uint64_t;
 // circuit never changes under a reader. The members change with the GIL only.
 struct Handle {
     std::shared_ptr<CircuitCore> core;
-    // The frame sampler of `core` with its table, or without one if that would be too large. Set by the first call of many shots.
+    // The frame sampler of `core`, made by the first call for shots. `shots` have been drawn since. Once they are worth a table, it is
+    // made again with one, or without one if that would be too large, and `full` is set.
     std::shared_ptr<const CoreFrame> frame = nullptr;
+    I64 shots = 0;
+    bool full = false;
 
     CircuitCore& own() {
         frame.reset();      // it holds the circuit too
+        shots = 0;
+        full = false;
         if (core.use_count() > 1) core = std::make_shared<CircuitCore>(*core);
         std::atomic_thread_fence(std::memory_order_acquire);    // after a reader without the GIL let go of it
         return *core;
@@ -252,6 +257,8 @@ nb::object noiseless_shot(const Handle& self, U64 seed, I64 shot, bool resets, c
     return out;
 }
 
+constexpr I64 kEnoughShots = 1 << 20;      // for a table in every dimension
+
 // (detectors, observables) of shots 0 .. shots - 1, the rows of the forward frame sampler for this seed. facts is what
 // sdim._circuit_core keeps for a dimension. None if the other ways have to take the circuit, False for noise
 // that needs a plan, which comes with the next call.
@@ -263,14 +270,18 @@ nb::object frame_shots(Handle& self, I64 shots, U64 seed, nb::handle dtype, int 
     U64 start, gamma;
     stream_key_of(seed, start, gamma);
     std::shared_ptr<const CoreFrame> frame = self.frame;
-    if (!frame) {
-        const bool table = wants_table(*held, shots);
+    const bool table = !self.full && wants_table(*held, shots + std::min(self.shots, kEnoughShots));
+    if (!frame || table) {
         if (!plan.is_none()) frame = core_frame_of(held, nb::borrow(plan), expected, nb::cast<I64>(facts[6]), table);
         else frame = make_core_frame(held, facts[0], facts[1], nb::cast<I64>(facts[3]), nb::cast<I64>(facts[4]), nb::cast<I64>(facts[5]),
                                 nb::cast<I64>(facts[6]), table);
         if (!frame) return nb::bool_(false);
-        if (table && self.core == held) self.frame = frame;     // Python code has run, which can have changed the circuit
+        if (self.core == held && !self.full) {      // Python code has run, which can have changed the circuit
+            self.frame = frame;
+            self.full = table;
+        }
     }
+    if (self.core == held && !self.full) self.shots += std::min(shots, kEnoughShots);
     void *det = nullptr, *obs = nullptr;
     const nb::object to_det = new_array(dtype.ptr(), static_cast<std::size_t>(shots), static_cast<std::size_t>(held->totals().detectors), det);
     const nb::object to_obs = new_array(dtype.ptr(), static_cast<std::size_t>(shots), static_cast<std::size_t>(held->totals().observables), obs);
@@ -386,7 +397,7 @@ void bind_circuit_core(nb::module_& m) {
         .def("row", &row)
         .def("open_loop", [](Handle& h, I64 rounds, bool own) { h.own().open_loop(rounds, own); }, nb::arg("rounds"), nb::arg("own") = false)
         .def("close_loop", [](Handle& h) { h.own().close_loop(); })
-        .def("copy", [](const Handle& h) { return Handle{h.core, h.frame}; })
+        .def("copy", [](const Handle& h) { return h; })
         .def("join", [](Handle& h, const Handle& other, I64 times) {
             const std::shared_ptr<CircuitCore> held = other.core;
             h.own().join(h.core.get() == held.get() ? *h.core : *held, times);
