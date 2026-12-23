@@ -325,23 +325,34 @@ private:
     using Key = nb::ndarray<std::uint32_t, nb::shape<kWords>, nb::c_contig>;
 };
 
-// The records of one noisy shot with the draws of the tableau, as int64 in one row. None, with nothing drawn, if other ways
+// The CoreRecords of one noisy shot with the draws of the tableau. None, with nothing drawn, if other ways
 // have to take the circuit.
-nb::object noisy_shot(const Handle& self, nb::tuple python, nb::tuple numpy, const char* isa_name) {
+// `tables` has None or (bounds, powers, uniform) for each slot (NoiseTable), as bytes of uint64 and uint32 numbers.
+nb::object noisy_shot(const Handle& self, nb::tuple python, nb::tuple numpy, nb::list tables, const char* isa_name) {
     const Isa isa = isa_of(isa_name);
-    const std::shared_ptr<CircuitCore> held = self.core;
-    auto& np = numpy_out_detail::numpy();
-    if (held->in_loop() || !np.ok()) return nb::none();
+    if (self.core->in_loop()) return nb::none();
     PythonGenerator python_owner(python);
     NumpyGenerator numpy_owner(numpy);
     ShotDraws draws(python_owner, numpy_owner);
-    std::vector<std::uint32_t> records;
+    std::vector<NoiseTable> held(nb::len(tables));
+    for (std::size_t i = 0; i < held.size(); ++i) {
+        if (tables[i].is_none()) continue;
+        const nb::tuple from = nb::cast<nb::tuple>(tables[i]);
+        const auto bounds = nb::cast<nb::bytes>(from[0]), powers = nb::cast<nb::bytes>(from[1]);
+        const std::size_t size = bounds.size() / 8;
+        if (bounds.size() != 8 * size || powers.size() != 16 * size) throw nb::value_error("a table has four powers for each bound");
+        held[i].bounds.resize(size);
+        held[i].powers.resize(4 * size);
+        if (size) std::memcpy(held[i].bounds.data(), bounds.data(), bounds.size());
+        if (size) std::memcpy(held[i].powers.data(), powers.data(), powers.size());
+        held[i].uniform = nb::cast<bool>(from[2]);
+    }
+    draws.set_tables(held);
+    CoreRecords out;
+    out.core = self.core;
     // With the GIL, since the generators need it.
-    if (!noisy_records(*held, isa, draws, records)) return nb::none();
-    void* data = nullptr;
-    const nb::object out = new_array(np.i64, 1, records.size(), data);
-    std::copy(records.begin(), records.end(), static_cast<I64*>(data));
-    return out;
+    if (!noisy_records(isa, draws, out)) return nb::none();
+    return nb::cast(std::move(out), nb::rv_policy::move);
 }
 
 nb::object from_text(std::string_view text, I64 q) {
@@ -396,7 +407,15 @@ void bind_circuit_core(nb::module_& m) {
         .def("operations", &operations)
         .def("noiseless_shot", &noiseless_shot)
         .def("frame_shots", &frame_shots)
-        .def("noisy_shot", &noisy_shot);
+        .def("noisy_shot", &noisy_shot)
+        // (slot, qudits) of each kind of noise gate with a table.
+        .def("tables", [](const Handle& h) {
+            nb::list out;
+            for (const CoreKind& kind : h.core->kinds()) {
+                if (kind.channel == 't' && (kind.gate == kCoreN1 || kind.gate == kCoreN2)) out.append(nb::make_tuple(kind.slot, kind.gate == kCoreN2 ? 2 : 1));
+            }
+            return out;
+        });
 }
 
 }  // namespace sdim_native

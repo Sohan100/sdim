@@ -33,7 +33,9 @@ Both engines return None for what they don't know, such as a gate of `sdim.magic
 
 The numbers of the shot with noise come from one class, `ShotDraws`, which another one can replace. It makes the draws of the tableau, N1 and outcomes from Python's `random` and N2 from NumPy's global generator. A shot knows how many words of a generator it needs at least. With few, it asks for these as bytes, and for more only when it needs more. With many, it copies the state, makes the words itself in blocks of 624, and sets the state at the end.
 
-What this shot doesn't have yet is the final tableau and noise with a `pauli_probs` table. It returns None for the table, with nothing drawn.
+A noise gate with a `pauli_probs` table or a `prob_dist` needs its params, which Python has. They go into the call as integer bounds on the same 53 bits. A table that isn't valid gives None, with nothing drawn, and the older way raises its error.
+
+The shot keeps its outcomes and errors, 24 bytes for an error, and shares the object. `LazyTableau` runs it again on the tableau when somebody reads that, and checks that the outcomes and flags are the same. The circuit can change in between, since a change copies the object first. The start is the default tableau. A shot from another one takes the older way, and so does a draw that raises.
 
 ## Running first, analysing later
 

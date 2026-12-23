@@ -19,6 +19,7 @@ from . import _backend
 from . import _frame_draws as rules
 from . import circuit as _circuit
 from ._frame_forward import _digits, _plain_rate, _slow_count
+from .pauli_channel import pauli_table_sampler
 from .gatedata import GateData, _is_prime_dimension, _pauli_product, parse_pauli_product
 from .tableau._draws import measurement_outcome, outcome_generator, stock_getrandbits
 
@@ -70,15 +71,54 @@ def _own_generators() -> bool:
             and (kind is None or type(kind()) is np.random.MT19937))
 
 
-def noisy_shot(core):
+def _table_of(params, qudits: int, q: int):
+    """The bounds and powers of a noise gate with a table (NoiseTable of noisy_shot.hpp), or None if the older ways take it."""
+    try:
+        if params.get("pauli_probs") is not None:
+            sampler = pauli_table_sampler(params["pauli_probs"], q, qudits)
+            cumulative, powers, uniform = sampler.cumulative, sampler.exponents, sampler.uniform
+        elif qudits == 2:
+            p = np.asarray(params["prob_dist"], dtype=float).reshape(-1)
+            if p.size != q ** 4:
+                return None
+            np.random.RandomState(0).choice(p.size, p=p)        # raises for what isn't a distribution
+            cumulative = p.cumsum()
+            cumulative /= cumulative[-1]
+            powers, uniform = np.stack(np.unravel_index(np.arange(p.size), (q,) * 4), axis=1), False
+        else:
+            return None
+    except (KeyError, TypeError, ValueError):
+        return None
+    if len(cumulative) == 0:        # a table without entries still draws its number
+        cumulative, powers = np.zeros(1), np.zeros((1, 2 * qudits), np.int64)
+    # u < c for u = k / 2^53 is k < ceil(2^53 c).
+    bounds = np.ceil(np.ldexp(cumulative, 53)).astype(np.uint64)
+    padded = np.zeros((len(bounds), 4), np.uint32)
+    padded[:, :2 * qudits] = powers
+    return bounds.tobytes(), padded.tobytes(), bool(uniform)
+
+
+def noisy_records(core, objects=()):
     """
-    The records of one shot with noise, those of RESET too, as int64 in one row: the array that
-    `Program(circuit).sample_measurements(1, method="tableau")` gives, from the same draws. Python's `random` and NumPy's
-    global generator are left as that shot leaves them. None, with nothing drawn, where the older ways have to run.
+    One shot with noise, by the draws of a tableau shot: `row()` is the array that
+    `Program(circuit).sample_measurements(1, method="tableau")` gives, `arrays()` and `results(...)` have the qudits and flags.
+    Python's `random` and NumPy's global generator are left as that shot leaves them. The object keeps the errors, so a
+    `LazyTableau` with it as `records` makes the tableau at the end of the shot when that is read. `objects` are those of the
+    HeldCircuit, for noise with a table. None, with nothing drawn, where the older ways have to run.
     """
     if not _is_prime_dimension(core.dimension) or not _own_generators():
         return None
-    return core.noisy_shot(_PYTHON_STATE, _NUMPY_STATE, _backend.native_isa())
+    tables = []
+    if objects:
+        tables = [None] * len(objects)
+        for slot, qudits in core.tables():
+            tables[slot] = _table_of(objects[slot], qudits, core.dimension)
+    return core.noisy_shot(_PYTHON_STATE, _NUMPY_STATE, tables, _backend.native_isa())
+
+
+def noisy_shot(core, objects=()):
+    records = noisy_records(core, objects)
+    return None if records is None else records.row()
 
 
 @lru_cache(maxsize=64)

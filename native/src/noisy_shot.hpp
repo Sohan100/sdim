@@ -7,6 +7,7 @@
 
 #include <bit>
 #include <cstdint>
+#include <memory>
 #include <vector>
 
 namespace sdim_native {
@@ -45,9 +46,9 @@ public:
         return a << 26 | b;
     }
     // Reads fractions until one is below `bound`, or not below it with kAbove, but at most `most`. Returns how many weren't. The
-    // one that is has been read too.
+    // one that is has been read too, and goes into `hit`.
     template <bool kAbove>
-    std::int64_t skip(std::uint64_t bound, std::int64_t most);
+    std::int64_t skip(std::uint64_t bound, std::int64_t most, std::uint64_t& hit);
     // random.Random._randbelow for n in [1, 2^64).
     std::uint64_t below(std::uint64_t n) {
         const int bits = std::bit_width(n);
@@ -57,8 +58,9 @@ public:
             if (v < n) return v;
         }
     }
-    // numpy.random.randint(0, n) for n in [2, 2^31), as RandomState draws it.
+    // numpy.random.randint(0, n) for n in [1, 2^31), as RandomState draws it.
     std::uint32_t masked(std::uint32_t n) {
+        if (n == 1) return 0;
         const std::uint32_t mask = ~std::uint32_t{0} >> std::countl_zero(n - 1);
         while (true) {
             const std::uint32_t v = extra() & mask;
@@ -92,6 +94,26 @@ struct ShotError {
     std::uint32_t x[2], z[2];
 };
 
+// What a shot leaves. With the errors it can run again without a draw, for the tableau at its end.
+struct CoreRecords {
+    struct Error {
+        std::int64_t gate;      // which noise gate of the circuit in order, loops counted
+        ShotError error;
+    };
+    std::shared_ptr<const CircuitCore> core;
+    std::vector<std::int64_t> values;           // with those of RESET, in order
+    std::vector<std::uint8_t> deterministic;    // for each value
+    std::vector<Error> errors;                  // in order
+};
+
+// A table of Paulis of a noise gate. Entry i is the error for a fraction in [bounds[i - 1], bounds[i]), and its powers of
+// x1, z1, x2, z2 are at 4 i. With `uniform` these are 0 or 1, and a 1 stands for a power drawn from 1 .. q - 1.
+struct NoiseTable {
+    std::vector<std::uint64_t> bounds;
+    std::vector<std::uint32_t> powers;
+    bool uniform = false;
+};
+
 // Where a shot reads its numbers. This one makes the draws of the tableau in sdim/tableau/tableau_gates.py, N1 and outcomes
 // from Python's generator and N2 from NumPy's. Another class with these functions can take its place in noisy_records, such as
 // one that jumps from error to error.
@@ -109,9 +131,14 @@ public:
     }
     // What a kind of noise gate needs.
     struct Rate {
-        std::uint64_t bound;
-        char channel;           // of an N1, or 0 for an N2
+        std::uint64_t bound = 0;
+        char channel = 0;       // of an N1 without a table
+        bool two = false;
+        const NoiseTable* table = nullptr;
     };
+    // The tables of the kinds with channel 't', by their slots. They have to outlive the shot.
+    void set_tables(const std::vector<NoiseTable>& tables) { tables_ = &tables; }
+    bool knows(const CoreKind& kind) const;
     Rate rate(const CoreKind& kind) const;
     // How many of the next `gates` noise gates pass without an error before one has one.
     std::int64_t skip(const Rate& rate, std::int64_t gates);
@@ -119,12 +146,15 @@ public:
     std::uint32_t outcome(std::uint32_t q) { return static_cast<std::uint32_t>(python.below(q)); }
 
 private:
+    ShotError from_table(const Rate& rate, std::uint32_t q);
     Twister python, numpy;
+    const std::vector<NoiseTable>* tables_ = nullptr;
+    std::uint64_t hit_ = 0;             // the fraction of the last error
 };
 
-// The records, with those of RESET, in order. False, with nothing drawn, for a circuit that the other ways have to take.
+// The shot of out.core. False, with nothing drawn, for a circuit that the other ways have to take.
 template <class Draws>
-bool noisy_records(const CircuitCore& core, Isa isa, Draws& draws, std::vector<std::uint32_t>& records);
-extern template bool noisy_records<ShotDraws>(const CircuitCore&, Isa, ShotDraws&, std::vector<std::uint32_t>&);
+bool noisy_records(Isa isa, Draws& draws, CoreRecords& out);
+extern template bool noisy_records<ShotDraws>(Isa, ShotDraws&, CoreRecords&);
 
 }  // namespace sdim_native

@@ -292,7 +292,8 @@ namespace {
 class Lister {
 public:
     Lister(const CircuitCore& core, CoreList what, I64 most, CoreRuns& out)
-        : c_(core), frames_(what == CoreList::frames), noise_(what != CoreList::gates), most_(most), out_(out) {}
+        : c_(core), frames_(what == CoreList::frames), noise_(what != CoreList::gates),
+          paulis_(what == CoreList::gates || what == CoreList::all), most_(most), out_(out) {}
 
     bool list(I64 first, I64 end) {
         std::size_t begin = out_.runs.size();       // a run of detectors stays in its round
@@ -319,8 +320,8 @@ public:
             }
             const bool noise = gate == kCoreN1 || gate == kCoreN2;
             if (gate == kCoreOutput || gate == kCoreDecision) continue;     // annotations
-            if (size && ((gate > kCoreMul && gate != kMeasureReset) || (noise_ && noise && kind.channel == 't'))) return false;
-            if (gate == kCoreTick || gate == 0 || size == 0 || (noise_ ? gate <= 4 : noise)) continue;
+            if (size && ((gate > kCoreMul && gate != kMeasureReset) || (frames_ && noise && kind.channel == 't'))) return false;
+            if (gate == kCoreTick || gate == 0 || size == 0 || (noise && !noise_) || (gate <= 4 && !paulis_)) continue;
             out_.runs.push_back({gate, c_.kind_of(row), c_.words() + from, size / core_step(kind.shape), row});
         }
         return static_cast<I64>(out_.runs.size()) <= most_;
@@ -353,7 +354,7 @@ private:
     }
 
     const CircuitCore& c_;
-    bool frames_, noise_;
+    bool frames_, noise_, paulis_;
     I64 most_;
     CoreRuns& out_;
 };

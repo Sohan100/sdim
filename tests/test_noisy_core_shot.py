@@ -5,8 +5,11 @@ import numpy as np
 import pytest
 
 from sdim import Circuit, Program, _backend
-from sdim._circuit_core import core_of_text, held_of, new_core, noisy_shot
+from sdim._circuit_core import core_of_text, held_of, new_core, noisy_records, noisy_shot
+from sdim.program import MeasurementResult, _fast_result_class
 from sdim.stim_io import from_stim
+from sdim.tableau.tableau_prime import PendingIdentity
+from sdim.tableau.tableau_runner import LazyTableau
 
 pytestmark = pytest.mark.skipif(not _backend.native_available(), reason="needs the extension")
 
@@ -23,19 +26,60 @@ def seed(value):
     np.random.seed(value)
 
 
-def compare(circuit, core, seeds):
+def tableau_of(core, records):
+    lazy = LazyTableau.after(PendingIdentity(core.num_qudits, core.dimension))
+    lazy.records = records
+    return lazy.materialize()
+
+
+def bytes_of(tableau):
+    return [(key, value.dtype, value.shape, value.tobytes()) if isinstance(value, np.ndarray) else (key, value)
+            for key, value in tableau.__getstate__().items()]
+
+
+def compare(circuit, core, seeds, objects=()):
+    """The row, the tableau, the results and both generators. The first shot's tableau is read after the other shots."""
+    kept = []
     for value in seeds:
         seed(value)
-        want = Program(circuit).sample_measurements(1, method="tableau")
+        program = Program(circuit)
+        want = program.sample_measurements(1, method="tableau")
         after = states()
         seed(value)
-        got = noisy_shot(core)
-        assert got is not None
+        records = noisy_records(core, objects)
+        assert records is not None
+        got = records.row()
+        assert got.dtype == want.dtype and got.shape == want.shape
         np.testing.assert_array_equal(got, want)
         assert states() == after
+        groups = [[] for _ in range(core.num_qudits)]
+        records.results(MeasurementResult, _fast_result_class(MeasurementResult), groups, False)
+        assert groups == program.measurement_results
+        kept.append((records, bytes_of(program.stabilizer_tableau)))
+        assert states() == after
+    for records, want in kept:
+        for _ in range(2):
+            assert bytes_of(tableau_of(core, records)) == want
 
 
-def random_circuit(rng, q, n, size):
+def add_table(c, rng, q, a, b):
+    kind = rng.randrange(6 if q < 4 else 5)
+    if kind == 0:
+        c.add_gate("N1", a, pauli_probs={(1, 0): 0.2, (q - 1, 1): 0.3, (0, 1): 0.1})
+    elif kind == 1:
+        c.add_gate("N2", a, b, pauli_probs={(1, 0, 0, q - 1): 0.4, (0, 0, 1, 1): 0.3})
+    elif kind == 2:
+        c.add_gate("N1", a, pauli_probs={"X*": 0.4, "Z*": 0.3})
+    elif kind == 3:
+        c.add_gate("N2", a, b, pauli_probs={"X*,Z*": 0.4, "Z*,X*": 0.2, "X*Z*,X*": 0.1} if q > 2 else {"X*,Z*": 0.4})
+    elif kind == 4:
+        c.add_gate("N1", a, pauli_probs={(1, 0): 1.0} if rng.random() < 0.5 else {})
+    else:
+        dist = [rng.random() for _ in range(q ** 4)]
+        c.add_gate("N2", a, b, prob_dist=[x / sum(dist) for x in dist])
+
+
+def random_circuit(rng, q, n, size, tables=False):
     """Gates, noise and measurements in any order, so that outcomes come behind errors and records depend on them."""
     c = Circuit(n, q)
     rates = 0.0, 0.03, 0.3, 0.75, 1.0
@@ -46,6 +90,8 @@ def random_circuit(rng, q, n, size):
             c.add_gate(rng.choice(["H", "H_INV", "P", "P_INV", "X", "Z", "X_INV", "Z_INV"]), a)
         elif kind < 4:
             c.add_gate(rng.choice(["CNOT", "CNOT_INV", "CZ", "CZ_INV", "SWAP"]), a, b)
+        elif kind == 4 and tables:
+            add_table(c, rng, q, a, b)
         elif kind == 4:
             c.add_gate("N1", a, prob=rng.choice(rates), noise_channel=rng.choice("dfp"))
         elif kind == 5:
@@ -68,6 +114,15 @@ def test_random_circuits_give_the_rows_and_generators_of_today(q):
 
 
 @pytest.mark.parametrize("q", PRIMES)
+def test_noise_with_tables(q):
+    rng = random.Random(q + 1)
+    for k in range(40):
+        circuit = random_circuit(rng, q, rng.choice([2, 3, 6]), rng.choice([10, 60, 200]), True)
+        held = held_of(circuit)
+        compare(circuit, held.core, [k, k + 1000], held.objects)
+
+
+@pytest.mark.parametrize("q", PRIMES)
 def test_a_record_that_depends_on_a_random_outcome_behind_an_error(q):
     circuit = Circuit(2, q)
     circuit.add_gate("H", 0)
@@ -78,6 +133,22 @@ def test_a_record_that_depends_on_a_random_outcome_behind_an_error(q):
     circuit.add_gate("M", 1)
     circuit.add_gate("M", 0)
     compare(circuit, held_of(circuit).core, range(20))
+
+
+def test_the_tableau_after_the_circuit_has_changed():
+    circuit = random_circuit(random.Random(8), 3, 4, 100)
+    held = held_of(circuit)
+    seed(3)
+    program = Program(circuit)
+    program.sample_measurements(1, method="tableau")
+    want = bytes_of(program.stabilizer_tableau)
+    seed(3)
+    records = noisy_records(held.core)
+    core, rows = held.core, held.core.rows()
+    core.append_row(5, 1, [0], "", 0.0, 0, 0, -1, -1, False, "")
+    core.append_row(16, 1, [1, 2], "", 0.0, 0, 0, -1, -1, False, "")
+    assert core.rows() > rows
+    assert bytes_of(tableau_of(core, records)) == want
 
 
 def test_surface_code():
@@ -131,8 +202,12 @@ def test_circuits_of_the_older_ways_draw_nothing():
     circuit = Circuit(2, 3)
     circuit.add_gate("N1", 0, pauli_probs={(1, 0): 0.5})
     circuit.add_gate("M", 0)
+    held = held_of(circuit)
     seed(1)
     before = states()
-    assert noisy_shot(held_of(circuit).core) is None
+    assert noisy_shot(held.core) is None            # without the table
     assert noisy_shot(new_core(2, 6)) is None
+    for params in ({"pauli_probs": {(1, 0): 1.5}}, {"pauli_probs": {(3, 0, 1): 0.5}}, {"prob_dist": [1.0]}):
+        held.objects[0] = params
+        assert noisy_shot(held.core, held.objects) is None
     assert states() == before

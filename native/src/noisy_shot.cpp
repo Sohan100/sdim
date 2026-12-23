@@ -67,9 +67,8 @@ void Twister::advance() {
 }
 
 template <bool kAbove>
-I64 Twister::skip(U64 bound, I64 most) {
+I64 Twister::skip(U64 bound, I64 most, U64& hit) {
     constexpr int kPairs = 16;
-    const auto hit = [&](U64 v) { return kAbove ? v >= bound : v < bound; };
     // A fraction whose first word is on the wrong side of this isn't one.
     const auto high = static_cast<U32>((kAbove || bound == 0 ? bound : bound - 1) >> 26);
     I64 passed = 0;
@@ -86,25 +85,57 @@ I64 Twister::skip(U64 bound, I64 most) {
         }
         // One by one, up to the end of these pairs.
         for (I64 end = std::min<I64>(most, passed + kPairs); passed < end; ++passed) {
-            if (hit(fraction())) return passed;
+            const U64 v = fraction();
+            if (kAbove ? v >= bound : v < bound) {
+                hit = v;
+                return passed;
+            }
         }
     }
     return passed;
 }
 
+bool ShotDraws::knows(const CoreKind& kind) const {
+    if (kind.channel != 't') return true;
+    return tables_ && kind.slot >= 0 && static_cast<std::size_t>(kind.slot) < tables_->size() &&
+           !(*tables_)[static_cast<std::size_t>(kind.slot)].bounds.empty();
+}
+
 ShotDraws::Rate ShotDraws::rate(const CoreKind& kind) const {
+    const bool two = kind.gate == kCoreN2;
+    if (kind.channel == 't') {
+        const NoiseTable& table = tables_->at(static_cast<std::size_t>(kind.slot));
+        return {table.bounds.back(), '\0', two, &table};
+    }
     // u < t for u = k / 2^53 is k < ceil(2^53 t). Python's N1 has an error for u >= 1.0 - p and N2 for u < p. The product is
     // exact, since it only changes the exponent.
-    const double t = kind.gate == kCoreN1 ? 1.0 - kind.p : kind.p;
-    return {static_cast<U64>(std::ceil(std::ldexp(std::clamp(t, 0.0, 1.0), 53))), kind.gate == kCoreN1 ? kind.channel : '\0'};
+    const double t = two ? kind.p : 1.0 - kind.p;
+    return {static_cast<U64>(std::ceil(std::ldexp(std::clamp(t, 0.0, 1.0), 53))), two ? '\0' : kind.channel, two, nullptr};
 }
 
 I64 ShotDraws::skip(const Rate& rate, I64 gates) {
-    if (rate.channel) return python.skip<true>(rate.bound, gates);
-    return numpy.skip<false>(rate.bound, gates);
+    if (rate.channel) return python.skip<true>(rate.bound, gates, hit_);
+    return (rate.two ? numpy : python).skip<false>(rate.bound, gates, hit_);
+}
+
+ShotError ShotDraws::from_table(const Rate& rate, U32 q) {
+    const NoiseTable& t = *rate.table;
+    const auto entry = std::upper_bound(t.bounds.begin(), t.bounds.end(), hit_) - t.bounds.begin();
+    const U32* const powers = t.powers.data() + 4 * entry;
+    const auto power = [&](int i) -> U32 {
+        if (!t.uniform || !powers[i]) return powers[i];
+        return 1 + (rate.two ? numpy.masked(q - 1) : static_cast<U32>(python.below(q - 1)));
+    };
+    ShotError e{};
+    for (int i = 0; i < (rate.two ? 2 : 1); ++i) {
+        e.x[i] = power(2 * i);
+        e.z[i] = power(2 * i + 1);
+    }
+    return e;
 }
 
 ShotError ShotDraws::error(const Rate& rate, U32 q) {
+    if (rate.table) return from_table(rate, q);
     ShotError e{};
     if (rate.channel == 'd') {
         const U64 v = 1 + python.below(U64{q} * q - 1);
@@ -151,10 +182,11 @@ class Errors final : public OutcomeSource {
     using T = typename R::T;
 
 public:
-    Errors(const CircuitCore& core, const std::vector<CoreRun>& runs, Draws& draws)
-        : kinds_(core.kinds()), runs_(runs), draws_(draws), r_{static_cast<U32>(core.dimension())},
+    Errors(const CircuitCore& core, const std::vector<CoreRun>& runs, Draws& draws, CoreRecords& out)
+        : kinds_(core.kinds()), runs_(runs), draws_(draws), out_(out), r_{static_cast<U32>(core.dimension())},
           f_(static_cast<std::size_t>(2 * core.qudits())), rates_(kinds_.size()) {
         shifts_.reserve(static_cast<std::size_t>(core.totals().records));
+        out_.deterministic.assign(static_cast<std::size_t>(core.totals().records), 1);
         for (std::size_t k = 0; k < kinds_.size(); ++k) {
             if (kinds_[k].gate == kCoreN1 || kinds_[k].gate == kCoreN2) rates_[k] = draws.rate(kinds_[k]);
         }
@@ -162,14 +194,16 @@ public:
 
     U32 outcome(I64 record) override {
         go(record);
+        out_.deterministic.at(static_cast<std::size_t>(record)) = 0;
         return r_.add(static_cast<T>(draws_.outcome(r_.q)), r_.minus(static_cast<T>(shifts_.back())));
     }
 
     // The records of the shot from those of the noiseless run.
-    void finish(std::vector<U32>& records) {
+    void finish(const std::vector<U32>& noiseless) {
         go(-1);
-        if (records.size() != shifts_.size()) throw std::logic_error("the runs have different records");
-        for (std::size_t i = 0; i < records.size(); ++i) records[i] = r_.add(static_cast<T>(records[i]), shifts_[i]);
+        if (noiseless.size() != shifts_.size() || noiseless.size() != out_.deterministic.size()) throw std::logic_error("the runs have different records");
+        out_.values.resize(noiseless.size());
+        for (std::size_t i = 0; i < noiseless.size(); ++i) out_.values[i] = r_.add(static_cast<T>(noiseless[i]), shifts_[i]);
     }
 
 private:
@@ -230,47 +264,57 @@ private:
         const int size = run.gate == kCoreN2 ? 2 : 1;
         for (I64 k = 0; (k += draws_.skip(rate, run.count - k)) < run.count; ++k) {
             const ShotError e = draws_.error(rate, r_.q);
+            out_.errors.push_back({gates_ + k, e});
             for (int i = 0; i < size; ++i) {
                 T* const a = f_.data() + 2 * std::size_t(run.at[size * k + i]);
                 a[0] = r_.add(a[0], e.x[i]);
                 a[1] = r_.add(a[1], e.z[i]);
             }
         }
+        gates_ += run.count;
     }
 
     const std::vector<CoreKind>& kinds_;
     const std::vector<CoreRun>& runs_;
     Draws& draws_;
+    CoreRecords& out_;
     const R r_;
     std::vector<T> f_;                  // x and z of each qudit
     std::vector<typename Draws::Rate> rates_;
     std::vector<T> shifts_;             // of the records so far
     std::size_t run_ = 0;               // where it stands, a run and a record in it
     I64 k_ = 0;
+    I64 gates_ = 0;                     // noise gates before it
 };
 
 template <bool kQubits, class Draws>
-bool shot(const CircuitCore& core, const std::vector<CoreRun>& runs, Isa isa, Draws& draws, std::vector<U32>& records) {
+void shot(const std::vector<CoreRun>& runs, Isa isa, Draws& draws, CoreRecords& out) {
+    const CircuitCore& core = *out.core;
     I64 noise[2] = {};
     for (const CoreRun& run : runs) {
         if (run.gate == kCoreN1 || run.gate == kCoreN2) noise[run.gate == kCoreN2] += run.count;
     }
     draws.begin(noise[0], noise[1]);
-    Errors<Draws, kQubits> errors(core, runs, draws);
-    if (!core_records(core, isa, errors, records)) throw std::logic_error("the noiseless run stopped");
-    errors.finish(records);
+    Errors<Draws, kQubits> errors(core, runs, draws, out);
+    std::vector<U32> noiseless;
+    if (!core_records(core, isa, errors, noiseless)) throw std::logic_error("the noiseless run stopped");
+    errors.finish(noiseless);
     draws.end();
-    return true;
 }
 
 }  // namespace
 
 template <class Draws>
-bool noisy_records(const CircuitCore& core, Isa isa, Draws& draws, std::vector<U32>& records) {
+bool noisy_records(Isa isa, Draws& draws, CoreRecords& out) {
     CoreRuns listed;
-    if (!list_runs(core, CoreList::noise, kMostRuns, listed)) return false;
-    return core.dimension() == 2 ? shot<true>(core, listed.runs, isa, draws, records) : shot<false>(core, listed.runs, isa, draws, records);
+    if (!list_runs(*out.core, CoreList::noise, kMostRuns, listed)) return false;
+    for (const CoreKind& kind : out.core->kinds()) {
+        if ((kind.gate == kCoreN1 || kind.gate == kCoreN2) && !draws.knows(kind)) return false;
+    }
+    if (out.core->dimension() == 2) shot<true>(listed.runs, isa, draws, out);
+    else shot<false>(listed.runs, isa, draws, out);
+    return true;
 }
-template bool noisy_records<ShotDraws>(const CircuitCore&, Isa, ShotDraws&, std::vector<U32>&);
+template bool noisy_records<ShotDraws>(Isa, ShotDraws&, CoreRecords&);
 
 }  // namespace sdim_native
