@@ -92,11 +92,12 @@ def test_named(q, word, backend):
         assert_methods(c, [expected], tableau_type)
 
 
-@pytest.mark.parametrize("tableau_type,weyl", ((None, True), (ExtendedTableau, False)))
+@pytest.mark.parametrize("tableau_type,weyl", ((None, None), (WeylTableau, True), (ExtendedTableau, False)))
 @pytest.mark.parametrize("q", (3, 5) + COMPOSITE)
 def test_every_short_word(q, tableau_type, weyl):
     """Every word over H, P and P_INV of up to 6 gates whose outcome is certain."""
-    weyl = weyl and not _statevector._is_prime(q)
+    if weyl is None:        # the class that Program makes by default
+        weyl = not _statevector._is_prime(q)
     found = 0
     for length in range(1, 7):
         for word in itertools.product(("H", "P", "P_INV"), repeat=length):
