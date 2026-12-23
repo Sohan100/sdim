@@ -788,8 +788,8 @@ private:
             case Name::output: {
                 spaces();
                 const char* const first = p_;
-                while (p_ != end_ && *p_ > ' ' && *p_ < 0x7f && *p_ != '#') ++p_;
-                if (p_ == first || tag >= 0 || q_ != 2) throw Leave{};
+                while (p_ != end_ && *p_ > ' ' && *p_ < 0x7f && *p_ != '#' && *p_ != '{' && *p_ != '}') ++p_;
+                if (p_ == first || (p_ != end_ && (*p_ == '{' || *p_ == '}')) || tag >= 0 || q_ != 2) throw Leave{};
                 const I32 register_name = c_.tag_index({first, static_cast<std::size_t>(p_ - first)});
                 qudits();
                 return c_.append(kind(kCoreOutput, CoreShape::qudits, register_name), words_.data(), static_cast<I64>(words_.size()));

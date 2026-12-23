@@ -376,3 +376,41 @@ def test_a_long_loop_around_nothing_takes_no_time():
     core.append(5, [0])
     assert core.operations() == [(5, 0, None, "", 0.0, [], [])]
     assert HeldCircuit(core).core.totals()[0] == 1
+
+
+def test_a_held_circuit_has_its_own_params():
+    table, array = {"X": 0.1, "Z": 0.2}, np.full(81, 1 / 81)
+    c = Circuit(2, 3)
+    c.add_gate("N1", 0, prob=np.float64(0.1), noise_channel="d")
+    c.add_gate("N1", 0, pauli_probs=table)
+    c.add_gate("N2", 0, 1, prob_dist=array)
+    c.add_gate("M", [0, 1])
+    held = held_of(c)
+    want = pickle.dumps(circuit_of(held))
+    held = held_of(c)
+    for op in c.operations[:3]:
+        for name, value in op.params.items():
+            if isinstance(value, dict):
+                value["X"] = 0.7
+            elif isinstance(value, np.ndarray):
+                value[:] = 0
+                value[0] = 1
+            elif name == "prob":
+                op.params[name] = np.float64(0.3)
+    assert pickle.dumps(circuit_of(held)) == want
+
+
+def test_params_that_change_between_two_calls():
+    held = held_of(Circuit(2, 3))
+    params = {"prob": np.float64(0.1), "noise_channel": "d"}
+    names = held.gate_data, "N1", held.gate_data.get_gate_name(17)
+    assert held.append(([0], None, 17, 1, params, *names)) and held.append(([1], None, 17, 1, params, *names))
+    assert len(held.objects) == 1
+    params["prob"] = np.float64(0.3)
+    assert held.append(([0], None, 17, 1, params, *names))
+    assert [op.params["prob"] for op in circuit_of(held).operations] == [0.1, 0.1, 0.3]
+
+
+def test_a_register_name_ends_at_a_brace():
+    for text in "OUTPUT_QUBITS out{ ", "OUTPUT_QUBITS out{ 0", "OUTPUT_QUBITS a} 0", "OUTPUT_QUBITS out {":
+        assert core_of_text("M 0\n" + text) is None

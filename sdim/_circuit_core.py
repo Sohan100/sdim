@@ -250,6 +250,41 @@ def _same(a, b) -> bool:
     return type(a) in (int, str) and a == b
 
 
+def _copied(value, copies: dict):
+    """
+    A copy of params with the tables and arrays in them, so that a later change of `value` doesn't reach it. `copies` has the
+    copies of a circuit by the id of what was copied, which it also holds. The same object then gives the same copy again, as
+    long as it hasn't changed.
+    """
+    kind = type(value)
+    if kind not in (dict, list, tuple, np.ndarray):
+        return value
+    known = copies.get(id(value))
+    if known is not None and _unchanged(*known):
+        return known[1]
+    if kind is dict:
+        made = {key: _copied(x, copies) for key, x in value.items()}
+    elif kind is np.ndarray:
+        made = value.copy(order="K")
+        made.flags.writeable = value.flags.writeable
+    else:
+        made = kind([_copied(x, copies) for x in value])
+    copies[id(value)] = value, made
+    return made
+
+
+def _unchanged(value, made) -> bool:
+    if type(value) is not type(made):
+        return False
+    if type(value) is dict:
+        return len(value) == len(made) and all(a is b and _unchanged(x, y) for (a, x), (b, y) in zip(value.items(), made.items()))
+    if type(value) in (list, tuple):
+        return len(value) == len(made) and all(map(_unchanged, value, made))
+    if type(value) is np.ndarray:
+        return value.dtype == made.dtype and value.shape == made.shape and value.tobytes() == made.tobytes()
+    return value is made
+
+
 class _Part:
     """
     Rows whose instructions belong to several circuits. `instructions` makes them once, for whichever circuit reads its list
@@ -330,13 +365,13 @@ class HeldCircuit:
 
     Appends, joins and copies take the lock. An engine runs `core`, which doesn't change under it.
     """
-    __slots__ = ("core", "gate_data", "heads", "objects", "nodes", "covered", "lock", "_slots", "_head_slots", "_joined")
+    __slots__ = ("core", "gate_data", "heads", "objects", "nodes", "covered", "lock", "_slots", "_copies", "_head_slots", "_joined")
 
     def __init__(self, core, gate_data=None):
         self.core = core
         self.gate_data = gate_data or GateData(core.dimension)
         self.heads, self.objects, self.nodes, self.covered, self.lock = [], [], [], 0, RLock()
-        self._slots, self._head_slots, self._joined = {}, {}, {}
+        self._slots, self._copies, self._head_slots, self._joined = {}, {}, {}, {}
 
     def append(self, block) -> bool:
         """
@@ -373,6 +408,7 @@ class HeldCircuit:
         shape, words, channel, p, factor, inverse, tag = row
         slot = -1
         if channel == "t" or not _same(params, _params_of(gate_id, shape, words, channel, p, factor, tag, self.core.dimension)):
+            params = _copied(params, self._copies)
             slot = self._slots.get(id(params), len(self.objects))
             if slot == len(self.objects):
                 self.objects.append(params)
@@ -405,7 +441,8 @@ class HeldCircuit:
             nodes = self.share()
             made = HeldCircuit(self.core.copy(), self.gate_data)
             made.heads, made.objects, made.nodes, made.covered = self.heads[:], self.objects[:], list(nodes), self.covered
-            made._slots, made._head_slots, made._joined = self._slots.copy(), self._head_slots.copy(), self._joined.copy()
+            made._slots, made._copies = self._slots.copy(), self._copies.copy()
+            made._head_slots, made._joined = self._head_slots.copy(), self._joined.copy()
         return made
 
     def join(self, other: "HeldCircuit", times: int = 1) -> None:
