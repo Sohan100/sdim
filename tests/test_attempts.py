@@ -9,6 +9,8 @@ test, and chi-square tests at significance 1e-6.
 
 from __future__ import annotations
 
+import sys
+import threading
 import functools
 import json
 import math
@@ -543,3 +545,31 @@ def test_digest_is_of_the_circuit_as_compiled(d, listed):
         change(c)
         assert prog.text_sha256 == prog.text_sha256 == want
         assert hashlib.sha256(_circuit_text(c).encode()).hexdigest() != want
+
+
+def test_threads_that_make_the_first_read_get_the_same_answer():
+    """The circuit of a compiled object is built at the first read, which several threads can make at once."""
+    c = Circuit(2, 3)
+    for op in (("H", 0), ("T", 0), ("CNOT", 0, 1), ("M", 1)):
+        c.add_gate(*op)
+    c.add_gate("DETECTOR", expr="rec[-1] - rec[-1]")
+    interval = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)
+    try:
+        for _ in range(300):
+            program, barrier, out = compile_attempts(c, [0]), threading.Barrier(8), []
+
+            def read():
+                barrier.wait()
+                try:
+                    out.append(program.text_sha256)
+                except Exception as error:
+                    out.append(error)
+            threads = [threading.Thread(target=read) for _ in range(8)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+            assert len(out) == 8 and len(set(out)) == 1, out
+    finally:
+        sys.setswitchinterval(interval)

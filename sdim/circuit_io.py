@@ -737,14 +737,15 @@ class Snapshot:
 
     def circuit(self) -> Circuit:
         """The circuit, the same object every time. Callers only read it."""
+        parts = self._parts             # before the test: another thread sets it to None after `_circuit`
         if self._circuit is None:
             made = Circuit(self.num_qudits, self.dimension, [], self._gate_data)
-            parts = self._parts
             if type(parts) is _OperationStore:
                 made.__dict__["operations"] = parts
             else:
                 made.operations = self._instructions(*parts)
-            self._circuit, self._parts = made, None
+            self._circuit = made
+            self._parts = None
         return self._circuit
 
     @staticmethod
