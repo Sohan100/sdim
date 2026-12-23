@@ -196,6 +196,27 @@ def test_small_calls_use_one_thread(monkeypatch):
     assert asked == [1, 4]
 
 
+def test_a_tile_that_an_earlier_call_began_is_no_new_work(monkeypatch):
+    """A call for the rest of a tile and a part of the next draws one tile, so it starts threads only if one is worth them."""
+    import sdim.dem
+    from sdim._poisson_kernel import _SERIAL_NS
+    asked = []
+    run = sdim.dem._run_tasks
+    monkeypatch.setattr(sdim.dem, "_run_tasks", lambda task, n, threads: (asked.append(threads), run(task, n, threads)))
+    dem = vectors.mixed_model(2)
+    want = EventStream(dem, 1).rows(4 * 1024 + 100)
+    for bit_packed in (False, True):
+        stream = EventStream(dem, 1)
+        stream.packed(0, 4)
+        stream._tile_ns = 0.7 * _SERIAL_NS
+        parts = [stream.sample(100, np.uint8, bit_packed, 4)]
+        del asked[:]
+        parts += [stream.sample(n, np.uint8, bit_packed, 4) for n in (1024, 1024, 2048)]
+        assert [k > 1 for k in asked] == [False, False, True]
+        if not bit_packed:
+            assert np.array_equal(np.concatenate([np.hstack(x) for x in parts]), want)
+
+
 def test_the_native_kernel_checks_its_arguments():
     if _native() is None:
         return

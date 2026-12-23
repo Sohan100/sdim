@@ -412,7 +412,7 @@ class EventStream:
         def task(lo, hi):
             self._draw(first + lo, hi - lo, flat[lo * size * self._stride:hi * size * self._stride])
 
-        self._share(task, n_tiles, 0, threads)
+        self._share(task, n_tiles, n_tiles * self._tile_cost(), threads)
         return out
 
     def _check(self, end: int) -> None:
@@ -420,20 +420,19 @@ class EventStream:
         if end * max(1, len(self.plan.blocks)) > rules.MAX_PAIRS:
             raise ValueError("the stream of this seed has no more shots")
 
-    def _share(self, task, n_tiles: int, more_ns: float, threads: int | None) -> None:
-        """
-        Runs task(lo, hi) for ranges of the tiles 0 .. n_tiles - 1, on as many threads as the work is worth. A tile takes
-        `more_ns` on top of its packed rows.
-        """
+    def _tile_cost(self) -> float:
+        """About the time to draw a tile, in ns: 0.05 for each byte, 20 for each block and 6 for each event."""
+        if self._tile_ns is None:
+            p = self.plan
+            events = p.shots * (float(p.mean[:, 2].sum()) + float(p.mean[:, 1].sum(dtype=float)) / 2 ** 64)
+            self._tile_ns = 0.05 * p.shots * self._stride * self._dtype.itemsize + 20 * len(p.blocks) + 6 * events
+        return self._tile_ns
+
+    def _share(self, task, n_tiles: int, work: float, threads: int | None) -> None:
+        """Runs task(lo, hi) for ranges of the tiles 0 .. n_tiles - 1, on as many threads as `work` ns are worth."""
         from .dem import _run_tasks
 
         threads = thread_count() if threads is None else threads
-        if self._tile_ns is None:
-            # About the time of a tile: 0.05 ns for each byte, 20 ns for each block and 6 ns for each event.
-            p = self.plan
-            events = p.shots * (float(p.mean[:, 2].sum()) + float(p.mean[:, 1].sum(dtype=float)) / 2 ** 64)
-            self._tile_ns = (0.05 * p.shots * self._stride * self._dtype.itemsize + 20 * len(p.blocks) + 6 * events)
-        work = n_tiles * (self._tile_ns + more_ns)
         threads = 1 if work < _SERIAL_NS else min(threads, int(work / _THREAD_NS))
         parts = min(n_tiles, 1 if threads <= 1 else 8 * threads)
         edges = [n_tiles * i // parts for i in range(parts + 1)] if parts else []
@@ -504,7 +503,9 @@ class EventStream:
                 self._rows.sample(first, max(0, (begin + lo) * size - first), min(shots, (begin + hi) * size - first),
                                   det, obs, *columns, bit_packed, write, self._isa)
 
-            self._share(task, n_tiles, _BYTE_NS * size * bytes_, threads)
+            # A tile that an earlier call began is kept, so only the other tiles are drawn.
+            drawn = n_tiles - (first % size > 0)
+            self._share(task, n_tiles, drawn * self._tile_cost() + _BYTE_NS * shots * bytes_, threads)
             self._next = stop
         return det, obs
 
