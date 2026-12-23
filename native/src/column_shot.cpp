@@ -394,7 +394,7 @@ private:
     // The bits of v at the set bits of m, moved together, and back.
     SDIM_INLINE static U64 gather(U64 v, U64 m) {
         U64 out = 0;
-#if defined(SDIM_COLUMN_X86)
+#if defined(SDIM_COLUMN_X86) && (defined(__GNUC__) || defined(__clang__))
         if constexpr (kBmi2) {
             __asm__("pextq %2, %1, %0" : "=r"(out) : "r"(v), "r"(m));
             return out;
@@ -405,7 +405,7 @@ private:
     }
     SDIM_INLINE static U64 scatter(U64 v, U64 m) {
         U64 out = 0;
-#if defined(SDIM_COLUMN_X86)
+#if defined(SDIM_COLUMN_X86) && (defined(__GNUC__) || defined(__clang__))
         if constexpr (kBmi2) {
             __asm__("pdepq %2, %1, %0" : "=r"(out) : "r"(v), "r"(m));
             return out;
@@ -651,7 +651,7 @@ void run_base(const FlatOps& ops, const std::uint8_t* live, const ColumnDraw& dr
               std::vector<std::uint8_t>& deterministic) {
     run<false>(ops, live, draw, values, deterministic);
 }
-#if defined(SDIM_COLUMN_X86)
+#if defined(SDIM_COLUMN_X86) && (defined(__GNUC__) || defined(__clang__))
 __attribute__((target("avx2,bmi,bmi2,popcnt,lzcnt")))
 void run_avx2(const FlatOps& ops, const std::uint8_t* live, const ColumnDraw& draw, std::vector<I64>& values,
               std::vector<std::uint8_t>& deterministic) {
@@ -706,7 +706,7 @@ std::vector<std::uint8_t> column_liveness(const FlatOps& ops) {
 void column_shot(const FlatOps& ops, const std::uint8_t* live, Isa isa, ColumnDraw draw, std::vector<I64>& values,
                  std::vector<std::uint8_t>& deterministic) {
     Run call = run_base;
-#ifdef SDIM_COLUMN_X86
+#if defined(SDIM_COLUMN_X86)
     if (isa == Isa::avx512) call = run_avx512;
     else if (isa == Isa::avx2) call = run_avx2;
 #endif

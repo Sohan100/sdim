@@ -1017,10 +1017,14 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
   the sign of each qudit operator and applies up to 64 random measurements in one pass over the state,
   two ideas of Nasrallah and Kholodov (arXiv 2612.28715). The state is never transposed. It holds for
   `Program.sample_measurements(1, method="tableau")` and `Program.simulate(shots=1)`. A shot of 20
-  random layers and a measurement of every qubit takes 5 ms at 1,000 qubits instead of 112 ms. The
+  random layers and a measurement of every qubit takes 4 ms at 1,000 qubits instead of 112 ms. The
   records and flags for a seed are unchanged. `stabilizer_tableau` is the same too, and is now made by
   a second run with the recorded outcomes when it is first read, so that read costs one shot of the
   old kind. `benchmarks/bench_tableau_large.py` compares the shot with Stim.
+- The same shots on three or more qudits of an odd prime dimension keep only the X exponents of each
+  qudit operator and its phase, with 2 bits per entry at q = 3, 2 bytes below 2^15 and 4 above. The
+  kernel is 4 to 180 times faster than before from 5 to 300 qudits at q = 3, 7, 65537 and 2147483629.
+  Records, flags and `stabilizer_tableau` for a seed are unchanged.
 - The first tableau shot of a circuit no longer makes an array row or a list entry per operation.
   `Program.sample_measurements(1, method="tableau")` and `Program.simulate(shots=1)` check the
   circuit's own arrays once and run on them in place, and `measurement_results` and

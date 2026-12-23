@@ -108,6 +108,7 @@ def test_a_shot_equals_the_other_loops(q, call, state):
 def state(request, monkeypatch):
     """Both states of a flat shot at q = 2, at every size."""
     monkeypatch.setattr(tableau_runner, "_COLUMN_QUDITS", request.param)
+    monkeypatch.setattr(tableau_runner, "_COLUMN_QUDITS_ODD", request.param)
 
 
 @pytest.mark.parametrize("q", [2, 3, 7])
@@ -259,7 +260,7 @@ def test_the_returned_array_and_results_are_the_callers_own(state):
 
 def flat_ops(circuit):
     native = _backend._native()
-    return native, native.flat_ops(_open_store(circuit), circuit.num_qudits, 2, program._records_needed_cached)
+    return native, native.flat_ops(_open_store(circuit), circuit.num_qudits, circuit.dimension, program._records_needed_cached)
 
 
 def arrays_of(shot, n):
@@ -288,6 +289,45 @@ def test_columns_give_the_records_of_the_rows_on_every_instruction_set(sizes, se
         replayed = native.BitsShot(n)
         native.flat_replay(got, replayed)
         assert all(a.tobytes() == b.tobytes() for a, b in zip(arrays_of(rows, n), arrays_of(replayed, n)))
+
+
+@pytest.mark.parametrize("q", [3, 5, 32749, 32771, 65537, 2147483629])
+def test_residues_give_the_records_of_the_dense_shot_on_every_instruction_set(q):
+    for seed in range(60):
+        rng = random.Random(seed)
+        n = rng.choice([1, 2, 3, 8, 15, 16, 17, 33, 65]) if seed else 513
+        c = random_circuit(q, seed, n, rng.choice([20, 3 * n, 8 * n]) if seed else 2 * n, measure=rng.choice([0.02, 0.3])
+                           ) if n > 1 else Circuit(1, q)
+        if n == 1:
+            for gate in ("H", "P", "M", "H_INV", "Z", "M_X", "P", "M", "RESET", "X", "M"):
+                c.add_gate(gate, 0)
+        native, ops = flat_ops(c)
+        dense = native.DenseShot(n, q)
+        random.seed(seed)
+        want = native.flat_shot(ops, dense, random.getrandbits)
+        after = random.getstate()
+        for isa in native.supported_isas():
+            random.seed(seed)
+            got = native.flat_column_shot(ops, random.getrandbits, isa)
+            assert random.getstate() == after
+            for a, b in zip(want.arrays(), got.arrays()):
+                assert a.dtype == b.dtype and a.tolist() == b.tolist(), (seed, isa)
+        if n <= 65:
+            replayed = native.DenseShot(n, q)
+            native.flat_replay(got, replayed)
+            assert all(a.tobytes() == b.tobytes() for a, b in zip(arrays_of(dense, n), arrays_of(replayed, n)))
+
+
+@pytest.mark.parametrize("q", [3, 65537])
+def test_more_qudits_than_the_dense_loop_takes(q):
+    def ghz():
+        c = Circuit(1100, q)
+        c.add_gate("H", 1090)
+        for k in (3, 700, 1099):
+            c.add_gate("CNOT", 1090, k)
+        c.add_gate("M", [3, 700, 5, 1090, 1099])
+        return c
+    same(run(ghz(), 4, "flat", "sample"), run(ghz(), 4, "runner", "sample"))
 
 
 def test_a_replay_refuses_the_records_of_another_shot():

@@ -1125,7 +1125,7 @@ struct DenseShot {
     I64 count = 0;
 
     DenseShot(I64 n, I64 d) {
-        if (n < 1 || n > 1024 || d < 3 || d >= (I64{1} << 31) || !(d & 1))
+        if (n < 1 || n >= (I64{1} << 20) || d < 3 || d >= (I64{1} << 31) || !(d & 1))
             throw nb::value_error("bad dense shot size or dimension");
         const I64 m = n * n;
         const size_t size = static_cast<size_t>(4 * m + 2 * n);
@@ -1466,21 +1466,23 @@ FlatRecords flat_shot(nb::object ops, Shot& shot, nb::handle getrandbits) {
     return out;
 }
 
-// The records of flat_shot at q = 2, with the same draws, from column_shot, which leaves no tableau.
+// The records of flat_shot, with the same draws, from column_shot or residue_shot, which leave no tableau.
 FlatRecords flat_column_shot(nb::object ops, nb::handle getrandbits, const std::string& isa) {
     FlatOps& flat = nb::cast<FlatOps&>(ops);
     Isa kind = best_isa();
     if (!isa.empty() && (!isa_from_name(isa, kind) || !isa_supported(kind))) throw nb::value_error("unknown instruction set");
-    if (flat.d != 2) throw nb::value_error("column shots need d = 2");
+    if (flat.d != 2 && !(flat.d & 1)) throw nb::value_error("column shots need a prime dimension");
     if (getrandbits.is_none()) throw nb::type_error("a flat shot needs getrandbits");
     if (flat.live.empty()) flat.live = column_liveness(flat);
     FlatRecords out{ops, &flat, {}, {}};
     out.values.reserve(static_cast<size_t>(flat.measurements));
     out.deterministic.reserve(static_cast<size_t>(flat.measurements));
-    Draw draw{nb::handle(), getrandbits.ptr()};
-    column_shot(flat, flat.live.data(), kind,
-                {[](void* self) { return static_cast<int>((*static_cast<Draw*>(self))(2)); }, &draw}, out.values,
-                out.deterministic);
+    struct Drawer { Draw draw; I64 d; } drawer{Draw{nb::handle(), getrandbits.ptr()}, flat.d};
+    const ColumnDraw draw{[](void* self) {
+        const auto* from = static_cast<const Drawer*>(self);
+        return static_cast<int>(from->draw(from->d));
+    }, &drawer};
+    (flat.d == 2 ? column_shot : residue_shot)(flat, flat.live.data(), kind, draw, out.values, out.deterministic);
     return out;
 }
 

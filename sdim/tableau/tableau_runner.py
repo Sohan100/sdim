@@ -798,9 +798,11 @@ class TableauRunner:
         return outcome
 
 
-# From this many qubits on, a shot of flat_shot runs on the signed columns of native/src/column_shot.cpp,
-# which give the same records and no tableau: that is replayed from the records when it is read.
+# From this many qudits on, at q = 2 and at odd q, a shot of flat_shot runs on the columns with phases of
+# native/src/column_shot.cpp and residue_shot.cpp, which give the same records and no tableau: that is
+# replayed from the records when it is read.
 _COLUMN_QUDITS = 64
+_COLUMN_QUDITS_ODD = 3
 
 
 def flat_operations(store, n: int, d: int, records_needed):
@@ -834,7 +836,10 @@ def flat_shot(store, initial, noise_on: bool, records_needed):
     """
     n, d = initial.num_qudits, initial.dimension
     if (not _NATIVE_RUN or not JIT_ENABLED or type(n) is not int or type(d) is not int or n < 1
-            or (not _BIT_ROWS if d == 2 else n > 1024)):
+            or (d == 2 and not _BIT_ROWS)):
+        return None
+    columns = n >= (_COLUMN_QUDITS if d == 2 else _COLUMN_QUDITS_ODD)
+    if d != 2 and n > 1024 and not columns:
         return None
     native = _backend._native()
     bits = stock_getrandbits(measurement_outcome)
@@ -843,7 +848,7 @@ def flat_shot(store, initial, noise_on: bool, records_needed):
     operations = flat_operations(store, n, d, records_needed)
     if operations is None or (noise_on and operations.noise) or not operations.measurements:
         return None
-    if d == 2 and n >= _COLUMN_QUDITS:
+    if columns:
         lazy = LazyTableau.identity(initial, None)
         if lazy is None:
             return None
@@ -876,7 +881,7 @@ class LazyTableau:
     arrays are ints or bools (which a deep copy keeps), so the made tableau is the deep copy.
 
     After a shot that left only its records, `shot` is None and `records` are those records: the
-    shot then runs again on a BitsShot when the tableau is read, with the recorded outcomes in place
+    shot then runs again on a BitsShot or DenseShot when the tableau is read, with the recorded outcomes in place
     of draws, and ends with the tableau of the shot that drew them.
     """
 
@@ -928,7 +933,7 @@ class LazyTableau:
         shot = self.shot
         if shot is None:
             native = _backend._native()
-            shot = native.BitsShot(n)
+            shot = native.BitsShot(n) if self.dimension == 2 else native.DenseShot(n, self.dimension)
             native.flat_replay(self.records, shot)
         arrays = dict(zip(_TABLEAU_ARRAYS, (np.empty((n, n), dtype=np.int64), np.empty((n, n), dtype=np.int64),
                                             np.empty(n, dtype=np.int64), np.empty((n, n), dtype=np.int64),
