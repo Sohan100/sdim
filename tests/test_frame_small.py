@@ -21,6 +21,9 @@ from sdim import Circuit, Program, _backend, _frame_forward
 DIMENSIONS = (2, 3, 5, 7, 65537, 2147483629)
 NATIVE = _backend._native() is not None
 native_only = pytest.mark.skipif(not NATIVE, reason="needs the extension")
+# The calls take their 64 bits from np.random.get_bit_generator, and sdim goes the longer way without it.
+GENERATOR = hasattr(np.random, "get_bit_generator")
+needs_generator = pytest.mark.skipif(not GENERATOR, reason="needs np.random.get_bit_generator, which NumPy has from 1.24 on")
 
 
 @pytest.fixture(autouse=True)
@@ -45,7 +48,7 @@ def calls(monkeypatch):
             counts["again"] += 1
             return made.again(*args)
 
-    monkeypatch.setattr(_frame_forward, "_small_calls", lambda: Counted())
+    monkeypatch.setattr(_frame_forward, "_small_calls", lambda: Counted() if made is not None else None)
     return counts
 
 
@@ -122,12 +125,24 @@ def test_every_type_and_packed_rows_are_those_of_the_longer_way(q):
 def test_a_new_circuit_takes_one_call(q, calls):
     program = Program(plain_circuit(q, 0))
     program.sample_detectors(1)
-    assert calls == {"first": 1, "again": 0}
+    assert calls == {"first": int(GENERATOR), "again": 0}
     program.sample_detectors(40)
-    assert calls == {"first": 1, "again": 1}
+    assert calls == {"first": int(GENERATOR), "again": int(GENERATOR)}
     program.circuits[0].add_gate("DETECTOR", expr="rec[-1]")
     before = program.sample_detectors(1)[0].shape[1]
-    assert before == 4 * 4 + 1 and calls["first"] == 2
+    assert before == 4 * 4 + 1 and calls["first"] == 2 * GENERATOR
+
+
+@native_only
+@pytest.mark.parametrize("q", DIMENSIONS)
+def test_the_rows_without_a_bit_generator_to_ask_for(q, monkeypatch):
+    """NumPy before 1.24 has no get_bit_generator."""
+    want = [call(plain_circuit(q, 7), 7, shots) for shots in (1, 9, 512)]
+    monkeypatch.setattr(_frame_forward, "_bit_generator", None)
+    monkeypatch.setattr(_frame_forward, "_made_calls", (None, None))
+    assert _frame_forward._small_calls() is None
+    for shots, rows in zip((1, 9, 512), want, strict=True):
+        assert same(call(plain_circuit(q, 7), 7, shots), rows)
 
 
 def test_outputs_above_the_size_of_the_pool():
@@ -274,7 +289,7 @@ def test_the_order_of_the_parameters_of_a_noise_gate_does_not_matter(calls):
         circuit.add_gate("M", 0)
         circuit.add_gate("DETECTOR", expr="rec[-1]")
         rows.append(call(circuit, 5, 60))
-    assert same(*rows) and rows[0][0].any() and calls["first"] == 2
+    assert same(*rows) and rows[0][0].any() and calls["first"] == 2 * GENERATOR
 
 
 @native_only
@@ -304,6 +319,7 @@ def test_a_kept_count_is_the_count_without_its_table():
 
 
 @native_only
+@needs_generator
 def test_arguments_that_cannot_be():
     calls = _frame_forward._small_calls()
     circuit = plain_circuit(2, 0)
@@ -325,7 +341,7 @@ def test_arguments_that_cannot_be():
 
 @native_only
 def test_nothing_is_left_behind():
-    """Neither the store, its readers and its lock, nor references to shared objects, also after an error."""
+    """Neither the store, its readers and its lock, nor references to shared objects."""
     circuit = plain_circuit(2, 0)
     store = circuit.__dict__["operations"]
     for _ in range(3):
@@ -345,6 +361,12 @@ def test_nothing_is_left_behind():
     del circuit, store, watched
     gc.collect()
     assert alive() is None
+
+
+@native_only
+@needs_generator
+def test_nothing_is_left_behind_after_an_error():
+    byte = np.dtype(np.uint8)
 
     def bad(*_):
         raise KeyError("rate")
@@ -386,6 +408,7 @@ def test_threads_with_circuits_of_their_own_and_one_shared():
         assert all(pool.map(run, range(8)))
 
 
+@needs_generator
 def test_another_bit_generator_of_numpy():
     """np.random.seed and set_bit_generator decide where a call takes its 64 bits from."""
     before = np.random.get_bit_generator()
