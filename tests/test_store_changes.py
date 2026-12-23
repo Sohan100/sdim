@@ -7,7 +7,10 @@ signal handler can.  Each circuit must have the calls of the one or the other or
 """
 import itertools
 import linecache
+import random
+import signal
 import sys
+import time
 
 import pytest
 
@@ -178,6 +181,12 @@ OPERATIONS = {
     "clear": (_clear, None, None),
 }
 HANDLERS = ("read", "copy", "join", "gate", "list", "arrays", "product")
+# The same with an exception of its own afterwards, and one that only raises.
+RAISING = ("raise", *[name + " raise" for name in HANDLERS])
+
+
+class _Stop(Exception):
+    """What a handler raises here."""
 
 
 def _at_line(number, act, work):
@@ -205,6 +214,8 @@ def _at_line(number, act, work):
 
 def _check(make, operation, handler, step=1, first=1):
     """The number of lines, and those before which `handler` gave a circuit other calls than it should have."""
+    raises = handler.endswith("raise")
+    handler = handler.removesuffix("raise").strip()
     work, result, after = OPERATIONS[operation]
     base, piece, late, gate = _calls(make()), _calls(_piece()), _calls(_late()), ()
     alone = make()
@@ -252,15 +263,22 @@ def _check(make, operation, handler, step=1, first=1):
                 circuit.operations
             elif handler == "product":
                 taken.append(circuit * 2)
-            elif type(store) is _OperationStore:
+            elif handler and type(store) is _OperationStore:
                 store.block_arrays()
-        line, made = _at_line(number, act, lambda: work(circuit))
+            if raises:
+                raise _Stop
+        try:
+            line, made = _at_line(number, act, lambda: work(circuit))
+            raised = False
+        except _Stop as error:
+            line, made, raised = _line_of(error), None, True
         if line is None:
             return number - 1, wrong
         now = _calls(circuit)
-        good = now in finals and _in_arrays(circuit, now)
+        # An exception comes out, and leaves the calls as they were before or after the operation.
+        good = (now in finals or raised and now == base + more) and raises == raised and _in_arrays(circuit, now)
         good = good and _calls(circuit * 2) == 2 * now and _calls(circuit) == now
-        if results is not None:
+        if results is not None and not raised:
             got = made if type(made) is int else _written_out(made) if type(made) is list else _calls(made)
             good = good and got in results and (type(made) is not Circuit or _in_arrays(made, got))
         if handler in ("copy", "product"):
@@ -272,6 +290,15 @@ def _check(make, operation, handler, step=1, first=1):
         if not good:
             wrong.append((number, line, len(base), len(now)))
         number += step
+
+
+def _line_of(error):
+    trace, line = error.__traceback__, None
+    while trace is not None:
+        if trace.tb_frame.f_code.co_filename == module.__file__:
+            line = f"{trace.tb_lineno} {linecache.getline(module.__file__, trace.tb_lineno).strip()[:100]}"
+        trace = trace.tb_next
+    return line or "?"
 
 
 def finals_of(base, piece, done):
@@ -291,6 +318,82 @@ def mode(request, monkeypatch):
         monkeypatch.setattr(module, "_append_known", module._no_append_known)
     monkeypatch.setattr(module, "_SMALL_CALLS", -1)
     return request.param
+
+
+@pytest.mark.parametrize("handler", RAISING)
+@pytest.mark.parametrize("operation", OPERATIONS)
+def test_an_exception_at_every_line_goes_out(mode, operation, handler):
+    names = list(CIRCUITS)
+    for k, name in enumerate(names):
+        lines, wrong = _check(CIRCUITS[name], operation, handler, 11, 1 + (3 * k + len(operation) + len(handler)) % 11)
+        assert not wrong, name
+
+
+@pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="needs setitimer")
+@pytest.mark.parametrize("operation", ["iadd", "imul"])
+def test_an_exception_of_a_signal_handler_goes_out(mode, operation):
+    text = "REPEAT 2 {\n" + "M 0\nDETECTOR rec[-1]\n" * 200 + "}\nM 0\n"
+    piece = from_stim("H 0\n" + "M 0\n" * 60)
+
+    def work(circuit):
+        if operation == "imul":
+            circuit *= 3
+        else:
+            circuit += piece
+
+    def handler(*_):
+        came[0] += 1
+        raise _Stop
+    came, raised, spread = [0], 0, random.Random(1)
+    after = 3 * 801 if operation == "imul" else 801 + 61
+    old = signal.signal(signal.SIGALRM, handler)
+    try:
+        for _ in range(300):
+            circuit = from_stim(text)
+            try:
+                signal.setitimer(signal.ITIMER_REAL, spread.uniform(1e-6, 2e-4))
+                work(circuit)
+                time.sleep(0.05)
+            except _Stop:
+                raised += 1
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            assert raised == came[0]
+            store = store_of(circuit)
+            assert len(store) in (801, after) and store.readers == 0
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, old)
+
+
+def test_a_read_is_no_change(mode):
+    circuit = _held()
+    store = store_of(circuit)
+    store._packed()
+    seen = store.version, store.layout
+    kept = store[1].params
+    store.params_list(2)
+    store._tuples()
+    assert (store.version, store.layout) == seen and store[1].params is kept
+
+
+def test_reads_do_not_hold_up_a_product(mode, monkeypatch):
+    """Another call gets its dict each time that `*=` works out its result."""
+    circuit = Circuit(2, 2)
+    for k in range(20):
+        circuit.add_gate("P", k % 2)
+    store, share, works = store_of(circuit), _OperationStore.share, []
+    before = _calls(circuit)
+    store._cover()
+
+    def shared(self):
+        nodes = share(self)
+        if self is store and len(works) < 20:
+            works.append(store._params(len(works)))
+        return nodes
+    monkeypatch.setattr(_OperationStore, "share", shared)
+    circuit *= 3
+    monkeypatch.undo()
+    assert len(works) == 1 and _calls(circuit) == 3 * before
 
 
 @pytest.mark.parametrize("handler", HANDLERS)
@@ -382,7 +485,7 @@ if __name__ == "__main__":
         if python:
             module._NATIVE_STORE = [None]
             module._append_known = module._no_append_known
-        for operation, handler, name in itertools.islice(itertools.product(OPERATIONS, HANDLERS, CIRCUITS), part, None, parts):
+        for operation, handler, name in itertools.islice(itertools.product(OPERATIONS, HANDLERS + RAISING, CIRCUITS), part, None, parts):
             try:
                 lines, wrong = _check(CIRCUITS[name], operation, handler)
             except Exception as error:
