@@ -111,8 +111,9 @@ class ModelStore:
                 with _gc_paused():
                     made = self._list(cls)
             made = self.made.setdefault("list", made)
-        if fields.get("mechanisms") is self:
-            fields["mechanisms"] = made
+        # In one step: another thread can assign `mechanisms`, and its list stays.
+        from . import _native
+        _native.replace_held(fields, "mechanisms", self, made)
         return made
 
     def text(self, num_detectors: int) -> str | None:

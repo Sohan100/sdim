@@ -1272,7 +1272,8 @@ class DetectorErrorModel:
     def __getstate__(self):
         # Pickles and copies hold the list of mechanisms.
         self.mechanisms
-        return self.__dict__
+        # The state of a class without this method: also the slots of a subclass, or what its other base gives.
+        return super().__getstate__()
 
     def merge_lines(self) -> None:
         """
