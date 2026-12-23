@@ -63,6 +63,8 @@ At q = 2 an entry is the target times 16 plus a mask of the rows of its source t
 - `rows(shots)` gives them together as one value for each column.
 - `tiles(first, n)` gives whole tiles by number and does not move the stream.
 
+`threads` is an upper limit, also when it is given. Without it the limit is the thread count of numba. A call with less than about 1 ms of estimated work runs on the calling thread, and a longer one uses at most one thread for each 0.3 ms, since starting threads for less costs more than it saves. The rows are the same for every number of threads.
+
 With the extension, `sample` writes straight from the rows of the tiles. At q > 2 this holds for integer types that are at least as wide as a residue of a row. Every other case goes through `packed` and a conversion.
 
 `native.EventRows` holds the arrays of a plan and the key of a stream. `draw(first, n, out, isa)` writes whole tiles. `sample(first, from, to, det, obs, detectors, observables, packed, write, isa)` writes the shots `first + from` to `first + to - 1` of the stream to rows `from` to `to - 1` of the arrays. Threads can call it at the same time for ranges that do not overlap. It keeps the last tile that a call used in part.
