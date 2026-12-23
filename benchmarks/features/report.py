@@ -59,13 +59,30 @@ ASSIGNED = {
     "Shortest error and undetectable error search": "error search, regions and flows",
     "GPU sampling": "not planned for now",
 }
+# Assigned by entry rather than by group.  The first pattern that matches wins.
+BY_ENTRY = (
+    (r"FlipSimulator|Circuit\.inverse$|approx_equals|rounded|explain|Explained|FlippedMeasurement|CircuitErrorLocation",
+     "error search, regions and flows"),
+    (r"with_inlined_feedback|without_feedback", "record feedback"),
+    (r"sweep|tag|I_ERROR|II_ERROR|pauli-observable|gauge_detectors", "heralded noise"),
+    (r"XtimGpu", "not planned for now"),
+    (r"GateData|GateTarget|CircuitTargetsInside|TargetWithCoords|DemTarget|CircuitInstruction\.num_measurements"
+     r"|Sampler\.__repr__|sample\.--skip_reference_sample", "gate and target data"),
+)
 SEVERITY = {"silent": "wrong result, no error", "error": "raises", "name": "other name or form"}
 
 
 def task_name(row: dict) -> str:
     if row["task"] != "none":
         return row["task"]
-    return ASSIGNED.get(feature(row["id"]), "none") if row["status"] == "missing" else "none"
+    if row["status"] != "missing":
+        return "none"
+    if row["id"].startswith("xtim") and "gpu" not in row["id"].lower() and feature(row["id"]) not in ASSIGNED:
+        return "missing-xtim-features"
+    for pattern, name in BY_ENTRY:
+        if re.search(pattern, row["id"]):
+            return name
+    return ASSIGNED.get(feature(row["id"]), "none")
 
 
 def feature(ident: str) -> str:
