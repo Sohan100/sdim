@@ -32,6 +32,12 @@ using U64 = std::uint64_t;
 using U32 = std::uint32_t;
 using U8 = std::uint8_t;
 
+#if defined(__GNUC__) || defined(__clang__)
+#define SDIM_ALGEBRA_LAMBDA __attribute__((always_inline))
+#else
+#define SDIM_ALGEBRA_LAMBDA
+#endif
+
 SDIM_FE_INLINE U64 bit(const U64* row, I64 a) { return row[a >> 6] >> (a & 63) & 1; }
 SDIM_FE_INLINE void flip(U64* row, I64 a, U64 value) { row[a >> 6] ^= value << (a & 63); }
 SDIM_FE_INLINE U64 parity(U64 word) { return static_cast<U64>(std::popcount(word) & 1); }
@@ -123,6 +129,7 @@ public:
     BitSteps(I64 n, I64) : n_(n), words_((n + 63) / 64), vectors_(static_cast<std::size_t>(4 * n * words_)) {}
 
     I64 stride() const { return words_; }
+    I64 width() const { return words_; }
     I64 count() const { return static_cast<I64>(pivot_.size()); }
 
     SDIM_FE_INLINE void identity(U64* row, I64 a) const { flip(row, a, 1); }
@@ -239,11 +246,16 @@ public:
     using Cell = T;
     using Wide = std::conditional_t<sizeof(T) == 2, U32, U64>;
     static constexpr int kShift = 8 * sizeof(T);
+    static constexpr I64 kLane = 64 / sizeof(T);
 
     ResidueSteps(I64 n, I64 q)
-        : n_(n), q_(static_cast<Wide>(q)), vectors_(static_cast<std::size_t>(7 * n * n)) {}
+        : n_(n), width_((n + kLane - 1) / kLane * kLane), q_(static_cast<Wide>(q)),
+          store_(static_cast<std::size_t>(7 * n * width_ + kLane)),
+          vectors_(store_.data() + (64 - reinterpret_cast<std::uintptr_t>(store_.data()) % 64) % 64 / sizeof(T)) {}
 
     I64 stride() const { return n_; }
+    // Of the rows that the steps take: n numbers and zeros to the end of a cache line.
+    I64 width() const { return width_; }
     I64 count() const { return static_cast<I64>(pivot_.size()); }
 
     SDIM_FE_INLINE void identity(T* row, I64 a) const { row[a] = 1; }
@@ -251,18 +263,15 @@ public:
     SDIM_FE_INLINE I64 forward(T* x, T* z, I64 first, I64 end) const {
         for (I64 i = first; i < end; ++i) {
             const T *const h = vector(i, 0), *const shear = vector(i, 1), *const cnot = vector(i, 3);
-            for (I64 t = i; t < n_; ++t) {
-                const T a = x[t], b = z[t], turned = b ? static_cast<T>(q_ - b) : T{0};
-                x[t] = h[t] ? turned : a;
-                z[t] = h[t] ? a : b;
-            }
-            add_scaled(z, x, shear, i, n_, false);
+            const I64 line = i / kLane * kLane;
+            turn(x, z, h, line);
+            add_scaled(z, x, shear, line, false);
             exchange(x, z, i);
             const auto [to, back] = scale_[static_cast<std::size_t>(i)];
             x[i] = times(x[i], to);
             z[i] = times(z[i], back);
-            add_multiple(x, cnot, x[i], i + 1, n_);
-            const T sum = dot(z, cnot, i + 1, n_);
+            add_multiple(x, cnot, x[i], line, width_);
+            const T sum = dot(z, cnot, line, width_);
             const T left = subtract(z[i], sum), right = x[i];
             if (left) return i;         // x_i = -z_i
             x[i] = 0;
@@ -302,40 +311,41 @@ public:
     SDIM_FE_INLINE void backward(T* x, T* z, I64 first, I64 end) const {
         for (I64 i = end; i-- > first;) {
             const T *const h = vector(i, 0), *const cnot = vector(i, 3), *const powers = vector(i, 5);
+            const I64 line = i / kLane * kLane;
             add_multiple(z, powers, z[i], 0, i);
             const T turned = subtract(x[i], dot(x, powers, 0, i));
             // H_INV takes x, z to z, -x.
             x[i] = z[i];
             z[i] = negative(turned);
-            z[i] = add(z[i], dot(z, cnot, i + 1, n_));
-            add_multiple(x, cnot, negative(x[i]), i + 1, n_);
+            z[i] = add(z[i], dot(z, cnot, line, width_));
+            add_multiple(x, cnot, negative(x[i]), line, width_);
             const auto [to, back] = scale_[static_cast<std::size_t>(i)];
             x[i] = times(x[i], back);
             z[i] = times(z[i], to);
             exchange(x, z, i);
-            add_scaled(z, x, vector(i, 1), i, n_, true);
-            for (I64 t = i; t < n_; ++t) {
-                const T a = x[t], b = z[t], other = a ? static_cast<T>(q_ - a) : T{0};
-                x[t] = h[t] ? b : a;
-                z[t] = h[t] ? other : b;
-            }
+            add_scaled(z, x, vector(i, 1), line, true);
+            turn(z, x, h, line);
         }
     }
 
 private:
     // h, and the factors of P, CNOT and the last CNOT, each followed by their ratios.
-    SDIM_FE_INLINE const T* vector(I64 i, int k) const { return vectors_.data() + (7 * i + k) * n_; }
-    SDIM_FE_INLINE T* vector(I64 i, int k) { return vectors_.data() + (7 * i + k) * n_; }
+    SDIM_FE_INLINE const T* vector(I64 i, int k) const { return vectors_ + (7 * i + k) * width_; }
+    SDIM_FE_INLINE T* vector(I64 i, int k) { return vectors_ + (7 * i + k) * width_; }
 
     SDIM_FE_INLINE T reduced(Wide a) const { return static_cast<T>(a >= q_ ? a - q_ : a); }
-    SDIM_FE_INLINE T add(T a, T b) const { return reduced(Wide{a} + b); }
-    SDIM_FE_INLINE T subtract(T a, T b) const { return reduced(Wide{a} + (q_ - b)); }
+    SDIM_FE_INLINE T add(T a, T b) const { return reduced(static_cast<Wide>(Wide{a} + b)); }
+    SDIM_FE_INLINE T subtract(T a, T b) const { return reduced(static_cast<Wide>(Wide{a} + (q_ - b))); }
     SDIM_FE_INLINE T negative(T a) const { return a ? static_cast<T>(q_ - a) : T{0}; }
     SDIM_FE_INLINE T times(T a, T b) const { return static_cast<T>(static_cast<U64>(a) * b % q_); }
     SDIM_FE_INLINE T shoup(T k) const { return static_cast<T>((static_cast<U64>(k) << kShift) / q_); }
-    SDIM_FE_INLINE Wide lazy(T a, T k, T ratio) const {
-        return Wide{a} * k - (Wide{a} * ratio >> kShift) * q_;      // in [0, 2 q)
+    // a k mod q or q more, for the ratio of k.
+    static SDIM_FE_INLINE T narrow_lazy(T a, T k, T ratio, T q) {
+        const T quotient = static_cast<T>(static_cast<Wide>(Wide{a} * ratio) >> kShift);
+        return static_cast<T>(static_cast<Wide>(Wide{a} * k) - static_cast<Wide>(Wide{quotient} * q));
     }
+    // t mod q for t < 2 q, which T holds.
+    static SDIM_FE_INLINE T below(T t, T q) { return std::min<T>(t, static_cast<T>(t - q)); }
 
     T inverse(T a) const {
         I64 r0 = static_cast<I64>(q_), r1 = a, s0 = 0, s1 = 1;
@@ -347,25 +357,51 @@ private:
         return static_cast<T>(s0 < 0 ? s0 + static_cast<I64>(q_) : s0);
     }
 
+    // The loops go over whole lines from `first`, which starts one.  A copy of q is known not to change on the way.
+
+    // H where h is set: x, z becomes -z, x.  With x and z exchanged it is H_INV.
+    SDIM_FE_INLINE void turn(T* __restrict x, T* __restrict z, const T* __restrict h, I64 first) const {
+        const T q = static_cast<T>(q_);
+        for (I64 t = first; t < width_; t += kLane)
+            for (I64 j = t; j < t + kLane; ++j) {
+                const T a = x[j], b = z[j], turned = b ? static_cast<T>(q - b) : T{0};
+                x[j] = h[j] ? turned : a;
+                z[j] = h[j] ? a : b;
+            }
+    }
     // to += from * factors, or -= with `minus`, where the ratios follow the factors.
-    SDIM_FE_INLINE void add_scaled(T* to, const T* from, const T* factors, I64 first, I64 end, bool minus) const {
-        const T* const ratios = factors + n_;
-        const Wide q = q_;
-        for (I64 t = first; t < end; ++t) {
-            const Wide product = reduced(lazy(from[t], factors[t], ratios[t]));
-            to[t] = reduced(minus ? to[t] + (q - product) : to[t] + product);
-        }
+    SDIM_FE_INLINE void add_scaled(T* __restrict to, const T* __restrict from, const T* __restrict factors, I64 first,
+                                   bool minus) const {
+        const T* __restrict const ratios = factors + width_;
+        const T q = static_cast<T>(q_);
+        for (I64 t = first; t < width_; t += kLane)
+            for (I64 j = t; j < t + kLane; ++j) {
+                const T product = below(narrow_lazy(from[j], factors[j], ratios[j], q), q);
+                to[j] = below(static_cast<T>(minus ? to[j] + (q - product) : to[j] + product), q);
+            }
     }
-    // to += c factors.
-    SDIM_FE_INLINE void add_multiple(T* to, const T* factors, T c, I64 first, I64 end) const {
-        if (!c || first >= end) return;
-        const T ratio = shoup(c);
-        for (I64 t = first; t < end; ++t) to[t] = add(to[t], reduced(lazy(factors[t], c, ratio)));
+    // to += c factors, up to the end of the line that has end - 1.
+    SDIM_FE_INLINE void add_multiple(T* __restrict to, const T* __restrict factors, T c, I64 first, I64 end) const {
+        if (!c) return;
+        const T ratio = shoup(c), q = static_cast<T>(q_);
+        for (I64 t = first; t < end; t += kLane)
+            for (I64 j = t; j < t + kLane; ++j)
+                to[j] = below(static_cast<T>(to[j] + below(narrow_lazy(factors[j], c, ratio, q), q)), q);
     }
-    SDIM_FE_INLINE T dot(const T* a, const T* factors, I64 first, I64 end) const {
-        const T* const ratios = factors + n_;
+    SDIM_FE_INLINE T dot(const T* __restrict a, const T* __restrict factors, I64 first, I64 end) const {
+        const T* __restrict const ratios = factors + width_;
+        const T q = static_cast<T>(q_);
+        // So many lines fit the sums.
+        constexpr I64 kLines = sizeof(T) == 4 ? I64{1} << 30 : I64{1} << kShift;
         U64 sum = 0;
-        for (I64 t = first; t < end; ++t) sum += lazy(a[t], factors[t], ratios[t]);
+        for (; first < end; first += kLines * kLane) {
+            const I64 stop = std::min(end, first + kLines * kLane);
+            Wide sums[kLane] = {};
+            for (I64 t = first; t < stop; t += kLane)
+                for (I64 j = 0; j < kLane; ++j)
+                    sums[j] = static_cast<Wide>(sums[j] + narrow_lazy(a[t + j], factors[t + j], ratios[t + j], q));
+            for (const Wide part : sums) sum += part;
+        }
         return static_cast<T>(sum % q_);
     }
     SDIM_FE_INLINE void exchange(T* x, T* z, I64 i) const {
@@ -374,9 +410,10 @@ private:
         std::swap(z[i], z[p]);
     }
 
-    I64 n_;
+    I64 n_, width_;
     Wide q_;
-    std::vector<T> vectors_;
+    std::vector<T> store_;
+    T* vectors_;                // whole cache lines, with zeros where a step does nothing
     std::vector<I64> pivot_;
     std::vector<std::pair<T, T>> scale_;
 };
@@ -393,31 +430,57 @@ struct StabilizersJob {
 
     SDIM_FE_INLINE void run() const {
         Steps steps(n, q);
-        const I64 stride = steps.stride();
+        const I64 stride = steps.stride(), width = steps.width();
         *found = 0;
         *clash = -1;
         // Blocks of steps that stay in the cache, each for many rows.
-        const I64 block = std::max<I64>(8, (I64{1} << 17) / (static_cast<I64>(4 * sizeof(Cell)) * std::max<I64>(stride, 1)));
+        const I64 block = std::max<I64>(4, (I64{1} << 17) / (static_cast<I64>(4 * sizeof(Cell)) * std::max<I64>(stride, 1)));
+        std::vector<Cell> rows(static_cast<std::size_t>(2 * kRows * width));        // a tile, x and z of a string
+        const auto at = [&](I64 r) SDIM_ALGEBRA_LAMBDA { return rows.data() + 2 * width * r; };
+        const auto load = [&](I64 r, const Cell* x_, const Cell* z_) SDIM_ALGEBRA_LAMBDA {
+            std::copy(x_, x_ + stride, at(r));
+            std::copy(z_, z_ + stride, at(r) + width);
+        };
+        const auto store = [&](I64 r, Cell* x_, Cell* z_) SDIM_ALGEBRA_LAMBDA {
+            std::copy(at(r), at(r) + stride, x_);
+            std::copy(at(r) + width, at(r) + width + stride, z_);
+        };
         for (I64 first = 0; first < strings; first += kRows) {
-            const I64 end = std::min(strings, first + kRows), before = steps.count();
+            const I64 count = std::min(strings - first, kRows), before = steps.count();
+            for (I64 r = 0; r < count; ++r) load(r, x + (first + r) * stride, z + (first + r) * stride);
             for (I64 i = 0; i < before; i += block)
-                for (I64 k = first; k < end; ++k)
-                    if (steps.forward(x + k * stride, z + k * stride, i, std::min(before, i + block)) >= 0) {
-                        *clash = k;
+                for (I64 r = 0; r < count; ++r)
+                    if (steps.forward(at(r), at(r) + width, i, std::min(before, i + block)) >= 0) {
+                        *clash = first + r;
                         return;
                     }
-            for (I64 k = first; k < end; ++k) {
-                if (steps.forward(x + k * stride, z + k * stride, before, steps.count()) >= 0) {
-                    *clash = k;
+            for (I64 r = 0; r < count; ++r) {
+                Cell *const own_x = x + (first + r) * stride, *const own_z = z + (first + r) * stride;
+                if (steps.forward(at(r), at(r) + width, before, steps.count()) >= 0) {
+                    *clash = first + r;
                     return;
                 }
-                if (steps.append(x + k * stride, z + k * stride)) kept[(*found)++] = k;
+                if (steps.append(at(r), at(r) + width)) {
+                    // The steps take this string to Z_i, so Z_i comes back as the string.
+                    std::copy(own_x, own_x + stride, tx + (n + *found) * stride);
+                    std::copy(own_z, own_z + stride, tz + (n + *found) * stride);
+                    kept[(*found)++] = first + r;
+                }
+                store(r, own_x, own_z);
             }
         }
-        for (I64 r = 0; r < 2 * n; ++r) steps.identity((r < n ? tx : tz) + r * stride, r % n);
-        for (I64 end = steps.count(); end > 0; end -= block)
-            for (I64 r = 0; r < 2 * n; ++r)
-                steps.backward(tx + r * stride, tz + r * stride, std::max<I64>(0, end - block), end);
+        for (I64 first = 0; first < 2 * n; first += kRows) {
+            const I64 end = std::min(2 * n, first + kRows);
+            const auto known = [&](I64 r) SDIM_ALGEBRA_LAMBDA { return r >= n && r < n + *found; };
+            std::fill(rows.begin(), rows.end(), Cell{0});
+            for (I64 r = first; r < end; ++r) steps.identity(at(r - first) + (r < n ? 0 : width), r % n);
+            for (I64 stop = steps.count(); stop > 0; stop -= block)
+                for (I64 r = first; r < end; ++r)
+                    if (!known(r))
+                        steps.backward(at(r - first), at(r - first) + width, std::max<I64>(0, stop - block), stop);
+            for (I64 r = first; r < end; ++r)
+                if (!known(r)) store(r - first, tx + r * stride, tz + r * stride);
+        }
     }
 };
 

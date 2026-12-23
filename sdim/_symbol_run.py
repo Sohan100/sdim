@@ -543,11 +543,19 @@ class SymbolRun:
             pair = f" and {int(targets[where])}" if 9 <= gates[row] <= 13 else ""
             text = _ERRORS[error].format(a=int(qudits[where]), b=pair, n=n)
             raise ValueError(f"Operation {where} ({gate_data.get_gate_name(int(gates[row]))}) {text}.")
-        self.constant, self.start, self.symbol, self.coef, self.random = result
+        self.constant, self.start, self.symbol, self._coef, self.random = result
         for array in result:
             array.flags.writeable = False
         self.num_records = len(self.constant)
         self.num_symbols = int(np.count_nonzero(self.random >= 0))
+
+    @property
+    def coef(self):
+        # The C++ kernel leaves out the ones of q = 2, which take longer to write than many a run.
+        if len(self._coef) != len(self.symbol):
+            self._coef = np.ones(len(self.symbol), dtype=np.int64)
+            self._coef.flags.writeable = False
+        return self._coef
 
     @property
     def dtype(self):
@@ -577,8 +585,8 @@ class SymbolRun:
             raise ValueError("seed must be in [0, 2**64).")
         if bit_packed and self.dimension != 2:
             raise ValueError("bit_packed needs dimension 2.")
-        forms = self.constant, self.start, self.symbol, self.coef
         module, key = _backend._choose(self._backend), stream_key(seed)
+        forms = self.constant, self.start, self.symbol, self._coef if module is not None else self.coef
         shape = shots, (self.num_records + 7) // 8 if bit_packed else self.num_records
         if module is not None:
             out = np.empty(shape, dtype=self.dtype)

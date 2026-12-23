@@ -227,9 +227,10 @@ def _gate_tables(q):
 
 class StateValues:
     """
-    A copy of a stabilizer state for many expectation values with gates between them.
+    A snapshot of a stabilizer state for many expectation values with gates between them.
 
-    Later changes of the tableau that it was made from have no effect on it.
+    Gates go to this object from then on, with `do`.  A later gate on the tableau that it was made from does not
+    change it, and `do` does not change that tableau.
 
     Attributes:
         num_qudits, dimension (int): Those of the state.

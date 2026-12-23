@@ -336,7 +336,8 @@ void symbol_shots(I64 q, U64 key, U64 gamma, I64 digit_words, I64 first, I64 las
     const I64 width = packed ? (records + 7) / 8 : records * (q < 128 ? 1 : q < 32768 ? 2 : 4);
     if (q < 2 || q >= (I64{1} << 31) || digit_words < 1 || digit_words > 64 || (q > 2 && (digit_words % 8 || 64 % digit_words)) ||
         first < 0 || last < first || (packed && q != 2) ||
-        static_cast<I64>(start.shape(0)) != records + 1 || symbol.shape(0) != coef.shape(0) ||
+        static_cast<I64>(start.shape(0)) != records + 1 ||
+        (symbol.shape(0) != coef.shape(0) && !(q == 2 && coef.shape(0) == 0)) ||
         static_cast<I64>(out.shape(0)) != last - first || static_cast<I64>(out.shape(1)) != width)
         throw std::invalid_argument("the arrays do not belong together");
     const ShotJob job{static_cast<U32>(q), key, gamma, digit_words, first, last, records, symbols, constant.data(), start.data(),

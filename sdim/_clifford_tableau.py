@@ -151,6 +151,8 @@ class CliffordTableau:
         eye = np.eye(num_qudits, dtype=np.int64)
         self._set(PauliString(eye, 0 * eye, dimension), PauliString(0 * eye, eye, dimension))
 
+    # A tableau is `_images`, the strings xs and zs, or `_block`, their bits and phases at q = 2.  Each is made from the
+    # other when it is first read.  The strings know their own letter signs, and nothing else is derived.
     def _set(self, xs, zs):
         self.num_qudits, self.dimension, self._images, self._block = len(xs), xs.dimension, (xs, zs), None
 

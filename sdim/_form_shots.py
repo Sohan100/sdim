@@ -97,7 +97,7 @@ def as_relations(run: SymbolRun) -> tuple:
     constants = np.empty(count, np.int64)
     module = _backend._native()
     if module is not None:
-        module.forms_as_relations(q, run.constant, run.start, run.symbol, run.coef, run.random, ends, rows, factors,
+        module.forms_as_relations(q, run.constant, run.start, run.symbol, run._coef, run.random, ends, rows, factors,
                                   constants)
         return ends, rows, factors, constants
     sizes = np.diff(run.start)

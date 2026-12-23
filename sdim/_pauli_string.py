@@ -100,6 +100,11 @@ class PauliString:
         phase = np.broadcast_to(_reduce(phase, order, "phase"), x.shape[:-1])
         self._set(x, z, phase, q)
 
+    # A string is `dimension`, `phase`, `_labels_shape` and its labels, as `_ints` (x and z) or `_words` (the form of
+    # _of_words).  Each of these two is made from the other when it is first read, and depends on the labels only.
+    # `_letters` is None or weyl_phase, so it depends on the labels and on `phase`.  Who makes a string from the
+    # attributes of another must drop it when either changes.  _set, _of_words and times_phase make strings, and all
+    # others go through them.
     def _set(self, x, z, phase, q):
         self.dimension, self.phase = q, np.asarray(phase).view()
         self._ints, self._words, self._labels_shape = (x.view(), z.view()), None, x.shape
@@ -405,7 +410,7 @@ class PauliString:
         phase = (self.phase + _reduce(exponent, self.phase_order, "exponent")) % self.phase_order
         if phase.shape == self.shape:
             made = object.__new__(PauliString)
-            made.__dict__.update(self.__dict__, phase=np.asarray(phase))
+            made.__dict__.update(self.__dict__, phase=np.asarray(phase), _letters=None)
             made.phase.flags.writeable = False
             return made
         shape = (*phase.shape, len(self))

@@ -2,6 +2,9 @@
 sdim._pauli_direct: the short ways through the C++ extension against the code they stand in for (sdim._pauli_run
 and the tiles of native/src/pauli_rows.cpp), on every instruction set, and against small matrices.
 """
+import copy
+import pickle
+
 import numpy as np
 import pytest
 
@@ -383,6 +386,42 @@ def test_tableaus_know_their_letter_signs(q):
     tableau = CliffordTableau.from_circuit(random_circuit(np.random.default_rng(q), n, q, 400))
     for part in (tableau.xs, tableau.zs):
         assert np.array_equal(part.weyl_phase, plain_of(part).weyl_phase)
+
+
+@pytest.mark.parametrize("q", (2, 3, 5, 65537, 2147483629))
+def test_strings_made_from_moved_ones_have_their_own_signs(q):
+    n, rng = 9, np.random.default_rng(q)
+    circuit = random_circuit(rng, n, q, 90)
+    many = PauliString.random(n, q, (12,), rng=rng)
+    tableau = CliffordTableau.from_circuit(circuit)
+    order = 4 if q == 2 else q
+    for moved in (many.after(circuit), many.row(3).after(circuit), many.before(circuit), tableau.xs, tableau.zs):
+        shifts = np.arange(moved.shape[0]) % order if moved.shape else 1
+        made = [moved, *(moved.times_phase(k) for k in (0, 1, 2, -1)), moved.times_phase(shifts),
+                moved.times_phase(1).times_phase(-1), moved.times_phase(np.arange(3).reshape(3, *[1] * len(moved.shape))),
+                moved ** 2, moved ** -1, moved.inverse(), moved * moved, moved + moved]
+        if q == 2:
+            made += [-moved, -(-moved)]
+        if moved.shape:
+            made += [moved.row(2), moved.row(slice(1, 7, 2)), moved.row(2).times_phase(1),
+                     moved.times_phase(1).row(slice(2, 5)), *moved]
+        for one in made:
+            for same in (one, copy.copy(one), copy.deepcopy(one), pickle.loads(pickle.dumps(one))):
+                plain = plain_of(same)
+                assert np.array_equal(same.weyl_phase, plain.weyl_phase)
+                assert np.array_equal(same.sign, plain.sign)
+                assert str(same) == str(plain) and same == plain
+    given = tableau.to_stabilizers().times_phase(2 if q == 2 else 1)
+    for made in (CliffordTableau.from_stabilizers(given), tableau.inverse(), tableau.then(tableau)):
+        for part in (made.xs, made.zs):
+            assert np.array_equal(part.weyl_phase, plain_of(part).weyl_phase)
+
+
+def test_minus_a_moved_string():
+    circuit = Circuit(1, 2)
+    circuit.add_gate("H", 0)
+    moved = PauliString([0], [1]).after(circuit)
+    assert (str(moved), str(-moved), (-moved).sign) == ("+X", "-X", -1)
 
 
 @needs_native

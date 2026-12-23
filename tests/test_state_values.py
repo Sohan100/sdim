@@ -189,3 +189,28 @@ def test_few_and_many_paulis_agree(q):
         for count in (1, n // 4, n // 4 + 1, n, n + 1, 8 * n, 8 * n + 1):
             part = PauliString(paulis.x[:count], paulis.z[:count], q, paulis.phase[:count])
             assert np.array_equal(expectation_phases(state, part), expected[:count])
+
+
+@pytest.mark.parametrize("q", (2, 3, 65537))
+def test_the_kept_state_and_its_tableau_do_not_follow_each_other(q):
+    rng = np.random.default_rng(q)
+    tableau = CliffordTableau.from_circuit(random_circuit(rng, 5, q, 60))
+    paulis = random_paulis(rng, tableau, 40)
+    gates = random_circuit(rng, 5, q, 60)
+    for state in (tableau, tableau.to_state()):
+        extended = not isinstance(state, CliffordTableau)
+        before = StateValues(tableau).phases(paulis)
+        kept = StateValues(state)
+        if extended:
+            for qudit in range(5):
+                state.hadamard(qudit)
+                state.phase(qudit)
+            state.measure(0)
+            assert np.array_equal(kept.phases(paulis), before)
+            now = [getattr(state, name).copy() for name in BLOCKS]
+            kept.do(gates)
+            assert all(map(np.array_equal, now, (getattr(state, name) for name in BLOCKS)))
+        else:
+            kept.do(gates)
+        assert not np.array_equal(kept.phases(paulis), before)
+        assert np.array_equal(StateValues(tableau).phases(paulis), before)

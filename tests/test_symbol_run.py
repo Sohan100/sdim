@@ -255,6 +255,7 @@ def test_native_and_numba_agree_on_scrambled_circuits(n):
                           SymbolRun(circuit, resets=resets, backend="native"))
 
 
+@pytest.mark.skipif(numba.config.DISABLE_JIT, reason="the numba twin takes many minutes here without its JIT")
 @pytest.mark.skipif(_backend._native() is None, reason="sdim._native is not in use")
 @pytest.mark.parametrize("n", (3, 70, 513, 1030))
 def test_flat_columns_on_every_instruction_set(n, monkeypatch):
@@ -274,6 +275,52 @@ def test_flat_columns_on_every_instruction_set(n, monkeypatch):
         for isa in _backend._native().supported_isas():
             monkeypatch.setattr(_backend, "native_isa", lambda isa=isa: isa)
             assert_equal_runs(expected, SymbolRun(circuit, backend="native"))
+
+
+@pytest.mark.skipif(numba.config.DISABLE_JIT, reason="the numba twin takes many minutes here without its JIT")
+@pytest.mark.skipif(_backend._native() is None, reason="sdim._native is not in use")
+@pytest.mark.parametrize("q", (3, 5, 127, 131, 32749, 65537, 536870909, 536870923, 2147483629))
+def test_flat_columns_of_digits_on_every_instruction_set(q, monkeypatch):
+    # The products are added up in ways that depend on the size of q, and more than 60 outcomes wait for a panel.
+    rng = np.random.default_rng(q)
+    for n, gates, measured, rounds in ((9, 60, 0.7, 12), (70, 500, 1.0, 2), (150, 900, 0.4, 4), (150, 60, 0.3, 8)):
+        circuit = Circuit(n, q)
+        for _ in range(rounds):
+            for _ in range(gates):
+                a = int(rng.integers(n))
+                name = ("H", "P", "P_INV", "Z", "MUL", "CNOT", "CNOT_INV", "CZ", "SWAP")[rng.integers(9)]
+                if name == "MUL":
+                    circuit.add_gate(name, a, a=int(rng.integers(1, q)))
+                else:
+                    circuit.add_gate(name, a, *([int((a + rng.integers(1, n)) % n)]
+                                                if name in ("CNOT", "CNOT_INV", "CZ", "SWAP") else []))
+            for a in rng.permutation(n)[:max(1, int(measured * n))].tolist():
+                circuit.add_gate(("M", "M", "M_X", "RESET")[rng.integers(4)], a)
+        expected = SymbolRun(circuit, backend="numba")
+        for isa in _backend._native().supported_isas():
+            monkeypatch.setattr(_backend, "native_isa", lambda isa=isa: isa)
+            assert_equal_runs(expected, SymbolRun(circuit, backend="native"))
+
+
+@pytest.mark.skipif(numba.config.DISABLE_JIT, reason="the numba twin takes many minutes here without its JIT")
+@pytest.mark.skipif(_backend._native() is None, reason="sdim._native is not in use")
+@pytest.mark.parametrize("n", (40, 600))
+def test_records_with_many_terms(n):
+    # The first outcomes are random, and the later records are sums of up to n of them.
+    circuit = Circuit(n, 2)
+    circuit.add_gates("H", list(range(n)))
+    circuit.add_gates("CNOT", list(range(n - 1)), list(range(1, n)))
+    circuit.add_gates("M", list(range(n)))
+    for _ in range(2):
+        circuit.add_gates("CNOT", list(range(n - 1)), list(range(1, n)))
+        circuit.add_gates("M", list(range(n)))
+        circuit.add_gates("CNOT", list(range(n - 1))[::-1], list(range(1, n))[::-1])
+    circuit.add_gates("RESET", list(range(0, n, 3)))
+    circuit.add_gates("M", list(range(n)))
+    run = SymbolRun(circuit, backend="native")
+    assert np.diff(run.start).max() > n // 2
+    assert_equal_runs(SymbolRun(circuit, backend="numba"), run)
+    assert np.array_equal(run.sample(70, 3), SymbolRun(circuit, backend="numba").sample(70, 3))
 
 
 @pytest.mark.parametrize("q", (2, 3))
