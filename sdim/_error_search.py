@@ -1112,6 +1112,28 @@ def _truncated_search(errors: _Errors, max_size: int, max_detectors: int, no_deg
 # ----------------------------------------------------------------- entry points
 
 
+def _settled_by_the_graph(errors: _Errors, max_size: int) -> tuple:
+    """
+    (True, the truncated search's answer) when the graph search alone gives it, else (False, None).
+
+    With no error flipping more than two detectors, every partial set of the truncated search is a
+    path of the matching graph, so a smallest set over the graph is as small as any it can find.  It
+    is the answer unless it takes one mechanism twice, which only the truncated search rules out.  At
+    q > 2 it can be smaller than what the states alone give, which miss sums of one mechanism's effects.  The graph search takes time
+    polynomial in the model, where the truncated one visits millions of partial sets at distance 21.
+    """
+    if errors.fixed[errors.distinct].any():
+        return False, None
+    found, exact = _graph_search(errors, _graph_edges(errors), max_size)
+    if not exact:
+        return False, None
+    if not found:
+        return True, None
+    if len({error.mechanism for error in found}) != len(found):
+        return False, None
+    return True, errors.merged(found)
+
+
 def shortest_graphlike_error(model, max_size: int | None = None) -> ErrorSet | None:
     """
     A smallest logical set of errors that each flip at most two detectors.
@@ -1184,4 +1206,8 @@ def shortest_error(model, max_size: int, *, max_detectors: int | None = None, ma
         if no_degree_increase:
             raise ValueError("no_degree_increase needs max_detectors")
         return _exact_search(errors, _units(errors), max_size)
+    if max_degree is not None and max_degree <= 2 <= max_detectors:
+        settled, found = _settled_by_the_graph(errors, max_size)
+        if settled:
+            return found
     return _truncated_search(errors, max_size, max_detectors, no_degree_increase)

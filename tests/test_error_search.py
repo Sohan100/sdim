@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 from sdim import Circuit
-from sdim._error_search import shortest_error, shortest_graphlike_error
+from sdim._error_search import _Errors, _truncated_search, shortest_error, shortest_graphlike_error
 from sdim.dem import DetectorErrorModel, ErrorMechanism, PauliTable
 
 EVERY = 10 ** 9
@@ -514,3 +514,37 @@ def test_graphlike_counts_parts_at_odd_q(q, detectors, generators):
     found = shortest_graphlike_error(model)
     assert len(found) == expected
     _check(model, found, 2, parts=True)
+
+
+@pytest.mark.parametrize("q", [2, 3, 5])
+def test_truncated_search_of_degree_two_is_exact_and_no_larger_than_the_state_search(q):
+    rng = np.random.default_rng(q)
+    settled_sets = 0
+    for _ in range(150):
+        num_detectors = int(rng.integers(2, 7))
+        mechanisms = []
+        for _ in range(int(rng.integers(3, 12))):
+            generators = []
+            for _ in range(int(rng.integers(1, 3))):
+                flips = rng.choice(num_detectors, int(rng.integers(0, 3)), replace=False)
+                generator = {int(d): int(rng.integers(1, q)) for d in flips}
+                if rng.random() < 0.3:
+                    generator[num_detectors] = int(rng.integers(1, q))
+                if generator:
+                    generators.append(generator)
+            if generators:
+                mechanisms.append(ErrorMechanism(0.01, generators, "f"))
+        model = DetectorErrorModel(q, num_detectors, 1, mechanisms)
+        for limit in (1, 3, 20):
+            found = shortest_error(model, limit, max_detectors=2, max_degree=2)
+            errors = _Errors(model, 2)
+            if errors.pure is not None:
+                continue
+            exact = shortest_error(model, limit, max_degree=2)
+            states = _truncated_search(errors, limit, 2, False)
+            size = 99 if found is None else len(found)
+            assert size <= (99 if states is None else len(states)), model
+            if found is not None:
+                assert exact is not None and len(exact) <= size, model
+                settled_sets += 1
+    assert settled_sets > 50
