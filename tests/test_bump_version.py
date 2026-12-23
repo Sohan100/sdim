@@ -42,6 +42,7 @@ def checkout(tmp_path, version="1.1.0", changelog=RELEASED):
     shutil.copy(SCRIPT, root / ".github" / "scripts" / "bump_version.sh")
     (root / "sdim").mkdir()
     (root / "sdim" / "__init__.py").write_text("")
+    (root / "sdim" / "_jit.py").write_text(f'_CACHE_MARK = "{version}"\n')
     (root / "shepherd").mkdir()
     (root / "pyproject.toml").write_text(f'[project]\nname = "sdim"\nversion = "{version}"\n')
     (root / "CITATION.cff").write_text(f'version: "{version}"\r\ndate-released: "2026-02-02"\r\n')
@@ -75,6 +76,13 @@ def test_a_wrong_version_fails_with_an_unreleased_section(tmp_path, version):
     (root / "pyproject.toml").write_text(f'[project]\nname = "sdim"\nversion = "{version}"\n')
     code, out = check(root)
     assert code == 1 and "FAIL CITATION.cff version 1.1.0, pyproject.toml %s" % version in out, out
+
+
+def test_an_old_cache_mark_fails(tmp_path):
+    root = checkout(tmp_path)
+    (root / "sdim" / "_jit.py").write_text('_CACHE_MARK = "1.0.0"\n')
+    code, out = check(root)
+    assert code == 1 and "FAIL sdim/_jit.py _CACHE_MARK 1.0.0, pyproject.toml 1.1.0" in out, out
 
 
 def test_an_unreleased_section_before_a_release_fails(tmp_path):

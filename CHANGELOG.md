@@ -1066,3 +1066,4 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
 - The opt-in chain walk of the DEM sampler (`SDIM_DEM_CHAIN=1`) runs its AVX2 kernels only on a CPU that shows BMI1, BMI2 and LZCNT, which they use, and the portable kernel otherwise. A virtual machine that hides LZCNT could give wrong samples without an error. The default samplers are not affected
 - With numba's JIT switched off (`NUMBA_DISABLE_JIT=1`), sampling at a probability below about 1e-308 no longer warns "invalid value encountered in scalar subtract". The values do not change
 - On Python 3.13 the documentation and `inspect.getsource` no longer show lines of other code as the source of the Cirq gates of `sdim.circuit_io`
+- sdim no longer loads a numba kernel that another sdim release saved. numba checks only the kernel's own source file, so a kernel could keep the old code of a function from another file that was compiled into it

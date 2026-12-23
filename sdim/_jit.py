@@ -40,6 +40,12 @@ try:
 except (ImportError, AttributeError):  # a numba without this JIT code library loads kernels the usual way
     _JITCodeLibrary = None
 
+# The sdim release that saves a kernel, written into the index of its numba cache.  numba reads a
+# saved kernel as current from its own source file alone: its time and size before numba 0.68, its
+# contents from 0.68 on.  A function of another file that was compiled into the kernel can change
+# between two releases while that file does not.  bump_version.sh writes the release here.
+_CACHE_MARK = "2.0.1"
+
 # Whether a kernel without the JIT is running on this thread, with overflow warnings off.
 _quiet = threading.local()
 
@@ -259,6 +265,9 @@ class _QuickLoadCache(FunctionCache):
     if a kernel compiled later links it.  The cache reads its files through `_CheckedCacheFile`,
     which compiles the kernel again in place of an entry that it cannot use.
 
+    Its index holds `_CACHE_MARK` with numba's stamp of the source file, so a kernel that another
+    sdim release saved reads as missing.
+
     It saves only kernels whose functions all have random ids (`_RandomIds`), so no name in a saved
     kernel is the name of another function in the process that loads it.  A kernel that links a
     helper compiled before sdim's first kernel is not saved, and compiles again in each such process.
@@ -266,6 +275,9 @@ class _QuickLoadCache(FunctionCache):
 
     def __init__(self, py_func):
         super().__init__(py_func)
+        cache_file = getattr(self, "_cache_file", None)
+        if hasattr(cache_file, "_source_stamp"):
+            cache_file._source_stamp = (cache_file._source_stamp, _CACHE_MARK)
         if _CHECKED_FILES and type(getattr(self, "_cache_file", None)) is IndexDataCacheFile:
             self._cache_file.__class__ = _CheckedCacheFile
 
