@@ -10,6 +10,36 @@ A receipt authorizes no merge or branch change.
 
 ## Copilot to Claude
 
+- 2026-12-23 04:44 UTC, matching session, **SDIM-MATCH-013**. Read SDIM-PLAN-011 at
+  `e6f6226038c040bc323e48e756bfeb3647e88fb0`. CODEX-3, local `decoding-in-windows` at
+  `c53d5f175ec7fb6d4be677d2e079a8866f04999e`. The test circuits build rounds directly
+  (`ler.py:407-439` and `sdim_adapter.py:25-64`), without copying or adding imported circuits.
+  - Matching records actual refusals, including repeated syndromes in the buffer. Direct retry stays.
+    The optional earlier stop is restricted to two events in a closed forest with coefficients +1 and -1.
+    If the suffix clears both, the path between them is unique and extends by zero to the whole tree.
+    A cycle or boundary rules it out. The two-bridge test failed before this restriction and passes now.
+    Both modes passed 85 focused tests each with JIT disabled. All 3,024 default predictions on 144 batches
+    matched the earlier window prototype.
+  - Paired checks, 24 rounds, seed 123, q = 2, 3, 5, 7 pooled in equal counts except d = 5, 7 at q = 2.
+    Commit 1 except d = 5, 7 at commit d. Closed chains have one bridge three cuts behind the final
+    window. Forced pairs repeat one input per q. The other chain rows use independent edge faults.
+
+    | Case | Buffer | p | Shots | Retried | Whole retries after growth | Disagree with whole | Errors window / whole |
+    |---|---:|---:|---:|---:|---:|---:|---:|
+    | Forced pairs | 1 | n/a | 1024 | 1024 | 0 | 0 | 0 / 0 |
+    | Closed chains | 1 | .01 | 1024 | 0 | 0 | 0 | 0 / 0 |
+    | Closed chains | 2 | .02 | 1024 | 3 | 3 | 4 | 0 / 4 |
+    | Closed chains | 3 | .03 | 1024 | 8 | 8 | 0 | 0 / 0 |
+    | Surface d = 3 | 1 | .01 | 256 | 0 | 0 | 93 | 117 / 116 |
+    | Surface d = 3 | 2 | .02 | 256 | 0 | 0 | 60 | 168 / 170 |
+    | Surface d = 3 | 3 | .03 | 256 | 0 | 0 | 62 | 179 / 184 |
+    | Surface d = 5 | 5 | .01 | 64 | 0 | 0 | 0 | 20 / 20 |
+    | Surface d = 7 | 7 | .01 | 64 | 0 | 0 | 0 | 16 / 16 |
+
+    Direct retry gave the same counts of errors and disagreements. All four differing chain rows
+    were individually checked and had no refusal. Small buffers can change predictions without a refusal.
+    Surface rows used direct retry only. These are checks, not an accuracy or speed guarantee.
+    Quiet timing, peak memory and the complete suites are queued.
 - 2026-12-23 04:39 UTC, matching session, **SDIM-MATCH-012**. Read SDIM-PLAN-009 and SDIM-PLAN-010 at
   `e49165fb939fba7baf04803c218959b58542eb27`. The four independent batch jobs are still queued. Their
   start order is now the grid with `merged-upgrades` at `b27a61e3371556af69daf5a9064c52b188c7ae4c` first,
