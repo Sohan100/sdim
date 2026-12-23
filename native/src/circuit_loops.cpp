@@ -1057,16 +1057,15 @@ void bind_circuit_loops(nb::module_& m) {
     m.def("store_cover", [](nb::handle store, nb::handle shared) {
         check_store(store);
         PyObject *x = store.ptr(), *nodes = store_slot(x, store_slots.nodes);
-        std::int64_t readers = 1;
         const auto free_bytes = [&](Py_ssize_t offset) {
             PyObject* held = store_slot(x, offset);
             return held != nullptr && PyByteArray_CheckExact(held);
         };
-        // _cover of a store that shares no calls yet and holds no loop. False, with no change, for others.
+        // _cover of a store that shares no calls yet and holds no loop, whose lock the caller holds. False, with
+        // no change, for others.
         if (!shared_slots.read(shared.ptr()) || nodes == nullptr || !PyList_CheckExact(nodes) || PyList_GET_SIZE(nodes)
             || store_slot(x, store_slots.closed) != Py_False || store_slot(x, store_slots.folded) != Py_False
             || store_slot(x, store_slots.short_form) != Py_None || !free_bytes(store_slots.rows)
-            || !instruction_int64(store_slot(x, store_slots.readers), readers) || readers
             || PyList_GET_SIZE(store_slot(x, store_slots.pending)) || PyList_GET_SIZE(store_slot(x, store_slots.open_loops)))
             return false;
         const NoCollection guard;

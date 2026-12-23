@@ -104,10 +104,17 @@ Circuits of a few operations are joined as lists all the same, since that takes 
 - `share()` puts the calls that the store has so far in a `_Shared`, which the store and every circuit
   joined from it point to. Its calls never change. The C++ `circuit_again` gives it the arrays alone, and
   `_Shared.store` makes a store of them when it is first asked for.
-- `a + b` and `c.copy()` copy the arrays of the first circuit whole (`start_with`), so they take time in proportion to
-  its calls. Only `a += b` takes time in proportion to `b`.
+- `a + b`, `c * n` and `c.copy()` copy no calls. The new store has only `later`, what it is made of: a frozen copy
+  of the first circuit (or its nodes, if they are few), how often it runs, and a list of the pieces behind it,
+  which the sums that go on from it share. The other slots are not set. `__getattr__`, and `check_store` in
+  C++, call `_fill` when something asks for one of them. It takes the arrays of the frozen copy themselves if
+  no other store needs them, else copies, and joins the pieces with `store_join_items`. The first sum of a
+  circuit of many nodes makes the frozen copy, and later ones use it as long as the circuit has not changed.
+- Code that reads `circuit.__dict__["operations"]` need not know of `later`. C++ code that reads the slots
+  has to call `check_store` first, or to refuse a store whose slots are not set.
 - A join that runs out of memory leaves the calls as they were. What can fail comes first, and `store_cut`
-  takes out what was appended without a use of the allocator.
+  takes out what was appended without a use of the allocator. With several failures in a row a join can be
+  complete and still raise `MemoryError`, when the last of them is in the release of the lock.
 - A join looks up each head of the new calls in a hash table that the store keeps (`_head_table`, and in
   Python `_known_heads`), so it takes as long with many heads as with few. Two heads are one only if they
   hold the same gate table object, since an instruction shows the gate table of the circuit it was added to.

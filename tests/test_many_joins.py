@@ -1,5 +1,6 @@
 """Joining many circuits with `+` and `+=`: the work per join, and the same objects as joined lists hold."""
 import random
+import threading
 
 import numpy as np
 import pytest
@@ -107,38 +108,59 @@ def _joined(seed, reference):
     table = Circuit(1, 3).gate_data
     pieces = [_piece(rng, gate_data=table if rng.random() < 0.3 else None) for _ in range(12)]
     circuits = [Circuit(3, 3), _piece(rng)]
+    # Kept apart, since len of a sum would fill its store.
+    sizes = {id(c): len(operations_of(c)) for c in pieces + circuits}
 
-    def add(a, b, gate_data=None):
+    def made_of(operations, gate_data=None):
         out = Circuit(3, 3, None, gate_data)
-        out.operations = list(a.operations) + list(b.operations)
+        out.operations = operations
         return out
-    for _ in range(40):
-        at, other = rng.randrange(len(circuits)), rng.choice(pieces + circuits)
-        kind = rng.random()
-        if kind < 0.6:
+
+    def new(circuit, size):
+        circuits.append(circuit)
+        sizes[id(circuit)] = size
+
+    for _ in range(60):
+        at, other = rng.choice(circuits), rng.choice(pieces + circuits)
+        kind, times = rng.random(), rng.randint(1, 3)
+        if sizes[id(at)] * times + sizes[id(other)] > 1500:
+            continue
+        if kind < 0.35:
             if reference:
-                circuits[at].operations.extend(list(other.operations))
+                at.operations.extend(list(other.operations))
             else:
-                circuits[at] += other
-        elif kind < 0.75:
-            made = add(circuits[at], other) if reference else circuits[at] + other
-            circuits.append(made)
-        elif kind < 0.8:
-            made = add(circuits[at], Circuit(3, 3), circuits[at].gate_data) if reference else circuits[at].copy()
-            circuits.append(made)
+                at += other
+            sizes[id(at)] += sizes[id(other)]
+        elif kind < 0.65:
+            new(made_of(at.operations + other.operations) if reference else at + other, sizes[id(at)] + sizes[id(other)])
+        elif kind < 0.72:
+            new(made_of(list(at.operations), at.gate_data) if reference else at.copy(), sizes[id(at)])
+        elif kind < 0.79:
+            new(made_of(at.operations * times, at.gate_data) if reference else at * times, times * sizes[id(at)])
+        elif kind < 0.82:
+            if reference:
+                at.operations *= times
+            else:
+                at *= times
+            sizes[id(at)] *= times
         elif kind < 0.97:
-            (other if rng.random() < 0.3 else circuits[at]).add_gate("Z", rng.randrange(3))
-        else:
+            changed = other if rng.random() < 0.3 else at
+            changed.add_gate("Z", rng.randrange(3))
+            sizes[id(changed)] += 1
+        elif kind < 0.985:
             other.operations
-        if sum(map(len, (c.operations if reference else operations_of(c) for c in circuits))) > 4000:
-            break
+        else:
+            assert len(operations_of(other)) == sizes[id(other)]
     order = pieces + circuits
     rng.shuffle(order)
     return [circuit.operations for circuit in order], [circuit.gate_data for circuit in order]
 
 
-@pytest.mark.parametrize("seed", range(80))
-def test_the_same_instructions_as_joined_lists(mode, seed):
+@pytest.mark.parametrize("few", [(8, 512), (0, 0), (2, 0)])
+@pytest.mark.parametrize("seed", range(60))
+def test_the_same_instructions_as_joined_lists(mode, seed, few, monkeypatch):
+    monkeypatch.setattr(module, "_FEW_NODES", few[0])
+    monkeypatch.setattr(module, "_FEW_ROWS", few[1])
     results = []
     for reference in (False, True):
         lists, tables = _joined(seed, reference)
@@ -185,6 +207,113 @@ def test_a_program_of_many_pieces(mode):
 
 def _calls(circuit):
     return [(op.gate_name, op.qudit_index, op.target_index, op.params) for op in circuit.operations]
+
+
+def _of_many(count, seed=0):
+    """A circuit of `count` pieces and the list of its calls, read from others than those it is made of."""
+    circuit, listed = Circuit(3, 3), []
+    for k in range(count):
+        circuit += _piece(random.Random(100 * seed + k))
+        listed += _calls(_piece(random.Random(100 * seed + k)))
+    return circuit, listed
+
+
+def test_sums_and_copies_copy_nothing_until_they_are_read(mode):
+    circuit, listed = _of_many(20)
+    piece = _piece()
+    first = circuit + piece
+    base = first.__dict__["operations"].later[0]
+    total = first
+    for _ in range(50):
+        total = total + piece
+    copy, double = circuit.copy(), circuit * 2
+    laters = [c.__dict__["operations"].later for c in (first, total, copy, double)]
+    assert all(later is not None and later[0] is base for later in laters)
+    assert laters[0][2] is laters[1][2] and [later[3] for later in laters] == [1, 51, 0, 0]
+    assert _calls(total) == listed + 51 * _calls(piece) and _calls(first) == listed + _calls(piece)
+    assert _calls(double) == 2 * listed and _calls(copy) == listed == _calls(circuit)
+
+
+def test_two_sums_of_one_circuit_go_on_apart(mode):
+    circuit, listed = _of_many(20)
+    a, b, c = (_piece(random.Random(k)) for k in range(3))
+    start = circuit + a
+    left, right = start + b, start + c
+    right = right + a
+    assert _calls(left) == listed + _calls(a) + _calls(b)
+    assert _calls(right) == listed + _calls(a) + _calls(c) + _calls(a) and _calls(start) == listed + _calls(a)
+
+
+@pytest.mark.parametrize("change", ["round", "gate", "repeat", "piece"])
+def test_a_sum_after_its_first_circuit_has_changed(mode, change):
+    circuit, listed = _of_many(20)
+    piece = _piece()
+    circuit += piece
+    circuit += piece
+    listed += 2 * _calls(_piece())
+    before = circuit + piece        # kept, and with it the copy that it starts with
+    end = _calls(_piece())
+    if change == "round":
+        circuit += piece            # as many rows and nodes as before
+        now = listed + end
+    elif change == "gate":
+        circuit.add_gate("X", 0)
+        one = Circuit(3, 3)
+        one.add_gate("X", 0)
+        now = listed + _calls(one)
+    elif change == "repeat":
+        circuit *= 2
+        now = 2 * listed
+    else:
+        circuit += _piece(random.Random(9))
+        now = listed + _calls(_piece(random.Random(9)))
+    after = circuit + piece
+    assert _calls(after) == now + end and _calls(before) == listed + end and _calls(circuit) == now
+
+
+def test_a_sum_that_runs_out_of_memory_when_it_is_read(mode, monkeypatch):
+    circuit, listed = _of_many(20)
+    piece = _piece()
+    total = circuit + _piece(random.Random(3))
+    total = total + piece
+    total = total + piece                       # a round of a loop, which Python joins
+    del circuit                                 # so that the copy is given away, not copied
+    join = _OperationStore.join
+
+    def failing(self, *args):
+        join(self, *args)
+        raise MemoryError
+    for _ in range(2):
+        with monkeypatch.context() as patch:
+            patch.setattr(_OperationStore, "join", failing)
+            with pytest.raises(MemoryError):
+                total.operations
+    more = total + piece
+    want = listed + _calls(_piece(random.Random(3))) + 2 * _calls(piece)
+    assert _calls(more) == want + _calls(piece) and _calls(total) == want
+
+
+def test_threads_that_read_one_sum(mode):
+    for seed in range(15):
+        circuit, listed = _of_many(12, seed)
+        piece = _piece()
+        total = circuit + piece
+        start, good = threading.Barrier(6), []
+
+        def work(k):
+            start.wait()
+            if k % 3 == 0:
+                good.append(_calls(total + piece) == listed + 2 * _calls(piece))
+            elif k % 3 == 1:
+                good.append(_calls(total) == listed + _calls(piece))
+            else:
+                good.append(len(operations_of(total.copy())) == len(listed) + 2)
+        threads = [threading.Thread(target=work, args=(k,)) for k in range(6)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        assert good == [True] * 6
 
 
 @pytest.mark.parametrize("fails_at", [0, 1, 2])

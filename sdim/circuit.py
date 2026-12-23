@@ -798,7 +798,7 @@ class _OperationStore:
                 nodes, stores = items[at]
                 if type(nodes) is _Shared:
                     nodes, stores = (nodes,), {id(nodes): stores}
-                if not store.join(nodes, {key: _store_from(held) for key, held in stores.items()}):
+                if not store.join(nodes, {key: _store_from(stores[key]) for key in stores}):
                     raise OverflowError("a circuit holds at most 2**31 - 1 add_gate calls and loops")
                 at += 1
             store._checked = -1
@@ -835,17 +835,21 @@ class _OperationStore:
 
     def _parts(self):
         """`later` of a store with the calls of this one, or None where share gives None."""
-        with self:
+        with self.lock:
             later = self.later
             if later is not None:
                 base, times, items, count, rows = later
                 return base, times, items, count, rows      # a tuple of its own, which _references counts
-            native = _NATIVE_STORE[0]
-            if not ((native is not None and not self.nodes and native.store_cover(self, _Shared)) or self._cover()):
+            native, nodes = _NATIVE_STORE[0], self.nodes
+            if (native is None or nodes or not native.store_cover(self, _Shared)) and not self._cover():
                 return None
-            count, rows = len(self.nodes), len(self.rows) >> 5
+            nodes = self.nodes
+            count, rows = len(nodes), len(self.rows) >> 5
+            if count == 1 and type(nodes[0]) is _Shared:
+                held = nodes[0]._store
+                return None if held is None else (None, 1, [(nodes[0], held)], 1, 2 * rows)
             if count <= _FEW_NODES:
-                item = _item(tuple(self.nodes))
+                item = _item(tuple(nodes))
                 return None if item is None else (None, 1, [item] if count else [], 1 if count else 0, 2 * rows)
             rows = len(self.folded_store().rows) >> 5
             key = (rows, count, self.nodes[-1])
@@ -1311,12 +1315,12 @@ class _OperationStore:
 
     def _add_node(self, node, start, rows) -> None:
         """Appends to nodes and starts, to both or, with an error, to neither.  The store has `rows` rows."""
-        count = len(self.nodes)
+        count, cut = len(self.nodes), self._cut
         try:
             self.starts.append(start)
             self.nodes.append(node)
         except BaseException:
-            self._cut(count, rows)
+            cut(count, rows)
             raise
 
     def _cut(self, nodes: int, rows: int) -> None:
@@ -1349,7 +1353,8 @@ class _OperationStore:
                 return True
             leaves = _node_leaves(nodes, {})
             if stores is None:
-                stores = {key: leaf.store for key, leaf in leaves.items()}
+                # Over the keys: CPython 3.13 can crash when there is no memory for the iterator of items().
+                stores = {key: leaves[key].store for key in leaves}
                 if self.closed or None in stores.values() or not self._cover():
                     return False
             if not nodes:
@@ -1378,7 +1383,8 @@ class _OperationStore:
                 self.nodes, self.starts = kept, starts
                 self.folded = True
             else:
-                before, folded = len(self.rows) >> 5, self.folded
+                # Looked up here: with __getattr__ a method is a new object, for which there may be no memory later.
+                before, folded, cut = len(self.rows) >> 5, self.folded, self._cut
                 self.leaves.update(leaves)
                 try:
                     for node in nodes:
@@ -1388,7 +1394,7 @@ class _OperationStore:
                     covered = len(self.rows) >> 5
                 except BaseException:
                     self.folded = folded
-                    self._cut(count, before)
+                    cut(count, before)
                     raise
             self.covered = covered
             self._cache = self._bare = None
@@ -2198,7 +2204,8 @@ def _item(nodes):
     if len(nodes) == 1 and type(nodes[0]) is _Shared:
         held = nodes[0]._store
         return None if held is None else (nodes[0], held)
-    held = {key: leaf._store for key, leaf in _node_leaves(nodes, {}).items()}
+    leaves = _node_leaves(nodes, {})
+    held = {key: leaves[key]._store for key in leaves}
     return None if None in held.values() else (nodes, held)
 
 
@@ -2231,8 +2238,8 @@ def _circuit_of(later, num_qudits, dimension, gate_data=None):
     """A new Circuit whose store is filled when something reads it."""
     circuit = object.__new__(Circuit)
     store = _OperationStore._of(later)
-    circuit.__dict__.update(num_qudits=num_qudits, dimension=dimension, operations=store,
-                            gate_data=gate_data or GateData(dimension))
+    circuit.__dict__.update({"num_qudits": num_qudits, "dimension": dimension, "operations": store,
+                             "gate_data": gate_data or GateData(dimension)})
     circuit._run_lock = store.lock
     return circuit
 
