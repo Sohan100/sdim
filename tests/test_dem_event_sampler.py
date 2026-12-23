@@ -501,7 +501,10 @@ def test_a_plan_written_piece_by_piece_has_the_rows_of_the_whole_plan(q, repeats
         assert type(sampler) is EventDemSampler and sampler._events._made is not None
         at = 0
         for n in sizes:
-            _equal(sampler.sample(n), tuple(x[at:at + n] for x in want))
+            packed = q == 2 and n % 2 == 0
+            part = tuple(x[at:at + n] for x in want)
+            _equal(sampler.sample(n, bit_packed=packed),
+                   tuple(np.packbits(x, axis=1, bitorder="little") for x in part) if packed else part)
             at += n
     # Shots from anywhere, each on a plan of which nothing is written.
     for first in (0, 1023, 1024, 2500, 5999):
@@ -550,16 +553,26 @@ def test_the_call_that_makes_its_arrays(q):
     size, width, shots, rows = native_rows(dem, *_backend._native().seed_stream_key(5), DEM_STREAM)
     want = EventStream(dem, 5, plan=build_plan(dem)).sample(shots, np.int64)
     for dtype in (np.uint8, np.int16, np.uint32, np.int64):
-        made = rows.sample_new(3, 9, np.dtype(dtype), *columns, isa)
+        made = rows.sample_new(3, 9, np.dtype(dtype), *columns, False, isa)
         if np.dtype(dtype).itemsize < (1 if q == 2 else plan_value_bytes(q)):
             assert made is None
             continue
         for x, y in zip(made, want):
             assert type(x) is np.ndarray and x.dtype == dtype and x.flags.owndata and x.flags.writeable
             assert x.flags.c_contiguous and np.array_equal(x, y[3:12])
-    good = [3, 9, np.dtype(np.int64), *columns, isa]
+    bits = rows.sample_new(3, 9, np.dtype(np.uint8), *columns, True, isa)
+    if q == 2:
+        for x, y in zip(bits, want):
+            assert x.dtype == np.uint8 and np.array_equal(x, np.packbits(y[3:12], axis=1, bitorder="little"))
+    else:
+        assert bits is None
+    # Arrays that the pool of buffers can take are for the other call.
+    n = 65536 // (8 * columns[0])
+    assert rows.sample_new(0, n, np.dtype(np.int64), *columns, False, isa) is not None
+    assert rows.sample_new(0, n + 1, np.dtype(np.int64), *columns, False, isa) is None
+    good = [3, 9, np.dtype(np.int64), *columns, False, isa]
     for at, value in ((0, -1), (0, shots - 5), (1, 0), (1, shots + 1), (2, "int64"), (2, np.int64), (3, -1),
-                      (3, width + 64), (4, 1 << 40)):
+                      (3, width + 64), (4, 1 << 40), (5, True)):
         assert rows.sample_new(*good[:at], value, *good[at + 1:]) is None
 
 

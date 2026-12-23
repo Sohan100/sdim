@@ -45,8 +45,9 @@ from .dem import (
 _SPARSE_PIECE_BYTES = 1 << 22
 # The types of the rows of a tile by the bytes of a value.
 _ROW_TYPES = {n: np.dtype(f"u{n}") for n in (1, 2, 4)}
-# Dense calls of at most this many shots go through `_EventRows.sample_small`.
-_SMALL_SHOTS = 32
+# Calls of at most this many shots, those of a tile, try `_EventRows.sample_small`.
+_SMALL_SHOTS = 1024
+_BYTES = np.dtype(np.uint8)
 # The shots of a block of the default walk.
 _DEFAULT_BLOCK = 256
 
@@ -111,14 +112,14 @@ class _EventRows(kernel.EventStream):
         self._lock = threading.Lock()
         self._isa = _backend.native_isa()
 
-    def sample_small(self, shots: int, dtype) -> tuple | None:
-        """`sample` for a few shots, by one native call that makes the arrays. None if it does not take them."""
+    def sample_small(self, shots: int, dtype, bit_packed: bool) -> tuple | None:
+        """`sample` for a small call, by one native call that makes the arrays. None if it does not take them."""
         rows = self._rows
         if rows is None:
             return None
         with self._lock:
             first = self._next
-            made = rows.sample_new(first, shots, dtype, *self._columns, self._isa)
+            made = rows.sample_new(first, shots, _BYTES if bit_packed else dtype, *self._columns, bit_packed, self._isa)
             if made is not None:
                 self._next = first + shots
             return made
@@ -312,9 +313,10 @@ class EventDemSampler(CompiledDemSampler):
             return _postselected(result, mask)
         if return_fired:
             return self._with_default(shots, lambda sampler, n: sampler.sample(n, True), self._cut_dense)
-        if 0 < shots <= _SMALL_SHOTS and not bit_packed:
+        if 0 < shots <= _SMALL_SHOTS and shots * (self._num_detectors >> 3 if bit_packed else self._num_detectors
+                                                  * self._dtype.itemsize) < kernel._SMALL_BYTES:
             with self._lock:
-                result = self._events.sample_small(shots, self._dtype)
+                result = self._events.sample_small(shots, self._dtype, bool(bit_packed))
             if result is not None:
                 return result
         with self._lock:

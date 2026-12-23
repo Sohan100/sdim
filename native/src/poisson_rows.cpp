@@ -414,20 +414,26 @@ public:
     }
 
     // The shots first .. first + n - 1 of one tile as new arrays (detectors, observables) of `dtype`, a NumPy type of
-    // integers. None if they are not of one tile, or where `sample` or its caller would raise an error.
-    nb::object sample_new(int64_t first, int64_t n, nb::handle dtype, int64_t detectors, int64_t observables,
+    // integers, or with `packed` (q = 2) of bits in uint8. None if they are not of one tile, for arrays that the pool of
+    // buffers can take, and where `sample` or its caller would raise an error.
+    nb::object sample_new(int64_t first, int64_t n, nb::handle dtype, int64_t detectors, int64_t observables, bool packed,
                           const std::string& isa_text) {
         const Isa isa = checked_isa(isa_text);
         const int from_item = q_ == 2 ? 0 : residue_bytes(q_);
         auto& np = numpy_out_detail::numpy();
         if (detectors < 0 || observables < 0 || detectors > INT32_MAX || observables > INT32_MAX ||
             (q_ == 2 ? (detectors + observables + 7) >> 3 : (detectors + observables) * from_item) > stride_ || first < 0 ||
-            n < 1 || first % shots_ + n > shots_ || !np.ok() ||
+            n < 1 || first % shots_ + n > shots_ || !np.ok() || (packed && q_ != 2) ||
             Py_TYPE(Py_TYPE(dtype.ptr())) != Py_TYPE(Py_TYPE(np.i64))) {
             return nb::none();
         }
         const auto item = nb::cast<int64_t>(dtype.attr("itemsize"));
-        if ((item != 1 && item != 2 && item != 4 && item != 8) || item < from_item) {
+        if ((item != 1 && item != 2 && item != 4 && item != 8) || item < from_item || (packed && item != 1)) {
+            return nb::none();
+        }
+        const int64_t det_columns = packed ? (detectors + 7) >> 3 : detectors;
+        const int64_t obs_columns = packed ? (observables + 7) >> 3 : observables;
+        if (n * std::max(det_columns, obs_columns) * item >= kSmallBytes) {
             return nb::none();
         }
         if (first / shots_ >= kMaxPairs / std::max<int64_t>(n_blocks_, 1)) {
@@ -435,15 +441,15 @@ public:
         }
         void *det_at = nullptr, *obs_at = nullptr;
         const nb::object det = nb::steal(
-            np.empty(dtype.ptr(), 2, static_cast<size_t>(n), static_cast<size_t>(detectors), det_at));
+            np.empty(dtype.ptr(), 2, static_cast<size_t>(n), static_cast<size_t>(det_columns), det_at));
         const nb::object obs = det.is_valid() ? nb::steal(np.empty(dtype.ptr(), 2, static_cast<size_t>(n),
-                                                                   static_cast<size_t>(observables), obs_at))
+                                                                   static_cast<size_t>(obs_columns), obs_at))
                                               : nb::object();
         if (!obs.is_valid()) {
             throw nb::python_error();
         }
         write_shots(first, 0, n, static_cast<uint8_t*>(det_at), static_cast<uint8_t*>(obs_at), detectors, observables,
-                    static_cast<int>(item), Write::all, isa, n);
+                    packed ? 0 : static_cast<int>(item), Write::all, isa, n);
         return nb::make_tuple(det, obs);
     }
 
@@ -556,6 +562,7 @@ private:
         }
     }
 
+    static constexpr int64_t kSmallBytes = 1 << 16;     // _SMALL_BYTES of sdim/_poisson_kernel.py
     static constexpr int64_t kFewShots = 32;
     static constexpr int64_t kNoTile = -2;     // not the one before tile 0
     static constexpr int64_t kQuickTiles = 4;   // without count tables, in all calls
@@ -703,7 +710,8 @@ void bind_poisson_rows(nb::module_& m) {
         .def("draw", &EventRows::draw, "first"_a, "n"_a, "out"_a.noconvert(), "isa"_a)
         .def("sample", &EventRows::sample, "first"_a, "from"_a, "to"_a, "det"_a.noconvert(), "obs"_a.noconvert(),
              "detectors"_a, "observables"_a, "packed"_a, "write"_a, "isa"_a)
-        .def("sample_new", &EventRows::sample_new, "first"_a, "n"_a, "dtype"_a, "detectors"_a, "observables"_a, "isa"_a)
+        .def("sample_new", &EventRows::sample_new, "first"_a, "n"_a, "dtype"_a, "detectors"_a, "observables"_a, "packed"_a,
+             "isa"_a)
         .def_prop_ro("blocks", &EventRows::blocks)
         .def_prop_ro("events", &EventRows::events);
     m.def("poisson_quick_count", &quick_count);
