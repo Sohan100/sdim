@@ -33,6 +33,7 @@ from typing import Any
 import numpy as np
 
 from sdim import Circuit
+from sdim.circuit import has_gate
 from sdim.dem import DetectorErrorModel, GeneratorLineModel
 from sdim.gatedata import MAGIC_ONLY_CLIFFORD_GATES, NON_CLIFFORD_GATES
 
@@ -82,9 +83,10 @@ def has_t_gates(circuit: Circuit) -> bool:
         circuit: An sdim circuit.
 
     Returns:
-        bool: True if any instruction is one of those gates. One pass over the instructions.
+        bool: True if any instruction is one of those gates. It does not make the
+            list `circuit.operations` for a circuit without them.
     """
-    return any(op.name in _MAGIC_GATES for op in circuit.operations)
+    return has_gate(circuit, _MAGIC_GATES)
 
 
 def circuit_model(circuit: Circuit) -> Any:

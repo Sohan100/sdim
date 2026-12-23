@@ -19,7 +19,7 @@ import pytest
 
 import sdim.circuit as module
 from sdim import Circuit, Program
-from sdim.circuit import CircuitInstruction, _OperationStore, operations_of
+from sdim.circuit import CircuitInstruction, _OperationStore, has_gate, operations_of
 from sdim.dem import DetectorErrorModel
 from sdim.stim_io import from_stim
 
@@ -885,3 +885,52 @@ def test_a_first_error_model_makes_no_dict_for_a_detector(appends, q):
     assert str(model) == str(listed) and str(model).count("ERROR(") > 4
     assert model.detector_labels == listed.detector_labels and "last 3" in model.detector_labels
     assert read_instructions(circuit.operations) == read_instructions(want.operations)
+
+
+@pytest.mark.parametrize("q", DIMENSIONS)
+def test_has_gate_is_the_answer_of_the_list(appends, q):
+    names = ["H", "P", "X_INV", "R", "M", "CNOT", "CZ_INV", "SWAP", "N1", "N2", "TICK", "T", "h", "sum"]
+    seen = set()
+    for seed in range(12):
+        for count in (0, 1, 3, 25):
+            def build():
+                circuit = Circuit(9, q)
+                for method, name, control, target, params in random_calls(random.Random(seed), q, count):
+                    try:
+                        getattr(circuit, method)(name, control, target, **params)
+                    except (TypeError, ValueError, IndexError):
+                        pass
+                return circuit
+
+            held = {op.name for op in build().operations}
+            for name in names:
+                circuit = build()
+                found = has_gate(circuit, frozenset([name, "CCZ"]))
+                assert found == (name in held)
+                seen.add(found)
+                # The list is made only for a circuit that has the gate.
+                assert (type(circuit.__dict__["operations"]) is _OperationStore) == (not found)
+                if found:
+                    assert has_gate(circuit, frozenset([name]))
+    assert seen == {True, False}
+
+
+def test_has_gate_reads_loops_and_odd_calls(appends):
+    circuit = Circuit(4, 3)
+    store = operations_of(circuit)
+    store._open_loop(10 ** 12)
+    circuit.add_gate("CNOT", 0, 1)
+    circuit.add_gate("H", 2 ** 70)
+    store._close_loop()
+    # Ten million million rounds cannot be written out, so this reads the rows as they are.
+    assert not has_gate(circuit, frozenset(["T", "CS"])) and store.folded
+    circuit = Circuit(4, 3)
+    store = operations_of(circuit)
+    circuit.add_gate("H", 2 ** 70)
+    store._open_loop(0)
+    circuit.add_gate("T", 0)
+    store._close_loop()
+    assert not has_gate(circuit, frozenset(["T"]))          # in no round
+    assert has_gate(circuit, frozenset(["H"]))              # an odd call
+    circuit.operations.append(CircuitInstruction(circuit.gate_data, "T", 0, None))
+    assert has_gate(circuit, frozenset(["T"]))
