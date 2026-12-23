@@ -6,7 +6,7 @@ flow `input -> output + c_1*rec[i] + ...` holds when, for every input state and 
 of `input` before the circuit is the value of `output` after it plus c_1 times the outcome of
 record i, and so on, mod q.  So a measurement has the flows `Z0 -> I + rec[0]` and `Z0 -> Z0`.
 Records are the outcomes of M and M_X, counted from 0; negative numbers count from the end.  At
-q = 2 this is Stim's flow.  Noise is ignored.
+q = 2 this is Stim's flow.  Noise is ignored.  The dimension must be prime.
 """
 
 from __future__ import annotations
@@ -17,6 +17,7 @@ import numpy as np
 
 from ._lazy_jit import _kernel
 from ._pauli import Pauli
+from ._primes import isprime
 from ._program_arrays import program_arrays
 from .circuit import Circuit
 
@@ -80,6 +81,13 @@ class Flow:
 
     def __repr__(self) -> str:
         return f"Flow({str(self)!r}, {self.input.dimension})"
+
+
+def _require_prime(q: int) -> None:
+    # At composite odd q the P gate has another phase (see sdim.unitary.generate_p_matrix), and
+    # finding all flows divides mod q.
+    if not isprime(q):
+        raise ValueError(f"flows need a prime dimension, not {q}")
 
 
 # ----------------------------------------------------------------- the gates, backwards
@@ -244,6 +252,7 @@ def _check(q, n, gate, qa, qb, scalar, record_start, records, offset, length, ca
 class _Program:
     def __init__(self, circuit: Circuit):
         self.q = int(circuit.dimension)
+        _require_prime(self.q)
         self.n = circuit.num_qudits
         self.arrays = program_arrays(circuit, "flows")
         gate = self.arrays[0]

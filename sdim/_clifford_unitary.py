@@ -37,6 +37,8 @@ class CliffordTableau:
             raise ValueError("a tableau needs one X image and one Z image for each qudit")
         q = x_images[0].dimension
         n = len(x_images)
+        if not isprime(q):
+            raise ValueError(f"the dimension must be prime, not {q}")
         for pauli in [*x_images, *z_images]:
             if pauli.dimension != q or any(not 0 <= k < n for k in pauli.factors):
                 raise ValueError(f"the images of a tableau on {n} qudits of dimension {q} must act on those")

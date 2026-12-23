@@ -1,5 +1,7 @@
 """Detecting regions, against Stim at q = 2 and against inserted errors at q > 2."""
 
+import math
+
 import numpy as np
 import pytest
 
@@ -30,6 +32,8 @@ def _random_ops(rng, q, n):
             ops.append(("TICK", []))
         if q > 2 and rng.random() < 0.3:
             c = int(rng.integers(1, q))
+            while math.gcd(c, q) != 1:      # MUL takes a unit.
+                c = int(rng.integers(1, q))
             ops += [("MUL", [0], {"a": c}), ("TICK", []), ("MUL", [0], {"a": pow(c, -1, q)})]
         for name, qudits in block[::-1]:
             ops.append((inverse[name], qudits))
@@ -116,12 +120,12 @@ def test_equals_stim_on_codes(task):
                 a: int(pauli[a]) for a in range(len(pauli)) if pauli[a]}
 
 
-@pytest.mark.parametrize("q", [3, 5, 7, 65537, 2147483629])
+@pytest.mark.parametrize("q", [3, 4, 5, 6, 7, 9, 65537, 2147483629])
 def test_regions_are_the_shifts_of_inserted_errors(q):
     """Insert X^x Z^z at a TICK, run the circuit, and compare each detector with b x - a z."""
     rng = np.random.default_rng(q % 1000)
     checked = 0
-    for _ in range(60 if q == 3 else 10):
+    for _ in range({3: 60, 4: 60, 6: 60, 9: 60}.get(q, 10)):
         n = int(rng.integers(1, 4))
         ops, records = _random_ops(rng, q, n)
         detectors = [_expression(rng, q, records) for _ in range(3)]
