@@ -211,3 +211,24 @@ def test_a_bad_detector_is_refused_before_a_draw():
         with pytest.raises(ValueError, match="rec"):
             call(Program(circuit))
         assert before[0] == random.getstate() and (before[1] == np.random.get_state()[1]).all()
+
+
+@pytest.mark.parametrize("q", PRIMES)
+@pytest.mark.parametrize("last", ((), ("rec[-3] - rec[-4] + 1", "rec[-1] * rec[-2]"), ("rec[-3] - rec[-4]",) * 40))
+def test_the_frame_plan_without_the_noise_gives_the_same_results(q, last, monkeypatch):
+    circuit = memory(q, last)
+    circuit.add_gate("N1", 1, pauli_probs={"X": 0.25, "Z": 0.5})
+    circuit.add_gate("M", 1)
+    found = []
+    for own in (True, False):
+        if not own:
+            monkeypatch.setattr(Program, "_drawn_frame", lambda *_: None)
+        seeded(5)
+        program = Program(circuit)
+        results, detected = program.simulate(shots=130)
+        outcomes = [[[(shot.qudit_index, shot.deterministic, shot.measurement_value) for shot in one] for one in row]
+                    for row in results]
+        values = [(kind, one["label"], one["data"].dtype, one["data"].tolist())
+                  for kind in detected for one in detected[kind]]
+        found.append((outcomes, values, random.getstate(), np.random.get_state()[1].tolist()))
+    assert found[0] == found[1]

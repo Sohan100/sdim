@@ -1384,13 +1384,16 @@ class _FrameStream:
 
 def _run_frame(ir_array: np.ndarray, reference_results: np.ndarray, n_qudits: int, dimension: int,
                extra_shots: int, noise_array: np.ndarray | None, detector_info: DetectorData | None,
-               noise_model: NoiseModel | None, records: np.ndarray | None = None) -> _FrameRun:
+               noise_model: NoiseModel | None, records: np.ndarray | None = None,
+               plan: _FramePlan | None = None) -> _FrameRun:
     """
     Runs the Pauli frame simulation and evaluates the detectors (see simulate_frame), or only evaluates the detectors if the
-    `records` of the shots are there, from Program._event_shots.
+    `records` of the shots are there, a row of outcomes for each shot from Program._event_shots. `plan` is what _prepare_frame
+    gives, where the caller has it.
     """
     max_rounds = reference_results.shape[1] if reference_results.ndim > 1 else 0
-    plan = _prepare_frame(ir_array, max_rounds, n_qudits, dimension, extra_shots)
+    if plan is None:
+        plan = _prepare_frame(ir_array, max_rounds, n_qudits, dimension, extra_shots)
     d, n_qudits, shots = plan.dimension, plan.n_qudits, plan.shots
     op, qa, qb, pa, pb, zf, z_live0 = plan.op, plan.qa, plan.qb, plan.pa, plan.pb, plan.zf, plan.z_live0
     num_ops = op.shape[0]
@@ -1401,7 +1404,7 @@ def _run_frame(ir_array: np.ndarray, reference_results: np.ndarray, n_qudits: in
     empty_table = np.zeros((0, 4), dtype=np.int64)
     known = records is not None
     if known:
-        pass
+        records = _shifts(records, reference_results['measurement_value'][plan.record_qudit, plan.record_round], d)
     elif noise_array is None:
         records = _FrameStream(plan, noise_model).run(shots)
     else:
@@ -2021,7 +2024,7 @@ def _store_detectors(operations, detector_at: np.ndarray, detector_seen: np.ndar
 
 
 def _store_build_ir(circuit, num_qudits: int, dimension, lazy_noise: bool, extra_shots: int, fast=None,
-                    frame=None, ir=True, lazy_entries=False, tables=None, detectors=None):
+                    frame=None, ir=True, lazy_entries=False, tables=None, detectors=None, noise=True):
     """
     Program._build_ir of one circuit held as a store, with lazy noise or without noise gates (the
     DEM's circuit without its noise gates): sdim._native builds the IR and the noise rows from the
@@ -2033,7 +2036,8 @@ def _store_build_ir(circuit, num_qudits: int, dimension, lazy_noise: bool, extra
     lazy_entries, the entries of the detector data of a native batch are made when first read (see
     _DetectorEntries): for a caller that may not read them.  `tables` is the _TableRows that made
     `fast` with its table columns; with lazy noise and no `fast`, one is made here.  `detectors` is
-    what _store_detectors would give, where the caller has it.
+    what _store_detectors would give, where the caller has it.  With `noise` false, the NoiseModel is
+    None: for a caller whose noise is drawn elsewhere.
     """
     if fast is None:
         if lazy_noise and type(dimension) is int:
@@ -2064,6 +2068,8 @@ def _store_build_ir(circuit, num_qudits: int, dimension, lazy_noise: bool, extra
     ir_array = ir_rows.view(_IR_DTYPE).reshape(-1) if ir else None
     if not lazy_noise:
         return ir_array, np.empty((1, extra_shots, 2), dtype=np.int64), detection_info
+    if not noise:
+        return ir_array, None, detection_info, None
     count = noise_kind.shape[0]
     native = _backend._native()
     supplied = len(fast) == 10 and tables is not None
@@ -5601,11 +5607,16 @@ class Program:
             num_shots = options.shots - 1 if not building_error_mechanism else options.shots
 
             num_qudits = self.stabilizer_tableau.num_qudits
+            noise = noise_model = plan = None
             if building_error_mechanism:
                 ir_array, noise, detector_info = self._build_ir(self.circuits, num_shots, building_error_mechanism, num_qudits=num_qudits)
                 noise_model = None
             else:
-                ir_array, noise, detector_info, noise_model = self._build_ir(self.circuits, num_shots, sample_noise=False, num_qudits=num_qudits)
+                built = None if events is None else self._drawn_frame(ref_array, num_shots, num_qudits)
+                if built is not None:
+                    ir_array, detector_info, plan = built
+                else:
+                    ir_array, noise, detector_info, noise_model = self._build_ir(self.circuits, num_shots, sample_noise=False, num_qudits=num_qudits)
             
             # Run frame simulation
             frame_run = _run_frame(
@@ -5616,8 +5627,8 @@ class Program:
                 noise, 
                 detector_info,
                 noise_model,
-                None if events is None else _shifts(events[0](), events[1].values(self.measurement_results),
-                                                    self.stabilizer_tableau.dimension)
+                None if events is None else events[0](),
+                plan
             )
             
             # Combine results
@@ -6570,6 +6581,25 @@ class Program:
             write(source.next(shots), (rows,))
             return rows
         return records, source.pending
+
+    def _drawn_frame(self, reference: np.ndarray, shots: int, num_qudits: int) -> tuple | None:
+        """
+        (IR, detectors, frame plan) of the only circuit for shots whose records another sampler draws: no noise model, and the
+        linear rows of _DetectorProgram in the same pass. None for circuits that _build_ir takes.
+        """
+        circuit = self.circuits[0]
+        dimension = circuit.dimension
+        if len(self.circuits) != 1 or type(dimension) is not int:
+            return None
+        tables = _TableRows(dimension)
+        fast = _store_ir(circuit, num_qudits, dimension, tables)
+        if fast is None:
+            return None
+        ir_array = fast[0].view(_IR_DTYPE).reshape(-1)
+        plan = _prepare_frame(ir_array, reference.shape[1], num_qudits, dimension, shots)
+        detectors = _store_build_ir(circuit, num_qudits, dimension, True, shots, fast, (dimension, plan.measurement_rows),
+                                    ir=False, tables=tables, noise=False)[2]
+        return ir_array, detectors, plan
 
     def _forward_sampler(self, make, chunk_size, dtype, bit_packed: bool):
         """The sampler of a call from make(), of sdim._frame_forward or sdim._measurement_records, or None if that is None."""
