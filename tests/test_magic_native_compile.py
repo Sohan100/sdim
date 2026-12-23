@@ -820,7 +820,8 @@ def test_the_cost_of_a_sampler_changes_no_row(name, monkeypatch):
         return sampler.sample(shots, **options)
 
     pieces: list = []
-    want = rows(threads=1)
+    with _backend._without_native():
+        want = rows(threads=1)
     assert want[0].any()
     for got in (rows(), rows(threads=4), rows(cost=0.0), rows(cost=1e9)):
         np.testing.assert_array_equal(got[0], want[0])

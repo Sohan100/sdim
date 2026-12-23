@@ -78,14 +78,15 @@ def test_rotating_draw_does_not_compile_literal_zero_solvers(tmp_path):
 import json
 import sys
 from numba import types
-from sdim import dem, magic
+from sdim import _backend, dem, magic
 from sdim.stim_io import from_stim
 
 with open(sys.argv[1], encoding="utf-8") as f:
     case = next(c for c in json.load(f)["circuits"] if c["name"] == "magic_protocol")
 sampler = magic.compile_sampler(from_stim(case["text"]), seed=1, dtype="auto")
 assert sampler.num_rotating
-sampler.sample(1, threads=1)
+with _backend._without_native():
+    sampler.sample(1, threads=1)
 for solve in (dem._odd_term_flips_small, dem._odd_term_flips):
     assert solve.signatures and not any(isinstance(s[1], types.Literal) for s in solve.signatures), solve.signatures
 """

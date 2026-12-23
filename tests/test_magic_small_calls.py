@@ -12,7 +12,7 @@ import pytest
 from sdim import _backend, _magic_sample, magic
 
 from .test_magic_blocks import MODELS
-from .test_magic_sampler_options import noisy_protocol
+from .test_magic_sampler_options import PythonWalk, noisy_protocol
 
 native = _backend._native()
 
@@ -23,8 +23,8 @@ def model(request):
 
 
 def whole(model, seed, shots, dtype=np.int64):
-    """The first `shots` rows of a seed: blocks of 256 shots, one call each, on one thread."""
-    sampler = magic.MagicSampler(model, seed=seed, dtype=dtype)
+    """The first `shots` rows of a seed: blocks of 256 shots, one call each, on one thread, without the extension."""
+    sampler = PythonWalk(model, seed=seed, dtype=dtype)
     parts = [sampler.sample(256, threads=1) for _ in range(-(-shots // 256))]
     return tuple(np.concatenate([p[k] for p in parts])[:shots] for k in (0, 1))
 
