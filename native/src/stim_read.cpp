@@ -681,7 +681,18 @@ private:
             add(s);
             return;
         }
-        if (name == "I_ERROR" || name == "II_ERROR") return;
+        if (name == "I_ERROR" || name == "II_ERROR") {
+            // No effect, but its qubits count.
+            double sum = 0;
+            for (double a : args_) {
+                if (!(a >= 0 && a <= 1)) throw Bail{};
+                sum += a;
+            }
+            if (sum > 1.0000001) throw Bail{};
+            if (name == "I_ERROR") qubit_list(qubits_);
+            else pair_list(qubits_);
+            return;
+        }
         const std::vector<WordStep>* const one = named.one;
         const std::vector<WordStep>* const two = named.two;
         if (one != nullptr || two != nullptr) {
@@ -1296,6 +1307,7 @@ struct Info {
     nb::object qubit_coords, detector_coords, output_qubits, decisions;
     bool want_info = true;
     std::int64_t detectors = 0, records = 0, num_observables = 0, terms = 0;
+    std::int64_t ancilla_uses = 0;      // the operations on the ancilla
     std::map<std::int64_t, std::vector<std::int64_t>> observables;
     std::vector<double> shift;
     std::vector<std::uint8_t> records_of_gate;      // 1 for M and M_X
@@ -1325,9 +1337,10 @@ struct Info {
                     if (!want_info && std::none_of(p.steps.begin() + i, p.steps.begin() + end, [](const Step& t) {
                             return t.kind == Kind::Observable;
                         })) {
-                        const std::int64_t before = records;
+                        const std::int64_t before = records, uses = ancilla_uses;
                         run(i + 1, end);
                         records = before + (records - before) * s.x;
+                        ancilla_uses = uses + (ancilla_uses - uses) * s.x;
                         i = end;
                         break;
                     }
@@ -1340,6 +1353,16 @@ struct Info {
                 }
                 case Kind::Gate1:
                     records += records_of_gate[s.gate];
+                    ancilla_uses += s.a == kAncilla;
+                    break;
+                case Kind::Gate2:
+                    ancilla_uses += s.a == kAncilla || s.b == kAncilla;
+                    break;
+                case Kind::Noise1:
+                    ancilla_uses += s.a == kAncilla;
+                    break;
+                case Kind::TableRun1:
+                    ancilla_uses += s.size == 1 && p.ints[s.first] == kAncilla;
                     break;
                 case Kind::Run1:
                     records += records_of_gate[s.gate] * static_cast<std::int64_t>(s.size);
@@ -1387,7 +1410,8 @@ struct Info {
 };
 
 // from_stim of a str: (circuit, qubit_coords, detector_coords, num_detectors, output_qubits, decisions,
-// stim qubits, ancilla or None, records, observables), or None for text that Python is to read.
+// stim qubits, ancilla or None, the operations on the ancilla, records, observables), or None for text that Python is
+// to read, as text with tags is.
 nb::object read_stim(nb::handle text, std::int64_t d, nb::handle tables_given, nb::handle ids,
                      std::int64_t max_instructions, std::int64_t max_observables, nb::handle make_circuit,
                      nb::handle canonical, nb::handle parse_product, bool want_info) {
@@ -1435,7 +1459,7 @@ nb::object read_stim(nb::handle text, std::int64_t d, nb::handle tables_given, n
         }
         nb::object ancilla = program.ancilla ? int_object(n_stim) : nb::none();
         return nb::make_tuple(circuit, info.qubit_coords, info.detector_coords, info.detectors, info.output_qubits,
-                              info.decisions, n_stim, ancilla, records, num_observables);
+                              info.decisions, n_stim, ancilla, info.ancilla_uses, records, num_observables);
     } catch (const Bail&) {
         return nb::none();
     } catch (const Raised&) {

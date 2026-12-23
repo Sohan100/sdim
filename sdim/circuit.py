@@ -1,6 +1,7 @@
 from .gatedata import (GateData, NON_CLIFFORD_GATES, MAGIC_ONLY_CLIFFORD_GATES, PAULI_PRODUCT_GATES, FEEDBACK_PAULIS,
                        FEEDBACK_PAULI_NAMES, FEEDBACK_GATE_OF_PAULI, _check_t_dimension, _GET_GATE_ID, _GET_GATE_NAME,
                        _dataclass_eq, _dataclass_repr, parse_pauli_product)
+from . import _ancilla
 from .pauli_channel import _is_bool, _numpy_type, _reuse_or_canonical
 from dataclasses import dataclass
 from typing import Union, Optional, List
@@ -499,7 +500,7 @@ _ZEROS = [[0] * n for n in range(64)]
 _LOOP_GATE, _NO_GATE = -1, -2
 _NO_PARAMS = -1
 _ODD_ROW = 4
-_ABSOLUTE_TERMS = 16
+_RECORD_TERMS = 16
 # Each operation of the row gets a params dict of its own, with its own copies of the dicts in it, when
 # the instructions are made (a row of a reader holds a whole line).
 _OWN_VALUES = 32
@@ -832,7 +833,8 @@ class _OperationStore:
         """
         StoreWriter::terms_row (qudits None) and record_row of native/src/circuit_store.hpp: appends a
         call whose parameter is the sum of coefs[i] * rec[records[i]] mod q, or one record.  The records
-        are lookbacks, and `before` is the number of records before the call, not read inside a loop.
+        are lookbacks, and `before` is the number of records before the call, not read inside a loop, where
+        every lookback is taken.
         """
         with self.lock:
             if self.pending:
@@ -842,7 +844,6 @@ class _OperationStore:
             for record, coef in zip(records, coefs):
                 if record >= 0 or not inside and before + record < 0:
                     raise ValueError(f"rec[{record}] is not one of the {before} records before it")
-                record += 0 if inside else before
                 sums[record] = (sums.get(record, 0) + coef) % q
             pairs = [x for record in sorted(sums) if sums[record] for x in (record, sums[record])]
             count = len(self.rows) >> 5
@@ -860,7 +861,7 @@ class _OperationStore:
             self._extend("qudits", 8 * end, values)
             self._extend("targets", 8 * end, bytes(8 * len(values)))
             self._extend("rows", 32 * count, _ROW.pack(head[1], self.heads.index(head), end + len(values), -2 - ends,
-                                                       _ABSOLUTE_TERMS | (qudits is not None), 0))
+                                                       _RECORD_TERMS | (qudits is not None), 0))
 
     def _close_loop(self) -> None:
         with self.lock:
@@ -949,42 +950,31 @@ class _OperationStore:
                         slots[at] = len(params)
                         params.append(dict(params[slot]))
                     seen.add(slot)
-            terms, term_ends = self._absolute_terms(new, counts, odd)
-            self.terms, self.term_ends = terms, term_ends
+            self._check_lookbacks(new, counts, odd)
             self.rows, self.qudits, self.targets = bytearray(new.tobytes()), qudits, targets
             self.params, self.odd, self.folded = params, odd, False
             self._cache, self._derived = None, {}
 
-    def _absolute_terms(self, rows, counts, odd):
-        """
-        (terms, term_ends) for the rows of loops written out: each row marked _ABSOLUTE_TERMS gets a block
-        of its own, with every lookback replaced by the number of the record it means there.
-        """
+    def _check_lookbacks(self, rows, counts, odd) -> None:
+        """Raises if a row marked _RECORD_TERMS of loops written out looks back past the first record."""
         from ._tls import np
-        at = np.flatnonzero((rows["kind"] & _ABSOLUTE_TERMS != 0) & (rows["param"] <= -2) & (rows["kind"] & _ODD_ROW == 0))
+        at = np.flatnonzero((rows["kind"] & _RECORD_TERMS != 0) & (rows["param"] <= -2) & (rows["kind"] & _ODD_ROW == 0))
         if not len(at):
-            return self.terms, self.term_ends
+            return
         # M and M_X leave one record per qudit, and no other gate does (RESET, which MR names, does not).
         measured = np.where((rows["gate"] == 14) | (rows["gate"] == 15), counts, 0)
         for row, block in odd.items():
             measured[row] = len(block[0]) if block[2] in (14, 15) else 0
         before = np.cumsum(measured)[at]
-        pairs = np.frombuffer(bytes(self.terms), dtype=np.int64).reshape(-1, 2)
+        records = np.frombuffer(bytes(self.terms), dtype=np.int64)[::2]
         ends = np.frombuffer(bytes(self.term_ends), dtype=np.int64)
-        blocks = -2 - rows["param"][at]
-        starts = np.concatenate(([0], ends[:-1]))[blocks]
-        sizes = ends[blocks] - starts
-        new_ends = np.cumsum(sizes)
-        entries = np.repeat(starts - (new_ends - sizes), sizes) + np.arange(new_ends[-1])
-        new = pairs[entries]
-        records = new[:, 0]
-        records += np.where(records < 0, np.repeat(before, sizes), 0)
-        if (records < 0).any():
+        starts = np.concatenate(([0], ends[:-1]))
+        # The furthest lookback of each block, which stands first in it.
+        furthest = np.zeros(len(ends), dtype=np.int64)
+        some = starts < ends
+        furthest[some] = records[starts[some]]
+        if (before + furthest[-2 - rows["param"][at]] < 0).any():
             raise ValueError("a sum of records in a loop looks back past the first record of the circuit")
-        # Blocks of rows without the mark stay in front.
-        rows["param"][at] = -2 - len(ends) - np.arange(len(at))
-        base = len(pairs)
-        return self.terms + new.tobytes(), self.term_ends + (new_ends + base).astype(np.int64).tobytes()
 
     def _params(self, row: int) -> dict:
         """The params dict of a plain row: made when first asked, and the same one from then on."""
@@ -2199,11 +2189,16 @@ class Circuit:
         Returns:
             Circuit: The copy.
         """
-        return Circuit(self.num_qudits, self.dimension, list(self.operations), self.gate_data)
+        new = Circuit(self.num_qudits, self.dimension, list(self.operations), self.gate_data)
+        if "_ancilla" in self.__dict__:
+            new._ancilla, new._ancilla_uses = self._ancilla, self._ancilla_uses
+        return new
 
     def __mul__(self, repetitions:int):
         """
         Replicates the circuit by the specified number of times.
+
+        Every copy keeps its records rec[-k] and brings its own LOGICAL_OBSERVABLEs, as in `c1 + c2`.
 
         Args:
             repetitions (int): The number of times to replicate the circuit.
@@ -2212,7 +2207,10 @@ class Circuit:
             Circuit: A new Circuit object with the replicated operations and this circuit's gate data
                 (no operations for repetitions <= 0, as for lists).  This circuit is unchanged.
         """
-        return Circuit(self.num_qudits, self.dimension, self.operations * repetitions, self.gate_data)
+        new = Circuit(self.num_qudits, self.dimension, self.operations * repetitions, self.gate_data)
+        if "_ancilla" in self.__dict__ and new.operations and _ancilla.ancilla_of(self) is not None:
+            _ancilla.mark(new, self._ancilla, self._ancilla_uses[0] * repetitions)
+        return new
     
     __rmul__ = __mul__
 
@@ -2226,12 +2224,26 @@ class Circuit:
         Returns:
             Circuit: This Circuit object, with its operations replicated.
         """
+        marked = "_ancilla" in self.__dict__ and _ancilla.ancilla_of(self, grown=True) is not None
         self.operations *= repetitions
+        if marked and self.operations:
+            self._ancilla_uses = (self._ancilla_uses[0] * repetitions, len(self.operations))
+        else:
+            _ancilla.unmark(self)
         return self
     
     def __add__(self, other):
         """
         Adds two Circuit objects together.
+
+        The operations of `other` follow those of this circuit unchanged, so both use the same qudits.
+        A record rec[-k] counts back from its own place and stays right. An absolute record rec[k],
+        k >= 0, still means record k of the whole new circuit. Each circuit keeps its own
+        LOGICAL_OBSERVABLEs, so the observables of `other` get the next numbers.
+
+        A circuit that sdim.stim_io.from_stim read can have an ancilla, its last qudit. When that
+        qudit is a data qudit of the other circuit, the ancilla moves to a new last qudit. It is no
+        longer an ancilla, and stays where it is, once you have added a gate of your own on it.
 
         Args:
             other (Circuit): The Circuit object to add to this one.
@@ -2246,6 +2258,9 @@ class Circuit:
             raise ValueError("Cannot add circuits with different dimensions")
 
         new_num_qudits = max(self.num_qudits, other.num_qudits)
+        placed = _ancilla.place((self, other), strict=1)
+        if placed is not None:
+            new_num_qudits = placed[2]
         new_circuit = Circuit(new_num_qudits, self.dimension)
         
         # Copy operations from self
@@ -2253,12 +2268,15 @@ class Circuit:
         
         # Append operations from other
         new_circuit.operations.extend(other.operations)
+        if placed is not None:
+            _ancilla.settle(new_circuit, placed, (0, len(self.operations)))
 
         return new_circuit
 
     def __iadd__(self, other):
         """
-        In-place addition of another Circuit object.
+        In-place addition of another Circuit object. Records, observables and the ancilla of a
+        circuit from sdim.stim_io.from_stim are treated as in `c1 + c2`.
 
         Args:
             other (Circuit): The Circuit object to add to this one.
@@ -2272,10 +2290,16 @@ class Circuit:
         if self.dimension != other.dimension:
             raise ValueError("Cannot add circuits with different dimensions")
 
-        self.num_qudits = max(self.num_qudits, other.num_qudits)
+        placed = _ancilla.place((self, other), strict=1, grown=True)
+        starts = (0, len(self.operations))
+        self.num_qudits = max(self.num_qudits, other.num_qudits) if placed is None else placed[2]
         
         # Append operations from other
         self.operations.extend(other.operations)
+        if placed is not None:
+            _ancilla.settle(self, placed, starts)
+        else:
+            _ancilla.unmark(self)
 
         return self
     

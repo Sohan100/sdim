@@ -421,16 +421,14 @@ bool StoreWriter::odd_row(PyObject* block) {
     return put(StoreRow{kNoGate, 0, 0, kNoParams, kOddRow, 0}, nullptr, nullptr, 0);
 }
 
-// The record as it is stored: a lookback inside a loop, where its absolute number differs between rounds,
-// else the absolute number. False for one that is not a lookback or does not exist.
-bool StoreWriter::lookback(std::int64_t& record, std::int64_t records_before) const {
+// Whether a record is a lookback to a record that exists, or, inside a loop, any lookback. Sets an error if not.
+bool StoreWriter::lookback(std::int64_t record, std::int64_t records_before) const {
     const bool inside = PyList_GET_SIZE(store_slot(store_, store_slots.open_loops)) != 0;
     if (record >= 0 || (!inside && records_before + record < 0)) {
         PyErr_Format(PyExc_ValueError, "rec[%lld] is not one of the %lld records before it",
                      static_cast<long long>(record), static_cast<long long>(records_before));
         return false;
     }
-    if (!inside) record += records_before;
     return true;
 }
 
@@ -459,7 +457,7 @@ bool StoreWriter::terms_row(std::int64_t head, std::int32_t gate, const std::int
     }
     std::vector<std::pair<std::int64_t, std::int64_t>> sum(static_cast<std::size_t>(n));
     for (std::int64_t i = 0; i < n; ++i) {
-        std::int64_t record = records[i], coef = coefs[i] % q;
+        const std::int64_t record = records[i], coef = coefs[i] % q;
         if (!lookback(record, records_before)) return false;
         sum[i] = {record, coef < 0 ? coef + q : coef};
     }
@@ -478,7 +476,7 @@ bool StoreWriter::terms_row(std::int64_t head, std::int32_t gate, const std::int
     }
     const std::int64_t param = block(pairs.data(), static_cast<std::int64_t>(used / 2));
     return param != 0
-           && put(StoreRow{gate, static_cast<std::int32_t>(head), 0, param, kAbsoluteTerms, 0}, nullptr, nullptr, 1);
+           && put(StoreRow{gate, static_cast<std::int32_t>(head), 0, param, kRecordTerms, 0}, nullptr, nullptr, 1);
 }
 
 bool StoreWriter::terms_rows(std::int64_t head, std::int32_t gate, const std::int64_t* records,
@@ -505,7 +503,7 @@ bool StoreWriter::terms_rows(std::int64_t head, std::int32_t gate, const std::in
     for (std::int64_t i = 0; i < count; ++i) {
         one.assign(records + from, records + ends[i]);
         from = ends[i];
-        for (std::int64_t& record : one)
+        for (std::int64_t record : one)
             if (!lookback(record, records_before)) return false;
         std::sort(one.begin(), one.end());
         for (std::size_t j = 0; j < one.size();) {
@@ -537,7 +535,7 @@ bool StoreWriter::terms_rows(std::int64_t head, std::int32_t gate, const std::in
     at = grow(store_slots.rows, row_bytes, count * static_cast<Py_ssize_t>(sizeof(StoreRow)));
     if (at == nullptr) return false;
     for (std::int64_t i = 0; i < count; ++i) {
-        const StoreRow row{gate, static_cast<std::int32_t>(head), start + i + 1, -2 - (blocks + i), kAbsoluteTerms, 0};
+        const StoreRow row{gate, static_cast<std::int32_t>(head), start + i + 1, -2 - (blocks + i), kRecordTerms, 0};
         std::memcpy(at + i * static_cast<std::int64_t>(sizeof(StoreRow)), &row, sizeof(StoreRow));
     }
     return true;
@@ -551,7 +549,7 @@ bool StoreWriter::record_row(std::int64_t head, std::int32_t gate, const std::in
     const std::int64_t param = block(pair, 1);
     return param != 0
            && put(StoreRow{gate, static_cast<std::int32_t>(head), 0, param,
-                           kAbsoluteTerms | (qudits ? kHasQudits : 0) | (targets ? kHasTargets : 0), 0},
+                           kRecordTerms | (qudits ? kHasQudits : 0) | (targets ? kHasTargets : 0), 0},
                   qudits, targets, n);
 }
 

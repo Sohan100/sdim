@@ -27,7 +27,7 @@ static_assert(sizeof(StoreRow) == 32 && alignof(StoreRow) == 8, "sdim.circuit._R
 
 constexpr std::int32_t kLoopGate = -1, kNoGate = -2;
 constexpr std::int64_t kNoParams = -1;
-constexpr std::int32_t kHasQudits = 1, kHasTargets = 2, kOddRow = 4, kAbsoluteTerms = 16,
+constexpr std::int32_t kHasQudits = 1, kHasTargets = 2, kOddRow = 4, kRecordTerms = 16,
                        kOwnValues = 32;    // 8 is reserved
 constexpr std::int64_t kMaxRows = 2147483647;      // a body's size is an int32
 
@@ -136,8 +136,8 @@ public:
     // A DETECTOR or LOGICAL_OBSERVABLE: the sum of coefs[i] * rec[records[i]] mod q, in any order, with
     // repeated records, zero sums and n = 0 allowed. Its head has the keys ("expr",) and fixed (None,).
     // records are lookbacks (negative). records_before is the number of measurements (M and M_X) before
-    // the row, which is not read inside a loop. The params give the text that sdim.stim_io writes, with
-    // absolute record numbers, in every round of a loop its own.
+    // the row, only to refuse a record that does not exist, and is not read inside a loop. The params give
+    // the text that sdim.stim_io writes, with the same lookbacks.
     bool terms_row(std::int64_t head, std::int32_t gate, const std::int64_t* records, const std::int64_t* coefs,
                    std::int64_t n, std::int64_t q, std::int64_t records_before);
 
@@ -147,7 +147,7 @@ public:
                     std::int64_t count, std::int64_t q, std::int64_t records_before);
 
     // A row with one record as a parameter, the None in the head's fixed: FEEDBACK or DECISION, with the
-    // operands of row. The params give the absolute record number, as sdim.stim_io does.
+    // operands of row. The params give the lookback, as sdim.stim_io does.
     bool record_row(std::int64_t head, std::int32_t gate, const std::int64_t* qudits, const std::int64_t* targets,
                     std::int64_t n, std::int64_t record, std::int64_t records_before);
 
@@ -161,7 +161,7 @@ private:
     std::int64_t block(const std::int64_t* pairs, std::int64_t n);
     template <class Holds>
     std::int64_t recent_slot(std::int64_t head, std::int32_t gate, Holds holds) const;
-    bool lookback(std::int64_t& record, std::int64_t records_before) const;
+    bool lookback(std::int64_t record, std::int64_t records_before) const;
     bool put(const StoreRow& row, const std::int64_t* qudits, const std::int64_t* targets, std::int64_t n);
     PyObject* store_;
 };

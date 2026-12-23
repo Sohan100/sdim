@@ -798,9 +798,11 @@ Reading read_store(nb::handle store, Circuit& c, nb::handle kind_of, nb::handle 
             std::vector<Term>& terms = logical ? obs_terms : c.terms;
             if (r.param <= -2) {
                 const int64_t t = -2 - r.param;
-                if (!(r.kind & kAbsoluteTerms) || t >= view.term_blocks) return kNo;
+                if (!(r.kind & kRecordTerms) || t >= view.term_blocks) return kNo;
                 for (int64_t i = t ? view.term_ends[t - 1] : 0; i < view.term_ends[t]; ++i) {
-                    const int64_t record = view.terms[2 * i], factor = view.terms[2 * i + 1];
+                    // A record is stored as a lookback.
+                    const int64_t record = view.terms[2 * i] + static_cast<int64_t>(measured.size());
+                    const int64_t factor = view.terms[2 * i + 1];
                     if (record < 0 || record >= static_cast<int64_t>(measured.size())) return kNo;
                     const int64_t v = (factor % q + q) % q;
                     if (v) {
