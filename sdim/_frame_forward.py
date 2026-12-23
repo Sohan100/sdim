@@ -211,6 +211,8 @@ class _Kinds:
         self.known: dict = {}
         self.of_kind: list = []         # the group of each kind
         self.can_change = False         # whether a value was read that its owner can change in place
+        self.constants: list = []       # (is observable, column, constant mod q) of the columns with one that is not 0
+        self.odd: list = []             # (is observable, column) of the columns that are not linear
 
     def add(self, kind: Kind | None):
         if kind is None:
@@ -273,13 +275,18 @@ class ForwardPlan:
         records (int): The M, M_X and RESET operations.
         n_blocks (int): The blocks of noise sources in a tile.
         can_change (bool): Whether the params have a table, an array or another value that its owner can change in place.
+        odd (list): (is observable, column) of the detectors and observables that are not linear in the records, in the
+            order of the circuit. Their columns are 0 here, and who uses the plan has to fill them.
     """
 
     def __init__(self, n: int, q: int, native, arrays, kinds: _Kinds | None, counts: list | None,
-                 of_records: bool = False, can_change: bool = False):
+                 of_records: bool = False, read: _Kinds | None = None):
         self.n, self.q, self.native, self.arrays = n, q, native, arrays
         self.of_records = of_records        # a fault reaches every later record of a check, so the sets would be long
-        self.can_change = can_change
+        self.can_change = read is not None and read.can_change
+        self.odd = [] if read is None else read.odd
+        self.constants = [] if read is None or of_records else read.constants
+        self._circuit = None
         self._table: bool | None = None
         self._arrays = None                 # of the numba twin
         self._lock = threading.Lock()
@@ -416,7 +423,9 @@ class ForwardPlan:
                 for code, run in groupby(self.arrays[0].reshape(-1, 3).tolist(), key=lambda gate: gate[0])]
 
     def circuit(self):
-        """The circuit without its noise and its detectors."""
+        """The circuit without its noise and its detectors, made once. Nobody may change it."""
+        if self._circuit is not None:
+            return self._circuit
         from .circuit import Circuit
 
         out = Circuit(self.n, self.q)
@@ -427,7 +436,22 @@ class ForwardPlan:
                     out.add_gate("MUL", qudit, a=factors[2 * number])
             else:
                 out.add_gates(_NAMES[code], a, *([b] if 9 <= code <= 13 else []))
+        self._circuit = out
         return out
+
+    def add_constants(self, outs: tuple, packed: bool) -> None:
+        """Adds the constants of the detectors and the observables to rows of the two arrays."""
+        for observable, column, constant in self.constants:
+            out = outs[observable]
+            if packed:
+                out[:, column >> 3] ^= np.uint8(1 << (column & 7))
+                continue
+            values = out[:, column]
+            # Neither branch leaves 0 .. q - 1, which is all that the type has to hold.
+            top, constant = values.dtype.type(self.q - constant), values.dtype.type(constant)
+            wraps = values >= top
+            np.add(values, constant, out=values, where=~wraps)
+            np.subtract(values, top, out=values, where=wraps)
 
     @property
     def pairs(self) -> int:
@@ -444,8 +468,8 @@ def _native_class():
 def plan_of(circuits: list, n: int, q: int, use_native: bool = True, records: bool = False) -> ForwardPlan | None:
     """
     The plan of circuits run one after the other on n qudits, or None for a circuit that is left to the frame sampler of
-    `sdim.program`: one with a detector that is not a linear sum of records, with a gate outside the qudits, or with
-    anything that this sampler would have to refuse.
+    `sdim.program`: one with a gate outside the qudits, or with anything that this sampler would have to refuse. The plan
+    lists the detectors that are not linear in the records (see `ForwardPlan.odd`).
 
     Args:
         circuits (list): The circuits.
@@ -487,14 +511,13 @@ def plan_of(circuits: list, n: int, q: int, use_native: bool = True, records: bo
     if made is not None:
         if records:
             made.take_records()
-        return ForwardPlan(n, q, made, None, kinds, None if kinds is None else made.counts(len(kinds.kinds)), records,
-                           first.can_change)
+        return ForwardPlan(n, q, made, None, kinds, None if kinds is None else made.counts(len(kinds.kinds)), records, first)
     if records:
         count = int(((arrays[0][::3] >= 14) & (arrays[0][::3] <= 16)).sum())
         ends, places = np.arange(count + 1, dtype=np.int64), np.arange(count, dtype=np.int64)
         arrays = (*arrays[:3], ends, places, np.ones(count, dtype=np.int64), count)
     counts = np.bincount(arrays[2][4::5], minlength=len(kinds.kinds)).tolist()
-    return ForwardPlan(n, q, None, arrays, kinds, counts, records, first.can_change)
+    return ForwardPlan(n, q, None, arrays, kinds, counts, records, first)
 
 
 def _fields(operations: list) -> tuple:
@@ -608,29 +631,40 @@ def _read_operations(circuits: list, n: int, q: int, kinds: _Kinds, use_native: 
             sums = native.read_list_sums(operations, at_sums, seen[at_sums].astype(np.int64), measured, _OBSERVABLE, q)
             if sums is not None:
                 break
-        known: dict = {}        # how far a text looks back, and its coefficients
+        known: dict = {}        # the constant of a text, and how far it looks back with its coefficients
+
+        def add_column(at, constant, terms, gate=gate):
+            observable = int(gate[at] == _OBSERVABLE)
+            if constant:
+                kinds.constants.append((observable, len(columns[observable]), constant))
+            columns[observable].append(terms)
         for at in at_sums.tolist():
             before = int(seen[at])
             try:
                 text = params_of(at)["expr"]
                 form = known.get(text) if type(text) is str else None
                 if form is not None:
-                    if form and max(form)[0] > before:
+                    if form[1] and max(form[1])[0] > before:
                         raise _Unusual      # a record that does not exist
-                    columns[int(gate[at] == _OBSERVABLE)].append([(int(measured[before - back]), c) for back, c in form])
+                    add_column(at, form[0], [(int(measured[before - back]), c) for back, c in form[1]])
                     continue
                 source, used = _resolve_record_references(text, before, "DETECTOR")
                 form = _cached_linear_form(source, q)
                 # A source that does not compile as a whole is another expression than the one that was read.
-                whole = form is not None and hasattr(_compile_detector(source, q), "compiled_from")
+                whole = hasattr(_compile_detector(source, q), "compiled_from")
             except (ValueError, TypeError, KeyError, SyntaxError) as error:
                 raise _Unusual from error
-            if not whole or form[0]:
-                raise _Unusual      # the rows have no place for a constant
+            if not whole:
+                raise _Unusual
+            if form is None:
+                observable = int(gate[at] == _OBSERVABLE)
+                kinds.odd.append((bool(observable), len(columns[observable])))
+                add_column(at, 0, [])
+                continue
             terms = [(used[j], c) for j, c in form[1].items()]
-            columns[int(gate[at] == _OBSERVABLE)].append([(int(measured[record]), c) for record, c in terms])
+            add_column(at, int(form[0]) % q, [(int(measured[record]), c) for record, c in terms])
             if type(text) is str and not _ABSOLUTE_RECORD.search(text):
-                known[text] = [(before - int(record), c) for record, c in terms]
+                known[text] = int(form[0]) % q, [(before - int(record), c) for record, c in terms]
     gates = np.concatenate(gate_parts).reshape(-1) if gate_parts else np.empty(0, dtype=np.int64)
     sites = np.concatenate(site_parts).reshape(-1) if site_parts else np.empty(0, dtype=np.int64)
     if sums is not None:
@@ -729,8 +763,11 @@ class ForwardShots:
                 from ._frame_forward_kernel import write_rows
 
                 write_rows(plan, self.key, first + lo, hi - lo, det[lo:hi], obs[lo:hi], packed, self.from_table)
-                return
-            plan.native.sample(*self.key, first + lo, hi - lo, det[lo:hi], obs[lo:hi], packed, self.isa, self.from_table, stream)
+            else:
+                plan.native.sample(*self.key, first + lo, hi - lo, det[lo:hi], obs[lo:hi], packed, self.isa, self.from_table,
+                                   stream)
+            if plan.constants:
+                plan.add_constants((det[lo:hi], obs[lo:hi]), packed)
 
         size = self.alignment
         parts = 1
@@ -787,7 +824,7 @@ def few_detectors(program, shots: int, dtype, bit_packed: bool):
     if bit_packed:
         _check_bit_packed(q)
     plan = _kept_plan(program, circuits, n, q, False)
-    if plan is None:
+    if plan is None or plan.odd:
         return False
     if plan.native is None:
         return None
@@ -798,6 +835,8 @@ def few_detectors(program, shots: int, dtype, bit_packed: bool):
         widths, dtype = [(width + 7) // 8 for width in widths], np.dtype(np.uint8)
     det, obs = _backend.output_empty((shots, widths[0]), dtype), _backend.output_empty((shots, widths[1]), dtype)
     plan.native.sample(*key, 0, shots, det, obs, bit_packed, _backend.native_isa(), plan.takes_table(shots), False)
+    if plan.constants:
+        plan.add_constants((det, obs), bit_packed)
     state = program.__dict__
     state["_pending_reference"] = pending
     state["_reference_records"] = state["_measurement_results"] = None
@@ -818,7 +857,7 @@ def frame_sampler(program, shots: int, detectors: bool, bit_packed: bool):
     if not program._starts_in_basis_state() or any(circuit.dimension != q for circuit in circuits):
         return None
     plan = _kept_plan(program, circuits, n, q, not detectors)
-    if plan is None:
+    if plan is None or plan.odd:        # nobody here fills the odd columns
         return None
     initial = program._shot_initial()
     seed = _draw_seed()
@@ -860,10 +899,12 @@ def _snapshot(circuits: list):
 class _Refused:
     """In the place of the plan of circuits that `plan_of` leaves to the other sampler, so that they are read once."""
 
-    def __init__(self, store):
-        # The reader stopped somewhere, so this looks at all params.
-        self.can_change = store is None or not all(
-            all(map(_is_fixed, value)) if type(value) is tuple else _is_fixed(value) for value in store.params)
+    odd = constants = ()
+
+
+def _params_can_change(store) -> bool:
+    """Whether the owner of an open store can change one of its params in place. A dict counts, whatever it holds."""
+    return not all(all(map(_is_fixed, value)) if type(value) is tuple else _is_fixed(value) for value in store.params)
 
 
 def _kept_plan(program, circuits: list, n: int, q: int, records: bool) -> ForwardPlan | None:
@@ -894,16 +935,19 @@ def _kept_answer(program, circuits: list, n: int, q: int, records: bool) -> Forw
             if kept[2] or not store.odd and dict not in map(type, store.params):
                 program.__dict__["_forward_plan"] = key, kept[1], True
                 return kept[1]
-        plan = plan_of(circuits, n, q, records=records) or _Refused(None if store.closed else store)
-        if not plan.can_change and not again and not store.closed:
+        plan = plan_of(circuits, n, q, records=records) or _Refused()
+        # The reader stopped somewhere, or it asked for the params of a detector, which makes a dict of them.
+        some = type(plan) is _Refused or plan.odd or plan.constants
+        can_change = _params_can_change(store) if some else plan.can_change
+        if not can_change and not again and not store.closed:
             program.__dict__["_forward_plan"] = key, plan, False
             return plan
     elif noted:
         if kept[1] is not None and kept[2].same_circuits(circuits):
             return kept[1]
         copy_of = _snapshot(circuits)
-        plan = plan_of(circuits, n, q, records=records) or _Refused(None)
+        plan = plan_of(circuits, n, q, records=records) or _Refused()
     else:
-        plan = plan_of(circuits, n, q, records=records) or _Refused(None)
+        plan = plan_of(circuits, n, q, records=records) or _Refused()
     program.__dict__["_forward_plan"] = copied, None if copy_of is None else plan, copy_of
     return plan
