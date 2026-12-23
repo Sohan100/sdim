@@ -333,7 +333,7 @@ def test_an_option_of_sdim_has_a_table_of_its_own(tmp_path):
     assert got == [("sdim", "win"), ("stim", "win")]
 
 
-def test_cells_slower_than_the_base_are_listed_worst_first(tmp_path):
+def test_two_files_only_pick_the_cells_to_time_again(tmp_path):
     import results
     import slower
     base = (_both("sdim", "build", [1.0]) + _both("sdim", "dem", [1.0]) + _both("sdim", "read", [1.0])
@@ -345,7 +345,28 @@ def test_cells_slower_than_the_base_are_listed_worst_first(tmp_path):
            + _both("sdim", "one_shot", "timeout"))
     old = results.load(_results(tmp_path / "base.jsonl", base))
     now = results.load(_results(tmp_path / "new.jsonl", new))
-    rows, compared = slower.compare(old, now)
-    assert [r[1][1] for r in rows] == ["one_shot", "dem", "build"]
+    found, compared = slower.candidates(old, now)
+    assert [c[1][1] for c in found] == ["one_shot", "dem", "build"]
     assert compared == 4
-    assert "(3 of 4)" in slower.report(old, now)
+    assert "not yet judged" in slower.report(found, compared)
+
+
+def test_a_cell_is_slower_only_if_both_halves_of_the_turns_say_so():
+    import slower
+
+    def times(a, first_b, second_b):
+        b = iter([first_b] * 3 + [second_b] * 3)
+        return [a if t == "A" else next(b) for t in slower.TURNS]
+
+    assert slower.judge(slower.TURNS, times(1.0, 1.04, 1.04))["slower"]
+    assert not slower.judge(slower.TURNS, times(1.0, 1.2, 1.02))["slower"]
+    assert slower.judge(slower.TURNS, times(1.0, None, None)) == {"slower": True, "failed": True}
+    assert slower.judge(slower.TURNS, times(1.0, 2.0, None))["unjudged"]
+
+    def run(key, what, tool, repo, python):
+        return 2e-3 if repo == "new" else 1e-3
+
+    key = ("rot-d3", "build", None, None, "warm", 1)
+    judged = slower.repeat([(2.0, key, "time")], {"A": ("base", "py"), "B": ("new", "py")}, run=run)
+    text = slower.report([], 4, judged)
+    assert "(1 of 4; 1 timed again in turns)" in text and "| 1 ms | 2 ms | 1 ms | 2.000 |" in text

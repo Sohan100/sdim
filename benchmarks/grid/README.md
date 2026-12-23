@@ -66,8 +66,15 @@ output in a table of its own.
 with `method="phase_space"` or `reference="phase_space"` at odd q, against every tool, sdim's
 defaults included. The default table leaves those two out.
 
-`slower.py --base base.jsonl --new new.jsonl` lists the cells of one sdim that are slower than
-another's by the same rule, when both were run on the same machine.
+## Slower than a base
+
+`slower.py --base base.jsonl --new new.jsonl --base-repo ... --new-repo ...` names the cells of one
+sdim that are slower than another's, on one machine. The two files only pick the cells to look at.
+A cell is called slower only after it is timed again, base and new in turns (ABBA), a fresh process
+for each, six pairs, and only if the new side is more than 3 percent above the base in both halves.
+Comparing two grid runs is not enough for this. In one comparison of 251 cells the files put 43 on
+the list and 6 stayed. With one shot a call, the same code timed against itself can be 15 percent
+apart in one half, so look again at a cell that just passes the limit.
 
 ## The speed check
 
