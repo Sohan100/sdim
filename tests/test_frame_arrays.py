@@ -24,6 +24,7 @@ from sdim.program import (Program, _compile_detector, _detector_value, _Detector
                           _records_by_shot)
 from sdim.tableau.tableau_composite import WeylTableau
 from sdim.tableau.tableau_prime import ExtendedTableau
+from tests._jit_mode import sized
 
 DIMENSIONS = [2, 3, 5, 4, 6, 9]
 ONE_QUDIT = ["X", "X_INV", "Z", "Z_INV", "H", "H_INV", "P", "P_INV", "M", "M_X", "RESET"]
@@ -446,27 +447,29 @@ def test_iterator_checks_its_arguments_when_it_is_created():
 def test_iterator_memory_follows_the_chunk():
     """
     The peak traced memory of iterating in chunks of 2000 shots is the same for 40000 and
-    400000 shots, and far below the 400000-shot output.
+    400000 shots, and far below the 400000-shot output.  With numba's JIT off, a tenth of each.
     """
     circuit = _random_circuit(3, 8, 6, length=80)
     num_columns = sum(op.gate_id in (19, 20) for op in circuit.operations)
     Program(circuit).sample_detectors(10)  # compiles the kernels outside the traced part
 
+    chunk, few, many = sized((2000, 40_000, 400_000), (200, 2_000, 20_000))
+
     def peak(shots):
         tracemalloc.start()
         try:
             rows = 0
-            for det, obs in Program(circuit).iter_detectors(shots, chunk_size=2000):
+            for det, obs in Program(circuit).iter_detectors(shots, chunk_size=chunk):
                 rows += len(det)
             return rows, tracemalloc.get_traced_memory()[1]
         finally:
             tracemalloc.stop()
 
-    small_rows, small = peak(40_000)
-    large_rows, large = peak(400_000)
-    assert (small_rows, large_rows) == (40_000, 400_000)
+    small_rows, small = peak(few)
+    large_rows, large = peak(many)
+    assert (small_rows, large_rows) == (few, many)
     assert large < 1.1 * small + 65536
-    assert large < 400_000 * num_columns * 8 / 4
+    assert large < many * num_columns * 8 / 4
 
 
 # --------------------------------------------------------------------------

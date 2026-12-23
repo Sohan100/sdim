@@ -15,6 +15,7 @@ import numpy as np
 import pytest
 
 from sdim import _backend
+from tests._jit_mode import JIT
 
 QS = (2, 3, 4, 5, 6, 7, 65537, 1000003, 2147483629, 2 ** 31 - 1, 2 ** 30)
 # Lengths around every vector width (2, 4 and 8 lanes) and one long array.
@@ -1261,8 +1262,11 @@ def test_native_instruction_fields_match_the_python_paths():
     assert _same_arrays(_bulk_ir_fields(c.operations, 5), _python_path(_bulk_ir_fields, c.operations, 5))
     args = ([c], program.initial_tableau, program._qudit_positions, False, 1)
     native, python = TableauRunner.compile(*args), _python_path(TableauRunner.compile, *args)
-    np.testing.assert_array_equal(native._program, python._program)
-    assert native._measured == python._measured
+    if JIT:
+        np.testing.assert_array_equal(native._program, python._program)
+        assert native._measured == python._measured
+    else:           # sdim compiles no gate loop with numba's JIT off
+        assert native is None and python is None
 
     # Anything but Python ints and None in int64 leaves the arrays to the Python path.
     for field, value in (("qudit_index", True), ("qudit_index", np.int64(1)), ("target_index", 2 ** 70),

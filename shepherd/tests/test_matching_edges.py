@@ -7,6 +7,7 @@ predictions of the compiled decoders.
 import random
 
 import numpy as np
+import numba
 import pytest
 
 pytest.importorskip("pymatching")
@@ -311,14 +312,16 @@ def _generator_model(rng, d):
 def test_native_generator_edges_are_the_numba_edges(d):
     """
     sdim._native.matching_graph on "generators", and on "auto" where it resolves to them, against
-    the numba path: the same arrays bit for bit, and the same resolved setting.
+    the numba path: the same arrays bit for bit, and the same resolved setting.  With numba's JIT off that path
+    is plain Python that lists up to q**r lines a mechanism, so a tenth of the models are compared.
     """
     _native_or_skip()
     from shepherd.decoders.pymatching_binarized_qudit_syndromes import _MAX_EDGE_WEIGHT
 
     rng = random.Random(2000 + d)
     runs = {"lines": 0, "generators": 0}
-    for _ in range(300):
+    models = 30 if numba.config.DISABLE_JIT else 300
+    for _ in range(models):
         dem = _generator_model(rng, d)
         for edges in ("auto", "lines", "generators"):
             resolved = resolve_edges(edges, dem)
@@ -331,7 +334,7 @@ def test_native_generator_edges_are_the_numba_edges(d):
                 assert slow is not None and found[2] == resolved
                 _assert_same(found[0], slow)
                 runs[resolved] += 1
-    assert runs["generators"] > 600 and runs["lines"] > 200
+    assert runs["generators"] > 2 * models and runs["lines"] > 2 * models // 3
 
 
 @pytest.mark.parametrize("d", (2, 3))

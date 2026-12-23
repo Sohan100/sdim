@@ -18,6 +18,7 @@ import sdim.circuit as circuit_module
 from sdim import Circuit
 from sdim.circuit import CircuitInstruction
 from sdim.gatedata import GateData
+from tests._jit_mode import compiled_only
 
 LARGE = (65537, 1000003, 2147483629)
 
@@ -1354,6 +1355,7 @@ def check():
 """ + _FORK_THEN_CHECK)
 
 
+@compiled_only("the pending reference shot of the frame cache")
 @pytest.mark.skipif(not (hasattr(os, "fork") and hasattr(os, "register_at_fork")),
                     reason="requires os.fork and os.register_at_fork")
 def test_fork_while_another_thread_runs_a_pending_reference_shot(tmp_path):

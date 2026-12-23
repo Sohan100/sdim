@@ -20,6 +20,7 @@ import pytest
 from sdim import Circuit, Program
 from sdim import program as sdim_program
 from sdim._backend import _native
+from tests._jit_mode import JIT
 
 DIMENSIONS = (2, 3, 5, 65537, 1000003, 2147483629)
 
@@ -159,7 +160,7 @@ def test_new_random_states_use_the_affine_reference(d):
             assert _values(program.measurement_results) == _values(fresh.measurement_results)
             assert all(np.array_equal(a, b) for a, b in zip(_tableau(program), _tableau(fresh)))
     cache = program._frame_cache
-    assert cache is not None and cache.affine
+    assert cache is not None and bool(cache.affine) is JIT     # the model is made only with the JIT on
 
 
 def _random_circuit(rng, d):
@@ -201,7 +202,7 @@ def test_affine_reference_equals_the_reference_shot_on_random_circuits(d):
             _check_against_fresh(program, "sample_measurements", rng.choice([1, 7, 64, 65, 130]), lambda: Program(c))
         cache = program._frame_cache
         models += bool(cache is not None and cache.affine)
-    assert models >= 6
+    assert models >= 6 if JIT else models == 0
 
 
 @pytest.mark.parametrize("d", (2, 3))
@@ -237,7 +238,7 @@ def test_model_that_mispredicts_falls_back_to_the_reference_shot(d, monkeypatch)
         assert _values(program.measurement_results) == _values(fresh.measurement_results)
     cache = program._frame_cache
     assert cache is not None and cache.affine is False
-    assert built and all(m is not None for m in built)
+    assert built and all((m is not None) is JIT for m in built)
 
 
 @pytest.mark.skipif(_native() is None, reason="needs sdim._native")
@@ -642,7 +643,8 @@ def test_first_call_cache_leaves_the_random_checks_to_its_uses(d, replay_calls, 
     assert sdim_program._MT_READER is not None
     assert (sdim_program._FAST_CHOICE is None) == (replay_calls > 0)
     if replay_calls:
-        assert sdim_program._SLOW_DRAWS >= 4 * cache.draws
+        # Making the model replays the draws once more, and it is made only with the JIT on.
+        assert sdim_program._SLOW_DRAWS >= (4 if JIT else 3) * cache.draws
 
 
 @pytest.mark.parametrize("first_call", [True, False])
@@ -1004,10 +1006,11 @@ def test_shared_cache_makes_the_model_from_the_cached_shot(d, first_call, monkey
         random.seed(1000 * d + k)
         program = Program(c)
         fresh = _check_against_fresh(program, "sample_measurements", 40 + k, lambda: Program(c))
-        assert not any(p is program for p in shots)
+        # Without the model, which is made only with the JIT on, each call runs the reference shot again.
+        assert any(p is program for p in shots) is not JIT
         assert _values(program.measurement_results) == _values(fresh.measurement_results)
         assert all(np.array_equal(a, b) for a, b in zip(_tableau(program), _tableau(fresh)))
-    assert sdim_program._shared_frame_cache([c]) is cache and cache.affine
+    assert sdim_program._shared_frame_cache([c]) is cache and bool(cache.affine) is JIT
 
 
 @pytest.mark.parametrize("d", (2, 3))

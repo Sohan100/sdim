@@ -337,6 +337,7 @@ def test_precompile_skips_a_decoder_whose_optional_dependency_is_missing(tmp_pat
     blocker.mkdir()
     (blocker / "pymatching.py").write_text("raise ImportError('pymatching is not installed')\n")
     env = dict(os.environ)
+    env.pop("NUMBA_DISABLE_JIT", None)         # precompile has nothing to compile without the JIT
     env["PYTHONPATH"] = os.pathsep.join([str(blocker), os.path.dirname(_SDIM_DIR)]
                                         + [p for p in [env.get("PYTHONPATH")] if p])
     code = ("import sys\n"

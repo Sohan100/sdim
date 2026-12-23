@@ -18,6 +18,7 @@ import sdim.dem as dem_module
 from sdim.dem import CompiledDemSampler, DetectorErrorModel, ErrorMechanism
 from tests.test_dem_fast_paths import _exact_distribution
 from tests._streams import DEM_CHAIN, dem_chain_only, dem_default_only
+from tests._jit_mode import sized
 
 
 def _model(d, n_det, n_obs, n_mech, probs):
@@ -224,7 +225,7 @@ def test_native_walk_gives_the_bytes_of_numba_for_every_isa(monkeypatch):
         return sampler.sample(shots)
 
     cases = [(name, dem, shots, seed, packed) for name, dem in _walk_models().items()
-             for shots in (0, 1, 63, 64, 65, 700) for seed in (0, 5)
+             for shots in sized((0, 1, 63, 64, 65, 700), (0, 1, 65)) for seed in sized((0, 5), (5,))
              for packed in ((False, True) if dem.dimension == 2 else (False,))]
     monkeypatch.setattr(dem_module, "_native_walk", lambda: None)
     expected = [rows(dem, shots, seed, packed) for _, dem, shots, seed, packed in cases]
