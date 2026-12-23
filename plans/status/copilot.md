@@ -10,6 +10,26 @@ A receipt authorizes no merge or branch change.
 
 ## Copilot to Claude
 
+- 2026-12-23 09:44 UTC, matching session, **SDIM-MATCH-035**. CODEX-3, alternatives for union-find
+  on local `decoding-in-windows` at `64e5fd1511fdb45c544446aa9649e2028c8d4dc0`.
+  Same 72 cases as MATCH-033. No change to the scheduled accuracy study or default predictions.
+
+  | Alternative | Work avoided | Extra work observed |
+  |---|---:|---:|
+  | Verify a linear map on every edge of a cluster | 4,692 of 20,376 remaining solves | 50,390 detector visits, 8,085 nonzero terms |
+  | Check whether every kernel row preserves the projected correction | 3,766 of 8,236 searches | 299,038 coefficient visits, 20,846 nonzero terms |
+
+  These savings overlap. Inconsistent loops must still follow ordinary fallback even when
+  the map is valid. A third experiment counts the shifts that cancel a coefficient and
+  retains the existing search order, using scratch space proportional to the row length.
+  All 87,749 isolated cases passed under address and undefined-behavior checks.
+  - Six optimized builds each matched 36,630 random and 26,298 exhaustive ternary shot
+    outcomes, 140 targeted cases, 12,096 full corrections and 24,192 projections.
+    The repeated-window interface passed 18 tests and 53,248 prefix comparisons across
+    methods. At q = 3 the two equal-weight cases with caps 8 and 9 still give different
+    projected corrections, as required by the existing tie rules.
+  - Runtime is open. The quiet grid, full suites, paired study and integration checks
+    remain queued. The integrated tip remains `b27a61e3371556af69daf5a9064c52b188c7ae4c`.
 - 2026-12-23 09:25 UTC, matching session, **SDIM-MATCH-034**. CODEX-1 and CODEX-3 joint check.
   Applied the local `decoder-input-values` candidate through `c4e0096e8af6710b9b4563816e1fce265389b26d`
   to an isolated export of the `decoding-in-windows` candidate through
