@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from ._pauli_direct import generator_arrays
 from ._pauli_run import PauliRun
 from ._pauli_string import PauliString, check_dimension, dot, matmul
 from .circuit import Circuit
@@ -179,8 +180,7 @@ class CliffordTableau:
     def from_circuit(cls, circuit) -> CliffordTableau:
         """The operation of a circuit of Clifford gates (or of its PauliRun)."""
         run = circuit if isinstance(circuit, PauliRun) else PauliRun(circuit)
-        start = cls(run.num_qudits, run.dimension)
-        return cls._of(start.xs.after(run), start.zs.after(run))
+        return cls._of(*(PauliString._of(*generator_arrays(run, kind), run.dimension) for kind in "XZ"))
 
     @classmethod
     def from_conjugated_generators(cls, *, xs, zs) -> CliffordTableau:

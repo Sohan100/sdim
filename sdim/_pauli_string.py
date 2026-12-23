@@ -15,6 +15,7 @@ import re
 
 import numpy as np
 
+from ._pauli_direct import through_once
 from ._pauli_rows import rows_after, rows_before
 from ._pauli_run import PauliRun
 from ._primes import isprime
@@ -394,6 +395,10 @@ class PauliString:
         return self._of(*parts, phase, self.dimension)
 
     def _through(self, circuit, take):
+        if not self.shape and not isinstance(circuit, PauliRun) and circuit.dimension == self.dimension:
+            made = through_once(circuit, self.x, self.z, self.phase, take is rows_before)
+            if made is not None:
+                return self._of(*made, self.dimension)
         run = circuit if isinstance(circuit, PauliRun) else PauliRun(circuit)
         if run.num_qudits != len(self) or run.dimension != self.dimension:
             raise ValueError(f"a circuit of {run.num_qudits} qudits of dimension {run.dimension} does not act on strings "

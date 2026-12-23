@@ -1,0 +1,275 @@
+"""
+sdim._pauli_direct: the short ways through the C++ extension against the code they stand in for (sdim._pauli_run
+and the tiles of native/src/pauli_rows.cpp), on every instruction set, and against small matrices.
+"""
+import numpy as np
+import pytest
+
+from sdim import Circuit, _backend, _pauli_direct, _pauli_run
+from sdim._clifford_tableau import CliffordTableau
+from sdim._pauli_direct import generators, string_through
+from sdim._pauli_rows import _state_type, run_rows
+from sdim._pauli_run import PADDING, PauliRun, _qubit_tables
+from sdim._pauli_string import PauliString
+from tests.test_pauli_run import ONE, TWO, random_circuit
+
+DIMENSIONS = (2, 3, 5, 65537, 2147483629)
+needs_native = pytest.mark.skipif(_backend._native() is None, reason="sdim._native is not in use")
+
+
+def layered_circuit(rng, n, q, layers):
+    """Rows of one and of many operations, with annotations between them."""
+    c = Circuit(n, q)
+    for _ in range(layers):
+        kind = rng.integers(4)
+        if kind == 0 and n > 1:
+            order = rng.permutation(n)[: n // 2 * 2].tolist()
+            c.add_gates(TWO[rng.integers(len(TWO))], order[::2], order[1::2])
+        elif kind == 1:
+            qudits = rng.integers(n, size=rng.integers(1, 2 * n + 1)).tolist()
+            c.add_gates(ONE[rng.integers(len(ONE) - 1)], qudits)
+        elif kind == 2:
+            c.add_gate("TICK")
+        else:
+            for _ in range(int(rng.integers(1, 20))):
+                a = int(rng.integers(n))
+                if n > 1 and rng.random() < 0.4:
+                    c.add_gate(TWO[rng.integers(len(TWO))], a, int((a + rng.integers(1, n)) % n))
+                elif rng.random() < 0.1:
+                    c.add_gate("MUL", a, a=int(rng.integers(1, q)))
+                else:
+                    c.add_gate(ONE[rng.integers(len(ONE) - 1)], a)
+    return c
+
+
+def by_arrays(circuit, monkeypatch):
+    """The PauliRun that the code before sdim._pauli_direct makes."""
+    with monkeypatch.context() as patch:
+        patch.setattr(_pauli_run, "store_words", lambda *args: None)
+        return PauliRun(circuit)
+
+
+def draw_state(rng, n, q):
+    if q == 2:
+        return rng.integers(4, size=n).astype(np.uint8)
+    return rng.integers(q, size=(n, 2)).astype(np.uint32)
+
+
+@needs_native
+@pytest.mark.parametrize("q", DIMENSIONS)
+def test_words_and_single_strings_equal_the_longer_way(q, monkeypatch):
+    rng = np.random.default_rng(q)
+    for trial in range(40):
+        n = int(rng.choice([1, 2, 5, 70]))
+        c = layered_circuit(rng, n, q, int(rng.integers(0, 30))) if trial % 2 else random_circuit(rng, n, q, 100)
+        made = _pauli_direct.store_words(c, n, q)
+        old, new = by_arrays(c, monkeypatch), PauliRun(c)
+        assert made is not None and new.count == old.count
+        assert np.array_equal(new.words[:new.count], old.words[:old.count])
+        assert len(new.words) >= new.count + PADDING and not new.words[new.count:].any()
+        for name in ("last", "scalars"):
+            ours, theirs = getattr(new, name), getattr(old, name)
+            assert (ours is None and theirs is None) or (ours.dtype == theirs.dtype and np.array_equal(ours, theirs))
+        for inverse in (False, True):
+            state = draw_state(rng, n, q)
+            expected = state.copy()
+            phase = old.run(expected, inverse=inverse)
+            assert string_through(c, state, inverse=inverse) == phase and np.array_equal(state, expected)
+
+
+@needs_native
+@pytest.mark.parametrize("q", (2, 3, 65537))
+def test_a_string_longer_than_the_cache(q, monkeypatch):
+    # The prefetches start at 2^18 qubits and 2^15 qudits.  At q > 2 the words come in blocks of 2048.
+    n = 300000 if q == 2 else 40000
+    rng = np.random.default_rng(q)
+    a = rng.integers(n, size=5000)
+    b = (a + rng.integers(1, n, size=5000)) % n
+    c = Circuit(n, q)
+    c.add_gates("H", a.tolist())
+    for i, j in zip(a.tolist(), b.tolist()):
+        c.add_gate("CNOT", i, j)
+        c.add_gate("P", j)
+    old = by_arrays(c, monkeypatch)
+    for inverse in (False, True):
+        state = draw_state(rng, n, q)
+        expected = state.copy()
+        phase = old.run(expected, inverse=inverse)
+        assert string_through(c, state, inverse=inverse) == phase and np.array_equal(state, expected)
+
+
+def old_tiles(module, run, x, z, phase, inverse):
+    """run_rows with the kernels of pauli_rows.cpp."""
+    if run.dimension == 2:
+        table = _qubit_tables()[4 if inverse else 3]
+        module.pauli_rows_qubits(run.words, run.count, run.last, table, x, z, phase, 0, len(phase), inverse, "scalar")
+    else:
+        module.pauli_rows_qudits(run.words, run.count, run.scalars, x, z, phase, run.dimension, 0, len(phase), inverse,
+                                 "scalar")
+
+
+def draw_rows(rng, count, n, q):
+    if q > 2:
+        return (*rng.integers(q, size=(2, count, n), dtype=_state_type(q)), rng.integers(q, size=count))
+    x, z = rng.integers(2 ** 64, size=(2, count, (n + 63) // 64), dtype=np.uint64)
+    if n % 64:
+        x[:, -1] &= np.uint64(2 ** (n % 64) - 1)
+        z[:, -1] &= np.uint64(2 ** (n % 64) - 1)
+    return x.copy(), z.copy(), rng.integers(4, size=count).astype(np.uint8)
+
+
+@needs_native
+@pytest.mark.parametrize("q", (2, 3))
+def test_tiles_equal_the_older_kernel(q, monkeypatch):
+    from sdim import _native
+
+    rng = np.random.default_rng(q + 7)
+    for n, gates, count in ((1, 30, 40), (7, 200, 33), (64, 900, 512), (511, 4000, 70), (513, 4000, 600),
+                            (1100, 9000, 1030)):
+        run = PauliRun(random_circuit(rng, n, q, gates) if n != 511 else layered_circuit(rng, n, q, 30))
+        start = draw_rows(rng, count, n, q)
+        for inverse in (False, True):
+            expected = tuple(part.copy() for part in start)
+            old_tiles(_native, run, *expected, inverse)
+            for isa in _native.supported_isas():
+                monkeypatch.setattr(_backend, "native_isa", lambda isa=isa: isa)
+                found = tuple(part.copy() for part in start)
+                run_rows(run, *found, inverse=inverse, threads=1 + (isa == "scalar"))
+                assert all(np.array_equal(a, b) for a, b in zip(found, expected)), (n, isa, inverse)
+
+
+@pytest.mark.parametrize("native", (False, pytest.param(True, marks=needs_native)))
+@pytest.mark.parametrize("q", DIMENSIONS)
+def test_generators_are_the_strings_of_one_qudit(q, native, monkeypatch):
+    rng = np.random.default_rng(q + 3)
+    for n in (1, 5, 40, 600) if native else (1, 5, 40):
+        run = PauliRun(random_circuit(rng, n, q, 8 * n), backend="auto" if native else "numba")
+        for kind in "XZ":
+            for inverse in (False, True):
+                eye = np.eye(n, dtype=np.uint8)
+                if q == 2:
+                    eye = np.packbits(np.pad(eye, ((0, 0), (0, -n % 64))), axis=1, bitorder="little").view("<u8")
+                eye = eye.astype(_state_type(q))
+                x, z = (eye, 0 * eye) if kind == "X" else (0 * eye, eye)
+                phase = np.zeros(n, dtype=np.uint8 if q == 2 else np.int64)
+                run_rows(run, x, z, phase, inverse=inverse)
+                for threads in (1, 2):
+                    found = generators(run, kind, inverse=inverse, threads=threads)
+                    for a, b in zip(found, (x, z, phase), strict=True):
+                        assert a.dtype == b.dtype and np.array_equal(a, b)
+
+
+@pytest.mark.parametrize("q", (2, 3, 5))
+def test_strings_and_tableaus_equal_matrices(q):
+    rng = np.random.default_rng(q)
+    n = 2
+    for _ in range(6):
+        c = random_circuit(rng, n, q, 12)
+        tableau = CliffordTableau.from_circuit(c)
+        for _ in range(3):
+            p = PauliString.random(n, q, rng=rng)
+            image = p.after(c)
+            assert image == tableau(p) == p.after(PauliRun(c)) and image.before(c) == p
+            # The spectrum is that of the string, and products go to products.
+            r = PauliString.random(n, q, rng=rng)
+            assert (p * r).after(c) == image * r.after(c)
+        for k in range(n):
+            left = c_matrix(c, q) @ tableau_input(k, n, q).to_unitary_matrix(endian="big")
+            right = tableau.z_output(k).to_unitary_matrix(endian="big") @ c_matrix(c, q)
+            assert np.allclose(left, right)
+
+
+def tableau_input(k, n, q):
+    return PauliString.from_factors({k: (0, 1)}, q, n)
+
+
+def c_matrix(circuit, q):
+    """The unitary of a circuit on two qudits up to a phase, qudit 0 first."""
+    w = np.exp(2j * np.pi / q)
+    k = np.arange(q)
+    x, z = np.roll(np.eye(q), 1, axis=0), np.diag(w ** k)
+    h = w ** np.outer(k, k) / np.sqrt(q)
+    p = np.diag(1j ** k if q == 2 else w ** (k * (k - 1) // 2))
+    a, b = np.divmod(np.arange(q * q), q)
+    cz = np.diag(w ** (a * b))
+
+    def permutation(target):
+        m = np.zeros((q * q, q * q))
+        m[target, np.arange(q * q)] = 1
+        return m
+    one = {"I": np.eye(q), "X": x, "Z": z, "H": h, "P": p}
+    two = {"CNOT": permutation(a * q + (a + b) % q), "CZ": cz, "SWAP": permutation(b * q + a)}
+    total = np.eye(q * q, dtype=complex)
+    swap = two["SWAP"]
+    for op in circuit.operations:
+        name = op.name.removesuffix("_INV")
+        if name == "MUL":
+            gate = np.zeros((q, q))
+            gate[k * op.params["a"] % q, k] = 1
+        else:
+            gate = one[name] if name in one else two[name]
+        if name in two:
+            gate = gate if op.qudit_index == 0 else swap @ gate @ swap
+        else:
+            gate = np.kron(gate, np.eye(q)) if op.qudit_index == 0 else np.kron(np.eye(q), gate)
+        total = (gate.conj().T if op.name.endswith("_INV") else gate) @ total
+    return total
+
+
+@pytest.mark.parametrize("q", (2, 3, 65537))
+def test_what_the_extension_leaves_to_python(q):
+    # Negative indices count from the end, as in the longer way.
+    c = Circuit(4, q)
+    c.add_gates("H", [0, 1])
+    c.add_gate("CNOT", 1, 3)
+    plain = PauliString.random(4, q, rng=1).after(c)
+    odd = Circuit(4, q)
+    odd.add_gates("H", [0, 1])
+    odd.add_gate("CNOT", -3, -1)
+    assert PauliString.random(4, q, rng=1).after(odd) == plain
+    for name, operands, message in (("M", (0,), "only go through Clifford gates"), ("CNOT", (1, 1), "acts on qudit"),
+                                    ("H", (4,), "acts on qudit")):
+        bad = Circuit(4, q)
+        bad.add_gate("H", 0)
+        try:
+            bad.add_gate(name, *operands)
+        except (ValueError, IndexError):
+            continue
+        with pytest.raises(ValueError, match=message):
+            PauliString.identity(4, q).after(bad)
+        with pytest.raises(ValueError, match=message):
+            PauliRun(bad)
+    with pytest.raises(ValueError, match="does not act on strings"):
+        PauliString.identity(3, q).after(c)
+    with pytest.raises(ValueError, match="does not act on strings"):
+        PauliString.identity(4, 7).after(c)
+
+
+@needs_native
+def test_arrays_that_do_not_belong_together_are_refused_before_any_write():
+    from sdim import _native
+
+    c = Circuit(3, 2)
+    c.add_gate("H", 0)
+    c.add_gate("CNOT", 0, 1)
+    run = PauliRun(c)
+    table = _qubit_tables()[3]
+    x, z, phase = np.ones((3, 1), np.uint64), np.ones((3, 1), np.uint64), np.ones(3, np.uint8)
+    good = [run.words, run.count, run.last, table, x, z, phase, 0, 3, False, 0, "scalar"]
+    for at, value in ((1, run.count + 1), (1, -1), (3, table[:64]), (4, x[:2]), (5, np.ones((3, 2), np.uint64)),
+                      (7, -1), (8, 4), (10, 3), (11, "nothing")):
+        with pytest.raises(ValueError):
+            _native.pauli_tiles_qubits(*(value if k == at else part for k, part in enumerate(good)))
+    four = np.ones((4, 1), np.uint64), np.ones((4, 1), np.uint64), np.ones(4, np.uint8)
+    with pytest.raises(ValueError):         # four generators of three qubits
+        _native.pauli_tiles_qubits(*good[:4], *four, 0, 4, False, 2, "scalar")
+    assert all((part == 1).all() for part in (x, z, phase, *four))
+    with pytest.raises(ValueError, match="0, 1, 2 or 3"):
+        string_through(c, np.array([0, 4, 0], dtype=np.uint8))
+    with pytest.raises(ValueError, match="reduced mod q"):
+        string_through(Circuit(1, 3), np.array([[3, 0]], dtype=np.uint32))
+    with pytest.raises(ValueError):         # a word that names qutrit 5 of 3
+        _native.pauli_trit_words(np.array([5 << 4] + [0] * 16, dtype=np.uint64), 1, np.zeros((0, 2), np.int64),
+                                 np.empty(17, np.uint64), np.empty(3, np.uint16), np.empty(3, np.int32))
+    with pytest.raises(ValueError, match="kind"):
+        generators(run, "Y")

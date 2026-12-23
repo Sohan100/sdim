@@ -30,6 +30,7 @@ import numpy as np
 
 from . import _backend
 from ._lazy_jit import _kernel
+from ._pauli_direct import store_words
 from ._primes import isprime
 
 # The gates of a circuit by id (see sdim.gatedata): 1 to 13 are X, X_INV, Z, Z_INV, H, H_INV, P, P_INV,
@@ -368,6 +369,10 @@ class PauliRun:
         self.num_qudits, self.dimension = n, q
         self.phase_order = 4 if q == 2 else q
         self._backend = backend
+        made = store_words(circuit, n, q, backend)
+        if made is not None:
+            self.words, self.count, self.last, self.scalars = made
+            return
         ends, gates, qudits, targets, params = _operations(circuit)
         self._check_gates(gates, circuit)
         sizes = np.diff(ends, prepend=np.int64(0))

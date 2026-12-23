@@ -101,6 +101,8 @@ set(SDIM_SOURCES src/module.cpp src/cpu.cpp src/axpy_mod.cpp src/tableau_run.cpp
     src/output_pool.cpp
     src/pauli_run.cpp
     src/pauli_rows.cpp
+    src/pauli_store.cpp
+    src/pauli_tiles.cpp
     src/symbol_run.cpp
     src/symbol_shots.cpp
     src/phase_space.cpp src/xdem_one.cpp src/xdem_read.cpp

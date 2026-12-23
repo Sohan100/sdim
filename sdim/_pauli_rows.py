@@ -5,9 +5,9 @@ Many chosen Pauli strings through a Clifford circuit at once, each with its phas
 strings and no more: no tableau of 2 n rows, and no inverse of one.  To get the stabilizers of a state U|0>, for
 example, take Z_1, ..., Z_n through U.
 
-sdim._native (native/src/pauli_rows.cpp) runs tiles of 512 qubit strings, or of 64 to 128 qudit strings,
-each through the whole circuit, on as many threads as asked for.  Without the extension the strings go one by
-one through the numba kernels of sdim._pauli_run.  The results are equal.
+sdim._native runs tiles of 512 strings at q = 2 and 3 (native/src/pauli_tiles.cpp), or of 64 to 128 strings above
+(native/src/pauli_rows.cpp), each through the whole circuit, on as many threads as asked for.  Without the extension
+the strings go one by one through the numba kernels of sdim._pauli_run.  The results are equal.
 """
 
 from __future__ import annotations
@@ -17,7 +17,8 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 
 from . import _backend
-from ._pauli_run import PauliRun, _qubit_tables
+from ._pauli_direct import run_tiles
+from ._pauli_run import PauliRun
 
 # Strings per part of the work are a multiple of this, the largest tile.
 _TILE = 512
@@ -57,20 +58,22 @@ def run_rows(run: PauliRun, x: np.ndarray, z: np.ndarray, phase: np.ndarray, *, 
         return
     isa = _backend.native_isa()
 
-    def part(first, last):
-        if q == 2:
-            tables = _qubit_tables()
-            module.pauli_rows_qubits(run.words, run.count, run.last, tables[4 if inverse else 3], x, z, phase, first,
-                                     last, inverse, isa)
-        else:
+    part = run_tiles(module, run, x, z, phase, inverse, isa)
+    if part is None:
+        def part(first, last):
             module.pauli_rows_qudits(run.words, run.count, run.scalars, x, z, phase, q, first, last, inverse, isa)
 
-    tiles = (count + _TILE - 1) // _TILE
+    _in_parts(part, count, _TILE, threads)
+
+
+def _in_parts(part, count, tile, threads):
+    """part(first, end) for all of 0 .. count, in multiples of a tile, on at most this many threads."""
+    tiles = (count + tile - 1) // tile
     threads = min(threads, tiles)
     if threads <= 1:
         part(0, count)
         return
-    cuts = [min(count, tiles * i // threads * _TILE) for i in range(threads + 1)]
+    cuts = [min(count, tiles * i // threads * tile) for i in range(threads + 1)]
     with ThreadPoolExecutor(threads) as pool:
         for done in [pool.submit(part, *cut) for cut in zip(cuts, cuts[1:])]:
             done.result()

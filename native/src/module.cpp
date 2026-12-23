@@ -44,6 +44,8 @@ using sdim_native::xdem_probability;
 namespace sdim_native {
 void bind_pauli_run(nb::module_& m);    // pauli_run.cpp
 void bind_pauli_rows(nb::module_& m);   // pauli_rows.cpp
+void bind_pauli_store(nb::module_& m);  // pauli_store.cpp
+void bind_pauli_tiles(nb::module_& m);  // pauli_tiles.cpp
 void bind_symbol_run(nb::module_& m);   // symbol_run.cpp
 void bind_symbol_shots(nb::module_& m); // symbol_shots.cpp
 }
@@ -1081,6 +1083,8 @@ NB_MODULE(_native, m) {
     sdim_native::bind_phase_space(m);
     sdim_native::bind_pauli_run(m);
     sdim_native::bind_pauli_rows(m);
+    sdim_native::bind_pauli_store(m);
+    sdim_native::bind_pauli_tiles(m);
     sdim_native::bind_symbol_run(m);
     sdim_native::bind_symbol_shots(m);
     sdim_native::bind_output_pool(m);
