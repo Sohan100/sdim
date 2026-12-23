@@ -248,7 +248,7 @@ class TableauRunner:
             return False, None
         n, d = tableau.num_qudits, tableau.dimension
         store = getattr(circuits[0], "__dict__", {}).get("operations")
-        if type(n) is not int or type(d) is not int or type(store) is not _OperationStore or _backend._native() is None:
+        if type(n) is not int or type(d) is not int or type(store) is not _OperationStore or _backend._native() is None or store.exposed():
             return False, None
         arrays = store.block_arrays()   # first: an append since drops what _derived kept
         kept = None if arrays is None else store._derived.get(("tableau_runner", cls, n, d))

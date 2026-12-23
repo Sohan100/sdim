@@ -105,6 +105,9 @@ bool configure_store(PyObject* type) {
         {&StoreSlots::terms, "terms"}, {&StoreSlots::term_ends, "term_ends"},
         {&StoreSlots::folded, "folded"}, {&StoreSlots::open_loops, "open_loops"},
         {&StoreSlots::item_size, "item_size"}, {&StoreSlots::closed, "closed"}, {&StoreSlots::readers, "readers"},
+        {&StoreSlots::nodes, "nodes"}, {&StoreSlots::starts, "starts"}, {&StoreSlots::covered, "covered"},
+        {&StoreSlots::short_form, "short"}, {&StoreSlots::cache, "_cache"}, {&StoreSlots::derived, "_derived"},
+        {&StoreSlots::checked, "_checked"}, {&StoreSlots::exposed, "_exposed"},
     };
     StoreSlots found;
     for (auto& n : names) {
@@ -154,6 +157,7 @@ bool StoreView::read(PyObject* store) {
 }
 
 bool StoreWriter::ready() const {
+    if (store_slots.rows < 0) return false;     // before circuit_append_configure
     PyObject* readers = store_slot(store_, store_slots.readers);
     PyObject* rows = store_slot(store_, store_slots.rows);
     PyObject* qudits = store_slot(store_, store_slots.qudits);
@@ -605,6 +609,8 @@ nb::object numpy_vector(std::vector<T>&& values) {
     return nb::cast(nb::ndarray<nb::numpy, T, nb::ndim<1>>(held->data(), {held->size()}, owner));
 }
 
+}  // namespace
+
 void check_store(nb::handle store) {
     if (store_slots.rows < 0) throw nb::type_error("circuit_append_configure has not been called");
     PyTypeObject* type = Py_TYPE(store.ptr());
@@ -613,6 +619,8 @@ void check_store(nb::handle store) {
         throw nb::type_error("not an _OperationStore");
     }
 }
+
+namespace {
 
 // The sum of the block of terms of a row, as text.
 nb::object terms_text(const StoreView& view, const StoreRow& row) {

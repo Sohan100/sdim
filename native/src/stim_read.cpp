@@ -275,7 +275,7 @@ private:
                 if (body > (max_instructions_ - size) / count) throw Bail{};
                 size += count * body;
                 const std::int64_t added = out_.records - records, ran = out_.executed - executed;
-                if (added > kBig / count || ran > kMaxReplay / count) throw Bail{};
+                if (added > kBig / count || ran > kBig / count) throw Bail{};
                 out_.records = records + added * count;
                 out_.executed = executed + ran * count;
                 out_.steps.push_back(Step{Kind::Close});
@@ -299,7 +299,7 @@ private:
 
     void add(const Step& step) {
         out_.steps.push_back(step);
-        if (++out_.executed > kMaxReplay) throw Bail{};
+        if (++out_.executed > kBig) throw Bail{};
     }
 
     void gate1(std::uint16_t gate, std::int32_t a) {
@@ -332,7 +332,7 @@ private:
         }
         out_.steps.push_back(s);
         out_.executed += static_cast<std::int64_t>(n);
-        if (out_.executed > kMaxReplay) throw Bail{};
+        if (out_.executed > kBig) throw Bail{};
     }
 
     void run_gate(std::uint16_t gate, bool pairs, bool swapped = false) {
@@ -1386,6 +1386,16 @@ struct Info {
     }
 };
 
+bool observable_in_a_loop(const std::vector<Step>& steps) {
+    int depth = 0;
+    for (const Step& s : steps) {
+        if (s.kind == Kind::Open) ++depth;
+        else if (s.kind == Kind::Close) --depth;
+        else if (depth && s.kind == Kind::Observable) return true;
+    }
+    return false;
+}
+
 // from_stim of a str: (circuit, qubit_coords, detector_coords, num_detectors, output_qubits, decisions,
 // stim qubits, ancilla or None, records, observables), or None for text that Python is to read.
 nb::object read_stim(nb::handle text, std::int64_t d, nb::handle tables_given, nb::handle ids,
@@ -1407,6 +1417,8 @@ nb::object read_stim(nb::handle text, std::int64_t d, nb::handle tables_given, n
             Parser parser(tables, program, d, max_instructions, max_observables);
             parser.parse(lines, braces);
         }
+        // Info runs the rounds of every loop for the info, and of the loops with observables without it.
+        if (program.executed > kMaxReplay && (want_info || observable_in_a_loop(program.steps))) throw Bail{};
         Info info{program};
         info.want_info = want_info;
         info.qubit_coords = take(PyDict_New());

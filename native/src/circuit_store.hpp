@@ -6,7 +6,7 @@
 // that can do either.
 #pragma once
 
-#include <Python.h>
+#include <nanobind/nanobind.h>
 
 #include <cstdint>
 #include <vector>
@@ -28,19 +28,23 @@ static_assert(sizeof(StoreRow) == 32 && alignof(StoreRow) == 8, "sdim.circuit._R
 constexpr std::int32_t kLoopGate = -1, kNoGate = -2;
 constexpr std::int64_t kNoParams = -1;
 constexpr std::int32_t kHasQudits = 1, kHasTargets = 2, kOddRow = 4, kAbsoluteTerms = 16,
-                       kOwnValues = 32;    // 8 is reserved
+                       kSharedRounds = 8, kOwnValues = 32;
 constexpr std::int64_t kMaxRows = 2147483647;      // a body's size is an int32
 
 // The offsets of the store's slots, set by circuit_append_configure.
 struct StoreSlots {
     Py_ssize_t rows = -1, qudits = -1, targets = -1, heads = -1, params = -1, odd = -1, pending = -1, terms = -1,
                term_ends = -1, folded = -1,
-               open_loops = -1, item_size = -1, closed = -1, readers = -1;
+               open_loops = -1, item_size = -1, closed = -1, readers = -1, nodes = -1, starts = -1, covered = -1,
+               short_form = -1, cache = -1, derived = -1, checked = -1, exposed = -1;
 };
 extern StoreSlots store_slots;
 
 // Sets store_slots from the type _OperationStore. False with a TypeError when a slot is missing.
 bool configure_store(PyObject* type);
+
+// Raises a TypeError for anything that is not a store.
+void check_store(nanobind::handle store);
 
 inline PyObject*& store_slot(PyObject* store, Py_ssize_t offset) {
     return *reinterpret_cast<PyObject**>(reinterpret_cast<char*>(store) + offset);

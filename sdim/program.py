@@ -2361,6 +2361,8 @@ def _refuse_non_clifford_gates(circuits: list, where: str) -> None:
     native = _native()
     if native is not None and type(circuits) is list and len(circuits) == 1:
         store = _open_store(circuits[0])
+        if store is not None and store.folded and store.runs_gate(_NON_CLIFFORD_ID_SET) is False:
+            return      # and the loops stay as they are
         if store is not None and store.block_arrays() is not None and store._derived.get("non_clifford") is False:
             return
     offset = 0
@@ -4130,7 +4132,7 @@ def _same_tableau(a: tuple, b: tuple) -> bool:
 def _open_store(circuit):
     """The circuit's _OperationStore while its instructions have not been made (see sdim.circuit), else None."""
     operations = getattr(circuit, "__dict__", {}).get("operations")
-    if type(operations) is _OperationStore and not operations.closed:
+    if type(operations) is _OperationStore and not operations.closed and not (operations.nodes and operations.exposed()):
         return operations
     return None
 

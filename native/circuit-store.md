@@ -15,7 +15,7 @@ them through `native/src/circuit_store.hpp`. They are private and may change bet
 | `head` | int32 | index into `heads` | 0 |
 | `end` | int64 | end of the call's entries in `qudits` and `targets` | the end of the row before |
 | `param` | int64 | slot in `params`, -1 for a call without parameters, or `-2 - t` for block `t` of `terms` | the number of repetitions |
-| `kind` | int32 | 1 if it has qudits, 2 if it has targets, 4 for an odd row, 16 for terms whose lookbacks come out as absolute record numbers, 32 where each operation gets a params dict of its own | 0 |
+| `kind` | int32 | 1 if it has qudits, 2 if it has targets, 4 for an odd row, 16 for terms whose lookbacks come out as absolute record numbers, 32 where each operation gets a params dict of its own | 8 if its rounds share their instructions, else 0 |
 | `body` | int32 | 0 | the number of rows in its body, nested loops included |
 
 The entries of a row start at the `end` of the row before it.
@@ -65,14 +65,39 @@ Loops nest, and a loop can have an empty body or 0 repetitions.
 round then has rows and params dicts of its own. Writing out refuses more than 2^31 - 1 rows with an
 OverflowError and leaves the store as it was. `folded` tells whether there is a loop to write out.
 
+The arrays with the loops stay in `short` when they are written out. Code that reads loops asks
+`folded_store()` for a store that has them, and the rows appended since. All other code gets the
+written-out rows and never sees a loop. `runs_gate()` looks for gate ids without writing anything out,
+which is all that `Program(circuit)` does.
+
 Writing a loop out gives each round its own block of terms, with the absolute number of every record.
 The gates M and M_X leave one record per qudit, and no other gate leaves one. RESET leaves none, also
 when it is called MR. A lookback past the first record is a ValueError.
 
-Joining and repeating circuits (`+`, `+=`, `*`) reads `Circuit.operations`, so the loops are written out
-first. The numbers in a text do not move when another circuit is put in front, as they never have.
+The Stim reader makes a loop for each `REPEAT` block.
 
-Nothing in sdim makes a loop or a block of terms yet.
+## Circuits that share their instructions
+
+`c * n`, `a + b`, `a += b`, `c *= n` and `c.copy()` hold the instruction objects of the circuits they are
+made of. While no list has been made, they join the arrays and not the lists.
+
+- `share()` puts the calls that the store has so far in a `_Shared`, which the store and every circuit
+  joined from it point to. Its calls never change.
+- `nodes` lists what the first `covered` rows of a store are made of. A node is a `_Shared`, or a pair
+  of nodes and a number of repetitions.
+- `c * n` is one loop with `kind` bit 8, whose rounds share their instruction objects. `a += b` for a `b`
+  that `a` already ends with makes such a loop, or raises its number of repetitions.
+- When a list is first read, each `_Shared` in it makes its instructions, once, and the list is put
+  together from them. Every circuit has a list of its own, so a deletion stays in that circuit.
+- Code can change an instruction it has been given. From then on `exposed()` is true for every store
+  that shares it, and those circuits are read through `Circuit.operations`.
+  `operations_of`, `sdim._backend.compile_operations` and `sdim.program._open_store` check it. Code that
+  takes the store from a circuit itself has to check it too.
+- The numbers in a text do not move when another circuit is put in front, as they never have. So in a
+  loop with `kind` bit 8 a lookback counts from the first record of the round, and the nearest such
+  loop around a row is the one that counts. A joined store wraps the rows of a text with loops in one with
+  1 repetition where records can come before them.
+- Rows of one shared call can have one slot of `params` in common, also where it holds a dict.
 
 ## Rules for code that appends or reads
 
@@ -88,7 +113,7 @@ Nothing in sdim makes a loop or a block of terms yet.
 - `StoreWriter::terms_row` appends a DETECTOR or LOGICAL_OBSERVABLE from numbers, in any order and with
   repeats. `StoreWriter::record_row` appends a FEEDBACK or DECISION. Both take lookbacks, inside and
   outside loops. `_append_terms` is both of them in Python.
-- The `kind` bit 8 is reserved for loops whose rounds share their instruction objects.
+- Do not open a loop in a store that has `nodes`.
 - A row of `add_gate` or `add_gates` on several qudits gives all its instructions one params dict. A row of
   the Stim reader holds a whole source line, which the Python reader reads as one call per operation, so it
   has `kind` bit 32. Each of its instructions then gets a params dict of its own when the instructions are
