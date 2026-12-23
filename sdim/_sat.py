@@ -33,12 +33,15 @@ class _Problem:
         for i, a in enumerate(literals):
             self.hard += [(-a, -b) for b in literals[i + 1:]]
 
-    def text(self) -> str:
+    def text(self, more: list = ()) -> str:
+        """The WDIMACS file; `more` holds finished hard clauses, one or several to an entry."""
         top = 1 + sum(weight for weight, _ in self.soft)
         lines = [f"c {comment}" for comment in self.comments]
-        lines.append(f"p wcnf {self.variables} {len(self.hard) + len(self.soft)} {top}")
+        count = len(self.hard) + len(self.soft) + sum(entry.count("\n") + 1 for entry in more)
+        lines.append(f"p wcnf {self.variables} {count} {top}")
         lines += [f"{weight} {' '.join(map(str, clause))} 0" for weight, clause in self.soft]
         lines += [f"{top} {' '.join(map(str, clause))} 0" for clause in self.hard]
+        lines += more
         return "\n".join(lines) + "\n"
 
 
@@ -104,8 +107,10 @@ def _encode(model: DetectorErrorModel, weight_of) -> str:
                 terms.setdefault(target, []).append((choice, [effect.get(target, 0) for effect in effects]))
             problem.comments.append(f"mechanism {index}: table rows {rows} at {choice[0]}..{choice[-1]}")
 
+    top = 1 + sum(weight for weight, _ in problem.soft)
     flipped = []
-    for target in sorted(terms):
+    chains = _chains_of_bits(problem, terms, top, model.num_detectors, flipped) if q == 2 else []
+    for target in () if q == 2 else sorted(terms):
         state = None            # variables of the running sum, None while it is 0
         for choice, values in terms[target]:
             following = problem.new(q)
@@ -127,7 +132,34 @@ def _encode(model: DetectorErrorModel, weight_of) -> str:
         # No mechanism reaches an observable: say so with two clauses that cannot both hold.
         (never,) = problem.new()
         problem.hard += [(never,), (-never,)]
-    return problem.text()
+    return problem.text(chains)
+
+
+def _chains_of_bits(problem: _Problem, terms: dict, top: int, num_detectors: int, flipped: list) -> list:
+    """The running sums at q = 2 as finished lines: one variable for each value, four clauses a term."""
+    lines: list = []
+    variable = problem.variables
+    for target in sorted(terms):
+        state = 0               # the variable of "the sum is 0"; the next one is "the sum is 1"
+        for (v,), values in terms[target]:
+            a, b = variable + 1, variable + 2
+            variable = b
+            flips = values[0]
+            lines.append(f"{top} {-a} {-b} 0")
+            if not state:
+                lines.append(f"{top} {-v} {b if flips else a} 0\n{top} {v} {a} 0")
+            else:
+                one = state + 1
+                on_zero, on_one = (b, a) if flips else (a, b)
+                lines.append(f"{top} {-state} {-v} {on_zero} 0\n{top} {-state} {v} {a} 0\n"
+                             f"{top} {-one} {-v} {on_one} 0\n{top} {-one} {v} {b} 0")
+            state = a
+        if target < num_detectors:
+            lines.append(f"{top} {state} 0")
+        else:
+            flipped.append(-state)
+    problem.variables = variable
+    return lines
 
 
 def _check_format(format: str) -> None:
