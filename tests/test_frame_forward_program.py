@@ -283,7 +283,7 @@ def test_a_call_for_a_few_shots_gives_what_a_long_way_gives(monkeypatch):
                     program = Program(random_circuit(q, 5))
                     program.sample_detectors(3)     # whose reference shot nobody reads
                     det, obs = program.sample_detectors(shots, **options)
-                    after = int(np.random.randint(1 << 60)), random.random()
+                    after = int(np.random.randint(1 << 60, dtype=np.int64)), random.random()
                     found.append((det.dtype, obs.dtype, det.tolist(), obs.tolist(), after, outcomes(program)))
                 assert found[0] == found[1]
 
