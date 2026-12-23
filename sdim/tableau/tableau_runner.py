@@ -816,6 +816,19 @@ def columns_run(n: int, d: int) -> bool:
     return n >= (_COLUMN_QUDITS if d == 2 else _COLUMN_QUDITS_ODD)
 
 
+def written_out(store) -> bool:
+    """
+    Puts every call of a store into its arrays, with the loops written out, as the compile passes of the
+    slower paths do.  False, with nothing changed, where that raises: those paths then raise the error.
+    """
+    if store.pending or store.folded:
+        try:
+            store._packed()
+        except (ValueError, OverflowError):
+            return False
+    return True
+
+
 def flat_operations(store, n: int, d: int, records_needed):
     """
     The operations of a circuit's store as sdim._native's shots read them in place (FlatOps), checked
@@ -830,8 +843,8 @@ def flat_operations(store, n: int, d: int, records_needed):
     kept = store._derived.get("flat_operations")
     if kept is not None and kept.num_qudits == n and kept.dimension == d and kept.current(store):
         return kept
-    if store.pending:
-        store._packed()
+    if not written_out(store):
+        return None
     made = native.flat_ops(store, n, d, records_needed)
     if made is not None:
         store._derived["flat_operations"] = made
@@ -857,8 +870,8 @@ def flat_shot(store, initial, noise_on: bool, records_needed):
         lazy = LazyTableau.identity(initial, None)
         if lazy is None:
             return None
-        if store.pending:
-            store._packed()
+        if not written_out(store):
+            return None
         lazy.records = native.flat_store_shot(store, store._derived, n, d, records_needed, noise_on, bits,
                                               _backend.native_isa())
         return None if lazy.records is None else (lazy, lazy.records)

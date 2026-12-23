@@ -4889,8 +4889,8 @@ def _sample_row(circuit, seed=None):
     if bits is None:
         return None
     with store:
-        if store.pending:
-            store._packed()
+        if not runner.written_out(store):
+            return None
         records = native.flat_store_shot(store, store._derived, n, d, _records_needed_cached, True, bits,
                                          _backend.native_isa())
     return None if records is None else records.row()

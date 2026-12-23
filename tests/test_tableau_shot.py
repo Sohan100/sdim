@@ -20,6 +20,7 @@ from sdim import _backend, program
 from sdim.dem import _stream_key
 from sdim.gatedata import GateData
 from sdim.program import _open_store
+from sdim.stim_io import from_stim
 from sdim.tableau import tableau_runner
 
 DIMENSIONS = [2, 3, 5, 7, 65537, 2147483629]
@@ -825,3 +826,63 @@ def test_operations_are_kept_while_detector_dicts_hold_the_same_texts(text):
     assert tableau_runner.flat_operations(store, 3, 3, needed) is None
     del params["expr"]
     assert tableau_runner.flat_operations(store, 3, 3, needed) is None
+
+
+def looped(q, seed, *, noise=False):
+    """The text of a circuit with nested loops, and a detector in each round."""
+    rng = random.Random(seed)
+    n = rng.randint(3, 7)
+
+    def body():
+        lines = []
+        for _ in range(rng.randint(1, 6)):
+            a, b = rng.sample(range(n), 2)
+            lines += [rng.choice([f"H {a}", f"CNOT {a} {b}", f"CZ {a} {b}", f"R {a}", f"MX {a}", f"M {a}"])]
+        if noise:
+            lines.append(f"X_ERROR(0.2) {rng.randrange(n)}")
+        a = rng.randrange(n)
+        return lines + [f"M {a} {(a + 1) % n}", "DETECTOR rec[-1] rec[-2]"]
+
+    lines = body() + ["REPEAT %d {" % rng.randint(1, 5), *body(), "REPEAT %d {" % rng.randint(1, 4), *body(), "}", *body(), "}"]
+    return "\n".join(lines + body() + ["M " + " ".join(map(str, range(n)))])
+
+
+@pytest.mark.parametrize("q", [2, 3, 5])
+def test_a_circuit_with_loops_runs_from_the_arrays(q):
+    for seed in range(15):
+        text = looped(q, seed)
+        got = run(from_stim(text, q), seed, "flat", "sample")
+        same(got, run(from_stim(text, q), seed, "runner", "sample"))
+        circuit = from_stim(text, q)
+        assert _open_store(circuit).folded
+        random.seed(seed)
+        row = program._sample_row(circuit)
+        assert row.dtype == got[0].dtype and row.shape == got[0].shape and row.tobytes() == got[0].tobytes()
+        noisy = looped(q, seed, noise=True)
+        states = []
+        for native in (True, False):
+            with pytest.MonkeyPatch.context() as m:
+                m.setattr(tableau_runner, "_NATIVE_RUN", native)
+                random.seed(seed)
+                np.random.seed(seed)
+                p = Program(from_stim(noisy, q))
+                states.append((p.sample_measurements(1, method="tableau").tolist(), state_of(p), random.getstate()))
+        assert states[0] == states[1]
+
+
+def test_a_loop_that_cannot_be_written_out_raises_as_before():
+    messages = []
+    for native in (True, False):
+        with pytest.MonkeyPatch.context() as m:
+            m.setattr(tableau_runner, "_NATIVE_RUN", native)
+            circuit = Circuit(1, 2)
+            circuit.add_gate("H", 0)
+            store = _open_store(circuit)
+            store._open_loop(10 ** 15)
+            circuit.add_gate("M", 0)
+            store._close_loop()
+            with pytest.raises(OverflowError) as error:
+                Program(circuit).sample_measurements(1, method="tableau")
+            messages.append(str(error.value))
+    assert messages[0] == messages[1]
+    assert program._sample_row(circuit) is None
