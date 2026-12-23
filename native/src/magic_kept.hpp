@@ -818,7 +818,7 @@ template <int Level, int Words>
 
 // What a walk does with the end of a shot. KeptOut lists the rows of the kept shots that are not zero.
 struct KeptOut {
-    static constexpr bool kAll = false;
+    static constexpr bool kAll = false, kMarks = false;
     std::vector<KeptRow>* rows;
     KeptBlock* blocks;
     TurnCache* cache;
@@ -855,9 +855,42 @@ struct KeptOut {
     }
 };
 
+// The kept shots of one whole block, for calls that take parts of it.
+struct KeptTail {
+    uint64_t gone[4]{};         // the shots that are not kept
+    std::vector<KeptRow> rows;  // those that are not zero, with their places among the kept ones
+
+    // The number of kept shots before shot s.
+    int64_t before(int64_t s) const {
+        int64_t n = s;
+        for (int w = 0; w < 4 && 64 * w < s; ++w) {
+            const int64_t left = s - 64 * w;
+            n -= std::popcount(left >= 64 ? gone[w] : gone[w] & ((uint64_t{1} << left) - 1));
+        }
+        return n;
+    }
+};
+
+// KeptOut of one block that also marks the shots it does not keep.
+struct TailOut : KeptOut {
+    static constexpr bool kMarks = true;
+    uint64_t* gone;
+
+    // Also called for a shot that the scalar walk rejects without `end`.
+    void drop(int64_t shot) const { gone[shot >> 6] |= uint64_t{1} << (shot & 63); }
+
+    template <int Level, int Words>
+    void end(const GeoTables& g, const KeptPlan& p, KeptStreams& st, int l, int lane, int64_t c, int64_t shot,
+             const uint64_t* acc, bool mixed, int64_t& kept) const {
+        const int64_t had = kept;
+        KeptOut::end<Level, Words>(g, p, st, l, lane, c, shot, acc, mixed, kept);
+        if (kept == had) drop(shot);
+    }
+};
+
 // RowsOut writes every shot into arrays: rows of one integer per target, or bit-packed ones (item = 0).
 struct RowsOut {
-    static constexpr bool kAll = true;
+    static constexpr bool kAll = true, kMarks = false;
     uint8_t *det, *obs;
     int nd, width, item;
     int64_t ds, os;  // the bytes of a row
@@ -1037,6 +1070,9 @@ SDIM_WALK_ALIGN void walk_kept_scalar(const GeoTables& g, const KeptPlan& p, int
             // A shot that ended here is rejected, and no two of its faults share a chain.
             int64_t i = st.i[l] + static_cast<int64_t>(std::popcount(L.acc[6] & past));
             L.kept += clean & static_cast<int64_t>(past);
+            if constexpr (Out::kMarks) {
+                if (past) out.drop(L.shot);
+            }
             L.shot = s;
             if (i + 2 > st.n[l]) [[unlikely]] {
                 st.i[l] = i;

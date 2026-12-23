@@ -4952,6 +4952,7 @@ class MagicSampler:
         # (mask, MagicKeptPlan or None) of the last post-selected call, and the plan of the calls without a mask:
         # None before the first try, False when there is none.
         self._kept = None
+        self._kept_tail = None  # (plan, mask, block, tail) of the last block of the last post-selected call
         self._lanes = None
         self._shots = None  # the MagicShotWalk, False when there is none
         self._free_shots = None  # that of masked draws from a large model without axes at q = 2, False when there is none
@@ -5624,22 +5625,29 @@ class MagicSampler:
             if isinstance(plan, np.ndarray):
                 return self._draw_kept_blocks(shots, mask, plan, used, whole, threads)
             # The C++ walks take the parts of blocks as well. A block is a function of its state, so the walk starts again
-            # in the block of `_rest`, and the last block is not made in full before a call needs its other shots.
+            # in the block of `_rest` unless `_kept_tail` has it. No shot depends on how the calls are cut.
             skip = used % _SAMPLE_CHUNK
             first = self._next_block - (skip > 0)
             n = -(-(skip + shots) // _SAMPLE_CHUNK)
             stop = skip + shots - (n - 1) * _SAMPLE_CHUNK
             states = self._stream.states(first, n)
+            key = mask.tobytes()
+            head = self._kept_tail
+            head = head[3] if skip and head is not None and head[:3] == (plan, key, first) else None
             if walk is not None:
-                det, obs = draw_walk_kept(walk, self._draw_cost(), states, mask, (n, self._num_detectors, self._num_observables),
-                                          self._dtype, threads, (skip, stop))
+                det, obs, tail = draw_walk_kept(walk, self._draw_cost(), states, mask,
+                                                (n, self._num_detectors, self._num_observables), self._dtype, threads,
+                                                (skip, stop), head)
             else:
-                kept, at, rows = draw_kept(plan, self._draw_cost() / 2, states, n, threads, (skip, stop))
+                # A call that starts inside a block is one of several, so it leaves its last block to the next one.
+                kept, at, rows, tail = draw_kept(plan, self._draw_cost() / 2, states, n, threads, (skip, stop), head,
+                                                 skip > 0)
                 det = np.zeros((kept, self._num_detectors), dtype=self._dtype)
                 obs = np.zeros((kept, self._num_observables), dtype=self._dtype)
                 if not _native().magic_kept_rows(at, rows, det, obs):
                     raise RuntimeError("the kept rows do not fit the sampler's arrays")
             # The stream moves on only here, as in `_draw`.
+            self._kept_tail = None if tail is None else (plan, key, first + n - 1, tail)
             self._next_block, self._rest_fired = first + n, None
             self._rest = (None, None, stop) if stop < _SAMPLE_CHUNK else None
         return det, obs, shots - len(det)

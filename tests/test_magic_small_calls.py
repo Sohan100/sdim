@@ -13,6 +13,7 @@ import numpy as np
 import pytest
 
 from sdim import _backend, _magic_sample, magic
+from sdim.stim_io import from_stim
 
 from .test_magic_blocks import MODELS, cultivation
 from .test_magic_postselect import XDEM
@@ -267,7 +268,7 @@ def test_a_call_that_raises_after_its_draws_leaves_the_stream(model, name, monke
 
 
 NO_MEMORY = """
-import os, resource, sys
+import faulthandler, os, re, resource, signal, sys, tempfile
 import _testcapi
 import numpy as np
 from sdim import magic
@@ -284,9 +285,11 @@ for call in (dict(), dict(threads=1), dict(postselect=mask), dict(bit_packed=Tru
     b.sample(1000, **call)
     want = b.sample(1000, **call)
     for k in range(1, 260, 2):
+        said = tempfile.TemporaryFile()
         child = os.fork()
         if child == 0:
-            os.dup2(os.open(os.devnull, os.O_WRONLY), 2)
+            os.dup2(said.fileno(), 2)
+            faulthandler.enable(said.fileno(), all_threads=False)
             _testcapi.set_nomemory(k, k + 1)
             try:
                 a.sample(1000, **call)
@@ -300,8 +303,16 @@ for call in (dict(), dict(threads=1), dict(postselect=mask), dict(bit_packed=Tru
             os._exit(code)
         status = os.waitpid(child, 0)[1]
         if os.WIFSIGNALED(status):
-            # nanobind ends the process when it has no memory for the arguments of a call, and NumPy 1.23 does not
-            # check every allocation of its own. Such a call says nothing about the stream.
+            # nanobind ends the process, with a message, when it has no memory for the arguments of a call, and NumPy
+            # 1.23 does not check every allocation of its own. Every other signal would be a fault of sdim.
+            said.seek(0)
+            said = said.read().decode(errors="replace")
+            top = re.search('File "([^"]*)"', said)
+            if os.WTERMSIG(status) == signal.SIGABRT:
+                known = "Critical nanobind error" in said or "could not allocate" in said
+            else:
+                known = top is not None and "/numpy/" in top[1]
+            assert known, (call, k, status, said[-1500:])
             continue
         code = os.WEXITSTATUS(status)
         assert code < 2, (call, k)
@@ -313,6 +324,11 @@ print(raised)
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="needs fork")
 @pytest.mark.parametrize("lanes", [False, True])
 def test_a_call_without_memory_leaves_the_stream(lanes):
+    """
+    A call that finds no memory raises MemoryError and leaves the stream where it was, whichever allocation fails.
+
+    Each allocation fails in a process of its own. One that a signal ends must have ended in nanobind or NumPy.
+    """
     testcapi = pytest.importorskip("_testcapi")
     if not hasattr(testcapi, "set_nomemory"):
         pytest.skip("this Python has no set_nomemory")
@@ -320,6 +336,37 @@ def test_a_call_without_memory_leaves_the_stream(lanes):
                           input=(XDEM / "distillation_15_1_3_gatenoise.stim").read_text(), text=True, env={**os.environ, "NUMBA_NUM_THREADS": "1"})
     assert done.returncode == 0, done.stderr[-2000:]
     assert int(done.stdout) > 20
+
+
+@pytest.mark.parametrize("threads", (1, 3))
+@pytest.mark.parametrize("name", ("cultivation_d5", "distillation_15_1_3", "memory", "memory_q3"))
+def test_kept_shots_of_a_block_shared_by_two_calls(name, threads):
+    """Post-selected calls that end inside a block leave it to the next one, and no kept row depends on that."""
+    from .test_magic_dem import noisy_memory
+    if name.startswith("memory"):
+        model = magic.model(noisy_memory(3 if name.endswith("q3") else 2, 5, 3))
+    elif name == "cultivation_d5":
+        model = magic.model(cultivation(name))
+    else:
+        text = (XDEM / f"{name}.stim").read_text()
+        model = magic.model(from_stim("".join(x for x in text.splitlines(True) if not x.startswith("OUTPUT_QUBITS"))))
+    sampler = magic.compile_sampler(model, seed=8, dtype="auto")
+    every, some = np.arange(sampler.num_detectors), np.arange(0, sampler.num_detectors, 3)
+    sizes = (1000, 1000, 300, 257, 511, 1000, 24, 1000, 9000, 1000)
+    det, obs = magic.compile_sampler(model, seed=8, dtype="auto").sample(2 * sum(sizes) + 300)
+    at = 0
+    for i, shots in enumerate(2 * sizes):
+        mask = every if i < 5 or i % 4 else some  # a call with another mask must not take the block left behind
+        if i == 7:
+            got = sampler.sample(300)
+            assert np.array_equal(got[0], det[at:at + 300]) and np.array_equal(got[1], obs[at:at + 300])
+            at += 300
+        got = sampler.sample(shots, postselect=mask, threads=threads)
+        keep = ~det[at:at + shots, mask].any(axis=1)
+        assert np.array_equal(got[0], det[at:at + shots][keep]) and np.array_equal(got[1], obs[at:at + shots][keep])
+        assert got[2] == shots - keep.sum()
+        at += shots
+    assert at == len(det)
 
 
 @pytest.mark.parametrize("d", (2, 3, 65537))

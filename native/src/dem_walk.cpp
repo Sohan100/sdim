@@ -3830,8 +3830,10 @@ nb::object magic_kept_plan(const Plan& plan, ConstI64_1 bin_ptr, ConstF64_1 bin_
 // and those whose row is not zero, in shot order: at[i] the place of the shot among the kept ones, and
 // two words rows[i] (bit t of the row is target t).
 // Of the first block it leaves out the first `skip` shots, and of the last block it takes the shots before `stop`.
+// `head` holds the first block when a call before this one has drawn it, and with `keep` the last one is drawn whole.
+// A fourth item is then that block as a KeptTail, or None where the shots end with it.
 nb::object magic_kept_draw(const KeptPlan& plan, ConstU64_2 states, int64_t c_lo, int64_t c_hi, const std::string& isa,
-                           int64_t skip, int64_t stop) {
+                           int64_t skip, int64_t stop, const KeptTail* head, bool keep) {
     if (!g_tables_set.load()) throw nb::value_error("magic_kept_draw: call dem_walk_tables first");
     if (states.shape(1) != 4 || c_lo < 0 || c_hi < c_lo || static_cast<int64_t>(states.shape(0)) < c_hi)
         throw nb::value_error("magic_kept_draw: the states do not cover the blocks");
@@ -3843,9 +3845,21 @@ nb::object magic_kept_draw(const KeptPlan& plan, ConstU64_2 states, int64_t c_lo
     std::vector<int64_t> at;
     std::vector<uint64_t> images;
     int64_t kept = 0;
+    std::unique_ptr<KeptTail> tail;
     {
         nb::gil_scoped_release release;
         const TurnLease lease(plan);
+        // Appends the kept shots from .. to - 1 of a block that is drawn whole.
+        const auto take = [&](const KeptTail& block, int64_t from, int64_t to) {
+            const int64_t lo = block.before(from), hi = block.before(to);
+            for (const auto& row : block.rows) {
+                if (row.at < lo || row.at >= hi) continue;
+                at.push_back(kept + row.at - lo);
+                images.push_back(row.image.word[0]);
+                images.push_back(row.image.word[1]);
+            }
+            kept += hi - lo;
+        };
         // Appends the kept shots of blocks lo .. hi - 1 before `chunk`, without the first `drop` ones.
         const auto draw = [&](int64_t lo, int64_t hi, int64_t chunk, const KeptBlock& drop) {
             std::vector<KeptRow> rows[kKeptGroups * kKeptLanes];
@@ -3869,18 +3883,32 @@ nb::object magic_kept_draw(const KeptPlan& plan, ConstU64_2 states, int64_t c_lo
             }
         };
         KeptBlock drop{0, 0, 0, 0};
-        if (skip && n) {
+        const int64_t start = head && n > 1 ? 1 : 0;  // the first block to draw
+        if (start) {
+            take(*head, skip, kKeptChunk);
+        } else if (skip && n) {
             std::vector<KeptRow> rows[kKeptGroups * kKeptLanes];
             walk_kept(plan, st, 1, KeptOut{rows, &drop, lease.cache.get()}, level, skip);
             drop.to -= drop.from;
         }
         const int64_t whole = stop < kKeptChunk ? n - 1 : n;
-        if (whole > 0) draw(0, whole, kKeptChunk, drop);
-        if (n && whole < n) draw(whole, n, stop, whole ? KeptBlock{0, 0, 0, 0} : drop);
+        if (whole > start) draw(start, whole, kKeptChunk, drop);
+        if (n && whole < n && whole && keep) {
+            tail = std::make_unique<KeptTail>();
+            std::vector<KeptRow> rows[kKeptLanes];
+            KeptBlock block{};
+            walk_kept(plan, st + 4 * whole, 1, TailOut{{rows, &block, lease.cache.get()}, tail->gone}, level);
+            tail->rows = std::move(rows[0]);
+            take(*tail, 0, stop);
+        } else if (n && whole < n) {
+            draw(whole, n, stop, whole ? KeptBlock{0, 0, 0, 0} : drop);
+        }
     }
     const size_t total = at.size();
-    return nb::make_tuple(kept, sdim_native::numpy_array<int64_t>(std::move(at)),
-                          sdim_native::numpy_array<uint64_t>(std::move(images), total, 2));
+    nb::object places = sdim_native::numpy_array<int64_t>(std::move(at));
+    nb::object rows = sdim_native::numpy_array<uint64_t>(std::move(images), total, 2);
+    if (!keep) return nb::make_tuple(kept, places, rows);
+    return nb::make_tuple(kept, places, rows, tail ? nb::cast(std::move(*tail)) : nb::none());
 }
 
 constexpr int64_t kLaneTask = 4;
@@ -4146,6 +4174,7 @@ void register_dem_walk(nb::module_& m) {
           "bits_nd"_a = -1, "threads"_a = 1,
           "Draw bounded qubit rotations in shot order, or return False without touching either output.");
     nb::class_<KeptPlan>(m, "MagicKeptPlan", "What magic_kept_draw reads of a sampler's arrays and one mask.");
+    nb::class_<KeptTail>(m, "MagicKeptTail", "The kept shots of the last block of a magic_kept_draw, for the next one.");
     m.def("magic_table_hashes", [](uint64_t low, uint64_t high) {
         const uint64_t odd[2]{low, high};
         EntryView one;
@@ -4157,9 +4186,11 @@ void register_dem_walk(nb::module_& m) {
           "bin_log_keep"_a.noconvert(), "always_off"_a.noconvert(), "axes"_a, "mask"_a.noconvert(),
           "The MagicKeptPlan of the masked detectors, or None when magic_kept_draw does not take the model.");
     m.def("magic_kept_draw", &magic_kept_draw, "plan"_a, "states"_a.noconvert(), "c_lo"_a, "c_hi"_a, "isa"_a,
-          "skip"_a = 0, "stop"_a = kKeptChunk,
+          "skip"_a = 0, "stop"_a = kKeptChunk, "head"_a = nb::none(), "keep"_a = false,
           "The shots of magic_walk on blocks of 256 shots, from shot `skip` of the first to shot `stop` - 1 of the last, in which every masked detector is 0: (their number, "
-          "the places among them of the rows that are not zero, those rows, two words each).");
+          "the places among them of the rows that are not zero, those rows, two words each). With `keep` a fourth item "
+          "is the last block as a MagicKeptTail, which a call that starts in it takes as `head`, or None when `stop` "
+          "is its end or it is the only block.");
     m.def("magic_lane_rows", &magic_lane_rows, "plan"_a, "states"_a.noconvert(), "c_lo"_a, "c_hi"_a, "det"_a.noconvert(),
           "obs"_a.noconvert(), "isa"_a, "bits_nd"_a = -1, "threads"_a = 1,
           "Write the shots of magic_walk on whole blocks of 256 shots into arrays, or return False.");

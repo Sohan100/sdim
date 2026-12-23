@@ -229,17 +229,49 @@ public:
         }
     }
 
+    // The kept shots of one whole block, for calls that take parts of it.
+    struct Tail {
+        const ShotWalk* walk;
+        int bits;                     // of a value
+        uint64_t gone[4];             // the shots that are not kept
+        std::vector<int64_t> places;  // of the rows among the kept shots
+        std::vector<uint8_t> rows;    // those that are not zero
+
+        // The number of kept shots before shot s.
+        int64_t before(int64_t s) const {
+            int64_t n = s;
+            for (int w = 0; w < 4 && 64 * w < s; ++w) {
+                const int64_t left = s - 64 * w;
+                n -= std::popcount(left >= 64 ? gone[w] : gone[w] & ((uint64_t{1} << left) - 1));
+            }
+            return n;
+        }
+    };
+
     // The kept shots of blocks lo .. hi - 1: their number, and the places and rows of those that are not zero. It leaves
     // out the first `skip` shots of the first block and the shots from `stop` on of the last one.
     template <typename T>
     int64_t kept(const uint64_t* states, int64_t lo, int64_t hi, const uint8_t* masked, std::vector<int64_t>& places,
-                 std::vector<T>& out, int64_t skip, int64_t stop) const {
+                 std::vector<T>& out, int64_t skip, int64_t stop, const Tail* head, Tail* tail) const {
         Scratch at(*this);
         at.masks(*this, masked);
         const std::shared_ptr<const Keys> keys = keys_of(masked, at, hi - lo);
         std::vector<T> acc(static_cast<size_t>(n_real_));
         int64_t n = 0;
-        for (int64_t c = lo; c < hi; ++c) {
+        const size_t width = static_cast<size_t>(n_real_);
+        if (head) {
+            const int64_t from = head->before(skip), to = head->before(hi - lo == 1 ? stop : kShots);
+            for (size_t i = 0; i < head->places.size(); ++i) {
+                if (head->places[i] < from || head->places[i] >= to) continue;
+                places.push_back(head->places[i] - from);
+                out.resize(out.size() + width);
+                std::memcpy(out.data() + out.size() - width, head->rows.data() + i * width * sizeof(T), width * sizeof(T));
+            }
+            n = to - from;
+        }
+        for (int64_t c = head ? lo + 1 : lo; c < hi; ++c) {
+            Tail* const whole = c == hi - 1 ? tail : nullptr;
+            int64_t stayed = 0, seen = 0;  // of the kept shots of this block, and the shots up to here
             int64_t next = c == lo ? skip : 0;  // the first shot not counted yet
             const int64_t first = next, past = c == hi - 1 ? stop : kShots;
             const auto start = [&](int64_t, T** row) {
@@ -248,6 +280,20 @@ public:
             };
             const auto end = [&](int64_t s, bool stays) {
                 const bool counts = s >= first && s < past;
+                if (whole) {
+                    stayed += s - seen;
+                    seen = s + 1;
+                    if (!stays) {
+                        whole->gone[s >> 6] |= uint64_t{1} << (s & 63);
+                    } else {
+                        if (at.filled) {
+                            whole->places.push_back(stayed);
+                            const auto* const bytes = reinterpret_cast<const uint8_t*>(acc.data());
+                            whole->rows.insert(whole->rows.end(), bytes, bytes + sizeof(T) * width);
+                        }
+                        ++stayed;
+                    }
+                }
                 if (counts) {
                     n += s - next;
                     next = s + 1;
@@ -1177,35 +1223,43 @@ bool walk_rows(const ShotWalk& w, U64_2 states, int64_t lo, int64_t hi, Rows det
 
 nb::object walk_kept(const ShotWalk& w, U64_2 states, int64_t lo, int64_t hi,
                     nb::ndarray<const uint8_t, nb::ndim<1>, nb::c_contig, nb::device::cpu> masked, int64_t nd, int bits,
-                    int64_t skip, int64_t stop) {
+                    int64_t skip, int64_t stop, const ShotWalk::Tail* head, bool keep) {
     check_states(states, lo, hi);
     if (skip < 0 || skip >= kShots || stop < 1 || stop > kShots || (hi - lo < 2 && skip >= stop))
         throw nb::value_error("MagicShotWalk: wrong shots of a block");
     if (static_cast<int64_t>(masked.shape(0)) != nd) throw nb::value_error("MagicShotWalk: a mask of the wrong size");
+    if (head && (head->walk != &w || head->bits != bits || lo == hi))
+        throw nb::value_error("MagicShotWalk: a tail of another walk");
     return with_type(bits, [&](auto zero) -> nb::object {
         using T = decltype(zero);
+        const bool cut = keep && stop < kShots && lo < hi && !(head && hi - lo == 1);
+        ShotWalk::Tail tail{&w, bits, {}, {}, {}};
         std::vector<int64_t> places;
         std::vector<T> rows;
         int64_t kept;
         {
             nb::gil_scoped_release release;
-            kept = w.kept<T>(states.data(), lo, hi, masked.data(), places, rows, skip, stop);
+            kept = w.kept<T>(states.data(), lo, hi, masked.data(), places, rows, skip, stop, head, cut ? &tail : nullptr);
         }
         const size_t n = places.size();
-        return nb::make_tuple(kept, sdim_native::numpy_array<int64_t>(std::move(places)),
-                              sdim_native::numpy_array<T>(std::move(rows), n, static_cast<size_t>(w.num_rows())));
+        nb::object at = sdim_native::numpy_array<int64_t>(std::move(places));
+        nb::object values = sdim_native::numpy_array<T>(std::move(rows), n, static_cast<size_t>(w.num_rows()));
+        if (!keep) return nb::make_tuple(kept, at, values);
+        return nb::make_tuple(kept, at, values, cut ? nb::cast(std::move(tail)) : nb::none());
     });
 }
 
 }  // namespace
 
 void sdim_native::register_magic_shots(nb::module_& m) {
+    nb::class_<ShotWalk::Tail>(m, "MagicWalkTail", "The kept shots of the last block of a MagicShotWalk.kept, for the next one.");
     nb::class_<ShotWalk>(m, "MagicShotWalk", "What the walk of a magic model reads: its mechanisms and axes.")
         .def(nb::init<const nb::tuple&, const nb::tuple&, const nb::tuple&, const nb::tuple&, int64_t, const std::string&>(),
              "bins"_a, "walk"_a, "axes"_a, "logs"_a, "nd"_a, "isa"_a)
         .def("rows", &walk_rows, "states"_a.noconvert(), "lo"_a, "hi"_a, "det"_a.noconvert(), "obs"_a.noconvert(),
              "Writes blocks lo .. hi - 1 of 256 shots into rows 256 * lo onwards. False if the arrays do not fit.")
-        .def("kept", &walk_kept, "states"_a.noconvert(), "lo"_a, "hi"_a, "masked"_a.noconvert(), "nd"_a, "bits"_a, "skip"_a = 0, "stop"_a = kShots,
+        .def("kept", &walk_kept, "states"_a.noconvert(), "lo"_a, "hi"_a, "masked"_a.noconvert(), "nd"_a, "bits"_a, "skip"_a = 0, "stop"_a = kShots, "head"_a = nb::none(), "keep"_a = false,
              "The shots of blocks lo .. hi - 1, from shot `skip` of the first to shot `stop` - 1 of the last, in which every masked detector is 0: (their number, the places among "
-             "them of those that are not zero, the rows of these).");
+             "them of those that are not zero, the rows of these). With `keep` a fourth item is the last block as a "
+             "MagicWalkTail, which a call with the same mask that starts in it takes as `head`, or None when `stop` is its end.");
 }
