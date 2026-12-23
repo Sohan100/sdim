@@ -1476,35 +1476,31 @@ bool plan_arrays(Model& model, const EventRules& rules, bool with_counts, EventA
     for (size_t k = 0; k < n_keys; ++k) {
         place[k] = static_cast<int32_t>(std::lower_bound(sorted.begin(), sorted.end(), distinct[k]) - sorted.begin());
     }
-    std::vector<int32_t> order(n), by_target(n);
-    if (static_cast<size_t>(width) <= 16 * n) {
-        std::vector<int32_t> start(static_cast<size_t>(width) + 1, 0);
-        for (const Source& s : sources) {
-            ++start[static_cast<size_t>(s.target) + 1];
+    std::vector<int32_t> order(n);
+    const size_t slots = n_keys * static_cast<size_t>(width);
+    if (slots <= std::min(16 * n, static_cast<size_t>(INT32_MAX))) {
+        // One counting sort by the key and the target.
+        std::vector<int32_t> slot(n), start(slots + 1, 0);
+        for (size_t s = 0; s < n; ++s) {
+            const int32_t at = place[static_cast<size_t>(key_of[s])] * static_cast<int32_t>(width) + sources[s].target;
+            slot[s] = at;
+            ++start[static_cast<size_t>(at) + 1];
         }
-        for (size_t t = 0; t < static_cast<size_t>(width); ++t) {
+        for (size_t t = 0; t < slots; ++t) {
             start[t + 1] += start[t];
         }
         for (size_t s = 0; s < n; ++s) {
-            by_target[static_cast<size_t>(start[static_cast<size_t>(sources[s].target)]++)] = static_cast<int32_t>(s);
+            order[static_cast<size_t>(start[static_cast<size_t>(slot[s])]++)] = static_cast<int32_t>(s);
         }
     } else {
         for (size_t s = 0; s < n; ++s) {
-            by_target[s] = static_cast<int32_t>(s);
+            order[s] = static_cast<int32_t>(s);
         }
-        std::stable_sort(by_target.begin(), by_target.end(), [&](int32_t a, int32_t b) {
-            return sources[static_cast<size_t>(a)].target < sources[static_cast<size_t>(b)].target;
+        std::sort(order.begin(), order.end(), [&](int32_t a, int32_t b) {
+            const auto x = static_cast<size_t>(a), y = static_cast<size_t>(b);
+            return std::tuple(place[static_cast<size_t>(key_of[x])], sources[x].target, a) <
+                   std::tuple(place[static_cast<size_t>(key_of[y])], sources[y].target, b);
         });
-    }
-    std::vector<int64_t> ends(n_keys + 1, 0);
-    for (size_t s = 0; s < n; ++s) {
-        ++ends[static_cast<size_t>(place[static_cast<size_t>(key_of[s])]) + 1];
-    }
-    for (size_t k = 0; k < n_keys; ++k) {
-        ends[k + 1] += ends[k];
-    }
-    for (const int32_t s : by_target) {
-        order[static_cast<size_t>(ends[static_cast<size_t>(place[static_cast<size_t>(key_of[static_cast<size_t>(s)])])]++)] = s;
     }
 
     const auto source = [&](int64_t i) -> const Source& {
