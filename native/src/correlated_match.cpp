@@ -42,6 +42,15 @@
 namespace nb = nanobind;
 using namespace nb::literals;
 
+#if defined(__GNUC__) || defined(__clang__)
+#define SDIM_MATCH_PREFETCH(p) __builtin_prefetch(p)
+#elif defined(_M_X64) || defined(_M_IX86)
+#include <xmmintrin.h>
+#define SDIM_MATCH_PREFETCH(p) _mm_prefetch(reinterpret_cast<const char*>(p), _MM_HINT_T0)
+#else
+#define SDIM_MATCH_PREFETCH(p) static_cast<void>(p)
+#endif
+
 namespace {
 
 constexpr int64_t kInf = int64_t(1) << 62;
@@ -49,6 +58,8 @@ constexpr int64_t kLongest = int64_t(1) << 40;    // the lengths of the edges st
 constexpr int64_t kMaxEdges = int64_t(1) << 20;
 constexpr int64_t kMaxEvents = 8192;
 constexpr int64_t kMaxSteps = 1 << 14;            // of the list of pairings of one group
+
+constexpr std::size_t kFewChanges = 1 << 16;      // tables of this size stay in the cache
 
 constexpr int32_t kNone = -1;
 constexpr int32_t kBoundary = -2;
@@ -79,6 +90,12 @@ struct Arc {
     int32_t edge;
 };
 
+// A shorter length for the two arcs of an edge. An edge to the boundary has one arc, which is named twice.
+struct Change {
+    int64_t length;
+    int32_t at, back;
+};
+
 // The way from a node to the boundary.
 struct Way {
     int64_t dist = kInf;
@@ -90,15 +107,13 @@ struct Way {
 struct Tables {
     int64_t n = 0, edges = 0;
     std::vector<int32_t> u, v;             // v is n at the boundary
-    std::vector<int64_t> length;           // doubled
     std::vector<uint64_t> word, mask;
-    std::vector<int64_t> start;            // the arcs of each node, without those to the boundary
-    std::vector<Arc> arcs;
-    std::vector<int32_t> place;            // the two arcs of each edge, or kNone
-    std::vector<int64_t> row;              // the partners of each edge
-    std::vector<Arc> partner;              // `edge` with its length when the row's edge fired
+    std::vector<int64_t> start;            // the arcs of each node to other nodes
+    std::vector<int64_t> wall;             // the arcs of each node to the boundary, after all others
+    std::vector<Arc> arcs;                 // each node's from the shortest up. One to the boundary names its own node
+    std::vector<int64_t> row;              // the changes for each edge
+    std::vector<Change> change;            // what the second pass lowers if the row's edge fired
     std::vector<Way> ways;                 // of the first pass
-    std::vector<int32_t> wall_start, wall; // the edges from each node to the boundary
 };
 
 // The ways of the first pass, by Dijkstra's algorithm from the boundary.
@@ -117,7 +132,8 @@ void find_ways(Tables& T) {
         std::push_heap(heap.begin(), heap.end(), kLater);
     };
     T.ways.assign(static_cast<std::size_t>(T.n), Way{});
-    for (int32_t e : T.wall) offer(T.u[e], T.length[e], T.word[e], e, false);
+    for (int64_t a = T.wall[0]; a < T.wall[T.n]; ++a)
+        offer(T.arcs[a].node, T.arcs[a].length, T.word[T.arcs[a].edge], T.arcs[a].edge, false);
     while (!heap.empty()) {
         std::pop_heap(heap.begin(), heap.end(), kLater);
         const auto [d, x] = heap.back();
@@ -152,39 +168,52 @@ void fill_tables(Tables& T, int64_t n, I64In1 u, I64In1 v, I64In1 length, U64In1
     T.n = n;
     T.edges = m;
     T.start.assign(static_cast<std::size_t>(n) + 1, 0);
+    T.wall.assign(static_cast<std::size_t>(n) + 1, 0);
     for (int64_t e = 0; e < m; ++e) {
         T.u.push_back(static_cast<int32_t>(u.data()[e]));
         T.v.push_back(static_cast<int32_t>(v.data()[e]));
-        T.length.push_back(2 * length.data()[e]);
         T.word.push_back(edge_word(static_cast<uint64_t>(e)));
         T.mask.push_back(mask.data()[e]);
-        if (T.v[e] == n) continue;
-        ++T.start[T.u[e] + 1];
-        ++T.start[T.v[e] + 1];
+        if (T.v[e] == n) {
+            ++T.wall[T.u[e] + 1];
+        } else {
+            ++T.start[T.u[e] + 1];
+            ++T.start[T.v[e] + 1];
+        }
     }
     for (int64_t x = 0; x < n; ++x) T.start[x + 1] += T.start[x];
-    T.arcs.resize(static_cast<std::size_t>(T.start[n]));
-    T.place.assign(static_cast<std::size_t>(2 * m), kNone);
-    std::vector<int64_t> at(T.start.begin(), T.start.end() - 1);
+    T.wall[0] = T.start[n];
+    for (int64_t x = 0; x < n; ++x) T.wall[x + 1] += T.wall[x];
+    T.arcs.resize(static_cast<std::size_t>(T.wall[n]));
+    std::vector<int64_t> next(T.start.begin(), T.start.end()), next_wall(T.wall.begin(), T.wall.end());
     for (int64_t e = 0; e < m; ++e) {
-        if (T.v[e] == n) continue;
+        const int64_t twice = 2 * length.data()[e];
         const int32_t edge = static_cast<int32_t>(e);
-        T.place[2 * e] = static_cast<int32_t>(at[T.u[e]]);
-        T.arcs[at[T.u[e]]++] = {T.length[e], T.v[e], edge};
-        T.place[2 * e + 1] = static_cast<int32_t>(at[T.v[e]]);
-        T.arcs[at[T.v[e]]++] = {T.length[e], T.u[e], edge};
+        if (T.v[e] == n) {
+            T.arcs[next_wall[T.u[e]]++] = {twice, T.u[e], edge};
+        } else {
+            T.arcs[next[T.u[e]]++] = {twice, T.v[e], edge};
+            T.arcs[next[T.v[e]]++] = {twice, T.u[e], edge};
+        }
     }
-    T.row.assign(row.data(), row.data() + m + 1);
-    for (int64_t k = 0; k < entries; ++k)
-        T.partner.push_back({2 * lowered.data()[k], 0, static_cast<int32_t>(partner.data()[k])});
-    T.wall_start.assign(static_cast<std::size_t>(n) + 1, 0);
-    for (int64_t e = 0; e < m; ++e)
-        if (T.v[e] == n) ++T.wall_start[T.u[e] + 1];
-    for (int64_t x = 0; x < n; ++x) T.wall_start[x + 1] += T.wall_start[x];
-    T.wall.resize(static_cast<std::size_t>(T.wall_start[n]));
-    std::vector<int32_t> next(T.wall_start.begin(), T.wall_start.end() - 1);
-    for (int64_t e = 0; e < m; ++e)
-        if (T.v[e] == n) T.wall[next[T.u[e]]++] = static_cast<int32_t>(e);
+    for (int64_t x = 0; x < n; ++x)
+        std::sort(T.arcs.begin() + T.start[x], T.arcs.begin() + T.start[x + 1], [](const Arc& a, const Arc& b) {
+            return a.length != b.length ? a.length < b.length : a.edge < b.edge;
+        });
+    std::vector<int32_t> at(static_cast<std::size_t>(m), kNone), back(static_cast<std::size_t>(m), kNone);
+    for (std::size_t a = 0; a < T.arcs.size(); ++a) {
+        const int32_t e = T.arcs[a].edge;
+        if (at[e] == kNone) at[e] = static_cast<int32_t>(a);
+        back[e] = static_cast<int32_t>(a);
+    }
+    T.row.push_back(0);
+    for (int64_t e = 0; e < m; ++e) {
+        for (int64_t k = row.data()[e]; k < row.data()[e + 1]; ++k) {
+            const int64_t p = partner.data()[k];
+            if (lowered.data()[k] < length.data()[p]) T.change.push_back({2 * lowered.data()[k], at[p], back[p]});
+        }
+        T.row.push_back(static_cast<int64_t>(T.change.size()));
+    }
     find_ways(T);
 }
 
@@ -204,12 +233,13 @@ class Pass {
     // Grows the duals until every event has a partner.
     // With `ways` the ways to the boundary are known. Without them the search of an event finds its own, at
     // no extra cost: it reads all nodes closer than the dual, which never exceeds the way's length.
-    int64_t match(int32_t k, const int32_t* ev, const Arc* arcs, const int64_t* lengths, const Way* ways,
+    // `mixed` marks the nodes whose arcs are no longer in the order of their lengths.
+    int64_t match(int32_t k, const int32_t* ev, const Arc* arcs, const uint8_t* mixed, const Way* ways,
                   const uint64_t* ids) {
         k_ = k;
         ev_ = ev;
         arcs_ = arcs;
-        lengths_ = lengths;
+        mixed_ = mixed;
         ways_ = ways;
         ids_ = ids;
         const bool found = start() && [&] {
@@ -377,8 +407,8 @@ class Pass {
 
     const Tables& T;
     const Arc* arcs_ = nullptr;
+    const uint8_t* mixed_ = nullptr;
     const uint64_t* ids_ = nullptr;
-    const int64_t* lengths_ = nullptr;
     const Way* ways_ = nullptr;
     int32_t k_ = 0;
     const int32_t* ev_ = nullptr;
@@ -472,6 +502,10 @@ class Pass {
         head_[node] = static_cast<int32_t>(reached_.size()) - 1;
     }
 
+    // Orders the arcs of a mixed node by (length, place), without branches in the loops that look for the least.
+    // A length has 41 bits and a node has fewer than 2^20 arcs.
+    int64_t key(int64_t a, int64_t start) const { return arcs_[a].length * kMaxEdges + (a - start); }
+
     // Puts the way on from r along the arc a into the heap of event i.
     void go_on(int32_t i, int32_t r, int64_t a) {
         reached_[r].arc = static_cast<int32_t>(a);
@@ -481,44 +515,44 @@ class Pass {
 
     // The next arc of r after its present one, in the order of (length, place).
     void advance(int32_t i, int32_t r) {
-        const int32_t x = reached_[r].node, was = reached_[r].arc;
-        const int64_t length = arcs_[was].length;
-        int64_t best = kInf, at = kNone;
-        for (int64_t a = T.start[x]; a < T.start[x + 1]; ++a) {
-            const int64_t l = arcs_[a].length;
-            if (l < best && (l > length || (l == length && a > was))) {
-                best = l;
-                at = a;
-            }
+        const int32_t x = reached_[r].node;
+        const int64_t start = T.start[x], end = T.start[x + 1];
+        if (!mixed_[x]) {
+            if (reached_[r].arc + 1 < end) go_on(i, r, reached_[r].arc + 1);
+            return;
         }
-        if (at >= 0) go_on(i, r, at);
+        const int64_t was = key(reached_[r].arc, start);
+        int64_t best = kInf;
+        for (int64_t a = start; a < end; ++a) {
+            const int64_t k = key(a, start);
+            best = std::min(best, k > was ? k : kInf);
+        }
+        if (best != kInf) go_on(i, r, start + (best & (kMaxEdges - 1)));
     }
 
     // The search of event i has read r: the events it meets there, its ways to the boundary and its way on.
     void look_around(int32_t i, int32_t r) {
         const int32_t x = reached_[r].node;
         if (ways_ == nullptr)
-            for (int32_t w = T.wall_start[x]; w < T.wall_start[x + 1]; ++w) {
-                const int32_t e = T.wall[w];
+            for (int64_t w = T.wall[x]; w < T.wall[x + 1]; ++w) {
                 Vertex& v = vertices_[i];
-                const int64_t to = reached_[r].dist + lengths_[e];
-                const uint64_t id = reached_[r].id ^ ids_[e];
+                const int64_t to = reached_[r].dist + arcs_[w].length;
+                const uint64_t id = reached_[r].id ^ ids_[arcs_[w].edge];
                 if (to > v.m1) continue;
                 v.tied = reached_[r].tied || (to == v.m1 && (v.tied || v.way != id));
                 v.m1 = to;
                 v.way = id;
             }
-        int64_t best = kInf, at = kNone;
-        for (int64_t a = T.start[x]; a < T.start[x + 1]; ++a) {
-            const Arc& arc = arcs_[a];
-            if (arc.length < best) {
-                best = arc.length;
-                at = a;
-            }
-            for (int32_t s = head_[arc.node]; s >= 0; s = reached_[s].next)
-                if (reached_[s].event != i) meet(i, r, s, arc);
-        }
-        if (at >= 0) go_on(i, r, at);
+        const int64_t start = T.start[x], end = T.start[x + 1];
+        for (int64_t a = start; a < end; ++a)
+            for (int32_t s = head_[arcs_[a].node]; s >= 0; s = reached_[s].next)
+                if (reached_[s].event != i) meet(i, r, s, arcs_[a]);
+        int64_t best = kInf;
+        if (mixed_[x])
+            for (int64_t a = start; a < end; ++a) best = std::min(best, key(a, start));
+        else if (start < end)
+            best = 0;
+        if (best != kInf) go_on(i, r, start + (best & (kMaxEdges - 1)));
     }
 
     void meet(int32_t i, int32_t r, int32_t s, const Arc& arc) {
@@ -881,8 +915,8 @@ double seconds() {
 class Decoder {
   public:
     explicit Decoder(const Tables& tables)
-        : T(tables), pass_(tables), arcs_(tables.arcs), length_(tables.length),
-          marked_(static_cast<std::size_t>(tables.n) + 1, 0) {}
+        : T(tables), pass_(tables), arcs_(tables.arcs),
+          mixed_(static_cast<std::size_t>(tables.n) + 1, 0), marked_(static_cast<std::size_t>(tables.n) + 1, 0) {}
 
     std::vector<int32_t> fired;          // the edges of the first pass
     double spent[5] = {0, 0, 0, 0, 0};    // seconds: pass 1, its check, the changed lengths, pass 2, its check
@@ -898,7 +932,7 @@ class Decoder {
         mask = 0;
         fired.clear();
         if (k == 0) return kSolved;
-        int64_t status = pass_.match(k, ev, T.arcs.data(), T.length.data(), T.ways.data(), T.word.data());
+        int64_t status = pass_.match(k, ev, arcs_.data(), mixed_.data(), T.ways.data(), T.word.data());
         lap(0);
         if (status == kSolved) {
             status = pass_.choose();
@@ -914,7 +948,7 @@ class Decoder {
             for (int32_t e : fired) mask ^= T.mask[e];
             return status;
         }
-        status = pass_.match(k, ev, arcs_.data(), length_.data(), nullptr, T.mask.data());
+        status = pass_.match(k, ev, arcs_.data(), mixed_.data(), nullptr, T.mask.data());
         lap(3);
         if (status == kSolved) status = pass_.choose();
         mask = pass_.id;
@@ -928,9 +962,9 @@ class Decoder {
   private:
     const Tables& T;
     Pass pass_;
-    std::vector<Arc> arcs_;
-    std::vector<int64_t> length_;
-    std::vector<int32_t> changed_;
+    std::vector<Arc> arcs_;          // the tables' own, except between lower and restore
+    std::vector<Change> changed_;    // the lengths before, in the order of the changes
+    std::vector<uint8_t> mixed_;     // by node, the boundary last
     std::vector<uint8_t> marked_;    // by node, the boundary last
 
     // Whether the first pass answers the second one too. A way that is shorter now takes a changed edge. If
@@ -940,32 +974,45 @@ class Decoder {
     bool unmoved(int32_t k) {
         if (changed_.empty()) return true;
         if (k > 16) return false;
-        for (int32_t e : changed_) marked_[T.u[e]] = marked_[T.v[e]] = 1;
+        for (const Change& c : changed_) marked_[arcs_[c.at].node] = marked_[arcs_[c.back].node] = 1;
         const bool out = !pass_.touches(marked_);
-        for (int32_t e : changed_) marked_[T.u[e]] = marked_[T.v[e]] = 0;
+        for (const Change& c : changed_) marked_[arcs_[c.at].node] = marked_[arcs_[c.back].node] = 0;
         return out;
     }
 
-    void set(int32_t e, int64_t length) {
-        length_[e] = length;
-        for (int32_t p : {T.place[2 * e], T.place[2 * e + 1]})
-            if (p >= 0) arcs_[p].length = length;
+    void set(const Change& c, uint8_t mixed) {
+        Arc &a = arcs_[c.at], &b = arcs_[c.back];
+        a.length = b.length = c.length;
+        mixed_[a.node] = mixed_[b.node] = mixed;
     }
 
     // The lengths of the second pass.
     void lower() {
         changed_.clear();
+        // The changes lie all over large tables, so they are fetched ahead, one kind of table after the other.
+        if (T.change.size() > kFewChanges) {
+            for (int32_t f : fired) SDIM_MATCH_PREFETCH(T.row.data() + f);
+            for (int32_t f : fired)
+                for (int64_t q = T.row[f]; q < T.row[f + 1]; q += 4) SDIM_MATCH_PREFETCH(T.change.data() + q);
+            for (int32_t f : fired)
+                for (int64_t q = T.row[f]; q < T.row[f + 1]; ++q) {
+                    SDIM_MATCH_PREFETCH(arcs_.data() + T.change[q].at);
+                    SDIM_MATCH_PREFETCH(arcs_.data() + T.change[q].back);
+                }
+        }
         for (int32_t f : fired)
             for (int64_t q = T.row[f]; q < T.row[f + 1]; ++q) {
-                const Arc& p = T.partner[q];
-                if (p.length >= length_[p.edge]) continue;
-                if (length_[p.edge] == T.length[p.edge]) changed_.push_back(p.edge);
-                set(p.edge, p.length);
+                const Change& c = T.change[q];
+                const int64_t before = arcs_[c.at].length;
+                if (c.length >= before) continue;
+                changed_.push_back({before, c.at, c.back});
+                set(c, 1);
             }
     }
 
+    // An edge that changed twice gets its first length last.
     void restore() {
-        for (int32_t e : changed_) set(e, T.length[e]);
+        for (std::size_t q = changed_.size(); q-- > 0;) set(changed_[q], 0);
     }
 };
 
