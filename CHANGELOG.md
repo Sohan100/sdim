@@ -1037,3 +1037,6 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
 - Shepherd's `union_find.decode_shots_sparse` reduces unsigned 64-bit detector values modulo the
   qudit dimension before converting to signed integers. Values above `2**63 - 1` could previously
   give incorrect predictions at odd dimensions.
+- Shepherd's matching and union-find decoders now reduce dense unsigned 64-bit detector values
+  before signed conversion too. At odd q, values from `2**63` through `2**64 - 1` now give the
+  same predictions as their residues modulo q.
