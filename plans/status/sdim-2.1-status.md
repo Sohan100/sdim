@@ -1,6 +1,6 @@
 # SDIM 2.1 public status
 
-Snapshot of 2026-12-23, 03:59 UTC, written by the planner. Measurements are in
+Snapshot of 2026-12-23, 04:18 UTC, written by the planner. Measurements are in
 `next-progress.md` next to this file. Rows marked local belong to commits that aren't pushed yet. Nothing here
 authorizes a merge, and no speed is promised.
 
@@ -17,19 +17,21 @@ Comparisons for equal output stay against 2.0.0.
 
 | Branch | Commit | Topic | Has 2.0.1 | Open before a merge |
 |---|---|---|---|---|
+| `merged-upgrades` | `b27a61e3371556af69daf5a9064c52b188c7ae4c` | `upgrades-2.1` with eight finished parts, see below | yes | All suites passed on Linux. CI on every platform, review, full grid |
 | `faster-matching-rows` | `bdfe4c9d2692a55e6a1a6bdddadd2c7ff8c1edfa` | Decoding from sparse detector rows | yes | Reviewed, no required change. Passed in the test tree. One timing test failed on the Intel Mac runner, 5 % over its limit |
-| `flat-circuit-storage` | `4c373608f5aa002545c1d0792568cd4605f4e66d` | Flat error models | yes | Not alone. It slows the decoder set-up, and the next commit on this branch corrects that. Review, test tree, CI |
-| `faster-t-gate-circuits` | `c88910c93d6cb5020ed1beda928fffb4767f2878` | T gate circuits at every prime q | yes | CI, review, repeats on a quiet machine |
-| `forward-frame-start` | `770d586cf27c61178ae15d7e3c061bc81d6bed0e` | Forward frame run, off by default, and a faster backward sweep | no | Review, CI. 2906202c passed in the test tree. Windows CI fails on one test that `upgrades-2.1` corrects |
+| `flat-circuit-storage` | `4c373608f5aa002545c1d0792568cd4605f4e66d` | Flat error models | yes | Not alone. It slows the decoder set-up, and the next commit on this branch corrects that. Reviewed, ready. CI |
+| `faster-t-gate-circuits` | `2c6c7887d5708cd0e8d324a33b848a672568bb67` | T gate circuits at every prime q | yes | CI, review, repeats on a quiet machine |
+| `forward-frame-start` | `770d586cf27c61178ae15d7e3c061bc81d6bed0e` | Forward frame run, off by default, and a faster backward sweep | no | With `SDIM_FRAME_EVENTS=1` an empty circuit in a new process crashes, the correction is under way. Otherwise the review is good so far. CI. Windows CI fails on one test that `upgrades-2.1` corrects |
 | `poisson-sampler-tables` | `b3a87e14e1afff5914c7592bd3ba25516a45c089` | Event sampler, q = 2, off by default | no | Review, test tree, CI |
 | `poisson-sampler-qudits` | `1c7d193b02e708c6ae8d408a23c8003433e38668` | Event sampler, q > 2, off by default | no | Review, test tree, CI |
 | `stim-text-reader-writer` | `257967ef9a71c4a17ee27a3f39a42953e524a59b` | Native text readers and writers | yes | All suites passed, also in the test tree. The review found one wrong acceptance and one slow case, both are being fixed. CI |
 | `native-128-bit-on-windows` | `6577b6ecdf4d162923e9dbdb06c6d1340202f91c` | Native xdem files on Windows | no | Windows CI fails on the same test |
 | `benchmark-grid` | `9ad9dcda2ac8bdd8692ce74cb6ababd5df7cd151` | Benchmark grid | yes | Full run |
 
-A local test tree starts from 750c0bfe and takes these branches one by one. It isn't pushed. It holds `2906202c`,
-`4c373608`, `1c7d193b`, `bdfe4c9d` and `257967ef`, and the full suites, the stored results and the comparison with 2.0.0
-passed on it. `6577b6ec` passed on top, `c88910c9` is being tested, then the next commit of `flat-circuit-storage` follows.
+`merged-upgrades` starts from 750c0bfe and holds `2906202c`, `4c373608`, `1c7d193b` with `b3a87e14`, `bdfe4c9d`, `257967ef`,
+`6577b6ec` and `c88910c9`. The full suites, the stored results and the comparison with 2.0.0 passed on it, with AVX-512 on Linux.
+The next round takes `2c6c7887`, the correction for empty circuits, the next commit of `flat-circuit-storage` and two fixes of the
+text reader.
 
 ## Tasks
 
@@ -67,7 +69,7 @@ passed on it. `6577b6ec` passed on top, `c88910c9` is being tested, then the nex
 
 1. Structural work first. Folded loops (E2) are in C++ for one loop, text with `repeat` follows. The batched tableau (F2, F3) is in C++
    for every prime q and in its test suites.
-2. The local test tree, then an independent review of each branch.
+2. CI, the full grid and an independent review of `merged-upgrades`, then its next round.
 3. Merges into `upgrades-2.1` only on the owner's direction.
 
 ETA of 2.1 is unknown. 18 tasks haven't started, since they wait for others.
