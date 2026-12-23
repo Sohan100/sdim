@@ -674,7 +674,7 @@ class _OperationStore:
     """
     __slots__ = ("nodes", "starts", "covered", "leaves", "joined", "short", "_checked", "_exposed",
                  "rows", "qudits", "targets", "heads", "params", "odd", "pending", "terms", "term_ends", "folded", "open_loops", "item_size",
-                 "lock", "readers", "closed", "made", "taken", "_cache", "_derived", "_known_heads")
+                 "lock", "readers", "closed", "made", "taken", "_cache", "_bare", "_derived", "_known_heads")
 
     def __init__(self, blocks=()):
         self.rows = bytearray()
@@ -698,6 +698,8 @@ class _OperationStore:
         self.made = None
         self.taken = 0
         self._cache = None
+        # The same without the params of the sums held as numbers (see block_arrays).
+        self._bare = None
         # What instructions_at and subset made from the arrays in _cache, kept as long as they are.
         self._derived = {}
         self._known_heads = {}      # _append_block's index of heads
@@ -1024,7 +1026,8 @@ class _OperationStore:
         self.short = None
         self.rows, self.qudits, self.targets = bytearray(rows), bytearray(qudits), bytearray(targets)
         self.odd, self.covered, self.folded = dict(odd), covered, True
-        self._cache, self._derived = None, {}
+        self._cache = self._bare = None
+        self._derived = {}
 
     def folded_store(self) -> "_OperationStore":
         """
@@ -1113,7 +1116,8 @@ class _OperationStore:
         with self:
             made = _SHARED_MADE[0]
             if not self.rows and not self.pending and not self.closed and len(nodes) == 1 and self._start(nodes[0]):
-                self._cache, self._derived, self._checked = None, {}, made
+                self._cache = self._bare = None
+                self._derived, self._checked = {}, made
                 return True
             leaves = _node_leaves(nodes, {})
             stores = {key: leaf.store for key, leaf in leaves.items()}
@@ -1147,7 +1151,8 @@ class _OperationStore:
                     self.nodes.append(node)
                 self.leaves.update(leaves)
             self.covered = len(self.rows) >> 5
-            self._cache, self._derived, self._checked = None, {}, made
+            self._cache = self._bare = None
+            self._derived, self._checked = {}, made
             return True
 
     def _start(self, node) -> bool:
@@ -1201,7 +1206,8 @@ class _OperationStore:
                          "starts", "covered", "leaves", "joined"):
                 setattr(self, name, getattr(store, name))
             self.short, self._known_heads = None, {}
-            self._cache, self._derived, self._checked = None, {}, made
+            self._cache = self._bare = None
+            self._derived, self._checked = {}, made
             return True
 
     def _put(self, node, stores, scope) -> None:
@@ -1374,7 +1380,8 @@ class _OperationStore:
         self.short = (self.rows, self.qudits, self.targets, self.odd, self.covered, len(rows) >> 5)
         self.rows, self.qudits, self.targets, self.params, self.odd = rows, qudits, targets, params, odd
         self.terms, self.term_ends, self.covered, self.taken, self.folded = terms, term_ends, covered, taken, False
-        self._cache, self._derived = None, {}
+        self._cache = self._bare = None
+        self._derived = {}
 
     @staticmethod
     def _rounds(pieces, times, shared, measured):
@@ -1573,24 +1580,39 @@ class _OperationStore:
         """The CircuitInstructions, made as add_gate would have made them, sharing what it shares."""
         return _block_instructions(_Calls(self, 0, self.count()))
 
-    def block_arrays(self):
+    def block_arrays(self, sums: bool = True):
         """
         (ends, gate ids, kinds) of the blocks as int64 arrays (each block's operations ending at
         its end, from the end of the one before), the params of each block (a list), the number of
         operations, and (qudits, targets) of the operations as int64 arrays (0 where there is
-        none).  None if an index does not fit in int64.  Kept until the next append.
+        none).  None if an index does not fit in int64.  Kept until the next append.  With sums
+        False, for a pass that reads the params of no detector or observable, the params of those
+        held as numbers may be None, and no text is made of them.
         """
         count = self._packed()
         cache = self._cache
         if cache is not None and cache[0] == count:
             return cache[1]
         native = _backend_module()._native()
+        if native is not None and self.term_ends and not self.odd and _NATIVE_STORE[0] is not None:
+            bare = self._bare
+            if bare is None or bare[0] != count:
+                result = native.store_arrays(self, False)
+                self._bare = bare = (len(result[3]), result)
+                self._derived = {}
+            if not sums:
+                return bare[1]
+            count, result = bare
+            result = (*result[:3], self._pass_params(count), *result[4:])
+            # What _derived holds comes from the arrays, which stay.
+            self._cache, self._bare = (count, result), None
+            return result
         if native is not None:
             # The loop below in one pass.  An append by another thread may add a call to it.
             if self.odd or _NATIVE_STORE[0] is None:
                 result = native.store_block_arrays(self._tuples(0, count), count)
             else:
-                result = native.store_arrays(self)
+                result = native.store_arrays(self, True)
                 count = len(result[3])
             self._cache = (count, result)
             self._derived = {}
@@ -1645,7 +1667,7 @@ class _OperationStore:
         return result
 
     def __len__(self):
-        arrays = self.block_arrays()
+        arrays = self.block_arrays(False)
         if arrays is not None:
             return arrays[4]
         # An index outside int64: count without the arrays, so callers can fall back to the list.

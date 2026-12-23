@@ -938,7 +938,7 @@ nb::object pass_params(PyObject* store, StoreView& view, std::int64_t b) {
 }
 
 // The params of the first count rows, a list as in flat_columns. The store has no odd rows.
-nb::object store_params_list(nb::handle store, std::int64_t count) {
+nb::object store_params_list(nb::handle store, std::int64_t count, bool sums) {
     check_store(store);
     StoreView view;
     if (!view.read(store.ptr())) throw nb::python_error();
@@ -946,7 +946,10 @@ nb::object store_params_list(nb::handle store, std::int64_t count) {
     nb::object out = nb::steal(PyList_New(0));
     if (!out.is_valid()) throw nb::python_error();
     for (std::int64_t b = 0; b < count; ++b) {
-        nb::object p = pass_params(store.ptr(), view, b);
+        // Without the sums, None for a detector or observable held as numbers.
+        const bool left_out = !sums && b < view.count && view.rows[b].param <= -2
+                              && (view.rows[b].gate == 19 || view.rows[b].gate == 20);
+        nb::object p = left_out ? nb::none() : pass_params(store.ptr(), view, b);
         if (PyList_Append(out.ptr(), p.ptr()) < 0) throw nb::python_error();
     }
     return out;
@@ -1008,12 +1011,12 @@ static nb::object texts_and_params(nb::handle store) {
 
 nb::object flat_columns(nb::handle store, std::vector<int64_t>& ends, std::vector<int64_t>& gates,
                         std::vector<int64_t>& kinds, std::vector<int64_t>& qudits, std::vector<int64_t>& targets,
-                        bool texts) {
+                        bool texts, bool sums) {
     check_store(store);
     StoreView view;
     if (!view.read(store.ptr())) throw nb::python_error();
     const std::int64_t count = view.count;
-    nb::object params = texts ? texts_and_params(store) : store_params_list(store, count);
+    nb::object params = texts ? texts_and_params(store) : store_params_list(store, count, sums);
     if (PyList_GET_SIZE(params.ptr()) != count) throw nb::value_error("the store changed");
     if (!view.read(store.ptr())) throw nb::python_error();
     if (view.count < count) throw nb::value_error("the store changed");
@@ -1036,9 +1039,9 @@ nb::object flat_columns(nb::handle store, std::vector<int64_t>& ends, std::vecto
 namespace {
 
 // _OperationStore.block_arrays of a store without odd rows and loops.
-nb::object store_arrays(nb::handle store) {
+nb::object store_arrays(nb::handle store, bool sums) {
     std::vector<int64_t> ends, gates, kinds, qudits, targets;
-    nb::object params = flat_columns(store, ends, gates, kinds, qudits, targets);
+    nb::object params = flat_columns(store, ends, gates, kinds, qudits, targets, false, sums);
     nb::object ends_list = nb::steal(PyList_New(0));
     if (!ends_list.is_valid()) throw nb::python_error();
     const std::int64_t count = static_cast<std::int64_t>(ends.size()), size = static_cast<std::int64_t>(qudits.size());
@@ -1098,13 +1101,13 @@ void store_record_row(nb::handle store, nb::handle gate_data, nb::handle id, nb:
 }  // namespace
 
 void bind_circuit_store(nb::module_& m) {
-    m.def("store_arrays", &store_arrays, "store"_a,
+    m.def("store_arrays", &store_arrays, "store"_a, "sums"_a = true,
           "The arrays of _OperationStore.block_arrays for a store without odd rows and loops.");
     m.def("store_append", &store_append, "store"_a, "block"_a);
     m.def("store_tuples", &store_tuples, "store"_a, "start"_a, "stop"_a);
     m.def("store_instructions", &store_instructions, "store"_a, "cls"_a, "start"_a, "stop"_a);
     m.def("store_configure", &store_configure, "empty"_a, "The dict that stands for the params of rows without any.");
-    m.def("store_params_list", &store_params_list, "store"_a, "count"_a);
+    m.def("store_params_list", &store_params_list, "store"_a, "count"_a, "sums"_a = true);
     m.def("store_params", &store_params, "store"_a, "row"_a, "The params dict of a row, the same one every time.");
     m.def("store_open_loop", &store_open_loop, "store"_a, "repetitions"_a);
     m.def("store_close_loop", &store_close_loop, "store"_a);

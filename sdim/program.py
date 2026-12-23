@@ -1698,7 +1698,7 @@ def _store_ir(circuit, num_qudits: int, dimension, table_row=None):
     operations = compile_operations(circuit)
     if not is_store(operations):
         return None
-    arrays = operations.block_arrays()
+    arrays = operations.block_arrays(False)
     if arrays is None or type(dimension) is not int or type(num_qudits) is not int:
         return None
     ends, gate_ids, kinds, params, _, qudits, targets, _ = arrays
@@ -1789,6 +1789,65 @@ def _fill_detector_caches(arrays, detector_at: np.ndarray, detector_seen: np.nda
     return True
 
 
+def _sum_rows(operations, detector_at: np.ndarray, detector_seen: np.ndarray, compiled_detectors: dict,
+              dimension: int, rows: np.ndarray):
+    """
+    What sdim._native's frame_sum_rows gives, at any q, for detectors and observables that the store
+    holds as numbers (the sums of a text): no text is made or parsed for each of them, only one for each
+    kind of sum, which is the source that _record_template makes of its text.  None for others.
+    """
+    if not (hasattr(native := _backend._native(), "store_sums") and dimension < 2 ** 31):
+        return None
+    with operations:
+        if operations.folded or operations.pending or operations.odd:
+            return None
+        sums = native.store_sums(operations, detector_at, detector_seen)
+    if sums is None:
+        return None
+    kinds, kind_of, offsets, records, logical = sums
+    functions, reduced = [], []
+    for coefs in kinds:
+        source = " + ".join([f"rec[{j}]" if c == 1 else f"{c}*rec[{j}]" for j, c in enumerate(coefs)])
+        function = compiled_detectors.get((source, dimension))
+        if function is None:
+            try:
+                function = _compile_detector(source, dimension)
+            except Exception:
+                return None
+            if len(compiled_detectors) >= _DETECTOR_CACHE_LIMIT:
+                compiled_detectors.clear()
+            compiled_detectors[(source, dimension)] = function
+        form = _cached_linear_form(source, dimension)
+        if form is None or form[0] != 0 or list(form[1]) != list(range(len(coefs))):
+            return None         # a coefficient that is 0 mod q, say
+        functions.append(function)
+        reduced += form[1].values()
+    counts = np.diff(offsets)
+    # The place of each record's coefficient in `reduced`: the start of its kind and its place in the sum.
+    starts = np.cumsum([0] + [len(coefs) for coefs in kinds])[kind_of]
+    coefs = np.array(reduced, dtype=np.int64)[np.repeat(starts - offsets[:-1], counts) + np.arange(records.shape[0])]
+    if int(records.max()) >= rows.shape[0]:
+        return None
+    measured, linear = rows[records], []
+    if logical.any():
+        logical_terms = np.repeat(logical, counts)
+    for wanted in (False, True):
+        some = logical == wanted
+        width = int(np.count_nonzero(some))
+        if width == logical.shape[0]:
+            parts = offsets, measured, coefs
+        elif width:
+            terms = logical_terms == wanted
+            parts = np.concatenate((np.zeros(1, dtype=np.int64), np.cumsum(counts[some]))), measured[terms], coefs[terms]
+        else:
+            linear.append(None)
+            continue
+        linear.append((*parts, np.zeros(width, dtype=np.int64), np.arange(width, dtype=np.int64)))
+    function_of = functions * kind_of.shape[0] if len(functions) == 1 else [functions[k] for k in kind_of.tolist()]
+    return (function_of, offsets, records, [""] * logical.shape[0], logical, int(np.count_nonzero(logical)),
+            tuple(linear))
+
+
 def _store_detectors(operations, detector_at: np.ndarray, detector_seen: np.ndarray, dimension: int,
                      frame=None, lazy: bool = False):
     """
@@ -1803,6 +1862,12 @@ def _store_detectors(operations, detector_at: np.ndarray, detector_seen: np.ndar
     record_templates, compiled_detectors = _detector_caches()
     if frame is not None and detector_at.shape[0]:
         native = _backend._native()
+        if detector_at.shape[0] >= 32 and lazy and type(dimension) is int and dimension == frame[0]:
+            sums = _sum_rows(operations, detector_at, detector_seen, compiled_detectors, dimension, frame[1])
+            if sums is not None:
+                functions, offsets, arguments, labels, logical, count, linear = sums
+                entries = _PendingEntries((_sum_entries, offsets, arguments, labels, logical))
+                return entries, functions, None, [], logical.size - count, count, linear
         arrays = operations.block_arrays()
         # A difference is a sum only at q=2. Avoid a speculative second scan for
         # nonbinary checks and for short batches where the checks cost more than they save.
@@ -2363,7 +2428,7 @@ def _refuse_non_clifford_gates(circuits: list, where: str) -> None:
         store = _open_store(circuits[0])
         if store is not None and store.folded and store.runs_gate(_NON_CLIFFORD_ID_SET) is False:
             return      # and the loops stay as they are
-        if store is not None and store.block_arrays() is not None and store._derived.get("non_clifford") is False:
+        if store is not None and store.block_arrays(False) is not None and store._derived.get("non_clifford") is False:
             return
     offset = 0
     for circuit in circuits:
@@ -2371,7 +2436,7 @@ def _refuse_non_clifford_gates(circuits: list, where: str) -> None:
         fields = None if is_store(operations) else shared_fields(operations)
         if is_store(operations):
             # One gate id per block of the store, checked once until the next append.
-            arrays = operations.block_arrays()
+            arrays = operations.block_arrays(False)
             derived = operations._derived
             found = derived.get("non_clifford")
             if found is None:
@@ -2432,7 +2497,7 @@ def _check_simulation(circuits: list) -> None:
     if type(circuits) is list and len(circuits) == 1 and type(circuits[0]) is Circuit:
         store = _open_store(circuits[0])
         if store is not None and (native := _backend._native()) is not None:
-            arrays = store.block_arrays()  # Refresh _derived after an append before reading either check.
+            arrays = store.block_arrays(False)  # Refresh _derived after an append before reading either check.
             kept = store._derived.get("record_excess")
             if arrays is not None and store._derived.get("non_clifford") is False and kept is not None:
                 expressions, (excess, _, _, _) = kept
@@ -2445,12 +2510,22 @@ def _check_simulation(circuits: list) -> None:
                     watched = store._derived.get("detector_events")
                     if watched is not None and watched == native.params_event_count():
                         return
+                    arrays = store.block_arrays()
                     current, events = native.store_detector_exprs_watched(arrays[0], arrays[1], arrays[3])
                     if expressions == current:
                         if events is not None:
                             store._derived["detector_events"] = events
                         return
     _check_record_references(circuits, check_gates=True)
+
+
+def _sums_in_range(store):
+    """sdim._native's store_sums_in_range of a store, or None where the check reads the expressions."""
+    native = _backend._native()
+    if not hasattr(native, "store_sums_in_range"):
+        return None
+    with store:
+        return None if store.pending or store.odd else native.store_sums_in_range(store)
 
 
 def _check_record_references(circuits: list, *, check_gates: bool = False) -> None:
@@ -2478,6 +2553,14 @@ def _check_record_references(circuits: list, *, check_gates: bool = False) -> No
     for circuit in circuits:
         operations = compile_operations(circuit)
         if is_store(operations):
+            if operations.folded or operations._cache is None:
+                # Sums that the store holds as numbers, with its loops as they are.
+                counted = _sums_in_range(operations)
+                if counted is not None:
+                    counts[19] += counted[0]
+                    counts[20] += counted[1]
+                    seen_measurements += counted[2]
+                    continue
             # The store's blocks in one native pass: an expression in range at its first detector
             # is in range at all of them (the records before a detector only grow).
             arrays = operations.block_arrays()
@@ -6235,7 +6318,7 @@ class Program:
         operations = compile_operations(circuit)
         if not is_store(operations):
             return None
-        arrays = operations.block_arrays()
+        arrays = operations.block_arrays(False)
         n, d = initial.num_qudits, initial.dimension
         count = len(operations)
         if (arrays is None or count < runner._MIN_WORK or count < runner._MIN_PER_SHOT
