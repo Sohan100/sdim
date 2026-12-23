@@ -323,3 +323,46 @@ def test_kickback_of_a_program_state():
     state = program.stabilizer_tableau
     assert measure_kickback(state, 2) == (0, None)
     assert str(measure_kickback(state, 1)[1]) in ("+XX_", "+XXZ")
+
+
+@pytest.mark.parametrize("q", (2, 3, 5, 65537, 2147483629))
+def test_the_forms_and_their_products_against_formulas_written_here(q, monkeypatch):
+    """Every product, inverse and part, with and without the extension, at lengths around a word of 64."""
+    def parts(s):
+        return [(int(a.x[0]), int(b.x[0]), int(a.z[0]), int(b.z[0]), int(a.weyl_phase) // unit,
+                 int(b.weyl_phase) // unit) for a, b in zip(s.xs, s.zs)]
+
+    def image(p, x, z):
+        a, b, c, d, r, s = p
+        phase = r * x + s * z
+        if q == 2 and x and z:
+            phase += (1 + a * c + b * d + 2 * b * c - ((a + b) % 2) * ((c + d) % 2)) % 4 // 2
+        return (a * x + b * z) % q, (c * x + d * z) % q, phase % q
+
+    def product(first, second):
+        a, b, c, d, r, s = second
+        xa, xc, xr = image(first, a, c)
+        zb, zd, zr = image(first, b, d)
+        return xa, zb, xc, zd, (xr + r) % q, (zr + s) % q
+
+    unit = 2 if q == 2 else 1
+    for n in (0, 1, 63, 64, 65, 130):
+        a, b = CliffordString.random(n, q, rng=n), CliffordString.random(n, q, rng=n + 1)
+        expected = [product(*pair) for pair in zip(parts(a), parts(b))]
+        identity = [(1, 0, 0, 1, 0, 0)] * n
+        for native in (True, False):
+            if not native:
+                monkeypatch.setattr("sdim._backend._native", lambda: None)
+            assert parts(a * b) == expected and parts(a * a.inverse()) == identity == parts(a.inverse() * a)
+            assert parts(a ** 3) == parts(a * a * a) and parts(a ** -2) == parts(a.inverse() * a.inverse())
+            monkeypatch.undo()
+        assert eval(repr(a)) == a == CliffordString(str(a), q)
+        assert parts(a + b) == parts(a) + parts(b) and parts(a[1:]) == parts(a)[1:] and parts(a * 2) == parts(a) * 2
+        assert CliffordString(n, q) * a == a == a * CliffordString(n, q) == a.copy()
+        if n:
+            c = a.copy()
+            c[-1] = b[0]
+            assert parts(c) == parts(a)[:-1] + parts(b)[:1] and c[n - 1] == b[0]
+
+        with pytest.raises(ValueError):
+            CliffordString("(X -> X0; Z -> X0)", q)
