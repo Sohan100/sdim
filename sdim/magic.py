@@ -4841,6 +4841,7 @@ class MagicSampler:
         self._kept = None
         self._lanes = None
         self._shots = None  # the MagicShotWalk, False when there is none
+        self._free_shots = None  # that of masked draws from a large model without axes at q = 2, False when there is none
         self._has_mechanisms = model.num_mechanisms > 0
         self._generator_ptr = model.generator_ptr
         seed = seed if isinstance(seed, np.random.SeedSequence) else np.random.SeedSequence(seed)
@@ -5327,6 +5328,20 @@ class MagicSampler:
             self._shots = (shot_walk(a, self._num_detectors) if takes else None) or False
         return self._shots or None
 
+    def _free_walk(self, shots: int):
+        """
+        The `MagicShotWalk` that draws masked shots of a model without axes that `_kept_plan` does not take, or None.
+
+        It adds only the masked detectors of a rejected shot. It is made for a call with enough `shots` to pay for it.
+        """
+        if self._free_shots is None:
+            if not self._axis_free or self._dimension != 2 or not self._has_mechanisms:
+                self._free_shots = False
+            elif 8 * shots >= self._model.num_mechanisms:
+                from ._magic_sample import shot_walk
+                self._free_shots = shot_walk(self._arrays, self._num_detectors) or False
+        return self._free_shots or None
+
     def _make_kept_plan(self, mask):
         """The `MagicKeptPlan` of these masked detectors, or None when the extension does not draw the model."""
         a = self._arrays
@@ -5377,6 +5392,8 @@ class MagicSampler:
                 return None
             walk = self._shot_walk()
             plan = self._kept_plan(mask) if walk is None else walk
+            if plan is None:
+                plan = walk = self._free_walk(whole * _SAMPLE_CHUNK)
             if plan is None:
                 return None
             before = self._next_block, self._rest, self._rest_fired

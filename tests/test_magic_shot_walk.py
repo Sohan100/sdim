@@ -360,3 +360,29 @@ def test_a_model_without_memory_does_not_crash():
         if os.WIFSIGNALED(status) and os.WTERMSIG(status) == signal.SIGSEGV:
             crashed.append(k)
     assert not crashed
+
+
+@pytest.mark.parametrize("dtype", ["auto", np.int64])
+def test_masked_shots_of_a_large_model_without_axes(dtype):
+    """140 detectors, more than the plan for small models takes."""
+    c = sdim.Circuit(141, 2)
+    for i in range(141):
+        c.add_gate("N1", i, prob=0.004, noise_channel="d")
+    for i in range(140):
+        c.add_gate("CNOT", i, i + 1)
+    for i in range(141):
+        c.add_gate("M", i)
+    for i in range(140):
+        c.add_gate("DETECTOR", expr=f"rec[{i - 141}] + rec[{i - 140}]" if i % 3 else f"rec[{i - 141}]")
+    c.add_gate("LOGICAL_OBSERVABLE", expr="rec[-1]")
+    model = magic.model(c)
+    new, old = [magic.MagicSampler(model, seed=8, dtype=dtype) for _ in range(2)]
+    old._free_shots = False
+    for mask in (np.arange(140), np.array([3, 77]), np.arange(0, 140, 7)):
+        for shots in (100, 700, 5000, 300, 20000):
+            got, want = new.sample(shots, postselect=mask), old.sample(shots, postselect=mask)
+            assert_same(got, want)
+            assert 0 < got[2] or shots < 5000
+        assert_same(new.sample(900), old.sample(900))
+        assert_same(new.sample(9000, postselect=mask, threads=3), old.sample(9000, postselect=mask, threads=1))
+    assert new._axis_free and new._free_shots and new._kept[1] is None
