@@ -171,15 +171,16 @@ struct Residues {
     // t mod q for t < 2 q: t - q wraps around to more than t when t < q.
     SDIM_FE_INLINE T reduce(T t) const { return std::min<T>(t, static_cast<T>(t - q)); }
 
-    SDIM_FE_INLINE void add(T* __restrict d, const T* __restrict s, U32 c) const {
+    // d += c s, over `width` entries.
+    SDIM_FE_INLINE void add(T* __restrict d, const T* __restrict s, U32 c, I64 width) const {
         if (c == 1) {
-            for (I64 i = 0; i < kShots; ++i) d[i] = reduce(static_cast<T>(d[i] + s[i]));
+            for (I64 i = 0; i < width; ++i) d[i] = reduce(static_cast<T>(d[i] + s[i]));
         } else if (c == q - U32{1}) {
-            for (I64 i = 0; i < kShots; ++i) d[i] = reduce(static_cast<T>(d[i] + q - s[i]));
+            for (I64 i = 0; i < width; ++i) d[i] = reduce(static_cast<T>(d[i] + q - s[i]));
         } else {
             // c s mod q from the quotient ratio s / 2^kBits, which is at most 1 too small.
             const T ratio = static_cast<T>((U64{c} << kBits) / q), by = static_cast<T>(c);
-            for (I64 i = 0; i < kShots; ++i) {
+            for (I64 i = 0; i < width; ++i) {
                 const T k = static_cast<T>(static_cast<Wide>(static_cast<Wide>(ratio) * s[i]) >> kBits);
                 const T product = static_cast<T>(static_cast<Wide>(by) * s[i] - static_cast<Wide>(k) * q);
                 d[i] = reduce(static_cast<T>(d[i] + reduce(product)));
@@ -233,35 +234,46 @@ SDIM_FE_INLINE void transpose_bytes(const U8* from, I64 stride, U64* to) {
 
 constexpr I64 kTile = 64;       // records that are transposed at once
 
+// Rows of symbols and records have `width` entries, a multiple of 16 or kShots.  Entry 0 is the first shot of the
+// block that is asked for, so that few shots of many symbols take little memory.
 template <class T>
-void ints_block(const ShotJob& J, I64 block, T* symbols, T* tile) {
+void ints_block(const ShotJob& J, I64 block, I64 width, T* symbols, T* tile) {
     const Residues<T> mod{static_cast<T>(J.q)};
     Generators draw(J.seed, block);
-    for (I64 s = 0; s < J.symbols; ++s) mod.draw(draw, symbols + kShots * s);
-    const I64 from = std::max(J.first, block * kShots) - block * kShots;
-    const I64 to = std::min(J.last, (block + 1) * kShots) - block * kShots;
-    const auto row = [&](I64 s) { return reinterpret_cast<T*>(J.out + (block * kShots + s - J.first) * J.stride); };
+    const I64 begin = std::max(J.first, block * kShots), skipped = begin - block * kShots;
+    const I64 to = std::min(J.last, (block + 1) * kShots) - begin;
+    if (width == kShots && skipped == 0) {
+        for (I64 s = 0; s < J.symbols; ++s) mod.draw(draw, symbols + kShots * s);
+    } else {
+        T drawn[kShots];
+        for (I64 s = 0; s < J.symbols; ++s) {
+            mod.draw(draw, drawn);
+            std::copy(drawn + skipped, drawn + skipped + to, symbols + width * s);
+            std::fill(symbols + width * s + to, symbols + width * (s + 1), T{0});
+        }
+    }
+    const auto row = [&](I64 s) { return reinterpret_cast<T*>(J.out + (begin + s - J.first) * J.stride); };
     for (I64 t = 0; t < J.records; t += kTile) {
         const I64 count = std::min(kTile, J.records - t);
         for (I64 r = 0; r < count; ++r) {
-            T* sum = tile + kShots * r;
-            std::fill_n(sum, kShots, static_cast<T>(J.constant[t + r]));
+            T* sum = tile + width * r;
+            std::fill_n(sum, width, static_cast<T>(J.constant[t + r]));
             for (I64 k = J.start[t + r]; k < J.start[t + r + 1]; ++k)
-                mod.add(sum, symbols + kShots * J.symbol[k], static_cast<U32>(J.coef[k]));
+                mod.add(sum, symbols + width * J.symbol[k], static_cast<U32>(J.coef[k]), width);
         }
-        I64 s = from, whole = 0;
+        I64 s = 0, whole = 0;
         if constexpr (sizeof(T) == 1) {
             whole = count & ~I64{7};
             for (; s + 8 <= to; s += 8)
                 for (I64 r = 0; r < whole; r += 8) {
                     U64 square[8];
-                    transpose_bytes(tile + kShots * r + s, kShots, square);
+                    transpose_bytes(tile + width * r + s, width, square);
                     for (I64 i = 0; i < 8; ++i) std::memcpy(row(s + i) + t + r, square + i, 8);
                 }
         }
-        for (I64 i = from; i < to; ++i) {
+        for (I64 i = 0; i < to; ++i) {
             T* out = row(i) + t;
-            for (I64 r = i < s ? whole : 0; r < count; ++r) out[r] = tile[kShots * r + i];
+            for (I64 r = i < s ? whole : 0; r < count; ++r) out[r] = tile[width * r + i];
         }
     }
 }
@@ -285,8 +297,9 @@ private:
 
 template <class T>
 void run_ints(const ShotJob& J) {
-    const Aligned<T> symbols(kShots * J.symbols), tile(kShots * kTile);
-    for (I64 b = J.first / kShots; b * kShots < J.last; ++b) ints_block<T>(J, b, symbols.data(), tile.data());
+    const I64 width = std::min(kShots, (J.last - J.first + 15) / 16 * 16);
+    const Aligned<T> symbols(width * J.symbols), tile(width * kTile);
+    for (I64 b = J.first / kShots; b * kShots < J.last; ++b) ints_block<T>(J, b, width, symbols.data(), tile.data());
 }
 
 void run_shots(const ShotJob& J) {

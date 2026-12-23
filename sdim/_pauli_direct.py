@@ -148,12 +148,3 @@ def generators(run, kind: str = "Z", *, inverse: bool = False, threads: int = 1)
     phase = np.zeros(n, dtype=np.uint8 if q == 2 else np.int64)
     run_rows(run, x, z, phase, inverse=inverse, threads=threads)
     return x, z, phase
-
-
-def generator_arrays(run, kind: str) -> tuple:
-    """`generators` as the int64 arrays of a PauliString."""
-    x, z, phase = generators(run, kind)
-    if run.dimension == 2:
-        x, z = (np.unpackbits(part.astype("<u8", copy=False).view(np.uint8), axis=1, count=run.num_qudits,
-                              bitorder="little") for part in (x, z))
-    return x.astype(np.int64), z.astype(np.int64), phase.astype(np.int64)

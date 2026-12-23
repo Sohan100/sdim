@@ -71,6 +71,15 @@ SDIM_FE_INLINE U32 add_mod(U32 a, U32 b, U32 q) {
     const U32 t = a + b;
     return t >= q ? t - q : t;
 }
+// Whether a word has an odd number of ones.  The build has no popcount instruction to count on.
+SDIM_FE_INLINE U32 odd(U64 t) {
+#if defined(__GNUC__) || defined(__clang__)
+    return static_cast<U32>(__builtin_parityll(t));
+#else
+    for (int half = 32; half; half >>= 1) t ^= t >> half;
+    return static_cast<U32>(t & 1);
+#endif
+}
 SDIM_FE_INLINE U32 negate_mod(U32 a, U32 q) { return a ? q - a : 0; }
 SDIM_FE_INLINE U32 mul_mod(U32 a, U32 b, U32 q) { return static_cast<U32>(U64{a} * b % q); }
 U32 inverse_mod(U32 a, U32 q) {
@@ -333,7 +342,7 @@ public:
                 const U64 *x = data(a, k), *y = other.data(b, k);
                 for (I64 j = 0; j < kWords; ++j) t ^= x[j] & y[j];
             }
-        return static_cast<U32>(std::popcount(t)) & 1;
+        return odd(t);
     }
 
 private:
@@ -390,12 +399,13 @@ public:
           columns_(row_, 4 * circuit.n, circuit.n), noted_(row_, 2 * kPending + 1, circuit.n),
           forms_(row_, circuit.n, 1), outcomes_(row_, 2, 1), kappa_(static_cast<std::size_t>(2 * circuit.n)),
           constants_(static_cast<std::size_t>(circuit.n)), slot_(static_cast<std::size_t>(2 * circuit.n)),
-          applied_(static_cast<std::size_t>(2 * circuit.n)) {
+          applied_(static_cast<std::size_t>(2 * circuit.n)), last_(static_cast<std::size_t>(circuit.n)) {
         for (I64 i = 0; i < n_; ++i) {
             columns_.set(beta(static_cast<U32>(i)), i, 1);
             columns_.set(alpha(static_cast<U32>(n_ + i)), i, 1);
         }
         for (I64 i = 0; i < 2 * n_; ++i) slot_[static_cast<std::size_t>(i)] = static_cast<U32>(i);
+        find_last_uses();
     }
 
     SymbolError run(I64& where) {
@@ -408,7 +418,7 @@ public:
                 continue;
             }
             for (I64 i = start; i < end; ++i) {
-                where = i;
+                where = now_ = i;
                 I64 a64 = c_.qudits[i], b64 = 0;
                 if (a64 < 0) a64 += n_;
                 if (a64 < 0 || a64 >= n_) return SymbolError::index;
@@ -451,6 +461,11 @@ public:
                         break;
                     case 14: measure(z, x, true, true); break;
                     case 15:
+                        if (i == last_[a].at) {
+                            power(slot_[x], q_ - 1);
+                            measure(x, z, true, true);
+                            break;
+                        }
                         hadamard(x, z);
                         measure(z, x, true, true);
                         hadamard(z, x);
@@ -479,6 +494,38 @@ public:
     }
 
 private:
+    // The last operation on a qudit, the one before it, and whether the last is an M (14) or an M_X (15).
+    // After the last one nobody reads the columns of the qudit again.  A last M reads only the column of Z once
+    // the operation before it is done, and a last M_X only that of X.
+    struct Last {
+        I64 at = -1, before = -1, gate = 0;
+    };
+
+    void find_last_uses() {
+        I64 start = 0;
+        const auto use = [&](I64 a, I64 i, I64 g) SDIM_LAMBDA_INLINE {
+            if (a < 0) a += n_;
+            if (a < 0 || a >= n_) return;       // run() refuses it
+            Last& last = last_[static_cast<std::size_t>(a)];
+            last = {i, last.at, g};
+        };
+        for (I64 row = 0; row < c_.rows; ++row) {
+            const I64 g = c_.gates[row], end = c_.ends[row];
+            if ((g >= 1 && g <= 16) || g == 22 || g == 33)
+                for (I64 i = start; i < end; ++i) {
+                    use(c_.qudits[i], i, g);
+                    if (g >= 9 && g <= 13) use(c_.targets[i], i, g);
+                }
+            start = end;
+        }
+    }
+
+    // Whether the column of Z (or of X) of a qudit is read from this operation on.
+    SDIM_FE_INLINE bool needs(I64 a, bool of_x) const {
+        const Last& last = last_[static_cast<std::size_t>(a)];
+        return now_ <= last.at && (now_ <= last.before || last.gate != (of_x ? 14 : 15));
+    }
+
     SDIM_FE_INLINE Handle alpha(U32 d) const { return columns_.at(2 * I64{d}); }
     SDIM_FE_INLINE Handle beta(U32 d) const { return columns_.at(2 * I64{d} + 1); }
 
@@ -561,17 +608,19 @@ private:
     }
 
     void flush() {
-        for (U32 d = 0; d < static_cast<U32>(2 * n_); ++d) {
-            touch(d);
+        for (I64 i = 0; i < 2 * n_; ++i) {
+            const U32 d = slot_[static_cast<std::size_t>(i)];
+            if (needs(i % n_, i >= n_)) touch(d);
             applied_[d] = 0;
         }
         for (int j = 0; j <= 2 * kPending; ++j) noted_.clear(noted_.at(j));
         pending_ = 0;
     }
 
-    void collapse(U32 column, U32 partner, I64 p, I64 s) {
+    // `last`: nobody reads the partner again.
+    void collapse(U32 column, U32 partner, I64 p, I64 s, bool last) {
         if (pending_ == kPending) flush();
-        touch(partner);
+        if (!last) touch(partner);
         touch(column);
         const int j = pending_;
         const Handle a = noted_.at(2 * j), b = noted_.at(2 * j + 1);
@@ -593,8 +642,11 @@ private:
         noted_.mark(noted_.at(2 * kPending), p);
         ++pending_;
         apply(column, j, 0);
-        apply(partner, j, minus);
-        applied_[column] = applied_[partner] = static_cast<U8>(pending_);
+        applied_[column] = static_cast<U8>(pending_);
+        if (!last) {
+            apply(partner, j, minus);
+            applied_[partner] = static_cast<U8>(pending_);
+        }
 
         forms_.clear(pivot);
         forms_.set(pivot, s, minus);
@@ -667,7 +719,7 @@ private:
         const I64 p = columns_.first(alpha(d));
         if (p >= 0) {
             const I64 s = new_symbol(!keep);
-            collapse(d, slot_[x], p, s);
+            collapse(d, slot_[x], p, s, numbered && now_ == last_[z % n_].at);
             outcome_is(s);
             if (keep) record(s, numbered);
             return;
@@ -740,6 +792,8 @@ private:
     std::vector<U32> kappa_, constants_;
     std::vector<U32> slot_;         // the place of the column of Z_a at a, of X_a at n + a
     std::vector<U8> applied_;       // by column, how many of the noted outcomes it has
+    std::vector<Last> last_;        // by qudit
+    I64 now_ = 0;                   // the operation that runs
     std::vector<U8> hidden_;        // by symbol
     bool any_hidden_ = false;
     int pending_ = 0;

@@ -273,3 +273,14 @@ def test_arrays_that_do_not_belong_together_are_refused_before_any_write():
                                  np.empty(17, np.uint64), np.empty(3, np.uint16), np.empty(3, np.int32))
     with pytest.raises(ValueError, match="kind"):
         generators(run, "Y")
+
+
+@pytest.mark.parametrize("q", (2, 3))
+def test_an_array_of_strings_equals_its_strings(q):
+    rng = np.random.default_rng(q)
+    c = random_circuit(rng, 70, q, 900)
+    many = PauliString.random(70, q, (5,), rng=rng)
+    there = many.after(c)
+    assert there == PauliString.stack([p.after(c) for p in many]) and there.before(c) == many
+    square = PauliString.random(70, q, (2, 3), rng=rng)
+    assert square.after(c).row((1, 2)) == square.row((1, 2)).after(c)
