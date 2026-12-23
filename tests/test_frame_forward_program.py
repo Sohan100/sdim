@@ -11,9 +11,9 @@ from ._frame_reference import Frame
 from .test_frame_draws import DIMENSIONS, random_circuit
 from .test_frame_forward import surface_like
 
-from sdim import Circuit, Program
+from sdim import Circuit, Program, _backend
 from sdim._frame_forward import plan_of
-from sdim.circuit import _GATE_PARAMS
+from sdim.circuit import _GATE_PARAMS, operations_of
 from sdim.gatedata import GateData
 from sdim.tableau.tableau_prime import ExtendedTableau
 
@@ -479,3 +479,95 @@ def test_a_channel_changed_by_hand_is_treated_as_by_the_default_sampler(name, ch
         except ValueError as error:
             answers.append(str(error))
     assert answers[0] == answers[1] and (type(answers[0]) is str) == (name == "N1")
+
+
+def changing_circuit(q):
+    circuit = Circuit(2, q)
+    circuit.add_gate("X", [0, 1])
+    circuit.add_gate("N1", 0, noise_channel="f", prob=0.3)
+    circuit.add_gate("MUL", 1, a=1)
+    circuit.add_gate("M", [0, 1])
+    circuit.add_gate("DETECTOR", expr="rec[-1] - rec[-2]")
+    return circuit
+
+
+def assert_as_new(program, circuit, method):
+    seeded(3)
+    got = getattr(program, method)(50)
+    seeded(3)
+    expected = getattr(Program(circuit), method)(50)
+    assert all((a == b).all() for a, b in zip(got, expected, strict=True))
+
+
+@pytest.mark.skipif(_backend._native() is None, reason="Programs keep circuits as stores with the extension")
+@pytest.mark.parametrize("method", ("sample_detectors", "sample_measurements"))
+@pytest.mark.parametrize("asked", ("before", "between", "after"))
+def test_params_of_an_open_circuit_changed_in_place(method, asked):
+    """A dict of params that was asked for before, between or after the calls belongs to its owner, who can change it."""
+    circuit = changing_circuit(5)
+    store = operations_of(circuit)
+    program = Program(circuit)
+
+    def ask():
+        return [block[4] for block in store.blocks if block[2] in (17, 22)]
+    found = ask() if asked == "before" else None
+    assert_as_new(program, circuit, method)
+    if asked == "between":
+        found = ask()
+        assert_as_new(program, circuit, method)
+    assert_as_new(program, circuit, method)
+    noise, scalar = found or ask()
+    for prob, a in ((1.0, 1), (0.0, 1), (0.5, 2), (0.5, 3)):
+        noise["prob"], scalar["a"] = prob, a
+        for _ in range(3):
+            assert_as_new(program, circuit, method)
+    assert operations_of(circuit) is store and not store.closed
+
+
+@pytest.mark.skipif(_backend._native() is None, reason="Programs keep circuits as stores with the extension")
+def test_calls_keep_the_plan_of_an_open_circuit(monkeypatch):
+    made = []
+
+    def count(*args, **kwargs):
+        made.append(1)
+        return plan_of(*args, **kwargs)
+    monkeypatch.setattr("sdim._frame_forward.plan_of", count)
+    program = Program(changing_circuit(3))
+    for shots in (1, 50, 1, 3000):
+        program.sample_detectors(shots)
+    assert len(made) == 1
+
+
+@pytest.mark.parametrize("method", ("sample_detectors", "sample_measurements"))
+@pytest.mark.parametrize("as_list", (False, True))
+@pytest.mark.parametrize("after", (False, True))
+def test_a_gate_added_while_the_plan_is_made(method, as_list, after, monkeypatch):
+    """The next call has the gate that came just before or just after the circuit was read."""
+    circuit = changing_circuit(3)
+    if as_list:
+        assert circuit.operations
+    program = Program(circuit)
+
+    def add():
+        circuit.add_gate("X", 0)
+        circuit.add_gate("M", 0)
+        circuit.add_gate("DETECTOR", expr="rec[-1]")
+
+    def read(*args, **kwargs):
+        monkeypatch.undo()
+        monkeypatch.setenv("SDIM_FRAME_EVENTS", "1")
+        if not after:
+            add()
+        plan = plan_of(*args, **kwargs)
+        if after:
+            add()
+        return plan
+    for _ in range(2):
+        getattr(program, method)(50)
+    circuit.add_gate("X", 1)
+    monkeypatch.setattr("sdim._frame_forward.plan_of", read)
+    rows = getattr(program, method)(50)
+    if method == "sample_measurements":
+        assert rows.shape == (50, 2 if after else 3)
+    for _ in range(3):
+        assert_as_new(program, circuit, method)

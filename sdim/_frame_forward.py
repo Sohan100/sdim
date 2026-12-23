@@ -838,13 +838,22 @@ def _kept_plan(program, circuits: list, n: int, q: int, records: bool) -> Forwar
     noted = kept is not None and kept[0] == copied
     plan = copy_of = None
     if type(store) is _OperationStore and not store.closed and not noted:
-        # Rows are only added to an open store. A dict of a noise table can be changed by its owner.
-        key = store, len(store.rows), len(store.pending), n, q, records
-        if kept is not None and kept[0][0] is store and kept[0][1:] == key[1:]:
-            return kept[1]
+        # Rows are only added to an open store. Its owner can change a dict of a noise table, and any dict of params that
+        # somebody has asked for. The store makes those when it is asked and adds them to its params.
+        # The sizes are read before the plan is made, so that what another thread adds meanwhile is seen by the next call.
+        if store.pending:
+            with store:
+                store._packed()
+        key = store, len(store.rows), len(store.pending), len(store.params), n, q, records
+        again = kept is not None and kept[0][0] is store and kept[0][1:] == key[1:]
+        if again:
+            # The look for dicts waits for the second call, and is enough once, since the sizes are those of the first call.
+            if kept[2] or not store.odd and dict not in map(type, store.params):
+                program.__dict__["_forward_plan"] = key, kept[1], True
+                return kept[1]
         plan = plan_of(circuits, n, q, records=records)
-        if plan is not None and not plan.has_tables and not store.closed:
-            program.__dict__["_forward_plan"] = (store, len(store.rows), len(store.pending), n, q, records), plan
+        if plan is not None and not plan.has_tables and not again and not store.closed:
+            program.__dict__["_forward_plan"] = key, plan, False
             return plan
     elif noted:
         if kept[1] is not None and kept[2].same_circuits(circuits):
