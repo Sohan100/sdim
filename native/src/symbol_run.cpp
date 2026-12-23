@@ -15,11 +15,14 @@
 //
 // * One shot needs no forms.  Given draws, a run takes a value for each symbol that a record is, and the
 //   constants hold everything but the symbols that no record has yet.
+// * Such a run leaves out rounds.  Where the circuit has the same rows again and again and the whole state comes
+//   back after one or two rounds without a random outcome, the next rounds give the records of those rounds.
 //
 // sdim/_symbol_run.py has the numba twin.  The forms are the only ones in which each random record is a
 // symbol of its own, so any correct run gives the same arrays.
 #include "frame_events_shared.hpp"
 #include "numpy_out.hpp"
+#include "repeated_rows.hpp"
 #include "symbol_digit_panel.hpp"
 #include "symbol_draws.hpp"
 #include "symbol_panel.hpp"
@@ -60,6 +63,7 @@ struct SymbolCircuit {
     bool resets;            // whether a RESET leaves a record
     std::int64_t most_terms;        // the run stops with an error when the records have more terms than this
     SymbolDraws* draws = nullptr;   // for the records of one shot, which are then the constants of SymbolForms
+    const RepeatedRows* repeated = nullptr;         // only with draws
 };
 
 // The records as affine forms: constant, then (symbol, coefficient) for the terms start[r] .. start[r + 1],
@@ -68,6 +72,7 @@ struct SymbolForms {
     std::vector<std::uint32_t> constant, coef;      // no coef at q = 2, where every coefficient is 1
     std::vector<std::int64_t> start = {0};
     std::vector<std::int32_t> symbol, random;
+    std::int64_t left_out = 0;      // operations of repeated rounds that did not run
 };
 
 enum class SymbolError : std::int64_t { none, index, same, record, terms };
@@ -371,6 +376,20 @@ public:
             }
         return t != 0;
     }
+    // Adds a row to a list of words, and whether a row is what the list has from `at` on, which moves behind it.
+    void save(Handle s, std::vector<U64>& to) const {
+        to.insert(to.end(), s.mask, s.mask + words_);
+        each_line(s, [&](I64 k) SDIM_LAMBDA_INLINE { to.insert(to.end(), data(s, k), data(s, k) + kWords); });
+    }
+    bool is_saved(Handle s, const U64*& at) const {
+        const std::size_t masks = static_cast<std::size_t>(8 * words_);
+        if (std::memcmp(s.mask, at, masks) != 0) return false;
+        at += words_;
+        for (I64 w = 0; w < words_; ++w)
+            for (U64 m = s.mask[w]; m; m &= m - 1, at += kWords)
+                if (std::memcmp(data(s, 64 * w + std::countr_zero(m)), at, 64) != 0) return false;
+        return true;
+    }
     I64 lines() const { return lines_; }
     I64 filled(Handle s) const {
         I64 count = 0;
@@ -458,6 +477,12 @@ public:
     FlatRows(I64 count, I64 entries)
         : count_(count), lines_((entries + Row::kEntries - 1) / Row::kEntries), store_(count * lines_) {
         std::fill_n(store_.data(), kWords * count * lines_, U64{0});
+    }
+    void save(Handle s, std::vector<U64>& to) const { to.insert(to.end(), s, s + kWords * lines_); }
+    bool is_saved(Handle s, const U64*& at) const {
+        const U64* from = at;
+        at += kWords * lines_;
+        return std::memcmp(s, from, static_cast<std::size_t>(64 * lines_)) == 0;
     }
     I64 lines() const { return lines_; }
     SDIM_FE_INLINE Handle at(I64 i) const { return store_.data() + kWords * lines_ * i; }
@@ -607,7 +632,14 @@ public:
         const U32 n = static_cast<U32>(n_);
         look_ = n_;
         stopped_ = false;
+        next_round(row_now_);
         for (I64 row = row_now_; row < c_.rows; ++row) {
+            if (row == round_row_ && start == c_.repeated->start(row)) {
+                row = at_round(row);
+                if (stopped_) return SymbolError::none;
+                start = c_.repeated->start(row);
+                if (row == c_.rows) break;
+            }
             const I64 g = c_.gates[row], end = c_.ends[row];
             if (!((g >= 1 && g <= 16) || g == 22 || g == 33)) {
                 start = end;
@@ -722,21 +754,41 @@ private:
     }
 
     void find_last_uses() {
-        I64 start = 0;
+        I64 left = 2 * n_;              // uses to find, from the end of the circuit
         const auto use = [&](I64 a, I64 i, I64 g) SDIM_LAMBDA_INLINE {
             if (a < 0) a += n_;
             if (a < 0 || a >= n_) return;       // run() refuses it
             Last& last = last_[static_cast<std::size_t>(a)];
-            last = {i, last.at, g};
+            if (last.before >= 0) return;
+            --left;
+            if (last.at < 0) {
+                last.at = i;
+                last.gate = g;
+            } else {
+                last.before = i;
+            }
         };
-        for (I64 row = 0; row < c_.rows; ++row) {
-            const I64 g = c_.gates[row], end = c_.ends[row];
+        // With repeated rounds most operations do not run, and reading them all would take longer than the rest.
+        // Then a qudit without a use for long counts as used at the place where the scan stops.
+        const I64 patience = c_.repeated ? 8 * n_ + 64 : std::numeric_limits<I64>::max();
+        I64 progress = c_.rows ? c_.ends[c_.rows - 1] : 0, left_then = left;
+        for (I64 row = c_.rows - 1; row >= 0 && left > 0; --row) {
+            const I64 g = c_.gates[row], start = row ? c_.ends[row - 1] : 0;
+            if (left != left_then) {
+                left_then = left;
+                progress = c_.ends[row];
+            } else if (progress - c_.ends[row] > patience) {
+                for (Last& last : last_) {
+                    if (last.at < 0) last.at = c_.ends[row] - 1;
+                    if (last.before < 0) last.before = c_.ends[row] - 1;
+                }
+                return;
+            }
             if ((g >= 1 && g <= 16) || g == 22 || g == 33)
-                for (I64 i = start; i < end; ++i) {
+                for (I64 i = c_.ends[row] - 1; i >= start; --i) {
                     use(c_.qudits[i], i, g);
                     if (g >= 9 && g <= 13) use(c_.targets[i], i, g);
                 }
-            start = end;
         }
     }
 
@@ -803,6 +855,134 @@ private:
                 columns_.scale(beta(d), row_.factor(c));
             }
             kappa_[d] = mul_mod(kappa_[d], c, q_);
+        }
+    }
+
+    // --------------------------------------------------------------------------------------------
+    // Repeated rounds
+
+    // The state after some round of a stretch.
+    struct Saved {
+        bool there = false;
+        std::size_t step = 1;           // it has one column in so many
+        I64 place = 0, draws = 0;
+        std::size_t records = 0, measured = 0;
+        std::vector<U32> numbers;       // phases and constants
+        std::vector<U64> columns;
+    };
+
+    // Sets round_row_ to the first row from `row` on where a round of a stretch ends, or to -1.
+    void next_round(I64 row) {
+        round_row_ = -1;
+        if (!c_.repeated) return;
+        const auto& all = c_.repeated->stretches();
+        for (; stretch_ < all.size(); ++stretch_, saved_.there = false, sampled_ = false, failed_ = 0) {
+            const RepeatedRows::Stretch& s = all[stretch_];
+            if (failed_ >= kFailures) continue;
+            for (round_ = std::max(round_, s.first + s.period); round_ + s.period <= s.end; round_ += s.period)
+                if (c_.repeated->row(round_) >= row) {
+                    round_row_ = c_.repeated->row(round_);
+                    return;
+                }
+        }
+    }
+
+    // At the end of a round, before `row`.  Returns the row to go on with.
+    I64 at_round(I64 row) {
+        const RepeatedRows::Stretch& s = c_.repeated->stretches()[stretch_];
+        now_ = c_.repeated->start(row);
+        if (saved_.there && saved_.draws != drawn_) {
+            saved_.there = false;
+            ++failed_;
+        }
+        const bool quiet = drawn_ == drawn_before_;
+        drawn_before_ = drawn_;
+        if (saved_.there && saved_.step > 1 && in_hidden_ == 0 && is_saved(0)) {
+            saved_.there = false;       // now all columns
+            sampled_ = true;
+        }
+        if (in_hidden_ != 0) {
+            failed_ = kFailures;        // the forms are not empty
+        } else if (saved_.there) {
+            const I64 shift = round_ - saved_.place;
+            if (saved_.step == 1 && is_saved(c_.repeated->lookback(saved_.place, round_))) {
+                const I64 rounds = (s.end - round_) / shift;
+                const I64 same = c_.repeated->same(round_, round_ + rounds * shift, shift) / shift;
+                repeat_records(same);
+                failed_ = kFailures;
+                const I64 to = round_ + same * shift;
+                const I64 next = to < s.end ? c_.repeated->row(to) : c_.repeated->row(to - 1) + 1;
+                out_.left_out += c_.repeated->start(next) - c_.repeated->start(row);
+                row = next;
+            } else if (shift >= kMostRounds * s.period) {
+                failed_ = kFailures;
+            }
+        } else if (round_ + 2 * s.period > s.end) {
+            failed_ = kFailures;        // no round would be left out
+        } else if (failed_ < kFailures && (failed_ == 0 || quiet)) {
+            if (pending_) flush();
+            if constexpr (kMayBeFlat<Row> && !kFlat)
+                if (is_dense()) {
+                    row_now_ = row;
+                    stopped_ = true;
+                    return row;
+                }
+            save();
+        }
+        next_round(row + 1);
+        return row;
+    }
+
+    // At odd q most codes do not come back after two rounds, and their columns are long.  There the first attempt is
+    // with a few of them.
+    void save() {
+        saved_.there = true;
+        saved_.step = Row::kQubits || sampled_ ? 1 : 16;
+        saved_.place = round_;
+        saved_.draws = drawn_;
+        saved_.records = out_.constant.size();
+        saved_.measured = measured_.size();
+        saved_.numbers.clear();
+        saved_.columns.clear();
+        saved_.numbers.reserve(static_cast<std::size_t>(3 * n_));
+        if constexpr (kFlat) saved_.columns.reserve(static_cast<std::size_t>(4 * n_ * kWords * columns_.lines()) / saved_.step + 1024);
+        for (const U32 d : slot_) saved_.numbers.push_back(kappa_[d]);
+        for (std::size_t i = 0; i < slot_.size(); i += saved_.step) {
+            const U32 d = slot_[i];
+            columns_.save(alpha(d), saved_.columns);
+            columns_.save(beta(d), saved_.columns);
+        }
+        for (I64 i = 0; i < n_; ++i) saved_.numbers.push_back(constants_.get(i));
+    }
+
+    // Whether everything that a later operation can read is as it was: the columns, their phases, the constants, and
+    // the records that a FEEDBACK of the stretch may look back at.  No outcome waits, since none was random.  At odd q
+    // the columns of ancillas in a code come back after q rounds or more, which is not looked for.
+    bool is_saved(I64 lookback) const {
+        const U32* number = saved_.numbers.data();
+        for (const U32 d : slot_)
+            if (kappa_[d] != *number++) return false;
+        for (I64 i = 0; i < n_; ++i)
+            if (constants_.get(i) != *number++) return false;
+        const U64* at = saved_.columns.data();
+        for (std::size_t i = 0; i < slot_.size(); i += saved_.step)
+            if (const U32 d = slot_[i]; !columns_.is_saved(alpha(d), at) || !columns_.is_saved(beta(d), at)) return false;
+        if (lookback > static_cast<I64>(saved_.measured)) return false;
+        const auto value = [&](std::size_t k) { return out_.constant[static_cast<std::size_t>(measured_[k])]; };
+        for (std::size_t k = 1; k <= static_cast<std::size_t>(std::max<I64>(lookback, 0)); ++k)
+            if (value(measured_.size() - k) != value(saved_.measured - k)) return false;
+        return true;
+    }
+
+    // Gives the records since save() again, `times` times.
+    void repeat_records(I64 times) {
+        const std::size_t records = out_.constant.size() - saved_.records, measured = measured_.size() - saved_.measured;
+        out_.constant.reserve(out_.constant.size() + records * static_cast<std::size_t>(times));
+        measured_.reserve(measured_.size() + measured * static_cast<std::size_t>(times));
+        for (I64 t = 0; t < times; ++t) {
+            for (std::size_t k = 0; k < records; ++k) out_.constant.push_back(out_.constant[out_.constant.size() - records]);
+            for (std::size_t k = 0; k < measured; ++k)
+                measured_.push_back(measured_[measured_.size() - measured] + static_cast<I64>(records));
         }
     }
 
@@ -1095,6 +1275,11 @@ private:
             for (I64 k = 0; k < forms_.lines(); ++k) outcomes_.put(outcome(), k, sum + kWords * k);
     }
 
+    U32 draw() {
+        ++drawn_;
+        return c_.draws->next();
+    }
+
     // Leaves the outcome in outcome() and constant_.
     void measure(U32 z, U32 x, bool keep, bool numbered) {
         const U32 d = slot_[z];
@@ -1103,7 +1288,7 @@ private:
         if (p >= 0) {
             const bool drawn = keep && c_.draws;
             const I64 s = drawn ? -1 : new_symbol(!keep);
-            const U32 v = drawn ? c_.draws->next() : 0;
+            const U32 v = drawn ? draw() : 0;
             collapse(d, slot_[x], p, s, v, numbered && now_ == last_[z % n_].at);
             outcome_is(s, v);
             if (keep) record(s, numbered);
@@ -1131,7 +1316,7 @@ private:
             });
             if (h >= 0) {
                 const I64 s = c_.draws ? -1 : new_symbol(false);
-                const U32 v = c_.draws ? c_.draws->next() : 0;
+                const U32 v = c_.draws ? draw() : 0;
                 replace_hidden(h, c, s, v);
                 outcome_is(s, v);
                 record(s, numbered);
@@ -1201,6 +1386,14 @@ private:
     LineStore scratch_;             // a column
     static constexpr I64 kSumLines = 64;
     LineStore sum_{kSumLines};      // for add_up()
+    static constexpr int kFailures = 2;
+    static constexpr I64 kMostRounds = 2;           // after which the state has to be back
+    Saved saved_;
+    std::size_t stretch_ = 0;       // of c_.repeated, the one that runs or comes next
+    I64 round_ = 0, round_row_ = -1;                // where its next round ends, a place and a row
+    I64 drawn_ = 0, drawn_before_ = 0;              // values so far, and at the end of the round before
+    bool sampled_ = false;          // whether a few columns came back in this stretch
+    int failed_ = 0;                // attempts in this stretch, kFailures when there is no other
     bool many_terms_ = false;       // whether add_up() used it for the outcome
 };
 
@@ -1268,7 +1461,8 @@ std::vector<U8> bytes_of(const std::vector<U32>& values) {
     return bytes;
 }
 
-// (error, operation, records): the bytes of the shot of symbol_shots.cpp, without the forms.
+// (error, operation, records, left out): the bytes of the shot of symbol_shots.cpp, without the forms, and how many
+// operations did not run since their rounds repeat earlier ones.
 nb::object symbol_values(I64 n, I64 q, In<I64> ends, In<I64> gates, In<I64> qudits, In<I64> targets, In<I64> first,
                          In<I64> second, bool resets, const char* isa_name, U64 seed, I64 shot) {
     Isa isa;
@@ -1282,12 +1476,15 @@ nb::object symbol_values(I64 n, I64 q, In<I64> ends, In<I64> gates, In<I64> qudi
         nb::gil_scoped_release release;
         SymbolDraws draws(static_cast<U32>(q), seed, shot);
         circuit.draws = &draws;
+        const RepeatedRows repeated({circuit.ends, circuit.gates, circuit.qudits, circuit.targets, circuit.first,
+                                     circuit.second, circuit.rows});
+        if (!repeated.stretches().empty()) circuit.repeated = &repeated;
         error = run_circuit(circuit, out, where, isa);
         bytes = q < 128     ? bytes_of<std::uint8_t>(out.constant)
                 : q < 32768 ? bytes_of<std::uint16_t>(out.constant)
                             : bytes_of<std::uint32_t>(out.constant);
     }
-    return nb::make_tuple(static_cast<I64>(error), where, numpy_array(std::move(bytes)));
+    return nb::make_tuple(static_cast<I64>(error), where, numpy_array(std::move(bytes)), out.left_out);
 }
 
 }  // namespace

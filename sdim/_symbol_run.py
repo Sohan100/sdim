@@ -623,7 +623,7 @@ def one_shot(circuit, seed: int, *, shot: int = 0, resets: bool = True, bit_pack
     fields = circuit_arrays(circuit)
     _check_dimension(q)
     native = [np.ascontiguousarray(a, dtype=np.int64) for a in fields]
-    error, where, shown = module.symbol_values(n, q, *native, bool(resets), _backend.native_isa(), seed, shot)
+    error, where, shown, _ = module.symbol_values(n, q, *native, bool(resets), _backend.native_isa(), seed, shot)
     if error:
         raise _error(error, where, fields, n, circuit.gate_data)
     records = shown.view(_shot_dtype(q))

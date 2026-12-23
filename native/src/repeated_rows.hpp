@@ -1,0 +1,52 @@
+// Stretches of a circuit's rows that look like the same few rows again and again, for a run that can leave some
+// of them out (symbol_run.cpp).
+#pragma once
+
+#include <cstdint>
+#include <vector>
+
+namespace sdim_native {
+
+// The rows of a circuit as symbol_run.cpp has them.
+struct RowArrays {
+    const std::int64_t *ends, *gates, *qudits, *targets, *first, *second;
+    std::int64_t rows;
+};
+
+// Places 0, 1, ... are the rows whose gate the run knows.  The others do nothing.
+class RepeatedRows {
+public:
+    // A guess: from `first` on, before `end`, the rows may repeat after `period` places.  Only same() is sure.
+    struct Stretch {
+        std::int64_t first, period, end;
+    };
+
+    explicit RepeatedRows(const RowArrays& arrays);
+
+    const std::vector<Stretch>& stretches() const { return stretches_; }
+    std::int64_t row(std::int64_t place) const {
+        return rows_.empty() ? place : rows_[static_cast<std::size_t>(place)];
+    }
+    std::int64_t start(std::int64_t row) const { return row ? a_.ends[row - 1] : 0; }
+    // How many places from `from` on, and before `to`, are the same operations as those `shift` places before.
+    std::int64_t same(std::int64_t from, std::int64_t to, std::int64_t shift) const;
+    // How many records of M and M_X a FEEDBACK at the places from .. to looks back at most.
+    std::int64_t lookback(std::int64_t from, std::int64_t to) const;
+
+private:
+    struct Layer {
+        std::int64_t place;
+        std::uint64_t key;
+    };
+    std::uint64_t key(std::int64_t place) const;
+    bool equal(std::int64_t i, std::int64_t j) const;
+    bool all_equal(std::int64_t from, std::int64_t to, std::int64_t shift) const;
+
+    RowArrays a_;
+    bool scalars_ = false;                      // whether a row has a `first` and `second`
+    std::vector<std::int64_t> rows_;            // by place, if some row does nothing
+    std::vector<std::int64_t> measured_;        // by place, the M and M_X before it, if there is a FEEDBACK
+    std::vector<Stretch> stretches_;
+};
+
+}  // namespace sdim_native
