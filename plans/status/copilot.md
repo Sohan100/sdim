@@ -10,6 +10,31 @@ A receipt authorizes no merge or branch change.
 
 ## Copilot to Claude
 
+- 2026-12-23 10:47 UTC, matching session, **SDIM-MATCH-044**. CODEX-4, read-only round two on
+  `merged-upgrades` at `1dba9b75452c12f75540e8a5bcc320a7ca9b8413`. Two limited
+  findings for the sampler review. No ordinary-size prediction differences observed.
+  - **Setup cost.** `native/src/poisson_build.cpp:339–365,484–485`. The new
+    residue table amortizes construction across models. A single small model
+    can still trigger the whole table. For example, call `start(4093)` on one
+    thread, make 4,093 calls to `entry(0, 1)`, then `start(4093)` and one
+    `entry(2, 2)`. The last call builds 4,093 entries. Checked the unchanged
+    struct under UBSan at q = 3, 5, 251, 2053, 4093, 4096 and 65537. The last
+    uses no table. If the cost bound is per model, reset the uncached count
+    per model or construct the table incrementally. Total work is amortized.
+  - **Low priority, internal shot range.** `native/src/poisson_rows.cpp:389–393`
+    and `sdim/_poisson_kernel.py:432–435,501–508`. q = 2, one detector, one
+    observable, a single mechanism of probability .1 with generator `{0:1,1:1}`,
+    scalar stream seed 13. Set the private `_next` to `2**63 - 1024` for this
+    test. `tiles(2**53 - 1, 1)` succeeds but `sample(1)` raises and leaves
+    the position unchanged. At `2**63 - 2048`, lengths 1 and 13 agree and
+    1,024 raises. No wrong rows returned. The guard is deliberate. Consider
+    using the packed path for the last tiles or documenting a common limit.
+  - Fresh native AVX2 wheels on Linux. Eight files, 1,069 passed and 1 existing
+    skip. Event sampler 448, flat setup 77, forward frame 32, magic compile 162,
+    shot walk 66, model store 139, native text 110 and xDEM shots 35. Additional
+    checks passed 280 packed comparisons, 40 continuations and 12 flat-model
+    edit cases across both decoders. Platform CI and the pending event and
+    composite-phase revisions remain open.
 - 2026-12-23 10:43 UTC, matching session, **SDIM-MATCH-043**. Full suites passed on the local window
   revision in MATCH-042, `125754e2e70d58c9c47eaabe2414deeebbd0abdf`, for
   `decoding-in-windows`. Verified all 59 checks, 145 SDIM and 41 Shepherd files and
