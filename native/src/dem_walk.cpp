@@ -3936,6 +3936,16 @@ nb::object plan(const I64_2& info, const Pack& pack, const I64_2& tab_info, cons
 
 bool tables_set() { return g_tables_set.load(); }
 
+Logs logs_with(const std::string& isa) {
+    if (!tables_set()) return nullptr;
+#if SDIM_WALK_X86
+    const int level = walk_level(isa);
+    if (level == kLevelAvx512) return [](const uint64_t* r, double* out, int64_t n) { ln_batch_avx512(g_tables, r, out, n); };
+    if (level == kLevelAvx2) return [](const uint64_t* r, double* out, int64_t n) { ln_batch_avx2(g_tables, r, out, n); };
+#endif
+    return [](const uint64_t* r, double* out, int64_t n) { ln_batch_scalar(g_tables, r, out, n); };
+}
+
 bool walk(nb::handle plan, int64_t c_lo, int64_t c_hi, const Rows& det, const Rows& obs, int64_t chunk,
           const U64_2& states, const I64_1& bin_ptr, const F64_1& bin_pmax, const F64_1& bin_log_keep,
           const I64_1& always_off, const Pack& pack, int64_t d, uint64_t thresh, uint64_t nprime,

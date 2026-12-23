@@ -298,13 +298,14 @@ def draw_lanes(plan, cost: float, states, det, obs, threads, bits: int = -1) -> 
 def shot_walk(arrays, num_detectors: int):
     """The `MagicShotWalk` of a sampler's arrays, or None without the extension."""
     from . import _backend, _geometric
+    from .dem import _native_walk
     from .dem_fast import _INV_C, _LN2, _LN_C
-    native = _backend._native()
+    native = None if _backend._native() is None else _native_walk()
     if native is None or not hasattr(native, "MagicShotWalk"):
         return None
     logs = (_LN_C, _geometric._LN_C_LO, _INV_C, _geometric._INV_K_HI, _geometric._INV_K_LO, float(_LN2),
             float(_geometric._LN2_LO))
-    return native.MagicShotWalk(arrays.bins, arrays.walk, arrays.axes, logs, num_detectors)
+    return native.MagicShotWalk(arrays.bins, arrays.walk, arrays.axes, logs, num_detectors, _backend.native_isa())
 
 
 def draw_walk(walk, cost: float, states, det, obs, threads) -> None:
