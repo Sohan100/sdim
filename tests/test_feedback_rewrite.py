@@ -12,7 +12,7 @@ import pytest
 
 from sdim import Circuit, Program
 from sdim.dem import DetectorErrorModel
-from sdim._feedback_rewrite import FeedbackProgram, detector_error_model, rewrite
+from sdim._feedback_rewrite import _REFERENCE_STATE, FeedbackProgram, detector_error_model, rewrite
 from tests import _statevector
 from tests.test_phase_space_feedback import deferred
 
@@ -216,7 +216,7 @@ def test_no_spare_qudit_shows(q):
         assert not found[:, [0, 3]].any() and not expected[:, [0, 3]].any()
     random.seed(12)
     fed.sample_measurements(3)
-    random.seed(12)
+    random.setstate(_REFERENCE_STATE)
     other.sample_measurements(3)
     assert tableau(fed) == tableau(other)
     assert results(fed) == results(other)
@@ -394,3 +394,36 @@ def test_noisy_samples_follow_the_law(q):
         assert set(found) <= set(law)
         for key, p in law.items():
             assert abs(found[key] / shots - p) < 6 * (max(p * (1 - p), 0) / shots) ** 0.5 + 2 / shots, (key, p)
+
+
+@pytest.mark.parametrize("q", (2, 3, 5, 65537, 2147483629))
+def test_one_reference_shot(q):
+    """The frame rows follow the NumPy seed alone, and no call after the first reads the circuit."""
+    c = corrected_memory(q)
+    fed = FeedbackProgram(c)
+
+    def rows(program, seed, shots=200):
+        np.random.seed(seed)
+        return (program.sample_measurements(shots),) + program.sample_detectors(shots)
+
+    def same(first, second):
+        return all(np.array_equal(a, b) for a, b in zip(first, second, strict=True))
+
+    random.seed(1)
+    state = random.getstate()
+    first = rows(fed, 5)
+    assert random.getstate() == state
+    random.seed(2)
+    assert same(rows(fed, 5), first) and same(rows(FeedbackProgram(c), 5), first)
+    assert not same(rows(fed, 6), first)
+    # NumPy's draws are those of a program that was built before the call.
+    other = FeedbackProgram(c)
+    np.random.seed(7)
+    fed.sample_detectors(10)
+    after = np.random.get_state()[1].tolist()
+    np.random.seed(7)
+    other.sample_detectors(10)
+    assert np.random.get_state()[1].tolist() == after
+    assert fed._program.kept
+    c.add_gate("X", 0)
+    assert same(rows(fed, 5), first)

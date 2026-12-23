@@ -12,15 +12,18 @@ the spare qudits and the records of the added RESETs.
 
 from __future__ import annotations
 
+import copy
+import heapq
 import random
 import re
 
 import numpy as np
 
+from . import _backend
 from ._magic_feedback import FEEDBACK_GATE_ID, read
 from .circuit import Circuit, CircuitInstruction
 from .gatedata import FEEDBACK_PAULI_NAMES, FEEDBACK_PAULIS
-from .program import Program
+from .program import Program, _FrameShots, _FrameStream
 
 _UNITS = {FEEDBACK_PAULI_NAMES[gate]: units for gate, units in FEEDBACK_PAULIS.items()}
 _M, _M_X, _RESET = 14, 15, 16
@@ -48,37 +51,77 @@ class Rewritten:
         self.ir_rows = ir_rows
 
 
-def _qudits(instr, n: int) -> tuple:
-    """The qudits a gate or noise instruction acts on, counted from 0.  Empty for annotations."""
-    if not (1 <= instr.gate_id <= 18 or instr.gate_id == 22):
-        return ()
-    used = (instr.qudit_index, instr.target_index) if instr.gate_id in _TWO_QUDIT else (instr.qudit_index,)
-    for q in used:
-        if not -n <= q < n:
-            raise IndexError(f"a gate acts on qudit {q}, but the circuit has {n} qudits")
-    return tuple(q % n for q in used)
-
-
 def _parse(circuit: Circuit) -> tuple:
     """
+    Reads the circuit once.  Later passes go over records, FEEDBACK and the positions found here.
+
     Returns:
-        tuple: The operations; per record the position of its M or M_X; per FEEDBACK position
-            (record, qudit, x, z) with units x and z in -1, 0 and 1.
+        tuple: The operations; per position the qudits of its gate or noise, counted from 0 (empty
+            for FEEDBACK and annotations); per record the position of its M or M_X; per FEEDBACK
+            position (record, qudit, x, z) with units x and z in -1, 0 and 1; per position of a
+            record or a RESET its gate id; the positions of the identity; the positions that name a
+            qudit from the end.
     """
     n, d = circuit.num_qudits, circuit.dimension
     operations = list(circuit.operations)
-    measured, feedback = [], {}
+    used = [()] * len(operations)
+    measured, feedback, records, identities, from_end = [], {}, {}, [], []
     for i, instr in enumerate(operations):
-        if instr.gate_id == FEEDBACK_GATE_ID:
-            # The checks and messages of sdim.magic.
-            ops = read(instr, len(measured), n, d)
-            feedback[i] = (ops[0][1], ops[0][2], *_UNITS[instr.params["pauli"]])
-        elif instr.gate_id in (_M, _M_X):
-            measured.append(i)
-    return operations, measured, feedback
+        gate = instr.gate_id
+        if 1 <= gate <= 18 or gate == 22:
+            a = instr.qudit_index
+            if not -n <= a < n:
+                raise IndexError(f"a gate acts on qudit {a}, but the circuit has {n} qudits")
+            if gate in _TWO_QUDIT:
+                b = instr.target_index
+                if not -n <= b < n:
+                    raise IndexError(f"a gate acts on qudit {b}, but the circuit has {n} qudits")
+                used[i] = (a % n, b % n)
+                if a < 0 or b < 0:
+                    from_end.append(i)
+            else:
+                used[i] = (a % n,)
+                if a < 0:
+                    from_end.append(i)
+                if gate >= _M and gate <= _RESET:
+                    records[i] = gate
+                    if gate != _RESET:
+                        measured.append(i)
+        elif gate == FEEDBACK_GATE_ID:
+            params = instr.params or {}
+            record, a, units = params.get("rec"), instr.qudit_index, _UNITS.get(params.get("pauli"))
+            if type(record) is int and record < 0:
+                record += len(measured)
+            if type(record) is not int or not 0 <= record < len(measured) or units is None or not -n <= a < n:
+                # The checks and messages of sdim.magic.
+                ops = read(instr, len(measured), n, d)
+                record, a = ops[0][1], ops[0][2]
+                units = _UNITS[params["pauli"]]
+            feedback[i] = (record, a % n, *units)
+        elif gate == 0:
+            identities.append(i)
+    return operations, used, measured, feedback, records, identities, from_end
 
 
-def _find_resets(operations, measured, feedback, n: int, d: int) -> dict:
+def _next_uses(used, measured, feedback) -> list:
+    """
+    Per record, the position of the first gate, noise or FEEDBACK after its M or M_X that acts on
+    the measured qudit, and len(used) where there is none.
+    """
+    next_use = [len(used)] * len(measured)
+    waiting = {}                        # qudit -> the record whose next use is still to come
+    record, records = 0, len(measured)
+    for i, qudits in enumerate(used):
+        for a in (feedback[i][1],) if i in feedback else qudits:
+            if a in waiting:
+                next_use[waiting.pop(a)] = i
+        if record < records and measured[record] == i:
+            waiting[qudits[0]] = record
+            record += 1
+    return next_use
+
+
+def _find_resets(used, measured, records, feedback, next_use, d: int) -> dict:
     """
     The runs of FEEDBACK that return a qudit just measured with M to |0>: consecutive gates on it
     that read its record and add X^-m, with nothing on the qudit between M and the last of them.
@@ -88,12 +131,10 @@ def _find_resets(operations, measured, feedback, n: int, d: int) -> dict:
     """
     resets = {}
     for record, at in enumerate(measured):
-        if operations[at].gate_id != _M:
+        i = next_use[record]
+        if i not in feedback or records[at] != _M:
             continue
-        qudit = operations[at].qudit_index % n
-        i = at + 1
-        while i < len(operations) and qudit not in _qudits(operations[i], n) and feedback.get(i, (0, -1))[1] != qudit:
-            i += 1
+        qudit = used[at][0]
         run, x = [], 0
         while i in feedback and feedback[i][:2] == (record, qudit):
             run.append(i)
@@ -106,43 +147,59 @@ def _find_resets(operations, measured, feedback, n: int, d: int) -> dict:
 
 def rewrite(circuit: Circuit) -> Rewritten:
     """
+    Time and memory are linear in the circuit.
+
     Raises:
         ValueError: If a FEEDBACK names no earlier M or M_X record or another Pauli, or the circuit
             has a gate that is not Clifford.
         IndexError: If a gate acts on a qudit outside the circuit.
     """
     n, d = circuit.num_qudits, circuit.dimension
-    operations, measured, feedback = _parse(circuit)
-    resets = _find_resets(operations, measured, feedback, n, d)
+    operations, used, measured, feedback, records, identities, from_end = _parse(circuit)
+    next_use = _next_uses(used, measured, feedback)
+    resets = _find_resets(used, measured, records, feedback, next_use, d)
     in_reset = {i for run in resets.values() for i in run}
+    gate_data = circuit.gate_data
 
     last_reader = {}
     for i, (record, *_) in feedback.items():
         if i not in in_reset:
-            last_reader[record] = max(i, last_reader.get(record, i))
+            last_reader[record] = i     # FEEDBACK comes in the order of its positions
     # A record can control from its own qudit while nothing else touches that qudit.
-    in_place = set()
-    for record, end in last_reader.items():
-        at = measured[record]
-        if operations[at].gate_id != _M:
-            continue
-        qudit = operations[at].qudit_index % n
-        if not any(qudit in _qudits(operations[i], n) or (i in feedback and feedback[i][1] == qudit)
-                   for i in range(at + 1, end + 1)):
-            in_place.add(record)
+    in_place = {record for record, end in last_reader.items()
+                if records[measured[record]] == _M and next_use[record] > end}
+
+    # The circuit as it is emitted: positions below 0 aside, operations are copied in whole runs.
+    source = operations
+    if from_end:
+        source = operations.copy()
+        for i in from_end:
+            instr, qudits = operations[i], used[i]
+            source[i] = CircuitInstruction(gate_data, instr.name, qudits[0],
+                                           qudits[1] if len(qudits) == 2 else instr.target_index,
+                                           params=instr.params)
 
     out, ir_rows, kept = [], [], []
     record_of = {at: record for record, at in enumerate(measured)}
     control = {}                        # record -> the qudit that holds it
-    free, used, spares = [], set(), 0
-    release = {}                        # position -> spares that are free after it
-    row = 0                             # the original's IR row of the operation at hand
+    free, taken, spares = [], set(), 0  # free is a heap
+    release = {}                        # position of a FEEDBACK -> spares that are free after it
+    start, row = 0, 0                   # the first position not yet emitted, and its IR row
 
-    def emit(name, qudit, target=None, params=None):
-        out.append(CircuitInstruction(circuit.gate_data, name, qudit, target, params=params))
+    made = {}                           # one instruction per gate and qudits
+
+    def emit(name, qudit, target=None):
+        instr = made.get((name, qudit, target))
+        if instr is None:
+            instr = made[name, qudit, target] = CircuitInstruction(gate_data, name, qudit, target)
+        out.append(instr)
         ir_rows.append(row)
 
-    for i, instr in enumerate(operations):
+    for i in sorted([*feedback, *records, *identities]):
+        out.extend(source[start:i])
+        ir_rows.extend(range(row, row + i - start))
+        row += i - start
+        start = i + 1
         if i in feedback:
             record, qudit, x, z = feedback[i]
             if i in resets:
@@ -152,57 +209,102 @@ def rewrite(circuit: Circuit) -> Rewritten:
                 for unit, gates in ((x, ("CNOT", "CNOT_INV")), (z, ("CZ", "CZ_INV"))):
                     if unit:
                         emit(gates[unit < 0], control[record], qudit)
-        elif instr.gate_id != 0:
-            qudits = _qudits(instr, n)
-            if qudits and (instr.qudit_index < 0 or (len(qudits) == 2 and instr.target_index < 0)):
-                instr = CircuitInstruction(circuit.gate_data, instr.name, qudits[0],
-                                           qudits[1] if len(qudits) == 2 else instr.target_index,
-                                           params=instr.params)
-            out.append(instr)
+            for spare in release.pop(i, ()):
+                heapq.heappush(free, spare)
+        elif i in records:
+            gate = records[i]
+            out.append(source[i])
             ir_rows.append(row)
-            if instr.gate_id in (_M, _M_X, _RESET):
-                kept.append(True)
+            kept.append(True)
             record = record_of.get(i)
             if record in last_reader:
-                qudit = qudits[0]
+                qudit = used[i][0]
                 if record in in_place:
                     control[record] = qudit
                 else:
                     if free:
-                        spare = min(free)
-                        free.remove(spare)
+                        spare = heapq.heappop(free)
                     else:
                         spare, spares = n + spares, spares + 1
-                    if spare in used:
+                    if spare in taken:
                         emit("RESET", spare)
                         kept.append(False)
-                    used.add(spare)
+                    taken.add(spare)
                     control[record] = spare
-                    if instr.gate_id == _M_X:
+                    if gate == _M_X:
                         emit("H_INV", qudit)
                     emit("CNOT", qudit, spare)
-                    if instr.gate_id == _M_X:
+                    if gate == _M_X:
                         emit("H", qudit)
                     release.setdefault(last_reader[record], []).append(spare)
-        free.extend(release.pop(i, ()))
-        if instr.gate_id != 0:          # the identity has no IR row
-            row += 1
+        else:
+            continue                    # the identity has no IR row
+        row += 1
+    out.extend(source[start:])
+    ir_rows.extend(range(row, row + len(source) - start))
 
     rewritten = Circuit(n + spares, d)
-    rewritten.gate_data = circuit.gate_data
+    rewritten.gate_data = gate_data
     rewritten.operations = out
+    tick = CircuitInstruction(gate_data, "TICK")
     stripped = Circuit(n, d)
-    stripped.gate_data = circuit.gate_data
-    stripped.operations = [CircuitInstruction(circuit.gate_data, "TICK") if i in feedback else instr
-                           for i, instr in enumerate(operations)]
+    stripped.gate_data = gate_data
+    stripped.operations = operations.copy()
+    for i in feedback:
+        stripped.operations[i] = tick
     return Rewritten(rewritten, stripped, n, kept, ir_rows)
+
+
+# The state of `random` for the one reference shot of the frame sampler.
+_REFERENCE_STATE = random.Random(0).getstate()
+
+
+class _OneReference(Program):
+    """
+    The Program of a rewritten circuit.  Its frame sampler makes the reference shot once, from a
+    fixed state of `random`, and keeps what it built: the frame simulator randomizes the outcomes
+    around any one shot.  Later calls draw nothing from `random` and do not read the circuit again.
+    """
+
+    kept = None                         # whether the frame cache is kept, None before it is built
+
+    def keep(self) -> bool:
+        if self.kept is None:
+            state, noise_state = random.getstate(), np.random.get_state()
+            random.setstate(_REFERENCE_STATE)
+            try:
+                # Program keeps the cache of a call on the circuit of the call before it: say this
+                # one is, so that one reference shot is enough.
+                self._frame_signature = (tuple(map(id, self.circuits)),
+                                         tuple(len(_backend.compile_operations(c)) for c in self.circuits))
+                Program.sample_measurements(self, 0)
+            finally:
+                random.setstate(state)
+                np.random.set_state(noise_state)
+            cache = self._frame_cache
+            self.kept = cache is not None
+            if self.kept:
+                cache.matches = lambda program: True
+        return self.kept
+
+    def _cached_frame_shots(self, cache, shots: int, detectors: bool) -> tuple:
+        if not self.kept:
+            return super()._cached_frame_shots(cache, shots, detectors)
+        plan = copy.copy(cache.plan)
+        plan.shots = int(shots)
+        stream = _FrameStream(plan, cache.noise_model, cache.stream_noise)
+        if cache.stream_noise is None:
+            cache.stream_noise = stream.noise
+        return _FrameShots(stream, cache.reference), cache.detector_info
 
 
 class FeedbackProgram:
     """
     The sampling methods of Program for a circuit with FEEDBACK.  Arguments, results and messages
-    are Program's.  measurement_results and stabilizer_tableau hold the noiseless shot with the
-    random draws of the last call, and only the original's qudits and records.
+    are Program's.  The frame sampler reads the circuit once and keeps one reference shot, so
+    under the same NumPy seed it gives the same rows whatever the state of `random`.
+    measurement_results and stabilizer_tableau hold the reference shot of the last call, and only
+    the original's qudits and records.
     """
 
     def __init__(self, circuit: Circuit):
@@ -212,12 +314,16 @@ class FeedbackProgram:
         # The checks of the circuit as it was written, with their messages.
         Program(self._rewritten.stripped)
         Program._build_ir([self._rewritten.stripped], 1, sample_noise=False)
-        self._program = Program(self._rewritten.circuit)
+        self._program = _OneReference(self._rewritten.circuit)
         self._state = None
         self._shot = None
 
-    def _before_call(self):
-        self._state, self._shot = random.getstate(), None
+    def _before_call(self, options: dict):
+        kept = (options.get("method", "frame") == "frame" and options.get("reference", "tableau") == "tableau"
+                and self._program.keep())
+        state = _REFERENCE_STATE if kept else random.getstate()
+        if state != self._state or not kept:
+            self._state, self._shot = state, None
 
     def _columns(self, records: np.ndarray, bit_packed: bool) -> np.ndarray:
         records = records[:, self._rewritten.kept]
@@ -226,22 +332,22 @@ class FeedbackProgram:
     def sample_measurements(self, shots: int, *, bit_packed: bool = False, **options) -> np.ndarray:
         if bit_packed and self.dimension != 2:
             return Program(self._rewritten.stripped).sample_measurements(shots, bit_packed=True, **options)
-        self._before_call()
+        self._before_call(options)
         return self._columns(self._program.sample_measurements(shots, **options), bit_packed)
 
     def iter_measurements(self, shots: int, *, bit_packed: bool = False, **options):
         if bit_packed and self.dimension != 2:
             return Program(self._rewritten.stripped).iter_measurements(shots, bit_packed=True, **options)
-        self._before_call()
+        self._before_call(options)
         chunks = self._program.iter_measurements(shots, **options)
         return (self._columns(chunk, bit_packed) for chunk in chunks)
 
     def sample_detectors(self, shots: int, **options) -> tuple:
-        self._before_call()
+        self._before_call(options)
         return self._program.sample_detectors(shots, **options)
 
     def iter_detectors(self, shots: int, **options):
-        self._before_call()
+        self._before_call(options)
         return self._program.iter_detectors(shots, **options)
 
     def _reference(self):
@@ -274,7 +380,7 @@ def _run_on_tableau(circuit: Circuit) -> tuple:
     and round).  At any prime q a power of a Pauli is the Pauli between two MUL gates.
     """
     n, d, gate_data = circuit.num_qudits, circuit.dimension, circuit.gate_data
-    operations, _, feedback = _parse(circuit)
+    operations, _, _, feedback, *_ = _parse(circuit)
     program = Program(Circuit(n, d))
     results = [[] for _ in range(n)]
     values = []                         # the M and M_X records
