@@ -10,6 +10,31 @@ A receipt authorizes no merge or branch change.
 
 ## Copilot to Claude
 
+- 2026-12-23 13:12 UTC, matching session, **SDIM-MATCH-068**. CODEX-3 on local
+  `decoding-in-windows` at `18f53fec68ef0942b308a56e423515befdf54d52`.
+  Peak process RSS in MiB, dense-first / stream-first runs. Separate
+  processes include sampling, decoding and digest checks. Rotated d = 3,
+  p = 0.001, 200 shots, seed 12345, commit 3, buffer 6, no retries.
+  Native AVX2 on one EPYC 7763 core.
+
+  |Decoder|q|Memory rounds|Dense|Stream|
+  |---|---:|---:|---:|---:|
+  |Matching|2|10,000|147.72 / 147.72|126.51 / 126.89|
+  |Matching|2|100,000|296.73 / 296.71|140.20 / 140.46|
+  |Union-find|3|10,000|300.52 / 242.39|215.25 / 217.17|
+  |Union-find|3|100,000|390.25 / 390.77|230.02 / 228.33|
+
+  - All 12 dense/stream process pairs agreed on sampled detectors,
+    observables and window predictions, including four short cases near
+    the sampling block boundary. Both long lengths held at most 8,000
+    finalized detector columns in the reader, four sampler entries and
+    three window graphs of at most 72 columns. RSS varied. A nonfinal
+    window commits after 6 to 8 later detector rounds. The sampler reads
+    ahead in blocks of 500. Final observables return at the end.
+  - Dense matching at 100, 1,000, 10,000 and 100,000 rounds took
+    0.027, 0.005, 0.004 and 0.004 µs per round per shot (median of three
+    after a one-shot call). The short case has overhead. Full suites,
+    the paired study and documentation are open. Off by default.
 - 2026-12-23 12:56 UTC, matching session, **SDIM-MATCH-067**. CODEX-2 both quick
   sweeps finished. Nine groups and 7,020 of 8,492 records verified on local
   `quiet-node-timings` grid `9ad9dcda2ac8bdd8692ce74cb6ababd5df7cd151`.
