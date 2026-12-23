@@ -119,7 +119,8 @@ def _matching_tables(decoder, seconds: float) -> bool:
     """
     from shepherd.decoders import pymatching_binarized_qudit_syndromes as matching
 
-    if not (decoder._batch and jit_enabled() and 0 < decoder.num_observables <= 64
+    # The matcher reads the detector bytes as little-endian words.
+    if not (np.little_endian and decoder._batch and jit_enabled() and 0 < decoder.num_observables <= 64
             and hasattr(sdim_native(), "decode_match")):
         return False
     if decoder._certified is None:
@@ -168,6 +169,8 @@ def decode_matching(decoder, detections: np.ndarray, threads: int) -> np.ndarray
         count = past - first
         if block.dtype.itemsize == 1 and block.shape[1] >= 8 * width and block.shape[1] % 8 == 0:
             src = np.ascontiguousarray(block).view(np.uint64)
+            if not src.flags.aligned:       # bytes can start anywhere, the matcher reads words
+                src = src.copy()
         elif block.dtype.itemsize == 1:
             # Bit 0 of each byte is x mod 2, and `keep` clears the bytes past the last node.
             src = np.zeros((count, width), dtype=np.uint64)

@@ -1,6 +1,8 @@
 """Decoding on several threads gives the predictions and the statistics of one thread."""
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 
@@ -205,6 +207,42 @@ def test_threads_really_run_and_ties_reach_pymatching(monkeypatch):
     np.testing.assert_array_equal(decoder._decode_shots_threads(detections, 4), expected)
     assert chunks and chunks[-1] > 1
     assert leftovers and leftovers[-1] > 0
+
+
+@pytest.mark.parametrize("rounds", [1, 2, 3])       # 40, 60 and 80 detectors: with and without whole words
+@pytest.mark.parametrize("offset", [0, 1, 7])
+def test_the_matcher_gets_aligned_words(monkeypatch, offset, rounds):
+    native = sdim_native()
+    if not hasattr(native, "decode_match") or not jit_enabled():
+        pytest.skip("the matcher that runs on the threads needs sdim's native module and numba's JIT")
+    dem = _model(2, rounds=rounds)
+    decoder = Decoder.create("pymatching").compile_decoder_for_dem(dem)
+    rows = _samples(dem, 3000).astype(np.uint8)
+    buffer = np.zeros(rows.size + 16, dtype=np.uint8)
+    start = -buffer.ctypes.data % 8 + offset
+    detections = buffer[start:start + rows.size].reshape(rows.shape)
+    detections[...] = rows
+    expected = decoder.decode_shots(rows)
+    aligned = []
+
+    def match(near, words, *rest):
+        aligned.append(words.flags.aligned and words.flags.c_contiguous)
+        return native.decode_match(near, words, *rest)
+
+    monkeypatch.setattr(threading_, "sdim_native", lambda: SimpleNamespace(decode_match=match))
+    np.testing.assert_array_equal(decoder._decode_shots_threads(detections, 4), expected)
+    assert len(aligned) > 1 and all(aligned)
+    np.testing.assert_array_equal(detections, rows)
+
+
+def test_a_big_endian_host_does_not_use_the_words(monkeypatch):
+    dem = _model(2)
+    detections = _samples(dem, 2000).astype(np.uint8)
+    expected = Decoder.create("pymatching").compile_decoder_for_dem(dem).decode_shots(detections)
+    monkeypatch.setattr(np, "little_endian", False)
+    monkeypatch.setattr(threading_, "_run", lambda *a: pytest.fail("the matcher assumes little-endian words"))
+    decoder = Decoder.create("pymatching").compile_decoder_for_dem(dem)
+    np.testing.assert_array_equal(decoder._decode_shots_threads(detections, 4), expected)
 
 
 def test_small_batches_are_left_to_the_plain_call(monkeypatch):
