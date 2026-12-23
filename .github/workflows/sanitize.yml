@@ -1,7 +1,7 @@
 name: sanitize
 
-# sdim._native built with AddressSanitizer and UndefinedBehaviorSanitizer, the test files of the
-# native code and differential fuzzers (benchmarks/sanitize/ci.sh). It is not part of tests.yml,
+# sdim._native built with AddressSanitizer and UndefinedBehaviorSanitizer, the test files of sdim
+# and shepherd and differential fuzzers (benchmarks/sanitize/ci.sh). It is not part of tests.yml,
 # whose jobs must all pass before publish.yml uploads, so a failure here shows on the commit and
 # blocks no release.
 on:

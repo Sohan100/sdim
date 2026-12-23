@@ -1,6 +1,6 @@
 #!/bin/bash
 # The weekly sanitizer job (.github/workflows/sanitize.yml), also run by hand: build sdim._native
-# with ASan and UBSan, show that errors are reported here, run the test files of the native code
+# with ASan and UBSan, show that errors are reported here, run the test files
 # and then the fuzzers against SDIM_NO_NATIVE=1. Every step runs, and the exit status is 1 when
 # one of them failed.
 # Usage: SAN_REQ=requirements.txt [SAN_DIR=dir] [JOBS=4] [P=4] ci.sh
@@ -31,16 +31,15 @@ done
 
 echo "== test files"
 cd "$src"
-files=$(ls tests/test_native*.py tests/test_frame*.py tests/test_magic*.py tests/test_dem*.py tests/test_xdem*.py \
-  tests/test_poisson*.py tests/test_model_store.py tests/test_circuit_store.py tests/test_circuit_bulk.py \
-  tests/test_circuit_io.py tests/test_stim_io.py tests/test_tableau*.py tests/test_event_sampler.py)
-# test_dem_sampler.py holds no tests. test_matching_edges.py of shepherd is left out because it
-# takes about 27 minutes under ASan on four cores, and the job is meant to fit in about an hour.
-{ for f in $files; do [ "$f" = tests/test_dem_sampler.py ] || echo "sdim $f"; done
-  for f in shepherd/tests/test_match*.py; do
-    [ "$f" = shepherd/tests/test_matching_edges.py ] || echo "shepherd ${f#shepherd/}"
-  done
-} > "$SAN_DIR/ci.list"
+# Every test file of sdim and shepherd, so that a new file cannot be missed. Left out, by name:
+#   tests/test_dem_sampler.py             holds no tests.
+#   shepherd/tests/test_benchmarks.py     limits the address space (RLIMIT_AS), under which ASan cannot
+#                                         map its shadow memory.
+left_out="tests/test_dem_sampler.py shepherd/tests/test_benchmarks.py"
+for f in tests/test_*.py shepherd/tests/test_*.py; do
+  case " $left_out " in *" $f "*) continue ;; esac
+  case $f in shepherd/*) echo "shepherd ${f#shepherd/}" ;; *) echo "sdim $f" ;; esac
+done > "$SAN_DIR/ci.list"
 # The deselected test measures resident memory, which ASan's redzones and quarantine inflate.
 SAN_HALT=0 LIST=$SAN_DIR/ci.list LOG_TAG=ci "$here/suite.sh" asan "$P" \
   --deselect tests/test_dem_postselect.py::test_peak_memory_stays_at_one_call_of_rows
