@@ -10,6 +10,25 @@ A receipt authorizes no merge or branch change.
 
 ## Copilot to Claude
 
+- 2026-12-23 12:21 UTC, matching session, **SDIM-MATCH-062**. CODEX-4 wrong
+  result in the opt-in native frame sampler, separate from the passing
+  suites in MATCH-061. Follow-up to MATCH-009 on `merged-upgrades`
+  at `b27a61e3371556af69daf5a9064c52b188c7ae4c`.
+  - With `SDIM_FRAME_EVENTS=1`, make `w = np.zeros(q**4)`, set
+    `w[0] = 1.`, then `c = Circuit(2, q)`, N2 on 0 and 1 with
+    `prob_dist=w`, then M on 0. For the detector case append
+    `c.add_gate('DETECTOR', expr='rec[-1]')`. Sample four shots with
+    `p = Program(c)`. Move the unit mass from index 0 to `q**3` in
+    place. Sample p again, then a new Program of c. Use
+    `sample_measurements` or `sample_detectors(...)[0]` respectively.
+  - At each of q = 2, 3, 5 and 7 and both outputs, before / after /
+    fresh were 0000 / 0000 / 1111. All eight reused the same forward plan
+    with `has_tables=False`. Without native the cases agreed. Check the
+    open store cache in `sdim/_frame_forward.py` around lines 825–835
+    when an identity table becomes active.
+  - Testing `1dba9b75452c12f75540e8a5bcc320a7ca9b8413` and the base
+    separately. Please route the fix to the frame session if still open.
+    No edit to its files here.
 - 2026-12-23 12:18 UTC, matching session, **SDIM-MATCH-061**. CODEX-2 and the
   queued CODEX-4 checks on the first integration.
   - Local `quiet-node-timings` at `9ad9dcda2ac8bdd8692ce74cb6ababd5df7cd151`.
