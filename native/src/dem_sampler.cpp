@@ -5,6 +5,7 @@
 #include "compile.hpp"
 #include "dem_walk.hpp"
 #include "dem_chain.hpp"
+#include "frame_small.hpp"
 #include "numpy_out.hpp"
 
 #include <nanobind/ndarray.h>
@@ -516,16 +517,12 @@ struct SeedMixer {
     }
 };
 
-// The (seed, gamma) of sdim.dem._stream_key for np.random.SeedSequence(seed) with an int seed in
-// [0, 2**64): its pool as numpy's SeedSequence mixes it (mix_entropy with the default pool of four
-// words and no spawn key), the entropy being the seed's 32-bit words, low first ([0] for 0).
-bool stream_key(PyObject* value, uint64_t& start_out, uint64_t& gamma_out) {
-    if (!PyLong_CheckExact(value)) return false;
-    const unsigned long long x = PyLong_AsUnsignedLongLong(value);
-    if (x == static_cast<unsigned long long>(-1) && PyErr_Occurred()) {
-        PyErr_Clear();
-        return false;
-    }
+}  // namespace
+
+// The (seed, gamma) of sdim.dem._stream_key for np.random.SeedSequence(x): its pool as numpy's SeedSequence mixes it
+// (mix_entropy with the default pool of four words and no spawn key), the entropy being the seed's 32-bit words, low first
+// ([0] for 0).
+void stream_key_of(uint64_t x, uint64_t& start_out, uint64_t& gamma_out) {
     uint32_t entropy[2] = {static_cast<uint32_t>(x), static_cast<uint32_t>(x >> 32)};
     const size_t n = entropy[1] != 0 ? 2 : 1;
     SeedMixer mixer;
@@ -541,6 +538,19 @@ bool stream_key(PyObject* value, uint64_t& start_out, uint64_t& gamma_out) {
     if (changes < 24) gamma ^= 0xAAAAAAAAAAAAAAAAull;
     start_out = start;
     gamma_out = gamma;
+}
+
+namespace {
+
+// The same for a Python int, or false for one outside [0, 2**64) and for any other object.
+bool stream_key(PyObject* value, uint64_t& start_out, uint64_t& gamma_out) {
+    if (!PyLong_CheckExact(value)) return false;
+    const unsigned long long x = PyLong_AsUnsignedLongLong(value);
+    if (x == static_cast<unsigned long long>(-1) && PyErr_Occurred()) {
+        PyErr_Clear();
+        return false;
+    }
+    stream_key_of(x, start_out, gamma_out);
     return true;
 }
 
