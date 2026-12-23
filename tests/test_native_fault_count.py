@@ -3,6 +3,7 @@ The native fault-count and replay kernels give what the numba ones give, bit for
 sdim._native the first calls of these routes do not load numba.
 """
 import dataclasses
+import hashlib
 import os
 import subprocess
 import sys
@@ -143,3 +144,35 @@ def test_a_group_table_larger_than_a_small_array():
     model = DetectorErrorModel(5, 4, 0, [ErrorMechanism(0.001 + 1e-7 * i, [{i % 4: 1}], "") for i in range(3000)])
     for k in (100, 300):
         _same(*_both(lambda: tuple(model.compile_sampler(seed=1).sample_with_fault_count(k, 300))))
+
+
+def test_the_values_are_the_same_on_every_platform(monkeypatch):
+    """The hash was taken on x86-64 Linux, and sdim without these kernels gives it too."""
+    digest = hashlib.sha256()
+
+    def add(x):
+        if isinstance(x, (tuple, list)):
+            for y in x:
+                add(y)
+        elif isinstance(x, np.ndarray):
+            digest.update(x.dtype.str.encode())
+            digest.update(repr(x.shape).encode())
+            digest.update(x.tobytes())
+        else:
+            digest.update(repr(x).encode())
+
+    for name in PROBABILITIES:
+        for q in (2, 3, 5, 7, 65537, 2147483629):
+            model = _model(q, PROBABILITIES[name], table=True)
+            add(tuple(model.fault_count_distribution(kmax=8)))
+            for branch in (None, "rejection", "groups", "poisson", "listed"):
+                monkeypatch.setattr(fault_count, "_FORCE_BRANCH", branch)
+                for k in (0, 1, 3, 7):
+                    try:
+                        sampler = model.compile_sampler(seed=11)
+                        add(tuple(sampler.sample_with_fault_count(k, 300, return_fired=True)))
+                        add(tuple(sampler.sample_with_fault_count(k, 3)))
+                    except ValueError as error:
+                        add(type(error).__name__ + str(error))
+            monkeypatch.setattr(fault_count, "_FORCE_BRANCH", None)
+    assert digest.hexdigest() == "db8ac2057ebd292ed26f6f6933011a6910f03fb37ce9fcba3c8d9dd98fdc38b4"

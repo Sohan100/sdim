@@ -275,22 +275,6 @@ bool StoreWriter::row(std::int64_t head, std::int32_t gate, const std::int64_t* 
     return put(row, qudits, targets, n);
 }
 
-// The slot of one of the last rows with this head and gate for which holds(slot) is true, or -1. It looks at
-// four such rows at most, among the last 64 rows.
-template <class Holds>
-std::int64_t StoreWriter::recent_slot(std::int64_t head, std::int32_t gate, Holds holds) const {
-    PyObject* buffer = store_slot(store_, store_slots.rows);
-    const auto* rows = reinterpret_cast<const StoreRow*>(PyByteArray_AS_STRING(buffer));
-    const std::int64_t count = PyByteArray_GET_SIZE(buffer) / static_cast<Py_ssize_t>(sizeof(StoreRow));
-    const std::int64_t stop = std::max<std::int64_t>(count - 64, 0);
-    for (std::int64_t i = count, tried = 0; i-- > stop && tried < 4;) {
-        if (rows[i].gate != gate || rows[i].head != head || rows[i].param < 0) continue;
-        if (holds(rows[i].param)) return rows[i].param;
-        ++tried;
-    }
-    return -1;
-}
-
 bool StoreWriter::append_rows(StoreRow* made, std::int64_t n, const std::int64_t* qudits, const std::int64_t* targets,
                               std::int64_t operands) {
     if (n <= 0) return true;
@@ -329,6 +313,22 @@ bool StoreWriter::line_row(std::int64_t head, std::int32_t gate, const std::int6
     const StoreRow row{gate, static_cast<std::int32_t>(head), 0, param,
                        kHasQudits | (targets ? kHasTargets : 0) | (n > 1 || table ? kOwnValues : 0), 0};
     return put(row, qudits, targets, n);
+}
+
+// The slot of one of the last rows with this head and gate for which holds(slot) is true, or -1. It looks at
+// four such rows at most, among the last 64 rows.
+template <class Holds>
+std::int64_t StoreWriter::recent_slot(std::int64_t head, std::int32_t gate, Holds holds) const {
+    PyObject* buffer = store_slot(store_, store_slots.rows);
+    const auto* rows = reinterpret_cast<const StoreRow*>(PyByteArray_AS_STRING(buffer));
+    const std::int64_t count = PyByteArray_GET_SIZE(buffer) / static_cast<Py_ssize_t>(sizeof(StoreRow));
+    const std::int64_t stop = std::max<std::int64_t>(count - 64, 0);
+    for (std::int64_t i = count, tried = 0; i-- > stop && tried < 4;) {
+        if (rows[i].gate != gate || rows[i].head != head || rows[i].param < 0) continue;
+        if (holds(rows[i].param)) return rows[i].param;
+        ++tried;
+    }
+    return -1;
 }
 
 bool StoreWriter::call(PyObject* gate_data, PyObject* id, std::int32_t gate, PyObject* name, PyObject* given,

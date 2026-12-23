@@ -483,7 +483,7 @@ def test_without_the_jit_the_rows_are_the_same(tmp_path):
     out = tmp_path / "rows.npz"
     env = dict(os.environ)
     env["NUMBA_DISABLE_JIT"] = "1"
-    env["PYTHONPATH"] = os.pathsep.join([os.path.dirname(_TESTS_DIR)] + [p for p in [env.get("PYTHONPATH")] if p])
+    env["PYTHONPATH"] = os.pathsep.join([p for p in [env.get("PYTHONPATH")] if p] + [os.path.dirname(_TESTS_DIR)])
     script = ("import sys, warnings\n"
               "import numpy as np\n"
               "warnings.simplefilter('error')\n"
