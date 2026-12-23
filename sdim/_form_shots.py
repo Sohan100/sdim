@@ -23,8 +23,10 @@ import numpy as np
 from . import _backend
 from . import _frame_forward as frame
 from . import _measurement_records as records
+from ._pauli_run import _operations
 from ._primes import isprime
 from ._symbol_run import SymbolRun, _digit_words, circuit_arrays
+from .circuit import operations_of
 
 # The run keeps up to one number for each qudit and record.  This is the most that they may take, in bytes.  The most
 # terms are those of the relations, _MOST_TERMS in sdim._measurement_records, and take 12 bytes each.
@@ -81,9 +83,9 @@ class _Quiet:
 class FormPlan(records.RecordPlan):
     """A RecordPlan whose relations are forms."""
 
-    def __init__(self, n: int, q: int, arrays: tuple, run: SymbolRun):
+    def __init__(self, n: int, q: int, arrays: tuple, run: SymbolRun, tables: list | None):
         *relations, constants = as_relations(run)
-        super().__init__(n, q, _Quiet(n, q, arrays, run.num_records), tuple(relations), constants, [])
+        super().__init__(n, q, _Quiet(n, q, arrays, run.num_records), tuple(relations), constants, tables)
 
 
 def as_relations(run: SymbolRun) -> tuple:
@@ -129,10 +131,16 @@ def _joined(circuits: list, q: int) -> tuple | None:
     return tuple(np.concatenate(columns) for columns in zip(*parts))
 
 
+def _scalar_can_change(circuit) -> bool:
+    _, gates, _, _, params = _operations(circuit)
+    return any(frame._can_change(params(int(row))) for row in np.flatnonzero(gates == _MUL))
+
+
 def form_plan(circuits: list, n: int, q: int, short: bool = False) -> FormPlan | None:
     """
     The plan of circuits run one after the other on n qudits in |0>, from their forms, or None if they don't serve
-    the circuits: at composite q, with noise, or above the limits, which are lower with short=True.  The answer does not depend on the extension.
+    the circuits: at composite q, with noise, or above the limits, which are lower with short=True.  The answer does
+    not depend on the extension.
     """
     from .program import _check_simulation
 
@@ -157,15 +165,21 @@ def form_plan(circuits: list, n: int, q: int, short: bool = False) -> FormPlan |
         return None
     if ((gates == 19) | (gates == 20)).any():
         _check_simulation(circuits)
-    return FormPlan(n, q, tuple(part.copy() for part in arrays[:5]), run)
+    # The owner of an array with one number could change the scalar of a MUL in place.
+    tables = None if (gates == _MUL).any() and any(map(_scalar_can_change, circuits)) else []
+    return FormPlan(n, q, tuple(part.copy() for part in arrays[:5]), run, tables)
 
 
 def first_plan(circuits: list, n: int, q: int) -> records.RecordPlan | None:
     """The plan of circuits in |0>, or None for those that neither forms nor relations serve."""
     size = 0
     for circuit in circuits:
-        operations = circuit.__dict__.get("operations")
-        size += operations.count() if _backend.is_store(operations) else len(circuit.operations)
+        operations = operations_of(circuit)
+        if _backend.is_store(operations):
+            with operations:
+                size += operations.count()
+        else:
+            size += len(circuit.operations)
     small = size < _SMALL[q > 2] and n <= _FEW_QUDITS
     return (None if small else form_plan(circuits, n, q, short=True)) or records.plan_of(circuits, n, q) \
         or form_plan(circuits, n, q)

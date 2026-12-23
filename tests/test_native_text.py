@@ -278,5 +278,5 @@ print("done")
 def test_a_failed_allocation_does_not_end_the_process():
     # Every allocation of the two writers fails once. In a new process, which a null name would end.
     pytest.importorskip("_testcapi")
-    done = subprocess.run([sys.executable, "-c", _FAILED_ALLOCATIONS], capture_output=True, text=True)
+    done = subprocess.run([sys.executable, "-P", "-c", _FAILED_ALLOCATIONS], capture_output=True, text=True)
     assert (done.returncode, done.stdout.strip()) == (0, "done"), done.stderr

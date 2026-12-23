@@ -2,7 +2,7 @@
 
 Part of the [sdim documentation](../README.md).
 
-This page has the theory and the random streams of a sampler that draws noise events directly. `sdim/_poisson_rates.py` holds the rates, `sdim/_poisson_tables.py` the tables and `sdim/_poisson_plan.py` every constant of the rules. `tests/_poisson_reference.py` is the whole sampler in plain Python. No public sampler uses it yet, so seeded output is what it was.
+This page has the theory and the random streams of a sampler that draws noise events directly. `sdim/_poisson_rates.py` holds the rates, `sdim/_poisson_tables.py` the tables and `sdim/_poisson_plan.py` every constant of the rules. `tests/_poisson_reference.py` is the whole sampler in plain Python. The DEM samplers draw from it with `SDIM_DEM_EVENTS=1` (`sdim/_dem_event_sampler.py`). Without the switch their seeded output is what it was. The option is experimental, and its seeded rows can change in any release.
 
 Today's samplers ask of every mechanism in which shots it fires. The event sampler takes a block of many mechanisms and a tile of many shots together. It draws how many events fall into the block and tile, and then the mechanism and the shot of each event. The cost follows the number of events. It does not depend on q, or on how many different probabilities the model has.
 
@@ -83,7 +83,7 @@ Rates are integers in units of $2^{-128}$, as above. A block has sources $0 .. k
 
 **Count table.** It belongs to a mean $M = T\Lambda$, an exact integer in the same units. Let $c_n = \lfloor 2^{64} \, \mathrm{Prob}(\mathrm{Poisson}(M) \le n) \rfloor$. Let $n_0$ be the first $n$ with $c_n > 0$, and $n_1$ the first with $c_n = 2^{64} - 1$. The table is $n_0$ and the list $c_{n_0}, \dots, c_{n_1}$. A word $u$ gives the count $n_0 + \#\{n : c_n \le u\}$. Every probability is within $2^{-64}$ of the Poisson one.
 
-**A count without its table.** A call for a few shots can find $N$ from a sum in doubles. Let $m = \lfloor M \rfloor$ and $t_n = \mathrm{Prob}(N = n) / \mathrm{Prob}(N = m)$, so $t_m = 1$. The program makes $t_n$ from its neighbour on both sides of $m$, up to the first term below $2^{-60}$, and gives up if a side needs more than 2,500 steps. Let $S$ be the sum of all exact terms and $S_n$ that of the terms up to $n$, so $\mathrm{Prob}(N \le n) = S_n / S$. The program compares sums $\hat S_n$ with $\hat x$, its value of $u \hat S / 2^{64}$. It takes $n$ only if $\hat S_n - \hat x$ and, for $n > 0$, $\hat x - \hat S_{n-1}$ are both above $10^{-10} \hat S$. Otherwise the count table decides.
+**A count without its table.** A call for a few shots, or for the first few tiles, can find $N$ from a sum in doubles. Let $m = \lfloor M \rfloor$ and $t_n = \mathrm{Prob}(N = n) / \mathrm{Prob}(N = m)$, so $t_m = 1$. The program makes $t_n$ from its neighbour on both sides of $m$, up to the first term below $2^{-60}$, and gives up if a side needs more than 2,500 steps. Let $S$ be the sum of all exact terms and $S_n$ that of the terms up to $n$, so $\mathrm{Prob}(N \le n) = S_n / S$. The program compares sums $\hat S_n$ with $\hat x$, its value of $u \hat S / 2^{64}$. It takes $n$ only if $\hat S_n - \hat x$ and, for $n > 0$, $\hat x - \hat S_{n-1}$ are both above $10^{-10} \hat S$. Otherwise the count table decides.
 
 **Lemma 1a.** A number that the program takes is the one of the count table, for any rounding of the single operations, and with or without fused multiply-add.
 
@@ -117,8 +117,10 @@ These rules fix every random bit. A row depends on the model, the seed and the n
 
 - as dense, sparse and bit-packed rows, and in every `dtype`,
 - for every `chunk_size`, every number of threads and every way to split the shots over calls,
-- with and without `return_fired`, and with and without post-selection, which only leaves rows out,
+- with and without post-selection, which only leaves rows out,
 - on every instruction set, and in compiled C++, numba and plain Python.
+
+Lists of fired mechanisms are the exception. The events do not give them yet. A call with `return_fired` for the shots $a$ to $b$ of a stream returns the rows and lists that the default sampler has for its shots $a$ to $b$, and the stream moves on by as many shots. So its rows differ from those of the same call without `return_fired`. They still do not depend on how the shots are split over calls.
 
 ### 1. Tiles
 

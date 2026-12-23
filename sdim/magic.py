@@ -221,7 +221,7 @@ from ._random import unread_draws
 from . import _magic_qubit
 from ._magic_gates import DECOMPOSITIONS, decompose
 from .gatedata import signed_t_weight, t_phase_order
-from .circuit import Circuit, CircuitInstruction
+from .circuit import Circuit, CircuitInstruction, operations_of
 from .dem import (_CODE_TABLE, _LINE_BATCH, _M, _M_X, _MUL, _N1, _N2, _NO_TABLES, _PROBE_COUNT, _PROBE_KIND_FLAT,
                   _PROBE_QUDIT_FLAT, _RESET, _SAMPLE_CHUNK,
                   _SURROGATE_PAIR, _TWO_QUDIT_FRAME_GATES, DetectorErrorModel, ErrorMechanism, GeneratorLineModel, PauliTable,
@@ -424,6 +424,14 @@ class MagicAnalysis:
         """
         report = getattr(self._sweep, "merge_report", None)
         return report.folded if report is not None else ()
+
+    @property
+    def dropped_gates(self) -> tuple:
+        """
+        The instruction indices of the T gates that change no law and were left out (section 17.9 of
+        `MAGIC.md`), in circuit order. Empty without `drop_gates=True`.
+        """
+        return tuple(getattr(self._sweep, "dropped_gates", ()))
 
     def img(self, g: int) -> dict:
         """
@@ -632,7 +640,8 @@ def _parse_store(circuit: Circuit, d: int, n_qudits: int):
 
 def _store_arguments(circuit: Circuit, d: int, n_qudits: int):
     """The arguments of magic_store for a circuit, or None if it does not hold its gates in flat arrays."""
-    operations = getattr(circuit, "__dict__", {}).get("operations")
+    # The list, not the store, when another circuit has handed out instructions that this one shares.
+    operations = operations_of(circuit) if isinstance(circuit, Circuit) else None
     if not is_store(operations) or type(circuit.dimension) is not int or type(n_qudits) is not int:
         return None
     if not 0 < n_qudits < 2 ** 31:
@@ -857,6 +866,7 @@ class _Sweep:
          self.noise_rows, self.num_detectors, self.num_observables, targets, det_labels, obs_labels) = self.written
         n_axes = len(t_sign)
         self.merge_report = None
+        self.dropped_gates = ()  # instructions of the T gates that `_analyze` left out
         if merge:
             # Runs of T gates about one axis whose net weight is Clifford become that Clifford gate
             # (section 17 of the note). Called only when the gates as written do not commute.
@@ -1970,7 +1980,7 @@ def _determinism(d, lam, n_real, n_cols, axis_sign, b, c, img_ptr, img_tgt, img_
     return random, reference
 
 
-def analyze(circuit: Circuit, *, compress: bool = True) -> MagicAnalysis:
+def analyze(circuit: Circuit, *, compress: bool = True, drop_gates: bool = False) -> MagicAnalysis:
     """
     Analyzes a Clifford+T circuit and builds its sparse extended detector error model.
 
@@ -1998,6 +2008,9 @@ def analyze(circuit: Circuit, *, compress: bool = True) -> MagicAnalysis:
         compress (bool): Restrict the gauge rows to a column basis (section 5.5 of `MAGIC.md`).
             With False every gauge event with a non-empty column is a gauge column. The law and
             the determinism test are the same either way. Defaults to True.
+        drop_gates (bool): Leave out the T gates that change no law of the detectors and observables first
+            (section 17.9 of `MAGIC.md`). Some circuits that are refused otherwise are accepted then.
+            `MagicAnalysis.dropped_gates` names the gates. Defaults to False.
 
     Returns:
         MagicAnalysis: The model of the accepted circuit.
@@ -2017,7 +2030,7 @@ def analyze(circuit: Circuit, *, compress: bool = True) -> MagicAnalysis:
         TypeError: If `circuit` is not a `Circuit`.
     """
     with _gc_paused():
-        return _analyze(circuit, compress)
+        return _analyze(circuit, compress, drop=bool(drop_gates))
 
 
 def _gauge_rows(sweep: _Sweep, events, ptr, tgt, val, rep, gauge_end: int, compress: bool, n_real: int) -> tuple:
@@ -2091,6 +2104,62 @@ def _gauge_rows(sweep: _Sweep, events, ptr, tgt, val, rep, gauge_end: int, compr
             gauge_qudit.astype(np.int64))
 
 
+def _droppable(sweep: _Sweep) -> np.ndarray:
+    """
+    The axes of a sweep whose gates change no law (section 17.9 of the note), as a mask.
+
+    A gate goes when its axis is a stabilizer of the start state, records included, and commutes with every
+    earlier gate that stays, or when its axis commutes with every detector and observable and with every later
+    gate that stays. This repeats until no gate goes.
+    """
+    n_axes, n_qudits, gid = sweep.num_axes, sweep.num_qudits, sweep.gid
+    n_real = sweep.num_detectors + sweep.num_observables
+    events = np.flatnonzero((gid == _M) | (gid == _M_X) | (gid == _RESET))
+    probe_op = np.concatenate((sweep.axis_op, np.full(n_qudits, -1, dtype=np.int64), events))
+    probe_qudit = np.concatenate((sweep.axis_qudit, np.arange(n_qudits, dtype=np.int64), sweep.qa[events]))
+    probe_kind = np.concatenate((np.ones(n_axes + n_qudits, dtype=np.int64),
+                                 np.where(gid[events] == _M_X, 0, 1).astype(np.int64)))
+    if sweep.dimension == 2:
+        ptr, tgt = _magic_qubit.run_sweep(sweep, probe_op, probe_qudit, probe_kind, np.zeros_like(probe_op))[:2]
+    else:
+        ptr, tgt = sweep.run(probe_op, probe_qudit, probe_kind)[:2]
+    end = int(ptr[n_axes])
+    moved = np.zeros(n_axes, dtype=bool)  # by a stabilizer of the start state or the outcome of a record
+    moved[tgt[end:][tgt[end:] >= n_real] - n_real] = True
+    row = np.repeat(np.arange(n_axes), np.diff(ptr[:n_axes + 1]))
+    seen = np.zeros(n_axes, dtype=bool)
+    seen[row[tgt[:end] < n_real]] = True
+    clash = tgt[:end] >= n_real
+    first, second = row[clash], tgt[:end][clash] - n_real
+    gone = np.zeros(n_axes, dtype=bool)
+    while True:
+        before, after = np.zeros(n_axes, dtype=bool), np.zeros(n_axes, dtype=bool)
+        before[second], after[first] = True, True
+        more = ~gone & (~(moved | before) | ~(seen | after))
+        if not more.any():
+            return gone
+        gone |= more
+        stay = ~(gone[first] | gone[second])
+        first, second = first[stay], second[stay]
+
+
+def _without_gates(sweep: _Sweep, gone: np.ndarray) -> tuple:
+    """The op list of a sweep without the T gates of the axes `gone`, in the form of `_Sweep._parse`."""
+    from ._magic_merge import _t_parents
+    keep = np.ones(len(sweep.gid), dtype=bool)
+    keep[sweep.axis_op[gone]] = False
+    ahead = np.concatenate(([0], np.cumsum(~keep)))  # the removed ops before each place
+    noise = [(index, place - int(ahead[place]), ir) for index, place, ir in np.asarray(
+        sweep.noise, dtype=np.int64).reshape(-1, 3).tolist()]
+    stay = np.flatnonzero(~gone)
+    targets, det_labels, obs_labels = sweep.written[17:]
+    ops = [a[keep] for a in (sweep.gid, sweep.qa, sweep.qb, sweep.mul_a, sweep.mul_inv, sweep.instruction)]
+    return (sweep.dimension, sweep.num_qudits, *ops,
+            sweep.axis_qudit[stay].tolist(), sweep.axis_sign[stay].tolist(), sweep.axis_instruction[stay].tolist(),
+            [sweep.axis_source[g] for g in stay], list(_t_parents(ops[0], ops[1])), noise, sweep.noise_rows, sweep.num_detectors,
+            sweep.num_observables, targets, det_labels, obs_labels)
+
+
 def _refuse_noncommuting(circuit: Circuit, sweep: _Sweep, ptr, tgt, n_real: int, n_axes: int, e: int):
     """Raises the refusal of a circuit whose axes do not commute after merging (section 17 of the note)."""
     report = sweep.merge_report
@@ -2147,7 +2216,7 @@ def _analysis_of(sweep: _Sweep, phase, img: tuple, zeta_kappa, target_phase, ref
 
 def _analyze(circuit: Circuit, compress: bool, check: bool = True, noise: bool = False, chains: bool = True,
              merge: bool | None = False, fires=frozenset(), across=frozenset(), frame=None,
-             written: tuple | None = None):
+             written: tuple | None = None, drop: bool = False):
     """
     `analyze` without the garbage collector pause. With `check=False` a circuit with random
     detectors or observables is not refused: its objects are returned, with c_j in place of
@@ -2167,8 +2236,21 @@ def _analyze(circuit: Circuit, compress: bool, check: bool = True, noise: bool =
     instruction indices of noise gates that keep two gates apart whatever their probability. The T
     gates at the instructions `across` merge across them all the same, and with a `frame` only where that
     input frame commutes with their axis (section 24.8).
+
+    With `drop=True` the T gates that change no law of the detectors and observables are left out
+    first, and again after merging (section 17.9 of the note).
     """
     sweep = _Sweep(circuit, merge=bool(merge), fires=fires, across=across, frame=frame, written=written)
+    if drop and sweep.num_axes:
+        gone = _droppable(sweep)
+        if gone.any():
+            found = _analyze(circuit, compress, check, noise, chains, merge, fires, across, frame,
+                             _without_gates(sweep, gone), True)
+            last, report = (found[0] if noise else found)._sweep, sweep.merge_report
+            last.dropped_gates = sorted(set(sweep.axis_instruction[gone].tolist()) | set(last.dropped_gates))
+            if report is not None:
+                last.merge_report = last.merge_report._replace(folded=report.folded + last.merge_report.folded)
+            return found
     parsed = _read_noise(circuit, sweep) if noise else None
     d = sweep.dimension
     n_qudits = sweep.num_qudits
@@ -2213,7 +2295,7 @@ def _analyze(circuit: Circuit, compress: bool, check: bool = True, noise: bool =
     if len(clash):
         if merge is False:
             return _analyze(circuit, compress, check, noise, chains, merge=True, fires=fires, across=across,
-                            frame=frame, written=sweep.written)
+                            frame=frame, written=sweep.written, drop=drop)
         _refuse_noncommuting(circuit, sweep, ptr, tgt, n_real, n_axes, int(clash[0]))
     img_ptr = ptr[:n_axes + 1].copy()
     img_tgt = tgt[:end].copy()
@@ -3549,7 +3631,7 @@ def _native_model(circuit: Circuit, compress: bool, merge: bool) -> tuple:
             is then the `_Sweep._parse` of the circuit, or None, and `clash` says that two of its T gates do not
             commute as written, so that `_analyze` can start with `merge=True`.
     """
-    if not isinstance(circuit, Circuit) or not is_store(circuit.__dict__.get("operations")):
+    if not isinstance(circuit, Circuit) or not is_store(operations_of(circuit)):
         return None, None, False
     d, n_qudits = getattr(circuit, "dimension", None), getattr(circuit, "num_qudits", None)
     if type(d) is not int:
@@ -3575,7 +3657,7 @@ def _native_model(circuit: Circuit, compress: bool, merge: bool) -> tuple:
     return _model_of(analysis, merge, arrays, [], faults), written, False
 
 
-def model(circuit: Circuit, *, merge: bool = True, compress: bool = True) -> MagicModel:
+def model(circuit: Circuit, *, merge: bool = True, compress: bool = True, drop_gates: bool = False) -> MagicModel:
     """
     Builds the extended detector error model of a noisy Clifford+T circuit.
 
@@ -3603,6 +3685,8 @@ def model(circuit: Circuit, *, merge: bool = True, compress: bool = True) -> Mag
             as `DetectorErrorModel.merge_lines` does for detector error models. The law of a
             fault set depends on the summed rows only, so this is exact. Defaults to True.
         compress (bool): As in `analyze`. Defaults to True.
+        drop_gates (bool): As in `analyze`. The law of every fault set is the same. The sampled rows of a
+            seed can differ from those of the model with all gates. Defaults to False.
 
     Returns:
         MagicModel: The model.
@@ -3617,10 +3701,10 @@ def model(circuit: Circuit, *, merge: bool = True, compress: bool = True) -> Mag
         TypeError: If `circuit` is not a `Circuit`.
     """
     with _gc_paused():
-        made, written, clash = _native_model(circuit, compress, merge)
+        made, written, clash = (None, None, False) if drop_gates else _native_model(circuit, compress, merge)
         if made is not None:
             return made
-        analysis, faults = _analyze(circuit, compress, noise=True, merge=clash, written=written)
+        analysis, faults = _analyze(circuit, compress, noise=True, merge=clash, written=written, drop=bool(drop_gates))
         return _build_model(analysis, faults, merge)
 
 
@@ -3870,7 +3954,9 @@ class MagicDetectorErrorModel(_FaultTable):
             self.axis_parent = np.full(len(self.axis_sign), -1, dtype=np.int64)
         self.axis_parent = _int_array(self.axis_parent, "axis_parent")
         self.tables = list(self.tables)
-        if not _native_stage("magic_check_model", d, self.num_targets, self.num_gauge_columns, _weight_modulus(d),
+        # Counts outside int64 are left to the Python code.
+        fits = max(self.num_targets, self.num_gauge_columns) < 2 ** 63
+        if not fits or not _native_stage("magic_check_model", d, self.num_targets, self.num_gauge_columns, _weight_modulus(d),
                              self.axis_sign, self.axis_phase, self.axis_parent, *self._csr("img", "kappa"), probability,
                              self.table_index, len(self.tables), self.generator_ptr, *self._csr("f", "tau")):
             self._check_arrays()
@@ -4136,7 +4222,7 @@ class MagicDetectorErrorModel(_FaultTable):
         arrays = (self.axis_sign, self.axis_phase, self.axis_parent)
         if not (_plain_int64(*arrays, self.table_index, self.generator_ptr, *itertools.chain(*rows))
                 and type(self.probability) is np.ndarray and self.probability.dtype == np.float64
-                and type(self.sources) is list):
+                and type(self.sources) is list and self.num_targets < 2 ** 63):
             return None
         kinds = {w: _weight_name(w, self.dimension) for w in set(self.axis_sign.tolist())}
         return _native_stage("magic_text", self.num_detectors, self.num_targets, *arrays, *rows[:2], kinds,
@@ -4841,6 +4927,7 @@ class MagicSampler:
         self._kept = None
         self._lanes = None
         self._shots = None  # the MagicShotWalk, False when there is none
+        self._free_shots = None  # that of masked draws from a large model without axes at q = 2, False when there is none
         self._has_mechanisms = model.num_mechanisms > 0
         self._generator_ptr = model.generator_ptr
         seed = seed if isinstance(seed, np.random.SeedSequence) else np.random.SeedSequence(seed)
@@ -5019,9 +5106,11 @@ class MagicSampler:
         early_needed = counts and mask is not None and len(mask) > 0
         fired = return_fired or return_coins or early_needed
         a = self._arrays
-        packed = (bit_packed and not fired and mask is None and not append_observables
-                  and threads is None and shots >= _SAMPLE_CHUNK
-                  and _native_magic_walk(a.axes, a.walk[0], a.walk[1], a.walk[4]) is not None)
+        packed = (bit_packed and not fired and mask is None and not append_observables and shots >= _SAMPLE_CHUNK
+                  and _native_magic_walk(a.axes, a.walk[0], a.walk[1], a.walk[4]) is not None
+                  # With `threads` only the plan writes packed rows. Once made it stays.
+                  and (threads is None or self._has_mechanisms
+                       and self._lane_plan(self._next_block * _SAMPLE_CHUNK + shots) is not None))
         kept = None if fired or mask is None else self._draw_kept(shots, mask, threads)
         result = self._draw(shots, fired, threads, packed) if kept is None else kept
         coins = None
@@ -5196,13 +5285,13 @@ class MagicSampler:
         def blocks(first, rows_det, rows_obs, bit_packed=False):
             if walk is not None:
                 n = len(rows_det) // _SAMPLE_CHUNK
-                draw_walk(walk, a.cost, self._stream.states(first, n), rows_det, rows_obs, threads)
+                draw_walk(walk, self._draw_cost(), self._stream.states(first, n), rows_det, rows_obs, threads)
                 return first + n, None
             if not fired:
                 plan = self._lane_plan(first * _SAMPLE_CHUNK + len(rows_det))
                 if plan is not None:
                     n = len(rows_det) // _SAMPLE_CHUNK
-                    draw_lanes(plan, a.cost, self._stream.states(first, n), rows_det, rows_obs, threads,
+                    draw_lanes(plan, self._draw_cost(), self._stream.states(first, n), rows_det, rows_obs, threads,
                                self._num_detectors if bit_packed else -1)
                     return first + n, None
             if fired:
@@ -5268,6 +5357,19 @@ class MagicSampler:
         return (threads is None and self._has_mechanisms
                 and _sample_threads(-(-shots // _SAMPLE_CHUNK), shots, self._arrays.cost) <= 1)
 
+    def _draw_cost(self) -> float:
+        """
+        The work of a shot in C++ in the units of `_arrays.cost`, which decides whether threads start.
+
+        At q = 2 the C++ walks keep the law of a rotation, so a shot takes 40 to 120 ns per fault candidate however
+        much its rotations touch. Starting threads pays from about 25,000 candidates on.
+        """
+        a = self._arrays
+        if self._dimension != 2:
+            return a.cost
+        bin_ptr, bin_pmax = a.bins[:2]
+        return 8.0 * (float(np.dot(bin_pmax, np.diff(bin_ptr))) + len(a.bins[5]))
+
     def _draw_in_pieces(self, first: int, det, obs, bits) -> int:
         """
         `_draw_blocks` into rows that may hold anything, a few blocks at a time.
@@ -5325,6 +5427,20 @@ class MagicSampler:
             self._shots = (shot_walk(a, self._num_detectors) if takes else None) or False
         return self._shots or None
 
+    def _free_walk(self, shots: int):
+        """
+        The `MagicShotWalk` that draws masked shots of a model without axes that `_kept_plan` does not take, or None.
+
+        It adds only the masked detectors of a rejected shot. It is made for a call with enough `shots` to pay for it.
+        """
+        if self._free_shots is None:
+            if not self._axis_free or self._dimension != 2 or not self._has_mechanisms:
+                self._free_shots = False
+            elif 8 * shots >= self._model.num_mechanisms:
+                from ._magic_sample import shot_walk
+                self._free_shots = shot_walk(self._arrays, self._num_detectors) or False
+        return self._free_shots or None
+
     def _make_kept_plan(self, mask):
         """The `MagicKeptPlan` of these masked detectors, or None when the extension does not draw the model."""
         a = self._arrays
@@ -5376,6 +5492,8 @@ class MagicSampler:
             walk = self._shot_walk()
             plan = self._kept_plan(mask) if walk is None else walk
             if plan is None:
+                plan = walk = self._free_walk(whole * _SAMPLE_CHUNK)
+            if plan is None:
                 return None
             before = self._next_block, self._rest, self._rest_fired
             try:
@@ -5383,7 +5501,7 @@ class MagicSampler:
                 first = self._next_block
                 shape = whole, self._num_detectors, self._num_observables
                 if walk is not None:
-                    middle = draw_walk_kept(walk, self._arrays.cost, self._stream.states(first, whole), mask, shape,
+                    middle = draw_walk_kept(walk, self._draw_cost(), self._stream.states(first, whole), mask, shape,
                                            self._dtype, threads)
                     inner = len(middle[0])
                 elif isinstance(plan, np.ndarray):
@@ -5392,7 +5510,7 @@ class MagicSampler:
                     inner = len(middle[0])
                 else:
                     middle = None
-                    inner, at, rows = draw_kept(plan, self._arrays.cost, self._stream.states(first, whole), whole,
+                    inner, at, rows = draw_kept(plan, self._draw_cost() / 2, self._stream.states(first, whole), whole,
                                                 threads)
                 self._next_block = first + whole
                 left = shots - whole * _SAMPLE_CHUNK - (_SAMPLE_CHUNK - used)
@@ -5562,6 +5680,32 @@ class Hypothesis(NamedTuple):
     coefficient: np.ndarray
 
 
+class _LineHypothesis(Hypothesis):
+    """
+    The hypothesis of a decoder's lines, with the part of them that no row of the fault table stands for.
+
+    `_unread` is None or (shot, target, value): shifts of the detectors and observables of some shots,
+    observable j as target num_detectors + j (section 14.4 of `MAGIC.md`). `_named` is None or (shots,
+    flips): the shots in which a line named the one row of its mechanism (q = 2), and the observables that
+    all lines of the shot flip, the prediction that is kept when the hypothesis cannot give the syndrome.
+    """
+
+    _unread = None
+    _named = None
+
+
+def _unread_shift(hypothesis, num_detectors: int, num_observables: int):
+    """The unread shift of a hypothesis as (shots that have one, detector shifts, observable shifts), or None."""
+    unread = getattr(hypothesis, "_unread", None)
+    if unread is None:
+        return None
+    shot, target, value = unread
+    shots, at = np.unique(shot, return_inverse=True)
+    shift = np.zeros((len(shots), num_detectors + num_observables), dtype=np.int64)
+    shift[at, target] = value
+    return shots, shift[:, :num_detectors], shift[:, num_detectors:]
+
+
 class ExactCorrection(NamedTuple):
     """
     The result of `ExactCorrector.correct`: one prediction per shot and what the law says of it.
@@ -5616,7 +5760,12 @@ class ExactCorrector:
     them. The reading is linear and exact for a fault whose outcome the decoder found, when the
     A_i of its mechanism are independent and span{A} meets span{B, w} only in 0: the A part of
     any outcome of c is then sum c_i A_i, with unique coordinates. A row whose A_i is 0 or
-    depends on the others gets no coefficient (section 14.4 of the note). A hypothesis that does
+    depends on the others gets no coefficient (section 14.4 of the note). At q = 2 a line of a
+    mechanism with one row names that row for certain and is read as it, unless the syndrome is then
+    impossible, where the decoder's own prediction is kept. When the rows read from the
+    lines of a mechanism rotate no live axis, the rest of these lines is kept as a plain shift: the
+    law is taken at the syndrome minus the shift, and the shift is added to the prediction. So a
+    hypothesis that rotates nothing gives the decoder's own prediction. A hypothesis that does
     not explain the syndrome is `outside` and keeps p0.
 
     Without T gates, or when no fired row rotates a live axis, the law is the plain shift F and
@@ -5681,6 +5830,8 @@ class ExactCorrector:
                        ch.img_tgt, ch.img_val, ch.kap_ptr, ch.kap_col, ch.kap_val, int(an.num_gauge_columns)))
         self._lines = lines
         self._reading = None
+        self._rest = None
+        self._row_rotates = _chain_rows(model)[3]
 
     @property
     def lines(self) -> GeneratorLineModel:
@@ -5766,6 +5917,41 @@ class ExactCorrector:
         coef = np.array([c[r] for c in out if c for r in sorted(c)], dtype=np.int64)
         return ptr, row, coef
 
+    def _rest_map(self) -> tuple:
+        """
+        What the rows of `line_rows` leave of each line: CSR arrays (ptr, target, value), the mechanism
+        of each line, the mechanism of each row, and per line the row that it names for certain, or -1.
+
+        The rest of a line v read as sum c_r (row r) is v - sum c_r f_r. At q = 2 a mechanism with one row
+        has one fault, so any of its lines names the row.
+        """
+        if self._rest is not None:
+            return self._rest
+        with _gc_paused():
+            model, d, lines = self._model, self.dimension, self.lines
+            rptr, rrow, rcoef = (a.tolist() for a in self._reading_map())
+            gptr = np.asarray(model.generator_ptr, dtype=np.int64)
+            of_line = np.asarray(lines.line_mechanism, dtype=np.int64)
+            of_row = np.repeat(np.arange(len(gptr) - 1, dtype=np.int64), np.diff(gptr))
+            ptr, targets, values = [0], [], []
+            for i, mechanism in enumerate(lines.mechanisms):
+                rest = dict(mechanism.generators[0])
+                for r, c in zip(rrow[rptr[i]:rptr[i + 1]], rcoef[rptr[i]:rptr[i + 1]]):
+                    for t, y in model.f(r).items():
+                        rest[t] = (rest.get(t, 0) - c * y) % d
+                kept = sorted((t, y) for t, y in rest.items() if y)
+                targets.extend(t for t, _ in kept)
+                values.extend(y for _, y in kept)
+                ptr.append(len(targets))
+            sure = np.full(len(of_line), -1, dtype=np.int64)
+            if d == 2:
+                one = np.diff(gptr)[of_line] == 1
+                one &= self._row_rotates[np.minimum(gptr[of_line], max(len(of_row) - 1, 0))].astype(bool)
+                sure[one] = gptr[of_line[one]]
+            self._rest = (np.array(ptr, dtype=np.int64), np.array(targets, dtype=np.int64),
+                          np.array(values, dtype=np.int64), of_line, of_row, sure)
+        return self._rest
+
     def read_lines(self, shot_ptr, line, power) -> Hypothesis:
         """
         The hypothesis of the lines that a decoder fired: sum over them of power * `line_rows`.
@@ -5809,18 +5995,57 @@ class ExactCorrector:
         shot_of = np.repeat(np.repeat(np.arange(shots, dtype=np.int64), np.diff(ptr)), counts)
         rows = rrow[ents]
         coefs = (np.repeat(val % d, counts) * rcoef[ents]) % d
+        rest_ptr, rest_target, rest_value, of_line, of_row, sure = self._rest_map()
+        line_shot = np.repeat(np.arange(shots, dtype=np.int64), np.diff(ptr))
+        named = sure[idx] >= 0
+        if named.any():
+            # q = 2: the row of a mechanism with one row, once per shot in which its lines do not cancel.
+            unread = ~named[np.repeat(np.arange(idx.size), counts)]
+            pairs, odd = _summed(line_shot[named] * n_lines + idx[named], val[named], d)
+            pairs = pairs[odd != 0]
+            sure_key = np.unique(pairs // n_lines * self.num_rows + sure[pairs % n_lines])
+            shot_of = np.concatenate((shot_of[unread], sure_key // self.num_rows))
+            rows = np.concatenate((rows[unread], sure_key % self.num_rows))
+            coefs = np.concatenate((coefs[unread], np.ones(len(sure_key), dtype=np.int64)))
         key = shot_of * max(self.num_rows, 1) + rows
-        order = np.argsort(key, kind="stable")
-        key, coefs = key[order], coefs[order]
-        starts = np.flatnonzero(np.r_[True, key[1:] != key[:-1]]) if key.size else np.zeros(0, dtype=np.int64)
-        sums = np.add.reduceat(coefs, starts) % d if key.size else np.zeros(0, dtype=np.int64)
-        keys = key[starts]
+        keys, sums = _summed(key, coefs, d)
         keep = sums != 0
         keys, sums = keys[keep], sums[keep]
         out_shot = keys // max(self.num_rows, 1)
         out_ptr = np.zeros(shots + 1, dtype=np.int64)
         np.cumsum(np.bincount(out_shot, minlength=shots), out=out_ptr[1:])
-        return Hypothesis(out_ptr, keys % max(self.num_rows, 1), sums.astype(np.int64))
+        found = _LineHypothesis(out_ptr, keys % max(self.num_rows, 1), sums.astype(np.int64))
+        if named.any() and sure_key.size:
+            found._named = self._flips_of(np.unique(sure_key // self.num_rows), line_shot, idx, val)
+        # The rest of the lines of each mechanism whose rows read above rotate nothing.
+        left = ~named & (np.diff(rest_ptr)[idx] > 0)
+        if left.any():
+            n_mech = len(self._model.generator_ptr) - 1
+            turning = self._row_rotates[found.row].astype(bool)
+            mech = line_shot * n_mech + of_line[idx]
+            left &= ~np.isin(mech, out_shot[turning] * n_mech + of_row[found.row[turning]])
+            some = idx[left]
+            sizes = np.diff(rest_ptr)[some]
+            ents = _segments(rest_ptr[some], sizes)
+            n_real = self.num_detectors + self.num_observables
+            keys, sums = _summed(np.repeat(line_shot[left], sizes) * n_real + rest_target[ents],
+                                 np.repeat(val[left] % d, sizes) * rest_value[ents] % d, d)
+            keys, sums = keys[sums != 0], sums[sums != 0]
+            if keys.size:
+                found._unread = (keys // n_real, keys % n_real, sums)
+        return found
+
+    def _flips_of(self, chosen, line_shot, idx, val) -> tuple:
+        """(chosen, flips): the observables that the fired lines of each chosen shot flip together, mod q."""
+        flips = np.zeros((len(chosen), self.num_observables), dtype=np.int64)
+        at = np.searchsorted(chosen, line_shot)
+        at[at == len(chosen)] = 0
+        hit = chosen[at] == line_shot
+        for i, line, power in zip(at[hit].tolist(), idx[hit].tolist(), (val[hit] % self.dimension).tolist()):
+            for t, y in self.lines.mechanisms[line].generators[0].items():
+                if t >= self.num_detectors:
+                    flips[i, t - self.num_detectors] = (flips[i, t - self.num_detectors] + power * y) % self.dimension
+        return chosen, flips
 
     def correct(self, syndromes, hypothesis: Hypothesis, first_order=None) -> ExactCorrection:
         """
@@ -5868,6 +6093,14 @@ class ExactCorrector:
                 raise ValueError(f"first_order has shape {p0.shape}, expected {(shots, no)}")
             p0 = np.ascontiguousarray(p0, dtype=np.int64) % d
             use_p0 = True
+        shift = _unread_shift(hypothesis, self.num_detectors, no)
+        if shift is not None:
+            moved, det_shift, obs_shift = shift
+            det = det.astype(np.int64) % d
+            det[moved] = (det[moved] - det_shift) % d
+            if use_p0:
+                p0 = p0.copy()
+                p0[moved] = (p0[moved] - obs_shift) % d
         syn_ptr = np.zeros(shots + 1, dtype=np.int64)
         _count_syndromes(det, d, syn_ptr)
         syn_det = np.empty(syn_ptr[-1], dtype=np.int64)
@@ -5883,7 +6116,23 @@ class ExactCorrector:
             terms = _magic_qubit.flip_terms(*terms, self._model._axes)
         _correct_batch(ptr, row, coef % d, syn_ptr, syn_det, syn_val, p0, use_p0, *self._rows, *terms,
                        *self._axes, out, rank, outside)
+        if shift is not None:
+            out[moved] = (out[moved] + obs_shift) % d
+        named = getattr(hypothesis, "_named", None)
+        if named is not None and not use_p0:
+            lost = outside[named[0]]
+            out[named[0][lost]] = named[1][lost]
         return ExactCorrection(out, rank > 0, outside, rank)
+
+
+def _summed(key, value, d: int) -> tuple:
+    """The distinct keys in increasing order and the sum mod d of the values of each."""
+    if not key.size:
+        return key, value
+    order = np.argsort(key, kind="stable")
+    key, value = key[order], value[order]
+    starts = np.flatnonzero(np.r_[True, key[1:] != key[:-1]])
+    return key[starts], np.add.reduceat(value, starts) % d
 
 
 def _check_csr(ptr, idx, val, idx_name: str, val_name: str) -> None:

@@ -304,3 +304,20 @@ def test_small_circuits_look_for_relations_first(monkeypatch):
     assert type(first_plan([few], 300, 2)) is FormPlan
     # Long forms of a large circuit stop early.
     assert type(first_plan([parity(2, 1100)], 2, 2)) is records.RecordPlan
+
+
+@pytest.mark.parametrize("small", (0, 1 << 20))
+def test_a_scalar_that_is_changed_in_place_is_seen(small, monkeypatch):
+    # From forms and from relations.
+    monkeypatch.setattr(_form_shots, "_SMALL", (small, small))
+    scalar = np.array(2)
+    circuit = Circuit(1, 5)
+    circuit.add_gate("X", 0)
+    circuit.add_gate("MUL", 0, a=scalar)
+    circuit.add_gate("M", 0)
+    program = Program(circuit)
+    for value in (2, 3, 4):
+        scalar[...] = value
+        assert (program.sample_measurements(3) == value).all()
+        assert (program.sample_measurements(3) == value).all()
+    assert (type(program._record_plan[1]) is FormPlan) == (small == 0)

@@ -14,6 +14,7 @@ import threading
 
 import numpy as np
 
+from . import _backend
 from . import _poisson_plan as rules
 from ._lazy_jit import _kernel, njit, thread_count
 from ._poisson_build import (B_BITS, B_CELL, B_COUNT, B_ENTRY, B_EVERY, B_FIRST, B_KIND, B_RANK, B_ROOM, B_ROW,
@@ -331,15 +332,18 @@ def _draw_tiles(first_tile, n_tiles, start, gamma, stream, q, shots, stride, per
     return total
 
 
-# A call uses one thread for each this many ns of work at most, since waking a thread takes some 10 us.
-_THREAD_NS = 100_000
+# A call with less than _SERIAL_NS ns of work runs on the calling thread: starting threads and handing them the ranges
+# costs more than they save up to about 1 ms. Above that it uses one thread for each _THREAD_NS ns at most.
+_SERIAL_NS = 1_000_000
+_THREAD_NS = 300_000
 # The time to write a byte of a dense sample, and the size from which its rows go around the caches.
 _BYTE_NS = 0.05
 _STREAM_BYTES = 1 << 20
 # The most that the pool of output buffers keeps (native/src/output_pool.hpp).
 _POOL_BYTES = 512 << 20
-# Arrays below this size never come from the pool.
-_SMALL_BYTES = 1 << 16
+# A call for so few shots and bytes of detectors goes straight to one native call.
+_SMALL_SHOTS, _SMALL_BYTES = 64, 1 << 16
+_BITS = np.dtype(np.uint8)
 # The ways of the native kernel to write a sample (Write in native/src/poisson_rows.hpp).
 _WRITE_ALL, _WRITE_STREAM, _WRITE_ONES = range(3)
 
@@ -354,7 +358,7 @@ def _checked_shots(shots) -> int:
 
 class EventStream:
     """
-    The rows of a model and a seed, drawn from noise events. Internal: no public sampler uses it.
+    The rows of a model and a seed, drawn from noise events. Internal: `sdim._dem_event_sampler` uses it.
 
     A stream is one sequence of shots. `packed(shots)` returns the next ones, and the rows do not depend on how
     the shots are split over calls, on `threads` or on anything else than the model and the seed. Calls
@@ -362,10 +366,9 @@ class EventStream:
     """
 
     def __init__(self, dem, seed=None, stream: int = rules.DEM_STREAM, plan=None, isa: str | None = None):
-        from ._backend import _native, native_isa
         from .dem import _stream_key
 
-        native = _native()
+        native = _backend._native()
         if plan is None:
             # The native kernel makes count tables when it needs them.
             plan = build_plan(dem, native is None)
@@ -387,7 +390,7 @@ class EventStream:
         self._rows = None
         if native is not None and self._stride and q > 1:
             p = self.plan
-            self._isa = native_isa() if isa is None else isa
+            self._isa = _backend.native_isa() if isa is None else isa
             self._rows = native.EventRows(p.blocks, p.cells, p.counts, p.guide, p.entries, p.entry, p.choice, p.choices,
                                           p.factors, p.mean, _slow_counts, p.shots, self._stride * self._dtype.itemsize,
                                           int(self._start), int(self._gamma), stream, q, self._nprime,
@@ -411,8 +414,6 @@ class EventStream:
             ValueError: If the stream has no such tiles, or a number is negative.
             TypeError: If one is not an integer.
         """
-        from ._backend import output_empty
-
         first, n_tiles = operator.index(first), operator.index(n_tiles)
         if first < 0 or n_tiles < 0:
             raise ValueError(f"Cannot draw {n_tiles} tiles from tile {first} on.")
@@ -420,13 +421,13 @@ class EventStream:
         self._check(first + n_tiles)
         if not blocks or not self._stride:
             return np.zeros((n_tiles * size, self._stride), dtype=self._dtype)
-        out = output_empty((n_tiles * size, self._stride), self._dtype)
+        out = _backend.output_empty((n_tiles * size, self._stride), self._dtype)
         flat = out.reshape(-1)
 
         def task(lo, hi):
             self._draw(first + lo, hi - lo, flat[lo * size * self._stride:hi * size * self._stride])
 
-        self._share(task, n_tiles, 0, threads)
+        self._share(task, n_tiles, n_tiles * self._tile_cost(), threads)
         return out
 
     def _check(self, end: int) -> None:
@@ -434,20 +435,20 @@ class EventStream:
         if operator.index(end) * max(1, len(self.plan.blocks)) > rules.MAX_PAIRS:
             raise ValueError("the stream of this seed has no more shots")
 
-    def _share(self, task, n_tiles: int, more_ns: float, threads: int | None) -> None:
-        """
-        Runs task(lo, hi) for ranges of the tiles 0 .. n_tiles - 1, on as many threads as the work is worth. A tile takes
-        `more_ns` on top of its packed rows.
-        """
+    def _tile_cost(self) -> float:
+        """About the time to draw a tile, in ns: 0.05 for each byte, 20 for each block and 6 for each event."""
+        if self._tile_ns is None:
+            p = self.plan
+            events = p.shots * (float(p.mean[:, 2].sum()) + float(p.mean[:, 1].sum(dtype=float)) / 2 ** 64)
+            self._tile_ns = 0.05 * p.shots * self._stride * self._dtype.itemsize + 20 * len(p.blocks) + 6 * events
+        return self._tile_ns
+
+    def _share(self, task, n_tiles: int, work: float, threads: int | None) -> None:
+        """Runs task(lo, hi) for ranges of the tiles 0 .. n_tiles - 1, on as many threads as `work` ns are worth."""
         from .dem import _run_tasks
 
         threads = thread_count() if threads is None else threads
-        if self._tile_ns is None:
-            # About the time of a tile: 0.05 ns for each byte, 20 ns for each block and 6 ns for each event.
-            p = self.plan
-            events = p.shots * (float(p.mean[:, 2].sum()) + float(p.mean[:, 1].sum(dtype=float)) / 2 ** 64)
-            self._tile_ns = (0.05 * p.shots * self._stride * self._dtype.itemsize + 20 * len(p.blocks) + 6 * events)
-        threads = min(threads, max(1, int(n_tiles * (self._tile_ns + more_ns) / _THREAD_NS)))
+        threads = 1 if work < _SERIAL_NS else min(threads, int(work / _THREAD_NS))
         parts = min(n_tiles, 1 if threads <= 1 else 8 * threads)
         edges = [n_tiles * i // parts for i in range(parts + 1)] if parts else []
         _run_tasks(lambda i: task(edges[i], edges[i + 1]), parts, threads)
@@ -477,26 +478,36 @@ class EventStream:
         The next `shots` rows as two arrays, the detectors and the observables: residues of `dtype`, or at q = 2 and
         with `bit_packed` bits in little-endian order.
         """
-        from ._backend import output_empty, output_empty_warm
-
         shots = _checked_shots(shots)
-        p, dtype = self.plan, np.dtype(np.uint8 if bit_packed else dtype)
-        columns = self._columns
+        dtype = _BITS if bit_packed else np.dtype(dtype)
+        nd, no = columns = self._columns
+        q = self.plan.dimension
         if (self._rows is None or dtype.kind not in "biu" or not dtype.isnative
-                or p.dimension > 2 and (bit_packed or dtype.kind == "b" or dtype.itemsize < self._dtype.itemsize)):
+                or q > 2 and (bit_packed or dtype.kind == "b" or dtype.itemsize < self._dtype.itemsize)):
             return self._split(self.packed(shots, threads), columns, dtype, bit_packed)
-        nd, no = [(c + 7) // 8 for c in columns] if bit_packed else columns
+        if bit_packed:
+            nd, no = (nd + 7) // 8, (no + 7) // 8
+        size, bytes_ = self.plan.shots, nd * dtype.itemsize
+        if 0 < shots <= _SMALL_SHOTS and shots * bytes_ <= _SMALL_BYTES:
+            # The usual small call costs little more than its two arrays. It makes them without the pool.
+            det, obs = np.empty((shots, nd), dtype), np.empty((shots, no), dtype)
+            with self._lock:
+                first, stop = self._next, self._next + shots
+                if first // size == (stop - 1) // size:
+                    self._check(first // size + 1)
+                    self._rows.sample(first, 0, shots, det, obs, *columns, bit_packed, _WRITE_ALL, self._isa)
+                    self._next = stop
+                    return det, obs
         shape, obs_shape = (shots, nd), (shots, no)
-        size, bytes_ = p.shots, nd * dtype.itemsize
         # An array too large for the pool of buffers has new pages, which are zero before the first write to them. To
         # write only the ones pays for the wide types at q = 2.
         if shots * bytes_ < _SMALL_BYTES:
             det, obs, write = np.empty(shape, dtype), np.empty(obs_shape, dtype), _WRITE_ALL
-        elif shots * bytes_ > _POOL_BYTES and p.dimension == 2 and dtype.itemsize >= 4:
+        elif shots * bytes_ > _POOL_BYTES and q == 2 and dtype.itemsize >= 4:
             det, obs, write = np.zeros(shape, dtype), np.zeros(obs_shape, dtype), _WRITE_ONES
         else:
-            det, warm = output_empty_warm(shape, dtype)
-            obs = output_empty(obs_shape, dtype)
+            det, warm = _backend.output_empty_warm(shape, dtype)
+            obs = _backend.output_empty(obs_shape, dtype)
             write = _WRITE_STREAM if warm and shots * bytes_ >= _STREAM_BYTES else _WRITE_ALL
         with self._lock:
             first, stop = self._next, self._next + shots
@@ -513,7 +524,9 @@ class EventStream:
                 self._rows.sample(first, max(0, (begin + lo) * size - first), min(shots, (begin + hi) * size - first),
                                   det, obs, *columns, bit_packed, write, self._isa)
 
-            self._share(task, n_tiles, _BYTE_NS * size * bytes_, threads)
+            # A tile that an earlier call began is kept, so only the other tiles are drawn.
+            drawn = n_tiles - (first % size > 0)
+            self._share(task, n_tiles, drawn * self._tile_cost() + _BYTE_NS * shots * bytes_, threads)
             self._next = stop
         return det, obs
 

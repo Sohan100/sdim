@@ -44,4 +44,9 @@ nanobind::object prepare_frame_rows(const int64_t* g, const int64_t* qudit, cons
                                     PartsBool magic_table, PartsBool two_qudit_table, int64_t max_rounds, int64_t n,
                                     int64_t d, bool* z_used, FrameOperands* owned = nullptr);
 
+// The Z-liveness flags of m frame ops, backwards from the qudits that are live after them, into flags;
+// live becomes those that are live before them.
+void z_liveness(size_t m, const int64_t* op, const int64_t* qa, const int64_t* qb, int64_t* flags,
+                std::vector<uint8_t>& live);
+
 }  // namespace sdim_native

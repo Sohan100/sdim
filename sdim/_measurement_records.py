@@ -19,7 +19,7 @@ from . import _backend
 from . import _frame_forward as frame
 from ._primes import isprime
 from ._sampling import _check_bit_packed, _sample_dtype
-from .circuit import _OperationStore
+from .circuit import _OperationStore, operations_of
 from .tableau.tableau_prime import PendingIdentity
 
 # The relations of a circuit have at most this many terms, and this many more for each gate. A circuit with more is left to
@@ -52,6 +52,11 @@ class _Kinds(frame._Kinds):
                 self.tables = None      # nothing says when it changes
         return self.noise(params, gate == frame._N2)
 
+    def factor(self, params: dict) -> tuple:
+        if frame._can_change(params):
+            self.tables = None          # as above, for the scalar of a MUL
+        return super().factor(params)
+
 
 class RecordPlan:
     """
@@ -82,7 +87,6 @@ class RecordPlan:
         self.width = (len(constants) + 7) // 8 if q == 2 else len(constants)
         self.packed_width = (self.records + 7) // 8
         # For `same_records`, which has the lock of the only program with this plan.
-        self.size = frame.PendingFrame._Size((n, q))
         self.one_row = self.det_rows(1)
         self.from_table = False
         self._calls = 0
@@ -202,14 +206,14 @@ def _read_store(native, circuit, n: int, q: int) -> tuple:
     A FrameForward that has read the store of a circuit, and its kinds, or None for those that `prepare` makes. (None, None)
     for a circuit that is a list, or that it leaves to `_read_operations`.
     """
-    store = circuit.__dict__.get("operations")
+    store = operations_of(circuit)
     if type(store) is not _OperationStore or store.closed:
         return None, None
     try:
         with store:
             store._packed()
             made, kinds = native.FrameForward(n, q), _Kinds(q)
-            found = made.read_plain(store, frame._plain_rate, kinds.store_factor)
+            found = made.read_plain(store, frame._plain_rate, kinds.fixed_factor)
             if found == 1:
                 return made, None
             if found == 2:
@@ -304,11 +308,10 @@ def _seed_key() -> tuple:
 
 
 class _Pending(frame.PendingFrame):
-    """The shot without noise that a call leaves, with the size kept on the plan."""
+    """The shot without noise that a call leaves."""
 
     def __init__(self, plan: RecordPlan, seed: int, initial):
-        self.plan, self.seed, self.initial, self.cache = plan.noise, seed, initial, plan.size
-        self.results = self.tableau = True
+        self.plan, self.seed, self.initial = plan.noise, seed, initial
 
 
 def _leave(program, plan: RecordPlan, initial) -> None:
@@ -335,6 +338,7 @@ def same_records(program, shots: int, dtype, bit_packed: bool):
         if (pending.plan is not plan.noise or pending.initial is not None or not pending.results or not pending.tableau
                 or type(state.get("initial_tableau")) is not PendingIdentity or type(store) is not _OperationStore
                 or circuit.__dict__.get("operations") is not store or store.closed
+                or store.folded or store.nodes and store.exposed()
                 or len(store.rows) != key[1] or len(store.pending) != key[2] or circuit.dimension != plan.q
                 or bit_packed and plan.q != 2 or plan.tables and not plan.same_noise()):
             return None
@@ -412,14 +416,15 @@ def _kept_plan(program, circuits: list, n: int, q: int, initial) -> RecordPlan |
     """`plan_of` for a call, or the plan of the call before it if nothing can have changed since."""
     from ._form_shots import first_plan
 
-    store = circuits[0].__dict__.get("operations") if len(circuits) == 1 else None
+    store = operations_of(circuits[0]) if len(circuits) == 1 else None
     kept = program.__dict__.get("_record_plan")
     if initial is not None:
         return plan_of(circuits, n, q, initial)
     if type(store) is _OperationStore and not store.closed:
         # Rows are only added to an open store. A dict of a noise table can be changed by its owner, so it has a copy.
         key = store, len(store.rows), len(store.pending), n, q
-        if kept is not None and kept[0][0] is store and kept[0][1:] == key[1:] and kept[1].same_noise():
+        if (kept is not None and kept[0][0] is store and not store.folded and kept[0][1:] == key[1:]
+                and kept[1].same_noise()):
             return kept[1]
         plan = first_plan(circuits, n, q)
         if plan is not None and plan.tables is not None and not store.closed:

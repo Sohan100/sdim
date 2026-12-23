@@ -35,6 +35,7 @@ constexpr int64_t kShots = 256;
 constexpr uint64_t kLow32 = 0xFFFFFFFFull;
 constexpr uint32_t kObs = 0x80000000u;
 constexpr uint32_t kNone = 0xFFFFFFFFu;
+constexpr double kStoreCost = 0.3;  // of an entry that `alone` reads, against one that a shot reads
 constexpr int kFreeBits = 11;  // sdim.dem._SKIP_FREE_BITS
 
 struct Rng {
@@ -93,10 +94,14 @@ public:
     ShotWalk(const nb::tuple& bins, const nb::tuple& walk, const nb::tuple& axes, const nb::tuple& logs, int64_t nd) : nd_(nd) {
         if (bins.size() != 6 || walk.size() != 8 || axes.size() != 18 || logs.size() != 7)
             throw nb::value_error("MagicShotWalk: arguments of the wrong form");
+        q_ = nb::cast<int64_t>(walk[1]);
         read_logs(logs);
         read_axes(axes);
         read_walk(bins, walk);
-        if (q_ == 2) alone_ = std::make_unique<std::atomic<const Alone*>[]>(gens_.size());
+        if (q_ == 2) {
+            alone_ = std::make_unique<std::atomic<const Alone*>[]>(gens_.size());
+            wait_ = std::make_unique<std::atomic<int64_t>[]>(gens_.size());
+        }
     }
 
     ~ShotWalk() {
@@ -178,9 +183,11 @@ private:
     std::vector<Table> tables_;
     std::vector<uint64_t> tab_keep_, tab_coef_;
     std::vector<int64_t> tab_alias_;
+    std::vector<std::pair<uint32_t, uint32_t>> chain_;  // of the generator that `mechanism` reads
     int64_t inv2_ = 0, lam_ = 0, n_cols_ = 0;
     sdim_magic::AnyCorrection correction_;  // at q = 2
-    std::unique_ptr<std::atomic<const Alone*>[]> alone_;  // for each generator at q = 2, made when it first comes up
+    std::unique_ptr<std::atomic<const Alone*>[]> alone_;  // for each generator at q = 2, made once that pays
+    std::unique_ptr<std::atomic<int64_t>[]> wait_;        // its shots until then, 0 before the first one
     std::vector<int64_t> ch_end_, run_of_, run_start_, run_end_, prefix_, net_runs_, run_live_, run_phase_, img_ptr_,
         img_tgt_, img_val_, kap_ptr_, kap_col_, kap_val_;
 
@@ -211,7 +218,8 @@ private:
         std::vector<uint8_t> seen;
         std::vector<uint32_t> touched;
         std::vector<Term> terms;
-        std::vector<int64_t> coin, drawn;
+        std::vector<int64_t> coin, drawn, place;
+        std::vector<uint8_t> mark;
         std::vector<uint32_t> odd;  // at q = 2, the runs of the odd terms
         sdim_magic::AnyCorrection::Scratch correction;
         std::vector<int64_t> weight[2];
@@ -403,19 +411,41 @@ private:
         }
     }
 
-    // The rotation of generator g alone. A thread that finds none makes one, and the first one stays.
+    // The rotation of generator g alone where it is stored. Else null, with the entries of g on the chains. Storing it
+    // costs about as much as `wait_` shots without it, so that many go by first.
+    const Alone* stored(Scratch& at, uint32_t g) const {
+        if (const Alone* const made = alone_[g].load(std::memory_order_acquire)) return made;
+        std::atomic<int64_t>& wait = wait_[g];
+        const int64_t left = wait.load(std::memory_order_relaxed);
+        if (left == 1) return &alone(at, g);
+        if (left) wait.store(left - 1, std::memory_order_relaxed);
+        reach(at, gens_[g], 1);
+        return nullptr;
+    }
+
+    // Sets `wait_` of a generator from its n terms.
+    void weigh(const Scratch& at, size_t n, uint32_t g) const {
+        double direct = static_cast<double>(n), store = 1;
+        for (size_t i = 0; i < n; ++i) {
+            const int64_t r = at.terms[i].run;
+            const double img = static_cast<double>(img_ptr_[r + 1] - img_ptr_[r]);
+            const double kap = at.terms[i].w == 2 ? 0 : static_cast<double>(kap_ptr_[r + 1] - kap_ptr_[r]);
+            direct += img + kap;
+            store += img * (kap + 1);
+        }
+        wait_[g].store(2 + static_cast<int64_t>(kStoreCost * store / (direct + 1)), std::memory_order_relaxed);
+    }
+
+    // Makes the rotation of generator g alone. When two threads do, the first one stays.
     const Alone& alone(Scratch& at, uint32_t g) const {
         std::atomic<const Alone*>& slot = alone_[g];
-        if (const Alone* const made = slot.load(std::memory_order_acquire)) return *made;
         auto made = std::make_unique<Alone>();
         reach(at, gens_[g], 1);
         const size_t n = chain_terms(at);
-        std::vector<std::vector<uint32_t>> list(1);
-        std::vector<int64_t> column;
-        const auto put = [&](size_t j, int64_t r) {
-            for (int64_t e = img_ptr_[r]; e < img_ptr_[r + 1]; ++e)
-                list[j].push_back(img_tgt_[e] < nd_ ? static_cast<uint32_t>(img_tgt_[e]) : kObs | static_cast<uint32_t>(img_tgt_[e] - nd_));
-        };
+        std::vector<std::vector<uint32_t>> list(1);  // of the runs whose images flip
+        const auto put = [&](size_t j, int64_t r) { list[j].push_back(static_cast<uint32_t>(r)); };
+        std::vector<int64_t>& place = at.place;  // of the list of a column
+        place.resize(static_cast<size_t>(n_cols_), 0);
         size_t n_odd = 0;
         for (size_t i = 0; i < n; ++i) {
             const int64_t r = at.terms[i].run, eta = (4 - at.terms[i].w) & 3;
@@ -423,23 +453,31 @@ private:
             if (eta == 2) continue;
             at.odd[n_odd++] = static_cast<uint32_t>(r);
             for (int64_t e = kap_ptr_[r]; e < kap_ptr_[r + 1]; ++e) {
-                const size_t j = static_cast<size_t>(std::find(column.begin(), column.end(), kap_col_[e]) - column.begin());
-                if (j == column.size()) {
-                    column.push_back(kap_col_[e]);
+                int64_t& j = place[static_cast<size_t>(kap_col_[e])];
+                if (!j) {
+                    j = static_cast<int64_t>(list.size());
                     list.emplace_back();
                 }
-                put(1 + j, r);
+                put(static_cast<size_t>(j), r);
             }
         }
+        for (size_t i = 0; i < n_odd; ++i)
+            for (int64_t e = kap_ptr_[at.odd[i]]; e < kap_ptr_[at.odd[i] + 1]; ++e) place[static_cast<size_t>(kap_col_[e])] = 0;
         correction_(at.odd.data(), n_odd, at.correction, [&](int64_t r) { put(0, r); });
-        for (auto& l : list) {
-            // A target that comes up an even number of times stays.
-            std::sort(l.begin(), l.end());
-            for (size_t i = 0; i < l.size();) {
-                size_t k = i;
-                while (k < l.size() && l[k] == l[i]) ++k;
-                if ((k - i) & 1) made->target.push_back(l[i]);
-                i = k;
+        std::vector<uint8_t>& mark = at.mark;  // 1 for a target that came up an odd number of times, 2 for an even one
+        mark.resize(static_cast<size_t>(n_real_), 0);
+        std::vector<uint32_t> met;
+        for (const auto& runs : list) {
+            met.clear();
+            for (uint32_t r : runs)
+                for (int64_t e = img_ptr_[r]; e < img_ptr_[r + 1]; ++e) {
+                    uint8_t& m = mark[static_cast<size_t>(img_tgt_[e])];
+                    if (!m) met.push_back(static_cast<uint32_t>(img_tgt_[e]));
+                    m = m == 1 ? 2 : 1;
+                }
+            for (uint32_t t : met) {
+                if (mark[t] == 1) made->target.push_back(t < nd_ ? t : kObs | static_cast<uint32_t>(t - nd_));
+                mark[t] = 0;
             }
             made->end.push_back(static_cast<uint32_t>(made->target.size()));
         }
@@ -450,8 +488,15 @@ private:
 
     template <typename T, bool Kept>
     void rotate_alone(Scratch& at, Rng& rng, T* const* row) const {
-        const Alone& law = alone(at, at.first);
+        const uint32_t g = at.first;
         at.first = kNone;
+        const Alone* const made = stored(at, g);
+        if (!made) {
+            const size_t n = chain_terms(at);
+            if (!wait_[g].load(std::memory_order_relaxed)) weigh(at, n, g);
+            return rotate_terms<T, Kept>(at, rng, row, n);
+        }
+        const Alone& law = *made;
         const auto flip = [&](size_t j) {
             for (uint32_t e = j ? law.end[j - 1] : 0; e < law.end[j]; ++e) {
                 const uint32_t t = law.target[e] & ~kObs, side = law.target[e] >> 31;
@@ -467,8 +512,7 @@ private:
 
     // sdim.dem._rotate_qubit.
     template <typename T, bool Kept>
-    void rotate_qubit(Scratch& at, Rng& rng, T* const* row) const {
-        const size_t n = chain_terms(at);
+    void rotate_terms(Scratch& at, Rng& rng, T* const* row, size_t n) const {
         const auto flip = [&](int64_t r) {
             for (int64_t e = img_ptr_[r]; e < img_ptr_[r + 1]; ++e) {
                 const int64_t t = img_tgt_[e];
@@ -486,7 +530,7 @@ private:
             if (eta != 2) {
                 draw_coins(at, rng, at.terms[i]);
                 on = (eta >> 1) ^ run_phase_[r];
-                for (int64_t e = kap_ptr_[r]; e < kap_ptr_[r + 1]; ++e) on ^= at.coin[kap_col_[e]] & kap_val_[e];
+                for (int64_t e = kap_ptr_[r]; e < kap_ptr_[r + 1]; ++e) on ^= at.coin[kap_col_[e]];
                 at.odd[n_odd++] = static_cast<uint32_t>(r);
             }
             if (on & 1) flip(r);
@@ -497,7 +541,7 @@ private:
     // sdim.dem._rotate.
     template <typename T, bool Kept>
     void rotate(Scratch& at, Rng& rng, T* const* row) const {
-        if (q_ == 2) return rotate_qubit<T, Kept>(at, rng, row);
+        if (q_ == 2) return rotate_terms<T, Kept>(at, rng, row, chain_terms(at));
         const size_t n = chain_terms(at);
         const int64_t q = q_;
         for (size_t i = 0; i < n; ++i) {
@@ -577,8 +621,15 @@ private:
                 // The value of a detector that no axis touches is final here. A rejected shot still takes its coins.
                 stays = at.nonzero == 0;
                 if ((at.nonzero & static_cast<int64_t>(kLow32)) && at.first != kNone) {
-                    for (size_t left = alone(at, at.first).coins(); left; --left) rng.next();
+                    const uint32_t g = at.first;
                     at.first = kNone;
+                    if (const Alone* const law = stored(at, g)) {
+                        for (size_t left = law->coins(); left; --left) rng.next();
+                    } else {
+                        const size_t n = chain_terms(at);
+                        if (!wait_[g].load(std::memory_order_relaxed)) weigh(at, n, g);
+                        for (size_t i = 0; i < n; ++i) draw_coins(at, rng, at.terms[i]);
+                    }
                 }
                 if ((at.nonzero & static_cast<int64_t>(kLow32)) && at.n_touched) {
                     const size_t n = chain_terms(at);
@@ -610,7 +661,7 @@ private:
         const auto fill = [&](size_t i, double* to, size_t n) {
             const auto a = nb::cast<F64>(logs[i]);
             need(a.shape(0) == n);
-            std::copy(a.data(), a.data() + n, to);
+            for (size_t k = 0; k < n; ++k) need(std::isfinite(to[k] = a.data()[k]));
         };
         fill(0, logs_.ln_c, 256);
         fill(1, logs_.ln_c_lo, 256);
@@ -619,6 +670,7 @@ private:
         fill(4, logs_.inv_k_lo, 12);
         logs_.ln2 = nb::cast<double>(logs[5]);
         logs_.ln2_lo = nb::cast<double>(logs[6]);
+        need(std::isfinite(logs_.ln2) && std::isfinite(logs_.ln2_lo));
     }
 
     static void need_ptr(const std::vector<int64_t>& ptr, size_t rows, size_t entries) {
@@ -627,7 +679,9 @@ private:
     }
 
     static void need_below(const std::vector<int64_t>& v, int64_t end) {
-        for (int64_t x : v) need(x >= 0 && x < end);
+        bool bad = false;
+        for (int64_t x : v) bad |= static_cast<uint64_t>(x) >= static_cast<uint64_t>(end);
+        need(!bad);
     }
 
     void read_axes(const nb::tuple& axes) {
@@ -636,7 +690,15 @@ private:
         lam_ = nb::cast<int64_t>(axes[2]);
         std::vector<int64_t>* const to[14] = {&ch_end_, &run_of_, &run_start_, &run_end_, &prefix_, &net_runs_, &run_live_,
                                               &run_phase_, &img_ptr_, &img_tgt_, &img_val_, &kap_ptr_, &kap_col_, &kap_val_};
-        for (size_t i = 0; i < 14; ++i) *to[i] = copy(axes[i + 3]);
+        // At q = 2 every value is 1 and is not kept.
+        const auto ones = [](const I64& v, size_t size) {
+            bool one = v.shape(0) == size;
+            for (size_t i = 0; i < v.shape(0); ++i) one &= v.data()[i] == 1;
+            return one;
+        };
+        for (size_t i = 0; i < 14; ++i)
+            if (q_ != 2 || (to[i] != &img_val_ && to[i] != &kap_val_)) *to[i] = copy(axes[i + 3]);
+            else need(ones(nb::cast<I64>(axes[i + 3]), to[i - 1]->size()));
         n_cols_ = nb::cast<int64_t>(axes[17]);
         const int64_t n = static_cast<int64_t>(ch_end_.size()), runs = static_cast<int64_t>(run_start_.size());
         need(nd_ >= 0 && n_real_ >= nd_ && n_real_ < (int64_t{1} << 31) && n < (int64_t{1} << 31) && n_cols_ >= 0);
@@ -645,7 +707,7 @@ private:
         need((run_end_.size() == run_start_.size() || (n == 0 && runs == 0)) && run_live_.size() == run_start_.size() && run_phase_.size() == run_start_.size());
         need_ptr(img_ptr_, static_cast<size_t>(runs), img_tgt_.size());
         need_ptr(kap_ptr_, static_cast<size_t>(runs), kap_col_.size());
-        need(img_val_.size() == img_tgt_.size() && kap_val_.size() == kap_col_.size());
+        need(q_ == 2 || (img_val_.size() == img_tgt_.size() && kap_val_.size() == kap_col_.size()));
         for (int64_t i = 0; i < n; ++i) need(ch_end_[i] > i && ch_end_[i] <= n && run_of_[i] >= 0 && run_of_[i] < runs);
         // A shot has room for two terms per position and one per run, so each run is listed once.
         for (size_t i = 0; i < net_runs_.size(); ++i) need(net_runs_[i] >= 0 && net_runs_[i] < runs && (!i || net_runs_[i] > net_runs_[i - 1]));
@@ -656,7 +718,6 @@ private:
     }
 
     void read_walk(const nb::tuple& bins, const nb::tuple& walk) {
-        q_ = nb::cast<int64_t>(walk[1]);
         need(q_ == 2 || (q_ >= 3 && q_ % 2 == 1 && q_ < (int64_t{1} << 31)));
         thresh_ = nb::cast<uint64_t>(walk[2]);
         const uint64_t nprime = nb::cast<uint64_t>(walk[3]);
@@ -668,9 +729,6 @@ private:
         need_below(img_val_, q_);
         need_below(kap_val_, q_);
         if (q_ == 2) {
-            // The correction reads a gauge row as the set of its columns.
-            for (int64_t v : kap_val_) need(v == 1);
-            for (int64_t v : img_val_) need(v == 1);
             correction_ = sdim_magic::AnyCorrection(kap_ptr_, kap_col_, n_cols_);
         }
 
@@ -687,6 +745,7 @@ private:
             need(t[0] >= 0 && t[1] >= 1 && t[2] >= 0 && t[3] >= 0 && t[1] <= static_cast<int64_t>(kLow32) &&
                  (t[1] == 1 || t[0] + t[1] <= static_cast<int64_t>(tab_keep_.size())) &&
                  t[3] <= static_cast<int64_t>(tab_coef_.size()) && t[2] + t[1] * t[3] <= static_cast<int64_t>(tab_coef_.size()));
+            need(static_cast<uint64_t>(t[4]) == (uint64_t{1} << 32) % static_cast<uint64_t>(t[1]));
             if (t[1] > 1)
                 for (int64_t k = 0; k < t[1]; ++k) need(tab_alias_[t[0] + k] >= 0 && tab_alias_[t[0] + k] < t[1]);
             tables_.push_back({t[0], t[1], t[2], t[3], static_cast<uint64_t>(t[4])});
@@ -703,6 +762,10 @@ private:
         const auto read = [&](const auto& pack) {
             const auto* const v = pack.data();
             const int64_t size = static_cast<int64_t>(pack.shape(0));
+            target_.reserve(pack.shape(0) / 2);
+            value_.reserve(pack.shape(0) / 2);
+            mechs_.reserve(static_cast<size_t>(n_mech));
+            gens_.reserve(2 * static_cast<size_t>(n_mech));
             for (int64_t k = 0; k < n_mech; ++k)
                 mechs_.push_back(mechanism(v, size, info.data()[2 * k], std::bit_cast<double>(info.data()[2 * k + 1])));
             for (int64_t off : always) always_.push_back(mechanism(v, size, off, 1.0));
@@ -729,7 +792,7 @@ private:
             count = tables_[static_cast<size_t>(table)].rank;
         }
         const size_t first = gens_.size();
-        std::vector<std::pair<uint32_t, uint32_t>> chain;
+        auto& chain = chain_;
         for (int64_t g = 0; g < count; ++g) {
             need(at < size);
             const int64_t n = pack[at++];

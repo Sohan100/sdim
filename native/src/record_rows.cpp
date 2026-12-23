@@ -522,9 +522,10 @@ public:
         nb::gil_scoped_release unlocked;
         ScratchLease<Scratch> scratch;
 #ifdef SDIM_RR_X86
-        if (isa == Isa::avx512) {
+        const Isa kernel = x86_bmi_kernel(isa_text, x86_words());     // avx2 does not promise BMI1 and BMI2
+        if (kernel == Isa::avx512) {
             rows_avx512(plan_, job, *scratch);
-        } else if (isa == Isa::avx2) {
+        } else if (kernel == Isa::avx2) {
             rows_avx2(plan_, job, *scratch);
         } else
 #endif
