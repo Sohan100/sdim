@@ -4,7 +4,9 @@
 
 #include "circuit_store.hpp"
 
+#include <algorithm>
 #include <cstdint>
+#include <utility>
 #include <vector>
 
 namespace sdim_native {
@@ -44,6 +46,49 @@ void walk_circuit(const Rows& rows, std::int64_t first, std::int64_t end, Visit&
         }
         open.push_back({row, row + 1 + body, 0, rounds});
         ++row;
+    }
+}
+
+// Visits each stored row from `first` to end - 1 once, however many rounds its loops have:
+//     void call(std::int64_t row)
+//     void open(std::int64_t loop)       before the body of a loop, also of one with no rounds or an empty body
+//     void close(std::int64_t loop)      after it
+template <class Rows, class Visit>
+void walk_stored(const Rows& rows, std::int64_t first, std::int64_t end, Visit&& visit) {
+    std::vector<std::pair<std::int64_t, std::int64_t>> open;    // the loop and the end of its body
+    for (std::int64_t row = first;; ++row) {
+        while (!open.empty() && open.back().second == row) {
+            visit.close(open.back().first);
+            open.pop_back();
+        }
+        if (row >= end) return;
+        const std::int64_t body = rows.body(row);
+        if (body < 0) {
+            visit.call(row);
+        } else {
+            open.push_back({row, row + 1 + body});
+            visit.open(row);
+        }
+    }
+}
+
+// The same backwards, so close(loop) comes before the body and open(loop) after it.
+template <class Rows, class Visit>
+void walk_stored_back(const Rows& rows, std::int64_t first, std::int64_t end, Visit&& visit) {
+    std::vector<std::pair<std::int64_t, std::int64_t>> loops;   // the end of the body and the loop
+    for (std::int64_t row = first; row < end; ++row) {
+        if (const std::int64_t body = rows.body(row); body >= 0) loops.push_back({row + 1 + body, row});
+    }
+    // The last end first, and of loops that end together the outer one.
+    std::sort(loops.begin(), loops.end(), [](const auto& a, const auto& b) { return a.first != b.first ? a.first > b.first : a.second < b.second; });
+    std::size_t next = 0;
+    for (std::int64_t row = end - 1; row >= first; --row) {
+        for (; next < loops.size() && loops[next].first == row + 1; ++next) visit.close(loops[next].second);
+        if (rows.body(row) < 0) {
+            visit.call(row);
+        } else {
+            visit.open(row);
+        }
     }
 }
 

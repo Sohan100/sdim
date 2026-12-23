@@ -23,6 +23,10 @@ Every change is one call that checks first and writes after that. No Python code
 - **Frames.** `core_frame` counts the noise gates of each kind, makes the tiles and blocks as `FrameForward` does, draws the events and runs the gates. The rows are those of `FrameForward` for the same seed, for any number of shots.
 - **Error model and noisy tableau shot.** They still need a reader for the entries. The error model goes backwards, so it takes the list from the end.
 
+What the frames need besides the rows is small. The size of a group of noise gates is a count for each kind. Record offsets, the place of a source in its group and detector numbers are counters that go up during the run. A lookback is counted from the record counter, so a body has the same words in every round. The list of entries is made once for a body and copied for its other rounds, at 32 bytes an entry.
+
+`circuit_walk.hpp` also visits each stored row once, forwards or backwards, for checks and for passes that go over a body until nothing changes.
+
 Both engines return None for what they don't know, such as a noise gate with a table. The present ways then take the call.
 
 ## Running first, analysing later
