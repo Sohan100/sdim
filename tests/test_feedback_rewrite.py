@@ -10,9 +10,11 @@ import re
 import numpy as np
 import pytest
 
-from sdim import Circuit, Program
+from sdim import Circuit, Program, _backend
 from sdim.dem import DetectorErrorModel
-from sdim._feedback_rewrite import _REFERENCE_STATE, FeedbackProgram, detector_error_model, rewrite
+from sdim.stim_io import from_stim
+from sdim._feedback_rewrite import (_REFERENCE_STATE, FeedbackProgram, _rewrite_store, detector_error_model,
+                                    rewrite)
 from tests import _statevector
 from tests.test_phase_space_feedback import deferred
 
@@ -475,3 +477,99 @@ def rewrite_free(c):
     for op in c.operations:
         out.add_gate("TICK") if op.name == "FEEDBACK" else out.operations.append(op)
     return out
+
+
+def instructions(c):
+    return [(op.name, op.gate_name, op.gate_id, op.qudit_index, op.target_index, op.params or {})
+            for op in c.operations]
+
+
+def as_a_list(c):
+    """The same circuit with a list of operations, which the Python pass reads."""
+    out = Circuit(c.num_qudits, c.dimension)
+    out.gate_data = c.gate_data
+    out.operations = list(c.operations)
+    return out
+
+
+def built(seed, q):
+    """A circuit whose calls act on several qudits, some counted from the end, with what random_circuit has."""
+    rng = random.Random(seed)
+    n = rng.randrange(2, 7)
+    c = Circuit(n, q)
+    records = 0
+
+    def qudits():
+        return [rng.randrange(-n, n) for _ in range(rng.randrange(1, 4))]
+
+    for _ in range(rng.randrange(0, 30)):
+        kind = rng.randrange(10)
+        if kind == 0:
+            c.add_gate(rng.choice(("H", "P", "X", "Z_INV", "H_INV")), qudits())
+        elif kind == 1:
+            pairs = [rng.sample(range(n), 2) for _ in range(rng.randrange(1, 3))]
+            c.add_gate(rng.choice(("CNOT", "CZ_INV", "SWAP")), [a for a, _ in pairs], [b - n for _, b in pairs])
+        elif kind == 2:
+            c.add_gate(rng.choice(("I", "RESET")), qudits())
+        elif kind == 3:
+            targets = qudits()
+            c.add_gate(rng.choice(("M", "M_X")), targets)
+            records += len(targets)
+        elif kind == 4:
+            c.add_gate("N1", qudits(), noise_channel="d", prob=0.1)
+        elif kind == 5 and records:
+            c.add_gate("DETECTOR", expr=f"rec[{-rng.randrange(1, records + 1)}]")
+        elif kind >= 6 and records:
+            name = rng.choice(("CNOT", "CNOT_INV", "CZ", "CZ_INV"))
+            c.add_gate(name, f"rec[{-rng.randrange(1, min(records, 4) + 1)}]", rng.randrange(-n, n))
+        elif records:
+            a = rng.randrange(n)
+            c.add_gate("M", a)
+            c.add_gate("CNOT_INV", "rec[-1]", a)
+            records += 1
+    return c
+
+
+@pytest.mark.parametrize("q", (2, 3, 5, 7, 65537, 2147483629))
+def test_the_pass_over_the_arrays_gives_the_circuit_of_the_python_pass(q):
+    if _backend._native() is None:
+        pytest.skip("needs sdim._native")
+    taken = 0
+    for seed in range(300):
+        c = built(seed, q)
+        taken += _rewrite_store(c, c.__dict__["operations"]) is not None
+        found = rewrite(c)
+        # Neither circuit needed its list of operations for this.
+        assert _backend.is_store(c.__dict__["operations"]) and _backend.is_store(found.circuit.__dict__["operations"])
+        expected = rewrite(as_a_list(c))
+        assert instructions(found.circuit) == instructions(expected.circuit), seed
+        assert instructions(found.stripped) == instructions(expected.stripped), seed
+        assert found.circuit.num_qudits == expected.circuit.num_qudits
+        assert found.kept.tolist() == expected.kept.tolist()
+        assert [int(row) for row in found.ir_rows] == expected.ir_rows
+    assert taken == 300
+
+
+@pytest.mark.parametrize("dimension", (2, 3))
+def test_a_circuit_read_from_stim_text(dimension):
+    text = "H 0\nCX 0 1\nREPEAT 3 {\n  M 1\n  CX rec[-1] 1\n  MX 0\n  CZ rec[-1] 2\n  MR 2\n  DETECTOR rec[-3]\n}\nM 0 1 2"
+    c = from_stim(text, dimension)
+    found, expected = rewrite(c), rewrite(as_a_list(from_stim(text, dimension)))
+    assert instructions(found.circuit) == instructions(expected.circuit)
+    assert instructions(found.stripped) == instructions(expected.stripped)
+    assert found.kept.tolist() == expected.kept.tolist()
+
+
+@pytest.mark.parametrize("make", (lambda c: c, as_a_list))
+def test_the_sampler_of_a_circuit_in_either_form(make):
+    c = corrected_memory(3)
+    np.random.seed(5)
+    detectors, observables = FeedbackProgram(corrected_memory(3)).sample_detectors(50)
+    np.random.seed(5)
+    again = FeedbackProgram(make(c)).sample_detectors(50)
+    assert (again[0] == detectors).all() and (again[1] == observables).all()
+    program = FeedbackProgram(make(c))
+    rows = program.sample_measurements(2).shape[1]
+    c.add_gate("M", 0)
+    if make is not as_a_list:                   # the list is a copy
+        assert program.sample_measurements(2).shape[1] == rows + 1
