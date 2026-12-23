@@ -21,9 +21,13 @@ with k the open qudits after each.
 
 from __future__ import annotations
 
+import operator
+import threading
+
 import numpy as np
 
 from . import _backend
+from . import _magic_order as _order
 from . import _magic_state as _state
 
 __all__: list = []
@@ -286,8 +290,11 @@ class _Level:
 class Engine:
     """`sdim._native.MagicStateEngine` in NumPy, from a `sdim._magic_state.Plan`."""
 
-    def __init__(self, plan, grid: int = _GRID):
+    def __init__(self, plan, grid: int = _GRID, reference=()):
         self.plan, q, normal = plan, plan.q, plan.normal
+        self.outputs = plan.outputs.copy()
+        if len(reference):
+            self.outputs[:, 0] = (self.outputs[:, 0] - np.asarray(reference)) % q
         self.grid = 1.5 * 2.0**(52 - grid) if grid else 0.0
         order = _ORDER.get(q)
         angles = np.rint(normal.phases * order).astype(np.int64) % order if order else normal.phases
@@ -397,7 +404,7 @@ class Engine:
         symbols[:, 0] = 1
         symbols[:, 1:one] = coins
         states, at = [self._start()] if self.levels else [], np.zeros(shots, dtype=np.int64)
-        for l, level in enumerate(self.levels):
+        for at_level, level in enumerate(self.levels):
             keys = np.zeros((shots, 1 + len(level.turns)), dtype=np.int64)
             keys[:, 0] = at
             for k, (row, r) in enumerate(zip(level.digits, level.rows)):
@@ -406,10 +413,10 @@ class Engine:
             at = at.reshape(-1)
             nodes = [self._node(level, states[key[0]], key[1:]) for key in found.tolist()]
             thresholds = np.array([n[1] for n in nodes])[at]
-            u = draws[:, l, None]
+            u = draws[:, at_level, None]
             outcome = ((u >= thresholds) & (thresholds != _NEVER)).sum(axis=1)
-            symbols[:, one + l] = outcome
-            if l + 1 == len(self.levels):
+            symbols[:, one + at_level] = outcome
+            if at_level + 1 == len(self.levels):
                 break
             found, at = np.unique(at * q + outcome, return_inverse=True)
             states, number, new = [], {}, []
@@ -422,15 +429,15 @@ class Engine:
                 new.append(number[key])
             at = np.array(new, dtype=np.int64)[at]
         rows = len(self.fault_rows)
-        out = np.empty((shots, len(plan.outputs)), dtype=np.uint8 if q == 2 else np.uint32)
-        for j, row in enumerate(plan.outputs):
+        out = np.empty((shots, len(self.outputs)), dtype=np.uint8 if q == 2 else np.uint32)
+        for j, row in enumerate(self.outputs):
             out[:, j] = (self._value(row, symbols) + digits[:, rows + j]) % q
         return out
 
     def law(self, digits, shifts) -> np.ndarray:
         """The law of the outputs for one set of faults, by a walk over all coins and outcomes."""
         plan, q = self.plan, self.plan.q
-        out = np.zeros((q,) * len(plan.outputs))
+        out = np.zeros((q,) * len(self.outputs))
         reads = [plan.outputs, *(np.reshape(level.digits, (len(level.digits), plan.outputs.shape[1])) for level in self.levels)]
         used = [1 + c for c in range(plan.num_coins) if any(rows[:, 1 + c].any() for rows in reads)]
         one, start = 1 + plan.num_coins, self._start() if self.levels else None
@@ -440,12 +447,12 @@ class Engine:
             symbols[0, used] = values
             stack = [(0, start, symbols, 1.0 / q**len(used))]
             while stack:
-                l, state, symbols, weight = stack.pop()
-                if l == len(self.levels):
-                    ends = [(int(self._value(row, symbols)[0]) + int(s)) % q for row, s in zip(plan.outputs, shifts)]
+                place, state, symbols, weight = stack.pop()
+                if place == len(self.levels):
+                    ends = [(int(self._value(row, symbols)[0]) + int(s)) % q for row, s in zip(self.outputs, shifts)]
                     out[tuple(ends)] += weight
                     continue
-                level = self.levels[l]
+                level = self.levels[place]
                 key = [(int(self._value(row, symbols)[0]) + (int(digits[r]) if r >= 0 else 0)) % q
                        for row, r in zip(level.digits, level.rows)]
                 node = self._node(level, state, key)
@@ -455,8 +462,8 @@ class Engine:
                     upto = 1.0 if t == _NEVER else float(t) * 2.0**-64
                     if upto > before:
                         after = symbols.copy()
-                        after[0, one + l] = m
-                        stack.append((l + 1, self._after(level, node, m) if l + 1 < len(self.levels) else None, after,
+                        after[0, one + place] = m
+                        stack.append((place + 1, self._after(level, node, m) if place + 1 < len(self.levels) else None, after,
                                       weight * (upto - before)))
                     before = upto
                     if t == _NEVER:
@@ -507,21 +514,150 @@ def native_setup(native, sweep, faults=(), merge: int = 1, order: int = 1, limit
                                   table(sweep.axis_instruction), merge, order, limit / _BYTES)
 
 
-def prepare(circuit, faults=(), limit: int = _LIMIT, grid: int = _GRID, isa: str = "", quiet: bool = False) -> Prepared:
+def _fixed(axes, outputs, q: int) -> np.ndarray:
+    """
+    The values of the outputs that a normal form without faults fixes, and 0 for the others.
+
+    Those are the products of Zs of the first state that commute with every rotation.
+    """
+    n = axes.shape[1] // 2
+    moved = (_order._dot(outputs[:, :n], axes[:, n:-1].T, q) - _order._dot(outputs[:, n:-1], axes[:, :n].T, q)) % q
+    fixed = ~(outputs[:, :n].any(axis=1) | moved.any(axis=1))
+    return np.where(fixed, outputs[:, -1] // 2 if q == 2 else outputs[:, -1], 0).astype(np.int64)
+
+
+def prepare(circuit, faults=(), limit: int = _LIMIT, grid: int = _GRID, isa: str = "", reference: bool = False,
+            sweep=None) -> Prepared:
     """
     The plan and the engine of a circuit.
+
+    Args:
+        limit (int): The most bytes for the vectors of one shot.
+        reference (bool): Whether the engine subtracts the values that the circuit without faults fixes, so that the
+            outputs are shifts from them, as in every sampler of the package.
+        sweep (sdim.magic._Sweep, optional): The circuit, if it is at hand.
 
     Raises:
         MagicCircuitError: STATE_TOO_LARGE when the vectors of one shot need more than `limit` bytes.
     """
     from .magic import _Sweep
 
-    native = _backend._native()
+    native, fixed = _backend._native(), ()
     if native is None or not hasattr(native, "MagicStateEngine"):
-        normal, _ = _state.simplify(_state.normal_form(circuit, faults), quiet)
+        normal, _ = _state.simplify(_state.normal_form(circuit, faults))
         plan = _state.make_plan(normal, 0, limit)
-        return Prepared(Engine(plan, grid), plan)
-    setup = native_setup(native, _Sweep(circuit), faults, 2 if quiet else 1, 1, limit)
+        if reference:
+            quiet, _ = _state.simplify(_state.normal_form(circuit), True)
+            fixed = _fixed(quiet.axes, quiet.outputs, circuit.dimension)
+        return Prepared(Engine(plan, grid, fixed), plan)
+    sweep = _Sweep(circuit) if sweep is None else sweep
+    setup = native_setup(native, sweep, faults, 1, 1, limit)
     if setup.refused_width >= 0:
         raise _state.too_large(setup.refused_gate, setup.refused_width, circuit.dimension, limit)
-    return Prepared(native.MagicStateEngine(setup, grid, isa), setup)
+    if reference:
+        # Without faults more T gates merge, and more outputs are fixed.
+        axes, _, outputs, *_ = native_setup(native, sweep, (), 2, -1).normal()
+        fixed = _fixed(axes, outputs, circuit.dimension).tolist()
+    return Prepared(native.MagicStateEngine(setup, grid, isa, fixed), setup)
+
+
+# ---------------------------------------------------------------------- the sampler
+def _room(q: int, width: int, blocks: int, threads: int, limit: int) -> tuple:
+    """
+    (threads, numbers that each thread keeps, whether shots are drawn one at a time) within `limit` bytes.
+
+    A thread that shares states between shots holds up to 512 vectors of one level beyond what it keeps, and its
+    arrays need up to 3 times their size while they grow.  A thread that draws one shot at a time holds the vectors
+    of that shot alone.  The rows are the same.
+    """
+    amplitudes = q**width
+    threads = max(1, min(threads, blocks, limit // (_BYTES * amplitudes)))
+    keep = limit // threads // 24 - 1024 * amplitudes
+    return threads, max(0, min(keep, 1 << 21)), keep < 0
+
+
+class StateSampler:
+    """
+    Draws the detectors and observables of a circuit whose T gates need not commute.
+
+    Blocks, seeds and returned values are those of `sdim.magic.MagicSampler`: a row depends on the circuit, the seed
+    and the number of the shot, and the values are shifts from the values that the circuit without noise fixes.
+
+    Args:
+        circuit (Circuit): The noisy circuit.
+        seed: Seed of the stream, as for `MagicSampler`.
+        dtype: Integer dtype of the rows, or "auto".
+        limit (int): The most bytes for state vectors, over all threads.
+
+    Raises:
+        MagicCircuitError: STATE_TOO_LARGE when one shot needs more than `limit` bytes.
+    """
+
+    def __init__(self, circuit, seed=None, dtype=np.int64, limit: int = _LIMIT):
+        from . import dem
+        from .magic import _Sweep
+
+        sweep, faults, self._walk = _Sweep(circuit), (), None
+        if len(sweep.noise):
+            from . import _fault_block
+            gates = _fault_block.fault_gates(circuit, sweep)
+            faults = np.stack([gates.instruction, gates.qudit, gates.kind == 0, gates.kind != 0], axis=1)
+        self.dimension = q = circuit.dimension
+        self._limit = limit
+        prepared = prepare(circuit, faults, limit, reference=True, sweep=sweep)
+        self._engine, self.width = prepared.engine, prepared.width
+        if len(faults):
+            columns = self._engine.fault_columns()
+            self._walk = lambda state: _fault_block.python_block(gates.walk, columns, state)
+        self.dtype = dem._sample_dtype(dtype, q)
+        self.num_detectors, self.num_observables = sweep.num_detectors, sweep.num_observables
+        self._stream = dem._BlockStream(np.random.SeedSequence(seed) if not isinstance(seed, np.random.SeedSequence)
+                                        else seed)
+        self._next = 0
+        self._block = None  # (number, state after the faults, faults) of the last block with shots left
+        self._lock = threading.Lock()
+
+    def _faults(self, first: int, count: int) -> tuple:
+        """(states after the faults, faults) of blocks first .. first + count - 1."""
+        if self._block is not None and self._block[0] == first and count == 1:
+            return self._block[1:]
+        states = self._stream.states(first, count)
+        if self._walk is None:
+            return np.ascontiguousarray(states), None
+        parts = [self._walk(state) for state in states]
+        return np.stack([p[1] for p in parts]), np.stack([p[0] for p in parts])
+
+    def sample(self, shots: int, threads: int | None = None) -> tuple:
+        """The next `shots` rows of the stream: (detectors, observables)."""
+        from . import dem
+
+        shots = operator.index(shots)
+        if shots < 0:
+            raise ValueError(f"cannot draw {shots} shots")
+        out = np.empty((shots, self.num_detectors + self.num_observables), dtype=np.uint8 if self.dimension == 2 else np.uint32)
+        with self._lock:
+            first, last = self._next, self._next + shots
+            low, high = first // _SHOTS, -(-last // _SHOTS)
+            if shots:
+                if threads is None:
+                    threads = dem._thread_count() if high - low > 4 else 1
+                threads, keep, alone = _room(self.dimension, self.width, high - low, threads, self._limit)
+                size = max(1, min(64, -(-(high - low) // (4 * threads))))
+                starts = range(low, high, size)
+                block = [None]
+
+                def task(i):
+                    a = starts[i]
+                    b = min(a + size, high)
+                    after, faults = self._faults(a, b - a)
+                    lo, hi = max(first, a * _SHOTS), min(last, b * _SHOTS)
+                    self._engine.rows(after, lo - a * _SHOTS, hi - a * _SHOTS, faults, out[lo - first:hi - first], keep, alone)
+                    if b == high and last % _SHOTS:
+                        block[0] = (high - 1, after[-1:], None if faults is None else faults[-1:])
+
+                self._stream.states(low, high - low)
+                dem._run_tasks(task, len(starts), threads)
+                # A call that raised leaves the stream as it was.
+                self._next, self._block = last, block[0]
+        detectors = out[:, :self.num_detectors].astype(self.dtype)
+        return detectors, out[:, self.num_detectors:].astype(self.dtype)

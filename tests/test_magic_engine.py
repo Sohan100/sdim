@@ -12,7 +12,7 @@ import pytest
 from sdim import Circuit, _backend
 from sdim import _magic_engine as engine
 from sdim import _magic_state as state
-from sdim.magic import MagicCircuitError, _Sweep, model
+from sdim.magic import MagicCircuitError, MagicSampler, _Sweep, compile_sampler, model
 from sdim.stim_io import from_stim
 
 from . import _merged_gates
@@ -314,3 +314,60 @@ def test_a_state_too_large_is_refused(version):
     with pytest.raises(MagicCircuitError, match="STATE_TOO_LARGE.*432 bytes, and the limit is 431") as error:
         engine.prepare(circuit, limit=48 * 9 - 1)
     assert circuit.operations[error.value.gates[0]].name == "T"
+
+
+# ---------------------------------------------------------------------- the sampler
+def _refused(q: int, seed: int) -> Circuit:
+    """A circuit without noise whose T gates do not commute."""
+    for more in itertools.count():
+        rng = np.random.default_rng([q, seed, more, 4])
+        circuit = _random_circuit(rng, q, 3 if q == 2 else 2, 45)
+        try:
+            model(circuit)
+        except MagicCircuitError as error:
+            if error.code == "NONCOMMUTING_T_GATES":
+                return circuit
+
+
+@pytest.mark.parametrize("q", [2, 3, 5])
+def test_the_rows_depend_on_the_number_of_the_shot_alone(version, q):
+    for seed in range(4):
+        circuit = _refused(q, seed)
+        with pytest.raises(MagicCircuitError):
+            compile_sampler(circuit, seed=seed)
+        sampler = compile_sampler(circuit, seed=seed, _state=True)
+        assert isinstance(sampler, engine.StateSampler)
+        want = np.hstack(sampler.sample(3000))
+        assert want.shape == (3000, 3) and want.dtype == np.int64
+        split = compile_sampler(circuit, seed=seed, _state=True)
+        parts = [np.hstack(split.sample(n, threads=t)) for n, t in ((1, 1), (0, 1), (1, 1), (254, 1), (3, 2), (1741, 3), (1000, 2))]
+        np.testing.assert_array_equal(np.vstack(parts), want)
+        # A limit that leaves room for one shot at a time.
+        tight = engine.StateSampler(circuit, seed, np.uint8, limit=48 * q**sampler.width)
+        rows = np.hstack(tight.sample(3000, threads=4))
+        assert rows.dtype == np.uint8
+        np.testing.assert_array_equal(rows, want)
+
+
+@pytest.mark.parametrize("q", [2, 3, 5])
+def test_the_values_are_shifts_from_the_noiseless_ones(version, q):
+    circuit = _refused(q, 0)
+    # An outcome that is always q - 1 is reported as 0.
+    circuit.add_gate("RESET", 0)
+    circuit.add_gate("X_INV", 0)
+    circuit.add_gate("M", 0)
+    circuit.add_gate("DETECTOR", expr="rec[-1]")
+    # The detectors come before the observables.
+    fixed = sum(op.name == "DETECTOR" for op in circuit.operations) - 1
+    detectors, _ = engine.StateSampler(circuit, 1).sample(500)
+    assert not detectors[:, fixed].any()
+    law = engine.prepare(circuit).engine.law(np.zeros(0, dtype=np.uint32), np.zeros(4, dtype=np.uint32)).reshape((q,) * 4)
+    assert np.isclose(law.take(q - 1, axis=fixed).sum(), 1)
+
+
+def test_accepted_circuits_keep_their_sampler():
+    circuit = Circuit(1, 2)
+    for name in ("H", "T", "T_INV", "M_X"):
+        circuit.add_gate(name, 0)
+    circuit.add_gate("DETECTOR", expr="rec[0]")
+    assert isinstance(compile_sampler(circuit, _state=True), MagicSampler)

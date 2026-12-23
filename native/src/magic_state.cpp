@@ -16,6 +16,7 @@
 
 #include <nanobind/ndarray.h>
 #include <nanobind/stl/string_view.h>
+#include <nanobind/stl/vector.h>
 
 #include <algorithm>
 #include <bit>
@@ -1269,7 +1270,16 @@ using Rows32 = nb::ndarray<uint32_t, nb::ndim<2>, nb::c_contig, nb::device::cpu>
 
 class StateEngine {
 public:
-    StateEngine(nb::handle setup, int grid_bits, std::string_view isa) : program_(checked(setup), grid_bits), kernels_(&kPlain) {
+    StateEngine(nb::handle setup, int grid_bits, std::string_view isa, const vector<int64_t>& reference)
+        : program_(checked(setup), grid_bits), kernels_(&kPlain) {
+        const auto q = static_cast<int64_t>(program_.q);
+        if (!reference.empty() && reference.size() != program_.constants.size())
+            throw nb::value_error("MagicStateEngine: one reference value for each output");
+        for (size_t j = 0; j < reference.size(); j++) {
+            if (reference[j] < 0 || reference[j] >= q)
+                throw nb::value_error("MagicStateEngine: a reference value is not in 0 .. q - 1");
+            program_.constants[j] = static_cast<uint32_t>((program_.constants[j] + q - reference[j]) % q);
+        }
         sdim_native::Isa chosen = sdim_native::best_isa();
         if (!isa.empty() && (!sdim_native::isa_from_name(isa, chosen) || !sdim_native::isa_supported(chosen)))
             throw nb::value_error("MagicStateEngine: unknown or unsupported instruction set");
@@ -1362,7 +1372,7 @@ private:
         return fresh();
     }
 
-    const Program program_;
+    Program program_;
     const Kernels* kernels_;
     std::mutex mutex_;
     vector<std::unique_ptr<WorkerBase>> workers_;
@@ -1372,7 +1382,8 @@ private:
 
 void sdim_state::register_magic_state(nb::module_& m) {
     nb::class_<StateEngine>(m, "MagicStateEngine", "Draws the shots of a MagicStateSetup.")
-        .def(nb::init<nb::handle, int, std::string_view>(), "setup"_a, "grid"_a = 40, "isa"_a = "")
+        .def(nb::init<nb::handle, int, std::string_view, const vector<int64_t>&>(), "setup"_a, "grid"_a = 40, "isa"_a = "",
+             "reference"_a = vector<int64_t>())
         .def("rows", &StateEngine::rows, "after"_a.noconvert(), "first"_a, "last"_a, "faults"_a.none(), "out"_a, "cache"_a,
              "alone"_a, "Writes shots first .. last - 1 of the blocks whose generators start from `after`.")
         .def("law", &StateEngine::law, "digits"_a.noconvert(), "shifts"_a.noconvert(),
