@@ -3361,28 +3361,36 @@ class CompiledDemSampler:
                 outside 0 .. num_detectors - 1 or an index twice.
         """
         shots = operator.index(shots)
-        if (0 < shots <= _PARTIAL_ROWS and not (bit_packed or return_fired) and postselect is None
+        if (0 < shots <= _PARTIAL_ROWS and not return_fired and postselect is None
                 and self._rest is None and self._fast is None and self._live):
-            # The steps below for a few dense rows with no rows kept: the rows of a new block, drawn
+            # The steps below for a few rows with no rows kept: the rows of a new block, drawn
             # only up to them (`_Undrawn`).
+            if bit_packed:
+                _check_bit_packed(self._dimension)
             core = self._core
             if core is not None:
                 isa = _backend.native_isa()
                 with self._lock:
                     if self._rest is None:
                         block = self._next_block
-                        rows = core.sample_small(shots, self._dtype, block, isa)
+                        # Packed rows are packed here. The walk that writes them itself first makes tables for whole blocks,
+                        # which takes much longer than a few rows.
+                        rows = core.sample_small(shots, _UINT8 if bit_packed else self._dtype, block, isa)
                         if rows is not None:
-                            self._next_block, self._rest = block + 1, _Undrawn(block, shots, None)
+                            if bit_packed:
+                                rows = _bit_packed_rows(rows[0]), _bit_packed_rows(rows[1])
+                            self._next_block = block + 1
+                            self._rest = _Undrawn(block, shots, self._num_detectors if bit_packed else None)
                             return rows
-            det = _backend.output_zeros((shots, self._num_detectors), self._dtype)
-            obs = _backend.output_zeros((shots, self._num_observables), self._dtype)
-            with self._lock:
-                if self._rest is None:
-                    block = self._next_block
-                    after = _draw_blocks(self._arrays, self._stream, block, det, obs, walk=self._walk)
-                    self._next_block, self._rest = after, _Undrawn(block, shots, None)
-                    return det, obs
+            if not bit_packed:
+                det = _backend.output_zeros((shots, self._num_detectors), self._dtype)
+                obs = _backend.output_zeros((shots, self._num_observables), self._dtype)
+                with self._lock:
+                    if self._rest is None:
+                        block = self._next_block
+                        after = _draw_blocks(self._arrays, self._stream, block, det, obs, walk=self._walk)
+                        self._next_block, self._rest = after, _Undrawn(block, shots, None)
+                        return det, obs
         if 0 < shots < _SAMPLE_CHUNK and not return_fired and postselect is None and self._live:
             if bit_packed:
                 _check_bit_packed(self._dimension)

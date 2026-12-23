@@ -1016,6 +1016,9 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
   distance-5 surface code takes 2.5 us instead of 5.1, and 64 rows take 13 us instead of 17. The sampler keeps two blocks of
   256 shots and copies rows out of them, so a call allocates only the arrays it returns until it needs a new block. The rows
   for a seed stay the same.
+- The first `sample(n, bit_packed=True)` of a sampler from `DetectorErrorModel.compile_sampler`, with n up to 32, draws only
+  its own rows with the C++ extension, as unpacked calls do. At distance 5 and 1,000 rounds it takes 0.1 ms instead of 19.
+  The next call sets up the tables for whole blocks. The rows are the same.
 - `DetectorErrorModel.from_circuit` finds what each noise gate reaches with less work in the C++ extension. The sweep through the circuit no longer copies the targets of a qudit at every gate. Models are the same. Building the model of a surface or repetition code takes 4 to 19 percent less time: 0.53 ms instead of 0.65 at distance 5, and 79 ms instead of 87 at distance 21.
 - `Circuit` keeps the calls of `add_gate` and `add_gates` in flat arrays and makes the instruction objects when `Circuit.operations` is first read. Nothing changes in use. With the C++ extension a surface code memory circuit of distance 3 with 5,000 rounds builds in 150 ms instead of 346 ms and takes 19 MB instead of 65 MB. Without the extension the build takes as long as before
 - The package metadata names the three authors without their email addresses, so that PyPI's page shows Sohan Ghosh, Steven Nguyen and Adeeb Kabir. With addresses it showed only the first

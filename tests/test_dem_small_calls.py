@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 
 from sdim import Circuit, _backend
+from sdim import dem as dem_module
 from sdim.dem import DetectorErrorModel, ErrorMechanism
 
 DIMENSIONS = (2, 3, 5, 7, 65537, 2147483629)
@@ -212,3 +213,33 @@ def test_arguments_are_checked_as_before():
             sampler.sample(1.5)
         assert sampler.sample(0)[0].shape == (0, 13)
         assert sampler.sample(np.int64(2))[0].shape == (2, 13)
+
+
+@pytest.mark.parametrize("first", (1, 2, 31, 32, 33))
+@pytest.mark.parametrize("observables", (0, 1, 9))
+def test_first_packed_rows_are_those_of_a_whole_block(first, observables):
+    dem = model(2, detectors=21, observables=observables)
+    for seed in range(5):
+        want = dem.compile_sampler(seed).sample(600, bit_packed=True)
+        sampler = dem.compile_sampler(seed)
+        got = [sampler.sample(n, bit_packed=True) for n in (first, 5, 300, 595 - first - 300)]
+        for k in range(2):
+            assert np.array_equal(np.concatenate([rows[k] for rows in got]), want[k])
+            for rows in got:
+                assert rows[k].dtype == np.uint8 and rows[k].flags.c_contiguous and rows[k].flags.writeable
+
+
+def test_first_packed_rows_are_drawn_alone():
+    if _backend._native() is None:
+        return
+    sampler = model(2).compile_sampler(1)
+    sampler.sample(3, bit_packed=True)
+    assert type(sampler._rest) is dem_module._Undrawn and sampler._rest.used == 3
+
+
+def test_a_refused_packed_call_does_not_move_the_sampler():
+    dem = model(3)
+    sampler = dem.compile_sampler(1)
+    with pytest.raises(ValueError):
+        sampler.sample(1, bit_packed=True)
+    assert all(np.array_equal(a, b) for a, b in zip(sampler.sample(5), dem.compile_sampler(1).sample(5)))
