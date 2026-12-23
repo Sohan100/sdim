@@ -104,6 +104,7 @@ set(SDIM_SOURCES src/module.cpp src/cpu.cpp src/axpy_mod.cpp src/tableau_run.cpp
     src/poisson_out.cpp
     src/poisson_out_q.cpp
     src/poisson_build.cpp
+    src/poisson_sparse.cpp
     src/phase_space.cpp)
 
 # A build that fails is retried without CMake (pyproject.toml), and for an editable install that

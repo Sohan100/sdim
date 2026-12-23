@@ -1,0 +1,197 @@
+"""Sparse detector rows are the dense rows of the same seed converted, value for value and in the same order."""
+
+import random
+
+import numpy as np
+import pytest
+
+from sdim import _sparse_events
+from sdim._backend import _native, _without_native, native_supported_isas
+from sdim._poisson_kernel import EventStream
+from sdim.dem import DetectorErrorModel, ErrorMechanism, PauliTable, _sparsify
+
+from ._streams import DEM_CHAIN
+
+DIMENSIONS = (2, 3, 5, 7, 65537, 2147483629)
+
+
+def _model(q, width, mechanisms, seed, most=3, tables=True):
+    """
+    Mechanisms of one to `most` generators on `width` - 1 detectors and one observable, with tables and dependent
+    generators among them. Many share targets and some fire often, so that values cancel.
+    """
+    rng = random.Random(seed)
+    table = PauliTable(2, [(1, 0), (0, 1), (1, 1)], [0.02, 0.03, 0.01])
+    out = []
+    for i in range(mechanisms):
+        n = rng.randint(1, most)
+        generators = [{t: rng.randrange(1, q) for t in rng.sample(range(width), rng.randint(1, 4))} for _ in range(n)]
+        if n > 2 and rng.random() < 0.3:
+            generators[1:3] = [dict(generators[0]), {}]
+        if tables and i % 5 == 0:
+            out.append(ErrorMechanism(table.probability, (generators * 2)[:2], table=table))
+        else:
+            out.append(ErrorMechanism(rng.choice((0.001, 0.02, 0.3, 0.9)), generators))
+    return DetectorErrorModel(q, width - 1, 1, out)
+
+
+MODELS = {
+    "small": lambda q: _model(q, 9, 24, q % 1000),
+    # Lines of one size, which the kernels draw apart, and more than 64 columns to a summary bit.
+    "lines": lambda q: _model(q, 5000, 300, 1 + q % 1000, most=1, tables=False),
+    "wide": lambda q: _model(q, 300, 200, 2 + q % 1000, most=4),
+}
+
+
+def _isas():
+    """None for the numba route, and every instruction set of the native one."""
+    return [None] + native_supported_isas()
+
+
+def _stream(dem, seed, isa):
+    if isa is None:
+        with _without_native():
+            return _sparse_events.SparseEventStream(dem, seed)
+    return _sparse_events.SparseEventStream(dem, seed, isa=isa)
+
+
+def _same(got, det):
+    expected = _sparsify(det)
+    for name, a, b in zip(expected._fields, got, expected):
+        np.testing.assert_array_equal(a, b, err_msg=name)
+        assert a.dtype == b.dtype, name
+
+
+@pytest.mark.parametrize("name", MODELS)
+@pytest.mark.parametrize("q", DIMENSIONS)
+def test_event_rows_are_the_dense_rows(q, name):
+    dem = MODELS[name](q)
+    dtype = np.int64 if q > 1 << 16 else np.uint16 if q > 256 else np.uint8
+    calls = [1, 1, 3, 0, 30, 1, 700, 2000, 5, 1]
+    dense, obs = EventStream(dem, 11).sample(sum(calls), dtype)
+    for isa in _isas():
+        stream = _stream(dem, 11, isa)
+        at = 0
+        for shots in calls:
+            sparse, got_obs = stream.sample_sparse(shots, dtype)
+            _same(sparse, dense[at:at + shots])
+            np.testing.assert_array_equal(got_obs, obs[at:at + shots])
+            at += shots
+
+
+@pytest.mark.parametrize("q", [2, 3, 65537])
+def test_dense_and_sparse_calls_share_one_stream(q):
+    dem = MODELS["wide"](q)
+    total = 4000
+    dense, obs = EventStream(dem, 3).sample(total, np.int64)
+    for isa in _isas():
+        stream = _stream(dem, 3, isa)
+        rng = random.Random(1)
+        at = 0
+        while at < total:
+            shots = min(total - at, rng.choice((1, 2, 31, 200, 900)))
+            if rng.random() < 0.5:
+                sparse, got_obs = stream.sample_sparse(shots)
+                _same(sparse, dense[at:at + shots])
+            else:
+                det, got_obs = stream.stream.sample(shots, np.int64)
+                np.testing.assert_array_equal(det, dense[at:at + shots])
+            np.testing.assert_array_equal(got_obs, obs[at:at + shots])
+            at += shots
+
+
+@pytest.mark.parametrize("q", [2, 3])
+def test_values_that_cancel_leave_the_row(q):
+    # q mechanisms on one detector that fire almost always: the sum is often 0 mod q.
+    dem = DetectorErrorModel(q, 2, 0, [ErrorMechanism(0.999999, [{0: 1}]) for _ in range(q)]
+                             + [ErrorMechanism(0.999999, [{1: 1}])])
+    dense, _ = EventStream(dem, 5).sample(2000, np.int64)
+    assert (dense[:, 0] == 0).mean() > 0.2
+    for isa in _isas():
+        sparse, _ = _stream(dem, 5, isa).sample_sparse(2000)
+        _same(sparse, dense)
+        assert (sparse.value != 0).all()
+
+
+def test_shots_do_not_depend_on_threads(monkeypatch):
+    dem = _model(3, 400, 600, 7)
+    with monkeypatch.context() as patch:
+        patch.setattr(_sparse_events, "_FEW_SHOTS", 0)
+        for threads in (1, 4):
+            patch.setattr("sdim._poisson_kernel.thread_count", lambda threads=threads: threads)
+            patch.setattr("sdim._poisson_kernel._THREAD_NS", 1)
+            sparse, obs = _sparse_events.SparseEventStream(dem, 9).sample_sparse(20_000)
+            if threads == 1:
+                first = sparse, obs
+    for a, b in zip((*first[0], first[1]), (*sparse, obs)):
+        np.testing.assert_array_equal(a, b)
+
+
+def test_empty_models_and_calls():
+    empty = DetectorErrorModel(3, 4, 1, [ErrorMechanism(0.0, [{0: 1}])])
+    for isa in _isas():
+        stream = _stream(empty, 1, isa)
+        for shots in (0, 5, 3000):
+            sparse, obs = stream.sample_sparse(shots)
+            assert sparse.num_shots == shots and not len(sparse.value) and obs.shape == (shots, 1) and not obs.any()
+    with pytest.raises(ValueError):
+        _stream(MODELS["small"](5), 1, None).sample_sparse(-1)
+    with pytest.raises(ValueError):
+        _stream(MODELS["small"](65537), 1, None).sample_sparse(1, np.uint16)
+
+
+@pytest.mark.parametrize("q", DIMENSIONS)
+def test_sampler_rows_are_the_dense_rows(q):
+    """`CompiledDemSampler.sample_sparse` against `sample`, on the stream of this run (SDIM_DEM_CHAIN or not)."""
+    dem = MODELS["wide"](q)
+    for dtype in (None, "auto"):
+        kwargs = {} if dtype is None else {"dtype": dtype}
+        dense, obs = dem.compile_sampler(4, **kwargs).sample(3000)
+        sampler = dem.compile_sampler(4, **kwargs)
+        at = 0
+        for shots in (1, 20, 600, 2379):
+            sparse, got_obs = sampler.sample_sparse(shots)
+            _same(sparse, dense[at:at + shots])
+            np.testing.assert_array_equal(got_obs, obs[at:at + shots])
+            at += shots
+
+
+@pytest.mark.parametrize("dtype", [np.uint8, np.uint16, np.uint32, np.int64, np.int8, np.bool_])
+def test_sparsify_reads_any_width(dtype):
+    rng = np.random.default_rng(1)
+    for width in (0, 1, 7, 64, 133):
+        det = (rng.random((50, width)) < 0.05).astype(dtype)
+        _same(_sparse_events.sparsify(det, dtype), det)
+        packed = np.packbits(det != 0, axis=1, bitorder="little")
+        _same(_sparse_events.sparsify_packed(packed, dtype), det != 0 if dtype is np.bool_ else (det != 0).astype(dtype))
+
+
+def test_dense_rows_of_the_chain_walk_are_made_sparse_without_nonzero(monkeypatch):
+    if not DEM_CHAIN or _native() is None:
+        pytest.skip("the native route of the chain stream, SDIM_DEM_CHAIN=1")
+    dem = MODELS["wide"](3)
+    sampler = dem.compile_sampler(4, dtype="auto")
+
+    def refuse(*args):
+        raise AssertionError("np.nonzero on the dense rows")
+
+    monkeypatch.setattr(np, "nonzero", refuse)
+    sampler.sample_sparse(3000)
+
+
+@pytest.mark.parametrize("q", [2, 3])
+def test_decoders_give_the_same_predictions(q):
+    decoder_module = pytest.importorskip("shepherd.decoder")
+    dem = DetectorErrorModel(q, 6, 1, [ErrorMechanism(0.05, [{i: 1, i + 1: q - 1}]) for i in range(5)]
+                             + [ErrorMechanism(0.05, [{0: 1, 6: 1}]), ErrorMechanism(0.05, [{5: 1}])])
+    dense, _ = EventStream(dem, 2).sample(500, np.int64)
+    sparse, _ = _sparse_events.SparseEventStream(dem, 2).sample_sparse(500)
+    union = decoder_module.Decoder.create("union_find").compile_decoder_for_dem(dem)
+    np.testing.assert_array_equal(union.decode_shots_sparse(sparse.offsets, sparse.detector_index, sparse.value),
+                                  union.decode_shots(dense))
+    # The matching decoder reads dense rows: those of the sparse rows give its predictions.
+    try:
+        matching = decoder_module.Decoder.create("pymatching").compile_decoder_for_dem(dem)
+    except ImportError:
+        return
+    np.testing.assert_array_equal(matching.decode_shots(sparse.to_dense(6)), matching.decode_shots(dense))
