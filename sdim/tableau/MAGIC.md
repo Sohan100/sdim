@@ -2401,7 +2401,7 @@ more than 8,192 distinct nonempty sets sends the same draws to the general group
 
 A shot whose fired lines carry no field `x`, `rot` or `late` is the sum of their targets. Every other shot draws from the law of its fired lines (Theorem 19.1), and the sampler computes each law once. The fired lines come from the first child of the seed's `SeedSequence`, and the coins of the shots $256b, \dots, 256b + 255$ from a generator of the seed and $b$ alone. The blocks run on `threads` threads, so the rows do not depend on the thread count. The law of each such shot is computed by a numba kernel (`sdim._magic_xdem_kernel`) on bit sets of 64-bit words, which releases the interpreter lock. It returns the coin space in reduced row echelon form and the offset reduced by it, which are unique, so it gives the law of `law` word for word (`test_compiled_laws_are_the_python_laws`, and a model whose shots rotate more than 64 axes). It keeps the coin space (19.11) and the vector $y$ of (19.12) for each set of odd axes, since both depend on that set only.
 
-On 64-bit platforms with native 128-bit arithmetic, the sampler can draw these block coins
+On 64-bit platforms, the sampler can draw these block coins
 without creating a Python generator per block. For PCG64 with an unspawned integer root of at
 most 128 bits, it extends the four-word pool of child `(1,)` by the block ID. Each block starts
 its own PCG64 stream and takes the high bit of each byte, low byte first, as NumPy does for

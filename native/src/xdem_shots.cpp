@@ -119,7 +119,7 @@ void register_redraw(nb::module_& m) {
 
 }  // namespace
 
-#if defined(__SIZEOF_INT128__) && SIZE_MAX == UINT64_MAX
+#if SIZE_MAX == UINT64_MAX
 namespace {
 
 using Ints = nb::ndarray<const int64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
