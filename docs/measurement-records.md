@@ -75,16 +75,16 @@ A program keeps its plan until its circuits change. The first call for less than
 
 ## Times
 
-These are microseconds for a call on one core of a 2.3 GHz Xeon with AVX-512, at q = 2, with noise of 0.1 percent and one byte for each record. The first three columns are for one shot of a circuit that is new, with the set-up. The others are for one shot from a program that has run before.
+These are microseconds for a call on one core of a 2.3 GHz Xeon with AVX-512, at q = 2, with noise of 0.1 percent and one byte for each record. The first three columns are for the first shot of a circuit that was just built, with the set-up but without the building. The others are for one shot from a program that has run before.
 
 | Circuit | New, with fills | New, default | New, Stim | Again, with fills | Again, default | Again, Stim |
 |---|---:|---:|---:|---:|---:|---:|
-| d = 3 | 47 | 66 | 24 | 4.7 | 68 | 5.4 |
-| d = 5 | 87 | 81 | 53 | 5.9 | 80 | 13 |
-| d = 11 | 696 | 218 | 445 | 16 | 203 | 85 |
-| d = 21 | 5,273 | 1,063 | 4,484 | 86 | 987 | 566 |
+| d = 3 | 77 | 169 | 25 | 4.7 | 68 | 5.4 |
+| d = 5 | 175 | 354 | 53 | 5.9 | 80 | 13 |
+| d = 11 | 978 | 2,704 | 467 | 16 | 203 | 85 |
+| d = 21 | 8,210 | 20,490 | 4,651 | 86 | 987 | 566 |
 
-A new circuit pays for the search. From about d = 5 on it is slower than the default sampler, which runs one shot on the tableau in that time. The switch pays off for programs that are used again. The first call doesn't go to the default sampler, because the rows for a seed would then depend on the calls before.
+On a new circuit the first shot takes less than half the time of the default sampler and 1.8 to 3.3 times that of Stim. The search takes about 0.4 ms of it at d = 11 and 4 ms at d = 21. A new `Program` of a circuit that was sampled before is a third case. The default sampler keeps a cache for the circuit and takes 0.2 ms at d = 11. This one searches again and takes 0.7 ms.
 
 At composite q an outcome can be uniform on a part of $\mathbb{Z}_q$. The default sampler runs these circuits.
 
