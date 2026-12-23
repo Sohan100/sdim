@@ -1430,6 +1430,7 @@ void sdim_state::register_magic_order(nb::module_& m) {
         .def_prop_ro("width", [](const StateSetup& s) { return s.plan.width; })
         .def_prop_ro("num_coins", [](const StateSetup& s) { return s.plan.coins; })
         .def_prop_ro("num_outcomes", [](const StateSetup& s) { return s.plan.outcomes; })
+        .def_prop_ro("num_rotations", [](const StateSetup& s) { return s.axes.second; }, "The rotations left after the merge.")
         .def(
             "normal",
             [](const StateSetup& s) {

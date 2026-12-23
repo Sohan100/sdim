@@ -21,6 +21,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
 #include <cmath>
 #include <cstdint>
@@ -289,6 +290,33 @@ struct Program {
     int num_rows() const { return static_cast<int>(rows.size() + outputs.size()); }
 };
 
+// Looks for a signal such as Ctrl-C now and then, from inside the long loops. One call can run on several threads, and
+// the signal ends all of them: `stops` counts the signals seen by the engine.
+class Watch {
+public:
+    void start(std::atomic<uint64_t>* stops) {
+        stops_ = stops;
+        seen_ = stops->load();
+    }
+    void add(uint64_t steps) {
+        if ((steps_ += steps) >= uint64_t(1) << 26) look();
+    }
+
+private:
+    void look() {
+        steps_ = 0;
+        if (!stops_) return;
+        if (stops_->load() != seen_) throw std::runtime_error("the call was interrupted");
+        nb::gil_scoped_acquire gil;
+        if (PyErr_CheckSignals() != 0) {
+            ++*stops_;
+            throw nb::python_error();
+        }
+    }
+    std::atomic<uint64_t>* stops_ = nullptr;
+    uint64_t seen_ = 0, steps_ = 0;
+};
+
 // ---------------------------------------------------------------------- the vectors at q = 2
 #if defined(__GNUC__)
 typedef double Four __attribute__((vector_size(32)));
@@ -494,7 +522,7 @@ constexpr Kernels kAvx512 = {turn_avx2, mean_avx2, half_avx2, settle_avx2, fill_
 class Qubits {
 public:
     static constexpr bool kBits = true;
-    Qubits(const Program& p, const Kernels& k) : p_(p), k_(k) {
+    Qubits(const Program& p, const Kernels& k, Watch&) : p_(p), k_(k) {
         for (const auto& e : p.angles) {
             // exp(2 pi i e_k / 8) on the eigenvalues k = 0, 1 is c - i s A up to a phase, of half the angle.
             double c, s;
@@ -578,7 +606,7 @@ private:
 class Qudits {
 public:
     static constexpr bool kBits = false;
-    Qudits(const Program& p, const Kernels& k) : p_(p), k_(k), q_(p.q), half_((p.q + 1) / 2) {
+    Qudits(const Program& p, const Kernels& k, Watch& w) : p_(p), k_(k), watch_(w), q_(p.q), half_((p.q + 1) / 2) {
         // Only a circuit that needs a state needs the tables, and then q is small enough for them.
         if (!p.levels.empty()) {
             roots(q_, wr_, wi_);
@@ -614,6 +642,7 @@ public:
         for (uint64_t m = 0; m < q_; m++) {
             double s[4] = {0, 0, 0, 0};
             for (size_t i = 0; i < n; i++) {
+                if (flips_) watch_.add(q_);
                 double x, y;
                 part(v, a, i, m, x, y);
                 s[i & 3] += x * x + y * y;
@@ -628,6 +657,7 @@ public:
         for (size_t i = 0; i < n; i++) {
             double x, y;
             part(v, a, i, static_cast<uint64_t>(outcome), x, y);
+            if (flips_) watch_.add(q_);
             out[i] = x * f;
             out[n + i] = y * f;
         }
@@ -662,6 +692,7 @@ private:
         t.cr.resize(q_);
         t.ci.resize(q_);
         for (uint64_t s = 0; s < q_; s++) {
+            watch_.add(q_);
             double x = 0, y = 0;
             for (uint64_t k = 0; k < q_; k++) {
                 const uint64_t j = (power[k] + N - step * (s * k % q_)) % N;
@@ -724,6 +755,7 @@ private:
         std::fill(or_, or_ + n, 0.0);
         std::fill(oi, oi + n, 0.0);
         for (uint64_t t = 0; t < q_; t++) {
+            watch_.add(n + q_);
             factors(c, t, (digit * t + t * t % q_ * dots) % q_);
             for (size_t j = 0; j < n; j++) {
                 const uint32_t s = from_[j], d = dot_[s];
@@ -743,6 +775,7 @@ private:
         for (size_t j = 0; j < n; j++) from_[j] = static_cast<uint32_t>(j);
         uint64_t top = 0;  // t x of the new qudit
         for (uint64_t t = 0; t < q_; t++) {
+            watch_.add(n + q_);
             factors(c, t, (digit * t + t * t % q_ * dots) % q_);
             for (size_t j = 0; j < n; j++) {
                 const uint32_t s = from_[j], d = dot_[s];
@@ -783,6 +816,7 @@ private:
 
     const Program& p_;
     const Kernels& k_;
+    Watch& watch_;
     uint64_t q_, half_;
     vector<double> wr_, wi_, nr_, ni_, lr_, li_;
     vector<Weights> terms_;
@@ -847,6 +881,7 @@ struct WorkerBase {
     virtual void block(const Input& in, int64_t b, int first, int last, size_t width, void* out, void* more) = 0;
     virtual void law(const uint32_t* digits, const uint32_t* shifts, double* out) = 0;
     virtual void limit(size_t numbers, bool alone) = 0;
+    virtual void watch(std::atomic<uint64_t>* stops) = 0;
 };
 
 template <class Vectors>
@@ -855,7 +890,8 @@ public:
     static constexpr bool kBits = Vectors::kBits;
     using Out = std::conditional_t<kBits, uint8_t, uint32_t>;
 
-    Worker(const Program& p, const Kernels& k) : p_(p), k_(k), v_(p, k), q_(p.q), asked_(p.levels.size()), met_(p.levels.size()) {
+    Worker(const Program& p, const Kernels& k)
+        : p_(p), k_(k), v_(p, k, watch_), q_(p.q), asked_(p.levels.size()), met_(p.levels.size()) {
         const size_t numbers = p.levels.empty() ? 0 : 2 * v_.length(p.width);
         for (auto& b : buffer_) b.resize(numbers);
         weight_.resize(p.levels.empty() ? 0 : p.q);
@@ -864,6 +900,7 @@ public:
         one_norm_.resize(p.q);
         settles_ = kBits && std::all_of(p.levels.begin(), p.levels.end(), [](const Level& v) { return v.bits <= kKnownBits; });
     }
+    void watch(std::atomic<uint64_t>* stops) override { watch_.start(stops); }
     void limit(size_t numbers, bool alone) override {
         cap_ = numbers;
         alone_ = alone;
@@ -1265,6 +1302,7 @@ private:
         double* a = buffer_[0].data();
         std::memcpy(a, &state_[state_at_[state]], 2 * v_.length(v.before) * sizeof(double));
         a = v_.rotate(v, [&](int k) { return unpack(key, k); }, a, buffer_[1].data());
+        watch_.add(2 * v_.length(v.open) * (v.turns.size() + 2));
         const auto id = static_cast<int32_t>(node_state_.size());
         threshold_.resize(threshold_.size() + q_ - 1);
         norm_.resize(norm_.size() + q_);
@@ -1344,6 +1382,7 @@ private:
             const Level& v = p_.levels[l];
             double* c = v_.rotate(v, [&](int k) { return digit(v.slots[k], shot, 0); }, a, b);
             if (c != a) std::swap(a, b);
+            watch_.add(2 * v_.length(v.open) * (v.turns.size() + 2));
             measure(v, a, one_threshold_.data(), one_norm_.data());
             const uint64_t m = drawn(one_threshold_.data(), q_, draws_[(l - from) * kShots + shot]);
             set_outcome(l, shot, m);
@@ -1415,6 +1454,7 @@ private:
 
     const Program& p_;
     const Kernels& k_;
+    Watch watch_;
     Vectors v_;
     uint64_t q_;
     size_t cap_ = size_t(1) << 21;
@@ -1533,6 +1573,7 @@ public:
         vector<uint32_t> digits_of(walk && program_.q != 2 ? R * kShots : 0);
         std::unique_ptr<WorkerBase> worker = lease();
         worker->limit(cache, alone);
+        worker->watch(&stops_);
         for (int64_t s = first; s < last;) {
             const int64_t b = s / kShots, end = std::min(last, (b + 1) * kShots);
             int64_t at = b;
@@ -1563,7 +1604,9 @@ public:
         vector<double> out(static_cast<size_t>(count), 0.0);
         {
             nb::gil_scoped_release release;
-            fresh()->law(digits.data(), shifts.data(), out.data());
+            const std::unique_ptr<WorkerBase> worker = fresh();
+            worker->watch(&stops_);
+            worker->law(digits.data(), shifts.data(), out.data());
         }
         return sdim_native::numpy_array<double>(std::move(out));
     }
@@ -1590,6 +1633,7 @@ private:
     const Kernels* kernels_;
     std::mutex mutex_;
     vector<std::unique_ptr<WorkerBase>> workers_;
+    std::atomic<uint64_t> stops_{0};
 };
 
 }  // namespace

@@ -3,7 +3,9 @@
 import collections
 import itertools
 import re
+import signal
 import sys
+import time
 from pathlib import Path
 
 import numpy as np
@@ -11,6 +13,7 @@ import pytest
 
 from sdim import Circuit, _backend
 from sdim import _magic_engine as engine
+from sdim import _magic_order as _order
 from sdim import _magic_state as state
 from sdim.magic import MagicCircuitError, MagicSampler, _Sweep, compile_sampler, model
 from sdim.stim_io import from_stim
@@ -387,6 +390,131 @@ def test_the_values_are_shifts_from_the_noiseless_ones(version, q):
     assert np.isclose(law.take(q - 1, axis=fixed).sum(), 1)
 
 
+def _noiseless(law) -> list:
+    """The value of each output that always has the same one, and 0 for the others."""
+    marginals = [law.sum(axis=tuple(k for k in range(law.ndim) if k != j)) for j in range(law.ndim)]
+    return [int(m.argmax()) if m.max() > 1 - 1e-9 else 0 for m in marginals]
+
+
+def test_a_fixed_value_that_only_the_law_shows(version):
+    """The CCZ turns the T gate onto an axis that does not commute with the output, which is 1 in every shot."""
+    circuit = Circuit(3, 2)
+    for name, *targets in (("X", 1), ("X", 2), ("H", 0), ("CCZ", 0, 1, 2), ("H", 0), ("T_INV", 0), ("M", 0)):
+        circuit.add_gate(name, targets if name == "CCZ" else targets[0])
+    circuit.add_gate("DETECTOR", expr="rec[-1]")
+    assert dense.detector_law(circuit, [], reference="zero")[1] > 1 - 1e-12
+    assert not engine.StateSampler(circuit, 1).sample(1000)[0].any()
+
+
+@pytest.mark.parametrize("q,n,count", [(2, 3, 250), (3, 2, 60), (5, 2, 25), (7, 1, 15)])
+def test_the_subtracted_values_are_those_of_the_exact_law(version, q, n, count, monkeypatch):
+    fixed = hard = 0
+    for seed in range(count if version == "native" else count // 4):
+        rng = np.random.default_rng([q, n, seed, 10])
+        # Nothing but Zs of the first qudits at the end, and few gates that mix, so that many outputs are fixed.
+        circuit = _random_circuit(rng, q, n, int(rng.integers(6, 30)))
+        law = dense.detector_law(circuit, [], reference="zero")
+        want = _noiseless(law)
+        zero = np.zeros(0, dtype=np.uint32), np.zeros(law.ndim, dtype=np.uint32)
+        got = engine.prepare(circuit, reference=True).engine.law(*zero).reshape(law.shape)
+        np.testing.assert_allclose(got, np.roll(law, tuple(-v for v in want), tuple(range(law.ndim))), atol=1e-10)
+        fixed += sum(v != 0 for v in want)
+        # The exact sum alone, for every output.
+        quiet, _ = state.simplify(state.normal_form(circuit), True)
+        turn = {2: 8, 3: 9}.get(q)
+        angles = np.rint(quiet.phases * turn).astype(np.int64) % turn if turn else quiet.phases
+        for j, output in enumerate(quiet.outputs):
+            marginal = law.sum(axis=tuple(k for k in range(law.ndim) if k != j))
+            value = engine._expected(q, quiet.axes, angles, output)
+            assert value == (int(marginal.argmax()) if marginal.max() > 1 - 1e-9 else None)
+            hard += value is None
+    assert hard and (fixed or q > 2 or version == "numpy")
+
+
+def test_fixed_values_of_sums_too_long_to_write_out(version, monkeypatch):
+    monkeypatch.setattr(engine, "_TERMS", 0)
+    test_a_fixed_value_that_only_the_law_shows(version)
+
+
+@pytest.mark.parametrize("threads,error", [(0, ValueError), (-1, ValueError), ("a", TypeError), (1.5, TypeError)])
+def test_threads_are_checked_as_by_the_other_sampler(threads, error):
+    accepted = Circuit(1, 2)
+    accepted.add_gate("M", 0)
+    accepted.add_gate("DETECTOR", expr="rec[0]")
+    messages = []
+    for sampler in (engine.StateSampler(_refused(2, 0), 1), compile_sampler(accepted)):
+        with pytest.raises(error) as raised:
+            sampler.sample(10, threads=threads)
+        messages.append(str(raised.value))
+    assert messages[0] == messages[1]
+
+
+def _three_turns(q: int) -> Circuit:
+    circuit = Circuit(1, q)
+    for name in ("H", "T", "H", "T", "H", "M"):
+        circuit.add_gate(name, 0)
+    circuit.add_gate("DETECTOR", expr="rec[0]")
+    return circuit
+
+
+def test_a_shot_with_too_much_work_is_refused(version):
+    assert engine.StateSampler(_three_turns(101), 1).sample(3)[0].shape == (3, 1)
+    with pytest.raises(MagicCircuitError, match="STATE_TOO_LARGE.*steps.*dimension 65537, and the limit is 8589934592"):
+        engine.prepare(_three_turns(65537))
+    # Both versions count the same steps.
+    text = []
+    for native in (NATIVE or False, False):
+        with pytest.MonkeyPatch.context() as patch, pytest.raises(MagicCircuitError) as error:
+            patch.setattr(_backend, "_native_module", native)
+            engine.prepare(_three_turns(101), work=1000)
+        text.append(str(error.value))
+    assert text[0] == text[1]
+
+
+@native_only
+@pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="needs timers")
+def test_a_signal_ends_a_long_call():
+    sampler = engine.StateSampler(_three_turns(16381), 1)
+
+    class Stop(Exception):
+        pass
+
+    def stop(*_):
+        raise Stop
+
+    old = signal.signal(signal.SIGALRM, stop)
+    try:
+        signal.setitimer(signal.ITIMER_REAL, 0.2)
+        begin = time.perf_counter()
+        with pytest.raises(Stop):
+            sampler.sample(100_000, threads=1)
+        assert time.perf_counter() - begin < 30
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, old)
+    assert sampler._next == 0
+
+
+@native_only
+@pytest.mark.parametrize("q,n,gates,count", [(2, 4, 60, 60), (2, 6, 120, 25), (3, 3, 45, 40), (5, 2, 30, 20)])
+def test_the_width_is_that_of_the_separate_count(q, n, gates, count):
+    """`magic_order.cpp` against `sdim._magic_order`, in the order of the circuit and in the one it finds."""
+    lower = 0
+    for seed in range(count):
+        rng = np.random.default_rng([q, n, gates, seed, 11])
+        circuit = _random_circuit(rng, q, n, gates, measured=n)
+        problem = _order.pure(_order.rotations_of(circuit))
+        # Without the merge both have one rotation for each T gate.
+        setups = [engine.native_setup(NATIVE, _Sweep(circuit), (), 0, order) for order in (0, 1)]
+        assert setups[0].width == _order.width_of(problem)
+        assert setups[1].width == _order.width_of(problem, setups[1].order().tolist()) <= setups[0].width
+        lower += setups[1].width < setups[0].width
+        if len(problem.axes) <= 8:
+            best = _order.optimal_width(problem)
+            assert best is None or best <= setups[1].width
+    assert lower or q == 5
+
+
 def test_accepted_circuits_keep_their_sampler():
     circuit = Circuit(1, 2)
     for name in ("H", "T", "T_INV", "M_X"):
@@ -468,8 +596,7 @@ def test_noise_of_every_kind_follows_the_exact_law(version, q):
         while np.prod([len(t) for *_, t in tables]) > 700:
             noisy, tables = _noisy(circuit, rng, 0.2)
         sweep = _Sweep(circuit)
-        normal, _ = state.simplify(state.normal_form(circuit), True)
-        shift = engine._fixed(normal.axes, normal.outputs, q)
+        shift = _noiseless(dense.detector_law(circuit, [], reference="zero"))
         law = _exact(circuit, tables)
         law = np.roll(law, tuple(-int(v) for v in shift), tuple(range(law.ndim)))
         assert law.ndim == sweep.num_detectors + sweep.num_observables

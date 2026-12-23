@@ -37,6 +37,8 @@ _SHOTS = 256                  # in a block
 _NEVER = np.uint64(2**64 - 1)
 _BYTES = _state._BYTES
 _LIMIT = 1 << 30
+_WORK = 1 << 33             # steps of one shot, some 10 to 30 seconds
+_TERMS = 1 << 14            # integers in `_expected`
 _ORDER = {2: 8, 3: 9}         # the angles are multiples of a turn over this, or over q
 
 
@@ -530,20 +532,141 @@ def native_setup(native, sweep, faults=(), merge: int = 1, order: int = 1, limit
                                   table(sweep.axis_instruction), merge, order, limit / _BYTES)
 
 
-def _fixed(axes, outputs, q: int) -> np.ndarray:
-    """
-    The values of the outputs that a normal form without faults fixes, and 0 for the others.
+# ---------------------------------------------------------------------- the values without noise
+def _canonical(c, n: int) -> tuple:
+    """The sum of c[a] z^a for a primitive n-th root of unity z, n = 8, 9 or a prime, in a basis of the integers."""
+    if n == 8:
+        return tuple(c[a] - c[a + 4] for a in range(4))
+    if n == 9:
+        return tuple(c[a] - c[a % 3 + 6] for a in range(6))
+    return tuple(v - c[-1] for v in c[:-1])
 
-    Those are the products of Zs of the first state that commute with every rotation.
+
+def _expected(q: int, axes, angles, output) -> int | None:
+    """
+    The value of an output of a normal form without faults, if every shot has the same one, or None.
+
+    The output is taken back through the rotations as a sum of Paulis with coefficients in the integers with a root
+    of unity, over a power of q.  Its expectation in the first state is w^m exactly when the value is always m, so
+    integers alone decide, and no rounding.
+
+    Raises:
+        OverflowError: When the sum needs more than `_TERMS` coefficients.
+    """
+    size = len(output) // 2
+    paulis = _state._Paulis(q, size)
+    n = _ORDER.get(q, q)
+
+    def split(row):
+        return tuple(row[:-1].tolist()), int(row[-1]) * (n // q if q > 2 else 2)
+
+    key, turn = split(np.asarray(output, dtype=np.int64))
+    start = [0] * n
+    start[turn % n] = 1
+    terms, scale = {key: start}, 1
+    for axis, row in zip(axes[::-1], angles[::-1]):
+        if q <= 3:
+            e = [int(v) for v in row]
+        else:
+            a, b, d = (int(v) for v in row)
+            e = [((a * k + b) * k + d) * k % q for k in range(q)]
+        moved = {c: paulis.form(axis, np.array(c + (0,), dtype=np.int64)) for c in terms}
+        if not any(moved.values()):
+            continue
+        scale *= q
+        new: dict = {}
+        # The powers of the axis times a Pauli, and U^-1 P U = sum_j P A^j (1/q) sum_l z^(e_l - e_(l + c)) w^(-l j).
+        for pauli, coefficient in terms.items():
+            c = moved[pauli]
+            if not c:
+                old = new.setdefault(pauli, [0] * n)
+                for k in range(n):
+                    old[k] += q * coefficient[k]
+                continue
+            if (len(new) + q) * n > _TERMS:
+                raise OverflowError
+            product = np.array(pauli + (0,), dtype=np.int64)
+            for j in range(q):
+                target, turn = split(product)
+                old = new.setdefault(target, [0] * n)
+                for v in range(q):
+                    shift = turn + e[v] - e[(v + c) % q] - n // q * v * j
+                    for k in range(n):
+                        if coefficient[k]:
+                            old[(k + shift) % n] += coefficient[k]
+                product = paulis.times(product, axis)
+        terms = {k: v for k, v in new.items() if any(_canonical(v, n))}
+    total = [0] * n
+    for pauli, coefficient in terms.items():
+        if not any(pauli[:size]):
+            total = [x + y for x, y in zip(total, coefficient)]
+    total = _canonical(total, n)
+    for m in range(q):
+        one = [0] * n
+        one[m * (n // q)] = scale
+        if _canonical(one, n) == total:
+            return m
+    return None
+
+
+def _reference(q: int, axes, angles, outputs, draw) -> list:
+    """
+    The values that a normal form without faults fixes, and 0 for the outputs that vary.
+
+    Most outputs are products of Zs of the first state that commute with every rotation, or commute with all and are
+    no such product.  Of the others, `draw(first, last)` gives noiseless shots and rules out nearly all that vary.
+    `_expected` then decides exactly.  An output too large for it counts as fixed when a block of shots agrees.
     """
     n = axes.shape[1] // 2
+    outputs = outputs.astype(np.int64, copy=False)
     moved = (_order._dot(outputs[:, :n], axes[:, n:-1].T, q) - _order._dot(outputs[:, n:-1], axes[:, :n].T, q)) % q
-    fixed = ~(outputs[:, :n].any(axis=1) | moved.any(axis=1))
-    return np.where(fixed, outputs[:, -1] // 2 if q == 2 else outputs[:, -1], 0).astype(np.int64)
+    moved = moved.any(axis=1)
+    constant = outputs[:, -1] // 2 if q == 2 else outputs[:, -1]
+    fixed = np.where(outputs[:, :n].any(axis=1) | moved, 0, constant)
+    left, seen, first = np.flatnonzero(moved), None, 0
+    for last in (2, 4, 8, 16, 32, 64):
+        if not len(left):
+            break
+        rows = draw(first, last)
+        seen = rows[0] if seen is None else seen
+        # Where 0 was seen, the value is 0 or the output varies, and both count as 0.
+        left, first = left[(seen[left] != 0) & (rows[:, left] == seen[left]).all(axis=0)], last
+    for j in left.tolist():
+        try:
+            fixed[j] = _expected(q, axes, angles, outputs[j]) or 0
+        except OverflowError:
+            if (draw(first, _SHOTS)[:, j] == seen[j]).all():
+                fixed[j] = seen[j]
+    return fixed.tolist()
+
+
+def _check_work(q: int, width: int, rotations: int, outcomes: int, steps, limit: int) -> None:
+    """
+    Refuses a plan whose shots take more than `limit` steps, from the circuit and q alone.
+
+    A step is one product of amplitudes.  At odd q a rotation or a MEASURE that is not diagonal takes q of them for
+    each amplitude, and each kind of rotation q**2 once.  At q = 2 four products count as one step.
+    """
+    from .magic import MagicCircuitError
+
+    if (rotations + 2 * outcomes) * q**width * (q if q > 2 else 1) + rotations * q * q <= limit:
+        return
+    work, k = 0 if q == 2 else 2 * q * q, 0
+    for rotate, x in steps():
+        if rotate:
+            k = len(x)
+        flips = q if q > 2 and any(x) else 1
+        work += q**k * flips * (1 if rotate else 2)
+        k -= not rotate
+    work = work // 4 if q == 2 else work
+    if work > limit:
+        raise MagicCircuitError(
+            "STATE_TOO_LARGE", f"one shot of this circuit takes about {work} steps with a state of {width} open qudits "
+            f"of dimension {q}, and the limit is {limit}.")
 
 
 def prepare(circuit, faults=(), limit: int = _LIMIT, grid: int = _GRID, isa: str = "", reference: bool = False,
-            sweep=None) -> Prepared:
+            sweep=None, work: int = _WORK) -> Prepared:
     """
     The plan and the engine of a circuit.
 
@@ -552,29 +675,58 @@ def prepare(circuit, faults=(), limit: int = _LIMIT, grid: int = _GRID, isa: str
         reference (bool): Whether the engine subtracts the values that the circuit without faults fixes, so that the
             outputs are shifts from them, as in every sampler of the package.
         sweep (sdim.magic._Sweep, optional): The circuit, if it is at hand.
+        work (int): The most steps of one shot, see `_check_work`.
 
     Raises:
-        MagicCircuitError: STATE_TOO_LARGE when the vectors of one shot need more than `limit` bytes.
+        MagicCircuitError: STATE_TOO_LARGE when one shot needs more than `limit` bytes or `work` steps.
     """
     from .magic import _Sweep
 
-    native, fixed = _backend._native(), ()
-    if native is None or not hasattr(native, "MagicStateEngine"):
+    q, native = circuit.dimension, _backend._native()
+    slow = native is None or not hasattr(native, "MagicStateEngine")
+    if slow:
         normal, _ = _state.simplify(_state.normal_form(circuit, faults))
-        plan = _state.make_plan(normal, 0, limit)
-        if reference:
-            quiet, _ = _state.simplify(_state.normal_form(circuit), True)
-            fixed = _fixed(quiet.axes, quiet.outputs, circuit.dimension)
-        return Prepared(Engine(plan, grid, fixed), plan)
-    sweep = _Sweep(circuit) if sweep is None else sweep
-    setup = native_setup(native, sweep, faults, 1, 1, limit)
-    if setup.refused_width >= 0:
-        raise _state.too_large(setup.refused_gate, setup.refused_width, circuit.dimension, limit)
-    if reference:
-        # Without faults more T gates merge, and more outputs are fixed.
-        axes, _, outputs, *_ = native_setup(native, sweep, (), 2, -1).normal()
-        fixed = _fixed(axes, outputs, circuit.dimension).tolist()
-    return Prepared(native.MagicStateEngine(setup, grid, isa, fixed), setup)
+        setup = _state.make_plan(normal, 0, limit)
+        rotations = len(normal.axes)
+
+        def steps():
+            return ((isinstance(s, _state.Rotate), s.x) for s in setup.steps)
+
+        def build(fixed):
+            return Engine(setup, grid, fixed)
+    else:
+        sweep = _Sweep(circuit) if sweep is None else sweep
+        setup = native_setup(native, sweep, faults, 1, 1, limit)
+        if setup.refused_width >= 0:
+            raise _state.too_large(setup.refused_gate, setup.refused_width, q, limit)
+        rotations = setup.num_rotations
+
+        def steps():
+            return ((s[0], s[3]) for s in setup.steps())
+
+        def build(fixed):
+            return native.MagicStateEngine(setup, grid, isa, fixed)
+    _check_work(q, setup.width, rotations, setup.num_outcomes, steps, work)
+    raw = build([])
+    if not reference:
+        return Prepared(raw, setup)
+
+    # Without faults more T gates merge, and more outputs are fixed.
+    if slow:
+        quiet, _ = _state.simplify(_state.normal_form(circuit), True)
+        turn = _ORDER.get(q)
+        angles = np.rint(quiet.phases * turn).astype(np.int64) % turn if turn else quiet.phases
+        axes, outputs = quiet.axes, quiet.outputs
+    else:
+        axes, angles, outputs, *_ = native_setup(native, sweep, (), 2, -1).normal()
+
+    def draw(first, last):
+        rows = np.empty((last - first, len(outputs)), dtype=np.uint8 if q == 2 else np.uint32)
+        raw.rows(np.array([[1, 2, 3, 4]], dtype=np.uint64), first, last, None, rows, 0, True)
+        return rows
+
+    fixed = _reference(q, axes, angles, outputs, draw)
+    return Prepared(build(fixed) if any(fixed) else raw, setup)
 
 
 # ---------------------------------------------------------------------- the sampler
@@ -671,7 +823,9 @@ class StateSampler:
     def sample(self, shots: int, threads: int | None = None) -> tuple:
         """The next `shots` rows of the stream: (detectors, observables)."""
         from . import dem
+        from ._magic_sample import check_threads
 
+        threads = check_threads(threads)
         shots = operator.index(shots)
         if shots < 0:
             raise ValueError(f"cannot draw {shots} shots")
