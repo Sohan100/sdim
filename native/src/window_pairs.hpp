@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cassert>
 #include <cstdint>
 #include <memory>
 #include <vector>
@@ -156,7 +157,8 @@ class WindowPairs {
 
         Score suffix(uint64_t tail) {
             if (!tail) return 0;
-            Cached& entry = cache_[(tail * 0x9e3779b97f4a7c15ULL) >> 54];
+            const uint64_t hash = tail * 0x9e3779b97f4a7c15ULL;
+            Cached& entry = cache_[hash >> 54];
             if (entry.key == tail) return entry.score;
             const int shift = std::countr_zero(tail) & ~7;
             const unsigned group = unsigned(tail >> shift) & 255u;
@@ -201,6 +203,9 @@ class WindowPairs {
         // projection. The set bits in prefix and suffix are the events e.
         int solve(int n, const int32_t* e, uint64_t prefix, uint64_t extra, int keep, uint64_t& mask) {
             if (n <= 0 || n > kMaxEvents) return 0;
+            assert(keep >= 8 && keep <= 64 && keep % 8 == 0 && t.size_ - keep >= 8 && t.size_ - keep <= 64);
+            assert((keep == 64 || !(prefix >> keep)) && (t.size_ - keep == 64 || !(extra >> (t.size_ - keep))));
+            assert(std::popcount(prefix) + std::popcount(extra) == n);
             Score v;
             if (n <= 6) {
                 v = t.few(n, e);

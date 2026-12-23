@@ -35,6 +35,7 @@
 #include <algorithm>
 #include <bit>
 #include <cstddef>
+#include <cassert>
 #include <cstdint>
 #include <cstring>
 #include <functional>
@@ -1035,6 +1036,7 @@ int32_t keep_overlap(const int32_t* old, int32_t n, int32_t step, uint64_t carry
 
 // Pack up to 64 detector parities in increasing detector order.
 uint64_t window_bits(const uint8_t* row, std::size_t count) {
+    assert(count <= 64 && count % 8 == 0);
     uint64_t result = 0;
     if constexpr (std::endian::native == std::endian::little) {
         for (std::size_t i = 0; i < count; i += 8) {

@@ -323,7 +323,7 @@ def test_short_window_paths_outside_an_unrelated_cycle():
 def test_short_window_projection_matches_every_step(nodes, step):
     """Check sparse, dense and tied rows, including the low bit of the last input byte."""
     rng = np.random.default_rng(1749 + step + nodes)
-    shots, windows, nc = 1024, 8, 8
+    shots, windows, nc = 8192, 8, 8
     u = np.concatenate([np.arange(nodes), np.arange(nodes - 1), np.arange(nodes - 8)])
     v = np.concatenate([-np.ones(nodes, dtype=np.int64), np.arange(1, nodes), np.arange(8, nodes)])
     obs = rng.integers(0, 2, size=(len(u), 16), dtype=np.int64)
@@ -356,3 +356,160 @@ def test_short_window_projection_matches_every_step(nodes, step):
         expected[:, 8:] = answer[:, 8:]
         actual = run(compiled._near, rows, 3, step, i + 1, first, 8, fallback)
         np.testing.assert_array_equal(actual, expected)
+
+
+def _window_tie_decoder(columns=2):
+    """Two equal paths from 0 to 15 have different projections.
+
+    All other sites outside the diamond have independent boundary edges.
+    Site 7 carries the additional columns and can force WindowPairs.make
+    to decline an otherwise eligible table.
+    """
+    nodes = 16
+    u = np.array([*range(nodes), 0, 2, 0, 3], dtype=np.int64)
+    v = np.array([-1] * nodes + [2, 15, 3, 15], dtype=np.int64)
+    weight = np.array([4.0] * nodes + [1.0] * 4)
+    obs = np.zeros((len(u), columns), dtype=np.int64)
+    obs[0, 0] = 1
+    obs[1, :2] = 1
+    obs[7, 2:] = 1
+    obs[8, 0] = 1
+    obs[14, 1] = 1
+    obs[16, :2] = 1
+    compiled = decoder_of(nodes, u, v, weight, obs)
+    assert compiled._certifies() and compiled._near is not None
+    return compiled
+
+
+@pytest.mark.parametrize("reject", [False, True], ids=["built", "rejected"])
+def test_window_concurrent_first_use_and_dispatch_threshold(reject):
+    """Concurrent calls share the graph and have independent lookup scratch."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    compiled = _window_tie_decoder(17 if reject else 2)
+    near = compiled._near
+    run = _decoders._sdim_native()._decode_match_windows
+    gate = threading.Barrier(2)
+
+    def check(side, shots, synchronize):
+        rows = np.full((shots, 16), 254, dtype=np.uint8)
+        first = np.zeros((shots, 1), dtype=np.uint8)
+        expected = np.zeros((shots, 2), dtype=np.uint8)
+
+        # Duplicate genuine ties expose the general matcher's pending cache.
+        rows[:2, [0, 15]] = 255
+        expected[:2] = 1
+
+        # Seven events exercise the suffix lookup with different keys and
+        # projections in the two calls. Site 7 always stays silent.
+        rows[2:66, 4] = 255
+        rows[2:66, 8 + side:14 + side] = 255
+        expected[2:66, side] = 1
+        rows.flags.writeable = False
+        first.flags.writeable = False
+        calls = []
+
+        def fallback(packed):
+            assert packed.dtype == np.uint8
+            assert packed.flags.c_contiguous
+            calls.append(packed.copy())
+            # Select the optimal path through site 2.
+            return np.ones((len(packed), 2), dtype=np.uint8)
+
+        if synchronize:
+            gate.wait(timeout=30)
+        actual = run(near, rows, 0, 8, 1, first, 1, fallback)
+        np.testing.assert_array_equal(actual, expected)
+        assert len(calls) == 1
+        pending = 2 if shots == 8192 and not reject else 1
+        np.testing.assert_array_equal(calls[0], np.tile(np.array([[1, 128]], np.uint8), (pending, 1)))
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [pool.submit(check, side, 8192, True) for side in range(2)]
+        for future in futures:
+            future.result()
+
+    # A previously initialized table must still obey the dispatch threshold.
+    check(0, 8191, False)
+    check(1, 8192, False)
+
+
+@pytest.mark.parametrize("shots", [2, 4096], ids=["general", "small"])
+@pytest.mark.parametrize("bad_shape", [None, (1, 2), (2, 1)], ids=["valid", "rows", "columns"])
+def test_window_final_ties_and_fallback_shape(shots, bad_shape):
+    """The last fallback receives corrected rows and completes both suspended shots."""
+    compiled = _window_tie_decoder()
+    run = _decoders._sdim_native()._decode_match_windows
+    offset = 3
+    rows = np.full((shots, offset + 24), 254, dtype=np.uint8)
+    first = np.zeros((shots, 1), dtype=np.uint8)
+
+    # Incoming carry cancels site 0. Site 1 contributes both logical and
+    # crossing bits, making site 0 fire in the second window.
+    first[[0, -1], 0] = 1
+    rows[[0, -1], offset:offset + 2] = 255
+    rows[[0, -1], -1] = 255
+    rows[-1, -8] = 255
+    rows.flags.writeable = False
+    first.flags.writeable = False
+    calls = []
+
+    def fallback(packed):
+        assert packed.dtype == np.uint8
+        assert packed.flags.c_contiguous
+        np.testing.assert_array_equal(packed, np.array([[1, 128], [1, 129]], np.uint8))
+        calls.append(len(packed))
+        if bad_shape is not None:
+            return np.zeros(bad_shape, dtype=np.uint8)
+        # Both corrections use the path through site 2. The second row
+        # also includes the independent logical contribution of site 8.
+        return np.array([[1, 1], [0, 1]], dtype=np.uint8)
+
+    args = (compiled._near, rows, offset, 8, 2, first, 1, fallback)
+    if bad_shape is not None:
+        with pytest.raises(ValueError, match="invalid fallback result"):
+            run(*args)
+    else:
+        actual = run(*args)
+        expected = np.zeros((shots, 2), dtype=np.uint8)
+        expected[0] = [0, 1]
+        expected[-1] = [1, 1]
+        np.testing.assert_array_equal(actual, expected)
+    assert calls == [2]
+
+
+@pytest.mark.parametrize("no", [63, 64], ids=["top-bit-carry", "all-logical"])
+def test_window_full_projection_word(no):
+    """Bit 63 survives native prediction, carry extraction and fallback packing."""
+    compiled = _window_tie_decoder(64)
+    run = _decoders._sdim_native()._decode_match_windows
+    rows = np.zeros((4, 32), dtype=np.uint8)
+    first = np.zeros((4, 64 - no), dtype=np.uint8)
+    rows[0, 7] = 1
+    rows[1, 16 + 7] = 1
+    rows[2, [16, 16 + 7, 31]] = 1
+    if no == 63:
+        first[3, 0] = 1
+    calls = []
+
+    def fallback(packed):
+        assert packed.dtype == np.uint8
+        assert packed.flags.c_contiguous
+        np.testing.assert_array_equal(packed, np.array([[129, 128]], np.uint8))
+        calls.append(len(packed))
+        # Site 7 contributes bits 2 through 63. The path through site 2
+        # contributes bits 0 and 1.
+        return np.ones((1, 64), dtype=np.uint8)
+
+    actual = run(compiled._near, rows, 0, 16, 2, first, no, fallback)
+    expected = np.zeros((4, 64), dtype=np.uint8)
+    expected[0, 2:no] = 1
+    expected[1, 2:] = 1
+    expected[2] = 1
+    if no == 63:
+        # The first window's high bit fires site 0 in the following window.
+        expected[0, 0] = 1
+        expected[3, 0] = 1
+    assert actual.dtype == np.uint8
+    np.testing.assert_array_equal(actual, expected)
+    assert calls == [1]
