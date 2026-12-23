@@ -4836,6 +4836,7 @@ class MagicSampler:
         # None before the first try, False when there is none.
         self._kept = None
         self._lanes = None
+        self._odd = None  # the MagicOddWalk at odd q, False when there is none
         self._has_mechanisms = model.num_mechanisms > 0
         self._generator_ptr = model.generator_ptr
         seed = seed if isinstance(seed, np.random.SeedSequence) else np.random.SeedSequence(seed)
@@ -5163,12 +5164,12 @@ class MagicSampler:
 
     def _draw(self, shots: int, fired: bool, threads, packed=False):
         """The next `shots` rows of the stream, (det, obs) or with `fired` (det, obs, FiredMechanisms, MagicCoins)."""
-        from ._magic_sample import coin_rows, coins_of, draw, draw_lanes, fired_lists, join_coins, no_coins
+        from ._magic_sample import coin_rows, coins_of, draw, draw_lanes, draw_odd, fired_lists, join_coins, no_coins
         rows = np.zeros
         if not fired and self._has_mechanisms and self._lane_plan(self._next_block * _SAMPLE_CHUNK + shots) is not None:
             # The plan clears the rows of its blocks, and the others are written whole. A plan once made is kept.
             from ._backend import output_empty as rows
-        elif not fired and self._draws_in_pieces(shots, threads):
+        elif not fired and (self._draws_in_pieces(shots, threads) or self._odd_walk() is not None):
             from ._backend import output_empty as rows
         if packed:
             det = rows((shots, (self._num_detectors + 7) // 8), dtype=np.uint8)
@@ -5180,6 +5181,7 @@ class MagicSampler:
             if fired:
                 return det, obs, _no_fired(shots), no_coins(shots)
             return det, obs
+        odd = None if fired else self._odd_walk()
         if fired:
             walk_arrays, layout = self._fired_arrays()
         a = self._arrays
@@ -5188,6 +5190,10 @@ class MagicSampler:
             return _fired_rows(lists[0], lo, hi), coin_rows(lists[1], lo, hi)
 
         def blocks(first, rows_det, rows_obs, bit_packed=False):
+            if odd is not None:
+                n = len(rows_det) // _SAMPLE_CHUNK
+                draw_odd(odd, a.cost, self._stream.states(first, n), rows_det, rows_obs, threads)
+                return first + n, None
             if not fired:
                 plan = self._lane_plan(first * _SAMPLE_CHUNK + len(rows_det))
                 if plan is not None:
@@ -5300,6 +5306,14 @@ class MagicSampler:
             self._lanes = False if plan is None else plan
         return self._lanes or None
 
+    def _odd_walk(self):
+        """The `MagicOddWalk` that draws whole blocks at odd q, or None."""
+        if self._odd is None:
+            from ._magic_sample import odd_walk
+            self._odd = (odd_walk(self._arrays, self._num_detectors)
+                         if self._dimension > 2 and self._has_mechanisms else None) or False
+        return self._odd or None
+
     def _make_kept_plan(self, mask):
         """The `MagicKeptPlan` of these masked detectors, or None when the extension does not draw the model."""
         a = self._arrays
@@ -5342,22 +5356,28 @@ class MagicSampler:
         to draw.
         """
         from ._backend import _native
-        from ._magic_sample import draw_kept, draw_kept_rows
+        from ._magic_sample import draw_kept, draw_kept_rows, draw_odd_kept
         with self._lock:
             used = self._rest[2] if self._rest is not None else _SAMPLE_CHUNK
             whole = (shots - (_SAMPLE_CHUNK - used)) // _SAMPLE_CHUNK
             if whole < 1 or not len(mask):
                 return None
-            plan = self._kept_plan(mask)
+            odd = self._odd_walk()
+            plan = self._kept_plan(mask) if odd is None else odd
             if plan is None:
                 return None
             before = self._next_block, self._rest, self._rest_fired
             try:
                 head = self._draw(_SAMPLE_CHUNK - used, False, threads) if used < _SAMPLE_CHUNK else None
                 first = self._next_block
-                if isinstance(plan, np.ndarray):
+                shape = whole, self._num_detectors, self._num_observables
+                if odd is not None:
+                    middle = draw_odd_kept(odd, self._arrays.cost, self._stream.states(first, whole), mask, shape,
+                                           self._dtype, threads)
+                    inner = len(middle[0])
+                elif isinstance(plan, np.ndarray):
                     middle = draw_kept_rows(self._arrays, self._stream, first, plan, mask.astype(np.int64),
-                                            (whole, self._num_detectors, self._num_observables), self._dtype, threads)
+                                            shape, self._dtype, threads)
                     inner = len(middle[0])
                 else:
                     middle = None

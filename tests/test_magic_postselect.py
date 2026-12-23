@@ -206,7 +206,8 @@ def test_law_of_the_kept_shots_is_that_of_the_state_vector(d):
     sampler = magic.compile_sampler(circuit, seed=8)
     shots = 200_000
     det, obs, gone = sampler.sample(shots, postselect=[0, 1])
-    assert sampler._kept[1] is not None and not det.any()
+    # A walk that leaves out the rejected shots made these rows.
+    assert (sampler._odd_walk() is not None or sampler._kept[1] is not None) and not det.any()
     reference = np.asarray(sampler._model.analysis.reference)
     assert not reference.any()
     want = np.append(law[0, 0], 1 - law[0, 0].sum()) * shots
