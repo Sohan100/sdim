@@ -194,7 +194,15 @@ Each pair of a tile $j$ and a block $b$ has its own generator. So tiles and bloc
 - $jB + b$ has to stay below $2^{56}$, and a call that would pass this raises an error.
 - A step advances all eight lanes once. Step $r$ gives the words $8r + l$, $l = 0 .. 7$.
 
-No two lanes of any tiles, blocks or samplers with one seed start from the same state, and none starts from the zero state. Today's DEM sampler takes the same words from 0 up, four for each 64 shots, so it would need $2^{67}$ shots to reach these.
+The words of the seeding sequence are divided as follows.
+
+| Words | Used by |
+|---|---|
+| $0$ to $2^{62} - 1$ | today's DEM sampler, from 0 up, four for each block of 256 shots |
+| $2^{62}$ to $2^{63} - 1$ | reserved for `Program._sample_row` with a seed, one tableau row, from $2^{62}$ up |
+| $2^{63} + 2^{61} D$ to $2^{63} + 2^{61} (D + 1) - 1$ | the event stream $D = 0 .. 3$ |
+
+The limit on $jB + b$ keeps each event stream in its own range, since $32 \cdot 2^{56} = 2^{61}$. Today's DEM sampler would need $2^{68}$ shots to reach word $2^{62}$. So no two lanes of any tiles, blocks or samplers with one seed start from the same state, and none starts from the zero state.
 
 ### 4. The draws of one tile and block
 

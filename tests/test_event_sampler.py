@@ -85,6 +85,31 @@ def test_no_two_generators_share_a_state():
     assert states.tolist() == reference.Generator(key, 1, 1000).lanes
 
 
+def test_the_ranges_of_the_seeding_sequence_do_not_meet():
+    """No event stream reaches the words below 2**63, where 2**62 and up are reserved for single tableau rows."""
+    start, gamma = _stream_key(5)
+    back = pow(gamma, -1, 1 << 64)
+
+    def number(state):
+        """The number of the word that is `state` in the sequence, from the inverse of the output function."""
+        z = state
+        for shift, factor in ((31, 0x94D049BB133111EB), (27, 0xBF58476D1CE4E5B9), (30, 1)):
+            x = z
+            while x:
+                x >>= shift
+                z ^= x
+            z = z * pow(factor, -1, 1 << 64) % (1 << 64)
+        return ((z - start) * back - 1) % (1 << 64)
+
+    assert [number(int(w)) for w in _block_states((start, gamma), 7, 2).ravel()] == list(range(28, 36))
+    for stream in range(4):
+        low, high = (1 << 63) + (stream << 61), (1 << 63) + (stream + 1 << 61) - 1
+        first, last = (reference.Generator((start, gamma), stream, pair).lanes for pair in (0, plan.MAX_PAIRS - 1))
+        assert number(first[0][0]) == low and number(last[-1][-1]) == high
+    # The default walk for the lists of fired mechanisms starts at most at the last shot of the events, in blocks of 256.
+    assert 4 * (plan.MAX_PAIRS * plan.MAX_TILE_SHOTS // 256) < 1 << 62
+
+
 @pytest.mark.parametrize("q", [2, 3, 5])
 def test_the_reference_has_the_law_of_the_model(q):
     n = 4
