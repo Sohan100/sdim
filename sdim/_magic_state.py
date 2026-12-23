@@ -634,6 +634,18 @@ def _padded(rows, size: int, wide: int):
     return np.hstack([rows[:, :size], gap, rows[:, size:2 * size], gap, rows[:, 2 * size:]])
 
 
+# What the kernels need for each amplitude of a shot: two vectors of 16 bytes and the tables of a rotation.
+_BYTES = 48
+
+
+def too_large(gate: int, width: int, q: int, limit: int):
+    """The error for a state that does not fit into memory."""
+    from .magic import MagicCircuitError
+    return MagicCircuitError(
+        "STATE_TOO_LARGE", f"the T gate of instruction {gate} leaves {width} qudits of dimension {q} that no "
+        f"stabilizer fixes. Their state takes {_BYTES * q**width} bytes, and the limit is {limit}.", gates=(gate,))
+
+
 def make_plan(normal: Normal, tries: int = 20, limit: int = 1 << 30) -> Plan:
     """
     The steps for a circuit, in the order that `_magic_order.search_order` finds.
@@ -704,12 +716,8 @@ def make_plan(normal: Normal, tries: int = 20, limit: int = 1 << 30) -> Plan:
         for v in state.measured():
             build.measure(lift(v))
         build.rotate(i)
-        if len(build.open) == width and 16 * q**width > limit:
-            from .magic import MagicCircuitError
-            gate = int(normal.gates[i])
-            raise MagicCircuitError(
-                "STATE_TOO_LARGE", f"the T gate of instruction {gate} leaves {width} qudits of dimension {q} that no "
-                f"stabilizer fixes. Their state takes {16 * q**width} bytes, and the limit is {limit}.", gates=(gate,))
+        if len(build.open) == width and _BYTES * q**width > limit:
+            raise too_large(int(normal.gates[i]), width, q, limit)
         state._forget()
         for v in state.measured():
             build.measure(lift(v))
@@ -783,7 +791,7 @@ def law(plan: Plan, fault=None) -> np.ndarray:
         fault: The multiple of each unit fault. None for no faults.
     """
     q, normal = plan.q, plan.normal
-    fault = np.zeros(normal.axis_faults.shape[1], dtype=np.int64) if fault is None else np.asarray(fault)
+    fault = np.zeros(normal.axis_faults.shape[1], dtype=np.int64) if fault is None else np.asarray(fault, dtype=np.int64)
     axis_add = normal.axis_faults @ fault % q
     output_add = normal.output_faults @ fault % q
     out = np.zeros((q,) * len(plan.outputs))

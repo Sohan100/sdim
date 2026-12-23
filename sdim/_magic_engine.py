@@ -1,0 +1,527 @@
+"""
+The shots of the state engine (`sdim._magic_state`) for circuits that `sdim.magic` refuses. Internal.
+
+`prepare` makes the plan of a circuit and an engine for it: `sdim._native.MagicStateEngine`, or `Engine` below without
+the extension.  Both draw the same rows.  Every binary64 operation is the same in the same order, no function of the C
+library decides a digit, and the random numbers are the same.
+
+How a shot is drawn
+-------------------
+Shots come in blocks of 256.  The walk over the faults starts from the xoshiro256** state of the block and leaves a
+state.  Eight xoshiro256++ generators made from that one give the coins of the block and then, for each MEASURE, one
+number per shot.  An outcome is the number of thresholds that are not above it.
+
+Rounding
+--------
+After each MEASURE the vector gets a fixed phase and is rounded to multiples of 2**-40, so that equal states are the
+same bytes and are kept once.  An outcome with less than 2**-40 of the weight is never drawn.  The law of the rows
+differs from the exact one by at most the sum over the MEASUREs of sqrt(2 q**k) 2**-40 + 2**-40, in total variation,
+with k the open qudits after each.
+"""
+
+from __future__ import annotations
+
+import numpy as np
+
+from . import _backend
+from . import _magic_state as _state
+
+__all__: list = []
+
+_GRID = 40                    # bits
+_SHOTS = 256                  # in a block
+_NEVER = np.uint64(2**64 - 1)
+_BYTES = _state._BYTES
+_LIMIT = 1 << 30
+_ORDER = {2: 8, 3: 9}         # the angles are multiples of a turn over this, or over q
+
+
+# ---------------------------------------------------------------------- numbers
+_SIN = (-1.66666666666666324348e-01, 8.33333333332248946124e-03, -1.98412698298579493134e-04, 2.75573137070700676789e-06,
+        -2.50507602534068634195e-08, 1.58969099521155010221e-10)
+_COS = (4.16666666666666019037e-02, -1.38888888888741095749e-03, 2.48015872894767294178e-05,
+        -2.75573143513906633035e-07, 2.08757232129817482790e-09, -1.13596475577881948265e-11)
+
+
+def _polynomial(z, terms):
+    out = np.full_like(z, terms[-1])
+    for c in terms[-2::-1]:
+        out = c + z * out
+    return out
+
+
+def _roots(a, n: int) -> tuple:
+    """cos and sin of 2 pi a / n for 0 <= a < n, by exact octants and fdlibm's polynomials on [0, pi / 4]."""
+    a = np.asarray(a, dtype=np.int64)
+    octant, rest = np.divmod(8 * a, n)
+    t = np.where(octant & 1, n - rest, rest).astype(np.float64) / float(n) * 0.78539816339744828
+    z = t * t
+    s = t + t * z * _polynomial(z, _SIN)
+    c = 1.0 - (0.5 * z - z * z * _polynomial(z, _COS))
+    swap = ((octant + 1) >> 1) & 1 == 1
+    x, y = np.where(swap, s, c), np.where(swap, c, s)
+    return np.where((octant >= 2) & (octant < 6), -x, x), np.where(octant >= 4, -y, y)
+
+
+def _lanes(after, words: int) -> np.ndarray:
+    """The first `words` numbers, a multiple of 8, of the generators of each block, shape (blocks, words)."""
+    after = np.asarray(after, dtype=np.uint64)
+    at = after[:, :1] + np.arange(1, 33, dtype=np.uint64) * np.uint64(0x9E3779B97F4A7C15)
+    at = (at ^ at >> np.uint64(30)) * np.uint64(0xBF58476D1CE4E5B9)
+    at = (at ^ at >> np.uint64(27)) * np.uint64(0x94D049BB133111EB)
+    at = (at ^ at >> np.uint64(31)).reshape(-1, 4, 8) ^ after[:, :, None]
+    a, b, c, d = (at[:, r].copy() for r in range(4))
+    out = np.empty((len(after), words // 8, 8), dtype=np.uint64)
+    for i in range(words // 8):
+        t = a + d
+        out[:, i] = (t << np.uint64(23) | t >> np.uint64(41)) + a
+        t = b << np.uint64(17)
+        c ^= a
+        d ^= b
+        b ^= c
+        a ^= d
+        c ^= t
+        d = d << np.uint64(45) | d >> np.uint64(19)
+    return out.reshape(len(after), words)
+
+
+def _in_order(values) -> float:
+    """The sum of the rows of a table one after the other, then of its four columns."""
+    s = np.cumsum(values, axis=0)[-1]
+    return (s[0] + s[2]) + (s[1] + s[3])
+
+
+def _by_four(values) -> np.ndarray:
+    return np.append(values, np.zeros(-len(values) % 4)).reshape(-1, 4)
+
+
+# ---------------------------------------------------------------------- the vectors
+class _Qubits:
+    """The vectors at q = 2, with at least four entries. Bit i of a place is qudit i."""
+
+    def __init__(self, angles):
+        half = np.array([(int(e[1]) - int(e[0])) % 8 for e in angles], dtype=np.int64)
+        self.half = list(zip(*_roots(half, 16)))
+
+    @staticmethod
+    def length(k: int) -> int:
+        return max(4, 1 << k)
+
+    @staticmethod
+    def _axis(x, z):
+        return (sum(b << i for i, b in enumerate(x)), sum(b << i for i, b in enumerate(z)),
+                sum(a & b for a, b in zip(x, z)) % 4)
+
+    @staticmethod
+    def _odd(v):
+        for s in (16, 8, 4, 2, 1):
+            v = v ^ v >> s
+        return v & 1 == 1
+
+    def rotate(self, vector, turns, digits):
+        re, im = vector
+        for t, digit in zip(turns, digits):
+            size = self.length(len(t.x))
+            re, im = (np.append(v, np.zeros(size - len(v))) for v in (re, im))
+            x, z, turn = self._axis(t.x, t.z)
+            c, s = self.half[t.angle]
+            at = np.arange(size) ^ x
+            g = np.where(self._odd(z & at) ^ bool(digit & 1) ^ (turn in (0, 3)), -1.0, 1.0) * s
+            if turn & 1:
+                re, im = c * re + g * re[at], c * im + g * im[at]
+            else:
+                re, im = c * re - g * im[at], c * im + g * re[at]
+        return re, im
+
+    def weights(self, level, vector) -> np.ndarray:
+        re, im = vector
+        x, z, turn = self._axis(level.x, level.z)
+        at = np.arange(len(re)) ^ x
+        g = np.where(self._odd(z & at) ^ (turn in (1, 2)), -1.0, 1.0)
+        parts = g * (re * im[at] - im * re[at]) if turn & 1 else g * (re * re[at] + im * im[at])
+        norm, mean = _in_order(_by_four(re * re + im * im)), _in_order(_by_four(parts))
+        return np.array([norm + mean, norm - mean])
+
+    @staticmethod
+    def norm(weight):
+        return 1 / np.sqrt(2 * weight)
+
+    def close(self, level, vector, outcome: int, f: float):
+        re, im = vector
+        x, z, turn = self._axis(level.x, level.z)
+        i, low = np.arange(1 << (len(level.x) - 1)), 1 << level.at
+        j = (i & ~(low - 1)) << 1 | (i & (low - 1))
+        if x:
+            t = j ^ x
+            s = np.where(self._odd(z & t) ^ (turn >= 2) ^ bool(outcome), -1.0, 1.0)
+            if turn & 1:
+                out = (re[j] - s * im[t]) * f, (im[j] + s * re[t]) * f
+            else:
+                out = (re[j] + s * re[t]) * f, (im[j] + s * im[t]) * f
+        else:
+            j = np.where(self._odd(z & j) ^ bool(outcome), j | low, j)
+            out = re[j] * (2 * f), im[j] * (2 * f)
+        size = self.length(len(level.x) - 1)
+        return tuple(np.append(v, np.zeros(size - len(v))) for v in out)
+
+
+class _Qudits:
+    """The vectors at odd q. Digit i of a place, to the base q, is qudit i."""
+
+    def __init__(self, angles, q: int):
+        self.q, self.angles = q, angles
+        self.root = _roots(np.arange(q), q)
+        self.fine = _roots(np.arange(9), 9) if q == 3 else self.root
+        self.known: dict = {}
+
+    def length(self, k: int) -> int:
+        return self.q**k
+
+    def _weights(self, angle: int) -> tuple:
+        """The Fourier weights of a rotation and its angles on the eigenvalues, as (c, f)."""
+        if angle not in self.known:
+            q, (re, im), k = self.q, self.fine, np.arange(self.q)
+            a, b, c = (int(v) for v in self.angles[angle])
+            power = np.array([a, b, c]) if q == 3 else (((a * k + b) % q * k + c) % q) * k % q
+            order = len(re)
+            found = np.empty((2, q))
+            for s in range(q):
+                j = (power + order - order // q * (s * k % q)) % order
+                found[:, s] = np.cumsum(re[j])[-1] / float(q), np.cumsum(im[j])[-1] / float(q)
+            self.known[angle] = tuple(found), (re[power], im[power])
+        return self.known[angle]
+
+    def _walk(self, x, z) -> tuple:
+        """(j - x, z . j, x . z / 2) for all places j."""
+        q = self.q
+        back, dot, w, digit = np.zeros(1, dtype=np.int64), np.zeros(1, dtype=np.int64), 1, np.arange(q)[:, None]
+        for a, b in zip(x, z):
+            back = ((digit - a) % q * w + back).reshape(-1)
+            dot = ((dot + digit * b) % q).reshape(-1)
+            w *= q
+        return back, dot, sum(a * b for a, b in zip(x, z)) * ((q + 1) // 2) % q
+
+    def _factors(self, c, t: int, base: int) -> tuple:
+        e = (base + t * np.arange(self.q)) % self.q
+        wr, wi = self.root[0][e], self.root[1][e]
+        return c[0][t] * wr - c[1][t] * wi, c[0][t] * wi + c[1][t] * wr
+
+    def rotate(self, vector, turns, digits):
+        q, (re, im) = self.q, vector
+        for turn, digit in zip(turns, digits):
+            c, f = self._weights(turn.angle)
+            k = len(turn.x) - turn.grow
+            back, dot, _ = self._walk(turn.x[:k], turn.z[:k])
+            if not any(turn.x):
+                at = (dot + digit) % q
+                re, im = f[0][at] * re - f[1][at] * im, f[0][at] * im + f[1][at] * re
+                continue
+            dots = sum(a * b for a, b in zip(turn.x, turn.z)) * ((q + 1) // 2) % q
+            size = len(re)
+            new = np.zeros((2, size * q if turn.grow else size))
+            at = np.arange(size)
+            for t in range(q):
+                lr, li = self._factors(c, t, (digit * t + t * t * dots) % q)
+                lr, li = lr[dot[at]], li[dot[at]]
+                part = lr * re[at] - li * im[at], lr * im[at] + li * re[at]
+                if turn.grow:
+                    top = t * turn.x[k] % q * size
+                    new[:, top:top + size] = part
+                else:
+                    new += part
+                at = back[at]
+            re, im = new
+        return re, im
+
+    def _parts(self, level, vector, outcomes):
+        """The vector after each outcome, before it gets its norm."""
+        q, (re, im) = self.q, vector
+        back, dot, dots = self._walk(level.x, level.z)
+        i, low = np.arange(len(re) // q), q**level.at
+        first = i // low * low * q + i % low
+        for m in outcomes:
+            if not any(level.x):
+                j = first + (m - dot[first]) * pow(level.z[level.at], -1, q) % q * low
+                yield re[j], im[j]
+                continue
+            j, x, y = first, np.zeros(len(i)), np.zeros(len(i))
+            for t in range(q):
+                e = ((q - m) * t + t * t * dots + t * dot[j]) % q
+                wr, wi = self.root[0][e], self.root[1][e]
+                x = x + (wr * re[j] - wi * im[j])
+                y = y + (wr * im[j] + wi * re[j])
+                j = back[j]
+            yield x, y
+
+    def weights(self, level, vector) -> np.ndarray:
+        return np.array([_in_order(_by_four(x * x + y * y)) for x, y in self._parts(level, vector, range(self.q))])
+
+    @staticmethod
+    def norm(weight):
+        return 1 / np.sqrt(weight)
+
+    def close(self, level, vector, outcome: int, f: float):
+        x, y = next(self._parts(level, vector, (outcome,)))
+        return x * f, y * f
+
+
+class _Turn:
+    def __init__(self, x, z, grow: bool, angle: int):
+        self.x, self.z, self.grow, self.angle = x, z, grow, angle
+
+
+class _Level:
+    """The rotations up to a MEASURE, their digits as rows over (1, coins, outcomes), and the MEASURE."""
+
+    def __init__(self):
+        self.turns, self.digits, self.rows = [], [], []
+
+    def end(self, step):
+        self.x, self.z = step.x, step.z
+        by = step.x if any(step.x) else step.z
+        self.at = max(i for i, v in enumerate(by) if v)
+        return self
+
+
+class Engine:
+    """`sdim._native.MagicStateEngine` in NumPy, from a `sdim._magic_state.Plan`."""
+
+    def __init__(self, plan, grid: int = _GRID):
+        self.plan, q, normal = plan, plan.q, plan.normal
+        self.grid = 1.5 * 2.0**(52 - grid) if grid else 0.0
+        order = _ORDER.get(q)
+        angles = np.rint(normal.phases * order).astype(np.int64) % order if order else normal.phases
+        self.vectors = _Qubits(angles) if q == 2 else _Qudits(angles, q) if plan.num_outcomes else None
+        self.levels, rows, level = [], [], _Level()
+        for step in plan.steps:
+            if isinstance(step, _state.Measure):
+                self.levels.append(level.end(step))
+                level = _Level()
+                continue
+            hit = bool(normal.axis_faults[step.index].any())
+            level.turns.append(_Turn(step.x, step.z, step.grow, step.index))
+            level.digits.append(step.digit)
+            level.rows.append(len(rows) if hit else -1)
+            if hit:
+                rows.append(step.index)
+        self.fault_rows = np.array(rows, dtype=np.int64)
+        self.faults = np.vstack([normal.axis_faults[rows], normal.output_faults])
+
+    def fault_columns(self) -> tuple:
+        column, row = np.nonzero(self.faults.T)
+        ptr = np.append(0, np.cumsum(np.bincount(column, minlength=self.faults.shape[1])))
+        return len(self.faults), ptr.astype(np.int64), row.astype(np.int64), self.faults[row, column]
+
+    def _settled(self, vector) -> tuple:
+        re, im = vector
+        size = re * re + im * im >= min(2.0**-20, 0.5 / len(re))
+        j = int(np.argmax(size)) if size.any() else len(re) - 1
+        h = np.sqrt(re[j] * re[j] + im[j] * im[j])
+        c, s = re[j] / h, im[j] / h
+        return tuple((v + self.grid) - self.grid for v in (re * c + im * s, im * c - re * s))
+
+    def _start(self) -> tuple:
+        re = np.zeros(self.vectors.length(0))
+        re[0] = 1
+        return self._settled((re, np.zeros(len(re))))
+
+    def _node(self, level, state, digits) -> tuple:
+        """(vector, thresholds, norms) of a state after the rotations of a level."""
+        q, vectors = self.plan.q, self.vectors
+        vector = vectors.rotate(state, level.turns, digits)
+        w = vectors.weights(level, vector)
+        w[w < _state._TINY * np.cumsum(w)[-1]] = 0
+        last, run = int(np.flatnonzero(w)[-1]), np.cumsum(w)
+        r = run[:-1] / run[-1]
+        never = (np.arange(q - 1) >= last) | (r >= 1)
+        thresholds = np.where(never, 0.0, r * 2.0**64).astype(np.uint64)
+        thresholds[never] = _NEVER
+        norms = np.zeros(q)
+        norms[w > 0] = vectors.norm(w[w > 0])
+        return vector, thresholds, norms
+
+    def _after(self, level, node, outcome: int) -> tuple:
+        return self._settled(self.vectors.close(level, node[0], outcome, node[2][outcome]))
+
+    def rows(self, after, first: int, last: int, faults, out, cache: int = 0, alone: bool = False):
+        """Writes shots first .. last - 1 of the blocks whose generators start from `after`."""
+        size = self.vectors.length(self.plan.width) if self.levels else 1
+        blocks = max(1, min(64, (1 << 20) // (_SHOTS * size)))
+        for b in range(first // _SHOTS, -(-last // _SHOTS), blocks):
+            lo, hi = max(first, b * _SHOTS), min(last, (b + blocks) * _SHOTS)
+            chunk = slice(b, -(-hi // _SHOTS))
+            coins, draws, digits = self._numbers(after[chunk], None if faults is None else faults[chunk])
+            for s in range(lo, hi, max(1, (1 << 20) // size)):
+                e = min(hi, s + max(1, (1 << 20) // size))
+                part = slice(s - b * _SHOTS, e - b * _SHOTS)
+                out[s - first:e - first] = self._draw(coins[part], draws[part], digits[part])
+
+    def _numbers(self, after, faults) -> tuple:
+        """The coins, draws and digits of the faults of whole blocks, one row per shot."""
+        q, L, C = self.plan.q, len(self.levels), self.plan.num_coins
+        blocks, shots = len(after), len(after) * _SHOTS
+        words = -(-4 * C // 8) * 8 if q == 2 else C * _SHOTS
+        raw = _lanes(after, words + L * _SHOTS)
+        if q == 2:
+            coins = self._bits(raw[:, :4 * C].reshape(blocks, C, 4))
+        else:
+            v = raw[:, :words].reshape(blocks, C, _SHOTS).transpose(0, 2, 1).reshape(shots, C)
+            low = (v & np.uint64(2**32 - 1)) * np.uint64(q) >> np.uint64(32)
+            coins = (((v >> np.uint64(32)) * np.uint64(q) + low) >> np.uint64(32)).astype(np.int64)
+        draws = raw[:, words:].reshape(blocks, L, _SHOTS).transpose(0, 2, 1).reshape(shots, L)
+        if faults is None:
+            digits = np.zeros((shots, len(self.faults)), dtype=np.int64)
+        elif q == 2:
+            digits = self._bits(faults)
+        else:
+            digits = np.asarray(faults).transpose(0, 2, 1).reshape(shots, -1).astype(np.int64)
+        return coins, draws, digits
+
+    @staticmethod
+    def _bits(planes) -> np.ndarray:
+        """Bit s of words (block, row, 0 .. 3) as the entry (256 block + s, row)."""
+        planes = np.ascontiguousarray(planes)
+        bits = np.unpackbits(planes.astype("<u8").view(np.uint8), axis=2, bitorder="little")
+        return bits.transpose(0, 2, 1).reshape(len(planes) * _SHOTS, planes.shape[1]).astype(np.int64)
+
+    def _value(self, row, symbols) -> np.ndarray:
+        out = np.zeros(len(symbols), dtype=np.int64)
+        for k in np.flatnonzero(row).tolist():
+            out = (out + symbols[:, k] * int(row[k])) % self.plan.q
+        return out
+
+    def _draw(self, coins, draws, digits) -> np.ndarray:
+        plan, q, shots = self.plan, self.plan.q, len(coins)
+        one = 1 + plan.num_coins
+        symbols = np.zeros((shots, one + plan.num_outcomes), dtype=np.int64)
+        symbols[:, 0] = 1
+        symbols[:, 1:one] = coins
+        states, at = [self._start()] if self.levels else [], np.zeros(shots, dtype=np.int64)
+        for l, level in enumerate(self.levels):
+            keys = np.zeros((shots, 1 + len(level.turns)), dtype=np.int64)
+            keys[:, 0] = at
+            for k, (row, r) in enumerate(zip(level.digits, level.rows)):
+                keys[:, 1 + k] = (self._value(row, symbols) + (digits[:, r] if r >= 0 else 0)) % q
+            found, at = np.unique(keys, axis=0, return_inverse=True)
+            at = at.reshape(-1)
+            nodes = [self._node(level, states[key[0]], key[1:]) for key in found.tolist()]
+            thresholds = np.array([n[1] for n in nodes])[at]
+            u = draws[:, l, None]
+            outcome = ((u >= thresholds) & (thresholds != _NEVER)).sum(axis=1)
+            symbols[:, one + l] = outcome
+            if l + 1 == len(self.levels):
+                break
+            found, at = np.unique(at * q + outcome, return_inverse=True)
+            states, number, new = [], {}, []
+            for c in found.tolist():
+                state = self._after(level, nodes[c // q], c % q)
+                key = state[0].tobytes() + state[1].tobytes()
+                if key not in number:
+                    number[key] = len(states)
+                    states.append(state)
+                new.append(number[key])
+            at = np.array(new, dtype=np.int64)[at]
+        rows = len(self.fault_rows)
+        out = np.empty((shots, len(plan.outputs)), dtype=np.uint8 if q == 2 else np.uint32)
+        for j, row in enumerate(plan.outputs):
+            out[:, j] = (self._value(row, symbols) + digits[:, rows + j]) % q
+        return out
+
+    def law(self, digits, shifts) -> np.ndarray:
+        """The law of the outputs for one set of faults, by a walk over all coins and outcomes."""
+        plan, q = self.plan, self.plan.q
+        out = np.zeros((q,) * len(plan.outputs))
+        reads = [plan.outputs, *(np.reshape(level.digits, (len(level.digits), plan.outputs.shape[1])) for level in self.levels)]
+        used = [1 + c for c in range(plan.num_coins) if any(rows[:, 1 + c].any() for rows in reads)]
+        one, start = 1 + plan.num_coins, self._start() if self.levels else None
+        for values in np.ndindex(*(q,) * len(used)):
+            symbols = np.zeros((1, one + plan.num_outcomes), dtype=np.int64)
+            symbols[0, 0] = 1
+            symbols[0, used] = values
+            stack = [(0, start, symbols, 1.0 / q**len(used))]
+            while stack:
+                l, state, symbols, weight = stack.pop()
+                if l == len(self.levels):
+                    ends = [(int(self._value(row, symbols)[0]) + int(s)) % q for row, s in zip(plan.outputs, shifts)]
+                    out[tuple(ends)] += weight
+                    continue
+                level = self.levels[l]
+                key = [(int(self._value(row, symbols)[0]) + (int(digits[r]) if r >= 0 else 0)) % q
+                       for row, r in zip(level.digits, level.rows)]
+                node = self._node(level, state, key)
+                before = 0.0
+                for m in range(q):
+                    t = node[1][m] if m + 1 < q else _NEVER
+                    upto = 1.0 if t == _NEVER else float(t) * 2.0**-64
+                    if upto > before:
+                        after = symbols.copy()
+                        after[0, one + l] = m
+                        stack.append((l + 1, self._after(level, node, m) if l + 1 < len(self.levels) else None, after,
+                                      weight * (upto - before)))
+                    before = upto
+                    if t == _NEVER:
+                        break
+        return out.reshape(-1)
+
+
+# ---------------------------------------------------------------------- set-up
+class Prepared:
+    """
+    A circuit ready to be sampled.
+
+    Attributes:
+        engine: What draws the rows.
+        width (int): The most open qudits.
+        num_outcomes (int): The MEASUREs of a shot.
+        setup: The `MagicStateSetup`, or the `Plan` without the extension.
+    """
+
+    def __init__(self, engine, setup):
+        self.engine, self.setup = engine, setup
+        self.width, self.num_outcomes = setup.width, setup.num_outcomes
+
+
+def native_setup(native, sweep, faults=(), merge: int = 1, order: int = 1, limit: int = _LIMIT):
+    """
+    The `MagicStateSetup` of a circuit.
+
+    Args:
+        sweep (sdim.magic._Sweep): The circuit.
+        faults: Unit faults as rows (after, qudit, x, z), after instruction `after`.
+        merge (int): 0 leaves the rotations as they are, 1 is `simplify`, 2 is `simplify` for quiet faults.
+        order (int): 1 searches the order, 0 takes that of the circuit, -1 makes no plan.
+        limit (int): The most bytes for the vectors of one shot.
+    """
+    def table(a):
+        return np.ascontiguousarray(a, dtype=np.int64)
+
+    q = sweep.dimension
+    rows = np.array(faults, dtype=np.int64).reshape(-1, 4)
+    rows[:, 0] = np.searchsorted(sweep.instruction, rows[:, 0], side="right")
+    reads = _state._output_rows(sweep)
+    ptr = np.cumsum([0] + [len(r) for r in reads])
+    flat = np.array([t for r in reads for t in r], dtype=np.int64).reshape(-1, 2)
+    ops = tuple(table(a) for a in (sweep.gid, sweep.qa, sweep.qb, sweep.mul_a, sweep.mul_inv))
+    return native.MagicStateSetup(q, sweep.num_qudits, ops, table(rows),
+                                  (table(ptr), table(flat[:, 0]), table(flat[:, 1])), table(sweep.axis_sign),
+                                  table(sweep.axis_instruction), merge, order, limit / _BYTES)
+
+
+def prepare(circuit, faults=(), limit: int = _LIMIT, grid: int = _GRID, isa: str = "", quiet: bool = False) -> Prepared:
+    """
+    The plan and the engine of a circuit.
+
+    Raises:
+        MagicCircuitError: STATE_TOO_LARGE when the vectors of one shot need more than `limit` bytes.
+    """
+    from .magic import _Sweep
+
+    native = _backend._native()
+    if native is None or not hasattr(native, "MagicStateEngine"):
+        normal, _ = _state.simplify(_state.normal_form(circuit, faults), quiet)
+        plan = _state.make_plan(normal, 0, limit)
+        return Prepared(Engine(plan, grid), plan)
+    setup = native_setup(native, _Sweep(circuit), faults, 2 if quiet else 1, 1, limit)
+    if setup.refused_width >= 0:
+        raise _state.too_large(setup.refused_gate, setup.refused_width, circuit.dimension, limit)
+    return Prepared(native.MagicStateEngine(setup, grid, isa), setup)

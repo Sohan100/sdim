@@ -224,7 +224,7 @@ def test_clifford_circuits_at_every_dimension(q):
 
 
 def test_a_state_too_large_is_refused_before_it_is_made():
-    for q, limit, width in ((2147483629, 1 << 30, 1), (65537, 1 << 20, 1), (3, 16 * 9 - 1, 2)):
+    for q, limit, width in ((2147483629, 1 << 30, 1), (65537, 1 << 20, 1), (3, engine._BYTES * 9 - 1, 2)):
         circuit = Circuit(2, q)
         for a in (0, 1):
             circuit.add_gate("H", a)
@@ -239,9 +239,9 @@ def test_a_state_too_large_is_refused_before_it_is_made():
         normal = engine.normal_form(circuit)
         with pytest.raises(MagicCircuitError, match=f"STATE_TOO_LARGE.*{limit}") as error:
             engine.make_plan(normal, limit=limit)
-        assert f"{16 * q**width} bytes" in str(error.value) or width == 1
+        assert f"{engine._BYTES * q**width} bytes" in str(error.value) or width == 1
         assert circuit.operations[error.value.gates[0]].name == "T"
-    assert engine.make_plan(normal, limit=16 * 9).width == 2
+    assert engine.make_plan(normal, limit=engine._BYTES * 9).width == 2
 
 
 def test_the_vector_at_a_large_dimension_keeps_its_norm():

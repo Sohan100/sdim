@@ -1,0 +1,1403 @@
+// The shots of the state engine (sdim._magic_engine) for circuits that sdim.magic refuses.
+//
+// A shot of the plan is a list of levels. A level is some rotations of the open qudits and then one
+// MEASURE. A state is the vector after a MEASURE, with a fixed phase and rounded to a fixed grid, and a node
+// is a state after the rotations of the next level for one set of digits. Equal states are one state, so
+// a shot that meets known nodes costs one lookup, one draw and one comparison for each level.
+//
+// States and nodes depend on the digits and outcomes of a shot alone. What is kept, who made it
+// and when it is thrown away changes no row.
+//
+// sdim._magic_engine is this file in NumPy with the same binary64 operations in the same order, so
+// it draws the same rows. This file is compiled with -ffp-contract=off.
+#include "cpu.hpp"
+#include "magic_plan.hpp"
+#include "numpy_out.hpp"
+
+#include <nanobind/ndarray.h>
+#include <nanobind/stl/string_view.h>
+
+#include <algorithm>
+#include <bit>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace nb = nanobind;
+using namespace nb::literals;
+
+#if (defined(__x86_64__) || defined(_M_X64)) && defined(__GNUC__)
+#define SDIM_ST_AVX2 1
+#define SDIM_ST_TARGET __attribute__((target("avx2,popcnt")))
+#endif
+#if defined(__GNUC__)
+#define SDIM_ST_INLINE inline __attribute__((always_inline))
+#else
+#define SDIM_ST_INLINE inline
+#endif
+
+namespace {
+
+using sdim_state::Plan;
+using sdim_state::Step;
+using std::vector;
+
+constexpr int kShots = 256, kWords = 4;
+constexpr uint64_t kNever = ~uint64_t(0);       // the threshold of a draw that is always below
+constexpr double kTiny = 0x1p-40;               // sdim._magic_state._TINY
+constexpr int kDenseBits = 4;                   // levels with at most this many bits of digits get a table
+constexpr double kTurn8 = 0.78539816339744828;  // pi / 4
+
+// ---------------------------------------------------------------------- numbers
+// cos and sin of 2 pi a / n, with the same bytes on every platform: the octant is exact, and the two
+// polynomials are those of fdlibm's __kernel_sin and __kernel_cos on [0, pi / 4].
+void unit_root(uint64_t a, uint64_t n, double& re, double& im) {
+    const uint64_t octant = 8 * a / n, rest = 8 * a - octant * n;
+    const double t = static_cast<double>(octant & 1 ? n - rest : rest) / static_cast<double>(n) * kTurn8, z = t * t;
+    const double s =
+        t +
+        t * z *
+            (-1.66666666666666324348e-01 +
+             z * (8.33333333332248946124e-03 +
+                  z * (-1.98412698298579493134e-04 +
+                       z * (2.75573137070700676789e-06 + z * (-2.50507602534068634195e-08 + z * 1.58969099521155010221e-10)))));
+    const double c = 1.0 - (0.5 * z - z * z *
+                                          (4.16666666666666019037e-02 +
+                                           z * (-1.38888888888741095749e-03 +
+                                                z * (2.48015872894767294178e-05 +
+                                                     z * (-2.75573143513906633035e-07 +
+                                                          z * (2.08757232129817482790e-09 + z * -1.13596475577881948265e-11))))));
+    const bool swap = ((octant + 1) >> 1) & 1;
+    const double x = swap ? s : c, y = swap ? c : s;
+    re = octant >= 2 && octant < 6 ? -x : x;
+    im = octant >= 4 ? -y : y;
+}
+
+uint64_t mix(uint64_t& x) {
+    uint64_t z = (x += 0x9E3779B97F4A7C15ull);
+    z = (z ^ z >> 30) * 0xBF58476D1CE4E5B9ull;
+    z = (z ^ z >> 27) * 0x94D049BB133111EBull;
+    return z ^ z >> 31;
+}
+
+// The coins and draws of a block: eight xoshiro256++ generators, made from the state that the fault walk
+// leaves.
+struct Lanes {
+    uint64_t s[4][8];
+    explicit Lanes(const uint64_t* after) {
+        uint64_t x = after[0];
+        for (int r = 0; r < 4; r++)
+            for (uint64_t& v : s[r]) v = mix(x) ^ after[r];
+    }
+    void fill(uint64_t* out, size_t n) {  // n a multiple of 8
+        for (size_t i = 0; i < n; i += 8)
+            for (int l = 0; l < 8; l++) {
+                uint64_t a = s[0][l], b = s[1][l], c = s[2][l], d = s[3][l];
+                out[i + l] = std::rotl(a + d, 23) + a;
+                const uint64_t t = b << 17;
+                c ^= a;
+                d ^= b;
+                b ^= c;
+                a ^= d;
+                c ^= t;
+                d = std::rotl(d, 45);
+                s[0][l] = a;
+                s[1][l] = b;
+                s[2][l] = c;
+                s[3][l] = d;
+            }
+    }
+};
+
+inline uint64_t high_product(uint64_t a, uint64_t q) {  // a q >> 64 for q < 2^32
+    return ((a >> 32) * q + ((a & 0xFFFFFFFFu) * q >> 32)) >> 32;
+}
+
+// An 8 x 8 matrix of bits, byte r is row r.
+inline uint64_t transposed8(uint64_t x) {
+    uint64_t t = (x ^ x >> 7) & 0x00AA00AA00AA00AAull;
+    x ^= t ^ t << 7;
+    t = (x ^ x >> 14) & 0x0000CCCC0000CCCCull;
+    x ^= t ^ t << 14;
+    t = (x ^ x >> 28) & 0x00000000F0F0F0F0ull;
+    return x ^ t ^ t << 28;
+}
+
+void transpose64(uint64_t* a) {
+    uint64_t m = 0x00000000FFFFFFFFull;
+    for (int j = 32; j; j >>= 1, m ^= m << j)
+        for (int k = 0; k < 64; k = (k + j + 1) & ~j) {
+            const uint64_t t = (a[k] >> j ^ a[k + j]) & m;
+            a[k] ^= t << j;
+            a[k + j] ^= t;
+        }
+}
+
+// ---------------------------------------------------------------------- the plan by levels
+// A digit that decides a rotation: a row of the faults, coins and earlier outcomes.
+struct Slot {
+    int fault = -1;
+    sdim_state::Terms coins, outcomes;
+};
+
+// i^turn X^x Z^z at q = 2, with bit i for qudit i.
+struct Axis {
+    uint32_t x = 0, z = 0;
+    int turn = 0;
+};
+
+struct Rotation {
+    bool grow = false;
+    uint32_t constant = 0;
+    int slot = -1, angle = 0;
+    vector<uint32_t> x, z;
+    Axis axis;
+};
+
+struct Level {
+    vector<Rotation> turns;
+    vector<Slot> slots;
+    vector<uint32_t> x, z;  // of the MEASURE
+    Axis axis;
+    int before = 0, open = 0, at = 0;  // the open qudits before and after the rotations, the one that closes
+    int bits = 0, words = 0;           // of the digits of a shot
+    bool dense = false;
+};
+
+struct Program {
+    uint64_t q = 2;
+    int digit_bits = 1, coins = 0, outcomes = 0, width = 0;
+    vector<Level> levels;
+    vector<Slot> outputs;
+    vector<uint32_t> constants;
+    vector<int> rows;                                  // the rotation of each row of faults, before the rows of the outputs
+    vector<vector<std::pair<int, uint32_t>>> columns;  // of each unit fault, the rows it changes
+    vector<std::array<int64_t, 3>> angles;
+    double grid = 0;  // 1.5 * 2^(52 - bits)
+
+    explicit Program(const Plan& p, int grid_bits) : q(p.q), coins(p.coins), outcomes(p.outcomes), width(p.width) {
+        grid = grid_bits ? std::ldexp(1.5, 52 - grid_bits) : 0;
+        while ((uint64_t(1) << digit_bits) < q) digit_bits++;
+        std::map<std::array<int64_t, 3>, int> known;
+        columns.resize(p.faults);
+        const auto reach = [&](const vector<uint32_t>& row, int r) {
+            for (int f = 0; f < p.faults; f++)
+                if (row[f]) columns[f].emplace_back(r, row[f]);
+        };
+        int open = 0;
+        Level level;
+        for (const Step& s : p.steps) {
+            if (s.rotate) {
+                open += s.grow;
+                Rotation t;
+                t.grow = s.grow;
+                t.constant = s.digit.constant;
+                t.x = s.x;
+                t.z = s.z;
+                t.axis = axis(s.x, s.z);
+                const auto [at, fresh] = known.emplace(p.angles[s.index], static_cast<int>(angles.size()));
+                if (fresh) angles.push_back(p.angles[s.index]);
+                t.angle = at->second;
+                const vector<uint32_t>& faults = p.axis_faults[s.index];
+                const bool hit = std::any_of(faults.begin(), faults.end(), [](uint32_t v) { return v != 0; });
+                if (hit || !s.digit.coins.empty() || !s.digit.outcomes.empty()) {
+                    t.slot = static_cast<int>(level.slots.size());
+                    level.slots.push_back({hit ? static_cast<int>(rows.size()) : -1, s.digit.coins, s.digit.outcomes});
+                }
+                if (hit) {
+                    reach(faults, static_cast<int>(rows.size()));
+                    rows.push_back(s.index);
+                }
+                level.turns.push_back(std::move(t));
+                continue;
+            }
+            level.x = s.x;
+            level.z = s.z;
+            level.axis = axis(s.x, s.z);
+            level.open = open--;
+            const bool flips = std::any_of(s.x.begin(), s.x.end(), [](uint32_t v) { return v != 0; });
+            const vector<uint32_t>& by = flips ? s.x : s.z;
+            level.at = static_cast<int>(by.size()) - 1;
+            while (!by[level.at]) level.at--;
+            level.bits = static_cast<int>(level.slots.size()) * digit_bits;
+            level.words = (level.bits + 63) / 64;
+            level.dense = level.bits <= kDenseBits;
+            levels.push_back(std::move(level));
+            level = Level();
+            level.before = open;
+        }
+        for (size_t j = 0; j < p.outputs.size(); j++) {
+            const int r = static_cast<int>(rows.size() + j);
+            outputs.push_back({r, p.outputs[j].coins, p.outputs[j].outcomes});
+            constants.push_back(p.outputs[j].constant);
+            reach(p.output_faults[j], r);
+        }
+    }
+    static Axis axis(const vector<uint32_t>& x, const vector<uint32_t>& z) {
+        Axis a;
+        for (size_t i = 0; i < x.size(); i++) {
+            a.x |= (x[i] & 1) << i;
+            a.z |= (z[i] & 1) << i;
+            a.turn += static_cast<int>(x[i] & z[i] & 1);
+        }
+        a.turn &= 3;
+        return a;
+    }
+    int num_rows() const { return static_cast<int>(rows.size() + outputs.size()); }
+};
+
+// ---------------------------------------------------------------------- the vectors at q = 2
+#if defined(__GNUC__)
+typedef double Four __attribute__((vector_size(32)));
+#else
+struct Four {
+    double v[4];
+    double& operator[](int i) { return v[i]; }
+    double operator[](int i) const { return v[i]; }
+    Four& operator+=(const Four& b) { return *this = *this + b; }
+    friend Four operator+(Four a, const Four& b) {
+        for (int i = 0; i < 4; i++) a.v[i] += b.v[i];
+        return a;
+    }
+    friend Four operator-(Four a, const Four& b) {
+        for (int i = 0; i < 4; i++) a.v[i] -= b.v[i];
+        return a;
+    }
+    friend Four operator*(Four a, const Four& b) {
+        for (int i = 0; i < 4; i++) a.v[i] *= b.v[i];
+        return a;
+    }
+};
+#endif
+
+// The functions below work on pointers, so that no 32-byte vector is passed between functions that are
+// compiled for different instruction sets.
+SDIM_ST_INLINE void load(Four& v, const double* p) { std::memcpy(&v, p, 32); }
+SDIM_ST_INLINE void store(double* p, const Four& v) { std::memcpy(p, &v, 32); }
+template <int M>
+SDIM_ST_INLINE void load_moved(Four& v, const double* p) {
+    Four a;
+    load(a, p);
+    v = Four{a[0 ^ M], a[1 ^ M], a[2 ^ M], a[3 ^ M]};
+}
+alignas(32) const double kSigns[8][4] = {{1, 1, 1, 1},     {1, -1, 1, -1}, {1, 1, -1, -1}, {1, -1, -1, 1},
+                                         {-1, -1, -1, -1}, {-1, 1, -1, 1}, {-1, -1, 1, 1}, {-1, 1, 1, -1}};
+// (-1)^(z . (j ^ x) + minus) for the four places from j on. (A v)[j] = i^turn (-1)^(z . (j ^ x)) v[j ^ x].
+SDIM_ST_INLINE const double* signs(const Axis& a, uint32_t j, bool minus) {
+    const int odd = (std::popcount(a.z & (j ^ (a.x & ~3u))) + std::popcount(a.z & a.x & 3) + minus) & 1;
+    return kSigns[(a.z & 3) + 4 * odd];
+}
+
+struct Turning {
+    const double *re, *im;
+    double *out_re, *out_im;
+    uint32_t n;
+};
+
+// out = (c - i s (-1)^minus A) v
+template <int M>
+SDIM_ST_INLINE void turn_body(const Turning& v, const Axis& a, bool minus, double c, double s) {
+    const bool real = a.turn & 1, flip = minus ^ (a.turn == 0 || a.turn == 3);
+    const Four C = {c, c, c, c}, S = {s, s, s, s};
+    for (uint32_t j = 0; j < v.n; j += 4) {
+        const uint32_t p = j ^ (a.x & ~3u);
+        Four g, x, y, u, w;
+        load(g, signs(a, j, flip));
+        g = g * S;
+        load_moved<M>(x, v.re + p);
+        load_moved<M>(y, v.im + p);
+        load(u, v.re + j);
+        load(w, v.im + j);
+        if (real) {
+            store(v.out_re + j, C * u + g * x);
+            store(v.out_im + j, C * w + g * y);
+        } else {
+            store(v.out_re + j, C * u - g * y);
+            store(v.out_im + j, C * w + g * x);
+        }
+    }
+}
+
+// The norm and <v| A |v>.
+template <int M>
+SDIM_ST_INLINE void mean_body(const double* re, const double* im, uint32_t n, const Axis& a, double* out) {
+    const bool real = !(a.turn & 1), flip = a.turn == 2 || a.turn == 1;
+    Four N = {0, 0, 0, 0}, E = {0, 0, 0, 0};
+    for (uint32_t j = 0; j < n; j += 4) {
+        const uint32_t p = j ^ (a.x & ~3u);
+        Four g, x, y, u, w;
+        load(g, signs(a, j, flip));
+        load_moved<M>(x, re + p);
+        load_moved<M>(y, im + p);
+        load(u, re + j);
+        load(w, im + j);
+        N += u * u + w * w;
+        if (real)
+            E += g * (u * x + w * y);
+        else
+            E += g * (u * y - w * x);
+    }
+    out[0] = (N[0] + N[2]) + (N[1] + N[3]);
+    out[1] = (E[0] + E[2]) + (E[1] + E[3]);
+}
+
+// f (1 + (-1)^minus A) v on the places whose bit `low` is 0, for low >= 4.
+template <int M>
+SDIM_ST_INLINE void half_body(const Turning& v, uint32_t low, const Axis& a, bool minus, double f) {
+    const bool real = !(a.turn & 1), flip = (a.turn >= 2) ^ minus;
+    const Four G = {f, f, f, f};
+    for (uint32_t i = 0; i < v.n; i += 4) {
+        const uint32_t j = (i & ~(low - 1)) << 1 | (i & (low - 1)), p = j ^ (a.x & ~3u);
+        Four g, x, y, u, w;
+        load(g, signs(a, j, flip));
+        load_moved<M>(x, v.re + p);
+        load_moved<M>(y, v.im + p);
+        load(u, v.re + j);
+        load(w, v.im + j);
+        if (real) {
+            store(v.out_re + i, (u + g * x) * G);
+            store(v.out_im + i, (w + g * y) * G);
+        } else {
+            store(v.out_re + i, (u - g * y) * G);
+            store(v.out_im + i, (w + g * x) * G);
+        }
+    }
+}
+
+// The fixed form of a vector: the first entry that is not small is a positive number, and all are on the grid.
+SDIM_ST_INLINE void settle_body(double* re, double* im, size_t n, double grid) {
+    const double least = std::min(0x1p-20, 0.5 / static_cast<double>(n));
+    size_t j = 0;
+    while (j + 1 < n && re[j] * re[j] + im[j] * im[j] < least) j++;
+    const double h = std::sqrt(re[j] * re[j] + im[j] * im[j]), c = re[j] / h, s = im[j] / h;
+    for (size_t a = 0; a < n; a++) {
+        const double x = re[a] * c + im[a] * s, y = im[a] * c - re[a] * s;
+        re[a] = (x + grid) - grid;
+        im[a] = (y + grid) - grid;
+    }
+}
+
+#define SDIM_ST_BY_LOW(f, x, ...)         \
+    switch ((x) & 3) {                    \
+        case 0: f<0>(__VA_ARGS__); break; \
+        case 1: f<1>(__VA_ARGS__); break; \
+        case 2: f<2>(__VA_ARGS__); break; \
+        default: f<3>(__VA_ARGS__);       \
+    }
+
+struct Kernels {
+    void (*turn)(const Turning&, const Axis&, bool, double, double);
+    void (*mean)(const double*, const double*, uint32_t, const Axis&, double*);
+    void (*half)(const Turning&, uint32_t, const Axis&, bool, double);
+    void (*settle)(double*, double*, size_t, double);
+};
+void turn_plain(const Turning& v, const Axis& a, bool minus, double c, double s) {
+    SDIM_ST_BY_LOW(turn_body, a.x, v, a, minus, c, s)
+}
+void mean_plain(const double* re, const double* im, uint32_t n, const Axis& a, double* out) {
+    SDIM_ST_BY_LOW(mean_body, a.x, re, im, n, a, out)
+}
+void half_plain(const Turning& v, uint32_t low, const Axis& a, bool minus, double f) {
+    SDIM_ST_BY_LOW(half_body, a.x, v, low, a, minus, f)
+}
+void settle_plain(double* re, double* im, size_t n, double grid) { settle_body(re, im, n, grid); }
+constexpr Kernels kPlain = {turn_plain, mean_plain, half_plain, settle_plain};
+#if SDIM_ST_AVX2
+SDIM_ST_TARGET void turn_avx2(const Turning& v, const Axis& a, bool minus, double c,
+                              double s){SDIM_ST_BY_LOW(turn_body, a.x, v, a, minus, c, s)} SDIM_ST_TARGET
+    void mean_avx2(const double* re, const double* im, uint32_t n, const Axis& a,
+                   double* out){SDIM_ST_BY_LOW(mean_body, a.x, re, im, n, a, out)} SDIM_ST_TARGET
+    void half_avx2(const Turning& v, uint32_t low, const Axis& a, bool minus,
+                   double f){SDIM_ST_BY_LOW(half_body, a.x, v, low, a, minus, f)} SDIM_ST_TARGET
+    void settle_avx2(double* re, double* im, size_t n, double grid) {
+    settle_body(re, im, n, grid);
+}
+constexpr Kernels kAvx2 = {turn_avx2, mean_avx2, half_avx2, settle_avx2};
+#endif
+
+// Both dimensions below have the same interface. A vector is (re, im), n numbers each.
+class Qubits {
+public:
+    static constexpr bool kBits = true;
+    Qubits(const Program& p, const Kernels& k) : p_(p), k_(k) {
+        for (const auto& e : p.angles) {
+            // exp(2 pi i e_k / 8) on the eigenvalues k = 0, 1 is c - i s A up to a phase, of half the angle.
+            double c, s;
+            unit_root(static_cast<uint64_t>(((e[1] - e[0]) % 8 + 8) % 8), 16, c, s);
+            half_.emplace_back(c, s);
+        }
+    }
+    static size_t length(int k) { return std::max<size_t>(4, size_t(1) << k); }
+    // The rotations of a level. The state is in `a` with length(before) numbers in each half. Returns the
+    // vector of length(open), in `a` or `b`.
+    template <class Digit>
+    double* rotate(const Level& v, Digit digit, double* a, double* b) {
+        const size_t n = length(v.before), m = length(v.open);
+        if (m != n) {
+            std::memmove(a + m, a + n, n * sizeof(double));
+            std::fill(a + n, a + m, 0.0);
+            std::fill(a + m + n, a + 2 * m, 0.0);
+        }
+        int k = v.before;
+        for (const Rotation& t : v.turns) {
+            k += t.grow;
+            const bool minus = (t.constant ^ (t.slot >= 0 ? digit(t.slot) : 0)) & 1;
+            const auto [c, s] = half_[t.angle];
+            k_.turn({a, a + m, b, b + m, static_cast<uint32_t>(length(k))}, t.axis, minus, c, s);
+            std::fill(b + length(k), b + m, 0.0);
+            std::fill(b + m + length(k), b + 2 * m, 0.0);
+            std::swap(a, b);
+        }
+        return a;
+    }
+    // The weight of each outcome.
+    void weights(const Level& v, const double* a, double* w) {
+        const size_t n = length(v.open);
+        double out[2];
+        k_.mean(a, a + n, static_cast<uint32_t>(n), v.axis, out);
+        w[0] = out[0] + out[1];
+        w[1] = out[0] - out[1];
+    }
+    static double norm(double weight) { return 1 / std::sqrt(2 * weight); }
+    // The state after an outcome.
+    void close(const Level& v, const double* re, int outcome, double f, double* out) {
+        const size_t N = length(v.open), n = length(v.open - 1);
+        const double* im = re + N;
+        double* oi = out + n;
+        const Axis& A = v.axis;
+        const uint32_t half = uint32_t(1) << (v.open - 1), low = uint32_t(1) << v.at;
+        for (size_t i = half; i < n; i++) out[i] = oi[i] = 0;
+        if (!A.x) {
+            for (uint32_t i = 0; i < half; i++) {
+                uint32_t j = (i & ~(low - 1)) << 1 | (i & (low - 1));
+                if ((std::popcount(A.z & j) ^ outcome) & 1) j |= low;
+                out[i] = re[j] * (2 * f);
+                oi[i] = im[j] * (2 * f);
+            }
+        } else if (low >= 4) {
+            k_.half({re, im, out, oi, half}, low, A, outcome, f);
+        } else {
+            const bool real = !(A.turn & 1), flip = (A.turn >= 2) ^ outcome;
+            for (uint32_t i = 0; i < half; i++) {
+                const uint32_t j = (i & ~(low - 1)) << 1 | (i & (low - 1)), t = j ^ A.x;
+                const double s = (std::popcount(A.z & t) + flip) & 1 ? -1.0 : 1.0;
+                if (real) {
+                    out[i] = (re[j] + s * re[t]) * f;
+                    oi[i] = (im[j] + s * im[t]) * f;
+                } else {
+                    out[i] = (re[j] - s * im[t]) * f;
+                    oi[i] = (im[j] + s * re[t]) * f;
+                }
+            }
+        }
+        k_.settle(out, oi, n, p_.grid);
+    }
+
+private:
+    const Program& p_;
+    const Kernels& k_;
+    vector<std::pair<double, double>> half_;
+};
+
+// A^t of a Pauli A = w^(x z / 2) X^x Z^z has the entry w^(t^2 x z / 2 + t z . (j - t x)) v[j - t x] at j.
+class Qudits {
+public:
+    static constexpr bool kBits = false;
+    Qudits(const Program& p, const Kernels& k) : p_(p), k_(k), q_(p.q), half_((p.q + 1) / 2) {
+        // Only a circuit that needs a state needs the tables, and then q is small enough for them.
+        if (!p.levels.empty()) {
+            roots(q_, wr_, wi_);
+            if (q_ == 3) roots(9, nr_, ni_);
+        }
+        terms_.resize(p.angles.size());
+    }
+    size_t length(int k) const {
+        size_t n = 1;
+        while (k--) n *= q_;
+        return n;
+    }
+    template <class Digit>
+    double* rotate(const Level& v, Digit digit, double* a, double* b) {
+        const size_t m = length(v.open);
+        size_t n = length(v.before);
+        std::memmove(a + m, a + n, n * sizeof(double));
+        for (const Rotation& t : v.turns) {
+            const uint64_t d = (t.constant + (t.slot >= 0 ? digit(t.slot) : 0)) % q_;
+            if (t.grow) {
+                grow(t, d, n, a, a + m, b, b + m);
+                n *= q_;
+            } else {
+                turn(t, d, n, a, a + m, b, b + m);
+            }
+            std::swap(a, b);
+        }
+        return a;
+    }
+    void weights(const Level& v, const double* a, double* w) {
+        const size_t n = length(v.open - 1);
+        prepare(v);
+        for (uint64_t m = 0; m < q_; m++) {
+            double s[4] = {0, 0, 0, 0};
+            for (size_t i = 0; i < n; i++) {
+                double x, y;
+                part(v, a, i, m, x, y);
+                s[i & 3] += x * x + y * y;
+            }
+            w[m] = (s[0] + s[2]) + (s[1] + s[3]);
+        }
+    }
+    static double norm(double weight) { return 1 / std::sqrt(weight); }
+    void close(const Level& v, const double* a, int outcome, double f, double* out) {
+        const size_t n = length(v.open - 1);
+        prepare(v);
+        for (size_t i = 0; i < n; i++) {
+            double x, y;
+            part(v, a, i, static_cast<uint64_t>(outcome), x, y);
+            out[i] = x * f;
+            out[n + i] = y * f;
+        }
+        k_.settle(out, out + n, n, p_.grid);
+    }
+
+private:
+    // The Fourier weights c_t of a rotation, sum_t c_t A^t, and its angles f_k on the eigenvalues.
+    struct Weights {
+        vector<double> cr, ci, fr, fi;
+    };
+    static void roots(uint64_t n, vector<double>& re, vector<double>& im) {
+        re.resize(n);
+        im.resize(n);
+        for (uint64_t a = 0; a < n; a++) unit_root(a, n, re[a], im[a]);
+    }
+    const Weights& weights_of(int angle) {
+        Weights& t = terms_[angle];
+        if (!t.fr.empty()) return t;
+        const uint64_t N = q_ == 3 ? 9 : q_, step = N / q_;
+        const vector<double>&re = q_ == 3 ? nr_ : wr_, &im = q_ == 3 ? ni_ : wi_;
+        const auto& e = p_.angles[angle];
+        vector<uint64_t> power(q_);
+        for (uint64_t k = 0; k < q_; k++) {
+            if (q_ == 3)
+                power[k] = static_cast<uint64_t>(e[k]);
+            else
+                power[k] = ((((uint64_t(e[0]) * k + uint64_t(e[1])) % q_) * k + uint64_t(e[2])) % q_) * k % q_;
+            t.fr.push_back(re[power[k]]);
+            t.fi.push_back(im[power[k]]);
+        }
+        t.cr.resize(q_);
+        t.ci.resize(q_);
+        for (uint64_t s = 0; s < q_; s++) {
+            double x = 0, y = 0;
+            for (uint64_t k = 0; k < q_; k++) {
+                const uint64_t j = (power[k] + N - step * (s * k % q_)) % N;
+                x += re[j];
+                y += im[j];
+            }
+            t.cr[s] = x / static_cast<double>(q_);
+            t.ci[s] = y / static_cast<double>(q_);
+        }
+        return t;
+    }
+    // back[j] = j - x and dot[j] = z . j for the places j of k qudits.
+    void walk(const vector<uint32_t>& x, const vector<uint32_t>& z, int k) {
+        const size_t n = length(k);
+        back_.resize(n);
+        dot_.resize(n);
+        back_[0] = dot_[0] = 0;
+        size_t w = 1;
+        for (int i = 0; i < k; i++, w *= q_)
+            for (uint64_t d = q_; d-- > 0;)
+                for (size_t a = 0; a < w; a++) {
+                    back_[d * w + a] = static_cast<uint32_t>((d + q_ - x[i]) % q_ * w + back_[a]);
+                    dot_[d * w + a] = static_cast<uint32_t>((dot_[a] + d * z[i]) % q_);
+                }
+    }
+    uint64_t half_dots(const vector<uint32_t>& x, const vector<uint32_t>& z) const {
+        uint64_t s = 0;
+        for (size_t i = 0; i < x.size(); i++) s = (s + uint64_t(x[i]) * z[i]) % q_;
+        return s * half_ % q_;
+    }
+    static bool none(const vector<uint32_t>& x) {
+        return std::all_of(x.begin(), x.end(), [](uint32_t v) { return v == 0; });
+    }
+    // The factors c_t w^(base + t d) for d = z . j.
+    void factors(const Weights& c, uint64_t t, uint64_t base) {
+        lr_.resize(q_);
+        li_.resize(q_);
+        uint64_t e = base;
+        for (uint64_t d = 0; d < q_; d++) {
+            lr_[d] = c.cr[t] * wr_[e] - c.ci[t] * wi_[e];
+            li_[d] = c.cr[t] * wi_[e] + c.ci[t] * wr_[e];
+            e += t;
+            if (e >= q_) e -= q_;
+        }
+    }
+    void turn(const Rotation& r, uint64_t digit, size_t n, const double* re, const double* im, double* or_, double* oi) {
+        const Weights& c = weights_of(r.angle);
+        walk(r.x, r.z, static_cast<int>(r.x.size()));
+        if (none(r.x)) {
+            for (size_t j = 0; j < n; j++) {
+                const uint64_t k = (dot_[j] + digit) % q_;
+                or_[j] = c.fr[k] * re[j] - c.fi[k] * im[j];
+                oi[j] = c.fr[k] * im[j] + c.fi[k] * re[j];
+            }
+            return;
+        }
+        const uint64_t dots = half_dots(r.x, r.z);
+        from_.resize(n);
+        for (size_t j = 0; j < n; j++) from_[j] = static_cast<uint32_t>(j);
+        std::fill(or_, or_ + n, 0.0);
+        std::fill(oi, oi + n, 0.0);
+        for (uint64_t t = 0; t < q_; t++) {
+            factors(c, t, (digit * t + t * t % q_ * dots) % q_);
+            for (size_t j = 0; j < n; j++) {
+                const uint32_t s = from_[j], d = dot_[s];
+                or_[j] += lr_[d] * re[s] - li_[d] * im[s];
+                oi[j] += lr_[d] * im[s] + li_[d] * re[s];
+                from_[j] = back_[s];
+            }
+        }
+    }
+    // The same with a new qudit in |0> as the last one, so each place gets one term.
+    void grow(const Rotation& r, uint64_t digit, size_t n, const double* re, const double* im, double* or_, double* oi) {
+        const Weights& c = weights_of(r.angle);
+        const int k = static_cast<int>(r.x.size()) - 1;
+        walk(r.x, r.z, k);
+        const uint64_t dots = half_dots(r.x, r.z);
+        from_.resize(n);
+        for (size_t j = 0; j < n; j++) from_[j] = static_cast<uint32_t>(j);
+        uint64_t top = 0;  // t x of the new qudit
+        for (uint64_t t = 0; t < q_; t++) {
+            factors(c, t, (digit * t + t * t % q_ * dots) % q_);
+            for (size_t j = 0; j < n; j++) {
+                const uint32_t s = from_[j], d = dot_[s];
+                or_[top * n + j] = lr_[d] * re[s] - li_[d] * im[s];
+                oi[top * n + j] = lr_[d] * im[s] + li_[d] * re[s];
+                from_[j] = back_[s];
+            }
+            top = (top + r.x[k]) % q_;
+        }
+    }
+    void prepare(const Level& v) {
+        flips_ = !none(v.x);
+        walk(v.x, v.z, v.open);
+        dots_ = half_dots(v.x, v.z);
+        low_ = length(v.at);
+        inverse_ = 1;
+        while (!flips_ && inverse_ * v.z[v.at] % q_ != 1) inverse_++;
+    }
+    // Entry i after outcome m, before it gets its norm.
+    void part(const Level& v, const double* re, size_t i, uint64_t m, double& x, double& y) const {
+        const size_t N = length(v.open);
+        const double* im = re + N;
+        size_t j = i / low_ * low_ * q_ + i % low_;
+        if (!flips_) {
+            j += (m + q_ - dot_[j]) % q_ * inverse_ % q_ * low_;
+            x = re[j];
+            y = im[j];
+            return;
+        }
+        x = y = 0;
+        for (uint64_t t = 0; t < q_; t++) {
+            const uint64_t e = ((q_ - m) * t + t * t % q_ * dots_ + t * dot_[j]) % q_;
+            x += wr_[e] * re[j] - wi_[e] * im[j];
+            y += wr_[e] * im[j] + wi_[e] * re[j];
+            j = back_[j];
+        }
+    }
+
+    const Program& p_;
+    const Kernels& k_;
+    uint64_t q_, half_;
+    vector<double> wr_, wi_, nr_, ni_, lr_, li_;
+    vector<Weights> terms_;
+    vector<uint32_t> back_, dot_, from_;
+    bool flips_ = false;
+    uint64_t dots_ = 0, inverse_ = 1;
+    size_t low_ = 1;
+};
+
+// ---------------------------------------------------------------------- shots
+// Hash table from 64-bit tags to numbers. The caller compares the entries.
+class Index {
+public:
+    void clear() {
+        if (used_) std::fill(id_.begin(), id_.end(), -1);
+        used_ = 0;
+    }
+    void add(uint64_t tag, int32_t v) {
+        if ((used_ + 1) * 2 > id_.size()) {
+            vector<int32_t> id(id_.size() * 2, -1);
+            vector<uint64_t> tags(id.size());
+            id.swap(id_);
+            tags.swap(tag_);
+            for (size_t i = 0; i < id.size(); i++)
+                if (id[i] >= 0) put(tags[i], id[i]);
+        }
+        put(tag, v);
+        used_++;
+    }
+    template <class Same>
+    int32_t find(uint64_t tag, Same same) const {
+        const size_t mask = id_.size() - 1;
+        for (size_t j = tag >> 20 & mask; id_[j] >= 0; j = (j + 1) & mask)
+            if (tag_[j] == tag && same(id_[j])) return id_[j];
+        return -1;
+    }
+
+private:
+    void put(uint64_t tag, int32_t v) {
+        const size_t mask = id_.size() - 1;
+        size_t j = tag >> 20 & mask;
+        while (id_[j] >= 0) j = (j + 1) & mask;
+        id_[j] = v;
+        tag_[j] = tag;
+    }
+    vector<int32_t> id_ = vector<int32_t>(1024, -1);
+    vector<uint64_t> tag_ = vector<uint64_t>(1024);
+    size_t used_ = 0;
+};
+
+// What a call reads: the states of its blocks after the faults, and the digits of the faults, or null.
+struct Input {
+    const uint64_t* after;
+    const uint64_t* planes;  // q = 2: 4 words for each row
+    const uint32_t* digits;  // odd q: 256 digits for each row
+};
+
+struct WorkerBase {
+    virtual ~WorkerBase() = default;
+    // Shots first .. last - 1 of block b. `out` is the row of shot `first`.
+    virtual void block(const Input& in, int64_t b, int first, int last, void* out) = 0;
+    virtual void law(const uint32_t* digits, const uint32_t* shifts, double* out) = 0;
+    virtual void limit(size_t numbers, bool alone) = 0;
+};
+
+template <class Vectors>
+class Worker : public WorkerBase {
+public:
+    static constexpr bool kBits = Vectors::kBits;
+    using Out = std::conditional_t<kBits, uint8_t, uint32_t>;
+
+    Worker(const Program& p, const Kernels& k) : p_(p), v_(p, k), q_(p.q), asked_(p.levels.size()), met_(p.levels.size()) {
+        const size_t numbers = p.levels.empty() ? 0 : 2 * v_.length(p.width);
+        for (auto& b : buffer_) b.resize(numbers);
+        weight_.resize(p.levels.empty() ? 0 : p.q);
+    }
+    void limit(size_t numbers, bool alone) override {
+        cap_ = numbers;
+        alone_ = alone;
+    }
+
+    void block(const Input& in, int64_t b, int first, int last, void* out) override {
+        const size_t L = p_.levels.size(), C = static_cast<size_t>(p_.coins), R = static_cast<size_t>(p_.num_rows());
+        Lanes lanes(in.after + 4 * b);
+        if constexpr (kBits) {
+            planes_ = in.planes ? in.planes + static_cast<size_t>(b) * R * kWords : nullptr;
+            coin_.resize((C * kWords + 7) & ~size_t(7));
+            outcome_.assign(L * kWords, 0);
+        } else {
+            digits_ = in.digits ? in.digits + static_cast<size_t>(b) * R * kShots : nullptr;
+            coin_.resize(C * kShots);
+            outcome_.assign(L * kShots, 0);
+        }
+        lanes.fill(coin_.data(), coin_.size());
+        if constexpr (!kBits)
+            for (uint64_t& c : coin_) c = high_product(c, q_);
+        if (alone_ && L) {
+            draws_.resize(L * kShots);
+            lanes.fill(draws_.data(), draws_.size());
+            for (int s = first; s < last; s++) alone(s);
+        } else {
+            draws_.resize(kShots);
+            if (held() > cap_) clear();
+            int32_t node[kShots];
+            for (size_t l = 0; l < L; l++) {
+                if (held() > cap_ && l) compact(node + first, last - first);
+                step(static_cast<int>(l), first, last, node);
+                lanes.fill(draws_.data(), kShots);
+                for (int s = first; s < last; s++) set_outcome(l, s, drawn(node[s], draws_[s]));
+            }
+        }
+        write(first, last, static_cast<Out*>(out));
+    }
+
+    // The law of the outputs for given faults, over all coins and outcomes: out has q^outputs numbers, the last
+    // output runs fastest.
+    void law(const uint32_t* digits, const uint32_t* shifts, double* out) override {
+        const size_t L = p_.levels.size();
+        clear();
+        vector<uint64_t> coin(p_.coins, 0), outcome(L, 0);
+        vector<int> used;
+        for (int c = 0; c < p_.coins; c++) {
+            const auto reads = [&](const Slot& s) {
+                return std::any_of(s.coins.begin(), s.coins.end(), [&](const auto& t) { return t.first == c; });
+            };
+            bool any = std::any_of(p_.outputs.begin(), p_.outputs.end(), reads);
+            for (const Level& v : p_.levels) any = any || std::any_of(v.slots.begin(), v.slots.end(), reads);
+            if (any) used.push_back(c);
+        }
+        const auto value = [&](const Slot& s, uint64_t start) {
+            uint64_t d = start;
+            for (const auto& [c, m] : s.coins) d = (d + coin[c] * m) % q_;
+            for (const auto& [o, m] : s.outcomes) d = (d + outcome[o] * m) % q_;
+            return d % q_;
+        };
+        const auto walk = [&](const auto& self, size_t l, int32_t state, double weight) -> void {
+            if (l == L) {
+                size_t at = 0;
+                for (size_t j = 0; j < p_.outputs.size(); j++)
+                    at = at * q_ + value(p_.outputs[j], uint64_t(p_.constants[j]) + shifts[j]);
+                out[at] += weight;
+                return;
+            }
+            const Level& v = p_.levels[l];
+            vector<uint64_t> key(v.words + 1, 0);
+            for (size_t k = 0; k < v.slots.size(); k++)
+                pack(key.data(), k, value(v.slots[k], v.slots[k].fault >= 0 ? digits[v.slots[k].fault] : 0));
+            const int32_t node = look(static_cast<int>(l), state, key.data());
+            double before = 0;
+            for (uint64_t m = 0; m < q_; m++) {
+                const uint64_t t = m + 1 < q_ ? threshold_[node * (q_ - 1) + m] : kNever;
+                const double upto = t == kNever ? 1.0 : static_cast<double>(t) * 0x1p-64;
+                if (upto > before) {
+                    outcome[l] = m;
+                    self(self, l + 1, l + 1 < L ? next(static_cast<int>(l + 1), node, static_cast<int>(m)) : 0,
+                         weight * (upto - before));
+                }
+                before = upto;
+                if (t == kNever) break;
+            }
+        };
+        double each = 1;
+        for (size_t i = 0; i < used.size(); i++) each /= static_cast<double>(q_);
+        for (;;) {
+            walk(walk, 0, L ? begin() : 0, each);
+            size_t i = 0;
+            while (i < used.size() && ++coin[used[i]] == q_) coin[used[i++]] = 0;
+            if (i == used.size()) break;
+        }
+        clear();
+    }
+
+private:
+    // -------------------------------------------------- digits
+    uint64_t digit(const Slot& s, int shot, uint64_t start) const {
+        uint64_t d = start;
+        if constexpr (kBits) {
+            const auto bit = [&](const uint64_t* p) { return p[shot >> 6] >> (shot & 63) & 1; };
+            if (planes_ && s.fault >= 0) d ^= bit(planes_ + static_cast<size_t>(s.fault) * kWords);
+            for (const auto& [c, m] : s.coins) d ^= bit(&coin_[static_cast<size_t>(c) * kWords]);
+            for (const auto& [o, m] : s.outcomes) d ^= bit(&outcome_[static_cast<size_t>(o) * kWords]);
+            return d & 1;
+        } else {
+            if (digits_ && s.fault >= 0) d += digits_[static_cast<size_t>(s.fault) * kShots + shot];
+            for (const auto& [c, m] : s.coins) d = (d + coin_[static_cast<size_t>(c) * kShots + shot] * m) % q_;
+            for (const auto& [o, m] : s.outcomes) d = (d + outcome_[static_cast<size_t>(o) * kShots + shot] * m) % q_;
+            return d % q_;
+        }
+    }
+    void set_outcome(size_t l, int shot, uint64_t m) {
+        if constexpr (kBits)
+            outcome_[l * kWords + (shot >> 6)] |= m << (shot & 63);
+        else
+            outcome_[l * kShots + shot] = m;
+    }
+    uint64_t outcome(size_t l, int shot) const {
+        if constexpr (kBits) return outcome_[l * kWords + (shot >> 6)] >> (shot & 63) & 1;
+        return outcome_[l * kShots + shot];
+    }
+    void pack(uint64_t* key, size_t k, uint64_t d) const {
+        const size_t p = k * p_.digit_bits;
+        key[p >> 6] |= d << (p & 63);
+        if ((p & 63) + p_.digit_bits > 64) key[(p >> 6) + 1] |= d >> (64 - (p & 63));
+    }
+    uint64_t unpack(const uint64_t* key, size_t k) const {
+        const size_t p = k * p_.digit_bits;
+        uint64_t d = key[p >> 6] >> (p & 63);
+        if ((p & 63) + p_.digit_bits > 64) d |= key[(p >> 6) + 1] << (64 - (p & 63));
+        return d & ((uint64_t(1) << p_.digit_bits) - 1);
+    }
+    // The digits of a level for all shots of the block, `words` words each. False if all are zero.
+    bool keys(const Level& v, int first, int last) {
+        const size_t W = v.words, K = v.slots.size();
+        if (!K) return false;
+        key_.assign((W + 1) * kShots, 0);
+        if constexpr (!kBits) {
+            uint64_t any = 0, one[2 + 1024 / 64];
+            vector<uint64_t> many;
+            uint64_t* k = one;
+            if (W + 1 > std::size(one)) {
+                many.resize(W + 1);
+                k = many.data();
+            }
+            for (int s = first; s < last; s++) {
+                std::fill(k, k + W + 1, 0);
+                for (size_t i = 0; i < K; i++) pack(k, i, digit(v.slots[i], s, 0));
+                for (size_t w = 0; w < W; w++) any |= key_[s * W + w] = k[w];
+            }
+            return any != 0;
+        } else {
+            bool some = false;
+            uint64_t plane[64][kWords];
+            for (size_t w = 0; w < W; w++) {
+                const size_t m = std::min<size_t>(64, K - 64 * w);
+                uint64_t any = 0;
+                for (size_t k = 0; k < m; k++) {
+                    const Slot& t = v.slots[64 * w + k];
+                    uint64_t* p = plane[k];
+                    const auto add = [&](const uint64_t* a) {
+                        for (int i = 0; i < kWords; i++) p[i] ^= a[i];
+                    };
+                    std::fill(p, p + kWords, 0);
+                    if (planes_ && t.fault >= 0) add(planes_ + static_cast<size_t>(t.fault) * kWords);
+                    for (const auto& [c, one] : t.coins) add(&coin_[static_cast<size_t>(c) * kWords]);
+                    for (const auto& [o, one] : t.outcomes) add(&outcome_[static_cast<size_t>(o) * kWords]);
+                    for (int i = 0; i < kWords; i++) any |= p[i];
+                }
+                if (!any) continue;
+                some = true;
+                for (int i = first >> 6; i <= (last - 1) >> 6; i++) {
+                    if (m <= 8) {
+                        for (int g = 0; g < 8; g++) {
+                            uint64_t x = 0;
+                            for (size_t k = 0; k < m; k++) x |= (plane[k][i] >> (8 * g) & 255) << (8 * k);
+                            x = transposed8(x);
+                            for (int j = 0; j < 8; j++) key_[(i * 64 + g * 8 + j) * W + w] = x >> (8 * j) & 255;
+                        }
+                    } else {
+                        uint64_t a[64] = {};
+                        for (size_t k = 0; k < m; k++) a[k] = plane[k][i];
+                        transpose64(a);
+                        for (int j = 0; j < 64; j++) key_[(i * 64 + j) * W + w] = a[j];
+                    }
+                }
+            }
+            return some;
+        }
+    }
+
+    // -------------------------------------------------- what is kept
+    size_t held() const {
+        return vector_.size() + state_.size() + table_.size() / 2 + key_of_.size() + 2 * threshold_.size() + child_.size() +
+               norm_.size() + 2 * first_.size();
+    }
+    void clear() {
+        for (auto* a : {&vector_, &state_, &norm_}) a->clear();
+        for (auto* a : {&child_, &node_state_, &table_, &first_, &level_}) a->clear();
+        for (auto* a : {&threshold_, &key_of_, &vector_at_, &state_at_, &key_at_}) a->clear();
+        nodes_.clear();
+        states_.clear();
+        root_ = -1;
+    }
+    // Keeps the nodes in `node` alone.
+    void compact(int32_t* node, int count) {
+        vector<int32_t> number(child_.size() / q_, -1), child;
+        vector<double> vectors, norms;
+        vector<uint64_t> at;
+        int32_t kept = 0;
+        for (int s = 0; s < count; s++) {
+            int32_t& id = number[node[s]];
+            if (id < 0) {
+                const size_t a = node[s], from = vector_at_[a],
+                             to = a + 1 < vector_at_.size() ? vector_at_[a + 1] : vector_.size();
+                id = kept++;
+                at.push_back(vectors.size());
+                vectors.insert(vectors.end(), vector_.begin() + from, vector_.begin() + to);
+                norms.insert(norms.end(), norm_.begin() + a * q_, norm_.begin() + (a + 1) * q_);
+            }
+            node[s] = id;
+        }
+        clear();
+        vector_ = std::move(vectors);
+        norm_ = std::move(norms);
+        vector_at_ = std::move(at);
+        child_.assign(kept * q_, -1);
+        // Nothing asks for these nodes by their digits again.
+        node_state_.assign(kept, -1);
+        key_at_.assign(kept, 0);
+        threshold_.assign(kept * (q_ - 1), 0);
+    }
+    int32_t new_state(int l, const double* v, size_t numbers) {
+        const auto id = static_cast<int32_t>(first_.size());
+        state_at_.push_back(state_.size());
+        state_.insert(state_.end(), v, v + numbers);
+        level_.push_back(l);
+        first_.push_back(static_cast<int32_t>(table_.size()));
+        if (p_.levels[l].dense) table_.insert(table_.end(), size_t(1) << p_.levels[l].bits, -1);
+        return id;
+    }
+    // The number of the state in v at the start of level l.
+    int32_t intern(int l, const double* v, size_t numbers) {
+        // Where states hardly ever meet, the search is left out. That changes no row.
+        if (asked_[l] >= 256 && met_[l] * 8 <= asked_[l]) return new_state(l, v, numbers);
+        asked_[l]++;
+        // On a grid of 2^-b the low bits of v + grid are the number in units of it.
+        static constexpr uint64_t kMul[4] = {0x9E3779B1u, 0x85EBCA77u, 0xC2B2AE3Du, 0x27D4EB2Fu};
+        uint64_t h[4] = {static_cast<uint64_t>(l) + 1, 2, 3, 4};
+        for (size_t a = 0; a < numbers; a++) {
+            const int z = a & 3;
+            const auto w = std::bit_cast<uint64_t>(v[a] + p_.grid);
+            h[z] = (h[z] ^ h[z] >> 29) + (w & 0xFFFFFFFFu) * kMul[z] + (w >> 32) * kMul[(z + 1) & 3];
+            h[z] ^= h[z] << 21;
+        }
+        uint64_t tag = 0;
+        for (uint64_t w : h) {
+            tag = (tag ^ w) * 0xBF58476D1CE4E5B9ull;
+            tag ^= tag >> 32;
+        }
+        tag *= 0x94D049BB133111EBull;
+        const int32_t old = states_.find(tag, [&](int32_t s) {
+            return level_[s] == l && std::memcmp(&state_[state_at_[s]], v, numbers * sizeof(double)) == 0;
+        });
+        if (old >= 0) {
+            met_[l]++;
+            return old;
+        }
+        const int32_t id = new_state(l, v, numbers);
+        states_.add(tag, id);
+        return id;
+    }
+    int32_t begin() {
+        if (root_ < 0) {
+            double* v = buffer_[0].data();
+            root_ = intern(0, v, start(v));
+        }
+        return root_;
+    }
+    size_t start(double* v) const {
+        const size_t n = v_.length(0);
+        std::fill(v, v + 2 * n, 0.0);
+        v[0] = 1;
+        return 2 * n;
+    }
+    // The state at the start of level l, after outcome m of a node.
+    int32_t next(int l, int32_t node, int m) {
+        double* out = buffer_[0].data();
+        const Level& v = p_.levels[l - 1];
+        v_.close(v, &vector_[vector_at_[node]], m, norm_[static_cast<size_t>(node) * q_ + m], out);
+        const int32_t s = intern(l, out, 2 * v_.length(v.open - 1));
+        return child_[static_cast<size_t>(node) * q_ + m] = s;
+    }
+    // The thresholds and the norms of a vector before the MEASURE of a level.
+    void measure(const Level& v, const double* a, uint64_t* threshold, double* norm) {
+        double* w = weight_.data();
+        v_.weights(v, a, w);
+        double total = 0, sum = 0, run = 0;
+        for (uint64_t m = 0; m < q_; m++) total += w[m];
+        uint64_t last = 0;
+        for (uint64_t m = 0; m < q_; m++) {
+            if (w[m] < kTiny * total) w[m] = 0;
+            if (w[m] > 0) last = m;
+            sum += w[m];
+            norm[m] = w[m] > 0 ? Vectors::norm(w[m]) : 0;
+        }
+        for (uint64_t m = 0; m + 1 < q_; m++) {
+            run += w[m];
+            const double r = run / sum;
+            threshold[m] = m >= last || r >= 1 ? kNever : static_cast<uint64_t>(r * 0x1p64);
+        }
+    }
+    int32_t make(int l, int32_t state, const uint64_t* key) {
+        const Level& v = p_.levels[l];
+        double* a = buffer_[0].data();
+        std::memcpy(a, &state_[state_at_[state]], 2 * v_.length(v.before) * sizeof(double));
+        a = v_.rotate(v, [&](int k) { return unpack(key, k); }, a, buffer_[1].data());
+        const auto id = static_cast<int32_t>(node_state_.size());
+        threshold_.resize(threshold_.size() + q_ - 1);
+        norm_.resize(norm_.size() + q_);
+        child_.insert(child_.end(), q_, -1);
+        measure(v, a, threshold_.data() + threshold_.size() - (q_ - 1), norm_.data() + norm_.size() - q_);
+        vector_at_.push_back(vector_.size());
+        if (l + 1 < static_cast<int>(p_.levels.size())) vector_.insert(vector_.end(), a, a + 2 * v_.length(v.open));
+        node_state_.push_back(state);
+        key_at_.push_back(key_of_.size());
+        if (!v.dense) key_of_.insert(key_of_.end(), key, key + v.words);
+        return id;
+    }
+    // The node of a state at level l with these digits.
+    int32_t look(int l, int32_t state, const uint64_t* key) {
+        const Level& v = p_.levels[l];
+        if (v.dense) {
+            const size_t j = static_cast<size_t>(first_[state]) + (v.words ? key[0] : 0);
+            if (table_[j] < 0) {
+                const int32_t c = make(l, state, key);
+                table_[j] = c;
+            }
+            return table_[j];
+        }
+        uint64_t h = static_cast<uint64_t>(state + 1) * 0x9E3779B97F4A7C15ull;
+        for (int i = 0; i < v.words; i++) {
+            h = (h ^ key[i]) * 0xBF58476D1CE4E5B9ull;
+            h ^= h >> 32;
+        }
+        h *= 0x94D049BB133111EBull;
+        const int32_t old = nodes_.find(h, [&](int32_t c) {
+            return node_state_[c] == state && std::memcmp(&key_of_[key_at_[c]], key, 8 * static_cast<size_t>(v.words)) == 0;
+        });
+        if (old >= 0) return old;
+        const int32_t c = make(l, state, key);
+        nodes_.add(h, c);
+        return c;
+    }
+
+    // -------------------------------------------------- the levels
+    void step(int l, int first, int last, int32_t* node) {
+        const Level& v = p_.levels[l];
+        const bool some = keys(v, first, last);
+        zero_.assign(v.words + 1, 0);
+        const uint64_t* key = some ? key_.data() : zero_.data();
+        const size_t stride = some ? v.words : 0;
+        if (l == 0) {
+            const int32_t s0 = begin();
+            for (int s = first; s < last; s++) node[s] = look(0, s0, key + s * stride);
+            return;
+        }
+        for (int s = first; s < last; s++) {
+            const size_t c = static_cast<size_t>(node[s]) * q_ + outcome(l - 1, s);
+            int32_t state = child_[c];
+            if (state < 0) state = next(l, node[s], static_cast<int>(c - static_cast<size_t>(node[s]) * q_));
+            if (v.dense) {
+                const int32_t t = table_[static_cast<size_t>(first_[state]) + key[s * stride]];
+                node[s] = t >= 0 ? t : look(l, state, key + s * stride);
+            } else {
+                node[s] = look(l, state, key + s * stride);
+            }
+        }
+    }
+    static uint64_t drawn(const uint64_t* t, uint64_t outcomes, uint64_t u) {
+        if constexpr (kBits) return u >= t[0] && t[0] != kNever;
+        // The thresholds never go down, and the last ones are kNever.
+        const uint64_t* end = t + outcomes - 1;
+        const uint64_t* at = std::upper_bound(t, end, std::min(u, kNever - 1));
+        return static_cast<uint64_t>(at - t);
+    }
+    uint64_t drawn(int32_t node, uint64_t u) const { return drawn(&threshold_[static_cast<size_t>(node) * (q_ - 1)], q_, u); }
+
+    // One shot that keeps two vectors and nothing else, for states too large to share.
+    void alone(int shot) {
+        double *a = buffer_[0].data(), *b = buffer_[1].data();
+        start(a);
+        vector<uint64_t> threshold(q_ - 1);
+        vector<double> norm(q_);
+        for (size_t l = 0; l < p_.levels.size(); l++) {
+            const Level& v = p_.levels[l];
+            double* c = v_.rotate(v, [&](int k) { return digit(v.slots[k], shot, 0); }, a, b);
+            if (c != a) std::swap(a, b);
+            measure(v, a, threshold.data(), norm.data());
+            const uint64_t m = drawn(threshold.data(), q_, draws_[l * kShots + shot]);
+            set_outcome(l, shot, m);
+            if (l + 1 == p_.levels.size()) break;
+            v_.close(v, a, static_cast<int>(m), norm[m], b);
+            std::swap(a, b);
+        }
+    }
+
+    void write(int first, int last, Out* out) {
+        const size_t O = p_.outputs.size();
+        if constexpr (!kBits) {
+            for (size_t j = 0; j < O; j++)
+                for (int s = first; s < last; s++)
+                    out[(s - first) * O + j] = static_cast<uint32_t>(digit(p_.outputs[j], s, p_.constants[j]));
+        } else {
+            uint64_t plane[8][kWords];
+            for (size_t j = 0; j < O; j += 8) {
+                const size_t m = std::min<size_t>(8, O - j);
+                for (size_t r = 0; r < m; r++) {
+                    const Slot& t = p_.outputs[j + r];
+                    uint64_t* p = plane[r];
+                    const auto add = [&](const uint64_t* a) {
+                        for (int i = 0; i < kWords; i++) p[i] ^= a[i];
+                    };
+                    std::fill(p, p + kWords, p_.constants[j + r] & 1 ? ~uint64_t(0) : 0);
+                    if (planes_) add(planes_ + static_cast<size_t>(t.fault) * kWords);
+                    for (const auto& [c, one] : t.coins) add(&coin_[static_cast<size_t>(c) * kWords]);
+                    for (const auto& [o, one] : t.outcomes) add(&outcome_[static_cast<size_t>(o) * kWords]);
+                }
+                for (int s = first & ~7; s < last; s += 8) {
+                    uint64_t x = 0;
+                    for (size_t r = 0; r < m; r++) x |= (plane[r][s >> 6] >> (s & 63) & 255) << (8 * r);
+                    x = transposed8(x);
+                    for (int i = std::max(0, first - s); i < 8 && s + i < last; i++) {
+                        uint64_t y = (x >> (8 * i) & 255) * 0x0101010101010101ull & 0x8040201008040201ull;
+                        y = (y + 0x7F7F7F7F7F7F7F7Full | y) >> 7 & 0x0101010101010101ull;
+                        uint8_t bytes[8];
+                        for (int r = 0; r < 8; r++) bytes[r] = static_cast<uint8_t>(y >> (8 * r));
+                        std::memcpy(out + static_cast<size_t>(s + i - first) * O + j, bytes, m);
+                    }
+                }
+            }
+        }
+    }
+
+    const Program& p_;
+    Vectors v_;
+    uint64_t q_;
+    size_t cap_ = size_t(1) << 21;
+    bool alone_ = false;
+    // Nodes: thresholds, norms, the states after each outcome, the vector, the state and digits it came from.
+    vector<uint64_t> threshold_, key_of_, vector_at_, key_at_;
+    vector<int32_t> child_, node_state_;
+    vector<double> norm_, vector_;
+    // States: the vector, the level and the table of its nodes.
+    vector<double> state_;
+    vector<uint64_t> state_at_;
+    vector<int32_t> level_, first_, table_;
+    Index nodes_, states_;
+    int32_t root_ = -1;
+    vector<uint64_t> asked_, met_;
+    // The block.
+    const uint64_t* planes_ = nullptr;
+    const uint32_t* digits_ = nullptr;
+    vector<uint64_t> coin_, outcome_, draws_, key_, zero_;
+    vector<double> buffer_[2], weight_;
+};
+
+// ---------------------------------------------------------------------- the Python class
+using U64_2 = nb::ndarray<const uint64_t, nb::ndim<2>, nb::c_contig, nb::device::cpu>;
+using U64_3 = nb::ndarray<const uint64_t, nb::ndim<3>, nb::c_contig, nb::device::cpu>;
+using U32_1 = nb::ndarray<const uint32_t, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
+using U32_3 = nb::ndarray<const uint32_t, nb::ndim<3>, nb::c_contig, nb::device::cpu>;
+using Rows8 = nb::ndarray<uint8_t, nb::ndim<2>, nb::c_contig, nb::device::cpu>;
+using Rows32 = nb::ndarray<uint32_t, nb::ndim<2>, nb::c_contig, nb::device::cpu>;
+
+class StateEngine {
+public:
+    StateEngine(nb::handle setup, int grid_bits, std::string_view isa) : program_(checked(setup), grid_bits), kernels_(&kPlain) {
+        sdim_native::Isa chosen = sdim_native::best_isa();
+        if (!isa.empty() && (!sdim_native::isa_from_name(isa, chosen) || !sdim_native::isa_supported(chosen)))
+            throw nb::value_error("MagicStateEngine: unknown or unsupported instruction set");
+#if SDIM_ST_AVX2
+        if (chosen == sdim_native::Isa::avx2 || chosen == sdim_native::Isa::avx512) kernels_ = &kAvx2;
+#endif
+    }
+    const Program& program() const { return program_; }
+
+    // Shots first .. last - 1, counted from the start of the first block of `after`.
+    void rows(U64_2 after, int64_t first, int64_t last, nb::object faults, nb::object out, size_t cache, bool alone) {
+        Input in{after.data(), nullptr, nullptr};
+        const auto blocks = static_cast<int64_t>(after.shape(0));
+        const auto R = static_cast<size_t>(program_.num_rows()), O = program_.outputs.size();
+        bool ok = after.shape(1) == 4 && first >= 0 && first <= last && last <= blocks * kShots;
+        const auto fits = [&](const auto& a, size_t width) {
+            ok = ok && static_cast<int64_t>(a.shape(0)) == blocks && a.shape(1) == R && a.shape(2) == width;
+        };
+        U64_3 planes;
+        U32_3 digits;
+        Rows8 bytes;
+        Rows32 words;
+        char* data;
+        size_t row;
+        if (program_.q == 2) {
+            if (!faults.is_none()) {
+                planes = nb::cast<U64_3>(faults, false);
+                fits(planes, kWords);
+                in.planes = planes.data();
+            }
+            bytes = nb::cast<Rows8>(out, false);
+            ok = ok && static_cast<int64_t>(bytes.shape(0)) == last - first && bytes.shape(1) == O;
+            data = reinterpret_cast<char*>(bytes.data());
+            row = O;
+        } else {
+            if (!faults.is_none()) {
+                digits = nb::cast<U32_3>(faults, false);
+                fits(digits, kShots);
+                in.digits = digits.data();
+            }
+            words = nb::cast<Rows32>(out, false);
+            ok = ok && static_cast<int64_t>(words.shape(0)) == last - first && words.shape(1) == O;
+            data = reinterpret_cast<char*>(words.data());
+            row = 4 * O;
+        }
+        if (!ok) throw nb::value_error("MagicStateEngine.rows: the arrays do not fit");
+        nb::gil_scoped_release release;
+        std::unique_ptr<WorkerBase> worker = lease();
+        worker->limit(cache, alone);
+        for (int64_t s = first; s < last;) {
+            const int64_t b = s / kShots, end = std::min(last, (b + 1) * kShots);
+            worker->block(in, b, static_cast<int>(s - b * kShots), static_cast<int>(end - b * kShots),
+                          data + static_cast<size_t>(s - first) * row);
+            s = end;
+        }
+        // A worker that threw is not used again.
+        const std::lock_guard<std::mutex> lock(mutex_);
+        if (workers_.size() < 64) workers_.push_back(std::move(worker));
+    }
+
+    nb::object law(U32_1 digits, U32_1 shifts) {
+        if (digits.shape(0) != program_.rows.size() || shifts.shape(0) != program_.outputs.size())
+            throw nb::value_error("MagicStateEngine.law: one digit for each row of faults and each output");
+        double count = 1;
+        for (size_t j = 0; j < program_.outputs.size(); j++) count *= static_cast<double>(program_.q);
+        if (count > 1e8) throw nb::value_error("MagicStateEngine.law: too many outputs");
+        vector<double> out(static_cast<size_t>(count), 0.0);
+        {
+            nb::gil_scoped_release release;
+            fresh()->law(digits.data(), shifts.data(), out.data());
+        }
+        return sdim_native::numpy_array<double>(std::move(out));
+    }
+
+private:
+    static const Plan& checked(nb::handle setup) { return sdim_state::plan_of(setup); }
+    std::unique_ptr<WorkerBase> fresh() const {
+        if (program_.q == 2) return std::make_unique<Worker<Qubits>>(program_, *kernels_);
+        return std::make_unique<Worker<Qudits>>(program_, *kernels_);
+    }
+    std::unique_ptr<WorkerBase> lease() {
+        {
+            const std::lock_guard<std::mutex> lock(mutex_);
+            if (!workers_.empty()) {
+                std::unique_ptr<WorkerBase> w = std::move(workers_.back());
+                workers_.pop_back();
+                return w;
+            }
+        }
+        return fresh();
+    }
+
+    const Program program_;
+    const Kernels* kernels_;
+    std::mutex mutex_;
+    vector<std::unique_ptr<WorkerBase>> workers_;
+};
+
+}  // namespace
+
+void sdim_state::register_magic_state(nb::module_& m) {
+    nb::class_<StateEngine>(m, "MagicStateEngine", "Draws the shots of a MagicStateSetup.")
+        .def(nb::init<nb::handle, int, std::string_view>(), "setup"_a, "grid"_a = 40, "isa"_a = "")
+        .def("rows", &StateEngine::rows, "after"_a.noconvert(), "first"_a, "last"_a, "faults"_a.none(), "out"_a, "cache"_a,
+             "alone"_a, "Writes shots first .. last - 1 of the blocks whose generators start from `after`.")
+        .def("law", &StateEngine::law, "digits"_a.noconvert(), "shifts"_a.noconvert(),
+             "The law of the outputs for one set of faults, by a walk over all coins and outcomes.")
+        .def_prop_ro(
+            "fault_rows",
+            [](const StateEngine& e) {
+                const auto& r = e.program().rows;
+                return sdim_native::numpy_array<int64_t>(vector<int64_t>(r.begin(), r.end()));
+            },
+            "The rotation of each row of faults. The rows of the outputs follow them.")
+        .def(
+            "fault_columns",
+            [](const StateEngine& e) {
+                vector<int64_t> ptr{0}, row, value;
+                for (const auto& c : e.program().columns) {
+                    for (const auto& [r, v] : c) {
+                        row.push_back(r);
+                        value.push_back(v);
+                    }
+                    ptr.push_back(static_cast<int64_t>(row.size()));
+                }
+                return nb::make_tuple(e.program().num_rows(), sdim_native::numpy_array<int64_t>(std::move(ptr)),
+                                      sdim_native::numpy_array<int64_t>(std::move(row)),
+                                      sdim_native::numpy_array<int64_t>(std::move(value)));
+            },
+            "(number of rows, ptr, row, value): the rows that each unit fault changes.");
+}

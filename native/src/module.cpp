@@ -31,6 +31,7 @@
 #include "dem_chain.hpp"
 #include "frame_events.hpp"
 #include "xdem_one.hpp"
+#include "magic_plan.hpp"
 #include "magic_shots.hpp"
 #include "xdem_shots.hpp"
 #include "xdem_read.hpp"
@@ -1109,6 +1110,8 @@ NB_MODULE(_native, m) {
     sdim_native::register_xdem_one(m);
     sdim_native::register_xdem_shots(m);
     sdim_native::register_magic_shots(m);
+    sdim_state::register_magic_order(m);
+    sdim_state::register_magic_state(m);
     register_xdem_write(m);
     register_dem_chain(m);
 
