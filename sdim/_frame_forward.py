@@ -10,6 +10,7 @@ gives the same rows.
 from __future__ import annotations
 
 import copy
+import operator
 import random
 import re
 import threading
@@ -659,6 +660,7 @@ class ForwardShots:
                  from_table: bool | None = None):
         from .dem import _stream_key
 
+        shots = operator.index(shots)       # a NumPy integer would wrap in the sums below
         self.plan, self.shots, self.dimension = plan, shots, plan.q
         native = _backend._native()
         key = native.seed_stream_key(seed) if native is not None and type(seed) is int else None
@@ -673,10 +675,14 @@ class ForwardShots:
         if from_table is None:
             from_table = plan.takes_table(shots)
         self.from_table = bool(from_table)
-        if (shots // plan.shots + 1) * max(1, plan.pairs) > events.MAX_PAIRS:
+        self._check_end(shots)
+
+    def _check_end(self, shots: int) -> None:
+        if shots >> 63 or (shots // self.plan.shots + 1) * max(1, self.plan.pairs) > events.MAX_PAIRS:
             raise ValueError("the stream of this seed has no more shots")
 
     def next(self, count: int) -> tuple:
+        count = operator.index(count)
         with self._lock:
             first = self.position
             self.position += count
@@ -684,8 +690,9 @@ class ForwardShots:
 
     def fill(self, records: tuple, outs, packed: bool, threads: int | None = None) -> None:
         """Writes the rows of the shots (first, count) to the arrays of the detectors and the observables."""
-        first, count = records
+        first, count = map(operator.index, records)
         plan = self.plan
+        self._check_end(first + count)
         det, obs = outs
         stream = det.nbytes + obs.nbytes >= _STREAM_BYTES
 

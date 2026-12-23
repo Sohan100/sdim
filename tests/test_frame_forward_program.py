@@ -360,6 +360,8 @@ def test_a_change_of_a_circuit_that_is_a_list_or_has_a_table_is_seen(q):
 @pytest.mark.parametrize("sizes", [(1, 9), (5, 63), (64, 64), (65, 1), (130, 65), (0, 9), (9, 0)])
 def test_rows_from_a_table_for_every_size_and_chunk(q, sizes):
     """Detectors and observables on both sides of a multiple of 64, and runs that start inside a tile of the stream."""
+    # With gcc's AddressSanitizer and _GLIBCXX_SANITIZE_VECTOR this finds a read past the row buffer. A pointer in front of the
+    # buffer that is only used with an offset is not reported by gcc's UndefinedBehaviorSanitizer.
     qudits = 3
     circuit = Circuit(qudits, q)
     for _ in range(12):

@@ -7,6 +7,7 @@ from .test_frame_draws import DIMENSIONS, random_circuit
 
 from sdim import Circuit, _backend
 from sdim._frame_forward import ForwardShots, _Kinds, _read_operations, plan_of
+from sdim._poisson_plan import MAX_PAIRS
 
 NATIVE = _backend._native() is not None
 ISAS = _backend.native_supported_isas()
@@ -143,6 +144,50 @@ def test_a_table_that_would_be_too_large_is_left_out(q, monkeypatch):
     outs = tuple(np.empty((1000, w), dtype=np.uint8) for w in plan.widths)
     ForwardShots(plan, 0, 1000, from_table=False).fill((0, 1000), outs, False)
     assert (outs[0][:, -1] != 0).mean() > 0.4
+
+
+@pytest.mark.parametrize("q", (2, 3))
+def test_the_end_of_a_stream(q):
+    """The last shots have the rows of the reference, and a call past them raises, also for NumPy integers."""
+    circuit, frame, want = random_circuit(q, 3), Frame(random_circuit(q, 3)), None
+    for plan in plans(circuit):
+        limit = min((MAX_PAIRS // max(1, plan.pairs)) * plan.shots, 1 << 63) - 1       # the end of the last call
+        if want is None:
+            end, want = limit, frame.forward(7, limit - 5, 5)[1]
+        assert end == limit
+        for table in ways(plan):
+            got = rows(plan, 7, end - 5, 5, table=table)
+            assert np.hstack(got).tolist() == want
+        outs = tuple(np.empty((5, w), dtype=np.int64) for w in plan.widths)
+        with pytest.raises(ValueError, match="no more shots"):
+            ForwardShots(plan, 7, end + 1)
+        with pytest.raises(ValueError, match="no more shots"):
+            ForwardShots(plan, 7, np.int64((1 << 63) - 1) if end < (1 << 63) - 1 else np.uint64(1 << 63))
+        with pytest.raises(TypeError):
+            ForwardShots(plan, 7, 5.0)
+        source = ForwardShots(plan, 7, end)
+        assert source.next(np.int32(3)) == (0, 3) and type(source.position) is int
+        with pytest.raises(TypeError):
+            source.next(1.5)
+        for first in (end - 4, (1 << 63) - 5, (1 << 63) - 1):
+            with pytest.raises(ValueError, match="no more shots"):
+                source.fill((np.int64(first), 5), outs, False)
+            if plan.native is not None:
+                with pytest.raises(ValueError, match="no more shots"):
+                    plan.native.sample(*source.key, first, 5, *outs, False, source.isa, False, False)
+
+
+def test_a_numpy_integer_does_not_wrap_at_the_end_of_a_stream():
+    # Each of these gates is a block of its own, and 2^57 tiles times 128 pair numbers are 0 in 64 bits.
+    circuit = Circuit(1, 2)
+    for _ in range(127):
+        circuit.add_gate("N1", 0, noise_channel="d", prob=0.75)
+    circuit.add_gate("M", 0)
+    circuit.add_gate("DETECTOR", expr="rec[-1]")
+    plan = plan_of([circuit], 1, 2)
+    assert plan.pairs == 128 and plan.shots == 64
+    with pytest.raises(ValueError, match="no more shots"):
+        ForwardShots(plan, 7, np.int64((1 << 63) - 1))
 
 
 def noisy_circuit(q, noise, gates=60):

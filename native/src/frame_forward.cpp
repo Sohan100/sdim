@@ -1330,6 +1330,12 @@ private:
     static constexpr size_t kKept = size_t{4} << 20;    // bytes
 };
 
+// The pair numbers of a tile.
+uint64_t plan_pairs(const Plan& p) {
+    const int64_t fills = p.circuit.n + p.circuit.records;
+    return p.blocks.size() + static_cast<uint64_t>((fills + kFillBlock - 1) / kFillBlock);
+}
+
 template <class R>
 class Run {
 public:
@@ -1591,10 +1597,7 @@ private:
         return fills_.data() + (i % kFillBlock) * U;
     }
 
-    uint64_t pairs() const {
-        const int64_t fills = p_.circuit.n + p_.circuit.records;
-        return p_.blocks.size() + static_cast<uint64_t>((fills + kFillBlock - 1) / kFillBlock);
-    }
+    uint64_t pairs() const { return plan_pairs(p_); }
 
     // The events of a block of uniform sources at q = 2 whose rates are equal, in steps without branches: the sources and
     // shots, then the sets of the Paulis that are there, then their places, then the bits.
@@ -2290,6 +2293,10 @@ public:
             (packed && c.q != 2)) {
             throw nb::value_error("FrameForward: the arguments of a draw are not valid");
         }
+        // A stream has 2^56 pair numbers (sdim/_poisson_plan.py), and a shot has a number below 2^63.
+        const uint64_t end = static_cast<uint64_t>(first) + static_cast<uint64_t>(count);
+        if (end >> 63 || end / static_cast<uint64_t>(plan_.shots) + 1 > (uint64_t{1} << 56) / std::max<uint64_t>(1, plan_pairs(plan_)))
+            throw nb::value_error("the stream of this seed has no more shots");
         const int64_t columns = static_cast<int64_t>(c.ends.size()) - 1;
         Py_buffer views[2];
         int held = 0;
