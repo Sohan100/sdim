@@ -116,7 +116,6 @@ def _joined(seed, reference):
     table = Circuit(1, 3).gate_data
     pieces = [_piece(rng, gate_data=table if rng.random() < 0.3 else None) for _ in range(12)]
     circuits = [Circuit(3, 3), _piece(rng)]
-    # Kept apart, since len of a sum would fill its store.
     sizes = {id(c): len(operations_of(c)) for c in pieces + circuits}
 
     def made_of(operations, gate_data=None):
@@ -164,11 +163,8 @@ def _joined(seed, reference):
     return [circuit.operations for circuit in order], [circuit.gate_data for circuit in order]
 
 
-@pytest.mark.parametrize("few", [(8, 512), (0, 0), (2, 0)])
 @pytest.mark.parametrize("seed", range(60))
-def test_the_same_instructions_as_joined_lists(mode, seed, few, monkeypatch):
-    monkeypatch.setattr(module, "_FEW_NODES", few[0])
-    monkeypatch.setattr(module, "_FEW_ROWS", few[1])
+def test_the_same_instructions_as_joined_lists(mode, seed):
     results = []
     for reference in (False, True):
         lists, tables = _joined(seed, reference)
@@ -226,27 +222,21 @@ def _of_many(count, seed=0):
     return circuit, listed
 
 
-def test_sums_of_a_sum_copy_nothing_until_they_are_read(mode):
+def test_sums_of_a_sum(mode):
     circuit, listed = _of_many(20)
     piece = _piece()
-    circuit = circuit + piece                   # its arrays are made at once
-    listed = listed + _calls(_piece())
-    assert circuit.__dict__["operations"].later is None
+    circuit, listed = circuit + piece, listed + _calls(_piece())
     first = circuit + piece
-    base = first.__dict__["operations"].later[0]
     total = first
     for _ in range(50):
         total = total + piece
     copy, double = total.copy(), circuit * 2
-    laters = [c.__dict__["operations"].later for c in (first, total, copy, double)]
-    assert all(later is not None and later[0] is base for later in laters)
-    assert laters[0][2] is laters[1][2] is laters[2][2] and [later[3] for later in laters] == [1, 51, 51, 0]
     assert _calls(total) == listed + 51 * _calls(piece) and _calls(first) == listed + _calls(piece)
     assert _calls(double) == 2 * listed and _calls(copy) == _calls(total) and _calls(circuit) == listed
 
 
 @pytest.mark.parametrize("change", ["copy", "sum", "gate after a sum", "piece after a sum"])
-def test_what_is_changed_next_gets_its_arrays_at_once(mode, change):
+def test_a_new_circuit_is_changed_next(mode, change):
     circuit, listed = _of_many(20)
     piece, end = _piece(), _calls(_piece())
     if change == "copy":
@@ -261,26 +251,23 @@ def test_what_is_changed_next_gets_its_arrays_at_once(mode, change):
     elif change == "piece after a sum":
         made += _piece(random.Random(9))
         made, want = made + piece, want + _calls(_piece(random.Random(9))) + end
-    assert made.__dict__["operations"].later is None
     assert _calls(made) == want and _calls(circuit) == listed
 
 
 @needs_native
-def test_sums_from_an_empty_circuit_stay_late():
-    # With the settings of the library, which joins circuits of a few calls as lists.
+def test_sums_from_an_empty_circuit_stay_arrays():
+    # With the settings of the library, which makes copies of circuits of a few calls as lists.
     circuit = Circuit(3, 3)
     for _ in range(40):
         circuit = circuit + _piece()
-    assert circuit.__dict__["operations"].later is not None
     circuit.add_gate("X", 0)
     for _ in range(3):
         circuit = circuit + _piece()
-    assert circuit.__dict__["operations"].later is not None and len(circuit.operations) == 87
+    assert type(circuit.__dict__["operations"]) is _OperationStore and len(circuit.operations) == 87
 
 
 @pytest.mark.parametrize("many", [False, True])
-def test_a_long_product_reads_as_the_list(mode, monkeypatch, many):
-    monkeypatch.setattr(module, "_LONG_ROWS", 8)
+def test_a_product_reads_as_the_list(mode, many):
     def make():
         circuit = Circuit(3, 3)
         for k in range(30):
@@ -290,7 +277,7 @@ def test_a_long_product_reads_as_the_list(mode, monkeypatch, many):
         return circuit
     circuit, listed = make(), _calls(make())
     kept = circuit * 4
-    assert (kept.__dict__["operations"].later is not None) == (not many)
+    assert len(kept.__dict__["operations"].rows) == 32 * (len(listed) + 1)          # with the row of the loop
     assert _calls(circuit * 3) == 3 * listed and _calls(circuit) == listed and _calls(kept) == 4 * listed
 
 
@@ -331,28 +318,6 @@ def test_a_sum_after_its_first_circuit_has_changed(mode, change):
     assert _calls(after) == now + end and _calls(before) == listed + end and _calls(circuit) == now
 
 
-def test_a_sum_that_runs_out_of_memory_when_it_is_read(mode, monkeypatch):
-    circuit, listed = _of_many(20)
-    piece = _piece()
-    total = circuit + _piece(random.Random(3))
-    total = total + piece
-    total = total + piece                       # a round of a loop, which Python joins
-    del circuit                                 # so that only `total` has the copy it starts with
-    join = _OperationStore.join
-
-    def failing(self, *args):
-        join(self, *args)
-        raise MemoryError
-    for _ in range(2):
-        with monkeypatch.context() as patch:
-            patch.setattr(_OperationStore, "join", failing)
-            with pytest.raises(MemoryError):
-                total.operations
-    more = total + piece
-    want = listed + _calls(_piece(random.Random(3))) + 2 * _calls(piece)
-    assert _calls(more) == want + _calls(piece) and _calls(total) == want
-
-
 def test_threads_that_read_one_sum(mode):
     for seed in range(15):
         circuit, listed = _of_many(12, seed)
@@ -378,7 +343,6 @@ def test_threads_that_read_one_sum(mode):
 
 @pytest.mark.parametrize("use", ["product", "rows", "sum", "gate"])
 def test_threads_that_ask_first(mode, use):
-    # A thread can look a slot up before another one fills the store, and look at `later` after that.
     interval = sys.getswitchinterval()
     pieces = []
     for calls, seed in ((40, 1), (20, 2), (3, 3)):
@@ -392,7 +356,6 @@ def test_threads_that_ask_first(mode, use):
         for _ in range(150):
             total = pieces[0] + pieces[1]
             total = total + pieces[2]
-            assert mode == "python" or total.__dict__["operations"].later is not None
             start = threading.Barrier(6)
 
             def work():
@@ -406,7 +369,7 @@ def test_threads_that_ask_first(mode, use):
                         total.add_gate("X", 0)
                     else:
                         total.__dict__["operations"].rows
-                except Exception as error:      # AttributeError where the slot had been filled meanwhile
+                except Exception as error:
                     errors.append(error)
             threads = [threading.Thread(target=work) for _ in range(6)]
             for thread in threads:
@@ -419,35 +382,14 @@ def test_threads_that_ask_first(mode, use):
     assert not errors
 
 
-@needs_native
-def test_the_text_of_a_sum_that_nothing_has_read():
-    total = _of_many(20)[0]
-    for _ in range(3):
-        total = total + _piece()
-    store = total.__dict__["operations"]
-    assert store.later is not None
-    text = _backend._native().write_chp(store, lambda row: "")
-    assert store.later is None and text == _backend._native().write_chp(store, lambda row: "")
-
-
 def test_the_lock_is_released_without_new_memory():
     # The arguments of a function with *args are a new tuple, and without memory for it the lock stayed held.
     assert not _OperationStore.__exit__.__code__.co_flags & 0x04
 
 
-def test_a_slot_that_was_filled_after_the_first_look():
-    total = Circuit(3, 3)
-    for k in range(20):
-        total.add_gate("H", k % 3)
-    store = total.__dict__["operations"]
-    assert store.later is None and store.__getattr__("rows") is store.rows
-    with pytest.raises(AttributeError, match="no attribute 'colour'"):
-        store.colour
-
-
 @pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="needs signal.setitimer")
 @pytest.mark.parametrize("case", signals_in_joins.CASES)
-def test_signals_during_a_first_read(mode, case):
+def test_signals_during_reads_and_joins(mode, case):
     rounds, ran, wrong = signals_in_joins.run(case, 1.0)
     assert rounds and ran and not wrong
 
@@ -481,79 +423,39 @@ def _stop():
     raise KeyboardInterrupt
 
 
-@pytest.mark.parametrize("start", ["copy", "loop", "piece"])
+@pytest.mark.parametrize("use", ["sum", "copy", "product", "round", "piece"])
 @pytest.mark.parametrize("happens", ["error", "read"])
-def test_an_error_or_a_read_at_every_line_of_a_first_read(mode, happens, start):
-    pieces = [_piece(random.Random(k)) for k in range(4)]
-    first, listed = _of_many(20) if start != "piece" else (pieces[0], _calls(_piece(random.Random(0))))
-    more = [_calls(_piece(random.Random(k))) for k in range(4)]
-    number, lines = 0, []
+def test_an_error_or_a_read_at_every_line_of_a_join(mode, happens, use):
+    """What is joined stays as it is, and the new circuit is right.  The read is of the first circuit."""
+    piece, more, number, lines = _piece(random.Random(3)), _calls(_piece(random.Random(3))), 0, []
+    listed = _of_many(6)[1]
     while True:
         number += 1
-        if start == "loop":
-            total, want = first * 3 + pieces[1], 3 * listed + more[1]
-        else:
-            total, want = first + pieces[1], listed + more[1]
-        total, want = total + pieces[2] + pieces[2], want + 2 * more[2]
-        store = total.__dict__["operations"]
-        if store.later is None:
-            store.count()
-            total = total + pieces[3]
-            want, store = want + more[3], total.__dict__["operations"]
-        assert store.later is not None
-        got = []
-        line = _at_line(number, _stop if happens == "error" else lambda: got.append(str(store)), lambda: store.rows)
+        first = _of_many(6)[0]
+        if use == "round":
+            first += piece
+        want = listed + more if use == "round" else listed
+        store, made, got = first.__dict__["operations"], [], []
+        work = {"copy": first.copy, "product": lambda: first * 3}.get(use, lambda: first + piece)
+        line = _at_line(number, _stop if happens == "error" else lambda: got.append(str(store)), lambda: made.append(work()))
         if line is None:
             break
         lines.append(line)
         if store.lock._is_owned():
-            # CPython does not leave a `with` block for an error in a trace function at its last step.
-            assert happens == "error" and line.startswith("with ")
+            # An error right after the lock is taken or before it is given back, in __enter__ or __exit__, leaves it held.
+            assert happens == "error" and line.startswith(("with ", "self.readers ", "self.lock.release()"))
             store.lock.release()
-        after = total + pieces[3]
-        assert got in ([], [str(store)])
-        assert _calls_of(after) == want + more[3] and _calls_of(total) == want and _calls_of(after + total) == want + more[3] + want
-    assert any(line.startswith("if self.later is later") for line in lines) and len(lines) > 40
+        assert happens == "error" or made and got == [str(store)]
+        right = {"copy": want, "product": 3 * want}.get(use, want + more)
+        assert all([_calls_of(circuit) == right for circuit in made]) and _calls_of(first) == want
+        assert _calls_of(first + piece) == want + more and _calls_of(first * 2) == 2 * want
+    assert len(lines) > 20
 
 
 def _calls_of(circuit):
     """_calls of a copy that shares nothing, so that `circuit` stays without a list."""
     store = _OperationStore(circuit.__dict__["operations"]._tuples())
     return [(op.gate_name, op.qudit_index, op.target_index, op.params) for op in store.instructions()]
-
-
-def test_a_sum_at_every_step_of_a_sum(mode):
-    # A signal handler that adds to the circuit that is being added to: both sums go on from the same list.
-    pieces, number = [_piece(random.Random(k)) for k in range(4)], 0
-    first, listed = _of_many(20)
-    more = [_calls(_piece(random.Random(k))) for k in range(4)]
-    while True:
-        number += 1
-        circuit = first + pieces[0] + pieces[1]
-        assert circuit.__dict__["operations"].later is not None
-        seen, others = [0], []
-
-        def trace(frame, event, _):
-            if frame.f_code is not module._sum_of.__code__:
-                return None
-            frame.f_trace_opcodes = True
-            if event == "opcode":
-                seen[0] += 1
-                if seen[0] == number:
-                    sys.settrace(None)
-                    others.append(circuit + pieces[2])
-            return trace
-        old = sys.gettrace()
-        sys.settrace(trace)
-        try:
-            total = circuit + pieces[3]
-        finally:
-            sys.settrace(old)
-        if not others:
-            break
-        assert _calls_of(total) == listed + more[0] + more[1] + more[3]
-        assert _calls_of(others[0]) == listed + more[0] + more[1] + more[2]
-    assert number > 50
 
 
 @pytest.mark.parametrize("use", ["count", "copy"])
@@ -611,14 +513,12 @@ def test_the_calls_of_a_piece_stay_as_they_are_when_its_instructions_are_made(mo
     for some in pieces:
         circuit += some
     leaf = pieces[3].__dict__["operations"].share()[0]
-    leaf.store
-    total = circuit + pieces[1] + pieces[3] + pieces[5]     # joins pieces[3] again when it is read
-    store = total.__dict__["operations"]
-    assert store.later is not None
+    store = leaf.store                      # as another thread has it that is about to join it
+    rows, count = bytes(store.rows), len(store.params)
     made = pieces[3].operations
-    want = [0.001 * (10 * k + j + 1) for k in [*range(14), 1, 3, 5] for j in range(4)]
-    assert [store._params(row)["prob"] for row in reversed(range(len(want)))] == want[::-1]
-    assert total.operations[12:16] == made and all(a is b for a, b in zip(total.operations[60:64], made))
+    assert [op.params["prob"] for op in made] == [0.001 * (31 + j) for j in range(4)]
+    assert bytes(store.rows) == rows and len(store.params) == count and leaf.store is None
+    assert circuit.operations[12:16] == made and all(a is b for a, b in zip(circuit.operations[12:16], made))
 
 
 @pytest.mark.parametrize("use", ["sum", "copy", "product"])

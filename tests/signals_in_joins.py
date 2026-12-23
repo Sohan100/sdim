@@ -5,8 +5,8 @@ Real signals while circuits are added and read.  test_many_joins.py runs each ca
 
 runs them for longer.  Without sdim._native with SDIM_NO_NATIVE=1.  The cases are:
 
-    read     a signal handler reads the circuit while it is read for the first time
-    stop     the handler raises KeyboardInterrupt during the first read
+    read     a signal handler reads a circuit while another one is added to it
+    stop     the handler raises KeyboardInterrupt during the sum
     sum      the handler adds to the circuit that is being added to
     loop     the handler reads a circuit while its loops are written out or it is copied
 """
@@ -76,15 +76,13 @@ def run(case, seconds, seed=0):
             numbers = some(rng.choice((13, 40, 70)))
             circuit = added(Circuit(5, 3), numbers)
             if case in ("read", "stop"):
-                store_of(circuit).rows          # with this the sums start with a copy of its arrays
-                more = some(30)
-                circuit, numbers = added(circuit, more), numbers + more
-                store = store_of(circuit)
+                store, made = store_of(circuit), []
                 try:
-                    signalled(lambda: store.rows, stop if case == "stop" else lambda: str(store), 2e-4)
+                    signalled(lambda: made.append(circuit + pieces[1]), stop if case == "stop" else lambda: str(store), 1e-4)
                 except KeyboardInterrupt:
                     pass
-                good = reads(circuit.copy(), numbers) and reads(circuit + pieces[3], numbers + [3])
+                good = all([reads(some, numbers + [1]) for some in made])
+                good = good and reads(circuit.copy(), numbers) and reads(circuit + pieces[3], numbers + [3])
             elif case == "sum":
                 others = []
                 total = signalled(lambda: circuit + pieces[7], lambda: others.append(circuit + pieces[5]), 3e-5)
@@ -92,7 +90,6 @@ def run(case, seconds, seed=0):
             else:
                 circuit, numbers = circuit * 3 + pieces[2], numbers * 3 + [2]
                 store = store_of(circuit)
-                store.rows
                 which = rng.randrange(3)
                 made = signalled((lambda: circuit.copy(), lambda: circuit + pieces[1], lambda: store.count())[which],
                                  lambda: str(store), 1.5e-4)

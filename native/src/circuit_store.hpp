@@ -38,7 +38,7 @@ struct StoreSlots {
                term_ends = -1, folded = -1,
                open_loops = -1, item_size = -1, closed = -1, readers = -1, nodes = -1, starts = -1, covered = -1,
                short_form = -1, cache = -1, derived = -1, checked = -1, exposed = -1, lock = -1, made = -1, taken = -1,
-               bare = -1, known_heads = -1, leaves = -1, joined = -1, head_table = -1;
+               bare = -1, known_heads = -1, leaves = -1, head_table = -1;
 };
 extern StoreSlots store_slots;
 extern PyObject* store_class;       // the type _OperationStore, once it is configured

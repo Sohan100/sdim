@@ -38,7 +38,6 @@ void append_int(std::string& out, std::int64_t value) {
 // loop: a loop row, or a gate whose line is made from its parameters. suffix(row) gives the parameters
 // of a row as the text after its qudits.
 nb::object write_chp(nb::handle store, nb::handle suffix) {
-    check_store(store);
     StoreView view;
     if (!view.read(store.ptr())) throw nb::python_error();
     std::string out;
