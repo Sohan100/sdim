@@ -865,3 +865,17 @@ def test_the_native_sampler_checks_its_range_and_its_arrays(q):
             rows.sample(0, 0, 40, bad, obs, 10, 1, False, 0, "scalar")
     with pytest.raises(TypeError):
         rows.sample(0, 0, 40, det, np.zeros((80, 1), dtype=np.int64)[::2], 10, 1, False, 0, "scalar")
+
+
+@pytest.mark.parametrize("q", [3, 257, 4093, 4099])
+def test_the_native_plan_is_the_same_for_the_first_and_later_models_of_a_dimension(q):
+    # The native builder makes its table of the values mod q only after q entries.
+    if _native() is None:
+        return
+    build.build_plan(DetectorErrorModel(5, 1, 0, [ErrorMechanism(0.1, [{0: 1}])]))
+    small = DetectorErrorModel(q, 12, 0, [ErrorMechanism(0.1, [{0: 1, 3: q - 1, 7: 2 % q}])])
+    large = _random_model(q, 40, 3000, 6)
+    for dem in (small, large, small, large):
+        with _without_native():
+            expected = build.build_plan(dem)
+        _assert_equal_plans(build.build_plan(dem), expected)

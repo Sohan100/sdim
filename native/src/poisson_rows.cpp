@@ -421,6 +421,9 @@ public:
                 false, [&](const auto& p) { return draw_few_rows(p, only, begin, to - from, few.get(), isa); });
             if (drawn) {
                 put(few.get(), from, to - from);
+                if (how == Write::stream) {
+                    write_fence();
+                }
                 return;
             }
         }
