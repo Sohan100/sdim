@@ -12,6 +12,7 @@
 
 // dem_walk.cpp has these already, so they add nothing inside the namespace.
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cstdint>
 #include <cstring>
