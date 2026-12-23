@@ -1008,6 +1008,7 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
     its own shots. `fast=True` then draws the same rows as `fast=False` and offers every call.
     `sdim.magic.MagicSampler` keeps its stream. `sdim.attempts`, `sdim.port` and the samplers of
     magic decisions draw their faults with a `CompiledDemSampler`, so their rows follow the switch.
+  - `SDIM_DEM_EVENTS=1` draws the rows of the DEM samplers and of `Program.sample_detectors(method="dem")` from noise events (`docs/noise-events.md`). Calls with `return_fired` keep the rows of the default walk. The option is experimental, and its seeded rows can change in any release
 - `SDIM_FRAME_EVENTS=1` turns on a third experimental stream, off by default, for
   `Program.sample_detectors`, `iter_detectors`, `sample_measurements` and `iter_measurements`. The
   frame goes forwards through the gates and draws noise events, so nothing has to be known about the

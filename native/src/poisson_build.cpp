@@ -5,6 +5,7 @@
 // docs/noise-events.md defines the tables by exact integers and floors. The numbers here have up to four limbs of 64
 // bits. A floor comes from a lower bound of known error, and where that does not decide it, from a product.
 #include "numpy_out.hpp"
+#include "model_store.hpp"
 #include "poisson_rows.hpp"
 
 #include <nanobind/ndarray.h>
@@ -382,6 +383,42 @@ struct Small {
 
     void end_row(size_t n) { ends |= uint32_t{1} << (n & 31); }
 
+#if defined(__SSE2__)
+    // add() for the first n entries, up to kEntries, of arrays with room for kEntries. No branch depends on n.
+    void add_all(size_t n, const int64_t* to, const int64_t* v, int64_t last, int64_t width) {
+        const auto halves = [](const int64_t* at, __m128i& low, __m128i& high) {
+            const __m128 a = _mm_castsi128_ps(_mm_loadu_si128(reinterpret_cast<const __m128i*>(at)));
+            const __m128 b = _mm_castsi128_ps(_mm_loadu_si128(reinterpret_cast<const __m128i*>(at + 2)));
+            low = _mm_castps_si128(_mm_shuffle_ps(a, b, 0x88));
+            high = _mm_castps_si128(_mm_shuffle_ps(a, b, 0xDD));
+        };
+        const __m128i count = _mm_set1_epi32(static_cast<int>(n)), zero = _mm_setzero_si128();
+        const __m128i ones = _mm_set1_epi32(1), lasts = _mm_set1_epi32(static_cast<int32_t>(last));
+        const __m128i most = _mm_set1_epi32(INT32_MAX), widths = _mm_set1_epi32(static_cast<int32_t>(width));
+        __m128i lane = _mm_setr_epi32(0, 1, 2, 3), wrong = zero;
+        for (int k = 0; k < 8; k += 4) {
+            const __m128i in = _mm_cmpgt_epi32(count, lane);
+            __m128i low, high;
+            halves(v + k, low, high);
+            const __m128i good = _mm_and_si128(in, _mm_cmpeq_epi32(high, zero));
+            const auto bits = [&](__m128i x) {
+                return static_cast<uint32_t>(_mm_movemask_ps(_mm_castsi128_ps(_mm_and_si128(good, x)))) << k;
+            };
+            one |= bits(_mm_cmpeq_epi32(low, ones));
+            minus |= bits(_mm_cmpeq_epi32(low, lasts));
+            halves(to + k, low, high);
+            // Not below the width, which is below 2**31, or negative, or with a high half.
+            const __m128i fits = _mm_andnot_si128(_mm_cmpgt_epi32(zero, low),
+                                                  _mm_and_si128(_mm_cmpgt_epi32(widths, low), _mm_cmpeq_epi32(high, zero)));
+            wrong = _mm_or_si128(wrong, _mm_andnot_si128(fits, in));
+            _mm_storeu_si128(reinterpret_cast<__m128i*>(target + k),
+                             _mm_or_si128(_mm_and_si128(in, low), _mm_andnot_si128(in, most)));
+            lane = _mm_add_epi32(lane, _mm_set1_epi32(4));
+        }
+        outside |= static_cast<uint64_t>(_mm_movemask_epi8(wrong) != 0) << 63;
+    }
+#endif
+
     // Whether these are n entries, 1 to kEntries, all 1 or q - 1, with targets of the model.
     bool has_shape(size_t n) const {
         return n - 1 < Residues::kEntries && (one | minus) == (uint32_t{1} << n) - 1 && outside >> 63 == 0;
@@ -464,16 +501,54 @@ uint64_t inverse_mod(uint64_t a, uint64_t q) {
     return static_cast<uint64_t>(t1 < 0 ? t1 + static_cast<int64_t>(q) : t1);
 }
 
+// The large arrays of a Model. A thread keeps them for its next model, since new pages from the system cost more than
+// reading a model of ten thousand mechanisms again.
+struct Buffers {
+    static constexpr size_t kMostBytes = size_t{1} << 22;   // of all that a thread keeps
+    std::vector<Source> sources;
+    Grow<uint32_t> masks;
+    Grow<uint64_t> terms;
+    Grow<int32_t> row_end;
+
+    static Buffers& kept() {
+        thread_local Buffers buffers;
+        return buffers;
+    }
+    size_t bytes() const {
+        return sources.capacity() * sizeof(Source) + masks.room * sizeof(uint32_t) + terms.room * sizeof(uint64_t) +
+               row_end.room * sizeof(int32_t);
+    }
+    void clear() {
+        sources.clear();
+        masks.n = terms.n = row_end.n = 0;
+    }
+};
+
 // The sources of a model. read() is false for a model that the Python builder takes.
 class Model {
 public:
     Probabilities probabilities;
-    std::vector<Source> sources;
-    Grow<uint32_t> masks;     // q = 2: target * 16 + the rows of the source that have it
+
+private:
+    // Taken from the thread, not shared: a call of Python in the middle can make another plan.
+    Buffers buffers_ = std::exchange(Buffers::kept(), Buffers{});
+
+public:
+    std::vector<Source>& sources = buffers_.sources;
+    Grow<uint32_t>& masks = buffers_.masks;     // q = 2: target * 16 + the rows of the source that have it
     // The rows of the listed sources, by target, as the entries of the plan at q > 2, and the targets at q = 2.
-    Grow<uint64_t> terms;
-    Grow<int32_t> row_end;    // of each row of the listed sources, in `terms`
+    Grow<uint64_t>& terms = buffers_.terms;
+    Grow<int32_t>& row_end = buffers_.row_end;  // of each row of the listed sources, in `terms`
     std::vector<Three> table_rates;
+
+    Model(const Model&) = delete;
+    Model& operator=(const Model&) = delete;
+    ~Model() {
+        if (buffers_.bytes() <= Buffers::kMostBytes) {
+            buffers_.clear();
+            Buffers::kept() = std::move(buffers_);
+        }
+    }
 
     // table_index(table) numbers the distinct tables. table_parts(index, rank, responses) gives the parts of a
     // mechanism, as tuples of a kind, whether every shot has an event, an element, three limbs of a rate and a set.
@@ -495,6 +570,7 @@ public:
             return false;
         }
         const auto last = static_cast<int64_t>(q_ - 1);
+        [[maybe_unused]] const int64_t end = offset[first[n]];
         for (size_t i = 0; i < n; ++i) {
             const auto r = static_cast<size_t>(first[i + 1] - first[i]);
             nb::handle of;
@@ -505,7 +581,15 @@ public:
             const auto entries = static_cast<size_t>(row[r] - row[0]);
             Small small;
             if (q_ != 2 && entries <= Residues::kEntries) {
-                for (size_t e = 0; e < entries; ++e) {
+#if defined(__SSE2__)
+                const bool room = row[0] + static_cast<int64_t>(Residues::kEntries) <= end;
+                if (room) {
+                    small.add_all(entries, target + row[0], value + row[0], last, width_);
+                }
+#else
+                constexpr bool room = false;
+#endif
+                for (size_t e = room ? entries : 0; e < entries; ++e) {
                     const auto at = row[0] + static_cast<int64_t>(e);
                     small.add(e, target[at], value[at], last, width_);
                 }
@@ -1404,47 +1488,17 @@ bool offsets(const Integers& x, size_t n, size_t end) {
     return ok;
 }
 
-// The arrays blocks, cells, counts, guide, entries, entry, choice and mean of build_plan, without the cells of the sets, or None for a model that the Python
-// builder takes. `mechanisms` is the list of a model, or its flat arrays as a tuple: the probability of each mechanism,
-// its first generator, the first entry of each generator, both with the end of the last one, the target and the
-// coefficient, any integer, of each entry, then the table of each mechanism, negative for none, or None for a model
-// without tables, and the list of tables. rates(p) gives (one event in every shot, three limbs of the rate, three of the share of a source of
-// one row), and slow_counts(low, middle, high) the first count and the thresholds of a mean in limbs.
-nb::object poisson_plan(nb::handle mechanisms, nb::handle mechanism_type, int64_t q, int64_t width, int64_t shots,
-                        int64_t block_sources, uint64_t limit, int64_t per_word, nb::handle rates,
-                        nb::handle slow_counts, nb::handle table_index, nb::handle table_parts,
-                        bool with_counts) {
-    if (!PyType_Check(mechanism_type.ptr()) || q < 2 || q > INT32_MAX ||
-        width < 1 || width > (q == 2 ? int64_t{1} << (32 - kMaskBits) : int64_t{INT32_MAX}) || !names.ok()) {
-        return nb::none();
-    }
-    Model model(static_cast<uint64_t>(q), width, table_index, table_parts);
-    if (PyTuple_CheckExact(mechanisms.ptr())) {
-        const auto [probability, first, offset, target, value, table, listed] =
-            nb::cast<std::tuple<Doubles, Integers, Integers, Integers, Integers, std::optional<Integers>, nb::list>>(
-                mechanisms, false);
-        std::vector<nb::object> tables;
-        for (const nb::handle t : listed) {
-            tables.push_back(nb::borrow(t));
-        }
-        const size_t n = probability.shape(0), entries = target.shape(0);
-        if (offset.shape(0) == 0 || value.shape(0) != entries || !offsets(first, n, offset.shape(0) - 1) ||
-            !offsets(offset, offset.shape(0) - 1, entries)) {
-            throw std::invalid_argument("the arrays are not those of a model");
-        }
-        if (table && (table->shape(0) != n || std::any_of(table->data(), table->data() + n, [&](int64_t t) {
-                return t >= static_cast<int64_t>(tables.size());
-            }))) {
-            throw std::invalid_argument("a mechanism has a table that is not in the list");
-        }
-        if (!model.read(n, probability.data(), first.data(), offset.data(), target.data(), value.data(),
-                        table ? table->data() : nullptr, tables)) {
-            return nb::none();
-        }
-    } else if (!PyList_CheckExact(mechanisms.ptr()) ||
-               !model.read(mechanisms.ptr(), reinterpret_cast<PyTypeObject*>(mechanism_type.ptr()))) {
-        return nb::none();
-    }
+bool can_plan(int64_t q, int64_t width) {
+    return q >= 2 && q <= INT32_MAX && width >= 1 &&
+           width <= (q == 2 ? int64_t{1} << (32 - kMaskBits) : int64_t{INT32_MAX});
+}
+
+// The plan of a model that was read. False for one that the Python builder takes.
+bool plan_arrays(Model& model, const EventRules& rules, bool with_counts, EventArrays& out) {
+    const int64_t q = rules.q, width = rules.width, shots = rules.shots, block_sources = rules.block_sources,
+                  per_word = rules.per_word;
+    const uint64_t limit = rules.limit;
+    const nb::handle rates = rules.rates, slow_counts = rules.slow_counts;
     // The rates of the tables, then two for each probability.
     std::vector<Three>& weights = model.table_rates;
     const size_t tabled = weights.size();
@@ -1495,7 +1549,7 @@ nb::object poisson_plan(nb::handle mechanisms, nb::handle mechanism_type, int64_
             last_at = static_cast<int32_t>(at - distinct.begin());
             if (at == distinct.end()) {
                 if (distinct.size() >= 4096) {
-                    return nb::none();
+                    return false;
                 }
                 distinct.push_back(key);
             }
@@ -1517,35 +1571,31 @@ nb::object poisson_plan(nb::handle mechanisms, nb::handle mechanism_type, int64_
     for (size_t k = 0; k < n_keys; ++k) {
         place[k] = static_cast<int32_t>(std::lower_bound(sorted.begin(), sorted.end(), distinct[k]) - sorted.begin());
     }
-    std::vector<int32_t> order(n), by_target(n);
-    if (static_cast<size_t>(width) <= 16 * n) {
-        std::vector<int32_t> start(static_cast<size_t>(width) + 1, 0);
-        for (const Source& s : sources) {
-            ++start[static_cast<size_t>(s.target) + 1];
+    std::vector<int32_t> order(n);
+    const size_t slots = n_keys * static_cast<size_t>(width);
+    if (slots <= std::min(16 * n, static_cast<size_t>(INT32_MAX))) {
+        // One counting sort by the key and the target.
+        std::vector<int32_t> slot(n), start(slots + 1, 0);
+        for (size_t s = 0; s < n; ++s) {
+            const int32_t at = place[static_cast<size_t>(key_of[s])] * static_cast<int32_t>(width) + sources[s].target;
+            slot[s] = at;
+            ++start[static_cast<size_t>(at) + 1];
         }
-        for (size_t t = 0; t < static_cast<size_t>(width); ++t) {
+        for (size_t t = 0; t < slots; ++t) {
             start[t + 1] += start[t];
         }
         for (size_t s = 0; s < n; ++s) {
-            by_target[static_cast<size_t>(start[static_cast<size_t>(sources[s].target)]++)] = static_cast<int32_t>(s);
+            order[static_cast<size_t>(start[static_cast<size_t>(slot[s])]++)] = static_cast<int32_t>(s);
         }
     } else {
         for (size_t s = 0; s < n; ++s) {
-            by_target[s] = static_cast<int32_t>(s);
+            order[s] = static_cast<int32_t>(s);
         }
-        std::stable_sort(by_target.begin(), by_target.end(), [&](int32_t a, int32_t b) {
-            return sources[static_cast<size_t>(a)].target < sources[static_cast<size_t>(b)].target;
+        std::sort(order.begin(), order.end(), [&](int32_t a, int32_t b) {
+            const auto x = static_cast<size_t>(a), y = static_cast<size_t>(b);
+            return std::tuple(place[static_cast<size_t>(key_of[x])], sources[x].target, a) <
+                   std::tuple(place[static_cast<size_t>(key_of[y])], sources[y].target, b);
         });
-    }
-    std::vector<int64_t> ends(n_keys + 1, 0);
-    for (size_t s = 0; s < n; ++s) {
-        ++ends[static_cast<size_t>(place[static_cast<size_t>(key_of[s])]) + 1];
-    }
-    for (size_t k = 0; k < n_keys; ++k) {
-        ends[k + 1] += ends[k];
-    }
-    for (const int32_t s : by_target) {
-        order[static_cast<size_t>(ends[static_cast<size_t>(place[static_cast<size_t>(key_of[static_cast<size_t>(s)])])]++)] = s;
     }
 
     const auto source = [&](int64_t i) -> const Source& {
@@ -1584,7 +1634,8 @@ nb::object poisson_plan(nb::handle mechanisms, nb::handle mechanism_type, int64_
     const size_t nb_ = first.size();
     first.push_back(static_cast<int64_t>(n));
 
-    std::vector<int64_t> blocks(nb_ * kBlockFields, 0);
+    std::vector<int64_t>& blocks = out.blocks;
+    blocks.assign(nb_ * kBlockFields, 0);
     int64_t cells = 0, most = 2, packed = 0, listed = 0;
     for (size_t b = 0; b < nb_; ++b) {
         const Source& s = source(first[b]);
@@ -1632,14 +1683,11 @@ nb::object poisson_plan(nb::handle mechanisms, nb::handle mechanism_type, int64_
         }
     }
 
-    std::vector<uint64_t> counts;
-    std::vector<int32_t> guide;
     if (with_counts) {
-        make_counts(blocks.data(), nb_, mean.empty() ? nullptr : mean[0].w, shots, slow_counts, counts, guide);
+        make_counts(blocks.data(), nb_, mean.empty() ? nullptr : mean[0].w, shots, slow_counts, out.counts, out.guide);
     }
 
     // The entries.
-    nb::object entry_out, entries_out;
     if (q == 2) {
         // The blocks with masks, then the rows of the others.
         RawArray<uint32_t> entry(static_cast<size_t>(packed + listed));
@@ -1661,7 +1709,8 @@ nb::object poisson_plan(nb::handle mechanisms, nb::handle mechanism_type, int64_
                 at += size;
             }
         }
-        std::vector<int64_t> rows(1, listed ? at : 0);
+        std::vector<int64_t>& rows = out.short_entries;
+        rows.assign(1, listed ? at : 0);
         const uint64_t* terms = model.terms.p.get();
         const int32_t* row_end = model.row_end.p.get();
         for (size_t b = 0; b < nb_; ++b) {
@@ -1681,8 +1730,9 @@ nb::object poisson_plan(nb::handle mechanisms, nb::handle mechanism_type, int64_
                 }
             }
         }
-        entry_out = entry_array(std::move(entry), static_cast<size_t>(packed + listed));
-        entries_out = numpy_array<int64_t>(std::move(rows));
+        out.entry = std::move(entry.data);
+        out.n_entry = static_cast<size_t>(packed + listed);
+        out.n_entries = rows.size();
     } else {
         // Each source as a whole array of kSlack values, whose length the processor can predict. The next source covers
         // what is too much.
@@ -1730,28 +1780,105 @@ nb::object poisson_plan(nb::handle mechanisms, nb::handle mechanism_type, int64_
                 at += s.entries;
             }
         }
-        entry_out = numpy_array<uint64_t>(std::move(entry), size);
-        entries_out = numpy_array<int64_t>(std::move(rows), static_cast<size_t>(n_rows + 1));
+        out.wide_entry = std::move(entry.data);
+        out.n_entry = size;
+        out.entries = std::move(rows.data);
+        out.n_entries = static_cast<size_t>(n_rows + 1);
     }
     RawArray<uint64_t> mean_words(3 * nb_);
     for (size_t b = 0; b < nb_; ++b) {
         std::copy(mean[b].w, mean[b].w + 3, mean_words.data.get() + 3 * b);
     }
-    const nb::object means = numpy_array<uint64_t>(std::move(mean_words), nb_, 3);
-    std::vector<int64_t> choice;    // of each source, if there are any
+    out.mean = std::move(mean_words.data);
+    std::vector<int64_t>& choice = out.choice;    // of each source, if there are any
     if (std::any_of(sources.begin(), sources.end(), [](const Source& s) { return s.set >= 0; })) {
         choice.resize(n);
         for (size_t i = 0; i < n; ++i) {
             choice[i] = source(static_cast<int64_t>(i)).set;
         }
     }
-    return nb::make_tuple(numpy_array<int64_t>(std::move(blocks), nb_, kBlockFields),
-                          numpy_array<uint64_t>(std::move(table), static_cast<size_t>(cells), 2),
-                          numpy_array<uint64_t>(std::move(counts)), numpy_array<int32_t>(std::move(guide)), entries_out,
-                          entry_out, numpy_array<int64_t>(std::move(choice)), means);
+    out.cells = std::move(table.data);
+    out.n_cells = static_cast<size_t>(cells);
+    return true;
+}
+
+template <class T>
+RawArray<T> raw(std::unique_ptr<T[]>&& data) {
+    RawArray<T> out(0);
+    out.data = std::move(data);
+    return out;
+}
+
+// The arrays blocks, cells, counts, guide, entries, entry, choice and mean of build_plan, without the cells of the sets, or None for a model that the Python
+// builder takes. `mechanisms` is the list of a model, or its flat arrays as a tuple: the probability of each mechanism,
+// its first generator, the first entry of each generator, both with the end of the last one, the target and the
+// coefficient, any integer, of each entry, then the table of each mechanism, negative for none, or None for a model
+// without tables, and the list of tables. rates(p) gives (one event in every shot, three limbs of the rate, three of the share of a source of
+// one row), and slow_counts(low, middle, high) the first count and the thresholds of a mean in limbs.
+nb::object poisson_plan(nb::handle mechanisms, nb::handle mechanism_type, int64_t q, int64_t width, int64_t shots,
+                        int64_t block_sources, uint64_t limit, int64_t per_word, nb::handle rates,
+                        nb::handle slow_counts, nb::handle table_index, nb::handle table_parts,
+                        bool with_counts) {
+    if (!PyType_Check(mechanism_type.ptr()) || !can_plan(q, width) || !names.ok()) {
+        return nb::none();
+    }
+    Model model(static_cast<uint64_t>(q), width, table_index, table_parts);
+    if (PyTuple_CheckExact(mechanisms.ptr())) {
+        const auto [probability, first, offset, target, value, table, listed] =
+            nb::cast<std::tuple<Doubles, Integers, Integers, Integers, Integers, std::optional<Integers>, nb::list>>(
+                mechanisms, false);
+        std::vector<nb::object> tables;
+        for (const nb::handle t : listed) {
+            tables.push_back(nb::borrow(t));
+        }
+        const size_t n = probability.shape(0), entries = target.shape(0);
+        if (offset.shape(0) == 0 || value.shape(0) != entries || !offsets(first, n, offset.shape(0) - 1) ||
+            !offsets(offset, offset.shape(0) - 1, entries)) {
+            throw std::invalid_argument("the arrays are not those of a model");
+        }
+        if (table && (table->shape(0) != n || std::any_of(table->data(), table->data() + n, [&](int64_t t) {
+                return t >= static_cast<int64_t>(tables.size());
+            }))) {
+            throw std::invalid_argument("a mechanism has a table that is not in the list");
+        }
+        if (!model.read(n, probability.data(), first.data(), offset.data(), target.data(), value.data(),
+                        table ? table->data() : nullptr, tables)) {
+            return nb::none();
+        }
+    } else if (!PyList_CheckExact(mechanisms.ptr()) ||
+               !model.read(mechanisms.ptr(), reinterpret_cast<PyTypeObject*>(mechanism_type.ptr()))) {
+        return nb::none();
+    }
+    EventArrays a;
+    if (!plan_arrays(model, {q, width, shots, block_sources, limit, per_word, rates, slow_counts}, with_counts, a)) {
+        return nb::none();
+    }
+    const size_t blocks = a.n_blocks();
+    nb::object entries, entry;
+    if (q == 2) {
+        entries = numpy_array<int64_t>(std::move(a.short_entries));
+        entry = entry_array(raw(std::move(a.entry)), a.n_entry);
+    } else {
+        entries = numpy_array<int64_t>(raw(std::move(a.entries)), a.n_entries);
+        entry = numpy_array<uint64_t>(raw(std::move(a.wide_entry)), a.n_entry);
+    }
+    return nb::make_tuple(numpy_array<int64_t>(std::move(a.blocks), blocks, kBlockFields),
+                          numpy_array<uint64_t>(raw(std::move(a.cells)), a.n_cells, 2),
+                          numpy_array<uint64_t>(std::move(a.counts)), numpy_array<int32_t>(std::move(a.guide)), entries,
+                          entry, numpy_array<int64_t>(std::move(a.choice)),
+                          numpy_array<uint64_t>(raw(std::move(a.mean)), blocks, 3));
 }
 
 }  // namespace
+
+bool plan_of_columns(const ModelColumnsView& m, const EventRules& rules, EventArrays& out) {
+    if (!can_plan(rules.q, rules.width)) {
+        return false;
+    }
+    Model model(static_cast<uint64_t>(rules.q), rules.width, nb::handle(), nb::handle());
+    return model.read(m.n_mech, m.probability, m.first, m.offset, m.target, m.coefficient, nullptr, {}) &&
+           plan_arrays(model, rules, false, out);
+}
 
 void bind_poisson_build(nb::module_& m) {
     m.def("poisson_plan", &poisson_plan, "mechanisms"_a, "mechanism_type"_a, "q"_a, "width"_a, "shots"_a,

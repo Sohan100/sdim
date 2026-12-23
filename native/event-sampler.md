@@ -1,6 +1,6 @@
 # The native event sampler
 
-This page is for work on the native code of the event sampler. The law and the random streams are in `docs/noise-events.md`, and that page decides when the two differ. No public function uses the sampler yet.
+This page is for work on the native code of the event sampler. The law and the random streams are in `docs/noise-events.md`, and that page decides when the two differ. The DEM samplers use it with `SDIM_DEM_EVENTS=1`, through `sdim/_dem_event_sampler.py`.
 
 | File | What it does |
 |---|---|
@@ -10,6 +10,7 @@ This page is for work on the native code of the event sampler. The law and the r
 | `sdim/_poisson_build.py` | `build_plan`, from a model to an `EventPlan`, in numba |
 | `sdim/_poisson_kernel.py` | `EventStream` and the numba kernel for every q |
 | `native/src/poisson_build.cpp` | the native builder for prime q, and `make_counts` |
+| `native/src/poisson_new.cpp` | `event_rows_of_model`, the `EventRows` of a model in one call |
 | `native/src/poisson_lanes.hpp` | what the native kernels share: the generator, the choice of source and shot, and the loop over tiles and blocks |
 | `native/src/poisson_rows.cpp` | the native kernel at q = 2, `quick_count` and the class `EventRows` for every q |
 | `native/src/poisson_rows_q.cpp` | the native kernel at q > 2 |
@@ -24,7 +25,7 @@ The row of a shot depends on the model, the seed, the stream number and the numb
 - The rates, down to their last bit. They come from integers and not from a math library.
 - The word that each event reads for its shot, its source and its values.
 
-These may change, since no row depends on them: the instruction set, the threads, the split of shots over calls, the guide, the 32 shots of the shortcut below, the ways to write an output, and the order of the entries of one source at q = 2, where entries are XORed.
+These may change, since no row depends on them: the instruction set, the threads, the split of shots over calls, the guide, the 32 shots and the 4 tiles of the shortcuts below, the ways to write an output, and the order of the entries of one source at q = 2, where entries are XORed.
 
 ## The plan
 
@@ -72,6 +73,8 @@ With the extension, `sample` writes straight from the rows of the tiles. At q > 
 ## The first shots
 
 `EventRows.sample` has a shortcut for at most 32 shots, and at most half, of a tile that it has not read. `draw_few_rows(plan, tile, first, n, out, isa)` makes the words of all events of the tile, compares their shot fields, and looks up sources and rows for its own shots only. The bytes are those of the whole tile. If a second call wants shots of the same tile, the whole tile is drawn and kept. The tile after a kept one is drawn whole at once, since small calls then go through the tiles in turn.
+
+The first 4 tiles that `EventRows.sample` draws whole do not use count tables either, since the tables of a small model take longer to make than its rows. `draw_event_rows` then gets a plan with a null guide. It gives false if a number of events needs a table. `sample` makes the tables in that case, after it has let go of its lock, and writes the whole call again. `draw` always makes them.
 
 `draw_few_rows` needs no count tables. `quick_count(mean, u)` finds the number of events from a sum in doubles, or gives -1 if the word is too close to a threshold. Lemma 1a in `docs/noise-events.md` proves that the number is the one of the table. Its margin of 1e-10 covers every rounding mode and fused multiply-add. A change of the order of its operations needs a new look at the proof. The compiler must not use `-ffast-math`.
 

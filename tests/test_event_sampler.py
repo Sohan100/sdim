@@ -752,6 +752,44 @@ def test_the_count_tables_come_when_they_are_needed(q):
     assert np.array_equal(stream.rows(2000), EventStream(dem, 1, plan=full).rows(2000))
 
 
+@pytest.mark.parametrize("q", [2, 3, 7, 257, 65537, 2147483629])
+def test_the_first_tiles_are_the_same_without_count_tables(q):
+    # Calls of a whole tile and of parts, through the last tile without tables and the first with them. The plan with
+    # tables, and draw, never go without.
+    dem = DetectorErrorModel(q, 57, 3, _random_model(q, 60, 90, 2, 7, True).mechanisms)
+    dtype = np.uint8 if q < 256 else np.uint32
+    full, end = build.build_plan(dem), 7 * 1024
+    want = EventStream(dem, 5, plan=full).rows(end)
+    for calls in ([1024] * 7, [33, 991, 1024, 2048, 3072], [40] * 179, [3000, 2000, 2168], [7168]):
+        for plan in (None, full):
+            stream, at = EventStream(dem, 5, plan=plan), 0
+            for n in calls:
+                det, obs = stream.sample(n, dtype)
+                assert np.array_equal(np.hstack((det, obs)), want[at:at + n]), (calls, at)
+                at += n
+
+
+@pytest.mark.parametrize("tile", [0, 1, 2])
+@pytest.mark.parametrize("calls", [[3072], [1024] * 3, [100, 1000, 1972], [2000, 1072]])
+def test_a_whole_tile_that_doubles_do_not_settle_takes_the_tables(tile, calls):
+    # The rate puts the threshold of no event next to the word of the count of this tile.
+    if _native() is None:
+        return
+    for seed in range(6):
+        word = reference.Generator(_stream_key(seed), plan.DEM_STREAM, tile).step()[0]
+        start = -np.expm1(2 * np.log(word / 2 ** 64) / 1024)
+        for step in (-1, 0, 1):
+            dem = DetectorErrorModel(2, 1, 1, [ErrorMechanism(float(start) * (1 + step * 2.0 ** -52), [{0: 1}])])
+            stream = EventStream(dem, seed)
+            assert stream.plan.shots == 1024 and len(stream.plan.blocks) == 1
+            mean = 1024 * (int(stream.plan.mean[0, 2]) + int(stream.plan.mean[0, 1]) / 2 ** 64)
+            assert _native().poisson_quick_count(mean, word) == -1
+            want, at = EventStream(dem, seed, plan=build.build_plan(dem)).rows(3072), 0
+            for n in calls:
+                assert np.array_equal(np.hstack(stream.sample(n, np.uint8)), want[at:at + n])
+                at += n
+
+
 def test_every_kind_of_seed_gives_the_key_of_its_seed_sequence():
     dem = _random_model(2, 20, 10, 0)
     for seed in (0, 1, 7, (1 << 32) - 1, 1 << 32, (1 << 64) - 1, 1 << 64, 1 << 200, np.int64(5), np.uint64(1 << 63), [1, 2, 3],

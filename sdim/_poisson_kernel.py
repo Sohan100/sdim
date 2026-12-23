@@ -358,7 +358,7 @@ def _checked_shots(shots) -> int:
 
 class EventStream:
     """
-    The rows of a model and a seed, drawn from noise events. Internal: no public sampler uses it.
+    The rows of a model and a seed, drawn from noise events. Internal: `sdim._dem_event_sampler` uses it.
 
     A stream is one sequence of shots. `packed(shots)` returns the next ones, and the rows do not depend on how
     the shots are split over calls, on `threads` or on anything else than the model and the seed. Calls

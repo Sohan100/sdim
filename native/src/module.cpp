@@ -1111,6 +1111,7 @@ NB_MODULE(_native, m) {
     sdim_native::bind_poisson_rows(m);
     sdim_native::bind_poisson_build(m);
     sdim_native::bind_frame_forward(m);
+    sdim_native::bind_poisson_new(m);
 
     bind_dense_rows<uint8_t>(m);
     bind_dense_rows<uint16_t>(m);
