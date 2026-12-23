@@ -36,6 +36,7 @@ def _first_call_caches(monkeypatch):
 _MODEL_TESTS = {"test_new_random_states_use_the_affine_reference",
                 "test_affine_reference_equals_the_reference_shot_on_random_circuits",
                 "test_model_that_mispredicts_falls_back_to_the_reference_shot",
+                "test_a_large_code_keeps_the_affine_reference",
                 "test_first_call_cache_leaves_the_random_checks_to_its_uses",
                 "test_shared_cache_makes_the_model_from_the_cached_shot"}
 
