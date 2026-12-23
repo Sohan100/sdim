@@ -59,10 +59,10 @@ Grouped by feature, the most useful first. Use and work are the largest among a 
 | GPU sampling | 2 | L | not planned for now | 3 | `xtim.XdemSampler.device`, `xtim.gpu.available`, `xtim.gpu.supports` |
 | Heralded noise | 2 | L | heralded noise | 2 | `stim-gate.HERALDED_ERASE`, `stim-gate.HERALDED_PAULI_CHANNEL_1` |
 | Detectors found without annotations | 2 | M | detectors found without annotations | 1 | `stim.Circuit.missing_detectors` |
-| Clifford string type | 1 | S | none | 21 | `stim.CliffordString`, `stim.CliffordString.__add__`, `stim.CliffordString.__eq__` and 18 more |
-| Interactive tableau simulator | 1 | M | none | 4 | `stim.TableauSimulator.current_inverse_tableau`, `stim.TableauSimulator.do_tableau`, `stim.TableauSimulator.measure_kickback` and 1 more |
 | Fields of gate, instruction and target objects | 1 | M | gate and target data, heralded noise | 46 | `stim-syntax.sweep-target`, `stim-syntax.tag`, `stim.Circuit.num_sweep_bits` and 43 more |
 | Smaller xtim result fields and reports | 1 | L | missing-xtim-features, not planned for now | 37 | `xtim.Circuit.__radd__`, `xtim.Circuit.expectation_columns`, `xtim.Consume.decisions` and 34 more |
+| Clifford string type | 1 | S | Pauli strings and symbolic outcomes | 21 | `stim.CliffordString`, `stim.CliffordString.__add__`, `stim.CliffordString.__eq__` and 18 more |
+| Interactive tableau simulator | 1 | M | Pauli strings and symbolic outcomes | 4 | `stim.TableauSimulator.current_inverse_tableau`, `stim.TableauSimulator.do_tableau`, `stim.TableauSimulator.measure_kickback` and 1 more |
 
 ## stim: missing entries
 
@@ -208,7 +208,7 @@ Grouped by feature, the most useful first. Use and work are the largest among a 
 | `stim.Circuit.approx_equals` | 1 | S | error search, regions and flows | none | none | Equality up to atol on noise probabilities (same gates and qudits, every probability of pauli_probs/prob within atol). |
 | `stim.Circuit.likeliest_error_sat_problem` | 1 | M | error search, regions and flows | none | none | Write the maxSAT problem whose solution is the most likely undetectable logical error. |
 | `stim.Circuit.num_sweep_bits` | 1 | M | heralded noise | none | none | sdim has no sweep bits (per-shot classical controls), so no count. |
-| `stim.Circuit.reference_detector_and_observable_signs` | 1 | S | none | none | none | The noiseless value of every detector and observable (residues mod q; sdim reports only shifts from them), with bit_packed=. |
+| `stim.Circuit.reference_detector_and_observable_signs` | 1 | S | gate and target data | none | none | The noiseless value of every detector and observable (residues mod q; sdim reports only shifts from them), with bit_packed=. |
 | `stim.Circuit.shortest_error_sat_problem` | 1 | M | error search, regions and flows | none | none | Write the maxSAT problem of the minimum-weight undetectable logical error. |
 | `stim.Circuit.solve_flow_measurements` | 1 | M | error search, regions and flows | none | none | Find the records that complete each given Pauli flow. |
 | `stim.Circuit.time_reversed_for_flows` | 1 | L | error search, regions and flows | none | none | Time-reverse a circuit so that it implements the reversed flows, turning measurements into resets. |
@@ -236,34 +236,34 @@ Grouped by feature, the most useful first. Use and work are the largest among a 
 | `stim.CircuitTargetsInsideInstruction.target_range_end` | 1 | S | gate and target data | none | none | sdim has no such object. End of the target range. |
 | `stim.CircuitTargetsInsideInstruction.target_range_start` | 1 | S | gate and target data | none | none | sdim has no such object. First target of the range; sdim instructions have one target each. |
 | `stim.CircuitTargetsInsideInstruction.targets_in_range` | 1 | S | gate and target data | none | none | sdim has no such object. The targets with coordinates; sdim has NoiseLocation.qudits without coordinates. |
-| `stim.CliffordString` | 1 | S | none | none | none | With stim.CliffordString. A string of one-qudit Cliffords, each a SL(2, Z_q) matrix and a Pauli. |
-| `stim.CliffordString.__add__` | 1 | S | none | none | none | With stim.CliffordString. Concatenate. |
-| `stim.CliffordString.__eq__` | 1 | S | none | none | none | With stim.CliffordString. Equality. |
-| `stim.CliffordString.__getitem__` | 1 | S | none | none | none | With stim.CliffordString. One gate or a slice. |
-| `stim.CliffordString.__iadd__` | 1 | S | none | none | none | With stim.CliffordString. Concatenate in place. |
-| `stim.CliffordString.__imul__` | 1 | S | none | none | none | With stim.CliffordString. Composition in place. |
-| `stim.CliffordString.__init__` | 1 | S | none | none | none | With stim.CliffordString. Construct from a length, names or a circuit. |
-| `stim.CliffordString.__ipow__` | 1 | S | none | none | none | With stim.CliffordString. Powers in place. |
-| `stim.CliffordString.__len__` | 1 | S | none | none | none | With stim.CliffordString. Length. |
-| `stim.CliffordString.__mul__` | 1 | S | none | none | none | With stim.CliffordString. Qudit-wise composition. |
-| `stim.CliffordString.__pow__` | 1 | S | none | none | none | With stim.CliffordString. Qudit-wise powers. |
-| `stim.CliffordString.__repr__` | 1 | S | none | none | none | With stim.CliffordString. Text form that rebuilds it. |
-| `stim.CliffordString.__rmul__` | 1 | S | none | none | none | With stim.CliffordString. Repeat. |
-| `stim.CliffordString.__setitem__` | 1 | S | none | none | none | With stim.CliffordString. Replace gates. |
-| `stim.CliffordString.__str__` | 1 | S | none | none | none | With stim.CliffordString. Text form. |
-| `stim.CliffordString.all_cliffords_string` | 1 | S | none | none | none | With stim.CliffordString. All one-qudit Cliffords (q^3 (q^2 - 1) of them mod phase, so only small q). |
-| `stim.CliffordString.copy` | 1 | S | none | none | none | With stim.CliffordString. Copy. |
-| `stim.CliffordString.random` | 1 | S | none | none | none | With stim.CliffordString. Uniform random one-qudit Cliffords. |
-| `stim.CliffordString.x_outputs` | 1 | S | none | none | none | With stim.CliffordString. Images of X on every qudit. |
-| `stim.CliffordString.y_outputs` | 1 | S | none | none | none | With stim.CliffordString. Images of Y on every qudit. |
-| `stim.CliffordString.z_outputs` | 1 | S | none | none | none | With stim.CliffordString. Images of Z on every qudit. |
+| `stim.CliffordString` | 1 | S | Pauli strings and symbolic outcomes | none | none | With stim.CliffordString. A string of one-qudit Cliffords, each a SL(2, Z_q) matrix and a Pauli. |
+| `stim.CliffordString.__add__` | 1 | S | Pauli strings and symbolic outcomes | none | none | With stim.CliffordString. Concatenate. |
+| `stim.CliffordString.__eq__` | 1 | S | Pauli strings and symbolic outcomes | none | none | With stim.CliffordString. Equality. |
+| `stim.CliffordString.__getitem__` | 1 | S | Pauli strings and symbolic outcomes | none | none | With stim.CliffordString. One gate or a slice. |
+| `stim.CliffordString.__iadd__` | 1 | S | Pauli strings and symbolic outcomes | none | none | With stim.CliffordString. Concatenate in place. |
+| `stim.CliffordString.__imul__` | 1 | S | Pauli strings and symbolic outcomes | none | none | With stim.CliffordString. Composition in place. |
+| `stim.CliffordString.__init__` | 1 | S | Pauli strings and symbolic outcomes | none | none | With stim.CliffordString. Construct from a length, names or a circuit. |
+| `stim.CliffordString.__ipow__` | 1 | S | Pauli strings and symbolic outcomes | none | none | With stim.CliffordString. Powers in place. |
+| `stim.CliffordString.__len__` | 1 | S | Pauli strings and symbolic outcomes | none | none | With stim.CliffordString. Length. |
+| `stim.CliffordString.__mul__` | 1 | S | Pauli strings and symbolic outcomes | none | none | With stim.CliffordString. Qudit-wise composition. |
+| `stim.CliffordString.__pow__` | 1 | S | Pauli strings and symbolic outcomes | none | none | With stim.CliffordString. Qudit-wise powers. |
+| `stim.CliffordString.__repr__` | 1 | S | Pauli strings and symbolic outcomes | none | none | With stim.CliffordString. Text form that rebuilds it. |
+| `stim.CliffordString.__rmul__` | 1 | S | Pauli strings and symbolic outcomes | none | none | With stim.CliffordString. Repeat. |
+| `stim.CliffordString.__setitem__` | 1 | S | Pauli strings and symbolic outcomes | none | none | With stim.CliffordString. Replace gates. |
+| `stim.CliffordString.__str__` | 1 | S | Pauli strings and symbolic outcomes | none | none | With stim.CliffordString. Text form. |
+| `stim.CliffordString.all_cliffords_string` | 1 | S | Pauli strings and symbolic outcomes | none | none | With stim.CliffordString. All one-qudit Cliffords (q^3 (q^2 - 1) of them mod phase, so only small q). |
+| `stim.CliffordString.copy` | 1 | S | Pauli strings and symbolic outcomes | none | none | With stim.CliffordString. Copy. |
+| `stim.CliffordString.random` | 1 | S | Pauli strings and symbolic outcomes | none | none | With stim.CliffordString. Uniform random one-qudit Cliffords. |
+| `stim.CliffordString.x_outputs` | 1 | S | Pauli strings and symbolic outcomes | none | none | With stim.CliffordString. Images of X on every qudit. |
+| `stim.CliffordString.y_outputs` | 1 | S | Pauli strings and symbolic outcomes | none | none | With stim.CliffordString. Images of Y on every qudit. |
+| `stim.CliffordString.z_outputs` | 1 | S | Pauli strings and symbolic outcomes | none | none | With stim.CliffordString. Images of Z on every qudit. |
 | `stim.CompiledDetectorSampler.__repr__` | 1 | S | gate and target data | none | none | repr of the sampler object; sdim has no detector sampler object for a circuit. |
 | `stim.CompiledMeasurementSampler.__repr__` | 1 | S | gate and target data | none | none | repr of the sampler object; sdim has no measurement sampler object. |
 | `stim.CompiledMeasurementSampler.sample_write` | 1 | S | shot files and detection events | none | none | Writes measurement records to a file (01, b8, r8, ...). For qudits a values-mod-q format is needed. |
 | `stim.CompiledMeasurementsToDetectionEventsConverter.__repr__` | 1 | S | shot files and detection events | none | none | repr of the converter object. |
 | `stim.CompiledMeasurementsToDetectionEventsConverter.convert_file` | 1 | S | shot files and detection events | none | none | The same conversion from file to file, with sweep bits and observable files. |
 | `stim.DemInstruction.tag` | 1 | S | heralded noise | none | none | A user string on each instruction; source is a comment that names the noise gate. |
-| `stim.DemInstruction.type` | 1 | S | none | none | none | The instruction kind; sdim has only errors, so there is nothing to tell apart. |
+| `stim.DemInstruction.type` | 1 | S | gate and target data | none | none | The instruction kind; sdim has only errors, so there is nothing to tell apart. |
 | `stim.DemRepeatBlock.__eq__` | 1 | S | loops kept folded | none | none | Equality of repeat blocks; sdim models are flat lists (read_xdem unrolls repeat blocks). Same for qudits. |
 | `stim.DemRepeatBlock.__init__` | 1 | S | loops kept folded | none | none | Builds a repeat block; sdim models are flat lists (read_xdem unrolls repeat blocks). Same for qudits. |
 | `stim.DemRepeatBlock.__repr__` | 1 | S | loops kept folded | none | none | repr of a repeat block; sdim models are flat lists (read_xdem unrolls repeat blocks). Same for qudits. |
@@ -345,10 +345,10 @@ Grouped by feature, the most useful first. Use and work are the largest among a 
 | `stim.TableauIterator` | 1 | M | Pauli strings and symbolic outcomes | none | none | With stim.Tableau.iter_all: iterator over all Cliffords. |
 | `stim.TableauIterator.__iter__` | 1 | M | Pauli strings and symbolic outcomes | none | none | With stim.Tableau.iter_all: iterator over all Cliffords. |
 | `stim.TableauIterator.__next__` | 1 | M | Pauli strings and symbolic outcomes | none | none | With stim.Tableau.iter_all: iterator over all Cliffords. |
-| `stim.TableauSimulator.current_inverse_tableau` | 1 | M | none | none | none | sdim stores the forward tableau (destabilizers, stabilizers) and has no inversion (with stim.Tableau). |
-| `stim.TableauSimulator.do_tableau` | 1 | M | none | none | none | Would apply an arbitrary Clifford tableau over Z_q to chosen qudits of the state (with stim.Tableau). |
-| `stim.TableauSimulator.measure_kickback` | 1 | S | none | none | none | Would also return the Pauli that relates the two outcomes of a random measurement: the stabilizer that was replaced, a Weyl product at prime q whose power k shifts the outcome by k. |
-| `stim.TableauSimulator.set_inverse_tableau` | 1 | M | none | none | none | Would set the state from an inverse tableau. Program(circuit, tableau) takes forward arrays only. |
+| `stim.TableauSimulator.current_inverse_tableau` | 1 | M | Pauli strings and symbolic outcomes | none | none | sdim stores the forward tableau (destabilizers, stabilizers) and has no inversion (with stim.Tableau). |
+| `stim.TableauSimulator.do_tableau` | 1 | M | Pauli strings and symbolic outcomes | none | none | Would apply an arbitrary Clifford tableau over Z_q to chosen qudits of the state (with stim.Tableau). |
+| `stim.TableauSimulator.measure_kickback` | 1 | S | Pauli strings and symbolic outcomes | none | none | Would also return the Pauli that relates the two outcomes of a random measurement: the stabilizer that was replaced, a Weyl product at prime q whose power k shifts the outcome by k. |
+| `stim.TableauSimulator.set_inverse_tableau` | 1 | M | Pauli strings and symbolic outcomes | none | none | Would set the state from an inverse tableau. Program(circuit, tableau) takes forward arrays only. |
 | `stim.TableauSimulator.set_state_from_state_vector` | 1 | M | Pauli strings and symbolic outcomes | none | none | Would recognise a stabilizer state vector and build its tableau (with stim.Tableau.from_state_vector). |
 | `stim.target_sweep_bit` | 1 | M | heralded noise | none | none | A per-shot classical control bit sweep[k] (for q: a residue per shot). |
 

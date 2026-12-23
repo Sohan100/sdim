@@ -67,7 +67,10 @@ BY_ENTRY = (
     (r"sweep|tag|I_ERROR|II_ERROR|pauli-observable|gauge_detectors", "heralded noise"),
     (r"XtimGpu", "not planned for now"),
     (r"GateData|GateTarget|CircuitTargetsInside|TargetWithCoords|DemTarget|CircuitInstruction\.num_measurements"
-     r"|Sampler\.__repr__|sample\.--skip_reference_sample", "gate and target data"),
+     r"|Sampler\.__repr__|sample\.--skip_reference_sample|reference_detector_and_observable_signs"
+     r"|DemInstruction\.type", "gate and target data"),
+    (r"CliffordString|TableauSimulator\.(current_inverse_tableau|set_inverse_tableau|do_tableau|measure_kickback)$",
+     "Pauli strings and symbolic outcomes"),
 )
 SEVERITY = {"silent": "wrong result, no error", "error": "raises", "name": "other name or form"}
 
