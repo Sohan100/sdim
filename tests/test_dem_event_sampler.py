@@ -183,6 +183,17 @@ def test_small_pieces_of_sparse_rows(monkeypatch):
                 np.concatenate([o for _, o in parts])), want)
 
 
+def test_large_calls_count_the_draws_among_their_work(monkeypatch):
+    asked = []
+    monkeypatch.setattr(EventStream, "_share", lambda self, task, n, work, threads: asked.append(work) or task(0, n))
+    dem = DetectorErrorModel.from_circuit(_circuit(5))
+    sampler = dem.compile_sampler(3, np.int32)
+    for det, _ in sampler.iter_sample(5000, 5000):
+        assert np.array_equal(det, _expected(dem, 3, 5000)[0])
+    if _backend._native() is not None:
+        assert min(asked) >= 4 * sampler._events._tile_cost()
+
+
 def test_calls_from_several_threads_share_the_stream(monkeypatch):
     from sdim import _dem_event_sampler
     monkeypatch.setattr(_dem_event_sampler, "_SPARSE_PIECE_BYTES", 1)
@@ -370,7 +381,8 @@ def test_the_rows_made_in_one_call_are_those_of_the_plan(q):
         pytest.skip("a call of the extension")
     dem = DetectorErrorModel.from_circuit(_circuit(q))
     key = _backend._native().seed_stream_key(11)
-    size, width, shots, rows = native_rows(dem, *key, DEM_STREAM)
+    size, width, shots, rows, copy = native_rows(dem, *key, DEM_STREAM)
+    assert copy is None
     plan = build_plan(dem)
     assert (size, width, shots) == plan[:3] and rows.blocks == len(plan.blocks)
     events = float(plan.mean[:, 2].sum()) + float(plan.mean[:, 1].sum(dtype=float)) / 2 ** 64
@@ -380,6 +392,65 @@ def test_the_rows_made_in_one_call_are_those_of_the_plan(q):
     gc.collect()
     rows.draw(2, 3, out, _backend.native_isa())
     assert out.tobytes() == stream.tiles(2, 3).tobytes()
+
+
+_PLAIN = [(0.05, [{0: 1}, {1: 1, 2: 1}]), (0.3, [{2: 1}]), (1.0, [{3: 1, 0: 1}]), (0.0, [{1: 1}]), (0.2, []), (0.1, [{}])]
+
+
+@pytest.mark.parametrize("q, mechanisms", [
+    (2, _PLAIN), (3, _PLAIN), (2, [(0.2, [{0: 3, 1: -1}, {4: 2}]), (0.01, [{4: 1}])]),
+    (5, [(0.2, [{0: 3, 1: -1}, {4: 12}]), (0.01, [{4: 1}])]), (2147483629, [(0.3, [{0: 2147483628, 4: -7}, {1: 5}])]),
+    (2, [(0.1, [{k: 1} for k in range(5)])])])
+@pytest.mark.parametrize("seed", [7, np.random.SeedSequence(7)])
+def test_a_list_is_copied_when_the_sampler_is_made(monkeypatch, q, mechanisms, seed):
+    if _backend._native() is None:
+        pytest.skip("a call of the extension")
+    made = [ErrorMechanism(p, generators) for p, generators in mechanisms]
+    dem = DetectorErrorModel(q, 4, 1, made)
+    same = DetectorErrorModel(q, 4, 1, [ErrorMechanism(p, [dict(g) for g in gs]) for p, gs in mechanisms])
+    want, fired = _expected(same, 7, 3000), _default(same, 7).sample(3000, True)
+    monkeypatch.setattr(events_module, "_DefaultSampler", None)     # nothing of the default walk is made yet
+    sampler, other = dem.compile_sampler(seed), dem.compile_sampler(seed)
+    monkeypatch.undo()
+    for m in made:
+        m.probability = 0.5
+        for g in m.generators:
+            g.clear()
+    made.append(ErrorMechanism(1.0, [{1: 1}]))
+    _equal(sampler.sample(3000), want)
+    _equal(other.sample(3000, True), fired)
+
+
+def test_the_copy_of_a_list_gives_the_columns_back():
+    native = _backend._native()
+    if native is None:
+        pytest.skip("a call of the extension")
+    for mechanisms in (_PLAIN, [(0.25, [{3: -2 ** 31, 0: 2 ** 31 - 1}])], [(0.0, [])]):
+        dem = DetectorErrorModel(3, 4, 1, [ErrorMechanism(*m) for m in mechanisms])
+        copy = native_rows(dem, 1, 3, DEM_STREAM)[4]
+        probability, first, offset, target, value = native.unpacked_columns(copy)
+        assert [(p, [dict(zip(target[offset[g]:offset[g + 1]].tolist(), value[offset[g]:offset[g + 1]].tolist()))
+                     for g in range(first[i], first[i + 1])]) for i, p in enumerate(probability.tolist())] == mechanisms
+    for bad in (b"", copy[:-1], copy + b"0", bytes(32)[:31], b"\xff" * 32):
+        with pytest.raises(ValueError):
+            native.unpacked_columns(bad)
+
+
+def test_lists_that_are_not_copied():
+    if _backend._native() is None:
+        pytest.skip("a call of the extension")
+    table = PauliTable(2, [[1, 0]], [0.25])
+    # The constructors turn some of these into plain numbers, so they are set later.
+    for change in ({"probability": 1}, {"probability": 1.5}, {"probability": float("nan")}, {"generators": ({0: 1},)},
+                   {"generators": [{0: True}]}, {"generators": [{0.0: 1}]}, {"generators": [{0: 2 ** 31}]},
+                   {"generators": [{0: 2 ** 70}]}, {"generators": [{5: 1}]}, {"generators": [{-1: 1}]},
+                   {"generators": [{0: 1}, {1: 1}], "table": table}):
+        dem = DetectorErrorModel(2, 4, 1, [ErrorMechanism(0.1, [{0: 1}]), ErrorMechanism(0.1, [{0: 1}])])
+        assert native_rows(dem, 1, 3, DEM_STREAM) is not None
+        for name, value in change.items():
+            setattr(dem.mechanisms[1], name, value)
+        assert native_rows(dem, 1, 3, DEM_STREAM) is None, change
+    assert native_rows(DetectorErrorModel(2, 4, 1, []), 1, 3, DEM_STREAM) is None
 
 
 def test_the_native_call_checks_its_arguments():

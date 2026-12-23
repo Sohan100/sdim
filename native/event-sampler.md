@@ -51,13 +51,17 @@ Python has these as `B_KIND` to `B_ENTRY`, and both C++ files have them as `kKin
 
 `cells` has two parts. The first is a list of words, 0 to fill up to an even number after each piece. A block with a column 5 of at least 0 has one word for each source, the largest rest of a word with which a candidate stays. Then a block of several classes has one word for each cell, the first source of the class plus 2^32 times the number of its sources. The second part has the choice tables of the first events, with threshold and alias of a cell side by side.
 
-The kernels drop a candidate that does not stay in one of two ways. In a block at q = 2 with a width they set its coefficients to 0, so that it flips nothing. In any other block they close the gaps, and `which` has the number of each event in its round.
+The kernels drop a candidate that does not stay in one of two ways. In a block at q = 2 with a width they set its coefficients to 0, so that it flips nothing. In any other block they close the gaps, with compress instructions under AVX-512, and `which` has the number of each event in its round.
 
 `mean` holds the rate of each block in three limbs of 64 bits, the lowest first, in units of 2^-128. The mean number of candidates in a tile is that times `shots`. With `counts=False` the native builder leaves `counts` and `guide` empty, and columns 6 to 8 are 0. The numba kernel needs the tables, so `EventStream` asks for them when there is no extension.
 
 At q = 2 an entry is the target times 16 plus a mask of the rows of its source that have it. It is `uint32`, or `uint64` for wide models. Otherwise an entry is `uint64`, with the target in the low half and the value in the high half. At odd q the value is multiplied by 2^32 mod q.
 
 `native.poisson_plan` takes a list of mechanisms or a tuple of flat arrays `(probability, first, offset, target, value, table, tables)`. Mechanism i has the generators `first[i]` to `first[i + 1] - 1`, and generator g has the entries `offset[g]` to `offset[g + 1] - 1`. `table[i]` is an index into the list `tables`, or -1. `table` can be None if there are no tables. The function returns None for a model that it leaves to Python.
+
+`native.event_rows_of_model` makes the `EventRows` of a `ModelStore` in one call. `native.event_rows_of_list` does it for a list of plain mechanisms and also returns a copy of the list as bytes, with 32 bits for each integer. The sampler keeps the copy, so a later change of the list does not reach it. `unpacked_columns` makes the arrays of a store from it when a call needs the default walk. A list with a table, or with anything else than floats and ints of these sizes, takes the longer way, where the default walk is made at once and reports its own errors.
+
+The builder needs the exact rate only for the largest rate of a class. `close_rate` gives the others from below, with an error below 2^34 units of 2^-128, in about a third of the time. The class of a source and the first 64 bits of its rate are the same for the exact rate unless a carry crosses a limb or a word boundary. The builder tests for that and then takes the exact rate, so the plan has the same bits as the one from Python. The argument `doubt` of `poisson_plan` widens the margin for the tests. From 2^62 on it turns `close_rate` off.
 
 ## The stream
 

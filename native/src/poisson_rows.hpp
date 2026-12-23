@@ -68,6 +68,30 @@ struct EventRules {
 // The plan of a model without tables from its columns. False for a model that the Python builder takes, or refuses.
 bool plan_of_columns(const ModelColumnsView& model, const EventRules& rules, EventArrays& out);
 
+// The arrays of a ModelStore for the mechanisms of a list, with 32 bits for each integer.
+struct ListCopy {
+    std::vector<double> probability;
+    std::vector<int32_t> first, offset, target, value;
+    bool ones = true;       // every coefficient is 1
+
+    void clear() {
+        probability.clear();
+        target.clear();
+        value.clear();
+        first.assign(1, 0);
+        offset.assign(1, 0);
+        ones = true;
+    }
+    size_t bytes() const {
+        return probability.capacity() * 8 + (first.capacity() + offset.capacity() + target.capacity() + value.capacity()) * 4;
+    }
+};
+
+// The plan of a list of mechanisms, and a copy of it. False for a list that the Python builder takes and for one that has no
+// mechanism, a table, an integer above 32 bits, or a target outside 0 .. width - 1. No sampler refuses a list that is taken.
+bool plan_of_list(nanobind::handle mechanisms, nanobind::handle type, const EventRules& rules, EventArrays& out,
+                  ListCopy& copy);
+
 // An EventRows that owns these arrays.
 nanobind::object make_event_rows(EventArrays&& arrays, nanobind::object slow_counts, int64_t shots, int64_t stride,
                                  uint64_t start, uint64_t gamma, uint64_t stream, uint64_t q, uint64_t nprime,

@@ -82,6 +82,10 @@ constexpr uint64_t kLogs[65][3] = {
     {0x1702f8418af62323u, 0x1998b505f3b401e9u, 0x020202aeb11bce25u},
     {0x0000000000000000u, 0x0000000000000000u, 0x0000000000000000u}};
 
+struct Pair128 {
+    uint64_t hi, lo;
+};
+
 constexpr int kSeries = 40;
 
 // floor(2**192 / k) for k = 2 .. kSeries.
@@ -230,7 +234,68 @@ Three log_series(uint64_t m, int e) {
     return y;
 }
 
+// x = floor(floor(x m / 2**64) / 2**down) for 0 < down < 64.
+inline void scale(Pair128& x, uint64_t m, int down) {
+    uint64_t lo, hi, low_hi;
+    mul_wide(x.lo, m, lo, low_hi);
+    mul_wide(x.hi, m, lo, hi);
+    lo += low_hi;
+    hi += lo < low_hi;
+    x.lo = lo >> down | hi << (64 - down);
+    x.hi = hi >> down;
+}
+
+inline void add_to(Pair128& x, uint64_t hi, uint64_t lo) {
+    x.lo += lo;
+    x.hi += hi + (x.lo < lo);
+}
+
 }  // namespace
+
+bool close_rate(double p, Three& out) {
+    if (!(p >= 0x1p-30 && p < 0x1p-7)) {
+        return false;
+    }
+    const auto bits = std::bit_cast<uint64_t>(p);
+    uint64_t m = (bits & ((uint64_t{1} << 52) - 1)) | uint64_t{1} << 52;
+    int e = 1075 - static_cast<int>(bits >> 52);    // p = m / 2**e
+    const int zeros = std::min(std::countr_zero(m), e - kNearBits);
+    m >>= zeros;
+    e -= zeros;
+    Pair128 y{0, 0};
+    // The first step of exact_rate, for every p of at least 2**-11, since e <= 63 there. So the series starts below 2**-11.
+    if (const uint64_t c = e < 64 ? m >> (e - kNearBits) : 0) {
+        m = m * ((uint64_t{1} << kNearBits) + c) - (c << e);
+        e += kNearBits;
+        y = {kLogsNear.w[c][2], kLogsNear.w[c][1]};
+    }
+    if (m) {
+        // -ln(1 - x) for x = m / 2**e, as in log_series with a limb less. Here 11 <= down <= 64 + 53.
+        const int shift = std::countl_zero(m), down = e + shift - 64;
+        m <<= shift;
+        if (down >= 64) {
+            // Half of the square is below 2**-128.
+            add_to(y, 0, down < 128 ? m >> (down - 64) : 0);
+        } else {
+            add_to(y, m >> down, m << (64 - down));
+            // x + x (x (1/2 + x (1/3 + ... + x / 8))), where x < 2**-11. One limb does for the sum from 1/3 on: it is at
+            // most 3 / 2**64 too small, so the end at most 3 / 2**97, and the terms after the last are below 2**-101. The
+            // same steps for every probability cost less than a loop whose end the processor cannot predict.
+            uint64_t sum = kInverses.w[8][2], lo, hi;
+            for (int k = 7; k >= 3; --k) {
+                mul_wide(sum, m, lo, hi);
+                sum = (hi >> down) + kInverses.w[k][2];
+            }
+            mul_wide(sum, m, lo, hi);
+            Pair128 rest{hi >> down | uint64_t{1} << 63, lo >> down | hi << (64 - down)};
+            scale(rest, m, down);
+            scale(rest, m, down);
+            add_to(y, rest.hi, rest.lo);
+        }
+    }
+    out = {{y.lo, y.hi, 0}};
+    return true;
+}
 
 bool exact_rate(double p, Three& out, uint64_t doubt) {
     out = {};
@@ -252,8 +317,8 @@ bool exact_rate(double p, Three& out, uint64_t doubt) {
     if (p < 0x1p-7) {
         const int first = e > kNearBits && e < 64 ? static_cast<int>(m >> (e - kNearBits)) : 0;
         if (first) {
-            // With c = first / 2**kNearBits <= p, (1 - p)(1 + c) = 1 - x, and x < 2**-13 is a number over 2**(e + kNearBits)
-            // of at most 64 bits.
+            // With c = first / 2**kNearBits <= p, (1 - p)(1 + c) = 1 - x, and x < 2**-13 is a number over
+            // 2**(e + kNearBits) of at most 64 bits.
             const auto c = static_cast<uint64_t>(first);
             y = log_series(m * ((uint64_t{1} << kNearBits) + c) - (c << e), e + kNearBits);
             add_to(y.w, kLogsNear.w[c]);
@@ -343,6 +408,18 @@ void bind_poisson_rate(nb::module_& m) {
         }
         return nb::make_tuple(numpy_array<uint64_t>(std::move(limbs), n, 3), numpy_array<uint8_t>(std::move(settled), n));
     }, "probabilities"_a, "doubt"_a = 0);
+    // The same for close_rate. A probability that it does not take is not settled.
+    m.def("poisson_close_rates", [](Doubles p) {
+        const size_t n = p.shape(0);
+        RawArray<uint64_t> limbs(3 * n);
+        RawArray<uint8_t> taken(n);
+        for (size_t i = 0; i < n; ++i) {
+            Three rate{};
+            taken[i] = close_rate(p.data()[i], rate);
+            std::copy(rate.w, rate.w + 3, limbs.data.get() + 3 * i);
+        }
+        return nb::make_tuple(numpy_array<uint64_t>(std::move(limbs), n, 3), numpy_array<uint8_t>(std::move(taken), n));
+    }, "probabilities"_a);
 }
 
 }  // namespace sdim_native

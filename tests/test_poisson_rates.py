@@ -309,6 +309,44 @@ def test_python_decides_the_rates_that_the_native_code_does_not_settle(monkeypat
         assert np.array_equal(a, b)
 
 
+def test_the_close_rates_are_below_the_exact_ones():
+    native = _backend._native()
+    if native is None:
+        pytest.skip("needs sdim._native")
+    rng = np.random.default_rng(8)
+    p = np.concatenate((2.0 ** -rng.uniform(7, 30, 20000), np.arange(1, 1 << 14) / 2.0 ** 21,
+                        2.0 ** -np.arange(8, 31), 2.0 ** -np.arange(7, 30) * (1 - 2.0 ** -53)))
+    close, taken = native.poisson_close_rates(p)
+    exact, settled = native.poisson_rates(p)
+    assert taken.all() and settled.all() and not close[:, 2].any()
+    less = [int(a[1] - b[1]) * 2 ** 64 + int(a[0]) - int(b[0]) for a, b in zip(exact.astype(object), close.astype(object))]
+    assert 0 <= min(less) and max(less) < 3 * 2 ** 31 + 8     # the bound of the code, of the 2**34 that the builder allows
+    outside = np.array([0.0, 2.0 ** -7, 2.0 ** -30 * (1 - 2.0 ** -53), 0.5, 1.0, -0.001, math.nan, math.inf])
+    assert not native.poisson_close_rates(outside)[1].any()
+
+
+@pytest.mark.parametrize("q", [2, 3, 65537])
+@pytest.mark.parametrize("doubt", [2 ** 45, 2 ** 53, 2 ** 58, 2 ** 61, 2 ** 62])
+def test_a_wider_margin_of_the_close_rates_changes_no_plan(monkeypatch, q, doubt):
+    native = _backend._native()
+    if native is None:
+        pytest.skip("needs sdim._native")
+    rng = np.random.default_rng(q)
+    p = np.concatenate((2.0 ** -rng.uniform(1, 32, 600), 2.0 ** -np.arange(8, 30), [1e-3, 1e-3, np.nextafter(1e-3, 1)]))
+    dem = DetectorErrorModel(q, 9, 0, [
+        ErrorMechanism(x, [{int(t): 1} for t in rng.choice(9, rng.integers(1, 3), replace=False)]) for x in p.tolist()])
+    plan = _poisson_build._native_plan(dem.mechanisms, q, 9, 1024)
+    with _backend._without_native():
+        slow = _poisson_build.build_plan(dem)
+
+    class Doubting:
+        poisson_plan = staticmethod(lambda *args: native.poisson_plan(*args, doubt))
+
+    monkeypatch.setattr(_backend, "_native", lambda: Doubting)
+    for a, b, c in zip(plan, _poisson_build._native_plan(dem.mechanisms, q, 9, 1024), slow):
+        assert np.array_equal(a, b) and np.array_equal(a, c)
+
+
 def test_the_rates_of_a_list():
     values = list(_some_probabilities())[:900] + [0.25, 1.0, 0.25]
     expected = [rates.subgroup_rate(p) for p in values]

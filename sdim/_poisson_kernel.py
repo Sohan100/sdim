@@ -366,8 +366,8 @@ _BYTE_NS = 0.05
 _STREAM_BYTES = 4 << 20
 # The most that the pool of output buffers keeps (native/src/output_pool.hpp).
 _POOL_BYTES = 512 << 20
-# A call for so few shots and bytes of detectors goes straight to one native call.
-_SMALL_SHOTS, _SMALL_BYTES = 64, 1 << 16
+# A call for so few shots and bytes of detectors goes straight to one native call, if it needs one tile or two cheap ones.
+_SMALL_SHOTS, _SMALL_BYTES = 1024, 1 << 16
 _BITS = np.dtype(np.uint8)
 # The ways of the native kernel to write a sample (Write in native/src/poisson_rows.hpp).
 _WRITE_ALL, _WRITE_STREAM, _WRITE_ONES = range(3)
@@ -517,8 +517,10 @@ class EventStream:
             det, obs = np.empty((shots, nd), dtype), np.empty((shots, no), dtype)
             with self._lock:
                 first, stop = self._next, self._next + shots
-                if first // size == (stop - 1) // size:
-                    self._check(first // size + 1)
+                last = (stop - 1) // size
+                # A call can go over the end of a tile where two tiles are not worth a thread.
+                if first // size == last or shots <= size and 2 * self._tile_cost() < _SERIAL_NS:
+                    self._check(last + 1)
                     self._rows.sample(first, 0, shots, det, obs, *columns, bit_packed, _WRITE_ALL, self._isa)
                     self._next = stop
                     return det, obs

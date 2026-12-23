@@ -37,6 +37,7 @@ from .dem import (
     _sparse_from_counts,
     _sparse_rows,
     _sparsify,
+    _stream_key,
 )
 
 # Sparse rows are made from dense or packed rows of about this many bytes at a time.
@@ -70,21 +71,31 @@ class _NativePlan:
         return np.array([[0, int(events % 1 * 2 ** 64), int(events)]], dtype=np.uint64)
 
 
+def _native_key(seed) -> tuple | None:
+    """The key of the stream of an int or a SeedSequence, or None without sdim._native and for any other seed."""
+    native = _backend._native()
+    if native is None:
+        return None
+    if type(seed) is int:
+        return native.seed_stream_key(seed)
+    return tuple(map(int, _stream_key(seed))) if type(seed) is np.random.SeedSequence else None
+
+
 class _EventRows(kernel.EventStream):
     """An `EventStream` that writes to arrays of the caller."""
 
-    def __init__(self, dem, seed, plan=None):
-        if plan is not None:
+    # The columns of the list of the model, as sdim._native packs them, or None for a stream that was made another way.
+    copy = None
+
+    def __init__(self, dem, seed, plan=None, made: tuple | None = None):
+        key, made = made or (None if plan is not None else _native_key(seed), None)
+        if made is None and key is not None and type(dem.__dict__.get("mechanisms")) is ModelStore:
+            made = native_rows(dem, *key, DEM_STREAM)
+        if made is None:
             super().__init__(dem, seed, plan=plan)
             return
-        native = _backend._native()
-        key = native.seed_stream_key(seed) if native is not None and type(seed) is int else None
-        made = None if key is None else native_rows(dem, *key, DEM_STREAM)
-        if made is None:
-            super().__init__(dem, seed)
-            return
-        q, width, shots, rows = made
-        self.plan = _NativePlan(*made)
+        q, width, shots, rows, self.copy = made
+        self.plan = _NativePlan(q, width, shots, rows)
         self._start, self._gamma = key
         self._stream = DEM_STREAM
         self._columns = (dem.num_detectors, dem.num_observables)
@@ -160,12 +171,26 @@ class ModelEvents:
         return _EventRows(self._dem, seed, self._plan)
 
 
+def _copied_rows(dem, seed) -> _EventRows | None:
+    """The stream of a model with a plain list, with a copy of the list, or None for one that needs the checks below."""
+    q, sizes = dem.dimension, (dem.num_detectors, dem.num_observables)
+    if type(dem.__dict__.get("mechanisms")) is not list or type(q) is not int or not 2 <= q < 1 << 31:
+        return None
+    if type(sizes[0]) is not int or type(sizes[1]) is not int or min(sizes) < 0:
+        return None
+    key = _native_key(seed)
+    made = None if key is None else native_rows(dem, *key, DEM_STREAM)
+    return None if made is None else _EventRows(dem, seed, made=(key, made))
+
+
 def sample_model(dem, shots: int, seed, dtype, postselect, bit_packed: bool) -> tuple | None:
     """`DetectorErrorModel.sample` for its checked `shots`, `dtype` and `bit_packed`, or None for the default walk."""
-    if type(dem.__dict__.get("mechanisms")) is not ModelStore:
-        # Raises for a wrong table, as the default walk does, before the plan reads it. A store has no tables.
-        dem._table_arrays()
-    rows = _rows_of(dem, seed)
+    rows = _copied_rows(dem, seed)
+    if rows is None:
+        if type(dem.__dict__.get("mechanisms")) is not ModelStore:
+            # Raises for a wrong table, as the default walk does, before the plan reads it. A store has no tables.
+            dem._table_arrays()
+        rows = _rows_of(dem, seed)
     if rows is None:
         return None
     sampler = object.__new__(EventDemSampler)
@@ -179,16 +204,18 @@ def start(sampler, dem, seed, dtype, fast: bool) -> bool:
     if seed is None:
         # The default walk behind the sampler takes the same fresh entropy.
         seed = np.random.SeedSequence()
-    # The arrays of a store never change. A list can change later, so the default walk packs it now. It comes before the
-    # plan, which does not check the tables, so both routes refuse the same models with the same errors.
-    held = dem.__dict__.get("mechanisms")
+    # The arrays of a store never change. A list can change later, so the stream comes with a copy of it. Where it does not,
+    # the default walk packs the list now. It comes before the plan, which does not check the tables, so both routes refuse
+    # the same models with the same errors.
+    rows = _copied_rows(dem, seed)
+    keeps = rows is not None or type(dem.__dict__.get("mechanisms")) is ModelStore
     try:
-        default = None if type(held) is ModelStore else _DefaultSampler(dem, seed, dtype)
+        default = None if keeps else _DefaultSampler(dem, seed, dtype)
     except ValueError:
         if not fast:
             raise
         return False        # the fast walk reports the error in its own order
-    rows = _rows_of(dem, seed)
+    rows = rows or _rows_of(dem, seed)
     if rows is None:
         return False
     sampler.__class__ = EventDemSampler
@@ -217,7 +244,7 @@ class EventDemSampler(CompiledDemSampler):
         self._default_made = default
         self._default_args = None
         if default is None:
-            self._default_args = dem.__dict__.get("mechanisms"), seed
+            self._default_args = dem.__dict__.get("mechanisms") if rows.copy is None else rows.copy, seed
         self._default_next = 0
         self._lock = threading.Lock()
         self._made_lock = threading.Lock()
@@ -231,6 +258,8 @@ class EventDemSampler(CompiledDemSampler):
                 if made is None:
                     # Another model on the same store, since the caller's can have made its list and changed it.
                     store, seed = self._default_args
+                    if type(store) is not ModelStore:
+                        store = ModelStore.copied(_backend._native().unpacked_columns(store))
                     model = DetectorErrorModel(self._dimension, self._num_detectors, self._num_observables)
                     model.__dict__["mechanisms"] = store
                     made = self._default_made = _DefaultSampler(model, seed, self._dtype)

@@ -900,12 +900,12 @@ def test_threads_read_random_ranges_of_one_stream(q):
     (2, np.int64, False), (2, np.bool_, False), (2, np.uint8, True), (3, np.int64, False), (3, np.uint8, False),
     (257, np.uint8, False), (257, np.int64, False)])
 def test_small_calls_give_the_rows_of_a_large_one(q, dtype, bit_packed):
-    # Calls of up to 64 shots inside a tile take a short way. The others cross tiles or are larger.
+    # Calls of few shots take a short way, inside a tile and over the end of a cheap one.
     dem = _random_model(q, 70, 60, 8)
     want = EventStream(dem, 2).sample(5000, dtype, bit_packed)
     for stream in _streams(dem, 2):
         at = 0
-        for n in [1, 64, 65, 0, 890, 4, 1, 63, 64, 900, 32, 33, 1, 0, 64]:
+        for n in [1, 64, 65, 0, 890, 4, 1, 63, 64, 900, 32, 33, 1, 0, 64, 255, 257, 1024, 7, 1025]:
             got = stream.sample(n, dtype, bit_packed)
             for a, b in zip(got, want):
                 assert a.dtype == b.dtype and np.array_equal(a, b[at:at + n])

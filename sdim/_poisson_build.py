@@ -1088,13 +1088,14 @@ def _row_rules(q: int, width: int) -> tuple | None:
 
 def native_rows(dem, start: int, gamma: int, stream: int):
     """
-    (q, width, shots, rows) for a model that holds its mechanisms as arrays: `rows` is the native EventRows of
-    `build_plan(dem, False)`, made without the arrays of an EventPlan. None for any other model, and for one that
-    `build_plan` refuses.
+    (q, width, shots, rows, copy): `rows` is the native EventRows of `build_plan(dem, False)`, made without the arrays of
+    an EventPlan. For a model that holds a list, `copy` is what `unpacked_columns` of sdim._native makes the columns of
+    a ModelStore from. It is None for one that holds a ModelStore. None for a model that `build_plan` refuses, and for a
+    list with a table or with anything else than plain floats and ints.
     """
     held = dem.__dict__.get("mechanisms")
     native = _backend._native()
-    if native is None or type(held) is not ModelStore:
+    if native is None or type(held) is not ModelStore and type(held) is not list:
         return None
     q = dem.dimension
     width = dem.num_detectors + dem.num_observables
@@ -1102,9 +1103,12 @@ def native_rows(dem, start: int, gamma: int, stream: int):
     if made is None:
         return None
     shots, limits, stride, nprime = made
-    rows = native.event_rows_of_model(held.columns(), q, width, shots, *limits, _rate_words, _slow_counts, stride, start,
-                                      gamma, stream, nprime)
-    return None if rows is None else (q, width, shots, rows)
+    rest = q, width, shots, *limits, _rate_words, _slow_counts, stride, start, gamma, stream, nprime
+    if type(held) is ModelStore:
+        rows, copy = native.event_rows_of_model(held.columns(), *rest), None
+    else:
+        rows, copy = native.event_rows_of_list(held, _error_mechanism(), *rest) or (None, None)
+    return None if rows is None else (q, width, shots, rows, copy)
 
 
 def build_plan(dem, counts: bool = True) -> EventPlan:

@@ -98,7 +98,21 @@ struct Where {
     }
 };
 
+// Moves the candidates that stay, those with a pick, to the front of `at` and writes their numbers. Returns how many.
+inline int close_up_lanes(Round& at, int n, int* which) {
+    int events = 0;
+    for (int i = 0; i < n; ++i) {
+        at.source[events] = at.source[i];
+        at.base[events] = at.base[i];
+        which[events] = i;
+        events += at.pick[i] != 0;
+    }
+    return events;
+}
+
 struct Scalar {
+    static int close_up(Round& at, int n, int* which) { return close_up_lanes(at, n, which); }
+
     static void fill(State& st, uint64_t* out, int64_t steps, int lanes) {
         for (int lane = 0; lane < lanes; ++lane) {
             uint64_t s0 = st.s[0][lane], s1 = st.s[1][lane], s2 = st.s[2][lane], s3 = st.s[3][lane];
@@ -341,13 +355,7 @@ SDIM_PR_INLINE bool draw_tiles(const Plan& p, int64_t first_tile, int64_t n_tile
                 } else {
                     V::locate(w, words, now, at);
                     if (!flip && !w.all_stay) {
-                        events = 0;
-                        for (int i = 0; i < now; ++i) {
-                            at.source[events] = at.source[i];
-                            at.base[events] = at.base[i];
-                            stayed[events] = i;
-                            events += at.pick[i] != 0;
-                        }
+                        events = V::close_up(at, now, stayed);
                         which = stayed;
                     }
                 }
@@ -360,6 +368,8 @@ SDIM_PR_INLINE bool draw_tiles(const Plan& p, int64_t first_tile, int64_t n_tile
 
 #if defined(SDIM_PR_X86)
 struct Avx2 {
+    static int close_up(Round& at, int n, int* which) { return close_up_lanes(at, n, which); }
+
     SDIM_PR_TARGET("avx2") static SDIM_PR_INLINE __m256i rot(__m256i x, int k) {
         return _mm256_or_si256(_mm256_slli_epi64(x, k), _mm256_srli_epi64(x, 64 - k));
     }
@@ -451,6 +461,31 @@ struct Avx2 {
 #define SDIM_PR_512 "avx512f,avx512bw,avx512dq,avx512vl,bmi,bmi2"
 
 struct Avx512 {
+    SDIM_PR_TARGET(SDIM_PR_512) static int close_up(Round& at, int n, int* which) {
+        static_assert(kEvents % 8 == 0);
+        int events = 0;
+        __m256i number = _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7);
+        for (int i = 0; i < n; i += 8) {
+            const __m128i pick = _mm_loadl_epi64(reinterpret_cast<const __m128i*>(at.pick + i));
+            auto stay = static_cast<__mmask8>(_mm_test_epi8_mask(pick, pick));
+            if (n - i < 8) {
+                stay = static_cast<__mmask8>(stay & ((1 << (n - i)) - 1));
+            }
+            // Eight values at once, of which the later ones are written again. That ends before the place that is read next.
+            const __m512i source =
+                _mm512_cvtepu32_epi64(_mm256_load_si256(reinterpret_cast<const __m256i*>(at.source + i)));
+            _mm256_storeu_si256(reinterpret_cast<__m256i*>(at.source + events),
+                                _mm512_cvtepi64_epi32(_mm512_maskz_compress_epi64(stay, source)));
+            _mm512_storeu_si512(at.base + events,
+                                _mm512_maskz_compress_epi64(stay, _mm512_load_si512(at.base + i)));
+            _mm256_storeu_si256(reinterpret_cast<__m256i*>(which + events),
+                                _mm512_cvtepi64_epi32(_mm512_maskz_compress_epi64(stay, _mm512_cvtepu32_epi64(number))));
+            events += std::popcount(static_cast<unsigned>(stay));
+            number = _mm256_add_epi32(number, _mm256_set1_epi32(8));
+        }
+        return events;
+    }
+
     SDIM_PR_TARGET(SDIM_PR_512) static void fill(State& st, uint64_t* out, int64_t steps, int) {
         __m512i s0 = _mm512_load_si512(st.s[0]), s1 = _mm512_load_si512(st.s[1]);
         __m512i s2 = _mm512_load_si512(st.s[2]), s3 = _mm512_load_si512(st.s[3]);
@@ -519,6 +554,8 @@ struct Avx512 {
 #elif defined(SDIM_PR_NEON)
 
 struct Neon {
+    static int close_up(Round& at, int n, int* which) { return close_up_lanes(at, n, which); }
+
     static SDIM_PR_INLINE uint64x2_t rot23(uint64x2_t x) { return vsriq_n_u64(vshlq_n_u64(x, 23), x, 41); }
     static SDIM_PR_INLINE uint64x2_t rot45(uint64x2_t x) { return vsriq_n_u64(vshlq_n_u64(x, 45), x, 19); }
 
