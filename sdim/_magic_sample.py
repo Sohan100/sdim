@@ -336,11 +336,12 @@ def draw_walk(walk, cost: float, states, det, obs, threads) -> None:
     _run_tasks(task, len(bounds) - 1, n_threads)
 
 
-def draw_walk_kept(walk, cost: float, states, mask, shape: tuple, dtype, threads) -> tuple:
+def draw_walk_kept(walk, cost: float, states, mask, shape: tuple, dtype, threads, ends: tuple = (0, 256)) -> tuple:
     """
     The rows (det, obs) of the shots in which every masked detector is 0, from a `MagicShotWalk`.
 
-    `shape` is (whole blocks, detectors, observables), and `states` holds the random states of the blocks.
+    `shape` is (blocks, detectors, observables), and `states` holds the random states of the blocks. The shots start at
+    shot ends[0] of the first block and stop before shot ends[1] of the last one.
     """
     n_blocks, nd, no = shape
     bounds, n_threads = _lane_tasks(n_blocks, cost, threads)
@@ -350,7 +351,8 @@ def draw_walk_kept(walk, cost: float, states, mask, shape: tuple, dtype, threads
     parts = [None] * (len(bounds) - 1)
 
     def task(i):
-        parts[i] = walk.kept(states, bounds[i], bounds[i + 1], masked, nd, 8 * dtype.itemsize)
+        parts[i] = walk.kept(states, bounds[i], bounds[i + 1], masked, nd, 8 * dtype.itemsize,
+                              *_ends_of(ends, i, len(parts)))
 
     _run_tasks(task, len(parts), n_threads)
     kept = sum(part[0] for part in parts)
@@ -362,9 +364,14 @@ def draw_walk_kept(walk, cost: float, states, mask, shape: tuple, dtype, threads
     return det, obs
 
 
-def draw_kept(plan, cost: float, states, n_blocks: int, threads):
+def _ends_of(ends: tuple, i: int, n_tasks: int) -> tuple:
+    """The first shot of the first block of task i, and the end of its last one."""
+    return ends[0] if i == 0 else 0, ends[1] if i == n_tasks - 1 else 256
+
+
+def draw_kept(plan, cost: float, states, n_blocks: int, threads, ends: tuple = (0, 256)):
     """
-    The kept shots of `n_blocks` whole blocks with the random states `states`, from a `MagicKeptPlan`.
+    The kept shots of `n_blocks` blocks with the random states `states`, from a `MagicKeptPlan`.
 
     Args:
         plan: The `MagicKeptPlan` of the sampler and the masked detectors.
@@ -372,6 +379,7 @@ def draw_kept(plan, cost: float, states, n_blocks: int, threads):
         states (np.ndarray): The random states of the blocks, uint64, shape (n_blocks, 4).
         n_blocks (int): The number of blocks.
         threads (int | None): The number of threads, or None for numba's thread count.
+        ends (tuple): The first shot of the first block, and the end of the shots of the last one.
 
     Returns:
         tuple: (kept, at, rows): the number of kept shots, then those with a row that is not zero, in
@@ -383,11 +391,11 @@ def draw_kept(plan, cost: float, states, n_blocks: int, threads):
     bounds, n_threads = _lane_tasks(n_blocks, cost, threads)
     n_tasks = len(bounds) - 1
     if n_tasks == 1:
-        return native.magic_kept_draw(plan, states, 0, n_blocks, isa)
+        return native.magic_kept_draw(plan, states, 0, n_blocks, isa, *ends)
     parts = [None] * n_tasks
 
     def task(i):
-        parts[i] = native.magic_kept_draw(plan, states, bounds[i], bounds[i + 1], isa)
+        parts[i] = native.magic_kept_draw(plan, states, bounds[i], bounds[i + 1], isa, *_ends_of(ends, i, n_tasks))
 
     _run_tasks(task, n_tasks, n_threads)
     starts = np.cumsum([0] + [part[0] for part in parts])

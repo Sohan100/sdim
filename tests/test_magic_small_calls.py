@@ -4,6 +4,9 @@ Small calls of `sdim.magic.MagicSampler`: threads that the C++ walk starts itsel
 No row may depend on either. Every test compares with the rows of one thread and whole blocks.
 """
 
+import os
+import subprocess
+import sys
 import threading
 
 import numpy as np
@@ -12,6 +15,7 @@ import pytest
 from sdim import _backend, _magic_sample, magic
 
 from .test_magic_blocks import MODELS, cultivation
+from .test_magic_postselect import XDEM
 from .test_magic_sampler_options import PythonWalk, noisy_protocol
 
 native = _backend._native()
@@ -174,3 +178,136 @@ def test_one_call_of_the_extension_refuses_wrong_sizes(monkeypatch):
                   dict(nd=0), dict(nd=nd + no + 1), dict(item=2), dict(rest=short, used=8)):
         with pytest.raises(ValueError):
             native.magic_lane_call(plan, **{**good, **wrong})
+
+
+@pytest.mark.parametrize("dense", [False, True])
+def test_kept_shots_do_not_depend_on_the_calls(model, team, dense):
+    """The rows and the number of dropped shots of calls that begin and end inside blocks, with other calls between."""
+    want = whole(model, 12, 60_000)
+    n_det = want[0].shape[1]
+    masks = [np.arange(n_det) if dense else np.arange(0, n_det, 3), np.arange(min(2, n_det))]
+    rng = np.random.default_rng(7)
+    sampler, at = magic.MagicSampler(model, seed=12), 0
+    while at < 55_000:
+        n = int(rng.choice([1, 100, 255, 256, 257, 300, 511, 512, 700, 1000, 1024, 3000]))
+        det, obs = want[0][at:at + n], want[1][at:at + n]
+        if rng.integers(5) == 0:
+            got = sampler.sample(n, threads=[None, 2][int(rng.integers(2))])
+            assert np.array_equal(got[0], det) and np.array_equal(got[1], obs), (at, n)
+        else:
+            mask = masks[int(rng.integers(5) == 0)]
+            keep = ~(det[:, mask] != 0).any(1)
+            got = sampler.sample(n, postselect=mask, threads=[None, 1, 3][int(rng.integers(3))])
+            assert got[2] == n - keep.sum(), (at, n)
+            assert np.array_equal(got[0], det[keep]) and np.array_equal(got[1], obs[keep]), (at, n)
+        at += n
+
+
+def test_a_rest_that_was_not_drawn_can_give_its_fired_mechanisms(model):
+    """`return_fired` after a call with a mask reads the other shots of a block that no call has made."""
+    mask = np.arange(1)
+    one, two = magic.MagicSampler(model, seed=13), magic.MagicSampler(model, seed=13)
+    one.sample(1000, postselect=mask)
+    two.sample(1000)
+    a, b = one.sample(700, return_fired=True), two.sample(700, return_fired=True)
+    assert np.array_equal(a[0], b[0]) and np.array_equal(a[1], b[1])
+    assert all(np.array_equal(getattr(a[2], k), getattr(b[2], k)) for k in ("offsets", "mechanism_index", "coefficient_offsets", "coefficients"))
+
+
+@pytest.mark.skipif(native is None, reason="needs the C++ extension")
+@pytest.mark.parametrize("threads", [1, 2, 4, 9])
+@pytest.mark.parametrize("fail_start", [0, 1, 2, 3])
+def test_a_team_does_its_work_when_a_thread_does_not_start(threads, fail_start):
+    for n in (0, 1, 3, 40):
+        assert native.team_test(n, threads, fail_start, -1) == [1] * n
+        if n:
+            with pytest.raises(RuntimeError, match="the task fails"):
+                native.team_test(n, threads, fail_start, n // 2)
+
+
+CALLS = [dict(), dict(threads=2), dict(bit_packed=True), dict(return_fired=True), dict(return_coins=True),
+         dict(append_observables=True), dict(postselect=[0]), dict(postselect=[0], counts=True, threads=1)]
+
+
+def same(a, b):
+    """Whether two results of a call hold the same rows, before the lists and counts."""
+    return all(np.array_equal(x, y) for x, y in zip(a, b) if isinstance(x, np.ndarray))
+
+
+@pytest.mark.parametrize("name", ["_first_rows", "_postselected", "_pack_magic_rows", "_fired_rows"])
+def test_a_call_that_raises_after_its_draws_leaves_the_stream(model, name, monkeypatch):
+    def fail(*args):
+        raise MemoryError(name)
+    for call in CALLS:
+        if model.dimension != 2 and call.get("bit_packed"):
+            continue
+        a, b = magic.MagicSampler(model, seed=3), magic.MagicSampler(model, seed=3)
+        assert same(a.sample(300), b.sample(300))
+        with monkeypatch.context() as patch:
+            patch.setattr(magic, name, fail)
+            try:
+                got = a.sample(1000, **call)
+            except MemoryError:
+                got = a.counters()
+                assert got == magic.MagicSampler(model, seed=3).counters()
+                got = None
+        if got is None:
+            got = a.sample(1000, **call)
+        assert same(got, b.sample(1000, **call)), call
+        assert same(a.sample(700), b.sample(700)), call
+
+
+NO_MEMORY = """
+import os, resource, sys
+import _testcapi
+import numpy as np
+from sdim import magic
+from sdim.stim_io import from_stim
+
+resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+magic._LANE_SHOTS = int(sys.argv[1])
+made = magic.model(from_stim("".join(x for x in sys.stdin.readlines() if not x.startswith("OUTPUT_QUBITS"))))
+raised = 0
+mask = np.arange(magic.MagicSampler(made).num_detectors) == 0
+for call in (dict(), dict(threads=1), dict(postselect=mask), dict(bit_packed=True)):
+    a, b = magic.MagicSampler(made, seed=3), magic.MagicSampler(made, seed=3)
+    a.sample(1000, **call)
+    b.sample(1000, **call)
+    want = b.sample(1000, **call)
+    for k in range(1, 260, 2):
+        child = os.fork()
+        if child == 0:
+            os.dup2(os.open(os.devnull, os.O_WRONLY), 2)
+            _testcapi.set_nomemory(k, k + 1)
+            try:
+                a.sample(1000, **call)
+                code = 0
+            except MemoryError:
+                code = 1
+            _testcapi.remove_mem_hooks()
+            if code:
+                got = a.sample(1000, **call)
+                code = 1 if all(np.array_equal(x, y) for x, y in zip(got[:2], want)) else 2
+            os._exit(code)
+        status = os.waitpid(child, 0)[1]
+        if os.WIFSIGNALED(status):
+            # nanobind ends the process when it has no memory for the arguments of a call, and NumPy 1.23 does not
+            # check every allocation of its own. Such a call says nothing about the stream.
+            continue
+        code = os.WEXITSTATUS(status)
+        assert code < 2, (call, k)
+        raised += code
+print(raised)
+"""
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs fork")
+@pytest.mark.parametrize("lanes", [False, True])
+def test_a_call_without_memory_leaves_the_stream(lanes):
+    testcapi = pytest.importorskip("_testcapi")
+    if not hasattr(testcapi, "set_nomemory"):
+        pytest.skip("this Python has no set_nomemory")
+    done = subprocess.run([sys.executable, "-c", NO_MEMORY, "0" if lanes else str(1 << 40)], capture_output=True,
+                          input=(XDEM / "distillation_15_1_3_gatenoise.stim").read_text(), text=True, env={**os.environ, "NUMBA_NUM_THREADS": "1"})
+    assert done.returncode == 0, done.stderr[-2000:]
+    assert int(done.stdout) > 20

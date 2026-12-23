@@ -64,17 +64,22 @@
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
 #include <nanobind/stl/string.h>
+#include <nanobind/stl/vector.h>
 
 #include <algorithm>
 #include <array>
 #include <atomic>
 #include <bit>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <memory>
 #include <mutex>
+#include <new>
+#include <stdexcept>
 #include <string>
+#include <thread>
 #include <tuple>
 #include <type_traits>
 #include <unordered_map>
@@ -3823,10 +3828,14 @@ nb::object magic_kept_plan(const Plan& plan, ConstI64_1 bin_ptr, ConstF64_1 bin_
 // The kept shots of whole blocks with these random states: (kept, at, rows), the number of kept shots,
 // and those whose row is not zero, in shot order: at[i] the place of the shot among the kept ones, and
 // two words rows[i] (bit t of the row is target t).
-nb::object magic_kept_draw(const KeptPlan& plan, ConstU64_2 states, int64_t c_lo, int64_t c_hi, const std::string& isa) {
+// Of the first block it leaves out the first `skip` shots, and of the last block it takes the shots before `stop`.
+nb::object magic_kept_draw(const KeptPlan& plan, ConstU64_2 states, int64_t c_lo, int64_t c_hi, const std::string& isa,
+                           int64_t skip, int64_t stop) {
     if (!g_tables_set.load()) throw nb::value_error("magic_kept_draw: call dem_walk_tables first");
     if (states.shape(1) != 4 || c_lo < 0 || c_hi < c_lo || static_cast<int64_t>(states.shape(0)) < c_hi)
         throw nb::value_error("magic_kept_draw: the states do not cover the blocks");
+    if (skip < 0 || skip >= kKeptChunk || stop < 1 || stop > kKeptChunk || (c_hi - c_lo < 2 && skip >= stop))
+        throw nb::value_error("magic_kept_draw: wrong shots of a block");
     const int64_t n = c_hi - c_lo;
     const int level = walk_level(isa);
     const uint64_t* st = states.data() + 4 * c_lo;
@@ -3836,22 +3845,37 @@ nb::object magic_kept_draw(const KeptPlan& plan, ConstU64_2 states, int64_t c_lo
     {
         nb::gil_scoped_release release;
         const TurnLease lease(plan);
-        std::vector<KeptRow> rows[kKeptGroups * kKeptLanes];
-        std::vector<KeptBlock> blocks(static_cast<size_t>(n));
-        walk_kept(plan, st, n, KeptOut{rows, blocks.data(), lease.cache.get()}, level);
-        size_t total = 0;
-        for (const auto& r : rows) total += r.size();
-        at.reserve(total);
-        images.reserve(2 * total);
-        for (const auto& b : blocks) {
-            for (size_t i = b.from; i < b.to; ++i) {
-                const auto& row = rows[b.lane][i];
-                at.push_back(kept + row.at);
-                images.push_back(row.image.word[0]);
-                images.push_back(row.image.word[1]);
+        // Appends the kept shots of blocks lo .. hi - 1 before `chunk`, without the first `drop` ones.
+        const auto draw = [&](int64_t lo, int64_t hi, int64_t chunk, const KeptBlock& drop) {
+            std::vector<KeptRow> rows[kKeptGroups * kKeptLanes];
+            std::vector<KeptBlock> blocks(static_cast<size_t>(hi - lo));
+            walk_kept(plan, st + 4 * lo, hi - lo, KeptOut{rows, blocks.data(), lease.cache.get()}, level, chunk);
+            size_t total = at.size();
+            for (const auto& r : rows) total += r.size();
+            at.reserve(total);
+            images.reserve(2 * total);
+            size_t first = drop.to;  // the rows that are left out
+            kept -= drop.kept;
+            for (const auto& b : blocks) {
+                for (size_t i = b.from + first; i < b.to; ++i) {
+                    const auto& row = rows[b.lane][i];
+                    at.push_back(kept + row.at);
+                    images.push_back(row.image.word[0]);
+                    images.push_back(row.image.word[1]);
+                }
+                first = 0;
+                kept += b.kept;
             }
-            kept += b.kept;
+        };
+        KeptBlock drop{0, 0, 0, 0};
+        if (skip && n) {
+            std::vector<KeptRow> rows[kKeptGroups * kKeptLanes];
+            walk_kept(plan, st, 1, KeptOut{rows, &drop, lease.cache.get()}, level, skip);
+            drop.to -= drop.from;
         }
+        const int64_t whole = stop < kKeptChunk ? n - 1 : n;
+        if (whole > 0) draw(0, whole, kKeptChunk, drop);
+        if (n && whole < n) draw(whole, n, stop, whole ? KeptBlock{0, 0, 0, 0} : drop);
     }
     const size_t total = at.size();
     return nb::make_tuple(kept, sdim_native::numpy_array<int64_t>(std::move(at)),
@@ -4059,7 +4083,31 @@ bool walk(nb::handle plan, int64_t c_lo, int64_t c_hi, const Rows& det, const Ro
 
 }  // namespace sdim_walk
 
+// Test hook: how often on_team runs each of n tasks when the start of thread `fail_start` (from 1 on, 0 for none) throws
+// std::bad_alloc, and task `fail_task` (from 0 on, -1 for none) throws std::runtime_error.
+std::vector<int64_t> team_test(int64_t n, int64_t threads, int64_t fail_start, int64_t fail_task) {
+    if (n < 0) throw nb::value_error("team_test: n is negative");
+    std::vector<std::atomic<int64_t>> runs(static_cast<size_t>(n));
+    {
+        nb::gil_scoped_release release;
+        int64_t started = 0;
+        sdim_native::on_team(
+            n, threads,
+            [&](int64_t i) {
+                std::this_thread::sleep_for(std::chrono::microseconds(200));  // so that all threads take tasks
+                if (i == fail_task) throw std::runtime_error("team_test: the task fails");
+                ++runs[static_cast<size_t>(i)];
+            },
+            [&](std::vector<std::thread>& team, const auto& work) {
+                if (++started == fail_start) throw std::bad_alloc();
+                team.emplace_back(work);
+            });
+    }
+    return {runs.begin(), runs.end()};
+}
+
 void register_dem_walk(nb::module_& m) {
+    m.def("team_test", &team_test, "n"_a, "threads"_a, "fail_start"_a, "fail_task"_a);
     nb::class_<Plan>(m, "DemWalkPlan", "What dem_walk reads of a DEM sampler's arrays, made once per sampler.");
     m.def("dem_walk_tables", &set_tables, "ln_c"_a.noconvert(), "ln_c_lo"_a.noconvert(), "inv_c"_a.noconvert(),
           "inv_k_hi"_a.noconvert(), "inv_k_lo"_a.noconvert(), "ln2"_a, "ln2_lo"_a,
@@ -4085,7 +4133,8 @@ void register_dem_walk(nb::module_& m) {
           "bin_log_keep"_a.noconvert(), "always_off"_a.noconvert(), "axes"_a, "mask"_a.noconvert(),
           "The MagicKeptPlan of the masked detectors, or None when magic_kept_draw does not take the model.");
     m.def("magic_kept_draw", &magic_kept_draw, "plan"_a, "states"_a.noconvert(), "c_lo"_a, "c_hi"_a, "isa"_a,
-          "The shots of magic_walk on whole blocks of 256 shots in which every masked detector is 0: (their number, "
+          "skip"_a = 0, "stop"_a = kKeptChunk,
+          "The shots of magic_walk on blocks of 256 shots, from shot `skip` of the first to shot `stop` - 1 of the last, in which every masked detector is 0: (their number, "
           "the places among them of the rows that are not zero, those rows, two words each).");
     m.def("magic_lane_rows", &magic_lane_rows, "plan"_a, "states"_a.noconvert(), "c_lo"_a, "c_hi"_a, "det"_a.noconvert(),
           "obs"_a.noconvert(), "isa"_a, "bits_nd"_a = -1, "threads"_a = 1,

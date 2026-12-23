@@ -1544,20 +1544,22 @@ void walk_kept_lanes_avx2(const GeoTables& g, const KeptPlan& p, int64_t chunk, 
 }
 #endif
 
+// Draws the first `chunk` shots of each block. A block's shots come in order, so they are the same for every `chunk`.
 template <int Words, typename Out>
-void walk_kept_words(const KeptPlan& p, const uint64_t* states, int64_t n_blocks, const Out& out, int level) {
+void walk_kept_words(const KeptPlan& p, const uint64_t* states, int64_t n_blocks, const Out& out, int level, int64_t chunk) {
     // One or two blocks leave most lanes of a register empty. With many candidates two blocks are faster in lanes.
     if (n_blocks == 1 || (n_blocks == 2 && p.candidates < 400)) level = kLevelScalar;
 #if SDIM_WALK_X86
-    if (level == kLevelAvx512) return walk_kept_lanes<Words>(g_tables, p, kKeptChunk, states, n_blocks, out);
-    if (level == kLevelAvx2 && lanes_avx2(p, kKeptChunk))
-        return walk_kept_lanes_avx2<Words>(g_tables, p, kKeptChunk, states, n_blocks, out);
+    if (level == kLevelAvx512) return walk_kept_lanes<Words>(g_tables, p, chunk, states, n_blocks, out);
+    if (level == kLevelAvx2 && lanes_avx2(p, chunk))
+        return walk_kept_lanes_avx2<Words>(g_tables, p, chunk, states, n_blocks, out);
 #endif
-    walk_kept_scalar<Words>(g_tables, p, kKeptChunk, states, n_blocks, out);
+    walk_kept_scalar<Words>(g_tables, p, chunk, states, n_blocks, out);
 }
 
 template <typename Out>
-void walk_kept(const KeptPlan& p, const uint64_t* states, int64_t n_blocks, const Out& out, int level) {
-    if (p.pos_words == 2) walk_kept_words<2>(p, states, n_blocks, out, level);
-    else walk_kept_words<4>(p, states, n_blocks, out, level);
+void walk_kept(const KeptPlan& p, const uint64_t* states, int64_t n_blocks, const Out& out, int level,
+               int64_t chunk = kKeptChunk) {
+    if (p.pos_words == 2) walk_kept_words<2>(p, states, n_blocks, out, level, chunk);
+    else walk_kept_words<4>(p, states, n_blocks, out, level, chunk);
 }

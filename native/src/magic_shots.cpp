@@ -229,25 +229,30 @@ public:
         }
     }
 
-    // The kept shots of blocks lo .. hi - 1: their number, and the places and rows of those that are not zero.
+    // The kept shots of blocks lo .. hi - 1: their number, and the places and rows of those that are not zero. It leaves
+    // out the first `skip` shots of the first block and the shots from `stop` on of the last one.
     template <typename T>
     int64_t kept(const uint64_t* states, int64_t lo, int64_t hi, const uint8_t* masked, std::vector<int64_t>& places,
-                 std::vector<T>& out) const {
+                 std::vector<T>& out, int64_t skip, int64_t stop) const {
         Scratch at(*this);
         at.masks(*this, masked);
         const std::shared_ptr<const Keys> keys = keys_of(masked, at, hi - lo);
         std::vector<T> acc(static_cast<size_t>(n_real_));
         int64_t n = 0;
         for (int64_t c = lo; c < hi; ++c) {
-            int64_t next = 0;  // the first shot not counted yet
+            int64_t next = c == lo ? skip : 0;  // the first shot not counted yet
+            const int64_t first = next, past = c == hi - 1 ? stop : kShots;
             const auto start = [&](int64_t, T** row) {
                 row[0] = acc.data();
                 row[1] = acc.data() + nd_;
             };
             const auto end = [&](int64_t s, bool stays) {
-                n += s - next;
-                next = s + 1;
-                if (stays) {
+                const bool counts = s >= first && s < past;
+                if (counts) {
+                    n += s - next;
+                    next = s + 1;
+                }
+                if (stays && counts) {
                     if (at.filled) {
                         places.push_back(n);
                         out.insert(out.end(), acc.begin(), acc.end());
@@ -258,7 +263,7 @@ public:
             };
             if (keys) block<T, true, true>(states + 4 * c, at, start, end, keys.get());
             else block<T, true>(states + 4 * c, at, start, end);
-            n += kShots - next;
+            n += past - next;
         }
         return n;
     }
@@ -1171,8 +1176,11 @@ bool walk_rows(const ShotWalk& w, U64_2 states, int64_t lo, int64_t hi, Rows det
 }
 
 nb::object walk_kept(const ShotWalk& w, U64_2 states, int64_t lo, int64_t hi,
-                    nb::ndarray<const uint8_t, nb::ndim<1>, nb::c_contig, nb::device::cpu> masked, int64_t nd, int bits) {
+                    nb::ndarray<const uint8_t, nb::ndim<1>, nb::c_contig, nb::device::cpu> masked, int64_t nd, int bits,
+                    int64_t skip, int64_t stop) {
     check_states(states, lo, hi);
+    if (skip < 0 || skip >= kShots || stop < 1 || stop > kShots || (hi - lo < 2 && skip >= stop))
+        throw nb::value_error("MagicShotWalk: wrong shots of a block");
     if (static_cast<int64_t>(masked.shape(0)) != nd) throw nb::value_error("MagicShotWalk: a mask of the wrong size");
     return with_type(bits, [&](auto zero) -> nb::object {
         using T = decltype(zero);
@@ -1181,7 +1189,7 @@ nb::object walk_kept(const ShotWalk& w, U64_2 states, int64_t lo, int64_t hi,
         int64_t kept;
         {
             nb::gil_scoped_release release;
-            kept = w.kept<T>(states.data(), lo, hi, masked.data(), places, rows);
+            kept = w.kept<T>(states.data(), lo, hi, masked.data(), places, rows, skip, stop);
         }
         const size_t n = places.size();
         return nb::make_tuple(kept, sdim_native::numpy_array<int64_t>(std::move(places)),
@@ -1197,7 +1205,7 @@ void sdim_native::register_magic_shots(nb::module_& m) {
              "bins"_a, "walk"_a, "axes"_a, "logs"_a, "nd"_a, "isa"_a)
         .def("rows", &walk_rows, "states"_a.noconvert(), "lo"_a, "hi"_a, "det"_a.noconvert(), "obs"_a.noconvert(),
              "Writes blocks lo .. hi - 1 of 256 shots into rows 256 * lo onwards. False if the arrays do not fit.")
-        .def("kept", &walk_kept, "states"_a.noconvert(), "lo"_a, "hi"_a, "masked"_a.noconvert(), "nd"_a, "bits"_a,
-             "The shots of blocks lo .. hi - 1 in which every masked detector is 0: (their number, the places among "
+        .def("kept", &walk_kept, "states"_a.noconvert(), "lo"_a, "hi"_a, "masked"_a.noconvert(), "nd"_a, "bits"_a, "skip"_a = 0, "stop"_a = kShots,
+             "The shots of blocks lo .. hi - 1, from shot `skip` of the first to shot `stop` - 1 of the last, in which every masked detector is 0: (their number, the places among "
              "them of those that are not zero, the rows of these).");
 }

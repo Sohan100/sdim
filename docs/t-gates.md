@@ -601,17 +601,17 @@ The first-order lines of a mechanism with r rows come from the laws of its fault
 
 The laws of sdim equal xtim's `XdemSampler.law` on every line set of ten stored circuits, 6330 sets in all, with `cultivation_d3_faithful` and `ch_cultivation` among them. Samples of `compile_sampler` pass statistical tests against xtim's `compile_twirl_sampler` and `XdemSampler.sample`. xtim's results are stored under `tests/testdata/xtim/` with the scripts that made them, and with `SDIM_XTIM_PYTHON` set to the Python of an xtim install the tests also run xtim on new random circuits (`tests/test_magic_qubit_xtim.py`).
 
-Sampling time per shot, the median of three interleaved runs of 100,000 shots, each the best of three calls, on one pinned core. The surface memories have d rounds at p = 0.001 with a layer of `T`, a depolarizing gate and `T_DAG` on the data qubits halfway.
+Sampling time per shot, the median of four interleaved runs of 100,000 shots, each the best of three calls, on one pinned core of a Xeon at 2.1 GHz with AVX-512. The surface memories have d rounds at p = 0.001 with a layer of `T`, a depolarizing gate and `T_DAG` on the data qubits halfway.
 
 | Circuit | sdim `compile_sampler` | xtim `compile_twirl_sampler` | xtim `XdemSampler` |
 |---|---|---|---|
-| `cultivation_d3_faithful` | 0.139 us | 0.032 us | 0.023 us |
-| surface memory, d = 3 | 0.023 us | 0.017 us | 0.008 us |
-| surface memory, d = 5 | 0.092 us | 0.043 us | 0.022 us |
-| surface memory, d = 7 | 0.255 us | 0.110 us | 0.050 us |
-| surface memory, d = 11 | 0.926 us | 1.624 us | 0.183 us |
+| `cultivation_d3_faithful` | 0.023 us | 0.046 us | 0.036 us |
+| surface memory, d = 3 | 0.011 us | 0.026 us | 0.016 us |
+| surface memory, d = 5 | 0.048 us | 0.075 us | 0.049 us |
+| surface memory, d = 7 | 0.24 us | 0.16 us | 0.11 us |
+| surface memory, d = 11 | 0.95 us | 2.2 us | 0.38 us |
 
-sdim is 2.7 to 6 times slower than `XdemSampler` here. Part of the gap is the output. xtim returns bit-packed rows, and `MagicSampler` writes one byte per detector, which takes most of a shot of the d = 11 memory. On the cultivation circuit about 8% of the shots need the elimination of the offsets.
+sdim is faster than `XdemSampler` on the first two circuits, equal at d = 5, and 2 to 2.6 times slower at d = 7 and 11. The models of the last two have more than 128 detectors and observables and go to a slower walk. `MagicSampler` returns one byte per detector and xtim bit-packed rows. With `bit_packed=True` sdim takes 0.28 us at d = 7 and 1.1 us at d = 11.
 
 ## Exact output fidelity
 
