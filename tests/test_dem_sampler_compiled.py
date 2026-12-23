@@ -269,7 +269,7 @@ def test_bins_of_one_probability_give_the_bytes_of_numba_for_every_isa(monkeypat
     dem = _even_models()[name]
     # Whole blocks, a block that is not full, and a number of blocks that eight does not divide.
     calls = [(dtype, packed, shots) for dtype, packed in ((np.uint8, True), (np.uint8, False), (np.int64, False))
-             for shots in (900, 1025, 2048, 6000)]
+             for shots in sized((900, 1025, 2048, 6000), (300, 1025))]
 
     def rows():
         out = []
@@ -303,7 +303,8 @@ def test_dirty_rows_do_not_show(monkeypatch, isa):
     for name, dem in models.items():
         arrays = dem_module._sampler_arrays(dem)
         nd, no = dem.num_detectors, dem.num_observables
-        for shots, bits in ((300, None), (2500, None)) + (((2500, nd),) if dem.dimension == 2 else ()):
+        long = sized(2500, 300)
+        for shots, bits in ((sized(300, 100), None), (long, None)) + (((long, nd),) if dem.dimension == 2 else ()):
             widths = (nd, no) if bits is None else ((nd + 7) // 8, (no + 7) // 8)
             out = []
             for fill in (0, 0xAB):

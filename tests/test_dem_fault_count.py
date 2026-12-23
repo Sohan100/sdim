@@ -936,10 +936,12 @@ def test_fired_list_buffer_of_a_task_is_bounded_in_bytes(monkeypatch):
     sampler.sample_with_fault_count(300, 256)
     want = dem.compile_sampler(seed=1)
     want.sample_with_fault_count(300, 256)
-    want = want.sample_with_fault_count(300, 32_768)
+    # tracemalloc makes the uncompiled kernels very slow, and 8 blocks already pass the bound uncapped.
+    shots = sized(32_768, 2_048)
+    want = want.sample_with_fault_count(300, shots)
     monkeypatch.setattr(fc, "_BATCH_BYTES", 1 << 20)
     tracemalloc.start()
-    det, obs = sampler.sample_with_fault_count(300, 32_768)
+    det, obs = sampler.sample_with_fault_count(300, shots)
     peak = tracemalloc.get_traced_memory()[1]
     tracemalloc.stop()
     assert np.array_equal(det, want[0]) and np.array_equal(obs, want[1])  # the batch size changes no value

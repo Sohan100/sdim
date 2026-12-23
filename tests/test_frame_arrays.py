@@ -447,13 +447,13 @@ def test_iterator_checks_its_arguments_when_it_is_created():
 def test_iterator_memory_follows_the_chunk():
     """
     The peak traced memory of iterating in chunks of 2000 shots is the same for 40000 and
-    400000 shots, and far below the 400000-shot output.  With numba's JIT off, a tenth of each.
+    400000 shots, and far below the 400000-shot output.  With numba's JIT off, smaller sizes.
     """
     circuit = _random_circuit(3, 8, 6, length=80)
     num_columns = sum(op.gate_id in (19, 20) for op in circuit.operations)
     Program(circuit).sample_detectors(10)  # compiles the kernels outside the traced part
 
-    chunk, few, many = sized((2000, 40_000, 400_000), (200, 2_000, 20_000))
+    chunk, few, many = sized((2000, 40_000, 400_000), (200, 8_000, 32_000))
 
     def peak(shots):
         tracemalloc.start()

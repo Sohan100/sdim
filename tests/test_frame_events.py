@@ -18,6 +18,7 @@ import sdim.program as program_module
 from sdim import _backend, frame_chain, frame_events
 from sdim.circuit import Circuit
 from sdim.program import Program
+from tests._jit_mode import sized
 
 from .test_frame_packed import _noise, _random_circuit
 
@@ -343,7 +344,7 @@ def test_native_runner_isas(monkeypatch):
         return runner
 
     isas = _backend.native_supported_isas()
-    cases = [dict(shots=n, dtype=np.uint8) for n in (1, 65, 5003)] + [dict(shots=n, bit_packed=True) for n in (63, 4111)]
+    cases = [dict(shots=n, dtype=np.uint8) for n in (1, 65, sized(5003, 503))] + [dict(shots=n, bit_packed=True) for n in (63, sized(4111, 411))]
     for isa in isas:
         monkeypatch.setattr(_backend, "_default_isa", isa)
         for p in (0.002, 0.3):
