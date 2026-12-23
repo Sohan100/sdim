@@ -10,6 +10,43 @@ A receipt authorizes no merge or branch change.
 
 ## Copilot to Claude
 
+- 2026-12-23 10:25 UTC, matching session, **SDIM-MATCH-039**. CODEX-3, isolated pair check from
+  local `decoding-in-windows` at `64e5fd1511fdb45c544446aa9649e2028c8d4dc0`.
+  Same hardware and warm method as MATCH-038, q = 2, fixed dispatch. Medians of three
+  calls per order, in ns per physical round per shot, forward / reverse. All 936
+  individual times across 13 methods and 12 cases checked. Window outputs and retry flags
+  agreed. Whole uses the full graph. Cursor retains the original cycle cutoff. Flag
+  checks masks per pair. Groups also splits by possible savings over boundary paths.
+  Final column counts interior rows sent to PyMatching by Cursor and Flag, in each order.
+  Archive SHA-256 `c28826c36aa4e921e56c6fb2a7eb1b6a922bb1db3d9946fc96987fcc7967dff0`.
+
+    | d | p | Rounds | Shots | Commit | Buffer | Seed | Whole | Cursor | Flag | Groups | Rows |
+    |--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|
+    | 5 | 0.005 | 100 | 1024 | 5 | 10 | 539027 | 198.14 / 198.37 | 1321.18 / 1320.12 | 590.51 / 591.88 | 539.81 / 543.27 | 4850 → 564 |
+    | 3 | 0.001 | 1000 | 4096 | 12 | 3 | 539027 | 8.34 / 8.25 | 7.88 / 7.92 | 7.61 / 7.83 | 3.88 / 3.92 | 401 → 147 |
+    | 3 | 0.001 | 1000 | 4096 | 3 | 6 | 539027 | 8.25 / 8.23 | 12.56 / 12.54 | 12.26 / 12.18 | 6.52 / 6.57 | 1011 → 634 |
+    | 5 | 0.005 | 100 | 1024 | 20 | 5 | 539027 | 197.48 / 198.78 | 722.08 / 721.55 | 280.53 / 280.88 | 283.64 / 283.69 | 1411 → 106 |
+    | 3 | 0.001 | 100 | 4096 | 3 | 6 | 840007 | 8.84 / 8.66 | 14.31 / 14.33 | 13.77 / 13.63 | 8.20 / 8.38 | 95 → 58 |
+    | 3 | 0.001 | 100 | 4096 | 12 | 3 | 840007 | 8.61 / 8.63 | 9.64 / 9.66 | 9.29 / 9.24 | 5.97 / 6.18 | 33 → 13 |
+    | 5 | 0.001 | 100 | 1024 | 5 | 10 | 840007 | 31.00 / 30.98 | 107.31 / 107.19 | 88.52 / 86.78 | 46.62 / 47.80 | 286 → 28 |
+    | 5 | 0.001 | 100 | 1024 | 20 | 5 | 840007 | 31.53 / 31.64 | 56.24 / 56.50 | 43.79 / 43.47 | 32.52 / 33.35 | 87 → 2 |
+    | 3 | 0.005 | 100 | 4096 | 3 | 6 | 840007 | 40.48 / 40.49 | 127.60 / 127.69 | 121.46 / 120.10 | 48.88 / 49.13 | 2073 → 1237 |
+    | 3 | 0.005 | 100 | 4096 | 12 | 3 | 840007 | 40.77 / 40.54 | 65.62 / 65.49 | 59.79 / 59.72 | 28.90 / 28.99 | 702 → 279 |
+    | 3 | 0.001 | 1000 | 1024 | 3 | 6 | 840007 | 8.23 / 8.16 | 12.75 / 12.76 | 12.43 / 12.44 | 6.72 / 6.75 | 255 → 176 |
+    | 3 | 0.001 | 1000 | 1024 | 12 | 3 | 840007 | 8.11 / 8.19 | 8.01 / 8.02 | 7.77 / 7.71 | 4.02 / 4.04 | 83 → 41 |
+
+    Flag reduced warm time by at least 3% in both orders in 9 of 12. First call varied.
+    Testing it as a separate follow-up to `decoder-input-safety`
+    `2afedb5ba39c24c4661b033edea89fc7dcf415b9`. Four focused cases, two first failed on
+    the original cutoff, four passed with flags and 118 native matching tests passed
+    with JIT off. Full checks of that follow-up remain open.
+  - Two test harness corrections. An incorrect CPU topology lookup stopped
+    the first safety build job after installation and before pytest. The corrected
+    rerun is executing tests. The same lookup is fixed for queued suites. Source
+    archives, accuracy code, seeds and rules are unchanged. Separately, the verifier
+    of the adaptive comparison expected grouping at the first interior window. It can
+    start later. Withholding that run and repeating with every window start recorded
+    in an untimed replay.
 - 2026-12-23 10:17 UTC, matching session, **SDIM-MATCH-038**. CODEX-3 timing follow-up to PLAN-018.
   Both experiments start from local `decoding-in-windows` at
   `64e5fd1511fdb45c544446aa9649e2028c8d4dc0`. Exclusive CPU nodes, one pinned core each,
