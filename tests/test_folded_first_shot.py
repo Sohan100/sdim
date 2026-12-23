@@ -27,6 +27,8 @@ def _every_loop(monkeypatch):
     monkeypatch.setattr(circuit_module, "_SMALL_CALLS", -1)
     monkeypatch.setattr(_folded_reference, "_MIN_OPERATIONS", 0)
     monkeypatch.setattr(_folded_reference, "_FOLD", 1)
+    monkeypatch.setattr(_folded_reference, "_PAYS", 0)
+    monkeypatch.setattr(_folded_reference, "_LOOKS", 64)
     monkeypatch.setattr(tableau_runner, "_MIN_WORK", 0)
     monkeypatch.setattr(tableau_runner, "_MIN_PER_SHOT", 0)
 
@@ -131,24 +133,27 @@ def _assert_same(first, second):
 @needs_jit
 @pytest.mark.parametrize("dimension", DIMENSIONS)
 @pytest.mark.parametrize("reset", [False, True])
-@pytest.mark.parametrize("rounds", [4, 5, 37])
+@pytest.mark.parametrize("rounds", [4, 5, 6, 37])
 def test_rounds_without_draws(dimension, reset, rounds, folded):
+    # Looked at from the first round without draws on, and a rule needs two rounds that are left.
+    ruled = rounds >= (5 if reset else 6)
     for calls in (1, 3):
         # Made anew: once the list of a circuit was read, those that share its instructions are read as lists.
         circuit = _code(dimension, rounds, reset)
         found = _everything(circuit, calls, rounds)
-        assert folded and all(folded)
+        assert folded and set(folded) == {ruled}
         _assert_same(found, _everything(_written_out(circuit), calls, rounds))
         folded.clear()
 
 
 @needs_jit
 @pytest.mark.parametrize("dimension", DIMENSIONS)
-def test_random_circuits(dimension, folded):
+@pytest.mark.parametrize("multiply", [False, True])
+def test_random_circuits(dimension, multiply, folded):
     for seed in range(60):
-        circuit = _random_circuit(random.Random(seed), dimension)
+        circuit = _random_circuit(random.Random(seed), dimension, multiply)
         _assert_same(_everything(circuit, 2, seed), _everything(_written_out(circuit), 2, seed))
-    assert True in folded and False in folded
+    assert True in folded and (False in folded or multiply and dimension > 2)
 
 
 @needs_jit
@@ -284,3 +289,44 @@ def test_minus_zero_is_the_first_record_in_every_round(q, nested, text):
     # Twice record 0 is 0 at q = 2.
     assert results[0].any() == (q != 2 or text not in ("2*rec[-0]", "rec[0] + rec[-0]"))
     assert np.array_equal(results[0], results[1]) and np.array_equal(results[0], results[2])
+
+
+@needs_jit
+@pytest.mark.parametrize("dimension, rounds, ruled", [(2, 200, False), (2, 60_000, True), (3, 20, False), (3, 5000, True)])
+def test_a_rule_is_looked_for_where_it_pays(dimension, rounds, ruled, folded, monkeypatch):
+    monkeypatch.undo()
+    monkeypatch.setattr(circuit_module, "_SMALL_CALLS", -1)
+    monkeypatch.setattr(_folded_reference, "_MIN_OPERATIONS", 0)
+    kinds = []
+    run = _folded_reference.drawn_shot
+    monkeypatch.setattr(_folded_reference, "drawn_shot", lambda *a: (kinds.append(run(*a)), kinds[-1])[1])
+    results = []
+    for listed in (False, True):
+        circuit = _code(dimension, rounds)
+        if listed:
+            circuit.operations
+        np.random.seed(3)
+        random.seed(4)
+        program = Program(circuit)
+        results.append((program.sample_detectors(2), random.getstate(), program.stabilizer_tableau))
+    assert [type(kind[2]) is _folded_reference._LateShot for kind in kinds] == [ruled]
+    assert all(np.array_equal(a, b) for a, b in zip(results[0][0], results[1][0]))
+    assert results[0][1] == results[1][1]
+    for name in ("x_block", "z_block", "phase_vector", "destab_x_block", "destab_z_block", "destab_phase_vector"):
+        assert np.array_equal(getattr(results[0][2], name), getattr(results[1][2], name))
+
+
+@needs_jit
+@pytest.mark.parametrize("dimension", [2, 3])
+def test_rounds_that_draw_are_run_once_and_not_looked_at(dimension, monkeypatch):
+    body = Circuit(2, dimension)
+    body.add_gate("H", 0)
+    body.add_gate("CNOT", 0, 1)
+    body.add_gate("M", [0, 1])
+    monkeypatch.setattr(_folded_reference._DrawnState, "canonical", None)
+    draws = []
+    choice = random.choice
+    monkeypatch.setattr(random, "choice", lambda x: (draws.append(1), choice(x))[1])
+    circuit = body * 3000
+    Program(circuit).sample_detectors(1)
+    assert len(draws) in (0, 3000)          # 0 where the bits come from random.getrandbits

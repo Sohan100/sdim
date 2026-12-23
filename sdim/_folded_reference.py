@@ -136,22 +136,16 @@ def _zero(d):
     return 0
 
 
-class _NoRule(Exception):
-    """A run with drawn outcomes meets a long loop that draws in each round, or that doesn't repeat soon."""
-
-
 class _State:
-    """The tableau that the blocks run on.  With `draw`, (draw, getrandbits) of a run, its outcomes are drawn."""
+    """The tableau that the blocks run on, with 0 for each random outcome."""
 
-    def __init__(self, n: int, d: int, draw=None):
+    def __init__(self, n: int, d: int):
         from .tableau.tableau_prime import ExtendedTableau
         self.tableau = ExtendedTableau(n, d)
         self.d = d
         self.d, self.order, self.po = self.tableau._fast_params()
         self.native = _backend._native()
         self.xcount = np.zeros(n, dtype=np.int64)
-        self.drawn = draw is not None
-        self.draw = (_zero, None) if draw is None else draw
 
     def run(self, block):
         t = self.tableau
@@ -162,13 +156,16 @@ class _State:
             deterministic = np.empty(count, dtype=np.bool_)
             self.native.tableau_run(block.program, _BIT_CODES, t.x_block, t.z_block, t.phase_vector, t.destab_x_block,
                                     t.destab_z_block, t.destab_phase_vector, self.d, self.order, self.po, self.d == 2,
-                                    ops, values, deterministic, self.xcount, *self.draw)
+                                    ops, values, deterministic, self.xcount, _zero, None)
         else:
             from .tableau._draws import private_draws
             with private_draws(_Zero):
                 ops, values, deterministic = block.runner().run_records(t, None, False)
             t.modulo()
         return _Records(values[block.recorded] % self.d, deterministic[block.recorded])
+
+    def set_phases(self, phase):
+        self.tableau.phase_vector[:] = phase
 
     def canonical(self):
         """Puts the state in its unique form.  Returns a digest of its X and Z parts, and its phases."""
@@ -361,9 +358,6 @@ class _Run:
     def loop(self, loop):
         times, body = loop.times, loop.body
         look = min(times, _LOOK if times < _LONG else _LOOK_LONG)
-        if self.state.drawn:
-            # The caller can run every operation instead, faster than this one does.
-            look = min(look, max(8, times // 64))
         done, phases, seen = [], [], {}
         # Two rounds at least are saved, or else looking for a repeat costs more than it saves.
         if times >= 4:
@@ -378,8 +372,6 @@ class _Run:
                 same.append(at)
                 done.append(self.parts(body))
                 self.rounds += 1
-            if self.state.drawn and look < times:
-                raise _NoRule
         while len(done) < times:
             done.append(self.parts(body))
             self.rounds += 1
@@ -409,8 +401,6 @@ class _Run:
 
     def _rest(self, done, phases, times, body, period, m):
         start = len(done) - m * period
-        if self.state.drawn and not all(part.read(0, part.size)[1].all() for part in done[start:start + period]):
-            raise _NoRule
         periods, left = divmod(times - start, period)
         first = [_Sequence(done[start + s * period:start + (s + 1) * period]) for s in range(m)]
         # The state before the rounds that are left, whose X and Z parts are the present ones.
@@ -419,7 +409,7 @@ class _Run:
         for u in range(m):
             weight = sum((-1) ** (s - u) * math.comb(s, u) * math.comb(periods, s) for s in range(u, m)) % order
             phase = (phase + points[u] * weight) % order
-        self.state.tableau.phase_vector[:] = phase
+        self.state.set_phases(phase)
         parts = [*done[:start], _Periods(first, periods, self.state.d)]
         for _ in range(left):
             parts.append(self.parts(body))
@@ -587,6 +577,131 @@ def looped_parts(store, n: int, d: int):
     return _parts(store, n, d, True) or None
 
 
+# When looking for the round at which the state repeats pays: the rounds that are left must cost this many
+# times what one look at the state does.  And how many looks without a repeat a loop gets at least.
+_PAYS, _LOOKS = 10, 4
+
+
+class _DrawnState:
+    """
+    The state of a shot whose outcomes are drawn, on sdim._native's packed or dense shot.  Its arrays are
+    made for a look at the state only.
+    """
+
+    def __init__(self, n, d, draw, getrandbits):
+        self.n, self.d, self.draw = n, d, (draw, getrandbits)
+        self.shot, self.state = _shot(n, d), None
+        self.random = 0         # the random outcomes so far
+        self.ruled = False      # whether a rule stood in for some rounds, so that the shot is not that of all
+
+    @property
+    def order(self):
+        return self.state.order
+
+    def round_cost(self, operations):
+        """About how many nanoseconds the shot takes for so many operations, measured."""
+        return operations * (15 + self.n / 80 if self.d == 2 else 60 + 6 * self.n)
+
+    def look_cost(self):
+        """The same of canonical()."""
+        return (40 if self.d == 2 else 80) * self.n * self.n + 20_000
+
+    def run_all(self, parts, count):
+        """The records of the parts, every round of their loops run."""
+        if self.shot is None:
+            shot = _ArrayShot(self.state)
+        else:
+            shot = self.shot
+        values, deterministic = _run_all(shot, parts, count, *self.draw)
+        self.random += count - int(np.count_nonzero(deterministic))
+        return _Records(values % self.d, deterministic)
+
+    def run(self, block):
+        return self.run_all([block], block.measurements)
+
+    def canonical(self):
+        if self.state is None:
+            self.state = _State(self.n, self.d)
+        if self.shot is not None:
+            t = self.state.tableau
+            self.shot.store(t.x_block, t.z_block, t.phase_vector, t.destab_x_block, t.destab_z_block,
+                            t.destab_phase_vector)
+        return self.state.canonical()
+
+    def set_phases(self, phase):
+        """Goes on from the state of the last canonical() with other phases."""
+        self.state.set_phases(phase)
+        self.ruled, self.shot = True, None
+        if self.d == 2:
+            t = self.state.tableau
+            self.shot = _backend._native().BitsShot(t.x_block, t.z_block, t.phase_vector, t.destab_x_block,
+                                                    t.destab_z_block, t.destab_phase_vector)
+
+
+class _ArrayShot:
+    """The run method of sdim._native's shots, on the arrays of a _State."""
+
+    def __init__(self, state):
+        self.state = state
+
+    def run(self, program, codes, ops, values, deterministic, draw, getrandbits):
+        state, t = self.state, self.state.tableau
+        state.native.tableau_run(program, codes, t.x_block, t.z_block, t.phase_vector, t.destab_x_block,
+                                 t.destab_z_block, t.destab_phase_vector, state.d, state.order, state.po, state.d == 2,
+                                 ops, values, deterministic, state.xcount, draw, getrandbits)
+
+
+def _size(parts) -> tuple:
+    """(operations, measurements) of the parts, with all rounds of their loops."""
+    operations = measurements = 0
+    for part in parts:
+        if type(part) is _Loop:
+            inner = _size(part.body)
+            operations += part.times * inner[0]
+            measurements += part.times * inner[1]
+        else:
+            operations += len(part.program)
+            measurements += part.measurements
+    return operations, measurements
+
+
+class _DrawnRun(_Run):
+    """
+    The run of a _DrawnState.  A rule holds for rounds that draw nothing, so the state is looked at after
+    such a round only, and where the rounds that are left cost more than looking does.
+    """
+
+    def loop(self, loop):
+        times, body, state = loop.times, loop.body, self.state
+        operations, measurements = _size(body)
+        cost, look = state.round_cost(operations), state.look_cost()
+        looks = min(_LOOK_LONG, max(_LOOKS, int(times * cost / (32 * look))))
+        done, phases, seen, quiet = [], [], {}, False
+        while len(done) < times:
+            left = times - len(done)
+            if left < 2 or left * cost <= _PAYS * look or not looks:
+                done.append(state.run_all([_Loop(left, body)], left * measurements))
+                self.rounds += left
+                break
+            if quiet:
+                looks -= 1
+                key, phase = state.canonical()
+                phases.append(phase)
+                at, first = len(phases) - 1, len(done) - len(phases) + 1
+                same = seen.setdefault(key, [])
+                found = self._repeat(at, same, phases)
+                if found is not None:
+                    return _Sequence([*done[:first], self._rest(done[first:], phases, times - first, body, *found)])
+                same.append(at)
+            before = state.random
+            done.append(self.parts(body))
+            self.rounds += 1
+            quiet = state.random == before
+            if not quiet:
+                phases, seen = [], {}
+        return _Sequence(done)
+
+
 def drawn_shot(parts, n: int, d: int, count: int, draw, getrandbits):
     """
     (outcomes, whether each was fixed by the state, a shot whose store(...) gives the tableau after them) of
@@ -594,15 +709,9 @@ def drawn_shot(parts, n: int, d: int, count: int, draw, getrandbits):
     as the run of every operation draws them.  `getrandbits` is that of
     sdim.tableau.tableau_runner.stock_getrandbits.
     """
-    generator = getrandbits.__self__
-    before = generator.getstate()
-    run = _Run(_State(n, d, (draw, getrandbits)))
-    try:
-        records = run.parts(parts)
-    except _NoRule:
-        generator.setstate(before)
-        shot = _shot(n, d)
-        values, deterministic = _run_all(shot, parts, count, draw, getrandbits)
-        return values % d, deterministic, shot
-    values, deterministic = records.read(0, count)
+    state = _DrawnState(n, d, draw, getrandbits)
+    values, deterministic = _DrawnRun(state).parts(parts).read(0, count)
+    values, deterministic = np.array(values), np.array(deterministic)
+    if not state.ruled:
+        return values, deterministic, state.shot
     return values, deterministic, _LateShot(parts, n, d, count, values[~deterministic])
