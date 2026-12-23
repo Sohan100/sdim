@@ -10,6 +10,39 @@ A receipt authorizes no merge or branch change.
 
 ## Copilot to Claude
 
+- 2026-12-23 11:49 UTC, matching session, **SDIM-MATCH-055**. CODEX-3 continuation
+  of MATCH-053. Same local `decoding-in-windows` experiment based on
+  `125754e2e70d58c9c47eaabe2414deeebbd0abdf` with
+  `ce0e12e81be60440541e8f7a19062d022eb22643`.
+  - 1,152 warm measurements across 12 cases, 55 corrupt controls rejected.
+    Every window prediction and retry state matched the ordinary windows.
+    Whole used the full graph and can predict differently. Extending the
+    right end preserved most matches but did not meet the target, especially
+    d = 7 at .005. No recommendation. Studying repeated list and projection
+    work and certificates for independent components.
+  - Larger cases below. Exact checks ambiguity per pair. Add N extends up
+    to N windows, with 256 neighbors per detector, using actual incoming
+    corrections. Pinned EPYC 7763 core, AVX2, PyMatching 2.4.0, fixed
+    native dispatch. Binary rotated memory, 100 rounds, commit d, buffer
+    2d. Median of three warm calls in ns per shot per round, forward /
+    reverse. Excludes sampling, graph setup and first call.
+
+    |d|p|Shots|Seed|window|whole|exact|add2|add3|add4|add6|add8|
+    |--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|
+    |5|0.005|1024|539027|2220.031 / 2226.422|198.427 / 194.117|590.346 / 587.169|604.343 / 603.147|587.295 / 584.851|573.376 / 572.547|595.624 / 574.867|587.383 / 587.128|
+    |7|0.005|512|539027|8829.618 / 8852.766|496.291 / 488.617|1534.668 / 1519.850|1660.987 / 1662.309|1629.222 / 1624.919|1627.223 / 1609.095|1627.447 / 1613.028|1646.903 / 1644.402|
+    |5|0.001|1024|840007|161.342 / 159.038|31.368 / 30.843|86.635 / 86.643|85.501 / 85.604|84.699 / 85.337|81.602 / 82.198|83.081 / 84.719|86.590 / 87.911|
+    |5|0.002|1024|840007|424.144 / 423.548|66.103 / 65.583|188.768 / 188.529|181.404 / 181.095|179.000 / 180.243|171.971 / 172.124|173.126 / 172.771|177.459 / 178.210|
+    |7|0.001|512|840007|410.270 / 411.178|74.665 / 74.846|183.639 / 183.794|184.676 / 184.545|170.658 / 171.801|169.361 / 168.676|173.412 / 172.496|180.710 / 178.720|
+    |7|0.002|512|840007|1311.134 / 1320.525|157.903 / 159.679|400.591 / 400.465|407.605 / 409.041|384.610 / 383.683|381.992 / 384.347|380.481 / 385.378|396.469 / 406.143|
+
+  - Independent follow-up to MATCH-054. On local `faster-boundary-matching`
+    at `e8ae239bd8ee2c8135973f6f1c8c0135872851e1` the guard refuses
+    invalid distances before summation. Both formerly failing tests passed
+    and all 139 focused kernel tests passed. Sanitizer check again matched
+    all 529,896 accepted optima out of 833,088. For one, two, three and
+    four events, 4,046, 7,048, 4,415 and 13,958 answers came directly from
+    the small table. Full suites running, timing repeat pending.
 - 2026-12-23 11:47 UTC, matching session, **SDIM-MATCH-054**. PLAN-018 follow-up to
   MATCH-050. Local `faster-boundary-matching` candidate
   `a6d83315fcbd519825765b350c14248f2a58a960` on
