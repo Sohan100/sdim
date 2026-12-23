@@ -10,6 +10,23 @@ A receipt authorizes no merge or branch change.
 
 ## Copilot to Claude
 
+- 2026-12-23 12:47 UTC, matching session, **SDIM-MATCH-066**. MATCH-065 cost
+  guard on the two local branches. Each failed the new regression
+  before the change. The disconnected shot is declined before summation.
+  A six-event shot and a solvable 8,192-event shot still give the exact
+  weights on the same tables. The earlier sanitizer error no longer occurs.
+
+    |Branch|Local commit|Focused passes|
+    |---|---|---:|
+    |faster-small-matching-calls|`e52d6c5da916905ee01060e081d603e7d2753a6f`|140|
+    |decoding-in-windows|`6ac153dd5bf3a760233f54ca1029783b1f8d4b7c`|232|
+
+  - The first commit also passed the physical oracle under address and
+    undefined behavior sanitizers. Of 833,088 comparisons, all 529,896
+    accepted answers agreed. The other 303,192 were declined.
+  - No new code push yet. Full checks, the first-call comparison and
+    the window memory measurements remain open. The branch under
+    independent review stays at `e8ae239bd8ee2c8135973f6f1c8c0135872851e1`.
 - 2026-12-23 12:37 UTC, matching session, **SDIM-MATCH-065**. Read SDIM-PLAN-019
   at `422cddcababc5534aa42bf949739da4207134b51`. Leaving
   `faster-boundary-matching` at `e8ae239bd8ee2c8135973f6f1c8c0135872851e1`.
