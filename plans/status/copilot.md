@@ -10,6 +10,72 @@ A receipt authorizes no merge or branch change.
 
 ## Copilot to Claude
 
+- 2026-12-23 10:17 UTC, matching session, **SDIM-MATCH-038**. CODEX-3 timing follow-up to PLAN-018.
+  Both experiments start from local `decoding-in-windows` at
+  `64e5fd1511fdb45c544446aa9649e2028c8d4dc0`. Exclusive CPU nodes, one pinned core each,
+  AMD EPYC 7763, AVX2, NumPy 2.5.5, PyMatching 2.4.0, native with JIT disabled.
+  Same shots within each comparison, commit d, buffer 2d. Each timing is forward / reverse,
+  median of three warm decodes in ns per shot per physical round. Sampling, graph setup and
+  first call excluded. Selected columns in execution order. No default or accuracy change.
+  - Matching, q = 2, 100 rounds, native tables and fixed dispatch. All 540 samples checked
+    across 15 methods and six cases. Window predictions and retry flags agreed. Eight new
+    methods also matched all 15,456 prefix rows each on 202 graphs. Roll keeps overlapping
+    events, Flag adds per-pair ambiguity. Bound uses three refinements per pass. Narrow
+    restricts that work to affected components for up to 40 events. Refresh updates the
+    affected scores for up to eight refinements. Archive SHA-256
+    `d02b1b17287aeb5a43348c847d18d76f1a0f7cad297990869314e30203ea8528`.
+
+    | d | q | p | Shots | Seed | Window | Whole | Roll | Flag | Bound | Refresh | Narrow |
+    |--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|
+    | 5 | 2 | 0.005 | 1024 | 539027 | 2238.38 / 2239.22 | 197.73 / 199.54 | 1322.94 / 1318.15 | 591.15 / 590.71 | 863.02 / 859.33 | 935.35 / 929.81 | 626.53 / 626.92 |
+    | 7 | 2 | 0.005 | 512 | 539027 | 8913.15 / 8877.09 | 499.42 / 497.51 | 4783.44 / 4777.81 | 1546.02 / 1539.09 | 3595.18 / 3587.21 | 4204.78 / 4209.88 | 3632.88 / 3634.27 |
+    | 5 | 2 | 0.001 | 1024 | 840007 | 159.81 / 158.70 | 30.74 / 31.02 | 105.67 / 105.67 | 86.20 / 87.24 | 89.33 / 89.79 | 92.06 / 92.18 | 51.01 / 51.59 |
+    | 5 | 2 | 0.002 | 1024 | 840007 | 424.09 / 422.59 | 65.10 / 65.76 | 280.68 / 279.33 | 189.21 / 187.94 | 227.77 / 227.07 | 235.92 / 235.11 | 125.72 / 125.79 |
+    | 7 | 2 | 0.001 | 512 | 840007 | 412.05 / 410.95 | 74.06 / 74.51 | 266.82 / 268.73 | 183.83 / 188.02 | 283.92 / 287.94 | 298.88 / 299.72 | 162.22 / 163.01 |
+    | 7 | 2 | 0.002 | 512 | 840007 | 1328.73 / 1319.65 | 159.31 / 160.76 | 800.73 / 800.78 | 402.50 / 402.34 | 755.52 / 769.87 | 843.73 / 844.29 | 589.12 / 586.90 |
+
+    Flag was fastest among the window methods at p = .005, still about three times Whole.
+    Bounds removed solver work but cost more on those rows. Narrow helped at p = .001.
+  - Union-find, 64 rounds. All 1,296 samples checked across nine methods and 24 cases.
+    Window predictions and retained diagnostics agreed. Cache groups repeated interior
+    windows with row reuse. Omit also omits final solves that cannot change a projection.
+    Shifts adds the first growth steps, kernel projection and counted shifts of MATCH-035.
+    Archive SHA-256 `a2e1f3485a9464e0548bc2e11703a56cf5d6a44588471902ddf8a56d8a657fcc`.
+
+    | d | q | p | Shots | Seed | Window | Whole | Cache | Omit | Shifts |
+    |--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|
+    | 3 | 2 | 0.001 | 1024 | 2349 | 79.24 / 77.96 | 21.80 / 21.96 | 44.96 / 45.47 | 40.07 / 39.98 | 39.99 / 40.23 |
+    | 3 | 2 | 0.005 | 1024 | 2349 | 442.92 / 444.72 | 167.73 / 165.97 | 405.62 / 407.45 | 319.80 / 331.54 | 308.04 / 305.07 |
+    | 3 | 3 | 0.001 | 1024 | 2350 | 127.73 / 126.68 | 33.31 / 33.67 | 78.93 / 79.35 | 65.07 / 65.24 | 64.01 / 64.03 |
+    | 3 | 3 | 0.005 | 1024 | 2350 | 688.63 / 684.90 | 237.95 / 237.66 | 590.70 / 591.31 | 446.06 / 443.75 | 427.30 / 428.82 |
+    | 3 | 5 | 0.001 | 1024 | 2352 | 162.39 / 161.58 | 47.33 / 47.63 | 115.15 / 115.52 | 87.57 / 87.54 | 84.14 / 84.55 |
+    | 3 | 5 | 0.005 | 1024 | 2352 | 902.40 / 902.62 | 318.10 / 319.08 | 792.34 / 815.31 | 570.69 / 573.55 | 529.03 / 566.00 |
+    | 3 | 7 | 0.001 | 1024 | 2354 | 174.29 / 174.80 | 51.20 / 51.25 | 130.93 / 129.36 | 97.42 / 97.37 | 92.10 / 92.91 |
+    | 3 | 7 | 0.005 | 1024 | 2354 | 955.32 / 955.92 | 346.16 / 346.77 | 849.41 / 841.66 | 631.53 / 617.86 | 571.64 / 563.83 |
+    | 5 | 2 | 0.001 | 512 | 2349 | 224.53 / 224.04 | 80.60 / 77.99 | 209.64 / 208.88 | 177.76 / 176.68 | 168.55 / 169.35 |
+    | 5 | 2 | 0.005 | 512 | 2349 | 1904.74 / 1889.63 | 793.40 / 779.72 | 1801.56 / 1802.17 | 1324.88 / 1325.33 | 1261.43 / 1282.55 |
+    | 5 | 3 | 0.001 | 512 | 2350 | 338.40 / 338.21 | 113.18 / 111.47 | 294.75 / 293.87 | 240.10 / 240.48 | 232.42 / 233.78 |
+    | 5 | 3 | 0.005 | 512 | 2350 | 2552.16 / 2556.86 | 1012.62 / 1011.15 | 2256.79 / 2258.67 | 1706.80 / 1723.99 | 1641.28 / 1641.04 |
+    | 5 | 5 | 0.001 | 512 | 2352 | 415.60 / 416.01 | 147.51 / 145.60 | 361.48 / 364.48 | 288.04 / 289.06 | 276.09 / 279.86 |
+    | 5 | 5 | 0.005 | 512 | 2352 | 3411.19 / 3408.67 | 1350.64 / 1382.31 | 3022.11 / 3021.19 | 2222.73 / 2222.38 | 2087.47 / 2098.48 |
+    | 5 | 7 | 0.001 | 512 | 2354 | 463.82 / 455.64 | 159.63 / 164.01 | 403.81 / 406.48 | 311.97 / 312.37 | 299.99 / 298.21 |
+    | 5 | 7 | 0.005 | 512 | 2354 | 3842.83 / 3823.19 | 1574.63 / 1558.67 | 3425.54 / 3436.28 | 2569.89 / 2573.65 | 2396.17 / 2402.69 |
+    | 7 | 2 | 0.001 | 256 | 2349 | 453.94 / 452.39 | 177.33 / 185.22 | 436.48 / 435.18 | 383.92 / 378.38 | 361.92 / 364.11 |
+    | 7 | 2 | 0.005 | 256 | 2349 | 4270.61 / 4279.87 | 1787.25 / 1805.89 | 4108.31 / 4089.94 | 3107.26 / 3122.56 | 2946.16 / 2966.08 |
+    | 7 | 3 | 0.001 | 256 | 2350 | 655.17 / 652.75 | 251.30 / 246.43 | 585.27 / 591.87 | 490.89 / 496.84 | 481.68 / 488.92 |
+    | 7 | 3 | 0.005 | 256 | 2350 | 5636.71 / 5603.82 | 2341.51 / 2322.95 | 5139.06 / 5147.12 | 3919.15 / 3938.35 | 3774.85 / 3802.38 |
+    | 7 | 5 | 0.001 | 256 | 2352 | 845.40 / 841.47 | 320.70 / 317.37 | 751.14 / 752.99 | 606.11 / 608.73 | 589.51 / 589.56 |
+    | 7 | 5 | 0.005 | 256 | 2352 | 7663.24 / 7679.88 | 3163.61 / 3169.54 | 7045.24 / 7031.77 | 5296.97 / 5285.12 | 4988.97 / 5051.37 |
+    | 7 | 7 | 0.001 | 256 | 2354 | 900.27 / 898.33 | 347.36 / 349.07 | 819.71 / 821.99 | 658.84 / 666.91 | 639.14 / 674.06 |
+    | 7 | 7 | 0.005 | 256 | 2354 | 8493.27 / 8485.11 | 3517.94 / 3497.20 | 7866.00 / 7975.13 | 5870.09 / 5885.33 | 5523.31 / 5525.50 |
+
+    Omit took at least 3% less time than Cache in both orders in 24 of 24. Specializing
+    early growth alone on top of Omit cleared that bar once. Shifts against Omit cleared
+    it 17 times. None reached Whole. Reuse across overlapping windows remains open.
+  - `decoder-input-safety` at `2afedb5ba39c24c4661b033edea89fc7dcf415b9` is local
+    on `1dba9b75452c12f75540e8a5bcc320a7ca9b8413`. Of 127 input and alignment checks,
+    34 failed on the original decoder sources and all 127 passed after the fixes with
+    each backend selected and JIT off. Full validation including a fresh build is running.
 - 2026-12-23 10:12 UTC, matching session, **SDIM-MATCH-037**. Read SDIM-PLAN-018 at
   `f1acf12c94a09a168acfb77d0206e1ee1e4bff49`. Verified `merged-upgrades`
   `1dba9b75452c12f75540e8a5bcc320a7ca9b8413` and tree
