@@ -399,6 +399,22 @@ def _later_records(op, records: int):
     return CircuitInstruction(op.gate_data, op.gate_name, op.qudit_index, op.target_index, params=moved)
 
 
+def _declares_expectations(circuit) -> bool:
+    """Whether the circuit has a `PAULI_EXPECTATION`, read from the store of its operations while it has one."""
+    store = circuit.__dict__.get("operations")
+    if type(store) is not _OperationStore:
+        return any(op.name == "PAULI_EXPECTATION" for op in circuit.operations)
+    # Plain loops: the line models ask this about every circuit, and small ones take some 100 us in all.
+    for head in store.heads:
+        if head[2] == "PAULI_EXPECTATION":
+            return True
+    if store.pending or store.odd:
+        for call in (*store.pending, *store.odd.values()):
+            if call[7] == "PAULI_EXPECTATION":
+                return True
+    return False
+
+
 def _own_operations(circuit) -> list:
     """
     The instructions of the circuit, to put into one with more qudits. A negative index counts back

@@ -225,9 +225,9 @@ def _analyze(args) -> None:
                             f"has q = {circuit.dimension}. Use --format dem or qxdem")
     try:
         if args.format == "qxdem":
-            from ._magic_columns import declares_expectations
+            from .circuit import _declares_expectations
 
-            if not args.no_expectations and declares_expectations(circuit):
+            if not args.no_expectations and _declares_expectations(circuit):
                 raise ValueError("a qxdem file has no PAULI_EXPECTATION columns, and this circuit declares some. "
                                  "Pass --no-expectations to write it without them")
             if _has_magic(circuit):

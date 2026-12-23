@@ -24,7 +24,7 @@ from typing import NamedTuple
 
 import numpy as np
 
-from .circuit import Circuit, _OperationStore, _own_operations
+from .circuit import Circuit, _own_operations
 from .magic import MagicCircuitError, _analyze, _build_model
 
 __all__ = ["DemWarning"]
@@ -48,15 +48,6 @@ class Columns(NamedTuple):
     columns: list
     dropped: list
     empty: list
-
-
-def declares_expectations(circuit: Circuit) -> bool:
-    """Whether the circuit has a `PAULI_EXPECTATION`, read from the store of its operations while it has one."""
-    store = circuit.__dict__.get("operations")
-    if type(store) is _OperationStore:
-        return (any(head[2] == "PAULI_EXPECTATION" for head in store.heads)
-                or any(call[7] == "PAULI_EXPECTATION" for call in (*store.pending, *store.odd.values())))
-    return any(op.name == "PAULI_EXPECTATION" for op in circuit.operations)
 
 
 def _missing_frame(circuit: Circuit, declaration, analysis) -> dict | None:

@@ -1331,13 +1331,14 @@ def _model_of(source, expectations: bool = True, found: list | None = None):
     With `expectations`, the `PAULI_EXPECTATION` declarations of a circuit are columns of the model, and
     `found` gets the `Columns` that hold them.
     """
-    from .circuit import Circuit
+    from .circuit import Circuit, _declares_expectations
 
     if isinstance(source, Circuit):
         from . import magic
-        from ._magic_columns import declares_expectations, expectation_columns
 
-        if expectations and declares_expectations(source):
+        if expectations and _declares_expectations(source):
+            from ._magic_columns import expectation_columns
+
             columns = expectation_columns(source)
             if found is not None:
                 found.append(columns)
@@ -1472,6 +1473,8 @@ def _attach_absorbed(form: LineForm, model, circuit) -> None:
 
 def _attach_columns(form: LineForm, found: list) -> None:
     """Puts the columns of the `PAULI_EXPECTATION` declarations on the form, with a warning for those left out."""
+    if not found:
+        return
     from ._magic_columns import warn_dropped
 
     for columns in found:
@@ -1546,8 +1549,7 @@ def detector_error_model_text(source, *, clifford_cutoff=2, erasure: bool = Fals
     if format == "stim" and (require_canonical or provenance):
         raise ValueError('require_canonical=True and provenance=True are format="xdem" options')
     if format == "xdem":
-        from .circuit import Circuit
-        from ._magic_columns import declares_expectations
+        from .circuit import Circuit, _declares_expectations
         from ._magic_xdem import provenance_text, xdem_from_circuit
 
         if not isinstance(source, Circuit):
@@ -1559,7 +1561,7 @@ def detector_error_model_text(source, *, clifford_cutoff=2, erasure: bool = Fals
                 raise ValueError('erasure=True is not an option of an extended xdem file (an xdem line is a fault)')
             if clifford_cutoff != 2:
                 raise ValueError("clifford_cutoff is not an option of an extended xdem file: nothing is cut")
-            if include_expectations and declares_expectations(source):
+            if include_expectations and _declares_expectations(source):
                 raise ValueError("an extended xdem file has no PAULI_EXPECTATION columns, and this circuit declares some. "
                                  "Pass include_expectations=False to write it without them")
             return xdem.to_text() + (provenance_text(prov) if prov else "")
