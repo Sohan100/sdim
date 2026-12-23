@@ -5282,13 +5282,13 @@ class MagicSampler:
         def blocks(first, rows_det, rows_obs, bit_packed=False):
             if walk is not None:
                 n = len(rows_det) // _SAMPLE_CHUNK
-                draw_walk(walk, a.cost, self._stream.states(first, n), rows_det, rows_obs, threads)
+                draw_walk(walk, self._draw_cost(), self._stream.states(first, n), rows_det, rows_obs, threads)
                 return first + n, None
             if not fired:
                 plan = self._lane_plan(first * _SAMPLE_CHUNK + len(rows_det))
                 if plan is not None:
                     n = len(rows_det) // _SAMPLE_CHUNK
-                    draw_lanes(plan, a.cost, self._stream.states(first, n), rows_det, rows_obs, threads,
+                    draw_lanes(plan, self._draw_cost(), self._stream.states(first, n), rows_det, rows_obs, threads,
                                self._num_detectors if bit_packed else -1)
                     return first + n, None
             if fired:
@@ -5353,6 +5353,19 @@ class MagicSampler:
         """Whether `_draw` makes these shots with `_draw_in_pieces`: one thread draws them."""
         return (threads is None and self._has_mechanisms
                 and _sample_threads(-(-shots // _SAMPLE_CHUNK), shots, self._arrays.cost) <= 1)
+
+    def _draw_cost(self) -> float:
+        """
+        The work of a shot in C++ in the units of `_arrays.cost`, which decides whether threads start.
+
+        At q = 2 the C++ walks keep the law of a rotation, so a shot takes 40 to 120 ns per fault candidate however
+        much its rotations touch. Starting threads pays from about 25,000 candidates on.
+        """
+        a = self._arrays
+        if self._dimension != 2:
+            return a.cost
+        bin_ptr, bin_pmax = a.bins[:2]
+        return 8.0 * (float(np.dot(bin_pmax, np.diff(bin_ptr))) + len(a.bins[5]))
 
     def _draw_in_pieces(self, first: int, det, obs, bits) -> int:
         """
@@ -5485,7 +5498,7 @@ class MagicSampler:
                 first = self._next_block
                 shape = whole, self._num_detectors, self._num_observables
                 if walk is not None:
-                    middle = draw_walk_kept(walk, self._arrays.cost, self._stream.states(first, whole), mask, shape,
+                    middle = draw_walk_kept(walk, self._draw_cost(), self._stream.states(first, whole), mask, shape,
                                            self._dtype, threads)
                     inner = len(middle[0])
                 elif isinstance(plan, np.ndarray):
@@ -5494,7 +5507,7 @@ class MagicSampler:
                     inner = len(middle[0])
                 else:
                     middle = None
-                    inner, at, rows = draw_kept(plan, self._arrays.cost, self._stream.states(first, whole), whole,
+                    inner, at, rows = draw_kept(plan, self._draw_cost() / 2, self._stream.states(first, whole), whole,
                                                 threads)
                 self._next_block = first + whole
                 left = shots - whole * _SAMPLE_CHUNK - (_SAMPLE_CHUNK - used)
