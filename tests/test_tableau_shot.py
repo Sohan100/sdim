@@ -223,6 +223,30 @@ def test_the_generator_is_found_with_and_without_the_extension(monkeypatch):
         assert found() is (choice.__self__ if want else None)
 
 
+@pytest.mark.parametrize("q", DIMENSIONS)
+def test_a_row_without_a_program_is_the_row_of_a_program(q):
+    for case in range(12):
+        make = lambda: random_circuit(q, case, case % 6 + 3)  # noqa: E731
+        random.seed(case)
+        want = Program(make()).sample_measurements(1, method="tableau")
+        after = random.getstate()
+        random.seed(case)
+        got = program._sample_row(make())
+        assert random.getstate() == after
+        same_row = got.dtype == want.dtype and got.shape == want.shape and got.tobytes() == want.tobytes()
+        assert same_row and got.flags.writeable
+        assert program._sample_row(make(), case).tobytes() == want.tobytes()
+        assert random.getstate() == after
+    noisy, t, empty = Circuit(2, q), Circuit(2, q), Circuit(2, q)
+    noisy.add_gate("N1", 0, prob=0.5, noise_channel="d")
+    noisy.add_gate("M", 0)
+    t.add_gate("T", 0)
+    t.add_gate("M", 0)
+    for circuit in (noisy, t, empty):
+        assert program._sample_row(circuit, 1) is None
+    assert random.getstate() == after
+
+
 def test_a_shot_reads_the_operations_that_are_kept():
     c = Circuit(3, 2)
     c.add_gate("H", [0, 1])

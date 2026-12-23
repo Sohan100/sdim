@@ -4861,6 +4861,34 @@ def _circuit_lock(circuit):
     return _run_lock_of(circuit) if isinstance(circuit, Circuit) else _NO_LOCK
 
 
+def _sample_row(circuit, seed=None):
+    """
+    The row of `Program(circuit).sample_measurements(1, method="tableau")` for a noiseless circuit, without a
+    Program: no tableau, no measurement_results and no state are kept. Private, to measure what they cost.
+
+    The outcomes are drawn from Python's `random`, or, with a seed, from a `random.Random(seed)` of the call, which
+    gives the row that `random.seed(seed)` before the call gives. None, with nothing drawn, for a circuit whose
+    shot does not run from its arrays (see tableau_runner.flat_shot), such as one with noise or T gates.
+    """
+    native, store = _backend._native(), _open_store(circuit)
+    if native is None or store is None:
+        return None
+    runner = _sdim_module("tableau.tableau_runner")
+    n, d = circuit.num_qudits, circuit.dimension
+    if (type(n) is not int or type(d) is not int or n < 1 or not (d == 2 or isprime(d)) or not runner.JIT_ENABLED
+            or not runner.columns_run(n, d)):
+        return None
+    bits = random.Random(seed).getrandbits if seed is not None else runner.stock_getrandbits(runner.measurement_outcome)
+    if bits is None:
+        return None
+    with store:
+        if store.pending:
+            store._packed()
+        records = native.flat_store_shot(store, store._derived, n, d, _records_needed_cached, True, bits,
+                                         _backend.native_isa())
+    return None if records is None else records.row()
+
+
 @contextlib.contextmanager
 def _multiple_circuit_locks(circuits):
     # Two Programs may run the same circuits in opposite orders.
