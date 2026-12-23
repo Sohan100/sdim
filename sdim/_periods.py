@@ -71,9 +71,10 @@ _DEPTH = 8              # loops inside loops
 _FRACTION = 8            # a loop must also leave out this part of the rows around it
 # Below this many rows nothing is searched, since keeping a loop could not pay.  A folded error model
 # takes the same time for any number of rounds: 0.14 to 0.5 ms in C++ (repetition d = 9, surface d = 3
-# and 5) and 3 to 27 ms as a Python prototype.  Written out, a row takes about 0.3 us without
-# sdim._native.  The limit is the same with and without it, so that both find the same loops.
-_MIN_ROWS = 10000
+# and 5) and 3 to 27 ms as a Python prototype.  The model of 1,000 rows written out takes 0.2 to 0.4 ms
+# natively.  The limit is the same with and without sdim._native, so that both find the same loops.
+# Without it the search of 1,000 rows with no loop costs up to about 13 % of the error model.
+_MIN_ROWS = 1000
 
 
 def _value_key(value, arrays: dict):
@@ -165,8 +166,9 @@ class _Rows:
         window = min(need // 2, _LOOK)
         if not window:
             return False
-        for at in range(a, b, need - window + 1):
-            for row in range(at, min(at + window, b)):
+        # The last window ends by b: a later start is past the one that the last `need` rows need.
+        for at in range(a, b - window + 1, need - window + 1):
+            for row in range(at, at + window):
                 params = self.noise(row)
                 if not params:
                     continue
@@ -628,7 +630,7 @@ def find_periods(circuit, min_saved: int = 8, min_rows: int | None = None) -> tu
         circuit (Circuit): The circuit, which is not changed.
         min_saved (int): The fewest rows a loop must leave out, length * (count - 1).  In a long
             circuit a loop must also leave out an eighth of the rows around it.
-        min_rows (int, optional): A circuit of fewer rows is not searched. Defaults to 10,000.
+        min_rows (int, optional): A circuit of fewer rows is not searched. Defaults to 1,000.
 
     Returns:
         tuple: Periods in order of their start, not overlapping (see the module docstring for the

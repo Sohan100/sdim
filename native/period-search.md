@@ -6,8 +6,8 @@ there can be a loop at all. Only the Python search reports loops. It compares ev
 does, so a loop it returns is right.
 
 A LOGICAL_OBSERVABLE is never in a loop body. The search finds the same loops with and without
-`sdim._native`. Circuits below 10,000 rows aren't searched. Without the module a folded error model
-takes about as long as the written-out one there.
+`sdim._native`. Circuits below 1,000 rows aren't searched, since a folded error model takes about as
+long as the written-out one there.
 
 ## Time where a circuit has no loop
 
@@ -19,7 +19,7 @@ detectors, surface codes with extra random gates, and surface codes where every 
 differs) took 0.9 to 4.5 %, apart from one. A random circuit with detectors and 100,000 rows took
 6.1 %.
 
-Without `sdim._native`, on 10,000 to 324,000 rows:
+Without `sdim._native`, 20 circuits from 1,000 to 13,000 rows took 5.3 to 11.3 %. Larger ones took:
 
 | Circuit | Rows | Search | Error model | Share |
 |---|---|---|---|---|
