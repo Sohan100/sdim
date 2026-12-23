@@ -23,6 +23,9 @@
 // The shots of a block (sdim.dem._SAMPLE_CHUNK).
 constexpr int64_t kKeptChunk = 256;
 
+// Takes the last product of a hash. A table reads the low bits of what this returns, and they depend on the whole key.
+inline uint64_t spread(uint64_t h) { return (h ^ h >> 32) * 0x9e3779b97f4a7c15ull >> 32; }
+
 // The most bins. A lane keeps the least key of bins 8 .. 15 until one of them is read, since few models have
 // more than 8 bins with many candidates.
 constexpr int kKeptBins = 16;
@@ -183,7 +186,7 @@ struct Turn {
         uint64_t h = 0;
         for (int w = 0; w < 4; ++w)
             h = (std::rotl(h, 29) ^ v.value[w] ^ std::rotl(v.touched[w], 23)) * 0x9e3779b97f4a7c15ull;
-        return (h ^ h >> 32) * 0x9e3779b97f4a7c15ull >> 32;  // so that the low bits depend on the whole key
+        return spread(h);
     }
 };
 
@@ -464,7 +467,7 @@ struct OddMap {
 
     static uint64_t hash(const uint64_t* odd) {
         const uint64_t h = (odd[0] ^ std::rotl(odd[1] * 0xBF58476D1CE4E5B9ull, 31)) * 0x9E3779B97F4A7C15ull;
-        return (h ^ h >> 32) * 0x9e3779b97f4a7c15ull >> 32;  // so that the low bits depend on the whole key
+        return spread(h);
     }
 };
 

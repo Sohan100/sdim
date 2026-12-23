@@ -50,6 +50,52 @@ inline bool splits(I64Span first, std::size_t n, std::size_t size) {
     return true;
 }
 
+// The mechanisms of a sdim._model_store.ModelStore: its columns (probability, first, offset, target,
+// coefficient), which are read-only and which the caller keeps alive.
+struct ModelColumnsView {
+    const double* probability = nullptr;
+    const int64_t *first = nullptr, *offset = nullptr, *target = nullptr, *coefficient = nullptr;
+    std::size_t n_mech = 0;
+
+    // False for anything but five arrays that fit together.
+    bool read(PyObject* columns) {
+        if (!PyTuple_CheckExact(columns) || PyTuple_GET_SIZE(columns) != 5) return false;
+        const void* data[5];
+        std::size_t n[5];
+        for (Py_ssize_t k = 0; k < 5; ++k) {
+            // The buffer protocol, which costs a fraction of a cast to nb::ndarray.
+            Py_buffer view;
+            if (PyObject_GetBuffer(PyTuple_GET_ITEM(columns, k), &view, PyBUF_C_CONTIGUOUS | PyBUF_FORMAT) != 0) {
+                PyErr_Clear();
+                return false;
+            }
+            const char kind = view.format != nullptr && view.format[0] != 0 && view.format[1] == 0 ? view.format[0] : 0;
+            const bool good = view.ndim == 1 && view.itemsize == 8 && (k == 0 ? kind == 'd' : kind == 'l' || kind == 'q') &&
+                              reinterpret_cast<uintptr_t>(view.buf) % alignof(int64_t) == 0;
+            data[k] = view.buf;
+            n[k] = static_cast<std::size_t>(view.len) / 8;
+            PyBuffer_Release(&view);
+            if (!good) return false;
+        }
+        n_mech = n[0];
+        probability = static_cast<const double*>(data[0]);
+        first = static_cast<const int64_t*>(data[1]);
+        offset = static_cast<const int64_t*>(data[2]);
+        target = static_cast<const int64_t*>(data[3]);
+        coefficient = static_cast<const int64_t*>(data[4]);
+        return n[3] == n[4] && n[2] > 0 && splits(first, n[1], n_mech, n[2] - 1) &&
+               splits(offset, n[2], n[2] - 1, n[3]);
+    }
+
+    // Whether the `count` numbers at `ptr` split `size` things into n ranges.
+    static bool splits(const int64_t* ptr, std::size_t count, std::size_t n, std::size_t size) {
+        if (count != n + 1 || ptr[0] != 0 || ptr[n] != static_cast<int64_t>(size)) return false;
+        for (std::size_t i = 0; i < n; ++i)
+            if (ptr[i + 1] < ptr[i]) return false;
+        return true;
+    }
+};
+
 // The sources of a ModelStore (see sdim._model_store.ModelSources): text k is the gates first[k] ..
 // first[k + 1] - 1 joined with "+", or, without names, those bytes of a UTF-8 text. Mechanism i
 // joins the texts of its picks with "+", and without picks it has text i.

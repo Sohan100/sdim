@@ -91,9 +91,13 @@ bool sysctl_flag(const char* name) {
 
 X86Words read_x86() {
     X86Words w;
-    w.max_leaf = cpuid(0, 0).a;
+    const Regs l0 = cpuid(0, 0);
+    w.max_leaf = l0.a;
+    // EBX of "AuthenticAMD" and "HygonGenuine".
+    w.amd = l0.b == 0x68747541u || l0.b == 0x6F677948u;
     if (w.max_leaf >= 1) {
         Regs l1 = cpuid(1, 0);
+        w.leaf1_eax = l1.a;
         w.leaf1_ecx = l1.c;
         w.leaf1_edx = l1.d;
         if ((l1.c >> 27) & 1) w.xcr0 = xcr0();   // XGETBV faults unless the OS set OSXSAVE
@@ -114,7 +118,8 @@ struct X86Features {
 
 // Each set needs every feature that GCC and Clang enable for its kernels' target attributes:
 // "avx2" also enables SSE3, SSSE3, SSE4.1, SSE4.2 and POPCNT (GCC), "avx512f" also FMA and F16C
-// (Clang), and the AVX-512 walk of dem_walk.cpp names BMI1, BMI2 and LZCNT as well.
+// (Clang), and the AVX-512 walk of dem_walk.cpp names BMI1, BMI2 and LZCNT as well. The avx2 set does
+// not ask for those three: a kernel that names them for AVX2 picks itself with x86_bmi_kernel.
 X86Features decide_x86(const X86Words& w) {
     X86Features f;
     if (w.max_leaf < 1) {
@@ -143,12 +148,30 @@ X86Features decide_x86(const X86Words& w) {
 
 }  // namespace
 
+bool x86_fast_pext(const X86Words& w) {
+    if (w.max_leaf < 7 || w.max_ext_leaf < 0x80000001u) return false;
+    const bool bmi1 = (w.leaf7_ebx >> 3) & 1, bmi2 = (w.leaf7_ebx >> 8) & 1, lzcnt = (w.ext1_ecx >> 5) & 1;
+    if (!bmi1 || !bmi2 || !lzcnt) return false;
+    std::uint32_t family = (w.leaf1_eax >> 8) & 0xF;
+    if (family == 0xF) family += (w.leaf1_eax >> 20) & 0xFF;
+    return !w.amd || family >= 0x19;
+}
+
+bool has_fast_pext() {
+#if SDIM_X86_64
+    static const bool fast = x86_fast_pext(read_x86());
+    return fast;
+#else
+    return false;
+#endif
+}
+
 bool isa_supported(Isa isa) {
     if (isa == Isa::scalar) {
         return true;
     }
 #if SDIM_X86_64
-    static const X86Features f = decide_x86(read_x86());
+    static const X86Features f = decide_x86(x86_words());
     switch (isa) {
         case Isa::sse2: return f.sse2;
         case Isa::avx2: return f.avx2;
@@ -160,6 +183,23 @@ bool isa_supported(Isa isa) {
 #else
     return false;
 #endif
+}
+
+const X86Words& x86_words() {
+#if SDIM_X86_64
+    static const X86Words words = read_x86();
+#else
+    static const X86Words words;
+#endif
+    return words;
+}
+
+Isa x86_bmi_kernel(std::string_view isa, const X86Words& w) {
+    const X86Features f = decide_x86(w);
+    if (isa == "avx512" && f.avx512) return Isa::avx512;
+    const bool bmi = ((w.leaf7_ebx >> 3) & 1) && ((w.leaf7_ebx >> 8) & 1);
+    const bool lzcnt = w.max_ext_leaf >= 0x80000001u && ((w.ext1_ecx >> 5) & 1);
+    return (isa == "avx2" || isa == "avx512") && f.avx2 && bmi && lzcnt ? Isa::avx2 : Isa::scalar;
 }
 
 std::vector<Isa> x86_isas(const X86Words& w) {

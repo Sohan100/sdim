@@ -4,7 +4,7 @@ import operator
 import os
 import re
 import reprlib
-import sys
+import sys as _sys
 from typing import Optional
 
 
@@ -22,7 +22,7 @@ def _dataclass_repr(qualname: str, names: tuple):
     return reprlib.recursive_repr()(__repr__)
 
 
-if sys.version_info >= (3, 13):
+if _sys.version_info >= (3, 13):
     def _dataclass_eq(qualname: str, names: tuple):
         """The __eq__ of @dataclass from Python 3.13: self is other, else self.f == other.f and ... in order."""
         def __eq__(self, other):

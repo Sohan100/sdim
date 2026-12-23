@@ -9,6 +9,8 @@
 // 2 or 4 bytes otherwise. The kernel is the same for all of them.
 #include "circuit_store.hpp"
 #include "cpu.hpp"
+#include "frame_counts.hpp"
+#include "frame_small.hpp"
 #include "numpy_out.hpp"
 #include "poisson_rows.hpp"
 #include "scratch_lease.hpp"
@@ -71,10 +73,10 @@ inline uint64_t mix(uint64_t z) {
 struct alignas(64) Lanes {
     uint64_t s[4][kLanes];
 
-    void seed(uint64_t start, uint64_t gamma, uint64_t pair) {
+    SDIM_FF_INLINE void seed(uint64_t start, uint64_t gamma, uint64_t pair) {
         const uint64_t first = (uint64_t{5} << 61) + 32 * pair;     // the stream D = 1
-        for (int lane = 0; lane < kLanes; ++lane) {
-            for (int k = 0; k < 4; ++k) {
+        for (int k = 0; k < 4; ++k) {
+            for (int lane = 0; lane < kLanes; ++lane) {
                 s[k][lane] = mix(start + (first + static_cast<uint64_t>(4 * lane + k + 1)) * gamma);
             }
         }
@@ -117,6 +119,29 @@ struct alignas(64) Lanes {
     }
 #endif
 };
+
+// The candidates of a group whose shot, a 16-bit field & mask, is one of from .. from + count - 1: candidate 8 b + k has field b
+// of word k, and bit 8 b + k of the result. A wanted range that begins before the tile has a `from` below 0, modulo 2**64.
+SDIM_FF_INLINE uint32_t wanted(const uint64_t* words, uint64_t mask, uint64_t from, uint64_t count) {
+#if defined(__GNUC__) || defined(__clang__)
+    typedef uint64_t Eight __attribute__((vector_size(64)));
+    Eight w, found = {};
+    std::memcpy(&w, words, sizeof w);
+    Eight bit = {1, 2, 4, 8, 16, 32, 64, 128};
+    for (int b = 0; b < kBatches; ++b, bit <<= 8) {
+        found |= reinterpret_cast<Eight>(((w >> (16 * b)) & mask) - from < count) & bit;
+    }
+    uint64_t all = 0;
+    for (int k = 0; k < kLanes; ++k) all |= found[k];
+    return static_cast<uint32_t>(all);
+#else
+    uint32_t all = 0;
+    for (int i = 0; i < kBatches * kLanes; ++i) {
+        all |= static_cast<uint32_t>((words[i & 7] >> (16 * (i >> 3)) & mask) - from < count) << i;
+    }
+    return all;
+#endif
+}
 
 // --------------------------------------------------------------------------
 // Rows of W words of 64 shots each. `Unit` is what a row is made of, and kUnits their number for 64 shots.
@@ -498,10 +523,21 @@ bool read_sum(const char* p, const char* end, int64_t q, const std::vector<int32
 // the same order, and to compare a text is several times as fast as to read it.
 class Texts {
 public:
-    // For about this many texts.
-    explicit Texts(int64_t texts) {
-        while (slot_bits_ < 12 && int64_t{1} << slot_bits_ < 2 * texts) ++slot_bits_;
-        slots_.assign(size_t{1} << slot_bits_, -1);
+    // Before a circuit of about this many texts. What earlier circuits left stays, since most have the same texts.
+    void start(int64_t texts, int64_t q) {
+        int bits = 5;
+        while (bits < 12 && int64_t{1} << bits < 2 * texts) ++bits;
+        if (bits > slot_bits_ || q != q_ || 2 * entries_.size() > slots_.size()) {
+            slot_bits_ = std::max(bits, slot_bits_);
+            q_ = q;
+            entries_.clear();
+            slots_.assign(size_t{1} << slot_bits_, -1);
+        }
+        last_ = -1;
+    }
+
+    void trim() {
+        if (entries_.capacity() * sizeof(Entry) > kKept) *this = Texts{};
     }
 
     // Reads a text as read_sum does, given the number of records before it.
@@ -530,13 +566,13 @@ public:
         back_.clear();
         if (!read_sum(text, text + length, q, measured, terms, back_)) return false;
         const size_t n = terms.size() - old;
-        if (back_.size() != n || n > kTerms || entries_.size() >= kEntries) {
+        if (back_.size() != n || n > kTerms || length > kText || entries_.size() >= kEntries) {
             last_ = -1;
             return true;
         }
         Entry entry;
-        entry.text = text;
-        entry.length = length;
+        std::memcpy(entry.text, text, static_cast<size_t>(length));
+        entry.length = static_cast<int32_t>(length);
         entry.n = static_cast<int32_t>(n);
         for (size_t k = 0; k < n; ++k) {
             entry.back[k] = static_cast<int32_t>(back_[k]);
@@ -552,10 +588,11 @@ public:
     }
 
 private:
-    static constexpr size_t kTerms = 4, kEntries = 1 << 14;
+    static constexpr size_t kTerms = 4, kEntries = 1 << 14, kKept = size_t{1} << 19;     // the last one in bytes
+    static constexpr int64_t kText = 64;
     struct Entry {
-        const char* text;           // of a string that the store keeps
-        int64_t length;
+        char text[kText];
+        int32_t length;
         int32_t next = -1;          // the entry that came after it the last time
         int32_t n, most = 0;        // terms, and how far the longest one looks back
         int32_t back[kTerms];
@@ -579,14 +616,15 @@ private:
     }
 
     std::vector<Entry> entries_;
-    int slot_bits_ = 5;
+    int slot_bits_ = 0;
+    int64_t q_ = 0;
     std::vector<int32_t> slots_;
     std::vector<int64_t> back_;
     int32_t last_ = -1;
 };
 
-// Whether params are a float, or a string and a float, as a value of the store or as the dict of a row that somebody has
-// read. The store keeps the string alive.
+// Whether params are a float, or a string and a float in either order, as a value of the store or as the dict of a row that
+// somebody has read. The store keeps the string alive.
 bool read_value(PyObject* keys, PyObject* value, PyObject*& text, uint64_t& bits) {
     PyObject* parts[2] = {value, nullptr};
     Py_ssize_t n = 1;
@@ -604,6 +642,7 @@ bool read_value(PyObject* keys, PyObject* value, PyObject*& text, uint64_t& bits
         parts[1] = PyTuple_GET_ITEM(value, 1);
     }
     if (n == 2) {
+        if (PyUnicode_CheckExact(parts[1])) std::swap(parts[0], parts[1]);      // the float came first
         if (!PyUnicode_CheckExact(parts[0])) return false;
         text = parts[0];
     }
@@ -736,23 +775,51 @@ bool take_pairs(const StoreView& view, int64_t from, int64_t end, int64_t n, Gro
     return bad >= 0;
 }
 
+// The working memory of read_store.
+struct ReadRoom {
+    struct Seen {       // a kind by the values of its parameters, for those that are a float, or a string and a float
+        int32_t head;
+        PyObject* text;
+        uint64_t bits;
+        int64_t group;
+        uint32_t kind;
+    };
+    Texts texts;
+    std::vector<int32_t> measured;
+    std::vector<Term> obs_terms;
+    std::vector<int64_t> obs_ends;
+    std::vector<Seen> seen;
+
+    void trim() {
+        texts.trim();
+        trim_vectors(size_t{1} << 20, measured, obs_terms, obs_ends, seen);
+    }
+};
+
 enum class Reading { left_to_python, done, needs_kinds };
 
 // Reads the operations of a store. kind_of(head, value, gate id) gives (group, kind) of a noise gate, or None if it never
 // fires, and factor_of(head, value) the factor of a MUL and its inverse. left_to_python stands for a circuit that Python
 // reads, which also raises for what is not valid.
 //
-// With `plain`, kind_of is sdim._frame_forward._plain_rate instead. For the noise that it leaves out, and for parameters of
-// another form, the result is needs_kinds.
+// With `plain`, kind_of is sdim._frame_forward._plain_rate instead. For the noise that it leaves out, for parameters of
+// another form and for a MUL for which factor_of gives None, the result is needs_kinds.
 Reading read_store(nb::handle store, Circuit& c, nb::handle kind_of, nb::handle factor_of, std::vector<Plain>* plain) {
     constexpr Reading kNo = Reading::left_to_python;
+    if (store_slots.rows < 0) return kNo;       // no gate has been added to any circuit yet
     StoreView view;
     if (!view.read(store.ptr())) throw nb::python_error();
     const int64_t n = c.n, q = c.q;
     if (n >= kMaxIndex || view.qudits.size() >= kMaxIndex) return kNo;
-    std::vector<int32_t> measured;
-    std::vector<Term> obs_terms;
-    std::vector<int64_t> obs_ends;
+    ScratchLease<ReadRoom> room;
+    std::vector<int32_t>& measured = room->measured;
+    std::vector<Term>& obs_terms = room->obs_terms;
+    std::vector<int64_t>& obs_ends = room->obs_ends;
+    std::vector<ReadRoom::Seen>& seen = room->seen;
+    measured.clear();
+    obs_terms.clear();
+    obs_ends.clear();
+    seen.clear();
     c.gates.reserve(static_cast<size_t>(view.count ? view.rows[view.count - 1].end : 0) / 2 + 16);
     const auto rows = static_cast<size_t>(view.count);
     c.gate_runs.reserve(rows / 2 + 4);
@@ -765,14 +832,8 @@ Reading read_store(nb::handle store, Circuit& c, nb::handle kind_of, nb::handle 
         uint32_t kind;
     };
     std::unordered_map<uint64_t, Made> known;       // by head and slot
-    struct Seen {       // the same for parameters that are a float, or a string and a float, by their values
-        int32_t head;
-        PyObject* text;
-        uint64_t bits;
-        Made made;
-    };
-    std::vector<Seen> seen;
-    Texts texts(view.count / 2);
+    Texts& texts = room->texts;
+    texts.start(view.count / 2, q);
     int32_t expr_head = -1;     // the last head seen whose only key is "expr"
     uint64_t last_key = ~uint64_t{0};
     Made last{-1, 0};
@@ -798,9 +859,11 @@ Reading read_store(nb::handle store, Circuit& c, nb::handle kind_of, nb::handle 
             std::vector<Term>& terms = logical ? obs_terms : c.terms;
             if (r.param <= -2) {
                 const int64_t t = -2 - r.param;
-                if (!(r.kind & kAbsoluteTerms) || t >= view.term_blocks) return kNo;
+                if (!(r.kind & kRecordTerms) || t >= view.term_blocks) return kNo;
                 for (int64_t i = t ? view.term_ends[t - 1] : 0; i < view.term_ends[t]; ++i) {
-                    const int64_t record = view.terms[2 * i], factor = view.terms[2 * i + 1];
+                    // A record is stored as a lookback.
+                    const int64_t record = view.terms[2 * i] + static_cast<int64_t>(measured.size());
+                    const int64_t factor = view.terms[2 * i + 1];
                     if (record < 0 || record >= static_cast<int64_t>(measured.size())) return kNo;
                     const int64_t v = (factor % q + q) % q;
                     if (v) {
@@ -852,15 +915,15 @@ Reading read_store(nb::handle store, Circuit& c, nb::handle kind_of, nb::handle 
                 PyObject* text = nullptr;
                 uint64_t bits = 0;
                 const bool short_key = read_value(PyTuple_GET_ITEM(PyList_GET_ITEM(view.heads, r.head), 4), value.ptr(), text, bits);
-                const Seen* before = nullptr;
+                const ReadRoom::Seen* before = nullptr;
                 if (short_key) {
-                    for (const Seen& s : seen) {
+                    for (const ReadRoom::Seen& s : seen) {
                         if (s.head == r.head && s.text == text && s.bits == bits) before = &s;
                     }
                 }
                 std::unordered_map<uint64_t, Made>::const_iterator found;
                 if (before) {
-                    last = before->made;
+                    last = Made{before->group, before->kind};
                 } else if (!short_key && (found = known.find(key)) != known.end()) {
                     last = found->second;
                 } else {
@@ -889,7 +952,7 @@ Reading read_store(nb::handle store, Circuit& c, nb::handle kind_of, nb::handle 
                         }
                     }
                     if (short_key && seen.size() < 32) {
-                        seen.push_back({r.head, text, bits, last});
+                        seen.push_back({r.head, text, bits, last.group, last.kind});
                     } else if (!short_key) {
                         known.emplace(key, last);
                     }
@@ -917,6 +980,7 @@ Reading read_store(nb::handle store, Circuit& c, nb::handle kind_of, nb::handle 
         if (code == kMul) {
             nb::handle value = r.param >= 0 ? nb::handle(PyList_GET_ITEM(view.params, r.param)) : nb::none();
             const nb::object made = factor_of(nb::handle(PyList_GET_ITEM(view.heads, r.head)), value);
+            if (plain && made.is_none()) return Reading::needs_kinds;
             factor = static_cast<int64_t>(c.factors.size() / 2);
             c.factors.push_back(nb::cast<uint64_t>(made[0]));
             c.factors.push_back(nb::cast<uint64_t>(made[1]));
@@ -952,9 +1016,9 @@ nb::object read_list_sums(nb::list operations, I64 at, I64 seen, I64 measured, i
     before.reserve(static_cast<size_t>(records));
     std::vector<Term> terms[2];
     std::vector<int64_t> ends[2];
-    std::vector<nb::object> kept;       // the texts, which Texts points to
-    kept.reserve(static_cast<size_t>(n));
-    Texts texts(n);
+    ScratchLease<ReadRoom> room;
+    Texts& texts = room->texts;
+    texts.start(n, q);
     const nb::str params_name("params"), expr("expr"), gate_name("gate_id");
     for (int64_t i = 0; i < n; ++i) {
         const int64_t position = at.data()[i], count = seen.data()[i];
@@ -976,7 +1040,6 @@ nb::object read_list_sums(nb::list operations, I64 at, I64 seen, I64 measured, i
             return nb::none();
         }
         if (!PyUnicode_CheckExact(text) || !PyUnicode_IS_ASCII(text)) return nb::none();
-        kept.push_back(nb::borrow(text));
         const bool logical = nb::cast<int64_t>(op.attr(gate_name)) == observable;
         if (!texts.read(reinterpret_cast<const char*>(PyUnicode_1BYTE_DATA(text)), PyUnicode_GET_LENGTH(text), q, before,
                         terms[logical])) {
@@ -1678,7 +1741,7 @@ private:
                 lanes.fill(head, 1);
                 int64_t n = p_.shots;
                 if (!block.every) {
-                    n = quick_count(block.mean, head[0]);
+                    n = KeptCounts::count(block.mean, head[0]);
                     if (n < 0) {
                         nb::gil_scoped_acquire gil;
                         if (p_.means.empty()) {
@@ -1700,16 +1763,28 @@ private:
                 const int64_t batch = kLanes * (1 + block.words), group = kLanes + kBatches * batch;
                 raw_.resize(static_cast<size_t>(kGroups * group));
                 if (block.form >= kFirstEvent && !block.every) seen_.start(n);
+                const bool some = !block.every && (from > base || base + p_.shots > to);
+                constexpr int kGroup = kBatches * kLanes;
                 for (int64_t done = 0; done < n; done += kEvents) {
                     const int now = static_cast<int>(std::min<int64_t>(n - done, kEvents));
-                    const int64_t groups = (now + kBatches * kLanes - 1) / (kBatches * kLanes);
+                    const int64_t groups = (now + kGroup - 1) / kGroup;
                     lanes.fill(raw_.data(), groups * group / kLanes);
-                    for (int i = 0; i < now; ++i) {
-                        const uint64_t* words = raw_.data() + (i >> 5) * group;
-                        const uint64_t field = words[i & 7] >> (16 * (i >> 3 & 3));
-                        const int64_t shot = base + (block.every ? done + i : static_cast<int64_t>(field & mask));
+                    uint32_t left = 0;      // of the group g, the candidates that are still to do
+                    for (int g = -1;;) {
+                        while (!left && ++g < groups) {
+                            left = some ? wanted(raw_.data() + g * group, mask, static_cast<uint64_t>(from - base),
+                                                 static_cast<uint64_t>(to - from))
+                                        : ~uint32_t{0};
+                            if (now - g * kGroup < kGroup) left &= (uint32_t{1} << (now - g * kGroup)) - 1;
+                        }
+                        if (!left) break;
+                        const int i = std::countr_zero(left);
+                        left &= left - 1;
+                        const uint64_t* words = raw_.data() + g * group;
+                        const uint64_t field = words[i & 7] >> (16 * (i >> 3));
+                        const int64_t shot = base + (block.every ? done + g * kGroup + i : static_cast<int64_t>(field & mask));
                         if (shot < from || shot >= to) continue;
-                        const uint64_t* own = words + kLanes + (i >> 3 & 3) * batch + (i & 7);
+                        const uint64_t* own = words + kLanes + (i >> 3) * batch + (i & 7);
                         const uint64_t source = high(own[0], count);
                         const Group::Run& run = sites.run(begin + source);
                         const Kind& kind = p_.kinds[run.kind];
@@ -1844,6 +1919,22 @@ SDIM_FF_INLINE void write_rows(const Run<R>& run, int64_t from, int64_t to, cons
         const int64_t width = out.width[part];
         if constexpr (R::kUnits == 1) {
             const int64_t stride = (width + 63) / 64;
+            if (W == 1 && to - from <= kFewShots) {     // each bit alone, which takes less than to turn the squares around
+                rows.assign(static_cast<size_t>(stride * (to - from)), 0);
+                for (int64_t c = 0; c < width; ++c) {
+                    uint64_t column[W];
+                    run.template column<W>(base + c, column);
+                    for (int64_t s = from; s < to; ++s) {
+                        rows[static_cast<size_t>((s - from) * stride + c / 64)] |= (column[0] >> s & 1) << (c & 63);
+                    }
+                }
+                if (width) {
+                    write_columns(reinterpret_cast<const uint8_t*>(rows.data()), 8 * stride, to - from, 0, width, out.item,
+                                  out.data[part], out.how, isa);
+                }
+                base += width;
+                continue;
+            }
             rows.resize(static_cast<size_t>(stride * 64 * W));
             for (int64_t c0 = 0; c0 < width; c0 += 64) {
                 uint64_t square[W][64] = {};
@@ -1882,8 +1973,9 @@ SDIM_FF_INLINE void write_table_rows(const typename R::Value* rows, int64_t stri
         const int64_t width = out.width[part];
         if (width == 0) continue;
         if constexpr (R::kUnits == 1) {
-            write_columns(reinterpret_cast<const uint8_t*>(rows + base), 8 * stride, count, 0, width, out.item, out.data[part],
-                          out.how, isa);
+            // The whole rows and the first column, since write_columns may read to the end of the last row.
+            write_columns(reinterpret_cast<const uint8_t*>(rows), 8 * stride, count, 64 * base, width, out.item,
+                          out.data[part], out.how, isa);
             base += (width + 63) / 64;
         } else {
             for (int64_t s = 0; s < count; ++s) {
@@ -1956,10 +2048,21 @@ void run_avx512(const Plan& p, const Table* table, Run<R>& run, int words, int64
 }
 #endif
 
+// The kernel for `isa` on a CPU with these words. The AVX2 one uses BMI1 and BMI2, which the avx2 level does not promise.
+Isa kernel_of(Isa isa, const X86Words& words) {
+#ifdef SDIM_FF_X86
+    return x86_bmi_kernel(isa_name(isa), words);
+#else
+    (void)isa, (void)words;
+    return Isa::scalar;
+#endif
+}
+
 template <class R>
 void sample_as(const Plan& p, const Table* table, R ring, uint64_t start, uint64_t gamma, nb::handle slow_count, int64_t first, int64_t count, Target out, Isa isa) {
     Run<R> run(p, ring, start, gamma, slow_count);
     std::vector<uint64_t>& rows = run.rows();
+    [[maybe_unused]] const Isa kernel = kernel_of(isa, x86_words());
     const int least = static_cast<int>(p.shots / 64), most = std::max(least, 8);
     while (count > 0) {
         const int64_t skip = first % p.shots;
@@ -1969,9 +2072,9 @@ void sample_as(const Plan& p, const Table* table, R ring, uint64_t start, uint64
         while (words < most && reach() < count) words *= 2;
         const int64_t now = std::min(count, reach());
 #ifdef SDIM_FF_X86
-        if (isa == Isa::avx512) {
+        if (kernel == Isa::avx512) {
             run_avx512(p, table, run, words, first, now, out, isa, rows);
-        } else if (isa == Isa::avx2) {
+        } else if (kernel == Isa::avx2) {
             run_avx2(p, table, run, words, first, now, out, isa, rows);
         } else
 #endif
@@ -1986,7 +2089,7 @@ void sample_as(const Plan& p, const Table* table, R ring, uint64_t start, uint64
     }
 }
 
-class FrameForward {
+class FrameForward final : public SmallFrame {
 public:
     FrameForward(int64_t n, int64_t q) {
         if (n < 0 || q < 2 || q >= int64_t{1} << 31) throw nb::value_error("FrameForward: a size is out of range");
@@ -1995,7 +2098,7 @@ public:
         plan_.circuit.q = q;
     }
 
-    ~FrameForward() { Room::give(std::move(plan_.circuit)); }
+    ~FrameForward() override { Room::give(std::move(plan_.circuit)); }
     FrameForward(const FrameForward&) = delete;
     FrameForward& operator=(const FrameForward&) = delete;
 
@@ -2006,14 +2109,15 @@ public:
 
     // The same for a circuit whose noise is all uniform Paulis. 1 if it could read the store, 0 if not, and 2 if the noise
     // needs read(), on a new object. prepare() comes next.
-    int read_plain(nb::handle store, nb::handle rate_of, nb::handle factor_of) {
+    int read_plain(nb::handle store, nb::handle rate_of, nb::handle factor_of) override {
+        plain_.reserve(8);      // more than most circuits have
         return static_cast<int>(read_store(store, plan_.circuit, rate_of, factor_of, &plain_));
     }
 
     // What sdim._frame_forward.ForwardPlan does before finish(), for the kinds of read_plain. slow_count(three limbs of the
     // mean, word) is the number of candidates that quick_count leaves open. Returns the expected number of events in a shot.
     double prepare(int64_t per_word, int64_t fill_width, int64_t least_events, int64_t most_work, int64_t most_events,
-                   nb::object slow_count) {
+                   nb::object slow_count) override {
         Plan& p = plan_;
         const int64_t q = p.circuit.q;
         if (per_word < 1 || fill_width < 1 || fill_width > 64 || (fill_width == 1) != (q == 2) || least_events != 256 ||
@@ -2028,7 +2132,10 @@ public:
         p.per_word = per_word;
         p.fill_width = fill_width;
         p.kinds.resize(plain_.size());
+        p.blocks.reserve(p.circuit.groups.size() + 4);
+        p.means.reserve(p.circuit.groups.size() + 4);
         std::vector<int64_t> order;
+        order.reserve(p.circuit.groups.size());
         for (int64_t g = 0; g < static_cast<int64_t>(p.circuit.groups.size()); ++g) {
             if (p.circuit.groups[static_cast<size_t>(g)].size()) order.push_back(g);
         }
@@ -2318,30 +2425,37 @@ public:
             release();
             throw nb::value_error("FrameForward: an array has the wrong shape or type");
         }
-        const auto draw = [&](auto ring) {
-            nb::gil_scoped_release unlocked;
-            out.how = stream ? Write::stream : Write::all;
-            sample_as(plan_, from_table ? table_.get() : nullptr, ring, start, gamma, slow_count_, first, count, out, isa);
-            if (stream) write_fence();
-        };
+        out.how = stream ? Write::stream : Write::all;
         try {
-            if (count == 0) {
-            } else if (c.q == 2) {
-                draw(Bits{});
-            } else if (c.q == 3) {
-                draw(Trits{});
-            } else if (c.q <= 128) {
-                draw(Residues<uint8_t>{static_cast<uint64_t>(c.q)});
-            } else if (c.q <= 1 << 15) {
-                draw(Residues<uint16_t>{static_cast<uint64_t>(c.q)});
-            } else {
-                draw(Residues<uint32_t>{static_cast<uint64_t>(c.q)});
-            }
+            run(start, gamma, first, count, out, isa, from_table);
         } catch (...) {
             release();
             throw;
         }
         release();
+    }
+
+    bool sizes(int64_t& detectors, int64_t& observables, int64_t& q) const override {
+        const Circuit& c = plan_.circuit;
+        detectors = c.detectors;
+        observables = static_cast<int64_t>(c.ends.size()) - 1 - c.detectors;
+        q = c.q;
+        return ready_;
+    }
+
+    void draw(uint64_t start, uint64_t gamma, int64_t count, uint8_t* det, uint8_t* obs, int item, Isa isa,
+              bool from_table) const override {
+        if (!ready_ || (from_table && !table_) || count < 0 || (!item && plan_.circuit.q != 2)) {
+            throw nb::value_error("FrameForward: the arguments of a draw are not valid");
+        }
+        int64_t q = 0;
+        Target out{};
+        sizes(out.width[0], out.width[1], q);
+        out.data[0] = det;
+        out.data[1] = obs;
+        out.item = item;
+        out.how = Write::all;
+        run(start, gamma, 0, count, out, isa, from_table);
     }
 
     int64_t shots() const { return plan_.shots; }
@@ -2352,6 +2466,28 @@ public:
     }
 
 private:
+    // The run of sample() and draw(), without the GIL.
+    void run(uint64_t start, uint64_t gamma, int64_t first, int64_t count, const Target& out, Isa isa, bool from_table) const {
+        const auto as = [&](auto ring) {
+            nb::gil_scoped_release unlocked;
+            sample_as(plan_, from_table ? table_.get() : nullptr, ring, start, gamma, slow_count_, first, count, out, isa);
+            if (out.how == Write::stream) write_fence();
+        };
+        const int64_t q = plan_.circuit.q;
+        if (count == 0) return;
+        if (q == 2) {
+            as(Bits{});
+        } else if (q == 3) {
+            as(Trits{});
+        } else if (q <= 128) {
+            as(Residues<uint8_t>{static_cast<uint64_t>(q)});
+        } else if (q <= 1 << 15) {
+            as(Residues<uint16_t>{static_cast<uint64_t>(q)});
+        } else {
+            as(Residues<uint32_t>{static_cast<uint64_t>(q)});
+        }
+    }
+
     Plan plan_;
     std::vector<Plain> plain_;
     std::unique_ptr<Table> table_;
@@ -2373,9 +2509,28 @@ uint64_t next_uint64(nb::handle capsule) {
 
 }  // namespace
 
+nb::object new_small_frame(int64_t n, int64_t q, SmallFrame*& made) {
+    auto own = std::make_unique<FrameForward>(n, q);
+    FrameForward* frame = own.get();
+    nb::object object = nb::cast(own.release(), nb::rv_policy::take_ownership);
+    made = frame;
+    return object;
+}
+
+SmallFrame* small_frame_of(nb::handle plan) {
+    return nb::isinstance<FrameForward>(plan) ? nb::inst_ptr<FrameForward>(plan) : nullptr;
+}
+
 void bind_frame_forward(nb::module_& m) {
     m.def("next_uint64", &next_uint64);
     m.def("read_list_sums", &read_list_sums);
+    m.def("forward_kernel_from_cpuid", [](const std::string& isa, uint32_t max_leaf, uint32_t leaf1_ecx, uint32_t leaf1_edx,
+                                          uint32_t leaf7_ebx, uint32_t max_ext_leaf, uint32_t ext1_ecx, uint64_t xcr0, bool os_zmm) {
+        Isa asked;
+        if (!isa_from_name(isa, asked)) throw nb::value_error("unknown instruction set");
+        return std::string(isa_name(kernel_of(asked, {max_leaf, leaf1_ecx, leaf1_edx, leaf7_ebx, max_ext_leaf, ext1_ecx, xcr0, os_zmm})));
+    }, "The kernel (\"scalar\", \"avx2\" or \"avx512\") that FrameForward.sample runs for `isa` on an x86-64 CPU with these CPUID "
+       "words and XCR0. Always \"scalar\" in a build without those kernels. For tests.");
     nb::class_<FrameForward>(m, "FrameForward")
         .def(nb::init<int64_t, int64_t>())
         .def("read", &FrameForward::read)
