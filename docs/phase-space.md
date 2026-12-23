@@ -28,7 +28,7 @@ detectors, observables = program.sample_detectors(1000, reference="phase_space")
 
 ## What it takes
 
-The dimension must be odd and below $2^{31}$. It can be prime or composite. We refuse every even dimension, since no such method is exact there.
+The dimension must be odd and below $2^{31}$. It can be prime or composite, and at composite $q$ the `P` gate is the one of the `WeylTableau`, as in the other methods. We refuse every even dimension, since no such method is exact there.
 
 The circuit can hold the Clifford gates `I`, `X`, `X_INV`, `Z`, `Z_INV`, `H`, `H_INV`, `P`, `P_INV`, `CNOT`, `CNOT_INV`, `CZ`, `CZ_INV`, `SWAP` and `MUL`, the measurements `M` and `M_X`, `RESET`, every form of the [noise gates](noise.md) `N1` and `N2`, and the annotations such as `DETECTOR`.
 
@@ -78,7 +78,7 @@ Such a Pauli only shifts the point, so the engine's kernels can run these circui
 taskset -c 1 python benchmarks/bench_phase_feedback.py
 ```
 
-At $d = 11$ a noisy shot of raw records takes 2.5 µs at $q = 3$ and 5.6 to 6.1 µs from $q = 11$ to $q = 2147483629$. One shot of the tableau takes 20 to 22 ms. The tableau refuses these gates, so its column leaves them out, and a shot with them in would cost at least as much. For detectors `sdim.magic` is 10 to 16 times faster than the engine, and it remains the tool to use.
+At $d = 11$ a noisy shot of raw records takes 2.5 µs at $q = 3$ and 5.6 to 6.1 µs from $q = 11$ to $q = 2147483629$. One shot of the tableau takes 20 to 22 ms. The tableau refuses these gates, so its column leaves them out, and a shot with them in would cost at least as much. For detectors `sdim.magic` is 10 to 20 times faster than the engine, and it remains the tool to use.
 
 ## References
 
