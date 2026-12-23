@@ -134,7 +134,7 @@ nb::object store_columns(nb::list blocks, Py_ssize_t count, std::vector<int64_t>
         if (!as_int64(PyTuple_GET_ITEM(block, 2), gate_id) || !as_int64(PyTuple_GET_ITEM(block, 3), kind))
             return nb::none();
         gate_ids.push_back(gate_id);
-        kinds.push_back(kind);
+        kinds.push_back(kind & 3);      // bit 32 marks a row whose operations get dicts of their own
         PyObject* param = PyTuple_GET_ITEM(block, 4);
         if (plain_only) {
             // Parameter lookup and table conversion can run user code. Do
@@ -737,14 +737,14 @@ bool store_terms_core(I64Span ends, I64Span gate_ids, PyObject* params, I64Span 
     };
     // Per expression (by value, as a dict key): its index in entries.
     std::vector<Entry> entries;
-    nb::dict entry_of;
+    nb::dict entry_of = made_or_throw<nb::dict>(PyDict_New());
     static PyObject* expr_key = PyUnicode_InternFromString("expr");
     static PyObject* label_key = PyUnicode_InternFromString("label");
     if (expr_key == nullptr || label_key == nullptr) throw nb::python_error();
     nb::list& det_labels = result.det_labels;
     nb::list& obs_labels = result.obs_labels;
-    det_labels = nb::list();
-    obs_labels = nb::list();
+    det_labels = made_or_throw<nb::list>(PyList_New(0));
+    obs_labels = made_or_throw<nb::list>(PyList_New(0));
     static PyObject* empty_str = PyUnicode_InternFromString("");
     if (empty_str == nullptr) throw nb::python_error();
     nb::handle empty(empty_str);

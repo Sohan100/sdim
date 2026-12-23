@@ -3,10 +3,12 @@
 // of the fired lists), and the block states of _block_states.  Integer work and comparisons of
 // doubles only, except the cost, which repeats NumPy's pairwise sum operation for operation.
 #include "seed_mixer.hpp"
+#include "xdem_coins.hpp"
 #include "compile.hpp"
 #include "dem_walk.hpp"
 #include "dem_chain.hpp"
 #include "model_store.hpp"
+#include "frame_small.hpp"
 #include "numpy_out.hpp"
 
 #include <nanobind/ndarray.h>
@@ -75,11 +77,15 @@ double pairwise_sum(const double* a, size_t n) {
     return pairwise_sum(a, n2) + pairwise_sum(a + n2, n - n2);
 }
 
+}  // namespace
+
 // sdim.dem._pairwise_sum(x) of a float64 array x of non-negative numbers (x.sum() on NumPy >= 2.3).
 double numpy_sum(const std::vector<double>& x) {
     if (x.empty()) return 0.0;
     return pairwise_sum(x.data(), x.size());
 }
+
+namespace {
 
 struct Names {
     PyObject* probability = nullptr;
@@ -558,16 +564,12 @@ nb::object dem_sampler_setup(nb::handle mechanisms, nb::handle mechanism_type, i
 
 using sdim_native::SeedMixer;
 
-// The (seed, gamma) of sdim.dem._stream_key for np.random.SeedSequence(seed) with an int seed in
-// [0, 2**64): its pool as numpy's SeedSequence mixes it (mix_entropy with the default pool of four
-// words and no spawn key), the entropy being the seed's 32-bit words, low first ([0] for 0).
-bool stream_key(PyObject* value, uint64_t& start_out, uint64_t& gamma_out) {
-    if (!PyLong_CheckExact(value)) return false;
-    const unsigned long long x = PyLong_AsUnsignedLongLong(value);
-    if (x == static_cast<unsigned long long>(-1) && PyErr_Occurred()) {
-        PyErr_Clear();
-        return false;
-    }
+}  // namespace
+
+// The (seed, gamma) of sdim.dem._stream_key for np.random.SeedSequence(x): its pool as numpy's SeedSequence mixes it
+// (mix_entropy with the default pool of four words and no spawn key), the entropy being the seed's 32-bit words, low first
+// ([0] for 0).
+void stream_key_of(uint64_t x, uint64_t& start_out, uint64_t& gamma_out) {
     uint32_t entropy[2] = {static_cast<uint32_t>(x), static_cast<uint32_t>(x >> 32)};
     const size_t n = entropy[1] != 0 ? 2 : 1;
     SeedMixer mixer;
@@ -583,6 +585,19 @@ bool stream_key(PyObject* value, uint64_t& start_out, uint64_t& gamma_out) {
     if (changes < 24) gamma ^= 0xAAAAAAAAAAAAAAAAull;
     start_out = start;
     gamma_out = gamma;
+}
+
+namespace {
+
+// The same for a Python int, or false for one outside [0, 2**64) and for any other object.
+bool stream_key(PyObject* value, uint64_t& start_out, uint64_t& gamma_out) {
+    if (!PyLong_CheckExact(value)) return false;
+    const unsigned long long x = PyLong_AsUnsignedLongLong(value);
+    if (x == static_cast<unsigned long long>(-1) && PyErr_Occurred()) {
+        PyErr_Clear();
+        return false;
+    }
+    stream_key_of(x, start_out, gamma_out);
     return true;
 }
 
@@ -592,36 +607,7 @@ nb::object seed_stream_key(nb::handle seed) {
     return nb::make_tuple(nb::int_(start), nb::int_(gamma));
 }
 
-#if defined(__SIZEOF_INT128__) && SIZE_MAX == UINT64_MAX
-// PCG64 seeded by the child (1, block). NumPy's uint8 draw in [0, 2) consumes
-// the high bit of each byte, low byte first, and starts a fresh stream per block.
-void fill_coin_bits(const uint32_t* prefix, uint32_t block, uint8_t* out, size_t count) {
-    SeedMixer mixer;
-    // Four entropy words, twelve cross-mixes and four mixes for the first spawn key.
-    for (int i = 0; i < 20; ++i) mixer.hash_const *= 0x931e8875u;
-    uint32_t pool[4];
-    for (int i = 0; i < 4; ++i) pool[i] = mixer.mix(prefix[i], mixer.hashmix(block));
-
-    // SeedSequence.generate_state(4, uint64) pairs successive 32-bit outputs low first.
-    uint32_t h = 0x8b51f9ddu;
-    uint64_t seed[4] = {};
-    for (int i = 0; i < 8; ++i) {
-        uint32_t v = pool[i % 4] ^ h;
-        h *= 0x58f38dedu;
-        v *= h;
-        seed[i / 2] |= static_cast<uint64_t>(v ^ (v >> 16)) << (32 * (i % 2));
-    }
-    using U128 = unsigned __int128;
-    constexpr U128 multiplier = (U128{0x2360ed051fc65da4ULL} << 64) | 0x4385df649fccf645ULL;
-    const U128 inc = ((U128{seed[2]} << 64 | seed[3]) << 1) | 1;
-    U128 state = ((U128{seed[0]} << 64 | seed[1]) + inc) * multiplier + inc;
-    for (size_t i = 0; i < count;) {
-        state = state * multiplier + inc;
-        const auto bits = std::rotr(static_cast<uint64_t>(state ^ (state >> 64)), static_cast<int>(state >> 122));
-        for (int j = 7; j < 64 && i < count; j += 8) out[i++] = (bits >> j) & 1;
-    }
-}
-
+#if SIZE_MAX == UINT64_MAX
 nb::object xdem_coin_bits(nb::ndarray<const uint32_t, nb::ndim<1>, nb::c_contig, nb::device::cpu> prefix,
                           sdim_walk::ConstI64_1 blocks, sdim_walk::ConstI64_1 ptr) {
     const size_t n = blocks.shape(0);
@@ -762,24 +748,16 @@ struct DemSamplerCore {
                     n_chunks, bits_nd, isa);
     }
 
-    // The first `shots` (1 .. chunk) dense rows of block `block` of the stream, in new zero arrays
-    // of `dtype`, as _draw_blocks fills them: (det, obs), or None when draw would return False.
-    nb::object sample_small(int64_t shots, nb::handle dtype, int64_t block, const std::string& isa) const {
-        auto& np = numpy_out_detail::numpy();
-        // dtype must be a NumPy dtype: an instance of a class made by NumPy's dtype metaclass.
-        if (walk_plan.is_none() || !has_key || shots < 1 || shots > chunk || block < 0 || !np.ok()
-            || Py_TYPE(Py_TYPE(dtype.ptr())) != Py_TYPE(Py_TYPE(np.i64)) || !sdim_walk::tables_set())
-            return nb::none();
-        void* dp = nullptr;
-        void* op = nullptr;
-        nb::object det = nb::steal(np.empty(dtype.ptr(), 2, static_cast<size_t>(shots), static_cast<size_t>(n_det), dp));
-        if (!det.is_valid()) throw nb::python_error();
-        nb::object obs = nb::steal(np.empty(dtype.ptr(), 2, static_cast<size_t>(shots), static_cast<size_t>(n_obs), op));
-        if (!obs.is_valid()) throw nb::python_error();
-        auto det_v = nb::cast<sdim_walk::AnyRows>(det);
-        auto obs_v = nb::cast<sdim_walk::AnyRows>(obs);
-        if (det_v.nbytes()) std::memset(det_v.data(), 0, det_v.nbytes());
-        if (obs_v.nbytes()) std::memset(obs_v.data(), 0, obs_v.nbytes());
+    // Fills det and obs with the first len(det) (1 .. chunk) rows of block `block` of the stream, whatever they held. They are
+    // dense rows, or packed ones with the number of detectors as bits_nd in place of -1. False when draw would return it.
+    bool fill_block(int64_t block, sdim_walk::AnyRows det, sdim_walk::AnyRows obs, int64_t bits_nd,
+                    const std::string& isa) const {
+        const auto shots = static_cast<int64_t>(det.shape(0));
+        if (walk_plan.is_none() || !has_key || !sdim_walk::tables_set()) return false;
+        if (block < 0 || shots < 1 || shots > chunk || static_cast<int64_t>(obs.shape(0)) != shots)
+            throw nb::value_error("fill_block: the block or the number of rows is out of range");
+        if (det.nbytes()) std::memset(det.data(), 0, det.nbytes());
+        if (obs.nbytes()) std::memset(obs.data(), 0, obs.nbytes());
         // _block_states of one block: words 0 .. 3 from base = start + (4 block + 1) gamma mod 2**64.
         alignas(32) uint64_t words[4];
         const uint64_t base = start + (4 * static_cast<uint64_t>(block) + 1) * gamma;
@@ -796,7 +774,24 @@ struct DemSamplerCore {
         states.ptr = words;
         states.dims[0] = 1;
         states.dims[1] = 4;
-        if (!walk(sdim_walk::rows_of(det_v), sdim_walk::rows_of(obs_v), states, 1, -1, isa)) return nb::none();
+        return walk(sdim_walk::rows_of(det), sdim_walk::rows_of(obs), states, 1, bits_nd, isa);
+    }
+
+    // The first `shots` (1 .. chunk) dense rows of block `block` of the stream, in new zero arrays
+    // of `dtype`, as _draw_blocks fills them: (det, obs), or None when draw would return False.
+    nb::object sample_small(int64_t shots, nb::handle dtype, int64_t block, const std::string& isa) const {
+        auto& np = numpy_out_detail::numpy();
+        // dtype must be a NumPy dtype: an instance of a class made by NumPy's dtype metaclass.
+        if (walk_plan.is_none() || !has_key || shots < 1 || shots > chunk || block < 0 || !np.ok()
+            || Py_TYPE(Py_TYPE(dtype.ptr())) != Py_TYPE(Py_TYPE(np.i64)) || !sdim_walk::tables_set())
+            return nb::none();
+        void* dp = nullptr;
+        void* op = nullptr;
+        nb::object det = nb::steal(np.empty(dtype.ptr(), 2, static_cast<size_t>(shots), static_cast<size_t>(n_det), dp));
+        if (!det.is_valid()) throw nb::python_error();
+        nb::object obs = nb::steal(np.empty(dtype.ptr(), 2, static_cast<size_t>(shots), static_cast<size_t>(n_obs), op));
+        if (!obs.is_valid()) throw nb::python_error();
+        if (!fill_block(block, nb::cast<sdim_walk::AnyRows>(det), nb::cast<sdim_walk::AnyRows>(obs), -1, isa)) return nb::none();
         return nb::make_tuple(det, obs);
     }
 
@@ -1075,7 +1070,7 @@ void bind_dem_sampler(nb::module_& m) {
           "int32_pack"_a, "cache"_a, "log_keep"_a, "chunk"_a, "constants"_a, "no_tables"_a, "no_loose"_a,
           "flat"_a.none());
     m.def("seed_stream_key", &seed_stream_key, "seed"_a);
-#if defined(__SIZEOF_INT128__) && SIZE_MAX == UINT64_MAX
+#if SIZE_MAX == UINT64_MAX
     m.def("xdem_coin_bits", &xdem_coin_bits, "prefix"_a.noconvert(), "blocks"_a.noconvert(), "ptr"_a.noconvert());
 #endif
     nb::class_<DemSamplerCore>(m, "DemSamplerCore", "The state of a CompiledDemSampler packed by dem_sampler_core.")
@@ -1086,6 +1081,7 @@ void bind_dem_sampler(nb::module_& m) {
         .def("flat", &DemSamplerCore::flat)
         .def("draw", &DemSamplerCore::draw, "det"_a.noconvert(), "obs"_a.noconvert(), "states"_a.noconvert(),
              "n_chunks"_a, "bits_nd"_a, "isa"_a)
+        .def("fill_block", &DemSamplerCore::fill_block, "block"_a, "det"_a.noconvert(), "obs"_a.noconvert(), "bits_nd"_a, "isa"_a)
         .def("sample_small", &DemSamplerCore::sample_small, "shots"_a, "dtype"_a, "block"_a, "isa"_a)
         .def("chain", &DemSamplerCore::chain)
         .def("draw_block", &DemSamplerCore::draw_block, "b"_a, "det"_a, "obs"_a, "packed"_a, "isa"_a)

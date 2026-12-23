@@ -27,6 +27,7 @@ import traceback
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.path.append(str(HERE))    # for runs with PYTHONSAFEPATH, which leaves out the script's folder
 sys.path.append(str(HERE.parent / "compare"))
 
 from api import Args, NotSupported  # noqa: E402

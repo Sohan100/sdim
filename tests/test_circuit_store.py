@@ -590,7 +590,7 @@ def test_the_same_bytes_with_and_without_the_extension():
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     outs = []
     for off in ("", "1"):
-        env = dict(os.environ, SDIM_NO_NATIVE=off, PYTHONPATH=root)
+        env = dict(os.environ, SDIM_NO_NATIVE=off, PYTHONPATH=os.path.dirname(os.path.dirname(os.path.abspath(module.__file__))))
         done = subprocess.run([sys.executable, "-c", PICKLES], cwd=root, env=env, capture_output=True, text=True)
         assert done.returncode == 0, done.stderr
         outs.append(json.loads(done.stdout))
@@ -636,11 +636,11 @@ def append_record(circuit, name, given, keys, fixed, qudits, record, before):
 
 
 def terms_of(text):
-    return [(int(c or 1), int(k)) for c, k in re.findall(r"(?:(\d+)\*)?rec\[(\d+)\]", text)]
+    return [(int(c or 1), int(k)) for c, k in re.findall(r"(?:(\d+)\*)?rec\[(-\d+)\]", text)]
 
 
 def from_numbers(circuit, seed=0):
-    """The circuit with every sum of absolute records appended again from shuffled, split terms."""
+    """The circuit with every sum of records appended again from shuffled, split terms."""
     rng, q, before = random.Random(seed), circuit.dimension, 0
     out = Circuit(circuit.num_qudits, q)
     for block in operations_of(circuit)._tuples():
@@ -649,7 +649,7 @@ def from_numbers(circuit, seed=0):
             records, coefs = [], []
             for c, k in terms_of(params["expr"]):
                 part = rng.randrange(-3, 4)
-                records += [k - before, k - before]
+                records += [k, k]
                 coefs += [part, c - part + q * rng.randrange(-2, 3)]
             if before:
                 records += [-1, -1, -before]        # terms that cancel mod q
@@ -659,7 +659,7 @@ def from_numbers(circuit, seed=0):
         elif name in ("FEEDBACK", "DECISION"):
             fixed = tuple(None if key == "rec" else value for key, value in params.items())
             append_record(out, name, name_upper, tuple(params), fixed, controls if kind & 1 else None,
-                          params["rec"] - before, before)
+                          params["rec"], before)
         else:
             operations_of(out).append((controls, targets, block[2], kind, dict(params), out.gate_data, name_upper, name))
         before += len(controls) if name in ("M", "M_X") else 0
@@ -817,7 +817,7 @@ def test_terms_that_cancel_and_empty_sums(appends):
     for records, coefs in (([-3, -1], [1, 4]), ([], []), ([-1, -1], [2, 3]), ([-2, -1, -2], [4, -1, 1]), ([-1], [2 ** 62])):
         append_terms(circuit, "DETECTOR", records, coefs, 10)
     assert [b[4]["expr"] for b in operations_of(circuit)._tuples()[1:]] == [
-        "rec[7] + 4*rec[9]", "0", "0", "4*rec[9]", f"{2 ** 62 % 5}*rec[9]"]
+        "rec[-3] + 4*rec[-1]", "0", "0", "4*rec[-1]", f"{2 ** 62 % 5}*rec[-1]"]
 
 
 def test_compiling_terms_gives_what_the_text_gives(appends):
@@ -913,6 +913,44 @@ def test_has_gate_is_the_answer_of_the_list(appends, q):
                 if found:
                     assert has_gate(circuit, frozenset([name]))
     assert seen == {True, False}
+
+
+@pytest.mark.parametrize("join", [lambda c: c * 3, lambda c: c * 2 + c, lambda c: c.copy()])
+def test_has_gate_sees_a_shared_instruction_that_got_another_name(appends, join):
+    """Joined circuits share their instructions. One changed through a circuit shows in the list of the other."""
+    circuit = Circuit(3, 3)
+    for k in range(80):
+        circuit.add_gate("H", k % 3)
+    joined = join(circuit)
+    assert type(operations_of(joined)) is _OperationStore
+    assert not has_gate(joined, frozenset(["T"])) and not has_gate(joined, frozenset(["P"]))
+    circuit.operations[7].name = "T"
+    assert has_gate(joined, frozenset(["T"])) and has_gate(circuit, frozenset(["T"]))
+    assert not has_gate(joined, frozenset(["P"]))
+
+
+@pytest.mark.parametrize("join", [lambda c: c * 3, lambda c: c * 2 + c, lambda c: c.copy()])
+@pytest.mark.parametrize("unfold", [False, True])
+def test_append_rows_to_a_joined_circuit(appends, join, unfold):
+    def build():
+        circuit = Circuit(3, 3)
+        for k in range(80):
+            circuit.add_gate("H" if k % 2 else "X", k % 3)
+        joined = join(circuit)
+        if unfold:
+            operations_of(joined)._unfold()
+        return circuit, joined
+
+    good = [("X", 0, None, None), (3, [("CNOT", 0, 1, None), ("M", [0, 1], None, None)])]
+    circuit, joined = build()
+    want = read_instructions(build()[1].operations)
+    with pytest.raises(ValueError):
+        joined._append_rows(good + [("NOPE", 0, None, None)])
+    joined._append_rows(good)
+    tail = Circuit(3, 3)
+    tail._append_rows(good)
+    assert read_instructions(joined.operations) == want + read_instructions(tail.operations)
+    assert read_instructions(circuit.operations) == read_instructions(build()[0].operations)
 
 
 def test_has_gate_reads_loops_and_odd_calls(appends):
@@ -1093,9 +1131,7 @@ def test_native_unfold_makes_the_buffers_of_the_python_code(monkeypatch, q):
             looped += store.folded
             with monkeypatch.context() as m:
                 if use is None:
-                    m.setattr(native, "store_unfold", lambda store: None)
-                else:
-                    assert native.store_unfold(store) is not None
+                    m.setattr(module, "_NATIVE_STORE", [None])
                 store._unfold()
             made.append(store)
         a, b = made

@@ -161,6 +161,7 @@ def test_threads_do_not_change_the_rows(q, monkeypatch):
     dem = vectors.mixed_model(q)
     want = _expected(dem, 6, 50_000)
     from sdim import _poisson_kernel
+    monkeypatch.setattr(_poisson_kernel, "_SERIAL_NS", 0)
     monkeypatch.setattr(_poisson_kernel, "_THREAD_NS", 1)
     monkeypatch.setattr(_poisson_kernel, "thread_count", lambda: 4)
     sampler = dem.compile_sampler(6, "auto")
@@ -169,6 +170,30 @@ def test_threads_do_not_change_the_rows(q, monkeypatch):
     sampler.sample_into(det[333:], obs[333:])
     _equal((det, obs), want)
     _equal(dem.sample(50_000, 6), want)
+
+
+@pytest.mark.parametrize("q", [2, 3])
+def test_a_large_call_into_arrays_starts_threads(q, monkeypatch):
+    # The cost of the whole call counts, not that of a tile.
+    if _backend._native() is None:
+        pytest.skip("the numba kernel draws into an array of its own")
+    from sdim import _poisson_kernel
+    used = []
+    monkeypatch.setattr(_poisson_kernel, "thread_count", lambda: 4)
+    monkeypatch.setattr(dem_module, "_run_tasks", lambda task, parts, threads: (
+        used.append(threads), [task(i) for i in range(parts)]))
+    dem = vectors.mixed_model(q)
+    sampler = dem.compile_sampler(6, "auto")
+    sampler.sample(1)
+    tiles = int(4 * _poisson_kernel._SERIAL_NS / sampler._events._tile_cost()) + 1
+    shots = tiles * sampler._events.plan.shots
+    want = _expected(dem, 6, shots + 1)
+    det = np.empty((shots, dem.num_detectors), sampler.dtype)
+    obs = np.empty((shots, dem.num_observables), sampler.dtype)
+    used.clear()
+    sampler.sample_into(det, obs)
+    assert used == [4]
+    _equal((det, obs), (want[0][1:], want[1][1:]))
 
 
 def test_small_pieces_of_sparse_rows(monkeypatch):

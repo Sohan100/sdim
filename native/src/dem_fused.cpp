@@ -239,20 +239,41 @@ nb::object dem_compile_store(const Column& ends, const Column& gate_ids, const C
                           to_numpy(std::move(out.tgt)), to_numpy(std::move(out.val)));
 }
 
+// Whether value is a list or tuple of plain values.
+bool plain_items(PyObject* value) {
+    if (!PyList_CheckExact(value) && !PyTuple_CheckExact(value)) return false;
+    for (Py_ssize_t i = 0; i < PySequence_Fast_GET_SIZE(value); ++i)
+        if (!plain_value(PySequence_Fast_GET_ITEM(value, i))) return false;
+    return true;
+}
+
 // flat_columns for a store whose params are all plain, as store_columns reads blocks with
 // plain_only: params lookup and table conversion can run user code, which a try must not. Else None.
 nb::object plain_columns(nb::handle store, std::vector<int64_t>& ends, std::vector<int64_t>& ids,
-                         std::vector<int64_t>& kinds, std::vector<int64_t>& qudits, std::vector<int64_t>& targets) {
+                         std::vector<int64_t>& kinds, std::vector<int64_t>& qudits, std::vector<int64_t>& targets,
+                         bool indices) {
     nb::object params = flat_columns(store, ends, ids, kinds, qudits, targets, true);
     for (Py_ssize_t b = 0; b < PyList_GET_SIZE(params.ptr()); ++b) {
         Py_ssize_t pos = 0;
         PyObject *key, *value;
         PyObject* p = PyList_GET_ITEM(params.ptr(), b);
         while (PyDict_CheckExact(p) && PyDict_Next(p, &pos, &key, &value))
-            if (!PyUnicode_CheckExact(key) || !plain_value(value)) return nb::none();
+            if (!PyUnicode_CheckExact(key) || !(plain_value(value) || (indices && plain_items(value)))) return nb::none();
     }
     return params;
 }
+
+}  // namespace
+
+nb::object block_columns(nb::handle blocks, std::vector<int64_t>& ends, std::vector<int64_t>& ids,
+                         std::vector<int64_t>& kinds, std::vector<int64_t>& qudits, std::vector<int64_t>& targets,
+                         bool indices) {
+    return PyList_CheckExact(blocks.ptr())
+        ? store_columns(nb::borrow<nb::list>(blocks), PyList_GET_SIZE(blocks.ptr()), ends, ids, kinds, qudits, targets, true)
+        : plain_columns(blocks, ends, ids, kinds, qudits, targets, indices);
+}
+
+namespace {
 
 // blocks is an _OperationStore without odd rows and loops, or a list of tuples of calls.
 nb::object dem_from_blocks(nb::handle blocks, int64_t n_qudits, nb::handle dimension, int64_t d, nb::handle resolve,
@@ -260,9 +281,7 @@ nb::object dem_from_blocks(nb::handle blocks, int64_t n_qudits, nb::handle dimen
                            DemInt64 probe_qudit, DemInt64 probe_kind, DemInt64 code_two_qudit, nb::handle class_rows,
                            nb::handle names, bool merge, DemBool forbidden) {
     std::vector<int64_t> ends, ids, kinds, qudits, targets;
-    nb::object params = PyList_CheckExact(blocks.ptr())
-        ? store_columns(nb::borrow<nb::list>(blocks), PyList_GET_SIZE(blocks.ptr()), ends, ids, kinds, qudits, targets, true)
-        : plain_columns(blocks, ends, ids, kinds, qudits, targets);
+    nb::object params = block_columns(blocks, ends, ids, kinds, qudits, targets);
     if (params.is_none()) return params;
     for (int64_t id : ids)
         if (static_cast<size_t>(id) >= forbidden.shape(0) || forbidden.data()[id]) return nb::none();

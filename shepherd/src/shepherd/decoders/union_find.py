@@ -180,8 +180,9 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from shepherd import gf_q
+from shepherd.decoders import _threads
 from shepherd.decoders._jit import _kernel, sdim_native
-from shepherd.decoder import CompiledDecoder, Decoder
+from shepherd.decoder import CompiledDecoder, Decoder, _aligned_contiguous, _reduce_uint64, checked_sparse_rows
 from shepherd.decoders.edges import check_edges, edge_model, has_tables, native_input
 from shepherd.decoders.edges import edge_sources
 
@@ -1487,23 +1488,20 @@ class CompiledUnionFind(CompiledDecoder):
                 increasing. Also in the case `decode_shots` describes, a sparse elimination
                 above 2**31 - 1 entries.
         """
-        ptr = np.ascontiguousarray(shot_ptr, dtype=np.int64)
-        idx = np.ascontiguousarray(detectors, dtype=np.int64)
-        val = np.ascontiguousarray(values, dtype=np.int64)
-        if ptr.ndim != 1 or idx.ndim != 1 or val.ndim != 1:
-            raise ValueError("shot_ptr, detectors and values must be 1-D")
-        if idx.size != val.size:
-            raise ValueError(f"detectors has {idx.size} entries but values has {val.size}")
-        if ptr.size == 0 or ptr[0] != 0 or ptr[-1] != idx.size or (np.diff(ptr) < 0).any():
-            raise ValueError("shot_ptr must start at 0, end at len(detectors) and not decrease")
-        if idx.size and (idx.min() < 0 or idx.max() >= self.num_detectors):
-            raise ValueError(f"detector indices must lie in [0, {self.num_detectors})")
-        if idx.size > 1:
-            ordered = np.diff(idx) > 0
-            ordered[ptr[1:-1][(ptr[1:-1] > 0) & (ptr[1:-1] < idx.size)] - 1] = True
-            if not ordered.all():
-                raise ValueError("the detectors of each shot must be strictly increasing")
+        ptr, idx, val = checked_sparse_rows(shot_ptr, detectors, values, self.num_detectors, self.dimension)
         return self._decode_sparse(ptr, idx, val)
+
+    def _decode_shots_threads(self, detections: np.ndarray, threads: int) -> np.ndarray:
+        """`decode_shots` on up to `threads` threads, with the same predictions (see `_threads`)."""
+        if (type(detections) is np.ndarray and detections.ndim == 2 and len(detections) < _threads.FEWEST_SHOTS
+                and type(threads) is int and threads > 0):
+            return self.decode_shots(detections)
+        return _threads.decode_union_find(self, detections, _threads.check_threads(threads))
+
+    def _decode_shots_sparse_threads(self, shot_ptr, detectors, values, threads: int) -> np.ndarray:
+        """`decode_shots_sparse` on up to `threads` threads, with the same predictions."""
+        return _threads.decode_union_find_sparse(self, shot_ptr, detectors, values,
+                                                 _threads.check_threads(threads))
 
     def decode_shots_with_lines(self, detections: np.ndarray) -> tuple:
         """
@@ -1630,7 +1628,7 @@ class CompiledUnionFind(CompiledDecoder):
         if fired is not None:
             det = np.asarray(detections)
             if det.dtype.kind in "biu" and det.dtype.isnative and det.shape[1:] == (self.num_detectors,):
-                return fired(np.ascontiguousarray(det), self.dimension)
+                return fired(_aligned_contiguous(_reduce_uint64(det, self.dimension)), self.dimension)
         return _dense_to_sparse(self._as_detections(detections), self.dimension)
 
     def decode_shots_reference(self, detections: np.ndarray) -> np.ndarray:
@@ -1662,7 +1660,7 @@ class CompiledUnionFind(CompiledDecoder):
 
     def _as_detections(self, detections: np.ndarray) -> np.ndarray:
         """The batch as a C-contiguous int64 array, after the shape check of `decode_shots`."""
-        det = np.ascontiguousarray(detections, dtype=np.int64)
+        det = _aligned_contiguous(_reduce_uint64(detections, self.dimension), dtype=np.int64)
         if det.ndim != 2 or det.shape[1] != self.num_detectors:
             raise ValueError(f"detections has shape {det.shape}, expected "
                              f"(shots, {self.num_detectors})")
@@ -1675,7 +1673,7 @@ class CompiledUnionFind(CompiledDecoder):
         reproduces the syndrome exactly.
         """
         q = self.dimension
-        s = np.asarray(syndrome, dtype=np.int64) % q
+        s = np.asarray(_reduce_uint64(syndrome, q), dtype=np.int64) % q
         det_edges, edge_dets = self._det_edges, self.edge_dets
 
         parent: dict[int, int] = {}

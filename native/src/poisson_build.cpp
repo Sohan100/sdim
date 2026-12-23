@@ -1,5 +1,6 @@
 // The plan of the event sampler (sdim._poisson_build.build_plan) for a model of a prime dimension, from its list
-// of mechanisms or from flat arrays. Every array has the bytes of the numba builder.
+// of mechanisms or from flat arrays. Every array has the bytes of the numba builder, but at q = 2 the entries of a
+// source can have another order. They are added bits, so the rows are the same.
 //
 // docs/noise-events.md defines the tables by exact integers and floors. The numbers here have up to four limbs of 64
 // bits. A floor comes from a lower bound of known error, and where that does not decide it, from a product.
@@ -356,11 +357,12 @@ struct Residues {
 
     uint64_t q = 0;
     std::vector<uint64_t> scaled;           // v 2**32 mod q in the high half, or empty
-    uint64_t computed = 0;                  // entries made without `scaled`
+    uint64_t computed = 0;                  // entries of the model made without `scaled`
     std::vector<Shape> shapes;
     std::array<int16_t, 1024> at;           // of a shape by its hash, or -1
 
     void start(uint64_t of) {
+        computed = 0;       // each model counts on its own
         if (q == of) {
             return;
         }
@@ -368,7 +370,6 @@ struct Residues {
         shapes.clear();
         at.fill(-1);
         scaled.clear();
-        computed = 0;
         q = of;
     }
 

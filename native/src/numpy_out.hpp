@@ -34,6 +34,8 @@ struct Numpy {
     PyObject* u8 = nullptr;
     PyObject* boolean = nullptr;
     PyObject* dtype_name = nullptr;
+    PyObject* u16 = nullptr;
+    PyObject* u32 = nullptr;
     bool failed = false;
     // NumPy's C API, read from its _ARRAY_API capsule once ok() holds: the ndarray type and
     // PyArray_NewFromDescr, which numpy.empty calls itself.  Null where they could not be checked
@@ -135,9 +137,9 @@ struct Numpy {
         PyObject* numpy = PyImport_ImportModule("numpy");
         PyObject* dtype = numpy ? PyObject_GetAttrString(numpy, "dtype") : nullptr;
         PyObject* fn = numpy ? PyObject_GetAttrString(numpy, "empty") : nullptr;
-        constexpr int kTypes = 6;
+        constexpr int kTypes = 8;
         PyObject* got[kTypes] = {};
-        const char* names[kTypes] = {"float64", "int64", "int32", "uint64", "uint8", "bool"};
+        const char* names[kTypes] = {"float64", "int64", "int32", "uint64", "uint8", "bool", "uint16", "uint32"};
         bool all = dtype != nullptr && fn != nullptr;
         for (int k = 0; all && k < kTypes; ++k) {
             got[k] = PyObject_CallFunction(dtype, "s", names[k]);
@@ -152,7 +154,7 @@ struct Numpy {
             failed = true;
             return false;
         }
-        f64 = got[0], i64 = got[1], i32 = got[2], u64 = got[3], u8 = got[4], boolean = got[5];
+        f64 = got[0], i64 = got[1], i32 = got[2], u64 = got[3], u8 = got[4], boolean = got[5], u16 = got[6], u32 = got[7];
         dtype_name = PyUnicode_InternFromString("dtype");
         if (dtype_name == nullptr) {
             PyErr_Clear();
@@ -185,6 +187,8 @@ struct Numpy {
         else if constexpr (std::is_same_v<T, uint64_t>) return u64;
         else if constexpr (std::is_same_v<T, uint8_t>) return u8;
         else if constexpr (std::is_same_v<T, bool>) return boolean;
+        else if constexpr (std::is_same_v<T, uint16_t>) return u16;
+        else if constexpr (std::is_same_v<T, uint32_t>) return u32;
         else static_assert(sizeof(T) == 0, "no NumPy dtype for this type");
     }
 };

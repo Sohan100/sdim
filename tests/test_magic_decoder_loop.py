@@ -280,6 +280,15 @@ def test_infidelity_of_the_zero_decoder_and_the_genie():
     assert r.giveup_fraction == 1.0
 
 
+def test_infidelity_adds_the_passes_in_one_order_on_every_numpy(monkeypatch):
+    """NumPy before 2.3 adds a long array in pieces, which changes the last digits."""
+    loop = magic.compile_loop(random_noise_circuit(3), seed=1)
+    values = np.random.default_rng(12).random(60_000)
+    monkeypatch.setattr(loop, "score", lambda *args, **options: values)
+    result = loop.infidelity(60_000, None, seed=5, batch=60_000)
+    assert (result.mean.hex(), result.stderr.hex()) == ("0x1.00145e0fb8d7cp-1", "0x1.33f3a19ca9b10p-10")
+
+
 @pytest.mark.parametrize("d", (3, 2147483629))
 def test_the_status_gives_each_shot_from_its_faults_and_coins(d):
     from sdim._magic_sample import fired_rows
