@@ -161,12 +161,12 @@ add("xdem.XdemStatus.fired", DIFF,
     note="The same CSR idea over the mechanisms of sdim's model, with coefficients: not xdem line ids, and a line can "
          "be several mechanisms (twice as many entries here).",
     test=TEST.format("test_a_loop_from_a_file_samples_scores_and_corrects"), grid="frame_sample")
-for field in ("cspace", "cspaces", "num_cspaces"):
-    add(f"xdem.XdemStatus.{field}", MISSING,
-        ref=XSHOT + f"out = {'st.num_cspaces' if field == 'num_cspaces' else 'len(st.' + field + ')'}\n",
-        code=SSHOT + f"out = st.{field}\n", use=1, work="M",
-        note="The coin space of a shot is not exported; MagicStatus.coins holds drawn coin values and .rank their "
-             "number.")
+add("xdem.XdemStatus.num_cspaces", MISSING, ref=XSHOT + "out = st.num_cspaces\n", code=SSHOT + "out = st.num_cspaces\n",
+    use=1, work="M", note="No table of the distinct coin spaces; MagicStatus.rank and .open hold the coin space of each shot.")
+for field, held in (("cspace", "rank"), ("cspaces", "open")):
+    add(f"xdem.XdemStatus.{field}", DIFF, ref=XSHOT + f"out = len(st.{field})\n",
+        code=SSHOT + f"out = len(st.{held})\n", sdim=f"MagicStatus.{held}", test="none",
+        note="The coin space of each shot, with no table of the distinct spaces and no index into one.")
 
 add("xdem.XdemLaw", SAME,
     ref="l = xtim.XdemSampler(TX).law([0])\nout = [type(l).__name__, l.offset.astype(int).tolist(), l.coins.astype(int).tolist()]\n",
@@ -189,8 +189,7 @@ CORR = XL + "k = x.correction(st, lines=L, correction='optimal')\n"
 SCORR = SL + "k = x.correction(st, lines=L, correction='optimal')\n"
 add("xdem.XdemCorrection", DIFF, ref=CORR + "out = [type(k).__name__, k.kind]\n",
     code=SCORR + "out = [type(k).__name__, k.rule]\n", sdim="sdim.magic.CliffordCorrection",
-    note="rule, predictions, lossy, outside, applied, details; not the operator (axes, pivots, y, frame, late, "
-         "late_tau).", test=TEST.format("test_a_loop_from_a_file_samples_scores_and_corrects"), grid="decode")
+    note="rule, predictions, lossy, outside, applied, details. The operator is in details, a dict per shot.", test=TEST.format("test_a_loop_from_a_file_samples_scores_and_corrects"), grid="decode")
 made_by("xdem.XdemCorrection.__init__", "XdemSampler.correction")
 add("xdem.XdemCorrection.__repr__", DIFF, ref=CORR + "out = repr(k)\n", code=SCORR + "out = repr(k)\n",
     sdim="repr(CliffordCorrection)", note="Other fields.", test="none")
@@ -210,13 +209,25 @@ add("xdem.XdemCorrection.applied", DIFF,
 add("xdem.XdemCorrection.lossy", SAME, ref=CORR + "out = k.lossy.astype(int).tolist()\n",
     code=SCORR + "out = k.lossy.astype(int).tolist()\n", sdim="CliffordCorrection.lossy",
     test=TEST.format("test_a_loop_from_a_file_samples_scores_and_corrects"), grid="decode")
-for field in ("axes", "pivots", "y", "frame", "late", "late_tau"):
-    rule = "r2b" if field.startswith("late") else "optimal"
-    add(f"xdem.XdemCorrection.{field}", MISSING,
-        ref=XL + f"k = x.correction(st, lines=L, correction='{rule}')\nassert k.{field} is not None\n"
-                 f"out = len(k.{field})\n",
-        code=SL + f"k = x.correction(st, lines=L, correction='{rule}')\nout = k.{field}\n", use=1, work="M",
-        note="The correction operator is not exported; only its effect on the observable flips.")
+DETAIL = SS + "det, obs, st = x.sample(200)\nk = x.correction(st, hypothesis=st.faults, correction='{}')\n" + \
+    "d = next(d for d in k.details if d is not None)\n"
+for field, rule, held, how in (
+        ("axes", "optimal", "d['axes'][0]", "details[s]['axes'][k] is {axis: exponent mod q}; the axes are sdim's gates, "
+         "which XdemModel.virtual_gates()[0] maps to the file's."),
+        ("frame", "optimal", "d['frame']", "details[s]['frame'] is {readout: exponent of Z}; with no details it is minus "
+         "predictions[s]."),
+        ("pivots", "optimal", "sorted(d['weights'][0])", "The keys of details[s]['weights'][k]; details[s]['pivots'] "
+         "is all pivots of the shot."),
+        ("y", "optimal", "d['gamma']", "The diagonal entry of observable k in details[s]['gamma']."),
+        ("late_tau", "r2b", "sorted(d['late'])", "The keys of details[s]['late'].")):
+    add(f"xdem.XdemCorrection.{field}", DIFF,
+        ref=XL + f"k = x.correction(st, lines=L, correction='{rule}')\nout = len(k.{field})\n",
+        code=DETAIL.format(rule) + f"out = {held}\n", sdim=f"CliffordCorrection.details[s], from MagicLoop.correction",
+        note="A dict for each shot, not CSR arrays. " + how, test="none")
+add("xdem.XdemCorrection.late", MISSING,
+    ref=XL + "k = x.correction(st, lines=L, correction='r2b')\nassert k.late is not None\nout = len(k.late)\n",
+    code=SL + "k = x.correction(st, lines=L, correction='r2b')\nout = k.late\n", use=1, work="M",
+    note="details[s]['late'] gives the shift, not the exponent.")
 
 add("xdem.read_provenance", SAME,
     ref="text = '# provenance line 0: X_ERROR 0 X @3#2 p=0.25\\n# provenance none: M rec4 flip @7#5 p=0.125\\n'\n"

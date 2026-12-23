@@ -23,16 +23,16 @@ The xtim and sdim environments also hold Stim, since some of their calls return 
 - **differs**: both snippets ran, and the last column says what differs. A second column says what a user of the other tool sees: a wrong result with no error, an error, or only another name or form.
 - **missing**: sdim has no equal. The reference snippet ran, and the sdim names were looked for.
 - **not wanted**: with the reason in the last column.
-- **q**: the sdim snippet of a row that is same or differs was run again at q = 3, 5, 7, 65537 and 2147483629. 499 of 704 such rows ran at every one, 20 failed at some and 121 work at q = 2 only. Running without an error shows that the call works there, not that its values are right. The rest do not depend on q, and the column says why.
-- **test**: a test of sdim that covers the row. 173 rows that are same or differ have none.
+- **q**: the sdim snippet of a row that is same or differs was run again at q = 3, 5, 7, 65537 and 2147483629. 499 of 711 such rows ran at every one, 20 failed at some and 121 work at q = 2 only. Running without an error shows that the call works there, not that its values are right. The rest do not depend on q, and the column says why.
+- **test**: a test of sdim that covers the row. 180 rows that are same or differ have none.
 - **grid**: the step of `benchmarks/grid` (on the `benchmark-grid` branch) that times it.
 - **use**: how often a person who runs codes needs it, 3 (often), 2 (sometimes), 1 (rarely). **work**: a guess, S (hours), M (a day), L (several days).
 
 | tool | entries | same | differs | missing | not wanted |
 |---|---|---|---|---|---|
 | stim | 670 | 120 | 261 | 283 | 6 |
-| xtim | 503 | 206 | 117 | 41 | 139 |
-| both | 1173 | 326 | 378 | 324 | 145 |
+| xtim | 503 | 206 | 124 | 34 | 139 |
+| both | 1173 | 326 | 385 | 317 | 145 |
 
 ## What is missing
 
@@ -60,7 +60,7 @@ Grouped by feature, the most useful first. Use and work are the largest among a 
 | Heralded noise | 2 | L | heralded noise | 2 | `stim-gate.HERALDED_ERASE`, `stim-gate.HERALDED_PAULI_CHANNEL_1` |
 | Detectors found without annotations | 2 | M | detectors found without annotations | 1 | `stim.Circuit.missing_detectors` |
 | Fields of gate, instruction and target objects | 1 | M | gate and target data, heralded noise | 46 | `stim-syntax.sweep-target`, `stim-syntax.tag`, `stim.Circuit.num_sweep_bits` and 43 more |
-| Smaller xtim result fields and reports | 1 | L | missing-xtim-features, not planned for now | 37 | `xtim.Circuit.__radd__`, `xtim.Circuit.expectation_columns`, `xtim.Consume.decisions` and 34 more |
+| Smaller xtim result fields and reports | 1 | L | missing-xtim-features, not planned for now | 30 | `xtim.Circuit.__radd__`, `xtim.Circuit.expectation_columns`, `xtim.Consume.decisions` and 27 more |
 | Clifford string type | 1 | S | Pauli strings and symbolic outcomes | 21 | `stim.CliffordString`, `stim.CliffordString.__add__`, `stim.CliffordString.__eq__` and 18 more |
 | Interactive tableau simulator | 1 | M | Pauli strings and symbolic outcomes | 4 | `stim.TableauSimulator.current_inverse_tableau`, `stim.TableauSimulator.do_tableau`, `stim.TableauSimulator.measure_kickback` and 1 more |
 
@@ -789,16 +789,9 @@ Grouped by feature, the most useful first. Use and work are the largest among a 
 | `xtim.live_state_bytes` | 1 | M | missing-xtim-features | none | none | sdim has no process-wide count of state memory (it stores no branch amplitudes). |
 | `xtim.state_budget_bytes` | 1 | M | missing-xtim-features | none | none | sdim has no process-wide memory budget (only line budgets of DEM export). |
 | `xtim.twirl.PartitionedTwirlSampler.record_report` | 1 | S | missing-xtim-features | none | none | sdim.reports.report refuses a PartitionedSampler, and it has no counters. |
-| `xtim.xdem.XdemCorrection.axes` | 1 | M | missing-xtim-features | none | none | The correction operator is not exported; only its effect on the observable flips. |
-| `xtim.xdem.XdemCorrection.frame` | 1 | M | missing-xtim-features | none | none | The correction operator is not exported; only its effect on the observable flips. |
-| `xtim.xdem.XdemCorrection.late` | 1 | M | missing-xtim-features | none | none | The correction operator is not exported; only its effect on the observable flips. |
-| `xtim.xdem.XdemCorrection.late_tau` | 1 | M | missing-xtim-features | none | none | The correction operator is not exported; only its effect on the observable flips. |
-| `xtim.xdem.XdemCorrection.pivots` | 1 | M | missing-xtim-features | none | none | The correction operator is not exported; only its effect on the observable flips. |
-| `xtim.xdem.XdemCorrection.y` | 1 | M | missing-xtim-features | none | none | The correction operator is not exported; only its effect on the observable flips. |
+| `xtim.xdem.XdemCorrection.late` | 1 | M | missing-xtim-features | none | none | details[s]['late'] gives the shift, not the exponent. |
 | `xtim.xdem.XdemLaw.dim` | 1 | S | missing-xtim-features | none | none | No .dim; it is len(law.coins). |
-| `xtim.xdem.XdemStatus.cspace` | 1 | M | missing-xtim-features | none | none | The coin space of a shot is not exported; MagicStatus.coins holds drawn coin values and .rank their number. |
-| `xtim.xdem.XdemStatus.cspaces` | 1 | M | missing-xtim-features | none | none | The coin space of a shot is not exported; MagicStatus.coins holds drawn coin values and .rank their number. |
-| `xtim.xdem.XdemStatus.num_cspaces` | 1 | M | missing-xtim-features | none | none | The coin space of a shot is not exported; MagicStatus.coins holds drawn coin values and .rank their number. |
+| `xtim.xdem.XdemStatus.num_cspaces` | 1 | M | missing-xtim-features | none | none | No table of the distinct coin spaces; MagicStatus.rank and .open hold the coin space of each shot. |
 
 ## xtim: differs
 
@@ -877,7 +870,14 @@ Grouped by feature, the most useful first. Use and work are the largest among a 
 | `xtim.twirl.PartitionedTwirlSampler.num_decisions` | raises | the width of the decisions array of PartitionedSampler.sample | every prime tried | tests/test_magic_branches.py::test_partitioned_sampler | none | No attribute; only the shape of what sample() returns (DECISION exists at q = 2). PartitionedSampler has no such attribute (BranchedCircuit.num_detectors counts IF detectors too). |
 | `xtim.twirl.PartitionedTwirlSampler.num_detectors` | raises | BranchedCircuit.num_detectors | every prime tried | tests/test_magic_branches.py::test_partitioned_sampler | none | xtim gives the count of the all-zeros input pattern (1 here); sdim counts every detector, those inside IF blocks included (2). PartitionedSampler has no such attribute (BranchedCircuit.num_detectors counts IF detectors too). |
 | `xtim.twirl.PartitionedTwirlSampler.sample` | raises | PartitionedSampler.sample(inputs) | every prime tried | tests/test_magic_branches.py::test_partitioned_sampler | frame_sample | Returns (detectors, observables, decisions, live) unpacked, always; the seed is given at compile; no input_pauli, threads or return_mask. sdim has no IF or INPUT_BITS text: the branches are built as a BranchedCircuit. sample(shots, seed=...) raises; it takes the inputs. |
+| `xtim.xdem.XdemCorrection.axes` | raises | CliffordCorrection.details[s], from MagicLoop.correction | an xdem file is a qubit model and takes no circuit dimension | none | none | A dict for each shot, not CSR arrays. details[s]['axes'][k] is {axis: exponent mod q}; the axes are sdim's gates, which XdemModel.virtual_gates()[0] maps to the file's. Read from details[s]. |
 | `xtim.xdem.XdemCorrection.c` | raises | CliffordCorrection.predictions | an xdem file is a qubit model and takes no circuit dimension | tests/test_magic_xdem_loop.py::test_a_loop_from_a_file_samples_scores_and_corrects | decode | sdim gives the corrected flip of each observable (the hypothesis' flips included). Called predictions. |
+| `xtim.xdem.XdemCorrection.frame` | raises | CliffordCorrection.details[s], from MagicLoop.correction | an xdem file is a qubit model and takes no circuit dimension | none | none | A dict for each shot, not CSR arrays. details[s]['frame'] is {readout: exponent of Z}; with no details it is minus predictions[s]. Read from details[s]. |
+| `xtim.xdem.XdemCorrection.late_tau` | raises | CliffordCorrection.details[s], from MagicLoop.correction | an xdem file is a qubit model and takes no circuit dimension | none | none | A dict for each shot, not CSR arrays. The keys of details[s]['late']. Read from details[s]. |
+| `xtim.xdem.XdemCorrection.pivots` | raises | CliffordCorrection.details[s], from MagicLoop.correction | an xdem file is a qubit model and takes no circuit dimension | none | none | A dict for each shot, not CSR arrays. The keys of details[s]['weights'][k]; details[s]['pivots'] is all pivots of the shot. Read from details[s]. |
+| `xtim.xdem.XdemCorrection.y` | raises | CliffordCorrection.details[s], from MagicLoop.correction | an xdem file is a qubit model and takes no circuit dimension | none | none | A dict for each shot, not CSR arrays. The diagonal entry of observable k in details[s]['gamma']. Read from details[s]. |
+| `xtim.xdem.XdemStatus.cspace` | raises | MagicStatus.rank | an xdem file is a qubit model and takes no circuit dimension | none | none | The coin space of each shot, with no table of the distinct spaces and no index into one. MagicStatus.rank and .open. |
+| `xtim.xdem.XdemStatus.cspaces` | raises | MagicStatus.open | an xdem file is a qubit model and takes no circuit dimension | none | none | The coin space of each shot, with no table of the distinct spaces and no index into one. MagicStatus.rank and .open. |
 | `xtim-gate.REPEAT` | other name or form | from_stim unrolls it | every prime tried | tests/test_stim_io.py::test_coordinates_output_qubits_decisions_and_repeat | dem | Same law. sdim has no REPEAT block: from_stim unrolls it, so memory and time grow with the count, and to_stim writes the unrolled lines. Same law; from_stim unrolls the block, so only time and memory differ. |
 | `xtim.Circuit` | other name or form | sdim.Circuit; sdim.stim_io.from_stim(text) for Stim text | every prime tried | tests/test_stim_io.py::test_coordinates_output_qubits_decisions_and_repeat | build | The same law from the same text. sdim.Circuit takes (num_qudits, dimension) and is filled with add_gate; text is read by from_stim, which returns a flat list with no REPEAT blocks. sdim.Circuit takes (num_qudits, dimension); text goes through from_stim. |
 | `xtim.Circuit.__repr__` | other name or form | repr(circuit) | every prime tried | none | none | xtim gives the counts of qubits, records, detectors and observables; sdim gives the dataclass dump of every gate. Display only. |
@@ -916,7 +916,7 @@ Grouped by feature, the most useful first. Use and work are the largest among a 
 | `xtim.twirl.TwirlBatch.__repr__` | other name or form | a plain tuple | every prime tried | none | none | No named fields. Display only. |
 | `xtim.xdem.InfidelityResult` | other name or form | sdim.magic.InfidelityResult | an xdem file is a qubit model and takes no circuit dimension | tests/test_magic_xdem_loop.py::test_a_loop_from_a_file_samples_scores_and_corrects | one_shot | The same fields, and counters in addition. Same field names, plus counters. |
 | `xtim.xdem.InfidelityResult.__repr__` | other name or form | repr(InfidelityResult) | an xdem file is a qubit model and takes no circuit dimension | none | none | sdim also prints counters. Display only. |
-| `xtim.xdem.XdemCorrection` | other name or form | sdim.magic.CliffordCorrection | an xdem file is a qubit model and takes no circuit dimension | tests/test_magic_xdem_loop.py::test_a_loop_from_a_file_samples_scores_and_corrects | decode | rule, predictions, lossy, outside, applied, details; not the operator (axes, pivots, y, frame, late, late_tau). Another object, without the operator fields. |
+| `xtim.xdem.XdemCorrection` | other name or form | sdim.magic.CliffordCorrection | an xdem file is a qubit model and takes no circuit dimension | tests/test_magic_xdem_loop.py::test_a_loop_from_a_file_samples_scores_and_corrects | decode | rule, predictions, lossy, outside, applied, details. The operator is in details, a dict per shot. Another object, the operator in a dict per shot. |
 | `xtim.xdem.XdemCorrection.__repr__` | other name or form | repr(CliffordCorrection) | an xdem file is a qubit model and takes no circuit dimension | none | none | Other fields. Display only. |
 | `xtim.xdem.XdemCorrection.applied` | other name or form | CliffordCorrection.applied | an xdem file is a qubit model and takes no circuit dimension | tests/test_magic_xdem_loop.py::test_a_loop_from_a_file_samples_scores_and_corrects | decode | Set by 'r2b' as in xtim; for 'optimal' xtim gives None. Agrees for 'r2b'; for 'optimal' an array where xtim has None. |
 | `xtim.xdem.XdemLaw.__repr__` | other name or form | repr(XdemLaw) | an xdem file is a qubit model and takes no circuit dimension | none | none | uint8 arrays and no dim. Display only (the uint8 dtype of the law's arrays is in the integer item). |
