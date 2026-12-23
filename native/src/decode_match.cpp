@@ -441,7 +441,7 @@ class Matcher {
     }
 
     int64_t match(uint64_t& mask) {
-        start();
+        if (!start()) return kNoPartner;
         for (int32_t i = 0; i < k_; ++i) {
             if (mate_[i].to != kNone) continue;
             const int64_t failed = search(i);
@@ -587,7 +587,7 @@ class Matcher {
 
     // Gives each event half the distance to its nearest one, raises the free ones as far as their
     // links allow, and matches along the tight links.
-    void start() {
+    bool start() {
         const std::size_t k = static_cast<std::size_t>(k_);
         if (longer_->near.size() > kLongest) {
             longer_->near.clear();
@@ -653,8 +653,12 @@ class Matcher {
                     mate_[i] = {i, kBoundary};
                 }
             }
+            // An isolated event can have half the infinite reach as its price.
+            // Adding 8192 such markers would overflow before the first search.
+            if (v.y >= kFar) return false;
             total_ += v.y;
         }
+        return true;
     }
 
     template <class F>
@@ -727,7 +731,9 @@ class Matcher {
                 });
                 if (past) return kPastLists;
             }
-            if (least >= kFar || work > limit) return kNoPartner;
+            // One raise changes at most k_ active terms by less than kFar each.
+            // Keep that much room for the intermediate sums as well.
+            if (least >= kFar || work > limit || total_ >= kMaxEvents * kFar) return kNoPartner;
             if (least > 0) raise(least);
             if (at.to == kNone) {
                 expand(at.from);
