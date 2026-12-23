@@ -1,4 +1,8 @@
-"""The fault blocks of native/src/fault_block.hpp against a walk in Python, a matrix product and the law of the noise."""
+"""
+The fault blocks of native/src/fault_block.hpp against the walk in Python, a matrix product and the law of the noise.
+
+Without the extension the walk in Python has to pass the same tests on its own.
+"""
 
 import itertools
 import math
@@ -7,16 +11,15 @@ import numpy as np
 import pytest
 
 from sdim import Circuit, _backend, magic
-from sdim._fault_block import fault_gates, matrix_columns, skip_tables
+from sdim._fault_block import fault_gates, matrix_columns, python_block, skip_tables
 from sdim.dem import _BlockStream
 
 native = _backend._native()
-if native is None or not hasattr(native, "FaultWalk"):
-    pytest.skip("needs the C++ extension", allow_module_level=True)
+needs_extension = pytest.mark.skipif(native is None, reason="needs the C++ extension")
 
 PRIMES = [2, 3, 5, 7, 65537, 2147483629]
 SHOTS = 256
-MASK = (1 << 64) - 1
+BLOCKS = 800 if native is not None else 150  # for the laws
 
 
 def noisy(d, rng, gates=30, qudits=5):
@@ -44,132 +47,48 @@ def noisy(d, rng, gates=30, qudits=5):
     return c
 
 
-def draw(gates, matrix, states):
-    """(rows as digits, the states after) of blocks, from the extension."""
-    d = gates.dimension
-    walk = native.FaultWalk(gates.walk, matrix_columns(matrix, d), skip_tables())
-    after = np.zeros_like(states)
+def digits(rows, d):
+    """Rows of `FaultWalk` with one int64 per shot."""
     if d != 2:
-        out = np.full((len(states), len(matrix), SHOTS), 7, dtype=np.uint32)
-        walk.blocks(states, out, after)
-        return out.astype(np.int64), after
-    out = np.full((len(states), len(matrix), 4), 7, dtype=np.uint64)
-    walk.blocks(states, out, after)
-    bits = (out[..., None] >> np.arange(64, dtype=np.uint64)) & np.uint64(1)
-    return bits.reshape(len(states), len(matrix), SHOTS).astype(np.int64), after
+        return rows.astype(np.int64)
+    bits = (rows[..., None] >> np.arange(64, dtype=np.uint64)) & np.uint64(1)
+    return bits.reshape(rows.shape[:-1] + (SHOTS,)).astype(np.int64)
+
+
+def draw(gates, matrix, states):
+    """(rows as digits, the states after) of blocks, from the extension or from Python without it."""
+    d = gates.dimension
+    columns = matrix_columns(matrix, d)
+    if native is None:
+        blocks = [python_block(gates.walk, columns, state) for state in states]
+        return digits(np.array([rows for rows, _ in blocks]), d), np.array([after for _, after in blocks])
+    after = np.zeros_like(states)
+    out = np.full((len(states), len(matrix), 4 if d == 2 else SHOTS), 7, dtype=np.uint64 if d == 2 else np.uint32)
+    native.FaultWalk(gates.walk, columns, skip_tables()).blocks(states, out, after)
+    return digits(out, d), after
 
 
 def states_of(seed, count, first=0):
     return _BlockStream(seed).states(first, count)
 
 
-class Stream:
-    """xoshiro256** in Python integers."""
-
-    def __init__(self, state):
-        self.s = [int(x) for x in state]
-
-    def __call__(self):
-        s = self.s
-        x = s[1] * 5 & MASK
-        out = ((x << 7 | x >> 57) & MASK) * 9 & MASK
-        t = s[1] << 17 & MASK
-        s[2] ^= s[0]
-        s[3] ^= s[1]
-        s[1] ^= s[2]
-        s[0] ^= s[3]
-        s[2] ^= t
-        s[3] = (s[3] << 45 | s[3] >> 19) & MASK
-        return out
-
-
-def below(n, words):
-    """A number below n from the next 32-bit word, by Lemire's method."""
-    while True:
-        prod = next(words) * n
-        if prod % (1 << 32) >= (1 << 32) % n:
-            return prod >> 32
-
-
-def halves(stream):
-    while True:
-        r = stream()
-        yield r >> 32
-        yield r & 0xFFFFFFFF
-
-
-def highs(stream):
-    while True:
-        yield stream() >> 32
-
-
-def python_block(gates, state):
-    """The coefficient of each unit fault in each shot, as fault_block.hpp describes the draws."""
-    d, p, first, count, index, ends, log_keep, shape, keep, alias, coefficient = gates.walk
-    stream = Stream(state)
-    out = np.zeros((gates.num_unit_faults, SHOTS), dtype=np.int64)
-    shape = shape.reshape(-1, 2)
-    slots = np.r_[0, np.cumsum(shape[:, 0])]
-    offsets = np.r_[0, np.cumsum(shape[:, 0] * shape[:, 1])]
-
-    def skip(r, lk):
-        t = r >> 11
-        n = 2 * t + 1 if t < 1 << 52 else 2 * (t + (t & 1))
-        # -ln(n / 2**54) / -lk. The tests below do not come near an integer, where the last bit would count.
-        return 1 << 60 if n == 0 else math.floor(math.log(n / 2 ** 54) / lk)
-
-    def fire(i, s, free):
-        a, k = first[i], int(count[i])
-        t = index[i]
-        if t >= 0:
-            n = int(shape[t, 0])
-            row = 0
-            if n > 1:
-                row = below(n, highs(stream))
-                if stream() >= int(keep[slots[t] + row]):
-                    row = int(alias[slots[t] + row])
-            out[a:a + k, s] += coefficient[offsets[t] + row * k:offsets[t] + (row + 1) * k]
-        elif d == 2:
-            out[a:a + k, s] += [free >> j & 1 for j in range(k)]
-        else:
-            words = halves(stream)
-            out[a:a + k, s] += [below(d, words) for _ in range(k)]
-
-    n_live = int(ends[-1]) if len(ends) else 0
-    for i in range(n_live, len(p)):
-        if index[i] < 0 and d == 2:
-            for u in range(first[i], first[i] + count[i]):
-                for w in range(4):
-                    r = stream()
-                    out[u, 64 * w:64 * w + 64] += [r >> j & 1 for j in range(64)]
-        else:
-            for s in range(SHOTS):
-                fire(i, s, 0)
-    start = 0
-    for end, lk in zip(ends.tolist(), log_keep.tolist()):
-        size, pmax = end - start, max(p[start:end])
-        pos = skip(stream(), lk)
-        while pos < size * SHOTS:
-            s, i = pos // size, start + pos % size
-            fires = p[i] >= pmax or ((stream() >> 11) + 0.5) / 2 ** 53 * pmax < p[i]
-            r = stream()
-            pos += 1 + skip(r, lk)
-            if fires:
-                fire(i, s, r)
-        start = end
-    return out % d, stream.s
-
-
+@needs_extension
 @pytest.mark.parametrize("d", PRIMES)
 def test_blocks_equal_the_walk_in_python(d):
-    for seed in range(4):
-        gates = fault_gates(noisy(d, np.random.default_rng(seed)))
+    for seed in range(6):
+        rng = np.random.default_rng(seed)
+        gates = fault_gates(noisy(d, rng))
+        n = gates.num_unit_faults
         states = states_of(seed, 3)
-        rows, after = draw(gates, np.eye(gates.num_unit_faults, dtype=np.int64), states)
-        for c in range(3):
-            want, end = python_block(gates, states[c])
-            assert np.array_equal(rows[c], want)
-            assert after[c].tolist() == end
+        for matrix in (np.eye(n, dtype=np.int64), rng.integers(0, d, (9, n)) * (rng.random((9, n)) < 0.3)):
+            columns = matrix_columns(matrix, d)
+            out = np.zeros((3, len(matrix), 4 if d == 2 else SHOTS), dtype=np.uint64 if d == 2 else np.uint32)
+            after = np.zeros_like(states)
+            native.FaultWalk(gates.walk, columns, skip_tables()).blocks(states, out, after)
+            for c in range(3):
+                rows, end = python_block(gates.walk, columns, states[c])
+                assert rows.dtype == out.dtype and end.dtype == after.dtype
+                assert np.array_equal(out[c], rows) and np.array_equal(after[c], end)
 
 
 @pytest.mark.parametrize("d", PRIMES)
@@ -212,8 +131,8 @@ def test_law_of_a_channel(d, gate, params, rank):
     c.add_gate(gate, *where, **{**params, "prob": params["prob"] * 0.95})  # in the same bin, with a second draw
     gates = fault_gates(c)
     assert gates.num_unit_faults == 2 * rank
-    faults, _ = draw(gates, np.eye(2 * rank, dtype=np.int64), states_of(4, 800))
-    shots = 800 * SHOTS
+    faults, _ = draw(gates, np.eye(2 * rank, dtype=np.int64), states_of(4, BLOCKS))
+    shots = BLOCKS * SHOTS
     first = faults.transpose(1, 0, 2).reshape(2 * rank, -1)
     count = {}
     for g, p in ((0, params["prob"]), (1, params["prob"] * 0.95)):
@@ -230,7 +149,7 @@ def test_law_of_a_channel(d, gate, params, rank):
     # No shot of a block is special.
     per_shot = (faults[:, :rank] != 0).any(1).sum(0)
     p = params["prob"]
-    assert (np.abs(per_shot - 800 * p) < 5.5 * math.sqrt(800 * p) + 1).all()
+    assert (np.abs(per_shot - BLOCKS * p) < 5.5 * math.sqrt(BLOCKS * p) + 1).all()
 
 
 @pytest.mark.parametrize("d", [2, 3])
@@ -239,8 +158,8 @@ def test_law_of_a_table_and_of_class_keys(d):
     c = Circuit(1, d)
     c.add_gate("N1", 0, pauli_probs=table)
     gates = fault_gates(c)
-    faults, _ = draw(gates, np.eye(2, dtype=np.int64), states_of(8, 800))
-    shots = 800 * SHOTS
+    faults, _ = draw(gates, np.eye(2, dtype=np.int64), states_of(8, BLOCKS))
+    shots = BLOCKS * SHOTS
     for x, z in itertools.product(range(d), repeat=2):
         want = {(0, 0): 0.85, (1, 0): 0.1, (1, 1): 0.05}.get((x, z), 0.0)
         seen = ((faults[:, 0] == x) & (faults[:, 1] == z)).sum()
@@ -288,6 +207,7 @@ def test_circuits_that_the_model_refuses_and_circuits_without_noise():
     assert draw(fault_gates(c), np.zeros((0, n), dtype=np.int64), states)[0].shape == (2, 0, SHOTS)
 
 
+@needs_extension
 def test_arrays_that_do_not_fit_are_refused():
     gates = fault_gates(noisy(3, np.random.default_rng(5)))
     n = gates.num_unit_faults
