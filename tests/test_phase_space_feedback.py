@@ -410,3 +410,77 @@ def test_one_change_after_a_call():
     c.operations[-2].params["pauli"] = "X_INV"
     assert program.sample_measurements(4, method="phase_space").tolist() == [[1, 0]] * 4
     assert program.measurement_results[0][1][0].measurement_value == 0
+
+
+def detector_circuit(q, noise):
+    """Teleportation and feedback resets with detectors and an observable, all 0 without noise."""
+    c = teleport(q, random.Random(q % 101), noise=noise)
+    c.add_gate("DETECTOR", expr="rec[-1]")
+    c.add_gate("H", 0)
+    c.add_gate("M", 0)
+    controlled(c, "X_INV", -1, 0)
+    if noise:
+        c.add_gate("N1", 0, noise_channel="f", prob=noise)
+    c.add_gate("RESET", 1)
+    c.add_gate("M", 0)
+    c.add_gate("DETECTOR", expr="2 * rec[-1]")
+    c.add_gate("DETECTOR", expr="rec[-1] * rec[-3]")
+    c.add_gate("LOGICAL_OBSERVABLE", expr="rec[-1] - rec[-3]")
+    return c
+
+
+def detector_law(c, noisy) -> dict:
+    """The exact law of (detectors, observables) of `noisy`, from the law of the records of the reference."""
+    def m_only(record):
+        kinds = [op.name for op in c.operations if op.name in ("M", "M_X", "RESET")]
+        return [v for v, kind in zip(record, kinds) if kind != "RESET"]
+
+    q = c.dimension
+    reference = m_only(next(iter(reference_law.record_law(c, noise_terms))))
+    law = {}
+    for record, p in reference_law.record_law(noisy, noise_terms).items():
+        rec = [(v - r) % q for v, r in zip(m_only(record), reference)]
+        values = (rec[-3] % q, 2 * rec[-1] % q, rec[-1] * rec[-3] % q, (rec[-1] - rec[-3]) % q)
+        law[values] = law.get(values, 0.0) + p
+    return law
+
+
+@pytest.mark.parametrize("q", (3, 5))
+def test_law_of_detectors(q):
+    noiseless, noisy = detector_circuit(q, 0.0), detector_circuit(q, 0.25)
+    random.seed(1)
+    np.random.seed(1)
+    program = _phase_shots.feedback_program(noisy)
+    detectors, observables = _phase_shots.sample_detectors(program, 40000)
+    values = np.concatenate([detectors, observables], axis=1)
+    assert_chi_squared([(values, detector_law(noiseless, noisy))], 40000)
+
+
+@pytest.mark.parametrize("q", SMALL + BIG)
+def test_detectors_without_noise(q):
+    program = _phase_shots.feedback_program(detector_circuit(q, 0.0))
+    detectors, observables = _phase_shots.sample_detectors(program, 300)
+    assert detectors.shape == (300, 3) and observables.shape == (300, 1)
+    assert not detectors.any() and not observables.any()
+    empty = _phase_shots.sample_detectors(program, 0)
+    assert empty[0].shape == (0, 3) and empty[1].shape == (0, 1)
+
+
+def test_detectors_in_pieces():
+    """More shots than a piece gives the rows that the records of one call would."""
+    q = 3
+    c = detector_circuit(q, 0.3)
+    random.seed(5)
+    np.random.seed(5)
+    detectors, _ = _phase_shots.sample_detectors(_phase_shots.feedback_program(c), 20000)
+    random.seed(5)
+    np.random.seed(5)
+    reference_seed = random.getrandbits(64)
+    program = _phase_shots.feedback_program(c)
+    cache = _phase_shots._cache(program)
+    seed = random.getrandbits(64) ^ int(np.random.randint(0, 2 ** 64, dtype=np.uint64))
+    reference = cache.point_plan(False).run(reference_seed, 1)[0]
+    records = cache.point_plan(True).run(seed, 20000)[0]
+    kinds = [op.name for op in c.operations if op.name in ("M", "M_X", "RESET")]
+    shifts = ((records - reference) % q)[:, [k != "RESET" for k in kinds]]
+    assert np.array_equal(detectors[:, 0], shifts[:, -3])

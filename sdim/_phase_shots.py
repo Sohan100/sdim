@@ -19,8 +19,8 @@ import random
 import numpy as np
 
 from . import _backend, _phase_feedback, _phase_space
-from .program import (Program, _check_bit_packed, _check_simulation, _compact_tableau, _FrameCache, _FramePlan,
-                      _FrameShots, _FrameStream, _prepare_frame, _sample_dtype, _tableau_arrays)
+from .program import (Program, _check_bit_packed, _check_simulation, _compact_tableau, _DetectorProgram, _FrameCache,
+                      _FramePlan, _FrameShots, _FrameStream, _prepare_frame, _sample_dtype, _tableau_arrays)
 from .tableau import tableau_prime
 from .tableau.tableau_composite import WeylTableau
 from .tableau.tableau_prime import ExtendedTableau, PendingIdentity
@@ -215,6 +215,40 @@ def sample_measurements(program, shots, chunk_size, dtype, bit_packed: bool) -> 
     _, point = plan.run(seed, shots, out=out)
     _leave(program, cache, out[-1].astype(np.int64), point)
     return out
+
+
+def sample_detectors(program, shots) -> tuple:
+    """
+    Detector and observable values of `shots` noisy shots of the engine, for circuits with FEEDBACK
+    too: each expression evaluated mod q on a shot's record shifts from one noiseless shot, as the
+    frame sampler and the tableau runs define them.  Returns (detectors, observables), int64 of
+    shape (shots, count).  Not reachable from Program's methods yet.
+    """
+    shots = operator.index(shots)
+    if shots < 0:
+        raise ValueError(f"Cannot sample a negative number of shots, {shots}.")
+    with program._lock:
+        cache = _cache(program)
+        q = cache.size[1]
+        gid = cache.ir_array["gate_id"]
+        kinds = gid[(gid >= 14) & (gid <= 16)]
+        # Of the engine's records, those of M and M_X: the ones that rec[k] counts.
+        evaluate = _DetectorProgram(cache.detector_info, np.flatnonzero(kinds != 16), q)
+        detectors = np.empty((shots, evaluate.num_detectors), dtype=np.int64)
+        observables = np.empty((shots, evaluate.num_observables), dtype=np.int64)
+        if shots == 0:
+            return detectors, observables
+        reference, point = cache.point_plan(False).run(random.getrandbits(64), 1)
+        plan = cache.point_plan(True)
+        seed = random.getrandbits(64) ^ int(np.random.randint(0, 2 ** 64, dtype=np.uint64))
+        piece = 16 * plan.block
+        for first in range(0, shots, piece):
+            last = min(shots, first + piece)
+            records, _ = plan.run(seed, shots, first, last)
+            shifts = (records - reference) % q
+            evaluate.fill(np.ascontiguousarray(shifts.T), detectors[first:last], observables[first:last])
+        _leave(program, cache, reference[0], point)
+        return detectors, observables
 
 
 def frame_shots(program, shots: int) -> tuple:

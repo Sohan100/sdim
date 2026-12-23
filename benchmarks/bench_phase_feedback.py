@@ -11,8 +11,7 @@ check moves one of its data qudits by X to that power.  It prints two tables.
    refuses FEEDBACK, so its shot leaves those gates out.  A shot driven gate by gate with them in
    costs at least as much.
 2. Detectors and the observable.  sdim.magic.compile_sampler, which samples them from the law of
-   the faults and runs these circuits today, against the engine's records and the detectors
-   computed from them.  sdim.magic gives no raw records of such a circuit.
+   the faults and runs these circuits today, against the engine's detectors.  sdim.magic gives no raw records of such a circuit.
 
 Setup is the first call, a compile and 1 shot.  Each time per shot is the median of five calls after
 the first one, at the given number of shots.  Pin the process to one core.
@@ -35,7 +34,7 @@ DIMENSIONS = (3, 11, 65537, 2147483629)
 
 
 def feedback_memory(distance, q):
-    """The sdim circuit and its MemoryCircuit."""
+    """The sdim circuit."""
     ir = circuits.build(circuits.Spec("surface", distance, q, noise="dep", p=0.001))
     lay = circuits.layout(ir.spec)
     ancillas = list(ir.ancillas[0])
@@ -66,16 +65,7 @@ def feedback_memory(distance, q):
             # Records are absolute here, and both count M only.
             expr = " + ".join(f"{sign} * rec[{record}]" for record, sign in op.terms)
             c.add_gate("DETECTOR" if name == "DETECTOR" else "LOGICAL_OBSERVABLE", expr=expr)
-    return c, ir
-
-
-def detectors(ir, records, q):
-    """The detector and observable values of the M records, one sparse sum per detector."""
-    rows = [op.terms for op in ir.ops if op.name in ("DETECTOR", "OBSERVABLE")]
-    out = np.empty((records.shape[0], len(rows)), dtype=np.int64)
-    for k, terms in enumerate(rows):
-        out[:, k] = records[:, [r for r, _ in terms]] @ np.array([s for _, s in terms]) % q
-    return out
+    return c
 
 
 def records_route(c):
@@ -83,10 +73,9 @@ def records_route(c):
     return lambda shots: program.sample_measurements(shots, method="phase_space")
 
 
-def engine_route(c, ir, q):
-    records = records_route(c)
-    keep = np.array([op.name == "M" for op in c.operations if op.name in ("M", "RESET")])
-    return lambda shots: detectors(ir, records(shots)[:, keep], q)
+def engine_route(c):
+    program = _phase_shots.feedback_program(c)
+    return lambda shots: _phase_shots.sample_detectors(program, shots)
 
 
 def tableau_route(c):
@@ -122,8 +111,8 @@ def main():
     args = parser.parse_args()
     print(_backend.report())
     # Imports and kernels, before the clock.
-    warm, ir = feedback_memory(3, 3)
-    engine_route(warm, ir, 3)(64)
+    warm = feedback_memory(3, 3)
+    engine_route(warm)(64)
     tableau_route(warm)(1)
     today_route(warm)(64)
     distances = (3, 5) if args.quick else (3, 5, 11)
@@ -131,7 +120,7 @@ def main():
           "\n|---|---|---|---|---|---|---|")
     for d in distances:
         for q in DIMENSIONS:
-            c, _ = feedback_memory(d, q)
+            c = feedback_memory(d, q)
             new_setup, new = timed(lambda: records_route(c), args.shots)
             old_setup, old = timed(lambda: tableau_route(c), 1)
             print(f"| {d} | {q} | {old_setup * 1e3:.1f} | {new_setup * 1e3:.1f} | {old * 1e6:.0f} | {new * 1e6:.2f} "
@@ -140,8 +129,8 @@ def main():
           "\n|---|---|---|---|---|---|---|")
     for d in distances:
         for q in DIMENSIONS:
-            c, ir = feedback_memory(d, q)
-            new_setup, new = timed(lambda: engine_route(c, ir, q), args.shots)
+            c = feedback_memory(d, q)
+            new_setup, new = timed(lambda: engine_route(c), args.shots)
             old_setup, old = timed(lambda: today_route(c), args.shots)
             print(f"| {d} | {q} | {old_setup * 1e3:.1f} | {new_setup * 1e3:.1f} | {old * 1e6:.2f} | {new * 1e6:.2f} "
                   f"| {new / old:.0f} |", flush=True)
