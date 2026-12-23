@@ -4568,6 +4568,10 @@ class _FrameCache:
         return circuits
 
 
+# About what the first import of numba and the load of the model's cached kernels take.
+_NUMBA_LOAD_NS = 190_000_000
+
+
 def _model_is_due(cache: _FrameCache) -> bool:
     """
     Whether the runs of the cached reference shot so far cost about as much as the model of its outcomes
@@ -4577,8 +4581,8 @@ def _model_is_due(cache: _FrameCache) -> bool:
     Both costs are estimates in nanoseconds from the circuit's G operations, n qudits, R records and k random
     ones: the model runs m = k + 64 noiseless frame shots, O(G m / 64), and eliminates them,
     O(k m (k + m) / 64) word operations, the shot takes O(G + n k). No clock is read, so the same calls take
-    the same way on every machine. The factors were fitted on circuits of 20 to 2,000 qubits. They leave out
-    that the first model of a process loads its compiled kernels, about 0.2 s.
+    the same way on every machine. The factors were fitted on circuits of 20 to 2,000 qubits. The first model
+    of a process imports numba for its kernels, and that wait counts as a part of the model until numba is loaded.
     """
     n, d = cache.size
     if d != 2:
@@ -4587,6 +4591,8 @@ def _model_is_due(cache: _FrameCache) -> bool:
     m = k + 64
     words = (m + 63) >> 6
     model = 150_000 + 26 * operations * words + k * m * (words + ((k + 63) >> 6)) // 2 + 4 * records * words * words
+    if "numba" not in sys.modules:
+        model += _NUMBA_LOAD_NS
     shot = 5_700 + 29 * operations + 6 * n * k // 5
     return cache.replays * shot >= model
 

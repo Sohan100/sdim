@@ -6,8 +6,11 @@ the same errors, and the same behaviour when the circuit changes between shots.
 """
 
 import copy
+import importlib
 import itertools
 import random
+import subprocess
+import sys
 
 import numpy as np
 import pytest
@@ -482,6 +485,7 @@ def test_the_frame_samplers_reference_shot_is_the_same_on_every_path(q, monkeypa
 @pytest.mark.parametrize("fits", [True, False])
 def test_the_model_of_the_reference_shot_takes_over_at_two(fits, monkeypatch):
     """Replays until they cost about a model, then the model, or replays for good where none can be made."""
+    monkeypatch.setitem(sys.modules, "numba", sys.modules.get("numba") or importlib.import_module("numba"))
     models, replays = [], []
     kept, shot = program._affine_reference, tableau_runner.flat_reference
     monkeypatch.setattr(program, "_affine_reference", lambda *a: models.append(kept(*a) if fits else False) or models[-1])
@@ -496,12 +500,33 @@ def test_the_model_of_the_reference_shot_takes_over_at_two(fits, monkeypatch):
     assert new == old
 
 
-def test_when_the_model_is_due():
+def test_a_short_run_of_a_new_process_never_loads_numba():
+    code = """
+import sys, sdim
+from sdim import Circuit, Program
+c = Circuit(20, 2)
+for _ in range(4):
+    c.add_gate("H", list(range(20)))
+    c.add_gate("CNOT", list(range(0, 20, 2)), list(range(1, 20, 2)))
+    c.add_gate("N1", list(range(20)), prob=0.01, noise_channel="d")
+    c.add_gate("M", list(range(20)))
+p = Program(c)
+for _ in range(200):
+    p.sample_measurements(1)
+print("numba" in sys.modules, p._frame_cache.replays)
+"""
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True).stdout.split()
+    assert out[0] == "False" and int(out[1]) >= 198
+
+
+def test_when_the_model_is_due(monkeypatch):
     """The rule reads counts only, never says yes at odd q, and needs more calls where a shot is small beside the model."""
     class Counts:
         def __init__(self, n, d, operations, records, draws, replays):
             self.size, self.draws, self.replays = (n, d), draws, replays
             self.plan = type("Plan", (), {"op": np.zeros(operations), "num_records": records})
+
+    monkeypatch.setitem(sys.modules, "numba", sys.modules.get("numba") or importlib.import_module("numba"))
 
     def calls(*counts):
         return next(k for k in range(10 ** 6) if program._model_is_due(Counts(*counts, k)))
@@ -511,6 +536,10 @@ def test_when_the_model_is_due():
                                                  (2014, 24604, 8642, 960))]
     assert all(3 <= k <= 30 for k in found), found
     assert calls(2, 2, 3, 1, 1) > calls(118, 2, 1180, 434, 48)
+    # Before numba is loaded its import counts too: about 190 ms, however large the circuit.
+    before = calls(2014, 2, 24604, 8642, 960)
+    monkeypatch.delitem(sys.modules, "numba")
+    assert before + 40 <= calls(2014, 2, 24604, 8642, 960) <= before + 200
 
 
 def same_records_on_every_instruction_set(circuit, seed):

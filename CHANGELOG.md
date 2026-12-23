@@ -1035,11 +1035,11 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
   `sample_measurements(1)` of a new d = 21 surface-code circuit takes 13 ms instead of 208 ms. Later
   calls that need other reference outcomes run that shot again instead of building a linear model of it
   first, at odd q always, and at q = 2 until those runs have cost about as much as the model, or always
-  where the circuit is too large for one. The second such call takes 4.6 ms instead of 220 ms at q = 3, and
-  at q = 2 it no longer waits for a numba compile. That wait of about 0.2 s
-  moves to the call that builds the model, one of the first 60 or so. There a Program called some dozens of times can take
-  about a fifth longer in all than with the model from the second call on. Samples, records and tableaus for a
-  seed are unchanged.
+  where the circuit is too large for one. The second such call takes 4.6 ms instead of 220 ms at q = 3,
+  and at q = 2 it no longer waits for a numba compile. That wait of about 0.2 s comes only once the runs
+  of the shot have cost as much, at call 62 at d = 21 and call 391 at d = 11. There a Program called
+  some dozens of times can take about a fifth longer in all than with the model from the second call on.
+  Samples, records and tableaus for a seed are unchanged.
 - The first tableau shot of a circuit no longer makes an array row or a list entry per operation.
   `Program.sample_measurements(1, method="tableau")` and `Program.simulate(shots=1)` check the
   circuit's own arrays once and run on them in place, and `measurement_results` and
