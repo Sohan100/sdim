@@ -1,5 +1,7 @@
 """Joining many circuits with `+` and `+=`: the work per join, and the same objects as joined lists hold."""
+import linecache
 import random
+import signal
 import sys
 import threading
 
@@ -9,6 +11,7 @@ import pytest
 import sdim.circuit as module
 from sdim import Circuit, Program, _backend
 from sdim.circuit import _OperationStore, operations_of
+from . import signals_in_joins
 
 # The first add_gate of a process loads the C++ store into module._NATIVE_STORE, which some tests here replace.
 # Loaded in one of those tests it would be lost for all later tests of the process.
@@ -334,7 +337,7 @@ def test_a_sum_that_runs_out_of_memory_when_it_is_read(mode, monkeypatch):
     total = circuit + _piece(random.Random(3))
     total = total + piece
     total = total + piece                       # a round of a loop, which Python joins
-    del circuit                                 # so that the copy is given away, not copied
+    del circuit                                 # so that only `total` has the copy it starts with
     join = _OperationStore.join
 
     def failing(self, *args):
@@ -440,6 +443,206 @@ def test_a_slot_that_was_filled_after_the_first_look():
     assert store.later is None and store.__getattr__("rows") is store.rows
     with pytest.raises(AttributeError, match="no attribute 'colour'"):
         store.colour
+
+
+@pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="needs signal.setitimer")
+@pytest.mark.parametrize("case", signals_in_joins.CASES)
+def test_signals_during_a_first_read(mode, case):
+    rounds, ran, wrong = signals_in_joins.run(case, 1.0)
+    assert rounds and ran and not wrong
+
+
+def _at_line(number, act, work):
+    """Runs work() with act() before the line `number` that circuit.py runs in it.  The line, or None after the last."""
+    seen, line = [0], [None]
+
+    def trace(frame, event, _):
+        if frame.f_code.co_filename != module.__file__:
+            return None
+        if event == "line":
+            seen[0] += 1
+            if seen[0] == number:
+                line[0] = linecache.getline(module.__file__, frame.f_lineno).strip()
+                sys.settrace(None)
+                act()
+        return trace
+    old = sys.gettrace()
+    sys.settrace(trace)
+    try:
+        work()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        sys.settrace(old)
+    return line[0]
+
+
+def _stop():
+    raise KeyboardInterrupt
+
+
+@pytest.mark.parametrize("start", ["copy", "loop", "piece"])
+@pytest.mark.parametrize("happens", ["error", "read"])
+def test_an_error_or_a_read_at_every_line_of_a_first_read(mode, happens, start):
+    pieces = [_piece(random.Random(k)) for k in range(4)]
+    first, listed = _of_many(20) if start != "piece" else (pieces[0], _calls(_piece(random.Random(0))))
+    more = [_calls(_piece(random.Random(k))) for k in range(4)]
+    number, lines = 0, []
+    while True:
+        number += 1
+        if start == "loop":
+            total, want = first * 3 + pieces[1], 3 * listed + more[1]
+        else:
+            total, want = first + pieces[1], listed + more[1]
+        total, want = total + pieces[2] + pieces[2], want + 2 * more[2]
+        store = total.__dict__["operations"]
+        if store.later is None:
+            store.count()
+            total = total + pieces[3]
+            want, store = want + more[3], total.__dict__["operations"]
+        assert store.later is not None
+        got = []
+        line = _at_line(number, _stop if happens == "error" else lambda: got.append(str(store)), lambda: store.rows)
+        if line is None:
+            break
+        lines.append(line)
+        if store.lock._is_owned():
+            # CPython does not leave a `with` block for an error in a trace function at its last step.
+            assert happens == "error" and line.startswith("with ")
+            store.lock.release()
+        after = total + pieces[3]
+        assert got in ([], [str(store)])
+        assert _calls_of(after) == want + more[3] and _calls_of(total) == want and _calls_of(after + total) == want + more[3] + want
+    assert any(line.startswith("if self.later is later") for line in lines) and len(lines) > 40
+
+
+def _calls_of(circuit):
+    """_calls of a copy that shares nothing, so that `circuit` stays without a list."""
+    store = _OperationStore(circuit.__dict__["operations"]._tuples())
+    return [(op.gate_name, op.qudit_index, op.target_index, op.params) for op in store.instructions()]
+
+
+def test_a_sum_at_every_step_of_a_sum(mode):
+    # A signal handler that adds to the circuit that is being added to: both sums go on from the same list.
+    pieces, number = [_piece(random.Random(k)) for k in range(4)], 0
+    first, listed = _of_many(20)
+    more = [_calls(_piece(random.Random(k))) for k in range(4)]
+    while True:
+        number += 1
+        circuit = first + pieces[0] + pieces[1]
+        assert circuit.__dict__["operations"].later is not None
+        seen, others = [0], []
+
+        def trace(frame, event, _):
+            if frame.f_code is not module._sum_of.__code__:
+                return None
+            frame.f_trace_opcodes = True
+            if event == "opcode":
+                seen[0] += 1
+                if seen[0] == number:
+                    sys.settrace(None)
+                    others.append(circuit + pieces[2])
+            return trace
+        old = sys.gettrace()
+        sys.settrace(trace)
+        try:
+            total = circuit + pieces[3]
+        finally:
+            sys.settrace(old)
+        if not others:
+            break
+        assert _calls_of(total) == listed + more[0] + more[1] + more[3]
+        assert _calls_of(others[0]) == listed + more[0] + more[1] + more[2]
+    assert number > 50
+
+
+@pytest.mark.parametrize("use", ["count", "copy"])
+def test_a_read_at_every_line_while_loops_are_written_out(mode, use):
+    listed, number = _of_many(5)[1], 0
+    end = _calls(_piece())
+    while True:
+        number += 1
+        circuit = _of_many(5)[0] * 3
+        circuit += _piece()
+        store, made = circuit.__dict__["operations"], []
+        assert store.folded
+        line = _at_line(number, lambda: str(store),
+                        store.count if use == "count" else lambda: made.append(circuit.copy()))
+        if line is None:
+            break
+        circuit += _piece()
+        want = 3 * listed + end
+        assert all([_calls_of(copy) == want for copy in made]) and _calls_of(circuit * 2) == 2 * (want + end)
+    assert number > 10
+
+
+def test_a_row_gets_its_dict_while_loops_are_written_out(mode, monkeypatch):
+    circuit, listed = Circuit(3, 3), []
+    for k in range(9):
+        circuit.add_gate("N1", k % 3, prob=0.01 * k, noise_channel="d")
+    listed = [(op.gate_name, op.qudit_index, op.target_index, op.params) for op in circuit.copy().operations]
+    circuit = Circuit(3, 3)
+    for k in range(9):
+        circuit.add_gate("N1", k % 3, prob=0.01 * k, noise_channel="d")
+    circuit *= 3
+    store, written_out = circuit.__dict__["operations"], _OperationStore._written_out
+
+    def late(self, *args):
+        monkeypatch.setattr(_OperationStore, "_written_out", written_out)
+        for row in (8, 6, 3, 1):
+            self._params(row)               # as another thread does
+        written_out(self, *args)
+    monkeypatch.setattr(_OperationStore, "_written_out", late)
+    store.count()
+    assert _OperationStore._written_out is written_out
+    slots = [row[3] for row in list(module._ROW.iter_unpack(bytes(store.short[0])))[1:]]
+    assert max(slots) < len(store.params)
+    copy = circuit.copy()
+    assert _calls(copy) == 3 * listed and _calls(circuit) == 3 * listed
+
+
+def test_the_calls_of_a_piece_stay_as_they_are_when_its_instructions_are_made(mode):
+    def piece(k):
+        circuit = Circuit(3, 3)
+        for j in range(4):
+            circuit.add_gate("N1", j % 3, prob=0.001 * (10 * k + j + 1), noise_channel="d")
+        return circuit
+    pieces, circuit = [piece(k) for k in range(14)], Circuit(3, 3)
+    for some in pieces:
+        circuit += some
+    leaf = pieces[3].__dict__["operations"].share()[0]
+    leaf.store
+    total = circuit + pieces[1] + pieces[3] + pieces[5]     # joins pieces[3] again when it is read
+    store = total.__dict__["operations"]
+    assert store.later is not None
+    made = pieces[3].operations
+    want = [0.001 * (10 * k + j + 1) for k in [*range(14), 1, 3, 5] for j in range(4)]
+    assert [store._params(row)["prob"] for row in reversed(range(len(want)))] == want[::-1]
+    assert total.operations[12:16] == made and all(a is b for a, b in zip(total.operations[60:64], made))
+
+
+@pytest.mark.parametrize("use", ["sum", "copy", "product"])
+def test_instructions_made_while_a_circuit_is_copied(mode, use, monkeypatch):
+    pieces = [_piece(random.Random(k)) for k in range(12)]
+    circuit = Circuit(3, 3)
+    for piece in pieces:
+        circuit += piece
+    circuit = circuit + pieces[0]                       # its next sum starts with a copy
+    listed = [call for k in [*range(12), 0] for call in _calls(_piece(random.Random(k)))]
+    folded_store, asked = _OperationStore.folded_store, []
+
+    def asking(self):
+        if self is circuit.__dict__.get("operations") and not asked:
+            asked.append(pieces[5].operations)          # as another thread does
+        return folded_store(self)
+    monkeypatch.setattr(_OperationStore, "folded_store", asking)
+    if use == "sum":
+        made, want = circuit + pieces[1], listed + _calls(_piece(random.Random(1)))
+    elif use == "copy":
+        made, want = circuit.copy(), listed
+    else:
+        made, want = circuit * 2, 2 * listed
+    assert asked and _calls(made) == want
 
 
 @pytest.mark.parametrize("fails_at", [0, 1, 2])

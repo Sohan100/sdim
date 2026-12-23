@@ -102,7 +102,7 @@ made of. While no list has been made, they join the arrays and not the lists.
 time (`_SMALL_CALLS` in `sdim/circuit.py`). `a + b` does so only without the extension. Without the extension `a += b` joins arrays only where one of the two holds a loop.
 
 - `share()` puts the calls that the store has so far in a `_Shared`, which the store and every circuit
-  joined from it point to. Its calls never change. The C++ `circuit_again` gives it the arrays alone, and
+  joined from it point to. Its calls never change, and its instructions are made from a copy of them. The C++ `circuit_again` gives it the arrays alone, and
   `_Shared.store` makes a store of them when it is first asked for.
 - `c.copy()` and most sums copy the arrays of the first circuit whole (`start_with`), since most programs read or
   change the new circuit next. Three joins copy no calls until something reads the new circuit:
@@ -113,8 +113,12 @@ time (`_SMALL_CALLS` in `sdim/circuit.py`). `a + b` does so only without the ext
 - Such a store has only `later`, what it is made of: a frozen copy of the first circuit (or its nodes, if they are
   few), how often it runs, and a list of the pieces behind it, which the sums that go on from it share. The other
   slots are not set. `__getattr__`, and `check_store` in C++, call `_fill` when something asks for one of them. It
-  takes the arrays of the frozen copy themselves if no other store needs them, else copies, and joins the
-  pieces with `store_join_items`.
+  joins the pieces to a copy of the frozen arrays with `store_join_items`, in a new store that nobody else has,
+  and then takes all its arrays in one assignment. Nothing changes a frozen copy. Signal handlers run between
+  two bytecodes, so a circuit can be read in the middle of its own first read. The assignment is on one line,
+  behind a check that `later` is still the same. CPython runs no handler between the two. `_unfold` puts its
+  arrays in place in the same way. `tests/signals_in_joins.py` tries this with real signals for as long as asked.
+- A program that reads the circuit after every `c = c + p` copies the calls one to two times per sum.
 - As the list of pieces is shared, a circuit that is kept and that nothing reads also keeps the pieces that
   longer sums made from it have added. Reading it once lets go of them.
 - Code that reads `circuit.__dict__["operations"]` need not know of `later`. A C++ function that takes a store has to
