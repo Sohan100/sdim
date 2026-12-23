@@ -33,15 +33,12 @@ The two passes, integers only.
    another edge of F lowers it.
 3. Find the correction of the same events with these weights. Its observables are the prediction.
 
-A correction is a set of edges that flips the detection events and no other detector. Each pass
-takes the one with the smallest key, and keys are compared in this order:
-
-1. the sum of the weights,
-2. the sum of the tie numbers r(e), 20 bits each, a fixed hash of the edge's number,
-3. the sum of 2**e.
-
-The third sum differs for any two sets, so each pass has exactly one answer, whatever method finds
-it. The first two fit into one int64 and settle nearly every shot. Without any correction the
+A correction is a set of edges that flips the detection events and no other detector. Each edge has
+one integer length W(e) = w(e) * 2**16 + r(e), with a tie number r(e) in [0, 2**16), a fixed hash of
+the edge's number, and w(e) the weight of the pass. Each pass takes the correction with the smallest
+sum of W(e). If several have the same sum, it takes the one with the smallest sum of 2**e, which
+differs for any two sets. So each pass has exactly one answer, whatever method finds it, and the
+second sum is needed only where the tie numbers of two sets add up to the same. Without any correction the
 prediction is zero. Events on a detector without an edge are ignored.
 """
 
@@ -55,7 +52,7 @@ import numpy as np
 from . import _class_math
 
 _WEIGHT_MAX = 2 ** 24 - 1     # the largest weight of the first pass
-_TIE_BITS = 20
+_TIE_BITS = 16
 _MIN_P = 1e-300               # the matching decoder's lower clip of a flip probability
 
 
@@ -114,7 +111,7 @@ def _merged(group: np.ndarray, pi: np.ndarray, n: int) -> np.ndarray:
 
 
 def _tie_numbers(n: int) -> np.ndarray:
-    """The top 20 bits of splitmix64's output function at (e + 1) * 0x9E3779B97F4A7C15."""
+    """The top 16 bits of splitmix64's output function at (e + 1) * 0x9E3779B97F4A7C15."""
     x = np.arange(1, n + 1, dtype=np.uint64) * np.uint64(0x9E3779B97F4A7C15)
     x = (x ^ (x >> np.uint64(30))) * np.uint64(0xBF58476D1CE4E5B9)
     x = (x ^ (x >> np.uint64(27))) * np.uint64(0x94D049BB133111EB)
@@ -202,15 +199,16 @@ def _second_weights(graph: _CorrelatedGraph, fired) -> np.ndarray:
     return out
 
 
+def _lengths(graph: _CorrelatedGraph, weight: np.ndarray) -> np.ndarray:
+    """W(e) of the module docstring for the weights of a pass."""
+    return (weight << _TIE_BITS) + graph.tie
+
+
 class _Corrections:
-    """The correction with the smallest key, by exact integers of any size. For tests, not for speed."""
+    """The correction of the module docstring, by exact integers of any size. For tests, not for speed."""
 
     def __init__(self, graph: _CorrelatedGraph):
         self.graph = graph
-        n = graph.num_edges
-        self.low = [(r << n) + (1 << e) for e, r in enumerate(graph.tie.tolist())]
-        # A sum of 20-bit numbers over at most n edges stays below this shift.
-        self.shift = n + _TIE_BITS + n.bit_length()
         self.around: list = [[] for _ in range(graph.num_detectors)]
         for e, (u, v) in enumerate(zip(graph.u.tolist(), graph.v.tolist())):
             self.around[u].append((v, e))
@@ -245,7 +243,7 @@ class _Corrections:
         events = [x for x in sorted(events) if self.around[x]]
         if not events:
             return []
-        cost = [(w << self.shift) + low for w, low in zip(weight.tolist(), self.low)]
+        cost = [(x << self.graph.num_edges) + (1 << e) for e, x in enumerate(_lengths(self.graph, weight).tolist())]
         targets = set(events)
         found = {x: self._paths(x, cost, targets) for x in events}
         # An event matched to nothing goes to the boundary. `far` stands for a missing boundary.
@@ -285,9 +283,10 @@ class _TwoPassPyMatching:
     """
     Both passes for many shots, with the matching left to PyMatching's public interface.
 
-    The weights of both passes are those of the module docstring. PyMatching takes no tie numbers
-    beside them, so a shot with several corrections of the least weight gets the one PyMatching
-    finds, and the answers are then not always those of `_decode_shot`. This class is there to
+    The weights w(e) of both passes are those of the module docstring, but the answers are not always
+    those of `_decode_shot`. This route differs in ties: PyMatching takes no tie numbers beside
+    weights of 24 bits, so a shot with several corrections of the least weight, or nearly so, can get
+    another one, in either pass. This class is there to
     measure logical error rates. Needs PyMatching and SciPy.
     """
 
@@ -320,13 +319,13 @@ class _TwoPassPyMatching:
             self.first = self._matching(graph.weight[self.best][None], None)
 
     def _best(self, weight: np.ndarray) -> np.ndarray:
-        """(shots, pairs) the edge of each pair of detectors with the smallest (weight, tie, number)."""
+        """(shots, pairs) the edge of each pair of detectors with the smallest (length, number)."""
         n = self.graph.num_edges
         if self.pairs == n:
             return np.broadcast_to(np.arange(n), weight.shape)
         out = np.empty((len(weight), self.pairs), dtype=np.int64)
         for s, w in enumerate(weight):
-            order = np.lexsort((self.graph.tie, w, self.pair))
+            order = np.lexsort((_lengths(self.graph, w), self.pair))
             out[s] = order[np.unique(self.pair, return_index=True)[1]]
         return out
 

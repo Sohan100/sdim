@@ -57,21 +57,21 @@ def _keys(graph):
 
 
 def _brute_force(graph, events, weight):
-    """The correction with the smallest (weight, tie numbers, 2**e) among all sets of edges."""
+    """The correction with the smallest (length, 2**e) among all sets of edges."""
     n, nd = graph.num_edges, graph.num_detectors
     sets = np.arange(1 << n)
-    syndrome, total, tie = (np.zeros(1 << n, dtype=np.int64) for _ in range(3))
+    syndrome, total, length = (np.zeros(1 << n, dtype=np.int64) for _ in range(3))
     for e in range(n):
         inside = sets >> e & 1
         ends = 1 << int(graph.u[e]) | (1 << int(graph.v[e]) if graph.v[e] < nd else 0)
         syndrome ^= inside * ends
         total += inside * int(weight[e])
-        tie += inside * int(graph.tie[e])
+        length += inside * (int(weight[e]) * 2 ** 16 + int(graph.tie[e]))
     fits = np.flatnonzero(syndrome == sum(1 << x for x in events))
     if not len(fits):
         return None, 0
-    best = fits[np.lexsort((fits, tie[fits], total[fits]))]
-    return [e for e in range(n) if best[0] >> e & 1], int((total[fits] == total[best[0]]).sum())
+    best = fits[np.lexsort((fits, length[fits]))]
+    return [e for e in range(n) if best[0] >> e & 1], int((total[fits] == total[fits].min()).sum())
 
 
 def _flipped(graph, edges):
@@ -139,7 +139,7 @@ def test_both_passes_equal_brute_force():
     assert min(ties, none, changed, parallel) > 20
 
 
-def test_equal_ties_go_to_the_third_number():
+def test_equal_lengths_go_to_the_second_sum():
     rng = random.Random(3)
     ties = 0
     for _ in range(60):
@@ -187,7 +187,7 @@ def test_the_cases_of_the_rule():
 
 def test_the_set_up_is_fixed():
     """The integers of one model. They are the same on every platform."""
-    assert _tie_numbers(4).tolist() == [926218, 452489, 27717, 1018043]
+    assert _tie_numbers(4).tolist() == [57888, 28280, 1732, 63627]
     graph = _correlated_graph(read_split_text(PINNED))
     assert graph.weight.tolist() == [16777215, 14904016, 15683158, 13806809]
     assert graph.partner.tolist() == [3, 2, 1, 0]
@@ -284,11 +284,11 @@ def test_least_weights_equal_pymatching(task, distance, rounds, p):
 
 def _unique(graph, corrections, events, weight):
     """Whether one correction alone has the least weight: another order of the ties finds it too."""
-    ties = corrections.low
+    ties = graph.tie
     found = corrections.find(events, weight)
-    corrections.low = [(1 << (graph.num_edges + 20)) - x for x in ties]
+    graph.tie = 2 ** 16 - 1 - ties
     other = corrections.find(events, weight)
-    corrections.low = ties
+    graph.tie = ties
     return found == other
 
 
