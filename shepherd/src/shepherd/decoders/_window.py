@@ -34,7 +34,9 @@ from collections import defaultdict
 
 import numpy as np
 
-from shepherd.decoders.pymatching_binarized_qudit_syndromes import CompiledMatchingDecoder, _residuals
+from shepherd.decoders.pymatching_binarized_qudit_syndromes import (
+    CompiledMatchingDecoder, _MAX_EDGE_WEIGHT, _residuals,
+)
 from shepherd.decoders.union_find import CompiledUnionFind
 
 
@@ -246,7 +248,7 @@ class _Window:
         rows = _residuals(block, decoder.dimension)
         result = np.zeros((len(block), decoder.num_observables), dtype=np.int64)
         if decoder._num_nodes and decoder.num_observables and len(block):
-            decoder._match_and_lift(rows, result, decoder.matching_passes)
+            decoder._match_and_lift(rows, result, decoder.matching_passes, refused=retry)
         retry |= rows[:, :self.cut].any(axis=1)
         return result
 
@@ -263,12 +265,14 @@ class WindowDecoder:
         graph: Optional repeated edge graph with this layout. When supplied, only the decoder
             type, dimension, observables and settings are read from `compiled`.
         retry_unmatched: For matching, keep any shot with an unresolved event at a cut open
-            until the end. Decode the original events of those shots on the whole graph.
-            This can require memory for the full graph. `last_retries` counts those shots.
+            until the end. True retries the whole graph. For pairs on closed forests, "left"
+            first reopens one, two, four, ... preceding windows. Both can require the full
+            graph. `last_retries` counts affected shots and `last_whole_retries` counts those
+            needing the entire graph.
     """
 
     def __init__(self, compiled, layout: tuple[int, int, int], commit: int, buffer: int, *,
-                 graph: Rounds | None = None, retry_unmatched: bool = False):
+                 graph: Rounds | None = None, retry_unmatched: bool | str = False):
         self.like = compiled
         self.edges = edge_rounds(compiled, layout) if graph is None else graph
         if self.edges.layout != layout:
@@ -276,7 +280,10 @@ class WindowDecoder:
         if commit < 1 or buffer < max(1, self.edges.span):
             raise ValueError(f"commit must be at least 1 and buffer at least {max(1, self.edges.span)}")
         self.commit, self.buffer = commit, buffer
+        if retry_unmatched not in (False, True, "left"):
+            raise ValueError('retry_unmatched must be False, True or "left"')
         self.retry_unmatched = retry_unmatched
+        self.last_whole_retries = 0
         self.last_retries = 0
         self._windows = {}
 
@@ -310,7 +317,7 @@ class WindowDecoder:
         out = np.zeros((shots, no), dtype=np.int64)
         carry = np.zeros((shots, 0), dtype=np.int64)
         retry = np.zeros(shots, dtype=bool) if self.retry_unmatched else None
-        self.last_retries = 0
+        self.last_retries = self.last_whole_retries = 0
         scratch = None
         begin = 0
         while begin < rounds:
@@ -353,13 +360,72 @@ class WindowDecoder:
                 if left.shape[1]:
                     carry %= q
             begin += self.commit
+
         if retry is not None and retry.any():
-            # A closed component has no edge crossing the right boundary. Extending only
-            # to the right cannot fix its parity. Include earlier rounds as well, retaining
-            # every original event and replacing (not adding to) the tentative prediction.
             self.last_retries = int(retry.sum())
-            original = detections[retry]
-            if original.dtype.kind == "u" and original.dtype.itemsize == 8:
-                original %= np.uint64(q)
-            out[retry] = self.whole(rounds).decode_shots(original)
+            if self.retry_unmatched == "left" and _closed_forest(edges, rounds, q):
+                self._reopen(detections, rounds, begin, out, retry)
+            if retry.any():
+                self.last_whole_retries = int(retry.sum())
+                original = detections[retry]
+                if original.dtype.kind == "u" and original.dtype.itemsize == 8:
+                    original = np.remainder(original, np.uint64(q)).view(np.int64)
+                out[retry] = self.whole(rounds).decode_shots(original)
         return out % q
+
+    def _reopen(self, detections, rounds, begin, out, retry):
+        """Try successively larger suffixes, discarding their graphs after each attempt."""
+        # On a closed forest a pair has at most one path. Once both original
+        # events are present and cleared, no earlier cut can change that path.
+        # A second bridge, a boundary or more events invalidate this argument.
+        candidates = np.array([i for i in np.flatnonzero(retry)
+                               if np.count_nonzero(detections[i]) == 2], dtype=np.intp)
+        span = self.commit
+        while len(candidates) and begin > span:
+            left = begin - span
+            offset = self.edges.start(left, rounds)
+            rows = np.array([i for i in candidates if not detections[i, :offset].any()], dtype=np.intp)
+            if len(rows):
+                block = detections[rows, offset:]
+                if block.dtype.kind == "u" and block.dtype.itemsize == 8:
+                    block = np.remainder(block, np.uint64(self.like.dimension)).view(np.int64)
+                window = _Window(self.like, self.edges, left, rounds, rounds, rounds - left)
+                unresolved = np.zeros(len(rows), dtype=bool)
+                result = window.checked_matching(block, unresolved)
+                out[rows[~unresolved]] = result[~unresolved]
+                retry[rows] = unresolved
+                candidates = candidates[retry[candidates]]
+            span *= 2
+
+
+def _closed_forest(edges: Rounds, rounds: int, q: int) -> bool:
+    """Check for acyclic, boundary-free graphs using space only for the active cut."""
+    parent = {}
+
+    def root(v):
+        while v != parent[v]:
+            parent[v] = parent[parent[v]]
+            v = parent[v]
+        return v
+
+    for r in range(rounds):
+        for weight, (vector,) in edges.groups[edges.kind(r, rounds)]:
+            pair = [(edges.start(r + dt, rounds) + at, c)
+                    for dt, at, c in vector if dt is not None]
+            if len(pair) != 2 or not 0 < weight <= _MAX_EDGE_WEIGHT:
+                return False
+            (u, cu), (v, cv) = pair
+            if cu != 1 or cv != q - 1:
+                return False
+            parent.setdefault(u, u)
+            parent.setdefault(v, v)
+            a, b = root(u), root(v)
+            if a == b:
+                return False
+            parent[b] = a
+        # Contract forgotten vertices. Keep only the equivalence classes of
+        # vertices that later rounds can touch, with new roots inside the cut.
+        cut = edges.start(r + 1, rounds)
+        seen = {}
+        parent = {v: seen.setdefault(root(v), v) for v in parent if v >= cut}
+    return True

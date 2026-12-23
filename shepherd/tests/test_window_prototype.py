@@ -234,3 +234,100 @@ def test_late_refusal_reopens_earlier_rounds(q):
     assert expected[1, 0] != 0
     np.testing.assert_array_equal(decoder.decode_shots(rows), expected)
     assert decoder.last_retries == 2
+
+
+@pytest.mark.parametrize("q", [2, 3, 5, 7])
+@pytest.mark.parametrize("extra", [1, 2, 4, 8])
+def test_reopen_only_as_far_left_as_the_connecting_edge(q, extra):
+    _, compiled = _compiled("pymatching", repetition_code, q, 12)
+    # Two paths with just one connecting edge, a known number of cuts before the last window.
+    length = 25
+    nd = 2 * length
+    bridge = 2 * (length - 2 - extra)
+    items = [(5.0, [{i: 1, i + 2: q - 1}]) for i in range(nd - 2)]
+    items.append((5.0, [{bridge: 1, bridge + 1: q - 1, nd: 1}]))
+    graph = Rounds(items, (2, 2, 2), nd)
+    decoder = WindowDecoder(compiled, graph.layout, 1, 1, graph=graph, retry_unmatched="left")
+    rows = np.zeros((5, nd), dtype=np.int64)
+    rows[1, -2:] = rows[3, -2:] = [1, q - 1]
+    rows[2, -2] = 1                 # remains unmatched even over the whole circuit
+    rows[4, :3] = [1, 0, q - 1]   # resolved at the first cut
+    expected = decoder.whole(length).decode_shots(rows)
+    assert expected[1, 0] != 0
+    np.testing.assert_array_equal(decoder.decode_shots(rows), expected)
+    assert decoder.last_retries == 3
+    assert decoder.last_whole_retries == 1
+    np.testing.assert_array_equal(decoder.decode_shots(rows[[3, 1]]), expected[[3, 1]])
+    assert decoder.last_retries == 2 and decoder.last_whole_retries == 0
+
+
+@pytest.mark.parametrize("mode", [True, "left"])
+def test_two_bridges_do_not_stop_at_a_more_expensive_match(mode):
+    _, compiled = _compiled("pymatching", repetition_code, 2, 12)
+    items = [(1., [{i: 1, i + 2: 1}]) for i in range(12)]
+    items.extend([(1., [{0: 1, 1: 1}]), (20., [{8: 1, 9: 1, 14: 1}])])
+    graph = Rounds(items, (2, 2, 2), 14)
+    decoder = WindowDecoder(compiled, graph.layout, 1, 1, graph=graph, retry_unmatched=mode)
+    rows = np.zeros((3, 14), dtype=np.uint8)
+    rows[[0, 2], -2:] = 1
+    expected = decoder.whole(7).decode_shots(rows)
+    assert not expected.any()
+    np.testing.assert_array_equal(decoder.decode_shots(rows), expected)
+    assert decoder.last_retries == decoder.last_whole_retries == 2
+
+
+@pytest.mark.parametrize("q", [2, 3, 5, 7])
+def test_refusal_of_a_repeated_syndrome_in_the_buffer(q):
+    _, compiled = _compiled("pymatching", repetition_code, q, 12)
+    graph = Rounds([(1., [{0: 1, 1: q - 1, 11: 1}])], (1, 1, 1), 11)
+    decoder = WindowDecoder(compiled, graph.layout, 1, 1, graph=graph, retry_unmatched=True)
+    rows = np.zeros((4, 11), dtype=np.int64)
+    rows[[1, 3], 1] = 1
+    rows[2, :2] = [1, q - 1]
+    np.testing.assert_array_equal(decoder.decode_shots(rows), decoder.whole(11).decode_shots(rows))
+    assert decoder.last_retries == 2
+
+
+@pytest.mark.parametrize("q", [3, 5, 7])
+def test_transient_buffer_refusal(monkeypatch, q):
+    from shepherd.decoders import pymatching_binarized_qudit_syndromes as m
+
+    _, c = _compiled("pymatching", repetition_code, q, 12)
+    g = Rounds([(1., [{1: 1, 2: q - 1, 11: 1}])],
+               (1, 1, 1), 11)
+    w = WindowDecoder(c, g.layout, 1, 2, graph=g,
+                      retry_unmatched=True)
+    x = np.zeros((4, 11), dtype=np.int64)
+    x[[1, 3], 1:3] = [1, q - 1]
+    expected = w.whole(11).decode_shots(x)
+    first = w.window(0, 3, 11).decoder._matching
+    original = m._edges_call
+    calls = []
+
+    def refuse(events):
+        calls.append(tuple(events))
+        raise ValueError("transient refusal")
+
+    monkeypatch.setattr(m, "_edges_call",
+                        lambda graph: refuse if graph is first
+                        else original(graph))
+    np.testing.assert_array_equal(w.decode_shots(x), expected)
+    assert calls == [(1, 2)]
+    assert w.last_retries == w.last_whole_retries == 2
+
+
+@pytest.mark.parametrize("mode", [True, "left"])
+def test_retry_strided_unsigned_pair(mode):
+    _, compiled = _compiled("pymatching", repetition_code, 3, 12)
+    items = [(5., [{i: 1, i + 2: 2}]) for i in range(48)]
+    items.append((5., [{44: 1, 45: 2, 50: 1}]))
+    graph = Rounds(items, (2, 2, 2), 50)
+    decoder = WindowDecoder(compiled, graph.layout, 1, 1, graph=graph, retry_unmatched=mode)
+    x = np.zeros((3, 100), dtype=np.dtype("u8").newbyteorder())[:, ::2]
+    x[[0, 2], -2:] = [2**63 + 2, 2**63]
+    x.flags.writeable = False
+    canonical = np.zeros(x.shape, dtype=np.int64)
+    canonical[[0, 2], -2:] = [1, 2]
+    np.testing.assert_array_equal(decoder.decode_shots(x), decoder.whole(25).decode_shots(canonical))
+    assert decoder.last_retries == 2
+    assert decoder.last_whole_retries == (0 if mode == "left" else 2)

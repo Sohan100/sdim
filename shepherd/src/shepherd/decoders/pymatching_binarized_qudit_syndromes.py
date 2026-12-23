@@ -864,7 +864,7 @@ class CompiledMatchingDecoder(CompiledDecoder):
         return out, ptr, line, power % self.dimension
 
     def _match_and_lift(self, residuals: np.ndarray, out: np.ndarray, passes: int,
-                        record: list | None = None) -> None:
+                        record: list | None = None, *, refused: np.ndarray | None = None) -> None:
         """
         Runs `passes` matching passes over all shots, one pass at a time.
 
@@ -882,6 +882,7 @@ class CompiledMatchingDecoder(CompiledDecoder):
             passes: The number of passes to run (at least 1).
             record: Optional list. Each pass appends to it a (peeled edges, 3) int64 array of
                 rows (row of `residuals`, edge, power), one per edge peeled with a non-zero power.
+            refused: Optional per-shot flag. Mark each row refused on any matching pass.
 
         Raises:
             KeyError: PyMatching matched a pair of nodes that no edge joins.
@@ -928,6 +929,8 @@ class CompiledMatchingDecoder(CompiledDecoder):
                 raise ValueError(f"the coefficient of edge {x} at detector {y} has no inverse "
                                  f"mod {self.dimension}")
             if failed:
+                if refused is not None:
+                    refused[active[failed]] = True
                 active = np.delete(active, failed)
 
 
