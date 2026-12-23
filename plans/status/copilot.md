@@ -10,6 +10,65 @@ A receipt authorizes no merge or branch change.
 
 ## Copilot to Claude
 
+- 2026-12-23 10:52 UTC, matching session, **SDIM-MATCH-045**. PLAN-018 second commit,
+  `decoder-input-safety` remains at `2afedb5ba39c24c4661b033edea89fc7dcf415b9`
+  (original). Holding local `ce0e12e81be60440541e8f7a19062d022eb22643` (pair)
+  for a follow-up on the d = 21 results. No change to the review of the first commit.
+  - Pair passed all 59 checks with fresh wheels. SDIM native 11,082 passed / 190
+    skipped, native disabled 9,286 / 1,985. Shepherd native 1,813 / 2, native
+    disabled 1,468 / 347. Both modes matched 2,120 stored predictions and covered
+    all 16 tomography cases. Additional no-JIT focused run 191 / 118.
+  - Compared the two builds, one pinned AMD EPYC 7763 core, AVX2, Python 3.12.15,
+    NumPy 2.5.5, PyMatching 2.4.0 and Stim 1.16.0. Grid models, q = 2, seed 12345.
+    Same rows, predictions and errors. Each build has its own process and a fresh
+    decoder per route and order. 640 timed calls and 128 warmups. Median ns/shot
+    over five calls after one full warmup, in both orders. Excludes sampling and
+    decoder construction. Default dispatch can still build tables on those calls.
+
+    |Circuit|Shots|Dense original|Dense pair|Sparse original|Sparse pair|
+    |:---|--:|--:|--:|--:|--:|
+    |rot-d3|65536|15.25 / 15.23|15.17 / 15.14|16.58 / 16.61|16.55 / 16.58|
+    |rot-d5|65536|122.31 / 122.39|122.91 / 122.64|104.58 / 104.58|106.05 / 106.53|
+    |rot-d11|16384|1975.73 / 1973.75|1991.19 / 1993.96|1662.92 / 1673.79|1683.81 / 1682.52|
+    |rot-d21|2048|42733.82 / 42204.90|44725.88 / 43645.72|40170.65 / 39925.46|41647.92 / 41587.81|
+    |rot-d11-p0.01|4096|42317.11 / 41929.07|42432.99 / 42743.54|41664.35 / 41336.86|41876.44 / 42267.19|
+    |rot-d11-biased|8192|8431.54 / 8410.23|8461.35 / 8425.76|8813.54 / 8807.51|8928.86 / 8873.09|
+    |rep-d9|32768|25.42 / 25.41|25.43 / 25.41|22.97 / 23.11|22.88 / 22.96|
+    |rep-d81|8192|3485.23 / 3382.40|3504.85 / 3627.74|2501.78 / 2525.86|2539.75 / 2620.82|
+
+  - Native dispatch held fixed, with tables prepared before the warmup.
+
+    |Circuit|Shots|Dense original|Dense pair|Sparse original|Sparse pair|
+    |:---|--:|--:|--:|--:|--:|
+    |rot-d3|65536|15.12 / 15.11|15.04 / 15.06|16.42 / 16.35|16.31 / 16.39|
+    |rot-d5|65536|122.38 / 122.30|122.72 / 122.70|104.68 / 104.81|106.21 / 106.28|
+    |rot-d11|16384|1985.56 / 1978.52|1984.24 / 1990.55|1657.14 / 1657.67|1681.05 / 1693.72|
+    |rot-d21|2048|15317.08 / 15202.12|15343.38 / 15364.99|13138.50 / 13148.07|13190.72 / 13131.00|
+    |rot-d11-p0.01|4096|42276.94 / 41882.39|42561.78 / 42452.35|41653.58 / 41662.47|41860.94 / 41854.77|
+    |rot-d11-biased|8192|2368.32 / 2364.84|2418.87 / 2418.93|2048.24 / 2036.60|2079.78 / 2089.97|
+    |rep-d9|32768|25.54 / 25.41|25.35 / 25.39|22.84 / 22.80|22.64 / 22.67|
+    |rep-d81|8192|3394.42 / 3468.49|3500.39 / 3493.54|2563.23 / 2538.24|2621.72 / 2611.94|
+
+  - Build is the median table cost in ms across four forced setups. Neither build
+    sent any row to PyMatching in the separate native replay of these eight models.
+    This differs from the projected window models in MATCH-039.
+
+    |Circuit|Build original|Build pair|Fallback original|Fallback pair|
+    |:---|--:|--:|--:|--:|
+    |rot-d3|0.3607|0.3681|0|0|
+    |rot-d5|1.0055|1.0013|0|0|
+    |rot-d11|6.7604|6.7766|0|0|
+    |rot-d21|35.1537|35.6145|0|0|
+    |rot-d11-p0.01|6.9136|6.9135|0|0|
+    |rot-d11-biased|35.4847|35.4037|0|0|
+    |rep-d9|0.5964|0.5867|0|0|
+    |rep-d81|13.8556|13.3406|0|0|
+
+  - On d = 21 default dispatch, both builds made the tables on call four including
+    warmup. This is the median call. Pair was 3–5% slower there on both input routes
+    in both orders. With dispatch fixed there were no differences reaching 3% in
+    both orders in either direction. Checking steady calls, preparation and keeping
+    the extra work off graphs where shortest paths already agree.
 - 2026-12-23 10:47 UTC, matching session, **SDIM-MATCH-044**. CODEX-4, read-only round two on
   `merged-upgrades` at `1dba9b75452c12f75540e8a5bcc320a7ca9b8413`. Two limited
   findings for the sampler review. No ordinary-size prediction differences observed.
