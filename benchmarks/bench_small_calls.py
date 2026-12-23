@@ -61,14 +61,18 @@ def routes(ir, count: int) -> dict:
     def nothing():
         return range(count)
 
+    def whole_blocks():
+        # The model sampler draws 256 shots at a time and cuts small calls out of them, so a round has to hold whole blocks.
+        return range(-(-count // 256) * 256)
+
     program = Program(to_sdim(ir))
     model = DetectorErrorModel.from_circuit(to_sdim(ir)).compile_sampler(1, dtype="auto")
     found = {
         "frame new, 1": (circuits, lambda c: Program(c).sample_detectors(1, dtype="auto")),
         "frame again, 1": (nothing, lambda _: program.sample_detectors(1, dtype="auto")),
         "frame again, 64": (nothing, lambda _: program.sample_detectors(64, dtype="auto")),
-        "dem again, 1": (nothing, lambda _: model.sample(1)),
-        "dem again, 64": (nothing, lambda _: model.sample(64)),
+        "dem again, 1": (whole_blocks, lambda _: model.sample(1)),
+        "dem again, 64": (whole_blocks, lambda _: model.sample(64)),
     }
     if ir.d != 2:
         return found
