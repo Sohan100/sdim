@@ -7,6 +7,9 @@ which run the C++ walk where the extension is installed.
 """
 from __future__ import annotations
 
+import os
+import signal
+
 import numpy as np
 import pytest
 from scipy import stats
@@ -264,3 +267,96 @@ def test_law_of_a_qubit_model_is_that_of_the_state_vector(table):
     big = expected >= 5
     p_value = stats.chisquare(counts[big], expected[big] * counts[big].sum() / expected[big].sum()).pvalue
     assert p_value > 1e-4
+
+
+def checked_qubit(rounds: int, p: float):
+    """A qubit in |+> with T, T_INV on its parity with a flag that a fault can set, and a check of X, each round."""
+    c = sdim.Circuit(4, 2)
+    flag, qubit, parity, check_qubit = range(4)
+    c.add_gate("H", qubit)
+    for _ in range(rounds):
+        c.add_gate("N1", flag, prob=p, noise_channel="f")
+        c.add_gate("T", qubit)
+        c.add_gates("CNOT", [qubit, flag], [parity, parity])
+        c.add_gate("T_INV", parity)
+        c.add_gates("CNOT", [flag, qubit], [parity, parity])
+        c.add_gate("H", check_qubit)
+        c.add_gate("CNOT", check_qubit, qubit)
+        c.add_gate("M_X", check_qubit)
+        c.add_gate("DETECTOR", expr="rec[-1]")
+        c.add_gate("RESET", check_qubit)
+    c.add_gate("M_X", qubit)
+    c.add_gate("LOGICAL_OBSERVABLE", expr="rec[-1]")
+    return c
+
+
+@pytest.mark.parametrize("rounds, p", ((70, 0.03), (90, 0.004)))
+def test_the_rows_stay_when_a_rotation_is_stored(rounds, p):
+    """A rotation is stored after some shots with it. The rows before, at and after that shot are the same."""
+    model = magic.model(checked_qubit(rounds, p))
+    check(model, sizes=(1, 255, 256, 2000, 300, 10000))
+    for sizes in ((256,) * 12, (12000,)):
+        new, old = pair(model)
+        for shots in sizes:
+            mask = masks(new)[2]
+            assert_same(new.sample(shots, postselect=mask), old.sample(shots, postselect=mask))
+        assert_same(new.sample(3000, threads=4), old.sample(3000, threads=1))
+
+
+def table_model():
+    c = sdim.Circuit(1, 2)
+    for name, options in (("H", {}), ("T", {}), ("N1", {"pauli_probs": {(1, 0): 0.2, (0, 1): 0.2}}), ("T_INV", {}),
+                          ("M_X", {})):
+        c.add_gate(name, 0, **options)
+    c.add_gate("DETECTOR", expr="rec[-1]")
+    return magic.model(c)
+
+
+@pytest.mark.parametrize("threshold", (1, 2 ** 32, -1))
+def test_a_wrong_threshold_of_a_table_is_refused(threshold):
+    """A threshold of 2**32 would reject every draw."""
+    arrays = table_model().compile_sampler(1)._arrays
+    assert shot_walk(arrays, 1) is not None
+    walk = list(arrays.walk)
+    walk[4] = walk[4].copy()
+    walk[4][:, 4] = threshold
+    with pytest.raises(ValueError, match="do not fit together"):
+        shot_walk(arrays._replace(walk=tuple(walk)), 1)
+
+
+def test_logarithms_that_are_not_finite_are_refused(monkeypatch):
+    from sdim import dem_fast
+    arrays = table_model().compile_sampler(1)._arrays
+    for name in ("_LN_C", "_INV_C"):
+        bad = getattr(dem_fast, name).copy()
+        bad[7] = np.nan
+        with monkeypatch.context() as patch:
+            patch.setattr(dem_fast, name, bad)
+            with pytest.raises(ValueError, match="do not fit together"):
+                shot_walk(arrays, 1)
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs os.fork")
+def test_a_model_without_memory_does_not_crash():
+    """`model` with one failed allocation after another raises or finishes."""
+    memory = pytest.importorskip("_testcapi")
+    circuit = checked_qubit(2, 0.01)
+    magic.model(circuit)
+    crashed = []
+    for k in range(1, 300):
+        child = os.fork()
+        if not child:
+            try:
+                spare = [{} for _ in range(200)] + [[] for _ in range(200)]  # so that a new dict or list allocates
+                memory.set_nomemory(k, k + 1)
+                magic.model(circuit)
+            except BaseException:
+                pass
+            finally:
+                memory.remove_mem_hooks()
+                del spare
+                os._exit(0)
+        status = os.waitpid(child, 0)[1]
+        if os.WIFSIGNALED(status) and os.WTERMSIG(status) == signal.SIGSEGV:
+            crashed.append(k)
+    assert not crashed

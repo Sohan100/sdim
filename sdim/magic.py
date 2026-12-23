@@ -5019,9 +5019,11 @@ class MagicSampler:
         early_needed = counts and mask is not None and len(mask) > 0
         fired = return_fired or return_coins or early_needed
         a = self._arrays
-        packed = (bit_packed and not fired and mask is None and not append_observables
-                  and threads is None and shots >= _SAMPLE_CHUNK
-                  and _native_magic_walk(a.axes, a.walk[0], a.walk[1], a.walk[4]) is not None)
+        packed = (bit_packed and not fired and mask is None and not append_observables and shots >= _SAMPLE_CHUNK
+                  and _native_magic_walk(a.axes, a.walk[0], a.walk[1], a.walk[4]) is not None
+                  # With `threads` only the plan writes packed rows. Once made it stays.
+                  and (threads is None or self._has_mechanisms
+                       and self._lane_plan(self._next_block * _SAMPLE_CHUNK + shots) is not None))
         kept = None if fired or mask is None else self._draw_kept(shots, mask, threads)
         result = self._draw(shots, fired, threads, packed) if kept is None else kept
         coins = None

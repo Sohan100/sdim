@@ -30,6 +30,7 @@ import numpy as np
 
 from ._magic_correct import Composite, _add, _Data, composite, given, law, optimal, passes, r2b
 from ._magic_operator import MagicOperatorModel, operator_model
+from .dem import _pairwise_sum
 
 __all__ = ["CliffordCorrection", "CliffordCorrector", "InfidelityResult", "MagicLoop", "MagicStatus", "compile_loop",
            "score_plain"]
@@ -650,8 +651,8 @@ class MagicLoop:
                     if correction is not None:
                         raise ValueError("correction applies to a decoder that names its faults (lines=True)")
                     passes_ = self.score(status, np.asarray(out))
-            total += float(passes_.sum())
-            total_sq += float((passes_ ** 2).sum())
+            total += _pairwise_sum(passes_)
+            total_sq += _pairwise_sum(passes_ ** 2)
             accepted += len(passes_)
             if giveup is not None:
                 giveups += int(giveup.sum())
