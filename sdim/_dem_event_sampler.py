@@ -21,7 +21,7 @@ from . import _backend
 from . import _poisson_kernel as kernel
 from ._model_store import ModelStore
 from ._poisson_build import build_plan, native_rows
-from ._poisson_plan import DEM_STREAM, value_bytes
+from ._poisson_plan import DEM_STREAM, MAX_PAIRS, value_bytes
 from .dem import (
     CompiledDemSampler,
     DetectorErrorModel,
@@ -44,6 +44,7 @@ from .dem import (
 _SPARSE_PIECE_BYTES = 1 << 22
 # The types of the rows of a tile by the bytes of a value.
 _ROW_TYPES = {n: np.dtype(f"u{n}") for n in (1, 2, 4)}
+_BITS = np.dtype(np.uint8)
 # The shots of a block of the default walk.
 _DEFAULT_BLOCK = 256
 
@@ -246,8 +247,23 @@ class EventDemSampler(CompiledDemSampler):
         if default is None:
             self._default_args = dem.__dict__.get("mechanisms") if rows.copy is None else rows.copy, seed
         self._default_next = 0
+        self._short = self._short_call()
         self._lock = threading.Lock()
         self._made_lock = threading.Lock()
+
+    def _short_call(self) -> tuple:
+        """
+        What a short call needs: the native call or None, the largest number of shots, the shots of a tile, the end of
+        the stream, and the instruction set.
+        """
+        rows, dtype, tile = self._events._rows, self._dtype, self._events.plan.shots
+        if (rows is None or dtype.kind not in "biu" or not dtype.isnative
+                or self._dimension > 2 and (dtype.kind == "b" or dtype.itemsize < self._events._dtype.itemsize)):
+            return None, 0, 1, 0, ""
+        most = min(kernel._SMALL_SHOTS, kernel._SMALL_BYTES // max(1, self._num_detectors * dtype.itemsize))
+        # The native calls count shots in 64 bits.
+        end = min(MAX_PAIRS // max(1, rows.blocks) * tile, (1 << 63) - 2 * tile)
+        return rows.sample_new, most, tile, end, self._events._isa
 
     def _default(self) -> _DefaultSampler:
         """The sampler of the default walk with the same model and seed, made on first use."""
@@ -271,6 +287,18 @@ class EventDemSampler(CompiledDemSampler):
 
     def sample(self, shots: int, return_fired: bool = False, *, postselect=None, bit_packed: bool = False):
         shots = operator.index(shots)
+        draw, most, tile, end, isa = self._short
+        if 0 < shots <= most and not return_fired and postselect is None and (not bit_packed or self._dimension == 2):
+            # One native call makes both arrays, if the shots are in one tile.
+            with self._lock:
+                events = self._events
+                first = events._next
+                stop = first + shots
+                if first // tile == (stop - 1) // tile and stop <= end:
+                    rows = draw(first, shots, _BITS if bit_packed else self._dtype, self._num_detectors,
+                                self._num_observables, bool(bit_packed), isa)
+                    events._next = stop
+                    return rows
         if shots < 0:
             raise ValueError(f"cannot draw {shots} shots")
         if bit_packed:

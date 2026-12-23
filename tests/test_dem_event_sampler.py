@@ -194,6 +194,59 @@ def test_large_calls_count_the_draws_among_their_work(monkeypatch):
         assert min(asked) >= 4 * sampler._events._tile_cost()
 
 
+@pytest.mark.parametrize("q, dtype", [(2, np.int64), (2, np.bool_), (2, np.uint8), (2, np.float32), (3, np.uint8),
+                                      (3, np.bool_), (257, np.uint16), (257, np.int64), (2147483629, np.int64)])
+@pytest.mark.parametrize("native", [True, False])
+def test_short_calls_give_the_rows_of_a_large_one(q, dtype, native):
+    with contextlib.nullcontext() if native else _without_native():
+        dem = DetectorErrorModel.from_circuit(_circuit(q))
+        try:
+            sampler = dem.compile_sampler(6, dtype)
+        except (TypeError, ValueError):
+            pytest.skip("the sampler does not have this type")
+        want, at = [x.astype(dtype) for x in _expected(dem, 6, 6000)], 0
+        for k, n in enumerate([1, 16, 0, 1, 1006, 1, 1024, 1023, 2, 256, 300, 1100, 1, 7]):
+            packed = q == 2 and k % 3 == 1
+            got = sampler.sample(n, bit_packed=packed)
+            for a, b in zip(got, want):
+                b = b[at:at + n]
+                b = np.packbits(b != 0, axis=1, bitorder="little") if packed else b
+                assert a.dtype == b.dtype and a.shape == b.shape and np.array_equal(a, b)
+                assert a.flags.c_contiguous and a.flags.writeable
+            at += n
+
+
+def test_short_calls_end_with_the_stream():
+    # The stream of a model with many blocks ends before 2**63 shots.
+    dem = DetectorErrorModel(2, 30, 0, [ErrorMechanism(2.0 ** -(k + 1), [{t: 1 for t in range(g, g + i + 1)} for g in range(rank)])
+                                        for i in range(12) for rank in (1, 2) for k in range(4)])
+    for native in (True, False):
+        with contextlib.nullcontext() if native else _without_native():
+            sampler = dem.compile_sampler(6)
+            blocks = len(build_plan(dem).blocks)
+            assert blocks > 8
+            end = events_module.MAX_PAIRS // blocks * 1024
+            sampler._events._next = end - 1
+            assert sampler.sample(1)[0].shape == (1, dem.num_detectors)
+            for _ in range(2):
+                with pytest.raises(ValueError, match="no more shots"):
+                    sampler.sample(1)
+                assert sampler._events._next == end
+
+
+def test_the_call_that_makes_its_arrays_checks_its_arguments():
+    if _backend._native() is None:
+        pytest.skip("a call of the extension")
+    dem = DetectorErrorModel.from_circuit(_circuit(3))
+    rows, det, isa = native_rows(dem, 1, 3, DEM_STREAM)[3], dem.num_detectors, _backend.native_isa()
+    good = [0, 5, np.dtype(np.int32), det, 0, False, isa]
+    assert [x.shape for x in rows.sample_new(*good)] == [(5, det), (5, 0)]
+    for at, value in ((0, -1), (0, 2 ** 63 - 1), (1, 0), (1, -1), (2, np.int32), (2, "i4"), (3, -1),
+                      (3, 2 ** 40), (4, -1), (4, 1000), (6, "none")):
+        with pytest.raises((ValueError, TypeError)):
+            rows.sample_new(*good[:at], value, *good[at + 1:])
+
+
 def test_calls_from_several_threads_share_the_stream(monkeypatch):
     from sdim import _dem_event_sampler
     monkeypatch.setattr(_dem_event_sampler, "_SPARSE_PIECE_BYTES", 1)

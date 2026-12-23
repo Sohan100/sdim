@@ -77,6 +77,7 @@ The builder needs the exact rate only for the largest rate of a class. `close_ra
 With the extension, `sample` writes straight from the rows of the tiles. At q > 2 this holds for integer types that are at least as wide as a residue of a row. Every other case goes through `packed` and a conversion.
 
 `native.EventRows` holds the arrays of a plan and the key of a stream. `draw(first, n, out, isa)` writes whole tiles. `sample(first, from, to, det, obs, detectors, observables, packed, write, isa)` writes the shots `first + from` to `first + to - 1` of the stream to rows `from` to `to - 1` of the arrays. Threads can call it at the same time for ranges that do not overlap. It keeps the last tile that a call used in part.
+`sample_new(first, shots, dtype, detectors, observables, packed, isa)` makes the two arrays itself, which saves most of the time of a call for a few shots. `EventDemSampler.sample` uses it for a short call inside one tile.
 
 ## The first shots
 

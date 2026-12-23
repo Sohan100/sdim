@@ -7,6 +7,7 @@
 // bytes, so they are one at a time everywhere.
 #include "poisson_rows.hpp"
 
+#include "numpy_out.hpp"
 #include "poisson_lanes.hpp"
 
 #include <nanobind/ndarray.h>
@@ -497,6 +498,32 @@ public:
         }
     }
 
+    // The shots first .. first + shots - 1 as two new arrays of `dtype`, a NumPy dtype, which is uint8 for packed bits.
+    nb::object sample_new(int64_t first, int64_t shots, nb::handle dtype, int64_t detectors, int64_t observables,
+                          bool packed, const std::string& isa) {
+        auto& np = numpy_out_detail::numpy();
+        // The type of a NumPy dtype is made by the metaclass of NumPy's dtype classes.
+        if (!np.ok() || Py_TYPE(Py_TYPE(dtype.ptr())) != Py_TYPE(Py_TYPE(np.i64))) {
+            throw std::invalid_argument("dtype must be a NumPy dtype");
+        }
+        if (shots < 1 || detectors < 0 || observables < 0 || std::max(detectors, observables) > 8 * stride_) {
+            throw std::invalid_argument("the rows do not have these columns or shots");
+        }
+        const auto make = [&](int64_t width) {
+            void* data = nullptr;
+            const auto columns = static_cast<size_t>(packed ? (width + 7) >> 3 : width);
+            nb::object array = nb::steal(np.empty(dtype.ptr(), 2, static_cast<size_t>(shots), columns, data));
+            if (!array.is_valid()) {
+                throw nb::python_error();
+            }
+            return array;
+        };
+        nb::object det = make(detectors), obs = make(observables);
+        sample(first, 0, shots, nb::cast<Values>(det), nb::cast<Values>(obs), detectors, observables, packed,
+               static_cast<int>(Write::all), isa);
+        return nb::make_tuple(det, obs);
+    }
+
     int64_t blocks() const { return n_blocks_; }
 
     // The mean number of events of a shot.
@@ -655,6 +682,8 @@ void bind_poisson_rows(nb::module_& m) {
         .def("draw", &EventRows::draw, "first"_a, "n"_a, "out"_a.noconvert(), "isa"_a)
         .def("sample", &EventRows::sample, "first"_a, "from"_a, "to"_a, "det"_a.noconvert(), "obs"_a.noconvert(),
              "detectors"_a, "observables"_a, "packed"_a, "write"_a, "isa"_a)
+        .def("sample_new", &EventRows::sample_new, "first"_a, "shots"_a, "dtype"_a, "detectors"_a, "observables"_a,
+             "packed"_a, "isa"_a)
         .def_prop_ro("blocks", &EventRows::blocks)
         .def_prop_ro("events", &EventRows::events);
     m.def("poisson_quick_count", &quick_count);
