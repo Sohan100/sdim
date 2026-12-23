@@ -71,7 +71,7 @@ So every model that `sdim.dem` accepts can be sampled from events, and only gate
 
 ## How exact the rates are
 
-`event_sources` works in integers in units of $2^{-128}$. A logarithm is the floor of the exact value, decided by an enclosure that is refined until it is certain, so every platform finds the same integer. The rate of a source is within 2 units of the exact one. In a table at $q = 2$ a rate within $2^{-128}$ of 0 counts as 0, and any rate below that makes the table use first events.
+`event_sources` works in integers in units of $2^{-128}$. A logarithm is the floor of the exact value, decided by an enclosure that is refined until it is certain, so every platform finds the same integer. The native builder has its own logarithm with 192 bits after the point and a proven error, and it asks the Python code when that does not settle the floor. The rate of a source is within 2 units of the exact one. In a table at $q = 2$ a rate within $2^{-128}$ of 0 counts as 0, and any rate below that makes the table use first events.
 
 `tests/test_poisson_rates.py` compares the events with exact enumeration of the circuit and of the model at q = 2, 3 and 5. It also compares every Fourier component of the law with the exact one, to 35 digits.
 

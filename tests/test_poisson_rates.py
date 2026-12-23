@@ -15,7 +15,7 @@ import numpy as np
 import pytest
 
 from . import _law
-from sdim import Circuit
+from sdim import Circuit, _backend, _poisson_build
 from sdim import _poisson_rates as rates
 from sdim.dem import DetectorErrorModel, ErrorMechanism, PauliTable, _class_split
 from sdim.pauli_channel import STAR
@@ -228,6 +228,38 @@ def test_the_slow_logarithm_agrees():
     for p in rng.random(200).tolist() + [1e-18, 1e-40, 0.5]:
         n, d = p.as_integer_ratio()
         assert rates._neg_log_slow(d - n, d) == rates.neg_log_ratio(d - n, d)
+
+
+def _some_probabilities():
+    rng = np.random.default_rng(2)
+    yield from (0.0, 5e-324, 2.0 ** -1022, 2.0 ** -129, 2.0 ** -128, 2.0 ** -127, 0.5, 0.75, 1.0 - 2.0 ** -53)
+    for e in range(1, 200):     # the edges of the binades, where the series and its length change
+        yield from (2.0 ** -e, math.nextafter(2.0 ** -e, 0.0), math.nextafter(2.0 ** -e, 1.0))
+    for r in range(64, 129):    # 1 - p = 64 / r and its neighbours, where the table of logarithms changes
+        for x in (64 / r, 32 / r):
+            yield from (1.0 - x, 1.0 - math.nextafter(x, 0.0), abs(1.0 - math.nextafter(x, 1.0)))
+    yield from rng.random(2000).tolist()
+    yield from (1.0 - 2.0 ** -rng.uniform(0, 53, 1000)).tolist()
+    yield from (2.0 ** -rng.uniform(0, 200, 4000)).tolist()
+
+
+def test_the_native_rates_are_the_python_rates():
+    native = _backend._native()
+    if native is None:
+        pytest.skip("needs sdim._native")
+    primes = [2, 3, 5, 7, 65537, 2147483629]
+    settled = total = 0
+    for i, p in enumerate(_some_probabilities()):
+        rate = rates.subgroup_rate(p)
+        q = primes[i % 6]
+        made = native.poisson_rate(p, q)
+        if made is not None:
+            assert made == (*_poisson_build._limbs(rate), *_poisson_build._limbs(rate * (q - 1) // q)), (p, q)
+        settled += made is not None
+        total += 1
+    assert settled > 0.99 * total
+    for p in (1.0, -1e-9, 1.5, math.inf, math.nan):
+        assert native.poisson_rate(p, 2) is None
 
 
 def test_class_keys_give_the_rates_of_the_split():

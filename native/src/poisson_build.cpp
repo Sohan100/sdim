@@ -211,11 +211,274 @@ Wide quotient(const Wide& n, const Wide& d) {
 }
 
 // --------------------------------------------------------------------------
-// The rates of a probability, and the sources.
+// The rate of a probability, sdim._poisson_rates.subgroup_rate.
 
 struct Three {
     uint64_t w[3];
 };
+
+// floor(2**192 ln(128 / r)) for r = 64 .. 128.
+constexpr uint64_t kLogs[65][3] = {
+    {0x40f343267298b62du, 0xc9e3b39803f2f6afu, 0xb17217f7d1cf79abu},
+    {0x55ef849634bc62f7u, 0xd60864fd949b4bd3u, 0xad7a02e1b24efd31u},
+    {0x91f861d994a55b5bu, 0x8ba4aea614d05700u, 0xa991713433c2b998u},
+    {0xa4fc4173c9fb297du, 0xaf6a62a0dec6e072u, 0xa5b7eb7cb860fb88u},
+    {0x6dabf5f2fce39097u, 0x0b7efae08e597e16u, 0xa1ecff97c91e267bu},
+    {0x26e478cafa523cdcu, 0x30603d87b6df81adu, 0x9e304061b5fda919u},
+    {0xf03153c16a18d70au, 0xe549f9aaea3cb5e0u, 0x9a81456cec642e0fu},
+    {0xa18b60f79effe60fu, 0xbe1188fbc94e2f14u, 0x96dfaabd86fa1646u},
+    {0x87a486e65aa1bcd5u, 0xdf5bb3b60554e151u, 0x934b1089a6dc93c1u},
+    {0xf43e45996f12a735u, 0x9b00bf167e95da66u, 0x8fc31afe30b2c6deu},
+    {0x452a3c16f46eba80u, 0xbe2ad19415fe25a5u, 0x8c47720791e53313u},
+    {0x75f9b1b17c8e1135u, 0x223111a707b6de2cu, 0x88d7c11e3ad53cdcu},
+    {0x6b96cfd074a4cffbu, 0xe21f9f89c1ab80b2u, 0x8573b71682a7d21au},
+    {0x44ca197570825f7eu, 0x030d58c3f7e2ea1fu, 0x821b05f3b01d6774u},
+    {0xa0346f5701224ce6u, 0x4782c92692c60a62u, 0x7ecd62bde92210bfu},
+    {0xd73a89809d8c14e3u, 0x2d2381286a075f47u, 0x7b8a855ad04f93fau},
+    {0x798d58b260eaf47cu, 0x7e3375b2047fb219u, 0x785228689c9b3653u},
+    {0xce55caa642aac37du, 0xf4d3b3d406b6cbf3u, 0x7524091b7be9add7u},
+    {0x009afed0c06c34b2u, 0x1f56db28da4d629du, 0x71ffe71d15532491u},
+    {0x60bd93686925d7f6u, 0xfa05333643c21421u, 0x6ee5846e038bec2du},
+    {0x3a763e82367ec0f8u, 0x56c45dd3e8677470u, 0x6bd4a5492337419du},
+    {0xa6460b7eeb35cee5u, 0xbfcebcfa8ee63980u, 0x68cd100893e9e322u},
+    {0xc945d3744ba7641au, 0x16bf4983e3860333u, 0x65ce8d0c4d5ab73bu},
+    {0xf95573661ecfda07u, 0x0d0c7dc7cfcf793fu, 0x62d8e6a22cb7d28fu},
+    {0xce261e6667547cf0u, 0x9bf6d4cb1225e657u, 0x5febe8ef60546fb7u},
+    {0x570c938e7cd78a4bu, 0xa4ee3059582cd305u, 0x5d0761db19eec584u},
+    {0xc03e9c7248f3fb24u, 0x93ab75d005e19cbbu, 0x5a2b20fa71a85069u},
+    {0x530626f2dcff5109u, 0xbeeb734475d89d81u, 0x5756f77d657cbe9au},
+    {0x63123557cd015e71u, 0x40b263acb4351104u, 0x548ab81ce28f5f38u},
+    {0x3433772f53afe179u, 0xfb4c14c56eeebf99u, 0x51c63709c7106c18u},
+    {0x7ac0c1726d83130eu, 0x2d81af57139d42afu, 0x4f0949dcccc60ed5u},
+    {0xa430e55c62f70e4au, 0x966f61a3c2383c1cu, 0x4c53c7874d738ec2u},
+    {0xc3d243732d50de6au, 0xefadd9db02aa70a8u, 0x49a58844d36e49e0u},
+    {0x212a54fffc0c7143u, 0xa8a3dedb6ee57aceu, 0x46fe658d69ae5376u},
+    {0xed47f61e125bc51bu, 0xce2d07f1cb7a078eu, 0x445e3a089f91ef78u},
+    {0x14d762264f5d8398u, 0xb16ed4e91387d0fau, 0x41c4e181356189cdu},
+    {0xb2276e3e4f3d32cau, 0x328337cc050c6d83u, 0x3f3238d96766f2fbu},
+    {0x8c134d369bb3322eu, 0x4ec083e860832524u, 0x3ca61dffce202424u},
+    {0xf08af63fb79bb8d4u, 0x314921238d10f80fu, 0x3a206fe4cabcf6b0u},
+    {0x9f6518808497650cu, 0xd355f6a516d742aau, 0x37a10e7077b15a1du},
+    {0xdc622be3d3d16e7bu, 0x57d4ef4b901b99b9u, 0x3527da7915b3c6deu},
+    {0x7310540e24d0ff47u, 0x0b141fede8f42fdau, 0x32b4b5b9ee02fe45u},
+    {0xf567b6da3dacfd8eu, 0xe698c7a0c3f4c240u, 0x304782caa3478376u},
+    {0x9b1bf1155189405fu, 0x0d31ef0f4c9d43f7u, 0x2de02516ead57739u},
+    {0x0a8387331559e512u, 0x0525d9f9040c5b4bu, 0x2b7e80d6a87b63f7u},
+    {0xdd0c4995f44dd4f4u, 0xaa7edb3c3b2d046du, 0x29227b06676ac1bcu},
+    {0x06c033f255a6bb3fu, 0x504696e512b2a1c2u, 0x26cbf9602b202c5fu},
+    {0xc8093c63af26e2bdu, 0xe3f4f7d714b59f9eu, 0x247ae25493840348u},
+    {0x76a3fb0f092de28du, 0x671683f8e5bd03c7u, 0x222f1d044fc8f7bcu},
+    {0x84137707178c49cdu, 0xd82f7a81b1b2523du, 0x1fe89139dbd56594u},
+    {0xee75d01d2f5cf839u, 0x07e9c5ccc062faabu, 0x1da727638446a250u},
+    {0x9bac4ae3bb539cc0u, 0xf50225c6b4c1cc6eu, 0x1b6ac88dad5b1bdfu},
+    {0x35832ff2f17efb9cu, 0x1d5ea3eccd250897u, 0x19335e5d594988aeu},
+    {0x23136fa3bbda7523u, 0x6d4cef69917d845cu, 0x1700d30aeac0e0f4u},
+    {0x29db793f725783cdu, 0xa7d0b1e10b2f674du, 0x14d3115d207eac5du},
+    {0xa35caddb9378bcf7u, 0xa8b1cb4170238b2eu, 0x12aa04a44717a48bu},
+    {0xfc6c58ff1ba31cb9u, 0xa3fd9bf503372c12u, 0x108598b59e3a0688u},
+    {0x5b58f9a65c1043b4u, 0x6e09f5fe2058d600u, 0x0e65b9e6eed965c3u},
+    {0xd181b14dc350cee9u, 0x8be97660a23cc540u, 0x0c4a550a4fd9a19au},
+    {0x8379ff1d7b245cefu, 0x4521016bd904dc96u, 0x0a33576a16f1f4c6u},
+    {0x706133bc265f030eu, 0x0b9e3aea6c444ef0u, 0x0820aec4f3a22238u},
+    {0xeac183ca3d8f7119u, 0xe6d2f9e6059928edu, 0x0612494a3232afa2u},
+    {0xbd553ecef136e936u, 0x7c8e8416e71eee69u, 0x0408159624d611d2u},
+    {0x1702f8418af62323u, 0x1998b505f3b401e9u, 0x020202aeb11bce25u},
+    {0x0000000000000000u, 0x0000000000000000u, 0x0000000000000000u}};
+
+constexpr int kSeries = 40;
+
+// floor(2**192 / k) for k = 2 .. kSeries.
+struct Inverses {
+    uint64_t w[kSeries + 1][3] = {};
+
+    constexpr Inverses() {
+        for (uint64_t k = 2; k <= kSeries; ++k) {
+            uint64_t rest = 1;
+            for (int i = 5; i >= 0; --i) {
+                const uint64_t part = rest << 32;
+                w[k][i / 2] |= part / k << (32 * (i % 2));
+                rest = part % k;
+            }
+        }
+    }
+};
+
+constexpr Inverses kInverses;
+
+inline void add_to(uint64_t* x, const uint64_t* y) {
+    uint64_t carry = 0;
+    for (int i = 0; i < 3; ++i) {
+        const uint64_t t = x[i] + carry;
+        carry = t < carry;
+        x[i] = t + y[i];
+        carry += x[i] < t;
+    }
+}
+
+// x = floor(floor(x m / 2**64) / 2**down) for 0 < down < 64.
+inline void scale(uint64_t* x, uint64_t m, int down) {
+    uint64_t lo, hi, carry;
+    mul_wide(x[0], m, lo, carry);
+    for (int i = 1; i < 3; ++i) {
+        mul_wide(x[i], m, lo, hi);
+        x[i - 1] = lo + carry;
+        carry = hi + (x[i - 1] < lo);
+    }
+    x[2] = carry;
+    x[0] = x[0] >> down | x[1] << (64 - down);
+    x[1] = x[1] >> down | x[2] << (64 - down);
+    x[2] >>= down;
+}
+
+// -2**192 ln(1 - m 2**-e) for 0 < m 2**-e < 2**-5. It is at most 8 too small and never too large.
+Three log_series(uint64_t m, int e) {
+    const int shift = std::countl_zero(m), down = e + shift - 64;   // the number is (m << shift) / 2**64 / 2**down
+    m <<= shift;
+    Three y{};
+    if (down >= 192) {
+        return y;
+    }
+    // The number itself, whose lowest bits can be below 2**-192.
+    const int low = 128 - down;
+    if (low >= 0) {
+        y.w[low / 64] = m << (low % 64);
+        if (low % 64) {
+            y.w[low / 64 + 1] = m >> (64 - low % 64);
+        }
+    } else {
+        y.w[0] = m >> -low;
+    }
+    if (down >= 64) {
+        // The square matters down to 2**-192, and a third of the cube is below that.
+        uint64_t lo, hi;
+        mul_wide(m, m, lo, hi);
+        const int by = 2 * down - 127;      // half of the square is hi / 2**by in units of 2**-192
+        const uint64_t square[3] = {by < 64 ? hi >> by : 0, 0, 0};
+        add_to(y.w, square);
+        return y;
+    }
+    // x (x (1/2 + x (1/3 + ...))), until a term is below 2**-196. The sum from 1/k on is multiplied by x**k later, so it
+    // needs only the bits above 2**(k down - 192), one limb first, then two, then three.
+    int k = std::min(kSeries, 196 / down + 1);
+    uint64_t sum[3] = {0, 0, kInverses.w[k][2]};
+    for (--k; k * down >= 128 && k >= 2; --k) {
+        uint64_t lo, hi;
+        mul_wide(sum[2], m, lo, hi);
+        sum[2] = (hi >> down) + kInverses.w[k][2];
+    }
+    for (; k * down >= 64 && k >= 2; --k) {
+        uint64_t lo, hi, low_hi;
+        mul_wide(sum[1], m, lo, low_hi);
+        mul_wide(sum[2], m, lo, hi);
+        lo += low_hi;
+        hi += lo < low_hi;
+        const uint64_t part = lo >> down | hi << (64 - down);
+        sum[1] = part + kInverses.w[k][1];
+        sum[2] = (hi >> down) + kInverses.w[k][2] + (sum[1] < part);
+    }
+    for (; k >= 2; --k) {
+        scale(sum, m, down);
+        add_to(sum, kInverses.w[k]);
+    }
+    scale(sum, m, down);
+    scale(sum, m, down);
+    add_to(y.w, sum);
+    return y;
+}
+
+// floor(-2**128 ln(1 - p)). False if p is not in [0, 1) or if this precision does not settle the floor.
+bool exact_rate(double p, Three& out) {
+    out = {};
+    if (!(p >= 0.0 && p < 1.0)) {
+        return false;
+    }
+    const auto bits = std::bit_cast<uint64_t>(p) & ~(uint64_t{1} << 63);
+    if (bits == 0) {
+        return true;
+    }
+    const int field = static_cast<int>(bits >> 52);
+    uint64_t m = (bits & ((uint64_t{1} << 52) - 1)) | (field ? uint64_t{1} << 52 : 0);
+    int e = 1075 - std::max(field, 1);      // p = m / 2**e
+    const int zeros = std::countr_zero(m);
+    m >>= zeros;
+    e -= zeros;
+    Three whole{}, y;
+    uint64_t unsure = 8;
+    if (p < 0x1p-7) {
+        y = log_series(m, e);
+    } else {
+        // 1 - p = u / 2**s with 1 <= u < 2, and u r = 128 (1 - x) for the largest r that keeps x >= 0. Here e <= 59.
+        const uint64_t left = (uint64_t{1} << e) - m;
+        const int up = std::countl_zero(left), s = up + e - 63;
+        const uint64_t u = left << up;
+        uint64_t r = (uint64_t{1} << 38) / ((u >> 32) + 1), lo, hi;
+        mul_wide(u, r + 1, lo, hi);
+        r += hi < 64 || (hi == 64 && lo == 0);
+        const uint64_t rest = uint64_t{0} - u * r;      // x 2**70
+        y = rest ? log_series(rest, 70) : Three{};
+        // s ln 2 - ln(128 / r) + y, in four limbs of which the highest is the whole part.
+        uint64_t carry = 0, borrow = 0, sum[4];
+        for (int i = 0; i < 3; ++i) {
+            mul_wide(kLogs[0][i], static_cast<uint64_t>(s), lo, hi);
+            sum[i] = lo + carry;
+            carry = hi + (sum[i] < lo);
+        }
+        sum[3] = carry;
+        for (int i = 0; i < 4; ++i) {
+            const uint64_t t = (i < 3 ? kLogs[r - 64][i] : 0) + borrow;
+            borrow = t < borrow;
+            borrow += sum[i] < t;
+            sum[i] -= t;
+        }
+        const Three before = y;
+        std::copy(sum, sum + 3, y.w);
+        add_to(y.w, before.w);
+        const bool over = y.w[2] != before.w[2] ? y.w[2] < before.w[2]
+                                                : y.w[1] != before.w[1] ? y.w[1] < before.w[1] : y.w[0] < before.w[0];
+        whole.w[2] = sum[3] + over;
+        unsure = 80;        // s <= 60 floors, and those of the other terms
+        if (y.w[0] == 0) {
+            return false;   // the second logarithm is too small by less than 1, so y can be too large by that
+        }
+        --y.w[0];
+    }
+    if (y.w[0] > ~uint64_t{0} - unsure) {
+        return false;
+    }
+    out.w[0] = y.w[1];
+    out.w[1] = y.w[2];
+    out.w[2] = whole.w[2];
+    return true;
+}
+
+// floor(x (q - 1) / q).
+Three without_zero(const Three& x, uint64_t q) {
+    Three out{};
+    if (q == 2) {
+        out.w[0] = x.w[0] >> 1 | x.w[1] << 63;
+        out.w[1] = x.w[1] >> 1 | x.w[2] << 63;
+        out.w[2] = x.w[2] >> 1;
+        return out;
+    }
+    // x - ceil(x / q), digits of 32 bits.
+    uint64_t rest = 0, part[3] = {};
+    for (int i = 5; i >= 0; --i) {
+        const uint64_t digit = rest << 32 | static_cast<uint32_t>(x.w[i / 2] >> (32 * (i % 2)));
+        part[i / 2] |= digit / q << (32 * (i % 2));
+        rest = digit % q;
+    }
+    uint64_t borrow = rest != 0;
+    for (int i = 0; i < 3; ++i) {
+        const uint64_t t = part[i] + borrow;
+        borrow = t < borrow;
+        borrow += x.w[i] < t;
+        out.w[i] = x.w[i] - t;
+    }
+    return out;
+}
+
+// --------------------------------------------------------------------------
+// The rates of a probability, and the sources.
 
 // The distinct probabilities of a model, in the order of their first mechanism.
 struct Probabilities {
@@ -1229,6 +1492,13 @@ nb::object poisson_plan(nb::handle mechanisms, nb::handle mechanism_type, int64_
     const size_t tabled = weights.size();
     std::vector<uint8_t> always;
     for (const double p : model.probabilities.value) {
+        Three rate;
+        if (exact_rate(p, rate)) {
+            always.push_back(0);
+            weights.push_back(rate);
+            weights.push_back(without_zero(rate, static_cast<uint64_t>(q)));
+            continue;
+        }
         const nb::object made = rates(p, q);
         always.push_back(nb::cast<bool>(made[0]));
         for (int j = 1; j < 7; j += 3) {
@@ -1509,6 +1779,14 @@ nb::object poisson_plan(nb::handle mechanisms, nb::handle mechanism_type, int64_
 }  // namespace
 
 void bind_poisson_build(nb::module_& m) {
+    m.def("poisson_rate", [](double p, uint64_t q) -> nb::object {
+        Three rate;
+        if (!exact_rate(p, rate)) {
+            return nb::none();
+        }
+        const Three less = without_zero(rate, q);
+        return nb::make_tuple(rate.w[0], rate.w[1], rate.w[2], less.w[0], less.w[1], less.w[2]);
+    }, "p"_a, "q"_a);
     m.def("poisson_plan", &poisson_plan, "mechanisms"_a, "mechanism_type"_a, "q"_a, "width"_a, "shots"_a,
           "block_sources"_a, "limit"_a, "per_word"_a, "rates"_a, "slow_counts"_a, "table_index"_a, "table_parts"_a,
           "with_counts"_a);

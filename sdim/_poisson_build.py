@@ -1037,7 +1037,12 @@ def _value_steps(kind: int, rank: int, q: int) -> int:
 
 @functools.lru_cache(maxsize=4096)
 def _rate_words(probability: float, q: int) -> tuple:
-    """`subgroup_rate` for the native builder: whether it is None, its limbs, and those of a source of one row."""
+    """
+    `subgroup_rate` for the native builder: whether it is None, its limbs, and those of a source of one row.
+
+    The builder computes the same integers itself and asks here for probability 1 and where its precision does not settle
+    the last bit.
+    """
     rate = subgroup_rate(probability)
     return (rate is None, *_limbs(rate or 0), *_limbs((rate or 0) * (q - 1) // q))
 
