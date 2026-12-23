@@ -5658,7 +5658,7 @@ def compile_sampler(source, seed: int | Sequence[int] | np.random.SeedSequence |
         from . import _magic_engine
         if not _state or error.code not in _magic_engine.CODES:
             raise
-    return _magic_engine.StateSampler(source, seed, dtype)
+    return _magic_engine.StateSampler(source, seed, dtype, strict=True)
 
 
 # ------------------------------------------------------------------------------ exact correction after decoding

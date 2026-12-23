@@ -1485,4 +1485,4 @@ def compile_decision_sampler(circuit: Circuit, decisions=None, seed: int | Seque
         if not _state or error.code not in _magic_engine.CODES:
             raise
     plain, exprs = _decision_expressions(circuit, decisions)
-    return _magic_engine.StateSampler(plain, seed, dtype, decisions=exprs)
+    return _magic_engine.StateSampler(plain, seed, dtype, decisions=exprs, strict=True)

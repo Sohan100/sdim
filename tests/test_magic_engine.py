@@ -364,11 +364,10 @@ def test_the_rows_depend_on_the_number_of_the_shot_alone(version, q):
         circuit = _refused(q, seed)
         with pytest.raises(MagicCircuitError):
             compile_sampler(circuit, seed=seed)
-        sampler = compile_sampler(circuit, seed=seed, _state=True)
-        assert isinstance(sampler, engine.StateSampler)
+        sampler = engine.StateSampler(circuit, seed)
         want = np.hstack(sampler.sample(3000))
         assert want.shape == (3000, 3) and want.dtype == np.int64
-        split = compile_sampler(circuit, seed=seed, _state=True)
+        split = engine.StateSampler(circuit, seed)
         parts = [np.hstack(split.sample(n, threads=t)) for n, t in ((1, 1), (0, 1), (1, 1), (254, 1), (3, 2), (1741, 3), (1000, 2))]
         np.testing.assert_array_equal(np.vstack(parts), want)
         # A limit that leaves room for one shot at a time.
@@ -410,7 +409,7 @@ def test_a_fixed_value_that_only_the_law_shows(version):
     assert not engine.StateSampler(circuit, 1).sample(1000)[0].any()
 
 
-@pytest.mark.parametrize("q,n,count", [(2, 3, 250), (3, 2, 60), (5, 2, 25), (7, 1, 15)])
+@pytest.mark.parametrize("q,n,count", [(2, 3, 250), (3, 2, 60), (5, 2, 25), (7, 1, 15), (7, 2, 12), (11, 1, 15), (13, 1, 15)])
 def test_the_subtracted_values_are_those_of_the_exact_law(version, q, n, count, monkeypatch):
     fixed = hard = 0
     for seed in range(count if version == "native" else count // 4):
@@ -476,7 +475,7 @@ def _three_turns(q: int) -> Circuit:
 
 def test_a_shot_with_too_much_work_is_refused(version):
     assert engine.StateSampler(_three_turns(101), 1).sample(3)[0].shape == (3, 1)
-    with pytest.raises(MagicCircuitError, match="STATE_TOO_LARGE.*steps.*dimension 65537, and the limit is 8589934592"):
+    with pytest.raises(MagicCircuitError, match="STATE_TOO_LARGE.* ns .*dimension 65537, and the limit is 30000000000"):
         engine.prepare(_three_turns(65537))
     # Both versions count the same steps.
     text = []
@@ -553,7 +552,8 @@ def test_a_signal_ends_the_search():
 @native_only
 @pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="needs timers")
 def test_a_signal_ends_a_long_call():
-    sampler = engine.StateSampler(_three_turns(16381), 1)
+    with pytest.warns(RuntimeWarning, match="too costly to compute: D0"):
+        sampler = engine.StateSampler(_three_turns(16381), 1)
 
     class Stop(Exception):
         pass
@@ -592,6 +592,92 @@ def test_the_width_is_that_of_the_separate_count(q, n, gates, count):
             best = _order.optimal_width(problem)
             assert best is None or best <= setups[1].width
     assert lower or q == 5
+
+
+def _toffolis(random: bool) -> Circuit:
+    """T gates that don't commute, a detector D0 that is always 1, and D1 that is random without noise or always 0."""
+    circuit = Circuit(4, 2)
+    for name, *targets in (("X", 1), ("X", 2), ("H", 0), ("CCZ", 0, 1, 2), ("H", 0), ("H", 1), ("CCZ", 0, 1, 2), ("H", 1)):
+        circuit.add_gate(name, targets if name == "CCZ" else targets[0])
+    circuit.add_gate("H" if random else "I", 3)
+    for a in (0, 1, 2, 3):
+        circuit.add_gate("M", a)
+    circuit.add_gate("DETECTOR", expr="rec[0]")
+    circuit.add_gate("DETECTOR", expr="rec[3]")
+    circuit.add_gate("LOGICAL_OBSERVABLE", expr="rec[1]")
+    return circuit
+
+
+def test_every_reason_for_a_refusal_counts(version):
+    """The first refusal must not hide a second one that the engine does not take."""
+    good, bad = _toffolis(False), _toffolis(True)
+    law = dense.detector_law(good, [], reference="zero")
+    assert law.max() > 1 - 1e-12 and np.unravel_index(law.argmax(), law.shape) == (1, 0, 0)
+    for circuit in (good, bad):
+        with pytest.raises(MagicCircuitError, match="NONCOMMUTING_T_GATES"):
+            compile_sampler(circuit)
+    sampler = compile_sampler(good, seed=1, _state=True)
+    assert isinstance(sampler, engine.StateSampler)
+    assert not np.hstack(sampler.sample(1000)).any()
+    with pytest.raises(MagicCircuitError, match="NONDETERMINISTIC_DETECTOR.*: D1[.]") as error:
+        compile_sampler(bad, _state=True)
+    assert error.value.targets == ("D1",)
+    # The same with decisions, which may vary.
+    rows = compile_decision_sampler(good, ["rec[0]", "rec[3]"], 1, _state=True).sample(100)
+    assert (rows[2] == [1, 0]).all() and not rows[0].any()
+    with pytest.raises(MagicCircuitError, match="NONDETERMINISTIC_DETECTOR"):
+        compile_decision_sampler(bad, ["rec[3]"], _state=True)
+    codes = set()
+    for q in (2, 3, 5):
+        for seed in range(6):
+            circuit = _refused(q, seed)
+            shifts = dense.detector_law(circuit, [], reference="zero")
+            vary = [j for j in range(3) if shifts.sum(axis=tuple(k for k in range(3) if k != j)).max() < 1 - 1e-9]
+            try:
+                compile_sampler(circuit, _state=True)
+                assert not vary
+            except MagicCircuitError as error:
+                codes.add(error.code)
+                assert error.targets == tuple(("D0", "D1", "L0")[j] for j in vary)
+    assert codes == {"NONDETERMINISTIC_DETECTOR"}
+
+
+def test_the_set_up_draws_no_slow_shots(version, monkeypatch):
+    drawn = []
+    rows = engine.Engine.rows
+    monkeypatch.setattr(engine.Engine, "rows", lambda self, *a, **k: (drawn.append(a[2] - a[1]), rows(self, *a, **k))[1])
+    begin = time.perf_counter()
+    with pytest.warns(RuntimeWarning, match="Noiseless shots are too slow here as well"):
+        engine.StateSampler(_three_turns(46337), 1)
+    assert time.perf_counter() - begin < 5 and not drawn
+    # Fewer shots than a block. The warning says how many.
+    monkeypatch.setattr(engine, "_TERMS", 0)
+    circuit = _toffolis(False)
+    monkeypatch.setattr(engine, "_DRAWS", 1)  # so that the cost is counted and no bound
+    monkeypatch.setattr(engine, "_DRAWS", 10 * engine.prepare(circuit).cost)
+    with pytest.warns(RuntimeWarning, match="D0.* one value in 10 noiseless shots"):
+        assert not np.hstack(engine.StateSampler(circuit, 1).sample(100)).any()
+
+
+def test_short_tasks_and_failed_calls_leave_the_rows_alone(version, monkeypatch):
+    for q in (2, 3):
+        circuit = _refused(q, 1)
+        want = np.hstack(engine.StateSampler(circuit, 5).sample(1500))
+        cost = engine.StateSampler(circuit, 5)._cost
+        for task in (1, 40 * cost, 300 * cost):
+            with monkeypatch.context() as patch:
+                patch.setattr(engine, "_TASK", task)
+                sampler = engine.StateSampler(circuit, 5)
+                parts = [np.hstack(sampler.sample(n, threads=t)) for n, t in ((700, 3), (800, 2))]
+            np.testing.assert_array_equal(np.vstack(parts), want)
+        # The last conversion fails, as it does without memory.
+        sampler = engine.StateSampler(circuit, 5)
+        first = np.hstack(sampler.sample(100))
+        sampler.dtype, kept = "no dtype", sampler.dtype
+        with pytest.raises(TypeError):
+            sampler.sample(500)
+        sampler.dtype = kept
+        np.testing.assert_array_equal(np.vstack([first, np.hstack(sampler.sample(1400))]), want)
 
 
 def test_accepted_circuits_keep_their_sampler():
@@ -773,7 +859,7 @@ def test_noisy_rows_follow_the_exact_law(version):
         except MagicCircuitError:
             seen += 1
         # Nothing here is always 1 without noise, so the shifts are the raw values.
-        rows = np.hstack(compile_sampler(noisy, seed=seed, dtype=np.int64, _state=True).sample(40_000 if version == "native" else 4_000))
+        rows = np.hstack(engine.StateSampler(noisy, seed).sample(40_000 if version == "native" else 4_000))
         _fits(rows, _density_law(quiet, tables), 2)
     assert seen >= 10
 
@@ -819,7 +905,7 @@ def test_noisy_rows_do_not_depend_on_the_calls(q, monkeypatch):
 @native_only
 def test_a_walk_of_other_rows_is_refused():
     quiet, noisy, _ = _merged_gates.circuit(1)
-    sampler = compile_sampler(noisy, seed=1, _state=True)
+    sampler = engine.StateSampler(noisy, 1)
     other = engine.prepare(quiet).engine
     states, out = np.ones((1, 4), dtype=np.uint64), np.empty((256, quiet.num_qudits), dtype=np.uint8)
     with pytest.raises(ValueError, match="the walk is not one of these rows"):

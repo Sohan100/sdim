@@ -41,9 +41,11 @@ _BYTES = _state._BYTES
 _LIMIT = 1 << 30
 # The refusals of the other samplers that the engine can take instead.
 CODES = ("NONCOMMUTING_T_GATES", "FAULT_BETWEEN_MERGED_GATES", "QUBIT_ROTATED_DECISION", "BORN_DECISION")
-_WORK = 1 << 33             # steps of one shot, some 10 to 30 seconds
+_WORK = 30 * 10**9          # ns of one shot, by the count of `_work`
+_DRAWS = 1 << 28            # ns of all shots drawn during set-up, by the same count
+_TASK = 5 * 10**8           # ns of one task of a call on several threads, by the same count
 _TERMS = 1 << 18            # Paulis in `_expected`
-_TERM_STEPS = 1 << 22       # steps in `_expected`, about a second
+_TERM_STEPS = 1 << 18       # steps in `_expected` for all outputs of a circuit, about 1 s with 40 qudits, 4 s with 100
 _ORDER = {2: 8, 3: 9}         # the angles are multiples of a turn over this, or over q
 
 
@@ -504,10 +506,11 @@ class Prepared:
         width (int): The most open qudits.
         num_outcomes (int): The MEASUREs of a shot.
         setup: The `MagicStateSetup`, or the `Plan` without the extension.
+        cost (int): About the ns of one shot, or a bound on them, see `_work`.
     """
 
-    def __init__(self, engine, setup):
-        self.engine, self.setup = engine, setup
+    def __init__(self, engine, setup, cost: int):
+        self.engine, self.setup, self.cost = engine, setup, cost
         self.width, self.num_outcomes = setup.width, setup.num_outcomes
 
 
@@ -563,7 +566,7 @@ def _primes(n: int) -> tuple:
     return np.array(primes, dtype=np.uint64), tuple(roots)
 
 
-def _expected(q: int, axes, angles, output) -> int | None:
+def _expected(q: int, axes, angles, output, budget: list | None = None) -> int | None:
     """
     The value of an output of a normal form without faults, if every shot has the same one, or None.
 
@@ -576,9 +579,12 @@ def _expected(q: int, axes, angles, output) -> int | None:
     impossible, but no rounding and no random number enters, so the answer is the same everywhere.
 
     Raises:
-        OverflowError: When the sum needs more than `_TERMS` Paulis, or more than `_TERM_STEPS` steps in all.
+        OverflowError: When the sum needs more than `_TERMS` Paulis, or more than half of the steps in
+            `budget`, a list with the steps left for all outputs. What is used is taken off.
     """
-    if q * q > _TERM_STEPS:
+    budget = [_TERM_STEPS] if budget is None else budget
+    most = budget[0] // 2
+    if q * q > most:
         raise OverflowError  # before anything of size q
     size = len(output) // 2
     n = _ORDER.get(q, q)
@@ -597,7 +603,6 @@ def _expected(q: int, axes, angles, output) -> int | None:
 
     rows = (output[None, :-1] % q).astype(np.int16 if q < 128 else np.int64)
     coefficients = power[[output[-1] * unit % n]]
-    steps = 0
     for axis, row in zip(axes[::-1], angles[::-1]):
         ax, az, turn = axis[:size], axis[size:-1], int(axis[-1])
         # <axis, P> for every Pauli P of the sum.
@@ -605,9 +610,12 @@ def _expected(q: int, axes, angles, output) -> int | None:
         moved = np.flatnonzero(c)
         kept, kinds = np.flatnonzero(c == 0), c[moved]
         some = np.unique(kinds)
-        steps += len(rows) + q * (len(moved) + q * len(some))
-        if len(moved) * q > 4 * _TERMS or steps > _TERM_STEPS:
+        steps = len(rows) + q * (len(moved) + q * len(some))
+        if len(moved) * q > 4 * _TERMS or steps > most:
+            budget[0] -= most
             raise OverflowError
+        most -= steps
+        budget[0] -= steps
         if not len(moved):
             continue
         if q <= 3:
@@ -652,14 +660,17 @@ def _expected(q: int, axes, angles, output) -> int | None:
     return None
 
 
-def _reference(q: int, axes, angles, outputs, draw) -> tuple:
+def _reference(q: int, axes, angles, outputs, draw, shots: int, strict: bool = False) -> tuple:
     """
-    The values that a normal form without faults fixes, and 0 for the outputs that vary: (values, unsure).
+    The values that a normal form without faults fixes, and 0 for the outputs that vary: (values, unsure, vary).
 
     Most outputs are products of Zs of the first state that commute with every rotation, or commute with all and are
     no such product.  Of the others, `draw(first, last)` gives noiseless shots and rules out nearly all that vary.
-    `_expected` then decides.  An output too large for it counts as fixed when a block of 256 noiseless shots agrees.
-    That proves nothing, and `unsure` has the places of these outputs.
+    `_expected` then decides.  An output too large for it counts as fixed when `shots` noiseless shots agree, which are
+    256 or fewer if they are slow.  That proves nothing, and `unsure` has the places of these outputs.
+
+    With `strict`, `vary` has the places of all outputs that vary.  Else an output with a shot at 0 is left at 0, since
+    its value is 0 or it varies, and `vary` is empty.
     """
     n = axes.shape[1] // 2
     outputs = outputs.astype(np.int64, copy=False)
@@ -668,35 +679,44 @@ def _reference(q: int, axes, angles, outputs, draw) -> tuple:
     constant = outputs[:, -1] // 2 if q == 2 else outputs[:, -1]
     fixed = np.where(outputs[:, :n].any(axis=1) | moved, 0, constant)
     left, seen, first = np.flatnonzero(moved), None, 0
-    for last in (2, 4, 8, 16, 32, 64):
+    vary = set(np.flatnonzero(outputs[:, :n].any(axis=1) & ~moved).tolist())
+    # Slow shots wait until the sum has failed.
+    for last in (2, 4, 8, 16, 32, 64) if shots >= 64 else ():
         if not len(left):
             break
         rows = draw(first, last)
         seen = rows[0] if seen is None else seen
-        # Where 0 was seen, the value is 0 or the output varies, and both count as 0.
-        left, first = left[(seen[left] != 0) & (rows[:, left] == seen[left]).all(axis=0)], last
-    unsure = []
+        same = (rows[:, left] == seen[left]).all(axis=0)
+        vary.update(left[~same].tolist())
+        left, first = left[same & (strict | (seen[left] != 0))], last
+    unsure, budget = [], [_TERM_STEPS]
     for j in left.tolist():
         try:
-            fixed[j] = _expected(q, axes, angles, outputs[j]) or 0
+            value = _expected(q, axes, angles, outputs[j], budget)
+            if value is None:
+                vary.add(j)
+            fixed[j] = value or 0
         except OverflowError:
-            if (draw(first, _SHOTS)[:, j] == seen[j]).all():
-                fixed[j] = seen[j]
-                unsure.append(j)
-    return fixed.tolist(), unsure
+            unsure.append(j)
+    if unsure and shots:
+        rows = draw(first, shots)
+        seen = rows[0] if seen is None else seen
+        same = (rows == seen).all(axis=0)
+        vary.update(j for j in unsure if not same[j])
+        unsure = [j for j in unsure if same[j]]
+        fixed[unsure] = seen[unsure]
+    return fixed.tolist(), unsure, sorted(vary) if strict else []
 
 
-def _check_work(q: int, width: int, rotations: int, outcomes: int, steps, limit: int) -> None:
+def _work(q: int, width: int, steps) -> int:
     """
-    Refuses a plan whose shots take more than `limit` steps, from the circuit and q alone.
+    About how many ns one shot takes on one thread, from the plan alone, so that it is the same on every machine.
 
-    A step is one product of amplitudes.  At odd q a rotation or a MEASURE that is not diagonal takes q of them for
-    each amplitude, and each kind of rotation q**2 once.  At q = 2 four products count as one step.
+    This counts the products of amplitudes.  At odd q a rotation or a MEASURE that is not diagonal takes q of them for
+    each amplitude, and each kind of rotation q**2 once.  At q = 2 four products count as one.  A product then has a
+    fixed price by q and width, measured on one machine: 1.7 ns at large q and more at small q, where the loops are
+    short, and more again for vectors that leave the caches.
     """
-    from .magic import MagicCircuitError
-
-    if (rotations + 2 * outcomes) * q**width * (q if q > 2 else 1) + rotations * q * q <= limit:
-        return
     work, k = 0, 0
     for place, (rotate, x) in enumerate(steps()):
         if not place and q > 2:
@@ -706,30 +726,39 @@ def _check_work(q: int, width: int, rotations: int, outcomes: int, steps, limit:
         flips = q if q > 2 and any(x) else 1
         work += q**k * flips * (1 if rotate else 2)
         k -= not rotate
-    work = work // 4 if q == 2 else work
-    if work > limit:
-        raise MagicCircuitError(
-            "STATE_TOO_LARGE", f"one shot of this circuit takes about {work} steps with a state of {width} open qudits "
-            f"of dimension {q}, and the limit is {limit}.")
+    if q == 2:
+        price = 40 + 10 * max(0, width - 14) + 45 * max(0, width - 20)
+        return work * price // 40
+    price = 17 + 130 // q
+    return work * price // (10 if q**width <= 1 << 20 else 7)
 
 
 def prepare(circuit, faults=(), limit: int = _LIMIT, grid: int = _GRID, isa: str = "", reference: bool = False,
-            sweep=None, work: int = _WORK, raw: int = 0) -> Prepared:
+            sweep=None, work: int = _WORK, raw: int = 0,
+            strict: bool = False) -> Prepared:
     """
     The plan and the engine of a circuit.
+
+    With `reference` the set-up also finds the values that the circuit without faults fixes.  Most are read off.  For
+    the others it draws up to 256 noiseless shots, as many as fit into about a quarter of a second by the count of
+    `_work`, and spends up to `_TERM_STEPS` steps in `_expected`, which is
+    about a second with 40 qudits and 4 seconds with 100.  All limits are counts from the circuit, so every machine
+    takes the same steps.
 
     Args:
         limit (int): The most bytes for the vectors of one shot.
         reference (bool): Whether the engine subtracts the values that the circuit without faults fixes, so that the
             outputs are shifts from them, as in every sampler of the package.
         sweep (sdim.magic._Sweep, optional): The circuit, if it is at hand.
-        work (int): The most steps of one shot, see `_check_work`.
+        work (int): The most time of one shot in ns, by the count of `_work`.
         raw (int): The last so many outputs keep their values with `reference`.
+        strict (bool): Whether the other outputs have to be fixed without faults, with `reference`.
 
     Raises:
-        MagicCircuitError: STATE_TOO_LARGE when one shot needs more than `limit` bytes or `work` steps.
+        MagicCircuitError: STATE_TOO_LARGE when one shot needs more than `limit` bytes or `work` steps, and
+            NONDETERMINISTIC_DETECTOR with `strict`.
     """
-    from .magic import _Sweep
+    from .magic import MagicCircuitError, _Sweep
 
     q, native = circuit.dimension, _backend._native()
     slow = native is None or not hasattr(native, "MagicStateEngine")
@@ -756,10 +785,16 @@ def prepare(circuit, faults=(), limit: int = _LIMIT, grid: int = _GRID, isa: str
 
         def build(fixed):
             return native.MagicStateEngine(setup, grid, isa, fixed)
-    _check_work(q, setup.width, rotations, setup.num_outcomes, steps, work)
+    # First a bound that needs no look at the steps.
+    cost = ((rotations + 2 * setup.num_outcomes) * q**setup.width * (q if q > 2 else 1) + 2 * q * q) * 10
+    cost = cost if setup.width <= 14 and cost <= _DRAWS // _SHOTS else _work(q, setup.width, steps)
+    if cost > work:
+        raise MagicCircuitError(
+            "STATE_TOO_LARGE", f"one shot of this circuit would take about {cost} ns with a state of {setup.width} open "
+            f"qudits of dimension {q}, and the limit is {work}.")
     plain = build([])
     if not reference:
-        return Prepared(plain, setup)
+        return Prepared(plain, setup, cost)
 
     # Without faults more T gates merge, and more outputs are fixed.
     if slow:
@@ -775,16 +810,29 @@ def prepare(circuit, faults=(), limit: int = _LIMIT, grid: int = _GRID, isa: str
         plain.rows(np.array([[1, 2, 3, 4]], dtype=np.uint64), first, last, None, rows, 0, True)
         return rows
 
-    fixed, unsure = _reference(q, axes, angles, outputs[:len(outputs) - raw], draw)
+    shots = min(_SHOTS, _DRAWS // max(cost, 1))
+    fixed, unsure, vary = _reference(q, axes, angles, outputs[:len(outputs) - raw], draw, shots, strict)
     fixed += [0] * raw
-    if unsure:
+
+    def names(places):
         n_det = (_Sweep(circuit) if sweep is None else sweep).num_detectors
-        names = [f"D{j}" if j < n_det else f"L{j - n_det}" for j in unsure]
-        warnings.warn(f"The noiseless values of these detectors / observables are too costly to compute: "
-                      f"{', '.join(names[:20])}{' ...' if len(names) > 20 else ''}. They had one value in "
-                      f"{_SHOTS} noiseless shots, and it is taken as their reference. If one of them does vary "
-                      "without noise, its shifts are from that value.", RuntimeWarning, stacklevel=3)
-    return Prepared(build(fixed) if any(fixed) else plain, setup)
+        return [f"D{j}" if j < n_det else f"L{j - n_det}" for j in places]
+
+    def listed(places):
+        return ", ".join(names(places[:20])) + (" ..." if len(places) > 20 else "")
+
+    if vary:
+        raise MagicCircuitError(
+            "NONDETERMINISTIC_DETECTOR",
+            f"These detectors / observables are random without noise: {listed(vary)}. Declare a random record as a "
+            "decision instead.", targets=tuple(names(vary)))
+    if unsure:
+        text = (f"They had one value in {shots} noiseless shots, and it is taken as their reference."
+                if shots else "Noiseless shots are too slow here as well, so 0 is taken as their reference.")
+        warnings.warn("The noiseless values of these detectors / observables are too costly to compute: "
+                      f"{listed(unsure)}. {text} If one of them does vary without noise, its shifts are from that value.",
+                      RuntimeWarning, stacklevel=3)
+    return Prepared(build(fixed) if any(fixed) else plain, setup, cost)
 
 
 # ---------------------------------------------------------------------- the sampler
@@ -832,12 +880,16 @@ class StateSampler:
         limit (int): The most bytes for state vectors, over all threads.
         decisions (list, optional): Expressions over the records with absolute places. `sample` then returns their
             values as a third array. They are the values themselves, and no shifts.
+        strict (bool): Refuses a detector or observable that is random without noise, as the other samplers do. The
+            engine draws its values from the right law, and without `strict` it returns them.
 
     Raises:
-        MagicCircuitError: STATE_TOO_LARGE when one shot needs more than `limit` bytes.
+        MagicCircuitError: STATE_TOO_LARGE when one shot needs too much memory or work, and
+            NONDETERMINISTIC_DETECTOR with `strict`.
     """
 
-    def __init__(self, circuit, seed=None, dtype=np.int64, limit: int = _LIMIT, decisions=None):
+    def __init__(self, circuit, seed=None, dtype=np.int64, limit: int = _LIMIT, decisions=None,
+                 strict: bool = False):
         from . import dem
         from .magic import _Sweep
 
@@ -854,8 +906,9 @@ class StateSampler:
             faults = np.stack([gates.instruction, gates.qudit, gates.kind == 0, gates.kind != 0], axis=1).astype(np.int64)
         self.dimension = q = circuit.dimension
         self._limit = limit
-        prepared = prepare(circuit, faults, limit, reference=True, sweep=sweep, raw=len(decisions or ()))
-        self._engine, self.width = prepared.engine, prepared.width
+        prepared = prepare(circuit, faults, limit, reference=True, sweep=sweep, raw=len(decisions or ()),
+                           strict=strict)
+        self._engine, self.width, self._cost = prepared.engine, prepared.width, max(1, prepared.cost)
         if len(faults):
             columns = self._engine.fault_columns()
             self._rows = columns[0]
@@ -921,7 +974,9 @@ class StateSampler:
                     high -= 1
                     block = part(high)
                 if high > low:
-                    size = max(1, min(64, -(-(high - low) // (4 * threads))))
+                    # A signal waits for the tasks that run on other threads, so these are short. One thread sees it.
+                    most = _TASK // self._cost if threads > 1 else 64 * _SHOTS
+                    size = max(1, min(64, -(-(high - low) // (4 * threads)), most // _SHOTS))
                     states = np.ascontiguousarray(self._stream.states(low, high - low))
 
                     def task(i):
@@ -931,10 +986,27 @@ class StateSampler:
                         self._engine.rows(states[a:b], 0, end - at, self._walk, detectors[at:end], keep, alone,
                                           observables[at:end])
 
-                    dem._run_tasks(task, -(-(high - low) // size), threads)
-                # A call that raised leaves the stream as it was.
+                    def slow(i):
+                        # Some shots of a block, so that a task stays short.
+                        a = (low + i // pieces) * _SHOTS + i % pieces * step
+                        kept = blocks[i // pieces]
+                        lo, at, end = a % _SHOTS, a - first, a - first + step
+                        self._engine.rows(kept[0], lo, lo + step, kept[1], detectors[at:end], keep, alone,
+                                          observables[at:end])
+
+                    step = _SHOTS
+                    while step > 1 and step > most:
+                        step //= 2
+                    pieces = _SHOTS // step
+                    if pieces > 1:
+                        blocks = [self._whole(number) for number in range(low, high)]
+                        dem._run_tasks(slow, (high - low) * pieces, threads)
+                    else:
+                        dem._run_tasks(task, -(-(high - low) // size), threads)
+            detectors, observables = (a.astype(self.dtype, copy=False) for a in (detectors, observables))
+            if shots:
+                # The last step, so a call that raised leaves the stream as it was.
                 self._next, self._block = last, block if last % _SHOTS else None
-        detectors, observables = (a.astype(self.dtype, copy=False) for a in (detectors, observables))
         if self.num_decisions is None:
             return detectors, observables
         return detectors, observables[:, :self.num_observables], observables[:, self.num_observables:]
