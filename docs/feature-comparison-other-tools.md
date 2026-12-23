@@ -1,4 +1,4 @@
-# Five more tools
+# ultsim and five more tools
 
 Public names of PyMatching, QuickQudits, Clifft, Tsim and lagsim, listed from their wheels by `benchmarks/features/inventory.py`, with what sdim has for each. Unlike the Stim and xtim rows, these were judged by reading signatures and docstrings, not by running both.
 
@@ -1524,3 +1524,129 @@ A name under shepherd is in the companion package `shepherd/`.
 | `tsim.utils.rng.next_skip` | not wanted | none | internal helpers behind the Circuit methods |
 | `tsim.utils.rng.next_uniform` | not wanted | none | internal helpers behind the Circuit methods |
 | `tsim.utils.rng.splitmix64` | not wanted | none | internal helpers behind the Circuit methods |
+
+
+## ultsim
+
+Exact, q = 2 only, no noise, at commit `bd94cf3b` (MIT). It is built from source and is not on PyPI, so these rows were judged from its public names and signatures and were not run against it. A leading dot is a method or attribute.
+
+| state | names |
+|---|---|
+| has | 21 |
+| partly | 23 |
+| missing | 54 |
+| not wanted | 13 |
+
+| name | state | sdim name | test | q | work | note |
+|---|---|---|---|---|---|---|
+| `.append` | has | sdim.Circuit.add_gate | tests/test_circuit.py::test_qudit_swap_computational_basis | every prime | none | One name for every gate. |
+| `.copy` | has | Circuit.copy | tests/test_program_api.py | every prime | none | Instruction parameters are shared, unlike a new circuit. |
+| `.cx` | has | sdim.Circuit.add_gate | tests/test_circuit.py::test_qudit_swap_computational_basis | every prime | none | One name for every gate. |
+| `.cz` | has | sdim.Circuit.add_gate | tests/test_circuit.py::test_qudit_swap_computational_basis | every prime | none | One name for every gate. |
+| `.extend` | has | Circuit.__iadd__ | tests/test_program_api.py | every prime | none | c += d. |
+| `.h` | has | sdim.Circuit.add_gate | tests/test_circuit.py::test_qudit_swap_computational_basis | every prime | none | One name for every gate. |
+| `.measure` | has | add_gate('M'), ExtendedTableau.measure | tests/test_circuit.py | every prime | none | Returns a MeasurementResult, not an int. |
+| `.num_gates` | has | len(Circuit.operations) | tests/test_circuit_io.py | every prime | none | none |
+| `.operations` | has | Circuit.operations | tests/test_circuit_io.py | every prime | none | none |
+| `.run` | has | sdim.Program | tests/test_circuit.py | every prime | none | none |
+| `.s` | has | sdim.Circuit.add_gate | tests/test_circuit.py::test_qudit_swap_computational_basis | every prime | none | One name for every gate. |
+| `.sample` | has | Program.sample_measurements | tests/test_frame_arrays.py | every prime | none | Drawn by the frame simulator, not from a record. |
+| `.sdg` | has | add_gate('P_INV') | tests/test_stim_io.py | every prime | none | Other name. |
+| `.swap` | has | sdim.Circuit.add_gate | tests/test_circuit.py::test_qudit_swap_computational_basis | every prime | none | One name for every gate. |
+| `.to_instructions` | has | Circuit.operations | tests/test_circuit_io.py | every prime | none | none |
+| `.x` | has | sdim.Circuit.add_gate | tests/test_circuit.py::test_qudit_swap_computational_basis | every prime | none | One name for every gate. |
+| `.z` | has | sdim.Circuit.add_gate | tests/test_circuit.py::test_qudit_swap_computational_basis | every prime | none | One name for every gate. |
+| `Circuit(n)` | has | sdim.Circuit.add_gate | tests/test_circuit.py::test_qudit_swap_computational_basis | every prime | none | One name for every gate. |
+| `Circuit.from_instructions` | has | add_gate in a loop | tests/test_circuit.py | every prime | none | none |
+| `Operation` | has | sdim.circuit.CircuitInstruction | tests/test_circuit_io.py | every prime | none | none |
+| `StabilizerConfiguration` | has | sdim.Program | tests/test_circuit.py | every prime | none | none |
+| `.apply_pauli_correction` | partly | Program.apply_gate | tests/test_program_api.py | every prime | S | The caller reads the outcome first. |
+| `.cpauli` | partly | a record control such as add_gate('CNOT', 'rec[-1]', q), run by sdim.magic | tests/test_stim_io.py::test_xtim_gates_and_feedback_round_trip | every prime | M | Program and the DEM refuse it. |
+| `.destabilizer` | partly | ExtendedTableau blocks, destab_tableau | tests/test_circuit.py | every prime | S | Arrays, not strings. |
+| `.destabilizers` | partly | ExtendedTableau blocks, destab_tableau | tests/test_circuit.py | every prime | S | Arrays, not strings. |
+| `.num_measurements` | partly | the MeasurementResult list | tests/test_circuit.py | every prime | S | deterministic and measurement_value on each result. |
+| `.num_random` | partly | the MeasurementResult list | tests/test_circuit.py | every prime | S | deterministic and measurement_value on each result. |
+| `.outcomes` | partly | the MeasurementResult list | tests/test_circuit.py | every prime | S | deterministic and measurement_value on each result. |
+| `.reset` | partly | add_gate('RESET') | tests/test_circuit.py | every prime | S | Reset in a circuit returns no outcome. |
+| `.row` | partly | ExtendedTableau blocks, destab_tableau | tests/test_circuit.py | every prime | S | Arrays, not strings. |
+| `.stabilizer` | partly | ExtendedTableau blocks, destab_tableau | tests/test_circuit.py | every prime | S | Arrays, not strings. |
+| `.stabilizers` | partly | ExtendedTableau blocks, destab_tableau | tests/test_circuit.py | every prime | S | Arrays, not strings. |
+| `.to_stim` | partly | sdim.stim_io.from_stim, to_stim | tests/test_stim_io.py | text at every prime, to_stim at q=2 | S | Text, not stim.Circuit objects. |
+| `.values` | partly | the MeasurementResult list | tests/test_circuit.py | every prime | S | deterministic and measurement_value on each result. |
+| `.y` | partly | sdim.stim_io.from_stim('Y 0') | tests/test_stim_io.py | q=2 only | S | No Y gate by name in Circuit. |
+| `BACKEND` | partly | SDIM_NO_NATIVE=1 | tests/test_jit_modes.py | every prime | none | An environment variable, no call. |
+| `Circuit.from_stim` | partly | sdim.stim_io.from_stim, to_stim | tests/test_stim_io.py | text at every prime, to_stim at q=2 | S | Text, not stim.Circuit objects. |
+| `Circuit.random` | partly | sdim.random_circuit.generate_random_clifford_circuit | tests/test_cleanup.py::test_random_circuits_place_swap_and_n2_on_two_qudits | every prime | S | No measurement or correction probability. |
+| `get_threads` | partly | NUMBA_NUM_THREADS | none | every prime | S | An environment variable, no call. |
+| `parent_hamiltonian` | partly | ExtendedTableau.x_block, z_block | tests/test_circuit.py | every prime | S | Read from the tableau of a Program, with no string type. |
+| `set_backend` | partly | SDIM_NO_NATIVE=1 | tests/test_jit_modes.py | every prime | none | An environment variable, no call. |
+| `set_threads` | partly | NUMBA_NUM_THREADS | none | every prime | S | An environment variable, no call. |
+| `simulate` | partly | Program(c).simulate() | tests/test_circuit.py | every prime | L | Outcomes are drawn. No symbolic run. Pauli strings and symbolic outcomes, assigned. |
+| `stabilizer_generators` | partly | ExtendedTableau.x_block, z_block | tests/test_circuit.py | every prime | S | Read from the tableau of a Program, with no string type. |
+| `.adjoint_row` | missing | none | none | not applicable | M | Rows in the Heisenberg picture with outcome symbols. |
+| `.adjoint_symbols` | missing | none | none | not applicable | M | Rows in the Heisenberg picture with outcome symbols. |
+| `.apply` | missing | none | none | not applicable | M | Pauli strings through a circuit. |
+| `.apply_gate` | missing | none | none | not applicable | M | Pauli strings through a circuit. |
+| `.commutes_with` | missing | none | none | not applicable | M | Pauli strings and symbolic outcomes, assigned. |
+| `.depth` | missing | none | none | not applicable | S | Circuit utilities. |
+| `.detector` | missing | none | none | not applicable | M | Detectors found without annotations. Assigned to no one. |
+| `.detectors` | missing | none | none | not applicable | M | Detectors found without annotations. Assigned to no one. |
+| `.evaluate` | missing | none | none | not applicable | L | Outcomes as formulas. Pauli strings and symbolic outcomes, assigned. |
+| `.expand_to_generators` | missing | none | none | not applicable | S | Circuit utilities. |
+| `.expectation` | missing | none | none | not applicable | M | Expectation values. |
+| `.expression` | missing | none | none | not applicable | L | Outcomes as formulas. Pauli strings and symbolic outcomes, assigned. |
+| `.from_codes` | missing | none | none | not applicable | M | Pauli strings and symbolic outcomes, assigned. |
+| `.from_paulis` | missing | none | none | not applicable | M | Pauli strings through a circuit. |
+| `.from_qiskit(p)` | missing | none | none | not applicable | M | sdim converts to Cirq only. |
+| `.identity` | missing | none | none | not applicable | M | Pauli strings and symbolic outcomes, assigned. |
+| `.inverse` | missing | none | none | not applicable | S | Circuit utilities. |
+| `.is_hermitian` | missing | none | none | not applicable | M | Pauli strings and symbolic outcomes, assigned. |
+| `.is_proper` | missing | none | none | not applicable | M | Rows in the Heisenberg picture with outcome symbols. |
+| `.is_unitary` | missing | none | none | not applicable | S | Circuit utilities. |
+| `.layers` | missing | none | none | not applicable | S | Circuit utilities. |
+| `.letters` | missing | none | none | not applicable | M | Pauli strings and symbolic outcomes, assigned. |
+| `.ops_array` | missing | none | none | not applicable | S | Circuit utilities. |
+| `.parity_symbols` | missing | none | none | not applicable | L | Outcomes as formulas. Pauli strings and symbolic outcomes, assigned. |
+| `.pauli_arrays` | missing | none | none | not applicable | S | Circuit utilities. |
+| `.probability` | missing | none | none | not applicable | M | Expectation values. |
+| `.record` | missing | none | none | not applicable | L | Outcomes as formulas. Pauli strings and symbolic outcomes, assigned. |
+| `.row_symbols` | missing | none | none | not applicable | M | Rows in the Heisenberg picture with outcome symbols. |
+| `.row_with_outcomes` | missing | none | none | not applicable | M | Rows in the Heisenberg picture with outcome symbols. |
+| `.rows` | missing | none | none | not applicable | M | Rows in the Heisenberg picture with outcome symbols. |
+| `.sign` | missing | none | none | not applicable | M | Pauli strings and symbolic outcomes, assigned. |
+| `.single` | missing | none | none | not applicable | M | Pauli strings and symbolic outcomes, assigned. |
+| `.support` | missing | none | none | not applicable | M | Pauli strings and symbolic outcomes, assigned. |
+| `.symbolic` | missing | none | none | not applicable | L | Outcomes as formulas. Pauli strings and symbolic outcomes, assigned. |
+| `.tau_mask` | missing | none | none | not applicable | M | Rows in the Heisenberg picture with outcome symbols. |
+| `.to_arrays` | missing | none | none | not applicable | M | Pauli strings through a circuit. |
+| `.to_label` | missing | none | none | not applicable | M | Pauli strings and symbolic outcomes, assigned. |
+| `.to_paulis` | missing | none | none | not applicable | M | Pauli strings through a circuit. |
+| `.to_qiskit` | missing | none | none | not applicable | M | sdim converts to Cirq only. |
+| `.to_qiskit` | missing | none | none | not applicable | M | sdim converts to Cirq only. |
+| `.to_qiskit_label` | missing | none | none | not applicable | M | sdim converts to Cirq only. |
+| `.weight` | missing | none | none | not applicable | M | Pauli strings and symbolic outcomes, assigned. |
+| `Circuit.from_qiskit` | missing | none | none | not applicable | M | sdim converts to Cirq only. |
+| `Circuit.random_stream` | missing | none | none | not applicable | M | Gates made on the fly. |
+| `MeasurementRecord` | missing | none | none | not applicable | L | Outcomes as formulas. Pauli strings and symbolic outcomes, assigned. |
+| `PauliRows` | missing | none | none | not applicable | M | Pauli strings through a circuit. |
+| `PauliString` | missing | none | none | not applicable | M | Pauli strings and symbolic outcomes, assigned. |
+| `commutation_index` | missing | none | none | not applicable | M | Pauli strings and symbolic outcomes, assigned. |
+| `conjugate` | missing | none | none | not applicable | M | Pauli strings through a circuit. |
+| `conjugate_many` | missing | none | none | not applicable | M | Pauli strings through a circuit. |
+| `conjugate_random` | missing | none | none | not applicable | M | Gates made on the fly. |
+| `expectation` | missing | none | none | not applicable | M | Expectation values. |
+| `pauli` | missing | none | none | not applicable | M | Pauli strings and symbolic outcomes, assigned. |
+| `pauli_product` | missing | none | none | not applicable | M | Pauli strings and symbolic outcomes, assigned. |
+| `.draw` | not wanted | none | none | not applicable | none | The rewrite rules of ultsim's paper, shown step by step. Not a use of a simulator. |
+| `.normal_form` | not wanted | none | none | not applicable | none | The rewrite rules of ultsim's paper, shown step by step. Not a use of a simulator. |
+| `.report` | not wanted | none | none | not applicable | none | The rewrite rules of ultsim's paper, shown step by step. Not a use of a simulator. |
+| `.rewrite` | not wanted | none | none | not applicable | none | The rewrite rules of ultsim's paper, shown step by step. Not a use of a simulator. |
+| `.total_rewrites` | not wanted | none | none | not applicable | none | The rewrite rules of ultsim's paper, shown step by step. Not a use of a simulator. |
+| `GENERATOR_DECOMPOSITION` | not wanted | none | none | not applicable | none | The rewrite rules of ultsim's paper, shown step by step. Not a use of a simulator. |
+| `HeisenbergDiagram` | not wanted | none | none | not applicable | none | The rewrite rules of ultsim's paper, shown step by step. Not a use of a simulator. |
+| `RULES` | not wanted | none | none | not applicable | none | The rewrite rules of ultsim's paper, shown step by step. Not a use of a simulator. |
+| `RewriteResult` | not wanted | none | none | not applicable | none | The rewrite rules of ultsim's paper, shown step by step. Not a use of a simulator. |
+| `RewriteStep` | not wanted | none | none | not applicable | none | The rewrite rules of ultsim's paper, shown step by step. Not a use of a simulator. |
+| `TABLE1` | not wanted | none | none | not applicable | none | The rewrite rules of ultsim's paper, shown step by step. Not a use of a simulator. |
+| `build_extension` | not wanted | none | none | not applicable | none | sdim ships compiled wheels. |
+| `build_kernels` | not wanted | none | none | not applicable | none | sdim ships compiled wheels. |

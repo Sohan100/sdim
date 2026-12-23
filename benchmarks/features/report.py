@@ -159,13 +159,33 @@ def write_other_tools() -> None:
         counts.append([tool, data["version"], len(rows)] + [sum(r[1] == s for r in rows) for s in states])
         rows.sort(key=lambda r: (states.index(r[1]), r[0]))
         parts += [f"## {tool} {data['version']}", "", *table(["name", "state", "sdim name", "note"], rows)]
-    lines = ["# Five more tools", "",
+    lines = ["# ultsim and five more tools", "",
              "Public names of PyMatching, QuickQudits, Clifft, Tsim and lagsim, listed from their wheels by "
              "`benchmarks/features/inventory.py`, with what sdim has for each. Unlike the Stim and xtim rows, "
              "these were judged by reading signatures and docstrings, not by running both.",
              "", "A name under shepherd is in the companion package `shepherd/`.", "",
              *table(["tool", "version", "names", *states], counts), *parts]
+    lines += ultsim()
     PAGE.with_name("feature-comparison-other-tools.md").write_text("\n".join(lines).rstrip() + "\n")
+
+
+def ultsim() -> list:
+    """The section on ultsim, which has no wheel to list here."""
+    scope: dict = {}
+    exec((HERE / "others" / "ultsim.py").read_text(), scope)
+    states = ("has", "partly", "missing", "not wanted")
+    rows = sorted(scope["ROWS"], key=lambda r: (states.index(r[1]), r[0]))
+    for found in rows:
+        path = found[3].split("::")
+        if found[3] != "none" and not (PAGE.parent.parent / path[0]).exists():
+            raise SystemExit(f"ultsim {found[0]}: no test file {path[0]}")
+    return ["", "## ultsim", "",
+            "Exact, q = 2 only, no noise, at commit `bd94cf3b` (MIT). It is built from source and is not on PyPI, "
+            "so these rows were judged from its public names and signatures and were not run against it. "
+            "A leading dot is a method or attribute.", "",
+            *table(["state", "names"], [[s, sum(r[1] == s for r in rows)] for s in states]),
+            *table(["name", "state", "sdim name", "test", "q", "work", "note"],
+                   [[f"`{r[0]}`", *r[1:6], r[6] or "none"] for r in rows])]
 
 
 def main() -> None:
@@ -183,7 +203,7 @@ def main() -> None:
         "",
         f"Every public name, signature, gate, noise channel, file format and command of Stim {versions['stim']} and "
         f"xtim {versions['xtim']}, with what sdim has for it. A script makes the list from the installed wheels, "
-        "and each row was run. ultsim is not in this list yet.",
+        "and each row was run.",
         "",
         "To make it again, for these versions or new ones, with one environment for each tool:",
         "",
@@ -197,7 +217,8 @@ def main() -> None:
         "",
         "[`feature-comparison.tsv`](feature-comparison.tsv) holds the same entries, one a line, with what each does.",
         "[`feature-traps.md`](feature-traps.md) lists the differences that give a Stim or xtim user a wrong result "
-        "by design. [`feature-comparison-other-tools.md`](feature-comparison-other-tools.md) covers five more tools.",
+        "by design. [`feature-comparison-other-tools.md`](feature-comparison-other-tools.md) covers ultsim and five "
+        "more tools.",
         "",
         "The xtim and sdim environments also hold Stim, since some of their calls return Stim objects. "
         "`compare.py` fails if an entry has no probe, a field is empty, two values that should be equal differ, "

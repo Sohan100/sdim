@@ -1,6 +1,6 @@
 # Stim and xtim, entry by entry
 
-Every public name, signature, gate, noise channel, file format and command of Stim 1.16.0 and xtim 4.4.0, with what sdim has for it. A script makes the list from the installed wheels, and each row was run. ultsim is not in this list yet.
+Every public name, signature, gate, noise channel, file format and command of Stim 1.16.0 and xtim 4.4.0, with what sdim has for it. A script makes the list from the installed wheels, and each row was run.
 
 To make it again, for these versions or new ones, with one environment for each tool:
 
@@ -13,7 +13,7 @@ python report.py
 ```
 
 [`feature-comparison.tsv`](feature-comparison.tsv) holds the same entries, one a line, with what each does.
-[`feature-traps.md`](feature-traps.md) lists the differences that give a Stim or xtim user a wrong result by design. [`feature-comparison-other-tools.md`](feature-comparison-other-tools.md) covers five more tools.
+[`feature-traps.md`](feature-traps.md) lists the differences that give a Stim or xtim user a wrong result by design. [`feature-comparison-other-tools.md`](feature-comparison-other-tools.md) covers ultsim and five more tools.
 
 The xtim and sdim environments also hold Stim, since some of their calls return Stim objects. `compare.py` fails if an entry has no probe, a field is empty, two values that should be equal differ, or a named test does not exist.
 
