@@ -13,16 +13,19 @@
 // are below 2**32.
 #include "compile.hpp"
 #include "circuit_store.hpp"
+#include "column_shot.hpp"
 #include "flat_ops.hpp"
 #include "numpy_out.hpp"
 #include "scratch_lease.hpp"
 
 #include <nanobind/ndarray.h>
+#include <nanobind/stl/string.h>
 
 #include <algorithm>
 #include <bit>
 #include <memory>
 #include <cstdint>
+#include <string>
 #include <vector>
 
 namespace nb = nanobind;
@@ -793,8 +796,8 @@ struct Draw {
 };
 
 // M, M_X or RESET of one qudit.
-template <typename Record>
-void measure_dense(Dense& t, I64 q, Op kind, const Draw& draw, Record record) {
+template <class Drawn, typename Record>
+void measure_dense(Dense& t, I64 q, Op kind, const Drawn& draw, Record record) {
     if (kind == Op::measure_x) t.hadamard(q, true);
     const I64* xq = t.row(t.x, q);
     bool random = false;
@@ -832,8 +835,8 @@ void measure_dense(Dense& t, I64 q, Op kind, const Draw& draw, Record record) {
     }
 }
 
-template <typename Record>
-void measure_bits(Bits& t, I64 q, Op kind, const Draw& draw, Record record) {
+template <class Drawn, typename Record>
+void measure_bits(Bits& t, I64 q, Op kind, const Drawn& draw, Record record) {
     if (kind == Op::measure_x) t.h(q);
     I64 outcome = t.known_z.empty() ? -1 : t.known_z[q];
     if (outcome >= 0 || !t.row_nonzero(t.x, q)) {
@@ -970,13 +973,13 @@ inline void flat_gate(Dense& t, Op op, I64 q, I64 tq, I64 a, I64 b) {
         default: break;
     }
 }
-template <class Record>
-void flat_measure(Bits& t, I64 q, Op kind, const Draw& draw, Record record) { measure_bits(t, q, kind, draw, record); }
-template <class Record>
-void flat_measure(Dense& t, I64 q, Op kind, const Draw& draw, Record record) { measure_dense(t, q, kind, draw, record); }
+template <class Drawn, class Record>
+void flat_measure(Bits& t, I64 q, Op kind, const Drawn& draw, Record record) { measure_bits(t, q, kind, draw, record); }
+template <class Drawn, class Record>
+void flat_measure(Dense& t, I64 q, Op kind, const Drawn& draw, Record record) { measure_dense(t, q, kind, draw, record); }
 
-template <class State, class Record>
-void run_flat(State& t, const FlatOps& ops, const Draw& draw, Record record) {
+template <class State, class Drawn, class Record>
+void run_flat(State& t, const FlatOps& ops, const Drawn& draw, Record record) {
     for (const OpBlock& block : ops.blocks) {
         if (block.op == Op::measure || block.op == Op::measure_x || block.op == Op::reset) {
             for (I64 i = block.start; i < block.end; ++i) flat_measure(t, ops.qudits[i], block.op, draw, record);
@@ -1463,6 +1466,44 @@ FlatRecords flat_shot(nb::object ops, Shot& shot, nb::handle getrandbits) {
     return out;
 }
 
+// The records of flat_shot at q = 2, with the same draws, from column_shot, which leaves no tableau.
+FlatRecords flat_column_shot(nb::object ops, nb::handle getrandbits, const std::string& isa) {
+    FlatOps& flat = nb::cast<FlatOps&>(ops);
+    Isa kind = best_isa();
+    if (!isa.empty() && (!isa_from_name(isa, kind) || !isa_supported(kind))) throw nb::value_error("unknown instruction set");
+    if (flat.d != 2) throw nb::value_error("column shots need d = 2");
+    if (getrandbits.is_none()) throw nb::type_error("a flat shot needs getrandbits");
+    if (flat.live.empty()) flat.live = column_liveness(flat);
+    FlatRecords out{ops, &flat, {}, {}};
+    out.values.reserve(static_cast<size_t>(flat.measurements));
+    out.deterministic.reserve(static_cast<size_t>(flat.measurements));
+    Draw draw{nb::handle(), getrandbits.ptr()};
+    column_shot(flat, flat.live.data(), kind,
+                {[](void* self) { return static_cast<int>((*static_cast<Draw*>(self))(2)); }, &draw}, out.values,
+                out.deterministic);
+    return out;
+}
+
+// Runs the operations of `records` on the state of `shot` with their recorded outcomes in place of draws, so
+// that `shot` ends with the tableau of the shot that drew them. The other outcomes and the flags have to come out
+// as they were recorded.
+template <class Shot>
+void flat_replay(const FlatRecords& records, Shot& shot) {
+    const FlatOps& flat = *records.ops;
+    if (flat.n != shot.t.n || flat.d != shot_dimension(shot)) throw nb::value_error("the shot has another size");
+    ShotCount count(shot.count);
+    const auto outcome = [&](I64) {
+        if (count.written >= static_cast<I64>(records.values.size())) throw std::runtime_error("the replay of a shot has more outcomes");
+        return records.values[static_cast<size_t>(count.written)];
+    };
+    run_flat(shot.t, flat, outcome, [&](I64 value, bool deterministic) {
+        const size_t at = static_cast<size_t>(count.written);
+        if (at >= records.values.size() || records.values[at] != value || (records.deterministic[at] != 0) != deterministic)
+            throw std::runtime_error("the replay of a shot has other outcomes");
+        count.advance();
+    });
+}
+
 // The FlatOps of a store (see flat_ops.hpp), or None where the shot has to go through the runner.
 nb::object flat_ops(nb::handle store, I64 n, I64 d, nb::handle needed) {
     if (store_slots.rows < 0) return nb::none();
@@ -1613,6 +1654,9 @@ void bind_tableau_run(nb::module_& m) {
     m.def("flat_ops", &flat_ops, "store"_a, "n"_a, "d"_a, "needed"_a);
     m.def("flat_shot", &flat_shot<BitsShot>, "ops"_a, "shot"_a, "getrandbits"_a);
     m.def("flat_shot", &flat_shot<DenseShot>, "ops"_a, "shot"_a, "getrandbits"_a);
+    m.def("flat_column_shot", &flat_column_shot, "ops"_a, "getrandbits"_a, "isa"_a = "");
+    m.def("flat_replay", &flat_replay<BitsShot>, "records"_a, "shot"_a);
+    m.def("flat_replay", &flat_replay<DenseShot>, "records"_a, "shot"_a);
     m.def("fill_results", &fill_results, "cls"_a, "fast"_a, "measured"_a, "ops"_a.noconvert(),
           "values"_a.noconvert(), "deterministic"_a.noconvert(), "count"_a, "results"_a,
           "Program._run_tableau's results of one shot from run_records' arrays: appends "

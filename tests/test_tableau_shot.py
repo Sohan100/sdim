@@ -96,7 +96,7 @@ def same(a, b):
 
 @pytest.mark.parametrize("call", ["sample", "simulate"])
 @pytest.mark.parametrize("q", DIMENSIONS)
-def test_a_shot_equals_the_other_loops(q, call):
+def test_a_shot_equals_the_other_loops(q, call, state):
     for seed in range(25):
         flat = run(random_circuit(q, seed), seed, "flat", call)
         same(flat, run(random_circuit(q, seed), seed, "runner", call))
@@ -104,8 +104,14 @@ def test_a_shot_equals_the_other_loops(q, call):
             same(flat, run(random_circuit(q, seed), seed, "gates", call))
 
 
+@pytest.fixture(params=[1, 1 << 30], ids=["columns", "rows"])
+def state(request, monkeypatch):
+    """Both states of a flat shot at q = 2, at every size."""
+    monkeypatch.setattr(tableau_runner, "_COLUMN_QUDITS", request.param)
+
+
 @pytest.mark.parametrize("q", [2, 3, 7])
-def test_more_qudits_than_a_word(q):
+def test_more_qudits_than_a_word(q, state):
     for seed, n in ((0, 63), (1, 64), (2, 65), (3, 130)):
         circuit = lambda: random_circuit(q, seed, n, 6 * n, measure=0.08)  # noqa: E731
         same(run(circuit(), seed, "flat", "sample"), run(circuit(), seed, "runner", "sample"))
@@ -190,7 +196,7 @@ def test_texts_of_every_spelling_need_the_records_they_did():
             continue
 
 
-def test_a_circuit_that_changes_after_a_shot():
+def test_a_circuit_that_changes_after_a_shot(state):
     for q in (2, 5):
         c, twin = Circuit(3, q), Circuit(3, q)
         for x in (c, twin):
@@ -237,7 +243,7 @@ def test_loops_are_written_out_for_a_shot():
     assert a.tolist() == b.tolist()
 
 
-def test_the_returned_array_and_results_are_the_callers_own():
+def test_the_returned_array_and_results_are_the_callers_own(state):
     c = Circuit(2, 3)
     c.add_gate("M", [0, 1])
     p = Program(c)
@@ -249,3 +255,58 @@ def test_the_returned_array_and_results_are_the_callers_own():
     flat.clear()
     assert p.measurement_results[0][0][0] is kept
     assert copy.deepcopy(p).measurement_results == p.measurement_results
+
+
+def flat_ops(circuit):
+    native = _backend._native()
+    return native, native.flat_ops(_open_store(circuit), circuit.num_qudits, 2, program._records_needed_cached)
+
+
+def arrays_of(shot, n):
+    out = [np.empty((n, n) if k % 3 < 2 else n, dtype=np.int64) for k in range(6)]
+    shot.store(*out)
+    return out
+
+
+@pytest.mark.parametrize("sizes, seeds", [((2, 3, 5, 9), 60), ((30, 63, 64, 65, 100), 40), ((200, 511, 513, 700), 12)])
+def test_columns_give_the_records_of_the_rows_on_every_instruction_set(sizes, seeds):
+    for seed in range(seeds):
+        rng = random.Random(seed)
+        n = rng.choice(sizes)
+        c = random_circuit(2, seed, n, rng.choice([20, 3 * n, 8 * n]), measure=rng.choice([0.01, 0.05, 0.3]))
+        native, ops = flat_ops(c)
+        rows = native.BitsShot(n)
+        random.seed(seed)
+        want = native.flat_shot(ops, rows, random.getrandbits)
+        after = random.getstate()
+        for isa in native.supported_isas():
+            random.seed(seed)
+            got = native.flat_column_shot(ops, random.getrandbits, isa)
+            assert random.getstate() == after
+            for a, b in zip(want.arrays(), got.arrays()):
+                assert a.dtype == b.dtype and a.tolist() == b.tolist(), (seed, isa)
+        replayed = native.BitsShot(n)
+        native.flat_replay(got, replayed)
+        assert all(a.tobytes() == b.tobytes() for a, b in zip(arrays_of(rows, n), arrays_of(replayed, n)))
+
+
+def test_a_replay_refuses_the_records_of_another_shot():
+    c = Circuit(2, 2)
+    c.add_gate("X", 0)
+    c.add_gate("M", [0, 1, 0])
+    native, ops = flat_ops(c)
+    records = native.flat_column_shot(ops, lambda k: 1)
+    with pytest.raises(ValueError):
+        native.flat_replay(records, native.BitsShot(3))
+    started = native.BitsShot(2)
+    native.flat_replay(records, started)
+    with pytest.raises(RuntimeError):
+        native.flat_replay(records, started)        # from |1> the outcome is 0
+    c.add_gate("H", 0)
+    c.add_gate("M", 0)
+    ops = flat_ops(c)[1]
+    for error in (KeyError, MemoryError):
+        def broken(k):
+            raise error
+        with pytest.raises(error):
+            native.flat_column_shot(ops, broken)

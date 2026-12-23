@@ -46,6 +46,9 @@ public:
     // The qudit of each measurement, in circuit order.
     std::vector<std::int64_t> measured() const;
 
+    // column_liveness of these operations, made by the first shot that asks for it.
+    std::vector<std::uint8_t> live;
+
 private:
     void release();
     PyObject* rows_ = nullptr;

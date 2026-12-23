@@ -798,6 +798,11 @@ class TableauRunner:
         return outcome
 
 
+# From this many qubits on, a shot of flat_shot runs on the signed columns of native/src/column_shot.cpp,
+# which give the same records and no tableau: that is replayed from the records when it is read.
+_COLUMN_QUDITS = 64
+
+
 def flat_operations(store, n: int, d: int, records_needed):
     """
     The operations of a circuit's store as sdim._native's shots read them in place (FlatOps), checked
@@ -838,6 +843,12 @@ def flat_shot(store, initial, noise_on: bool, records_needed):
     operations = flat_operations(store, n, d, records_needed)
     if operations is None or (noise_on and operations.noise) or not operations.measurements:
         return None
+    if d == 2 and n >= _COLUMN_QUDITS:
+        lazy = LazyTableau.identity(initial, None)
+        if lazy is None:
+            return None
+        lazy.records = native.flat_column_shot(operations, bits)
+        return lazy, lazy.records
     lazy = LazyTableau.identity(initial, native)
     if lazy is None:
         return None
@@ -863,9 +874,13 @@ class LazyTableau:
     The copy's other entries are taken when the shot starts, so later changes to the initial
     tableau do not reach it.  `of` only makes one for a tableau whose entries besides the six
     arrays are ints or bools (which a deep copy keeps), so the made tableau is the deep copy.
+
+    After a shot that left only its records, `shot` is None and `records` are those records: the
+    shot then runs again on a BitsShot when the tableau is read, with the recorded outcomes in place
+    of draws, and ends with the tableau of the shot that drew them.
     """
 
-    __slots__ = ("shot", "items", "num_qudits", "dimension")
+    __slots__ = ("shot", "items", "num_qudits", "dimension", "records")
 
     @classmethod
     def of(cls, initial, native):
@@ -883,6 +898,7 @@ class LazyTableau:
             return None
         lazy = object.__new__(cls)
         lazy.items = items
+        lazy.records = None
         lazy.num_qudits = initial.num_qudits
         lazy.dimension = initial.dimension
         lazy.shot = native.BitsShot(*initial._arrays())
@@ -890,7 +906,10 @@ class LazyTableau:
 
     @classmethod
     def identity(cls, initial, native):
-        """A LazyTableau for a shot from a PendingIdentity, whose deep copy is ExtendedTableau(n, d)."""
+        """
+        A LazyTableau for a shot from a PendingIdentity, whose deep copy is ExtendedTableau(n, d).
+        Without `native` it has no state yet, and the caller sets its records.
+        """
         if not plain_copies():
             return None
         if _fresh_keys() is None:
@@ -898,17 +917,23 @@ class LazyTableau:
         lazy = object.__new__(cls)
         n = lazy.num_qudits = initial.num_qudits
         lazy.dimension = initial.dimension
-        lazy.items = None
-        lazy.shot = native.BitsShot(n) if initial.dimension == 2 else native.DenseShot(n, initial.dimension)
+        lazy.items = lazy.records = lazy.shot = None
+        if native is not None:
+            lazy.shot = native.BitsShot(n) if initial.dimension == 2 else native.DenseShot(n, initial.dimension)
         return lazy
 
     def materialize(self):
         """The deep copy of the initial tableau after the shot (a new one at each call)."""
         n = self.num_qudits
+        shot = self.shot
+        if shot is None:
+            native = _backend._native()
+            shot = native.BitsShot(n)
+            native.flat_replay(self.records, shot)
         arrays = dict(zip(_TABLEAU_ARRAYS, (np.empty((n, n), dtype=np.int64), np.empty((n, n), dtype=np.int64),
                                             np.empty(n, dtype=np.int64), np.empty((n, n), dtype=np.int64),
                                             np.empty((n, n), dtype=np.int64), np.empty(n, dtype=np.int64))))
-        self.shot.store(*arrays.values())
+        shot.store(*arrays.values())
         tableau = object.__new__(ExtendedTableau)
         if self.items is None:
             arrays.update(num_qudits=n, dimension=self.dimension)
