@@ -77,6 +77,7 @@ GATE_FUNCTIONS: dict[int, Callable] = {
     22: apply_multiplication, # Multiplication gate
     34: apply_I, # OUTPUT_QUBITS, an annotation: do nothing.
     35: apply_I, # DECISION, an annotation: do nothing.
+    36: apply_I, # PAULI_EXPECTATION, an annotation: do nothing.
 }
 
 MEASUREMENT_DTYPE = np.dtype([
@@ -7001,7 +7002,7 @@ class Program:
             ValueError: If both indices of a two-qudit gate are the same qudit.
         """
         positions = [instruc.qudit_index, instruc.target_index]
-        if instruc.gate_id in (19, 20, 21, 34, 35):
+        if instruc.gate_id in (19, 20, 21, 34, 35, 36):
             return tuple(positions)
         two_qudit = instruc.gate_id in (9, 10, 11, 12, 13, 18)
         for i in range(2 if two_qudit else 1):

@@ -1017,8 +1017,8 @@ def compile_ir(ir_array, n: int, q: int, noise_model=None, start=None) -> PointP
 
     q, n = int(q), int(n)
     gid = np.asarray(ir_array["gate_id"], dtype=np.int64)
-    # Annotations (19 - 21, 34, 35) and I do nothing.
-    keep = np.flatnonzero((gid != 0) & ((gid < 19) | (gid > 21)) & (gid != 34) & (gid != 35))
+    # Annotations (19 - 21, 34 - 36) and I do nothing.
+    keep = np.flatnonzero((gid != 0) & ((gid < 19) | (gid > 21)) & ((gid < 34) | (gid > 36)))
     gid = gid[keep]
     known = ((gid >= 1) & (gid <= 18)) | (gid == 22) | (gid == 33)
     if not known.all():

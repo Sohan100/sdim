@@ -51,7 +51,7 @@ nb::object write_chp(nb::handle store, nb::handle suffix) {
             PyObject* head = PyList_GET_ITEM(view.heads, row.head);     // (.., .., gate table's name, gate name, ..)
             // _magic_gate_words makes the lines of these gates.
             for (const char* special : {"CCZ", "TPP", "TPP_INV", "SPP", "SPP_INV", "FEEDBACK", "OUTPUT_QUBITS",
-                                        "DECISION"})
+                                        "DECISION", "PAULI_EXPECTATION"})
                 if (PyUnicode_CompareWithASCIIString(PyTuple_GET_ITEM(head, 2), special) == 0) return nb::none();
             nb::object upper = take(PyObject_CallMethod(PyTuple_GET_ITEM(head, 3), "upper", nullptr));
             Py_ssize_t size = 0;

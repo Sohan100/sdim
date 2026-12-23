@@ -2609,6 +2609,17 @@ Three classes follow, as `ExpectationModel.classes` names them.
 
 The expectation of (24.8) averages over the outcomes of the shot. xtim's expectations are conditioned on the outcomes of the shot's detectors, observables and decisions. The two agree on a deterministic declaration without noise, where the value is the same in every branch. With noise they agree when no coin row of the fault set touches the declaration. When a coin is shared by the declaration and a detector, xtim reports $\pm\omega^k$ per shot, the value given the detector, while (24.8) gives the average 0. The column that `to_dem` exports is the shift of the exponent of a deterministic declaration, which is the same in both: a coin row that touches it makes its column random, as a coin makes an observable random. The value of a gauge or Born declaration given the outcomes is a conditional law that this section does not treat (section 24.11).
 
+The line models. `pattern_lines`, `erasure_lines`, `detector_error_model_text`, `detector_error_model` and `detector_error_model_with_reject` give each `PAULI_EXPECTATION` of a circuit a column after its $O$ observables, as xtim does (`sdim._magic_columns`). Declaration $i$, in the order of the circuit, is observable $O + i$. The index $k$ names it and has no effect on the column. Four cases follow:
+
+1. Deterministic: the column is the shift of class 1 above.
+2. Fixed by records that its frame leaves out: a combination $y + \sum_ia'_im_i$ has one value without noise. The rule of section 25.6 with all records as targets finds the $a'_i$. The noiseless value of the declaration changes from shot to shot, so its column stays empty, and a `DemWarning` names the frame that would make it a column.
+3. Any other declaration that reads no rotated axis: $\mathcal E = 0$ in every shot. The column holds the shift $F_P$, the power of $\omega$ by which the Pauli that the fault leaves at the end of the circuit multiplies $\widehat W(p)$. A fault that acts as another value of a gauge coin has such a shift too, and only here it is kept. The shift depends on which of two equivalent Paulis stands for a fault, so on circuits with a rotating fault before a random measurement xtim's column can hold another one.
+4. Any other declaration that reads a rotated axis is refused by name (`ROTATED_EXPECTATION`), since a fault can change the size of $\mathcal E$.
+
+A coin of a fault that reaches a column makes it a Clifford record, as for an observable. When no detector sees it, xtim refuses the circuit as not fault tolerant, and sdim writes the lines.
+
+`ExpectationModel.to_dem` numbers the columns that it keeps without a gap and drops the declarations of cases 2 and 3 without a warning, so its numbers can differ from those of the line models.
+
 #### 24.7 IF blocks
 
 xtim's `IF b[i] { ... }` runs a block when bit $i$ of an `INPUT_BITS` port is 1. The bits are caller data per shot, never the circuit's own records. The qudit version reads digits of $\mathbb{Z}_q$. A `BranchedCircuit` is a list of segments, each an sdim `Circuit` on the same qudits, and `add_if(i, segment, value=v)` guards a segment by the condition that input digit $i$ equals $v$. At $q = 2$ and $v = 1$ this is xtim's block. Equality is the natural condition at every q: a block is a list of arbitrary gates, so it runs or it does not, and comparing a digit with a value is what `IF` does for a bit. A block of Pauli gates that should act $b$ times is a record-free form of the record-controlled Paulis of `parity-gates` and is better written as such.

@@ -490,3 +490,21 @@ def test_magic_only_clifford_gates_go_to_sdim_magic(d):
     prog = compile_attempts(c, [0])
     assert prog.backend == "magic"
     assert sample_until_accept(prog, 10, seed=1).attempts.tolist() == [1] * 10
+
+
+def test_program_keeps_its_scale_and_digest(tmp_path):
+    import hashlib
+
+    from sdim.circuit_io import read_circuit, write_circuit
+
+    c, _ = _small_law(3, False)
+    prog = compile_attempts(c, [0, 1])
+    scaled = compile_attempts(c, [0, 1], p_factor=0.5)
+    assert prog.p_factor is None and scaled.p_factor == 0.5
+    path = write_circuit(c, "c.chp", directory=str(tmp_path))
+    lines = Path(path).read_bytes().split(b"#\n", 1)[1]
+    assert prog.text_sha256 == scaled.text_sha256 == hashlib.sha256(lines).hexdigest()
+    assert compile_attempts(read_circuit(path), [0, 1]).text_sha256 == prog.text_sha256
+    c.add_gate("H", 0)
+    assert compile_attempts(c, [0, 1]).text_sha256 != prog.text_sha256
+    assert compile_attempts(prog.model, [0, 1]).text_sha256 is None

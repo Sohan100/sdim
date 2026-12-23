@@ -470,6 +470,15 @@ def _read_circuit(filename) -> Circuit:
                 raise ValueError(f"{filename}: gate line {line.strip()!r}: expected DECISION <index> rec[k]")
             gates.append((gate_name, [], params, line.strip()))
             continue
+        if gate_name == "PAULI_EXPECTATION":
+            # PAULI_EXPECTATION <index> <Pauli product> expr="rec[k] ...", the expression left out when there is none.
+            words = [word for word, value, _ in tokens[1:] if value is None]
+            values = _line_params(tokens, filename, line, prob_dist_cache) or {}
+            if len(words) != 2 or not _INDEX.fullmatch(words[0]) or set(values) - {"expr"}:
+                raise ValueError(f"{filename}: gate line {line.strip()!r}: expected PAULI_EXPECTATION <index> "
+                                 '<Pauli product> expr="rec[k]"')
+            gates.append((gate_name, [], {"index": int(words[0]), "pauli": words[1], **values}, line.strip()))
+            continue
         if gate_name in _PAULI_PRODUCT_NAMES:
             # The words before the parameters: one or more Pauli products, with spaces allowed around '*'.
             words = " ".join(word for word, value, _ in tokens[1:] if value is None)
@@ -505,7 +514,7 @@ def _read_circuit(filename) -> Circuit:
                      + [qudit + 1 for _, qubits, _, line in gates for q in qubits if type(q) is _PauliText
                         for qudit in _pauli_qudits(q)]
                      + [qudit + 1 for name, _, params, _ in gates
-                        if name in _PAULI_PRODUCT_NAMES and params and isinstance(params.get("pauli"), str)
+                        if name in (*_PAULI_PRODUCT_NAMES, "PAULI_EXPECTATION") and params and isinstance(params.get("pauli"), str)
                         for qudit in _pauli_qudits(params["pauli"])])
     circuit = Circuit(num_qudits, dimension)
 
@@ -558,9 +567,10 @@ def _read_circuit(filename) -> Circuit:
 
 def _magic_gate_words(gate):
     """
-    The line of a CCZ, TPP, TPP_INV, SPP, SPP_INV, FEEDBACK, OUTPUT_QUBITS or DECISION instruction,
+    The line of a CCZ, TPP, TPP_INV, SPP, SPP_INV, FEEDBACK, OUTPUT_QUBITS, DECISION or PAULI_EXPECTATION instruction,
     whose qudits are in its parameters: CCZ a b c, TPP X0*Y1*Z2, CNOT rec[-1] 3 for a FEEDBACK of
-    X (CNOT_INV, CZ, CZ_INV or CY for the other Paulis), OUTPUT_QUBITS out 0 1 and DECISION 0 rec[-1].
+    X (CNOT_INV, CZ, CZ_INV or CY for the other Paulis), OUTPUT_QUBITS out 0 1, DECISION 0 rec[-1] and
+    PAULI_EXPECTATION 0 X0*Z1 expr="rec[-1]".
     None for every other gate.
     """
     params = gate.params
@@ -577,6 +587,9 @@ def _magic_gate_words(gate):
         return f"{gate.gate_name} {params['name']} " + " ".join(str(q) for q in params["qudits"])
     if name == "DECISION" and "index" in params and "rec" in params:
         return f"{gate.gate_name} {params['index']} rec[{params['rec']}]"
+    if name == "PAULI_EXPECTATION" and "index" in params and "pauli" in params:
+        frame = f' expr="{params["expr"]}"' if params.get("expr") else ""
+        return f"{gate.gate_name} {params['index']} {params['pauli']}{frame}"
     return None
 
 
@@ -595,6 +608,31 @@ def _write_native(circuit: Circuit, pauli_texts: dict):
         return "".join(" " + _format_param(key, value, pauli_texts) for key, value in store._params(row).items())
 
     return native.write_chp(store, suffix)
+
+
+def _circuit_text(circuit: Circuit) -> str:
+    """The dimension line and the gate lines of a circuit in the .chp format."""
+    # Older readers take the dimension from the second token and ignore the rest of the line.
+    head = f"d {circuit.dimension} qudits={circuit.num_qudits}\n"
+    pauli_texts = {}
+    written = _write_native(circuit, pauli_texts)
+    if written is not None:
+        return head + written
+    lines = [head]
+    for gate in circuit.operations:
+        gate_str = _magic_gate_words(gate)
+        if gate_str is None:
+            gate_str = gate.gate_name
+            if gate.target_index is not None:
+                gate_str += f" {gate.qudit_index} {gate.target_index}"
+            elif gate.qudit_index is not None:
+                gate_str += f" {gate.qudit_index}"
+            # Writing extra parameters
+            if not (gate.params is None):
+                for key, value in gate.params.items():
+                    gate_str += " " + _format_param(key, value, pauli_texts)
+        lines.append(f"{gate_str}\n")
+    return "".join(lines)
 
 
 def write_circuit(circuit: Circuit, output_file: str = "random_circuit.chp", comment: str = "", directory: str = None):
@@ -631,30 +669,7 @@ def write_circuit(circuit: Circuit, output_file: str = "random_circuit.chp", com
         chp_content += f"{comment}\n#\n"
     else:
         chp_content += "Randomly-generated Clifford group quantum circuit\n#\n"
-    # Older readers take the dimension from the second token and ignore the rest of the line.
-    chp_content += f"d {circuit.dimension} qudits={circuit.num_qudits}\n"
-
-    pauli_texts = {}
-    written = _write_native(circuit, pauli_texts)
-    if written is not None:
-        chp_content += written
-    for gate in circuit.operations if written is None else ():
-        gate_str = gate.gate_name
-        special = _magic_gate_words(gate)
-        if special is not None:
-            chp_content += f"{special}\n"
-            continue
-        if gate.target_index is not None:
-            gate_str += f" {gate.qudit_index} {gate.target_index}"
-        elif gate.qudit_index is not None:
-            gate_str += f" {gate.qudit_index}"
-        # Writing extra parameters
-        if not (gate.params is None):
-            for key, value in gate.params.items():
-                gate_str += " " + _format_param(key, value, pauli_texts)
-
-        chp_content += f"{gate_str}\n"
-
+    chp_content += _circuit_text(circuit)
     if directory is None:
         # Not next to the package, which for an installed sdim is inside site-packages.
         directory = 'circuits'
@@ -735,7 +750,7 @@ def circuit_to_cirq_circuit(circuit, measurement=False, print_circuit=False, ign
 
     # Apply each gate in the circuit.
     for op in circuit.operations:
-        if op.name in ("TICK", "DETECTOR", "LOGICAL_OBSERVABLE", "OUTPUT_QUBITS", "DECISION"):
+        if op.name in ("TICK", "DETECTOR", "LOGICAL_OBSERVABLE", "OUTPUT_QUBITS", "DECISION", "PAULI_EXPECTATION"):
             continue
         if op.name in ("N1", "N2"):
             if ignore_noise:

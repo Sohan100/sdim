@@ -6385,11 +6385,12 @@ from ._magic_loop import (CliffordCorrection, CliffordCorrector, InfidelityResul
 # `MAGIC.md` live in their own modules and are exported here.
 from ._magic_lines import (CliffordRecord, LineForm, detector_error_model, detector_error_model_text,  # noqa: E402
                            erasure_lines, pattern_lines)
+from ._magic_columns import DemWarning  # noqa: E402
 from ._magic_reject import (DemWithReject, PostselectFault, absorbed_faults, canonical_report,  # noqa: E402
                             detector_error_model_with_reject)
 from ._magic_xdem import XdemLaw, XdemModel, read_provenance, read_xdem, xdem_from_circuit  # noqa: E402
 
-__all__ += ["CliffordRecord", "DemWithReject", "LineForm", "PostselectFault", "absorbed_faults", "canonical_report",
+__all__ += ["CliffordRecord", "DemWarning", "DemWithReject", "LineForm", "PostselectFault", "absorbed_faults", "canonical_report",
             "detector_error_model", "detector_error_model_text", "detector_error_model_with_reject",
             "erasure_lines", "pattern_lines", "XdemLaw", "XdemModel", "read_provenance", "read_xdem",
             "xdem_from_circuit"]

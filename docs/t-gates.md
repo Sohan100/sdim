@@ -514,7 +514,8 @@ until.aborts        # int64[4096, 3]: the aborts of each row by stage
 - `compile_attempts` reads a circuit with T gates through `sdim.magic` and any other circuit through `sdim.dem`, so a Clifford circuit runs at q = 2 too. Both are exact samplers. Both refuse a circuit with a detector that is random without noise, where xtim accepts it when the detector is not checked.
 - It proves that an attempt is accepted with positive probability, or refuses with `AttemptRefusal` `ATTEMPT_ACCEPT_NOT_PROVABLE` and names the mechanism. The proof counts, for each mechanism, the probability `h` of a harmless fault: one that changes no checked detector and rotates no T gate axis that a checked detector sees. Then `P(accept) >= prod h` (section 25 of `MAGIC.md`). A subgroup mechanism always has `h > 0`, since it adds zero with probability at least `q**-rank`. So only a table that fires with probability 1 and whose every row is harmful is refused. xtim's proof uses the probability that a mechanism does not fire, which is never larger, so every circuit that xtim accepts is accepted here. `program.accept_lower_bound` and `log10_accept_lower_bound` keep the bound.
 - The round rule is xtim's, with its constants (`min_round="auto"`: 24 and 4096). Each row reads its own shots of one stream up to its first accept, so the attempts of a row are geometric with parameter P(accept), the stages of its aborts follow the law of an abort, and rows are independent. The stream is that of `program.compile_sampler(seed)`, whose values do not depend on how its shots are split or on the number of threads. The result is a function of (program, seed, rows, `min_round`), and these rules are frozen: a different rule gets a new value of `min_round`.
-- `p_factor=` scales the noise of a circuit first, as xtim's does.
+- `p_factor=` scales the noise of a circuit first, as xtim's does. `program.p_factor` keeps it, and `program.text_sha256` is the SHA-256 of the circuit in the .chp format before the scaling. Store it with a result to check later that the result belongs to this circuit.
+- xtim cuts its stream into pieces of 2^40 shots, and `segment_seed` gives the seed of each. sdim has one stream per seed, so it needs none. For independent runs of one program use `numpy.random.SeedSequence(seed, spawn_key=(k,))` as the seed of run k.
 
 The statistics agree with xtim's at q = 2 on the examples below, the magic forms and their Clifford twins (`tests/test_attempts.py`, with stored xtim data and a live comparison when `SDIM_XTIM_PYTHON` is set).
 
@@ -828,6 +829,25 @@ With `compress=False` and no noise, a decision keeps its values at every shot in
 
 `expectation_model(circuit, ["X0*Z1^2", ("Z3", "rec[-1]")])` declares Pauli products read at the end of the circuit, with an optional frame of records, xtim's `PAULI_EXPECTATION`. `value(k, faults)` is the exact expectation of declaration k for a fault set, a quadratic Gauss sum in closed form (equation (24.9)). Each declaration has a class: `deterministic` (an ordinary column), `gauge` (expectation 0 without noise) or `born` (it reads a rotated axis, for example `X0` on `T|+>`, of modulus q^(-1/2)). `to_dem()` exports the deterministic ones as observables of the extended detector error model, drops the gauge ones (xtim's `drop_gauge_observables`) and refuses the Born ones (`BORN_EXPECTATION`).
 
+A circuit can hold the declarations itself, and then the line models have a column for each one after the observables, with xtim's numbers:
+
+```python
+from sdim import Circuit
+from sdim.magic import detector_error_model_text, pattern_lines
+
+c = Circuit(2, 3)
+c.add_gate("H", 0)
+c.add_gate("CNOT", 0, 1)
+c.add_gate("N1", 0, prob=0.01, noise_channel="f")
+c.add_gate("M", 1)
+c.add_gate("PAULI_EXPECTATION", index=0, pauli="Z0", expr="2*rec[-1]")   # Z0 times the frame of the record
+
+print(detector_error_model_text(c))
+pattern_lines(c).expectation_columns                                     # [0], the observable of each declaration
+```
+
+`from_stim` and `to_stim` read and write xtim's `PAULI_EXPECTATION(0) Z0 rec[-1]`, and .chp files hold `PAULI_EXPECTATION 0 Z0 expr="2*rec[-1]"`. A declaration whose value depends on records that its frame leaves out has no column: a `DemWarning` names the frame it needs, and `dropped_expectation_columns` lists it. `include_expectations=False`, or `--no-expectations` on the command line, writes the model without the columns. `ExpectationModel.to_dem` numbers its columns without a gap, so its numbers can differ.
+
 ### IF blocks and carried states
 
 A `BranchedCircuit` holds segments, some guarded by `input[i] == v` on digits of Z_q that the caller gives per shot (xtim's `IF b[i]` is `v = 1` at q = 2). `compile_partitioned_sampler(branched, seed=...)` samples each pattern of digits with the exact sampler of the circuit it selects and returns the detectors over all segments with a live mask, as xtim's `PartitionedTwirlSampler`.
@@ -843,6 +863,7 @@ A `BranchedCircuit` holds segments, some guarded by `input[i] == v` on digits of
 | `Segment.born_dec` | `Segment.decision_table` (sdim refuses the Born ones, so its rows are deterministic or coins) |
 | `record_report()["classes"]` | `DecisionModel.classes` (`deterministic`, `coin`) and `ExpectationModel.classes` |
 | `NOISELESS_PREFIX_CONTRACT` | `compile_decision_sampler(..., compress=False)` on a noiseless circuit |
-| `PAULI_EXPECTATION`, `include_expectations`, `drop_gauge_observables`, `expectation_columns`, `num_expectations` | `expectation_model`, `ExpectationModel.to_dem(drop_gauge=True)` (the columns), `num_expectations`, `value` |
+| `PAULI_EXPECTATION(k) P rec[...]`, `include_expectations=`, `dropped_expectation_columns`, `XtimDemWarning`, `--no-expectations` | the same names, `DemWarning`, `LineForm.expectation_columns` |
+| `drop_gauge_observables`, `num_expectations`, exact values | `expectation_model`, `ExpectationModel.to_dem(drop_gauge=True)` (the columns), `num_expectations`, `value` |
 | `IF` blocks, `PartitionedTwirlSampler`, `sampler_for_pattern` | `BranchedCircuit`, `compile_partitioned_sampler`, `PartitionedSampler.sampler_for_pattern` |
 | `INPUT_QUBITS`, `compile_twirl_sampler_from_ideal_state`, `input_state_of`, `bare_state_of`, `input_pauli` | `compile_sampler_from_carried_state`, `input_state_of`, `bare_state_of`, `sample(input_frame=)` |

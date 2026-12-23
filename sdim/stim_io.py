@@ -2,7 +2,7 @@
 Stim circuit text in and out of sdim.
 
 `from_stim` reads the circuit language of Stim, with the extra instructions of xtim (`T`, `T_DAG`, `CS`,
-`CS_DAG`, `CCZ`, `CH`, `TPP`, `TPP_DAG`, `OUTPUT_QUBITS`, `DECISION`), into an sdim `Circuit` at q = 2.
+`CS_DAG`, `CCZ`, `CH`, `TPP`, `TPP_DAG`, `OUTPUT_QUBITS`, `DECISION`, `PAULI_EXPECTATION`), into an sdim `Circuit` at q = 2.
 `to_stim` writes an sdim circuit at q = 2 as Stim text. Together they let one circuit run in sdim, Stim
 and xtim.
 
@@ -47,10 +47,11 @@ the same measurement records in the same order:
 - `REPEAT` blocks are unrolled. Coordinates (`QUBIT_COORDS`, `SHIFT_COORDS`, the arguments of
   `DETECTOR`) go to the `StimInfo` that `from_stim(..., return_info=True)` returns. xtim's
   `OUTPUT_QUBITS` and `DECISION` become sdim's annotations of the same names (with the decision's record
-  as an absolute index) and are also listed in the `StimInfo`. `TICK` is kept.
+  as an absolute index) and are also listed in the `StimInfo`. xtim's `PAULI_EXPECTATION` becomes the
+  annotation of the same name, with its frame as an expression in absolute record indices. `TICK` is kept.
 
 Refused by name, with a `ValueError` that gives the line: `sweep[k]` targets, heralded noise, `IF`
-blocks, `INPUT_QUBITS`, `PAULI_EXPECTATION`, Pauli targets of `OBSERVABLE_INCLUDE`, a measurement-record
+blocks, `INPUT_QUBITS`, Pauli targets of `OBSERVABLE_INCLUDE`, a measurement-record
 control on anything but a Pauli feedback gate, and an `ELSE_CORRELATED_ERROR` chain on more than two
 qubits.
 
@@ -150,12 +151,11 @@ _MAGIC_TWO = {"CS": "CS", "CS_INV": "CS_INV", "CH": "CH"}
 # Instructions with a qudit meaning at odd q (see the module docstring).
 _QUDIT_OK = {"H", "S", "S_DAG", "CX", "CZ", "SWAP", "X", "Z", "I", "M", "MX", "R", "RX", "MR", "MRX", "X_ERROR",
              "Z_ERROR", "DEPOLARIZE1", "DEPOLARIZE2", "T", "T_INV", "CS", "CS_INV", "CCZ", "CH", "DETECTOR",
-             "OBSERVABLE_INCLUDE", "REPEAT", "QUBIT_COORDS", "SHIFT_COORDS", "TICK", "I_ERROR", "II_ERROR"}
+             "OBSERVABLE_INCLUDE", "REPEAT", "PAULI_EXPECTATION", "QUBIT_COORDS", "SHIFT_COORDS", "TICK", "I_ERROR", "II_ERROR"}
 _REFUSED = {
     "HERALDED_ERASE": "heralded noise has no sdim noise gate",
     "HERALDED_PAULI_CHANNEL_1": "heralded noise has no sdim noise gate",
     "INPUT_QUBITS": "sdim circuits start in |0...0>",
-    "PAULI_EXPECTATION": "sdim has no expectation columns",
     "IF": "sdim circuits have no IF blocks",
     "ELSE": "sdim circuits have no IF blocks",
 }
@@ -164,6 +164,7 @@ _MAX_QUBIT = 2 ** 24 - 1
 MAX_INSTRUCTIONS = 10 ** 8
 MAX_OBSERVABLES = 10 ** 6
 _PAULI_FACTOR = re.compile(r"(!?)([XYZ])(\d+)$")
+_EXPECTATION_FACTOR = re.compile(r"([XYZ])(\d+)$")
 _REC = re.compile(r"rec\[(-\d+)\]$")
 _NO_ARGUMENTS = (ONE_QUBIT.keys() | TWO_QUBIT.keys() | _MAGIC_ONE.keys() | _MAGIC_TWO.keys()
                  | {"R", "RX", "RY", "CCZ", "TPP", "TPP_INV", "SPP", "SPP_INV", "TICK", "OUTPUT_QUBITS"})
@@ -232,6 +233,7 @@ class _Reader:
     def __init__(self, dimension: int):
         self.d = dimension
         self.ops = []                 # (name, control, target, params)
+        self.expectations = set()     # the indices k of the PAULI_EXPECTATION(k)
         self.max_qubit = -1
         self.uses_ancilla = False
         self.records = 0
@@ -551,6 +553,25 @@ class _Reader:
             record = self.record(targets[0], line_no)
             self.info.decisions[int(args[0])] = record
             self.emit("DECISION", index=int(args[0]), rec=record)
+            return
+        if name == "PAULI_EXPECTATION":
+            if len(args) != 1 or args[0] < 0 or not args[0].is_integer():
+                self.fail(line_no, "the Pauli expectation PAULI_EXPECTATION(k) takes one non-negative integer k")
+            k = int(args[0])
+            if k in self.expectations:
+                self.fail(line_no, f"PAULI_EXPECTATION({k}) is declared twice")
+            self.expectations.add(k)
+            factors = [_EXPECTATION_FACTOR.match(f) for f in targets[0].split("*")] if targets else []
+            if not factors or not all(factors) or len({m[2] for m in factors}) != len(factors):
+                self.fail(line_no, "PAULI_EXPECTATION(k) takes a product of Paulis on different qubits, such as "
+                                   "X0*Z1, and then the records of its frame")
+            for m in factors:
+                self.qubit(m[2], line_no)
+            terms = {}
+            for t in targets[1:]:
+                r = self.record(t, line_no)
+                terms[r] = terms.get(r, 0) + 1
+            self.emit("PAULI_EXPECTATION", index=k, pauli=targets[0], expr=_expression(terms, d) if terms else "")
             return
         if name in ("I_ERROR", "II_ERROR"):
             return
@@ -1118,6 +1139,28 @@ def _to_stim_native(circuit: Circuit, info: StimInfo | None) -> str | None:
     return head + body or "\n"
 
 
+_FRAME_TERM = re.compile(r"([+-]?)(?:(\d+)\*)?rec\[([+-]?\d+)\]")
+
+
+def _expectation_line(params: dict, records: int, n: int) -> str:
+    """xtim's line of a PAULI_EXPECTATION: X^a Z^b mod 2 per qubit, then the records of its frame with odd coefficients."""
+    from ._magic_expectations import parse_pauli
+
+    text = "".join(params["expr"].split())
+    terms: dict = {}
+    end = 0
+    while end < len(text) and text != "0":
+        m = _FRAME_TERM.match(text, end)
+        if m is None or (end and not m[1]):
+            raise ValueError(f"to_stim: the frame {params['expr']!r} of PAULI_EXPECTATION({params['index']}) is not a sum of records")
+        k = int(m[3])
+        terms[k if k >= 0 else k + records] = terms.get(k if k >= 0 else k + records, 0) + int(m[2] or 1)
+        end = m.end()
+    factors = "*".join("_XZY"[x + 2 * z] + str(q) for q, (x, z) in parse_pauli(params["pauli"], 2, n).items())
+    return " ".join([f"PAULI_EXPECTATION({params['index']})", factors,
+                     *(f"rec[{k - records}]" for k in sorted(terms) if terms[k] % 2)])
+
+
 def to_stim(circuit: Circuit, info: StimInfo | None = None) -> str:
     """
     Writes an sdim circuit at q = 2 as Stim text, with xtim's names for the non-Clifford gates.
@@ -1202,6 +1245,8 @@ def to_stim(circuit: Circuit, info: StimInfo | None = None) -> str:
         elif name == "DECISION":
             k = int(params["rec"])
             lines.append(f"DECISION({int(params['index'])}) rec[{k if k < 0 else k - records}]")
+        elif name == "PAULI_EXPECTATION":
+            lines.append(_expectation_line(params, records, n))
         elif name == "FEEDBACK":
             k = int(params["rec"])
             rel = k if k < 0 else k - records

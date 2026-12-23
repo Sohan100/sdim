@@ -115,6 +115,7 @@ multiplies fractions whose denominators are powers of q and of 2 without a loop 
 
 from __future__ import annotations
 
+import hashlib
 import math
 import operator
 from dataclasses import dataclass
@@ -220,12 +221,16 @@ class AttemptProgram:
             above the exact bound. It can underflow to 0.0 although the exact bound is positive.
         log10_accept_lower_bound (float): Its base-10 logarithm, which does not underflow.
         harmless (tuple): h_m of every mechanism, as exact fractions.
+        p_factor (float or None): The factor that the noise was scaled by, None for no scaling.
+        text_sha256 (str or None): The SHA-256 of the source circuit in the .chp format, before
+            `p_factor`, as hexadecimal digits. Two programs with the same value sample the same
+            circuit, so it tells whether a stored result belongs to a circuit. None for a model.
         decisions: With `decisions=True` the `sdim.magic.DecisionModel` that is sampled, otherwise None.
     """
 
     __slots__ = ("model", "backend", "dimension", "num_detectors", "stage_of_detector", "num_stages",
                  "harmless", "accept_lower_bound", "log10_accept_lower_bound", "_order", "_order_stage", "_dtype",
-                 "decisions")
+                 "decisions", "p_factor", "text_sha256")
 
     def __init__(self, *args, **kwargs):
         raise TypeError("AttemptProgram has no public constructor: use sdim.attempts.compile_attempts")
@@ -511,6 +516,10 @@ def compile_attempts(source, stage_of_detector, *, num_stages=None, p_factor: fl
             detector that is random without noise.
         TypeError: If `source` is of another type.
     """
+    digest = None
+    if isinstance(source, Circuit):
+        from .circuit_io import _circuit_text
+        digest = hashlib.sha256(_circuit_text(source).encode()).hexdigest()
     if p_factor is not None:
         if not isinstance(source, Circuit):
             raise TypeError("p_factor scales the noise of a circuit; pass a Circuit, or scale the model yourself")
@@ -540,7 +549,8 @@ def compile_attempts(source, stage_of_detector, *, num_stages=None, p_factor: fl
                         ("stage_of_detector", stage), ("num_stages", n_st), ("harmless", hs),
                         ("accept_lower_bound", _float_down(bound)), ("log10_accept_lower_bound", _log10(bound)),
                         ("_order", order), ("_order_stage", stage[order].astype(np.uint8)),
-                        ("_dtype", _sample_dtype("auto", d)), ("decisions", decided)):
+                        ("_dtype", _sample_dtype("auto", d)), ("decisions", decided),
+                        ("p_factor", None if p_factor is None else float(p_factor)), ("text_sha256", digest)):
         object.__setattr__(prog, name, value)
     return prog
 

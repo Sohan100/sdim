@@ -1007,6 +1007,17 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
   the residual Pauli of each group on the register, and `Segment.plan_structure(key)` lists the axes
   that a group rotates, with their exponents and Paulis. `Result.group_outcomes(g)` gives the coins of
   each shot of a group and needs no `output`.
+- `PAULI_EXPECTATION` is an annotation (`add_gate("PAULI_EXPECTATION", index=0, pauli="X0*Z1", expr="rec[-1]")`),
+  read and written by `sdim.stim_io` and .chp files. `from_stim` refused it before. `pattern_lines`,
+  `erasure_lines`, `detector_error_model_text`, `detector_error_model`,
+  `detector_error_model_with_reject` and `python -m sdim analyze_errors` give each one a column
+  after the observables, with xtim's numbers, at every prime q. `include_expectations=False` and
+  `--no-expectations` leave them out. A declaration whose noiseless value changes with the outcomes
+  has no column: `dropped_expectation_columns` lists it, and a `sdim.magic.DemWarning` names the
+  frame that it needs.
+- `PostselectedLER` has the fields `mode` (always "observable") and `p`, and `AttemptProgram` has
+  `p_factor` and `text_sha256`, the digest of the circuit it was compiled from.
+- Stim text + circuit gives a circuit, as in xtim: `"R 0 1" + circuit`.
 - Shepherd's `pymatching` decoder accepts the output of `sample_sparse` through
   `decode_shots_sparse(*rows)`. For qubit graphs that support batch matching the decoder works
   directly with event lists and packed bits. Predictions agree with dense input.

@@ -322,6 +322,8 @@ class DemWithReject:
         clifford_faults (int): The number of Clifford records.
         clifford_dropped_mass (float): The mass the cutoff dropped (0 at clifford_cutoff=None).
         lines (LineForm): The line form, with its records and text.
+        dropped_expectation_columns (list): Pairs (i, reason) of the `PAULI_EXPECTATION`s without
+            a column, as in `LineForm`.
     """
 
     dem: DetectorErrorModel
@@ -330,6 +332,7 @@ class DemWithReject:
     clifford_faults: int = 0
     clifford_dropped_mass: float = 0.0
     lines: object = field(default=None, repr=False, compare=False)
+    dropped_expectation_columns: list = field(default_factory=list, repr=False)
 
     def __repr__(self) -> str:
         return ("DemWithReject(detectors=%d, mechanisms=%d, reject_detectors=%d, postselect_faults=%d, "
@@ -368,12 +371,13 @@ class DemWithReject:
 
 
 def detector_error_model_with_reject(source, *, clifford_cutoff=2, approximate_disjoint_errors: bool = False,
-                                     flag_unmodelled: bool = False, max_lines: int | None = None) -> DemWithReject:
+                                     flag_unmodelled: bool = False, max_lines: int | None = None,
+                                     include_expectations: bool = True) -> DemWithReject:
     """
     xtim's `detector_error_model_with_reject`: the pattern-line model and the faults to post-select.
 
-    By default this is xtim's result for a circuit without `PAULI_EXPECTATION` columns: the model
-    of `pattern_lines`, no flagged fault, and the Clifford records with their dropped mass.
+    By default this is xtim's result: the model of `pattern_lines`, with the columns of the
+    `PAULI_EXPECTATION` declarations and the ones left out in `dropped_expectation_columns`, no flagged fault, and the Clifford records with their dropped mass.
 
     With `flag_unmodelled=True` the Clifford records that the line model does not hold are flagged,
     each with the detectors its law can change and its probability:
@@ -386,7 +390,7 @@ def detector_error_model_with_reject(source, *, clifford_cutoff=2, approximate_d
 
     Args:
         source: As `pattern_lines` takes it.
-        clifford_cutoff, approximate_disjoint_errors, max_lines: As for `pattern_lines`.
+        clifford_cutoff, approximate_disjoint_errors, max_lines, include_expectations: As for `pattern_lines`.
         flag_unmodelled (bool): Flag the records above. Defaults to False, xtim's result.
 
     Returns:
@@ -399,7 +403,8 @@ def detector_error_model_with_reject(source, *, clifford_cutoff=2, approximate_d
     from ._magic_lines import DEFAULT_MAX_LINES, _lossy_record, pattern_lines
 
     form = pattern_lines(source, clifford_cutoff=clifford_cutoff, approximate_disjoint_errors=approximate_disjoint_errors,
-                         max_lines=DEFAULT_MAX_LINES if max_lines is None else max_lines)
+                         max_lines=DEFAULT_MAX_LINES if max_lines is None else max_lines,
+                         include_expectations=include_expectations)
     nd = form.dem.num_detectors
     faults = []
     if flag_unmodelled:
@@ -413,5 +418,6 @@ def detector_error_model_with_reject(source, *, clifford_cutoff=2, approximate_d
                                  "it, and no decoder can correct it")
             faults.append(PostselectFault(detectors, rec.probability))
     reject = sorted({j for f in faults for j in f.detectors})
-    return DemWithReject(form.dem, reject, faults, form.num_clifford_faults, form.dropped_mass, form)
+    return DemWithReject(form.dem, reject, faults, form.num_clifford_faults, form.dropped_mass, form,
+                         form.dropped_expectation_columns)
 

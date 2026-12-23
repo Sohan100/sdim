@@ -540,6 +540,9 @@ class ExpectationModel:
 
         The columns come after the circuit's observables, in declaration order, as shifts of the
         exponent from its noiseless value: the phase by which a fault multiplies the expectation.
+        A dropped declaration leaves no gap, so the numbers can differ from xtim's and from those of
+        `sdim.magic.pattern_lines` and `detector_error_model_text`, where declaration i is always
+        observable num_observables + i.
 
         Args:
             drop_gauge (bool): Leave out the declarations whose expectation is 0 without noise

@@ -56,7 +56,7 @@ from .gatedata import parse_pauli_product
 _M_GATES = ("M", "M_X")
 # Build the extended model from a real circuit at odd q too (it always is at q = 2).
 _CIRCUIT_ROUTE = False
-_ANNOTATIONS = ("DETECTOR", "LOGICAL_OBSERVABLE", "TICK", "OUTPUT_QUBITS", "DECISION", "I")
+_ANNOTATIONS = ("DETECTOR", "LOGICAL_OBSERVABLE", "TICK", "OUTPUT_QUBITS", "DECISION", "PAULI_EXPECTATION", "I")
 
 
 def _magic():
