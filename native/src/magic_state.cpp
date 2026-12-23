@@ -37,6 +37,7 @@ using namespace nb::literals;
 #if (defined(__x86_64__) || defined(_M_X64)) && defined(__GNUC__)
 #define SDIM_ST_AVX2 1
 #define SDIM_ST_TARGET __attribute__((target("avx2,popcnt")))
+#define SDIM_ST_TARGET_512 __attribute__((target("avx512f,avx512dq,popcnt")))
 #endif
 #if defined(__GNUC__)
 #define SDIM_ST_INLINE inline __attribute__((always_inline))
@@ -53,6 +54,8 @@ using std::vector;
 constexpr int kShots = 256, kWords = 4;
 constexpr uint64_t kNever = ~uint64_t(0);       // the threshold of a draw that is always below
 constexpr double kTiny = 0x1p-40;               // sdim._magic_state._TINY
+constexpr int kKnownBits = 10;                  // the most bits of digits of a level in the finished tables
+constexpr size_t kKnown = size_t(1) << 16;      // the most entries of the finished tables
 constexpr int kDenseBits = 4;                   // levels with at most this many bits of digits get a table
 constexpr double kTurn8 = 0.78539816339744828;  // pi / 4
 
@@ -97,25 +100,48 @@ struct Lanes {
         for (int r = 0; r < 4; r++)
             for (uint64_t& v : s[r]) v = mix(x) ^ after[r];
     }
-    void fill(uint64_t* out, size_t n) {  // n a multiple of 8
-        for (size_t i = 0; i < n; i += 8)
-            for (int l = 0; l < 8; l++) {
-                uint64_t a = s[0][l], b = s[1][l], c = s[2][l], d = s[3][l];
-                out[i + l] = std::rotl(a + d, 23) + a;
-                const uint64_t t = b << 17;
-                c ^= a;
-                d ^= b;
-                b ^= c;
-                a ^= d;
-                c ^= t;
-                d = std::rotl(d, 45);
-                s[0][l] = a;
-                s[1][l] = b;
-                s[2][l] = c;
-                s[3][l] = d;
-            }
-    }
 };
+
+#if defined(__GNUC__)
+typedef uint64_t Eight __attribute__((vector_size(64)));
+#endif
+// The next n numbers of the lanes, n a multiple of 8.
+SDIM_ST_INLINE void fill_body(Lanes& g, uint64_t* out, size_t n) {
+#if defined(__GNUC__)
+    Eight a, b, c, d;
+    std::memcpy(&a, g.s[0], 64);
+    std::memcpy(&b, g.s[1], 64);
+    std::memcpy(&c, g.s[2], 64);
+    std::memcpy(&d, g.s[3], 64);
+    for (size_t i = 0; i < n; i += 8) {
+        const Eight sum = a + d, value = (sum << 23 | sum >> 41) + a, t = b << 17;
+        std::memcpy(out + i, &value, 64);
+        c ^= a;
+        d ^= b;
+        b ^= c;
+        a ^= d;
+        c ^= t;
+        d = d << 45 | d >> 19;
+    }
+    std::memcpy(g.s[0], &a, 64);
+    std::memcpy(g.s[1], &b, 64);
+    std::memcpy(g.s[2], &c, 64);
+    std::memcpy(g.s[3], &d, 64);
+#else
+    for (size_t i = 0; i < n; i += 8)
+        for (int l = 0; l < 8; l++) {
+            uint64_t &a = g.s[0][l], &b = g.s[1][l], &c = g.s[2][l], &d = g.s[3][l];
+            out[i + l] = std::rotl(a + d, 23) + a;
+            const uint64_t t = b << 17;
+            c ^= a;
+            d ^= b;
+            b ^= c;
+            a ^= d;
+            c ^= t;
+            d = std::rotl(d, 45);
+        }
+#endif
+}
 
 inline uint64_t high_product(uint64_t a, uint64_t q) {  // a q >> 64 for q < 2^32
     return ((a >> 32) * q + ((a & 0xFFFFFFFFu) * q >> 32)) >> 32;
@@ -393,11 +419,40 @@ SDIM_ST_INLINE void settle_body(double* re, double* im, size_t n, double grid) {
         default: f<3>(__VA_ARGS__);       \
     }
 
+void fill_plain(Lanes& g, uint64_t* out, size_t n) { fill_body(g, out, n); }
+
+// One entry for each state and set of digits of a level: outcome 1 is drawn where the number is not below `t`, and
+// to[m] is where the entries of the next state start, or -1 as long as nobody asked.
+struct Entry {
+    uint64_t t;
+    int32_t to[2];
+};
+// Goes on with shots first .. last - 1 of a level and returns the first one whose entry is not known yet. Shot s is at
+// entry at[s] + key[s * stride], and its outcome is or-ed into bit s & 63 of out[s >> 6].
+SDIM_ST_INLINE int follow_body(const Entry* e, const uint64_t* key, size_t stride, const uint64_t* u, int32_t* at, int first,
+                               int last, uint64_t* out) {
+    for (int s = first; s < last; s++) {
+        const Entry& x = e[static_cast<size_t>(at[s]) + key[s * stride]];
+        const uint64_t m = std::min(u[s], kNever - 1) >= x.t;
+        const int32_t to = x.to[m];
+        if (to < 0) return s;
+        at[s] = to;
+        out[s >> 6] |= m << (s & 63);
+    }
+    return last;
+}
+int follow_plain(const Entry* e, const uint64_t* key, size_t stride, const uint64_t* u, int32_t* at, int first, int last,
+                 uint64_t* out) {
+    return follow_body(e, key, stride, u, at, first, last, out);
+}
+
 struct Kernels {
     void (*turn)(const Turning&, const Axis&, bool, double, double);
     void (*mean)(const double*, const double*, uint32_t, const Axis&, double*);
     void (*half)(const Turning&, uint32_t, const Axis&, bool, double);
     void (*settle)(double*, double*, size_t, double);
+    void (*fill)(Lanes&, uint64_t*, size_t);
+    int (*follow)(const Entry*, const uint64_t*, size_t, const uint64_t*, int32_t*, int, int, uint64_t*);
 };
 void turn_plain(const Turning& v, const Axis& a, bool minus, double c, double s) {
     SDIM_ST_BY_LOW(turn_body, a.x, v, a, minus, c, s)
@@ -409,7 +464,7 @@ void half_plain(const Turning& v, uint32_t low, const Axis& a, bool minus, doubl
     SDIM_ST_BY_LOW(half_body, a.x, v, low, a, minus, f)
 }
 void settle_plain(double* re, double* im, size_t n, double grid) { settle_body(re, im, n, grid); }
-constexpr Kernels kPlain = {turn_plain, mean_plain, half_plain, settle_plain};
+constexpr Kernels kPlain = {turn_plain, mean_plain, half_plain, settle_plain, fill_plain, follow_plain};
 #if SDIM_ST_AVX2
 SDIM_ST_TARGET void turn_avx2(const Turning& v, const Axis& a, bool minus, double c,
                               double s){SDIM_ST_BY_LOW(turn_body, a.x, v, a, minus, c, s)} SDIM_ST_TARGET
@@ -420,7 +475,10 @@ SDIM_ST_TARGET void turn_avx2(const Turning& v, const Axis& a, bool minus, doubl
     void settle_avx2(double* re, double* im, size_t n, double grid) {
     settle_body(re, im, n, grid);
 }
-constexpr Kernels kAvx2 = {turn_avx2, mean_avx2, half_avx2, settle_avx2};
+SDIM_ST_TARGET void fill_avx2(Lanes& g, uint64_t* out, size_t n) { fill_body(g, out, n); }
+SDIM_ST_TARGET_512 void fill_avx512(Lanes& g, uint64_t* out, size_t n) { fill_body(g, out, n); }
+constexpr Kernels kAvx2 = {turn_avx2, mean_avx2, half_avx2, settle_avx2, fill_avx2, follow_plain};
+constexpr Kernels kAvx512 = {turn_avx2, mean_avx2, half_avx2, settle_avx2, fill_avx512, follow_plain};
 #endif
 
 // Both dimensions below have the same interface. A vector is (re, im), n numbers each.
@@ -787,10 +845,11 @@ public:
     static constexpr bool kBits = Vectors::kBits;
     using Out = std::conditional_t<kBits, uint8_t, uint32_t>;
 
-    Worker(const Program& p, const Kernels& k) : p_(p), v_(p, k), q_(p.q), asked_(p.levels.size()), met_(p.levels.size()) {
+    Worker(const Program& p, const Kernels& k) : p_(p), k_(k), v_(p, k), q_(p.q), asked_(p.levels.size()), met_(p.levels.size()) {
         const size_t numbers = p.levels.empty() ? 0 : 2 * v_.length(p.width);
         for (auto& b : buffer_) b.resize(numbers);
         weight_.resize(p.levels.empty() ? 0 : p.q);
+        settles_ = kBits && std::all_of(p.levels.begin(), p.levels.end(), [](const Level& v) { return v.bits <= kKnownBits; });
     }
     void limit(size_t numbers, bool alone) override {
         cap_ = numbers;
@@ -809,21 +868,20 @@ public:
             coin_.resize(C * kShots);
             outcome_.assign(L * kShots, 0);
         }
-        lanes.fill(coin_.data(), coin_.size());
+        k_.fill(lanes, coin_.data(), coin_.size());
         if constexpr (!kBits)
             for (uint64_t& c : coin_) c = high_product(c, q_);
         if (alone_ && L) {
             draws_.resize(L * kShots);
-            lanes.fill(draws_.data(), draws_.size());
+            k_.fill(lanes, draws_.data(), draws_.size());
             for (int s = first; s < last; s++) alone(s);
-        } else {
-            draws_.resize(kShots);
+        } else if (draws_.resize(kShots); !known(lanes, first, last)) {
             if (held() > cap_) clear();
             int32_t node[kShots];
             for (size_t l = 0; l < L; l++) {
                 if (held() > cap_ && l) compact(node + first, last - first);
                 step(static_cast<int>(l), first, last, node);
-                lanes.fill(draws_.data(), kShots);
+                k_.fill(lanes, draws_.data(), kShots);
                 for (int s = first; s < last; s++) set_outcome(l, s, drawn(node[s], draws_[s]));
             }
         }
@@ -985,10 +1043,69 @@ private:
         }
     }
 
+    // -------------------------------------------------- the finished tables
+    // The start of the entries of a state of level l.
+    int32_t entries(int l, int32_t state) {
+        if (start_of_.size() <= static_cast<size_t>(state)) start_of_.resize(first_.size(), -1);
+        int32_t& at = start_of_[state];
+        if (at < 0) {
+            at = static_cast<int32_t>(entry_.size());
+            starts_.push_back(at);
+            owner_.push_back(state);
+            entry_.resize(entry_.size() + (size_t(1) << p_.levels[l].bits), Entry{0, {-1, -1}});
+        }
+        return at;
+    }
+    void forget_entries() {
+        for (auto* a : {&start_of_, &starts_, &owner_}) a->clear();
+        entry_.clear();
+    }
+    // Draws the MEASUREs of a block with one table for all of a state, for circuits with few states. Returns false, with
+    // nothing drawn, when there are too many. The block then goes the way below, which gives the same rows.
+    bool known(const Lanes& from, int first, int last) {
+        if constexpr (!kBits) return false;
+        if (!settles_ || cap_ < 8 * kKnown) return false;
+        Lanes lanes = from;
+        if (held() > cap_) clear();
+        const int L = static_cast<int>(p_.levels.size());
+        int32_t at[kShots];
+        std::fill(at, at + kShots, L ? entries(0, begin()) : 0);
+        for (int l = 0; l < L; l++) {
+            const Level& v = p_.levels[l];
+            const bool some = keys(v, first, last);
+            zero_.assign(v.words + 1, 0);
+            const uint64_t* key = some ? key_.data() : zero_.data();
+            const size_t stride = some ? v.words : 0;
+            k_.fill(lanes, draws_.data(), kShots);
+            uint64_t* out = &outcome_[static_cast<size_t>(l) * kWords];
+            for (int s = first; (s = k_.follow(entry_.data(), key, stride, draws_.data(), at, s, last, out)) < last;) {
+                const size_t j = static_cast<size_t>(at[s]) + key[s * stride];
+                const int32_t state = owner_[std::upper_bound(starts_.begin(), starts_.end(), at[s]) - starts_.begin() - 1];
+                const int32_t node = look(l, state, key + s * stride);
+                const auto m = static_cast<int>(drawn(node, draws_[s]));
+                int32_t to = 0;
+                if (l + 1 < L) {
+                    to = child_[static_cast<size_t>(node) * q_ + m];
+                    if (to < 0) to = next(l + 1, node, m);
+                    to = entries(l + 1, to);
+                }
+                entry_[j].t = threshold_[node];
+                entry_[j].to[m] = to;
+            }
+            if (entry_.size() > kKnown || held() > cap_) {
+                settles_ = false;
+                forget_entries();
+                outcome_.assign(outcome_.size(), 0);
+                return false;
+            }
+        }
+        return true;
+    }
+
     // -------------------------------------------------- what is kept
     size_t held() const {
         return vector_.size() + state_.size() + table_.size() / 2 + key_of_.size() + 2 * threshold_.size() + child_.size() +
-               norm_.size() + 2 * first_.size();
+               norm_.size() + 2 * first_.size() + 2 * entry_.size();
     }
     void clear() {
         for (auto* a : {&vector_, &state_, &norm_}) a->clear();
@@ -996,6 +1113,7 @@ private:
         for (auto* a : {&threshold_, &key_of_, &vector_at_, &state_at_, &key_at_}) a->clear();
         nodes_.clear();
         states_.clear();
+        forget_entries();
         root_ = -1;
     }
     // Keeps the nodes in `node` alone.
@@ -1239,6 +1357,7 @@ private:
     }
 
     const Program& p_;
+    const Kernels& k_;
     Vectors v_;
     uint64_t q_;
     size_t cap_ = size_t(1) << 21;
@@ -1254,6 +1373,10 @@ private:
     Index nodes_, states_;
     int32_t root_ = -1;
     vector<uint64_t> asked_, met_;
+    vector<Entry> entry_;
+    vector<int32_t> start_of_, starts_, owner_;  // of each state, and of each run of entries
+    bool settles_ = false;
+
     // The block.
     const uint64_t* planes_ = nullptr;
     const uint32_t* digits_ = nullptr;
@@ -1285,7 +1408,8 @@ public:
         if (!isa.empty() && (!sdim_native::isa_from_name(isa, chosen) || !sdim_native::isa_supported(chosen)))
             throw nb::value_error("MagicStateEngine: unknown or unsupported instruction set");
 #if SDIM_ST_AVX2
-        if (chosen == sdim_native::Isa::avx2 || chosen == sdim_native::Isa::avx512) kernels_ = &kAvx2;
+        if (chosen == sdim_native::Isa::avx2) kernels_ = &kAvx2;
+        if (chosen == sdim_native::Isa::avx512) kernels_ = &kAvx512;
 #endif
     }
     const Program& program() const { return program_; }
