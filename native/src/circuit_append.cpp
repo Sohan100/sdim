@@ -1266,6 +1266,35 @@ PyObject* append_known(PyObject*, PyObject* const* args, Py_ssize_t nargs) {
     Py_RETURN_FALSE;
 }
 
+// append_rows(circuit, rows, start) -> int: append_known for the calls (gate name, control, target, params or
+// None) of the list rows from start on. The index of the first item it leaves to Python, or len(rows).
+PyObject* append_rows(PyObject*, PyObject* const* args, Py_ssize_t nargs) {
+    if (nargs != 3 || !PyList_CheckExact(args[1])) {
+        PyErr_SetString(PyExc_TypeError, "append_rows takes a circuit, a list and an int");
+        return nullptr;
+    }
+    Py_ssize_t at = PyLong_AsSsize_t(args[2]);
+    if (at < 0) {
+        if (!PyErr_Occurred()) PyErr_SetString(PyExc_ValueError, "append_rows starts at 0 or later");
+        return nullptr;
+    }
+    // The size is read each time: a call can run Python code.
+    for (; known_calls != nullptr && at < PyList_GET_SIZE(args[1]); ++at) {
+        nb::object item = nb::borrow(PyList_GET_ITEM(args[1], at));
+        if (!PyTuple_CheckExact(item.ptr()) || PyTuple_GET_SIZE(item.ptr()) != 4) break;
+        PyObject* given = PyTuple_GET_ITEM(item.ptr(), 3);
+        if (given != Py_None && !PyDict_CheckExact(given)) break;
+        // A copy, as the ** of a call makes: the defaults are added to it and the row can keep it.
+        nb::object params = nb::steal(given == Py_None ? PyDict_New() : PyDict_Copy(given));
+        if (!params.is_valid()) return nullptr;
+        const int done = append(args[0], PyTuple_GET_ITEM(item.ptr(), 0), PyTuple_GET_ITEM(item.ptr(), 1),
+                                PyTuple_GET_ITEM(item.ptr(), 2), params.ptr());
+        if (done < 0) return nullptr;
+        if (!done) break;
+    }
+    return PyLong_FromSsize_t(at);
+}
+
 bool intern_names() {
     if (s_gate_map != nullptr) return true;
     struct { PyObject** slot; const char* text; } names[] = {
@@ -1474,6 +1503,9 @@ PyMethodDef methods[] = {
     {"append_known", (PyCFunction)(void (*)(void))append_known, METH_FASTCALL,
      "append_known(circuit, gate_name, control, target, kwargs): the block of a known add_gate or "
      "add_gates call (see sdim.circuit._KNOWN_CALLS), appended; False for a call that Python handles."},
+    {"append_rows", (PyCFunction)(void (*)(void))append_rows, METH_FASTCALL,
+     "append_rows(circuit, rows, start): append_known for a list of calls (see sdim.circuit.Circuit._append_rows); "
+     "the index of the first one that Python handles, or the length of the list."},
     {"circuit_append_configure", (PyCFunction)(void (*)(void))configure, METH_FASTCALL,
      "Gives append_known _KNOWN_CALLS, GateData, Circuit, _OperationStore, the globals of sdim.circuit "
      "and GateData.get_gate_name (and optionally get_gate_id) as sdim.gatedata defines them."},

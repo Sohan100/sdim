@@ -72,7 +72,10 @@ when it is called MR. A lookback past the first record is a ValueError.
 Joining and repeating circuits (`+`, `+=`, `*`) reads `Circuit.operations`, so the loops are written out
 first. The numbers in a text do not move when another circuit is put in front, as they never have.
 
-Nothing in sdim makes a loop or a block of terms yet.
+`Circuit._append_rows(rows)` adds many calls in one call from Python, with loops as `(times, rows)`. It adds
+all of them or none. Code that builds whole circuits should use it.
+
+Nothing in sdim calls it yet or makes a block of terms.
 
 ## Rules for code that appends or reads
 

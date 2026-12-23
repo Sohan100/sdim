@@ -811,6 +811,17 @@ class _OperationStore:
             self.open_loops.append(count)
             self.folded = True
 
+    def _cut(self, count: int, folded: bool, loops: int) -> None:
+        """Takes back the rows from `count` on. What they had in the other buffers stays there, unused."""
+        with self.lock:
+            self.pending.clear()
+            if len(self.rows) != 32 * count:
+                self.rows = self.rows[:32 * count]
+            for row in [row for row in self.odd if row >= count]:
+                del self.odd[row]
+            self.folded = folded
+            del self.open_loops[loops:]
+
     def _extend(self, name: str, size: int, more) -> None:
         """
         Adds `more` to the first `size` bytes of a buffer.  Bytes past them are what an append that failed
@@ -2056,6 +2067,68 @@ class Circuit:
             contextlib.AbstractContextManager: A context manager whose value is this circuit.
         """
         yield self
+
+    def _append_rows(self, rows: list) -> None:
+        """
+        Adds many calls at once, for code that builds whole circuits. An item of `rows` is
+
+            (gate name, control, target, params), the arguments of an add_gates call, params a dict or None
+            (times, rows), a loop of `times` rounds of a list like this one.
+
+        The operations are those of the same add_gates calls, with every loop written out. An error is the
+        one add_gates raises, and the circuit is then as it was. No other thread may add to the circuit
+        meanwhile. `rows` and its lists and dicts are not changed or kept.
+        """
+        operations = self.__dict__.get("operations")
+        if type(operations) is _OperationStore:
+            with operations.lock:
+                if not operations.closed:
+                    if operations.pending:
+                        operations._pack()
+                    before = len(operations.rows) >> 5, operations.folded, len(operations.open_loops)
+                    try:
+                        self._append_each(rows, operations)
+                    except BaseException:
+                        operations._cut(*before)
+                        raise
+                    return
+        with _run_lock_of(self):
+            operations = self.operations
+            count = len(operations)
+            try:
+                self._append_each(rows, None)
+            except BaseException:
+                del operations[count:]
+                raise
+
+    def _append_each(self, rows: list, store) -> None:
+        """The rows of _append_rows, with the loops kept by `store`, or written out if it is None."""
+        at, count = 0, len(rows)
+        while at < count:
+            native = _NATIVE_STORE[0]
+            if native is not None and store is not None:
+                at = native.append_rows(self, rows, at)
+                if at == count:
+                    break
+            item = rows[at]
+            at += 1
+            if len(item) == 4:
+                name, control, target, params = item
+                self.add_gates(name, control, target, **(params or {}))
+                continue
+            times, body = item
+            times = operator.index(times)
+            if times < 0:
+                raise ValueError("a loop repeats at least 0 times")
+            if times == 1:
+                self._append_each(body, store)
+            elif store is None:
+                for _ in range(times):
+                    self._append_each(body, None)
+            else:
+                store._open_loop(times)
+                self._append_each(body, store)
+                store._close_loop()
 
     def add_gates(self, gate_name: str, control=None, target=None, **kwargs):
         """

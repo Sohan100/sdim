@@ -934,3 +934,105 @@ def test_has_gate_reads_loops_and_odd_calls(appends):
     assert has_gate(circuit, frozenset(["H"]))              # an odd call
     circuit.operations.append(CircuitInstruction(circuit.gate_data, "T", 0, None))
     assert has_gate(circuit, frozenset(["T"]))
+
+
+def nested_rows(rng, q, depth=0):
+    """Random items for Circuit._append_rows and the calls they stand for."""
+    rows, calls = [], []
+    for _ in range(rng.randint(1, 5)):
+        if depth < 3 and rng.random() < 0.3:
+            times = rng.choice([0, 1, 2, 3])
+            body, inner = nested_rows(rng, q, depth + 1)
+            rows.append((times, body))
+            calls += inner * times
+        else:
+            for _, *call in random_calls(rng, q, rng.randint(1, 4)):
+                rows.append((*call[:3], call[3] or None))
+                calls.append(("add_gates", *call))
+    return rows, calls
+
+
+def store_state(store):
+    """The rows and what only rows refer to by number."""
+    return bytes(store.rows), store.folded, list(store.open_loops), len(store.pending), sorted(store.odd)
+
+
+@pytest.mark.parametrize("read", [False, True])
+@pytest.mark.parametrize("q", DIMENSIONS)
+def test_append_rows_is_the_same_calls_one_by_one(appends, q, read):
+    rng = random.Random(q)
+    looped = False
+    for _ in range(30):
+        rows, calls = nested_rows(rng, q)
+        first = random_calls(rng, q, 3)
+        given = copy.deepcopy(rows)
+        circuit, expected = build(q, first), build(q, first + calls)
+        if read:
+            circuit.operations
+        circuit._append_rows(rows)
+        assert rows == given
+        if not read:
+            store = operations_of(circuit)
+            assert type(store) is _OperationStore and not store.open_loops
+            looped |= store.folded
+        assert circuit.operations == expected.operations
+        assert [op.params for op in circuit.operations] == [op.params for op in expected.operations]
+        # The circuit does not share the dicts of the rows.
+        assert not {id(op.params) for op in circuit.operations} & {id(r[3]) for r in rows if len(r) == 4 and r[3]}
+    assert looped or read
+
+
+@pytest.mark.parametrize("read", [False, True])
+@pytest.mark.parametrize("bad, error", [
+    (("NOT_A_GATE", [0], None, None), ValueError),
+    (("H", [0], [1], None), ValueError),
+    (("N1", [0], None, {"probability": 0.1}), ValueError),
+    (("CNOT", [0, 1], [1, 1], None), ValueError),
+    ((-1, []), ValueError),
+    ((1.5, []), TypeError),
+    (("H",), ValueError),
+])
+def test_append_rows_adds_all_rows_or_none(appends, bad, error, read):
+    good = [("H", [0, 1], None, None), ("H", 2 ** 70, None, None), ("DETECTOR", None, None, {"expr": "rec[-1]"}),
+            (2, [("M", 0, None, None)])]
+    for rows in (good + [bad], good + [(3, good + [(2, [good[0], bad])])]):
+        circuit = Circuit(4, 3)
+        circuit.add_gate("H", 3)
+        circuit.add_gate("H", 2 ** 71)
+        circuit._append_rows(good)
+        store = operations_of(circuit)
+        if read:
+            before = list(circuit.operations)
+        else:
+            if store.pending:
+                store._pack()
+            before = store_state(store)
+        with pytest.raises(error):
+            circuit._append_rows(rows)
+        assert (circuit.operations if read else store_state(store)) == before
+        # What comes next is as if the refused rows had never been given.
+        circuit._append_rows([("CNOT", 0, 1, None)])
+        expected = Circuit(4, 3)
+        expected.add_gate("H", 3)
+        expected.add_gate("H", 2 ** 71)
+        expected._append_rows(good)
+        expected.add_gate("CNOT", 0, 1)
+        assert circuit.operations == expected.operations
+
+
+def test_append_rows_with_a_loop_and_records_runs_like_the_written_rounds(appends):
+    body = [("CNOT", [0, 1], [3, 4], None), ("M", [3, 4], None, None), ("RESET", [3, 4], None, None),
+            ("N1", [0, 1], None, {"prob": 0.1, "noise_channel": "d"}),
+            ("DETECTOR", None, None, {"expr": "rec[-1]-rec[-3]"})]
+    start = [("M", [3, 4], None, None)]
+    end = [("M", [0, 1], None, None), ("LOGICAL_OBSERVABLE", None, None, {"expr": "rec[-1]"})]
+    looped, written = Circuit(5, 3), Circuit(5, 3)
+    looped._append_rows(start + [(7, body)] + end)
+    written._append_rows(start + body * 7 + end)
+    assert str(DetectorErrorModel.from_circuit(looped)) == str(DetectorErrorModel.from_circuit(written))
+    drawn = []
+    for circuit in (looped, written):
+        random.seed(5)
+        np.random.seed(5)
+        drawn.append(Program(circuit).sample_detectors(200))
+    assert drawn[0][0].any() and all(np.array_equal(a, b) for a, b in zip(*drawn))
