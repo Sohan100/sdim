@@ -44,6 +44,7 @@ public:
     // meaning of FrameForward.read_plain, or -1 for a store that has changed. Nothing has been drawn then.
     nb::object first(nb::handle store, int64_t n, int64_t q, int64_t per_word, int64_t fill_width, nb::handle factor_of,
                      int64_t shots, nb::handle dtype, bool packed) const {
+        if (store_slots.rows < 0) return nb::int_(0);       // no gate has been added to any circuit yet
         SmallFrame* frame = nullptr;
         nb::object plan = new_small_frame(n, q, frame);
         int64_t rows = 0;
@@ -127,7 +128,9 @@ private:
         uint64_t start, gamma;
         stream_key_of(seed(), start, gamma);
         const int item = packed ? 1 : item_size(dtype);
-        const nb::handle type = packed ? nb::handle(numpy_out_detail::numpy().u8) : dtype;
+        auto& np = numpy_out_detail::numpy();
+        // u8 is there only after ok(), which a call before this one need not have made.
+        const nb::object type = !packed ? nb::borrow(dtype) : np.ok() ? nb::borrow(np.u8) : nb::object(nb::module_::import_("numpy").attr("dtype")("uint8"));
         if (packed) {
             detectors = (detectors + 7) / 8;
             observables = (observables + 7) / 8;

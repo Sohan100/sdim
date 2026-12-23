@@ -374,7 +374,7 @@ class AffineReference:
 
 def _noiseless_shifts(plan, noise, shots: int, seed: int) -> np.ndarray:
     """The records (num_records, shots) of `shots` frame shots of the plan with every noise gate off."""
-    from .program import _frame_block_size, _frame_ops, _init_sampled_noise
+    from .program import _frame_block_size, _run_frame_ops, _seed_sampled_noise
     kinds, modes, log_q, cdf_offset, cdf_data, cdf_len, table_offset, table_size, table_cdf, table_exponents = (
         noise[:10])
     modes = np.zeros_like(modes)            # _NOISE_NEVER
@@ -384,9 +384,9 @@ def _noiseless_shifts(plan, noise, shots: int, seed: int) -> np.ndarray:
     x = np.zeros((plan.n_qudits, width), dtype=np.int64)
     z = np.zeros((plan.n_qudits, width), dtype=np.int64)
     rng = np.zeros(4, dtype=np.uint64)
-    _init_sampled_noise(rng, np.uint64(seed), modes, log_q, shots, next_hit)
+    _seed_sampled_noise(rng, np.uint64(seed), modes, log_q, shots, next_hit)
     records = np.empty((plan.num_records, shots), dtype=np.int32)
-    _frame_ops(plan.op, plan.qa, plan.qb, plan.pa, plan.pb, plan.zf, 0, plan.op.shape[0], plan.dimension,
+    _run_frame_ops(plan.op, plan.qa, plan.qb, plan.pa, plan.pb, plan.zf, 0, plan.op.shape[0], plan.dimension,
                x, z, plan.z_live0, block, records, 0, shots, shots,
                np.zeros((0, 0, 4), dtype=np.int64), kinds, modes, log_q, next_hit,
                cdf_offset, cdf_data, cdf_len, table_offset, table_size, table_cdf, table_exponents, rng, True)

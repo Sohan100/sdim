@@ -1,14 +1,17 @@
-// The event sampler of docs/noise-events.md at q = 2, the native twin of sdim/_poisson_kernel.py.
+// The event sampler of docs/noise-events.md at prime q, the native twin of sdim/_poisson_kernel.py.
 #pragma once
 
 #include <nanobind/nanobind.h>
 
 #include <cstdint>
+#include <memory>
 #include <vector>
 
 #include "cpu.hpp"
 
 namespace sdim_native {
+
+struct ModelColumnsView;
 
 // The arrays of sdim._poisson_build.EventPlan at q = 2, and the key of the stream.
 template <class Entry>
@@ -31,15 +34,88 @@ struct EventPlan2 {
 
 constexpr int kBlockFields = 13;
 
+// The arrays of sdim._poisson_build.EventPlan for a model without first-event tables, with their sizes.
+struct EventArrays {
+    std::vector<int64_t> blocks;    // kBlockFields for each block
+    std::unique_ptr<uint64_t[]> cells;
+    size_t n_cells = 0;
+    std::vector<uint64_t> counts;   // these two are empty for a plan without count tables
+    std::vector<int32_t> guide;
+    std::vector<int64_t> short_entries;     // `entries` at q = 2
+    std::unique_ptr<int64_t[]> entries;     // `entries` at q > 2
+    size_t n_entries = 0;
+    std::unique_ptr<uint32_t[]> entry;      // at q = 2
+    std::unique_ptr<uint64_t[]> wide_entry; // at q > 2
+    size_t n_entry = 0;
+    std::vector<int64_t> choice;    // of each source, if there are tables
+    std::unique_ptr<uint64_t[]> mean;
+    size_t n_blocks() const { return blocks.size() / kBlockFields; }
+};
+
+// The numbers that the plan of a model depends on besides its mechanisms, and the functions of sdim._poisson_build that
+// the builder calls.
+struct EventRules {
+    int64_t q, width, shots;
+    int64_t block_sources;  // the most sources of a block
+    uint64_t limit;         // the top limb of its largest rate
+    int64_t per_word;       // residues of one value word
+    nanobind::handle rates, slow_counts;
+};
+
+// The plan of a model without tables from its columns. False for a model that the Python builder takes, or refuses.
+bool plan_of_columns(const ModelColumnsView& model, const EventRules& rules, EventArrays& out);
+
+// An EventRows that owns these arrays.
+nanobind::object make_event_rows(EventArrays&& arrays, nanobind::object slow_counts, int64_t shots, int64_t stride,
+                                 uint64_t start, uint64_t gamma, uint64_t stream, uint64_t q, uint64_t nprime,
+                                 int64_t per_word);
+
+// The same at q > 2. A row has `stride` / residue_bytes(q) residues.
+struct EventPlanQ : EventPlan2<uint64_t> {
+    uint64_t q, nprime;  // nprime = -1 / q mod 2**32 at odd q
+    int64_t per_word;    // residues of one value word
+    const struct SourceGrid* grid;  // or null
+};
+
+// The sources of 2 to 4 rows at q > 2 a second time, as small matrices of one shape for each block. The kernel is
+// faster with them, and the rows are the same.
+struct SourceGrid {
+    struct Block {
+        // Of a source, 4, 6, 8 or 16. The free ones are other columns, with zeros. 0 if the block has no matrices.
+        int32_t targets = 0;
+        int32_t rows = 0;     // of a source, 2 or 4
+        int64_t size = 0;     // the bytes of a source
+        int64_t first = 0;    // its first byte
+    };
+    std::vector<Block> blocks;
+    // For each source its targets in uint32, then row by row the values at them. The values are residues in uint8 for
+    // q <= kSmallResidue, else in Montgomery form in uint32.
+    std::vector<uint8_t> bytes;
+};
+
+// The matrices of a plan with `rows` rows in all.
+SourceGrid make_grid(const EventPlanQ& plan, int64_t rows);
+
+// The number of tiles from which the matrices save the time that it takes to make them.
+int64_t grid_tiles(const EventPlanQ& plan, int64_t rows);
+
+// The bytes of a residue in a row: 1, 2 or 4.
+int residue_bytes(uint64_t q);
+
 // Writes tiles first .. first + n - 1 to out, n * shots * stride bytes. Every instruction set gives the same
-// bytes, and one without a kernel here runs the portable one.
+// bytes, and one without a kernel here runs the portable one. A plan with a null guide is drawn without its count tables.
+// False, with nothing useful written, if such a plan needs them for a number of events.
 template <class Entry>
-void draw_event_rows(const EventPlan2<Entry>& plan, int64_t first, int64_t n, uint8_t* out, Isa isa);
+bool draw_event_rows(const EventPlan2<Entry>& plan, int64_t first, int64_t n, uint8_t* out, Isa isa);
 
 // Writes shots first .. first + n - 1 of a tile, the bytes that they have in draw_event_rows. It reads neither counts nor
 // guide nor the columns of the blocks for them. False, with nothing useful written, if a number of events needs them.
 template <class Entry>
 bool draw_few_rows(const EventPlan2<Entry>& plan, int64_t tile, int64_t first, int64_t n, uint8_t* out, Isa isa);
+
+// The same at q > 2 (poisson_rows_q.cpp).
+bool draw_event_rows(const EventPlanQ& plan, int64_t first, int64_t n, uint8_t* out, Isa isa);
+bool draw_few_rows(const EventPlanQ& plan, int64_t tile, int64_t first, int64_t n, uint8_t* out, Isa isa);
 
 // The number of events of a Poisson law with this mean for the word u, if doubles settle it, else -1. It is the number of
 // n with floor(2**64 P(N <= n)) <= u, as with a count table.
@@ -61,11 +137,19 @@ void write_columns(const uint8_t* rows, int64_t stride, int64_t n, int64_t begin
                    Write how, Isa isa);
 void write_fence();
 
-// Adds the class EventRows, the plan of a model with its draw(first, n, out, isa) and its sample,
+// Columns begin .. begin + width - 1 of n rows of `stride` bytes with residues of `from` bytes, as values of `item` >= `from`
+// bytes (poisson_out_q.cpp). `ones` writes every value too.
+void write_residues(const uint8_t* rows, int from, int64_t stride, int64_t n, int64_t begin, int64_t width, int item,
+                    uint8_t* out, Write how, Isa isa);
+
+// Adds the class EventRows, the plan of a model at any q with its draw(first, n, out, isa) and its sample,
 // which writes detectors and observables.
 void bind_poisson_rows(nanobind::module_& m);
 
 // Adds poisson_plan, the arrays of a plan from the mechanisms of a model (poisson_build.cpp).
 void bind_poisson_build(nanobind::module_& m);
+
+// Adds event_rows_of_model, the EventRows of a model in one call (poisson_new.cpp).
+void bind_poisson_new(nanobind::module_& m);
 
 }  // namespace sdim_native

@@ -20,6 +20,7 @@ import numpy as np
 from . import _backend
 from . import _poisson_plan as rules
 from ._lazy_jit import _kernel, njit
+from ._model_store import ModelStore
 from ._poisson_rates import (FIXED, LINE, ONCE, RATE_BITS, SPAN, event_sources, once_rate, subgroup_rate,
                              table_choices, table_rates)
 from ._poisson_tables import CountTable, choice_table, count_table
@@ -466,16 +467,33 @@ def _recipes(dem, mech_prob, rank, table_of, tables, coord_ptr, coord, q: int) -
     return recipe, arrays, sets
 
 
+# Up to this many cells a matrix with a column for each entry of a mechanism is no cost.
+_MANY_CELLS = 1 << 16
+
+
+def _distinct_targets(sizes: np.ndarray, targets: np.ndarray) -> np.ndarray:
+    """The number of different targets of each mechanism, whose entries are the next sizes[m] of `targets`."""
+    owner = np.repeat(np.arange(len(sizes)), sizes)
+    order = np.lexsort((targets, owner))
+    owner, targets = owner[order], targets[order]
+    new = np.ones(len(owner), dtype=np.bool_)
+    new[1:] = (owner[1:] != owner[:-1]) | (targets[1:] != targets[:-1])
+    return np.bincount(owner[new], minlength=len(sizes))
+
+
 def _prime_sources(dem, q: int) -> _Sources:
     """`event_sources` at a prime q, as arrays."""
     mech_prob, n_gens, sizes, tgt, val = dem._flatten()
+    if not ((mech_prob >= 0.0) & (mech_prob <= 1.0)).all():     # also of a mechanism without a visible row
+        raise ValueError("a probability must be in [0, 1]")
     n = len(n_gens)
     width = dem.num_detectors + dem.num_observables
-    if q == 2 and n and n_gens.max() <= rules.FIELD_ROWS and all(m.table is None for m in dem.mechanisms):
+    listed = [] if type(dem.__dict__.get("mechanisms")) is ModelStore else dem.mechanisms
+    if q == 2 and n and n_gens.max() <= rules.FIELD_ROWS and all(m.table is None for m in listed):
         return _qubit_sources(mech_prob, n_gens, sizes, tgt, val, width)
     table_of = np.full(n, -1, dtype=np.int64)
     tables: dict = {}
-    for m, mechanism in enumerate(dem.mechanisms):
+    for m, mechanism in enumerate(listed):
         if mechanism.table is not None:
             table_of[m] = tables.setdefault(mechanism.table, len(tables))
     gen_ptr = np.concatenate(([0], np.cumsum(n_gens)))
@@ -483,6 +501,8 @@ def _prime_sources(dem, q: int) -> _Sources:
     mech_ent = ent_ptr[gen_ptr[1:]] - ent_ptr[gen_ptr[:-1]]
     tabled = table_of >= 0
     cells = n_gens * mech_ent
+    if cells.max(initial=0) > _MANY_CELLS:
+        cells = n_gens * _distinct_targets(mech_ent, tgt)
     most = int(cells.max(initial=0))
     rank = np.empty(n, dtype=np.int64)
     col_ptr, mat_ptr, coord_ptr = (np.zeros(n + 1, dtype=np.int64) for _ in range(3))
@@ -1117,6 +1137,36 @@ def _native_plan(mechanisms, q: int, width: int, shots: int, counts: bool = True
     return EventPlan(q, width, shots, blocks, cells, thresholds, guide, entries, entry, choice, choices, factors, mean)
 
 
+@functools.lru_cache(maxsize=64)
+def _row_rules(q: int, width: int) -> tuple | None:
+    """What the native EventRows of a model needs besides its mechanisms and its seed, or None for a size without one."""
+    if not 0 < width <= 1 << 32 or not isprime(q):
+        return None
+    shots = rules.tile_shots(width, q)
+    return shots, _plan_rules(q, shots), rules.row_bytes(width, q), -pow(q, -1, 1 << 32) % (1 << 32) if q > 2 else 0
+
+
+def native_rows(dem, start: int, gamma: int, stream: int):
+    """
+    (q, width, shots, rows) for a model that holds its mechanisms as arrays: `rows` is the native EventRows of
+    `build_plan(dem, False)`, made without the arrays of an EventPlan. None for any other model, and for one that
+    `build_plan` refuses.
+    """
+    held = dem.__dict__.get("mechanisms")
+    native = _backend._native()
+    if native is None or type(held) is not ModelStore:
+        return None
+    q = dem.dimension
+    width = dem.num_detectors + dem.num_observables
+    made = _row_rules(q, width)
+    if made is None:
+        return None
+    shots, limits, stride, nprime = made
+    rows = native.event_rows_of_model(held.columns(), q, width, shots, *limits, _rate_words, _slow_counts, stride, start,
+                                      gamma, stream, nprime)
+    return None if rows is None else (q, width, shots, rows)
+
+
 def build_plan(dem, counts: bool = True) -> EventPlan:
     """
     The plan of the event sampler for a model.
@@ -1129,19 +1179,28 @@ def build_plan(dem, counts: bool = True) -> EventPlan:
         EventPlan: Its arrays. They depend on the model alone.
 
     Raises:
-        ValueError: As `_poisson_rates.event_sources`, for a target outside the model, or for a model with more
-            than 2**32 detectors and observables.
+        ValueError: As `_poisson_rates.event_sources`, for a target outside the model, for a dimension that is not
+            between 1 and 2**31 - 1, or for a model with more than 2**32 detectors and observables.
     """
     q = int(dem.dimension)
+    if not 1 <= q < 1 << 31:
+        raise ValueError(f"the event sampler needs a dimension between 1 and 2**31 - 1, not {q}")
     width = int(dem.num_detectors) + int(dem.num_observables)
     if width > 1 << 32:
         raise ValueError("the event sampler takes at most 2**32 detectors and observables")
     shots = rules.tile_shots(width, q)
     prime = isprime(q)
-    plan = _native_plan(dem.mechanisms, q, width, shots, counts) if prime else None
+    held = dem.__dict__.get("mechanisms")
+    # The arrays of a model that has them, without its list of mechanisms. Such a model has no tables.
+    mechanisms = (*held.columns(), None, []) if type(held) is ModelStore else dem.mechanisms if prime else None
+    plan = _native_plan(mechanisms, q, width, shots, counts) if prime else None
     if plan is not None:
         return plan
-    source = _prime_sources(dem, q) if prime else _listed_sources(event_sources(dem), q, width)
+    if prime:
+        source = _prime_sources(dem, q)
+    else:
+        dem._flatten()      # refuses the targets and coefficients that it refuses at a prime q
+        source = _listed_sources(event_sources(dem), q, width)
     n = len(source.kind)
     keys, targets = np.empty(n, dtype=np.int64), np.empty(n, dtype=np.int64)
     if source.rows is not None:

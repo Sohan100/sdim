@@ -27,7 +27,7 @@ from . import _poisson_plan as events
 from ._poisson_rates import RATE_BITS, neg_log_ratio, subgroup_rate
 from ._poisson_tables import choice_table, count_table
 from ._sampling import _check_bit_packed, _sample_dtype
-from .circuit import _OperationStore
+from .circuit import _OperationStore, operations_of
 from .tableau.tableau_prime import PendingIdentity
 
 _N2 = 18
@@ -187,8 +187,21 @@ def _counter(means: list):
     return count
 
 
+# The types of parameters that nobody can change in place.
+_FIXED = (int, float, str, type(None), Fraction, np.generic)
+
+
+def _can_change(params: dict) -> bool:
+    """Whether a parameter could be changed in place, as a table or an array with one number can."""
+    return not all(isinstance(value, _FIXED) for value in params.values())
+
+
 class _Kinds:
-    """The kinds of a circuit, numbered as they come up. The native reader calls `store_row` for each new parameter."""
+    """
+    The kinds of a circuit, numbered as they come up. The native reader calls `store_row` for each new parameter.
+
+    `can_change` says whether a parameter read so far could be changed in place, also one of a gate that does nothing now.
+    """
 
     def __init__(self, q: int):
         self.q = q
@@ -197,6 +210,7 @@ class _Kinds:
         self.group: dict = {}
         self.known: dict = {}
         self.of_kind: list = []         # the group of each kind
+        self.can_change = False
 
     def add(self, kind: Kind | None):
         if kind is None:
@@ -225,6 +239,7 @@ class _Kinds:
 
     def noise(self, params: dict, two: bool):
         """(group, number) of the kind of a noise gate, or None if it never fires."""
+        self.can_change = self.can_change or _can_change(params)
         try:
             return self.add(kind_of(params, two, self.q))
         except (ValueError, TypeError, KeyError) as error:
@@ -233,7 +248,13 @@ class _Kinds:
     def store_factor(self, head: tuple, value) -> tuple:
         return self.factor(self.params(head, value))
 
+    def fixed_factor(self, head: tuple, value) -> tuple | None:
+        """`store_factor` for FrameForward.read_plain, None for a factor that could be changed in place."""
+        params = self.params(head, value)
+        return None if _can_change(params) else self.factor(params)
+
     def factor(self, params: dict) -> tuple:
+        self.can_change = self.can_change or _can_change(params)
         a = int(params["a"]) % self.q
         return a, pow(a, -1, self.q)
 
@@ -252,7 +273,8 @@ class ForwardPlan:
         widths (tuple): The numbers of detectors and observables.
         records (int): The M, M_X and RESET operations.
         n_blocks (int): The blocks of noise sources in a tile.
-        has_tables (bool): Whether some noise has a table of Paulis.
+        has_tables (bool): Whether a gate has a table of Paulis or another parameter that could be changed in place, also
+            one that does nothing now.
     """
 
     of_records = False      # if True, a fault reaches every later record of a check, so the sets would be long
@@ -365,7 +387,7 @@ class ForwardPlan:
         self.choices = np.concatenate(choices) if choices else _NO_CHOICES
         self.per_word = per_word
         self.blocks, self.kinds = blocks, table
-        self.n_blocks, self.has_tables = len(blocks), any(kind[4] for kind in table)
+        self.n_blocks, self.has_tables = len(blocks), kinds.can_change
         self.expected = total / _ONE
         if native is not None:
             native.finish(shots, self.fill_width, per_word, blocks, table, self.cells, self.choices,
@@ -472,13 +494,13 @@ def plan_of(circuits: list, n: int, q: int, use_native: bool = True, records: bo
         made = None
         if native is not None and len(circuits) == 1:
             # The store itself: compile_operations would first make a dict for each call.
-            store = circuits[0].__dict__.get("operations")
+            store = operations_of(circuits[0])
             if type(store) is _OperationStore and not store.closed:
                 made = native(n, q)
                 with store:
                     store._packed()
                     if found is None:
-                        found = made.read_plain(store, _plain_rate, kinds.store_factor)
+                        found = made.read_plain(store, _plain_rate, kinds.fixed_factor)
                     if found == 1:
                         kinds = None
                     elif found == 0:
@@ -533,7 +555,7 @@ def _store_fields(circuit):
     `_fields` of a circuit whose operations are still a store, and the params of operation i as a function of i. The store
     stays as it is. None for a circuit that has a list, or indices outside int64.
     """
-    store = circuit.__dict__.get("operations")
+    store = operations_of(circuit)
     if type(store) is not _OperationStore or store.closed:
         return None
     arrays = store.block_arrays()
@@ -630,7 +652,8 @@ def _read_operations(circuits: list, n: int, q: int, kinds: _Kinds, use_native: 
                 whole = form is not None and hasattr(_compile_detector(source, q), "compiled_from")
             except (ValueError, TypeError, KeyError, SyntaxError) as error:
                 raise _Unusual from error
-            if not whole:
+            if not whole or form[0]:
+                # The kernel has no constant, as in 1 + rec[-1].
                 raise _Unusual
             terms = [(used[j], c) for j, c in form[1].items()]
             columns[int(gate[at] == _OBSERVABLE)].append([(int(measured[record]), c) for record, c in terms])
@@ -774,7 +797,7 @@ def _draw_seed() -> int:
 @lru_cache(maxsize=64)
 def _small_facts(q: int) -> tuple:
     """What SmallCalls.first takes for a dimension after the store: q, _digits(q) and the factor of a MUL gate."""
-    return q, *_digits(q), _Kinds(q).store_factor
+    return q, *_digits(q), _Kinds(q).fixed_factor
 
 
 _made_calls: tuple = (None, None)      # the extension and its SmallCalls
@@ -820,14 +843,15 @@ def few_detectors(program, shots: int, dtype, bit_packed: bool):
     dtype = _sample_dtype(dtype, q)
     if bit_packed:
         _check_bit_packed(q)
-    store = circuit.__dict__.get("operations")
+    store = operations_of(circuit)
     kept = state.get("_forward_plan")
     plan = found = None
     if type(store) is _OperationStore and not store.closed:
         # The key of _kept_plan. Calls go from the pending ones to the rows, so in this order none is missed.
         pending = len(store.pending)
         if kept is not None and kept[0][0] is store:
-            plan = kept[1] if kept[0] == (store, len(store.rows), pending, n, q, False) else None
+            # A round more of a loop leaves the number of rows as it was, but then the store is folded again.
+            plan = kept[1] if not store.folded and kept[0] == (store, len(store.rows), pending, n, q, False) else None
         if plan is None and shots < _TABLE_SHOTS[q > 2] and q < 1 << 31 and (kept is None or kept[0][0] != "copy"):
             if pending or store.folded:
                 with store:
@@ -909,17 +933,17 @@ def _snapshot(circuits: list):
 
 def _kept_plan(program, circuits: list, n: int, q: int, records: bool, found: int | None = None) -> ForwardPlan | None:
     """`plan_of` for a call, or the plan of the call before it if nothing can have changed since. See plan_of for `found`."""
-    store = circuits[0].__dict__.get("operations") if len(circuits) == 1 else None
+    store = operations_of(circuits[0]) if len(circuits) == 1 else None
     kept = program.__dict__.get("_forward_plan")
-    # Other circuits than open stores without tables are compared with a copy of what the plan was made from. The copy takes
+    # Other circuits than open stores with fixed parameters are compared with a copy of what the plan was made from. The copy takes
     # about as long as the plan, so the first call leaves only a note that there was one.
     copied = "copy", n, q, records
     noted = kept is not None and kept[0] == copied
     plan = copy_of = None
     if type(store) is _OperationStore and not store.closed and not noted:
-        # Rows are only added to an open store. A dict of a noise table can be changed by its owner.
+        # Rows are only added to an open store. A table or an array can be changed by its owner.
         key = store, len(store.rows), len(store.pending), n, q, records
-        if kept is not None and kept[0][0] is store and kept[0][1:] == key[1:]:
+        if kept is not None and kept[0][0] is store and not store.folded and kept[0][1:] == key[1:]:
             return kept[1]
         plan = plan_of(circuits, n, q, records=records, found=found)
         if plan is not None and not plan.has_tables and not store.closed:

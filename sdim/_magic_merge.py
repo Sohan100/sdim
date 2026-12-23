@@ -210,7 +210,21 @@ def _noise_sites(circuit, noise, d: int, n_qudits: int, fires=frozenset()) -> _S
                   np.array(direct, dtype=bool), combos, np.array(port, dtype=bool))
 
 
+# The number of latest anticommuting gates a round keeps for each axis (and of latest fault
+# positions). One is all that the round itself needs. The others let the next round be read from
+# this one when the runs of this one fold to the identity (`_restrict`).
+_DEPTH = 32
+
+
 class _Round(NamedTuple):
+    """
+    What a round reads from its sweep, per axis: its op, its label (as a group of equal labels, the
+    leading entry and the phase), the latest earlier axis that fails to commute with it, and the
+    latest fault position and noise gate whose fault fails to commute with it. anti_ptr and
+    anti_src hold, per axis, the up to _DEPTH latest earlier axes that fail to commute with it, in
+    decreasing order, with anti_full set where there may be more. site_op is the op position of
+    every fault site.
+    """
     axis_op: np.ndarray
     group: np.ndarray
     lead: np.ndarray
@@ -219,15 +233,21 @@ class _Round(NamedTuple):
     last_noise_op: np.ndarray
     last_noise_gate: np.ndarray
     any_anti: bool
-    port_entries: dict
-    anti: tuple
+    anti_ptr: np.ndarray = np.zeros(1, dtype=np.int64)
+    anti_src: np.ndarray = np.zeros(0, dtype=np.int64)
+    anti_full: np.ndarray = np.zeros(0, dtype=bool)
+    site_op: np.ndarray = np.zeros(0, dtype=np.int64)
+    port_entries: dict = {}
+    anti: tuple = ()
 
 
-def _sweep_round(gid, qa, qb, mul_a, mul_inv, d, n_qudits, noise_before, sites: _Sites, open_ports: bool = False):
+def _sweep_round(gid, qa, qb, mul_a, mul_inv, d, n_qudits, noise_before, sites: _Sites, open_ports: bool = False,
+                 every: bool = False):
     """
     One backward sweep with the axes as targets, read as in the module docstring. With `open_ports`
     the port probes do not count as faults, and their entries are returned as a dict from axis to
-    [(op position, noise gate, kind, value), ...].
+    [(op position, noise gate, kind, value), ...]. With `every` the round holds every pair of axes that
+    fail to commute (`_needed` reads them), and it is swept in full also when the axes commute.
     """
     from .dem import _line_groups, _scale_lines
     from .magic import _magic_kernel
@@ -244,6 +264,26 @@ def _sweep_round(gid, qa, qb, mul_a, mul_inv, d, n_qudits, noise_before, sites: 
     rptr[n_recs + 1:] = 1 + np.arange(n_axes, dtype=np.int64)
     rtgt = np.arange(n_axes, dtype=np.int64)
     rcoef = np.ones(n_axes, dtype=np.int64)
+
+    def sweep(probe_op, probe_qudit, probe_kind, stop, dedupe=None):
+        visit = np.argsort(-probe_op, kind="stable")
+        if dedupe is None:
+            dedupe = np.zeros(len(probe_op), dtype=np.int64)
+        if d == 2:
+            # The qubit sweep (section 19 of the note): labels mod 2 for the rows, phases mod 4.
+            from ._magic_qubit import _qubit_kernel
+            return _qubit_kernel(gid, qa, qb, mul_a, mul_inv, rec_of_op, rptr, rtgt, rcoef, visit, probe_op,
+                                 probe_qudit, probe_kind, dedupe, n_qudits, n_axes, stop, 0, _DEPTH)
+        return _magic_kernel(gid, qa, qb, mul_a, mul_inv, rec_of_op, rptr, rtgt, rcoef, visit, probe_op, probe_qudit,
+                             probe_kind, dedupe, d, n_qudits, n_axes, stop, 0, _DEPTH)
+
+    # A round whose axes commute ends the pass and needs nothing else, so a first sweep reads only
+    # the anticommuting axes of each gate, and ends at the first one it finds.
+    if not every:
+        first = sweep(axis_op, np.ascontiguousarray(qa[axis_op]), np.ones(n_axes, dtype=np.int64), n_axes)
+        if not first[0][-1]:
+            empty = np.zeros(0, dtype=np.int64)
+            return _Round(axis_op, empty, empty, empty, empty, empty, empty, False)
 
     resets = np.flatnonzero(gid == _RESET)
     meas = np.flatnonzero(is_meas)
@@ -267,22 +307,23 @@ def _sweep_round(gid, qa, qb, mul_a, mul_inv, d, n_qudits, noise_before, sites: 
     probe_qudit = np.concatenate([p[1] for p in parts]).astype(np.int64)
     probe_kind = np.concatenate([p[2] for p in parts]).astype(np.int64)
     bounds = np.cumsum([0] + [len(p[0]) for p in parts])
-    visit = np.argsort(-probe_op, kind="stable")
-    dedupe = np.zeros(len(probe_op), dtype=np.int64)
-    if d == 2:
-        # The qubit sweep (section 19 of the note): labels mod 2 for the rows, phases mod 4.
-        from ._magic_qubit import _qubit_kernel
-        ptr, tgt, val, phase, _ = _qubit_kernel(gid, qa, qb, mul_a, mul_inv, rec_of_op, rptr, rtgt, rcoef, visit,
-                                                probe_op, probe_qudit, probe_kind, dedupe, n_qudits, n_axes)
-    else:
-        ptr, tgt, val, phase, _ = _magic_kernel(gid, qa, qb, mul_a, mul_inv, rec_of_op, rptr, rtgt, rcoef, visit,
-                                                probe_op, probe_qudit, probe_kind, dedupe, d, n_qudits, n_axes)
+    # Of the anticommuting axes and of the direct faults only the latest matter: the kernel stores,
+    # for each axis, the probes of the class that hold it at its _DEPTH largest ops (classes 0 and 1).
+    classes = np.zeros(len(probe_op), dtype=np.int64)
+    classes[bounds[0]:bounds[1]] = 0 if every else 2
+    classes[bounds[7]:bounds[8]] = np.where(sites.direct & ~sites.port if open_ports else sites.direct, 3, 0)
+    ptr, tgt, val, phase, _ = sweep(probe_op, probe_qudit, probe_kind, 0, classes)
     probe_of = np.repeat(np.arange(len(probe_op), dtype=np.int64), np.diff(ptr))
 
     # Anticommuting pairs: probe g holds the later axes h with an X component on the qudit of g.
     anti = slice(int(ptr[bounds[0]]), int(ptr[bounds[1]]))
+    by_axis = np.lexsort((-probe_of[anti], tgt[anti]))
+    anti_src = probe_of[anti][by_axis]
+    anti_ptr = np.zeros(n_axes + 1, dtype=np.int64)
+    np.cumsum(np.bincount(tgt[anti], minlength=n_axes), out=anti_ptr[1:])
+    sizes = np.diff(anti_ptr)
     last_anti = np.full(n_axes, -1, dtype=np.int64)
-    np.maximum.at(last_anti, tgt[anti], probe_of[anti])
+    last_anti[sizes > 0] = anti_src[anti_ptr[:-1][sizes > 0]]
 
     # The label of every axis in the normal form: its entries at the gauge events.
     lo, hi = int(ptr[bounds[1]]), int(ptr[bounds[7]])
@@ -334,7 +375,42 @@ def _sweep_round(gid, qa, qb, mul_a, mul_inv, d, n_qudits, noise_before, sites: 
         latest = op_of == last_noise_op[hit_t]
         last_noise_gate[hit_t[latest]] = sites.gate[hit_k[latest]]
     return _Round(axis_op, group, lead, phase, last_anti, last_noise_op, last_noise_gate,
-                  bool(anti.stop > anti.start), port_entries, (probe_of[anti], tgt[anti]))
+                  bool(anti.stop > anti.start), anti_ptr, anti_src, sizes >= _DEPTH, site_op, port_entries,
+                  (probe_of[anti], tgt[anti]))
+
+
+def _restrict(rnd: _Round, gone: np.ndarray, count: np.ndarray):
+    """
+    The next round, read from `rnd`, after a round whose runs all fold to the identity, or None when
+    `rnd` does not hold enough for it.
+
+    `gone` flags the axes of the runs, which are removed, and count[op] is the number of ops left
+    before op. Removing gates whose product is the identity leaves the Cliffords of the circuit as
+    they were, so every other axis keeps its label, its phase, the axes that fail to commute with
+    it and the faults that fail to commute with it. Only the positions move. Two things are
+    needed beyond `rnd`: an axis whose kept anticommuting axes are all removed must have no others
+    (anti_full not set), and no two fault positions may come together, since the noise gate that a
+    round names for a tie depends on the order of the faults at one position.
+    """
+    if len(rnd.site_op):
+        moved = count[np.unique(rnd.site_op) + 1]
+        if (np.diff(moved) == 0).any():
+            return None
+    keep = ~gone
+    new_index = np.cumsum(keep) - 1
+    owner = np.repeat(np.arange(len(keep), dtype=np.int64), np.diff(rnd.anti_ptr))
+    live = keep[rnd.anti_src] & keep[owner]
+    sizes = np.bincount(new_index[owner[live]], minlength=int(keep.sum()))
+    if (rnd.anti_full[keep] & (sizes == 0)).any():
+        return None
+    anti_ptr = np.zeros(len(sizes) + 1, dtype=np.int64)
+    np.cumsum(sizes, out=anti_ptr[1:])
+    anti_src = new_index[rnd.anti_src[live]]
+    last_anti = np.full(len(sizes), -1, dtype=np.int64)
+    last_anti[sizes > 0] = anti_src[anti_ptr[:-1][sizes > 0]]
+    return _Round(count[rnd.axis_op[keep]], rnd.group[keep], rnd.lead[keep], rnd.phase[keep], last_anti,
+                  count[rnd.last_noise_op[keep] + 1] - 1, rnd.last_noise_gate[keep], bool((sizes > 0).any()),
+                  anti_ptr, anti_src, rnd.anti_full[keep], count[rnd.site_op + 1] - 1)
 
 
 def _run_phases(rnd: _Round, runs: list, d: int) -> list:
@@ -368,27 +444,46 @@ def _runs(rnd: _Round, block: bool):
     """
     The runs of gates about one axis, each a list of axis indices, and every link that a fault site
     blocked, as (earlier axis, later axis, noise gate), ordered by the later axis.
+
+    The axes are taken label by label, in the order in which the labels first occur, and in circuit
+    order within a label. Two neighbours i < j of one label link when no axis between them fails
+    to commute with j and no fault between them does. A run is a maximal chain of links.
     """
-    members: dict = {}
-    for g, k in enumerate(rnd.group.tolist()):
-        members.setdefault(k, []).append(g)
-    runs, blocked = [], []
-    for gates in members.values():
-        run = [gates[0]]
-        for i, j in zip(gates, gates[1:]):
-            linked = rnd.last_anti[j] < i
-            if linked and block and rnd.last_noise_op[j] >= rnd.axis_op[i]:
-                blocked.append((i, j, int(rnd.last_noise_gate[j])))
-                linked = False
-            if linked:
-                run.append(j)
-            else:
-                if len(run) > 1:
-                    runs.append(run)
-                run = [j]
-        if len(run) > 1:
-            runs.append(run)
-    return runs, sorted(blocked, key=lambda link: link[1])
+    n = len(rnd.group)
+    if n < 2:
+        return [], []
+    _, first, inverse = np.unique(rnd.group, return_index=True, return_inverse=True)
+    label = first[inverse.reshape(-1)]
+    order = np.lexsort((np.arange(n), label))
+    i, j = order[:-1], order[1:]
+    linked = (label[i] == label[j]) & (rnd.last_anti[j] < i)
+    if block:
+        stopped = linked & (rnd.last_noise_op[j] >= rnd.axis_op[i])
+        linked &= ~stopped
+    else:
+        stopped = np.zeros(n - 1, dtype=bool)
+    # Link p joins order[p] and order[p + 1]: a run is order[s:e + 1] for a maximal block s:e of links.
+    edges = np.diff(np.concatenate(([0], linked.astype(np.int8), [0])))
+    runs = [order[s:e + 1].tolist() for s, e in zip(np.flatnonzero(edges == 1).tolist(),
+                                                     np.flatnonzero(edges == -1).tolist())]
+    at = np.flatnonzero(stopped)
+    at = at[np.argsort(j[at], kind="stable")]
+    blocked = list(zip(i[at].tolist(), j[at].tolist(), rnd.last_noise_gate[j[at]].tolist()))
+    return runs, blocked
+
+
+def _with_frame(rnd: _Round, d: int, frame: dict) -> _Round:
+    """
+    The round with one input frame as a fault at the ports, for the axes that it does not commute with.
+
+    `frame` holds its nonzero coefficients by (noise gate, kind). The ports follow each other with no op
+    between them, so the frame is one fault at one position.
+    """
+    last_op, last_gate = rnd.last_noise_op.copy(), rnd.last_noise_gate.copy()
+    for axis, entries in rnd.port_entries.items():
+        if sum(v * frame.get((k, kind), 0) for _, k, kind, v in entries) % d and entries[0][0] > last_op[axis]:
+            last_op[axis], last_gate[axis] = entries[0][:2]
+    return rnd._replace(last_noise_op=last_op, last_noise_gate=last_gate)
 
 
 def _t_parents(gid, qa) -> list:
@@ -422,7 +517,8 @@ def _needed(rnd: _Round, runs: list) -> set:
     return chosen
 
 
-def _merge_once(ops, t_lists, noise, sites, d, n_qudits, block, open_ports=False, once=False, across=frozenset()):
+def _merge_once(ops, t_lists, noise, sites, d, n_qudits, block, open_ports=False, once=False, across=frozenset(),
+                frame=None):
     """
     The rounds of the pass on one op list. Returns the new op list, the axis lists and the report.
 
@@ -430,19 +526,27 @@ def _merge_once(ops, t_lists, noise, sites, d, n_qudits, block, open_ports=False
     such merge, as (instructions of the two gates, their names, {(port instruction, kind): value}):
     a frame commutes with the merged axis when its coefficients times these values add up to 0 mod q.
     With `once` there is one round, and it merges only the runs that `_needed` chooses and those with
-    a gate at the instructions `across`.
+    a gate at the instructions `across`. With a `frame`, {(port instruction, kind): coefficient}, gates merge
+    across the ports only where that frame commutes with their axis.
     """
+    if frame:
+        frame = {(k, kind): frame[index, kind] for k, (index, _, _) in enumerate(noise) for kind in (0, 1)
+                 if (index, kind) in frame}
     gid, qa, qb, mul_a, mul_inv, instruction = ops
     t_qudit, t_sign, t_instr, t_source = (list(x) for x in t_lists)
     noise = list(noise)
     modulus = weight_modulus(d)
     folded, blocked_links, checks = [], [], []
+    rnd = None
     while True:
-        before = np.array([b for _, b, _ in noise], dtype=np.int64)
-        rnd = _sweep_round(gid, qa, qb, mul_a, mul_inv, d, n_qudits, before, sites, open_ports)
+        if rnd is None:
+            before = np.array([b for _, b, _ in noise], dtype=np.int64)
+            rnd = _sweep_round(gid, qa, qb, mul_a, mul_inv, d, n_qudits, before, sites, open_ports, once)
         if not rnd.any_anti and not once:
             commutes = True
             break
+        if frame:
+            rnd = _with_frame(rnd, d, frame)
         runs, blocked = _runs(rnd, block)
         # The links blocked in the last round are the ones between the gates that are left.
         blocked_links = [(int(t_instr[i]), int(t_instr[j]), int(noise[k][0]) if k >= 0 else -1,
@@ -474,36 +578,37 @@ def _merge_once(ops, t_lists, noise, sites, d, n_qudits, block, open_ports=False
             break
         # Rebuild the op list, and count the new ops before every old position for the noise gates.
         emitted = np.ones(len(gid), dtype=np.int64)
-        new = []
-        for op in range(len(gid)):
-            if op in remove:
-                emitted[op] = 0
-            elif op in replace:
-                emitted[op] = len(replace[op])
-                new.extend((g, int(qa[op]), -1, a, b, int(instruction[op])) for g, a, b in replace[op])
-            else:
-                new.append((int(gid[op]), int(qa[op]), int(qb[op]), int(mul_a[op]), int(mul_inv[op]),
-                            int(instruction[op])))
+        emitted[sorted(remove)] = 0
+        firsts = sorted(replace)
+        emitted[firsts] = [len(replace[op]) for op in firsts]
         count = np.zeros(len(gid) + 1, dtype=np.int64)
         np.cumsum(emitted, out=count[1:])
         noise = [(index, int(count[b]), ir) for index, b, ir in noise]
-        keep = [g for g in range(len(t_sign)) if int(rnd.axis_op[g]) not in remove and int(rnd.axis_op[g])
-                not in replace]
+        gone = np.isin(rnd.axis_op, np.array(sorted(remove) + firsts, dtype=np.int64))
+        keep = np.flatnonzero(~gone).tolist()
         t_qudit = [t_qudit[g] for g in keep]
         t_sign = [t_sign[g] for g in keep]
         t_instr = [t_instr[g] for g in keep]
         t_source = [t_source[g] for g in keep]
-        cols = list(zip(*new)) if new else [()] * 6
-        gid, qa, qb, mul_a, mul_inv, instruction = (np.array(c, dtype=np.int64) for c in cols)
+        # Every op is copied emitted[op] times, and the copies of a replaced op become its Clifford ops.
+        gid, qa, qb, mul_a, mul_inv, instruction = (np.repeat(a, emitted) for a in (gid, qa, qb, mul_a, mul_inv,
+                                                                                   instruction))
+        for op in firsts:
+            for k, (g, a, b) in enumerate(replace[op], start=int(count[op])):
+                gid[k], qb[k], mul_a[k], mul_inv[k] = g, -1, a, b
         if once:
             commutes = False
             break
+        # Runs that all fold to the identity leave the frame of the other axes as it was, and the next
+        # round is read from this one when it can be (a sweep otherwise). The conditions on a frame
+        # need every port entry, which a round read this way does not have.
+        rnd = None if open_ports or any(replace.values()) else _restrict(rnd, gone, count)
     ops = (gid, qa, qb, mul_a, mul_inv, instruction)
     return (ops, (t_qudit, t_sign, t_instr, t_source), noise, tuple(folded), commutes, tuple(blocked_links),
             tuple(checks))
 
 
-def _merge_across_ports(done, sites, d, n_qudits, across):
+def _merge_across_ports(done, sites, d, n_qudits, across, frame):
     """
     Goes on from the result of `_merge_once` with merges across the input ports, and as few of them
     as it can, since each one refuses frames: those that the axes need to commute, and those of the
@@ -511,7 +616,8 @@ def _merge_across_ports(done, sites, d, n_qudits, across):
     """
     folded, checks = done[3], ()
     while across or not done[4]:
-        step = _merge_once(*done[:3], sites, d, n_qudits, block=True, open_ports=True, once=True, across=across)
+        step = _merge_once(*done[:3], sites, d, n_qudits, block=True, open_ports=True, once=True, across=across,
+                           frame=frame)
         if not step[3]:
             if done[4]:
                 break
@@ -523,7 +629,7 @@ def _merge_across_ports(done, sites, d, n_qudits, across):
 
 
 def merge(circuit, gid, qa, qb, mul_a, mul_inv, instruction, t_qudit, t_sign, t_instr, t_source, noise, d: int,
-          n_qudits: int, fires=frozenset(), across=frozenset()) -> Merged:
+          n_qudits: int, fires=frozenset(), across=frozenset(), frame=None) -> Merged:
     """
     Merges the runs of T gates about one axis whose net weight is Clifford, until the axes commute.
 
@@ -540,6 +646,9 @@ def merge(circuit, gid, qa, qb, mul_a, mul_inv, instruction, t_qudit, t_sign, t_
             across a port only if the axes do not commute otherwise, and the report then holds the
             condition on a frame of each such merge.
         across: Instruction indices of T gates that merge across a port also when the axes commute.
+        frame (optional): One input frame, {(port instruction, kind): coefficient} with kind 0 for X and 1
+            for Z. Gates then merge across a port only where this frame commutes with their axis, so the
+            conditions of the report hold for it.
 
     Returns:
         Merged: The new op list and axis lists, the chain parents, the noise list with its new
@@ -550,8 +659,8 @@ def merge(circuit, gid, qa, qb, mul_a, mul_inv, instruction, t_qudit, t_sign, t_
     lists = (t_qudit, t_sign, t_instr, t_source)
     done = _merge_once(ops, lists, noise, sites, d, n_qudits, block=True)
     if fires and (across or not done[4]):
-        done = _merge_across_ports(done, sites, d, n_qudits, across) or \
-            _merge_once(ops, lists, noise, sites, d, n_qudits, block=True, open_ports=True)
+        done = _merge_across_ports(done, sites, d, n_qudits, across, frame) or \
+            _merge_once(ops, lists, noise, sites, d, n_qudits, block=True, open_ports=True, frame=frame)
     new_ops, t_lists, new_noise, folded, commutes, links, checks = done
     without = None
     if not commutes and links:
