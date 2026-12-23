@@ -437,3 +437,23 @@ def test_composite_dimension(q):
     np.testing.assert_array_equal(ours[:, 2], (shifts[:, 3] - 1) % q)
     np.testing.assert_array_equal(logicals[:, 0], (2 * shifts[:, 3] + shifts[:, 1] - shifts[:, 0]) % q)
     assert (ours[:, 1] != 0).any() and observables.shape == logicals.shape
+
+
+@pytest.mark.parametrize("q", [4, 6, 9])
+def test_composite_reference_takes_zero_for_every_random_outcome(q):
+    """M_X of |0> is uniform: the reference is 0 by definition, in every converter."""
+    circuit = Circuit(2, q)
+    circuit.add_gate("M_X", 0)
+    circuit.add_gate("RESET", 0)
+    circuit.add_gate("H", 0)
+    circuit.add_gate("M", 0)
+    circuit.add_gate("X", 1)
+    circuit.add_gate("M", 1)
+    for record in range(3):
+        circuit.add_gate("DETECTOR", expr=f"rec[{record}]")
+    records = np.array([[0, 0, 1], [q - 1, 2, 0]])
+    for _ in range(20):
+        converter = compile_m2d_converter(circuit)
+        np.testing.assert_array_equal(converter.reference_sample, [0, 0, 1])
+        detectors, _ = converter.convert(records)
+        np.testing.assert_array_equal(detectors, [[0, 0, 0], [q - 1, 2, q - 1]])

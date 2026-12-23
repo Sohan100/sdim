@@ -154,8 +154,9 @@ inline Step number(Cursor& in, uint64_t& v, Failure& f) {
     if (!in.more()) return starved(in, f);
     if (in.peek() < '0' || in.peek() > '9') return f.set(kCharacter, in.at, in.peek());
     v = 0;
+    constexpr uint64_t top = uint64_t{1} << 60;      // as _py_decode: a larger number is this one
     while (in.more() && in.peek() >= '0' && in.peek() <= '9') {
-        v = v > (uint64_t{1} << 60) ? v : v * 10 + (in.peek() - '0');
+        v = std::min<uint64_t>(v * 10 + (in.peek() - '0'), top);
         ++in.at;
     }
     if (!in.more() && !in.final) return kNeed;
@@ -291,8 +292,9 @@ Step shot(const Spec& spec, Cursor& in, T* row, std::vector<uint8_t>& seen, Fail
                 const size_t start = in.at;
                 const uint8_t b = in.data[in.at++];
                 position += b;
-                if (b == 255) continue;
+                // At once, so that a file of 0xFF bytes is not read whole.
                 if (position > n) return f.set(kPast, start, position);
+                if (b == 255) continue;
                 if (position == n) return kShot;
                 uint64_t v = 1;
                 if (qudits) {

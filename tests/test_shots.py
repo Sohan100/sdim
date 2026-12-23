@@ -367,9 +367,10 @@ def test_conversion(tmp_path, q):
             write_shots(third, data, two, dimension=q, **counts)
             assert second.read_bytes() == third.read_bytes()
     write_shots(first, data[:65], "01", dimension=q, **counts)
+    before = second.read_bytes()
     with pytest.raises(ValueError, match="multiple of 64"):
         convert_shots(first, "01", second, "ptb64", dimension=q, **counts)
-    assert not second.exists()
+    assert second.read_bytes() == before and len(list(tmp_path.iterdir())) == 3
     with pytest.raises(ValueError, match="over its input"):
         convert_shots(first, "01", first, "b8", dimension=q, **counts)
 
@@ -464,3 +465,113 @@ def test_samples_to_files_match_stim(tmp_path):
         sample_to_file(circuit, 64, ours, format, obs_path=ours_obs, obs_format=format)
         assert ours.read_bytes() == theirs.read_bytes(), format
         assert ours_obs.read_bytes() == theirs_obs.read_bytes(), format
+
+
+def _failing_program(monkeypatch, after):
+    """iter_detectors gives `after` chunks and then raises."""
+    real = Program.iter_detectors
+
+    def broken(self, *args, **kwargs):
+        for count, chunk in enumerate(real(self, *args, **kwargs)):
+            if count == after:
+                raise RuntimeError("stopped")
+            yield chunk
+    monkeypatch.setattr(Program, "iter_detectors", broken)
+
+
+def test_a_failed_sample_leaves_no_complete_file(tmp_path, monkeypatch):
+    main, obs = tmp_path / "d", tmp_path / "o"
+    _failing_program(monkeypatch, 2)
+    with pytest.raises(RuntimeError):
+        sample_to_file(_noisy(3), 1000, main, obs_path=obs, chunk_size=100)
+    for path, counts in ((main, dict(num_detectors=3)), (obs, dict(num_observables=2))):
+        with pytest.raises(ShotFileError, match="end marker"):
+            read_shots(path, "01", dimension=3, **counts)
+
+
+def test_one_path_for_both_files_is_refused(tmp_path):
+    main, link, hard = tmp_path / "d", tmp_path / "link", tmp_path / "hard"
+    for obs in (main, str(tmp_path) + "/./d"):
+        with pytest.raises(ValueError, match="same file"):
+            sample_to_file(_noisy(2), 4, main, obs_path=obs)
+    main.write_bytes(b"kept")
+    link.symlink_to(main)
+    os.link(main, hard)
+    for obs in (link, hard):
+        with pytest.raises(ValueError, match="same file"):
+            sample_to_file(_noisy(2), 4, main, obs_path=obs)
+    assert main.read_bytes() == b"kept"
+
+
+def test_convert_leaves_the_target_as_it_was(tmp_path):
+    source, target, link = tmp_path / "s", tmp_path / "t", tmp_path / "l"
+    source.write_bytes(b"101\n1x1\n")
+    target.write_bytes(b"kept")
+    target.chmod(0o640)
+    link.symlink_to(target)
+    for out in (target, link, tmp_path / "new"):
+        with pytest.raises(ShotFileError):
+            convert_shots(source, "01", out, "b8", num_measurements=3)
+    assert target.read_bytes() == b"kept" and link.is_symlink()
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["l", "s", "t"]
+    source.write_bytes(b"101\n")
+    assert convert_shots(source, "01", link, "b8", num_measurements=3) == 1
+    assert link.is_symlink() and target.read_bytes() == b"\5"
+    if os.name == "posix":
+        assert target.stat().st_mode & 0o777 == 0o640
+
+
+@pytest.mark.parametrize("good", [True, False])
+def test_convert_to_a_pipe_keeps_the_pipe(tmp_path, good):
+    if not hasattr(os, "mkfifo"):
+        pytest.skip("needs named pipes")
+    source, pipe = tmp_path / "s", tmp_path / "pipe"
+    source.write_bytes(b"101\n" if good else b"101\n1x1\n")
+    os.mkfifo(pipe)
+    got = []
+    thread = threading.Thread(target=lambda: got.append(pipe.read_bytes()))
+    thread.start()
+    if good:
+        convert_shots(source, "01", pipe, "b8", num_measurements=3)
+    else:
+        with pytest.raises(ShotFileError):
+            convert_shots(source, "01", pipe, "b8", num_measurements=3)
+    thread.join()
+    assert pipe.is_fifo() and (not good or got == [b"\5"])
+
+
+@pytest.mark.parametrize("format", ["b8", "ptb64"])
+def test_a_marker_that_counts_too_many_empty_shots(tmp_path, format):
+    path = tmp_path / "f"
+    path.write_bytes(head(3, format, 0) + b"sdim-end rows=" + b"9" * 20 + b"\n")
+    for read in (lambda: read_shots(path, format, dimension=3), lambda: list(iter_shots(path, format, dimension=3)),
+                 lambda: convert_shots(path, format, tmp_path / "g", "01", dimension=3)):
+        with pytest.raises(ShotFileError, match="at most"):
+            read()
+    path.write_bytes(head(3, format, 0) + tail(3, 2 ** 32))
+    assert read_shots(path, format, dimension=3).shape == (2 ** 32, 0)
+
+
+@pytest.mark.parametrize("native", MODES)
+@pytest.mark.parametrize("format, blob, what", [
+    ("r8", b"\xff" * 4000, "byte 0: a run of zeros ends at column 255, past the 3 columns."),
+    ("hits", b"1," * 4000, "line 1: a shot of more than"),
+    ("dets", b"shot" + b" M1" * 4000, "line 1: a shot of more than"),
+    ("dets", b"\n" * 8000, "line 1: a shot of more than"),
+])
+def test_one_shot_has_a_limit(tmp_path, monkeypatch, native, format, blob, what):
+    monkeypatch.setattr(_shots, "_BLOCK", 64)
+    monkeypatch.setattr(_shots, "_SHOT_BYTES", 1000)
+    path = tmp_path / "f"
+    path.write_bytes(blob)
+    with mode(native), pytest.raises(ShotFileError, match=what.replace("(", "\\(")):
+        read_shots(path, format, num_measurements=3)
+
+
+@pytest.mark.parametrize("native", MODES)
+@pytest.mark.parametrize("digits", [19, 20, 40])
+def test_both_routes_name_the_same_long_number(tmp_path, native, digits):
+    path = tmp_path / "f"
+    path.write_bytes(b"9" * digits + b"\n")
+    with mode(native), pytest.raises(ShotFileError, match=f"index {1 << 60} is past"):
+        read_shots(path, "hits", num_measurements=3)

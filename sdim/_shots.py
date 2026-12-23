@@ -25,10 +25,12 @@ and _py_decode are its Python route, with the same bytes and the same errors.
 
 from __future__ import annotations
 
+import contextlib
 import operator
 import os
 import re
 import stat
+import uuid
 
 import numpy as np
 
@@ -42,7 +44,7 @@ FORMATS = ("01", "b8", "r8", "hits", "dets", "ptb64")
 _TEXT = ("01", "hits", "dets")
 _NATIVE_FORMATS = {"01": 0, "hits": 1, "dets": 2, "r8": 3}
 # The error codes of shots_decode.
-_CUT, _CHARACTER, _SHORT, _LONG, _INDEX, _VALUE, _TWICE, _PAST = range(1, 9)
+_CUT, _CHARACTER, _SHORT, _LONG, _INDEX, _VALUE, _TWICE, _PAST, _HUGE = range(1, 10)
 _MAGIC = b"sdim-shots "
 _VERSION = 1
 _HEADER = re.compile(rb"sdim-shots ([0-9]{1,9}) q=([0-9]{1,10}) format=([a-z0-9]{1,8}) columns=([0-9]{1,18})\n")
@@ -50,6 +52,10 @@ _END = re.compile(rb"sdim-end rows=([0-9]{20})\n")
 _END_BYTES = len(b"sdim-end rows=%020d\n" % 0)     # one width, so a reader can hold it back
 _BLOCK = 1 << 20              # bytes read at a time
 _CHUNK_BYTES = 1 << 24        # decoded values of a default chunk
+# One shot of text or r8 may take this many bytes and 64 more per column; only repeated indices,
+# leading zeros or blank lines make one longer.
+_SHOT_BYTES = 1 << 24
+_MAX_EMPTY_SHOTS = 1 << 32     # shots of no columns in b8 or ptb64, which the end marker alone counts
 
 
 class ShotFileError(ValueError):
@@ -239,7 +245,7 @@ def _py_decode(layout: _Layout, data: bytes, start: int, final: bool, out: np.nd
         if at >= size and not final:
             raise _Stop()
         digits = data[first:at].lstrip(b"0")
-        return int(digits or b"0") if len(digits) < 19 else 1 << 60
+        return min(int(digits or b"0"), 1 << 60) if len(digits) <= 19 else 1 << 60
 
     def newline():
         nonlocal at
@@ -353,10 +359,10 @@ def _py_decode(layout: _Layout, data: bytes, start: int, final: bool, out: np.nd
                 byte = data[at]
                 at += 1
                 position += byte
-                if byte == 255:
-                    continue
                 if position > n:
                     raise _Stop(_PAST, first, position)
+                if byte == 255:
+                    continue
                 if position == n:
                     break
                 value = 1
@@ -450,6 +456,7 @@ class ShotReader:
         self._offset, self._lines = 0, 0          # of _data[0] in the file (b8: of the next record)
         self._pending = None
         self._final = False
+        self._format, self._columns = format, sum(counts)
         try:
             self._body = self._file            # the file up to its end marker
             self._expected, self._decoded = None, 0
@@ -502,6 +509,12 @@ class ShotReader:
             raise ShotFileError(f"{self.path}: byte {position}: the file does not end with its end marker "
                                 "\"sdim-end rows=...\"; it was cut off or is not whole.")
         self._expected = int(found[1])
+        layout = getattr(self, "_layout", None)
+        columns = self._columns
+        if (layout.format if layout else self._format) in ("b8", "ptb64") and not columns \
+                and self._expected > _MAX_EMPTY_SHOTS:
+            raise ShotFileError(f"{self.path}: byte {position}: the end marker says {self._expected} shots of no "
+                                f"columns, and this reader takes at most {_MAX_EMPTY_SHOTS}.")
 
     def _finish(self):
         """At the end of the shots: there are as many as the marker says."""
@@ -608,6 +621,8 @@ class ShotReader:
                         self._finish()
                         break
                     if not moved:
+                        if len(self._data) - self._at > _SHOT_BYTES + 64 * self.columns:
+                            raise self._error(_HUGE, self._at, _SHOT_BYTES + 64 * self.columns)
                         self._more()
                     continue
                 self._pending = values
@@ -644,6 +659,8 @@ class ShotReader:
             what = f"index {detail} is past the last column"
         elif code == _VALUE:
             what = f"{detail} is not a value here, with q = {self.dimension}"
+        elif code == _HUGE:
+            what = f"a shot of more than {detail} bytes"
         elif code == _TWICE:
             what = f"column {detail} is named twice"
         else:
@@ -725,7 +742,9 @@ def read_shots(path, format: str, *, num_measurements: int = 0, num_detectors: i
                     num_observables=num_observables, dimension=dimension) as reader:
         convert = _converter(reader.dimension, dtype, bit_packed)
         split = reader.columns - _check_counts(0, 0, num_observables)[2]
-        if format == "b8" and reader.columns:
+        if format in ("b8", "ptb64") and not reader.columns:
+            read, size = reader.read, 1 << 62          # the shots hold nothing, so one array takes all
+        elif format == "b8":
             # A regular file comes in one read, so there is nothing to join.
             packed = bit_packed and not separate_observables
             read, size = reader._read_b8 if packed else reader.read, 1 << 62
@@ -866,8 +885,10 @@ def convert_shots(in_path, in_format: str, out_path, out_format: str, *, num_mea
                   num_detectors: int = 0, num_observables: int = 0, dimension=2,
                   chunk_shots: int | None = None) -> int:
     """
-    Rewrites a shot file in another format, in pieces, and returns the number of shots.  If it
-    fails, out_path is removed.
+    Rewrites a shot file in another format, in pieces, and returns the number of shots.
+
+    A regular file or a new one is written beside out_path and renamed to it at the end, so a failure
+    leaves out_path as it was.  A pipe or a device is written directly and never removed.
     """
     if os.path.exists(out_path) and os.path.samefile(in_path, out_path):
         raise ValueError("convert_shots cannot write over its input.")
@@ -878,7 +899,8 @@ def convert_shots(in_path, in_format: str, out_path, out_format: str, *, num_mea
         size = operator.index(chunk_shots) if chunk_shots is not None else _default_chunk(reader._layout)
         if size < 1:
             raise ValueError(f"chunk_shots must be at least 1, not {size}.")
-        writer = ShotWriter(out_path, out_format, dimension=reader.dimension, **counts)
+        target, temporary, mode = _replacement(out_path)
+        writer = ShotWriter(temporary or target, out_format, dimension=reader.dimension, **counts)
         try:
             with writer:
                 while True:
@@ -886,10 +908,32 @@ def convert_shots(in_path, in_format: str, out_path, out_format: str, *, num_mea
                     if not values.shape[0]:
                         break
                     writer.write(values)
+            if temporary:
+                if mode is not None:
+                    os.chmod(temporary, mode)
+                os.replace(temporary, target)
         except BaseException:
-            os.remove(out_path)
+            if temporary and os.path.exists(temporary):
+                os.remove(temporary)
             raise
     return writer.shots
+
+
+def _replacement(out_path) -> tuple:
+    """
+    (the path to write, a temporary file beside it or None to write it directly, the permissions to
+    keep or None): a temporary file for a regular file and for one that does not exist.
+    """
+    path = os.fspath(out_path)
+    try:
+        status = os.stat(path)
+    except FileNotFoundError:
+        status = None
+    if status is not None and not (stat.S_ISREG(status.st_mode) and os.path.isfile(os.path.realpath(path))):
+        return path, None, None
+    target = os.path.realpath(path)                   # through a link, to the file it names
+    temporary = f"{target}.{uuid.uuid4().hex}.tmp"
+    return target, temporary, None if status is None else stat.S_IMODE(status.st_mode)
 
 
 def sample_to_file(circuit, shots: int, path, format: str = "01", *, measurements: bool = False,
@@ -928,6 +972,9 @@ def sample_to_file(circuit, shots: int, path, format: str = "01", *, measurement
         raise ValueError("Observables belong to detector samples, not measurements.")
     if append_observables and obs_path is not None:
         raise ValueError("Give append_observables or obs_path, not both.")
+    if obs_path is not None and (os.path.realpath(obs_path) == os.path.realpath(path) or (
+            os.path.exists(obs_path) and os.path.exists(path) and os.path.samefile(obs_path, path))):
+        raise ValueError("path and obs_path are the same file.")
     q = int(program.circuits[0].dimension)
     gates = [op.gate_id for part in program.circuits for op in part.operations]
     if measurements:
@@ -944,16 +991,16 @@ def sample_to_file(circuit, shots: int, path, format: str = "01", *, measurement
     packed = (q == 2 and format == "b8" and nd > 0 and not append_observables
               and (obs_path is None or (obs_format == "b8" and no > 0)))
     chunks = program.iter_detectors(shots, chunk_size=chunk_size, dtype="auto", bit_packed=packed)
-    with ShotWriter(path, format, num_detectors=nd, num_observables=no if append_observables else 0,
-                    dimension=q) as writer:
-        observables = None if obs_path is None else ShotWriter(obs_path, obs_format, num_observables=no, dimension=q)
-        try:
-            for detectors, logicals in chunks:
-                if observables is not None:
-                    observables.write(logicals, bit_packed=packed)
-                if append_observables:
-                    detectors = np.concatenate((detectors, logicals), axis=1)
-                writer.write(detectors, bit_packed=packed)
-        finally:
+    # The observables are the outer block, so an error leaves neither file with an end marker that
+    # it did not earn: ShotWriter writes one only when its block ends without an error.
+    observables_block = (contextlib.nullcontext() if obs_path is None else
+                         ShotWriter(obs_path, obs_format, num_observables=no, dimension=q))
+    with observables_block as observables, \
+            ShotWriter(path, format, num_detectors=nd, num_observables=no if append_observables else 0,
+                       dimension=q) as writer:
+        for detectors, logicals in chunks:
             if observables is not None:
-                observables.close()
+                observables.write(logicals, bit_packed=packed)
+            if append_observables:
+                detectors = np.concatenate((detectors, logicals), axis=1)
+            writer.write(detectors, bit_packed=packed)

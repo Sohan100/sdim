@@ -4,8 +4,11 @@ Measurement records to detectors and observables, the counterpart of Stim's
 
 A detector is what `Program.sample_detectors` gives: its expression evaluated mod q on the shifts
 (m - r) mod q of a shot's records m from the records r of a noiseless reference sample.  With
-skip_reference_sample=True, r is 0.  The reference sample takes 0 for every random measurement, as
-Stim's does, and applies the Paulis that records control.
+skip_reference_sample=True, r is 0.  The reference sample takes 0 for every random measurement and
+applies the Paulis that records control.  A detector that is fixed without noise gets the value Stim
+gives it.  One that is random without noise can differ from Stim's at q = 2: from_stim writes an
+inverted result such as `MPP !Z0` as Paulis around the measurement, so a random outcome of the
+reference is 0 here, where Stim takes 0 and then inverts it.
 
 Input rows hold one value per M and M_X, in circuit order (rec[0], rec[1], ...).  With
 reset_columns=True they also hold a column per RESET, the layout of `Program.sample_measurements`.
@@ -43,6 +46,9 @@ class _Zero(random.Random):
 
     def choice(self, sequence):
         return sequence[0]
+
+    def randint(self, a, b):          # the draw of the tableau of a composite dimension
+        return a
 
 
 def compile_m2d_converter(circuit, *, skip_reference_sample: bool = False) -> "M2DConverter":
