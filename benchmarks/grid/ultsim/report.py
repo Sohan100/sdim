@@ -20,7 +20,8 @@ sys.path.append(str(Path(__file__).resolve().parent))
 
 from cells import LIMITS, cells  # noqa: E402
 
-TOOLS = ("sdim", "sdim-avx2", "stim", "ultsim")
+SDIM = ("sdim", "sdim-avx2", "sdim-symbols", "sdim-batched")
+TOOLS = (*SDIM, "stim", "ultsim")
 KINDS = ("new", "prepared")
 OPS = {"pauli": "one string", "gates": "gates alone", "oneshot": "one shot", "shots1k": "1,000 shots",
        "shots100k": "100 x 1,000 shots", "generators": "all n generators"}
@@ -87,7 +88,7 @@ def main() -> None:
                     if all(c == "-" for c in cols):
                         continue
                     verdicts = []
-                    for tool in ("sdim", "sdim-avx2"):
+                    for tool in SDIM:
                         mine = values.get((t, name, op, tool, kind))
                         for other in ("stim", "ultsim"):
                             theirs = values.get((t, name, op, other, kind))
@@ -110,7 +111,46 @@ def main() -> None:
             "|---:|---:|---|---:|---|---|---|---:|---:|"]
     for ratio, t, title, size, op, kind, other, mine, theirs in sorted(losses, reverse=True):
         out.append(f"| {ratio:.2f} | {t} | {title} | {size} | {op} | {kind} | {other} | {show(mine)} | {show(theirs)} |")
-    print("\n".join(out))
+    print("\n".join(out + columns(values) + worst(values)))
+
+
+def median(by_order) -> float:
+    return statistics.median([v for x in by_order.values() for v in x])
+
+
+def columns(values) -> list[str]:
+    """Won, tied and lost cells of each sdim column, over the cells it has."""
+    out = ["", "## Won, tied, unclear and lost cells by column", "",
+           "| Column | Threads | Kind | Against Stim | Against ultsim |", "|---|---:|---|---|---|"]
+    counts: dict = defaultdict(lambda: defaultdict(int))
+    for (t, cell, op, tool, kind), mine in values.items():
+        for other in ("stim", "ultsim"):
+            theirs = values.get((t, cell, op, other, kind))
+            if tool in SDIM and theirs:
+                counts[(SDIM.index(tool), t, kind, other)][compare(mine, theirs)[0]] += 1
+    for key in sorted({k[:3] for k in counts}):
+        text = [", ".join(f"{counts[(*key, o)][v]} {v}" for v in ("win", "tie", "unclear", "loss"))
+                for o in ("stim", "ultsim")]
+        out.append(f"| {SDIM[key[0]]} | {key[1]} | {key[2]} | {text[0]} | {text[1]} |")
+    return out
+
+
+def worst(values, count: int = 10) -> list[str]:
+    """The cells where even the fastest sdim column is furthest behind the faster of Stim and ultsim."""
+    best: dict = defaultdict(dict)
+    for (t, cell, op, tool, kind), mine in values.items():
+        side = "sdim" if tool in SDIM else "other"
+        entry = (median(mine), tool)
+        if side not in best[(t, cell, op, kind)] or entry < best[(t, cell, op, kind)][side]:
+            best[(t, cell, op, kind)][side] = entry
+    rows = sorted(((b["sdim"][0] / b["other"][0], key, b) for key, b in best.items() if len(b) == 2), reverse=True)
+    out = ["", "## Worst cells, with the best sdim column", "",
+           "| Factor | Threads | Cell | Call | Kind | Best sdim | Time | Best other | Time |",
+           "|---:|---:|---|---|---|---|---:|---|---:|"]
+    for ratio, (t, cell, op, kind), b in rows[:count]:
+        out.append(f"| {ratio:.2f} | {t} | {cell} | {OPS[op]} | {kind} | {b['sdim'][1]} | {show(b['sdim'][0])} | "
+                   f"{b['other'][1]} | {show(b['other'][0])} |")
+    return out
 
 
 if __name__ == "__main__":

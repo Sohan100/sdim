@@ -190,7 +190,55 @@ class Ultsim:
         return str(out)
 
 
-TOOLS = {"sdim": Sdim, "stim": Stim, "ultsim": Ultsim}
+class Symbols:
+    """sdim with one run kept as forms of its random outcomes, and Pauli strings through the circuit."""
+
+    def __init__(self, job, text):
+        from sdim.stim_io import from_stim
+        from sdim._pauli_run import PauliRun
+        from sdim._pauli_string import PauliString
+        from sdim._symbol_run import SymbolRun
+        self.PauliRun, self.PauliString, self.SymbolRun = PauliRun, PauliString, SymbolRun
+        self.circuit = from_stim(text)
+
+    versions = Sdim.versions
+
+    def prepare(self, op, n, state):
+        if op == "pauli":
+            from cells import pauli_string
+            state["string"] = self.PauliString.from_text(pauli_string(n))
+        if op in ("gates", "generators"):
+            state["z"] = self.PauliString(np.zeros((n, n), np.int64), np.eye(n, dtype=np.int64))
+
+    def call(self, op, seed, state):
+        if op in SHOTS or op == "oneshot":
+            forms = state.get("forms")
+            if forms is None or op == "oneshot":            # one shot keeps nothing
+                forms = state["forms"] = self.SymbolRun(self.circuit, resets=False)
+            shots, calls = SHOTS.get(op, (1, 1))
+            for k in range(calls):
+                out = forms.sample(shots, seed + k)
+            return out
+        run = state.get("run")
+        if run is None:
+            run = state["run"] = self.PauliRun(self.circuit)
+        return state["string" if op == "pauli" else "z"].after(run)
+
+    def records(self, out):
+        return np.asarray(out, np.uint8)
+
+    def generators(self, op, out, n):
+        x, z = out.x.astype(bool), out.z.astype(bool)
+        sign = (np.asarray(out.phase) - (x & z).sum(1)) % 4     # phase is a power of i on X^x Z^z
+        if np.any(sign & 1):
+            raise ValueError("a generator is not Hermitian")
+        return x, z, sign == 2
+
+    def pauli(self, out):
+        return str(out).replace("_", "I")
+
+
+TOOLS = {"sdim": Sdim, "sdim-symbols": Symbols, "sdim-batched": Sdim, "stim": Stim, "ultsim": Ultsim}
 
 
 def _timed(f):
@@ -212,7 +260,7 @@ def main() -> None:
         tool = TOOLS[job["tool"]](job, text)
         del text
         out["versions"] = tool.versions()
-        if job["tool"] == "sdim":
+        if job["tool"].startswith("sdim"):
             import random
             random.seed(seed)
             np.random.seed(seed)

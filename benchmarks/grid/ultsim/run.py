@@ -6,7 +6,7 @@ Checks and times the cells of cells.py for sdim, Stim and ultsim.
 
 `--python` names the interpreter of each tool's own environment, `--ultsim` the folder of its
 source (built there by its first import) and `--work` a scratch folder for the circuit texts.
-`sdim-avx2` is sdim with its compiled kernels and numba held to AVX2. A check runs in the Python
+A tool without an interpreter is left out. `sdim-avx2` is sdim with its compiled kernels and numba held to AVX2. A check runs in the Python
 that runs this file, which needs Stim. Timing takes only the cells whose check passed, and both
 files are appended to, so a stopped run goes on where it was.
 """
@@ -28,7 +28,8 @@ sys.path.append(str(HERE))
 
 from cells import cells, circuit_text, pauli_string  # noqa: E402
 
-TOOLS = ("sdim", "sdim-avx2", "stim", "ultsim")
+# sdim-symbols and sdim-batched are later branches of sdim, run when their interpreter is named.
+TOOLS = ("sdim", "sdim-avx2", "sdim-symbols", "sdim-batched", "stim", "ultsim")
 AVX2 = {"SDIM_NATIVE_ISA": "avx2", "NUMBA_CPU_NAME": "haswell"}
 THREAD_ENV = ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMBA_NUM_THREADS", "ULTSIM_THREADS")
 SEED = 12345
@@ -82,6 +83,10 @@ def spawn(args, pythons, tool: str, job: dict, threads: int) -> dict:
         return {"status": "crashed", "reason": f"exit {done.returncode}: {done.stderr[-300:]}"}
 
 
+def present(pythons) -> list[str]:
+    return [t for t in TOOLS if t.replace("-avx2", "") in pythons]
+
+
 def read(path) -> list[dict]:
     if path and Path(path).exists():
         return [json.loads(line) for line in open(path)]
@@ -114,7 +119,7 @@ def check(args, pythons, work, chosen, write) -> None:
     laws: dict = {}
     for name, family, size, op in chosen:
         path, n = circuit_file(work, family, size)
-        for tool in TOOLS:
+        for tool in present(pythons):
             if (name, op, tool) in done:
                 continue
             npz = work / "check.npz"
@@ -143,14 +148,14 @@ def times(args, pythons, work, chosen, write) -> None:
     verdicts = {(r["cell"], r["op"], r["tool"]): r["status"] for r in read(args.checks)}
     done = {(r["cell"], r["op"], r["tool"], r["threads"], r["order"], r["repeat"]) for r in read(args.out)}
     # A first call of each tool and op, so that numba's disk cache is filled before anything counts.
-    for tool in TOOLS:
+    for tool in present(pythons):
         for name, family, size, op in chosen:
             if verdicts.get((name, op, tool)) == "ok" and name == next(c[0] for c in chosen if c[3] == op):
                 path, n = circuit_file(work, family, size)
                 spawn(args, pythons, tool, {"circuit": str(path), "n": n, "op": op, "seed": SEED}, 1)
     for threads in (int(t) for t in args.threads.split(",")):
         for name, family, size, op in chosen:
-            tools = [t for t in TOOLS if verdicts.get((name, op, t)) == "ok"]
+            tools = [t for t in present(pythons) if verdicts.get((name, op, t)) == "ok"]
             if not tools:
                 continue
             path, n = circuit_file(work, family, size)
