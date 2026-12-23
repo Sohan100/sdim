@@ -77,7 +77,7 @@ class _Writer:
             raise _Flat
         slot = self.slots[row]
         if slot <= -2:
-            # Rounds that share their instructions read the records of the first one.
+            # Left to to_stim, which checks each lookback against the start of its own circuit.
             if shared:
                 raise _Flat
             block = -2 - slot

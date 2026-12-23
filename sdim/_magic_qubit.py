@@ -475,7 +475,23 @@ def signs(sweep, parent, kappa_ptr, kappa_col, zeta_ptr, zeta_col, phase, n_real
         tuple: (btilde, cprime): btilde the sign of each chain target (0 or 1), cprime the Clifford
             value of each target mod 4.
     """
+    from .magic import _native_stage
+
     n_axes = len(parent)
+    found = _native_stage("magic_sign_queries", parent, kappa_ptr, kappa_col, zeta_ptr, zeta_col, sweep.rptr,
+                          sweep.rtgt, sweep.rcoef)
+    if found is not None:
+        index, detector, rptr, rtgt, rcoef = found
+        btilde = np.zeros(n_axes, dtype=np.int64)
+        cprime = np.asarray(phase[:n_real], dtype=np.int64) & 3
+        if len(index):
+            result = _query_sweep(sweep, rptr, rtgt, rcoef, len(index))
+            axis = detector < 0
+            if (result[axis] & 1).any():
+                raise RuntimeError("a product of commuting axes that is a stabilizer up to a phase has an odd phase")
+            btilde[index[axis]] = result[axis] >> 1
+            cprime[index[~axis]] = result[~axis]
+        return btilde, cprime
     kp, kc = kappa_ptr.tolist(), kappa_col.tolist()
     zp, zc = zeta_ptr.tolist(), zeta_col.tolist()
     parent_l = parent.tolist()
@@ -571,19 +587,23 @@ def query_phases(sweep, queries) -> np.ndarray:
     np.cumsum(np.bincount(rec, minlength=n_records), out=rptr[1:])
     rtgt = np.ascontiguousarray(np.array(tgt, dtype=np.int64)[order])
     rcoef = np.ascontiguousarray(np.array(coef, dtype=np.int64)[order])
+    return _query_sweep(sweep, rptr, rtgt, rcoef, len(queries))
+
+
+def _query_sweep(sweep, rptr, rtgt, rcoef, n_queries: int) -> np.ndarray:
+    """The phases of the query targets that read the records by the rows rptr, rtgt, rcoef."""
     empty = np.zeros(0, dtype=np.int64)
     _, _, _, out, _ = _qubit_kernel(sweep.gid, sweep.qa, sweep.qb, sweep.mul_a, sweep.mul_inv, sweep.rec_of_op, rptr,
-                                    rtgt, rcoef, empty, empty, empty, empty, empty, sweep.num_qudits, len(queries), 0,
-                                    0, 1)
+                                    rtgt, rcoef, empty, empty, empty, empty, empty, sweep.num_qudits, n_queries, 0, 0,
+                                    1)
     return out
 
 
 def axis_signs(btilde, parent) -> np.ndarray:
     """b_g, the prefix sum of the chain signs along the chain of g (section 19.8 of `MAGIC.md`)."""
-    b = np.asarray(btilde, dtype=np.int64).copy()
-    for g in np.flatnonzero(np.asarray(parent) >= 0).tolist():
-        b[g] ^= b[parent[g]]
-    return b
+    from .magic import _chain_sums
+
+    return _chain_sums(np.asarray(btilde, dtype=np.int64), np.asarray(parent, dtype=np.int64), 2)
 
 
 # ------------------------------------------------------------------------------ determinism (section 19.6)
@@ -601,6 +621,16 @@ def determinism(n_real, weight, b, cprime, img_ptr, img_tgt, zeta_ptr, zeta_col,
         tuple: (random, reference): a bool array marking the targets that fail (D1) or (D2), and
             r_j for the others (0 where the test fails).
     """
+    from .magic import _native_determinism
+
+    ones = np.ones(max(len(img_tgt), len(zeta_col)), dtype=np.int64)
+    found = _native_determinism(2, weight, b, cprime, img_ptr, img_tgt, ones[:len(img_tgt)], zeta_ptr, zeta_col,
+                                ones[:len(zeta_col)], chains, net_kappa, n_cols)
+    if found is not None:
+        random, reference, exact = found
+        if not exact:
+            raise RuntimeError("a deterministic target has a value that is not a fourth root of unity")
+        return random, reference
     random = np.zeros(n_real, dtype=bool)
     n_axes = len(weight)
     w8 = np.asarray(weight, dtype=np.int64) % 8

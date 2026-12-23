@@ -1,13 +1,13 @@
 from .gatedata import (GateData, NON_CLIFFORD_GATES, MAGIC_ONLY_CLIFFORD_GATES, PAULI_PRODUCT_GATES, FEEDBACK_PAULIS,
                        FEEDBACK_PAULI_NAMES, FEEDBACK_GATE_OF_PAULI, _check_t_dimension, _GET_GATE_ID, _GET_GATE_NAME,
                        _dataclass_eq, _dataclass_repr, parse_pauli_product)
+from . import _ancilla
 from .pauli_channel import _is_bool, _numpy_type, _reuse_or_canonical
 from dataclasses import dataclass
 from typing import Union, Optional, List
 from contextlib import contextmanager
 from itertools import compress, repeat
 from array import array
-from weakref import ref
 from bisect import bisect_right
 from _thread import RLock, get_ident
 import math
@@ -500,7 +500,7 @@ _ZEROS = [[0] * n for n in range(64)]
 _LOOP_GATE, _NO_GATE = -1, -2
 _NO_PARAMS = -1
 _ODD_ROW = 4
-_ABSOLUTE_TERMS = 16
+_RECORD_TERMS = 16
 # Each operation of the row gets a params dict of its own, with its own copies of the dicts in it, when
 # the instructions are made (a row of a reader holds a whole line).
 _OWN_VALUES = 32
@@ -544,7 +544,11 @@ class _Shared:
         if type(self._store) is tuple:
             with _SHARED_LOCK:
                 if type(self._store) is tuple:
-                    self._store = _store_from(self._store)
+                    store = _OperationStore()
+                    for name, value in zip(("rows", "qudits", "targets", "terms", "term_ends"), self._store):
+                        setattr(store, name, bytearray(value))
+                    store.heads, store.params, store.odd = self._store[5:]
+                    self._store = store
         return self._store
 
     def instructions(self) -> list:
@@ -554,17 +558,6 @@ class _Shared:
                 self._store = None
                 _SHARED_MADE[0] += 1
             return self.made
-
-
-def _store_from(arrays):
-    """The store of the arrays that the C++ circuit_again keeps for a _Shared, or the store it has."""
-    if type(arrays) is not tuple:
-        return arrays
-    store = _OperationStore()
-    for name, value in zip(("rows", "qudits", "targets", "terms", "term_ends"), arrays):
-        setattr(store, name, bytearray(value))
-    store.heads, store.params, store.odd = arrays[5:]
-    return store
 
 
 def _head_key(head: tuple) -> tuple:
@@ -705,16 +698,10 @@ class _OperationStore:
     instructions: a _Shared, or a pair (nodes, repetitions).  `starts` has the first row of each node,
     counted in the store with its loops.  `short` keeps the arrays with the loops once _unfold has
     written them out (see folded_store).
-
-    The result of `c + p` for a sum c, and of `c * n` for a long c, has only `later`, what it is made of, until
-    something reads another attribute (see _fill): a tuple (base, times, items, count, rows), a frozen store or
-    None and how often it runs, then items[:count], which other sums share, and at most how many rows it all has.
-    Other sums and copies get their arrays at once.  `grown` is the length of `rows` that a sum got then.
     """
     __slots__ = ("nodes", "starts", "covered", "leaves", "joined", "short", "_checked", "_exposed",
                  "rows", "qudits", "targets", "heads", "params", "odd", "pending", "terms", "term_ends", "folded", "open_loops", "item_size",
-                 "lock", "readers", "closed", "made", "taken", "_cache", "_bare", "_derived", "_known_heads", "_head_table",
-                 "later", "frozen", "grown", "__weakref__")
+                 "lock", "readers", "closed", "made", "taken", "_cache", "_bare", "_derived", "_known_heads", "_head_table")
 
     def __init__(self, blocks=()):
         self.rows = bytearray()
@@ -749,132 +736,8 @@ class _OperationStore:
         self.joined = {}            # id of a _Shared: where its heads, params and terms are here
         self.short = None
         self._checked, self._exposed = -1, False
-        self.later, self.grown = None, 0
-        # A weak reference to the copy that sums start with and what it is a copy of.  In that copy its
-        # numbers of rows, nodes and calls.
-        self.frozen = None
         for block in blocks:
             self._append_block(block)
-
-    def __getattr__(self, name):
-        # Called for a slot that is not set, by Python code and by the C++ check_store.
-        if name in _FILLED and self.later is not None:
-            self._fill()
-        # Looked up also where `later` is None: another thread can have filled the store since the first look.
-        return object.__getattribute__(self, name)
-
-    @classmethod
-    def _of(cls, later) -> "_OperationStore":
-        """A store that is filled when something reads it."""
-        store = cls.__new__(cls)
-        store.lock = RLock()
-        store.readers = store.taken = store.grown = 0
-        store.closed, store.made, store.frozen, store.later = False, None, None, later
-        return store
-
-    def _fill(self) -> None:
-        """Makes the arrays of a store that has only `later`.  With an error it stays as it was."""
-        with self.lock:
-            later = self.later
-            if later is None:
-                return
-            base, times, items, count, _ = later
-            store = _OperationStore()
-            if base is not None:
-                with base.lock:
-                    # Nobody else can ask for a base whose only owner is this store.
-                    alone = _REFERENCES is not None and _references(later) <= _REFERENCES
-                    if alone:
-                        base.closed = True
-                    base._give(store, alone)
-                if times > 1:
-                    store._wrap(times)
-            store._checked = _SHARED_MADE[0]
-            native, at = _NATIVE_STORE[0], 0
-            if base is None and count:
-                node, calls = items[0]
-                if type(node) is not _Shared:
-                    node, calls = node[0] if len(node) == 1 else None, calls[next(iter(calls))]
-                leaf = node[0][0] if type(node) is tuple and len(node[0]) == 1 else node
-                if type(leaf) is _Shared:
-                    # leaf.store keeps what it makes of the arrays for the next sum.  It is None once the
-                    # instructions of the _Shared have been made.
-                    held = leaf.store
-                    at = int(store._start(node, _store_from(calls) if held is None else held))
-            while at < count:
-                if native is not None:
-                    at = native.store_join_items(store, items, at, count, store._checked)
-                    if at == count:
-                        break
-                nodes, stores = items[at]
-                if type(nodes) is _Shared:
-                    nodes, stores = (nodes,), {id(nodes): stores}
-                if not store.join(nodes, {key: _store_from(stores[key]) for key in stores}):
-                    raise OverflowError("a circuit holds at most 2**31 - 1 add_gate calls and loops")
-                at += 1
-            store._checked = -1
-            for name in _FILLED_IN_ORDER:
-                setattr(self, name, getattr(store, name))
-            self.later = None
-
-    def _give(self, store, alone: bool) -> None:
-        """Gives a new store the arrays of this frozen one, themselves if it is the last to ask for them, else copies."""
-        rows, nodes, _ = self.frozen
-        if len(self.rows) >> 5 != rows or len(self.nodes) != nodes:
-            # They were given before, to a store that was not finished: out of memory, or in a forked child.
-            self._cut(nodes, rows)
-            self.joined = {}
-        for name in ("rows", "qudits", "targets", "heads", "params", "terms", "term_ends", "nodes", "starts"):
-            held = getattr(self, name)
-            setattr(store, name, held if alone else held[:])
-        for name in ("odd", "leaves", "joined", "_known_heads"):
-            held = getattr(self, name)
-            setattr(store, name, held if alone else held.copy())
-        table = self._head_table
-        store._head_table = table if alone or table is None else table[:]
-        store.folded, store.covered = self.folded, rows
-
-    def _wrap(self, times: int) -> None:
-        """Puts all calls, which the nodes hold, in a loop."""
-        nodes, rows = tuple(self.nodes), len(self.rows) >> 5
-        loop = bytearray(_ROW.pack(_LOOP_GATE, 0, 0, times, _SHARED_ROUNDS, rows))
-        loop += self.rows
-        odd = {row + 1: block for row, block in self.odd.items()} if self.odd else {}
-        kept, starts = [(nodes, times)], [0]
-        self.rows, self.odd, self.nodes, self.starts = loop, odd, kept, starts
-        self.folded, self.covered = True, rows + 1
-
-    def _parts(self):
-        """`later` of a store with the calls of this one, or None where share gives None."""
-        with self.lock:
-            later = self.later
-            if later is not None:
-                base, times, items, count, rows = later
-                return base, times, items, count, rows      # a tuple of its own, which _references counts
-            native, nodes = _NATIVE_STORE[0], self.nodes
-            if (native is None or nodes or not native.store_cover(self, _Shared)) and not self._cover():
-                return None
-            nodes = self.nodes
-            count, rows = len(nodes), len(self.rows) >> 5
-            if count == 1 and type(nodes[0]) is _Shared:
-                held = nodes[0]._store
-                return None if held is None else (None, 1, [(nodes[0], held)], 1, 2 * rows)
-            if count <= _FEW_NODES and rows <= _FEW_ROWS:
-                item = _item(tuple(nodes))
-                return None if item is None else (None, 1, [item] if count else [], 1 if count else 0, 2 * rows)
-            rows = len(self.folded_store().rows) >> 5
-            key = (rows, count, self.nodes[-1])
-            if self.frozen is not None and self.frozen[1:3] == key[:2] and self.frozen[3] is key[2]:
-                base = self.frozen[0]()
-                if base is not None:
-                    with base.lock:
-                        if not base.closed:
-                            return base, 1, [], 0, rows
-            base = _OperationStore()
-            base.start_with(self)
-            base.frozen = (rows, count, _node_rows(base.nodes))
-            self.frozen = (ref(base), *key)
-            return base, 1, [], 0, rows
 
     blocks = property(_Blocks)
 
@@ -897,8 +760,7 @@ class _OperationStore:
         self.lock.acquire()
         self.readers += 1
 
-    def __exit__(self, kind, error, trace):
-        # No *exc_info: with no memory for its tuple this would not run, and the lock would stay held.
+    def __exit__(self, *exc_info):
         self.readers -= 1
         self.lock.release()
 
@@ -1093,7 +955,8 @@ class _OperationStore:
         """
         StoreWriter::terms_row (qudits None) and record_row of native/src/circuit_store.hpp: appends a
         call whose parameter is the sum of coefs[i] * rec[records[i]] mod q, or one record.  The records
-        are lookbacks, and `before` is the number of records before the call, not read inside a loop.
+        are lookbacks, and `before` is the number of records before the call, not read inside a loop, where
+        every lookback is taken.
         """
         with self.lock:
             if self.pending:
@@ -1103,7 +966,6 @@ class _OperationStore:
             for record, coef in zip(records, coefs):
                 if record >= 0 or not inside and before + record < 0:
                     raise ValueError(f"rec[{record}] is not one of the {before} records before it")
-                record += 0 if inside else before
                 sums[record] = (sums.get(record, 0) + coef) % q
             pairs = [x for record in sorted(sums) if sums[record] for x in (record, sums[record])]
             count = len(self.rows) >> 5
@@ -1119,7 +981,7 @@ class _OperationStore:
             self._extend("qudits", 8 * end, values)
             self._extend("targets", 8 * end, bytes(8 * len(values)))
             self._extend("rows", 32 * count, _ROW.pack(head[1], self._head_at(head), end + len(values), -2 - ends,
-                                                       _ABSOLUTE_TERMS | (qudits is not None), 0))
+                                                       _RECORD_TERMS | (qudits is not None), 0))
 
     def _append_sums(self, head: tuple, records, ends, coefs, q: int, before: int = 0) -> None:
         """
@@ -1327,12 +1189,12 @@ class _OperationStore:
 
     def _add_node(self, node, start, rows) -> None:
         """Appends to nodes and starts, to both or, with an error, to neither.  The store has `rows` rows."""
-        count, cut = len(self.nodes), self._cut
+        count = len(self.nodes)
         try:
             self.starts.append(start)
             self.nodes.append(node)
         except BaseException:
-            cut(count, rows)
+            self._cut(count, rows)
             raise
 
     def _cut(self, nodes: int, rows: int) -> None:
@@ -1351,24 +1213,21 @@ class _OperationStore:
             self.odd.popitem()
         del self.rows[32 * rows:]
 
-    def join(self, nodes, stores=None) -> bool:
+    def join(self, nodes) -> bool:
         """
         Appends the calls of `nodes` (see share).  Nodes that this store ends with become a loop, or one
         more round of it.  False, with no change, if the instructions of one have been made.
         """
         with self:
             made, derived = _SHARED_MADE[0], {}
-            if (stores is None and not self.rows and not self.pending and not self.closed and len(nodes) == 1
-                    and self._start(nodes[0])):
+            if not self.rows and not self.pending and not self.closed and len(nodes) == 1 and self._start(nodes[0]):
                 self._cache = self._bare = None
                 self._derived, self._checked = derived, made
                 return True
             leaves = _node_leaves(nodes, {})
-            if stores is None:
-                # Over the keys: CPython 3.13 can crash when there is no memory for the iterator of items().
-                stores = {key: leaves[key].store for key in leaves}
-                if self.closed or None in stores.values() or not self._cover():
-                    return False
+            stores = {key: leaf.store for key, leaf in leaves.items()}
+            if self.closed or None in stores.values() or not self._cover():
+                return False
             if not nodes:
                 return True
             self._refold()
@@ -1395,8 +1254,7 @@ class _OperationStore:
                 self.nodes, self.starts = kept, starts
                 self.folded = True
             else:
-                # Looked up here: with __getattr__ a method is a new object, for which there may be no memory later.
-                before, folded, cut = len(self.rows) >> 5, self.folded, self._cut
+                before, folded = len(self.rows) >> 5, self.folded
                 self.leaves.update(leaves)
                 try:
                     for node in nodes:
@@ -1406,7 +1264,7 @@ class _OperationStore:
                     covered = len(self.rows) >> 5
                 except BaseException:
                     self.folded = folded
-                    cut(count, before)
+                    self._cut(count, before)
                     raise
             self.covered = covered
             self._cache = self._bare = None
@@ -1434,21 +1292,17 @@ class _OperationStore:
             self._checked, self._exposed = other._checked, False
             return True
 
-    def _start(self, node, store=None) -> bool:
+    def _start(self, node) -> bool:
         """
         `join` of one node to a store without calls, where the node is a _Shared or repeats one: then the
-        rows are those of the _Shared (in `store`, if given), behind the row of the loop.  False, with no
-        change, for others.
+        rows are those of the _Shared, behind the row of the loop.  False, with no change, for others.
         """
         leaf, loop = node, None
         if type(node) is tuple:
             if len(node[0]) != 1:
                 return False
             leaf, loop = node[0][0], node[1]
-        if type(leaf) is not _Shared:
-            return False
-        if store is None:
-            store = leaf.store
+        store = leaf.store if type(leaf) is _Shared else None
         if store is None or self.nodes or self.open_loops or self.heads or self.params:
             return False
         count = len(store.rows) >> 5
@@ -1482,11 +1336,13 @@ class _OperationStore:
                 return False
             if times == 1 or not nodes:
                 return True
-            derived = {}
-            self._refold()
-            if len(self.rows) >> 5 >= _MAX_ROWS:
+            store, derived = _OperationStore(), {}
+            if not store.join(((nodes, times),)):
                 return False
-            self._wrap(times)
+            for name in ("rows", "qudits", "targets", "heads", "params", "odd", "terms", "term_ends", "folded", "nodes",
+                         "starts", "covered", "leaves", "joined"):
+                setattr(self, name, getattr(store, name))
+            self.short, self._known_heads, self._head_table = None, store._known_heads, store._head_table
             self._cache = self._bare = None
             self._derived, self._checked = derived, made
             return True
@@ -1653,9 +1509,9 @@ class _OperationStore:
                         made[key] = len(params)
                         params.append(dict(params[key[0]]))
                     slots[at] = made[key]
-            terms, term_ends = self._absolute_terms(new, before, *old_sums)
+            self._check_lookbacks(new, before, *old_sums)
             covered, taken = (int(np.count_nonzero(order < row)) for row in was)
-            self._written_out(folded, kept, bytearray(new.tobytes()), qudits, targets, params, odd, terms, term_ends, covered, taken)
+            self._written_out(folded, kept, bytearray(new.tobytes()), qudits, targets, params, odd, *old_sums, covered, taken)
 
     def _written_out(self, folded, kept, rows, qudits, targets, params, odd, terms, term_ends, covered, taken) -> None:
         """
@@ -1684,32 +1540,25 @@ class _OperationStore:
                 copies += np.repeat(np.arange(times) * step, number)
         return order, copies, before
 
-    def _absolute_terms(self, rows, before, terms, term_ends):
+    def _check_lookbacks(self, rows, before, terms, term_ends) -> None:
         """
-        (terms, term_ends) for the rows of loops written out: each row marked _ABSOLUTE_TERMS gets a block
-        of its own, with every lookback replaced by the number of the record it means there.
+        Raises if a row marked _RECORD_TERMS of loops written out looks back past the first record of its
+        circuit.  `before` is the number of records before each row, from which its lookbacks count.
         """
         from ._tls import np
-        at = np.flatnonzero((rows["kind"] & _ABSOLUTE_TERMS != 0) & (rows["param"] <= -2) & (rows["kind"] & _ODD_ROW == 0))
+        at = np.flatnonzero((rows["kind"] & _RECORD_TERMS != 0) & (rows["param"] <= -2) & (rows["kind"] & _ODD_ROW == 0))
         if not len(at):
-            return terms, term_ends
+            return
         before = before[at]
-        pairs = np.frombuffer(bytes(terms), dtype=np.int64).reshape(-1, 2)
+        records = np.frombuffer(bytes(terms), dtype=np.int64)[::2]
         ends = np.frombuffer(bytes(term_ends), dtype=np.int64)
-        blocks = -2 - rows["param"][at]
-        starts = np.concatenate(([0], ends[:-1]))[blocks]
-        sizes = ends[blocks] - starts
-        new_ends = np.cumsum(sizes)
-        entries = np.repeat(starts - (new_ends - sizes), sizes) + np.arange(new_ends[-1])
-        new = pairs[entries]
-        records = new[:, 0]
-        records += np.where(records < 0, np.repeat(before, sizes), 0)
-        if (records < 0).any():
+        starts = np.concatenate(([0], ends[:-1]))
+        # The furthest lookback of each block, which stands first in it.
+        furthest = np.zeros(len(ends), dtype=np.int64)
+        some = starts < ends
+        furthest[some] = records[starts[some]]
+        if (before + furthest[-2 - rows["param"][at]] < 0).any():
             raise ValueError("a sum of records in a loop looks back past the first record of the circuit")
-        # Blocks of rows without the mark stay in front.
-        rows["param"][at] = -2 - len(ends) - np.arange(len(at))
-        base = len(pairs)
-        return terms + new.tobytes(), term_ends + (new_ends + base).astype(np.int64).tobytes()
 
     def _params(self, row: int) -> dict:
         """The params dict of a plain row: made when first asked, and the same one from then on."""
@@ -2210,138 +2059,11 @@ def _is_small(circuit) -> bool:
     """Whether a Circuit has at most _SMALL_CALLS operations, and no list or loops yet."""
     store = circuit.__dict__.get("operations")
     most = _SMALL_CALLS if _NATIVE_STORE[0] is not None else 8 * _SMALL_CALLS
-    if (type(store) is not _OperationStore or store.later is not None or store.folded
-            or len(store.qudits) > 8 * most):
+    if type(store) is not _OperationStore or store.folded or len(store.qudits) > 8 * most:
         return False
     pending = store.pending
     return not pending or (len(pending) <= most
                            and (len(store.qudits) >> 3) + sum([len(block[0]) for block in pending]) <= most)
-
-
-# The attributes that _fill sets, `rows` last since the C++ code asks for it.
-_FILLED_IN_ORDER = tuple(name for name in _OperationStore.__slots__ if name not in (
-    "lock", "readers", "closed", "made", "taken", "later", "frozen", "grown", "__weakref__", "rows")) + ("rows",)
-_FILLED = frozenset(_FILLED_IN_ORDER)
-_LATER_LOCK = RLock()           # held to add to the `items` that several stores share
-
-
-def _item(nodes):
-    """
-    An entry of `items` of _OperationStore.later: a _Shared and its calls, or nodes and a dict of the calls of
-    their _Shared by id.  The calls are held here since a _Shared drops them once their instructions are
-    made.  None if one has.
-    """
-    if len(nodes) == 1 and type(nodes[0]) is _Shared:
-        held = nodes[0]._store
-        return None if held is None else (nodes[0], held)
-    leaves = _node_leaves(nodes, {})
-    held = {key: leaves[key]._store for key in leaves}
-    return None if None in held.values() else (nodes, held)
-
-
-# Up to this many nodes and rows a sum lists the nodes of its first circuit.  With more it holds a frozen copy of
-# the arrays.
-_FEW_NODES = 8
-_FEW_ROWS = 512
-_LONG_ROWS = 4096            # `circuit * n` is made at once for a circuit of one node with at most this many rows
-
-
-def _references(later) -> int:
-    """How many references the base of _OperationStore.later has."""
-    base = later[0]
-    return _getrefcount(base)
-
-
-def _references_of_one():
-    """_references of a base that one `later` holds, as _fill calls it, or None in a Python that does not count."""
-    if _getrefcount is None:
-        return None
-    later = (_OperationStore(), 1, [], 0, 0)
-    base, times, items, count, _ = later
-    with base.lock:
-        return _references(later)
-
-
-_getrefcount = getattr(sys, "getrefcount", None)
-_REFERENCES = _references_of_one()
-
-
-def _circuit_of(later, num_qudits, dimension, gate_data=None):
-    """A new Circuit whose store is filled when something reads it."""
-    circuit = object.__new__(Circuit)
-    store = _OperationStore._of(later)
-    circuit.__dict__.update({"num_qudits": num_qudits, "dimension": dimension, "operations": store,
-                             "gate_data": gate_data or GateData(dimension)})
-    circuit._run_lock = store.lock
-    return circuit
-
-
-def _product_of(circuit, times: int):
-    """`circuit * times` for times > 1 without a copy of many calls, or None for few, or where there are lists."""
-    store = circuit.__dict__.get("operations") if type(circuit) is Circuit else None
-    if type(store) is not _OperationStore:
-        return None
-    if (store.later is None and (len(store.rows) >> 5) + len(store.pending) <= _LONG_ROWS
-            and (not store.nodes or len(store.nodes) == 1 and store.covered == len(store.rows) >> 5)):
-        return None                 # one array copy, made at once
-    later = store._parts()
-    if later is not None and (later[0] is None and later[3] > 1 or later[0] is not None and (later[3] or later[1] > 1)):
-        store.rows                  # filled, for a loop around all of it
-        later = store._parts()
-    if later is None:
-        return None
-    base, _, items, count, rows = later
-    if base is None:
-        if not count:
-            return None
-        nodes, held = items[0]
-        if rows <= 2 * (_LONG_ROWS if type(nodes) is _Shared else _FEW_ROWS >> 1):
-            return None
-        if type(nodes) is _Shared:
-            nodes, held = (nodes,), {id(nodes): held}
-        if times * _node_rows(nodes) >= 2 ** 62:
-            return None
-        later = None, 1, [(((nodes, times),), held)], 1, rows + 1
-    else:
-        if times * base.frozen[2] >= 2 ** 62 or rows >= _MAX_ROWS:
-            return None
-        later = base, times, [], 0, rows + 1
-    return _circuit_of(later, circuit.num_qudits, circuit.dimension, circuit.gate_data)
-
-
-def _sum_of(first, second, num_qudits):
-    """
-    `first + second` without a copy of the calls for a `first` that is a sum nobody has added to, as in a loop of
-    `c = c + p`.  Else None: most sums are read or added to at once, and then one copy of the arrays is faster.
-    """
-    if type(first) is not Circuit or type(second) is not Circuit:
-        return None
-    store, more = first.__dict__.get("operations"), second.__dict__.get("operations")
-    if (type(store) is not _OperationStore or type(more) is not _OperationStore
-            or (store.later is None and (not store.grown or store.grown != len(store.rows) or store.pending
-                                         or _NATIVE_STORE[0] is None and _joins_lists(store, second)))):
-        return None
-    later = store._parts()
-    added = None if later is None else more._parts()
-    if added is None:
-        return None
-    base, times, items, count, rows = later
-    if added[0] is not None or added[3] > 1:
-        nodes = more.share()
-        item = None if nodes is None else _item(nodes)
-        if item is None:
-            return None
-        added = (None, 1, [item], 1, 2 * (len(more.folded_store().rows) >> 5))
-    rows += added[4] + 1
-    if rows > _MAX_ROWS:
-        return None
-    if added[3]:
-        with _LATER_LOCK:
-            if len(items) != count:
-                items = items[:count]       # another sum has gone on from the same circuit
-            items.append(added[2][0])
-        count += 1
-    return _circuit_of((base, times, items, count, rows), num_qudits, first.dimension)
 
 
 def _joins_lists(store, other) -> bool:
@@ -2367,9 +2089,6 @@ def _copy_of(circuit, num_qudits, gate_data=None):
     operations = circuit.__dict__.get("operations") if type(circuit) is Circuit else None
     if type(operations) is not _OperationStore:
         return None
-    if operations.later is not None:
-        later = operations._parts()
-        return None if later is None else _circuit_of(later, num_qudits, circuit.dimension, gate_data)
     made = Circuit(num_qudits, circuit.dimension, None, gate_data)
     return made if made.__dict__["operations"].start_with(operations) else None
 
@@ -3149,13 +2868,17 @@ class Circuit:
             Circuit: The copy.
         """
         made = None if _is_small(self) else _copy_of(self, self.num_qudits, self.gate_data)
-        if made is not None:
-            return made
-        return Circuit(self.num_qudits, self.dimension, list(self.operations), self.gate_data)
+        if made is None:
+            made = Circuit(self.num_qudits, self.dimension, list(self.operations), self.gate_data)
+        if "_ancilla" in self.__dict__:
+            made._ancilla, made._ancilla_uses = self._ancilla, self._ancilla_uses
+        return made
 
     def __mul__(self, repetitions:int):
         """
         Replicates the circuit by the specified number of times.
+
+        Every copy keeps its records rec[-k] and brings its own LOGICAL_OBSERVABLEs, as in `c1 + c2`.
 
         Args:
             repetitions (int): The number of times to replicate the circuit.
@@ -3164,13 +2887,14 @@ class Circuit:
             Circuit: A new Circuit object with the replicated operations and this circuit's gate data
                 (no operations for repetitions <= 0, as for lists).  This circuit is unchanged.
         """
+        if "_ancilla" in self.__dict__:
+            new = Circuit(self.num_qudits, self.dimension, self.operations * repetitions, self.gate_data)
+            if new.operations and _ancilla.ancilla_of(self) is not None:
+                _ancilla.mark(new, self._ancilla, self._ancilla_uses[0] * repetitions)
+            return new
         times = _times(repetitions)
         few = times is not None and (times * _SMALL_CALLS <= _SMALL_JOIN or _NATIVE_STORE[0] is None)
-        small = times is None or few and _is_small(self)
-        made = None if small or times == 1 else _product_of(self, times)
-        if made is not None:
-            return made
-        nodes = None if small else _nodes_of(self)
+        nodes = None if times is None or few and _is_small(self) else _nodes_of(self)
         if nodes and times > 1:
             nodes = ((nodes, times),) if times * _node_rows(nodes) < 2 ** 62 else None
         made = None if nodes is None else _circuit_of_nodes(self.num_qudits, self.dimension, nodes, self.gate_data)
@@ -3190,6 +2914,14 @@ class Circuit:
         Returns:
             Circuit: This Circuit object, with its operations replicated.
         """
+        if "_ancilla" in self.__dict__:
+            marked = _ancilla.ancilla_of(self, grown=True) is not None
+            self.operations *= repetitions
+            if marked and self.operations:
+                self._ancilla_uses = (self._ancilla_uses[0] * repetitions, len(self.operations))
+            else:
+                _ancilla.unmark(self)
+            return self
         operations = self.__dict__.get("operations")
         times = _times(repetitions)
         if times is None or type(operations) is not _OperationStore or not operations.repeat(times):
@@ -3199,6 +2931,15 @@ class Circuit:
     def __add__(self, other):
         """
         Adds two Circuit objects together.
+
+        The operations of `other` follow those of this circuit unchanged, so both use the same qudits.
+        A record rec[-k] counts back from its own place and stays right. An absolute record rec[k],
+        k >= 0, still means record k of the whole new circuit. Each circuit keeps its own
+        LOGICAL_OBSERVABLEs, so the observables of `other` get the next numbers.
+
+        A circuit that sdim.stim_io.from_stim read can have an ancilla, its last qudit. When that
+        qudit is a data qudit of the other circuit, the ancilla moves to a new last qudit. It is no
+        longer an ancilla, and stays where it is, once you have added a gate of your own on it.
 
         Args:
             other (Circuit): The Circuit object to add to this one.
@@ -3213,17 +2954,12 @@ class Circuit:
             raise ValueError("Cannot add circuits with different dimensions")
 
         new_num_qudits = max(self.num_qudits, other.num_qudits)
-        joined = _sum_of(self, other, new_num_qudits)
-        if joined is not None:
-            return joined
-        # With the extension also for a few calls, as a list would stay one in a loop of `c = c + p`.
-        lists = _NATIVE_STORE[0] is None and _is_small(self) and _is_small(other)
-        if not lists and _nodes_of(other) is not None:
+        placed = _ancilla.place((self, other), strict=1)
+        if placed is not None:
+            new_num_qudits = placed[2]
+        if placed is None and not (_is_small(self) and _is_small(other)) and _nodes_of(other) is not None:
             joined = _copy_of(self, new_num_qudits)
             if joined is not None and joined._join_shared(other):
-                store = joined.__dict__["operations"]
-                if type(store) is _OperationStore:
-                    store.grown = len(store.rows)
                 return joined
         new_circuit = Circuit(new_num_qudits, self.dimension)
         
@@ -3232,12 +2968,15 @@ class Circuit:
         
         # Append operations from other
         new_circuit.operations.extend(other.operations)
+        if placed is not None:
+            _ancilla.settle(new_circuit, placed, (0, len(self.operations)))
 
         return new_circuit
 
     def __iadd__(self, other):
         """
-        In-place addition of another Circuit object.
+        In-place addition of another Circuit object. Records, observables and the ancilla of a
+        circuit from sdim.stim_io.from_stim are treated as in `c1 + c2`.
 
         Args:
             other (Circuit): The Circuit object to add to this one.
@@ -3248,6 +2987,18 @@ class Circuit:
         Raises:
             ValueError: If the dimensions of the two circuits don't match.
         """
+        if "_ancilla" in getattr(self, "__dict__", ()) or "_ancilla" in getattr(other, "__dict__", ()):
+            if self.dimension != other.dimension:
+                raise ValueError("Cannot add circuits with different dimensions")
+            placed = _ancilla.place((self, other), strict=1, grown=True)
+            starts = (0, len(self.operations))
+            self.num_qudits = max(self.num_qudits, other.num_qudits) if placed is None else placed[2]
+            self.operations.extend(other.operations)
+            if placed is not None:
+                _ancilla.settle(self, placed, starts)
+            else:
+                _ancilla.unmark(self)
+            return self
         if self._join_shared(other):
             return self
         self.operations.extend(other.operations)
@@ -3359,7 +3110,7 @@ Circuit.operations = property(_get_operations, _set_operations, _del_operations,
 # its object or circuits there) or that the modules of their frames hold, and the child releases
 # those held by a thread it does not have.  Nothing is recorded or checked outside a fork.
 _SDIM_DIRECTORY = os.path.dirname(os.path.abspath(__file__)) + os.sep
-_FORK_MODULE_LOCKS = [_RUN_LOCK_MADE, _PARAMS_LOCK, _SHARED_LOCK, _LATER_LOCK]   # and sdim.program's
+_FORK_MODULE_LOCKS = [_RUN_LOCK_MADE, _PARAMS_LOCK, _SHARED_LOCK]   # and sdim.program's
 _FORK_FOUND = {}                        # forking thread's ident -> the locks found at its fork
 # Looked up at each fork, not kept: the fork handlers live as long as the interpreter, and what this
 # module holds would keep sdim.program's globals (and the native objects of its caches) past the

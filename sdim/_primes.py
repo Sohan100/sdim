@@ -3,6 +3,8 @@
 that sdim asks about.
 """
 
+from functools import lru_cache
+
 # Bases of a Miller-Rabin test that is exact for every n < 3.18 * 10**23 (the first strong pseudoprime
 # to all of them is 318665857834031151167461; Sorenson and Webster, 2015).
 _BASES = (2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37)
@@ -26,6 +28,12 @@ def isprime(n) -> bool:
     if type(n) is not int or n >= _EXACT_BELOW:
         from sympy import isprime as sympy_isprime
         return sympy_isprime(n)
+    return _exact_isprime(n)
+
+
+@lru_cache(maxsize=256)
+def _exact_isprime(n: int) -> bool:
+    """`isprime` for a Python int below _EXACT_BELOW. The caller lets no other type in, since True and 1.0 have the key of 1."""
     if n < 2:
         return False
     for p in _BASES:

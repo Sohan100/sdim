@@ -32,6 +32,26 @@ def _first_call_caches(monkeypatch):
     monkeypatch.setattr(sdim_program, "_FIRST_CALL_CACHE_MIN_PLAN_BYTES", 0)
 
 
+# Tests that look at the model of the reference shot's outcomes itself.
+_MODEL_TESTS = {"test_new_random_states_use_the_affine_reference",
+                "test_affine_reference_equals_the_reference_shot_on_random_circuits",
+                "test_model_that_mispredicts_falls_back_to_the_reference_shot",
+                "test_first_call_cache_leaves_the_random_checks_to_its_uses",
+                "test_shared_cache_makes_the_model_from_the_cached_shot"}
+
+
+def pytest_generate_tests(metafunc):
+    paths = ["model"] if metafunc.function.__name__ in _MODEL_TESTS else ["model", "replay"]
+    metafunc.parametrize("_reference_path", paths, indirect=True)
+
+
+@pytest.fixture(autouse=True)
+def _reference_path(request, monkeypatch):
+    """Where the outcomes for other states of `random` come from: the affine model, or the shot run again
+    for its records, as it ships (see Program._replayed_reference)."""
+    monkeypatch.setattr(sdim_program, "_REPLAY_REFERENCE", request.param == "replay")
+
+
 def _memory(d, rounds=3, n=4, p=0.02):
     """A repetition code memory with X-basis checks, so the reference shot has random outcomes."""
     data, anc = list(range(n)), list(range(n, 2 * n - 1))

@@ -147,7 +147,7 @@ nb::object store_sums(nb::handle store, In positions, In seen) {
         coefs.clear();
         sorted.clear();
         for (std::int64_t t = first; t < last; ++t) {
-            const std::int64_t record = view.terms[2 * t];
+            const std::int64_t record = view.terms[2 * t] + seen.data()[k];      // a lookback
             if (record < 0 || record >= seen.data()[k]) return nb::none();
             records.push_back(record);
             sorted.push_back(record);

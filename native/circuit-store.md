@@ -15,7 +15,7 @@ them through `native/src/circuit_store.hpp`. They are private and may change bet
 | `head` | int32 | index into `heads` | 0 |
 | `end` | int64 | end of the call's entries in `qudits` and `targets` | the end of the row before |
 | `param` | int64 | slot in `params`, -1 for a call without parameters, or `-2 - t` for block `t` of `terms` | the number of repetitions |
-| `kind` | int32 | 1 if it has qudits, 2 if it has targets, 4 for an odd row, 16 for terms whose lookbacks come out as absolute record numbers, 32 where each operation gets a params dict of its own | 8 if its rounds share their instructions, else 0 |
+| `kind` | int32 | 1 if it has qudits, 2 if it has targets, 4 for an odd row, 16 for terms that are lookbacks, 32 where each operation gets a params dict of its own | 8 if its rounds share their instructions, else 0 |
 | `body` | int32 | 0 | the number of rows in its body, nested loops included |
 
 The entries of a row start at the `end` of the row before it.
@@ -37,10 +37,9 @@ The compile passes read one empty dict, `sdim.circuit._EMPTY`, for all calls wit
 `terms` and `term_ends` are `bytearray`s of int64 that hold sums of measurement records as numbers.
 `terms` is a list of pairs, a record and its coefficient, and block `t` ends at pair `term_ends[t]`. In a
 block the records increase and the coefficients are in [1, q), so a sum that cancels has no pair. A
-record of 0 or more is an absolute number. A negative one counts back from the row, and only a row in a
-loop has one. The head of such a call has one fixed value per parameter name, with None in the place of
+record is negative and counts back from the row. The head of such a call has one fixed value per parameter name, with None in the place of
 the value that the terms give. That value is the text of the sum for the name `expr`, such as
-`rec[3] + 2*rec[7]`, or `0` for an empty sum. For any other name it is the number of the one record. The
+`rec[-7] + 2*rec[-3]`, or `0` for an empty sum. For any other name it is the number of the one record. The
 text is made when code asks for the call's params. Calls made with `add_gate` keep the text they were
 given.
 
@@ -70,9 +69,9 @@ The arrays with the loops stay in `short` when they are written out. Code that r
 written-out rows and never sees a loop. `runs_gate()` looks for gate ids without writing anything out,
 which is all that `Program(circuit)` does.
 
-Writing a loop out gives each round its own block of terms, with the absolute number of every record.
-The gates M and M_X leave one record per qudit, and no other gate leaves one. RESET leaves none, also
-when it is called MR. A lookback past the first record is a ValueError.
+All rounds of a loop written out share the block of terms of a row, since its lookbacks count from where the
+round stands. The gates M and M_X leave one record per qudit, and no other gate leaves one. RESET leaves none,
+also when it is called MR. A lookback past the first record is a ValueError.
 
 The Stim reader makes a loop for each `REPEAT` block.
 
@@ -98,33 +97,16 @@ code writes the loops out, the next call makes the cache again.
 
 `c * n`, `a + b`, `a += b`, `c *= n` and `c.copy()` hold the instruction objects of the circuits they are
 made of. While no list has been made, they join the arrays and not the lists.
-`c.copy()` and small products of circuits of a few operations are made as lists all the same, since that takes less
-time (`_SMALL_CALLS` in `sdim/circuit.py`). `a + b` does so only without the extension. Without the extension `a += b` joins arrays only where one of the two holds a loop.
+Circuits of a few operations are joined as lists all the same, since that takes less time (`_SMALL_CALLS` in
+`sdim/circuit.py`). Without the extension `a += b` joins arrays only where one of the two holds a loop.
 
 - `share()` puts the calls that the store has so far in a `_Shared`, which the store and every circuit
   joined from it point to. Its calls never change. The C++ `circuit_again` gives it the arrays alone, and
   `_Shared.store` makes a store of them when it is first asked for.
-- `c.copy()` and most sums copy the arrays of the first circuit whole (`start_with`), since most programs read or
-  change the new circuit next. Three joins copy no calls until something reads the new circuit:
-  - a sum whose first circuit is itself a sum that nobody has changed (`grown` still is the length of its
-    `rows`). This keeps a loop of `c = c + p` linear.
-  - `c * n` for a circuit of more than 4,096 rows, or of several nodes and more than 512 rows.
-  - a copy of a circuit that nothing has read yet.
-- Such a store has only `later`, what it is made of: a frozen copy of the first circuit (or its nodes, if they are
-  few), how often it runs, and a list of the pieces behind it, which the sums that go on from it share. The other
-  slots are not set. `__getattr__`, and `check_store` in C++, call `_fill` when something asks for one of them. It
-  takes the arrays of the frozen copy themselves if no other store needs them, else copies, and joins the
-  pieces with `store_join_items`.
-- As the list of pieces is shared, a circuit that is kept and that nothing reads also keeps the pieces that
-  longer sums made from it have added. Reading it once lets go of them.
-- Code that reads `circuit.__dict__["operations"]` need not know of `later`. A C++ function that takes a store has to
-  call `check_store(store)` before `StoreView::read`, which refuses a store whose slots are not set with a TypeError.
-  `periods_maybe` in `periods.cpp` and `read_store` in `frame_forward.cpp` need that line,
-  `check_store(store);`, as their first when they are merged with this.
+- `a + b` and `c.copy()` copy the arrays of the first circuit whole (`start_with`), so they take time in proportion to
+  its calls. Only `a += b` takes time in proportion to `b`.
 - A join that runs out of memory leaves the calls as they were. What can fail comes first, and `store_cut`
-  takes out what was appended without a use of the allocator. With three or more failures in a row a
-  join can be complete, or without the extension partly done, and still raise `MemoryError`. The lock of a circuit
-  can then also stay held, and other threads that use the circuit wait.
+  takes out what was appended without a use of the allocator.
 - A join looks up each head of the new calls in a hash table that the store keeps (`_head_table`, and in
   Python `_known_heads`), so it takes as long with many heads as with few. Two heads are one only if they
   hold the same gate table object, since an instruction shows the gate table of the circuit it was added to.
@@ -140,10 +122,11 @@ time (`_SMALL_CALLS` in `sdim/circuit.py`). `a + b` does so only without the ext
   that shares it, and those circuits are read through `Circuit.operations`.
   `operations_of`, `sdim._backend.compile_operations` and `sdim.program._open_store` check it. Code that
   takes the store from a circuit itself has to check it too.
-- The numbers in a text do not move when another circuit is put in front, as they never have. So in a
-  loop with `kind` bit 8 a lookback counts from the first record of the round, and the nearest such
-  loop around a row is the one that counts. A joined store wraps the rows of a text with loops in one with
-  1 repetition where records can come before them.
+- A lookback counts back from its row wherever that stands, so it means the same record of its own circuit when
+  another one is put in front. It may not reach further back than the start of the text it is from. So in a
+  loop with `kind` bit 8 the check counts from the first record of the round, and the nearest such loop
+  around a row is the one that counts. A joined store wraps the rows of a text with loops in one with 1
+  repetition where records can come before them.
 - Rows of one shared call can have one slot of `params` in common, also where it holds a dict.
 
 ## Rules for code that appends or reads

@@ -141,3 +141,32 @@ def test_direct_walk_stops_at_bin_log_error(monkeypatch):
     with pytest.raises(ArithmeticError, match=r"bin 0\.5"):
         dem_chain.ChainWalk.of_model(model)
     assert not dem._LOG_KEEP_CACHE
+
+
+@dem_chain_only
+@pytest.mark.parametrize("q", [2, 3, 65537])
+def test_every_kernel_draws_the_rows_of_the_baseline_kernel(monkeypatch, q):
+    """
+    Rows and fired lists are those of the scalar kernel, on every kernel that this machine runs and on
+    the one picked for a CPU with AVX2 that hides LZCNT, BMI1 or BMI2.
+    """
+    from tests.test_native import _x86_words
+    if _backend._native_chain() is None:
+        pytest.skip("no native chain walk")
+    from sdim import _native
+    dem = _random_model(q, 7)
+
+    def rows(isa):
+        monkeypatch.setattr(_backend, "native_isa", lambda: isa)
+        det, obs = dem.compile_sampler(11).sample(3000)
+        fired = dem.compile_sampler(11).sample(700, return_fired=True)
+        return [det, obs, *fired[:2], *fired[2]]
+
+    want = rows("scalar")
+    assert want[0].any() and len(want[5])
+    hiding = {_native.chain_kernel_from_cpuid(isa, *_x86_words(drop={feature}))
+              for feature in ("lzcnt", "bmi1", "bmi2") for isa in ("avx2", "avx512")}
+    assert hiding == {"scalar"}
+    for isa in sorted(hiding | set(_backend.native_supported_isas())):
+        for a, b in zip(rows(isa), want):
+            np.testing.assert_array_equal(a, b, err_msg=isa)

@@ -81,4 +81,4 @@ def test_a_refused_call_appends_nothing(records, ends, coefs, before):
         store._append_sums(head_of(circuit), *(np.array(x, dtype=np.int64) for x in (records, ends, coefs)), 3, before)
     assert len(store) == held
     store._append_sums(head_of(circuit), [-1, -4], [1, 1, 2], [2, 1], 3, 4)
-    assert [op.params["expr"] for op in circuit.operations[4:]] == ["2*rec[3]", "0", "rec[0]"]
+    assert [op.params["expr"] for op in circuit.operations[4:]] == ["2*rec[-1]", "0", "rec[-4]"]

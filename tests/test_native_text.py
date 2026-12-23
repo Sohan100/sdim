@@ -3,6 +3,8 @@ The native writers of DEM text and Stim circuit text give the bytes of the Pytho
 same errors for what the loops refuse.
 """
 import random
+import subprocess
+import sys
 
 import numpy as np
 import pytest
@@ -227,3 +229,54 @@ def test_stim_text_refuses_other_dimensions_and_gates():
     c.add_gate("H", 0)
     c.operations[-1].name = "H_NOT_A_GATE"
     assert _same(lambda: to_stim(c))[0] == "raised"
+
+
+def test_no_text_of_columns_with_fewer_than_no_detectors():
+    # Python refuses such a model first. The number of an observable would not fit in 64 bits.
+    dem = DetectorErrorModel.from_circuit(_random_circuit(3, 1))
+    store = dem.__dict__["mechanisms"]
+    assert type(store).__name__ == "ModelStore"
+    assert store.text(dem.num_detectors) is not None
+    for number in (-1, -(1 << 63)):
+        assert store.text(number) is None
+
+
+_FAILED_ALLOCATIONS = """
+import _testcapi
+import sys
+from sdim import Circuit, _backend
+from sdim.dem import ErrorMechanism
+from sdim.stim_io import _native_gates
+
+native = _backend._native()
+c = Circuit(2, 2)
+c.add_gate("H", 0)
+c.add_gate("CNOT", 0, 1)
+mechanisms, gates = [ErrorMechanism(0.25, [{0: 1, 3: 1}], "a@1")], _native_gates()
+operations = list(c.operations)
+for write in (lambda: native.dem_text(mechanisms, 2, {}, ErrorMechanism),
+              lambda: native.stim_text(operations, 2, gates, [], [])):
+    want = write()
+    assert want
+    refused = 0
+    for number in range(60):
+        got = None
+        _testcapi.set_nomemory(number, number + 1)
+        try:
+            got = write()
+        except MemoryError:
+            refused += 1
+        finally:
+            _testcapi.remove_mem_hooks()
+        assert got is None or got == want
+        assert write() == want
+    assert refused
+print("done")
+"""
+
+
+def test_a_failed_allocation_does_not_end_the_process():
+    # Every allocation of the two writers fails once. In a new process, which a null name would end.
+    pytest.importorskip("_testcapi")
+    done = subprocess.run([sys.executable, "-P", "-c", _FAILED_ALLOCATIONS], capture_output=True, text=True)
+    assert (done.returncode, done.stdout.strip()) == (0, "done"), done.stderr

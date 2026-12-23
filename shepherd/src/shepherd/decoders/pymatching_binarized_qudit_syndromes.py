@@ -89,7 +89,8 @@ except ImportError as e:
 
 from sdim.dem import _merge_pair, _mod_inverse, merge_subgroup_probabilities
 
-from shepherd.decoder import CompiledDecoder, Decoder
+from shepherd.decoder import CompiledDecoder, Decoder, _reduce_uint64, checked_sparse_rows
+from shepherd.decoders import _threads
 from shepherd.decoders._jit import _kernel, jit_enabled
 from shepherd.decoders.edges import AUTO_MAX_LINES_PER_MECHANISM, check_edges, edge_model, has_tables
 from shepherd.decoders.edges import resolve_edges, resolved_settings
@@ -412,7 +413,8 @@ class CompiledMatchingDecoder(CompiledDecoder):
         buffer = None
         start = 0
         while start < shots:
-            certified = self._batch and self._certifies(shots - start, start == 0)
+            # Only the dense certificates interpret detector bytes as little-endian words.
+            certified = self._batch and np.little_endian and self._certifies(shots - start, start == 0)
             size = wide if certified else self._block_shots(step, shots - start)
             stop = start + size
             block = detections[start:stop]
@@ -441,6 +443,112 @@ class CompiledMatchingDecoder(CompiledDecoder):
                 residuals = _residuals(detections[at:min(at + step, stop)], self.dimension)
                 self._match_and_lift(residuals, out[at:min(at + step, stop)], self.matching_passes)
         return out
+
+    # The native dense sampler is faster than sample_sparse on the matching
+    # grid. A caller that already has sparse rows can use them directly.
+    prefers_dense_samples = True
+
+    def decode_shots_sparse(self, shot_ptr: np.ndarray, detectors: np.ndarray,
+                            values: np.ndarray) -> np.ndarray:
+        """Predict observable shifts from the three arrays of a SparseDetectors batch.
+
+        Use `decoder.decode_shots_sparse(*rows)` for the rows from `sample_sparse`.
+        Detector indices must be strictly increasing within each shot. Values
+        are reduced mod q. At q = 2, graphs eligible for batch matching use
+        only the event lists and bit-packed rows. Other graphs need the
+        ordinary lift, so they expand one bounded block at a time.
+        """
+        ptr, idx, val = checked_sparse_rows(shot_ptr, detectors, values, self.num_detectors, self.dimension)
+        shots = len(ptr) - 1
+        out = np.zeros((shots, self.num_observables), dtype=np.int64)
+        if not shots or not self._num_nodes or not self.num_observables or not len(idx):
+            return out
+        if not self._batch:
+            from sdim.dem import SparseDetectors
+            step = max(1, _BLOCK_ENTRIES // self.num_detectors)
+            for start in range(0, shots, step):
+                stop = min(start + step, shots)
+                lo, hi = ptr[start], ptr[stop]
+                rows = SparseDetectors(ptr[start:stop + 1] - lo, idx[lo:hi], val[lo:hi])
+                out[start:stop] = self.decode_shots(rows.to_dense(self.num_detectors))
+            return out
+
+        # Keep exactly the events _fired_mod2 would set. A prefix sum
+        # remaps the offsets, including consecutive empty shots.
+        n = self._num_nodes
+        keep = (val & 1).astype(bool)
+        if n < self.num_detectors:
+            keep &= idx < n
+        if not self._matchable.all():
+            keep[keep] = self._matchable[idx[keep]]
+        if not keep.all():
+            counts = np.empty(len(keep) + 1, dtype=np.int64)
+            counts[0] = 0
+            np.cumsum(keep, out=counts[1:])
+            ptr = counts[ptr]
+            idx = idx[keep]
+
+        width = (n + 7) // 8
+        step = max(1, _BLOCK_ENTRIES // width)
+        match = getattr(_sdim_native(), "decode_match_sparse", None)
+        for start in range(0, shots, step):
+            stop = min(start + step, shots)
+            lo, hi = ptr[start], ptr[stop]
+            if lo == hi:
+                continue
+            offsets = ptr[start:stop + 1] - lo
+            events = idx[lo:hi]
+            target = out[start:stop]
+            use_solver = match is not None and self._certifies(shots - start, start == 0) and self._near is not None
+            began = time.perf_counter()
+            if use_solver:
+                packed = np.empty((len(target), width), dtype=np.uint8)
+                rest = np.empty(len(target), dtype=np.int64)
+                left = match(self._near, offsets, events, packed, target, rest)
+                self._certified[2] = left / len(target)
+                if left:
+                    target[rest[:left]] = self._predict_packed(packed[:left])
+            else:
+                packed = np.zeros((len(target), width), dtype=np.uint8)
+                shot = np.repeat(np.arange(len(target)), np.diff(offsets))
+                np.bitwise_or.at(packed, (shot, events >> 3), (1 << (events & 7)).astype(np.uint8))
+                target[:] = self._predict_packed(packed)
+            if match is not None:
+                self._timed(use_solver, began, len(target), start == 0 or len(target) == step)
+        return out
+
+    def _decode_shots_threads(self, detections: np.ndarray, threads: int) -> np.ndarray:
+        """
+        `decode_shots` on up to `threads` threads, with the same predictions (see `_threads`).
+        At q above 2 "pymatching" stays on one thread, whatever `threads` is.
+        """
+        if (type(detections) is np.ndarray and detections.ndim == 2 and len(detections) < _threads.FEWEST_SHOTS
+                and type(threads) is int and threads > 0):
+            return self.decode_shots(detections)
+        return _threads.decode_matching(self, detections, _threads.check_threads(threads))
+
+    def _decode_shots_sparse_threads(self, shot_ptr, detectors, values, threads: int) -> np.ndarray:
+        """
+        `decode_shots_sparse` on up to `threads` threads, with the same predictions. At q above 2
+        "pymatching" stays on one thread.
+        """
+        return _threads.decode_matching_sparse(self, shot_ptr, detectors, values,
+                                               _threads.check_threads(threads))
+
+    def _predict_packed(self, packed):
+        """Use the original graph for ties. Isolate an unmatchable shot on refusal."""
+        try:
+            return self._matching.decode_batch(packed, bit_packed_shots=True)[:, :self.num_observables]
+        except ValueError:
+            # Odd parity in a component without a boundary predicts no shift.
+            predictions = np.zeros((len(packed), self.num_observables), dtype=np.int64)
+            for i, row in enumerate(packed):
+                try:
+                    result = self._matching.decode_batch(row[None, :], bit_packed_shots=True)
+                    predictions[i] = result[0, :self.num_observables]
+                except ValueError:
+                    pass
+            return predictions
 
     def _decode_batch(self, fired: np.ndarray, out: np.ndarray) -> bool:
         """
@@ -666,6 +774,10 @@ class CompiledMatchingDecoder(CompiledDecoder):
         if (block.dtype.itemsize == 1 and block.dtype.kind in "biu" and block.flags.c_contiguous
                 and block.shape[1] % 8 == 0 and block.shape[1] >= 8 * width):
             src = block.view(np.uint64)
+            if not src.flags.aligned:
+                # Reuse the aligned scratch space even for a contiguous byte slice.
+                raw[:shots] = src[:, :width]
+                src = raw[:shots]
         elif block.dtype.itemsize == 1 and block.dtype.kind in "biu":
             # Bit 0 of each byte is x mod 2 for 1-byte integers and booleans; the bytes past the
             # last node are left as they are, and `keep` clears them.
@@ -852,16 +964,20 @@ def _check_shape(detections: np.ndarray, num_detectors: int) -> None:
 
 def _residuals(block, d: int) -> np.ndarray:
     """
-    `np.asarray(block, dtype=np.int64) % d` as a new C-contiguous array, the same values.
+    The detector values modulo d as a new C-contiguous int64 array.
 
     A sampler returns values in [0, q) already, so for an integer or boolean array the mod, one
     division per entry, runs only when some value is outside [0, q). A boolean or unsigned array
     of at most 32 bits converts to int64 exactly, so its own max tells, which reads a quarter of
     the bytes of the copy or less. Other integer arrays are checked by a min and a max over the
-    copy. Anything else (a list, a float array) goes through the expression itself.
+    copy, except that uint64 must be reduced before casting. Lists and floats convert to
+    int64 before reduction.
     """
     if not (isinstance(block, np.ndarray) and block.dtype.kind in "biu"):
         return np.ascontiguousarray(np.asarray(block, dtype=np.int64) % d)
+    reduced = _reduce_uint64(block, d)
+    if reduced is not block:
+        return reduced
     exact = block.dtype.kind == "b" or (block.dtype.kind == "u" and block.dtype.itemsize <= 4)
     reduce = exact and block.size > 0 and int(block.max()) >= d
     residuals = np.array(block, dtype=np.int64, order="C")

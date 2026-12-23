@@ -4,6 +4,7 @@ import math
 import operator
 import numpy as np
 import random
+from sdim import _backend
 from ._draws import measurement_outcome as measurement_outcome_draw
 from dataclasses import dataclass
 from typing import Optional
@@ -36,7 +37,8 @@ def _reduced_copy(tableau, memo):
 _H, _H_INV, _P, _P_INV, _CNOT, _CNOT_INV, _PAULI, _MULTIPLY = range(8)
 
 
-@dataclass
+# eq=False keeps Tableau.__eq__, since the one that @dataclass makes fails on arrays.
+@dataclass(eq=False)
 class ExtendedTableau(Tableau):
     """
     Represents an extended stabilizer tableau for quantum circuit simulation.
@@ -830,6 +832,11 @@ def default_extended_tableau(n: int, d: int):
 _OWN_COPY = ExtendedTableau.__copy__
 _OWN_DEEPCOPY = ExtendedTableau.__deepcopy__
 _OWN_GETSTATE = ExtendedTableau.__getstate__
+# What plain_copies checks, for sdim._native.attributes_are.
+_PLAIN_ATTRIBUTES = ((ExtendedTableau, "__copy__", _OWN_COPY), (ExtendedTableau, "__deepcopy__", _OWN_DEEPCOPY),
+                     (ExtendedTableau, "__getstate__", _OWN_GETSTATE),
+                     (ExtendedTableau, "__reduce_ex__", object.__reduce_ex__),
+                     (ExtendedTableau, "__reduce__", object.__reduce__))
 
 
 def plain_copies() -> bool:
@@ -839,6 +846,10 @@ def plain_copies() -> bool:
     __setstate__. Only then may a copy be made without them, or left out (a PendingIdentity).
     """
     cls = ExtendedTableau
+    native = _backend._native()
+    if native is not None:
+        return (copyreg.dispatch_table.get(cls) is None and native.attributes_are(_PLAIN_ATTRIBUTES)
+                and getattr(cls, "__setstate__", None) is None)
     return (copyreg.dispatch_table.get(cls) is None and cls.__copy__ is _OWN_COPY
             and cls.__deepcopy__ is _OWN_DEEPCOPY and cls.__getstate__ is _OWN_GETSTATE
             and cls.__reduce_ex__ is object.__reduce_ex__ and cls.__reduce__ is object.__reduce__

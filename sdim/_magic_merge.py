@@ -472,6 +472,20 @@ def _runs(rnd: _Round, block: bool):
     return runs, blocked
 
 
+def _with_frame(rnd: _Round, d: int, frame: dict) -> _Round:
+    """
+    The round with one input frame as a fault at the ports, for the axes that it does not commute with.
+
+    `frame` holds its nonzero coefficients by (noise gate, kind). The ports follow each other with no op
+    between them, so the frame is one fault at one position.
+    """
+    last_op, last_gate = rnd.last_noise_op.copy(), rnd.last_noise_gate.copy()
+    for axis, entries in rnd.port_entries.items():
+        if sum(v * frame.get((k, kind), 0) for _, k, kind, v in entries) % d and entries[0][0] > last_op[axis]:
+            last_op[axis], last_gate[axis] = entries[0][:2]
+    return rnd._replace(last_noise_op=last_op, last_noise_gate=last_gate)
+
+
 def _t_parents(gid, qa) -> list:
     """The previous T gate of the same qudit since its last RESET, per T gate (section 15.1)."""
     last: dict = {}
@@ -503,7 +517,8 @@ def _needed(rnd: _Round, runs: list) -> set:
     return chosen
 
 
-def _merge_once(ops, t_lists, noise, sites, d, n_qudits, block, open_ports=False, once=False, across=frozenset()):
+def _merge_once(ops, t_lists, noise, sites, d, n_qudits, block, open_ports=False, once=False, across=frozenset(),
+                frame=None):
     """
     The rounds of the pass on one op list. Returns the new op list, the axis lists and the report.
 
@@ -511,8 +526,12 @@ def _merge_once(ops, t_lists, noise, sites, d, n_qudits, block, open_ports=False
     such merge, as (instructions of the two gates, their names, {(port instruction, kind): value}):
     a frame commutes with the merged axis when its coefficients times these values add up to 0 mod q.
     With `once` there is one round, and it merges only the runs that `_needed` chooses and those with
-    a gate at the instructions `across`.
+    a gate at the instructions `across`. With a `frame`, {(port instruction, kind): coefficient}, gates merge
+    across the ports only where that frame commutes with their axis.
     """
+    if frame:
+        frame = {(k, kind): frame[index, kind] for k, (index, _, _) in enumerate(noise) for kind in (0, 1)
+                 if (index, kind) in frame}
     gid, qa, qb, mul_a, mul_inv, instruction = ops
     t_qudit, t_sign, t_instr, t_source = (list(x) for x in t_lists)
     noise = list(noise)
@@ -526,6 +545,8 @@ def _merge_once(ops, t_lists, noise, sites, d, n_qudits, block, open_ports=False
         if not rnd.any_anti and not once:
             commutes = True
             break
+        if frame:
+            rnd = _with_frame(rnd, d, frame)
         runs, blocked = _runs(rnd, block)
         # The links blocked in the last round are the ones between the gates that are left.
         blocked_links = [(int(t_instr[i]), int(t_instr[j]), int(noise[k][0]) if k >= 0 else -1,
@@ -587,7 +608,7 @@ def _merge_once(ops, t_lists, noise, sites, d, n_qudits, block, open_ports=False
             tuple(checks))
 
 
-def _merge_across_ports(done, sites, d, n_qudits, across):
+def _merge_across_ports(done, sites, d, n_qudits, across, frame):
     """
     Goes on from the result of `_merge_once` with merges across the input ports, and as few of them
     as it can, since each one refuses frames: those that the axes need to commute, and those of the
@@ -595,7 +616,8 @@ def _merge_across_ports(done, sites, d, n_qudits, across):
     """
     folded, checks = done[3], ()
     while across or not done[4]:
-        step = _merge_once(*done[:3], sites, d, n_qudits, block=True, open_ports=True, once=True, across=across)
+        step = _merge_once(*done[:3], sites, d, n_qudits, block=True, open_ports=True, once=True, across=across,
+                           frame=frame)
         if not step[3]:
             if done[4]:
                 break
@@ -607,7 +629,7 @@ def _merge_across_ports(done, sites, d, n_qudits, across):
 
 
 def merge(circuit, gid, qa, qb, mul_a, mul_inv, instruction, t_qudit, t_sign, t_instr, t_source, noise, d: int,
-          n_qudits: int, fires=frozenset(), across=frozenset()) -> Merged:
+          n_qudits: int, fires=frozenset(), across=frozenset(), frame=None) -> Merged:
     """
     Merges the runs of T gates about one axis whose net weight is Clifford, until the axes commute.
 
@@ -624,6 +646,9 @@ def merge(circuit, gid, qa, qb, mul_a, mul_inv, instruction, t_qudit, t_sign, t_
             across a port only if the axes do not commute otherwise, and the report then holds the
             condition on a frame of each such merge.
         across: Instruction indices of T gates that merge across a port also when the axes commute.
+        frame (optional): One input frame, {(port instruction, kind): coefficient} with kind 0 for X and 1
+            for Z. Gates then merge across a port only where this frame commutes with their axis, so the
+            conditions of the report hold for it.
 
     Returns:
         Merged: The new op list and axis lists, the chain parents, the noise list with its new
@@ -634,8 +659,8 @@ def merge(circuit, gid, qa, qb, mul_a, mul_inv, instruction, t_qudit, t_sign, t_
     lists = (t_qudit, t_sign, t_instr, t_source)
     done = _merge_once(ops, lists, noise, sites, d, n_qudits, block=True)
     if fires and (across or not done[4]):
-        done = _merge_across_ports(done, sites, d, n_qudits, across) or \
-            _merge_once(ops, lists, noise, sites, d, n_qudits, block=True, open_ports=True)
+        done = _merge_across_ports(done, sites, d, n_qudits, across, frame) or \
+            _merge_once(ops, lists, noise, sites, d, n_qudits, block=True, open_ports=True, frame=frame)
     new_ops, t_lists, new_noise, folded, commutes, links, checks = done
     without = None
     if not commutes and links:

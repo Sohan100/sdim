@@ -1,0 +1,330 @@
+// Shots of a circuit from its records as affine forms of uniform symbols (symbol_run.cpp): a block of shots
+// draws the symbols, and each record is a sum of a few of them.  sdim/_symbol_run.py has the numba twin.
+//
+// Shots run in blocks of kShots.  Block k has eight interleaved xoshiro256++ generators seeded from
+// (seed, k), as in phase_space.cpp, and always draws all of its shots.  So shot s depends on the seed and s only.
+// At q = 2 a row of symbols is a bit per shot, otherwise an integer per shot.
+#include "frame_events_shared.hpp"
+
+#include <nanobind/nanobind.h>
+#include <nanobind/ndarray.h>
+
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <memory>
+#include <stdexcept>
+#include <type_traits>
+#include <vector>
+
+namespace nb = nanobind;
+
+namespace sdim_native {
+namespace {
+
+using I64 = std::int64_t;
+using U64 = std::uint64_t;
+using U32 = std::uint32_t;
+using U8 = std::uint8_t;
+
+constexpr I64 kShots = 512;
+constexpr I64 kWords = kShots / 64;
+
+struct ShotJob {
+    U32 q;
+    U64 seed;
+    I64 first, last, records, symbols;
+    const I64* constant;
+    const I64* start;
+    const std::int32_t* symbol;
+    const I64* coef;
+    U8* out;
+    I64 stride;             // bytes from shot to shot
+    bool packed;            // at q = 2, eight records per byte, the first in the lowest bit
+};
+
+struct Generators {
+    U64 s[4][8];
+    U64 buffer[8];
+    int used = 8;
+
+    static U64 mix(U64 x) {
+        x += 0x9E3779B97F4A7C15ull;
+        x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ull;
+        x = (x ^ (x >> 27)) * 0x94D049BB133111EBull;
+        return x ^ (x >> 31);
+    }
+    Generators(U64 seed, I64 block) {
+        // phase_space.cpp seeds its noise generator with the four words before these.
+        U64 x = mix(mix(seed) + static_cast<U64>(block)) + 4 * 0x9E3779B97F4A7C15ull;
+        for (int j = 0; j < 8; ++j)
+            for (int i = 0; i < 4; ++i) {
+                s[i][j] = mix(x);
+                x += 0x9E3779B97F4A7C15ull;
+            }
+    }
+    SDIM_FE_INLINE void step(U64* out) {
+        for (int j = 0; j < 8; ++j) {
+            const U64 r = s[0][j] + s[3][j];
+            out[j] = ((r << 23) | (r >> 41)) + s[0][j];
+            const U64 t = s[1][j] << 17;
+            s[2][j] ^= s[0][j];
+            s[3][j] ^= s[1][j];
+            s[1][j] ^= s[2][j];
+            s[0][j] ^= s[3][j];
+            s[2][j] ^= t;
+            s[3][j] = (s[3][j] << 45) | (s[3][j] >> 19);
+        }
+    }
+    SDIM_FE_INLINE U64 word() {
+        if (used == 8) {
+            step(buffer);
+            used = 0;
+        }
+        return buffer[used++];
+    }
+};
+
+// --------------------------------------------------------------------------------------------
+// q = 2
+
+// The 64 x 64 bits of rows k * stride, transposed.
+SDIM_FE_INLINE void transpose(U64* rows) {
+    U64 m = 0x00000000FFFFFFFFull;
+    for (int j = 32; j != 0; j >>= 1, m ^= m << j)
+        for (int k = 0; k < 64; k += 2 * j)
+            for (int i = k; i < k + j; ++i)
+                for (I64 w = 0; w < kWords; ++w) {
+                    U64 &a = rows[kWords * i + w], &b = rows[kWords * (i + j) + w];
+                    const U64 t = ((a >> j) ^ b) & m;
+                    a ^= t << j;
+                    b ^= t;
+                }
+}
+
+struct SpreadTable {
+    U64 byte[256];
+    constexpr SpreadTable() : byte() {
+        for (int v = 0; v < 256; ++v)
+            for (int j = 0; j < 8; ++j)
+                if (v >> j & 1) byte[v] |= U64{1} << (8 * j);
+    }
+};
+constexpr SpreadTable kSpread;
+
+// Tiles of 64 records that are written at once, a cache line of bits per shot.
+constexpr I64 kGroup = 8;
+
+void bits_block(const ShotJob& J, I64 block, U64* symbols, U64* tiles) {
+    Generators draw(J.seed, block);
+    for (I64 s = 0; s < J.symbols; ++s) draw.step(symbols + kWords * s);
+    const I64 from = std::max(J.first, block * kShots) - block * kShots;
+    const I64 to = std::min(J.last, (block + 1) * kShots) - block * kShots;
+    for (I64 begin = 0; begin < J.records; begin += 64 * kGroup) {
+        const I64 count = std::min<I64>(64 * kGroup, J.records - begin);
+        for (I64 r = 0; r < count; ++r) {
+            const I64 record = begin + r;
+            U64 sum[kWords];
+            const U64 constant = U64{0} - static_cast<U64>(J.constant[record]);
+            for (I64 w = 0; w < kWords; ++w) sum[w] = constant;
+            for (I64 k = J.start[record]; k < J.start[record + 1]; ++k) {
+                const U64* symbol = symbols + kWords * J.symbol[k];
+                for (I64 w = 0; w < kWords; ++w) sum[w] ^= symbol[w];
+            }
+            std::memcpy(tiles + kWords * r, sum, sizeof sum);
+        }
+        const I64 used = (count + 63) / 64;
+        std::memset(tiles + kWords * count, 0, static_cast<std::size_t>(8 * kWords * (64 * used - count)));
+        for (I64 t = 0; t < used; ++t) transpose(tiles + 64 * kWords * t);
+        const I64 whole = count / 8;
+        for (I64 s = from; s < to; ++s) {
+            const U64* at = tiles + kWords * (s & 63) + (s >> 6);
+            U64 row[kGroup];
+            for (I64 t = 0; t < used; ++t) row[t] = at[64 * kWords * t];
+            U8* out = J.out + (block * kShots + s - J.first) * J.stride;
+            if (J.packed) {
+                out += begin / 8;
+                if (count == 64 * kGroup)
+                    std::memcpy(out, row, sizeof row);
+                else
+                    for (I64 b = 0; b < (count + 7) / 8; ++b) out[b] = static_cast<U8>(row[b >> 3] >> (8 * (b & 7)));
+                continue;
+            }
+            out += begin;
+            for (I64 b = 0; b < whole; ++b)
+                std::memcpy(out + 8 * b, &kSpread.byte[row[b >> 3] >> (8 * (b & 7)) & 255], 8);
+            for (I64 r = 8 * whole; r < count; ++r) out[r] = static_cast<U8>(row[r >> 6] >> (r & 63) & 1);
+        }
+    }
+}
+
+// --------------------------------------------------------------------------------------------
+// q > 2
+
+template <class T>
+struct Residues {
+    using Wide = std::conditional_t<sizeof(T) == 1, std::uint16_t, std::conditional_t<sizeof(T) == 2, U32, U64>>;
+    static constexpr int kBits = 8 * sizeof(T);
+    T q;
+
+    // t mod q for t < 2 q: t - q wraps around to more than t when t < q.
+    SDIM_FE_INLINE T reduce(T t) const { return std::min<T>(t, static_cast<T>(t - q)); }
+
+    SDIM_FE_INLINE void add(T* __restrict d, const T* __restrict s, U32 c) const {
+        if (c == 1) {
+            for (I64 i = 0; i < kShots; ++i) d[i] = reduce(static_cast<T>(d[i] + s[i]));
+        } else if (c == q - U32{1}) {
+            for (I64 i = 0; i < kShots; ++i) d[i] = reduce(static_cast<T>(d[i] + q - s[i]));
+        } else {
+            // c s mod q from the quotient ratio s / 2^kBits, which is at most 1 too small.
+            const T ratio = static_cast<T>((U64{c} << kBits) / q), by = static_cast<T>(c);
+            for (I64 i = 0; i < kShots; ++i) {
+                const T k = static_cast<T>(static_cast<Wide>(static_cast<Wide>(ratio) * s[i]) >> kBits);
+                const T product = static_cast<T>(static_cast<Wide>(by) * s[i] - static_cast<Wide>(k) * q);
+                d[i] = reduce(static_cast<T>(d[i] + reduce(product)));
+            }
+        }
+    }
+
+    // Lemire's method: entries 2 i and 2 i + 1 from the low and high half of word i, then a new word for each
+    // rejected entry in turn, until one is accepted.
+    SDIM_FE_INLINE void draw(Generators& from, T* row) const {
+        const U32 threshold = static_cast<U32>((U64{1} << 32) % q);
+        U64 words[kShots / 2];
+        if (from.used == 8)
+            for (I64 i = 0; i < kShots / 2; i += 8) from.step(words + i);
+        else
+            for (U64& w : words) w = from.word();
+        U32 rejected = 0;
+        U32 half[kShots], low[kShots];
+        for (I64 i = 0; i < kShots / 2; ++i) {
+            const U64 a = (words[i] & 0xFFFFFFFFu) * q, b = (words[i] >> 32) * q;
+            half[2 * i] = static_cast<U32>(a >> 32);
+            half[2 * i + 1] = static_cast<U32>(b >> 32);
+            low[2 * i] = static_cast<U32>(a);
+            low[2 * i + 1] = static_cast<U32>(b);
+        }
+        for (I64 i = 0; i < kShots; ++i) {
+            row[i] = static_cast<T>(half[i]);
+            rejected |= low[i] < threshold;
+        }
+        if (SDIM_FE_LIKELY(!rejected)) return;
+        for (I64 i = 0; i < kShots; ++i)
+            while (low[i] < threshold) {
+                const U64 a = (from.word() & 0xFFFFFFFFu) * q;
+                low[i] = static_cast<U32>(a);
+                row[i] = static_cast<T>(a >> 32);
+            }
+    }
+};
+
+SDIM_FE_INLINE void transpose_bytes(const U8* from, I64 stride, U64* to) {
+    for (I64 i = 0; i < 8; ++i) std::memcpy(to + i, from + stride * i, 8);
+    U64 m = 0x00000000FFFFFFFFull;
+    for (int j = 4; j != 0; j >>= 1, m ^= m << (8 * j))
+        for (int k = 0; k < 8; k += 2 * j)
+            for (int i = k; i < k + j; ++i) {
+                const U64 t = ((to[i] >> (8 * j)) ^ to[i + j]) & m;
+                to[i] ^= t << (8 * j);
+                to[i + j] ^= t;
+            }
+}
+
+constexpr I64 kTile = 64;       // records that are transposed at once
+
+template <class T>
+void ints_block(const ShotJob& J, I64 block, T* symbols, T* tile) {
+    const Residues<T> mod{static_cast<T>(J.q)};
+    Generators draw(J.seed, block);
+    for (I64 s = 0; s < J.symbols; ++s) mod.draw(draw, symbols + kShots * s);
+    const I64 from = std::max(J.first, block * kShots) - block * kShots;
+    const I64 to = std::min(J.last, (block + 1) * kShots) - block * kShots;
+    const auto row = [&](I64 s) { return reinterpret_cast<T*>(J.out + (block * kShots + s - J.first) * J.stride); };
+    for (I64 t = 0; t < J.records; t += kTile) {
+        const I64 count = std::min(kTile, J.records - t);
+        for (I64 r = 0; r < count; ++r) {
+            T* sum = tile + kShots * r;
+            std::fill_n(sum, kShots, static_cast<T>(J.constant[t + r]));
+            for (I64 k = J.start[t + r]; k < J.start[t + r + 1]; ++k)
+                mod.add(sum, symbols + kShots * J.symbol[k], static_cast<U32>(J.coef[k]));
+        }
+        I64 s = from, whole = 0;
+        if constexpr (sizeof(T) == 1) {
+            whole = count & ~I64{7};
+            for (; s + 8 <= to; s += 8)
+                for (I64 r = 0; r < whole; r += 8) {
+                    U64 square[8];
+                    transpose_bytes(tile + kShots * r + s, kShots, square);
+                    for (I64 i = 0; i < 8; ++i) std::memcpy(row(s + i) + t + r, square + i, 8);
+                }
+        }
+        for (I64 i = from; i < to; ++i) {
+            T* out = row(i) + t;
+            for (I64 r = i < s ? whole : 0; r < count; ++r) out[r] = tile[kShots * r + i];
+        }
+    }
+}
+
+// --------------------------------------------------------------------------------------------
+
+// Places for entries of T at a multiple of 64 bytes.
+template <class T>
+class Aligned {
+public:
+    explicit Aligned(I64 size) : store_(new U8[static_cast<std::size_t>(size) * sizeof(T) + 64]) {
+        const auto at = reinterpret_cast<std::uintptr_t>(store_.get());
+        data_ = reinterpret_cast<T*>(store_.get() + (64 - at % 64) % 64);
+    }
+    T* data() const { return data_; }
+
+private:
+    std::unique_ptr<U8[]> store_;
+    T* data_;
+};
+
+template <class T>
+void run_ints(const ShotJob& J) {
+    const Aligned<T> symbols(kShots * J.symbols), tile(kShots * kTile);
+    for (I64 b = J.first / kShots; b * kShots < J.last; ++b) ints_block<T>(J, b, symbols.data(), tile.data());
+}
+
+void run_shots(const ShotJob& J) {
+    if (J.q == 2) {
+        const Aligned<U64> symbols(kWords * J.symbols), tiles(64 * kWords * kGroup);
+        for (I64 b = J.first / kShots; b * kShots < J.last; ++b) bits_block(J, b, symbols.data(), tiles.data());
+    } else if (J.q < 128) {
+        run_ints<U8>(J);
+    } else if (J.q < 32768) {
+        run_ints<std::uint16_t>(J);
+    } else {
+        run_ints<U32>(J);
+    }
+}
+
+template <class T>
+using In = nb::ndarray<const T, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
+
+// Fills out with the shots first .. last.  Its rows are bytes: eight records each when packed, one record at
+// q < 128, and else two or four bytes per record.
+void symbol_shots(I64 q, U64 seed, I64 first, I64 last, I64 symbols, In<I64> constant, In<I64> start,
+                  In<std::int32_t> symbol, In<I64> coef, nb::ndarray<U8, nb::ndim<2>, nb::c_contig, nb::device::cpu> out,
+                  bool packed) {
+    const I64 records = static_cast<I64>(constant.shape(0));
+    const I64 width = packed ? (records + 7) / 8 : records * (q < 128 ? 1 : q < 32768 ? 2 : 4);
+    if (q < 2 || q >= (I64{1} << 31) || first < 0 || last < first || (packed && q != 2) ||
+        static_cast<I64>(start.shape(0)) != records + 1 || symbol.shape(0) != coef.shape(0) ||
+        static_cast<I64>(out.shape(0)) != last - first || static_cast<I64>(out.shape(1)) != width)
+        throw std::invalid_argument("the arrays do not belong together");
+    const ShotJob job{static_cast<U32>(q), seed, first, last, records, symbols, constant.data(), start.data(),
+                      symbol.data(), coef.data(), out.data(), width, packed};
+    if (records == 0) return;
+    nb::gil_scoped_release release;
+    run_shots(job);
+}
+
+}  // namespace
+
+void bind_symbol_shots(nb::module_& m) { m.def("symbol_shots", &symbol_shots); }
+
+}  // namespace sdim_native

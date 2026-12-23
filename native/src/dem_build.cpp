@@ -58,10 +58,10 @@ PyObject* interned(const char* text) {
 // The fields of an ErrorMechanism, in the order its __init__ sets them.
 PyObject** mechanism_fields() {
     static PyObject* names[4] = {nullptr};
-    if (names[0] == nullptr) {
-        const char* raw[4] = {"probability", "generators", "source", "table"};
-        for (int f = 0; f < 4; ++f) names[f] = interned(raw[f]);
-    }
+    const char* raw[4] = {"probability", "generators", "source", "table"};
+    // One by one, since a call that found no memory for a name leaves it for the next call.
+    for (int f = 0; f < 4; ++f)
+        if (names[f] == nullptr) names[f] = interned(raw[f]);
     return names;
 }
 
@@ -756,6 +756,14 @@ nb::object model_mechanisms(nb::handle cls, ConstDoubleVector probability, Const
     return out;
 }
 
+// fields[key] = made if fields[key] is `held`. No other thread runs between the look and the change, so an assignment of
+// theirs is never lost.
+void replace_held(nb::dict fields, nb::str key, nb::handle held, nb::handle made) {
+    PyObject* now = PyDict_GetItemWithError(fields.ptr(), key.ptr());
+    if (now == nullptr && PyErr_Occurred()) throw nb::python_error();
+    if (now == held.ptr() && PyDict_SetItem(fields.ptr(), key.ptr(), made.ptr()) < 0) throw nb::python_error();
+}
+
 // sdim.dem.DetectorErrorModel.merge_lines on the columns of a ModelStore: (probability, first, offset,
 // target, coefficient, pick_first, pick) of the merged model, whose mechanism i joins the sources of
 // the mechanisms pick[pick_first[i]] .. .  None for a line whose targets do not increase or whose
@@ -922,6 +930,8 @@ nb::object model_columns_of_rows(const NoiseRowInts& rows, I64Span ir_index, PyO
     return model_columns(w, count, d, merge, start, ptr, tgt, val, rows.pi.data(), w.ir.data(), rows.q0.data(),
                          rows.q1.data(), w.code.data(), std::move(names));
 }
+
+double merge_probabilities(double a, double b) { return merge_pair_exact(a, b); }
 
 nb::object mechanisms_core(nb::handle cls, nb::handle class_names, int64_t d, bool merge,
                            nb::handle codes_obj, nb::handle channels_obj, nb::handle ir_obj, nb::handle q0_obj,
@@ -1404,6 +1414,7 @@ namespace {
 }  // namespace
 
 void bind_dem_build(nb::module_& m) {
+    m.def("replace_held", &replace_held, "fields"_a, "key"_a, "held"_a, "made"_a);
     m.def("model_mechanisms", &model_mechanisms, "cls"_a, "probability"_a.noconvert(), "first"_a.noconvert(),
           "offset"_a.noconvert(), "target"_a.noconvert(), "coefficient"_a.noconvert(), "source_first"_a.noconvert(),
           "source_rows"_a.noconvert(), "names"_a.none(), "pick_first"_a.noconvert().none(), "pick"_a.noconvert().none(),
