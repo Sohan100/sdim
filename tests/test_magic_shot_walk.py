@@ -1,5 +1,5 @@
 """
-Tests of the C++ walk of `sdim.magic` at odd q (native/src/magic_odd.cpp).
+Tests of the C++ walk of `sdim.magic` for models of any size (native/src/magic_shots.cpp).
 
 It has to return the rows of the compiled Python walk byte for byte, with and without a mask. The law
 of these rows is checked against statevectors in test_magic_sampler.py and test_magic_postselect.py,
@@ -9,12 +9,15 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
+from scipy import stats
 
+import sdim
 from sdim import _backend, magic
-from sdim._magic_sample import odd_walk
+from sdim._magic_sample import shot_walk
 
 from . import _magic_circuits as circuits
 from .test_magic_model import noisy, noisy_memory
+from .test_magic_sampler import noisy_law
 from .test_magic_sampler_options import noisy_protocol, spp_circuit
 
 ODD = (3, 5, 7, 65537, 2147483629)
@@ -26,8 +29,8 @@ pytestmark = pytest.mark.skipif(not _backend.native_available(), reason="needs s
 def pair(model, **options) -> tuple:
     """Two samplers of one seed: with the C++ walk, and with the compiled Python walk."""
     new, old = [magic.MagicSampler(model, seed=29, **options) for _ in range(2)]
-    assert new._odd_walk() is not None
-    old._odd = False
+    assert new._shot_walk() is not None
+    old._shots = False
     return new, old
 
 
@@ -116,7 +119,7 @@ def test_the_other_options_go_on_from_the_same_place():
 
 def test_arrays_that_do_not_fit_are_refused():
     sampler = magic.MagicSampler(magic.model(noisy_memory(3, 3, 2)), seed=1)
-    walk, nd, no = sampler._odd_walk(), sampler.num_detectors, sampler.num_observables
+    walk, nd, no = sampler._shot_walk(), sampler.num_detectors, sampler.num_observables
     states = sampler._stream.states(0, 2)
     det, obs = np.zeros((512, nd), dtype=np.uint8), np.zeros((512, no), dtype=np.uint8)
     assert walk.rows(states, 0, 2, det, obs)
@@ -129,7 +132,7 @@ def test_arrays_that_do_not_fit_are_refused():
     with pytest.raises(ValueError, match="mask"):
         walk.kept(states, 0, 2, np.zeros(nd + 1, dtype=np.uint8), nd, 8)
     big = magic.MagicSampler(magic.model(noisy_memory(65537, 3, 2)), seed=1)
-    assert not big._odd_walk().rows(states, 0, 2, np.zeros((512, big.num_detectors), dtype=np.uint16),
+    assert not big._shot_walk().rows(states, 0, 2, np.zeros((512, big.num_detectors), dtype=np.uint16),
                                     np.zeros((512, big.num_observables), dtype=np.uint16))
 
 
@@ -137,7 +140,7 @@ def test_arrays_of_another_model_are_refused():
     """The constructor checks every index that the walk uses."""
     sampler = magic.MagicSampler(magic.model(noisy_memory(3, 3, 2)), seed=1)
     a, nd = sampler._arrays, sampler.num_detectors
-    assert odd_walk(a, nd) is not None
+    assert shot_walk(a, nd) is not None
 
     def changed(name, i, value):
         part = list(getattr(a, name))
@@ -159,4 +162,105 @@ def test_arrays_of_another_model_are_refused():
     ]
     for arrays in broken:
         with pytest.raises(ValueError, match="do not fit together"):
-            odd_walk(arrays, nd)
+            shot_walk(arrays, nd)
+
+
+def ring(qubits: int, steps: tuple, extra: int = 0, p: float = 0.02, table: bool = False) -> sdim.Circuit:
+    """
+    A circuit at q = 2 with T on Z_i and on Z_i Z_(i+s) for each s in steps, X noise, and the inverse gates.
+
+    It has one gauge column for each of the qubits, 2 (1 + len(steps)) chain positions for each of them, and a
+    detector for each of them and for each of the `extra` qubits, which have noise and no T gate. With `table` the
+    first qubit has a general channel.
+    """
+    c = sdim.Circuit(qubits + extra, 2)
+    ring_ = list(range(qubits))
+    pairs = [(i, (i + s) % qubits) for s in steps for i in ring_]
+    c.add_gate("H", ring_)
+    c.add_gate("T", ring_)
+    for i, j in pairs:
+        c.add_gate("CNOT", i, j)
+        c.add_gate("T", j)
+        c.add_gate("CNOT_INV", i, j)
+    if table:
+        c.add_gate("N1", [0], pauli_probs={(1, 0): 0.6 * p, (0, 1): 0.1 * p, (1, 1): 0.3 * p})
+    c.add_gate("N1", list(range(int(table), qubits + extra)), noise_channel="f", prob=p)
+    for i, j in reversed(pairs):
+        c.add_gate("CNOT", i, j)
+        c.add_gate("T_INV", j)
+        c.add_gate("CNOT_INV", i, j)
+    c.add_gate("T_INV", ring_)
+    c.add_gate("H_INV", ring_)
+    c.add_gate("M", list(range(qubits + extra)))
+    for i in range(qubits + extra - 1):
+        c.add_gate("DETECTOR", expr=f"rec[-{qubits + extra - i}]")
+    c.add_gate("LOGICAL_OBSERVABLE", expr="rec[-1]")
+    return c
+
+
+def size(sampler) -> tuple:
+    """(detectors and observables, gauge columns, chain positions)."""
+    axes = sampler._arrays.axes
+    return axes[0], axes[17], len(axes[3])
+
+
+@pytest.mark.parametrize("p", (0.002, 0.05, 0.4))
+@pytest.mark.parametrize("circuit, want", [
+    ((20, (1,), 107), (127, 20, 80)), ((20, (1,), 108), (128, 20, 80)), ((20, (1,), 109), (129, 20, 80)),
+    ((63, ()), (63, 63, 126)), ((64, ()), (64, 64, 128)), ((65, ()), (65, 65, 130)),
+    ((31, (1, 2, 3)), (31, 31, 248)), ((32, (1, 2, 3)), (32, 32, 256)), ((33, (1, 2, 3)), (33, 33, 264)),
+    ((90, (1, 2)), (90, 90, 540)), ((150, (1,), 60), (210, 150, 600)),
+])
+def test_qubit_models_on_both_sides_of_each_limit(circuit, want, p):
+    """The walk of small models takes 128 targets, 64 gauge columns and 256 positions. This one takes the others."""
+    model = magic.model(ring(*circuit, p=p))
+    new, old = [magic.MagicSampler(model, seed=29, dtype="auto") for _ in range(2)]
+    assert size(new) == want
+    large = want[0] > 128 or want[1] > 64 or want[2] > 256
+    assert (new._shot_walk() is not None) == large
+    with _backend._without_native():
+        assert old._shot_walk() is None
+        rows = [old.sample(n) for n in (700, 3000)]
+        kept = [old.sample(3000, postselect=mask) for mask in masks(old)]
+    for got, wanted in zip([new.sample(n) for n in (700, 3000)], rows):
+        assert_same(got, wanted)
+    for mask, wanted in zip(masks(new), kept):
+        assert_same(new.sample(3000, postselect=mask, threads=2), wanted)
+
+
+@pytest.mark.parametrize("p", (0.01, 0.4))
+@pytest.mark.parametrize("circuit", [(4, (1,)), (20, (1, 2)), (70, (1,), 80)])
+def test_qubit_models_with_general_channels(circuit, p):
+    model = magic.model(ring(*circuit, p=p, table=True))
+    assert (model.table_index >= 0).any()
+    check(model, np.int64)
+
+
+def test_qubit_memories():
+    for circuit in (noisy_memory(2, 12, 12), noisy_memory(2, 9, 17)):
+        assert size(check(magic.model(circuit)))[0] > 128
+
+
+def test_threads_share_the_stored_rotations():
+    """The first threads that need the rotation of a fault make it at the same time."""
+    model = magic.model(ring(80, (1, 2), 0, 0.01))
+    want = magic.MagicSampler(model, seed=3).sample(60_000, threads=1)
+    for _ in range(3):
+        assert_same(magic.MagicSampler(model, seed=3).sample(60_000, threads=4), want)
+
+
+@pytest.mark.parametrize("table", (False, True))
+def test_law_of_a_qubit_model_is_that_of_the_state_vector(table):
+    """The small circuits of this test take the C++ walk of the small models without a table, so it is called here."""
+    circuit = ring(5, (1, 2), 0, 0.3, table)
+    law, model = noisy_law(circuit), magic.model(circuit)
+    sampler = magic.MagicSampler(model, seed=17)
+    sampler._shots = shot_walk(sampler._arrays, sampler.num_detectors)
+    n = 200_000
+    values = (np.concatenate(sampler.sample(n), axis=1) + model.analysis.reference) % 2
+    counts = np.bincount(np.ravel_multi_index(tuple(values.T), law.shape), minlength=law.size)
+    expected = law.reshape(-1) * n
+    assert not counts[expected < 1e-6].any()
+    big = expected >= 5
+    p_value = stats.chisquare(counts[big], expected[big] * counts[big].sum() / expected[big].sum()).pvalue
+    assert p_value > 1e-4

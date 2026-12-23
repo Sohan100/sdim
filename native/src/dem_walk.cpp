@@ -3962,6 +3962,13 @@ void register_dem_walk(nb::module_& m) {
           "bits_nd"_a = -1,
           "Draw bounded qubit rotations in shot order, or return False without touching either output.");
     nb::class_<KeptPlan>(m, "MagicKeptPlan", "What magic_kept_draw reads of a sampler's arrays and one mask.");
+    m.def("magic_table_hashes", [](uint64_t low, uint64_t high) {
+        const uint64_t odd[2]{low, high};
+        EntryView one;
+        one.value[0] = one.touched[0] = low;
+        one.value[1] = one.touched[1] = high;
+        return nb::make_tuple(OddMap::hash(odd), Turn::hash(one));
+    }, "low"_a, "high"_a, "The hashes of the tables of a MagicKeptPlan for these 128 chain positions, for the tests.");
     m.def("magic_kept_plan", &magic_kept_plan, "plan"_a, "bin_ptr"_a.noconvert(), "bin_pmax"_a.noconvert(),
           "bin_log_keep"_a.noconvert(), "always_off"_a.noconvert(), "axes"_a, "mask"_a.noconvert(),
           "The MagicKeptPlan of the masked detectors, or None when magic_kept_draw does not take the model.");

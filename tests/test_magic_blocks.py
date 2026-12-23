@@ -109,6 +109,7 @@ def lanes(monkeypatch):
 def python_rows(model, dtype, sizes, monkeypatch):
     with monkeypatch.context() as patch:
         patch.setattr(magic, "_native_magic_walk", lambda *args: None)
+        patch.setattr(magic.MagicSampler, "_shot_walk", lambda self: None)
         patch.setattr(magic.MagicSampler, "_lane_plan", lambda self, shots: None)
         sampler = magic.compile_sampler(model, seed=11, dtype=dtype)
         return [sampler.sample(shots) for shots in sizes]
@@ -248,3 +249,22 @@ def test_rows_of_every_width(nd, no, monkeypatch):
     assert det.any(axis=0).all() and obs.any(axis=0).all()
     for isa, (d, o) in rows.items():
         assert d.tobytes() == det.tobytes() and o.tobytes() == obs.tobytes(), isa
+
+
+@pytest.mark.parametrize("word", [0, 1])
+@pytest.mark.parametrize("shift", [0, 16, 32, 48])
+def test_tables_tell_keys_apart_that_differ_in_sixteen_bits(word, shift):
+    """A collision changes no row, only the time. Keys that differed in the top 16 bits alone shared an entry."""
+    native = _backend._native()
+    if native is None:
+        pytest.skip("needs sdim._native")
+    rng = np.random.default_rng(5)
+    base = [int(v) for v in rng.integers(1, 1 << 63, size=2)]
+    keys = []
+    for part in rng.choice(1 << 16, size=2000, replace=False).tolist():
+        key = list(base)
+        key[word] = key[word] & ~(0xFFFF << shift) | part << shift
+        keys.append(native.magic_table_hashes(*key))
+    for hashes in zip(*keys):
+        # 2000 random keys leave about 1970 of the 65536 places of a table taken.
+        assert len({h & 0xFFFF for h in hashes}) > 1900

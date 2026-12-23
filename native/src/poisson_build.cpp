@@ -1,5 +1,6 @@
 // The plan of the event sampler (sdim._poisson_build.build_plan) for a model of a prime dimension, from its list
-// of mechanisms or from flat arrays. Every array has the bytes of the numba builder.
+// of mechanisms or from flat arrays. Every array has the bytes of the numba builder, but at q = 2 the entries of a
+// source can have another order. They are added bits, so the rows are the same.
 //
 // docs/noise-events.md defines the tables by exact integers and floors. The numbers here have up to four limbs of 64
 // bits. A floor comes from a lower bound of known error, and where that does not decide it, from a product.
@@ -330,7 +331,8 @@ struct Residues {
     };
 
     uint64_t q = 0;
-    std::vector<uint64_t> scaled;           // v 2**32 mod q in the high half, for small q
+    std::vector<uint64_t> scaled;           // v 2**32 mod q in the high half, or empty
+    uint64_t computed = 0;                  // entries made without `scaled`
     std::vector<Shape> shapes;
     std::array<int16_t, 1024> at;           // of a shape by its hash, or -1
 
@@ -342,14 +344,24 @@ struct Residues {
         shapes.clear();
         at.fill(-1);
         scaled.clear();
-        for (uint64_t v = 0; v < of && of <= 4096; ++v) {
-            scaled.push_back((v << 32) % of << 32);
-        }
+        computed = 0;
         q = of;
     }
 
-    uint64_t entry(int32_t target, uint64_t v) const {
-        return (scaled.empty() ? (v << 32) % q << 32 : scaled[v]) | static_cast<uint32_t>(target);
+    uint64_t entry(int32_t target, uint64_t v) {
+        return (scaled.empty() ? scale(v) : scaled[v]) | static_cast<uint32_t>(target);
+    }
+
+    // At a small q this makes the table once it has made q values, so a small model does not pay for it.
+    uint64_t scale(uint64_t v) {
+        if (q <= 4096 && computed++ == q) {
+            std::vector<uint64_t> all(q);
+            for (uint64_t u = 0; u < q; ++u) {
+                all[u] = (u << 32) % q << 32;
+            }
+            scaled.swap(all);
+        }
+        return (v << 32) % q << 32;
     }
 };
 

@@ -190,6 +190,97 @@ def test_threads_that_read_at_the_same_time_get_one_list():
 
 
 @needs_native
+def test_a_list_assigned_while_the_first_read_makes_its_own_stays(monkeypatch):
+    dem, _ = pair(3)
+    store = held(dem)
+    make, other = ModelStore._list, []
+
+    def slow(self, cls):
+        made = make(self, cls)
+        dem.mechanisms = other      # as another thread can at this point
+        return made
+
+    monkeypatch.setattr(ModelStore, "_list", slow)
+    read = dem.mechanisms
+    assert len(read) == len(store) > 0
+    assert dem.mechanisms is other
+
+
+@needs_native
+def test_a_store_is_replaced_only_where_it_still_is():
+    from sdim import _native
+    held, made, other = object(), [1], [2]
+    fields = {"mechanisms": held}
+    _native.replace_held(fields, "mechanisms", held, made)
+    assert fields == {"mechanisms": made}
+    fields = {"mechanisms": other}
+    _native.replace_held(fields, "mechanisms", held, made)
+    assert fields["mechanisms"] is other
+    fields = {}
+    _native.replace_held(fields, "mechanisms", held, made)
+    assert fields == {}
+
+
+class SlotModel(DetectorErrorModel):
+    __slots__ = ("tag",)
+
+
+class SlotAndDictModel(DetectorErrorModel):
+    __slots__ = ("tag",)
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.note = "in the __dict__"
+
+
+class OwnStateModel(DetectorErrorModel):
+    __slots__ = ("tag",)
+
+    def __getstate__(self):
+        return "own", super().__getstate__()
+
+    def __setstate__(self, state):
+        name, (fields, slots) = state
+        assert name == "own"
+        self.__dict__.update(fields)
+        for key, value in slots.items():
+            setattr(self, key, value)
+
+
+class StateOfOtherBase:
+    def __getstate__(self):
+        return {**self.__dict__, "note": "from the other base"}
+
+
+class TwoBasesModel(DetectorErrorModel, StateOfOtherBase):
+    pass
+
+
+@pytest.mark.parametrize("cls", [DetectorErrorModel, SlotModel, SlotAndDictModel, OwnStateModel, TwoBasesModel])
+@pytest.mark.parametrize("again", [copy.copy, copy.deepcopy] + [
+    lambda model, protocol=protocol: pickle.loads(pickle.dumps(model, protocol))
+    for protocol in range(2, pickle.HIGHEST_PROTOCOL + 1)])
+def test_copies_and_pickles_keep_what_a_subclass_adds(cls, again):
+    # As at 2.0.0, whose model had no __getstate__.
+    model = cls.from_circuit(noisy_circuit(3, 0))
+    slots = "tag" in vars(cls)
+    if slots:
+        model.tag = 42
+    model.extra = "x"
+    made = again(model)
+    assert type(made) is cls
+    assert made == model
+    assert type(held(made)) is list and made.mechanisms == model.mechanisms
+    assert made.extra == "x"
+    if slots:
+        assert made.tag == 42
+    if cls is SlotAndDictModel:
+        assert made.note == "in the __dict__"
+    if cls is TwoBasesModel:
+        assert made.note == "from the other base"
+
+
+@needs_native
 def test_an_empty_model():
     circuit = Circuit(1, 3)
     circuit.add_gate("M", 0)

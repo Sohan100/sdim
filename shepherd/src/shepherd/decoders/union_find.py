@@ -182,7 +182,7 @@ import numpy as np
 from shepherd import gf_q
 from shepherd.decoders._jit import _kernel, sdim_native
 from shepherd.decoder import CompiledDecoder, Decoder, checked_sparse_rows
-from shepherd.decoders.edges import check_edges, edge_model, has_tables
+from shepherd.decoders.edges import check_edges, edge_model, has_tables, native_input
 from shepherd.decoders.edges import edge_sources
 
 if TYPE_CHECKING:
@@ -1274,13 +1274,49 @@ class CompiledUnionFind(CompiledDecoder):
         self.max_cluster_cells = _checked_max_cluster_cells(max_cluster_cells)
         self._build()
 
-    def _build(self) -> None:
+    @classmethod
+    def _from_arrays(cls, found: tuple, *, dimension: int, num_detectors: int, num_observables: int,
+                     max_cluster_cells: int) -> CompiledUnionFind:
         """
-        Builds what decoding needs from the edge lists: `_det_edges` for the reference, and the
-        flat int64 arrays of the kernel (`_det_ptr`, `_det_edge`, `_edge_ptr`, `_edge_det`,
-        `_edge_coef`, `_edge_obs`). None of them is pickled. `__setstate__` builds them again.
-        Also resets what the last decode left: `last_sparse_rows` and `last_sparse_fill`.
+        The decoder of the edges that sdim._native.union_find_edges found (see
+        native/src/dem_edges.cpp). It equals the one __init__ makes from their lists, which
+        `__getattr__` makes when something reads them.
         """
+        ints, prob, m, n, ambiguous, invisible = found
+        nd, no = num_detectors, num_observables
+        a = m + 1
+        b = a + 2 * n
+        c = b + m * no
+        self = cls.__new__(cls)
+        self.dimension = dimension
+        self.num_detectors = nd
+        self.num_observables = no
+        self._edge_ptr, self._edge_det, self._edge_coef = ints[:a], ints[a:a + n], ints[a + n:b]
+        self._edge_obs = ints[b:c].reshape(m, no)
+        self._det_ptr, self._det_edge = ints[c:c + nd + 1], ints[c + nd + 1:]
+        self.edge_obs = self._edge_obs.copy()
+        self.edge_prob = prob
+        self.num_ambiguous = ambiguous
+        self.num_invisible = invisible
+        self.max_cluster_cells = _checked_max_cluster_cells(max_cluster_cells)
+        self._reset()
+        return self
+
+    def __getattr__(self, name: str):
+        # Called for an attribute that is not set: the lists that `_from_arrays` leaves out.
+        if name in ("edge_dets", "edge_coefs", "_det_edges") and "_edge_ptr" in self.__dict__:
+            ptr, entries = {"edge_dets": (self._edge_ptr, self._edge_det),
+                            "edge_coefs": (self._edge_ptr, self._edge_coef),
+                            "_det_edges": (self._det_ptr, self._det_edge)}[name]
+            row = list if name == "_det_edges" else tuple
+            ptr, entries = ptr.tolist(), entries.tolist()
+            made = [row(entries[i:j]) for i, j in zip(ptr, ptr[1:])]
+            # Threads that read it together all get the list that is kept.
+            return self.__dict__.setdefault(name, made)
+        raise AttributeError(f"{type(self).__name__!r} object has no attribute {name!r}")
+
+    def _reset(self) -> None:
+        """Resets what the last decode left: `last_sparse_rows` and `last_sparse_fill`."""
         # One boolean per row of the last batch: True when a cluster of that row was above
         # max_cluster_cells and went through the sparse elimination. None before any decode.
         self.last_sparse_rows = None
@@ -1291,6 +1327,17 @@ class CompiledUnionFind(CompiledDecoder):
         # kernel solved without an elimination, which are counted when one of the two is read.
         self._last_info = (0, 0, 0)
         self._uncounted = None
+        # The tables of sdim's native kernel, made on the first decode (`_native_growth`).
+        self._growth = False
+
+    def _build(self) -> None:
+        """
+        Builds what decoding needs from the edge lists: `_det_edges` for the reference, and the
+        flat int64 arrays of the kernel (`_det_ptr`, `_det_edge`, `_edge_ptr`, `_edge_det`,
+        `_edge_coef`, `_edge_obs`). None of them is pickled. `__setstate__` builds them again.
+        Also resets what the last decode left (`_reset`).
+        """
+        self._reset()
         det_edges: list[list[int]] = [[] for _ in range(self.num_detectors)]
         for e, dets in enumerate(self.edge_dets):
             for t in dets:
@@ -1309,9 +1356,9 @@ class CompiledUnionFind(CompiledDecoder):
             np.asarray(self.edge_obs, dtype=np.int64).reshape(len(self.edge_dets),
                                                              self.num_observables)
             % self.dimension)
-        # The tables of sdim's native kernel, made on the first decode (`_native_growth`).
-        self._growth = False
 
+    _FIELDS = ("dimension", "num_detectors", "num_observables", "edge_dets", "edge_coefs", "edge_obs",
+               "edge_prob", "num_ambiguous", "num_invisible", "max_cluster_cells")
     _DERIVED = ("_det_edges", "_det_ptr", "_det_edge", "_edge_ptr", "_edge_det", "_edge_coef",
                 "_edge_obs", "last_sparse_rows", "last_sparse_fill", "last_dense_fallbacks",
                 "_last_info", "_uncounted", "_growth")
@@ -1342,7 +1389,9 @@ class CompiledUnionFind(CompiledDecoder):
     def __getstate__(self) -> dict:
         # The pickle carries the edges' lines, not the model they are read from.
         self._find_edge_lines()
-        state = self.__dict__.copy()
+        # The order of __init__, whether `_from_arrays` made the lists later or not.
+        state = {name: getattr(self, name) for name in self._FIELDS}
+        state.update(self.__dict__)
         for name in self._DERIVED:
             state.pop(name, None)
         state.pop("_lines_model", None)
@@ -1377,7 +1426,7 @@ class CompiledUnionFind(CompiledDecoder):
 
     @property
     def num_edges(self) -> int:
-        return len(self.edge_dets)
+        return len(self._edge_ptr) - 1
 
     # -- decoding -------------------------------------------------------------------------------
 
@@ -1709,6 +1758,29 @@ class CompiledUnionFind(CompiledDecoder):
         return gf_q.solve(self._cluster_matrix(dets, edges), s[dets], self.dimension)
 
 
+def _native_edges(dem: DetectorErrorModel, resolved: str):
+    """
+    The edges of `dem` from sdim._native.union_find_edges (native/src/dem_edges.cpp): those of the
+    loop in `compile_decoder_for_dem`, bit for bit. None where that loop must run: no native
+    module, a subclass of DetectorErrorModel, a table mechanism, or anything else that the native
+    code leaves to it.
+    """
+    find = getattr(sdim_native(), "union_find_edges", None)
+    if find is None:
+        return None
+    from sdim.dem import DetectorErrorModel, _line_probability
+
+    if type(dem) is not DetectorErrorModel:
+        return None
+    q, nd, no = dem.dimension, dem.num_detectors, dem.num_observables
+    if not (type(q) is int and type(nd) is int and type(no) is int):
+        return None
+    if not (2 <= q < 2 ** 31 and 0 <= nd < 2 ** 31 and 0 <= no < 2 ** 31):
+        return None
+    # 10**6 is the cap of DetectorErrorModel._line_arrays on the lines of one mechanism.
+    return find(native_input(dem), q, nd, no, 10 ** 6, _line_probability, resolved == "generators")
+
+
 class QuditUnionFindDecoder(Decoder, name="union_find"):
     """
     Union-find over Z_q with linear-algebra cluster validity.
@@ -1833,6 +1905,14 @@ class QuditUnionFindDecoder(Decoder, name="union_find"):
     def compile_decoder_for_dem(self, dem: DetectorErrorModel) -> CompiledUnionFind:
         q, nd, no = dem.dimension, dem.num_detectors, dem.num_observables
         resolved = self.resolved_edges()
+        found = _native_edges(dem, resolved)
+        if found is not None:
+            compiled = CompiledUnionFind._from_arrays(found, dimension=q, num_detectors=nd, num_observables=no,
+                                                      max_cluster_cells=self.params["max_cluster_cells"])
+            compiled.edges = resolved
+            compiled.approximate_tables = False
+            compiled._lines_model = dem
+            return compiled
         best: dict[tuple, tuple[float, tuple, np.ndarray]] = {}
         invisible = ambiguous = 0
         for mech in edge_model(dem, resolved).mechanisms:

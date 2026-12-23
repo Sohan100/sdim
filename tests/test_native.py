@@ -184,12 +184,16 @@ _AVX2_NEEDS = {"sse3", "ssse3", "sse4.1", "sse4.2", "popcnt", "osxsave", "avx", 
 def _x86_isas(drop=(), xcr0=0xE7, max_leaf=13, max_ext_leaf=0x80000008, os_zmm=False):
     """The x86-64 sets of a CPU with every feature above but `drop`, from mocked CPUID words."""
     from sdim import _native
+    return list(_native.x86_isas_from_cpuid(*_x86_words(drop, xcr0, max_leaf, max_ext_leaf, os_zmm)))
+
+
+def _x86_words(drop=(), xcr0=0xE7, max_leaf=13, max_ext_leaf=0x80000008, os_zmm=False):
     words = {"leaf1_ecx": 0, "leaf7_ebx": 0, "ext1_ecx": 0}
     for feature, (word, bit) in _X86_BITS.items():
         if feature not in drop:
             words[word] |= 1 << bit
-    return list(_native.x86_isas_from_cpuid(max_leaf, words["leaf1_ecx"], 1 << 26, words["leaf7_ebx"],
-                                            max_ext_leaf, words["ext1_ecx"], xcr0, os_zmm))
+    return (max_leaf, words["leaf1_ecx"], 1 << 26, words["leaf7_ebx"], max_ext_leaf, words["ext1_ecx"], xcr0,
+            os_zmm)
 
 
 def test_x86_isas_need_every_feature_their_kernels_are_compiled_for():
@@ -211,6 +215,30 @@ def test_x86_isas_need_every_feature_their_kernels_are_compiled_for():
     assert _x86_isas(xcr0=0x3) == ["sse2"]
     assert _x86_isas(xcr0=0x3, os_zmm=True) == ["sse2"]
     assert list(_backend._native().x86_isas_from_cpuid(0, 0, 0, 0, 0, 0, 0, False)) == []
+
+
+def test_the_avx2_kernel_of_the_chain_needs_bmi_and_lzcnt():
+    """
+    The chain's AVX2 kernels use BMI1, BMI2 and LZCNT, which the avx2 level does not ask for. A virtual
+    machine can hide them, and LZCNT then runs as BSR and gives another number without an error.
+    """
+    _require_native()
+    from sdim import _native
+
+    def kernels(**cpu):
+        return [_native.chain_kernel_from_cpuid(isa, *_x86_words(**cpu)) for isa in ("avx512", "avx2", "sse2", "scalar")]
+
+    assert kernels() == ["avx512", "avx2", "scalar", "scalar"]
+    assert kernels(drop={"avx512f"}) == ["avx2", "avx2", "scalar", "scalar"]
+    for feature in _AVX2_NEEDS | {"bmi1", "bmi2", "lzcnt"}:
+        assert kernels(drop={feature}) == ["scalar"] * 4, feature
+    # Only the chain loses its AVX2 kernel there. The other kernels keep the avx2 level.
+    for feature in ("bmi1", "bmi2", "lzcnt"):
+        assert _x86_isas(drop={feature}) == ["sse2", "avx2"], feature
+    assert kernels(max_ext_leaf=0x80000000) == ["scalar"] * 4
+    assert kernels(xcr0=0x3) == ["scalar"] * 4
+    # No words at all, as on another architecture.
+    assert _native.chain_kernel_from_cpuid("avx2", 0, 0, 0, 0, 0, 0, 0, False) == "scalar"
 
 
 def test_the_extension_module_checks_its_own_arguments():

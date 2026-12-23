@@ -1663,8 +1663,9 @@ nb::object chain_walk_plan(int64_t q, int64_t nd, int64_t no, CI64 ch_first, CI6
 
 WalkFn walk_of(const std::string& isa) {
 #if SDIM_CHAIN_X86
-    if (isa == "avx512" && sdim_native::isa_supported(sdim_native::Isa::avx512)) return walk_avx512;
-    if ((isa == "avx2" || isa == "avx512") && sdim_native::isa_supported(sdim_native::Isa::avx2)) return walk_avx2;
+    const sdim_native::Isa kernel = sdim_native::x86_bmi_kernel(isa, sdim_native::x86_words());
+    if (kernel == sdim_native::Isa::avx512) return walk_avx512;
+    if (kernel == sdim_native::Isa::avx2) return walk_avx2;
 #else
     (void)isa;
 #endif
@@ -1728,8 +1729,9 @@ using FiredFn = void (*)(const Plan&, int64_t, int64_t, const uint64_t*, int64_t
 
 FiredFn fired_of(const std::string& isa) {
 #if SDIM_CHAIN_X86
-    if (isa == "avx512" && sdim_native::isa_supported(sdim_native::Isa::avx512)) return fired_avx512;
-    if ((isa == "avx2" || isa == "avx512") && sdim_native::isa_supported(sdim_native::Isa::avx2)) return fired_avx2;
+    const sdim_native::Isa kernel = sdim_native::x86_bmi_kernel(isa, sdim_native::x86_words());
+    if (kernel == sdim_native::Isa::avx512) return fired_avx512;
+    if (kernel == sdim_native::Isa::avx2) return fired_avx2;
 #else
     (void)isa;
 #endif
