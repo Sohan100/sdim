@@ -1491,6 +1491,10 @@ PyMethodDef methods[] = {
 
 }  // namespace
 
+int append_call(PyObject* circuit, PyObject* gate_name, PyObject* control, PyObject* target, PyObject* kwargs) {
+    return known_calls == nullptr ? 0 : append(circuit, gate_name, control, target, kwargs);
+}
+
 void bind_circuit_append(nb::module_& m) {
     if (PyModule_AddFunctions(m.ptr(), methods) < 0) throw nb::python_error();
 }

@@ -1,4 +1,4 @@
-"""sdim._native's write_chp and read_chp_lines against the Python code of sdim.circuit_io."""
+"""sdim._native's write_chp and ChpScan against the Python code of sdim.circuit_io."""
 
 import random
 
@@ -6,6 +6,7 @@ import pytest
 
 from sdim import Circuit, _backend
 from sdim.circuit_io import read_circuit, write_circuit
+from sdim.gatedata import GateData
 
 pytestmark = pytest.mark.skipif(_backend._native() is None or not hasattr(_backend._native(), "write_chp"),
                                 reason="needs sdim._native")
@@ -128,3 +129,63 @@ def test_random_lines(q, tmp_path):
 
         outcomes.add(_both(read)[0])
     assert outcomes == {"value", "error"}
+
+
+def _read_both(path, data):
+    path.write_bytes(data)
+
+    def read():
+        circuit = read_circuit(str(path))
+        tables = [gate.params["pauli_probs"] for gate in circuit.operations if "pauli_probs" in gate.params]
+        return (circuit.num_qudits, circuit.dimension, repr(circuit.operations),
+                [tables.index(table) for table in tables], len({id(table) for table in tables}))
+
+    return _both(read)
+
+
+@pytest.mark.parametrize("q", QS)
+def test_headers_and_line_endings(q, tmp_path):
+    body = f"d {q} qudits=4\nM 0 # a comment\n\n  # another\nH -1\nCNOT rec[-1] 2\nM_X 3\nCZ rec[-2] 1\n"
+    for text in (body, "#\n" + body, "c\n  #  \n\n# c\n" + body, "#\n\x1c\n\u3000\u3000\n" + body,
+                 "#\nM 0\nH 1\n", "#\nM 5\nH -7\n", "#\n", "#", "", "c\nH 0\n", "#\nD 1\n", "#\nH 0\nd 3\n"):
+        for data in (text, text.replace("\n", "\r\n"), text.replace("\n", "\r"), text.rstrip("\n")):
+            _read_both(tmp_path / "a.chp", ("#\n" if text == body else "").encode() + data.encode())
+
+
+@pytest.mark.parametrize("lines, message", [
+    ('M 0\nCNOT rec[-2] 1\n', "does not exist"),
+    ('M 0 1\nH 0\n', "acts on one qudit and takes no target"),
+    ('H 0\nnope 1\n', "nope"),
+    ('N1 0 prob=2\nH 0 x\n', "neither a qudit index"),      # the whole file is split before a gate is added
+    ('H 0\nN1 0 prob=0.1 prob=0.1\nH 0 1 2\n', "given twice"),
+    ('H 0 1 2\nN1 0 prob=0.1 prob=0.1\n', "Unexpected number of arguments"),
+    ('DETECTOR expr="open(0)"\n', "may hold numbers"),
+    ('CNOT 1 1\n', "two different qudits"),
+])
+def test_errors_are_the_same_and_name_their_line(lines, message, tmp_path):
+    outcome = _read_both(tmp_path / "a.chp", f"#\nd 3\n{lines}".encode())
+    assert outcome[0] == "error" and message in outcome[2] and "gate line" in outcome[2]
+
+
+def test_lines_with_one_table_share_it(tmp_path):
+    lines = 'N1 0 pauli_probs="X:0.01"\nN1 1 pauli_probs="X:0.01"\nN1 2 pauli_probs="Z:0.01"\nM 0\n'
+    outcome = _read_both(tmp_path / "a.chp", f"#\nd 5\n{lines}".encode())
+    assert outcome[0] == "value" and outcome[1][4] == 2
+
+
+def test_gates_with_parameters_have_their_own_dicts(tmp_path):
+    path = tmp_path / "a.chp"
+    path.write_text("#\nd 2\n" + "N1 0 prob=0.1\n" * 4)
+    first, *others = [gate.params for gate in read_circuit(str(path)).operations]
+    first["prob"] = 0.5
+    assert [params["prob"] for params in others] == [0.1] * 3
+
+
+def test_a_replaced_gate_lookup_is_asked_for_every_line(tmp_path, monkeypatch):
+    path = tmp_path / "a.chp"
+    path.write_text("#\nd 2\n" + "H 0\nM 0\n" * 3 + "CNOT rec[-3] 1\n")
+    asked = []
+    original = GateData.get_gate_id
+    monkeypatch.setattr(GateData, "get_gate_id", lambda self, name: asked.append(name) or original(self, name))
+    circuit = read_circuit(str(path))
+    assert asked.count("H") >= 3 and len(circuit.operations) == 7
