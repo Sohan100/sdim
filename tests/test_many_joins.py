@@ -1,5 +1,6 @@
 """Joining many circuits with `+` and `+=`: the work per join, and the same objects as joined lists hold."""
 import random
+import sys
 import threading
 
 import numpy as np
@@ -218,20 +219,72 @@ def _of_many(count, seed=0):
     return circuit, listed
 
 
-def test_sums_and_copies_copy_nothing_until_they_are_read(mode):
+def test_sums_of_a_sum_copy_nothing_until_they_are_read(mode):
     circuit, listed = _of_many(20)
     piece = _piece()
+    circuit = circuit + piece                   # its arrays are made at once
+    listed = listed + _calls(_piece())
+    assert circuit.__dict__["operations"].later is None
     first = circuit + piece
     base = first.__dict__["operations"].later[0]
     total = first
     for _ in range(50):
         total = total + piece
-    copy, double = circuit.copy(), circuit * 2
+    copy, double = total.copy(), circuit * 2
     laters = [c.__dict__["operations"].later for c in (first, total, copy, double)]
     assert all(later is not None and later[0] is base for later in laters)
-    assert laters[0][2] is laters[1][2] and [later[3] for later in laters] == [1, 51, 0, 0]
+    assert laters[0][2] is laters[1][2] is laters[2][2] and [later[3] for later in laters] == [1, 51, 51, 0]
     assert _calls(total) == listed + 51 * _calls(piece) and _calls(first) == listed + _calls(piece)
-    assert _calls(double) == 2 * listed and _calls(copy) == listed == _calls(circuit)
+    assert _calls(double) == 2 * listed and _calls(copy) == _calls(total) and _calls(circuit) == listed
+
+
+@pytest.mark.parametrize("change", ["copy", "sum", "gate after a sum", "piece after a sum"])
+def test_what_is_changed_next_gets_its_arrays_at_once(mode, change):
+    circuit, listed = _of_many(20)
+    piece, end = _piece(), _calls(_piece())
+    if change == "copy":
+        made, want = circuit.copy(), listed
+    else:
+        made, want = circuit + piece, listed + end
+    if change == "gate after a sum":
+        made.add_gate("X", 0)
+        one = Circuit(3, 3)
+        one.add_gate("X", 0)
+        made, want = made + piece, want + _calls(one) + end
+    elif change == "piece after a sum":
+        made += _piece(random.Random(9))
+        made, want = made + piece, want + _calls(_piece(random.Random(9))) + end
+    assert made.__dict__["operations"].later is None
+    assert _calls(made) == want and _calls(circuit) == listed
+
+
+@needs_native
+def test_sums_from_an_empty_circuit_stay_late():
+    # With the settings of the library, which joins circuits of a few calls as lists.
+    circuit = Circuit(3, 3)
+    for _ in range(40):
+        circuit = circuit + _piece()
+    assert circuit.__dict__["operations"].later is not None
+    circuit.add_gate("X", 0)
+    for _ in range(3):
+        circuit = circuit + _piece()
+    assert circuit.__dict__["operations"].later is not None and len(circuit.operations) == 87
+
+
+@pytest.mark.parametrize("many", [False, True])
+def test_a_long_product_reads_as_the_list(mode, monkeypatch, many):
+    monkeypatch.setattr(module, "_LONG_ROWS", 8)
+    def make():
+        circuit = Circuit(3, 3)
+        for k in range(30):
+            circuit.add_gate("HPX"[k % 3], k % 3)
+        if many:
+            circuit += _piece()
+        return circuit
+    circuit, listed = make(), _calls(make())
+    kept = circuit * 4
+    assert (kept.__dict__["operations"].later is not None) == (not many)
+    assert _calls(circuit * 3) == 3 * listed and _calls(circuit) == listed and _calls(kept) == 4 * listed
 
 
 def test_two_sums_of_one_circuit_go_on_apart(mode):
@@ -314,6 +367,75 @@ def test_threads_that_read_one_sum(mode):
         for thread in threads:
             thread.join()
         assert good == [True] * 6
+
+
+@pytest.mark.parametrize("use", ["product", "rows", "sum", "gate"])
+def test_threads_that_ask_first(mode, use):
+    # A thread can look a slot up before another one fills the store, and look at `later` after that.
+    interval = sys.getswitchinterval()
+    pieces = []
+    for calls, seed in ((40, 1), (20, 2), (3, 3)):
+        rng, piece = random.Random(seed), Circuit(3, 3)
+        for _ in range(calls):
+            piece.add_gate(rng.choice("HPX"), rng.randrange(3))
+        pieces.append(piece)
+    errors = []
+    sys.setswitchinterval(1e-6)
+    try:
+        for _ in range(150):
+            total = pieces[0] + pieces[1]
+            total = total + pieces[2]
+            assert mode == "python" or total.__dict__["operations"].later is not None
+            start = threading.Barrier(6)
+
+            def work():
+                start.wait()
+                try:
+                    if use == "product":
+                        total * 2
+                    elif use == "sum":
+                        total + pieces[1]
+                    elif use == "gate":
+                        total.add_gate("X", 0)
+                    else:
+                        total.__dict__["operations"].rows
+                except Exception as error:      # AttributeError where the slot had been filled meanwhile
+                    errors.append(error)
+            threads = [threading.Thread(target=work) for _ in range(6)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+            assert len(operations_of(total)) == (69 if use == "gate" else 63)
+    finally:
+        sys.setswitchinterval(interval)
+    assert not errors
+
+
+@needs_native
+def test_the_text_of_a_sum_that_nothing_has_read():
+    total = _of_many(20)[0]
+    for _ in range(3):
+        total = total + _piece()
+    store = total.__dict__["operations"]
+    assert store.later is not None
+    text = _backend._native().write_chp(store, lambda row: "")
+    assert store.later is None and text == _backend._native().write_chp(store, lambda row: "")
+
+
+def test_the_lock_is_released_without_new_memory():
+    # The arguments of a function with *args are a new tuple, and without memory for it the lock stayed held.
+    assert not _OperationStore.__exit__.__code__.co_flags & 0x04
+
+
+def test_a_slot_that_was_filled_after_the_first_look():
+    total = Circuit(3, 3)
+    for k in range(20):
+        total.add_gate("H", k % 3)
+    store = total.__dict__["operations"]
+    assert store.later is None and store.__getattr__("rows") is store.rows
+    with pytest.raises(AttributeError, match="no attribute 'colour'"):
+        store.colour
 
 
 @pytest.mark.parametrize("fails_at", [0, 1, 2])

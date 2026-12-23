@@ -706,14 +706,15 @@ class _OperationStore:
     counted in the store with its loops.  `short` keeps the arrays with the loops once _unfold has
     written them out (see folded_store).
 
-    The result of `a + b`, `c * n` and `c.copy()` has only `later`, what it is made of, until something
-    reads another attribute (see _fill): a tuple (base, times, items, count, rows), a frozen store or None and
-    how often it runs, then items[:count], which other sums share, and at most how many rows it all has.
+    The result of `c + p` for a sum c, and of `c * n` for a long c, has only `later`, what it is made of, until
+    something reads another attribute (see _fill): a tuple (base, times, items, count, rows), a frozen store or
+    None and how often it runs, then items[:count], which other sums share, and at most how many rows it all has.
+    Other sums and copies get their arrays at once.  `grown` is the length of `rows` that a sum got then.
     """
     __slots__ = ("nodes", "starts", "covered", "leaves", "joined", "short", "_checked", "_exposed",
                  "rows", "qudits", "targets", "heads", "params", "odd", "pending", "terms", "term_ends", "folded", "open_loops", "item_size",
                  "lock", "readers", "closed", "made", "taken", "_cache", "_bare", "_derived", "_known_heads", "_head_table",
-                 "later", "frozen", "__weakref__")
+                 "later", "frozen", "grown", "__weakref__")
 
     def __init__(self, blocks=()):
         self.rows = bytearray()
@@ -748,7 +749,7 @@ class _OperationStore:
         self.joined = {}            # id of a _Shared: where its heads, params and terms are here
         self.short = None
         self._checked, self._exposed = -1, False
-        self.later = None
+        self.later, self.grown = None, 0
         # A weak reference to the copy that sums start with and what it is a copy of.  In that copy its
         # numbers of rows, nodes and calls.
         self.frozen = None
@@ -759,15 +760,15 @@ class _OperationStore:
         # Called for a slot that is not set, by Python code and by the C++ check_store.
         if name in _FILLED and self.later is not None:
             self._fill()
-            return getattr(self, name)
-        raise AttributeError(f"'_OperationStore' object has no attribute {name!r}", name=name, obj=self)
+        # Looked up also where `later` is None: another thread can have filled the store since the first look.
+        return object.__getattribute__(self, name)
 
     @classmethod
     def _of(cls, later) -> "_OperationStore":
         """A store that is filled when something reads it."""
         store = cls.__new__(cls)
         store.lock = RLock()
-        store.readers = store.taken = 0
+        store.readers = store.taken = store.grown = 0
         store.closed, store.made, store.frozen, store.later = False, None, None, later
         return store
 
@@ -790,6 +791,16 @@ class _OperationStore:
                     store._wrap(times)
             store._checked = _SHARED_MADE[0]
             native, at = _NATIVE_STORE[0], 0
+            if base is None and count:
+                node, calls = items[0]
+                if type(node) is not _Shared:
+                    node, calls = node[0] if len(node) == 1 else None, calls[next(iter(calls))]
+                leaf = node[0][0] if type(node) is tuple and len(node[0]) == 1 else node
+                if type(leaf) is _Shared:
+                    # leaf.store keeps what it makes of the arrays for the next sum.  It is None once the
+                    # instructions of the _Shared have been made.
+                    held = leaf.store
+                    at = int(store._start(node, _store_from(calls) if held is None else held))
             while at < count:
                 if native is not None:
                     at = native.store_join_items(store, items, at, count, store._checked)
@@ -848,7 +859,7 @@ class _OperationStore:
             if count == 1 and type(nodes[0]) is _Shared:
                 held = nodes[0]._store
                 return None if held is None else (None, 1, [(nodes[0], held)], 1, 2 * rows)
-            if count <= _FEW_NODES:
+            if count <= _FEW_NODES and rows <= _FEW_ROWS:
                 item = _item(tuple(nodes))
                 return None if item is None else (None, 1, [item] if count else [], 1 if count else 0, 2 * rows)
             rows = len(self.folded_store().rows) >> 5
@@ -886,7 +897,8 @@ class _OperationStore:
         self.lock.acquire()
         self.readers += 1
 
-    def __exit__(self, *exc_info):
+    def __exit__(self, kind, error, trace):
+        # No *exc_info: with no memory for its tuple this would not run, and the lock would stay held.
         self.readers -= 1
         self.lock.release()
 
@@ -1419,17 +1431,21 @@ class _OperationStore:
             self._checked, self._exposed = other._checked, False
             return True
 
-    def _start(self, node) -> bool:
+    def _start(self, node, store=None) -> bool:
         """
         `join` of one node to a store without calls, where the node is a _Shared or repeats one: then the
-        rows are those of the _Shared, behind the row of the loop.  False, with no change, for others.
+        rows are those of the _Shared (in `store`, if given), behind the row of the loop.  False, with no
+        change, for others.
         """
         leaf, loop = node, None
         if type(node) is tuple:
             if len(node[0]) != 1:
                 return False
             leaf, loop = node[0][0], node[1]
-        store = leaf.store if type(leaf) is _Shared else None
+        if type(leaf) is not _Shared:
+            return False
+        if store is None:
+            store = leaf.store
         if store is None or self.nodes or self.open_loops or self.heads or self.params:
             return False
         count = len(store.rows) >> 5
@@ -2190,7 +2206,7 @@ def _is_small(circuit) -> bool:
 
 # The attributes that _fill sets, `rows` last since the C++ code asks for it.
 _FILLED_IN_ORDER = tuple(name for name in _OperationStore.__slots__ if name not in (
-    "lock", "readers", "closed", "made", "taken", "later", "frozen", "__weakref__", "rows")) + ("rows",)
+    "lock", "readers", "closed", "made", "taken", "later", "frozen", "grown", "__weakref__", "rows")) + ("rows",)
 _FILLED = frozenset(_FILLED_IN_ORDER)
 _LATER_LOCK = RLock()           # held to add to the `items` that several stores share
 
@@ -2209,9 +2225,11 @@ def _item(nodes):
     return None if None in held.values() else (nodes, held)
 
 
-# Up to this many nodes a sum lists those of its first circuit.  With more it holds a frozen copy of the arrays.
+# Up to this many nodes and rows a sum lists the nodes of its first circuit.  With more it holds a frozen copy of
+# the arrays.
 _FEW_NODES = 8
-_FEW_ROWS = 512              # `circuit * n` of at most this many is made at once
+_FEW_ROWS = 512
+_LONG_ROWS = 4096            # `circuit * n` is made at once for a circuit of one node with at most this many rows
 
 
 def _references(later) -> int:
@@ -2249,6 +2267,9 @@ def _product_of(circuit, times: int):
     store = circuit.__dict__.get("operations") if type(circuit) is Circuit else None
     if type(store) is not _OperationStore:
         return None
+    if (store.later is None and (len(store.rows) >> 5) + len(store.pending) <= _LONG_ROWS
+            and (not store.nodes or len(store.nodes) == 1 and store.covered == len(store.rows) >> 5)):
+        return None                 # one array copy, made at once
     later = store._parts()
     if later is not None and (later[0] is None and later[3] > 1 or later[0] is not None and (later[3] or later[1] > 1)):
         store.rows                  # filled, for a loop around all of it
@@ -2257,9 +2278,11 @@ def _product_of(circuit, times: int):
         return None
     base, _, items, count, rows = later
     if base is None:
-        if rows <= _FEW_ROWS or not count:
+        if not count:
             return None
         nodes, held = items[0]
+        if rows <= 2 * (_LONG_ROWS if type(nodes) is _Shared else _FEW_ROWS >> 1):
+            return None
         if type(nodes) is _Shared:
             nodes, held = (nodes,), {id(nodes): held}
         if times * _node_rows(nodes) >= 2 ** 62:
@@ -2273,12 +2296,16 @@ def _product_of(circuit, times: int):
 
 
 def _sum_of(first, second, num_qudits):
-    """`first + second` without a copy of the calls, or None where lists or stores have to be joined."""
+    """
+    `first + second` without a copy of the calls for a `first` that is a sum nobody has added to, as in a loop of
+    `c = c + p`.  Else None: most sums are read or added to at once, and then one copy of the arrays is faster.
+    """
     if type(first) is not Circuit or type(second) is not Circuit:
         return None
     store, more = first.__dict__.get("operations"), second.__dict__.get("operations")
     if (type(store) is not _OperationStore or type(more) is not _OperationStore
-            or (_NATIVE_STORE[0] is None and store.later is None and _joins_lists(store, second))):
+            or (store.later is None and (not store.grown or store.grown != len(store.rows) or store.pending
+                                         or _NATIVE_STORE[0] is None and _joins_lists(store, second)))):
         return None
     later = store._parts()
     added = None if later is None else more._parts()
@@ -2324,8 +2351,13 @@ def _nodes_of(circuit):
 def _copy_of(circuit, num_qudits, gate_data=None):
     """A new Circuit that shares the instructions of `circuit`, or None where they have been made."""
     operations = circuit.__dict__.get("operations") if type(circuit) is Circuit else None
-    later = operations._parts() if type(operations) is _OperationStore else None
-    return None if later is None else _circuit_of(later, num_qudits, circuit.dimension, gate_data)
+    if type(operations) is not _OperationStore:
+        return None
+    if operations.later is not None:
+        later = operations._parts()
+        return None if later is None else _circuit_of(later, num_qudits, circuit.dimension, gate_data)
+    made = Circuit(num_qudits, circuit.dimension, None, gate_data)
+    return made if made.__dict__["operations"].start_with(operations) else None
 
 
 def _times(repetitions):
@@ -3170,6 +3202,15 @@ class Circuit:
         joined = _sum_of(self, other, new_num_qudits)
         if joined is not None:
             return joined
+        # With the extension also for a few calls, as a list would stay one in a loop of `c = c + p`.
+        lists = _NATIVE_STORE[0] is None and _is_small(self) and _is_small(other)
+        if not lists and _nodes_of(other) is not None:
+            joined = _copy_of(self, new_num_qudits)
+            if joined is not None and joined._join_shared(other):
+                store = joined.__dict__["operations"]
+                if type(store) is _OperationStore:
+                    store.grown = len(store.rows)
+                return joined
         new_circuit = Circuit(new_num_qudits, self.dimension)
         
         # Copy operations from self
