@@ -1,5 +1,7 @@
 """The forward frame sampler (sdim._frame_forward) gives the rows of the plain Python reference of its draws."""
 
+from concurrent.futures import ThreadPoolExecutor
+
 import numpy as np
 import pytest
 from ._frame_reference import Frame
@@ -117,6 +119,19 @@ def test_rows_do_not_depend_on_how_they_are_drawn(q, own_rates, monkeypatch):
     if NATIVE:
         other = plan_of([circuit], circuit.num_qudits, q, use_native=False)
         assert (np.concatenate(rows(other, 5, 60, 70), axis=1) == whole[60:130]).all()
+
+
+@pytest.mark.parametrize("q", (2, 3))
+def test_threads_can_share_a_new_plan(q):
+    # A call of many tiles makes tables for the numbers of events that later calls share. Short calls do without them.
+    circuit = surface_like(q, 30, 24, own_rates=True)
+    shots = [1, 2000, 64, 2000, 3, 1500] if NATIVE else [1, 70, 3]
+    whole = np.concatenate(rows(plan_of([circuit], circuit.num_qudits, q), 5, 0, max(shots)), axis=1)
+    with ThreadPoolExecutor(len(shots)) as pool:
+        for _ in range(20 if NATIVE else 1):
+            plan = plan_of([circuit], circuit.num_qudits, q)
+            for count, got in zip(shots, pool.map(lambda count, plan=plan: rows(plan, 5, 0, count), shots)):
+                assert (np.concatenate(got, axis=1) == whole[:count]).all()
 
 
 @pytest.mark.parametrize("q", (2, 3))

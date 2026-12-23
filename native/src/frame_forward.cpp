@@ -24,6 +24,7 @@
 #include <cstring>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <numeric>
 #include <stdexcept>
 #include <string>
@@ -57,6 +58,7 @@ enum { kH = 5, kHInv, kP, kPInv, kCnot, kCnotInv, kCz, kCzInv, kSwap, kM, kMX, k
 constexpr int kLanes = 8, kBatches = 4, kGroups = 8, kCoefficientBit = 12;
 constexpr int kEvents = kGroups * kBatches * kLanes;    // of one round
 constexpr int64_t kFillBlock = 1024;
+constexpr int64_t kFewTiles = 8;    // up to here a call counts the events of a block without tables
 constexpr int64_t kFewShots = 8;     // up to here a fill is drawn for each shot alone
 constexpr int64_t kMaxIndex = int64_t{1} << 29;
 
@@ -299,7 +301,7 @@ struct Block {
     int64_t group, first, count;
     bool every, equal;      // one event in every shot, all rates equal
     double mean;            // of the candidates in a tile
-    size_t counts = 0;      // of Plan::counts, unless `every`
+    size_t counts = 0;      // of Plan::counts once that is made, unless `every`
 };
 
 struct Kind {
@@ -1012,7 +1014,7 @@ struct Plan {
     std::vector<Kind> kinds;
     std::vector<uint64_t> cells;        // threshold and alias of each cell of the choice tables
     std::vector<uint32_t> choices;      // four exponents for each row
-    std::vector<QuickCounts> counts;    // of the means of the blocks
+    std::vector<QuickCounts> counts;    // of the means of the blocks, see FrameForward::set_counts
     int64_t shots = 64;                 // of a tile
     int64_t fill_width = 1;             // words of a fill for 64 shots
     int64_t per_word = 1;               // coefficients from one word
@@ -1348,8 +1350,8 @@ class Run {
 public:
     using Unit = typename R::Unit;
 
-    Run(const Plan& plan, R ring, uint64_t start, uint64_t gamma, nb::handle slow_count)
-        : p_(plan), r_(ring), start_(start), gamma_(gamma), slow_count_(slow_count) {}
+    Run(const Plan& plan, R ring, uint64_t start, uint64_t gamma, nb::handle slow_count, bool kept_counts)
+        : p_(plan), r_(ring), start_(start), gamma_(gamma), slow_count_(slow_count), kept_counts_(kept_counts) {}
 
     // Takes W words of shots through the gates, whose detectors column() then gives. They are the tiles first .. first +
     // tiles - 1, or with tiles = 0 the words `low` .. low + W - 1 of the tile `first`. Only the events of the shots from ..
@@ -1694,7 +1696,7 @@ private:
                 lanes.fill(head, 1);
                 int64_t n = p_.shots;
                 if (!block.every) {
-                    n = p_.counts[block.counts](head[0]);
+                    n = kept_counts_ ? p_.counts[block.counts](head[0]) : quick_count(block.mean, head[0]);
                     if (n < 0) {
                         nb::gil_scoped_acquire gil;
                         if (p_.means.empty()) {
@@ -1807,6 +1809,7 @@ private:
     R r_;
     uint64_t start_, gamma_;
     nb::handle slow_count_;
+    const bool kept_counts_;                // whether p_.counts is there
     int64_t low_ = 0, groups_ = 0;
     int some_from_ = 0, some_to_ = 0;       // the wanted shots of a run of one word, or 0 for all of them
     int64_t first_ = 0, tiles_ = 1, filled_ = -1;
@@ -1973,8 +1976,8 @@ void run_avx512(const Plan& p, const Table* table, Run<R>& run, int words, int64
 #endif
 
 template <class R>
-void sample_as(const Plan& p, const Table* table, R ring, uint64_t start, uint64_t gamma, nb::handle slow_count, int64_t first, int64_t count, Target out, Isa isa) {
-    Run<R> run(p, ring, start, gamma, slow_count);
+void sample_as(const Plan& p, const Table* table, R ring, uint64_t start, uint64_t gamma, nb::handle slow_count, bool kept_counts, int64_t first, int64_t count, Target out, Isa isa) {
+    Run<R> run(p, ring, start, gamma, slow_count, kept_counts);
     std::vector<uint64_t>& rows = run.rows();
     const int least = static_cast<int>(p.shots / 64), most = std::max(least, 8);
 #ifdef SDIM_FF_X86
@@ -2114,19 +2117,9 @@ public:
                 p.means.push_back({mean.w[0], mean.w[1], mean.w[2]});
             }
         }
-        set_counts();
         slow_count_ = std::move(slow_count);
         ready_ = true;
         return total.value();
-    }
-
-    // The full blocks of a group have one mean, so there are few tables.
-    void set_counts() {
-        for (Block& b : plan_.blocks) {
-            if (b.every) continue;
-            if (plan_.counts.empty() || plan_.counts.back().mean() != b.mean) plan_.counts.emplace_back(b.mean);
-            b.counts = plan_.counts.size() - 1;
-        }
     }
 
     // The blocks and kinds as finish() takes them, for tests.
@@ -2281,7 +2274,6 @@ public:
         }
         p.cells.assign(cells.data(), cells.data() + cells.shape(0));
         p.choices.assign(choices.data(), choices.data() + choices.shape(0));
-        set_counts();
         slow_count_ = std::move(slow_count);
         ready_ = true;
     }
@@ -2369,10 +2361,13 @@ public:
             release();
             throw nb::value_error("FrameForward: an array has the wrong shape or type");
         }
+        // The sums cost as much as some ten counts without them.
+        const bool kept_counts = count > kFewTiles * plan_.shots;
+        if (kept_counts) std::call_once(counted_, [&] { set_counts(); });
         const auto draw = [&](auto ring) {
             nb::gil_scoped_release unlocked;
             out.how = stream ? Write::stream : Write::all;
-            sample_as(plan_, from_table ? table_.get() : nullptr, ring, start, gamma, slow_count_, first, count, out, isa);
+            sample_as(plan_, from_table ? table_.get() : nullptr, ring, start, gamma, slow_count_, kept_counts, first, count, out, isa);
             if (stream) write_fence();
         };
         try {
@@ -2403,10 +2398,20 @@ public:
     }
 
 private:
-    Plan plan_;
+    mutable Plan plan_;     // only `counts` changes once it is ready
     std::vector<Plain> plain_;
     std::unique_ptr<Table> table_;
+    // The full blocks of a group have one mean, so there are few tables. Threads can draw meanwhile, without them.
+    void set_counts() const {
+        for (Block& b : plan_.blocks) {
+            if (b.every) continue;
+            if (plan_.counts.empty() || plan_.counts.back().mean() != b.mean) plan_.counts.emplace_back(b.mean);
+            b.counts = plan_.counts.size() - 1;
+        }
+    }
+
     nb::object slow_count_;
+    mutable std::once_flag counted_;
     bool ready_ = false;
 };
 
