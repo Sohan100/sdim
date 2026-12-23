@@ -454,8 +454,6 @@ def _run_on_tableau(circuit: Circuit) -> tuple:
                 results[result.qudit_index].append([result])
                 if instr.gate_id != _RESET:
                     values.append(result.measurement_value)
-                elif result.measurement_value:     # apply_gate only measures for RESET
-                    apply_power("X", result.qudit_index, d - result.measurement_value)
     return program.stabilizer_tableau, results
 
 
