@@ -214,3 +214,27 @@ def test_small_batches_are_left_to_the_plain_call(monkeypatch):
         dem = _model(2)
         decoder = Decoder.create(name).compile_decoder_for_dem(dem)
         _check(decoder, _samples(dem, 2000), 2)
+
+
+def test_the_number_of_threads_is_capped(monkeypatch):
+    monkeypatch.setattr(threading_, "_cores", lambda: 4)
+    assert [threading_.check_threads(t) for t in (1, 16, 17, 10**6)] == [1, 16, 16, 16]
+    monkeypatch.setattr(threading_, "_cores", lambda: 64)
+    assert [threading_.check_threads(t) for t in (17, 64, 10**6)] == [17, 64, 64]
+
+    monkeypatch.setattr(threading_, "_cores", lambda: 4)
+    asked = []
+    run = threading_._run
+
+    def counted_run(chunk, bounds, threads):
+        asked.append(threads)
+        return run(chunk, bounds, threads)
+
+    monkeypatch.setattr(threading_, "_run", counted_run)
+    dem = _model(2)
+    detections = _samples(dem, 20000)
+    for name in ("pymatching", "union_find"):
+        decoder = Decoder.create(name).compile_decoder_for_dem(dem)
+        np.testing.assert_array_equal(
+            decoder._decode_shots_threads(detections, 10**6), decoder.decode_shots(detections))
+    assert all(threads <= 16 for threads in asked)
