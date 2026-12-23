@@ -29,7 +29,9 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <numeric>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -299,8 +301,10 @@ public:
         seen_ = stops->load();
     }
     void add(uint64_t steps) {
+        total_ += steps;
         if ((steps_ += steps) >= uint64_t(1) << 26) look();
     }
+    uint64_t steps() const { return total_; }
 
 private:
     void look() {
@@ -314,7 +318,7 @@ private:
         }
     }
     std::atomic<uint64_t>* stops_ = nullptr;
-    uint64_t seen_ = 0, steps_ = 0;
+    uint64_t seen_ = 0, steps_ = 0, total_ = 0;
 };
 
 // ---------------------------------------------------------------------- the vectors at q = 2
@@ -880,7 +884,9 @@ struct WorkerBase {
     // that for the others.
     virtual void block(const Input& in, int64_t b, int first, int last, size_t width, void* out, void* more) = 0;
     virtual void law(const uint32_t* digits, const uint32_t* shifts, double* out) = 0;
-    virtual void limit(size_t numbers, bool alone) = 0;
+    virtual void limit(size_t numbers, bool tight) = 0;
+    virtual uint64_t steps() const = 0;
+    virtual size_t memory() const = 0;
     virtual void watch(std::atomic<uint64_t>* stops) = 0;
 };
 
@@ -903,9 +909,28 @@ public:
         settles_ = kBits && std::all_of(p.levels.begin(), p.levels.end(), [](const Level& v) { return v.bits <= kKnownBits; });
     }
     void watch(std::atomic<uint64_t>* stops) override { watch_.start(stops); }
-    void limit(size_t numbers, bool alone) override {
+    // With `tight` the worker holds at most `numbers` beyond its two buffers: the nodes that several shots of a block
+    // need, up to `kept_`, and saved vectors in the rest.
+    void limit(size_t numbers, bool tight) override {
+        if (tight && !p_.levels.empty()) {
+            const size_t full = 2 * v_.length(p_.width), first = needs(0);
+            size_t kept = std::max({numbers > 8 * full ? numbers - 8 * full : 0, numbers / 2, std::min(numbers, first)});
+            kept = std::min(kept, std::max(first, size_t(1) << 23));
+            if (!tight_ || kept != kept_ || numbers - kept != spare_) {
+                clear();
+                for (auto* a : {&vector_, &state_}) vector<double>().swap(*a);
+                slot_.clear();
+                saved_ = 0;
+            }
+            kept_ = kept;
+            spare_ = numbers - kept;
+        }
         cap_ = numbers;
-        alone_ = alone;
+        tight_ = tight;
+    }
+    uint64_t steps() const override { return watch_.steps(); }
+    size_t memory() const override {
+        return vector_.capacity() + state_.capacity() + saved_ + buffer_[0].capacity() + buffer_[1].capacity();
     }
 
     void block(const Input& in, int64_t b, int first, int last, size_t width, void* out, void* more) override {
@@ -923,13 +948,10 @@ public:
         k_.fill(lanes, coin_.data(), coin_.size());
         if constexpr (!kBits)
             for (uint64_t& c : coin_) c = high_product(c, q_);
-        if (alone_ && L) {
+        if (tight_ && L) {
             draws_.resize(L * kShots);
             k_.fill(lanes, draws_.data(), draws_.size());
-            for (int s = first; s < last; s++) {
-                start(buffer_[0].data());
-                alone(s, 0);
-            }
+            together(first, last);
         } else if (draws_.resize(kShots); !known(lanes, first, last)) {
             if (held() > cap_) clear();
             int32_t node[kShots];
@@ -1318,11 +1340,11 @@ private:
         return id;
     }
     // The node of a state at level l with these digits.
-    int32_t look(int l, int32_t state, const uint64_t* key) {
+    int32_t look(int l, int32_t state, const uint64_t* key, bool create = true) {
         const Level& v = p_.levels[l];
         if (v.dense) {
             const size_t j = static_cast<size_t>(first_[state]) + (v.words ? key[0] : 0);
-            if (table_[j] < 0) {
+            if (table_[j] < 0 && create) {
                 const int32_t c = make(l, state, key);
                 table_[j] = c;
             }
@@ -1337,7 +1359,7 @@ private:
         const int32_t old = nodes_.find(h, [&](int32_t c) {
             return node_state_[c] == state && std::memcmp(&key_of_[key_at_[c]], key, 8 * static_cast<size_t>(v.words)) == 0;
         });
-        if (old >= 0) return old;
+        if (old >= 0 || !create) return old;
         const int32_t c = make(l, state, key);
         nodes_.add(h, c);
         return c;
@@ -1393,6 +1415,202 @@ private:
             std::swap(a, b);
         }
     }
+    // -------------------------------------------------- with little memory
+    // About how many numbers a new node of a level holds.
+    size_t needs(size_t l) const {
+        return (l + 1 < p_.levels.size() ? 2 * v_.length(p_.levels[l].open) : 0) + 4 * q_ + p_.levels[l].words + 64;
+    }
+    // Whether so many more numbers fit. An array that grows is there twice, and up to twice as large as needed.
+    bool fits(size_t more) const { return node_state_.empty() ? more <= kept_ : 3 * (held() + more) <= kept_; }
+
+    struct Left {
+        int32_t level, node, outcome, shot;
+        auto operator<=>(const Left&) const = default;
+    };
+    // Draws the MEASUREs of a block. Nodes that at least two of its shots need are kept, and that of the first level
+    // without a digit, as long as there is room. The shots that miss a node leave, and `split` takes those that leave at
+    // one place together.
+    void together(int first, int last) {
+        const int L = static_cast<int>(p_.levels.size());
+        int32_t node[kShots], state[kShots];
+        vector<int32_t> here(last - first), stay;
+        vector<Left> left;
+        std::iota(here.begin(), here.end(), first);
+        std::fill(node, node + kShots, -1);
+        for (int l = 0; l < L && !here.empty(); l++) {
+            const Level& v = p_.levels[l];
+            const bool some = keys(v, first, last);
+            zero_.assign(v.words + 1, 0);
+            const auto key = [&](int s) { return some ? &key_[static_cast<size_t>(s) * v.words] : zero_.data(); };
+            const auto leave = [&](int s) { left.push_back({l, node[s], l ? static_cast<int32_t>(outcome(l - 1, s)) : 0, s}); };
+            // The shots of `here` that get something, in `stay`: `get(shot, false)` is it or -1, and for two shots or
+            // more without it `get(shot, true)` makes it if there is room.
+            const auto settle = [&](const auto& order, const auto& get, size_t more, bool one) {
+                vector<int32_t> miss;
+                stay.clear();
+                for (int s : here) (get(s, false) < 0 ? miss : stay).push_back(s);
+                std::sort(miss.begin(), miss.end(), [&](int a, int b) { return order(a, b) < 0; });
+                for (size_t i = 0, j; i < miss.size(); i = j) {
+                    for (j = i + 1; j < miss.size() && order(miss[i], miss[j]) == 0;) j++;
+                    const bool wanted = j - i >= 2 || (one && !some);
+                    if (wanted && fits(more)) {
+                        for (; i < j; i++) get(miss[i], true), stay.push_back(miss[i]);
+                    } else {
+                        for (; i < j; i++) leave(miss[i]);
+                    }
+                }
+                here.swap(stay);
+            };
+            if (l == 0) {
+                std::fill(state, state + kShots, begin());
+            } else {
+                const auto place = [&](int s) {
+                    return static_cast<int64_t>(node[s]) * static_cast<int64_t>(q_) + static_cast<int64_t>(outcome(l - 1, s));
+                };
+                settle([&](int a, int b) { return place(a) < place(b) ? -1 : place(a) > place(b); },
+                       [&](int s, bool create) {
+                           state[s] = child_[place(s)];
+                           if (state[s] < 0 && create) state[s] = next(l, node[s], static_cast<int>(outcome(l - 1, s)));
+                           return state[s];
+                       },
+                       2 * v_.length(v.before) + (v.dense ? size_t(1) << v.bits : 0) + 64, false);
+            }
+            int32_t to[kShots];
+            settle(
+                [&](int a, int b) {
+                    if (state[a] != state[b]) return state[a] < state[b] ? -1 : 1;
+                    return some ? std::memcmp(key(a), key(b), 8 * static_cast<size_t>(v.words)) : 0;
+                },
+                [&](int s, bool create) { return to[s] = look(l, state[s], key(s), create); }, needs(l), l == 0);
+            for (int s : here) {
+                node[s] = to[s];
+                set_outcome(l, s, drawn(node[s], draws_[static_cast<size_t>(l) * kShots + s]));
+            }
+        }
+        std::sort(left.begin(), left.end());
+        for (size_t i = 0, j; i < left.size(); i = j) {
+            const Left at = left[i];
+            here.clear();
+            for (j = i; j < left.size() &&
+                        std::tie(left[j].level, left[j].node, left[j].outcome) == std::tie(at.level, at.node, at.outcome);
+                 j++)
+                here.push_back(left[j].shot);
+            // A shot that finds no room for its vector starts from here again. Each time at least one shot ends.
+            while (!here.empty()) {
+                if (at.level)
+                    v_.close(p_.levels[at.level - 1], &vector_[vector_at_[at.node]], at.outcome,
+                             norm_[static_cast<size_t>(at.node) * q_ + at.outcome], buffer_[0].data());
+                else
+                    start(buffer_[0].data());
+                later_.clear();
+                split(here.data(), static_cast<int>(here.size()), at.level);
+                here.assign(later_.begin(), later_.end());
+            }
+        }
+    }
+    // Keeps n numbers. Returns the place, or -1 without room.
+    int save(const double* a, size_t n) {
+        if (slot_.size() <= used_) slot_.resize(used_ + 1);
+        if (slot_[used_].capacity() < n) {
+            const auto drop = [&](vector<double>& s) {
+                saved_ -= s.capacity();
+                vector<double>().swap(s);
+            };
+            drop(slot_[used_]);
+            if (saved_ + n > spare_)
+                for (size_t i = used_ + 1; i < slot_.size(); i++) drop(slot_[i]);
+            if (saved_ + n > spare_) return -1;
+            slot_[used_].reserve(n);
+            saved_ += slot_[used_].capacity();
+        }
+        slot_[used_].assign(a, a + n);
+        return static_cast<int>(used_++);
+    }
+    // Sorts the shots, and calls `one(shots, count)` for each run of equal ones but the longest, if there is room for the
+    // n numbers in buffer_[0] that they start from. Else these shots go to `later_`. Then `shot` and `count` are the
+    // longest run. The place of the numbers, or -1.
+    template <class Order, class One>
+    int part(int32_t*& shot, int& count, const Order& order, size_t n, const One& one) {
+        std::sort(shot, shot + count, [&](int a, int b) { return order(a, b) < 0; });
+        vector<std::pair<int, int>> runs;
+        size_t longest = 0;
+        for (int i = 0, j; i < count; i = j) {
+            for (j = i + 1; j < count && order(shot[i], shot[j]) == 0;) j++;
+            runs.push_back({i, j - i});
+            if (j - i > runs[longest].second) longest = runs.size() - 1;
+        }
+        const int at = save(buffer_[0].data(), n);
+        for (size_t i = 0; i < runs.size(); i++) {
+            if (i == longest) continue;
+            if (at < 0)
+                later_.insert(later_.end(), shot + runs[i].first, shot + runs[i].first + runs[i].second);
+            else
+                one(at, shot + runs[i].first, runs[i].second);
+        }
+        if (at >= 0) used_ = static_cast<size_t>(at);
+        shot += runs[longest].first;
+        count = runs[longest].second;
+        return at;
+    }
+    // Levels l .. L - 1 of shots with one state, which is in buffer_[0]. They stay together until a digit or an outcome
+    // differs. The longest run goes on here and the others are at most half of the shots, so at most 8 vectors are
+    // saved at a time.
+    void split(int32_t* shot, int count, size_t l) {
+        for (; l < p_.levels.size(); l++) {
+            const Level& v = p_.levels[l];
+            if (count > 1 && !v.slots.empty()) {
+                const auto order = [&](int a, int b) {
+                    for (const Slot& t : v.slots) {
+                        const uint64_t x = digit(t, a, 0), y = digit(t, b, 0);
+                        if (x != y) return x < y ? -1 : 1;
+                    }
+                    return 0;
+                };
+                if (!std::all_of(shot + 1, shot + count, [&](int s) { return order(*shot, s) == 0; })) {
+                    const size_t n = 2 * v_.length(v.before);
+                    const int at = part(shot, count, order, n, [&](int from, int32_t* some, int number) {
+                        std::copy_n(slot_[from].data(), n, buffer_[0].data());
+                        split(some, number, l);
+                    });
+                    if (at >= 0) std::copy_n(slot_[at].data(), n, buffer_[0].data());
+                }
+            }
+            if (v_.rotate(
+                    v, [&](int k) { return digit(v.slots[k], *shot, 0); }, buffer_[0].data(), buffer_[1].data()) !=
+                buffer_[0].data())
+                buffer_[0].swap(buffer_[1]);
+            watch_.add(2 * v_.length(v.open) * (v.turns.size() + 2));
+            measure(v, buffer_[0].data(), one_threshold_.data(), one_norm_.data());
+            for (int i = 0; i < count; i++)
+                set_outcome(l, shot[i], drawn(one_threshold_.data(), q_, draws_[l * kShots + shot[i]]));
+            if (l + 1 == p_.levels.size()) return;
+            const auto order = [&](int a, int b) {
+                const uint64_t x = outcome(l, a), y = outcome(l, b);
+                return x < y ? -1 : static_cast<int>(x > y);
+            };
+            if (!std::all_of(shot + 1, shot + count, [&](int s) { return order(*shot, s) == 0; })) {
+                // `split` overwrites the norms.
+                double norms[kShots];
+                for (int i = 0; i < count; i++) norms[shot[i]] = one_norm_[outcome(l, shot[i])];
+                const auto close = [&](int from, int s) {
+                    v_.close(v, slot_[from].data(), static_cast<int>(outcome(l, s)), norms[s], buffer_[0].data());
+                };
+                const int at = part(shot, count, order, 2 * v_.length(v.open), [&](int from, int32_t* some, int number) {
+                    close(from, *some);
+                    split(some, number, l + 1);
+                });
+                if (at >= 0) {
+                    close(at, *shot);
+                    continue;
+                }
+                one_norm_[outcome(l, *shot)] = norms[*shot];
+            }
+            const uint64_t m = outcome(l, *shot);
+            v_.close(v, buffer_[0].data(), static_cast<int>(m), one_norm_[m], buffer_[1].data());
+            buffer_[0].swap(buffer_[1]);
+        }
+    }
+
     // The number of levels that shots share from now on. A level costs its vector operations: once for each shot
     // without sharing, and about 1.5 times that for each node made with it. It depends on counts and not on time, and
     // the rows are the same.
@@ -1460,7 +1678,10 @@ private:
     Vectors v_;
     uint64_t q_;
     size_t cap_ = size_t(1) << 21;
-    bool alone_ = false;
+    bool tight_ = false;
+    size_t kept_ = 0, spare_ = 0, saved_ = 0, used_ = 0;
+    vector<vector<double>> slot_;
+    vector<int32_t> later_;
     // Nodes: thresholds, norms, the states after each outcome, the vector, the state and digits it came from.
     vector<uint64_t> threshold_, key_of_, vector_at_, key_at_;
     vector<int32_t> child_, node_state_;
@@ -1520,7 +1741,7 @@ public:
 
     // Shots first .. last - 1, counted from the start of the first block of `after`. `faults` is None, the rows of the
     // faults of these blocks, or a FaultWalk, which starts from `after` and draws them here.
-    void rows(U64_2 after, int64_t first, int64_t last, nb::object faults, nb::object out, size_t cache, bool alone,
+    void rows(U64_2 after, int64_t first, int64_t last, nb::object faults, nb::object out, size_t cache, bool tight,
               nb::object more) {
         Input in{after.data(), nullptr, nullptr};
         const sdim_faults::FaultWalk* walk = nullptr;
@@ -1574,8 +1795,9 @@ public:
         vector<uint64_t> planes_of(walk && program_.q == 2 ? R * kWords : 0);
         vector<uint32_t> digits_of(walk && program_.q != 2 ? R * kShots : 0);
         std::unique_ptr<WorkerBase> worker = lease();
-        worker->limit(cache, alone);
+        worker->limit(cache, tight);
         worker->watch(&stops_);
+        const uint64_t before = worker->steps();
         for (int64_t s = first; s < last;) {
             const int64_t b = s / kShots, end = std::min(last, (b + 1) * kShots);
             int64_t at = b;
@@ -1592,10 +1814,20 @@ public:
                           data[0] + row * width[0], data[1] ? data[1] + row * width[1] : nullptr);
             s = end;
         }
+        steps_ += worker->steps() - before;
         // A worker that threw is not used again.
         const std::lock_guard<std::mutex> lock(mutex_);
         if (workers_.size() < 64) workers_.push_back(std::move(worker));
     }
+
+    // Drops the workers that hold more than so many numbers.
+    void trim(size_t numbers) {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        std::erase_if(workers_, [&](const auto& w) { return w->memory() > numbers; });
+    }
+    uint64_t steps() const { return steps_; }
+    // Ends every call of `rows` that runs, with an exception.
+    void stop() { ++stops_; }
 
     nb::object law(U32_1 digits, U32_1 shifts) {
         if (digits.shape(0) != program_.rows.size() || shifts.shape(0) != program_.outputs.size())
@@ -1635,7 +1867,7 @@ private:
     const Kernels* kernels_;
     std::mutex mutex_;
     vector<std::unique_ptr<WorkerBase>> workers_;
-    std::atomic<uint64_t> stops_{0};
+    std::atomic<uint64_t> stops_{0}, steps_{0};
 };
 
 }  // namespace
@@ -1645,9 +1877,12 @@ void sdim_state::register_magic_state(nb::module_& m) {
         .def(nb::init<nb::handle, int, std::string_view, const vector<int64_t>&>(), "setup"_a, "grid"_a = 40, "isa"_a = "",
              "reference"_a = vector<int64_t>())
         .def("rows", &StateEngine::rows, "after"_a.noconvert(), "first"_a, "last"_a, "faults"_a.none(), "out"_a, "cache"_a,
-             "alone"_a, "more"_a.none() = nb::none(),
+             "tight"_a, "more"_a.none() = nb::none(),
              "Writes shots first .. last - 1 of the blocks whose generators start from `after`: all outputs to `out`, or the "
              "first ones there and the others to `more`.")
+        .def("trim", &StateEngine::trim, "numbers"_a, "Frees the memory of the workers that hold more than so many numbers.")
+        .def("stop", &StateEngine::stop, "Ends every call of `rows` that runs on another thread, with a RuntimeError.")
+        .def_prop_ro("steps", &StateEngine::steps, "The numbers that all rotations and MEASUREs of `rows` went over.")
         .def("law", &StateEngine::law, "digits"_a.noconvert(), "shifts"_a.noconvert(),
              "The law of the outputs for one set of faults, by a walk over all coins and outcomes.")
         .def_prop_ro(

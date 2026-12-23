@@ -44,7 +44,6 @@ _LIMIT = 1 << 30
 CODES = ("NONCOMMUTING_T_GATES", "FAULT_BETWEEN_MERGED_GATES", "QUBIT_ROTATED_DECISION", "BORN_DECISION")
 _WORK = 30 * 10**9          # ns of one shot, by the count of `_work`
 _DRAWS = 1 << 28            # ns of all shots drawn during set-up, by the same count
-_TASK = 5 * 10**8           # ns of one task of a call on several threads, by the same count
 _TERMS = 1 << 14            # Paulis in `_expected`
 _SEEN: dict = {}            # the last results of `_expected`
 _TERM_STEPS = 1 << 18       # steps in `_expected` for all outputs of a circuit, about 0.1 s
@@ -269,6 +268,23 @@ class _Qudits:
             yield x, y
 
     def weights(self, level, vector) -> np.ndarray:
+        q, (re, im) = self.q, vector
+        if q > 16 and any(level.x):
+            # `_parts` for many outcomes at a time, with the same operations in the same order.
+            back, dot, dots = self._walk(level.x, level.z)
+            i, low = np.arange(len(re) // q), q**level.at
+            first, out, step = i // low * low * q + i % low, [], max(1, (1 << 14) // len(i))
+            for m in range(0, q, step):
+                minus = q - np.arange(m, min(q, m + step))[:, None]
+                j, x, y = first, np.zeros((len(minus), len(i))), np.zeros((len(minus), len(i)))
+                for t in range(q):
+                    e = (minus * t + (t * t * dots + t * dot[j]) % q) % q
+                    wr, wi = self.root[0][e], self.root[1][e]
+                    x += wr * re[j] - wi * im[j]
+                    y += wr * im[j] + wi * re[j]
+                    j = back[j]
+                out += [_in_order(_by_four(v)) for v in x * x + y * y]
+            return np.array(out)
         return np.array([_in_order(_by_four(x * x + y * y)) for x, y in self._parts(level, vector, range(self.q))])
 
     @staticmethod
@@ -361,7 +377,7 @@ class Engine:
     def _after(self, level, node, outcome: int) -> tuple:
         return self._settled(self.vectors.close(level, node[0], outcome, node[2][outcome]))
 
-    def rows(self, after, first: int, last: int, faults, out, cache: int = 0, alone: bool = False, more=None):
+    def rows(self, after, first: int, last: int, faults, out, cache: int = 0, tight: bool = False, more=None):
         """
         Writes shots first .. last - 1 of the blocks whose generators start from `after`.
 
@@ -369,7 +385,7 @@ class Engine:
         """
         if more is not None:
             rows = np.empty((last - first, out.shape[1] + more.shape[1]), dtype=out.dtype)
-            self.rows(after, first, last, faults, rows, cache, alone)
+            self.rows(after, first, last, faults, rows, cache, tight)
             out[:], more[:] = rows[:, :out.shape[1]], rows[:, out.shape[1]:]
             return
         size = self.vectors.length(self.plan.width) if self.levels else 1
@@ -895,8 +911,8 @@ def prepare(circuit, faults=(), limit: int = _LIMIT, grid: int = _GRID, isa: str
     The plan and the engine of a circuit.
 
     With `reference` the set-up also finds the values that the circuit without faults fixes.  Most are read off.  For
-    the others it draws up to 256 noiseless shots, as many as fit into about a quarter of a second by the count of
-    `_work`, and spends up to about 0.1 seconds in `_expected`.  All limits are counts from the circuit, so every machine
+    the others it draws up to 256 noiseless shots, at least two and otherwise as many as fit into about a quarter of a
+    second by the count of `_work`, and spends up to about 0.1 seconds in `_expected`.  All limits are counts from the circuit, so every machine
     takes the same steps.
 
     Args:
@@ -963,10 +979,10 @@ def prepare(circuit, faults=(), limit: int = _LIMIT, grid: int = _GRID, isa: str
 
     def draw(first, last):
         rows = np.empty((last - first, len(outputs)), dtype=np.uint8 if q == 2 else np.uint32)
-        plain.rows(np.array([[1, 2, 3, 4]], dtype=np.uint64), first, last, None, rows, 0, True)
+        plain.rows(np.array([[1, 2, 3, 4]], dtype=np.uint64), first, last, None, rows, *_room(q, setup.width, 1, 1, limit)[1:])
         return rows
 
-    shots = min(_SHOTS, _DRAWS // max(cost, 1))
+    shots = max(2, min(_SHOTS, _DRAWS // max(cost, 1)))
     fixed, unsure, vary = _reference(q, axes, angles, outputs[:len(outputs) - raw], draw, shots, strict)
     fixed += [0] * raw
 
@@ -983,30 +999,38 @@ def prepare(circuit, faults=(), limit: int = _LIMIT, grid: int = _GRID, isa: str
             f"These detectors / observables are random without noise: {listed(vary)}. Leave them out of "
             "the circuit. If you need their values, read their measurement records as decisions.", targets=tuple(names(vary)))
     if unsure:
-        text = (f"They had one value in {shots} noiseless shots, and it is taken as their reference."
-                if shots else "Noiseless shots are too slow here as well, so 0 is taken as their reference.")
         warnings.warn("The noiseless values of these detectors / observables are too costly to compute: "
-                      f"{listed(unsure)}. {text} If one of them does vary without noise, its shifts are from that value.",
+                      f"{listed(unsure)}. They had one value in {shots} noiseless shots, and it is taken as "
+                      "their reference. If one of them does vary without noise, its shifts are from that value.",
                       RuntimeWarning, stacklevel=3)
     return Prepared(build(fixed) if any(fixed) else plain, setup, cost)
 
 
 # ---------------------------------------------------------------------- the sampler
-def _room(q: int, width: int, blocks: int, threads: int, limit: int) -> tuple:
+def _room(q: int, width: int, blocks: int, threads: int, limit: int, clean: float = 1.0) -> tuple:
     """
-    (threads, numbers that each thread keeps, whether shots are drawn one at a time) within `limit` bytes.
+    (threads, numbers that each thread keeps, whether these are few) within `limit` bytes.
 
-    A thread that shares states between shots holds up to 512 vectors of one level beyond what it keeps, and its
-    arrays need up to 3 times their size while they grow.  A thread that draws one shot at a time holds the vectors
-    of that shot alone.  The rows are the same.
+    A thread that keeps states as they come holds up to 512 vectors of one level beyond what it keeps, and its arrays
+    need up to 3 times their size while they grow.  A small state is made again about as fast as it is read from
+    beyond the second level cache, so with up to 32 amplitudes such a thread keeps 4 MiB, and 64 MiB with more.
 
-    A small state is made again about as fast as it is read from beyond the second level cache, so with up to 32
-    amplitudes a thread keeps 4 MiB, and 64 MiB with more.
+    With less memory for each thread it holds two vectors and at most the given numbers.  It then keeps only the states
+    that several shots of a block need, and the shots of a block stay together until they differ.  With less than 3
+    vectors for that, fewer threads can be faster.  A share `clean` of the shots has no fault.  These need about a tenth
+    of the work when there is room, and the others all of it.  This decides, so it depends on no time.
+
+    The rows are always the same.
     """
-    amplitudes = q**width
-    threads = max(1, min(threads, blocks, limit // (_BYTES * amplitudes)))
-    keep = limit // threads // 24 - 1024 * amplitudes
-    return threads, max(0, min(keep, 1 << (19 if amplitudes <= 32 else 23))), keep < 0
+    amplitudes = max(q**width, 4)
+    most = max(1, min(threads, blocks, limit // (_BYTES * amplitudes)))
+    keep = limit // most // 24 - 1024 * amplitudes
+    if keep >= 0:
+        return most, min(keep, 1 << (19 if amplitudes <= 32 else 23)), False
+    fewer = max(1, min(most, limit // (8 * 10 * amplitudes)))
+    if fewer * 1.0 >= most * (1 - 0.9 * clean):
+        most = fewer
+    return most, max(0, limit // most // 8 - 4 * amplitudes), True
 
 
 class _PythonWalk:
@@ -1020,6 +1044,47 @@ class _PythonWalk:
 
         for b, state in enumerate(states):
             out[b], after[b] = python_block(self._gates, self._columns, state)
+
+
+def _run(task, count: int, threads: int, stop=None) -> None:
+    """
+    Calls task(i) for i in range(count) on up to `threads` threads, the calling one included.
+
+    As `sdim.dem._run_tasks`, but a task can be long.  The calling thread waits in short steps, so it sees a signal at
+    once.  After an exception it calls `stop`, which ends the tasks that run, and does not wait for them.
+    """
+    places, failures = iter(range(count)), []
+    lock = threading.Lock()
+
+    def work():
+        try:
+            while not failures:
+                with lock:
+                    i = next(places, None)
+                if i is None:
+                    return
+                task(i)
+        except BaseException as error:
+            failures.append(error)
+
+    others = []
+    try:
+        for _ in range(min(threads, count) - 1):
+            thread = threading.Thread(target=work, name="sdim-state-worker", daemon=True)
+            try:
+                thread.start()
+            except RuntimeError:  # no more threads
+                break
+            others.append(thread)
+        work()
+        while not failures and any(t.is_alive() for t in others):
+            next(t for t in others if t.is_alive() or t is others[-1]).join(0.05)
+    except BaseException as error:
+        failures.append(error)
+    if failures:
+        if stop is not None:
+            stop()
+        raise failures[0]
 
 
 class StateSampler:
@@ -1043,7 +1108,8 @@ class StateSampler:
     shots decide, and a RuntimeWarning names the detector and the number of shots. One that is fixed always passes. One
     that is random can pass as fixed if all shots agree. It is then not refused, and its shifts are from that value,
     which a noiseless shot then misses with a small probability p. For a given p the chance of this is about
-    (1 - p)**256, so 8% at p = 0.01, 0.6% at p = 0.02 and 2e-6 at p = 0.05. With fewer shots it is larger.
+    (1 - p)**256, so 8% at p = 0.01, 0.6% at p = 0.02 and 2e-6 at p = 0.05. With fewer shots it is larger. Circuits
+    whose shots are slow get as few as two, and then it is about (1 - p)**2.
 
     Raises:
         MagicCircuitError: STATE_TOO_LARGE when one shot needs too much memory or work, and
@@ -1070,8 +1136,10 @@ class StateSampler:
         self._limit = limit
         prepared = prepare(circuit, faults, limit, reference=True, sweep=sweep, raw=len(decisions or ()),
                            strict=strict, quiet=_quiet)
+        self._clean = 1.0           # about the share of the shots without a fault
         self._engine, self.width, self._cost = prepared.engine, prepared.width, max(1, prepared.cost)
         if len(faults):
+            self._clean = float(np.prod(1 - np.minimum(np.asarray(gates.walk[1]), 1)))
             columns = self._engine.fault_columns()
             self._rows = columns[0]
             native = _backend._native()
@@ -1118,7 +1186,8 @@ class StateSampler:
             if shots:
                 if threads is None:
                     threads = dem._thread_count() if high - low > 4 else 1
-                threads, keep, alone = _room(self.dimension, self.width, high - low, threads, self._limit)
+                threads, keep, tight = _room(self.dimension, self.width, high - low, threads, self._limit,
+                                             self._clean)
                 block = None
 
                 def part(number):
@@ -1126,7 +1195,7 @@ class StateSampler:
                     kept = self._whole(number)
                     lo, hi = max(first, number * _SHOTS), min(last, (number + 1) * _SHOTS)
                     self._engine.rows(kept[0], lo - number * _SHOTS, hi - number * _SHOTS, kept[1],
-                                      detectors[lo - first:hi - first], keep, alone, observables[lo - first:hi - first])
+                                      detectors[lo - first:hi - first], keep, tight, observables[lo - first:hi - first])
                     return (number, *kept)
 
                 if first % _SHOTS:
@@ -1136,36 +1205,20 @@ class StateSampler:
                     high -= 1
                     block = part(high)
                 if high > low:
-                    # A signal waits for the tasks that run on other threads, so these are short. One thread sees it.
-                    most = _TASK // self._cost if threads > 1 else 64 * _SHOTS
-                    size = max(1, min(64, -(-(high - low) // (4 * threads)), most // _SHOTS))
+                    size = max(1, min(64, -(-(high - low) // (4 * threads))))
                     states = np.ascontiguousarray(self._stream.states(low, high - low))
 
                     def task(i):
                         a, b = i * size, min((i + 1) * size, high - low)
                         at = (low + a) * _SHOTS - first
                         end = at + (b - a) * _SHOTS
-                        self._engine.rows(states[a:b], 0, end - at, self._walk, detectors[at:end], keep, alone,
+                        self._engine.rows(states[a:b], 0, end - at, self._walk, detectors[at:end], keep, tight,
                                           observables[at:end])
 
-                    def slow(i):
-                        # Some shots of a block, so that a task stays short.
-                        a = (low + i // pieces) * _SHOTS + i % pieces * step
-                        kept = blocks[i // pieces]
-                        lo, at, end = a % _SHOTS, a - first, a - first + step
-                        self._engine.rows(kept[0], lo, lo + step, kept[1], detectors[at:end], keep, alone,
-                                          observables[at:end])
-
-                    step = _SHOTS
-                    while step > 1 and step > most:
-                        step //= 2
-                    pieces = _SHOTS // step
-                    if pieces > 1:
-                        blocks = [self._whole(number) for number in range(low, high)]
-                        dem._run_tasks(slow, (high - low) * pieces, threads)
-                    else:
-                        dem._run_tasks(task, -(-(high - low) // size), threads)
+                    _run(task, -(-(high - low) // size), threads, getattr(self._engine, "stop", None))
             detectors, observables = (a.astype(self.dtype, copy=False) for a in (detectors, observables))
+            if shots and tight and hasattr(self._engine, "trim"):
+                self._engine.trim(1 << 23)
             if shots:
                 # The last step, so a call that raised leaves the stream as it was.
                 self._next, self._block = last, block if last % _SHOTS else None

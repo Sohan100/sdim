@@ -7,6 +7,7 @@ import re
 import signal
 import subprocess
 import sys
+import threading
 import time
 import warnings
 from pathlib import Path
@@ -180,9 +181,9 @@ def _inputs(rng, q: int, rows: int, blocks: int) -> tuple:
     return after, digits.astype(np.uint32)
 
 
-def _rows(some_engine, q: int, after, faults, first: int, last: int, outputs: int, cache: int = 1 << 21, alone: bool = False):
+def _rows(some_engine, q: int, after, faults, first: int, last: int, outputs: int, cache: int = 1 << 21, tight: bool = False):
     out = np.full((last - first, outputs), 99, dtype=np.uint8 if q == 2 else np.uint32)
-    some_engine.rows(after, first, last, faults, out, cache, alone)
+    some_engine.rows(after, first, last, faults, out, cache, tight)
     return out
 
 
@@ -212,8 +213,9 @@ def _same_rows(circuit, rng, blocks: int = 3) -> int:
         want = _rows(slow, q, after, given, 30, last, wide)
         assert want.max() < q
         for e in fast:
-            for cache, alone in ((1 << 21, False), (0, False), (0, True), (1 << 21, False)):
-                np.testing.assert_array_equal(_rows(e, q, after, given, 30, last, wide, cache, alone), want)
+            for cache, tight in ((1 << 21, False), (0, False), (0, True), (12 * 2 * q**plan.width, True), (1 << 21, True),
+                                 (3 * 2 * q**plan.width, True), (1 << 21, False)):
+                np.testing.assert_array_equal(_rows(e, q, after, given, 30, last, wide, cache, tight), want)
         np.testing.assert_array_equal(_rows(fast[0], q, after, given, 100, 101, wide), want[70:71])
     return plan.width
 
@@ -551,9 +553,9 @@ def test_a_signal_ends_the_search():
 
 @native_only
 @pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="needs timers")
-def test_a_signal_ends_a_long_call():
-    with pytest.warns(RuntimeWarning, match="too costly to compute: D0"):
-        sampler = engine.StateSampler(_three_turns(16381), 1)
+@pytest.mark.parametrize("threads", [1, 3])
+def test_a_signal_ends_a_long_call(threads):
+    sampler = engine.StateSampler(_open_layers(2, 16, 0.05), 1)
 
     class Stop(Exception):
         pass
@@ -566,7 +568,7 @@ def test_a_signal_ends_a_long_call():
         signal.setitimer(signal.ITIMER_REAL, 0.2)
         begin = time.perf_counter()
         with pytest.raises(Stop):
-            sampler.sample(100_000, threads=1)
+            sampler.sample(100_000, threads=threads)
         assert time.perf_counter() - begin < 30
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
@@ -650,14 +652,19 @@ def test_every_reason_for_a_refusal_counts(version):
     assert codes == {"NONDETERMINISTIC_DETECTOR"}
 
 
-def test_the_set_up_draws_no_slow_shots(version, monkeypatch):
+def test_the_set_up_draws_few_slow_shots(version, monkeypatch):
     drawn = []
     rows = engine.Engine.rows
     monkeypatch.setattr(engine.Engine, "rows", lambda self, *a, **k: (drawn.append(a[2] - a[1]), rows(self, *a, **k))[1])
-    begin = time.perf_counter()
-    with pytest.warns(RuntimeWarning, match="Noiseless shots are too slow here as well"):
-        engine.StateSampler(_three_turns(46337), 1)
-    assert time.perf_counter() - begin < 5 and not drawn
+    # Never fewer than two, and they show that this detector is random.
+    for q in (5003, 7001):
+        drawn.clear()
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            engine.StateSampler(_three_turns(q), 1)
+        assert version == "native" or sum(drawn) == 2
+        with pytest.raises(MagicCircuitError, match="NONDETERMINISTIC_DETECTOR.*: D0[.]"):
+            engine.StateSampler(_three_turns(q), 1, strict=True)
     # Fewer shots than a block. The warning says how many.
     monkeypatch.setattr(engine, "_TERMS", 0)
     circuit = _toffolis(False)
@@ -667,16 +674,13 @@ def test_the_set_up_draws_no_slow_shots(version, monkeypatch):
         assert not np.hstack(engine.StateSampler(circuit, 1).sample(100)).any()
 
 
-def test_short_tasks_and_failed_calls_leave_the_rows_alone(version, monkeypatch):
+def test_threads_and_failed_calls_leave_the_rows_alone(version):
     for q in (2, 3):
         circuit = _refused(q, 1)
         want = np.hstack(engine.StateSampler(circuit, 5).sample(1500))
-        cost = engine.StateSampler(circuit, 5)._cost
-        for task in (1, 40 * cost, 300 * cost):
-            with monkeypatch.context() as patch:
-                patch.setattr(engine, "_TASK", task)
-                sampler = engine.StateSampler(circuit, 5)
-                parts = [np.hstack(sampler.sample(n, threads=t)) for n, t in ((700, 3), (800, 2))]
+        for split in ((700, 800), (1, 1499), (256, 1244)):
+            sampler = engine.StateSampler(circuit, 5)
+            parts = [np.hstack(sampler.sample(n, threads=t)) for n, t in zip(split, (3, 2))]
             np.testing.assert_array_equal(np.vstack(parts), want)
         # The last conversion fails, as it does without memory.
         sampler = engine.StateSampler(circuit, 5)
@@ -984,3 +988,72 @@ def test_a_second_compile_does_not_repeat_the_sums(version, monkeypatch):
     monkeypatch.setattr(engine, "_expected", None)
     again = engine.StateSampler(circuit, 1, strict=True).sample(20)
     assert (np.hstack(first) == np.hstack(again)).all()
+
+
+def test_the_runner_ends_with_the_first_exception():
+    done, stopped = [], []
+    engine._run(done.append, 20, 4)
+    assert sorted(done) == list(range(20))
+    wait = threading.Event()
+
+    def task(i):
+        if i == 0:
+            raise ValueError("no")
+        wait.wait(20)
+
+    begin = time.perf_counter()
+    with pytest.raises(ValueError, match="no"):
+        engine._run(task, 8, 3, lambda: (stopped.append(1), wait.set()))
+    assert stopped == [1] and time.perf_counter() - begin < 10
+
+
+def _open_layers(q: int, n: int, noise: float = 0.0) -> Circuit:
+    """Layers of T, H and CNOT on n open qudits, and a record of each."""
+    rng = np.random.default_rng([q, n])
+    circuit = Circuit(n, q)
+    for a in range(n):
+        circuit.add_gate("H", a)
+    for _ in range(4):
+        for a in range(n):
+            circuit.add_gate("T", a)
+            circuit.add_gate("H", a)
+        order = rng.permutation(n).tolist()
+        for a, b in zip(order[::2], order[1::2]):
+            circuit.add_gate("CNOT", a, b)
+            if noise:
+                circuit.add_gate("N1", a, prob=noise, noise_channel="d")
+    for a in range(n):
+        circuit.add_gate("M", a)
+        circuit.add_gate("DETECTOR", expr="rec[-1]")
+    return circuit
+
+
+@native_only
+@pytest.mark.parametrize("q,n", [(2, 10), (3, 6), (7, 4)])
+def test_little_memory_costs_few_steps(q, n):
+    """Shots share their states also when each thread has room for a few vectors only, whatever the number of threads."""
+    circuit = _open_layers(q, n)
+    want, one = None, None
+    vector = 16 * q**n
+    for limit, threads in ((1 << 30, 1), (20 * vector, 1), (80 * vector, 4), (16 * vector, 4), (5 * vector, 1)):
+        sampler = engine.StateSampler(circuit, 3, limit=limit)
+        before = sampler._engine.steps
+        rows = np.hstack(sampler.sample(2560, threads=threads))
+        steps = sampler._engine.steps - before
+        if want is None:
+            want, one = rows, steps
+        np.testing.assert_array_equal(rows, want)
+        # Ten blocks. Each shot alone would take about 2,560 times the first level.
+        assert steps < 60 * one, (limit, threads, steps / one)
+
+
+def test_threads_go_before_shared_states():
+    for q, width in ((2, 20), (3, 13), (7, 7)):
+        size = q**width
+        for threads in (1, 4, 16):
+            most, keep, tight = engine._room(q, width, 100, threads, 1 << 30)
+            assert tight and 1 <= most <= threads
+            assert most * (32 * size + 8 * keep) <= 1 << 30
+    # A shot of its own needs no room, so noise keeps the threads.
+    assert engine._room(2, 23, 100, 4, 1 << 30, 0.0)[0] > engine._room(2, 23, 100, 4, 1 << 30, 1.0)[0]
+    assert not engine._room(2, 12, 100, 4, 1 << 30)[2]
