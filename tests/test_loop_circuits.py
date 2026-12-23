@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 from sdim import Circuit, Program, magic
-from sdim._periods import find_periods
+from sdim import _periods
 from sdim.circuit import operations_of
 from sdim.dem import DetectorErrorModel
 from sdim.stim_io import from_stim
@@ -153,7 +153,7 @@ def test_loops_found_in_the_written_out_cases(q):
     found = 0
     for seed in range(200):
         flat = loops.random_case(seed, q).flat()
-        periods = find_periods(flat, min_saved=2)
+        periods = _periods.find_periods(flat, min_saved=2, min_rows=0)
         found += bool(periods)
         records, relative = 0, []
         for name, qudit, target, params in calls_of(flat):

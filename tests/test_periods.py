@@ -3,20 +3,23 @@ sdim._periods.find_periods: the loops of a circuit written without them.  A loop
 written out again and compared, call by call, with the circuit, by code that shares nothing with the
 search.  Circuits are lists of add_gate calls (name, qudit arguments, parameters).
 """
+import functools
 import random
 import re
 
 import numpy as np
 import pytest
 
-from sdim import Circuit
-from sdim._periods import Period, find_periods
-from sdim.circuit import _OperationStore, operations_of
+from sdim import Circuit, _periods
+from sdim._periods import Period
+from sdim.circuit import _NATIVE_STORE, _OperationStore, operations_of
 from sdim.dem import DetectorErrorModel
 from sdim.stim_io import from_stim
 from tests._timing import cpu_clock, growth_exponent
 
 PRIMES = (2, 3, 5, 7, 65537, 2147483629)
+# The circuits here are small, so the limit on rows is off.
+find_periods = functools.partial(_periods.find_periods, min_rows=0)
 _REC = re.compile(r"rec\[(-?\d+)\]")
 
 
@@ -412,10 +415,8 @@ def test_generated_codes(task, distance, rounds):
     assert str(DetectorErrorModel.from_circuit(again)) == str(DetectorErrorModel.from_circuit(circuit))
 
 
-@pytest.mark.parametrize("seed", range(300))
-def test_random_circuits(seed):
+def _random_calls(rng):
     """Few gates and qudits, so that accidental repeats are common, with planted loops in loops."""
-    rng = random.Random(seed)
     n = rng.randint(2, 4)
 
     def call(records):
@@ -447,7 +448,14 @@ def test_random_circuits(seed):
         return calls
 
     calls = [("M", (0,), {})] * 3 + block(0, 3) * rng.choice([1, 1, 3, 9])
-    check(calls, n, rng.choice([2, 3, 5]), min_saved=rng.choice([1, 2, 8]))
+    return calls, n, rng.choice([2, 3, 5])
+
+
+@pytest.mark.parametrize("seed", range(300))
+def test_random_circuits(seed):
+    rng = random.Random(seed)
+    calls, n, q = _random_calls(rng)
+    check(calls, n, q, min_saved=rng.choice([1, 2, 8]))
 
 
 @pytest.mark.parametrize("loops", [False, True])
@@ -467,3 +475,65 @@ def test_time_is_linear(loops):
 
     exponent, _ = growth_exponent(seconds, (20_000, 40_000, 80_000, 160_000), 1.35)
     assert exponent < 1.35, exponent
+
+
+def test_an_observable_is_never_in_a_body():
+    round_ = [("H", (0,), {}), ("CNOT", (0, 1), {}), ("M", (0,), {}), ("DETECTOR", (), {"expr": "rec[-1]"})]
+    observable = ("LOGICAL_OBSERVABLE", (), {"expr": "rec[-1]"})
+    calls = round_ * 30 + [observable] + round_ * 20
+    periods = check(calls, 2)
+    assert [(p.start, p.length, p.count) for p in periods] == [(0, 4, 30), (121, 4, 20)]
+    # One observable in every round leaves no loop.
+    assert check((round_ + [observable]) * 40, 2, min_saved=1) == ()
+
+
+def test_small_circuits_are_not_searched():
+    for rows, found in ((400, False), (8000, True)):
+        circuit = circuit_of([("H", (0,), {})] * rows, 1)
+        assert bool(_periods.find_periods(circuit)) is found
+
+
+def screened_cases(seed):
+    """Circuits with and without loops: random ones, and ones made of a few rounds with changes."""
+    rng = random.Random(seed)
+    calls, n, q = _random_calls(rng)
+    yield calls, n, q
+    round_ = [("H", (0,), {}), ("N1", (1,), {"prob": 0.01}), ("M", (0,), {}), ("DETECTOR", (), {"expr": "rec[-1]"}),
+              ("CNOT", (0, 1), {})]
+    made = []
+    for r in range(rng.randrange(1, 30)):
+        this = list(round_)
+        if rng.random() < 0.1:
+            this[1] = ("N1", (1,), {"prob": rng.random()})
+        if rng.random() < 0.1:
+            this.insert(rng.randrange(len(this)), ("Z", (rng.randrange(2),), {}))
+        made += this * rng.choice((1, 1, 2))
+    yield made, 2, 2
+
+
+@pytest.mark.parametrize("seed", range(400))
+def test_the_screen_never_hides_a_loop(seed):
+    native = _NATIVE_STORE[0]
+    if native is None:
+        circuit_of([("H", (0,), {})], 1)
+        native = _NATIVE_STORE[0]
+    if native is None:
+        pytest.skip("needs sdim._native")
+    for calls, n, q in screened_cases(seed):
+        store = operations_of(circuit_of(calls, n, q))
+        for min_saved in (1, 8, 40):
+            with store:
+                if store.pending:
+                    store._pack()
+                if not native.periods_maybe(store, min_saved, _periods._OBSERVABLE, _periods._RECORD_GATES):
+                    assert _periods._search(_periods._from_arrays(store), min_saved) == ()
+
+
+@pytest.mark.parametrize("tail", range(0, 40, 3))
+def test_a_loop_at_the_end_is_found(tail):
+    """A loop that leaves out just enough rows, after rows that hold none, has a probe inside it."""
+    rng = random.Random(tail)
+    head = [("H", (rng.randrange(50),), {}) for _ in range(150 + tail)]
+    body = [("H", (50,), {}), ("CNOT", (50, 51), {}), ("X", (51,), {}), ("Z", (50,), {}), ("H", (51,), {})]
+    periods = check(head + body * 11, 52, min_saved=40)
+    assert saved(periods) >= 40

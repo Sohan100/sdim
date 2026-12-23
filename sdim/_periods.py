@@ -16,13 +16,18 @@ each distance holds.  Without a loop this is a fixed number of array passes.  Th
 compares every row of a candidate with the body it would come from.  Only what passes it is
 returned, so a filter mistake costs time and never gives a wrong loop.  A loop can be missed: one
 that leaves out fewer than `need` rows, and one that the probes do not reach.
+
+A LOGICAL_OBSERVABLE is never in a body.  The rows before and after it are searched on their own.
+
+With sdim._native, native/src/periods.cpp first says whether there can be a loop at all, in one pass.
+A circuit without a repeat stops there.  Below a number of rows nothing is searched.
 """
 
 from __future__ import annotations
 
 from typing import NamedTuple
 
-from .circuit import _ROW_TYPE, _OperationStore, operations_of
+from .circuit import _NATIVE_STORE, _ROW_TYPE, _OperationStore, operations_of
 from .gatedata import GateData
 from .program import _record_template, _resolve_record_references
 from ._tls import np
@@ -51,6 +56,7 @@ class Period(NamedTuple):
 
 _DETECTOR, _OBSERVABLE, _MEASURE = 19, 20, (14, 15)
 _FEEDBACK, _DECISION = GateData().get_gate_id("FEEDBACK"), GateData().get_gate_id("DECISION")
+_RECORD_GATES = (_DETECTOR, _FEEDBACK, _DECISION)      # their parameters name records
 _UNKNOWN = -2 ** 63
 _PEEK = 256             # rows from the end of a chunk searched for a noise row that differs
 _WINDOW = 8             # rows a probe compares before it takes a distance as a candidate
@@ -58,6 +64,9 @@ _CANDIDATES = 8         # distances tried per probe
 _MULTIPLES = 2          # p, 2p, ... tried where the rows at distance p differ in their parameters
 _DEPTH = 8              # loops inside loops
 _FRACTION = 8            # a loop must also leave out this part of the rows around it
+# Below this many rows the search does not run, since keeping a loop could not pay.
+_MIN_ROWS_NATIVE = 500
+_MIN_ROWS_PYTHON = 4000
 
 
 def _value_key(value, arrays: dict):
@@ -342,7 +351,7 @@ class _Rows:
         sig = self.sig
         window = max(1, min(_WINDOW, need // 2))
         found, tried = [], {}
-        for i in range(lo, hi - need - window + 1, need - window + 1):
+        for i in range(lo, hi - window, need - window + 1):
             later = np.flatnonzero(sig[i + 1:hi - window + 1] == sig[i]) + i + 1
             for k in range(1, window):
                 if not len(later):
@@ -519,7 +528,18 @@ def _from_list(operations) -> _Rows | None:
                           op.gate_name, op.name) for op in operations])
 
 
-def find_periods(circuit, min_saved: int = 8) -> tuple:
+def _search(rows: _Rows, min_saved: int) -> tuple:
+    """The loops of all rows, none across a LOGICAL_OBSERVABLE."""
+    barriers = np.flatnonzero((rows.sig & 0xFFFFFFFF) == _OBSERVABLE)   # the gate is the low half
+    edges = np.concatenate(([-1], barriers, [rows.n]))
+    lows, highs = edges[:-1] + 1, edges[1:]
+    long = highs - lows >= 2 * min_saved
+    return tuple(loop._replace(start=loop.start + lo)
+                 for lo, hi in zip(lows[long].tolist(), highs[long].tolist())
+                 for loop in rows.loops(lo, hi, min_saved))
+
+
+def find_periods(circuit, min_saved: int = 8, min_rows: int | None = None) -> tuple:
     """
     The loops of a circuit written without loops.
 
@@ -527,6 +547,8 @@ def find_periods(circuit, min_saved: int = 8) -> tuple:
         circuit (Circuit): The circuit, which is not changed.
         min_saved (int): The fewest rows a loop must leave out, length * (count - 1).  In a long
             circuit a loop must also leave out an eighth of the rows around it.
+        min_rows (int, optional): A circuit of fewer rows is not searched. Defaults to 500 with
+            sdim._native and 4,000 without it.
 
     Returns:
         tuple: Periods in order of their start, not overlapping (see the module docstring for the
@@ -534,14 +556,22 @@ def find_periods(circuit, min_saved: int = 8) -> tuple:
     """
     operations = operations_of(circuit)
     min_saved = max(1, min_saved)
+    native = _NATIVE_STORE[0]
+    if min_rows is None:
+        min_rows = _MIN_ROWS_PYTHON if native is None else _MIN_ROWS_NATIVE
     if type(operations) is not _OperationStore:
-        rows = _from_list(operations)
-        return () if rows is None else tuple(rows.loops(0, rows.n, min_saved))
+        rows = None if len(operations) < min_rows else _from_list(operations)
+        return () if rows is None else _search(rows, min_saved)
     # The lock is held for the whole search: the exact columns are read from the store when needed.
     with operations:
-        if operations.folded:
+        if operations.folded or (len(operations.rows) >> 5) + len(operations.pending) < min_rows:
             return ()
         if operations.pending:
             operations._pack()
-        rows = _from_tuples(operations._tuples()) if operations.odd else _from_arrays(operations)
-        return () if rows is None else tuple(rows.loops(0, rows.n, min_saved))
+        if operations.odd:
+            rows = _from_tuples(operations._tuples())
+        elif native is not None and not native.periods_maybe(operations, min_saved, _OBSERVABLE, _RECORD_GATES):
+            return ()
+        else:
+            rows = _from_arrays(operations)
+        return () if rows is None else _search(rows, min_saved)
