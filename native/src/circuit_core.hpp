@@ -92,7 +92,7 @@ public:
     }
 
     // Appending. A call that throws leaves the circuit as it was. The words are read before anything is written.
-    // The qudits have to be in [0, n), and the two of an operation have to differ.
+    // The qudits have to be in [0, n), and the two of an operation have to differ. The shape and channel have to be the gate's.
     std::int32_t kind_index(const CoreKind& kind);
     std::int32_t tag_index(std::string_view tag);
     void append(std::int32_t kind, const std::int32_t* words, std::int64_t count);
@@ -103,7 +103,7 @@ public:
     std::int64_t measured() const { return totals_.measured; }
     // The rows of another circuit with the same q, `times` in a row, as one loop when that is more than once. It may be this one.
     void join(const CircuitCore& other, std::int64_t times = 1) { join(other, 0, other.rows(), times, 0, true); }
-    // Its rows first .. end - 1, which hold whole loops. `slots` is added to their slots. Without `heads` they lose their heads.
+    // Its rows first .. end - 1, which hold whole loops. The width grows to that of `other` too. `slots` is added to their slots. Without `heads` they lose their heads.
     void join(const CircuitCore& other, std::int64_t first, std::int64_t end, std::int64_t times, std::int32_t slots, bool heads);
     void widen(std::int64_t n) {
         if (n > kMostQudits) throw std::invalid_argument("a size is out of range");
@@ -126,6 +126,7 @@ private:
     std::vector<CoreKind> kinds_;
     std::unordered_map<std::uint64_t, std::vector<std::int32_t>> known_;    // kinds by a hash, once there are more than a few
     std::vector<std::string> tags_;
+    std::unordered_map<std::string, std::int32_t> known_tags_;              // once there are more than a few
     std::vector<Open> open_;
     CoreTotals totals_;
 };

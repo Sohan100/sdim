@@ -1428,7 +1428,7 @@ public:
             order_.push_back(static_cast<uint64_t>(run.at) << 32 | events_.size());
             events_.push_back({pair.a, pair.b, static_cast<int32_t>(shot - 64 * low), {v[0], v[1], v[2], v[3]}});
         }, [](const Block&, int64_t, int64_t, Lanes&) { return false; });
-        sort_events();
+        sort_events(order_, 32, p_.circuit.gates.size());
         const auto n = static_cast<size_t>(c.n);
         frame_.assign(2 * n * U, Unit{0});
         if (const size_t need = static_cast<size_t>(c.records) * U; need > room_) {
@@ -1469,22 +1469,26 @@ public:
             some_from_ = static_cast<int>(from - 64 * low);
             some_to_ = static_cast<int>(to - 64 * low);
         }
-        // The events of a group in the order of their sources: the source above the lowest 24 bits, which number the event.
+        // The events of a group in the order of their sources: the source above the lowest bits, which number the event. The
+        // largest group leaves 24 bits for the number, one with fewer than 2^32 gates 32.
         events_.clear();
         shares_.clear();
         const size_t groups = p_.group_sizes.size();
         if (sorted_.size() < groups) sorted_.resize(groups);
         for (size_t g = 0; g < groups; ++g) sorted_[g].clear();
-        draw_events<true>(first, tiles_, from, to, [this, low](const Block& block, uint64_t source, uint64_t share, int64_t shot,
+        int64_t most = 0;
+        for (const int64_t size : p_.group_sizes) most = std::max(most, size);
+        const int shift = std::min(32, 64 - static_cast<int>(std::bit_width(static_cast<uint64_t>(most))));
+        draw_events<true>(first, tiles_, from, to, [this, low, shift](const Block& block, uint64_t source, uint64_t share, int64_t shot,
                                                             const uint32_t* v) {
-            sorted_[static_cast<size_t>(block.group)].push_back(source << 24 | events_.size());
+            sorted_[static_cast<size_t>(block.group)].push_back(source << shift | events_.size());
             events_.push_back({0, 0, static_cast<int32_t>(shot - 64 * low), {v[0], v[1], v[2], v[3]}});
             shares_.push_back(share);
         }, [](const Block&, int64_t, int64_t, Lanes&) { return false; });
-        if (events_.size() >= size_t{1} << 24) throw std::length_error("too many events in a run");
+        if (events_.size() >= uint64_t{1} << shift) throw std::length_error("too many events in a run");
         places_.assign(groups, Place{});
         for (size_t g = 0; g < groups; ++g) {
-            std::sort(sorted_[g].begin(), sorted_[g].end());
+            sort_events(sorted_[g], shift, static_cast<uint64_t>(p_.group_sizes[g]));
             sorted_[g].push_back(~uint64_t{0});
         }
         const auto n = static_cast<size_t>(c.n);
@@ -1511,12 +1515,12 @@ public:
                 const uint64_t begin = place.source, stop = begin + static_cast<uint64_t>(run.count);
                 place.source = stop;
                 const int step = code == kN2 ? 2 : 1;
-                for (; order[place.next] >> 24 < stop; ++place.next) {
-                    const size_t e = order[place.next] & 0xFFFFFF;
+                for (; order[place.next] >> shift < stop; ++place.next) {
+                    const auto e = static_cast<size_t>(order[place.next] & ((uint64_t{1} << shift) - 1));
                     const Kind& own = p_.kinds[kind];
                     if (!own.all && shares_[e] >= own.keep) continue;
                     const Event& v = events_[e];
-                    const uint32_t* at = words + step * ((order[place.next] >> 24) - begin);
+                    const uint32_t* at = words + step * ((order[place.next] >> shift) - begin);
                     if (v.v[0]) r_.add_at(f + size_t{2} * at[0] * U, v.shot, v.v[0]);
                     if (v.v[1]) r_.add_at(f + (size_t{2} * at[0] + 1) * U, v.shot, v.v[1]);
                     if (v.v[2]) r_.add_at(f + size_t{2} * at[step - 1] * U, v.shot, v.v[2]);
@@ -2000,22 +2004,21 @@ private:
         }
     }
 
-    // Sorts order_ by the place of the event in the gates.
-    void sort_events() {
-        const size_t n = order_.size();
+    // Sorts entries place << low | event, which come with rising events, for places up to `top`.
+    void sort_events(std::vector<uint64_t>& order, int low, uint64_t top) {
+        const size_t n = order.size();
         if (n < 512) {
-            std::sort(order_.begin(), order_.end());
+            std::sort(order.begin(), order.end());
             return;
         }
         constexpr int kDigit = 11;
         spare_.resize(n);
-        const size_t top = p_.circuit.gates.size();
-        for (int shift = 32; shift == 32 || top >> (shift - 32); shift += kDigit) {
+        for (int shift = low; shift == low || (shift < 64 && top >> (shift - low)); shift += kDigit) {
             uint32_t count[(1 << kDigit) + 1] = {};
-            for (const uint64_t x : order_) ++count[(x >> shift & ((1 << kDigit) - 1)) + 1];
+            for (const uint64_t x : order) ++count[(x >> shift & ((1 << kDigit) - 1)) + 1];
             for (int k = 0; k < 1 << kDigit; ++k) count[k + 1] += count[k];
-            for (const uint64_t x : order_) spare_[count[x >> shift & ((1 << kDigit) - 1)]++] = x;
-            order_.swap(spare_);
+            for (const uint64_t x : order) spare_[count[x >> shift & ((1 << kDigit) - 1)]++] = x;
+            order.swap(spare_);
         }
     }
 

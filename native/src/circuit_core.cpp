@@ -62,7 +62,6 @@ I32 CircuitCore::kind_index(const CoreKind& kind) {
             if (kinds_[i] == kind) return static_cast<I32>(i);
         }
     }
-    if (kinds_.size() >= std::size_t{1} << kKindBits) throw std::overflow_error("the circuit has too many kinds of gates");
     if (kinds_.size() == kFewKinds && known_.empty()) {
         for (std::size_t i = 0; i < kinds_.size(); ++i) known_[hash_of(kinds_[i])].push_back(static_cast<I32>(i));
     }
@@ -74,6 +73,7 @@ I32 CircuitCore::kind_index(const CoreKind& kind) {
     for (const I32 i : same) {
         if (kinds_[static_cast<std::size_t>(i)] == kind) return i;
     }
+    if (kinds_.size() >= std::size_t{1} << kKindBits) throw std::overflow_error("the circuit has too many kinds of gates");
     same.reserve(same.size() + 1);
     kinds_.push_back(kind);
     same.push_back(static_cast<I32>(kinds_.size() - 1));
@@ -82,14 +82,54 @@ I32 CircuitCore::kind_index(const CoreKind& kind) {
 
 I32 CircuitCore::tag_index(std::string_view tag) {
     if (tag.empty()) return -1;
-    for (std::size_t i = 0; i < tags_.size(); ++i) {
-        if (tags_[i] == tag) return static_cast<I32>(i);
+    constexpr std::size_t kFewTags = 16;
+    if (tags_.size() <= kFewTags) {
+        for (std::size_t i = 0; i < tags_.size(); ++i) {
+            if (tags_[i] == tag) return static_cast<I32>(i);
+        }
+        tags_.emplace_back(tag);
+        return static_cast<I32>(tags_.size() - 1);
     }
-    tags_.emplace_back(tag);
-    return static_cast<I32>(tags_.size() - 1);
+    for (std::size_t i = known_tags_.size(); i < tags_.size(); ++i) known_tags_.emplace(tags_[i], static_cast<I32>(i));
+    const auto [at, made] = known_tags_.try_emplace(std::string(tag), static_cast<I32>(tags_.size()));
+    if (made) {
+        try {
+            tags_.emplace_back(tag);
+        } catch (...) {
+            known_tags_.erase(at);
+            throw;
+        }
+    }
+    return at->second;
+}
+
+// Whether an engine finds the words that it reads for the gate.
+static bool fits(const CoreKind& k) {
+    const I32 g = k.gate;
+    switch (k.shape) {
+        case CoreShape::none: return g == kCoreTick || g == kCoreDetector || g == kCoreObservable;
+        case CoreShape::one: return (g >= 0 && g <= 8) || (g >= kCoreM && g <= kCoreN1) || g == kCoreMul || g == 23 || g == 24 || g == kMeasureReset;
+        case CoreShape::two: return (g >= kCoreCnot && g <= kCoreSwap) || g == kCoreN2 || g == 25 || g == 26 || g == 28;
+        case CoreShape::records:
+        case CoreShape::terms: return g == kCoreDetector || g == kCoreObservable;
+        case CoreShape::three: return g == 27;
+        case CoreShape::product: return g >= kCoreTPP && g <= kCoreSPPInv;
+        case CoreShape::feedback: return g == kCoreFeedback;
+        case CoreShape::qudits: return g == kCoreOutput;
+        case CoreShape::decision: return g == kCoreDecision;
+        case CoreShape::loop: return true;      // check() refuses it
+    }
+    return false;
+}
+static bool channel_fits(const CoreKind& k) {
+    const auto is = [&](std::string_view letters) { return k.channel && letters.find(k.channel) != letters.npos; };
+    if (k.gate == kCoreN1 || k.gate == kCoreN2) return (is("t") || (k.gate == kCoreN1 ? is("fpd") : !k.channel)) && k.p >= 0.0 && k.p <= 1.0;
+    return k.gate == kCoreFeedback ? is("XYZxz") : !k.channel;
 }
 
 void CircuitCore::check(const CoreKind& kind, const I32* words, I64 count) const {
+    if (!fits(kind)) throw std::invalid_argument("the gate has other operands");
+    if (!channel_fits(kind)) throw std::invalid_argument("the gate has no such channel or probability");
     I64 bad = 0;        // negative for a word that is not valid. No branches, so that compilers use vectors.
     const I64 n = n_;
     switch (kind.shape) {
@@ -219,7 +259,9 @@ void CircuitCore::join(const CircuitCore& other, I64 first, I64 last, I64 count_
     if (other.q_ != q_) throw std::invalid_argument("the circuits have different dimensions");
     if (!other.open_.empty() || (this == &other && in_loop())) throw std::logic_error("a loop is open");
     if (first < 0 || first > last || last > other.rows() || slots < 0) throw std::out_of_range("the rows aren't there");
-    if (count_of < 1 || first == last) return;
+    if (count_of < 0) throw std::invalid_argument("a circuit can't be there fewer than 0 times");
+    if (count_of == 0) return;
+    if (first == last) return widen(other.n_);
     const bool all = first == 0 && last == other.rows();
     const I64 from = other.start(first), size = other.end(last - 1) - from;
     const auto rows = static_cast<std::size_t>(last - first);
@@ -376,7 +418,7 @@ struct Leave {};        // for the reader of sdim.stim_io
 
 struct Name {
     std::string_view text;
-    enum What : std::uint8_t { gate, noise1, noise2, measure_reset, reset_x, detector, observable, coordinates, repeat, product, feedback, output, decision, nothing } what;
+    enum What : std::uint8_t { gate, noise1, noise2, measure_reset, reset_x, detector, observable, coordinates, shift, repeat, product, feedback, output, decision, nothing } what;
     I32 id = 0;
     CoreShape shape = CoreShape::one;
     char channel = 0;
@@ -389,7 +431,7 @@ constexpr Name kNames[] = {
     {"H", Name::gate, 5}, {"DEPOLARIZE1", Name::noise1, kCoreN1, CoreShape::one, 'd'},
     {"X_ERROR", Name::noise1, kCoreN1, CoreShape::one, 'f'}, {"Z_ERROR", Name::noise1, kCoreN1, CoreShape::one, 'p'},
     {"M", Name::gate, kCoreM}, {"MR", Name::measure_reset, kMeasureReset}, {"R", Name::gate, kCoreReset},
-    {"QUBIT_COORDS", Name::coordinates}, {"SHIFT_COORDS", Name::coordinates}, {"OBSERVABLE_INCLUDE", Name::observable},
+    {"QUBIT_COORDS", Name::coordinates}, {"SHIFT_COORDS", Name::shift}, {"OBSERVABLE_INCLUDE", Name::observable},
     {"REPEAT", Name::repeat}, {"CZ", Name::gate, 11, CoreShape::two}, {"S", Name::gate, 7, CoreShape::one, 0, false},
     {"S_DAG", Name::gate, 8, CoreShape::one, 0, false}, {"X", Name::gate, 1}, {"Z", Name::gate, 3},
     {"SWAP", Name::gate, 13, CoreShape::two}, {"MX", Name::gate, kCoreMX}, {"RX", Name::reset_x},
@@ -447,6 +489,7 @@ public:
                 close();
                 continue;
             }
+            ++lines_.back().second;
             instruction();
         }
         if (c_.in_loop()) throw Leave{};
@@ -483,8 +526,9 @@ private:
         if (p_ == end_ || !digit(*p_)) throw Leave{};
         I64 v = 0;
         for (; p_ != end_ && digit(*p_); ++p_) {
-            v = v * 10 + (*p_ - '0');
-            if (v > most) throw Leave{};
+            const I64 last = *p_ - '0';
+            if (last > most || v > (most - last) / 10) throw Leave{};
+            v = v * 10 + last;
         }
         return v;
     }
@@ -673,8 +717,15 @@ private:
         c_.append(kind(gate, CoreShape::terms, tag), pairs.data(), static_cast<I64>(pairs.size()));
     }
 
+    // A loop with nothing in it counts as one line for each round, as in from_stim, so that no text has an endless walk.
     void close() {
         c_.close_loop();
+        const auto [rounds, inside] = lines_.back();
+        lines_.pop_back();
+        const I64 all = std::max<I64>(inside, 1);
+        if (rounds > kMostOperations / all) throw Leave{};
+        lines_.back().second += rounds * all - 1;       // without the line of the REPEAT
+        if (lines_.back().second > kMostOperations) throw Leave{};
         if (c_.totals().operations > kMostOperations) throw Leave{};
     }
 
@@ -702,18 +753,21 @@ private:
             if (rounds == 0 || p_ == end_ || *p_ != '{') throw Leave{};
             ++p_;
             finish_line();
+            lines_.push_back({rounds, 0});
             return c_.open_loop(rounds, true);
         }
         double value = 0.0;
         const int values = arguments(value);
         const bool noise = name.what == Name::noise1 || name.what == Name::noise2;
-        if (values != (noise || name.what == Name::observable || name.what == Name::decision ? 1 : 0) && name.what != Name::coordinates && name.what != Name::detector) {
+        if (values != (noise || name.what == Name::observable || name.what == Name::decision ? 1 : 0) && name.what != Name::coordinates && name.what != Name::shift && name.what != Name::detector) {
             throw Leave{};
         }
         switch (name.what) {
             case Name::nothing:
             case Name::coordinates:
                 return qudits();
+            case Name::shift:
+                return finish_line();
             case Name::detector:
                 lookbacks();
                 return sum(kCoreDetector, tag);
@@ -806,6 +860,7 @@ private:
     CircuitCore& c_;
     I64 q_;
     std::vector<I32> words_;
+    std::vector<std::pair<I64, I64>> lines_{{1, 0}};        // of the circuit and the open loops: rounds, and lines so far
     std::vector<std::vector<I64>> observables_;     // records from the start
 };
 

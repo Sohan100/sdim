@@ -38,7 +38,10 @@ struct Handle {
     }
 };
 
-// The ints of a list or tuple, or one int, to every `step`-th word from `at` on. The number of them.
+// Whatever can run Python code comes before own() or outside of it: reading ints and lists, and making or freeing objects. That
+// code can copy, change or drop this circuit.
+
+// The ints of a list or tuple, or one int, to every `step`-th word from `at` on. The number of them. It can run Python code.
 std::size_t take(nb::handle from, std::vector<I32>& words, std::size_t at, std::size_t step, I64 n) {
     const auto one = [&](PyObject* v) {
         int over = 0;
@@ -55,17 +58,26 @@ std::size_t take(nb::handle from, std::vector<I32>& words, std::size_t at, std::
     }
     const nb::object fast = nb::steal(PySequence_Fast(from.ptr(), "qudits are an int or a list of them"));
     if (!fast) throw nb::python_error();
-    const auto size = static_cast<std::size_t>(PySequence_Fast_GET_SIZE(fast.ptr()));
-    if (size && words.size() < at + (size - 1) * step + 1) words.resize(at + (size - 1) * step + 1);
-    for (std::size_t i = 0; i < size; ++i) words[at + i * step] = one(PySequence_Fast_GET_ITEM(fast.ptr(), static_cast<Py_ssize_t>(i)));
-    return size;
+    std::size_t i = 0;
+    // An __index__ can change the list.
+    for (; static_cast<Py_ssize_t>(i) < PySequence_Fast_GET_SIZE(fast.ptr()); ++i) {
+        const nb::object item = nb::borrow(PySequence_Fast_GET_ITEM(fast.ptr(), static_cast<Py_ssize_t>(i)));
+        const I32 v = one(item.ptr());
+        if (words.size() < at + i * step + 1) words.resize(at + i * step + 1);
+        words[at + i * step] = v;
+    }
+    return i;
+}
+
+char channel_of(const char* text) {
+    if (text[0] && text[1]) throw nb::value_error("a channel is one letter");
+    return text[0];
 }
 
 void append(Handle& self, I32 gate, nb::handle control, nb::handle target, const char* channel, double p) {
-    CircuitCore& core = self.own();
     CoreKind kind;
     kind.gate = gate;
-    kind.channel = channel[0];
+    kind.channel = channel_of(channel);
     kind.p = p;
     const bool two = (gate >= kCoreCnot && gate <= kCoreSwap) || gate == kCoreN2;
     if (gate < 0 || gate > kCoreTick || gate == kCoreDetector || gate == kCoreObservable || (gate == kCoreTick) != control.is_none() ||
@@ -73,16 +85,18 @@ void append(Handle& self, I32 gate, nb::handle control, nb::handle target, const
         throw nb::value_error("the gate doesn't take these arguments");
     }
     std::vector<I32> words;
-    if (gate == kCoreTick) return core.append(core.kind_index(kind), nullptr, 0);
-    kind.shape = two ? CoreShape::two : CoreShape::one;
-    const std::size_t n = take(control, words, 0, two ? 2 : 1, core.qudits());
-    if (two && take(target, words, 1, 2, core.qudits()) != n) throw nb::value_error("each control needs a target");
+    if (gate != kCoreTick) {
+        kind.shape = two ? CoreShape::two : CoreShape::one;
+        const I64 qudits = self.core->qudits();
+        const std::size_t n = take(control, words, 0, two ? 2 : 1, qudits);
+        if (two && take(target, words, 1, 2, qudits) != n) throw nb::value_error("each control needs a target");
+    }
+    CircuitCore& core = self.own();
     core.append(core.kind_index(kind), words.data(), static_cast<I64>(words.size()));
 }
 
 // A DETECTOR or LOGICAL_OBSERVABLE from lookbacks and coefficients in [1, q), increasing.
 void append_sum(Handle& self, bool logical, nb::sequence records, nb::sequence coefs) {
-    CircuitCore& core = self.own();
     CoreKind kind;
     kind.gate = logical ? kCoreObservable : kCoreDetector;
     kind.shape = CoreShape::records;
@@ -97,6 +111,7 @@ void append_sum(Handle& self, bool logical, nb::sequence records, nb::sequence c
         if (coef != 1) kind.shape = CoreShape::terms;
     }
     const std::vector<I32>& from = kind.shape == CoreShape::terms ? pairs : words;
+    CircuitCore& core = self.own();
     core.append(core.kind_index(kind), from.data(), static_cast<I64>(from.size()));
 }
 
@@ -106,14 +121,13 @@ void append_row(Handle& self, I32 gate, int shape, nb::sequence values, const ch
     if (gate < 0 || gate > kCoreDecision || shape < 0 || shape > static_cast<int>(CoreShape::qudits)) throw nb::value_error("no such gate");
     std::vector<I32> words;
     for (nb::handle v : values) words.push_back(nb::cast<I32>(v));
-    CircuitCore& core = self.own();
     CoreKind kind;
     kind.gate = gate;
     kind.shape = static_cast<CoreShape>(shape);
-    kind.channel = channel[0];
+    kind.channel = channel_of(channel);
     kind.p = p;
     if (gate == kCoreMul) {
-        const auto q = static_cast<U64>(core.dimension());
+        const auto q = static_cast<U64>(self.core->dimension());
         if (scalar < 1 || inverse < 1 || static_cast<U64>(scalar) >= q || static_cast<U64>(inverse) >= q ||
             static_cast<U64>(scalar) * static_cast<U64>(inverse) % q != 1) {
             throw nb::value_error("the factor and its inverse aren't those of the dimension");
@@ -124,6 +138,7 @@ void append_row(Handle& self, I32 gate, int shape, nb::sequence values, const ch
     kind.slot = slot;
     kind.head = head;
     kind.own = own;
+    CircuitCore& core = self.own();
     kind.tag = core.tag_index(tag);
     core.append(core.kind_index(kind), words.data(), static_cast<I64>(words.size()));
 }
@@ -362,7 +377,7 @@ nb::object from_text(std::string_view text, I64 q) {
 }
 
 nb::tuple totals(const Handle& self) {
-    const CoreTotals& t = self.core->totals();
+    const CoreTotals t = self.core->totals();
     return nb::make_tuple(t.operations, t.measured, t.records, t.detectors, t.observables);
 }
 
@@ -410,8 +425,9 @@ void bind_circuit_core(nb::module_& m) {
         .def("noisy_shot", &noisy_shot)
         // (slot, qudits) of each kind of noise gate with a table.
         .def("tables", [](const Handle& h) {
+            const std::shared_ptr<CircuitCore> held = h.core;
             nb::list out;
-            for (const CoreKind& kind : h.core->kinds()) {
+            for (const CoreKind& kind : held->kinds()) {
                 if (kind.channel == 't' && (kind.gate == kCoreN1 || kind.gate == kCoreN2)) out.append(nb::make_tuple(kind.slot, kind.gate == kCoreN2 ? 2 : 1));
             }
             return out;

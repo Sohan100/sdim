@@ -41,6 +41,8 @@ The shot keeps its outcomes and errors, 24 bytes for an error, and shares the ob
 
 The first shots run through the gates. The table of the frame sampler is made when the number of shots of the call pays for it, as `takes_table` decides today. That depends on the circuit and the arguments only. Both ways use the same draws, so the rows agree.
 
+The object doesn't make this table yet. That shows in calls with many events: 1,024 shots of a rotated code with d = 21, 100 rounds and p = 0.01 take 0.26 s, `FrameForward` without its table 0.2 s and with it 0.06 s.
+
 The default sampler draws other numbers than the forward one. A default call keeps its seeded values only if the default sampler reads the object too, or if the owner accepts new values.
 
 ## What stays as it is
@@ -65,18 +67,30 @@ Microseconds on one core of a Xeon at 2.1 GHz. Each call has a new circuit. The 
 | 11 | 73.2 / 167 | 47.4 / 110 | 117 / 271 | 215 / 435 | 273 / 550 |
 | 21 | 247 / 583 | 250 / 598 | 465 / 1216 | 1270 / 4311 | 1427 / 4691 |
 
+That table compares unlike builds. The Stim wheel on this machine has only its SSE2 build, and the object ran its AVX-512 kernels. The same with `SDIM_NATIVE_ISA=sse2`, medians of 4 rounds:
+
+| d | text, object / Stim | first detector shot | text and detector shot | noiseless shot | text and noiseless shot |
+| --- | --- | --- | --- | --- | --- |
+| 3 | 6.7 / 16.6 | 6.1 / 13.5 | 12.0 / 28.1 | 10.0 / 22.3 | 13.5 / 32.6 |
+| 5 | 14.6 / 38.0 | 11.1 / 24.5 | 23.6 / 60.3 | 38.4 / 44.9 | 47.6 / 70.4 |
+| 9 | 45.1 / 114 | 26.5 / 71.1 | 69.9 / 179 | 149 / 213 | 177 / 292 |
+| 11 | 69.3 / 172 | 45.8 / 115 | 109 / 273 | 259 / 433 | 303 / 549 |
+| 21 | 231 / 590 | 224 / 610 | 438 / 1202 | 1274 / 4345 | 1434 / 4709 |
+
+With the scalar kernels every value is below Stim's too. The closest is the noiseless shot at d = 5 with 39.6 / 45.3. One call of 1,024 detector shots at d = 11 takes 1,146 with AVX-512, 1,760 with SSE2 and 1,837 with the scalar kernels, and Stim about 3,600.
+
 Stim's noiseless shot is a `TableauSimulator`. Its detector sampler has a seed, since it asks the system for one otherwise. Its smallest run has more than one shot.
 
 The shot with noise against a `TableauSimulator`, medians of 7 rounds:
 
-| d | shot with noise | text and shot |
-| --- | --- | --- |
-| 3 | 23 / 24 | 29 / 40 |
-| 5 | 64 / 49 | 80 / 85 |
-| 7 | 149 / 135 | 175 / 202 |
-| 9 | 228 / 241 | 293 / 348 |
-| 11 | 358 / 453 | 435 / 609 |
-| 21 | 1723 / 4679 | 2023 / 5124 |
+| d | shot, AVX-512 | text and shot, AVX-512 | shot, SSE2 | text and shot, SSE2 |
+| --- | --- | --- | --- | --- |
+| 3 | 23 / 23 | 30 / 39 | 25 / 24 | 32 / 40 |
+| 5 | 63 / 48 | 78 / 83 | 69 / 48 | 87 / 83 |
+| 7 | 132 / 129 | 162 / 195 | 147 / 129 | 178 / 196 |
+| 9 | 215 / 225 | 265 / 332 | 243 / 222 | 293 / 332 |
+| 11 | 360 / 438 | 426 / 597 | 386 / 439 | 458 / 602 |
+| 21 | 1763 / 4362 | 1953 / 4929 | 1698 / 4414 | 1928 / 4992 |
 
 At q = 3 on the same circuits it takes 104, 300 and 4675 at d = 3, 5 and 11, medians of 5 calls. `sample_measurements(1, method="tableau")` takes 1774, 4639 and 62041 on this branch. The branch with the noisy shot in C++ isn't in it.
 

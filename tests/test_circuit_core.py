@@ -183,3 +183,143 @@ def test_refused_calls_leave_the_circuit_as_it_was():
         with pytest.raises((IndexError, ValueError, TypeError, RuntimeError)):
             call()
         assert core.operations() == before and core.totals() == totals
+
+
+class Word:
+    """An int that runs a function when it is read."""
+
+    def __init__(self, value, act):
+        self.value, self.act = value, act
+
+    def __index__(self):
+        self.act()
+        return self.value
+
+
+def test_python_code_that_runs_while_words_are_read():
+    core, copies = new_core(3, 2), []
+    core.append(5, [0])
+    core.append(5, [Word(1, lambda: copies.append(core.copy())), 2])
+    assert copies[0].totals()[0] == 1 and core.totals()[0] == 3
+
+    def change():
+        core.append(1, [0])
+        copies.clear()
+
+    copies.append(core.copy())
+    core.append(5, [Word(1, change)])
+    assert [o[0] for o in core.operations()] == [5, 5, 5, 1, 5]
+    qudits = [Word(0, lambda: qudits.clear()), 1, 2]
+    core.append(5, qudits)
+    assert core.totals()[0] == 6
+    controls = [Word(0, lambda: targets.clear()), 1]
+    targets = [2, 2]
+    with pytest.raises(ValueError):
+        core.append(9, controls, targets)
+    core.append(14, [0, 1])
+    before = core.operations()
+    seen = []
+    core.append_sum(False, [-2, -1], [1, 1])
+    with pytest.raises((TypeError, RuntimeError, ValueError)):
+        core.append_sum(False, [-1, "a"], [1, 1])
+    with pytest.raises(IndexError):
+        core.append(5, [Word(7, lambda: seen.append(core.copy()))])
+    assert core.operations()[:-1] == before and seen[0].operations() == core.operations()
+
+
+def test_what_the_object_refuses():
+    core = new_core(3, 3)
+    core.append(14, [0])
+    before = core.operations(), core.totals()
+    for call in (lambda: core.append(17, [0], None, "x", 0.1), lambda: core.append(17, [0], None, "", 0.1),
+                 lambda: core.append(17, [0], None, "f", -1.0), lambda: core.append(17, [0], None, "f", float("nan")),
+                 lambda: core.append(17, [0], None, "\u00e9", 0.1), lambda: core.append(17, [0], None, "fp", 0.1),
+                 lambda: core.append(18, [0], [1], "f", 0.1), lambda: core.append(5, [0], None, "f"),
+                 lambda: core.append_row(9, 1, [0]), lambda: core.append_row(5, 2, [0, 1]), lambda: core.append_row(18, 1, [0]),
+                 lambda: core.append_row(19, 1, [0]), lambda: core.append_row(27, 2, [0, 1]), lambda: core.append_row(5, 0, []),
+                 lambda: core.append_row(22, 1, [0], scalar=2, inverse=1), lambda: core.join(core, -1)):
+        with pytest.raises(ValueError):
+            call()
+    assert (core.operations(), core.totals()) == before
+
+
+def test_widths_and_failed_joins():
+    core, wide, empty = new_core(2, 2), new_core(6, 2), new_core(9, 2)
+    core.append(14, [0, 1])
+    wide.append(14, [5])
+    core.join(wide)
+    assert core.num_qudits == 6
+    assert core.operations()[-1][1] == 5
+    core.join(empty)
+    assert core.num_qudits == 9
+    before = core.operations(), core.totals(), core.rows()
+    with pytest.raises(OverflowError):
+        core.join(core, 2**62)
+    core.join(empty, 0)
+    assert (core.operations(), core.totals(), core.rows()) == before
+    core.append_sum(False, [-3], [1])          # the records are those from before too
+    with pytest.raises(IndexError):
+        core.append_sum(False, [-4], [1])
+
+
+def test_many_tags_and_kinds():
+    text = "".join(f"H[t{k % 3000}] 0\nX_ERROR({k % 700 + 1}e-4) 0\n" for k in range(9000))
+    core = core_of_text(text)
+    assert core.operations() == listed(from_stim(text))
+    again = core.copy()
+    again.join(core)
+    assert again.operations() == 2 * core.operations()
+    assert again.row(18000 + 2 * 2999)[-1] == again.row(2 * 2999)[-1] == "t2999"
+
+
+def test_numbers_and_lines_of_the_reader():
+    for text in ("REPEAT 110680464442257309697 {\nH 0\n}", "REPEAT 1152921504606846976 {\n REPEAT 2 {\n }\n}", "REPEAT 60000000 {\n}\nREPEAT 60000000 {\n}",
+                 "REPEAT 60000000 {\nSHIFT_COORDS(1)\nTICK\n}", "H 18446744073709551616", "H 18446744073709551617", "REPEAT {\nH 0\n}", "X_ERROR(e5) 0",
+                 "X_ERROR(1e) 0", "X_ERROR(.) 0", "M 0\nDETECTOR rec[-]", "M 0\nDETECTOR rec[-18446744073709551617]"):
+        assert core_of_text(text) is None, text
+    for text in "SHIFT_COORDS(1)", "TICK", "", "REPEAT 5 {\n}", "# H 4":
+        assert core_of_text(text).num_qudits == from_stim(text).num_qudits == 1, text
+    assert core_of_text("SHIFT_COORDS(1) 4") is None
+
+
+@pytest.mark.parametrize("q", (2, 3, 7))
+def test_rates_that_share_a_group_and_nested_loops(q):
+    text = """R 0 1 2
+REPEAT 7 {
+    X_ERROR(0.01) 0 1 2
+    X_ERROR(0.0101) 0 1 2
+    REPEAT 3 {
+        S_DAG 0 1
+        H 0
+        REPEAT 2 {
+            DEPOLARIZE1(0.02) 1 2
+            DEPOLARIZE1(0.03) 0
+            MR 1 2
+        }
+        S 2
+        CX 2 0
+    }
+    S_DAG 2
+    H 2
+    M 0
+    DETECTOR rec[-1] rec[-2]
+    DETECTOR rec[-3] rec[-9]
+}
+MR 0 1
+DETECTOR rec[-1] rec[-2]
+"""
+    core, circuit = core_of_text(text, q), from_stim(text, q)
+    assert core.operations() == listed(circuit)
+    ids = [o.gate_id for o in circuit.operations]
+    assert core.totals()[1:3] == (ids.count(14), ids.count(14) + ids.count(16))
+    for shots in 64, 5000:
+        assert same_frames(core, circuit, shots, 11)[0].any()
+    quiet = from_stim("\n".join(line for line in text.splitlines() if "ERROR" not in line and "DEPOL" not in line), q)
+    for seed in range(10):
+        assert np.array_equal(noiseless_shot(core, seed), one_shot(quiet, seed))
+
+
+def test_a_run_with_more_than_16_million_events():
+    text = "R 0 1\nREPEAT 10000 {\n X_ERROR(0.3) 0 1 0 1 0 1\n M 0\n}\nDETECTOR rec[-1]\nDETECTOR rec[-10000]"
+    core = core_of_text(text)
+    same_frames(core, from_stim(text), 1024, 3)
