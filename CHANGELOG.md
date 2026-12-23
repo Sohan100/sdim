@@ -1031,6 +1031,7 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
 
 ### Changed
 
+- shepherd: the two numba kernels of the `pymatching` decoder's matching passes, `_distinct_events` and `_lift_pass`, have C++ versions, `sdim._native.decode_distinct_events` and `decode_lift_pass`, so a first decode at q > 2 imports no numba. Predictions, residuals and errors are the same, and the numba kernels stay the fallback (no extension, an older one, or `SDIM_NO_NATIVE=1`). On one core of a 2.3 GHz Xeon with AVX-512, decoder set-up and first call at q = 3, d = 5 fell from 125 ms to 2.7 ms, and the process's peak memory from 163 MiB to 83 MiB. Long batches take 2 to 7% less time per shot. Tested against the numba kernels at q = 2, 3, 5, 7, 65537 and 2147483629 in `shepherd/tests/test_lift_kernels.py`.
 - With the compiled part, the first frame sample of a circuit read by `from_stim` is faster: its
   detector expressions are read in one call. `from_stim` writes absolute record indices, so every
   expression is a text of its own. One shot of a rotated surface code memory at q = 2 takes 26 ms

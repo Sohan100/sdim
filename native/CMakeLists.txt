@@ -95,6 +95,7 @@ set(SDIM_SOURCES src/module.cpp src/cpu.cpp src/axpy_mod.cpp src/tableau_run.cpp
     src/store_checks.cpp
     src/frame_first.cpp
     src/decode_growth.cpp
+    src/decode_lift.cpp
     src/decode_match.cpp
     src/decode_presolve.cpp
     src/decode_tables.cpp
@@ -179,7 +180,7 @@ endif()
 # The decoder's exact solver and tables compute in int64 as numba does, where + and * wrap around
 # (APPEND keeps decode_tables.cpp's -ffp-contract=off above).
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-  set_source_files_properties(src/decode_presolve.cpp PROPERTIES COMPILE_OPTIONS "-fwrapv")
+  set_source_files_properties(src/decode_presolve.cpp src/decode_lift.cpp PROPERTIES COMPILE_OPTIONS "-fwrapv")
   set_property(SOURCE src/decode_tables.cpp APPEND PROPERTY COMPILE_OPTIONS "-fwrapv")
 endif()
 set_target_properties(_native PROPERTIES CXX_EXTENSIONS OFF)
