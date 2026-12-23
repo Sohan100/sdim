@@ -2292,7 +2292,7 @@ public:
         p.circuit.records = core.totals().records;
         p.circuit.detectors = core.totals().detectors;
         // A tile has blocks of fills for all of them.
-        if (core.totals().records >= int64_t{1} << 40 || !list_runs(core, true, kMostRuns, p.runs)) return false;
+        if (core.totals().records >= int64_t{1} << 40 || !list_runs(core, CoreList::frames, kMostRuns, p.runs)) return false;
         const std::vector<CoreKind>& kinds = core.kinds();
         p.noise.assign(kinds.size(), {-1, 0});
         std::vector<char> known(kinds.size(), 0);

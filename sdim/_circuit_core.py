@@ -8,15 +8,19 @@ sampler for the same seed, or None for a circuit that those have to take.
 """
 from __future__ import annotations
 
+import random
 from array import array
-from functools import lru_cache
+from functools import lru_cache, partial
 from threading import RLock
+
+import numpy as np
 
 from . import _backend
 from . import _frame_draws as rules
 from . import circuit as _circuit
 from ._frame_forward import _digits, _plain_rate, _slow_count
 from .gatedata import GateData, _is_prime_dimension, _pauli_product, parse_pauli_product
+from .tableau._draws import measurement_outcome, outcome_generator, stock_getrandbits
 
 _GATE_IDS = {"I": 0, "X": 1, "X_INV": 2, "Z": 3, "Z_INV": 4, "H": 5, "H_INV": 6, "P": 7, "P_INV": 8, "CNOT": 9, "CNOT_INV": 10,
              "CZ": 11, "CZ_INV": 12, "SWAP": 13, "M": 14, "M_X": 15, "RESET": 16, "N1": 17, "N2": 18, "TICK": 21}
@@ -47,6 +51,34 @@ def noiseless_shot(core, seed: int, shot: int = 0, resets: bool = True):
     if not _is_prime_dimension(core.dimension):
         return None
     return core.noiseless_shot(seed, shot, resets, _backend.native_isa())
+
+
+_PYTHON = random._inst
+_PYTHON_STATE = _PYTHON.randbytes, _PYTHON.getstate, _PYTHON.setstate
+_NUMPY_STATE = np.random.bytes, partial(np.random.get_state, legacy=False), np.random.set_state
+_PYTHON_DRAWS = tuple((name, getattr(random, name)) for name in ("random", "uniform", "randint", "getrandbits"))
+_NUMPY_DRAWS = tuple((name, getattr(np.random, name)) for name in ("uniform", "randint"))
+
+
+def _own_generators() -> bool:
+    """Whether the noise of a tableau shot comes from Python's and NumPy's own global generators, and nobody replaced them."""
+    # Before get_bit_generator there was no way to set another one.
+    kind = getattr(np.random, "get_bit_generator", None)
+    return (outcome_generator() is random and stock_getrandbits(measurement_outcome) is not None
+            and all(getattr(random, name) == call for name, call in _PYTHON_DRAWS)
+            and all(getattr(np.random, name) == call for name, call in _NUMPY_DRAWS)
+            and (kind is None or type(kind()) is np.random.MT19937))
+
+
+def noisy_shot(core):
+    """
+    The records of one shot with noise, those of RESET too, as int64 in one row: the array that
+    `Program(circuit).sample_measurements(1, method="tableau")` gives, from the same draws. Python's `random` and NumPy's
+    global generator are left as that shot leaves them. None, with nothing drawn, where the older ways have to run.
+    """
+    if not _is_prime_dimension(core.dimension) or not _own_generators():
+        return None
+    return core.noisy_shot(_PYTHON_STATE, _NUMPY_STATE, _backend.native_isa())
 
 
 @lru_cache(maxsize=64)

@@ -1,6 +1,6 @@
 # A circuit as one C++ object
 
-This is a prototype behind private names. No public call uses it. `native/src/circuit_core.hpp` has the class, `circuit_core.cpp` the reader of Stim's text, `circuit_walk.hpp` the walk through loops, `core_engines.hpp` the two engines, and `sdim/_circuit_core.py` the calls for tests. [circuit-store.md](circuit-store.md) describes the store that the library uses.
+This is a prototype behind private names. No public call uses it. `native/src/circuit_core.hpp` has the class, `circuit_core.cpp` the reader of Stim's text, `circuit_walk.hpp` the walk through loops, `core_engines.hpp` the engines, `noisy_shot.cpp` the shot with noise, and `sdim/_circuit_core.py` the calls for tests. [circuit-store.md](circuit-store.md) describes the store that the library uses.
 
 ## The object
 
@@ -22,13 +22,18 @@ Every change is one call that checks first and writes after that. No Python code
 
 - **Noiseless shot.** `core_shot` runs the kernel of `symbol_run.cpp` on these entries. It knows the rounds from the loops and leaves out those that repeat. The records are those of `one_shot`.
 - **Frames.** `core_frame` counts the noise gates of each kind, makes the tiles and blocks as `FrameForward` does, draws the events and runs the gates. The rows are those of `FrameForward` for the same seed, for any number of shots.
-- **Error model and noisy tableau shot.** They still need a reader for the entries. The error model goes backwards, so it takes the list from the end.
+- **Shot with noise.** `noisy_records` runs the noiseless kernel, and the errors go through the circuit as one Pauli next to it. Pauli errors don't change which outcomes are random. Such a record is the number drawn. The kernel goes on with that number minus the shift of the errors at that place, so later records that depend on it are right. The records and both generators after it are those of a tableau shot.
+- **Error model.** It still needs a reader for the entries. It goes backwards, so it takes the list from the end.
 
 What the frames need besides the rows is small. The size of a group of noise gates is a count for each kind. Record offsets, the place of a source in its group and detector numbers are counters that go up during the run. A lookback is counted from the record counter, so a body has the same words in every round. The list of entries is made once for a body and copied for its other rounds, at 32 bytes an entry.
 
 `circuit_walk.hpp` also visits each stored row once, forwards or backwards, for checks and for passes that go over a body until nothing changes. A loop around nothing ends after its first round, so a long one takes no time.
 
 Both engines return None for what they don't know, such as a gate of `sdim.magic`, and the frames also for a noise gate with a table and for a detector whose text isn't a sum. The present ways then take the call. OUTPUT_QUBITS and DECISION do nothing in a run and are left out.
+
+The numbers of the shot with noise come from one class, `ShotDraws`, which another one can replace. It makes the draws of the tableau, N1 and outcomes from Python's `random` and N2 from NumPy's global generator. A shot knows how many words of a generator it needs at least. With few, it asks for these as bytes, and for more only when it needs more. With many, it copies the state, makes the words itself in blocks of 624, and sets the state at the end.
+
+What this shot doesn't have yet is the final tableau and noise with a `pauli_probs` table. It returns None for the table, with nothing drawn.
 
 ## Running first, analysing later
 
@@ -59,6 +64,19 @@ Microseconds on one core of a Xeon at 2.1 GHz. Each call has a new circuit. The 
 | 21 | 247 / 583 | 250 / 598 | 465 / 1216 | 1270 / 4311 | 1427 / 4691 |
 
 Stim's noiseless shot is a `TableauSimulator`. Its detector sampler has a seed, since it asks the system for one otherwise. Its smallest run has more than one shot.
+
+The shot with noise against a `TableauSimulator`, medians of 7 rounds:
+
+| d | shot with noise | text and shot |
+| --- | --- | --- |
+| 3 | 23 / 24 | 29 / 40 |
+| 5 | 64 / 49 | 80 / 85 |
+| 7 | 149 / 135 | 175 / 202 |
+| 9 | 228 / 241 | 293 / 348 |
+| 11 | 358 / 453 | 435 / 609 |
+| 21 | 1723 / 4679 | 2023 / 5124 |
+
+At q = 3 on the same circuits it takes 104, 300 and 4675 at d = 3, 5 and 11, medians of 5 calls. `sample_measurements(1, method="tableau")` takes 1774, 4639 and 62041 on this branch. The branch with the noisy shot in C++ isn't in it.
 
 At q = 3 on qutrit surface codes without loops, the first detector shot takes 11, 23, 96, 152 and 813, and the noiseless one 21, 76, 368, 590 and 4260. `one_shot` on the store of today takes 61, 171, 757, 1315 and 9156.
 

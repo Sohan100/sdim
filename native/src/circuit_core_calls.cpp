@@ -2,9 +2,11 @@
 #include "compile.hpp"
 #include "core_engines.hpp"
 #include "frame_small.hpp"
+#include "noisy_shot.hpp"
 #include "numpy_out.hpp"
 
 #include <nanobind/nanobind.h>
+#include <nanobind/ndarray.h>
 #include <nanobind/stl/shared_ptr.h>
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/string_view.h>
@@ -250,6 +252,98 @@ nb::object frame_shots(const Handle& self, I64 shots, U64 seed, nb::handle dtype
     return nb::make_tuple(to_det, to_obs);
 }
 
+// Python's random or NumPy's global generator, by the functions of a tuple: one that gives so many bytes, one that gives the
+// state, and one that sets it.
+class Generator : public TwisterOwner {
+public:
+    explicit Generator(nb::tuple calls) : calls_(calls) {
+        if (nb::len(calls) != 3) throw nb::value_error("a generator is three functions");
+    }
+    void draw(std::uint32_t* to, I64 count) override {
+        const nb::object got = calls_[0](4 * count);
+        if (!PyBytes_CheckExact(got.ptr()) || PyBytes_GET_SIZE(got.ptr()) != 4 * count) throw nb::type_error("these aren't the bytes");
+        const auto* from = reinterpret_cast<const std::uint8_t*>(PyBytes_AS_STRING(got.ptr()));
+        if constexpr (std::endian::native == std::endian::little) {
+            std::memcpy(to, from, static_cast<std::size_t>(4 * count));
+        } else {
+            for (I64 i = 0; i < count; ++i, from += 4) to[i] = from[0] | std::uint32_t{from[1]} << 8 | std::uint32_t{from[2]} << 16 | std::uint32_t{from[3]} << 24;
+        }
+    }
+
+protected:
+    nb::tuple calls_;
+    nb::object state_;
+};
+
+// The state is (3, 624 words and the place, gauss_next).
+class PythonGenerator final : public Generator {
+public:
+    using Generator::Generator;
+    int state(std::uint32_t* key) override {
+        state_ = calls_[1]();
+        const nb::tuple from = nb::cast<nb::tuple>(state_[1]);
+        if (nb::cast<int>(state_[0]) != 3 || nb::len(from) != kWords + 1) throw nb::value_error("the state has another form");
+        for (int i = 0; i < kWords; ++i) {
+            const unsigned long v = PyLong_AsUnsignedLong(PyTuple_GET_ITEM(from.ptr(), i));
+            if (PyErr_Occurred()) throw nb::python_error();
+            key[i] = static_cast<std::uint32_t>(v);
+        }
+        return nb::cast<int>(from[kWords]);
+    }
+    void set_state(const std::uint32_t* key, int place) override {
+        const nb::object words = nb::steal(PyTuple_New(kWords + 1));
+        if (!words.is_valid()) throw nb::python_error();
+        for (int i = 0; i <= kWords; ++i) {
+            PyObject* v = PyLong_FromUnsignedLong(i < kWords ? key[i] : static_cast<std::uint32_t>(place));
+            if (v == nullptr) throw nb::python_error();
+            PyTuple_SET_ITEM(words.ptr(), i, v);
+        }
+        calls_[2](nb::make_tuple(state_[0], words, state_[2]));
+    }
+    I64 most_drawn() const override { return 1200; }
+};
+
+// The state is the dict of get_state(legacy=False).
+class NumpyGenerator final : public Generator {
+public:
+    using Generator::Generator;
+    int state(std::uint32_t* key) override {
+        state_ = calls_[1]();
+        const auto from = nb::cast<Key>(state_["state"]["key"]);
+        std::memcpy(key, from.data(), kWords * sizeof *key);
+        return nb::cast<int>(state_["state"]["pos"]);
+    }
+    void set_state(const std::uint32_t* key, int place) override {
+        const auto to = nb::cast<Key>(state_["state"]["key"]);
+        std::memcpy(to.data(), key, kWords * sizeof *key);
+        state_["state"]["pos"] = place;
+        calls_[2](state_);
+    }
+    I64 most_drawn() const override { return 15000; }
+
+private:
+    using Key = nb::ndarray<std::uint32_t, nb::shape<kWords>, nb::c_contig>;
+};
+
+// The records of one noisy shot with the draws of the tableau, as int64 in one row. None, with nothing drawn, if other ways
+// have to take the circuit.
+nb::object noisy_shot(const Handle& self, nb::tuple python, nb::tuple numpy, const char* isa_name) {
+    const Isa isa = isa_of(isa_name);
+    const std::shared_ptr<CircuitCore> held = self.core;
+    auto& np = numpy_out_detail::numpy();
+    if (held->in_loop() || !np.ok()) return nb::none();
+    PythonGenerator python_owner(python);
+    NumpyGenerator numpy_owner(numpy);
+    ShotDraws draws(python_owner, numpy_owner);
+    std::vector<std::uint32_t> records;
+    // With the GIL, since the generators need it.
+    if (!noisy_records(*held, isa, draws, records)) return nb::none();
+    void* data = nullptr;
+    const nb::object out = new_array(np.i64, 1, records.size(), data);
+    std::copy(records.begin(), records.end(), static_cast<I64*>(data));
+    return out;
+}
+
 nb::object from_text(std::string_view text, I64 q) {
     std::shared_ptr<CircuitCore> core = read_core(text, q);
     if (!core) return nb::none();
@@ -301,7 +395,8 @@ void bind_circuit_core(nb::module_& m) {
         })
         .def("operations", &operations)
         .def("noiseless_shot", &noiseless_shot)
-        .def("frame_shots", &frame_shots);
+        .def("frame_shots", &frame_shots)
+        .def("noisy_shot", &noisy_shot);
 }
 
 }  // namespace sdim_native

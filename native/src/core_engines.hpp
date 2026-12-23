@@ -17,6 +17,16 @@ constexpr std::int64_t kMostRuns = std::int64_t{1} << 26;       // rows that run
 // circuit that the other ways have to take. Needs no GIL.
 bool core_shot(const CircuitCore& core, bool resets, Isa isa, std::uint64_t seed, std::int64_t shot, std::vector<std::uint8_t>& bytes);
 
+// Where the random outcomes of a noiseless run come from, in the order of the circuit.
+class OutcomeSource {
+public:
+    virtual ~OutcomeSource() = default;
+    // The value in [0, q) of record `record`, with those of RESET counted, whose outcome is random.
+    virtual std::uint32_t outcome(std::int64_t record) = 0;
+};
+// The records of the noiseless circuit, those of RESET too, for these random outcomes. False as in core_shot.
+bool core_records(const CircuitCore& core, Isa isa, OutcomeSource& source, std::vector<std::uint32_t>& records);
+
 // frame_forward.cpp: the detectors and observables of shots 0 .. count - 1, the rows that FrameForward gives for the key of a
 // seed. rate_of and slow_count are sdim._frame_forward._plain_rate and _slow_count. The rows have `item` bytes for a value, or
 // packed bits with item = 0. False for noise or a circuit that the other ways have to take. The caller holds the GIL.

@@ -148,9 +148,11 @@ struct CoreRuns {
     std::vector<CoreRun> runs;
     std::vector<Rounds> rounds;     // of the loops without a loop inside, in order
 };
-// The runs of a circuit: with `frames`, of everything but TICK and the gates that act as I, else of the gates alone, without
-// noise too. False with more than `most` runs, and for a gate, a sum or a noise table that neither engine knows.
-bool list_runs(const CircuitCore& core, bool frames, std::int64_t most, CoreRuns& out);
+// The runs of a circuit, without TICK and annotations: `gates` leaves out noise, detectors and observables. `noise` has the noise,
+// and leaves out the detectors, observables and Paulis, which move no error. `frames` has the detectors and observables too.
+// False with more than `most` runs, and for a gate, a sum or a noise table that no engine knows.
+enum class CoreList { gates, noise, frames };
+bool list_runs(const CircuitCore& core, CoreList what, std::int64_t most, CoreRuns& out);
 
 // The words of an operation.
 inline std::int64_t core_step(CoreShape shape) {

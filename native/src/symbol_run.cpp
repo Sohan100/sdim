@@ -69,6 +69,7 @@ struct SymbolCircuit {
     // For a circuit object, instead of the arrays but ends: its runs and its kinds.
     const CoreRun* runs = nullptr;
     const CoreKind* kinds = nullptr;
+    OutcomeSource* source = nullptr;        // in place of draws, which then only has to be there
 };
 
 // The operation k of a run: its gate, and its qudits. An M and a RESET take turns in a kMeasureReset.
@@ -1306,7 +1307,7 @@ private:
 
     U32 draw() {
         ++drawn_;
-        return c_.draws->next();
+        return c_.source ? c_.source->outcome(static_cast<I64>(out_.constant.size())) : c_.draws->next();
     }
 
     // Leaves the outcome in outcome() and constant_.
@@ -1518,32 +1519,42 @@ nb::object symbol_values(I64 n, I64 q, In<I64> ends, In<I64> gates, In<I64> qudi
 
 }  // namespace
 
-bool core_shot(const CircuitCore& core, bool resets, Isa isa, U64 seed, I64 shot, std::vector<U8>& bytes) {
-    struct Kept {
-        CoreRuns runs;
-        std::vector<I64> ends;
-    };
-    Kept kept;
-    if (!list_runs(core, false, kMostRuns, kept.runs)) return false;
-    const std::vector<CoreRun>& runs = kept.runs.runs;
-    kept.ends.reserve(runs.size());
+// The constants of the forms of a run with values. False for a circuit that the other ways have to take.
+static bool core_values(const CircuitCore& core, bool resets, Isa isa, SymbolDraws& draws, OutcomeSource* source, SymbolForms& out) {
+    CoreRuns listed;
+    std::vector<I64> ends;
+    if (!list_runs(core, CoreList::gates, kMostRuns, listed)) return false;
+    ends.reserve(listed.runs.size());
     I64 end = 0;
-    for (const CoreRun& run : runs) kept.ends.push_back(end += run.gate == kMeasureReset ? 2 * run.count : run.count);
-    const I64 q = core.dimension();
-    SymbolCircuit circuit{core.qudits(), q, kept.ends.data(), nullptr, nullptr, nullptr, nullptr, nullptr,
-                          static_cast<I64>(runs.size()), resets, std::numeric_limits<I64>::max()};
-    circuit.runs = runs.data();
+    for (const CoreRun& run : listed.runs) ends.push_back(end += run.gate == kMeasureReset ? 2 * run.count : run.count);
+    SymbolCircuit circuit{core.qudits(), core.dimension(), ends.data(), nullptr, nullptr, nullptr, nullptr, nullptr,
+                          static_cast<I64>(listed.runs.size()), resets, std::numeric_limits<I64>::max()};
+    circuit.runs = listed.runs.data();
     circuit.kinds = core.kinds().data();
-    SymbolDraws draws(static_cast<U32>(q), seed, shot);
     circuit.draws = &draws;
-    const RepeatedRows repeated(kept.runs, kept.ends.data());
+    circuit.source = source;
+    const RepeatedRows repeated(listed, ends.data());
     if (!repeated.stretches().empty()) circuit.repeated = &repeated;
-    SymbolForms out;
     I64 where = 0;
-    if (run_circuit(circuit, out, where, isa) != SymbolError::none) return false;
+    return run_circuit(circuit, out, where, isa) == SymbolError::none;
+}
+
+bool core_shot(const CircuitCore& core, bool resets, Isa isa, U64 seed, I64 shot, std::vector<U8>& bytes) {
+    const I64 q = core.dimension();
+    SymbolDraws draws(static_cast<U32>(q), seed, shot);
+    SymbolForms out;
+    if (!core_values(core, resets, isa, draws, nullptr, out)) return false;
     bytes = q < 128     ? bytes_of<std::uint8_t>(out.constant)
             : q < 32768 ? bytes_of<std::uint16_t>(out.constant)
                         : bytes_of<std::uint32_t>(out.constant);
+    return true;
+}
+
+bool core_records(const CircuitCore& core, Isa isa, OutcomeSource& source, std::vector<U32>& records) {
+    SymbolDraws unread(static_cast<U32>(core.dimension()), 0, 0);
+    SymbolForms out;
+    if (!core_values(core, true, isa, unread, &source, out)) return false;
+    records = std::move(out.constant);
     return true;
 }
 
