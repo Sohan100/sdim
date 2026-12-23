@@ -3,6 +3,7 @@
 
 #include "circuit_core.hpp"
 #include "cpu.hpp"
+#include "noisy_shot.hpp"
 
 #include <nanobind/nanobind.h>
 
@@ -34,5 +35,17 @@ bool core_records(const CircuitCore& core, Isa isa, OutcomeSource& source, std::
 bool core_frame(const CircuitCore& core, nanobind::handle rate_of, nanobind::object slow_count, nanobind::handle share,
                 std::int64_t per_word, std::int64_t fill_width, std::int64_t most_work, std::int64_t most_written, std::uint64_t start, std::uint64_t gamma, std::int64_t count,
                 std::uint8_t* det, std::uint8_t* obs, int item, Isa isa);
+
+// frame_forward.cpp: the errors of shot 0 of FrameForward for this key, by the number of their noise gate, and the `noise` runs of
+// the circuit. The arguments after `runs` are those of core_frame. False for noise that needs a plan from
+// sdim._frame_forward.ForwardPlan, which core_read_noise and core_events_of are for: the first fills the FrameForward of a plan
+// with the noise, and the second draws from it. False there for a circuit that is too long or isn't the plan's. The caller holds
+// the GIL.
+bool core_events(const CircuitCore& core, CoreRuns& runs, nanobind::handle rate_of, nanobind::object slow_count, std::int64_t per_word,
+                 std::int64_t fill_width, std::int64_t most_work, std::uint64_t start, std::uint64_t gamma,
+                 std::vector<CoreRecords::Error>& out);
+bool core_read_noise(const CircuitCore& core, nanobind::handle frame, nanobind::handle kind_of);
+bool core_events_of(const CircuitCore& core, nanobind::handle frame, CoreRuns& runs, std::uint64_t start, std::uint64_t gamma,
+                    std::vector<CoreRecords::Error>& out);
 
 }  // namespace sdim_native

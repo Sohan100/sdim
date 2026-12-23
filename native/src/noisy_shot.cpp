@@ -154,6 +154,45 @@ ShotError ShotDraws::error(const Rate& rate, U32 q) {
     return e;
 }
 
+void CounterDraws::seed(U64 block) {
+    const auto mix = [](U64 z) {
+        z = (z ^ z >> 30) * 0xBF58476D1CE4E5B9ull;
+        z = (z ^ z >> 27) * 0x94D049BB133111EBull;
+        return z ^ z >> 31;
+    };
+    const U64 first = (U64{6} << 61) + 32 * block;      // the stream D = 2
+    for (int k = 0; k < 4; ++k) {
+        for (int lane = 0; lane < kLanes; ++lane) state_[k][lane] = mix(start_ + (first + static_cast<U64>(4 * lane + k + 1)) * gamma_);
+    }
+}
+
+U32 CounterDraws::outcome(U32 q) {
+    const U64 f = fill_++;
+    if (f % kBlock == 0) seed(f / kBlock);
+    // Shot 0 has the lowest bit of a word at q = 2, and the first digit of the first word of a fill above, so one lane is enough.
+    const auto step = [&](int lanes) {
+        for (int i = 0; i < lanes; ++i) {
+            U64 &a = state_[0][i], &b = state_[1][i], &c = state_[2][i], &d = state_[3][i];
+            words_[i] = std::rotl(a + d, 23) + a;
+            const U64 t = b << 17;
+            c ^= a;
+            d ^= b;
+            b ^= c;
+            a ^= d;
+            c ^= t;
+            d = std::rotl(d, 45);
+        }
+    };
+    if (q == 2) {
+        if (f % kLanes == 0) step(kLanes);
+        return static_cast<U32>(words_[f % kLanes] & 1);
+    }
+    step(1);
+    const U64 word = words_[0];
+    for (I64 k = 1; k < steps_; ++k) step(1);
+    return static_cast<U32>(((word >> 32) * q + ((word & 0xFFFFFFFFu) * q >> 32)) >> 32);
+}
+
 // --------------------------------------------------------------------------
 // The errors, as X^x Z^z on each qudit.
 
@@ -217,9 +256,11 @@ private:
             const I32* const w = run.at;
             const I64 n = run.count;
             const auto each = [&](auto gate) {
+                if (!any_) return;
                 for (I64 k = 0; k < n; ++k) gate(f + 2 * std::size_t(w[k]));
             };
             const auto pairs = [&](auto gate) {
+                if (!any_) return;
                 for (I64 k = 0; k < n; ++k) gate(f + 2 * std::size_t(w[2 * k]), f + 2 * std::size_t(w[2 * k + 1]));
             };
             switch (run.gate) {
@@ -264,6 +305,7 @@ private:
         const int size = run.gate == kCoreN2 ? 2 : 1;
         for (I64 k = 0; (k += draws_.skip(rate, run.count - k)) < run.count; ++k) {
             const ShotError e = draws_.error(rate, r_.q);
+            any_ = true;
             out_.errors.push_back({gates_ + k, e});
             for (int i = 0; i < size; ++i) {
                 T* const a = f_.data() + 2 * std::size_t(run.at[size * k + i]);
@@ -285,6 +327,7 @@ private:
     std::size_t run_ = 0;               // where it stands, a run and a record in it
     I64 k_ = 0;
     I64 gates_ = 0;                     // noise gates before it
+    bool any_ = false;                  // whether there was an error, since without one no gate changes a zero
 };
 
 template <bool kQubits, class Draws>
@@ -305,16 +348,20 @@ void shot(const std::vector<CoreRun>& runs, Isa isa, Draws& draws, CoreRecords& 
 }  // namespace
 
 template <class Draws>
-bool noisy_records(Isa isa, Draws& draws, CoreRecords& out) {
+bool noisy_records(Isa isa, Draws& draws, CoreRecords& out, const CoreRuns* runs) {
     CoreRuns listed;
-    if (!list_runs(*out.core, CoreList::noise, kMostRuns, listed)) return false;
+    if (!runs) {
+        if (!list_runs(*out.core, CoreList::noise, kMostRuns, listed)) return false;
+        runs = &listed;
+    }
     for (const CoreKind& kind : out.core->kinds()) {
         if ((kind.gate == kCoreN1 || kind.gate == kCoreN2) && !draws.knows(kind)) return false;
     }
-    if (out.core->dimension() == 2) shot<true>(listed.runs, isa, draws, out);
-    else shot<false>(listed.runs, isa, draws, out);
+    if (out.core->dimension() == 2) shot<true>(runs->runs, isa, draws, out);
+    else shot<false>(runs->runs, isa, draws, out);
     return true;
 }
-template bool noisy_records<ShotDraws>(Isa, ShotDraws&, CoreRecords&);
+template bool noisy_records<ShotDraws>(Isa, ShotDraws&, CoreRecords&, const CoreRuns*);
+template bool noisy_records<CounterDraws>(Isa, CounterDraws&, CoreRecords&, const CoreRuns*);
 
 }  // namespace sdim_native

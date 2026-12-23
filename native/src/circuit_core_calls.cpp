@@ -370,6 +370,34 @@ nb::object noisy_shot(const Handle& self, nb::tuple python, nb::tuple numpy, nb:
     return nb::cast(std::move(out), nb::rv_policy::move);
 }
 
+// The same shot with counter based numbers, the ones of shot 0 of a batch with this seed. `facts` is that of frame_shots. `plan` is
+// None, or a FrameForward that read_noise() and its finish() have made ready. False if the noise needs one, and None where the
+// other ways have to run.
+nb::object counted_shot(const Handle& self, U64 seed, nb::tuple facts, nb::handle plan, const char* isa_name) {
+    const Isa isa = isa_of(isa_name);
+    CoreRecords out;
+    out.core = self.core;
+    if (out.core->in_loop()) return nb::none();
+    U64 start, gamma;
+    stream_key_of(seed, start, gamma);
+    const I64 words = nb::cast<I64>(facts[4]);
+    std::vector<CoreRecords::Error> errors;
+    CoreRuns runs;
+    if (!plan.is_none()) {
+        if (!core_events_of(*out.core, plan, runs, start, gamma, errors)) return nb::none();
+    } else if (!core_events(*out.core, runs, facts[0], facts[1], nb::cast<I64>(facts[3]), words, nb::cast<I64>(facts[5]), start, gamma, errors)) {
+        return nb::bool_(false);
+    }
+    CounterDraws draws(std::move(errors), start, gamma, words);
+    bool done;
+    {
+        nb::gil_scoped_release unlocked;
+        done = noisy_records(isa, draws, out, &runs);
+    }
+    if (!done) return nb::none();
+    return nb::cast(std::move(out), nb::rv_policy::move);
+}
+
 nb::object from_text(std::string_view text, I64 q) {
     std::shared_ptr<CircuitCore> core = read_core(text, q);
     if (!core) return nb::none();
@@ -423,6 +451,11 @@ void bind_circuit_core(nb::module_& m) {
         .def("noiseless_shot", &noiseless_shot)
         .def("frame_shots", &frame_shots)
         .def("noisy_shot", &noisy_shot)
+        .def("counted_shot", &counted_shot, nb::arg("seed"), nb::arg("facts"), nb::arg("plan").none(), nb::arg("isa"))
+        .def("read_noise", [](const Handle& h, nb::handle frame, nb::handle kind_of) {
+            const std::shared_ptr<CircuitCore> held = h.core;
+            return !held->in_loop() && core_read_noise(*held, frame, kind_of);
+        })
         // (slot, qudits) of each kind of noise gate with a table.
         .def("tables", [](const Handle& h) {
             const std::shared_ptr<CircuitCore> held = h.core;

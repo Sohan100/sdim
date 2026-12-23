@@ -33,6 +33,8 @@ Both engines return None for what they don't know, such as a gate of `sdim.magic
 
 The numbers of the shot with noise come from one class, `ShotDraws`, which another one can replace. It makes the draws of the tableau, N1 and outcomes from Python's `random` and N2 from NumPy's global generator. A shot knows how many words of a generator it needs at least. With few, it asks for these as bytes, and for more only when it needs more. With many, it copies the state, makes the words itself in blocks of 624, and sets the state at the end.
 
+A second class, `CounterDraws`, takes its numbers from one 64-bit seed and draws nothing from the two generators. `counted_records` in `sdim/_circuit_core.py` runs it. The errors are those of shot 0 of `FrameForward`, from the stream $D = 1$. Random outcome $f$ of the circuit is shot 0 of fill $f$, from the stream $D = 2$, with the outcomes of RESET counted. The fills of the frames are not drawn, since the run knows which outcomes are random. So the shot is row 0 of a batch of records with the same seed. Tables and rates near 1 take a `ForwardPlan` made from the object's noise. No call of `Program` uses this shot yet.
+
 A noise gate with a `pauli_probs` table or a `prob_dist` needs its params, which Python has. They go into the call as integer bounds on the same 53 bits. A table that isn't valid gives None, with nothing drawn, and the older way raises its error.
 
 The shot keeps its outcomes and errors, 24 bytes for an error, and shares the object. `LazyTableau` runs it again on the tableau when somebody reads that, and checks that the outcomes and flags are the same. The circuit can change in between, since a change copies the object first. The start is the default tableau. A shot from another one takes the older way, and so does a draw that raises.
@@ -99,7 +101,18 @@ The shot with noise against a `TableauSimulator`, medians of 7 rounds:
 | 11 | 360 / 438 | 426 / 597 | 386 / 439 | 458 / 602 |
 | 21 | 1763 / 4362 | 1953 / 4929 | 1698 / 4414 | 1928 / 4992 |
 
-At q = 3 on the same circuits it takes 104, 300 and 4675 at d = 3, 5 and 11, medians of 5 calls. `sample_measurements(1, method="tableau")` takes 1774, 4639 and 62041 on this branch. The branch with the noisy shot in C++ isn't in it.
+With the counter based numbers, in another run on the same machine when everything took 7 to 13 percent longer:
+
+| d | shot, AVX-512 | text and shot, AVX-512 | shot, SSE2 | text and shot, SSE2 |
+| --- | --- | --- | --- | --- |
+| 3 | 16 / 27 | 21 / 45 | 17 / 25 | 25 / 48 |
+| 5 | 42 / 53 | 59 / 92 | 49 / 53 | 74 / 93 |
+| 7 | 83 / 145 | 119 / 219 | 109 / 138 | 133 / 235 |
+| 9 | 160 / 235 | 221 / 376 | 209 / 250 | 254 / 384 |
+| 11 | 278 / 470 | 350 / 642 | 312 / 476 | 397 / 669 |
+| 21 | 1648 / 4918 | 1910 / 5510 | 1574 / 4930 | 1999 / 5589 |
+
+With the draws of today, at q = 3 on the same circuits it takes 104, 300 and 4675 at d = 3, 5 and 11, medians of 5 calls. `sample_measurements(1, method="tableau")` takes 1774, 4639 and 62041 on this branch. The branch with the noisy shot in C++ isn't in it.
 
 At q = 3 on qutrit surface codes without loops, the first detector shot takes 11, 23, 96, 152 and 813, and the noiseless one 21, 76, 368, 590 and 4260. `one_shot` on the store of today takes 61, 171, 757, 1315 and 9156.
 

@@ -18,7 +18,7 @@ import numpy as np
 from . import _backend
 from . import _frame_draws as rules
 from . import circuit as _circuit
-from ._frame_forward import _GATE_NS, _THREAD_NS, _digits, _plain_rate, _slow_count
+from ._frame_forward import _GATE_NS, _THREAD_NS, ForwardPlan, _digits, _Kinds, _plain_rate, _slow_count, _Unusual
 from ._lazy_jit import thread_count
 from .pauli_channel import pauli_table_sampler
 from .gatedata import GateData, _is_prime_dimension, _pauli_product, parse_pauli_product
@@ -119,6 +119,46 @@ def noisy_records(core, objects=()):
 
 def noisy_shot(core, objects=()):
     records = noisy_records(core, objects)
+    return None if records is None else records.row()
+
+
+def counted_records(core, seed: int, objects=()):
+    """
+    `noisy_records` with the counter based numbers of a 64-bit seed, and nothing drawn from a generator. The errors are those of
+    shot 0 of the forward frame sampler, and the random outcomes shot 0 of the fills of docs/measurement-records.md.
+    """
+    if not _is_prime_dimension(core.dimension):
+        return None
+    facts = _facts(core.dimension, "auto")[2]
+    records = core.counted_shot(seed, facts, None, _backend.native_isa())
+    if records is not False:
+        return records
+    plan = _noise_plan(core, objects)
+    return None if plan is None else core.counted_shot(seed, facts, plan.native, _backend.native_isa())
+
+
+def _noise_plan(core, objects):
+    """The ForwardPlan of the noise of a circuit, for tables and large rates. None if it would refuse the noise."""
+    kinds = _Kinds(core.dimension)
+
+    def kind_of(gate, channel, p, slot):
+        if channel == "t":
+            params = objects[slot]
+        else:
+            params = {"prob": p, "noise_channel": channel}
+        return kinds.noise(params, gate == 18)
+
+    native = _backend._native().FrameForward(core.num_qudits, core.dimension)
+    try:
+        if not core.read_noise(native, kind_of):
+            return None
+    except (_Unusual, IndexError):
+        return None
+    return ForwardPlan(core.num_qudits, core.dimension, native, None, kinds, native.counts(len(kinds.kinds)))
+
+
+def counted_shot(core, seed: int, objects=()):
+    records = counted_records(core, seed, objects)
     return None if records is None else records.row()
 
 

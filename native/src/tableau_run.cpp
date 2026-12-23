@@ -1421,6 +1421,16 @@ nb::list shot_results(Shot& s, Program program, ConstVector codes, nb::handle dr
                      defer ? groups : results, defer);
 }
 
+// Values as a new array of shape (1, values).
+nb::object row_of(const std::vector<I64>& values) {
+    auto* data = new I64[values.size() + 1];
+    nb::capsule free(data, [](void* p) noexcept { delete[] static_cast<I64*>(p); });
+    std::copy(values.begin(), values.end(), data);
+    // numpy_wrap takes 0 columns as one axis.
+    if (values.empty()) return nb::ndarray<nb::numpy, I64, nb::ndim<2>>(data, {1, 0}, free).cast();
+    return numpy_wrap<I64>(data, 1, values.size(), free);
+}
+
 // The records of a shot of FlatOps, and the operations, which know the qudit of each.
 struct FlatRecords {
     nb::object owner;
@@ -1429,13 +1439,7 @@ struct FlatRecords {
     std::vector<std::uint8_t> deterministic;
 
     // The outcomes as a new array of shape (1, measurements).
-    nb::object row() const {
-        const size_t size = values.size();
-        auto* data = new I64[size + 1];
-        nb::capsule free(data, [](void* p) noexcept { delete[] static_cast<I64*>(p); });
-        std::copy(values.begin(), values.end(), data);
-        return numpy_wrap<I64>(data, 1, size, free);
-    }
+    nb::object row() const { return row_of(values); }
     // The qudits (int64), outcomes (int64) and flags (bool), in circuit order.
     nb::object arrays() const {
         return nb::make_tuple(numpy_array<I64>(ops->measured()), numpy_array<I64>(std::vector<I64>(values)),
@@ -1747,12 +1751,7 @@ void bind_tableau_run(nb::module_& m) {
              "qudits"_a.noconvert(), "record_qudit"_a.noconvert())
         .def("results", &FlatRecords::results, "cls"_a, "fast"_a, "groups"_a, "defer"_a);
     nb::class_<CoreRecords>(m, "_CoreRecords", "The records of one shot of a circuit object, as FlatRecords gives them.")
-        .def("row", [](const CoreRecords& r) {
-            auto* data = new I64[r.values.size() + 1];
-            nb::capsule free(data, [](void* p) noexcept { delete[] static_cast<I64*>(p); });
-            std::copy(r.values.begin(), r.values.end(), data);
-            return numpy_wrap<I64>(data, 1, r.values.size(), free);
-        })
+        .def("row", [](const CoreRecords& r) { return row_of(r.values); })
         .def("arrays", [](const CoreRecords& r) {
             return nb::make_tuple(numpy_array<I64>(measured_of(r)), numpy_array<I64>(std::vector<I64>(r.values)),
                                   numpy_bools(std::vector<std::uint8_t>(r.deterministic)));

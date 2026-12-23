@@ -8,6 +8,8 @@
 #include <bit>
 #include <cstdint>
 #include <memory>
+#include <stdexcept>
+#include <utility>
 #include <vector>
 
 namespace sdim_native {
@@ -115,8 +117,8 @@ struct NoiseTable {
 };
 
 // Where a shot reads its numbers. This one makes the draws of the tableau in sdim/tableau/tableau_gates.py, N1 and outcomes
-// from Python's generator and N2 from NumPy's. Another class with these functions can take its place in noisy_records, such as
-// one that jumps from error to error.
+// from Python's generator and N2 from NumPy's. CounterDraws below takes its place in
+// noisy_records for numbers of sdim's own.
 class ShotDraws {
 public:
     ShotDraws(TwisterOwner& python_owner, TwisterOwner& numpy_owner) : python(python_owner), numpy(numpy_owner) {}
@@ -152,9 +154,48 @@ private:
     std::uint64_t hit_ = 0;             // the fraction of the last error
 };
 
-// The shot of out.core. False, with nothing drawn, for a circuit that the other ways have to take.
+// Numbers that depend on a key and their place only: the errors of shot 0 of the forward frame sampler, which come here ready,
+// and for random outcome f of the circuit fill f of docs/measurement-records.md. So the shot is row 0 of a batch with this key.
+class CounterDraws {
+public:
+    // `words` hold the 64 values of a fill at q > 2.
+    CounterDraws(std::vector<CoreRecords::Error> errors, std::uint64_t start, std::uint64_t gamma, std::int64_t words)
+        : errors_(std::move(errors)), start_(start), gamma_(gamma), steps_(words / kLanes) {}
+    void begin(std::int64_t, std::int64_t) {}
+    void end() const {
+        if (next_ != errors_.size()) throw std::logic_error("an error has no gate");
+    }
+    struct Rate {};
+    bool knows(const CoreKind&) const { return true; }
+    Rate rate(const CoreKind&) const { return {}; }
+    std::int64_t skip(const Rate&, std::int64_t gates) {
+        if (next_ < errors_.size() && errors_[next_].gate - gate_ < gates) {
+            const std::int64_t passed = errors_[next_].gate - gate_;
+            gate_ += passed + 1;
+            return passed;
+        }
+        gate_ += gates;
+        return gates;
+    }
+    ShotError error(const Rate&, std::uint32_t) { return errors_[next_++].error; }
+    std::uint32_t outcome(std::uint32_t q);
+
+private:
+    static constexpr int kLanes = 8, kBlock = 1024;
+    void seed(std::uint64_t block);
+    std::vector<CoreRecords::Error> errors_;
+    std::size_t next_ = 0;
+    std::int64_t gate_ = 0;
+    std::uint64_t start_, gamma_;
+    std::int64_t steps_;
+    std::uint64_t fill_ = 0, state_[4][kLanes], words_[kLanes];
+};
+
+// The shot of out.core. False, with nothing drawn, for a circuit that the other ways have to take. `runs` are the `noise` of the
+// circuit, if the caller has them.
 template <class Draws>
-bool noisy_records(Isa isa, Draws& draws, CoreRecords& out);
-extern template bool noisy_records<ShotDraws>(Isa, ShotDraws&, CoreRecords&);
+bool noisy_records(Isa isa, Draws& draws, CoreRecords& out, const CoreRuns* runs = nullptr);
+extern template bool noisy_records<ShotDraws>(Isa, ShotDraws&, CoreRecords&, const CoreRuns*);
+extern template bool noisy_records<CounterDraws>(Isa, CounterDraws&, CoreRecords&, const CoreRuns*);
 
 }  // namespace sdim_native
