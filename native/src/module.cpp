@@ -42,6 +42,7 @@ using sdim_native::xdem_index;
 using sdim_native::xdem_probability;
 
 namespace sdim_native {
+void bind_pauli_digits(nb::module_& m); // pauli_digits.cpp
 void bind_pauli_run(nb::module_& m);    // pauli_run.cpp
 void bind_pauli_rows(nb::module_& m);   // pauli_rows.cpp
 void bind_pauli_store(nb::module_& m);  // pauli_store.cpp
@@ -1082,6 +1083,7 @@ NB_MODULE(_native, m) {
     sdim_native::bind_decode_presolve(m);
     sdim_native::bind_decode_tables(m);
     sdim_native::bind_phase_space(m);
+    sdim_native::bind_pauli_digits(m);
     sdim_native::bind_pauli_run(m);
     sdim_native::bind_pauli_rows(m);
     sdim_native::bind_pauli_store(m);

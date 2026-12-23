@@ -119,7 +119,7 @@ def draw_rows(rng, count, n, q):
 
 
 @needs_native
-@pytest.mark.parametrize("q", (2, 3))
+@pytest.mark.parametrize("q", (2, 3, 5, 127, 131, 32749, 32771, 2147483629))
 def test_tiles_equal_the_older_kernel(q, monkeypatch):
     from sdim import _native
 
@@ -136,6 +136,28 @@ def test_tiles_equal_the_older_kernel(q, monkeypatch):
                 found = tuple(part.copy() for part in start)
                 run_rows(run, *found, inverse=inverse, threads=1 + (isa == "scalar"))
                 assert all(np.array_equal(a, b) for a, b in zip(found, expected)), (n, isa, inverse)
+
+
+@needs_native
+@pytest.mark.parametrize("q", (5, 127, 32749, 2147483629))
+def test_sums_of_the_largest_digits(q, monkeypatch):
+    # The products x z = (q - 1)^2 of more qudits than one block of a sum holds.
+    from sdim import _native
+
+    n = 2 ** 17 + 70
+    c = Circuit(n, q)
+    c.add_gates("P", list(range(n)))
+    c.add_gates("H", list(range(0, n, 3)))
+    run = PauliRun(c)
+    x = np.full((3, n), q - 1, dtype=_state_type(q))
+    z, phase = x.copy(), np.full(3, q - 1)
+    expected = x.copy(), z.copy(), phase.copy()
+    old_tiles(_native, run, *expected, False)
+    for isa in _native.supported_isas():
+        monkeypatch.setattr(_backend, "native_isa", lambda isa=isa: isa)
+        found = x.copy(), z.copy(), phase.copy()
+        run_rows(run, *found)
+        assert all(np.array_equal(a, b) for a, b in zip(found, expected)), isa
 
 
 @pytest.mark.parametrize("native", (False, pytest.param(True, marks=needs_native)))
@@ -271,6 +293,17 @@ def test_arrays_that_do_not_belong_together_are_refused_before_any_write():
     with pytest.raises(ValueError):         # a word that names qutrit 5 of 3
         _native.pauli_trit_words(np.array([5 << 4] + [0] * 16, dtype=np.uint64), 1, np.zeros((0, 2), np.int64),
                                  np.empty(17, np.uint64), np.empty(3, np.uint16), np.empty(3, np.int32))
+    fives = PauliRun(Circuit(3, 5))
+    x, z, phase = np.ones((3, 3), np.uint8), np.ones((3, 3), np.uint8), np.ones(3, np.int64)
+    good = [fives.words, 0, fives.scalars, x, z, phase, 5, 0, 3, False, 0, "scalar"]
+    for at, value in ((1, 1), (1, -1), (3, x[:2]), (4, np.ones((3, 4), np.uint8)), (6, 2), (6, 128), (7, -1), (8, 4),
+                      (10, 3), (11, "nothing")):
+        with pytest.raises(ValueError):
+            _native.pauli_tiles_digits(*(value if k == at else part for k, part in enumerate(good)))
+    with pytest.raises(ValueError):         # four generators of three qudits
+        _native.pauli_tiles_digits(*good[:3], *(np.ones((4, 3), np.uint8) for _ in "xz"), np.ones(4, np.int64), 5, 0, 4,
+                                   False, 1, "scalar")
+    assert all((part == 1).all() for part in (x, z, phase))
     with pytest.raises(ValueError, match="kind"):
         generators(run, "Y")
 

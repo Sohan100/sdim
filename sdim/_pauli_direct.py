@@ -4,10 +4,10 @@ The short ways of sdim._pauli_run and sdim._pauli_rows through the C++ extension
 * `store_words` makes the words of a PauliRun straight from the flat arrays of a circuit.
 * `string_through` takes one string through a circuit that is used once, without making words, and `through_once`
   does so for a row of `run_rows`.
-* `run_tiles` takes many strings through a PauliRun as bits, at q = 2 and q = 3.
+* `run_tiles` takes many strings through a PauliRun, as bits at q = 2 and q = 3 and as integers above.
 * `generators` gives U X_k U^dagger or U Z_k U^dagger for every k, at q = 2 as rows of bits.
 
-The first four return None for what they leave to the code of those files.  The results are equal.
+`store_words` and `string_through` return None for what they leave to the code of those files.  The results are equal.
 """
 
 from __future__ import annotations
@@ -114,7 +114,7 @@ def _joined(module, run):
 
 def run_tiles(module, run, x, z, phase, inverse: bool, isa: str, start: int = 0):
     """
-    What `run_rows` asks for the strings first .. end, as a function of them, or None.
+    What `run_rows` asks for the strings first .. end, as a function of them.
 
     With start 1 or 2 string k is X_k or Z_k, and x, z and phase are only written.
     """
@@ -127,7 +127,8 @@ def run_tiles(module, run, x, z, phase, inverse: bool, isa: str, start: int = 0)
     if run.dimension == 3 and len(phase) >= _JOIN_FROM and run.num_qudits <= _MAX_TRIT_PLACES:
         joined = _joined(module, run)
         return lambda first, end: module.pauli_tiles_trits(*joined, x, z, phase, first, end, inverse, start, isa)
-    return None
+    return lambda first, end: module.pauli_tiles_digits(run.words, run.count, run.scalars, x, z, phase, run.dimension,
+                                                        first, end, inverse, start, isa)
 
 
 def generators(run, kind: str = "Z", *, inverse: bool = False, threads: int = 1) -> tuple:
@@ -153,10 +154,9 @@ def generators(run, kind: str = "Z", *, inverse: bool = False, threads: int = 1)
     if module is not None:
         x, z = np.empty(shape, dtype=dtype), np.empty(shape, dtype=dtype)
         phase = np.empty(n, dtype=np.uint8 if q == 2 else np.int64)
-        part = run_tiles(module, run, x, z, phase, inverse, _backend.native_isa(), 1 if kind == "X" else 2)
-        if part is not None:
-            _in_parts(part, n, _TILE, threads)
-            return x, z, phase
+        _in_parts(run_tiles(module, run, x, z, phase, inverse, _backend.native_isa(), 1 if kind == "X" else 2), n, _TILE,
+                  threads)
+        return x, z, phase
     x, z = np.zeros(shape, dtype=dtype), np.zeros(shape, dtype=dtype)
     k = np.arange(n)
     (x if kind == "X" else z)[k, k >> 6 if q == 2 else k] = np.uint64(1) << (k & 63).astype(np.uint64) if q == 2 else 1

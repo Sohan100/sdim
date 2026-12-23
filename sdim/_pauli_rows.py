@@ -5,9 +5,10 @@ Many chosen Pauli strings through a Clifford circuit at once, each with its phas
 strings and no more: no tableau of 2 n rows, and no inverse of one.  To get the stabilizers of a state U|0>, for
 example, take Z_1, ..., Z_n through U.
 
-sdim._native runs tiles of 512 strings at q = 2 and 3 (native/src/pauli_tiles.cpp), or of 64 to 128 strings above
-(native/src/pauli_rows.cpp), each through the whole circuit, on as many threads as asked for.  Without the extension
-the strings go one by one through the numba kernels of sdim._pauli_run.  The results are equal.
+sdim._native runs tiles of 512 strings at q = 2 and 3 (native/src/pauli_tiles.cpp), or of 16 to 128 strings above
+(native/src/pauli_digits.cpp), each through the whole circuit, on as many threads as asked for.  Without the extension
+the strings go one by one through the numba kernels of sdim._pauli_run.  The results are equal, and the tests hold
+them against native/src/pauli_rows.cpp, the same in fewer lines.
 """
 
 from __future__ import annotations
@@ -56,13 +57,7 @@ def run_rows(run: PauliRun, x: np.ndarray, z: np.ndarray, phase: np.ndarray, *, 
     if module is None:
         _run_one_by_one(run, x, z, phase, inverse)
         return
-    isa = _backend.native_isa()
-
-    part = run_tiles(module, run, x, z, phase, inverse, isa)
-    if part is None:
-        def part(first, last):
-            module.pauli_rows_qudits(run.words, run.count, run.scalars, x, z, phase, q, first, last, inverse, isa)
-
+    part = run_tiles(module, run, x, z, phase, inverse, _backend.native_isa())
     _in_parts(part, count, _TILE, threads)
 
 
