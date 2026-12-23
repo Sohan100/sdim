@@ -75,8 +75,8 @@ its generator rows were built before the clock started.
 
 ## One shot
 
-`results/one-shot-732f5029.md` times `sdim._symbol_run.one_shot(circuit, seed, resets=False)` of
-`732f5029` on `faster-pauli-rows` against ultsim's one shot, by turns, at one thread.
+`results/one-shot-732f5029.md` and `-f08c30bf.md` time `sdim._symbol_run.one_shot(circuit, seed, resets=False)` of
+`732f5029` and `f08c30bf` on `faster-pauli-rows` against ultsim's one shot, by turns, at one thread.
 
 ## What a time is
 
