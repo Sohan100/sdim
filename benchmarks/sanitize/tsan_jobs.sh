@@ -32,7 +32,7 @@ PT="python -P -m pytest -q -p no:cacheprovider --import-mode=append"
   # The files of the parts added in 2.1 that start threads, with the samplers' own worker threads.
   # Leave tests that limit RLIMIT_AS out of this list, such as the memory tests of test_magic_xdem_wide_gauge.py.
   # ThreadSanitizer's own allocator runs out of memory under such a limit, and the test fails without a race.
-  for f in test_event_sampler test_frame_forward test_frame_forward_program test_magic_blocks test_magic_odd_walk \
+  for f in test_event_sampler test_frame_forward test_frame_forward_program test_magic_blocks test_magic_shot_walk \
            test_magic_output test_magic_postselect test_magic_sampler test_magic_sampler_options test_magic_xdem_q2 \
            test_model_store test_output_pool test_wide test_xdem_native test_xdem_shots test_dem_fault_count \
            test_dem_table_sampler test_dem_sampler_dtype test_gc_pause test_native; do
