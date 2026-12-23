@@ -1006,6 +1006,17 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
     `sdim.magic.MagicSampler` keeps its stream. `sdim.attempts`, `sdim.port` and the samplers of
     magic decisions draw their faults with a `CompiledDemSampler`, so their rows follow the switch.
   - `SDIM_DEM_EVENTS=1` draws the rows of the DEM samplers and of `Program.sample_detectors(method="dem")` from noise events (`docs/noise-events.md`). Calls with `return_fired` keep the rows of the default walk. The option is experimental, and its seeded rows can change in any release
+- `SDIM_FRAME_EVENTS=1` turns on a third experimental stream, off by default, for
+  `Program.sample_detectors`, `iter_detectors`, `sample_measurements` and `iter_measurements`. The
+  frame goes forwards through the gates and draws noise events, so nothing has to be known about the
+  detectors before the first shot. From 256 shots on (64 at q > 2) the extension first finds what
+  each noise gate reaches, with the same rows. A new circuit of distance 5 gives its first shot in
+  0.02 ms, one of distance 21 in 0.8 ms. One more shot of that program takes 0.007 ms. The rows have the exact law of the default stream. They depend on
+  the circuit, q and the seed only, not on earlier calls, the chunk size or the number of threads.
+  With the option on, the reference shot runs only when `measurement_results` or
+  `stabilizer_tableau` is read. `docs/frame-events.md` has the rules. Native and numba kernels give
+  the same rows. Without the extension most calls are faster than with the default stream too, and
+  one shot at q > 2 takes up to 1.5 times as long.
 - `benchmarks/fingerprints.py --chains` turns both streams on. The 670 keys whose values they change
   are in `benchmarks/fingerprints-chains.json`, and `--check --chains` checks them and that every
   other key keeps its value.
@@ -1020,6 +1031,17 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
 
 - With the C++ extension, `XdemModel.from_file` and `read_xdem` read a file natively and make its axes and lines when they are first looked at, `to_text` writes them natively, and one shot with an int seed, the law of a list of lines and `num_rotating` of a model that was just read take one native call. Files, returned objects, error texts and seeded rows are the same as before. On a 4-core AVX-512 machine, on one core, for a 291-byte file, a 456 kB cultivation circuit of distance 5 and a 10 MB surface code of distance 11: a read takes 0.005, 1.0 and 16 ms instead of 0.013, 7.7 and 269 ms; a write takes 0.009, 3.9 and 158 ms instead of 0.013, 18 and 429 ms; a read and one shot take 0.008, 1.1 and 19 ms instead of 0.068, 23 and 413 ms; a read and one law take 0.008, 1.0 and 16 ms instead of 0.022, 9.8 and 290 ms. The first shot and law of a build made by MSVC, which has no 128-bit integer, run the Python code
 - The numba kernels of the frame samplers load only when a draw needs them.
+- Small calls of a sampler from `DetectorErrorModel.compile_sampler` take less time with the C++ extension. The next row of a
+  distance-5 surface code takes 2.5 us instead of 5.1, and 64 rows take 13 us instead of 17. The sampler keeps two blocks of
+  256 shots and copies rows out of them, so a call allocates only the arrays it returns until it needs a new block. The rows
+  for a seed stay the same.
+- The first `sample(n, bit_packed=True)` of a sampler from `DetectorErrorModel.compile_sampler`, with n up to 32, draws only
+  its own rows with the C++ extension, as unpacked calls do. At distance 5 and 1,000 rounds it takes 0.1 ms instead of 19.
+  The next call sets up the tables for whole blocks. The rows are the same.
+- On a CPU with AVX-512 the samplers of error models draw one to three blocks of 256 shots at q = 2 with the four scalar
+  lanes instead of the eight vector lanes. 256 bit-packed shots of a distance-11 surface code take 0.15 ms instead of 0.39,
+  512 take 0.22 instead of 0.42. The rows are the same.
+- `DetectorErrorModel.from_circuit` finds what each noise gate reaches with less work in the C++ extension. The sweep through the circuit no longer copies the targets of a qudit at every gate. Models are the same. Building the model of a surface or repetition code takes 4 to 19 percent less time: 0.53 ms instead of 0.65 at distance 5, and 79 ms instead of 87 at distance 21.
 - `Circuit` keeps the calls of `add_gate` and `add_gates` in flat arrays and makes the instruction objects when `Circuit.operations` is first read. Nothing changes in use. With the C++ extension a surface code memory circuit of distance 3 with 5,000 rounds builds in 150 ms instead of 346 ms and takes 19 MB instead of 65 MB. Without the extension the build takes as long as before
 - `DetectorErrorModel` keeps the mechanisms that `from_circuit`, `read_from_file`, `to_lines`, `to_generator_lines` and `merge_lines` make in flat arrays, and makes the list when `mechanisms` is first read. From then on the list is the model, as before. Nothing changes in use, and seeded samples, texts and pickles are the same bytes. The samplers, the lines and the text are made from the arrays. For the rotated surface code of distance 5 with 1,000 rounds at q = 2 (129,017 mechanisms), building the model takes 112 ms instead of 240, `compile_sampler` 19 instead of 39, `write_to_file` 29 instead of 439 and `read_from_file` 85 instead of 1,068. A built model takes 37 MiB instead of 125, and one read from a file 19 instead of 141. Building a model and reading `mechanisms` right away takes longer than before: 1.1 to 1.4 times as long for surface codes from distance 3 to 11 and for the one above, and 1.7 times (0.033 ms instead of 0.019) for a repetition code of distance 3. There `to_lines` with a read of its list takes 0.13 ms instead of 0.08. All this needs the C++ extension. Without it, and for models with a `pauli_probs` table, for subclasses and for q of 2^31 or more, a model holds the list from the start
 - shepherd: the default `pymatching` decoder is faster at q = 2 with sdim's native module, and predicts the same as before. A new kernel, `sdim._native.decode_match`, solves the minimum-weight matching of a shot's fired detectors exactly, blossoms included, in PyMatching's integer weights. It predicts a shot only when every correction of least weight moves the same observables. Any other shot is decoded by PyMatching as before. It also takes shots of more than 256 fired detectors and circuits whose observables are not a coboundary (biased noise), which the old solver left to PyMatching. On the rotated surface code, per shot and against PyMatching on bit-packed rows on the same core: d = 5 with 1,000 rounds 41 us against 150 (194 before), d = 3 with 5,000 rounds 52 against 240 (297 before), d = 11 with biased noise 2.7 against 6.5 (8.0 before), d = 11 at p = 0.01 52 against 129 (134 before) and d = 21 20 against 53 (41 before). Without the native module nothing changes. Tests are in `shepherd/tests/test_match_kernel.py`, and `benchmarks/bench_decoder_stages.py` gives the timings

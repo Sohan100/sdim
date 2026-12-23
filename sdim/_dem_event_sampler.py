@@ -119,7 +119,8 @@ class _EventRows(kernel.EventStream):
             if tiles == 1:
                 task(0, 1)
             else:
-                self._share(task, tiles, kernel._BYTE_NS * size * det.shape[1] * dtype.itemsize, None)
+                work = tiles * self._tile_cost() + kernel._BYTE_NS * shots * det.shape[1] * dtype.itemsize
+                self._share(task, tiles, work, None)
             # Only here, so a call that raised above leaves the stream as it was.
             self._next = stop
 
