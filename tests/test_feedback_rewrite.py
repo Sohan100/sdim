@@ -665,3 +665,29 @@ def test_a_size_that_is_not_an_integer(name):
     setattr(c, name, 3.0)
     with pytest.raises(TypeError, match=f"^{name} must be an integer, not 3.0$"):
         FeedbackProgram(c)
+
+
+def test_the_error_model_leaves_the_reference_shot():
+    def outcomes(results):
+        return [[result[0].measurement_value for result in rounds] for rounds in results]
+
+    c = corrected_memory(3)
+    fresh = FeedbackProgram(c)
+    fresh.sample_detectors(5, method="dem")
+    assert not any(fresh.measurement_results)
+    fed = FeedbackProgram(c)
+    random.seed(1)
+    fed.sample_measurements(1, method="tableau")
+    expected = outcomes(fed.measurement_results)
+    fed.sample_measurements(1, method="tableau")          # read below, after the call with the model
+    random.seed(1)
+    fed.sample_measurements(1, method="tableau")
+    random.seed(2)
+    fed.sample_detectors(5, method="dem")
+    list(fed.iter_detectors(5, method="dem"))
+    assert outcomes(fed.measurement_results) == expected
+    c.add_gate("M", 0)                                  # the model of a changed circuit
+    fed.sample_detectors(5, method="dem")
+    assert outcomes(fed.measurement_results) == expected
+    fed.sample_detectors(1)
+    assert sum(map(len, fed.measurement_results)) == sum(map(len, expected)) + 1

@@ -437,6 +437,9 @@ class FeedbackProgram:
 
     def __init__(self, circuit: Circuit):
         self.circuits = [circuit]
+        # The reference shot of the last call that made one: the state of `random` for it, the
+        # circuit it replays, and the shot once it is read.
+        self._state = self._replayed = self._shot = None
         self._build()
 
     def _build(self):
@@ -455,8 +458,6 @@ class FeedbackProgram:
         self.num_qudits, self.dimension = circuit.num_qudits, circuit.dimension
         self._rewritten = rewritten
         self._program = _OneReference(rewritten.circuit)
-        self._state = None
-        self._shot = None
         try:
             # The reference shot, which checks the circuit on the way.
             self._program.keep()
@@ -471,11 +472,13 @@ class FeedbackProgram:
             self._build()
 
     def _before_call(self, options: dict):
+        if options.get("method") == "dem":
+            return                      # no reference shot: the last one stays, as with Program
         kept = (options.get("method", "frame") == "frame" and options.get("reference", "tableau") == "tableau"
                 and self._program.keep())
         state = _REFERENCE_STATE if kept else random.getstate()
-        if state != self._state or not kept:
-            self._state, self._shot = state, None
+        if state != self._state or self._replayed is not self._frozen or not kept:
+            self._state, self._replayed, self._shot = state, self._frozen, None
 
     def _columns(self, records: np.ndarray, bit_packed: bool) -> np.ndarray:
         records = records[:, self._rewritten.kept]
@@ -514,7 +517,7 @@ class FeedbackProgram:
             now = random.getstate()
             random.setstate(self._state)
             try:
-                self._shot = _run_on_tableau(self._frozen)
+                self._shot = _run_on_tableau(self._replayed)
             finally:
                 random.setstate(now)
         return self._shot
