@@ -57,10 +57,19 @@ class ModelError:
 
 
 class ErrorSet(list):
-    """A list of `ModelError`, printed one error per line."""
+    """
+    A list of `ModelError`, printed one error per line.
+
+    Attributes:
+        upper_bound (bool): A smaller set may exist: it came from a truncated search.
+        note (str): A last line to print, or "".
+    """
+
+    upper_bound = False
+    note = ""
 
     def __str__(self) -> str:
-        return "\n".join(map(str, self))
+        return "\n".join([*map(str, self), *([self.note] if self.note else [])])
 
 
 # ----------------------------------------------------------------- the elements of a mechanism
@@ -1181,8 +1190,11 @@ def shortest_error(model, max_size: int, *, max_detectors: int | None = None, ma
 
     Without `max_detectors` the search is exact, and its time grows exponentially with `max_size`.
     With `max_detectors` it is Stim's truncated search: it can miss a set, and a set it returns is
-    always logical.  At q > 2 its size is an upper bound only, however large `max_detectors` is,
-    since each step must cancel a detector.
+    always logical.  At odd q its size is an upper bound only, however large `max_detectors` is,
+    since each step must cancel a detector and uses a listed effect of smallest support, and None can
+    mean only that no set was found within these limits.  To be sure of the smallest size, or that
+    there is none up to `max_size`, run the exact search, without `max_detectors`.  A set that may be
+    larger than the smallest has `upper_bound` True, and says so when printed at odd q.
 
     Args:
         model (DetectorErrorModel or Circuit): A circuit is turned into its model first.
@@ -1210,4 +1222,9 @@ def shortest_error(model, max_size: int, *, max_detectors: int | None = None, ma
         settled, found = _settled_by_the_graph(errors, max_size)
         if settled:
             return found
-    return _truncated_search(errors, max_size, max_detectors, no_degree_increase)
+    found = _truncated_search(errors, max_size, max_detectors, no_degree_increase)
+    if found is not None:
+        found.upper_bound = True
+        if errors.q != 2:
+            found.note = "an upper bound on the size: the search without max_detectors is exact"
+    return found

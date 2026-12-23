@@ -587,3 +587,12 @@ def test_truncated_search_of_degree_two_refuses_a_composite_dimension():
     model = DetectorErrorModel(4, 1, 1, [ErrorMechanism(0.01, [{0: 1, 1: 1}], "f")])
     with pytest.raises(ValueError, match="prime"):
         shortest_error(model, 3, max_detectors=2, max_degree=2)
+
+
+def test_a_truncated_result_says_that_it_is_an_upper_bound():
+    model = DetectorErrorModel(3, 1, 1, [ErrorMechanism(0.01, [{0: 1, 1: 1}], "f"),
+                                         ErrorMechanism(0.01, [{0: 1}], "f")])
+    found = shortest_error(model, 3, max_detectors=3)
+    assert found.upper_bound and str(found).splitlines()[-1].startswith("an upper bound")
+    exact = shortest_error(model, 3)
+    assert not exact.upper_bound and len(str(exact).splitlines()) == len(exact) == 2
