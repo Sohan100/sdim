@@ -9,6 +9,8 @@
 // * A random outcome changes few columns or many.  It is noted, and a column takes the noted ones when a
 //   gate or a measurement reads it, or when kPending of them wait, all columns in one pass.  A column with no
 //   entry in any of their pivot rows is done after one test.
+// * At q = 2 the columns of a scrambled circuit take kGroup noted outcomes at once, from a table of their
+//   combinations.
 //
 // sdim/_symbol_run.py has the numba twin.  The forms are the only ones in which each random record is a
 // symbol of its own, so any correct run gives the same arrays.
@@ -64,7 +66,9 @@ using U64 = std::uint64_t;
 using U32 = std::uint32_t;
 using U8 = std::uint8_t;
 
-constexpr int kPending = 64;
+constexpr int kPending = 60;
+constexpr int kGroup = 6;       // the noted outcomes that a table joins, a divisor of kPending
+constexpr I64 kTableRows = 256; // from this many qudits on
 constexpr I64 kWords = 8;       // the words of a line of 64 bytes
 
 SDIM_FE_INLINE U32 add_mod(U32 a, U32 b, U32 q) {
@@ -333,6 +337,50 @@ public:
             }
         return t != 0;
     }
+    // The same with a row of all lines in one piece, kWords * lines() words.
+    I64 lines() const { return lines_; }
+    I64 filled(Handle s) const {
+        I64 count = 0;
+        for (I64 w = 0; w < words_; ++w) count += std::popcount(s.mask[w]);
+        return count;
+    }
+    bool zero(Handle s) const {
+        U64 t = 0;
+        for (I64 w = 0; w < words_; ++w) t |= s.mask[w];
+        return t == 0;
+    }
+    void copy(Handle s, U64* flat) const {
+        std::fill(flat, flat + kWords * lines_, U64{0});
+        each_line(s, [&](I64 k) SDIM_LAMBDA_INLINE { std::memcpy(flat + kWords * k, data(s, k), 64); });
+    }
+    // d += flat.
+    SDIM_FE_INLINE void add(Handle d, const U64* flat) {
+        for (I64 k = 0; k < lines_; ++k) {
+            if (d.mask[k >> 6] >> (k & 63) & 1) {
+                if (!row_.add(data(d, k), flat + kWords * k, row_.factor(1))) drop(d, k);
+            } else if (!empty(flat + kWords * k)) {
+                std::memcpy(take(d, k), flat + kWords * k, 64);
+            }
+        }
+    }
+    // Sets an entry to zero, and leaves the line of it even if it is empty then.  tidy() or add() end that.
+    SDIM_FE_INLINE void erase(Handle s, I64 i) {
+        const I64 k = i / Row::kEntries;
+        if (s.mask[k >> 6] >> (k & 63) & 1) Row::set(data(s, k), i % Row::kEntries, 0);
+    }
+    SDIM_FE_INLINE void tidy(Handle s) {
+        each_line(s, [&](I64 k) SDIM_LAMBDA_INLINE {
+            if (empty(data(s, k))) drop(s, k);
+        });
+    }
+    SDIM_FE_INLINE U32 parity(Handle a, const U64* flat) const {
+        U64 t = 0;
+        each_line(a, [&](I64 k) SDIM_LAMBDA_INLINE {
+            const U64 *x = data(a, k), *y = flat + kWords * k;
+            for (I64 j = 0; j < kWords; ++j) t ^= x[j] & y[j];
+        });
+        return odd(t);
+    }
     // At q = 2, the parity of the number of entries in both a and the row b of the other rows.
     SDIM_FE_INLINE U32 parity(Handle a, const Rows& other, Handle b) const {
         U64 t = 0;
@@ -578,9 +626,117 @@ private:
         const Handle a = alpha(d), b = beta(d);
         const Handle marks = noted_.at(2 * kPending);
         if (noted_.meets(marks, columns_, a) || noted_.meets(marks, columns_, b))
-            for (int j = applied_[d]; j < pending_; ++j)
+            for (int j = applied_[d]; j < pending_;) {
+                if constexpr (Row::kQubits)
+                    if (j % kGroup == 0 && tables_[j / kGroup].ready) {
+                        apply_table(d, j / kGroup);
+                        j += kGroup;
+                        continue;
+                    }
                 if (columns_.get(a, notes_[j].pivot) | columns_.get(b, notes_[j].pivot)) apply(d, j, 0);
+                ++j;
+            }
         applied_[d] = static_cast<U8>(pending_);
+    }
+
+    // kGroup noted outcomes in a row, at q = 2.  The entries of alpha in their pivot rows say which of the noted
+    // columns a column takes, a set s, and all that apply() does with these follows from s, except for one parity.
+    struct Table {
+        bool ready = false;
+        U8 set[1 << kGroup];            // s by these entries
+        U8 phase[1 << kGroup];          // by s, mod 4
+        std::vector<U64> rows;          // by s, what alpha and then beta change by, once beta is 0 in the pivot rows
+    };
+
+    void make_table(int g) {
+        Table& table = tables_[g];
+        const int first = g * kGroup;
+        const I64 width = kWords * noted_.lines(), entries = 1 << kGroup;
+        I64 filled = 0;
+        for (int j = 0; j < kGroup; ++j) {
+            for (int i = 0; i < j; ++i)
+                if (notes_[first + i].pivot == notes_[first + j].pivot) return;
+            for (int k = 0; k < 2; ++k)
+                filled += noted_.filled(noted_.at(2 * (first + j) + k));
+        }
+        if (2 * filled < kGroup * noted_.lines()) return;
+        table.rows.assign(static_cast<std::size_t>(2 * width * entries), 0);
+        U64* const rows = table.rows.data();
+        const auto row = [&](I64 s) { return rows + 2 * width * s; };
+        // The noted columns, their entries in the pivot rows taken out to `in_a` and `in_b`.
+        U32 in_a[kGroup] = {}, in_b[kGroup] = {}, between[kGroup] = {};
+        I64 ones = 0;
+        for (int j = 0; j < kGroup; ++j) {
+            U64* const at = row(I64{1} << j);
+            noted_.copy(noted_.at(2 * (first + j)), at);
+            noted_.copy(noted_.at(2 * (first + j) + 1), at + width);
+            for (int i = 0; i < kGroup; ++i) {
+                const I64 p = notes_[first + i].pivot;
+                in_a[j] |= static_cast<U32>(at[p >> 6] >> (p & 63) & 1) << i;
+                in_b[j] |= static_cast<U32>(at[width + (p >> 6)] >> (p & 63) & 1) << i;
+                at[p >> 6] &= ~(U64{1} << (p & 63));
+                at[width + (p >> 6)] &= ~(U64{1} << (p & 63));
+            }
+            for (I64 w = 0; w < width; ++w) ones += std::popcount(at[w]);
+        }
+        if (8 * ones < kGroup * n_) return;
+        for (int j = 0; j < kGroup; ++j)
+            for (int i = 0; i < j; ++i) {
+                U64 t = 0;
+                for (I64 w = 0; w < width; ++w) t ^= row(I64{1} << j)[width + w] & row(I64{1} << i)[w];
+                between[j] |= odd(t) << i;
+            }
+        for (I64 s = 1; s < entries; ++s) {
+            const I64 rest = s & (s - 1);
+            if (rest == 0) continue;
+            const U64 *x = row(s ^ rest), *y = row(rest);
+            U64* const to = row(s);
+            for (I64 w = 0; w < 2 * width; ++w) to[w] = x[w] ^ y[w];
+        }
+        // apply() for each start of alpha in the pivot rows.
+        for (U32 start = 0; start < static_cast<U32>(entries); ++start) {
+            U32 a = start, b = 0, s = 0, phase = 0;
+            for (int j = 0; j < kGroup; ++j) {
+                const U32 at = a >> j & 1;
+                if (at) {
+                    const Note& note = notes_[first + j];
+                    phase += 2 * (odd(in_b[j] & a) ^ odd(between[j] & s) ^ note.own) + 3 * note.turn;
+                    a ^= in_a[j];
+                    b ^= in_b[j];
+                    s |= U32{1} << j;
+                }
+                a &= ~(U32{1} << j);
+                b = (b & ~(U32{1} << j)) | at << j;
+            }
+            // The parity of the row for beta with alpha counts the pivot rows too, so it goes off here.
+            phase += 2 * odd(b & start);
+            table.set[start] = static_cast<U8>(s);
+            table.phase[s] = static_cast<U8>(phase & 3);
+            for (int i = 0; i < kGroup; ++i) {
+                const I64 p = notes_[first + i].pivot;
+                row(s)[p >> 6] |= U64{(a ^ start) >> i & 1} << (p & 63);
+                row(s)[width + (p >> 6)] |= U64{b >> i & 1} << (p & 63);
+            }
+        }
+        table.ready = true;
+    }
+
+    void apply_table(U32 d, int g) {
+        const Table& table = tables_[g];
+        const Handle a = alpha(d), b = beta(d);
+        U32 start = 0;
+        for (int i = 0; i < kGroup; ++i) {
+            const I64 p = notes_[g * kGroup + i].pivot;
+            start |= columns_.get(a, p) << i;
+            columns_.erase(b, p);
+        }
+        if (start == 0) return columns_.tidy(b);
+        const U32 s = table.set[start];
+        const I64 width = kWords * noted_.lines();
+        const U64* const row = table.rows.data() + 2 * width * s;
+        kappa_[d] = (kappa_[d] + table.phase[s] + 2 * columns_.parity(a, row + width)) & 3;
+        columns_.add(a, row);
+        columns_.add(b, row + width);
     }
 
     // Column d after the noted outcome j.  w is its alpha in the pivot row afterwards, which is only not zero
@@ -614,6 +770,7 @@ private:
             applied_[d] = 0;
         }
         for (int j = 0; j <= 2 * kPending; ++j) noted_.clear(noted_.at(j));
+        for (Table& table : tables_) table.ready = false;
         pending_ = 0;
     }
 
@@ -648,6 +805,9 @@ private:
             applied_[partner] = static_cast<U8>(pending_);
         }
 
+        if constexpr (Row::kQubits)
+            if (pending_ % kGroup == 0 && n_ >= kTableRows) make_table(pending_ / kGroup - 1);
+
         forms_.clear(pivot);
         forms_.set(pivot, s, minus);
         constants_[static_cast<std::size_t>(p)] =
@@ -659,6 +819,15 @@ private:
 
     // f += c form a, for the entries a of a column.
     void add_forms(const Rows<Row>& columns, Handle a, U32 c, const Rows<Row>& forms, Handle form, U32 constant) {
+        if (forms.zero(form)) {
+            if (constant == 0) return;
+            const U32 by = mul_mod(c, constant, q_);
+            columns.each(a, [&](I64 i, U32 v) SDIM_LAMBDA_INLINE {
+                U32& own = constants_[static_cast<std::size_t>(i)];
+                own = add_mod(own, mul_mod(by, v, q_), q_);
+            });
+            return;
+        }
         columns.each(a, [&](I64 i, U32 v) SDIM_LAMBDA_INLINE {
             const U32 by = mul_mod(c, v, q_);
             forms_.add(forms_.at(i), forms, form, row_.factor(by));
@@ -798,6 +967,7 @@ private:
     bool any_hidden_ = false;
     int pending_ = 0;
     Note notes_[kPending];
+    Table tables_[kPending / kGroup];
     std::vector<I64> measured_;     // the records of rec[0], rec[1], ...
 };
 
