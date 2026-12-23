@@ -265,3 +265,67 @@ def test_the_same_arrays_with_and_without_the_extension(monkeypatch, seed):
     for name in ("_unfold", "_slice"):
         monkeypatch.setattr(_OperationStore, name, in_python(getattr(_OperationStore, name)))
     assert arrays() == native
+
+
+def _shots(program):
+    random.seed(5)
+    np.random.seed(5)
+    return program.sample_measurements(3).tolist(), [some.tolist() for some in program.sample_detectors(2)]
+
+
+@pytest.mark.parametrize("size", (3, 80))
+@pytest.mark.parametrize("q", DIMENSIONS)
+def test_a_shared_instruction_changed_after_the_product_was_compiled(q, size):
+    """The product runs what a circuit made from the joined list runs, before the change and after it."""
+    def calls(made):
+        for k in range(size):
+            made.add_gate("H" if k % 5 == 0 else "X", k % 3)
+            made.add_gate("M", k % 2)
+        return made
+
+    circuit, listed = calls(Circuit(3, q)), calls(Circuit(3, q))
+    product, copied = circuit * 3, Circuit(3, q, list(listed.operations) * 3)
+    early, early_copied = Program(product), Program(copied)
+    assert _shots(early) == _shots(early_copied)
+    for some in (circuit, listed):
+        some.operations[1].qudit_index = 2
+        some.operations[2 * size - 2].qudit_index = 2
+    for one, two in ((early, early_copied), (Program(product), Program(copied)),
+                     (Program(product * 2), Program(copied * 2)), (early, early_copied)):
+        assert _shots(one) == _shots(two)
+    assert product.operations[1] is product.operations[2 * size + 1] is circuit.operations[1]
+
+
+def test_threads_that_read_the_loops_while_others_write_them_out():
+    import threading
+    text = "M 0\nREPEAT 40 {\nM 0 1\nDETECTOR rec[-1] rec[-3]\nREPEAT 3 {\nH 0\n}\n}\nDETECTOR rec[-1]\n"
+    short = operations_of(from_stim(text)).folded_store()
+    expected = bytes(short.rows), bytes(short.qudits)
+    listed = [(op.name, op.qudit_index) for op in from_stim(text).operations]
+    wrong = []
+
+    def work(circuit, gate, k):
+        try:
+            gate.wait()
+            for _ in range(5):
+                store = circuit.__dict__["operations"]
+                if type(store) is _OperationStore and k % 2:
+                    with store:
+                        some = store.folded_store()
+                        if (bytes(some.rows), bytes(some.qudits)) != expected:
+                            wrong.append("the loops changed")
+                elif type(store) is _OperationStore and k % 4 == 0:
+                    store.block_arrays()
+                elif [(op.name, op.qudit_index) for op in circuit.operations] != listed:
+                    wrong.append("the list differs")
+        except Exception as error:
+            wrong.append(repr(error))
+
+    for _ in range(30):
+        circuit, gate = from_stim(text), threading.Barrier(8)
+        threads = [threading.Thread(target=work, args=(circuit, gate, k)) for k in range(8)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+    assert wrong == []
