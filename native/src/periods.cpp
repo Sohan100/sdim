@@ -180,6 +180,7 @@ bool stretch_may_loop(const Rows& rows, std::int64_t lo, std::int64_t hi, std::i
 
 bool periods_maybe(nb::handle store, std::int64_t min_saved, std::int32_t observable,
                    std::vector<std::int32_t> record_gates) {
+    check_store(store);
     StoreView view;
     if (!view.read(store.ptr())) throw nb::python_error();
     const Rows rows(view, observable, std::move(record_gates));

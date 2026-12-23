@@ -1594,7 +1594,7 @@ void flat_replay(const FlatRecords& records, Shot& shot) {
 
 // The FlatOps of a store (see flat_ops.hpp), or None where the shot has to go through the runner.
 nb::object flat_ops(nb::handle store, I64 n, I64 d, nb::handle needed) {
-    if (store_slots.rows < 0) return nb::none();
+    check_store(store);
     auto made = std::make_unique<FlatOps>();
     if (n < 1 || d < 2 || d >= (I64{1} << 31) || !made->read(store.ptr(), n, d, needed.ptr())) return nb::none();
     return nb::cast(made.release(), nb::rv_policy::take_ownership);
@@ -1787,7 +1787,10 @@ void bind_tableau_run(nb::module_& m) {
     dense.def(nb::init<I64, I64>(), "n"_a, "d"_a);
     bind_shot(dense);
     nb::class_<FlatOps>(m, "FlatOps", "The checked gates and measurements of a circuit's store, read in place.")
-        .def("current", [](const FlatOps& f, nb::handle store) { return f.current(store.ptr()); }, "store"_a)
+        .def("current", [](const FlatOps& f, nb::handle store) {
+            check_store(store);
+            return f.current(store.ptr());
+        }, "store"_a)
         .def_ro("count", &FlatOps::count)
         .def_ro("measurements", &FlatOps::measurements)
         .def_ro("noise", &FlatOps::noise)
@@ -1823,7 +1826,7 @@ void bind_tableau_run(nb::module_& m) {
           "__setstate__.");
     m.def("attributes_are", attributes_are, "expected"_a, "Whether getattr(object, name) is value for each (object, name, value) of a tuple.");
     m.def("store_has_gate", [](nb::handle store, nb::bytes gates) -> nb::object {
-        if (store_slots.rows < 0) return nb::none();
+        check_store(store);
         const int found = store_has_gate(store.ptr(), static_cast<const bool*>(gates.data()), static_cast<I64>(gates.size()));
         return found < 0 ? nb::none() : nb::object(nb::bool_(found == 1));
     }, "store"_a, "gates"_a.noconvert(), "Whether a store has a call of one of the gates, or None where its arrays do not hold every call.");
