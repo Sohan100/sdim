@@ -1311,12 +1311,15 @@ class _OperationStore:
             if not other._cover():
                 return False
             view = other.folded_store()
-            for name in ("rows", "qudits", "targets", "heads", "params", "terms", "term_ends", "nodes", "starts"):
-                setattr(self, name, getattr(view, name)[:])
-            self.odd, self.leaves, self.joined = view.odd.copy(), view.leaves.copy(), other.joined.copy()
-            self.folded, self.covered = view.folded, len(view.rows) >> 5
-            self._known_heads = other._known_heads.copy()
-            self._head_table = None if other._head_table is None else other._head_table[:]
+            # Looked up at once, in one line: a signal handler that reads `other` meanwhile writes its loops out,
+            # which gives it other arrays and leaves these as they are.
+            rows, qudits, targets, heads, params, terms, term_ends, nodes, starts, odd, leaves, folded, joined, known, table = view.rows, view.qudits, view.targets, view.heads, view.params, view.terms, view.term_ends, view.nodes, view.starts, view.odd, view.leaves, view.folded, other.joined, other._known_heads, other._head_table
+            # The rows before params: a row gets its dict after params has it.
+            self.rows, self.qudits, self.targets, self.heads = rows[:], qudits[:], targets[:], heads[:]
+            self.params, self.terms, self.term_ends, self.nodes, self.starts = params[:], terms[:], term_ends[:], nodes[:], starts[:]
+            self.odd, self.leaves, self.joined, self._known_heads = odd.copy(), leaves.copy(), joined.copy(), known.copy()
+            self.folded, self.covered = folded, len(rows) >> 5
+            self._head_table = None if table is None else table[:]
             self._checked, self._exposed = other._checked, False
             return True
 
@@ -1448,21 +1451,30 @@ class _OperationStore:
                 self._pack()
             if self.short is not None:
                 self._refold()
-            native = _NATIVE_STORE[0]
+            native, folded = _NATIVE_STORE[0], self.rows
+            if not self.folded:
+                return              # a signal handler has read the store since the first look
+            # The rows for `short` as they are before the params are copied.  Another thread can give a row its dict
+            # meanwhile, and that row then has a slot that the copy of params lacks.
+            kept = folded[:]
             if native is not None:
                 rows, qudits, targets, params, odd, terms, term_ends, covered, taken = native.store_unfold(
                     self, self.covered, self.taken)
-                self._written_out(rows, qudits, targets, params, odd, terms, term_ends, covered, taken)
+                self._written_out(folded, kept, rows, qudits, targets, params, odd, terms, term_ends, covered, taken)
                 return
             from ._tls import np
-            rows = np.frombuffer(bytes(self.rows), dtype=_ROW_TYPE)
+            # Looked up at once: a signal handler that reads the store replaces them.
+            old, old_qudits, old_targets, old_params, old_odd, old_sums, was = self.rows, self.qudits, self.targets, self.params, self.odd, (self.terms, self.term_ends), (self.covered, self.taken)
+            if old is not folded:
+                return
+            rows = np.frombuffer(bytes(old), dtype=_ROW_TYPE)
             gates, ends = rows["gate"].tolist(), rows["end"].tolist()
             repetitions, bodies, loop_kinds = rows["param"].tolist(), rows["body"].tolist(), rows["kind"].tolist()
             starts = np.concatenate(([0], rows["end"][:-1]))
             sizes = rows["end"] - starts
             # M and M_X leave one record per qudit, and no other gate does (RESET, which MR names, does not).
             measured = np.where((rows["gate"] == 14) | (rows["gate"] == 15), sizes, 0)
-            for row, block in self.odd.items():
+            for row, block in old_odd.items():
                 measured[row] = len(block[0]) if block[2] in (14, 15) else 0
             # The rows in the order they run: per loop that is not finished its last row, its repetitions,
             # the pieces of its body, their size and whether its rounds share their instructions, the first
@@ -1502,13 +1514,13 @@ class _OperationStore:
             # Entry k of the new operands is entry k + shift of the old ones, with one shift per row.
             entries = np.repeat(starts[order] - (new["end"] - counts), counts)
             entries += np.arange(len(entries))
-            qudits = bytearray(np.frombuffer(bytes(self.qudits), dtype=np.int64)[entries].tobytes())
-            targets = bytearray(np.frombuffer(bytes(self.targets), dtype=np.int64)[entries].tobytes())
-            params, odd = self.params[:], {}
+            qudits = bytearray(np.frombuffer(bytes(old_qudits), dtype=np.int64)[entries].tobytes())
+            targets = bytearray(np.frombuffer(bytes(old_targets), dtype=np.int64)[entries].tobytes())
+            params, odd = old_params[:], {}
             made = {}
             slots, kinds = new["param"], new["kind"]
             for at in np.flatnonzero(kinds & _ODD_ROW).tolist():
-                block = self.odd[int(order[at])]
+                block = old_odd[int(order[at])]
                 key = (id(block), int(copies[at]))
                 if key not in made:
                     if key[1]:
@@ -1528,18 +1540,19 @@ class _OperationStore:
                         made[key] = len(params)
                         params.append(dict(params[key[0]]))
                     slots[at] = made[key]
-            self._check_lookbacks(new, before)
-            covered, taken = (int(np.count_nonzero(order < row)) for row in (self.covered, self.taken))
-            self._written_out(bytearray(new.tobytes()), qudits, targets, params, odd, self.terms, self.term_ends,
-                              covered, taken)
+            self._check_lookbacks(new, before, *old_sums)
+            covered, taken = (int(np.count_nonzero(order < row)) for row in was)
+            self._written_out(folded, kept, bytearray(new.tobytes()), qudits, targets, params, odd, *old_sums, covered, taken)
 
-    def _written_out(self, rows, qudits, targets, params, odd, terms, term_ends, covered, taken) -> None:
-        """Takes the arrays without loops, and keeps those with them in `short`."""
-        self.short = (self.rows, self.qudits, self.targets, self.odd, self.covered, len(rows) >> 5)
-        self.rows, self.qudits, self.targets, self.params, self.odd = rows, qudits, targets, params, odd
-        self.terms, self.term_ends, self.covered, self.taken, self.folded = terms, term_ends, covered, taken, False
-        self._cache = self._bare = None
-        self._derived = {}
+    def _written_out(self, folded, kept, rows, qudits, targets, params, odd, terms, term_ends, covered, taken) -> None:
+        """
+        Takes the arrays without loops, and keeps those with them in `short`, with the rows `kept`.  No change if
+        the rows are not `folded` any more: a signal handler has read the store and written its loops out already.
+        """
+        count, derived = len(rows) >> 5, {}
+        # From the check to the end of the assignment CPython calls nothing and looks for no signal.  One line, so that
+        # no trace function runs inside it either.
+        if self.rows is folded: self.short, self.rows, self.qudits, self.targets, self.params, self.odd, self.terms, self.term_ends, self.covered, self.taken, self.folded, self._cache, self._bare, self._derived = (kept, self.qudits, self.targets, self.odd, self.covered, count), rows, qudits, targets, params, odd, terms, term_ends, covered, taken, False, None, None, derived     # noqa: E701
 
     @staticmethod
     def _rounds(pieces, times, shared, measured):
@@ -1558,7 +1571,7 @@ class _OperationStore:
                 copies += np.repeat(np.arange(times) * step, number)
         return order, copies, before
 
-    def _check_lookbacks(self, rows, before) -> None:
+    def _check_lookbacks(self, rows, before, terms, term_ends) -> None:
         """
         Raises if a row marked _RECORD_TERMS of loops written out looks back past the first record of its
         circuit.  `before` is the number of records before each row, from which its lookbacks count.
@@ -1568,8 +1581,8 @@ class _OperationStore:
         if not len(at):
             return
         before = before[at]
-        records = np.frombuffer(bytes(self.terms), dtype=np.int64)[::2]
-        ends = np.frombuffer(bytes(self.term_ends), dtype=np.int64)
+        records = np.frombuffer(bytes(terms), dtype=np.int64)[::2]
+        ends = np.frombuffer(bytes(term_ends), dtype=np.int64)
         starts = np.concatenate(([0], ends[:-1]))
         # The furthest lookback of each block, which stands first in it.
         furthest = np.zeros(len(ends), dtype=np.int64)
