@@ -707,3 +707,46 @@ def test_frames_of_every_integer_dtype(d):
     top = np.iinfo(np.uint64).max
     high = sampler.sample(1, input_frame=np.array([[0, top]], dtype=np.uint64))[0]
     assert high[0, 0] == sampler.sample(1, input_frame=np.array([[0, int(top) % d]]))[0][0, 0]
+
+
+@pytest.mark.parametrize("seed", (8, 427))
+def test_a_frame_is_refused_when_it_is_refused_as_noise(seed):
+    """
+    An input frame acts as a Pauli fault in place of the input ports. The two seeds had frames that were refused
+    although the circuit with that fault is accepted.
+    """
+    first, second, ports = _random_carried(2, seed)
+    second = without_noise(second)
+    circuit = Circuit(second.num_qudits, 2)
+    circuit.operations.extend(op for op in second.operations if op.name != "DETECTOR")
+    records = list(range(-sum(op.name == "DETECTOR" for op in second.operations), 0))
+    state = input_state_of(first, ports)
+    model = carried_model(circuit, state, ports, records)
+    composed, gates = _compose(state, circuit, ports)
+    n = len(ports)
+
+    def accepted_as_noise(frame) -> bool:
+        pauli = tuple(v for p in range(n) for v in (frame[p], frame[n + p]))
+        noisy = Circuit(composed.num_qudits, 2)
+        for op in composed.operations:
+            if op is gates[0] and any(pauli):
+                noisy.add_gate("N1" if n == 1 else "N2", *(g.qudit_index for g in gates), pauli_probs={pauli: 0.1})
+            elif not any(op is g for g in gates):
+                noisy.operations.append(op)
+        try:
+            decision_model(noisy, records)
+        except MagicCircuitError:
+            return False
+        return True
+
+    def accepted(frame) -> bool:
+        try:
+            model.law(frame=frame)
+        except MagicCircuitError:
+            return False
+        return True
+
+    frames = [list(f) for f in np.ndindex(*(2,) * (2 * n))]
+    want = [accepted_as_noise(f) for f in frames]
+    assert [accepted(f) for f in frames] == want
+    assert sum(want) > 1
