@@ -2296,6 +2296,45 @@ public:
         c.detectors = c.records;
     }
 
+    // The gates that act, in order, as rows (code, a, b) of one array. The b of a MUL is its number in factors().
+    nb::object gate_rows() const {
+        const Circuit& c = plan_.circuit;
+        auto kept = std::make_unique<std::vector<int64_t>>(3 * c.gates.size());
+        int64_t* to = kept->data();
+        size_t at = 0;
+        for (const GateRun& run : c.gate_runs) {
+            for (; at < run.end; ++at, to += 3) {
+                to[0] = static_cast<int64_t>(run.code);
+                to[1] = c.gates[at].a;
+                to[2] = c.gates[at].b;
+            }
+        }
+        int64_t* data = kept->data();
+        const size_t size = kept->size();
+        nb::capsule owner(kept.release(), [](void* p) noexcept { delete static_cast<std::vector<int64_t>*>(p); });
+        return nb::cast(nb::ndarray<nb::numpy, int64_t, nb::ndim<1>>(data, {size}, owner));
+    }
+
+    // Puts sums of records in the place of the detectors and the observables: column i has the records
+    // rows[ends[i] .. ends[i + 1]) with their factors.
+    void take_relations(I64 ends, I64 rows, I64 factors) {
+        Circuit& c = plan_.circuit;
+        const size_t n = ends.shape(0), terms = rows.shape(0);
+        bool good = !ready_ && n > 0 && factors.shape(0) == terms && ends.data()[0] == 0 &&
+                    ends.data()[n - 1] == static_cast<int64_t>(terms) && n <= size_t{1} << 31;
+        for (size_t i = 1; good && i < n; ++i) good = ends.data()[i - 1] <= ends.data()[i];
+        for (size_t i = 0; good && i < terms; ++i) {
+            good = rows.data()[i] >= 0 && rows.data()[i] < c.records && factors.data()[i] >= 0 && factors.data()[i] < c.q;
+        }
+        if (!good) throw nb::value_error("FrameForward: the relations are not valid");
+        c.terms.clear();
+        for (size_t i = 0; i < terms; ++i) {
+            c.terms.push_back({static_cast<int32_t>(rows.data()[i]), static_cast<int32_t>(factors.data()[i])});
+        }
+        c.ends.assign(ends.data(), ends.data() + n);
+        c.detectors = static_cast<int64_t>(n) - 1;
+    }
+
     // The number of sites of each kind.
     nb::list counts(int64_t kinds) const {
         std::vector<int64_t> found(static_cast<size_t>(std::max<int64_t>(kinds, 0)), 0);
@@ -2543,6 +2582,8 @@ void bind_frame_forward(nb::module_& m) {
         .def("gates", &FrameForward::gates)
         .def("factors", &FrameForward::factors)
         .def("take_records", &FrameForward::take_records)
+        .def("gate_rows", &FrameForward::gate_rows)
+        .def("take_relations", &FrameForward::take_relations)
         .def("finish", &FrameForward::finish, "shots"_a, "fill_width"_a, "per_word"_a, "blocks"_a, "kinds"_a, "cells"_a,
              "choices"_a, "slow_count"_a.none())
         .def("make_table", &FrameForward::make_table)

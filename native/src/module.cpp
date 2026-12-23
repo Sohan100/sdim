@@ -1121,6 +1121,8 @@ NB_MODULE(_native, m) {
     sdim_native::bind_poisson_new(m);
     sdim_native::bind_frame_small(m);
     sdim_native::bind_kept_rows(m);
+    sdim_native::bind_record_relations(m);
+    sdim_native::bind_record_rows(m);
 
     bind_dense_rows<uint8_t>(m);
     bind_dense_rows<uint16_t>(m);
