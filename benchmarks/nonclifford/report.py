@@ -6,7 +6,8 @@ Tables and the list of losses from the results of `run.py`.
 A cell is (circuit, step, batch, threads). Its value is the median of all samples of both orders,
 and its spread is (largest - smallest) / median. sdim wins against a tool when the ratio of the
 medians is under 0.97 in both orders, and loses when it is over 1.03 in both. The rest are ties.
-Memory is the peak resident size of the "first" process.
+Memory is the peak resident size of the "first" process. "clifft_best" is, for each cell, the
+fastest of Clifft's settings that were run.
 """
 
 from __future__ import annotations
@@ -25,6 +26,9 @@ AGAINST = {
     "sdim_int_avx2": ("clifft_avx2", "clifft_share_avx2", "clifft_recon_avx2", "xtim"),
     "sdim_tg_avx2": ("clifft_avx2", "clifft_share_avx2", "clifft_recon_avx2", "xtim"),
     "sdim_2c_avx2": ("clifft_avx2", "clifft_share_avx2", "clifft_recon_avx2", "xtim"),
+    "sdim_r2": ("clifft_best", "tsim", "xtim", "lagsim"),
+    "sdim_r2_avx2": ("clifft_best_avx2", "xtim"),
+    "sdim_r2_phase": ("lagsim",),
     "sdim_int_phase": ("lagsim",),
     "sdim_tg_phase": ("lagsim",),
 }
@@ -60,6 +64,18 @@ def pooled(orders):
     return [v for samples in orders.values() for v in samples]
 
 
+def add_clifft_best(cells):
+    """Adds "clifft_best": per cell, the Clifft setting (default, shared states, reconstruction) with the
+    smallest median."""
+    for suffix in ("", "_avx2"):
+        found = defaultdict(list)
+        for key in list(cells):
+            if key[4] in (f"clifft{suffix}", f"clifft_share{suffix}", f"clifft_recon{suffix}"):
+                found[key[:4]].append(cells[key])
+        for key, variants in found.items():
+            cells[key + (f"clifft_best{suffix}",)] = min(variants, key=lambda c: statistics.median(pooled(c)))
+
+
 def verdict(ours, theirs):
     pairs = [(statistics.median(ours[o]), statistics.median(theirs[o])) for o in ours if o in theirs]
     if len(pairs) < 2:
@@ -90,6 +106,7 @@ def name(step, batch):
 
 def main(paths):
     cells, failed, versions, headers = load(paths)
+    add_clifft_best(cells)
     tools = [t for t in versions]
     circuits = list(dict.fromkeys(k[0] for k in cells))
     threads = sorted({k[3] for k in cells})
