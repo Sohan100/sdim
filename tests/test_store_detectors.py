@@ -12,6 +12,7 @@ from sdim import _backend
 from sdim import program as program_module
 from sdim.circuit import _OperationStore
 from sdim.stim_io import from_stim
+from sdim.tableau import tableau_runner
 
 DIMENSIONS = [2, 3, 5, 7, 65537, 2147483629]
 NATIVE = hasattr(_backend._native(), "store_sums")
@@ -90,6 +91,7 @@ def test_entries_and_rows_are_those_of_the_texts(dimension, monkeypatch):
                 np.testing.assert_array_equal(x, y)
 
 
+@pytest.mark.skipif(not tableau_runner.JIT_ENABLED, reason="the first shot reads the store only with numba's JIT")
 @needs_native
 def test_no_text_is_made_for_the_first_shot(monkeypatch):
     circuit = from_stim(_text(random.Random(1), 40))

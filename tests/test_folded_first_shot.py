@@ -18,6 +18,7 @@ from sdim.tableau import tableau_runner
 DIMENSIONS = [2, 3, 5, 7, 65537, 2147483629]
 NATIVE = _backend._native() is not None and hasattr(_backend._native(), "store_sums")
 pytestmark = pytest.mark.skipif(not NATIVE, reason="needs the native extension")
+needs_jit = pytest.mark.skipif(not tableau_runner.JIT_ENABLED, reason="the first shot reads loops only with numba's JIT")
 
 
 @pytest.fixture(autouse=True)
@@ -127,6 +128,7 @@ def _assert_same(first, second):
             assert a == b
 
 
+@needs_jit
 @pytest.mark.parametrize("dimension", DIMENSIONS)
 @pytest.mark.parametrize("reset", [False, True])
 @pytest.mark.parametrize("rounds", [4, 5, 37])
@@ -140,6 +142,7 @@ def test_rounds_without_draws(dimension, reset, rounds, folded):
         folded.clear()
 
 
+@needs_jit
 @pytest.mark.parametrize("dimension", DIMENSIONS)
 def test_random_circuits(dimension, folded):
     for seed in range(60):
@@ -148,6 +151,7 @@ def test_random_circuits(dimension, folded):
     assert True in folded and False in folded
 
 
+@needs_jit
 @pytest.mark.parametrize("dimension", DIMENSIONS)
 def test_the_tableau_is_run_when_it_is_read(dimension, folded, monkeypatch):
     circuit = _code(dimension, 30)
@@ -180,6 +184,7 @@ def test_a_qudit_counted_from_the_end(folded):
     assert not any(folded)
 
 
+@needs_jit
 def test_a_short_circuit_is_run_as_before(folded, monkeypatch):
     monkeypatch.setattr(_folded_reference, "_MIN_OPERATIONS", 10_000)
     Program(_code(3, 12)).sample_detectors(1)
@@ -207,6 +212,7 @@ def _plan_of(circuit, monkeypatch) -> list:
     return out
 
 
+@needs_jit
 @pytest.mark.parametrize("dimension", DIMENSIONS)
 def test_the_plan_is_that_of_the_operations(dimension, folded, monkeypatch):
     """Array by array, against the same circuit with its loops written out in the store."""
@@ -239,6 +245,7 @@ def test_errors_are_those_of_the_operations(dimension):
         assert messages[0] == messages[1]
 
 
+@needs_jit
 def test_nothing_is_written_out(folded, monkeypatch):
     circuit = _code(3, 50_000)
     monkeypatch.setattr(circuit_module._OperationStore, "_unfold", None)

@@ -10,9 +10,10 @@ import pytest
 from sdim import Circuit, Program, _backend, program as program_module
 from sdim.circuit import operations_of
 from sdim.stim_io import from_stim
+from sdim.tableau import tableau_runner
 
-pytestmark = pytest.mark.skipif(_backend._native() is None or not hasattr(_backend._native(), "store_sums"),
-                                reason="needs the extension")
+pytestmark = pytest.mark.skipif(not tableau_runner.JIT_ENABLED or not hasattr(_backend._native(), "store_sums"),
+                                reason="needs the extension and numba's JIT")
 
 TEXT = """R 0 1 2
 REPEAT 3000 {

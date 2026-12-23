@@ -12,6 +12,7 @@ from sdim._folded_reference import _echelon, _Zero, folded_reference
 from sdim.circuit import operations_of
 from sdim.program import Program, _apply_pauli_powers
 from sdim.stim_io import from_stim
+from sdim.tableau import tableau_optimized
 from sdim.tableau._draws import private_draws
 from sdim.tableau.tableau_prime import ExtendedTableau
 
@@ -74,6 +75,16 @@ def random_loops(rng, n, d, depth, most):
     return circuit
 
 
+needs_jit = pytest.mark.skipif(not tableau_optimized.JIT_ENABLED, reason="there is no rule without numba's JIT")
+
+
+def test_without_the_jit_there_is_no_rule(monkeypatch):
+    monkeypatch.setattr(tableau_optimized, "JIT_ENABLED", False)
+    circuit = Circuit(2, 3)
+    circuit.add_gate("M", 0)
+    assert folded_reference(circuit) is None
+
+
 def check(circuit, rng=None):
     folded = folded_reference(circuit)
     assert folded is not None
@@ -91,6 +102,7 @@ def check(circuit, rng=None):
     return folded
 
 
+@needs_jit
 @pytest.mark.parametrize("d", DIMENSIONS)
 @pytest.mark.parametrize("seed", range(25))
 def test_random_loops(d, seed):
@@ -99,6 +111,7 @@ def test_random_loops(d, seed):
     check(random_loops(rng, rng.randint(2, 5), d, depth, (0, 150, 14, 6)[depth]), rng)
 
 
+@needs_jit
 @pytest.mark.parametrize("d", DIMENSIONS)
 def test_a_phase_that_grows(d):
     """X on one qudit in each round: the outcomes are 0, 1, 2, ... mod q, which come back after q rounds only."""
@@ -119,6 +132,7 @@ def test_a_phase_that_grows(d):
         assert determined.all()
 
 
+@needs_jit
 def test_text_with_nested_loops():
     text = """
         H 0
@@ -142,6 +156,7 @@ def test_text_with_nested_loops():
     check(from_stim(text.replace("1000", "37"), 2), random.Random(1))
 
 
+@needs_jit
 def test_circuits_it_does_not_take():
     assert folded_reference(Circuit(2, 4) * 3) is None
     circuit = Circuit(2, 3)
@@ -154,6 +169,7 @@ def test_circuits_it_does_not_take():
     assert empty.num_records == 0 and empty.read()[0].tolist() == []
 
 
+@needs_jit
 @pytest.mark.parametrize("d", DIMENSIONS)
 def test_native_gives_the_same_form(d):
     native = _backend._native()

@@ -507,7 +507,8 @@ def folded_reference(circuit) -> FoldedReference | None:
     """
     The records of the noiseless shot of `circuit` whose random outcomes are all 0, without writing its
     loops out.  None for a circuit whose list of instructions has been made, a gate that the tableau
-    doesn't run without Python, an index out of range, or a dimension that is not prime.
+    doesn't run without Python, an index out of range, or a dimension that is not prime, and with
+    numba's JIT switched off, which the tableau's fast form needs.
     """
     from .program import _circuit_lock, _open_store
     from .tableau.tableau_optimized import JIT_ENABLED
@@ -518,7 +519,7 @@ def folded_reference(circuit) -> FoldedReference | None:
         if store is None or type(n) is not int or type(d) is not int or not isprime(d):
             return None
         parts = _parts(store.folded_store(), n, d)
-    if parts is None or not (JIT_ENABLED or _backend._native() is not None):
+    if parts is None or not JIT_ENABLED:
         return None
     run = _Run(_State(n, d))
     records = run.parts(parts) if parts else _Sequence([])
