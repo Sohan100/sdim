@@ -26,6 +26,7 @@ and _py_decode are its Python route, with the same bytes and the same errors.
 from __future__ import annotations
 
 import contextlib
+import errno
 import operator
 import os
 import re
@@ -888,7 +889,12 @@ def convert_shots(in_path, in_format: str, out_path, out_format: str, *, num_mea
     Rewrites a shot file in another format, in pieces, and returns the number of shots.
 
     A regular file or a new one is written beside out_path and renamed to it at the end, so a failure
-    leaves out_path as it was.  A pipe or a device is written directly and never removed.
+    leaves out_path as it was.  A pipe or a device is written directly and never removed.  The folder
+    of out_path has to be writable.  A process ended by SIGTERM can leave the temporary file there, and
+    a second hard link to out_path keeps the old content.
+
+    Raises:
+        PermissionError: If out_path is a file that may not be written.
     """
     if os.path.exists(out_path) and os.path.samefile(in_path, out_path):
         raise ValueError("convert_shots cannot write over its input.")
@@ -900,8 +906,11 @@ def convert_shots(in_path, in_format: str, out_path, out_format: str, *, num_mea
         if size < 1:
             raise ValueError(f"chunk_shots must be at least 1, not {size}.")
         target, temporary, mode = _replacement(out_path)
-        writer = ShotWriter(temporary or target, out_format, dimension=reader.dimension, **counts)
         try:
+            if temporary:
+                # Private while it is written if it replaces a file, whose mode it gets at the end.
+                os.close(os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666 if mode is None else 0o600))
+            writer = ShotWriter(temporary or target, out_format, dimension=reader.dimension, **counts)
             with writer:
                 while True:
                     values = reader.read(size)
@@ -912,6 +921,8 @@ def convert_shots(in_path, in_format: str, out_path, out_format: str, *, num_mea
                 if mode is not None:
                     os.chmod(temporary, mode)
                 os.replace(temporary, target)
+        except FileExistsError:
+            raise                  # another file has the temporary name: it is not ours to remove
         except BaseException:
             if temporary and os.path.exists(temporary):
                 os.remove(temporary)
@@ -931,8 +942,12 @@ def _replacement(out_path) -> tuple:
         status = None
     if status is not None and not (stat.S_ISREG(status.st_mode) and os.path.isfile(os.path.realpath(path))):
         return path, None, None
+    if status is not None and not os.access(path, os.W_OK):
+        # A rename would replace it all the same.
+        raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), path)
     target = os.path.realpath(path)                   # through a link, to the file it names
-    temporary = f"{target}.{uuid.uuid4().hex}.tmp"
+    # A name of its own length, so that a long target name stays within the limit of the folder.
+    temporary = os.path.join(os.path.dirname(target), f".sdim-{uuid.uuid4().hex[:12]}.tmp")
     return target, temporary, None if status is None else stat.S_IMODE(status.st_mode)
 
 

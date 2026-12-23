@@ -575,3 +575,58 @@ def test_both_routes_name_the_same_long_number(tmp_path, native, digits):
     path.write_bytes(b"9" * digits + b"\n")
     with mode(native), pytest.raises(ShotFileError, match=f"index {1 << 60} is past"):
         read_shots(path, "hits", num_measurements=3)
+
+
+def test_convert_refuses_a_read_only_target(tmp_path, monkeypatch):
+    source, target = tmp_path / "s", tmp_path / "t"
+    source.write_bytes(b"101\n")
+    target.write_bytes(b"kept")
+    target.chmod(0o444)
+    # os.access answers True to root whatever the mode, so answer here as for an ordinary user.
+    monkeypatch.setattr(os, "access", lambda path, mode: bool(os.stat(path).st_mode & 0o200))
+    with pytest.raises(PermissionError):
+        convert_shots(source, "01", target, "b8", num_measurements=3)
+    assert target.read_bytes() == b"kept" and sorted(p.name for p in tmp_path.iterdir()) == ["s", "t"]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="needs file modes")
+def test_convert_keeps_a_private_target_private_while_it_writes(tmp_path, monkeypatch):
+    source, target = tmp_path / "s", tmp_path / "t"
+    source.write_bytes(b"101\n")
+    target.write_bytes(b"old")
+    target.chmod(0o600)
+    modes = []
+    real = ShotWriter.write
+
+    def watched(self, data, **kwargs):
+        modes.append(os.stat(self.path).st_mode & 0o777)
+        real(self, data, **kwargs)
+    monkeypatch.setattr(ShotWriter, "write", watched)
+    previous = os.umask(0o022)
+    try:
+        convert_shots(source, "01", target, "b8", num_measurements=3)
+        assert modes == [0o600] and target.stat().st_mode & 0o777 == 0o600
+        convert_shots(source, "01", tmp_path / "new", "b8", num_measurements=3)
+        assert (tmp_path / "new").stat().st_mode & 0o777 == 0o644
+    finally:
+        os.umask(previous)
+
+
+def test_an_interrupt_leaves_no_temporary_file(tmp_path, monkeypatch):
+    source = tmp_path / "s"
+    source.write_bytes(b"101\n")
+
+    def interrupted(self, *args, **kwargs):
+        raise KeyboardInterrupt
+    monkeypatch.setattr(ShotWriter, "__init__", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        convert_shots(source, "01", tmp_path / "t", "b8", num_measurements=3)
+    assert [p.name for p in tmp_path.iterdir()] == ["s"]
+
+
+def test_convert_to_a_long_name(tmp_path):
+    source, target = tmp_path / "s", tmp_path / ("x" * 250)
+    source.write_bytes(b"101\n")
+    for _ in range(2):
+        assert convert_shots(source, "01", target, "b8", num_measurements=3) == 1
+    assert target.read_bytes() == b"\5"
