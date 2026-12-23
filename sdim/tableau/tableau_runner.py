@@ -856,6 +856,16 @@ class LazyTableau:
         lazy.shot = native.BitsShot(n) if initial.dimension == 2 else native.DenseShot(n, initial.dimension)
         return lazy
 
+    @classmethod
+    def after(cls, initial):
+        """A LazyTableau for the default tableau after a shot that the caller puts in `shot`, or None."""
+        if not plain_copies() or _fresh_keys() is None:
+            return None
+        lazy = object.__new__(cls)
+        lazy.num_qudits, lazy.dimension = initial.num_qudits, initial.dimension
+        lazy.items = lazy.shot = None
+        return lazy
+
     def materialize(self):
         """The deep copy of the initial tableau after the shot (a new one at each call)."""
         n = self.num_qudits

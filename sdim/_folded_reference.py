@@ -136,16 +136,22 @@ def _zero(d):
     return 0
 
 
-class _State:
-    """The tableau that the blocks run on."""
+class _NoRule(Exception):
+    """A run with drawn outcomes meets a long loop that draws in each round, or that doesn't repeat soon."""
 
-    def __init__(self, n: int, d: int):
+
+class _State:
+    """The tableau that the blocks run on.  With `draw`, (draw, getrandbits) of a run, its outcomes are drawn."""
+
+    def __init__(self, n: int, d: int, draw=None):
         from .tableau.tableau_prime import ExtendedTableau
         self.tableau = ExtendedTableau(n, d)
         self.d = d
         self.d, self.order, self.po = self.tableau._fast_params()
         self.native = _backend._native()
         self.xcount = np.zeros(n, dtype=np.int64)
+        self.drawn = draw is not None
+        self.draw = (_zero, None) if draw is None else draw
 
     def run(self, block):
         t = self.tableau
@@ -156,7 +162,7 @@ class _State:
             deterministic = np.empty(count, dtype=np.bool_)
             self.native.tableau_run(block.program, _BIT_CODES, t.x_block, t.z_block, t.phase_vector, t.destab_x_block,
                                     t.destab_z_block, t.destab_phase_vector, self.d, self.order, self.po, self.d == 2,
-                                    ops, values, deterministic, self.xcount, _zero)
+                                    ops, values, deterministic, self.xcount, *self.draw)
         else:
             from .tableau._draws import private_draws
             with private_draws(_Zero):
@@ -177,13 +183,14 @@ class _State:
 class _Block:
     """Calls between two loop ends, compiled as sdim.tableau.tableau_runner compiles them."""
 
-    def __init__(self, program, n, d):
+    def __init__(self, program, n, d, resets=False):
         from .tableau.tableau_runner import _MEASURE, _MEASURE_X, _RESET
         self.program, self.n, self.d = program, n, d
         codes = program[:, 0]
         kept = codes[(codes == _MEASURE) | (codes == _MEASURE_X) | (codes == _RESET)]
         self.measurements = len(kept)
-        self.recorded = kept != _RESET              # a RESET leaves no record
+        # A RESET leaves no record.  With `resets` its outcome is kept too.
+        self.recorded = np.ones(len(kept), dtype=np.bool_) if resets else kept != _RESET
         self.records = int(np.count_nonzero(self.recorded))
         self._runner = None
 
@@ -354,6 +361,9 @@ class _Run:
     def loop(self, loop):
         times, body = loop.times, loop.body
         look = min(times, _LOOK if times < _LONG else _LOOK_LONG)
+        if self.state.drawn:
+            # The caller can run every operation instead, faster than this one does.
+            look = min(look, max(8, times // 64))
         done, phases, seen = [], [], {}
         # Two rounds at least are saved, or else looking for a repeat costs more than it saves.
         if times >= 4:
@@ -368,6 +378,8 @@ class _Run:
                 same.append(at)
                 done.append(self.parts(body))
                 self.rounds += 1
+            if self.state.drawn and look < times:
+                raise _NoRule
         while len(done) < times:
             done.append(self.parts(body))
             self.rounds += 1
@@ -397,6 +409,8 @@ class _Run:
 
     def _rest(self, done, phases, times, body, period, m):
         start = len(done) - m * period
+        if self.state.drawn and not all(part.read(0, part.size)[1].all() for part in done[start:start + period]):
+            raise _NoRule
         periods, left = divmod(times - start, period)
         first = [_Sequence(done[start + s * period:start + (s + 1) * period]) for s in range(m)]
         # The state before the rounds that are left, whose X and Z parts are the present ones.
@@ -413,7 +427,7 @@ class _Run:
         return _Sequence(parts)
 
 
-def _parts(store, n, d):
+def _parts(store, n, d, resets=False):
     """The blocks and loops of a store with its loops, or None for a call that is not simulated here."""
     from .circuit import _LOOP_GATE, _ROW_TYPE
     from .tableau import tableau_runner as runner
@@ -468,7 +482,7 @@ def _parts(store, n, d):
             some = program[from_[first]:to[stop - 1]]
             some = some[some[:, 0] != runner._SKIP]
             if len(some):
-                stack[-1][2].append(_Block(np.ascontiguousarray(some), n, d))
+                stack[-1][2].append(_Block(np.ascontiguousarray(some), n, d, resets))
 
     while True:
         while len(stack) > 1 and row > stack[-1][0]:
@@ -509,3 +523,69 @@ def folded_reference(circuit) -> FoldedReference | None:
     run = _Run(_State(n, d))
     records = run.parts(parts) if parts else _Sequence([])
     return FoldedReference(records, run.rounds)
+
+
+class _LateShot:
+    """
+    The shot of a sdim.tableau.tableau_runner.LazyTableau that runs when the tableau is first read: from
+    |0...0>, every round of the loops, with the random outcomes that were drawn for the records.
+    """
+
+    def __init__(self, parts, n, d, outcomes):
+        self.parts, self.n, self.d, self.outcomes = parts, n, d, outcomes
+
+    def store(self, *arrays):
+        from .tableau.tableau_runner import _BIT_CODES
+        native = _backend._native()
+        shot = native.BitsShot(self.n) if self.d == 2 else native.DenseShot(self.n, self.d)
+        outcomes = iter(self.outcomes.tolist())
+
+        def draw(d):
+            return next(outcomes)
+
+        def run(parts):
+            for part in parts:
+                if type(part) is _Loop:
+                    for _ in range(part.times):
+                        run(part.body)
+                else:
+                    count = part.measurements
+                    shot.run(part.program, _BIT_CODES, np.empty(count, dtype=np.int64),
+                             np.empty(count, dtype=np.int64), np.empty(count, dtype=np.bool_), draw)
+        run(self.parts)
+        shot.store(*arrays)
+
+
+# The fewest operations, written out, from which looking for a repeat costs less than it saves, for qubits
+# (whose tableau runs on packed rows) and for other dimensions.  The loops must make a circuit _FOLD times longer.
+_MIN_OPERATIONS, _MIN_OPERATIONS_ODD, _FOLD = 100_000, 10_000, 8
+
+
+def drawn_shot(operations, count: int, n: int, d: int, draw, getrandbits, num_records: int):
+    """
+    (outcomes, whether each was fixed by the state, a _LateShot for the tableau after them) of the noiseless
+    shot from |0...0> of a store of `count` operations with num_records outcomes, a RESET's among them, with
+    the random ones drawn as the run of every operation draws them.  None, with the generator as it was, where that run should be made.
+    Needs sdim._native, and `getrandbits` as sdim.tableau.tableau_runner.stock_getrandbits gives it.
+    """
+    from .tableau.tableau_runner import isprime
+    if count < (_MIN_OPERATIONS if d == 2 else _MIN_OPERATIONS_ODD) or not (1 <= n <= 1024) or d >= 2 ** 31:
+        return None
+    store = operations.folded_store()
+    if not store.folded or (len(store.qudits) >> 3) * _FOLD > count or not isprime(d):
+        return None
+    parts = _parts(store, n, d, True)
+    if not parts:
+        return None
+    generator = getrandbits.__self__
+    before = generator.getstate()
+    run = _Run(_State(n, d, (draw, getrandbits)))
+    try:
+        records = run.parts(parts)
+    except _NoRule:
+        records = None
+    if records is None or records.size != num_records:
+        generator.setstate(before)
+        return None
+    values, deterministic = records.read(0, records.size)
+    return values, deterministic, _LateShot(parts, n, d, values[~deterministic])

@@ -6367,9 +6367,17 @@ class Program:
                 return None
             k = measuring.shape[0]
             z_used = None
-        tableau = lazy = None
+        # Stock draws run random.Random's own loop of getrandbits in the native code: the same
+        # calls, outcomes and generator state as draw(d).
+        draw = runner.measurement_outcome
+        bits = runner.stock_getrandbits(draw)
+        tableau = lazy = folded = None
         if type(initial) is PendingIdentity:
-            if d == 2 and runner._BIT_ROWS and _LAZY_REFERENCE:
+            if _LAZY_REFERENCE:
+                folded = self._folded_shot(operations, count, initial, draw, bits, arrays, out[8].shape[0])
+            if folded is not None:
+                lazy = folded[2]
+            elif d == 2 and runner._BIT_ROWS and _LAZY_REFERENCE:
                 # The shot runs on the bit-packed rows of the |0...0> tableau and keeps them until the
                 # tableau is read (see _run_lazy_shot): no n x n arrays are made, reduced or packed.
                 lazy = runner.LazyTableau.identity(initial, native)
@@ -6388,11 +6396,12 @@ class Program:
         # the run, modulo() again, in one call.
         num_qudits = self._tableau_size()[0]
         self.measurement_results = [[] for _ in range(num_qudits)]
-        # Stock draws run random.Random's own loop of getrandbits in the native code: the same
-        # calls, outcomes and generator state as draw(d).
-        draw = runner.measurement_outcome
-        bits = runner.stock_getrandbits(draw)
-        if lazy is not None:
+        if folded is not None:
+            self.stabilizer_tableau = None
+            self.__dict__["_lazy_tableau"] = lazy
+            values, deterministic = folded[:2]
+            ops, slots, qudit_of, reference = None, out[8], out[8], values.copy()
+        elif lazy is not None:
             self.stabilizer_tableau = None
             self.__dict__["_lazy_tableau"] = lazy
             ops, values, deterministic, slots, qudit_of, reference = lazy.shot.run_reference(
@@ -6430,6 +6439,26 @@ class Program:
                  noise_model.cdf_data, 0, noise_model.table_offset, noise_model.table_size,
                  noise_model.table_cdf, noise_model.table_exponents, memo)
         return records, ir_array, detector_info, noise_model, plan, noise, reference
+
+    @staticmethod
+    def _folded_shot(operations, count, initial, draw, bits, arrays, num_records):
+        """
+        The reference shot of a circuit held with its loops, from the default tableau `initial`, without the
+        run of every round: its outcomes, whether each was deterministic and the LazyTableau after it.  None,
+        with nothing drawn, where the run of every operation should be made.
+        """
+        if operations.short is None:
+            return None
+        lazy = _sdim_module("tableau.tableau_runner").LazyTableau.after(initial)
+        # A qudit index from the end stays one in the results.
+        if lazy is None or (arrays[5] < 0).any():
+            return None
+        shot = _sdim_module("_folded_reference").drawn_shot(operations, count, initial.num_qudits, initial.dimension,
+                                                            draw, bits, num_records)
+        if shot is None:
+            return None
+        lazy.shot = shot[2]
+        return shot[0], shot[1], lazy
 
     def _new_frame_cache(self, size, state_before, state_after, ir_array, detector_info, noise_model, plan,
                          reference, limit=None):
