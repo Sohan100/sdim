@@ -74,6 +74,7 @@ void bind_fault_checks(nanobind::module_& m);  // fault_checks.cpp
 void bind_dem_edges(nanobind::module_& m);  // dem_edges.cpp
 void bind_frame_first(nanobind::module_& m);  // frame_first.cpp
 void bind_decode_growth(nanobind::module_& m);    // decode_growth.cpp
+void bind_decode_lift(nanobind::module_& m);      // decode_lift.cpp
 void bind_decode_match(nanobind::module_& m);     // decode_match.cpp
 void bind_decode_presolve(nanobind::module_& m);  // decode_presolve.cpp
 void bind_decode_tables(nanobind::module_& m);    // decode_tables.cpp
