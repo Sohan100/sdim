@@ -19,12 +19,13 @@ import numpy as np
 
 from . import _backend
 from . import _poisson_kernel as kernel
-from ._model_store import ModelStore
-from ._poisson_build import build_plan, native_rows
+from ._model_store import ModelSources, ModelStore
+from ._poisson_build import _row_rules, build_plan, native_rows
 from ._poisson_plan import DEM_STREAM, value_bytes
 from .dem import (
     CompiledDemSampler,
     DetectorErrorModel,
+    ErrorMechanism,
     _bit_packed_rows,
     _check_bit_packed,
     _fired_rows,
@@ -124,6 +125,31 @@ class _EventRows(kernel.EventStream):
             self._next = stop
 
 
+def _model_of(store: ModelStore, dimension: int, num_detectors: int, num_observables: int) -> DetectorErrorModel:
+    """A model with the mechanisms of a store, without labels."""
+    model = object.__new__(DetectorErrorModel)
+    model.__dict__.update(dimension=dimension, num_detectors=num_detectors, num_observables=num_observables,
+                          mechanisms=store, approximate=False)
+    return model
+
+
+def _held_as_arrays(dem):
+    """
+    The model with its mechanisms as arrays that never change, or `dem` where the native code does not make them from its
+    list: for a list with tables or with other numbers than plain ones. The sources of the copy have empty texts.
+    """
+    held, q, size = dem.__dict__.get("mechanisms"), dem.dimension, (dem.num_detectors, dem.num_observables)
+    native = _backend._native()
+    if (native is None or type(held) is ModelStore or type(q) is not int or not 2 <= q < 1 << 31
+            or type(size[0]) is not int or type(size[1]) is not int or min(size) < 0 or _row_rules(q, sum(size)) is None):
+        return dem      # at a composite dimension the plan is made from the list
+    columns = native.model_columns(held, ErrorMechanism)
+    if columns is None:
+        return dem
+    sources = ModelSources(np.zeros(len(columns[1]), dtype=np.int64), np.zeros(0, dtype=np.uint8), None)
+    return _model_of(ModelStore(*columns, sources), q, *size)
+
+
 def _rows_of(dem, seed) -> _EventRows | None:
     """The stream of a model, or None for one that keeps the default walk."""
     q = dem.dimension
@@ -131,8 +157,9 @@ def _rows_of(dem, seed) -> _EventRows | None:
         return None
     try:
         return _EventRows(dem, seed)
-    except ValueError:
-        # The default walk samples the model or says what is wrong with it.
+    except (TypeError, ValueError):
+        # The default walk samples the model or says what is wrong with it. A TypeError comes from a probability that is
+        # no number.
         return None
 
 
@@ -151,7 +178,7 @@ class ModelEvents:
             return None
         try:
             return cls(dem, build_plan(dem))
-        except ValueError:
+        except (TypeError, ValueError):
             return None
 
     def rows(self, seed: int) -> _EventRows:
@@ -161,6 +188,7 @@ class ModelEvents:
 
 def sample_model(dem, shots: int, seed, dtype, postselect, bit_packed: bool) -> tuple | None:
     """`DetectorErrorModel.sample` for its checked `shots`, `dtype` and `bit_packed`, or None for the default walk."""
+    dem = _held_as_arrays(dem)
     if type(dem.__dict__.get("mechanisms")) is not ModelStore:
         # Raises for a wrong table, as the default walk does, before the plan reads it. A store has no tables.
         dem._table_arrays()
@@ -178,8 +206,10 @@ def start(sampler, dem, seed, dtype, fast: bool) -> bool:
     if seed is None:
         # The default walk behind the sampler takes the same fresh entropy.
         seed = np.random.SeedSequence()
-    # The arrays of a store never change. A list can change later, so the default walk packs it now. It comes before the
-    # plan, which does not check the tables, so both routes refuse the same models with the same errors.
+    # The arrays of a store never change, so the default walk packs them when a call needs it. A list can change later. It
+    # is copied to a store, or the default walk packs it now. That comes before the plan, which does not check the tables,
+    # so both routes refuse the same models with the same errors.
+    dem = _held_as_arrays(dem)
     held = dem.__dict__.get("mechanisms")
     try:
         default = None if type(held) is ModelStore else _DefaultSampler(dem, seed, dtype)
@@ -230,8 +260,7 @@ class EventDemSampler(CompiledDemSampler):
                 if made is None:
                     # Another model on the same store, since the caller's can have made its list and changed it.
                     store, seed = self._default_args
-                    model = DetectorErrorModel(self._dimension, self._num_detectors, self._num_observables)
-                    model.__dict__["mechanisms"] = store
+                    model = _model_of(store, self._dimension, self._num_detectors, self._num_observables)
                     made = self._default_made = _DefaultSampler(model, seed, self._dtype)
                     self._default_args = None
         return made

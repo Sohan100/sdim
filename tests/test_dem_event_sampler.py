@@ -277,6 +277,65 @@ def test_a_model_that_keeps_the_default_walk(name):
     _equal(dem.sample(700, 3), want[:2])
 
 
+@pytest.mark.parametrize("q", [2, 3, 4, 6])
+def test_a_probability_that_is_no_number(q):
+    dem = DetectorErrorModel(q, 3, 1, [ErrorMechanism(None, [{0: 1}]), ErrorMechanism(0.2, [{1: 1}])])
+    for shots in (0, 5):
+        def result(events, call):
+            saved, dem_module._EVENT_STREAM = dem_module._EVENT_STREAM, events
+            try:
+                return [a.shape for a in call()]
+            except Exception as error:
+                return type(error), str(error)
+            finally:
+                dem_module._EVENT_STREAM = saved
+        for call in (lambda: dem.sample(shots, 3), lambda: dem.compile_sampler(3).sample(shots)):
+            assert result(True, call) == result(False, call)
+
+
+@pytest.mark.skipif(_backend._native() is None, reason="needs the compiled extension")
+@pytest.mark.parametrize("q", [2, 3, 5, 7, 65537, 2147483629])
+def test_a_list_is_copied_and_the_default_walk_packed_when_a_call_needs_it(monkeypatch, q):
+    listed = [ErrorMechanism(0.01 * (i % 7 + 1), [{i % 9: 1 + i % (q - 1), 9: -i}, {(i * i) % 9: 1}][:1 + i % 2])
+              for i in range(60)]
+    dem, other = (DetectorErrorModel(q, 9, 1, [ErrorMechanism(m.probability, [dict(g) for g in m.generators])
+                                               for m in listed]) for _ in range(2))
+    made = []
+    init = events_module._DefaultSampler.__init__
+    monkeypatch.setattr(events_module._DefaultSampler, "__init__", lambda self, *a, **k: (made.append(1), init(self, *a, **k))[1])
+    sampler = dem.compile_sampler(1)
+    dem.mechanisms[0].generators[0].clear()
+    dem.mechanisms[1].probability = 1.0
+    del dem.mechanisms[2:]
+    _equal(sampler.sample(256), _expected(other, 1, 256))
+    assert not made
+    fired = sampler.sample(256, True)
+    assert made == [1]
+    whole = _default(other, 1).sample(512, True)
+    _equal(fired[:2], [a[256:] for a in whole[:2]])
+    _equal(sampler.fault_count_distribution(3), _default(other, 1).fault_count_distribution(3))
+    assert made == [1]
+
+
+@pytest.mark.skipif(_backend._native() is None, reason="needs the compiled extension")
+def test_the_arrays_of_a_list():
+    columns = _backend._native().model_columns
+    a, b = ErrorMechanism(0.5, [{3: -1, 0: 2}, {}]), ErrorMechanism(0.25, [])
+    got = columns([a, b], ErrorMechanism)
+    assert [x.tolist() for x in got] == [[0.5, 0.25], [0, 2, 2], [0, 2, 2], [3, 0], [-1, 2]]
+    assert [len(x) for x in columns([], ErrorMechanism)] == [0, 1, 1, 0, 0]
+
+    class Other(ErrorMechanism):
+        pass
+
+    for wrong in (Other(0.5, []), ErrorMechanism(1, []), ErrorMechanism(None, []), ErrorMechanism(0.5, ({0: 1},)),
+                  ErrorMechanism(0.5, [{True: 1}]), ErrorMechanism(0.5, [{0: 1.0}]), ErrorMechanism(0.5, [{1 << 63: 1}]),
+                  ErrorMechanism(0.5, [{0: np.int64(1)}]), ErrorMechanism(0.5, [[0]]), None,
+                  ErrorMechanism(_HALF.probability, [{0: 1}, {1: 1}], table=_HALF)):
+        assert columns([a, wrong], ErrorMechanism) is None
+    assert columns((a,), ErrorMechanism) is None and columns([a], 5) is None
+
+
 @pytest.mark.parametrize("name", list(_WRONG))
 def test_a_wrong_model_gives_the_error_of_the_default_walk(name):
     q, mechanisms = _WRONG[name]
@@ -390,7 +449,7 @@ def test_the_native_call_checks_its_arguments():
     assert call(*good) is not None
     assert call(*[(1, 2), *good[1:]]) is None               # not the columns of a store
     assert call(*[*good[:2], 3, *good[3:]]) is None         # a target outside the model
-    for at, value in ((3, 1000), (3, 0), (4, 0), (6, 0), (9, 0)):
+    for at, value in ((3, 1000), (3, 0), (3, 2048), (4, 0), (6, 0), (9, 0), (9, 1 << 53)):
         with pytest.raises(ValueError):
             call(*good[:at], value, *good[at + 1:])
 
