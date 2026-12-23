@@ -1977,6 +1977,10 @@ void sample_as(const Plan& p, const Table* table, R ring, uint64_t start, uint64
     Run<R> run(p, ring, start, gamma, slow_count);
     std::vector<uint64_t>& rows = run.rows();
     const int least = static_cast<int>(p.shots / 64), most = std::max(least, 8);
+#ifdef SDIM_FF_X86
+    // Short rows of a table are faster with 256 bits, up to 1.7 times at d = 3. The rows are the same.
+    const bool narrow = table && out.width[0] + out.width[1] < 512 && isa_supported(Isa::avx2);
+#endif
     while (count > 0) {
         const int64_t skip = first % p.shots;
         // Fewer words than a tile has are enough for a few shots in the gates.
@@ -1985,9 +1989,9 @@ void sample_as(const Plan& p, const Table* table, R ring, uint64_t start, uint64
         while (words < most && reach() < count) words *= 2;
         const int64_t now = std::min(count, reach());
 #ifdef SDIM_FF_X86
-        if (isa == Isa::avx512) {
+        if (isa == Isa::avx512 && !narrow) {
             run_avx512(p, table, run, words, first, now, out, isa, rows);
-        } else if (isa == Isa::avx2) {
+        } else if (isa == Isa::avx512 || isa == Isa::avx2) {
             run_avx2(p, table, run, words, first, now, out, isa, rows);
         } else
 #endif
