@@ -634,7 +634,15 @@ def test_a_change_through_a_circuit_that_shares_its_calls_is_seen(q, shots, kept
     a.operations[1].qudit_index = 1
     rows = program.sample_measurements(shots)
     assert not rows[:, 0].any()             # this M has neither the noise nor the X now
-    assert not records.plan_of([b], 2, q).noise.expected
+
+
+@pytest.mark.parametrize("q", (2, 3))
+def test_a_plan_sees_a_change_through_a_circuit_that_shares_its_calls(q, shared_arrays):
+    """`plan_of` by itself, since `_kept_plan` has asked for the operations before it."""
+    a = measured_flip(q) * 5
+    b = a * 1
+    a.operations[0].params["prob"] = 0.0
+    assert records.plan_of([b], 2, q).noise.expected < records.plan_of([measured_flip(q) * 5], 2, q).noise.expected
 
 
 @pytest.mark.parametrize("q", (2, 3))
