@@ -46,7 +46,9 @@ def test_detectors_are_those_of_the_reference(q):
 
 
 @pytest.mark.parametrize("q", (2, 3, 5, 6, 2147483629))
-def test_records_are_the_reference_shot_plus_the_frame(q):
+def test_records_are_the_reference_shot_plus_the_frame(q, monkeypatch):
+    # The stream of SDIM_RECORD_FILLS=1 takes no reference shot, so the records below are not its records.
+    monkeypatch.delenv("SDIM_RECORD_FILLS", raising=False)
     for seed in range(6):
         number, _ = seeded(seed)
         program = Program(random_circuit(q, seed))

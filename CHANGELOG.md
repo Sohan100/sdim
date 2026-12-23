@@ -1060,6 +1060,8 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
 
 ### Fixed
 
+- Unpickling a damaged union-find decoder whose dimension is below 2 raises `ValueError`. The numba
+  path used to load it, and the native one raised another message.
 - Shepherd's `union_find.decode_shots_sparse` reduces unsigned 64-bit detector values modulo the
   qudit dimension before converting to signed integers. Values above `2**63 - 1` could previously
   give incorrect predictions at odd dimensions.

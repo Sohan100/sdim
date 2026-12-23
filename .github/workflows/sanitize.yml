@@ -6,7 +6,7 @@ name: sanitize
 # blocks no release.
 on:
   push:
-    branches: ["**"]
+    branches: [merged-upgrades, "upgrades-*"]
     paths:
       - "native/**"
       - "benchmarks/sanitize/**"
