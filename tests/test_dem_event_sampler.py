@@ -511,16 +511,52 @@ def test_a_store_that_the_native_call_gives_up_on(monkeypatch):
     assert len(asked) == (_backend._native() is not None)
 
 
-def test_the_native_call_refuses_a_target_after_many_good_ones():
+@pytest.mark.parametrize("q", [2, 3, 65537, 2147483629])
+def test_the_native_call_refuses_one_wrong_number(q):
+    # At each place of the last mechanisms, of 1 to 8 entries. Some lie at the end of the arrays.
     if _backend._native() is None:
         pytest.skip("a call of the extension")
-    n = 3000
-    targets = np.arange(n) % 60
-    columns = [np.full(n, 0.01), np.arange(n + 1), np.arange(n + 1), targets, np.ones(n, dtype=np.int64)]
+    sizes = np.tile(np.arange(1, 9), 5)
+    offset = np.concatenate(([0], np.cumsum(sizes)))
+    n, entries = len(sizes), offset[-1]
+    columns = [np.full(n, 0.01), np.arange(n + 1), offset, np.arange(entries) % 60, np.ones(entries, dtype=np.int64)]
     call = _backend._native().event_rows_of_model
-    rest = [1024, 1024, 16, 32, build._rate_words, build._slow_counts, 8, 1, 3, 0, 0]
-    assert call(tuple(columns), 2, 60, *rest) is not None
-    for column, value in ((3, 60), (3, -1), (0, 1.5), (0, float("nan"))):
+    shots, limits, stride, nprime = build._row_rules(q, 60)
+    rest = [shots, *limits, build._rate_words, build._slow_counts, stride, 1, 3, 0, nprime]
+    assert call(tuple(columns), q, 60, *rest) is not None
+    places = [(0, n - 1, 1.5), (0, n - 1, float("nan"))]
+    for at in range(entries - 36, entries):
+        places += [(3, at, value) for value in (60, -1, 1 << 31, 1 << 32, -(1 << 63), (1 << 32) + 3)]
+    for column, at, value in places:
         bad = [c.copy() for c in columns]
-        bad[column][-1] = value
-        assert call(tuple(bad), 2, 60, *rest) is None
+        bad[column][at] = value
+        assert call(tuple(bad), q, 60, *rest) is None
+
+
+@pytest.mark.parametrize("q", [2, 3, 5, 65537, 2147483629])
+def test_the_arrays_can_hold_any_integers(q):
+    # The plan reads a coefficient modulo q, also one that has 1 or q - 1 in its low 32 bits only.
+    rng = random.Random(q)
+    values = [0, 1, -1, q - 1, q, q + 1, 1 << 32, (1 << 32) + 1, (1 << 32) + q - 1, -(1 << 32) + 1, (1 << 63) - 1, -(1 << 63)]
+    mechanisms, arrays = [], ([], [0], [0], [], [])
+    for _ in range(3000):
+        generators = [{t: rng.choice(values if rng.random() < 0.2 else (1, q - 1)) for t in rng.sample(range(60), rng.randint(1, 4))}
+                      for _ in range(rng.randint(1, 3))]
+        mechanisms.append(ErrorMechanism(0.01, generators))
+        arrays[0].append(0.01)
+        for g in generators:
+            arrays[3].extend(g)
+            arrays[4].extend(g.values())
+            arrays[2].append(len(arrays[3]))
+        arrays[1].append(len(arrays[2]) - 1)
+    columns = tuple(np.array(a, dtype=float if k == 0 else np.int64) for k, a in enumerate(arrays))
+    listed = DetectorErrorModel(q, 57, 3, mechanisms)
+    with _without_native():
+        want = build_plan(listed)
+    if _backend._native() is not None:
+        _equal_plans(build._native_plan((*columns, None, []), q, 60, want.shots), want)
+
+
+def _equal_plans(a, b):
+    for name, x, y in zip(a._fields, a, b):
+        assert np.array_equal(x, y), name

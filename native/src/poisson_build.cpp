@@ -371,6 +371,42 @@ struct Small {
 
     void end_row(size_t n) { ends |= uint32_t{1} << (n & 31); }
 
+#if defined(__SSE2__)
+    // add() for the first n entries, up to kEntries, of arrays with room for kEntries. No branch depends on n.
+    void add_all(size_t n, const int64_t* to, const int64_t* v, int64_t last, int64_t width) {
+        const auto halves = [](const int64_t* at, __m128i& low, __m128i& high) {
+            const __m128 a = _mm_castsi128_ps(_mm_loadu_si128(reinterpret_cast<const __m128i*>(at)));
+            const __m128 b = _mm_castsi128_ps(_mm_loadu_si128(reinterpret_cast<const __m128i*>(at + 2)));
+            low = _mm_castps_si128(_mm_shuffle_ps(a, b, 0x88));
+            high = _mm_castps_si128(_mm_shuffle_ps(a, b, 0xDD));
+        };
+        const __m128i count = _mm_set1_epi32(static_cast<int>(n)), zero = _mm_setzero_si128();
+        const __m128i ones = _mm_set1_epi32(1), lasts = _mm_set1_epi32(static_cast<int32_t>(last));
+        const __m128i most = _mm_set1_epi32(INT32_MAX), widths = _mm_set1_epi32(static_cast<int32_t>(width));
+        __m128i lane = _mm_setr_epi32(0, 1, 2, 3), wrong = zero;
+        for (int k = 0; k < 8; k += 4) {
+            const __m128i in = _mm_cmpgt_epi32(count, lane);
+            __m128i low, high;
+            halves(v + k, low, high);
+            const __m128i good = _mm_and_si128(in, _mm_cmpeq_epi32(high, zero));
+            const auto bits = [&](__m128i x) {
+                return static_cast<uint32_t>(_mm_movemask_ps(_mm_castsi128_ps(_mm_and_si128(good, x)))) << k;
+            };
+            one |= bits(_mm_cmpeq_epi32(low, ones));
+            minus |= bits(_mm_cmpeq_epi32(low, lasts));
+            halves(to + k, low, high);
+            // Not below the width, which is below 2**31, or negative, or with a high half.
+            const __m128i fits = _mm_andnot_si128(_mm_cmpgt_epi32(zero, low),
+                                                  _mm_and_si128(_mm_cmpgt_epi32(widths, low), _mm_cmpeq_epi32(high, zero)));
+            wrong = _mm_or_si128(wrong, _mm_andnot_si128(fits, in));
+            _mm_storeu_si128(reinterpret_cast<__m128i*>(target + k),
+                             _mm_or_si128(_mm_and_si128(in, low), _mm_andnot_si128(in, most)));
+            lane = _mm_add_epi32(lane, _mm_set1_epi32(4));
+        }
+        outside |= static_cast<uint64_t>(_mm_movemask_epi8(wrong) != 0) << 63;
+    }
+#endif
+
     // Whether these are n entries, 1 to kEntries, all 1 or q - 1, with targets of the model.
     bool has_shape(size_t n) const {
         return n - 1 < Residues::kEntries && (one | minus) == (uint32_t{1} << n) - 1 && outside >> 63 == 0;
@@ -453,16 +489,54 @@ uint64_t inverse_mod(uint64_t a, uint64_t q) {
     return static_cast<uint64_t>(t1 < 0 ? t1 + static_cast<int64_t>(q) : t1);
 }
 
+// The large arrays of a Model. A thread keeps them for its next model, since new pages from the system cost more than
+// reading a model of ten thousand mechanisms again.
+struct Buffers {
+    static constexpr size_t kMostBytes = size_t{1} << 22;   // of all that a thread keeps
+    std::vector<Source> sources;
+    Grow<uint32_t> masks;
+    Grow<uint64_t> terms;
+    Grow<int32_t> row_end;
+
+    static Buffers& kept() {
+        thread_local Buffers buffers;
+        return buffers;
+    }
+    size_t bytes() const {
+        return sources.capacity() * sizeof(Source) + masks.room * sizeof(uint32_t) + terms.room * sizeof(uint64_t) +
+               row_end.room * sizeof(int32_t);
+    }
+    void clear() {
+        sources.clear();
+        masks.n = terms.n = row_end.n = 0;
+    }
+};
+
 // The sources of a model. read() is false for a model that the Python builder takes.
 class Model {
 public:
     Probabilities probabilities;
-    std::vector<Source> sources;
-    Grow<uint32_t> masks;     // q = 2: target * 16 + the rows of the source that have it
+
+private:
+    // Taken from the thread, not shared: a call of Python in the middle can make another plan.
+    Buffers buffers_ = std::exchange(Buffers::kept(), Buffers{});
+
+public:
+    std::vector<Source>& sources = buffers_.sources;
+    Grow<uint32_t>& masks = buffers_.masks;     // q = 2: target * 16 + the rows of the source that have it
     // The rows of the listed sources, by target, as the entries of the plan at q > 2, and the targets at q = 2.
-    Grow<uint64_t> terms;
-    Grow<int32_t> row_end;    // of each row of the listed sources, in `terms`
+    Grow<uint64_t>& terms = buffers_.terms;
+    Grow<int32_t>& row_end = buffers_.row_end;  // of each row of the listed sources, in `terms`
     std::vector<Three> table_rates;
+
+    Model(const Model&) = delete;
+    Model& operator=(const Model&) = delete;
+    ~Model() {
+        if (buffers_.bytes() <= Buffers::kMostBytes) {
+            buffers_.clear();
+            Buffers::kept() = std::move(buffers_);
+        }
+    }
 
     // table_index(table) numbers the distinct tables. table_parts(index, rank, responses) gives the parts of a
     // mechanism, as tuples of a kind, whether every shot has an event, an element, three limbs of a rate and a set.
@@ -484,6 +558,7 @@ public:
             return false;
         }
         const auto last = static_cast<int64_t>(q_ - 1);
+        [[maybe_unused]] const int64_t end = offset[first[n]];
         for (size_t i = 0; i < n; ++i) {
             const auto r = static_cast<size_t>(first[i + 1] - first[i]);
             nb::handle of;
@@ -494,7 +569,15 @@ public:
             const auto entries = static_cast<size_t>(row[r] - row[0]);
             Small small;
             if (q_ != 2 && entries <= Residues::kEntries) {
-                for (size_t e = 0; e < entries; ++e) {
+#if defined(__SSE2__)
+                const bool room = row[0] + static_cast<int64_t>(Residues::kEntries) <= end;
+                if (room) {
+                    small.add_all(entries, target + row[0], value + row[0], last, width_);
+                }
+#else
+                constexpr bool room = false;
+#endif
+                for (size_t e = room ? entries : 0; e < entries; ++e) {
                     const auto at = row[0] + static_cast<int64_t>(e);
                     small.add(e, target[at], value[at], last, width_);
                 }
