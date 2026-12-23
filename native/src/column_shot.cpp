@@ -137,6 +137,7 @@ private:
 template <bool kBmi2>
 class Columns {
 public:
+    static constexpr bool kLive = true;
     Columns(I64 n)
         : n_(n), half_((n + 511) / 512 * kVector), tile_((half_ / kVector + 63) / 64 * kVector),
           words_(static_cast<std::size_t>(4 * n * half_)), batch_(static_cast<std::size_t>(2 * kBatch * half_)),
@@ -725,11 +726,145 @@ private:
     Words table_;
 };
 
-template <bool kBmi2>
-SDIM_INLINE void run(const FlatOps& ops, const std::uint8_t* live, const ColumnDraw& draw, std::vector<I64>& values,
+// The same strings for at most 64 W qudits, with W words per half. Every collapse is one pass over all strings at
+// once, without a batch, masks or liveness: at these sizes the pass costs less than keeping track of them.
+template <int W>
+class SmallColumns {
+public:
+    static constexpr bool kLive = false;
+    explicit SmallColumns(I64 n) : n_(static_cast<int>(n)), count_((2 * n_ + 7) & ~7) {
+        for (int w = 0; w < W; ++w) {
+            std::fill_n(x_[w], count_, 0);
+            std::fill_n(z_[w], count_, 0);
+        }
+        std::fill_n(phase_, count_, 0);
+        for (int q = 0; q < n_; ++q) {
+            z_[q >> 6][q] = x_[q >> 6][n_ + q] = U64{1} << (q & 63);
+            string_[2 * q] = q;
+            string_[2 * q + 1] = n_ + q;
+        }
+    }
+    std::int32_t& zs(I64 q) { return string_[2 * q]; }
+    std::int32_t& xs(I64 q) { return string_[2 * q + 1]; }
+    void set_alive(I64, unsigned) {}
+    void before_products(I64) {}
+    void flip(std::int32_t i) { phase_[i] ^= 2; }
+
+    SDIM_INLINE void multiply(std::int32_t i, std::int32_t j, int extra) {
+        U64 acc = 0;
+        for (int w = 0; w < W; ++w) {
+            acc ^= z_[w][i] & x_[w][j];
+            x_[w][i] ^= x_[w][j];
+            z_[w][i] ^= z_[w][j];
+        }
+        phase_[i] = (phase_[i] + phase_[j] + static_cast<U64>(extra) + 2 * odd(acc)) & 3;
+    }
+
+    template <class Record>
+    SDIM_INLINE int measure(I64 a, bool, const ColumnDraw& draw, Record record) {
+        const std::int32_t i = zs(a), h = xs(a);
+        int word = 0;
+        while (word < W && !x_[word][i]) ++word;
+        if (word == W) {
+            const int value = static_cast<int>(phase_[i] >> 1);
+            record(value, true);
+            return value;
+        }
+        const int value = draw.call(draw.self);
+        record(value, false);
+        const int p = std::countr_zero(x_[word][i]);
+        U64 gx[W], gz[W];
+        for (int w = 0; w < W; ++w) gx[w] = x_[w][i], gz[w] = z_[w][i];
+        const U64 phase = (phase_[i] + 2 * static_cast<U64>(value)) & 3, bit = U64{1} << p;
+        // See the head of this file: a string with x_p = 1 is multiplied by g, and the old x_p becomes z_p.
+        U64 *px = x_[word], *pz = z_[word];
+        int hits = 0;
+        // The last collapse says whether to expect few strings to multiply. Both ways give the same strings.
+        if (sparse_)
+            for (int s = 0; s < count_; ++s) {
+                hit_[hits] = s;
+                hits += static_cast<int>((px[s] >> p) & 1);
+            }
+        if (sparse_ && 4 * hits <= count_) {
+            for (int k = 0; k < hits; ++k) {
+                const int s = hit_[k];
+                U64 acc = 0;
+                for (int w = 0; w < W; ++w) {
+                    acc ^= z_[w][s] & gx[w];
+                    x_[w][s] ^= gx[w];
+                    z_[w][s] ^= gz[w];
+                }
+                phase_[s] = (phase_[s] + phase + 2 * odd(acc)) & 3;
+            }
+            for (int s = 0; s < count_; ++s) pz[s] &= ~bit;
+            for (int k = 0; k < hits; ++k) pz[hit_[k]] |= bit;
+        } else if constexpr (W == 1) {
+            const U64 gx0 = gx[0], gz0 = gz[0];
+            U64 many = 0;
+            for (int s = 0; s < count_; ++s) {
+                const U64 has = (px[s] >> p) & 1, all = U64{0} - has;
+                const U64 sign = 2 * odd(pz[s] & gx0);
+                px[s] ^= gx0 & all;
+                pz[s] = ((pz[s] ^ (gz0 & all)) & ~bit) | (has << p);
+                phase_[s] = (phase_[s] + ((phase + sign) & all)) & 3;
+                many += has;
+            }
+            sparse_ = 4 * many <= static_cast<U64>(count_);
+        } else {
+            // One word of all strings after another, which compilers turn into vectors.
+            U64 many = 0;
+            for (int s = 0; s < count_; ++s) {
+                const U64 has = (px[s] >> p) & 1;
+                all_[s] = U64{0} - has;
+                many += has;
+            }
+            sparse_ = 4 * many <= static_cast<U64>(count_);
+            std::fill_n(sign_, count_, 0);
+            for (int w = 0; w < W; ++w) {
+                const U64 gxw = gx[w], gzw = gz[w];
+                U64 *xw = x_[w], *zw = z_[w];
+                for (int s = 0; s < count_; ++s) {
+                    sign_[s] ^= zw[s] & gxw;
+                    xw[s] ^= gxw & all_[s];
+                    zw[s] ^= gzw & all_[s];
+                }
+            }
+            for (int s = 0; s < count_; ++s) {
+                pz[s] = (pz[s] & ~bit) | (all_[s] & bit);
+                phase_[s] = (phase_[s] + ((phase + 2 * odd(sign_[s])) & all_[s])) & 3;
+            }
+        }
+        px[h] |= bit;
+        for (int w = 0; w < W; ++w) x_[w][i] = z_[w][i] = 0;
+        pz[i] = bit;
+        phase_[i] = 2 * static_cast<U64>(value);
+        return value;
+    }
+
+private:
+    SDIM_INLINE static U64 odd(U64 v) {
+        v ^= v >> 32;
+        v ^= v >> 16;
+        v ^= v >> 8;
+        v ^= v >> 4;
+        v ^= v >> 2;
+        v ^= v >> 1;
+        return v & 1;
+    }
+    int n_, count_;
+    alignas(64) U64 x_[W][128 * W];
+    alignas(64) U64 z_[W][128 * W];
+    alignas(64) U64 phase_[128 * W];
+    alignas(64) U64 all_[128 * W], sign_[128 * W];
+    std::int32_t string_[128 * W], hit_[128 * W + 1];
+    bool sparse_ = true;
+};
+
+template <class State>
+SDIM_INLINE void run_on(State& t, const FlatOps& ops, const std::uint8_t* live, const ColumnDraw& draw, std::vector<I64>& values,
                      std::vector<std::uint8_t>& deterministic) {
-    Columns<kBmi2> t(ops.n);
-    for (I64 q = 0; q < ops.n; ++q) t.set_alive(q, live[ops.count + q]);
+    if constexpr (State::kLive)
+        for (I64 q = 0; q < ops.n; ++q) t.set_alive(q, live[ops.count + q]);
     const auto record = [&](int value, bool fixed) {
         values.push_back(value);
         deterministic.push_back(fixed);
@@ -743,7 +878,7 @@ SDIM_INLINE void run(const FlatOps& ops, const std::uint8_t* live, const ColumnD
         }
         for (I64 i = block.start; i < block.end; ++i) {
             const I64 q = ops.qudits[i];
-            const unsigned after = live[i];
+            const unsigned after = State::kLive ? live[i] : 15;
             switch (block.op) {
                 case Op::pauli:
                     if (block.a) t.flip(t.zs(q));
@@ -784,6 +919,21 @@ SDIM_INLINE void run(const FlatOps& ops, const std::uint8_t* live, const ColumnD
             }
             t.set_alive(q, after);
         }
+    }
+}
+
+template <bool kBmi2>
+SDIM_INLINE void run(const FlatOps& ops, const std::uint8_t* live, const ColumnDraw& draw, std::vector<I64>& values,
+                     std::vector<std::uint8_t>& deterministic) {
+    if (ops.n <= 64) {
+        SmallColumns<1> t(ops.n);
+        run_on(t, ops, live, draw, values, deterministic);
+    } else if (ops.n <= kSmallColumns) {
+        SmallColumns<2> t(ops.n);
+        run_on(t, ops, live, draw, values, deterministic);
+    } else {
+        Columns<kBmi2> t(ops.n);
+        run_on(t, ops, live, draw, values, deterministic);
     }
 }
 

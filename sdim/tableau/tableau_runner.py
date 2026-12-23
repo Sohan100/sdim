@@ -801,7 +801,7 @@ class TableauRunner:
 # From this many qudits on, at q = 2 and at odd q, a shot of flat_shot runs on the columns with phases of
 # native/src/column_shot.cpp and residue_shot.cpp, which give the same records and no tableau: that is
 # replayed from the records when it is read.
-_COLUMN_QUDITS = 64
+_COLUMN_QUDITS = 1
 _COLUMN_QUDITS_ODD = 3
 
 

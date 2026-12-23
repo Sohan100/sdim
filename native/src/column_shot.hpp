@@ -23,8 +23,12 @@ struct ColumnDraw {
 // For the circuit U so far, the state is the 2n strings U^-1 Z_a U and U^-1 X_a U of 2n bits, and a phase of
 // each. With w = n / 64 words, a gate costs O(w) or O(1), a deterministic measurement O(w), and a random one
 // O(n w) at worst, in passes over the state that each apply 64 of them. The memory is n^2 / 2 bytes.
+// Up to kSmallColumns qudits every random measurement is a pass of its own, over one or two words per half.
 void column_shot(const FlatOps& ops, const std::uint8_t* live, Isa isa, bool pext, ColumnDraw draw,
                  std::vector<std::int64_t>& values, std::vector<std::uint8_t>& deterministic);
+
+// Up to this many qudits column_shot reads no liveness (`live` may be null).
+constexpr std::int64_t kSmallColumns = 128;
 
 // The same at an odd prime d < 2^31, on n entries mod d per string. A gate costs O(n) or O(1) additions mod d, a
 // deterministic measurement O(n) and a random one O(n^2) at worst, whatever d is. An entry takes 2 bits at d = 3,

@@ -2336,6 +2336,8 @@ _SMALL_ID_SCAN = 256
 # The table of sdim._native's first_gate_in for that check, wide enough for every gate id.
 _NON_CLIFFORD_SCAN = np.zeros(256, dtype=np.bool_)
 _NON_CLIFFORD_SCAN[list(_MAGIC_ONLY_GATE_IDS)] = True
+# The same table for store_has_gate, which every Program() calls: bytes pass to C++ faster than an array.
+_NON_CLIFFORD_BYTES = _NON_CLIFFORD_SCAN.tobytes()
 _GATE_ID = operator.attrgetter("gate_id")
 
 
@@ -2361,7 +2363,7 @@ def _refuse_non_clifford_gates(circuits: list, where: str) -> None:
     native = _native()
     if native is not None and type(circuits) is list and len(circuits) == 1:
         store = _open_store(circuits[0])
-        if store is not None and native.store_has_gate(store, _NON_CLIFFORD_SCAN) is False:
+        if store is not None and native.store_has_gate(store, _NON_CLIFFORD_BYTES) is False:
             store._derived["non_clifford"] = False
             return
         if store is not None and store.block_arrays() is not None and store._derived.get("non_clifford") is False:
@@ -4946,8 +4948,8 @@ class Program:
         self._dem_cache = None
         pending = None
         if tableau is None:
-            if isprime(circuit.dimension):
-                n, d = circuit.num_qudits, circuit.dimension
+            n, d = circuit.num_qudits, circuit.dimension
+            if (d == 2 and type(d) is int) or isprime(d):
                 if type(n) is int and type(d) is int and 0 <= n < _PENDING_MAX_QUDITS:
                     # ExtendedTableau(n, d) and its copy, made when one of them is first read.
                     pending = PendingIdentity(n, d)
@@ -5669,6 +5671,11 @@ class Program:
                 that refers to a measurement record that does not exist.  With
                 method="tableau", what `simulate(shots=1)` raises.
         """
+        if (method == "tableau" and dtype is np.int64 and type(shots) is int and shots == 1 and chunk_size is None
+                and bit_packed is False and reference == "tableau"):
+            row = self._one_shot_row()
+            if row is not None:
+                return row
         with self._lock, _circuit_locks(self.circuits):
             if reference != "tableau":
                 _check_reference(reference, method)
@@ -5683,8 +5690,11 @@ class Program:
                                           reference=reference)
             return sampler.take(sampler.shots)[0]
 
-    def _tableau_measurements(self, shots, chunk_size, dtype, bit_packed: bool) -> np.ndarray:
-        """sample_measurements(method="tableau"): `shots` shots of simulate(shots=1), as one array."""
+    def _tableau_measurements(self, shots, chunk_size, dtype, bit_packed: bool, *, tried: bool = False) -> np.ndarray:
+        """
+        sample_measurements(method="tableau"): `shots` shots of simulate(shots=1), as one array.  `tried`:
+        _lazy_array_shot has just returned None for this call.
+        """
         shots = operator.index(shots)
         if shots < 0:
             raise ValueError(f"Cannot sample a negative number of shots, {shots}.")
@@ -5699,7 +5709,7 @@ class Program:
             if bit_packed:
                 _check_bit_packed(dimension)
         if shots == 1 and dtype is np.int64 and not bit_packed and type(dimension) is int:
-            values = self._lazy_array_shot()    # makes simulate's checks
+            values = None if tried else self._lazy_array_shot()    # makes simulate's checks
             if values is not None:
                 return values
         else:
@@ -5723,6 +5733,27 @@ class Program:
                         for circuit in self.circuits for instruction in circuit.operations)
             out = np.empty((0, count), dtype=dtype)
         return _bit_packed_rows(out.astype(np.uint8)) if bit_packed else out
+
+    def _one_shot_row(self):
+        """
+        _tableau_measurements(1, None, np.int64, False) under the locks of `with self._lock,
+        _circuit_locks(self.circuits)`, with fewer steps before the shot.  For a program of one circuit in
+        an open store that starts from the default tableau.  None for any other, with nothing done.
+        """
+        with self._lock:
+            circuits = self.circuits
+            store = _open_store(circuits[0]) if type(circuits) is list and len(circuits) == 1 else None
+            if store is None or type(self.__dict__.get("initial_tableau")) is not PendingIdentity:
+                return None
+            # `with store`, without its two calls.
+            store.lock.acquire()
+            store.readers += 1
+            try:
+                row = self._lazy_array_shot()
+                return self._tableau_measurements(1, None, np.int64, False, tried=True) if row is None else row
+            finally:
+                store.readers -= 1
+                store.lock.release()
 
     def _flat_shot(self):
         """

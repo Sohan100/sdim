@@ -1490,7 +1490,7 @@ FlatRecords flat_column_shot(nb::object ops, nb::handle getrandbits, const std::
     if (!isa.empty() && (!isa_from_name(isa, kind) || !isa_supported(kind))) throw nb::value_error("unknown instruction set");
     if (flat.d != 2 && !(flat.d & 1)) throw nb::value_error("column shots need a prime dimension");
     if (getrandbits.is_none()) throw nb::type_error("a flat shot needs getrandbits");
-    if (flat.live.empty()) flat.live = column_liveness(flat);
+    if (flat.live.empty() && (flat.d != 2 || flat.n > kSmallColumns)) flat.live = column_liveness(flat);
     FlatRecords out{ops, &flat, {}, {}};
     out.values.reserve(static_cast<size_t>(flat.measurements));
     out.deterministic.reserve(static_cast<size_t>(flat.measurements));
@@ -1670,9 +1670,23 @@ void bind_tableau_run(nb::module_& m) {
         .def("reference", &FlatRecords::reference, "program"_a.noconvert(), "m"_a, "mx"_a, "reset"_a,
              "qudits"_a.noconvert(), "record_qudit"_a.noconvert())
         .def("results", &FlatRecords::results, "cls"_a, "fast"_a, "groups"_a, "defer"_a);
-    m.def("store_has_gate", [](nb::handle store, ConstBool gates) -> nb::object {
+    m.def("attributes_are", [](nb::handle expected) {
+        if (!PyTuple_CheckExact(expected.ptr())) throw nb::type_error("attributes_are takes a tuple");
+        for (Py_ssize_t i = 0; i < PyTuple_GET_SIZE(expected.ptr()); ++i) {
+            PyObject* entry = PyTuple_GET_ITEM(expected.ptr(), i);
+            if (!PyTuple_CheckExact(entry) || PyTuple_GET_SIZE(entry) != 3)
+                throw nb::type_error("attributes_are takes tuples (object, name, value)");
+            PyObject* found = PyObject_GetAttr(PyTuple_GET_ITEM(entry, 0), PyTuple_GET_ITEM(entry, 1));
+            if (!found) throw nb::python_error();
+            const bool same = found == PyTuple_GET_ITEM(entry, 2);
+            Py_DECREF(found);
+            if (!same) return false;
+        }
+        return true;
+    }, "expected"_a, "Whether getattr(object, name) is value for each (object, name, value) of a tuple.");
+    m.def("store_has_gate", [](nb::handle store, nb::bytes gates) -> nb::object {
         if (store_slots.rows < 0) return nb::none();
-        const int found = store_has_gate(store.ptr(), gates.data(), static_cast<I64>(gates.shape(0)));
+        const int found = store_has_gate(store.ptr(), static_cast<const bool*>(gates.data()), static_cast<I64>(gates.size()));
         return found < 0 ? nb::none() : nb::object(nb::bool_(found == 1));
     }, "store"_a, "gates"_a.noconvert(), "Whether a store has a call of one of the gates, or None where its arrays do not hold every call.");
     m.def("flat_ops", &flat_ops, "store"_a, "n"_a, "d"_a, "needed"_a);
