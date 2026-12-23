@@ -798,6 +798,96 @@ class TableauRunner:
         return outcome
 
 
+# From this many qudits on, at q = 2 and at odd q, a shot of flat_shot runs on the columns with phases of
+# native/src/column_shot.cpp and residue_shot.cpp, which give the same records and no tableau: that is
+# replayed from the records when it is read.
+_COLUMN_QUDITS = 64
+_COLUMN_QUDITS_ODD = 3
+
+
+def columns_run(n: int, d: int) -> bool:
+    """Whether flat_shot runs a shot of this size on the columns with phases."""
+    return n >= (_COLUMN_QUDITS if d == 2 else _COLUMN_QUDITS_ODD)
+
+
+def flat_operations(store, n: int, d: int, records_needed):
+    """
+    The operations of a circuit's store as sdim._native's shots read them in place (FlatOps), checked
+    once and kept with the store until something is appended or a params dict of a call is made.  None
+    where the shot has to go through `TableauRunner.compile`, which also raises the errors.
+
+    The check reads each operation once, O(G) for G operations, and makes no array per operation.
+    `records_needed` gives the records that the text of a detector needs, for a text that is not a
+    plain sum of `rec[-k]`, or None.
+    """
+    native = _backend._native()
+    kept = store._derived.get("flat_operations")
+    if kept is not None and kept.num_qudits == n and kept.dimension == d and kept.current(store):
+        return kept
+    if store.pending:
+        store._packed()
+    made = native.flat_ops(store, n, d, records_needed)
+    if made is not None:
+        store._derived["flat_operations"] = made
+    return made
+
+
+def flat_shot(store, initial, noise_on: bool, records_needed):
+    """
+    One noiseless shot from the default tableau `initial` (a PendingIdentity) on the operations of an
+    open store, without an object or an array row per operation.  Returns (LazyTableau, records), with
+    the draws, outcomes and final tableau of `TableauRunner.run`, or None, with nothing drawn, where
+    the shot has to go through `TableauRunner.compile`.
+    """
+    n, d = initial.num_qudits, initial.dimension
+    if (not _NATIVE_RUN or not JIT_ENABLED or type(n) is not int or type(d) is not int or n < 1
+            or (d == 2 and not _BIT_ROWS)):
+        return None
+    columns = columns_run(n, d)
+    if d != 2 and n > 1024 and not columns:
+        return None
+    native = _backend._native()
+    bits = stock_getrandbits(measurement_outcome)
+    if native is None or bits is None:
+        return None
+    operations = flat_operations(store, n, d, records_needed)
+    if operations is None or (noise_on and operations.noise) or not operations.measurements:
+        return None
+    if columns:
+        lazy = LazyTableau.identity(initial, None)
+        if lazy is None:
+            return None
+        lazy.records = native.flat_column_shot(operations, bits, _backend.native_isa())
+        return lazy, lazy.records
+    lazy = LazyTableau.identity(initial, native)
+    if lazy is None:
+        return None
+    return lazy, native.flat_shot(operations, lazy.shot, bits)
+
+
+def flat_reference(store, n: int, d: int, records_needed):
+    """
+    The FlatRecords of one noiseless shot from the default tableau on the operations of an open store,
+    with the draws of `TableauRunner.run` and no tableau kept, or None, with nothing drawn, where
+    flat_shot would not run it.
+    """
+    if not _NATIVE_RUN or not JIT_ENABLED or type(n) is not int or type(d) is not int or n < 1:
+        return None
+    columns = columns_run(n, d)
+    if not columns and (d != 2 or not _BIT_ROWS):
+        return None
+    native = _backend._native()
+    bits = stock_getrandbits(measurement_outcome)
+    if native is None or bits is None:
+        return None
+    operations = flat_operations(store, n, d, records_needed)
+    if operations is None or not operations.measurements:
+        return None
+    if columns:
+        return native.flat_column_shot(operations, bits, _backend.native_isa())
+    return native.flat_shot(operations, native.BitsShot(n), bits)
+
+
 _TABLEAU_ARRAYS = ("x_block", "z_block", "phase_vector", "destab_x_block", "destab_z_block", "destab_phase_vector")
 
 
@@ -817,9 +907,13 @@ class LazyTableau:
     The copy's other entries are taken when the shot starts, so later changes to the initial
     tableau do not reach it.  `of` only makes one for a tableau whose entries besides the six
     arrays are ints or bools (which a deep copy keeps), so the made tableau is the deep copy.
+
+    After a shot that left only its records, `shot` is None and `records` are those records: the
+    shot then runs again on a BitsShot or DenseShot when the tableau is read, with the recorded
+    outcomes in place of draws, and ends with the tableau of the shot that drew them.
     """
 
-    __slots__ = ("shot", "items", "num_qudits", "dimension")
+    __slots__ = ("shot", "items", "num_qudits", "dimension", "records")
 
     @classmethod
     def of(cls, initial, native):
@@ -837,6 +931,7 @@ class LazyTableau:
             return None
         lazy = object.__new__(cls)
         lazy.items = items
+        lazy.records = None
         lazy.num_qudits = initial.num_qudits
         lazy.dimension = initial.dimension
         lazy.shot = native.BitsShot(*initial._arrays())
@@ -844,7 +939,10 @@ class LazyTableau:
 
     @classmethod
     def identity(cls, initial, native):
-        """A LazyTableau for a shot from a PendingIdentity, whose deep copy is ExtendedTableau(n, d)."""
+        """
+        A LazyTableau for a shot from a PendingIdentity, whose deep copy is ExtendedTableau(n, d).
+        Without `native` it has no state yet, and the caller sets its records.
+        """
         if not plain_copies():
             return None
         if _fresh_keys() is None:
@@ -852,17 +950,23 @@ class LazyTableau:
         lazy = object.__new__(cls)
         n = lazy.num_qudits = initial.num_qudits
         lazy.dimension = initial.dimension
-        lazy.items = None
-        lazy.shot = native.BitsShot(n) if initial.dimension == 2 else native.DenseShot(n, initial.dimension)
+        lazy.items = lazy.records = lazy.shot = None
+        if native is not None:
+            lazy.shot = native.BitsShot(n) if initial.dimension == 2 else native.DenseShot(n, initial.dimension)
         return lazy
 
     def materialize(self):
         """The deep copy of the initial tableau after the shot (a new one at each call)."""
         n = self.num_qudits
+        shot = self.shot
+        if shot is None:
+            native = _backend._native()
+            shot = native.BitsShot(n) if self.dimension == 2 else native.DenseShot(n, self.dimension)
+            native.flat_replay(self.records, shot)
         arrays = dict(zip(_TABLEAU_ARRAYS, (np.empty((n, n), dtype=np.int64), np.empty((n, n), dtype=np.int64),
                                             np.empty(n, dtype=np.int64), np.empty((n, n), dtype=np.int64),
                                             np.empty((n, n), dtype=np.int64), np.empty(n, dtype=np.int64))))
-        self.shot.store(*arrays.values())
+        shot.store(*arrays.values())
         tableau = object.__new__(ExtendedTableau)
         if self.items is None:
             arrays.update(num_qudits=n, dimension=self.dimension)

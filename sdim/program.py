@@ -2395,6 +2395,9 @@ def _refuse_non_clifford_gates(circuits: list, where: str) -> None:
             # Every call has its gate id in one of the few heads. block_arrays would make a dict for each call,
             # which the forward frame sampler does not need.
             return
+        if native is not None and store is not None and native.store_has_gate(store, _NON_CLIFFORD_SCAN) is False:
+            store._derived["non_clifford"] = False
+            return
         if native is not None and store is not None and store.block_arrays() is not None and store._derived.get("non_clifford") is False:
             return
     offset = 0
@@ -3775,6 +3778,22 @@ class _ReferenceRecords:
         return self.values % dimension
 
 
+class _FlatShotRecords:
+    """The measurements of a shot of Program._flat_shot, made into the nested lists of results when they are read."""
+
+    __slots__ = ("num_qudits", "records")
+
+    def __init__(self, num_qudits: int, records):
+        self.num_qudits = num_qudits
+        self.records = records
+
+    def results(self) -> list:
+        """The program's measurement_results: per qudit, per round, the one shot's MeasurementResult."""
+        groups = [[] for _ in range(self.num_qudits)]
+        self.records.results(MeasurementResult, _fast_result_class(MeasurementResult), groups, False)
+        return groups
+
+
 class _FrameShots:
     """The records of the frame shots after the reference shot, piece by piece, for the array samplers."""
 
@@ -4192,6 +4211,9 @@ _NATIVE_FUSED_PREP = True
 # Whether _fused_reference runs the reference shot of a pending default tableau at q = 2 on a
 # LazyTableau (False: on the int64 arrays of a fresh default tableau, the same results and tableau).
 _LAZY_REFERENCE = True
+# Whether calls run a cached reference shot again before they make the model of its outcomes (see
+# _model_is_due). False makes the model at once, at every q, with the same outcomes.
+_REPLAY_REFERENCE = True
 # Whether _fused_reference has sdim._native build the detectors and their linear rows (see _store_detectors).
 _NATIVE_FRAME_DETECTORS = True
 # The first call of a packed frame sampler sets it up in one call of sdim._native (see
@@ -4385,6 +4407,8 @@ class _FrameCache:
         self.random_rows = None
         self.record_flags = None
         self.affine = None
+        # The calls so far that ran the shot again for their outcomes (see Program._replayed_reference).
+        self.replays = 0
         # (num_qudits, dimension) of the PendingIdentity the initial tableau was when the cache was
         # made, else None: a program whose initial tableau is still a PendingIdentity of that size
         # starts from the same tableau, which is not made to be compared (see matches).
@@ -4574,6 +4598,29 @@ class _FrameCache:
             frozen.operations = operations
             circuits.append(frozen)
         return circuits
+
+
+def _model_is_due(cache: _FrameCache) -> bool:
+    """
+    Whether the runs of the cached reference shot so far cost about as much as the model of its outcomes
+    (sdim._reference_affine), so that a Program pays a few times the cheaper of the two at most, however
+    often it is called. Always False at odd q, where the shot costs about as much as the model's product.
+
+    Both costs are estimates in nanoseconds from the circuit's G operations, n qudits, R records and k random
+    ones: the model runs m = k + 64 noiseless frame shots, O(G m / 64), and eliminates them,
+    O(k m (k + m) / 64) word operations, the shot takes O(G + n k). No clock is read, so the same calls take
+    the same way on every machine. The factors were fitted on circuits of 20 to 2,000 qubits. They leave out
+    that the first model of a process loads its compiled kernels, about 0.2 s.
+    """
+    n, d = cache.size
+    if d != 2:
+        return False
+    operations, records, k = cache.plan.op.shape[0], cache.plan.num_records, cache.draws
+    m = k + 64
+    words = (m + 63) >> 6
+    model = 150_000 + 26 * operations * words + k * m * (words + ((k + 63) >> 6)) // 2 + 4 * records * words * words
+    shot = 5_700 + 29 * operations + 6 * n * k // 5
+    return cache.replays * shot >= model
 
 
 def _affine_reference(cache: _FrameCache, state, reference: np.ndarray):
@@ -5291,6 +5338,14 @@ class Program:
     def _simulate(self, options: SimulationOptions, building_error_mechanism: bool):
         # Every mode refuses T and T_INV (again: the circuits may have changed since the Program was
         # built) and checks the detector record references up front, before simulating anything.
+        if (type(options) is _SIMULATION_OPTIONS and type(options.shots) is int and options.shots == 1
+                and not (options.verbose or options.show_gate or options.record_tableau or options.show_measurement)):
+            records = self._flat_shot()
+            if records is not None:
+                groups = [[] for _ in range(self.__dict__["initial_tableau"].num_qudits)]
+                flat = records.results(MeasurementResult, _fast_result_class(MeasurementResult), groups, True)
+                self.__dict__["_reference_records"] = _SingleShotResults(groups)
+                return flat
         _check_simulation(self.circuits)
         if options.shots > 1 and not options.record_tableau and not options.force_tableau:
             if not self._starts_in_basis_state():
@@ -5694,14 +5749,13 @@ class Program:
             dtype = _sample_dtype(dtype, dimension)
             if bit_packed:
                 _check_bit_packed(dimension)
-        # simulate's checks, up front.
-        _check_simulation(self.circuits)
         if shots == 1 and dtype is np.int64 and not bit_packed and type(dimension) is int:
-            values = self._lazy_array_shot()
+            values = self._lazy_array_shot()    # makes simulate's checks
             if values is not None:
-                # As the loop below: the row view reduced into an independent (1, count) array.
-                values = values[None, :]
-                return values & 1 if dimension == 2 else values % dimension
+                return values
+        else:
+            # simulate's checks, up front.
+            _check_simulation(self.circuits)
         out = None
         options = SimulationOptions(shots=1)
         single = shots == 1 and dtype is np.int64 and not bit_packed and type(dimension) is int
@@ -5721,20 +5775,58 @@ class Program:
             out = np.empty((0, count), dtype=dtype)
         return _bit_packed_rows(out.astype(np.uint8)) if bit_packed else out
 
+    def _flat_shot(self):
+        """
+        One tableau shot from the default tableau, run by sdim._native straight from the arrays that
+        hold the operations of the program's one circuit (see tableau_runner.flat_shot).  It makes the
+        checks of _check_simulation first and then the same draws, and leaves the same tableau and
+        measurement_results behind as _run_tableau, both made when they are read.
+
+        Returns:
+            sdim._native.FlatRecords | None: The records, or None where the shot does not run that way,
+                also where a check fails.  Then nothing has changed and nothing was drawn.
+        """
+        circuits = self.circuits
+        if (type(self) is not Program or self._pending_reference is not None
+                or Program.measurement_results is not _PROGRAM_RESULTS
+                or Program.stabilizer_tableau is not _PROGRAM_TABLEAU
+                or type(circuits) is not list or len(circuits) != 1 or type(circuits[0]) is not Circuit):
+            return None
+        store = _open_store(circuits[0])
+        initial = self.__dict__.get("initial_tableau")
+        if store is None or type(initial) is not PendingIdentity or _backend._native() is None:
+            return None
+        ran = _sdim_module("tableau.tableau_runner").flat_shot(store, initial, self._tableau_noise_enabled,
+                                                               _records_needed_cached)
+        if ran is None:
+            return None
+        state = self.__dict__
+        state["_stabilizer_tableau"] = None
+        state["_lazy_tableau"], records = ran
+        state["_measurement_results"] = None
+        state["_reference_records"] = _FlatShotRecords(initial.num_qudits, records)
+        return records
+
     def _lazy_array_shot(self):
         """
-        `_simulate_tableau(SimulationOptions(shots=1), array=True)` for a plain Program whose shot
-        runs as a lazy single shot (TableauRunner.lazy_shot) on a runner an earlier call compiled
-        and kept (TableauRunner.kept_runner): the same steps as _run_tableau's lazy array branch,
+        simulate's checks, then the outcomes mod q of
+        `_simulate_tableau(SimulationOptions(shots=1), array=True)` as a new array of shape (1, count),
+        for a plain Program whose shot runs from the arrays of its circuit (_flat_shot) or as a lazy
+        single shot (TableauRunner.lazy_shot) on a runner an earlier call compiled and kept
+        (TableauRunner.kept_runner): the same steps as _run_tableau's lazy array branch,
         and the same state left behind, without the options and the general loop.  For
         sample_measurements(1, method="tableau") only; call it with the program's and its circuits'
-        locks held, after _check_simulation.
+        locks held.
 
         Returns None where the shot does not run that way, and at once without sdim._native.
         Then nothing has changed but measurement_results, made empty as _run_tableau makes it
         first, and the caller runs _simulate_tableau, which does the same steps again and
         compiles as before.
         """
+        records = self._flat_shot()
+        if records is not None:
+            return records.row()
+        _check_simulation(self.circuits)
         if (type(self) is not Program or self._pending_reference is not None
                 or Program.measurement_results is not _PROGRAM_RESULTS
                 or Program.stabilizer_tableau is not _PROGRAM_TABLEAU or _backend._native() is None):
@@ -5759,7 +5851,9 @@ class Program:
             runner.run_lazy_shot(lazy, *arrays, bits=bits)
         finally:
             values = self._keep_records(runner, num_qudits, arrays, lazy.shot.count)
-        return values
+        # The row view reduced into an independent (1, count) array.
+        values = values[None, :]
+        return values & 1 if initial.dimension == 2 else values % initial.dimension
 
     def _keep_records(self, runner, num_qudits: int, arrays, count: int) -> np.ndarray:
         """Keeps the first `count` records of `arrays` as the shot's measurement_results; returns the outcomes."""
@@ -6370,9 +6464,14 @@ class Program:
                 return None
             k = measuring.shape[0]
             z_used = None
-        tableau = lazy = None
+        tableau = lazy = flat = None
         if type(initial) is PendingIdentity:
-            if d == 2 and runner._BIT_ROWS and _LAZY_REFERENCE:
+            if _LAZY_REFERENCE and runner.columns_run(n, d):
+                # The shot keeps its records only, and the tableau is made from them when it is read.
+                flat = runner.flat_shot(operations, initial, False, _records_needed_cached)
+            if flat is not None:
+                lazy = flat[0]
+            elif d == 2 and runner._BIT_ROWS and _LAZY_REFERENCE:
                 # The shot runs on the bit-packed rows of the |0...0> tableau and keeps them until the
                 # tableau is read (see _run_lazy_shot): no n x n arrays are made, reduced or packed.
                 lazy = runner.LazyTableau.identity(initial, native)
@@ -6398,8 +6497,12 @@ class Program:
         if lazy is not None:
             self.stabilizer_tableau = None
             self.__dict__["_lazy_tableau"] = lazy
-            ops, values, deterministic, slots, qudit_of, reference = lazy.shot.run_reference(
-                program, runner._BIT_CODES, k, arrays[5], out[8], draw, bits)
+            if flat is not None:
+                ops, values, deterministic, slots, qudit_of, reference = flat[1].reference(
+                    program, *runner._MEASUREMENTS, arrays[5], out[8])
+            else:
+                ops, values, deterministic, slots, qudit_of, reference = lazy.shot.run_reference(
+                    program, runner._BIT_CODES, k, arrays[5], out[8], draw, bits)
         else:
             self.stabilizer_tableau = tableau
             fast_d, order, phase_order = tableau._fast_params()
@@ -6496,9 +6599,10 @@ class Program:
         What _frame_shots returns, from a cache that matches the program: the reference shot's
         draws are replayed and the shot itself is left pending (see _FrameCache).  Measurements
         sampled from a state of `random` other than the cached shot's need that shot's outcomes:
-        they come from the model of the outcomes as a function of the draws (see
-        sdim._reference_affine), which the first such call makes and checks against the cached
-        shot; where there is no model, the shot runs as in _frame_shots.
+        they come from a run of the shot for its records only (see _replayed_reference), or from
+        the model of the outcomes as a function of the draws (see sdim._reference_affine), which the
+        first call that needs it makes and checks against the cached shot; where there is neither,
+        the shot runs as in _frame_shots.
         """
         key = cache.state_key
         if key is False and _MT_READER is None:
@@ -6517,14 +6621,25 @@ class Program:
             state = cache.state_before
         else:
             state = random.getstate()
-        if not (detectors or same) and cache.affine is None:
-            cache.affine = _affine_reference(cache, cache.state_before, cache.reference)
+        replayed = None
+        if not (detectors or same or cache.affine):
+            # A model that could not be made is False: such a cache runs the shot again at every call.
+            if cache.affine is not None or not _model_is_due(cache):
+                replayed = self._replayed_reference(cache)
+            if replayed is None and cache.affine is None:
+                cache.affine = _affine_reference(cache, cache.state_before, cache.reference)
+                if not cache.affine:
+                    replayed = self._replayed_reference(cache)
         if detectors or same:
             _choice_draws(random, int(cache.size[1]), cache.draws)
             self._pending_reference = _PendingReference(cache, state, True, True)
             # The earlier shot's results and tableau are no longer the program's: free them.
             self._measurement_results = self._stabilizer_tableau = None
             reference = cache.reference if same else None
+        elif replayed is not None:
+            self._pending_reference = _PendingReference(cache, state, True, True)
+            self._measurement_results = self._stabilizer_tableau = None
+            reference = replayed
         elif cache.affine:
             # The outcomes of the shot's draws from its model (see sdim._reference_affine): the
             # same draws as above, and the shot itself left pending.
@@ -6555,6 +6670,23 @@ class Program:
         if cache.stream_noise is None:
             cache.stream_noise = stream.noise
         return _FrameShots(stream, reference), cache.detector_info
+
+    def _replayed_reference(self, cache: _FrameCache):
+        """
+        The outcomes mod q of the cached reference shot for the draws that `random` makes next, by
+        plan record, from a noiseless shot that keeps no tableau (tableau_runner.flat_reference).
+        None, with nothing drawn, where that shot does not run.
+        """
+        if not _REPLAY_REFERENCE or cache.pending_size is None or len(self.circuits) != 1:
+            return None
+        store = _open_store(self.circuits[0])
+        if store is None:
+            return None
+        records = _sdim_module("tableau.tableau_runner").flat_reference(store, *cache.size, _records_needed_cached)
+        if records is None:
+            return None
+        cache.replays += 1      # racing threads may miscount, which only moves the change to the model
+        return records.row()[0]
 
     def _tableau_shots(self, shots: int) -> tuple:
         """

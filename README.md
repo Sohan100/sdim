@@ -228,3 +228,6 @@ A task's id (its `strong_id`) hashes its detector error model, its decoder and t
 
 <a id="3a">[6]
 </a>Extended gcd and Hermite normal form algorithms via lattice basis reduction, G. Havas, B.S. Majewski, K.R. Matthews, Experimental Mathematics, Vol 7 (1998) 125-136
+
+<a id="4a">[7]
+</a>Nasrallah and Kholodov, arXiv 2612.28715. The tableau shots of large qubit circuits keep a sign per qudit operator and apply measurements in a row in one pass, two ideas of this paper.

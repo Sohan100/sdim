@@ -1056,6 +1056,38 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
 - `DetectorErrorModel.sample`, `CompiledDemSampler` and `sdim.magic.MagicSampler` draw a model at q = 2 with one or two different fault probabilities about 2 times faster with AVX-512 and 2.5 to 3 times faster with AVX2. A circuit of 100 copies of a pair of cancelling SPP gates takes 0.09 and 0.11 us per shot on one core of a Xeon at 2.1 GHz (0.19 and 0.34 before). Other models at q = 2 gain a few percent. The rows of a seed do not change
 - `sdim.magic.analyze`, `model`, `to_dem` and `compile_sampler` read the circuit and do most of the later work in C++ when the extension is there. `compile_sampler` is 3.3 to 11 times faster at q = 2 on 47 circuits with 147 to 56366 characters of Stim text (0.14 ms instead of 1.4 ms for a small CCZ circuit, 6.0 ms instead of 20 ms for a distance 7 surface code with T gates over 10 rounds, on a Xeon at 2.1 GHz). The models and the seeded shots are the same
 - The first call of `sdim.magic.analyze`, `model`, `to_dem` or `compile_sampler` in a process no longer loads numba at odd q with the C++ extension. The first `analyze` of a small circuit at q = 3 takes about 8 ms instead of 157 ms on a Xeon at 2.1 GHz
+- With the C++ extension, one noiseless tableau shot of a qubit circuit with 64 or more qubits keeps
+  the sign of each qudit operator and applies up to 64 random measurements in one pass over the state,
+  two ideas of Nasrallah and Kholodov (arXiv 2612.28715). The state is never transposed. It holds for
+  `Program.sample_measurements(1, method="tableau")` and `Program.simulate(shots=1)`. A shot of 20
+  random layers and a measurement of every qubit takes 2.3 ms at 1,000 qubits instead of 111 ms. The
+  records and flags for a seed are unchanged. `stabilizer_tableau` is the same too, and is now made by
+  a second run with the recorded outcomes when it is first read, so that read costs one shot of the
+  old kind. `benchmarks/bench_tableau_large.py` compares the shot with Stim.
+  From 4,096 qubits on, a pass of collapses finds the operators it changes from a list per qubit, so shallow
+  circuits don't look at the others.
+- The same shots on three or more qudits of an odd prime dimension keep only the X exponents of each
+  qudit operator and its phase, with 2 bits per entry at q = 3, 2 bytes below 2^15 and 4 above. One
+  shot of a surface-code circuit at q = 3 is 10 to 18 times faster than before at d = 11 and 50 to 95 times
+  at d = 21.
+  Records, flags and `stabilizer_tableau` for a seed are unchanged.
+- The frame samplers run their noiseless reference shot the same way. At q = 3 the first
+  `sample_measurements(1)` of a new d = 21 surface-code circuit takes 13 ms instead of 208 ms. Later
+  calls that need other reference outcomes run that shot again instead of building a linear model of it
+  first, at odd q always, and at q = 2 until those runs have cost about as much as the model, or always
+  where the circuit is too large for one. The second such call takes 4.6 ms instead of 220 ms at q = 3, and
+  at q = 2 it no longer waits for a numba compile. There a Program called some dozens of times can take
+  about a fifth longer in all than with the model from the second call on. One of the first calls of
+  `sample_measurements(1)` can load numba to make the model, which takes about 190 ms. Samples, records and
+  tableaus for a seed are unchanged.
+- The first tableau shot of a circuit no longer makes an array row or a list entry per operation.
+  `Program.sample_measurements(1, method="tableau")` and `Program.simulate(shots=1)` check the
+  circuit's own arrays once and run on them in place, and `measurement_results` and
+  `stabilizer_tableau` are made when they are read. A new noiseless d = 21 surface-code circuit at
+  q = 2 takes 3 ms instead of 10 ms, and a d = 5 circuit with 1,000 rounds 2.9 ms instead of
+  18 ms. Outcomes, `deterministic` flags, tableaus and the state of `random` for a seed are those of
+  2.0.0. Circuits with noise that is on, MUL or feedback gates, and circuits whose `operations`
+  were read, run as before.
 - `sdim.magic` merges T gates about one axis faster, and the gain grows with the circuit. On a qudit checked 512 times, with a pair of T gates that cancel in every check, building the model takes about 110 ms at q = 2 (250 ms before) and 115 ms at q = 3 (340 ms before). A mirror of 400 nested T gates takes 150 ms at q = 2 (740 ms before). With 64 checks it takes 6 ms (8 ms before). Results do not change
 
 - With the C++ extension, `XdemModel.from_file` and `read_xdem` read a file natively and make its axes and lines when they are first looked at, `to_text` writes them natively, and one shot with an int seed, the law of a list of lines and `num_rotating` of a model that was just read take one native call. Files, returned objects, error texts and seeded rows are the same as before. On a 4-core AVX-512 machine, on one core, for a 291-byte file, a 456 kB cultivation circuit of distance 5 and a 10 MB surface code of distance 11: a read takes 0.005, 1.0 and 16 ms instead of 0.013, 7.7 and 269 ms; a write takes 0.009, 3.9 and 158 ms instead of 0.013, 18 and 429 ms; a read and one shot take 0.008, 1.1 and 19 ms instead of 0.068, 23 and 413 ms; a read and one law take 0.008, 1.0 and 16 ms instead of 0.022, 9.8 and 290 ms

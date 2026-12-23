@@ -1157,6 +1157,16 @@ NB_MODULE(_native, m) {
        "The kernel (\"scalar\", \"avx2\" or \"avx512\") that chain_walk runs for `isa` on an x86-64 CPU with these "
        "CPUID words and XCR0, on any machine. For tests.");
 
+    m.def("x86_fast_pext_from_cpuid", [](uint32_t max_leaf, uint32_t leaf1_eax, uint32_t leaf7_ebx, uint32_t max_ext_leaf,
+                                         uint32_t ext1_ecx, bool amd) {
+        sdim_native::X86Words w;
+        w.max_leaf = max_leaf, w.leaf1_eax = leaf1_eax, w.leaf7_ebx = leaf7_ebx, w.max_ext_leaf = max_ext_leaf;
+        w.ext1_ecx = ext1_ecx, w.amd = amd;
+        return sdim_native::x86_fast_pext(w);
+    }, "max_leaf"_a, "leaf1_eax"_a, "leaf7_ebx"_a, "max_ext_leaf"_a, "ext1_ecx"_a, "amd"_a,
+       "Whether kernels use PEXT and PDEP on a CPU with these CPUID words, on any machine. For tests.");
+    m.def("has_fast_pext", &sdim_native::has_fast_pext, "Whether they do on this CPU.");
+
     m.def("axpy_mod", [](Int64Vector y, ConstInt64Vector x, int64_t c, int64_t q, const std::string& isa) {
         if (q < 2 || q >= (int64_t{1} << 31)) {
             throw nb::value_error("q must be in 2 .. 2**31 - 1");
