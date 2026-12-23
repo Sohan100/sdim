@@ -2,7 +2,7 @@
 
 Part of the [sdim documentation](../README.md).
 
-This page has the theory and the random streams of a sampler that draws noise events directly. `sdim/_poisson_rates.py` holds the rates, `sdim/_poisson_tables.py` the tables and `sdim/_poisson_plan.py` every constant of the rules. `tests/_poisson_reference.py` is the whole sampler in plain Python. The DEM samplers draw from it with `SDIM_DEM_EVENTS=1` (`sdim/_dem_event_sampler.py`). Without the switch their seeded output is what it was.
+This page has the theory and the random streams of a sampler that draws noise events directly. `sdim/_poisson_rates.py` holds the rates, `sdim/_poisson_tables.py` the tables and `sdim/_poisson_plan.py` every constant of the rules. `tests/_poisson_reference.py` is the whole sampler in plain Python. The DEM samplers draw from it with `SDIM_DEM_EVENTS=1` (`sdim/_dem_event_sampler.py`). Without the switch their seeded output is what it was. The option is experimental, and its seeded rows can change in any release.
 
 Today's samplers ask of every mechanism in which shots it fires. The event sampler takes a block of many mechanisms and a tile of many shots together. It draws how many events fall into the block and tile, and then the mechanism and the shot of each event. The cost follows the number of events. It does not depend on q, or on how many different probabilities the model has.
 
