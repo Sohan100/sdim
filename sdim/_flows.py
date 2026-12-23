@@ -52,6 +52,9 @@ class Flow:
                 raise ValueError(f"a flow is written 'input -> output + rec[0]', not {text!r}")
             output_text, *terms = right.split("+") if not right.strip().startswith("+") else right.strip()[1:].split("+")
             input, output, records = left.strip(), output_text.strip(), {}
+            # "Z0 -> rec[0]" is the identity output, as Stim writes it.
+            if output.rpartition("*")[2].startswith("rec["):
+                output, terms = "I", [output, *terms]
             for term in terms:
                 term = term.strip()
                 coefficient, star, record = term.rpartition("*")
