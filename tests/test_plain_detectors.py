@@ -9,7 +9,7 @@ import random
 import numpy as np
 import pytest
 
-from sdim import Circuit, Program, _backend, program
+from sdim import Circuit, Program, program
 
 
 def _native():
@@ -145,7 +145,7 @@ def test_native_linear_targets_are_the_numba_kernel(q):
         for dtype in (np.uint8, np.uint16, np.uint32, np.int32, np.int64):
             want = np.zeros((shots, targets + 2), dtype)
             program._linear_targets(records, *linear, q, np.empty(program._DETECTOR_TILE, np.int64), want)
-            for isa in _backend.native_supported_isas():
+            for isa in native.supported_isas():    # the module's own list: SDIM_NO_NATIVE empties _backend's
                 got = np.zeros_like(want)
                 native.frame_linear_targets(records, *linear, q, got, isa)
                 np.testing.assert_array_equal(got, want, err_msg=isa)
