@@ -1162,6 +1162,8 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
 
 ### Fixed
 
+- `from_stim` refused noise such as `PAULI_CHANNEL_1(0.1, 0.4, 0.5) 0`, whose probabilities add up to 1 only
+  up to a rounding. It takes the rounding off the largest one now.
 - Shepherd's `union_find.decode_shots_sparse` reduces unsigned 64-bit detector values modulo the
   qudit dimension before converting to signed integers. Values above `2**63 - 1` could previously
   give incorrect predictions at odd dimensions.

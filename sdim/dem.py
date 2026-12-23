@@ -1048,7 +1048,7 @@ def _table_rows(table: PauliTable) -> np.ndarray:
 
 def _has_mixed_table(mechs) -> bool:
     """Whether a mechanism has a table with `*`."""
-    return type(mechs) is not ModelStore and any(type(m.table) is _MixedPauliTable for m in mechs)
+    return type(mechs) is not _ModelStore and any(type(m.table) is _MixedPauliTable for m in mechs)
 
 
 @dataclass

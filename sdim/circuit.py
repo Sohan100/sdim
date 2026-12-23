@@ -2464,7 +2464,7 @@ class Circuit:
         elif primary_name == SWEEP:
             if not gatedata._SWEEP_VALUES:
                 raise ValueError(f"Gate {gate_name_upper} not found")
-            self._check_sweep(kwargs)
+            self._check_sweep(has_control, has_target, kwargs)
         elif primary_name in _SKIPPED_ANNOTATIONS:
             self._check_annotation(primary_name, has_control, has_target, kwargs)
 
@@ -2596,10 +2596,10 @@ class Circuit:
                              f"add_gate('{primary_name}', 'X0*Y1*Z2') or add_gate('{primary_name}', pauli='X0*Y1*Z2').")
         kwargs["pauli"] = parse_pauli_product(kwargs["pauli"], self.dimension, self.num_qudits).text
 
-    def _check_sweep(self, kwargs: dict) -> None:
+    def _check_sweep(self, has_control: bool, has_target: bool, kwargs: dict) -> None:
         """The checks of SWEEP: "index" counts the sweep values from 0, and "pauli" is one of FEEDBACK's."""
         from ._sweep import MAX_SWEEP
-        if set(kwargs) != _GATE_PARAMS[SWEEP]:
+        if not has_control or has_target or set(kwargs) != _GATE_PARAMS[SWEEP]:
             raise ValueError("SWEEP takes the index of its sweep value and its Pauli: "
                              "add_gate('SWEEP', qudit, index=0, pauli='X').")
         index, pauli = kwargs["index"], kwargs["pauli"]

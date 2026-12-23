@@ -868,6 +868,7 @@ class _Reader:
             if sum(cases) > 1 + 1e-12:
                 self.fail(line_no, f"{name} probabilities sum to {sum(cases)}, more than 1")
             table = {k: v for k, v in zip(("X,I", "X,X", "X,XZ", "X,Z"), cases) if v}
+            _take_rounding(table)
             for q in [self.qubit(t, line_no) for t in targets]:
                 self.herald(q, table)
             return
@@ -902,6 +903,7 @@ class _Reader:
             if sum(args) > 1 + 1e-12:
                 self.fail(line_no, f"PAULI_CHANNEL_1 probabilities sum to {sum(args)}, more than 1")
             table = {k: v for k, v in zip(("X", "XZ", "Z"), args) if v}
+            _take_rounding(table)
             qs = [self.qubit(t, line_no) for t in targets]
             if table:
                 for q in qs:
@@ -915,6 +917,7 @@ class _Reader:
             if sum(args) > 1 + 1e-12:
                 self.fail(line_no, f"PAULI_CHANNEL_2 probabilities sum to {sum(args)}, more than 1")
             table = {k: v for k, v in zip(keys, args) if v}
+            _take_rounding(table)
             pairs = self.pairs(targets, line_no, name)
             if table:
                 for a, b in pairs:
@@ -1434,7 +1437,7 @@ def to_stim(circuit: Circuit, info: StimInfo | None = None) -> str:
     written = None if tags is not None or has_parts(circuit) else _to_stim_native(circuit, info)
     if written is None:
         written = _to_stim_python(circuit, info, tags)
-    elif info is not None:
+    if info is not None:
         _warn_without_coords(("\n" + written).count("\nDETECTOR"), info.detector_coords)
     ancilla = _ancilla.ancilla_of(circuit)
     if ancilla is not None:
@@ -1457,7 +1460,6 @@ def _to_stim_python(circuit: Circuit, info: StimInfo | None, tags: list | None =
         for qubit in sorted(info.qubit_coords):
             lines.append(f"QUBIT_COORDS({_coords_text(info.qubit_coords[qubit])}) {qubit}")
     det_coords = list(info.detector_coords) if info is not None else []
-    _warn_without_coords(len(dets), det_coords)
     records = 0
     det_i = 0
     line_tags = [None] * len(lines)
