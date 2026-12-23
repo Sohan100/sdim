@@ -235,8 +235,11 @@ class _Kinds:
         return self.factor(self.params(head, value))
 
     def factor(self, params: dict) -> tuple:
-        a = int(params["a"]) % self.q
-        return a, pow(a, -1, self.q)
+        try:
+            a = int(params.get("a", params.get("scalar"))) % self.q
+            return a, pow(a, -1, self.q)
+        except (ValueError, TypeError, AttributeError, OverflowError) as error:
+            raise _Unusual from error       # as in noise
 
 
 class ForwardPlan:

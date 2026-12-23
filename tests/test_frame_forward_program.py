@@ -12,6 +12,9 @@ from .test_frame_draws import DIMENSIONS, random_circuit
 from .test_frame_forward import surface_like
 
 from sdim import Circuit, Program
+from sdim._frame_forward import plan_of
+from sdim.circuit import _GATE_PARAMS
+from sdim.gatedata import GateData
 from sdim.tableau.tableau_prime import ExtendedTableau
 
 
@@ -383,3 +386,81 @@ def test_rows_from_a_table_for_every_size_and_chunk(q, sizes):
             parts = list(Program(circuit).iter_detectors(shots, chunk_size=chunk, **options))
             for k in range(2):
                 assert (np.concatenate([part[k] for part in parts]) == whole[k]).all()
+
+
+# Each way to write the parameters of a gate, the plainest first. The ways of one list mean the same.
+WAYS = {
+    "N1": [[dict(noise_channel="d", prob=0.01), {}, dict(prob=0.01), dict(channel="d"), dict(pauli_probs=None)],
+           [dict(noise_channel="f", prob=0.3), dict(channel="f", prob=0.3)],
+           [dict(noise_channel="p", prob=0.3), dict(channel="p", prob=0.3)],
+           [dict(pauli_probs={(1, 0): 0.2, (0, 1): 0.3}), dict(pauli_probs={"X": 0.2, "Z": 0.3})]],
+    "N2": [[dict(prob=0.01), {}, dict(prob_dist=None), dict(pauli_probs=None)],
+           [dict(prob_dist=[0.5, *[0] * 26, 0.5, *[0] * 53])],
+           [dict(pauli_probs={(1, 0, 0, 1): 0.4}), dict(pauli_probs={"X,Z": 0.4})]],
+    "MUL": [[dict(a=2), dict(scalar=2), dict(a=2, scalar=1), dict(a="2"), dict(scalar=np.int64(-1)), dict(scalar=5)]],
+    "DETECTOR": [[dict(expr="rec[-1] - rec[-2]")], [dict(expr="0"), {}]],
+    "LOGICAL_OBSERVABLE": [[dict(expr="rec[-1] - rec[-2]")], [dict(expr="0"), {}]],
+}
+
+
+def one_gate(name, params, arg_count, as_list, noise=True):
+    """A circuit at q = 3 with the gate among gates that let its action and its noise through to the records."""
+    circuit = Circuit(2, 3)
+    for k in (0, 1):
+        circuit.add_gate("X", k)
+        circuit.add_gate("M", k)
+        if noise:
+            circuit.add_gate("N1", k, noise_channel="d", prob=0.2)
+    circuit.add_gate(name, *range(arg_count), **params)
+    for name_ in ("M", "M_X"):
+        for k in (0, 1):
+            circuit.add_gate(name_, k)
+            circuit.add_gate("DETECTOR", expr="rec[-1] - rec[-3]")
+    if as_list:
+        assert circuit.operations       # which turns the arrays of the circuit into a list
+    return circuit
+
+
+def samples(circuit):
+    seeded(5)
+    det, obs = Program(circuit).sample_detectors(300)
+    seeded(5)
+    return det.tolist(), obs.tolist(), Program(circuit).sample_measurements(300).tolist()
+
+
+@pytest.mark.parametrize("as_list", (False, True))
+def test_every_name_of_a_gate_and_of_a_parameter(as_list, monkeypatch):
+    gates = GateData(3)
+    read = {name: gate for name, gate in gates.gateMap.items() if gate.gate_id <= 22}
+    assert set(WAYS) == set(read) & (set(_GATE_PARAMS) | {name for name, gate in read.items() if gate.defaults})
+    for name in set(WAYS) & set(_GATE_PARAMS):
+        assert {key for ways in WAYS[name] for way in ways for key in way} >= _GATE_PARAMS[name]
+    for name, gate in read.items():
+        names = [name, *(alias for alias, primary in gates.aliasMap.items() if primary == name)]
+        for ways in WAYS.get(name, [[{}]]):
+            expected = None
+            for written, way in [(name, way) for way in ways] + [(alias, ways[0]) for alias in names[1:]]:
+                assert plan_of([one_gate(written, way, gate.arg_count, as_list)], 2, 3) is not None, (written, way)
+                found = samples(one_gate(written, way, gate.arg_count, as_list))
+                expected = expected or found
+                assert found == expected, (written, way)
+        if name not in ("N1", "N2"):
+            # Without noise the detectors have no random part, and the default sampler gives the same.
+            quiet = [one_gate(written, way, gate.arg_count, as_list, False) for written in names for way in WAYS.get(name, [[{}]])[0]]
+            with monkeypatch.context() as patch:
+                rows = [Program(circuit).sample_measurements(5)[:, :2].tolist() for circuit in quiet]
+                patch.delenv("SDIM_FRAME_EVENTS")
+                assert rows == [Program(circuit).sample_measurements(5)[:, :2].tolist() for circuit in quiet]
+
+
+@pytest.mark.parametrize("params", (None, {}, {"a": None}, {"a": 3}, {"a": "x"}, {"a": float("inf")}, {"a": None, "scalar": 2}))
+def test_a_scalar_changed_by_hand_gets_the_message_of_the_default_sampler(params, monkeypatch):
+    messages = []
+    for switch in ("1", "0"):
+        monkeypatch.setenv("SDIM_FRAME_EVENTS", switch)
+        circuit = one_gate("MUL", dict(a=2), 1, True)
+        circuit.operations[6].params = params
+        with pytest.raises((ValueError, OverflowError)) as error:
+            Program(circuit).sample_measurements(4)
+        messages.append(str(error.value))
+    assert messages[0] == messages[1]
