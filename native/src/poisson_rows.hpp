@@ -109,4 +109,7 @@ void bind_poisson_rows(nanobind::module_& m);
 // Adds poisson_plan, the arrays of a plan from the mechanisms of a model (poisson_build.cpp).
 void bind_poisson_build(nanobind::module_& m);
 
+// Adds the class FiredRows, the lists of fired mechanisms (poisson_fired.cpp).
+void bind_poisson_fired(nanobind::module_& m);
+
 }  // namespace sdim_native

@@ -368,7 +368,8 @@ class EventStream:
         self._next = 0
         # The last tile drawn, when a call ended inside it.
         self._kept = (-1, None)
-        self._lock = threading.Lock()
+        # Taken again by `sample` within `sample_fired`.
+        self._lock = threading.RLock()
         q = self.plan.dimension
         self._nprime = (-pow(q, -1, 1 << 32)) % (1 << 32) if q % 2 and q > 1 else 0
         self._stride = rules.row_bytes(self.plan.width, 2) if q == 2 else self.plan.width
@@ -502,6 +503,20 @@ class EventStream:
             self._share(task, n_tiles, _BYTE_NS * size * bytes_, threads)
             self._next = stop
         return det, obs
+
+    def sample_fired(self, shots: int, lists, dtype=np.int64, bit_packed: bool = False, threads: int | None = None) -> tuple:
+        """
+        `sample`, and the mechanisms that fired in these shots as a `FiredMechanisms`. The rows are those of `sample`.
+
+        Args:
+            shots (int): The number of shots.
+            lists (sdim._poisson_fired.FiredLists): What the lists need, made from the same model.
+            dtype, bit_packed, threads: As for `sample`.
+        """
+        with self._lock:
+            first = self._next
+            det, obs = self.sample(shots, dtype, bit_packed, threads)
+        return det, obs, lists.draw(self, first, shots, threads)
 
     def _split(self, rows, columns, dtype, bit_packed: bool) -> tuple:
         if self.plan.dimension == 2:

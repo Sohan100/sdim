@@ -7,6 +7,9 @@ from fractions import Fraction
 import numpy as np
 import pytest
 
+from sdim._backend import _native, _without_native, native_supported_isas
+from sdim._poisson_fired import FiredLists
+from sdim._poisson_kernel import EventStream
 from sdim._poisson_rates import FIXED, LINE, ONCE, RATE_BITS, subgroup_rate
 from sdim.dem import DetectorErrorModel, ErrorMechanism, PauliTable
 
@@ -195,3 +198,29 @@ def test_the_reference_lists_add_up_to_the_rows(q):
         lists = fired.lists(dem, 7, 40, first=1000)
         assert sum(map(len, lists)) > 40
         assert replayed(dem, lists) == reference.rows(dem, 7, 40, first=1000)
+
+
+def streams(dem, seed):
+    """Pairs of a stream and its lists: numba's, and the native ones with every instruction set of this CPU."""
+    with _without_native():
+        out = [EventStream(dem, seed)]
+    out += [EventStream(dem, seed, isa=isa) for isa in native_supported_isas()]
+    return [(stream, FiredLists(dem, stream.plan)) for stream in out]
+
+
+def lists_of(made):
+    """The lists of a FiredMechanisms in the form of the reference."""
+    offsets, index, at, numbers = (a.tolist() for a in made)
+    assert offsets[0] == at[0] == 0 and offsets[-1] == len(index) and at[-1] == len(numbers)
+    return [[(index[e], tuple(numbers[at[e]:at[e + 1]])) for e in range(lo, hi)] for lo, hi in zip(offsets, offsets[1:])]
+
+
+@pytest.mark.parametrize("q", [2, 3, 5, 6, 7, 65537, 2147483629])
+def test_the_kernels_give_the_lists_of_the_reference(q):
+    models = [small_model(q)] + ([] if q == 6 else [mixed_model(q), random_model(q, 3), random_model(q, 8, n_mech=90)])
+    for dem in models:
+        expected = fired.lists(dem, 9, 1100)
+        for stream, lists in streams(dem, 9):
+            _, _, made = stream.sample_fired(1100, lists)
+            assert all(a.dtype == np.int64 for a in made)
+            assert lists_of(made) == expected
