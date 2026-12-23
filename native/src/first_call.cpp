@@ -171,15 +171,11 @@ nb::object store_block_arrays(nb::list blocks, Py_ssize_t count) {
     nb::object params = store_columns(blocks, count, ends, gate_ids, kinds, qudits, targets, false);
     if (params.is_none()) return params;
     const int64_t size = ends.empty() ? 0 : ends.back();
-    nb::object ends_list = nb::steal(PyList_New(count));
-    if (!ends_list.is_valid()) throw nb::python_error();
-    for (Py_ssize_t b = 0; b < count; ++b) {
-        PyObject* e = PyLong_FromLongLong(ends[static_cast<size_t>(b)]);
-        if (e == nullptr) throw nb::python_error();
-        PyList_SET_ITEM(ends_list.ptr(), b, e);
-    }
-    return nb::make_tuple(ints(std::move(ends)), ints(std::move(gate_ids)), ints(std::move(kinds)), params,
-                          nb::int_(size), ints(std::move(qudits)), ints(std::move(targets)), ends_list);
+    const nb::object ends_array = ints(std::move(ends));
+    nb::object ends_view = nb::steal(PyMemoryView_FromObject(ends_array.ptr()));
+    if (!ends_view.is_valid()) throw nb::python_error();
+    return nb::make_tuple(ends_array, ints(std::move(gate_ids)), ints(std::move(kinds)), params,
+                          nb::int_(size), ints(std::move(qudits)), ints(std::move(targets)), ends_view);
 }
 
 using ConstInt64Vector = nb::ndarray<const int64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu>;

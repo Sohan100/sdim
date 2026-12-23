@@ -5,7 +5,7 @@ takes 32 bytes for a call and 16 for each of its operations, so 48 for a gate ad
 
 **Recommendation.** Use an 8-byte row with int32 operands (layout D), but not before the readers have settled. It takes a
 single gate from 48 to 12 or 16 bytes, and a Pauli string through 690,000 new gates from about 3 ms to 1.1 ms. It gains
-almost nothing for `from_stim`, the frame plan or the error model. Two small changes to the readers come first (last section).
+almost nothing for `from_stim`, the frame plan or the error model. A small change to a reader comes first (last section).
 
 ## The layouts
 
@@ -77,7 +77,7 @@ per row. "Calls" is the circuit as `from_stim` makes it, with many qudits in a c
 - Python files: `circuit.py` (about 50 lines, the store without the extension included), `program.py` (the snapshot in the frame
   samplers' cache), `_folded_reference.py` and `_loop_text.py`. Tests that look at `rows` change too.
 - Everything else reads `block_arrays()`, and that view can stay. Making its arrays from D took 5.5 to 6.5 ms for the string
-  case in the prototype. `block_arrays()` takes 28 to 35 ms there today and copies the same arrays, so I expect no loss.
+  case in the prototype. `block_arrays()` takes 13 to 15 ms there and fills the same arrays, so I expect no loss.
 - The C++ readers cannot keep `StoreRow` over the new arrays without a copy. A cursor that gives gate, kind, param and the
   operands of the next row would let them change one at a time, on today's layout first.
 
@@ -108,11 +108,13 @@ The right column is an estimate from the prototype, not a measurement in the lib
 ## Order of work
 
 1. Prefetch in the reader of the Pauli strings. In the prototype this brought A to 1.8 to 1.9 ms. No layout changes.
-2. `block_arrays()` makes a Python list of all `ends`, which only a few lookups by position use. It takes 7 of the 28 to 35 ms
-   and 25 MB for the string case. Make it when one of them asks.
+2. Done: `block_arrays()` no longer makes a Python list of all `ends`, does not set its new arrays to zero first and
+   fills the list of params in one pass. It takes 13 to 15 ms for the string case, before 31 to 36. About half of the rest is
+   the kernel handing out 27 MB of new memory. Views of `qudits` and `targets` in place of copies would save an
+   estimated 3 ms, but then the readers and the store would share arrays that the store changes.
 3. The cursor for the C++ readers, on today's layout, once the branches that add readers are merged.
 4. Layout D behind the cursor, in C++ and in the store without the extension, with the tests of the store, joins and loops in
    both and the failing-allocation runs again.
 
-Steps 1 and 2 are small and need no decision on the layout. Steps 3 and 4 touch the files named above and pay off for readers of
-long flat circuits and for memory. If those don't matter for the next release, stop after step 2.
+Step 1 is small and needs no decision on the layout. Steps 3 and 4 touch the files named above and pay off for readers of
+long flat circuits and for memory. If those don't matter for the next release, stop after step 1.

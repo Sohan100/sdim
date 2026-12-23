@@ -689,7 +689,7 @@ def test_store_block_arrays_holds_its_blocks_while_len_runs():
         _native.store_block_arrays(blocks, 3)
     blocks.extend([((0,), (), 5, 1, {}), ((1,), (), 5, 1, {}), ((2,), (), 5, 1, {})])
     out = _native.store_block_arrays(blocks, 3)
-    assert out[0].tolist() == [1, 2, 3] and out[5].tolist() == [0, 1, 2] and out[7] == [1, 2, 3]
+    assert out[0].tolist() == [1, 2, 3] and out[5].tolist() == [0, 1, 2] and out[7].tolist() == [1, 2, 3]
 
 
 def test_fresh_tableau_holds_what_it_reads_from_the_state_while_a_key_eq_runs():

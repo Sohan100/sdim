@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cstring>
 #include <limits>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -975,15 +976,25 @@ nb::object store_params_list(nb::handle store, std::int64_t count, bool sums) {
     StoreView view;
     if (!view.read(store.ptr())) throw nb::python_error();
     if (count < 0 || count > view.count) throw nb::index_error("row out of range");
-    nb::object out = nb::steal(PyList_New(0));
+    // First the rows without parameters, and None in the place of the others, as making a dict can run other code.
+    PyObject* plain = empty_params != nullptr ? empty_params : Py_None;
+    nb::object out = nb::steal(PyList_New(count));
     if (!out.is_valid()) throw nb::python_error();
+    std::int64_t others = 0;
     for (std::int64_t b = 0; b < count; ++b) {
+        const bool set = view.rows[b].param == kNoParams && view.rows[b].gate != kLoopGate;
+        others += !set || empty_params == nullptr;
+        PyList_SET_ITEM(out.ptr(), b, Py_NewRef(set ? plain : Py_None));
+    }
+    for (std::int64_t b = 0; others && b < count; ++b) {
+        if (empty_params != nullptr && b < view.count && view.rows[b].param == kNoParams && view.rows[b].gate != kLoopGate) continue;
         // Without the sums, None for a detector or observable held as numbers, and for a loop.
         const bool left_out = !sums && b < view.count
                               && (view.rows[b].gate == kLoopGate
                                   || (view.rows[b].param <= -2 && (view.rows[b].gate == 19 || view.rows[b].gate == 20)));
-        nb::object p = left_out ? nb::none() : pass_params(store.ptr(), view, b);
-        if (PyList_Append(out.ptr(), p.ptr()) < 0) throw nb::python_error();
+        if (left_out) continue;
+        nb::object p = pass_params(store.ptr(), view, b);
+        if (PyList_SetItem(out.ptr(), b, p.release().ptr()) < 0) throw nb::python_error();
     }
     return out;
 }
@@ -1077,20 +1088,47 @@ nb::object flat_columns(nb::handle store, std::vector<int64_t>& ends, std::vecto
 
 namespace {
 
+// An int64 array whose values are not set yet.
+struct NewInts {
+    explicit NewInts(std::int64_t n) : size(static_cast<std::size_t>(n)), data(new std::int64_t[size]) {}
+    nb::object array() {
+        std::int64_t* held = data.get();
+        nb::capsule owner(held, [](void* p) noexcept { delete[] static_cast<std::int64_t*>(p); });
+        data.release();
+        return nb::cast(nb::ndarray<nb::numpy, std::int64_t, nb::ndim<1>>(held, {size}, owner));
+    }
+    std::size_t size;
+    std::unique_ptr<std::int64_t[]> data;
+};
+
 // _OperationStore.block_arrays of a store without odd rows and loops.
 nb::object store_arrays(nb::handle store, bool sums) {
-    std::vector<int64_t> ends, gates, kinds, qudits, targets;
-    nb::object params = flat_columns(store, ends, gates, kinds, qudits, targets, false, sums);
-    nb::object ends_list = nb::steal(PyList_New(0));
-    if (!ends_list.is_valid()) throw nb::python_error();
-    const std::int64_t count = static_cast<std::int64_t>(ends.size()), size = static_cast<std::int64_t>(qudits.size());
+    check_store(store);
+    StoreView view;
+    if (!view.read(store.ptr())) throw nb::python_error();
+    const std::int64_t count = view.count;
+    nb::object params = store_params_list(store, count, sums);
+    // Making a dict can run other code.
+    if (!view.read(store.ptr())) throw nb::python_error();
+    if (view.count < count) throw nb::value_error("the store changed");
+    NewInts ends(count), gates(count), kinds(count);
     for (std::int64_t b = 0; b < count; ++b) {
-        nb::object end = nb::steal(PyLong_FromLongLong(ends[b]));
-        if (!end.is_valid() || PyList_Append(ends_list.ptr(), end.ptr()) < 0) throw nb::python_error();
+        const StoreRow& row = view.rows[b];
+        if (row.gate < 0 || (row.kind & kOddRow)) throw nb::value_error("store_arrays reads plain rows only");
+        ends.data[b] = row.end;
+        gates.data[b] = row.gate;
+        kinds.data[b] = row.kind & (kHasQudits | kHasTargets);
     }
-    return nb::make_tuple(numpy_vector(std::move(ends)), numpy_vector(std::move(gates)), numpy_vector(std::move(kinds)),
-                          params, nb::int_(size), numpy_vector(std::move(qudits)), numpy_vector(std::move(targets)),
-                          ends_list);
+    const std::int64_t size = count ? view.rows[count - 1].end : 0;
+    if (size < 0 || size > view.qudits.size() || size > view.targets.size()) throw nb::value_error("a row without its entries");
+    NewInts qudits(size), targets(size);
+    view.qudits.copy(size, qudits.data.get());
+    view.targets.copy(size, targets.data.get());
+    const nb::object ends_array = ends.array();
+    nb::object ends_view = nb::steal(PyMemoryView_FromObject(ends_array.ptr()));
+    if (!ends_view.is_valid()) throw nb::python_error();
+    return nb::make_tuple(ends_array, gates.array(), kinds.array(), params, nb::int_(size), qudits.array(), targets.array(),
+                          ends_view);
 }
 
 // The writer's methods that Python has no other way to reach, for the tests.

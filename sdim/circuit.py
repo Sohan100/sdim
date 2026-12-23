@@ -1854,8 +1854,8 @@ class _OperationStore:
         """
         (ends, gate ids, kinds) of the blocks as int64 arrays (each block's operations ending at
         its end, from the end of the one before), the params of each block (a list), the number of
-        operations, and (qudits, targets) of the operations as int64 arrays (0 where there is
-        none).  None if an index does not fit in int64.  Kept until the next append.  With sums
+        operations, (qudits, targets) of the operations as int64 arrays (0 where there is
+        none), and a memoryview of the ends, whose items are Python ints.  None if an index does not fit in int64.  Kept until the next append.  With sums
         False, for a pass that reads the params of no detector or observable, the params of those
         held as numbers may be None, and no text is made of them.
         """
@@ -1895,7 +1895,7 @@ class _OperationStore:
             result = (ends, rows["gate"].astype(np.int64), (rows["kind"] & 3).astype(np.int64),
                       self._pass_params(count), size,
                       np.frombuffer(self.qudits[:8 * size], dtype=np.int64).copy(),
-                      np.frombuffer(self.targets[:8 * size], dtype=np.int64).copy(), ends.tolist())
+                      np.frombuffer(self.targets[:8 * size], dtype=np.int64).copy(), memoryview(ends))
             self._cache = (count, result)
             self._derived = {}
             return result
@@ -1925,7 +1925,7 @@ class _OperationStore:
             ends = np.cumsum(np.frombuffer(counts, dtype=np.int64)) if count else np.zeros(0, dtype=np.int64)
             result = (ends, np.array(gate_ids, dtype=np.int64), np.array(kinds, dtype=np.int64), params,
                       int(ends[-1]) if count else 0, np.array(qudits, dtype=np.int64),
-                      np.array(targets, dtype=np.int64), ends.tolist())
+                      np.array(targets, dtype=np.int64), memoryview(ends))
         self._cache = (count, result)
         self._derived = {}
         return result
@@ -1935,6 +1935,17 @@ class _OperationStore:
         if result is None:
             raise OverflowError("a qudit index of the circuit does not fit in int64")
         return result
+
+    def _ends(self, lookups: int):
+        """The ends of the blocks for this many lookups: a list, kept with the arrays, where making it pays."""
+        ends = self._arrays()[7]
+        derived = self._derived
+        kept = derived.get("ends")
+        if kept is None or len(kept) != len(ends):
+            if 8 * lookups < len(ends):
+                return ends
+            kept = derived["ends"] = ends.tolist()
+        return kept
 
     def __len__(self):
         native = _NATIVE_STORE[0]
@@ -1977,8 +1988,8 @@ class _OperationStore:
         A new CircuitInstruction equal to the one at index of the list the store would make,
         sharing its objects (params and the others).  For the compile passes that read a few.
         """
-        arrays = self._arrays()
-        size, ends = arrays[4], arrays[7]
+        ends = self._ends(512)
+        size = ends[-1] if len(ends) else 0
         index = operator.index(index)
         if index < 0:
             index += size
@@ -2022,8 +2033,8 @@ class _OperationStore:
         in place of the operation's own.
         """
         from ._tls import np
+        ends = self._ends(len(positions))
         arrays = self._arrays()
-        ends = arrays[7]
         heads = self._derived.setdefault("heads", {})
         made = []
         for block in np.searchsorted(arrays[0], positions, side="right").tolist():
@@ -2040,7 +2051,7 @@ class _OperationStore:
         arrays are kept (until the next append), and given again to later calls: the compile
         passes only read them, as they read the instructions of a circuit's list.
         """
-        ends = self._arrays()[7]
+        ends = self._ends(len(positions))
         known = self._derived.setdefault("instructions", {})
         made = list(map(known.get, positions))
         if None not in made:
@@ -2105,7 +2116,7 @@ class _OperationStore:
         # Its arrays, read off these ones.
         store._cache = (len(kept), (new_ends, gate_ids[kept], kinds[kept], [params[block] for block in kept.tolist()],
                                    int(new_ends[-1]) if len(kept) else 0, qudits[keep], targets[keep],
-                                   new_ends.tolist()))
+                                   memoryview(new_ends)))
         if len(subsets) < 4 or key in subsets:
             subsets[key] = store
         return store

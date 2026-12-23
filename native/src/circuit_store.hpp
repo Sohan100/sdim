@@ -9,6 +9,7 @@
 #include <nanobind/nanobind.h>
 
 #include <cstdint>
+#include <cstring>
 #include <vector>
 
 namespace sdim_native {
@@ -67,6 +68,9 @@ public:
     void copy(std::int64_t n, std::vector<std::int64_t>& out) const {
         const auto* first = reinterpret_cast<const std::int64_t*>(data_);
         out.assign(first, first + n);
+    }
+    void copy(std::int64_t n, std::int64_t* out) const {
+        if (n) std::memcpy(out, data_, static_cast<std::size_t>(n) * 8);
     }
 
 private:

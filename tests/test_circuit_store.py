@@ -18,7 +18,7 @@ import numpy as np
 import pytest
 
 import sdim.circuit as module
-from sdim import Circuit, Program
+from sdim import Circuit, Program, _backend
 from sdim.circuit import CircuitInstruction, _OperationStore, operations_of
 from sdim.dem import DetectorErrorModel
 from sdim.stim_io import from_stim
@@ -122,8 +122,8 @@ def test_the_calls_read_back_as_they_were_made(appends, q):
         assert not store.odd                        # _tuples leaves the arrays in charge
         flat = expected_instructions(circuit, calls)
         assert len(store) == len(flat)
-        ends, gate_ids, kinds, params, size, qudits, targets, ends_list = store.block_arrays()
-        assert ends.tolist() == ends_list == np.cumsum([len(w[0]) for w in want], dtype=np.int64).tolist()
+        ends, gate_ids, kinds, params, size, qudits, targets, ends_view = store.block_arrays()
+        assert ends.tolist() == ends_view.tolist() == np.cumsum([len(w[0]) for w in want], dtype=np.int64).tolist()
         assert gate_ids.tolist() == [w[2] for w in want] and kinds.tolist() == [w[3] for w in want]
         assert [list(p.items()) for p in params] == [w[4] for w in want] and size == len(flat)
         assert qudits.tolist() == [f[1] or 0 for f in flat] and targets.tolist() == [f[2] or 0 for f in flat]
@@ -579,7 +579,7 @@ for q in t.DIMENSIONS:
     digest = hashlib.sha256()
     for k in (0, 1, 2, 5, 6):
         digest.update(arrays[k].tobytes())
-    digest.update(repr((arrays[3], arrays[4], arrays[7])).encode())
+    digest.update(repr((arrays[3], arrays[4], arrays[7].tolist())).encode())
     digest.update(pickle.dumps(circuit))
     out.append(digest.hexdigest())
 print(json.dumps(out))
@@ -885,3 +885,40 @@ def test_a_first_error_model_makes_no_dict_for_a_detector(appends, q):
     assert str(model) == str(listed) and str(model).count("ERROR(") > 4
     assert model.detector_labels == listed.detector_labels and "last 3" in model.detector_labels
     assert read_instructions(circuit.operations) == read_instructions(want.operations)
+
+
+@pytest.mark.parametrize("native", [True, False])
+def test_the_list_of_ends_is_made_for_many_lookups_only(native, monkeypatch):
+    if native and _backend._native() is None:
+        pytest.skip("needs sdim._native")
+    if not native:
+        monkeypatch.setattr(module, "_NATIVE_STORE", [None])
+        monkeypatch.setattr(_backend, "_native_module", False)
+    circuit = Circuit(5, 3)
+    for k in range(6000):
+        circuit.add_gate("H", [k % 5, (k + 1) % 5])
+    store = operations_of(circuit)
+    arrays = store.block_arrays()
+    assert type(arrays[7]) is memoryview and type(arrays[7][5]) is int and arrays[7].tolist() == arrays[0].tolist()
+    assert [store[i].qudit_index for i in (0, 1, 7001, -1)] == [0, 1, 1, 0]
+    few = [i.qudit_index for i in store.instructions_at([2, 3, 9000])]
+    assert few == [1, 2, 0] and "ends" not in store._derived
+    positions = list(range(0, 12000, 2))
+    assert [i.qudit_index for i in store.instructions_at(positions)] == [k % 5 for k in range(6000)]
+    assert store._derived["ends"] == arrays[0].tolist()
+    assert [store[i].qudit_index for i in (0, 1, 7001, -1)] == [0, 1, 1, 0]
+    circuit.add_gate("H", 3)
+    assert store[-1].qudit_index == 3 and store[12000].qudit_index == 3 and len(store) == 12001
+    with pytest.raises(IndexError):
+        store[12001]
+
+
+@pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
+def test_the_params_of_the_rows_in_the_arrays():
+    circuit = Circuit(3, 3)
+    for k in range(40):
+        circuit.add_gate("H", k % 3)
+        circuit.add_gate("N1", k % 3, prob=0.01 * k, noise_channel="d")
+    params = operations_of(circuit).block_arrays()[3]
+    assert all(p is module._EMPTY for p in params[::2])
+    assert [p["prob"] for p in params[1::2]] == [0.01 * k for k in range(40)]
