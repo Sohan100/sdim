@@ -22,6 +22,7 @@ import numpy as np
 
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))  # for cells, also with PYTHONSAFEPATH
 
+WARM = 3    # untimed calls before the prepared ones: sdim reuses its work from the fourth call at most
 SHOTS = {"shots1k": (1000, 1), "shots100k": (1000, 100)}   # shots a call, calls
 
 
@@ -225,6 +226,8 @@ def main() -> None:
             kept.clear()
             times = []
             if out["new"] < job["slow"]:
+                for _ in range(WARM if op in SHOTS else 0):
+                    tool.call(op, seed, state)
                 while len(times) < 3 or (sum(times) < 0.2 and len(times) < 200):
                     times.append(_timed(lambda: tool.call(op, seed, state)))
                 out["prepared"] = statistics.median(times)

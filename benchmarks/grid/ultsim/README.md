@@ -35,7 +35,9 @@ python report.py times.jsonl > tables.md
 
 - "new" is the first call of a new process on inputs made just before it. "prepared" is a later
   call that reuses what the tool keeps: Stim's compiled sampler, sdim's Program, ultsim's symbolic
-  result. A tool that keeps nothing does the work again. Reading circuits is never timed.
+  result. A tool that keeps nothing does the work again. Reading circuits is never timed. For shots,
+  three calls go untimed between "new" and "prepared", since sdim reuses its reference shot only
+  from a later call on.
 - Five processes per tool in each of two orders. A tool over 30 s a call gets one process per
   order, and one over 10 s no prepared call.
 - One thread and four threads are separate runs, pinned to as many CPUs.
