@@ -548,3 +548,42 @@ def test_truncated_search_of_degree_two_is_exact_and_no_larger_than_the_state_se
                 assert exact is not None and len(exact) <= size, model
                 settled_sets += 1
     assert settled_sets > 50
+
+
+@pytest.mark.parametrize("q", [3, 5])
+def test_truncated_search_of_degree_two_counts_one_outcome_of_each_mechanism(q):
+    # One shot of the first mechanism can flip D0 and D1 together, the sum of its two generators.
+    model = DetectorErrorModel(q, 2, 1, [ErrorMechanism(0.01, [{0: 1, 2: 1}, {1: 1, 2: q - 1}], "f"),
+                                         ErrorMechanism(0.01, [{0: q - 1, 1: q - 1, 2: 1}], "f")])
+    found = shortest_error(model, 5, max_detectors=2, max_degree=2)
+    _check(model, found, max_degree=2)
+    assert len(found) == _brute(model, 2, 3) == 2
+    # The states alone list only the effects of smallest support, and miss that sum.
+    assert _truncated_search(_Errors(model, 2), 5, 2, False) is None
+
+    rng = np.random.default_rng(10 + q)
+    equal = larger = 0
+    for _ in range(120):
+        generators = _random_generators(rng, q, 3, 1, int(rng.integers(2, 6)), 2, max_rank=2)
+        model = DetectorErrorModel(q, 3, 1, [ErrorMechanism(0.01, g, "f") for g in generators])
+        smallest = _brute(model, 2, 4)
+        states = _truncated_search(_Errors(model, 2), 4, 2, False)
+        found = shortest_error(model, 4, max_detectors=2, max_degree=2)
+        if states is not None:
+            assert found is not None and len(found) <= len(states), model
+        if found is None:
+            larger += smallest is not None
+            continue
+        _check(model, found, max_degree=2)
+        assert smallest is not None and len(found) >= smallest, model
+        equal += len(found) == smallest
+        larger += len(found) > smallest
+    # Never a set that cannot happen.  The size stays an upper bound at odd q: where the graph's set
+    # takes a mechanism twice, the states cannot form its sums.
+    assert equal > 30 and larger < equal / 5, (equal, larger)
+
+
+def test_truncated_search_of_degree_two_refuses_a_composite_dimension():
+    model = DetectorErrorModel(4, 1, 1, [ErrorMechanism(0.01, [{0: 1, 1: 1}], "f")])
+    with pytest.raises(ValueError, match="prime"):
+        shortest_error(model, 3, max_detectors=2, max_degree=2)
