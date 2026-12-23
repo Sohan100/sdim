@@ -522,9 +522,11 @@ public:
         nb::gil_scoped_release unlocked;
         ScratchLease<Scratch> scratch;
 #ifdef SDIM_RR_X86
-        if (isa == Isa::avx512) {
+        // The AVX2 kernel uses BMI1 and BMI2, which the avx2 level does not promise.
+        const Isa kernel = x86_bmi_kernel(isa_name(isa), x86_words());
+        if (kernel == Isa::avx512) {
             rows_avx512(plan_, job, *scratch);
-        } else if (isa == Isa::avx2) {
+        } else if (kernel == Isa::avx2) {
             rows_avx2(plan_, job, *scratch);
         } else
 #endif
