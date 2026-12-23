@@ -1028,6 +1028,12 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
 - Add `reference="phase_space"` to `sample_measurements`, `sample_detectors`, `iter_measurements` and `iter_detectors`, at the same q. The frame simulator's noiseless reference shot then comes from this method. The detector values stay the same under the same NumPy seed, and the raw outcomes for a seed differ. The default, `reference="tableau"`, keeps its draws and values
 - A sampler or model of a carried state (`sdim.magic.compile_sampler_from_carried_state`, `carried_model`) serves an input frame whenever some choice of merges across the ports serves it. Before, it made one choice for every frame and refused the frames that only another choice serves. `DecisionModel.for_frame(frame)` is the model that serves a frame. Calls that worked before return the same rows
 - Add `docs/phase-space.md`, a page on what the phase space engine takes, when `Program` uses it, how fast it is and which papers the method comes from
+- Analysis of circuits at every prime q, in internal modules whose names start with an underscore. The names are not public and may change until they are agreed. `docs/proposed-analysis-names.md` proposes them, with arguments, examples and timings against Stim
+  - `sdim._error_search`: the shortest undetectable logical errors of a detector error model, over graphlike effects or over all of them
+  - `sdim._regions`: the detecting region of each detector and observable at each TICK
+  - `sdim._flows`: check, list and complete the stabilizer flows of a circuit
+  - `sdim._clifford_unitary`: the tableau of a Clifford unitary and back
+  - `sdim._diagrams`: text and SVG drawings of circuits and of matching graphs
 
 ### Changed
 
