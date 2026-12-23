@@ -5,6 +5,7 @@ import copy
 import math
 import pickle
 import random
+from itertools import product
 
 import numpy as np
 import pytest
@@ -185,7 +186,10 @@ def test_every_kernel_type_and_size_gives_the_same_rows(q, noisy):
     for use_native in (True, False) if NATIVE else (False,):
         own = records.plan_of([circuit], circuit.num_qudits, q, use_native=use_native)
         assert own.random.tolist() == plan.random.tolist()
-        for isa in ISAS if use_native else (None,):
+        for isa, table in product(ISAS if use_native else (None,), (False, True)[:1 + noisy]):
+            if table and not own.from_table:
+                own.expect(2100)
+                assert own.from_table
             for first, count in ((0, 1), (0, 3), (64, 5), (128, 64), (0, 65), (512, 512), (1024, 700), (0, 2100)):
                 for dtype in (np.uint8, np.uint16, np.uint32, np.int64):
                     if np.iinfo(dtype).max < q - 1 or (dtype != np.int64 and count > 700):
@@ -252,6 +256,53 @@ def test_constants_are_those_of_the_tableau(q):
         found += constants.tolist()
         long += int((np.diff(ends) > 3).sum())
     assert sum(map(bool, found)) > 200 and long > 100
+
+
+def forward():
+    """A FrameForward with two gates on three qutrits that have been read, and two records."""
+    circuit = Circuit(3, 3)
+    circuit.add_gate("CNOT", 0, 2)
+    circuit.add_gate("MUL", 1, a=2)
+    circuit.add_gates("M", [1, 2])
+    circuit.add_gate("DETECTOR", expr="rec[-1]")
+    made, kinds = records._read_store(_backend._native(), circuit, 3, 3)
+    assert kinds is None
+    return made
+
+
+def columns(*parts):
+    return [np.array(part, dtype=np.int64) for part in parts]
+
+
+@pytest.mark.skipif(not NATIVE, reason="needs the extension")
+def test_the_forward_sampler_gives_its_gates_and_takes_relations():
+    made = forward()
+    assert made.gate_rows().tolist() == [9, 0, 2, 22, 1, 0, 14, 1, 0, 14, 2, 0]
+    assert made.widths() == (1, 0)
+    made.take_relations(*columns([0, 1, 3, 3], [1, 0, 1], [2, 1, 1]))
+    assert made.widths() == (3, 0)
+    made.take_relations(*columns([0], [], []))
+    assert made.widths() == (0, 0)
+
+
+@pytest.mark.skipif(not NATIVE, reason="needs the extension")
+@pytest.mark.parametrize("wrong", (
+    ([], [], []),                       # no ends
+    ([1, 2], [0, 1], [1, 1]),           # does not start at 0
+    ([0, 2, 1, 2], [0, 1], [1, 1]),     # not in order
+    ([0, 3], [0, 1], [1, 1]),           # past the rows
+    ([0, 1], [0, 1], [1, 1]),           # rows left over
+    ([0, 2], [0, 2], [1, 1]),           # no such record
+    ([0, 2], [-1, 1], [1, 1]),
+    ([0, 2], [0, 1], [1, 3]),           # a factor that is not reduced
+    ([0, 2], [0, 1], [-1, 1]),
+    ([0, 2], [0, 1], [1]),              # lengths that differ
+))
+def test_wrong_relations_are_refused(wrong):
+    made = forward()
+    with pytest.raises(ValueError, match="relations"):
+        made.take_relations(*columns(*wrong))
+    assert made.widths() == (1, 0)
 
 
 def test_relations_are_short_in_a_memory():

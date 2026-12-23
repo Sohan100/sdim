@@ -29,6 +29,9 @@ _MOST_TERMS = 1 << 22, 64
 _MOST_SOLVING = 1 << 26
 # The rows of detectors between the two samplers have about this many bytes, and at least this many shots.
 _PIECE_BYTES, _PIECE_SHOTS = 1 << 18, 1024
+# The first call of a plan makes the table of the noise from this many shots on.
+_TABLE_SHOTS = 256
+_DETECTORS = np.dtype(np.uint8), np.dtype(np.uint16), np.dtype(np.uint32)
 
 
 class RecordPlan:
@@ -38,42 +41,47 @@ class RecordPlan:
     Attributes:
         q (int): The dimension.
         records (int): The M, M_X and RESET operations.
-        random (np.ndarray): The numbers of the records that the earlier ones do not fix.
-        relations (tuple): The other records, as columns (ends, records, factors) with the record itself last, and the
-            constant of each.
+        relations (tuple): The records that the earlier ones fix, as columns (ends, records, factors) with the record
+            itself last, and the constant of each.
         noise (ForwardPlan): The noise, with a detector for each relation.
     """
 
-    def __init__(self, n: int, q: int, arrays: tuple, kinds, relations: tuple, constants: np.ndarray, native):
-        gates, factors, sites = arrays[:3]
+    def __init__(self, n: int, q: int, noise: frame.ForwardPlan, relations: tuple, constants: np.ndarray):
         ends, rows, coefs = relations
-        self.q, self.records = q, int(((gates[::3] >= 14) & (gates[::3] <= 16)).sum())
+        self.q, self.records, self.noise = q, noise.records, noise
         self.relations = ends, rows, coefs, constants
-        fixed = np.zeros(self.records, dtype=bool)
-        fixed[rows[ends[1:] - 1]] = True
-        self.random = np.flatnonzero(~fixed)
-        arrays = gates, factors, sites, ends, rows, coefs, len(constants)
-        made = None
-        if native is not None:
-            made = native.FrameForward(n, q)
-            made.load(*arrays)
-        counts = np.bincount(sites[4::5], minlength=len(kinds.kinds)).tolist()
-        self.noise = frame.ForwardPlan(n, q, made, None if native is not None else arrays, kinds, counts)
-        self.noisy = len(sites) > 0 and len(constants) > 0
+        self.noisy = noise.n_blocks > 0 and len(constants) > 0
         self.rows = None
-        if native is not None:
-            self.rows = native.RecordRows(q, self.records, self.noise.fill_width, ends, rows, coefs, constants)
+        if noise.native is not None:
+            self.rows = _backend._native().RecordRows(q, self.records, noise.fill_width, ends, rows, coefs, constants)
         # The rows of the detectors: packed at q = 2, else values that have room for a sum of two.
-        self.dtype = np.dtype(np.uint8 if q <= 128 else np.uint16 if q <= 1 << 15 else np.uint32)
+        self.dtype = _DETECTORS[0 if q <= 128 else 1 if q <= 1 << 15 else 2]
         self.width = (len(constants) + 7) // 8 if q == 2 else len(constants)
-        # A table of what each noise gate reaches is worth it from the first shot on, since the plan is kept.
-        self.from_table = self.noisy and self.noise.make_table()
         self.packed_width = (self.records + 7) // 8
         # For `same_records`, which has the lock of the only program with this plan.
         self.size = frame.PendingFrame._Size((n, q))
         self.one_row = self.det_rows(1)
+        self.from_table = False
+        self._calls = 0
         piece = _PIECE_BYTES // max(1, self.width * self.dtype.itemsize) // _PIECE_SHOTS
         self.piece = _PIECE_SHOTS * max(1, piece)
+
+    @property
+    def random(self) -> np.ndarray:
+        """The numbers of the records that the earlier ones do not fix."""
+        ends, rows = self.relations[:2]
+        fixed = np.zeros(self.records, dtype=bool)
+        fixed[rows[ends[1:] - 1]] = True
+        return np.flatnonzero(~fixed)
+
+    def expect(self, shots: int) -> None:
+        """
+        Says that a call of this many shots comes. A table of what each noise gate reaches is worth it for many shots, or
+        from the second call on. The rows are the same with and without it.
+        """
+        self._calls += 1
+        if not self.from_table and self.noisy and (self._calls == 2 or shots >= _TABLE_SHOTS):
+            self.from_table = self.noise.make_table()
 
     def det_rows(self, count: int) -> tuple:
         """Room for the detectors of some shots, and for no observables."""
@@ -119,26 +127,67 @@ def plan_of(circuits: list, n: int, q: int, initial=None, use_native: bool = Tru
     if not 2 <= q < 1 << 31 or not isprime(q):
         return None
     native = _backend._native() if use_native else None
-    kinds = frame._Kinds(q)
-    try:
-        arrays = frame._read_operations(circuits, n, q, kinds, use_native)
-    except frame._Unusual:
-        return None
-    most = _MOST_TERMS[0] + _MOST_TERMS[1] * (len(arrays[0]) // 3)
+    kinds = arrays = made = None
+    if native is not None and len(circuits) == 1:
+        made, kinds = _read_store(native, circuits[0], n, q)
+    if made is None:
+        kinds = frame._Kinds(q)
+        try:
+            arrays = frame._read_operations(circuits, n, q, kinds, use_native)
+        except frame._Unusual:
+            return None
+        if native is not None:
+            made = native.FrameForward(n, q)
+            made.load(*arrays)
+    if made is not None:
+        gates, factors = made.gate_rows(), np.array(made.factors(), dtype=np.int64)
+    else:
+        gates, factors = arrays[:2]
+    most = _MOST_TERMS[0] + _MOST_TERMS[1] * (len(gates) // 3)
     constants = None
     if native is not None:
-        relations = native.record_relations(n, q, arrays[0], arrays[1], most, _MOST_SOLVING)
+        relations = native.record_relations(n, q, gates, factors, most, _MOST_SOLVING)
         if relations is not None:
             *relations, constants = relations
     else:
         from ._measurement_records_kernel import record_relations
 
-        relations = record_relations(n, q, arrays[0], arrays[1], most)
+        relations = record_relations(n, q, gates, factors, most)
     if relations is None:
         return None
     if constants is None or initial is not None:
         constants = _shot_constants(circuits, initial, q, relations)
-    return RecordPlan(n, q, arrays, kinds, relations, constants, native)
+    if made is not None:
+        made.take_relations(*relations)
+        noise = frame.ForwardPlan(n, q, made, None, kinds, None if kinds is None else made.counts(len(kinds.kinds)))
+    else:
+        counts = np.bincount(arrays[2][4::5], minlength=len(kinds.kinds)).tolist()
+        noise = frame.ForwardPlan(n, q, None, (*arrays[:3], *relations, len(constants)), kinds, counts)
+    return RecordPlan(n, q, noise, relations, constants)
+
+
+def _read_store(native, circuit, n: int, q: int) -> tuple:
+    """
+    A FrameForward that has read the store of a circuit, and its kinds, or None for those that `prepare` makes. (None, None)
+    for a circuit that is a list, or that it leaves to `_read_operations`.
+    """
+    store = circuit.__dict__.get("operations")
+    if type(store) is not _OperationStore or store.closed:
+        return None, None
+    try:
+        with store:
+            store._packed()
+            made, kinds = native.FrameForward(n, q), frame._Kinds(q)
+            found = made.read_plain(store, frame._plain_rate, kinds.store_factor)
+            if found == 1:
+                return made, None
+            if found == 2:
+                made = native.FrameForward(n, q)
+                if made.read(store, kinds.store_row, kinds.store_factor):
+                    return made, kinds
+    except frame._Unusual:
+        pass
+    return None, None
 
 
 def _shot_constants(circuits: list, initial, q: int, relations: tuple) -> np.ndarray:
@@ -262,6 +311,8 @@ def same_records(program, shots: int, dtype, bit_packed: bool):
         if native is None or plan.rows is None or plan.piece < shots:
             return None
         dtype = _sample_dtype(dtype, plan.q)
+        if plan._calls < 2:
+            plan.expect(shots)
         start, gamma = native.seed_stream_key(frame._draw_seed())
         state["_pending_reference"] = _Pending(plan, random.getrandbits(64), None)
         out = np.empty((shots, plan.packed_width), np.uint8) if bit_packed else np.empty((shots, plan.records), dtype)
@@ -295,6 +346,7 @@ def few_records(program, shots: int, dtype, bit_packed: bool):
         return None
     key = _seed_key()
     _leave(program, plan, None)
+    plan.expect(shots)
     out = _backend.output_empty((shots, (plan.records + 7) // 8 if bit_packed else plan.records), dtype)
     plan.fill(key, 0, out, bit_packed)
     return out
@@ -316,6 +368,7 @@ def record_sampler(program, shots: int, bit_packed: bool):
     plan = _kept_plan(program, circuits, n, q, initial)
     if plan is None:
         return None
+    plan.expect(shots)
     source = RecordShots(plan, _seed_key(), shots)
     _leave(program, plan, initial)
 
