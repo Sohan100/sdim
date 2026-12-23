@@ -22,6 +22,13 @@ struct I64Span {
 inline I64Span span(const DemInt64& a) { return {a.data(), a.shape(0)}; }
 inline I64Span span(const std::vector<int64_t>& v) { return {v.data(), v.size()}; }
 
+// A new dict or list that Python may have had no memory for. nanobind's own constructors do not look.
+template <typename T>
+T made_or_throw(PyObject* made) {
+    if (made == nullptr) throw nanobind::python_error();
+    return nanobind::steal<T>(made);
+}
+
 // sdim.dem._merge_pair: a + b - a b rounded once.  Throws a ValueError outside [0, 1].
 double merge_probabilities(double a, double b);
 
