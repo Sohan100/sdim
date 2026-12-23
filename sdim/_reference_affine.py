@@ -33,6 +33,11 @@ must be zero on every record (the check above).  One product of the records (bit
 combinations (Four Russians, 8 shots per table) gives every column and every check at once; a record
 whose bits equal an earlier record's (a stabilizer measured again) takes that record's row.
 
+At q > 2 the elimination runs on the shots' int64 entries, on one of each group of records that are equal
+in every shot (`_distinct`). The model keeps one column of A by record for each group, and each record's
+group. A stabilizer measured in every round so counts once: a rotated surface code of distance 21 over 21
+rounds has 19,362 records and 662 groups.
+
 `build` makes the model, or returns None where it does not apply (no record order, too large,
 NUMBA_DISABLE_JIT); the caller also checks one prediction against the tableau before using it.
 """
@@ -242,6 +247,43 @@ def _inverse_mod(a, q):
 
 
 @_kernel
+def _distinct(records, slots, first, index):
+    """
+    Groups the equal rows of records (n, m), in order of their first row: first[g] is that row for
+    group g, and index[i] the group of row i. Returns the number of groups. slots, a power of two of
+    -1 (int64, at least 2 n), is the scratch of the hash table of the groups.
+    """
+    n, m = records.shape
+    mask = slots.shape[0] - 1
+    count = 0
+    for i in range(n):
+        h = np.uint64(0)
+        for s in range(m):
+            h = (h ^ np.uint64(records[i, s])) * np.uint64(0x9E3779B97F4A7C15)
+            h ^= h >> np.uint64(32)
+        pos = np.int64(h & np.uint64(mask))
+        while True:
+            g = slots[pos]
+            if g < 0:
+                slots[pos] = count
+                first[count] = i
+                g = count
+                count += 1
+                break
+            j = first[g]
+            same = True
+            for s in range(m):
+                if records[j, s] != records[i, s]:
+                    same = False
+                    break
+            if same:
+                break
+            pos = (pos + 1) & mask
+        index[i] = g
+    return count
+
+
+@_kernel
 def _eliminate_mod(shots, rows, q):
     """
     Gauss-Jordan elimination over GF(q), q prime below 2**31, on shots (m, n) of int64 entries in [0, q):
@@ -284,26 +326,27 @@ def _eliminate_mod(shots, rows, q):
 
 
 @_kernel
-def _apply_mod(columns, base, draws, q, out):
-    """out = base + sum_j draws[j] columns[j] mod q."""
-    n = out.shape[0]
-    for i in range(n):
-        out[i] = base[i]
+def _apply_mod(columns, index, base, draws, q, shifts, out):
+    """out[i] = base[i] + sum_j draws[j] columns[j, index[i]] mod q; shifts is zeros (groups), scratch."""
     for j in range(draws.shape[0]):
         c = draws[j] % q
         if c != 0:
-            for i in range(n):
-                out[i] = (out[i] + c * columns[j, i]) % q
+            for g in range(shifts.shape[0]):
+                shifts[g] = (shifts[g] + c * columns[j, g]) % q
+    for i in range(out.shape[0]):
+        v = base[i] + shifts[index[i]]
+        out[i] = v - q if v >= q else v
 
 
 class AffineReference:
     """o(r) = base + A r mod q for the draws r of a reference shot (see the module docstring)."""
 
-    def __init__(self, q: int, num_records: int, columns: np.ndarray, base: np.ndarray):
+    def __init__(self, q: int, num_records: int, columns: np.ndarray, base: np.ndarray, index=None):
         self.q = q
         self.num_records = num_records
-        self.columns = columns       # A: by record at q = 2, (n, words) of draw bits, else by column (k, n) int64
+        self.columns = columns       # A: by record at q = 2, (n, words) of draw bits, else by column (k, groups) int64
         self.base = base             # b: int64
+        self.index = index           # at q > 2 the group of each record (_distinct): int64
 
     def outcomes(self, draws) -> np.ndarray:
         """The reference outcomes mod q (int64) of the draws, one per random measurement in order."""
@@ -312,7 +355,8 @@ class AffineReference:
         if self.q == 2:
             _apply_rows(self.columns, self.base, r, np.zeros(self.columns.shape[1], dtype=np.uint64), out)
         else:
-            _apply_mod(self.columns, self.base, r, np.int64(self.q), out)
+            _apply_mod(self.columns, self.index, self.base, r, np.int64(self.q),
+                       np.zeros(self.columns.shape[1], dtype=np.int64), out)
         return out
 
 
@@ -386,21 +430,27 @@ def build(plan, noise, random_rows: np.ndarray, reference: np.ndarray) -> Affine
     if q == 2:
         return _build_bits(plan, noise, rows, ref0)
     if k == 0:
-        return AffineReference(q, n, np.zeros((0, n), dtype=np.int64), ref0)
+        return AffineReference(q, n, np.zeros((0, 1), dtype=np.int64), ref0, np.zeros(n, dtype=np.int64))
     m = k + _SLACK
-    if k * m * n > _MAX_STEPS or n * m > _MAX_ENTRIES:
+    # The random records differ from each other, so there are at least k groups.
+    if k * m * k > _MAX_STEPS or n * m > _MAX_ENTRIES:
         return None
     r0 = ref0[rows]
+    first, index = np.empty(n, dtype=np.int64), np.empty(n, dtype=np.int64)
     for attempt in range(_MAX_TRIES):
         records = _noiseless_shifts(plan, noise, m, _SEED + attempt)
-        shots = np.ascontiguousarray(records.T, dtype=np.int64)
+        groups = _distinct(records, np.full(1 << (2 * n - 1).bit_length(), -1, dtype=np.int64), first, index)
+        if k * m * groups > _MAX_STEPS:
+            return None
+        shots = np.ascontiguousarray(records[first[:groups]].T, dtype=np.int64)
         del records
-        if not _eliminate_mod(shots, rows, np.int64(q)):
+        if not _eliminate_mod(shots, index[rows], np.int64(q)):
             continue
-        columns = np.ascontiguousarray(shots[:k])
+        columns = shots[:k].copy()
         correction = np.empty(n, dtype=np.int64)
-        _apply_mod(columns, np.zeros(n, dtype=np.int64), r0, np.int64(q), correction)
-        return AffineReference(q, n, columns, (ref0 - correction) % q)
+        _apply_mod(columns, index, np.zeros(n, dtype=np.int64), r0, np.int64(q), np.zeros(groups, dtype=np.int64),
+                   correction)
+        return AffineReference(q, n, columns, (ref0 - correction) % q, index)
     return None
 
 

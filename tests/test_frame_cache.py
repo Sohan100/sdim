@@ -162,6 +162,73 @@ def test_new_random_states_use_the_affine_reference(d):
     assert cache is not None and cache.affine
 
 
+def _surface_memory(d, distance):
+    """A noiseless rotated surface code memory over `distance` rounds. Every X check is random in the first round only."""
+    data = {(r, c): r * distance + c for r in range(distance) for c in range(distance)}
+    checks = []
+    for r in range(-1, distance):
+        for c in range(-1, distance):
+            is_x = (r + c) % 2 == 0
+            inside_r, inside_c = 0 <= r < distance - 1, 0 <= c < distance - 1
+            if (inside_r and inside_c) or (inside_c and is_x) or (inside_r and not is_x):
+                corners = [(data.get(at), sign) for at, sign in
+                           (((r, c), 1), ((r, c + 1), -1), ((r + 1, c), -1), ((r + 1, c + 1), 1))]
+                # Along one diagonal the X and Z checks need opposite signs to commute.
+                if not is_x:
+                    corners = [corners[0], (corners[1][0], 1), (corners[2][0], 1), corners[3]]
+                checks.append((is_x, [corner for corner in corners if corner[0] is not None]))
+    n = distance ** 2
+    c = Circuit(n + len(checks), d)
+    for _ in range(distance):
+        for a, (is_x, corners) in enumerate(checks, n):
+            c.add_gate("RESET", a)
+            if is_x:
+                c.add_gate("H", a)
+            for qudit, sign in corners:
+                if is_x:
+                    c.add_gate("CNOT" if sign == 1 else "CNOT_INV", a, qudit)
+                else:
+                    c.add_gate("CNOT" if sign == 1 else "CNOT_INV", qudit, a)
+            if is_x:
+                c.add_gate("H_INV", a)
+            c.add_gate("M", a)
+    c.add_gates("M", list(range(n)))
+    return c
+
+
+@pytest.mark.parametrize("d", (3, 5, 7, 2147483629))
+def test_a_large_code_keeps_the_affine_reference(d):
+    """At q > 2 the work follows the records that differ, so a stabilizer measured in every round counts once."""
+    c = _surface_memory(d, 17)
+    program = Program(c)
+    for k in range(4):
+        random.seed(k)
+        np.random.seed(k)
+        _check_against_fresh(program, "sample_measurements", 5, lambda: Program(c))
+    cache = program._frame_cache
+    draws, records = cache.draws, cache.plan.num_records
+    assert draws >= 144 and draws * (draws + 16) * records > 10 ** 8
+    assert cache.affine
+    assert cache.affine.columns.nbytes < draws * records
+
+
+@pytest.mark.parametrize("q", (3, 65537, 2147483629))
+def test_distinct_records(q):
+    """The first record of each value, and for each record the number of its value (_reference_affine._distinct)."""
+    from sdim._reference_affine import _distinct
+    rng = np.random.default_rng(q)
+    for n, shots, values in ((1, 1, 1), (400, 1, 3), (400, 21, 30), (300, 5, 300), (50, 40, 1)):
+        pool = rng.integers(0, q, size=(values, shots), dtype=np.int32)
+        pool[0] = 0
+        records = pool[rng.integers(0, values, size=n)]
+        first, index = np.empty(n, dtype=np.int64), np.empty(n, dtype=np.int64)
+        count = _distinct(records, np.full(1 << (2 * n - 1).bit_length(), -1, dtype=np.int64), first, index)
+        seen = {}
+        want = [seen.setdefault(row.tobytes(), len(seen)) for row in records]
+        assert count == len(seen) and index.tolist() == want
+        assert first[:count].tolist() == [want.index(i) for i in range(count)]
+
+
 def _random_circuit(rng, d):
     """A random Clifford circuit with noise, resets and Z/X measurements, so the reference shot has random
     outcomes that later gates feed back on."""
