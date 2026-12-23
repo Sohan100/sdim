@@ -1056,6 +1056,7 @@ NB_MODULE(_native, m) {
     m.def("xor_xdem_ranges", &xor_xdem_ranges, "det"_a.noconvert(), "obs"_a.noconvert(), "nd"_a,
           "hits"_a.noconvert(), "offsets"_a.noconvert(), "ptr"_a.noconvert(), "idx"_a.noconvert());
     sdim_native::bind_tableau_run(m);
+    sdim_native::bind_reference_model(m);
     sdim_native::bind_compile(m);
     sdim_native::bind_dem_build(m);
     sdim_native::bind_dem_core(m);
