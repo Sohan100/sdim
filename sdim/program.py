@@ -4354,7 +4354,10 @@ def _same_tableau(a: tuple, b: tuple) -> bool:
 
 def _open_store(circuit):
     """The circuit's _OperationStore while its instructions have not been made (see sdim.circuit), else None."""
-    operations = getattr(circuit, "__dict__", {}).get("operations")
+    if type(circuit) is Circuit:
+        operations = circuit.__dict__.get("operations")
+    else:
+        operations = getattr(circuit, "__dict__", {}).get("operations")
     if type(operations) is _OperationStore and not operations.closed and not (operations.nodes and operations.exposed()):
         return operations
     return None
@@ -5179,8 +5182,12 @@ class Program:
     def __init__(self, circuit: Circuit, tableau=None):
         self._lock = RLock()
         # Before the tableau is allocated: a circuit with T can never run here (see sdim.magic).
-        with _circuit_lock(circuit):
-            _refuse_non_clifford_gates([circuit], _PROGRAM_REFUSAL)
+        # The native scan of an open store runs no Python code, so it needs no lock.
+        native = _backend._native()
+        store = None if native is None else _open_store(circuit)
+        if store is None or native.store_has_gate(store, _NON_CLIFFORD_BYTES) is not False:
+            with _circuit_lock(circuit):
+                _refuse_non_clifford_gates([circuit], _PROGRAM_REFUSAL)
         if tableau is None and type(self) is Program:
             n, d = circuit.num_qudits, circuit.dimension
             if type(n) is int and type(d) is int and 0 <= n < _PENDING_MAX_QUDITS and (d == 2 or isprime(d)):
@@ -6028,7 +6035,7 @@ class Program:
             return None
         store = _open_store(circuits[0])
         initial = self.__dict__.get("initial_tableau")
-        if store is None or type(initial) is not PendingIdentity or _backend._native() is None:
+        if store is None or type(initial) is not PendingIdentity:
             return None
         ran = _sdim_module("tableau.tableau_runner").flat_shot(store, initial, self._tableau_noise_enabled,
                                                                _records_needed_cached)
