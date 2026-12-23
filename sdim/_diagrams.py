@@ -20,6 +20,7 @@ from ._error_search import _Errors, _graph_edges
 from ._regions import _record_terms, detecting_regions
 from .circuit import Circuit
 from .dem import DetectorErrorModel
+from .gatedata import OBSERVABLE_PART, OBSERVABLE_PART_ID, _non_clifford_gate_error
 
 __all__ = ["circuit_text", "circuit_svg", "matchgraph_text", "matchgraph_svg"]
 
@@ -40,8 +41,8 @@ def _label(name: str, params) -> str:
 _SKIP, _ONE, _TWO, _TICK, _SPAN = 0, 1, 2, 3, 4
 _REFERENCE = re.compile(r"rec\[\s*(-?\d+)\s*\]")
 _KINDS = np.array([_SKIP if g in (0, 19, 20, 34, 35) else _TICK if g == 21 else
-                   _SPAN if g in (27, 29, 30, 31, 32) else _TWO if g in (9, 10, 11, 12, 13, 18, 25, 26, 28) else _ONE
-                   for g in range(36)], np.int64)
+                   _SPAN if g in (27, 29, 30, 31, 32, 37, 38) else _TWO if g in (9, 10, 11, 12, 13, 18, 25, 26, 28) else _ONE
+                   for g in range(40)], np.int64)
 
 
 def _record_names(circuit: Circuit, operations, gate) -> dict:
@@ -173,6 +174,8 @@ def _layout(circuit: Circuit, targets, ignore_anticommutation_errors: bool) -> t
         gate = np.fromiter((op.gate_id for op in operations), np.int64, count)
         a = np.fromiter((0 if op.qudit_index is None else op.qudit_index for op in operations), np.int64, count)
         b = np.fromiter((0 if op.target_index is None else op.target_index for op in operations), np.int64, count)
+    if (gate == OBSERVABLE_PART_ID).any():
+        raise _non_clifford_gate_error(OBSERVABLE_PART, "A diagram")
     kind = _KINDS[gate]
     if n:
         a, b = a % n, b % n
@@ -187,8 +190,8 @@ def _layout(circuit: Circuit, targets, ignore_anticommutation_errors: bool) -> t
         return numbers[label]
 
     names = {g.gate_id: name for name, g in circuit.gate_data.gateMap.items()}
-    first_of, second_of = np.zeros(36, np.int64), np.zeros(36, np.int64)
-    for g in np.flatnonzero(np.bincount(gate, minlength=36)).tolist():
+    first_of, second_of = np.zeros(len(_KINDS), np.int64), np.zeros(len(_KINDS), np.int64)
+    for g in np.flatnonzero(np.bincount(gate, minlength=len(_KINDS))).tolist():
         name = names[g]
         pair = _PAIRS.get(name, (name, name)) if _KINDS[g] == _TWO else (_SHORT.get(name, name),) * 2
         if _KINDS[g] in (_ONE, _TWO) and g != 22:
@@ -203,12 +206,12 @@ def _layout(circuit: Circuit, targets, ignore_anticommutation_errors: bool) -> t
     scaled = np.flatnonzero(gate == 22)
     if len(scaled):
         first[scaled] = [number(_label("MUL", params)) for params in params_of(scaled)]
-    # CCZ and the gates about a Pauli product: the wires are in the params.
+    # CCZ, I_ERROR, II_ERROR and the gates about a Pauli product: the wires are in the params.
     spans = np.flatnonzero(kind == _SPAN)
     wires_of = []
     for i, params in zip(spans.tolist(), params_of(spans) if len(spans) else []):
         if "qudits" in params:
-            wires = [w % n for w in params["qudits"]]
+            wires = sorted({w % n for w in params["qudits"]})
         else:
             wires = [w % n for w, _, _ in params["pauli"].factors]
         a[i], b[i] = min(wires), max(wires)
