@@ -474,7 +474,8 @@ def plan_of(circuits: list, n: int, q: int, use_native: bool = True, records: bo
         return ForwardPlan(n, q, made, None, kinds, None if kinds is None else made.counts(len(kinds.kinds)), records)
     if records:
         count = int(((arrays[0][::3] >= 14) & (arrays[0][::3] <= 16)).sum())
-        arrays = (*arrays[:3], np.arange(count + 1), np.arange(count), np.ones(count, dtype=np.int64), count)
+        ends, places = np.arange(count + 1, dtype=np.int64), np.arange(count, dtype=np.int64)
+        arrays = (*arrays[:3], ends, places, np.ones(count, dtype=np.int64), count)
     counts = np.bincount(arrays[2][4::5], minlength=len(kinds.kinds)).tolist()
     return ForwardPlan(n, q, None, arrays, kinds, counts, records)
 
