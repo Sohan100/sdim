@@ -6682,9 +6682,9 @@ def _noise_rows(noise, d: int, n_qudits: int) -> tuple:
             q0 = int(instr.qudit_index)
             if parsed is None:
                 if params.get("pauli_probs") is not None:
-                    if len(params) != 1:
+                    if len(params) != 1 + ("tag" in params):
                         raise ValueError(f"N1@{ir_index}:q{q0}: pauli_probs gives the whole channel and cannot be "
-                                         f"combined with {' or '.join(sorted(set(params) - {'pauli_probs'}))}.")
+                                         f"combined with {' or '.join(sorted(set(params) - {'pauli_probs', 'tag'}))}.")
                     table = table_of(params["pauli_probs"], 1, f"N1@{ir_index}:q{q0}")
                     if type(table) is tuple:
                         channel, code, rank, p, pi = "class", -1, 0, 0.0, 0.0
@@ -6704,10 +6704,10 @@ def _noise_rows(noise, d: int, n_qudits: int) -> tuple:
             q0, q1 = int(instr.qudit_index), int(instr.target_index)
             if parsed is None:
                 if params.get("pauli_probs") is not None:
-                    if len(params) != 1:
+                    if len(params) != 1 + ("tag" in params):
                         raise ValueError(f"N2@{ir_index}:q{q0},q{q1}: pauli_probs gives the whole channel and "
                                          "cannot be combined with "
-                                         f"{' or '.join(sorted(set(params) - {'pauli_probs'}))}.")
+                                         f"{' or '.join(sorted(set(params) - {'pauli_probs', 'tag'}))}.")
                     table = table_of(params["pauli_probs"], 2, f"N2@{ir_index}:q{q0},q{q1}")
                     if type(table) is tuple:
                         channel, code, rank, p, pi = "class2", -1, 0, 0.0, 0.0

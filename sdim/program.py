@@ -5,7 +5,7 @@ from _thread import RLock
 import weakref
 from .circuit import CircuitInstruction, Circuit, _OperationStore, _block_instructions, _run_lock_of
 from .circuit import _fork_locks_of, _FORK_MODULE_LOCKS
-from .gatedata import OBSERVABLE_PART_ID, _REFUSED_GATE_IDS, ObservablePartsError, _magic_gate_name, _non_clifford_gate_error, _dataclass_eq, _dataclass_repr
+from .gatedata import OBSERVABLE_PART_ID, SWEEP_ID, _REFUSED_GATE_IDS, ObservablePartsError, _magic_gate_name, _non_clifford_gate_error, _dataclass_eq, _dataclass_repr
 from .tableau.tableau_composite import WeylTableau
 from .tableau.tableau_prime import ExtendedTableau, PendingIdentity
 from .tableau import tableau_prime as _tableau_prime
@@ -77,6 +77,8 @@ GATE_FUNCTIONS: dict[int, Callable] = {
     22: apply_multiplication, # Multiplication gate
     34: apply_I, # OUTPUT_QUBITS, an annotation: do nothing.
     35: apply_I, # DECISION, an annotation: do nothing.
+    37: apply_I, # I_ERROR, an annotation: do nothing.
+    38: apply_I, # II_ERROR, an annotation: do nothing.
 }
 
 MEASUREMENT_DTYPE = np.dtype([
@@ -2477,7 +2479,7 @@ def _refuse_unknown_gates(circuits: list) -> None:
     try:
         _refuse_non_clifford_gates(circuits, _PROGRAM_REFUSAL)
     except ObservablePartsError:
-        rest = [_Operations([op for op in circuit.operations if op.gate_id != OBSERVABLE_PART_ID]) for circuit in circuits]
+        rest = [_Operations([op for op in circuit.operations if op.gate_id not in (OBSERVABLE_PART_ID, SWEEP_ID)]) for circuit in circuits]
         _refuse_non_clifford_gates(rest, _PROGRAM_REFUSAL)
 
 
@@ -7080,7 +7082,7 @@ class Program:
             ValueError: If both indices of a two-qudit gate are the same qudit.
         """
         positions = [instruc.qudit_index, instruc.target_index]
-        if instruc.gate_id in (19, 20, 21, 34, 35):
+        if instruc.gate_id in (19, 20, 21, 34, 35, 37, 38):
             return tuple(positions)
         two_qudit = instruc.gate_id in (9, 10, 11, 12, 13, 18)
         for i in range(2 if two_qudit else 1):

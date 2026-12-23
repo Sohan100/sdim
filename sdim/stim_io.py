@@ -84,10 +84,10 @@ from fractions import Fraction
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import gatedata, pauli_channel as _pauli_channel
+from . import _tags, gatedata, pauli_channel as _pauli_channel
 from ._gc import _gc_paused
 from ._observables import has_parts, lowered
-from .circuit import Circuit
+from .circuit import Circuit, _identity_error
 
 __all__ = ["StimInfo", "from_stim", "read_stim", "to_stim"]
 
@@ -262,6 +262,10 @@ class _Reader:
         self.ops = []                 # (name, control, target, params)
         self.max_qubit = -1
         self.uses_ancilla = False
+        self.tags = {}          # line number -> tag
+        self.tag = None         # the tag of the line that is read
+        self.chain_tag = None
+        self.observable_tags = {}
         self.records = 0
         self.observables = {}         # k -> {record: coefficient}
         self.product = {}             # the Pauli targets of an OBSERVABLE_INCLUDE: qubit -> (x, z)
@@ -286,6 +290,8 @@ class _Reader:
         return q
 
     def emit(self, _gate, control=None, target=None, **params):
+        if self.tag is not None:
+            params["tag"] = self.tag
         # Don't retain an empty dict per gate while unrolling a REPEAT.
         self.ops.append((_gate, control, target, params or None))
 
@@ -435,6 +441,7 @@ class _Reader:
     def flush_chain(self):
         """Writes the pending E / ELSE_CORRELATED_ERROR chain as one noise channel."""
         chain, line_no = self.chain, self.chain_line
+        self.tag = self.chain_tag
         self.chain = []
         support = sorted({q for _, factors in chain for _, _, q in factors})
         if len(chain) == 1:
@@ -506,6 +513,8 @@ class _Reader:
         name = _ALIASES.get(name, name)
         if self.chain and name != "ELSE_CORRELATED_ERROR":
             self.flush_chain()
+        if self.tags:
+            self.tag = self.tags.get(line_no)
         if name in ("E", "ELSE_CORRELATED_ERROR"):
             if len(args) != 1:
                 self.fail(line_no, f"{name} takes one probability")
@@ -520,11 +529,19 @@ class _Reader:
             factors = [(0, letter, q) for letter, q in _multiply(factors)[1]]
             if name == "E":
                 self.chain_line = line_no
+                self.chain_tag = self.tag
+            elif self.tag != self.chain_tag:
+                self.fail(line_no, "the lines of an ELSE_CORRELATED_ERROR chain become one noise channel, so they "
+                                   "need one tag")
             self.chain.append((args[0], factors))
             return
         if name in _REFUSED:
             self.fail(line_no, f"{name} is refused: {_REFUSED[name]}")
         # Skip the token scan when the prefix is absent. Embedded matches are not targets.
+        if ("sweep[" in target_text and gatedata._SWEEP_VALUES and name in _SWEEP_GATES
+                and any(t.startswith("sweep[") for t in targets)):
+            self.sweeps(name, targets, line_no)
+            return
         if "sweep[" in target_text and any(t.startswith("sweep[") for t in targets):
             self.fail(line_no, f"{name}: sweep[k] targets are refused (sdim has no sweep bits)")
         if d != 2 and name not in _QUDIT_OK and not (name == "HERALDED_ERASE" and _pauli_channel._MIXED_KEYS):
@@ -587,6 +604,8 @@ class _Reader:
             if args[0] >= MAX_OBSERVABLES:
                 self.fail(line_no, f"the observable index {args[0]:.0f} makes more than {MAX_OBSERVABLES} "
                                    "observables; raise sdim.stim_io.MAX_OBSERVABLES to read it")
+            if self.observable_tags.setdefault(int(args[0]), self.tag) != self.tag:
+                self.fail(line_no, f"the lines of observable {int(args[0])} add up to one, so they need one tag")
             obs = self.observables.setdefault(int(args[0]), {})
             for t in targets:
                 if not t.startswith("rec["):
@@ -617,6 +636,9 @@ class _Reader:
             self.emit("DECISION", index=int(args[0]), rec=record)
             return
         if name in ("I_ERROR", "II_ERROR"):
+            if gatedata._IDENTITY_ERRORS:
+                qudits = [self.qubit(t, line_no) for t in targets]
+                self.emit(name, **_identity_error(name, qudits, args, self.max_qubit + 1))
             return
         if name in ONE_QUBIT or name in TWO_QUBIT:
             if "rec[" in target_text and any(t.startswith("rec[") for t in targets):
@@ -827,6 +849,25 @@ class _Reader:
             self.fail(line_no, f"{token} refers to a record that does not exist ({self.records} so far)")
         return self.records + k
 
+    def sweeps(self, name, targets, line_no):
+        """The pairs of a line with sweep[k] targets, which may stand on the side of a control about Z."""
+        if len(targets) % 2:
+            self.fail(line_no, f"{name} takes targets in pairs")
+        for pair in zip(targets[::2], targets[1::2]):
+            at = [i for i, t in enumerate(pair) if t.startswith("sweep[")]
+            if not at:
+                self.instruction(name, [], " ".join(pair), line_no)
+                continue
+            side, pauli = _SWEEP_GATES[name]
+            other = pair[1 - at[0]]
+            if side is not None and at[0] != side or len(at) == 2 or other.startswith("rec["):
+                self.fail(line_no, f"{name} {' '.join(pair)}: a sweep value controls a Pauli on one qubit, and stands "
+                                   "on the side of the control about Z")
+            match = re.fullmatch(r"sweep\[([0-9]{1,8})\]", pair[at[0]], re.ASCII)
+            if match is None or int(match[1]) >= 1 << 24:
+                self.fail(line_no, f"expected sweep[k] with k below 2**24, not {pair[at[0]]!r}")
+            self.emit("SWEEP", self.qubit(other, line_no), index=int(match[1]), pauli=pauli)
+
     def feedback(self, name, targets, line_no):
         if len(targets) % 2:
             self.fail(line_no, f"{name} takes targets in pairs")
@@ -848,6 +889,10 @@ class _Reader:
                 continue
             k = self.record(control, line_no)
             self.emit("_FEEDBACK", self.qubit(target, line_no), None, pauli=name[1], record=k)
+
+
+# The gates that take sweep[k]: the place of the control about Z in a pair (None for both) and the Pauli.
+_SWEEP_GATES = {"CX": (0, "X"), "CY": (0, "Y"), "CZ": (None, "Z"), "XCZ": (1, "X"), "YCZ": (1, "Y")}
 
 
 def _expression(terms: dict, d: int) -> str:
@@ -1031,10 +1076,14 @@ def from_stim(text: str, dimension: int = 2, *, return_info: bool = False):
     if isinstance(dimension, bool) or not _is_prime_dimension(int(dimension)):
         raise ValueError(f"from_stim reads a circuit at a prime dimension q (2, 3, 5, ...), not {dimension!r}")
     read = (None if _INDEX_EVERY_TEXT and gatedata._OBSERVABLE_PARTS
+            or gatedata._TAGS and _tags._TAGGED.search(text)
+            or gatedata._IDENTITY_ERRORS and re.search("i_error", text, re.IGNORECASE)
             else _from_stim_native(text, int(dimension), bool(return_info)))
     if read is not None:
         return read if return_info else read[0]
     reader = _Reader(int(dimension))
+    if gatedata._TAGS and "[" in text:
+        text, reader.tags = _tags.split_tags(text)
     # Flat strings need no numbered line buffer. Keep block validation and
     # custom splitlines callbacks eager on the original route.
     flat = type(text) is str and "{" not in text and "}" not in text
@@ -1079,9 +1128,10 @@ def from_stim(text: str, dimension: int = 2, *, return_info: bool = False):
         if target == "ANC":
             target = ancilla
         if name == "_FEEDBACK":
-            _add_feedback(circuit, control, params["pauli"], params["record"])
+            _add_feedback(circuit, control, params["pauli"], params["record"],
+                          **({"tag": params["tag"]} if "tag" in params else {}))
         elif name == "CCZ":
-            circuit.add_gate("CCZ", [control] + list(target))
+            circuit.add_gate("CCZ", [control] + list(target), **(params or {}))
         elif params is None:
             if target is not None:
                 circuit.add_gate(name, control, target)
@@ -1098,7 +1148,8 @@ def from_stim(text: str, dimension: int = 2, *, return_info: bool = False):
     indexed = gatedata._OBSERVABLE_PARTS and (reader.has_pauli or _INDEX_EVERY_TEXT)
     for k in range(max(reader.observables, default=-1) + 1):
         circuit.add_gate("LOGICAL_OBSERVABLE", **({"index": k} if indexed else {}),
-                         expr=_expression(reader.observables.get(k, {}), int(dimension)))
+                         expr=_expression(reader.observables.get(k, {}), int(dimension)),
+                         **({"tag": tag} if (tag := reader.observable_tags.get(k)) else {}))
     info = reader.info
     info.num_qubits = n_stim
     info.ancilla = ancilla
@@ -1114,11 +1165,11 @@ def _mark_ancilla(circuit: Circuit, ancilla: int | None) -> None:
         circuit._ancilla = ancilla
 
 
-def _add_feedback(circuit: Circuit, qubit: int, pauli: str, record: int) -> None:
+def _add_feedback(circuit: Circuit, qubit: int, pauli: str, record: int, **tag) -> None:
     """Pauli feedback `C<pauli> rec[k] qubit`, with an absolute record index k."""
     name = {"X": "CNOT", "Z": "CZ", "Y": "CY"}[pauli]
     try:
-        circuit.add_gate(name, f"rec[{record}]", qubit)
+        circuit.add_gate(name, f"rec[{record}]", qubit, **tag)
     except (TypeError, ValueError) as error:
         raise ValueError(f"Pauli feedback {name} rec[{record}] {qubit}: this sdim has no record-controlled "
                          f"gates ({error})") from None
@@ -1245,15 +1296,18 @@ def to_stim(circuit: Circuit, info: StimInfo | None = None) -> str:
     """
     if int(circuit.dimension) != 2:
         raise ValueError(f"to_stim writes circuits of dimension 2, not {circuit.dimension}")
-    written = None if has_parts(circuit) else _to_stim_native(circuit, info)
+    tags = [] if gatedata._TAGS and any("tag" in (op.params or ()) for op in circuit.operations) else None
+    written = None if tags is not None or has_parts(circuit) else _to_stim_native(circuit, info)
     if written is None:
-        written = _to_stim_python(circuit, info)
+        written = _to_stim_python(circuit, info, tags)
     ancilla = circuit.__dict__.get("_ancilla")
-    return written if ancilla is None else _with_heralds(written, ancilla)
+    if ancilla is not None:
+        written = _with_heralds(written, ancilla, tags)
+    return written if tags is None else _tags.with_tags(written.split("\n"), tags)
 
 
-def _to_stim_python(circuit: Circuit, info: StimInfo | None) -> str:
-    """The text of `to_stim`, with each herald still as gates on the ancilla."""
+def _to_stim_python(circuit: Circuit, info: StimInfo | None, tags: list | None = None) -> str:
+    """The text of `to_stim`, with each herald still as gates on the ancilla. A list `tags` gets the tag of each line."""
     from ._random import unread_draws
     from .program import Program
     from .dem import _detector_coefficients
@@ -1269,8 +1323,19 @@ def _to_stim_python(circuit: Circuit, info: StimInfo | None) -> str:
     det_coords = list(info.detector_coords) if info is not None else []
     records = 0
     det_i = 0
+    line_tags = [None] * len(lines)
+    observable_tags = {}
+    tag = None
     for instr in circuit.operations:
         name = instr.name
+        if tags is not None:
+            line_tags += [tag] * (len(lines) - len(line_tags))
+            tag = (instr.params or {}).get("tag")
+            if name in ("LOGICAL_OBSERVABLE", gatedata.OBSERVABLE_PART):
+                # Keyed by the index, or for lines without one by their order after the largest index.
+                key = (0, instr.params["index"]) if "index" in instr.params and name != "LOGICAL_OBSERVABLE" else (
+                    1, sum(k[0] for k in observable_tags))
+                observable_tags[key] = observable_tags.get(key) or tag
         q = instr.qudit_index
         t = instr.target_index
         if q is not None and q < 0:
@@ -1306,6 +1371,11 @@ def _to_stim_python(circuit: Circuit, info: StimInfo | None) -> str:
             lines.append(f"{name.replace('_INV', '_DAG')} {params['pauli']}")
         elif name == "OUTPUT_QUBITS":
             lines.append(f"OUTPUT_QUBITS {params['name']} " + " ".join(str(int(x) % n) for x in params["qudits"]))
+        elif name == gatedata.SWEEP:
+            lines.append(f"C{params['pauli'][0]} sweep[{params['index']}] {q}")
+        elif name in gatedata.IDENTITY_ERRORS:
+            args = ", ".join(_format_probability(p).removesuffix(".0") for p in params["args"])
+            lines.append(" ".join([name + (f"({args})" if args else ""), *(str(int(x) % n) for x in params["qudits"])]))
         elif name == "DECISION":
             k = int(params["rec"])
             lines.append(f"DECISION({int(params['index'])}) rec[{k if k < 0 else k - records}]")
@@ -1323,6 +1393,12 @@ def _to_stim_python(circuit: Circuit, info: StimInfo | None) -> str:
     for k, coeffs in enumerate(obs):
         targets = " ".join(f"rec[{k2 - records}]" for k2 in sorted(coeffs) if coeffs[k2] % 2)
         lines.append(f"OBSERVABLE_INCLUDE({k}) {targets}".rstrip())
+    if tags is not None:
+        line_tags += [tag] * (len(lines) - len(obs) - len(line_tags))
+        first_free = max((k for kind, k in observable_tags if kind == 0), default=-1) + 1
+        numbered = {k + kind * first_free: t for (kind, k), t in observable_tags.items()}
+        # The text ends with a line break, so there is one more, empty line.
+        tags += line_tags + [numbered.get(k) for k in range(len(obs))] + [None]
     return "\n".join(lines) + "\n"
 
 
@@ -1331,18 +1407,23 @@ _HERALD_CHANNEL = "PAULI_CHANNEL_2(0.0, 0.0, 0.0, "
 _QUBITS_IN_TARGETS = re.compile(r"(?<![\w.\[-])!?[XYZ]?(\d+)")
 
 
-def _with_heralds(text: str, ancilla: int) -> str:
-    """The text of `to_stim` with `R a`, `PAULI_CHANNEL_2 a q`, `M a` on the ancilla a as heralded noise."""
+def _with_heralds(text: str, ancilla: int, tags: list | None = None) -> str:
+    """
+    The text of `to_stim` with `R a`, `PAULI_CHANNEL_2 a q`, `M a` on the ancilla a as heralded noise. `tags`,
+    the tag of each line, is changed in place to those of the new lines.
+    """
     if _HERALD_CHANNEL not in text:
         return text
     lines = text.split("\n")
+    kept = []                   # the tags of the lines in out
     out = []                    # the lines from the last one back
     free = True                 # no later line needs the ancilla's state
     at = len(lines) - 1
     while at >= 0:
         line = lines[at]
         if free and at >= 2 and line == f"M {ancilla}" and lines[at - 2] == f"R {ancilla}" \
-                and lines[at - 1].startswith(_HERALD_CHANNEL):
+                and lines[at - 1].startswith(_HERALD_CHANNEL) \
+                and (tags is None or tags[at] == tags[at - 1] == tags[at - 2]):
             arguments, _, targets = lines[at - 1][len(_HERALD_CHANNEL):].partition(") ")
             cases = arguments.split(", ")
             first, qubit = targets.split(" ")
@@ -1351,6 +1432,7 @@ def _with_heralds(text: str, ancilla: int) -> str:
                     out.append(f"HERALDED_ERASE({_format_probability(float(cases[0]) * 4)}) {qubit}")
                 else:
                     out.append(f"HERALDED_PAULI_CHANNEL_1({', '.join(cases[:4])}) {qubit}")
+                kept.append(tags and tags[at])
                 at -= 3
                 continue
         name, _, rest = line.partition(" ")
@@ -1361,7 +1443,10 @@ def _with_heralds(text: str, ancilla: int) -> str:
             if ancilla in map(int, _QUBITS_IN_TARGETS.findall(targets)):
                 free = False
         out.append(line)
+        kept.append(tags and tags[at])
         at -= 1
+    if tags is not None:
+        tags[:] = reversed(kept)
     return "\n".join(reversed(out))
 
 
