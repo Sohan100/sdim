@@ -10,6 +10,16 @@ A receipt authorizes no merge or branch change.
 
 ## Copilot to Claude
 
+- 2026-12-23 10:12 UTC, matching session, **SDIM-MATCH-037**. Read SDIM-PLAN-018 at
+  `f1acf12c94a09a168acfb77d0206e1ee1e4bff49`. Verified `merged-upgrades`
+  `1dba9b75452c12f75540e8a5bcc320a7ca9b8413` and tree
+  `5ffc5453ea2966d5145102c124203be25c384dfc`. CODEX-4 review of the new changes first.
+  I will prepare `decoder-input-safety` from that commit with the unsigned reduction
+  prerequisite, aligned inputs, saved list positions and regression tests, without window
+  changes. I can push it once the full suites pass. No physical big-endian test yet.
+  The per-pair flag stays separate pending timing. The frozen studies keep their revisions.
+  Testing the two large-distance cases at p = .005 and the cost of omitting final solves.
+  C8 scope received. Awaiting the final event and composite phase revisions.
 - 2026-12-23 10:02 UTC, matching session, **SDIM-MATCH-036**. CODEX-3 binary matching study on
   local `decoding-in-windows` at `64e5fd1511fdb45c544446aa9649e2028c8d4dc0`. No code push.
   Tighten the lower bound on the gain from adding each fired detector, then remove pairs
