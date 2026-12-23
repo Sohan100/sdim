@@ -802,8 +802,8 @@ enum class Reading { left_to_python, done, needs_kinds };
 // fires, and factor_of(head, value) the factor of a MUL and its inverse. left_to_python stands for a circuit that Python
 // reads, which also raises for what is not valid.
 //
-// With `plain`, kind_of is sdim._frame_forward._plain_rate instead. For the noise that it leaves out, and for parameters of
-// another form, the result is needs_kinds.
+// With `plain`, kind_of is sdim._frame_forward._plain_rate instead. For the noise that it leaves out, for parameters of
+// another form and for a MUL for which factor_of gives None, the result is needs_kinds.
 Reading read_store(nb::handle store, Circuit& c, nb::handle kind_of, nb::handle factor_of, std::vector<Plain>* plain) {
     constexpr Reading kNo = Reading::left_to_python;
     StoreView view;
@@ -979,6 +979,7 @@ Reading read_store(nb::handle store, Circuit& c, nb::handle kind_of, nb::handle 
         if (code == kMul) {
             nb::handle value = r.param >= 0 ? nb::handle(PyList_GET_ITEM(view.params, r.param)) : nb::none();
             const nb::object made = factor_of(nb::handle(PyList_GET_ITEM(view.heads, r.head)), value);
+            if (plain && made.is_none()) return Reading::needs_kinds;
             factor = static_cast<int64_t>(c.factors.size() / 2);
             c.factors.push_back(nb::cast<uint64_t>(made[0]));
             c.factors.push_back(nb::cast<uint64_t>(made[1]));
