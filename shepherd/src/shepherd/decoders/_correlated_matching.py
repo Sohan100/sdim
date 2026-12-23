@@ -5,9 +5,9 @@ One error often changes two parts of the matching graph at once. Plain matching 
 as independent errors. Here a first matching says which edges probably fired, and a second matching
 of the same detection events takes the edges that come together with them as more likely. The idea
 is A. Fowler's, "Optimal complexity correction of correlated errors in the surface code",
-arXiv:1310.0863. The names here are not public, and nothing in sdim calls them.
+arXiv:1310.0863. The names here are not public, and no decoder calls them yet.
 
-The graph. `_graphlike.split_circuit` writes every error as parts on at most two detectors. An edge
+The graph. `sdim._graphlike.split_circuit` writes every error as parts on at most two detectors. An edge
 is a pair of detectors, or a detector and the boundary, together with the observables that the part
 flips. Parts on the same detectors with other observables are parallel edges. An error counts for
 every edge among its parts. A part without a detector is no edge, and a part on three or more is
@@ -89,7 +89,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from . import _backend, _class_math
+from sdim import _backend, _class_math
 
 _WEIGHT_MAX = 2 ** 24 - 1     # the largest weight
 _ERROR_MAX = 2 ** 30 - 1      # the largest weight of an error, which can be rarer than every edge

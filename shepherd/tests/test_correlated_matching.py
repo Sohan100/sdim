@@ -1,4 +1,4 @@
-"""Matching in two passes with correlated edges (sdim/_correlated_matching.py)."""
+"""Matching in two passes with correlated edges (shepherd/decoders/_correlated_matching.py)."""
 import hashlib
 import heapq
 import itertools
@@ -12,10 +12,10 @@ import numpy as np
 import pytest
 
 from sdim import _backend
-from sdim import _correlated_matching as rule
-from sdim._correlated_matching import (_Corrections, _Matching, _TwoPassMatching, _correlated_graph, _decode_shot,
-                                       _probabilities, _second_weights, _tie_numbers)
 from sdim._graphlike import read_split_text, split_circuit
+from shepherd.decoders import _correlated_matching as rule
+from shepherd.decoders._correlated_matching import (_Corrections, _Matching, _TwoPassMatching, _correlated_graph,
+                                                    _decode_shot, _probabilities, _second_weights, _tie_numbers)
 
 
 def _random_text(rng, detectors, observables, errors):
@@ -596,7 +596,8 @@ def _sampled(split, shots, seed):
 
 
 @pytest.mark.parametrize("distance, p, shots, want", [
-    (3, 0.01, 20000, "96fab21cad477052"), (5, 0.01, 10000, "b1ffd5f10549e47b"), (7, 0.008, 4000, "820d71963a8ef817"), (11, 0.005, 800, "2aff0a0664be3343")])
+    (3, 0.01, 20000, "96fab21cad477052"), (5, 0.01, 10000, "b1ffd5f10549e47b"),
+    (7, 0.008, 4000, "820d71963a8ef817"), (11, 0.005, 800, "2aff0a0664be3343")])
 def test_answers_are_those_of_a_program_of_its_own(distance, p, shots, want):
     """
     The digests are of the predictions, and of how each shot was decided, by a separate program for the same rule. The

@@ -1,4 +1,4 @@
-// Matching in two passes with correlated edges at q = 2 (sdim/_correlated_matching.py has the rule).
+// Matching in two passes with correlated edges at q = 2 (shepherd/decoders/_correlated_matching.py has the rule).
 //
 // A pass solves one linear program per shot, by the primal-dual method of J. Edmonds, "Paths, trees,
 // and flowers" (1965). Each event x has a dual y(x), each blossom a radius, and
@@ -1948,7 +1948,7 @@ nb::tuple decode(Graph& graph, U8In2 detections, bool with_edges, bool timed) {
 // probability of each, P(e | none), and for each ordered pair (f, e) of edges in one error P(e | f) and
 // P(e | not f). Then the errors with the same edges merged, in the order of the edges, and the errors with the same
 // detectors and observables merged, in the order of these from the highest down.
-// Every floating-point step is that of `_probabilities` in sdim/_correlated_matching.py, in its order.
+// Every floating-point step is that of `_probabilities` in shepherd/decoders/_correlated_matching.py, in its order.
 struct Part {
     int64_t u, v;
     uint64_t mask;
@@ -2169,17 +2169,18 @@ void bind_correlated_match(nb::module_& m) {
     nb::class_<Graph>(m, "CorrelatedTables");
     m.def("correlated_probabilities", &probabilities, "nd"_a, "no"_a, "prob"_a.noconvert(), "error_ptr"_a.noconvert(),
           "part_ptr"_a.noconvert(), "target"_a.noconvert(),
-          "The edges of a split model and their probabilities (see sdim/_correlated_matching.py).");
+          "The edges of a split model and their probabilities (see shepherd/decoders/_correlated_matching.py).");
     m.def("correlated_tables", &make_graph, "n"_a, "u"_a.noconvert(), "v"_a.noconvert(), "length"_a.noconvert(),
           "alone"_a.noconvert(), "mask"_a.noconvert(), "row"_a.noconvert(), "partner"_a.noconvert(),
           "given"_a.noconvert(), "unsure"_a.noconvert(), "set_begin"_a.noconvert(), "set_edge"_a.noconvert(),
           "set_weight"_a.noconvert(), "no"_a, "error_begin"_a.noconvert(), "error_node"_a.noconvert(),
           "error_weight"_a.noconvert(), "limit"_a, "small_limit"_a,
-          nb::rv_policy::take_ownership, "The graph of sdim/_correlated_matching.py for correlated_match.");
+          nb::rv_policy::take_ownership,
+          "The graph of shepherd/decoders/_correlated_matching.py for correlated_match.");
     m.def("correlated_predict", &predict, "tables"_a, "detections"_a.noconvert(), "out"_a.noconvert(),
           "The predictions of correlated_match, written into out.");
     m.def("correlated_match", &decode, "tables"_a, "detections"_a.noconvert(), "with_edges"_a, "timed"_a,
-          "The rule of sdim/_correlated_matching.py (see correlated_match.cpp).");
+          "The rule of shepherd/decoders/_correlated_matching.py (see correlated_match.cpp).");
 }
 
 }  // namespace sdim_native
