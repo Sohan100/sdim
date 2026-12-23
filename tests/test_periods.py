@@ -63,7 +63,7 @@ def written_out(relative, periods):
         out += relative[done:period.start]
         for k in range(period.count):
             for name, args, params in body:
-                if "coords" in params and period.shift:
+                if "coords" in params and period.shift and k:        # round 0 is as written
                     params = dict(params, coords=tuple(v + k * s for v, s in zip(params["coords"], period.shift)))
                 out.append((name, args, params))
         done = period.start + period.length * period.count
@@ -304,7 +304,7 @@ def test_list_and_store_agree():
 @pytest.mark.parametrize("q", [2, 3, 2147483629])
 def test_record_sums_kept_as_numbers(q):
     """Detectors appended as numbers, as a text reader makes them, with absolute records."""
-    def built(times, odd_one=None):
+    def built(times, odd_one=None, as_text=()):
         circuit = Circuit(2, q)
         store = operations_of(circuit)
         for r in range(times):
@@ -313,12 +313,19 @@ def test_record_sums_kept_as_numbers(q):
             coefs = [1, q - 1 if r != odd_one else 1][:len(records)]
             gate = circuit.gate_data.get_gate_id("DETECTOR")
             head = (circuit.gate_data, gate, "DETECTOR", "DETECTOR", ("expr",), (None,))
-            store._append_terms(head, None, records, coefs, q, r + 1)
+            if r in as_text:
+                # rec[-k] of the r + 1 records before the detector
+                circuit.add_gate("DETECTOR", expr=" + ".join(
+                    f"rec[{r + 1 + k}]" if c == 1 else f"{c}*rec[{r + 1 + k}]" for k, c in sorted(zip(records, coefs))))
+            else:
+                store._append_terms(head, None, records, coefs, q, r + 1)
             circuit.add_gate("H", 1)
         return circuit
 
     found = find_periods(built(40))
     assert len(found) == 1 and found[0].length == 6 and found[0].count >= 18
+    # The same sums written as text, in half of the rounds, are the same rows.
+    assert find_periods(built(40, as_text=range(20, 40))) == found
     if q > 2:
         for period in find_periods(built(40, odd_one=20)):
             assert not period.start <= 61 < period.start + period.length * period.count
@@ -590,3 +597,84 @@ def test_coords_that_floats_do_not_hold(coords):
     for k in range(20):
         calls += [("H", (0,), {}), ("M", (0,), {}), ("DETECTOR", (), {"expr": "rec[-1]", "coords": coords[k % 2]})]
     assert find_periods(circuit_of(calls, 1)) == ()
+
+
+def test_rounds_with_probabilities_of_their_own(monkeypatch):
+    """Where every probability differs the search gives up without the exact columns."""
+    calls = []
+    for r in range(200):
+        calls += [("H", (0,), {}), ("N1", (0,), {"prob": (r + 1) / 1000}), ("M", (0,), {}),
+                  ("DETECTOR", (), {"expr": "rec[-1]"})]
+    circuit = circuit_of(calls, 1)
+    with monkeypatch.context() as patched:
+        patched.setattr(_periods._Rows, "columns", lambda self: pytest.fail("made the columns"))
+        assert find_periods(circuit) == ()
+    # One probability for half of the rounds is a loop again.
+    same = [(n, a, {"prob": 0.25} if n == "N1" and i < 400 else p) for i, (n, a, p) in enumerate(calls)]
+    assert saved(check(same, 1)) == 99 * 4
+
+
+def _as_text(calls):
+    return [repr(call) for call in calls]
+
+
+def _detector(coords):
+    return ("DETECTOR", (), {"expr": "rec[-1]", "coords": (coords,)})
+
+
+def test_coords_are_checked_from_where_the_loop_starts():
+    """
+    The first loop takes a round of the second, which then starts later.  Its coords are sums from the
+    new start: 0.1 + 5 * 0.1 is not 6 * 0.1.
+    """
+    calls = [("M", (0,), {})] + [_detector(0.0), ("H", (0,), {}), ("H", (0,), {})] * 100 + [("H", (0,), {})]
+    for k in range(1, 30):
+        calls += [_detector(k * 0.1)] + [("H", (0,), {})] * 3
+    relative = lookbacks(calls)
+    periods = find_periods(circuit_of(calls, 1))
+    assert len(periods) >= 2
+    assert _as_text(written_out(relative, periods)) == _as_text(relative)
+
+
+@pytest.mark.parametrize("values", [(-0.0, -0.0), (0.0, -0.0), (-0.0, 0.0)])
+def test_minus_zero_coords_stay(values):
+    """A written-out round would print 0.0 where the circuit has -0.0."""
+    calls = [("M", (0,), {})]
+    for k in range(40):
+        calls += [_detector(values[k % 2]), ("H", (0,), {})]
+    relative = lookbacks(calls)
+    periods = find_periods(circuit_of(calls, 1))
+    assert _as_text(written_out(relative, periods)) == _as_text(relative)
+
+
+def test_a_loop_beside_rounds_with_probabilities_of_their_own():
+    """Most rounds differ, so the sample rows do, and a short loop among them is still found."""
+    def round_(p):
+        return [("H", (0,), {}), ("N1", (0,), {"prob": p}), ("M", (0,), {}), ("DETECTOR", (), {"expr": "rec[-1]"})]
+
+    own = [x for r in range(300) for x in round_((r + 1) / 1000)]
+    calls = own[:600] + round_(0.5) * 80 + own[600:]     # a loop must save an eighth of the rows
+    assert saved(check(calls, 1)) == 79 * 4
+
+
+@pytest.mark.parametrize("seed", range(600))
+def test_both_row_readers_find_the_same_loops(seed):
+    """The C++ build reads the arrays, the build without it the calls."""
+    rng = random.Random(seed)
+    calls, n, q = _random_calls(rng)
+    cases = [(calls, n, q), *screened_cases(seed + 1000)]
+    body, rounds, extra = cases[-1][0][:rng.randint(2, 9)], rng.randint(2, 30), []
+    for r in range(rounds):
+        extra += body + [("N1", (1,), {"prob": rng.random() if rng.random() < 0.5 else 0.25})]
+    cases.append((cases[-1][0] + extra, 2, 2))
+    for calls, n, q in cases:
+        store = operations_of(circuit_of(calls, n, q))
+        if store.pending and _NATIVE_STORE[0] is None:
+            pytest.skip("needs sdim._native")
+        for min_saved in (1, 8, 40):
+            with store:
+                if store.pending:
+                    store._pack()
+                arrays = _periods._search(_periods._from_arrays(store), min_saved)
+                tuples = _periods._search(_periods._from_tuples(store._tuples()), min_saved)
+            assert repr(arrays) == repr(tuples)
