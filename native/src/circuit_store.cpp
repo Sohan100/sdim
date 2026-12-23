@@ -969,6 +969,12 @@ bool only_text(const StoreView& view, const StoreRow& row) {
 
 }  // namespace
 
+nb::object row_params_to_read(nb::handle store, std::int64_t row) {
+    StoreView view;
+    if (!view.read(store.ptr())) throw nb::python_error();
+    return pass_params(store.ptr(), view, row);
+}
+
 // The params of every row for a pass that keeps none of them and stores nothing: the text itself for a
 // detector or observable with no other parameter, and one dict for the rows that share a slot.
 static nb::object texts_and_params(nb::handle store) {

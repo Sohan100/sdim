@@ -53,10 +53,11 @@ bool block_of(const StoreView& view, std::int64_t param, std::int64_t& first, st
     return first >= 0 && first <= last && last <= view.term_ends[view.term_blocks - 1];
 }
 
-// (detectors, observables, records) of a store, its loops counted with all their rounds, when every detector
-// and observable is a sum held as numbers whose records exist where it stands.  None otherwise, and for a
-// loop whose rounds share instructions with such a sum in it.
-nb::object store_sums_in_range(nb::handle store) {
+// (detectors, observables, records) of a store, its loops counted with all their rounds, when the records of
+// every detector and observable exist where it stands.  Of one that is not held as numbers, need(its params)
+// gives how many it needs, None for the caller's own check.  None where one is out of range or not read, and
+// for a loop whose rounds share instructions with a sum held as numbers in it.
+nb::object store_sums_in_range(nb::handle store, nb::handle need) {
     check_store(store);
     StoreView view;
     if (!view.read(store.ptr())) throw nb::python_error();
@@ -95,6 +96,17 @@ nb::object store_sums_in_range(nb::handle store) {
         if (row.gate == 14 || row.gate == 15) count[2] += size;
         if (row.gate != 19 && row.gate != 20) continue;
         std::int64_t first, last;
+        if (row.param >= 0) {
+            // Python code: the store is read again after it.
+            const int gate = row.gate;
+            const std::int64_t rows = view.count;
+            nb::object needed = need(row_params_to_read(store, i));
+            if (!view.read(store.ptr())) throw nb::python_error();
+            if (view.count != rows || !PyLong_CheckExact(needed.ptr()) || nb::cast<std::int64_t>(needed) > count[2])
+                return nb::none();
+            count[gate == 20] += size;
+            continue;
+        }
         if (size != 1 || (!open.empty() && open.back().shared) || !sums(view, row.head)
             || !block_of(view, row.param, first, last))
             return nb::none();
@@ -162,7 +174,7 @@ nb::object store_sums(nb::handle store, In positions, In seen) {
 }  // namespace
 
 void bind_store_detectors(nb::module_& m) {
-    m.def("store_sums_in_range", &store_sums_in_range, "store"_a);
+    m.def("store_sums_in_range", &store_sums_in_range, "store"_a, "need"_a);
     m.def("store_sums", &store_sums, "store"_a, "positions"_a.noconvert(), "seen"_a.noconvert());
 }
 

@@ -1667,6 +1667,11 @@ class _OperationStore:
         return result
 
     def __len__(self):
+        native = _NATIVE_STORE[0]
+        if self.folded and not self.odd and not self.pending and native is not None:
+            length = native.store_length(self)
+            if 0 <= length < 1 << 31:
+                return length           # and the loops stay as they are
         arrays = self.block_arrays(False)
         if arrays is not None:
             return arrays[4]

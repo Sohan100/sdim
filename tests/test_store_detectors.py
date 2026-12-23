@@ -151,12 +151,12 @@ def test_counts_with_the_loops_as_they_are():
     for rounds in (1, 2, 17):
         circuit = from_stim(_text(random.Random(rounds), rounds))
         store = circuit.__dict__["operations"]
-        assert native.store_sums_in_range(store) == (5 * rounds, 2, 6 + 3 * rounds)
+        assert native.store_sums_in_range(store, lambda params: None) == (5 * rounds, 2, 6 + 3 * rounds)
         assert rounds == 1 or store.folded
     circuit = Circuit(1, 2)
     circuit.add_gate("M", 0)
     circuit.add_gate("DETECTOR", expr="rec[0]")
-    assert native.store_sums_in_range(circuit.__dict__["operations"]) is None
+    assert native.store_sums_in_range(circuit.__dict__["operations"], lambda params: None) is None
 
 
 @needs_native

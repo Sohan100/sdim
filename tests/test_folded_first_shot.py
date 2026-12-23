@@ -12,6 +12,7 @@ import pytest
 from sdim import Circuit, Program
 from sdim import _backend, _folded_reference
 from sdim import circuit as circuit_module
+from sdim import program as program_module
 from sdim.tableau import tableau_runner
 
 DIMENSIONS = [2, 3, 5, 7, 65537, 2147483629]
@@ -24,7 +25,6 @@ def _every_loop(monkeypatch):
     """Loops of any size are kept, and the folded shot is tried for all of them."""
     monkeypatch.setattr(circuit_module, "_SMALL_CALLS", -1)
     monkeypatch.setattr(_folded_reference, "_MIN_OPERATIONS", 0)
-    monkeypatch.setattr(_folded_reference, "_MIN_OPERATIONS_ODD", 0)
     monkeypatch.setattr(_folded_reference, "_FOLD", 1)
     monkeypatch.setattr(tableau_runner, "_MIN_WORK", 0)
     monkeypatch.setattr(tableau_runner, "_MIN_PER_SHOT", 0)
@@ -32,15 +32,15 @@ def _every_loop(monkeypatch):
 
 @pytest.fixture
 def folded(monkeypatch):
-    """Which reference shots were folded."""
+    """Per reference shot None where the operations were written out, else whether a rule gave the rounds."""
     used = []
-    run = Program._folded_shot
+    run = Program._looped_reference
 
-    def spy(*args):
-        shot = run(*args)
-        used.append(shot is not None)
+    def spy(self, *args):
+        shot = run(self, *args)
+        used.append(None if shot is None else type(vars(self)["_lazy_tableau"].shot) is _folded_reference._LateShot)
         return shot
-    monkeypatch.setattr(Program, "_folded_shot", staticmethod(spy))
+    monkeypatch.setattr(Program, "_looped_reference", spy)
     return used
 
 
@@ -67,7 +67,8 @@ def _code(d: int, rounds: int, reset: bool = True) -> Circuit:
     return start + body * rounds + end
 
 
-def _random_circuit(rng, d: int) -> Circuit:
+def _random_circuit(rng, d: int, multiply: bool = True) -> Circuit:
+    """Loops in a loop, with detectors that count back and one that names a record."""
     def some(length):
         c = Circuit(3, d)
         for _ in range(length):
@@ -79,8 +80,15 @@ def _random_circuit(rng, d: int) -> Circuit:
                 c.add_gate(name, qudits[0], prob=0.1, noise_channel="d")
             else:
                 c.add_gate(name, qudits[0])
+            if rng.random() < 0.3:
+                c.add_gate("DETECTOR", expr=rng.choice(["rec[-1]", f"rec[-1] + {d - 1}*rec[-3]", "2*rec[2] + rec[1]",
+                                                        f"rec[-3] - rec[-2] + {d + 1}*rec[-1]"][:4 if d > 2 else 2]))
+            if rng.random() < 0.2 and multiply:
+                c.add_gate("X" if d == 2 else "MULTIPLY", qudits[1], **({} if d == 2 else {"a": rng.randint(1, 2)}))
         return c
-    whole = some(3) + (some(3) + some(rng.randint(1, 3)) * rng.randint(4, 6)) * rng.randint(4, 20) + some(2)
+    first = Circuit(3, d)
+    first.add_gate("M", [0, 1, 2])
+    whole = first + some(3) + (some(3) + some(rng.randint(1, 3)) * rng.randint(4, 6)) * rng.randint(4, 20) + some(2)
     whole.add_gate("M", [0, 1, 2])
     whole.add_gate("DETECTOR", expr="rec[-1] + rec[-2]")
     return whole
@@ -173,6 +181,67 @@ def test_a_qudit_counted_from_the_end(folded):
 
 
 def test_a_short_circuit_is_run_as_before(folded, monkeypatch):
-    monkeypatch.setattr(_folded_reference, "_MIN_OPERATIONS_ODD", 10_000)
+    monkeypatch.setattr(_folded_reference, "_MIN_OPERATIONS", 10_000)
     Program(_code(3, 12)).sample_detectors(1)
-    assert folded == [False]
+    assert folded == [None]
+
+
+def _plan_of(circuit, monkeypatch) -> list:
+    """What the frame simulator's first call is prepared with, as arrays."""
+    made = []
+    fused = Program._fused_reference
+    with monkeypatch.context() as patch:
+        patch.setattr(Program, "_fused_reference", lambda self, shots: (made.append(fused(self, shots)), made[-1])[1])
+        random.seed(4)
+        Program(circuit).sample_detectors(2)
+    records, ir_array, info, noise_model, plan, noise, reference = made[0]
+    out = [reference, records.values, records.deterministic, records.slots, records.qudit_of]
+    out += [vars(plan)[name] for name in plan.__dataclass_fields__] if hasattr(plan, "__dataclass_fields__") else [
+        value for name, value in vars(plan).items() if name != "_block_size"]
+    out += [value for value in noise if not isinstance(value, dict)] + list(vars(noise_model).values())
+    out += [info.detector_data, [f.compiled_from for f in info.detector_functions], info.total_measurements,
+            info.num_detector_events, info.num_logical_operators]
+    rows = program_module._DetectorProgram(info, plan.measurement_rows, plan.dimension)
+    assert not rows.other[False] and not rows.other[True]
+    out += [x for logical in (False, True) for x in (rows.linear[logical] or ())]
+    return out
+
+
+@pytest.mark.parametrize("dimension", DIMENSIONS)
+def test_the_plan_is_that_of_the_operations(dimension, folded, monkeypatch):
+    """Array by array, against the same circuit with its loops written out in the store."""
+    for seed in range(40):
+        for make in (lambda: _random_circuit(random.Random(seed), dimension, False),
+                     lambda: _code(dimension, 5 + seed)):
+            folded.clear()
+            found = _plan_of(make(), monkeypatch)
+            assert folded != [None]
+            with monkeypatch.context() as patch:
+                patch.setattr(Program, "_looped_reference", lambda self, *args: None)
+                patch.setattr(program_module, "_sums_in_range", lambda store: None)
+                _assert_same(found, _plan_of(make(), monkeypatch))
+
+
+@pytest.mark.parametrize("dimension", DIMENSIONS)
+def test_errors_are_those_of_the_operations(dimension):
+    """A record that does not exist in the first round, in a loop and after one."""
+    for text, last in (("rec[-9]", "rec[0]"), ("rec[-1]", "rec[-99]"), ("rec[40]", "rec[0]"), ("rec[0", "rec[0]")):
+        messages = []
+        for written in (False, True):
+            body, end = Circuit(1, dimension), Circuit(1, dimension)
+            body.add_gate("M", 0)
+            body.add_gate("DETECTOR", expr=text)
+            end.add_gate("DETECTOR", expr=last)
+            circuit = body * 20 + end
+            with pytest.raises(Exception) as error:
+                Program(_written_out(circuit) if written else circuit).sample_detectors(1)
+            messages.append((type(error.value), str(error.value)))
+        assert messages[0] == messages[1]
+
+
+def test_nothing_is_written_out(folded, monkeypatch):
+    circuit = _code(3, 50_000)
+    monkeypatch.setattr(circuit_module._OperationStore, "_unfold", None)
+    monkeypatch.setattr(program_module, "_FIRST_CALL_CACHE_BYTES", 0)
+    Program(circuit).sample_detectors(1)
+    assert folded == [True]
