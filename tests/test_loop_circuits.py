@@ -36,7 +36,7 @@ def test_folded_is_the_written_out_circuit(q, noise, feedback):
         case = loops.random_case(seed, q, noise=noise, feedback=feedback)
         folded = case.folded()
         store = operations_of(folded)
-        assert len(store.rows) // 32 >= 1
+        assert store.folded == any(isinstance(step, loops._Loop) for step in case.program)
         assert calls_of(folded) == calls_of(case.flat()), case
 
 
