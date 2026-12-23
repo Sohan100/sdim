@@ -327,15 +327,17 @@ class Pass {
   private:
     static constexpr int8_t kFree = 0, kOuter = 1, kInner = 2, kInside = 3;
 
-    // A node that the search of an event has seen.
+    // A node that the search of an event has read. The search keeps one way on from each of them, along the
+    // shortest arc that it has not taken yet.
     struct Reached {
         int64_t dist;
         uint64_t id;
         int32_t event, node;
-        int32_t next;       // the next search that has seen the node
+        int32_t next;       // the next search that has read the node
         int32_t from;       // the node before, or kNone
         int32_t edge;       // the edge from there
-        bool done, tied;
+        int32_t arc;        // the arc of the way on
+        bool tied;
     };
     struct Link {
         int64_t dist;
@@ -454,12 +456,58 @@ class Pass {
         taken_[i] = 0;
     }
 
-    void see(int32_t i, int32_t node, int64_t dist, uint64_t id, int32_t from, int32_t edge, bool tied) {
-        const int32_t r = static_cast<int32_t>(reached_.size());
-        reached_.push_back({dist, id, i, node, head_[node], from, edge, false, tied});
-        head_[node] = r;
-        heaps_[i].push_back({dist, r});
+    void enter_node(int32_t i, int32_t node, int64_t dist, uint64_t id, int32_t from, int32_t edge, bool tied) {
+        reached_.push_back({dist, id, i, node, head_[node], from, edge, kNone, tied});
+        head_[node] = static_cast<int32_t>(reached_.size()) - 1;
+    }
+
+    // Puts the way on from r along the arc a into the heap of event i.
+    void go_on(int32_t i, int32_t r, int64_t a) {
+        reached_[r].arc = static_cast<int32_t>(a);
+        heaps_[i].push_back({reached_[r].dist + arcs_[a].length, r});
         std::push_heap(heaps_[i].begin(), heaps_[i].end(), kLater);
+    }
+
+    // The next arc of r after its present one, in the order of (length, place).
+    void advance(int32_t i, int32_t r) {
+        const int32_t x = reached_[r].node, was = reached_[r].arc;
+        const int64_t length = arcs_[was].length;
+        int64_t best = kInf, at = kNone;
+        for (int64_t a = T.start[x]; a < T.start[x + 1]; ++a) {
+            const int64_t l = arcs_[a].length;
+            if (l < best && (l > length || (l == length && a > was))) {
+                best = l;
+                at = a;
+            }
+        }
+        if (at >= 0) go_on(i, r, at);
+    }
+
+    // The search of event i has read r: the events it meets there, its ways to the boundary and its way on.
+    void look_around(int32_t i, int32_t r) {
+        const int32_t x = reached_[r].node;
+        if (ways_ == nullptr)
+            for (int32_t w = T.wall_start[x]; w < T.wall_start[x + 1]; ++w) {
+                const int32_t e = T.wall[w];
+                Vertex& v = vertices_[i];
+                const int64_t to = reached_[r].dist + lengths_[e];
+                const uint64_t id = reached_[r].id ^ ids_[e];
+                if (to > v.m1) continue;
+                v.tied = reached_[r].tied || (to == v.m1 && (v.tied || v.way != id));
+                v.m1 = to;
+                v.way = id;
+            }
+        int64_t best = kInf, at = kNone;
+        for (int64_t a = T.start[x]; a < T.start[x + 1]; ++a) {
+            const Arc& arc = arcs_[a];
+            if (arc.length < best) {
+                best = arc.length;
+                at = a;
+            }
+            for (int32_t s = head_[arc.node]; s >= 0; s = reached_[s].next)
+                if (reached_[s].event != i) meet(i, r, s, arc);
+        }
+        if (at >= 0) go_on(i, r, at);
     }
 
     void meet(int32_t i, int32_t r, int32_t s, const Arc& arc) {
@@ -500,58 +548,27 @@ class Pass {
     void read(int32_t i) {
         std::vector<Item>& heap = heaps_[i];
         const int64_t d = vertices_[i].reach;
-        while (!heap.empty()) {
-            const auto [dist, r] = heap.front();
-            const bool stale = reached_[r].done || reached_[r].dist != dist;
-            if (!stale && dist > d) break;
+        const std::size_t first = reached_.size();
+        // First all ways of this length, so that two of them to one node are seen as a tie.
+        while (!heap.empty() && heap.front().first == d) {
+            const int32_t r = heap.front().second;
             std::pop_heap(heap.begin(), heap.end(), kLater);
             heap.pop_back();
-            if (stale) continue;
-            reached_[r].done = true;
-            const int32_t x = reached_[r].node;
-            const uint64_t id = reached_[r].id;
+            const Arc arc = arcs_[reached_[r].arc];
+            const uint64_t id = reached_[r].id ^ ids_[arc.edge];
             const bool tied = reached_[r].tied;
-            if (ways_ == nullptr)
-                for (int32_t w = T.wall_start[x]; w < T.wall_start[x + 1]; ++w) {
-                    const int32_t e = T.wall[w];
-                    Vertex& v = vertices_[i];
-                    const int64_t to = dist + lengths_[e];
-                    if (to > v.m1) continue;
-                    v.tied = tied || (to == v.m1 && (v.tied || v.way != (id ^ ids_[e])));
-                    v.m1 = to;
-                    v.way = id ^ ids_[e];
-                }
-            for (int64_t a = T.start[x]; a < T.start[x + 1]; ++a) {
-                const Arc& arc = arcs_[a];
-                int32_t mine = kNone;
-                for (int32_t s = head_[arc.node]; s >= 0; s = reached_[s].next) {
-                    if (reached_[s].event == i)
-                        mine = s;
-                    else if (reached_[s].done)
-                        meet(i, r, s, arc);
-                }
-                const int64_t to = dist + arc.length;
-                const uint64_t to_id = id ^ ids_[arc.edge];
-                if (mine < 0) {
-                    see(i, arc.node, to, to_id, r, arc.edge, tied);
-                    continue;
-                }
-                Reached& m = reached_[mine];
-                if (to > m.dist) continue;
-                if (to == m.dist) {
-                    // The node is read after all nodes before it, since every length is positive.
-                    m.tied = m.tied || tied || to_id != m.id;
-                    continue;
-                }
-                m.dist = to;
-                m.id = to_id;
-                m.from = r;
-                m.edge = arc.edge;
-                m.tied = tied;
-                heap.push_back({to, mine});
-                std::push_heap(heap.begin(), heap.end(), kLater);
+            int32_t s = head_[arc.node];
+            while (s >= 0 && reached_[s].event != i) s = reached_[s].next;
+            if (s < 0) {
+                enter_node(i, arc.node, d, id, r, arc.edge, tied);
+            } else if (reached_[s].dist == d) {
+                Reached& m = reached_[s];
+                m.tied = m.tied || tied || id != m.id;
             }
+            advance(i, r);
         }
+        const std::size_t last = reached_.size();
+        for (std::size_t r = first; r < last; ++r) look_around(i, static_cast<int32_t>(r));
         vertices_[i].reach = heap.empty() ? kInf : heap.front().first;
     }
 
@@ -580,11 +597,12 @@ class Pass {
                 vertices_[i].tied = w.tied;
             }
             heaps_[i].clear();
-            see(i, ev_[i], 0, 0, kNone, kNone, false);
+            enter_node(i, ev_[i], 0, 0, kNone, kNone, false);
         }
         int64_t least = kInf;
         for (int32_t i = 0; i < k_; ++i) {
-            read(i);
+            look_around(i, i);
+            vertices_[i].reach = heaps_[i].empty() ? kInf : heaps_[i].front().first;
             least = std::min(least, vertices_[i].reach);
         }
         // All searches grow together, so that two events meet halfway.
