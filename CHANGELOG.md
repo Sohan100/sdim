@@ -1013,6 +1013,14 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
 
 ### Changed
 
+- The first tableau shot of a circuit no longer makes an array row or a list entry per operation.
+  `Program.sample_measurements(1, method="tableau")` and `Program.simulate(shots=1)` check the
+  circuit's own arrays once and run on them in place, and `measurement_results` and
+  `stabilizer_tableau` are made when they are read. A new noiseless d = 21 surface-code circuit at
+  q = 2 takes 2.8 ms instead of 8.8 ms, and a d = 5 circuit with 1,000 rounds 3.7 ms instead of
+  20.5 ms. Outcomes, `deterministic` flags, tableaus and the state of `random` for a seed are those of
+  2.0.0. Circuits with noise that is on, MUL or feedback gates, and circuits whose `operations`
+  were read, run as before.
 - `sdim.magic.MagicSampler.sample` is faster at q = 2 with the C++ extension on a CPU with AVX-512 or AVX2. With AVX-512 the memory, magic state and cultivation circuits of `benchmarks/xtim_compare.py` take 0.4 to 0.9 times as long, once the sampler has drawn 100 shots per mechanism. The rows of a seed do not change
 - `sdim.magic.MagicSampler.sample(shots, postselect=mask)` stops the work on a shot as soon as its faults alone set a masked detector that no T gate can change. At q = 2 with the C++ extension it is about 10 times faster on xtim's `cultivation_d5` and `color5_cultivation` with every detector masked, 0.065 and 0.053 us per attempted shot on one core. The compiled Python walk is 1.2 to 2.8 times faster at q = 2, 3, 7 and 2147483629. The kept rows of a seed do not change
 - `sdim.magic` merges T gates about one axis faster, and the gain grows with the circuit. On a qudit checked 512 times, with a pair of T gates that cancel in every check, building the model takes about 110 ms at q = 2 (250 ms before) and 115 ms at q = 3 (340 ms before). A mirror of 400 nested T gates takes 150 ms at q = 2 (740 ms before). With 64 checks it takes 6 ms (8 ms before). Results do not change

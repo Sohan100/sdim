@@ -35,7 +35,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [os.path.dirname(HERE), os.path.join(HERE, "compare"), os.path.join(HERE, "grid")]
 
 DEFAULT = ("rot-d5", "rot-d11", "rot-d21", "rot-d5-r1000", "rot-d3-r5000", "rep-d9", "rep-d81")
-PARTS = ("Program", "checks", "store arrays", "runner rows", "measured qudits", "runner object", "new state",
+PARTS = ("Program", "check of the arrays", "checks", "store arrays", "runner rows", "measured qudits", "runner object", "new state",
          "gates and measurements", "keep records", "other")
 
 
@@ -78,6 +78,10 @@ class Clock:
         native.store_runner_program = self.wrap("runner rows", native.store_runner_program)
         native.store_runner_metadata = self.wrap("measured qudits", native.store_runner_metadata)
         runner._construct = self.wrap("runner object", runner._construct)
+        if hasattr(runner, "flat_shot"):       # the shots that read the arrays of the store in place
+            runner.flat_operations = self.wrap("check of the arrays", runner.flat_operations)
+            runner.LazyTableau.identity = self.wrap("new state", runner.LazyTableau.identity)
+            native.flat_shot = self.wrap("gates and measurements", native.flat_shot)
         cls = runner.TableauRunner
         cls.lazy_shot = self.wrap("new state", cls.lazy_shot)
         cls.run_lazy_shot = self.wrap("gates and measurements", cls.run_lazy_shot)

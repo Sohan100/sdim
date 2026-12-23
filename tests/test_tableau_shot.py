@@ -1,0 +1,251 @@
+"""
+One tableau shot that sdim._native runs straight from the arrays of a circuit's store, against the
+compiled Python loop of TableauRunner and the gate-by-gate loop: the same outcomes, flags, results,
+final tableau and state of Python's generator for every seed, at q = 2, 3, 5, 7, 65537 and 2147483629,
+the same errors, and the same behaviour when the circuit changes between shots.
+"""
+
+import copy
+import itertools
+import random
+
+import numpy as np
+import pytest
+
+from sdim import Circuit, Program
+from sdim import _backend, program
+from sdim.gatedata import GateData
+from sdim.program import _open_store
+from sdim.tableau import tableau_runner
+
+DIMENSIONS = [2, 3, 5, 7, 65537, 2147483629]
+ONE = ["I", "X", "X_INV", "Z", "Z_INV", "H", "H_INV", "P", "P_INV"]
+MEASURE = ["M", "M_X", "RESET"]
+TWO = ["CNOT", "CNOT_INV", "CZ", "CZ_INV", "SWAP"]
+
+pytestmark = pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
+
+
+def random_circuit(q, seed, n=None, length=None, *, noise=False, measure=0.3):
+    rng = random.Random(seed)
+    n = n or rng.randint(2, 9)
+    length = length or rng.randint(20, 150)
+    c = Circuit(n, q)
+    records = 0
+    for _ in range(length):
+        r = rng.random()
+        if r < measure:
+            gate = rng.choice(MEASURE)
+            qudits = rng.sample(range(n), rng.randint(1, n))
+            c.add_gate(gate, qudits)
+            records += 0 if gate == "RESET" else len(qudits)
+        elif r < measure + 0.25:
+            c.add_gate(rng.choice(ONE), rng.sample(range(n), rng.randint(1, n)))
+        elif r < 0.9:
+            a, b = rng.sample(range(n), 2)
+            c.add_gate(rng.choice(TWO), a, b)
+        elif r < 0.95 and records:
+            terms = " + ".join(f"{rng.randint(1, 3)}*rec[-{rng.randint(1, records)}]" for _ in range(rng.randint(1, 3)))
+            c.add_gate(rng.choice(["DETECTOR", "LOGICAL_OBSERVABLE"]), expr=terms)
+        elif noise:
+            c.add_gate("N1", rng.randrange(n), prob=0.1, noise_channel="d")
+        else:
+            c.add_gate("TICK")
+    c.add_gate("M", list(range(n)))
+    return c
+
+
+def state_of(p):
+    t = p.stabilizer_tableau
+    arrays = (t.x_block, t.z_block, t.phase_vector, t.destab_x_block, t.destab_z_block, t.destab_phase_vector)
+    return ([(a.dtype, a.shape, a.tobytes()) for a in arrays], list(t.__dict__)[:8], p.measurement_results)
+
+
+def run(circuit, seed, how, call):
+    """(what the call returns, the state it leaves, the generator's state), by 'flat', 'runner' or 'gates'."""
+    with pytest.MonkeyPatch.context() as m:
+        if how != "flat":
+            m.setattr(Program, "_flat_shot", lambda self: None)
+            m.setattr(tableau_runner, "_NATIVE_RUN", False)
+        if how == "gates":
+            m.setattr(tableau_runner.TableauRunner, "compile", classmethod(lambda cls, *a, **k: None))
+        used = []
+        if how == "flat":
+            kept = tableau_runner.flat_shot
+            m.setattr(tableau_runner, "flat_shot", lambda *a: used.append(kept(*a)) or used[-1])
+        random.seed(seed)
+        p = Program(circuit)
+        out = p.sample_measurements(1, method="tableau") if call == "sample" else p.simulate(shots=1)
+        after = random.getstate()
+        if how == "flat":
+            assert used and used[-1] is not None
+        return out, state_of(p), after
+
+
+def same(a, b):
+    out_a, state_a, after_a = a
+    out_b, state_b, after_b = b
+    if isinstance(out_a, np.ndarray):
+        assert out_a.dtype == out_b.dtype and out_a.shape == out_b.shape and out_a.tobytes() == out_b.tobytes()
+        assert out_a.flags.writeable and out_a.flags.c_contiguous
+    else:
+        assert out_a == out_b and repr(out_a) == repr(out_b)
+    assert state_a == state_b and repr(state_a[2]) == repr(state_b[2])
+    assert after_a == after_b
+
+
+@pytest.mark.parametrize("call", ["sample", "simulate"])
+@pytest.mark.parametrize("q", DIMENSIONS)
+def test_a_shot_equals_the_other_loops(q, call):
+    for seed in range(25):
+        flat = run(random_circuit(q, seed), seed, "flat", call)
+        same(flat, run(random_circuit(q, seed), seed, "runner", call))
+        if seed < 8:
+            same(flat, run(random_circuit(q, seed), seed, "gates", call))
+
+
+@pytest.mark.parametrize("q", [2, 3, 7])
+def test_more_qudits_than_a_word(q):
+    for seed, n in ((0, 63), (1, 64), (2, 65), (3, 130)):
+        circuit = lambda: random_circuit(q, seed, n, 6 * n, measure=0.08)  # noqa: E731
+        same(run(circuit(), seed, "flat", "sample"), run(circuit(), seed, "runner", "sample"))
+
+
+def test_the_gate_ids_are_those_of_the_gate_table():
+    ids = {name: GateData(3).gate_id(name) if hasattr(GateData(3), "gate_id") else None for name in ONE}
+    if None in ids.values():
+        c = Circuit(2, 3)
+        names = [*ONE, *TWO, *MEASURE]
+        for name in names:
+            c.add_gate(name, 0, 1) if name in TWO else c.add_gate(name, 0)
+        ids = {op.name: op.gate_id for op in c.operations}
+    known = {"I": 0, "X": 1, "X_INV": 2, "Z": 3, "Z_INV": 4, "H": 5, "H_INV": 6, "P": 7, "P_INV": 8, "CNOT": 9,
+             "CNOT_INV": 10, "CZ": 11, "CZ_INV": 12, "SWAP": 13, "M": 14, "M_X": 15, "RESET": 16}
+    assert ids == {name: known[name] for name in ids}
+
+
+def test_what_a_flat_shot_leaves_to_the_other_paths():
+    def takes(circuit, **state):
+        p = Program(circuit)
+        p.__dict__.update(state)
+        random.seed(1)
+        before = random.getstate()
+        taken = p._flat_shot() is not None
+        assert taken or random.getstate() == before
+        return taken
+    plain = Circuit(2, 3)
+    plain.add_gate("H", 0)
+    plain.add_gate("M", [0, 1])
+    assert takes(plain)
+    for gate, args, params in (("N1", (0,), dict(prob=0.1, noise_channel="d")), ("MUL", (0,), dict(a=2)),
+                               ("X", (-1,), {}), ("CNOT", (0, 0), {}), ("X", (5,), {})):
+        c = Circuit(2, 3)
+        c.add_gate("M", 0)
+        try:
+            c.add_gate(gate, *args, **params)
+        except (ValueError, IndexError):
+            continue
+        assert not takes(c), gate
+    noisy = Circuit(2, 3)
+    noisy.add_gate("N1", 0, prob=0.1, noise_channel="d")
+    noisy.add_gate("M", 0)
+    assert not takes(noisy) and takes(noisy, _tableau_noise_enabled=False)
+    made = copy.deepcopy(plain)
+    assert made.operations and not takes(made)      # its instructions are objects now
+
+
+@pytest.mark.parametrize("expr", ["rec[-3]", "rec[-1] + rec[5]", "rec[2]", "rec[-1 - 1]", "rec[ -4 ]", "rec[0] + rec[-9]"])
+def test_a_bad_detector_raises_what_it_did_and_draws_nothing(expr):
+    def error(flat):
+        c = Circuit(2, 2)
+        c.add_gate("H", 0)
+        c.add_gate("M", [0, 1])
+        c.add_gate("DETECTOR", expr=expr)
+        with pytest.MonkeyPatch.context() as m:
+            if not flat:
+                m.setattr(Program, "_flat_shot", lambda self: None)
+            random.seed(5)
+            before = random.getstate()
+            try:
+                Program(c).sample_measurements(1, method="tableau")
+            except Exception as e:
+                assert random.getstate() == before
+                return type(e), str(e)
+    assert error(True) == error(False) is not None
+
+
+def test_texts_of_every_spelling_need_the_records_they_did():
+    pieces = ["rec[-1]", "rec[ -2 ]", "rec[0]", "2*rec[-3]", "rec[-03]", "rec[+1]", "12", "-", "+", "(rec[-2])", "3 * rec[-1]"]
+    for size, text in ((k, " + ".join(t)) for k in (1, 2, 3) for t in itertools.product(pieces, repeat=k)):
+        needed = program._records_needed(text)
+        for records in range(4):
+            c = Circuit(4, 5)
+            c.add_gate("H", 0)
+            if records:
+                c.add_gate("M", list(range(records)))
+            c.add_gate("DETECTOR", expr=text)
+            made = tableau_runner.flat_operations(_open_store(c), 4, 5, program._records_needed_cached)
+            assert (made is not None) == (needed is not None and needed <= records), (text, records, needed)
+        if size == 3 and random.Random(text).random() > 0.2:
+            continue
+
+
+def test_a_circuit_that_changes_after_a_shot():
+    for q in (2, 5):
+        c, twin = Circuit(3, q), Circuit(3, q)
+        for x in (c, twin):
+            x.add_gate("H", 0)
+            x.add_gate("CNOT", 0, 1)
+            x.add_gate("M", [0, 1, 2])
+            x.add_gate("DETECTOR", expr="rec[-1]")
+        p = Program(c)
+        random.seed(3)
+        first = p.sample_measurements(1, method="tableau")
+        # The shot's tableau and results are those of the circuit it ran, whatever is appended before they are read.
+        c.add_gate("X", [0, 1, 2])
+        c.add_gate("M", [0, 1, 2])
+        same((first, state_of(p), 0), (*run(twin, 3, "runner", "sample")[:2], 0))
+        longer = copy.deepcopy(c)
+        for seed in range(4):
+            random.seed(seed)
+            out = p.sample_measurements(1, method="tableau")
+            same((out, state_of(p), 0), (*run(longer, seed, "runner", "sample")[:2], 0))
+
+
+def test_a_changed_detector_is_checked_again():
+    c = Circuit(2, 2)
+    c.add_gate("M", [0, 1])
+    c.add_gate("DETECTOR", expr="rec[-1]")
+    p = Program(c)
+    p.sample_measurements(1, method="tableau")
+    params = _open_store(c).blocks[1][4]
+    p.sample_measurements(1, method="tableau")
+    params["expr"] = "rec[-7]"
+    with pytest.raises(ValueError):
+        p.sample_measurements(1, method="tableau")
+
+
+def test_loops_are_written_out_for_a_shot():
+    from sdim.stim_io import from_stim
+    text = "H 0\nREPEAT 5 {\nCX 0 1\nM 1\nR 1\nDETECTOR rec[-1]\n}\nM 0"
+    folded, flat = from_stim(text), from_stim(text)
+    assert flat.operations
+    random.seed(2)
+    a = Program(folded).sample_measurements(1, method="tableau")
+    random.seed(2)
+    b = Program(flat).sample_measurements(1, method="tableau")
+    assert a.tolist() == b.tolist()
+
+
+def test_the_returned_array_and_results_are_the_callers_own():
+    c = Circuit(2, 3)
+    c.add_gate("M", [0, 1])
+    p = Program(c)
+    out = p.sample_measurements(1, method="tableau")
+    out[:] = 2
+    assert [[r[0].measurement_value for r in per] for per in p.measurement_results] == [[0], [0]]
+    flat = p.simulate(shots=1)
+    kept = p.measurement_results[0][0][0]
+    flat.clear()
+    assert p.measurement_results[0][0][0] is kept
+    assert copy.deepcopy(p).measurement_results == p.measurement_results

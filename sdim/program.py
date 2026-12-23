@@ -2361,6 +2361,8 @@ def _refuse_non_clifford_gates(circuits: list, where: str) -> None:
     native = _native()
     if native is not None and type(circuits) is list and len(circuits) == 1:
         store = _open_store(circuits[0])
+        if store is not None and native.store_has_gate(store, _NON_CLIFFORD_SCAN) is False:
+            return
         if store is not None and store.block_arrays() is not None and store._derived.get("non_clifford") is False:
             return
     offset = 0
@@ -3739,6 +3741,22 @@ class _ReferenceRecords:
         if not np.array_equal(self.slots, record_qudit):
             return None
         return self.values % dimension
+
+
+class _FlatShotRecords:
+    """The measurements of a shot of Program._flat_shot, made into the nested lists of results when they are read."""
+
+    __slots__ = ("num_qudits", "records")
+
+    def __init__(self, num_qudits: int, records):
+        self.num_qudits = num_qudits
+        self.records = records
+
+    def results(self) -> list:
+        """The program's measurement_results: per qudit, per round, the one shot's MeasurementResult."""
+        groups = [[] for _ in range(self.num_qudits)]
+        self.records.results(MeasurementResult, _fast_result_class(MeasurementResult), groups, False)
+        return groups
 
 
 class _FrameShots:
@@ -5245,6 +5263,14 @@ class Program:
     def _simulate(self, options: SimulationOptions, building_error_mechanism: bool):
         # Every mode refuses T and T_INV (again: the circuits may have changed since the Program was
         # built) and checks the detector record references up front, before simulating anything.
+        if (type(options) is _SIMULATION_OPTIONS and type(options.shots) is int and options.shots == 1
+                and not (options.verbose or options.show_gate or options.record_tableau or options.show_measurement)):
+            records = self._flat_shot()
+            if records is not None:
+                groups = [[] for _ in range(self.__dict__["initial_tableau"].num_qudits)]
+                flat = records.results(MeasurementResult, _fast_result_class(MeasurementResult), groups, True)
+                self.__dict__["_reference_records"] = _SingleShotResults(groups)
+                return flat
         _check_simulation(self.circuits)
         if options.shots > 1 and not options.record_tableau and not options.force_tableau:
             if not self._starts_in_basis_state():
@@ -5643,6 +5669,10 @@ class Program:
             dtype = _sample_dtype(dtype, dimension)
             if bit_packed:
                 _check_bit_packed(dimension)
+        if shots == 1 and dtype is np.int64 and not bit_packed and type(dimension) is int:
+            records = self._flat_shot()
+            if records is not None:
+                return records.row()
         # simulate's checks, up front.
         _check_simulation(self.circuits)
         if shots == 1 and dtype is np.int64 and not bit_packed and type(dimension) is int:
@@ -5669,6 +5699,38 @@ class Program:
                         for circuit in self.circuits for instruction in circuit.operations)
             out = np.empty((0, count), dtype=dtype)
         return _bit_packed_rows(out.astype(np.uint8)) if bit_packed else out
+
+    def _flat_shot(self):
+        """
+        One tableau shot from the default tableau, run by sdim._native straight from the arrays that
+        hold the operations of the program's one circuit (see tableau_runner.flat_shot).  It makes the
+        checks of _check_simulation first and then the same draws, and leaves the same tableau and
+        measurement_results behind as _run_tableau, both made when they are read.
+
+        Returns:
+            sdim._native.FlatRecords | None: The records, or None where the shot does not run that way,
+                also where a check fails.  Then nothing has changed and nothing was drawn.
+        """
+        circuits = self.circuits
+        if (type(self) is not Program or self._pending_reference is not None
+                or Program.measurement_results is not _PROGRAM_RESULTS
+                or Program.stabilizer_tableau is not _PROGRAM_TABLEAU
+                or type(circuits) is not list or len(circuits) != 1 or type(circuits[0]) is not Circuit):
+            return None
+        store = _open_store(circuits[0])
+        initial = self.__dict__.get("initial_tableau")
+        if store is None or type(initial) is not PendingIdentity or _backend._native() is None:
+            return None
+        ran = _sdim_module("tableau.tableau_runner").flat_shot(store, initial, self._tableau_noise_enabled,
+                                                               _records_needed_cached)
+        if ran is None:
+            return None
+        state = self.__dict__
+        state["_stabilizer_tableau"] = None
+        state["_lazy_tableau"], records = ran
+        state["_measurement_results"] = None
+        state["_reference_records"] = _FlatShotRecords(initial.num_qudits, records)
+        return records
 
     def _lazy_array_shot(self):
         """

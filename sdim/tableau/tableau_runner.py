@@ -798,6 +798,52 @@ class TableauRunner:
         return outcome
 
 
+def flat_operations(store, n: int, d: int, records_needed):
+    """
+    The operations of a circuit's store as sdim._native's shots read them in place (FlatOps), checked
+    once and kept with the store until something is appended or a params dict of a call is made.  None
+    where the shot has to go through `TableauRunner.compile`, which also raises the errors.
+
+    The check reads each operation once, O(G) for G operations, and makes no array per operation.
+    `records_needed` gives the records that the text of a detector needs, for a text that is not a
+    plain sum of `rec[-k]`, or None.
+    """
+    native = _backend._native()
+    kept = store._derived.get("flat_operations")
+    if kept is not None and kept.num_qudits == n and kept.dimension == d and kept.current(store):
+        return kept
+    if store.pending:
+        store._packed()
+    made = native.flat_ops(store, n, d, records_needed)
+    if made is not None:
+        store._derived["flat_operations"] = made
+    return made
+
+
+def flat_shot(store, initial, noise_on: bool, records_needed):
+    """
+    One noiseless shot from the default tableau `initial` (a PendingIdentity) on the operations of an
+    open store, without an object or an array row per operation.  Returns (LazyTableau, records), with
+    the draws, outcomes and final tableau of `TableauRunner.run`, or None, with nothing drawn, where
+    the shot has to go through `TableauRunner.compile`.
+    """
+    n, d = initial.num_qudits, initial.dimension
+    if (not _NATIVE_RUN or not JIT_ENABLED or type(n) is not int or type(d) is not int or n < 1
+            or (not _BIT_ROWS if d == 2 else n > 1024)):
+        return None
+    native = _backend._native()
+    bits = stock_getrandbits(measurement_outcome)
+    if native is None or bits is None:
+        return None
+    operations = flat_operations(store, n, d, records_needed)
+    if operations is None or (noise_on and operations.noise) or not operations.measurements:
+        return None
+    lazy = LazyTableau.identity(initial, native)
+    if lazy is None:
+        return None
+    return lazy, native.flat_shot(operations, lazy.shot, bits)
+
+
 _TABLEAU_ARRAYS = ("x_block", "z_block", "phase_vector", "destab_x_block", "destab_z_block", "destab_phase_vector")
 
 
