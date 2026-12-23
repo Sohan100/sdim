@@ -390,3 +390,135 @@ def test_inconsistent_repeated_growth_order_is_rejected():
     assert _incident_edges(decoder.whole(8)) == _incident_edges(compiled)
     with pytest.raises(ValueError, match="inconsistent incident"):
         decoder.whole(9)
+
+
+@pytest.mark.parametrize("shots,rounds,commit,buffer", [
+    (0, 31, 3, 3), (1, 37, 3, 6), (958, 31, 1, 1), (16385, 35, 3, 3), (83, 200, 12, 3),
+])
+def test_binary_runs_match_individual_windows(monkeypatch, shots, rounds, commit, buffer):
+    from shepherd.decoders import _window
+    from shepherd.decoders import pymatching_binarized_qudit_syndromes as matching
+
+    _, compiled = _compiled("pymatching", surface_code, 2, 12)
+    layout = _layout(surface_code, 2)
+    dec = WindowDecoder(compiled, layout, commit, buffer, retry_unmatched=True)
+    ref = WindowDecoder(compiled, layout, commit, buffer, retry_unmatched=True)
+    rng = np.random.default_rng(43813 + commit)
+    x = rng.integers(0, 256, (shots, dec.edges.start(rounds, rounds)), dtype=np.uint8)
+    if shots >= 1024:
+        x[32:] = 0
+    if shots > 40:
+        x[6:40:2] = x[:1]
+    x.flags.writeable = False
+    original = x.copy()
+    native = _window.sdim_native()
+    run = getattr(native, "_decode_match_windows", None)
+    calls = []
+    if run is not None:
+        # Exercise native tables even in a short test with the JIT disabled.
+        monkeypatch.setattr(matching, "_BUILD_SCALE", 0)
+        monkeypatch.setattr(matching, "jit_enabled", lambda: True)
+
+        def record(*args):
+            calls.append((len(args[1]), args[4]))
+            return run(*args)
+
+        monkeypatch.setattr(native, "_decode_match_windows", record)
+    predicted = dec.decode_shots(x)
+    with monkeypatch.context() as patch:
+        patch.setattr(_window, "sdim_native", lambda: None)
+        expected = ref.decode_shots(x)
+    np.testing.assert_array_equal(predicted, expected)
+    np.testing.assert_array_equal(dec._last_retry, ref._last_retry)
+    np.testing.assert_array_equal(x, original)
+    assert not dec.last_retries
+    if run is not None:
+        assert sum(n for n, _ in calls) == shots
+        assert all(0 < n <= 16384 and k >= 2 for n, k in calls)
+    np.testing.assert_array_equal(dec.decode_shots(x[:3, ::-1]), ref.decode_shots(x[:3, ::-1]))
+    np.testing.assert_array_equal(dec.decode_shots(x[:3].astype(np.int64)), expected[:3])
+
+
+def test_build_matching_tables_between_windows(monkeypatch):
+    """Start grouping after two ordinary steps, preserving their outgoing corrections."""
+    from shepherd.decoders import _window
+    from shepherd.decoders import pymatching_binarized_qudit_syndromes as matching
+
+    _, compiled = _compiled("pymatching", surface_code, 2, 12)
+    layout = _layout(surface_code, 2)
+    dec = WindowDecoder(compiled, layout, 3, 6)
+    ref = WindowDecoder(compiled, layout, 3, 6)
+    interior = dec.window(3, 12, 113).decoder
+    x = (np.random.default_rng(8891).random((52, dec.edges.start(113, 113))) < 0.08).astype(np.uint8)
+    with monkeypatch.context() as patch:
+        patch.setattr(_window, "sdim_native", lambda: None)
+        patch.setattr(matching, "jit_enabled", lambda: False)
+        expected = ref.decode_shots(x)
+
+    native = _window.sdim_native()
+    run = getattr(native, "_decode_match_windows", None)
+    starts = []
+    if run is not None:
+        monkeypatch.setattr(matching, "jit_enabled", lambda: True)
+        monkeypatch.setattr(matching, "_BUILD_SCALE", 1.0)
+        blocks = []
+
+        def timed(decoder, certified, began, shots, whole=True):
+            if decoder is interior:
+                blocks.append(shots)
+                if len(blocks) == 2:
+                    decoder._costs[1] = 1.0  # make building pay without a timing threshold
+
+        def record(*args):
+            assert args[0] is interior._near
+            starts.append((args[2], args[4]))
+            return run(*args)
+
+        monkeypatch.setattr(matching.CompiledMatchingDecoder, "_timed", timed)
+        monkeypatch.setattr(native, "_decode_match_windows", record)
+    np.testing.assert_array_equal(dec.decode_shots(x), expected)
+    if run is not None:
+        assert blocks == [len(x), len(x)]
+        assert starts == [(dec.edges.start(9, 113), 32)]
+
+
+def test_grouped_windows_preserve_open_shots(monkeypatch):
+    """A refusal at either end must survive successful matching through the middle."""
+    from shepherd.decoders import _window
+    from shepherd.decoders import pymatching_binarized_qudit_syndromes as matching
+
+    _, compiled = _compiled("pymatching", repetition_code, 2, 12)
+    # Closed pairs at the two ends. Each interior detector has its own boundary.
+    items = [(1., [{0: 1, 1: 1, 62: 1}]), (1., [{60: 1, 61: 1, 62: 1}])]
+    items.extend((1., [{i: 1, 62: 1}]) for i in range(2, 60))
+    graph = Rounds(items, (2, 2, 2), 62)
+    dec = WindowDecoder(compiled, graph.layout, 2, 4, graph=graph, retry_unmatched=True)
+    ref = WindowDecoder(compiled, graph.layout, 2, 4, graph=graph, retry_unmatched=True)
+    x = np.zeros((6, 62), dtype=np.uint8)
+    x[:, 14] = 1
+    x[[1, 3], 0] = 1
+    x[[2, 3], 60] = 1
+    x[4, :2] = x[5, -2:] = 1
+    native = _window.sdim_native()
+    run = getattr(native, "_decode_match_windows", None)
+    calls = []
+    if run is not None:
+        monkeypatch.setattr(matching, "_BUILD_SCALE", 0.)
+        monkeypatch.setattr(matching, "jit_enabled", lambda: True)
+
+        def observe(*args):
+            calls.append(args[4])
+            return run(*args)
+
+        monkeypatch.setattr(native, "_decode_match_windows", observe)
+    actual = dec.decode_shots(x)
+    with monkeypatch.context() as patch:
+        patch.setattr(_window, "sdim_native", lambda: None)
+        expected = ref.decode_shots(x)
+    np.testing.assert_array_equal(actual, expected)
+    np.testing.assert_array_equal(actual, dec.whole(31).decode_shots(x))
+    np.testing.assert_array_equal(actual[:, 0], [1, 0, 0, 0, 0, 0])
+    np.testing.assert_array_equal(dec._last_retry, [False, True, True, True, False, False])
+    assert dec.last_retries == dec.last_whole_retries == 3
+    if run is not None:
+        assert calls == [12]

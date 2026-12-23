@@ -27,6 +27,11 @@ of the whole graph where a correction of a window depends on rounds after its bu
 shorter than the code distance can change many predictions even when every match succeeds.
 Check logical error rates on the same shots as a decoder compiled from the full circuit.
 
+For binary matching on byte arrays, the native solver can handle a run of identical interior
+graphs together once its tables are ready. The first and last windows still use their own graphs.
+Each shot advances with its own correction. Ambiguous rows go to the original matching graph in
+batches, and the next step resumes from the answer for that shot.
+
 For union-find, the optional graph from `edge_rounds(..., preserve_order=True)` retains the
 growth order of the edges incident to each detector when that order repeats. This restores
 the full graph's tie breaking on an uncut graph with those orders. It cannot restore paths
@@ -41,6 +46,7 @@ from graphlib import CycleError, TopologicalSorter
 
 import numpy as np
 
+from shepherd.decoders._jit import sdim_native
 from shepherd.decoders.pymatching_binarized_qudit_syndromes import (
     CompiledMatchingDecoder, _MAX_EDGE_WEIGHT, _residuals,
 )
@@ -299,11 +305,42 @@ class _Window:
             # At odd q a later lifting pass can leave a residual even after a match.
             self.check_cut = not whole and (like.dimension != 2 or not self.decoder._batch
                                             or not _all_reach_boundary(kept, self.width))
+            self.repeated_binary = (not whole and not self.check_cut and 0 < self.width <= 8192
+                                    and self.carry_width == len(self.carry) <= self.cut
+                                    and self.decoder._num_nodes == self.width and self.decoder._matchable.all())
         else:
             self.decoder = CompiledUnionFind(
                 **common, edge_dets=[tuple(t for t, _ in edge[2]) for edge in kept],
                 edge_coefs=[tuple(c for _, c in edge[2]) for edge in kept],
                 edge_prob=np.array(values, dtype=np.float64), max_cluster_cells=like.max_cluster_cells)
+
+    def advance(self, run, detections, offset, count, out, carry) -> np.ndarray | None:
+        """Fuse identical interior windows when their entire projection fits in a word."""
+        decoder = self.decoder
+        shots, no = out.shape
+        nc = len(self.carry)
+        # Every incoming correction must expire in this step. A dense
+        # carry prefix lets its observable bits index the next row directly.
+        if (not self.repeated_binary or not no or no + nc > 64 or carry.shape[1] != nc
+                or decoder._certified is False or (decoder._near is None and decoder._certified is not None)
+                or not decoder._certifies(count * shots, True, probe=False) or decoder._near is None):
+            return None
+
+        def fallback(packed):
+            # The native solver leaves ambiguous paths to the very same graph
+            # that resolves ties for a single window.
+            return np.ascontiguousarray(decoder._predict_packed(packed), dtype=np.uint8)
+
+        # Keep at most two MiB of packed fallback rows per tile.
+        tile = min(16384, (2 << 20) // ((self.width + 7) // 8))
+        following = np.empty((shots, nc), dtype=np.uint8)
+        for start in range(0, shots, tile):
+            part = slice(start, start + tile)
+            first = np.ascontiguousarray(carry[part], dtype=np.uint8)
+            state = run(decoder._near, detections[part], offset, self.cut, count, first, no, fallback)
+            out[part] += state[:, :no]
+            following[part] = state[:, no:]
+        return following
 
     def checked_matching(self, block, retry):
         """Keep track of residuals the matching passes have not explained before the cut."""
@@ -383,11 +420,26 @@ class WindowDecoder:
         retry = np.zeros(shots, dtype=bool) if self.retry_unmatched else None
         self.last_retries = self.last_whole_retries = 0
         scratch = None
+        advance = None
+        if (q == 2 and isinstance(self.like, CompiledMatchingDecoder) and shots
+                and detections.dtype == np.uint8 and detections.flags.c_contiguous):
+            advance = getattr(sdim_native(), "_decode_match_windows", None)
         begin = 0
         while begin < rounds:
             end = min(begin + self.commit + self.buffer, rounds)
             window = self.window(begin, end, rounds)
             offset = edges.start(begin, rounds)
+            if advance is not None and begin >= max(1, edges.head):
+                # Only group equal window cache keys. Neither a different
+                # endpoint layout nor a change in the right cut may enter.
+                last = rounds - max(edges.tail, edges.span + 1)
+                count = (last - end) // self.commit + 1
+                if count >= 2:
+                    following = window.advance(advance, detections, offset, count, out, carry)
+                    if following is not None:
+                        carry = following
+                        begin += count * self.commit
+                        continue
             block = detections[:, offset:offset + window.width]
             n = carry.shape[1]
             if q == 2 and block.dtype.kind in "biu":

@@ -583,7 +583,7 @@ class CompiledMatchingDecoder(CompiledDecoder):
         out[:] = predictions[:, :no]
         return True
 
-    def _certifies(self, remaining: int = 0, first: bool = False) -> bool:
+    def _certifies(self, remaining: int = 0, first: bool = False, *, probe: bool = True) -> bool:
         """
         Whether `decode_shots` decodes its next block with `_decode_certified` rather than
         `_decode_batch`. Both give the same predictions, so this only weighs their speed: not
@@ -595,6 +595,8 @@ class CompiledMatchingDecoder(CompiledDecoder):
         Args:
             remaining: The shots of this `decode_shots` call from the next block on.
             first: Whether the next block is the first of its call.
+            probe: Allow a periodic trial of certified decoding. A run of identical windows leaves
+                these trials to individual blocks, where the decoder records their costs.
         """
         if self.fast or not self._batch:
             return False
@@ -608,7 +610,7 @@ class CompiledMatchingDecoder(CompiledDecoder):
         if self._certified is False:
             return False
         certified, exact, blocks = self._costs[:3]
-        if certified is None or blocks % _RETRY_BLOCKS == 0:
+        if certified is None or (probe and blocks % _RETRY_BLOCKS == 0):
             return True
         if exact is None:
             return self._certified[2] <= _RETRY_FRACTION

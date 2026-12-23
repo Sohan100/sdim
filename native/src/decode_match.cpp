@@ -28,10 +28,13 @@
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
 
+#include "numpy_out.hpp"
+
 #include <algorithm>
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -979,6 +982,185 @@ int64_t decode_match_sparse(const MatchTables& tables, I64In1 offsets, I64In1 ev
     return left;
 }
 
+using U8In2 = nb::ndarray<const uint8_t, nb::ndim<2>, nb::c_contig, nb::device::cpu>;
+
+// Append the fired detectors of one binary window in detector order. The
+// low bits of carry correct a prefix of the row. No alignment is required.
+int32_t window_events(const uint8_t* row, std::size_t width, uint64_t carry, int32_t* events,
+                      int32_t base = 0) {
+    int32_t count = 0;
+    std::size_t i = 0;
+    for (; i + 8 <= width; i += 8) {
+        if constexpr (std::endian::native == std::endian::little) {
+            uint64_t word;
+            std::memcpy(&word, row + i, 8);
+            word &= 0x0101010101010101ULL;
+            if (!carry) {
+                for (; word; word &= word - 1)
+                    events[count++] = base + static_cast<int32_t>(i + (std::countr_zero(word) >> 3));
+                continue;
+            }
+            auto bits = static_cast<uint8_t>(((word * kPackMul) >> 56) ^ carry);
+            for (; bits; bits &= static_cast<uint8_t>(bits - 1))
+                events[count++] = base + static_cast<int32_t>(i + std::countr_zero(bits));
+        } else {
+            for (unsigned b = 0; b < 8; ++b)
+                if ((row[i + b] ^ (carry >> b)) & 1u) events[count++] = base + static_cast<int32_t>(i + b);
+        }
+        carry >>= 8;
+    }
+    for (; i < width; ++i, carry >>= 1)
+        if ((row[i] ^ carry) & 1u) events[count++] = base + static_cast<int32_t>(i);
+    return count;
+}
+
+// Carry affects only the discarded prefix. The remaining fired positions
+// still describe the original, uncorrected input in this overlap.
+int32_t keep_overlap(const int32_t* old, int32_t n, int32_t step, uint64_t carry, int32_t* out) {
+    int32_t at = 0, used = 0;
+    while (at < n && old[at] < step) ++at;
+    if (carry) {
+        while (at < n && old[at] - step < 64)
+            carry ^= uint64_t(1) << (old[at++] - step);
+        for (; carry; carry &= carry - 1)
+            out[used++] = static_cast<int32_t>(std::countr_zero(carry));
+    }
+    for (; at < n; ++at) out[used++] = old[at] - step;
+    return used;
+}
+
+// Identical interior windows: keep advancing each shot until a tie or an
+// incomplete certificate requires the original graph. Batch those rows,
+// then resume each shot at its own next window. No history of rounds.
+nb::object decode_match_windows(const MatchTables& tables, U8In2 src, std::size_t offset, std::size_t step,
+                                std::size_t windows, U8In2 first, std::size_t no, nb::callable fallback) {
+    const auto shots = src.shape(0), nd = src.shape(1), nc = first.shape(1);
+    const auto width = static_cast<std::size_t>(tables.n);
+    if (!tables.usable || shots > 16384 || first.shape(0) != shots || !no || no > 64 || nc > 64 - no ||
+        !width || width > kMaxEvents || !step || step < nc || step > width || width > nd ||
+        !windows || offset > nd - width || windows - 1 > (nd - width - offset) / step)
+        throw std::invalid_argument("decode_match_windows: invalid layout or batch");
+    const auto cols = no + nc, bytes = (width + 7) / 8;
+    const uint64_t undeclared = cols == 64 ? 0 : ~uint64_t(0) << cols;
+    const uint64_t logical = no == 64 ? ~uint64_t(0) : (uint64_t(1) << no) - 1;
+    struct Shot {
+        std::size_t id, next;
+        uint64_t mask;  // accumulated prediction, then only the last crossing correction
+        std::size_t answer = 0;
+    };
+    std::vector<Shot> active(shots);
+    std::vector<uint8_t> result(shots * cols);
+    for (std::size_t s = 0; s < shots; ++s) {
+        uint64_t mask = 0;
+        for (std::size_t b = 0; b < nc; ++b) mask |= uint64_t(first.data()[s * nc + b] & 1u) << (no + b);
+        active[s] = {s, 0, mask};
+    }
+    // A complete list of up to four events fits in one key, since every
+    // node plus one fits in 16 bits. Never rely on the hash alone.
+    struct Cached {
+        uint64_t key = 0, prediction = 0;
+        std::size_t waiting = 0;  // one-based row of a fallback still to be resolved
+    };
+    std::vector<Cached> cache(4096);
+    auto cached = [&](uint64_t key) -> Cached& {
+        const uint64_t hash = (key ^ (key >> 23)) * 0x9e3779b97f4a7c15ULL;
+        return cache[(hash ^ (hash >> 32)) & (cache.size() - 1)];
+    };
+    std::vector<int32_t> events(width);
+    const std::size_t overlap = width - step;
+    // With more overlap than new detectors, only scan the incoming suffix.
+    // The correction passed from earlier windows must fit in the overlap.
+    const bool roll = overlap > step && nc <= overlap;
+    std::vector<int32_t> old(roll ? width : 0);
+    Matcher matcher(tables);
+    while (!active.empty()) {
+        std::vector<uint8_t> packed;
+        std::vector<uint64_t> pending;  // keys before fallback, then their answer masks
+        std::size_t left = 0;
+        {
+            nb::gil_scoped_release release;
+            for (Shot shot : active) {
+                bool unresolved = false;
+                // A new shot, or a shot resuming after a fallback, must
+                // reconstruct its first event list from the original row.
+                int32_t known = -1;
+                while (shot.next < windows) {
+                    const uint8_t* row = src.data() + shot.id * nd + offset + shot.next++ * step;
+                    const uint64_t carry = nc ? shot.mask >> no : 0;
+                    int32_t n;
+                    if (roll && known >= 0) {
+                        old.swap(events);
+                        n = keep_overlap(old.data(), known, static_cast<int32_t>(step), carry, events.data());
+                        n += window_events(row + overlap, step, 0, events.data() + n, static_cast<int32_t>(overlap));
+                    } else {
+                        n = window_events(row, width, carry, events.data());
+                    }
+                    known = n;
+                    shot.mask &= logical;
+                    if (!n) continue;
+                    uint64_t key = 0;
+                    if (n <= 4)
+                        for (int32_t i = 0; i < n; ++i) key = (key << 16) | uint64_t(events[i] + 1);
+                    auto& entry = cached(key);
+                    if (key && key == entry.key) {
+                        if (!entry.waiting) {
+                            shot.mask ^= entry.prediction;
+                            continue;
+                        }
+                        shot.answer = entry.waiting - 1;
+                        active[left++] = shot;
+                        unresolved = true;
+                        break;
+                    }
+                    uint64_t mask = 0;
+                    int64_t weight = 0;
+                    if (matcher.solve(n, events.data(), mask, weight)) {
+                        if (mask & undeclared)
+                            throw std::invalid_argument("decode_match_windows: correction exceeds the projection");
+                        if (key) entry = {key, mask};
+                        shot.mask ^= mask;
+                        continue;
+                    }
+                    if (pending.empty()) packed.reserve(active.size() * bytes);
+                    shot.answer = pending.size();
+                    pending.push_back(key);
+                    if (key) entry = {key, 0, pending.size()};
+                    packed.resize(pending.size() * bytes);
+                    for (int32_t i = 0; i < n; ++i) {
+                        const auto event = static_cast<std::size_t>(events[i]);
+                        packed[shot.answer * bytes + (event >> 3)] |= static_cast<uint8_t>(1u << (event & 7));
+                    }
+                    active[left++] = shot;
+                    unresolved = true;
+                    break;
+                }
+                // A shot that stopped on the final window still needs its fallback.
+                if (unresolved) continue;
+                for (std::size_t b = 0; b < cols; ++b)
+                    result[shot.id * cols + b] = static_cast<uint8_t>((shot.mask >> b) & 1u);
+            }
+        }
+        active.resize(left);
+        if (!left) break;
+        const auto rows = sdim_native::numpy_array(std::move(packed), pending.size(), bytes);
+        const auto returned = fallback(rows);
+        const auto answers = nb::cast<U8In2>(returned, false);
+        if (answers.shape(0) != pending.size() || answers.shape(1) != cols)
+            throw std::invalid_argument("decode_match_windows: invalid fallback result");
+        for (std::size_t i = 0; i < pending.size(); ++i) {
+            const uint64_t key = pending[i];
+            uint64_t mask = 0;
+            for (std::size_t b = 0; b < cols; ++b)
+                mask |= uint64_t(answers.data()[i * cols + b] & 1u) << b;
+            // Collisions can evict a pending entry, but never its original answer row.
+            if (key && cached(key).key == key) cached(key) = {key, mask};
+            pending[i] = mask;
+        }
+        for (auto& shot : active) shot.mask ^= pending[shot.answer];
+    }
+    return sdim_native::numpy_array(std::move(result), shots, cols);
+}
+
 }  // namespace
 
 namespace sdim_native {
@@ -992,6 +1174,9 @@ void bind_decode_match(nb::module_& m) {
           "to_boundary"_a.noconvert(), "wint"_a.noconvert(), "masks"_a.noconvert(), "adj_start"_a.noconvert(),
           "adj_other"_a.noconvert(), "adj_edge"_a.noconvert(), nb::rv_policy::take_ownership,
           "The tables of decode_match, from those of shepherd's _certify.tables and the decoder's graph.");
+    m.def("_decode_match_windows", &decode_match_windows, "tables"_a, "src"_a.noconvert(), "offset"_a, "step"_a,
+          "windows"_a, "first"_a.noconvert(), "no"_a, "fallback"_a,
+          "Advance repeated binary windows and decode uncertified rows together.");
     m.def("decode_match_sparse", &decode_match_sparse, "tables"_a, "offsets"_a.noconvert(),
           "events"_a.noconvert(), "packed"_a.noconvert(), "out"_a.noconvert(), "rest"_a.noconvert(),
           "Solve sorted event lists and pack the unresolved shots for PyMatching.");

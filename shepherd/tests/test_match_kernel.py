@@ -281,3 +281,20 @@ def test_multiple_active_lists_grow(cycle):
     if not cycle:
         assert (weights >= 0).all()
     np.testing.assert_array_equal(compiled.decode_shots(fired), per_shot(compiled).decode_shots(fired))
+
+
+def test_declared_window_projection_bounds():
+    compiled = decoder_of(3, np.arange(3, dtype=np.int64), -np.ones(3, dtype=np.int64),
+                          np.ones(3), np.eye(3, dtype=np.int64))
+    assert compiled._certifies() and compiled._near is not None
+    run = _decoders._sdim_native()._decode_match_windows
+    rows = np.array([[0, 0, 1]], dtype=np.uint8)
+    first = np.zeros((1, 1), dtype=np.uint8)
+
+    def fallback(packed):
+        raise AssertionError("the unique boundary correction must be certified")
+
+    # The third bit is a declared correction only in the first call.
+    np.testing.assert_array_equal(run(compiled._near, rows, 0, 1, 1, first, 2, fallback), rows)
+    with pytest.raises(ValueError, match="projection"):
+        run(compiled._near, rows, 0, 1, 1, first, 1, fallback)
