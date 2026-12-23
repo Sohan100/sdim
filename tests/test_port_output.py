@@ -157,72 +157,209 @@ def test_signs_are_those_of_the_state_vector(d, part):
     assert served >= 40 and definite > 40 and varying > 5, (served, definite, varying, adaptive)
 
 
-@pytest.mark.parametrize("d", (2, 3, 5))
+def _rotation(d, label, phase, eta):
+    """S_Q(eta) for Q = w^phase W(label), with no choice left open."""
+    n = len(label) // 2
+    Q = _weyl(d, label[:n], label[n:]) * np.exp(2j * np.pi * phase / d)
+    if d == 2:
+        return np.cos(np.pi / 4 * eta) * np.eye(2 ** n) - 1j * np.sin(np.pi / 4 * eta) * Q
+    omega = np.exp(2j * np.pi / d)
+    U = np.zeros((d ** n, d ** n), complex)
+    for y in range(d):                       # sum_y w^(eta y^2 / 2) |Q = w^y><Q = w^y|
+        proj = sum(omega ** (-y * m % d) * np.linalg.matrix_power(Q, m) for m in range(d)) / d
+        U += omega ** (eta * y * y * (d + 1) // 2 % d) * proj
+    return U
+
+
+def _without_noise(c):
+    quiet = Circuit(c.num_qudits, c.dimension)
+    quiet.operations.extend(op for op in c.operations if op.name != "N1")
+    return quiet
+
+
+def _register_states(leaves, declared, d, n_out):
+    """{declared raw values: the state of the register, not normalized}."""
+    out: dict = {}
+    for weight, record, psi in leaves:
+        m = psi.reshape(d ** n_out, -1)
+        key = tuple(int(record[k]) for k in declared)
+        out[key] = out.get(key, 0) + weight * (m @ m.conj().T)
+    return out
+
+
+def _check_plan(c, n_out, declared, segment):
+    """
+    Every branch of the noisy circuit against the operator of the plan on the branch of the noiseless circuit
+    that it comes from. Returns the plan and whether it says that it gives the state.
+    """
+    from sdim.port import _read_key
+
+    d = c.dimension
+    r = segment.run(5, seed=0)
+    assert r.num_groups == 1
+    plan = segment.plan_structure(r.group_keys[0])
+    np.testing.assert_array_equal(plan.prefix, r.group_prefix[0])
+    assert plan.reads.shape == (len(plan.axes), len(declared))
+    assert not plan.phases[~plan.fixed].any() and not plan.reads[~plan.fixed].any()
+    if not plan.fixed.all():
+        return plan, False
+    F, _ = _read_key(r.group_keys[0])
+    reference = sv.reference_record(c)
+    noisy = _register_states(_leaves(c), declared, d, n_out)
+    quiet = _register_states(sv.branches(_without_noise(c)), declared, d, n_out)
+    P = _weyl(d, plan.prefix[:n_out], plan.prefix[n_out:])
+    for raw, rho in noisy.items():
+        y = [(v - reference[k]) % d if t < segment.num_detectors else v for t, (v, k) in enumerate(zip(raw, declared))]
+        U = P
+        for eta, label, phase, reads in zip(plan.exponents, plan.paulis, plan.phases, plan.reads):
+            U = U @ _rotation(d, label, int(phase + reads @ y) % d if len(y) else int(phase), int(eta))
+        start = quiet[tuple((v - F.get(t, 0)) % d for t, v in enumerate(raw))]
+        np.testing.assert_allclose(U @ start @ U.conj().T, rho, atol=1e-9, err_msg=str((c, raw, plan)))
+    return plan, True
+
+
+@pytest.mark.parametrize("d", (2, 3, 5, 7))
+def test_axes_have_their_phases(d):
+    """A Pauli after the T gate turns the axis Z into w^k Z, at every power of the Pauli."""
+    for gates in ([], ["P"]):
+        for k in range(d):
+            for name in ("X", "Z"):
+                c = Circuit(1, d)
+                c.add_gate("H", 0)
+                for g in gates:
+                    c.add_gate(g, 0)
+                c.add_gate("N1", 0, pauli_probs={(1, 0): 1.0})
+                c.add_gate("T", 0)
+                for _ in range(k):
+                    c.add_gate(name, 0)
+                c.add_gate("OUTPUT_QUBITS", name="out", qudits=[0])
+                plan, exact = _check_plan(c, 1, [], compile_segment(c, Consume(groups=True, output=True)))
+                assert exact and len(plan.axes) == 1
+                assert int(plan.phases[0]) == (-k % d if name == "X" else 0)
+
+
+@pytest.mark.parametrize("d", (2, 3, 5, 65537, 2147483629))
+def test_gates_and_their_inverses_leave_the_axis(d):
+    """Random Clifford gates after the T gate and then their inverses: the axis is Z again with the phase 0."""
+    rng = np.random.default_rng([d, 3])
+    inverse = {"H": "H_INV", "P": "P_INV", "X": "X_INV", "Z": "Z_INV", "CNOT": "CNOT_INV", "CZ": "CZ_INV", "SWAP": "SWAP"}
+    inverse.update({v: k for k, v in inverse.items()})
+    seen = 0
+    for _ in range(20):
+        gates = []
+        for _ in range(40):
+            name, q = list(inverse)[int(rng.integers(len(inverse)))], int(rng.integers(3))
+            gates.append((name, q, (q + 1) % 3) if name in ("CNOT", "CNOT_INV", "CZ", "CZ_INV", "SWAP") else (name, q))
+        for back in (False, True):
+            c = Circuit(3, d)
+            c.add_gate("H", 0)
+            c.add_gate("N1", 0, pauli_probs={(1, 0): 1.0})
+            c.add_gate("T", 0)
+            for g in gates + ([(inverse[g[0]], *g[1:]) for g in reversed(gates)] if back else []):
+                c.add_gate(*g)
+            c.add_gate("OUTPUT_QUBITS", name="out", qudits=[0, 1, 2])
+            segment = compile_segment(c, Consume(groups=True, output=True))
+            plan = segment.plan_structure(segment.run(1, seed=0).group_keys[0])
+            assert plan.fixed.all() and len(plan.axes) == 1
+            if back:
+                assert plan.paulis.tolist() == [[0, 0, 0, 1, 0, 0]] and plan.phases.tolist() == [0]
+            seen += not back and int(plan.phases[0]) > 0
+    assert seen > 5
+
+
+@pytest.mark.parametrize("d", (2, 3, 5, 7))
+def test_the_phase_of_an_axis_can_depend_on_a_record(d):
+    """A Pauli controlled by a random record, or a measured partner of a pair, puts the record in the phase."""
+    for kind in ("feedback", "partner", "reset"):
+        c = Circuit(2, d)
+        c.add_gate("H", 0)
+        c.add_gate("H", 1)
+        if kind == "partner":
+            c.add_gate("CNOT", 1, 0)
+        c.add_gate("N1", 0, pauli_probs={(1, 0): 1.0})
+        c.add_gate("T", 0)
+        if kind == "partner":
+            c.add_gate("CNOT_INV", 1, 0)
+        c.add_gate("M", 1)
+        if kind == "feedback":
+            c.add_gate("FEEDBACK", 0, rec=-1, pauli="X")
+        if kind == "reset":
+            c.add_gate("FEEDBACK", 0, rec=-1, pauli="X_INV")
+            c.add_gate("RESET", 1)
+            c.add_gate("H", 1)
+        undeclared = Circuit(2, d)
+        undeclared.operations.extend(c.operations)
+        undeclared.add_gate("OUTPUT_QUBITS", name="out", qudits=[0])
+        c.add_gate("DECISION", index=0, rec=-1)
+        c.add_gate("OUTPUT_QUBITS", name="out", qudits=[0])
+        plan, exact = _check_plan(c, 1, [0], compile_segment(c, Consume(decisions=True, groups=True, output=True)))
+        assert exact and plan.reads.any() and len(plan.axes) == 1, (kind, plan)
+        plan, exact = _check_plan(undeclared, 1, [], compile_segment(undeclared, Consume(groups=True, output=True)))
+        assert not exact, kind
+
+
+@pytest.mark.parametrize("d", (2, 3, 5, 7))
 def test_prefix_and_plan_give_the_noisy_state(d):
     """
-    Without measurements the whole register is the output, and W(prefix) prod S_Q(eta) takes the noiseless state to
-    the noisy one. Each Q is its label times a power of w that the plan does not hold, so the
-    test looks for one choice of these powers.
+    On random circuits with Paulis, measurements in the middle, resets and Paulis controlled by records, the plan
+    gives the state of every branch whenever it says so. Without measurements it always does.
     """
-    rotated = 0
-    omega = np.exp(2j * np.pi / d)
-    for seed in range(60):
-        rng = np.random.default_rng([d, seed, 7])
-        n = 2
-        c, quiet = Circuit(n, d), Circuit(n, d)
+    exact = rotated = depends = constant = refused = 0
+    for seed in range({2: 1200, 3: 400}.get(d, 150)):
+        rng = np.random.default_rng([d, seed, 11])
+        n, measure = (3 if d < 5 else 2), seed % 4 > 0
+        n_out = int(rng.integers(1, n)) if measure else n
+        c = Circuit(n, d)
         for q in range(n):
-            for x in (c, quiet):
-                x.add_gate("H", q)
-        for _ in range(int(rng.integers(4, 10))):
+            if rng.random() < 0.85:
+                c.add_gate("H", q)
+        records = places = 0
+        for _ in range(int(rng.integers(5, 14))):
             k, q = rng.random(), int(rng.integers(n))
-            if k < 0.25:
+            t = (q + 1 + int(rng.integers(n - 1))) % n
+            if k < 0.2:
                 fault = (int(rng.integers(d)), int(rng.integers(d)))
-                if any(fault):
+                if any(fault) and places < 3:
                     c.add_gate("N1", q, pauli_probs={fault: 1.0})
-                continue
-            gate = ("CNOT", q, 1 - q) if k < 0.4 else (("T", "T_INV", "H", "P")[int(rng.integers(4))], q)
-            for x in (c, quiet):
-                x.add_gate(*gate)
-        c.add_gate("OUTPUT_QUBITS", name="out", qudits=[0, 1])
+                    places += 1
+            elif k < 0.35:
+                c.add_gate(("CNOT", "CZ", "CNOT_INV", "SWAP")[int(rng.integers(4))], q, t)
+            elif k < 0.55:
+                c.add_gate(("T", "T_INV")[int(rng.integers(2))], q)
+            elif k < 0.75:
+                c.add_gate(("X", "Z", "X_INV", "Z_INV")[int(rng.integers(4))], q)
+            elif k < 0.85:
+                c.add_gate(("P", "H", "P_INV", "H_INV")[int(rng.integers(4))], q)
+            elif measure and k < 0.93 and q >= n_out:
+                c.add_gate(("M", "M_X")[int(rng.integers(2))], q)
+                records += 1
+                if rng.random() < 0.5:
+                    c.add_gate("RESET", q)
+            elif records:
+                c.add_gate("FEEDBACK", q, rec=-1, pauli=("X", "Z", "X_INV")[int(rng.integers(3))])
+        for q in range(n_out, n):
+            c.add_gate(("M", "M_X")[int(rng.integers(2))], q)
+            records += 1
+        c.add_gate("OUTPUT_QUBITS", name="out", qudits=list(range(n_out)))
         try:
-            segment = compile_segment(c, Consume(groups=True, output=True))
+            classes = decision_model(c, list(range(records))).classes if records else []
+            declared = [k for k, name in enumerate(classes) if name == "deterministic"]
+            for k in declared:
+                c.add_gate("DETECTOR", expr=f"rec[{k}]")
+            coins = [k for k, name in enumerate(classes) if name == "coin"]
+            for i, k in enumerate(coins):
+                c.add_gate("DECISION", index=i, rec=k - records)
+            segment = compile_segment(c, Consume(detectors=True, decisions=True, groups=True, output=True))
         except MagicCircuitError:
             continue
-        r = segment.run(3, seed=0)
-        assert r.num_groups == 1
-        plan = segment.plan_structure(r.group_keys[0])
-        np.testing.assert_array_equal(plan.prefix, r.group_prefix[0])
-        if len(plan.axes) > 3:
-            continue
-        (_, _, start), = sv.branches(quiet)
-        (_, _, end), = _leaves(c)
-        start, end = start.reshape(-1), end.reshape(-1)
-        rotations = []
-        for e, label in zip(plan.exponents.tolist(), plan.paulis.tolist()):
-            Q = _weyl(d, label[:n], label[n:])
-            choices = []
-            for phase in range(d):
-                A = Q * omega ** phase
-                if d == 2:
-                    choices.append(np.cos(np.pi / 4 * e) * np.eye(4) - 1j * np.sin(np.pi / 4 * e) * A)
-                    continue
-                # S_Q(e) = sum_y w^(e y^2 / 2) |Q = w^y><Q = w^y|.
-                U = np.zeros((d ** n, d ** n), complex)
-                for y in range(d):
-                    proj = sum(omega ** (-y * m % d) * np.linalg.matrix_power(A, m) for m in range(d)) / d
-                    U += omega ** (e * y * y * (d + 1) // 2 % d) * proj
-                choices.append(U)
-            rotations.append(choices)
-        P = _weyl(d, plan.prefix[:n], plan.prefix[n:])
-        best = 0
-        for pick in itertools.product(*rotations):
-            v = start
-            for U in pick:
-                v = U @ v
-            best = max(best, abs(np.vdot(P @ v, end)))
-        assert best > 1 - 1e-9, (seed, best, plan)
+        plan, good = _check_plan(c, n_out, declared + coins, segment)
+        assert good or measure, (seed, plan)
+        exact += good and len(plan.axes) > 0
+        refused += not good
         rotated += len(plan.axes) > 0
-    assert rotated > 5
+        depends += good and plan.reads.any()
+        constant += good and plan.phases.any()
+    assert exact > 20 and constant > 10 and depends > 2, (exact, rotated, depends, constant, refused)
 
 
 @pytest.mark.parametrize("d", (2, 3, 5, 7, 65537, 2147483629))
@@ -324,6 +461,46 @@ def test_refusals_and_undeclared_reads():
     assert segment.run(0, seed=0).signs(["Z0"]).definite.shape == (0, 1)
     with pytest.raises(TypeError, match="OUTPUT_QUBITS"):
         compile_segment(decision_model(c).model, Consume(output=True))
+
+
+def test_live_axis_phases_are_xtims():
+    """The axis of one T gate after random Clifford gates: label and phase, i^p X^x Z^z in xtim's table."""
+    from ._xtim import run_xtim
+    texts, mine = [], []
+    rng = np.random.default_rng(8)
+    for _ in range(60):
+        c = Circuit(3, 2)
+        c.add_gate("H", 0)
+        c.add_gate("P", 0)
+        c.add_gate("CNOT", 0, 1)
+        c.add_gate("N1", 0, pauli_probs={(1, 0): 1.0})
+        c.add_gate("T", 0)
+        for _ in range(8):
+            q = int(rng.integers(2))
+            c.add_gate(*[("H", q), ("P", q), ("X", q), ("Z", q), ("CNOT", q, 1 - q), ("CZ", 0, 1)][int(rng.integers(6))])
+        c.add_gate("M", 2)
+        c.add_gate("DETECTOR", expr="rec[-1]")
+        c.add_gate("OUTPUT_QUBITS", name="out", qudits=[0, 1])
+        segment = compile_segment(c, Consume(groups=True, output=True))
+        plan = segment.plan_structure(segment.run(1, seed=0).group_keys[0])
+        assert plan.fixed.all() and len(plan.axes) == 1
+        (label,), (phase,) = plan.paulis.tolist(), plan.phases.tolist()
+        mine.append([label, (2 * phase + label[0] * label[2] + label[1] * label[3]) % 4])
+        texts.append(to_stim(c))
+    theirs = run_xtim("""
+        import xtim.port as port
+        out = []
+        for text in _args['texts']:
+            s = port.compile(text, port.Consume(groups=True, residual_law=True))
+            kind, content = s.run(1, seed=1).group_plan_content[0][:2]
+            x, z, p = s.plan_structure(bytes([int(kind)]) + len(content).to_bytes(4, 'little') + bytes(content))['axis_table']
+            w = list(s.output_wires)
+            assert len(p) == 1
+            out.append([[int(v) for v in [*x[0][w], *z[0][w]]], int(p[0]) % 4])
+        _out(out)
+    """, texts=texts)
+    assert mine == theirs
+    assert len({p for _, p in mine}) == 4
 
 
 def test_live_signs_have_xtims_law():

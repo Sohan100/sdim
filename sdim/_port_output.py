@@ -21,8 +21,19 @@ class PlanStructure(NamedTuple):
     What the faults of one group do to the output register: `Segment.plan_structure(key)`.
 
     The noisy state is W(prefix) prod_i S_{Q_i}(exponents[i]) applied to the noiseless state, up to a
-    phase, then projected on the measurement results. An axis also acts on the qudits outside the
-    register. That part is not listed, and it is why a rotation can show in the detectors.
+    phase, then projected on the measurement results. The axis is Q_i = w^p W(paulis[i]) on the register. The power p
+    is phases[i] plus what the axis does outside the register, which can depend on the random records. In a shot of
+    the group it is
+
+        p = phases[i] + reads[i] . y  (mod q),
+
+    where y is the shot's row of `Result.detectors`, `Result.observables` and `Result.decisions`, in this
+    order. The noiseless state is the one with the records that the shot would have without its faults.
+    This is exact where `fixed[i]` is True. When it is True for every axis, the
+    product gives the state of the shot. An axis with `fixed[i]` False changes a record, or its phase needs a
+    record that no detector, observable or declared decision gives, or it acts on a qudit that nobody reads. Then no
+    rotation of the register alone stands for it, and phases[i] and reads[i] are 0. `Result.signs` has the signs of the
+    Paulis of the state in every shot, for these too.
 
     Attributes:
         axes (np.ndarray): int64[k]: the rotated axes, numbered as in `Segment.analysis`.
@@ -30,12 +41,18 @@ class PlanStructure(NamedTuple):
             S_Q(eta) = exp(-i pi/4 eta Q). Gates on one Pauli can be listed as several axes.
         paulis (np.ndarray): int64[k, 2 n]: Q_g on the n output qudits, the X powers and then the Z powers.
         prefix (np.ndarray): int64[2 n]: the residual Pauli P in the same layout.
+        phases (np.ndarray): int64[k]: the constant part of the power of w in front of each axis.
+        reads (np.ndarray): int64[k, targets]: its dependence on the values of the shot.
+        fixed (np.ndarray): bool[k]: whether phases and reads give the whole axis.
     """
 
     axes: np.ndarray
     exponents: np.ndarray
     paulis: np.ndarray
     prefix: np.ndarray
+    phases: np.ndarray
+    reads: np.ndarray
+    fixed: np.ndarray
 
 
 class Signs(NamedTuple):
@@ -91,6 +108,9 @@ class OutputTable:
         z, x = (_build_model(an, faults, False, seen=seen) for an, faults in analyses)
         self.analysis = z._axes
         self._z, self.dimension = z, int(z.dimension)
+        self._n_decisions = len(decisions)
+        # The sweep of the circuit itself, whose register nothing measures.
+        self._sweep, self._forward, self._phases = axes._sweep, None, {}
         self.n_records = int(z._axes.num_targets) - n
         # The rows of the first model, with the X reads of the second one after them.
         rows = len(z.f_ptr) - 1
@@ -149,7 +169,41 @@ class OutputTable:
                 axes.append(g)
                 exponents.append(e)
         picked = np.array(axes, dtype=np.int64)
-        return PlanStructure(picked, np.array(exponents, dtype=np.int64), self.paulis[picked], self.prefix(F, T))
+        phases = np.zeros(len(axes), dtype=np.int64)
+        reads = np.zeros((len(axes), self.n_records), dtype=np.int64)
+        fixed = np.zeros(len(axes), dtype=bool)
+        for i, g in enumerate(axes):
+            found = self._phase(g)
+            # The phase follows from the records without the faults. A rotation that changes them leaves none.
+            if found is None or any(sum(found[1][t] * v for t, v in self._moved(h).items()) % d for h in axes):
+                continue
+            fixed[i], reads[i] = True, found[1]
+            phases[i] = (found[0] - sum(int(found[1][t]) * v for t, v in F.items() if t < self.n_records)) % d
+        return PlanStructure(picked, np.array(exponents, dtype=np.int64), self.paulis[picked], self.prefix(F, T),
+                             phases, reads, fixed)
+
+    def _moved(self, g: int) -> dict:
+        """The targets among the records that a rotation about axis g changes."""
+        an = self.analysis
+        first, last = int(an.img_ptr[g]), int(an.img_ptr[g + 1])
+        return {t: v for t, v in zip(an.img_target[first:last].tolist(), an.img_value[first:last].tolist())
+                if t < self.n_records}
+
+    def _phase(self, g: int) -> tuple | None:
+        """(constant, reads) of axis g on the noiseless state, for the values y of the targets that `Result` gives."""
+        if g not in self._phases:
+            if self._forward is None:
+                from ._port_axes import ForwardAxes
+                self._forward = ForwardAxes(self._sweep, self.n_records)
+            found = self._forward.on_register(g, self.output)
+            if found is not None:
+                phase, reads = found
+                # A detector or an observable is given as the shift from its noiseless value.
+                shifted = self.n_records - self._n_decisions
+                phase += sum(int(r) * int(v) for r, v in zip(reads[:shifted], self.analysis.reference[:shifted]))
+                found = phase % self.dimension, [int(r) for r in reads]
+            self._phases[g] = found
+        return self._phases[g]
 
 
 def same_axes(a, b) -> bool:

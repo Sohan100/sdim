@@ -560,6 +560,8 @@ run.group_prefix                                  # the residual Pauli of each g
 segment.plan_structure(run.group_keys[0])         # the axes a group rotates, by how much, and their Paulis
 ```
 
+Each axis of a plan is `w^p W(paulis[i])` with `p = phases[i] + reads[i] . y`, where `y` is the shot's row of detectors, observables and decisions. So the power of w can depend on a measured value, for example after a Pauli that a record controls. `fixed[i]` is False when no rotation of the register alone stands for the axis: it changes a record, it needs a record that is not declared, or it acts on a qudit that is never read.
+
 A Pauli is definite when one relation with the declared records gives its exponent for every shot with the same faults (section 25.6 of `MAGIC.md`). Without the `DECISION` above Z0 would have no sign, as in xtim. `s.signs()` is xtim's table of +1, -1 and 0 at q = 2. With `output` the groups are finer and a seed gives other rows than without it, because the residual Pauli belongs to the key.
 
 ## Reports

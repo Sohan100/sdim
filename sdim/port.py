@@ -414,7 +414,8 @@ class Segment(_Frozen):
             key (bytes): An entry of `Result.group_keys` of this segment.
 
         Returns:
-            PlanStructure: The rotated axes, their exponents, their Paulis on the register and the residual Pauli.
+            PlanStructure: The rotated axes, their exponents, their Paulis on the register with their phases, and
+                the residual Pauli.
         """
         if not self._consume.output:
             raise AttributeError("Segment has no 'plan_structure': declare Consume(output=True) to read it")

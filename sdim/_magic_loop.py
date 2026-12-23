@@ -162,7 +162,8 @@ class CorrectionArrays(NamedTuple):
         y (np.ndarray): "optimal", int64[shots, num_observables]: the diagonal Gamma_kk of the
             correction on observable k. At q = 2 it says whether the corrected readout has a factor i.
         frame (np.ndarray): "optimal", int64[shots, num_observables]: the exponent of Z on observable k.
-        lossy (np.ndarray): "optimal", bool[shots, num_observables].
+        lossy (np.ndarray): "optimal", bool[shots, num_observables]. The phase c_k of a corrected readout, which its
+            predicted outcome needs, is `CliffordCorrection.details[shot]["phase"][k]`. xtim has no member for it.
         late (tuple): "r2b", one row per shot: the late axes that the hypothesis rotates, with the
             exponent eta_g of (4.1) at odd q, and at q = 2 the exponent of exp(i pi/4 Q_g), 1 to 3 as xtim
             gives it, which is minus the eta_g of (19.5).

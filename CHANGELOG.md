@@ -1005,7 +1005,8 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
   and `Result.group_signs(paulis)` say whether the output state of a shot is an eigenstate of a Pauli,
   given its faults and declared records, and with which exponent. `Result.group_prefix` is
   the residual Pauli of each group on the register, and `Segment.plan_structure(key)` lists the axes
-  that a group rotates, with their exponents and Paulis. `Result.group_outcomes(g)` gives the coins of
+  that a group rotates, with their exponents, their Paulis and the phases of these, which can depend on the shot's
+  records. `Result.group_outcomes(g)` gives the coins of
   each shot of a group and needs no `output`.
 - `PAULI_EXPECTATION` is an annotation (`add_gate("PAULI_EXPECTATION", index=0, pauli="X0*Z1", expr="rec[-1]")`),
   read and written by `sdim.stim_io` and .chp files. `from_stim` refused it before. `pattern_lines`,
