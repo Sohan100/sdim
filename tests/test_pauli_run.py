@@ -253,3 +253,15 @@ def test_the_qubit_classes():
             t = table[row:row + 16].astype(int)
             assert sorted(t & 15) == list(range(16))
             assert (table_inv[row + (t & 15)] == np.arange(16) | (-(t >> 4) & 3) << 4).all()
+
+
+@pytest.mark.parametrize("q", (2, 3))
+def test_integers_beyond_64_bits(q):
+    circuit = Circuit(3, q)
+    circuit.add_gate("H", 0)
+    circuit.add_gate("CNOT", 0, 1)
+    run = PauliRun(circuit)
+    for ours, theirs in zip(run.after([2 ** 70 + 1, 0, 0], [0, 1, 0]), run.after([(2 ** 70 + 1) % q, 0, 0], [0, 1, 0])):
+        assert np.array_equal(ours, theirs)
+    with pytest.raises(ValueError, match="must hold 3 integers"):
+        run.after(np.array([1.5, 0, 0], dtype=object), [0, 1, 0])
