@@ -63,6 +63,7 @@
 
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
+#include <nanobind/stl/pair.h>
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/vector.h>
 
@@ -3946,7 +3947,7 @@ nb::object lane_call(const KeptPlan& plan, ConstU64_2 states, int64_t shots, nb:
         throw nb::value_error("magic_lane_call: wrong sizes");
     const size_t ds = static_cast<size_t>(nd) * sizeof(T), os = static_cast<size_t>(no) * sizeof(T);
     const int64_t done = rest.is_none() ? 0 : std::min(shots, kKeptChunk - used);
-    const int64_t n = (shots - done + kKeptChunk - 1) / kKeptChunk, left = (shots - done) % kKeptChunk;
+    const int64_t left = (shots - done) % kKeptChunk, n = (shots - done) / kKeptChunk + (left > 0);
     if (static_cast<int64_t>(states.shape(0)) < n) throw nb::value_error("magic_lane_call: the states do not cover the blocks");
     // With a part of a block at the end, a small call draws into a buffer and a large one into rows past the end.
     const size_t drawn = static_cast<size_t>(done + n * kKeptChunk);
@@ -3965,6 +3966,7 @@ nb::object lane_call(const KeptPlan& plan, ConstU64_2 states, int64_t shots, nb:
             std::memcpy(to, part.data() + used * width, static_cast<size_t>(done * width) * sizeof(T));
         };
         const nb::tuple parts = nb::cast<nb::tuple>(rest);
+        if (parts.size() != 2) throw nb::value_error("magic_lane_call: rest is (det, obs) or None");
         give(parts[0], nd, d);
         if (no) give(parts[1], no, o);
     }
@@ -4108,7 +4110,29 @@ std::vector<int64_t> team_test(int64_t n, int64_t threads, int64_t fail_start, i
     return {runs.begin(), runs.end()};
 }
 
+// Looks up a rotation three times in a TurnCache that had no memory for its second table the first time, for the
+// tests. Returns whether that failed, and the third look-up found a rotation.
+std::pair<bool, bool> turn_cache_test() {
+    TurnCache cache;
+    bool failed = false;
+    try {
+        cache.make_tables([] { throw std::bad_alloc(); });
+    } catch (const std::bad_alloc&) {
+        failed = true;
+    }
+    const auto one = std::make_unique<sdim_magic::Axes>();  // a chain of one position
+    sdim_magic::Axes& axes = *one;
+    axes.size = axes.at[0].chain_end = axes.at[0].run_end = axes.at[0].span_end = 1;
+    EntryView v;
+    v.touched[0] = 1;
+    const uint64_t hash = Turn::hash(v);
+    const Turn* found = nullptr;
+    for (int i = 0; i < 3; ++i) found = cache.find(axes, v, hash);
+    return {failed, found != nullptr};
+}
+
 void register_dem_walk(nb::module_& m) {
+    m.def("turn_cache_test", &turn_cache_test);
     m.def("team_test", &team_test, "n"_a, "threads"_a, "fail_start"_a, "fail_task"_a);
     nb::class_<Plan>(m, "DemWalkPlan", "What dem_walk reads of a DEM sampler's arrays, made once per sampler.");
     m.def("dem_walk_tables", &set_tables, "ln_c"_a.noconvert(), "ln_c_lo"_a.noconvert(), "inv_c"_a.noconvert(),

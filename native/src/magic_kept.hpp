@@ -234,6 +234,15 @@ public:
         return laws[hash & (laws.size() - 1)];
     }
 
+    // Makes both tables or, when there is no memory for one of them, none. `between` runs between the two, for a test.
+    template <typename Between>
+    void make_tables(Between&& between) {
+        std::vector<Place> new_places(kPlaces);
+        between();
+        std::vector<uint32_t> new_seen(kSeen);
+        places.swap(new_places);
+        seen.swap(new_seen);
+    }
 
     // The rotation, or null when the shot has to work it out.
     const Turn* find(const sdim_magic::Axes& axes, const EntryView& v, uint64_t hash) {
@@ -243,10 +252,7 @@ public:
             off = hits < looks / 3;
             looks = hits = 0;
         }
-        if (places.empty()) {
-            places.resize(kPlaces);
-            seen.resize(kSeen);
-        }
+        if (places.empty()) make_tables([] {});
         Place& at = places[hash % kPlaces];
         if (at.turn.is(v)) {
             ++hits;

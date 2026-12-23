@@ -175,7 +175,8 @@ def test_one_call_of_the_extension_refuses_wrong_sizes(monkeypatch):
     native.magic_lane_call(plan, **good)
     short = np.zeros((9, nd), np.uint8), np.zeros((9, no), np.uint8)
     for wrong in (dict(shots=0), dict(shots=1025), dict(states=states[:, :3].copy()), dict(used=257), dict(used=-1),
-                  dict(nd=0), dict(nd=nd + no + 1), dict(item=2), dict(rest=short, used=8)):
+                  dict(nd=0), dict(nd=nd + no + 1), dict(item=2), dict(rest=short, used=8), dict(rest=(), used=8),
+                  dict(rest=short[:1], used=8), dict(shots=2 ** 63 - 1)):
         with pytest.raises(ValueError):
             native.magic_lane_call(plan, **{**good, **wrong})
 
@@ -223,6 +224,14 @@ def test_a_team_does_its_work_when_a_thread_does_not_start(threads, fail_start):
         if n:
             with pytest.raises(RuntimeError, match="the task fails"):
                 native.team_test(n, threads, fail_start, n // 2)
+
+
+def test_a_cache_without_memory_for_one_table_works_later():
+    """A cache whose second table finds no memory has none of the two, and the next call makes both."""
+    native = _backend._native()
+    if native is None:
+        pytest.skip("needs the extension")
+    assert native.turn_cache_test() == (True, True)
 
 
 CALLS = [dict(), dict(threads=2), dict(bit_packed=True), dict(return_fired=True), dict(return_coins=True),
