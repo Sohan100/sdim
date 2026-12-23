@@ -1032,3 +1032,4 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
 ### Fixed
 
 - The truncated shortest error search with `max_degree` 2 at odd q finds sets that use one outcome of a mechanism adding up several of its generators, which it could miss, returning a larger set or none
+- With limits above 2 the truncated search at odd q now tries every sum of a mechanism's effects, and stops with an error after `max_states` partial sets

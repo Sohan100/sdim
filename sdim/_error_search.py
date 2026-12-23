@@ -1087,7 +1087,7 @@ def _breadth_first(q, k, start, det, val, obs, at_start, at_element, fixed, once
 
 
 def _truncated_search(errors: _Errors, max_size: int, max_detectors: int, no_degree_increase: bool,
-                      max_states: int = 30_000_000):
+                      max_states: int = 10_000_000):
     """
     Breadth-first over the flipped detectors and observables: each step cancels the lowest flipped
     detector with one error.  Partial sets with more than `max_detectors` flipped detectors are not
@@ -1125,7 +1125,7 @@ def _truncated_search(errors: _Errors, max_size: int, max_detectors: int, no_deg
         min(max_size, 2 ** 62), max_detectors, no_degree_increase, max_states)
     if found == -2:
         raise ValueError(f"the truncated search stopped after {max_states} partial sets without an answer: lower "
-                         "max_detectors, max_degree or max_size, or raise max_states (about 100 bytes a set)")
+                         "max_detectors, max_degree or max_size, or raise max_states (about 170 bytes a set)")
     if found < 0:
         return None
     out = []
@@ -1201,7 +1201,7 @@ def shortest_graphlike_error(model, max_size: int | None = None) -> ErrorSet | N
 
 
 def shortest_error(model, max_size: int, *, max_detectors: int | None = None, max_degree: int | None = None,
-                   no_degree_increase: bool = False, max_states: int = 30_000_000) -> ErrorSet | None:
+                   no_degree_increase: bool = False, max_states: int = 10_000_000) -> ErrorSet | None:
     """
     A smallest logical set of errors of any degree, up to `max_size` errors.
 
