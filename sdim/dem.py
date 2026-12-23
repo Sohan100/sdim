@@ -401,7 +401,9 @@ from ._random import unread_draws
 from ._sampling import (_MAX_SAMPLE_DIMENSION, _SAMPLE_DTYPES, _bit_packed_rows, _check_bit_packed,
                         _check_sample_dtype, _sample_dtype as _cached_sample_dtype)
 from .circuit import Circuit, _OperationStore
-from .pauli_channel import STAR, canonical_pauli_probs, format_pauli_key, is_class_table
+from . import pauli_channel as _pauli_channel
+from .pauli_channel import (STAR, MixedTableError, _MixedProbs, canonical_pauli_probs, format_pauli_key,
+                            is_class_table)
 from .program import (DetectorData, Program, _IR_DTYPE, _detector_mod, _gate_table, _member, _prob_dist_cdf,
                       _detector_caches, _refuse_non_clifford_gates, _store_detectors,
                       _store_ir)
@@ -967,6 +969,86 @@ class PauliTable:
         return PauliTable, (self.num_coords, self.coefficients, self.probabilities)
 
 
+# What `*` is in `_MixedPauliTable.starred_rows`, and in the coefficients that `_table_arrays` packs.
+_STARRED = -1
+_PACKED_STAR = np.uint64(0xFFFFFFFFFFFFFFFF)
+
+
+class _MixedPauliTable(PauliTable):
+    """
+    A `PauliTable` whose rows may hold `*`, with the same outcomes and probabilities otherwise.
+
+    When row k is applied, each `*` in it is a number of its own, uniform on
+    1 .. q - 1 and independent of the others. So a row stands for
+    (q - 1)**s Paulis of equal probability, s being its number of `*`, and
+    the size of the table does not depend on q. Rows are disjoint outcomes,
+    though two rows can hold the same Pauli.
+
+    A route has to know about `*`: `coefficients` raises a MixedTableError,
+    and `starred_rows` holds the rows, with -1 for `*`.
+
+    Args:
+        num_coords (int): As for `PauliTable`.
+        rows: One sequence of residues and `*` per row.
+        probabilities: One probability per row.
+    """
+
+    def __init__(self, num_coords, rows, probabilities):
+        given = [[_STARRED if type(c) is str and c == STAR else _plain_int(c) for c in row] for row in rows]
+        if any(type(c) is not int or c < 0 for row, checked in zip(rows, given)
+               for c, raw in zip(checked, row) if raw != STAR):
+            raise ValueError("the rows of a table hold residues and '*'")
+        plain = PauliTable(num_coords, given, probabilities)
+        for name in ("num_coords", "probabilities", "_total", "_hash", "_alias"):
+            object.__setattr__(self, name, getattr(plain, name))
+        object.__setattr__(self, "starred_rows", plain.coefficients)
+
+    @property
+    def coefficients(self):
+        raise MixedTableError("This method")
+
+    @property
+    def num_alternatives(self) -> int:
+        return self.starred_rows.shape[0]
+
+    def check(self, dimension: int) -> None:
+        # A `*` is a residue other than 0, so 1 stands for it in every check but the one of the dimension.
+        PauliTable(self.num_coords, np.where(self.starred_rows == _STARRED, 1, self.starred_rows),
+                   self.probabilities).check(dimension)
+
+    def __eq__(self, other):
+        if type(other) is not _MixedPauliTable:
+            return NotImplemented if not isinstance(other, PauliTable) else False
+        return (self.num_coords == other.num_coords and np.array_equal(self.starred_rows, other.starred_rows)
+                and np.array_equal(self.probabilities.view(np.uint64), other.probabilities.view(np.uint64)))
+
+    def __hash__(self):
+        value = self._hash
+        if value is None:
+            value = hash((STAR, self.num_coords, self.starred_rows.tobytes(), self.probabilities.tobytes()))
+            object.__setattr__(self, "_hash", value)
+        return value
+
+    def __reduce__(self):
+        rows = [[STAR if c == _STARRED else c for c in row] for row in self.starred_rows.tolist()]
+        return _MixedPauliTable, (self.num_coords, rows, self.probabilities)
+
+
+def _row_text(row: list) -> str:
+    """The coefficients of a row of a table as a TABLE line has them."""
+    return ",".join(STAR if c == _STARRED else str(c) for c in row)
+
+
+def _table_rows(table: PauliTable) -> np.ndarray:
+    """The rows of either kind of table, with -1 for `*`."""
+    return table.starred_rows if type(table) is _MixedPauliTable else table.coefficients
+
+
+def _has_mixed_table(mechs) -> bool:
+    """Whether a mechanism has a table with `*`."""
+    return type(mechs) is not ModelStore and any(type(m.table) is _MixedPauliTable for m in mechs)
+
+
 @dataclass
 class ErrorMechanism:
     """
@@ -1030,6 +1112,7 @@ def _read_table_line(line: str, number: int, tables: dict, has_mechanisms: bool,
                          "has 2 (one qudit) or 4 (two qudits)")
     width = int(fields[2])
     rows, row_probs = [], []
+    starred = False
     for item in fields[3:]:
         prob_text, _, coeff_text = item.partition(":")
         coeffs = coeff_text.split(",")
@@ -1037,15 +1120,19 @@ def _read_table_line(line: str, number: int, tables: dict, has_mechanisms: bool,
             row_probs.append(_read_probability(prob_text))
         except ValueError:
             coeffs = ()
-        if len(coeffs) != width or not all(c.isascii() and c.isdigit() for c in coeffs):
+        starred = starred or (_pauli_channel._MIXED_KEYS and STAR in coeffs)
+        if len(coeffs) != width or not all(c.isascii() and c.isdigit() or starred and c == STAR for c in coeffs):
             raise ValueError(f"line {number}: bad table row {item[:80]!r}; expected <probability>:"
                              f"<c_1>,...,<c_{width}> with coefficients written as residues")
-        rows.append([int(c) for c in coeffs])
+        rows.append([STAR if c == STAR else int(c) for c in coeffs])
+    if starred and dimension == 2:
+        rows = [[1 if c == STAR else c for c in row] for row in rows]
+        starred = False
     try:
-        if rows and max(map(max, rows)) >= dimension:
+        if rows and max(c for row in rows for c in row if c != STAR or not starred) >= dimension:
             # Before NumPy sees it: a coefficient may not fit in int64.
             raise ValueError(f"a coefficient is outside 0 .. {dimension - 1}")
-        table = PauliTable(width, rows, row_probs)
+        table = (_MixedPauliTable if starred else PauliTable)(width, rows, row_probs)
         table.check(dimension)
     except ValueError as error:
         raise ValueError(f"line {number}: table {fields[1]}: {error}") from None
@@ -1488,7 +1575,7 @@ class DetectorErrorModel:
             rows: dict = {}
             for mech in self.mechanisms:
                 if mech.table is not None:
-                    lines = _table_lines(mech, d, rows)
+                    lines = _table_lines(mech, d, rows, max_lines_per_mechanism)
                     if len(lines) > max_lines_per_mechanism:
                         raise ValueError(f"{len(lines)} lines for one table mechanism, above "
                                          f"max_lines_per_mechanism = {max_lines_per_mechanism}")
@@ -1744,7 +1831,7 @@ class DetectorErrorModel:
         np.remainder(ent_val, d, out=ent_val)
         return mech_prob, n_gens, sizes, ent_tgt, ent_val
 
-    def _table_arrays(self):
+    def _table_arrays(self, mixed: bool = False):
         """
         Packs the tables of the model for the numba sampler, checking each one.
 
@@ -1764,8 +1851,12 @@ class DetectorErrorModel:
                 a row of its own table. tab_coef (uint64) holds the
                 coefficients row by row.
 
+        With `mixed`, a table may hold `*`, which is _PACKED_STAR in tab_coef.
+        Only the kernels that draw such a coefficient may ask for it.
+
         Raises:
             ValueError: As `_tables`, or if a table has 2**32 rows or more.
+            MixedTableError: If a table holds `*` and `mixed` is False.
         """
         mechs = _held_mechanisms(self)
         if type(mechs) is _ModelStore or not _any_table(mechs):
@@ -1788,7 +1879,7 @@ class DetectorErrorModel:
                 keep, alias = table.alias_table()
                 keeps.append(keep)
                 aliases.append(alias)
-                coefs.append(table.coefficients.reshape(-1))
+                coefs.append((_table_rows(table) if mixed else table.coefficients).reshape(-1))
             slot += rows
             coef += rows * table.num_coords
         tab_keep = np.concatenate(keeps) if keeps else np.zeros(0, dtype=np.uint64)
@@ -1980,14 +2071,15 @@ class DetectorErrorModel:
                 as in `CompiledDemSampler.sample`.
         """
         self._refuse_sampling("sample")
-        if fast and not _CHAIN_STREAM:
+        chain = _CHAIN_STREAM and not _has_mixed_table(_held_mechanisms(self))
+        if fast and not chain:
             sampler = CompiledDemSampler(self, seed, dtype, fast=True)
             return sampler.sample(shots, postselect=postselect, bit_packed=bit_packed)
         dtype = _sample_dtype(dtype, self.dimension)
         shots = operator.index(shots)
         if shots < 0:
             raise ValueError(f"cannot draw {shots} shots")
-        if _CHAIN_STREAM:
+        if chain:
             if bit_packed:
                 _check_bit_packed(self.dimension)
             from ._dem_chain_sampler import sample_model
@@ -2079,7 +2171,7 @@ class DetectorErrorModel:
             if not 1 <= d <= _MAX_SAMPLE_DIMENSION:
                 raise ValueError(f"apply_fired() needs a dimension between 1 and 2**31 - 1, not {d}")
             _, n_gens, sizes, ent_tgt, ent_val = self._flatten()
-            tables = self._table_arrays()
+            tables = self._table_arrays(mixed=True)
             if tables is None:
                 mech_table, tab_info, tab_coef = None, _NO_TABLES[0], _NO_TABLES[3]
             else:
@@ -2248,8 +2340,8 @@ class DetectorErrorModel:
             tables, names = self._tables()
         nd = _plain_int(self.num_detectors)
         for table in tables:
-            rows = [f"{p!r}:{','.join(map(str, row))}"
-                    for p, row in zip(table.probabilities.tolist(), table.coefficients.tolist())]
+            rows = [f"{p!r}:{_row_text(row)}"
+                    for p, row in zip(table.probabilities.tolist(), _table_rows(table).tolist())]
             lines.append(" ".join([f"TABLE {names[id(table)]} {table.num_coords}"] + rows))
         if written is not None:
             return "\n".join(lines) + "\n" + mechanism_text
@@ -2319,6 +2411,8 @@ class DetectorErrorModel:
                 "# ERROR[Tk] g_1 | ... | g_n : with probability p of a row, add sum_j c_j g_j; a generator",
                 "#   written 0 is empty.  With 1 minus the total of the table, add nothing.",
             ]
+            if _has_mixed_table(held):
+                header += ["#   Each c_j written * is a number of its own, uniform on 1 .. DIMENSION - 1."]
         if self.approximate:
             header += [
                 "# APPROXIMATE : the model is an approximation of another one (lines from to_lines or",
@@ -3202,7 +3296,8 @@ class CompiledDemSampler:
 
     def __init__(self, dem: DetectorErrorModel, seed: int | Sequence[int] | np.random.SeedSequence | None = None,
                  dtype=np.int64, *, fast: bool = False):
-        if _CHAIN_STREAM and type(self) is CompiledDemSampler:
+        if (_CHAIN_STREAM and type(self) is CompiledDemSampler
+                and not _has_mixed_table(_held_mechanisms(dem))):
             from ._dem_chain_sampler import ChainDemSampler
             self.__class__ = ChainDemSampler
             self.__init__(dem, seed, dtype, fast=fast)
@@ -4109,6 +4204,26 @@ class CompiledDemSampler:
         return _apply_fired(fired, dtype, d, self._num_detectors, self._num_observables, n_mech, load)
 
 
+def _starred_tables(tab_info, tab_coef) -> np.ndarray:
+    """Whether each packed table holds `*` (see `_table_arrays`)."""
+    if not (tab_coef == _PACKED_STAR).any():
+        return np.zeros(len(tab_info), dtype=bool)
+    return np.array([bool((tab_coef[first:first + rows * width] == _PACKED_STAR).any())
+                     for _, rows, first, width, _ in tab_info.tolist()], dtype=bool)
+
+
+def _fired_widths(n_gens, mech_table, tab_info, tab_coef) -> np.ndarray:
+    """
+    How many numbers each mechanism lists when it fires.
+
+    One per generator for a subgroup mechanism, and the row for a table mechanism. A table that holds
+    `*` lists the row and then a number per coordinate: what the coordinate drew where the row has
+    `*`, and 0 elsewhere.
+    """
+    listed = np.where(_starred_tables(tab_info, tab_coef), 1 + tab_info[:, 3], 1) if len(tab_info) else np.ones(1)
+    return np.where(mech_table >= 0, listed[np.maximum(mech_table, 0)], n_gens).astype(np.int64)
+
+
 def _replay_arrays(n_gens, sizes, ent_tgt, ent_val, mech_table, tab_info, tab_coef, kept) -> tuple:
     """
     Packs a model for `_apply_fired` from the arrays of `DetectorErrorModel._flatten` and `_table_arrays`.
@@ -4133,7 +4248,7 @@ def _replay_arrays(n_gens, sizes, ent_tgt, ent_val, mech_table, tab_info, tab_co
         mech_table = np.full(n_mech, -1, dtype=np.int64)
         width = np.asarray(n_gens, dtype=np.int64)
     else:
-        width = np.where(mech_table >= 0, 1, n_gens).astype(np.int64)
+        width = _fired_widths(n_gens, mech_table, tab_info, tab_coef)
     return width, gen_ptr, ent_ptr, ent_tgt, ent_val, mech_table, tab_info, tab_coef, kept
 
 
@@ -4291,7 +4406,8 @@ def _apply_fired(fired, dtype, d: int, num_detectors: int, num_observables: int,
     if len(bad):
         e = int(bad[0])
         index = int(mechanism_index[e])
-        needs = ("1 number, the row of its table" if table_of[e] >= 0
+        needs = (f"{int(width[e])} numbers, the row of its table and what each coordinate drew"
+                 if table_of[e] >= 0 and width[e] > 1 else "1 number, the row of its table" if table_of[e] >= 0
                  else f"{int(width[e])} coefficients, one per generator")
         raise ValueError(f"fired mechanism {e} is mechanism {index}, which needs {needs}, and "
                          f"coefficient_offsets gives it {int(given[e])}")
@@ -4302,20 +4418,41 @@ def _apply_fired(fired, dtype, d: int, num_detectors: int, num_observables: int,
             raise ValueError(f"fired mechanism {e} is mechanism {int(mechanism_index[e])}, which has a generator "
                              "entry and probability 0 or less, so the sampler never fires it and keeps none of "
                              "its entries; DetectorErrorModel.apply_fired replays any mechanism of the model")
+    starred = np.flatnonzero((table_of >= 0) & (width > 1))
     limit = np.repeat(np.where(table_of >= 0, tab_info[np.maximum(table_of, 0), 1] if len(tab_info) else 0, d),
                       width)
+    if len(starred):
+        # The numbers after the row are residues.
+        rows_at = coefficient_offsets[starred]
+        kept_limits = limit[rows_at]
+        limit[_segments(rows_at, width[starred])] = d
+        limit[rows_at] = kept_limits
     bad = np.flatnonzero((coefficients < 0) | (coefficients >= limit))
     if len(bad):
         c = int(bad[0])
         e = int(np.searchsorted(coefficient_offsets, c, side="right")) - 1
         index = int(mechanism_index[e])
-        if table_of[e] >= 0:
+        if table_of[e] >= 0 and c == coefficient_offsets[e]:
             raise ValueError(f"fired mechanism {e} is table mechanism {index} with row "
                              f"{int(coefficients[c])}, and its table has rows 0 .. "
                              f"{int(tab_info[table_of[e], 1]) - 1}")
         raise ValueError(f"fired mechanism {e} (mechanism {index}) has coefficient {int(coefficients[c])}, "
                          f"outside 0 .. {d - 1}")
-    native = _backend._native()
+    if len(starred):
+        info = tab_info[table_of[starred]]
+        for j in range(4):
+            # Coordinate j of the row must be `*` exactly where the list has a number other than 0.
+            at = np.flatnonzero(info[:, 3] > j)
+            drawn = coefficients[rows_at[at] + 1 + j]
+            is_star = tab_coef[info[at, 2] + coefficients[rows_at[at]] * info[at, 3] + j] == _PACKED_STAR
+            bad = np.flatnonzero((drawn != 0) != is_star)
+            if len(bad):
+                e = int(starred[at[bad[0]]])
+                raise ValueError(f"fired mechanism {e} (mechanism {int(mechanism_index[e])}) lists "
+                                 f"{int(drawn[bad[0]])} for coordinate {j} of its row, which "
+                                 + ("is *, so it drew a number from 1 to " + str(d - 1) if is_star[bad[0]]
+                                    else "is fixed, so the number must be 0"))
+    native = _backend._native() if not len(starred) else None
     replay = _replay_fired if native is None or not hasattr(native, "replay_fired") else native.replay_fired
     replay(det, obs, d, offsets, mechanism_index, coefficient_offsets, coefficients, gen_ptr, ent_ptr,
            ent_tgt, ent_val, mech_table, tab_info, tab_coef)
@@ -4395,13 +4532,17 @@ def _sampler_arrays(dem: DetectorErrorModel, flat: list | None = None) -> tuple:
     native = _native_sampler_plan(dem, d, flat)
     if native is not None:
         return native
-    return _python_sampler_arrays(dem, d, flat)
+    return _python_sampler_arrays(dem, d, flat, mixed=True)
 
 
-def _python_sampler_arrays(dem: DetectorErrorModel, d: int, flat: list | None) -> tuple:
-    """Pack after a native miss without reading the mechanisms through the native reader again."""
+def _python_sampler_arrays(dem: DetectorErrorModel, d: int, flat: list | None, mixed: bool = False) -> tuple:
+    """
+    Pack after a native miss without reading the mechanisms through the native reader again.
+
+    A walk that draws tables with `*` asks for them with `mixed`. The others get a MixedTableError.
+    """
     mech_prob, n_gens, sizes, ent_tgt, ent_val = dem._flatten()
-    tables = dem._table_arrays()
+    tables = dem._table_arrays(mixed=mixed)
     if flat is not None:
         flat.append((mech_prob, n_gens, sizes))
     n_targets = dem.num_detectors + dem.num_observables
@@ -4413,7 +4554,7 @@ def _python_sampler_arrays(dem: DetectorErrorModel, d: int, flat: list | None) -
         mech_prob, n_gens, sizes, ent_tgt, ent_val, d, montgomery, pack_dtype,
         None if tables is None else tables[0])
     if flat is not None:
-        num_coefficients = n_gens if tables is None else np.where(tables[0] >= 0, 1, n_gens)
+        num_coefficients = n_gens if tables is None else _fired_widths(n_gens, tables[0], tables[1], tables[4])
         flat.append((np.ascontiguousarray(order[:len(info)]), np.ascontiguousarray(order[len(info):]),
                      np.ascontiguousarray(num_coefficients, dtype=np.int64)))
         # The mechanisms without a block in `pack`: those that have an entry, and the tables of the others.
@@ -4629,7 +4770,7 @@ def _small_table_shifts(info, always_off, pack, d, tab_info, tab_coef, width, dt
     rows = int(tab_info[tb, 1])
     if len(starts) > 1 and (tab_info[tables, 1] != 1).any():
         return None
-    if rows * max(width, len(pack)) > 4096:
+    if rows * max(width, len(pack)) > 4096 or (tab_coef == _PACKED_STAR).any():
         return None
     # Odd dimensions store v * 2**32 mod d. Use Python integers for the products and sums.
     scale = pow(1 << 32, -1, d) if d % 2 else 1
@@ -4721,7 +4862,7 @@ def _draw_blocks(arrays: tuple, stream: _BlockStream, first: int, det, obs, axes
     plan = None
     if native is not None:
         plan = None if walk is None else walk[0]
-        if plan is None:
+        if plan is None and not (tab_coef == _PACKED_STAR).any():
             plan = _native_walk_plan(native, info, pack, tab_info, always_off, bin_ptr, d, walk is None)
             if walk is not None:
                 # Made whole before it is kept, so another thread sees None or the plan.
@@ -5942,6 +6083,8 @@ def _table_of_pauli_probs(pauli_probs, d: int, num_qudits: int, name: str) -> Pa
         base = _N1_CLASS_BASE if num_qudits == 1 else _N2_CLASS_BASE
         return tuple((base + mask, pi) for mask, pi in _class_split(entries, d, num_qudits, name))
     try:
+        if type(entries) is _MixedProbs:
+            return _MixedPauliTable(2 * num_qudits, list(entries), list(entries.values()))
         return PauliTable(2 * num_qudits, list(entries), list(entries.values()))
     except ValueError as error:
         raise ValueError(f"{name} pauli_probs: {error}") from None
@@ -6858,7 +7001,7 @@ class _Compiled:
             key = (id(tables[i]), pattern)
             seen = seen_rows.get(key)
             if seen is None:
-                seen = seen_rows[key] = bool(tables[i].coefficients[:, np.array(pattern)].any())
+                seen = seen_rows[key] = bool(_table_rows(tables[i])[:, np.array(pattern)].any())
             keep[i] = seen
 
         def generators(i):
@@ -10051,6 +10194,7 @@ def _walk_kernel(name: str, record: bool = False, sparse: bool = False, axes: bo
         n_always = always_off.shape[0]
         d_u = np.uint64(d)
         low32 = np.uint64(0xFFFFFFFF)
+        thresh_star = np.uint64((1 << 32) % max(d - 1, 1))
         nxt = np.empty(n_bins, dtype=np.int64)
         n_words = (n_bins + 63) // 64
         active = np.zeros(chunk * n_words, dtype=np.uint64)
@@ -10064,6 +10208,11 @@ def _walk_kernel(name: str, record: bool = False, sparse: bool = False, axes: bo
             nf = 0
             nc = 0
             mi = np.int64(0)
+            tab_star = np.zeros(tab_info.shape[0], dtype=np.bool_)
+            for tb in range(tab_info.shape[0]):
+                for i in range(tab_info[tb, 2], tab_info[tb, 2] + tab_info[tb, 1] * tab_info[tb, 3]):
+                    if tab_coef[i] == _PACKED_STAR:
+                        tab_star[tb] = True
         if sparse:
             digit_count, passes, nz_counts, di, dv = _sparse_start(nd, n_rows, capacity, obs, acc, marks, dirty)
             nz = 0
@@ -10248,6 +10397,18 @@ def _walk_kernel(name: str, record: bool = False, sparse: bool = False, axes: bo
                         else:
                             a = tab_coef[coef]
                             coef += 1
+                            star = a == _PACKED_STAR
+                            if star:
+                                # A * of the row: a number of its own, uniform on 1 .. q - 1.
+                                while True:
+                                    r, s0, s1, s2, s3 = _next_u64(s0, s1, s2, s3)
+                                    prod = (r >> np.uint64(32)) * (d_u - one)
+                                    if (prod & low32) >= thresh_star:
+                                        break
+                                a = (prod >> np.uint64(32)) + one
+                            if record and tab_star[tb]:
+                                fc[nc] = np.int64(a) if star else 0
+                                nc += 1
                         if a == 0:
                             kk += 2 * n_ent
                             continue
@@ -10466,7 +10627,8 @@ def _replay_fired(det, obs, d, offsets, mechanism_index, coefficient_offsets, co
                 if tb < 0:
                     a = coefficients[first + j]
                 else:
-                    a = np.int64(tab_coef[tab_info[tb, 2] + coefficients[first] * tab_info[tb, 3] + j])
+                    c = tab_coef[tab_info[tb, 2] + coefficients[first] * tab_info[tb, 3] + j]
+                    a = coefficients[first + 1 + j] if c == _PACKED_STAR else np.int64(c)
                 if a == 0:
                     continue
                 g = gen_ptr[m] + j
@@ -10654,7 +10816,7 @@ def _reduced_basis(gens: list, d: int, nd: int) -> list:
     return basis
 
 
-def _table_lines(mech, d: int, rows: dict) -> list:
+def _table_lines(mech, d: int, rows: dict, limit: int | None = None) -> list:
     """
     The first-order lines of a table mechanism for a prime q (see `DetectorErrorModel.to_lines`).
 
@@ -10667,10 +10829,16 @@ def _table_lines(mech, d: int, rows: dict) -> list:
     number of rows times the entries of the generators, whatever q is, and scaling a shift takes
     one `pow(a, -1, d)`.
 
+    A table that holds `*` goes to `_mixed_table_lines`: expanded into lines of at most `limit` shifts
+    for `to_lines`, and without `limit` by the rule for `to_generator_lines`, whose cost has no q.
+
     Raises:
-        ValueError: If a target or coefficient of a generator is not an integer.
+        ValueError: If a target or coefficient of a generator is not an integer, or a table with `*` has
+            more than `limit` shifts.
     """
     table = mech.table
+    if type(table) is _MixedPauliTable:
+        return _mixed_table_lines(mech, d, limit)
     cached = rows.get(id(table))
     if cached is None:
         cached = rows[id(table)] = (table.coefficients.tolist(), table.probabilities.tolist())
@@ -10696,6 +10864,91 @@ def _table_lines(mech, d: int, rows: dict) -> list:
             groups[key] = (scaled, [p])
         else:
             group[1].append(p)
+    return [ErrorMechanism(min(1.0, math.fsum(ps) * d / (d - 1)), [scaled], mech.source)
+            for scaled, ps in groups.values()]
+
+
+def _mixed_table_lines(mech, d: int, limit: int | None) -> list:
+    """
+    The first-order lines of a table mechanism whose rows hold `*`, for a prime q.
+
+    Row k has a fixed shift f, the sum of its fixed coefficients times their generators, and adds
+    a_1 g_1 + ... + a_m g_m for its `*`, each a_j uniform on 1 .. q - 1. Generators without an entry are
+    left out, which changes nothing.
+
+    With `limit`, the row becomes its shifts, as `_table_lines` does for fixed rows:
+
+    1. If f and the g_j are multiples of one vector, c_0 v and c_j v, the row moves something with
+       probability 1 - P(c_0 + a_1 c_1 + ... + a_m c_m = 0). With u = -1/(q - 1) the sum over the a_j is
+       0 with probability (1 + (q - 1) u**m) / q and has any other given value with (1 - u**m) / q. That
+       is one line, at any q.
+    2. Otherwise all (q - 1)**m shifts are listed with equal weight. For f = 0 a shift and its multiples
+       span one line, so a_1 = 1 is enough and (q - 1)**(m - 1) shifts remain.
+
+    Without `limit`, the row gives one line on f and one on every g_j, each with the probability of the
+    row, and the cost does not depend on q. A coordinate a_j is not 0 with just that probability, so
+    every line alone has the law of its coordinate, as in `to_generator_lines` for a subgroup. The
+    lines of a row are then independent, which its coordinates are not.
+
+    The probabilities of a line add up over the rows (a row counts once for a line), and r becomes
+    min(1, r * q / (q - 1)). At a gate with the keys of a heralded erasure with probability p this
+    gives p for the lines of X and Z, the value for the depolarizing subgroup.
+
+    Raises:
+        ValueError: If the rows have more than `limit` shifts in all.
+    """
+    gens = []
+    for g in mech.generators:
+        g = {_as_integer(t, "target"): _as_integer(v, "coefficient") % d for t, v in g.items()}
+        gens.append({t: v for t, v in g.items() if v})
+    groups: dict = {}
+
+    def add(shift, p, seen=None):
+        key, scaled = _canonical_line({t: v for t, v in shift.items() if v}, d)
+        if key is None or (seen is not None and key in seen):
+            return
+        if seen is not None:
+            seen.add(key)
+        groups.setdefault(key, (scaled, []))[1].append(p)
+
+    def shifted(shift, gen, a):
+        out = dict(shift)
+        for t, v in gen.items():
+            out[t] = (out.get(t, 0) + a * v) % d
+        return out
+
+    count = 0
+    for row, p in zip(mech.table.starred_rows.tolist(), mech.table.probabilities.tolist()):
+        fixed: dict = {}
+        for c, gen in zip(row, gens):
+            if c != _STARRED and c:
+                fixed = shifted(fixed, gen, c)
+        fixed = {t: v for t, v in fixed.items() if v}
+        starred = [gen for c, gen in zip(row, gens) if c == _STARRED and gen]
+        if limit is None:
+            seen: set = set()
+            for shift in [fixed, *starred]:
+                add(shift, p, seen)
+            continue
+        m = len(starred)
+        parts = ([fixed] if fixed else []) + starred
+        if m and len({_canonical_line(part, d)[0] for part in parts}) == 1:
+            u = (-1.0 / (d - 1)) ** m
+            add(parts[0], p * (1.0 - ((1.0 - u) if fixed else (1.0 + (d - 1) * u)) / d))
+            count += 1
+        else:
+            free = m if fixed else max(m - 1, 0)
+            each = (d - 1) ** free
+            count += each
+            if count <= limit:
+                for values in itertools.product(range(1, d), repeat=free):
+                    shift = fixed
+                    for gen, a in zip(starred, values if fixed else (1, *values)):
+                        shift = shifted(shift, gen, a)
+                    add(shift, p / each)
+        if count > limit:
+            raise ValueError(f"{count} lines or more for one table mechanism with *, above "
+                             f"max_lines_per_mechanism = {limit}")
     return [ErrorMechanism(min(1.0, math.fsum(ps) * d / (d - 1)), [scaled], mech.source)
             for scaled, ps in groups.values()]
 
