@@ -64,125 +64,146 @@ Grouped by feature, the most useful first. Use and work are the largest among a 
 | Clifford string type | 1 | S | Pauli strings and symbolic outcomes | 21 | `stim.CliffordString`, `stim.CliffordString.__add__`, `stim.CliffordString.__eq__` and 18 more |
 | Interactive tableau simulator | 1 | M | Pauli strings and symbolic outcomes | 4 | `stim.TableauSimulator.current_inverse_tableau`, `stim.TableauSimulator.do_tableau`, `stim.TableauSimulator.measure_kickback` and 1 more |
 
+## Held by a pushed branch
+
+These entries are missing here and are not merged. `held.py` says which branch has a call for each, and whether a user can reach it there. It says that the call exists, not that its values match.
+
+| task | missing | held | not held | branches |
+|---|---|---|---|---|
+| Pauli strings and symbolic outcomes | 72 | 18 | 54 | pauli-strings-through-circuits |
+| error search, regions and flows | 66 | 32 | 34 | error-search-and-flows, feature-comparison, pauli-strings-through-circuits |
+| gate and target data | 44 | 12 | 32 | feature-comparison, graphlike-error-splitting |
+| missing-xtim-features | 30 | 0 | 30 | none |
+| loops kept folded | 23 | 0 | 23 | none |
+| shot files and detection events | 44 | 32 | 12 | shot-files-and-conversion |
+| heralded noise | 14 | 4 | 10 | heralded-noise |
+| not planned for now | 4 | 0 | 4 | none |
+| detectors found without annotations | 1 | 0 | 1 | none |
+| record feedback | 2 | 1 | 1 | feedback-circuits-odd-q |
+| code circuits with noise | 9 | 9 | 0 | code-circuit-generators |
+| graphlike splitting | 5 | 5 | 0 | graphlike-error-splitting |
+| one Pauli string through a circuit | 3 | 3 | 0 | pauli-strings-through-circuits |
+| all | 317 | 116 | 201 | all above |
+
 ## stim: missing entries
 
 | entry | use | work | task | test | grid | what it would do |
 |---|---|---|---|---|---|---|
-| `stim-command.analyze_errors.--decompose_errors` | 3 | L | graphlike splitting | none | none | Split hyperedge errors into graphlike parts joined by '^', which matching decoders need (at q > 2: parts with at most two detectors each). |
-| `stim-command.gen.--after_clifford_depolarization` | 3 | S | code circuits with noise | none | none | A separate noise strength of this kind in the circuit builder; sdim.examples has one p for all noise. |
-| `stim-generated.repetition_code:memory` | 3 | S | code circuits with noise | none | none | A repetition code memory circuit with noise knobs. shepherd (a separate project in the repository, not installed with sdim) can build one. |
-| `stim.Circuit.shortest_graphlike_error` | 3 | M | error search, regions and flows | none | none | Minimum number of graphlike faults that flip a logical and no detector: the distance check every code experiment needs. |
-| `stim.PauliString.__mul__` | 3 | S | Pauli strings and symbolic outcomes | none | none | With stim.PauliString: a Weyl operator type over Z_q with a phase. Product with the exact phase w^(k). |
-| `stim.PauliString.commutes` | 3 | S | Pauli strings and symbolic outcomes | none | none | With stim.PauliString: a Weyl operator type over Z_q with a phase. Commutation test (symplectic product mod q), and at prime q its value. |
-| `stim-command.analyze_errors.--allow_gauge_detectors` | 2 | M | heralded noise | none | none | Accept detectors that are random without noise and add the gauge mechanism (uniform over Z_q) instead of refusing. |
+| `stim-command.analyze_errors.--decompose_errors` | 3 | L | graphlike-error-splitting (private, no command) | none | none | Split hyperedge errors into graphlike parts joined by '^', which matching decoders need (at q > 2: parts with at most two detectors each). |
+| `stim-command.gen.--after_clifford_depolarization` | 3 | S | code-circuit-generators (private) | none | none | A separate noise strength of this kind in the circuit builder; sdim.examples has one p for all noise. |
+| `stim-generated.repetition_code:memory` | 3 | S | code-circuit-generators (private) | none | none | A repetition code memory circuit with noise knobs. shepherd (a separate project in the repository, not installed with sdim) can build one. |
+| `stim.Circuit.shortest_graphlike_error` | 3 | M | error-search-and-flows (private) | none | none | Minimum number of graphlike faults that flip a logical and no detector: the distance check every code experiment needs. |
+| `stim.PauliString.__mul__` | 3 | S | pauli-strings-through-circuits (private) | none | none | With stim.PauliString: a Weyl operator type over Z_q with a phase. Product with the exact phase w^(k). |
+| `stim.PauliString.commutes` | 3 | S | pauli-strings-through-circuits (private) | none | none | With stim.PauliString: a Weyl operator type over Z_q with a phase. Commutation test (symplectic product mod q), and at prime q its value. |
+| `stim-command.analyze_errors.--allow_gauge_detectors` | 2 | M | heralded-noise (private) | none | none | Accept detectors that are random without noise and add the gauge mechanism (uniform over Z_q) instead of refusing. |
 | `stim-command.analyze_errors.--fold_loops` | 2 | L | loops kept folded | none | none | Write repeat blocks in the model for circuits with REPEAT. |
-| `stim-command.analyze_errors.--ignore_decomposition_failures` | 2 | S | graphlike splitting | none | none | Keep errors that cannot be decomposed instead of failing. |
-| `stim-command.convert` | 2 | S | shot files and detection events | none | none | Convert shot data files between formats (residues mod q in text forms). |
-| `stim-command.detect.--obs_out_format` | 2 | S | shot files and detection events | none | none | A separate format for the observable file; sdim uses --out_format for both. |
-| `stim-command.diagram.--tick` | 2 | S | error search, regions and flows | none | none | Draw one tick or a tick range. |
+| `stim-command.analyze_errors.--ignore_decomposition_failures` | 2 | S | graphlike-error-splitting (private, no command) | none | none | Keep errors that cannot be decomposed instead of failing. |
+| `stim-command.convert` | 2 | S | shot-files-and-conversion (private, no command) | none | none | Convert shot data files between formats (residues mod q in text forms). |
+| `stim-command.detect.--obs_out_format` | 2 | S | shot-files-and-conversion (private, no command) | none | none | A separate format for the observable file; sdim uses --out_format for both. |
+| `stim-command.diagram.--tick` | 2 | S | error-search-and-flows (private) | none | none | Draw one tick or a tick range. |
 | `stim-command.explain_errors.--dem_filter` | 2 | S | error search, regions and flows | none | none | Explain only the errors listed in a DEM file. |
-| `stim-command.gen.--after_reset_flip_probability` | 2 | S | code circuits with noise | none | none | A separate noise strength of this kind in the circuit builder; sdim.examples has one p for all noise. |
-| `stim-command.gen.--before_measure_flip_probability` | 2 | S | code circuits with noise | none | none | A separate noise strength of this kind in the circuit builder; sdim.examples has one p for all noise. |
-| `stim-command.gen.--before_round_data_depolarization` | 2 | S | code circuits with noise | none | none | A separate noise strength of this kind in the circuit builder; sdim.examples has one p for all noise. |
-| `stim-command.m2d` | 2 | M | shot files and detection events | none | none | Turn a file of measurement records into detection events and observable flips using a circuit (mod q), for data from hardware or another sampler. |
-| `stim-command.m2d.--circuit` | 2 | S | shot files and detection events | none | none | Part of the missing m2d command (--circuit). |
-| `stim-command.m2d.--in` | 2 | S | shot files and detection events | none | none | Part of the missing m2d command (--in). |
-| `stim-command.m2d.--obs_out` | 2 | S | shot files and detection events | none | none | Part of the missing m2d command (--obs_out). |
-| `stim-command.m2d.--out` | 2 | S | shot files and detection events | none | none | Part of the missing m2d command (--out). |
-| `stim-command.sample.--out` | 2 | S | shot files and detection events | none | none | Write measurement records (residues mod q) to a file in a chosen format; sdim returns arrays and writes only detector data from the command line. |
-| `stim-command.sample.--out_format` | 2 | S | shot files and detection events | none | none | Write measurement records (residues mod q) to a file in a chosen format; sdim returns arrays and writes only detector data from the command line. |
+| `stim-command.gen.--after_reset_flip_probability` | 2 | S | code-circuit-generators (private) | none | none | A separate noise strength of this kind in the circuit builder; sdim.examples has one p for all noise. |
+| `stim-command.gen.--before_measure_flip_probability` | 2 | S | code-circuit-generators (private) | none | none | A separate noise strength of this kind in the circuit builder; sdim.examples has one p for all noise. |
+| `stim-command.gen.--before_round_data_depolarization` | 2 | S | code-circuit-generators (private) | none | none | A separate noise strength of this kind in the circuit builder; sdim.examples has one p for all noise. |
+| `stim-command.m2d` | 2 | M | shot-files-and-conversion (private, no command) | none | none | Turn a file of measurement records into detection events and observable flips using a circuit (mod q), for data from hardware or another sampler. |
+| `stim-command.m2d.--circuit` | 2 | S | shot-files-and-conversion (private, no command) | none | none | Part of the missing m2d command (--circuit). |
+| `stim-command.m2d.--in` | 2 | S | shot-files-and-conversion (private, no command) | none | none | Part of the missing m2d command (--in). |
+| `stim-command.m2d.--obs_out` | 2 | S | shot-files-and-conversion (private, no command) | none | none | Part of the missing m2d command (--obs_out). |
+| `stim-command.m2d.--out` | 2 | S | shot-files-and-conversion (private, no command) | none | none | Part of the missing m2d command (--out). |
+| `stim-command.sample.--out` | 2 | S | shot-files-and-conversion (private, no command) | none | none | Write measurement records (residues mod q) to a file in a chosen format; sdim returns arrays and writes only detector data from the command line. |
+| `stim-command.sample.--out_format` | 2 | S | shot-files-and-conversion (private, no command) | none | none | Write measurement records (residues mod q) to a file in a chosen format; sdim returns arrays and writes only detector data from the command line. |
 | `stim-command.sample_dem.--out` | 2 | S | shot files and detection events | none | none | File output/input of sample_dem (--out); sdim returns arrays and has no file writer for DEM samples. |
-| `stim-diagram.detslice-svg` | 2 | M | error search, regions and flows | none | none | Draw: SVG of the detecting regions at a tick; qudit circuits and Weyl operators as labels. |
-| `stim-diagram.detslice-text` | 2 | M | error search, regions and flows | none | none | Draw: text drawing of the detecting regions at a tick; qudit circuits and Weyl operators as labels. |
-| `stim-diagram.detslice-with-ops-svg` | 2 | M | error search, regions and flows | none | none | Draw: SVG of the gates and detecting regions of each tick; qudit circuits and Weyl operators as labels. |
-| `stim-diagram.matchgraph-svg` | 2 | M | error search, regions and flows | none | none | Draw: SVG of the matching graph; qudit circuits and Weyl operators as labels. |
-| `stim-diagram.timeline-svg` | 2 | M | error search, regions and flows | none | none | Draw: SVG circuit diagram over time; qudit circuits and Weyl operators as labels. |
+| `stim-diagram.detslice-svg` | 2 | M | error-search-and-flows (private) | none | none | Draw: SVG of the detecting regions at a tick; qudit circuits and Weyl operators as labels. |
+| `stim-diagram.detslice-text` | 2 | M | error-search-and-flows (private) | none | none | Draw: text drawing of the detecting regions at a tick; qudit circuits and Weyl operators as labels. |
+| `stim-diagram.detslice-with-ops-svg` | 2 | M | error-search-and-flows (private) | none | none | Draw: SVG of the gates and detecting regions of each tick; qudit circuits and Weyl operators as labels. |
+| `stim-diagram.matchgraph-svg` | 2 | M | error-search-and-flows (private) | none | none | Draw: SVG of the matching graph; qudit circuits and Weyl operators as labels. |
+| `stim-diagram.timeline-svg` | 2 | M | error-search-and-flows (private) | none | none | Draw: SVG circuit diagram over time; qudit circuits and Weyl operators as labels. |
 | `stim-diagram.timeslice-svg` | 2 | M | error search, regions and flows | none | none | Draw: SVG of the gates of each tick laid out by qubit coordinates; qudit circuits and Weyl operators as labels. |
-| `stim-gate.HERALDED_ERASE` | 2 | L | heralded noise | tests/test_stim_io.py::test_refusals | none | Noise that writes a herald bit to the record. sdim has no noise gate that appends a record; from_stim refuses it. For qudits: with probability p replace the state by the maximally mixed one (uniform X^a Z^b) and record the flag, so detectors and the DEM can use the erasure location. |
-| `stim-gate.HERALDED_PAULI_CHANNEL_1` | 2 | L | heralded noise | tests/test_stim_io.py::test_refusals | none | Noise that writes a herald bit to the record. sdim has no noise gate that appends a record; from_stim refuses it. For qudits: with probability p replace the state by the maximally mixed one (uniform X^a Z^b) and record the flag, so detectors and the DEM can use the erasure location. |
-| `stim-generated.color_code:memory_xyz` | 2 | S | code circuits with noise | none | none | A colour code memory circuit at any distance and rounds (qudit version: CSS checks mod q on a 2D colour code). |
-| `stim-generated.surface_code:rotated_memory_x` | 2 | S | code circuits with noise | none | none | The rotated surface code X memory; sdim.examples has only the Z memory. |
-| `stim-generated.surface_code:unrotated_memory_x` | 2 | S | code circuits with noise | none | none | The unrotated surface code X memory. shepherd (separate project) has the code, not sdim. |
-| `stim-generated.surface_code:unrotated_memory_z` | 2 | S | code circuits with noise | none | none | The unrotated surface code Z memory. shepherd (separate project) has the code, not sdim. |
-| `stim-syntax.pauli-observable` | 2 | M | heralded noise | none | none | An observable that includes a Pauli on a qudit at the end of the circuit (OBSERVABLE_INCLUDE(0) X0), not only records; from_stim refuses it. |
-| `stim.Circuit.compile_m2d_converter` | 2 | M | shot files and detection events | none | none | Turn measurement records that were sampled elsewhere (for example by hardware) into detector and observable shifts mod q against the reference sample, with skip_reference_sample. |
-| `stim.Circuit.detecting_regions` | 2 | M | error search, regions and flows | none | none | For each detector/observable and tick, the Pauli (Weyl) operator on the qudits whose sensitivity it holds; targets= and ticks= filters. |
-| `stim.Circuit.flow_generators` | 2 | M | error search, regions and flows | none | none | Generators of the stabilizer flows P -> Q xor records of a circuit (Weyl operators and residues mod q). |
-| `stim.Circuit.has_all_flows` | 2 | M | error search, regions and flows | none | none | Check a list of flows at once. |
-| `stim.Circuit.has_flow` | 2 | M | error search, regions and flows | none | none | Check that a circuit implements one flow, with unsigned=. |
+| `stim-gate.HERALDED_ERASE` | 2 | L | heralded-noise (public, q=2) | tests/test_stim_io.py::test_refusals | none | Noise that writes a herald bit to the record. sdim has no noise gate that appends a record; from_stim refuses it. For qudits: with probability p replace the state by the maximally mixed one (uniform X^a Z^b) and record the flag, so detectors and the DEM can use the erasure location. |
+| `stim-gate.HERALDED_PAULI_CHANNEL_1` | 2 | L | heralded-noise (public, q=2) | tests/test_stim_io.py::test_refusals | none | Noise that writes a herald bit to the record. sdim has no noise gate that appends a record; from_stim refuses it. For qudits: with probability p replace the state by the maximally mixed one (uniform X^a Z^b) and record the flag, so detectors and the DEM can use the erasure location. |
+| `stim-generated.color_code:memory_xyz` | 2 | S | code-circuit-generators (private) | none | none | A colour code memory circuit at any distance and rounds (qudit version: CSS checks mod q on a 2D colour code). |
+| `stim-generated.surface_code:rotated_memory_x` | 2 | S | code-circuit-generators (private) | none | none | The rotated surface code X memory; sdim.examples has only the Z memory. |
+| `stim-generated.surface_code:unrotated_memory_x` | 2 | S | code-circuit-generators (private) | none | none | The unrotated surface code X memory. shepherd (separate project) has the code, not sdim. |
+| `stim-generated.surface_code:unrotated_memory_z` | 2 | S | code-circuit-generators (private) | none | none | The unrotated surface code Z memory. shepherd (separate project) has the code, not sdim. |
+| `stim-syntax.pauli-observable` | 2 | M | heralded-noise (private) | none | none | An observable that includes a Pauli on a qudit at the end of the circuit (OBSERVABLE_INCLUDE(0) X0), not only records; from_stim refuses it. |
+| `stim.Circuit.compile_m2d_converter` | 2 | M | shot-files-and-conversion (private) | none | none | Turn measurement records that were sampled elsewhere (for example by hardware) into detector and observable shifts mod q against the reference sample, with skip_reference_sample. |
+| `stim.Circuit.detecting_regions` | 2 | M | error-search-and-flows (private) | none | none | For each detector/observable and tick, the Pauli (Weyl) operator on the qudits whose sensitivity it holds; targets= and ticks= filters. |
+| `stim.Circuit.flow_generators` | 2 | M | error-search-and-flows (private) | none | none | Generators of the stabilizer flows P -> Q xor records of a circuit (Weyl operators and residues mod q). |
+| `stim.Circuit.has_all_flows` | 2 | M | error-search-and-flows (private) | none | none | Check a list of flows at once. |
+| `stim.Circuit.has_flow` | 2 | M | error-search-and-flows (private) | none | none | Check that a circuit implements one flow, with unsigned=. |
 | `stim.Circuit.inverse` | 2 | S | error search, regions and flows | none | none | The inverse of a unitary circuit: reversed order, each gate replaced by its _INV (and noise kept), refusing measurements and resets. |
 | `stim.Circuit.missing_detectors` | 2 | M | detectors found without annotations | none | none | Return the detectors that the circuit's deterministic parities allow but no DETECTOR declares. |
-| `stim.Circuit.search_for_undetectable_logical_errors` | 2 | M | error search, regions and flows | none | none | Heuristic search for a small set of circuit faults that flips a logical and no detector (the circuit distance). |
-| `stim.Circuit.to_tableau` | 2 | M | error search, regions and flows | none | none | The Clifford tableau (images of every X and Z) of a unitary circuit, with ignore_noise/ignore_measurement/ignore_reset. sdim's tableau is that of the state, not of the map. |
+| `stim.Circuit.search_for_undetectable_logical_errors` | 2 | M | error-search-and-flows (private) | none | none | Heuristic search for a small set of circuit faults that flips a logical and no detector (the circuit distance). |
+| `stim.Circuit.to_tableau` | 2 | M | pauli-strings-through-circuits (private) | none | none | The Clifford tableau (images of every X and Z) of a unitary circuit, with ignore_noise/ignore_measurement/ignore_reset. sdim's tableau is that of the state, not of the map. |
 | `stim.CircuitErrorLocation.tick_offset` | 2 | S | error search, regions and flows | none | none | The number of TICKs before the fault, to find it in time; today one must count TICKs up to NoiseLocation.ir_index by hand. |
 | `stim.CircuitRepeatBlock` | 2 | L | loops kept folded | none | none | A REPEAT block kept as one object in the circuit, so long memory experiments stay small. sdim unrolls REPEAT and has no loop object. |
 | `stim.CircuitRepeatBlock.__init__` | 2 | S | loops kept folded | none | none | Build a loop from a count and a body. sdim unrolls REPEAT and has no loop object. |
 | `stim.CircuitRepeatBlock.body_copy` | 2 | S | loops kept folded | none | none | The loop body as a circuit. sdim unrolls REPEAT and has no loop object. |
 | `stim.CircuitRepeatBlock.repeat_count` | 2 | S | loops kept folded | none | none | The number of iterations. sdim unrolls REPEAT and has no loop object. |
 | `stim.CompiledDemSampler.sample_write` | 2 | S | shot files and detection events | none | none | Samples straight to det/obs/error files (01, b8, r8, dets) and replays errors from a file. For qudits the formats need values mod q (csv or uint8/16/32 rows); numpy.save covers part of it by hand. |
-| `stim.CompiledDetectorSampler.sample_write` | 2 | S | shot files and detection events | none | none | Writes detection events (and observables) to a file in 01, b8, r8, ptb64 or dets format, the input of external decoders. For qudits a values-mod-q format is needed. |
-| `stim.CompiledMeasurementsToDetectionEventsConverter` | 2 | M | shot files and detection events | none | none | Turns measured records (from hardware or another simulator) into detection events and observable flips. For qudits: evaluate each detector expression mod q on the records minus the reference. |
-| `stim.CompiledMeasurementsToDetectionEventsConverter.__init__` | 2 | M | shot files and detection events | none | none | Compiles the converter (computes the reference sample unless skip_reference_sample). sdim evaluates detectors only inside its samplers. |
-| `stim.CompiledMeasurementsToDetectionEventsConverter.convert` | 2 | M | shot files and detection events | none | none | convert(measurements, sweep_bits, separate_observables, append_observables, bit_packed) on arrays; needed to decode experimental shots. For qudits values mod q; no sweep bits in sdim. |
-| `stim.DemInstruction.target_groups` | 2 | M | graphlike splitting | none | none | The parts of a decomposed error (separated by ^), used by matching decoders. sdim keeps no decomposition (to_lines splits a mechanism into independent lines). For qudits each part needs its coefficient vector and the parts must sum to the mechanism. |
+| `stim.CompiledDetectorSampler.sample_write` | 2 | S | shot-files-and-conversion (private) | none | none | Writes detection events (and observables) to a file in 01, b8, r8, ptb64 or dets format, the input of external decoders. For qudits a values-mod-q format is needed. |
+| `stim.CompiledMeasurementsToDetectionEventsConverter` | 2 | M | shot-files-and-conversion (private) | none | none | Turns measured records (from hardware or another simulator) into detection events and observable flips. For qudits: evaluate each detector expression mod q on the records minus the reference. |
+| `stim.CompiledMeasurementsToDetectionEventsConverter.__init__` | 2 | M | shot-files-and-conversion (private) | none | none | Compiles the converter (computes the reference sample unless skip_reference_sample). sdim evaluates detectors only inside its samplers. |
+| `stim.CompiledMeasurementsToDetectionEventsConverter.convert` | 2 | M | shot-files-and-conversion (private) | none | none | convert(measurements, sweep_bits, separate_observables, append_observables, bit_packed) on arrays; needed to decode experimental shots. For qudits values mod q; no sweep bits in sdim. |
+| `stim.DemInstruction.target_groups` | 2 | M | graphlike-error-splitting (private) | none | none | The parts of a decomposed error (separated by ^), used by matching decoders. sdim keeps no decomposition (to_lines splits a mechanism into independent lines). For qudits each part needs its coefficient vector and the parts must sum to the mechanism. |
 | `stim.DemRepeatBlock` | 2 | M | loops kept folded | none | none | A repeated block inside a model, so that r rounds cost one block of memory; sdim models are flat lists (read_xdem unrolls repeat blocks). Same for qudits. |
 | `stim.DemRepeatBlock.repeat_count` | 2 | S | loops kept folded | none | none | The number of repetitions; sdim models are flat lists (read_xdem unrolls repeat blocks). Same for qudits. |
-| `stim.DetectorErrorModel.diagram` | 2 | M | error search, regions and flows | none | none | Draws the matching graph. For qudits the same graph with coefficients on the edge ends. |
-| `stim.DetectorErrorModel.shortest_graphlike_error` | 2 | M | error search, regions and flows | none | none | The fewest graphlike errors that flip a logical with no detector: the code distance check. For qudits a shortest path over Z_q with coefficients. |
+| `stim.DetectorErrorModel.diagram` | 2 | M | error-search-and-flows (private) | none | none | Draws the matching graph. For qudits the same graph with coefficients on the edge ends. |
+| `stim.DetectorErrorModel.shortest_graphlike_error` | 2 | M | error-search-and-flows (private) | none | none | The fewest graphlike errors that flip a logical with no detector: the code distance check. For qudits a shortest path over Z_q with coefficients. |
 | `stim.FlipSimulator.broadcast_pauli_errors` | 2 | M | error search, regions and flows | none | none | With stim.FlipSimulator (an interactive frame simulator over sdim's frame kernel). Apply X^a Z^b to the frames selected by a (qudit, shot) mask; an N1 gate cannot choose shots. |
 | `stim.FlipSimulator.peek_pauli_flips` | 2 | M | error search, regions and flows | none | none | With stim.FlipSimulator (an interactive frame simulator over sdim's frame kernel). Read the Pauli frame of each shot between instructions. |
 | `stim.FlipSimulator.set_pauli_flip` | 2 | M | error search, regions and flows | none | none | With stim.FlipSimulator (an interactive frame simulator over sdim's frame kernel). Set one frame entry (x, z mod q). |
-| `stim.Flow` | 2 | M | error search, regions and flows | none | none | With stim.Flow. A stabilizer flow P -> Q xor records, checked against a circuit. |
-| `stim.Flow.__eq__` | 2 | M | error search, regions and flows | none | none | With stim.Flow. Equality. |
-| `stim.Flow.__init__` | 2 | M | error search, regions and flows | none | none | With stim.Flow. Build from text or parts. |
+| `stim.Flow` | 2 | M | error-search-and-flows (private) | none | none | With stim.Flow. A stabilizer flow P -> Q xor records, checked against a circuit. |
+| `stim.Flow.__eq__` | 2 | M | error-search-and-flows (private) | none | none | With stim.Flow. Equality. |
+| `stim.Flow.__init__` | 2 | M | error-search-and-flows (private) | none | none | With stim.Flow. Build from text or parts. |
 | `stim.Flow.__mul__` | 2 | M | error search, regions and flows | none | none | With stim.Flow. Product of two flows. |
-| `stim.Flow.__repr__` | 2 | M | error search, regions and flows | none | none | With stim.Flow. Text form that rebuilds it. |
-| `stim.Flow.__str__` | 2 | M | error search, regions and flows | none | none | With stim.Flow. Text form. |
-| `stim.Flow.included_observables_copy` | 2 | M | error search, regions and flows | none | none | With stim.Flow. The observable indices. |
-| `stim.Flow.input_copy` | 2 | M | error search, regions and flows | none | none | With stim.Flow. The input Pauli. |
-| `stim.Flow.measurements_copy` | 2 | M | error search, regions and flows | none | none | With stim.Flow. The record indices. |
-| `stim.Flow.output_copy` | 2 | M | error search, regions and flows | none | none | With stim.Flow. The output Pauli. |
-| `stim.GateData.tableau` | 2 | M | error search, regions and flows | none | none | The gate's Clifford tableau; sdim has no tableau-of-a-gate object. For qudits, images of X and Z in Z_q. |
-| `stim.PauliString.__imul__` | 2 | S | Pauli strings and symbolic outcomes | none | none | With stim.PauliString: a Weyl operator type over Z_q with a phase. In-place product. |
-| `stim.PauliString.after` | 2 | M | one Pauli string through a circuit | none | none | With stim.PauliString: a Weyl operator type over Z_q with a phase. Conjugation of a Pauli by a circuit or gate. |
-| `stim.PauliString.before` | 2 | M | one Pauli string through a circuit | none | none | With stim.PauliString: a Weyl operator type over Z_q with a phase. Conjugation of a Pauli backwards through a circuit or gate. |
-| `stim.Tableau.__call__` | 2 | S | one Pauli string through a circuit | none | none | With stim.Tableau: a Clifford algebra over Z_q (symplectic matrix and phases). Image of a Pauli string: multiply the stored columns with phases. |
-| `stim.Tableau.__eq__` | 2 | S | Pauli strings and symbolic outcomes | none | none | == on two ExtendedTableaus of two or more qudits raises ValueError (the dataclass compares NumPy arrays). Would compare the blocks and phases reduced mod q (with stim.Tableau). |
-| `stim.Tableau.__mul__` | 2 | M | Pauli strings and symbolic outcomes | none | none | With stim.Tableau: a Clifford algebra over Z_q (symplectic matrix and phases). Product of two tableaus. For circuits, c1 + c2 then simulating gives the composite. |
-| `stim.Tableau.from_stabilizers` | 2 | M | Pauli strings and symbolic outcomes | none | none | Would complete stabilizer generators over Z_q to a full tableau, with the redundant and underconstrained options. |
-| `stim.Tableau.inverse` | 2 | M | Pauli strings and symbolic outcomes | none | none | With stim.Tableau: a Clifford algebra over Z_q (symplectic matrix and phases). Inverse (symplectic inverse mod q and its phases). |
-| `stim.Tableau.then` | 2 | M | Pauli strings and symbolic outcomes | none | none | With stim.Tableau: a Clifford algebra over Z_q (symplectic matrix and phases). Composition. For circuits, c1 + c2 then simulating gives the composite. |
-| `stim.Tableau.to_circuit` | 2 | M | Pauli strings and symbolic outcomes | none | none | Would synthesise a circuit of H, P, CNOT, MUL and Paulis over Z_q from a tableau. |
-| `stim.TableauSimulator.postselect_observable` | 2 | S | Pauli strings and symbolic outcomes | none | none | Would project on a chosen outcome (observable) and refuse an impossible one; at prime q the outcome is any value mod q. Retrying measurement on copies works but takes about q tries. |
-| `stim.TableauSimulator.postselect_x` | 2 | S | Pauli strings and symbolic outcomes | none | none | Would project on a chosen outcome (X) and refuse an impossible one; at prime q the outcome is any value mod q. Retrying measurement on copies works but takes about q tries. |
-| `stim.TableauSimulator.postselect_y` | 2 | S | Pauli strings and symbolic outcomes | none | none | Would project on a chosen outcome (Y) and refuse an impossible one; at prime q the outcome is any value mod q. Retrying measurement on copies works but takes about q tries. |
-| `stim.TableauSimulator.postselect_z` | 2 | S | Pauli strings and symbolic outcomes | none | none | Would project on a chosen outcome (Z) and refuse an impossible one; at prime q the outcome is any value mod q. Retrying measurement on copies works but takes about q tries. |
-| `stim.TableauSimulator.set_state_from_stabilizers` | 2 | M | Pauli strings and symbolic outcomes | none | none | Would prepare the state from stabilizer generators over Z_q, completing destabilizers (with stim.Tableau.from_stabilizers). Today a user must supply both halves of the arrays by hand. |
-| `stim.read_shot_data_file` | 2 | S | shot files and detection events | none | none | Read shot files (01, b8, r8, hits, dets, ptb64; residues mod q need a text form) into arrays, with bit_packed= and separate_observables=. sdim has no reader. |
-| `stim.target_separator` | 2 | M | graphlike splitting | none | none | The '^' that splits an error into graphlike parts for matching decoders; read_xdem accepts it in text but drops the split, and no sdim model holds or writes one. |
-| `stim.write_shot_data_file` | 2 | S | shot files and detection events | none | none | A public function that writes a shot array to a file in a chosen format; only python -m sdim detect writes formats (its helper is private). |
-| `stim-command.analyze_errors.--block_decompose_from_introducing_remnant_edges` | 1 | S | graphlike splitting | none | none | Forbid decompositions that need new edges. |
-| `stim-command.convert.--bits_per_shot` | 1 | S | shot files and detection events | none | none | Part of the missing convert command (--bits_per_shot). |
+| `stim.Flow.__repr__` | 2 | M | error-search-and-flows (private) | none | none | With stim.Flow. Text form that rebuilds it. |
+| `stim.Flow.__str__` | 2 | M | error-search-and-flows (private) | none | none | With stim.Flow. Text form. |
+| `stim.Flow.included_observables_copy` | 2 | M | error-search-and-flows (private) | none | none | With stim.Flow. The observable indices. |
+| `stim.Flow.input_copy` | 2 | M | error-search-and-flows (private) | none | none | With stim.Flow. The input Pauli. |
+| `stim.Flow.measurements_copy` | 2 | M | error-search-and-flows (private) | none | none | With stim.Flow. The record indices. |
+| `stim.Flow.output_copy` | 2 | M | error-search-and-flows (private) | none | none | With stim.Flow. The output Pauli. |
+| `stim.GateData.tableau` | 2 | M | feature-comparison (private) | none | none | The gate's Clifford tableau; sdim has no tableau-of-a-gate object. For qudits, images of X and Z in Z_q. |
+| `stim.PauliString.__imul__` | 2 | S | pauli-strings-through-circuits (private) | none | none | With stim.PauliString: a Weyl operator type over Z_q with a phase. In-place product. |
+| `stim.PauliString.after` | 2 | M | pauli-strings-through-circuits (private) | none | none | With stim.PauliString: a Weyl operator type over Z_q with a phase. Conjugation of a Pauli by a circuit or gate. |
+| `stim.PauliString.before` | 2 | M | pauli-strings-through-circuits (private) | none | none | With stim.PauliString: a Weyl operator type over Z_q with a phase. Conjugation of a Pauli backwards through a circuit or gate. |
+| `stim.Tableau.__call__` | 2 | S | pauli-strings-through-circuits (private) | none | none | With stim.Tableau: a Clifford algebra over Z_q (symplectic matrix and phases). Image of a Pauli string: multiply the stored columns with phases. |
+| `stim.Tableau.__eq__` | 2 | S | pauli-strings-through-circuits (private) | none | none | == on two ExtendedTableaus of two or more qudits raises ValueError (the dataclass compares NumPy arrays). Would compare the blocks and phases reduced mod q (with stim.Tableau). |
+| `stim.Tableau.__mul__` | 2 | M | pauli-strings-through-circuits (private) | none | none | With stim.Tableau: a Clifford algebra over Z_q (symplectic matrix and phases). Product of two tableaus. For circuits, c1 + c2 then simulating gives the composite. |
+| `stim.Tableau.from_stabilizers` | 2 | M | pauli-strings-through-circuits (private) | none | none | Would complete stabilizer generators over Z_q to a full tableau, with the redundant and underconstrained options. |
+| `stim.Tableau.inverse` | 2 | M | pauli-strings-through-circuits (private) | none | none | With stim.Tableau: a Clifford algebra over Z_q (symplectic matrix and phases). Inverse (symplectic inverse mod q and its phases). |
+| `stim.Tableau.then` | 2 | M | pauli-strings-through-circuits (private) | none | none | With stim.Tableau: a Clifford algebra over Z_q (symplectic matrix and phases). Composition. For circuits, c1 + c2 then simulating gives the composite. |
+| `stim.Tableau.to_circuit` | 2 | M | pauli-strings-through-circuits (private) | none | none | Would synthesise a circuit of H, P, CNOT, MUL and Paulis over Z_q from a tableau. |
+| `stim.TableauSimulator.postselect_observable` | 2 | S | pauli-strings-through-circuits (private) | none | none | Would project on a chosen outcome (observable) and refuse an impossible one; at prime q the outcome is any value mod q. Retrying measurement on copies works but takes about q tries. |
+| `stim.TableauSimulator.postselect_x` | 2 | S | pauli-strings-through-circuits (private) | none | none | Would project on a chosen outcome (X) and refuse an impossible one; at prime q the outcome is any value mod q. Retrying measurement on copies works but takes about q tries. |
+| `stim.TableauSimulator.postselect_y` | 2 | S | pauli-strings-through-circuits (private) | none | none | Would project on a chosen outcome (Y) and refuse an impossible one; at prime q the outcome is any value mod q. Retrying measurement on copies works but takes about q tries. |
+| `stim.TableauSimulator.postselect_z` | 2 | S | pauli-strings-through-circuits (private) | none | none | Would project on a chosen outcome (Z) and refuse an impossible one; at prime q the outcome is any value mod q. Retrying measurement on copies works but takes about q tries. |
+| `stim.TableauSimulator.set_state_from_stabilizers` | 2 | M | pauli-strings-through-circuits (private) | none | none | Would prepare the state from stabilizer generators over Z_q, completing destabilizers (with stim.Tableau.from_stabilizers). Today a user must supply both halves of the arrays by hand. |
+| `stim.read_shot_data_file` | 2 | S | shot-files-and-conversion (private) | none | none | Read shot files (01, b8, r8, hits, dets, ptb64; residues mod q need a text form) into arrays, with bit_packed= and separate_observables=. sdim has no reader. |
+| `stim.target_separator` | 2 | M | graphlike-error-splitting (private) | none | none | The '^' that splits an error into graphlike parts for matching decoders; read_xdem accepts it in text but drops the split, and no sdim model holds or writes one. |
+| `stim.write_shot_data_file` | 2 | S | shot-files-and-conversion (private) | none | none | A public function that writes a shot array to a file in a chosen format; only python -m sdim detect writes formats (its helper is private). |
+| `stim-command.analyze_errors.--block_decompose_from_introducing_remnant_edges` | 1 | S | graphlike-error-splitting (private, no command) | none | none | Forbid decompositions that need new edges. |
+| `stim-command.convert.--bits_per_shot` | 1 | S | shot-files-and-conversion (private, no command) | none | none | Part of the missing convert command (--bits_per_shot). |
 | `stim-command.convert.--circuit` | 1 | S | shot files and detection events | none | none | Part of the missing convert command (--circuit). |
-| `stim-command.convert.--in` | 1 | S | shot files and detection events | none | none | Part of the missing convert command (--in). |
-| `stim-command.convert.--in_format` | 1 | S | shot files and detection events | none | none | Part of the missing convert command (--in_format). |
-| `stim-command.convert.--num_detectors` | 1 | S | shot files and detection events | none | none | Part of the missing convert command (--num_detectors). |
-| `stim-command.convert.--num_measurements` | 1 | S | shot files and detection events | none | none | Part of the missing convert command (--num_measurements). |
-| `stim-command.convert.--num_observables` | 1 | S | shot files and detection events | none | none | Part of the missing convert command (--num_observables). |
+| `stim-command.convert.--in` | 1 | S | shot-files-and-conversion (private, no command) | none | none | Part of the missing convert command (--in). |
+| `stim-command.convert.--in_format` | 1 | S | shot-files-and-conversion (private, no command) | none | none | Part of the missing convert command (--in_format). |
+| `stim-command.convert.--num_detectors` | 1 | S | shot-files-and-conversion (private, no command) | none | none | Part of the missing convert command (--num_detectors). |
+| `stim-command.convert.--num_measurements` | 1 | S | shot-files-and-conversion (private, no command) | none | none | Part of the missing convert command (--num_measurements). |
+| `stim-command.convert.--num_observables` | 1 | S | shot-files-and-conversion (private, no command) | none | none | Part of the missing convert command (--num_observables). |
 | `stim-command.convert.--obs_out` | 1 | S | shot files and detection events | none | none | Part of the missing convert command (--obs_out). |
 | `stim-command.convert.--obs_out_format` | 1 | S | shot files and detection events | none | none | Part of the missing convert command (--obs_out_format). |
-| `stim-command.convert.--out` | 1 | S | shot files and detection events | none | none | Part of the missing convert command (--out). |
-| `stim-command.convert.--out_format` | 1 | S | shot files and detection events | none | none | Part of the missing convert command (--out_format). |
+| `stim-command.convert.--out` | 1 | S | shot-files-and-conversion (private, no command) | none | none | Part of the missing convert command (--out). |
+| `stim-command.convert.--out_format` | 1 | S | shot-files-and-conversion (private, no command) | none | none | Part of the missing convert command (--out_format). |
 | `stim-command.convert.--types` | 1 | S | shot files and detection events | none | none | Part of the missing convert command (--types). |
-| `stim-command.diagram.--filter_coords` | 1 | S | error search, regions and flows | none | none | Show only chosen detectors. |
+| `stim-command.diagram.--filter_coords` | 1 | S | error-search-and-flows (private) | none | none | Show only chosen detectors. |
 | `stim-command.diagram.--remove_noise` | 1 | S | error search, regions and flows | none | none | Draw without noise (cirq export always drops noise and cannot keep it). |
 | `stim-command.explain_errors.--single` | 1 | S | error search, regions and flows | none | none | One representative circuit location per error. |
-| `stim-command.m2d.--append_observables` | 1 | S | shot files and detection events | none | none | Part of the missing m2d command (--append_observables). |
-| `stim-command.m2d.--in_format` | 1 | S | shot files and detection events | none | none | Part of the missing m2d command (--in_format). |
-| `stim-command.m2d.--obs_out_format` | 1 | S | shot files and detection events | none | none | Part of the missing m2d command (--obs_out_format). |
-| `stim-command.m2d.--out_format` | 1 | S | shot files and detection events | none | none | Part of the missing m2d command (--out_format). |
+| `stim-command.m2d.--append_observables` | 1 | S | shot-files-and-conversion (private, no command) | none | none | Part of the missing m2d command (--append_observables). |
+| `stim-command.m2d.--in_format` | 1 | S | shot-files-and-conversion (private, no command) | none | none | Part of the missing m2d command (--in_format). |
+| `stim-command.m2d.--obs_out_format` | 1 | S | shot-files-and-conversion (private, no command) | none | none | Part of the missing m2d command (--obs_out_format). |
+| `stim-command.m2d.--out_format` | 1 | S | shot-files-and-conversion (private, no command) | none | none | Part of the missing m2d command (--out_format). |
 | `stim-command.m2d.--ran_without_feedback` | 1 | S | record feedback | none | none | Part of the missing m2d command (--ran_without_feedback). |
-| `stim-command.m2d.--skip_reference_sample` | 1 | S | shot files and detection events | none | none | Part of the missing m2d command (--skip_reference_sample). |
+| `stim-command.m2d.--skip_reference_sample` | 1 | S | shot-files-and-conversion (private, no command) | none | none | Part of the missing m2d command (--skip_reference_sample). |
 | `stim-command.m2d.--sweep` | 1 | S | heralded noise | none | none | Part of the missing m2d command (--sweep). |
 | `stim-command.m2d.--sweep_format` | 1 | S | heralded noise | none | none | Part of the missing m2d command (--sweep_format). |
 | `stim-command.sample.--skip_reference_sample` | 1 | S | gate and target data | none | none | Skip the noiseless reference shot and report flips relative to it (cheap for large circuits); sample_measurements always runs it. |
@@ -190,29 +211,29 @@ Grouped by feature, the most useful first. Use and work are the largest among a 
 | `stim-command.sample_dem.--obs_out_format` | 1 | S | shot files and detection events | none | none | File output/input of sample_dem (--obs_out_format); sdim returns arrays and has no file writer for DEM samples. |
 | `stim-command.sample_dem.--out_format` | 1 | S | shot files and detection events | none | none | File output/input of sample_dem (--out_format); sdim returns arrays and has no file writer for DEM samples. |
 | `stim-command.sample_dem.--replay_err_in_format` | 1 | S | shot files and detection events | none | none | File output/input of sample_dem (--replay_err_in_format); sdim returns arrays and has no file writer for DEM samples. |
-| `stim-diagram.detslice-svg-html` | 1 | S | error search, regions and flows | none | none | Draw: the detector slice SVG wrapped in HTML; qudit circuits and Weyl operators as labels. |
-| `stim-diagram.detslice-with-ops-svg-html` | 1 | S | error search, regions and flows | none | none | Draw: the detector-and-gate slice wrapped in HTML; qudit circuits and Weyl operators as labels. |
+| `stim-diagram.detslice-svg-html` | 1 | S | error-search-and-flows (private) | none | none | Draw: the detector slice SVG wrapped in HTML; qudit circuits and Weyl operators as labels. |
+| `stim-diagram.detslice-with-ops-svg-html` | 1 | S | error-search-and-flows (private) | none | none | Draw: the detector-and-gate slice wrapped in HTML; qudit circuits and Weyl operators as labels. |
 | `stim-diagram.interactive` | 1 | L | error search, regions and flows | none | none | Draw: interactive Crumble editor of the circuit; qudit circuits and Weyl operators as labels. |
 | `stim-diagram.interactive-html` | 1 | L | error search, regions and flows | none | none | Draw: interactive Crumble editor as HTML; qudit circuits and Weyl operators as labels. |
 | `stim-diagram.matchgraph-3d` | 1 | L | error search, regions and flows | none | none | Draw: 3D model (glTF) of the matching graph; qudit circuits and Weyl operators as labels. |
 | `stim-diagram.matchgraph-3d-html` | 1 | L | error search, regions and flows | none | none | Draw: 3D matching graph viewer page; qudit circuits and Weyl operators as labels. |
-| `stim-diagram.matchgraph-svg-html` | 1 | S | error search, regions and flows | none | none | Draw: the matching graph SVG wrapped in HTML; qudit circuits and Weyl operators as labels. |
+| `stim-diagram.matchgraph-svg-html` | 1 | S | error-search-and-flows (private) | none | none | Draw: the matching graph SVG wrapped in HTML; qudit circuits and Weyl operators as labels. |
 | `stim-diagram.timeline-3d` | 1 | L | error search, regions and flows | none | none | Draw: 3D model (glTF) of the circuit over time; qudit circuits and Weyl operators as labels. |
 | `stim-diagram.timeline-3d-html` | 1 | L | error search, regions and flows | none | none | Draw: 3D timeline viewer page; qudit circuits and Weyl operators as labels. |
-| `stim-diagram.timeline-svg-html` | 1 | S | error search, regions and flows | none | none | Draw: the timeline SVG wrapped in HTML; qudit circuits and Weyl operators as labels. |
+| `stim-diagram.timeline-svg-html` | 1 | S | error-search-and-flows (private) | none | none | Draw: the timeline SVG wrapped in HTML; qudit circuits and Weyl operators as labels. |
 | `stim-diagram.timeslice-svg-html` | 1 | S | error search, regions and flows | none | none | Draw: the time slice SVG wrapped in HTML; qudit circuits and Weyl operators as labels. |
-| `stim-format.hits` | 1 | S | shot files and detection events | none | none | The hits format (comma-separated indices of the set bits, one line per shot); sdim detect has no such --out_format. |
-| `stim-format.ptb64` | 1 | S | shot files and detection events | none | none | The ptb64 format (bits transposed in groups of 64 shots); sdim detect has no such --out_format. |
+| `stim-format.hits` | 1 | S | shot-files-and-conversion (private) | none | none | The hits format (comma-separated indices of the set bits, one line per shot); sdim detect has no such --out_format. |
+| `stim-format.ptb64` | 1 | S | shot-files-and-conversion (private) | none | none | The ptb64 format (bits transposed in groups of 64 shots); sdim detect has no such --out_format. |
 | `stim-syntax.sweep-target` | 1 | M | heralded noise | none | none | Per-shot classical controls sweep[k]; from_stim refuses them. |
 | `stim-syntax.tag` | 1 | S | heralded noise | none | none | Tags in square brackets on instructions; from_stim refuses a tagged line. |
 | `stim.Circuit.approx_equals` | 1 | S | error search, regions and flows | none | none | Equality up to atol on noise probabilities (same gates and qudits, every probability of pauli_probs/prob within atol). |
 | `stim.Circuit.likeliest_error_sat_problem` | 1 | M | error search, regions and flows | none | none | Write the maxSAT problem whose solution is the most likely undetectable logical error. |
 | `stim.Circuit.num_sweep_bits` | 1 | M | heralded noise | none | none | sdim has no sweep bits (per-shot classical controls), so no count. |
-| `stim.Circuit.reference_detector_and_observable_signs` | 1 | S | gate and target data | none | none | The noiseless value of every detector and observable (residues mod q; sdim reports only shifts from them), with bit_packed=. |
+| `stim.Circuit.reference_detector_and_observable_signs` | 1 | S | feature-comparison (private) | none | none | The noiseless value of every detector and observable (residues mod q; sdim reports only shifts from them), with bit_packed=. |
 | `stim.Circuit.shortest_error_sat_problem` | 1 | M | error search, regions and flows | none | none | Write the maxSAT problem of the minimum-weight undetectable logical error. |
-| `stim.Circuit.solve_flow_measurements` | 1 | M | error search, regions and flows | none | none | Find the records that complete each given Pauli flow. |
+| `stim.Circuit.solve_flow_measurements` | 1 | M | error-search-and-flows (private) | none | none | Find the records that complete each given Pauli flow. |
 | `stim.Circuit.time_reversed_for_flows` | 1 | L | error search, regions and flows | none | none | Time-reverse a circuit so that it implements the reversed flows, turning measurements into resets. |
-| `stim.Circuit.with_inlined_feedback` | 1 | M | record feedback | none | none | Rewrite record-controlled Paulis into changes of the detectors and observables. sdim.magic does this internally but returns no circuit. |
+| `stim.Circuit.with_inlined_feedback` | 1 | M | feedback-circuits-odd-q (private) | none | none | Rewrite record-controlled Paulis into changes of the detectors and observables. sdim.magic does this internally but returns no circuit. |
 | `stim.CircuitErrorLocation.flipped_measurement` | 1 | S | error search, regions and flows | none | none | sdim has no such object. Which record a measurement error flips (with the measured product); sdim models M(p) as a flip on an ancilla. |
 | `stim.CircuitErrorLocation.noise_tag` | 1 | S | error search, regions and flows | none | none | sdim has no such object. The tag of the noise instruction. |
 | `stim.CircuitErrorLocation.stack_frames` | 1 | S | loops kept folded | none | none | sdim has no such object. Where the gate sits inside nested REPEAT blocks (sdim has none). |
@@ -221,7 +242,7 @@ Grouped by feature, the most useful first. Use and work are the largest among a 
 | `stim.CircuitErrorLocationStackFrame.instruction_offset` | 1 | S | loops kept folded | none | none | sdim has no such object. Index of the instruction in its block; NoiseLocation.ir_index is only the flat index. |
 | `stim.CircuitErrorLocationStackFrame.instruction_repetitions_arg` | 1 | S | loops kept folded | none | none | sdim has no such object. The repeat count of the block at this level. |
 | `stim.CircuitErrorLocationStackFrame.iteration_index` | 1 | S | loops kept folded | none | none | sdim has no such object. Which iteration of the loop the fault is in. |
-| `stim.CircuitInstruction.num_measurements` | 1 | S | gate and target data | none | none | The number of records an instruction adds. |
+| `stim.CircuitInstruction.num_measurements` | 1 | S | feature-comparison (private) | none | none | The number of records an instruction adds. |
 | `stim.CircuitInstruction.tag` | 1 | S | heralded noise | none | none | A free-text tag on an instruction, kept by text input and output. |
 | `stim.CircuitRepeatBlock.__eq__` | 1 | S | loops kept folded | none | none | Compare two loops by count and body. sdim unrolls REPEAT and has no loop object. |
 | `stim.CircuitRepeatBlock.__repr__` | 1 | S | loops kept folded | none | none | Printable form of a loop. sdim unrolls REPEAT and has no loop object. |
@@ -259,7 +280,7 @@ Grouped by feature, the most useful first. Use and work are the largest among a 
 | `stim.CliffordString.z_outputs` | 1 | S | Pauli strings and symbolic outcomes | none | none | With stim.CliffordString. Images of Z on every qudit. |
 | `stim.CompiledDetectorSampler.__repr__` | 1 | S | gate and target data | none | none | repr of the sampler object; sdim has no detector sampler object for a circuit. |
 | `stim.CompiledMeasurementSampler.__repr__` | 1 | S | gate and target data | none | none | repr of the sampler object; sdim has no measurement sampler object. |
-| `stim.CompiledMeasurementSampler.sample_write` | 1 | S | shot files and detection events | none | none | Writes measurement records to a file (01, b8, r8, ...). For qudits a values-mod-q format is needed. |
+| `stim.CompiledMeasurementSampler.sample_write` | 1 | S | shot-files-and-conversion (private) | none | none | Writes measurement records to a file (01, b8, r8, ...). For qudits a values-mod-q format is needed. |
 | `stim.CompiledMeasurementsToDetectionEventsConverter.__repr__` | 1 | S | shot files and detection events | none | none | repr of the converter object. |
 | `stim.CompiledMeasurementsToDetectionEventsConverter.convert_file` | 1 | S | shot files and detection events | none | none | The same conversion from file to file, with sweep bits and observable files. |
 | `stim.DemInstruction.tag` | 1 | S | heralded noise | none | none | A user string on each instruction; source is a comment that names the noise gate. |
@@ -271,8 +292,8 @@ Grouped by feature, the most useful first. Use and work are the largest among a 
 | `stim.DemRepeatBlock.type` | 1 | S | loops kept folded | none | none | The kind 'repeat'; sdim models are flat lists (read_xdem unrolls repeat blocks). Same for qudits. |
 | `stim.DemTarget.__init__` | 1 | S | gate and target data | none | none | Parses 'D3', 'L0' or '^' into a target; sdim has only ints, whose meaning depends on num_detectors. |
 | `stim.DemTarget.__repr__` | 1 | S | gate and target data | none | none | repr of a typed target; an int does not say detector or observable. |
-| `stim.DemTarget.is_separator` | 1 | M | gate and target data | none | none | Tells the ^ separator apart; sdim keeps no decompositions. |
-| `stim.DemTarget.separator` | 1 | M | gate and target data | none | none | The ^ target of a decomposed error; sdim keeps no decompositions. |
+| `stim.DemTarget.is_separator` | 1 | M | graphlike-error-splitting (private) | none | none | Tells the ^ separator apart; sdim keeps no decompositions. |
+| `stim.DemTarget.separator` | 1 | M | graphlike-error-splitting (private) | none | none | The ^ target of a decomposed error; sdim keeps no decompositions. |
 | `stim.DemTargetWithCoords` | 1 | S | gate and target data | none | none | A target with its coordinates, as error explanations report it. sdim has the coordinates only as StimInfo.detector_coords[i] and no error explanation that pairs them. Same for qudits. |
 | `stim.DemTargetWithCoords.__init__` | 1 | S | gate and target data | none | none | A target with its coordinates, as error explanations report it. sdim has the coordinates only as StimInfo.detector_coords[i] and no error explanation that pairs them. Same for qudits. |
 | `stim.DemTargetWithCoords.coords` | 1 | S | gate and target data | none | none | A target with its coordinates, as error explanations report it. sdim has the coordinates only as StimInfo.detector_coords[i] and no error explanation that pairs them. Same for qudits. |
@@ -288,15 +309,15 @@ Grouped by feature, the most useful first. Use and work are the largest among a 
 | `stim.FlippedMeasurement.observable` | 1 | S | error search, regions and flows | none | none | sdim has no such object. The Pauli product that the flipped measurement measured. |
 | `stim.FlippedMeasurement.record_index` | 1 | S | error search, regions and flows | none | none | sdim has no such object. Which record flips. |
 | `stim.GateData.flows` | 1 | M | error search, regions and flows | none | none | The stabilizer flows of a gate (X -> Z, ...), for qudits Weyl operator images with phases. |
-| `stim.GateData.generalized_inverse` | 1 | S | gate and target data | none | none | The inverse used to reverse a circuit (R and M swap, noise is its own). Same table at prime q. |
-| `stim.GateData.hadamard_conjugated` | 1 | S | gate and target data | none | none | The gate conjugated by H on every target. |
-| `stim.GateData.inverse` | 1 | S | gate and target data | none | none | The inverse gate of a unitary gate; sdim has the X_INV, H_INV, P_INV, CNOT_INV names but no lookup. |
-| `stim.GateData.is_noisy_gate` | 1 | S | gate and target data | none | none | Flag: takes a noise probability. |
-| `stim.GateData.is_reset` | 1 | S | gate and target data | none | none | Flag: resets its targets. |
-| `stim.GateData.is_symmetric_gate` | 1 | S | gate and target data | none | none | Flag: swapping the two targets changes nothing. |
-| `stim.GateData.is_unitary` | 1 | S | gate and target data | none | none | Flag: a unitary gate. |
+| `stim.GateData.generalized_inverse` | 1 | S | feature-comparison (private) | none | none | The inverse used to reverse a circuit (R and M swap, noise is its own). Same table at prime q. |
+| `stim.GateData.hadamard_conjugated` | 1 | S | feature-comparison (private) | none | none | The gate conjugated by H on every target. |
+| `stim.GateData.inverse` | 1 | S | feature-comparison (private) | none | none | The inverse gate of a unitary gate; sdim has the X_INV, H_INV, P_INV, CNOT_INV names but no lookup. |
+| `stim.GateData.is_noisy_gate` | 1 | S | feature-comparison (private) | none | none | Flag: takes a noise probability. |
+| `stim.GateData.is_reset` | 1 | S | feature-comparison (private) | none | none | Flag: resets its targets. |
+| `stim.GateData.is_symmetric_gate` | 1 | S | feature-comparison (private) | none | none | Flag: swapping the two targets changes nothing. |
+| `stim.GateData.is_unitary` | 1 | S | feature-comparison (private) | none | none | Flag: a unitary gate. |
 | `stim.GateData.num_parens_arguments_range` | 1 | S | gate and target data | none | none | How many numeric arguments the gate takes. |
-| `stim.GateData.produces_measurements` | 1 | S | gate and target data | none | none | Flag: appends measurement records. |
+| `stim.GateData.produces_measurements` | 1 | S | feature-comparison (private) | none | none | Flag: appends measurement records. |
 | `stim.GateData.takes_measurement_record_targets` | 1 | S | gate and target data | none | none | Flag: accepts rec[-k] targets. |
 | `stim.GateData.takes_pauli_targets` | 1 | S | gate and target data | none | none | Flag: takes Pauli-product targets. |
 | `stim.GateTarget.is_combiner` | 1 | S | gate and target data | none | none | sdim has no target objects: code that walks a circuit must tell target kinds apart from the gate name and params. |
@@ -312,18 +333,18 @@ Grouped by feature, the most useful first. Use and work are the largest among a 
 | `stim.GateTargetWithCoords.__init__` | 1 | S | gate and target data | none | none | sdim has no such object. Construct one. |
 | `stim.GateTargetWithCoords.coords` | 1 | S | gate and target data | none | none | sdim has no such object. Coordinates of a fault's qubit; sdim has StimInfo.qubit_coords to look up by hand. |
 | `stim.GateTargetWithCoords.gate_target` | 1 | S | gate and target data | none | none | sdim has no such object. The target itself. |
-| `stim.PauliString.__add__` | 1 | S | Pauli strings and symbolic outcomes | none | none | With stim.PauliString: a Weyl operator type over Z_q with a phase. Tensor concatenation. |
+| `stim.PauliString.__add__` | 1 | S | pauli-strings-through-circuits (private) | none | none | With stim.PauliString: a Weyl operator type over Z_q with a phase. Tensor concatenation. |
 | `stim.PauliString.__getitem__` | 1 | M | Pauli strings and symbolic outcomes | none | none | With stim.PauliString: a Weyl operator type over Z_q with a phase. Read one qudit's (x, z) or a slice. |
-| `stim.PauliString.__iadd__` | 1 | S | Pauli strings and symbolic outcomes | none | none | With stim.PauliString: a Weyl operator type over Z_q with a phase. In-place concatenation. |
+| `stim.PauliString.__iadd__` | 1 | S | pauli-strings-through-circuits (private) | none | none | With stim.PauliString: a Weyl operator type over Z_q with a phase. In-place concatenation. |
 | `stim.PauliString.__itruediv__` | 1 | S | Pauli strings and symbolic outcomes | none | none | With stim.PauliString: a Weyl operator type over Z_q with a phase. In-place division by a phase. |
-| `stim.PauliString.__len__` | 1 | M | Pauli strings and symbolic outcomes | none | none | With stim.PauliString: a Weyl operator type over Z_q with a phase. Length including identities. len() of sdim's PauliProduct is 3, the size of its tuple, not the qudit count. |
+| `stim.PauliString.__len__` | 1 | M | pauli-strings-through-circuits (private) | none | none | With stim.PauliString: a Weyl operator type over Z_q with a phase. Length including identities. len() of sdim's PauliProduct is 3, the size of its tuple, not the qudit count. |
 | `stim.PauliString.__rmul__` | 1 | S | Pauli strings and symbolic outcomes | none | none | With stim.PauliString: a Weyl operator type over Z_q with a phase. Phase times a Pauli string. |
 | `stim.PauliString.__setitem__` | 1 | M | Pauli strings and symbolic outcomes | none | none | With stim.PauliString: a Weyl operator type over Z_q with a phase. Set one qudit's Pauli. |
 | `stim.PauliString.__truediv__` | 1 | S | Pauli strings and symbolic outcomes | none | none | With stim.PauliString: a Weyl operator type over Z_q with a phase. Divide by a phase. |
 | `stim.PauliString.extended_product` | 1 | S | Pauli strings and symbolic outcomes | none | none | With stim.PauliString: a Weyl operator type over Z_q with a phase. Product and phase returned separately. |
 | `stim.PauliString.from_unitary_matrix` | 1 | S | Pauli strings and symbolic outcomes | none | none | With stim.PauliString: a Weyl operator type over Z_q with a phase. Recognise a Weyl operator given as a matrix. |
 | `stim.PauliString.iter_all` | 1 | S | Pauli strings and symbolic outcomes | none | none | With stim.PauliString: a Weyl operator type over Z_q with a phase. Enumerate Pauli strings by weight. |
-| `stim.PauliString.random` | 1 | S | Pauli strings and symbolic outcomes | none | none | With stim.PauliString: a Weyl operator type over Z_q with a phase. Uniform random Pauli string. |
+| `stim.PauliString.random` | 1 | S | pauli-strings-through-circuits (private) | none | none | With stim.PauliString: a Weyl operator type over Z_q with a phase. Uniform random Pauli string. |
 | `stim.PauliString.to_tableau` | 1 | M | Pauli strings and symbolic outcomes | none | none | With stim.PauliString: a Weyl operator type over Z_q with a phase. The tableau of the Pauli (with stim.Tableau). |
 | `stim.PauliStringIterator` | 1 | S | Pauli strings and symbolic outcomes | none | none | With stim.PauliString.iter_all: iterator over Pauli strings. |
 | `stim.PauliStringIterator.__iter__` | 1 | S | Pauli strings and symbolic outcomes | none | none | With stim.PauliString.iter_all: iterator over Pauli strings. |
@@ -332,7 +353,7 @@ Grouped by feature, the most useful first. Use and work are the largest among a 
 | `stim.Tableau.__iadd__` | 1 | M | Pauli strings and symbolic outcomes | none | none | With stim.Tableau: a Clifford algebra over Z_q (symplectic matrix and phases). In-place direct sum. |
 | `stim.Tableau.__pow__` | 1 | M | Pauli strings and symbolic outcomes | none | none | With stim.Tableau: a Clifford algebra over Z_q (symplectic matrix and phases). Integer powers, negative included. |
 | `stim.Tableau.from_state_vector` | 1 | M | Pauli strings and symbolic outcomes | none | none | Would build the tableau of a stabilizer state vector over qudits. |
-| `stim.Tableau.from_unitary_matrix` | 1 | M | error search, regions and flows | none | none | Would recognise a qudit Clifford unitary and give its images of X_i and Z_i. |
+| `stim.Tableau.from_unitary_matrix` | 1 | M | error-search-and-flows (private) | none | none | Would recognise a qudit Clifford unitary and give its images of X_i and Z_i. |
 | `stim.Tableau.inverse_x_output` | 1 | S | Pauli strings and symbolic outcomes | none | none | With stim.Tableau: a Clifford algebra over Z_q (symplectic matrix and phases). Image of X under the inverse. |
 | `stim.Tableau.inverse_x_output_pauli` | 1 | S | Pauli strings and symbolic outcomes | none | none | With stim.Tableau: a Clifford algebra over Z_q (symplectic matrix and phases). One entry of the image of X under the inverse. |
 | `stim.Tableau.inverse_y_output` | 1 | S | Pauli strings and symbolic outcomes | none | none | With stim.Tableau: a Clifford algebra over Z_q (symplectic matrix and phases). Image of Y under the inverse. |

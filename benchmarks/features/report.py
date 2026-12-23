@@ -10,6 +10,8 @@ import json
 import re
 from pathlib import Path
 
+import held
+
 HERE = Path(__file__).resolve().parent
 PAGE = HERE.parent.parent / "docs" / "feature-comparison.md"
 STATUS = {"same": "same", "diff": "differs", "missing": "missing", "unwanted": "not wanted"}
@@ -95,6 +97,32 @@ def feature(ident: str) -> str:
     return "Other circuit and model methods"
 
 
+def holder(row: dict) -> str:
+    """The branch that holds a missing entry, else the task it is assigned to."""
+    found = held.held(row["id"]) if row["status"] == "missing" else None
+    return f"{found[0]} ({found[1]})" if found else task_name(row)
+
+
+def holdings(rows: list) -> list:
+    """The missing entries by task, and how many a pushed branch holds."""
+    groups: dict = {}
+    for row in rows:
+        if row["status"] == "missing":
+            tally = groups.setdefault(row["task_name"], [0, 0, set()])
+            found = held.held(row["id"])
+            tally[0] += 1
+            if found:
+                tally[1] += 1
+                tally[2].add(found[0])
+    part = [[task, n, k, n - k, ", ".join(sorted(b)) or "none"] for task, (n, k, b) in groups.items()]
+    total = [sum(row[i] for row in part) for i in (1, 2, 3)]
+    return ["## Held by a pushed branch", "",
+            "These entries are missing here and are not merged. `held.py` says which branch has a call for each, "
+            "and whether a user can reach it there. It says that the call exists, not that its values match.", "",
+            *table(["task", "missing", "held", "not held", "branches"],
+                   sorted(part, key=lambda r: (-r[3], r[0])) + [["all", *total, "all above"]])]
+
+
 def cell(value) -> str:
     text = str(value).strip() or "none"
     return " ".join(text.split()).replace("|", "\\|")
@@ -156,7 +184,7 @@ def write_table(rows: list) -> None:
     for row in rows:
         tool = "xtim" if row["id"].startswith("xtim") else "stim"
         values = [row["id"], tool, about[row["id"]], STATUS[row["status"]], row["sdim"], row["work"] or "none",
-                  task_name(row), SEVERITY.get(row["severity"], "none"),
+                  holder(row), SEVERITY.get(row["severity"], "none"),
                   " ".join(v for v in (row["note"], row["severity_note"]) if v)]
         lines.append("\t".join(" ".join(str(v).split()) or "none" for v in values))
     PAGE.with_suffix(".tsv").write_text("\n".join(lines) + "\n")
@@ -199,10 +227,18 @@ def ultsim() -> list:
         path = found[3].split("::")
         if found[3] != "none" and not (PAGE.parent.parent / path[0]).exists():
             raise SystemExit(f"ultsim {found[0]}: no test file {path[0]}")
+    absent = {r[0] for r in rows if r[1] == "missing"}
+    there = []
+    for branch, names in held.ULTSIM.items():
+        if set(names) - absent:
+            raise SystemExit(f"held.ULTSIM: not missing ultsim names {sorted(set(names) - absent)}")
+        there.append(f"`{branch}` has a private call for {len(names)} of the {len(absent)} distinct missing names: "
+                     + ", ".join(f"`{n}`" for n in names) + ". No pushed branch has the rest.")
+
     return ["", "## ultsim", "",
             "Exact, q = 2 only, no noise, at commit `bd94cf3b` (MIT). It is built from source and is not on PyPI, "
             "so these rows were judged from its public names and signatures and were not run against it. "
-            "A leading dot is a method or attribute.", "",
+            "A leading dot is a method or attribute.", "", *there, "",
             *table(["state", "names"], [[s, sum(r[1] == s for r in rows)] for s in states]),
             *table(["name", "state", "sdim name", "test", "q", "work", "note"],
                    [[f"`{r[0]}`", *r[1:6], r[6] or "none"] for r in rows])]
@@ -266,13 +302,14 @@ def main() -> None:
         "Grouped by feature, the most useful first. Use and work are the largest among a group's entries.",
         "",
         *table(["feature", "use", "work", "task", "entries", "most used"], missing(rows)),
+        *holdings(rows),
     ]
     for tool in ("stim", "xtim"):
         part = [r for r in rows if r["id"].startswith(tool)]
         lines += [f"## {tool}: missing entries", ""]
         gone = sorted((r for r in part if r["status"] == "missing"), key=lambda r: (-r["use"], r["id"]))
         lines += table(["entry", "use", "work", "task", "test", "grid", "what it would do"],
-                       [[f"`{r['id']}`", r["use"], r["work"], r["task_name"], r["test"], r["grid"], r["note"]]
+                       [[f"`{r['id']}`", r["use"], r["work"], holder(r), r["test"], r["grid"], r["note"]]
                         for r in gone])
         order = list(SEVERITY)
         chosen = sorted((r for r in part if r["status"] == "diff"), key=lambda r: (order.index(r["severity"]), r["id"]))
