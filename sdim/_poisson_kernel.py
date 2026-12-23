@@ -335,9 +335,15 @@ def _draw_tiles(first_tile, n_tiles, start, gamma, stream, q, shots, stride, per
 # costs more than they save up to about 1 ms. Above that it uses one thread for each _THREAD_NS ns at most.
 _SERIAL_NS = 1_000_000
 _THREAD_NS = 300_000
-# The time to write a byte of a dense sample, and the size from which its rows go around the caches.
+# The time to write a byte of a dense sample.
 _BYTE_NS = 0.05
-_STREAM_BYTES = 1 << 20
+# The size of the detectors and observables from which their rows go around the caches. Measured on one machine only, a
+# Xeon with 2 MB of L2 for each core and 260 MB of L3, with uint8 and int64 on 1 and 4 threads:
+# - Going around the caches starts to pay between 8 and 24 MiB, depending on the model. At 1 MiB it took 1 to 5 times as
+#   long as a plain write.
+# - 8 and 24 MiB, the best limits of two rounds, made single cells 15 and 68 percent slower than a limit of 1 MiB.
+# - 4 MiB took 47 percent less time than 1 MiB on six models that neither round had used, and at most 6 percent more.
+_STREAM_BYTES = 4 << 20
 # The most that the pool of output buffers keeps (native/src/output_pool.hpp).
 _POOL_BYTES = 512 << 20
 # A call for so few shots and bytes of detectors goes straight to one native call.
@@ -487,7 +493,8 @@ class EventStream:
         else:
             det, warm = _backend.output_empty_warm(shape, dtype)
             obs = _backend.output_empty(obs_shape, dtype)
-            write = _WRITE_STREAM if warm and shots * bytes_ >= _STREAM_BYTES else _WRITE_ALL
+            written = shots * (nd + no) * dtype.itemsize
+            write = _WRITE_STREAM if warm and written >= _STREAM_BYTES else _WRITE_ALL
         with self._lock:
             first, stop = self._next, self._next + shots
             self._check(-(-stop // size))

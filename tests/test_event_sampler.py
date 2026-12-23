@@ -11,7 +11,7 @@ from sdim import _poisson_build as build
 from sdim import _poisson_plan as plan
 from sdim import _poisson_rates as rates
 from sdim._backend import _native, _without_native, native_supported_isas
-from sdim._poisson_kernel import EventStream
+from sdim._poisson_kernel import _WRITE_ALL, _WRITE_STREAM, EventStream
 from sdim._poisson_tables import choice_table, count_table
 from sdim.dem import DetectorErrorModel, ErrorMechanism, PauliTable, _block_states, _stream_key
 
@@ -537,6 +537,22 @@ def test_rows_go_around_the_caches_unchanged(monkeypatch):
                 patch.setattr("sdim._poisson_kernel._POOL_BYTES", 0)
                 stream._next = 0
                 assert np.array_equal(np.hstack(stream.sample((1 << 14) - 5, dtype)), expected[:-5])
+
+
+def test_the_size_of_both_arrays_decides_how_a_sample_is_written(monkeypatch):
+    if _native() is None:
+        return
+    monkeypatch.setattr("sdim._backend.output_empty_warm", lambda shape, dtype: (np.empty(shape, dtype), True))
+    stream, ways = EventStream(DetectorErrorModel(2, 100, 156, [ErrorMechanism(0.1, [{0: 1, 200: 1}])]), 1), []
+
+    class Rows:
+        def sample(self, *args):
+            ways.append(args[8])
+
+    stream._rows = Rows()
+    for shots, dtype in ((16_383, np.uint8), (16_384, np.uint8), (2_047, np.int64), (2_048, np.int64)):
+        stream.sample(shots, dtype, threads=1)
+        assert len(ways) == 1 and ways.pop() == (_WRITE_ALL if shots % 2 else _WRITE_STREAM)
 
 
 def test_the_native_writer_checks_its_arrays():
