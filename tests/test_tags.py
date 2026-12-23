@@ -254,3 +254,22 @@ def test_a_noise_model_keeps_tags():
     noisy = NoiseModel.circuit_level(2, 0.01).apply(c)
     kept = [(op.name, op.params) for op in noisy.operations if op.name not in ("N1", "N2")]
     assert kept == [(op.name, op.params) for op in c.operations] and len(kept) < len(noisy.operations)
+
+
+@pytest.mark.parametrize("name, qudits, params", [
+    ("H", (0,), {}), ("CNOT", (0, 1), {}), ("M", (0,), {}), ("N1", (0,), {"prob": 0.1}),
+    ("N1", (0,), {"pauli_probs": {"X": 0.1}}), ("N2", (0, 1), {"prob": 0.1}), ("CNOT", ("rec[-1]", 1), {}),
+    ("DETECTOR", (), {"expr": "rec[-1]"}), ("LOGICAL_OBSERVABLE", (), {"expr": "rec[-1]"}),
+])
+@pytest.mark.parametrize("add", ["add_gate", "add_gates"])
+def test_a_call_is_checked_each_time(name, qudits, params, add):
+    """A call like one before with another tag: only text goes in, and an empty tag is no tag, as in Stim."""
+    c = Circuit(2, 2)
+    c.add_gate("M", 0)
+    call = getattr(c, add)
+    for _ in range(3):
+        call(name, *qudits, tag="a", **params)
+        with pytest.raises(ValueError, match="tag must be text"):
+            call(name, *qudits, tag=3, **params)
+        call(name, *qudits, tag="", **params)
+    assert ["tag" in (op.params or {}) for op in c.operations[1:]] == [True, False] * 3

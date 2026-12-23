@@ -63,8 +63,8 @@ MAGIC_ONLY_CLIFFORD_GATE_IDS = (31, 32, 33)
 SKIPPED_ANNOTATIONS = ("OUTPUT_QUBITS", "DECISION")
 SKIPPED_ANNOTATION_IDS = (34, 35)
 # Stim's I_ERROR and II_ERROR, noise that does nothing: annotations that every simulator skips too (params
-# "qudits" and "args", the numbers in the parentheses). False, the default, reads over both lines without
-# a check, as sdim always has. True keeps them, counts their qubits and refuses what Stim refuses.
+# "qudits" and "args", the numbers in the parentheses). False, the default, checks both
+# lines in from_stim and leaves them out of the circuit. True keeps them as instructions.
 IDENTITY_ERRORS = ("I_ERROR", "II_ERROR")
 IDENTITY_ERROR_IDS = (37, 38)
 _IDENTITY_ERRORS = False

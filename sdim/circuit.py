@@ -303,14 +303,14 @@ def _remember_call(key, before, kwargs, gate_data, gate_name_upper, primary_name
     Records in _KNOWN_CALLS what _check_gate made of a call that passed it, `before` being its
     parameters as given and kwargs as _check_gate left them.  Only for a call where _check_gate
     added the gate's defaults and changed nothing else, on a GateData, and not for T, T_INV and
-    MUL, whose checks read the dimension; for N1 and N2 only with parameter values of the types
+    MUL, whose checks read the dimension, nor with a tag, whose value is checked; for N1 and N2 only with parameter values of the types
     in _KNOWN_VALUE_TYPES (not a prob_dist, whose checks read the dimension), or with a dict given
     as pauli_probs alone (see _known_call).
     """
     if (type(gate_data) is not GateData or primary_name in _MAGIC_GATES or primary_name in _SKIPPED_ANNOTATIONS
             or primary_name in ("MUL", OBSERVABLE_PART, SWEEP)
             or primary_name == "LOGICAL_OBSERVABLE" and ("index" in kwargs or "pauli" in kwargs)
-            or "tag" in kwargs and primary_name in _GATE_PARAMS):
+            or "tag" in kwargs):
         return
     gate = gate_data.gateMap.get(primary_name)
     if gate is None or gate.gate_id != gate_id:

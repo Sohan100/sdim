@@ -250,8 +250,13 @@ def _erasure_table(p: float, d: int) -> dict:
 def _take_rounding(table: dict) -> None:
     """
     Takes from the largest entry, a step at a time, what the rounded probabilities of a table have above 1.
-    The caller has checked that this is a rounding.
+    The caller has checked that this is a rounding. More than 64 steps are taken at once first.
     """
+    excess = sum(map(Fraction, table.values())) - 1
+    if excess > 0:
+        big = max(table, key=table.get)
+        if excess > 64 * Fraction(math.ulp(table[big])):
+            table[big] = float(Fraction(table[big]) - excess)
     while table and sum(map(Fraction, table.values())) > 1:
         big = max(table, key=table.get)
         table[big] = math.nextafter(table[big], 0.0)
