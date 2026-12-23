@@ -76,6 +76,14 @@ def _cached(cache: dict, key, compute):
     return found
 
 
+class _ShotDetails(dict):
+    """An entry of `CliffordCorrection.details`, with what only `arrays` reads kept off its keys: `extra`."""
+
+    def __init__(self, items, extra):
+        super().__init__(items)
+        self.extra = extra
+
+
 class CliffordCorrection(NamedTuple):
     """
     The corrections of a batch of shots under one rule, for a physical implementation.
@@ -95,11 +103,10 @@ class CliffordCorrection(NamedTuple):
             "optimal", whether K has a Clifford part.
         details (list): Per shot, None when the hypothesis rotates no axis with a non-empty row
             img (no Clifford, the correction is the frame `-predictions`), and otherwise a dict:
-            for "r2b" {"late": {late axis: shift of the Pauli at t_c}, "exponent": {late axis:
-            rotation of the hypothesis there, mod q at odd q and mod 4 at q = 2}}, for "optimal" {"gamma":
+            for "r2b" {"late": {late axis: shift of the Pauli at t_c}}, for "optimal" {"gamma":
             the symmetric matrix of K over the model qudits as {a: {b: value}}, "frame": {readout:
             exponent of Z}, "pivots": the pivot detectors, "weights": per observable P_k as
-            {detector: coefficient} or None when lossy, "y": per observable Gamma_kk, "axes": per observable the exponents
+            {detector: coefficient} or None when lossy, "axes": per observable the exponents
             {axis: e} of the corrected readout, "phase": per observable the phase c_k of the
             corrected readout (None when lossy), in units of w at odd q and of i at q = 2, see
             section 20.4 of `MAGIC.md`}. At odd q, measuring the Pauli O_L prod_g Q_g^(-e_g) of the
@@ -122,7 +129,7 @@ class CliffordCorrection(NamedTuple):
         if self.rule == "r2b":
             late, tau = [], []
             for dt in self.details:
-                late.append({g: -e % 4 if d == 2 else e for g, e in dt["exponent"].items()} if dt else {})
+                late.append({g: -e % 4 if d == 2 else e for g, e in dt.extra.items()} if dt else {})
                 tau.append(dt["late"] if dt else {})
             return CorrectionArrays(self.rule, None, None, None, None, None, _csr(late), _csr(tau),
                                     self.applied, self.predictions)
@@ -133,7 +140,7 @@ class CliffordCorrection(NamedTuple):
                 axes.append((dt["axes"][k] if dt else None) or {})
                 pivots.append((dt["weights"][k] if dt else None) or {})
             if dt:
-                y[s] = dt["y"]
+                y[s] = dt.extra
         return CorrectionArrays(self.rule, _csr(axes), _csr(pivots), y, -self.predictions % d, self.lossy,
                                 None, None, None, None)
 
@@ -158,7 +165,7 @@ class CorrectionArrays(NamedTuple):
         lossy (np.ndarray): "optimal", bool[shots, num_observables].
         late (tuple): "r2b", one row per shot: the late axes that the hypothesis rotates, with the
             exponent eta_g of (4.1) at odd q, and at q = 2 the exponent of exp(i pi/4 Q_g), 1 to 3 as xtim
-            gives it, which is minus the eta_g of (19.5) that `details` holds.
+            gives it, which is minus the eta_g of (19.5).
         late_tau (tuple): "r2b", one row per shot: the late axes that the Pauli at t_c shifts, and the shifts.
         applied (np.ndarray): "r2b", bool[shots]: whether the Pauli is applied.
         c (np.ndarray): "r2b", int64[shots, num_observables]: the predicted observables.
@@ -291,13 +298,14 @@ class CliffordCorrector:
                 lossy[shot] = corr.lossy
                 applied[shot] = bool(corr.K.gamma)
                 y = [corr.K.gamma.get(data.n_det + k, {}).get(data.n_det + k, 0) for k in range(no)]
-                details[shot] = {"gamma": corr.K.gamma, "frame": corr.K.frame, "pivots": corr.pivots, "y": y,
-                                 "weights": corr.weights, "axes": corr.axes, "phase": corr.phase}
+                details[shot] = _ShotDetails(
+                    {"gamma": corr.K.gamma, "frame": corr.K.frame, "pivots": corr.pivots,
+                     "weights": corr.weights, "axes": corr.axes, "phase": corr.phase}, y)
             else:
                 corr = r2b(data, hyp, s, self._late)
                 predictions[shot] = corr.prediction
                 applied[shot] = corr.applied
-                details[shot] = {"late": corr.late, "exponent": corr.exponent}
+                details[shot] = _ShotDetails({"late": corr.late}, corr.exponent)
                 T = dict(hyp.T)
                 if corr.applied:
                     for g, t in corr.late.items():

@@ -158,3 +158,17 @@ def test_dim_of_a_law():
         assert law.dim == law.coins.shape[0] == len(law.coins)
         seen.add(law.dim)
     assert len(seen) > 1
+
+
+@pytest.mark.parametrize("d", [2, 3, 5])
+def test_details_keep_their_keys(d):
+    from sdim.examples import load_example
+    from sdim.magic import compile_loop
+
+    loop = compile_loop(load_example("magic_state_verification", dimension=d), seed=3)
+    _, _, status = loop.sample(3000)
+    keys = {"r2b": {"late"}, "optimal": {"gamma", "frame", "pivots", "weights", "axes", "phase"}}
+    for rule, names in keys.items():
+        corr = loop.correction(status, hypothesis=status.faults, correction=rule)
+        rows = [set(dt) for dt in corr.details if dt is not None]
+        assert rows and all(row == names for row in rows)
