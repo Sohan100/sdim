@@ -2830,6 +2830,10 @@ class _Undrawn(NamedTuple):
 
 # A `sample` call that ends within this many rows of a new block draws only those rows (`_Undrawn`).
 _PARTIAL_ROWS = 32
+_UINT8 = np.dtype(np.uint8)
+# A sampler keeps the arrays of a used-up block for the next one up to this size. The pages of larger ones cost little next to
+# the walk that fills them.
+_SPARE_BYTES = 1 << 22
 
 
 class _Rest(NamedTuple):
@@ -3183,6 +3187,79 @@ class CompiledDemSampler:
             raise ValueError(f"a sampler with fast=True draws dense or bit-packed rows only, not {what}. "
                              f"Compile a sampler with fast=False for that")
 
+    # The blocks (packed, det, obs) that no `_Rest` uses any more, at most two, for the next ones of `_next_rows`.
+    _spare = ()
+
+    def _block_rows(self, block: int, packed, spare: list) -> tuple:
+        """The rows of a whole block, in arrays taken from `spare` if some have the form. Call with the lock."""
+        if spare and spare[-1][0] == packed:
+            _, det, obs = spare.pop()
+        else:
+            spare.clear()
+            if packed is None:
+                nd, no, dtype = self._num_detectors, self._num_observables, self._dtype
+            else:
+                nd, no, dtype = (self._num_detectors + 7) // 8, (self._num_observables + 7) // 8, _UINT8
+            det, obs = np.empty((_SAMPLE_CHUNK, nd), dtype=dtype), np.empty((_SAMPLE_CHUNK, no), dtype=dtype)
+        core = self._core
+        if core is None or not core.fill_block(block, det, obs, -1 if packed is None else packed, _backend.native_isa()):
+            det.fill(0)
+            obs.fill(0)
+            self._draw(block, det, obs, packed)
+        return det, obs
+
+    def _next_rows(self, shots: int, packed):
+        """
+        `sample` for 1 .. 255 shots, by one copy from the block that the sampler keeps. None if the extension is off, or if
+        the kept rows have another form.
+
+        A block is drawn whole as soon as a call needs more rows of it than `_PARTIAL_ROWS`, or needs any after others were
+        returned. The sampler has two pairs of arrays for its blocks and uses them in turn, up to `_SPARE_BYTES`. They never
+        leave it, so a call allocates only the arrays that it returns.
+        """
+        native = _backend._native()
+        if native is None or _backend._unpooled_threads:
+            return None
+        with self._lock:
+            rest, block, spare = self._rest, self._next_block, self._spare
+            kind = type(rest)
+            if kind is _Rest:
+                det, _, obs, used, form = rest
+                if det is None or form != packed or det.shape[0] != _SAMPLE_CHUNK:
+                    return None
+            elif kind is _Undrawn:
+                spare = list(spare)
+                det, obs = self._block_rows(rest.block, packed, spare)
+                used = rest.used
+            elif shots > _PARTIAL_ROWS:
+                spare = list(spare)
+                det, obs = self._block_rows(block, packed, spare)
+                used, block = 0, block + 1
+            else:
+                return None
+            next_det = next_obs = None
+            end = used + shots
+            if end > _SAMPLE_CHUNK:
+                spare = list(spare)
+                next_det, next_obs = self._block_rows(block, packed, spare)
+            rows = native.kept_rows(det, obs, used, shots, next_det, next_obs, self._dtype if packed is None else _UINT8)
+            # Nothing below can raise, and until here the sampler has not moved.
+            if end >= _SAMPLE_CHUNK:
+                spare = list(spare)
+                if spare and spare[-1][0] != packed:
+                    spare.clear()
+                if det.nbytes + obs.nbytes <= _SPARE_BYTES:
+                    # At most two, also when other kinds of calls made the block.
+                    spare = spare[-1:] + [(packed, det, obs)]
+                if next_det is None:
+                    rest = None
+                else:
+                    rest, block = _Rest(next_det, None, next_obs, end - _SAMPLE_CHUNK, packed), block + 1
+            else:
+                rest = _Rest(det, None, obs, end, packed)
+            self._next_block, self._rest, self._spare = block, rest, spare
+            return rows
+
     def _kept(self):
         """The `_Rest` of the last block (drawn whole now if it is `_Undrawn`), or None. Call with the lock."""
         rest = self._rest
@@ -3306,6 +3383,12 @@ class CompiledDemSampler:
                     after = _draw_blocks(self._arrays, self._stream, block, det, obs, walk=self._walk)
                     self._next_block, self._rest = after, _Undrawn(block, shots, None)
                     return det, obs
+        if 0 < shots < _SAMPLE_CHUNK and not return_fired and postselect is None and self._live:
+            if bit_packed:
+                _check_bit_packed(self._dimension)
+            rows = self._next_rows(shots, self._num_detectors if bit_packed else None)
+            if rows is not None:
+                return rows
         if shots < 0:
             raise ValueError(f"cannot draw {shots} shots")
         if bit_packed:
