@@ -452,8 +452,10 @@ def test_fits_on_fault_count_rows_agree_with_direct_rows(tmp_path, monkeypatch):
         if sampling == "fault_count":
             assert all(r["errors"] / (r["shots"] - r["discards"]) > 1.5 * r["ler"] for r in rows)
             assert all(r["discard_rate"] == 0.0 for r in rows)
-        [cross] = crossings(rows, bootstrap=40)
-        [fit] = thresholds(rows, bootstrap=40)
+        # 200 draws: with 40 the widths vary so much that sound intervals miss each other several
+        # times as often.
+        [cross] = crossings(rows, bootstrap=200)
+        [fit] = thresholds(rows, bootstrap=200)
         assert cross["p_cross"] is not None and fit["p_th"] is not None, (cross, fit)
         found[sampling] = cross, fit
     for a, b in zip(found["direct"], found["fault_count"]):
