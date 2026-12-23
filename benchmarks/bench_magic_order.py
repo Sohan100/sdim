@@ -9,7 +9,7 @@ the width that another simulator reports. Columns:
 * `T`: the T gates.
 * `written`: the width in circuit order, with every free measurement taken at once.
 * `search`: the best order of `sdim._magic_order.search_order`.
-* `exact`: the best over all orders for one choice of the first stabilizers, `-` where the search is too large.
+* `exact`: the best over all orders and free measurements, `-` where the search is too large.
 * `at least`: a bound for every order, from the exact widths of check layers.
 * `sdim.magic`: 0 where the circuit is accepted, since its law is then linear algebra over F_q, or the refusal.
 """

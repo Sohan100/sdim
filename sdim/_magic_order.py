@@ -15,15 +15,16 @@ all pushed to one time) and the detectors and observables O_1, ..., O_n, which c
 Faults only change signs, so they play no part.
 
 * Two rotations may swap when their axes commute.
-* Only the algebra of the P's and O's matters.  Its centre is a set of coins, so the problem lives in the
-  symplectic space W = span(P, O) / centre, of dimension 2r.
+* Only the algebra of the P's and O's matters.  A combination that commutes with all of them and stabilizes the
+  first state is a number, so the problem lives in a symplectic space W of dimension 2r (see `reduced`).
 * The start is the group S of the stabilizers in W.  Where it is not maximal the state is mixed, and it is
-  extended by Paulis with a random sign.
+  taken as one half of a pure state (see `pure`).
 * A rotation about P keeps the part of S that commutes with P, so the width r - dim S grows by one or not
   at all.
-* A Pauli that commutes with S, the rotations left and the outputs can be measured without a change of the
-  law, and joins S.  This is how an output is read early, and how a qudit that nothing reads any more
-  leaves the state.
+* A Pauli that commutes with the rotations left and the outputs can be measured without a change of the law.
+  Where it commutes with S as well, it joins S and the width falls.  This is how an output is read early, and
+  how a qudit that nothing reads any more leaves the state.  Where it does not, it takes the place of a
+  stabilizer, the width stays, and a rotation that needed a new qudit may no longer need one.
 
 The width is the structural one: rotations are taken as general, and T gates about one axis are not merged.
 """
@@ -104,7 +105,38 @@ class Rotations(NamedTuple):
         return len(self.form) // 2
 
 
-def reduced(q: int, commutators: np.ndarray, coins: np.ndarray, num_axes: int) -> Rotations:
+def partners(q: int, commutators: np.ndarray, coins: np.ndarray, num_axes: int) -> np.ndarray:
+    """
+    The commutators of the axes and outputs with a partner for each coin that is not measured at the start.
+
+    A coin is a combination of axes and outputs that commutes with all of them and does not stabilize the first
+    state.  It is random and never changes, so it could be measured at the start.  Later measurements may want
+    to fail to commute with it, once no rotation left needs it, and then it has to be unmeasured.  So it gets a
+    partner, a Pauli that commutes with everything but the coin.  A coin made of outputs alone is needed to the
+    end and gets none.
+
+    Returns:
+        np.ndarray: One row per axis or output, one column per partner.
+    """
+    size = len(commutators)
+    centre = _kernel(commutators.T % q, q)
+    if not len(centre):
+        return np.zeros((size, 0), dtype=np.int64)
+    # The combinations that are stabilizers, and those of the outputs alone.
+    known = _dot(_kernel(_dot(centre, coins, q).T, q), centre, q) if coins.size else centre
+    outputs = _dot(_kernel(centre[:, :num_axes].T, q), centre, q)
+    fixed, _ = _reduce(np.vstack([known, outputs]), q)
+    _, pivots = _reduce(np.vstack([fixed, centre]).T, q)
+    free = centre[[k - len(fixed) for k in pivots if k >= len(fixed)]]
+    # Solve (fixed, free) @ f = (0, 1).
+    want = np.vstack([np.zeros((len(fixed), len(free)), dtype=np.int64), np.eye(len(free), dtype=np.int64)])
+    solved, pivots = _reduce(np.hstack([np.vstack([fixed, free]), want]), q)
+    out = np.zeros((size, len(free)), dtype=np.int64)
+    out[pivots] = solved[:, size:]
+    return out
+
+
+def reduced(q: int, commutators: np.ndarray, coins: np.ndarray, num_axes: int) -> tuple:
     """
     The reduced problem from the commutators of the axes and outputs.
 
@@ -112,19 +144,27 @@ def reduced(q: int, commutators: np.ndarray, coins: np.ndarray, num_axes: int) -
         commutators (np.ndarray): The antisymmetric matrix of the axes and then the outputs.
         coins (np.ndarray): One row per axis or output. A combination of them stabilizes the first state
             when the same combination of these rows is zero.
+
+    Returns:
+        tuple: (Rotations, basis, partners), with the basis of W as positions among the axes, the outputs and
+            then the `partners`.
     """
-    j = commutators % q
+    j, f = commutators % q, partners(q, commutators, coins, num_axes)
+    size, extra = f.shape
+    j = np.block([[j, f], [-f.T % q, np.zeros((extra, extra), dtype=np.int64)]])
+    coins = np.block([[coins % q, np.zeros((size, extra), dtype=np.int64)],
+                      [np.zeros((extra, coins.shape[1]), dtype=np.int64), np.eye(extra, dtype=np.int64)]])
     _, basis = _reduce(j, q)
     form = j[np.ix_(basis, basis)]
-    size = len(basis)
+    half = len(basis)
     # Solve x @ form = j[:, basis] for the coordinates x of every axis and output.
-    if size:
+    if half:
         solved, _ = _reduce(np.hstack([form.T, j[:, basis].T]), q)
-        x = solved[:, size:].T
+        x = solved[:, half:].T
         start, _ = _reduce(_dot(_kernel(coins.T, q), x, q), q) if coins.size else _reduce(x, q)
     else:
         x, start = np.zeros((len(j), 0), dtype=np.int64), np.zeros((0, 0), dtype=np.int64)
-    return Rotations(q, form, x[:num_axes], x[num_axes:], start)
+    return Rotations(q, form, x[:num_axes], x[num_axes:size], start), basis, f
 
 
 def rotations_of(circuit) -> Rotations:
@@ -155,13 +195,38 @@ def rotations_of(circuit) -> Rotations:
     j[:m] = table[:m]
     j[:, :m] = (j[:, :m] - table[:m].T) % q
     coins = table[m:]
-    return reduced(q, j, coins[coins.any(axis=1)].T, m)
+    return reduced(q, j, coins[coins.any(axis=1)].T, m)[0]
+
+
+def pure(problem: Rotations) -> Rotations:
+    """
+    The same problem with a first state that is pure.
+
+    Where the stabilizers leave the state mixed, it is one half of a larger stabilizer state.  The other half
+    is new and nothing acts on it.
+    """
+    q, form, start = problem.q, problem.form, problem.start
+    size, missing = len(form), problem.half - len(start)
+    if not missing:
+        return problem
+    # A basis of what commutes with the start, without the start itself.
+    free = _kernel(_dot(start, form, q), q) if len(start) else np.eye(size, dtype=np.int64)
+    if len(start):
+        _, pivots = _reduce(np.vstack([start, free]).T, q)
+        free = free[[k - len(start) for k in pivots if k >= len(start)]]
+    twin = -_dot(_dot(free, form, q), free.T, q) % q
+    zeros = np.zeros((size, 2 * missing), dtype=np.int64)
+    form = np.block([[form, zeros], [zeros.T, twin]])
+    first = np.block([[start, zeros[:len(start)]], [free, np.eye(2 * missing, dtype=np.int64)]])
+    wide = [np.hstack([rows, np.zeros((len(rows), 2 * missing), dtype=np.int64)]) for rows in (problem.axes, problem.outputs)]
+    return Rotations(q, form, wide[0], wide[1], _reduce(first, q)[0])
 
 
 class _State:
     """The rotations left and the stabilizers of the state."""
 
-    def __init__(self, problem: Rotations, coins=None):
+    def __init__(self, problem: Rotations):
+        problem = pure(problem)
         self.p = problem
         self.group = problem.start
         self.left = list(range(len(problem.axes)))
@@ -169,9 +234,6 @@ class _State:
         self.dual = _dot(problem.axes, w, q)                 # dual[i] @ v = <P_i, v>
         self.dual_out = _dot(problem.outputs, w, q)
         self.clash = _dot(self.dual, problem.axes.T, q) != 0
-        self._extend(problem.axes[list(self.left) if coins is None else list(coins)])
-        self._extend(problem.outputs)
-        self._extend(None)
 
     def copy(self) -> "_State":
         new = object.__new__(_State)
@@ -182,23 +244,6 @@ class _State:
     @property
     def width(self) -> int:
         return self.p.half - len(self.group)
-
-    def _extend(self, candidates) -> None:
-        """Adds the candidates that commute with the group (all of W for None), in order."""
-        q, w = self.p.q, self.p.form
-        while self.width:
-            free = _kernel(_dot(self.group, w, q), q) if len(self.group) else np.eye(len(w), dtype=np.int64)
-            rows = free if candidates is None else candidates
-            if candidates is not None:
-                rows = rows[~_dot(_dot(rows, w, q), self.group.T, q).any(axis=1)] if len(self.group) else rows
-            size = len(self.group)
-            for v in rows:
-                bigger, _ = _reduce(np.vstack([self.group, v]), q)
-                if len(bigger) > size:
-                    self.group = bigger
-                    break
-            else:
-                return
 
     def _restrict(self, dual: np.ndarray) -> bool:
         """Keeps the part of the group that commutes with the Pauli of `dual`. True when it shrinks."""
@@ -221,18 +266,50 @@ class _State:
         """The rotations of `ready` without those that repeat the axis of an earlier one."""
         return list({self.p.axes[i].tobytes(): i for i in reversed(self.ready())}.values())[::-1]
 
-    def grows(self, i: int) -> bool:
+    def _swap_for(self, i: int):
+        """
+        A Pauli m to measure before rotation i, so that the rotation needs no new qudit.
+
+        m commutes with the rotations left and the outputs, so its outcome is random and changes no law.  It
+        meets the group as the axis does, so the group keeps what commutes with the axis and gains m.  There
+        is one unless a stabilizer in the span of the rotations left and the outputs fails to commute with
+        the axis.
+        """
+        q, w = self.p.q, self.p.form
+        apart = _kernel(np.vstack([self.dual[self.left], self.dual_out]), q)
+        # Solve sum_k c_k <s, apart_k> = <s, P> for every s of the group.
+        table = np.hstack([_dot(_dot(self.group, w, q), apart.T, q), -_dot(self.group, self.dual[i, :, None], q) % q])
+        solved, pivots = _reduce(table, q)
+        if len(apart) in pivots:
+            return None
+        c = np.zeros(len(apart), dtype=np.int64)
+        c[pivots] = solved[:len(pivots), -1]
+        return _dot(c[None], apart, q)[0]
+
+    def meets(self, i: int) -> bool:
+        """Whether the axis fails to commute with the group. If not, the rotation is free and never hurts."""
         return bool(_dot(self.group, self.dual[i, :, None], self.p.q).any())
 
+    def grows(self, i: int) -> bool:
+        return self.meets(i) and self._swap_for(i) is None
+
     def rotate(self, i: int) -> None:
-        self._restrict(self.dual[i])
+        if self.meets(i):
+            m = self._swap_for(i)
+            if m is None:
+                self._restrict(self.dual[i])
+            else:
+                before = self.group
+                self._restrict(_dot(m[None], -self.p.form % self.p.q, self.p.q)[0])
+                kept, self.group = self.group, before
+                self._add(m, _reduce(np.vstack([kept, m]), self.p.q)[0])
         self.left.remove(i)
 
     def settle(self) -> list:
         """Takes every step that cannot raise the width now or later, and returns the rotations taken."""
         taken: list = []
         while True:
-            free = [i for i in self.ready() if not self.grows(i)]
+            free = [i for i in self.ready() if not self.meets(i)]
             for i in free:
                 self.rotate(i)
             taken += free
@@ -245,8 +322,8 @@ class _State:
         """
         Measures the Paulis that commute with the group, the rotations left and the outputs.
 
-        A Pauli that fails to commute with the group is left for later, also an output. Its measurement would
-        remove a stabilizer, which can hold what is known about the qudits that still matter, and gain nothing.
+        One that fails to commute with the group waits until a rotation needs it (`_swap_for`). Its measurement
+        removes a stabilizer, which can hold what is known about the qudits that still matter.
         """
         if not self.width:
             return
@@ -273,14 +350,14 @@ class _State:
         return tuple(self.left), _reduce(self.group, self.p.q)[0].tobytes()
 
 
-def width_of(problem: Rotations, order=None, coins=None, early: bool = True) -> int:
+def width_of(problem: Rotations, order=None, early: bool = True) -> int:
     """
     The largest active width when the rotations run in `order` (circuit order by default).
 
     Raises ValueError when the order swaps two rotations that do not commute. With `early=False` nothing is
     measured before the last rotation, so this is the width of a simulator that only grows.
     """
-    state = _State(problem, coins)
+    state = _State(problem)
     peak = 0
     if early:
         state._forget()
@@ -296,7 +373,7 @@ def width_of(problem: Rotations, order=None, coins=None, early: bool = True) -> 
     return peak
 
 
-def greedy_order(problem: Rotations, coins=None, rng=None) -> tuple:
+def greedy_order(problem: Rotations, rng=None) -> tuple:
     """
     An order that takes the free steps first and then the rotation that leaves the smallest state.
 
@@ -305,7 +382,7 @@ def greedy_order(problem: Rotations, coins=None, rng=None) -> tuple:
     Returns:
         tuple: (peak width, order).
     """
-    state = _State(problem, coins)
+    state = _State(problem)
     order = state.settle()
     peak = 0
     while state.left:
@@ -317,7 +394,7 @@ def greedy_order(problem: Rotations, coins=None, rng=None) -> tuple:
             score = (trial.width, len(trial.left), rng.random() if rng is not None else i)
             if best is None or score < best[0]:
                 best = score, i, taken, trial
-        peak = max(peak, state.width + 1)
+        peak = max(peak, state.width + state.grows(best[1]))
         order += [best[1], *best[2]]
         state = best[3]
     return peak, order
@@ -325,20 +402,18 @@ def greedy_order(problem: Rotations, coins=None, rng=None) -> tuple:
 
 def search_order(problem: Rotations, tries: int = 20, seed: int = 0) -> tuple:
     """
-    The best of the circuit order, `greedy_order`, and `greedy_order` with random ties and first stabilizers.
+    The best of the circuit order, `greedy_order`, and `greedy_order` with random ties.
 
     Returns:
-        tuple: (peak width, order, coins), the arguments that give this width in `width_of`.
+        tuple: (peak width, order).
     """
     rng = np.random.default_rng(seed)
     order = list(range(len(problem.axes)))
-    best = width_of(problem), order, None
-    floor = lower_bound(problem)
+    best = width_of(problem), order
     for k in range(tries + 1):
-        if best[0] <= floor:
+        if not best[0]:
             break
-        coins = rng.permutation(len(order)) if k else None
-        best = min(best, (*greedy_order(problem, coins, rng if k else None), coins), key=lambda found: found[0])
+        best = min(best, greedy_order(problem, rng if k else None), key=lambda found: found[0])
     return best
 
 
@@ -347,42 +422,37 @@ def part_of(problem: Rotations, axes) -> Rotations:
     q, axes = problem.q, sorted(axes)
     rows = np.vstack([problem.axes[axes], problem.outputs])
     coins = _dot(rows, _kernel(problem.start, q).T, q) if len(problem.start) else rows
-    return reduced(q, _dot(_dot(rows, problem.form, q), rows.T, q), coins, len(axes))
+    return reduced(q, _dot(_dot(rows, problem.form, q), rows.T, q), coins, len(axes))[0]
 
 
 def lower_bound(problem: Rotations, parts: int = 0, size: int = 14, max_states: int = 2000) -> int:
     """
     A width that no order goes below.
 
-    It is at least 1 when the axes do not all lie in one commuting group with the first stabilizers, since
-    some rotation then grows the state. A circuit without some of its rotations never needs a larger width:
-    its stabilizer group holds the group of the whole circuit at every step. So the exact widths of `parts`
-    windows of `size` rotations in a row are bounds too, spread evenly over the circuit. A part whose first state leaves coins is not used,
-    because `optimal_width` takes one choice of them.
+    A circuit without some of its rotations never needs a larger width, since fewer rotations and the same
+    outputs leave more to measure. So the exact widths of `parts` windows of `size` rotations in a row are
+    bounds, spread evenly over the circuit.
     """
     if not problem.half or not len(problem.axes):
         return 0
-    q, axes = problem.q, problem.axes
-    dual = _dot(axes, problem.form, q)
-    clash = _dot(dual, axes.T, q).any() or (len(problem.start) and _dot(dual, problem.start.T, q).any())
-    bound = int(bool(clash))
+    axes, bound = problem.axes, 0
     first = sorted({v.tobytes(): i for i, v in reversed(list(enumerate(axes)))}.values())
     for start in np.unique(np.linspace(max(len(first) - size, 0), 0, parts).astype(int)):
         part = part_of(problem, first[start:start + size])
-        if len(part.start) == part.half:
-            bound = max(bound, optimal_width(part, max_states=max_states) or 0)
+        bound = max(bound, optimal_width(part, max_states=max_states) or 0)
     return bound
 
 
-def optimal_width(problem: Rotations, coins=None, max_states: int = 200_000):
+def optimal_width(problem: Rotations, max_states: int = 200_000):
     """
-    The smallest peak width over all orders, for one choice of the first stabilizers.
+    The smallest peak width over all orders and all measurements that keep the law.
 
     The free steps of `_State.settle` never hurt, since a larger stabilizer group stays larger through every
-    later step. So the search only branches over rotations that grow the state. Returns None when it sees
+    later step. So the search only branches over
+    the rotations that grow the state or need a swap. Returns None when it sees
     more than `max_states` states.
     """
-    first = _State(problem, coins)
+    first = _State(problem)
     first.settle()
     seen_total = 0
     for limit in range(first.width, problem.half + 1):
@@ -392,9 +462,9 @@ def optimal_width(problem: Rotations, coins=None, max_states: int = 200_000):
             state = stack.pop()
             if not state.left:
                 return limit
-            if state.width >= limit:
-                continue
             for i in state.choices():
+                if state.width >= limit and state.grows(i):
+                    continue
                 after = state.copy()
                 after.rotate(i)
                 after.settle()

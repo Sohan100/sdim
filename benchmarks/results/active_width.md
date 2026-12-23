@@ -5,7 +5,8 @@ order of the T gates and measurements. `sdim.magic` keeps no state vector for th
 is 0 on them, and no order can lower that. This page has the widths that an engine with a state vector would need.
 
 The first five columns come from `python benchmarks/bench_magic_order.py`. "Written" is the circuit order, "search"
-the best order found, "exact" the best of all orders. "At least" bounds every order. Clifft 0.15.0 is given before and
+the best order found, "exact" the best of all orders and of all measurements that change no law. "At least" bounds
+every order. Clifft 0.15.0 is given before and
 after its own scheduling, Tsim 1.1.0 after its own. The circuits named `built` and `random` are made by
 `benchmarks/magic_order_circuits.py`. Those named `random` at the end of a `built` name read the outputs in the X
 basis, so an observable is random without noise and `sdim.magic` refuses it.
@@ -29,17 +30,17 @@ basis, so an observable is random without noise and `sdim.magic` refuses it.
 | `built_distillation_14_to_2_random` | 14 | 4 | 4 | 4 | 4 | 5 / 1 | 4 | refused |
 | `built_distillation_20_to_4_random` | 20 | 6 | 4 | 4 | 4 | 7 / 1 | 5 | refused |
 | `code_switching_faithful_noobs` | 15 | 4 | 4 | 4 | 4 | 5 / 4 | 4 | 0 |
-| `rm15rep` | 36 | 5 | 4 | 4 | 4 | 6 / 4 | 4 | 0 |
+| `rm15rep` | 36 | 5 | 4 | - | 4 | 6 / 4 | 4 | 0 |
 | `ex422_obs` | 8 | 3 | 2 | 2 | 2 | 3 / 1 | 1 | 0 |
-| `random_n6_t12_m12_0` | 12 | 3 | 3 | 2 | 2 | 4 / 2 | 2 | refused |
-| `random_n6_t12_m12_1` | 12 | 3 | 3 | 2 | 2 | 4 / 2 | 2 | refused |
-| `random_n6_t12_m12_2` | 12 | 1 | 1 | 1 | 1 | 3 / 0 | 0 | refused |
+| `random_n6_t12_m12_0` | 12 | 2 | 2 | 2 | 2 | 4 / 2 | 2 | refused |
+| `random_n6_t12_m12_1` | 12 | 2 | 2 | 2 | 2 | 4 / 2 | 2 | refused |
+| `random_n6_t12_m12_2` | 12 | 0 | 0 | 0 | 0 | 3 / 0 | 0 | refused |
 | `random_n8_t24_m24_0` | 24 | 3 | 3 | 3 | 3 | 6 / 4 | 5 | refused |
-| `random_n8_t24_m24_1` | 24 | 4 | 3 | 3 | 3 | 5 / 4 | 3 | refused |
-| `random_n8_t24_m24_2` | 24 | 5 | 5 | 5 | 5 | 7 / 4 | 4 | refused |
-| `random_n12_t40_m60_0` | 40 | 6 | 6 | 6 | 6 | 9 / 6 | 13 | refused |
-| `random_n12_t40_m60_1` | 40 | 7 | 6 | 6 | 6 | 8 / 7 | 9 | refused |
-| `random_n12_t40_m60_2` | 40 | 6 | 6 | 6 | 6 | 10 / 6 | 6 | refused |
+| `random_n8_t24_m24_1` | 24 | 3 | 3 | 3 | 3 | 5 / 4 | 3 | refused |
+| `random_n8_t24_m24_2` | 24 | 4 | 4 | 4 | 4 | 7 / 4 | 4 | refused |
+| `random_n12_t40_m60_0` | 40 | 5 | 5 | 5 | 5 | 9 / 6 | 13 | refused |
+| `random_n12_t40_m60_1` | 40 | 6 | 6 | 5 | 5 | 8 / 7 | 9 | refused |
+| `random_n12_t40_m60_2` | 40 | 5 | 5 | 5 | 5 | 10 / 6 | 6 | refused |
 
 - The search is for one order of the T gates as written. It merges no T gates and simplifies no phases. The other
   tools do both, and where they report less than "exact" they must have done more than change the order.
@@ -50,6 +51,11 @@ basis, so an observable is random without noise and `sdim.magic` refuses it.
 - Every single fault of the built cultivation circuits with a fixed observable is seen by a detector or harmless,
   1,252 faults at d = 3, 5,429 at d = 5 and 14,312 at d = 7. The logical state is right without noise.
 - The search is Python and takes 30 s at d = 7. It isn't used when a circuit is compiled.
+- An earlier version of this page had larger widths for the random circuits, up to 6 where it is 5 now. It left out
+  the measurements that replace a known stabilizer. They leave the width as it is, and a later T gate may then need
+  no new qudit.
+- `ex422_obs` is a loss. "Exact" is 2 for rotations by any angles. Clifft also needs 2 when every T gate gets an angle
+  of its own, and it needs 1 when the angles are equal. So it uses the equal angles, and it keeps all five outputs.
 - A lower width is worth something only for circuits that `sdim.magic` refuses, and sdim has no engine for them.
 
 ## Times on the circuits that `sdim.magic` accepts

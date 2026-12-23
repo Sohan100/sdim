@@ -78,19 +78,19 @@ def _law(rho, outputs, q: int) -> np.ndarray:
 class _Traced(order._State):
     """A state that also carries the density matrix and one pure branch of it."""
 
-    def carry(self, rng, rho):
-        self.rng, self.rho = rng, rho
+    def carry(self, rng, lift, rho):
+        self.rng, self.lift, self.rho = rng, lift, rho
         self.branch = None
 
     def rotate(self, i):
         super().rotate(i)
-        u = _rotation(self.p.axes[i], self.p.q)
+        u = _rotation(self.lift(self.p.axes[i]), self.p.q)
         self.rho = u @ self.rho @ u.conj().T
         self.branch = u @ self.branch
 
     def _add(self, v, bigger):
         super()._add(v, bigger)
-        parts = _projectors(v, self.p.q)
+        parts = _projectors(self.lift(v), self.p.q)
         self.rho = sum(p @ self.rho @ p for p in parts)
         weights = np.array([np.linalg.norm(p @ self.branch) ** 2 for p in parts])
         k = self.rng.choice(self.p.q, p=weights / weights.sum())
@@ -98,8 +98,16 @@ class _Traced(order._State):
 
     def check(self):
         for v in self.group:
-            weights = [np.linalg.norm(p @ self.branch) for p in _projectors(v, self.p.q)]
+            weights = [np.linalg.norm(p @ self.branch) for p in _projectors(self.lift(v), self.p.q)]
             assert np.isclose(max(weights), 1), "the state is not a stabilizer state of its group"
+
+
+def _lift(problem, half: int):
+    """The rows of `pure(problem)` as (x, z): the first 2 half digits are standard, the rest have a form of their own."""
+    twin = problem.form[2 * half:, 2 * half:]
+    # <e_i, e_j> = x_i z_j - z_i x_j with x the unit vectors.
+    z = np.triu(twin, 1).T
+    return lambda v: np.concatenate([v[:half], v[2 * half:], v[half:2 * half], v[2 * half:] @ z % problem.q])
 
 
 @pytest.mark.parametrize("q,half,fixed", [(2, 3, 3), (2, 3, 1), (2, 2, 0), (3, 2, 2), (3, 2, 1), (5, 2, 2), (5, 1, 0)])
@@ -110,22 +118,26 @@ def test_reordering_keeps_the_law_and_the_group_is_right(q, half, fixed):
     rng = np.random.default_rng(100 * q + 10 * half + fixed)
     for _ in range(12):
         p = _random_problem(rng, q, half, rotations=6, outputs=min(half, 2), fixed=fixed)
-        rho = np.eye(q**half, dtype=complex)
-        for v in p.start:
-            rho = _projectors(v, q)[0] @ rho
+        _, found = order.search_order(p, tries=3)
+        whole = order.pure(p)
+        assert len(whole.start) == whole.half
+        lift = _lift(whole, half)
+        size = q ** (len(lift(whole.axes[0])) // 2)
+        rho = np.eye(size, dtype=complex)
+        for v in whole.start:
+            rho = _projectors(lift(v), q)[0] @ rho
         rho /= np.trace(rho).real
+        # The first state restricted to the qudits of the problem has the given stabilizers and no others.
+        inner = rho.reshape((q**half, size // q**half) * 2).trace(axis1=1, axis2=3)
+        assert np.isclose(np.trace(inner @ inner).real, q ** float(fixed - half))
+        assert all(np.isclose(max(_law(inner, [v], q)), 1) for v in p.start)
         plain = rho
-        for v in p.axes:
-            u = _rotation(v, q)
+        for v in whole.axes:
+            u = _rotation(lift(v), q)
             plain = u @ plain @ u.conj().T
-        _, found, coins = order.search_order(p, tries=3)
-        state = _Traced(p, coins)
-        state.carry(rng, rho)
-        # A pure branch of the first state: every stabilizer of the group gets a sign.
-        branch = rho @ (rng.normal(size=q**half) + 1j * rng.normal(size=q**half))
-        for v in state.group:
-            parts = [m @ branch for m in _projectors(v, q)]
-            branch = max(parts, key=np.linalg.norm)
+        state = _Traced(p)
+        state.carry(rng, lift, rho)
+        branch = rho @ (rng.normal(size=size) + 1j * rng.normal(size=size))
         state.branch = branch / np.linalg.norm(branch)
         state.check()
         for i in found:
@@ -133,7 +145,8 @@ def test_reordering_keeps_the_law_and_the_group_is_right(q, half, fixed):
             state.check()
             state._forget()
             state.check()
-        np.testing.assert_allclose(_law(state.rho, p.outputs, q), _law(plain, p.outputs, q), atol=1e-10)
+        outputs = [lift(v) for v in whole.outputs]
+        np.testing.assert_allclose(_law(state.rho, outputs, q), _law(plain, outputs, q), atol=1e-10)
 
 
 def _legal_orders(p):
@@ -158,10 +171,81 @@ def test_the_exact_search_equals_all_orders(q):
         assert order.optimal_width(p) == best
         found = order.search_order(p, tries=4)
         assert best <= found[0]
-        assert order.width_of(p, found[1], found[2]) <= found[0]
+        assert order.width_of(p, found[1]) <= found[0]
         assert order.lower_bound(p, parts=3, size=4) <= best
         widths.add(best)
     assert len(widths) > 1
+
+
+def _smallest_width(p) -> int:
+    """The smallest peak width over all orders and all measurements that keep the law, by a search over all states."""
+    p, q = order.pure(p), p.q
+    w = p.form
+    vectors = np.array(list(itertools.product(range(q), repeat=len(w))))[1:]
+    clash = p.axes @ w @ p.axes.T % q != 0
+
+    def without(group, v):
+        """The part of the group that commutes with v."""
+        return order._reduce(order._dot(order._kernel((group @ w @ v % q)[None], q), group, q), q)[0]
+
+    for limit in range(p.half + 1):
+        start = tuple(range(len(p.axes))), order._reduce(p.start, q)[0]
+        stack, seen = [start], set()
+        while stack:
+            left, group = stack.pop()
+            if not left:
+                return limit
+            after = []
+            for i in left:
+                if not any(clash[i, j] for j in left if j < i):
+                    after.append((tuple(j for j in left if j != i), without(group, p.axes[i])))
+            later = np.vstack([p.axes[list(left)], p.outputs])
+            for m in vectors[~(later @ w @ vectors.T % q).any(axis=0)]:
+                after.append((left, order._reduce(np.vstack([without(group, m), m]), q)[0]))
+            for state in after:
+                key = state[0], state[1].tobytes()
+                if p.half - len(state[1]) <= limit and key not in seen:
+                    seen.add(key)
+                    stack.append(state)
+    raise AssertionError
+
+
+@pytest.mark.parametrize("q,half,fixed,count", [(2, 2, 2, 30), (2, 3, 3, 20), (2, 2, 1, 20), (2, 1, 0, 8), (3, 2, 2, 8),
+                                                (5, 1, 1, 12)])
+def test_the_exact_search_equals_all_orders_and_all_measurements(q, half, fixed, count):
+    rng = np.random.default_rng(7 * q + half + fixed)
+    for k in range(count):
+        p = _random_problem(rng, q, half, rotations=2 + k % 4, outputs=1 + k % half, fixed=fixed)
+        if k % 2:
+            p.axes[:, half:] *= rng.random((len(p.axes), half)) < 0.3
+            p.axes[~p.axes.any(axis=1), 0] = 1
+        assert order.optimal_width(p) == _smallest_width(p)
+
+
+def test_a_measurement_that_replaces_a_stabilizer_saves_a_qudit():
+    # Two qubits in |0>, a T gate about X on each, and nothing reads them. The parity XX can be measured first,
+    # and then both T gates are about one axis.
+    form = _standard_form(3, 2)
+    axes = np.array([[1, 0, 0, 0, 0, 0], [0, 1, 0, 0, 0, 0]])
+    outputs = np.array([[1, 0, 0, 0, 0, 0]])
+    p = order.Rotations(2, form, axes, outputs, np.eye(6, dtype=np.int64)[3:])
+    assert order.optimal_width(p) == _smallest_width(p) == 0
+
+
+@pytest.mark.parametrize("q", [2, 3])
+def test_fewer_rotations_never_need_a_larger_width(q):
+    # The lower bound rests on this.
+    rng = np.random.default_rng(q)
+    smaller = 0
+    for k in range(60):
+        p = _random_problem(rng, q, 3, rotations=7, outputs=2, fixed=k % 4)
+        if k % 3:
+            p.axes[:, 3:] *= rng.random((7, 3)) < 0.3
+            p.axes[~p.axes.any(axis=1), 0] = 1
+        part = order.part_of(p, rng.choice(7, 3 + k % 4, replace=False).tolist())
+        assert order.optimal_width(part) <= order.optimal_width(p)
+        smaller += order.optimal_width(part) < order.optimal_width(p)
+    assert smaller
 
 
 def test_an_order_that_swaps_clashing_rotations_is_refused():
@@ -240,7 +324,7 @@ def test_the_reduction_equals_explicit_paulis(q):
         assert len(p.start) <= p.half
         assert order.width_of(p) <= order.width_of(p, early=False) <= p.half
         found = order.search_order(p, tries=2)
-        assert order.width_of(p, found[1], found[2]) <= found[0] <= order.width_of(p)
+        assert order.width_of(p, found[1]) <= found[0] <= order.width_of(p)
 
 
 def test_the_first_stabilizers_of_small_circuits():
@@ -252,7 +336,7 @@ def test_the_first_stabilizers_of_small_circuits():
                 circuit.add_gate(name, 0)
             circuit.add_gate("DETECTOR", expr="rec[-1]")
             p = order.rotations_of(circuit)
-            assert order.width_of(p) == order.optimal_width(p) == order.lower_bound(p) == start_width
+            assert order.width_of(p) == order.optimal_width(p) == order.lower_bound(p, parts=1) == start_width
 
 
 # The width of the circuit order and the best one. The best ones are also what Tsim 1.1.0 reports.
