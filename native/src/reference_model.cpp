@@ -20,9 +20,6 @@
 #include <string>
 #include <vector>
 
-#if (defined(__x86_64__) || defined(_M_X64)) && (defined(__GNUC__) || defined(__clang__))
-#define SDIM_MODEL_X86 1
-#endif
 #if defined(_MSC_VER) && !defined(__clang__)
 #define SDIM_MODEL_INLINE __forceinline
 #else
@@ -175,7 +172,7 @@ using Model = Outcome (*)(const U64*, I64, I64, const I64*, I64, U64*);
 Outcome model_base(const U64* rec, I64 n, I64 stride, const I64* rows, I64 k, U64* out) {
     return model(rec, n, stride, rows, k, out);
 }
-#if defined(SDIM_MODEL_X86)
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
 __attribute__((target("avx2")))
 Outcome model_avx2(const U64* rec, I64 n, I64 stride, const I64* rows, I64 k, U64* out) {
     return model(rec, n, stride, rows, k, out);
@@ -208,7 +205,7 @@ nb::object model_bits(ConstWords rec, ConstInts rows, ConstInts reference, const
     Isa kind = best_isa();
     if (!isa.empty() && (!isa_from_name(isa, kind) || !isa_supported(kind))) throw nb::value_error("unknown instruction set");
     Model call = model_base;
-#if defined(SDIM_MODEL_X86)
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
     if (kind == Isa::avx512) call = model_avx512;
     else if (kind == Isa::avx2) call = model_avx2;
 #endif

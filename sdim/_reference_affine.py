@@ -417,10 +417,11 @@ def _build_bits(plan, noise, rows: np.ndarray, ref0: np.ndarray) -> AffineRefere
         return AffineReference(2, n, np.zeros((n, kw), dtype=np.uint64), ref0)
     m = k + _SLACK_Q2
     mw = (m + 63) >> 6
-    # Elimination, the product's tables and its work, in words.
-    if k * m * (kw + mw) + 2048 * mw * mw + n * mw * 8 * mw > _MAX_STEPS or 2048 * mw * mw > _MAX_ENTRIES:
-        return None
     native = _backend._native()
+    # Elimination, the product's tables and its work, in words. The native elimination takes eight columns at once.
+    if (k * m * (kw + mw) // (8 if native is not None else 1) + 2048 * mw * mw + n * mw * 8 * mw > _MAX_STEPS
+            or 2048 * mw * mw > _MAX_ENTRIES):
+        return None
     for attempt in range(_MAX_TRIES):
         rec = _noiseless_shifts_packed(plan, noise, m, _SEED + attempt)
         if native is not None:
