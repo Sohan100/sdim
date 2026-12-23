@@ -985,6 +985,9 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
 
 ### Added
 
+- `from_stim` reads `HERALDED_ERASE` and `HERALDED_PAULI_CHANNEL_1` at q = 2, and `to_stim` writes them
+  back. The record and the error have their exact joint law in the simulators and in the error model,
+  where Stim's own error model takes the cases as independent.
 - Shepherd's `pymatching` decoder accepts the output of `sample_sparse` through
   `decode_shots_sparse(*rows)`. For qubit graphs that support batch matching the decoder works
   directly with event lists and packed bits. Predictions agree with dense input.

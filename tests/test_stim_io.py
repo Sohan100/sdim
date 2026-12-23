@@ -329,7 +329,6 @@ def test_coordinates_output_qubits_decisions_and_repeat():
 
 @pytest.mark.parametrize("text, words", [
     ("H 0\nM sweep[0]\n", "sweep"),
-    ("HERALDED_ERASE(0.1) 0\n", "heralded"),
     ("PAULI_EXPECTATION X0\n", "expectation"),
     ("IF rec[-1] {\nX 0\n}\n", "IF"),
     ("R 0 1 2\nE(0.1) X0\nELSE_CORRELATED_ERROR(0.1) X1 X2 Z0\nM 0\n", "chain"),
