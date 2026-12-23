@@ -29,6 +29,21 @@ PT="python -P -m pytest -q -p no:cacheprovider --import-mode=append"
   for f in test_dem_fast_paths test_dem_sampler_compiled test_dem_postselect test_dem_bit_packed test_frame_sampler test_program; do
     echo "sdim_${f}_nt4 $SRC 4 $PT tests/$f.py"
   done
+  # The files of the parts added in 2.1 that start threads, with the samplers' own worker threads.
+  # Leave tests that limit RLIMIT_AS out of this list, such as the memory tests of test_magic_xdem_wide_gauge.py.
+  # ThreadSanitizer's own allocator runs out of memory under such a limit, and the test fails without a race.
+  for f in test_event_sampler test_frame_forward test_frame_forward_program test_magic_blocks test_magic_odd_walk \
+           test_magic_output test_magic_postselect test_magic_sampler test_magic_sampler_options test_magic_xdem_q2 \
+           test_model_store test_output_pool test_wide test_xdem_native test_xdem_shots test_dem_fault_count \
+           test_dem_table_sampler test_dem_sampler_dtype test_gc_pause test_native; do
+    echo "sdim_${f}_new_nt4 $SRC 4 $PT tests/$f.py"
+  done
+  # The forward frame run, which only this switch turns on.
+  for f in test_frame_forward_program test_frame_cache_threads; do
+    echo "sdim_${f}_events_nt4 $SRC 4 env SDIM_FRAME_EVENTS=1 $PT tests/$f.py"
+  done
+  echo "stress_events_shared /tmp 4 env STRESS_SHARED=1 SDIM_FRAME_EVENTS=1 python -P $here/stress_cache.py 40 1234"
+  echo "fuzz_threads /tmp 4 python -P $here/fuzz_b11.py threads 100 1"
   STRESS_SCRIPT=${STRESS_SCRIPT:-$here/stress_cache.py}   # shared-Program and per-thread stress
   for s in 1234 7 99; do
     echo "stress_shared_$s /tmp 1 env STRESS_SHARED=1 python -P $STRESS_SCRIPT 40 $s"

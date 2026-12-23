@@ -1,0 +1,39 @@
+name: sanitize
+
+# sdim._native built with AddressSanitizer and UndefinedBehaviorSanitizer, the test files of the
+# native code and differential fuzzers (benchmarks/sanitize/ci.sh). It is not part of tests.yml,
+# whose jobs must all pass before publish.yml uploads, so a failure here shows on the commit and
+# blocks no release.
+on:
+  push:
+    branches: ["**"]
+    paths:
+      - "native/**"
+      - "benchmarks/sanitize/**"
+      - ".github/workflows/sanitize.yml"
+  workflow_dispatch:
+  schedule:
+    - cron: "43 3 * * 2"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sanitize-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  sanitize:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.13"
+      # build.sh installs these into the instrumented environment and builds the wheel with them.
+      - run: pip install uv==0.11.32 numpy==2.5.5 numba==0.68.1 scipy==1.18.1 sympy==1.14.0 cirq-core==1.8.0 pytest==9.2.0 stim==1.16.0 pymatching==2.4.0 scikit-build-core==1.2.1 nanobind==3.1.0
+      - run: pip freeze --exclude uv > "$RUNNER_TEMP/requirements.txt"
+      - run: SAN_REQ="$RUNNER_TEMP/requirements.txt" SAN_DIR="$RUNNER_TEMP/san" benchmarks/sanitize/ci.sh
