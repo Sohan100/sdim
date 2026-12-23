@@ -64,9 +64,12 @@ _CANDIDATES = 8         # distances tried per probe
 _MULTIPLES = 2          # p, 2p, ... tried where the rows at distance p differ in their parameters
 _DEPTH = 8              # loops inside loops
 _FRACTION = 8            # a loop must also leave out this part of the rows around it
-# Below this many rows the search does not run, since keeping a loop could not pay.
-_MIN_ROWS_NATIVE = 500
-_MIN_ROWS_PYTHON = 4000
+# Below this many rows nothing is searched, since keeping a loop could not pay.  A folded error model
+# takes the same time for any number of rounds: 0.14 to 0.5 ms in C++ (repetition d = 9, surface d = 3
+# and 5) and 3 to 27 ms as a Python prototype.  The model of 1,000 rows written out takes 0.2 to 0.4 ms
+# natively, and about 0.3 us a row without sdim._native.
+_MIN_ROWS_NATIVE = 1000
+_MIN_ROWS_PYTHON = 10000
 
 
 def _value_key(value, arrays: dict):
@@ -495,33 +498,35 @@ def _from_arrays(store) -> _Rows:
     return found
 
 
-def _from_tuples(blocks) -> _Rows | None:
+def _from_tuples(blocks) -> _Rows:
     """
-    The columns of calls given as (qudits, targets, gate id, kind, params, gate_data, gate name,
-    table name), or None for indices that do not fit in int64.
+    The rows of calls given as (qudits, targets, gate id, kind, params, gate_data, gate name, table
+    name).  The columns are made only for a candidate, and raise OverflowError or TypeError for
+    indices that do not fit in int64.
     """
-    made = {}
-    gates, heads, kinds, ends, qudits, targets = [], [], [], [], [], []
-    end = 0
-    for controls, block_targets, gate_id, kind, _, gate_data, gate_name, name in blocks:
-        n = len(controls) if kind & 1 else 1
-        qudits += controls if kind & 1 else [0] * n
-        targets += block_targets if kind & 2 else [0] * n
-        end += n
-        ends.append(end)
-        gates.append(gate_id)
-        kinds.append(kind)
-        heads.append(made.setdefault((id(gate_data), gate_name, name), len(made)))
-    try:
-        columns = [np.array(x, dtype=np.int64) for x in (gates, heads, kinds, ends, qudits, targets)]
-    except (OverflowError, TypeError):
-        return None
-    last = columns[4][columns[3] - 1]
-    sig = _signature(columns[0] | columns[1] << 32, last)
-    return _Rows(sig, lambda: (*columns, lambda row: (blocks[row][4], None), None, 0))
+    sig = np.fromiter((block[2] | ((block[0][-1] & 0x3FFFFF) << 40 if block[3] & 1 and block[0] else 0)
+                       for block in blocks), np.int64, len(blocks))
+
+    def columns():
+        made = {}
+        gates, heads, kinds, ends, qudits, targets = [], [], [], [], [], []
+        end = 0
+        for controls, block_targets, gate_id, kind, _, gate_data, gate_name, name in blocks:
+            n = len(controls) if kind & 1 else 1
+            qudits += controls if kind & 1 else [0] * n
+            targets += block_targets if kind & 2 else [0] * n
+            end += n
+            ends.append(end)
+            gates.append(gate_id)
+            kinds.append(kind)
+            heads.append(made.setdefault((id(gate_data), gate_name, name), len(made)))
+        exact = [np.array(x, dtype=np.int64) for x in (gates, heads, kinds, ends, qudits, targets)]
+        return (*exact, lambda row: (blocks[row][4], None), None, 0)
+
+    return _Rows(sig, columns)
 
 
-def _from_list(operations) -> _Rows | None:
+def _from_list(operations) -> _Rows:
     """The rows of a list of instructions, one each; qudit and target are None where the gate has none."""
     return _from_tuples([([op.qudit_index], None if op.target_index is None else [op.target_index], op.gate_id,
                           (op.qudit_index is not None) + 2 * (op.target_index is not None), op.params, op.gate_data,
@@ -539,6 +544,14 @@ def _search(rows: _Rows, min_saved: int) -> tuple:
                  for loop in rows.loops(lo, hi, min_saved))
 
 
+def _search_tuples(make, calls, min_saved: int) -> tuple:
+    """_search on rows made from tuples, () for indices that do not fit in int64."""
+    try:
+        return _search(make(calls), min_saved)
+    except (OverflowError, TypeError):
+        return ()
+
+
 def find_periods(circuit, min_saved: int = 8, min_rows: int | None = None) -> tuple:
     """
     The loops of a circuit written without loops.
@@ -547,8 +560,8 @@ def find_periods(circuit, min_saved: int = 8, min_rows: int | None = None) -> tu
         circuit (Circuit): The circuit, which is not changed.
         min_saved (int): The fewest rows a loop must leave out, length * (count - 1).  In a long
             circuit a loop must also leave out an eighth of the rows around it.
-        min_rows (int, optional): A circuit of fewer rows is not searched. Defaults to 500 with
-            sdim._native and 4,000 without it.
+        min_rows (int, optional): A circuit of fewer rows is not searched. Defaults to 1,000
+            with sdim._native and 10,000 without it.
 
     Returns:
         tuple: Periods in order of their start, not overlapping (see the module docstring for the
@@ -560,18 +573,18 @@ def find_periods(circuit, min_saved: int = 8, min_rows: int | None = None) -> tu
     if min_rows is None:
         min_rows = _MIN_ROWS_PYTHON if native is None else _MIN_ROWS_NATIVE
     if type(operations) is not _OperationStore:
-        rows = None if len(operations) < min_rows else _from_list(operations)
-        return () if rows is None else _search(rows, min_saved)
+        return () if len(operations) < min_rows else _search_tuples(_from_list, operations, min_saved)
     # The lock is held for the whole search: the exact columns are read from the store when needed.
     with operations:
         if operations.folded or (len(operations.rows) >> 5) + len(operations.pending) < min_rows:
             return ()
+        if native is None:
+            # The calls are read as they are: packing them would cost more than the search.
+            return _search_tuples(_from_tuples, operations._tuples(), min_saved)
         if operations.pending:
-            operations._pack()
+            operations._pack()          # appended before the extension was loaded
         if operations.odd:
-            rows = _from_tuples(operations._tuples())
-        elif native is not None and not native.periods_maybe(operations, min_saved, _OBSERVABLE, _RECORD_GATES):
+            return _search_tuples(_from_tuples, operations._tuples(), min_saved)
+        if not native.periods_maybe(operations, min_saved, _OBSERVABLE, _RECORD_GATES):
             return ()
-        else:
-            rows = _from_arrays(operations)
-        return () if rows is None else _search(rows, min_saved)
+        return _search(_from_arrays(operations), min_saved)

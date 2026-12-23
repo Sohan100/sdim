@@ -21,8 +21,6 @@ namespace {
 
 // The constants of sdim/_periods.py of the same names.
 constexpr std::int64_t kWindow = 8, kFraction = 8;
-// Distances measured in vain before an anchor gives up and answers "maybe".
-constexpr int kFailures = 64;
 
 // Whether two parameter values may be read alike.  It runs no Python code.
 bool value_may_equal(PyObject* a, PyObject* b, int depth) {
@@ -125,7 +123,6 @@ private:
 struct Anchor {
     std::int64_t row;
     std::int64_t next = 0;      // matches before this row lie in a stretch that was measured
-    int failures = 0;
     std::uint64_t key;
 };
 
@@ -144,7 +141,9 @@ bool stretch_may_loop(const Rows& rows, std::int64_t lo, std::int64_t hi, std::i
         anchors.push_back(anchor);
         filter[bit(anchor.key) >> 6] |= std::uint64_t{1} << (bit(anchor.key) & 63);
     }
-    std::int64_t budget = 8 * n + 4096;     // rows compared while stretches are measured
+    // Rows compared while stretches are measured.  Past it the answer is "maybe", which keeps the screen
+    // linear where many distances match for a while.
+    std::int64_t budget = 8 * n + 4096;
     for (std::int64_t j = lo + 1; j <= hi - window; ++j) {
         const std::uint64_t key = rows.key(j);
         const unsigned at = bit(key);
@@ -156,13 +155,21 @@ bool stretch_may_loop(const Rows& rows, std::int64_t lo, std::int64_t hi, std::i
             while (k < window && rows.may_equal(i + k, j + k)) ++k;
             if (k < window) continue;
             const std::int64_t d = j - i;
+            // A loop at distance d needs a run of `least` rows around the anchor, which then reaches
+            // half of that to one side.  Two rows of each side rule out nearly every other distance.
+            const std::int64_t least = (need + d - 1) / d * d, half = (least - 1) / 2;
+            const bool ahead = i + half + d < hi && rows.may_equal(i + half, i + half + d)
+                               && rows.may_equal(i + half / 2, i + half / 2 + d);
+            if (!ahead && !(i - half >= lo && rows.may_equal(i - half, i - half + d)
+                            && rows.may_equal(i - half / 2, i - half / 2 + d)))
+                continue;
             std::int64_t first = i, last = i + window;
             while (first > lo && rows.may_equal(first - 1, first - 1 + d)) --first;
             while (last + d < hi && rows.may_equal(last, last + d)) ++last;
             const std::int64_t run = last - first;
-            if (run >= d && run / d * d >= need) return true;
+            if (run >= least) return true;
             budget -= run;
-            if (budget < 0 || ++anchor.failures > kFailures) return true;
+            if (budget < 0) return true;
             if (run >= d) anchor.next = last + d - window + 1;
         }
     }

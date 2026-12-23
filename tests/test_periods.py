@@ -488,7 +488,7 @@ def test_an_observable_is_never_in_a_body():
 
 
 def test_small_circuits_are_not_searched():
-    for rows, found in ((400, False), (8000, True)):
+    for rows, found in ((900, False), (20000, True)):
         circuit = circuit_of([("H", (0,), {})] * rows, 1)
         assert bool(_periods.find_periods(circuit)) is found
 
@@ -537,3 +537,22 @@ def test_a_loop_at_the_end_is_found(tail):
     body = [("H", (50,), {}), ("CNOT", (50, 51), {}), ("X", (51,), {}), ("Z", (50,), {}), ("H", (51,), {})]
     periods = check(head + body * 11, 52, min_saved=40)
     assert saved(periods) >= 40
+
+
+def test_pending_calls_stay_pending():
+    """Without sdim._native the calls are a list until something needs arrays. The search does not."""
+    circuit = circuit_of([("H", (0,), {}), ("N1", (0,), {"prob": 0.25})] * 40, 1)
+    store = operations_of(circuit)
+    before = len(store.rows), len(store.pending)
+    assert saved(find_periods(circuit)) == 78
+    if _NATIVE_STORE[0] is None:
+        assert (len(store.rows), len(store.pending)) == before
+
+
+@pytest.mark.parametrize("index", [2 ** 70, -2 ** 70])
+def test_indices_beyond_int64(index):
+    circuit = Circuit(4, 2)
+    for _ in range(30):
+        circuit.add_gate("H", index)
+        circuit.add_gate("H", 1)
+    assert find_periods(circuit) == ()
