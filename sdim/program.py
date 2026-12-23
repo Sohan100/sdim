@@ -914,7 +914,7 @@ def _switched_on(name: str) -> bool:
 
 
 _ENCODED = {name: os.environ.encodekey(name) if hasattr(os.environ, "encodekey") else name
-            for name in ("SDIM_FRAME_CHAIN", "SDIM_FRAME_EVENTS")}
+            for name in ("SDIM_FRAME_CHAIN", "SDIM_FRAME_EVENTS", "SDIM_RECORD_FILLS")}
 
 
 def _chain():
@@ -939,6 +939,11 @@ def _frame_forward():
     if not _frame_events_on() or _chain() is not None:
         return None
     return _sdim_module("_frame_forward")
+
+
+def _record_fills():
+    """sdim._measurement_records when the records of a call need no reference shot (SDIM_RECORD_FILLS=1), else None."""
+    return _sdim_module("_measurement_records") if _switched_on("SDIM_RECORD_FILLS") else None
 
 
 def _frame_block_size(n_qudits: int, z_used: bool) -> int:
@@ -5075,7 +5080,7 @@ class Program:
             if "_" + name in state:
                 state[name] = state.pop("_" + name)
         for name in ("_pending_reference", "_frame_cache", "_frame_signature", "_dem_cache", "_point_cache",
-                     "_forward_plan"):
+                     "_forward_plan", "_record_plan"):
             state.pop(name, None)
         return state
 
@@ -5615,6 +5620,11 @@ class Program:
                                                                         bool(bit_packed))
             if method != "frame":
                 raise ValueError(f'method must be "frame", "tableau" or "phase_space", not {method!r}.')
+            if (type(shots) is int and 0 < shots <= _FEW_SHOTS and chunk_size is None and reference == "tableau"
+                    and (records := _record_fills()) is not None):
+                rows = records.few_records(self, shots, dtype, bool(bit_packed))
+                if rows is not None:
+                    return rows
             sampler = self._array_sampler(shots, chunk_size, dtype, detectors=False, bit_packed=bool(bit_packed),
                                           reference=reference)
             return sampler.take(sampler.shots)[0]
@@ -5910,9 +5920,14 @@ class Program:
             chunk_size = operator.index(chunk_size)
             if chunk_size < 1:
                 raise ValueError(f"chunk_size must be at least 1, not {chunk_size}.")
-        forward = _frame_forward() if engine == "tableau" and shots < _BEYOND_INT64 else None
-        if forward is not None:
-            sampler = self._forward_sampler(forward, shots, chunk_size, dtype, detectors, bit_packed)
+        ways = []
+        if engine == "tableau" and shots < _BEYOND_INT64:
+            if not detectors and (records := _record_fills()) is not None:
+                ways.append(lambda: records.record_sampler(self, shots, bit_packed))
+            if (forward := _frame_forward()) is not None:
+                ways.append(lambda: forward.frame_sampler(self, shots, detectors, bit_packed))
+        for make in ways:
+            sampler = self._forward_sampler(make, chunk_size, dtype, bit_packed)
             if sampler is not None:
                 return sampler
         # A cache from an earlier call, when nothing it was built from has changed (see _FrameCache):
@@ -6012,13 +6027,13 @@ class Program:
         sampler.chunk_size = chunk_size
         return sampler
 
-    def _forward_sampler(self, forward, shots, chunk_size, dtype, detectors: bool, bit_packed: bool):
-        """The sampler of a call that draws noise events (see sdim._frame_forward), or None to go on without them."""
+    def _forward_sampler(self, make, chunk_size, dtype, bit_packed: bool):
+        """The sampler of a call from make(), of sdim._frame_forward or sdim._measurement_records, or None if that is None."""
         dimension = self._tableau_size()[1]
         dtype = _sample_dtype(dtype, dimension)
         if bit_packed:
             _check_bit_packed(dimension)
-        made = forward.frame_sampler(self, shots, detectors, bit_packed)
+        made = make()
         if made is None:
             return None
         source, compute, widths = made
