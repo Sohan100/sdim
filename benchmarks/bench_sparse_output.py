@@ -35,6 +35,9 @@ sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "compar
 sys.path.append(os.path.join(sys.path[-1], "adapters"))
 
 SEED = 2026
+# Samplers draw whole blocks of shots and serve later calls from them, so one timed call shows either a draw or a copy.
+# Sparse calls are timed in batches of this many shots, which every block and tile size divides, and divided by the calls.
+BATCH = 4096
 
 
 def build_dem(d: int, p: float, q: int):
@@ -105,7 +108,13 @@ def measure(route: str, dem, shots: int, budget: float) -> dict:
         sampler.sample_sparse(1)
     row = {}
     if route in ("sparse", "events"):
-        (row["total"],) = timed(lambda: (_clock(lambda: sampler.sample_sparse(shots))[0],), budget)
+        calls = max(1, BATCH // shots)
+
+        def batch():
+            for _ in range(calls):
+                sampler.sample_sparse(shots)
+
+        (row["total"],) = timed(lambda: (_clock(batch)[0] / calls,), budget)
         sparse, obs = sampler.sample_sparse(shots)
         row["entries"] = len(sparse.value)
         del sparse, obs

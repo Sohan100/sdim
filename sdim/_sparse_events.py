@@ -28,6 +28,8 @@ from .dem import SparseDetectors, _no_sparse
 _MARKS_BYTES = (150, 100, 40)
 # A task draws dense tiles of at most this many bytes at once.
 _PIECE_BYTES = 1 << 21
+# The work for which marked tiles get one more thread.
+_MARKS_THREAD_NS = 1_000_000
 # Calls of at most this many shots take the dense rows of the stream's own `sample`, which draws them alone.
 _FEW_SHOTS = 32
 _NATIVE_TYPES = (np.uint8, np.uint16, np.uint32, np.int64)
@@ -132,6 +134,8 @@ class SparseEventStream:
         need = _MARKS_BYTES[0 if p.dimension == 2 else 1 if p.dimension <= 256 else 2]
         row = self.stream._stride * self.stream._dtype.itemsize
         self._marks = _backend._native() is not None and row >= need * events
+        # About the time to mark a tile: 1 us, and 120 ns for each event.
+        self._mark_ns = 1000 + 120 * events * p.shots
         # The tile whose rows are kept, and its rows.
         self._kept = (-1, None)
         # (tile, dtype, offsets, columns, values, observables) of the kept tile, for calls of the same dtype.
@@ -241,7 +245,10 @@ class SparseEventStream:
                 found[lo] = self._draw(tile, hi - lo, max(0, at - tile * size),
                                        min((hi - lo) * size, stop - tile * size))
 
-            stream._share(task, n, 0, None)
+            if self._marks and len(stream.plan.guide):
+                self._share_marks(task, n)
+            else:
+                stream._share(task, n, 0, None)
         parts = [part for lo in sorted(found) for part in found[lo]]
         if partial:
             tile = end - 1
@@ -251,6 +258,19 @@ class SparseEventStream:
             self._kept = (tile, (counts, cols, values, obs, offsets))
             parts.append(_slice(self._kept[1], max(0, at - tile * size), stop - tile * size))
         return parts
+
+    def _share_marks(self, task, n_tiles: int) -> None:
+        """
+        `EventStream._share` for tiles that are marked. Their cost follows the events and not the bytes of a row, and
+        a thread is worth starting only for about a millisecond of it.
+        """
+        from .dem import _run_tasks
+        from ._poisson_kernel import thread_count
+
+        threads = min(thread_count(), int(n_tiles * self._mark_ns / _MARKS_THREAD_NS))
+        parts = 1 if threads <= 1 else min(n_tiles, 8 * threads)
+        edges = [n_tiles * i // parts for i in range(parts + 1)]
+        _run_tasks(lambda i: task(edges[i], edges[i + 1]), parts, threads)
 
     def _kept_rows(self, shots: int):
         """sample_sparse for shots that are all in the kept tile, or None."""
