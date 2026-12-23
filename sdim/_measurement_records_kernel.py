@@ -19,6 +19,8 @@ _LANES = events.LANES
 _FILL_BLOCK = rules.FILL_BLOCK
 # Word 0 of the pairs of the domain D = 2, which circuits with T gates have too. A call never uses it for both.
 _STREAM = 4 + events.MAGIC_STREAM << 61
+# The entries that a kernel of the search writes at most in one call. Python handles signals between the calls.
+_AT_ONCE = 1 << 25
 # The shots that go through the records at a time.
 _RUN_SHOTS = 512
 
@@ -82,11 +84,12 @@ def _add_column(rows, p, factors, q):
 
 
 @_kernel(nogil=True)
-def _reduce(work, high, q, inverse, solved):
-    """Marks the rows of work whose first `high` entries are a combination of earlier rows, and reduces them."""
-    m = work.shape[0]
-    pivot = np.full(m, -1, dtype=np.int64)
-    for i in range(m):
+def _reduce(work, high, q, inverse, solved, pivot, begin, end):
+    """
+    Marks the rows begin .. end - 1 of work whose first `high` entries are a combination of earlier rows, and reduces them.
+    pivot has the column of each row before them, or -1.
+    """
+    for i in range(begin, end):
         for k in range(i):
             if pivot[k] >= 0:
                 c = work[i, pivot[k]]
@@ -183,6 +186,12 @@ class _Search:
         self.fresh[a] = None if gate == 15 else s
         self.added += 1
 
+    def back(self, gates: np.ndarray, begin: int, end: int, factors: np.ndarray) -> None:
+        """Takes the sums back through the gates end - 1 .. begin."""
+        step = _AT_ONCE // self.rows.shape[1] + 1
+        for last in range(end, begin, -step):
+            _transposed_gates(self.rows, gates, max(begin, last - step), last, factors, self.q)
+
     def pause(self) -> None:
         """What comes between a run of measurements and the gates before it."""
         self.fresh.clear()
@@ -223,7 +232,10 @@ class _Search:
             self.most_solving -= work
         work = np.ascontiguousarray(np.concatenate((self.rows[begin:, order].T, np.eye(m, dtype=np.int64)), axis=1))
         solved = np.zeros(m, dtype=np.bool_)
-        _reduce(work, high, self.q, self.q - 2, solved)
+        pivot = np.full(m, -1, dtype=np.int64)
+        step = max(1, _AT_ONCE // (m * (high + m) + 1))
+        for i in range(0, m, step):
+            _reduce(work, high, self.q, self.q - 2, solved, pivot, i, min(m, i + step))
         for i in np.flatnonzero(solved).tolist():
             for k in np.flatnonzero(work[i, high:]).tolist():
                 if k != i:
@@ -242,14 +254,14 @@ def record_relations(n: int, q: int, gates: np.ndarray, factors: np.ndarray, mos
         at = int(measured[record])
         if at + 1 < end:
             search.pause()
-            _transposed_gates(search.rows, gates, at + 1, end, factors, q)
+            search.back(gates, at + 1, end, factors)
         search.measure(int(gates[at, 0]), int(gates[at, 1]), record)
         if search.size > most:
             return None
         end = at
     if end:
         search.pause()
-    _transposed_gates(search.rows, gates, 0, end, factors, q)
+    search.back(gates, 0, end, factors)
     # The X parts start at 0, and the Z parts with fills.
     search.rows[:n] = 0
     search.settle()

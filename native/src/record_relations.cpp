@@ -24,6 +24,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <chrono>
 #include <cstdint>
 #include <memory>
 #include <numeric>
@@ -60,6 +61,32 @@ struct Hash {
         a ^= key.a;
         b ^= key.b;
     }
+};
+
+// A search can take seconds, and Python runs no signal handler before it returns. So the search says how many units it
+// goes through, and about every tenth of a second it lets Python handle the signals that came. Raised says that a handler
+// raised, with the error of Python set.
+struct Raised {};
+class Signals {
+public:
+    void work(size_t units) {
+        done_ += units;
+        if (done_ >= kUnits) look();
+    }
+
+private:
+    using Clock = std::chrono::steady_clock;
+    static constexpr size_t kUnits = size_t{1} << 22;       // a few milliseconds
+    void look() {
+        done_ = 0;
+        const auto now = Clock::now();
+        if (now - last_ < std::chrono::milliseconds(100)) return;
+        last_ = now;
+        nb::gil_scoped_acquire locked;
+        if (PyErr_CheckSignals() < 0) throw Raised{};
+    }
+    size_t done_ = 0;
+    Clock::time_point last_ = Clock::now();
 };
 
 int64_t inverse(int64_t a, int64_t q) {
@@ -113,13 +140,7 @@ public:
                 to[i] = std::min(sum, sum + q);
             }
         } else {
-            // With b = floor(2^32 c / q), c x - floor(b x / 2^32) q is c x mod q or q more, and below 2^32.
-            const uint32_t f = static_cast<uint32_t>(c), b = static_cast<uint32_t>((static_cast<uint64_t>(c) << 32) / q);
-            for (size_t i = 0; i < units; ++i) {
-                const uint32_t x = from[i], over = static_cast<uint32_t>(static_cast<uint64_t>(b) * x >> 32);
-                const uint32_t product = f * x - over * q, sum = to[i] + std::min(product, product - q);
-                to[i] = std::min(sum, sum - q);
-            }
+            add_times(to, from, units, c);
         }
     }
     void scale(Unit* row, size_t units, int64_t c) const {
@@ -135,6 +156,18 @@ public:
     }
 
 private:
+    // Apart from the short loops of add(), which are in many places.
+    NB_NOINLINE void add_times(Unit* to, const Unit* from, size_t units, int64_t c) const {
+        const uint32_t q = q_;
+        // With b = floor(2^32 c / q), c x - floor(b x / 2^32) q is c x mod q or q more, and below 2^32.
+        const uint32_t f = static_cast<uint32_t>(c), b = static_cast<uint32_t>((static_cast<uint64_t>(c) << 32) / q);
+        for (size_t i = 0; i < units; ++i) {
+            const uint32_t x = from[i], over = static_cast<uint32_t>(static_cast<uint64_t>(b) * x >> 32);
+            const uint32_t product = f * x - over * q, sum = to[i] + std::min(product, product - q);
+            to[i] = std::min(sum, sum - q);
+        }
+    }
+
     uint32_t q_;
 };
 
@@ -368,6 +401,7 @@ private:
             if (sums_[hit_[i].first].lead < sums_[hit_[at].first].lead) at = i;
         }
         const auto [p, v] = hit_[at];
+        signals_.work(hit_.size() * std::max(sums_[p].row.size(), sums_[p].terms.size()));
         const int64_t back = q_ == 2 ? 1 : inverse(v, q_);
         mask_.assign(units_, 0);
         uint64_t others = 0;
@@ -401,6 +435,7 @@ private:
                 reached += Ring::get(row(k), p) != 0;
             }
         }
+        signals_.work(reached * units_ + n_);
         if constexpr (kBits) {
             if (others) count_.assign(2 * units_, 0);
             uint64_t* count = count_.data();
@@ -576,6 +611,7 @@ private:
     }
 
     void gate(int64_t code, int64_t a_, int64_t b_, const int64_t* factors) {
+        signals_.work(units_);
         const size_t a = static_cast<size_t>(a_), b = static_cast<size_t>(b_), za = n_ + a, zb = n_ + b;
         const int64_t less = q_ - 1, half = (q_ + 1) / 2;
         Unit* f = phase_.data();
@@ -677,6 +713,7 @@ private:
     // Finishes the sums that nothing reaches, and those that the same parts reach as an earlier sum.
     void settle() {
         added_ = 0;
+        signals_.work(4 * n_ * units_);
         clean();
         hash_.assign(slots(), {});
         for (size_t r = 0; r < 2 * n_; ++r) {
@@ -769,6 +806,7 @@ private:
         std::vector<size_t> solved;
         for (size_t i = 0; i < m; ++i) {
             Unit* own = work.data() + i * width;
+            signals_.work(pivots.size() * width);
             Ring::set(own + left, i, 1);
             for (const auto& [k, column] : pivots) {
                 const int64_t v = Ring::get(own, column);
@@ -812,6 +850,7 @@ private:
         for (const size_t i : solved) finish(order[i]);
     }
 
+    Signals signals_;
     size_t n_;
     int64_t q_, records_ = 0, seen_ = 0;        // the records, and those that the search has come to
     Ring ring_;
@@ -864,7 +903,7 @@ nb::object record_relations(int64_t n, int64_t q, I64 gates, I64 factors, int64_
     if (!good) throw nb::value_error("record_relations: the arguments are not valid");
     std::vector<int64_t> ends{0}, rows, coefs, constants;
     bool found = false;
-    {
+    try {
         nb::gil_scoped_release unlocked;
         const auto search = [&]<class Ring>(std::type_identity<Ring>) {
             Search<Ring> s(n, q, static_cast<size_t>(most_terms), static_cast<size_t>(most_solving));
@@ -895,6 +934,8 @@ nb::object record_relations(int64_t n, int64_t q, I64 gates, I64 factors, int64_
         } else {
             search(std::type_identity<Values>{});
         }
+    } catch (const Raised&) {
+        throw nb::python_error();
     }
     if (!found) return nb::none();
     return nb::make_tuple(as_array(ends), as_array(rows), as_array(coefs), as_array(constants));

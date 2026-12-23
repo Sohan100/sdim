@@ -5,6 +5,7 @@ import copy
 import math
 import pickle
 import random
+import signal
 from itertools import product
 
 import numpy as np
@@ -305,16 +306,11 @@ def test_wrong_relations_are_refused(wrong):
     assert made.widths() == (1, 0)
 
 
-@pytest.mark.parametrize("q", (2, 3))
-@pytest.mark.parametrize("gates, measured", ((("H", "P", "CNOT"), 0.0), (("H", "P", "CNOT"), 0.5), (("X", "CNOT"), 0.02)))
-def test_dense_circuits(q, gates, measured):
-    """
-    Random gates, a measurement of every qudit, and then `gates` with some measurements on the way. The sums of the search
-    get long, and the one in C++ keeps them as rows.
-    """
-    n, rng = 130, random.Random(6)
+def dense_circuit(q, n, *parts, seed=6):
+    """For each part, 12 n random gates of its kinds with measurements between them, and then a measurement of every qudit."""
+    rng = random.Random(seed)
     circuit = Circuit(n, q)
-    for kinds, chance in ((("H", "P", "CNOT"), 0.0), (gates, measured)):
+    for kinds, chance in parts:
         for _ in range(12 * n):
             a, b = rng.sample(range(n), 2)
             gate = rng.choice(kinds)
@@ -322,6 +318,18 @@ def test_dense_circuits(q, gates, measured):
             if rng.random() < chance:
                 circuit.add_gate(rng.choice(("M", "M_X", "RESET")), b)
         circuit.add_gates("M", list(range(n)))
+    return circuit
+
+
+MIXING, ADDING = ("H", "P", "CNOT"), ("X", "CNOT")
+
+
+@pytest.mark.parametrize("q", (2, 3))
+@pytest.mark.parametrize("gates, measured", ((MIXING, 0.0), (MIXING, 0.5), (ADDING, 0.02)))
+def test_dense_circuits(q, gates, measured):
+    """The sums of the search get long, and the one in C++ keeps them as rows."""
+    n = 130
+    circuit = dense_circuit(q, n, (MIXING, 0.0), (gates, measured))
     plan = records.plan_of([circuit], n, q)
     ends, rows, factors, constants = plan.relations
     # The tableau has the same random outcomes, and the same constants.
@@ -389,6 +397,53 @@ def test_the_limit_on_terms_is_exact(q, monkeypatch):
                     assert [found is not None for found in searches(circuit, q)] == [spare >= 0] * (1 + NATIVE)
         monkeypatch.setattr(records, "_MOST_TERMS", usual)
     assert len(searches(long, q)[0][1]) > 90 ** 2 // 2 > len(searches(helped, q)[0][1])
+
+
+@pytest.mark.skipif(not NATIVE, reason="there is one search only")
+@pytest.mark.parametrize("q", (2, 3, 5, LARGE))
+def test_both_searches_leave_out_the_same_circuits(q, monkeypatch):
+    left = []
+    for seed in range(12):
+        n = (20, 40, 80)[seed % 3]
+        circuit = dense_circuit(q, n, (MIXING, 0.0), ((MIXING, ADDING)[seed % 2], (0.0, 0.02, 0.1, 0.5)[seed % 4]), seed=seed)
+        for most in (100, 500, 1000, 2000, 4000, 8000):
+            monkeypatch.setattr(records, "_MOST_TERMS", (most, 0))
+            one, other = searches(circuit, q)
+            assert (one is None) == (other is None), (seed, most)
+            left.append(one is None)
+    assert 10 < sum(left) < len(left) - 10
+
+
+@pytest.mark.skipif(not NATIVE or not hasattr(signal, "setitimer"), reason="needs the search in C++ and a timer")
+def test_signals_are_handled_during_the_search():
+    n = 600
+    circuit = dense_circuit(LARGE, n, (MIXING, 0.0), (MIXING, 0.0))
+    calls = []
+
+    def count(*_):
+        calls.append(None)
+
+    def stop(*_):
+        raise KeyboardInterrupt
+
+    program = Program(circuit)
+    before = signal.signal(signal.SIGALRM, stop)
+    try:
+        signal.setitimer(signal.ITIMER_REAL, 0.15)
+        with pytest.raises(KeyboardInterrupt):
+            program.sample_measurements(1)
+        # Signals that wait for the end of the search would make one call.
+        signal.signal(signal.SIGALRM, count)
+        signal.setitimer(signal.ITIMER_REAL, 0.05, 0.05)
+        plan = records.plan_of([circuit], n, LARGE)
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, before)
+    assert len(calls) > 1
+    seeded(3)
+    rows = program.sample_measurements(2)
+    seeded(3)
+    assert plan is not None and (Program(circuit).sample_measurements(2) == rows).all()
 
 
 def test_relations_are_short_in_a_memory():
