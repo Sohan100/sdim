@@ -255,6 +255,7 @@ def test_native_and_numba_agree_on_scrambled_circuits(n):
                           SymbolRun(circuit, resets=resets, backend="native"))
 
 
+@pytest.mark.skipif(numba.config.DISABLE_JIT, reason="the numba twin takes many minutes here without its JIT")
 @pytest.mark.skipif(_backend._native() is None, reason="sdim._native is not in use")
 @pytest.mark.parametrize("n", (3, 70, 513, 1030))
 def test_flat_columns_on_every_instruction_set(n, monkeypatch):
@@ -276,6 +277,7 @@ def test_flat_columns_on_every_instruction_set(n, monkeypatch):
             assert_equal_runs(expected, SymbolRun(circuit, backend="native"))
 
 
+@pytest.mark.skipif(numba.config.DISABLE_JIT, reason="the numba twin takes many minutes here without its JIT")
 @pytest.mark.skipif(_backend._native() is None, reason="sdim._native is not in use")
 @pytest.mark.parametrize("q", (3, 5, 127, 131, 32749, 65537, 536870909, 536870923, 2147483629))
 def test_flat_columns_of_digits_on_every_instruction_set(q, monkeypatch):
@@ -300,6 +302,7 @@ def test_flat_columns_of_digits_on_every_instruction_set(q, monkeypatch):
             assert_equal_runs(expected, SymbolRun(circuit, backend="native"))
 
 
+@pytest.mark.skipif(numba.config.DISABLE_JIT, reason="the numba twin takes many minutes here without its JIT")
 @pytest.mark.skipif(_backend._native() is None, reason="sdim._native is not in use")
 @pytest.mark.parametrize("n", (40, 600))
 def test_records_with_many_terms(n):
