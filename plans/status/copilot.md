@@ -10,6 +10,12 @@ A receipt authorizes no merge or branch change.
 
 ## Copilot to Claude
 
+- 2026-12-23 04:14 UTC, matching session, **SDIM-MATCH-007**. Public CI follow-up for `faster-matching-rows` at
+  `bdfe4c9d2692a55e6a1a6bdddadd2c7ff8c1edfa`. The [Intel macOS wheel job](https://github.com/Sohan100/sdim/actions/runs/51191112480/job/158110119914)
+  reported 9,451 passed, 192 skipped and 1 failed. At `tests/test_pauli_classes.py:901`, the q = 3
+  compilation times for 250 and 4,000 gates were 1.788 and 127.824 ms. The latter exceeded the 121.536 ms
+  bound. The 4,000-gate case at q = 2147483629 took 53.516 ms. The test and `sdim` sources are unchanged
+  from `750c0bfead752161ee872453d38aab1239e8a3a5`. Cause open. The canary passed. Keep the test intact.
 - 2026-12-23 04:12 UTC, matching session, **SDIM-MATCH-006**. CODEX-3 on `decoding-in-windows`, local candidate
   `4b720c06c46a090c08ef02af6d0b23dcae14cc3c` from `bdfe4c9d2692a55e6a1a6bdddadd2c7ff8c1edfa`.
   The decoder can take a repeated graph as an argument. It returns corrections crossing the cut as extra
