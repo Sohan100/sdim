@@ -232,7 +232,7 @@ def test_the_slow_logarithm_agrees():
 
 def _some_probabilities():
     rng = np.random.default_rng(2)
-    yield from (0.0, 5e-324, 2.0 ** -1022, 2.0 ** -129, 2.0 ** -128, 2.0 ** -127, 0.5, 0.75, 1.0 - 2.0 ** -53)
+    yield from (0.0, 5e-324, 2.0 ** -1022, 1e-15, 2.0 ** -129, 2.0 ** -128, 2.0 ** -127, 0.5, 0.75, 1.0 - 2.0 ** -53)
     for e in range(1, 200):     # the edges of the binades, where the series and its length change
         yield from (2.0 ** -e, math.nextafter(2.0 ** -e, 0.0), math.nextafter(2.0 ** -e, 1.0))
     for r in range(64, 129):    # 1 - p = 64 / r and its neighbours, where the table of logarithms changes
@@ -247,19 +247,38 @@ def test_the_native_rates_are_the_python_rates():
     native = _backend._native()
     if native is None:
         pytest.skip("needs sdim._native")
-    primes = [2, 3, 5, 7, 65537, 2147483629]
-    settled = total = 0
-    for i, p in enumerate(_some_probabilities()):
-        rate = rates.subgroup_rate(p)
-        q = primes[i % 6]
-        made = native.poisson_rate(p, q)
-        if made is not None:
-            assert made == (*_poisson_build._limbs(rate), *_poisson_build._limbs(rate * (q - 1) // q)), (p, q)
-        settled += made is not None
-        total += 1
-    assert settled > 0.99 * total
-    for p in (1.0, -1e-9, 1.5, math.inf, math.nan):
-        assert native.poisson_rate(p, 2) is None
+    values = list(_some_probabilities())
+    limbs, settled = native.poisson_rates(np.array(values))
+    assert settled.mean() > 0.99
+    for p, words, sure in zip(values, limbs.tolist(), settled.tolist()):
+        assert not sure or tuple(words) == _poisson_build._limbs(rates.subgroup_rate(p)), p
+    assert not native.poisson_rates(np.array([1.0, -1e-9, 1.5, math.inf, math.nan]))[1].any()
+
+
+@pytest.mark.parametrize("q", [2, 3, 5, 7, 65537, 2147483629])
+def test_the_native_plan_has_the_python_rates(q):
+    if _backend._native() is None:
+        pytest.skip("needs sdim._native")
+    rng = np.random.default_rng(q)
+    for p in (2.0 ** -rng.uniform(0, 130, 200)).tolist() + [5e-324, 1.0 - 2.0 ** -53]:
+        for generators in ([{0: 1}], [{0: 1}, {1: 1}]):
+            dem = DetectorErrorModel(q, 2, 0, [ErrorMechanism(p, generators)])
+            made = _poisson_build._native_plan(dem.mechanisms, q, 2, 1024)
+            rate = rates.subgroup_rate(p)
+            rate = rate * (q - 1) // q if len(generators) == 1 else rate
+            assert [tuple(m) for m in made.mean.tolist()] == ([_poisson_build._limbs(rate)] if rate else [])
+
+
+def test_the_rates_of_a_list():
+    values = list(_some_probabilities())[:900] + [0.25, 1.0, 0.25]
+    expected = [rates.subgroup_rate(p) for p in values]
+    assert rates.subgroup_rates(values) == expected
+    with _backend._without_native():
+        assert rates.subgroup_rates(np.array(values)) == expected
+    assert rates.subgroup_rates([]) == []
+    for bad in (-1e-9, 1.0000001, math.nan):
+        with pytest.raises(ValueError):
+            rates.subgroup_rates([0.1, bad])
 
 
 def test_class_keys_give_the_rates_of_the_split():

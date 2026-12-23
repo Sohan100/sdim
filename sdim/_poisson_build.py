@@ -21,7 +21,7 @@ from . import _backend
 from . import _poisson_plan as rules
 from ._lazy_jit import _kernel, njit
 from ._poisson_rates import (FIXED, LINE, ONCE, RATE_BITS, SPAN, event_sources, once_rate, subgroup_rate,
-                             table_choices, table_rates)
+                             subgroup_rates, table_choices, table_rates)
 from ._poisson_tables import CountTable, choice_table, count_table
 from ._primes import isprime
 
@@ -436,7 +436,7 @@ def _recipes(dem, mech_prob, rank, table_of, tables, coord_ptr, coord, q: int) -
         span = int(rank.max()) + 1
         pairs, which = np.unique(which.reshape(-1) * span + rank[plain], return_inverse=True)
         recipe[plain] = which.reshape(-1)
-        known = [subgroup_rate(p) for p in probabilities.tolist()]
+        known = subgroup_rates(probabilities)
         for pair in pairs.tolist():
             rate, r = known[pair // span], pair % span
             if rate is None:
@@ -535,7 +535,7 @@ def _qubit_sources(mech_prob, n_gens, sizes, tgt, val, width: int) -> _Sources:
     origin, rank, ptr = np.empty(n, dtype=np.int64), np.empty(n, dtype=np.int64), np.zeros(n + 1, dtype=np.int64)
     entry = np.empty(len(tgt), dtype=_mask_type(width))
     probabilities, which = np.unique(mech_prob, return_inverse=True)
-    rates = [subgroup_rate(p) for p in probabilities.tolist()]
+    rates = subgroup_rates(probabilities)
     # A rate of 0 gives no source. Half of a rate of 1 is 0.
     least = np.array([1 if r is None or r > 1 else 2 if r else MASK_BITS + 1 for r in rates], dtype=np.int64)[which]
     ns = _qubit_mechanisms(n_gens, sizes, tgt, val, least, width, origin, rank, ptr, entry)

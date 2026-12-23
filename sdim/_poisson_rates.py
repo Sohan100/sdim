@@ -15,7 +15,9 @@ from __future__ import annotations
 from fractions import Fraction
 from typing import NamedTuple
 
-from . import _class_math
+import numpy as np
+
+from . import _backend, _class_math
 from ._primes import isprime
 
 # Rates are integers in units of 2**-RATE_BITS.
@@ -112,6 +114,31 @@ def subgroup_rate(pi) -> int | None:
         return None
     n, d = pi.as_integer_ratio()
     return neg_log_ratio(d - n, d)
+
+
+def subgroup_rates(probabilities) -> list:
+    """
+    `subgroup_rate` of each probability, by the native code where there is one.
+
+    Args:
+        probabilities (list or numpy.ndarray): The probabilities.
+
+    Returns:
+        list: The rate of each, an int, or None for probability 1.
+
+    Raises:
+        ValueError: If one is not in [0, 1].
+    """
+    values = np.ascontiguousarray(probabilities, dtype=np.float64).reshape(-1)
+    native = _backend._native()
+    if native is None:
+        known = {p: subgroup_rate(p) for p in set(values.tolist())}
+        return [known[p] for p in values.tolist()]
+    limbs, settled = native.poisson_rates(values)
+    rates = [low | middle << 64 | high << 128 for low, middle, high in limbs.tolist()]
+    for i in np.flatnonzero(settled == 0).tolist():
+        rates[i] = subgroup_rate(values[i])
+    return rates
 
 
 def qubit_channel_rates(probabilities: list) -> list | None:
