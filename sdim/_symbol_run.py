@@ -25,7 +25,7 @@ from ._phase_space import _draw_ints, _fill_step, _seed_block
 from ._primes import isprime
 from .gatedata import feedback_label
 
-_M, _M_X, _RESET, _FEEDBACK = 14, 15, 16, 33
+_M, _M_X, _RESET, _N1, _N2, _FEEDBACK = 14, 15, 16, 17, 18, 33
 # Shots per block, which shares its generators.
 BLOCK = 512
 _WORDS = BLOCK // 64
@@ -373,6 +373,36 @@ def _shots(q, seed, first, last, symbols, constant, start, symbol, coef, out, pa
                 out[s - first, r] = total[s - block * BLOCK]
 
 
+def circuit_arrays(circuit, *, noise: bool = True) -> tuple:
+    """
+    (ends, gates, qudits, targets, first, second) of a circuit as int64 arrays, for SymbolRun.  Row i has the
+    operations ends[i - 1] .. ends[i].  The target of a FEEDBACK is its record, counted from the start.  first and
+    second are the scalar of a MUL and its inverse, or the exponents of X and Z of a FEEDBACK.
+
+    With noise=False, N1 and N2 count as I.  Otherwise they are refused, as other gates that do not fit.
+    """
+    q = int(circuit.dimension)
+    ends, gates, qudits, targets, params = _operations(circuit)
+    _check_gates(gates, circuit, noise)
+    sizes = np.diff(ends, prepend=np.int64(0))
+    first, second = np.zeros(len(gates), dtype=np.int64), np.zeros(len(gates), dtype=np.int64)
+    for row in np.flatnonzero(gates == _MUL):
+        first[row] = mul_scalar(params(int(row)), q)
+        second[row] = pow(int(first[row]), -1, q)
+    rows = np.flatnonzero(gates == _FEEDBACK)
+    if len(rows):
+        targets = targets.copy()
+        before = np.cumsum(np.where((gates == _M) | (gates == _M_X), sizes, 0))
+        for row in rows:
+            record = int(params(int(row))["rec"])
+            targets[ends[row] - sizes[row]:ends[row]] = record + (before[row] if record < 0 else 0)
+            first[row], second[row] = (v % q for v in feedback_label(params(int(row))["pauli"], q))
+    if noise:
+        return ends, gates, qudits, targets, first, second
+    left = np.where((gates == _N1) | (gates == _N2), 0, gates)
+    return ends, left, qudits, targets, first, second
+
+
 class SymbolRun:
     """
     The records of a noiseless Clifford circuit as affine forms (see the module docstring).
@@ -404,22 +434,21 @@ class SymbolRun:
             raise ValueError(f"A run with symbols needs a prime dimension below 2**31, not {q}.")
         self.num_qudits, self.dimension = n, q
         self._backend = backend
-        ends, gates, qudits, targets, params = _operations(circuit)
-        _check_gates(gates, circuit)
+        self._fill(circuit_arrays(circuit), circuit.gate_data, resets)
+
+    @classmethod
+    def _of_arrays(cls, num_qudits, dimension, arrays, gate_data, *, resets=True, backend="auto"):
+        """The run of a circuit that is given as the arrays of `circuit_arrays`."""
+        made = object.__new__(cls)
+        made.num_qudits, made.dimension, made._backend = num_qudits, dimension, backend
+        made._fill(arrays, gate_data, resets)
+        return made
+
+    def _fill(self, fields, gate_data, resets):
+        n, q, backend = self.num_qudits, self.dimension, self._backend
+        ends, gates, qudits, targets, first, second = fields
         sizes = np.diff(ends, prepend=np.int64(0))
-        first, second = np.zeros(len(gates), dtype=np.int64), np.zeros(len(gates), dtype=np.int64)
-        for row in np.flatnonzero(gates == _MUL):
-            first[row] = mul_scalar(params(int(row)), q)
-            second[row] = pow(int(first[row]), -1, q)
-        rows = np.flatnonzero(gates == _FEEDBACK)
-        if len(rows):
-            targets = targets.copy()
-            before = np.cumsum(np.where((gates == _M) | (gates == _M_X), sizes, 0))
-            for row in rows:
-                record = int(params(int(row))["rec"])
-                targets[ends[row] - sizes[row]:ends[row]] = record + (before[row] if record < 0 else 0)
-                first[row], second[row] = (v % q for v in feedback_label(params(int(row))["pauli"], q))
-        arrays = (ends, gates, qudits, targets, first, second, n, q)
+        arrays = (*fields, n, q)
         module = _backend._choose(backend)
         if module is not None:
             native = [np.ascontiguousarray(a, dtype=np.int64) for a in arrays[:6]]
@@ -437,7 +466,7 @@ class SymbolRun:
             row = int(np.searchsorted(ends, where, side="right"))
             pair = f" and {int(targets[where])}" if 9 <= gates[row] <= 13 else ""
             text = _ERRORS[error].format(a=int(qudits[where]), b=pair, n=n)
-            raise ValueError(f"Operation {where} ({circuit.gate_data.get_gate_name(int(gates[row]))}) {text}.")
+            raise ValueError(f"Operation {where} ({gate_data.get_gate_name(int(gates[row]))}) {text}.")
         self.constant, self.start, self.symbol, self.coef, self.random = result
         for array in result:
             array.flags.writeable = False
@@ -484,10 +513,12 @@ class SymbolRun:
         return out
 
 
-def _check_gates(gates, circuit):
+def _check_gates(gates, circuit, noise):
     allowed = np.zeros(_GATE_IDS, dtype=bool)
     allowed[1:_RESET + 1] = True
     allowed[[*_SKIPPED, _MUL, _FEEDBACK]] = True
+    if not noise:
+        allowed[[_N1, _N2]] = True
     known = (gates >= 0) & (gates < _GATE_IDS)
     bad = ~(known & allowed[np.where(known, gates, 0)])
     if bad.any():
