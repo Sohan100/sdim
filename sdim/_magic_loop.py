@@ -76,12 +76,13 @@ def _cached(cache: dict, key, compute):
     return found
 
 
-class _ShotDetails(dict):
-    """An entry of `CliffordCorrection.details`, with what only `arrays` reads kept off its keys: `extra`."""
-
-    def __init__(self, items, extra):
-        super().__init__(items)
-        self.extra = extra
+class _Details(list):
+    """
+    `CliffordCorrection.details`, with what only `arrays` reads: the number of detectors, and for "r2b" per shot
+    the exponents of the late axes.
+    """
+    num_detectors = 0
+    exponents: dict = {}
 
 
 class CliffordCorrection(NamedTuple):
@@ -128,8 +129,8 @@ class CliffordCorrection(NamedTuple):
         d = int(dimension)
         if self.rule == "r2b":
             late, tau = [], []
-            for dt in self.details:
-                late.append({g: -e % 4 if d == 2 else e for g, e in dt.extra.items()} if dt else {})
+            for s, dt in enumerate(self.details):
+                late.append({g: -e % 4 if d == 2 else e for g, e in self.details.exponents[s].items()} if dt else {})
                 tau.append(dt["late"] if dt else {})
             return CorrectionArrays(self.rule, None, None, None, None, None, _csr(late), _csr(tau),
                                     self.applied, self.predictions)
@@ -140,7 +141,9 @@ class CliffordCorrection(NamedTuple):
                 axes.append((dt["axes"][k] if dt else None) or {})
                 pivots.append((dt["weights"][k] if dt else None) or {})
             if dt:
-                y[s] = dt.extra
+                # The diagonal of Gamma on the readouts of the observables.
+                n_det, gamma = self.details.num_detectors, dt["gamma"]
+                y[s] = [gamma.get(n_det + k, {}).get(n_det + k, 0) for k in range(no)]
         return CorrectionArrays(self.rule, _csr(axes), _csr(pivots), y, -self.predictions % d, self.lossy,
                                 None, None, None, None)
 
@@ -289,7 +292,8 @@ class CliffordCorrector:
         lossy = np.zeros((shots, no), dtype=bool)
         outside = base.outside.copy()
         applied = np.zeros(shots, dtype=bool)
-        details = [None] * shots
+        details = _Details([None] * shots)
+        exponents: dict = {}
         hyp_rot = _shot_any(hypothesis, self._rotates)
         for shot in np.flatnonzero(hyp_rot).tolist():
             data = self.data()
@@ -300,15 +304,14 @@ class CliffordCorrector:
                 predictions[shot] = [(-corr.K.frame.get(data.n_det + k, 0)) % self.dimension for k in range(no)]
                 lossy[shot] = corr.lossy
                 applied[shot] = bool(corr.K.gamma)
-                y = [corr.K.gamma.get(data.n_det + k, {}).get(data.n_det + k, 0) for k in range(no)]
-                details[shot] = _ShotDetails(
-                    {"gamma": corr.K.gamma, "frame": corr.K.frame, "pivots": corr.pivots,
-                     "weights": corr.weights, "axes": corr.axes, "phase": corr.phase}, y)
+                details[shot] = {"gamma": corr.K.gamma, "frame": corr.K.frame, "pivots": corr.pivots,
+                                 "weights": corr.weights, "axes": corr.axes, "phase": corr.phase}
             else:
                 corr = r2b(data, hyp, s, self._late)
                 predictions[shot] = corr.prediction
                 applied[shot] = corr.applied
-                details[shot] = _ShotDetails({"late": corr.late}, corr.exponent)
+                details[shot] = {"late": corr.late}
+                exponents[shot] = corr.exponent
                 T = dict(hyp.T)
                 if corr.applied:
                     for g, t in corr.late.items():
@@ -318,6 +321,9 @@ class CliffordCorrector:
                     for k in row:
                         lossy[shot, k] = True
                 outside[shot] = g.outside
+        details.exponents = exponents
+        if hyp_rot.any():
+            details.num_detectors = self.data().n_det
         return CliffordCorrection(self.rule, predictions, lossy, outside, applied, details)
 
 
