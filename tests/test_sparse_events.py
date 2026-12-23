@@ -148,6 +148,27 @@ def test_empty_models_and_calls():
         _sparse_events.SparseEventStream(MODELS["small"](65537), 1).sample_sparse(1, np.uint16)
 
 
+@pytest.mark.parametrize("q", (2, 3))
+def test_shot_counts_are_integers(q):
+    """Any integer type counts shots, and anything else is refused before the stream moves."""
+    dem = MODELS["small"](q)
+    for kept in (False, True):
+        for (_, stream), (_, other) in zip(_ways(dem, 3), _ways(dem, 3)):
+            if kept:
+                for s in (stream, other):
+                    s.sample_sparse(1)
+                    s.sample_sparse(1)
+            for bad in (1.5, "3", None, np.float64(2)):
+                with pytest.raises(TypeError, match="integer"):
+                    stream.sample_sparse(bad)
+            for count in (np.uint8(3), True, np.int64(5)):
+                (got, obs), (want, want_obs) = stream.sample_sparse(count), other.sample_sparse(int(count))
+                assert got.num_shots == int(count) and np.array_equal(obs, want_obs)
+                for a, b in zip((got.offsets, got.detector_index, got.value), (want.offsets, want.detector_index,
+                                                                              want.value)):
+                    assert np.array_equal(a, b)
+
+
 @pytest.mark.parametrize("q", DIMENSIONS)
 def test_sampler_rows_are_the_dense_rows(q):
     """`CompiledDemSampler.sample_sparse` against `sample`, on the stream of this run (SDIM_DEM_CHAIN or not)."""
