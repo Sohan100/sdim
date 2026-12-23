@@ -904,12 +904,6 @@ def compile_segment(source, consume: Consume, *, merge: bool = True) -> Segment:
     if not any(dataclasses.astuple(consume)):
         raise ValueError("Consume declares nothing: set at least one of detectors, observables, groups, model, "
                          "decisions, output")
-    from ._backend import shared_instruction_fields
-    with shared_instruction_fields():
-        return _compile_segment(source, consume, merge)
-
-
-def _compile_segment(source, consume: Consume, merge: bool) -> Segment:
     from .attempts import _model_of
     if not isinstance(source, Circuit):
         from .dem import DetectorErrorModel
