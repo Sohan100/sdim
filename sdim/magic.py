@@ -227,7 +227,7 @@ from .dem import (_CODE_TABLE, _LINE_BATCH, _M, _M_X, _MUL, _N1, _N2, _NO_TABLES
                   _SURROGATE_PAIR, _TWO_QUDIT_FRAME_GATES, DetectorErrorModel, ErrorMechanism, GeneratorLineModel, PauliTable,
                   _BlockStream, _cached_log_keep, _canonical_line, _class_rows, _detector_coefficients, _draw_blocks, _forced_shot, _frame_qudits,
                   _gc_paused, _hypothesis_terms, _is_prime, _line_groups, _line_hashes, _merge_pair, _mod_inverse,
-                  _noise_probes, _noise_rows, _noise_source, _padded_labels, _plain_int, _plain_noise_gate,
+                  _noise_probes, _noise_rows, _noise_source, _padded_labels, _pairwise_sum, _plain_int, _plain_noise_gate,
                   _postselect_indices, _postselected, _read_probability, _sample_dtype, _sample_plan, _sample_threads, _scale_lines,
                   _segments, _store_resolver, is_store)
 from ._magic_feedback import read as _feedback_ops
@@ -4692,7 +4692,7 @@ def _sampler_arrays(model, keep=None) -> _SamplerArrays:
     weight = np.concatenate((np.zeros(n_real), run_cost[ch.run_of] if n_pos else np.zeros(0),
                              np.ones(1 if keep is not None else 0)))
     prob = np.minimum(np.asarray(model.probability, dtype=np.float64), 1.0)
-    cost += float((np.nan_to_num(prob[ent_mech]) * weight[ent_tgt]).sum())
+    cost += _pairwise_sum(np.nan_to_num(prob[ent_mech]) * weight[ent_tgt])
     return _packed_arrays(d, cost, (bin_ptr, bin_pmax, bin_log_keep, info, always_off), pack, tab, axes, row_ptr, row_tgt,
                           row_val, order, gens)
 
