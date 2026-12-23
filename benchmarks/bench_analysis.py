@@ -17,8 +17,11 @@ import stim
 from sdim._clifford_unitary import tableau_from_unitary, unitary_from_tableau
 from sdim._determined import count_determined_measurements
 from sdim._diagrams import circuit_svg, circuit_text
+from sdim._explain import explain_errors
+from sdim._flip_simulator import FlipSimulator
 from sdim._flows import flow_generators, has_all_flows, has_flow
 from sdim._regions import detecting_regions
+from sdim.dem import DetectorErrorModel
 from sdim.stim_io import from_stim
 
 
@@ -30,6 +33,18 @@ def timed(call) -> float:
         call()
         times.append(time.perf_counter() - start)
     return statistics.median(times)
+
+
+def _explain_stim(circuit):
+    one = stim.DetectorErrorModel()
+    one.append(next(i for i in circuit.detector_error_model().flattened() if i.type == "error"))
+    return lambda: circuit.explain_detector_error_model_errors(dem_filter=one)
+
+
+def _explain_sdim(circuit):
+    one = DetectorErrorModel.from_circuit(circuit)
+    one = DetectorErrorModel(2, one.num_detectors, one.num_observables, one.mechanisms[:1])
+    return lambda: explain_errors(circuit, one)
 
 
 def cases():
@@ -51,6 +66,15 @@ def cases():
                 lambda c=ours: dict(detecting_regions(c))
             yield "determined", where, theirs.count_determined_measurements, \
                 lambda c=ours: count_determined_measurements(c)
+            for shots in (1, 1024):
+                def flip_stim(s=theirs, shots=shots):
+                    stim.FlipSimulator(batch_size=shots, num_qubits=s.num_qubits, seed=1).do(s)
+
+                def flip_sdim(c=ours, shots=shots):
+                    FlipSimulator(batch_size=shots, num_qubits=c.num_qudits, seed=1).do(c)
+
+                yield f"flip_simulator_{shots}", where, flip_stim, flip_sdim
+            yield "explain_one_error", where, _explain_stim(theirs), _explain_sdim(ours)
             yield "diagram_text", where, lambda s=theirs: str(s.diagram("timeline-text")), \
                 lambda c=ours: circuit_text(c)
             yield "diagram_svg", where, lambda s=theirs: str(s.diagram("timeline-svg")), \
