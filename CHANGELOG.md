@@ -1003,6 +1003,17 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
   `stabilizer_tableau` is read. `docs/frame-events.md` has the rules. Native and numba kernels give
   the same rows. Without the extension most calls are faster than with the default stream too, and
   one shot at q > 2 takes up to 1.5 times as long.
+- `SDIM_RECORD_FILLS=1` turns on another experimental stream, off by default, for
+  `Program.sample_measurements` and `iter_measurements` at prime q. One value is drawn for each random
+  outcome, and the other records follow from relations between the records and from the noise events.
+  The relations come from one run back through the gates, so no reference shot runs before the rows.
+  On one core at q = 2, one shot from a prepared `Program` took 5 us at d = 3 and 16 us at d = 11, where the
+  default stream took 68 us and 204 us. At 65,536 shots a call took from 0.1 times as long as before to
+  as long as before. The first shot of a new circuit is slower from about d = 5 on, 0.7 ms at d = 11
+  where the default takes 0.2 ms, because the search for the relations comes first.
+  The rows have the exact law of the default stream, and native and numba kernels give the same rows. They
+  depend on the circuit, q and the seed only. With the option on, `measurement_results` holds a possible
+  shot without noise, and the rows are not shifts from it. `docs/measurement-records.md` has the rules.
 - `benchmarks/fingerprints.py --chains` turns both streams on. The 670 keys whose values they change
   are in `benchmarks/fingerprints-chains.json`, and `--check --chains` checks them and that every
   other key keeps its value.

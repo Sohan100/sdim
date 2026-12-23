@@ -31,6 +31,61 @@ This gives the sampler as follows.
 
 So the search for relations can prefer short ones, and a detector $D_j$ that few faults reach. In a memory experiment it takes the last outcome of the same check.
 
+## The fills
+
+The fills use the generators of [frame-events.md](frame-events.md) with the domain $D = 2$, and the events of the same call have $D = 1$. So no word of a call is used twice. $D = 2$ is also the domain of circuits with T gates, which `Program` refuses.
+
+- The random records have the numbers $f = 0, 1, \ldots, F - 1$ in the order of the circuit. A fill block has 1024 of them, and $B = \lceil F / 1024 \rceil$.
+- The values for the shots $64g .. 64g + 63$ come from the generator with the pair number $gB + \lfloor f / 1024 \rfloor$. The rest of the rule is the one for a fill block in section 5 of that page, with $u = 0$.
+- At q = 2 a fill is one word for 64 shots, so a random outcome costs one random bit for each shot.
+
+The key is that of the events, made from one 64-bit draw of NumPy's global generator. A row depends on the circuit, q, the seed and the number of the shot, and on nothing else.
+
+## Two other ways
+
+The same law comes out of two other forms, and both also need one reference only.
+
+1. **Frames with fills.** Every fill goes through the gates to the records that it reaches. That is the sampler of `SDIM_FRAME_EVENTS=1` for records. It draws a fill for each qudit and each measurement, though most of them reach no record.
+2. **A product.** Give every random outcome a symbol. Then $m = S C^T + b + F$, with fresh random symbols $S$ for each shot, a fixed matrix $C$, and the flips $F$ that the noise makes in each record.
+
+The relations are this product with the substitution left undone. A fixed record is written with earlier records and not with symbols, and so its noise part is a detector and not a flip. A fault flips every later record of a check but only one or two detectors, so the noise part stays short in a long memory. In the table, a term is one row of bits added to another.
+
+| Circuit | Records | Random | Fills of the frames | Terms of the relations |
+|---|---:|---:|---:|---:|
+| d = 5 | 290 | 24 | 339 | 262 |
+| d = 21 | 19,362 | 440 | 20,243 | 22,990 |
+| d = 5, 1,000 rounds | 48,050 | 24 | 48,099 | 48,022 |
+| 1,000 qubits, 200,000 random gates | 1,000 | 998 | 2,000 | 1,001 |
+
+The circuits are rotated surface codes with r = d if nothing else is given, and the records include the resets. At d = 21 without noise the product needs fewer additions, since many checks repeat a symbol or are 0. All of this holds at odd q too, where a term is a multiplication and an addition.
+
+## Finding the relations
+
+The search goes backwards through the gates (`native/src/record_relations.cpp`). It holds sums of records, and for each sum the factors with which the X and Z parts of the frame reach it. Where the frame gets a fill, one of the sums that the fill reaches is used up to clear the others. That is the sum with the earliest last record, so the last records of the sums stay different, and at the end they are the fixed records. Two sums with equal factors differ by a relation, which keeps the relations short in a memory. The rest is elimination at the end.
+
+The factors of a sum are also a product of Pauli operators. Its phase gives the constant $c_j$, so no shot has to run on the tableau. All sums commute, since each one was cleared at every later measurement.
+
+A circuit whose relations have more than $2^{22}$ terms and 64 for each gate keeps the default sampler.
+
+## The switch
+
+`SDIM_RECORD_FILLS=1` turns the sampler on. It is off by default, and sdim reads it at every call. It works with and without `SDIM_FRAME_EVENTS`, and comes before it for records. A call takes one 64-bit draw from NumPy's global generator and one from `random`, which `measurement_results` uses when it is read.
+
+A program keeps its plan until its circuits change. The first call for less than 256 shots takes the noise through the gates, and later calls look up what each noise gate reaches. The rows are the same.
+
+## Times
+
+These are microseconds for a call on one core of a 2.3 GHz Xeon with AVX-512, at q = 2, with noise of 0.1 percent and one byte for each record. The first three columns are for one shot of a circuit that is new, with the set-up. The others are for one shot from a program that has run before.
+
+| Circuit | New, with fills | New, default | New, Stim | Again, with fills | Again, default | Again, Stim |
+|---|---:|---:|---:|---:|---:|---:|
+| d = 3 | 47 | 66 | 24 | 4.7 | 68 | 5.4 |
+| d = 5 | 87 | 81 | 53 | 5.9 | 80 | 13 |
+| d = 11 | 696 | 218 | 445 | 16 | 203 | 85 |
+| d = 21 | 5,273 | 1,063 | 4,484 | 86 | 987 | 566 |
+
+A new circuit pays for the search. From about d = 5 on it is slower than the default sampler, which runs one shot on the tableau in that time. The switch pays off for programs that are used again. The first call doesn't go to the default sampler, because the rows for a seed would then depend on the calls before.
+
 At composite q an outcome can be uniform on a part of $\mathbb{Z}_q$. The default sampler runs these circuits.
 
 ## What it changes
