@@ -268,3 +268,28 @@ def test_tables_tell_keys_apart_that_differ_in_sixteen_bits(word, shift):
     for hashes in zip(*keys):
         # 2000 random keys leave about 1970 of the 65536 places of a table taken.
         assert len({h & 0xFFFF for h in hashes}) > 1900
+
+
+def test_a_small_call_starts_no_threads(monkeypatch):
+    """The estimate of a shot at q = 2 follows its fault candidates, not the size of its rotations."""
+    from pathlib import Path
+
+    from sdim import _magic_sample
+    from sdim.stim_io import from_stim
+    if not _backend.native_available():
+        pytest.skip("needs sdim._native")
+    text = (Path(__file__).parent / "testdata" / "xtim" / "xdem" / "cultivation_d5.stim").read_text()
+    text = "\n".join(line for line in text.splitlines() if not line.startswith("OUTPUT_QUBITS"))
+    sampler, one = [magic.compile_sampler(from_stim(text), seed=2) for _ in range(2)]
+    if sampler._lane_plan(1 << 20) is None:
+        pytest.skip("this CPU has no plan")
+    used, run = [], _magic_sample._run_tasks
+    monkeypatch.setattr(_magic_sample, "_run_tasks", lambda task, n, threads: used.append(threads) or run(task, n, threads))
+    mask = np.arange(sampler.num_detectors)
+    for options in ({}, {"postselect": mask}):
+        for shots, threads in ((1024, 1), (2048, 1), (1 << 18, 4)):
+            used.clear()
+            got = sampler.sample(shots, threads=4, **options)
+            assert max(used, default=1) == threads
+            for a, b in zip(got, one.sample(shots, threads=1, **options), strict=True):
+                np.testing.assert_array_equal(a, b)

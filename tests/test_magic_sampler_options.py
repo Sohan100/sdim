@@ -58,6 +58,43 @@ def test_native_rotations_keep_the_stream_across_block_boundaries(dtype, monkeyp
             np.testing.assert_array_equal(got, want)
 
 
+@pytest.mark.parametrize("threads", [1, 2])
+@pytest.mark.parametrize("rotate", [False, True])
+def test_packed_blocks_are_written_directly_with_threads(rotate, threads, monkeypatch):
+    from sdim import _backend
+    from sdim.stim_io import from_stim
+
+    if not _backend.native_available():
+        pytest.skip("needs sdim._native")
+    text = "RX 0 1\nT 0 1\nX_ERROR(0.4) 1 0\nT_DAG 0 1\nMX 0 1\n"
+    if not rotate:
+        text = "RX 0 1\nZ_ERROR(0.4) 1 0\nMX 0 1\n"
+    circuit = from_stim(text + "DETECTOR rec[-2]\n" * 9 + "OBSERVABLE_INCLUDE(0) rec[-1]\n")
+    sampler, reference = [magic.compile_sampler(circuit, seed=53, dtype="auto", merge=False) for _ in range(2)]
+    pack, sizes = magic._bit_packed_rows, []
+
+    def counted(rows):
+        sizes.append(len(rows))
+        return pack(rows)
+
+    monkeypatch.setattr(magic, "_bit_packed_rows", counted)
+    for n in (300, 20_000, 4353, 100, 256):
+        plan = sampler._lane_plan(sampler._next_block * 256 + n) is not None
+        sizes.clear()
+        got = sampler.sample(n, bit_packed=True, threads=threads)
+        assert not plan or max(sizes, default=0) <= 256
+        for rows, dense in zip(got, reference.sample(n), strict=True):
+            np.testing.assert_array_equal(rows, pack(dense))
+
+
+def test_packed_rows_of_a_model_without_faults():
+    from sdim.stim_io import from_stim
+    sampler = magic.compile_sampler(from_stim("RX 0\nT 0\nT_DAG 0\nMX 0\nDETECTOR rec[-1]\n"), seed=1)
+    for threads in (None, 1, 2):
+        det, obs = sampler.sample(5000, bit_packed=True, threads=threads)
+        assert det.shape == (5000, 1) and obs.shape == (5000, 0) and not det.any()
+
+
 @pytest.mark.parametrize("rotate", [False, True])
 def test_native_packed_blocks_keep_dense_remainders(rotate, monkeypatch):
     from sdim import _backend
