@@ -1261,11 +1261,12 @@ class _OperationStore:
             from ._tls import np
             more = np.frombuffer(bytes(now[32 * written:]), dtype=_ROW_TYPE).copy()
             start = _ROW.unpack_from(now, 32 * written - 32)[2] if written else 0
-            size = len(qudits) >> 3
+            # The last row says where the operands end: an append that an exception has stopped can leave more.
+            size = _ROW.unpack_from(rows, len(rows) - 32)[2] if rows else 0
             end = int(more["end"][-1])
             more["end"] += size - start
             rows = rows + more.tobytes()
-            qudits, targets = qudits + now_qudits[8 * start:8 * end], targets + now_targets[8 * start:8 * end]
+            qudits, targets = qudits[:8 * size] + now_qudits[8 * start:8 * end], targets[:8 * size] + now_targets[8 * start:8 * end]
             odd = {**odd, **{row + shift: now_odd[row] for row in now_odd if row >= written}}
         return rows, qudits, targets, odd, covered
 
