@@ -18,7 +18,7 @@ template <class Entry>
 struct EventPlan2 {
     const int64_t* blocks;  // kBlockFields for each block
     int64_t n_blocks;
-    const uint64_t* cells;  // threshold and alias of each cell
+    const uint64_t* cells;  // EventPlan.cells of sdim._poisson_build
     const uint64_t* counts;
     const int32_t* guide;
     const int64_t* entries;
@@ -57,7 +57,9 @@ struct EventArrays {
 struct EventRules {
     int64_t q, width, shots;
     int64_t block_sources;  // the most sources of a block
-    uint64_t limit;         // the top limb of its largest rate
+    uint64_t limit;         // its largest rate in units of 2**128
+    int rate_span;          // the rates of a block are at least 2**-rate_span of their sum
+    int64_t class_cells;    // cells for each class of rates in a block of several, on average
     int64_t per_word;       // residues of one value word
     nanobind::handle rates, slow_counts;
     uint64_t doubt = 0;     // of exact_rate, for tests

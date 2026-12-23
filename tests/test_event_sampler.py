@@ -14,7 +14,7 @@ from sdim import _poisson_plan as plan
 from sdim import _poisson_rates as rates
 from sdim._backend import _native, _without_native, native_supported_isas
 from sdim._poisson_kernel import _WRITE_ALL, _WRITE_STREAM, EventStream
-from sdim._poisson_tables import choice_table, count_table
+from sdim._poisson_tables import count_table
 from sdim.dem import DetectorErrorModel, ErrorMechanism, PauliTable, _block_states, _stream_key
 
 from . import _law
@@ -58,7 +58,7 @@ def test_the_stored_rows_cover_every_kind_of_source():
         assert max(steps) == (1 if q < 65537 else 5)
         assert any(plan.size_class(sum(map(len, s.rows))) > 8 for s in sources)
         full = reference.blocks(rates.event_sources(vectors.full_model(q)), 1024, q)
-        assert max(1024 * s.rate >> rates.RATE_BITS for b in full for s in b if len(b) == 1) > plan.MAX_BLOCK_EVENTS
+        assert max(1024 * s.rate >> rates.RATE_BITS for b in full for s in b.sources if len(b.sources) == 1) > plan.MAX_BLOCK_EVENTS
 
 
 def test_tile_sizes():
@@ -412,15 +412,25 @@ def test_the_plan_has_the_tables_of_the_definition(q):
     expected = reference.blocks(rates.event_sources(dem), made.shots, q)
     assert len(made.blocks) == len(expected)
     for row, block in zip(made.blocks, expected):
-        if row[build.B_EVERY]:
-            assert block[0].rate is None
+        assert row[build.B_EVERY] == block.every
+        if block.every:
+            assert block.sources[0].rate is None
             continue
-        table = choice_table([s.rate for s in block])
-        assert row[build.B_BITS] == table.bits
-        cells = made.cells[row[build.B_CELL]:row[build.B_CELL] + (1 << table.bits)]
-        assert np.array_equal(cells[:, 0], table.threshold)
-        assert np.array_equal(cells[:, 1], table.alias)
-        counts = count_table(made.shots * sum(s.rate for s in block))
+        k, cells = len(block.sources), block.cells or []
+        assert row[build.B_MANY] == k + (sum(cells) << 32)
+        # The largest rest of a word with which a candidate stays, and the class of each cell.
+        bounds = [block.bound(c, s) - 1 for c, members in enumerate(block.classes) for s in members]
+        table, before = [], 0
+        for number, members in zip(cells, block.classes):
+            table += [before + (len(members) << 32)] * number
+            before += len(members)
+        if not table and min(bounds) == (1 << 64) - 1:
+            assert row[build.B_CELL] == -1
+        else:
+            words = made.cells.reshape(-1)[row[build.B_CELL]:].tolist()
+            assert words[:k] == bounds
+            assert words[k + k % 2:k + k % 2 + len(table)] == table
+        counts = count_table(made.shots * block.mean)
         assert row[build.B_COUNT] == counts.first
         at = row[build.B_THRESHOLD]
         assert np.array_equal(made.counts[at:at + len(counts.thresholds)], counts.thresholds)

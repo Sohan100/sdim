@@ -37,8 +37,8 @@ These may change, since no row depends on them: the instruction set, the threads
 | 1 every | 1 if the block has one event in every shot |
 | 2 values | value steps after each source step |
 | 3 first | its first source |
-| 4 bits | its choice table has 2^bits cells |
-| 5 cell | its first cell |
+| 4 many | its number of sources, plus 2^32 times the cells of its table of classes, which are 0 for one class |
+| 5 cell | the first of its words in `cells`, or -1 if every candidate stays |
 | 6 count | the smallest count |
 | 7 threshold | its first count threshold |
 | 8 room | the largest count that the table can give |
@@ -49,7 +49,11 @@ These may change, since no row depends on them: the instruction set, the threads
 
 Python has these as `B_KIND` to `B_ENTRY`, and both C++ files have them as `kKind` to `kEntry`. The numbers must agree.
 
-`mean` holds the rate of each block in three limbs of 64 bits, the lowest first, in units of 2^-128. The mean number of events in a tile is that times `shots`. With `counts=False` the native builder leaves `counts` and `guide` empty, and columns 6 to 8 are 0. The numba kernel needs the tables, so `EventStream` asks for them when there is no extension.
+`cells` has two parts. The first is a list of words, 0 to fill up to an even number after each piece. A block with a column 5 of at least 0 has one word for each source, the largest rest of a word with which a candidate stays. Then a block of several classes has one word for each cell, the first source of the class plus 2^32 times the number of its sources. The second part has the choice tables of the first events, with threshold and alias of a cell side by side.
+
+The kernels drop a candidate that does not stay in one of two ways. In a block at q = 2 with a width they set its coefficients to 0, so that it flips nothing. In any other block they close the gaps, and `which` has the number of each event in its round.
+
+`mean` holds the rate of each block in three limbs of 64 bits, the lowest first, in units of 2^-128. The mean number of candidates in a tile is that times `shots`. With `counts=False` the native builder leaves `counts` and `guide` empty, and columns 6 to 8 are 0. The numba kernel needs the tables, so `EventStream` asks for them when there is no extension.
 
 At q = 2 an entry is the target times 16 plus a mask of the rows of its source that have it. It is `uint32`, or `uint64` for wide models. Otherwise an entry is `uint64`, with the target in the low half and the value in the high half. At odd q the value is multiplied by 2^32 mod q.
 

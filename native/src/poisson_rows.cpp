@@ -105,7 +105,7 @@ void flip_lists(const EventPlan2<Entry>& p, const int64_t* b, const Where& w, co
 
 template <class Entry, class V>
 SDIM_PR_INLINE bool draw(const EventPlan2<Entry>& p, int64_t first, int64_t n, uint8_t* out, Few* few) {
-    return draw_tiles<V>(p, first, n, out, few,
+    return draw_tiles<V>(p, first, n, out, few, [](const int64_t* f) { return f[kWidth] != 0; },
                          [&p](const int64_t* f, const Where& w, const uint64_t* words, const Round& at, int events,
                               const int* which, Seen& seen, uint8_t* tile) {
                              if (f[kWidth]) {

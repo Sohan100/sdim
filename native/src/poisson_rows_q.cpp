@@ -126,13 +126,14 @@ struct alignas(64) Factors {
     uint32_t a[4][kEvents];  // of row t for each event
 };
 
-// The factors of the rows of n events, 0 for an event that does not count.
+// The factors of the rows of n events, 0 for an event that does not count. The events are number which[0], which[1], ... of
+// the round, in increasing order, or all of the first n.
 SDIM_PR_INLINE void find_factors(const EventPlanQ& p, const int64_t* f, const Where& w, const uint64_t* words,
-                                 const Round& at, int n, Seen& seen, Factors& to) {
+                                 const Round& at, int n, const int* which, Seen& seen, Factors& to) {
     const auto rank = static_cast<int>(f[kRank]);
     if (f[kKind] == kOnce) {
         for (int i = 0; i < n; ++i) {
-            const uint64_t* factor = first_event_factors(p, f, w, at, i, w.values(words, i)[0], seen);
+            const uint64_t* factor = first_event_factors(p, f, w, at, i, w.values(words, which ? which[i] : i)[0], seen);
             for (int t = 0; t < rank; ++t) {
                 to.a[t][i] = factor ? static_cast<uint32_t>(factor[t]) : 0;
             }
@@ -140,7 +141,8 @@ SDIM_PR_INLINE void find_factors(const EventPlanQ& p, const int64_t* f, const Wh
         return;
     }
     constexpr uint64_t kLow = 0xFFFFFFFFu;
-    for (int i = 0; i < n; i += kLanes) {
+    const int end = which && n ? which[n - 1] + 1 : n;
+    for (int i = 0; i < end; i += kLanes) {
         const uint64_t* value = w.values(words, i);
         uint64_t x[kLanes];
         for (int t = 0; t < rank; ++t) {
@@ -153,6 +155,11 @@ SDIM_PR_INLINE void find_factors(const EventPlanQ& p, const int64_t* f, const Wh
                 a[lane] = static_cast<uint32_t>(high >> 32);
                 x[lane] = high << 32 | (low & kLow);
             }
+        }
+    }
+    for (int t = 0; which && t < rank; ++t) {
+        for (int i = 0; i < n; ++i) {
+            to.a[t][i] = to.a[t][which[i]];
         }
     }
 }
@@ -422,12 +429,13 @@ struct Add {
 
     SDIM_PR_INLINE void operator()(const int64_t* f, const Where& w, const uint64_t* words, const Round& at, int n,
                                    const int* which, Seen& seen, uint8_t* tile) const {
-        if (p.grid && !which) {
+        // Few events of a round are faster one by one.
+        if (p.grid && (!which || (n && 4 * n > which[n - 1]))) {
             const SourceGrid::Block& g = p.grid->blocks[static_cast<size_t>((f - p.blocks) / kBlockFields)];
             if (g.targets) {
                 Factors by;
                 std::memset(by.a[2], 0, 2 * sizeof by.a[2]);
-                find_factors(p, f, w, words, at, n, seen, by);
+                find_factors(p, f, w, words, at, n, which, seen, by);
                 if (p.q <= kSmallResidue) {
                     add_matrices<V, T, true>(p, g, at, n, by, tile);
                 } else {
@@ -450,7 +458,8 @@ struct Add {
 
 template <class V, class T, class Mod>
 SDIM_PR_INLINE bool draw(const EventPlanQ& p, int64_t first, int64_t n, uint8_t* out, Few* few) {
-    return draw_tiles<V>(p, first, n, out, few, Add<V, T, Mod>{p, {p.q, p.nprime}});
+    return draw_tiles<V>(p, first, n, out, few, [](const int64_t*) { return false; },
+                         Add<V, T, Mod>{p, {p.q, p.nprime}});
 }
 
 // `draw` for the type of a row and the parity of q.

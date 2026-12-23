@@ -387,11 +387,11 @@ def test_the_native_call_checks_its_arguments():
         pytest.skip("a call of the extension")
     store = DetectorErrorModel.from_circuit(_circuit(2)).__dict__["mechanisms"]
     call = _backend._native().event_rows_of_model
-    good = [store.columns(), 2, 7, 1024, 1024, 16, 32, build._rate_words, build._slow_counts, 1, 1, 3, 0, 0]
+    good = [store.columns(), 2, 7, 1024, 1024, 16, 32, 16, 32, build._rate_words, build._slow_counts, 1, 1, 3, 0, 0]
     assert call(*good) is not None
     assert call(*[(1, 2), *good[1:]]) is None               # not the columns of a store
     assert call(*[*good[:2], 3, *good[3:]]) is None         # a target outside the model
-    for at, value in ((3, 1000), (3, 0), (4, 0), (6, 0), (9, 0)):
+    for at, value in ((3, 1000), (3, 0), (4, 0), (6, -1), (6, 129), (7, 0), (8, 0), (11, 0)):
         with pytest.raises(ValueError):
             call(*good[:at], value, *good[at + 1:])
 
