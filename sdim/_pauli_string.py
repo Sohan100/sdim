@@ -56,7 +56,9 @@ def matmul(a, b, q: int):
 
 
 def _integers(values, name):
-    values = np.asarray(values)
+    given, values = values, np.asarray(values)
+    if values.dtype.kind == "f" and values.size and not isinstance(given, (np.ndarray, np.generic, float)):
+        values = np.asarray(given, dtype=object)        # NumPy makes floats of a list like [2**64 - 1, 1]
     if values.dtype.kind not in "iub" and not (values.size == 0 or values.dtype == object):
         raise ValueError(f"{name} must hold integers, not {values.dtype}.")
     if values.dtype == object:
@@ -68,7 +70,9 @@ def _integers(values, name):
 
 def _reduce(values, q, name):
     values = _integers(values, name)
-    return (values % q if values.dtype in (object, np.uint64) else values.astype(np.int64) % q).astype(np.int64)
+    if values.dtype in (object, np.uint64):
+        return np.asarray(values % q).astype(np.int64)      # one Python integer has no astype
+    return values.astype(np.int64) % q
 
 
 class PauliString:
