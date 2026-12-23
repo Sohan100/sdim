@@ -89,14 +89,15 @@ struct Generators {
 // --------------------------------------------------------------------------------------------
 // q = 2
 
-// The 64 x 64 bits of rows k * stride, transposed.
+// The 64 x 64 bits of rows kUsed * i + w for each w, transposed.
+template <I64 kUsed>
 SDIM_FE_INLINE void transpose(U64* rows) {
     U64 m = 0x00000000FFFFFFFFull;
     for (int j = 32; j != 0; j >>= 1, m ^= m << j)
         for (int k = 0; k < 64; k += 2 * j)
             for (int i = k; i < k + j; ++i)
-                for (I64 w = 0; w < kWords; ++w) {
-                    U64 &a = rows[kWords * i + w], &b = rows[kWords * (i + j) + w];
+                for (I64 w = 0; w < kUsed; ++w) {
+                    U64 &a = rows[kUsed * i + w], &b = rows[kUsed * (i + j) + w];
                     const U64 t = ((a >> j) ^ b) & m;
                     a ^= t << j;
                     b ^= t;
@@ -116,39 +117,52 @@ constexpr SpreadTable kSpread;
 // Tiles of 64 records that are written at once, a cache line of bits per shot.
 constexpr I64 kGroup = 8;
 
-void bits_block(const ShotJob& J, I64 block, U64* symbols, U64* tiles) {
+// The words from first_word on of a block, kUsed of the kWords that it has.  A few shots need one word only.
+template <I64 kUsed>
+void bits_block(const ShotJob& J, I64 block, I64 first_word, U64* symbols, U64* tiles) {
     Generators draw(J.seed, block);
-    for (I64 s = 0; s < J.symbols; ++s) draw.step(symbols + kWords * s);
-    const I64 from = std::max(J.first, block * kShots) - block * kShots;
-    const I64 to = std::min(J.last, (block + 1) * kShots) - block * kShots;
+    if constexpr (kUsed == kWords) {
+        for (I64 s = 0; s < J.symbols; ++s) draw.step(symbols + kWords * s);
+    } else {
+        for (I64 s = 0; s < J.symbols; ++s) {
+            U64 drawn[kWords];
+            draw.step(drawn);
+            std::copy(drawn + first_word, drawn + first_word + kUsed, symbols + kUsed * s);
+        }
+    }
+    const I64 start = block * kShots + 64 * first_word;
+    const I64 from = std::max(J.first, start) - start, to = std::min(J.last, start + 64 * kUsed) - start;
     for (I64 begin = 0; begin < J.records; begin += 64 * kGroup) {
         const I64 count = std::min<I64>(64 * kGroup, J.records - begin);
         for (I64 r = 0; r < count; ++r) {
             const I64 record = begin + r;
-            U64 sum[kWords];
+            U64 sum[kUsed];
             const U64 constant = U64{0} - static_cast<U64>(J.constant[record]);
-            for (I64 w = 0; w < kWords; ++w) sum[w] = constant;
+            for (I64 w = 0; w < kUsed; ++w) sum[w] = constant;
             for (I64 k = J.start[record]; k < J.start[record + 1]; ++k) {
-                const U64* symbol = symbols + kWords * J.symbol[k];
-                for (I64 w = 0; w < kWords; ++w) sum[w] ^= symbol[w];
+                const U64* symbol = symbols + kUsed * J.symbol[k];
+                for (I64 w = 0; w < kUsed; ++w) sum[w] ^= symbol[w];
             }
-            std::memcpy(tiles + kWords * r, sum, sizeof sum);
+            std::memcpy(tiles + kUsed * r, sum, sizeof sum);
         }
         const I64 used = (count + 63) / 64;
-        std::memset(tiles + kWords * count, 0, static_cast<std::size_t>(8 * kWords * (64 * used - count)));
-        for (I64 t = 0; t < used; ++t) transpose(tiles + 64 * kWords * t);
+        std::memset(tiles + kUsed * count, 0, static_cast<std::size_t>(8 * kUsed * (64 * used - count)));
+        for (I64 t = 0; t < used; ++t) transpose<kUsed>(tiles + 64 * kUsed * t);
         const I64 whole = count / 8;
         for (I64 s = from; s < to; ++s) {
-            const U64* at = tiles + kWords * (s & 63) + (s >> 6);
+            const U64* at = tiles + kUsed * (s & 63) + (s >> 6);
             U64 row[kGroup];
-            for (I64 t = 0; t < used; ++t) row[t] = at[64 * kWords * t];
-            U8* out = J.out + (block * kShots + s - J.first) * J.stride;
+            for (I64 t = 0; t < used; ++t) row[t] = at[64 * kUsed * t];
+            U8* out = J.out + (start + s - J.first) * J.stride;
             if (J.packed) {
                 out += begin / 8;
-                if (count == 64 * kGroup)
+                if (count == 64 * kGroup) {
                     std::memcpy(out, row, sizeof row);
-                else
-                    for (I64 b = 0; b < (count + 7) / 8; ++b) out[b] = static_cast<U8>(row[b >> 3] >> (8 * (b & 7)));
+                } else {
+                    const I64 words = count / 64, rest = (count % 64 + 7) / 8;
+                    for (I64 w = 0; w < words; ++w) std::memcpy(out + 8 * w, row + w, 8);
+                    for (I64 b = 0; b < rest; ++b) out[8 * words + b] = static_cast<U8>(row[words] >> (8 * b));
+                }
                 continue;
             }
             out += begin;
@@ -304,8 +318,15 @@ void run_ints(const ShotJob& J) {
 
 void run_shots(const ShotJob& J) {
     if (J.q == 2) {
+        if (J.first == J.last) return;
+        const I64 word = J.first / 64;
+        if ((J.last - 1) / 64 == word) {
+            const Aligned<U64> symbols(J.symbols), tiles(64 * kGroup);
+            return bits_block<1>(J, word / kWords, word % kWords, symbols.data(), tiles.data());
+        }
         const Aligned<U64> symbols(kWords * J.symbols), tiles(64 * kWords * kGroup);
-        for (I64 b = J.first / kShots; b * kShots < J.last; ++b) bits_block(J, b, symbols.data(), tiles.data());
+        for (I64 b = J.first / kShots; b * kShots < J.last; ++b)
+            bits_block<kWords>(J, b, 0, symbols.data(), tiles.data());
     } else if (J.q < 128) {
         run_ints<U8>(J);
     } else if (J.q < 32768) {

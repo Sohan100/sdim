@@ -15,7 +15,7 @@ import numpy as np
 from ._primes import isprime
 from ._sampling import _check_bit_packed, _sample_dtype
 from ._symbol_run import SymbolRun, TooManyTerms, circuit_arrays
-from .program import _check_simulation, _circuit_locks
+from .program import _check_simulation, _circuit_locks, _open_store
 from .tableau.tableau_prime import ExtendedTableau, PendingIdentity
 
 # Where another sampler takes over.  A term takes 12 bytes, so the forms take 192 MiB at most.  The run itself keeps up
@@ -87,11 +87,18 @@ def program_forms(program) -> SymbolRun | None:
     n, q = program._tableau_size()
     if q >= 2 ** 31 or not isprime(q) or not program.circuits or not _starts_at_zero(program):
         return None
+    kept, stores = program.__dict__.get("_forms"), None
+    if all(circuit.num_qudits == n and circuit.dimension == q for circuit in program.circuits):
+        # An open store only grows, so the same one of the same length has the same gates.
+        stores = [_open_store(circuit) for circuit in program.circuits]
+        stores = None if None in stores else [(store, store.count()) for store in stores]
+    if kept is not None and kept[0] == (n, q) and stores is not None and kept[3] is not None \
+            and len(stores) == len(kept[3]) and all(a is b and k == m for (a, k), (b, m) in zip(stores, kept[3])):
+        return kept[2]
     arrays = _program_arrays(program, n, q)
     if arrays is None:
         return None
-    kept = program.__dict__.get("_forms")
-    if kept is not None and kept[0] == n and all(map(np.array_equal, kept[1], arrays)):
+    if kept is not None and kept[0] == (n, q) and all(map(np.array_equal, kept[1], arrays)):
         return kept[2]
     _check_simulation(program.circuits)
     ends, gates = arrays[:2]
@@ -103,7 +110,7 @@ def program_forms(program) -> SymbolRun | None:
             run = SymbolRun._of_arrays(n, q, arrays, program.circuits[0].gate_data, most_terms=MOST_TERMS)
         except TooManyTerms:
             pass
-    program.__dict__["_forms"] = n, tuple(a.copy() for a in arrays), run
+    program.__dict__["_forms"] = (n, q), tuple(a.copy() for a in arrays), run, stores
     return run
 
 
