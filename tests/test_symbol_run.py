@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 from sdim import Circuit, _backend
-from sdim._symbol_run import BLOCK, SymbolRun
+from sdim._symbol_run import BLOCK, SymbolRun, TooManyTerms, circuit_arrays
 from tests import _statevector
 
 BACKENDS = ["numba", "native"] if _backend._native() is not None else ["numba"]
@@ -251,3 +251,38 @@ def test_native_and_numba_agree_on_scrambled_circuits(n):
     for resets in (True, False):
         assert_equal_runs(SymbolRun(circuit, resets=resets, backend="numba"),
                           SymbolRun(circuit, resets=resets, backend="native"))
+
+
+@pytest.mark.skipif(_backend._native() is None, reason="sdim._native is not in use")
+@pytest.mark.parametrize("n", (3, 70, 513, 1030))
+def test_flat_columns_on_every_instruction_set(n, monkeypatch):
+    # Rounds of gates and measurements, so that later outcomes meet the pivot rows of earlier ones that still wait.
+    # Above 512 qubits the run starts with sparse columns, and changes to flat ones on the way.
+    rng = np.random.default_rng(n)
+    for gates, measured, rounds in ((6 * n, 1.0, 2), (n // 2, 0.2, 6), (n // 8 + 1, 0.3, 8), (4 * n, 0.1, 5)):
+        circuit = Circuit(n, 2)
+        for _ in range(rounds):
+            for _ in range(gates):
+                a = int(rng.integers(n))
+                name = ("H", "P", "P_INV", "Z", "CNOT", "CZ", "SWAP")[rng.integers(7)]
+                circuit.add_gate(name, a, *([int((a + rng.integers(1, n)) % n)] if name in TWO else []))
+            for a in rng.permutation(n)[:max(1, int(measured * n))].tolist():
+                circuit.add_gate(("M", "M", "M_X", "RESET")[rng.integers(4)], a)
+        expected = SymbolRun(circuit, backend="numba")
+        for isa in _backend._native().supported_isas():
+            monkeypatch.setattr(_backend, "native_isa", lambda isa=isa: isa)
+            assert_equal_runs(expected, SymbolRun(circuit, backend="native"))
+
+
+@pytest.mark.parametrize("q", (2, 3))
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_a_run_stops_at_a_limit_of_terms(q, backend):
+    circuit = Circuit(4, q)
+    for a in range(4):
+        circuit.add_gate("H", a)
+        circuit.add_gate("M", a)
+    fields = circuit_arrays(circuit)
+    run = SymbolRun._of_arrays(4, q, fields, circuit.gate_data, backend=backend, most_terms=4)
+    assert_equal_runs(run, SymbolRun(circuit, backend=backend))
+    with pytest.raises(TooManyTerms, match="more than 3 terms"):
+        SymbolRun._of_arrays(4, q, fields, circuit.gate_data, backend=backend, most_terms=3)

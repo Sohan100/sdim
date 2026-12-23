@@ -33,6 +33,10 @@ _ERRORS = ("", "acts on qudit {a}{b}, which a circuit of {n} qudits does not all
            "acts on qudit {a} twice", "reads a record that is not there yet")
 
 
+class TooManyTerms(ValueError):
+    """The records of a run have more terms than its caller allows."""
+
+
 # --------------------------------------------------------------------------
 # The run.  Column d is a[d] and b[d], the exponents of X and Z, with its phase kappa[d]: of i at q = 2, and
 # that of the Weyl operator at odd q.  slot[a] is the column of Z_a and slot[n + a] that of X_a.
@@ -491,14 +495,18 @@ class SymbolRun:
         self._fill(circuit_arrays(circuit), circuit.gate_data, resets)
 
     @classmethod
-    def _of_arrays(cls, num_qudits, dimension, arrays, gate_data, *, resets=True, backend="auto"):
-        """The run of a circuit that is given as the arrays of `circuit_arrays`."""
+    def _of_arrays(cls, num_qudits, dimension, arrays, gate_data, *, resets=True, backend="auto",
+                   most_terms=2 ** 62):
+        """
+        The run of a circuit that is given as the arrays of `circuit_arrays`.  Raises TooManyTerms once `symbol` would
+        be longer than most_terms, which the C++ kernel sees on the way and the numba one at the end.
+        """
         made = object.__new__(cls)
         made.num_qudits, made.dimension, made._backend = num_qudits, dimension, backend
-        made._fill(arrays, gate_data, resets)
+        made._fill(arrays, gate_data, resets, most_terms)
         return made
 
-    def _fill(self, fields, gate_data, resets):
+    def _fill(self, fields, gate_data, resets, most_terms=2 ** 62):
         n, q, backend = self.num_qudits, self.dimension, self._backend
         # Every way to make a run comes through here.
         if not (2 <= q < 2 ** 31 and isprime(q)):
@@ -507,7 +515,8 @@ class SymbolRun:
         module = _backend._choose(backend)
         if module is not None:
             native = [np.ascontiguousarray(a, dtype=np.int64) for a in fields]
-            error, where, *result = module.symbol_run(n, q, *native, bool(resets))
+            error, where, *result = module.symbol_run(n, q, *native, bool(resets), _backend.native_isa(),
+                                                most_terms)
         else:
             dtype = np.uint8 if q <= 256 else np.uint32
             a, b = np.zeros((2 * n, n), dtype=dtype), np.zeros((2 * n, n), dtype=dtype)
@@ -518,6 +527,10 @@ class SymbolRun:
             terms = start[count]
             result = [v.copy() for v in (constant[:count], start[:count + 1], symbol[:terms], coef[:terms],
                                          random[:count])]
+            if not error and terms > most_terms:
+                error = 4
+        if error == 4:
+            raise TooManyTerms(f"The records of the circuit have more than {most_terms} terms.")
         if error:
             row = int(np.searchsorted(ends, where, side="right"))
             pair = f" and {int(targets[where])}" if 9 <= gates[row] <= 13 else ""
