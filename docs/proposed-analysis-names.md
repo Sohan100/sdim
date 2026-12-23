@@ -105,8 +105,9 @@ assert str(detecting_regions(circuit)["D0"][0]) == "Z0"
 
 **Sign.** `"A -> B + c*rec[k]"` says that the value of A before the circuit equals the value of B
 after it plus $\sum c_k \, \mathrm{rec}_k \bmod q$. So one M has the flows `Z0 -> I + rec[0]` and
-`Z0 -> Z0`. Text is also read as Stim writes it: `Z0 -> rec[0]` has the identity as output, `1` is the
-identity as input, and `-rec[0]` is a minus sign at q = 2 and the coefficient -1 at odd q.
+`Z0 -> Z0`. Text is also read as Stim writes it. `Z0 -> rec[0]` has the identity as output, `1` is
+the identity, `xor` may stand between records, `_X` is a dense Pauli, and `-rec[0]` is a minus sign
+at q = 2 and the coefficient -1 at odd q.
 
 `solve_flow_measurements` gives None for a flow that no records make hold. Where the circuit has
 detectors the records are not unique, and it returns one choice.

@@ -2,14 +2,16 @@
 Shortest undetectable logical errors of a detector error model, at every prime q.
 
 An error here is something the circuit can do: one mechanism of the model applying one effect that
-it lists with a probability above 0.  A set holds at most one effect of each mechanism.  It is
+it lists with a probability above 0.  A set holds at most one effect of each mechanism, except in
+the graphlike search (below).  It is
 logical when its detector values sum to zero mod q and its observable values do not, and its size
 is the number of errors in it, so the smallest size is the fault distance of the model.  A mechanism
 without a table lists every combination of its generators.  A table mechanism lists its rows, so one
 that lists X alone never applies X^2.
 
-`shortest_graphlike_error` only uses errors that flip at most two detectors.  `shortest_error`
-uses all of them, or with `max_degree` those that flip at most that many.
+`shortest_graphlike_error` only uses effects that flip at most two detectors and, as Stim does,
+counts each as an error of its own: a set may hold two parts of one mechanism.  `shortest_error`
+uses all effects, or with `max_degree` those that flip at most that many.
 """
 
 from __future__ import annotations
@@ -224,7 +226,7 @@ def _simple_elements(q, nd, max_degree, n_gens, first_gen, sizes, first_entry, t
 
 
 @_kernel
-def _distinct(q, nd, start, target, value, table):
+def _distinct(q, nd, start, target, value, skip, table):
     """Which elements are the first with their flips up to a multiple.  `table` is -1, a power of two long."""
     n = start.shape[0] - 1
     first = np.zeros(n, np.bool_)
@@ -232,7 +234,7 @@ def _distinct(q, nd, start, target, value, table):
     mask = table.shape[0] - 1
     for i in range(n):
         a, b = start[i], start[i + 1]
-        if a == b or target[a] >= nd:
+        if skip[i] or a == b or target[a] >= nd:
             continue
         if q != 2:
             scale[i] = _inverse(value[a], q)
@@ -362,7 +364,7 @@ class _Errors:
         self.fixed = np.concatenate([np.zeros(count, np.bool_), np.array(more_fixed, np.bool_)])
         self._bits, self._n_gens, self._more = bits[:count], n_gens, more_coefficients
         table = np.full(1 << max(4, (2 * len(self.mechanism)).bit_length()), -1, np.int64)
-        first = _distinct(q, nd, self.start, self.target, self.value, table)
+        first = _distinct(q, nd, self.start, self.target, self.value, self.fixed, table)
         first[self.fixed] = self._detects()[self.fixed]
         self.distinct = np.flatnonzero(first)
         shared = np.bincount(self.mechanism, minlength=len(n_gens))[self.mechanism] > 1
@@ -761,14 +763,14 @@ def _solution(errors: _Errors, units: list, chosen: list):
     return ErrorSet(sorted((e for e in found if e is not None), key=lambda e: e.mechanism))
 
 
-def _exact_search(errors: _Errors, units: list, max_size: int):
+def _exact_search(errors: _Errors, units: list, max_size: int, once: bool = True):
     """
     A smallest logical set of at most `max_size` errors, or None.  A unit is the elements that one
-    error can combine, and a set holds one unit of a mechanism at most.  Exact: a smallest logical
+    error can combine, and with `once` a set holds one unit of a mechanism at most.  Exact: a smallest logical
     set is connected through its detectors, and so can be grown one error at a time.
     """
     supports = [frozenset(t for i in unit for t in errors.flips(i)[0]) for unit in units]
-    owner = [int(errors.mechanism[unit[0]]) for unit in units]
+    owner = [int(errors.mechanism[unit[0]]) if once else u for u, unit in enumerate(units)]
     touching: dict = {}
     for u, support in enumerate(supports):
         for t in support:
@@ -1116,8 +1118,8 @@ def shortest_graphlike_error(model, max_size: int | None = None) -> ErrorSet | N
 
     The search is a shortest path search over the graph of the errors, and fast.  It turns into an
     exponential one, over sets of errors, when a smaller set could lie outside the graph: at q > 2
-    with loops of errors whose ratios do not cancel, with a table that lists a Pauli without all its
-    multiples, or when the shortest loop uses two errors of one mechanism that are not one error.
+    with loops of errors whose ratios do not cancel, or with a table that lists a Pauli without all
+    its multiples.
     Without `max_size` it first checks by linear algebra that a logical set can exist.
 
     Args:
@@ -1140,14 +1142,12 @@ def shortest_graphlike_error(model, max_size: int | None = None) -> ErrorSet | N
     if not bounded and not _exists(errors, range(len(errors.mechanism))):
         return None
     found, exact = _graph_search(errors, edges, max_size)
-    if found is not None:
-        found = errors.merged(found)
-        if found is None:
-            exact = False       # two errors of a mechanism that do not add up to one
     if not exact or fixed:
-        # Loops with a gain other than 1 can end a chain of errors, rows without their multiples are
-        # not edges of the graph, and the set found may repeat a mechanism.  Look further.
-        smaller = _exact_search(errors, _units(errors), len(found) - 1 if found else max_size)
+        # Loops with a gain other than 1 can end a chain of errors, and rows without their multiples
+        # are not edges of the graph.  Look further, each part an error of its own.
+        units = [(i,) if j < 0 else (i, j) for i, j in zip(*(part.tolist() for part in edges))]
+        units += [(i,) for i in errors.distinct[errors.fixed[errors.distinct]].tolist()]
+        smaller = _exact_search(errors, units, len(found) - 1 if found else max_size, once=False)
         found = smaller or found
     return found
 

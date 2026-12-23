@@ -17,14 +17,14 @@ def _model(q, num_detectors, num_observables, generators):
                               [ErrorMechanism(0.01, [dict(g) for g in gens]) for gens in generators])
 
 
-def _check(model, found, max_degree=None):
+def _check(model, found, max_degree=None, parts=False):
     """
-    A returned set is detector-free and logical, holds each mechanism once, and each entry is an
-    effect its mechanism lists, within the degree limit.
+    A returned set is detector-free and logical, holds each mechanism once (unless its parts count
+    on their own), and each entry is an effect its mechanism lists, within the degree limit.
     """
     q = model.dimension
     detectors, observables = {}, {}
-    assert len({error.mechanism for error in found}) == len(found)
+    assert parts or len({error.mechanism for error in found}) == len(found)
     for error in found:
         assert max_degree is None or len(error.detectors) <= max_degree, error
         table = model.mechanisms[error.mechanism].table
@@ -80,6 +80,22 @@ def _brute(model, max_degree, max_size):
                 if not any(total[:nd]) and any(total[nd:]):
                     return size
     return None
+
+
+def _brute_parts(model):
+    """
+    The smallest logical set of the graphlike search: every listed effect with at most two detectors
+    is an error of its own.  The fewest of them that reach each sum, one effect after another.
+    """
+    q, nd = model.dimension, model.num_detectors
+    best = {(0,) * (nd + model.num_observables): 0}
+    for mech in model.mechanisms:
+        for effect in _listed(model, mech, 2):
+            for total, size in list(best.items()):
+                new = tuple((a + b) % q for a, b in zip(total, effect))
+                if size + 1 < best.get(new, size + 2):
+                    best[new] = size + 1
+    return min((size for total, size in best.items() if not any(total[:nd]) and any(total[nd:])), default=None)
 
 
 def _random_generators(rng, q, num_detectors, num_observables, count, max_degree, max_rank=1):
@@ -265,12 +281,12 @@ def test_graphlike_equals_brute_force(q):
         nd = int(rng.integers(2, 5))
         model = _model(q, nd, 1, _random_generators(rng, q, nd, 1, int(rng.integers(2, 7)), 3, max_rank=2))
         found = shortest_graphlike_error(model)
-        expected = _brute(model, 2, 4)
-        if expected is None:
+        expected = _brute_parts(model)
+        if expected is None or expected > 4:
             assert found is None or len(found) > 4, trial
         else:
             assert _size(found) == expected, trial
-            _check(model, found)
+            _check(model, found, 2, parts=True)
             sizes.append(expected)
     assert len(sizes) > 20 and max(sizes) >= 3
 
@@ -369,12 +385,12 @@ def test_all_searches_against_brute_force_with_tables_and_limits(q):
             assert expected is None or len(truncated) >= expected, (trial, limit, model)
             if q == 2 and limit is None and all(m.table is None and len(m.generators) == 1 for m in model.mechanisms):
                 assert len(truncated) == expected
-        two = _brute(model, 2, len(model.mechanisms))
+        two = _brute_parts(model)
         graphlike = shortest_graphlike_error(model)
         assert _size(graphlike) == two, (trial, model)
         if graphlike:
             graphlike_found += 1
-            _check(model, graphlike, 2)
+            _check(model, graphlike, 2, parts=True)
             assert shortest_graphlike_error(model, two - 1) is None
     assert found_some > 80 and graphlike_found > 80
 
@@ -460,3 +476,41 @@ def test_a_loop_of_gains_without_a_logical_set_returns_at_once():
             for a, b in ((0, 1), (1, 0)) if i + a < side and j + b < side]
     gens += [{n - 1: 1, n: 1, n + 3: 1}, {n: 1, n + 1: 1}, {n + 1: 1, n + 2: 1}, {n: 1, n + 2: 1}]
     assert shortest_graphlike_error(_model(3, n + 3, 1, [[g] for g in gens])) is None
+
+
+def test_graphlike_counts_two_parts_of_a_channel_as_stim_does():
+    """A circuit where Stim's set of 4 uses two parts of one two-qubit depolarizing channel."""
+    stim = pytest.importorskip("stim")
+    from sdim.stim_io import from_stim
+
+    theirs = stim.Circuit('''
+        R 0 1 2 3
+        DEPOLARIZE2(0.01) 0 1
+        CX 1 3
+        DEPOLARIZE2(0.01) 1 2
+        CX 1 0
+        Y_ERROR(0.01) 0
+        M 0 1 2 3
+        DETECTOR rec[-4]
+        DETECTOR rec[-3]
+        DETECTOR rec[-2] rec[-1]
+        OBSERVABLE_INCLUDE(0) rec[-1]
+    ''')
+    model = DetectorErrorModel.from_circuit(from_stim(str(theirs)))
+    assert len(theirs.shortest_graphlike_error(canonicalize_circuit_errors=True)) == 4
+    found = shortest_graphlike_error(model)
+    assert len(found) == 4 == _brute_parts(model)
+    _check(model, found, 2, parts=True)
+
+
+@pytest.mark.parametrize("q, detectors, generators", [
+    (3, 3, [[{0: 1, 1: 1, 2: 1, 3: 1}, {1: 2, 2: 2}], [{1: 1}, {1: 1, 0: 1, 2: 1}]]),
+    (5, 3, [[{2: 1, 3: 3}], [{0: 2, 1: 3}, {1: 1, 2: 3, 0: 1}], [{0: 4, 1: 4}]]),
+])
+def test_graphlike_counts_parts_at_odd_q(q, detectors, generators):
+    model = _model(q, detectors, 1, generators)
+    expected = _brute_parts(model)
+    assert expected is not None
+    found = shortest_graphlike_error(model)
+    assert len(found) == expected
+    _check(model, found, 2, parts=True)
