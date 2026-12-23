@@ -38,6 +38,10 @@ The parts always add up to the line. Stim's do not when a noise gate holds an er
 detector sees and an observable does: it writes `D0 D1 D2 L0` as `D0 ^ D1 ^ D2`. Here the last
 part then takes what is missing, `D0 ^ D1 ^ D2 L0`. That is the only difference from Stim.
 
+The stages and their order follow the error analyzer of Stim 1.16.0
+(`src/stim/simulators/error_analyzer.cc`), Copyright 2021 Google LLC, Apache License 2.0, and are
+written anew here for every prime q (see THIRD_PARTY_NOTICES.txt).
+
 Large q. The lines of a gate number (q**s - 1) / (q - 1), so the split above has a limit,
 `max_lines`. `generators=True` takes one line per basis vector of each gate instead, with the
 probability of the gate, as `DetectorErrorModel.to_generator_lines` does. The basis prefers vectors
@@ -491,15 +495,18 @@ def _parts_in_gate(generators, q: int, nd: int) -> list:
                     found = [_scaled(lines[a], c, q)]
                     break
         if found is None and len(value) == 4:
-            usable = [(a, c) for a in pairs for c in (fits(value, a),) if c]
-            for i, (a, ca) in enumerate(usable):
-                for b, cb in usable[i + 1:]:
-                    if not set(dets[a]) & set(dets[b]):
-                        found = sorted([_scaled(lines[a], ca, q), _scaled(lines[b], cb, q)],
-                                       key=lambda w: [t for t, _ in w])
-                        break
-                if found is not None:
-                    break
+            # The four can be halved in three ways. The first pair on each half stands for it, and the
+            # way whose earlier pair comes first wins.
+            t0, *others = sorted(value)
+            ways = []
+            for mate in others:
+                low = next((k for k in pairs if dets[k] == (t0, mate) and fits(value, k)), None)
+                rest = tuple(t for t in others if t != mate)
+                high = next((k for k in pairs if dets[k] == rest and fits(value, k)), None)
+                if low is not None and high is not None:
+                    ways.append((min(low, high), low, high))
+            if ways:
+                found = [_scaled(lines[k], fits(value, k), q) for k in min(ways)[1:]]
         if found is None and q > 2:
             found = []
             left = dict(value)
@@ -591,30 +598,25 @@ class _Known:
     def with_remnant(self, vector):
         """Step 3: known parts and one new one, or None."""
         q, nd = self.q, self.nd
-        dets = [t for t, _ in vector if t < nd]
-        value = dict(vector)
-        done: set = set()
-        out = []
-        rest = vector
-        for i, a in enumerate(dets):
-            if a in done:
-                continue
-            for b in dets[i + 1:]:
-                if b in done:
-                    continue
-                w = self.pair.get((a, b), {}).get(value[b] * pow(value[a], -1, q) % q)
+        open_ = [(t, x) for t, x in vector if t < nd]
+        lone, out = [], []
+        while open_:
+            # The first entry leaves with the first of the others that a known pair joins to it.
+            (a, x), *open_ = open_
+            for at, (b, y) in enumerate(open_):
+                w = self.pair.get((a, b), {}).get(y * pow(x, -1, q) % q)
                 if w is not None:
-                    done |= {a, b}
-                    out.append(_scaled(w, value[a], q))
-                    rest = _combined(rest, value[a], w, q)
+                    del open_[at]
+                    out.append(_scaled(w, x, q))
                     break
-        for a in dets:
-            if a not in done and a in self.single:
-                done.add(a)
-                out.append(_scaled(self.single[a], value[a], q))
-                rest = _combined(rest, value[a], self.single[a], q)
-        if len(dets) - len(done) > 2:
+            else:
+                lone.append((a, x))
+        if sum(a not in self.single for a, _ in lone) > 2:
             return None
+        out += [_scaled(self.single[a], x, q) for a, x in lone if a in self.single]
+        rest = vector               # what the known parts leave is the new part
+        for w in out:
+            rest = _combined(rest, 1, w, q)
         return out + ([rest] if rest else [])
 
 

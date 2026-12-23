@@ -5,10 +5,15 @@
 // line of their span with lines of the same span on at most two detectors, and then splits what is
 // left over the known parts of the whole model. Everything is computed on the entries of one gate
 // at a time, so the cost is linear in the number of lines.
+//
+// The stages of the split and their order follow the error analyzer of Stim 1.16.0
+// (src/stim/simulators/error_analyzer.cc), Copyright 2021 Google LLC, Apache License 2.0, and are
+// written anew here for every prime q (see THIRD_PARTY_NOTICES.txt).
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <map>
@@ -157,7 +162,7 @@ struct Gate {
     std::vector<int64_t> n_dets, first, second;   // of each line: its detectors, and the first two (columns)
     std::vector<int64_t> single, pairs, joined;
     std::vector<int64_t> left, sum;
-    std::vector<std::pair<int64_t, int64_t>> chosen, usable;   // (line, factor)
+    std::vector<std::pair<int64_t, int64_t>> chosen;           // (line, factor)
     std::vector<std::pair<int64_t, int64_t>> order;            // (line, column)
     int64_t m = 0, md = 0, n = 0;        // columns, detectors among them, lines
 
@@ -221,6 +226,29 @@ struct Gate {
         return f.mul(c, row(k)[b]) == left[b] ? c : 0;
     }
 
+    // Two pairs for the four detectors in `left`, lowest detector first. The four can be halved in
+    // three ways. The first pair of the list on each half stands for it, and of the ways that work the
+    // one whose earlier pair comes first in the list wins.
+    bool halves() {
+        int64_t at[4], count = 0;
+        for (int64_t u = 0; u < md; ++u)
+            if (left[u] != 0) at[count++] = u;
+        const auto listed = [&](int64_t a, int64_t b) {
+            for (const int64_t k : pairs)
+                if (first[k] == a && second[k] == b && fits(k)) return k;
+            return int64_t(-1);
+        };
+        int64_t best = -1;
+        for (int64_t mate = 1; mate < 4; ++mate) {
+            const int64_t low = listed(at[0], at[mate]);
+            const int64_t high = low < 0 ? -1 : listed(at[mate == 1 ? 2 : 1], at[mate == 3 ? 2 : 3]);
+            if (high < 0 || (best >= 0 && best < std::min(low, high))) continue;
+            best = std::min(low, high);
+            chosen = {{low, fits(low)}, {high, fits(high)}};
+        }
+        return best >= 0;
+    }
+
     // Whether pairs cover the detectors in `left` (n_left of them). The pairs go to `chosen`.
     bool cover(int64_t n_left) {
         chosen.clear();
@@ -233,21 +261,7 @@ struct Gate {
                 }
             }
         }
-        if (n_left == 4) {
-            usable.clear();
-            for (const int64_t a : pairs)
-                if (const int64_t c = fits(a)) usable.push_back({a, c});
-            for (size_t i = 0; i < usable.size(); ++i) {
-                for (size_t j = i + 1; j < usable.size(); ++j) {
-                    const int64_t a = usable[i].first, b = usable[j].first;
-                    if (first[a] == first[b] || first[a] == second[b] || second[a] == first[b] || second[a] == second[b])
-                        continue;
-                    chosen = {usable[i], usable[j]};
-                    if (first[b] < first[a]) std::swap(chosen[0], chosen[1]);
-                    return true;
-                }
-            }
-        }
+        if (n_left == 4 && halves()) return true;
         if (q == 2) return false;
         // A chain: the lowest detector is cancelled with the next one that a pair joins to it.
         for (int64_t a = 0; a < md; ++a) {
@@ -395,43 +409,51 @@ struct Known {
         return it != single.end() && take(it->second.w);
     }
 
+    // Step 3. `open` holds the entries of the vector that no part has taken. Its first one leaves with
+    // the first of the others that a known pair joins to it, or goes to `lone`. The new part is what
+    // the known parts leave of the vector.
     bool with_remnant(const Vec& vector, std::vector<Vec>& out) const {
-        const int64_t n = dets(vector.data(), vector.size());
-        std::vector<char> done(static_cast<size_t>(n), 0);
-        Vec rest = vector;
-        int64_t open = n;
-        auto take = [&](const Vec& w, int64_t c) {
-            rest = combined(rest, c, w, f);
-            out.push_back(w);
-            scale(out.back(), c, f);
-        };
-        for (int64_t i = 0; i < n; ++i) {
-            if (done[i]) continue;
-            for (int64_t j = i + 1; j < n; ++j) {
-                if (done[j]) continue;
-                const auto it = pair.find({vector[i].t, vector[j].t});
-                if (it == pair.end()) continue;
-                const auto exact = it->second.find(f.mul(vector[j].v, f.inverse(vector[i].v)));
-                if (exact == it->second.end()) continue;
-                done[i] = done[j] = 1;
-                open -= 2;
-                take(exact->second.w, vector[i].v);
-                break;
+        const auto n = static_cast<std::ptrdiff_t>(dets(vector.data(), vector.size()));
+        std::vector<Entry> open(vector.begin(), vector.begin() + n), lone;
+        while (!open.empty()) {
+            const Entry a = open.front();
+            open.erase(open.begin());
+            const Vec* w = nullptr;
+            const auto mate = std::find_if(open.begin(), open.end(), [&](const Entry& b) {
+                w = known_pair(a, b);
+                return w != nullptr;
+            });
+            if (mate == open.end()) {
+                lone.push_back(a);
+                continue;
             }
+            open.erase(mate);
+            out.push_back(*w);
+            scale(out.back(), a.v, f);
         }
-        for (int64_t i = 0; i < n; ++i) {
-            if (done[i]) continue;
-            const auto it = single.find(vector[i].t);
-            if (it == single.end()) continue;
-            --open;
-            take(it->second.w, vector[i].v);
-        }
-        if (open > 2) {
+        const auto unknown = std::count_if(lone.begin(), lone.end(), [&](const Entry& a) { return !single.count(a.t); });
+        if (unknown > 2) {
             out.clear();
             return false;
         }
+        for (const Entry& a : lone) {
+            const auto it = single.find(a.t);
+            if (it == single.end()) continue;
+            out.push_back(it->second.w);
+            scale(out.back(), a.v, f);
+        }
+        Vec rest = vector;
+        for (const Vec& w : out) rest = combined(rest, 1, w, f);
         if (!rest.empty()) out.push_back(std::move(rest));
         return true;
+    }
+
+    // The known part that cancels both entries when it is taken a.v times, or null.
+    const Vec* known_pair(const Entry& a, const Entry& b) const {
+        const auto it = pair.find({a.t, b.t});
+        if (it == pair.end()) return nullptr;
+        const auto exact = it->second.find(f.mul(b.v, f.inverse(a.v)));
+        return exact == it->second.end() ? nullptr : &exact->second.w;
     }
 };
 
