@@ -859,6 +859,9 @@ public:
         const size_t numbers = p.levels.empty() ? 0 : 2 * v_.length(p.width);
         for (auto& b : buffer_) b.resize(numbers);
         weight_.resize(p.levels.empty() ? 0 : p.q);
+        made_.resize(p.levels.size());
+        one_threshold_.resize(p.q - 1);
+        one_norm_.resize(p.q);
         settles_ = kBits && std::all_of(p.levels.begin(), p.levels.end(), [](const Level& v) { return v.bits <= kKnownBits; });
     }
     void limit(size_t numbers, bool alone) override {
@@ -884,16 +887,38 @@ public:
         if (alone_ && L) {
             draws_.resize(L * kShots);
             k_.fill(lanes, draws_.data(), draws_.size());
-            for (int s = first; s < last; s++) alone(s);
+            for (int s = first; s < last; s++) {
+                start(buffer_[0].data());
+                alone(s, 0);
+            }
         } else if (draws_.resize(kShots); !known(lanes, first, last)) {
             if (held() > cap_) clear();
             int32_t node[kShots];
-            for (size_t l = 0; l < L; l++) {
+            const size_t shared = std::min(shared_, L);
+            for (size_t l = 0; l < shared; l++) {
                 if (held() > cap_ && l) compact(node + first, last - first);
+                const size_t before = node_state_.size();
                 step(static_cast<int>(l), first, last, node);
+                made_[l] += node_state_.size() - before;
                 k_.fill(lanes, draws_.data(), kShots);
                 for (int s = first; s < last; s++) set_outcome(l, s, drawn(node[s], draws_[s]));
             }
+            if (shared < L) {
+                draws_.resize((L - shared) * kShots);
+                k_.fill(lanes, draws_.data(), draws_.size());
+                for (int s = first; s < last; s++) {
+                    if (shared) {
+                        const auto m = static_cast<int>(outcome(shared - 1, s));
+                        v_.close(p_.levels[shared - 1], &vector_[vector_at_[node[s]]], m,
+                                 norm_[static_cast<size_t>(node[s]) * q_ + m], buffer_[0].data());
+                    } else {
+                        start(buffer_[0].data());
+                    }
+                    alone(s, shared);
+                }
+            }
+            visits_ += static_cast<uint64_t>(last - first);
+            if (visits_ >= window_) choose();
         }
         write(first, last, 0, width, static_cast<Out*>(out));
         if (width < p_.outputs.size()) write(first, last, width, p_.outputs.size() - width, static_cast<Out*>(more));
@@ -1311,23 +1336,41 @@ private:
     }
     uint64_t drawn(int32_t node, uint64_t u) const { return drawn(&threshold_[static_cast<size_t>(node) * (q_ - 1)], q_, u); }
 
-    // One shot that keeps two vectors and nothing else, for states too large to share.
-    void alone(int shot) {
+    // Levels from .. L - 1 of one shot whose state is in buffer_[0], with two vectors and nothing else. The draws start at
+    // level `from`.
+    void alone(int shot, size_t from) {
         double *a = buffer_[0].data(), *b = buffer_[1].data();
-        start(a);
-        vector<uint64_t> threshold(q_ - 1);
-        vector<double> norm(q_);
-        for (size_t l = 0; l < p_.levels.size(); l++) {
+        for (size_t l = from; l < p_.levels.size(); l++) {
             const Level& v = p_.levels[l];
             double* c = v_.rotate(v, [&](int k) { return digit(v.slots[k], shot, 0); }, a, b);
             if (c != a) std::swap(a, b);
-            measure(v, a, threshold.data(), norm.data());
-            const uint64_t m = drawn(threshold.data(), q_, draws_[l * kShots + shot]);
+            measure(v, a, one_threshold_.data(), one_norm_.data());
+            const uint64_t m = drawn(one_threshold_.data(), q_, draws_[(l - from) * kShots + shot]);
             set_outcome(l, shot, m);
             if (l + 1 == p_.levels.size()) break;
-            v_.close(v, a, static_cast<int>(m), norm[m], b);
+            v_.close(v, a, static_cast<int>(m), one_norm_[m], b);
             std::swap(a, b);
         }
+    }
+    // The number of levels that shots share from now on. A level costs its vector operations: once for each shot
+    // without sharing, and about 1.5 times that for each node made with it. It depends on counts and not on time, and
+    // the rows are the same.
+    void choose() {
+        double best = 0, cost = 0;
+        size_t at = std::min(shared_, p_.levels.size());
+        for (size_t l = at; l-- > 0;) {
+            const Level& v = p_.levels[l];
+            const double work = static_cast<double>(v_.length(v.open)) * static_cast<double>(v.turns.size() + 2) + 64;
+            cost += work * (1.5 * static_cast<double>(made_[l]) - static_cast<double>(visits_));
+            if (cost > best) {
+                best = cost;
+                at = l;
+            }
+        }
+        if (at < shared_ && at < p_.levels.size()) shared_ = at;
+        std::fill(made_.begin(), made_.end(), 0);
+        window_ = std::min<uint64_t>(2 * window_, uint64_t(1) << 40);
+        visits_ = 0;
     }
 
     // Writes outputs from .. from + width - 1 of the shots to rows of that width.
@@ -1387,6 +1430,11 @@ private:
     Index nodes_, states_;
     int32_t root_ = -1;
     vector<uint64_t> asked_, met_;
+    // Shots and new nodes since the last choice of the levels that are shared.
+    uint64_t visits_ = 0, window_ = 4 * kShots;
+    vector<uint64_t> made_, one_threshold_;
+    vector<double> one_norm_;
+    size_t shared_ = ~size_t(0);
     vector<Entry> entry_;
     vector<int32_t> start_of_, starts_, owner_;  // of each state, and of each run of entries
     bool settles_ = false;

@@ -226,6 +226,28 @@ def test_both_versions_give_the_same_rows_of_wide_states(name, width):
     assert _same_rows(_wide(name), np.random.default_rng(width), 1) >= width
 
 
+@native_only
+@pytest.mark.parametrize("name", ["random-12-40-60-0", "random-14-60-90-1", "cultivation-3", "distillation-1", "q3"])
+def test_the_rows_do_not_depend_on_what_shots_share(name):
+    """After some blocks a call stops sharing the levels whose states do not repeat."""
+    rng = np.random.default_rng(8)
+    circuit = _random_circuit(rng, 3, 5, 110, measured=5) if name == "q3" else _wide(name)
+    q, faults = circuit.dimension, _random_faults(rng, circuit, 20)
+    prepared = engine.prepare(circuit, faults)
+    rows, _, _, _ = prepared.engine.fault_columns()
+    after, digits = _inputs(rng, q, rows, 40)
+    outputs = rows - len(prepared.engine.fault_rows)
+    want = _rows(prepared.engine, q, after, digits, 0, 10240, outputs, 0, True)
+    for cache in (1 << 23, 1 << 19, 1 << 15, 0):
+        fresh = engine.prepare(circuit, faults).engine
+        for _ in range(2):
+            np.testing.assert_array_equal(_rows(fresh, q, after, digits, 0, 10240, outputs, cache), want)
+    # In two arrays.
+    parts = [np.full((9000, n), 99, dtype=want.dtype) for n in (outputs - 1, 1)]
+    prepared.engine.rows(after, 300, 9300, digits, parts[0], 1 << 21, False, parts[1])
+    np.testing.assert_array_equal(np.hstack(parts), want[300:9300])
+
+
 def test_the_rows_follow_the_law(version):
     for q, seed in ((2, 0), (2, 1), (2, 2), (3, 0), (3, 1)):
         rng = np.random.default_rng([q, seed, 9])
