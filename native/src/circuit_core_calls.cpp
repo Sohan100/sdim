@@ -30,8 +30,11 @@ using U64 = std::uint64_t;
 // circuit never changes under a reader. The members change with the GIL only.
 struct Handle {
     std::shared_ptr<CircuitCore> core;
+    // The frame sampler of `core` with its table, or without one if that would be too large. Set by the first call of many shots.
+    std::shared_ptr<const CoreFrame> frame = nullptr;
 
     CircuitCore& own() {
+        frame.reset();      // it holds the circuit too
         if (core.use_count() > 1) core = std::make_shared<CircuitCore>(*core);
         std::atomic_thread_fence(std::memory_order_acquire);    // after a reader without the GIL let go of it
         return *core;
@@ -251,19 +254,24 @@ nb::object noiseless_shot(const Handle& self, U64 seed, I64 shot, bool resets, c
 
 // (detectors, observables) of shots 0 .. shots - 1, the rows of the forward frame sampler for this seed. facts is what
 // sdim._circuit_core keeps for a dimension. None if the other ways have to take the circuit.
-nb::object frame_shots(const Handle& self, I64 shots, U64 seed, nb::handle dtype, int item, nb::tuple facts, const char* isa_name) {
+nb::object frame_shots(Handle& self, I64 shots, U64 seed, nb::handle dtype, int item, nb::tuple facts, const char* isa_name) {
     const Isa isa = isa_of(isa_name);
     const std::shared_ptr<CircuitCore> held = self.core;
     if (shots < 1 || held->in_loop() || !numpy_out_detail::numpy().ok()) return nb::none();
     U64 start, gamma;
     stream_key_of(seed, start, gamma);
+    std::shared_ptr<const CoreFrame> frame = self.frame;
+    if (!frame) {
+        const bool table = wants_table(*held, shots);
+        frame = make_core_frame(held, facts[0], facts[1], nb::cast<I64>(facts[3]), nb::cast<I64>(facts[4]), nb::cast<I64>(facts[5]),
+                                nb::cast<I64>(facts[6]), table);
+        if (!frame) return nb::none();
+        if (table && self.core == held) self.frame = frame;     // Python code has run, which can have changed the circuit
+    }
     void *det = nullptr, *obs = nullptr;
     const nb::object to_det = new_array(dtype.ptr(), static_cast<std::size_t>(shots), static_cast<std::size_t>(held->totals().detectors), det);
     const nb::object to_obs = new_array(dtype.ptr(), static_cast<std::size_t>(shots), static_cast<std::size_t>(held->totals().observables), obs);
-    if (!core_frame(*held, facts[0], facts[1], facts[2], nb::cast<I64>(facts[3]), nb::cast<I64>(facts[4]), nb::cast<I64>(facts[5]), nb::cast<I64>(facts[6]), start, gamma,
-                    shots, static_cast<std::uint8_t*>(det), static_cast<std::uint8_t*>(obs), item, isa)) {
-        return nb::none();
-    }
+    draw_core_frame(*frame, facts[2], start, gamma, shots, static_cast<std::uint8_t*>(det), static_cast<std::uint8_t*>(obs), item, isa);
     return nb::make_tuple(to_det, to_obs);
 }
 
@@ -419,6 +427,7 @@ void bind_circuit_core(nb::module_& m) {
         .def_prop_ro("dimension", [](const Handle& h) { return h.core->dimension(); })
         .def("rows", [](const Handle& h) { return h.core->rows(); })
         .def("bytes", [](const Handle& h) { return h.core->bytes(); })
+        .def("table_bytes", [](const Handle& h) { return h.frame ? core_frame_bytes(*h.frame) : 0; })
         .def("totals", &totals)
         .def("append", &append, nb::arg("gate"), nb::arg("control").none() = nb::none(), nb::arg("target").none() = nb::none(),
              nb::arg("channel") = "", nb::arg("p") = 0.0)
@@ -429,7 +438,7 @@ void bind_circuit_core(nb::module_& m) {
         .def("row", &row)
         .def("open_loop", [](Handle& h, I64 rounds, bool own) { h.own().open_loop(rounds, own); }, nb::arg("rounds"), nb::arg("own") = false)
         .def("close_loop", [](Handle& h) { h.own().close_loop(); })
-        .def("copy", [](const Handle& h) { return Handle{h.core}; })
+        .def("copy", [](const Handle& h) { return Handle{h.core, h.frame}; })
         .def("join", [](Handle& h, const Handle& other, I64 times) {
             const std::shared_ptr<CircuitCore> held = other.core;
             h.own().join(h.core.get() == held.get() ? *h.core : *held, times);

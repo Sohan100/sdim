@@ -2552,7 +2552,7 @@ public:
         }
         slow_count_ = std::move(slow_count);
         ready_ = true;
-        return total.value();
+        return expected_ = total.value();
     }
 
     // The blocks and kinds as finish() takes them, for tests.
@@ -2734,6 +2734,17 @@ public:
         table_ = std::move(made);
         return table_ != nullptr;
     }
+    // What a kept one of a circuit object holds.
+    size_t bytes() const {
+        size_t all = plan_.circuit.bytes() + plan_.runs.runs.capacity() * sizeof(CoreRun);
+        if (table_) {
+            const Table& t = *table_;
+            all += 4 * (t.ends.capacity() + t.places.capacity() + t.coefs.capacity()) + 8 * t.bits.capacity() + t.fills.capacity() * sizeof(Table::Fill);
+            for (const Table::Sources& g : t.groups) all += 4 * (g.sets.capacity() + g.scales.capacity());
+        }
+        return all;
+    }
+    double expected() const { return expected_; }
     int64_t gate_count() const { return static_cast<int64_t>(plan_.circuit.gates.size()); }
 
     // For a circuit object after prepare(): the table for a call of many shots, from the circuit with its loops written out.
@@ -2742,7 +2753,17 @@ public:
         if (plan_.core->totals().operations > most_written) return false;
         write_out();
         const int64_t gates = gate_count();
-        return make_table(std::min((int64_t{1} << 31) - 1, kTableSize + 32 * gates), gates / kGatesPerFill, kMeanPlaces, kRowWords);
+        const bool made = make_table(std::min((int64_t{1} << 31) - 1, kTableSize + 32 * gates), gates / kGatesPerFill, kMeanPlaces, kRowWords);
+        // The run from the table needs the noise only, and the other one reads the circuit object.
+        Circuit& c = plan_.circuit;
+        const auto drop = [](auto&... all) { ((all = std::remove_reference_t<decltype(all)>{}), ...); };
+        drop(c.gates, c.gate_runs, c.factors, c.terms, c.ends);
+        if (made) {
+            drop(plan_.runs.runs, plan_.runs.rounds);
+        } else {
+            for (Group& g : c.groups) g = Group{};
+        }
+        return made;
     }
 
     // Shots first .. first + count - 1 of the stream of a key, to the first rows of det and obs.
@@ -2932,6 +2953,7 @@ private:
     std::unique_ptr<Table> table_;
     nb::object slow_count_;
     bool ready_ = false;
+    double expected_ = 0.0;         // of prepare(), the events in a shot
 };
 
 // The next 64 bits of a NumPy BitGenerator, from its capsule, whose struct NumPy documents in numpy/random/bitgen.h. The
@@ -2951,25 +2973,39 @@ uint64_t next_uint64(nb::handle capsule) {
 // _TABLE_SHOTS of sdim._frame_forward.
 static constexpr int64_t kTableShots = 256, kTableShotsAbove = 64;
 
-bool core_frame(const CircuitCore& core, nb::handle rate_of, nb::object slow_count, nb::handle share, int64_t per_word, int64_t fill_width,
-                int64_t most_work, int64_t most_written, uint64_t start, uint64_t gamma, int64_t count, uint8_t* det, uint8_t* obs, int item, Isa isa) {
-    FrameForward frame(core.qudits(), core.dimension());
-    if (!frame.read_core(core, CoreList::frames, rate_of)) return false;
-    const double expected = frame.prepare(per_word, fill_width, kEvents, most_work, int64_t{1} << 14, std::move(slow_count));
-    const bool from_table = count >= (core.dimension() == 2 ? kTableShots : kTableShotsAbove) && frame.make_core_table(most_written);
+struct CoreFrame {
+    std::shared_ptr<const CircuitCore> core;
+    FrameForward frame;
+    bool from_table = false;
+    explicit CoreFrame(std::shared_ptr<const CircuitCore> of) : core(std::move(of)), frame(core->qudits(), core->dimension()) {}
+};
+
+bool wants_table(const CircuitCore& core, int64_t shots) { return shots >= (core.dimension() == 2 ? kTableShots : kTableShotsAbove); }
+
+size_t core_frame_bytes(const CoreFrame& f) { return f.frame.bytes(); }
+
+std::shared_ptr<const CoreFrame> make_core_frame(std::shared_ptr<const CircuitCore> core, nb::handle rate_of, nb::object slow_count,
+                                                 int64_t per_word, int64_t fill_width, int64_t most_work, int64_t most_written, bool table) {
+    auto made = std::make_shared<CoreFrame>(std::move(core));
+    if (!made->frame.read_core(*made->core, CoreList::frames, rate_of)) return nullptr;
+    made->frame.prepare(per_word, fill_width, kEvents, most_work, int64_t{1} << 14, std::move(slow_count));
+    made->from_table = table && made->frame.make_core_table(most_written);
+    return made;
+}
+
+void draw_core_frame(const CoreFrame& f, nb::handle share, uint64_t start, uint64_t gamma, int64_t count, uint8_t* det, uint8_t* obs, int item, Isa isa) {
     const auto draw = [&](int64_t from, int64_t to) {
         if (from < 0 || to > count || from > to) throw nb::value_error("these aren't shots of the call");
-        frame.draw_core(start, gamma, from, to, count, det, obs, item, isa, from_table);
+        f.frame.draw_core(start, gamma, from, to, count, det, obs, item, isa, f.from_table);
     };
     // The parts meet at multiples of `size`, so that no tile is drawn twice.
-    const int64_t size = std::max<int64_t>(frame.shots(), 512);
+    const int64_t size = std::max<int64_t>(f.frame.shots(), 512);
     if (count <= size) {
         draw(0, count);
     } else {        // it has called `draw` for all shots, and no thread is in it any more, when it returns or raises
-        const CoreTotals& all = core.totals();
-        share(nb::cpp_function(draw), count, size, all.records + all.detectors + all.observables, expected);
+        const CoreTotals& all = f.core->totals();
+        share(nb::cpp_function(draw), count, size, all.records + all.detectors + all.observables, f.frame.expected());
     }
-    return true;
 }
 
 bool core_events(const CircuitCore& core, CoreRuns& runs, nb::handle rate_of, nb::object slow_count, int64_t per_word, int64_t fill_width,

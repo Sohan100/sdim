@@ -8,6 +8,7 @@
 #include <nanobind/nanobind.h>
 
 #include <cstdint>
+#include <memory>
 #include <vector>
 
 namespace sdim_native {
@@ -28,16 +29,25 @@ public:
 // The records of the noiseless circuit, those of RESET too, for these random outcomes. False as in core_shot.
 bool core_records(const CircuitCore& core, Isa isa, OutcomeSource& source, std::vector<std::uint32_t>& records);
 
-// frame_forward.cpp: the detectors and observables of shots 0 .. count - 1, the rows that FrameForward gives for the key of a
-// seed. rate_of and slow_count are sdim._frame_forward._plain_rate and _slow_count. The rows have `item` bytes for a value, or
-// packed bits with item = 0. share is sdim._circuit_core._share_shots, which spreads a large call over threads. A call of many shots
-// writes the loops out if that is at most `most_written` operations. False for noise or a circuit that the other ways have to take. The caller holds the GIL.
-bool core_frame(const CircuitCore& core, nanobind::handle rate_of, nanobind::object slow_count, nanobind::handle share,
-                std::int64_t per_word, std::int64_t fill_width, std::int64_t most_work, std::int64_t most_written, std::uint64_t start, std::uint64_t gamma, std::int64_t count,
-                std::uint8_t* det, std::uint8_t* obs, int item, Isa isa);
+// frame_forward.cpp: a circuit ready for its detectors and observables. It holds the circuit, and never changes, so threads can
+// share it. rate_of and slow_count are sdim._frame_forward._plain_rate and _slow_count. With `table` it writes the loops out for the
+// table of a call of many shots, if that is at most `most_written` operations and the table isn't too large. Null for noise or a
+// circuit that the other ways have to take. The caller holds the GIL here and when it lets go of one.
+struct CoreFrame;
+std::shared_ptr<const CoreFrame> make_core_frame(std::shared_ptr<const CircuitCore> core, nanobind::handle rate_of,
+                                                 nanobind::object slow_count, std::int64_t per_word, std::int64_t fill_width,
+                                                 std::int64_t most_work, std::int64_t most_written, bool table);
+// Whether a call of so many shots is worth the table.
+bool wants_table(const CircuitCore& core, std::int64_t shots);
+std::size_t core_frame_bytes(const CoreFrame& frame);
+// Shots 0 .. count - 1, the rows that FrameForward gives for this key, the same with and without the table. The rows have `item`
+// bytes for a value, or packed bits with item = 0. share is sdim._circuit_core._share_shots, which spreads a large call over
+// threads. The caller holds the GIL.
+void draw_core_frame(const CoreFrame& frame, nanobind::handle share, std::uint64_t start, std::uint64_t gamma, std::int64_t count,
+                     std::uint8_t* det, std::uint8_t* obs, int item, Isa isa);
 
 // frame_forward.cpp: the errors of shot 0 of FrameForward for this key, by the number of their noise gate, and the `noise` runs of
-// the circuit. The arguments after `runs` are those of core_frame. False for noise that needs a plan from
+// the circuit. The arguments after `runs` are those of make_core_frame. False for noise that needs a plan from
 // sdim._frame_forward.ForwardPlan, which core_read_noise and core_events_of are for: the first fills the FrameForward of a plan
 // with the noise, and the second draws from it. False there for a circuit that is too long or isn't the plan's. The caller holds
 // the GIL.

@@ -43,6 +43,17 @@ The shot keeps its outcomes and errors, 24 bytes for an error, and shares the ob
 
 The first shots run through the gates. A call of at least 256 shots at q = 2, or 64 above, makes the table of the frame sampler from the circuit with its loops written out. That takes the memory of `FrameForward`, so a circuit with more than 2^26 operations runs through the gates in every call, with its loops as blocks. Both ways use the same draws, so the rows agree. A large call is spread over threads by the rule of `ForwardShots.fill`.
 
+The object keeps its table, and copies share it until one of them changes. Any change of the circuit drops it. A call with few shots makes none, but uses one that is there. `table_bytes()` says how much memory it takes. A second call of 1,024 shots then takes as long as one with a kept `ForwardPlan`:
+
+| d | rounds | p | object, 1 thread | FrameForward, 1 thread | object, 2 threads | FrameForward, 2 threads | table in MB |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 11 | 11 | 0.001 | 0.26 | 0.28 | 0.46 | 0.44 | 0.4 |
+| 21 | 21 | 0.001 | 2.3 | 2.1 | 1.7 | 1.8 | 2.5 |
+| 21 | 100 | 0.01 | 81 | 82 | 57 | 59 | 11 |
+| 21 | 1,000 | 0.01 | 1,114 | 1,120 | 641 | 633 | 105 |
+
+One more shot after such a call takes 2 µs at d = 11 and 5 µs at d = 21.
+
 From the object or the `Circuit` to 1,024 detector shots at q = 2, in ms, each program timed alone. `FrameForward` makes its table too.
 
 | d | rounds | p | object, 1 thread | FrameForward, 1 thread | object, 2 threads | FrameForward, 2 threads |

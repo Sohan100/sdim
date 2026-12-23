@@ -1,5 +1,6 @@
 """The circuit object of the extension: what it holds, and that its engines give the rows of the present ones."""
 import random
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 import pytest
@@ -374,3 +375,81 @@ def test_an_error_in_a_part_comes_out(monkeypatch):
             frame_shots(core, 5000, 5)
     finally:
         _circuit_core._facts.cache_clear()
+
+
+@pytest.mark.parametrize("q", (2, 3))
+def test_the_table_stays_until_the_circuit_changes(q):
+    text = "\n".join(line for line in MEMORY.splitlines() if not line.startswith("OBS"))
+    changes = [lambda c: c.append_row(14, 1, [0]), lambda c: c.append_sum(True, [-1], [1]), lambda c: c.join(core_of_text("X_ERROR(0.3) 0\nM 0", q)),
+               lambda c: (c.open_loop(3), c.append_row(5, 1, [0]), c.close_loop()), lambda c: c.append_row(17, 1, [2], "f", 0.2)]
+    for change in changes:
+        core, few = core_of_text(text, q), 9
+        plain = [x[:few] for x in frame_shots(core, 1000, 8)]
+        core = core_of_text(text, q)
+        for a, b in zip(frame_shots(core, few, 8), plain):
+            assert np.array_equal(a, b)
+        assert core.table_bytes() == 0                      # a small call makes none
+        want = frame_shots(core, 1000, 8)
+        size = core.table_bytes()
+        assert size > 0
+        for shots in few, 1000, 300:                        # and takes one that is there
+            for a, b in zip(frame_shots(core, shots, 8), want):
+                assert np.array_equal(a, b[:shots])
+        other = core.copy()
+        assert other.table_bytes() == size
+        change(other)
+        assert other.table_bytes() == 0 and core.table_bytes() == size
+        fresh = core_of_text(text, q)
+        change(fresh)
+        for shots in few, 1000:
+            for a, b in zip(frame_shots(other, shots, 8), frame_shots(fresh, shots, 8)):
+                assert np.array_equal(a, b)
+        for a, b in zip(frame_shots(core, 1000, 8), want):
+            assert np.array_equal(a, b)
+
+
+def test_a_change_during_the_first_batch(monkeypatch):
+    # A rate that no other test has, since a thread keeps the last ones.
+    core = core_of_text(MEMORY + "X_ERROR(0.0123456789) 1\nM 1")
+    rate = _circuit_core._plain_rate
+
+    def changing(*args):
+        if core.rows() == rows:
+            core.append_row(17, 1, [0], "f", 0.5)
+        return rate(*args)
+
+    rows = core.rows()
+    monkeypatch.setattr(_circuit_core, "_plain_rate", changing)
+    _circuit_core._facts.cache_clear()
+    try:
+        got = frame_shots(core, 1000, 8)
+    finally:
+        monkeypatch.undo()
+        _circuit_core._facts.cache_clear()
+    assert core.rows() == rows + 1 and core.table_bytes() == 0
+    want = frame_shots(core_of_text(MEMORY + "X_ERROR(0.0123456789) 1\nM 1"), 1000, 8)
+    for a, b in zip(got, want):
+        assert np.array_equal(a, b)
+
+
+def test_a_circuit_without_a_table_keeps_its_plan(monkeypatch):
+    core = core_of_text(MEMORY, 3)
+    want = frame_shots(core.copy(), 1000, 8)
+    monkeypatch.setattr(_circuit_core, "_MOST_WRITTEN", 0)
+    _circuit_core._facts.cache_clear()
+    try:
+        for _ in range(2):
+            for a, b in zip(frame_shots(core, 1000, 8), want):
+                assert np.array_equal(a, b)
+            assert core.table_bytes() > 0
+    finally:
+        _circuit_core._facts.cache_clear()
+
+
+def test_threads_draw_from_one_table():
+    core = core_of_text(MEMORY)
+    want = frame_shots(core_of_text(MEMORY), 3000, 8)
+    with ThreadPoolExecutor(4) as pool:
+        for got in pool.map(lambda _: frame_shots(core, 3000, 8), range(40)):
+            for a, b in zip(got, want):
+                assert np.array_equal(a, b)
