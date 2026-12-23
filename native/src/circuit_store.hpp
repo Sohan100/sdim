@@ -40,6 +40,9 @@ extern StoreSlots store_slots;
 
 // Sets store_slots from the type _OperationStore. False with a TypeError when a slot is missing.
 bool configure_store(PyObject* type);
+// Whether store_slots is set. The first append of a process sets it, and before that a store without calls can be read, so this
+// sets it from the type of the store. False with a TypeError for something that is not a store.
+bool store_known(PyObject* store);
 
 inline PyObject*& store_slot(PyObject* store, Py_ssize_t offset) {
     return *reinterpret_cast<PyObject**>(reinterpret_cast<char*>(store) + offset);
