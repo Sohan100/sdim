@@ -2293,6 +2293,46 @@ class RecordFidelity:
         self._law = None
         self._tau: dict = {}
         self._replay = None
+        self._scored = self._computed = 0
+
+    def stats(self) -> dict:
+        """
+        How much work the shots shared, as xtim's `stats`.
+
+        The shots of one pattern, the rotation totals of the axes that change the output, share one
+        computation, kept until `clear`.
+
+        Returns:
+            dict: `shots` (scored so far), `misses` (patterns computed), `memo_hits` (shots that read a
+                pattern already there), `plans` (patterns held now) and `held_bytes` (the entries held now,
+                8 bytes for each). `clear` leaves the first three as they are.
+        """
+        held = 0
+        if self._law is not None:
+            held = sum(2 * len(key) + rows.size + 1 for key, (rows, _) in self._law.cache.items())
+        held += sum(1 + 2 * len(v) for v in self._tau.values())
+        return {"shots": self._scored, "memo_hits": self._scored - self._computed, "misses": self._computed,
+                "plans": 0 if self._law is None else len(self._law.cache), "held_bytes": 8 * held}
+
+    def content_structures(self) -> list:
+        """
+        One dict per pattern held, in the order they were computed, as xtim's `content_structures`.
+
+        `id` numbers them, `axes` are the rotated axes and `totals` their totals mod q, `parities` is the
+        number of combinations of the output's shifts that must vanish, and `value` is the fidelity
+        of a shot in which they do. A shot in which one does not has fidelity 0.
+        """
+        if self._law is None:
+            return []
+        return [{"id": i, "axes": [int(g) for g, _ in key], "totals": [int(v) for _, v in key],
+                 "parities": len(rows), "value": value}
+                for i, (key, (rows, value)) in enumerate(self._law.cache.items())]
+
+    def clear(self) -> None:
+        """Drops everything the evaluator holds. The next `evaluate` computes it again, with the same values."""
+        self._law = None
+        self._tau = {}
+        self._replay = None
 
     def evaluate(self, shots, shot_index=None, *, correction=None, keep_memo: bool = False, threads=1, seed=None):
         """
@@ -2381,12 +2421,15 @@ class RecordFidelity:
         out = np.empty(n, dtype=np.float64)
         order = np.argsort(which, kind="stable")
         bounds = np.concatenate(([0], np.cumsum(np.bincount(which, minlength=len(patterns)))))
+        known = len(law.cache)
         for u in range(len(patterns)):
             members = order[bounds[u]:bounds[u + 1]]
             rotated = {axes[i]: int(v) for i, v in enumerate(patterns[u].tolist()) if v}
             rows_v, value = law.pattern(rotated)
             ok = ~_product_mod(x_sel[members], rows_v.T, d).any(axis=1)
             out[members] = np.where(ok, value, 0.0)
+        self._scored += n
+        self._computed += len(law.cache) - known
         return float(out[0]) if scalar else out
 
     def _corrected_outputs(self, shots, index, corr, x_sel, counts, rows_used, coefs, seed):

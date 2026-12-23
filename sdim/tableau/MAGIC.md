@@ -2721,6 +2721,7 @@ Pauli expectations at $q = 2$ use a qubit gadget: `H` on the ancilla, `CZ` and `
 | A frame is served when some choice of merges serves it, with the law of the state vector | `tests/test_magic_branches.py::test_a_frame_is_served_when_some_choice_of_merges_serves_it` | 2 |
 | Theorem 24.5 on random circuits with every Pauli at every noise place, and every refusal on them | `tests/test_magic_decisions_q2.py::test_random_circuits_match_the_statevector` | 2 |
 | The samples of tied decisions, the noiseless prefix, the ties by name, and the joint counts against xtim's (live run) | `tests/test_magic_decisions_q2.py` | 2 |
+| The columns of the line models: fixed declarations against the state vector, random ones against the Pauli each fault leaves, and both against xtim's texts | `tests/test_magic_columns.py` | 2, 3, 5 |
 | Decisions of a carried state are accepted when those of the composite are, with the statevector's laws | `tests/test_magic_branches.py::test_carried_decisions_are_accepted_when_the_composite_is` | 2, 3 |
 | Frames in the sampler, IF partitions and their laws | `test_frames_in_the_sampler_follow_the_law`, `test_partitioned_sampler`, `test_partitioned_law_at_large_q` | 3, 5 and the three large primes |
 

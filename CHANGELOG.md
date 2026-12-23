@@ -1018,6 +1018,8 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
 - `PostselectedLER` has the fields `mode` (always "observable") and `p`, and `AttemptProgram` has
   `p_factor` and `text_sha256`, the digest of the circuit it was compiled from.
 - Stim text + circuit gives a circuit, as in xtim: `"R 0 1" + circuit`.
+- `RecordFidelity` has `stats()`, `content_structures()` and `clear()`: the work that shots shared, the
+  patterns of rotations held, and a way to free them. `sdim.reports.report` takes a `PartitionedSampler`.
 - Shepherd's `pymatching` decoder accepts the output of `sample_sparse` through
   `decode_shots_sparse(*rows)`. For qubit graphs that support batch matching the decoder works
   directly with event lists and packed bits. Predictions agree with dense input.

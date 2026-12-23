@@ -203,6 +203,24 @@ class PartitionedSampler:
         self._seed = seed if isinstance(seed, np.random.SeedSequence) else np.random.SeedSequence(seed)
         self._dtype = dtype
         self._cache: dict = {}
+        self._shots: dict = {}
+
+    @property
+    def _report_source(self):
+        return next((model.model for model, _, _ in self._cache.values()), None)
+
+    def _report(self) -> dict:
+        """What `sdim.reports.report` gives for this sampler."""
+        b = self.branched
+        patterns = []
+        for key, (model, _, (detectors, observables)) in self._cache.items():
+            patterns.append({
+                "digits": list(key), "shots": self._shots.get(key, 0), "num_detectors": len(detectors),
+                "num_observables": len(observables),
+                "decisions": {name: model.classes.count(name) for name in ("deterministic", "coin")}})
+        return {"dimension": int(b.dimension), "num_detectors": int(b.num_detectors),
+                "num_observables": int(b.num_observables), "driving_inputs": [int(i) for i in b.driving_inputs],
+                "counters": {"shots": sum(self._shots.values()), "patterns": len(patterns)}, "patterns": patterns}
 
     def sampler_for_pattern(self, pattern):
         """The exact sampler (a `DecisionSampler`) of the circuit that the input digits `pattern` select."""
@@ -259,6 +277,7 @@ class PartitionedSampler:
             key = tuple(int(v) for v in patterns[p])
             _, _, (det_pos, obs_pos) = self._cache[key]
             d_, o_, c_ = sampler.sample(len(rows))
+            self._shots[key] = self._shots.get(key, 0) + len(rows)
             det[np.ix_(rows, det_pos)] = d_
             obs[np.ix_(rows, obs_pos)] = o_
             live[np.ix_(rows, det_pos)] = True

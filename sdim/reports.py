@@ -2,6 +2,10 @@
 Sizes and counters of sdim's exact models and samplers: the sdim meaning of xtim's `record_report()`,
 `engine_report()`, `live_state_bytes` and `state_budget_bytes`.
 
+xtim's `live_state_bytes` and `state_budget_bytes` are the bytes of the state vectors that its process
+holds and the limit on them. sdim holds none, so it has no such total and no limit. `report(obj)["memory"]`
+gives the bytes of one object.
+
 xtim's reports describe its engine: the classes of its records, its plans, its Born trie and the
 bytes of its stored states. sdim keeps no state vector. Its models are sparse rows (sections 5, 6 and
 15 of `sdim/tableau/MAGIC.md`), so the report gives their sizes:
@@ -19,7 +23,7 @@ engine_report(m)            # {'engine': 'sdim.magic', 'native': True, ...}
 
 `report` takes a `MagicAnalysis`, a `MagicModel`, a `MagicDetectorErrorModel`, a `MagicSampler`, a
 `DetectorErrorModel`, a `CompiledDemSampler`, an `sdim.attempts.AttemptProgram`, an
-`sdim.port.Segment` or an `sdim.port.Result`, and returns a dict of plain Python values. The keys
+`sdim.port.Segment`, an `sdim.port.Result` or a `sdim.magic.PartitionedSampler`, and returns a dict of plain Python values. The keys
 are as follows. Every count is a count of stored entries, so it does not depend on q.
 
 - `dimension`, `num_qudits`, `num_detectors`, `num_observables`: the circuit.
@@ -42,6 +46,11 @@ are as follows. Every count is a count of stored entries, so it does not depend 
 - `counters` (a `Result` of the port's record route): `shots`, `fired_faults`, `rotating_shots` (shots
   whose faults rotate an axis with a non-empty row img), `terms` (the terms of section 15.3 over all
   shots), `max_terms`, `groups`, `coins` (coins drawn).
+- `driving_inputs`, `counters` and `patterns` (a `PartitionedSampler`): the inputs that some
+  condition reads, the `shots` drawn by `sample` and the number of `patterns` compiled, and per pattern its
+  `digits` on those inputs, its `shots`, its live `num_detectors` and `num_observables`, and how many
+  `decisions` are deterministic and coins. Every detector and observable of sdim is deterministic
+  without noise, so there are no counts of random ones as in xtim's `record_report`.
 - `engine`: `engine_report` of the object.
 
 Properties that the xdem reader of xtim reports (`num_gauge`, `num_hidden`, `num_lines`, `tc`, ...)
@@ -194,7 +203,7 @@ def _xdem_part(obj) -> dict:
 
 def report(obj) -> dict:
     """
-    The sizes and counters of a model, a sampler, an attempt program or a port segment or result.
+    The sizes and counters of a model, a sampler, an attempt program, a port segment or a port result.
 
     The keys are listed in the module docstring.
 
