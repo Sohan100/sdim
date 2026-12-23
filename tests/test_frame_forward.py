@@ -58,17 +58,27 @@ def test_every_kernel_gives_the_rows_of_the_reference(q):
                 assert got.tolist() == expected
 
 
-def surface_like(q, qudits, rounds, p=0.01):
-    """Rounds of parity checks on a ring with all kinds of noise. Large enough for tiles of 64 shots and several fill blocks."""
+def surface_like(q, qudits, rounds, p=0.01, own_rates=False):
+    """
+    Rounds of parity checks on a ring with all kinds of noise. Large enough for tiles of 64 shots and several fill blocks.
+    With own_rates each location has a probability of its own, between a third of the given one and three times that.
+    """
+    def noise(name, *qudits, prob, **kwargs):
+        if not own_rates:
+            return circuit.add_gates(name, *map(list, qudits), prob=prob, **kwargs)
+        for location in zip(*qudits):
+            circuit.add_gate(name, *location, prob=prob * float(3 ** random.uniform(-1, 1)), **kwargs)
+
+    random = np.random.default_rng(q)
     circuit = Circuit(2 * qudits, q)
     data, ancillas = range(qudits), range(qudits, 2 * qudits)
     for r in range(rounds):
-        circuit.add_gates("N1", list(data), noise_channel="d", prob=p)
+        noise("N1", data, noise_channel="d", prob=p)
         for step in (0, 1):
             targets = [(k + step) % qudits for k in data]
             circuit.add_gates("CNOT" if step == 0 else "CNOT_INV", targets, list(ancillas))
-            circuit.add_gates("N2", targets, list(ancillas), prob=p / 2)
-        circuit.add_gates("N1", list(ancillas), noise_channel="f", prob=p)
+            noise("N2", targets, ancillas, prob=p / 2)
+        noise("N1", ancillas, noise_channel="f", prob=p)
         circuit.add_gates("M", list(ancillas))
         circuit.add_gates("RESET", list(ancillas))
         for k in data:
@@ -80,8 +90,9 @@ def surface_like(q, qudits, rounds, p=0.01):
 
 
 @pytest.mark.parametrize("q", (2, 3, 5, 7, 257, 65537, 2147483629))
-def test_rows_do_not_depend_on_how_they_are_drawn(q):
-    circuit = surface_like(q, 30, 24)
+@pytest.mark.parametrize("own_rates", (False, True))
+def test_rows_do_not_depend_on_how_they_are_drawn(q, own_rates):
+    circuit = surface_like(q, 30, 24, own_rates=own_rates)
     plan = plan_of([circuit], circuit.num_qudits, q)
     assert plan.shots < 1024 and plan.n + plan.records > 1024
     shots = 1100 if NATIVE else 130
@@ -105,6 +116,19 @@ def test_rows_do_not_depend_on_how_they_are_drawn(q):
     if NATIVE:
         other = plan_of([circuit], circuit.num_qudits, q, use_native=False)
         assert (np.concatenate(rows(other, 5, 60, 70), axis=1) == whole[60:130]).all()
+
+
+@pytest.mark.parametrize("q", (2, 3))
+def test_classes_of_unequal_rates_in_several_blocks(q):
+    circuit = surface_like(q, 60, 24, 0.3, own_rates=True)
+    other = plan_of([circuit], circuit.num_qudits, q, use_native=False)
+    # (form, value words, group, first source, sources, every shot, equal rates, mean)
+    assert any(block[3] and not block[6] for block in other.blocks if block[0] < 4)
+    plan = plan_of([circuit], circuit.num_qudits, q)
+    whole = np.concatenate(rows(other, 5, 0, 130), axis=1)
+    for table in ways(plan):
+        for isa in ISAS or [None]:
+            assert (np.concatenate(rows(plan, 5, 0, 130, isa, table=table), axis=1) == whole).all()
 
 
 @pytest.mark.parametrize("q", (2, 3, 5))

@@ -22,6 +22,7 @@
 #include <bit>
 #include <cmath>
 #include <cstring>
+#include <map>
 #include <memory>
 #include <numeric>
 #include <stdexcept>
@@ -765,6 +766,7 @@ Reading read_store(nb::handle store, Circuit& c, nb::handle kind_of, nb::handle 
         uint32_t kind;
     };
     std::unordered_map<uint64_t, Made> known;       // by head and slot
+    std::map<std::pair<int32_t, int32_t>, int64_t> plain_groups;    // by form and rate class, with `plain`
     struct Seen {       // the same for parameters that are a float, or a string and a float, by their values
         int32_t head;
         PyObject* text;
@@ -872,11 +874,10 @@ Reading read_store(nb::handle store, Circuit& c, nb::handle kind_of, nb::handle 
                         if (rate.found == PlainRate::other) return Reading::needs_kinds;
                         if (rate.found == PlainRate::some) {
                             Plain now = rate.plain;
-                            now.group = static_cast<int64_t>(c.groups.size());
-                            for (const Plain& before_it : *plain) {
-                                if (before_it.form == now.form && before_it.rate_class == now.rate_class) now.group = before_it.group;
-                            }
-                            if (now.group == static_cast<int64_t>(c.groups.size())) c.add_group();
+                            const auto [place, is_new] = plain_groups.try_emplace(
+                                std::pair{now.form, now.rate_class}, static_cast<int64_t>(c.groups.size()));
+                            now.group = place->second;
+                            if (is_new) c.add_group();
                             last = Made{now.group, static_cast<uint32_t>(plain->size())};
                             plain->push_back(now);
                         }
@@ -1030,6 +1031,7 @@ struct Table {
     struct Sources {
         int rank = 0;                   // 2 for noise on one qudit, 4 if a gate of the group can act on two
         std::vector<uint32_t> sets, scales;     // of X_a, Z_a, X_b, Z_b for each gate. No scales at q = 2.
+        std::vector<uint64_t> bounds;           // at q = 2, for gates of unequal rates: Kind::keep - 1, or 2^64 - 1 for `all`
     };
     std::vector<Sources> groups;
     struct Fill {
@@ -1429,7 +1431,7 @@ public:
         }, [&](const Block& block, int64_t base, int64_t events, Lanes& lanes) {
             if constexpr (R::kUnits == 1) {
                 const Table::Sources& s = table.groups[static_cast<size_t>(block.group)];
-                scatter_bits(table, s.sets.data() + block.first * s.rank, s.rank, block, events, lanes, rows + (base - from) * stride, stride);
+                scatter_bits(table, s.sets.data() + block.first * s.rank, block.equal ? nullptr : s.bounds.data() + block.first, s.rank, block, events, lanes, rows + (base - from) * stride, stride);
                 return true;
             } else {
                 return false;
@@ -1599,9 +1601,10 @@ private:
 
     uint64_t pairs() const { return plan_pairs(p_); }
 
-    // The events of a block of uniform sources at q = 2 whose rates are equal, in steps without branches: the sources and
-    // shots, then the sets of the Paulis that are there, then their places, then the bits.
-    SDIM_FF_INLINE void scatter_bits(const Table& table, const uint32_t* sets, int rank, const Block& block, int64_t events,
+    // The events of a block of uniform sources at q = 2, in steps without branches: the sources and shots, then the sets of the
+    // Paulis that are there, then their places, then the bits. bounds is null if the rates are equal. A candidate that is not
+    // kept has no Pauli.
+    SDIM_FF_INLINE void scatter_bits(const Table& table, const uint32_t* sets, const uint64_t* bounds, int rank, const Block& block, int64_t events,
                                      Lanes& lanes, uint64_t* rows, int64_t stride) {
         constexpr int kBatch = kBatches * kLanes, kNear = 4;    // kNear places are copied at once
         const uint32_t *ends = table.ends.data(), *places = table.places.data();
@@ -1626,6 +1629,10 @@ private:
                         source[to + k] = high(own[k], count) * static_cast<uint64_t>(rank);
                         at[to + k] = (field & mask) * row_bits;
                         bits[to + k] = fixed | (field >> kCoefficientBit & some);
+                    }
+                    for (int k = 0; bounds && k < kLanes; ++k) {
+                        const bool kept = own[k] * count <= bounds[high(own[k], count)];
+                        bits[to + k] &= uint64_t{0} - static_cast<uint64_t>(kept);
                     }
                 }
             }
@@ -1666,8 +1673,8 @@ private:
     // Calls emit(block, run, pair, source, shot, exponents) for the events of the tiles that land on shots from .. to - 1
     // of them.
     //
-    // whole(block, base, events, count, lanes, sites) can take over a block of uniform events with one rate whose shots are
-    // all wanted, and returns whether it did.
+    // whole(block, base, events, lanes) can take over a block of uniform events whose shots are all wanted, and returns
+    // whether it did.
     template <class Emit, class Whole>
     SDIM_FF_INLINE void draw_events(int64_t first, int64_t tiles, int64_t from, int64_t to, Emit&& emit, Whole&& whole) {
         const uint64_t mask = static_cast<uint64_t>(p_.shots - 1);
@@ -1694,7 +1701,7 @@ private:
                     }
                 }
                 if (n == 0) continue;
-                if (block.form < kFirstEvent && block.equal && !block.every && from <= base && base + p_.shots <= to &&
+                if (block.form < kFirstEvent && !block.every && from <= base && base + p_.shots <= to &&
                     whole(block, base, n, lanes)) {
                     continue;
                 }
@@ -2277,6 +2284,20 @@ public:
             } else {
                 if (mean > 0) sweep(std::integral_constant<Sets, Sets::places>{});
                 if (!made && row_words(plan_.circuit) <= most_words) sweep(std::integral_constant<Sets, Sets::bits>{});
+            }
+        }
+        if (made && plan_.circuit.q == 2) {
+            for (const Block& block : plan_.blocks) {
+                std::vector<uint64_t>& bounds = made->groups[static_cast<size_t>(block.group)].bounds;
+                const Group& sites = plan_.circuit.groups[static_cast<size_t>(block.group)];
+                if (block.form >= kFirstEvent || block.every || block.equal || !bounds.empty()) continue;
+                bounds.reserve(static_cast<size_t>(sites.size()));
+                for (size_t r = 0; r < sites.runs.size(); ++r) {
+                    const Kind& kind = plan_.kinds[sites.runs[r].kind];
+                    const int64_t end = r + 1 < sites.runs.size() ? sites.runs[r + 1].first : sites.size();
+                    // The rates of a group are more than half of the largest one, so `keep` is not 0.
+                    bounds.resize(static_cast<size_t>(end), kind.all ? ~uint64_t{0} : kind.keep - 1);
+                }
             }
         }
         table_ = std::move(made);

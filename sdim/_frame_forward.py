@@ -91,8 +91,9 @@ def _uniform_kind(channel: str, p: float, q: int) -> Kind | None:
     form, rank = forms[channel]
     if p <= 0:
         return None
-    exact = Fraction(min(p, 2.0) if p == p else 2.0) / (1 - Fraction(1, q ** rank))
-    pi = exact.numerator / exact.denominator        # rounded to the nearest binary64 number
+    top, bottom = (min(p, 2.0) if p == p else 2.0).as_integer_ratio()
+    paulis = q ** rank
+    pi = top * paulis / (bottom * (paulis - 1))     # rounded to the nearest binary64 number
     if pi > 1:
         return Kind(rules.FIRST + 1 + rank, _first_rate(Fraction(p)) if p < 1 else None, rank, channel == "p")
     rate = subgroup_rate(pi)
