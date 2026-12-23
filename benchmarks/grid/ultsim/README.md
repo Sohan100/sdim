@@ -55,7 +55,7 @@ cells. `results/shots.jsonl` has one line per process for the shot cells, times 
 
 ## Pauli rows
 
-`results/pauli-rows-cf552896.md` and `results/pauli-rows-67752344.md` time the private entries of
+`results/pauli-rows-035f696c.md`, `-cf552896.md` and `-67752344.md` time the private entries of
 `sdim/_pauli_direct.py` on `faster-pauli-rows`, against ultsim and Stim by turns, at one thread.
 Both tools take and return the same data, and everything built from the circuit is inside "new".
 
@@ -65,6 +65,7 @@ Both tools take and return the same data, and everything built from the circuit 
 - Generators are n rows of bits with their phases. ultsim builds `PauliRows`, sets Z_0 .. Z_{n-1}
   and calls `apply`, and keeps its bits by qubit. sdim calls `generators(PauliRun(circuit))` and
   keeps its bits by row. Neither is transposed.
+  `035f696c` also times one shot of `measure`, `scrambled`, `rep` and `surface` as `sdim-symbols`.
 - ultsim returns the signs of the letters I, X, Y and Z. sdim counts phases on X^x Z^z.
   `sdim-direct-signs` adds the turn to letter signs inside the call and is the equal version.
   `sdim-direct` is the entry as it is.
