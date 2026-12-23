@@ -99,6 +99,7 @@ _SMALL_LIMIT = 2 ** 14        # and of one in a shot of at most _WHOLE events
 _WHOLE = 8                    # the kernel has its own copy of this and of _EXACT
 _EXACT = 12                   # edges of a group that is cut in the cheapest way
 _TIE_BITS = 16
+_MOST_BYTES = 2 ** 30         # of the distances of a shot in Python
 _MIN_P = 1e-300               # the matching decoder's lower clip of a flip probability
 
 
@@ -328,8 +329,184 @@ def _lengths(graph: _CorrelatedGraph, weight: np.ndarray) -> np.ndarray:
     return (weight << _TIE_BITS) + graph.tie
 
 
+class _Group:
+    """An event or a blossom of `_matching`."""
+
+    def __init__(self, events: list, children: list, ring: list):
+        self.events = events
+        self.children = children
+        self.ring = ring            # a pair (i, j) from each child to the next one
+        self.radius = 0
+        self.outer: bool | None = None    # None outside of the tree
+        self.mate: tuple | None = None    # (i, j) with i inside, and j None at the boundary
+        self.up: tuple = ()               # of an inner one: the pair (i, j) to the group above it, i inside
+
+    def match(self, mate: tuple) -> None:
+        """Matches the group along `mate`. The child with mate[0] takes it, the others pair up along the ring."""
+        self.mate = mate
+        m = len(self.children)
+        if m:
+            base = self.child(mate[0])
+            self.children[base].match(mate)
+            for q in range(base + 1, base + m, 2):
+                i, j = self.ring[q % m]
+                self.children[q % m].match((i, j))
+                self.children[(q + 1) % m].match((j, i))
+
+    def child(self, i: int) -> int:
+        return next(q for q, c in enumerate(self.children) if i in c.events)
+
+
+class _Matching:
+    """
+    The cheapest way to match every event i to another one j at the cost pairs[i][j], or to the boundary at the
+    cost out[i]. The dict pairs[i] names only the pairs that are possible, and out[i] may be None. The costs are
+    integers of any size.
+
+    It is the primal-dual method of J. Edmonds, "Paths, trees, and flowers" (1965), as in the kernel, with one tree
+    at a time and no attention to speed. `partner` has the pairs (i, j), with j None at the boundary, or is None if
+    there is no way.
+    """
+
+    def __init__(self, pairs: list, out: list):
+        # Doubled, so that half the slack of a pair in the tree is an integer.
+        self.pairs = [{j: 2 * d for j, d in row.items()} for row in pairs]
+        self.out = [None if d is None else 2 * d for d in out]
+        self.dual = [0] * len(out)
+        single = [_Group([i], [], []) for i in range(len(out))]
+        self.top = list(single)
+        self.tree: list = []
+        self.partner: list | None = None
+        if all(g.mate is not None or self._grow(g) for g in single):
+            for g in self.top:
+                g.match(g.mate)
+            self.partner = [g.mate for g in single if g.mate[1] is None or g.mate[0] < g.mate[1]]
+
+    def _grow(self, root: _Group) -> bool:
+        """Grows a tree from a free event until something can take a new partner."""
+        self.tree = [root]
+        root.outer = True
+        while True:
+            step, i, j, inner = self._next()
+            if step is None:
+                return False
+            for g in self.tree:
+                g.radius += step if g.outer else -step
+                for x in g.events:
+                    self.dual[x] += step if g.outer else -step
+            if inner is not None:
+                self._expand(inner)
+                continue
+            other = None if j is None else self.top[j]
+            if other is not None and other.outer:
+                self._contract(i, j)
+                continue
+            if other is not None and other.mate is not None and other.mate[1] is not None:
+                other.up, other.outer = (j, i), False
+                partner = self.top[other.mate[1]]
+                partner.outer = True
+                self.tree += [other, partner]
+                continue
+            if other is not None:
+                other.match((j, i))
+            self._augment(i, j)
+            for g in self.tree:
+                g.outer = None
+            return True
+
+    def _next(self) -> tuple:
+        """(how far the duals can go, i, j, None) for the pair that stops them, or (.., None, None, inner blossom)."""
+        best: tuple = (None, None, None, None)
+        for g in self.tree:
+            if not g.outer:
+                if g.children and (best[0] is None or g.radius < best[0]):
+                    best = (g.radius, None, None, g)
+                continue
+            for i in g.events:
+                if self.out[i] is not None and (best[0] is None or self.out[i] - self.dual[i] < best[0]):
+                    best = (self.out[i] - self.dual[i], i, None, None)
+                for j, d in self.pairs[i].items():
+                    other = self.top[j]
+                    if other is g or other.outer is False:
+                        continue
+                    slack = d - self.dual[i] - self.dual[j]
+                    if other.outer:
+                        slack //= 2
+                    if best[0] is None or slack < best[0]:
+                        best = (slack, i, j, None)
+        return best
+
+    def _augment(self, i: int, j: int | None) -> None:
+        """Matches i to j and passes the partners on up to the root."""
+        while True:
+            g = self.top[i]
+            old = g.mate
+            g.match((i, j))
+            if old is None:
+                return
+            inner = self.top[old[1]]
+            inner.match(inner.up)
+            j, i = inner.up
+
+    def _above(self, g: _Group) -> list:
+        """The outer groups from the outer one g up to the root."""
+        out = [g]
+        while out[-1].mate is not None:
+            out.append(self.top[self.top[out[-1].mate[1]].up[1]])
+        return out
+
+    def _contract(self, i: int, j: int) -> None:
+        """The odd cycle that (i, j) closes between two outer groups becomes a blossom."""
+        left, right = self._above(self.top[i]), self._above(self.top[j])
+        base = next(g for g in left if any(g is h for h in right))
+        children, ring = [base], []
+        for g in reversed(left[:next(q for q, h in enumerate(left) if h is base)]):
+            inner = self.top[g.mate[1]]
+            ring += [inner.up[::-1], g.mate[::-1]]
+            children += [inner, g]
+        ring.append((i, j))
+        for g in right[:next(q for q, h in enumerate(right) if h is base)]:
+            inner = self.top[g.mate[1]]
+            ring += [g.mate, inner.up]
+            children += [g, inner]
+        new = _Group([x for g in children for x in g.events], children, ring)
+        new.mate, new.outer = base.mate, True
+        for x in new.events:
+            self.top[x] = new
+        self.tree = [g for g in self.tree if not any(g is h for h in children)] + [new]
+
+    def _expand(self, g: _Group) -> None:
+        """Puts the children of an inner blossom of radius 0 back in its place."""
+        g.match(g.mate)
+        for c in g.children:
+            c.outer = None
+            for x in c.events:
+                self.top[x] = c
+        self.tree = [h for h in self.tree if h is not g]
+        m, base, q, up = len(g.children), g.child(g.mate[0]), g.child(g.up[0]), g.up
+        # The even way from the entry to the base stays in the tree.
+        forward = (base - q) % m % 2 == 0
+        step = 1 if forward else -1
+        while True:
+            c = g.children[q]
+            c.up, c.outer = up, False
+            self.tree.append(c)
+            if q == base:
+                return
+            q = (q + step) % m
+            g.children[q].outer = True
+            self.tree.append(g.children[q])
+            up = g.ring[q][::-1] if forward else g.ring[(q - 1) % m]
+            q = (q + step) % m
+
+
 class _Corrections:
-    """The correction of the module docstring, by exact integers of any size. For tests, not for speed."""
+    """
+    The correction of the module docstring, by exact integers of any size. For tests, not for speed.
+
+    A distance has a bit for each edge, so many events in a large graph take a lot of memory. `find` raises an
+    error before its distances take more than `_MOST_BYTES`.
+    """
 
     def __init__(self, graph: _CorrelatedGraph):
         self.graph = graph
@@ -358,36 +535,35 @@ class _Corrections:
                     dist[z] = d + cost[e]
                     last[z] = (y, e)
                     heapq.heappush(heap, (dist[z], z))
-        return {y: dist[y] for y in done}, last
+        return {y: dist[y] for y in done if y == boundary or y in targets}, last
 
     def find(self, events, weight: np.ndarray):
         """The edges of the correction in increasing order, or None if there is none."""
-        import networkx as nx
-
         boundary = self.graph.num_detectors
         events = [x for x in sorted(events) if self.around[x]]
         if not events:
             return []
+        # A distance has a bit for each edge, and a search notes a few numbers for each detector.
+        size = len(events) * (len(events) * (self.graph.num_edges // 8 + 64) + 256 * boundary)
+        if size > _MOST_BYTES:
+            raise RuntimeError(f"a shot with {len(events)} events in a graph with {self.graph.num_edges} edges is too "
+                               "large for correlated matching in Python, it needs sdim's C++ extension")
         cost = [(x << self.graph.num_edges) + (1 << e) for e, x in enumerate(_lengths(self.graph, weight).tolist())]
         targets = set(events)
-        found = {x: self._paths(x, cost, targets) for x in events}
-        # An event matched to nothing goes to the boundary. `far` stands for a missing boundary.
-        far = sum(cost) + 1
-        out = {x: found[x][0].get(boundary, far) for x in events}
-        pairs = nx.Graph()
-        pairs.add_nodes_from(events)
-        for i, x in enumerate(events):
-            for y in events[i + 1:]:
-                d = found[x][0].get(y)
-                if d is not None and d < out[x] + out[y]:
-                    pairs.add_edge(x, y, weight=out[x] + out[y] - d)
-        matched = {tuple(sorted(pair)) for pair in nx.max_weight_matching(pairs)}
-        single = targets - {x for pair in matched for x in pair}
-        if any(out[x] == far for x in single):
+        found = [self._paths(x, cost, targets) for x in events]
+        out = [dist.get(boundary) for dist, _ in found]
+        pairs: list = [{} for _ in events]
+        for i in range(len(events)):
+            for j in range(i):
+                d = found[i][0].get(events[j])
+                if d is not None and (out[i] is None or out[j] is None or d < out[i] + out[j]):
+                    pairs[i][j] = pairs[j][i] = d
+        partner = _Matching(pairs, out).partner
+        if partner is None:
             return None
         edges: set = set()
-        for x, y in sorted(matched) + [(x, boundary) for x in sorted(single)]:
-            last = found[x][1]
+        for i, j in partner:
+            x, y, last = events[i], boundary if j is None else events[j], found[i][1]
             while y != x:
                 y, e = last[y]
                 edges ^= {e}
@@ -599,18 +775,16 @@ class _TwoPassMatching:
     """
     The rule for many shots, exactly as `_decode_shot`.
 
-    The kernel of sdim's C++ extension solves nearly all shots. It leaves a shot with two answers of the
-    same length, and one that is too large for it, to `_decode_shot`, which also decodes everything
-    without the extension.
+    The kernel of sdim's C++ extension solves all shots. Without the extension, or if the graph is too
+    large for it, `_decode_shot` does.
     """
 
     def __init__(self, graph: _CorrelatedGraph):
         self.graph = graph
         self.corrections = None
         self.tables = None
-        self.left = 0                    # shots of the last call that the kernel left
-        # Of the last call: pass 1, its check, new lengths, later passes, their checks, searches.
-        self.seconds = np.zeros(6)
+        # Of the last call: pass 1, its check, new lengths, later passes, their checks, searches, ties.
+        self.seconds = np.zeros(7)
         native = _backend._native()
         self.native = native if hasattr(native, "correlated_match") else None
         if self.native is not None and graph.num_observables <= 64 and graph.num_edges < 1 << 20:
@@ -630,20 +804,8 @@ class _TwoPassMatching:
             return self._decode(detections, False, timed)[0]
         detections = np.ascontiguousarray(detections, dtype=np.uint8)
         out = np.empty((len(detections), self.graph.num_observables), dtype=np.uint8)
-        left = self.native.correlated_predict(self.tables, detections, out)
-        self.left = len(left)
-        if left:
-            self._solve(detections, left, out)
+        self.native.correlated_predict(self.tables, detections, out)
         return out
-
-    def _solve(self, detections: np.ndarray, shots: list, out: np.ndarray, first: list | None = None) -> None:
-        """Decodes the given shots in Python."""
-        if self.corrections is None:
-            self.corrections = _Corrections(self.graph)
-        for s in shots:
-            out[s], edges, _, _ = _decode_shot(self.corrections, np.flatnonzero(detections[s]).tolist())
-            if first is not None:
-                first[s] = edges
 
     def _decode(self, detections: np.ndarray, with_edges: bool, timed: bool = False) -> tuple:
         """(predictions, the edges of the first pass per shot, None without a correction)."""
@@ -652,15 +814,15 @@ class _TwoPassMatching:
         out = np.zeros((len(detections), graph.num_observables), dtype=np.uint8)
         first: list = [None] * len(detections)
         if self.tables is None:
-            left = np.arange(len(detections))
-        else:
-            masks, status, ptr, edges, self.seconds, _ = self.native.correlated_match(
-                self.tables, detections, with_edges, timed)
-            for k in range(graph.num_observables):
-                out[:, k] = (masks >> np.uint64(k)) & np.uint64(1)
-            left = np.flatnonzero(status < 0)
-            if with_edges:
-                first = [edges[a:b].tolist() if s == 0 else None for a, b, s in zip(ptr, ptr[1:], status.tolist())]
-        self.left = len(left)
-        self._solve(detections, left.tolist(), out, first)
+            if self.corrections is None:
+                self.corrections = _Corrections(graph)
+            for s, row in enumerate(detections):
+                out[s], first[s], _, _ = _decode_shot(self.corrections, np.flatnonzero(row).tolist())
+            return out, first
+        masks, status, ptr, edges, self.seconds, _, _ = self.native.correlated_match(
+            self.tables, detections, with_edges, timed)
+        for k in range(graph.num_observables):
+            out[:, k] = (masks >> np.uint64(k)) & np.uint64(1)
+        if with_edges:
+            first = [edges[a:b].tolist() if s == 0 else None for a, b, s in zip(ptr, ptr[1:], status.tolist())]
         return out, first

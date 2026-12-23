@@ -1,15 +1,19 @@
 """Matching in two passes with correlated edges (sdim/_correlated_matching.py)."""
+import hashlib
 import heapq
 import itertools
 import math
+import os
 import random
+import subprocess
+import sys
 
 import numpy as np
 import pytest
 
 from sdim import _backend
 from sdim import _correlated_matching as rule
-from sdim._correlated_matching import (_Corrections, _TwoPassMatching, _correlated_graph, _decode_shot,
+from sdim._correlated_matching import (_Corrections, _Matching, _TwoPassMatching, _correlated_graph, _decode_shot,
                                        _probabilities, _second_weights, _tie_numbers)
 from sdim._graphlike import read_split_text, split_circuit
 
@@ -457,33 +461,33 @@ def _kernel(graph):
 
 
 def _check_kernel(graph, events):
-    """The kernel gives the reference's prediction and edges of the first pass. Returns the shots it left."""
+    """The kernel gives the reference's prediction and edges of the first pass. Returns the shots with ties."""
     decoder, corrections = _kernel(graph), _Corrections(graph)
     predictions, first = decoder._decode(events, True)
     assert np.array_equal(predictions, decoder.decode(events))
-    _, status, _, _, _, way = decoder.native.correlated_match(decoder.tables, events, False, False)
+    _, status, _, _, _, way, extra = decoder.native.correlated_match(decoder.tables, events, False, False)
     for shot, prediction, edges, code, got in zip(events, predictions, first, status.tolist(), way.tolist()):
         want, one, _, how = _decode_shot(corrections, np.flatnonzero(shot).tolist())
         assert prediction.tolist() == want.tolist()
         assert edges == one
-        assert got == how or code < 0
-        assert (code == 1) == (one is None) or code < 0
-    return decoder.left
+        assert got == how
+        assert code == (one is None)
+    return np.count_nonzero(extra)
 
 
 @pytest.mark.parametrize("tie_bits", [16, 1, 0])
 def test_kernel_equals_the_reference_on_random_graphs(tie_bits):
-    """Few tie bits make many ties, which the kernel has to notice. It also leaves a shot with too many pairings."""
+    """Few tie bits make many ties, and the kernel finds the least sum of 2^e among answers of the same length."""
     rng = random.Random(7 + tie_bits)
-    left = shots = 0
+    ties = shots = 0
     for _ in range(150):
         detectors = rng.randint(1, 14)
         graph = _correlated_graph(read_split_text(_random_text(rng, max(detectors, 2), 2, rng.randint(1, 30))))
         graph.tie = graph.tie & ((1 << tie_bits) - 1)
         events = np.array([[rng.random() < 0.5 for _ in range(graph.num_detectors)] for _ in range(12)], dtype=np.uint8)
-        left += _check_kernel(graph, events)
+        ties += _check_kernel(graph, events)
         shots += len(events)
-    assert left < 5 if tie_bits == 16 else 5 < left < shots
+    assert ties < 5 if tie_bits == 16 else 5 < ties < shots
 
 
 @pytest.mark.parametrize("limit, whole", [(0, 0), (3, 20), (40, 2 ** 14)])
@@ -506,7 +510,7 @@ def test_kernel_equals_the_reference_on_noisy_codes():
     """Many searches, some of them cut off."""
     circuit, events = _generated("surface_code:rotated_memory_z", 5, 5, 0.012, 250)
     graph = _correlated_graph(split_circuit(circuit))
-    assert _check_kernel(graph, events) == 0
+    assert _check_kernel(graph, events) < 3
     decoder = _kernel(graph)
     ways = np.bincount(decoder.native.correlated_match(decoder.tables, events, False, False)[5], minlength=3)
     assert ways[1] > 5 and ways[2] > 0
@@ -516,7 +520,158 @@ def test_kernel_equals_the_reference_on_noisy_codes():
                                                                ("repetition_code:memory", 25, 10, 0.02)])
 def test_kernel_equals_the_reference_on_codes(task, distance, rounds, p):
     circuit, events = _generated(task, distance, rounds, p, 40)
-    assert _check_kernel(_correlated_graph(split_circuit(circuit)), events) == 0
+    assert _check_kernel(_correlated_graph(split_circuit(circuit)), events) < 3
+
+
+def test_own_matching_equals_networkx():
+    nx = pytest.importorskip("networkx")
+    rng = random.Random(21)
+    without = 0
+    for _ in range(1500):
+        k, top = rng.randint(1, 16), rng.choice([1, 3, 10, 1000, 2 ** 70])
+        far = rng.choice([0, 0.3, 1])
+        out = [rng.randint(1, 2 * top) if rng.random() < far else None for _ in range(k)]
+        pairs = [{} for _ in range(k)]
+        graph = nx.Graph()
+        graph.add_nodes_from(range(2 * k))
+        share, big = rng.choice([0.2, 0.5, 1]), 2 ** 90
+        for i in range(k):
+            if out[i] is not None:
+                graph.add_edge(i, k + i, weight=big - out[i])
+            for j in range(i):
+                graph.add_edge(k + i, k + j, weight=big)
+                if rng.random() < share:
+                    pairs[i][j] = pairs[j][i] = rng.randint(1, top)
+                    graph.add_edge(i, j, weight=big - pairs[i][j])
+        want = nx.max_weight_matching(graph, maxcardinality=True)
+        got = _Matching(pairs, out).partner
+        assert (got is None) == (len(want) < k)
+        if got is None:
+            without += 1
+            continue
+        assert sorted(x for pair in got for x in pair if x is not None) == list(range(k))
+        assert (sum(out[i] if j is None else pairs[i][j] for i, j in got)
+                == sum(big - graph[i][j]["weight"] for i, j in want))
+    assert 100 < without < 1000
+
+
+@pytest.mark.parametrize("limit", [2, 6, 512])
+def test_kernel_equals_the_reference_with_errors_on_many_detectors(limit, monkeypatch):
+    """The kernel names an error on five detectors or more by its number. Here one has the number after all nodes."""
+    # With a low limit a wrong bound shows in the number of states.
+    monkeypatch.setattr(rule, "_LIMIT", limit)
+    monkeypatch.setattr(rule, "_SMALL_LIMIT", limit)
+    rng = random.Random(22)
+    models = 0
+    while models < 150:
+        detectors = rng.randint(6, 10)
+        lines = ["logical_observable L0"]
+        for _ in range(rng.randint(20, 40)):
+            nodes = [rng.sample(range(detectors), rng.choice([1, 2, 2])) for _ in range(rng.randint(1, 5))]
+            parts = [" ".join([f"D{x}" for x in part] + ["L0"] * (rng.random() < 0.3)) for part in nodes]
+            lines.append(f"error({rng.choice([0.01, 0.02, 0.1])}) " + " ^ ".join(parts))
+        graph = _correlated_graph(read_split_text("\n".join(lines) + "\n"))
+        rows = np.split(graph.error_target, graph.error_ptr[1:-1])
+        many = [m for m, row in enumerate(rows) if (row < graph.num_detectors).sum() > 4 and m > detectors]
+        if not many:
+            continue
+        models += 1
+        # Detectors that no error flips change the numbers of the nodes and not those of the errors.
+        graph = _correlated_graph(read_split_text("\n".join([*lines, f"detector D{rng.choice(many) - 2}"]) + "\n"))
+        events = np.zeros((8, graph.num_detectors), dtype=np.uint8)
+        events[:, :detectors] = [[rng.random() < 0.6 for _ in range(detectors)] for _ in range(8)]
+        _check_kernel(graph, events)
+
+
+def _sampled(split, shots, seed):
+    """Detections of a split model, from numpy's generator and not from Stim's, which can change."""
+    rng = np.random.default_rng(seed)
+    out = np.zeros((split.num_detectors + split.num_observables, shots), dtype=np.uint8)
+    first, last = split.part_ptr[split.error_ptr[:-1]], split.part_ptr[split.error_ptr[1:]]
+    for p, a, b in zip(split.probability.tolist(), first.tolist(), last.tolist()):
+        fired = np.flatnonzero(rng.random(shots) < p / 2)
+        for t in split.target[a:b].tolist():
+            out[t, fired] ^= 1
+    return out[:split.num_detectors].T.copy()
+
+
+@pytest.mark.parametrize("distance, p, shots, want", [
+    (3, 0.01, 20000, "96fab21cad477052"), (5, 0.01, 10000, "b1ffd5f10549e47b"), (7, 0.008, 4000, "820d71963a8ef817"), (11, 0.005, 800, "2aff0a0664be3343")])
+def test_answers_are_those_of_a_program_of_its_own(distance, p, shots, want):
+    """
+    The digests are of the predictions, and of how each shot was decided, by a separate program for the same rule. The
+    kernel and the reference in this module were once wrong in the same way.
+    """
+    split = split_circuit(_generated("surface_code:rotated_memory_z", distance, distance, p, 1)[0])
+    decoder = _kernel(_correlated_graph(split))
+    masks, status, _, _, _, way, _ = decoder.native.correlated_match(
+        decoder.tables, _sampled(split, shots, distance), False, False)
+    assert not status.any()
+    digest = hashlib.sha256(np.stack([masks.astype("<i8"), way.astype("<i8")]).astype("<i8").tobytes()).hexdigest()
+    assert digest[:16] == want
+
+
+def test_a_large_shot_takes_little_memory():
+    """
+    A shot of 785 events at d = 21. Its pairings are too many for a list, and exact integers would take many
+    gigabytes, so without the extension it is an error.
+    """
+    pytest.importorskip("stim")
+    _kernel(_correlated_graph(read_split_text(PINNED)))
+    env = {**os.environ, "OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1"}
+    done = subprocess.run([sys.executable, "-c", _LARGE % LARGE_SHOT], env=env, capture_output=True, text=True,
+                          timeout=600, cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.split() == ["solved", "2", "refused"]
+
+
+_LARGE = '''
+import base64
+try:
+    import resource
+    resource.setrlimit(resource.RLIMIT_AS, (3 << 30, 3 << 30))
+except (ImportError, ValueError, OSError):
+    pass    # not on this platform
+import numpy as np
+import stim
+from sdim import _backend
+from RULE import _TwoPassMatching, _correlated_graph
+from sdim._graphlike import split_circuit
+from sdim.stim_io import from_stim
+
+p = 0.005
+circuit = stim.Circuit.generated(
+    "surface_code:rotated_memory_z", distance=21, rounds=21, after_clifford_depolarization=p,
+    after_reset_flip_probability=p, before_measure_flip_probability=p, before_round_data_depolarization=p)
+graph = _correlated_graph(split_circuit(from_stim(str(circuit.flattened()))))
+shot = np.unpackbits(np.frombuffer(base64.b85decode(%r), dtype=np.uint8))[None, :graph.num_detectors]
+assert shot.sum() == 785
+decoder = _TwoPassMatching(graph)
+_, status, _, _, _, _, extra = decoder.native.correlated_match(decoder.tables, shot, False, False)
+print("solved" if status[0] == 0 else "left", extra[0])
+with _backend._without_native():
+    try:
+        _TwoPassMatching(graph).decode(shot)
+    except RuntimeError as error:
+        assert "785 events" in str(error)
+        print("refused")
+'''.replace("RULE", rule.__name__)
+
+LARGE_SHOT = (
+    '000005C{MO00000002M$00000000080RTb*00aO40ssJD004{t0001h00IC200006E`T7)000mS5C8xG00000002M$8vp<R000C4000sI0YC'
+    'r-fB;7r1As&T0000000000AOHvffB*pi000aS000000000W06+jR00;m;00IC20000106+i&0F(d%08{_~0ssI25C8xm00062AOQdX000020'
+    'Du5M01N;C5C8xG2mv7m00I~Q00000fB*mp00JTc004jj24DaN5C8-K7y<wQAb<b>KmY;|00htg0e}Dy0001J0w4e&06>5M000C401P+)AV2~'
+    'LF#y280006200<BO06+*KEC36z02mNJ0YC^K06+i`002M$00000KmY&$2n+%MAP@lo002M$U;qF>009I501yfQ02lzk0000000ck)01yBG00'
+    '0005C8x`01yBG0Duqx7ytkO00jU50tf&A000aC00c+?00IC21ONyD0LUN!000001^^Hk0{{RJ00KY&01zMm00000004jhGynhq2nZ+uK?nc<'
+    '07!xW5C8xG0y+Qy00000ApignKo9@}0000$000625C8%K0ALb;0{{RpAOQdX00000zyJsU00IC200;;I1ONa45I_I{2mk;83;@8u2m(Mb0R;'
+    'dIhyVZp01^NY00000002M$000bt06-7`0RaF2AP4{&000000001h000000D%B-009630U!VY000000001h0ss&I0)PWzAOrvazz`S#0}uuwf'
+    'M5Uu000mG004jh000621P}ni000mMK!6AUfB*mh0RVs?03ZMc34j7`fC3l*3?cvk0000406+i$0000$006)M3<4klmOumm000C)05AfC0000'
+    '0000IMz!(5S000aC6ajz?Bmn>b000C4000O9gaBA@01N;C06+i$0001h0000000IO601yBoAOTPS2mnC<06+j1Apo7=01^NI2rvW&00aOGqW'
+    '}O*AOrveC;$K;000000000;0RR91000mG0Du4h000I602m1XK)3(^gdhL_000>R0CFb)fV%)AFaQJq001BWz@P{K004j?1W*9L03rYYfIt8M'
+    '004jh0RR9%Fa`hsKmY&&KmY;&0wMqa1^@s+00N8v0RSMtfCB&q3_!sY5CEV6CIA3{Z~y?{000001ONa)0RR9n0006&000OAfB+N(03ZSb0=N'
+    'hw5C8xY000C50KfnM03ZMW00000001CBKmY;&0000A00aO4000I60T2)%0{{U4000001Ox!Ezyd%30ssL4fB*mh5C8yx0000Y002M;002N20'
+    '08C!2mlxW0000003d(^011cz1ONaC2mk;803-kazyJV1000000000000ANZ03ZMW000C)0000101N;CzyLrDfB?b>002M$000313=#$~C}3a'
+    '!002OM002M$000000001h1c3km0096100IC&P!Iq')
 
 
 def test_set_up_gives_the_same_bytes_without_the_extension():

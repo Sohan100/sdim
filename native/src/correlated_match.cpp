@@ -14,11 +14,12 @@
 // All of it is in int64 with doubled lengths, so that half of an even slack is an integer. An edge
 // has a length below 2^40, doubled below 2^41, and with fewer than 2^20 edges no path reaches 2^61.
 //
-// The answer of a pass must be the only one. Every correction of least length uses tight pairs only,
-// a tight way to the boundary being a pair too. An event with one tight option left takes it. The
-// groups that are left are small, and all their pairings are listed. Two answers are told apart by
-// an identity: the XOR of one 64-bit word per edge, or the observables where only those count. A shot with two
-// answers is left to exact integers in Python.
+// The answer of a pass is the correction of least length, and among several the one with the least sum of 2^edge.
+// Every correction of least length uses tight pairs only, a tight way to the boundary being a pair too. An event
+// with one tight option left takes it. The groups that are left are small, and all their pairings are listed. Two
+// answers are told apart by an identity: the XOR of one 64-bit word per edge, or the observables where only those
+// count. Events with two answers form a group of their own, since the other events have no choice, and
+// Decoder::settle finds the answer of the group by further passes over its few events.
 //
 // If the two passes flip other observables, a search over the errors of the model decides (class Search). It is an
 // A* search over sets of open detectors. The lower bound is a packing of odd sets, as in the dual of Edmonds'
@@ -65,7 +66,7 @@ constexpr int64_t kLongest = int64_t(1) << 40;    // the lengths of the edges st
 constexpr int64_t kWeightStep = int64_t(1) << 16; // a length is a weight times this, plus a tie number
 constexpr int64_t kHeaviest = int64_t(1) << 30;   // the weights of the errors stay below it
 constexpr int64_t kMaxEdges = int64_t(1) << 20;
-constexpr int64_t kMaxEvents = 8192;
+constexpr int64_t kBarred = 4 * kMaxEdges;         // added to the doubled length of an edge that shall not be used
 constexpr int64_t kMaxSteps = 1 << 14;            // of the list of pairings of one group
 
 constexpr int32_t kWhole = 8;                     // a shot of at most this many events is searched as one part
@@ -79,8 +80,6 @@ constexpr int32_t kBoundary = -2;
 // The status of a shot.
 constexpr int64_t kSolved = 0;
 constexpr int64_t kNoCorrection = 1;     // no set of edges flips the events
-constexpr int64_t kTied = -1;            // two answers of the same length
-constexpr int64_t kTooLarge = -2;        // too many events, or too many pairings
 
 using U8In2 = nb::ndarray<const uint8_t, nb::ndim<2>, nb::c_contig, nb::device::cpu>;
 using U64In1 = nb::ndarray<const uint64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
@@ -407,7 +406,7 @@ void fill_errors(Tables& T, int64_t no, I64In1 begin, I64In1 node, I64In1 weight
             const int32_t at = static_cast<int32_t>(E.others.size());
             if (fresh) E.near.push_back({node, std::numeric_limits<int32_t>::max(), at, at});
             Near& near = E.near.back();
-            if (other.a == E.none) {
+            if (other.a == E.none && other.b == E.none) {
                 near.weight = std::min(near.weight, other.weight);
             } else if (fresh || other.a != pairs[j - 1].second.a || other.b != pairs[j - 1].second.b) {
                 E.others.push_back(other);
@@ -431,7 +430,8 @@ class Pass {
     };
     std::vector<Choice> chosen;    // the answer
     uint64_t id = 0;               // its identity
-    int64_t steps = 0;             // of the last lists of pairings
+    std::vector<int32_t> open;     // the events that `chosen` leaves out, one group with several answers after another
+    std::vector<std::size_t> open_end;    // where each group ends
 
     // Grows the duals until every event has a partner.
     // With `ways` the ways to the boundary are known. Without them the search of an event finds its own, at
@@ -453,14 +453,15 @@ class Pass {
         return found ? kSolved : kNoCorrection;
     }
 
-    // Finds the answer among the tight pairs and whether it is the only one.
-    int64_t choose() {
+    // Finds the answer among the tight pairs, except for the groups of events that have several.
+    void choose() {
         // A pair at the distance y + y may be tight and not have met.
         for (int32_t i = 0; i < k_; ++i)
             while (vertices_[i].reach <= vertices_[i].y) read(i);
         chosen.clear();
         id = 0;
-        steps = 0;
+        open.clear();
+        open_end.clear();
         const bool plain = blossoms_.empty();
         if (!plain) hold();
         const std::size_t k = static_cast<std::size_t>(k_);
@@ -492,9 +493,14 @@ class Pass {
             for (int32_t o = first_[i]; o < first_[i + 1]; ++o) {
                 const Choice c = option_[o];
                 if (c.to >= 0 && taken_[c.to]) continue;
-                if (tied(c)) return kTied;
-                chosen.push_back(c);
-                id ^= identity(c);
+                if (tied(c)) {
+                    open.push_back(ev_[i]);
+                    if (c.to >= 0) open.push_back(ev_[c.to]);
+                    open_end.push_back(open.size());
+                } else {
+                    chosen.push_back(c);
+                    id ^= identity(c);
+                }
                 taken_[i] = 1;
                 if (c.to < 0) break;
                 taken_[c.to] = 1;
@@ -524,14 +530,61 @@ class Pass {
             left_ = kMaxSteps;
             trial_.clear();
             list(0, 0, 0, false);
-            steps += kMaxSteps - std::max<int64_t>(left_, 0);
-            if (left_ < 0) return kTooLarge;
-            if (best_tied_ || best_ == kInf) return kTied;
-            chosen.insert(chosen.end(), best_choice_.begin(), best_choice_.end());
-            id ^= best_id_;
+            if (left_ < 0 || best_tied_) {
+                for (int32_t j : group_) open.push_back(ev_[j]);
+                open_end.push_back(open.size());
+            } else {
+                chosen.insert(chosen.end(), best_choice_.begin(), best_choice_.end());
+                id ^= best_id_;
+            }
             for (int32_t j : group_) taken_[j] = 1;
         }
-        return kSolved;
+    }
+
+    // Takes the pairs of the matching itself as the answer, one of possibly several. Returns its length.
+    int64_t any() {
+        chosen.clear();
+        int64_t sum = 0;
+        auto take = [&](Edge at) {
+            int32_t e = vertices_[at.from].links;
+            while (links_[e].j != at.to) e = links_[e].next;
+            chosen.push_back({at.from, at.to, e});
+            sum += links_[e].dist;
+        };
+        if (!blossoms_.empty()) hold();
+        std::vector<Item>& inner = inner_;    // blossoms, each with the event that is matched outside of it
+        inner.clear();
+        for (int32_t i = 0; i < k_; ++i) {
+            const int32_t b = vertices_[i].top;
+            const Edge at = mate_[b];
+            if (at.from != i) continue;
+            if (at.to < 0) {
+                chosen.push_back({i, kBoundary, kNone});
+                sum += vertices_[i].m1;
+            } else if (at.from < at.to) {
+                take(at);
+            }
+            if (b >= k_) inner.push_back({b, i});
+        }
+        while (!inner.empty()) {
+            const auto [b, i] = inner.back();
+            inner.pop_back();
+            const Blossom B = blossoms_[b - k_];
+            int32_t base = i;
+            while (inside_[base] != b) base = inside_[base];
+            int32_t ib = 0;
+            while (child_[B.child + ib] != base) ++ib;
+            if (base >= k_) inner.push_back({base, i});
+            for (int32_t s = 1; s < B.children; s += 2) {
+                const int32_t q = (ib + s) % B.children;
+                const Edge at = ring_[B.child + q];
+                take(at);
+                const int32_t c = child_[B.child + q], d = child_[B.child + (q + 1) % B.children];
+                if (c >= k_) inner.push_back({c, at.from});
+                if (d >= k_) inner.push_back({d, at.to});
+            }
+        }
+        return sum;
     }
 
     // The edges of the answer.
@@ -628,6 +681,7 @@ class Pass {
     std::vector<Edge> ring_;    // the edge from each child of a blossom to the next one
     std::vector<Choice> option_, trial_, best_choice_;
     std::vector<int32_t> first_, count_, stack_, group_, inside_;
+    std::vector<Item> inner_;
     std::vector<uint8_t> taken_;
     int64_t best_ = 0, left_ = 0;
     uint64_t best_id_ = 0;
@@ -1459,7 +1513,9 @@ class Decoder {
           label_(static_cast<std::size_t>(tables.edges + tables.n), kNone) {}
 
     std::vector<int32_t> fired;    // the edges of the first pass
-    double spent[6] = {};          // seconds: pass 1, its check, changed lengths, later passes, their checks, search
+    // Seconds: pass 1, its check, changed lengths, later passes, their checks, searches, groups with several answers.
+    double spent[7] = {};
+    int64_t extra = 0;             // passes over groups with several answers in the last shot
     int64_t way = 0;               // how the last shot was decided, kAgree, kSearched or kCut
 
     static constexpr int64_t kAgree = 0, kSearched = 1, kCut = 2;
@@ -1472,41 +1528,54 @@ class Decoder {
             spent[part] += now - t;
             t = now;
         };
-        // One later pass. `ids` tells its answers apart.
+        // One later pass. `ids` tells its answers apart. It adds the edges of its answer to `edges` if there is a place
+        // for them, and returns the observables that `ids` gives otherwise.
         auto again = [&](bool unsure, const uint64_t* ids, std::vector<int32_t>* edges) {
             change(unsure);
             lap(2);
-            int64_t status = pass_.match(k, ev, arcs_.data(), mixed_.data(), nullptr, ids);
+            const bool found = pass_.match(k, ev, arcs_.data(), mixed_.data(), nullptr, ids) == kSolved;
             lap(3);
-            if (status == kSolved) status = pass_.choose();
-            if (status == kSolved && edges != nullptr) pass_.edges(*edges);
+            if (found) pass_.choose();
+            if (found && edges != nullptr) pass_.edges(*edges);
             pass_.clear();
+            uint64_t out = found ? pass_.id : 0;
             lap(4);
+            if (found && !pass_.open.empty()) {
+                settled_.clear();
+                settle(arcs_.data(), mixed_.data(), settled_);
+                if (edges != nullptr) edges->insert(edges->end(), settled_.begin(), settled_.end());
+                out ^= flips(settled_);
+                lap(6);
+            }
             restore();
             lap(2);
-            return status;
+            return out;
         };
         mask = 0;
         way = kAgree;
+        extra = 0;
         fired.clear();
         if (k == 0) return kSolved;
-        int64_t status = pass_.match(k, ev, T.arcs.data(), sorted_.data(), T.ways.data(), T.word.data());
+        const int64_t status = pass_.match(k, ev, T.arcs.data(), sorted_.data(), T.ways.data(), T.word.data());
         lap(0);
-        if (status == kSolved) status = pass_.choose();
+        if (status == kSolved) pass_.choose();
         if (status == kSolved) pass_.edges(fired);
         pass_.clear();
         lap(1);
         if (status != kSolved) return status;
-        status = again(false, T.word.data(), &second_);
-        if (status != kSolved) return status;
+        if (!pass_.open.empty()) {
+            if (first_arcs_.empty()) first_arcs_ = T.arcs;
+            settle(first_arcs_.data(), sorted_.data(), fired);
+            lap(6);
+        }
+        // Both passes have the same edges, so the later ones find a correction too.
+        again(false, T.word.data(), &second_);
         mask = flips(fired);
         if (flips(second_) == mask) return kSolved;
         way = search(k <= kWhole, mask) ? kSearched : kCut;
         lap(5);
-        if (way == kSearched) return kSolved;
-        status = again(true, T.mask.data(), nullptr);
-        mask = pass_.id;
-        return status;
+        if (way == kCut) mask = again(true, T.mask.data(), nullptr);
+        return kSolved;
     }
 
   private:
@@ -1516,7 +1585,8 @@ class Decoder {
 
     std::vector<Arc> arcs_;          // T.alone, except between change and restore
     std::vector<uint8_t> mixed_;     // the nodes next to a changed edge
-    std::vector<uint8_t> sorted_;    // no node, for the first pass
+    std::vector<uint8_t> sorted_;    // no node, for the first pass, except in `settle`
+    std::vector<Arc> first_arcs_;    // a copy of T.arcs for `settle`, made when it is needed
     std::vector<int64_t> length_;    // of the edges changed so far, else kUnchanged
     std::vector<int32_t> changed_;
     std::vector<int32_t> second_;    // the edges of the second pass
@@ -1524,6 +1594,109 @@ class Decoder {
     Search search_;
     std::vector<int32_t> label_;     // of the edges and detectors of both answers, for their parts
     std::vector<int32_t> used_, one_, two_, open_;
+    struct Barred {
+        int64_t arc, length;
+        int32_t node;       // whose mark in `mixed` this arc changes, or kNone
+        uint8_t mixed;
+    };
+    std::vector<Barred> barred_;
+    std::vector<int32_t> events_, group_, answer_, trial_, above_, settled_;
+    std::vector<std::size_t> group_end_;
+
+    // Makes an edge longer.
+    void bar(Arc* arcs, uint8_t* mixed, int32_t e, int64_t by = kBarred) {
+        const bool wall = T.v[e] == T.n;
+        for (int32_t x : {T.u[e], T.v[e]}) {
+            if (x == T.n) break;
+            int64_t a = wall ? T.wall[x] : T.start[x];
+            while (arcs[a].edge != e) ++a;
+            barred_.push_back({a, arcs[a].length, wall ? kNone : x, mixed[x]});
+            arcs[a].length += by;
+            if (!wall) mixed[x] = 1;
+        }
+    }
+
+    // Takes back what `bar` did since barred_ had this size.
+    void unbar(Arc* arcs, uint8_t* mixed, std::size_t size) {
+        for (; barred_.size() > size; barred_.pop_back()) {
+            const Barred& b = barred_.back();
+            arcs[b.arc].length = b.length;
+            if (b.node != kNone) mixed[b.node] = b.mixed;
+        }
+    }
+
+    // One answer of least length for the group, from its highest edge down, and its length.
+    int64_t one_answer(const Arc* arcs, const uint8_t* mixed, std::vector<int32_t>& out) {
+        ++extra;
+        pass_.match(static_cast<int32_t>(group_.size()), group_.data(), arcs, mixed, nullptr, T.word.data());
+        const int64_t length = pass_.any();
+        pass_.edges(out);
+        pass_.clear();
+        std::sort(out.begin(), out.end(), std::greater<int32_t>());
+        return length;
+    }
+
+    // Whether no other answer has the length of answer_. If each edge of answer_ gets longer by 2, any other answer of
+    // that length gets less longer. False says nothing.
+    bool alone(Arc* arcs, uint8_t* mixed, int64_t length) {
+        const std::size_t before = barred_.size();
+        for (int32_t e : answer_) bar(arcs, mixed, e, 2);
+        const int64_t longer = one_answer(arcs, mixed, trial_);
+        unbar(arcs, mixed, before);
+        return longer == length + 2 * static_cast<int64_t>(answer_.size());
+    }
+
+    // Adds to `out` the answers of the groups that the last pass left open, of all those of least length the one with
+    // the least sum of 2^edge. So from the highest edge down each edge is barred if an answer without it is left.
+    // A barred edge only gets longer, so an answer has the least length if and only if it does without all of them.
+    void settle(Arc* arcs, uint8_t* mixed, std::vector<int32_t>& out) {
+        events_ = pass_.open;
+        group_end_ = pass_.open_end;
+        std::size_t from = 0;
+        for (std::size_t end : group_end_) {
+            group_.assign(events_.begin() + static_cast<std::ptrdiff_t>(from),
+                          events_.begin() + static_cast<std::ptrdiff_t>(end));
+            from = end;
+            const int64_t length = one_answer(arcs, mixed, answer_);
+            // The first `at` edges are in every answer that is left.
+            bool done = alone(arcs, mixed, length);
+            for (std::size_t at = 0; !done && at < answer_.size();) {
+                const int32_t e = answer_[at];
+                const std::size_t before = barred_.size();
+                bar(arcs, mixed, e);
+                while (true) {
+                    if (one_answer(arcs, mixed, trial_) != length) {
+                        // Every answer has e. The edges above it that were barred since stay barred, as the present
+                        // answer does without them.
+                        const std::size_t arcs_of_e = T.v[e] == T.n ? 1 : 2;
+                        above_.clear();
+                        for (std::size_t b = before + arcs_of_e; b < barred_.size(); ++b)
+                            if (above_.empty() || above_.back() != arcs[barred_[b].arc].edge)
+                                above_.push_back(arcs[barred_[b].arc].edge);
+                        unbar(arcs, mixed, before);
+                        for (int32_t f : above_) bar(arcs, mixed, f);
+                        ++at;
+                        break;
+                    }
+                    bool higher = false;
+                    for (std::size_t i = 0, kept = 0; i < trial_.size() && trial_[i] > e; ++i) {
+                        if (kept < at && trial_[i] == answer_[kept]) {
+                            ++kept;
+                        } else {
+                            bar(arcs, mixed, trial_[i]);
+                            higher = true;
+                        }
+                    }
+                    if (higher) continue;
+                    answer_.swap(trial_);
+                    done = alone(arcs, mixed, length);
+                    break;
+                }
+            }
+            unbar(arcs, mixed, 0);
+            out.insert(out.end(), answer_.begin(), answer_.end());
+        }
+    }
 
     uint64_t flips(const std::vector<int32_t>& edges) const {
         uint64_t out = 0;
@@ -1710,35 +1883,28 @@ void read_events(const Tables& T, const uint8_t* row, std::vector<int32_t>& ev) 
 
 using U8Out2 = nb::ndarray<uint8_t, nb::ndim<2>, nb::c_contig, nb::device::cpu>;
 
-// Writes the predictions of the rows of `detections` into `out` and returns the list of the shots left to Python,
-// whose rows of `out` are 0.
-std::vector<int64_t> predict(Graph& graph, U8In2 detections, U8Out2 out) {
+// Writes the predictions of the rows of `detections` into `out`.
+void predict(Graph& graph, U8In2 detections, U8Out2 out) {
     const Tables& T = graph.tables;
     const int64_t shots = static_cast<int64_t>(detections.shape(0)), no = static_cast<int64_t>(out.shape(1));
     if (static_cast<int64_t>(detections.shape(1)) != T.n || static_cast<int64_t>(out.shape(0)) != shots || no > 64)
         throw std::invalid_argument("correlated_predict: arrays of the wrong shape");
-    std::vector<int64_t> left;
     nb::gil_scoped_release release;
     std::unique_ptr<Decoder> decoder = graph.borrow();
     std::vector<int32_t> ev;
     for (int64_t s = 0; s < shots; ++s) {
         read_events(T, detections.data() + s * T.n, ev);
         uint64_t mask = 0;
-        const int64_t status = static_cast<int64_t>(ev.size()) > kMaxEvents
-                                   ? kTooLarge
-                                   : decoder->decode(static_cast<int32_t>(ev.size()), ev.data(), mask, false);
-        if (status != kSolved) mask = 0;
-        if (status < 0) left.push_back(s);
+        decoder->decode(static_cast<int32_t>(ev.size()), ev.data(), mask, false);
         for (int64_t o = 0; o < no; ++o) out.data()[s * no + o] = static_cast<uint8_t>((mask >> o) & 1u);
     }
     graph.give_back(std::move(decoder));
-    return left;
 }
 
 // Decodes the rows of `detections` (bytes, 0 or not). Returns (observables as one word per shot,
 // status per shot, start of each shot's edges, edges of the first pass, seconds per part, how each shot was
-// decided). The edges are left
-// out without `with_edges`, and the seconds are 0 without `timed`.
+// decided, passes of `settle` per shot). The edges are left out without `with_edges`, and the seconds are 0
+// without `timed`.
 nb::tuple decode(Graph& graph, U8In2 detections, bool with_edges, bool timed) {
     const int64_t shots = static_cast<int64_t>(detections.shape(0));
     const Tables& tables = graph.tables;
@@ -1746,23 +1912,22 @@ nb::tuple decode(Graph& graph, U8In2 detections, bool with_edges, bool timed) {
     if (static_cast<int64_t>(detections.shape(1)) != n)
         throw std::invalid_argument("correlated_match: detections of the wrong shape");
     std::vector<uint64_t> masks(static_cast<std::size_t>(shots));
-    std::vector<int64_t> status(static_cast<std::size_t>(shots)), way(static_cast<std::size_t>(shots)), ptr{0}, edges;
+    std::vector<int64_t> status(static_cast<std::size_t>(shots)), way(status), extra(status), ptr{0}, edges;
     std::vector<double> spent;
     {
         nb::gil_scoped_release release;
         // A decoder that a failed allocation interrupted is not given back.
         std::unique_ptr<Decoder> borrowed = graph.borrow();
         Decoder& decoder = *borrowed;
-        std::fill_n(decoder.spent, 6, 0.0);
+        std::fill_n(decoder.spent, 7, 0.0);
         std::vector<int32_t> ev;
         for (int64_t s = 0; s < shots; ++s) {
             read_events(tables, detections.data() + s * n, ev);
             uint64_t mask = 0;
-            status[s] = static_cast<int64_t>(ev.size()) > kMaxEvents
-                            ? kTooLarge
-                            : decoder.decode(static_cast<int32_t>(ev.size()), ev.data(), mask, timed);
-            masks[s] = status[s] == kSolved ? mask : 0;
-            way[s] = status[s] == kSolved ? decoder.way : 0;
+            status[s] = decoder.decode(static_cast<int32_t>(ev.size()), ev.data(), mask, timed);
+            masks[s] = mask;
+            way[s] = decoder.way;
+            extra[s] = decoder.extra;
             if (!with_edges) continue;
             if (status[s] == kSolved) {
                 std::sort(decoder.fired.begin(), decoder.fired.end());
@@ -1770,12 +1935,13 @@ nb::tuple decode(Graph& graph, U8In2 detections, bool with_edges, bool timed) {
             }
             ptr.push_back(static_cast<int64_t>(edges.size()));
         }
-        spent.assign(decoder.spent, decoder.spent + 6);
+        spent.assign(decoder.spent, decoder.spent + 7);
         graph.give_back(std::move(borrowed));
     }
     return nb::make_tuple(sdim_native::numpy_array(std::move(masks)), sdim_native::numpy_array(std::move(status)),
                           sdim_native::numpy_array(std::move(ptr)), sdim_native::numpy_array(std::move(edges)),
-                          sdim_native::numpy_array(std::move(spent)), sdim_native::numpy_array(std::move(way)));
+                          sdim_native::numpy_array(std::move(spent)), sdim_native::numpy_array(std::move(way)),
+                          sdim_native::numpy_array(std::move(extra)));
 }
 
 // The probabilities of the graph, from the arrays of a `SplitModel` at q = 2: the numbered edges, the merged
