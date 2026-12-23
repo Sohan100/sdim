@@ -336,8 +336,9 @@ public:
             mean.shape(0) != blocks.shape(0)) {
             throw std::invalid_argument("the arrays do not have the shapes of a plan");
         }
-        if (shots < 1 || (shots & (shots - 1)) != 0 || stride < 1) {
-            throw std::invalid_argument("shots must be a power of two and stride positive");
+        // The field of an event has room for 1,024 shots, and the bytes of a tile have to fit into int64.
+        if (shots < 1 || shots > 1024 || (shots & (shots - 1)) != 0 || stride < 1 || stride > INT64_MAX / shots) {
+            throw std::invalid_argument("shots must be a power of two up to 1024, and stride positive and not too large");
         }
         ready_ = guide.shape(0) != 0 || blocks.shape(0) == 0;
     }
@@ -365,8 +366,9 @@ public:
         const int item = packed ? 0 : static_cast<int>(det.dtype().bits) / 8;
         const auto bytes = [&](int64_t width) { return packed ? (width + 7) >> 3 : width; };
         const int from_item = q_ == 2 ? 0 : residue_bytes(q_);
-        if (detectors < 0 || observables < 0 ||
-            (q_ == 2 ? (detectors + observables + 7) >> 3 : (detectors + observables) * from_item) > stride_) {
+        // The most columns of a row, so that no sum below can overflow.
+        const int64_t columns = q_ == 2 ? std::min(stride_, (INT64_MAX - 7) / 8) * 8 : stride_ / from_item;
+        if (detectors < 0 || observables < 0 || detectors > columns || observables > columns - detectors) {
             throw std::invalid_argument("the rows do not have these columns");
         }
         if ((item != 0 && item != 1 && item != 2 && item != 4 && item != 8) || det.dtype() != obs.dtype() ||
@@ -384,6 +386,7 @@ public:
         if (write < 0 || write > static_cast<int>(Write::ones)) {
             throw std::invalid_argument("write must be a way to write");
         }
+        // With 8 blocks or fewer the tiles of a stream can reach shot 2**63, which this call cannot count.
         if (to > INT64_MAX - shots_ || first > INT64_MAX - shots_ - to) {
             throw std::invalid_argument("the stream of this seed has no such shots");
         }
