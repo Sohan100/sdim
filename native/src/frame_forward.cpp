@@ -2192,13 +2192,16 @@ public:
     // The gates that act, in order, as rows (code, a, b) of one array. The b of a MUL is its number in factors().
     nb::object gate_rows() const {
         const Circuit& c = plan_.circuit;
-        std::vector<int64_t> rows;
-        rows.reserve(3 * c.gates.size());
+        auto kept = std::make_unique<std::vector<int64_t>>(3 * c.gates.size());
+        int64_t* to = kept->data();
         size_t at = 0;
         for (const GateRun& run : c.gate_runs) {
-            for (; at < run.end; ++at) rows.insert(rows.end(), {static_cast<int64_t>(run.code), c.gates[at].a, c.gates[at].b});
+            for (; at < run.end; ++at, to += 3) {
+                to[0] = static_cast<int64_t>(run.code);
+                to[1] = c.gates[at].a;
+                to[2] = c.gates[at].b;
+            }
         }
-        auto kept = std::make_unique<std::vector<int64_t>>(std::move(rows));
         int64_t* data = kept->data();
         const size_t size = kept->size();
         nb::capsule owner(kept.release(), [](void* p) noexcept { delete static_cast<std::vector<int64_t>*>(p); });

@@ -163,7 +163,7 @@ public:
                 measuring = false;
                 for (const size_t a : touched_) fresh_[a] = kNone;
                 touched_.clear();
-                if (4 * added_ >= live_ + 32) settle();
+                if (4 * added_ >= std::max<size_t>(live_ + 32, 192)) settle();
             }
             gate(code, a, b, factors);
         }
@@ -336,34 +336,44 @@ private:
         const int64_t own = Ring::get(phase_.data(), p);
         if (own) add_mask(phase_.data(), own);
         Ring::set(phase_.data(), p, 0);
+        // The rows with an entry of p, in order.
+        reached_.resize(2 * n_ + 1);
+        size_t reached = 0;
         const uint64_t in = block_of(p);
-        const auto entry = [&](size_t k) { return blocks_[k] & in ? Ring::get(row(k), p) : 0; };
+        if (units_ > 8) {
+            for (size_t k = 0; k < 2 * n_; ++k) {
+                reached_[reached] = k;
+                reached += blocks_[k] & in && Ring::get(row(k), p);
+            }
+        } else {
+            for (size_t k = 0; k < 2 * n_; ++k) {
+                reached_[reached] = k;
+                reached += Ring::get(row(k), p) != 0;
+            }
+        }
         if constexpr (kBits) {
             if (others) count_.assign(2 * units_, 0);
             uint64_t* count = count_.data();
-            for (size_t a = 0; a < n_; ++a) {
-                const bool z1 = entry(a), x1 = entry(n_ + a);       // Z reads the X part
-                if (!z1 && !x1) continue;
+            // Z reads the X part. A qudit with both comes up twice and counts the first time, before its rows change.
+            const auto other = [&](size_t k) { return k < n_ ? k + n_ : k - n_; };
+            for (size_t t = 0; others && t < reached; ++t) {
+                const size_t k = reached_[t], a = k < n_ ? k : k - n_;
+                const bool both = Ring::get(row(other(k)), p);
+                if (both && k >= n_) continue;
                 const uint64_t *zs = row(a), *xs = row(n_ + a);
-                over(others, [&](size_t i, size_t size) { count_factors(count + i, count + units_ + i, x1, z1, xs + i, zs + i, size); });
-                for (const size_t k : {a, n_ + a}) {
-                    if (!(k == a ? z1 : x1)) continue;
-                    add_mask(row(k), 1);
-                    blocks_[k] |= others;
-                    Ring::set(row(k), p, 0);
-                }
+                over(others, [&](size_t i, size_t size) {
+                    count_factors(count + i, count + units_ + i, both || k >= n_, both || k < n_, xs + i, zs + i, size);
+                });
             }
             over(others, [&](size_t i, size_t size) {
                 for (size_t u = i; u < i + size; ++u) phase_[u] ^= count[units_ + u] & mask[u];
             });
-        } else {
-            for (size_t k = 0; k < 2 * n_; ++k) {
-                const int64_t c = entry(k);
-                if (!c) continue;
-                add_mask(row(k), c);
-                blocks_[k] |= others;
-                Ring::set(row(k), p, 0);
-            }
+        }
+        for (size_t t = 0; t < reached; ++t) {
+            const size_t k = reached_[t];
+            if (others) add_mask(row(k), Ring::get(row(k), p));
+            blocks_[k] |= others;
+            Ring::set(row(k), p, 0);
         }
         release(p);
     }
@@ -770,7 +780,7 @@ private:
     std::vector<Term> done_terms_;
     std::vector<std::pair<size_t, int64_t>> order_;     // the sums by their leading records, the last one first
     std::vector<Hash> keys_, hash_;
-    std::vector<size_t> table_, ready_;
+    std::vector<size_t> table_, ready_, reached_;
 };
 
 using I64 = nb::ndarray<const int64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
