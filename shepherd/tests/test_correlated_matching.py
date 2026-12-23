@@ -279,15 +279,50 @@ def test_the_decoder_object(native, monkeypatch):
     for same in (copy.deepcopy(decoder), copy.copy(decoder), pickle.loads(pickle.dumps(decoder))):
         assert (same.tables is None) == (decoder.tables is None)
         assert np.array_equal(same.decode(events), want) and same.num_unmatched == 1
-    for other in (events.astype(bool), events * 256.0, events * 0.5, events.astype(np.int64) * -256, events * 2,
-                  events.tolist(), np.asfortranarray(events)):
-        assert np.array_equal(decoder.decode(other), want)
-        assert np.array_equal(decoder.decode(other, timed=True), want)
+    others = [events.astype(bool), events.tolist(), np.asfortranarray(events), (events * 6).view(bool),
+              events.astype(float), events * 3.5, events + 2, np.where(events, 255, 254).astype(np.uint8)]
+    for kind in "bhilqBHILQ":
+        others += [events.astype(kind), (events + 2).astype(kind), (events * 3 + 4).astype(kind)]
+    others += [events.astype(np.int64) - 2, np.where(events, -1, 256), np.where(events, 257, 2 ** 40),
+               events.astype(">i4"), events.astype(np.uint64) + np.uint64(2 ** 63)]
+    for other in others:
+        for timed in (False, True):
+            assert np.array_equal(decoder.decode(other, timed=timed), want)
+    for zero in (events * 2, events * 0.5, events.astype(np.int64) * 256):
+        assert not decoder.decode(zero).any() and decoder.num_unmatched == 0
     for wrong in (events[:, :1], events[:, :3], np.zeros((2, 5)), events[0]):
         with pytest.raises(ValueError, match="detections must have shape"):
             decoder.decode(wrong)
     decoder.decode(events[2:])
     assert decoder.num_unmatched == 0
+
+
+@pytest.mark.parametrize("native", [True, False])
+def test_detections_count_as_for_the_public_decoder(native, monkeypatch):
+    pytest.importorskip("pymatching")
+    from sdim.dem import DetectorErrorModel
+    from shepherd.decoders.pymatching_binarized_qudit_syndromes import MatchingDecoder
+
+    circuit, _ = _generated("repetition_code:memory", 3, 2, 0.01, 1)
+    public = MatchingDecoder().compile_decoder_for_dem(DetectorErrorModel.from_circuit(circuit))
+    graph = _correlated_graph(split_circuit(circuit))
+    if native:
+        decoder = _kernel(graph)
+    else:
+        monkeypatch.setattr(_backend, "_native", lambda: None)
+        decoder = _TwoPassMatching(graph)
+    # One event each, whose answer is the same with and without correlations.
+    values = np.eye(graph.num_detectors, dtype=np.int64)
+    ones = decoder.decode(values)
+    assert ones.any() and np.array_equal(ones, public.decode_shots(values))
+    for value in (1, 2, 3, -1, -2, 255, 256, 257, 0.5, 1.5, 2.5, -1.5):
+        for kind in ("b", "B", "h", "H", "i", "I", "q", "Q", "f", "d"):
+            if kind not in "fd" and (value != int(value) or not np.iinfo(kind).min <= value <= np.iinfo(kind).max):
+                continue
+            block = (values * value).astype(kind)
+            assert np.array_equal(decoder.decode(block), public.decode_shots(block)), (value, kind)
+    raw = (values * 6).astype(np.uint8).view(bool)
+    assert np.array_equal(decoder.decode(raw), ones)
 
 
 @pytest.mark.parametrize("native", [True, False])

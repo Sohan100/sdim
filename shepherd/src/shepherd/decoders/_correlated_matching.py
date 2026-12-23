@@ -81,8 +81,8 @@ the edge's number, and w(e) the weight of the pass. Each pass takes the correcti
 sum of W(e). If several have the same sum, it takes the one with the smallest sum of 2**e, which
 differs for any two sets. So each pass has exactly one answer, whatever method finds it, and the
 second sum is needed only where the tie numbers of two sets add up to the same. Without any correction the
-prediction is zero. Events on a detector without an edge are ignored. Every nonzero entry of the detections
-is an event. `_TwoPassMatching` counts the parts left out, and after a call the shots of the third pass and
+prediction is zero. Events on a detector without an edge are ignored. The detections
+are values mod 2. `_TwoPassMatching` counts the parts left out, and after a call the shots of the third pass and
 the shots without a correction.
 
 sdim's C++ extension solves every shot. Without it the same rule runs in Python with exact integers, which is
@@ -829,17 +829,26 @@ class _TwoPassMatching:
         return type(self), (self.graph,)
 
     def _events(self, detections) -> np.ndarray:
-        """The detections as uint8, 0 where there is no event."""
-        detections = np.asarray(detections)
+        """
+        The detections as uint8, 0 where there is no event. A value is an element of Z_2, as for the "pymatching"
+        decoder: integers count mod 2, other types as int64 does after its cast, and a bool is true if its byte
+        is not 0.
+        """
+        if not isinstance(detections, np.ndarray):
+            detections = np.asarray(detections, dtype=np.int64)
         if detections.ndim != 2 or detections.shape[1] != self.graph.num_detectors:
             raise ValueError(f"detections must have shape (shots, {self.graph.num_detectors}), "
                              f"not {detections.shape}")
-        if detections.dtype != np.uint8:
-            detections = (detections != 0).astype(np.uint8)
+        if detections.dtype.kind == "b":
+            return np.ascontiguousarray(detections).view(np.uint8)
+        if detections.dtype.kind not in "iu":
+            detections = detections.astype(np.int64)
+        if detections.dtype != np.uint8 or detections.max(initial=0) > 1:
+            detections = (detections & 1).astype(np.uint8)
         return np.ascontiguousarray(detections)
 
     def decode(self, detections: np.ndarray, *, timed: bool = False) -> np.ndarray:
-        """(shots, num_observables) uint8 predictions for a (shots, num_detectors) array, nonzero for an event."""
+        """(shots, num_observables) uint8 predictions for a (shots, num_detectors) array of values mod 2."""
         if self.tables is None or timed:
             return self._decode(detections, False, timed)[0]
         detections = self._events(detections)
