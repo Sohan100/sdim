@@ -94,42 +94,39 @@ struct Tables {
     std::vector<int32_t> place;            // the two arcs of each edge, or kNone
     std::vector<int64_t> row;              // the partners of each edge
     std::vector<Arc> partner;              // `edge` with its length when the row's edge fired
-    std::vector<Way> plain, masked;        // the ways with the identities of either pass
+    std::vector<Way> ways;                 // of the first pass
+    std::vector<int32_t> wall_start, wall; // the edges from each node to the boundary
 };
 
-// Improves `ways` by `offer`s and carries every change on to the neighbours.
-struct Ways {
+// The ways of the first pass, by Dijkstra's algorithm from the boundary.
+void find_ways(Tables& T) {
     std::vector<Item> heap;
-
-    // Takes a way of the length `dist` from x if it is shorter than, or tied with, the known one.
-    template <class Log>
-    void offer(std::vector<Way>& ways, int32_t x, int64_t dist, uint64_t id, int32_t edge, bool tied, Log&& log) {
-        Way& w = ways[x];
+    auto offer = [&](int32_t x, int64_t dist, uint64_t id, int32_t edge, bool tied) {
+        Way& w = T.ways[x];
         if (dist > w.dist) return;
-        if (dist == w.dist && (w.tied || (!tied && id == w.id))) return;
-        log(x);
-        if (dist == w.dist)
-            w.tied = true;
-        else
-            w = {dist, id, edge, tied};
+        if (dist == w.dist) {
+            // A node is read after all nodes before it, since every length is positive.
+            w.tied = w.tied || tied || id != w.id;
+            return;
+        }
+        w = {dist, id, edge, tied};
         heap.push_back({dist, x});
         std::push_heap(heap.begin(), heap.end(), kLater);
-    }
-
-    template <class Log>
-    void run(std::vector<Way>& ways, const Tables& T, const std::vector<Arc>& arcs, const std::vector<uint64_t>& id,
-             Log&& log) {
-        while (!heap.empty()) {
-            std::pop_heap(heap.begin(), heap.end(), kLater);
-            const auto [d, x] = heap.back();
-            heap.pop_back();
-            const Way w = ways[x];
-            if (w.dist != d) continue;
-            for (int64_t a = T.start[x]; a < T.start[x + 1]; ++a)
-                offer(ways, arcs[a].node, d + arcs[a].length, w.id ^ id[arcs[a].edge], arcs[a].edge, w.tied, log);
+    };
+    T.ways.assign(static_cast<std::size_t>(T.n), Way{});
+    for (int32_t e : T.wall) offer(T.u[e], T.length[e], T.word[e], e, false);
+    while (!heap.empty()) {
+        std::pop_heap(heap.begin(), heap.end(), kLater);
+        const auto [d, x] = heap.back();
+        heap.pop_back();
+        const Way w = T.ways[x];
+        if (w.dist != d) continue;
+        for (int64_t a = T.start[x]; a < T.start[x + 1]; ++a) {
+            const Arc& arc = T.arcs[a];
+            offer(arc.node, d + arc.length, w.id ^ T.word[arc.edge], arc.edge, w.tied);
         }
     }
-};
+}
 
 Tables* make_tables(int64_t n, I64In1 u, I64In1 v, I64In1 length, U64In1 mask, I64In1 row, I64In1 partner,
                     I64In1 lowered) {
@@ -179,16 +176,15 @@ Tables* make_tables(int64_t n, I64In1 u, I64In1 v, I64In1 length, U64In1 mask, I
     T.row.assign(row.data(), row.data() + m + 1);
     for (int64_t k = 0; k < entries; ++k)
         T.partner.push_back({2 * lowered.data()[k], 0, static_cast<int32_t>(partner.data()[k])});
-    Ways ways;
-    auto no_log = [](int32_t) {};
-    for (int pass = 0; pass < 2; ++pass) {
-        std::vector<Way>& to = pass == 0 ? T.plain : T.masked;
-        const std::vector<uint64_t>& id = pass == 0 ? T.word : T.mask;
-        to.assign(static_cast<std::size_t>(n), Way{});
-        for (int64_t e = 0; e < m; ++e)
-            if (T.v[e] == n) ways.offer(to, T.u[e], T.length[e], id[e], static_cast<int32_t>(e), false, no_log);
-        ways.run(to, T, T.arcs, id, no_log);
-    }
+    T.wall_start.assign(static_cast<std::size_t>(n) + 1, 0);
+    for (int64_t e = 0; e < m; ++e)
+        if (T.v[e] == n) ++T.wall_start[T.u[e] + 1];
+    for (int64_t x = 0; x < n; ++x) T.wall_start[x + 1] += T.wall_start[x];
+    T.wall.resize(static_cast<std::size_t>(T.wall_start[n]));
+    std::vector<int32_t> next(T.wall_start.begin(), T.wall_start.end() - 1);
+    for (int64_t e = 0; e < m; ++e)
+        if (T.v[e] == n) T.wall[next[T.u[e]]++] = static_cast<int32_t>(e);
+    find_ways(T);
     return out.release();
 }
 
@@ -206,13 +202,16 @@ class Pass {
     int64_t steps = 0;             // of the last lists of pairings
 
     // Grows the duals until every event has a partner.
-    int64_t match(int32_t k, const int32_t* ev, const std::vector<Arc>& arcs, const std::vector<Way>& ways,
-                  const std::vector<uint64_t>& ids) {
+    // With `ways` the ways to the boundary are known. Without them the search of an event finds its own, at
+    // no extra cost: it reads all nodes closer than the dual, which never exceeds the way's length.
+    int64_t match(int32_t k, const int32_t* ev, const Arc* arcs, const int64_t* lengths, const Way* ways,
+                  const uint64_t* ids) {
         k_ = k;
         ev_ = ev;
-        arcs_ = arcs.data();
-        ids_ = ids.data();
-        ways_ = ways.data();
+        arcs_ = arcs;
+        lengths_ = lengths;
+        ways_ = ways;
+        ids_ = ids;
         const bool found = start() && [&] {
             for (int32_t i = 0; i < k_; ++i)
                 if (mate_[i].to == kNone && !search(i)) return false;
@@ -351,6 +350,8 @@ class Pass {
         int64_t reach;      // the search has read all nodes closer than this
         int64_t best;       // the distance of the nearest event met so far
         int32_t links, top;
+        uint64_t way;       // the identity of the way to the boundary, whose length is m1 if m1 <= reach
+        bool tied;
     };
     struct Edge {
         int32_t from, to;
@@ -364,6 +365,7 @@ class Pass {
     const Tables& T;
     const Arc* arcs_ = nullptr;
     const uint64_t* ids_ = nullptr;
+    const int64_t* lengths_ = nullptr;
     const Way* ways_ = nullptr;
     int32_t k_ = 0;
     const int32_t* ev_ = nullptr;
@@ -420,8 +422,8 @@ class Pass {
         return sum;
     }
 
-    bool tied(const Choice& c) const { return c.to < 0 ? ways_[ev_[c.from]].tied : links_[c.link].tied; }
-    uint64_t identity(const Choice& c) const { return c.to < 0 ? ways_[ev_[c.from]].id : links_[c.link].id; }
+    bool tied(const Choice& c) const { return c.to < 0 ? vertices_[c.from].tied : links_[c.link].tied; }
+    uint64_t identity(const Choice& c) const { return c.to < 0 ? vertices_[c.from].way : links_[c.link].id; }
 
     // All pairings of the group from its member `at` on.
     void list(std::size_t at, int64_t total, uint64_t id, bool tie) {
@@ -509,6 +511,16 @@ class Pass {
             const int32_t x = reached_[r].node;
             const uint64_t id = reached_[r].id;
             const bool tied = reached_[r].tied;
+            if (ways_ == nullptr)
+                for (int32_t w = T.wall_start[x]; w < T.wall_start[x + 1]; ++w) {
+                    const int32_t e = T.wall[w];
+                    Vertex& v = vertices_[i];
+                    const int64_t to = dist + lengths_[e];
+                    if (to > v.m1) continue;
+                    v.tied = tied || (to == v.m1 && (v.tied || v.way != (id ^ ids_[e])));
+                    v.m1 = to;
+                    v.way = id ^ ids_[e];
+                }
             for (int64_t a = T.start[x]; a < T.start[x + 1]; ++a) {
                 const Arc& arc = arcs_[a];
                 int32_t mine = kNone;
@@ -560,7 +572,13 @@ class Pass {
         vertices_.resize(k);
         if (heaps_.size() < k) heaps_.resize(k);
         for (int32_t i = 0; i < k_; ++i) {
-            vertices_[i] = {0, ways_[ev_[i]].dist, 0, kInf, kNone, i};
+            vertices_[i] = {0, kInf, 0, kInf, kNone, i, 0, false};
+            if (ways_ != nullptr) {
+                const Way& w = ways_[ev_[i]];
+                vertices_[i].m1 = w.dist;
+                vertices_[i].way = w.id;
+                vertices_[i].tied = w.tied;
+            }
             heaps_[i].clear();
             see(i, ev_[i], 0, 0, kNone, kNone, false);
         }
@@ -642,11 +660,11 @@ class Pass {
                 if (state_[b] != kOuter) continue;
                 each_event(b, [&](int32_t i) {
                     const Vertex& v = vertices_[i];
-                    if (v.m1 - v.y < least) {
-                        least = v.m1 - v.y;
-                        at = {i, kBoundary};
-                    }
                     while (true) {
+                        if (v.m1 - v.y < least) {
+                            least = v.m1 - v.y;
+                            at = {i, kBoundary};
+                        }
                         for (int32_t e = v.links; e >= 0; e = links_[e].next) {
                             const Link& l = links_[e];
                             const Vertex& w = vertices_[l.j];
@@ -660,7 +678,7 @@ class Pass {
                                 at = {i, l.j};
                             }
                         }
-                        // A pair that has not met has at least the slack reach - y.
+                        // A pair that has not met, or an unknown way, has at least the slack reach - y.
                         if (v.reach - v.y >= least || v.reach == kInf) break;
                         read(i);
                     }
@@ -834,8 +852,7 @@ double seconds() {
 class Decoder {
   public:
     explicit Decoder(const Tables& tables)
-        : T(tables), pass_(tables), arcs_(tables.arcs), length_(tables.length), ways_(tables.masked),
-          logged_(static_cast<std::size_t>(tables.n), 0) {}
+        : T(tables), pass_(tables), arcs_(tables.arcs), length_(tables.length) {}
 
     std::vector<int32_t> fired;          // the edges of the first pass
     double spent[5] = {0, 0, 0, 0, 0};    // seconds: pass 1, its check, the changed lengths, pass 2, its check
@@ -851,7 +868,7 @@ class Decoder {
         mask = 0;
         fired.clear();
         if (k == 0) return kSolved;
-        int64_t status = pass_.match(k, ev, T.arcs, T.plain, T.word);
+        int64_t status = pass_.match(k, ev, T.arcs.data(), T.length.data(), T.ways.data(), T.word.data());
         lap(0);
         if (status == kSolved) {
             status = pass_.choose();
@@ -866,7 +883,7 @@ class Decoder {
             for (int32_t e : fired) mask ^= T.mask[e];
             return kSolved;
         }
-        status = pass_.match(k, ev, arcs_, ways_, T.mask);
+        status = pass_.match(k, ev, arcs_.data(), length_.data(), nullptr, T.mask.data());
         lap(3);
         if (status == kSolved) status = pass_.choose();
         mask = pass_.id;
@@ -882,11 +899,7 @@ class Decoder {
     Pass pass_;
     std::vector<Arc> arcs_;
     std::vector<int64_t> length_;
-    std::vector<Way> ways_;
     std::vector<int32_t> changed_;
-    std::vector<uint8_t> logged_;
-    std::vector<int32_t> log_;
-    Ways repair_;
 
     void set(int32_t e, int64_t length) {
         length_[e] = length;
@@ -894,7 +907,7 @@ class Decoder {
             if (p >= 0) arcs_[p].length = length;
     }
 
-    // The lengths of the second pass, and the ways to the boundary that they shorten.
+    // The lengths of the second pass.
     void lower() {
         changed_.clear();
         for (int32_t f : fired)
@@ -904,31 +917,10 @@ class Decoder {
                 if (length_[p.edge] == T.length[p.edge]) changed_.push_back(p.edge);
                 set(p.edge, p.length);
             }
-        auto log = [&](int32_t x) {
-            if (logged_[x]) return;
-            logged_[x] = 1;
-            log_.push_back(x);
-        };
-        for (int32_t e : changed_) {
-            const int32_t u = T.u[e], v = T.v[e];
-            if (v == T.n) {
-                repair_.offer(ways_, u, length_[e], T.mask[e], e, false, log);
-                continue;
-            }
-            const Way a = ways_[u], b = ways_[v];
-            repair_.offer(ways_, u, b.dist + length_[e], b.id ^ T.mask[e], e, b.tied, log);
-            repair_.offer(ways_, v, a.dist + length_[e], a.id ^ T.mask[e], e, a.tied, log);
-        }
-        repair_.run(ways_, T, arcs_, T.mask, log);
     }
 
     void restore() {
         for (int32_t e : changed_) set(e, T.length[e]);
-        for (int32_t x : log_) {
-            ways_[x] = T.masked[x];
-            logged_[x] = 0;
-        }
-        log_.clear();
     }
 };
 
@@ -954,7 +946,7 @@ nb::tuple decode(const Tables& tables, U8In2 detections, bool with_edges, bool t
             auto take = [&](int64_t end) {
                 for (; x < end; ++x)
                     // A detector without an edge has neither an arc nor a way to the boundary.
-                    if (row[x] && (tables.start[x + 1] > tables.start[x] || tables.plain[x].dist < kInf))
+                    if (row[x] && (tables.start[x + 1] > tables.start[x] || tables.ways[x].dist < kInf))
                         ev.push_back(static_cast<int32_t>(x));
             };
             while (x + 8 <= n) {
