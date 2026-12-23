@@ -80,6 +80,9 @@ sum of W(e). If several have the same sum, it takes the one with the smallest su
 differs for any two sets. So each pass has exactly one answer, whatever method finds it, and the
 second sum is needed only where the tie numbers of two sets add up to the same. Without any correction the
 prediction is zero. Events on a detector without an edge are ignored.
+
+sdim's C++ extension solves every shot. Without it the same rule runs in Python with exact integers, which is
+slow. A shot with so many events that these integers could take more than 1 GB raises a RuntimeError there.
 """
 
 from __future__ import annotations
@@ -546,8 +549,10 @@ class _Corrections:
         # A distance has a bit for each edge, and a search notes a few numbers for each detector.
         size = len(events) * (len(events) * (self.graph.num_edges // 8 + 64) + 256 * boundary)
         if size > _MOST_BYTES:
-            raise RuntimeError(f"a shot with {len(events)} events in a graph with {self.graph.num_edges} edges is too "
-                               "large for correlated matching in Python, it needs sdim's C++ extension")
+            raise RuntimeError(
+                f"a shot with {len(events)} detection events in a graph with {self.graph.num_edges} edges has too many "
+                "events for correlated matching in Python, whose exact integers would take too much memory. sdim's C++ "
+                "extension solves such a shot. Install sdim with it, and leave SDIM_NO_NATIVE unset")
         cost = [(x << self.graph.num_edges) + (1 << e) for e, x in enumerate(_lengths(self.graph, weight).tolist())]
         targets = set(events)
         found = [self._paths(x, cost, targets) for x in events]

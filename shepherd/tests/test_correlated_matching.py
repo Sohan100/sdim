@@ -595,6 +595,11 @@ def _sampled(split, shots, seed):
     return out[:split.num_detectors].T.copy()
 
 
+def _digest(predictions, ways):
+    rows = [np.asarray(x).astype("<i8").tobytes() for x in (predictions, ways)]
+    return hashlib.sha256(b"".join(rows)).hexdigest()[:16]
+
+
 @pytest.mark.parametrize("distance, p, shots, want", [
     (3, 0.01, 20000, "96fab21cad477052"), (5, 0.01, 10000, "b1ffd5f10549e47b"),
     (7, 0.008, 4000, "820d71963a8ef817"), (11, 0.005, 800, "2aff0a0664be3343")])
@@ -608,8 +613,21 @@ def test_answers_are_those_of_a_program_of_its_own(distance, p, shots, want):
     masks, status, _, _, _, way, _ = decoder.native.correlated_match(
         decoder.tables, _sampled(split, shots, distance), False, False)
     assert not status.any()
-    digest = hashlib.sha256(np.stack([masks.astype("<i8"), way.astype("<i8")]).astype("<i8").tobytes()).hexdigest()
-    assert digest[:16] == want
+    assert _digest(masks, way) == want
+
+
+@pytest.mark.parametrize("distance, p, shots, few, want", [
+    (3, 0.01, 20000, 2000, "9975c4a17f481e7a"),
+    (5, 0.01, 10000, 200, "25c7fb434a9b3fb4"),
+    (7, 0.008, 4000, 40, "77af6689828af86d"),
+    (11, 0.005, 800, 4, "44fc9e3377f98525")])
+def test_the_python_path_gives_the_answers_of_that_program(distance, p, shots, few, want):
+    """The same shots, as many as Python solves in a few seconds. This runs with and without the extension."""
+    split = split_circuit(_generated("surface_code:rotated_memory_z", distance, distance, p, 1)[0])
+    corrections = _Corrections(_correlated_graph(split))
+    found = [_decode_shot(corrections, np.flatnonzero(shot).tolist())
+             for shot in _sampled(split, shots, distance)[:few]]
+    assert _digest([out[0] for out, _, _, _ in found], [way for _, _, _, way in found]) == want
 
 
 def test_a_large_shot_takes_little_memory():
@@ -618,7 +636,7 @@ def test_a_large_shot_takes_little_memory():
     gigabytes, so without the extension it is an error.
     """
     pytest.importorskip("stim")
-    _kernel(_correlated_graph(read_split_text(PINNED)))
+    _kernel(_correlated_graph(read_split_text(PINNED)))    # skips without the extension
     env = {**os.environ, "OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1"}
     done = subprocess.run([sys.executable, "-c", _LARGE % LARGE_SHOT], env=env, capture_output=True, text=True,
                           timeout=600, cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -654,7 +672,7 @@ with _backend._without_native():
     try:
         _TwoPassMatching(graph).decode(shot)
     except RuntimeError as error:
-        assert "785 events" in str(error)
+        assert "785 detection events" in str(error) and "C++ extension" in str(error)
         print("refused")
 '''.replace("RULE", rule.__name__)
 
