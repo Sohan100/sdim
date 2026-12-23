@@ -10,6 +10,7 @@ gives the same rows.
 from __future__ import annotations
 
 import copy
+import operator
 import random
 import re
 import threading
@@ -45,9 +46,12 @@ _TABLE_SIZE = 1 << 22
 _GATES_PER_FILL = 16
 _MEAN_PLACES = 16
 _ROW_WORDS = 64
-# A thread is worth it for this many ns of work. A gate or a record takes about _GATE_NS for 64 shots.
-_THREAD_NS = 200_000
-_GATE_NS = 4
+# A thread is worth it for this many ns of work. The other times are in ns too, at q = 2 and above: an event and a value of
+# the output with the table, and a record or a column for 64 shots with the run through the gates.
+_THREAD_NS = 1_000_000
+_EVENT_NS = 17, 60
+_VALUE_NS = 0.1, 0.5
+_ROW_NS = 14, 150
 
 
 class _Unusual(Exception):
@@ -90,8 +94,9 @@ def _uniform_kind(channel: str, p: float, q: int) -> Kind | None:
     form, rank = forms[channel]
     if p <= 0:
         return None
-    exact = Fraction(min(p, 2.0) if p == p else 2.0) / (1 - Fraction(1, q ** rank))
-    pi = exact.numerator / exact.denominator        # rounded to the nearest binary64 number
+    top, bottom = (min(p, 2.0) if p == p else 2.0).as_integer_ratio()
+    paulis = q ** rank
+    pi = top * paulis / (bottom * (paulis - 1))     # rounded to the nearest binary64 number
     if pi > 1:
         return Kind(rules.FIRST + 1 + rank, _first_rate(Fraction(p)) if p < 1 else None, rank, channel == "p")
     rate = subgroup_rate(pi)
@@ -165,7 +170,10 @@ def kind_of(params: dict, two: bool, q: int) -> Kind | None:
     """
     if params.get("pauli_probs") is not None or (two and params.get("prob_dist") is not None):
         return _table_kind(params, two, q)
-    return _uniform_kind("2" if two else params["noise_channel"], float(params["prob"]), q)
+    channel = "2" if two else params["noise_channel"]
+    if channel == "2" and not two:
+        raise ValueError("N1 noise_channel must be 'd', 'f' or 'p'")
+    return _uniform_kind(channel, float(params["prob"]), q)
 
 
 @lru_cache(maxsize=256)
@@ -210,7 +218,7 @@ class _Kinds:
         self.group: dict = {}
         self.known: dict = {}
         self.of_kind: list = []         # the group of each kind
-        self.can_change = False
+        self.can_change = False         # whether a value was read that its owner can change in place
 
     def add(self, kind: Kind | None):
         if kind is None:
@@ -239,11 +247,15 @@ class _Kinds:
 
     def noise(self, params: dict, two: bool):
         """(group, number) of the kind of a noise gate, or None if it never fires."""
-        self.can_change = self.can_change or _can_change(params)
         try:
+            self.note(params)       # also for noise that never fires, since that can change too
             return self.add(kind_of(params, two, self.q))
         except (ValueError, TypeError, KeyError) as error:
             raise _Unusual from error       # the other sampler refuses it with its own message
+
+    def note(self, params: dict) -> None:
+        if not self.can_change:
+            self.can_change = _can_change(params)
 
     def store_factor(self, head: tuple, value) -> tuple:
         return self.factor(self.params(head, value))
@@ -254,9 +266,12 @@ class _Kinds:
         return None if _can_change(params) else self.factor(params)
 
     def factor(self, params: dict) -> tuple:
-        self.can_change = self.can_change or _can_change(params)
-        a = int(params["a"]) % self.q
-        return a, pow(a, -1, self.q)
+        try:
+            self.note(params)
+            a = int(params.get("a", params.get("scalar"))) % self.q
+            return a, pow(a, -1, self.q)
+        except (ValueError, TypeError, AttributeError, OverflowError) as error:
+            raise _Unusual from error       # as in noise
 
 
 _new = object.__new__
@@ -273,12 +288,11 @@ class ForwardPlan:
         widths (tuple): The numbers of detectors and observables.
         records (int): The M, M_X and RESET operations.
         n_blocks (int): The blocks of noise sources in a tile.
-        has_tables (bool): Whether a gate has a table of Paulis or another parameter that could be changed in place, also
-            one that does nothing now.
+        can_change (bool): Whether the params have a table, an array or another value that its owner can change in place.
     """
 
     of_records = False      # if True, a fault reaches every later record of a check, so the sets would be long
-    has_tables = False
+    can_change = False
     arrays = None
     _table: bool | None = None
     _arrays = None          # of the numba twin
@@ -308,16 +322,16 @@ class ForwardPlan:
         return self.__dict__.setdefault(name, value)        # one lock, also if two threads ask for it at once
 
     def __init__(self, n: int, q: int, native, arrays, kinds: _Kinds | None, counts: list | None,
-                 of_records: bool = False):
+                 of_records: bool = False, can_change: bool = False):
         self.n, self.q, self.native, self.arrays = n, q, native, arrays
-        self.of_records = of_records
+        self.of_records, self.can_change = of_records, can_change
         self._lock = threading.Lock()
         if kinds is None:
             self.per_word, self.fill_width = _digits(q)
             self.expected = native.prepare(self.per_word, self.fill_width, rules.MIN_EVENTS, rules.MAX_BLOCK_WORK,
                                            rules.MAX_BLOCK_EVENTS, _slow_count)
             self.shots, self.records, self.widths = native.shots(), native.records(), native.widths()
-            self.n_blocks, self.has_tables = native.block_count(), False
+            self.n_blocks = native.block_count()
             return
         total = 0
         in_group: list = [[] for _ in kinds.groups]
@@ -387,7 +401,7 @@ class ForwardPlan:
         self.choices = np.concatenate(choices) if choices else _NO_CHOICES
         self.per_word = per_word
         self.blocks, self.kinds = blocks, table
-        self.n_blocks, self.has_tables = len(blocks), kinds.can_change
+        self.n_blocks = len(blocks)
         self.expected = total / _ONE
         if native is not None:
             native.finish(shots, self.fill_width, per_word, blocks, table, self.cells, self.choices,
@@ -490,7 +504,7 @@ def plan_of(circuits: list, n: int, q: int, use_native: bool = True, records: bo
         return None
     native = _native_class() if use_native else None
     try:
-        kinds = _Kinds(q)
+        first = kinds = _Kinds(q)       # `first` notes the factors, also when read_plain needs no kinds
         made = None
         if native is not None and len(circuits) == 1:
             # The store itself: compile_operations would first make a dict for each call.
@@ -507,7 +521,7 @@ def plan_of(circuits: list, n: int, q: int, use_native: bool = True, records: bo
                         made = None
                     elif not (made := native(n, q)).read(store, kinds.store_row, kinds.store_factor):
                         made = None
-                        kinds = _Kinds(q)
+                        first = kinds = _Kinds(q)
         arrays = None
         if made is None:
             arrays = _read_operations(circuits, n, q, kinds, use_native)
@@ -519,12 +533,14 @@ def plan_of(circuits: list, n: int, q: int, use_native: bool = True, records: bo
     if made is not None:
         if records:
             made.take_records()
-        return ForwardPlan(n, q, made, None, kinds, None if kinds is None else made.counts(len(kinds.kinds)), records)
+        return ForwardPlan(n, q, made, None, kinds, None if kinds is None else made.counts(len(kinds.kinds)), records,
+                           first.can_change)
     if records:
         count = int(((arrays[0][::3] >= 14) & (arrays[0][::3] <= 16)).sum())
-        arrays = (*arrays[:3], np.arange(count + 1), np.arange(count), np.ones(count, dtype=np.int64), count)
+        ends, places = np.arange(count + 1, dtype=np.int64), np.arange(count, dtype=np.int64)
+        arrays = (*arrays[:3], ends, places, np.ones(count, dtype=np.int64), count)
     counts = np.bincount(arrays[2][4::5], minlength=len(kinds.kinds)).tolist()
-    return ForwardPlan(n, q, None, arrays, kinds, counts, records)
+    return ForwardPlan(n, q, None, arrays, kinds, counts, records, first.can_change)
 
 
 def _fields(operations: list) -> tuple:
@@ -653,8 +669,7 @@ def _read_operations(circuits: list, n: int, q: int, kinds: _Kinds, use_native: 
             except (ValueError, TypeError, KeyError, SyntaxError) as error:
                 raise _Unusual from error
             if not whole or form[0]:
-                # The kernel has no constant, as in 1 + rec[-1].
-                raise _Unusual
+                raise _Unusual      # the rows have no place for a constant
             terms = [(used[j], c) for j, c in form[1].items()]
             columns[int(gate[at] == _OBSERVABLE)].append([(int(measured[record]), c) for record, c in terms])
             if type(text) is str and not _ABSOLUTE_RECORD.search(text):
@@ -723,6 +738,7 @@ class ForwardShots:
                  from_table: bool | None = None):
         from .dem import _stream_key
 
+        shots = operator.index(shots)       # a NumPy integer would wrap in the sums below
         self.plan, self.shots, self.dimension = plan, shots, plan.q
         native = _backend._native()
         key = native.seed_stream_key(seed) if native is not None and type(seed) is int else None
@@ -737,10 +753,14 @@ class ForwardShots:
         if from_table is None:
             from_table = plan.takes_table(shots)
         self.from_table = bool(from_table)
-        if (shots // plan.shots + 1) * max(1, plan.pairs) > events.MAX_PAIRS:
+        self._check_end(shots)
+
+    def _check_end(self, shots: int) -> None:
+        if shots >> 63 or (shots // self.plan.shots + 1) * max(1, self.plan.pairs) > events.MAX_PAIRS:
             raise ValueError("the stream of this seed has no more shots")
 
     def next(self, count: int) -> tuple:
+        count = operator.index(count)
         with self._lock:
             first = self.position
             self.position += count
@@ -748,8 +768,9 @@ class ForwardShots:
 
     def fill(self, records: tuple, outs, packed: bool, threads: int | None = None) -> None:
         """Writes the rows of the shots (first, count) to the arrays of the detectors and the observables."""
-        first, count = records
+        first, count = map(operator.index, records)
         plan = self.plan
+        self._check_end(first + count)
         det, obs = outs
         stream = det.nbytes + obs.nbytes >= _STREAM_BYTES
 
@@ -766,7 +787,12 @@ class ForwardShots:
         if count > size:
             from ._lazy_jit import thread_count
 
-            work = count / 64 * _GATE_NS * (plan.records + sum(plan.widths)) + 20 * count * plan.expected
+            large, columns = plan.q > 2, sum(plan.widths)
+            work = count * plan.expected * _EVENT_NS[large]
+            if self.from_table:
+                work += count * columns * _VALUE_NS[large]
+            else:
+                work += count / 64 * (plan.records + columns) * _ROW_NS[large]
             threads = min(thread_count() if threads is None else threads, max(1, int(work / _THREAD_NS)))
             parts = 1 if threads <= 1 else min(4 * threads, -(-count // size))
         if parts == 1:
@@ -849,19 +875,22 @@ def few_detectors(program, shots: int, dtype, bit_packed: bool):
     if type(store) is _OperationStore and not store.closed:
         # The key of _kept_plan. Calls go from the pending ones to the rows, so in this order none is missed.
         pending = len(store.pending)
+        again = False
         if kept is not None and kept[0][0] is store:
             # A round more of a loop leaves the number of rows as it was, but then the store is folded again.
-            plan = kept[1] if not store.folded and kept[0] == (store, len(store.rows), pending, n, q, False) else None
-        if plan is None and shots < _TABLE_SHOTS[q > 2] and q < 1 << 31 and (kept is None or kept[0][0] != "copy"):
+            again = not store.folded and kept[0] == (store, len(store.rows), pending, len(store.params), n, q, False)
+            plan = kept[1] if again and kept[2] else None       # else _kept_plan looks for dicts first
+        if plan is None and not again and shots < _TABLE_SHOTS[q > 2] and q < 1 << 31 and (kept is None or kept[0][0] != "copy"):
             if pending or store.folded:
                 with store:
                     store._packed()
+            params = len(store.params)      # before the plan is made, as in _kept_plan
             found = calls.first(store, n, *_small_facts(q), shots, dtype, bit_packed)
             if type(found) is tuple:
                 native, rows, det, obs, expected = found
                 plan = ForwardPlan.of_prepared(n, q, native, expected)
                 # The size of the rows as len(store.rows) has it.
-                state["_forward_plan"] = (store, rows << 5, 0, n, q, False), plan
+                state["_forward_plan"] = (store, rows << 5, 0, params, n, q, False), plan, False
             elif found < 0:
                 found = None
     if type(found) is not tuple:
@@ -935,19 +964,28 @@ def _kept_plan(program, circuits: list, n: int, q: int, records: bool, found: in
     """`plan_of` for a call, or the plan of the call before it if nothing can have changed since. See plan_of for `found`."""
     store = operations_of(circuits[0]) if len(circuits) == 1 else None
     kept = program.__dict__.get("_forward_plan")
-    # Other circuits than open stores with fixed parameters are compared with a copy of what the plan was made from. The copy takes
-    # about as long as the plan, so the first call leaves only a note that there was one.
+    # Other circuits than open stores without tables or arrays are compared with a copy of what the plan was made from. The
+    # copy takes about as long as the plan, so the first call leaves only a note that there was one.
     copied = "copy", n, q, records
     noted = kept is not None and kept[0] == copied
     plan = copy_of = None
     if type(store) is _OperationStore and not store.closed and not noted:
-        # Rows are only added to an open store. A table or an array can be changed by its owner.
-        key = store, len(store.rows), len(store.pending), n, q, records
-        if kept is not None and kept[0][0] is store and not store.folded and kept[0][1:] == key[1:]:
-            return kept[1]
+        # Rows are only added to an open store. Its owner can change a dict of a noise table, and any dict of params that
+        # somebody has asked for. The store makes those when it is asked and adds them to its params.
+        # The sizes are read before the plan is made, so that what another thread adds meanwhile is seen by the next call.
+        if store.pending:
+            with store:
+                store._packed()
+        key = store, len(store.rows), len(store.pending), len(store.params), n, q, records
+        again = kept is not None and kept[0][0] is store and not store.folded and kept[0][1:] == key[1:]
+        if again:
+            # The look for dicts waits for the second call, and is enough once, since the sizes are those of the first call.
+            if kept[2] or not store.odd and dict not in map(type, store.params):
+                program.__dict__["_forward_plan"] = key, kept[1], True
+                return kept[1]
         plan = plan_of(circuits, n, q, records=records, found=found)
-        if plan is not None and not plan.has_tables and not store.closed:
-            program.__dict__["_forward_plan"] = (store, len(store.rows), len(store.pending), n, q, records), plan
+        if plan is not None and not plan.can_change and not again and not store.closed:
+            program.__dict__["_forward_plan"] = key, plan, False
             return plan
     elif noted:
         if kept[1] is not None and kept[2].same_circuits(circuits):

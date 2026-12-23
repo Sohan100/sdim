@@ -128,7 +128,12 @@ bool configure_store(PyObject* type) {
     return true;
 }
 
+bool store_known(PyObject* store) {
+    return store_slots.rows >= 0 || configure_store(reinterpret_cast<PyObject*>(Py_TYPE(store)));
+}
+
 bool StoreView::read(PyObject* store) {
+    if (!store_known(store)) return false;
     PyObject* r = store_slot(store, store_slots.rows);
     PyObject* q = store_slot(store, store_slots.qudits);
     PyObject* t = store_slot(store, store_slots.targets);
@@ -642,7 +647,7 @@ nb::object numpy_vector(std::vector<T>&& values) {
 }  // namespace
 
 void check_store(nb::handle store) {
-    if (store_slots.rows < 0) throw nb::type_error("circuit_append_configure has not been called");
+    if (!store_known(store.ptr())) throw nb::python_error();
     PyTypeObject* type = Py_TYPE(store.ptr());
     if (reinterpret_cast<PyObject*>(type) == store_class) return;
     if (slot_offset(reinterpret_cast<PyObject*>(type), "open_loops") != store_slots.open_loops) {

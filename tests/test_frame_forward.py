@@ -1,5 +1,7 @@
 """The forward frame sampler (sdim._frame_forward) gives the rows of the plain Python reference of its draws."""
 
+from concurrent.futures import ThreadPoolExecutor
+
 import numpy as np
 import pytest
 from ._frame_reference import Frame
@@ -7,6 +9,7 @@ from .test_frame_draws import DIMENSIONS, random_circuit
 
 from sdim import Circuit, _backend
 from sdim._frame_forward import ForwardShots, _Kinds, _read_operations, plan_of
+from sdim._poisson_plan import MAX_PAIRS
 
 NATIVE = _backend._native() is not None
 ISAS = _backend.native_supported_isas()
@@ -57,17 +60,27 @@ def test_every_kernel_gives_the_rows_of_the_reference(q):
                 assert got.tolist() == expected
 
 
-def surface_like(q, qudits, rounds, p=0.01):
-    """Rounds of parity checks on a ring with all kinds of noise. Large enough for tiles of 64 shots and several fill blocks."""
+def surface_like(q, qudits, rounds, p=0.01, own_rates=False):
+    """
+    Rounds of parity checks on a ring with all kinds of noise. Large enough for tiles of 64 shots and several fill blocks.
+    With own_rates each location has a probability of its own, between a third of the given one and three times that.
+    """
+    def noise(name, *qudits, prob, **kwargs):
+        if not own_rates:
+            return circuit.add_gates(name, *map(list, qudits), prob=prob, **kwargs)
+        for location in zip(*qudits):
+            circuit.add_gate(name, *location, prob=prob * float(3 ** random.uniform(-1, 1)), **kwargs)
+
+    random = np.random.default_rng(q)
     circuit = Circuit(2 * qudits, q)
     data, ancillas = range(qudits), range(qudits, 2 * qudits)
     for r in range(rounds):
-        circuit.add_gates("N1", list(data), noise_channel="d", prob=p)
+        noise("N1", data, noise_channel="d", prob=p)
         for step in (0, 1):
             targets = [(k + step) % qudits for k in data]
             circuit.add_gates("CNOT" if step == 0 else "CNOT_INV", targets, list(ancillas))
-            circuit.add_gates("N2", targets, list(ancillas), prob=p / 2)
-        circuit.add_gates("N1", list(ancillas), noise_channel="f", prob=p)
+            noise("N2", targets, ancillas, prob=p / 2)
+        noise("N1", ancillas, noise_channel="f", prob=p)
         circuit.add_gates("M", list(ancillas))
         circuit.add_gates("RESET", list(ancillas))
         for k in data:
@@ -79,8 +92,10 @@ def surface_like(q, qudits, rounds, p=0.01):
 
 
 @pytest.mark.parametrize("q", (2, 3, 5, 7, 257, 65537, 2147483629))
-def test_rows_do_not_depend_on_how_they_are_drawn(q):
-    circuit = surface_like(q, 30, 24)
+@pytest.mark.parametrize("own_rates", (False, True))
+def test_rows_do_not_depend_on_how_they_are_drawn(q, own_rates, monkeypatch):
+    monkeypatch.setattr("sdim._frame_forward._THREAD_NS", 1)       # so that a few shots use several threads
+    circuit = surface_like(q, 30, 24, own_rates=own_rates)
     plan = plan_of([circuit], circuit.num_qudits, q)
     assert plan.shots < 1024 and plan.n + plan.records > 1024
     shots = 1100 if NATIVE else 130
@@ -104,6 +119,32 @@ def test_rows_do_not_depend_on_how_they_are_drawn(q):
     if NATIVE:
         other = plan_of([circuit], circuit.num_qudits, q, use_native=False)
         assert (np.concatenate(rows(other, 5, 60, 70), axis=1) == whole[60:130]).all()
+
+
+@pytest.mark.parametrize("q", (2, 3))
+def test_threads_can_share_a_new_plan(q):
+    # A call of many tiles makes tables for the numbers of events that later calls share. Short calls do without them.
+    circuit = surface_like(q, 30, 24, own_rates=True)
+    shots = [1, 2000, 64, 2000, 3, 1500] if NATIVE else [1, 70, 3]
+    whole = np.concatenate(rows(plan_of([circuit], circuit.num_qudits, q), 5, 0, max(shots)), axis=1)
+    with ThreadPoolExecutor(len(shots)) as pool:
+        for _ in range(20 if NATIVE else 1):
+            plan = plan_of([circuit], circuit.num_qudits, q)
+            for count, got in zip(shots, pool.map(lambda count, plan=plan: rows(plan, 5, 0, count), shots)):
+                assert (np.concatenate(got, axis=1) == whole[:count]).all()
+
+
+@pytest.mark.parametrize("q", (2, 3))
+def test_classes_of_unequal_rates_in_several_blocks(q):
+    circuit = surface_like(q, 60, 24, 0.3, own_rates=True)
+    other = plan_of([circuit], circuit.num_qudits, q, use_native=False)
+    # (form, value words, group, first source, sources, every shot, equal rates, mean)
+    assert any(block[3] and not block[6] for block in other.blocks if block[0] < 4)
+    plan = plan_of([circuit], circuit.num_qudits, q)
+    whole = np.concatenate(rows(other, 5, 0, 130), axis=1)
+    for table in ways(plan):
+        for isa in ISAS or [None]:
+            assert (np.concatenate(rows(plan, 5, 0, 130, isa, table=table), axis=1) == whole).all()
 
 
 @pytest.mark.parametrize("q", (2, 3, 5))
@@ -143,6 +184,74 @@ def test_a_table_that_would_be_too_large_is_left_out(q, monkeypatch):
     outs = tuple(np.empty((1000, w), dtype=np.uint8) for w in plan.widths)
     ForwardShots(plan, 0, 1000, from_table=False).fill((0, 1000), outs, False)
     assert (outs[0][:, -1] != 0).mean() > 0.4
+
+
+@pytest.mark.parametrize("q", (2, 3))
+def test_the_end_of_a_stream(q):
+    """The last shots have the rows of the reference, and a call past them raises, also for NumPy integers."""
+    circuit, frame, want = random_circuit(q, 3), Frame(random_circuit(q, 3)), None
+    for plan in plans(circuit):
+        limit = min((MAX_PAIRS // max(1, plan.pairs)) * plan.shots, 1 << 63) - 1       # the end of the last call
+        if want is None:
+            end, want = limit, frame.forward(7, limit - 5, 5)[1]
+        assert end == limit
+        for table in ways(plan):
+            got = rows(plan, 7, end - 5, 5, table=table)
+            assert np.hstack(got).tolist() == want
+        outs = tuple(np.empty((5, w), dtype=np.int64) for w in plan.widths)
+        with pytest.raises(ValueError, match="no more shots"):
+            ForwardShots(plan, 7, end + 1)
+        with pytest.raises(ValueError, match="no more shots"):
+            ForwardShots(plan, 7, np.int64((1 << 63) - 1) if end < (1 << 63) - 1 else np.uint64(1 << 63))
+        with pytest.raises(TypeError):
+            ForwardShots(plan, 7, 5.0)
+        source = ForwardShots(plan, 7, end)
+        assert source.next(np.int32(3)) == (0, 3) and type(source.position) is int
+        with pytest.raises(TypeError):
+            source.next(1.5)
+        for first in (end - 4, (1 << 63) - 5, (1 << 63) - 1):
+            with pytest.raises(ValueError, match="no more shots"):
+                source.fill((np.int64(first), 5), outs, False)
+            if plan.native is not None:
+                with pytest.raises(ValueError, match="no more shots"):
+                    plan.native.sample(*source.key, first, 5, *outs, False, source.isa, False, False)
+
+
+def test_a_numpy_integer_does_not_wrap_at_the_end_of_a_stream():
+    # Each of these gates is a block of its own, and 2^57 tiles times 128 pair numbers are 0 in 64 bits.
+    circuit = Circuit(1, 2)
+    for _ in range(127):
+        circuit.add_gate("N1", 0, noise_channel="d", prob=0.75)
+    circuit.add_gate("M", 0)
+    circuit.add_gate("DETECTOR", expr="rec[-1]")
+    plan = plan_of([circuit], 1, 2)
+    assert plan.pairs == 128 and plan.shots == 64
+    with pytest.raises(ValueError, match="no more shots"):
+        ForwardShots(plan, 7, np.int64((1 << 63) - 1))
+
+
+@pytest.mark.skipif(not NATIVE, reason="needs the extension")
+def test_arrays_that_cannot_hold_the_rows_are_refused():
+    plan = plan_of([random_circuit(2, 3)], 4, 2)
+    source = ForwardShots(plan, 7, 5)
+    swapped = np.dtype(np.int64).newbyteorder()
+
+    def draw(dtypes, packed=False):
+        outs = tuple(np.zeros((5, (w + 7) // 8 if packed else w), dtype=t) for w, t in zip(plan.widths, dtypes))
+        source.fill((0, 5), outs, packed)
+        return outs
+    for dtype in (float, np.float32, complex, bool, swapped, "S1", "m8[s]", [("a", np.int64)]):
+        for dtypes in ((dtype, dtype), (np.dtype(f"i{np.dtype(dtype).itemsize}") if np.dtype(dtype).itemsize <= 8 else np.int64, dtype)):
+            with pytest.raises((ValueError, BufferError)):
+                draw(dtypes)
+    with pytest.raises(ValueError, match="wrong shape or type"):
+        draw((bool, bool), True)
+    outs = [np.frombuffer(bytearray(5 * w * 8 + 1), np.int64, 5 * w, 1).reshape(5, w) for w in plan.widths]
+    with pytest.raises(ValueError, match="wrong shape or type"):
+        source.fill((0, 5), outs, False)
+    expected = [part.tolist() for part in draw((np.int64, np.int64))]
+    for code in "bBhHiIlLqQ":
+        assert [part.tolist() for part in draw((code, code))] == expected
 
 
 def noisy_circuit(q, noise, gates=60):

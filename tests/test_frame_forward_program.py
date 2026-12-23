@@ -1,5 +1,6 @@
 """Program's frame samplers with SDIM_FRAME_EVENTS=1: their rows, their draws, and the reference shot that waits."""
 
+import contextlib
 import copy
 import pickle
 import random
@@ -11,7 +12,10 @@ from ._frame_reference import Frame
 from .test_frame_draws import DIMENSIONS, random_circuit
 from .test_frame_forward import surface_like
 
-from sdim import Circuit, Program
+from sdim import Circuit, Program, _backend
+from sdim._frame_forward import plan_of
+from sdim.circuit import _GATE_PARAMS, operations_of
+from sdim.gatedata import GateData
 from sdim.tableau.tableau_prime import ExtendedTableau
 
 
@@ -231,7 +235,7 @@ def test_a_detector_with_a_constant_keeps_the_other_sampler(q, expr, monkeypatch
         assert (det == other).all() and state == after
 
 
-@pytest.mark.parametrize("expr", ("rec[0] * rec[1]", "rec[0] ** 2 + rec[-1]"))
+@pytest.mark.parametrize("expr", ("rec[0] * rec[1]", "rec[0] ** 2 + rec[-1]", "1 + rec[-1]", "rec[0] - rec[1] + 2", "1"))
 def test_other_detectors_keep_the_other_sampler(expr, monkeypatch):
     circuit = Circuit(2, 3)
     circuit.add_gates("N1", [0, 1], noise_channel="d", prob=0.4)
@@ -246,6 +250,20 @@ def test_other_detectors_keep_the_other_sampler(expr, monkeypatch):
     monkeypatch.delenv("SDIM_FRAME_EVENTS")
     off = rows()
     assert (on[0] == off[0]).all() and on[1] == off[1]
+
+
+@pytest.mark.parametrize("q", (2, 3, 5))
+@pytest.mark.parametrize("name", ("DETECTOR", "LOGICAL_OBSERVABLE"))
+@pytest.mark.parametrize("expr, value", (("1 + rec[-1]", 1), ("rec[-1] + 1", 1), ("1", 1), ("-1 - rec[-1]", -1), ("1 + rec[-1] - 1", 0)))
+@pytest.mark.parametrize("native", (True, False))
+def test_a_constant_in_a_detector_is_kept(q, name, expr, value, native):
+    circuit = Circuit(1, q)
+    circuit.add_gate("M", 0)
+    circuit.add_gate(name, expr=expr)
+    with contextlib.nullcontext() if native else _backend._without_native():
+        for shots in (1, 300):
+            det, obs = Program(circuit).sample_detectors(shots)
+            assert (np.concatenate((det, obs), axis=1) == value % q).all() and det.size + obs.size == shots
 
 
 def test_what_the_other_sampler_refuses_is_refused_the_same_way(monkeypatch):
@@ -386,6 +404,66 @@ def test_the_seed_is_what_randint_draws():
         assert [_draw_seed() for _ in range(4)] == expected
 
 
+@pytest.mark.parametrize("q", (2, 3, 5, 7))
+@pytest.mark.parametrize("form", ("array", "list", "pauli_probs", "pauli_probs of N1"))
+@pytest.mark.parametrize("active", (False, True))
+@pytest.mark.parametrize("native", (True, False))
+def test_a_table_that_starts_or_stops_to_fire_is_seen(q, form, active, native):
+    if form.startswith("pauli_probs"):
+        key = (1, 0) if form.endswith("N1") else (1, 0, 1, 0)
+        table = {key: 1.0}      # the circuit keeps this dict, but not one with a 0
+        circuit = Circuit(2, q)
+        circuit.add_gate(*(("N1", 0) if len(key) == 2 else ("N2", 0, 1)), pauli_probs=table)
+
+        def turn(on):
+            table[key] = float(on)
+    else:
+        def values(on):
+            out = np.zeros(q ** 4)
+            out[-1 if on else 0] = 1.0
+            return out
+
+        table = values(active) if form == "array" else values(active).tolist()
+        circuit = Circuit(2, q)
+        circuit.add_gate("N2", 0, 1, prob_dist=table)
+
+        def turn(on):
+            table[:] = values(on) if form == "array" else values(on).tolist()
+    circuit.add_gate("M", 0)
+    circuit.add_gate("DETECTOR", expr="rec[-1]")
+    with contextlib.nullcontext() if native else _backend._without_native():
+        program = Program(circuit)
+        for on in (active, not active, active):
+            turn(on)
+            for shots in (3, 3, 300):
+                assert (program.sample_detectors(shots)[0] != 0).all() if on else not program.sample_detectors(shots)[0].any()
+
+
+@pytest.mark.parametrize("q", (3, 5))
+@pytest.mark.parametrize("native", (True, False))
+def test_a_number_in_an_array_that_changes_is_seen(q, native):
+    prob, factor = np.array(0.0), np.array(1)
+    circuit = Circuit(1, q)
+    circuit.add_gate("N1", 0, noise_channel="f", prob=0.5)
+    circuit.add_gate("MUL", 0, a=factor)
+    circuit.add_gate("M", 0)
+    circuit.add_gate("DETECTOR", expr="rec[-1]")
+    circuit.add_gate("RESET", 0)
+    circuit.add_gate("N1", 0, noise_channel="f", prob=prob)
+    circuit.add_gate("M", 0)
+    circuit.add_gate("DETECTOR", expr="rec[-1]")
+    with contextlib.nullcontext() if native else _backend._without_native():
+        program = Program(circuit)
+        for change in (lambda: None, lambda: prob.fill(1.0), lambda: factor.fill(2), lambda: prob.fill(0.0)):
+            change()
+            for _ in range(3):
+                seeded(1)
+                own = program.sample_detectors(200)[0]
+                seeded(1)
+                assert (own == Program(circuit).sample_detectors(200)[0]).all()
+                assert own[:, 1].any() == bool(prob)
+
+
 @pytest.mark.parametrize("q", (2, 3))
 def test_a_change_of_a_circuit_that_is_a_list_or_has_a_table_is_seen(q):
     """The plan is kept between calls, and made again after any change."""
@@ -421,3 +499,228 @@ def test_a_change_of_a_circuit_that_is_a_list_or_has_a_table_is_seen(q):
         circuit.add_gate("DETECTOR", expr="rec[-1]")
         for _ in range(3):
             assert program.sample_detectors(3)[0].shape == (3, 3)
+
+
+@pytest.mark.parametrize("q", [2, 3, 257])
+@pytest.mark.parametrize("sizes", [(1, 9), (5, 63), (64, 64), (65, 1), (130, 65), (0, 9), (9, 0)])
+def test_rows_from_a_table_for_every_size_and_chunk(q, sizes):
+    """Detectors and observables on both sides of a multiple of 64, and runs that start inside a tile of the stream."""
+    # With gcc's AddressSanitizer and _GLIBCXX_SANITIZE_VECTOR this finds a read past the row buffer. A pointer in front of the
+    # buffer that is only used with an offset is not reported by gcc's UndefinedBehaviorSanitizer.
+    qudits = 3
+    circuit = Circuit(qudits, q)
+    for _ in range(12):
+        for i in range(qudits):
+            circuit.add_gate("N1", i, noise_channel="fpd"[i], prob=0.02)
+        circuit.add_gate("N2", 0, 1, prob=0.03)
+        for i in range(qudits):
+            circuit.add_gate("M", i)
+    for name, size in zip(("DETECTOR", "LOGICAL_OBSERVABLE"), sizes):
+        for k in range(size):
+            circuit.add_gate(name, expr=f"rec[{-1 - k % 36}] + {q - 1}*rec[{-1 - (7 * k + 3) % 36}]")
+    shots = 700
+    for options in (dict(), dict(dtype=np.uint16), dict(dtype=np.uint32), dict(dtype="auto"), dict(bit_packed=True))[:5 if q == 2 else 4]:
+        seeded(3)
+        whole = Program(circuit).sample_detectors(shots, **options)
+        assert [len(part) for part in whole] == [shots, shots] and any(part.any() for part in whole)
+        for chunk in (1, 3, 100):
+            seeded(3)
+            parts = list(Program(circuit).iter_detectors(shots, chunk_size=chunk, **options))
+            for k in range(2):
+                assert (np.concatenate([part[k] for part in parts]) == whole[k]).all()
+
+
+# Each way to write the parameters of a gate, the plainest first. The ways of one list mean the same.
+WAYS = {
+    "N1": [[dict(noise_channel="d", prob=0.01), {}, dict(prob=0.01), dict(channel="d"), dict(pauli_probs=None)],
+           [dict(noise_channel="f", prob=0.3), dict(channel="f", prob=0.3)],
+           [dict(noise_channel="p", prob=0.3), dict(channel="p", prob=0.3)],
+           [dict(pauli_probs={(1, 0): 0.2, (0, 1): 0.3}), dict(pauli_probs={"X": 0.2, "Z": 0.3})]],
+    "N2": [[dict(prob=0.01), {}, dict(prob_dist=None), dict(pauli_probs=None)],
+           [dict(prob_dist=[0.5, *[0] * 26, 0.5, *[0] * 53])],
+           [dict(pauli_probs={(1, 0, 0, 1): 0.4}), dict(pauli_probs={"X,Z": 0.4})]],
+    "MUL": [[dict(a=2), dict(scalar=2), dict(a=2, scalar=1), dict(a="2"), dict(scalar=np.int64(-1)), dict(scalar=5)]],
+    "DETECTOR": [[dict(expr="rec[-1] - rec[-2]")], [dict(expr="0"), {}]],
+    "LOGICAL_OBSERVABLE": [[dict(expr="rec[-1] - rec[-2]")], [dict(expr="0"), {}]],
+}
+
+
+def one_gate(name, params, arg_count, as_list, noise=True):
+    """A circuit at q = 3 with the gate among gates that let its action and its noise through to the records."""
+    circuit = Circuit(2, 3)
+    for k in (0, 1):
+        circuit.add_gate("X", k)
+        circuit.add_gate("M", k)
+        if noise:
+            circuit.add_gate("N1", k, noise_channel="d", prob=0.2)
+    circuit.add_gate(name, *range(arg_count), **params)
+    for name_ in ("M", "M_X"):
+        for k in (0, 1):
+            circuit.add_gate(name_, k)
+            circuit.add_gate("DETECTOR", expr="rec[-1] - rec[-3]")
+    if as_list:
+        assert circuit.operations       # which turns the arrays of the circuit into a list
+    return circuit
+
+
+def samples(circuit):
+    seeded(5)
+    det, obs = Program(circuit).sample_detectors(300)
+    seeded(5)
+    return det.tolist(), obs.tolist(), Program(circuit).sample_measurements(300).tolist()
+
+
+@pytest.mark.parametrize("as_list", (False, True))
+def test_every_name_of_a_gate_and_of_a_parameter(as_list, monkeypatch):
+    gates = GateData(3)
+    read = {name: gate for name, gate in gates.gateMap.items() if gate.gate_id <= 22}
+    assert set(WAYS) == set(read) & (set(_GATE_PARAMS) | {name for name, gate in read.items() if gate.defaults})
+    for name in set(WAYS) & set(_GATE_PARAMS):
+        assert {key for ways in WAYS[name] for way in ways for key in way} >= _GATE_PARAMS[name]
+    for name, gate in read.items():
+        names = [name, *(alias for alias, primary in gates.aliasMap.items() if primary == name)]
+        for ways in WAYS.get(name, [[{}]]):
+            expected = None
+            for written, way in [(name, way) for way in ways] + [(alias, ways[0]) for alias in names[1:]]:
+                assert plan_of([one_gate(written, way, gate.arg_count, as_list)], 2, 3) is not None, (written, way)
+                found = samples(one_gate(written, way, gate.arg_count, as_list))
+                expected = expected or found
+                assert found == expected, (written, way)
+        if name not in ("N1", "N2"):
+            # Without noise the detectors have no random part, and the default sampler gives the same.
+            quiet = [one_gate(written, way, gate.arg_count, as_list, False) for written in names for way in WAYS.get(name, [[{}]])[0]]
+            with monkeypatch.context() as patch:
+                rows = [Program(circuit).sample_measurements(5)[:, :2].tolist() for circuit in quiet]
+                patch.delenv("SDIM_FRAME_EVENTS")
+                assert rows == [Program(circuit).sample_measurements(5)[:, :2].tolist() for circuit in quiet]
+
+
+@pytest.mark.parametrize("params", (None, {}, {"a": None}, {"a": 3}, {"a": "x"}, {"a": float("inf")}, {"a": None, "scalar": 2}))
+def test_a_scalar_changed_by_hand_gets_the_message_of_the_default_sampler(params, monkeypatch):
+    messages = []
+    for switch in ("1", "0"):
+        monkeypatch.setenv("SDIM_FRAME_EVENTS", switch)
+        circuit = one_gate("MUL", dict(a=2), 1, True)
+        circuit.operations[6].params = params
+        with pytest.raises((ValueError, OverflowError)) as error:
+            Program(circuit).sample_measurements(4)
+        messages.append(str(error.value))
+    assert messages[0] == messages[1]
+
+
+@pytest.mark.parametrize("channel", ("2", "x", "", "dd", None, 2))
+@pytest.mark.parametrize("name", ("N1", "N2"))
+def test_a_channel_changed_by_hand_is_treated_as_by_the_default_sampler(name, channel, monkeypatch):
+    answers = []
+    for switch in ("1", "0"):
+        monkeypatch.setenv("SDIM_FRAME_EVENTS", switch)
+        circuit = one_gate(name, dict(prob=0.5), 1 if name == "N1" else 2, True)
+        circuit.operations[6].params["noise_channel"] = channel
+        try:
+            answers.append(Program(circuit).sample_measurements(4).shape)
+        except ValueError as error:
+            answers.append(str(error))
+    assert answers[0] == answers[1] and (type(answers[0]) is str) == (name == "N1")
+
+
+def changing_circuit(q):
+    circuit = Circuit(2, q)
+    circuit.add_gate("X", [0, 1])
+    circuit.add_gate("N1", 0, noise_channel="f", prob=0.3)
+    circuit.add_gate("MUL", 1, a=1)
+    circuit.add_gate("M", [0, 1])
+    circuit.add_gate("DETECTOR", expr="rec[-1] - rec[-2]")
+    return circuit
+
+
+def assert_as_new(program, circuit, method):
+    seeded(3)
+    got = getattr(program, method)(50)
+    seeded(3)
+    expected = getattr(Program(circuit), method)(50)
+    assert all((a == b).all() for a, b in zip(got, expected, strict=True))
+
+
+@pytest.mark.skipif(_backend._native() is None, reason="Programs keep circuits as stores with the extension")
+@pytest.mark.parametrize("method", ("sample_detectors", "sample_measurements"))
+@pytest.mark.parametrize("asked", ("before", "between", "after"))
+def test_params_of_an_open_circuit_changed_in_place(method, asked):
+    """A dict of params that was asked for before, between or after the calls belongs to its owner, who can change it."""
+    circuit = changing_circuit(5)
+    store = operations_of(circuit)
+    program = Program(circuit)
+
+    def ask():
+        return [block[4] for block in store.blocks if block[2] in (17, 22)]
+    found = ask() if asked == "before" else None
+    assert_as_new(program, circuit, method)
+    if asked == "between":
+        found = ask()
+        assert_as_new(program, circuit, method)
+    assert_as_new(program, circuit, method)
+    noise, scalar = found or ask()
+    for prob, a in ((1.0, 1), (0.0, 1), (0.5, 2), (0.5, 3)):
+        noise["prob"], scalar["a"] = prob, a
+        for _ in range(3):
+            assert_as_new(program, circuit, method)
+    assert operations_of(circuit) is store and not store.closed
+
+
+@pytest.mark.skipif(_backend._native() is None, reason="Programs keep circuits as stores with the extension")
+def test_calls_keep_the_plan_of_an_open_circuit(monkeypatch):
+    made = []
+
+    def count(*args, **kwargs):
+        made.append(1)
+        return plan_of(*args, **kwargs)
+    monkeypatch.setattr("sdim._frame_forward.plan_of", count)
+    for order in ((1, 50, 1, 3000), (3000, 1, 50)):
+        program = Program(changing_circuit(3))
+        program.sample_detectors(order[0])
+        # A small first call makes its plan in the extension, the others make it with plan_of.
+        first, made[:] = made[:], []
+        assert len(first) == (order[0] == 3000)
+        plan = program.__dict__["_forward_plan"][1]
+        for shots in order[1:]:
+            program.sample_detectors(shots)
+            assert program.__dict__["_forward_plan"][1] is plan and not made
+
+
+@pytest.mark.parametrize("method", ("sample_detectors", "sample_measurements"))
+@pytest.mark.parametrize("as_list", (False, True))
+@pytest.mark.parametrize("after", (False, True))
+def test_a_gate_added_while_the_plan_is_made(method, as_list, after, monkeypatch):
+    """The next call has the gate that came just before or just after the circuit was read."""
+    circuit = changing_circuit(3)
+    if as_list:
+        assert circuit.operations
+    program = Program(circuit)
+
+    def add():
+        circuit.add_gate("X", 0)
+        circuit.add_gate("M", 0)
+        circuit.add_gate("DETECTOR", expr="rec[-1]")
+
+    reads = []
+    shots = 3000 if method == "sample_detectors" else 50        # small calls for detectors have another way to a plan
+
+    def read(*args, **kwargs):
+        reads.append(1)
+        monkeypatch.undo()
+        monkeypatch.setenv("SDIM_FRAME_EVENTS", "1")
+        if not after:
+            add()
+        plan = plan_of(*args, **kwargs)
+        if after:
+            add()
+        return plan
+    for _ in range(2):
+        getattr(program, method)(shots)
+    circuit.add_gate("X", 1)
+    monkeypatch.setattr("sdim._frame_forward.plan_of", read)
+    rows = getattr(program, method)(shots)
+    if method == "sample_measurements":
+        assert rows.shape == (shots, 2 if after else 3)
+    assert reads
+    for _ in range(3):
+        assert_as_new(program, circuit, method)

@@ -12,9 +12,11 @@
 
 #include <nanobind/ndarray.h>
 #include <nanobind/stl/string.h>
+#include <nanobind/stl/vector.h>
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstring>
 #include <memory>
 #include <mutex>
@@ -290,6 +292,62 @@ int64_t quick_count(double mean, uint64_t u) {
         reached = next;
     }
     return -1;
+}
+
+QuickCounts::QuickCounts(double mean) : mean_(mean) {
+    // The operations are those of quick_count, in the same order.
+    constexpr int kMost = 2500;
+    if (!(mean > 0.0 && mean <= 65536.0)) return;
+    const auto middle = static_cast<int64_t>(mean);
+    const double inverse = 1.0 / mean;
+    double term = 1.0, below = 0.0, above = 0.0;
+    std::vector<double> down, up;
+    int64_t low = middle;
+    for (; low > 0 && term > 0x1p-60; --low) {
+        term *= static_cast<double>(low) * inverse;
+        below += term;
+        down.push_back(term);
+        if (middle - low >= kMost) return;
+    }
+    term = 1.0;
+    while (term > 0x1p-60) {
+        if (static_cast<int>(up.size()) == kMost) return;
+        up.push_back(term);
+        above += term;
+        term *= mean / static_cast<double>(middle + static_cast<int64_t>(up.size()));
+    }
+    low_ = low;
+    sum_ = below + above;
+    reached_.resize(down.size() + 1 + up.size());
+    double reached = below;
+    for (size_t k = down.size();; --k) {        // the sum for middle - 1, then down
+        reached_[k] = reached;
+        if (k == 0) break;
+        reached -= down[down.size() - k];
+    }
+    reached = below;
+    for (size_t k = 0; k < up.size(); ++k) reached_[down.size() + 1 + k] = reached += up[k];
+    guide_.resize(size_t{1} << kGuideBits);
+    uint32_t at = 1;
+    for (size_t g = 0; g < guide_.size(); ++g) {
+        const double x = std::ldexp(static_cast<double>(g), -kGuideBits) * sum_;
+        while (at + 1 < reached_.size() && reached_[at] <= x) ++at;
+        guide_[g] = at;
+    }
+}
+
+int64_t QuickCounts::operator()(uint64_t u) const {
+    constexpr double kError = 1e-10;
+    if (guide_.empty()) return -1;
+    const double x = (static_cast<double>(u >> 32) * 0x1p-32 + static_cast<double>(u & 0xFFFFFFFFu) * 0x1p-64) * sum_;
+    const double error = kError * sum_;
+    // The first sum above x. The sums do not fall, since no term is negative.
+    size_t at = guide_[u >> (64 - kGuideBits)];
+    while (at < reached_.size() && reached_[at] <= x) ++at;
+    if (at == reached_.size()) return -1;
+    const int64_t n = low_ + static_cast<int64_t>(at) - 1;
+    if (x < reached_[0] || reached_[at] - x <= error || (n > 0 && x - reached_[at - 1] <= error)) return -1;
+    return n;
 }
 
 namespace {
@@ -718,6 +776,12 @@ void bind_poisson_rows(nb::module_& m) {
         .def_prop_ro("blocks", &EventRows::blocks)
         .def_prop_ro("events", &EventRows::events);
     m.def("poisson_quick_count", &quick_count);
+    m.def("poisson_quick_counts", [](double mean, const std::vector<uint64_t>& words) {
+        const QuickCounts count(mean);
+        std::vector<int64_t> out;
+        for (const uint64_t u : words) out.push_back(count(u));
+        return out;
+    });
 }
 
 }  // namespace sdim_native
