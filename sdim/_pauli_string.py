@@ -1,0 +1,396 @@
+"""
+Pauli strings of n qudits with their phases, one or an array of them, at every prime q.
+
+A string is zeta^phase X^x[0] Z^z[0] (x) X^x[1] Z^z[1] (x) ..., with zeta = i at q = 2 and
+zeta = w = exp(2 pi i / q) at odd q, as in sdim's tableaus.  The text and `weyl_phase` count from the
+Weyl operator of the label instead, W(x, z) = i^(x z) X^x Z^z at q = 2 and w^(x z / 2) X^x Z^z at odd q.
+At q = 2 these are the letters X, Y and Z, so the signs are Stim's.  At every q, W^q = 1.
+
+Names that Stim's PauliString has mean the same here.
+"""
+
+from __future__ import annotations
+
+import re
+
+import numpy as np
+
+from ._pauli_rows import rows_after, rows_before
+from ._pauli_run import PauliRun
+from ._primes import isprime
+from .gatedata import parse_pauli_product
+
+_LETTERS = "_XZY"
+_SIGNS = {"": 0, "+": 0, "-": 2, "i": 1, "+i": 1, "-i": 3}
+_SIGN_TEXT = ("+", "+i", "-", "-i")
+
+
+def check_dimension(q) -> int:
+    q = int(q)
+    if not (2 <= q < 2 ** 31 and isprime(q)):
+        raise ValueError(f"Pauli strings need a prime dimension below 2**31 here, not {q}.")
+    return q
+
+
+def dot(a, b, q: int):
+    """Sums of a * b mod q over the last axis, for entries in [0, q)."""
+    return (a * b % q).sum(axis=-1) % q
+
+
+def matmul(a, b, q: int):
+    """a @ b mod q, for int64 matrices with entries in [0, q)."""
+    if a.shape[-1] * (q - 1) ** 2 < 2 ** 53:
+        return (a.astype(np.float64) @ b.astype(np.float64)).astype(np.int64) % q
+    # Halves of b keep each sum below 2**63.
+    return ((a @ (b >> 16)) % q * (2 ** 16 % q) + a @ (b & 0xFFFF)) % q
+
+
+def _integers(values, name):
+    values = np.asarray(values)
+    if values.dtype.kind not in "iub" and not (values.size == 0 or values.dtype == object):
+        raise ValueError(f"{name} must hold integers, not {values.dtype}.")
+    return values
+
+
+def _reduce(values, q, name):
+    values = _integers(values, name)
+    return (values % q if values.dtype in (object, np.uint64) else values.astype(np.int64) % q).astype(np.int64)
+
+
+class PauliString:
+    """
+    One Pauli string (x and z of shape (n,)) or an array of them (shape (..., n)).
+
+    `*`, `**`, `commutes` and the rest go string by string, with NumPy's broadcasting, so that one string can
+    be multiplied into many.  Strings are values: no method changes one.
+
+    Attributes:
+        dimension (int): q.
+        x, z (np.ndarray): int64 in [0, q), read-only, of shape (..., n).
+        phase (np.ndarray): int64 of shape (...), the exponent of zeta in [0, phase_order).
+    """
+
+    __array_ufunc__ = None      # so that an array on the left asks for __rmul__
+
+    def __init__(self, x, z, dimension: int = 2, phase=0):
+        """
+        Args:
+            x, z (array-like): The exponents, any integers, of the same shape (..., n).
+            dimension (int): The prime q, below 2**31.
+            phase (array-like): The exponents of zeta in front of X^x Z^z, broadcast to shape (...).
+        """
+        q = check_dimension(dimension)
+        x, z = _reduce(x, q, "x"), _reduce(z, q, "z")
+        if x.shape != z.shape or x.ndim == 0:
+            raise ValueError(f"x and z must have the same shape (..., n), not {x.shape} and {z.shape}.")
+        order = 4 if q == 2 else q
+        phase = np.broadcast_to(_reduce(phase, order, "phase"), x.shape[:-1])
+        self._set(x, z, phase, q)
+
+    def _set(self, x, z, phase, q):
+        self.dimension, self.x, self.z, self.phase = q, x.view(), z.view(), np.asarray(phase).view()
+        for part in (self.x, self.z, self.phase):
+            part.flags.writeable = False
+
+    @classmethod
+    def _of(cls, x, z, phase, q):
+        """From reduced int64 arrays."""
+        made = object.__new__(cls)
+        made._set(x, z, phase, q)
+        return made
+
+    # ----------------------------------------------------------------------------------------
+    # Making strings
+
+    @classmethod
+    def identity(cls, num_qudits: int, dimension: int = 2, shape: tuple = ()) -> PauliString:
+        zeros = np.zeros((*shape, num_qudits), dtype=np.int64)
+        return cls(zeros, zeros, dimension)
+
+    @classmethod
+    def weyl(cls, x, z, dimension: int = 2, phase=0) -> PauliString:
+        """w^phase W(x, z), at q = 2 i^phase times the product of the letters X, Y and Z."""
+        bare = cls(x, z, dimension)
+        return cls(bare.x, bare.z, dimension, _reduce(phase, bare.phase_order, "phase") + bare._weyl_offset())
+
+    @classmethod
+    def random(cls, num_qudits: int, dimension: int = 2, shape: tuple = (), *, rng=None) -> PauliString:
+        """Uniform strings with an eigenvalue 1: uniform labels, and w^k or at q = 2 a sign in front of W."""
+        rng = np.random.default_rng(rng)
+        q = check_dimension(dimension)
+        x, z = rng.integers(q, size=(2, *shape, num_qudits))
+        return cls.weyl(x, z, q, rng.integers(q, size=shape) * (2 if q == 2 else 1))
+
+    @classmethod
+    def from_text(cls, text, dimension: int = 2, num_qudits: int | None = None) -> PauliString:
+        """
+        Reads what str() writes.
+
+        At q = 2 Stim's dense form, a sign (+, -, i, +i or -i) and a letter I, _, X, Y or Z for each qubit.  At
+        every q the form of the TPP and SPP gates (see gatedata.parse_pauli_product), such as X0*Z3^2, after an
+        optional power of w, as in w^2*X0*Z3^2 (at q = 2 a sign).  The powers count from the Weyl operator.
+        "1" is the identity.
+
+        Args:
+            text (str or sequence of str): One string, or many for an array of them.
+            dimension (int): q.
+            num_qudits (int): The length.  By default that of the dense form or the last qudit named.  An array
+                gets the length of its longest string.
+        """
+        q = check_dimension(dimension)
+        if not isinstance(text, str):
+            strings = [cls.from_text(t, q, num_qudits) for t in text]
+            return cls.stack(strings, dimension=q, num_qudits=num_qudits)
+        body, phase = text.strip(), 0
+        if q == 2:
+            match = re.match(r"[+-]?i?", body)
+            phase, body = _SIGNS[match[0]], body[match.end():].lstrip()
+            body = body.removeprefix("*").lstrip()
+        else:
+            match = re.match(r"w(?:\s*\^\s*(-?\d+))?\s*(?:\*\s*|$)", body)
+            if match:
+                phase, body = int(match[1] or 1), body[match.end():].lstrip()
+        if q == 2 and re.fullmatch(r"[IXYZ_]*", body):
+            codes = [_LETTERS.index(letter.replace("I", "_")) for letter in body]
+            n = len(codes) if num_qudits is None else num_qudits
+            if len(codes) > n:
+                raise ValueError(f"{text!r} has {len(codes)} qudits, more than {n}.")
+            codes = np.array(codes + [0] * (n - len(codes)), dtype=np.int64)
+            return cls.weyl(codes & 1, codes >> 1, 2, phase)
+        if body in ("", "1"):
+            return cls.weyl(*np.zeros((2, num_qudits or 0), dtype=np.int64), q, phase)
+        product = parse_pauli_product(body, q, num_qudits)
+        n = 1 + max(qudit for qudit, _, _ in product.factors) if num_qudits is None else num_qudits
+        x, z = np.zeros((2, n), dtype=np.int64)
+        for qudit, a, b in product.factors:
+            x[qudit], z[qudit] = a, b
+        return cls.weyl(x, z, q, phase + 2 * bool(product.negated))
+
+    @classmethod
+    def stack(cls, strings, *, dimension: int | None = None, num_qudits: int | None = None) -> PauliString:
+        """An array of single strings, the shorter ones with the identity at the end."""
+        strings = list(strings)
+        dimensions = {s.dimension for s in strings} | ({dimension} if dimension else set())
+        if len(dimensions) != 1:
+            raise ValueError(f"The strings need one dimension, not {sorted(dimensions)}.")
+        if any(s.x.ndim != 1 for s in strings):
+            raise ValueError("stack takes single strings.")
+        q = dimensions.pop()
+        n = max([len(s) for s in strings], default=num_qudits or 0)
+        x, z = np.zeros((2, len(strings), n), dtype=np.int64)
+        for k, s in enumerate(strings):
+            x[k, :len(s)], z[k, :len(s)] = s.x, s.z
+        return cls._of(x, z, np.array([int(s.phase) for s in strings], dtype=np.int64), q)
+
+    # ----------------------------------------------------------------------------------------
+    # Reading strings
+
+    @property
+    def num_qudits(self) -> int:
+        return self.x.shape[-1]
+
+    def __len__(self) -> int:
+        """The number of qudits, as in Stim.  For the number of strings see `shape`."""
+        return self.x.shape[-1]
+
+    @property
+    def shape(self) -> tuple:
+        """The shape of the array of strings, () for a single one."""
+        return self.x.shape[:-1]
+
+    @property
+    def phase_order(self) -> int:
+        """zeta^phase_order = 1: 4 at q = 2 and q at odd q."""
+        return 4 if self.dimension == 2 else self.dimension
+
+    def _weyl_offset(self):
+        q = self.dimension
+        if q == 2:
+            return (self.x & self.z).sum(axis=-1) & 3
+        return dot(self.x, self.z, q) * ((q + 1) // 2) % q
+
+    @property
+    def weyl_phase(self) -> np.ndarray:
+        """The exponent of zeta in front of the Weyl operator, at q = 2 of i in front of the letters."""
+        return (self.phase - self._weyl_offset()) % self.phase_order
+
+    @property
+    def sign(self):
+        """zeta^weyl_phase as a complex number (or an array of them), at q = 2 Stim's sign."""
+        value = np.exp(2j * np.pi * self.weyl_phase / self.phase_order)
+        return np.array([1, 1j, -1, -1j])[self.weyl_phase][()] if self.dimension == 2 else value[()]
+
+    @property
+    def weight(self):
+        """On how many qudits a string is not the identity."""
+        return ((self.x | self.z) != 0).sum(axis=-1)[()]
+
+    def pauli_indices(self) -> list:
+        """The qudits on which a single string is not the identity."""
+        self._single("pauli_indices")
+        return np.flatnonzero(self.x | self.z).tolist()
+
+    def _single(self, what):
+        if self.shape:
+            raise ValueError(f"{what} takes a single string, and this is an array of shape {self.shape}.")
+
+    def row(self, index) -> PauliString:
+        """The string, or strings, at an index of the array."""
+        if not self.shape:
+            raise IndexError("a single string has no rows.")
+        index = index if isinstance(index, tuple) else (index,)
+        phase = self.phase[index]
+        x = self.x[(*index, Ellipsis, slice(None))]
+        return self._of(x, self.z[(*index, Ellipsis, slice(None))], phase, self.dimension)
+
+    def __iter__(self):
+        """The strings of an array.  (A single string is not a sequence of its qudits.)"""
+        if not self.shape:
+            raise TypeError("a single PauliString is not iterable; use its x and z.")
+        return (self.row(k) for k in range(self.shape[0]))
+
+    def _text(self):
+        phase, q = int(self.weyl_phase), self.dimension
+        if q == 2:
+            return _SIGN_TEXT[phase] + "".join(_LETTERS[a + 2 * b] for a, b in zip(self.x.tolist(), self.z.tolist()))
+        factors = [f"w^{phase}"] if phase else []
+        for qudit in self.pauli_indices():
+            for letter, power in (("X", int(self.x[qudit])), ("Z", int(self.z[qudit]))):
+                if power:
+                    factors.append(f"{letter}{qudit}" + (f"^{power}" if power != 1 else ""))
+        return "*".join(factors) or "1"
+
+    def __str__(self) -> str:
+        """The form that from_text reads, one line per string."""
+        return "\n".join(map(str, self)) if self.shape else self._text()
+
+    def __repr__(self) -> str:
+        if self.shape:
+            return f"<PauliString array of shape {self.shape}, {len(self)} qudits of dimension {self.dimension}>"
+        return f"PauliString.from_text({self._text()!r}, {self.dimension}, {len(self)})"
+
+    def __eq__(self, other):
+        """Whether all strings are equal, with their phases."""
+        if not isinstance(other, PauliString):
+            return NotImplemented
+        return (self.dimension == other.dimension and np.array_equal(self.x, other.x)
+                and np.array_equal(self.z, other.z) and np.array_equal(self.phase, other.phase))
+
+    __hash__ = None
+
+    # ----------------------------------------------------------------------------------------
+    # Algebra
+
+    def _match(self, other):
+        if self.dimension != other.dimension or len(self) != len(other):
+            raise ValueError(f"strings of {len(self)} qudits of dimension {self.dimension} and of {len(other)} "
+                             f"of dimension {other.dimension} do not go together.")
+
+    def __mul__(self, other) -> PauliString:
+        """The operator product, with its phase."""
+        if not isinstance(other, PauliString):
+            return NotImplemented
+        self._match(other)
+        q, order = self.dimension, self.phase_order
+        phase = self.phase + other.phase + order // q * dot(self.z, other.x, q)
+        x, z = (self.x + other.x) % q, (self.z + other.z) % q
+        return self._of(x, z, phase % order, q)
+
+    def times_phase(self, exponent) -> PauliString:
+        """zeta^exponent times each string."""
+        phase = (self.phase + _reduce(exponent, self.phase_order, "exponent")) % self.phase_order
+        shape = (*phase.shape, len(self))
+        return self._of(np.broadcast_to(self.x, shape), np.broadcast_to(self.z, shape), phase, self.dimension)
+
+    def __neg__(self) -> PauliString:
+        if self.dimension != 2:
+            raise ValueError("-1 is not a power of w at odd q; use times_phase.")
+        return self.times_phase(2)
+
+    def __pow__(self, exponent) -> PauliString:
+        """The power, for any integer or an array of them that broadcasts to `shape`."""
+        q, order = self.dimension, self.phase_order
+        # (X^x Z^z)^m = w^(m (m - 1) / 2 x z) X^(m x) Z^(m z), which has the period `order` in m.
+        m = _reduce(exponent, order, "exponent")
+        pairs = m * (m - 1) // 2 % q
+        phase = (m * self.phase + order // q * (pairs * dot(self.x, self.z, q) % q)) % order
+        m = (m % q)[..., None]
+        return self._of(self.x * m % q, self.z * m % q, phase, q)
+
+    def inverse(self) -> PauliString:
+        """The inverse, which is the adjoint."""
+        return self ** -1
+
+    def commutator(self, other: PauliString):
+        """The c in [0, q) with self * other = w^c other * self."""
+        self._match(other)
+        q = self.dimension
+        return ((dot(self.z, other.x, q) - dot(self.x, other.z, q)) % q)[()]
+
+    def commutes(self, other: PauliString):
+        """Whether the two commute, string by string."""
+        return self.commutator(other) == 0
+
+    def commutators(self, other: PauliString | None = None) -> np.ndarray:
+        """The matrix of `commutator` of every string of one array with every string of another, or of itself."""
+        other = self if other is None else other
+        self._match(other)
+        if len(self.shape) != 1 or len(other.shape) != 1:
+            raise ValueError("commutators takes arrays of strings with one axis.")
+        q = self.dimension
+        return (matmul(self.z, other.x.T, q) - matmul(self.x, other.z.T, q)) % q
+
+    def product(self) -> PauliString:
+        """The product of all strings of an array with one axis, the first one on the left."""
+        if len(self.shape) != 1:
+            raise ValueError("product takes an array of strings with one axis.")
+        q, order = self.dimension, self.phase_order
+        before = np.zeros_like(self.z)
+        before[1:] = np.cumsum(self.z, axis=0)[:-1] % q
+        phase = self.phase.sum() + order // q * dot(before, self.x, q).sum()
+        return self._of(self.x.sum(axis=0) % q, self.z.sum(axis=0) % q, np.int64(phase % order), q)
+
+    def __add__(self, other) -> PauliString:
+        """The tensor product, `other` on the qudits after those of self, as in Stim."""
+        if not isinstance(other, PauliString):
+            return NotImplemented
+        if self.dimension != other.dimension:
+            raise ValueError(f"strings of dimension {self.dimension} and {other.dimension} do not go together.")
+        phase = (self.phase + other.phase) % self.phase_order
+        parts = [np.concatenate([np.broadcast_to(a, (*phase.shape, a.shape[-1])) for a in pair], axis=-1)
+                 for pair in ((self.x, other.x), (self.z, other.z))]
+        return self._of(*parts, phase, self.dimension)
+
+    def _through(self, circuit, take):
+        run = circuit if isinstance(circuit, PauliRun) else PauliRun(circuit)
+        if run.num_qudits != len(self) or run.dimension != self.dimension:
+            raise ValueError(f"a circuit of {run.num_qudits} qudits of dimension {run.dimension} does not act on strings "
+                             f"of {len(self)} of dimension {self.dimension}.")
+        n = len(self)
+        x, z, phase = take(run, self.x.reshape(self.phase.size, n), self.z.reshape(self.phase.size, n),
+                           self.phase.reshape(-1))
+        return self._of(x.reshape(self.x.shape), z.reshape(self.x.shape), phase.reshape(self.shape), self.dimension)
+
+    def after(self, circuit) -> PauliString:
+        """U P U^dagger for the Clifford circuit U (a Circuit, or a PauliRun of one)."""
+        return self._through(circuit, rows_after)
+
+    def before(self, circuit) -> PauliString:
+        """U^dagger P U, the string in front of the circuit that becomes P after it."""
+        return self._through(circuit, rows_before)
+
+    def to_unitary_matrix(self, *, endian: str) -> np.ndarray:
+        """The matrix of a single short string.  endian "big" has qudit 0 as the first tensor factor, "little" last."""
+        self._single("to_unitary_matrix")
+        if endian not in ("big", "little"):
+            raise ValueError("endian must be 'big' or 'little'.")
+        q, n = self.dimension, len(self)
+        if q ** n > 4096:
+            raise ValueError(f"a matrix of {q}^{n} rows is too large.")
+        k = np.arange(q)
+        matrix = np.exp(2j * np.pi * int(self.phase) / self.phase_order) * np.ones((1, 1))
+        for a, b in zip(self.x.tolist(), self.z.tolist()):
+            one = np.zeros((q, q), dtype=complex)
+            one[(k + a) % q, k] = np.exp(2j * np.pi * (b * k % q) / q)
+            matrix = np.kron(matrix, one) if endian == "big" else np.kron(one, matrix)
+        return matrix

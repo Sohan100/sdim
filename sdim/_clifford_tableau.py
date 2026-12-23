@@ -1,0 +1,526 @@
+"""
+Clifford operations as tableaus at every prime q: the images U X_i U^dagger and U Z_i U^dagger of the
+generators, with their phases.  They can be composed and inverted, made from a circuit, from images or from a
+list of stabilizers, and turned back into a circuit.
+
+Names that Stim's Tableau has mean the same here.  The state functions at the end work on the tableaus of sdim's
+simulator (sdim.tableau.tableau_prime.ExtendedTableau).
+
+A circuit comes from an elimination on the labels: gates after U that turn each image into its generator, undone
+in the reverse order.  A power P^k or CNOT^k takes at most two of these gates with MUL gates around them, so the
+number of gates is O(n^2) at every q.
+"""
+
+from __future__ import annotations
+
+import numpy as np
+
+from ._pauli_run import PauliRun
+from ._pauli_string import PauliString, check_dimension, dot, matmul
+from .circuit import Circuit
+from .tableau.tableau_prime import ExtendedTableau
+
+_INVERSE = {"H": "H_INV", "H_INV": "H", "P": "P_INV", "P_INV": "P", "CNOT": "CNOT_INV", "CNOT_INV": "CNOT",
+            "SWAP": "SWAP", "MUL": "MUL"}
+
+
+def _square_root(a: int, q: int):
+    """A square root of a mod an odd prime q (Tonelli and Shanks), or None."""
+    if a == 0:
+        return 0
+    if pow(a, (q - 1) // 2, q) != 1:
+        return None
+    odd, twos = q - 1, 0
+    while odd % 2 == 0:
+        odd, twos = odd // 2, twos + 1
+    z = next(z for z in range(2, q) if pow(z, (q - 1) // 2, q) != 1) if twos > 1 else q - 1
+    m, c, t, r = twos, pow(z, odd, q), pow(a, odd, q), pow(a, (odd + 1) // 2, q)
+    while t != 1:
+        i, power = 0, t
+        while power != 1:
+            power, i = power * power % q, i + 1
+        b = pow(c, 1 << (m - i - 1), q)
+        m, c, t, r = i, b * b % q, t * b * b % q, r * b % q
+    return r
+
+
+class _Elimination:
+    """Rows of labels, and the gates applied to them so far."""
+
+    def __init__(self, x, z, q):
+        self.x, self.z, self.q = x.copy(), z.copy(), q
+        self.gates = []         # (name, qudit, target or scalar)
+
+    def scale(self, a, c):
+        """MUL: x_a c, z_a / c."""
+        if c != 1:
+            to = pow(c, -1, self.q)
+            self.x[:, a] = self.x[:, a] * c % self.q
+            self.z[:, a] = self.z[:, a] * to % self.q
+            self.gates.append(("MUL", a, c))
+
+    def _scaled(self, a, c, gate):
+        """A gate with MUL c in front of it on qudit a and MUL 1 / c behind it."""
+        around = [("MUL", a, c)], [("MUL", a, pow(c, -1, self.q))]
+        self.gates += [*around[0], gate, *around[1]] if c != 1 else [gate]
+
+    def _shear(self, a, k):
+        """The gates for z_a += k x_a, as P^(c^2) is P between two MUL gates."""
+        q = self.q
+        for sign, name in ((1, "P"), (-1, "P_INV")):
+            root = _square_root(sign * k % q, q) if q > 2 else k
+            if root:
+                self._scaled(a, root, (name, a, None))
+                return
+        c = next(c for c in range(1, q) if (rest := (k - c * c) % q) and _square_root(rest, q))
+        self._scaled(a, c, ("P", a, None))
+        self._scaled(a, _square_root(rest, q), ("P", a, None))
+
+    def hadamard(self, a, inverse=False):
+        """x, z = -z, x, or z, -x with inverse.  a may be an array of qudits."""
+        x, z = self.x[:, a].copy(), self.z[:, a].copy()
+        self.x[:, a], self.z[:, a] = (z, -x % self.q) if inverse else (-z % self.q, x)
+        self.gates += [("H_INV" if inverse else "H", int(b), None) for b in np.atleast_1d(a)]
+
+    def swap(self, a, b):
+        self.x[:, [a, b]], self.z[:, [a, b]] = self.x[:, [b, a]], self.z[:, [b, a]]
+        self.gates.append(("SWAP", a, b))
+
+    def to_x(self, row, i):
+        """
+        Turns the row, on the qudits from i on, into X_i.  If it has an X part on qudit i already, qudit i gets
+        no gate but MUL, P and the control of CNOT.  Returns False, and does nothing, if there is nothing on them.
+        """
+        q, n = self.q, self.x.shape[1]
+        x, z = self.x[row], self.z[row]
+        only_z = np.flatnonzero((x[i:] == 0) & (z[i:] != 0)) + i
+        if len(only_z):
+            self.hadamard(only_z)
+        used = np.flatnonzero(self.x[row, i:]) + i
+        if not len(used):
+            return False
+        both = used[self.z[row, used] != 0]
+        if len(both):
+            k = [int(-b * pow(a, -1, q) % q) for a, b in zip(self.x[row, both].tolist(), self.z[row, both].tolist())]
+            self.z[:, both] = (self.z[:, both] + self.x[:, both] * np.array(k)) % q
+            for a, power in zip(both.tolist(), k):
+                self._shear(a, power)
+        if used[0] != i:
+            self.swap(i, int(used[0]))
+        self.scale(i, pow(int(self.x[row, i]), -1, q))
+        targets = np.flatnonzero(self.x[row, i + 1:n]) + i + 1
+        if len(targets):
+            k = -self.x[row, targets] % q
+            self.x[:, targets] = (self.x[:, targets] + self.x[:, i:i + 1] * k) % q
+            self.z[:, i] = (self.z[:, i] - matmul(self.z[:, targets], k[:, None], q)[:, 0]) % q
+            for b, power in zip(targets.tolist(), k.tolist()):
+                minus = 2 < q == power + 1
+                self._scaled(i, 1 if minus else power, ("CNOT_INV" if minus else "CNOT", i, b))
+        return True
+
+    def inverse_circuit(self, n) -> Circuit:
+        """The gates undone, the last one first."""
+        circuit = Circuit(n, self.q)
+        for name, a, b in reversed(self.gates):
+            if name == "MUL":
+                circuit.add_gate(name, a, a=pow(b, -1, self.q))
+            elif b is None:
+                circuit.add_gate(_INVERSE[name] if self.q > 2 or name[0] != "H" else "H", a)
+            else:
+                circuit.add_gate(_INVERSE[name] if self.q > 2 else name, a, b)
+        return circuit
+
+
+class CliffordTableau:
+    """
+    A Clifford operation U on n qudits, up to its global phase.
+
+    Attributes:
+        dimension, num_qudits (int): q and n.
+        xs, zs (PauliString): Arrays of n strings, U X_i U^dagger and U Z_i U^dagger.
+    """
+
+    def __init__(self, num_qudits: int, dimension: int = 2):
+        """The identity."""
+        eye = np.eye(num_qudits, dtype=np.int64)
+        self.xs = PauliString(eye, 0 * eye, dimension)
+        self.zs = PauliString(0 * eye, eye, dimension)
+
+    @classmethod
+    def _of(cls, xs, zs):
+        made = object.__new__(cls)
+        made.xs, made.zs = xs, zs
+        return made
+
+    @property
+    def num_qudits(self) -> int:
+        return len(self.xs)
+
+    @property
+    def dimension(self) -> int:
+        return self.xs.dimension
+
+    def __len__(self) -> int:
+        return len(self.xs)
+
+    def __repr__(self) -> str:
+        return f"<CliffordTableau of {len(self)} qudits of dimension {self.dimension}>"
+
+    def __eq__(self, other):
+        """Whether both are the same operation, up to a global phase."""
+        return self.xs == other.xs and self.zs == other.zs if isinstance(other, CliffordTableau) else NotImplemented
+
+    __hash__ = None
+
+    # ----------------------------------------------------------------------------------------
+    # Making tableaus
+
+    @classmethod
+    def from_circuit(cls, circuit) -> CliffordTableau:
+        """The operation of a circuit of Clifford gates (or of its PauliRun)."""
+        run = circuit if isinstance(circuit, PauliRun) else PauliRun(circuit)
+        start = cls(run.num_qudits, run.dimension)
+        return cls._of(start.xs.after(run), start.zs.after(run))
+
+    @classmethod
+    def from_conjugated_generators(cls, *, xs, zs) -> CliffordTableau:
+        """
+        From the images of X_0, X_1, ... and of Z_0, Z_1, ...
+
+        Args:
+            xs, zs (PauliString or sequence of PauliString): n strings on n qudits each.
+
+        Raises:
+            ValueError: If their numbers or lengths are wrong, an image does not have the order q, or two of
+                them do not commute as the generators do.  The message names them.
+        """
+        xs, zs = _as_array(xs), _as_array(zs)
+        n, q = len(xs), xs.dimension
+        xs._match(zs)
+        if xs.shape != (n,) or zs.shape != (n,):
+            raise ValueError(f"{n} qudits need {n} images of X and of Z, not {xs.shape[0]} and {zs.shape[0]}.")
+        for name, images in (("X", xs), ("Z", zs)):
+            _check_order(images, lambda k, name=name: f"the image of {name}_{k}")
+        eye = np.eye(n, dtype=np.int64)
+        for a, b, expected in (("X", "X", 0 * eye), ("Z", "Z", 0 * eye), ("Z", "X", eye)):
+            left, right = xs if a == "X" else zs, xs if b == "X" else zs
+            wrong = np.argwhere(left.commutators(right) != expected)
+            if len(wrong):
+                i, j = wrong[0]
+                raise ValueError(f"the images of {a}_{i} and {b}_{j}, {left.row(i)} and {right.row(j)}, do not commute "
+                                 f"as {a}_{i} and {b}_{j} do.")
+        return cls._of(xs, zs)
+
+    @classmethod
+    def from_stabilizers(cls, stabilizers, *, allow_redundant: bool = False, allow_underconstrained: bool = False,
+                         num_qudits: int | None = None, dimension: int | None = None) -> CliffordTableau:
+        """
+        A tableau that turns |0...0> into a state with the given stabilizers.
+
+        z_output(k) is the k-th stabilizer that is independent of those before it, with its phase.
+
+        Args:
+            stabilizers (PauliString or sequence of PauliString): Strings P with P|state> = |state>.  Shorter
+                ones get the identity at the end.
+            allow_redundant (bool): Skip a string that is a product of others.
+            allow_underconstrained (bool): Accept fewer than n independent ones, and choose the rest.
+            num_qudits, dimension (int): By default those of the strings.
+
+        Raises:
+            ValueError: If two strings do not commute, no state has them all, or the two options do not allow
+                what is there.  The message names the strings.
+        """
+        circuit, rows = _state_circuit(stabilizers, allow_redundant, allow_underconstrained, num_qudits, dimension)
+        made = cls.from_circuit(circuit)
+        zs = made.zs
+        # A Pauli in front of the circuit sets the phases: X_i^-k takes Z_i to w^k Z_i.
+        phase = zs.phase.copy()
+        phase[:rows.shape[0]] = rows.phase
+        return cls._of(made.xs, PauliString._of(zs.x, zs.z, phase, zs.dimension))
+
+    @classmethod
+    def random(cls, num_qudits: int, dimension: int = 2, *, rng=None) -> CliffordTableau:
+        """
+        A uniform Clifford operation: the images are drawn one after the other among those that commute as
+        they should.
+        """
+        rng = np.random.default_rng(rng)
+        q, n = check_dimension(dimension), num_qudits
+        made = cls(n, q)
+        # X_0 -> a uniform string that is not the identity, and Z_0 -> a uniform one with the right commutator.
+        # What is left is an operation on n - 1 qudits, so U is a product of n such steps, the last one first.
+        for i in range(n):
+            while True:
+                x, z = np.zeros((2, 2, n), dtype=np.int64)
+                x[:, i:], z[:, i:] = rng.integers(q, size=(2, 2, n - i))
+                pair = PauliString(x, z, q)
+                c = int(pair.row(1).commutator(pair.row(0)))
+                if c:
+                    break
+            z_image = pair.row(1) ** pow(c, -1, q)
+            work = _Elimination(np.stack([x[0], z_image.x]), np.stack([z[0], z_image.z]), q)
+            work.to_x(0, i)
+            work.hadamard(i, inverse=True)
+            work.to_x(1, i)
+            work.hadamard(i)
+            made = cls.from_circuit(work.inverse_circuit(n)).then(made)
+        phases = rng.integers(q, size=(2, n)) * (2 if q == 2 else 1)
+        return cls._of(made.xs.times_phase(phases[0]), made.zs.times_phase(phases[1]))
+
+    # ----------------------------------------------------------------------------------------
+    # Using tableaus
+
+    def x_output(self, k: int) -> PauliString:
+        """U X_k U^dagger."""
+        return self.xs.row(int(k))
+
+    def z_output(self, k: int) -> PauliString:
+        """U Z_k U^dagger."""
+        return self.zs.row(int(k))
+
+    def to_stabilizers(self) -> PauliString:
+        """The n stabilizers of U|0...0>, the images of Z_0, Z_1, ..."""
+        return self.zs
+
+    def __call__(self, strings: PauliString) -> PauliString:
+        """U P U^dagger for a string or an array of them."""
+        strings._match(self.xs)
+        q, n = self.dimension, len(self)
+        order = strings.phase_order
+        rows_x, rows_z = np.concatenate([self.xs.x, self.zs.x]), np.concatenate([self.xs.z, self.zs.z])
+        phases = np.concatenate([self.xs.phase, self.zs.phase])
+        m = np.concatenate([strings.x, strings.z], axis=-1).reshape(-1, 2 * n)
+        # The product of R_0^m0 R_1^m1 ... for the rows R: each power, and w^(z x) for each pair in order.
+        pairs = np.triu(matmul(rows_z, rows_x.T, q), 1)
+        phase = m * phases % order
+        phase = phase.sum(axis=1) + order // q * (dot(matmul(m, pairs, q), m, q)
+                                                  + dot(m * (m - 1) // 2 % q, dot(rows_x, rows_z, q), q))
+        phase = (strings.phase.reshape(-1) + phase) % order
+        x, z = matmul(m, rows_x, q), matmul(m, rows_z, q)
+        return PauliString._of(x.reshape(strings.x.shape), z.reshape(strings.x.shape), phase.reshape(strings.shape), q)
+
+    def then(self, second: CliffordTableau) -> CliffordTableau:
+        """The operation V U for the operation V = second."""
+        return self._of(second(self.xs), second(self.zs))
+
+    def __mul__(self, other) -> CliffordTableau:
+        """The operator product: self after other."""
+        return other.then(self) if isinstance(other, CliffordTableau) else NotImplemented
+
+    def inverse(self) -> CliffordTableau:
+        """The operation U^dagger."""
+        q = self.dimension
+        # The labels: the inverse of a symplectic matrix [[a, b], [c, d]] is [[d^T, -b^T], [-c^T, a^T]].
+        xs = PauliString(self.zs.z.T, -self.xs.z.T, q)
+        zs = PauliString(-self.zs.x.T, self.xs.x.T, q)
+        if q == 2:
+            xs, zs = PauliString.weyl(xs.x, xs.z), PauliString.weyl(zs.x, zs.z)
+        # U takes each of these to its generator, up to the phase that they need.
+        return self._of(xs.times_phase(-self(xs).phase), zs.times_phase(-self(zs).phase))
+
+    def to_circuit(self) -> Circuit:
+        """
+        A circuit of H, P, CNOT, SWAP, MUL (and their inverses), X and Z with this tableau.  It has O(n^2) gates.
+        """
+        q, n = self.dimension, len(self)
+        work = _Elimination(np.concatenate([self.xs.x, self.zs.x]), np.concatenate([self.xs.z, self.zs.z]), q)
+        for i in range(n):
+            work.to_x(i, i)
+            if work.x[n + i, i:].any() or work.z[n + i, i + 1:].any():
+                work.hadamard(i, inverse=True)
+                work.to_x(n + i, i)
+                work.hadamard(i)
+        circuit = work.inverse_circuit(n)
+        made = self.from_circuit(circuit)
+        return _with_phases(circuit, self.xs.phase - made.xs.phase, self.zs.phase - made.zs.phase)
+
+    def to_state(self) -> ExtendedTableau:
+        """The state U|0...0> for sdim's tableau simulator."""
+        xs, zs = self.xs, self.zs
+        blocks = {name: np.array(value.T, order="C") for name, value in
+                  (("phase_vector", zs.phase), ("z_block", zs.z), ("x_block", zs.x),
+                   ("destab_phase_vector", xs.phase), ("destab_z_block", xs.z), ("destab_x_block", xs.x))}
+        return ExtendedTableau(len(self), self.dimension, **blocks)
+
+    @classmethod
+    def from_state(cls, state: ExtendedTableau) -> CliffordTableau:
+        """A tableau U with U|0...0> the state."""
+        q = state.dimension
+        return cls._of(PauliString(state.destab_x_block.T, state.destab_z_block.T, q, state.destab_phase_vector),
+                       PauliString(state.x_block.T, state.z_block.T, q, state.phase_vector))
+
+
+def _with_phases(circuit, x_phase, z_phase):
+    """The circuit with the Pauli in front that multiplies the images of X_i and Z_i by zeta to these powers."""
+    q = circuit.dimension
+    unit = 2 if q == 2 else 1
+    made = Circuit(circuit.num_qudits, q)
+    # Z^k takes X to w^k X, and X^k takes Z to w^-k Z.
+    for name, powers in (("Z", x_phase // unit % q), ("X", -(z_phase // unit) % q)):
+        for a, k in enumerate(powers.tolist()):
+            if k == 0:
+                continue
+            if k in (1, q - 1):
+                made.add_gate(name if k == 1 else name + "_INV", a)
+                continue
+            # MUL c takes X to X^c and Z to Z^(1 / c).
+            c = pow(k, -1, q) if name == "X" else k
+            made.add_gate("MUL", a, a=c)
+            made.add_gate(name, a)
+            made.add_gate("MUL", a, a=pow(c, -1, q))
+    return made + circuit
+
+
+def _as_array(strings) -> PauliString:
+    if isinstance(strings, PauliString):
+        if len(strings.shape) != 1:
+            raise ValueError("this takes an array of strings with one axis.")
+        return strings
+    return PauliString.stack(strings)
+
+
+def _check_order(strings, name):
+    """Refuses a string whose q-th power is not 1, which has no eigenvalue 1: +-i at q = 2."""
+    if strings.dimension == 2:
+        wrong = np.flatnonzero(strings.weyl_phase & 1)
+        if len(wrong):
+            k = int(wrong[0])
+            raise ValueError(f"{name(k)}, {strings.row(k)}, has an imaginary sign.")
+
+
+def _state_circuit(stabilizers, allow_redundant, allow_underconstrained, num_qudits, dimension):
+    """(circuit, rows): the independent rows, and a circuit that takes Z_k to the k-th, up to a phase."""
+    if not isinstance(stabilizers, PauliString):
+        stabilizers = PauliString.stack(stabilizers, dimension=dimension, num_qudits=num_qudits)
+    strings = _as_array(stabilizers)
+    q, n = strings.dimension, len(strings)
+    if dimension not in (None, q):
+        raise ValueError(f"the stabilizers have dimension {q}, not {dimension}.")
+    if num_qudits is not None and num_qudits != n:
+        if num_qudits < n:
+            raise ValueError(f"the stabilizers have {n} qudits, more than {num_qudits}.")
+        strings, n = strings + PauliString.identity(num_qudits - n, q), num_qudits
+    _check_order(strings, lambda k: f"stabilizer {k}")
+    wrong = np.argwhere(np.triu(strings.commutators()))
+    if len(wrong):
+        i, j = wrong[0].tolist()
+        raise ValueError(f"stabilizers {i} and {j}, {strings.row(i)} and {strings.row(j)}, do not commute.")
+    work = _Elimination(strings.x, strings.z, q)
+    kept = []
+    for k in range(strings.shape[0]):
+        i = len(kept)
+        if i < n and work.to_x(k, i):
+            work.hadamard(i)            # X -> Z
+            # The row is Z_i now, and maybe earlier Z_a, which CNOT a -> i takes away: z_a - z_i.
+            before = np.flatnonzero(work.z[k, :i])
+            for a in before.tolist():
+                power = int(work.z[k, a])
+                work.x[:, i] = (work.x[:, i] + power * work.x[:, a]) % q
+                work.z[:, a] = (work.z[:, a] - power * work.z[:, i]) % q
+                work._scaled(a, power, ("CNOT", a, i))
+            kept.append(k)
+            continue
+        # A product of the strings before it, up to a phase.
+        powers = work.z[k, :i]
+        used = np.flatnonzero(powers)
+        product = (strings.row(np.array(kept, dtype=np.int64)[used]) ** powers[used]).product()
+        names = " * ".join(f"{kept[a]}" + (f"^{powers[a]}" if powers[a] != 1 else "") for a in used.tolist())
+        if not np.array_equal(product.phase, strings.phase[k]):
+            what = f"the product of stabilizers {names} is {product}" if len(used) else "the identity has no other sign"
+            raise ValueError(f"no state has all these stabilizers: stabilizer {k} is {strings.row(k)}, and {what}.")
+        if not allow_redundant:
+            what = f"the product of stabilizers {names}" if len(used) else "the identity"
+            raise ValueError(f"stabilizer {k}, {strings.row(k)}, is {what}.  Pass allow_redundant=True to skip it.")
+    if len(kept) < n and not allow_underconstrained:
+        raise ValueError(f"{len(kept)} independent stabilizers do not fix a state of {n} qudits.  Pass "
+                         "allow_underconstrained=True to choose the others.")
+    return work.inverse_circuit(n), strings.row(np.array(kept, dtype=np.int64))
+
+
+# --------------------------------------------------------------------------------------------
+# States of the tableau simulator
+
+
+def state_from_stabilizers(stabilizers, **options) -> ExtendedTableau:
+    """
+    The state with the given stabilizers, for sdim's tableau simulator, as an initial tableau for example.  Takes
+    the options of CliffordTableau.from_stabilizers and raises its errors.
+    """
+    return CliffordTableau.from_stabilizers(stabilizers, **options).to_state()
+
+
+def postselect_observable(state: ExtendedTableau, observable: PauliString, value: int = 0) -> None:
+    """
+    Projects a state onto observable = w^value, as if a measurement of the observable had given `value`.
+
+    Args:
+        state (ExtendedTableau): Changed in place, and left as it is on an error.
+        observable (PauliString): One string with an eigenvalue 1 (at q = 2 a sign + or -).
+        value (int): In [0, q).  At q = 2, 1 is Stim's desired_value=True, the eigenvalue -1.
+
+    Raises:
+        ValueError: If the state gives another value for certain, or value or observable are not allowed.
+    """
+    observable._single("postselect_observable")
+    q, value = state.dimension, int(value)
+    if not 0 <= value < q:
+        raise ValueError(f"value must be in [0, {q}), not {value}.")
+    tableau = CliffordTableau.from_state(state)
+    observable._match(tableau.xs)
+    _check_order(PauliString.stack([observable]), lambda k: "the observable")
+    xs, zs = tableau.xs, tableau.zs
+    residues = zs.commutator(observable)
+    used = np.flatnonzero(residues)
+    unit = 2 if q == 2 else 1
+    if not len(used):
+        # The observable is a product of stabilizers, with the powers from the destabilizers: Z_i^m X_i = w^m X_i Z_i^m.
+        powers = observable.commutator(xs)
+        phase = observable.phase - (zs ** powers).product().phase
+        found = int(phase) % observable.phase_order // unit
+        if found != value:
+            raise ValueError(f"the observable {observable} has the value {found} in this state for certain, so it "
+                             f"cannot be {value}.")
+        return
+    p = int(used[0])
+    to_one = pow(int(residues[p]), -1, q)
+    pivot = zs.row(p)
+    # Every other generator gets the power of the pivot that makes it commute with the observable.
+    zs = zs * pivot ** (-residues * to_one % q)
+    xs = xs * pivot ** (-xs.commutator(observable) * to_one % q)
+    # The observable is the new stabilizer.  Its destabilizer is the power of the pivot with
+    # observable * destabilizer = w destabilizer * observable.
+    new = observable.times_phase(-value * unit), pivot ** (-to_one)
+    for blocks, rows, one in ((("x_block", "z_block", "phase_vector"), zs, new[0]),
+                              (("destab_x_block", "destab_z_block", "destab_phase_vector"), xs, new[1])):
+        for name, part, row in zip(blocks, (rows.x, rows.z, rows.phase), (one.x, one.z, one.phase)):
+            part = part.copy()
+            part[p] = row
+            setattr(state, name, np.array(part.T, order="C"))
+
+
+def postselect(state: ExtendedTableau, qudits, value: int = 0) -> None:
+    """
+    Projects qudits of a state onto |value>, as if M had given this value on each.
+
+    Args:
+        state (ExtendedTableau): Changed in place, and left as it is on an error.
+        qudits (int or sequence of int): Which.
+        value (int): In [0, q).
+
+    Raises:
+        ValueError: If that cannot happen, naming the first qudit that has another value.
+    """
+    n, q = state.num_qudits, state.dimension
+    names = ("x_block", "z_block", "phase_vector", "destab_x_block", "destab_z_block", "destab_phase_vector")
+    before = {name: getattr(state, name) for name in names}
+    try:
+        for qudit in np.atleast_1d(qudits).tolist():
+            if not -n <= qudit < n:
+                raise IndexError(f"qudit {qudit} is not one of {n}.")
+            z = np.zeros(n, dtype=np.int64)
+            z[qudit] = 1
+            postselect_observable(state, PauliString(0 * z, z, q), value)
+    except (ValueError, IndexError):
+        for name, array in before.items():
+            setattr(state, name, array)
+        raise
