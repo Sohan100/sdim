@@ -1,6 +1,7 @@
 """Explaining errors, against Stim at q = 2 and by inserting the faults at q > 2."""
 
 from itertools import product
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -177,3 +178,44 @@ def test_flipped_records_shortest_errors_and_text():
     assert len(explain_errors(circuit)) == 2
     with pytest.raises(ValueError, match="prime dimension"):
         explain_errors(Circuit(1, 4))
+
+
+def test_coordinates_as_stim_explains_them():
+    stim = pytest.importorskip("stim")
+    from sdim.stim_io import from_stim
+
+    theirs = stim.Circuit.generated("surface_code:rotated_memory_z", distance=3, rounds=3,
+                                    after_clifford_depolarization=0.001)
+    ours, info = from_stim(str(theirs), return_info=True)
+    expected = {}
+    for error in theirs.explain_detector_error_model_errors():
+        dets = tuple(sorted(t.dem_target.val for t in error.dem_error_terms if t.dem_target.is_relative_detector_id()))
+        if any(t.dem_target.is_logical_observable_id() for t in error.dem_error_terms):
+            continue
+        coords = {t.dem_target.val: tuple(t.coords) for t in error.dem_error_terms}
+        qubits = {tuple(q.coords) for place in error.circuit_error_locations
+                  for q in place.flipped_pauli_product}
+        expected[dets] = (coords, qubits)
+    compared = 0
+    for error in explain_errors(ours, info=info):
+        dets = tuple(sorted(error.detectors))
+        if error.observables or dets not in expected:
+            continue
+        coords, qubits = expected[dets]
+        assert error.detector_coordinates == coords
+        seen = {location.qudit_coordinates[a] for location in error.locations
+                for a in range(len(location.qudits)) if location.pauli.factors.get(location.qudits[a])}
+        assert seen & qubits, (dets, seen, qubits)
+        compared += 1
+    assert compared > 50
+
+
+@pytest.mark.parametrize("q", [3, 5])
+def test_the_value_added_to_a_record(q):
+    circuit = Circuit(1, q)
+    circuit.add_gate("N1", 0, pauli_probs={(2, 0): 0.01})
+    circuit.add_gate("M", 0)
+    circuit.add_gate("DETECTOR", expr="2*rec[-1]")
+    (error,) = explain_errors(circuit, [SimpleNamespace(detectors={0: 4 % q}, observables={})])
+    assert (error.locations[0].record, error.locations[0].record_value) == (0, 2)
+    assert "flipping rec[0] by 2" in str(error)

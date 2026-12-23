@@ -35,6 +35,8 @@ class FaultLocation:
         record (int, optional): The measurement record that the fault flips directly, when the next
             instruction on its qudit is that M or M_X.
         probability (float): The gate's probability.
+        record_value (int, optional): What the fault adds to that record, mod q.
+        qudit_coordinates (tuple): The coordinates of each of `qudits`, () where there are none.
     """
 
     instruction: int
@@ -45,21 +47,32 @@ class FaultLocation:
     invisible: list = field(default_factory=list)
     record: int | None = None
     probability: float = 0.0
+    record_value: int | None = None
+    qudit_coordinates: tuple = ()
 
     def __str__(self) -> str:
         text = f"tick {self.tick}, instruction {self.instruction}: {self.source} on {list(self.qudits)} applies {self.pauli}"
         if self.invisible:
             text += f" (times {', '.join(map(str, self.invisible))})"
-        return text if self.record is None else f"{text}, flipping rec[{self.record}]"
+        if any(self.qudit_coordinates):
+            text += f" at {', '.join('(' + ', '.join(f'{c:g}' for c in xyz) + ')' for xyz in self.qudit_coordinates)}"
+        if self.record is None:
+            return text
+        # A record flipped by 1 is just flipped, as at q = 2.
+        return f"{text}, flipping rec[{self.record}]" + ("" if self.record_value == 1 else f" by {self.record_value}")
 
 
 @dataclass
 class ExplainedError:
-    """An error and the faults that cause it."""
+    """
+    An error and the faults that cause it.  `detector_coordinates` has those of the flipped detectors
+    that have them, by detector number.
+    """
 
     detectors: dict
     observables: dict
     locations: list
+    detector_coordinates: dict = field(default_factory=dict)
 
     def __str__(self) -> str:
         flips = [f"D{d}+={v}" for d, v in sorted(self.detectors.items())]
@@ -271,7 +284,7 @@ def _targets_of(errors, num_detectors: int) -> list:
     return out
 
 
-def explain_errors(circuit: Circuit, errors=None, *, one_location: bool = False) -> list:
+def explain_errors(circuit: Circuit, errors=None, *, one_location: bool = False, info=None) -> list:
     """
     The faults of `circuit` that cause each error.
 
@@ -281,6 +294,8 @@ def explain_errors(circuit: Circuit, errors=None, *, one_location: bool = False)
             with `detectors` and `observables` dicts, or a DetectorErrorModel (each generator of
             each mechanism).  By default the circuit's own model.
         one_location (bool): Keep only the first location of each error.
+        info (StimInfo, optional): The coordinates of qudits and detectors, as `from_stim` with
+            `return_info=True` gives them.
 
     Returns:
         list[ExplainedError]: One per error, in order.  A location causes the error when some fault
@@ -302,6 +317,8 @@ def explain_errors(circuit: Circuit, errors=None, *, one_location: bool = False)
             reach.setdefault(target, set()).add(index)
     nothing: set = set()
     out = []
+    at_qudit = info.qubit_coords if info is not None else {}
+    at_detector = info.detector_coords if info is not None else []
     with _gc_paused():
         for target in _targets_of(errors, num_detectors):
             target = {t: v % q for t, v in target.items() if v % q}
@@ -311,19 +328,21 @@ def explain_errors(circuit: Circuit, errors=None, *, one_location: bool = False)
                 gate = gates[index]
                 for powers, basis in (_faults_of_bits(gate, frozenset(target)) if q == 2 and gate.rows is None
                                       and gate.patterns is None else _faults(gate, target, q)):
-                    record = None
+                    record = value = None
                     for k in range(len(gate.qudits)):
                         after = gate.records[k]
                         if after is not None and powers[2 * k + (after[1] == "M_X")]:
-                            record = after[0]
+                            record, value = after[0], powers[2 * k + (after[1] == "M_X")] % q
                     locations.append(FaultLocation(gate.instruction, gate.tick, gate.source, gate.qudits,
                                                    _pauli(gate, powers, q), [_pauli(gate, v, q) for v in basis],
-                                                   record, gate.probability))
+                                                   record, gate.probability, value,
+                                                   tuple(tuple(at_qudit.get(a, ())) for a in gate.qudits)))
                     if one_location:
                         break
                 if one_location and locations:
                     break
             out.append(ExplainedError({t: v for t, v in target.items() if t < num_detectors},
                                       {t - num_detectors: v for t, v in target.items() if t >= num_detectors},
-                                      locations))
+                                      locations, {t: tuple(at_detector[t]) for t in sorted(target)
+                                                  if t < len(at_detector) and at_detector[t]}))
     return out
