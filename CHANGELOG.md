@@ -1064,3 +1064,11 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
   qudit dimension before converting to signed integers. Values above `2**63 - 1` could previously
   give incorrect predictions at odd dimensions.
 - The opt-in chain walk of the DEM sampler (`SDIM_DEM_CHAIN=1`) runs its AVX2 kernels only on a CPU that shows BMI1, BMI2 and LZCNT, which they use, and the portable kernel otherwise. A virtual machine that hides LZCNT could give wrong samples without an error. The default samplers are not affected
+- Shepherd's matching and union-find decoders now reduce dense unsigned 64-bit detector values
+  before signed conversion too. At odd q, values from `2**63` through `2**64 - 1` now give the
+  same predictions as their residues modulo q.
+- Shepherd's matching and union-find decoders handle contiguous detector arrays that start at
+  an unaligned byte offset. On big-endian systems dense binary matching uses the ordinary byte
+  path to preserve detector order.
+- The matching decoder saves its positions in extended distance lists before growing their
+  shared storage. This avoids using invalidated pointers when several lists grow in one search.
