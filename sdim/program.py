@@ -2183,6 +2183,10 @@ def _record_template(source: str):
     return "".join(pieces), arguments, needed, int(negative)
 
 
+# The function above, to see whether a test or a subclass put another one in its place.
+_STOCK_RECORD_TEMPLATE = _record_template
+
+
 @functools.lru_cache(maxsize=4096)
 def _records_needed(source: str) -> int | None:
     """
@@ -2222,6 +2226,11 @@ def _records_needed_cached(source: str) -> int | None:
                 cache = _RECORDS_NEEDED = {}
             cache[source] = needed
     return needed
+
+
+_STOCK_NEEDED_CACHED = _records_needed_cached
+# From this many distinct expressions, _check_record_references has sdim._native read them in one call.
+_BATCH_MIN_EXPRESSIONS = 64
 
 
 def _detector_name(instruction: CircuitInstruction, index: int) -> str:
@@ -2349,33 +2358,46 @@ def _detector_batch(operations: list, positions: np.ndarray, gate_ids: np.ndarra
         # the function (the rewritten source) it shares with other expressions.
         expression_ids = {}
         expression_of = [expression_ids.setdefault(expression, len(expression_ids)) for expression in expressions]
-    source_ids = {}
-    source_of, needs, shifts, argument_lists, sources = [], [], [], [], []
-    for expression in expression_ids:
-        template = record_templates.get(expression, False)
-        if template is False:
-            try:
-                template = _record_template(expression)
-            except Exception:
+    # sdim._native makes the same columns, and the same cache entries, for the plain forms (sums of
+    # rec[k] with literal indices) in one call.
+    columns = None
+    native_module = _backend._native()
+    if native_module is not None and _record_template is _STOCK_RECORD_TEMPLATE:
+        columns = native_module.plain_record_templates(
+            expression_ids if type(expression_ids) is list else list(expression_ids), record_templates,
+            _DETECTOR_CACHE_LIMIT)
+    if columns is not None:
+        sources, source_of, needs, shifts, counts, arguments = columns
+    else:
+        source_ids = {}
+        source_of, needs, shifts, argument_lists, sources = [], [], [], [], []
+        for expression in expression_ids:
+            template = record_templates.get(expression, False)
+            if template is False:
+                try:
+                    template = _record_template(expression)
+                except Exception:
+                    return None
+                if template is not None:
+                    template = (template[0], tuple(template[1]), template[2], template[3])
+                if len(record_templates) >= _DETECTOR_CACHE_LIMIT:
+                    record_templates.clear()
+                record_templates[expression] = template
+            if template is None:
                 return None
-            if template is not None:
-                template = (template[0], tuple(template[1]), template[2], template[3])
-            if len(record_templates) >= _DETECTOR_CACHE_LIMIT:
-                record_templates.clear()
-            record_templates[expression] = template
-        if template is None:
+            source, arguments, needed, shift = template
+            source_id = source_ids.get(source)
+            if source_id is None:
+                source_id = source_ids[source] = len(sources)
+                sources.append((source, len(arguments)))
+            source_of.append(source_id)
+            needs.append(needed)
+            shifts.append(shift)
+            argument_lists.append(arguments)
+        if max(needs) > _INT64_MAX:
             return None
-        source, arguments, needed, shift = template
-        source_id = source_ids.get(source)
-        if source_id is None:
-            source_id = source_ids[source] = len(sources)
-            sources.append((source, len(arguments)))
-        source_of.append(source_id)
-        needs.append(needed)
-        shifts.append(shift)
-        argument_lists.append(arguments)
-    if max(needs) > _INT64_MAX:
-        return None
+        counts = np.fromiter(map(len, argument_lists), dtype=np.int64, count=len(argument_lists))
+        arguments = np.fromiter(chain.from_iterable(argument_lists), dtype=np.int64, count=int(counts.sum()))
     expression_of = np.array(expression_of, dtype=np.int64)
     needed = np.array(needs, dtype=np.int64)[expression_of]
     if bool((seen < needed).any()):
@@ -2395,11 +2417,9 @@ def _detector_batch(operations: list, positions: np.ndarray, gate_ids: np.ndarra
     # Each expression's arguments at `needed` records, padded to one width, and each detector's
     # shift from there: rec[-k] moves with the records before the detector, rec[k] does not.
     # The mask holds the first len(arguments) places of each row, in the order of the chain.
-    counts = np.fromiter(map(len, argument_lists), dtype=np.int64, count=len(argument_lists))
     width = int(counts.max())
-    padded = np.zeros((len(argument_lists), width), dtype=np.int64)
-    padded[np.arange(width) < counts[:, None]] = np.fromiter(
-        chain.from_iterable(argument_lists), dtype=np.int64, count=int(counts.sum()))
+    padded = np.zeros((counts.shape[0], width), dtype=np.int64)
+    padded[np.arange(width) < counts[:, None]] = arguments
     offsets = np.array(shifts, dtype=np.int64)[expression_of] * (seen - needed)
     source_of = np.array(source_of, dtype=np.int64)[expression_of]
     groups = []
@@ -2667,8 +2687,14 @@ def _check_record_references(circuits: list, *, check_gates: bool = False) -> No
             if scan is not None:
                 expressions, first_seen, num_detectors, num_observables, num_measured = scan
                 # The most records an expression needs beyond those before its first detector.
-                needs = list(map(_records_needed_cached, expressions))
-                excess = None if None in needs else max(map(int.__sub__, needs, first_seen), default=0)
+                needs = None
+                if len(expressions) >= _BATCH_MIN_EXPRESSIONS and _records_needed_cached is _STOCK_NEEDED_CACHED:
+                    needs = native.plain_records_needed(expressions)
+                if needs is not None:
+                    excess = int((needs - np.fromiter(first_seen, dtype=np.int64, count=len(first_seen))).max())
+                else:
+                    needs = list(map(_records_needed_cached, expressions))
+                    excess = None if None in needs else max(map(int.__sub__, needs, first_seen), default=0)
                 if exprs is not None:
                     derived["record_excess"] = (exprs, (excess, num_detectors, num_observables, num_measured))
                 if excess is not None and excess <= seen_measurements:
@@ -3514,6 +3540,22 @@ def _linear_targets(records, offsets, rows, coefs, consts, cols, d, acc, out):
                 out[start + s, col] = acc[s]
 
 
+def _linear_targets_run(records, linear, d: int, acc: np.ndarray, out: np.ndarray) -> None:
+    """
+    _linear_targets on the rows of `linear`, by sdim._native where numba is not loaded: loading it
+    and the kernel costs far more than a few shots, and the values are the same.
+    """
+    if "numba" not in sys.modules:
+        native = _backend._native()
+        if (native is not None and records.dtype.kind == "i" and records.dtype.itemsize in (4, 8)
+                and records.flags.c_contiguous and out.flags.c_contiguous
+                and (out.dtype.kind == "u" and out.dtype.itemsize <= 4
+                     or out.dtype.kind == "i" and out.dtype.itemsize in (4, 8))):
+            native.frame_linear_targets(records, *linear, d, out, _backend.native_isa())
+            return
+    _linear_targets(records, *linear, d, acc, out)
+
+
 _RECORD_TILE = 64
 
 
@@ -3701,7 +3743,7 @@ class _DetectorProgram:
         for is_logical, out in ((False, detectors), (True, observables)):
             linear = self.linear[is_logical]
             if linear is not None:
-                _linear_targets(records, *linear, self.dimension, self.acc, out)
+                _linear_targets_run(records, linear, self.dimension, self.acc, out)
             for col, function, rows in self.other[is_logical]:
                 # simulate stores the values in int64 rows first, so they are cast the same way here.
                 column = np.empty(records.shape[1], dtype=np.int64)
