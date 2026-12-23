@@ -1,0 +1,112 @@
+// The event sampler of docs/noise-events.md at prime q, the native twin of sdim/_poisson_kernel.py.
+#pragma once
+
+#include <nanobind/nanobind.h>
+
+#include <cstdint>
+#include <vector>
+
+#include "cpu.hpp"
+
+namespace sdim_native {
+
+// The arrays of sdim._poisson_build.EventPlan at q = 2, and the key of the stream.
+template <class Entry>
+struct EventPlan2 {
+    const int64_t* blocks;  // kBlockFields for each block
+    int64_t n_blocks;
+    const uint64_t* cells;  // threshold and alias of each cell
+    const uint64_t* counts;
+    const int32_t* guide;
+    const int64_t* entries;
+    const Entry* entry;
+    const int64_t* choice;
+    const int64_t* choices;
+    const uint64_t* factors;
+    int64_t shots;   // of a tile, a power of two
+    int64_t stride;  // bytes of a row
+    uint64_t start, gamma, stream;
+    const uint64_t* mean;   // the rate of each block in 3 limbs, in units of 2**-128
+};
+
+constexpr int kBlockFields = 13;
+
+// The same at q > 2. A row has `stride` / residue_bytes(q) residues.
+struct EventPlanQ : EventPlan2<uint64_t> {
+    uint64_t q, nprime;  // nprime = -1 / q mod 2**32 at odd q
+    int64_t per_word;    // residues of one value word
+    const struct SourceGrid* grid;  // or null
+};
+
+// The sources of 2 to 4 rows at q > 2 a second time, as small matrices of one shape for each block. The kernel is
+// faster with them, and the rows are the same.
+struct SourceGrid {
+    struct Block {
+        // Of a source, 4, 6, 8 or 16. The free ones are other columns, with zeros. 0 if the block has no matrices.
+        int32_t targets = 0;
+        int32_t rows = 0;     // of a source, 2 or 4
+        int64_t size = 0;     // the bytes of a source
+        int64_t first = 0;    // its first byte
+    };
+    std::vector<Block> blocks;
+    // For each source its targets in uint32, then row by row the values at them. The values are residues in uint8 for
+    // q <= kSmallResidue, else in Montgomery form in uint32.
+    std::vector<uint8_t> bytes;
+};
+
+// The matrices of a plan with `rows` rows in all.
+SourceGrid make_grid(const EventPlanQ& plan, int64_t rows);
+
+// The number of tiles from which the matrices save the time that it takes to make them.
+int64_t grid_tiles(const EventPlanQ& plan, int64_t rows);
+
+// The bytes of a residue in a row: 1, 2 or 4.
+int residue_bytes(uint64_t q);
+
+// Writes tiles first .. first + n - 1 to out, n * shots * stride bytes. Every instruction set gives the same
+// bytes, and one without a kernel here runs the portable one.
+template <class Entry>
+void draw_event_rows(const EventPlan2<Entry>& plan, int64_t first, int64_t n, uint8_t* out, Isa isa);
+
+// Writes shots first .. first + n - 1 of a tile, the bytes that they have in draw_event_rows. It reads neither counts nor
+// guide nor the columns of the blocks for them. False, with nothing useful written, if a number of events needs them.
+template <class Entry>
+bool draw_few_rows(const EventPlan2<Entry>& plan, int64_t tile, int64_t first, int64_t n, uint8_t* out, Isa isa);
+
+// The same at q > 2 (poisson_rows_q.cpp).
+void draw_event_rows(const EventPlanQ& plan, int64_t first, int64_t n, uint8_t* out, Isa isa);
+bool draw_few_rows(const EventPlanQ& plan, int64_t tile, int64_t first, int64_t n, uint8_t* out, Isa isa);
+
+// The number of events of a Poisson law with this mean for the word u, if doubles settle it, else -1. It is the number of
+// n with floor(2**64 P(N <= n)) <= u, as with a count table.
+int64_t quick_count(double mean, uint64_t u);
+
+// Sets the count tables and the guides of the blocks, and the columns of `blocks` for them (poisson_build.cpp). `mean` is
+// EventPlan2::mean. slow_counts(limbs) gives the table of a mean that this leaves to Python.
+void make_counts(int64_t* blocks, size_t nb, const uint64_t* mean, int64_t shots, nanobind::handle slow_counts,
+                 std::vector<uint64_t>& counts, std::vector<int32_t>& guide);
+
+// Columns begin .. begin + width - 1 of n rows of `stride` bytes, as values of `item` bytes, 1, 2, 4 or 8, or packed
+// with item 0 (poisson_out.cpp). out is aligned to the values. write_fence comes after the last call with `stream`.
+enum class Write {
+    all,     // every value
+    stream,  // the same, long rows around the caches
+    ones,    // only the ones, to an array of zeros. Packed rows are written in full
+};
+void write_columns(const uint8_t* rows, int64_t stride, int64_t n, int64_t begin, int64_t width, int item, uint8_t* out,
+                   Write how, Isa isa);
+void write_fence();
+
+// Columns begin .. begin + width - 1 of n rows of `stride` bytes with residues of `from` bytes, as values of `item` >= `from`
+// bytes (poisson_out_q.cpp). `ones` writes every value too.
+void write_residues(const uint8_t* rows, int from, int64_t stride, int64_t n, int64_t begin, int64_t width, int item,
+                    uint8_t* out, Write how, Isa isa);
+
+// Adds the class EventRows, the plan of a model at any q with its draw(first, n, out, isa) and its sample,
+// which writes detectors and observables.
+void bind_poisson_rows(nanobind::module_& m);
+
+// Adds poisson_plan, the arrays of a plan from the mechanisms of a model (poisson_build.cpp).
+void bind_poisson_build(nanobind::module_& m);
+
+}  // namespace sdim_native

@@ -35,6 +35,7 @@
 #include "xdem_read.hpp"
 #include "xdem_write.hpp"
 #include "xdem_text.hpp"
+#include "poisson_rows.hpp"
 
 namespace nb = nanobind;
 using namespace nb::literals;
@@ -1078,6 +1079,8 @@ NB_MODULE(_native, m) {
     sdim_native::bind_text_read(m);
 
     sdim_native::bind_frame_events(m);
+    sdim_native::bind_poisson_rows(m);
+    sdim_native::bind_poisson_build(m);
 
     bind_dense_rows<uint8_t>(m);
     bind_dense_rows<uint16_t>(m);
