@@ -250,9 +250,9 @@ class _Effects:
         self.steps.append(int(any(len(rows) > 1 for rows in lists[1:])))
 
 
-def _coordinates(dem, q: int, prime: bool) -> tuple:
+def _coordinates(flat, q: int, prime: bool) -> tuple:
     """Entries and generators of each mechanism, its rank, and its generators in terms of `rank` rows."""
-    _, n_gens, sizes, tgt, val = dem._flatten()
+    _, n_gens, sizes, tgt, val = flat
     n = len(n_gens)
     gen_ptr, ent_ptr = np.concatenate(([0], np.cumsum(n_gens))), np.concatenate(([0], np.cumsum(sizes)))
     mech_ent = ent_ptr[gen_ptr[1:]] - ent_ptr[gen_ptr[:-1]]
@@ -282,10 +282,10 @@ def _coordinates(dem, q: int, prime: bool) -> tuple:
     return mech_ent, n_gens, rank, coord_ptr, coord
 
 
-def _ordered_origin(dem, q: int, width: int, prime: bool) -> tuple:
+def _ordered_origin(dem, flat, q: int, width: int, prime: bool) -> tuple:
     """The mechanism and the element of each source, in the order of `build_plan`."""
     if prime:
-        source = _prime_sources(dem, q)
+        source = _prime_sources(dem, q, flat)
         origin, element = source.origin, source.element
     else:
         each = [event_sources(_One(q, (m,))) for m in dem.mechanisms]
@@ -314,7 +314,8 @@ def build_fired_plan(dem, plan) -> FiredPlan:
     prime = isprime(q)
     mechanisms = dem.mechanisms
     n = len(mechanisms)
-    entries, n_gens, rank, coord_ptr, coord = _coordinates(dem, q, prime)
+    flat = dem._flatten()
+    entries, n_gens, rank, coord_ptr, coord = _coordinates(flat, q, prime)
     tabled = np.array([m.table is not None for m in mechanisms], dtype=np.bool_)
     form = np.zeros(n, dtype=np.int32)
     sizes = n_gens[~tabled] ** 2
@@ -339,7 +340,7 @@ def build_fired_plan(dem, plan) -> FiredPlan:
     steps[~tabled] = zero_steps[~tabled] = -(-(n_gens - rank)[~tabled] // per_word)
     steps[tabled] = np.array(effects.steps, dtype=np.int64)[-1 - form[tabled]]
     zero_steps[tabled] = np.array(effects.zero_steps, dtype=np.int64)[-1 - form[tabled]]
-    probability = np.array([m.probability for m in mechanisms], dtype=np.float64)
+    probability = flat[0]
     zero_rate = np.zeros((n, 3), dtype=np.uint64)
     every = np.zeros(n, dtype=np.bool_)
     listed = entries > 0
@@ -354,7 +355,7 @@ def build_fired_plan(dem, plan) -> FiredPlan:
     every[mine] = np.array([r is None for r in effects.zero], dtype=np.bool_)[which]
     zero_rate[mine] = np.array([_limbs(r or 0) for r in effects.zero], dtype=np.uint64).reshape(-1, 3)[which]
 
-    origin, element = _ordered_origin(dem, q, width, prime)
+    origin, element = _ordered_origin(dem, flat, q, width, prime)
     ends = np.concatenate((plan.blocks[:, B_FIRST], [len(origin)]))
     marks = np.zeros(len(plan.blocks), dtype=np.int64)
     np.maximum.at(marks, np.repeat(np.arange(len(marks)), np.diff(ends)), steps[origin])

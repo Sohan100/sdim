@@ -224,3 +224,144 @@ def test_the_kernels_give_the_lists_of_the_reference(q):
             _, _, made = stream.sample_fired(1100, lists)
             assert all(a.dtype == np.int64 for a in made)
             assert lists_of(made) == expected
+
+
+def assert_same(one, other):
+    for a, b in zip(one, other, strict=True):
+        assert np.array_equal(a, b)
+
+
+@pytest.mark.parametrize("q", [2, 3, 5, 6])
+def test_the_kernels_have_the_law_of_the_model(q):
+    dem = small_model(q)
+    for seed, (stream, lists) in enumerate(streams(dem, 31)[::max(1, len(native_supported_isas()))]):
+        # Each stream reads other shots, so that they are tests of their own.
+        stream._next = seed << 20
+        det, obs, made = stream.sample_fired(150_000, lists)
+        patterns(dem, lists_of(made))
+        assert_same(dem.apply_fired(made), (det, obs))
+
+
+@pytest.mark.parametrize("q", [2, 3, 5, 7, 257, 65537, 2147483629])
+def test_the_rows_are_the_same_with_and_without_lists(q):
+    dem = random_model(q, 4, n_mech=120)
+    for stream, lists in streams(dem, 12):
+        alone = EventStream(dem, 12).sample(6000)
+        det, obs, made = stream.sample_fired(6000, lists)
+        assert_same((det, obs), alone)
+        assert_same(dem.apply_fired(made), alone)
+
+
+@pytest.mark.parametrize("q", [2, 3, 5])
+@pytest.mark.parametrize("table", [False, True])
+def test_lists_of_a_large_model_add_up_to_its_rows(q, table):
+    """3000 mechanisms of one, two and four sparse generators, with small probabilities as in a code's model."""
+    rng = np.random.default_rng(q)
+    n, mechanisms = 600, []
+    pauli = PauliTable(2, [(1, 0), (0, 1), (q - 1, 1)], [1e-3, 2e-3, 5e-4])
+    for i in range(3000):
+        size = 2 if table and i % 3 == 0 else int(rng.choice((1, 2, 4)))
+        generators = [{int(t): int(v) for t, v in zip(rng.choice(n, 3, replace=False), rng.integers(1, q, 3))}
+                      for _ in range(size)]
+        if size == 4:
+            generators[3] = dict(generators[0])
+        if table and i % 3 == 0:
+            mechanisms.append(ErrorMechanism(pauli.probability, generators, table=pauli))
+        else:
+            mechanisms.append(ErrorMechanism(float(rng.choice((1e-3, 4e-3))), generators))
+    dem = DetectorErrorModel(q, n - 2, 2, mechanisms)
+    results = []
+    for stream, lists in streams(dem, 3):
+        det, obs, made = stream.sample_fired(5000, lists)
+        assert_same(dem.apply_fired(made), (det, obs))
+        results.append(made)
+        fired_per_shot = np.diff(made.offsets)
+        mean = sum(m.probability for m in mechanisms)
+        assert abs(fired_per_shot.mean() - mean) < 6 * (mean / 5000) ** 0.5
+        # In the order of the model, each at most once in a shot.
+        inside = np.ones(len(made.mechanism_index), dtype=bool)
+        inside[made.offsets[:-1][fired_per_shot > 0]] = False
+        assert (np.diff(made.mechanism_index)[inside[1:]] > 0).all()
+    for made in results[1:]:
+        assert_same(results[0], made)
+
+
+@pytest.mark.parametrize("q", [2, 3, 6, 65537])
+def test_calls_and_threads_do_not_change_the_lists(q, monkeypatch):
+    monkeypatch.setattr("sdim._poisson_kernel._THREAD_NS", 1)
+    dem = small_model(q)
+    expected = lists_of(streams(dem, 2)[0][0].sample_fired(9000, streams(dem, 2)[0][1])[2])
+    for number in range(len(streams(dem, 2))):
+        for threads in (1, 2, 5):
+            stream, lists = streams(dem, 2)[number]
+            got, rows = [], []
+            for shots in (1, 3, 0, 1020, 1, 2000, 5975):
+                det, obs, made = stream.sample_fired(shots, lists, threads=threads)
+                got += lists_of(made)
+                rows.append(np.hstack((det, obs)))
+            assert got == expected
+            assert np.array_equal(np.concatenate(rows), EventStream(dem, 2).rows(9000))
+
+
+def test_a_model_with_small_tiles():
+    """Rows so wide that a tile has few shots."""
+    n = 1 << 21
+    for q in (2, 3):
+        dem = DetectorErrorModel(q, n, 0, [ErrorMechanism(0.3, [{i * 1000: 1}, {i * 1000 + 7: 1}]) for i in range(2000)]
+                                 + [ErrorMechanism(0.4, [{5: 1}])])
+        found = []
+        for stream, lists in streams(dem, 6):
+            assert stream.plan.shots < 32
+            det, _, made = stream.sample_fired(9, lists)
+            assert_same(dem.apply_fired(made), (det, np.zeros((9, 0))))
+            found.append(made)
+        for made in found[1:]:
+            assert_same(found[0], made)
+
+
+def test_models_without_events_have_empty_lists():
+    for q in (2, 3, 6):
+        for mechanisms in ([], [ErrorMechanism(0.0, [{0: 1}])], [ErrorMechanism(0.5, [{}])]):
+            for stream, lists in streams(DetectorErrorModel(q, 3, 1, mechanisms), 1):
+                for shots in (0, 5):
+                    made = stream.sample_fired(shots, lists)[2]
+                    assert lists_of(made) == [[]] * shots
+        # Only zero events: nothing is drawn for the rows.
+        dem = DetectorErrorModel(q, 3, 1, [ErrorMechanism(0.5, [{0: 0}])])
+        for stream, lists in streams(dem, 1):
+            det, _, made = stream.sample_fired(20_000, lists)
+            assert not det.any() and abs(len(made.mechanism_index) - 10_000) < 500
+
+
+def test_the_count_tables_of_the_lists_come_when_they_are_needed():
+    if not native_supported_isas():
+        return
+    dem = random_model(3, 5, n_mech=90)
+    stream = EventStream(dem, 1)
+    lists = FiredLists(dem, stream.plan)
+    few = stream.sample_fired(10, lists)[2]
+    whole = EventStream(dem, 1)
+    many = whole.sample_fired(9000, lists)[2]
+    assert lists._counts is not None
+    assert lists_of(many)[:10] == lists_of(few)
+
+
+def test_the_native_lists_check_their_arguments():
+    if not native_supported_isas():
+        return
+    dem = small_model(3)
+    stream = EventStream(dem, 1)
+    lists = FiredLists(dem, stream.plan)
+    p = stream.plan
+    blocks, counts, guide = lists._counted(p)
+    good = [blocks, p.cells, counts, guide, p.mean, p.choice, p.choices, int(stream._start), int(stream._gamma),
+            stream._stream, 0, np.zeros(4, dtype=np.int64), "scalar"]
+    part = lists._rows.draw(*good)
+    index, numbers = part.sizes
+    for i, bad in ((0, blocks[:-1]), (4, p.mean[:-1]), (10, -1), (12, "mmx")):
+        with pytest.raises(ValueError):
+            lists._rows.draw(*[bad if k == i else x for k, x in enumerate(good)])
+    with pytest.raises(ValueError):
+        lists._rows.write(part, np.empty(index + 1, np.int64), np.empty(index, np.int64), np.empty(numbers, np.int64), 0)
+    with pytest.raises(ValueError, match="between 2"):
+        FiredLists(DetectorErrorModel((1 << 31) + 11, 1, 0, []), p._replace(dimension=(1 << 31) + 11))

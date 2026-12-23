@@ -471,9 +471,9 @@ def _recipes(dem, mech_prob, rank, table_of, tables, coord_ptr, coord, q: int) -
     return recipe, arrays, sets
 
 
-def _prime_sources(dem, q: int) -> _Sources:
-    """`event_sources` at a prime q, as arrays."""
-    mech_prob, n_gens, sizes, tgt, val = dem._flatten()
+def _prime_sources(dem, q: int, flat=None) -> _Sources:
+    """`event_sources` at a prime q, as arrays. `flat` is `dem._flatten()` if it's at hand."""
+    mech_prob, n_gens, sizes, tgt, val = dem._flatten() if flat is None else flat
     n = len(n_gens)
     width = dem.num_detectors + dem.num_observables
     if q == 2 and n and n_gens.max() <= rules.FIELD_ROWS and all(m.table is None for m in dem.mechanisms):
