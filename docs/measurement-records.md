@@ -65,7 +65,9 @@ The search goes backwards through the gates (`native/src/record_relations.cpp`).
 
 The factors of a sum are also a product of Pauli operators. Its phase gives the constant $c_j$, so no shot has to run on the tableau. All sums commute, since each one was cleared at every later measurement.
 
-A circuit whose relations have more than $2^{22}$ terms and 64 for each gate keeps the default sampler.
+In a large random circuit a fill reaches about half of the sums, and each of them has many records. At q = 2 the search in C++ keeps a long sum as a row of bits, so adding two of them takes one operation for 64 records. The search for sums that more than one other sum clears stops after $2^{22}$ words of 64 bits, or $2^{28}$ entries in the numba kernel. In the memory circuits above, relations do not get shorter with more.
+
+A circuit whose relations have more than $2^{22}$ terms and 64 for each gate keeps the default sampler. There is no other limit on the work.
 
 ## The switch
 
@@ -85,6 +87,23 @@ These are microseconds for a call on one core of a 2.3 GHz Xeon with AVX-512, at
 | d = 21 | 8,210 | 20,490 | 4,651 | 86 | 987 | 566 |
 
 On a new circuit the first shot takes less than half the time of the default sampler and 1.8 to 3.3 times that of Stim. The search takes about 0.4 ms of it at d = 11 and 4 ms at d = 21. A new `Program` of a circuit that was sampled before is a third case. The default sampler keeps a cache for the circuit and takes 0.2 ms at d = 11. This one searches again and takes 0.7 ms.
+
+Large random circuits are the hard case for the search. The next table has n qudits with 30n random H, P and CNOT gates and a measurement of all of them, and then the same once more, without noise. The times are milliseconds for the first shot of a new circuit.
+
+| Circuit | With fills | Default |
+|---|---:|---:|
+| q = 2, n = 100 | 0.6 | 1.4 |
+| q = 2, n = 400 | 4.8 | 21 |
+| q = 2, n = 900 | 23 | 145 |
+| q = 2, n = 1,500 | 73 | 592 |
+| q = 2, n = 3,000 | 514 | 4,982 |
+| q = 3, n = 400 | 573 | 620 |
+| q = 3, n = 900 | 7,105 | 8,182 |
+| q = 3, n = 1,500 | 33,820 | 43,122 |
+
+At q = 2 the first shot took 0.07 to 1.12 times as long as with the default on 144 random circuits of 30 to 1,500 qubits with few and many measurements. The slowest of them have 100 or 400 qubits and a measurement after every gate, or 400 qubits and only one gate for each before a measurement of all.
+
+At odd q both ways are slow here. The search spends about nine tenths of its time on adding lists of records. The default spends nearly all of it on the measurements of the reference shot, which change most entries of a tableau of 64-bit integers.
 
 At composite q an outcome can be uniform on a part of $\mathbb{Z}_q$. The default sampler runs these circuits.
 
