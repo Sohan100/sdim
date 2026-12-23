@@ -239,6 +239,21 @@ def test_rows_do_not_depend_on_chunks_threads_or_earlier_calls(q, monkeypatch):
         assert (program.sample_measurements(5000) == whole).all()
 
 
+@pytest.mark.skipif(not NATIVE, reason="the search in C++ finds the constants")
+@pytest.mark.parametrize("q", PRIMES)
+def test_constants_are_those_of_the_tableau(q):
+    """The constants that the search takes from phases, against a shot on the tableau, which also has the same random outcomes."""
+    found, long = [], 0
+    for seed in range(180):
+        circuit = random_circuit(q, seed) if seed % 3 else quiet_circuit(q, 6 + seed % 40, 30 + seed, seed)
+        plan = records.plan_of([circuit], circuit.num_qudits, q)
+        ends, rows, factors, constants = plan.relations
+        assert (constants == records._shot_constants([circuit], None, q, (ends, rows, factors))).all(), seed
+        found += constants.tolist()
+        long += int((np.diff(ends) > 3).sum())
+    assert sum(map(bool, found)) > 200 and long > 100
+
+
 def test_relations_are_short_in_a_memory():
     """A check is compared with its last outcome, and the last round of data with the checks."""
     circuit = surface_like(2, 12, 40)

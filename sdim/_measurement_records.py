@@ -1,10 +1,10 @@
 """
 Measurement records from one fill for each random outcome, by the rules of `docs/measurement-records.md`.
 
-`plan_of` reads the circuits, finds the relations between the records (native/src/record_relations.cpp) and takes their
-constants from one shot on the tableau. The detectors of the relations come from the plan of `sdim._frame_forward`, and
+`plan_of` reads the circuits and finds the relations between the records with their constants
+(native/src/record_relations.cpp). The detectors of the relations come from the plan of `sdim._frame_forward`, and
 native/src/record_rows.cpp turns them and the fills into records. Without the extension `sdim._measurement_records_kernel`
-does both, and gives the same rows.
+does both, with constants from one shot on the tableau, and gives the same rows.
 """
 
 from __future__ import annotations
@@ -29,7 +29,6 @@ _MOST_TERMS = 1 << 22, 64
 _MOST_SOLVING = 1 << 26
 # The rows of detectors between the two samplers have about this many bytes, and at least this many shots.
 _PIECE_BYTES, _PIECE_SHOTS = 1 << 18, 1024
-_NO_CONSTANTS = np.empty(0, dtype=np.int64)
 
 
 class RecordPlan:
@@ -69,8 +68,17 @@ class RecordPlan:
         self.width = (len(constants) + 7) // 8 if q == 2 else len(constants)
         # A table of what each noise gate reaches is worth it from the first shot on, since the plan is kept.
         self.from_table = self.noisy and self.noise.make_table()
+        self.packed_width = (self.records + 7) // 8
+        # For `same_records`, which has the lock of the only program with this plan.
+        self.size = frame.PendingFrame._Size((n, q))
+        self.one_row = self.det_rows(1)
         piece = _PIECE_BYTES // max(1, self.width * self.dtype.itemsize) // _PIECE_SHOTS
         self.piece = _PIECE_SHOTS * max(1, piece)
+
+    def det_rows(self, count: int) -> tuple:
+        """Room for the detectors of some shots, and for no observables."""
+        det = np.empty((count, self.width), dtype=self.dtype)
+        return det, det[:, :0]
 
     def fill(self, key: tuple, first: int, out, packed: bool, stream: bool = False, isa: str | None = None) -> None:
         """Writes the records of the shots from `first` on, a multiple of 64, to the rows of out."""
@@ -80,14 +88,14 @@ class RecordPlan:
             rows = out[lo:lo + self.piece] if count > self.piece else out
             det = None
             if self.noisy:
-                det = np.empty((len(rows), self.width), dtype=self.dtype)
+                det, rest = self.det_rows(len(rows))
                 if self.rows is not None:
-                    self.noise.native.sample(*key, first + lo, len(rows), det, det[:, :0], self.q == 2, isa,
+                    self.noise.native.sample(*key, first + lo, len(rows), det, rest, self.q == 2, isa,
                                              self.from_table, False)
                 else:
                     from ._frame_forward_kernel import write_rows
 
-                    write_rows(self.noise, key, first + lo, len(rows), det, det[:, :0], self.q == 2, self.from_table)
+                    write_rows(self.noise, key, first + lo, len(rows), det, rest, self.q == 2, self.from_table)
             if self.rows is not None:
                 self.rows.sample(*key, first + lo, len(rows), det, rows, packed, isa, stream)
             else:
@@ -117,24 +125,33 @@ def plan_of(circuits: list, n: int, q: int, initial=None, use_native: bool = Tru
     except frame._Unusual:
         return None
     most = _MOST_TERMS[0] + _MOST_TERMS[1] * (len(arrays[0]) // 3)
+    constants = None
     if native is not None:
         relations = native.record_relations(n, q, arrays[0], arrays[1], most, _MOST_SOLVING)
+        if relations is not None:
+            *relations, constants = relations
     else:
         from ._measurement_records_kernel import record_relations
 
         relations = record_relations(n, q, arrays[0], arrays[1], most)
     if relations is None:
         return None
+    if constants is None or initial is not None:
+        constants = _shot_constants(circuits, initial, q, relations)
+    return RecordPlan(n, q, arrays, kinds, relations, constants, native)
+
+
+def _shot_constants(circuits: list, initial, q: int, relations: tuple) -> np.ndarray:
+    """The constants of the relations, from one shot on the tableau. The search in C++ gives them for a start in |0>."""
     ends, rows, coefs = relations
     values, deterministic = _shot(circuits, initial)
     fixed = np.zeros(len(values), dtype=bool)
     fixed[rows[ends[1:] - 1]] = True
     if not np.array_equal(fixed, deterministic):
         raise RuntimeError("the relations between the records are not those of the tableau")
-    constants = _NO_CONSTANTS
-    if len(ends) > 1:
-        constants = np.add.reduceat(coefs * values[rows] % q, ends[:-1]) % q
-    return RecordPlan(n, q, arrays, kinds, relations, constants, native)
+    if len(ends) == 1:
+        return np.empty(0, dtype=np.int64)
+    return np.add.reduceat(coefs * values[rows] % q, ends[:-1]) % q
 
 
 def _shot(circuits: list, initial) -> tuple:
@@ -206,14 +223,54 @@ def _seed_key() -> tuple:
     return tuple(map(int, _stream_key(seed))) if key is None else key
 
 
+class _Pending(frame.PendingFrame):
+    """The shot without noise that a call leaves, with the size kept on the plan."""
+
+    def __init__(self, plan: RecordPlan, seed: int, initial):
+        self.plan, self.seed, self.initial, self.cache = plan.noise, seed, initial, plan.size
+        self.results = self.tableau = True
+
+
 def _leave(program, plan: RecordPlan, initial) -> None:
     """Makes a shot without noise the program's last one, which waits until it is read."""
-    pending = frame.PendingFrame(plan.noise, random.getrandbits(64), initial)
     state = program.__dict__
-    state["_pending_reference"] = pending
+    state["_pending_reference"] = _Pending(plan, random.getrandbits(64), initial)
     state["_reference_records"] = state["_measurement_results"] = None
     state.pop("_lazy_tableau", None)
     state["_stabilizer_tableau"] = None
+
+
+def same_records(program, shots: int, dtype, bit_packed: bool):
+    """
+    What `few_records` gives if the call before was one like it and nothing has changed since, or None. It takes the lock of
+    the program alone. Rows are only added to an open store, so the numbers read here are those of one moment.
+    """
+    state = program.__dict__
+    with program._lock:
+        kept, pending, circuits = state.get("_record_plan"), state.get("_pending_reference"), program.circuits
+        if kept is None or type(pending) is not _Pending or len(circuits) != 1:
+            return None
+        key, plan, circuit = kept[0], kept[1], circuits[0]
+        store = key[0]
+        if (pending.plan is not plan.noise or pending.initial is not None or not pending.results or not pending.tableau
+                or type(state.get("initial_tableau")) is not PendingIdentity or type(store) is not _OperationStore
+                or circuit.__dict__.get("operations") is not store or store.closed
+                or len(store.rows) != key[1] or len(store.pending) != key[2] or circuit.dimension != plan.q
+                or bit_packed and plan.q != 2):
+            return None
+        native = _backend._native()
+        if native is None or plan.rows is None or plan.piece < shots:
+            return None
+        dtype = _sample_dtype(dtype, plan.q)
+        start, gamma = native.seed_stream_key(frame._draw_seed())
+        state["_pending_reference"] = _Pending(plan, random.getrandbits(64), None)
+        out = np.empty((shots, plan.packed_width), np.uint8) if bit_packed else np.empty((shots, plan.records), dtype)
+        isa, det = _backend.native_isa(), None
+        if plan.noisy:
+            det, rest = plan.one_row if shots == 1 else plan.det_rows(shots)
+            plan.noise.native.sample(start, gamma, 0, shots, det, rest, plan.q == 2, isa, plan.from_table, False)
+        plan.rows.sample(start, gamma, 0, shots, det, out, bit_packed, isa, False)
+        return out
 
 
 def few_records(program, shots: int, dtype, bit_packed: bool):

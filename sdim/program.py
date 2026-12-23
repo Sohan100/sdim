@@ -5610,6 +5610,12 @@ class Program:
                 that refers to a measurement record that does not exist.  With
                 method="tableau", what `simulate(shots=1)` raises.
         """
+        records = None
+        if (type(shots) is int and 0 < shots <= _FEW_SHOTS and chunk_size is None and method == "frame"
+                and reference == "tableau" and (records := _record_fills()) is not None):
+            rows = records.same_records(self, shots, dtype, bool(bit_packed))
+            if rows is not None:
+                return rows
         with self._lock, _circuit_locks(self.circuits):
             if reference != "tableau":
                 _check_reference(reference, method)
@@ -5620,8 +5626,7 @@ class Program:
                                                                         bool(bit_packed))
             if method != "frame":
                 raise ValueError(f'method must be "frame", "tableau" or "phase_space", not {method!r}.')
-            if (type(shots) is int and 0 < shots <= _FEW_SHOTS and chunk_size is None and reference == "tableau"
-                    and (records := _record_fills()) is not None):
+            if records is not None:
                 rows = records.few_records(self, shots, dtype, bool(bit_packed))
                 if rows is not None:
                     return rows

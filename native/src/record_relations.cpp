@@ -9,6 +9,11 @@
 // the sum that is used up has the earliest leading record. So the leading records stay different, and at the end they are the
 // records that the earlier ones fix. The rest is about short relations: two sums that the same parts reach differ by
 // a relation, which in a memory experiment is a check against its last outcome.
+//
+// The entries of a sum are also a product of Z^x X^-z over the qudits, which has the value of the sum once its phase is
+// known. So the phases give the constants of the relations. All sums commute, since each is cleared at every later
+// measurement. At odd q the phases then add up, for powers of w^(xz/2) X^x Z^z, and at q = 2 a product of two sums also
+// counts the factors i.
 #include "compile.hpp"
 #include "numpy_out.hpp"
 
@@ -29,7 +34,7 @@ namespace nb = nanobind;
 namespace sdim_native {
 namespace {
 
-enum { kH = 5, kHInv, kP, kPInv, kCnot, kCnotInv, kCz, kCzInv, kSwap, kM, kMX, kReset, kMul = 22 };
+enum { kX = 1, kXInv, kZ, kZInv, kH, kHInv, kP, kPInv, kCnot, kCnotInv, kCz, kCzInv, kSwap, kM, kMX, kReset, kMul = 22 };
 
 using Term = std::pair<int64_t, int64_t>;       // a record and its factor
 
@@ -155,19 +160,31 @@ public:
             gate(code, a, b, factors);
         }
         // The X parts start at 0, and the Z parts with fills.
+        if constexpr (kBits) {
+            columns_.clear();
+            gather();
+            final_ = true;
+        }
         std::fill(rows_.begin(), rows_.begin() + static_cast<ptrdiff_t>(n_ * units_), Unit{0});
         settle();
         solve(n_, 2 * n_);
         return terms_ <= most_terms_;
     }
 
+    struct Relation {
+        std::vector<Term> terms;
+        int64_t constant;
+    };
+
     // The relations by their leading records.
-    std::vector<std::vector<Term>>& relations() {
-        std::sort(done_.begin(), done_.end(), [](const auto& x, const auto& y) { return x.back().first < y.back().first; });
+    std::vector<Relation>& relations() {
+        std::sort(done_.begin(), done_.end(),
+                  [](const auto& x, const auto& y) { return x.terms.back().first < y.terms.back().first; });
         return done_;
     }
 
 private:
+    static constexpr bool kBits = Ring::kEntries == 64;
     struct Sum {
         int64_t lead = 0;
         bool used = false, dirty = false;       // dirty: a fill has mixed it with another sum
@@ -191,6 +208,7 @@ private:
         const size_t old = sums_.size();
         rows_ = std::move(rows);
         units_ = units;
+        phase_.resize(units, 0);
         sums_.resize(slots);
         for (size_t s = slots; s-- > old;) free_.push_back(s);
     }
@@ -220,11 +238,14 @@ private:
         Sum& sum = sums_[s];
         tidy(sum);
         const int64_t c = sum.terms.back().second;
+        int64_t constant = Ring::get(phase_.data(), s);
+        Ring::set(phase_.data(), s, 0);
         if (c != 1) {
             const int64_t back = inverse(c, q_);
             for (Term& t : sum.terms) t.second = times(t.second, back);
+            constant = times(constant, back);
         }
-        done_.push_back(std::move(sum.terms));
+        done_.push_back({std::move(sum.terms), constant});
         release(s, false);
     }
 
@@ -256,12 +277,89 @@ private:
             add_terms(sums_[s], sums_[p], f);
             sums_[s].dirty = true;
         }
-        Ring::set(mask_.data(), p, q_ - 1);
-        for (size_t k = 0; k < 2 * n_; ++k) {
-            const int64_t w = Ring::get(row(k), p);
-            if (w) ring_.add(row(k), mask_.data(), units_, w);
+        const int64_t own = Ring::get(phase_.data(), p);
+        // The columns of mask_ take the product with sum p.
+        if (own) ring_.add(phase_.data(), mask_.data(), units_, own);
+        Ring::set(phase_.data(), p, 0);
+        if constexpr (kBits) {
+            const bool alone = hit_.size() == 1;
+            const size_t w = units_;
+            if (!alone) count_.assign(2 * w, 0);
+            const uint64_t bit = uint64_t{1} << (p % 64);
+            for (size_t a = 0; a < n_; ++a) {
+                uint64_t *zs = row(a), *xs = row(n_ + a);         // Z reads the X part
+                const bool z1 = zs[p / 64] & bit, x1 = xs[p / 64] & bit;
+                if (!z1 && !x1) continue;
+                if (!alone) {
+                    count_factors(count_.data(), x1, z1, xs, zs, w);
+                    if (z1) ring_.add(zs, mask_.data(), w, 1);
+                    if (x1) ring_.add(xs, mask_.data(), w, 1);
+                }
+                zs[p / 64] &= ~bit;
+                xs[p / 64] &= ~bit;
+            }
+            if (!alone) {
+                for (size_t i = 0; i < w; ++i) phase_[i] ^= count_[w + i] & mask_[i];
+            }
+        } else {
+            Ring::set(mask_.data(), p, q_ - 1);
+            for (size_t k = 0; k < 2 * n_; ++k) {
+                const int64_t w = Ring::get(row(k), p);
+                if (w) ring_.add(row(k), mask_.data(), units_, w);
+            }
         }
         release(p);
+    }
+
+    // Adds to each entry of a counter mod 4, two rows of bits, the power of i in the product of one Pauli matrix with that of
+    // each sum.
+    static void count_factors(uint64_t* count, bool x1, bool z1, const uint64_t* xs, const uint64_t* zs, size_t w) {
+        for (size_t i = 0; i < w; ++i) {
+            const uint64_t x2 = xs[i], z2 = zs[i];
+            const uint64_t more = x1 ? (z1 ? z2 & ~x2 : z2 & x2) : x2 & ~z2;
+            const uint64_t less = x1 ? (z1 ? x2 & ~z2 : z2 & ~x2) : x2 & z2;
+            count[w + i] ^= (count[i] & more) ^ (~count[i] & less);
+            count[i] ^= more | less;
+        }
+    }
+
+    // Keeps the products of all sums, as n bits of X and n of Z for each slot.
+    void gather() {
+        span_ = (n_ + 63) / 64;
+        columns_.assign(2 * span_ * slots(), 0);
+        for (size_t r = 0; r < 2 * n_; ++r) {
+            const size_t a = r % std::max<size_t>(n_, 1), at = (r < n_ ? span_ : 0) + a / 64;
+            Ring::each(row(r), units_, [&](size_t s, int64_t) { columns_[2 * span_ * s + at] |= uint64_t{1} << (a % 64); });
+        }
+    }
+
+    // Multiplies the kept product of `other`, with its phase, into `made` and `power`, a product and its power of i.
+    void multiply(std::vector<uint64_t>& made, int& power, size_t other) {
+        const uint64_t* own = columns_.data() + 2 * span_ * other;
+        int more = 0, less = 0;
+        for (size_t i = 0; i < span_; ++i) {
+            const uint64_t x1 = made[i], z1 = made[span_ + i], x2 = own[i], z2 = own[span_ + i];
+            more += std::popcount((x1 & z1 & z2 & ~x2) | (x1 & ~z1 & z2 & x2) | (~x1 & z1 & x2 & ~z2));
+            less += std::popcount((x1 & z1 & x2 & ~z2) | (x1 & ~z1 & z2 & ~x2) | (~x1 & z1 & x2 & z2));
+            made[i] ^= x2;
+            made[span_ + i] ^= z2;
+        }
+        power += more - less + 2 * static_cast<int>(Ring::get(phase_.data(), other));
+    }
+
+    // Adds the phases of sums (slot, factor) to that of sum s.
+    void add_phases(size_t s, const std::vector<std::pair<size_t, int64_t>>& others) {
+        if constexpr (kBits) {
+            std::vector<uint64_t> made(columns_.begin() + static_cast<ptrdiff_t>(2 * span_ * s),
+                                       columns_.begin() + static_cast<ptrdiff_t>(2 * span_ * (s + 1)));
+            int power = 2 * static_cast<int>(Ring::get(phase_.data(), s));
+            for (const auto& [k, c] : others) multiply(made, power, k);
+            Ring::set(phase_.data(), s, power >> 1 & 1);
+        } else {
+            int64_t sum = Ring::get(phase_.data(), s);
+            for (const auto& [k, c] : others) sum = plus(sum, times(c, Ring::get(phase_.data(), k)));
+            Ring::set(phase_.data(), s, sum);
+        }
     }
 
     void measure(int64_t code, size_t a, int64_t record) {
@@ -303,14 +401,77 @@ private:
     void gate(int64_t code, int64_t a, int64_t b, const int64_t* factors) {
         const size_t w = units_;
         const int64_t less = q_ - 1;
+        Unit* f = phase_.data();
+        if constexpr (kBits) {
+            uint64_t *za = x(a), *xa = z(a);        // Z reads the X part of the frame
+            switch (code) {
+                case kX:
+                case kXInv: ring_.add(f, za, w, 1); break;
+                case kZ:
+                case kZInv: ring_.add(f, xa, w, 1); break;
+                case kH:
+                case kHInv:
+                    for (size_t i = 0; i < w; ++i) {
+                        f[i] ^= xa[i] & za[i];
+                        std::swap(xa[i], za[i]);
+                    }
+                    break;
+                case kP:
+                case kPInv: {
+                    const uint64_t flip = code == kP ? ~uint64_t{0} : 0;
+                    for (size_t i = 0; i < w; ++i) {
+                        f[i] ^= xa[i] & (za[i] ^ flip);
+                        za[i] ^= xa[i];
+                    }
+                    break;
+                }
+                case kCnot:
+                case kCnotInv: {
+                    uint64_t *zb = x(b), *xb = z(b);
+                    for (size_t i = 0; i < w; ++i) {
+                        f[i] ^= xa[i] & zb[i] & ~(xb[i] ^ za[i]);
+                        za[i] ^= zb[i];
+                        xb[i] ^= xa[i];
+                    }
+                    break;
+                }
+                case kCz:
+                case kCzInv: {
+                    uint64_t *zb = x(b), *xb = z(b);
+                    for (size_t i = 0; i < w; ++i) {
+                        f[i] ^= xa[i] & xb[i] & (za[i] ^ zb[i]);
+                        za[i] ^= xb[i];
+                        zb[i] ^= xa[i];
+                    }
+                    break;
+                }
+                case kSwap:
+                    std::swap_ranges(za, za + w, x(b));
+                    std::swap_ranges(xa, xa + w, z(b));
+                    break;
+                default: break;
+            }
+            return;
+        }
+        const int64_t half = (q_ + 1) / 2;
         switch (code) {
+            case kX: ring_.add(f, x(a), w, 1); break;
+            case kXInv: ring_.add(f, x(a), w, less); break;
+            case kZ: ring_.add(f, z(a), w, 1); break;
+            case kZInv: ring_.add(f, z(a), w, less); break;
             case kH:            // x takes -z, and z takes x
             case kHInv:
                 std::swap_ranges(x(a), x(a) + w, z(a));
-                if (q_ > 2) ring_.scale(code == kH ? z(a) : x(a), w, less);
+                ring_.scale(code == kH ? z(a) : x(a), w, less);
                 break;
-            case kP: ring_.add(x(a), z(a), w, 1); break;
-            case kPInv: ring_.add(x(a), z(a), w, less); break;
+            case kP:
+                ring_.add(f, z(a), w, q_ - half);
+                ring_.add(x(a), z(a), w, 1);
+                break;
+            case kPInv:
+                ring_.add(f, z(a), w, half);
+                ring_.add(x(a), z(a), w, less);
+                break;
             case kCnot:
                 ring_.add(x(a), x(b), w, 1);
                 ring_.add(z(b), z(a), w, less);
@@ -365,6 +526,11 @@ private:
             }
             if (!hash[s].zero()) {
                 add_terms(sums_[s], sums_[order[i - 1]], q_ - 1);
+                if (final_ || !kBits) {
+                    add_phases(s, {{order[i - 1], q_ - 1}});
+                } else {        // equal products have no more factors
+                    Ring::set(phase_.data(), s, Ring::get(phase_.data(), s) ^ Ring::get(phase_.data(), order[i - 1]));
+                }
                 Ring::set(mask_.data(), s, 1);
                 any = true;
             }
@@ -440,10 +606,18 @@ private:
         if (solved.empty()) return;
         // They are made of sums that are not solved themselves.
         mask_.assign(units_, 0);
+        if constexpr (kBits) {
+            if (!final_) gather();
+        }
+        std::vector<std::pair<size_t, int64_t>> others;
         for (const size_t i : solved) {
+            others.clear();
             Ring::each(work.data() + i * width + left, width - left, [&](size_t k, int64_t v) {
-                if (k != i && k < m) add_terms(sums_[order[i]], sums_[order[k]], v);
+                if (k == i || k >= m) return;
+                add_terms(sums_[order[i]], sums_[order[k]], v);
+                others.emplace_back(order[k], v);
             });
+            add_phases(order[i], others);
             Ring::set(mask_.data(), order[i], 1);
         }
         drop_columns();
@@ -456,12 +630,16 @@ private:
     size_t most_terms_, most_solving_;
     size_t units_ = 0, live_ = 0, added_ = 0, terms_ = 0;
     std::vector<Unit> rows_, mask_;             // the X parts, then the Z parts
+    std::vector<Unit> phase_, count_;
+    std::vector<uint64_t> columns_;             // of gather()
+    size_t span_ = 0;
+    bool final_ = false;
     std::vector<Sum> sums_;
     std::vector<size_t> free_;
     std::vector<std::pair<size_t, int64_t>> hit_;
     static constexpr size_t kNone = ~size_t{0};
     std::vector<size_t> fresh_, touched_;       // the newest sum of a qudit, if it was made since the last gate
-    std::vector<std::vector<Term>> done_;
+    std::vector<Relation> done_;
 };
 
 using I64 = nb::ndarray<const int64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
@@ -474,8 +652,8 @@ nb::object as_array(const std::vector<int64_t>& v) {
     return nb::cast(nb::ndarray<nb::numpy, int64_t, nb::ndim<1>>(data, {size}, owner));
 }
 
-// The relations as columns (ends, records, factors), each with its leading record last and the factor 1 there, or None if
-// they have more than `most_terms` terms. `gates` and `factors` are those of FrameForward.load.
+// The relations as columns (ends, records, factors, constants), each with its leading record last and the factor 1 there,
+// for qudits that start in |0>. Or None if they have more than `most_terms` terms. `gates` and `factors` are those of FrameForward.load.
 nb::object record_relations(int64_t n, int64_t q, I64 gates, I64 factors, int64_t most_terms, int64_t most_solving) {
     const size_t count = gates.shape(0) / 3;
     const auto inside = [](int64_t v, int64_t end) { return v >= 0 && v < end; };
@@ -491,7 +669,7 @@ nb::object record_relations(int64_t n, int64_t q, I64 gates, I64 factors, int64_
     }
     for (size_t i = 0; good && i < factors.shape(0); ++i) good = inside(factors.data()[i], q);
     if (!good) throw nb::value_error("record_relations: the arguments are not valid");
-    std::vector<int64_t> ends{0}, rows, coefs;
+    std::vector<int64_t> ends{0}, rows, coefs, constants;
     bool found = false;
     {
         nb::gil_scoped_release unlocked;
@@ -500,11 +678,12 @@ nb::object record_relations(int64_t n, int64_t q, I64 gates, I64 factors, int64_
             found = s.run(gates.data(), count, factors.data(), records);
             if (!found) return;
             for (const auto& relation : s.relations()) {
-                for (const auto& [record, factor] : relation) {
+                for (const auto& [record, factor] : relation.terms) {
                     rows.push_back(record);
                     coefs.push_back(factor);
                 }
                 ends.push_back(static_cast<int64_t>(rows.size()));
+                constants.push_back(relation.constant);
             }
         };
         if (q == 2) {
@@ -514,7 +693,7 @@ nb::object record_relations(int64_t n, int64_t q, I64 gates, I64 factors, int64_
         }
     }
     if (!found) return nb::none();
-    return nb::make_tuple(as_array(ends), as_array(rows), as_array(coefs));
+    return nb::make_tuple(as_array(ends), as_array(rows), as_array(coefs), as_array(constants));
 }
 
 }  // namespace
