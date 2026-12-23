@@ -56,15 +56,22 @@ MUL, FEEDBACK or an error goes through int64 arrays made in Python. A random out
 
 Such a run leaves out repeated rounds. `repeated_rows.cpp` looks at the row where each layer of measurements
 begins, and guesses a period from layers with the same rows before them. After the first round the run saves
-all columns, phases and constants. It compares them after one round more and after two. If they are equal and
-no outcome in between was random, later rounds give the same records as those one or two rounds. The run copies
-the records of as many rounds as have the same operations, every one compared, and goes on behind them. A
-FEEDBACK may read older records, so those must be equal too. After two attempts that fail the run goes through
-the stretch as usual, and the second one waits for a round without a random outcome. At odd q the first attempt
-saves one column in 16 only, and all of them once those come back.
+the state, and compares it after one round more and after two. If it is the same and no outcome in between was
+random, later rounds give the same records as those one or two rounds. The run copies the records of as many
+rounds as have the same operations, every one compared, and goes on behind them. A FEEDBACK may read older
+records, so those must be equal too. After two attempts that fail the run goes through the stretch as usual,
+and the second one waits for a round without a random outcome.
 
-In a surface code at q = 2 the state is back after two rounds. At odd q it needs q rounds, or 2 q if H stands
-where H_INV should, so there nothing is left out.
+At q = 2 the comparison is of all columns, phases and constants. In a surface code they are back after two
+rounds.
+
+At odd q the columns of ancillas are not back for q rounds or more, though the state is. So the run compares
+stabilizers. It writes those of the first state as products of Weyl operators from the entries of the
+alphas, and checks that each product has alpha 0 in the later columns and the same value. This needs no
+phases of products, since W(v) goes to omega^l(v) W(M v) with a linear l at odd q. The comparison is skipped
+when a round has other records than the one before, and with fewer than 20 rounds the state is saved only
+after two equal rounds. An attempt that fails then costs about 3 %. An ancilla that is measured and not
+reset counts up from round to round, so its state is back after q rounds only, and nothing is left out.
 
 ## Tableaus from stabilizers
 

@@ -512,8 +512,12 @@ public:
     }
     template <class F>
     SDIM_FE_INLINE void each(Handle s, F f) const {
-        for (I64 k = 0; k < lines_; ++k)
-            Row::each(s + kWords * k, [&](I64 i, U32 v) SDIM_LAMBDA_INLINE { f(k * Row::kEntries + i, v); });
+        for (I64 k = 0; k < lines_; ++k) {
+            const U64* const line = s + kWords * k;
+            U64 any = 0;
+            for (I64 w = 0; w < kWords; ++w) any |= line[w];
+            if (any) Row::each(line, [&](I64 i, U32 v) SDIM_LAMBDA_INLINE { f(k * Row::kEntries + i, v); });
+        }
     }
     SDIM_FE_INLINE I64 first(Handle s) const {
         for (I64 w = 0; w < kWords * lines_; ++w) {
@@ -611,6 +615,26 @@ struct Last {
 template <class Row>
 constexpr bool kMayBeFlat = !std::is_same_v<Row, Trits>;
 
+// Lists of entries (at, v), number i from ends[i - 1] to ends[i].
+struct Lists {
+    struct Entry {
+        U32 at, v;
+    };
+    std::vector<Entry> entries;
+    std::vector<std::size_t> ends;
+    std::size_t start(std::size_t i) const { return i ? ends[i - 1] : 0; }
+};
+
+// The state after some round of a stretch.
+struct SavedState {
+    bool there = false;
+    I64 place = 0, draws = 0;
+    std::size_t records = 0, measured = 0;
+    std::vector<U32> numbers;       // phases and constants
+    std::vector<U64> columns;       // at q = 2
+    Lists alphas;                   // at odd q
+};
+
 template <class Row, class Columns = Rows<Row>>
 class Dense {
 public:
@@ -653,6 +677,14 @@ public:
           measured_(std::move(from.measured_)), kernels_(kernels),
           panel_(Kernels::panel(columns_.lines(), q_, kernels)) {
         columns_.take(from.columns_);
+        // The search for repeated rounds goes on, with what it has saved if that has no columns in it.
+        stretch_ = from.stretch_;
+        round_ = from.round_;
+        drawn_ = from.drawn_;
+        drawn_before_ = from.drawn_before_;
+        failed_ = from.failed_;
+        records_before_ = from.records_before_;
+        if constexpr (!Row::kQubits) saved_ = std::move(from.saved_);
     }
 
     // Whether run() stopped before operation now_, for flat columns to go on.
@@ -892,22 +924,27 @@ private:
     // --------------------------------------------------------------------------------------------
     // Repeated rounds
 
-    // The state after some round of a stretch.
-    struct Saved {
-        bool there = false;
-        std::size_t step = 1;           // it has one column in so many
-        I64 place = 0, draws = 0;
-        std::size_t records = 0, measured = 0;
-        std::vector<U32> numbers;       // phases and constants
-        std::vector<U64> columns;
-    };
+    // The entries of the alphas, or of the betas, by place.
+    template <class Of>
+    Lists entries_of(Of of) const {
+        Lists all;
+        all.ends.reserve(slot_.size());
+        all.entries.reserve(4 * slot_.size());
+        for (const U32 d : slot_) {
+            columns_.each(of(d), [&](I64 i, U32 v) SDIM_LAMBDA_INLINE {
+                all.entries.push_back({static_cast<U32>(i), v});
+            });
+            all.ends.push_back(all.entries.size());
+        }
+        return all;
+    }
 
     // Sets round_row_ to the first row from `row` on where a round of a stretch ends, or to -1.
     void next_round(I64 row) {
         round_row_ = -1;
         if (!c_.repeated) return;
         const auto& all = c_.repeated->stretches();
-        for (; stretch_ < all.size(); ++stretch_, saved_.there = false, sampled_ = false, failed_ = 0) {
+        for (; stretch_ < all.size(); ++stretch_, saved_.there = false, failed_ = 0, records_before_ = -1) {
             const RepeatedRows::Stretch& s = all[stretch_];
             if (failed_ >= kFailures) continue;
             for (round_ = std::max(round_, s.first + s.period); round_ + s.period <= s.end; round_ += s.period)
@@ -928,15 +965,19 @@ private:
         }
         const bool quiet = drawn_ == drawn_before_;
         drawn_before_ = drawn_;
-        if (saved_.there && saved_.step > 1 && in_hidden_ == 0 && is_saved(0)) {
-            saved_.there = false;       // now all columns
-            sampled_ = true;
-        }
+        // At odd q an ancilla without a reset counts up, and nothing repeats.  Saving the state of a small code costs
+        // more than a round then, so a short stretch has to show two equal rounds first.
+        const std::size_t size = out_.constant.size();
+        const bool likely = Row::kQubits || (s.end - s.first) >= kManyRounds * s.period
+                            || (records_before_ >= 0 && same_records(size - static_cast<std::size_t>(records_before_)));
+        records_before_ = static_cast<I64>(size);
         if (in_hidden_ != 0) {
             failed_ = kFailures;        // the forms are not empty
         } else if (saved_.there) {
             const I64 shift = round_ - saved_.place;
-            if (saved_.step == 1 && is_saved(c_.repeated->lookback(saved_.place, round_))) {
+            const std::size_t records =
+                (out_.constant.size() - saved_.records) / static_cast<std::size_t>(shift / s.period);
+            if ((Row::kQubits || same_records(records)) && is_saved(c_.repeated->lookback(saved_.place, round_))) {
                 const I64 rounds = (s.end - round_) / shift;
                 const I64 same = c_.repeated->same(round_, round_ + rounds * shift, shift) / shift;
                 repeat_records(same);
@@ -950,7 +991,7 @@ private:
             }
         } else if (round_ + 2 * s.period > s.end) {
             failed_ = kFailures;        // no round would be left out
-        } else if (failed_ < kFailures && (failed_ == 0 || quiet)) {
+        } else if (likely && failed_ < kFailures && (failed_ == 0 || quiet)) {
             if (pending_) flush();
             if constexpr (kMayBeFlat<Row> && !kFlat)
                 if (is_dense()) {
@@ -964,44 +1005,123 @@ private:
         return row;
     }
 
-    // At odd q most codes do not come back after two rounds, and their columns are long.  There the first attempt is
-    // with a few of them.
     void save() {
         saved_.there = true;
-        saved_.step = Row::kQubits || sampled_ ? 1 : 16;
         saved_.place = round_;
         saved_.draws = drawn_;
         saved_.records = out_.constant.size();
         saved_.measured = measured_.size();
         saved_.numbers.clear();
-        saved_.columns.clear();
         saved_.numbers.reserve(static_cast<std::size_t>(3 * n_));
-        if constexpr (kFlat) saved_.columns.reserve(static_cast<std::size_t>(4 * n_ * kWords * columns_.lines()) / saved_.step + 1024);
         for (const U32 d : slot_) saved_.numbers.push_back(kappa_[d]);
-        for (std::size_t i = 0; i < slot_.size(); i += saved_.step) {
-            const U32 d = slot_[i];
-            columns_.save(alpha(d), saved_.columns);
-            columns_.save(beta(d), saved_.columns);
-        }
         for (I64 i = 0; i < n_; ++i) saved_.numbers.push_back(constants_.get(i));
+        if constexpr (Row::kQubits) {
+            saved_.columns.clear();
+            if constexpr (kFlat) saved_.columns.reserve(static_cast<std::size_t>(4 * n_ * kWords * columns_.lines()));
+            for (const U32 d : slot_) {
+                columns_.save(alpha(d), saved_.columns);
+                columns_.save(beta(d), saved_.columns);
+            }
+        } else {
+            saved_.alphas = entries_of([&](U32 d) { return alpha(d); });
+        }
     }
 
-    // Whether everything that a later operation can read is as it was: the columns, their phases, the constants, and
-    // the records that a FEEDBACK of the stretch may look back at.  No outcome waits, since none was random.  At odd q
-    // the columns of ancillas in a code come back after q rounds or more, which is not looked for.
+    // The stabilizers of the saved state.  Number i is the product of (Weyl operator of place `at`)^v for its entries,
+    // and it is what the run takes to W(0, -e_i).  It has X_a as often as the alpha of Z_a has an entry i, and Z_a minus
+    // as often as the alpha of X_a has one, since the columns are symplectic.
+    Lists saved_stabilizers() const {
+        const Lists& alphas = saved_.alphas;
+        Lists made;
+        const std::size_t n = static_cast<std::size_t>(n_);
+        std::vector<std::size_t>& ends = made.ends;
+        ends.assign(n + 1, 0);
+        for (const auto& e : alphas.entries) ++ends[e.at + 1];
+        for (std::size_t i = 1; i <= n; ++i) ends[i] += ends[i - 1];
+        made.entries.resize(alphas.entries.size());
+        // ends[i] counts up from the start of i to its end.
+        for (std::size_t at = 0; at < 2 * n; ++at)
+            for (std::size_t k = alphas.start(at); k < alphas.ends[at]; ++k) {
+                const auto [i, v] = alphas.entries[k];
+                made.entries[ends[i]++] = {static_cast<U32>(at < n ? at + n : at - n), at < n ? v : negate_mod(v, q_)};
+            }
+        ends.pop_back();
+        return made;
+    }
+
+    // Whether the last round gave the records of the one before.  If not, the state is hardly back.
+    bool same_records(std::size_t records) const {
+        const std::size_t size = out_.constant.size();
+        return size >= 2 * records
+               && std::equal(out_.constant.end() - static_cast<std::ptrdiff_t>(records), out_.constant.end(),
+                             out_.constant.end() - static_cast<std::ptrdiff_t>(2 * records));
+    }
+
+    // Whether everything that a later operation can read is as it was: the state, and the records that a FEEDBACK of
+    // the stretch may look back at.  No outcome waits, since none was random.
     bool is_saved(I64 lookback) const {
+        if constexpr (Row::kQubits) {
+            if (!same_columns()) return false;
+        } else {
+            if (!same_stabilizers()) return false;
+        }
+        if (lookback > static_cast<I64>(saved_.measured)) return false;
+        const auto value = [&](std::size_t k) { return out_.constant[static_cast<std::size_t>(measured_[k])]; };
+        for (std::size_t k = 1; k <= static_cast<std::size_t>(std::max<I64>(lookback, 0)); ++k)
+            if (value(measured_.size() - k) != value(saved_.measured - k)) return false;
+        return true;
+    }
+
+    bool same_columns() const {
         const U32* number = saved_.numbers.data();
         for (const U32 d : slot_)
             if (kappa_[d] != *number++) return false;
         for (I64 i = 0; i < n_; ++i)
             if (constants_.get(i) != *number++) return false;
         const U64* at = saved_.columns.data();
-        for (std::size_t i = 0; i < slot_.size(); i += saved_.step)
-            if (const U32 d = slot_[i]; !columns_.is_saved(alpha(d), at) || !columns_.is_saved(beta(d), at)) return false;
-        if (lookback > static_cast<I64>(saved_.measured)) return false;
-        const auto value = [&](std::size_t k) { return out_.constant[static_cast<std::size_t>(measured_[k])]; };
-        for (std::size_t k = 1; k <= static_cast<std::size_t>(std::max<I64>(lookback, 0)); ++k)
-            if (value(measured_.size() - k) != value(saved_.measured - k)) return false;
+        for (const U32 d : slot_)
+            if (!columns_.is_saved(alpha(d), at) || !columns_.is_saved(beta(d), at)) return false;
+        return true;
+    }
+
+    // At odd q.  Whether each saved stabilizer still is one, with the same value.  The columns themselves can differ:
+    // those of ancillas in a code do after every round.  Weyl operators multiply here as if they commuted, since the
+    // phases of W(v) -> W(M v) are linear in v.
+    bool same_stabilizers() const {
+        const auto n = static_cast<std::size_t>(n_);
+        const Lists of = saved_stabilizers();
+        const Lists alphas = entries_of([&](U32 d) { return alpha(d); });
+        std::vector<U32> sum(n, 0);
+        for (std::size_t i = 0; i < n; ++i) {
+            const auto each = [&](auto f) SDIM_LAMBDA_INLINE {
+                for (std::size_t k = of.start(i); k < of.ends[i]; ++k) {
+                    const auto [at, by] = of.entries[k];
+                    for (std::size_t m = alphas.start(at); m < alphas.ends[at]; ++m) f(alphas.entries[m], by);
+                }
+            };
+            each([&](auto e, U32 by) SDIM_LAMBDA_INLINE { sum[e.at] = add_mod(sum[e.at], mul_mod(by, e.v, q_), q_); });
+            U32 any = 0;
+            each([&](auto e, U32) SDIM_LAMBDA_INLINE { any |= sum[e.at]; });
+            if (any) return false;
+        }
+        // By place, how much the value of an operator with alpha 0 has changed.
+        const U32* const phases = saved_.numbers.data();
+        const U32* const constants = phases + 2 * n;
+        std::vector<U32> change(2 * n);
+        for (std::size_t at = 0; at < 2 * n; ++at) {
+            const U32 d = slot_[at];
+            U32 now = add_mod(kappa_[d], negate_mod(phases[at], q_), q_);
+            columns_.each(beta(d), [&](I64 e, U32 v) SDIM_LAMBDA_INLINE {
+                now = add_mod(now, mul_mod(v, constants_.get(e), q_), q_);
+            });
+            change[at] = now;
+        }
+        for (std::size_t i = 0; i < n; ++i) {
+            U32 value = constants[i];           // it was -constants[i] and the phases
+            for (std::size_t k = of.start(i); k < of.ends[i]; ++k)
+                value = add_mod(value, mul_mod(of.entries[k].v, change[of.entries[k].at], q_), q_);
+            if (value != 0) return false;
+        }
         return true;
     }
 
@@ -1148,7 +1268,8 @@ private:
             }
             for (int j = 0; j <= 2 * kPending; ++j) noted_.clear(noted_.at(j));
             // A panel for all columns costs less than many applies, if the columns are not nearly empty.
-            if (applies_ > n_) {
+            // Not after a pass of a few outcomes, which only the end of a round asks for.
+            if (applies_ > n_ && pending_ == kPending) {
                 flat_part_ = kBusyFlatPart;
                 look_ = 0;
             }
@@ -1439,11 +1560,12 @@ private:
     LineStore sum_{kSumLines};      // for add_up()
     static constexpr int kFailures = 2;
     static constexpr I64 kMostRounds = 2;           // after which the state has to be back
-    Saved saved_;
+    static constexpr I64 kManyRounds = 20;
+    SavedState saved_;
+    I64 records_before_ = -1;       // the records before the last round, -1 for a round that was not seen
     std::size_t stretch_ = 0;       // of c_.repeated, the one that runs or comes next
     I64 round_ = 0, round_row_ = -1;                // where its next round ends, a place and a row
     I64 drawn_ = 0, drawn_before_ = 0;              // values so far, and at the end of the round before
-    bool sampled_ = false;          // whether a few columns came back in this stretch
     int failed_ = 0;                // attempts in this stretch, kFailures when there is no other
     bool many_terms_ = false;       // whether add_up() used it for the outcome
 };

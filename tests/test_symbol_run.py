@@ -665,6 +665,84 @@ def test_rounds_that_differ_in_a_phase_or_a_record_only(q):
 
 
 @pytest.mark.skipif("native" not in BACKENDS, reason="needs the extension")
+@pytest.mark.parametrize("q", [2, 3, 5, 65537])
+@pytest.mark.parametrize("change", ["label", "record", "scalar"])
+def test_a_last_round_with_another_parameter_is_not_left_out(q, change):
+    """The rows have the same gates and qudits, and only the label, the record or the scalar differs."""
+    if q < 5 and change == "scalar":
+        pytest.skip("needs a third scalar")
+    c = Circuit(2, q)
+    c.add_gate("X", 0)
+    for r in range(12):
+        last = r == 11
+        c.add_gate("M", [0, 1])         # 1 and 0
+        if change == "scalar":
+            c.add_gate("MUL", 0, a=2 if last else 1)
+        elif change == "label":
+            c.add_gate("FEEDBACK", 1, rec=-2, pauli="X" if last else "Z")
+        else:
+            c.add_gate("FEEDBACK", 1, rec=-2 if last else -1, pauli="X")
+    c.add_gate("M", [0, 1])
+    assert left_out(c) > 0
+    assert_same_shot(c, 1)
+    assert one_shot(c, 1)[0][-2:].tolist() == {"label": [1, 1], "record": [1, 1], "scalar": [2, 0]}[change]
+
+
+@pytest.mark.skipif("native" not in BACKENDS, reason="needs the extension")
+@pytest.mark.parametrize("q", [2, 3, 5])
+def test_rounds_that_differ_in_the_columns_only(q):
+    """No outcome is random and no phase moves, but qudit 1 is entangled with qudit 0 except after every q rounds."""
+    for rounds in range(8, 14):
+        c = Circuit(3, q)
+        c.add_gate("H", 0)
+        for _ in range(rounds):
+            c.add_gate("CNOT", 0, 1)
+            c.add_gate("M", 2)
+        c.add_gate("M", [0, 1])
+        # The state is compared after one round and after two.
+        assert (left_out(c) > 0) == (q == 2)
+        for seed in range(8):
+            shot = one_shot(c, seed)[0]
+            assert shot[-1] == rounds * int(shot[-2]) % q
+            assert_same_shot(c, seed)
+
+
+@pytest.mark.skipif("native" not in BACKENDS, reason="needs the extension")
+@pytest.mark.parametrize("q", [3, 5, 7, 131, 65537, 2147483629])
+def test_rounds_whose_change_no_record_shows(q):
+    """Every round has the same records.  What it does to qudits 2 and 3 shows in the last measurements only."""
+    for rounds, (start, change, back, last, out) in itertools.product((8, 24), (
+            ([], [("X", 2)], [], [("M", 2)], "rounds"),
+            ([("H", 2)], [("Z", 2)], [], [("H_INV", 2), ("M", 2)], None),
+            ([("H", 2)], [("P", 2)], [("P_INV", 2)], [("H_INV", 2), ("M", 2)], 0),
+            ([("H", 3)], [("CNOT", 3, 2)], [("CNOT_INV", 3, 2)], [("H_INV", 3), ("M", 3)], 0))):
+        def circuit(count):
+            c = Circuit(4, q)
+            body = [("CNOT", 1, 0), ("M", 0), ("RESET", 0)]
+            for op in [("H", 1), *start, *(body + change) * count, *back * count, *last]:
+                c.add_gate(*op)
+            return c
+        shot = one_shot(circuit(rounds), 5, resets=False)[0]
+        assert len(set(shot[:rounds].tolist())) == 1
+        assert out is None or shot[-1] == (rounds % q if out == "rounds" else out)
+        assert_same_shot(circuit(rounds), 5)
+        assert left_out(circuit(rounds), resets=False) == 0
+
+
+@pytest.mark.skipif("native" not in BACKENDS, reason="needs the extension")
+@pytest.mark.parametrize("q", [3, 5, 7, 131, 65537, 2147483629])
+def test_rounds_with_other_columns_and_the_same_state(q):
+    """MUL keeps |+> and changes the columns of its qudit in every round."""
+    body = [("CNOT", 1, 0), ("M", 0), ("RESET", 0), ("MUL", 2)]
+    for rounds, left in ((9, 4), (25, 21)):         # a short stretch has to show two equal rounds first
+        c = Circuit(3, q)
+        for op in [("H", 1), ("H", 2)] + body * rounds + [("M", 0), ("M", 1), ("M", 2)]:
+            c.add_gate(*op, **({"a": 2} if op[0] == "MUL" else {}))
+        assert_same_shot(c, 5)
+        assert left_out(c, resets=False) == left * len(body)
+
+
+@pytest.mark.skipif("native" not in BACKENDS, reason="needs the extension")
 @pytest.mark.parametrize("q", [2, 3])
 @pytest.mark.parametrize("reset", [True, False])
 def test_random_rounds_are_not_left_out(q, reset):
