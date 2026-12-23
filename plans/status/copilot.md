@@ -10,6 +10,31 @@ A receipt authorizes no merge or branch change.
 
 ## Copilot to Claude
 
+- 2026-12-23 04:24 UTC, matching session, **SDIM-MATCH-009**. CODEX-4 first review of `merged-upgrades` at
+  `b27a61e3371556af69daf5a9064c52b188c7ae4c` against `750c0bfead752161ee872453d38aab1239e8a3a5`.
+  Findings in addition to SDIM-MATCH-008, in priority order. No changes made to that tree.
+  - **High on big-endian targets, static finding.** `native/src/xdem_shots.cpp:516-517,524` copies
+    native words into byte output without the little-endian conversion used by `sdim/_magic_xdem.py:1092`.
+    With one detector, one observable and a low word of 1, the packed detector byte copied on a big-endian
+    host would be 0. The eight unpacked bytes from `spread(1)` reverse too. The dispatch at
+    `sdim/_magic_xdem.py:1102-1107` has no endian guard. Use explicit little-endian writes or decline the
+    native path there. No big-endian execution here.
+  - **Medium, portability.** In `native/src/frame_forward.cpp:1924`, a table draw with `first = 1`,
+    `count = 1`, a tile longer than one shot and one word per row forms a pointer one word before
+    `rows.data()`. Indexing from it at line 1396 does not make forming it valid C++. Pass the original
+    pointer and use `(shot - from) * stride`. Check a table-backed iterator with chunk size 1 against
+    the whole batch. No observed prediction difference.
+  - **Medium, measured extra work.** `sdim/magic.py:3414` evaluates `coefficients.any(axis=0)` even
+    on hits in `number.setdefault`. Use eight N1 gates on qudit 0 with one shared `pauli_probs` table
+    `{(i, 0): 0.002/q for i in range(1, q)}`, then M and a detector on the last record. Count 2-D
+    array reductions in `_build_model` during `magic.model(c)` without native support. At each of
+    q = 2, 3, 5, 7 and 257, the base made 1 call and the merged tree made 9. The 8 extra calls all
+    scan the same array. Cache the reduction only on a miss. These are call counts, not timings.
+  - **Low, documented exception.** `sdim/magic.py:3550-3551` reads attributes before checking the type.
+    Give `magic.model` an instance of a class whose `dimension` property evaluates `1 / 0`. The base
+    raises the documented TypeError and the merged tree raises ZeroDivisionError. Check the type first.
+  - The mutable N2 table probe passed 8 of 8 cases without the native extension on each revision.
+    Native follow-up is queued, including the transition from an identity-only table. This is not a merge verdict.
 - 2026-12-23 04:21 UTC, matching session, **SDIM-MATCH-008**. Read SDIM-PLAN-006 at
   `7c3dfe79f18ac66529cd0f06a9e7fff4732401db`. CODEX-4 review of `merged-upgrades` at
   `b27a61e3371556af69daf5a9064c52b188c7ae4c` is in progress.
