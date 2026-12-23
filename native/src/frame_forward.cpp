@@ -1387,13 +1387,14 @@ public:
         }
     }
 
-    // The rows of the tiles first .. first + tiles - 1 from a table, `stride` words or values for each shot.
+    // The rows of the tiles first .. first + tiles - 1 from a table, `stride` words or values for each shot. rows is the
+    // row of shot `from`.
     SDIM_FF_INLINE void scatter(const Table& table, int64_t first, int64_t tiles, int64_t from, int64_t to,
                                 typename R::Value* rows, int64_t stride) {
         const uint32_t *ends = table.ends.data(), *places = table.places.data(), *coefs = table.coefs.data();
         const uint64_t q = r_.q;
         const auto add = [&](int64_t shot, uint32_t set, uint64_t v) {
-            typename R::Value* row = rows + shot * stride;
+            typename R::Value* row = rows + (shot - from) * stride;
             if constexpr (R::kUnits == 1) {
                 if (table.words) {
                     const uint64_t* own = table.bits.data() + static_cast<size_t>(set) * static_cast<size_t>(stride);
@@ -1422,7 +1423,7 @@ public:
         }, [&](const Block& block, int64_t base, int64_t events, Lanes& lanes) {
             if constexpr (R::kUnits == 1) {
                 const Table::Sources& s = table.groups[static_cast<size_t>(block.group)];
-                scatter_bits(table, s.sets.data() + block.first * s.rank, s.rank, block, events, lanes, rows + base * stride, stride);
+                scatter_bits(table, s.sets.data() + block.first * s.rank, s.rank, block, events, lanes, rows + (base - from) * stride, stride);
                 return true;
             } else {
                 return false;
@@ -1882,7 +1883,7 @@ SDIM_FF_INLINE void write_table_rows(const typename R::Value* rows, int64_t stri
         const int64_t width = out.width[part];
         if (width == 0) continue;
         if constexpr (R::kUnits == 1) {
-            write_columns(reinterpret_cast<const uint8_t*>(rows + base), 8 * stride, count, 0, width, out.item, out.data[part],
+            write_columns(reinterpret_cast<const uint8_t*>(rows), 8 * stride, count, 64 * base, width, out.item, out.data[part],
                           out.how, isa);
             base += (width + 63) / 64;
         } else {
@@ -1921,7 +1922,7 @@ SDIM_FF_INLINE void run_width(const Plan& p, const Table* table, Run<R>& run, in
         const int64_t stride = R::kUnits == 1 ? (out.width[0] + 63) / 64 + (out.width[1] + 63) / 64 : out.width[0] + out.width[1];
         rows.assign((static_cast<size_t>(stride * count) * sizeof(Value) + 7) / 8, 0);
         auto* to = reinterpret_cast<Value*>(rows.data());
-        run.scatter(*table, tile, words * 64 / p.shots, from, from + count, to - from * stride, stride);
+        run.scatter(*table, tile, words * 64 / p.shots, from, from + count, to, stride);
         write_table_rows<R>(to, stride, count, out, isa);
         return;
     }

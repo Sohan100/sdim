@@ -354,3 +354,30 @@ def test_a_change_of_a_circuit_that_is_a_list_or_has_a_table_is_seen(q):
         circuit.add_gate("DETECTOR", expr="rec[-1]")
         for _ in range(3):
             assert program.sample_detectors(3)[0].shape == (3, 3)
+
+
+@pytest.mark.parametrize("q", [2, 3, 257])
+@pytest.mark.parametrize("sizes", [(1, 9), (5, 63), (64, 64), (65, 1), (130, 65), (0, 9), (9, 0)])
+def test_rows_from_a_table_for_every_size_and_chunk(q, sizes):
+    """Detectors and observables on both sides of a multiple of 64, and runs that start inside a tile of the stream."""
+    qudits = 3
+    circuit = Circuit(qudits, q)
+    for _ in range(12):
+        for i in range(qudits):
+            circuit.add_gate("N1", i, noise_channel="fpd"[i], prob=0.02)
+        circuit.add_gate("N2", 0, 1, prob=0.03)
+        for i in range(qudits):
+            circuit.add_gate("M", i)
+    for name, size in zip(("DETECTOR", "LOGICAL_OBSERVABLE"), sizes):
+        for k in range(size):
+            circuit.add_gate(name, expr=f"rec[{-1 - k % 36}] + {q - 1}*rec[{-1 - (7 * k + 3) % 36}]")
+    shots = 700
+    for options in (dict(), dict(dtype=np.uint16), dict(dtype=np.uint32), dict(dtype="auto"), dict(bit_packed=True))[:5 if q == 2 else 4]:
+        seeded(3)
+        whole = Program(circuit).sample_detectors(shots, **options)
+        assert [len(part) for part in whole] == [shots, shots] and any(part.any() for part in whole)
+        for chunk in (1, 3, 100):
+            seeded(3)
+            parts = list(Program(circuit).iter_detectors(shots, chunk_size=chunk, **options))
+            for k in range(2):
+                assert (np.concatenate([part[k] for part in parts]) == whole[k]).all()
