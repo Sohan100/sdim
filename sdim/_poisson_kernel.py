@@ -9,6 +9,7 @@ block has its own generator, so tiles can be drawn on any thread.
 
 from __future__ import annotations
 
+import operator
 import threading
 
 import numpy as np
@@ -343,6 +344,14 @@ _SMALL_BYTES = 1 << 16
 _WRITE_ALL, _WRITE_STREAM, _WRITE_ONES = range(3)
 
 
+def _checked_shots(shots) -> int:
+    """A number of shots as a Python integer, whose sums and products do not overflow."""
+    shots = operator.index(shots)
+    if shots < 0:
+        raise ValueError(f"Cannot sample a negative number of shots, {shots}.")
+    return shots
+
+
 class EventStream:
     """
     The rows of a model and a seed, drawn from noise events. Internal: `sdim._dem_event_sampler` uses it.
@@ -399,10 +408,14 @@ class EventStream:
         The packed rows of tiles first .. first + n_tiles - 1.
 
         Raises:
-            ValueError: If the stream has no such tiles.
+            ValueError: If the stream has no such tiles, or a number is negative.
+            TypeError: If one is not an integer.
         """
         from ._backend import output_empty
 
+        first, n_tiles = operator.index(first), operator.index(n_tiles)
+        if first < 0 or n_tiles < 0:
+            raise ValueError(f"Cannot draw {n_tiles} tiles from tile {first} on.")
         size, blocks = self.plan.shots, len(self.plan.blocks)
         self._check(first + n_tiles)
         if not blocks or not self._stride:
@@ -418,7 +431,7 @@ class EventStream:
 
     def _check(self, end: int) -> None:
         """Raises if the stream does not have the tiles before `end`."""
-        if end * max(1, len(self.plan.blocks)) > rules.MAX_PAIRS:
+        if operator.index(end) * max(1, len(self.plan.blocks)) > rules.MAX_PAIRS:
             raise ValueError("the stream of this seed has no more shots")
 
     def _share(self, task, n_tiles: int, more_ns: float, threads: int | None) -> None:
@@ -441,7 +454,7 @@ class EventStream:
 
     def packed(self, shots: int, threads: int | None = None) -> np.ndarray:
         """The next `shots` rows: bits in little-endian order at q = 2, residues otherwise."""
-        size = self.plan.shots
+        shots, size = _checked_shots(shots), self.plan.shots
         with self._lock:
             first, stop = self._next, self._next + shots
             tile, end = first // size, -(-stop // size)
@@ -466,6 +479,7 @@ class EventStream:
         """
         from ._backend import output_empty, output_empty_warm
 
+        shots = _checked_shots(shots)
         p, dtype = self.plan, np.dtype(np.uint8 if bit_packed else dtype)
         columns = self._columns
         if (self._rows is None or dtype.kind not in "biu" or not dtype.isnative

@@ -235,7 +235,7 @@ SDIM_PR_INLINE bool draw_tiles(const Plan& p, int64_t first_tile, int64_t n_tile
     if (most) {
         seen.reserve(most);
     }
-    State st;
+    State st{};     // V::fill reads all lanes, also those that a block with few events does not seed
     Round at;
     const size_t tile_bytes = static_cast<size_t>(few ? few->n : p.shots) * static_cast<size_t>(p.stride);
     for (int64_t j = 0; j < n_tiles; ++j) {

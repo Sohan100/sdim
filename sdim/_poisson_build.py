@@ -1176,7 +1176,11 @@ def build_plan(dem, counts: bool = True) -> EventPlan:
     plan = _native_plan(mechanisms, q, width, shots, counts) if prime else None
     if plan is not None:
         return plan
-    source = _prime_sources(dem, q) if prime else _listed_sources(event_sources(dem), q, width)
+    if prime:
+        source = _prime_sources(dem, q)
+    else:
+        dem._flatten()      # refuses the targets and coefficients that it refuses at a prime q
+        source = _listed_sources(event_sources(dem), q, width)
     n = len(source.kind)
     keys, targets = np.empty(n, dtype=np.int64), np.empty(n, dtype=np.int64)
     if source.rows is not None:
