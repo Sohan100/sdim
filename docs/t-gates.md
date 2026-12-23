@@ -173,7 +173,7 @@ shepherd samples tasks with T gates in dense batches, since the exact sampler ha
 
 xtim's twirl sampler samples a detector that is random without noise as a gauge detector, and its `detector_error_model()` refuses it (`XtimDemError`). sdim refuses it in every function of `sdim.magic` (`NONDETERMINISTIC_DETECTOR`, `err.twirl_class` is None).
 
-Not covered, so not offered: at q = 2, random decisions and expectations that read a T axis (`QUBIT_ROTATED_DECISION`, `QUBIT_ROTATED_EXPECTATION`, section 24.9 of `MAGIC.md`), which xtim samples as its `BORN` columns, and at every q, decisions whose law is a cubic exponential sum (`BORN_DECISION`, section 24.4).
+Not covered, so not offered: at q = 2, decisions on a T axis whose law is not uniform on a coset (`QUBIT_ROTATED_DECISION`, section 24.9 of `MAGIC.md`) and random expectations that read a T axis (`QUBIT_ROTATED_EXPECTATION`), which xtim samples as its `BORN` columns, and at every q, decisions whose law is a cubic exponential sum (`BORN_DECISION`, section 24.4).
 
 ## Merged rotations
 
@@ -762,7 +762,7 @@ A shot in which neither the faults nor the hypothesis rotate an axis that reache
 
 ## Decisions, expectations and partitioned circuits
 
-Section 24 of `sdim/tableau/MAGIC.md` has the theory of this part: the joint law of random records with the detectors, the exact value of a Pauli expectation, and how circuits with input digits and carried states reduce to it. The functions below are in `sdim._magic_decisions`, `sdim._magic_expectations` and `sdim._magic_branches`, and `sdim.magic` exports them. They work at every odd prime q. At q = 2 they serve decisions that commute with every T axis (and the IF partitions and carried states built on them), and Pauli expectations that are deterministic or read no T axis. They refuse decisions on a T axis (`QUBIT_ROTATED_DECISION`) and random expectations on a T axis (`QUBIT_ROTATED_EXPECTATION`) by name.
+Section 24 of `sdim/tableau/MAGIC.md` has the theory of this part: the joint law of random records with the detectors, the exact value of a Pauli expectation, and how circuits with input digits and carried states reduce to it. The functions below are in `sdim._magic_decisions`, `sdim._magic_expectations` and `sdim._magic_branches`, and `sdim.magic` exports them. They work at every odd prime q. At q = 2 they serve every decision whose law with the detectors is uniform on a coset, on a T axis or not (and the IF partitions and carried states built on them), and Pauli expectations that are deterministic or read no T axis. They refuse Born decisions (`QUBIT_ROTATED_DECISION`) and random expectations on a T axis (`QUBIT_ROTATED_EXPECTATION`) by name.
 
 ### Decision records
 
@@ -791,7 +791,9 @@ sampler = compile_decision_sampler(c, ["rec[0]"], seed=1)
 detectors, observables, decisions = sampler.sample(10_000)
 ```
 
-What is accepted: everything `sdim.magic` accepts, plus decisions that pass condition (D1) of section 7. Their law with the detectors is uniform on a coset for every fault set (Theorem 24.1), so the sampler is exact. A decision that reads a T-rotated axis in a way that fails (D1), such as `H; T; H_INV; M`, has Born probabilities given by cubic exponential sums with no closed form, and is refused with `BORN_DECISION`. xtim samples the q = 2 case of such records as its `BORN` columns.
+What is accepted: everything `sdim.magic` accepts, plus decisions that pass condition (D1) of section 7. Their law with the detectors is uniform on a coset for every fault set (Theorem 24.1), so the sampler is exact. A decision that reads a T-rotated axis in a way that fails (D1), such as `H; T; H_INV; M`, has Born probabilities given by cubic exponential sums with no closed form, and is refused with `BORN_DECISION`. xtim samples the q = 2 case of such records as its `BORN` columns, and sdim refuses it with `QUBIT_ROTATED_DECISION`. At q = 2 a record on a T axis can still be a plain coin, or a coin tied to other records and detectors, and those are sampled exactly (Theorem 24.5).
+
+`sdim.port` and `sdim.attempts` return the decisions too: `compile_segment(c, Consume(detectors=True, decisions=True)).run(shots, seed).decisions`, and `compile_attempts(c, stages, decisions=True)`, whose `compile_sampler(seed).sample(shots)` gives them as its third array. The values are raw residues mod q, xtim's bits at q = 2. With decisions the detectors come from another stream, so a seed gives other rows than without them. `Segment.decision_table` lists what each decision is without noise: its kind, its record expression, its value with all coins 0, and the coins it reads.
 
 With `compress=False` and no noise, a decision keeps its values at every shot index across circuits that share the text up to its records, for the same seed (Proposition 24.4). This is the qudit form of xtim's `NOISELESS_PREFIX_CONTRACT`, without its conditions on the classes of earlier records.
 
@@ -808,6 +810,8 @@ A `BranchedCircuit` holds segments, some guarded by `input[i] == v` on digits of
 | xtim | sdim |
 |---|---|
 | `DECISION(k) rec[-j]`, `compile_twirl_sampler(..., decisions=True)` | `decision_model`, `compile_decision_sampler(circuit, decisions)` |
+| `port.Consume(decisions=True)`, `Result.decisions` | `sdim.port.Consume(decisions=True)`, `Result.decisions`, `Result.group_decisions` |
+| `Segment.born_dec` | `Segment.decision_table` (sdim refuses the Born ones, so its rows are deterministic or coins) |
 | `record_report()["classes"]` | `DecisionModel.classes` (`deterministic`, `coin`) and `ExpectationModel.classes` |
 | `NOISELESS_PREFIX_CONTRACT` | `compile_decision_sampler(..., compress=False)` on a noiseless circuit |
 | `PAULI_EXPECTATION`, `include_expectations`, `drop_gauge_observables`, `expectation_columns`, `num_expectations` | `expectation_model`, `ExpectationModel.to_dem(drop_gauge=True)` (the columns), `num_expectations`, `value` |

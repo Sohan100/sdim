@@ -985,6 +985,17 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
 
 ### Added
 
+- At q = 2, `decision_model` and `compile_decision_sampler` accept random decisions that read a T axis
+  or share a coin with one, when their law together with the detectors is uniform on a coset
+  under every set of faults. The law is Theorem 24.5 of `MAGIC.md`. Carried states and IF partitions
+  accept them too, and more input frames of a carried state are served. Circuits that were accepted
+  before give the same rows for a seed. Decisions with another law (xtim's `BORN`) are still refused
+  with `QUBIT_ROTATED_DECISION`.
+- `sdim.port.Consume(decisions=True)` returns the raw values of the `DECISION` records per shot in
+  `Result.decisions` and for the first shot of each group in `Result.group_decisions`, and
+  `Segment.decision_table` says what each decision is without noise. `compile_attempts(...,
+  decisions=True)` gives a program whose sampler returns the decisions as a third array. With
+  decisions the rows come from another stream. Without them nothing changes.
 - Shepherd's `pymatching` decoder accepts the output of `sample_sparse` through
   `decode_shots_sparse(*rows)`. For qubit graphs that support batch matching the decoder works
   directly with event lists and packed bits. Predictions agree with dense input.

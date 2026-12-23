@@ -94,6 +94,15 @@ ships under a new value of `min_round` (for example "auto2") and never retunes "
 of the samplers is the one the fingerprints of sdim pin. xtim's stream is a different one, so the
 values agree with xtim's in law, not row for row.
 
+## Decisions
+
+`compile_attempts(circuit, stages, decisions=True)` reads the `DECISION` records of the circuit too. The
+program's sampler is then the one of `sdim.magic.compile_decision_sampler`, whose `sample` returns
+(detectors, observables, decisions), the decisions as raw values mod q. `sample_until_accept` reads the
+detectors of that stream. The law of the attempts is the same with and without decisions, but the two
+streams differ, so a seed gives other rows. Without `decisions=True` a program ignores `DECISION`
+records and its rows are those of the same circuit without them.
+
 ## Cost
 
 Compiling costs the model and, per mechanism with r rows, an elimination of r vectors on the
@@ -211,10 +220,12 @@ class AttemptProgram:
             above the exact bound. It can underflow to 0.0 although the exact bound is positive.
         log10_accept_lower_bound (float): Its base-10 logarithm, which does not underflow.
         harmless (tuple): h_m of every mechanism, as exact fractions.
+        decisions: With `decisions=True` the `sdim.magic.DecisionModel` that is sampled, otherwise None.
     """
 
     __slots__ = ("model", "backend", "dimension", "num_detectors", "stage_of_detector", "num_stages",
-                 "harmless", "accept_lower_bound", "log10_accept_lower_bound", "_order", "_order_stage", "_dtype")
+                 "harmless", "accept_lower_bound", "log10_accept_lower_bound", "_order", "_order_stage", "_dtype",
+                 "decisions")
 
     def __init__(self, *args, **kwargs):
         raise TypeError("AttemptProgram has no public constructor: use sdim.attempts.compile_attempts")
@@ -238,8 +249,11 @@ class AttemptProgram:
             seed: The seed, as the samplers of `sdim.magic` and `sdim.dem` take it.
 
         Returns:
-            A `MagicSampler` or a `CompiledDemSampler` with the narrowest dtype that holds q - 1.
+            A `MagicSampler`, a `CompiledDemSampler` or, for a program with decisions, a
+                `DecisionSampler`, with the narrowest dtype that holds q - 1.
         """
+        if self.decisions is not None:
+            return self.decisions.compile_sampler(seed, self._dtype)
         if self.backend == "magic":
             from .magic import MagicSampler
             return MagicSampler(self.model, seed, self._dtype)
@@ -462,7 +476,7 @@ def _model_of(source, merge: bool):
 
 
 def compile_attempts(source, stage_of_detector, *, num_stages=None, p_factor: float | None = None,
-                     merge: bool = True) -> AttemptProgram:
+                     merge: bool = True, decisions: bool = False) -> AttemptProgram:
     """
     Compiles an attempt circuit with its stage map, and proves P(accept) > 0 or refuses by name.
 
@@ -481,6 +495,9 @@ def compile_attempts(source, stage_of_detector, *, num_stages=None, p_factor: fl
             probabilities. Defaults to None, which leaves the circuit as it is.
         merge (bool): For a circuit, whether the model merges mechanisms on one line. The law is the
             same either way. Defaults to True.
+        decisions (bool): For a circuit, also sample its `DECISION` records: the sampler of the program
+            returns them as a third array. It is another stream, so a seed gives other rows than
+            without them. Defaults to False.
 
     Returns:
         AttemptProgram: The program, with its proof.
@@ -489,7 +506,7 @@ def compile_attempts(source, stage_of_detector, *, num_stages=None, p_factor: fl
         AttemptRefusal: `ATTEMPT_STAGE_MAP` for a stage map that does not fit, and
             `ATTEMPT_ACCEPT_NOT_PROVABLE` when a mechanism gives a harmless fault with probability 0.
         MagicCircuitError: As `sdim.magic.analyze` raises, for a circuit with non-Clifford gates
-            that is refused.
+            that is refused, and as `sdim.magic.decision_model` raises with `decisions=True`.
         ValueError: As `DetectorErrorModel.from_circuit` raises, for a Clifford circuit with a
             detector that is random without noise.
         TypeError: If `source` is of another type.
@@ -499,7 +516,15 @@ def compile_attempts(source, stage_of_detector, *, num_stages=None, p_factor: fl
             raise TypeError("p_factor scales the noise of a circuit; pass a Circuit, or scale the model yourself")
         from ._magic_tools import scale_noise
         source = scale_noise(source, float(p_factor), 1.0)
-    mdl, backend = _model_of(source, merge)
+    decided = None
+    if decisions:
+        if not isinstance(source, Circuit):
+            raise TypeError(f"decisions=True reads the DECISION records of a Circuit, not a {type(source).__name__}")
+        from .magic import decision_model
+        decided = decision_model(source, merge=merge)
+        mdl, backend = decided.model, "magic"
+    else:
+        mdl, backend = _model_of(source, merge)
     n_det = (mdl._axes.num_detectors if backend == "magic" else int(mdl.num_detectors))
     stage, n_st = _stage_array(stage_of_detector, n_det, num_stages)
     hs = _prove(mdl, backend, stage >= 0)
@@ -515,7 +540,7 @@ def compile_attempts(source, stage_of_detector, *, num_stages=None, p_factor: fl
                         ("stage_of_detector", stage), ("num_stages", n_st), ("harmless", hs),
                         ("accept_lower_bound", _float_down(bound)), ("log10_accept_lower_bound", _log10(bound)),
                         ("_order", order), ("_order_stage", stage[order].astype(np.uint8)),
-                        ("_dtype", _sample_dtype("auto", d))):
+                        ("_dtype", _sample_dtype("auto", d)), ("decisions", decided)):
         object.__setattr__(prog, name, value)
     return prog
 
@@ -614,7 +639,7 @@ def _run(program, sampler, rows: int, min_round, n_st: int) -> UntilAccept:
         pos = 0
         while pos < n:
             k = min(_DRAW_CHUNK, n - pos)
-            det, _ = sampler.sample(k)
+            det = sampler.sample(k)[0]
             calls += 1
             st[pos:pos + k] = _classify(det, order, order_stage)
             pos += k
