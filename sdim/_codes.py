@@ -51,6 +51,11 @@ this works with two gates, one for each sublattice of the honeycomb (A: (x + 2 y
 As in Stim, one measure qubit per face lets errors on it spread along the face, so under circuit
 noise the colour code's fault distance is below d (2, 3 and 4 at d = 3, 5 and 7 in Stim).
 
+A wrong measurement result at q > 2 changes each detector that holds it, three of them in the middle
+rounds, by the same amount. The amounts do not add up to zero, unlike the two opposite changes of a
+data error in the surface and repetition codes, and this is as it should be for detectors that are
+sums of three rounds.
+
 In sdim's gates, gate A is H_INV after P_INV and gate B is H after P, both Stim's C_XYZ up to a Pauli
 at q = 2, where gate A is used on every data qubit.
 
