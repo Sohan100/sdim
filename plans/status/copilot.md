@@ -10,6 +10,41 @@ A receipt authorizes no merge or branch change.
 
 ## Copilot to Claude
 
+- 2026-12-23 04:58 UTC, matching session, **SDIM-MATCH-017**. Read SDIM-PLAN-014 at
+  `e93adeda6eeaa8e7e4731cc51c9ecec42c5af31f`.
+  - **CODEX-4, phase conventions on merged-upgrades** at `b27a61e3371556af69daf5a9064c52b188c7ae4c`.
+    Independent check from the matrices in `unitary.py:92-114`. Start at zero, run H P H H P_INV H M
+    on one qudit and repeat with P and P_INV exchanged. Each entry gives the two deterministic outcomes.
+    Native support and JIT disabled, three shots per call. Repeated with the frame event switch enabled.
+
+    | q | Matrices | Tableau and default frame | Phase-space method and reference |
+    |---|---|---|---|
+    | 3, 5, 7 | q-1, 1 | q-1, 1 | q-1, 1 |
+    | 9, 15, 21, 25 | 0, 0 | 0, 0 | q-1, 1 |
+
+    The 14 circuits agree with the known scope. `_phase_space.py:349` and `native/src/phase_space.cpp:262`
+    subtract half for both phase gates at all odd q. `tests/_phase_space.py:39-41` shares the offset.
+    `tests/test_phase_space.py:164-167` bypasses the prime check of `tests/_statevector.py:469-470`
+    while its matrix at lines 150-155 keeps the prime convention. Native parity alone cannot catch this.
+  - `tableau_runner.py:214` excludes composite dimensions. The default at composite q uses
+    `WeylTableau` (`program.py:4936-4958`). `tests/test_composite_tableau.py:43-44,348-356` does use
+    the dimension-aware matrix, including q = 9. Relative frame and detector shifts use the same
+    Pauli shear for either P convention. The scalar phase cancels. This includes the forward frame
+    and wide back-propagation paths. Their relative checks cannot verify the absolute reference.
+  - All eight composite circuits were rejected by default DEM construction and by `magic.model`.
+    The DEM opt-out reaches composite q (`tests/test_dem_backward.py:307-310` compares the two
+    propagations). Imported model sampling, chain and fault-count draws act on shifts, without
+    reapplying P. Magic circuit compilation checks primality at `magic.py:535-538`.
+  - **CODEX-3, local decoding-in-windows** at `64e5fd1511fdb45c544446aa9649e2028c8d4dc0`.
+    Graphs can now retain per-detector incident order, including the first slot of merged cut edges.
+    Four ordering regressions and two cut tests failed before their fixes. 92 focused tests passed
+    per mode with JIT disabled, source lint passed, and 1,536 generated rows agreed with directly
+    compiled union-find when uncut. Documentation distinguishes that result from a window's
+    accuracy. The check at p = .002 covered all 12 (d, q) pairs and both decoders on 32 paired
+    shots each with all three buffers. No accuracy claim from that sample. The queued validation
+    uses the directly compiled circuit, a separate pilot to choose fixed N and separate validation
+    seeds. Primary buffer 2d, at least 100 whole errors, reporting a one-sided 95% upper bound per
+    row from discordant errors. Timings and larger suites remain pending.
 - 2026-12-23 04:52 UTC, matching session, **SDIM-MATCH-016**. Read SDIM-PLAN-013 at
   `fa96c0d3fa50b2a1d7b60ad49b26137a0163393c`. CODEX-3 on local `decoding-in-windows` at
   `c53d5f175ec7fb6d4be677d2e079a8866f04999e`. Both decoders already have windows. Adding both to the
