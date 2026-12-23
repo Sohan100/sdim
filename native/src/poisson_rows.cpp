@@ -293,6 +293,7 @@ int64_t quick_count(double mean, uint64_t u) {
 namespace {
 
 namespace nb = nanobind;
+using namespace nb::literals;
 
 template <class T>
 using Array = nb::ndarray<const T, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
@@ -343,7 +344,9 @@ public:
 
     void draw(int64_t first, int64_t n, Out out, const std::string& isa_text) {
         const Isa isa = checked_isa(isa_text);
-        if (first < 0 || n < 0 || out.shape(0) != static_cast<size_t>(n * shots_ * stride_)) {
+        check_tiles(first, n);
+        const auto tile = static_cast<size_t>(shots_ * stride_);
+        if (out.shape(0) % tile != 0 || out.shape(0) / tile != static_cast<size_t>(n)) {
             throw std::invalid_argument("out must hold exactly the rows of the tiles");
         }
         uint8_t* to = out.data();
@@ -381,6 +384,10 @@ public:
         if (write < 0 || write > static_cast<int>(Write::ones)) {
             throw std::invalid_argument("write must be a way to write");
         }
+        if (to > INT64_MAX - shots_ || first > INT64_MAX - shots_ - to) {
+            throw std::invalid_argument("the stream of this seed has no such shots");
+        }
+        check_tiles(first / shots_, (first % shots_ + to + shots_ - 1) / shots_);
         const auto how = static_cast<Write>(write);
         const int64_t size = item ? item : 1, det_row = bytes(detectors) * size, obs_row = bytes(observables) * size;
         auto* det_out = static_cast<uint8_t*>(det.data());
@@ -414,6 +421,9 @@ public:
                 false, [&](const auto& p) { return draw_few_rows(p, only, begin, to - from, few.get(), isa); });
             if (drawn) {
                 put(few.get(), from, to - from);
+                if (how == Write::stream) {
+                    write_fence();
+                }
                 return;
             }
         }
@@ -450,6 +460,15 @@ public:
 
 private:
     static constexpr int64_t kFewShots = 32;
+    static constexpr int64_t kMaxPairs = int64_t{1} << 56;      // MAX_PAIRS of sdim/_poisson_plan.py
+
+    // Throws if the stream does not have the tiles first .. first + n - 1.
+    void check_tiles(int64_t first, int64_t n) const {
+        const int64_t most = kMaxPairs / std::max<int64_t>(1, n_blocks_);
+        if (first < 0 || n < 0 || first > most || n > most - first) {
+            throw std::invalid_argument("the stream of this seed has no such shots");
+        }
+    }
 
     // Makes the count tables, if the plan came without them. The caller holds the GIL.
     void need_counts() {
@@ -560,8 +579,10 @@ void bind_poisson_rows(nb::module_& m) {
         .def(nb::init<Table, Cells, Array<uint64_t>, Array<int32_t>, Array<int64_t>,
                       nb::ndarray<nb::ndim<1>, nb::c_contig, nb::device::cpu, nb::ro>, Array<int64_t>, Table,
                       Array<uint64_t>, Mean, nb::object, int64_t, int64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, int64_t>())
-        .def("draw", &EventRows::draw)
-        .def("sample", &EventRows::sample);
+        // Without noconvert an array with strides would be copied, and the rows written to the copy.
+        .def("draw", &EventRows::draw, "first"_a, "n"_a, "out"_a.noconvert(), "isa"_a)
+        .def("sample", &EventRows::sample, "first"_a, "from"_a, "to"_a, "det"_a.noconvert(), "obs"_a.noconvert(),
+             "detectors"_a, "observables"_a, "packed"_a, "write"_a, "isa"_a);
     m.def("poisson_quick_count", &quick_count);
 }
 
