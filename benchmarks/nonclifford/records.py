@@ -124,7 +124,7 @@ class SdimRecords:
         return self.sdim.Program(built)
 
     def sample(self, program, shots):
-        return np.asarray(program.sample_measurements(shots, **({"method": self.method} if self.method else {}))).reshape(shots, -1)
+        return np.asarray(program.sample_measurements(shots, dtype="auto", **({"method": self.method} if self.method else {}))).reshape(shots, -1)
 
 
 class SdimPhaseSpace(SdimRecords):
