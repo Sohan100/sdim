@@ -1541,7 +1541,7 @@ class _OperationStore:
         if not self._cover():
             return False
         self._refold()
-        seen, rows, nodes, old = self.version, self.rows, (*self.nodes,), self.odd
+        seen, rows, nodes, old = self.version, self.rows, (*self.nodes,), {**self.odd}
         count = len(rows) >> 5
         if self.closed or self.pending or self.short is not None or self.covered != count:
             return _AGAIN
