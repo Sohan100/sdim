@@ -205,6 +205,7 @@ class _Kinds:
         self.group: dict = {}
         self.known: dict = {}
         self.of_kind: list = []         # the group of each kind
+        self.can_change = False         # whether a value was read that its owner can change in place
 
     def add(self, kind: Kind | None):
         if kind is None:
@@ -234,15 +235,22 @@ class _Kinds:
     def noise(self, params: dict, two: bool):
         """(group, number) of the kind of a noise gate, or None if it never fires."""
         try:
+            self.note(params)       # also for noise that never fires, since that can change too
             return self.add(kind_of(params, two, self.q))
         except (ValueError, TypeError, KeyError) as error:
             raise _Unusual from error       # the other sampler refuses it with its own message
+
+    def note(self, params: dict) -> None:
+        if not self.can_change:
+            self.can_change = not all(value is None or type(value) in (str, int, float, bool) or isinstance(value, np.generic)
+                                      for value in params.values())
 
     def store_factor(self, head: tuple, value) -> tuple:
         return self.factor(self.params(head, value))
 
     def factor(self, params: dict) -> tuple:
         try:
+            self.note(params)
             a = int(params.get("a", params.get("scalar"))) % self.q
             return a, pow(a, -1, self.q)
         except (ValueError, TypeError, AttributeError, OverflowError) as error:
@@ -260,13 +268,14 @@ class ForwardPlan:
         widths (tuple): The numbers of detectors and observables.
         records (int): The M, M_X and RESET operations.
         n_blocks (int): The blocks of noise sources in a tile.
-        has_tables (bool): Whether some noise has a table of Paulis.
+        can_change (bool): Whether the params have a table, an array or another value that its owner can change in place.
     """
 
     def __init__(self, n: int, q: int, native, arrays, kinds: _Kinds | None, counts: list | None,
-                 of_records: bool = False):
+                 of_records: bool = False, can_change: bool = False):
         self.n, self.q, self.native, self.arrays = n, q, native, arrays
         self.of_records = of_records        # a fault reaches every later record of a check, so the sets would be long
+        self.can_change = can_change
         self._table: bool | None = None
         self._arrays = None                 # of the numba twin
         self._lock = threading.Lock()
@@ -275,7 +284,7 @@ class ForwardPlan:
             self.expected = native.prepare(self.per_word, self.fill_width, rules.MIN_EVENTS, rules.MAX_BLOCK_WORK,
                                            rules.MAX_BLOCK_EVENTS, _slow_count)
             self.shots, self.records, self.widths = native.shots(), native.records(), native.widths()
-            self.n_blocks, self.has_tables = native.block_count(), False
+            self.n_blocks = native.block_count()
             return
         total = 0
         in_group: list = [[] for _ in kinds.groups]
@@ -345,7 +354,7 @@ class ForwardPlan:
         self.choices = np.concatenate(choices) if choices else _NO_CHOICES
         self.per_word = per_word
         self.blocks, self.kinds = blocks, table
-        self.n_blocks, self.has_tables = len(blocks), any(kind[4] for kind in table)
+        self.n_blocks = len(blocks)
         self.expected = total / _ONE
         if native is not None:
             native.finish(shots, self.fill_width, per_word, blocks, table, self.cells, self.choices,
@@ -446,7 +455,7 @@ def plan_of(circuits: list, n: int, q: int, use_native: bool = True, records: bo
         return None
     native = _native_class() if use_native else None
     try:
-        kinds = _Kinds(q)
+        first = kinds = _Kinds(q)       # `first` notes the factors, also when read_plain needs no kinds
         made = None
         if native is not None and len(circuits) == 1:
             # The store itself: compile_operations would first make a dict for each call.
@@ -462,7 +471,7 @@ def plan_of(circuits: list, n: int, q: int, use_native: bool = True, records: bo
                         made = None
                     elif not (made := native(n, q)).read(store, kinds.store_row, kinds.store_factor):
                         made = None
-                        kinds = _Kinds(q)
+                        first = kinds = _Kinds(q)
         arrays = None
         if made is None:
             arrays = _read_operations(circuits, n, q, kinds, use_native)
@@ -474,13 +483,14 @@ def plan_of(circuits: list, n: int, q: int, use_native: bool = True, records: bo
     if made is not None:
         if records:
             made.take_records()
-        return ForwardPlan(n, q, made, None, kinds, None if kinds is None else made.counts(len(kinds.kinds)), records)
+        return ForwardPlan(n, q, made, None, kinds, None if kinds is None else made.counts(len(kinds.kinds)), records,
+                           first.can_change)
     if records:
         count = int(((arrays[0][::3] >= 14) & (arrays[0][::3] <= 16)).sum())
         ends, places = np.arange(count + 1, dtype=np.int64), np.arange(count, dtype=np.int64)
         arrays = (*arrays[:3], ends, places, np.ones(count, dtype=np.int64), count)
     counts = np.bincount(arrays[2][4::5], minlength=len(kinds.kinds)).tolist()
-    return ForwardPlan(n, q, None, arrays, kinds, counts, records)
+    return ForwardPlan(n, q, None, arrays, kinds, counts, records, first.can_change)
 
 
 def _fields(operations: list) -> tuple:
@@ -842,8 +852,8 @@ def _kept_plan(program, circuits: list, n: int, q: int, records: bool) -> Forwar
     """`plan_of` for a call, or the plan of the call before it if nothing can have changed since."""
     store = circuits[0].__dict__.get("operations") if len(circuits) == 1 else None
     kept = program.__dict__.get("_forward_plan")
-    # Other circuits than open stores without tables are compared with a copy of what the plan was made from. The copy takes
-    # about as long as the plan, so the first call leaves only a note that there was one.
+    # Other circuits than open stores without tables or arrays are compared with a copy of what the plan was made from. The
+    # copy takes about as long as the plan, so the first call leaves only a note that there was one.
     copied = "copy", n, q, records
     noted = kept is not None and kept[0] == copied
     plan = copy_of = None
@@ -862,7 +872,7 @@ def _kept_plan(program, circuits: list, n: int, q: int, records: bool) -> Forwar
                 program.__dict__["_forward_plan"] = key, kept[1], True
                 return kept[1]
         plan = plan_of(circuits, n, q, records=records)
-        if plan is not None and not plan.has_tables and not again and not store.closed:
+        if plan is not None and not plan.can_change and not again and not store.closed:
             program.__dict__["_forward_plan"] = key, plan, False
             return plan
     elif noted:

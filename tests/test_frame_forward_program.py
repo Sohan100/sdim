@@ -337,6 +337,66 @@ def test_the_seed_is_what_randint_draws():
         assert [_draw_seed() for _ in range(4)] == expected
 
 
+@pytest.mark.parametrize("q", (2, 3, 5, 7))
+@pytest.mark.parametrize("form", ("array", "list", "pauli_probs", "pauli_probs of N1"))
+@pytest.mark.parametrize("active", (False, True))
+@pytest.mark.parametrize("native", (True, False))
+def test_a_table_that_starts_or_stops_to_fire_is_seen(q, form, active, native):
+    if form.startswith("pauli_probs"):
+        key = (1, 0) if form.endswith("N1") else (1, 0, 1, 0)
+        table = {key: 1.0}      # the circuit keeps this dict, but not one with a 0
+        circuit = Circuit(2, q)
+        circuit.add_gate(*(("N1", 0) if len(key) == 2 else ("N2", 0, 1)), pauli_probs=table)
+
+        def turn(on):
+            table[key] = float(on)
+    else:
+        def values(on):
+            out = np.zeros(q ** 4)
+            out[-1 if on else 0] = 1.0
+            return out
+
+        table = values(active) if form == "array" else values(active).tolist()
+        circuit = Circuit(2, q)
+        circuit.add_gate("N2", 0, 1, prob_dist=table)
+
+        def turn(on):
+            table[:] = values(on) if form == "array" else values(on).tolist()
+    circuit.add_gate("M", 0)
+    circuit.add_gate("DETECTOR", expr="rec[-1]")
+    with contextlib.nullcontext() if native else _backend._without_native():
+        program = Program(circuit)
+        for on in (active, not active, active):
+            turn(on)
+            for shots in (3, 3, 300):
+                assert (program.sample_detectors(shots)[0] != 0).all() if on else not program.sample_detectors(shots)[0].any()
+
+
+@pytest.mark.parametrize("q", (3, 5))
+@pytest.mark.parametrize("native", (True, False))
+def test_a_number_in_an_array_that_changes_is_seen(q, native):
+    prob, factor = np.array(0.0), np.array(1)
+    circuit = Circuit(1, q)
+    circuit.add_gate("N1", 0, noise_channel="f", prob=0.5)
+    circuit.add_gate("MUL", 0, a=factor)
+    circuit.add_gate("M", 0)
+    circuit.add_gate("DETECTOR", expr="rec[-1]")
+    circuit.add_gate("RESET", 0)
+    circuit.add_gate("N1", 0, noise_channel="f", prob=prob)
+    circuit.add_gate("M", 0)
+    circuit.add_gate("DETECTOR", expr="rec[-1]")
+    with contextlib.nullcontext() if native else _backend._without_native():
+        program = Program(circuit)
+        for change in (lambda: None, lambda: prob.fill(1.0), lambda: factor.fill(2), lambda: prob.fill(0.0)):
+            change()
+            for _ in range(3):
+                seeded(1)
+                own = program.sample_detectors(200)[0]
+                seeded(1)
+                assert (own == Program(circuit).sample_detectors(200)[0]).all()
+                assert own[:, 1].any() == bool(prob)
+
+
 @pytest.mark.parametrize("q", (2, 3))
 def test_a_change_of_a_circuit_that_is_a_list_or_has_a_table_is_seen(q):
     """The plan is kept between calls, and made again after any change."""
