@@ -49,7 +49,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from . import _class_math
+from . import _backend, _class_math
 
 _WEIGHT_MAX = 2 ** 24 - 1     # the largest weight of the first pass
 _TIE_BITS = 16
@@ -277,6 +277,59 @@ def _decode_shot(corrections: _Corrections, events):
         return np.zeros(graph.num_observables, dtype=np.uint8), None, None
     second = corrections.find(events, _second_weights(graph, first))
     return graph.observables[second].sum(axis=0, dtype=np.int64).astype(np.uint8) & 1, first, second
+
+
+class _TwoPassMatching:
+    """
+    Both passes for many shots, exactly as `_decode_shot`.
+
+    The kernel of sdim's C++ extension solves nearly all shots. It leaves a shot with two answers of the
+    same length, and one that is too large for it, to `_decode_shot`, which also decodes everything
+    without the extension.
+    """
+
+    def __init__(self, graph: _CorrelatedGraph):
+        self.graph = graph
+        self.corrections = None
+        self.tables = None
+        self.left = 0                    # shots of the last call that the kernel left
+        self.seconds = np.zeros(5)       # of the last call: pass 1, its check, new lengths, pass 2, its check
+        native = _backend._native()
+        self.native = native if hasattr(native, "correlated_match") else None
+        if self.native is not None and graph.num_observables <= 64 and graph.num_edges < 1 << 20:
+            bits = np.uint64(1) << np.arange(graph.num_observables, dtype=np.uint64)
+            masks = (graph.observables * bits).sum(axis=1, dtype=np.uint64)
+            lowered = (graph.lowered << _TIE_BITS) + graph.tie[graph.partner]
+            self.tables = self.native.correlated_tables(
+                graph.num_detectors, graph.u, graph.v, _lengths(graph, graph.weight), masks, graph.ptr,
+                graph.partner, lowered)
+
+    def decode(self, detections: np.ndarray, *, timed: bool = False) -> np.ndarray:
+        """(shots, num_observables) uint8 predictions for a (shots, num_detectors) array of 0 and 1."""
+        return self._decode(detections, False, timed)[0]
+
+    def _decode(self, detections: np.ndarray, with_edges: bool, timed: bool = False) -> tuple:
+        """(predictions, the edges of the first pass per shot, None without a correction)."""
+        graph = self.graph
+        detections = np.ascontiguousarray(detections, dtype=np.uint8)
+        out = np.zeros((len(detections), graph.num_observables), dtype=np.uint8)
+        first: list = [None] * len(detections)
+        if self.tables is None:
+            left = np.arange(len(detections))
+        else:
+            masks, status, ptr, edges, self.seconds = self.native.correlated_match(
+                self.tables, detections, with_edges, timed)
+            for k in range(graph.num_observables):
+                out[:, k] = (masks >> np.uint64(k)) & np.uint64(1)
+            left = np.flatnonzero(status < 0)
+            if with_edges:
+                first = [edges[a:b].tolist() if s == 0 else None for a, b, s in zip(ptr, ptr[1:], status.tolist())]
+        self.left = len(left)
+        if len(left) and self.corrections is None:
+            self.corrections = _Corrections(graph)
+        for s in left.tolist():
+            out[s], first[s], _ = _decode_shot(self.corrections, np.flatnonzero(detections[s]).tolist())
+        return out, first
 
 
 class _TwoPassPyMatching:

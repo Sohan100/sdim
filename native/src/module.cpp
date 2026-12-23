@@ -1081,6 +1081,7 @@ NB_MODULE(_native, m) {
     sdim_native::bind_store_checks(m);
     sdim_native::bind_dem_edges(m);
     sdim_native::bind_graphlike_split(m);
+    sdim_native::bind_correlated_match(m);
     sdim_native::bind_frame_first(m);
     sdim_native::bind_decode_growth(m);
     sdim_native::bind_decode_match(m);

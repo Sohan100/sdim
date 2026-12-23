@@ -1,0 +1,1001 @@
+// Matching in two passes with correlated edges at q = 2 (sdim/_correlated_matching.py has the rule).
+//
+// A pass solves one linear program per shot, by the primal-dual method of J. Edmonds, "Paths, trees,
+// and flowers" (1965). Each event x has a dual y(x), each blossom a radius, and
+//     y(x) + y(z) - 2 * (radii of the blossoms that hold both) <= dist(x, z),    y(x) <= m1(x),
+// with m1(x) the distance to the boundary. The trees and blossoms are those of decode_match.cpp. The
+// distances are not from tables, because the lengths of the second pass differ from shot to shot.
+// Every event has a search of its own over the edges, which goes only as far as its dual. Two events
+// meet on an edge whose ends the two searches have reached. If the searches have read all nodes
+// closer than reach(x) and reach(z), every pair with dist(x, z) < reach(x) + reach(z) has met, at its
+// exact distance. Regions that grow around detection events and collide are due to O. Higgott and
+// C. Gidney, "Sparse Blossom" (arXiv:2303.15933).
+//
+// All of it is in int64 with doubled lengths, so that half of an even slack is an integer. An edge
+// has a length below 2^40, doubled below 2^41, and with fewer than 2^20 edges no path reaches 2^61.
+//
+// The answer of a pass must be the only one. Every correction of least length uses tight pairs only,
+// a tight way to the boundary being a pair too. An event with one tight option left takes it. The
+// groups that are left are small, and all their pairings are listed. Two answers are told apart by
+// an identity: the XOR of one 64-bit word per edge in the first pass, where the edges count, and
+// the observables in the second. A shot with two answers is left to exact integers in Python.
+
+#include <nanobind/nanobind.h>
+#include <nanobind/ndarray.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <functional>
+#include <memory>
+#include <stdexcept>
+#include <utility>
+#include <vector>
+
+#include "numpy_out.hpp"
+
+namespace nb = nanobind;
+using namespace nb::literals;
+
+namespace {
+
+constexpr int64_t kInf = int64_t(1) << 62;
+constexpr int64_t kLongest = int64_t(1) << 40;    // the lengths of the edges stay below it
+constexpr int64_t kMaxEdges = int64_t(1) << 20;
+constexpr int64_t kMaxEvents = 8192;
+constexpr int64_t kMaxSteps = 1 << 14;            // of the list of pairings of one group
+
+constexpr int32_t kNone = -1;
+constexpr int32_t kBoundary = -2;
+
+// The status of a shot.
+constexpr int64_t kSolved = 0;
+constexpr int64_t kNoCorrection = 1;     // no set of edges flips the events
+constexpr int64_t kTied = -1;            // two answers of the same length
+constexpr int64_t kTooLarge = -2;        // too many events, or too many pairings
+
+using U8In2 = nb::ndarray<const uint8_t, nb::ndim<2>, nb::c_contig, nb::device::cpu>;
+using U64In1 = nb::ndarray<const uint64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
+using I64In1 = nb::ndarray<const int64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
+
+using Item = std::pair<int64_t, int32_t>;
+constexpr std::greater<Item> kLater{};
+
+uint64_t edge_word(uint64_t e) {
+    uint64_t x = (e + 1) * 0x9E3779B97F4A7C15ULL ^ 0x2545F4914F6CDD1DULL;
+    x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ULL;
+    x = (x ^ (x >> 27)) * 0x94D049BB133111EBULL;
+    return x ^ (x >> 31);
+}
+
+struct Arc {
+    int64_t length;    // doubled
+    int32_t node;
+    int32_t edge;
+};
+
+// The way from a node to the boundary.
+struct Way {
+    int64_t dist = kInf;
+    uint64_t id = 0;
+    int32_t edge = kNone;    // its first edge
+    bool tied = false;       // ways of the same length differ in their identity
+};
+
+struct Tables {
+    int64_t n = 0, edges = 0;
+    std::vector<int32_t> u, v;             // v is n at the boundary
+    std::vector<int64_t> length;           // doubled
+    std::vector<uint64_t> word, mask;
+    std::vector<int64_t> start;            // the arcs of each node, without those to the boundary
+    std::vector<Arc> arcs;
+    std::vector<int32_t> place;            // the two arcs of each edge, or kNone
+    std::vector<int64_t> row;              // the partners of each edge
+    std::vector<Arc> partner;              // `edge` with its length when the row's edge fired
+    std::vector<Way> plain, masked;        // the ways with the identities of either pass
+};
+
+// Improves `ways` by `offer`s and carries every change on to the neighbours.
+struct Ways {
+    std::vector<Item> heap;
+
+    // Takes a way of the length `dist` from x if it is shorter than, or tied with, the known one.
+    template <class Log>
+    void offer(std::vector<Way>& ways, int32_t x, int64_t dist, uint64_t id, int32_t edge, bool tied, Log&& log) {
+        Way& w = ways[x];
+        if (dist > w.dist) return;
+        if (dist == w.dist && (w.tied || (!tied && id == w.id))) return;
+        log(x);
+        if (dist == w.dist)
+            w.tied = true;
+        else
+            w = {dist, id, edge, tied};
+        heap.push_back({dist, x});
+        std::push_heap(heap.begin(), heap.end(), kLater);
+    }
+
+    template <class Log>
+    void run(std::vector<Way>& ways, const Tables& T, const std::vector<Arc>& arcs, const std::vector<uint64_t>& id,
+             Log&& log) {
+        while (!heap.empty()) {
+            std::pop_heap(heap.begin(), heap.end(), kLater);
+            const auto [d, x] = heap.back();
+            heap.pop_back();
+            const Way w = ways[x];
+            if (w.dist != d) continue;
+            for (int64_t a = T.start[x]; a < T.start[x + 1]; ++a)
+                offer(ways, arcs[a].node, d + arcs[a].length, w.id ^ id[arcs[a].edge], arcs[a].edge, w.tied, log);
+        }
+    }
+};
+
+Tables* make_tables(int64_t n, I64In1 u, I64In1 v, I64In1 length, U64In1 mask, I64In1 row, I64In1 partner,
+                    I64In1 lowered) {
+    const int64_t m = static_cast<int64_t>(u.shape(0));
+    const int64_t entries = static_cast<int64_t>(partner.shape(0));
+    if (n < 0 || n >= (int64_t(1) << 30) || m >= kMaxEdges || static_cast<int64_t>(v.shape(0)) != m ||
+        static_cast<int64_t>(length.shape(0)) != m || static_cast<int64_t>(mask.shape(0)) != m ||
+        static_cast<int64_t>(row.shape(0)) != m + 1 || static_cast<int64_t>(lowered.shape(0)) != entries ||
+        row.data()[0] != 0 || row.data()[m] != entries)
+        throw std::invalid_argument("correlated_tables: arrays of the wrong shape");
+    auto good = [](int64_t x) { return x > 0 && x < kLongest; };
+    for (int64_t e = 0; e < m; ++e)
+        if (u.data()[e] < 0 || u.data()[e] >= v.data()[e] || v.data()[e] > n || !good(length.data()[e]) ||
+            row.data()[e + 1] < row.data()[e])
+            throw std::invalid_argument("correlated_tables: an edge out of range");
+    for (int64_t k = 0; k < entries; ++k)
+        if (partner.data()[k] < 0 || partner.data()[k] >= m || !good(lowered.data()[k]))
+            throw std::invalid_argument("correlated_tables: a partner out of range");
+
+    auto out = std::make_unique<Tables>();
+    Tables& T = *out;
+    T.n = n;
+    T.edges = m;
+    T.start.assign(static_cast<std::size_t>(n) + 1, 0);
+    for (int64_t e = 0; e < m; ++e) {
+        T.u.push_back(static_cast<int32_t>(u.data()[e]));
+        T.v.push_back(static_cast<int32_t>(v.data()[e]));
+        T.length.push_back(2 * length.data()[e]);
+        T.word.push_back(edge_word(static_cast<uint64_t>(e)));
+        T.mask.push_back(mask.data()[e]);
+        if (T.v[e] == n) continue;
+        ++T.start[T.u[e] + 1];
+        ++T.start[T.v[e] + 1];
+    }
+    for (int64_t x = 0; x < n; ++x) T.start[x + 1] += T.start[x];
+    T.arcs.resize(static_cast<std::size_t>(T.start[n]));
+    T.place.assign(static_cast<std::size_t>(2 * m), kNone);
+    std::vector<int64_t> at(T.start.begin(), T.start.end() - 1);
+    for (int64_t e = 0; e < m; ++e) {
+        if (T.v[e] == n) continue;
+        const int32_t edge = static_cast<int32_t>(e);
+        T.place[2 * e] = static_cast<int32_t>(at[T.u[e]]);
+        T.arcs[at[T.u[e]]++] = {T.length[e], T.v[e], edge};
+        T.place[2 * e + 1] = static_cast<int32_t>(at[T.v[e]]);
+        T.arcs[at[T.v[e]]++] = {T.length[e], T.u[e], edge};
+    }
+    T.row.assign(row.data(), row.data() + m + 1);
+    for (int64_t k = 0; k < entries; ++k)
+        T.partner.push_back({2 * lowered.data()[k], 0, static_cast<int32_t>(partner.data()[k])});
+    Ways ways;
+    auto no_log = [](int32_t) {};
+    for (int pass = 0; pass < 2; ++pass) {
+        std::vector<Way>& to = pass == 0 ? T.plain : T.masked;
+        const std::vector<uint64_t>& id = pass == 0 ? T.word : T.mask;
+        to.assign(static_cast<std::size_t>(n), Way{});
+        for (int64_t e = 0; e < m; ++e)
+            if (T.v[e] == n) ways.offer(to, T.u[e], T.length[e], id[e], static_cast<int32_t>(e), false, no_log);
+        ways.run(to, T, T.arcs, id, no_log);
+    }
+    return out.release();
+}
+
+// One pass over one set of events.
+class Pass {
+  public:
+    explicit Pass(const Tables& tables) : T(tables), head_(static_cast<std::size_t>(tables.n), kNone) {}
+
+    struct Choice {
+        int32_t from, to;     // events, or kBoundary
+        int32_t link;         // or kNone
+    };
+    std::vector<Choice> chosen;    // the answer
+    uint64_t id = 0;               // its identity
+    int64_t steps = 0;             // of the last lists of pairings
+
+    // Grows the duals until every event has a partner.
+    int64_t match(int32_t k, const int32_t* ev, const std::vector<Arc>& arcs, const std::vector<Way>& ways,
+                  const std::vector<uint64_t>& ids) {
+        k_ = k;
+        ev_ = ev;
+        arcs_ = arcs.data();
+        ids_ = ids.data();
+        ways_ = ways.data();
+        const bool found = start() && [&] {
+            for (int32_t i = 0; i < k_; ++i)
+                if (mate_[i].to == kNone && !search(i)) return false;
+            return true;
+        }();
+        return found ? kSolved : kNoCorrection;
+    }
+
+    // Finds the answer among the tight pairs and whether it is the only one.
+    int64_t choose() {
+        // A pair at the distance y + y may be tight and not have met.
+        for (int32_t i = 0; i < k_; ++i)
+            while (vertices_[i].reach <= vertices_[i].y) read(i);
+        chosen.clear();
+        id = 0;
+        steps = 0;
+        option_.clear();
+        hold();
+        first_.assign(static_cast<std::size_t>(k_) + 1, 0);
+        count_.assign(static_cast<std::size_t>(k_), 0);
+        for (int32_t i = 0; i < k_; ++i) {
+            first_[i] = static_cast<int32_t>(option_.size());
+            const Vertex& v = vertices_[i];
+            if (v.y == v.m1) option_.push_back({i, kBoundary, kNone});
+            for (int32_t e = v.links; e >= 0; e = links_[e].next) {
+                const int32_t j = links_[e].j;
+                const int64_t over = v.y + vertices_[j].y - links_[e].dist;
+                if (over == 0 || (over > 0 && over == shared(i, j))) option_.push_back({i, j, e});
+            }
+            count_[i] = static_cast<int32_t>(option_.size()) - first_[i];
+        }
+        first_[k_] = static_cast<int32_t>(option_.size());
+        taken_.assign(static_cast<std::size_t>(k_), 0);
+        stack_.clear();
+        for (int32_t i = 0; i < k_; ++i)
+            if (count_[i] == 1) stack_.push_back(i);
+        while (!stack_.empty()) {
+            const int32_t i = stack_.back();
+            stack_.pop_back();
+            if (taken_[i]) continue;
+            for (int32_t o = first_[i]; o < first_[i + 1]; ++o) {
+                const Choice c = option_[o];
+                if (c.to >= 0 && taken_[c.to]) continue;
+                if (tied(c)) return kTied;
+                chosen.push_back(c);
+                id ^= identity(c);
+                taken_[i] = 1;
+                if (c.to < 0) break;
+                taken_[c.to] = 1;
+                for (int32_t p = first_[c.to]; p < first_[c.to + 1]; ++p) {
+                    const int32_t j = option_[p].to;
+                    if (j >= 0 && !taken_[j] && --count_[j] == 1) stack_.push_back(j);
+                }
+                break;
+            }
+        }
+        for (int32_t i = 0; i < k_; ++i) {
+            if (taken_[i]) continue;
+            // The events that are joined to i, in increasing order.
+            group_.assign(1, i);
+            taken_[i] = 2;
+            for (std::size_t at = 0; at < group_.size(); ++at)
+                for (int32_t o = first_[group_[at]]; o < first_[group_[at] + 1]; ++o) {
+                    const int32_t j = option_[o].to;
+                    if (j < 0 || taken_[j]) continue;
+                    taken_[j] = 2;
+                    group_.push_back(j);
+                }
+            std::sort(group_.begin(), group_.end());
+            for (int32_t j : group_) taken_[j] = 0;
+            best_ = kInf;
+            best_tied_ = false;
+            left_ = kMaxSteps;
+            trial_.clear();
+            list(0, 0, 0, false);
+            steps += kMaxSteps - std::max<int64_t>(left_, 0);
+            if (left_ < 0) return kTooLarge;
+            if (best_tied_ || best_ == kInf) return kTied;
+            chosen.insert(chosen.end(), best_choice_.begin(), best_choice_.end());
+            id ^= best_id_;
+            for (int32_t j : group_) taken_[j] = 1;
+        }
+        return kSolved;
+    }
+
+    // The edges of the answer, for the first pass.
+    void edges(std::vector<int32_t>& out) const {
+        out.clear();
+        auto back = [&](int32_t r) {
+            for (; reached_[r].from >= 0; r = reached_[r].from) out.push_back(reached_[r].edge);
+        };
+        for (const Choice& c : chosen) {
+            if (c.to >= 0) {
+                back(links_[c.link].near);
+                back(links_[c.link].far);
+                out.push_back(links_[c.link].edge);
+                continue;
+            }
+            int32_t x = ev_[c.from];
+            while (x != T.n) {
+                const int32_t e = ways_[x].edge;
+                out.push_back(e);
+                x = T.u[e] == x ? T.v[e] : T.u[e];
+            }
+        }
+    }
+
+    void clear() {
+        for (const Reached& r : reached_) head_[r.node] = kNone;
+        reached_.clear();
+    }
+
+  private:
+    static constexpr int8_t kFree = 0, kOuter = 1, kInner = 2, kInside = 3;
+
+    // A node that the search of an event has seen.
+    struct Reached {
+        int64_t dist;
+        uint64_t id;
+        int32_t event, node;
+        int32_t next;       // the next search that has seen the node
+        int32_t from;       // the node before, or kNone
+        int32_t edge;       // the edge from there
+        bool done, tied;
+    };
+    struct Link {
+        int64_t dist;
+        uint64_t id;
+        int32_t j, next;
+        int32_t near, far, edge;    // where the two searches met
+        int32_t twin;               // the link of the other event
+        bool tied;
+    };
+    struct Vertex {
+        int64_t y, m1;
+        int64_t reach;      // the search has read all nodes closer than this
+        int64_t best;       // the distance of the nearest event met so far
+        int32_t links, top;
+    };
+    struct Edge {
+        int32_t from, to;
+    };
+    struct Blossom {
+        int32_t child, children;    // its part of child_ and ring_
+        int32_t begin, end;         // its part of held_
+        int64_t radius;
+    };
+
+    const Tables& T;
+    const Arc* arcs_ = nullptr;
+    const uint64_t* ids_ = nullptr;
+    const Way* ways_ = nullptr;
+    int32_t k_ = 0;
+    const int32_t* ev_ = nullptr;
+    std::vector<int32_t> head_;
+    std::vector<Reached> reached_;
+    std::vector<std::vector<Item>> heaps_;
+    std::vector<Vertex> vertices_;
+    std::vector<Link> links_;
+    std::vector<Edge> mate_, up_;
+    std::vector<int8_t> state_;
+    std::vector<int32_t> mark_;
+    int32_t walk_ = 0;
+    std::vector<Blossom> blossoms_;
+    std::vector<int32_t> child_, held_, tree_, path_;
+    std::vector<Edge> ring_;    // the edge from each child of a blossom to the next one
+    std::vector<Choice> option_, trial_, best_choice_;
+    std::vector<int32_t> first_, count_, stack_, group_, inside_;
+    std::vector<uint8_t> taken_;
+    int64_t best_ = 0, left_ = 0;
+    uint64_t best_id_ = 0;
+    bool best_tied_ = false;
+
+    // The blossom right around each event and blossom, or kNone.
+    void hold() {
+        inside_.assign(static_cast<std::size_t>(k_) + blossoms_.size(), kNone);
+        // A blossom is made after its children, and one that was expanded is around nothing.
+        for (int32_t i = 0; i < k_; ++i) {
+            const int32_t top = vertices_[i].top;
+            if (top < k_ || inside_[top] != kNone) continue;
+            inside_[top] = top;    // seen
+            stack_.assign(1, top);
+            while (!stack_.empty()) {
+                const int32_t b = stack_.back();
+                stack_.pop_back();
+                const Blossom& B = blossoms_[b - k_];
+                for (int32_t q = 0; q < B.children; ++q) {
+                    const int32_t c = child_[B.child + q];
+                    inside_[c] = b;
+                    if (c >= k_) stack_.push_back(c);
+                }
+            }
+        }
+        for (int32_t b = k_; b < static_cast<int32_t>(inside_.size()); ++b)
+            if (inside_[b] == b) inside_[b] = kNone;
+    }
+
+    // Twice the radii of the blossoms that hold both events.
+    int64_t shared(int32_t i, int32_t j) const {
+        if (vertices_[i].top != vertices_[j].top) return 0;
+        int64_t sum = 0;
+        for (int32_t b = inside_[i]; b != kNone; b = inside_[b])
+            for (int32_t c = inside_[j]; c != kNone; c = inside_[c])
+                if (b == c) sum += 2 * blossoms_[b - k_].radius;
+        return sum;
+    }
+
+    bool tied(const Choice& c) const { return c.to < 0 ? ways_[ev_[c.from]].tied : links_[c.link].tied; }
+    uint64_t identity(const Choice& c) const { return c.to < 0 ? ways_[ev_[c.from]].id : links_[c.link].id; }
+
+    // All pairings of the group from its member `at` on.
+    void list(std::size_t at, int64_t total, uint64_t id, bool tie) {
+        if (--left_ < 0) return;
+        while (at < group_.size() && taken_[group_[at]]) ++at;
+        if (at == group_.size()) {
+            if (total < best_) {
+                best_ = total;
+                best_id_ = id;
+                best_tied_ = tie;
+                best_choice_ = trial_;
+            } else if (total == best_ && (tie || id != best_id_)) {
+                best_tied_ = true;
+            }
+            return;
+        }
+        const int32_t i = group_[at];
+        taken_[i] = 1;
+        for (int32_t o = first_[i]; o < first_[i + 1]; ++o) {
+            const Choice c = option_[o];
+            if (c.to >= 0 && taken_[c.to]) continue;
+            if (c.to >= 0) taken_[c.to] = 1;
+            trial_.push_back(c);
+            list(at + 1, total + (c.to < 0 ? vertices_[i].m1 : links_[c.link].dist), id ^ identity(c), tie || tied(c));
+            trial_.pop_back();
+            if (c.to >= 0) taken_[c.to] = 0;
+        }
+        taken_[i] = 0;
+    }
+
+    void see(int32_t i, int32_t node, int64_t dist, uint64_t id, int32_t from, int32_t edge, bool tied) {
+        const int32_t r = static_cast<int32_t>(reached_.size());
+        reached_.push_back({dist, id, i, node, head_[node], from, edge, false, tied});
+        head_[node] = r;
+        heaps_[i].push_back({dist, r});
+        std::push_heap(heaps_[i].begin(), heaps_[i].end(), kLater);
+    }
+
+    void meet(int32_t i, int32_t r, int32_t s, const Arc& arc) {
+        const Reached& a = reached_[r];
+        const Reached& b = reached_[s];
+        const int64_t dist = a.dist + arc.length + b.dist;
+        const uint64_t id = a.id ^ ids_[arc.edge] ^ b.id;
+        const bool tie = a.tied || b.tied;
+        const int32_t j = b.event;
+        int32_t e = vertices_[i].links;
+        while (e >= 0 && links_[e].j != j) e = links_[e].next;
+        if (e < 0) {
+            e = static_cast<int32_t>(links_.size());
+            links_.push_back({dist, id, j, vertices_[i].links, r, s, arc.edge, e + 1, tie});
+            links_.push_back({dist, id, i, vertices_[j].links, s, r, arc.edge, e, tie});
+            vertices_[i].links = e;
+            vertices_[j].links = e + 1;
+        } else {
+            Link& l = links_[e];
+            if (dist > l.dist) return;
+            Link& t = links_[l.twin];
+            if (dist == l.dist) {
+                l.tied = t.tied = l.tied || tie || id != l.id;
+                return;
+            }
+            l.dist = t.dist = dist;
+            l.id = t.id = id;
+            l.tied = t.tied = tie;
+            l.near = t.far = r;
+            l.far = t.near = s;
+            l.edge = t.edge = arc.edge;
+        }
+        vertices_[i].best = std::min(vertices_[i].best, dist);
+        vertices_[j].best = std::min(vertices_[j].best, dist);
+    }
+
+    // Reads the nodes at the next distance of the search of event i, if there are any.
+    void read(int32_t i) {
+        std::vector<Item>& heap = heaps_[i];
+        const int64_t d = vertices_[i].reach;
+        while (!heap.empty()) {
+            const auto [dist, r] = heap.front();
+            const bool stale = reached_[r].done || reached_[r].dist != dist;
+            if (!stale && dist > d) break;
+            std::pop_heap(heap.begin(), heap.end(), kLater);
+            heap.pop_back();
+            if (stale) continue;
+            reached_[r].done = true;
+            const int32_t x = reached_[r].node;
+            const uint64_t id = reached_[r].id;
+            const bool tied = reached_[r].tied;
+            for (int64_t a = T.start[x]; a < T.start[x + 1]; ++a) {
+                const Arc& arc = arcs_[a];
+                int32_t mine = kNone;
+                for (int32_t s = head_[arc.node]; s >= 0; s = reached_[s].next) {
+                    if (reached_[s].event == i)
+                        mine = s;
+                    else if (reached_[s].done)
+                        meet(i, r, s, arc);
+                }
+                const int64_t to = dist + arc.length;
+                const uint64_t to_id = id ^ ids_[arc.edge];
+                if (mine < 0) {
+                    see(i, arc.node, to, to_id, r, arc.edge, tied);
+                    continue;
+                }
+                Reached& m = reached_[mine];
+                if (to > m.dist) continue;
+                if (to == m.dist) {
+                    // The node is read after all nodes before it, since every length is positive.
+                    m.tied = m.tied || tied || to_id != m.id;
+                    continue;
+                }
+                m.dist = to;
+                m.id = to_id;
+                m.from = r;
+                m.edge = arc.edge;
+                m.tied = tied;
+                heap.push_back({to, mine});
+                std::push_heap(heap.begin(), heap.end(), kLater);
+            }
+        }
+        vertices_[i].reach = heap.empty() ? kInf : heap.front().first;
+    }
+
+    // Gives each event half the distance to its nearest one, raises the free ones as far as their
+    // links allow, and matches along the tight links. False if an event can reach nothing.
+    bool start() {
+        const std::size_t k = static_cast<std::size_t>(k_);
+        mate_.assign(k, {kNone, kNone});
+        up_.assign(k, {kNone, kNone});
+        state_.assign(k, kFree);
+        mark_.assign(k, 0);
+        walk_ = 0;
+        blossoms_.clear();
+        child_.clear();
+        held_.clear();
+        ring_.clear();
+        links_.clear();
+        vertices_.resize(k);
+        if (heaps_.size() < k) heaps_.resize(k);
+        for (int32_t i = 0; i < k_; ++i) {
+            vertices_[i] = {0, ways_[ev_[i]].dist, 0, kInf, kNone, i};
+            heaps_[i].clear();
+            see(i, ev_[i], 0, 0, kNone, kNone, false);
+        }
+        int64_t least = kInf;
+        for (int32_t i = 0; i < k_; ++i) {
+            read(i);
+            least = std::min(least, vertices_[i].reach);
+        }
+        // All searches grow together, so that two events meet halfway.
+        auto goal = [&](const Vertex& v) { return std::min(v.m1, v.best >> 1); };
+        stack_.resize(k);
+        for (int32_t i = 0; i < k_; ++i) stack_[i] = i;
+        for (int64_t radius = least; !stack_.empty(); radius = std::min(radius + (radius >> 1) + 1, kInf)) {
+            std::size_t kept = 0;
+            for (int32_t i : stack_) {
+                const Vertex& v = vertices_[i];
+                while (v.reach < std::min(goal(v), radius)) read(i);
+                if (v.reach < goal(v)) stack_[kept++] = i;
+            }
+            stack_.resize(kept);
+        }
+        for (int32_t i = 0; i < k_; ++i) vertices_[i].y = std::min(goal(vertices_[i]), vertices_[i].reach);
+        for (int32_t i = 0; i < k_; ++i) {
+            Vertex& v = vertices_[i];
+            if (mate_[i].to != kNone) continue;
+            int64_t top = std::min(v.m1, v.reach);
+            int32_t by = kNone;
+            for (int32_t e = v.links; e >= 0; e = links_[e].next) {
+                const Link& l = links_[e];
+                const int64_t room = l.dist - vertices_[l.j].y;
+                if (room < top || (room == top && mate_[l.j].to == kNone)) {
+                    top = room;
+                    by = l.j;
+                }
+            }
+            if (top >= kInf / 2) return false;
+            v.y = top;
+            if (by != kNone && mate_[by].to == kNone) {
+                mate_[i] = {i, by};
+                mate_[by] = {by, i};
+            } else if (top == v.m1) {
+                mate_[i] = {i, kBoundary};
+            }
+        }
+        return true;
+    }
+
+    template <class F>
+    void each_event(int32_t b, F&& f) {
+        if (b < k_) {
+            f(b);
+            return;
+        }
+        const Blossom& B = blossoms_[b - k_];
+        for (int32_t q = B.begin; q < B.end; ++q) f(held_[q]);
+    }
+
+    void enter(int32_t b, int8_t state) {
+        state_[b] = state;
+        tree_.push_back(b);
+    }
+
+    // Grows the tree of the unmatched event (or blossom) that holds `event`. False if nothing stops it.
+    bool search(int32_t event) {
+        tree_.clear();
+        enter(vertices_[event].top, kOuter);
+        while (true) {
+            int64_t least = kInf;
+            Edge at{kNone, kNone};
+            for (std::size_t t = 0; t < tree_.size() && least > 0; ++t) {
+                const int32_t b = tree_[t];
+                if (state_[b] == kInner) {
+                    if (b >= k_ && blossoms_[b - k_].radius < least) {
+                        least = blossoms_[b - k_].radius;
+                        at = {b, kNone};
+                    }
+                    continue;
+                }
+                if (state_[b] != kOuter) continue;
+                each_event(b, [&](int32_t i) {
+                    const Vertex& v = vertices_[i];
+                    if (v.m1 - v.y < least) {
+                        least = v.m1 - v.y;
+                        at = {i, kBoundary};
+                    }
+                    while (true) {
+                        for (int32_t e = v.links; e >= 0; e = links_[e].next) {
+                            const Link& l = links_[e];
+                            const Vertex& w = vertices_[l.j];
+                            int64_t slack = l.dist - v.y - w.y;
+                            if (slack >> 1 >= least) continue;
+                            const int32_t c = w.top;
+                            if (c == b || state_[c] == kInner) continue;
+                            if (state_[c] == kOuter) slack >>= 1;
+                            if (slack < least) {
+                                least = slack;
+                                at = {i, l.j};
+                            }
+                        }
+                        // A pair that has not met has at least the slack reach - y.
+                        if (v.reach - v.y >= least || v.reach == kInf) break;
+                        read(i);
+                    }
+                });
+            }
+            if (least >= kInf / 2) return false;
+            if (least > 0) raise(least);
+            if (at.to == kNone) {
+                expand(at.from);
+                continue;
+            }
+            if (at.to == kBoundary) {
+                augment(at);
+                break;
+            }
+            const int32_t c = vertices_[at.to].top;
+            if (state_[c] == kOuter) {
+                contract(at);
+                continue;
+            }
+            if (mate_[c].to < 0) {
+                mate_[c] = {at.to, at.from};
+                augment(at);
+                break;
+            }
+            up_[c] = {at.to, at.from};
+            enter(c, kInner);
+            enter(vertices_[mate_[c].to].top, kOuter);
+        }
+        for (int32_t b : tree_)
+            if (state_[b] != kInside) state_[b] = kFree;
+        return true;
+    }
+
+    void raise(int64_t by) {
+        for (int32_t b : tree_) {
+            const int8_t s = state_[b];
+            if (s != kOuter && s != kInner) continue;
+            const int64_t step = s == kOuter ? by : -by;
+            each_event(b, [&](int32_t i) { vertices_[i].y += step; });
+            if (b >= k_) blossoms_[b - k_].radius += step;
+        }
+    }
+
+    // Matches `at.from` to `at.to` and passes the partners on up to the root.
+    void augment(Edge at) {
+        while (true) {
+            const int32_t b = vertices_[at.from].top;
+            const Edge old = mate_[b];
+            mate_[b] = at;
+            if (old.to < 0) return;
+            const int32_t t = vertices_[old.to].top;
+            mate_[t] = up_[t];
+            at = {up_[t].to, up_[t].from};
+        }
+    }
+
+    // The outer blossom above the outer one b, or kNone at the root.
+    int32_t above(int32_t b) const {
+        if (mate_[b].to < 0) return kNone;
+        return vertices_[up_[vertices_[mate_[b].to].top].to].top;
+    }
+
+    // The odd cycle that the edge `at` closes between two outer ones becomes a blossom.
+    void contract(Edge at) {
+        const int32_t left = vertices_[at.from].top;
+        const int32_t right = vertices_[at.to].top;
+        ++walk_;
+        for (int32_t a = left; a != kNone; a = above(a)) mark_[a] = walk_;
+        int32_t base = right;
+        while (mark_[base] != walk_) base = above(base);
+
+        Blossom B;
+        B.child = static_cast<int32_t>(child_.size());
+        B.begin = static_cast<int32_t>(held_.size());
+        B.radius = 0;
+        // From the base down to `left`, over the edge, and from `right` back up.
+        path_.clear();
+        for (int32_t a = left; a != base; a = above(a)) path_.push_back(a);
+        child_.push_back(base);
+        for (std::size_t q = path_.size(); q-- > 0;) {
+            const int32_t a = path_[q];
+            const int32_t t = vertices_[mate_[a].to].top;
+            ring_.push_back({up_[t].to, up_[t].from});
+            child_.push_back(t);
+            ring_.push_back({mate_[a].to, mate_[a].from});
+            child_.push_back(a);
+        }
+        ring_.push_back(at);
+        for (int32_t a = right; a != base; a = above(a)) {
+            const int32_t t = vertices_[mate_[a].to].top;
+            child_.push_back(a);
+            ring_.push_back(mate_[a]);
+            child_.push_back(t);
+            ring_.push_back(up_[t]);
+        }
+        B.children = static_cast<int32_t>(child_.size()) - B.child;
+        const int32_t id = k_ + static_cast<int32_t>(blossoms_.size());
+        for (int32_t q = 0; q < B.children; ++q) {
+            const int32_t c = child_[B.child + q];
+            state_[c] = kInside;
+            if (c < k_) {
+                held_.push_back(c);
+            } else {
+                const Blossom& C = blossoms_[c - k_];
+                for (int32_t h = C.begin; h < C.end; ++h) {
+                    const int32_t i = held_[h];
+                    held_.push_back(i);
+                }
+            }
+        }
+        B.end = static_cast<int32_t>(held_.size());
+        for (int32_t h = B.begin; h < B.end; ++h) vertices_[held_[h]].top = id;
+        blossoms_.push_back(B);
+        mate_.push_back(mate_[base]);
+        up_.push_back({kNone, kNone});
+        state_.push_back(kFree);
+        mark_.push_back(0);
+        enter(id, kOuter);
+    }
+
+    // Puts the children of the inner blossom b, whose radius is 0, back in its place.
+    void expand(int32_t b) {
+        const Blossom B = blossoms_[b - k_];
+        const int32_t* child = child_.data() + B.child;
+        const Edge* ring = ring_.data() + B.child;
+        const int32_t m = B.children;
+        state_[b] = kInside;
+        for (int32_t q = 0; q < m; ++q) {
+            const int32_t c = child[q];
+            state_[c] = kFree;
+            each_event(c, [&](int32_t i) { vertices_[i].top = c; });
+        }
+        const int32_t base = vertices_[mate_[b].from].top;
+        const int32_t entry = vertices_[up_[b].from].top;
+        int32_t ib = 0, ie = 0;
+        for (int32_t q = 0; q < m; ++q) {
+            if (child[q] == base) ib = q;
+            if (child[q] == entry) ie = q;
+        }
+        // The matching inside: the base takes the partner of the blossom, the others pair up.
+        mate_[base] = mate_[b];
+        for (int32_t s = 1; s < m; s += 2) {
+            const int32_t q = (ib + s) % m;
+            const Edge e = ring[q];
+            mate_[child[q]] = e;
+            mate_[child[(q + 1) % m]] = {e.to, e.from};
+        }
+        // The even way from the entry to the base stays in the tree.
+        const bool forward = ((ib - ie + m) % m) % 2 == 0;
+        const int32_t step = forward ? 1 : m - 1;
+        Edge up = up_[b];
+        for (int32_t q = ie;;) {
+            up_[child[q]] = up;
+            enter(child[q], kInner);
+            if (q == ib) break;
+            q = (q + step) % m;
+            enter(child[q], kOuter);
+            const int32_t next = (q + step) % m;
+            up = forward ? Edge{ring[q].to, ring[q].from} : ring[next];
+            q = next;
+        }
+    }
+};
+
+double seconds() {
+    return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+// Both passes for one shot after another.
+class Decoder {
+  public:
+    explicit Decoder(const Tables& tables)
+        : T(tables), pass_(tables), arcs_(tables.arcs), length_(tables.length), ways_(tables.masked),
+          logged_(static_cast<std::size_t>(tables.n), 0) {}
+
+    std::vector<int32_t> fired;          // the edges of the first pass
+    double spent[5] = {0, 0, 0, 0, 0};    // seconds: pass 1, its check, the changed lengths, pass 2, its check
+
+    int64_t decode(int32_t k, const int32_t* ev, uint64_t& mask, bool timed) {
+        double t = timed ? seconds() : 0;
+        auto lap = [&](int part) {
+            if (!timed) return;
+            const double now = seconds();
+            spent[part] += now - t;
+            t = now;
+        };
+        mask = 0;
+        fired.clear();
+        if (k == 0) return kSolved;
+        int64_t status = pass_.match(k, ev, T.arcs, T.plain, T.word);
+        lap(0);
+        if (status == kSolved) {
+            status = pass_.choose();
+            if (status == kSolved) pass_.edges(fired);
+        }
+        pass_.clear();
+        lap(1);
+        if (status != kSolved) return status;
+        lower();
+        lap(2);
+        if (changed_.empty()) {
+            for (int32_t e : fired) mask ^= T.mask[e];
+            return kSolved;
+        }
+        status = pass_.match(k, ev, arcs_, ways_, T.mask);
+        lap(3);
+        if (status == kSolved) status = pass_.choose();
+        mask = pass_.id;
+        pass_.clear();
+        lap(4);
+        restore();
+        lap(2);
+        return status;
+    }
+
+  private:
+    const Tables& T;
+    Pass pass_;
+    std::vector<Arc> arcs_;
+    std::vector<int64_t> length_;
+    std::vector<Way> ways_;
+    std::vector<int32_t> changed_;
+    std::vector<uint8_t> logged_;
+    std::vector<int32_t> log_;
+    Ways repair_;
+
+    void set(int32_t e, int64_t length) {
+        length_[e] = length;
+        for (int32_t p : {T.place[2 * e], T.place[2 * e + 1]})
+            if (p >= 0) arcs_[p].length = length;
+    }
+
+    // The lengths of the second pass, and the ways to the boundary that they shorten.
+    void lower() {
+        changed_.clear();
+        for (int32_t f : fired)
+            for (int64_t q = T.row[f]; q < T.row[f + 1]; ++q) {
+                const Arc& p = T.partner[q];
+                if (p.length >= length_[p.edge]) continue;
+                if (length_[p.edge] == T.length[p.edge]) changed_.push_back(p.edge);
+                set(p.edge, p.length);
+            }
+        auto log = [&](int32_t x) {
+            if (logged_[x]) return;
+            logged_[x] = 1;
+            log_.push_back(x);
+        };
+        for (int32_t e : changed_) {
+            const int32_t u = T.u[e], v = T.v[e];
+            if (v == T.n) {
+                repair_.offer(ways_, u, length_[e], T.mask[e], e, false, log);
+                continue;
+            }
+            const Way a = ways_[u], b = ways_[v];
+            repair_.offer(ways_, u, b.dist + length_[e], b.id ^ T.mask[e], e, b.tied, log);
+            repair_.offer(ways_, v, a.dist + length_[e], a.id ^ T.mask[e], e, a.tied, log);
+        }
+        repair_.run(ways_, T, arcs_, T.mask, log);
+    }
+
+    void restore() {
+        for (int32_t e : changed_) set(e, T.length[e]);
+        for (int32_t x : log_) {
+            ways_[x] = T.masked[x];
+            logged_[x] = 0;
+        }
+        log_.clear();
+    }
+};
+
+// Decodes the rows of `detections` (bytes, 0 or not). Returns (observables as one word per shot,
+// status per shot, start of each shot's edges, edges of the first pass, seconds per part). The edges are left
+// out without `with_edges`, and the seconds are 0 without `timed`.
+nb::tuple decode(const Tables& tables, U8In2 detections, bool with_edges, bool timed) {
+    const int64_t shots = static_cast<int64_t>(detections.shape(0));
+    const int64_t n = tables.n;
+    if (static_cast<int64_t>(detections.shape(1)) != n)
+        throw std::invalid_argument("correlated_match: detections of the wrong shape");
+    std::vector<uint64_t> masks(static_cast<std::size_t>(shots));
+    std::vector<int64_t> status(static_cast<std::size_t>(shots)), ptr{0}, edges;
+    std::vector<double> spent;
+    {
+        nb::gil_scoped_release release;
+        Decoder decoder(tables);
+        std::vector<int32_t> ev;
+        for (int64_t s = 0; s < shots; ++s) {
+            const uint8_t* row = detections.data() + s * n;
+            ev.clear();
+            int64_t x = 0;
+            auto take = [&](int64_t end) {
+                for (; x < end; ++x)
+                    // A detector without an edge has neither an arc nor a way to the boundary.
+                    if (row[x] && (tables.start[x + 1] > tables.start[x] || tables.plain[x].dist < kInf))
+                        ev.push_back(static_cast<int32_t>(x));
+            };
+            while (x + 8 <= n) {
+                uint64_t word;
+                std::memcpy(&word, row + x, 8);
+                if (word)
+                    take(x + 8);
+                else
+                    x += 8;
+            }
+            take(n);
+            uint64_t mask = 0;
+            status[s] = static_cast<int64_t>(ev.size()) > kMaxEvents
+                            ? kTooLarge
+                            : decoder.decode(static_cast<int32_t>(ev.size()), ev.data(), mask, timed);
+            masks[s] = status[s] == kSolved ? mask : 0;
+            if (!with_edges) continue;
+            if (status[s] == kSolved) {
+                std::sort(decoder.fired.begin(), decoder.fired.end());
+                edges.insert(edges.end(), decoder.fired.begin(), decoder.fired.end());
+            }
+            ptr.push_back(static_cast<int64_t>(edges.size()));
+        }
+        spent.assign(decoder.spent, decoder.spent + 5);
+    }
+    return nb::make_tuple(sdim_native::numpy_array(std::move(masks)), sdim_native::numpy_array(std::move(status)),
+                          sdim_native::numpy_array(std::move(ptr)), sdim_native::numpy_array(std::move(edges)),
+                          sdim_native::numpy_array(std::move(spent)));
+}
+
+}  // namespace
+
+namespace sdim_native {
+
+void bind_correlated_match(nb::module_& m) {
+    nb::class_<Tables>(m, "CorrelatedTables");
+    m.def("correlated_tables", &make_tables, "n"_a, "u"_a.noconvert(), "v"_a.noconvert(), "length"_a.noconvert(),
+          "mask"_a.noconvert(), "row"_a.noconvert(), "partner"_a.noconvert(), "lowered"_a.noconvert(),
+          nb::rv_policy::take_ownership, "The graph of sdim/_correlated_matching.py for correlated_match.");
+    m.def("correlated_match", &decode, "tables"_a, "detections"_a.noconvert(), "with_edges"_a, "timed"_a,
+          "Both passes of sdim/_correlated_matching.py (see correlated_match.cpp).");
+}
+
+}  // namespace sdim_native

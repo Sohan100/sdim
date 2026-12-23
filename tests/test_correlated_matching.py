@@ -7,8 +7,8 @@ import numpy as np
 import pytest
 
 from sdim import _backend
-from sdim._correlated_matching import (_Corrections, _TwoPassPyMatching, _correlated_graph, _decode_shot,
-                                       _second_weights, _tie_numbers)
+from sdim._correlated_matching import (_Corrections, _TwoPassMatching, _TwoPassPyMatching, _correlated_graph,
+                                       _decode_shot, _second_weights, _tie_numbers)
 from sdim._graphlike import read_split_text, split_circuit
 
 
@@ -315,3 +315,72 @@ def test_pymatching_route_equals_the_reference_without_ties():
                     compared += 1
                     corrected += one.tolist() != two.tolist()
     assert compared > 200 and corrected > 5
+
+
+def _kernel(graph):
+    decoder = _TwoPassMatching(graph)
+    if decoder.native is None:
+        pytest.skip("sdim._native is not built")
+    assert decoder.tables is not None
+    return decoder
+
+
+def _check_kernel(graph, events):
+    """The kernel gives the reference's prediction and edges of the first pass. Returns the shots it left."""
+    decoder, corrections = _kernel(graph), _Corrections(graph)
+    predictions, first = decoder._decode(events, True)
+    assert np.array_equal(predictions, decoder.decode(events))
+    _, status, _, _, _ = decoder.native.correlated_match(decoder.tables, events, False, False)
+    for shot, prediction, edges, code in zip(events, predictions, first, status.tolist()):
+        want, one, _ = _decode_shot(corrections, np.flatnonzero(shot).tolist())
+        assert prediction.tolist() == want.tolist()
+        assert edges == one
+        assert (code == 1) == (one is None) or code < 0
+    return decoder.left
+
+
+@pytest.mark.parametrize("tie_bits", [16, 1, 0])
+def test_kernel_equals_the_reference_on_random_graphs(tie_bits):
+    """Few tie bits make many ties, which the kernel has to notice. It also leaves a shot with too many pairings."""
+    rng = random.Random(7 + tie_bits)
+    left = shots = 0
+    for _ in range(150):
+        detectors = rng.randint(1, 14)
+        graph = _correlated_graph(read_split_text(_random_text(rng, max(detectors, 2), 2, rng.randint(1, 30))))
+        graph.tie = graph.tie & ((1 << tie_bits) - 1)
+        events = np.array([[rng.random() < 0.5 for _ in range(graph.num_detectors)] for _ in range(12)], dtype=np.uint8)
+        left += _check_kernel(graph, events)
+        shots += len(events)
+    assert left < 5 if tie_bits == 16 else 5 < left < shots
+
+
+@pytest.mark.parametrize("task, distance, rounds, p", CODES + [("surface_code:rotated_memory_z", 7, 7, 0.005),
+                                                               ("repetition_code:memory", 25, 10, 0.02)])
+def test_kernel_equals_the_reference_on_codes(task, distance, rounds, p):
+    circuit, events = _generated(task, distance, rounds, p, 40)
+    assert _check_kernel(_correlated_graph(split_circuit(circuit)), events) == 0
+
+
+def test_same_answers_without_the_extension():
+    circuit, events = _generated(*CODES[0], 100)
+    graph = _correlated_graph(split_circuit(circuit))
+    with _backend._without_native():
+        decoder = _TwoPassMatching(graph)
+        assert decoder.tables is None
+        want = decoder.decode(events)
+    assert np.array_equal(_kernel(graph).decode(events), want)
+
+
+def test_kernel_refuses_wrong_arrays():
+    graph = _correlated_graph(read_split_text(PINNED))
+    decoder = _kernel(graph)
+    make = decoder.native.correlated_tables
+    masks = np.zeros(4, dtype=np.uint64)
+    good = [3, graph.u, graph.v, graph.weight, masks, graph.ptr, graph.partner, graph.lowered]
+    make(*good)
+    for k, bad in ((0, 2), (1, graph.u - 1), (2, graph.u), (3, graph.weight * 0), (3, graph.weight << 20),
+                   (4, masks[:3]), (5, graph.ptr[::-1].copy()), (6, graph.partner + 4), (7, graph.lowered * 0)):
+        with pytest.raises(ValueError):
+            make(*good[:k], bad, *good[k + 1:])
+    with pytest.raises(ValueError):
+        decoder.decode(np.zeros((2, 4), dtype=np.uint8))
