@@ -5,11 +5,13 @@ and leave every other spelling to them.
 """
 
 import random
+import subprocess
+import sys
 
 import numpy as np
 import pytest
 
-from sdim import Circuit, Program, program
+from sdim import Circuit, Program, _backend, program
 
 
 def _native():
@@ -153,3 +155,30 @@ def test_native_linear_targets_are_the_numba_kernel(q):
         native.frame_linear_targets(records, offsets, rows + num_records, coefs, consts, cols, q, got, "scalar")
     with pytest.raises(ValueError):
         native.frame_linear_targets(records, offsets, rows, coefs, consts, cols + 2, q, got[:, :2].copy(), "scalar")
+
+
+@pytest.mark.parametrize("q", [3, 65537])
+def test_a_few_samples_at_odd_q_do_not_load_numba(q):
+    """The one case that takes the native pass: in a process that has numba, _linear_targets runs."""
+    _native()
+    if _backend.native_isa() is None:
+        pytest.skip("SDIM_NO_NATIVE=1: the detector values come from numba")
+    code = f"""
+import sys
+from sdim import Circuit, Program
+
+circuit = Circuit(2, {q})
+circuit.add_gate("H", 0)
+circuit.add_gate("CNOT", 0, 1)
+circuit.add_gate("N1", 1, prob=0.5)
+circuit.add_gate("M", 0)
+circuit.add_gate("M", 1)
+for c in range(1, 301):    # one shot of many detectors goes through the pass over linear rows
+    circuit.add_gate("DETECTOR", expr=f"{{c}}*rec[-2] - {{c}}*rec[-1]")
+detectors = Program(circuit).sample_detectors(1, dtype="int64")[0]
+assert detectors.shape == (1, 300), detectors.shape
+assert (detectors == detectors[:, :1] * list(range(1, 301)) % {q}).all()
+assert "numba" not in sys.modules, "numba was loaded"
+"""
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
