@@ -576,11 +576,14 @@ def _room(q: int, width: int, blocks: int, threads: int, limit: int) -> tuple:
     A thread that shares states between shots holds up to 512 vectors of one level beyond what it keeps, and its
     arrays need up to 3 times their size while they grow.  A thread that draws one shot at a time holds the vectors
     of that shot alone.  The rows are the same.
+
+    A small state is made again about as fast as it is read from beyond the second level cache, so with up to 32
+    amplitudes a thread keeps 4 MiB, and 64 MiB with more.
     """
     amplitudes = q**width
     threads = max(1, min(threads, blocks, limit // (_BYTES * amplitudes)))
     keep = limit // threads // 24 - 1024 * amplitudes
-    return threads, max(0, min(keep, 1 << 21)), keep < 0
+    return threads, max(0, min(keep, 1 << (19 if amplitudes <= 32 else 23))), keep < 0
 
 
 class _PythonWalk:
