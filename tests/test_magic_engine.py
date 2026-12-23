@@ -3,6 +3,7 @@
 import collections
 import itertools
 import json
+import os
 import re
 import signal
 import subprocess
@@ -1057,3 +1058,57 @@ def test_threads_go_before_shared_states():
     # A shot of its own needs no room, so noise keeps the threads.
     assert engine._room(2, 23, 100, 4, 1 << 30, 0.0)[0] > engine._room(2, 23, 100, 4, 1 << 30, 1.0)[0]
     assert not engine._room(2, 12, 100, 4, 1 << 30)[2]
+
+
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
+@pytest.mark.parametrize("threads", [1, 3])
+def test_a_task_that_is_lost_without_memory_is_an_error(threads):
+    class Full(list):
+        def append(self, _):
+            raise MemoryError
+
+    main, stopped = threading.current_thread(), []
+
+    def task(i):
+        # With more threads only the others fail, so no exception reaches the calling thread.
+        if threads == 1 or threading.current_thread() is not main:
+            raise ValueError("no")
+        time.sleep(0.05)
+
+    with pytest.raises(MemoryError):
+        engine._run(task, 12, threads, lambda: stopped.append(1), Full())
+    assert stopped == [1]
+
+
+@native_only
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs fork")
+@pytest.mark.filterwarnings("ignore:.*multi-threaded.*:DeprecationWarning")
+def test_a_child_forked_during_a_call_can_draw():
+    circuit = _open_layers(2, 14, 0.05)
+    want = np.hstack(engine.StateSampler(circuit, 1).sample(20))
+    sampler, ended = engine.StateSampler(circuit, 1), []
+
+    def call():
+        try:
+            sampler.sample(1_000_000, threads=2)
+        except RuntimeError:
+            ended.append(1)
+
+    thread = threading.Thread(target=call)
+    thread.start()
+    while not sampler._lock.locked():
+        time.sleep(0.001)
+    time.sleep(0.1)
+    child = os.fork()
+    if not child:
+        status = 1
+        try:
+            signal.alarm(60)
+            status = 0 if (np.hstack(sampler.sample(20)) == want).all() else 2
+        finally:
+            os._exit(status)
+    _, status = os.waitpid(child, 0)
+    while thread.is_alive():
+        sampler._engine.stop()
+        thread.join(0.05)
+    assert status == 0 and ended == [1]
