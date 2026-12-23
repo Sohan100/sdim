@@ -1,0 +1,85 @@
+name: tests without numba's JIT
+
+# Both test suites with NUMBA_DISABLE_JIT=1, where the numba kernels run as plain Python. This
+# takes hours of runner time, so it runs once a week and by hand, never on a push.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "43 2 * * 6"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nojit-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  NUMBA_DISABLE_JIT: "1"
+  SDIM_REQUIRE_NATIVE: "1"
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2, 3, 4, 5, 6, 7]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.13"
+      - run: pip install -e . pytest==9.2.0 stim==1.16.0
+      # The slow files come first, so that the parts get one each, and every other file is dealt
+      # out after them, back and forth. A new test file needs no change here.
+      - run: |
+          python - > part.txt <<'EOF'
+          import os, pathlib
+          slow = ["event_sampler", "dem_sampler_compiled", "magic_shot_walk", "dem_sparse", "dem_fired",
+                  "frame_packed", "chain_streams", "frame_events", "xdem_shots", "frame_forward",
+                  "magic_output", "dem_postselect", "phase_space_engine", "magic_sampler", "dem_fault_count",
+                  "tomography"]
+          found = sorted(p.as_posix() for p in pathlib.Path("tests").glob("test_*.py"))
+          first = [f"tests/test_{name}.py" for name in slow]
+          files = [f for f in first if f in found] + [f for f in found if f not in first]
+          part = int(os.environ["PART"])
+          print(*(f for i, f in enumerate(files) if part in (i % 16, 15 - i % 16)))
+          EOF
+          cat part.txt
+          xargs python -m pytest -q -rs --durations=20 < part.txt
+        env:
+          PART: ${{ matrix.part }}
+
+  shepherd:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.13"
+      - run: pip install -e . && pip install -e "./shepherd[test,mwpm]"
+      # The two slowest files are in different parts.
+      - working-directory: shepherd
+        run: |
+          python - > part.txt <<'EOF'
+          import os, pathlib
+          slow = ["tests/test_union_find_kernel.py", "tests/test_pymatching_lift.py"]
+          found = sorted(p.as_posix() for p in pathlib.Path("tests").glob("test_*.py"))
+          files = [f for f in slow if f in found] + [f for f in found if f not in slow]
+          print(*files[int(os.environ["PART"])::2])
+          EOF
+          cat part.txt
+          xargs python -m pytest -q -rs --durations=20 < part.txt
+        env:
+          PART: ${{ matrix.part }}
