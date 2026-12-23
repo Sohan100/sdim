@@ -16,6 +16,6 @@ Three environment variables turn on other random streams in the samplers. They a
 
 - `SDIM_FRAME_CHAIN=1` changes the stream of the frame samplers (`Program.sample_detectors`, `iter_detectors`, `sample_measurements`, `iter_measurements` and the frame shots of `simulate`).
 - `SDIM_DEM_CHAIN=1` changes the stream of the DEM samplers (`DetectorErrorModel.sample`, `CompiledDemSampler` and `method="dem"`), and of `sdim.attempts`, `sdim.port` and the samplers of magic decisions, which draw their faults with one.
-- `SDIM_DEM_EVENTS=1` draws `DetectorErrorModel.sample` and `CompiledDemSampler` from [noise events](noise-events.md). `SDIM_DEM_CHAIN=1` goes first if both are set. A call with `return_fired` then returns other rows than the same call without it.
+- `SDIM_DEM_EVENTS=1` draws `DetectorErrorModel.sample`, `CompiledDemSampler` and `Program.sample_detectors(method="dem")` from [noise events](noise-events.md). `SDIM_DEM_CHAIN=1` goes first if both are set. A call with `return_fired` then returns other rows than the same call without it.
 
 The law of the rows is the same, but the rows for a seed differ when a switch is on. Don't compare seeded output across the two settings.

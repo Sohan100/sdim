@@ -13,6 +13,7 @@ import pytest
 import sdim
 from sdim import _backend
 from sdim import _poisson_build as build
+from sdim import _dem_event_sampler as events_module
 from sdim import dem as dem_module
 from sdim._backend import _without_native
 from sdim._dem_event_sampler import EventDemSampler
@@ -22,6 +23,7 @@ from sdim._poisson_kernel import EventStream
 from sdim._poisson_plan import DEM_STREAM
 from sdim.circuit import Circuit
 from sdim.dem import CompiledDemSampler, DetectorErrorModel, ErrorMechanism, PauliTable
+from sdim.program import Program
 
 from . import _law
 from .testdata import make_event_vectors as vectors
@@ -383,3 +385,54 @@ def test_the_switch_is_off_by_default_and_the_chain_goes_first():
     assert [out[k][0] for k in ("/", "1/", "1/1")] == ["CompiledDemSampler", "EventDemSampler", "ChainDemSampler"]
     assert out["1/1"] == out["/1"]
     assert out["/"][1] != out["1/"][1] and all(rows[1] == rows[2] for rows in out.values())
+
+
+@pytest.mark.parametrize("q", [2, 3, 65537])
+@pytest.mark.parametrize("bit_packed", [False, True])
+def test_a_program_draws_the_rows_of_the_sampler_of_its_model(q, bit_packed):
+    if bit_packed and q > 2:
+        pytest.skip("bits are for q = 2")
+    program = Program(_circuit(q))
+    model = DetectorErrorModel.from_circuit(_circuit(q))
+    kind = {"dtype": np.uint32} if q > 2 else {"bit_packed": True} if bit_packed else {}
+    for shots in (1, 700, 2500):
+        np.random.seed(shots)
+        seed = int(np.random.randint(0, 2 ** 64, dtype=np.uint64))
+        want = model.compile_sampler(seed, dtype=kind.get("dtype", np.int64)).sample(shots, bit_packed=bit_packed)
+        np.random.seed(shots)
+        _equal(program.sample_detectors(shots, method="dem", **kind), want)
+        for size in (1, 100, 256, 1000):
+            if shots // size > 700:
+                continue
+            np.random.seed(shots)
+            chunks = list(program.iter_detectors(shots, chunk_size=size, method="dem", **kind))
+            _equal(tuple(np.concatenate(part) for part in zip(*chunks)), want)
+
+
+def test_a_program_makes_its_model_again_when_the_switch_changes(monkeypatch):
+    program = Program(_circuit(2))
+
+    def rows():
+        np.random.seed(4)
+        return program.sample_detectors(900, method="dem")
+
+    events = rows()
+    kept = program._dem_cache
+    _equal(rows(), events)
+    assert program._dem_cache is kept
+    monkeypatch.setattr(dem_module, "_EVENT_STREAM", False)
+    default = rows()
+    np.random.seed(4)
+    _equal(Program(_circuit(2)).sample_detectors(900, method="dem"), default)
+    assert not np.array_equal(default[0], events[0])
+    monkeypatch.setattr(dem_module, "_EVENT_STREAM", True)
+    _equal(rows(), events)
+
+
+def test_a_program_whose_model_the_events_refuse_keeps_the_default_walk(monkeypatch):
+    monkeypatch.setattr(events_module.ModelEvents, "of_model", classmethod(lambda cls, dem: None))
+    np.random.seed(4)
+    got = Program(_circuit(3)).sample_detectors(600, method="dem")
+    monkeypatch.setattr(dem_module, "_EVENT_STREAM", False)
+    np.random.seed(4)
+    _equal(got, Program(_circuit(3)).sample_detectors(600, method="dem"))

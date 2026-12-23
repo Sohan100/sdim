@@ -2,7 +2,8 @@
 The DEM sampler on the noise events of `sdim._poisson_kernel`, which SDIM_DEM_EVENTS=1 turns on.
 
 `sdim.dem` hands over here when `sdim.dem._EVENT_STREAM` is true and the chain walk is off: `DetectorErrorModel.sample`
-calls `sample_model`, and a `CompiledDemSampler` becomes an `EventDemSampler`. The rows have the law of the default walk
+calls `sample_model`, a `CompiledDemSampler` becomes an `EventDemSampler`, and `Program` keeps a `ModelEvents` for
+`method="dem"`. The rows have the law of the default walk
 and come from another random stream, so a seed gives other rows. `docs/noise-events.md` has the law and the streams.
 
 A model that the events do not take keeps the default walk: one with a probability below 0 or above 1, which that walk
@@ -19,7 +20,7 @@ import numpy as np
 from . import _backend
 from . import _poisson_kernel as kernel
 from ._model_store import ModelStore
-from ._poisson_build import native_rows
+from ._poisson_build import build_plan, native_rows
 from ._poisson_plan import DEM_STREAM, value_bytes
 from .dem import (
     CompiledDemSampler,
@@ -72,7 +73,10 @@ class _NativePlan:
 class _EventRows(kernel.EventStream):
     """An `EventStream` that writes to arrays of the caller."""
 
-    def __init__(self, dem, seed):
+    def __init__(self, dem, seed, plan=None):
+        if plan is not None:
+            super().__init__(dem, seed, plan=plan)
+            return
         native = _backend._native()
         key = native.seed_stream_key(seed) if native is not None and type(seed) is int else None
         made = None if key is None else native_rows(dem, *key, DEM_STREAM)
@@ -130,6 +134,29 @@ def _rows_of(dem, seed) -> _EventRows | None:
     except ValueError:
         # The default walk samples the model or says what is wrong with it.
         return None
+
+
+class ModelEvents:
+    """A model with its plan, for the streams of many seeds: what `Program.sample_detectors(method="dem")` keeps."""
+
+    def __init__(self, dem, plan):
+        self._dem = dem
+        self._plan = plan
+
+    @classmethod
+    def of_model(cls, dem) -> ModelEvents | None:
+        """None for a model that keeps the default walk."""
+        q = dem.dimension
+        if type(q) is not int or not 2 <= q < 1 << 31:
+            return None
+        try:
+            return cls(dem, build_plan(dem))
+        except ValueError:
+            return None
+
+    def rows(self, seed: int) -> _EventRows:
+        """The rows of `DetectorErrorModel.sample` for this seed."""
+        return _EventRows(self._dem, seed, self._plan)
 
 
 def sample_model(dem, shots: int, seed, dtype, postselect, bit_packed: bool) -> tuple | None:

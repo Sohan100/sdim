@@ -1119,6 +1119,15 @@ def _native_plan(mechanisms, q: int, width: int, shots: int, counts: bool = True
     return EventPlan(q, width, shots, blocks, cells, thresholds, guide, entries, entry, choice, choices, factors, mean)
 
 
+@functools.lru_cache(maxsize=64)
+def _row_rules(q: int, width: int) -> tuple | None:
+    """What the native EventRows of a model needs besides its mechanisms and its seed, or None for a size without one."""
+    if not 0 < width <= 1 << 32 or not isprime(q):
+        return None
+    shots = rules.tile_shots(width, q)
+    return shots, _plan_rules(q, shots), rules.row_bytes(width, q), -pow(q, -1, 1 << 32) % (1 << 32) if q > 2 else 0
+
+
 def native_rows(dem, start: int, gamma: int, stream: int):
     """
     (q, width, shots, rows) for a model that holds its mechanisms as arrays: `rows` is the native EventRows of
@@ -1131,12 +1140,12 @@ def native_rows(dem, start: int, gamma: int, stream: int):
         return None
     q = dem.dimension
     width = dem.num_detectors + dem.num_observables
-    if not 0 < width <= 1 << 32 or not isprime(q):
+    made = _row_rules(q, width)
+    if made is None:
         return None
-    shots = rules.tile_shots(width, q)
-    rows = native.event_rows_of_model(
-        held.columns(), q, width, shots, *_plan_rules(q, shots), _rate_words, _slow_counts, rules.row_bytes(width, q),
-        start, gamma, stream, -pow(q, -1, 1 << 32) % (1 << 32) if q > 2 else 0)
+    shots, limits, stride, nprime = made
+    rows = native.event_rows_of_model(held.columns(), q, width, shots, *limits, _rate_words, _slow_counts, stride, start,
+                                      gamma, stream, nprime)
     return None if rows is None else (q, width, shots, rows)
 
 
