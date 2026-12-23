@@ -1040,3 +1040,6 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
 - Shepherd's matching and union-find decoders now reduce dense unsigned 64-bit detector values
   before signed conversion too. At odd q, values from `2**63` through `2**64 - 1` now give the
   same predictions as their residues modulo q.
+- Shepherd's matching and union-find decoders handle contiguous detector arrays that start at
+  an unaligned byte offset. On big-endian systems dense binary matching uses the ordinary byte
+  path to preserve detector order.

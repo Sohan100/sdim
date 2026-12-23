@@ -412,7 +412,8 @@ class CompiledMatchingDecoder(CompiledDecoder):
         buffer = None
         start = 0
         while start < shots:
-            certified = self._batch and self._certifies(shots - start, start == 0)
+            # Only the dense certificates interpret detector bytes as little-endian words.
+            certified = self._batch and np.little_endian and self._certifies(shots - start, start == 0)
             size = wide if certified else self._block_shots(step, shots - start)
             stop = start + size
             block = detections[start:stop]
@@ -754,6 +755,10 @@ class CompiledMatchingDecoder(CompiledDecoder):
         if (block.dtype.itemsize == 1 and block.dtype.kind in "biu" and block.flags.c_contiguous
                 and block.shape[1] % 8 == 0 and block.shape[1] >= 8 * width):
             src = block.view(np.uint64)
+            if not src.flags.aligned:
+                # Reuse the aligned scratch space even for a contiguous byte slice.
+                raw[:shots] = src[:, :width]
+                src = raw[:shots]
         elif block.dtype.itemsize == 1 and block.dtype.kind in "biu":
             # Bit 0 of each byte is x mod 2 for 1-byte integers and booleans; the bytes past the
             # last node are left as they are, and `keep` clears them.
