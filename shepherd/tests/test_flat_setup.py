@@ -4,9 +4,11 @@ set up from its list of mechanisms and, for "union_find", against the loop over 
 which is the oracle: equal edges, bit for bit, equal errors and equal predictions.
 """
 
+import base64
 import copy
 import pickle
 import random
+import threading
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
@@ -24,6 +26,26 @@ LISTS = ("edge_dets", "edge_coefs", "_det_edges")
 ARRAYS = ("edge_obs", "edge_prob", "_det_ptr", "_det_edge", "_edge_ptr", "_edge_det", "_edge_coef", "_edge_obs")
 NUMBERS = ("dimension", "num_detectors", "num_observables", "num_edges", "num_ambiguous", "num_invisible",
            "max_cluster_cells", "edges", "approximate_tables")
+# pickle.dumps(QuditUnionFindDecoder().compile_decoder_for_dem(_pickled_model()), 4) of 2.0.1
+# with NumPy 1.23.2, which every later NumPy reads.
+OLD_UNION_FIND = base64.b64decode(
+    "gASVswIAAAAAAACMHHNoZXBoZXJkLmRlY29kZXJzLnVuaW9uX2ZpbmSUjBFDb21waWxlZFVuaW9uRmluZJSTlCmBlH2UKIwJZGlt"
+    "ZW5zaW9ulEsFjA1udW1fZGV0ZWN0b3JzlEsDjA9udW1fb2JzZXJ2YWJsZXOUSwGMCWVkZ2VfZGV0c5RdlChLAEsBhpRLAUsChpRL"
+    "AoWUZYwKZWRnZV9jb2Vmc5RdlChLAUsEhpRLAUsBhpRLAYWUZYwIZWRnZV9vYnOUjBVudW1weS5jb3JlLm11bHRpYXJyYXmUjAxf"
+    "cmVjb25zdHJ1Y3SUk5SMBW51bXB5lIwHbmRhcnJheZSTlEsAhZRDAWKUh5RSlChLAUsDSwGGlGgWjAVkdHlwZZSTlIwCaTiUiYiH"
+    "lFKUKEsDjAE8lE5OTkr/////Sv////9LAHSUYolDGAAAAAAAAAAAAAAAAAAAAAACAAAAAAAAAJR0lGKMCWVkZ2VfcHJvYpRoFWgY"
+    "SwCFlGgah5RSlChLAUsDhZRoH4wCZjiUiYiHlFKUKEsDaCNOTk5K/////0r/////SwB0lGKJQxiamZmZmZm5P5qZmZmZmck/mpmZ"
+    "mZmZqT+UdJRijA1udW1fYW1iaWd1b3VzlEsBjA1udW1faW52aXNpYmxllEsBjBFtYXhfY2x1c3Rlcl9jZWxsc5RNAECMBWVkZ2Vz"
+    "lIwKZ2VuZXJhdG9yc5SMEmFwcHJveGltYXRlX3RhYmxlc5SJjA9lZGdlX2xpbmVfc2NhbGWUaBVoGEsAhZRoGoeUUpQoSwFLA4WU"
+    "aCKJQxgDAAAAAAAAAAEAAAAAAAAAAgAAAAAAAACUdJRijAllZGdlX2xpbmWUaBVoGEsAhZRoGoeUUpQoSwFLA4WUaCKJQxgAAAAA"
+    "AAAAAAIAAAAAAAAAAwAAAAAAAACUdJRidWIu")
+
+
+def _pickled_model():
+    return DetectorErrorModel(5, 3, 1, [
+        ErrorMechanism(0.1, [{0: 2, 1: 3}], "a"), ErrorMechanism(0.02, [{0: 1, 1: 4, 3: 2}], "b"),
+        ErrorMechanism(0.2, [{1: 1, 2: 1}], "c"), ErrorMechanism(0.05, [{2: 3, 3: 1}], "d"),
+        ErrorMechanism(0.3, [{3: 1}], "e")])
 
 
 def _tied_model(rng, q):
@@ -183,6 +205,47 @@ def test_a_pickled_or_copied_decoder_holds_what_it_held(tmp_path, monkeypatch):
         assert list(a) == list(b) and repr(a) == repr(b)
         for again in (pickle.loads(pickle.dumps(got)), copy.copy(got), copy.deepcopy(got)):
             _assert_same_union_find(again, want)
+
+
+def test_a_pickle_does_not_depend_on_what_was_read_before(tmp_path):
+    dem = _with_arrays(_tied_model(random.Random(8), 5), tmp_path / "m.dem")
+    decoder = QuditUnionFindDecoder()
+    unread, read = decoder.compile_decoder_for_dem(dem), decoder.compile_decoder_for_dem(dem)
+    assert _backend._native() is None or not any(name in unread.__dict__ for name in LISTS)
+    for name in LISTS:
+        getattr(read, name)
+    a, b = pickle.dumps(unread), pickle.dumps(read)
+    assert a == b
+    _assert_same_union_find(pickle.loads(a), read)
+
+
+def test_a_decoder_pickled_by_2_0_1_loads():
+    old, dem = pickle.loads(OLD_UNION_FIND), _pickled_model()
+    new = QuditUnionFindDecoder().compile_decoder_for_dem(dem)
+    _assert_same_union_find(old, new)
+    a, b = old.__getstate__(), new.__getstate__()
+    assert list(a) == list(b) and repr(a) == repr(b)
+    shots = _shots(dem, 1)
+    _same_array(old.decode_shots(shots), new.decode_shots(shots))
+
+
+@pytest.mark.parametrize("name", LISTS)
+def test_two_first_reads_at_once_give_one_list(name, tmp_path):
+    dem = _with_arrays(_tied_model(random.Random(4), 3), tmp_path / "m.dem")
+    for _ in range(50):
+        compiled = QuditUnionFindDecoder().compile_decoder_for_dem(dem)
+        start, found = threading.Barrier(2), []
+
+        def read(start=start, found=found, compiled=compiled):
+            start.wait()
+            found.append(getattr(compiled, name))
+
+        threads = [threading.Thread(target=read) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        assert len(found) == 2 and found[0] is found[1] is getattr(compiled, name)
 
 
 def test_threads_read_one_list_of_edges(tmp_path):
