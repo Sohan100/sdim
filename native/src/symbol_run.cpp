@@ -1780,7 +1780,10 @@ static bool core_values(const CircuitCore& core, bool resets, Isa isa, SymbolDra
     circuit.draws = &draws;
     circuit.source = source;
     const RepeatedRows repeated(listed, ends.data());
-    if (!repeated.stretches().empty()) circuit.repeated = &repeated;
+    // At odd q the search keeps all columns up to date and starts after two equal rounds, which so few rounds don't pay for.
+    const I64 least = core.dimension() == 2 ? 0 : 6;
+    for (const RepeatedRows::Stretch& s : repeated.stretches())
+        if (s.end - s.first >= least * s.period) circuit.repeated = &repeated;
     I64 where = 0;
     return run_circuit(circuit, out, where, isa) == SymbolError::none;
 }

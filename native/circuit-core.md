@@ -160,9 +160,9 @@ The kernel leaves out rounds that repeat (native/pauli-tiles.md), and takes them
 | 3 | before | 59 | 271 | 463 | 3,750 | 9,401 | |
 | 3 | now | 55 | 183 | 305 | 1,448 | 1,938 | 15,411 |
 | 5 | before | 57 | 517 | 1,005 | 6,942 | 17,374 | |
-| 5 | now | 62 | 319 | 659 | 2,276 | 2,972 | 16,839 |
+| 5 | now | 57 | 319 | 659 | 2,276 | 2,972 | 16,839 |
 
-Without a number the columns have d rounds. A round with a random outcome is never left out. An `M_X` and a RESET of the same ancilla make one in every round, `H_INV` and `M` don't.
+Without a number the columns have d rounds. A round with a random outcome is never left out. At odd q a stretch needs 6 rounds. An `M_X` and a RESET of the same ancilla make one in every round, `H_INV` and `M` don't.
 
 ## Order of work
 
