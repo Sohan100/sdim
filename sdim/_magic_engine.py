@@ -357,7 +357,8 @@ class Engine:
         for b in range(first // _SHOTS, -(-last // _SHOTS), blocks):
             lo, hi = max(first, b * _SHOTS), min(last, (b + blocks) * _SHOTS)
             chunk = slice(b, -(-hi // _SHOTS))
-            coins, draws, digits = self._numbers(after[chunk], None if faults is None else faults[chunk])
+            coins, draws, digits = self._numbers(after[chunk], faults if faults is None or isinstance(faults, _PythonWalk)
+                                                 else faults[chunk])
             for s in range(lo, hi, max(1, (1 << 20) // size)):
                 e = min(hi, s + max(1, (1 << 20) // size))
                 part = slice(s - b * _SHOTS, e - b * _SHOTS)
@@ -365,6 +366,12 @@ class Engine:
 
     def _numbers(self, after, faults) -> tuple:
         """The coins, draws and digits of the faults of whole blocks, one row per shot."""
+        if isinstance(faults, _PythonWalk):
+            walk, states = faults, after
+            after = np.empty((len(states), 4), dtype=np.uint64)
+            shape = (4, np.uint64) if self.plan.q == 2 else (_SHOTS, np.uint32)
+            faults = np.empty((len(states), len(self.faults), shape[0]), dtype=shape[1])
+            walk.blocks(states, faults, after)
         q, L, C = self.plan.q, len(self.levels), self.plan.num_coins
         blocks, shots = len(after), len(after) * _SHOTS
         words = -(-4 * C // 8) * 8 if q == 2 else C * _SHOTS
@@ -576,6 +583,19 @@ def _room(q: int, width: int, blocks: int, threads: int, limit: int) -> tuple:
     return threads, max(0, min(keep, 1 << 21)), keep < 0
 
 
+class _PythonWalk:
+    """`sdim._native.FaultWalk` without the extension."""
+
+    def __init__(self, gates, columns):
+        self._gates, self._columns = gates, columns
+
+    def blocks(self, states, out, after) -> None:
+        from ._fault_block import python_block
+
+        for b, state in enumerate(states):
+            out[b], after[b] = python_block(self._gates, self._columns, state)
+
+
 class StateSampler:
     """
     Draws the detectors and observables of a circuit whose T gates need not commute.
@@ -601,14 +621,20 @@ class StateSampler:
         if len(sweep.noise):
             from . import _fault_block
             gates = _fault_block.fault_gates(circuit, sweep)
-            faults = np.stack([gates.instruction, gates.qudit, gates.kind == 0, gates.kind != 0], axis=1)
+            # A gate can hold the same unit fault twice, and each has a column of its own.
+            faults = np.stack([gates.instruction, gates.qudit, gates.kind == 0, gates.kind != 0], axis=1).astype(np.int64)
         self.dimension = q = circuit.dimension
         self._limit = limit
         prepared = prepare(circuit, faults, limit, reference=True, sweep=sweep)
         self._engine, self.width = prepared.engine, prepared.width
         if len(faults):
             columns = self._engine.fault_columns()
-            self._walk = lambda state: _fault_block.python_block(gates.walk, columns, state)
+            self._rows = columns[0]
+            native = _backend._native()
+            if isinstance(self._engine, Engine):
+                self._walk = _PythonWalk(gates.walk, columns)
+            else:
+                self._walk = native.FaultWalk(gates.walk, columns, _fault_block.skip_tables())
         self.dtype = dem._sample_dtype(dtype, q)
         self.num_detectors, self.num_observables = sweep.num_detectors, sweep.num_observables
         self._stream = dem._BlockStream(np.random.SeedSequence(seed) if not isinstance(seed, np.random.SeedSequence)
@@ -617,15 +643,18 @@ class StateSampler:
         self._block = None  # (number, state after the faults, faults) of the last block with shots left
         self._lock = threading.Lock()
 
-    def _faults(self, first: int, count: int) -> tuple:
-        """(states after the faults, faults) of blocks first .. first + count - 1."""
-        if self._block is not None and self._block[0] == first and count == 1:
+    def _whole(self, number: int) -> tuple:
+        """(state after the faults, faults) of one block, kept from the last call when that ended inside it."""
+        if self._block is not None and self._block[0] == number:
             return self._block[1:]
-        states = self._stream.states(first, count)
+        states = np.ascontiguousarray(self._stream.states(number, 1))
         if self._walk is None:
-            return np.ascontiguousarray(states), None
-        parts = [self._walk(state) for state in states]
-        return np.stack([p[1] for p in parts]), np.stack([p[0] for p in parts])
+            return states, None
+        after = np.empty((1, 4), dtype=np.uint64)
+        shape = (4, np.uint64) if self.dimension == 2 else (_SHOTS, np.uint32)
+        faults = np.empty((1, self._rows, shape[0]), dtype=shape[1])
+        self._walk.blocks(states, faults, after)
+        return after, faults
 
     def sample(self, shots: int, threads: int | None = None) -> tuple:
         """The next `shots` rows of the stream: (detectors, observables)."""
@@ -642,22 +671,34 @@ class StateSampler:
                 if threads is None:
                     threads = dem._thread_count() if high - low > 4 else 1
                 threads, keep, alone = _room(self.dimension, self.width, high - low, threads, self._limit)
-                size = max(1, min(64, -(-(high - low) // (4 * threads))))
-                starts = range(low, high, size)
-                block = [None]
+                block = None
 
-                def task(i):
-                    a = starts[i]
-                    b = min(a + size, high)
-                    after, faults = self._faults(a, b - a)
-                    lo, hi = max(first, a * _SHOTS), min(last, b * _SHOTS)
-                    self._engine.rows(after, lo - a * _SHOTS, hi - a * _SHOTS, faults, out[lo - first:hi - first], keep, alone)
-                    if b == high and last % _SHOTS:
-                        block[0] = (high - 1, after[-1:], None if faults is None else faults[-1:])
+                def part(number):
+                    # The shots of a block that this call or the next one splits.
+                    kept = self._whole(number)
+                    lo, hi = max(first, number * _SHOTS), min(last, (number + 1) * _SHOTS)
+                    self._engine.rows(kept[0], lo - number * _SHOTS, hi - number * _SHOTS, kept[1],
+                                      out[lo - first:hi - first], keep, alone)
+                    return (number, *kept)
 
-                self._stream.states(low, high - low)
-                dem._run_tasks(task, len(starts), threads)
+                if first % _SHOTS:
+                    block = part(low)
+                    low += 1
+                if last % _SHOTS and low < high:
+                    high -= 1
+                    block = part(high)
+                if high > low:
+                    size = max(1, min(64, -(-(high - low) // (4 * threads))))
+                    states = np.ascontiguousarray(self._stream.states(low, high - low))
+
+                    def task(i):
+                        a, b = i * size, min((i + 1) * size, high - low)
+                        at = (low + a) * _SHOTS - first
+                        self._engine.rows(states[a:b], 0, (b - a) * _SHOTS, self._walk, out[at:at + (b - a) * _SHOTS],
+                                          keep, alone)
+
+                    dem._run_tasks(task, -(-(high - low) // size), threads)
                 # A call that raised leaves the stream as it was.
-                self._next, self._block = last, block[0]
+                self._next, self._block = last, block if last % _SHOTS else None
         detectors = out[:, :self.num_detectors].astype(self.dtype)
         return detectors, out[:, self.num_detectors:].astype(self.dtype)

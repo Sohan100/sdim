@@ -11,6 +11,7 @@
 // sdim._magic_engine is this file in NumPy with the same binary64 operations in the same order, so
 // it draws the same rows. This file is compiled with -ffp-contract=off.
 #include "cpu.hpp"
+#include "fault_block.hpp"
 #include "magic_plan.hpp"
 #include "numpy_out.hpp"
 
@@ -1289,9 +1290,17 @@ public:
     }
     const Program& program() const { return program_; }
 
-    // Shots first .. last - 1, counted from the start of the first block of `after`.
+    // Shots first .. last - 1, counted from the start of the first block of `after`. `faults` is None, the rows of the
+    // faults of these blocks, or a FaultWalk, which starts from `after` and draws them here.
     void rows(U64_2 after, int64_t first, int64_t last, nb::object faults, nb::object out, size_t cache, bool alone) {
         Input in{after.data(), nullptr, nullptr};
+        const sdim_faults::FaultWalk* walk = nullptr;
+        if (nb::isinstance<sdim_faults::FaultWalk>(faults)) {
+            walk = nb::cast<const sdim_faults::FaultWalk*>(faults);
+            if (walk->dimension() != static_cast<int64_t>(program_.q) || walk->num_rows() != program_.num_rows())
+                throw nb::value_error("MagicStateEngine.rows: the walk is not one of these rows");
+        }
+        const bool given = !faults.is_none() && !walk;
         const auto blocks = static_cast<int64_t>(after.shape(0));
         const auto R = static_cast<size_t>(program_.num_rows()), O = program_.outputs.size();
         bool ok = after.shape(1) == 4 && first >= 0 && first <= last && last <= blocks * kShots;
@@ -1305,7 +1314,7 @@ public:
         char* data;
         size_t row;
         if (program_.q == 2) {
-            if (!faults.is_none()) {
+            if (given) {
                 planes = nb::cast<U64_3>(faults, false);
                 fits(planes, kWords);
                 in.planes = planes.data();
@@ -1315,7 +1324,7 @@ public:
             data = reinterpret_cast<char*>(bytes.data());
             row = O;
         } else {
-            if (!faults.is_none()) {
+            if (given) {
                 digits = nb::cast<U32_3>(faults, false);
                 fits(digits, kShots);
                 in.digits = digits.data();
@@ -1327,11 +1336,23 @@ public:
         }
         if (!ok) throw nb::value_error("MagicStateEngine.rows: the arrays do not fit");
         nb::gil_scoped_release release;
+        uint64_t state[4];
+        vector<uint64_t> planes_of(walk && program_.q == 2 ? R * kWords : 0);
+        vector<uint32_t> digits_of(walk && program_.q != 2 ? R * kShots : 0);
         std::unique_ptr<WorkerBase> worker = lease();
         worker->limit(cache, alone);
         for (int64_t s = first; s < last;) {
             const int64_t b = s / kShots, end = std::min(last, (b + 1) * kShots);
-            worker->block(in, b, static_cast<int>(s - b * kShots), static_cast<int>(end - b * kShots),
+            int64_t at = b;
+            if (walk) {
+                if (program_.q == 2)
+                    walk->block(after.data() + 4 * b, planes_of.data(), state);
+                else
+                    walk->block(after.data() + 4 * b, digits_of.data(), state);
+                in = {state, planes_of.data(), digits_of.data()};
+                at = 0;
+            }
+            worker->block(in, at, static_cast<int>(s - b * kShots), static_cast<int>(end - b * kShots),
                           data + static_cast<size_t>(s - first) * row);
             s = end;
         }

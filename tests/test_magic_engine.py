@@ -371,3 +371,115 @@ def test_accepted_circuits_keep_their_sampler():
         circuit.add_gate(name, 0)
     circuit.add_gate("DETECTOR", expr="rec[0]")
     assert isinstance(compile_sampler(circuit, _state=True), MagicSampler)
+
+
+def _noisy(circuit, rng, p: float) -> tuple:
+    """(the circuit with noise after some gates, [(after, qudits, {pauli: probability})])."""
+    q, n = circuit.dimension, circuit.num_qudits
+    noisy, tables = Circuit(n, q), []
+    last = max(i for i, op in enumerate(circuit.operations) if op.name not in ("M", "M_X", "DETECTOR", "LOGICAL_OBSERVABLE"))
+    places = set(rng.choice(last + 1, size=4, replace=False).tolist())
+    for i, op in enumerate(circuit.operations):
+        targets = [a for a in (op.qudit_index, op.target_index) if a is not None]
+        noisy.add_gate(op.name, *targets, **{k: v for k, v in (op.params or {}).items()})
+        if i in places:
+            two = n > 1 and rng.random() < 0.5
+            qudits = tuple(rng.choice(n, size=1 + two, replace=False).tolist())
+            if rng.random() < 0.5:
+                noisy.add_gate(f"N{1 + two}", *qudits, prob=p)
+                paulis = [v for v in itertools.product(range(q), repeat=2 * len(qudits)) if any(v)]
+                table = dict.fromkeys(paulis, p / len(paulis))
+            else:
+                paulis = {tuple(int(v) for v in rng.integers(q, size=2 * len(qudits))) for _ in range(3)}
+                table = {v: p / 3 for v in paulis if any(v)} or {(1,) * (2 * len(qudits)): p}
+                noisy.add_gate(f"N{1 + two}", *qudits, pauli_probs=table)
+            tables.append((i, qudits, {**table, (0,) * (2 * len(qudits)): 1 - sum(table.values())}))
+    return noisy, tables
+
+
+def _exact(circuit, tables) -> np.ndarray:
+    """The law of the raw outputs, by the dense simulator for each combination of faults."""
+    total = 0
+    for paulis in itertools.product(*(table.items() for *_, table in tables)):
+        weight = np.prod([p for _, p in paulis])
+        forced = [dense.Fault(after, a, v[2 * j], v[2 * j + 1]) for (after, qudits, _), (v, _) in zip(tables, paulis)
+                  for j, a in enumerate(qudits) if v[2 * j] or v[2 * j + 1]]
+        total = total + weight * dense.detector_law(circuit, forced, reference="zero")
+    return total
+
+
+def _fits(rows, law, q: int) -> None:
+    counts = np.bincount(rows @ q**np.arange(rows.shape[1] - 1, -1, -1), minlength=law.size)
+    want = len(rows) * law.reshape(-1)
+    assert not counts[want < 1e-9].any()
+    # Cells with few shots go together.
+    small = want < 10
+    a, b = np.append(counts[~small], counts[small].sum()), np.append(want[~small], want[small].sum())
+    a, b = a[b > 0], b[b > 0]
+    chi, free = ((a - b)**2 / b).sum(), max(1, len(b) - 1)
+    assert chi < free + 5 * np.sqrt(2 * free) + 5
+
+
+def test_noisy_rows_follow_the_exact_law(version):
+    """Refused qubit circuits, against their density matrices."""
+    seen = 0
+    for seed in range(60):
+        quiet, noisy, tables = _merged_gates.circuit(seed)
+        try:
+            model(noisy)
+            continue
+        except MagicCircuitError:
+            seen += 1
+        # Nothing here is always 1 without noise, so the shifts are the raw values.
+        rows = np.hstack(compile_sampler(noisy, seed=seed, dtype=np.int64, _state=True).sample(40_000 if version == "native" else 4_000))
+        _fits(rows, _density_law(quiet, tables), 2)
+    assert seen >= 10
+
+
+@pytest.mark.parametrize("q", [2, 3])
+def test_noise_of_every_kind_follows_the_exact_law(version, q):
+    for seed in range(4):
+        rng = np.random.default_rng([q, seed, 6])
+        circuit = _random_circuit(rng, q, 2, 25)
+        noisy, tables = _noisy(circuit, rng, 0.2)
+        # Fewer combinations, since the dense simulator takes them one by one.
+        while np.prod([len(t) for *_, t in tables]) > 700:
+            noisy, tables = _noisy(circuit, rng, 0.2)
+        sweep = _Sweep(circuit)
+        normal, _ = state.simplify(state.normal_form(circuit), True)
+        shift = engine._fixed(normal.axes, normal.outputs, q)
+        law = _exact(circuit, tables)
+        law = np.roll(law, tuple(-int(v) for v in shift), tuple(range(law.ndim)))
+        assert law.ndim == sweep.num_detectors + sweep.num_observables
+        _fits(np.hstack(engine.StateSampler(noisy, seed).sample(40_000 if version == "native" else 8_000)), law, q)
+
+
+@native_only
+@pytest.mark.parametrize("q", [2, 3, 5])
+def test_noisy_rows_do_not_depend_on_the_calls(q, monkeypatch):
+    for seed in range(4):
+        rng = np.random.default_rng([q, seed, 7])
+        noisy, _ = _noisy(_refused(q, seed), rng, 0.3)
+        sampler = engine.StateSampler(noisy, seed)
+        want = np.hstack(sampler.sample(5000, threads=1))
+        split = engine.StateSampler(noisy, seed)
+        calls = ((1, 1), (1, 2), (253, 1), (1, 1), (3, 2), (1741, 3), (500, 1), (2500, 4))
+        assert sum(n for n, _ in calls) == 5000
+        np.testing.assert_array_equal(np.vstack([np.hstack(split.sample(n, threads=t)) for n, t in calls]), want)
+        tight = engine.StateSampler(noisy, seed, limit=48 * q**sampler.width)
+        np.testing.assert_array_equal(np.hstack(tight.sample(5000, threads=4)), want)
+        with monkeypatch.context() as patch:
+            patch.setattr(_backend, "_native_module", False)
+            slow = engine.StateSampler(noisy, seed)
+            assert isinstance(slow._engine, engine.Engine)
+            np.testing.assert_array_equal(np.vstack([np.hstack(slow.sample(n)) for n in (300, 900)]), want[:1200])
+
+
+@native_only
+def test_a_walk_of_other_rows_is_refused():
+    quiet, noisy, _ = _merged_gates.circuit(1)
+    sampler = compile_sampler(noisy, seed=1, _state=True)
+    other = engine.prepare(quiet).engine
+    states, out = np.ones((1, 4), dtype=np.uint64), np.empty((256, quiet.num_qudits), dtype=np.uint8)
+    with pytest.raises(ValueError, match="the walk is not one of these rows"):
+        other.rows(states, 0, 256, sampler._walk, out, 0, False)
