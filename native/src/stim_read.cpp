@@ -681,7 +681,17 @@ private:
             add(s);
             return;
         }
-        if (name == "I_ERROR" || name == "II_ERROR") return;
+        if (name == "I_ERROR" || name == "II_ERROR") {
+            double sum = 0;
+            for (double v : args_) {
+                if (!(v >= 0 && v <= 1)) throw Bail{};
+                sum += v;
+            }
+            if (!(sum <= 1)) throw Bail{};
+            if (name == "I_ERROR") qubit_list(qubits_);
+            else pair_list(qubits_);
+            return;
+        }
         const std::vector<WordStep>* const one = named.one;
         const std::vector<WordStep>* const two = named.two;
         if (one != nullptr || two != nullptr) {
@@ -984,7 +994,7 @@ public:
     Writer(const Tables& tables, const Program& program, std::int64_t d, nb::handle ids, nb::handle gate_data,
            nb::handle operations, nb::handle canonical, nb::handle parse_product, std::int64_t num_qudits,
            std::int64_t n_stim)
-        : t_(tables), p_(program), d_(d), ids_(ids), gate_data_(gate_data), store_(operations.ptr()),
+        : t_(tables), p_(program), d_(d), ids_(ids), gate_data_(gate_data), store_(operations.ptr(), true),
           canonical_(canonical), parse_product_(parse_product), num_qudits_(num_qudits),
           ancilla_(static_cast<std::int64_t>(n_stim)), gates_(tables.gates.size()) {
         if (!store_.ready()) throw Bail{};
@@ -1316,7 +1326,7 @@ struct Info {
     const Program& p;
     nb::object qubit_coords, detector_coords, output_qubits, decisions;
     bool want_info = true;
-    std::int64_t detectors = 0, records = 0, num_observables = 0, terms = 0;
+    std::int64_t detectors = 0, records = 0, num_observables = 0, terms = 0, ancilla_uses = 0;
     std::map<std::int64_t, std::vector<std::int64_t>> observables;
     std::vector<double> shift;
     std::vector<std::uint8_t> records_of_gate;      // 1 for M and M_X
@@ -1331,9 +1341,25 @@ struct Info {
         return out;
     }
 
+    bool on_ancilla(const Step& s) const {
+        switch (s.kind) {
+            case Kind::Gate1:
+            case Kind::Noise1:
+                return s.a == kAncilla;
+            case Kind::Gate2:
+                return s.a == kAncilla || s.b == kAncilla;
+            case Kind::TableRun1:
+            case Kind::TableRun2:
+                return s.size == 1 && p.ints[s.first] == kAncilla;
+            default:
+                return false;
+        }
+    }
+
     void run(std::size_t from, std::size_t to) {
         for (std::size_t i = from; i < to; ++i) {
             const Step& s = p.steps[i];
+            ancilla_uses += on_ancilla(s);
             switch (s.kind) {
                 case Kind::Open: {
                     int depth = 0;
@@ -1346,9 +1372,10 @@ struct Info {
                     if (!want_info && std::none_of(p.steps.begin() + i, p.steps.begin() + end, [](const Step& t) {
                             return t.kind == Kind::Observable;
                         })) {
-                        const std::int64_t before = records;
+                        const std::int64_t before = records, uses = ancilla_uses;
                         run(i + 1, end);
                         records = before + (records - before) * s.x;
+                        ancilla_uses = uses + (ancilla_uses - uses) * s.x;
                         i = end;
                         break;
                     }
@@ -1408,7 +1435,7 @@ struct Info {
 };
 
 // from_stim of a str: (circuit, qubit_coords, detector_coords, num_detectors, output_qubits, decisions,
-// stim qubits, ancilla or None, records, observables), or None for text that Python is to read.
+// stim qubits, ancilla or None, records, observables, operations on the ancilla), or None for text that Python is to read.
 nb::object read_stim(nb::handle text, std::int64_t d, nb::handle tables_given, nb::handle ids,
                      std::int64_t max_instructions, std::int64_t max_observables, nb::handle make_circuit,
                      nb::handle canonical, nb::handle parse_product, bool want_info) {
@@ -1456,7 +1483,7 @@ nb::object read_stim(nb::handle text, std::int64_t d, nb::handle tables_given, n
         }
         nb::object ancilla = program.ancilla ? int_object(n_stim) : nb::none();
         return nb::make_tuple(circuit, info.qubit_coords, info.detector_coords, info.detectors, info.output_qubits,
-                              info.decisions, n_stim, ancilla, records, num_observables);
+                              info.decisions, n_stim, ancilla, records, num_observables, info.ancilla_uses);
     } catch (const Bail&) {
         return nb::none();
     } catch (const Raised&) {

@@ -22,7 +22,7 @@ the same measurement records in the same order:
   changes and CNOT gates, a flip `N1(f, p)` acts on it, and the ancilla is measured. This measures the
   same Pauli with the same post-measurement state, and the flip changes the record only, as Stim's
   `M(p)` does. The ancilla is the last qubit of the circuit and is used again by every such
-  instruction.
+  instruction. The circuit remembers it, see "Repeating and joining the circuits".
 - `HERALDED_ERASE` and `HERALDED_PAULI_CHANNEL_1` also use the ancilla: it is reset, one `N2` with a
   `pauli_probs` table acts on (ancilla, qubit), and the ancilla is measured. Every Pauli of the table
   has an X on the ancilla, so the record says whether the error came, and the joint law of the record
@@ -45,14 +45,21 @@ the same measurement records in the same order:
 - `TPP P` and `SPP P` (and `_DAG`) are sdim's gates `TPP`, `SPP` (and `_INV`) about the same product,
   `!` included, so `to_stim` writes them back as they were read and `sdim.magic` names them in its
   refusals.
-- `DETECTOR` and `OBSERVABLE_INCLUDE` read absolute record indices. Each detector is written where it
+- `DETECTOR`, `OBSERVABLE_INCLUDE`, `DECISION` and Pauli feedback keep their records as Stim writes
+  them, `rec[-k]` counted back from the place of the instruction. Each detector is written where it
   stands. The observables are written at the end, observable k as the sum of every record any of its
   `OBSERVABLE_INCLUDE(k)` lines lists (a record listed twice cancels at q = 2), and an observable no
   line touches is written as `0`.
 - `REPEAT` blocks are unrolled. Coordinates (`QUBIT_COORDS`, `SHIFT_COORDS`, the arguments of
   `DETECTOR`) go to the `StimInfo` that `from_stim(..., return_info=True)` returns. xtim's
-  `OUTPUT_QUBITS` and `DECISION` become sdim's annotations of the same names (with the decision's record
-  as an absolute index) and are also listed in the `StimInfo`. `TICK` is kept.
+  `OUTPUT_QUBITS` and `DECISION` become sdim's annotations of the same names and are also listed in the
+  `StimInfo`, there with the decision's record as an absolute index. `TICK` is kept.
+- `I_ERROR` and `II_ERROR` have no effect. Their probabilities and qubits are checked, and the qubits
+  count as qubits of the circuit, as in Stim.
+- A tag, as in `H[tag] 0`, has no effect in Stim. The reader checks it and leaves it out, so
+  `to_stim` does not write it. A tag with which Tsim writes a gate that isn't Clifford is refused:
+  `T` on `S`, `S_DAG`, `SPP` and `SPP_DAG`, and on these and `I` a tag that starts with `R_X(`, `R_Y(`,
+  `R_Z(`, `R_PAULI(` or `U3(`. Write a T gate as `T`, `T_DAG`, `TPP` or `TPP_DAG`.
 
 Refused by name, with a `ValueError` that gives the line: `sweep[k]` targets, `IF`
 blocks, `INPUT_QUBITS`, `PAULI_EXPECTATION`, Pauli targets of `OBSERVABLE_INCLUDE`, a measurement-record
@@ -75,16 +82,37 @@ records `!`, which are a qubit notion. An X-basis measurement through the ancill
 the copy and `H` after it, so it gives `M_X`'s record and leaves the state as `M_X` does.
 
 Cost: linear in the unrolled instructions and their targets.
+
+## Repeating and joining the circuits
+
+Every record is counted back from its own line, so `c * n`, `c1 + c2`, `+=`, `*=` and
+`Program.append_circuit` keep the detectors, observables, decisions and feedback of each copy on that
+copy's own records.
+
+The observables differ from those of the joined text. Every copy brings its own, so
+`from_stim(text) * 2` with one `OBSERVABLE_INCLUDE(0)` has two observables, while Stim adds both lines to
+observable 0. Write a `REPEAT` block or join the texts to get one observable.
+
+The circuit remembers its ancilla. When another circuit that it is joined to has data on that qubit,
+the ancilla moves to a new last qubit. This holds for `+`, `+=`, `Program.append_circuit` and the
+segments of `sdim.magic.BranchedCircuit`, and copies, pickles, `c * n`, `without_noise`, `scale_noise`
+and shepherd's noise models keep the mark. Two circuits lose it:
+
+- One in which you have added a gate on the ancilla's qubit, or removed one. The number of operations
+  on the qubit tells. The qubit is data from then on and stays where it is, also in the instructions
+  that the reader wrote.
+- One that was written to a file, with `write_circuit` or as `to_stim` text, and read again.
 """
 from __future__ import annotations
 
 import math
 import re
+import warnings
 from fractions import Fraction
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import _tags, gatedata, pauli_channel as _pauli_channel
+from . import _ancilla, _tags, gatedata, pauli_channel as _pauli_channel
 from ._gc import _gc_paused
 from ._observables import has_parts, lowered
 from .circuit import Circuit, _identity_error
@@ -180,6 +208,12 @@ _NO_ARGUMENTS = (ONE_QUBIT.keys() | TWO_QUBIT.keys() | _MAGIC_ONE.keys() | _MAGI
 _ONE_PROBABILITY = {"X_ERROR", "Y_ERROR", "Z_ERROR", "DEPOLARIZE1", "DEPOLARIZE2"}
 _HERALDED = {"HERALDED_ERASE": 1, "HERALDED_PAULI_CHANNEL_1": 4}     # the probabilities each one takes
 _MEASUREMENTS = {"M", "MX", "MY", "MR", "MRX", "MRY", "MPP", "MXX", "MYY", "MZZ", "MPAD"}
+# A name with a tag right after it, NAME[tag], and a backslash in a tag that starts none of Stim's escapes.
+_TAGGED = re.compile(r"\s*([A-Za-z_][A-Za-z0-9_]*)\[([^\]]*)(\]?)")
+_BAD_ESCAPE = re.compile(r"(?:[^\\]|\\[BCnr])*\\(?![BCnr])")
+# The tags with which Tsim writes a gate that isn't Clifford on one of these, and what sdim reads for T.
+_T_NAMES = {"S": "T", "S_DAG": "T_DAG", "SPP": "TPP", "SPP_INV": "TPP_DAG"}
+_ROTATION_TAGS = ("R_X(", "R_Y(", "R_Z(", "R_PAULI(", "U3(")
 _INSTRUCTION = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)(?:\(([^)]*)\))?\s*(.*)$")
 
 # Products of one-qubit Paulis: _TIMES[(a, b)] = (k, c) with a b = i^k c, for a, b, c in I, X, Y, Z.
@@ -210,6 +244,16 @@ def _erasure_table(p: float, d: int) -> dict:
     while math.fsum((one, more, more, both, -p)) > 0:
         both = math.nextafter(both, 0.0)
     return {"X,I": one, "X,X*": more, "X,Z*": more, "X,X*Z*": both}
+
+
+def _take_rounding(table: dict) -> None:
+    """
+    Takes from the largest entry, a step at a time, what the rounded probabilities of a table have above 1.
+    The caller has checked that this is a rounding.
+    """
+    while table and sum(map(Fraction, table.values())) > 1:
+        big = max(table, key=table.get)
+        table[big] = math.nextafter(table[big], 0.0)
 
 
 def _multiply(factors):
@@ -474,13 +518,10 @@ class _Reader:
             none_yet *= 1 - p
         if not table:
             return
-        # p_k prod_{j<k} (1 - p_j) sums to at most 1 in exact arithmetic, but its rounded terms can
-        # exceed 1 by an ulp: take that back from the largest entry, a step at a time.
+        # p_k prod_{j<k} (1 - p_j) sums to at most 1 in exact arithmetic.
         if sum(map(Fraction, table.values())) > 1 + Fraction(1, 10 ** 12):
             self.fail(line_no, f"the alternatives of this chain sum to {math.fsum(table.values())}, more than 1")
-        big = max(table, key=table.get)
-        while sum(map(Fraction, table.values())) > 1:
-            table[big] = math.nextafter(table[big], 0.0)
+        _take_rounding(table)
         if len(support) == 1:
             self.emit("N1", support[0], pauli_probs=table)
         else:
@@ -614,7 +655,7 @@ class _Reader:
                                            "read measurement records")
                     self.observable_pauli(t, line_no)
                     continue
-                k = self.record(t, line_no)
+                k = self.records + self.record(t, line_no)
                 obs[k] = obs.get(k, 0) + 1
             factors = [(q, *label) for q, label in self.product.items() if label != (0, 0)]
             self.product = {}
@@ -632,13 +673,25 @@ class _Reader:
             if len(args) != 1 or len(targets) != 1 or args[0] < 0 or not args[0].is_integer():
                 self.fail(line_no, "DECISION(k) takes a non-negative integer k and one record")
             record = self.record(targets[0], line_no)
-            self.info.decisions[int(args[0])] = record
+            self.info.decisions[int(args[0])] = self.records + record
             self.emit("DECISION", index=int(args[0]), rec=record)
             return
         if name in ("I_ERROR", "II_ERROR"):
             if gatedata._IDENTITY_ERRORS:
                 qudits = [self.qubit(t, line_no) for t in targets]
                 self.emit(name, **_identity_error(name, qudits, args, self.max_qubit + 1))
+                return
+            for a in args:
+                if not 0 <= a <= 1:
+                    self.fail(line_no, f"{name}: a probability must lie in [0, 1], not {a}")
+            if sum(args) > 1.0000001:       # Stim's tolerance
+                self.fail(line_no, f"{name} probabilities sum to {sum(args)}, more than 1")
+            # Read for their checks, and so that a qubit named only here is still a qubit.
+            if name == "I_ERROR":
+                for t in targets:
+                    self.qubit(t, line_no)
+            else:
+                self.pairs(targets, line_no, name)
             return
         if name in ONE_QUBIT or name in TWO_QUBIT:
             if "rec[" in target_text and any(t.startswith("rec[") for t in targets):
@@ -771,6 +824,7 @@ class _Reader:
             if sum(cases) > 1 + 1e-12:
                 self.fail(line_no, f"{name} probabilities sum to {sum(cases)}, more than 1")
             table = {k: v for k, v in zip(("X,I", "X,X", "X,XZ", "X,Z"), cases) if v}
+            _take_rounding(table)
             for q in [self.qubit(t, line_no) for t in targets]:
                 self.herald(q, table)
             return
@@ -805,6 +859,7 @@ class _Reader:
             if sum(args) > 1 + 1e-12:
                 self.fail(line_no, f"PAULI_CHANNEL_1 probabilities sum to {sum(args)}, more than 1")
             table = {k: v for k, v in zip(("X", "XZ", "Z"), args) if v}
+            _take_rounding(table)
             qs = [self.qubit(t, line_no) for t in targets]
             if table:
                 for q in qs:
@@ -818,6 +873,7 @@ class _Reader:
             if sum(args) > 1 + 1e-12:
                 self.fail(line_no, f"PAULI_CHANNEL_2 probabilities sum to {sum(args)}, more than 1")
             table = {k: v for k, v in zip(keys, args) if v}
+            _take_rounding(table)
             pairs = self.pairs(targets, line_no, name)
             if table:
                 for a, b in pairs:
@@ -837,6 +893,7 @@ class _Reader:
         return out
 
     def record(self, token, line_no):
+        """The lookback k < 0 of a target rec[k], a record that exists here."""
         if (type(token) is str and token.startswith("rec[-") and token[-1] == "]"
                 and (digits := token[5:-1]).isdecimal()):
             k = -int(digits)
@@ -847,7 +904,7 @@ class _Reader:
             k = int(m.group(1))
         if k >= 0 or -k > self.records:
             self.fail(line_no, f"{token} refers to a record that does not exist ({self.records} so far)")
-        return self.records + k
+        return k
 
     def sweeps(self, name, targets, line_no):
         """The pairs of a line with sweep[k] targets, which may stand on the side of a control about Z."""
@@ -896,7 +953,7 @@ _SWEEP_GATES = {"CX": (0, "X"), "CY": (0, "Y"), "CZ": (None, "Z"), "XCZ": (1, "X
 
 
 def _expression(terms: dict, d: int) -> str:
-    """An sdim expression for sum_k c_k rec[k] over absolute record indices, or '0'."""
+    """An sdim expression for sum_k c_k rec[k], or '0'."""
     parts = []
     for k in sorted(terms):
         c = terms[k] % d
@@ -917,10 +974,35 @@ def _parse_args(text: str | None, line_no: int):
         raise ValueError(f"line {line_no}: bad arguments ({text})") from None
 
 
+def _without_tag(line: str, line_no: int) -> str:
+    """The line without the tag of its instruction, NAME[tag](...) as NAME(...). A tag can hold a '#'."""
+    match = _TAGGED.match(line)
+    if match is None:
+        return line
+    name, tag, closed = match.groups()
+    if not closed:
+        raise ValueError(f"line {line_no}: the tag of {name} has no closing ']'")
+    if _BAD_ESCAPE.match(tag):
+        raise ValueError(f"line {line_no}: the tag of {name} has a backslash that is none of \\B, \\C, \\n and \\r")
+    rest = line[match.end():]
+    if rest and rest[0] not in " \t(#":
+        raise ValueError(f"line {line_no}: expected a space after the tag of {name}, got {rest[0]!r}")
+    gate = _ALIASES.get(name.upper(), name.upper())
+    if tag == "T" and gate in _T_NAMES:
+        raise ValueError(f"line {line_no}: {name}[T] stands for a gate that isn't Clifford, "
+                         f"write {_T_NAMES[gate]} for it")
+    if tag.startswith(_ROTATION_TAGS) and (gate == "I" or gate in _T_NAMES):
+        raise ValueError(f"line {line_no}: {name}[{tag}] stands for a gate that isn't Clifford, and sdim reads no "
+                         "instruction for it")
+    return name + rest
+
+
 def _lines(text: str):
     """(line number, instruction text) with REPEAT blocks unrolled."""
     raw = []
     for no, line in enumerate(text.splitlines(), start=1):
+        if "[" in line:
+            line = _without_tag(line, no)
         s = line.split("#", 1)[0].strip()
         if s:
             raw.append((no, s))
@@ -1042,8 +1124,9 @@ def _from_stim_native(text: str, dimension: int, want_info: bool = True):
         return None
     if read is None:
         return None
-    circuit, coords, detector_coords, detectors, outputs, decisions, n_stim, ancilla, records, observables = read
-    _mark_ancilla(circuit, ancilla)
+    circuit, coords, detector_coords, detectors, outputs, decisions, n_stim, ancilla, records, observables, uses = read
+    if ancilla is not None:
+        _ancilla.mark(circuit, ancilla, uses)
     return circuit, StimInfo(num_qubits=n_stim, ancilla=ancilla, qubit_coords=coords, detector_coords=detector_coords,
                              output_qubits=outputs, decisions=decisions, num_measurements=records,
                              num_detectors=detectors, num_observables=observables)
@@ -1092,6 +1175,8 @@ def from_stim(text: str, dimension: int = 2, *, return_info: bool = False):
     try:
         for no, s in lines:
             if flat:
+                if "[" in s:
+                    s = _without_tag(s, no)
                 if "#" in s:
                     s = s.split("#", 1)[0]
                 s = s.strip()
@@ -1122,7 +1207,9 @@ def from_stim(text: str, dimension: int = 2, *, return_info: bool = False):
         n_stim = max([n_stim] + [q + 1 for q in qs])
     ancilla = n_stim if reader.uses_ancilla else None
     circuit = Circuit(max(n_stim + (1 if reader.uses_ancilla else 0), 1), int(dimension))
+    ancilla_uses = 0
     for name, control, target, params in reader.ops:
+        ancilla_uses += control == "ANC" or target == "ANC"
         if control == "ANC":
             control = ancilla
         if target == "ANC":
@@ -1147,26 +1234,23 @@ def from_stim(text: str, dimension: int = 2, *, return_info: bool = False):
             circuit.add_gate(name, control, target, **params)
     indexed = gatedata._OBSERVABLE_PARTS and (reader.has_pauli or _INDEX_EVERY_TEXT)
     for k in range(max(reader.observables, default=-1) + 1):
+        # Collected by absolute index, since the lines stand at different places.
+        terms = {record - reader.records: c for record, c in reader.observables.get(k, {}).items()}
         circuit.add_gate("LOGICAL_OBSERVABLE", **({"index": k} if indexed else {}),
-                         expr=_expression(reader.observables.get(k, {}), int(dimension)),
+                         expr=_expression(terms, int(dimension)),
                          **({"tag": tag} if (tag := reader.observable_tags.get(k)) else {}))
     info = reader.info
     info.num_qubits = n_stim
     info.ancilla = ancilla
-    _mark_ancilla(circuit, ancilla)
+    if ancilla is not None:
+        _ancilla.mark(circuit, ancilla, ancilla_uses)
     info.num_measurements = reader.records
     info.num_observables = max(reader.observables, default=-1) + 1
     return (circuit, info) if return_info else circuit
 
 
-def _mark_ancilla(circuit: Circuit, ancilla: int | None) -> None:
-    """Notes the qudit that from_stim added. A circuit without one has no such attribute, so its pickle stays the same."""
-    if ancilla is not None:
-        circuit._ancilla = ancilla
-
-
 def _add_feedback(circuit: Circuit, qubit: int, pauli: str, record: int, **tag) -> None:
-    """Pauli feedback `C<pauli> rec[k] qubit`, with an absolute record index k."""
+    """Pauli feedback `C<pauli> rec[k] qubit`, k < 0 counting back from the gate."""
     name = {"X": "CNOT", "Z": "CZ", "Y": "CY"}[pauli]
     try:
         circuit.add_gate(name, f"rec[{record}]", qubit, **tag)
@@ -1282,6 +1366,8 @@ def to_stim(circuit: Circuit, info: StimInfo | None = None) -> str:
     detectors have none. With the `StimInfo` that `from_stim(text, return_info=True)` returned, the
     qubit coordinates come first as `QUBIT_COORDS` and each detector carries its coordinates, with
     `SHIFT_COORDS` already applied, so Stim reads the same coordinates as from the original text.
+    A circuit that was joined or repeated after it was read has more detectors than its `info`. Those
+    after the last one of `info` are written without coordinates, with a UserWarning.
 
     Args:
         circuit (Circuit): A circuit of dimension 2.
@@ -1298,9 +1384,14 @@ def to_stim(circuit: Circuit, info: StimInfo | None = None) -> str:
         raise ValueError(f"to_stim writes circuits of dimension 2, not {circuit.dimension}")
     tags = [] if gatedata._TAGS and any("tag" in (op.params or ()) for op in circuit.operations) else None
     written = None if tags is not None or has_parts(circuit) else _to_stim_native(circuit, info)
+    if info is not None and any(info.detector_coords):
+        count = sum(op.name == "DETECTOR" for op in circuit.operations)
+        if count > len(info.detector_coords):
+            warnings.warn(f"to_stim: the circuit has {count} detectors and info describes {len(info.detector_coords)}. "
+                          "The detectors after those are written without coordinates.", UserWarning, stacklevel=2)
     if written is None:
         written = _to_stim_python(circuit, info, tags)
-    ancilla = circuit.__dict__.get("_ancilla")
+    ancilla = _ancilla.ancilla_of(circuit)
     if ancilla is not None:
         written = _with_heralds(written, ancilla, tags)
     return written if tags is None else _tags.with_tags(written.split("\n"), tags)

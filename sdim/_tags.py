@@ -21,26 +21,9 @@ from typing import NamedTuple
 _TAGGED = re.compile(r"^(\s*)([A-Za-z_][A-Za-z0-9_]*)\[([^\]\r\n]*)\](?=[\s(#{]|$)", re.MULTILINE)
 _ESCAPES = {"n": "\n", "r": "\r", "B": "\\", "C": "]"}
 
-# Tags with which some tools write a gate that isn't Clifford on one of these, and what sdim reads for T.
-_T_NAMES = {"S": "T", "S_DAG": "T_DAG", "SPP": "TPP", "SPP_DAG": "TPP_DAG"}
-_ROTATION_TAGS = ("R_X(", "R_Y(", "R_Z(", "R_PAULI(", "U3(")
-
-
-def _refuse_gate_tag(name: str, tag: str) -> None:
-    gate = {"SQRT_Z": "S", "SQRT_Z_DAG": "S_DAG", "SPP_INV": "SPP_DAG"}.get(name.upper(), name.upper())
-    if tag == "T" and gate in _T_NAMES:
-        raise ValueError(f"{name}[T] stands for a gate that isn't Clifford, write {_T_NAMES[gate]} for it")
-    if tag.startswith(_ROTATION_TAGS) and (gate == "I" or gate in _T_NAMES):
-        raise ValueError(f"{name}[{tag}] stands for a gate that isn't Clifford, and sdim reads no instruction for it")
-
 
 def _unescaped(text: str) -> str:
-    out = re.sub(r"\\(.?)", lambda m: _ESCAPES.get(m[1]) or _bad_escape(m[0]), text)
-    return out
-
-
-def _bad_escape(text: str):
-    raise ValueError(f"a tag has the unknown escape {text!r} (Stim knows \\n, \\r, \\B and \\C)")
+    return re.sub(r"\\(.)", lambda m: _ESCAPES[m[1]], text)
 
 
 def escaped(tag: str) -> str:
@@ -55,19 +38,17 @@ def split_tags(text: str) -> tuple:
         ValueError: For a tag on REPEAT, an unknown escape, and a tag that makes its gate another one,
             such as T on S.
     """
+    from .stim_io import _without_tag
+
     lines, tags = text.splitlines(), {}
     for at, line in enumerate(lines):
         match = _TAGGED.match(line) if "[" in line else None
         if match is None:
             continue
-        try:
-            tag = _unescaped(match[3])
-            _refuse_gate_tag(match[2], tag)
-        except ValueError as error:
-            raise ValueError(f"line {at + 1}: {error}") from None
+        lines[at] = _without_tag(line, at + 1)      # with its checks
+        tag = _unescaped(match[3])
         if tag and match[2].upper() == "REPEAT":
             raise ValueError(f"line {at + 1}: a tag on REPEAT is refused, since from_stim unrolls the block")
-        lines[at] = match[1] + match[2] + line[match.end():]
         if tag:
             tags[at + 1] = tag
     return "\n".join(lines), tags

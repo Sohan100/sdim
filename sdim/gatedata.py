@@ -714,7 +714,7 @@ class GateData:
         self.add_gate(OBSERVABLE_PART, 0)       # 36
         for name in IDENTITY_ERRORS:            # 37 and 38
             self.add_gate(name, 0)
-        self.add_gate(SWEEP, 1)                 # 39
+        self.add_gate(SWEEP, 0)                 # 39
 
     def get_gate_id(self, gate_name):
         if gate_name in self.gateMap:

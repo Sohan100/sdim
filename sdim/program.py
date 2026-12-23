@@ -19,7 +19,7 @@ from . import _lazy_jit
 from ._lazy_jit import _kernel
 from ._random import randint as _randint
 from ._sampling import _bit_packed_rows, _check_bit_packed, _sample_dtype
-from . import _backend
+from . import _ancilla, _backend
 from itertools import chain, product, repeat
 from ._primes import isprime
 from ._gc import _gc_paused
@@ -7000,13 +7000,14 @@ class Program:
         Applies a gate to the stabilizer tableau.
 
         Negative qudit indices count from the end of the program's qudits, and a measurement
-        result holds the qudit's non-negative index.
+        result holds the qudit's non-negative index. A RESET measures the qudit, returns that
+        result, and takes the qudit to |0>.
 
         Args:
             instruc (CircuitInstruction): A CircuitInstruction object from a Circuit's operation list.
 
         Returns:
-            MeasurementResult: A MeasurementResult object if the gate is a measurement gate, otherwise None.
+            MeasurementResult: A MeasurementResult object if the gate is a measurement gate or a RESET, otherwise None.
 
         Raises:
             ValueError: If an invalid gate value is provided, the gate is T or T_INV (not Clifford;
@@ -7034,7 +7035,12 @@ class Program:
             if params and params.get('pauli_probs') is not None:
                 self._apply_pauli_table(tableau, instruc, qudit_index, target_index)
                 return None
-        return gate_function(tableau, qudit_index, target_index, instruc.params)
+        result = gate_function(tableau, qudit_index, target_index, instruc.params)
+        if instruc.gate_id == 16 and getattr(self, "_pauli_samplers", None) is None:
+            # The shot loop of _run_tableau, which _pauli_samplers marks, shifts the qudit itself,
+            # after it has kept the tableau that record_tableau asks for.
+            _apply_pauli_powers(tableau, qudit_index, -result.measurement_value, 0)
+        return result
 
     def _apply_pauli_table(self, tableau, instruc: CircuitInstruction, qudit_index: int, target_index) -> None:
         """
@@ -7288,6 +7294,9 @@ class Program:
         starts in the tensor product of its initial state and |0...0>.  The circuits are not modified.
         Negative qudit indices count from the end of the program's qudits, as in `c1 + c2`, so in
         the earlier circuits they move to the new last qudits after a wider circuit is appended.
+        The ancilla of a circuit from sdim.stim_io.from_stim moves as in `c1 + c2`.  The program then
+        holds a copy of the circuit whose ancilla has moved, and gates added to the original later
+        are not in the program.
 
         Args:
             circuit (Circuit): The Circuit object to append.
@@ -7300,10 +7309,15 @@ class Program:
             raise ValueError("Circuits must have the same dimension")
         with _circuit_locks(self.circuits + [circuit]):
             _refuse_unknown_gates(self.circuits + [circuit])
-        initial_tableau = self._with_zero_qudits(self.initial_tableau, circuit.num_qudits)
-        stabilizer_tableau = self._with_zero_qudits(self.stabilizer_tableau, circuit.num_qudits)
+            circuits, num_qudits = self.circuits + [circuit], circuit.num_qudits
+            placed = _ancilla.place(circuits, strict=len(circuits) - 1, width=self.initial_tableau.num_qudits)
+            if placed is not None:
+                num_qudits = placed[2]
+                circuits = [_ancilla.replaced(c, placed, k) for k, c in enumerate(circuits)]
+        initial_tableau = self._with_zero_qudits(self.initial_tableau, num_qudits)
+        stabilizer_tableau = self._with_zero_qudits(self.stabilizer_tableau, num_qudits)
         self.initial_tableau, self.stabilizer_tableau = initial_tableau, stabilizer_tableau
-        self.circuits.append(circuit)
+        self.circuits[:] = circuits
         
 
     @staticmethod

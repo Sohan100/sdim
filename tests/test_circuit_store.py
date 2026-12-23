@@ -639,8 +639,23 @@ def terms_of(text):
     return [(int(c or 1), int(k)) for c, k in re.findall(r"(?:(\d+)\*)?rec\[(\d+)\]", text)]
 
 
+def absolute(circuit):
+    """The circuit with every record that counts back, as from_stim writes it, as the number of the record."""
+    before, out = 0, Circuit(circuit.num_qudits, circuit.dimension)
+    for block in operations_of(circuit)._tuples():
+        params, name = dict(block[4]), block[7]
+        if "expr" in params:
+            params["expr"] = re.sub(r"rec\[(-\d+)\]", lambda m, n=before: f"rec[{n + int(m[1])}]", params["expr"])
+        elif "rec" in params:
+            params["rec"] += before if params["rec"] < 0 else 0
+        operations_of(out).append((*block[:4], params, out.gate_data, *block[6:]))
+        before += len(block[0]) if name in ("M", "M_X") else 0
+    return out
+
+
 def from_numbers(circuit, seed=0):
-    """The circuit with every sum of absolute records appended again from shuffled, split terms."""
+    """The circuit with every sum of records appended again from shuffled, split terms."""
+    circuit = absolute(circuit)
     rng, q, before = random.Random(seed), circuit.dimension, 0
     out = Circuit(circuit.num_qudits, q)
     for block in operations_of(circuit)._tuples():
@@ -681,7 +696,7 @@ def test_terms_give_the_text_of_the_reader(appends, path):
         except ValueError:
             continue            # an instruction that the reader refuses at this dimension
         read += 1
-        circuit = circuit[0] if isinstance(circuit, tuple) else circuit
+        circuit = absolute(circuit[0] if isinstance(circuit, tuple) else circuit)
         want = [(b[4], b[6], b[7]) for b in operations_of(circuit)._tuples()]
         made = from_numbers(circuit)
         got = operations_of(made)._tuples()
@@ -771,7 +786,7 @@ def test_terms_in_loops_give_the_text_of_the_reader(appends, q):
         program, _ = random_program(rng, q)
         program.append(("M", [0, 1, 2, 3, 4]))          # the reader's circuits have five qudits
         read = from_stim("\n".join(stim_text(program)), dimension=q)
-        read = read[0] if isinstance(read, tuple) else read
+        read = absolute(read[0] if isinstance(read, tuple) else read)
         templates = {}
         if q == 2:
             sample = from_stim("M 0\nCZ rec[-1] 1\nDECISION(0) rec[-1]")
@@ -832,8 +847,7 @@ def test_compiling_terms_gives_what_the_text_gives(appends):
 
 def test_copies_and_pickles_of_terms(appends):
     read = from_stim("M 0 1\nDETECTOR rec[-1] rec[-2]\nDETECTOR\nM 0\nDETECTOR rec[-1]", dimension=3)
-    want = read_instructions(from_stim("M 0 1\nDETECTOR rec[-1] rec[-2]\nDETECTOR\nM 0\nDETECTOR rec[-1]",
-                                       dimension=3).operations)
+    want = read_instructions(absolute(read).operations)
     for duplicate in (copy.copy, copy.deepcopy, lambda c: pickle.loads(pickle.dumps(c)), lambda c: c * 1):
         circuit = from_numbers(read)
         other = duplicate(circuit)

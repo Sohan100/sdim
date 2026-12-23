@@ -2,6 +2,7 @@
 Heralded noise: `HERALDED_ERASE` and `HERALDED_PAULI_CHANNEL_1` in Stim text, their exact laws, and
 the comparison with Stim.
 """
+import math
 import pickle
 import random
 
@@ -183,3 +184,14 @@ def test_only_the_ancilla_of_from_stim_is_written_as_a_herald():
 def test_malformed_text_is_refused_with_its_line(text, words):
     with pytest.raises(ValueError, match="line 2: .*" + words):
         from_stim("H 0\n" + text + "\n")
+
+
+@pytest.mark.parametrize("line", ["HERALDED_PAULI_CHANNEL_1(0.1, 0.2, 0.3, 0.4) 0", "HERALDED_PAULI_CHANNEL_1(0.4, 0.3, 0.2, 0.1) 0",
+                                  "HERALDED_ERASE(1) 0", "PAULI_CHANNEL_1(0.1, 0.2, 0.7) 0", "PAULI_CHANNEL_1(0.6, 0.3, 0.1) 0",
+                                  "PAULI_CHANNEL_2(" + ", ".join(["0.0666666666666666666"] * 14) + ", 0.06666666666666672) 0 1"])
+def test_probabilities_that_add_up_to_one_with_a_rounding(line):
+    c = from_stim(line + "\nM 0\n")
+    table = next(op.params["pauli_probs"] for op in c.operations if op.name in ("N1", "N2"))
+    assert 1 - 1e-15 < math.fsum(table.values()) <= 1
+    with pytest.raises(ValueError, match="line 1: .* sum to"):
+        from_stim("HERALDED_PAULI_CHANNEL_1(0.1, 0.2, 0.3, 0.400001) 0\n")

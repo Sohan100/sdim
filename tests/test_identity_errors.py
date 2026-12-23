@@ -21,9 +21,12 @@ def kept(monkeypatch):
 
 
 def test_off_both_lines_are_read_over():
-    for line in LINES + REFUSED:
+    for line in LINES:
         c = from_stim("M 0\n" + line + "\n")
-        assert c.num_qudits == 1 and [op.name for op in c.operations] == ["M"]
+        assert [op.name for op in c.operations] == ["M"]
+    for line in REFUSED:
+        with pytest.raises(ValueError, match="line 2"):
+            from_stim("M 0\n" + line + "\n")
     with pytest.raises(ValueError, match="Gate I_ERROR not found"):
         Circuit(1, 2).add_gate("I_ERROR", qudits=[0])
 

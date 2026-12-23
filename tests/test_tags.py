@@ -85,7 +85,7 @@ def test_magic_instructions():
 
 
 @pytest.mark.parametrize("text, words", [
-    ("REPEAT[a] 2 {\nX 0\n}", "line 1: a tag on REPEAT"), ("X 0\nX[a\\q] 0", "line 2: a tag has the unknown escape"),
+    ("REPEAT[a] 2 {\nX 0\n}", "line 1: a tag on REPEAT"), ("X 0\nX[a\\q] 0", "line 2: the tag of X has a backslash"),
     ("OBSERVABLE_INCLUDE[a](0) rec[-1]\nOBSERVABLE_INCLUDE[b](0) rec[-1]", "line 3: the lines of observable 0"),
     ("E[a](0.1) X0\nELSE_CORRELATED_ERROR(0.1) Z0", "line 3: the lines of an ELSE_CORRELATED_ERROR"),
     ("X[a]b] 0", "line 2: "), ("X [a] 0", "line 2: "),
@@ -115,8 +115,7 @@ def test_in_loops_and_empty():
 
 def test_off_nothing_changes(monkeypatch):
     monkeypatch.setattr(gatedata, "_TAGS", False)
-    with pytest.raises(ValueError, match="line 1"):
-        from_stim("X[a] 0\n")
+    assert [op.params for op in from_stim("X[a] 0\n").operations] == [{}]
     with pytest.raises(ValueError, match="N1 does not take"):
         Circuit(1, 3).add_gate("N1", 0, tag="a")
     c = Circuit(1, 2)

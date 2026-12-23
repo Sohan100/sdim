@@ -92,7 +92,9 @@ struct StoreHint {
 // thread's Program.
 class StoreWriter {
 public:
-    explicit StoreWriter(PyObject* store) : store_(store) {}
+    // With back, the params of terms_row, terms_rows and record_row give the lookbacks rec[-k] themselves, as
+    // sdim.stim_io does, and not the numbers of the records.
+    explicit StoreWriter(PyObject* store, bool back = false) : store_(store), back_(back) {}
 
     // Whether rows can be appended here. If not, call the store's Python append.
     bool ready() const;
@@ -147,7 +149,7 @@ public:
                     std::int64_t count, std::int64_t q, std::int64_t records_before);
 
     // A row with one record as a parameter, the None in the head's fixed: FEEDBACK or DECISION, with the
-    // operands of row. The params give the absolute record number, as sdim.stim_io does.
+    // operands of row.
     bool record_row(std::int64_t head, std::int32_t gate, const std::int64_t* qudits, const std::int64_t* targets,
                     std::int64_t n, std::int64_t record, std::int64_t records_before);
 
@@ -164,6 +166,7 @@ private:
     bool lookback(std::int64_t& record, std::int64_t records_before) const;
     bool put(const StoreRow& row, const std::int64_t* qudits, const std::int64_t* targets, std::int64_t n);
     PyObject* store_;
+    bool back_;
 };
 
 }  // namespace sdim_native

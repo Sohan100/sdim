@@ -430,7 +430,7 @@ bool StoreWriter::lookback(std::int64_t& record, std::int64_t records_before) co
                      static_cast<long long>(record), static_cast<long long>(records_before));
         return false;
     }
-    if (!inside) record += records_before;
+    if (!inside && !back_) record += records_before;
     return true;
 }
 
@@ -478,7 +478,7 @@ bool StoreWriter::terms_row(std::int64_t head, std::int32_t gate, const std::int
     }
     const std::int64_t param = block(pairs.data(), static_cast<std::int64_t>(used / 2));
     return param != 0
-           && put(StoreRow{gate, static_cast<std::int32_t>(head), 0, param, kAbsoluteTerms, 0}, nullptr, nullptr, 1);
+           && put(StoreRow{gate, static_cast<std::int32_t>(head), 0, param, (back_ ? 0 : kAbsoluteTerms), 0}, nullptr, nullptr, 1);
 }
 
 bool StoreWriter::terms_rows(std::int64_t head, std::int32_t gate, const std::int64_t* records,
@@ -537,7 +537,7 @@ bool StoreWriter::terms_rows(std::int64_t head, std::int32_t gate, const std::in
     at = grow(store_slots.rows, row_bytes, count * static_cast<Py_ssize_t>(sizeof(StoreRow)));
     if (at == nullptr) return false;
     for (std::int64_t i = 0; i < count; ++i) {
-        const StoreRow row{gate, static_cast<std::int32_t>(head), start + i + 1, -2 - (blocks + i), kAbsoluteTerms, 0};
+        const StoreRow row{gate, static_cast<std::int32_t>(head), start + i + 1, -2 - (blocks + i), (back_ ? 0 : kAbsoluteTerms), 0};
         std::memcpy(at + i * static_cast<std::int64_t>(sizeof(StoreRow)), &row, sizeof(StoreRow));
     }
     return true;
@@ -551,7 +551,7 @@ bool StoreWriter::record_row(std::int64_t head, std::int32_t gate, const std::in
     const std::int64_t param = block(pair, 1);
     return param != 0
            && put(StoreRow{gate, static_cast<std::int32_t>(head), 0, param,
-                           kAbsoluteTerms | (qudits ? kHasQudits : 0) | (targets ? kHasTargets : 0), 0},
+                           (back_ ? 0 : kAbsoluteTerms) | (qudits ? kHasQudits : 0) | (targets ? kHasTargets : 0), 0},
                   qudits, targets, n);
 }
 

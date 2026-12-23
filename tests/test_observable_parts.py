@@ -546,7 +546,7 @@ def test_text_both_ways():
 def test_what_from_stim_writes():
     c = from_stim("OBSERVABLE_INCLUDE(2) X0 !Z0 Z1 X1 X1\nM 0\nOBSERVABLE_INCLUDE(0) rec[-1]\n")
     assert [op.params for op in c.operations if op.gate_id == gatedata.OBSERVABLE_PART_ID] == [
-        {"index": 2, "pauli": "Y0*Z1", "expr": "0"}, {"index": 0, "expr": "rec[0]"}, {"index": 1, "expr": "0"},
+        {"index": 2, "pauli": "Y0*Z1", "expr": "0"}, {"index": 0, "expr": "rec[-1]"}, {"index": 1, "expr": "0"},
         {"index": 2, "expr": "0"}]
     # Without a Pauli target nothing changes, and a product that cancels adds nothing.
     assert not has_parts(from_stim("M 0\nOBSERVABLE_INCLUDE(1) rec[-1]\n"))
