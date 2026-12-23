@@ -153,7 +153,7 @@ target_compile_features(_native PRIVATE cxx_std_20)
 # CPython functions below are called by the sources but missing from that list; any other is an
 # "Undefined symbols" link error on macOS alone. tests/test_native.py checks the list.
 set(SDIM_DARWIN_UNDEFINED PyDict_AddWatcher PyDict_Unwatch PyDict_Watch PyFunction_GetGlobals
-    PyFunction_Type PyObject_CallOneArg PyUnicode_FromKindAndData PyUnicode_New _PyByteArray_empty_string)
+    PyFunction_Type PyMethod_Type PyObject_CallOneArg PyUnicode_FromKindAndData PyUnicode_New _PyByteArray_empty_string)
 if(APPLE)
   foreach(sdim_sym IN LISTS SDIM_DARWIN_UNDEFINED)
     target_link_options(_native PRIVATE "LINKER:-U,_${sdim_sym}")
