@@ -3540,7 +3540,7 @@ def _linear_targets_run(records, linear, d: int, acc: np.ndarray, out: np.ndarra
     _linear_targets on the rows of `linear`, by sdim._native where numba is not loaded: loading it
     and the kernel costs far more than a few shots, and the values are the same.
     """
-    if "numba" not in sys.modules:
+    if "numba" not in _sys.modules:
         native = _backend._native()
         if (native is not None and records.dtype.kind == "i" and records.dtype.itemsize in (4, 8)
                 and records.flags.c_contiguous and out.flags.c_contiguous
