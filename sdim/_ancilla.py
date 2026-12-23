@@ -114,18 +114,18 @@ def repeat(circuit, times: int, in_place: bool):
     be then.  None, with no change, where the lists have to be repeated.  All copies use the same ancilla.
     """
     from .circuit import _copy_of, _OperationStore
-    index, noted = circuit._ancilla, circuit._ancilla_uses[0]
-    count = _uses_in_rows(circuit, index)
+    made = circuit if in_place else _copy_of(circuit, circuit.gate_data)
+    store = None if made is None else made.__dict__["operations"]
+    if type(store) is not _OperationStore:
+        return None
+    count, marks = _uses_in_rows(made, made._ancilla), None
     if not count:
         return None
-    made = circuit if in_place else _copy_of(circuit, circuit.num_qudits, circuit.gate_data)
-    store = None if made is None else made.__dict__["operations"]
-    if type(store) is not _OperationStore or not store.repeat(times):
-        return None
-    unmark(made)
-    if count == noted:
-        made._ancilla, made._ancilla_uses = index, (count * times, None)
-    return made
+    if count != made._ancilla_uses[0]:
+        unmark(made)            # it is a data qudit already
+    else:
+        marks = {"_ancilla_uses": (count * times, None)}
+    return made if store.repeat(times, made.__dict__, marks) else None
 
 
 def carry(source, target) -> None:
@@ -211,14 +211,31 @@ def place(circuits, strict: int, width: int = 0, grown: bool = False):
     return index, count, total, moved
 
 
-def settle(joined, placed, starts) -> None:
-    """Puts the moved instructions of `place` into the joined circuit, circuit k from starts[k] on, and marks it."""
-    index, count, _, moved = placed
-    operations = joined.operations
-    for start, changes in zip(starts, moved):
-        for at, op in changes.items():
-            operations[start + at] = op
-    joined._ancilla, joined._ancilla_uses = index, (count, len(operations))
+def add(circuit, other) -> None:
+    """`circuit += other` where one of the two has an ancilla.  An exception leaves the circuit as it was."""
+    fields = circuit.__dict__
+    while True:
+        operations, theirs = circuit.operations, other.operations
+        start, stop = len(operations), len(theirs)
+        placed, more = place((circuit, other), strict=1, grown=True), list(theirs)
+        wide, marks, whole = max(circuit.num_qudits, other.num_qudits), {}, None
+        if placed is not None:
+            index, count, wide, moved = placed
+            for at, op in moved[1].items():
+                more[at] = op
+            if moved[0]:
+                whole = operations + more
+                for at, op in moved[0].items():
+                    whole[at] = op
+            marks = {"_ancilla": index, "_ancilla_uses": (count, start + len(more))}
+        if theirs[stop:]:
+            continue
+        # The change in one line without a call, where no signal handler runs, and only if none has added calls.
+        if whole is None:
+            if fields["operations"] is operations and not operations[start:]: operations += more; circuit.num_qudits = wide; fields |= marks; break      # noqa: E701, E702
+        elif fields["operations"] is operations and not operations[start:]: operations[:] = whole; circuit.num_qudits = wide; fields |= marks; break      # noqa: E701, E702
+    if placed is None:
+        unmark(circuit)
 
 
 def replaced(circuit, placed, k: int):

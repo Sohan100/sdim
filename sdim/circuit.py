@@ -855,7 +855,7 @@ class _OperationStore:
         tail.rows = rows[-32:]
         return tail
 
-    def _take_behind(self, tail, nodes=None, starts=(), leaves=None, made=None, packed=0, open_loops=None) -> bool:
+    def _take_behind(self, tail, nodes=None, starts=(), leaves=None, made=None, packed=0, open_loops=None, fields=None, wide=0) -> bool:
         """
         Takes the rows that `tail` has after its first, and with `nodes` what they are made of, with the rows of
         `tail` where each starts.  False, with no change, if this store has changed since _tail.
@@ -877,9 +877,11 @@ class _OperationStore:
             cache, bare, derived, checked, covered = None, None, {}, made, count + (len(more) >> 5)
         else:
             nodes, leaves, covered = (), {}, self.covered
+        if fields is None:
+            fields = {"num_qudits": 0}
         try:
             # The rows last of what can fail.
-            if self.version == seen: self.nodes += nodes; self.starts += starts; self.leaves |= leaves; self.joined |= tail.joined; self.odd |= odd; self.rows += more; self.qudits, self.targets, self.terms, self.term_ends, self._head_table = tail.qudits, tail.targets, tail.terms, tail.term_ends, tail._head_table; self.folded, self.covered, self.pending, self.open_loops = folded, covered, pending, loops; self._cache, self._bare, self._derived, self._checked, self.layout, self.version = cache, bare, derived, checked, layout, after; return True      # noqa: E701, E702
+            if self.version == seen: self.nodes += nodes; self.starts += starts; self.leaves |= leaves; self.joined |= tail.joined; self.odd |= odd; self.rows += more; self.qudits, self.targets, self.terms, self.term_ends, self._head_table = tail.qudits, tail.targets, tail.terms, tail.term_ends, tail._head_table; self.folded, self.covered, self.pending, self.open_loops = folded, covered, pending, loops; self._cache, self._bare, self._derived, self._checked, self.layout, self.version = cache, bare, derived, checked, layout, after; fields["num_qudits"] = wide; return True      # noqa: E701, E702
         except BufferError:
             if self.version == seen:            # something views the rows: a copy takes their place
                 self._cut(held, count)
@@ -1427,17 +1429,18 @@ class _OperationStore:
             self.odd.popitem()
         del self.rows[32 * rows:]
 
-    def join(self, nodes) -> bool:
+    def join(self, nodes, fields=None, width=0) -> bool:
         """
         Appends the calls of `nodes` (see share).  Nodes that this store ends with become a loop, or one
-        more round of it.  False, with no change, if the instructions of one have been made.
+        more round of it.  False, with no change, if the instructions of one have been made.  fields["num_qudits"], of
+        the __dict__ of a circuit, grows to `width` in the same step.
         """
-        return self._change(self._join_now, nodes)
+        return self._change(self._join_now, nodes, {"num_qudits": 0} if fields is None else fields, width)
 
-    def _join_now(self, seen, nodes):
+    def _join_now(self, seen, nodes, fields, width):
         made, derived = _SHARED_MADE[0], {}
         if not self.rows and not self.pending and not self.closed and len(nodes) == 1:
-            started = self._start(seen, nodes[0], made)
+            started = self._start(seen, nodes[0], made, fields, max(fields["num_qudits"], width))
             if started:
                 return started
         leaves = _node_leaves(nodes, {})
@@ -1445,10 +1448,13 @@ class _OperationStore:
         stores = {key: leaves[key].store for key in leaves}
         if self.closed or None in stores.values() or not self._cover():
             return False
-        if not nodes:
-            return True
         self._refold()
-        seen, rows, held, begins, covered = self.version, self.rows, self.nodes, self.starts, self.covered
+        seen, rows, held, begins, covered, wide = self.version, self.rows, self.nodes, self.starts, self.covered, fields["num_qudits"]
+        if width > wide:
+            wide = width
+        if not nodes:
+            if self.version == seen: fields["num_qudits"] = wide; return True      # noqa: E701, E702
+            return _AGAIN
         total, count, size, after, layout = len(rows) >> 5, len(held), len(nodes), seen + 1, self.layout + 1
         if self.closed or self.pending or self.short is not None or covered != total:
             return _AGAIN
@@ -1460,7 +1466,7 @@ class _OperationStore:
             # No memory is needed in the last line, as in _close_loop_now.
             at, loop = begins[-1], (nodes, ends_with[1] + 1)
             times, place = bytearray(_INT64.pack(_ROW.unpack_from(rows, 32 * at)[3] + 1)), slice(32 * at + 16, 32 * at + 24)
-            if self.version == seen: held[-1] = loop; rows[place] = times; self._cache = self._bare = None; self._derived = derived; self._checked = made; self.layout = layout; self.version = after; return True      # noqa: E701, E702
+            if self.version == seen: held[-1] = loop; rows[place] = times; fields["num_qudits"] = wide; self._cache = self._bare = None; self._derived = derived; self._checked = made; self.layout = layout; self.version = after; return True      # noqa: E701, E702
         elif size <= count and tuple(held[count - size:]) == nodes and total < _MAX_ROWS:
             at = begins[count - size]
             end = _ROW.unpack_from(rows, 32 * at - 32)[2] if at else 0
@@ -1469,37 +1475,38 @@ class _OperationStore:
             old = {**self.odd}
             odd = {row + (row >= at): old[row] for row in old}
             kept, starts, covered = held[:count - size] + [(nodes, 2)], begins[:count - size + 1], total + 1
-            if self.version == seen: self.rows, self.odd, self.nodes, self.starts, self.covered, self.folded, self._cache, self._bare, self._derived, self._checked, self.layout, self.version = loops, odd, kept, starts, covered, True, None, None, derived, made, layout, after; return True      # noqa: E701, E702
+            if self.version == seen: self.rows, self.odd, self.nodes, self.starts, self.covered, self.folded, self._cache, self._bare, self._derived, self._checked, self.layout, self.version = loops, odd, kept, starts, covered, True, None, None, derived, made, layout, after; fields["num_qudits"] = wide; return True      # noqa: E701, E702
         else:
             tail, starts = self._tail(), []
             for node in nodes:
                 starts.append(len(tail.rows) >> 5)
                 if not tail._put(node, stores, 0):
                     return _AGAIN
-            if tail.behind[1] == seen and self._take_behind(tail, nodes, starts, leaves, made=made):
+            if tail.behind[1] == seen and self._take_behind(tail, nodes, starts, leaves, made=made, fields=fields, wide=wide):
                 return True
         return _AGAIN
 
-    def start_with(self, other) -> bool:
+    def start_with(self, other, fields=None):
         """
         `join` of all nodes of `other` to a store without calls: a copy of the arrays, however many nodes
-        they are of.  False, with no change, where other.share() gives None.
+        they are of.  Returns a copy of `fields`, the __dict__ of the circuit of `other`, as it is with these calls.
+        None, with no change, where other.share() gives None.
         """
-        return other._change(other._give_to, self)
+        return other._change(other._give_to, self, {} if fields is None else fields)
 
-    def _give_to(self, seen, store):
+    def _give_to(self, seen, store, fields):
         if not self._cover():
-            return False
+            return None
         seen = self.version
         view = self._folded()
         # All in one line, so that the copies are of one state of the two stores.
-        store.rows, store.qudits, store.targets, store.heads, store.params, store.terms, store.term_ends, store.nodes, store.starts, store.odd, store.leaves, store.joined, store._known_heads, table, store.folded, store.covered, store._checked, store._exposed, seen_now = view.rows[:], view.qudits[:], view.targets[:], view.heads[:], view.params[:], view.terms[:], view.term_ends[:], view.nodes[:], view.starts[:], {**view.odd}, {**view.leaves}, {**self.joined}, {**self._known_heads}, self._head_table, view.folded, view.covered, self._checked, False, self.version
-        if seen_now != seen or store.covered != len(store.rows) >> 5:
+        store.rows, store.qudits, store.targets, store.heads, store.params, store.terms, store.term_ends, store.nodes, store.starts, store.odd, store.leaves, store.joined, store._known_heads, table, store.folded, store.covered, store._checked, store._exposed, own, closed, seen_now = view.rows[:], view.qudits[:], view.targets[:], view.heads[:], view.params[:], view.terms[:], view.term_ends[:], view.nodes[:], view.starts[:], {**view.odd}, {**view.leaves}, {**self.joined}, {**self._known_heads}, self._head_table, view.folded, view.covered, self._checked, False, {**fields}, self.closed, self.version
+        if closed or seen_now != seen or store.covered != len(store.rows) >> 5:
             return _AGAIN
         store._head_table = None if table is None else table[:]
-        return True
+        return own
 
-    def _start(self, seen, node, made):
+    def _start(self, seen, node, made, fields, wide):
         """
         `join` of one node to a store without calls, where the node is a _Shared or repeats one: then the
         rows are those of the _Shared, behind the row of the loop.  False, with no change, for others, and _AGAIN as
@@ -1526,17 +1533,18 @@ class _OperationStore:
         after, layout, derived = seen + 1, self.layout + 1, {}
         joined = {id(leaf): (array("i", range(len(heads) or 1)).tobytes(), 0, 0)}
         nodes, starts, leaves, covered, folded = [node], [0], {id(leaf): leaf}, len(rows) >> 5, loop is not None or folded
-        if self.version == seen: self.rows, self.odd, self.qudits, self.targets, self.heads, self.params, self.terms, self.term_ends, self.joined, self.nodes, self.starts, self.leaves, self.covered, self.folded, self._cache, self._bare, self._derived, self._checked, self.layout, self.version = rows, odd, qudits, targets, heads, params, terms, term_ends, joined, nodes, starts, leaves, covered, folded, None, None, derived, made, layout, after; return True      # noqa: E701, E702
+        if self.version == seen: self.rows, self.odd, self.qudits, self.targets, self.heads, self.params, self.terms, self.term_ends, self.joined, self.nodes, self.starts, self.leaves, self.covered, self.folded, self._cache, self._bare, self._derived, self._checked, self.layout, self.version = rows, odd, qudits, targets, heads, params, terms, term_ends, joined, nodes, starts, leaves, covered, folded, None, None, derived, made, layout, after; fields["num_qudits"] = wide; return True      # noqa: E701, E702
         return _AGAIN
 
-    def repeat(self, times: int) -> bool:
+    def repeat(self, times: int, fields=None, marks=None) -> bool:
         """
         Repeats the calls of this store `times` >= 1 times, in its place.  False, with no change, if the
-        list has been made or the calls would be too many for a loop.
+        list has been made or the calls would be too many for a loop.  `fields`, the __dict__ of a circuit, takes
+        `marks`, new values of keys that it has, in the same step.
         """
-        return self._change(self._repeat_now, times)
+        return self._change(self._repeat_now, times, {} if fields is None else fields, {} if marks is None else marks)
 
-    def _repeat_now(self, seen, times):
+    def _repeat_now(self, seen, times, fields, marks):
         made = _SHARED_MADE[0]
         if not self._cover():
             return False
@@ -1554,7 +1562,7 @@ class _OperationStore:
         loop += rows
         odd, kept, starts, derived = {row + 1: old[row] for row in old}, [(nodes, times)], [0], {}
         covered, after, layout = count + 1, seen + 1, self.layout + 1
-        if self.version == seen: self.rows, self.odd, self.nodes, self.starts, self.covered, self.folded, self._cache, self._bare, self._derived, self._checked, self.layout, self.version = loop, odd, kept, starts, covered, True, None, None, derived, made, layout, after; return True      # noqa: E701, E702
+        if self.version == seen: self.rows, self.odd, self.nodes, self.starts, self.covered, self.folded, self._cache, self._bare, self._derived, self._checked, self.layout, self.version = loop, odd, kept, starts, covered, True, None, None, derived, made, layout, after; fields |= marks; return True      # noqa: E701, E702
         return _AGAIN
 
     def _put(self, node, stores, scope) -> bool:
@@ -2369,13 +2377,23 @@ def _nodes_of(circuit):
     return operations.share() if type(operations) is _OperationStore else None
 
 
-def _copy_of(circuit, num_qudits, gate_data=None):
-    """A new Circuit that shares the instructions of `circuit`, or None where they have been made."""
+def _copy_of(circuit, gate_data=None):
+    """
+    A new Circuit with the qudits and the marks of an ancilla of `circuit`, that shares its instructions, or None
+    where they have been made.
+    """
     operations = circuit.__dict__.get("operations") if type(circuit) is Circuit else None
     if type(operations) is not _OperationStore:
         return None
-    made = Circuit(num_qudits, circuit.dimension, None, gate_data)
-    return made if made.__dict__["operations"].start_with(operations) else None
+    made = Circuit(circuit.num_qudits, circuit.dimension, None, gate_data)
+    own = made.__dict__["operations"].start_with(operations, circuit.__dict__)
+    if own is None:
+        return None
+    # Those that the circuit had with these calls: a signal handler can have added a wider one since.
+    made.num_qudits = own["num_qudits"]
+    if "_ancilla" in own:
+        made._ancilla, made._ancilla_uses = own["_ancilla"], own["_ancilla_uses"]
+    return made
 
 
 def _times(repetitions):
@@ -3148,11 +3166,14 @@ class Circuit:
         Returns:
             Circuit: The copy.
         """
-        made = None if _is_small(self) else _copy_of(self, self.num_qudits, self.gate_data)
+        made = None if _is_small(self) else _copy_of(self, self.gate_data)
         if made is None:
-            made = Circuit(self.num_qudits, self.dimension, list(self.operations), self.gate_data)
-        if "_ancilla" in self.__dict__:
-            made._ancilla, made._ancilla_uses = self._ancilla, self._ancilla_uses
+            operations = self.operations
+            # In one line, so that all of it is of the same calls (see _copy_of).
+            calls, width, fields = [*operations], self.num_qudits, {**self.__dict__}
+            made = Circuit(width, self.dimension, calls, self.gate_data)
+            if "_ancilla" in fields:
+                made._ancilla, made._ancilla_uses = fields["_ancilla"], fields["_ancilla_uses"]
         return made
 
     def __mul__(self, repetitions:int):
@@ -3173,15 +3194,20 @@ class Circuit:
             new = None if times is None or type(self) is not Circuit else _ancilla.repeat(self, times, False)
             if new is not None:
                 return new
-            new = Circuit(self.num_qudits, self.dimension, self.operations * repetitions, self.gate_data)
+            operations = self.operations
+            calls, width = operations * repetitions, self.num_qudits
+            new = Circuit(width, self.dimension, calls, self.gate_data)
             if new.operations and _ancilla.ancilla_of(self) is not None:
                 _ancilla.mark(new, self._ancilla, self._ancilla_uses[0] * repetitions)
             return new
         few = times is not None and (times * _SMALL_CALLS <= _SMALL_JOIN or _NATIVE_STORE[0] is None)
-        made = None if times is None or few and _is_small(self) else _copy_of(self, self.num_qudits, self.gate_data)
+        made = None if times is None or few and _is_small(self) else _copy_of(self, self.gate_data)
         if made is not None and made.__dict__["operations"].repeat(times):
             return made
-        return Circuit(self.num_qudits, self.dimension, self.operations * repetitions, self.gate_data)
+        operations = self.operations
+        # In one line, so that the width is that of these calls (see _copy_of).
+        calls, width = operations * repetitions, self.num_qudits
+        return Circuit(width, self.dimension, calls, self.gate_data)
     
     __rmul__ = __mul__
 
@@ -3199,11 +3225,16 @@ class Circuit:
         if "_ancilla" in self.__dict__:
             if times is not None and type(self) is Circuit and _ancilla.repeat(self, times, True) is not None:
                 return self
-            marked = _ancilla.ancilla_of(self, grown=True) is not None
-            self.operations *= repetitions
-            if marked and self.operations:
-                self._ancilla_uses = (self._ancilla_uses[0] * repetitions, len(self.operations))
-            else:
+            if _ancilla.ancilla_of(self, grown=True) is None:
+                _ancilla.unmark(self)
+            operations, fields, marks = self.operations, self.__dict__, {}
+            if "_ancilla" in fields and type(repetitions) is int:
+                marks = {"_ancilla_uses": (fields["_ancilla_uses"][0] * repetitions, len(operations) * repetitions)}
+            # In one line, so that no signal handler finds the one without the other.
+            operations *= repetitions; fields |= marks      # noqa: E702
+            if type(operations) is not list:
+                self.operations = operations
+            if not operations:
                 _ancilla.unmark(self)
             return self
         operations = self.__dict__.get("operations")
@@ -3236,25 +3267,24 @@ class Circuit:
         if self.dimension != other.dimension:
             raise ValueError("Cannot add circuits with different dimensions")
 
-        new_num_qudits = max(self.num_qudits, other.num_qudits)
-        placed = _ancilla.place((self, other), strict=1)
-        if placed is not None:
-            new_num_qudits = placed[2]
-        if placed is None and not (_is_small(self) and _is_small(other)) and _nodes_of(other) is not None:
-            joined = _copy_of(self, new_num_qudits)
+        marked = "_ancilla" in getattr(self, "__dict__", ()) or "_ancilla" in getattr(other, "__dict__", ())
+        if not marked and not (_is_small(self) and _is_small(other)) and _nodes_of(other) is not None:
+            joined = _copy_of(self)
             if joined is not None and joined._join_shared(other):
+                _ancilla.unmark(joined)
                 return joined
-        new_circuit = Circuit(new_num_qudits, self.dimension)
-        
-        # Copy operations from self
-        new_circuit.operations = list(self.operations)
-        
-        # Append operations from other
-        new_circuit.operations.extend(other.operations)
-        if placed is not None:
-            _ancilla.settle(new_circuit, placed, (0, len(self.operations)))
-
-        return new_circuit
+        # In one line each, so that the width is that of these calls (see _copy_of).
+        operations = self.operations
+        calls, width, fields = [*operations], self.num_qudits, {**self.__dict__}
+        if marked:
+            new = Circuit(width, self.dimension, calls)
+            if "_ancilla" in fields:
+                new._ancilla, new._ancilla_uses = fields["_ancilla"], (fields["_ancilla_uses"][0], None)
+            _ancilla.add(new, other)
+            return new
+        operations = other.operations
+        more, others_width = [*operations], other.num_qudits
+        return Circuit(max(width, others_width), self.dimension, calls + more)
 
     def __iadd__(self, other):
         """
@@ -3276,19 +3306,14 @@ class Circuit:
         if "_ancilla" in getattr(self, "__dict__", ()) or "_ancilla" in getattr(other, "__dict__", ()):
             if self.dimension != other.dimension:
                 raise ValueError("Cannot add circuits with different dimensions")
-            placed = _ancilla.place((self, other), strict=1, grown=True)
-            starts = (0, len(self.operations))
-            self.num_qudits = max(self.num_qudits, other.num_qudits) if placed is None else placed[2]
-            self.operations.extend(other.operations)
-            if placed is not None:
-                _ancilla.settle(self, placed, starts)
-            else:
-                _ancilla.unmark(self)
+            _ancilla.add(self, other)
             return self
         if self._join_shared(other):
             return self
-        self.operations.extend(other.operations)
-
+        operations, more = self.operations, other.operations
+        more, wide = [*more], other.num_qudits
+        # In one line, so that no signal handler finds the one without the other.
+        operations += more; self.num_qudits = wide if wide > self.num_qudits else self.num_qudits      # noqa: E702
         return self
 
     def _join_shared(self, other) -> bool:
@@ -3300,15 +3325,16 @@ class Circuit:
         if self.dimension != other.dimension:
             raise ValueError("Cannot add circuits with different dimensions")
 
-        self.num_qudits = max(self.num_qudits, other.num_qudits)
-        
         # Append operations from other
-        operations = self.__dict__.get("operations")
-        if type(operations) is _OperationStore and not _joins_lists(operations, other):
-            nodes = _nodes_of(other)
-            return nodes is not None and operations.join(nodes)
+        fields = self.__dict__
+        operations = fields.get("operations")
+        if type(operations) is _OperationStore and "num_qudits" in fields and not _joins_lists(operations, other):
+            while True:
+                width, nodes = other.num_qudits, _nodes_of(other)
+                if other.num_qudits == width:       # or a signal handler has added a wider one
+                    return nodes is not None and operations.join(nodes, fields, width)
         return False
-    
+
     def __str__(self):
         """
         Returns a string representation of the circuit.

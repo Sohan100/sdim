@@ -507,3 +507,16 @@ def test_to_stim_warns_of_detectors_without_coordinates():
         to_stim(circuit, info)
         to_stim(circuit * 2)
         to_stim(circuit * 2, plain)
+
+
+@pytest.mark.parametrize("small", [0, 40])
+def test_the_sum_with_an_empty_circuit(small):
+    """Both orders, small enough for lists or not, and with a mark of an ancilla."""
+    piece = Circuit(3, 2)
+    for k in range(1 + small):
+        piece.add_gate("P", k % 3)
+    for other in (piece, from_stim("MPP X0*X1\nM 0\n" * (1 + small))):
+        for joined in (Circuit(2, 2) + other, other + Circuit(2, 2)):
+            assert joined.num_qudits == 3
+            assert [str(op) for op in joined.operations] == [str(op) for op in other.copy().operations]
+            assert joined.__dict__.get("_ancilla") == other.__dict__.get("_ancilla")

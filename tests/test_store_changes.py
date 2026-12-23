@@ -15,7 +15,7 @@ import time
 import pytest
 
 import sdim.circuit as module
-from sdim import Circuit
+from sdim import Circuit, _ancilla
 from sdim.circuit import _OperationStore
 from sdim.stim_io import from_stim
 
@@ -117,14 +117,14 @@ def _empty():
 
 
 def _piece():
-    circuit = Circuit(2, 2)
+    circuit = Circuit(3, 2)     # wider than the others
     circuit.add_gate("P", 0)
     circuit.add_gate("N1", 0, prob=0.5, noise_channel="d")
     return circuit
 
 
 def _late():
-    circuit = Circuit(2, 2)
+    circuit = Circuit(4, 2)
     circuit.add_gate("X", 1)
     circuit.add_gate("M", 1)
     return circuit
@@ -136,8 +136,16 @@ def _twice():
     return circuit
 
 
+def _with_ancilla(more):
+    def made():
+        return from_stim("MPP X0*X1\nM 0\nMPP Z0*Z1\n" + more)
+    made.__name__ = "_ancilla" + ("_loop" if more else "")
+    return made
+
+
 CIRCUITS = {make.__name__.strip("_"): make for make in (
-    _stim, _stim_nested, _plain, _held, _joined, _looped, _twice, _read_before(_stim), _read_before(_looped), _empty)}
+    _stim, _stim_nested, _plain, _held, _joined, _looped, _twice, _read_before(_stim), _read_before(_looped), _empty,
+    _with_ancilla(""), _with_ancilla("REPEAT 3 {\nMPP X0*X1\n}\n"))}
 
 
 def _iadd(circuit):
@@ -161,6 +169,11 @@ def store_of(circuit):
     return circuit.__dict__["operations"]
 
 
+def _state(circuit):
+    """The calls, the number of qudits and the ancilla.  It makes the instructions."""
+    return _calls(circuit), circuit.num_qudits, _ancilla.ancilla_of(circuit)
+
+
 _piece_of = [None]
 # What is done: the work, the calls of its result (or None) and of the circuit afterwards, given those of the circuit.
 OPERATIONS = {
@@ -180,6 +193,7 @@ OPERATIONS = {
     "list": (lambda c: list(c.operations), lambda a, p: a, lambda a, p: a),
     "clear": (_clear, None, None),
 }
+OF_A_STORE = ("cover", "join", "count", "text", "arrays", "runs_gate")
 HANDLERS = ("read", "copy", "join", "gate", "list", "arrays", "product")
 # The same with an exception of its own afterwards, and one that only raises.
 RAISING = ("raise", *[name + " raise" for name in HANDLERS])
@@ -187,6 +201,26 @@ RAISING = ("raise", *[name + " raise" for name in HANDLERS])
 
 class _Stop(Exception):
     """What a handler raises here."""
+
+
+def _act(handler, circuit):
+    """What a handler does with a circuit, and what it gets from it."""
+    store = store_of(circuit)
+    if handler == "read":
+        return str(store) if type(store) is _OperationStore else str(circuit)
+    if handler == "copy":
+        return circuit.copy()
+    if handler == "product":
+        return circuit * 2
+    if handler == "join":
+        circuit.__iadd__(_late())
+    elif handler == "gate":
+        circuit.add_gate("X", 0)
+    elif handler == "list":
+        circuit.operations
+    elif handler and type(store) is _OperationStore:
+        store.block_arrays()
+    return None
 
 
 def _at_line(number, act, work):
@@ -218,6 +252,7 @@ def _check(make, operation, handler, step=1, first=1):
     handler = handler.removesuffix("raise").strip()
     work, result, after = OPERATIONS[operation]
     base, piece, late, gate = _calls(make()), _calls(_piece()), _calls(_late()), ()
+    apart = "_ancilla" in make().__dict__       # its calls move to another qudit next to a wider circuit
     alone = make()
     _piece_of[0] = _piece()
     work(alone)
@@ -226,7 +261,7 @@ def _check(make, operation, handler, step=1, first=1):
         done = (lambda a, p: a + end[len(base):]) if operation == "gate" else None
     else:
         done = after
-        assert _calls(alone) == after(base, piece)
+        assert apart or _calls(alone) == after(base, piece)
     if handler == "gate":
         one = Circuit(2, 2)
         one.add_gate("X", 0)
@@ -242,6 +277,24 @@ def _check(make, operation, handler, step=1, first=1):
         finals = {(), more}
     else:
         finals = {done(base + more, piece), done(base, piece) + more}
+    # The states that the one or the other order leaves, and those of what the operation returns.
+    states, made_states = set(), set()
+    for order in ("work", "act work", "work act") + (("", "act") if raises else ()):
+        circuit, _piece_of[0], made = make(), _piece(), None
+        for step_of in order.split():
+            if step_of == "work" and (type(store_of(circuit)) is _OperationStore or operation not in OF_A_STORE):
+                made = work(circuit)
+            elif step_of == "work":
+                if operation == "join":
+                    circuit.operations.extend(_piece_of[0].operations)
+            else:
+                _act(handler, circuit)
+        states.add(_state(circuit))
+        if type(made) is Circuit:
+            made_states.add(_state(made))
+    if apart:
+        finals = {calls for calls, _, _ in states}
+        results = {calls for calls, _, _ in made_states} if result else None
     # What the handler can find: the circuit before or after the operation, or its list without all of its calls.
     wrong, number = [], first
     while True:
@@ -249,22 +302,7 @@ def _check(make, operation, handler, step=1, first=1):
         _piece_of[0] = _piece()
 
         def act():
-            store = store_of(circuit)
-            if handler == "read":
-                taken.append(str(store) if type(store) is _OperationStore else str(circuit))
-            elif handler == "copy":
-                taken.append(circuit.copy())
-            elif handler == "join":
-                other = _late()
-                circuit.__iadd__(other)
-            elif handler == "gate":
-                circuit.add_gate("X", 0)
-            elif handler == "list":
-                circuit.operations
-            elif handler == "product":
-                taken.append(circuit * 2)
-            elif handler and type(store) is _OperationStore:
-                store.block_arrays()
+            taken.append(_act(handler, circuit))
             if raises:
                 raise _Stop
         try:
@@ -280,13 +318,15 @@ def _check(make, operation, handler, step=1, first=1):
         good = good and _calls(circuit * 2) == 2 * now and _calls(circuit) == now
         if results is not None and not raised:
             got = made if type(made) is int else _written_out(made) if type(made) is list else _calls(made)
-            good = good and got in results and (type(made) is not Circuit or _in_arrays(made, got))
+            good = good and (got in results or apart and type(made) is not Circuit) and (type(made) is not Circuit or _in_arrays(made, got))
         if handler in ("copy", "product"):
             times, got = 1 + (handler == "product"), _calls(taken[0])
             good = good and got in {times * base, times * finals_of(base, piece, done)} and _in_arrays(taken[0], got)
         elif handler == "read":
             good = good and taken[0].count("\n") + bool(taken[0]) in {_operations(base), _operations(finals_of(base, piece, done))}
-        good = good and _calls(_piece_of[0]) == piece
+        good = good and _calls(_piece_of[0]) == piece and _state(circuit) in states
+        if type(made) is Circuit:
+            good = good and _state(made) in made_states
         if not good:
             wrong.append((number, line, len(base), len(now)))
         number += step
@@ -326,6 +366,15 @@ def test_an_exception_at_every_line_goes_out(mode, operation, handler):
     names = list(CIRCUITS)
     for k, name in enumerate(names):
         lines, wrong = _check(CIRCUITS[name], operation, handler, 11, 1 + (3 * k + len(operation) + len(handler)) % 11)
+        assert not wrong, name
+
+
+@pytest.mark.parametrize("handler", ["join", "gate raise", "join raise"])
+@pytest.mark.parametrize("operation", [name for name in OPERATIONS if name not in OF_A_STORE])
+def test_small_circuits_at_every_line(operation, handler):
+    """With _SMALL_CALLS as it is, where the lists of small circuits are joined."""
+    for name in ("empty", "plain", "ancilla"):
+        lines, wrong = _check(CIRCUITS[name], operation, handler, 3)
         assert not wrong, name
 
 
@@ -381,16 +430,15 @@ def test_reads_do_not_hold_up_a_product(mode, monkeypatch):
     circuit = Circuit(2, 2)
     for k in range(20):
         circuit.add_gate("P", k % 2)
-    store, share, works = store_of(circuit), _OperationStore.share, []
+    store, rows_of, works = store_of(circuit), module._node_rows, []
     before = _calls(circuit)
     store._cover()
 
-    def shared(self):
-        nodes = share(self)
-        if self is store and len(works) < 20:
+    def counted(nodes):
+        if len(works) < 20:
             works.append(store._params(len(works)))
-        return nodes
-    monkeypatch.setattr(_OperationStore, "share", shared)
+        return rows_of(nodes)
+    monkeypatch.setattr(module, "_node_rows", counted)
     circuit *= 3
     monkeypatch.undo()
     assert len(works) == 1 and _calls(circuit) == 3 * before
