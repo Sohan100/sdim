@@ -19,6 +19,7 @@ import os
 import subprocess
 import sys
 import time
+from fnmatch import fnmatchcase
 from pathlib import Path
 
 import numpy as np
@@ -45,7 +46,7 @@ def parse():
     ap.add_argument("--check", action="store_true")
     ap.add_argument("--checks", help="the file --check wrote")
     ap.add_argument("--threads", default="1")
-    ap.add_argument("--cells", help="cell names, comma separated")
+    ap.add_argument("--cells", help="patterns of cell or cell:op, comma separated, as in generators-*,measure-3000:oneshot")
     ap.add_argument("--max-size", type=int, help="leave out larger cells")
     ap.add_argument("--slow", type=float, default=10.0, help="no prepared call after a new one this long")
     ap.add_argument("--timeout", type=float, default=1800.0)
@@ -98,7 +99,8 @@ def main() -> None:
     pythons = dict(item.split("=", 1) for item in args.python)
     work = Path(args.work)
     work.mkdir(parents=True, exist_ok=True)
-    chosen = [c for c in cells() if not args.cells or c[0] in args.cells.split(",")]
+    patterns = args.cells.split(",") if args.cells else ["*"]
+    chosen = [c for c in cells() if any(fnmatchcase(c[0], p) or fnmatchcase(f"{c[0]}:{c[3]}", p) for p in patterns)]
     chosen = [c for c in chosen if not args.max_size or c[2] <= args.max_size]
     out = open(args.out, "a")
 
