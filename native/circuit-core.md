@@ -1,0 +1,80 @@
+# A circuit as one C++ object
+
+This is a prototype behind private names. No public call uses it. `native/src/circuit_core.hpp` has the class, `circuit_core.cpp` the reader of Stim's text, `circuit_walk.hpp` the walk through loops, `core_engines.hpp` the two engines, and `sdim/_circuit_core.py` the calls for tests. [circuit-store.md](circuit-store.md) describes the store that the library uses.
+
+## The object
+
+- A row is 8 bytes. 40 bits are the end of its words and 24 bits its kind. The words of all rows are one array of int32.
+- A kind has the gate id, the channel and probability of N1 and N2, the scalar of MUL and its inverse, and a tag. Equal kinds are stored once, so rows have no parameter of their own.
+- A gate on one qudit has one word for each operation, and a gate on two qudits has two. MR is one row, which counts as an M and a RESET for each qudit in turn.
+- A detector or observable has its lookbacks as words, with coefficients only where one of them isn't 1.
+- A loop is a row with the number of rounds and of the rows in its body, which follow it. Loops nest.
+- The object counts operations, records, detectors and observables for all rounds. A lookback is checked when it is added, in the first round, which has the fewest records before it.
+
+The noisy surface code with d = 21 takes 932 rows and 183 KB, for any number of rounds. The store of today takes 377 KB.
+
+Every change is one call that checks first and writes after that. No Python code runs in between, so no reader sees half of a change. Copies share the object until one of them changes. An engine holds it while it runs without the GIL, so an append from another thread makes a copy and the engine goes on with the old one.
+
+## How the engines run it
+
+`list_runs` gives an engine one entry for each row that runs, with a pointer to its words. The rounds of a loop get the same pointers, and no operation is copied.
+
+- **Noiseless shot.** `core_shot` runs the kernel of `symbol_run.cpp` on these entries. It knows the rounds from the loops and leaves out those that repeat. The records are those of `one_shot`.
+- **Frames.** `core_frame` counts the noise gates of each kind, makes the tiles and blocks as `FrameForward` does, draws the events and runs the gates. The rows are those of `FrameForward` for the same seed, for any number of shots.
+- **Error model and noisy tableau shot.** They still need a reader for the entries. The error model goes backwards, so it takes the list from the end.
+
+Both engines return None for what they don't know, such as a noise gate with a table. The present ways then take the call.
+
+## Running first, analysing later
+
+The first shots run through the gates. The table of the frame sampler is made when the number of shots of the call pays for it, as `takes_table` decides today. That depends on the circuit and the arguments only. Both ways use the same draws, so the rows agree.
+
+The default sampler draws other numbers than the forward one. A default call keeps its seeded values only if the default sampler reads the object too, or if the owner accepts new values.
+
+## What stays as it is
+
+- `circuit.operations` makes the list of instructions when it is first read. From then on the list counts, as today. An edit of the list or of a `params` dict has to be seen, so such a circuit goes through the list or is read into a new object.
+- Parameters that are Python objects stay in Python. The object needs a kind that names a slot of a Python list for a `pauli_probs` table, a `prob_dist`, a text that isn't a sum, and gates of `sdim.magic`. The prototype has none of these yet.
+- A pickle keeps the format of today, which is the list of operations. It can be written from the object and read into it.
+- The gate table of the user, the checks of `add_gate` and all messages stay in Python. The C++ call takes what it knows and leaves the rest.
+- Without the extension the Python store stays, with the same results.
+
+## Measurements
+
+Microseconds on one core of a Xeon at 2.1 GHz. Each call has a new circuit. The values are medians of 6 rounds that take sdim and Stim 1.16.0 in turn, in the other order every second round. The circuits are Stim's rotated surface codes with d rounds. Noise has p = 0.001.
+
+| d | text, object / Stim | first detector shot | text and detector shot | noiseless shot | text and noiseless shot |
+| --- | --- | --- | --- | --- | --- |
+| 3 | 6.5 / 16.8 | 5.9 / 12.9 | 12.4 / 28.2 | 8.4 / 21.9 | 11.8 / 32.7 |
+| 5 | 15.1 / 38.1 | 10.8 / 23.7 | 25.2 / 59.6 | 31.3 / 44.9 | 40.1 / 67.7 |
+| 9 | 49.2 / 116 | 29.1 / 72.3 | 78.1 / 178 | 127 / 225 | 163 / 302 |
+| 11 | 73.2 / 167 | 47.4 / 110 | 117 / 271 | 215 / 435 | 273 / 550 |
+| 21 | 247 / 583 | 250 / 598 | 465 / 1216 | 1270 / 4311 | 1427 / 4691 |
+
+Stim's noiseless shot is a `TableauSimulator`. Its detector sampler has a seed, since it asks the system for one otherwise. Its smallest run has more than one shot.
+
+At q = 3 on qutrit surface codes without loops, the first detector shot takes 11, 23, 96, 152 and 813, and the noiseless one 21, 76, 368, 590 and 4260. `one_shot` on the store of today takes 61, 171, 757, 1315 and 9156.
+
+## Order of work
+
+Each step can be merged alone.
+
+| Step | What it gains |
+| --- | --- |
+| 1. The object and its tests, private | nothing by itself |
+| 2. `from_stim` fills the object, and the store is made from it when something asks | reading text at d = 11 from 240 to about 75, and none of it for a caller that needs the store |
+| 3. The forward frame sampler and the noiseless shot take the object | first detector shot at d = 11 from 232 to about 50 with the option, noiseless shot from 1005 (`one_shot`) to 215 |
+| 4. `add_gate`, `add_gates`, joins, repeats and copies change the object | about 0.2 instead of 0.4 for a gate on one qudit without the checks of names, a copy at d = 11 from 7.6 to 0.2 |
+| 5. The default frame sampler and the noisy tableau shot read the object | about 1,500 of 3,200 for the default first detector shot at d = 11, the part that translates the store. This is an estimate |
+| 6. The error model reads the object | an estimate of 15 to 25% of its time, which is what its arrays and parameters take |
+| 7. The old arrays go, where the extension is there | less code, no time |
+
+## Where it gains nothing
+
+- Samplers and models that are prepared, and calls with many shots. Their time is in the kernels.
+- The error model against Stim. It is 1.3 to 13 times faster already.
+- Installs without the extension.
+- The import. It takes 157 ms, of which NumPy is about 140. Stim takes 6 and loads NumPy at its first sample.
+- Code that reads `circuit.operations`. The list costs what it costs today.
+- The default detector call, as long as its seeded values stay. The largest gain there is the choice of the forward sampler, which takes 232 instead of 3,233 at d = 11 on the store of today.
+- A noiseless shot whose rounds never repeat. Then all of the time is in the kernel.

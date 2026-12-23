@@ -20,6 +20,8 @@
 //
 // sdim/_symbol_run.py has the numba twin.  The forms are the only ones in which each random record is a
 // symbol of its own, so any correct run gives the same arrays.
+#include "circuit_core.hpp"
+#include "core_engines.hpp"
 #include "frame_events_shared.hpp"
 #include "numpy_out.hpp"
 #include "repeated_rows.hpp"
@@ -64,7 +66,20 @@ struct SymbolCircuit {
     std::int64_t most_terms;        // the run stops with an error when the records have more terms than this
     SymbolDraws* draws = nullptr;   // for the records of one shot, which are then the constants of SymbolForms
     const RepeatedRows* repeated = nullptr;         // only with draws
+    // For a circuit object, instead of the arrays but ends: its runs and its kinds.
+    const CoreRun* runs = nullptr;
+    const CoreKind* kinds = nullptr;
 };
+
+// The operation k of a run: its gate, and its qudits. An M and a RESET take turns in a kMeasureReset.
+struct RunStep {
+    std::int64_t gate, a, b;
+};
+SDIM_FE_INLINE RunStep step_of(const CoreRun& run, std::int64_t k) {
+    if (run.gate == kMeasureReset) return {k & 1 ? kCoreReset : kCoreM, run.at[k >> 1], 0};
+    if (run.gate >= kCoreCnot && run.gate <= kCoreSwap) return {run.gate, run.at[2 * k], run.at[2 * k + 1]};
+    return {run.gate, run.at[k], 0};
+}
 
 // The records as affine forms: constant, then (symbol, coefficient) for the terms start[r] .. start[r + 1],
 // by symbol.  random[r] is the symbol that record r is, or -1.
@@ -640,8 +655,9 @@ public:
                 start = c_.repeated->start(row);
                 if (row == c_.rows) break;
             }
-            const I64 g = c_.gates[row], end = c_.ends[row];
-            if (!((g >= 1 && g <= 16) || g == 22 || g == 33)) {
+            I64 g = c_.runs ? c_.runs[row].gate : c_.gates[row];
+            const I64 end = c_.ends[row];
+            if (!c_.runs && !((g >= 1 && g <= 16) || g == 22 || g == 33)) {
                 start = end;
                 continue;
             }
@@ -657,10 +673,17 @@ public:
                             return SymbolError::none;
                         }
                     }
-                I64 a64 = c_.qudits[i], b64 = 0;
-                if (a64 < 0) a64 += n_;
-                if (a64 < 0 || a64 >= n_) return SymbolError::index;
-                if (g >= 9 && g <= 13) {
+                I64 a64, b64 = 0;
+                if (c_.runs) {
+                    // A run that goes on with flat columns starts inside of a row.
+                    const RunStep now = step_of(c_.runs[row], i - (row ? c_.ends[row - 1] : 0));
+                    g = now.gate, a64 = now.a, b64 = now.b;
+                } else {
+                    a64 = c_.qudits[i];
+                    if (a64 < 0) a64 += n_;
+                    if (a64 < 0 || a64 >= n_) return SymbolError::index;
+                }
+                if (!c_.runs && g >= 9 && g <= 13) {
                     b64 = c_.targets[i];
                     if (b64 < 0) b64 += n_;
                     if (b64 < 0 || b64 >= n_) return SymbolError::index;
@@ -713,8 +736,8 @@ public:
                         shift(slot_[x], q_ - 1);
                         break;
                     case 22:
-                        power(slot_[z], static_cast<U32>(c_.first[row]));
-                        power(slot_[x], static_cast<U32>(c_.second[row]));
+                        power(slot_[z], c_.runs ? c_.kinds[c_.runs[row].kind].factor : static_cast<U32>(c_.first[row]));
+                        power(slot_[x], c_.runs ? c_.kinds[c_.runs[row].kind].inverse : static_cast<U32>(c_.second[row]));
                         break;
                     default: {
                         const I64 k = c_.targets[i];
@@ -773,7 +796,7 @@ private:
         const I64 patience = c_.repeated ? 8 * n_ + 64 : std::numeric_limits<I64>::max();
         I64 progress = c_.rows ? c_.ends[c_.rows - 1] : 0, left_then = left;
         for (I64 row = c_.rows - 1; row >= 0 && left > 0; --row) {
-            const I64 g = c_.gates[row], start = row ? c_.ends[row - 1] : 0;
+            const I64 g = c_.runs ? 0 : c_.gates[row], start = row ? c_.ends[row - 1] : 0;
             if (left != left_then) {
                 left_then = left;
                 progress = c_.ends[row];
@@ -784,7 +807,13 @@ private:
                 }
                 return;
             }
-            if ((g >= 1 && g <= 16) || g == 22 || g == 33)
+            if (c_.runs)
+                for (I64 i = c_.ends[row] - 1; i >= start; --i) {
+                    const RunStep now = step_of(c_.runs[row], i - start);
+                    use(now.a, i, now.gate);
+                    if (now.gate >= 9 && now.gate <= 13) use(now.b, i, now.gate);
+                }
+            else if ((g >= 1 && g <= 16) || g == 22 || g == 33)
                 for (I64 i = c_.ends[row] - 1; i >= start; --i) {
                     use(c_.qudits[i], i, g);
                     if (g >= 9 && g <= 13) use(c_.targets[i], i, g);
@@ -1488,6 +1517,35 @@ nb::object symbol_values(I64 n, I64 q, In<I64> ends, In<I64> gates, In<I64> qudi
 }
 
 }  // namespace
+
+bool core_shot(const CircuitCore& core, bool resets, Isa isa, U64 seed, I64 shot, std::vector<U8>& bytes) {
+    struct Kept {
+        CoreRuns runs;
+        std::vector<I64> ends;
+    };
+    Kept kept;
+    if (!list_runs(core, false, kMostRuns, kept.runs)) return false;
+    const std::vector<CoreRun>& runs = kept.runs.runs;
+    kept.ends.reserve(runs.size());
+    I64 end = 0;
+    for (const CoreRun& run : runs) kept.ends.push_back(end += run.gate == kMeasureReset ? 2 * run.count : run.count);
+    const I64 q = core.dimension();
+    SymbolCircuit circuit{core.qudits(), q, kept.ends.data(), nullptr, nullptr, nullptr, nullptr, nullptr,
+                          static_cast<I64>(runs.size()), resets, std::numeric_limits<I64>::max()};
+    circuit.runs = runs.data();
+    circuit.kinds = core.kinds().data();
+    SymbolDraws draws(static_cast<U32>(q), seed, shot);
+    circuit.draws = &draws;
+    const RepeatedRows repeated(kept.runs, kept.ends.data());
+    if (!repeated.stretches().empty()) circuit.repeated = &repeated;
+    SymbolForms out;
+    I64 where = 0;
+    if (run_circuit(circuit, out, where, isa) != SymbolError::none) return false;
+    bytes = q < 128     ? bytes_of<std::uint8_t>(out.constant)
+            : q < 32768 ? bytes_of<std::uint16_t>(out.constant)
+                        : bytes_of<std::uint32_t>(out.constant);
+    return true;
+}
 
 void bind_symbol_run(nb::module_& m) {
     m.def("symbol_run", &symbol_run);

@@ -2,6 +2,8 @@
 // of them out (symbol_run.cpp).
 #pragma once
 
+#include "circuit_core.hpp"
+
 #include <cstdint>
 #include <vector>
 
@@ -22,6 +24,8 @@ public:
     };
 
     explicit RepeatedRows(const RowArrays& arrays);
+    // The runs of a circuit object, whose operations end at ends[i]. Its loops are the stretches if it has any.
+    RepeatedRows(const CoreRuns& runs, const std::int64_t* ends);
 
     const std::vector<Stretch>& stretches() const { return stretches_; }
     std::int64_t row(std::int64_t place) const {
@@ -34,6 +38,7 @@ public:
     std::int64_t lookback(std::int64_t from, std::int64_t to) const;
 
 private:
+    void find();
     struct Layer {
         std::int64_t place;
         std::uint64_t key;
@@ -43,6 +48,8 @@ private:
     bool all_equal(std::int64_t from, std::int64_t to, std::int64_t shift) const;
 
     RowArrays a_;
+    const CoreRun* runs_ = nullptr;             // instead of the arrays but gates and ends
+    std::vector<std::int64_t> gates_;           // of runs_
     bool scalars_ = false;                      // whether a row has a `first` and `second`
     std::vector<std::int64_t> rows_;            // by place, if some row does nothing
     std::vector<std::int64_t> measured_;        // by place, the M and M_X before it, if there is a FEEDBACK
