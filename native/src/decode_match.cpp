@@ -257,8 +257,7 @@ class Matcher {
             fired_[x >> 6] |= uint64_t(1) << (x & 63);
             slot_[x] = static_cast<int16_t>(i);
         }
-        weight = match();
-        if (weight >= 0 && !prediction(mask)) weight = kAmbiguous;
+        weight = match(mask);
         for (int32_t i = 0; i < k; ++i) fired_[ev[i] >> 6] = 0;
         return weight >= 0;
     }
@@ -362,18 +361,19 @@ class Matcher {
         return true;
     }
 
-    int64_t match() {
+    int64_t match(uint64_t& mask) {
         start();
         for (int32_t i = 0; i < k_; ++i) {
             if (mate_[i].to != kNone) continue;
             const int64_t failed = search(i);
             if (failed != 0) return failed;
         }
+        if (T.coboundary) return boundary_prediction(mask);
         // A pair at the distance 2 * y may be tight as well.
         for (int32_t i = 0; i < k_; ++i)
             while (2 * vertices_[i].y >= vertices_[i].reach)
                 if (!read(i)) return kPastLists;
-        return total_;
+        return prediction(mask) ? total_ : kAmbiguous;
     }
 
     // Reads the nodes at the next distance of event i's list and links the events among them,
@@ -390,7 +390,7 @@ class Matcher {
                 Vertex& w = vertices_[j];
                 // An event that has read past this distance has made the link.
                 if (w.reach <= dist) {
-                    const uint64_t label = T.coboundary ? T.nodes[ev_[i]].p ^ T.nodes[y].p : *v.label;
+                    const uint64_t label = T.coboundary ? 0 : *v.label;
                     links_.push_back({dist, label, static_cast<int16_t>(j), bool(v.at->tied), v.links});
                     v.links = static_cast<int32_t>(links_.size()) - 1;
                     links_.push_back({dist, label, static_cast<int16_t>(i), bool(v.at->tied), w.links});
@@ -806,6 +806,73 @@ class Matcher {
             up = forward ? Edge{ring[q].to, ring[q].from} : ring[next];
             q = next;
         }
+    }
+
+    // With detector potentials p, a pair contributes p(x) ^ p(y) on every
+    // shortest path. Start with the XOR over all events. Only a tight boundary
+    // path can add a further term, its label ^ p(x). If that term is constant,
+    // just the parity of the number of boundary paths matters.
+    int64_t boundary_prediction(uint64_t& mask) {
+        int32_t first = kNone;
+        uint64_t wall = 0;
+        bool same = true;
+        mask = 0;
+        for (int32_t i = 0; i < k_; ++i) {
+            Vertex& v = vertices_[i];
+            const Node& x = T.nodes[ev_[i]];
+            mask ^= x.p;
+            // Keep every dual feasible. Equality can only hide another
+            // tight pair and is needed only in the traversal below.
+            while (2 * v.y > v.reach)
+                if (!read(i)) return kPastLists;
+            if (v.y != v.m1) continue;
+            if (x.tie) return kAmbiguous;
+            const uint64_t term = x.label ^ x.p;
+            if (first == kNone) {
+                first = i;
+                wall = term;
+            } else if (wall != term) {
+                same = false;
+            }
+        }
+        if (same) {
+            if (k_ & 1) {
+                if (first == kNone) return kAmbiguous;
+                mask ^= wall;
+            }
+            return total_;
+        }
+
+        // Traverse only components meeting a tight boundary. Every unlinked
+        // tight pair i,j must have 2*y(i) == reach(i) == 2*y(j) == reach(j),
+        // so reading the last distance at the visited endpoint suffices.
+        std::fill_n(walled_.begin(), k_, 0);
+        for (int32_t i = first; i < k_; ++i) {
+            if (vertices_[i].y != vertices_[i].m1 || walled_[i]) continue;
+            const Node& start = T.nodes[ev_[i]];
+            const uint64_t term = start.label ^ start.p;
+            int32_t count = 1;
+            root_[0] = i;
+            walled_[i] = 1;
+            for (int32_t at = 0; at < count; ++at) {
+                const int32_t j = root_[at];
+                const Vertex& v = vertices_[j];
+                if (v.y == v.m1) {
+                    const Node& x = T.nodes[ev_[j]];
+                    if ((x.label ^ x.p) != term) return kAmbiguous;
+                }
+                while (2 * v.y >= v.reach)
+                    if (!read(j)) return kPastLists;
+                for (int32_t e = v.links; e >= 0; e = links_[e].next) {
+                    const Link& l = links_[e];
+                    if (walled_[l.j] || l.dist > v.y + vertices_[l.j].y) continue;
+                    root_[count++] = l.j;
+                    walled_[l.j] = 1;
+                }
+            }
+            if (count & 1) mask ^= term;
+        }
+        return total_;
     }
 
     int32_t find(int32_t i) {

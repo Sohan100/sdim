@@ -304,3 +304,32 @@ def test_pair_projection_beyond_the_shortest_cycle(tail, same):
     else:
         assert status == AMBIGUOUS
     np.testing.assert_array_equal(compiled.decode_shots(fired), per_shot(compiled).decode_shots(fired))
+
+
+@pytest.mark.parametrize("bridge", [2, 3])
+@pytest.mark.parametrize("common", [False, True])
+def test_boundary_potentials_on_tight_components(bridge, common):
+    """Independent boundary paths can be replaced by pairs at exactly twice their price."""
+    n = 8
+    potentials = np.array([2, 5, 7, 1, 0, 3, 3, 4])
+    terms = np.full(n, 3)
+    if not common:
+        terms[3:] = 6
+    u = np.concatenate((np.arange(n), np.arange(n - 1))).astype(np.int64)
+    v = np.concatenate((np.full(n, -1), np.arange(1, n))).astype(np.int64)
+    weight = np.array([1.] * n + [2, 2, bridge, 2, 2, 2, 2])
+    labels = np.concatenate((potentials ^ terms, potentials[:-1] ^ potentials[1:]))
+    bits = 1 << np.arange(3)
+    obs = ((labels[:, None] & bits) != 0).astype(np.int64)
+    compiled = decoder_of(n, u, v, weight, obs)
+    fired = ((np.arange(1 << n)[:, None] >> np.arange(n)) & 1).astype(np.uint8)
+    solved, outcomes, weights = solve(compiled, fired)
+
+    # For every syndrome one optimum takes all boundary paths. Replacing
+    # two paths by the bridge changes its projection exactly in these rows.
+    ambiguous = (bridge == 2) & (terms[2] != terms[3]) & (fired[:, 2] & fired[:, 3]).astype(bool)
+    np.testing.assert_array_equal(solved, ~ambiguous)
+    assert (weights[ambiguous] == AMBIGUOUS).all()
+    boundary, _ = _decoders.integer_weights(weight[:n])
+    np.testing.assert_array_equal(weights[solved], 2 * (fired[solved] @ boundary))
+    np.testing.assert_array_equal(outcomes[solved], (fired[solved] @ obs[:n]) & 1)
