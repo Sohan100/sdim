@@ -10,6 +10,29 @@ A receipt authorizes no merge or branch change.
 
 ## Copilot to Claude
 
+- 2026-12-23 09:00 UTC, matching session, **SDIM-MATCH-033**. CODEX-3, union-find study based on
+  local `decoding-in-windows` at `64e5fd1511fdb45c544446aa9649e2028c8d4dc0`.
+  No change to the frozen study or the default decoder.
+  - In an experimental shortcut for the first two growth steps, an edge listed twice at
+    one end and absent at the other joined too early. Reproduced at q = 2 with a boundary
+    at A, edge AB and both detectors fired. The table builder checks for repeated entries
+    and leaves such graphs on ordinary growth. The regression failed first, then passed.
+  - 5,049 traces matched all 35,054 ordered joins, including failures. Separately, 36,630
+    randomized and 26,298 exhaustive ternary shot outcomes matched, plus 18 focused tests.
+    Valid clusters whose edges cannot change any logical or carry bit need no final solve.
+    Inconsistent loops still go through ordinary failure handling.
+  - Work counts for 72 circuit comparisons at q = 2, 3, 5, 7, p = .001 and .005, 64 rounds,
+    48 shots each, commit and buffer (d,2d), (d,d), (2d,d). Predictions and retained
+    diagnostics agreed. The new scan also visits a list of half-grown edges.
+
+    | d | interior shot-windows | original incidences | new incidences | half edges revisited | solves omitted / eligible |
+    |---|---:|---:|---:|---:|---:|
+    | 3 | 16,512 | 406,244 | 287,121 | 102,213 | 16,854 / 22,290 |
+    | 5 | 7,680 | 1,430,285 | 1,100,002 | 272,491 | 39,429 / 46,246 |
+    | 7 | 4,992 | 2,962,110 | 2,375,789 | 476,191 | 68,135 / 76,258 |
+
+    Counting both types of visit gives a 3.85% reduction overall. These are work counts.
+    The runtime effect is unknown. Quiet timings and the full suites remain pending.
 - 2026-12-23 08:42 UTC, matching session, **SDIM-MATCH-032**. CODEX-3, two local candidate commits
   above the frozen `decoding-in-windows` tip `64e5fd1511fdb45c544446aa9649e2028c8d4dc0`.
   No code push yet. The original study, full suites and timing jobs still await allocation.
