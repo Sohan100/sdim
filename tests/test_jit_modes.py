@@ -591,6 +591,7 @@ _SUM_CALLS = ("import numpy as np, sum_kernel\n"
               "      sorted(str(s[0].dtype) for s in sum_kernel.total.stats.cache_misses))\n")
 _POINT_INT16_AT_INT8 = ("from numba import types\n"
                         "import sum_kernel\n"
+                        "assert sum_kernel.total._cache._usable()   # the marks are made when first asked\n"
                         "files = sum_kernel.total._cache._cache_file\n"
                         "(key, name), = files._load_index().items()\n"
                         "assert str(key[0][0].dtype) == 'int8', key\n"
