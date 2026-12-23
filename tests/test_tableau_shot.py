@@ -17,6 +17,7 @@ import pytest
 
 from sdim import Circuit, Program
 from sdim import _backend, program
+from sdim.dem import _stream_key
 from sdim.gatedata import GateData
 from sdim.program import _open_store
 from sdim.tableau import tableau_runner
@@ -235,8 +236,6 @@ def test_a_row_without_a_program_is_the_row_of_a_program(q):
         assert random.getstate() == after
         same_row = got.dtype == want.dtype and got.shape == want.shape and got.tobytes() == want.tobytes()
         assert same_row and got.flags.writeable
-        assert program._sample_row(make(), case).tobytes() == want.tobytes()
-        assert random.getstate() == after
     noisy, t, empty = Circuit(2, q), Circuit(2, q), Circuit(2, q)
     noisy.add_gate("N1", 0, prob=0.5, noise_channel="d")
     noisy.add_gate("M", 0)
@@ -245,6 +244,47 @@ def test_a_row_without_a_program_is_the_row_of_a_program(q):
     for circuit in (noisy, t, empty):
         assert program._sample_row(circuit, 1) is None
     assert random.getstate() == after
+
+
+def seeded_outcomes(seed, d):
+    """The outcomes of a seeded row in plain Python: floor(x d / 2^64) of the words x of one xoshiro256++ generator."""
+    full = (1 << 64) - 1
+    start, gamma = _stream_key(seed)
+
+    def mix(z):
+        z = (z ^ z >> 30) * 0xBF58476D1CE4E5B9 & full
+        z = (z ^ z >> 27) * 0x94D049BB133111EB & full
+        return z ^ z >> 31
+
+    def rotl(x, k):
+        return (x << k | x >> 64 - k) & full
+
+    s = [mix((start + (2 ** 62 + j + 1) * gamma) & full) for j in range(4)]
+    while True:
+        yield ((rotl((s[0] + s[3]) & full, 23) + s[0]) & full) * d >> 64
+        t = s[1] << 17 & full
+        s[2] ^= s[0]
+        s[3] ^= s[1]
+        s[1] ^= s[2]
+        s[0] ^= s[3]
+        s[2] ^= t
+        s[3] = rotl(s[3], 45)
+
+
+@pytest.mark.parametrize("q", DIMENSIONS)
+def test_a_seeded_row_draws_from_its_own_generator(q):
+    before = random.getstate(), np.random.get_state()[1].tobytes()
+    for seed in (0, 1, 2 ** 64 - 1, 2 ** 200 + 7, np.random.SeedSequence(5)):
+        for case in range(6):
+            circuit = random_circuit(q, case, 6)
+            native, ops = flat_ops(circuit)
+            words = seeded_outcomes(seed, q)
+            shot = native.BitsShot(6) if q == 2 else native.DenseShot(6, q)
+            want = native.flat_shot(ops, shot, lambda bits: next(words)).row()
+            assert np.array_equal(program._sample_row(circuit, seed), want)
+    assert before == (random.getstate(), np.random.get_state()[1].tobytes())
+    with pytest.raises((TypeError, ValueError)):
+        program._sample_row(circuit, "seed")
 
 
 def test_a_shot_reads_the_operations_that_are_kept():

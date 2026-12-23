@@ -4869,8 +4869,9 @@ def _sample_row(circuit, seed=None):
     The row of `Program(circuit).sample_measurements(1, method="tableau")` for a noiseless circuit, without a
     Program: no tableau, no measurement_results and no state are kept. Private, to measure what they cost.
 
-    The outcomes are drawn from Python's `random`, or, with a seed, from a `random.Random(seed)` of the call, which
-    gives the row that `random.seed(seed)` before the call gives. None, with nothing drawn, for a circuit whose
+    The outcomes are drawn from Python's `random` as a Program draws them, or, with a seed (what
+    numpy.random.SeedSequence takes), from the counter generator of the samplers (SeededDraw in
+    native/src/tableau_run.cpp), and then the row is not the one that random.seed(seed) gives. None, with nothing drawn, for a circuit whose
     shot does not run from its arrays (see tableau_runner.flat_shot), such as one with noise or T gates.
     """
     native, store = _backend._native(), _open_store(circuit)
@@ -4881,7 +4882,10 @@ def _sample_row(circuit, seed=None):
     if (type(n) is not int or type(d) is not int or n < 1 or not (d == 2 or isprime(d)) or not runner.JIT_ENABLED
             or not runner.columns_run(n, d)):
         return None
-    bits = random.Random(seed).getrandbits if seed is not None else runner.stock_getrandbits(runner.measurement_outcome)
+    if seed is None:
+        bits = runner.stock_getrandbits(runner.measurement_outcome)
+    else:
+        bits = native.seed_stream_key(seed) or _sdim_module("dem")._stream_key(seed)
     if bits is None:
         return None
     with store:

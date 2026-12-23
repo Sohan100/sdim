@@ -19,13 +19,16 @@
 #include "scratch_lease.hpp"
 
 #include <nanobind/ndarray.h>
+#include <nanobind/stl/pair.h>
 #include <nanobind/stl/string.h>
 
 #include <algorithm>
 #include <bit>
 #include <memory>
+#include <optional>
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace nb = nanobind;
@@ -1511,7 +1514,36 @@ FlatRecords flat_shot(nb::object ops, Shot& shot, nb::handle getrandbits) {
     return out;
 }
 
-// The records of flat_shot, with the same draws, from column_shot or residue_shot, which leave no tableau.
+// The outcomes of a seeded shot, uniform on 0 .. d - 1 up to 2^-64. Word n of a seed is mix(start + (n + 1) gamma) with
+// SplitMix64's mix, and the shot reads the xoshiro256++ generator whose state is the words 2^62 to 2^62 + 3. The DEM
+// sampler counts its words from 0, and those from 2^63 on are for samplers that draw noise events. A random measurement takes the next word x and gives floor(x d / 2^64).
+struct SeededDraw {
+    U64 s[4];
+    U64 d;
+
+    SeededDraw(U64 start, U64 gamma, I64 dimension) : d(static_cast<U64>(dimension)) {
+        for (U64 j = 0; j < 4; ++j) {
+            U64 z = start + ((U64{1} << 62) + j + 1) * gamma;
+            z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9u;
+            z = (z ^ (z >> 27)) * 0x94D049BB133111EBu;
+            s[j] = z ^ (z >> 31);
+        }
+    }
+    I64 next() {
+        const U64 x = std::rotl(s[0] + s[3], 23) + s[0], t = s[1] << 17;
+        s[2] ^= s[0];
+        s[3] ^= s[1];
+        s[1] ^= s[2];
+        s[0] ^= s[3];
+        s[2] ^= t;
+        s[3] = std::rotl(s[3], 45);
+        // d < 2^31, so neither product overflows and the result is exact.
+        return static_cast<I64>(((x >> 32) * d + (((x & 0xFFFFFFFFu) * d) >> 32)) >> 32);
+    }
+};
+
+// The records of flat_shot, with the same draws, from column_shot or residue_shot, which leave no tableau. With a
+// tuple (start, gamma) of native.seed_stream_key in place of getrandbits, the draws are those of SeededDraw.
 FlatRecords flat_column_shot(nb::object ops, nb::handle getrandbits, const std::string& isa, bool pext) {
     FlatOps& flat = nb::cast<FlatOps&>(ops);
     Isa kind = best_isa();
@@ -1523,10 +1555,16 @@ FlatRecords flat_column_shot(nb::object ops, nb::handle getrandbits, const std::
     out.values.reserve(static_cast<size_t>(flat.measurements));
     out.deterministic.reserve(static_cast<size_t>(flat.measurements));
     struct Drawer { Draw draw; I64 d; } drawer{Draw{nb::handle(), getrandbits.ptr()}, flat.d};
-    const ColumnDraw draw{[](void* self) {
+    ColumnDraw draw{[](void* self) {
         const auto* from = static_cast<const Drawer*>(self);
         return static_cast<int>(from->draw(from->d));
     }, &drawer};
+    std::optional<SeededDraw> seeded;
+    if (PyTuple_CheckExact(getrandbits.ptr())) {
+        const auto [start, gamma] = nb::cast<std::pair<U64, U64>>(getrandbits);
+        seeded.emplace(start, gamma, flat.d);
+        draw = ColumnDraw{[](void* self) { return static_cast<int>(static_cast<SeededDraw*>(self)->next()); }, &*seeded};
+    }
     if (flat.d == 2)
         column_shot(flat, flat.live.data(), kind, pext && has_fast_pext(), draw, out.values, out.deterministic);
     else
