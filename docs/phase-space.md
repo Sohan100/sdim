@@ -32,7 +32,7 @@ The dimension must be odd and below $2^{31}$. It can be prime or composite. We r
 
 The circuit can hold the Clifford gates `I`, `X`, `X_INV`, `Z`, `Z_INV`, `H`, `H_INV`, `P`, `P_INV`, `CNOT`, `CNOT_INV`, `CZ`, `CZ_INV`, `SWAP` and `MUL`, the measurements `M` and `M_X`, `RESET`, every form of the [noise gates](noise.md) `N1` and `N2`, and the annotations such as `DETECTOR`.
 
-The engine does not take non-Clifford gates, `SPP`, or Paulis controlled by a measurement record (`CNOT rec[-1] q`). `Program` refuses these circuits, and [`sdim.magic`](t-gates.md) runs them.
+The engine does not take non-Clifford gates or `SPP`. `Program` also refuses Paulis controlled by a measurement record (`CNOT rec[-1] q`) on every route, this engine's included. [`sdim.magic`](t-gates.md) runs all of these circuits.
 
 At prime $q$ a shot can start from any `ExtendedTableau` with `method="phase_space"`. At composite $q$ it must start from $\lvert 0 \dots 0 \rangle$. With `reference="phase_space"` the start must be a computational basis state, as for the frame simulator.
 
@@ -69,6 +69,16 @@ Raw records of 1,024 noisy shots at $d = 11$ with `dtype="auto"`, in ns per shot
 The engine is fastest at $q = 3$, where it packs a shot into bits. From $q = 5$ to $q = 2147483629$ its cost does not grow with $q$. It is linear in the number of rounds: at $q = 3$ a noisy shot costs 81, 84 and 83 ns per round at 11, 44 and 176 rounds.
 
 A later call of `Program` on an unchanged circuit at $d = 21$ and $q = 3$ takes 0.45 ms for one noiseless shot with `method="phase_space"`, and 134 ms by default.
+
+## Paulis controlled by records
+
+Such a Pauli only shifts the point, so the engine's kernels can run these circuits, and we test them against the tableau. No method of `Program` reaches this yet. We timed it on the surface codes above, with every ancilla reset by feedback and one feedback correction for each Z check.
+
+```
+taskset -c 1 python benchmarks/bench_phase_feedback.py
+```
+
+At $d = 11$ a noisy shot of raw records takes 2.5 µs at $q = 3$ and 5.6 to 6.1 µs from $q = 11$ to $q = 2147483629$. One shot of the tableau takes 20 to 22 ms. The tableau refuses these gates, so its column leaves them out, and a shot with them in would cost at least as much. For detectors `sdim.magic` is 10 to 16 times faster than the engine, and it remains the tool to use.
 
 ## References
 
