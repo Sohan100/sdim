@@ -235,3 +235,35 @@ print(bool(p._frame_cache.affine), "numba" in sys.modules)
 """
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True).stdout.split()
     assert out == ["True", "False"]
+
+
+@pytest.mark.parametrize("q", (3, 2147483629))
+@pytest.mark.parametrize("read", (False, True))
+def test_a_dense_circuit_gets_its_model_after_few_calls_and_without_numba(q, read):
+    """100 qudits, scrambled and measured twice. Where its operations were read, the shots run on the tableau."""
+    code = f"q, read = {q}, {read}" + """
+import random, sys
+from sdim import Circuit, Program
+r, c = random.Random(1), Circuit(100, q)
+for _ in range(12):
+    for i in range(100):
+        c.add_gate(r.choice(["H", "P", "H_INV"]), i)
+    o = list(range(100))
+    r.shuffle(o)
+    for i in range(0, 99, 2):
+        c.add_gate("CNOT", o[i], o[i + 1])
+c.add_gate("N1", 0, prob=0.1)
+c.add_gate("M", list(range(100)))
+c.add_gate("M", list(range(100)))
+if read:
+    list(c.operations)
+p, came = Program(c), None
+for call in range(1, 60):
+    random.seed(call)
+    p.sample_measurements(1)
+    if came is None and p._frame_cache and p._frame_cache.affine:
+        came = call
+print(came, "numba" in sys.modules)
+"""
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True).stdout.split()
+    assert out[1] == "False" and int(out[0]) <= (3 if read else 30)

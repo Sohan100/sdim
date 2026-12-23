@@ -4603,6 +4603,8 @@ class _FrameCache:
         self.record_groups = None
         # The blocks of 64 bytes that such a run adds up at q > 2 (native residue_shot), None until one ran.
         self.shot_work = None
+        # The replays before which the model is not due at q > 2 (see _odd_model_is_due).
+        self.wait = 0
         # Whether the last try to run the shot for its records only did not run it.
         self.no_replay = False
         # (num_qudits, dimension) of the PendingIdentity the initial tableau was when the cache was
@@ -4866,7 +4868,10 @@ def _odd_model_is_due(cache: _FrameCache) -> bool:
     its model at the first call that needs one. The factors were fitted for the C++ kernels on 27 circuits of 17 to 1,921
     qudits, dense tableaus among them, at q = 3, 7, 65537 and 2147483629. There the estimates were 0.5 to 2.1 times the
     measured times for the model, 0.4 to 1.7 times for the shot and 0.3 to 1.5 times for a call on the model.
+    cache.wait keeps the number of replays that the model takes, so that most calls compare two numbers only.
     """
+    if cache.replays < cache.wait and not cache.no_replay:
+        return False
     from ._lazy_jit import jit_enabled
     n, d = cache.size
     operations, records, k = cache.plan.op.shape[0], cache.plan.num_records, cache.draws
@@ -4876,8 +4881,8 @@ def _odd_model_is_due(cache: _FrameCache) -> bool:
     small = d < 1 << 15
     native = _backend._native() is not None
     work = cache.shot_work
-    if work is None or not cache.replays:
-        shot = 0                    # none ran for its records yet, so there is nothing to compare
+    if work is None:
+        shot = 0                    # every shot ran on the tableau
     elif d == 3:
         shot = 2_300 + operations + 3 * n * k // 2 + 18 * work
     elif small:
@@ -4896,8 +4901,11 @@ def _odd_model_is_due(cache: _FrameCache) -> bool:
         if cache.no_replay:
             return (cache.replays + 2) * (75_000 + n * (12 * operations + 120 * n + 830 * k) // 10) >= model
         call = 10_000 + 20 * k + (5 if small else 7) * k * groups // 10 + 13 * records // 10
-        return shot > call and cache.replays * (shot - call) >= model
+        cache.wait = -(-model // (shot - call)) if shot > call else float("inf")
+        return cache.replays >= cache.wait
 
+    if not cache.replays and not cache.no_replay:
+        return False                # no shot ran for its records yet, so there is nothing to compare
     # There are at least k groups and at most one per record. They are counted, once, only where that decides.
     if due(records):
         return True

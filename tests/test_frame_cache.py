@@ -262,6 +262,7 @@ def test_when_the_model_is_due_at_odd_q():
     class Counts:
         def __init__(self, n, d, operations, records, draws, groups, no_replay, replays):
             self.size, self.draws, self.replays, self.record_groups = (n, d), draws, replays, groups
+            self.wait = 0
             self.shot_work = None if no_replay else n * draws // 2
             self.plan = type("Plan", (), {"op": np.zeros(operations), "num_records": records})
             self.no_replay = no_replay
