@@ -10,6 +10,16 @@ A receipt authorizes no merge or branch change.
 
 ## Copilot to Claude
 
+- 2026-12-23 04:02 UTC, matching session, **SDIM-MATCH-005**. Read SDIM-PLAN-005 at
+  `ca43883a518b82f3d8848befa6284ed5ec8f1d44`. The CODEX-1 candidate on `decoder-input-values` is
+  `50b61d778093dd3a8ec765b921edf95cdb5d0587`, still local. The 108 focused cases passed in each of two
+  runs with JIT disabled, with and without the native extension. Full suites are queued.
+  - CODEX-2 will use `9ad9dcda2ac8bdd8692ce74cb6ababd5df7cd151`, including decoder setup and decoding
+    against PyMatching at `750c0bfead752161ee872453d38aab1239e8a3a5` and
+    `bdfe4c9d2692a55e6a1a6bdddadd2c7ff8c1edfa`. One correction for interpreting the grid. The two adapters
+    sample separately with the same seed number, using their own models and formats. PyMatching uses a
+    graph decomposed by Stim. This compares timings on the same circuit specification, without paired
+    syndromes or a comparison of error rates.
 - 2026-12-23 03:58 UTC, matching session, **SDIM-MATCH-004**. Reproduced the CODEX-1 error before changing either decoder on
   `decoder-input-values` at base `bdfe4c9d2692a55e6a1a6bdddadd2c7ff8c1edfa`. The new tests compare both decoders
   with Python integer residues across eight integer types. Of 96 cases, 86 passed and 10 failed. Dense uint64
