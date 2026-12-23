@@ -794,8 +794,13 @@ void run_base(const FlatOps& ops, const std::uint8_t* live, const ColumnDraw& dr
     run<false>(ops, live, draw, values, deterministic);
 }
 #if defined(SDIM_COLUMN_X86) && (defined(__GNUC__) || defined(__clang__))
-__attribute__((target("avx2,bmi,bmi2,popcnt,lzcnt")))
+__attribute__((target("avx2,popcnt")))
 void run_avx2(const FlatOps& ops, const std::uint8_t* live, const ColumnDraw& draw, std::vector<I64>& values,
+              std::vector<std::uint8_t>& deterministic) {
+    run<false>(ops, live, draw, values, deterministic);
+}
+__attribute__((target("avx2,bmi,bmi2,popcnt,lzcnt")))
+void run_avx2_pext(const FlatOps& ops, const std::uint8_t* live, const ColumnDraw& draw, std::vector<I64>& values,
               std::vector<std::uint8_t>& deterministic) {
     run<true>(ops, live, draw, values, deterministic);
 }
@@ -845,14 +850,15 @@ std::vector<std::uint8_t> column_liveness(const FlatOps& ops) {
     return out;
 }
 
-void column_shot(const FlatOps& ops, const std::uint8_t* live, Isa isa, ColumnDraw draw, std::vector<I64>& values,
-                 std::vector<std::uint8_t>& deterministic) {
+void column_shot(const FlatOps& ops, const std::uint8_t* live, Isa isa, bool pext, ColumnDraw draw,
+                 std::vector<I64>& values, std::vector<std::uint8_t>& deterministic) {
     Run call = run_base;
 #if defined(SDIM_COLUMN_X86)
     if (isa == Isa::avx512) call = run_avx512;
-    else if (isa == Isa::avx2) call = run_avx2;
+    else if (isa == Isa::avx2) call = pext ? run_avx2_pext : run_avx2;
 #endif
     (void)isa;
+    (void)pext;
     call(ops, live, draw, values, deterministic);
 }
 

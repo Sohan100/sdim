@@ -91,9 +91,13 @@ bool sysctl_flag(const char* name) {
 
 X86Words read_x86() {
     X86Words w;
-    w.max_leaf = cpuid(0, 0).a;
+    const Regs l0 = cpuid(0, 0);
+    w.max_leaf = l0.a;
+    // EBX of "AuthenticAMD" and "HygonGenuine".
+    w.amd = l0.b == 0x68747541u || l0.b == 0x6F677948u;
     if (w.max_leaf >= 1) {
         Regs l1 = cpuid(1, 0);
+        w.leaf1_eax = l1.a;
         w.leaf1_ecx = l1.c;
         w.leaf1_edx = l1.d;
         if ((l1.c >> 27) & 1) w.xcr0 = xcr0();   // XGETBV faults unless the OS set OSXSAVE
@@ -142,6 +146,24 @@ X86Features decide_x86(const X86Words& w) {
 }
 
 }  // namespace
+
+bool x86_fast_pext(const X86Words& w) {
+    if (w.max_leaf < 7 || w.max_ext_leaf < 0x80000001u) return false;
+    const bool bmi1 = (w.leaf7_ebx >> 3) & 1, bmi2 = (w.leaf7_ebx >> 8) & 1, lzcnt = (w.ext1_ecx >> 5) & 1;
+    if (!bmi1 || !bmi2 || !lzcnt) return false;
+    std::uint32_t family = (w.leaf1_eax >> 8) & 0xF;
+    if (family == 0xF) family += (w.leaf1_eax >> 20) & 0xFF;
+    return !w.amd || family >= 0x19;
+}
+
+bool has_fast_pext() {
+#if SDIM_X86_64
+    static const bool fast = x86_fast_pext(read_x86());
+    return fast;
+#else
+    return false;
+#endif
+}
 
 bool isa_supported(Isa isa) {
     if (isa == Isa::scalar) {

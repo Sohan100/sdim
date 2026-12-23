@@ -213,6 +213,20 @@ def test_x86_isas_need_every_feature_their_kernels_are_compiled_for():
     assert list(_backend._native().x86_isas_from_cpuid(0, 0, 0, 0, 0, 0, 0, False)) == []
 
 
+def test_pext_is_used_only_where_it_is_fast():
+    """PEXT needs BMI1, BMI2 and LZCNT, and is slow on AMD's CPUs before family 19h (Zen 3) and on Hygon's."""
+    _require_native()
+    native, bmi = _backend._native(), 1 << 3 | 1 << 8
+    signatures = {0x000806F8: 6, 0x00A20F10: 0x19, 0x00870F10: 0x17, 0x00900F02: 0x18, 0x00B40F40: 0x1A}
+    for eax, family in signatures.items():
+        assert native.x86_fast_pext_from_cpuid(13, eax, bmi, 0x80000008, 1 << 5, True) == (family >= 0x19)
+        assert native.x86_fast_pext_from_cpuid(13, eax, bmi, 0x80000008, 1 << 5, False)
+    for words in ((6, bmi, 0x80000008, 1 << 5), (13, 1 << 3, 0x80000008, 1 << 5), (13, 1 << 8, 0x80000008, 1 << 5),
+                  (13, bmi, 0x80000000, 1 << 5), (13, bmi, 0x80000008, 0)):
+        assert not native.x86_fast_pext_from_cpuid(words[0], 0x000806F8, *words[1:], False)
+    assert not native.has_fast_pext() or "avx2" in native.supported_isas()
+
+
 def test_the_extension_module_checks_its_own_arguments():
     _require_native()
     from sdim import _native

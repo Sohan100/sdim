@@ -17,12 +17,13 @@ struct ColumnDraw {
 
 // Runs ops (d = 2) from |0...0> and appends the outcome and the deterministic flag of each measurement, in
 // circuit order. draw is called once per random measurement, in the same order. The outcomes and flags do not
-// depend on isa.
+// depend on isa, nor on pext, whether the AVX2 version uses PEXT, PDEP and the other instructions of BMI1, BMI2 and
+// LZCNT (has_fast_pext).
 //
 // For the circuit U so far, the state is the 2n strings U^-1 Z_a U and U^-1 X_a U of 2n bits, and a phase of
 // each. With w = n / 64 words, a gate costs O(w) or O(1), a deterministic measurement O(w), and a random one
 // O(n w) at worst, in passes over the state that each apply 64 of them. The memory is n^2 / 2 bytes.
-void column_shot(const FlatOps& ops, const std::uint8_t* live, Isa isa, ColumnDraw draw,
+void column_shot(const FlatOps& ops, const std::uint8_t* live, Isa isa, bool pext, ColumnDraw draw,
                  std::vector<std::int64_t>& values, std::vector<std::uint8_t>& deterministic);
 
 // The same at an odd prime d < 2^31, on n entries mod d per string. A gate costs O(n) or O(1) additions mod d, a

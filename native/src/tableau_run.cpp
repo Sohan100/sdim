@@ -1484,7 +1484,7 @@ FlatRecords flat_shot(nb::object ops, Shot& shot, nb::handle getrandbits) {
 }
 
 // The records of flat_shot, with the same draws, from column_shot or residue_shot, which leave no tableau.
-FlatRecords flat_column_shot(nb::object ops, nb::handle getrandbits, const std::string& isa) {
+FlatRecords flat_column_shot(nb::object ops, nb::handle getrandbits, const std::string& isa, bool pext) {
     FlatOps& flat = nb::cast<FlatOps&>(ops);
     Isa kind = best_isa();
     if (!isa.empty() && (!isa_from_name(isa, kind) || !isa_supported(kind))) throw nb::value_error("unknown instruction set");
@@ -1499,7 +1499,10 @@ FlatRecords flat_column_shot(nb::object ops, nb::handle getrandbits, const std::
         const auto* from = static_cast<const Drawer*>(self);
         return static_cast<int>(from->draw(from->d));
     }, &drawer};
-    (flat.d == 2 ? column_shot : residue_shot)(flat, flat.live.data(), kind, draw, out.values, out.deterministic);
+    if (flat.d == 2)
+        column_shot(flat, flat.live.data(), kind, pext && has_fast_pext(), draw, out.values, out.deterministic);
+    else
+        residue_shot(flat, flat.live.data(), kind, draw, out.values, out.deterministic);
     return out;
 }
 
@@ -1675,7 +1678,7 @@ void bind_tableau_run(nb::module_& m) {
     m.def("flat_ops", &flat_ops, "store"_a, "n"_a, "d"_a, "needed"_a);
     m.def("flat_shot", &flat_shot<BitsShot>, "ops"_a, "shot"_a, "getrandbits"_a);
     m.def("flat_shot", &flat_shot<DenseShot>, "ops"_a, "shot"_a, "getrandbits"_a);
-    m.def("flat_column_shot", &flat_column_shot, "ops"_a, "getrandbits"_a, "isa"_a = "");
+    m.def("flat_column_shot", &flat_column_shot, "ops"_a, "getrandbits"_a, "isa"_a = "", "pext"_a = true);
     m.def("flat_replay", &flat_replay<BitsShot>, "records"_a, "shot"_a);
     m.def("flat_replay", &flat_replay<DenseShot>, "records"_a, "shot"_a);
     m.def("fill_results", &fill_results, "cls"_a, "fast"_a, "measured"_a, "ops"_a.noconvert(),

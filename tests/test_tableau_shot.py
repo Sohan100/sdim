@@ -472,9 +472,9 @@ def same_records_on_every_instruction_set(circuit, seed):
     random.seed(seed)
     want = native.flat_shot(ops, native.BitsShot(n) if q == 2 else native.DenseShot(n, q), random.getrandbits)
     after = random.getstate()
-    for isa in native.supported_isas():
+    for isa, pext in itertools.product(native.supported_isas(), (True, False)):
         random.seed(seed)
-        got = native.flat_column_shot(ops, random.getrandbits, isa)
+        got = native.flat_column_shot(ops, random.getrandbits, isa, pext)
         assert random.getstate() == after
         for a, b in zip(want.arrays(), got.arrays()):
             assert (a == b).all(), (seed, isa)
