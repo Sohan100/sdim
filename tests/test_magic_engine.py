@@ -1,0 +1,316 @@
+"""The shots of the state engine, `sdim._magic_engine`: exact laws, equal rows of both versions, and the rounding."""
+
+import collections
+import itertools
+import re
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from sdim import Circuit, _backend
+from sdim import _magic_engine as engine
+from sdim import _magic_state as state
+from sdim.magic import MagicCircuitError, _Sweep, model
+from sdim.stim_io import from_stim
+
+from . import _merged_gates
+from . import _statevector as dense
+from .test_magic_state import _density_law, _mirrored, _random_circuit
+
+NATIVE = _backend._native()
+native_only = pytest.mark.skipif(NATIVE is None, reason="needs the C++ extension")
+
+
+@pytest.fixture(params=["native", "numpy"])
+def version(request, monkeypatch):
+    if request.param == "native" and NATIVE is None:
+        pytest.skip("needs the C++ extension")
+    if request.param == "numpy":
+        monkeypatch.setattr(_backend, "_native_module", False)
+    return request.param
+
+
+def _matrix(prepared, faults: int) -> np.ndarray:
+    """The rows (digits of rotations, then outputs) over the unit faults."""
+    rows, ptr, row, value = prepared.engine.fault_columns()
+    assert len(ptr) == faults + 1
+    out = np.zeros((rows, faults), dtype=np.int64)
+    for f in range(faults):
+        out[row[ptr[f]:ptr[f + 1]], f] = value[ptr[f]:ptr[f + 1]]
+    return out
+
+
+def _law(prepared, matrix, times, q: int) -> np.ndarray:
+    digits = (matrix @ np.asarray(times, dtype=np.int64) % q).astype(np.uint32)
+    at = len(prepared.engine.fault_rows)
+    return prepared.engine.law(digits[:at], digits[at:]).reshape((q,) * (len(matrix) - at))
+
+
+def _random_faults(rng, circuit, count: int) -> list:
+    q = circuit.dimension
+    return [(int(rng.integers(len(circuit.operations))), int(rng.integers(circuit.num_qudits)),
+             *(int(v) for v in rng.integers(min(q, 1 << 30), size=2))) for _ in range(count)]
+
+
+# ---------------------------------------------------------------------- the law
+@pytest.mark.parametrize("q,n,gates,count", [(2, 2, 30, 25), (2, 3, 50, 30), (2, 4, 60, 8), (3, 2, 40, 20), (3, 3, 40, 5),
+                                             (5, 1, 26, 12), (5, 2, 22, 8), (7, 1, 16, 8), (11, 1, 24, 4)])
+def test_the_law_equals_the_dense_one(version, q, n, gates, count):
+    wide = 0
+    for seed in range(count):
+        rng = np.random.default_rng([q, n, gates, seed])
+        circuit = _random_circuit(rng, q, n, gates)
+        faults = _random_faults(rng, circuit, 3)
+        prepared = engine.prepare(circuit, faults)
+        assert isinstance(prepared.engine, engine.Engine) == (version == "numpy")
+        matrix = _matrix(prepared, len(faults))
+        for times in ([0, 0, 0], *rng.integers(q, size=(2, 3)).tolist()):
+            forced = [dense.Fault(after, a, x * t % q, z * t % q) for (after, a, x, z), t in zip(faults, times) if t]
+            want = dense.detector_law(circuit, forced, reference="zero")
+            np.testing.assert_allclose(_law(prepared, matrix, times, q), want, atol=1e-10)
+        wide = max(wide, prepared.width)
+    assert wide >= 1
+
+
+@pytest.mark.parametrize("make,seeds,count", [(_mirrored, range(60), 20), (_merged_gates.circuit, range(480), 114)],
+                         ids=["mirrored", "products"])
+def test_circuits_with_faults_between_merged_gates(version, make, seeds, count):
+    refused = 0
+    for seed in seeds:
+        quiet, noisy, tables = make(seed)
+        try:
+            model(noisy)
+            continue
+        except MagicCircuitError as error:
+            assert error.code == "FAULT_BETWEEN_MERGED_GATES"
+        refused += 1
+        faults = [(after, a, x, 1 - x) for after, qudits, _ in tables for a in qudits for x in (1, 0)]
+        prepared = engine.prepare(quiet, faults)
+        matrix, at = _matrix(prepared, len(faults)), len(prepared.engine.fault_rows)
+        # The law of the digits, then the law of the outputs for each set of them.
+        digits, place = {(0,) * len(matrix): 1.0}, 0
+        for _, qudits, table in tables:
+            new = collections.defaultdict(float)
+            for pauli, p in table.items():
+                move = matrix[:, place:place + len(pauli)] @ np.array(pauli) % 2
+                for key, weight in digits.items():
+                    new[tuple((np.array(key) ^ move).tolist())] += weight * p
+            digits, place = new, place + 2 * len(qudits)
+        laws, total = {}, 0
+        for key, weight in digits.items():
+            if key[:at] not in laws:
+                zero = np.zeros(len(matrix) - at, dtype=np.uint32)
+                laws[key[:at]] = prepared.engine.law(np.array(key[:at], dtype=np.uint32), zero).reshape((2,) * len(zero))
+            total = total + weight * laws[key[:at]][np.ix_(*[[s, 1 - s] for s in key[at:]])]
+        np.testing.assert_allclose(total, _density_law(quiet, tables), atol=1e-10)
+    assert refused == count
+
+
+# Decisions and detectors that read the axes of T gates. X and Z mark places of faults.
+DECISIONS = """
+R 0 1 2; H 1; T_DAG 1; CX 2 0; S 1; T 1; T_DAG 2; H 2; CX 1 2; X 2; M 0 2; OUT 2; OUT 1
+R 0 1; CX 1 0; T 1; H 1; CX 1 0; M 0 1; OUT 2; OUT 1
+R 0 1 2; H 0; H 1; Z 0; CX 2 0; T 2; H 2; M 0 1 2; OUT 3; OUT 2; OUT 1
+R 0 1; H 0; X 0; T 1; Z 1; CX 0 1; CZ 1 0; T_DAG 1; H 0; M 1 0; OUT 2; OUT 1
+R 0 1 2 3; H 0; H 2; CZ 1 0; T_DAG 1; CX 0 2; T 2; H 3; H 2; X 2; M 3 0 2 1; OUT 4; OUT 3; OUT 2; OUT 1
+R 0 1 2; H 1; Z 0; X 2; T 0; S 0; CZ 1 0; H 0; CZ 0 2; CX 2 1; M 1 2 0; OUT 3; OUT 2; OUT 1
+R 0 1; H 1; T_DAG 1; H 0; H 1; Z 0; T_DAG 0; M 1; OUT 1
+R 0 1; H 0; H 1; T_DAG 0; X 1; Z 0; Z 0; H 0; CX 0 1; X 0; M 0; OUT 1
+R 0 1 2; H 0; H 2; X 0; T 2; CX 2 0; X 1; H 2; Z 0; CX 1 2; M 1 2 0; OUT 3; OUT 2; OUT 1
+R 0 1; H 0; T_DAG 0; CX 1 0; T 0; X 0; H 1; M 1 0; OUT 2; OUT 1
+R 0 1; H 0; H 0; X 0; T_DAG 0; CZ 1 0; T 1; H 1; M 1; OUT 1
+R 0 1 2; H 0; H 1; CZ 1 2; H 1; T 2; T 0; H 0; M 0 1 2; OUT 3; OUT 2; OUT 1
+R 0 1 2; H 0; H 2; T 1; S 2; H 1; X 1; CX 1 2; CZ 2 1; M 1 0 2; OUT 3; OUT 2; OUT 1
+R 0 1; H 1; CX 0 1; CZ 1 0; T 1; CX 0 1; H 0; CX 0 1; M 0; OUT 1
+R 0 1; H 0; CZ 1 0; CX 0 1; T_DAG 1; X 0; H 1; CZ 0 1; M 0 1; OUT 2; OUT 1
+R 0 1 2; H 0; H 1; H 2; T_DAG 0; S 2; CX 1 0; H 1; CZ 0 2; M 0 2 1; OUT 3; OUT 2; OUT 1
+R 0 1 2; T_DAG 0; T_DAG 1; CX 2 1; X 1; H 0; X 1; M 2 0 1; OUT 3; OUT 2; OUT 1
+R 0 1; H 0; H 1; T_DAG 0; CX 0 1; CX 1 0; H 1; M 1; OUT 1
+R 0 1 2 3; H 0; H 2; H 3; CZ 1 0; CX 0 2; T_DAG 0; H 0; M 0 1 3; OUT 3; OUT 2; OUT 1
+R 0 1; T 0; CX 1 0; H 1; M 1 0; OUT 2; OUT 1
+R 0 1 2 3; H 0 2; CX 0 1; X 0; Z 1; T 0; CX 0 3; CX 1 3; M 3; R 3; OUT 1; M 3; OUT 1; H 2; T 2; H 2; M 2; OUT 1; OUT 2
+"""
+
+
+@pytest.mark.parametrize("q", [2, 3])
+def test_outputs_that_read_the_axes(version, q):
+    names = {"R": "RESET", "CX": "CNOT", "S": "P", "T_DAG": "T_INV"}
+    wide = []
+    for line in DECISIONS.strip().splitlines():
+        n = 1 + max(int(a) for a in re.findall(r"\d+", re.sub(r"OUT \d+", "", line)))
+        circuit, faults = Circuit(n, q), []
+        for part in line.split("; "):
+            name, *targets = part.split()
+            targets = [int(a) for a in targets]
+            if name == "OUT":
+                circuit.add_gate("DETECTOR", expr=f"rec[-{targets[0]}]")
+            elif name in ("X", "Z"):
+                faults += [(len(circuit.operations) - 1, a, int(name == "X"), int(name == "Z")) for a in targets]
+            elif name in ("CX", "CZ"):
+                circuit.add_gate(names.get(name, name), *targets)
+            else:
+                for a in targets:
+                    circuit.add_gate(names.get(name, name), a)
+        prepared = engine.prepare(circuit, faults)
+        matrix = _matrix(prepared, len(faults))
+        for times in itertools.product(range(q), repeat=len(faults)):
+            forced = [dense.Fault(after, a, x * t, z * t) for (after, a, x, z), t in zip(faults, times) if t]
+            want = dense.detector_law(circuit, forced, reference="zero")
+            np.testing.assert_allclose(_law(prepared, matrix, times, q), want, atol=1e-10)
+        wide.append(prepared.width)
+    assert len(wide) == 21 and max(wide) >= 1
+
+
+# ---------------------------------------------------------------------- the rows
+def _inputs(rng, q: int, rows: int, blocks: int) -> tuple:
+    after = rng.integers(1 << 64, size=(blocks, 4), dtype=np.uint64, endpoint=False)
+    if q == 2:
+        a, b = rng.integers(1 << 64, size=(2, blocks, rows, 4), dtype=np.uint64, endpoint=False)
+        return after, a & b
+    digits = rng.integers(q, size=(blocks, rows, 256)) * (rng.random((blocks, rows, 256)) < 0.3)
+    return after, digits.astype(np.uint32)
+
+
+def _rows(some_engine, q: int, after, faults, first: int, last: int, outputs: int, cache: int = 1 << 21, alone: bool = False):
+    out = np.full((last - first, outputs), 99, dtype=np.uint8 if q == 2 else np.uint32)
+    some_engine.rows(after, first, last, faults, out, cache, alone)
+    return out
+
+
+def _wide(name: str):
+    sys.path.insert(0, str(Path(__file__).parents[1] / "benchmarks"))
+    try:
+        import magic_order_circuits as circuits
+    finally:
+        sys.path.pop(0)
+    kind, *numbers = name.split("-")
+    numbers = [int(v) for v in numbers]
+    text = circuits.random_circuit(*numbers) if kind == "random" else getattr(circuits, kind)(*numbers, end="random")
+    return from_stim(re.sub(r"(?m)^(DEPOLARIZE|[XYZ]_ERROR).*\n", "", text))
+
+
+def _same_rows(circuit, rng, blocks: int = 3) -> int:
+    """The rows of both versions, however the vectors are kept, on every instruction set. Returns the width."""
+    q, faults = circuit.dimension, _random_faults(rng, circuit, 12)
+    plan = state.make_plan(state.simplify(state.normal_form(circuit, faults))[0], 0)
+    slow = engine.Engine(plan)
+    setup = engine.native_setup(NATIVE, _Sweep(circuit), faults)
+    sets = [isa for isa in ("scalar", "sse2", "avx2", "avx512", "neon") if isa in NATIVE.supported_isas()]
+    fast = [NATIVE.MagicStateEngine(setup, isa=isa) for isa in sets]
+    after, digits = _inputs(rng, q, len(slow.faults), blocks)
+    last, wide = 256 * blocks - 118, len(plan.outputs)
+    for given in (None, digits):
+        want = _rows(slow, q, after, given, 30, last, wide)
+        assert want.max() < q
+        for e in fast:
+            for cache, alone in ((1 << 21, False), (0, False), (0, True), (1 << 21, False)):
+                np.testing.assert_array_equal(_rows(e, q, after, given, 30, last, wide, cache, alone), want)
+        np.testing.assert_array_equal(_rows(fast[0], q, after, given, 100, 101, wide), want[70:71])
+    return plan.width
+
+
+@native_only
+@pytest.mark.parametrize("q,n,gates,count", [(2, 3, 50, 30), (3, 3, 45, 15), (5, 2, 30, 10), (7, 2, 24, 6), (11, 1, 20, 4)])
+def test_both_versions_give_the_same_rows(q, n, gates, count):
+    rngs = [np.random.default_rng([q, n, gates, seed, 1]) for seed in range(count)]
+    assert max(_same_rows(_random_circuit(rng, q, n, gates, measured=n), rng) for rng in rngs) >= 1
+
+
+@native_only
+@pytest.mark.parametrize("name,width", [("random-8-24-24-0", 3), ("random-8-24-24-2", 4), ("random-12-40-60-0", 5),
+                                        ("distillation-1", 4), ("cultivation-3", 4)])
+def test_both_versions_give_the_same_rows_of_wide_states(name, width):
+    # Faults at random places can only leave more open.
+    assert _same_rows(_wide(name), np.random.default_rng(width), 1) >= width
+
+
+def test_the_rows_follow_the_law(version):
+    for q, seed in ((2, 0), (2, 1), (2, 2), (3, 0), (3, 1)):
+        rng = np.random.default_rng([q, seed, 9])
+        circuit = _random_circuit(rng, q, 3 if q == 2 else 2, 50)
+        prepared = engine.prepare(circuit)
+        law = prepared.engine.law(np.zeros(0, dtype=np.uint32), np.zeros(3, dtype=np.uint32))
+        shots = 40 * 256
+        after, _ = _inputs(rng, q, 0, 40)
+        rows = _rows(prepared.engine, q, after, None, 0, shots, 3)
+        counts = np.bincount(rows @ q**np.arange(2, -1, -1), minlength=q**3)
+        assert not counts[law < 1e-12].any()
+        live = law > 1e-12
+        chi = ((counts[live] - shots * law[live])**2 / (shots * law[live])).sum()
+        assert chi < live.sum() + 6 * np.sqrt(2 * live.sum()) + 6
+
+
+@native_only
+@pytest.mark.parametrize("q", [2, 3, 5, 7, 65537, 2147483629])
+def test_both_versions_make_the_same_plan(q):
+    turn = {2: 8, 3: 9}.get(q)
+    for seed in range(12):
+        rng = np.random.default_rng([q, seed, 2])
+        n = int(rng.integers(1, 5 if q == 2 else 3))
+        circuit = _random_circuit(rng, q, n, int(rng.integers(8, 60)))
+        faults = _random_faults(rng, circuit, int(rng.integers(0, 20)))
+        written = state.normal_form(circuit, faults)
+        for merge in range(3):
+            normal, checks = (written, np.zeros((0, len(faults)))) if not merge else state.simplify(written, merge == 2)
+            plan = state.make_plan(normal, 0, 1 << 80)
+            setup = engine.native_setup(NATIVE, _Sweep(circuit), faults, merge, 1, 1 << 80)
+            angles = np.rint(normal.phases * turn).astype(np.int64) % turn if turn else normal.phases
+            want = (normal.axes, angles, normal.outputs, normal.axis_faults, normal.output_faults, normal.gates, checks)
+            for a, b in zip(setup.normal(), want):
+                np.testing.assert_array_equal(a, b)
+            np.testing.assert_array_equal(setup.order(), plan.order)
+            np.testing.assert_array_equal(setup.outputs(), plan.outputs)
+            steps = [(True, s.index, bool(s.grow), s.x, s.z, s.digit.tolist()) if isinstance(s, state.Rotate) else
+                     (False, s.outcome, False, s.x, s.z, None) for s in plan.steps]
+            assert [(*s[:5], None if s[5] is None else s[5].tolist()) for s in setup.steps()] == steps
+            assert (setup.width, setup.num_coins, setup.num_outcomes) == (plan.width, plan.num_coins, plan.num_outcomes)
+
+
+# ---------------------------------------------------------------------- numbers and limits
+def test_the_roots_of_unity():
+    for n in (3, 5, 7, 9, 16, 11, 65537, 2147483629):
+        a = np.unique(np.concatenate([np.arange(min(n, 4000)), n - 1 - np.arange(min(n, 4000)), np.arange(9) * n // 8 % n]))
+        re_, im = engine._roots(a, n)
+        exact = 2 * np.pi * np.where(2 * a > n, a - n, a) / n
+        assert max(np.abs(re_ - np.cos(exact)).max(), np.abs(im - np.sin(exact)).max()) < 5e-16
+    re_, im = engine._roots(np.arange(16), 16)
+    assert re_[0] == im[4] == 1 and im[0] == re_[4] == re_[12] == im[8] == 0 and abs(re_[2] - im[2]) < 2e-16
+
+
+@pytest.mark.parametrize("bits", [8, 12, 16, 20])
+def test_the_rounding_stays_below_its_bound(version, bits):
+    """On coarse grids, where the error is far above that of the arithmetic."""
+    seen = 0
+    for q, seed in itertools.chain(((2, s) for s in range(12)), ((3, s) for s in range(6))):
+        rng = np.random.default_rng([q, seed, 3])
+        circuit = _random_circuit(rng, q, 3 if q == 2 else 2, 60)
+        prepared = engine.prepare(circuit, grid=bits)
+        plan = state.make_plan(state.simplify(state.normal_form(circuit))[0], 0)
+        opens = [len(s.x) - 1 for s in plan.steps if isinstance(s, state.Measure)]
+        bound = sum(np.sqrt(2 * q**k) * 2.0**-bits + 2.0**-40 for k in opens)
+        want = dense.detector_law(circuit, [], reference="zero").reshape(-1)
+        got = prepared.engine.law(np.zeros(0, dtype=np.uint32), np.zeros(3, dtype=np.uint32))
+        distance = np.abs(got - want).sum() / 2
+        assert distance <= bound + 1e-12
+        seen += distance > 1e-9
+    assert seen or bits > 12
+
+
+def test_a_state_too_large_is_refused(version):
+    circuit = Circuit(2, 3)
+    for a in (0, 1):
+        circuit.add_gate("H", a)
+        circuit.add_gate("T", a)
+    circuit.add_gate("CNOT", 0, 1)
+    for a in (0, 1):
+        circuit.add_gate("T", a)
+        circuit.add_gate("H", a)
+    for a in (0, 1):
+        circuit.add_gate("M", a)
+        circuit.add_gate("DETECTOR", expr="rec[-1]")
+    assert engine.prepare(circuit, limit=48 * 9).width == 2
+    with pytest.raises(MagicCircuitError, match="STATE_TOO_LARGE.*432 bytes, and the limit is 431") as error:
+        engine.prepare(circuit, limit=48 * 9 - 1)
+    assert circuit.operations[error.value.gates[0]].name == "T"
