@@ -65,6 +65,8 @@ struct PrepScratch {
 
 constexpr int64_t kZA = 1, kZB = 2;  // sdim.program._Z_A, _Z_B
 
+}  // namespace
+
 // sdim.program._z_liveness, writing every flag (0 where it leaves one alone).
 void z_liveness(size_t m, const int64_t* op, const int64_t* qa, const int64_t* qb, int64_t* flags,
                 std::vector<uint8_t>& live) {
@@ -98,8 +100,6 @@ void z_liveness(size_t m, const int64_t* op, const int64_t* qa, const int64_t* q
         flags[k] = f;
     }
 }
-
-}  // namespace
 
 // The arrays of _prepare_frame after its dimension checks, from the IR columns:
 // (op, qa, qb, pa, pb, zf, z_live0, record_ops, record_qudit, record_round, measurement_rows,

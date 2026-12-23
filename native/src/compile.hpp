@@ -53,8 +53,14 @@ void bind_circuit_append(nanobind::module_& m);  // circuit_append.cpp
 // list is for the caller alone: a detector without other parameters has its text there instead of a dict.
 nanobind::object flat_columns(nanobind::handle store, std::vector<int64_t>& ends, std::vector<int64_t>& gates,
                               std::vector<int64_t>& kinds, std::vector<int64_t>& qudits, std::vector<int64_t>& targets,
-                              bool texts = false);
+                              bool texts = false, bool sums = true);
 void bind_circuit_store(nanobind::module_& m);  // circuit_store.cpp
+void bind_circuit_loops(nanobind::module_& m);  // circuit_loops.cpp
+void bind_state_echelon(nanobind::module_& m);  // state_echelon.cpp
+void bind_store_detectors(nanobind::module_& m);  // store_detectors.cpp
+void bind_loop_prep(nanobind::module_& m);  // loop_prep.cpp
+// The params of a row as the compile passes read them (see store_params_list): circuit_store.cpp.
+nanobind::object row_params_to_read(nanobind::handle store, std::int64_t row);
 void bind_dem_fused(nanobind::module_& m);  // dem_fused.cpp
 void bind_dem_sampler(nanobind::module_& m);  // dem_sampler.cpp
 void bind_frame_fused(nanobind::module_& m);  // frame_fused.cpp
@@ -63,6 +69,7 @@ void bind_frame_packed_setup(nanobind::module_& m);  // frame_packed_setup.cpp
 void bind_frame_packed_out(nanobind::module_& m);  // frame_packed_out.cpp
 void bind_cache_checks(nanobind::module_& m);  // cache_checks.cpp
 void bind_store_checks(nanobind::module_& m);  // store_checks.cpp
+void bind_fault_checks(nanobind::module_& m);  // fault_checks.cpp
 void bind_dem_edges(nanobind::module_& m);  // dem_edges.cpp
 void bind_frame_first(nanobind::module_& m);  // frame_first.cpp
 void bind_decode_growth(nanobind::module_& m);    // decode_growth.cpp
@@ -73,5 +80,7 @@ void bind_decode_tables(nanobind::module_& m);    // decode_tables.cpp
 void bind_phase_space(nanobind::module_& m);     // phase_space.cpp
 void bind_frame_forward(nanobind::module_& m);   // frame_forward.cpp
 void bind_periods(nanobind::module_& m);  // periods.cpp
+void bind_frame_small(nanobind::module_& m);     // frame_small.cpp
+void bind_kept_rows(nanobind::module_& m);       // kept_rows.cpp
 
 }  // namespace sdim_native

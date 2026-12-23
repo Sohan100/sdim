@@ -2433,7 +2433,9 @@ void walk_lanes(const GeoTables& g, const LaneBin* bins, int64_t n_bins, const u
         }
     }
     if constexpr (!FiresCoefs<Sink>) {
-        if (level == kLevelAvx512 && chunk <= 256) {
+        // The vector lanes take as long for one block as for eight. Fewer blocks than kLanes go to the four scalar lanes
+        // below, which draw the same rows.
+        if (level == kLevelAvx512 && chunk <= 256 && c_hi - c_lo >= kLanes) {
             walk_vlanes_avx512(g, bins, n_bins, meta8, flip, foff, fx, sink, shots, chunk, states, c_lo, c_hi);
             return;
         }

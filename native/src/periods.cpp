@@ -73,7 +73,7 @@ public:
 
     bool may_equal(std::int64_t i, std::int64_t j) const {
         const StoreRow &a = view_.rows[i], &b = view_.rows[j];
-        if (a.gate != b.gate || a.kind != b.kind) return false;
+        if (a.gate != b.gate || (a.kind & 3) != (b.kind & 3)) return false;
         const std::int64_t first = view_.start(i), second = view_.start(j), n = a.end - first;
         if (n != b.end - second) return false;
         for (std::int64_t k = 0; k < n; ++k)
@@ -109,6 +109,8 @@ private:
                 if (view_.terms[2 * (from + k) + 1] != view_.terms[2 * (to + k) + 1]) return false;
             return true;
         }
+        // A sum kept as numbers may equal the same sum in a dict.
+        if (std::min(x, y) <= -2 && std::max(x, y) >= 0) return true;
         const std::int64_t slot = std::max(x, y);
         if (std::min(x, y) != kNoParams || slot >= PyList_GET_SIZE(view_.params)) return false;
         PyObject* value = PyList_GET_ITEM(view_.params, slot);

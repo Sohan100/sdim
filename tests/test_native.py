@@ -276,8 +276,31 @@ def test_kernels_with_bmi_below_avx512_are_picked_by_their_own_check():
                 names = set(features.split(","))
                 if names & {"bmi", "bmi2", "lzcnt"} and len(names) > 1 and "avx512f" not in names:
                     found.add(name)
-                    assert "x86_bmi_kernel(" in text, (name, features)
-    assert found == {"dem_chain.cpp", "frame_forward.cpp"}
+                    # column_shot takes the answer of has_fast_pext, which asks for the three too, from its caller.
+                    assert "x86_bmi_kernel(" in text or name == "column_shot.cpp", (name, features)
+    assert found == {"column_shot.cpp", "dem_chain.cpp", "frame_forward.cpp"}
+    with open(os.path.join(src, "column_shot.cpp"), encoding="utf-8") as f:
+        assert "pext ? run_avx2_pext : run_avx2;" in f.read()
+    calls = []
+    for name in sorted(os.listdir(src)):
+        if name.endswith(".cpp") and name != "column_shot.cpp":
+            with open(os.path.join(src, name), encoding="utf-8") as f:
+                calls += re.findall(r"\bcolumn_shot\(.*", f.read())
+    assert calls and all("pext && has_fast_pext()" in call for call in calls)
+
+
+def test_pext_is_used_only_where_it_is_fast():
+    """PEXT needs BMI1, BMI2 and LZCNT, and is slow on AMD's CPUs before family 19h (Zen 3) and on Hygon's."""
+    _require_native()
+    native, bmi = _backend._native(), 1 << 3 | 1 << 8
+    signatures = {0x000806F8: 6, 0x00A20F10: 0x19, 0x00870F10: 0x17, 0x00900F02: 0x18, 0x00B40F40: 0x1A}
+    for eax, family in signatures.items():
+        assert native.x86_fast_pext_from_cpuid(13, eax, bmi, 0x80000008, 1 << 5, True) == (family >= 0x19)
+        assert native.x86_fast_pext_from_cpuid(13, eax, bmi, 0x80000008, 1 << 5, False)
+    for words in ((6, bmi, 0x80000008, 1 << 5), (13, 1 << 3, 0x80000008, 1 << 5), (13, 1 << 8, 0x80000008, 1 << 5),
+                  (13, bmi, 0x80000000, 1 << 5), (13, bmi, 0x80000008, 0)):
+        assert not native.x86_fast_pext_from_cpuid(words[0], 0x000806F8, *words[1:], False)
+    assert not native.has_fast_pext() or "avx2" in native.supported_isas()
 
 
 def test_the_extension_module_checks_its_own_arguments():

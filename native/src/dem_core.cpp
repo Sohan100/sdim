@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <numeric>
 #include <vector>
 
 namespace nb = nanobind;
@@ -175,211 +176,232 @@ nb::object dem_incidence(nb::handle targets, int64_t n_recs, int64_t d) {
     return nb::make_tuple(to_numpy(std::move(rptr)), to_numpy(std::move(rtgt)), to_numpy(std::move(rcoef)));
 }
 
-// sdim.dem._backward_kernel: the response of every probe, (ptr, tgt, val) in probe order.
+// A multiple of a set of targets. Set 0 is empty.
+struct Reached {
+    uint32_t set = 0, scale = 1;
+};
+
 // The working vectors of dem_responses_core (see scratch_lease.hpp).
 struct ResponseScratch {
-    std::vector<int64_t> probe_op, probe_qudit, probe_kind, bucket, visit, mstart, mlen, pool_t, pool_v, new_t,
-        new_v, res_start, res_len, res_t, res_v;
+    std::vector<int64_t> order, random;
+    std::vector<size_t> ends, new_ends;
+    std::vector<uint32_t> targets, coefs, new_targets, new_coefs, moved;
+    std::vector<Reached> maps, probes;
 
     void trim() {
-        trim_vectors(kScratchBound, probe_op, probe_qudit, probe_kind, bucket, visit, mstart, mlen, pool_t, pool_v,
-                     new_t, new_v, res_start, res_len, res_t, res_v);
+        trim_vectors(kScratchBound, order, random, ends, new_ends, targets, coefs, new_targets, new_coefs, moved, maps,
+                     probes);
     }
 };
 
-void backward_sweep(const int64_t* gid, const int64_t* qa, const int64_t* qb, const int64_t* mul_a,
-                    const int64_t* mul_inv, const int64_t* rec_of_op, const int64_t* rptr, const int64_t* rtgt,
-                    const int64_t* rcoef, int64_t n_ops, ResponseScratch& scratch, int64_t d, int64_t n_qudits,
-                    std::vector<int64_t>& ptr, std::vector<int64_t>& out_tgt, std::vector<int64_t>& out_val) {
-    const std::vector<int64_t>& visit = scratch.visit;
-    const std::vector<int64_t>& probe_op = scratch.probe_op;
-    const std::vector<int64_t>& probe_qudit = scratch.probe_qudit;
-    const std::vector<int64_t>& probe_kind = scratch.probe_kind;
-    const int64_t n_probes = static_cast<int64_t>(visit.size());
-    const int64_t n_maps = 2 * n_qudits;
-    std::vector<int64_t>& mstart = scratch.mstart;
-    std::vector<int64_t>& mlen = scratch.mlen;
-    mstart.assign(static_cast<size_t>(n_maps), 0);
-    mlen.assign(static_cast<size_t>(n_maps), 0);
-    // The pool starts at the capacity it kept, if larger: where the maps sit in it changes, but
-    // not what they hold, so the responses are the same.
-    std::vector<int64_t>& pool_t = scratch.pool_t;
-    std::vector<int64_t>& pool_v = scratch.pool_v;
-    const size_t pool_size = std::max<size_t>(
-        static_cast<size_t>(std::max<int64_t>(1024, 2 * n_maps)), std::min(pool_t.capacity(), pool_v.capacity()));
-    pool_t.resize(pool_size);
-    pool_v.resize(pool_size);
-    int64_t used = 0;
-    std::vector<int64_t>& res_start = scratch.res_start;
-    std::vector<int64_t>& res_len = scratch.res_len;
-    res_start.assign(static_cast<size_t>(n_probes), 0);
-    res_len.assign(static_cast<size_t>(n_probes), 0);
-    std::vector<int64_t>& res_t = scratch.res_t;
-    std::vector<int64_t>& res_v = scratch.res_v;
-    res_t.clear();
-    res_v.clear();
-    int64_t act[2][3];
-    int64_t v = 0;
-    int64_t op = n_ops - 1;
-    while (op >= 0 && (rec_of_op[op] < 0 || rptr[rec_of_op[op] + 1] == rptr[rec_of_op[op]])) --op;
-    while (true) {
-        while (v < n_probes && probe_op[visit[v]] >= op) {
-            const int64_t pr = visit[v];
-            const int64_t m = 2 * probe_qudit[pr] + probe_kind[pr];
-            const int64_t s = mstart[m], n = mlen[m];
-            res_start[pr] = static_cast<int64_t>(res_t.size());
-            res_len[pr] = n;
-            res_t.insert(res_t.end(), pool_t.begin() + s, pool_t.begin() + s + n);
-            res_v.insert(res_v.end(), pool_v.begin() + s, pool_v.begin() + s + n);
-            ++v;
-        }
-        if (op < 0 || v == n_probes) break;
-        const int64_t g = gid[op];
-        int n_act = 0;
-        if (qb[op] >= 0 && g >= 9 && g <= 13) {
-            const int64_t xa = 2 * qa[op], xb = 2 * qb[op];
-            if (g == 13) {
-                for (int c = 0; c < 2; ++c) {
-                    std::swap(mstart[xa + c], mstart[xb + c]);
-                    std::swap(mlen[xa + c], mlen[xb + c]);
-                }
-            } else {
-                n_act = 2;
-                if (g == 9 || g == 10) {
-                    act[0][0] = xa;
-                    act[0][1] = xb;
-                    act[1][0] = xb + 1;
-                    act[1][1] = xa + 1;
-                    act[0][2] = g == 9 ? 1 : d - 1;
-                    act[1][2] = g == 9 ? d - 1 : 1;
-                } else {
-                    act[0][0] = xa;
-                    act[0][1] = xb + 1;
-                    act[1][0] = xb;
-                    act[1][1] = xa + 1;
-                    act[0][2] = g == 11 ? 1 : d - 1;
-                    act[1][2] = act[0][2];
-                }
-            }
-        } else if ((g >= 5 && g <= 8) || g == kMul || (g >= 14 && g <= 16)) {
-            const int64_t x = 2 * qa[op], z = x + 1;
-            int64_t neg = -1;
-            if (g == 5 || g == 6) {
-                std::swap(mstart[x], mstart[z]);
-                std::swap(mlen[x], mlen[z]);
-                neg = g == 5 ? z : x;
-            } else if (g == 7 || g == 8) {
-                n_act = 1;
-                act[0][0] = x;
-                act[0][1] = z;
-                act[0][2] = g == 7 ? 1 : d - 1;
-            } else if (g == kMul) {
-                for (int c = 0; c < 2; ++c) {
-                    const int64_t f = c == 0 ? mul_a[op] : mul_inv[op];
-                    if (f != 1)
-                        for (int64_t i = mstart[x + c]; i < mstart[x + c] + mlen[x + c]; ++i)
-                            pool_v[i] = (pool_v[i] * f) % d;
-                }
-            } else if (g == kReset) {
-                mlen[x] = 0;
-                mlen[z] = 0;
-            } else {
-                const int64_t kept = g == kM ? x : z;
-                mlen[g == kM ? z : x] = 0;
-                n_act = 1;
-                act[0][0] = kept;
-                act[0][1] = -1 - rec_of_op[op];
-                act[0][2] = 1;
-            }
-            if (neg >= 0 && d > 2)
-                for (int64_t i = mstart[neg]; i < mstart[neg] + mlen[neg]; ++i) pool_v[i] = d - pool_v[i];
-        }
-        for (int k = 0; k < n_act; ++k) {
-            const int64_t dst = act[k][0], src = act[k][1], c = act[k][2];
-            const int64_t ns = src >= 0 ? mlen[src] : rptr[-src] - rptr[-1 - src];
-            if (ns == 0) continue;
-            const int64_t need = mlen[dst] + ns;
-            if (used + need > static_cast<int64_t>(pool_t.size())) {
-                int64_t live = 0;
-                for (int64_t m = 0; m < n_maps; ++m) live += mlen[m];
-                const int64_t size = std::max({2 * (live + need), 2 * n_maps, int64_t(1024)});
-                std::vector<int64_t>& new_t = scratch.new_t;
-                std::vector<int64_t>& new_v = scratch.new_v;
-                new_t.resize(static_cast<size_t>(size));
-                new_v.resize(static_cast<size_t>(size));
-                int64_t pos = 0;
-                for (int64_t m = 0; m < n_maps; ++m) {
-                    const int64_t s = mstart[m];
-                    std::copy(pool_t.begin() + s, pool_t.begin() + s + mlen[m], new_t.begin() + pos);
-                    std::copy(pool_v.begin() + s, pool_v.begin() + s + mlen[m], new_v.begin() + pos);
-                    mstart[m] = pos;
-                    pos += mlen[m];
-                }
-                pool_t.swap(new_t);
-                pool_v.swap(new_v);
-                used = pos;
-            }
-            const int64_t* src_t;
-            const int64_t* src_v;
-            int64_t j;
-            if (src >= 0) {
-                src_t = pool_t.data();
-                src_v = pool_v.data();
-                j = mstart[src];
-            } else {
-                src_t = rtgt;
-                src_v = rcoef;
-                j = rptr[-1 - src];
-            }
-            const int64_t j_end = j + ns;
-            int64_t i = mstart[dst];
-            const int64_t i_end = i + mlen[dst];
-            int64_t w = used;
-            int64_t* pt = pool_t.data();
-            int64_t* pv = pool_v.data();
-            while (i < i_end || j < j_end) {
-                int64_t tt, y;
-                if (j == j_end || (i < i_end && pt[i] < src_t[j])) {
-                    tt = pt[i];
-                    y = pv[i];
-                    ++i;
-                } else if (i == i_end || src_t[j] < pt[i]) {
-                    tt = src_t[j];
-                    y = (c * src_v[j]) % d;
-                    ++j;
-                } else {
-                    tt = pt[i];
-                    y = (pv[i] + c * src_v[j]) % d;
-                    ++i;
-                    ++j;
-                }
-                if (y != 0) {
-                    pt[w] = tt;
-                    pv[w] = y;
-                    ++w;
-                }
-            }
-            mstart[dst] = used;
-            mlen[dst] = w - used;
-            used = w;
-        }
-        --op;
-    }
-    ptr.assign(static_cast<size_t>(n_probes) + 1, 0);
-    for (int64_t pr = 0; pr < n_probes; ++pr) ptr[pr + 1] = ptr[pr] + res_len[pr];
-    out_tgt.resize(static_cast<size_t>(ptr[n_probes]));
-    out_val.resize(out_tgt.size());
-    for (int64_t pr = 0; pr < n_probes; ++pr) {
-        std::copy(res_t.begin() + res_start[pr], res_t.begin() + res_start[pr] + res_len[pr],
-                  out_tgt.begin() + ptr[pr]);
-        std::copy(res_v.begin() + res_start[pr], res_v.begin() + res_start[pr] + res_len[pr],
-                  out_val.begin() + ptr[pr]);
-    }
-}
+// The probes of the noise gates: gate i has the probes start[i] .. start[i + 1] - 1, at the state after gate op[i], each of the
+// X or Z (kind) of its first or second qudit. `order` has the gates by op.
+struct NoiseProbes {
+    const int64_t *op, *codes, *q0, *q1, *start, *second, *kind, *order;
+    size_t n;
+};
 
-// What backward_sweep and the probe loop read without a check, as dem_prep and dem_incidence make
+// sdim.dem._backward_kernel: the response of every noise probe, (ptr, tgt, val) in probe order, and the targets that are random
+// without noise.
+//
+// A set never changes once it is made, so the X and Z of the qudits and the probes share the sets, each with a factor. H, SWAP
+// and MUL move or scale them and copy nothing. Set 1 + r has the targets of record r.
+template <bool kTwo>    // q = 2, where every factor and coefficient is 1
+class BackwardSweep {
+public:
+    BackwardSweep(ResponseScratch& scratch, int64_t d, int64_t n_qudits, size_t n_probes)
+        : s_(scratch), d_(static_cast<uint64_t>(d)), ends_(scratch.ends), targets_(scratch.targets), coefs_(scratch.coefs) {
+        s_.maps.assign(2 * static_cast<size_t>(n_qudits), Reached{});
+        s_.probes.assign(n_probes, Reached{});
+        s_.random.clear();
+    }
+
+    void read_records(const int64_t* rptr, size_t n_records, const int64_t* rtgt, const int64_t* rcoef) {
+        records_ = n_records;
+        ends_.assign(2, 0);
+        const auto size = static_cast<size_t>(rptr[n_records] - rptr[0]);
+        targets_.resize(std::max({size_t{1024}, 2 * size, targets_.capacity()}));
+        coefs_.resize(targets_.size());
+        size_t k = 0;
+        for (size_t r = 0; r < n_records; ++r) {
+            for (int64_t i = rptr[r]; i < rptr[r + 1]; ++i) {
+                targets_[k] = static_cast<uint32_t>(rtgt[i]);
+                coefs_[k] = static_cast<uint32_t>(rcoef[i]);
+                k += rcoef[i] != 0;
+            }
+            ends_.push_back(k);
+        }
+    }
+
+    void run(const int64_t* gid, const int64_t* qa, const int64_t* qb, const int64_t* mul_a, const int64_t* mul_inv,
+             const int64_t* rec_of_op, int64_t n_ops, const NoiseProbes& noise) {
+        Reached* maps = s_.maps.data();
+        size_t left = noise.n;
+        for (int64_t op = n_ops - 1;; --op) {
+            for (; left && noise.op[noise.order[left - 1]] >= op; --left) {
+                const int64_t i = noise.order[left - 1];
+                const int64_t *second = noise.second + 4 * noise.codes[i], *kind = noise.kind + 4 * noise.codes[i];
+                const int64_t qudits[2] = {noise.q0[i], noise.q1[i]};
+                Reached* to = s_.probes.data() + noise.start[i];
+                for (int64_t k = 0; k < noise.start[i + 1] - noise.start[i]; ++k) to[k] = maps[2 * qudits[second[k] != 0] + kind[k]];
+            }
+            if (op < 0) break;
+            const int64_t g = gid[op];
+            if (g >= 9 && g <= 13) {
+                if (qb[op] < 0) continue;
+                Reached *a = maps + 2 * qa[op], *b = maps + 2 * qb[op];
+                switch (g) {
+                    case 9: add(a[0], b[0], false), add(b[1], a[1], true); break;
+                    case 10: add(a[0], b[0], true), add(b[1], a[1], false); break;
+                    case 11: add(a[0], b[1], false), add(b[0], a[1], false); break;
+                    case 12: add(a[0], b[1], true), add(b[0], a[1], true); break;
+                    default: std::swap(a[0], b[0]), std::swap(a[1], b[1]); break;
+                }
+            } else if ((g >= 5 && g <= 8) || g == kMul || (g >= 14 && g <= 16)) {
+                Reached *a = maps + 2 * qa[op], &x = a[0], &z = a[1];
+                switch (g) {
+                    case 5: std::swap(x, z), negate(z); break;
+                    case 6: std::swap(x, z), negate(x); break;
+                    case 7: add(x, z, false); break;
+                    case 8: add(x, z, true); break;
+                    case kMul:
+                        x.scale = static_cast<uint32_t>(x.scale * static_cast<uint64_t>(mul_a[op]) % d_);
+                        z.scale = static_cast<uint32_t>(z.scale * static_cast<uint64_t>(mul_inv[op]) % d_);
+                        break;
+                    case kReset: random(z), x = z = {}; break;
+                    case kM: random(z), z = {}, add(x, {static_cast<uint32_t>(1 + rec_of_op[op]), 1}, false); break;
+                    default: random(x), x = {}, add(z, {static_cast<uint32_t>(1 + rec_of_op[op]), 1}, false); break;
+                }
+            }
+        }
+        for (size_t m = 1; m < s_.maps.size(); m += 2) random(maps[m]);
+    }
+
+    void write(std::vector<int64_t>& ptr, std::vector<int64_t>& tgt, std::vector<int64_t>& val) const {
+        const size_t n = s_.probes.size();
+        ptr.resize(n + 1);
+        ptr[0] = 0;
+        for (size_t i = 0; i < n; ++i) {
+            const uint32_t set = s_.probes[i].set;
+            ptr[i + 1] = ptr[i] + static_cast<int64_t>(ends_[set + 1] - ends_[set]);
+        }
+        tgt.resize(static_cast<size_t>(ptr[n]));
+        val.resize(tgt.size());
+        int64_t *t = tgt.data(), *y = val.data();
+        for (const Reached& r : s_.probes) {
+            for (size_t i = ends_[r.set]; i < ends_[r.set + 1]; ++i) {
+                *t++ = targets_[i];
+                *y++ = kTwo || r.scale == 1 ? coefs_[i] : static_cast<int64_t>(uint64_t{r.scale} * coefs_[i] % d_);
+            }
+        }
+    }
+
+private:
+    // The Z of a qudit is random when the qudit starts, is reset or is measured, and so is its X when that is measured.
+    void random(const Reached& r) {
+        for (size_t i = ends_[r.set]; i < ends_[r.set + 1]; ++i) s_.random.push_back(targets_[i]);
+    }
+
+    void negate(Reached& r) const {
+        if (!kTwo) r.scale = static_cast<uint32_t>(d_ - r.scale);   // a scale is never 0
+    }
+
+    // a += b, or a -= b.
+    void add(Reached& a, Reached b, bool minus) {
+        if (ends_[b.set] == ends_[b.set + 1]) return;
+        if (minus) negate(b);
+        if (!a.set) {
+            a = b;
+            return;
+        }
+        if (a.set == b.set) {
+            const uint64_t both = kTwo ? 0 : (uint64_t{a.scale} + b.scale) % d_;
+            if (both == 0) {
+                a = {};
+                return;
+            }
+            // The multiple of a set can be 0 in part when q is not a prime, and is made below.
+            if (std::gcd(both, d_) == 1) {
+                a.scale = static_cast<uint32_t>(both);
+                return;
+            }
+        }
+        const size_t need = ends_[a.set + 1] - ends_[a.set] + ends_[b.set + 1] - ends_[b.set];
+        if (ends_.back() + need > targets_.size()) collect(b, need);
+        const size_t old = ends_.back(), i1 = ends_[a.set + 1], j1 = ends_[b.set + 1];
+        size_t i = ends_[a.set], j = ends_[b.set], k = old;
+        uint32_t *t = targets_.data(), *c = coefs_.data();
+        if (kTwo) {
+            while (i < i1 && j < j1) {
+                const uint32_t u = t[i], v = t[j];
+                t[k] = std::min(u, v);
+                k += u != v;
+                i += u <= v;
+                j += v <= u;
+            }
+            while (i < i1) t[k++] = t[i++];
+            while (j < j1) t[k++] = t[j++];
+            std::fill(c + old, c + k, 1u);
+        } else {
+            while (i < i1 || j < j1) {
+                const uint64_t u = i < i1 ? t[i] : ~uint64_t{0}, v = j < j1 ? t[j] : ~uint64_t{0};
+                uint64_t value = 0;
+                if (u <= v) value += uint64_t{a.scale} * c[i++] % d_;
+                if (v <= u) value += uint64_t{b.scale} * c[j++] % d_;
+                value -= value >= d_ ? d_ : 0;
+                t[k] = static_cast<uint32_t>(std::min(u, v));
+                c[k] = static_cast<uint32_t>(value);
+                k += value != 0;
+            }
+        }
+        if (k == old) {
+            a = {};
+            return;
+        }
+        ends_.push_back(k);
+        a = {static_cast<uint32_t>(ends_.size() - 2), 1};
+    }
+
+    // Leaves out the sets that neither a qudit, a probe nor `b` holds, and makes room for as much again and for `need` more.
+    void collect(Reached& b, size_t need) {
+        std::vector<uint32_t>& moved = s_.moved;
+        moved.assign(ends_.size() - 1, 0);
+        const auto hold = [&](const Reached& r) { moved[r.set] = 1; };
+        for (size_t r = 0; r <= records_; ++r) moved[r] = 1;
+        for (const Reached& r : s_.maps) hold(r);
+        for (const Reached& r : s_.probes) hold(r);
+        hold(b);
+        size_t live = 0;
+        for (size_t i = 0; i < moved.size(); ++i) live += moved[i] ? ends_[i + 1] - ends_[i] : 0;
+        s_.new_targets.resize(std::max(2 * (live + need), s_.new_targets.capacity()));
+        s_.new_coefs.resize(s_.new_targets.size());
+        s_.new_ends.assign(1, 0);
+        for (size_t i = 0; i < moved.size(); ++i) {
+            if (!moved[i]) continue;
+            const size_t from = ends_[i], to = s_.new_ends.back(), n = ends_[i + 1] - from;
+            std::copy_n(targets_.data() + from, n, s_.new_targets.data() + to);
+            std::copy_n(coefs_.data() + from, n, s_.new_coefs.data() + to);
+            moved[i] = static_cast<uint32_t>(s_.new_ends.size() - 1);
+            s_.new_ends.push_back(to + n);
+        }
+        targets_.swap(s_.new_targets);
+        coefs_.swap(s_.new_coefs);
+        ends_.swap(s_.new_ends);
+        for (Reached& r : s_.maps) r.set = moved[r.set];
+        for (Reached& r : s_.probes) r.set = moved[r.set];
+        b.set = moved[b.set];
+    }
+
+    ResponseScratch& s_;
+    uint64_t d_;
+    size_t records_ = 0;
+    std::vector<size_t>& ends_;         // set i has the entries ends[i] .. ends[i + 1] - 1
+    std::vector<uint32_t>&targets_, &coefs_;
+};
+
+// What BackwardSweep and the probe loop read without a check, as dem_prep and dem_incidence make
 // it: the qudits of the frame gates below n_qudits, a record for each M and M_X, the record rows
-// (rptr increasing from >= 0 to at most len(rtgt), rcoef in [0, q)), the factors of MUL in [0, q),
+// (rptr increasing from >= 0 to at most len(rtgt), rcoef in [0, q), rtgt in 32 bits), the factors of MUL in [0, q),
 // and the probe tables (counts 0 .. 4, kinds 0 or 1).
 bool responses_args_ok(I64Span gid, I64Span qa, I64Span qb, I64Span mul_a, I64Span mul_inv, I64Span rec_of_op,
                        I64Span rptr, I64Span rtgt, I64Span rcoef, I64Span probe_count, I64Span probe_kind_table,
@@ -400,7 +422,7 @@ bool responses_args_ok(I64Span gid, I64Span qa, I64Span qb, I64Span mul_a, I64Sp
     for (size_t r = 1; r < rptr.n; ++r)
         if (rptr.p[r] < rptr.p[r - 1]) return false;
     for (size_t k = 0; k < rcoef.n; ++k)
-        if (rcoef.p[k] < 0 || rcoef.p[k] >= d) return false;
+        if (rcoef.p[k] < 0 || rcoef.p[k] >= d || rtgt.p[k] < 0 || rtgt.p[k] > UINT32_MAX) return false;
     for (size_t c = 0; c < probe_count.n; ++c) {
         const int64_t n = probe_count.p[c];
         if (n < 0 || n > 4) return false;
@@ -439,69 +461,53 @@ int dem_responses_core(I64Span gid, I64Span qa, I64Span qb, I64Span mul_a, I64Sp
         probe_start[i + 1] = probe_start[i] + probe_count.p[c[i]];
     }
     const int64_t n_noise = probe_start[n_gates];
-    ScratchLease<ResponseScratch> lease;
-    ResponseScratch& scratch = *lease;
-    std::vector<int64_t>& probe_op = scratch.probe_op;
-    std::vector<int64_t>& probe_qudit = scratch.probe_qudit;
-    std::vector<int64_t>& probe_kind = scratch.probe_kind;
-    probe_op.clear();
-    probe_qudit.clear();
-    probe_kind.clear();
-    probe_op.reserve(static_cast<size_t>(n_noise + n_qudits + n_ops));
-    probe_qudit.reserve(probe_op.capacity());
-    probe_kind.reserve(probe_op.capacity());
-    for (size_t i = 0; i < n_gates; ++i)
-        for (int64_t k = 0; k < probe_start[i + 1] - probe_start[i]; ++k) {
-            probe_op.push_back(gate_op.p[i]);
-            probe_qudit.push_back(probe_qudit_table.p[4 * c[i] + k] == 0 ? q0.p[i] : q1.p[i]);
-            probe_kind.push_back(probe_kind_table.p[4 * c[i] + k]);
-        }
-    for (int64_t q = 0; q < n_qudits; ++q) {
-        probe_op.push_back(-1);
-        probe_qudit.push_back(q);
-        probe_kind.push_back(1);
+    // The qudits of all probes: those of the noise gates that a probe acts on, and those of M, M_X and RESET.
+    int64_t lo = 0, hi = -1;
+    const auto see = [&](int64_t q) { lo = std::min(lo, q), hi = std::max(hi, q); };
+    bool sorted = true;
+    for (size_t i = 0; i < n_gates; ++i) {
+        for (int64_t k = 0; k < probe_count.p[c[i]]; ++k) see(probe_qudit_table.p[4 * c[i] + k] == 0 ? q0.p[i] : q1.p[i]);
+        sorted = sorted && (i == 0 || gate_op.p[i - 1] <= gate_op.p[i]);
     }
     for (int64_t i = 0; i < n_ops; ++i)
-        if (g[i] == kM || g[i] == kMX || g[i] == kReset) {
-            probe_op.push_back(i);
-            probe_qudit.push_back(qa.p[i]);
-            probe_kind.push_back(g[i] == kMX ? 0 : 1);
-        }
-    if (!probe_qudit.empty()) {
-        const auto [lo, hi] = std::minmax_element(probe_qudit.begin(), probe_qudit.end());
-        if (*lo < 0 || *hi >= n_qudits) {
-            result.error = nb::make_tuple("index", *lo < 0 ? *lo : *hi);
-            return 1;
-        }
+        if (g[i] == kM || g[i] == kMX || g[i] == kReset) see(qa.p[i]);
+    if (lo < 0 || hi >= n_qudits) {
+        result.error = nb::make_tuple("index", lo < 0 ? lo : hi);
+        return 1;
     }
     for (size_t i = 0; i < n_gates; ++i)
         if (code_two_qudit.p[c[i]] && q0.p[i] == q1.p[i]) {
             result.error = nb::make_tuple("twice", static_cast<int64_t>(i));
             return 1;
         }
-    for (int64_t p : probe_op)
-        if (p < -1 || p >= n_ops) return -1;
+    for (size_t i = 0; i < n_gates; ++i)
+        if (probe_count.p[c[i]] && (gate_op.p[i] < -1 || gate_op.p[i] >= n_ops)) return -1;
     for (int64_t i = 0; i < n_ops; ++i) {
         const int64_t r = rec_of_op.p[i];
         if (r >= 0 && r + 1 >= static_cast<int64_t>(rptr.n)) return -1;
     }
-    // np.argsort(-probe_op, kind="stable"): by decreasing op, ties in probe order (a counting sort).
-    const size_t n_probes = probe_op.size();
-    std::vector<int64_t>& bucket = scratch.bucket;
-    std::vector<int64_t>& visit = scratch.visit;
-    bucket.assign(static_cast<size_t>(n_ops) + 2, 0);
-    visit.assign(n_probes, 0);
-    for (int64_t p : probe_op) ++bucket[static_cast<size_t>(n_ops - 1 - p) + 1];
-    for (size_t k = 1; k < bucket.size(); ++k) bucket[k] += bucket[k - 1];
-    for (size_t k = 0; k < n_probes; ++k) visit[static_cast<size_t>(bucket[static_cast<size_t>(n_ops - 1 - probe_op[k])]++)] = static_cast<int64_t>(k);
+    ScratchLease<ResponseScratch> lease;
+    ResponseScratch& scratch = *lease;
+    std::vector<int64_t>& order = scratch.order;
+    order.resize(n_gates);
+    std::iota(order.begin(), order.end(), 0);
+    if (!sorted) std::stable_sort(order.begin(), order.end(), [&](int64_t a, int64_t b) { return gate_op.p[a] < gate_op.p[b]; });
+    const NoiseProbes noise{gate_op.p, c, q0.p, q1.p, probe_start.data(), probe_qudit_table.p, probe_kind_table.p, order.data(),
+                            n_gates};
     std::vector<int64_t>& ptr = result.ptr;
     std::vector<int64_t>& tgt = result.tgt;
     std::vector<int64_t>& val = result.val;
-    backward_sweep(g, qa.p, qb.p, mul_a.p, mul_inv.p, rec_of_op.p, rptr.p, rtgt.p,
-                   rcoef.p, n_ops, scratch, d, n_qudits, ptr, tgt, val);
-    const int64_t end = ptr[static_cast<size_t>(n_noise)];
-    if (end < static_cast<int64_t>(tgt.size())) {
-        std::vector<int64_t> random(tgt.begin() + end, tgt.end());
+    const auto sweep = [&](auto&& backwards) {
+        backwards.read_records(rptr.p, rptr.n - 1, rtgt.p, rcoef.p);
+        backwards.run(g, qa.p, qb.p, mul_a.p, mul_inv.p, rec_of_op.p, n_ops, noise);
+        if (scratch.random.empty()) backwards.write(ptr, tgt, val);
+    };
+    if (d == 2) {
+        sweep(BackwardSweep<true>(scratch, d, n_qudits, static_cast<size_t>(n_noise)));
+    } else {
+        sweep(BackwardSweep<false>(scratch, d, n_qudits, static_cast<size_t>(n_noise)));
+    }
+    if (std::vector<int64_t>& random = scratch.random; !random.empty()) {
         std::sort(random.begin(), random.end());
         random.erase(std::unique(random.begin(), random.end()), random.end());
         nb::list names;
@@ -509,7 +515,6 @@ int dem_responses_core(I64Span gid, I64Span qa, I64Span qb, I64Span mul_a, I64Sp
         result.error = nb::make_tuple("random", names);
         return 1;
     }
-    ptr.resize(static_cast<size_t>(n_noise) + 1);
     return 0;
 }
 

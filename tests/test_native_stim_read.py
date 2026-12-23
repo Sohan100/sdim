@@ -22,7 +22,8 @@ def _describe(circuit, info):
     ops = [(op.gate_name, op.name, op.gate_id, op.qudit_index, op.target_index,
             None if op.params is None else [(k, type(v).__name__, repr(v)) for k, v in op.params.items()])
            for op in circuit.operations]
-    return circuit.num_qudits, circuit.dimension, ops, repr(info), type(info.num_qubits), str(circuit)
+    return circuit.num_qudits, circuit.dimension, ops, repr(info), type(info.num_qubits), str(circuit), \
+        circuit.__dict__.get("_ancilla"), circuit.__dict__.get("_ancilla_uses")
 
 
 def _read(text, d):
@@ -121,6 +122,37 @@ def test_qudit_instructions(q):
     assert _taken(text, q)
 
 
+@pytest.mark.parametrize("text", [
+    "M(0.1) 0", "REPEAT 3 {\nM(0.1) 0 !1\nREPEAT 2 {\nMR(0.2) 0\nMX(0.1) 1\n}\n}\nMPP(0.1) X0*Z1 !Y2", "MXX 0 1\nMZZ(0.1) 1 2",
+    "MPAD 0 1", "MPAD(0.1) 0", "M !0\nREPEAT 5 {\nMY(0.1) 0\n}\nCX rec[-1] 1",
+])
+def test_the_ancilla_is_marked_as_by_python(text):
+    native = _same(text)
+    assert native[0] == "ok" and _taken(text)
+    ancilla, (uses, _) = native[1][-2:]
+    circuit = from_stim(text)
+    assert uses == sum(ancilla in (op.qudit_index, op.target_index) for op in circuit.operations) > 0
+
+
+@pytest.mark.parametrize("q", QS)
+@pytest.mark.parametrize("text", [
+    "I_ERROR(0.1) 7", "H 0\nI_ERROR 3 3", "II_ERROR(0.1, 0.2) 0 6", "REPEAT 2 {\nI_ERROR(0.5, 0.5) 4\n}",
+    "I_ERROR(1.5) 0", "I_ERROR(-0.1) 0", "I_ERROR(0.6, 0.6) 0", "II_ERROR(0.1) 0", "II_ERROR(0.1) 1 1", "I_ERROR(0.1) X0",
+    "I_ERROR(nan) 0", "I_ERROR(0.1)", "I_ERROR(0.1) rec[-1]",
+])
+def test_error_instructions_without_effect(q, text):
+    _same(text, q)
+
+
+@pytest.mark.parametrize("text", [
+    "H[a # b] 0\nM 0", "S[T] 0\nM[x](0.1) 0", "DETECTOR[a]", "REPEAT[r] 3 {\nM[y] 0\nDETECTOR[z](1) rec[-1]\n}",
+    "H[a 0", "H[a]0", "TICK[a\\Bb]", "TICK[a\\x]", "H [a] 0", "I[R_X(0.5)] 0",
+])
+def test_tags_are_left_to_python(text):
+    assert not _taken(text)
+    _same(text)
+
+
 def test_repeat_is_kept_as_a_loop():
     circuit = from_stim("M 0\nREPEAT 1000000 {\nM 0\nDETECTOR rec[-1] rec[-2]\n}\n")
     store = circuit.__dict__["operations"]
@@ -214,7 +246,7 @@ def _random_text(rng, d):
             return "MPP" + rng.choice(["", "(0.1)"]) + " " + "*".join(
                 rng.choice("XYZ") + str(q) for q in rng.sample(range(5), rng.randrange(1, 4)))
         if kind == 6:
-            return rng.choice(["TICK", "SHIFT_COORDS(1,0,1)", f"QUBIT_COORDS(1,2) {qubit()}"])
+            return rng.choice(["TICK", f"I_ERROR(0.1) {qubit()}", "II_ERROR(0.1, 0.3) 5 6", "SHIFT_COORDS(1,0,1)", f"QUBIT_COORDS(1,2) {qubit()}"])
         return f"CX {record()} {qubit()}" if d == 2 else "CX 0 1"
 
     def block(depth):

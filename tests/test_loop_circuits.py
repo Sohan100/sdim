@@ -149,21 +149,18 @@ def test_the_comparison_reports_differences():
 
 @pytest.mark.parametrize("q", DIMENSIONS)
 def test_loops_found_in_the_written_out_cases(q):
-    """What sdim._periods finds in a written-out case, written out again, is the case."""
+    """What sdim._periods finds in a written-out case, written out again, is the case. Its records are lookbacks."""
     found = 0
     for seed in range(200):
         flat = loops.random_case(seed, q).flat()
         periods = _periods.find_periods(flat, min_saved=2, min_rows=0)
         found += bool(periods)
-        records, relative = 0, []
+        relative = []
         for name, qudit, target, params in calls_of(flat):
             if name in (loops_gate("DETECTOR"), loops_gate("LOGICAL_OBSERVABLE")):
                 parts = [part.split("rec[") for part in params["expr"].split(" + ") if "rec" in part]
-                params = [(coef, int(rec[:-1]) - records) for coef, rec in parts]
-            elif name == loops_gate("FEEDBACK"):
-                params = dict(params, rec=params["rec"] - records)
+                params = [(coef, int(rec[:-1])) for coef, rec in parts]
             relative.append((name, (qudit, target), {"value": params}))
-            records += name in (loops_gate("M"), loops_gate("M_X"))
         assert written_out(relative, periods) == relative, seed
     assert found > 40
 

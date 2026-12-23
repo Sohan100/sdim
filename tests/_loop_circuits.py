@@ -100,12 +100,13 @@ class LoopCase:
                 circuit.add_gate(step.name, step.qudits[0])
                 records += 1
             elif step.kind == "feedback":
-                circuit.add_gate("FEEDBACK", step.qudits[0], rec=records + step.lookback, pauli=step.name)
+                circuit.add_gate("FEEDBACK", step.qudits[0], rec=step.lookback, pauli=step.name)
             elif step.kind == "detector":
                 circuit.add_gate("DETECTOR", expr=_expression(
-                    {records + lookback: coef for lookback, coef in step.terms}, self.q))
+                    {lookback: coef for lookback, coef in step.terms}, self.q))
         for sums in self._observable_sums():
-            circuit.add_gate("LOGICAL_OBSERVABLE", expr=_expression(sums, self.q))
+            circuit.add_gate("LOGICAL_OBSERVABLE",
+                             expr=_expression({at - records: coef for at, coef in sums.items()}, self.q))
         return circuit
 
     def folded(self) -> Circuit:

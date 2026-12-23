@@ -24,6 +24,8 @@ struct X86Words {
     uint32_t max_leaf = 0, leaf1_ecx = 0, leaf1_edx = 0, leaf7_ebx = 0, max_ext_leaf = 0, ext1_ecx = 0;
     uint64_t xcr0 = 0;
     bool os_zmm = false;
+    uint32_t leaf1_eax = 0;     // EAX of leaf 1: family, model and stepping
+    bool amd = false;           // the vendor is AMD or Hygon
 };
 
 // The x86-64 instruction sets (sse2, avx2, avx512) of a CPU with these words, on any machine:
@@ -37,6 +39,13 @@ const X86Words& x86_words();
 // CPU with these words: avx512, avx2 or scalar. The avx2 level does not ask for the three features. A CPU
 // without LZCNT runs the instruction as BSR and gives another number, with no error.
 Isa x86_bmi_kernel(std::string_view isa, const X86Words& w);
+
+// Whether a CPU with these words has BMI1, BMI2 and LZCNT and runs PEXT and PDEP in a few cycles. AMD's before
+// family 19h (Zen 3) and Hygon's take up to hundreds of cycles for one, more than a loop over the bits.
+bool x86_fast_pext(const X86Words& w);
+
+// What x86_fast_pext answers for the CPU this runs on; false on other architectures.
+bool has_fast_pext();
 
 // Whether this build has kernels for `isa` and the CPU and the operating system support it.
 bool isa_supported(Isa isa);

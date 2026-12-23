@@ -333,11 +333,12 @@ struct Residues {
 
     uint64_t q = 0;
     std::vector<uint64_t> scaled;           // v 2**32 mod q in the high half, or empty
-    uint64_t computed = 0;                  // entries made without `scaled`
+    uint64_t computed = 0;                  // entries of the model made without `scaled`
     std::vector<Shape> shapes;
     std::array<int16_t, 1024> at;           // of a shape by its hash, or -1
 
     void start(uint64_t of) {
+        computed = 0;       // each model counts on its own
         if (q == of) {
             return;
         }
@@ -345,7 +346,6 @@ struct Residues {
         shapes.clear();
         at.fill(-1);
         scaled.clear();
-        computed = 0;
         q = of;
     }
 
