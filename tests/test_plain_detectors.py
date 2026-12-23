@@ -125,3 +125,29 @@ def test_samples_do_not_depend_on_the_batched_parser(monkeypatch, q):
     monkeypatch.setattr(program, "_STOCK_RECORD_TEMPLATE", None)
     monkeypatch.setattr(program, "_STOCK_NEEDED_CACHED", None)
     assert outcomes() == batched
+
+
+@pytest.mark.parametrize("q", [2, 3, 5, 7, 65537, 2147483629])
+def test_native_linear_targets_are_the_numba_kernel(q):
+    native = _native()
+    rng = np.random.default_rng(q % 1000)
+    num_records, shots, targets = 30, 200, 17
+    lengths = rng.integers(0, 6, targets)
+    offsets = np.concatenate(([0], np.cumsum(lengths))).astype(np.int64)
+    rows = rng.integers(0, num_records, offsets[-1]).astype(np.int64)
+    coefs = rng.integers(0, q, offsets[-1]).astype(np.int64)
+    coefs[::3], coefs[1::3] = 1, q - 1
+    consts = rng.integers(0, q, targets).astype(np.int64)
+    cols = rng.permutation(targets + 2)[:targets].astype(np.int64)
+    linear = (offsets, rows, coefs, consts, cols)
+    for record_type in (np.int32, np.int64):
+        records = rng.integers(0, q, (num_records, shots)).astype(record_type)
+        for dtype in (np.uint8, np.uint16, np.uint32, np.int32, np.int64):
+            got, want = np.zeros((shots, targets + 2), dtype), np.zeros((shots, targets + 2), dtype)
+            native.frame_linear_targets(records, *linear, q, got)
+            program._linear_targets(records, *linear, q, np.empty(program._DETECTOR_TILE, np.int64), want)
+            np.testing.assert_array_equal(got, want)
+    with pytest.raises(ValueError):
+        native.frame_linear_targets(records, offsets, rows + num_records, coefs, consts, cols, q, got)
+    with pytest.raises(ValueError):
+        native.frame_linear_targets(records, offsets, rows, coefs, consts, cols + 2, q, got[:, :2].copy())

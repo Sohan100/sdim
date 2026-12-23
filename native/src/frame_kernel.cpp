@@ -521,6 +521,58 @@ void records_by_shot(Array<const R, 2> shifts, Array<const i64, 1> reference, i6
     }
 }
 
+// sdim.program._linear_targets: out[s, cols[t]] = (consts[t] + sum of coefs[k] * records[rows[k], s])
+// mod d, with k from offsets[t] to offsets[t + 1] - 1. Records and coefficients are in [0, d).
+template <class R, class O>
+void linear_targets(Array<const R, 2> records, IV offsets, IV rows, IV coefs, IV consts, IV cols, i64 d,
+                    Array<O, 2> out) {
+    const i64 targets = static_cast<i64>(cols.shape(0)), shots = static_cast<i64>(records.shape(1));
+    const i64 num = static_cast<i64>(records.shape(0)), width = static_cast<i64>(out.shape(1));
+    if (d < 2 || d >= (i64{1} << 31) || static_cast<i64>(out.shape(0)) < shots ||
+        static_cast<i64>(offsets.shape(0)) != targets + 1 || static_cast<i64>(consts.shape(0)) != targets ||
+        coefs.shape(0) != rows.shape(0))
+        throw nb::type_error("arrays of the wrong shapes");
+    const i64 *off = offsets.data(), *row_of = rows.data(), *coef = coefs.data();
+    const i64 terms = static_cast<i64>(rows.shape(0));
+    for (i64 t = 0; t < targets; ++t)
+        if (off[t] < 0 || off[t + 1] < off[t] || off[t + 1] > terms || cols.data()[t] < 0 || cols.data()[t] >= width)
+            throw nb::value_error("a target is out of range");
+    for (i64 k = 0; k < terms; ++k)
+        if (row_of[k] < 0 || row_of[k] >= num) throw nb::value_error("a record is out of range");
+    const R* in = records.data();
+    O* to = out.data();
+    nb::gil_scoped_release release;
+    constexpr i64 kTile = 64;
+    i64 acc[kTile];
+    for (i64 start = 0; start < shots; start += kTile) {
+        const i64 count = std::min(kTile, shots - start);
+        for (i64 t = 0; t < targets; ++t) {
+            std::fill(acc, acc + count, consts.data()[t]);
+            for (i64 k = off[t]; k < off[t + 1]; ++k) {
+                const i64 c = coef[k];
+                const R* row = in + row_of[k] * shots + start;
+                if (c == 1) {
+                    for (i64 s = 0; s < count; ++s) {
+                        i64 v = acc[s] + static_cast<i64>(row[s]);
+                        if (v >= d) v -= d;
+                        acc[s] = v;
+                    }
+                } else if (c == d - 1) {
+                    for (i64 s = 0; s < count; ++s) {
+                        i64 v = acc[s] - static_cast<i64>(row[s]);
+                        if (v < 0) v += d;
+                        acc[s] = v;
+                    }
+                } else {
+                    for (i64 s = 0; s < count; ++s) acc[s] = (acc[s] + c * static_cast<i64>(row[s])) % d;
+                }
+            }
+            const i64 col = cols.data()[t];
+            for (i64 s = 0; s < count; ++s) to[(start + s) * width + col] = static_cast<O>(acc[s]);
+        }
+    }
+}
+
 // _floor_mod_int64: out[i] = values[i] % q with Python's sign rule, for q >= 1.
 void floor_mod(IV values, i64 d, Array<i64, 1> out) {
     if (d < 1 || out.shape(0) < values.shape(0)) throw nb::type_error("arrays of the wrong shapes");
@@ -563,6 +615,20 @@ void bind_frame_kernel(nb::module_& m) {
     records(&records_by_shot<std::int32_t, std::int32_t>);
     records(&records_by_shot<std::int32_t, std::int64_t>);
     records(&records_by_shot<std::int64_t, std::int64_t>);
+    auto linear = [&m](auto* fn) {
+        m.def("frame_linear_targets", fn, "records"_a.noconvert(), "offsets"_a.noconvert(), "rows"_a.noconvert(),
+              "coefs"_a.noconvert(), "consts"_a.noconvert(), "cols"_a.noconvert(), "d"_a, "out"_a.noconvert());
+    };
+    linear(&linear_targets<std::int32_t, std::uint8_t>);
+    linear(&linear_targets<std::int32_t, std::uint16_t>);
+    linear(&linear_targets<std::int32_t, std::uint32_t>);
+    linear(&linear_targets<std::int32_t, std::int32_t>);
+    linear(&linear_targets<std::int32_t, std::int64_t>);
+    linear(&linear_targets<std::int64_t, std::uint8_t>);
+    linear(&linear_targets<std::int64_t, std::uint16_t>);
+    linear(&linear_targets<std::int64_t, std::uint32_t>);
+    linear(&linear_targets<std::int64_t, std::int32_t>);
+    linear(&linear_targets<std::int64_t, std::int64_t>);
     m.def("frame_floor_mod", &floor_mod, "values"_a.noconvert(), "d"_a, "out"_a.noconvert());
 }
 

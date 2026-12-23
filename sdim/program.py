@@ -3417,6 +3417,22 @@ def _linear_targets(records, offsets, rows, coefs, consts, cols, d, acc, out):
                 out[start + s, col] = acc[s]
 
 
+def _linear_targets_run(records, linear, d: int, acc: np.ndarray, out: np.ndarray) -> None:
+    """
+    _linear_targets on the rows of `linear`, by sdim._native where numba is not loaded: loading it
+    and the kernel costs far more than a few shots, and the values are the same.
+    """
+    if "numba" not in sys.modules:
+        native = _backend._native()
+        if (native is not None and records.dtype.kind == "i" and records.dtype.itemsize in (4, 8)
+                and records.flags.c_contiguous and out.flags.c_contiguous
+                and (out.dtype.kind == "u" and out.dtype.itemsize <= 4
+                     or out.dtype.kind == "i" and out.dtype.itemsize in (4, 8))):
+            native.frame_linear_targets(records, *linear, d, out)
+            return
+    _linear_targets(records, *linear, d, acc, out)
+
+
 _RECORD_TILE = 64
 
 
@@ -3604,7 +3620,7 @@ class _DetectorProgram:
         for is_logical, out in ((False, detectors), (True, observables)):
             linear = self.linear[is_logical]
             if linear is not None:
-                _linear_targets(records, *linear, self.dimension, self.acc, out)
+                _linear_targets_run(records, linear, self.dimension, self.acc, out)
             for col, function, rows in self.other[is_logical]:
                 # simulate stores the values in int64 rows first, so they are cast the same way here.
                 column = np.empty(records.shape[1], dtype=np.int64)

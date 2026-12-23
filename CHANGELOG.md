@@ -1031,6 +1031,8 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
 - A circuit's first frame samples are faster where its detectors are sums of record references: the
   compiled part reads all the expressions in one call. A first shot of a surface code at d = 21 takes
   less than half the time.
+- At odd q a few detector samples no longer load numba where the compiled part is there: a first shot
+  at q = 3, d = 5 takes milliseconds instead of about 0.14 s, and about 110 MiB less memory.
 - Shepherd workers find distinct uint8 syndromes by comparing each detector row as a single byte string.
   The order of the rows, predictions and error counts stay the same. See `benchmarks/bench_matching_rows.py`.
 - Shepherd's `union_find.decode_shots_sparse` now rejects scalars and nonempty object arrays,
