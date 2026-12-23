@@ -46,6 +46,7 @@ void bind_pauli_run(nb::module_& m);    // pauli_run.cpp
 void bind_pauli_rows(nb::module_& m);   // pauli_rows.cpp
 void bind_symbol_run(nb::module_& m);   // symbol_run.cpp
 void bind_symbol_shots(nb::module_& m); // symbol_shots.cpp
+void bind_tableau_algebra(nb::module_& m);  // tableau_algebra.cpp
 }
 
 namespace {
@@ -1083,6 +1084,7 @@ NB_MODULE(_native, m) {
     sdim_native::bind_pauli_rows(m);
     sdim_native::bind_symbol_run(m);
     sdim_native::bind_symbol_shots(m);
+    sdim_native::bind_tableau_algebra(m);
     sdim_native::bind_output_pool(m);
 
     sdim_native::bind_frame_events(m);

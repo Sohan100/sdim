@@ -7,7 +7,7 @@ import itertools
 import numpy as np
 import pytest
 
-from sdim import Circuit
+from sdim import Circuit, _backend, _clifford_tableau
 from sdim._clifford_tableau import (CliffordTableau, _square_root, postselect, postselect_observable,
                                     state_from_stabilizers)
 from sdim._pauli_string import PauliString
@@ -300,6 +300,52 @@ def test_states_from_stabilizers(q):
         assert made.zs.row(0) == next(p for p in products if p.weight)
         part = CliffordTableau.from_stabilizers(t.zs.row(slice(0, 1)), allow_underconstrained=True)
         assert part.zs.row(0) == t.zs.row(0) and CliffordTableau.from_conjugated_generators(xs=part.xs, zs=part.zs)
+
+
+def outcome(make):
+    """What a call returns or raises, to compare."""
+    try:
+        made = make()
+    except ValueError as error:
+        return str(error)
+    return made.xs, made.zs
+
+
+@pytest.mark.parametrize("q", (*PRIMES, 32749, 32771))
+def test_kernels_give_what_numpy_gives(q, monkeypatch):
+    if not _backend.native_supported_isas():
+        pytest.skip("needs the C++ extension")
+    rng = np.random.default_rng(q)
+    for n in (1, 2, 5, 31, 63, 64, 65, 130):
+        t = CliffordTableau.from_circuit(random_circuit(rng, n, q, 12 * n))
+        u = CliffordTableau.from_circuit(random_circuit(rng, n, q, 12 * n))
+        strings = PauliString(*rng.integers(q, size=(2, 3, 2, n)), q, rng.integers(q, size=(3, 2)))
+        powers = rng.integers(q, size=(n // 2 + 2, n)) * (rng.random((n // 2 + 2, n)) < 3 / n)
+        some = PauliString(0 * powers, powers, q)
+        some = t(some)
+        wrong = some.times_phase((np.arange(len(powers)) == len(powers) - 1) * (2 if q == 2 else 1))
+        lists = [t.zs, some, wrong, t.zs.row(slice(0, n // 2 + 1)), PauliString.stack([*t.zs, t.xs.row(n - 1)]),
+                 PauliString.stack([some.row(0), *u.zs])]
+        found = []
+        for backend in ("native", "numba"):
+            monkeypatch.setattr(_clifford_tableau, "_BACKEND", backend)
+            both = {"allow_redundant": True, "allow_underconstrained": True}
+            found.append([t(strings), t.then(u).xs, t.then(u).zs, t.inverse().xs, t.inverse().zs,
+                          *(outcome(lambda given=given, options=options: CliffordTableau.from_stabilizers(given, **options))
+                            for given in lists for options in ({}, both))])
+        assert found[0] == found[1]
+        assert any(isinstance(f, str) for f in found[0]) and any(isinstance(f, tuple) for f in found[0])
+
+
+@pytest.mark.parametrize("isa", _backend.native_supported_isas())
+def test_every_instruction_set(isa, monkeypatch):
+    for q in PRIMES:
+        rng = np.random.default_rng(q)
+        t = CliffordTableau.from_circuit(random_circuit(rng, 70, q, 800))
+        expected = t.then(t), CliffordTableau.from_stabilizers(t.zs)
+        with monkeypatch.context() as patch:
+            patch.setattr(_backend, "native_isa", lambda: isa)
+            assert (t.then(t), CliffordTableau.from_stabilizers(t.zs)) == expected
 
 
 def test_the_same_states_as_stim():

@@ -15,10 +15,13 @@ from __future__ import annotations
 
 import numpy as np
 
+from . import _backend
 from ._pauli_run import PauliRun
 from ._pauli_string import PauliString, check_dimension, dot, matmul
 from .circuit import Circuit
 from .tableau.tableau_prime import ExtendedTableau
+
+_BACKEND = "auto"       # of the kernels in native/src/tableau_algebra.cpp, without them NumPy gives the same
 
 _INVERSE = {"H": "H_INV", "H_INV": "H", "P": "P_INV", "P_INV": "P", "CNOT": "CNOT_INV", "CNOT_INV": "CNOT",
             "SWAP": "SWAP", "MUL": "MUL"}
@@ -230,13 +233,58 @@ class CliffordTableau:
             ValueError: If two strings do not commute, no state has them all, or the two options do not allow
                 what is there.  The message names the strings.
         """
-        circuit, rows = _state_circuit(stabilizers, allow_redundant, allow_underconstrained, num_qudits, dimension)
+        strings = _checked_stabilizers(stabilizers, num_qudits, dimension)
+        module = _backend._choose(_BACKEND)
+        if module is not None:
+            made = cls._from_stabilizers_native(module, strings, allow_redundant, allow_underconstrained)
+            if made is not None:
+                return made
+        circuit, kept = _state_circuit(strings, allow_redundant, allow_underconstrained)
         made = cls.from_circuit(circuit)
-        zs = made.zs
-        # A Pauli in front of the circuit sets the phases: X_i^-k takes Z_i to w^k Z_i.
-        phase = zs.phase.copy()
-        phase[:rows.shape[0]] = rows.phase
-        return cls._of(made.xs, PauliString._of(zs.x, zs.z, phase, zs.dimension))
+        return cls._with_stabilizers(made.xs, made.zs, strings.phase[kept])
+
+    @classmethod
+    def _with_stabilizers(cls, xs, zs, phase):
+        """
+        The labels of xs and zs, with these phases for the first ones of zs and Weyl phases 0 for all others.  A
+        Pauli in front of the circuit sets the phases.
+        """
+        q = zs.dimension
+        phases = zs._weyl_offset()
+        phases[:len(phase)] = phase
+        return cls._of(xs.times_phase(-xs.weyl_phase), zs.times_phase(phases - zs.phase))
+
+    @classmethod
+    def _from_stabilizers_native(cls, module, strings, allow_redundant, allow_underconstrained):
+        """from_stabilizers in C++, or None if it has to refuse them, for the message."""
+        q, n, k = strings.dimension, len(strings), strings.shape[0]
+        kept = np.empty(n, dtype=np.int64)
+        if q == 2:
+            x, z = (part.copy() for part in strings._as_words())
+        else:
+            kind = np.uint16 if q < 2 ** 15 else np.uint32
+            x, z = np.array(strings.x, dtype=kind, order="C"), np.array(strings.z, dtype=kind, order="C")
+        tx, tz = np.empty((2, 2 * n, x.shape[1]), dtype=x.dtype)
+        found, clash = module.stabilizer_tableau(x, z, kept, tx, tz, n, q, _backend.native_isa())
+        if clash >= 0 or (found < k and not allow_redundant) or (found < n and not allow_underconstrained):
+            return None
+        zeros = np.zeros(n, dtype=np.int64)
+        if q == 2:
+            xs, zs = (PauliString._of_words(tx[part], tz[part], zeros, n) for part in (slice(0, n), slice(n, 2 * n)))
+        else:
+            xs, zs = (PauliString._of(tx[part].astype(np.int64), tz[part].astype(np.int64), zeros, q)
+                      for part in (slice(0, n), slice(n, 2 * n)))
+        kept = kept[:found]
+        made = cls._with_stabilizers(xs, zs, strings.phase[kept])
+        if found < k:
+            # The others are products of these.  z holds the powers.
+            others = np.setdiff1d(np.arange(k), kept)
+            none = np.zeros(len(others), dtype=np.int64)
+            powers = PauliString._of_words(np.zeros_like(z[others]), z[others], none, n) if q == 2 else \
+                PauliString._of(np.zeros((len(others), n), dtype=np.int64), z[others].astype(np.int64), none, q)
+            if not np.array_equal(made(powers).phase, strings.phase[others]):
+                return None
+        return made
 
     @classmethod
     def random(cls, num_qudits: int, dimension: int = 2, *, rng=None) -> CliffordTableau:
@@ -286,6 +334,21 @@ class CliffordTableau:
         """U P U^dagger for a string or an array of them."""
         strings._match(self.xs)
         q, n = self.dimension, len(self)
+        if q > 2:
+            # Weyl operators go to Weyl operators, and their phases are linear in the labels.
+            m = np.concatenate([strings.x, strings.z], axis=-1).reshape(-1, 2 * n)
+            labels = matmul(m, np.block([[self.xs.x, self.xs.z], [self.zs.x, self.zs.z]]), q)
+            phase = dot(m, np.concatenate([self.xs.weyl_phase, self.zs.weyl_phase]), q)
+            x, z = (part.reshape(strings.shape + (n,)) for part in (labels[:, :n], labels[:, n:]))
+            bare = PauliString._of(x, z, np.zeros(strings.shape, dtype=np.int64), q)
+            return bare.times_phase(bare._weyl_offset() + strings.weyl_phase + phase.reshape(strings.shape))
+        module = _backend._choose(_BACKEND)
+        if module is not None:
+            rows = strings if len(strings.shape) == 1 else PauliString._of(
+                strings.x.reshape(-1, n), strings.z.reshape(-1, n), strings.phase.reshape(-1), 2)
+            made = self._products_native(module, rows)
+            return made if rows is strings else PauliString._of(
+                made.x.reshape(strings.x.shape), made.z.reshape(strings.x.shape), made.phase.reshape(strings.shape), 2)
         order = strings.phase_order
         rows_x, rows_z = np.concatenate([self.xs.x, self.zs.x]), np.concatenate([self.xs.z, self.zs.z])
         phases = np.concatenate([self.xs.phase, self.zs.phase])
@@ -299,6 +362,14 @@ class CliffordTableau:
         x, z = matmul(m, rows_x, q), matmul(m, rows_z, q)
         return PauliString._of(x.reshape(strings.x.shape), z.reshape(strings.x.shape), phase.reshape(strings.shape), q)
 
+    def _products_native(self, module, strings):
+        images = [np.concatenate(parts) for parts in zip(self.xs._as_words(), self.zs._as_words())]
+        phases = np.concatenate([self.xs.phase, self.zs.phase]).astype(np.uint8)
+        (mx, mz), phase = strings._as_words(), strings.phase.astype(np.uint8)
+        x, z = np.empty((2, *mx.shape), dtype=np.uint64)
+        module.pauli_products_qubits(mx, mz, *images, phases, len(self), x, z, phase, _backend.native_isa())
+        return PauliString._of_words(x, z, phase, len(self))
+
     def then(self, second: CliffordTableau) -> CliffordTableau:
         """The operation V U for the operation V = second."""
         return self._of(second(self.xs), second(self.zs))
@@ -309,12 +380,24 @@ class CliffordTableau:
 
     def inverse(self) -> CliffordTableau:
         """The operation U^dagger."""
-        q = self.dimension
+        q, n = self.dimension, len(self)
         # The labels: the inverse of a symplectic matrix [[a, b], [c, d]] is [[d^T, -b^T], [-c^T, a^T]].
-        xs = PauliString(self.zs.z.T, -self.xs.z.T, q)
-        zs = PauliString(-self.zs.x.T, self.xs.x.T, q)
-        if q == 2:
-            xs, zs = PauliString.weyl(xs.x, xs.z), PauliString.weyl(zs.x, zs.z)
+        if q > 2:
+            xs, zs = PauliString.weyl(self.zs.z.T, -self.xs.z.T, q), PauliString.weyl(-self.zs.x.T, self.xs.x.T, q)
+            # U takes each of these to its generator times w to the power that is linear in its labels.
+            phases = [(dot(part.x, self.xs.weyl_phase, q) + dot(part.z, self.zs.weyl_phase, q)) % q
+                      for part in (xs, zs)]
+            return self._of(xs.times_phase(-phases[0]), zs.times_phase(-phases[1]))
+        module = _backend._choose(_BACKEND)
+        if module is None:
+            xs, zs = PauliString(self.zs.z.T, self.xs.z.T), PauliString(self.zs.x.T, self.xs.x.T)
+        else:
+            turned = []
+            for part in (*self.xs._as_words(), *self.zs._as_words()):
+                turned.append(np.empty_like(part))
+                module.transpose_bits(part, turned[-1])
+            zeros = np.zeros(n, dtype=np.int64)
+            xs, zs = (PauliString._of_words(turned[a], turned[b], zeros, n) for a, b in ((3, 1), (2, 0)))
         # U takes each of these to its generator, up to the phase that they need.
         return self._of(xs.times_phase(-self(xs).phase), zs.times_phase(-self(zs).phase))
 
@@ -388,8 +471,8 @@ def _check_order(strings, name):
             raise ValueError(f"{name(k)}, {strings.row(k)}, has an imaginary sign.")
 
 
-def _state_circuit(stabilizers, allow_redundant, allow_underconstrained, num_qudits, dimension):
-    """(circuit, rows): the independent rows, and a circuit that takes Z_k to the k-th, up to a phase."""
+def _checked_stabilizers(stabilizers, num_qudits, dimension) -> PauliString:
+    """The stabilizers as one array, on num_qudits qudits."""
     if not isinstance(stabilizers, PauliString):
         stabilizers = PauliString.stack(stabilizers, dimension=dimension, num_qudits=num_qudits)
     strings = _as_array(stabilizers)
@@ -401,6 +484,12 @@ def _state_circuit(stabilizers, allow_redundant, allow_underconstrained, num_qud
             raise ValueError(f"the stabilizers have {n} qudits, more than {num_qudits}.")
         strings, n = strings + PauliString.identity(num_qudits - n, q), num_qudits
     _check_order(strings, lambda k: f"stabilizer {k}")
+    return strings
+
+
+def _state_circuit(strings, allow_redundant, allow_underconstrained):
+    """(circuit, kept): the independent strings, and a circuit that takes Z_k to the k-th, up to a phase."""
+    q, n = strings.dimension, len(strings)
     wrong = np.argwhere(np.triu(strings.commutators()))
     if len(wrong):
         i, j = wrong[0].tolist()
@@ -434,7 +523,7 @@ def _state_circuit(stabilizers, allow_redundant, allow_underconstrained, num_qud
     if len(kept) < n and not allow_underconstrained:
         raise ValueError(f"{len(kept)} independent stabilizers do not fix a state of {n} qudits.  Pass "
                          "allow_underconstrained=True to choose the others.")
-    return work.inverse_circuit(n), strings.row(np.array(kept, dtype=np.int64))
+    return work.inverse_circuit(n), np.array(kept, dtype=np.int64)
 
 
 # --------------------------------------------------------------------------------------------
