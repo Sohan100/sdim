@@ -17,7 +17,7 @@ uses all effects, or with `max_degree` those that flip at most that many.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from itertools import combinations
+from itertools import combinations, product
 
 import numpy as np
 
@@ -110,14 +110,19 @@ def _nullspace(rows: list, width: int, q: int) -> list:
     return out
 
 
-def _effects(columns: list, num_detectors: int, q: int, max_degree: int | None) -> tuple:
+# The largest subgroup whose sums the truncated search lists one by one (rank 4 up to q = 7).
+_MOST_LINES = 7 ** 4
+
+
+def _effects(columns: list, num_detectors: int, q: int, max_degree: int | None, every: bool = False) -> tuple:
     """
     The errors of one subgroup with generator effects `columns` (dicts target -> value).
 
     Returns (elements, pure): elements is a list of (coefficients, detectors, observables), and
     pure is one element that flips only observables, or None.  At q = 2 every element of the
     subgroup is listed.  At q > 2 only those of minimal detector support are, one for each line:
-    any other element is a sum of these from the same mechanism, each with no more detectors.
+    any other element is a sum of these from the same mechanism, each with no more detectors.  With
+    `every`, one element of every line is listed, while the subgroup has at most `_MOST_LINES` of them.
     """
     r = len(columns)
     dets = sorted({t for col in columns for t, v in col.items() if t < num_detectors and v % q})
@@ -161,6 +166,12 @@ def _effects(columns: list, num_detectors: int, q: int, max_degree: int | None) 
         rank = len(pivots)
         basis = [[int(j == p) for j in range(r)] for p in pivots]
         image = [[sum(row[j] * b[j] for j in range(r)) % q for b in basis] for row in det_rows]
+        if every and q ** rank <= _MOST_LINES:
+            for lead in range(rank):
+                for rest in product(range(q), repeat=rank - lead - 1):
+                    a = [0] * lead + [1, *rest]
+                    keep([sum(a[i] * basis[i][j] for i in range(rank)) % q for j in range(r)])
+            return elements, None
         supports = set()
         for zero in combinations(range(len(dets)), rank - 1):
             null = _nullspace([image[i] for i in zero], rank, q)
@@ -282,7 +293,7 @@ class _Errors:
     if any.
     """
 
-    def __init__(self, dem: DetectorErrorModel, max_degree: int | None):
+    def __init__(self, dem: DetectorErrorModel, max_degree: int | None, every: bool = False):
         q = self.q = int(dem.dimension)
         if not isprime(q):
             raise ValueError(f"the error searches need a prime dimension, not {q}")
@@ -330,7 +341,7 @@ class _Errors:
         for index in np.flatnonzero(live & ~simple).tolist():
             mech = dem.mechanisms[index]
             if mech.table is None:
-                elements, pure = _effects(mech.generators, nd, q, max_degree)
+                elements, pure = _effects(mech.generators, nd, q, max_degree, every)
                 if pure is not None and self.pure is None:
                     self.pure = (index, tuple(pure[0]), pure[1], pure[2])
                 for c, d, o in elements:
@@ -933,9 +944,9 @@ def _hash(pool, at, length):
 
 @_kernel
 def _breadth_first(q, k, start, det, val, obs, at_start, at_element, fixed, once, max_size, max_detectors,
-                   no_degree_increase):
+                   no_degree_increase, max_states):
     """
-    The states of `_truncated_search` in breadth-first order.  Returns (found, parent, element,
+    The states of `_truncated_search` in breadth-first order; found is -2 past `max_states` of them.  Returns (found, parent, element,
     coefficient): found is the index of the first state with no detector and a nonzero observable,
     or -1.
     """
@@ -1050,6 +1061,8 @@ def _breadth_first(q, k, start, det, val, obs, at_start, at_element, fixed, once
                 h = (h + 1) & mask
             if known:
                 continue
+            if states >= max_states and n:
+                return -2, parent, element, coefficient
             if states == offset.shape[0]:
                 offset = _grow(offset, states + 1)
                 parent = _grow(parent, states + 1)
@@ -1073,7 +1086,8 @@ def _breadth_first(q, k, start, det, val, obs, at_start, at_element, fixed, once
     return -1, parent, element, coefficient
 
 
-def _truncated_search(errors: _Errors, max_size: int, max_detectors: int, no_degree_increase: bool):
+def _truncated_search(errors: _Errors, max_size: int, max_detectors: int, no_degree_increase: bool,
+                      max_states: int = 30_000_000):
     """
     Breadth-first over the flipped detectors and observables: each step cancels the lowest flipped
     detector with one error.  Partial sets with more than `max_detectors` flipped detectors are not
@@ -1108,7 +1122,10 @@ def _truncated_search(errors: _Errors, max_size: int, max_detectors: int, no_deg
         once[~errors.tabled[mechanism] & ~many[mechanism]] = -1
     found, parent, element, coefficient = _breadth_first(
         errors.q, len(used), start, det, val, obs, at_start, owner[order], errors.fixed[elements], once,
-        min(max_size, 2 ** 62), max_detectors, no_degree_increase)
+        min(max_size, 2 ** 62), max_detectors, no_degree_increase, max_states)
+    if found == -2:
+        raise ValueError(f"the truncated search stopped after {max_states} partial sets without an answer: lower "
+                         "max_detectors, max_degree or max_size, or raise max_states (about 100 bytes a set)")
     if found < 0:
         return None
     out = []
@@ -1184,7 +1201,7 @@ def shortest_graphlike_error(model, max_size: int | None = None) -> ErrorSet | N
 
 
 def shortest_error(model, max_size: int, *, max_detectors: int | None = None, max_degree: int | None = None,
-                   no_degree_increase: bool = False) -> ErrorSet | None:
+                   no_degree_increase: bool = False, max_states: int = 30_000_000) -> ErrorSet | None:
     """
     A smallest logical set of errors of any degree, up to `max_size` errors.
 
@@ -1205,6 +1222,8 @@ def shortest_error(model, max_size: int, *, max_detectors: int | None = None, ma
             effect of a mechanism counts, however many generators it adds up.
         no_degree_increase (bool): With `max_detectors`, never add an error that increases the
             number of flipped detectors.
+        max_states (int): With `max_detectors`, the most partial sets to keep.  Past it the search
+            raises ValueError, so that limits above 2 on a large model end.
 
     Returns:
         ErrorSet or None: None when no logical set was found.
@@ -1222,7 +1241,10 @@ def shortest_error(model, max_size: int, *, max_detectors: int | None = None, ma
         settled, found = _settled_by_the_graph(errors, max_size)
         if settled:
             return found
-    found = _truncated_search(errors, max_size, max_detectors, no_degree_increase)
+    if errors.q > 2:
+        # The states add one listed effect at a time, so list every sum of a mechanism's effects.
+        errors = _Errors(errors.dem, max_degree, every=True)
+    found = _truncated_search(errors, max_size, max_detectors, no_degree_increase, max_states)
     if found is not None:
         found.upper_bound = True
         if errors.q != 2:

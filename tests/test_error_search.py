@@ -596,3 +596,30 @@ def test_a_truncated_result_says_that_it_is_an_upper_bound():
     assert found.upper_bound and str(found).splitlines()[-1].startswith("an upper bound")
     exact = shortest_error(model, 3)
     assert not exact.upper_bound and len(str(exact).splitlines()) == len(exact) == 2
+
+
+@pytest.mark.parametrize("q", [2, 3, 5])
+def test_truncated_search_with_higher_limits_against_every_set(q):
+    rng = np.random.default_rng(20 + q)
+    equal = larger = 0
+    for _ in range(120):
+        generators = _random_generators(rng, q, 4, 1, int(rng.integers(2, 6)), 3, max_rank=2)
+        model = DetectorErrorModel(q, 4, 1, [ErrorMechanism(0.01, g, "f") for g in generators])
+        smallest = _brute(model, 4, 4)
+        found = shortest_error(model, 4, max_detectors=4, max_degree=4)
+        if found is None:
+            larger += smallest is not None
+            continue
+        _check(model, found, max_degree=4)
+        assert smallest is not None and len(found) >= smallest, model
+        equal += len(found) == smallest
+        larger += len(found) > smallest
+    # At odd q each step cancels a detector with one multiple, which a smallest set need not allow.
+    assert equal > 30 and larger <= (0 if q == 2 else equal / 6), (equal, larger)
+
+
+def test_truncated_search_ends_at_its_state_limit():
+    model = DetectorErrorModel(2, 6, 1, [ErrorMechanism(0.01, [{a: 1, b: 1, 6: 1}], "f")
+                                         for a in range(6) for b in range(a)])
+    with pytest.raises(ValueError, match="partial sets"):
+        shortest_error(model, 6, max_detectors=4, max_states=3)
