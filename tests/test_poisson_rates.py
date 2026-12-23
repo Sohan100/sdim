@@ -269,6 +269,43 @@ def test_the_native_plan_has_the_python_rates(q):
             assert [tuple(m) for m in made.mean.tolist()] == ([_poisson_build._limbs(rate)] if rate else [])
 
 
+@pytest.mark.parametrize("doubt", [2 ** 63, 2 ** 64 - 1])
+def test_python_decides_the_rates_that_the_native_code_does_not_settle(monkeypatch, doubt):
+    """No probability with an unsettled floor is known, so the test makes the native code doubt more than it has to."""
+    native = _backend._native()
+    if native is None:
+        pytest.skip("needs sdim._native")
+    asked = []
+
+    def slow(p, *q):
+        asked.append(p)
+        return slow_rate(p, *q)
+
+    values = (10.0 ** -np.random.default_rng(3).uniform(0, 15, 300)).tolist()
+    expected = [rates.subgroup_rate(p) for p in values]
+    settled = native.poisson_rates(np.array(values), doubt)[1]
+    assert (settled == 0).all() if doubt == 2 ** 64 - 1 else 75 < settled.sum() < 225
+
+    class Doubting:
+        poisson_rates = staticmethod(lambda p: native.poisson_rates(p, doubt))
+        poisson_plan = staticmethod(lambda *args: native.poisson_plan(*args, doubt))
+
+    dem = DetectorErrorModel(2, 3, 0, [ErrorMechanism(p, [{0: 1}, {1: 1}]) for p in values])
+    plan = _poisson_build._native_plan(dem.mechanisms, 2, 3, 1024)
+    monkeypatch.setattr(_backend, "_native", lambda: Doubting)
+    slow_rate = rates.subgroup_rate
+    monkeypatch.setattr(rates, "subgroup_rate", slow)
+    assert rates.subgroup_rates(values) == expected
+    assert len(asked) == (settled == 0).sum()
+    asked.clear()
+    slow_rate = _poisson_build._rate_words
+    monkeypatch.setattr(_poisson_build, "_rate_words", slow)
+    doubted = _poisson_build._native_plan(dem.mechanisms, 2, 3, 1024)
+    assert len(asked) == (settled == 0).sum()
+    for a, b in zip(plan, doubted):
+        assert np.array_equal(a, b)
+
+
 def test_the_rates_of_a_list():
     values = list(_some_probabilities())[:900] + [0.25, 1.0, 0.25]
     expected = [rates.subgroup_rate(p) for p in values]

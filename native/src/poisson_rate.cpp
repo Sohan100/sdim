@@ -185,7 +185,7 @@ Three log_series(uint64_t m, int e) {
 
 }  // namespace
 
-bool exact_rate(double p, Three& out) {
+bool exact_rate(double p, Three& out, uint64_t doubt) {
     out = {};
     if (!(p >= 0.0 && p < 1.0)) {
         return false;
@@ -240,7 +240,7 @@ bool exact_rate(double p, Three& out) {
         }
         --y.w[0];
     }
-    if (y.w[0] > ~uint64_t{0} - unsure) {
+    if (y.w[0] > ~uint64_t{0} - unsure - std::min(doubt, ~uint64_t{0} - unsure)) {
         return false;
     }
     out.w[0] = y.w[1];
@@ -276,17 +276,17 @@ Three without_zero(const Three& x, uint64_t q) {
 
 void bind_poisson_rate(nb::module_& m) {
     using Doubles = nb::ndarray<const double, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
-    m.def("poisson_rates", [](Doubles p) {
+    m.def("poisson_rates", [](Doubles p, uint64_t doubt) {
         const size_t n = p.shape(0);
         RawArray<uint64_t> limbs(3 * n);
         RawArray<uint8_t> settled(n);
         for (size_t i = 0; i < n; ++i) {
             Three rate;
-            settled[i] = exact_rate(p.data()[i], rate);
+            settled[i] = exact_rate(p.data()[i], rate, doubt);
             std::copy(rate.w, rate.w + 3, limbs.data.get() + 3 * i);
         }
         return nb::make_tuple(numpy_array<uint64_t>(std::move(limbs), n, 3), numpy_array<uint8_t>(std::move(settled), n));
-    }, "probabilities"_a);
+    }, "probabilities"_a, "doubt"_a = 0);
 }
 
 }  // namespace sdim_native

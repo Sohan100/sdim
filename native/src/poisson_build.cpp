@@ -1175,7 +1175,7 @@ bool offsets(const Integers& x, size_t n, size_t end) {
 nb::object poisson_plan(nb::handle mechanisms, nb::handle mechanism_type, int64_t q, int64_t width, int64_t shots,
                         int64_t block_sources, uint64_t limit, int64_t per_word, nb::handle rates,
                         nb::handle slow_counts, nb::handle table_index, nb::handle table_parts,
-                        bool with_counts) {
+                        bool with_counts, uint64_t doubt) {
     if (!PyType_Check(mechanism_type.ptr()) || q < 2 || q > INT32_MAX ||
         width < 1 || width > (q == 2 ? int64_t{1} << (32 - kMaskBits) : int64_t{INT32_MAX}) || !names.ok()) {
         return nb::none();
@@ -1213,7 +1213,7 @@ nb::object poisson_plan(nb::handle mechanisms, nb::handle mechanism_type, int64_
     std::vector<uint8_t> always;
     for (const double p : model.probabilities.value) {
         Three rate;
-        if (exact_rate(p, rate)) {
+        if (exact_rate(p, rate, doubt)) {
             always.push_back(0);
             weights.push_back(rate);
             weights.push_back(without_zero(rate, static_cast<uint64_t>(q)));
@@ -1501,7 +1501,7 @@ nb::object poisson_plan(nb::handle mechanisms, nb::handle mechanism_type, int64_
 void bind_poisson_build(nb::module_& m) {
     m.def("poisson_plan", &poisson_plan, "mechanisms"_a, "mechanism_type"_a, "q"_a, "width"_a, "shots"_a,
           "block_sources"_a, "limit"_a, "per_word"_a, "rates"_a, "slow_counts"_a, "table_index"_a, "table_parts"_a,
-          "with_counts"_a);
+          "with_counts"_a, "doubt"_a = 0);
 }
 
 }  // namespace sdim_native

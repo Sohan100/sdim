@@ -28,8 +28,9 @@ struct Three {
 
 // The rate of a mechanism that adds a uniform element of a group with probability p, floor(-2**128 ln(1 - p)). It uses
 // integers only. False, with a rate of 0, if p is not in [0, 1) or if 192 bits after the point do not settle the floor.
-// Then the caller has to ask Python.
-bool exact_rate(double p, Three& rate);
+// Then the caller has to ask Python. Tests set `doubt`, which adds to the possible error in units of 2**-192, since a floor
+// that is not settled is too rare to be found.
+bool exact_rate(double p, Three& rate, uint64_t doubt = 0);
 
 // floor(rate (q - 1) / q) for q < 2**31, the rate without the events that add zero in a group of q elements.
 Three without_zero(const Three& rate, uint64_t q);
