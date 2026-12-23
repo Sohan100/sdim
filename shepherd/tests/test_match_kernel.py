@@ -513,3 +513,22 @@ def test_window_full_projection_word(no):
     assert actual.dtype == np.uint8
     np.testing.assert_array_equal(actual, expected)
     assert calls == [1]
+
+
+def test_unreachable_prices_at_the_event_limit():
+    """One event in each of 8,192 closed pairs leaves every event without a partner."""
+    n = 2 * 8192
+    u = np.arange(0, n, 2, dtype=np.int64)
+    decoder = decoder_of(n, u, u + 1, np.ones(len(u)), np.zeros((len(u), 1), np.int64))
+    fired = np.zeros((3, n), np.uint8)
+    fired[0, u] = 1
+    fired[1, :6] = 1
+    fired[2, :8192] = 1
+    solved, out, weights = solve(decoder, fired)
+    assert not solved[0]
+    assert weights[0] == -1  # no partner at any finite price
+    # Refusal leaves the next shot independent. The event limit itself is inclusive.
+    assert solved[1:].all()
+    np.testing.assert_array_equal(out[1:], 0)
+    price = _decoders.integer_weights(np.ones(len(u)))[0][0]
+    np.testing.assert_array_equal(weights[1:], [6 * price, 8192 * price])
