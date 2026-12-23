@@ -41,10 +41,10 @@ from ._magic_tools import without_noise
 from ._observables import refuse_parts
 from .circuit import Circuit
 from .dem import _gc_paused
-from .gatedata import PAULI_PRODUCT_GATES, _pauli_product, parse_pauli_product
+from .gatedata import IDENTITY_ERRORS, PAULI_PRODUCT_GATES, _pauli_product, parse_pauli_product
 
 _RECORD_TARGETS = ("DETECTOR", "LOGICAL_OBSERVABLE", "DECISION", "PAULI_EXPECTATION")
-_OUTPUTS = _RECORD_TARGETS + ("OUTPUT_QUBITS",)
+_OUTPUTS = _RECORD_TARGETS + ("OUTPUT_QUBITS", *IDENTITY_ERRORS)
 
 __all__ = ["BranchedCircuit", "CarriedState", "PartitionedSampler", "bare_state_of", "carried_model",
            "compile_partitioned_sampler", "compile_sampler_from_carried_state", "input_state_of"]
@@ -75,7 +75,7 @@ def _copy_ops(source: Circuit, target: Circuit, qudit_map=None) -> None:
             continue
         params = dict(op.params or {})
         qudits = []
-        if op.name in ("CCZ", "OUTPUT_QUBITS"):
+        if op.name in ("CCZ", "OUTPUT_QUBITS", *IDENTITY_ERRORS):
             params["qudits"] = tuple(qudit_map[q] for q in params["qudits"])
         elif op.name in PAULI_PRODUCT_GATES:
             product = parse_pauli_product(params["pauli"], source.dimension, source.num_qudits)

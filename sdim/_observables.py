@@ -36,7 +36,7 @@ from typing import NamedTuple
 import numpy as np
 
 from .circuit import Circuit, CircuitInstruction, _OperationStore, operations_of
-from .gatedata import OBSERVABLE_PART, OBSERVABLE_PART_ID, _non_clifford_gate_error, parse_pauli_product
+from .gatedata import OBSERVABLE_PART, OBSERVABLE_PART_ID, SWEEP, SWEEP_ID, _non_clifford_gate_error, parse_pauli_product
 
 # The largest number of observables that indices may ask for.
 MAX_OBSERVABLES = 10 ** 6
@@ -56,8 +56,8 @@ class Lowered(NamedTuple):
     ir_index: list
 
 
-def has_parts(circuit) -> bool:
-    """Whether a line of the circuit has an index or reads a Pauli product."""
+def has_parts(circuit, ids=(OBSERVABLE_PART_ID, SWEEP_ID)) -> bool:
+    """Whether a line of the circuit has an index or reads a Pauli product, or a gate is a SWEEP."""
     operations = operations_of(circuit)
     if type(operations) is _OperationStore:
         # The heads of a store say it, so the instructions are not made.
@@ -65,15 +65,16 @@ def has_parts(circuit) -> bool:
             if operations.pending:
                 operations._pack()
             if not operations.closed and not operations.odd:
-                return any(head[1] == OBSERVABLE_PART_ID for head in operations.heads)
+                return any(head[1] in ids for head in operations.heads)
         operations = circuit.operations
-    return any(op.gate_id == OBSERVABLE_PART_ID for op in operations)
+    return any(op.gate_id in ids for op in operations)
 
 
 def refuse_parts(circuit, where: str) -> None:
-    """Raises the named error where the circuit has a line with an index or a Pauli product."""
-    if has_parts(circuit):
-        raise _non_clifford_gate_error(OBSERVABLE_PART, where)
+    """Raises the named error where the circuit has a line with an index or a Pauli product, or a SWEEP."""
+    for name, gate_id in ((OBSERVABLE_PART, OBSERVABLE_PART_ID), (SWEEP, SWEEP_ID)):
+        if has_parts(circuit, (gate_id,)):
+            raise _non_clifford_gate_error(name, where)
 
 
 def part_params(circuit, params: dict) -> dict:
@@ -150,7 +151,7 @@ def _text(form: dict) -> str:
 
 def lowered(circuit, reads: bool = True) -> Lowered:
     """
-    The circuit without parts. With reads=False the Pauli products are left out, which leaves the
+    The circuit without parts and without SWEEP gates, which move no detector. With reads=False the Pauli products are left out, which leaves the
     records and the state of the circuit as they are.
 
     Raises:
@@ -178,6 +179,8 @@ def lowered(circuit, reads: bool = True) -> Lowered:
     for op in operations:
         g = op.gate_id
         place += g != 0
+        if g == SWEEP_ID:
+            continue
         if g == 19 and reads:
             # The records of the reads come in between, so the detectors are written with their own numbers.
             op = CircuitInstruction(op.gate_data, op.gate_name, None, None,
@@ -289,6 +292,8 @@ def run(program, method: str, args: tuple, kwargs: dict):
             reference="phase_space" with a circuit that reads a Pauli product.
     """
     whole = _joined(program)
+    if method not in ("sample_detectors", "iter_detectors") and has_parts(whole, (SWEEP_ID,)):
+        raise _non_clifford_gate_error(SWEEP, f"Program.{method}")
     plain = _on(program, lowered(whole, reads=False).circuit)
     reads = any(op.gate_id == OBSERVABLE_PART_ID and "pauli" in op.params for op in whole.operations)
     if not reads or method in ("sample_measurements", "iter_measurements"):

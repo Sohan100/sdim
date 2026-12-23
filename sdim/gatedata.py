@@ -62,6 +62,12 @@ MAGIC_ONLY_CLIFFORD_GATE_IDS = (31, 32, 33)
 # and "rec").  The tools that read them give them their meaning.
 SKIPPED_ANNOTATIONS = ("OUTPUT_QUBITS", "DECISION")
 SKIPPED_ANNOTATION_IDS = (34, 35)
+# Stim's I_ERROR and II_ERROR, noise that does nothing: annotations that every simulator skips too (params
+# "qudits" and "args", the numbers in the parentheses). False, the default, reads over both lines without
+# a check, as sdim always has. True keeps them, counts their qubits and refuses what Stim refuses.
+IDENTITY_ERRORS = ("I_ERROR", "II_ERROR")
+IDENTITY_ERROR_IDS = (37, 38)
+_IDENTITY_ERRORS = False
 # Every gate that only sdim.magic runs, by id.
 _MAGIC_ONLY_GATE_IDS = NON_CLIFFORD_GATE_IDS + MAGIC_ONLY_CLIFFORD_GATE_IDS
 # How a LOGICAL_OBSERVABLE with index= or pauli= is stored (see sdim._observables), so that a simulator
@@ -70,8 +76,15 @@ _MAGIC_ONLY_GATE_IDS = NON_CLIFFORD_GATE_IDS + MAGIC_ONLY_CLIFFORD_GATE_IDS
 OBSERVABLE_PART = "LOGICAL_OBSERVABLE_PART"
 OBSERVABLE_PART_ID = 36
 _OBSERVABLE_PARTS = False
+# Whether every gate takes the word tag= and from_stim and to_stim keep tags (see sdim._tags). With False
+# some gates store it unread, as they do any unknown word, and N1, N2 and others refuse it.
+_TAGS = False
+# A Pauli whose power is given for each shot (see sdim._sweep). add_gate knows it while _SWEEP_VALUES is True.
+SWEEP = "SWEEP"
+SWEEP_ID = 39
+_SWEEP_VALUES = False
 # Every gate that the stabilizer simulators and sdim.dem refuse at first, by id.
-_REFUSED_GATE_IDS = _MAGIC_ONLY_GATE_IDS + (OBSERVABLE_PART_ID,)
+_REFUSED_GATE_IDS = _MAGIC_ONLY_GATE_IDS + (OBSERVABLE_PART_ID, SWEEP_ID)
 # The gates that take a Pauli product (TPP, TPP_INV, SPP, SPP_INV) and the three-qudit gate.
 PAULI_PRODUCT_GATES = ("TPP", "TPP_INV", "SPP", "SPP_INV")
 # The Pauli that FEEDBACK applies, by the name of the gate it is written with, as a label (x, z)
@@ -102,6 +115,10 @@ class ObservablePartsError(ValueError):
     """A LOGICAL_OBSERVABLE with an index or a Pauli product, where only plain ones are supported."""
 
 
+class SweepError(ObservablePartsError):
+    """A circuit with SWEEP gates, where nothing gives their values."""
+
+
 def _non_clifford_gate_error(name: str, where: str, index: Optional[int] = None) -> ValueError:
     """
     The error that the stabilizer simulators and sdim.dem raise on a gate that only sdim.magic runs.
@@ -120,6 +137,9 @@ def _non_clifford_gate_error(name: str, where: str, index: Optional[int] = None)
     at = "" if index is None else f" (instruction {index})"
     if name == OBSERVABLE_PART:
         return ObservablePartsError(f"{where} does not support LOGICAL_OBSERVABLE with index or pauli{at}.")
+    if name == SWEEP:
+        return SweepError(f"{where} does not support SWEEP{at}, since nothing gives its values there. "
+                          "sdim._sweep.sample_measurements takes them.")
     if name in ("T", "T_INV"):
         return ValueError(f"{where} does not support {name}{at}: T and T_INV are not Clifford gates. "
                           "Use sdim.magic for circuits with T gates.")
@@ -135,7 +155,7 @@ def _non_clifford_gate_error(name: str, where: str, index: Optional[int] = None)
 
 def _magic_gate_name(gate_id: int) -> str:
     """The canonical name of a gate that the stabilizer simulators refuse, by its id."""
-    return (NON_CLIFFORD_GATES + MAGIC_ONLY_CLIFFORD_GATES + (OBSERVABLE_PART,))[_REFUSED_GATE_IDS.index(int(gate_id))]
+    return (NON_CLIFFORD_GATES + MAGIC_ONLY_CLIFFORD_GATES + (OBSERVABLE_PART, SWEEP))[_REFUSED_GATE_IDS.index(int(gate_id))]
 
 
 # Bases of a Miller-Rabin test that is exact for every n < 3.18 * 10**23 (the first strong pseudoprime
@@ -692,6 +712,9 @@ class GateData:
         self.add_gate("OUTPUT_QUBITS", 0)
         self.add_gate("DECISION", 0)
         self.add_gate(OBSERVABLE_PART, 0)       # 36
+        for name in IDENTITY_ERRORS:            # 37 and 38
+            self.add_gate(name, 0)
+        self.add_gate(SWEEP, 1)                 # 39
 
     def get_gate_id(self, gate_name):
         if gate_name in self.gateMap:

@@ -17,7 +17,7 @@ import threading
 import numpy as np
 
 from .circuit import Circuit, _OperationStore, _run_lock_of, operations_of
-from .gatedata import OBSERVABLE_PART, _non_clifford_gate_error
+from .gatedata import OBSERVABLE_PART, SWEEP, _non_clifford_gate_error
 from .dem import _LINEAR_SOURCE, _linear_terms, _raise_random_targets
 from .pauli_channel import STAR, _is_stored_form, canonical_pauli_probs
 
@@ -188,7 +188,7 @@ def _record_incidence(ops, n, q, minus_one):
     full = {k: 1.0 - 1 / q ** k if q.bit_length() <= 64 else 1.0 for k in (1, 2, 4)}
     ir_index = 0
     for name, params, controls, targets in _blocks(ops):
-        if name == OBSERVABLE_PART:
+        if name in (OBSERVABLE_PART, SWEEP):
             raise _non_clifford_gate_error(name, "sdim.wide")
         first, ir_index = ir_index, ir_index + (0 if name == "I" else len(controls))
         if name == "N2" and "pauli_probs" not in params and params.get("prob_dist") is None and controls:
