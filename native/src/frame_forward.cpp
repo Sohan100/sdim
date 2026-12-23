@@ -806,6 +806,7 @@ enum class Reading { left_to_python, done, needs_kinds };
 // another form and for a MUL for which factor_of gives None, the result is needs_kinds.
 Reading read_store(nb::handle store, Circuit& c, nb::handle kind_of, nb::handle factor_of, std::vector<Plain>* plain) {
     constexpr Reading kNo = Reading::left_to_python;
+    if (store_slots.rows < 0) return kNo;       // no gate has been added to any circuit yet
     StoreView view;
     if (!view.read(store.ptr())) throw nb::python_error();
     const int64_t n = c.n, q = c.q;
@@ -1972,8 +1973,9 @@ SDIM_FF_INLINE void write_table_rows(const typename R::Value* rows, int64_t stri
         const int64_t width = out.width[part];
         if (width == 0) continue;
         if constexpr (R::kUnits == 1) {
-            write_columns(reinterpret_cast<const uint8_t*>(rows + base), 8 * stride, count, 0, width, out.item, out.data[part],
-                          out.how, isa);
+            // The whole rows and the first column, since write_columns may read to the end of the last row.
+            write_columns(reinterpret_cast<const uint8_t*>(rows), 8 * stride, count, 64 * base, width, out.item,
+                          out.data[part], out.how, isa);
             base += (width + 63) / 64;
         } else {
             for (int64_t s = 0; s < count; ++s) {

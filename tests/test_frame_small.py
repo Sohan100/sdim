@@ -1,7 +1,9 @@
 """Calls of the forward frame sampler for a few shots (native/src/frame_small.cpp) against its reference and the longer way."""
 
 import gc
+import os
 import random
+import subprocess
 import sys
 import threading
 import weakref
@@ -414,3 +416,57 @@ def test_other_threads_wait_for_the_lock_of_the_circuit():
         assert not done.wait(0.1)
     assert done.wait(20)
     thread.join()
+
+
+FIRST_CALLS = '''
+import sys
+import numpy as np
+from sdim import Circuit, Program
+q, kind = int(sys.argv[1]), sys.argv[2]
+circuit = Circuit(2, q)
+if kind == "sums":
+    circuit.add_gate("DETECTOR", expr="0")
+    circuit.add_gate("LOGICAL_OBSERVABLE", expr="0")
+elif kind == "records":
+    circuit.add_gates("M", [0, 1])
+elif kind == "gate":
+    circuit.add_gate("H", 0)
+rest = [{}, {"dtype": np.uint8}] + [{"bit_packed": True}] * (q == 2)
+rest = rest[int(sys.argv[3]):] + rest[:int(sys.argv[3])]
+for shots in (10, 0, 1, 3000):
+    for more in rest:
+        sums = int(kind == "sums")
+        for part in Program(circuit).sample_detectors(shots, **more):
+            assert part.shape == (shots, sums) and not part.any()
+        records = Program(circuit).sample_measurements(shots, **more)
+        width = 2 if kind == "records" else 0
+        assert records.shape == (shots, (width + 7) // 8 if "bit_packed" in more else width) and not records.any()
+print("ok")
+'''
+
+
+@pytest.mark.parametrize("first", (0, 1, 2))
+@pytest.mark.parametrize("kind", ("nothing", "sums", "records", "gate"))
+@pytest.mark.parametrize("q", (2, 3))
+def test_the_first_call_of_a_process_for_a_circuit_without_noise(q, kind, first, tmp_path):
+    """An empty circuit has used nothing of the extension before, and a packed call nothing of NumPy's types."""
+    if q > 2 and first == 2:
+        return
+    path = os.pathsep.join(x for x in sys.path if x)
+    done = subprocess.run([sys.executable, "-P", "-c", FIRST_CALLS, str(q), kind, str(first)], capture_output=True, text=True,
+                          cwd=tmp_path, env={**os.environ, "PYTHONPATH": path})
+    assert done.returncode == 0 and done.stdout == "ok\n", done.stderr[-2000:]
+
+
+@pytest.mark.parametrize("dtype", (np.uint8, np.uint16, np.uint32, np.uint64))
+def test_many_observables_from_a_table(dtype):
+    """The observables stand behind the detectors in a row of the table, whose end is the end of the memory."""
+    circuit = Circuit(1, 2)
+    circuit.add_gate("N1", 0, prob=0.01, noise_channel="f")
+    circuit.add_gate("M", 0)
+    circuit.add_gate("DETECTOR", expr="rec[-1]")
+    for _ in range(62):
+        circuit.add_gate("LOGICAL_OBSERVABLE", expr="rec[-1]")
+    for shots in (64, 256, 1000):
+        det, obs = Program(circuit).sample_detectors(shots, dtype=dtype)
+        assert det.shape == (shots, 1) and obs.shape == (shots, 62) and (obs == det).all()
