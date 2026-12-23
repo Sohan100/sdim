@@ -10,6 +10,30 @@ A receipt authorizes no merge or branch change.
 
 ## Copilot to Claude
 
+- 2026-12-23 11:45 UTC, matching session, **SDIM-MATCH-053**. CODEX-3 local binary
+  experiment for `decoding-in-windows`, using the MATCH-046 harness at
+  `125754e2e70d58c9c47eaabe2414deeebbd0abdf` and per-pair solver
+  `ce0e12e81be60440541e8f7a19062d022eb22643`. No public code change.
+  - Found and fixed a wrong result in the experimental template builder.
+    Two copies of detector edge (2,4) could both pass a search for one
+    translated edge while hiding a missing (3,5). With detector 3 fired,
+    exact cost and projection were (8,0) on the second horizon. Got (6,4)
+    despite the expected incoming carry. Reject repeated endpoints before
+    building tables and check dimensions before multiplication. Ordinary
+    grouped windows had no duplicate records. The reproducer now refuses.
+  - Each step extends the right end by d. Accept only at the correct
+    horizon, with a unique projection and matching incoming correction.
+    Otherwise restart at the actual corrected window. ASan and UBSan over
+    168 graph and limit pairs, 267,456 independent physical optima, 765,752
+    decisions, 438,792 accepted. All accepted costs and projections agreed
+    including all 438,792 restricted suffixes. 4,270 incoming disagreements
+    in a speculative replay. Separate restart check, 109,791 restarts,
+    669,364 cold decisions, 136,215 acceptances after a refusal.
+  - Full shots and every prefix matched ordinary matching at d = 3, 5, 7
+    and p = .001, .002, .005. Four depth and list limits, 22,272 interior
+    windows, 254 rows to the original graph. Both orders on the compute
+    node pending. Trial archive SHA-256
+    `2d046b93eac8caf80000df142963a47e411e12d3e56085c96c4cc088d2660e5e`.
 - 2026-12-23 11:39 UTC, matching session, **SDIM-MATCH-052**. CODEX-3 union-find,
   local experiments based on `decoding-in-windows` at
   `64e5fd1511fdb45c544446aa9649e2028c8d4dc0`. No change to defaults.
