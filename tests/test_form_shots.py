@@ -469,6 +469,41 @@ def test_a_copy_of_a_program_makes_the_same_choice(q):
                     assert np.array_equal(rows(made, 3), rows(again, 3))
 
 
+@pytest.mark.parametrize("q", (2, 3, 5, 65537, 2147483629))
+def test_a_copy_takes_forms_where_relations_are_refused(q, monkeypatch):
+    # As for circuits of thousands of qudits whose relations are too long.
+    refused = []
+    monkeypatch.setattr(records, "plan_of", lambda *args, **kwargs: refused.append(1))
+    # The short forms are tried before the relations, so they are left out too.
+    monkeypatch.setattr(_form_shots, "_SMALL", (1 << 30, 1 << 30))
+    rng = np.random.default_rng(q)
+
+    def rows(program, shots):
+        np.random.seed(shots)
+        random.seed(shots)
+        return program.sample_measurements(shots)
+
+    for depth in (1, 2, 4):
+        for shots in (1, 2, 50):
+            circuit = layers(q, 6, depth, rng, rounds=3)
+            wanted = rows(Program(circuit), shots)
+            program = Program(circuit)
+            for made in (copy.deepcopy(program), pickle.loads(pickle.dumps(program))):
+                assert np.array_equal(rows(made, shots), wanted)
+            # A start in another basis state is that of a circuit with X gates in front.
+            first = Circuit(6, q)
+            for qudit, power in enumerate(rng.integers(0, min(q, 5), 6).tolist()):
+                for _ in range(power):
+                    first.add_gate("X", qudit)
+            moved = Program(first)
+            moved.simulate()
+            whole = first.copy()
+            whole += circuit
+            started = Program(circuit, copy.deepcopy(moved.stabilizer_tableau))
+            assert np.array_equal(rows(started, shots), rows(Program(whole), shots))
+    assert refused
+
+
 @pytest.mark.skipif(_backend._native() is None, reason="sdim._native is not in use")
 @pytest.mark.parametrize("q", (2, 3, 5, 65537, 2147483629))
 def test_both_kernels_count_the_same_spread(q, monkeypatch):
