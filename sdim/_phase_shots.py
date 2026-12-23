@@ -55,6 +55,8 @@ class PointCache(_FrameCache):
                              f"program {size}.")
         # From |0...0> no start step is needed: its generators are Z's of phase 0, in any basis.
         self.start = None
+        # P is the one of the tableau's class, so the plans are too.
+        self.weyl = type(initial) is WeylTableau
         if not pending and ((initial.x_block % q).any() or (initial.phase_vector % q).any()):
             if type(initial) is WeylTableau:
                 raise ValueError("The phase space method starts a WeylTableau, the tableau of composite dimensions, "
@@ -90,7 +92,7 @@ class PointCache(_FrameCache):
             noise = (ir["gate_id"] == 17) | (ir["gate_id"] == 18)
             if not noisy and noise.any():
                 ir = ir[~noise]
-            plan = _phase_space.compile_ir(ir, *self.size, self.noise_model, self.start)
+            plan = _phase_space.compile_ir(ir, *self.size, self.noise_model, self.start, self.weyl)
             self.points[noisy] = plan
             if not noise.any():
                 self.points = [plan, plan]
