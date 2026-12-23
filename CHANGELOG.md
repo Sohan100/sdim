@@ -1022,8 +1022,9 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
   a second run with the recorded outcomes when it is first read, so that read costs one shot of the
   old kind. `benchmarks/bench_tableau_large.py` compares the shot with Stim.
   Up to 128 qubits the bits of an operator are one or two machine words, and each random measurement is
-  one pass over all of them. With SSE2 a new circuit of 40 qubits with 20 random gates per qubit takes 38 us
-  instead of 58, and a shallow one of 40 qubits 17 us instead of 22.
+  one pass over all of them. With SSE2 a new circuit of 40 qubits with 20 random gates per qubit takes 31 us
+  instead of 58, and a shallow one of 40 qubits 15 us instead of 22. The checks and the shot are one native
+  call, and `Program(circuit)` takes about 1.5 us less for every method.
   From 4,096 qubits on, a pass of collapses finds the operators it changes from a list per qubit, so shallow
   circuits don't look at the others.
 - The same shots on three or more qudits of an odd prime dimension keep only the X exponents of each
@@ -1036,7 +1037,8 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
   calls that need other reference outcomes run that shot again instead of building a linear model of it
   first, at odd q always, and at q = 2 until those runs have cost about as much as the model, or always
   where the circuit is too large for one. The second such call takes 4.6 ms instead of 220 ms at q = 3,
-  and at q = 2 it no longer waits for a numba compile. That wait of about 0.2 s comes only once the runs
+  and at q = 2 it no longer waits for a numba compile. That wait of about 0.2 s, or several seconds where numba's
+  cache on disk is empty, comes only once the runs
   of the shot have cost as much, at call 62 at d = 21 and call 391 at d = 11. There a Program called
   some dozens of times can take about a fifth longer in all than with the model from the second call on.
   Samples, records and tableaus for a seed are unchanged.
