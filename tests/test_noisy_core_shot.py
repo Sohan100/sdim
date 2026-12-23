@@ -239,3 +239,46 @@ def test_a_long_shot_beside_another_thread():
     assert all(value in follow for value in seen)
     after = random.getrandbits(32)
     assert after in drawn[used:used + 2000]
+
+
+def rounds_text(rng):
+    """
+    Loops whose rounds the kernel may leave out. Some qudits are entangled and never used again, others come back at the end, and
+    errors fall inside of rounds that repeat and go through their gates.
+    """
+    n = rng.randint(3, 8)
+    kept, *dropped = rng.sample(range(n - 1), n - 1)
+    lines = []
+
+    def some(most, among):
+        for _ in range(rng.randint(0, most)):
+            a, b = rng.sample(among, 2)
+            lines.append(rng.choice((f"{rng.choice(['H', 'S', 'X', 'Z'])} {a}", f"{rng.choice(['CX', 'CZ', 'SWAP'])} {a} {b}")))
+
+    some(3 * n, range(n - 1))
+    for a in dropped:
+        lines.append(rng.choice((f"CX {kept} {a}", f"CX {a} {kept}", f"CZ {a} {kept}")))
+        if rng.random() < 0.4:
+            lines.append(f"{rng.choice(['MX', 'M', 'H', 'R'])} {a}")
+    lines += [rng.choice(("H", "S", "I")) + f" {kept}", f"M {kept}"]
+    for _ in range(rng.randint(1, 2)):
+        lines.append(f"REPEAT {rng.choice((5, 8, 21, 40))} {{")
+        lines.append(rng.choice((f"X {kept}", f"S {kept}", f"Z {kept}", f"CX {kept} {n - 1}", "TICK")))
+        if rng.random() < 0.3:
+            some(3, [kept, n - 1, *dropped[:1]])
+        for _ in range(rng.randint(0, 2)):
+            a, b = rng.sample(range(n), 2)
+            p = rng.choice((0.01, 0.1))
+            lines.append(rng.choice((f"X_ERROR({p}) {a}", f"Z_ERROR({p}) {a}", f"DEPOLARIZE1({p}) {a}", f"DEPOLARIZE2({p}) {a} {b}")))
+        lines += [f"{rng.choice(['M', 'M', 'MR', 'R'])} {n - 1}", "}"]
+    lines.append(rng.choice((f"M {kept}", "M " + " ".join(map(str, range(n))), f"MX {kept}")))
+    return "\n".join(lines) + "\n"
+
+
+@pytest.mark.parametrize("q", PRIMES)
+def test_rounds_that_are_left_out(q):
+    for k in range(150):
+        text = rounds_text(random.Random(1000 * q + k))
+        core = core_of_text(text, q)
+        assert core is not None
+        compare(from_stim(text, q), core, (k,))

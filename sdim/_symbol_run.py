@@ -20,6 +20,7 @@ import numpy as np
 
 from . import _backend
 from ._lazy_jit import _kernel
+from ._pauli_direct import _store
 from ._pauli_run import _MUL, _SKIPPED, _GATE_IDS, _operations, mul_scalar
 from ._phase_space import _draw_ints, _fill_step, _seed_block
 from ._primes import isprime
@@ -620,13 +621,16 @@ def one_shot(circuit, seed: int, *, shot: int = 0, resets: bool = True, bit_pack
         raise ValueError("seed must be in [0, 2**64), and shot in [0, 2**63 - 1).")
     if bit_packed and q != 2:
         raise ValueError("bit_packed needs dimension 2.")
-    fields = circuit_arrays(circuit)
     _check_dimension(q)
-    native = [np.ascontiguousarray(a, dtype=np.int64) for a in fields]
-    error, where, shown, _ = module.symbol_values(n, q, *native, bool(resets), _backend.native_isa(), seed, shot)
-    if error:
-        raise _error(error, where, fields, n, circuit.gate_data)
-    records = shown.view(_shot_dtype(q))
+    isa, store = _backend.native_isa(), _store(circuit, backend)[1]
+    shown = None if store is None else module.symbol_values_of_store(store, n, q, bool(resets), isa, seed, shot)
+    if shown is None:
+        fields = circuit_arrays(circuit)
+        native = [np.ascontiguousarray(a, dtype=np.int64) for a in fields]
+        error, where, shown, _ = module.symbol_values(n, q, *native, bool(resets), isa, seed, shot)
+        if error:
+            raise _error(error, where, fields, n, circuit.gate_data)
+    records = np.frombuffer(shown, dtype=_shot_dtype(q))
     return np.packbits(records[None], axis=1, bitorder="little") if bit_packed else records[None]
 
 

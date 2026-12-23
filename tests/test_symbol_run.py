@@ -3,13 +3,15 @@ sdim._symbol_run: the records of a circuit as affine forms against all branches 
 vectors, the numba twin against the extension, and shots against the forms.
 """
 import itertools
+import subprocess
+import sys
 
 import numba
 import numpy as np
 import pytest
 
 from sdim import Circuit, _backend
-from sdim._symbol_run import BLOCK, SymbolRun, TooManyTerms, circuit_arrays, one_shot
+from sdim._symbol_run import BLOCK, SymbolRun, TooManyTerms, _shot_dtype, circuit_arrays, one_shot
 from tests import _statevector
 
 BACKENDS = ["numba", "native"] if _backend._native() is not None else ["numba"]
@@ -399,6 +401,89 @@ def test_one_shot_of_wide_circuits(q, n, monkeypatch):
         assert_same_shot(c, 11, 3)
 
 
+def shot_of_store(c, seed=3, resets=True):
+    """The records that the extension reads from the arrays of a circuit, or None."""
+    store = c.__dict__["operations"]
+    store._packed()
+    made = _backend._native().symbol_values_of_store(store, c.num_qudits, c.dimension, resets, _backend.native_isa(),
+                                                     seed, 0)
+    return made if made is None else np.frombuffer(made, dtype=_shot_dtype(c.dimension))
+
+
+@pytest.mark.skipif("native" not in BACKENDS, reason="needs the extension")
+@pytest.mark.parametrize("q", PRIMES)
+def test_one_shot_from_the_store_of_a_circuit(q):
+    """Circuits without a parameter, in rows of one operation and of many."""
+    rng = np.random.default_rng(q + 17)
+    for k in range(40):
+        n = int(rng.integers(2, 9))
+        c = Circuit(n, q)
+        for _ in range(int(rng.integers(0, 60))):
+            order, size = rng.permutation(n).tolist(), int(rng.integers(1, n // 2 + 1))
+            gate = str(rng.choice(ONE + TWO + ["M", "M_X", "RESET", "I"] * 2))
+            if gate in TWO:
+                c.add_gates(gate, order[:size], order[size:2 * size])
+            else:
+                c.add_gates(gate, order[:size])
+        for resets in (True, False):
+            want = SymbolRun(c, resets=resets).sample(1, k)[0]
+            got = shot_of_store(c, k, resets)
+            assert got.dtype == want.dtype and np.array_equal(got, want)
+        assert_same_shot(c, k, 70)
+
+
+@pytest.mark.skipif("native" not in BACKENDS, reason="needs the extension")
+def test_what_one_shot_does_not_read_from_the_store():
+    def circuit(*gates):
+        c = Circuit(3, 5)
+        for name, qudits, params in (("H", (0,), {}), ("M", (0,), {}), *gates):
+            c.add_gate(name, *qudits, **params)
+        return c
+
+    assert shot_of_store(circuit()) is not None
+    for gate in (("MUL", (1,), {"a": 2}), ("FEEDBACK", (1,), {"rec": -1, "pauli": "X"}), ("M", (3,), {}),
+                 ("N1", (0,), {"prob": 0.1})):
+        assert shot_of_store(circuit(gate)) is None
+    for gate, text in ((("M", (3,), {}), "acts on qudit 3"), (("N1", (0,), {"prob": 0.1}), "noiseless")):
+        with pytest.raises(ValueError, match=text):
+            one_shot(circuit(gate), 0)
+    assert_same_shot(circuit(("MUL", (0,), {"a": 2}), ("FEEDBACK", (1,), {"rec": -1, "pauli": "X"}), ("M", (1,), {})), 4)
+    # A loop that is still one, which the store itself writes out before any other code reads it.
+    c = circuit()
+    native, store = _backend._native(), c.__dict__["operations"]
+    store._packed()
+    native.store_open_loop(store, 3)
+    c.add_gate("M", 1)
+    native.store_close_loop(store)
+    assert native.symbol_values_of_store(store, 3, 5, True, _backend.native_isa(), 0, 0) is None
+
+
+MEMORY = """
+import resource, sys
+import numpy as np
+from sdim import Circuit
+from sdim._symbol_run import SymbolRun
+n, outcomes = 10000, 130
+c = Circuit(n, 5)
+for k in range(outcomes):
+    c.add_gate("H", 0)
+    c.add_gates("CNOT", [0] * (n - 1), list(range(1, n)))
+    c.add_gate("M", 1 + k)
+c.__dict__["operations"].block_arrays()
+before = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+SymbolRun(c)
+print((resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - before) * 1024 / (n * outcomes))
+"""
+
+
+@pytest.mark.skipif("native" not in BACKENDS, reason="needs the extension")
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the unit of ru_maxrss is that of Linux")
+def test_nearly_empty_columns_stay_small():
+    """Each outcome goes into every column and leaves a few entries there.  Flat columns take 400 MB here."""
+    done = subprocess.run([sys.executable, "-c", MEMORY], capture_output=True, text=True, check=True)
+    assert float(done.stdout) < 160         # bytes a gate
+
+
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_one_shot_refuses_what_a_run_refuses(backend):
     c = Circuit(2, 2)
@@ -577,6 +662,160 @@ def test_rounds_that_differ_in_a_phase_or_a_record_only(q):
             assert_same_shot(line, 1)
             if back == 1:
                 assert left_out(line) > 0
+
+
+@pytest.mark.skipif("native" not in BACKENDS, reason="needs the extension")
+@pytest.mark.parametrize("q", [2, 3, 5, 65537])
+@pytest.mark.parametrize("change", ["label", "record", "scalar"])
+def test_a_last_round_with_another_parameter_is_not_left_out(q, change):
+    """The rows have the same gates and qudits, and only the label, the record or the scalar differs."""
+    if q < 5 and change == "scalar":
+        pytest.skip("needs a third scalar")
+    c = Circuit(2, q)
+    c.add_gate("X", 0)
+    for r in range(12):
+        last = r == 11
+        c.add_gate("M", [0, 1])         # 1 and 0
+        if change == "scalar":
+            c.add_gate("MUL", 0, a=2 if last else 1)
+        elif change == "label":
+            c.add_gate("FEEDBACK", 1, rec=-2, pauli="X" if last else "Z")
+        else:
+            c.add_gate("FEEDBACK", 1, rec=-2 if last else -1, pauli="X")
+    c.add_gate("M", [0, 1])
+    assert left_out(c) > 0
+    assert_same_shot(c, 1)
+    assert one_shot(c, 1)[0][-2:].tolist() == {"label": [1, 1], "record": [1, 1], "scalar": [2, 0]}[change]
+
+
+@pytest.mark.skipif("native" not in BACKENDS, reason="needs the extension")
+@pytest.mark.parametrize("q", [2, 3, 5])
+def test_rounds_that_differ_in_the_columns_only(q):
+    """No outcome is random and no phase moves, but qudit 1 is entangled with qudit 0 except after every q rounds."""
+    for rounds in range(8, 14):
+        c = Circuit(3, q)
+        c.add_gate("H", 0)
+        for _ in range(rounds):
+            c.add_gate("CNOT", 0, 1)
+            c.add_gate("M", 2)
+        c.add_gate("M", [0, 1])
+        # The state is compared after one round and after two.
+        assert (left_out(c) > 0) == (q == 2)
+        for seed in range(8):
+            shot = one_shot(c, seed)[0]
+            assert shot[-1] == rounds * int(shot[-2]) % q
+            assert_same_shot(c, seed)
+
+
+@pytest.mark.skipif("native" not in BACKENDS, reason="needs the extension")
+@pytest.mark.parametrize("q", [3, 5, 7, 131, 65537, 2147483629])
+def test_rounds_whose_change_no_record_shows(q):
+    """Every round has the same records.  What it does to qudits 2 and 3 shows in the last measurements only."""
+    for rounds, (start, change, back, last, out) in itertools.product((8, 24), (
+            ([], [("X", 2)], [], [("M", 2)], "rounds"),
+            ([("H", 2)], [("Z", 2)], [], [("H_INV", 2), ("M", 2)], None),
+            ([("H", 2)], [("P", 2)], [("P_INV", 2)], [("H_INV", 2), ("M", 2)], 0),
+            ([("H", 3)], [("CNOT", 3, 2)], [("CNOT_INV", 3, 2)], [("H_INV", 3), ("M", 3)], 0))):
+        def circuit(count):
+            c = Circuit(4, q)
+            body = [("CNOT", 1, 0), ("M", 0), ("RESET", 0)]
+            for op in [("H", 1), *start, *(body + change) * count, *back * count, *last]:
+                c.add_gate(*op)
+            return c
+        shot = one_shot(circuit(rounds), 5, resets=False)[0]
+        assert len(set(shot[:rounds].tolist())) == 1
+        assert out is None or shot[-1] == (rounds % q if out == "rounds" else out)
+        assert_same_shot(circuit(rounds), 5)
+        assert left_out(circuit(rounds), resets=False) == 0
+
+
+@pytest.mark.skipif("native" not in BACKENDS, reason="needs the extension")
+@pytest.mark.parametrize("q", [3, 5, 7, 131, 65537, 2147483629])
+def test_rounds_with_other_columns_and_the_same_state(q):
+    """MUL keeps |+> and changes the columns of its qudit in every round."""
+    body = [("CNOT", 1, 0), ("M", 0), ("RESET", 0), ("MUL", 2)]
+    for rounds, left in ((9, 4), (25, 21)):         # a short stretch has to show two equal rounds first
+        c = Circuit(3, q)
+        for op in [("H", 1), ("H", 2)] + body * rounds + [("M", 0), ("M", 1), ("M", 2)]:
+            c.add_gate(*op, **({"a": 2} if op[0] == "MUL" else {}))
+        assert_same_shot(c, 5)
+        assert left_out(c, resets=False) == left * len(body)
+
+
+@pytest.mark.parametrize("q", (3, 5, 7))
+@pytest.mark.parametrize("rounds", (7, 25))
+def test_rounds_after_a_qudit_that_nobody_uses_again(q, rounds):
+    """Qudit 0 is entangled with qudit 2 and then left alone, and qudit 2 counts up without a record of it."""
+    circuit = Circuit(3, q)
+    circuit.add_gate("CNOT", 2, 0)
+    circuit.add_gate("H", 2)
+    circuit.add_gate("M", 2)
+    for _ in range(rounds):
+        circuit.add_gate("X", 2)
+        circuit.add_gate("M", 1)
+    circuit.add_gate("M", 2)
+    run = SymbolRun(circuit)
+    for seed in range(20):
+        shown = one_shot(circuit, seed)[0]
+        assert shown[-1] == (shown[0] + rounds) % q
+        assert np.array_equal(shown, run.sample(1, seed)[0])
+
+
+@pytest.mark.parametrize("q", (2, 3, 5))
+@pytest.mark.parametrize("rounds", (24, 25))
+def test_rounds_that_move_the_value_of_a_reset_that_no_record_shows(q, rounds):
+    """Qudit 1 has the value that the RESET of qudit 0 did not record, and each round swaps it with qudit 2."""
+    circuit = Circuit(4, q)
+    circuit.add_gate("H", 0)
+    circuit.add_gate("CNOT", 0, 1)
+    circuit.add_gate("RESET", 0)
+    for _ in range(rounds):
+        circuit.add_gate("SWAP", 1, 2)
+        circuit.add_gate("M", 3)
+    circuit.add_gate("M", [1, 2])
+    run = SymbolRun(circuit, resets=False)
+    shots = np.array([one_shot(circuit, seed, resets=False)[0] for seed in range(20)])
+    assert np.array_equal(shots, [run.sample(1, seed)[0] for seed in range(20)])
+    still, moved = (-1, -2) if rounds % 2 == 0 else (-2, -1)
+    assert not shots[:, still].any() and shots[:, moved].any()
+
+
+def dropping_circuit(q, rng):
+    """
+    Some qudits are used for the last time just before a kept one is measured.  Then come quiet rounds that move the
+    kept one, whose records are those of the last qudit, and a last measurement.
+    """
+    n = int(rng.integers(3, 8))
+    kept, *dropped = rng.permutation(n - 1).tolist()
+    c = Circuit(n, q)
+    for _ in range(int(rng.integers(0, 2 * n))):
+        a, b = rng.permutation(n - 1)[:2].tolist()
+        c.add_gate(str(rng.choice(ONE)), a)
+        c.add_gate(str(rng.choice(TWO)), a, b)
+    for a in dropped:
+        pair = (kept, a) if rng.random() < 0.5 else (a, kept)
+        c.add_gate(str(rng.choice(["CNOT", "CNOT_INV", "CZ"])), *pair)
+        if rng.random() < 0.4:
+            c.add_gate(str(rng.choice(["M_X", "M", "H"])), a)
+    c.add_gate(str(rng.choice(["H", "H", "P", "I"])), kept)
+    along_x = rng.random() < 0.3
+    c.add_gate("M_X" if along_x else "M", kept)
+    moves = [str(rng.choice(["X", "X_INV", "Z", "P"])) for _ in range(int(rng.integers(1, 3)))]
+    for _ in range(int(rng.choice([5, 8, 21, 24]))):
+        for gate in moves:
+            c.add_gate(gate, kept)
+        c.add_gate("M", n - 1)
+    c.add_gate("M_X" if along_x else "M", kept)
+    return c
+
+
+@pytest.mark.skipif("native" not in BACKENDS, reason="needs the extension")
+@pytest.mark.parametrize("q", [2, 3, 5, 7, 131, 65537])
+def test_rounds_after_random_qudits_drop_out(q):
+    rng = np.random.default_rng(q)
+    for k in range(150):
+        c = dropping_circuit(q, rng)
+        assert np.array_equal(one_shot(c, k), SymbolRun(c).sample(1, k))
 
 
 @pytest.mark.skipif("native" not in BACKENDS, reason="needs the extension")

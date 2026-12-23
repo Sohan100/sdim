@@ -138,9 +138,22 @@ With the counter based numbers, in another run on the same machine when everythi
 | 11 | 278 / 470 | 350 / 642 | 312 / 476 | 397 / 669 |
 | 21 | 1648 / 4918 | 1910 / 5510 | 1574 / 4930 | 1999 / 5589 |
 
-With the draws of 2.0, at q = 3 on the same circuits it takes 104, 300 and 4675 at d = 3, 5 and 11, medians of 5 calls. `sample_measurements(1, method="tableau")` takes 1774, 4639 and 62041 on this branch. The branch with the noisy shot in C++ isn't in it.
+With the draws of 2.0, at q = 3 on the same circuits (whose checks don't commute at odd q, so every round has random outcomes) it takes 104, 300 and 4675 at d = 3, 5 and 11, medians of 5 calls. `sample_measurements(1, method="tableau")` takes 1774, 4639 and 62041 on this branch. The branch with the noisy shot in C++ isn't in it.
 
 At q = 3 on qutrit surface codes without loops, the first detector shot takes 11, 23, 96, 152 and 813, and the noiseless one 21, 76, 368, 590 and 4260. `one_shot` on the store of today takes 61, 171, 757, 1315 and 9156.
+
+The kernel leaves out rounds that repeat (native/pauli-tiles.md), and takes them from the loops of the object. Errors never enter it, so it does this with noise too, and the errors go through the gates of every round. From the object to the records of one counter based shot with p = 0.001, on codes whose checks commute, in µs, AVX-512, medians of 4 to 10 runs. "Before" compares the columns only, which are not back at odd q.
+
+| q | | d = 5 | 9 | 11 | 21 | 21, 60 rounds | 21, 1,000 rounds |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 2 | before | 42 | 142 | 249 | 1,636 | 1,796 | |
+| 2 | now | 40 | 149 | 251 | 1,804 | 2,282 | 12,929 |
+| 3 | before | 57 | 259 | 451 | 3,684 | 9,406 | |
+| 3 | now | 57 | 208 | 351 | 2,040 | 2,385 | 14,979 |
+| 5 | before | 56 | 507 | 998 | 6,961 | 17,756 | |
+| 5 | now | 63 | 380 | 801 | 3,012 | 3,500 | 17,682 |
+
+Without a number the columns have d rounds. A round with a random outcome is never left out. An `M_X` and a RESET of the same ancilla make one in every round, `H_INV` and `M` don't.
 
 ## Order of work
 

@@ -42,23 +42,38 @@ This is so for every q but 3. A random outcome is then noted, and 60 of them go 
 them in one pass. `symbol_panel.cpp` does it at q = 2 with ten tables of 64 sums. `symbol_digit_panel.cpp`
 does it at q > 3. It adds products without reducing them for as long as the sums fit.
 
+A random outcome changes every column with an entry in its pivot row. The pivot can be any entry of the
+measured column, and the records don't depend on it. For a column with at most 8 entries the run takes the row
+that the fewest columns have, by a count that it keeps from pivot to pivot and that gates do not update. With
+the first entry instead, n parity checks in a chain change about n^2 / 2 columns.
+
 ### One shot
 
 `_symbol_run.one_shot` runs a circuit with a value for each symbol, so no record has terms. The values are
 those that shot s of `SymbolRun.sample` gives to the symbols, through `SymbolDraws` in `symbol_shots.cpp`. Both
-return the same bytes. A random outcome of a RESET without a record stays a symbol until a record shows it.
+return the same bytes. The kernel reads the gates in place from the flat arrays of the circuit. A circuit with
+MUL, FEEDBACK or an error goes through int64 arrays made in Python. A random outcome of a RESET without a record stays a symbol until a record shows it.
 
 Such a run leaves out repeated rounds. `repeated_rows.cpp` looks at the row where each layer of measurements
 begins, and guesses a period from layers with the same rows before them. After the first round the run saves
-all columns, phases and constants. It compares them after one round more and after two. If they are equal and
-no outcome in between was random, later rounds give the same records as those one or two rounds. The run copies
-the records of as many rounds as have the same operations, every one compared, and goes on behind them. A
-FEEDBACK may read older records, so those must be equal too. After two attempts that fail the run goes through
-the stretch as usual, and the second one waits for a round without a random outcome. At odd q the first attempt
-saves one column in 16 only, and all of them once those come back.
+the state, and compares it after one round more and after two. If it is the same and no outcome in between was
+random, later rounds give the same records as those one or two rounds. The run copies the records of as many
+rounds as have the same operations, every one compared, and goes on behind them. A FEEDBACK may read older
+records, so those must be equal too. After two attempts that fail the run goes through the stretch as usual,
+and the second one waits for a round without a random outcome.
 
-In a surface code at q = 2 the state is back after two rounds. At odd q it needs q rounds, or 2 q if H stands
-where H_INV should, so there nothing is left out.
+At q = 2 the comparison is of all columns, phases and constants. In a surface code they are back after two
+rounds.
+
+At odd q the columns of ancillas are not back for q rounds or more, though the state is. So the run compares
+stabilizers. It writes those of the first state as products of Weyl operators from the entries of the
+alphas, and checks that each product has alpha 0 in the later columns and the same value. This needs no
+phases of products, since W(v) goes to omega^l(v) W(M v) with a linear l at odd q. The products are the
+stabilizers only if the columns of all qudits are up to date. So the run also updates qudits that nothing
+uses again, until it has no comparison left to make. The comparison is skipped when a round has other
+records than the one before, and with fewer than 20 rounds the state is saved only after two equal rounds.
+An attempt that fails then costs about 3 %. An ancilla that is measured and not reset counts up from round
+to round, so its state is back after q rounds only, and nothing is left out.
 
 ## Tableaus from stabilizers
 
@@ -78,7 +93,10 @@ the kernel copies it.
 | forms of the records | the numba kernel | `test_symbol_run.py::test_native_and_numba_agree` |
 | flat columns and panels | the numba kernel, on each instruction set | `test_symbol_run.py::test_flat_columns_on_every_instruction_set`, `test_flat_columns_of_digits_on_every_instruction_set` |
 | entries of the columns after a panel | the numba kernel, with fixed records after the inverse gates | `test_symbol_run.py::test_records_after_the_way_back_on_every_instruction_set` |
+| one shot from the arrays of a circuit | the first shot of many | `test_symbol_run.py::test_one_shot_from_the_store_of_a_circuit` |
+| nearly empty columns | a limit of bytes a gate | `test_symbol_run.py::test_nearly_empty_columns_stay_small` |
 | forms of the records | the law of the records from a state vector, q = 2, 3, 5 | `test_symbol_run.py::test_forms_are_the_law_of_the_records` |
 | one shot | the same shot from the forms, all q | `test_symbol_run.py::test_one_shot_is_the_first_of_many`, `test_one_shot_of_wide_circuits` |
 | repeated rounds | the same, with rounds that differ in one gate, target, phase or record | `test_symbol_run.py::test_repeated_rounds_are_left_out` and the tests after it |
+| repeated rounds after qudits drop out | the first shot of many | `test_symbol_run.py::test_rounds_after_random_qudits_drop_out` |
 | tableaus from stabilizers | the Python elimination, and Stim at q = 2 | `test_clifford_tableau.py::test_kernels_give_what_numpy_gives`, `test_the_same_states_as_stim` |

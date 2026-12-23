@@ -26,19 +26,30 @@ U64 mix(U64 h, U64 x) {
     return h ^ (h >> 32);
 }
 
+// Whether two parts of the operands are equal.
+bool same_operands(const Operands& of, I64 a, I64 b, I64 size) {
+    constexpr I64 kBlock = 64;
+    for (I64 k = 0; k < size;) {
+        I64 other = 0;
+        for (const I64 end = std::min(size, k + kBlock); k < end; ++k) other |= of.at(a + k) ^ of.at(b + k);
+        if (other) return false;
+    }
+    return true;
+}
+
 }  // namespace
 
 U64 RepeatedRows::key(I64 place) const {
     U64 key = 0;
     for (I64 k = std::max<I64>(0, place - kWindow + 1); k <= place; ++k) {
-        const I64 r = row(k), g = a_.gates[r], begin = start(r), end = a_.ends[r];
+        const I64 r = row(k), g = a_.list.gate(r), begin = start(r), end = a_.list.end(r);
         key = mix(key, static_cast<U64>(g) << 32 ^ static_cast<U64>(end - begin));
         if (runs_) {
             key = mix(key, static_cast<U64>(runs_[r].at[0]) << 32 ^ static_cast<U64>(has_target(g) ? runs_[r].at[1] : 0));
             continue;
         }
-        if (end > begin) key = mix(key, static_cast<U64>(a_.qudits[begin]));
-        if (end > begin && has_target(g)) key = mix(key, static_cast<U64>(a_.targets[begin]));
+        if (end > begin) key = mix(key, static_cast<U64>(a_.qudits.at(begin)));
+        if (end > begin && has_target(g)) key = mix(key, static_cast<U64>(a_.targets.at(begin)));
     }
     return key;
 }
@@ -46,13 +57,13 @@ U64 RepeatedRows::key(I64 place) const {
 RepeatedRows::RepeatedRows(const RowArrays& arrays) : a_(arrays) { find(); }
 
 RepeatedRows::RepeatedRows(const CoreRuns& runs, const I64* ends)
-    : a_{ends, nullptr, nullptr, nullptr, nullptr, nullptr, static_cast<I64>(runs.runs.size())}, runs_(runs.runs.data()) {
+    : a_{RowList(ends, nullptr), {}, {}, nullptr, nullptr, static_cast<I64>(runs.runs.size())}, runs_(runs.runs.data()) {
     for (const CoreRuns::Rounds& r : runs.rounds)
         if (r.end - r.first >= kRounds * r.size) stretches_.push_back({r.first, r.size, r.end});
     if (!runs.rounds.empty() || a_.rows == 0) return;
     gates_.reserve(runs.runs.size());
     for (const CoreRun& run : runs.runs) gates_.push_back(run.gate == kMeasureReset ? kCoreReset : run.gate);
-    a_.gates = gates_.data();
+    a_.list = RowList(ends, gates_.data());
     find();
 }
 
@@ -67,14 +78,14 @@ void RepeatedRows::find() {
         const I64 end = std::min(a_.rows, begin + kBlock);
         U64 here = 0;
         for (I64 r = begin; r < end; ++r) {
-            here |= U64{1} << (a_.gates[r] & 63);
-            large |= a_.gates[r];
+            here |= U64{1} << (a_.list.gate(r) & 63);
+            large |= a_.list.gate(r);
         }
         gates |= here;
         if (!(here & kMeasures)) before = false;
         if (!(here & kMeasures) || (before && !(here & ~kMeasures))) continue;
         for (I64 r = begin; r < end; ++r) {
-            const bool now = measures(a_.gates[r]);
+            const bool now = measures(a_.list.gate(r));
             if (now && !before) layer.push_back({r, 0});
             before = now;
         }
@@ -91,7 +102,7 @@ void RepeatedRows::find() {
         layer.clear();
         before = false;
         for (I64 r = 0; r < a_.rows; ++r) {
-            const I64 g = a_.gates[r];
+            const I64 g = a_.list.gate(r);
             if (!known(g)) continue;
             if (measures(g) && !before) layer.push_back({static_cast<I64>(rows_.size()), 0});
             before = measures(g);
@@ -103,9 +114,9 @@ void RepeatedRows::find() {
     if (feedback) {
         I64 measured = 0;
         for (I64 i = 0; i < places; ++i) {
-            const I64 r = row(i), g = a_.gates[r];
+            const I64 r = row(i), g = a_.list.gate(r);
             measured_.push_back(measured);
-            if (g == 14 || g == 15) measured += a_.ends[r] - start(r);
+            if (g == 14 || g == 15) measured += a_.list.end(r) - start(r);
         }
     }
 
@@ -154,19 +165,18 @@ bool RepeatedRows::equal(I64 i, I64 j) const {
         const auto words = static_cast<std::size_t>(has_target(a.gate) ? 2 * a.count : a.count);
         return a.at == b.at || std::memcmp(a.at, b.at, words * sizeof *a.at) == 0;
     }
-    const I64 a = row(i), b = row(j), from_a = start(a), from_b = start(b), size = a_.ends[a] - from_a;
-    const I64 g = a_.gates[a];
-    if (g != a_.gates[b] || size != a_.ends[b] - from_b) return false;
+    const I64 a = row(i), b = row(j), from_a = start(a), from_b = start(b), size = a_.list.end(a) - from_a;
+    const I64 g = a_.list.gate(a);
+    if (g != a_.list.gate(b) || size != a_.list.end(b) - from_b) return false;
     if (size <= 0) return true;
-    const std::size_t bytes = static_cast<std::size_t>(size) * sizeof(I64);
-    if (std::memcmp(a_.qudits + from_a, a_.qudits + from_b, bytes) != 0) return false;
-    if (has_target(g)) return std::memcmp(a_.targets + from_a, a_.targets + from_b, bytes) == 0;
+    if (!same_operands(a_.qudits, from_a, from_b, size)) return false;
+    if (has_target(g)) return same_operands(a_.targets, from_a, from_b, size);
     if (g == 22 || g == 33)
         if (a_.first[a] != a_.first[b] || a_.second[a] != a_.second[b]) return false;
     if (g == 33) {
         const I64 moved = measured_[static_cast<std::size_t>(i)] - measured_[static_cast<std::size_t>(j)];
         for (I64 k = 0; k < size; ++k)
-            if (a_.targets[from_a + k] - a_.targets[from_b + k] != moved) return false;
+            if (a_.targets.at(from_a + k) - a_.targets.at(from_b + k) != moved) return false;
     }
     return true;
 }
@@ -179,13 +189,13 @@ bool RepeatedRows::all_equal(I64 from, I64 to, I64 shift) const {
     const auto alike = [](const I64* x, const I64* y, I64 size) {
         return std::memcmp(x, y, static_cast<std::size_t>(size) * sizeof(I64)) == 0;
     };
-    if (!alike(a_.gates + a, a_.gates + b, count)) return false;
     if (scalars_ && !(alike(a_.first + a, a_.first + b, count) && alike(a_.second + a, a_.second + b, count)))
         return false;
-    const I64 i = start(a), j = start(b), size = a_.ends[a + count - 1] - i;
+    const I64 i = start(a), j = start(b), size = a_.list.end(a + count - 1) - i;
     I64 other = 0;
-    for (I64 k = 0; k < count; ++k) other |= (a_.ends[a + k] - a_.ends[b + k]) ^ (i - j);
-    return other == 0 && alike(a_.qudits + i, a_.qudits + j, size) && alike(a_.targets + i, a_.targets + j, size);
+    for (I64 k = 0; k < count; ++k)
+        other |= ((a_.list.end(a + k) - a_.list.end(b + k)) ^ (i - j)) | (a_.list.gate(a + k) ^ a_.list.gate(b + k));
+    return other == 0 && same_operands(a_.qudits, i, j, size) && same_operands(a_.targets, i, j, size);
 }
 
 I64 RepeatedRows::same(I64 from, I64 to, I64 shift) const {
@@ -200,9 +210,9 @@ I64 RepeatedRows::lookback(I64 from, I64 to) const {
     if (measured_.empty()) return most;
     for (I64 i = from; i < to; ++i) {
         const I64 r = row(i);
-        if (a_.gates[r] != 33) continue;
-        for (I64 k = start(r); k < a_.ends[r]; ++k)
-            most = std::max(most, measured_[static_cast<std::size_t>(i)] - a_.targets[k]);
+        if (a_.list.gate(r) != 33) continue;
+        for (I64 k = start(r); k < a_.list.end(r); ++k)
+            most = std::max(most, measured_[static_cast<std::size_t>(i)] - a_.targets.at(k));
     }
     return most;
 }
