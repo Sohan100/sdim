@@ -221,7 +221,7 @@ from ._random import unread_draws
 from . import _magic_qubit
 from ._magic_gates import DECOMPOSITIONS, decompose
 from .gatedata import signed_t_weight, t_phase_order
-from .circuit import Circuit, CircuitInstruction
+from .circuit import Circuit, CircuitInstruction, operations_of
 from .dem import (_CODE_TABLE, _LINE_BATCH, _M, _M_X, _MUL, _N1, _N2, _NO_TABLES, _PROBE_COUNT, _PROBE_KIND_FLAT,
                   _PROBE_QUDIT_FLAT, _RESET, _SAMPLE_CHUNK,
                   _SURROGATE_PAIR, _TWO_QUDIT_FRAME_GATES, DetectorErrorModel, ErrorMechanism, GeneratorLineModel, PauliTable,
@@ -640,7 +640,8 @@ def _parse_store(circuit: Circuit, d: int, n_qudits: int):
 
 def _store_arguments(circuit: Circuit, d: int, n_qudits: int):
     """The arguments of magic_store for a circuit, or None if it does not hold its gates in flat arrays."""
-    operations = getattr(circuit, "__dict__", {}).get("operations")
+    # The list, not the store, when another circuit has handed out instructions that this one shares.
+    operations = operations_of(circuit) if isinstance(circuit, Circuit) else None
     if not is_store(operations) or type(circuit.dimension) is not int or type(n_qudits) is not int:
         return None
     if not 0 < n_qudits < 2 ** 31:
@@ -3630,7 +3631,7 @@ def _native_model(circuit: Circuit, compress: bool, merge: bool) -> tuple:
             is then the `_Sweep._parse` of the circuit, or None, and `clash` says that two of its T gates do not
             commute as written, so that `_analyze` can start with `merge=True`.
     """
-    if not isinstance(circuit, Circuit) or not is_store(circuit.__dict__.get("operations")):
+    if not isinstance(circuit, Circuit) or not is_store(operations_of(circuit)):
         return None, None, False
     d, n_qudits = getattr(circuit, "dimension", None), getattr(circuit, "num_qudits", None)
     if type(d) is not int:

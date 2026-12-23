@@ -8,7 +8,7 @@ passes 2**31 from q = 46341 on). sdim draws its random Pauli exponents through `
 which always asks for int64.
 """
 
-import os
+import os as _os
 
 import numpy as np
 
@@ -34,8 +34,8 @@ def _after_fork_in_child():
     _unread = None
 
 
-if hasattr(os, "register_at_fork"):
-    os.register_at_fork(after_in_child=_after_fork_in_child)
+if hasattr(_os, "register_at_fork"):
+    _os.register_at_fork(after_in_child=_after_fork_in_child)
 
 
 def randint(low, high, size=None, rng=None):

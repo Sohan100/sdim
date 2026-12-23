@@ -6,7 +6,7 @@
 // that can do either.
 #pragma once
 
-#include <Python.h>
+#include <nanobind/nanobind.h>
 
 #include <cstdint>
 #include <vector>
@@ -28,19 +28,28 @@ static_assert(sizeof(StoreRow) == 32 && alignof(StoreRow) == 8, "sdim.circuit._R
 constexpr std::int32_t kLoopGate = -1, kNoGate = -2;
 constexpr std::int64_t kNoParams = -1;
 constexpr std::int32_t kHasQudits = 1, kHasTargets = 2, kOddRow = 4, kRecordTerms = 16,
-                       kOwnValues = 32;    // 8 is reserved
+                       kSharedRounds = 8, kOwnValues = 32;
 constexpr std::int64_t kMaxRows = 2147483647;      // a body's size is an int32
 
 // The offsets of the store's slots, set by circuit_append_configure.
 struct StoreSlots {
     Py_ssize_t rows = -1, qudits = -1, targets = -1, heads = -1, params = -1, odd = -1, pending = -1, terms = -1,
                term_ends = -1, folded = -1,
-               open_loops = -1, item_size = -1, closed = -1, readers = -1;
+               open_loops = -1, item_size = -1, closed = -1, readers = -1, nodes = -1, starts = -1, covered = -1,
+               short_form = -1, cache = -1, derived = -1, checked = -1, exposed = -1, lock = -1, made = -1, taken = -1,
+               bare = -1, known_heads = -1, leaves = -1, joined = -1, head_table = -1;
 };
 extern StoreSlots store_slots;
+extern PyObject* store_class;       // the type _OperationStore, once it is configured
 
 // Sets store_slots from the type _OperationStore. False with a TypeError when a slot is missing.
 bool configure_store(PyObject* type);
+
+// The offset of a slot of a Python class, or -1 where it has none of that name.
+Py_ssize_t slot_offset(PyObject* type, const char* name);
+
+// Raises a TypeError for anything that is not a store.
+void check_store(nanobind::handle store);
 
 inline PyObject*& store_slot(PyObject* store, Py_ssize_t offset) {
     return *reinterpret_cast<PyObject**>(reinterpret_cast<char*>(store) + offset);
@@ -142,9 +151,11 @@ public:
                    std::int64_t n, std::int64_t q, std::int64_t records_before);
 
     // count rows of terms_row, one after another and with the same head, gate and records_before: row i
-    // sums, with coefficient 1, the lookbacks records[ends[i - 1]] to records[ends[i] - 1].
+    // sums the lookbacks records[ends[i - 1]] to records[ends[i] - 1], with the coefficients at the same
+    // places of coefs, or 1 where coefs is null.
     bool terms_rows(std::int64_t head, std::int32_t gate, const std::int64_t* records, const std::int64_t* ends,
-                    std::int64_t count, std::int64_t q, std::int64_t records_before);
+                    std::int64_t count, std::int64_t q, std::int64_t records_before,
+                    const std::int64_t* coefs = nullptr);
 
     // A row with one record as a parameter, the None in the head's fixed: FEEDBACK or DECISION, with the
     // operands of row. The params give the lookback, as sdim.stim_io does.

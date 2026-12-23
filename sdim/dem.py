@@ -372,7 +372,7 @@ import itertools
 import math
 import opcode
 import operator
-import os
+import os as _os
 import re
 import threading
 import types
@@ -381,7 +381,7 @@ import weakref
 from typing import NamedTuple
 
 import numpy as np
-import numpy.random  # loaded here so that a first sample does not pay for it
+import numpy.random as _numpy_random  # noqa: F401  (loaded here so that a first sample does not pay for it)
 
 from . import _tls  # noqa: F401  (right after NumPy loads; see sdim/_tls.py)
 from ._dem_primality import (
@@ -392,7 +392,7 @@ from ._dem_primality import (
     _MILLER_RABIN_EXACT,
 )
 from ._gc import _gc_paused
-from ._model_store import ModelStore
+from ._model_store import ModelStore as _ModelStore
 from ._geometric import _skip_unit, log_keep as _log_keep
 from .dem_fast import _table_row
 from . import _backend
@@ -440,10 +440,10 @@ _BACKWARD = True
 
 # Whether the samplers draw with the chain walk of `sdim.dem_chain`: another random stream of the
 # same law. Off unless SDIM_DEM_CHAIN is 1 when this module loads.
-_CHAIN_STREAM = os.environ.get("SDIM_DEM_CHAIN", "") == "1"
+_CHAIN_STREAM = _os.environ.get("SDIM_DEM_CHAIN", "") == "1"
 # Whether the DEM samplers draw noise events (`sdim._dem_event_sampler`), another random stream for the same
 # law. Off unless SDIM_DEM_EVENTS is 1 when this module loads. The chain walk goes first.
-_EVENT_STREAM = os.environ.get("SDIM_DEM_EVENTS", "") == "1"
+_EVENT_STREAM = _os.environ.get("SDIM_DEM_EVENTS", "") == "1"
 
 
 def _sample_threads(blocks: int, shots: int, cost: float) -> int:
@@ -1087,7 +1087,7 @@ def _read_dem_native(cls, text: str, check_dimension_prime: bool):
     det_labels, obs_labels = {}, {}
     for detector, index, label in labels:
         (det_labels if detector else obs_labels)[index] = label if verbatim or not label else _read_label(label)
-    dem.mechanisms = ModelStore.read(*mechanisms) if type(mechanisms) is tuple else mechanisms
+    dem.mechanisms = _ModelStore.read(*mechanisms) if type(mechanisms) is tuple else mechanisms
     dem.detector_labels = [det_labels.get(i, "") for i in range(num_detectors)]
     dem.observable_labels = [obs_labels.get(i, "") for i in range(num_observables)]
     return dem
@@ -1250,7 +1250,7 @@ class DetectorErrorModel:
                 dem.dimension = _plain_int(d)
                 if type(compiled) is tuple:
                     nd, no, det, obs, columns = compiled
-                    dem.mechanisms = ModelStore.built(*columns)
+                    dem.mechanisms = _ModelStore.built(*columns)
                     dem.num_detectors, dem.num_observables = nd, no
                     dem.detector_labels = _padded_labels(det, nd)
                     dem.observable_labels = _padded_labels(obs, no)
@@ -1305,7 +1305,7 @@ class DetectorErrorModel:
         """
         d = _plain_int(self.dimension)
         held = _held_mechanisms(self)
-        if type(held) is ModelStore:
+        if type(held) is _ModelStore:
             store = held.merged(d)
             if store is not None:
                 self.mechanisms = store
@@ -1422,7 +1422,7 @@ class DetectorErrorModel:
         out = DetectorErrorModel(d, self.num_detectors, self.num_observables, [],
                                  list(self.detector_labels), list(self.observable_labels),
                                  approximate=bool(self.approximate) or has_tables)
-        if type(mechs) is ModelStore:
+        if type(mechs) is _ModelStore:
             store = _line_store(mechs, pls, d)
             if store is not None:
                 out.mechanisms = store
@@ -1464,7 +1464,7 @@ class DetectorErrorModel:
             raise ValueError(f"to_lines needs a prime dimension, not {d}: the split into independent line "
                              "mechanisms only holds when Z_d is a field")
         held = _held_mechanisms(self)
-        if type(held) is ModelStore:
+        if type(held) is _ModelStore:
             pls = _store_line_probabilities(held, d, max_lines_per_mechanism)
             if pls is not None:
                 return d, False, held, pls
@@ -1628,7 +1628,7 @@ class DetectorErrorModel:
                 fails `PauliTable.check`.
         """
         held = _held_mechanisms(self)
-        has_tables = type(held) is not ModelStore and _any_table(held)
+        has_tables = type(held) is not _ModelStore and _any_table(held)
         if has_tables and not approximate:
             self._refuse_tables("to_generator_lines", "A general Pauli channel is not a subgroup, so it has no "
                                 "basis of lines. Pass approximate=True for first-order lines, at most one per row "
@@ -1642,7 +1642,7 @@ class DetectorErrorModel:
         nd = _plain_int(self.num_detectors)
         arrays = None if has_tables else _generator_line_arrays(
             held, d, nd, nd + _plain_int(self.num_observables))
-        if arrays is not None and type(held) is ModelStore:
+        if arrays is not None and type(held) is _ModelStore:
             line_mech, lptr, ltgt, lval, replaced = arrays
             model = GeneratorLineModel(d, self.num_detectors, self.num_observables, [],
                                        list(self.detector_labels), list(self.observable_labels),
@@ -1650,7 +1650,7 @@ class DetectorErrorModel:
                                        line_mechanism=line_mech.tolist())
             each = np.arange(len(line_mech) + 1, dtype=np.int64)
             # Copies, since the kernel's arrays have room for more.
-            model.mechanisms = ModelStore(held.probability[line_mech], each, lptr.copy(), ltgt.copy(), lval.copy(),
+            model.mechanisms = _ModelStore(held.probability[line_mech], each, lptr.copy(), ltgt.copy(), lval.copy(),
                                           held.sources.picked(each, line_mech.copy()))
             return model
         if arrays is not None:
@@ -1697,7 +1697,7 @@ class DetectorErrorModel:
         d = int(self.dimension)
         n_targets = int(self.num_detectors) + int(self.num_observables)
         mechs = _held_mechanisms(self)
-        if type(mechs) is ModelStore:
+        if type(mechs) is _ModelStore:
             return self._checked_flat(mechs.probability.copy(), *mechs.flat(), d, n_targets)
         mech_prob = np.array([m.probability for m in mechs], dtype=np.float64)
         flat = _flat_generators(mechs)
@@ -1768,7 +1768,7 @@ class DetectorErrorModel:
             ValueError: As `_tables`, or if a table has 2**32 rows or more.
         """
         mechs = _held_mechanisms(self)
-        if type(mechs) is ModelStore or not _any_table(mechs):
+        if type(mechs) is _ModelStore or not _any_table(mechs):
             return None
         tabled = [i for i, m in enumerate(mechs) if m.table is not None]
         self._tables()
@@ -2276,7 +2276,7 @@ class DetectorErrorModel:
         if native is None or type(nd) is not int or not 0 <= nd < 2 ** 63:
             return None
         held = _held_mechanisms(self)
-        if type(held) is ModelStore:
+        if type(held) is _ModelStore:
             text = held.text(nd)
             return None if text is None else ([], {}, text)
         try:
@@ -2313,7 +2313,7 @@ class DetectorErrorModel:
             "# Labels are JSON string literals.",
         ]
         held = _held_mechanisms(self)
-        if type(held) is not ModelStore and any(m.table is not None for m in held):
+        if type(held) is not _ModelStore and any(m.table is not None for m in held):
             header += [
                 "# TABLE Tk n p:c_1,...,c_n ... : the disjoint alternatives of a general Pauli channel.",
                 "# ERROR[Tk] g_1 | ... | g_n : with probability p of a row, add sum_j c_j g_j; a generator",
@@ -2492,7 +2492,7 @@ def _get_mechanisms(self) -> list:
         mechanisms = fields["mechanisms"]
     except KeyError:
         raise AttributeError(f"'{type(self).__name__}' object has no attribute 'mechanisms'") from None
-    if type(mechanisms) is ModelStore:
+    if type(mechanisms) is _ModelStore:
         mechanisms = mechanisms.materialize(fields, ErrorMechanism)
     return mechanisms
 
@@ -2519,13 +2519,13 @@ DetectorErrorModel.mechanisms = property(_get_mechanisms, _set_mechanisms, _del_
 def _held_mechanisms(dem):
     """The mechanisms of a model as it holds them, a ModelStore or a list: for their number, or to read the store."""
     held = getattr(dem, "__dict__", {}).get("mechanisms")
-    return held if type(held) is ModelStore else dem.mechanisms
+    return held if type(held) is _ModelStore else dem.mechanisms
 
 
 def _model_input(dem):
     """What sdim._native's sampler set-up reads of a model: its list, or a ModelStore's columns (None without any)."""
     held = dem.__dict__.get("mechanisms")
-    if type(held) is ModelStore:
+    if type(held) is _ModelStore:
         return held.columns() if len(held.probability) else None
     held = dem.mechanisms
     return held if type(held) is list else None
@@ -6080,7 +6080,7 @@ def _unpack_line_batches(batches, mechs, pls):
     return lines
 
 
-def _line_store(held: ModelStore, pls: np.ndarray, d: int) -> ModelStore | None:
+def _line_store(held: _ModelStore, pls: np.ndarray, d: int) -> _ModelStore | None:
     """
     The mechanisms of `DetectorErrorModel.to_lines` for a model that holds a ModelStore, as a store.
 
@@ -6104,7 +6104,7 @@ def _line_store(held: ModelStore, pls: np.ndarray, d: int) -> ModelStore | None:
     pick = line_mech[np.argsort(group, kind="stable")]
     # Lines of the same mechanisms share a source where `_unpack_line_batches` makes them.
     share = _LINE_BATCH if len(group) > _LINE_BATCH else 0
-    return ModelStore(probability, np.arange(len(first) + 1, dtype=np.int64), offset, ltgt[take], lval[take],
+    return _ModelStore(probability, np.arange(len(first) + 1, dtype=np.int64), offset, ltgt[take], lval[take],
                       held.sources.picked(pick_first, pick, share))
 
 
@@ -6291,7 +6291,7 @@ def _subgroup_line_probabilities(mechanisms, d: int, max_lines_per_mechanism: in
             for p, k in zip(probs, ranks)]
 
 
-def _store_line_probabilities(held: ModelStore, d: int, max_lines_per_mechanism: int) -> np.ndarray | None:
+def _store_line_probabilities(held: _ModelStore, d: int, max_lines_per_mechanism: int) -> np.ndarray | None:
     """`_subgroup_line_probabilities` of a ModelStore as an array, each distinct probability and rank worked out once."""
     probs, ranks = held.probability, np.diff(held.first)
     if not len(probs):
@@ -6803,7 +6803,7 @@ class _Compiled:
                                      self.pi[i], responses[start[i]:start[i + 1]], self.source(i), self.tables[i]))
         return out
 
-    def mechanisms(self, merge: bool, store: bool = False) -> list | ModelStore:
+    def mechanisms(self, merge: bool, store: bool = False) -> list | _ModelStore:
         """
         The mechanisms of `DetectorErrorModel.from_circuit`, with `store` as a ModelStore where
         sdim._native can make one.
@@ -6836,7 +6836,7 @@ class _Compiled:
                                             self.codes, self.channels, self.ir_index, self.q0, self.q1,
                                             self.prob, pi, start, self.ptr, self.tgt, self.val, store)
                 if out is not None:
-                    return ModelStore.built(*out) if store else out
+                    return _ModelStore.built(*out) if store else out
         if has_table is None:
             has_table = _CODE_TABLE[np.array(self.codes, dtype=np.int64)]
         nonempty = np.diff(self.ptr) > 0
@@ -10639,7 +10639,7 @@ def _flat_generators(mechs: list) -> tuple | None:
     lists of the model, a few passes over its entries in all, or in one pass in sdim._native when
     the generators are lists of plain dicts.
     """
-    if type(mechs) is ModelStore:
+    if type(mechs) is _ModelStore:
         return mechs.flat()
     if type(mechs) is list:
         from ._backend import _native
@@ -10994,7 +10994,7 @@ def _generator_line_arrays(mechs: list, d: int, nd: int, n_targets: int):
     mechanism above `_DENSE_MECHANISM_LIMIT`. In those cases `_generator_lines` gives the result,
     or the error, that it always gave. q must be prime.
     """
-    if d > _MAX_SAMPLE_DIMENSION or (type(mechs) is not ModelStore and _any_table(mechs)):
+    if d > _MAX_SAMPLE_DIMENSION or (type(mechs) is not _ModelStore and _any_table(mechs)):
         return None
     flat = _flat_generators(mechs)
     if flat is None:

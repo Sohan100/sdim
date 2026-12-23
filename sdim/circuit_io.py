@@ -588,7 +588,7 @@ def _write_native(circuit: Circuit, pauli_texts: dict):
     store = circuit.__dict__.get("operations")
     native = _backend._native()
     if (type(store) is not _OperationStore or native is None or not hasattr(native, "write_chp")
-            or store.pending or store.odd):
+            or store.pending or store.odd or store.exposed()):
         return None
 
     def suffix(row):

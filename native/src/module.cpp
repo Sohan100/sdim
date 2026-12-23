@@ -1078,6 +1078,10 @@ NB_MODULE(_native, m) {
     sdim_native::bind_first_call(m);
     sdim_native::bind_circuit_append(m);
     sdim_native::bind_circuit_store(m);
+    sdim_native::bind_circuit_loops(m);
+    sdim_native::bind_state_echelon(m);
+    sdim_native::bind_store_detectors(m);
+    sdim_native::bind_loop_prep(m);
     sdim_native::bind_dem_fused(m);
     sdim_native::bind_dem_sampler(m);
     sdim_native::bind_frame_fused(m);

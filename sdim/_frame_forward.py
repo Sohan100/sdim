@@ -27,7 +27,7 @@ from . import _poisson_plan as events
 from ._poisson_rates import RATE_BITS, neg_log_ratio, subgroup_rate
 from ._poisson_tables import choice_table, count_table
 from ._sampling import _check_bit_packed, _sample_dtype
-from .circuit import _OperationStore
+from .circuit import _OperationStore, operations_of
 from .tableau.tableau_prime import PendingIdentity
 
 _N2 = 18
@@ -494,7 +494,7 @@ def plan_of(circuits: list, n: int, q: int, use_native: bool = True, records: bo
         made = None
         if native is not None and len(circuits) == 1:
             # The store itself: compile_operations would first make a dict for each call.
-            store = circuits[0].__dict__.get("operations")
+            store = operations_of(circuits[0])
             if type(store) is _OperationStore and not store.closed:
                 made = native(n, q)
                 with store:
@@ -555,7 +555,7 @@ def _store_fields(circuit):
     `_fields` of a circuit whose operations are still a store, and the params of operation i as a function of i. The store
     stays as it is. None for a circuit that has a list, or indices outside int64.
     """
-    store = circuit.__dict__.get("operations")
+    store = operations_of(circuit)
     if type(store) is not _OperationStore or store.closed:
         return None
     arrays = store.block_arrays()
@@ -843,14 +843,15 @@ def few_detectors(program, shots: int, dtype, bit_packed: bool):
     dtype = _sample_dtype(dtype, q)
     if bit_packed:
         _check_bit_packed(q)
-    store = circuit.__dict__.get("operations")
+    store = operations_of(circuit)
     kept = state.get("_forward_plan")
     plan = found = None
     if type(store) is _OperationStore and not store.closed:
         # The key of _kept_plan. Calls go from the pending ones to the rows, so in this order none is missed.
         pending = len(store.pending)
         if kept is not None and kept[0][0] is store:
-            plan = kept[1] if kept[0] == (store, len(store.rows), pending, n, q, False) else None
+            # A round more of a loop leaves the number of rows as it was, but then the store is folded again.
+            plan = kept[1] if not store.folded and kept[0] == (store, len(store.rows), pending, n, q, False) else None
         if plan is None and shots < _TABLE_SHOTS[q > 2] and q < 1 << 31 and (kept is None or kept[0][0] != "copy"):
             if pending or store.folded:
                 with store:
@@ -932,7 +933,7 @@ def _snapshot(circuits: list):
 
 def _kept_plan(program, circuits: list, n: int, q: int, records: bool, found: int | None = None) -> ForwardPlan | None:
     """`plan_of` for a call, or the plan of the call before it if nothing can have changed since. See plan_of for `found`."""
-    store = circuits[0].__dict__.get("operations") if len(circuits) == 1 else None
+    store = operations_of(circuits[0]) if len(circuits) == 1 else None
     kept = program.__dict__.get("_forward_plan")
     # Other circuits than open stores with fixed parameters are compared with a copy of what the plan was made from. The copy takes
     # about as long as the plan, so the first call leaves only a note that there was one.
@@ -942,7 +943,7 @@ def _kept_plan(program, circuits: list, n: int, q: int, records: bool, found: in
     if type(store) is _OperationStore and not store.closed and not noted:
         # Rows are only added to an open store. A table or an array can be changed by its owner.
         key = store, len(store.rows), len(store.pending), n, q, records
-        if kept is not None and kept[0][0] is store and kept[0][1:] == key[1:]:
+        if kept is not None and kept[0][0] is store and not store.folded and kept[0][1:] == key[1:]:
             return kept[1]
         plan = plan_of(circuits, n, q, records=records, found=found)
         if plan is not None and not plan.has_tables and not store.closed:

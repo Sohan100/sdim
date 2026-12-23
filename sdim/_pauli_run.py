@@ -29,6 +29,7 @@ import functools
 import numpy as np
 
 from . import _backend
+from .circuit import operations_of
 from ._lazy_jit import _kernel
 from ._primes import isprime
 
@@ -310,7 +311,7 @@ def _run_qudits(words, count, scalars, state, q, inverse):
 
 def _operations(circuit):
     """(ends, gate ids, qudits, targets) as int64 arrays, one end and id per row, and row -> params."""
-    operations = circuit.__dict__.get("operations")
+    operations = operations_of(circuit)
     if _backend.is_store(operations):
         arrays = operations.block_arrays()
         if arrays is not None:
