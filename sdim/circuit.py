@@ -879,16 +879,16 @@ class _OperationStore:
             nodes, leaves, covered = (), {}, self.covered
         if fields is None:
             fields = {"num_qudits": 0}
+        cut, past, rows_past = self._cutter(), slice(held, None), slice(32 * count, None)
         try:
-            # The rows last of what can fail.
-            if self.version == seen: self.nodes += nodes; self.starts += starts; self.leaves |= leaves; self.joined |= tail.joined; self.odd |= odd; self.rows += more; self.qudits, self.targets, self.terms, self.term_ends, self._head_table = tail.qudits, tail.targets, tail.terms, tail.term_ends, tail._head_table; self.folded, self.covered, self.pending, self.open_loops = folded, covered, pending, loops; self._cache, self._bare, self._derived, self._checked, self.layout, self.version = cache, bare, derived, checked, layout, after; fields["num_qudits"] = wide; return True      # noqa: E701, E702
+            # The rows first: when something views them, nothing has changed yet.
+            if self.version == seen: self.rows += more; self.nodes += nodes; self.starts += starts; self.leaves |= leaves; self.joined |= tail.joined; self.odd |= odd; self.qudits, self.targets, self.terms, self.term_ends, self._head_table = tail.qudits, tail.targets, tail.terms, tail.term_ends, tail._head_table; self.folded, self.covered, self.pending, self.open_loops = folded, covered, pending, loops; self._cache, self._bare, self._derived, self._checked, self.layout, self.version = cache, bare, derived, checked, layout, after; fields["num_qudits"] = wide; return True      # noqa: E701, E702
         except BufferError:
-            if self.version == seen:            # something views the rows: a copy takes their place
-                self._cut(held, count)
-                self.rows, self.layout = self.rows[:], layout + 1
+            if self.version == seen: self.rows = self.rows[:]; self.layout = layout + 1      # noqa: E701, E702
         except BaseException:
             if self.version == seen:
-                self._cut(held, count)
+                if cut is not None: cut(self, held, count)      # noqa: E701
+                else: del self.nodes[past]; del self.starts[past]; del self.rows[rows_past]      # noqa: E701, E702
             raise
         return False
 
@@ -1406,29 +1406,24 @@ class _OperationStore:
                     return _AGAIN
                 leaf = _Shared(view._slice(start, count))
                 nodes, starts, leaves = [leaf], [start], {id(leaf): leaf}
+            cut, past = self._cutter(), slice(held, None)
             try:
                 if self.version == seen: self.nodes += nodes; self.starts += starts; self.leaves |= leaves; self.covered, self.version = covered, after; return True      # noqa: E701, E702
             except BaseException:
                 if self.version == seen:
-                    self._cut(held, covered)
+                    if cut is not None: cut(self, held, covered)      # noqa: E701
+                    else: del self.nodes[past]; del self.starts[past]      # noqa: E701, E702
                 raise
         return True if self.version == seen else _AGAIN
 
-    def _cut(self, nodes: int, rows: int) -> None:
+    def _cutter(self):
         """
-        Takes the nodes from `nodes` on and the rows from `rows` on out, after a join that failed.  Out of
-        memory a list may not even get shorter, which the C++ function does without the allocator.
+        The C++ function that takes the nodes and rows from two places on out, after a join that failed, or None.
+        Out of memory a list may not even get shorter, which it does without the allocator.  The caller gets it
+        before the join and calls it itself, as a signal handler could run at the start of a Python function.
         """
         native = _NATIVE_STORE[0]
-        if native is not None:
-            native.store_cut(self, nodes, rows)
-            return
-        for held in (self.nodes, self.starts):
-            while len(held) > nodes:
-                held.pop()
-        while self.odd and next(reversed(self.odd)) >= rows:
-            self.odd.popitem()
-        del self.rows[32 * rows:]
+        return None if native is None else native.store_cut
 
     def join(self, nodes, fields=None, width=0) -> bool:
         """
@@ -1866,9 +1861,10 @@ class _OperationStore:
         """The tuple of a call, or `block` in its place, which the store reads the call from from now on."""
         if block is None:
             self._packed()
-            block = self.odd.get(row)
-            if block is not None:
-                return block
+            rows, odd = self.rows, self.odd
+            # Only the row says that `odd` counts: a join that failed can leave an entry there.
+            if row in odd and _ROW.unpack_from(rows, 32 * row)[4] & _ODD_ROW:
+                return odd[row]
             block, = self._tuples(row, row + 1)
         return self._change(self._keep_now, row, block)
 
