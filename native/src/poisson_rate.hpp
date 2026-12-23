@@ -7,7 +7,7 @@
 
 namespace sdim_native {
 
-inline void mul_wide(uint64_t a, uint64_t b, uint64_t& lo, uint64_t& hi) {
+constexpr void mul_wide(uint64_t a, uint64_t b, uint64_t& lo, uint64_t& hi) {
 #if defined(__GNUC__) && defined(__SIZEOF_INT128__)
     const auto p = static_cast<unsigned __int128>(a) * b;
     lo = static_cast<uint64_t>(p);

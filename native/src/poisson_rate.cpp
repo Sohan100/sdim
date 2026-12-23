@@ -102,6 +102,53 @@ struct Inverses {
 
 constexpr Inverses kInverses;
 
+constexpr int kNearBits = 14, kNear = 1 << (kNearBits - 7);
+
+// floor(2**192 ln(1 + j / 2**kNearBits)) for j < kNear, from the series with 64 more bits.
+struct Logs {
+    uint64_t w[kNear][3] = {};
+
+    constexpr Logs() {
+        for (uint64_t j = 1; j < kNear; ++j) {
+            uint64_t power[4] = {0, 0, 0, j << (64 - kNearBits)}, sum[4] = {};
+            for (uint64_t k = 1; k <= 38; ++k) {
+                // power / k, then sum + or - it, then power j / 2**kNearBits.
+                uint64_t rest = 0, carry = k % 2 == 0;
+                for (int i = 7; i >= 0; --i) {
+                    const uint64_t digit = rest << 32 | (power[i / 2] >> (32 * (i % 2)) & 0xFFFFFFFFu);
+                    rest = digit % k;
+                    term[i / 2] = (i % 2 ? 0 : term[i / 2]) | digit / k << (32 * (i % 2));
+                }
+                for (int i = 0; i < 4; ++i) {
+                    const uint64_t t = k % 2 ? term[i] : ~term[i], u = sum[i] + carry;
+                    carry = u < carry;
+                    sum[i] = u + t;
+                    carry += sum[i] < t;
+                }
+                carry = 0;
+                for (int i = 0; i < 4; ++i) {
+                    uint64_t lo = 0, hi = 0;
+                    mul_wide(power[i], j << (64 - kNearBits), lo, hi);
+                    if (i) {
+                        power[i - 1] = lo + carry;
+                        hi += power[i - 1] < lo;
+                    }
+                    carry = hi;
+                }
+                power[3] = carry;
+            }
+            for (int i = 0; i < 3; ++i) {
+                w[j][i] = sum[i + 1];
+            }
+        }
+    }
+
+private:
+    uint64_t term[4] = {};
+};
+
+constexpr Logs kLogsNear;
+
 inline void add_to(uint64_t* x, const uint64_t* y) {
     uint64_t carry = 0;
     for (int i = 0; i < 3; ++i) {
@@ -201,9 +248,18 @@ bool exact_rate(double p, Three& out, uint64_t doubt) {
     m >>= zeros;
     e -= zeros;
     Three whole{}, y;
-    uint64_t unsure = 8;
+    uint64_t unsure = 10;       // 8 of the series and 1 of the table
     if (p < 0x1p-7) {
-        y = log_series(m, e);
+        const int first = e > kNearBits && e < 64 ? static_cast<int>(m >> (e - kNearBits)) : 0;
+        if (first) {
+            // With c = first / 2**kNearBits <= p, (1 - p)(1 + c) = 1 - x, and x < 2**-13 is a number over 2**(e + kNearBits)
+            // of at most 64 bits.
+            const auto c = static_cast<uint64_t>(first);
+            y = log_series(m * ((uint64_t{1} << kNearBits) + c) - (c << e), e + kNearBits);
+            add_to(y.w, kLogsNear.w[c]);
+        } else {
+            y = log_series(m, e);
+        }
     } else {
         // 1 - p = u / 2**s with 1 <= u < 2, and u r = 128 (1 - x) for the largest r that keeps x >= 0. Here e <= 59.
         const uint64_t left = (uint64_t{1} << e) - m;

@@ -238,6 +238,9 @@ def _some_probabilities():
     for r in range(64, 129):    # 1 - p = 64 / r and its neighbours, where the table of logarithms changes
         for x in (64 / r, 32 / r):
             yield from (1.0 - x, 1.0 - math.nextafter(x, 0.0), abs(1.0 - math.nextafter(x, 1.0)))
+    for j in range(1, 129):     # small p, where the other table changes
+        c = j / 2 ** 14
+        yield from (c, math.nextafter(c, 0.0), math.nextafter(c, 1.0))
     yield from rng.random(2000).tolist()
     yield from (1.0 - 2.0 ** -rng.uniform(0, 53, 1000)).tolist()
     yield from (2.0 ** -rng.uniform(0, 200, 4000)).tolist()
