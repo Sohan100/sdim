@@ -811,7 +811,10 @@ enum class Reading { left_to_python, done, needs_kinds };
 //
 // With `plain`, kind_of is sdim._frame_forward._plain_rate instead. For the noise that it leaves out, for parameters of
 // another form and for a MUL for which factor_of gives None, the result is needs_kinds.
-Reading read_store(nb::handle store, Circuit& c, nb::handle kind_of, nb::handle factor_of, std::vector<Plain>* plain) {
+//
+// Without `sums` the detectors and observables are left out, whatever they are.
+Reading read_store(nb::handle store, Circuit& c, nb::handle kind_of, nb::handle factor_of, std::vector<Plain>* plain,
+                   bool sums = true) {
     constexpr Reading kNo = Reading::left_to_python;
     if (store_slots.rows < 0) return kNo;       // no gate has been added to any circuit yet
     StoreView view;
@@ -854,6 +857,7 @@ Reading read_store(nb::handle store, Circuit& c, nb::handle kind_of, nb::handle 
         const int code = r.gate;
         const bool two = (code >= kCnot && code <= kSwap) || code == kN2;
         if (code == kDetector || code == kObservable) {
+            if (!sums) continue;
 #if defined(__GNUC__) || defined(__clang__)
             // The texts are strings all over the memory.
             constexpr int64_t kAhead = 12;
@@ -2127,14 +2131,16 @@ public:
 
     // Whether it could read the store, see read_store. finish() comes next.
     bool read(nb::handle store, nb::handle kind_of, nb::handle factor_of) {
-        return read_store(store, plan_.circuit, kind_of, factor_of, nullptr) == Reading::done;
+        return read_store(store, plan_.circuit, kind_of, factor_of, nullptr, sums_) == Reading::done;
     }
+
+    void leave_sums() { sums_ = false; }    // before read() or read_plain(), see read_store
 
     // The same for a circuit whose noise is all uniform Paulis. 1 if it could read the store, 0 if not, and 2 if the noise
     // needs read(), on a new object. prepare() comes next.
     int read_plain(nb::handle store, nb::handle rate_of, nb::handle factor_of) override {
         plain_.reserve(8);      // more than most circuits have
-        return static_cast<int>(read_store(store, plan_.circuit, rate_of, factor_of, &plain_));
+        return static_cast<int>(read_store(store, plan_.circuit, rate_of, factor_of, &plain_, sums_));
     }
 
     // What sdim._frame_forward.ForwardPlan does before finish(), for the kinds of read_plain. slow_count(three limbs of the
@@ -2575,6 +2581,7 @@ private:
 
     mutable Plan plan_;     // only `counts` changes once it is ready
     std::vector<Plain> plain_;
+    bool sums_ = true;
     std::unique_ptr<Table> table_;
     // The full blocks of a group have one mean, so there are few tables. Threads can draw meanwhile, without them.
     void set_counts() const {
@@ -2629,6 +2636,7 @@ void bind_frame_forward(nb::module_& m) {
     nb::class_<FrameForward>(m, "FrameForward")
         .def(nb::init<int64_t, int64_t>())
         .def("read", &FrameForward::read)
+        .def("leave_sums", &FrameForward::leave_sums, "Makes read() and read_plain() leave out the detectors and observables.")
         .def("read_plain", &FrameForward::read_plain)
         .def("prepare", &FrameForward::prepare)
         .def("parts", &FrameForward::parts)

@@ -5411,7 +5411,7 @@ class Program:
             if "_" + name in state:
                 state[name] = state.pop("_" + name)
         for name in ("_pending_reference", "_frame_cache", "_frame_signature", "_dem_cache", "_point_cache",
-                     "_forward_plan", "_record_plan"):
+                     "_forward_plan", "_record_plan", "_event_sums"):
             state.pop(name, None)
         return state
 
@@ -5753,7 +5753,8 @@ class Program:
             IndexError: If a gate acts on a qudit outside the program.
         """
         if (type(shots) is int and 0 < shots <= _FEW_SHOTS and chunk_size is None and method == "frame"
-                and reference == "tableau" and (forward := _frame_forward()) is not None):
+                and reference == "tableau" and self.__dict__.get("_event_sums") is None
+                and (forward := _frame_forward()) is not None):
             with self._lock:
                 rows = forward.few_detectors(self, shots, dtype, bool(bit_packed))
             if rows is not None:
@@ -6367,6 +6368,8 @@ class Program:
             elif (forward := _frame_forward()) is not None:
                 ways.append(lambda: forward.frame_sampler(self, shots, True, bit_packed))
                 ways.append(lambda: self._event_detectors(shots, bit_packed))
+                if self.__dict__.get("_event_sums") is not None and self._kept_sums() is not None:
+                    del ways[0]     # it left out these detectors in the call before
         for make in ways:
             sampler = self._forward_sampler(make, chunk_size, dtype, bit_packed)
             if sampler is not None:
@@ -6489,22 +6492,26 @@ class Program:
         """
         if not self._starts_in_basis_state():
             return None
-        try:
-            _refuse_non_clifford_gates(self.circuits, "")
-        except ValueError:
-            return None     # the other sampler refuses them with its own message
-        _check_record_references(self.circuits)
         n, q = self._tableau_size()
-        # This compiles the detectors, so a bad one fails before a draw.
-        ir_array, _, detector_info, _ = self._build_ir(self.circuits, shots, sample_noise=False, num_qudits=n)
+        program = self._kept_sums()
+        if program is None:
+            try:
+                _refuse_non_clifford_gates(self.circuits, "")
+            except ValueError:
+                return None     # the other sampler refuses them with its own message
+            _check_record_references(self.circuits)
+            # This compiles the detectors, so a bad one fails before a draw.
+            ir_array, _, detector_info, _ = self._build_ir(self.circuits, shots, sample_noise=False, num_qudits=n)
         made = self._event_records(shots)
         if made is None:
             return None
         source, write, (num_records,) = made
         reference = source.pending.values(self.measurement_results)
-        rounds = max(map(len, self.measurement_results), default=0)
-        plan = _prepare_frame(ir_array, rounds, n, q, shots)
-        program = _DetectorProgram(detector_info, plan.measurement_rows, q)
+        if program is None:
+            rounds = max(map(len, self.measurement_results), default=0)
+            plan = _prepare_frame(ir_array, rounds, n, q, shots)
+            program = _DetectorProgram(detector_info, plan.measurement_rows, q)
+            self._keep_sums(program)
         # A piece has some MiB of records, in whole tiles.
         most = max(1, (1 << 18) // max(1, num_records) // source.alignment) * source.alignment
 
@@ -6516,6 +6523,34 @@ class Program:
                 program.fill(_shifts(rows, reference, q), *(out[lo:lo + len(rows)] for out in outs))
         widths = program.num_detectors, program.num_observables
         return source, _bit_packed_compute(compute, widths) if bit_packed else compute, widths
+
+    def _sums_key(self):
+        """
+        What a kept _DetectorProgram of _event_detectors belongs to: the open store of the only circuit, its size, and the
+        list of its expressions as the last check has read it. None for circuits that may have changed.
+        """
+        _check_simulation(self.circuits)
+        store = _open_store(self.circuits[0]) if len(self.circuits) == 1 else None
+        checked = None if store is None or store.folded else store._derived.get("record_excess")
+        if checked is None:
+            return None
+        return store, len(store.rows), len(store.pending), checked[0], self._tableau_size()
+
+    def _keep_sums(self, program: _DetectorProgram) -> None:
+        key = self._sums_key()
+        self.__dict__["_event_sums"] = None if key is None or _backend._native() is None else (key, program)
+
+    def _kept_sums(self) -> _DetectorProgram | None:
+        """The _DetectorProgram that a call before left, if nothing can have changed since."""
+        kept = self.__dict__.pop("_event_sums", None)
+        if kept is None:
+            return None
+        key = self._sums_key()
+        if key is None or any(a is not b and (type(a) is not type(b) or type(a) not in (int, tuple) or a != b)
+                              for a, b in zip(key, kept[0])):
+            return None
+        self.__dict__["_event_sums"] = kept
+        return kept[1]
 
     def _event_shots(self, shots):
         """

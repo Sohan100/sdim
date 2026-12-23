@@ -589,8 +589,11 @@ def _store_fields(circuit):
 _ABSOLUTE_RECORD = re.compile(r"rec\s*\[(?!\s*-\s*\d+\s*\])")
 
 
-def _read_operations(circuits: list, n: int, q: int, kinds: _Kinds, use_native: bool = True) -> tuple:
-    """The arguments of FrameForward.load, from stores or lists of operations."""
+def _read_operations(circuits: list, n: int, q: int, kinds: _Kinds, use_native: bool = True, sums_too: bool = True) -> tuple:
+    """
+    The arguments of FrameForward.load, from stores or lists of operations. Without sums_too the detectors and observables
+    are left out, whatever they are.
+    """
     from .program import _cached_linear_form, _compile_detector, _resolve_record_references
 
     gate_parts, site_parts, factors = [], [], []
@@ -646,8 +649,8 @@ def _read_operations(circuits: list, n: int, q: int, kinds: _Kinds, use_native: 
         seen = len(measured) + np.cumsum(measuring)
         measured = np.concatenate((measured, number[measuring]))
         n_records += int(recorded.sum())
-        at_sums = np.flatnonzero(annotation)
-        if native is not None and type(operations) is list and len(circuits) == 1:
+        at_sums = np.flatnonzero(annotation & sums_too)
+        if native is not None and sums_too and type(operations) is list and len(circuits) == 1:
             sums = native.read_list_sums(operations, at_sums, seen[at_sums].astype(np.int64), measured, _OBSERVABLE, q)
             if sums is not None:
                 break

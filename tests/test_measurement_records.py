@@ -558,11 +558,50 @@ def test_circuits_that_keep_the_other_sampler(monkeypatch):
         seeded(4)
         return Program(circuit).sample_measurements(50).tolist()
 
-    circuits = random_circuit(6, 1), random_circuit(2, 1)
-    circuits[1].add_gate("DETECTOR", expr="rec[-1]*rec[-2]")
-    found = [rows(circuit) for circuit in circuits]
+    circuit = random_circuit(6, 1)
+    found = rows(circuit)
     monkeypatch.delenv("SDIM_RECORD_FILLS")
-    assert found == [rows(circuit) for circuit in circuits]
+    assert found == rows(circuit)
+
+
+@pytest.mark.parametrize("q", (2, 3, 65537))
+@pytest.mark.parametrize("as_list", (False, True))
+@pytest.mark.parametrize("expr", ("rec[-1]*rec[-2]", "1 + rec[-1]", "rec[-1] // 2"))
+def test_the_records_do_not_depend_on_the_detectors(q, as_list, expr):
+    plain, other = random_circuit(q, 1), random_circuit(q, 1)
+    other.add_gate("DETECTOR", expr=expr)
+    other.add_gate("LOGICAL_OBSERVABLE", expr=expr)
+    if as_list:
+        assert plain.operations and other.operations
+    programs = Program(plain), Program(other)
+    for shots in (1, 50, 2000, 1):
+        rows = []
+        for program in programs:
+            seeded(4)
+            rows.append(program.sample_measurements(shots))
+        assert (rows[0] == rows[1]).all()
+        assert "_record_plan" in programs[1].__dict__
+    if not as_list and NATIVE:
+        plan = programs[1].__dict__["_record_plan"][1]
+        programs[1].sample_measurements(5)
+        assert programs[1].__dict__["_record_plan"][1] is plan
+
+
+@pytest.mark.parametrize("expr", ("rec[-90]", "rec[-1] +* 2", "nothing"))
+def test_a_wrong_detector_raises_as_with_the_other_sampler(expr, monkeypatch):
+    found = []
+    for fills in (True, False):
+        if not fills:
+            monkeypatch.delenv("SDIM_RECORD_FILLS")
+        circuit = random_circuit(3, 1)
+        try:
+            circuit.add_gate("DETECTOR", expr=expr)
+            Program(circuit).sample_measurements(4)
+        except Exception as error:
+            found.append((type(error), str(error)))
+        else:
+            found.append(None)
+    assert found[0] == found[1]
 
 
 @pytest.mark.parametrize("switch", ("0", "1"))

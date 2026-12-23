@@ -103,6 +103,33 @@ def test_detectors_that_the_forward_run_leaves_out(q, last, shots):
 
 
 @pytest.mark.parametrize("q", (2, 3))
+@pytest.mark.parametrize("asked", (False, True))
+def test_a_kept_program_sees_every_change(q, asked):
+    """Calls on one Program against new ones, with detectors that are left out and that change between the calls."""
+    circuit = memory(q, ("rec[-1] * rec[-2]", "rec[-1] + 1"))
+    program = Program(circuit)
+
+    def check():
+        for shots in (1, 70, 1, 600):
+            rows = []
+            for one in (program, Program(circuit)):
+                seeded(shots)
+                rows.append(one.sample_detectors(shots))
+            assert all((a == b).all() for a, b in zip(*rows, strict=True))
+    check()
+    circuit.add_gate("X", 1)
+    circuit.add_gate("M", 1)
+    check()
+    circuit.add_gate("DETECTOR", expr="rec[-1] * rec[-2]")
+    check()
+    if asked:
+        last = circuit.operations[-1]
+        for expr in ("2 * rec[-1] * rec[-1]", "rec[-1] + 1", "rec[-1] - rec[-2]"):
+            last.params["expr"] = expr
+            check()
+
+
+@pytest.mark.parametrize("q", (2, 3))
 @pytest.mark.parametrize("noise", (0.0, 0.2))
 def test_several_circuits_and_another_start(q, noise):
     def make():

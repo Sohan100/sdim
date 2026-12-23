@@ -148,6 +148,23 @@ class RecordPlan:
 
 def plan_of(circuits: list, n: int, q: int, initial=None, use_native: bool = True) -> RecordPlan | None:
     """
+    `_plan_of` with the detectors read too, which finds what is wrong with them, and else without them. The records do not
+    depend on the detectors, so these can be any expressions.
+    """
+    plan = _plan_of(circuits, n, q, initial, use_native, True)
+    if plan is None and 2 <= q < 1 << 31 and isprime(q):
+        plan = _plan_of(circuits, n, q, initial, use_native, False)
+        if plan is not None:
+            from .program import Program, _check_record_references
+
+            # What the default sampler does before it draws, for its errors.
+            _check_record_references(circuits)
+            Program._build_ir(circuits, 1, sample_noise=False, num_qudits=n)
+    return plan
+
+
+def _plan_of(circuits: list, n: int, q: int, initial, use_native: bool, sums: bool) -> RecordPlan | None:
+    """
     The plan of circuits run one after the other on n qudits, or None for circuits that are left to the sampler with a
     reference shot: at composite q, with something that `sdim._frame_forward` leaves out, or with very long relations.
 
@@ -157,17 +174,18 @@ def plan_of(circuits: list, n: int, q: int, initial=None, use_native: bool = Tru
         q (int): The dimension.
         initial: The initial tableau, a computational basis state, or None for all qudits in |0>.
         use_native (bool): False leaves out the extension.
+        sums (bool): Whether to read the detectors and observables, whose values the plan does not have.
     """
     if not 2 <= q < 1 << 31 or not isprime(q):
         return None
     native = _backend._native() if use_native else None
     kinds = arrays = made = None
     if native is not None and len(circuits) == 1:
-        made, kinds = _read_store(native, circuits[0], n, q)
+        made, kinds = _read_store(native, circuits[0], n, q, sums)
     if made is None:
         kinds = frame._Kinds(q)
         try:
-            arrays = frame._read_operations(circuits, n, q, kinds, use_native)
+            arrays = frame._read_operations(circuits, n, q, kinds, use_native, sums)
         except frame._Unusual:
             return None
         if native is not None:
@@ -201,7 +219,7 @@ def plan_of(circuits: list, n: int, q: int, initial=None, use_native: bool = Tru
     return RecordPlan(n, q, noise, relations, constants, tables)
 
 
-def _read_store(native, circuit, n: int, q: int) -> tuple:
+def _read_store(native, circuit, n: int, q: int, sums: bool = True) -> tuple:
     """
     A FrameForward that has read the store of a circuit, and its kinds, or None for those that `prepare` makes. (None, None)
     for a circuit that is a list, or that it leaves to `_read_operations`.
@@ -213,11 +231,15 @@ def _read_store(native, circuit, n: int, q: int) -> tuple:
         with store:
             store._packed()
             made, kinds = native.FrameForward(n, q), _Kinds(q)
+            if not sums:
+                made.leave_sums()
             found = made.read_plain(store, frame._plain_rate, kinds.fixed_factor)
             if found == 1:
                 return made, None
             if found == 2:
                 made = native.FrameForward(n, q)
+                if not sums:
+                    made.leave_sums()
                 if made.read(store, kinds.store_row, kinds.store_factor):
                     return made, kinds
     except frame._Unusual:
