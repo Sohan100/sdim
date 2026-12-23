@@ -1201,3 +1201,71 @@ def test_upper_bound_when_every_shot_is_discarded():
     e = fc.estimate_from_counts([0.5, 0.5], [10, 20], [0, 0], [10, 20])
     assert e.kept_probability == 0.0 and math.isnan(e.estimate)
     assert e.upper_bound == 1.0
+
+
+def _set_entropy(seed):
+    seed.entropy[0] = 6
+
+
+def _set_item(seed):
+    seed[0] = 6
+
+
+# (the seed, what the caller does to it after the sampler is made)
+_CHANGED_SEEDS = {
+    "int": (lambda: 5, lambda seed: None),
+    "np.int64": (lambda: np.int64(5), lambda seed: None),
+    "list": (lambda: [5, 9], _set_item),
+    "array": (lambda: np.array([5, 9]), _set_item),
+    "spawned": (lambda: np.random.SeedSequence(5), lambda seed: seed.spawn(3)),
+    "sequence of a list": (lambda: np.random.SeedSequence([5, 9]), _set_entropy),
+    "sequence of an array": (lambda: np.random.SeedSequence(np.array([5, 9])), _set_entropy),
+    "child": (lambda: np.random.SeedSequence([5, 9], pool_size=8).spawn(2)[1], _set_entropy),
+}
+
+
+def _ring_model(q):
+    return DetectorErrorModel(q, 6, 0, [ErrorMechanism(0.2, [{i % 6: 1, (i + 1 + i // 6) % 6: 1}], f"m{i}") for i in range(18)])
+
+
+@pytest.fixture(params=["default", "chain", "event"])
+def _stream_of_rows(request, monkeypatch):
+    monkeypatch.setattr(dem_module, "_CHAIN_STREAM", request.param == "chain")
+    monkeypatch.setattr(dem_module, "_EVENT_STREAM", request.param == "event")
+
+
+@pytest.mark.parametrize("q", [2, 3, 5, 7, 65537, 2147483629])
+@pytest.mark.parametrize("name", _CHANGED_SEEDS)
+def test_a_seed_changed_after_the_sampler_is_made_changes_no_rows(q, name, _stream_of_rows):
+    """The fault-count draws read the seed on their first call, so the sampler has a copy of it."""
+    make, change = _CHANGED_SEEDS[name]
+    dem = _ring_model(q)
+
+    def rows(changed):
+        seed = make()
+        children = getattr(seed, "n_children_spawned", None)
+        sampler = dem.compile_sampler(seed=seed)
+        if changed:
+            change(seed)
+        counted = sampler.sample_with_fault_count(3, 300)[0].tobytes(), sampler.sample(300)[0].tobytes()
+        assert changed or getattr(seed, "n_children_spawned", None) == children
+        return counted
+
+    assert rows(True) == rows(False)
+
+
+def test_a_sequence_changed_before_the_sampler_is_made_keeps_its_pool(_stream_of_rows):
+    """`sample` reads the pool, which numpy made from the list as it was."""
+    dem = _ring_model(3)
+    changed = np.random.SeedSequence([5, 9])
+    changed.entropy[0] = 6
+    assert (dem.compile_sampler(seed=changed).sample(300)[0] == dem.compile_sampler(seed=[5, 9]).sample(300)[0]).all()
+
+
+@pytest.mark.parametrize("seed", [np.random.default_rng(1), -1, [-1], "5", 1.5], ids=["Generator", "-1", "[-1]", "str", "float"])
+def test_a_seed_that_numpy_refuses_raises_its_error(seed, _stream_of_rows):
+    with pytest.raises((TypeError, ValueError)) as expected:
+        np.random.SeedSequence(seed)
+    with pytest.raises(expected.type) as raised:
+        _ring_model(3).compile_sampler(seed=seed)
+    assert str(raised.value) == str(expected.value)
