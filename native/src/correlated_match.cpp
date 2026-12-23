@@ -1141,7 +1141,8 @@ nb::tuple decode(Graph& graph, U8In2 detections, bool with_edges, bool timed) {
 }
 
 // The probabilities of the graph, from the arrays of a `SplitModel` at q = 2: the numbered edges, the merged
-// probability of each, P(e | none), and for each ordered pair (f, e) of edges in one error P'(e | f).
+// probability of each, P(e | none), and for each ordered pair (f, e) of edges in one error P'(e | f)
+// with the share s = `reported`.
 // Every floating-point step is that of `_probabilities` in sdim/_correlated_matching.py, in its order.
 struct Part {
     int64_t u, v;
@@ -1151,8 +1152,6 @@ struct Part {
 
 using F64In1 = nb::ndarray<const double, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
 
-constexpr double kReported = 0.85;    // s of the rule
-
 double merged(double* from, double* to) {
     std::sort(from, to);
     double out = 0.0;
@@ -1160,7 +1159,8 @@ double merged(double* from, double* to) {
     return out;
 }
 
-nb::tuple probabilities(int64_t nd, int64_t no, F64In1 prob, I64In1 error_ptr, I64In1 part_ptr, I64In1 target) {
+nb::tuple probabilities(int64_t nd, int64_t no, F64In1 prob, I64In1 error_ptr, I64In1 part_ptr, I64In1 target,
+                        double reported) {
     const int64_t errors = static_cast<int64_t>(prob.shape(0));
     const int64_t parts = static_cast<int64_t>(part_ptr.shape(0)) - 1;
     const int64_t entries = static_cast<int64_t>(target.shape(0));
@@ -1171,6 +1171,8 @@ nb::tuple probabilities(int64_t nd, int64_t no, F64In1 prob, I64In1 error_ptr, I
             if (ptr.data()[i + 1] < ptr.data()[i]) return false;
         return true;
     };
+    if (!(reported >= 0.0 && reported <= 1.0))
+        throw std::invalid_argument("correlated_probabilities: a share out of range");
     if (nd < 0 || nd >= (int64_t(1) << 30) || no < 0 || no > 64 || parts < 0 || !rises(error_ptr, errors, parts) ||
         !rises(part_ptr, parts, entries))
         throw std::invalid_argument("correlated_probabilities: arrays of the wrong shape");
@@ -1267,7 +1269,7 @@ nb::tuple probabilities(int64_t nd, int64_t no, F64In1 prob, I64In1 error_ptr, I
                 out_e.push_back(e);
                 const double fired = (pa * (1 - pb) * (1 - pc) + (1 - pa) * pb * pc) / (total[f] / 2);
                 const double other = ((1 - pa) * pb * (1 - pc) + pa * (1 - pb) * pc) / (1 - total[f] / 2);
-                given.push_back(kReported * fired + (1 - kReported) * other);
+                given.push_back(reported * fired + (1 - reported) * other);
                 pair_c.push_back(pc);
             }
             pair_row.push_back(static_cast<int64_t>(out_e.size()));
@@ -1323,7 +1325,7 @@ namespace sdim_native {
 void bind_correlated_match(nb::module_& m) {
     nb::class_<Graph>(m, "CorrelatedTables");
     m.def("correlated_probabilities", &probabilities, "nd"_a, "no"_a, "prob"_a.noconvert(), "error_ptr"_a.noconvert(),
-          "part_ptr"_a.noconvert(), "target"_a.noconvert(),
+          "part_ptr"_a.noconvert(), "target"_a.noconvert(), "reported"_a,
           "The edges of a split model and their probabilities (see sdim/_correlated_matching.py).");
     m.def("correlated_tables", &make_graph, "n"_a, "u"_a.noconvert(), "v"_a.noconvert(), "length"_a.noconvert(),
           "alone"_a.noconvert(), "mask"_a.noconvert(), "row"_a.noconvert(), "partner"_a.noconvert(),

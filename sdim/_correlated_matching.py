@@ -146,7 +146,8 @@ def _probabilities(split) -> tuple:
     nd, no = split.num_detectors, split.num_observables
     native = getattr(_backend._native(), "correlated_probabilities", None)
     if native is not None and no <= 64:
-        u, v, masks, *rest = native(nd, no, split.probability, split.error_ptr, split.part_ptr, split.target)
+        u, v, masks, *rest = native(nd, no, split.probability, split.error_ptr, split.part_ptr, split.target,
+                                       _REPORTED)
         flips = (masks[:, None] >> np.arange(no, dtype=np.uint64)) & np.uint64(1)
         return u, v, flips.astype(np.uint8), *rest
     parts = len(split.part_ptr) - 1
