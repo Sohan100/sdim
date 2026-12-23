@@ -72,14 +72,17 @@ SDIM_RR_INLINE void draw_words(uint64_t start, uint64_t gamma, uint64_t pair, in
     }
 }
 
-SDIM_RR_INLINE void transpose64(uint64_t* block) {
-    uint64_t m = 0x00000000FFFFFFFFull;
-    for (int j = 32; j != 0; j >>= 1, m ^= m << j) {
-        for (int k = 0; k < 64; k += 2 * j) {
-            for (int i = k; i < k + j; ++i) {
-                const uint64_t t = ((block[i] >> j) ^ block[i + j]) & m;
-                block[i] ^= t << j;
-                block[i + j] ^= t;
+// Transposes W squares of 64 bits a side, where word i of square g is m[i * W + g].
+template <int W>
+SDIM_RR_INLINE void transpose_all(uint64_t* m) {
+    uint64_t mask = 0x00000000FFFFFFFFull;
+    for (int j = 32; j; j >>= 1, mask ^= mask << j) {
+        for (int k = 0; k < 64; k = ((k | j) + 1) & ~j) {
+            uint64_t *a = m + k * W, *b = m + (k + j) * W;
+            for (int g = 0; g < W; ++g) {
+                const uint64_t t = ((a[g] >> j) ^ b[g]) & mask;
+                a[g] ^= t << j;
+                b[g] ^= t;
             }
         }
     }
@@ -205,16 +208,36 @@ SDIM_RR_INLINE void draw_fills(const Plan& p, const Job& job, int64_t group, int
     }
 }
 
+constexpr int64_t kBlocks = 8;      // of 64 columns in a cache line
+
+// Up to 8 bytes at `from`, the first ones lowest, without a call for a part of a word. And back.
+SDIM_RR_INLINE uint64_t load_word(const uint8_t* from, int64_t bytes) {
+    uint64_t w = 0;
+    if (bytes == 8) {
+        std::memcpy(&w, from, 8);
+    } else {
+        for (int64_t i = 0; i < bytes; ++i) w |= uint64_t{from[i]} << (8 * i);
+    }
+    return w;
+}
+SDIM_RR_INLINE void store_word(uint8_t* to, uint64_t w, int64_t bytes) {
+    if (bytes == 8) {
+        std::memcpy(to, &w, 8);
+    } else {
+        for (int64_t i = 0; i < bytes; ++i) to[i] = static_cast<uint8_t>(w >> (8 * i));
+    }
+}
+
 // q = 2, for the shots of W words.
 template <int W>
 SDIM_RR_INLINE void bit_rows(const Plan& p, const Job& job, int64_t done, int64_t count, Scratch& s) {
     const int64_t n = p.size(), group = (job.first + done) / 64;
     s.fills.resize(static_cast<size_t>((p.fills + kLanes) * W));
     s.records.resize(static_cast<size_t>(n * W));
-    s.detectors.resize(static_cast<size_t>(64 * W));
+    s.detectors.resize(static_cast<size_t>(2 * kBlocks * 64 * W));
     draw_fills(p, job, group, W, s.fills.data());
     uint64_t* rec = s.records.data();
-    uint64_t* det = s.detectors.data();
+    uint64_t *det = s.detectors.data(), *made = det + kBlocks * 64 * W;
     const uint8_t* rows = job.det ? job.det + done * job.det_stride : nullptr;
     const int64_t row_bytes = (n + 7) / 8;
     const bool plain = job.item == 0;
@@ -224,35 +247,26 @@ SDIM_RR_INLINE void bit_rows(const Plan& p, const Job& job, int64_t done, int64_
         s.rows.resize(static_cast<size_t>(out_stride / 8 * count));
         out = reinterpret_cast<uint8_t*>(s.rows.data());
     }
-    if (!rows) std::memset(det, 0, static_cast<size_t>(64 * W) * 8);
-    // The next 64 detectors as rows of W words.
+    if (!rows) std::memset(det, 0, static_cast<size_t>(kBlocks * 64 * W) * 8);
+    // The next detectors, in blocks of 64 rows of W words. The rows of the shots are far apart, so a visit takes a cache line.
     const auto load = [&](int64_t d) {
-        const int64_t at = d / 8, bytes = std::min<int64_t>(8, job.det_stride - at);
-        if (count <= 4) {       // few bits are set
-            std::memset(det, 0, static_cast<size_t>(64 * W) * 8);
-            for (int64_t i = 0; i < count; ++i) {
-                uint64_t w = 0;
-                std::memcpy(&w, rows + i * job.det_stride + at, static_cast<size_t>(bytes));
-                for (; w; w &= w - 1) det[std::countr_zero(w) * W] |= uint64_t{1} << i;
-            }
-            return;
-        }
-        for (int g = 0; g < W; ++g) {
-            uint64_t block[64];
-            const int64_t shots = std::clamp<int64_t>(count - 64 * g, 0, 64);
-            const uint8_t* from = rows + 64 * g * job.det_stride + at;
-            if (bytes == 8) {
-                for (int64_t i = 0; i < shots; ++i) std::memcpy(block + i, from + i * job.det_stride, 8);
-            } else {
-                for (int64_t i = 0; i < shots; ++i) {
-                    block[i] = 0;
-                    std::memcpy(block + i, from + i * job.det_stride, static_cast<size_t>(bytes));
+        const int64_t at = d / 8, bytes = std::min<int64_t>(8 * kBlocks, job.det_stride - at), blocks = (bytes + 7) / 8;
+        if (count < 64 * W) std::memset(det, 0, static_cast<size_t>(blocks * 64 * W) * 8);
+        for (int64_t i = 0; i < count; ++i) {
+            const uint8_t* from = rows + i * job.det_stride + at;
+            if (count <= 4) {       // few bits are set
+                for (int64_t b = 0; b < blocks; ++b) {
+                    for (uint64_t w = load_word(from + 8 * b, std::min<int64_t>(8, bytes - 8 * b)); w; w &= w - 1) {
+                        det[(64 * b + std::countr_zero(w)) * W] |= uint64_t{1} << i;
+                    }
                 }
+                continue;
             }
-            for (int64_t i = shots; i < 64; ++i) block[i] = 0;
-            transpose64(block);
-            for (int i = 0; i < 64; ++i) det[i * W + g] = block[i];
+            uint64_t* to = det + i % 64 * W + i / 64;
+            for (int64_t b = 0; b + 1 < blocks; ++b) std::memcpy(to + b * 64 * W, from + 8 * b, 8);
+            to[(blocks - 1) * 64 * W] = load_word(from + 8 * (blocks - 1), bytes - 8 * (blocks - 1));
         }
+        for (int64_t b = 0; count > 4 && b < blocks; ++b) transpose_all<W>(det + b * 64 * W);
     };
     const Term* term = p.terms.data();
     const uint64_t* fill = s.fills.data();
@@ -265,8 +279,8 @@ SDIM_RR_INLINE void bit_rows(const Plan& p, const Job& job, int64_t done, int64_
                 std::memcpy(v, fill, sizeof v);
                 fill += W;
             } else {
-                if (rows && r.detector % 64 == 0) load(r.detector);
-                std::memcpy(v, det + (r.detector % 64) * W, sizeof v);
+                if (rows && r.detector % (64 * kBlocks) == 0) load(r.detector);
+                std::memcpy(v, det + r.detector % (64 * kBlocks) * W, sizeof v);
                 const uint64_t flip = uint64_t{0} - static_cast<uint64_t>(r.constant);
                 for (int w = 0; w < W; ++w) v[w] ^= flip;
                 for (const Term* last = p.terms.data() + r.terms; term != last; ++term) {
@@ -276,8 +290,8 @@ SDIM_RR_INLINE void bit_rows(const Plan& p, const Job& job, int64_t done, int64_
             }
             std::memcpy(rec + j * W, v, sizeof v);
         }
-        const int64_t at = begin / 8, bytes = std::min<int64_t>(8, out_stride - at);
         if (count <= 4) {
+            const int64_t at = begin / 8, bytes = std::min<int64_t>(8, out_stride - at);
             for (int64_t i = 0; i < count; ++i) {
                 uint64_t w = 0;
                 for (int64_t k = begin; k < end; ++k) w |= (rec[k * W] >> i & 1) << (k - begin);
@@ -285,19 +299,18 @@ SDIM_RR_INLINE void bit_rows(const Plan& p, const Job& job, int64_t done, int64_
             }
             continue;
         }
-        for (int g = 0; g < W; ++g) {
-            const int64_t shots = std::clamp<int64_t>(count - 64 * g, 0, 64);
-            if (!shots) break;
-            uint64_t block[64];
-            for (int64_t k = begin; k < end; ++k) block[k - begin] = rec[k * W + g];
-            for (int64_t k = end - begin; k < 64; ++k) block[k] = 0;
-            transpose64(block);
-            uint8_t* to = out + 64 * g * out_stride + at;
-            if (bytes == 8) {
-                for (int64_t i = 0; i < shots; ++i) std::memcpy(to + i * out_stride, block + i, 8);
-            } else {
-                for (int64_t i = 0; i < shots; ++i) std::memcpy(to + i * out_stride, block + i, static_cast<size_t>(bytes));
-            }
+        const int64_t b = begin / 64 % kBlocks;
+        uint64_t* block = made + b * 64 * W;
+        std::memcpy(block, rec + begin * W, static_cast<size_t>((end - begin) * W) * 8);
+        std::memset(block + (end - begin) * W, 0, static_cast<size_t>((64 - (end - begin)) * W) * 8);
+        transpose_all<W>(block);
+        if (b + 1 < kBlocks && end < n) continue;
+        const int64_t at = (begin / 64 - b) * 8, bytes = std::min<int64_t>(8 * kBlocks, out_stride - at);
+        for (int64_t i = 0; i < count; ++i) {
+            const uint64_t* from = made + i % 64 * W + i / 64;
+            uint8_t* to = out + i * out_stride + at;
+            for (int64_t k = 0; k < b; ++k) std::memcpy(to + 8 * k, from + k * 64 * W, 8);
+            store_word(to + 8 * b, from[b * 64 * W], bytes - 8 * b);
         }
     }
     if (!plain) write_columns(out, out_stride, count, 0, n, job.item, job.out + done * n * job.item, job.how, job.isa);
