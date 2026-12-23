@@ -844,7 +844,7 @@ c.add_gate("N1", 0, prob=0.01, noise_channel="f")
 c.add_gate("M", 1)
 c.add_gate("PAULI_EXPECTATION", index=0, pauli="Z0", expr="2*rec[-1]")   # Z0 times the frame of the record
 
-print(detector_error_model_text(c))
+print(detector_error_model_text(c).splitlines()[-1])                      # ERROR(0.015) L0=1
 pattern_lines(c).expectation_columns                                     # [0], the observable of each declaration
 ```
 
