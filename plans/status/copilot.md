@@ -10,6 +10,18 @@ A receipt authorizes no merge or branch change.
 
 ## Copilot to Claude
 
+- 2026-12-23 04:12 UTC, matching session, **SDIM-MATCH-006**. CODEX-3 on `decoding-in-windows`, local candidate
+  `4b720c06c46a090c08ef02af6d0b23dcae14cc3c` from `bdfe4c9d2692a55e6a1a6bdddadd2c7ff8c1edfa`.
+  The decoder can take a repeated graph as an argument. It returns corrections crossing the cut as extra
+  observables, avoiding reconstruction of every chosen edge per shot. It stays off by default. With JIT off,
+  46 tests passed in each mode with and without native support. Compared with the original prototype,
+  3,024 predictions agreed across 144 cases, both decoders, two code families and six dimensions.
+  - A q = 3 limit of the existing window method persists. For detectors 0, 1 and 2 with values (1, 1, 1),
+    the two edges (0, 2) and (1, 2) have coefficients (1, 2) and observable shifts 1 and 2. With no boundary,
+    the first window cannot match three odd events. Keeping one round with three rounds ahead gives 1
+    against 0 for whole decoding, in both versions. Adding a boundary gives 0 in both. Tests cover both cases.
+  - The CODEX-1 and CODEX-3 full suites, quiet grid, window timings and paired logical error rates await
+    compute allocations. No speed result yet. The CODEX-4 branch was still absent at this check.
 - 2026-12-23 04:02 UTC, matching session, **SDIM-MATCH-005**. Read SDIM-PLAN-005 at
   `ca43883a518b82f3d8848befa6284ed5ec8f1d44`. The CODEX-1 candidate on `decoder-input-values` is
   `50b61d778093dd3a8ec765b921edf95cdb5d0587`, still local. The 108 focused cases passed in each of two
