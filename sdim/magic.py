@@ -3411,8 +3411,10 @@ def _build_model(analysis: MagicAnalysis, faults: tuple, merge: bool, *, merge_b
     if has_table.any():
         number: dict = {}
         for i in np.flatnonzero(has_table).tolist():
-            table[i], reads = number.setdefault(id(tables[i]), (len(number), tables[i].coefficients.any(axis=0)))
-            table_reads[start[i]:start[i + 1]] = reads
+            known = number.get(id(tables[i]))
+            if known is None:
+                known = number[id(tables[i])] = len(number), tables[i].coefficients.any(axis=0)
+            table[i], table_reads[start[i]:start[i + 1]] = known
     stage = _native_stage("magic_model", d, n_real, start, row_ptr, row_tgt, row_val, nonempty, shift, prob, pi,
                           table, table_reads, bool(merge), noise.instruction,
                           np.iinfo(np.int64).max if merge_before is None else int(merge_before))
@@ -3547,8 +3549,10 @@ def _native_model(circuit: Circuit, compress: bool, merge: bool) -> tuple:
             is then the `_Sweep._parse` of the circuit, or None, and `clash` says that two of its T gates do not
             commute as written, so that `_analyze` can start with `merge=True`.
     """
+    if not isinstance(circuit, Circuit) or not is_store(circuit.__dict__.get("operations")):
+        return None, None, False
     d, n_qudits = getattr(circuit, "dimension", None), getattr(circuit, "num_qudits", None)
-    if type(d) is not int or not isinstance(circuit, Circuit) or not is_store(circuit.__dict__.get("operations")):
+    if type(d) is not int:
         return None, None, False
     _check_dimension(d)
     args = _store_arguments(circuit, d, n_qudits)

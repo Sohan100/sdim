@@ -615,6 +615,8 @@ namespace sdim_native {
 
 void register_xdem_shots(nb::module_& m) {
     register_redraw(m);
+    // `write` copies words into rows of bytes. Without the class sdim takes the numba path.
+    if constexpr (std::endian::native != std::endian::little) return;
     nb::class_<XdemShots>(m, "XdemShots")
         .def(nb::init<Ints, Ints, Ints, Ints, Ints, Ints, Ints, Words, Words, Ints, int64_t>())
         .def("draw", &XdemShots::draw, nb::arg("fs").noconvert(), nb::arg("first").noconvert(), nb::arg("lo"),
