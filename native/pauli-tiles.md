@@ -46,6 +46,8 @@ A random outcome changes every column with an entry in its pivot row. The pivot 
 measured column, and the records don't depend on it. For a column with at most 8 entries the run takes the row
 that the fewest columns have, by a count that it keeps from pivot to pivot and that gates do not update. With
 the first entry instead, n parity checks in a chain change about n^2 / 2 columns.
+It does so only if more than 32 columns have the row of the first entry. In a surface code none has so many,
+and other pivots made d = 21 at q = 2 up to 40 % slower.
 
 ### One shot
 

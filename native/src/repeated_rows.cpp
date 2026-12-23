@@ -58,8 +58,13 @@ RepeatedRows::RepeatedRows(const RowArrays& arrays) : a_(arrays) { find(); }
 
 RepeatedRows::RepeatedRows(const CoreRuns& runs, const I64* ends)
     : a_{RowList(ends, nullptr), {}, {}, nullptr, nullptr, static_cast<I64>(runs.runs.size())}, runs_(runs.runs.data()) {
-    for (const CoreRuns::Rounds& r : runs.rounds)
-        if (r.end - r.first >= kRounds * r.size) stretches_.push_back({r.first, r.size, r.end});
+    for (const CoreRuns::Rounds& r : runs.rounds) {
+        // With the rounds before the loop that are the same, such as the first one of a memory.
+        const I64 from = stretches_.empty() ? 0 : stretches_.back().end;
+        I64 first = r.first;
+        while (first - r.size >= from && same(first, first + r.size, r.size) == r.size) first -= r.size;
+        if (r.end - first >= kRounds * r.size) stretches_.push_back({first, r.size, r.end});
+    }
     if (!runs.rounds.empty() || a_.rows == 0) return;
     gates_.reserve(runs.runs.size());
     for (const CoreRun& run : runs.runs) gates_.push_back(run.gate == kMeasureReset ? kCoreReset : run.gate);

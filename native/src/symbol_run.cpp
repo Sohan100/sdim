@@ -106,6 +106,7 @@ constexpr int kPending = SymbolPanel::kNotes;
 constexpr I64 kFlatPart = 2;    // the columns become flat when one line in this many has an entry
 constexpr I64 kBusyFlatPart = 20;       // the same when the noted outcomes go into many columns
 constexpr int kFew = 8;         // a column with more entries than this gives its first one as the pivot
+constexpr std::uint32_t kFewColumns = 32;       // a row that no more columns than this have is as good a pivot as any
 constexpr I64 kWords = 8;       // the words of a line of 64 bytes
 
 SDIM_FE_INLINE U32 add_mod(U32 a, U32 b, U32 q) {
@@ -1475,6 +1476,7 @@ private:
 
     // The entry of a column whose row the fewest columns have, as far as weight_ knows, among a few entries.  Every
     // column with that row changes.  In a chain of parity checks the first entry has the row of all checks before.
+    // In a surface code all rows have few columns, and other pivots than the first give more entries.
     I64 pivot(Column a, I64 first) {
         I64 where[kFew];
         const int entries = columns_.few(a, where);
@@ -1483,6 +1485,7 @@ private:
         I64 p = where[0];
         for (int k = 1; k < entries; ++k)
             if (weight(where[k]) < weight(p)) p = where[k];
+        if (weight(first) <= kFewColumns) p = first;
         // The columns with row p get the other rows of this one.
         const U32 most = static_cast<U32>(2 * n_), by = weight(p);
         for (int k = 0; k < entries; ++k)
