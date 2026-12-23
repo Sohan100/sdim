@@ -857,7 +857,7 @@ def flat_shot(store, initial, noise_on: bool, records_needed):
         lazy = LazyTableau.identity(initial, None)
         if lazy is None:
             return None
-        lazy.records = native.flat_column_shot(operations, bits)
+        lazy.records = native.flat_column_shot(operations, bits, _backend.native_isa())
         return lazy, lazy.records
     lazy = LazyTableau.identity(initial, native)
     if lazy is None:
@@ -883,8 +883,9 @@ def flat_reference(store, n: int, d: int, records_needed):
     operations = flat_operations(store, n, d, records_needed)
     if operations is None or not operations.measurements:
         return None
-    return native.flat_column_shot(operations, bits) if columns else native.flat_shot(operations, native.BitsShot(n),
-                                                                                      bits)
+    if columns:
+        return native.flat_column_shot(operations, bits, _backend.native_isa())
+    return native.flat_shot(operations, native.BitsShot(n), bits)
 
 
 _TABLEAU_ARRAYS = ("x_block", "z_block", "phase_vector", "destab_x_block", "destab_z_block", "destab_phase_vector")

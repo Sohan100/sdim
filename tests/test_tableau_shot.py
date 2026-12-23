@@ -538,3 +538,26 @@ def test_what_changes_between_a_shot_and_the_read_of_its_results(q, call, change
     got = state_of(p)
     assert got == want and repr(got[2]) == repr(want[2])
     assert random.getstate() == before
+
+
+@pytest.mark.parametrize("q", [2, 3])
+def test_the_shot_runs_on_the_instruction_set_that_is_set(q, monkeypatch):
+    """SDIM_NATIVE_ISA, read once by native_isa, also chooses the kernel of a plain shot and of a reference shot."""
+    native = _backend._native()
+    asked = []
+
+    class Spy:
+        def __getattr__(self, name):
+            return getattr(native, name)
+
+        def flat_column_shot(self, ops, getrandbits, isa=""):
+            asked.append(isa)
+            return native.flat_column_shot(ops, getrandbits, isa)
+
+    monkeypatch.setattr(_backend, "native_isa", lambda: "scalar")
+    monkeypatch.setattr(tableau_runner, "columns_run", lambda n, d: True)
+    monkeypatch.setattr(tableau_runner._backend, "_native", lambda spy=Spy(): spy)
+    c = random_circuit(q, 4, 6, 60)
+    Program(c).sample_measurements(1, method="tableau")
+    assert tableau_runner.flat_reference(_open_store(c), 6, q, None) is not None
+    assert asked == ["scalar", "scalar"]
