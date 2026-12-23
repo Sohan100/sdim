@@ -198,3 +198,39 @@ def test_nearly_certain_absence_on_cut_edges():
     graph = Rounds([(40.0, [{1: 1, 3: 1}]), (100.0, [{1: 1, 3: 1, 11: 1}])], (1, 1, 1), 11)
     decoder = WindowDecoder(compiled, graph.layout, 1, 2, graph=graph)
     np.testing.assert_allclose(decoder.window(0, 3, 11).decoder.edge_weight, [40.0])
+
+
+@pytest.mark.parametrize("q", [2, 3, 5, 7])
+@pytest.mark.parametrize("boundary", [False, True])
+def test_retry_open_events_matches_whole_graph(q, boundary):
+    _, compiled = _compiled("pymatching", repetition_code, q, 12)
+    items = [(5.0, [{0: 1, 2: q - 1, 11: 1}]), (5.0, [{1: 1, 2: q - 1, 11: 2 % q}])]
+    if boundary:
+        items.append((15.0, [{2: 1}]))
+    graph = Rounds(items, (1, 1, 1), 11)
+    decoder = WindowDecoder(compiled, graph.layout, 1, 3, graph=graph, retry_unmatched=True)
+    rows = np.zeros((7, 11), dtype=np.int64)
+    rows[:, :3] = [[0, 0, 0], [1, 1, 1], [1, q - 1, 0], [1, 1, 1],
+                   [1, 0, q - 1], [0, 1, q - 1], [1, 0, 0]]
+    expected = decoder.whole(11).decode_shots(rows)
+    np.testing.assert_array_equal(decoder.decode_shots(rows), expected)
+    assert decoder.last_retries == (0 if boundary else 3)
+    np.testing.assert_array_equal(decoder.decode_shots(rows[:1]), expected[:1])
+    assert decoder.last_retries == 0
+
+
+@pytest.mark.parametrize("q", [2, 3, 5, 7])
+def test_late_refusal_reopens_earlier_rounds(q):
+    _, compiled = _compiled("pymatching", repetition_code, q, 12)
+    pairs = [(0, 1), (0, 2), (1, 3), (2, 4), (3, 5), (4, 6), (5, 7), (6, 8)]
+    items = [(5.0, [{u: 1, v: q - 1, **({9: 1} if v == 1 else {})}]) for u, v in pairs]
+    graph = Rounds(items, (1, 2, 2), 9)
+    decoder = WindowDecoder(compiled, graph.layout, 1, 1, graph=graph, retry_unmatched=True)
+    # The last window sees two disconnected components. Earlier rounds connect them.
+    rows = np.zeros((3, 9), dtype=np.int64)
+    rows[1, 7:] = [1, q - 1]
+    rows[2, 7] = 1
+    expected = decoder.whole(5).decode_shots(rows)
+    assert expected[1, 0] != 0
+    np.testing.assert_array_equal(decoder.decode_shots(rows), expected)
+    assert decoder.last_retries == 2

@@ -34,7 +34,7 @@ from collections import defaultdict
 
 import numpy as np
 
-from shepherd.decoders.pymatching_binarized_qudit_syndromes import CompiledMatchingDecoder
+from shepherd.decoders.pymatching_binarized_qudit_syndromes import CompiledMatchingDecoder, _residuals
 from shepherd.decoders.union_find import CompiledUnionFind
 
 
@@ -137,6 +137,27 @@ def edge_rounds(compiled, layout: tuple[int, int, int]) -> Rounds:
                    for value, end, row in zip(values, ends, observables)), layout, nd)
 
 
+def _all_reach_boundary(kept, width):
+    """Whether every detector has a path to a real or a cut boundary."""
+    neighbours = [[] for _ in range(width)]
+    stack = []
+    for _, _, inside, _, _ in kept:
+        u = inside[0][0]
+        if len(inside) == 1:
+            stack.append(u)
+        else:
+            v = inside[1][0]
+            neighbours[u].append(v)
+            neighbours[v].append(u)
+    reached = bytearray(width)
+    while stack:
+        u = stack.pop()
+        if not reached[u]:
+            reached[u] = 1
+            stack.extend(neighbours[u])
+    return all(reached)
+
+
 class _Window:
     """The decoder of rounds [begin, end), and what its edges do outside the window."""
 
@@ -201,6 +222,7 @@ class _Window:
                         projected[k, column[t]] = c
         common = {"dimension": like.dimension, "num_detectors": self.width,
                   "num_observables": projected.shape[1], "edge_obs": projected}
+        self.check_cut = False
         if matching:
             def side(k, default, part):
                 return np.array([edge[2][k][part] if len(edge[2]) > k else default for edge in kept], dtype=np.int64)
@@ -208,11 +230,25 @@ class _Window:
                 **common, edge_u=side(0, -1, 0), edge_cu=side(0, 0, 1), edge_v=side(1, -1, 0),
                 edge_cv=side(1, 0, 1), edge_weight=np.array(values, dtype=np.float64),
                 matching_passes=like.matching_passes, fast=whole and like.fast)
+            # Binary matching clears every event if each component reaches a boundary.
+            # At odd q a later lifting pass can leave a residual even after a match.
+            self.check_cut = not whole and (like.dimension != 2 or not self.decoder._batch
+                                            or not _all_reach_boundary(kept, self.width))
         else:
             self.decoder = CompiledUnionFind(
                 **common, edge_dets=[tuple(t for t, _ in edge[2]) for edge in kept],
                 edge_coefs=[tuple(c for _, c in edge[2]) for edge in kept],
                 edge_prob=np.array(values, dtype=np.float64), max_cluster_cells=like.max_cluster_cells)
+
+    def checked_matching(self, block, retry):
+        """Keep track of residuals the matching passes have not explained before the cut."""
+        decoder = self.decoder
+        rows = _residuals(block, decoder.dimension)
+        result = np.zeros((len(block), decoder.num_observables), dtype=np.int64)
+        if decoder._num_nodes and decoder.num_observables and len(block):
+            decoder._match_and_lift(rows, result, decoder.matching_passes)
+        retry |= rows[:, :self.cut].any(axis=1)
+        return result
 
 
 class WindowDecoder:
@@ -226,10 +262,13 @@ class WindowDecoder:
         buffer: The rounds a window looks ahead, at least the most rounds that one edge spans.
         graph: Optional repeated edge graph with this layout. When supplied, only the decoder
             type, dimension, observables and settings are read from `compiled`.
+        retry_unmatched: For matching, keep any shot with an unresolved event at a cut open
+            until the end. Decode the original events of those shots on the whole graph.
+            This can require memory for the full graph. `last_retries` counts those shots.
     """
 
     def __init__(self, compiled, layout: tuple[int, int, int], commit: int, buffer: int, *,
-                 graph: Rounds | None = None):
+                 graph: Rounds | None = None, retry_unmatched: bool = False):
         self.like = compiled
         self.edges = edge_rounds(compiled, layout) if graph is None else graph
         if self.edges.layout != layout:
@@ -237,6 +276,8 @@ class WindowDecoder:
         if commit < 1 or buffer < max(1, self.edges.span):
             raise ValueError(f"commit must be at least 1 and buffer at least {max(1, self.edges.span)}")
         self.commit, self.buffer = commit, buffer
+        self.retry_unmatched = retry_unmatched
+        self.last_retries = 0
         self._windows = {}
 
     def rounds_of(self, num_detectors: int) -> int:
@@ -268,6 +309,8 @@ class WindowDecoder:
         shots, no = detections.shape[0], self.like.num_observables
         out = np.zeros((shots, no), dtype=np.int64)
         carry = np.zeros((shots, 0), dtype=np.int64)
+        retry = np.zeros(shots, dtype=bool) if self.retry_unmatched else None
+        self.last_retries = 0
         scratch = None
         begin = 0
         while begin < rounds:
@@ -291,7 +334,10 @@ class WindowDecoder:
                     block = np.array(block, dtype=np.int64, order="C")
                     block[:, :n] %= q
                 block[:, :n] -= carry
-            result = window.decoder.decode_shots(block)
+            if retry is not None and window.check_cut and (begin or end < rounds):
+                result = window.checked_matching(block, retry)
+            else:
+                result = window.decoder.decode_shots(block)
             out += result[:, :no]
             if end == rounds:
                 break
@@ -307,4 +353,13 @@ class WindowDecoder:
                 if left.shape[1]:
                     carry %= q
             begin += self.commit
+        if retry is not None and retry.any():
+            # A closed component has no edge crossing the right boundary. Extending only
+            # to the right cannot fix its parity. Include earlier rounds as well, retaining
+            # every original event and replacing (not adding to) the tentative prediction.
+            self.last_retries = int(retry.sum())
+            original = detections[retry]
+            if original.dtype.kind == "u" and original.dtype.itemsize == 8:
+                original %= np.uint64(q)
+            out[retry] = self.whole(rounds).decode_shots(original)
         return out % q

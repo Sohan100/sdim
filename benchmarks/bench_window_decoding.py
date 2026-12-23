@@ -3,6 +3,7 @@ Window decoding (`shepherd.decoders._window`, a prototype) against decoding all 
 
     python benchmarks/bench_window_decoding.py time   [--distance 3] [--rounds 100 1000 10000 100000]
     python benchmarks/bench_window_decoding.py compare --rounds 100 1000 --shots 4096
+    python benchmarks/bench_window_decoding.py errors --rounds 40 --shots 4096 --dimension 3 --retry-unmatched
     python benchmarks/bench_window_decoding.py errors [--distance 3] [--rounds 100] [--shots 100000]
 
 All modes sample a rotated surface code memory with circuit-level noise. `time` prints the time
@@ -82,8 +83,9 @@ class Memory:
         return detections, observables % q
 
 
-def decoder_of(memory: Memory, name: str, commit: int, buffer: int) -> WindowDecoder:
-    return WindowDecoder(Decoder.create(name).compile_decoder_for_dem(memory.short), memory.layout, commit, buffer)
+def decoder_of(memory: Memory, name: str, commit: int, buffer: int, retry_unmatched: bool = False) -> WindowDecoder:
+    return WindowDecoder(Decoder.create(name).compile_decoder_for_dem(memory.short), memory.layout, commit, buffer,
+                         retry_unmatched=retry_unmatched)
 
 
 def timing(args, memory: Memory) -> None:
@@ -91,7 +93,7 @@ def timing(args, memory: Memory) -> None:
     for r in args.rounds:
         shots = args.shots               # the same at every r: a batch pays the steps of a window once
         detections, _ = memory.sample(r + 1, shots, args.seed)
-        decoder = decoder_of(memory, args.decoder, args.commit, args.buffer)
+        decoder = decoder_of(memory, args.decoder, args.commit, args.buffer, args.retry_unmatched)
         began = time.perf_counter()
         decoder.decode_shots(detections[:1])
         first = time.perf_counter() - began
@@ -109,7 +111,7 @@ def compare(args, memory: Memory) -> None:
           "\n| --: | --: | :-- | --: | --: | --: |")
     for r in args.rounds:
         detections, _ = memory.sample(r + 1, args.shots, args.seed)
-        decoder = decoder_of(memory, args.decoder, args.commit, args.buffer)
+        decoder = decoder_of(memory, args.decoder, args.commit, args.buffer, args.retry_unmatched)
         methods = [decoder.decode_shots, decoder.whole(r + 1).decode_shots]
         for method in methods:
             method(detections)
@@ -130,10 +132,10 @@ def compare(args, memory: Memory) -> None:
 def errors(args, memory: Memory) -> None:
     print("| rounds | shots | window | whole | disagree | window - whole |\n| --: | --: | --: | --: | --: | --: |")
     for r in args.rounds:
-        decoder = decoder_of(memory, args.decoder, args.commit, args.buffer)
+        decoder = decoder_of(memory, args.decoder, args.commit, args.buffer, args.retry_unmatched)
         whole = decoder.whole(r + 1)
         block = max(1, min(args.shots, args.budget // r))
-        n = differ = 0
+        n = differ = retries = 0
         wrong = np.zeros(2, dtype=np.int64)
         gain = square = 0
         while n < args.shots:
@@ -143,6 +145,7 @@ def errors(args, memory: Memory) -> None:
             bad_a, bad_b = (a != observables).any(axis=1), (b != observables).any(axis=1)
             wrong += bad_a.sum(), bad_b.sum()
             differ += int((a != b).any(axis=1).sum())
+            retries += decoder.last_retries
             step = bad_a.astype(np.int64) - bad_b
             gain, square, n = gain + int(step.sum()), square + int((step ** 2).sum()), n + count
         rate = wrong / n
@@ -150,6 +153,8 @@ def errors(args, memory: Memory) -> None:
         paired = math.sqrt(max(square / n - (gain / n) ** 2, 0) / n)
         print(f"| {r:,} | {n:,} | {rate[0]:.5f} +- {error[0]:.5f} | {rate[1]:.5f} +- {error[1]:.5f} | {differ:,} | "
               f"{gain / n:+.6f} +- {paired:.6f} |", flush=True)
+        if args.retry_unmatched:
+            print(f"Whole-graph retries for {r} rounds: {retries} of {n} shots.", file=sys.stderr, flush=True)
 
 
 def main() -> None:
@@ -165,7 +170,11 @@ def main() -> None:
     parser.add_argument("--buffer", type=int, help="rounds a window looks ahead, the distance by default")
     parser.add_argument("--budget", type=int, default=2_000_000, help="the most rounds that errors decodes in one batch")
     parser.add_argument("--seed", type=int, default=1)
+    parser.add_argument("--retry-unmatched", action="store_true",
+                        help="retry shots with residual matching events at a cut on the full graph")
     args = parser.parse_args()
+    if args.retry_unmatched and args.decoder != "pymatching":
+        parser.error("--retry-unmatched requires the matching decoder")
     if args.rounds is None:
         args.rounds = [100, 1000] if args.mode == "compare" else [100, 1000, 10000, 100000]
     args.commit = 4 * args.distance if args.commit is None else args.commit
