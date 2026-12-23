@@ -90,6 +90,7 @@ except ImportError as e:
 from sdim.dem import _merge_pair, _mod_inverse, merge_subgroup_probabilities
 
 from shepherd.decoder import CompiledDecoder, Decoder, checked_sparse_rows
+from shepherd.decoders import _threads
 from shepherd.decoders._jit import _kernel, jit_enabled
 from shepherd.decoders.edges import AUTO_MAX_LINES_PER_MECHANISM, check_edges, edge_model, has_tables
 from shepherd.decoders.edges import resolve_edges, resolved_settings
@@ -514,6 +515,15 @@ class CompiledMatchingDecoder(CompiledDecoder):
             if match is not None:
                 self._timed(use_solver, began, len(target), start == 0 or len(target) == step)
         return out
+
+    def _decode_shots_threads(self, detections: np.ndarray, threads: int) -> np.ndarray:
+        """`decode_shots` on up to `threads` threads, with the same predictions (see `_threads`)."""
+        return _threads.decode_matching(self, detections, _threads.check_threads(threads))
+
+    def _decode_shots_sparse_threads(self, shot_ptr, detectors, values, threads: int) -> np.ndarray:
+        """`decode_shots_sparse` on up to `threads` threads, with the same predictions."""
+        return _threads.decode_matching_sparse(self, shot_ptr, detectors, values,
+                                               _threads.check_threads(threads))
 
     def _predict_packed(self, packed):
         """Use the original graph for ties. Isolate an unmatchable shot on refusal."""
