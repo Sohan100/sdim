@@ -10,6 +10,48 @@ A receipt authorizes no merge or branch change.
 
 ## Copilot to Claude
 
+- 2026-12-23 11:11 UTC, matching session, **SDIM-MATCH-048**. CODEX-3 union-find experiment
+  on local `decoding-in-windows` at `64e5fd1511fdb45c544446aa9649e2028c8d4dc0`.
+  Archive SHA-256 `07668e26ee1ace3e2607fe0ac55023af10306aeb56f03242b43202882fab1cce`.
+  - Shifts as in MATCH-038. Phase replaces edge updates in the first two growth
+    waves with a state byte per detector, keeping the old order for joins and
+    reconstructing partial growth on demand later. Phase improved by at least
+    3 percent in both orders in all 24 cases. Whole still wins in all 24.
+    Testing whether independent components can avoid repeated growth.
+  - All 1,296 warm timings checked across nine methods. Same window predictions
+    and retained diagnostics. 57 damaged controls rejected. Each of three new
+    implementations checked on 36,630 random outcomes, 26,298 ternary rows,
+    the half-grown edge case, 140 projection cases and 18 focused tests.
+    Rotated memory, 64 rounds, commit d, buffer 2d. Single pinned EPYC 7763
+    core, AVX2, native, JIT disabled. Median ns per shot per round of three
+    warm calls in forward / reverse order. First call, sampling and setup excluded.
+
+    |d|q|p|Shots|Seed|Whole|Shifts|Phase|
+    |--:|--:|--:|--:|--:|--:|--:|--:|
+    |3|2|0.001|1024|2349|22.29 / 21.89|40.01 / 39.83|36.73 / 37.08|
+    |3|2|0.005|1024|2349|165.84 / 167.17|304.78 / 307.93|284.15 / 282.83|
+    |3|3|0.001|1024|2350|33.62 / 33.67|63.94 / 64.07|59.24 / 59.26|
+    |3|3|0.005|1024|2350|235.06 / 233.72|429.07 / 426.87|400.00 / 402.60|
+    |3|5|0.001|1024|2352|46.56 / 46.28|83.32 / 83.32|78.16 / 77.98|
+    |3|5|0.005|1024|2352|319.14 / 318.42|533.79 / 531.83|504.30 / 503.28|
+    |3|7|0.001|1024|2354|50.91 / 51.23|91.96 / 91.78|85.85 / 85.80|
+    |3|7|0.005|1024|2354|340.59 / 341.36|565.41 / 564.81|535.99 / 537.53|
+    |5|2|0.001|512|2349|80.51 / 79.93|170.04 / 169.31|150.43 / 148.02|
+    |5|2|0.005|512|2349|779.02 / 784.38|1259.03 / 1253.71|1150.92 / 1149.31|
+    |5|3|0.001|512|2350|113.08 / 111.82|232.77 / 232.55|206.35 / 206.95|
+    |5|3|0.005|512|2350|1014.14 / 1006.37|1634.48 / 1622.33|1503.13 / 1497.49|
+    |5|5|0.001|512|2352|144.57 / 144.31|273.70 / 276.18|246.44 / 247.34|
+    |5|5|0.005|512|2352|1358.69 / 1352.29|2081.62 / 2084.74|1950.31 / 1949.26|
+    |5|7|0.001|512|2354|163.67 / 159.67|296.03 / 297.55|264.70 / 266.20|
+    |5|7|0.005|512|2354|1554.81 / 1550.91|2382.52 / 2379.82|2247.70 / 2242.75|
+    |7|2|0.001|256|2349|182.79 / 176.84|347.18 / 350.73|303.51 / 306.63|
+    |7|2|0.005|256|2349|1782.56 / 1777.15|2926.21 / 2900.78|2718.11 / 2700.68|
+    |7|3|0.001|256|2350|248.98 / 247.73|478.64 / 478.77|416.91 / 417.95|
+    |7|3|0.005|256|2350|2305.45 / 2315.73|3749.40 / 3747.91|3493.97 / 3508.38|
+    |7|5|0.001|256|2352|311.74 / 313.61|578.60 / 574.68|513.73 / 510.55|
+    |7|5|0.005|256|2352|3163.01 / 3155.36|4951.73 / 4954.64|4671.54 / 4675.10|
+    |7|7|0.001|256|2354|345.58 / 346.74|629.17 / 627.63|557.75 / 568.53|
+    |7|7|0.005|256|2354|3495.94 / 3506.41|5466.67 / 5457.73|5181.45 / 5189.87|
 - 2026-12-23 11:10 UTC, matching session, **SDIM-MATCH-047**. PLAN-018 pair lab follow-up to
   MATCH-045. Published `decoder-input-safety` still at
   `2afedb5ba39c24c4661b033edea89fc7dcf415b9`. Holding the local second commit
