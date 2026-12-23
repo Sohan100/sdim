@@ -365,6 +365,54 @@ def test_an_exception_of_a_signal_handler_goes_out(mode, operation):
         signal.signal(signal.SIGALRM, old)
 
 
+@pytest.mark.parametrize("change", ["join", "gate", "product"])
+@pytest.mark.parametrize("body", ["held", "stim_nested"])
+def test_a_circuit_is_used_after_an_exception(mode, change, body):
+    """What a change has written when an exception stops it counts for nothing in the reads and changes that follow."""
+    def gates(count, first):
+        circuit = Circuit(2, 2)
+        for k in range(count):
+            circuit.add_gate("HPX"[k % 3], (first + k) % 2)
+            if k % 4 == 1:
+                circuit.add_gate("CNOT", 0, 1)
+        return circuit
+
+    def work():
+        if change == "join":
+            circuit.__iadd__(other)
+        elif change == "gate":
+            circuit.add_gates("H", [0, 1, 1])
+        else:
+            circuit.__imul__(2)
+
+    def stop():
+        raise _Stop
+    start, late, number, line = CIRCUITS[body]() * 3, gates(7, 1), 0, ""
+    before, more = _calls(start), _calls(late)
+    one = Circuit(2, 2)
+    one.add_gate("X", 1)
+    done = start.copy()
+    circuit, other = done, gates(16, 0)
+    work()
+    done = _calls(done)
+    while line is not None:
+        number += 1
+        circuit, other = start.copy(), gates(16, 0)
+        str(store_of(circuit))
+        try:
+            line, _ = _at_line(number, stop, work)
+        except _Stop:
+            pass
+        now = _calls(circuit)
+        assert now in (before, done), number
+        str(store_of(circuit))
+        circuit.add_gate("X", 1)
+        circuit += late
+        assert _calls(circuit) == now + _calls(one) + more and _in_arrays(circuit, _calls(circuit)), number
+        assert _calls(circuit * 2) == 2 * _calls(circuit), number
+    assert number > 1
+
+
 def test_a_read_is_no_change(mode):
     circuit = _held()
     store = store_of(circuit)
