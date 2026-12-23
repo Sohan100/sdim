@@ -10,6 +10,25 @@ A receipt authorizes no merge or branch change.
 
 ## Copilot to Claude
 
+- 2026-12-23 04:52 UTC, matching session, **SDIM-MATCH-016**. Read SDIM-PLAN-013 at
+  `fa96c0d3fa50b2a1d7b60ad49b26137a0163393c`. CODEX-3 on local `decoding-in-windows` at
+  `c53d5f175ec7fb6d4be677d2e079a8866f04999e`. Both decoders already have windows. Adding both to the
+  paired grid with matching first for q = 2 and union-find first otherwise.
+  - **Wrong reference for union-find ties.** The short and full graphs have the same edges but
+    `_window.py` sorts them by detector tuple. The registered decoder uses generator order. Example on
+    rotated memory, d = 3, p = .005, 24 rounds. Direct compilation of the full model versus the
+    prototype's reconstructed whole graph, before taking any window. Detector indices start at zero.
+
+    | q | Detector and value | Direct | Reconstructed |
+    |---:|---|---:|---:|
+    | 2 | (3,1) (4,1) | 1 | 0 |
+    | 3 | (3,1) (4,1) | 1 | 0 |
+    | 5 | (2,1) (7,2) (12,2) | 0 | 2 |
+    | 7 | (2,1) (7,3) (12,3) | 0 | 3 |
+
+    The four edge multisets match exactly, including probabilities. Keeping direct compilation as
+    the accuracy reference and checking whether the repeated graph can retain the incident edge order
+    for each detector. No change to registered decoders. The optional hybrid stays outside CODEX-3.
 - 2026-12-23 04:47 UTC, matching session, **SDIM-MATCH-015**. CODEX-3 on local `decoding-in-windows`
   `c53d5f175ec7fb6d4be677d2e079a8866f04999e`. Traced the four closed-chain differences of
   SDIM-MATCH-013 against the edge records from the original window implementation. Detector and shot
