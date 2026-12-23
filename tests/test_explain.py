@@ -219,3 +219,59 @@ def test_the_value_added_to_a_record(q):
     (error,) = explain_errors(circuit, [SimpleNamespace(detectors={0: 4 % q}, observables={})])
     assert (error.locations[0].record, error.locations[0].record_value) == (0, 2)
     assert "flipping rec[0] by 2" in str(error)
+
+
+def test_every_location_as_stim_on_random_circuits():
+    stim = pytest.importorskip("stim")
+    from sdim.stim_io import from_stim
+
+    letter = {(1, 0): "X", (0, 1): "Z", (1, 1): "Y"}
+    rng = np.random.default_rng(7)
+    compared = 0
+    for trial in range(60):
+        n = int(rng.integers(2, 5))
+        theirs = stim.Circuit()
+        theirs.append("R", range(n))
+        for _ in range(int(rng.integers(3, 20))):
+            a, b = (int(v) for v in rng.choice(n, 2, replace=False))
+            r = rng.random()
+            if r < 0.3:
+                theirs.append(str(rng.choice(["H", "S", "S_DAG"])), [a])
+            elif r < 0.55:
+                theirs.append(str(rng.choice(["CX", "CZ", "SWAP"])), [a, b])
+            elif r < 0.75:
+                theirs.append(str(rng.choice(["X_ERROR", "Z_ERROR", "DEPOLARIZE1"])), [a], 0.01)
+            elif r < 0.8:
+                theirs.append("DEPOLARIZE2", [a, b], 0.01)
+            elif r < 0.9:
+                theirs.append("TICK")
+            else:
+                theirs.append(str(rng.choice(["M", "MX", "R"])), [a])
+        theirs.append("M", range(n))
+        total = theirs.num_measurements
+        for flow in theirs.without_noise().flow_generators():
+            records = flow.measurements_copy()
+            if records and not flow.input_copy().weight and not flow.output_copy().weight:
+                theirs.append("DETECTOR", [stim.target_rec((m % total) - total) for m in records])
+        expected = {}
+        for error in theirs.explain_detector_error_model_errors():
+            key = tuple(sorted(t.dem_target.val for t in error.dem_error_terms))
+            expected[key] = {(place.tick_offset, tuple(sorted((t.gate_target.value, t.gate_target.pauli_type)
+                                                              for t in place.flipped_pauli_product)))
+                             for place in error.circuit_error_locations}
+        ours = from_stim(str(theirs))
+        asked = [SimpleNamespace(detectors={d: 1 for d in key}, observables={}) for key in expected]
+        for key, error in zip(expected, explain_errors(ours, asked)):
+            seen = set()
+            for location in error.locations:
+                for powers in product(range(2), repeat=len(location.invisible)):
+                    factors = {a: list(v) for a, v in location.pauli.factors.items()}
+                    for used, pauli in zip(powers, location.invisible):
+                        for a, (x, z) in pauli.factors.items() if used else ():
+                            old = factors.setdefault(a, [0, 0])
+                            factors[a] = [old[0] ^ x, old[1] ^ z]
+                    if product_of := tuple(sorted((a, letter[tuple(v)]) for a, v in factors.items() if any(v))):
+                        seen.add((location.tick, product_of))
+            assert seen == expected[key], (trial, key, str(theirs))
+            compared += 1
+    assert compared > 60

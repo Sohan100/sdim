@@ -192,7 +192,9 @@ def likeliest_error_sat_problem(model, *, quantization: int = 100, format: str =
     The most probable undetectable logical error as a MaxSAT problem.
 
     Each effect weighs its log odds against doing nothing, scaled so the largest is `quantization`
-    and rounded, as `stim.Circuit.likeliest_error_sat_problem` does.
+    and rounded, as `stim.Circuit.likeliest_error_sat_problem` does.  The effects of one mechanism
+    exclude each other here, while Stim splits a depolarizing error into independent ones, so at
+    q = 2 the two can have different weights and optima for circuits with depolarizing noise.
 
     Args:
         model (DetectorErrorModel or Circuit): A circuit is turned into its model first.
