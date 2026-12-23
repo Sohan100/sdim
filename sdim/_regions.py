@@ -214,6 +214,18 @@ def _sweep(q, n, gate, qa, qb, scalar, record_start, record_entries, wanted_tick
     return out, count, -1, -1
 
 
+class _Pairs(dict):
+    """{a * q + b: (a, b)}, one tuple for each pair."""
+
+    def __init__(self, q: int):
+        super().__init__()
+        self.q = q
+
+    def __missing__(self, code: int) -> tuple:
+        pair = self[code] = divmod(code, self.q)
+        return pair
+
+
 class Regions(Mapping):
     """
     {target: {tick: Pauli}} of `detecting_regions`, read only.  The Paulis of a target are made
@@ -222,22 +234,37 @@ class Regions(Mapping):
 
     def __init__(self, dimension: int, spans: dict, rows):
         self._dimension, self._spans, self._rows, self._made = dimension, spans, rows, {}
+        self._columns = None
+
+    def _split(self) -> tuple:
+        """
+        The rows as lists, with one run of rows for each (target, tick).  Lists of ints and shared
+        tuples give the garbage collector little to walk.
+        """
+        rows = self._rows
+        change = (rows[1:, 0] != rows[:-1, 0]) | (rows[1:, 2] != rows[:-1, 2])
+        starts = np.concatenate(([0], np.flatnonzero(change) + 1, [len(rows)])) if len(rows) else np.zeros(1, int)
+        first = dict(zip(self._spans, np.searchsorted(starts, [lo for lo, _ in self._spans.values()]).tolist()))
+        pairs = _Pairs(self._dimension)
+        codes = (rows[:, 3] * self._dimension + rows[:, 4]).tolist()
+        self._columns = (starts.tolist(), rows[starts[:-1], 0].tolist(), rows[:, 1].tolist(),
+                         list(map(pairs.__getitem__, codes)), first)
+        return self._columns
 
     def __getitem__(self, target: str) -> dict:
         made = self._made.get(target)
         if made is None:
-            lo, hi = self._spans[target]
-            made = {}
-            factors: dict = {}
-            tick = None
-            for t, qudit, _, a, b in self._rows[lo:hi].tolist():
-                if t != tick:
-                    tick, factors = t, {}
-                    pauli = object.__new__(Pauli)
-                    pauli.dimension, pauli.phase, pauli.factors = self._dimension, 0, factors
-                    made[t] = pauli
-                factors[qudit] = (a, b)
-            self._made[target] = made
+            hi = self._spans[target][1]
+            starts, ticks, qudits, pairs, first = self._columns or self._split()
+            made = self._made[target] = {}
+            run = first[target]
+            i = starts[run]
+            while i < hi:
+                j = starts[run + 1]
+                pauli = made[ticks[run]] = object.__new__(Pauli)
+                pauli.dimension, pauli.phase = self._dimension, 0
+                pauli.factors = dict(zip(qudits[i:j], pairs[i:j]))
+                run, i = run + 1, j
         return made
 
     def __iter__(self):
