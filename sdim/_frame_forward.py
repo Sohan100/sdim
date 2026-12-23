@@ -195,6 +195,11 @@ def _counter(means: list):
     return count
 
 
+def _is_fixed(value) -> bool:
+    """Whether the owner of this value of a param cannot change it in place."""
+    return value is None or type(value) in (str, int, float, bool) or isinstance(value, np.generic)
+
+
 class _Kinds:
     """The kinds of a circuit, numbered as they come up. The native reader calls `store_row` for each new parameter."""
 
@@ -242,8 +247,7 @@ class _Kinds:
 
     def note(self, params: dict) -> None:
         if not self.can_change:
-            self.can_change = not all(value is None or type(value) in (str, int, float, bool) or isinstance(value, np.generic)
-                                      for value in params.values())
+            self.can_change = not all(map(_is_fixed, params.values()))
 
     def store_factor(self, head: tuple, value) -> tuple:
         return self.factor(self.params(head, value))
@@ -511,6 +515,8 @@ def _fields(operations: list) -> tuple:
                 out[1, i] = op.qudit_index
                 if 9 <= g <= 13 or g == _N2:
                     out[2, i] = op.target_index
+            elif g == 0 and op.qudit_index is not None:
+                out[1, i] = op.qudit_index
     except (TypeError, ValueError, OverflowError) as error:
         raise _Unusual from error
     return tuple(out)
@@ -565,8 +571,9 @@ def _read_operations(circuits: list, n: int, q: int, kinds: _Kinds, use_native: 
         annotation = (gate == _DETECTOR) | (gate == _OBSERVABLE)
         if not (noise | acts | annotation | (gate == 0) | (gate == 21)).all():
             raise _Unusual
-        a, b = np.where(noise | acts, a, 0), np.where(two, b, 0)
-        if len(a) and (min(a.min(), b.min()) < -n or max(a.max(), b.max()) >= n) and (noise | acts).any():
+        on_qudit = noise | acts | (gate == 0)       # an I does nothing, but its qudit has to exist
+        a, b = np.where(on_qudit, a, 0), np.where(two, b, 0)
+        if on_qudit.any() and (min(a.min(), b.min()) < -n or max(a.max(), b.max()) >= n):
             raise _Unusual
         a, b = np.where(a < 0, a + n, a), np.where(b < 0, b + n, b)
         if (two & (a == b)).any():
@@ -765,8 +772,8 @@ def _draw_seed() -> int:
 
 def few_detectors(program, shots: int, dtype, bit_packed: bool):
     """
-    The arrays of `Program.sample_detectors` for at most `sdim.program._FEW_SHOTS` shots, or None for a call that
-    `frame_sampler` or the other frame sampler has to answer. It gives what `frame_sampler` gives and leaves the program
+    The arrays of `Program.sample_detectors` for at most `sdim.program._FEW_SHOTS` shots, None for a call that
+    `frame_sampler` has to look at, or False if that would refuse the circuits. It gives what `frame_sampler` gives and leaves the program
     and both generators in the same state, with less work before the first shot.
     """
     native = _backend._native()
@@ -780,7 +787,9 @@ def few_detectors(program, shots: int, dtype, bit_packed: bool):
     if bit_packed:
         _check_bit_packed(q)
     plan = _kept_plan(program, circuits, n, q, False)
-    if plan is None or plan.native is None:
+    if plan is None:
+        return False
+    if plan.native is None:
         return None
     key = native.seed_stream_key(_draw_seed())
     pending = PendingFrame(plan, random.getrandbits(64), None)
@@ -848,8 +857,22 @@ def _snapshot(circuits: list):
     return made
 
 
+class _Refused:
+    """In the place of the plan of circuits that `plan_of` leaves to the other sampler, so that they are read once."""
+
+    def __init__(self, store):
+        # The reader stopped somewhere, so this looks at all params.
+        self.can_change = store is None or not all(
+            all(map(_is_fixed, value)) if type(value) is tuple else _is_fixed(value) for value in store.params)
+
+
 def _kept_plan(program, circuits: list, n: int, q: int, records: bool) -> ForwardPlan | None:
-    """`plan_of` for a call, or the plan of the call before it if nothing can have changed since."""
+    """`plan_of` for a call, or the answer of the call before it if nothing can have changed since."""
+    made = _kept_answer(program, circuits, n, q, records)
+    return None if type(made) is _Refused else made
+
+
+def _kept_answer(program, circuits: list, n: int, q: int, records: bool) -> ForwardPlan | _Refused:
     store = circuits[0].__dict__.get("operations") if len(circuits) == 1 else None
     kept = program.__dict__.get("_forward_plan")
     # Other circuits than open stores without tables or arrays are compared with a copy of what the plan was made from. The
@@ -871,16 +894,16 @@ def _kept_plan(program, circuits: list, n: int, q: int, records: bool) -> Forwar
             if kept[2] or not store.odd and dict not in map(type, store.params):
                 program.__dict__["_forward_plan"] = key, kept[1], True
                 return kept[1]
-        plan = plan_of(circuits, n, q, records=records)
-        if plan is not None and not plan.can_change and not again and not store.closed:
+        plan = plan_of(circuits, n, q, records=records) or _Refused(None if store.closed else store)
+        if not plan.can_change and not again and not store.closed:
             program.__dict__["_forward_plan"] = key, plan, False
             return plan
     elif noted:
         if kept[1] is not None and kept[2].same_circuits(circuits):
             return kept[1]
         copy_of = _snapshot(circuits)
-        plan = plan_of(circuits, n, q, records=records)
+        plan = plan_of(circuits, n, q, records=records) or _Refused(None)
     else:
-        plan = plan_of(circuits, n, q, records=records)
-    program.__dict__["_forward_plan"] = None if plan is None else (copied, None if copy_of is None else plan, copy_of)
+        plan = plan_of(circuits, n, q, records=records) or _Refused(None)
+    program.__dict__["_forward_plan"] = copied, None if copy_of is None else plan, copy_of
     return plan

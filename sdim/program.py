@@ -5402,12 +5402,14 @@ class Program:
             IndexError: If a gate acts on a qudit outside the program.
         """
         with self._lock, _circuit_locks(self.circuits):
+            rows = None
             if (type(shots) is int and 0 < shots <= _FEW_SHOTS and chunk_size is None and method == "frame"
                     and reference == "tableau" and (forward := _frame_forward()) is not None):
                 rows = forward.few_detectors(self, shots, dtype, bool(bit_packed))
-                if rows is not None:
+                if rows:
                     return rows
-            sampler = self._detector_sampler(shots, chunk_size, dtype, bool(bit_packed), method, reference)
+            sampler = self._detector_sampler(shots, chunk_size, dtype, bool(bit_packed), method, reference,
+                                             rows is not False)
             return sampler.take(sampler.shots)
 
     def iter_detectors(self, shots: int, *, chunk_size: int | None = None, dtype=np.int64,
@@ -5786,15 +5788,19 @@ class Program:
                                           reference=reference)
         return sampler.chunks(sampler.chunk_size)
 
-    def _detector_sampler(self, shots, chunk_size, dtype, bit_packed: bool, method, reference) -> _ArraySampler:
-        """The _ArraySampler of sample_detectors and iter_detectors with `method` (see _DETECTOR_METHODS)."""
+    def _detector_sampler(self, shots, chunk_size, dtype, bit_packed: bool, method, reference,
+                          forward: bool = True) -> _ArraySampler:
+        """
+        The _ArraySampler of sample_detectors and iter_detectors with `method` (see _DETECTOR_METHODS). forward=False says
+        that this call has already found that sdim._frame_forward refuses the circuits.
+        """
         if not (isinstance(method, str) and method in _DETECTOR_METHODS):
             raise ValueError(f'method must be "frame" or "dem", not {method!r}.')
         _check_reference(reference, method)
         if method == "dem":
             return self._dem_array_sampler(shots, chunk_size, dtype, bit_packed)
         return self._array_sampler(shots, chunk_size, dtype, detectors=True, bit_packed=bit_packed,
-                                   reference=reference)
+                                   reference=reference, forward=forward)
 
     def _dem_array_sampler(self, shots, chunk_size, dtype, bit_packed: bool) -> _ArraySampler:
         """
@@ -5884,25 +5890,27 @@ class Program:
         return cache
 
     def _array_sampler(self, shots, chunk_size, dtype, detectors: bool, bit_packed: bool = False,
-                       reference: str = "tableau") -> _ArraySampler:
+                       reference: str = "tableau", forward: bool = True) -> _ArraySampler:
         _check_reference(reference, "frame")
         # The checks, the reference shot and the IR all read the circuits' fields: once is enough.
         with _backend.shared_instruction_fields():
             shots = operator.index(shots)
             if shots < _BEYOND_INT64 or _native_seeded_int64:
                 return self._frame_array_sampler(shots, chunk_size, dtype, detectors, bit_packed,
-                                                 engine=reference)
+                                                 engine=reference, forward=forward)
             # Without an earlier signed specialisation (or with the JIT off), numba can
             # accept an unsigned count and fail later. Let the fallback decide where and how.
             with _backend._without_native():
                 return self._frame_array_sampler(shots, chunk_size, dtype, detectors, bit_packed,
-                                                 _FallbackArraySampler, engine=reference)
+                                                 _FallbackArraySampler, engine=reference, forward=forward)
 
     def _frame_array_sampler(self, shots, chunk_size, dtype, detectors: bool, bit_packed: bool,
-                             sampler_type=_ArraySampler, engine: str = "tableau") -> _ArraySampler:
+                             sampler_type=_ArraySampler, engine: str = "tableau",
+                             forward: bool = True) -> _ArraySampler:
         """
         Checks the arguments of the array samplers, runs the reference shot and prepares the
         noisy shots, with the random draws of `simulate(shots=shots + 1)` up to its frame run.
+        forward is that of `_detector_sampler`.
         """
         if shots < 0:
             raise ValueError(f"Cannot sample a negative number of shots, {shots}.")
@@ -5910,9 +5918,9 @@ class Program:
             chunk_size = operator.index(chunk_size)
             if chunk_size < 1:
                 raise ValueError(f"chunk_size must be at least 1, not {chunk_size}.")
-        forward = _frame_forward() if engine == "tableau" and shots < _BEYOND_INT64 else None
-        if forward is not None:
-            sampler = self._forward_sampler(forward, shots, chunk_size, dtype, detectors, bit_packed)
+        events = _frame_forward() if forward and engine == "tableau" and shots < _BEYOND_INT64 else None
+        if events is not None:
+            sampler = self._forward_sampler(events, shots, chunk_size, dtype, detectors, bit_packed)
             if sampler is not None:
                 return sampler
         # A cache from an earlier call, when nothing it was built from has changed (see _FrameCache):
