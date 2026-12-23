@@ -77,6 +77,16 @@ template <int W>
 SDIM_RR_INLINE void transpose_all(uint64_t* m) {
     uint64_t mask = 0x00000000FFFFFFFFull;
     for (int j = 32; j; j >>= 1, mask ^= mask << j) {
+        if constexpr (W == 1) {     // the loop that compilers turn into vectors
+            for (int k = 0; k < 64; k += 2 * j) {
+                for (int i = k; i < k + j; ++i) {
+                    const uint64_t t = ((m[i] >> j) ^ m[i + j]) & mask;
+                    m[i] ^= t << j;
+                    m[i + j] ^= t;
+                }
+            }
+            continue;
+        }
         for (int k = 0; k < 64; k = ((k | j) + 1) & ~j) {
             uint64_t *a = m + k * W, *b = m + (k + j) * W;
             for (int g = 0; g < W; ++g) {
