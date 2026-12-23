@@ -33,12 +33,15 @@
 
 #if defined(__GNUC__) || defined(__clang__)
 #define SDIM_FF_INLINE inline __attribute__((always_inline))
+// GCC compiles a lambda without the target of the function around it, unless it is inlined there.
+#define SDIM_FF_INLINE_LAMBDA __attribute__((always_inline))
 #if defined(__x86_64__)
 #define SDIM_FF_X86 1
 #define SDIM_FF_TARGET(x) __attribute__((target(x)))
 #endif
 #else
 #define SDIM_FF_INLINE __forceinline
+#define SDIM_FF_INLINE_LAMBDA
 #endif
 
 namespace nb = nanobind;
@@ -1428,7 +1431,7 @@ public:
                 if (!v[k] || !set) continue;
                 add(shot, set, R::kUnits == 1 ? 1 : uint64_t{v[k]} * s.scales[at + static_cast<size_t>(k)] % q);
             }
-        }, [&](const Block& block, int64_t base, int64_t events, Lanes& lanes) {
+        }, [&](const Block& block, int64_t base, int64_t events, Lanes& lanes) SDIM_FF_INLINE_LAMBDA {
             if constexpr (R::kUnits == 1) {
                 const Table::Sources& s = table.groups[static_cast<size_t>(block.group)];
                 scatter_bits(table, s.sets.data() + block.first * s.rank, block.equal ? nullptr : s.bounds.data() + block.first, s.rank, block, events, lanes, rows + (base - from) * stride, stride);
