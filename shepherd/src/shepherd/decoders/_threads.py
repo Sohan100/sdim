@@ -13,6 +13,11 @@ finished, on the calling thread. So is everything that only the numba kernels ca
 
 A batch is decoded on the calling thread alone when it is small. Otherwise its first shots are decoded
 there and timed, and each thread that starts must have `_SECONDS_PER_THREAD` of the rest.
+
+Threads are started for each call and joined before it returns. Starting and joining four takes
+about 0.23 ms, and inside a call the last one can start later than that. On four cores, batches of
+10 to 40 ms on one thread reached 0.53 to 0.85 of the speed-up of four forked processes. Longer
+batches reached at least 0.74 of it, and at least 0.78 at code distances of 11 and more.
 """
 
 from __future__ import annotations
