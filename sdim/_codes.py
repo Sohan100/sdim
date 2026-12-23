@@ -415,8 +415,8 @@ def _color(distance, rounds, dimension, noise):
     b.reset(list(range(len(qubit))))
     one_round()
     one_round()
-    b.detectors([_sum([(1, m - i), (1, 2 * m - i)]) for i in range(m)])
-    compare = [_sum([(1, m - i), (1, 2 * m - i), (1, 3 * m - i)]) for i in range(m)]
+    b.detectors([f"rec[-{m - i}]+rec[-{2 * m - i}]" for i in range(m)])
+    compare = [f"rec[-{m - i}]+rec[-{2 * m - i}]+rec[-{3 * m - i}]" for i in range(m)]
 
     def later_round():
         one_round()
@@ -432,18 +432,18 @@ def _color(distance, rounds, dimension, noise):
         data_gate(noisy=False)
     b.add("M", data_qubits)
 
+    # The data records of each face, then those of the measure records whose sum the face's is.
     faces = []
     for i, (x, y) in enumerate(measure):
-        face = [n - data_record[x + dx, y + dy] for dx, dy in _COLOR_DELTAS if (x + dx, y + dy) in data_record]
+        face = "+".join([f"rec[-{n - data_record[x + dx, y + dy]}]" for dx, dy in _COLOR_DELTAS
+                         if (x + dx, y + dy) in data_record])
         last, previous = n + m - i, n + 2 * m - i
-        terms = [(1, back) for back in face]
         if rounds % 3 == 0:
-            terms.append((-1, last))
+            faces.append(f"{face}-rec[-{last}]")
         elif rounds % 3 == 1:
-            terms.append((-1, previous))
+            faces.append(f"{face}-rec[-{previous}]")
         else:
-            terms += [(1, last), (1, previous)]
-        faces.append(_sum(terms))
+            faces.append(f"{face}+rec[-{last}]+rec[-{previous}]")
     b.detectors(faces)
     b.add("LOGICAL_OBSERVABLE", expr=_sum([(1, n - data_record[c]) for c in data if c[1] == 0]))
 
