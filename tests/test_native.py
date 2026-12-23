@@ -63,7 +63,9 @@ def test_numba_twin_against_python_integers(q):
 def test_native_gives_the_bytes_of_numba_for_every_isa(q):
     _require_native()
     isas = _backend.native_supported_isas()
-    assert isas[0] == "scalar" and _backend.native_isa() == isas[-1]
+    # The set that SDIM_NATIVE_ISA names, else the widest that the CPU supports.
+    in_use = os.environ.get("SDIM_NATIVE_ISA", "").strip().lower() or isas[-1]
+    assert isas[0] == "scalar" and _backend.native_isa() == in_use
     for n in LENGTHS:
         for seed in range(2):
             x, y, c = _inputs(q, n, seed)
