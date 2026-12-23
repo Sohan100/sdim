@@ -148,6 +148,11 @@ def report(path):
                 cells[best] = cells[key]
     circuits = list(dict.fromkeys(k[0] for k in cells))
     print("# Whole calls and prepared samplers, one thread\n")
+    print("sdim_state is `19c0a72f` with `_state=True`, which sends circuits whose T gates do not commute to the\n"
+          "state engine. sdim_normal is `546ec4ee`. clifft_best is, for each cell, the fastest of the default,\n"
+          "`sharing=True` and `reconstruction=True`. No sampler post-selects here. `OUTPUT_QUBITS` lines are\n"
+          "removed from the files for every tool. The law of each sdim build was checked first (`law_calls.md`).\n"
+          "Where detectors are random without noise, the state engine reports raw values for them.\n")
     print("| tool | versions and instruction set |\n|---|---|")
     for tool, v in versions.items():
         print(f"| {tool} | {', '.join(f'{k} {x}' for k, x in v.items())} |")

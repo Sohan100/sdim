@@ -9,6 +9,7 @@ loop it uses.
 | `tools.py`, `records.py` | one adapter per tool |
 | `law.py`, `law_records.py` | each tool's output law against exact enumeration |
 | `refusals.py` | circuits `sdim.magic` refuses, with Clifft's and Tsim's times |
+| `calls.py` | whole calls from the text and prepared samplers, in `results/calls.md` |
 | `run.py`, `report.py` | the timings, and the tables with the list of losses |
 | `results/` | the law tables, the raw timings and `tables.md` |
 
