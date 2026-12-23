@@ -256,8 +256,10 @@ GAUGE_START, GAUGE_RESET, GAUGE_RECORD = 0, 1, 2
 _GAUGE_NAMES = ("start", "reset", "record")
 # The determinism test expands at most about this many (detector, column, column) terms at once.
 _PAIR_CHUNK = 1 << 22
-# A sampler makes its plan for whole blocks once it has drawn this many shots per mechanism.
+# A sampler makes its plan for whole blocks once it has drawn _LANE_FIRST_SHOTS and this many shots per mechanism, or a
+# twentieth of them for a model with axes or a small one. By then the plan has saved about what it costs.
 _LANE_SHOTS = 100
+_LANE_FIRST_SHOTS = 700
 # `MagicSampler._draw_in_pieces` clears about this many bytes of rows at a time, which fit in the second-level cache.
 _PIECE_BYTES = 1 << 19
 # Up to this many shots `MagicSampler._draw` draws the block of its last rows together with the whole blocks.
@@ -5509,10 +5511,14 @@ class MagicSampler:
         """
         The `MagicKeptPlan` that draws whole blocks without a mask, or None.
 
-        The plan costs about what 100 shots per mechanism save, so it is made once the stream has come to that
-        many `shots`.
+        The plan is made once the stream has come to so many `shots` that it would have saved what it costs. A shot
+        with axes is slow without the plan, so that comes sooner. No row depends on it.
         """
-        if self._lanes is None and shots >= max(_LANE_SHOTS * self._model.num_mechanisms, 16 * _SAMPLE_CHUNK):
+        if self._lanes is not None:
+            return self._lanes or None
+        count = self._model.num_mechanisms
+        slow = count > 64 and self._axis_free
+        if shots >= _LANE_FIRST_SHOTS + count * (_LANE_SHOTS if slow else _LANE_SHOTS // 20):
             from ._backend import native_isa
             isa = native_isa()
             bin_ptr, bin_pmax = self._arrays.bins[:2]

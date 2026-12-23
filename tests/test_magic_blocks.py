@@ -162,7 +162,7 @@ def test_the_plan_continues_the_stream(isa, monkeypatch):
     monkeypatch.setattr(_backend, "native_isa", lambda: isa)
     model = magic.model(noisy_memory(2, 5, 4))
     n = magic._LANE_SHOTS * model.num_mechanisms
-    sizes = (1000, n, 777, n)
+    sizes = (magic._LANE_FIRST_SHOTS - 100, n, 777, n)
     want = python_rows(model, "auto", sizes, monkeypatch)
     sampler = magic.compile_sampler(model, seed=11, dtype="auto")
     assert_rows(sampler.sample(sizes[0]), want[0])
