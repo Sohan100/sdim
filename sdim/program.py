@@ -4506,7 +4506,8 @@ _NATIVE_FUSED_PREP = True
 # LazyTableau (False: on the int64 arrays of a fresh default tableau, the same results and tableau).
 _LAZY_REFERENCE = True
 # Whether calls run a cached reference shot again before they make the model of its outcomes (see
-# _model_is_due). False makes the model at once, at every q, with the same outcomes.
+# _model_is_due), with the same outcomes. False makes the model at once at q = 2, and at q > 2 runs the
+# shot on the tableau until the model is due.
 _REPLAY_REFERENCE = True
 # Whether _fused_reference has sdim._native build the detectors and their linear rows (see _store_detectors).
 _NATIVE_FRAME_DETECTORS = True
@@ -4701,8 +4702,12 @@ class _FrameCache:
         self.random_rows = None
         self.record_flags = None
         self.affine = None
-        # The calls so far that ran the shot again for their outcomes (see Program._replayed_reference).
+        # The calls so far that ran the shot again for their outcomes (see Program._replayed_reference), and
+        # the groups of equal records at q > 2, None until counted (see _model_is_due).
         self.replays = 0
+        self.record_groups = None
+        # Whether the last try to run the shot for its records only did not run it.
+        self.no_replay = False
         # (num_qudits, dimension) of the PendingIdentity the initial tableau was when the cache was
         # made, else None: a program whose initial tableau is still a PendingIdentity of that size
         # starts from the same tableau, which is not made to be compared (see matches).
@@ -4911,23 +4916,33 @@ class _FrameCache:
         return circuits
 
 
+def _stream_noise(cache: _FrameCache) -> tuple:
+    """The noise arrays of the cache's frame stream, made here where no call has made them yet."""
+    noise = cache.stream_noise
+    if noise is None:
+        stream = object.__new__(_FrameStream)
+        stream._make_noise(cache.plan, cache.noise_model)
+        noise = stream.noise
+    return noise
+
+
 def _model_is_due(cache: _FrameCache) -> bool:
     """
     Whether the runs of the cached reference shot so far cost about as much as the model of its outcomes
     (sdim._reference_affine), so that a Program pays a few times the cheaper of the two at most, however
-    often it is called. Always False at odd q and on small circuits, where the shot costs about as much as the
-    model's product.
+    often it is called. At q > 2 see _odd_model_is_due.
 
-    Both costs are estimates in nanoseconds from the circuit's G operations, n qudits, R records and k random
+    At q = 2 both costs are estimates in nanoseconds from the circuit's G operations, n qudits, R records and k random
     ones: the model runs m = k + 64 noiseless frame shots, O(G m / 64), eliminates them,
     O(k m (k + m) / 512) word operations, and multiplies the records, O(R m^2 / 512). The shot takes O(G + n k), and
-    above 128 qubits it also clears n^2 / 2 bytes.
+    above 128 qubits it also clears n^2 / 2 bytes. On small circuits the shot costs about as much as the model's
+    product, and the answer is always False.
     No clock is read, so the same calls take the same way on every machine. The factors were fitted on circuits
     of 20 to 1,000 qubits, for the C++ kernels of both: without them the shot does not run again.
     """
     n, d = cache.size
     if d != 2:
-        return False
+        return _odd_model_is_due(cache)
     operations, records, k = cache.plan.op.shape[0], cache.plan.num_records, cache.draws
     m = k + 64
     words = (m + 63) >> 6
@@ -4942,6 +4957,45 @@ def _model_is_due(cache: _FrameCache) -> bool:
     return saved > 0 and cache.replays * saved >= model
 
 
+def _odd_model_is_due(cache: _FrameCache) -> bool:
+    """
+    _model_is_due at q > 2, from the same counts, and no clock.
+
+    The model runs m = k + 16 noiseless frame shots, O((G + R) m), and eliminates them, O(k m g) steps for the g
+    groups of equal records. A call on it takes O(k g + R). Where the shot runs for its records only, it takes
+    O(G + n k), and what a call saves is the difference. Where it does not (cache.no_replay), the shot runs on
+    the tableau, O(n (G + n + k)). It is then so much slower that the count also has the cached shot and the one
+    this call would run, and a small circuit gets its model at the first call that needs one. The factors were
+    fitted on 25 circuits of 17 to 1,921 qudits, and most estimates are within a factor of two to three. A dense tableau
+    makes the shot up to eight times slower than its estimate, which delays the model.
+    """
+    from ._lazy_jit import jit_enabled
+    n, d = cache.size
+    operations, records, k = cache.plan.op.shape[0], cache.plan.num_records, cache.draws
+    if k == 0 or not jit_enabled():
+        return True                 # the model costs nothing, or build says at once that there is none
+    m = k + 16
+    small = d < 1 << 16
+
+    def due(groups):
+        model = 115_000 + (4 * m // 5 + 20) * (operations + records) + (14 if small else 27) * k * m * groups // 10
+        if cache.no_replay:
+            return (cache.replays + 2) * (75_000 + n * (12 * operations + 120 * n + 830 * k) // 10) >= model
+        shot = 7_000 + 14 * operations + (18 if small else 30) * n * k // 10 + 270 * k
+        call = 7_000 + (13 if small else 19) * k * groups // 10 + records + 140 * k
+        return shot > call and cache.replays * (shot - call) >= model
+
+    # There are at least k groups and at most one per record. They are counted, once, only where that decides.
+    if due(records):
+        return True
+    if not due(min(k, records)):
+        return False
+    if cache.record_groups is None:
+        from ._reference_affine import record_groups
+        cache.record_groups = record_groups(cache.plan, _stream_noise(cache))
+    return due(cache.record_groups)
+
+
 def _affine_reference(cache: _FrameCache, state, reference: np.ndarray):
     """
     The AffineReference of the cache's reference shot (see sdim._reference_affine), if it predicts
@@ -4950,11 +5004,7 @@ def _affine_reference(cache: _FrameCache, state, reference: np.ndarray):
     model = None
     rows = cache.model_rows()
     if rows is not None and cache.reference is not None:
-        noise = cache.stream_noise
-        if noise is None:
-            stream = object.__new__(_FrameStream)
-            stream._make_noise(cache.plan, cache.noise_model)
-            noise = stream.noise
+        noise = _stream_noise(cache)
         from ._reference_affine import build
         try:
             model = build(cache.plan, noise, rows, cache.reference)
@@ -7093,9 +7143,8 @@ class Program:
         draws are replayed and the shot itself is left pending (see _FrameCache).  Measurements
         sampled from a state of `random` other than the cached shot's need that shot's outcomes:
         they come from a run of the shot for its records only (see _replayed_reference), or from
-        the model of the outcomes as a function of the draws (see sdim._reference_affine), which the
-        first call that needs it makes and checks against the cached shot; where there is neither,
-        the shot runs as in _frame_shots.
+        the model of the outcomes as a function of the draws (see sdim._reference_affine), which is made
+        and checked against the cached shot once the shots that ran are worth it; where there is neither, the shot runs as in _frame_shots.
         """
         key = cache.state_key
         if key is False and _MT_READER is None:
@@ -7117,9 +7166,17 @@ class Program:
         replayed = None
         if not (detectors or same or cache.affine):
             # A model that could not be made is False: such a cache runs the shot again at every call.
-            if cache.affine is not None or not _model_is_due(cache):
+            due = cache.affine is None and _model_is_due(cache)
+            if not due:
                 replayed = self._replayed_reference(cache)
-            if replayed is None and cache.affine is None:
+                cache.no_replay = replayed is None
+                if replayed is None and cache.affine is None:
+                    # At q = 2 the model is made at once. At q > 2 the shot runs on the tableau below until the
+                    # model is due.
+                    due = cache.size[1] == 2 or _model_is_due(cache)
+            if due:
+                # A call holds the locks of its program and its circuit, and only programs of one circuit
+                # object share a cache, so the model is made once.
                 cache.affine = _affine_reference(cache, cache.state_before, cache.reference)
                 if not cache.affine:
                     replayed = self._replayed_reference(cache)
@@ -7142,6 +7199,7 @@ class Program:
             reference = cache.affine.outcomes(draws)
         else:
             # As _frame_shots runs it: with records, natively where it can.
+            cache.replays += 1
             self._tableau_noise_enabled = False
             try:
                 records = self._simulate_tableau(SimulationOptions(shots=1), records=True)

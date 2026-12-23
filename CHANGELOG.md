@@ -1154,10 +1154,12 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
   distance-5 surface code takes 2.5 us instead of 5.1, and 64 rows take 13 us instead of 17. The sampler keeps two blocks of
   256 shots and copies rows out of them, so a call allocates only the arrays it returns until it needs a new block. The rows
   for a seed stay the same.
-- `Program.sample_measurements` keeps its model of the reference shot for larger codes at q > 2. The rotated surface code at
-  q = 3 lost it from distance 16 on, and every call then ran the reference shot on the tableau again. Now it loses it from
-  distance 26 on. One more shot of a used program takes 3.5 ms instead of 220 at distance 21 and q = 3, and 0.53 ms instead
-  of 1.0 at distance 11. The rows for a seed stay the same.
+- `Program.sample_measurements` at q > 2 makes its model of the reference shot once the shots that ran for a circuit have
+  cost about as much as making it, and the model has a limit on memory only. A rotated surface code at q = 3 had none from
+  distance 16 on. Calls from new states of `random` that run the shot for its records only get the model after about 110
+  calls at distance 21 and 300 at distance 31, and take 11 ms instead of 19 at distance 31 from then on. Where that shot is
+  not available the model comes within the first calls, and a call takes 11 ms instead of 1,900. The rows for a seed stay the
+  same.
 - The first `sample(n, bit_packed=True)` of a sampler from `DetectorErrorModel.compile_sampler`, with n up to 32, draws only
   its own rows with the C++ extension, as unpacked calls do. At distance 5 and 1,000 rounds it takes 0.1 ms instead of 19.
   The next call sets up the tables for whole blocks. The rows are the same.
