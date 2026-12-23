@@ -174,6 +174,10 @@ if(MSVC)
 endif()
 nanobind_add_module(_native NB_STATIC NOMINSIZE PROTECT_STACK ${SDIM_SOURCES})
 target_compile_features(_native PRIVATE cxx_std_20)
+# team.hpp starts threads, which an older glibc has in a library of its own.
+set(THREADS_PREFER_PTHREAD_FLAG ON)
+find_package(Threads REQUIRED)
+target_link_libraries(_native PRIVATE Threads::Threads)
 # On macOS the extension does not link libpython: ld accepts an undefined CPython symbol only when a
 # -U option names it, and nanobind passes one for each name in its cmake/darwin-ld-cpython.sym. The
 # CPython functions below are called by the sources but missing from that list; any other is an

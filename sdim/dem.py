@@ -4828,7 +4828,8 @@ def _sample_table_chunks(c_lo, c_hi, states, lk, tb, tab_info, tab_keep, tab_ali
 
 
 def _draw_blocks(arrays: tuple, stream: _BlockStream, first: int, det, obs, axes: tuple | None = None,
-                 bits: int | None = None, walk: list | None = None, core=None, dirty: bool = False) -> int:
+                 bits: int | None = None, walk: list | None = None, core=None, dirty: bool = False,
+                 team: int = 1, threads: int | None = None) -> int:
     """
     Fills det and obs, zero arrays with one row per shot, from blocks first, first + 1, ... of a stream.
 
@@ -4847,7 +4848,10 @@ def _draw_blocks(arrays: tuple, stream: _BlockStream, first: int, det, obs, axes
     sdim._native DemSamplerCore, `arrays` is None: the core draws the blocks
     in the single call of dem_walk below when it makes one, and gives the
     arrays otherwise. With `dirty`, det and obs may hold anything before
-    the call (`core` does not take it).
+    the call (`core` does not take it). With `axes` and a `team` above 1
+    `magic_walk` starts that many threads itself, which takes about a third of
+    the time that `_run_tasks` needs to start them. `threads` is the number
+    of threads for a large call, or None for numba's thread count.
 
     Returns:
         int: The block after the last one used.
@@ -4866,6 +4870,8 @@ def _draw_blocks(arrays: tuple, stream: _BlockStream, first: int, det, obs, axes
     n_chunks = -(-shots // _SAMPLE_CHUNK)
     states = stream.states(first, n_chunks)
     n_threads = _sample_threads(n_chunks, shots, cost)
+    if threads is not None:
+        n_threads = threads if n_chunks > 1 and shots * cost > _SAMPLE_PARALLEL_WORK else 1
     n_tasks = min(n_chunks, n_threads * _SAMPLE_TASKS_PER_THREAD) if n_threads > 1 else 1
     native = _native_walk() if axes is None else _native_magic_walk(axes, pack, d, tab_info)
     plan = None
@@ -4887,6 +4893,10 @@ def _draw_blocks(arrays: tuple, stream: _BlockStream, first: int, det, obs, axes
     if dirty:
         det.fill(0)
         obs.fill(0)
+    if team > 1 and axes is not None and plan is not None and native.magic_walk(
+            plan, 0, n_chunks, det, obs, _SAMPLE_CHUNK, states, bin_ptr, bin_pmax, bin_log_keep, always_off, pack, axes,
+            isa, -1 if bits is None else bits, team):
+        return first + n_chunks
     bounds = [n_chunks * i // n_tasks for i in range(n_tasks + 1)]
     if native is None and axes is None and bits is None and len(tab_info):
         nd = det.shape[1]

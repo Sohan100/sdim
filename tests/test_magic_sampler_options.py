@@ -23,6 +23,18 @@ from .test_magic_operator import with_observable
 from .test_magic_sampler import compiled_rows, rows_dem
 
 
+class PythonWalk:
+    """A sampler whose calls run without the C++ extension, whatever their options."""
+
+    def __init__(self, *args, **options):
+        self.sampler = magic.compile_sampler(*args, **options)
+
+    def sample(self, *args, **options):
+        from sdim import _backend
+        with _backend._without_native():
+            return self.sampler.sample(*args, **options)
+
+
 def noisy_protocol(d, seed=3):
     circ = circuits.magic_protocol(d if d <= 7 else 5)
     if d > 7:
@@ -41,7 +53,7 @@ def test_native_rotations_keep_the_stream_across_block_boundaries(dtype, monkeyp
     circuit = from_stim("RX 0 1\nT 0 1\nX_ERROR(0.4) 1 0\nX_ERROR(0.3) 0\nT_DAG 0 1\nMX 0 1\n"
                         "DETECTOR rec[-2]\nDETECTOR rec[-1]\n")
     sampler = magic.compile_sampler(circuit, seed=11, dtype=dtype, merge=False)
-    reference = magic.compile_sampler(circuit, seed=11, dtype=dtype, merge=False)
+    reference = PythonWalk(circuit, seed=11, dtype=dtype, merge=False)
     assert sampler.num_rotating
     expected = reference.sample(4609, threads=1)
     with monkeypatch.context() as patch:
@@ -70,7 +82,7 @@ def test_packed_blocks_are_written_directly_with_threads(rotate, threads, monkey
     if not rotate:
         text = "RX 0 1\nZ_ERROR(0.4) 1 0\nMX 0 1\n"
     circuit = from_stim(text + "DETECTOR rec[-2]\n" * 9 + "OBSERVABLE_INCLUDE(0) rec[-1]\n")
-    sampler, reference = [magic.compile_sampler(circuit, seed=53, dtype="auto", merge=False) for _ in range(2)]
+    sampler, reference = [make(circuit, seed=53, dtype="auto", merge=False) for make in (magic.compile_sampler, PythonWalk)]
     pack, sizes = magic._bit_packed_rows, []
 
     def counted(rows):
@@ -106,7 +118,7 @@ def test_native_packed_blocks_keep_dense_remainders(rotate, monkeypatch):
     if not rotate:
         text = "RX 0 1\nZ_ERROR(0.4) 1 0\nMX 0 1\n"
     circuit = from_stim(text + "DETECTOR rec[-2]\n" * 9 + "OBSERVABLE_INCLUDE(0) rec[-1]\n")
-    sampler, reference = [magic.compile_sampler(circuit, seed=53, dtype="auto", merge=False) for _ in range(2)]
+    sampler, reference = [make(circuit, seed=53, dtype="auto", merge=False) for make in (magic.compile_sampler, PythonWalk)]
     assert bool(sampler.num_rotating) == rotate
     pack = magic._bit_packed_rows
 
@@ -132,7 +144,7 @@ def test_native_rotations_cross_word_boundaries(pairs, nd, monkeypatch):
     text = ("RX 0\n" + "T 0\nX_ERROR(0.35) 0\nT_DAG 0\n" * pairs + "MX 0\n"
             + "DETECTOR rec[-1]\n" * nd + "OBSERVABLE_INCLUDE(0) rec[-1]\n")
     model = magic.model(from_stim(text), merge=False)
-    sampler, reference = [magic.compile_sampler(model, seed=53, dtype="auto") for _ in range(2)]
+    sampler, reference = [make(model, seed=53, dtype="auto") for make in (magic.compile_sampler, PythonWalk)]
     assert sampler.num_rotating and sampler.num_gauge == 1
     for n, packed in [(257, True), (512, False), (255, True)]:
         want = reference.sample(n, threads=1, bit_packed=packed)
@@ -161,7 +173,7 @@ def test_native_rotations_preserve_coin_order(gauges, width, packed, monkeypatch
         *(f"DETECTOR rec[-{i + 1}]" for i in range(gauges + 1)), "OBSERVABLE_INCLUDE(0) rec[-2]",
     ])
     model = magic.model(from_stim(text), merge=False)
-    sampler, reference = [magic.compile_sampler(model, seed=5, dtype="auto") for _ in range(2)]
+    sampler, reference = [make(model, seed=5, dtype="auto") for make in (magic.compile_sampler, PythonWalk)]
     # X on 0 draws every gauge coin. Cross the eight- and four-coin map limits.
     count = 4096 if width == 16 else 65536
     det, obs, fired, coins = reference.sample(count, return_fired=True, return_coins=True, threads=1)
@@ -195,7 +207,7 @@ def test_native_rotation_corrects_more_than_64_simultaneous_odd_terms(monkeypatc
         *(["DETECTOR rec[-1]"] * 62), "OBSERVABLE_INCLUDE(0) rec[-2]",
     ])
     model = magic.model(from_stim(text))
-    sampler, reference = [magic.compile_sampler(model, seed=1, dtype="auto") for _ in range(2)]
+    sampler, reference = [make(model, seed=1, dtype="auto") for make in (magic.compile_sampler, PythonWalk)]
     # Each gauge class has 34 terms. Both half-weights are odd, so an
     # active fault flips both images; truncating at 32 + 32 would flip neither.
     for n, packed in [(256, False), (4096, True)]:
@@ -228,7 +240,7 @@ def test_native_rotations_mix_bins_and_overlapping_touches(monkeypatch):
         *(f"DETECTOR rec[-{i + 1}]" for i in range(12)), "OBSERVABLE_INCLUDE(0) rec[-1]",
     ])
     model = magic.model(from_stim(text), merge=False)
-    sampler, reference = [magic.compile_sampler(model, seed=5, dtype="auto") for _ in range(2)]
+    sampler, reference = [make(model, seed=5, dtype="auto") for make in (magic.compile_sampler, PythonWalk)]
     for n, packed in [(4096, True), (4353, False), (255, True)]:
         want = reference.sample(n, threads=1, bit_packed=packed)
         with monkeypatch.context() as patch:
@@ -246,7 +258,7 @@ def test_declined_native_rotation_preserves_output_and_stream(monkeypatch):
     if native is None:
         pytest.skip("needs sdim._native")
     circuit = from_stim("RX 0\nT 0\nX_ERROR(0.5) 0\nT_DAG 0\nMX 0\nDETECTOR rec[-1]\n")
-    sampler, reference = [magic.compile_sampler(circuit, seed=93, dtype="auto") for _ in range(2)]
+    sampler, reference = [make(circuit, seed=93, dtype="auto") for make in (magic.compile_sampler, PythonWalk)]
     walk = native.magic_walk
     declined = []
 

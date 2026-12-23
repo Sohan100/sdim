@@ -1366,7 +1366,11 @@ nb::object magic_store(nb::handle blocks, int64_t n_qudits, nb::handle dimension
                        Flags refused, int64_t n1_id, double den1, double den2, double den4, nb::handle class_rows,
                        nb::handle expand, nb::tuple names) {
     I64 ends, ids, kinds, qudits, targets;
-    nb::object params = block_columns(blocks, ends, ids, kinds, qudits, targets, true);
+    // The operations of a circuit as (list, class, names), see instruction_columns, or its store.
+    const bool listed = PyTuple_CheckExact(blocks.ptr()) && PyTuple_GET_SIZE(blocks.ptr()) == 3;
+    const nb::object params = listed
+        ? instruction_columns(blocks[0], blocks[1], blocks[2], ends, ids, kinds, qudits, targets)
+        : block_columns(blocks, ends, ids, kinds, qudits, targets, true);
     if (params.is_none()) return params;
     const size_t n_blocks = ends.size(), count = qudits.size();
     if (ids.size() != n_blocks || kinds.size() != n_blocks || targets.size() != count) return nb::none();
@@ -1392,6 +1396,7 @@ nb::object magic_store(nb::handle blocks, int64_t n_qudits, nb::handle dimension
     I64 noise_gid(n_noise), noise_q(n_noise), noise_t(n_noise), block_of(n_noise), noise(3 * n_noise);
     for (size_t k = 0; k < n_noise; ++k) {
         const size_t i = at(split.noise_at[k]);
+        if (none[i] || (gates[i] != n1_id && none[count + i])) return nb::none();
         noise_gid[k] = gates[i];
         noise_q[k] = qudits[i];
         noise_t[k] = targets[i];
