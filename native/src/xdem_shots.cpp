@@ -393,7 +393,7 @@ struct File {
         draw_body(fs, first, lo, hi, prefix, nd, dets, obs);
     }
 
-#if SDIM_XDEM_AVX2
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
     __attribute__((target("avx2,popcnt"), flatten))
     void draw_avx2(const int64_t* fs, const int64_t* first, int64_t lo, int64_t hi, const uint32_t* prefix, int64_t nd,
                    uint8_t* dets, uint8_t* obs) {
