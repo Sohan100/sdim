@@ -320,7 +320,8 @@ void pauli_tiles_digits(In<U64> words, I64 count, In<I64, 2> scalars, InOut<T, 2
                         InOut<I64> letters) {
     const I64 n = static_cast<I64>(x.shape(1));
     if (count < 0 || count + kPadding > static_cast<I64>(words.shape(0)) || q < 3 ||
-        q >= I64{1} << (8 * sizeof(T) - 1) || scalars.shape(1) != 2 || !fits(x, z, phase, n, n, first, end, start) || !fits_letters(letters, phase))
+        q >= I64{1} << (8 * sizeof(T) - 1) || scalars.shape(1) != 2 ||
+        !fits(x, z, phase, n, n, first, end, start) || !fits_letters(letters, phase))
         throw std::invalid_argument("the arrays do not belong together");
     const Job<T> J{words.data(), count,        scalars.data(), n,   static_cast<U32>(q), x.data(),
                    z.data(),     phase.data(), letters.shape(0) ? letters.data() : nullptr, first, end, inverse, start};

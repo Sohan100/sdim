@@ -9,13 +9,15 @@
 // * A random outcome changes few columns or many.  It is noted, and a column takes the noted ones when a
 //   gate or a measurement reads it, or when kPending of them wait, all columns in one pass.  A column with no
 //   entry in any of their pivot rows is done after one test.
-// * At q = 2 the columns are flat, all lines in one piece, from the start if a line holds all rows, else once
-//   enough of their lines have an entry.  Then a pass takes all noted outcomes at once (symbol_panel.hpp).
+// * But at q = 3, the columns are flat, all lines in one piece, from the start if a line holds all rows, else once
+//   enough of their lines have an entry.  Then a pass takes all noted outcomes at once (symbol_panel.hpp and
+//   symbol_digit_panel.hpp).
 //
 // sdim/_symbol_run.py has the numba twin.  The forms are the only ones in which each random record is a
 // symbol of its own, so any correct run gives the same arrays.
 #include "frame_events_shared.hpp"
 #include "numpy_out.hpp"
+#include "symbol_digit_panel.hpp"
 #include "symbol_panel.hpp"
 
 #include <nanobind/nanobind.h>
@@ -28,6 +30,7 @@
 #include <cstring>
 #include <memory>
 #include <new>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -184,6 +187,7 @@ struct Ints {
     static constexpr bool kQubits = false;
     static constexpr I64 kEntries = 64 / sizeof(T);
     static constexpr int kBits = 8 * sizeof(T);
+    using Number = T;
     // c s mod q comes from the quotient ratio s / 2^kBits, ratio = c 2^kBits / q, which is at most 1 too small.
     struct Factor {
         T c, ratio;
@@ -409,37 +413,65 @@ private:
     std::vector<U32> free_;
 };
 
-// The columns at q = 2 when most lines have an entry: all lines of all rows in one piece, so that the row 2 i + 1
-// follows the row 2 i.
+// The columns when most lines have an entry: all lines of all rows in one piece, so that the row 2 i + 1 follows
+// the row 2 i.
+template <class Row>
 class FlatRows {
 public:
     static constexpr bool kFlat = true;
     using Handle = U64*;
     FlatRows(I64 count, I64 entries)
-        : count_(count), lines_((entries + Bits::kEntries - 1) / Bits::kEntries), store_(count * lines_) {
+        : count_(count), lines_((entries + Row::kEntries - 1) / Row::kEntries), store_(count * lines_) {
         std::fill_n(store_.data(), kWords * count * lines_, U64{0});
     }
     I64 lines() const { return lines_; }
     SDIM_FE_INLINE Handle at(I64 i) const { return store_.data() + kWords * lines_ * i; }
-    static SDIM_FE_INLINE U32 get(Handle s, I64 i) { return Bits::get(s, i); }
-    static SDIM_FE_INLINE void set(Handle s, I64 i, U32 v) { Bits::set(s, i, v); }
+    static SDIM_FE_INLINE U32 get(Handle s, I64 i) {
+        return Row::get(s + kWords * (i / Row::kEntries), i % Row::kEntries);
+    }
+    static SDIM_FE_INLINE void set(Handle s, I64 i, U32 v) {
+        Row::set(s + kWords * (i / Row::kEntries), i % Row::kEntries, v);
+    }
     template <class F>
     SDIM_FE_INLINE void each(Handle s, F f) const {
-        for (I64 w = 0; w < kWords * lines_; ++w)
-            for (U64 m = s[w]; m; m &= m - 1) f(64 * w + std::countr_zero(m), 1u);
+        for (I64 k = 0; k < lines_; ++k)
+            Row::each(s + kWords * k, [&](I64 i, U32 v) SDIM_LAMBDA_INLINE { f(k * Row::kEntries + i, v); });
     }
     SDIM_FE_INLINE I64 first(Handle s) const {
-        for (I64 w = 0; w < kWords * lines_; ++w)
-            if (s[w]) return 64 * w + std::countr_zero(s[w]);
+        for (I64 w = 0; w < kWords * lines_; ++w) {
+            if (s[w] == 0) continue;
+            const I64 k = w / kWords;
+            I64 found = -1;
+            Row::each(s + kWords * k, [&](I64 i, U32) SDIM_LAMBDA_INLINE {
+                if (found < 0) found = i;
+            });
+            return k * Row::kEntries + found;
+        }
         return -1;
     }
-    void take(const Rows<Bits>& rows) {
-        for (I64 i = 0; i < count_; ++i) rows.each(rows.at(i), [&](I64 k, U32) { Bits::set(at(i), k, 1); });
+    void take(const Rows<Row>& rows) {
+        for (I64 i = 0; i < count_; ++i) rows.each(rows.at(i), [&](I64 k, U32 v) { set(at(i), k, v); });
     }
 
 private:
     I64 count_, lines_;
     LineStore store_;
+};
+
+// What works on flat columns of a kind of row.
+template <class Row>
+struct FlatKernels {
+    using Of = const ColumnKernels*;
+    using Panel = SymbolPanel;
+    static Of of(Isa isa) { return &column_kernels(isa); }
+    static Panel panel(I64 lines, U32, Of kernels) { return {lines, *kernels}; }
+};
+template <class T, class Wide>
+struct FlatKernels<Ints<T, Wide>> {
+    using Panel = DigitPanel<T>;
+    using Of = typename Panel::Combine;
+    static Of of(Isa isa) { return Panel::combine_of(isa); }
+    static Panel panel(I64 lines, U32 q, Of combine) { return {lines, q, combine}; }
 };
 
 // The last operation on a qudit, the one before it, and whether the last is an M (14) or an M_X (15).
@@ -449,11 +481,16 @@ struct Last {
     I64 at = -1, before = -1, gate = 0;
 };
 
+// q = 3 has no panel yet.
+template <class Row>
+constexpr bool kMayBeFlat = !std::is_same_v<Row, Trits>;
+
 template <class Row, class Columns = Rows<Row>>
 class Dense {
 public:
     static constexpr bool kFlat = Columns::kFlat;
     using Column = typename Columns::Handle;
+    using Kernels = FlatKernels<Row>;
 
     Dense(const SymbolCircuit& circuit, SymbolForms& out)
         : c_(circuit), out_(out), n_(circuit.n), q_(static_cast<U32>(circuit.q)), row_(q_),
@@ -465,25 +502,27 @@ public:
     }
 
     // The same with flat columns from the start.
-    Dense(const SymbolCircuit& circuit, SymbolForms& out, const ColumnKernels& kernels)
+    Dense(const SymbolCircuit& circuit, SymbolForms& out, typename Kernels::Of kernels)
         requires(kFlat)
-        : c_(circuit), out_(out), n_(circuit.n), q_(2), row_(2), columns_(4 * n_, n_), noted_(2 * kPending, n_),
-          forms_(row_, n_, 1), outcomes_(row_, 2, 1), kappa_(static_cast<std::size_t>(2 * n_)),
+        : c_(circuit), out_(out), n_(circuit.n), q_(static_cast<U32>(circuit.q)), row_(q_), columns_(4 * n_, n_),
+          noted_(2 * kPending, n_), forms_(row_, n_, 1), outcomes_(row_, 2, 1),
+          kappa_(static_cast<std::size_t>(2 * n_)),
           constants_(static_cast<std::size_t>(n_)), slot_(static_cast<std::size_t>(2 * n_)),
-          applied_(static_cast<std::size_t>(2 * n_)), last_(static_cast<std::size_t>(n_)), kernels_(&kernels),
-          panel_(columns_.lines(), kernels) {
+          applied_(static_cast<std::size_t>(2 * n_)), last_(static_cast<std::size_t>(n_)), kernels_(kernels),
+          panel_(Kernels::panel(columns_.lines(), q_, kernels)) {
         set_start();
     }
 
     // Goes on with flat columns where `from` stopped.
-    Dense(Dense<Row, Rows<Row>>& from, const ColumnKernels& kernels)
+    Dense(Dense<Row, Rows<Row>>& from, typename Kernels::Of kernels)
         requires(kFlat)
         : c_(from.c_), out_(from.out_), n_(from.n_), q_(from.q_), row_(from.row_), columns_(4 * n_, n_),
           noted_(2 * kPending, n_), forms_(std::move(from.forms_)), outcomes_(std::move(from.outcomes_)),
           constant_(from.constant_), kappa_(std::move(from.kappa_)), constants_(std::move(from.constants_)),
           slot_(std::move(from.slot_)), applied_(static_cast<std::size_t>(2 * n_)), last_(std::move(from.last_)),
           now_(from.now_), row_now_(from.row_now_), hidden_(std::move(from.hidden_)), any_hidden_(from.any_hidden_),
-          measured_(std::move(from.measured_)), kernels_(&kernels), panel_(columns_.lines(), kernels) {
+          measured_(std::move(from.measured_)), kernels_(kernels),
+          panel_(Kernels::panel(columns_.lines(), q_, kernels)) {
         columns_.take(from.columns_);
     }
 
@@ -503,7 +542,7 @@ public:
             }
             for (I64 i = start; i < end; ++i) {
                 where = now_ = i;
-                if constexpr (Row::kQubits && !kFlat)
+                if constexpr (kMayBeFlat<Row> && !kFlat)
                     if (--look_ <= 0) {
                         const bool asked = look_ < 0;
                         look_ = n_;
@@ -653,25 +692,44 @@ private:
     void multiply(U32 d, U32 e, bool minus) {
         touch(d);
         touch(e);
-        if constexpr (kFlat) {
+        if constexpr (kFlat && Row::kQubits) {
             kappa_[d] = (kappa_[d] + kappa_[e] + 2 * kernels_->multiply(alpha(d), alpha(e), columns_.lines())) & 3;
         } else {
             if constexpr (Row::kQubits)
                 kappa_[d] = (kappa_[d] + kappa_[e] + 2 * columns_.parity(beta(d), columns_, alpha(e))) & 3;
             else
                 kappa_[d] = add_mod(kappa_[d], minus ? negate_mod(kappa_[e], q_) : kappa_[e], q_);
-            const auto factor = row_.factor(minus ? q_ - 1 : 1);
-            columns_.add(alpha(d), alpha(e), factor);
-            columns_.add(beta(d), beta(e), factor);
+            if constexpr (kFlat) {
+                add_flat(alpha(d), alpha(e), minus ? q_ - 1 : 1);
+            } else {
+                const auto factor = row_.factor(minus ? q_ - 1 : 1);
+                columns_.add(alpha(d), alpha(e), factor);
+                columns_.add(beta(d), beta(e), factor);
+            }
         }
+    }
+
+    // Flat columns at q > 2: alpha and beta of d += c times those of s.
+    SDIM_FE_INLINE void add_flat(U64* d, const U64* s, U32 c) const {
+        using T = typename Row::Number;
+        const T by = static_cast<T>(c);
+        kernels_(Row::of(d), Row::of(s), 0, &by, 1, 2 * Row::kEntries * columns_.lines(), q_);
     }
 
     void power(U32 d, U32 c) {
         if constexpr (!Row::kQubits) {
             if (c == 1) return;
             touch(d);
-            columns_.scale(alpha(d), row_.factor(c));
-            columns_.scale(beta(d), row_.factor(c));
+            if constexpr (kFlat) {
+                const std::size_t words = static_cast<std::size_t>(2 * kWords * columns_.lines());
+                if (scratch_.data() == nullptr) scratch_ = LineStore(2 * columns_.lines());
+                std::copy_n(alpha(d), words, scratch_.data());
+                std::fill_n(alpha(d), words, U64{0});
+                add_flat(alpha(d), scratch_.data(), c);
+            } else {
+                columns_.scale(alpha(d), row_.factor(c));
+                columns_.scale(beta(d), row_.factor(c));
+            }
             kappa_[d] = mul_mod(kappa_[d], c, q_);
         }
     }
@@ -683,6 +741,7 @@ private:
         I64 pivot;
         U32 to_one;         // 1 / g
         U32 own, turn;      // at q = 2, for the phases
+        U32 entry;          // g
     };
 
     SDIM_FE_INLINE void touch(U32 d) {
@@ -711,7 +770,12 @@ private:
         const I64 p = note.pivot;
         const Column a = alpha(d), b = beta(d);
         const U32 at = columns_.get(a, p);
-        if constexpr (kFlat) {
+        if constexpr (kFlat && !Row::kQubits) {
+            if (at != 0) {
+                ++applies_;
+                add_flat(a, noted_.at(2 * j), negate_mod(mul_mod(at, note.to_one, q_), q_));
+            }
+        } else if constexpr (kFlat) {
             if (at != 0) {
                 ++applies_;
                 const U32 k = kernels_->take(a, noted_.at(2 * j), columns_.lines()) ^ note.own ^ w;
@@ -735,22 +799,33 @@ private:
         columns_.set(b, p, negate_mod(at, q_));
     }
 
-    // For flat columns, the bits of all pivot rows, and whether column d has an entry there.
+    // For flat columns, the marks of all pivot rows, and whether column d has an entry there.
     std::vector<U64> marked_rows() const {
         std::vector<U64> marks(static_cast<std::size_t>(kWords * columns_.lines()));
-        for (int j = 0; j < pending_; ++j) Bits::set(marks.data(), notes_[j].pivot, 1);
+        for (int j = 0; j < pending_; ++j) {
+            const I64 p = notes_[j].pivot;
+            Row::mark(marks.data() + kWords * (p / Row::kEntries), p % Row::kEntries);
+        }
         return marks;
     }
     SDIM_FE_INLINE bool meets(U32 d, const std::vector<U64>& marks) const {
         const U64 *const a = alpha(d), *const b = beta(d);
-        U64 any = 0;
-        for (std::size_t w = 0; w < marks.size(); ++w) any |= (a[w] | b[w]) & marks[w];
-        return any != 0;
+        for (std::size_t w = 0; w < marks.size(); w += kWords) {
+            U64 any = 0;
+            for (std::size_t k = w; k < w + kWords; ++k) any |= (a[k] | b[k]) & marks[k];
+            if (any) return true;
+        }
+        return false;
     }
     void make_panel() {
-        std::vector<SymbolPanel::Note> notes;
-        for (const Note& note : notes_) notes.push_back({note.pivot, 2 * note.own + 3 * note.turn});
-        panel_.make(noted_.at(0), notes);
+        std::vector<typename Kernels::Panel::Note> notes;
+        for (int j = 0; j < pending_; ++j) {
+            const Note& note = notes_[j];
+            if constexpr (Row::kQubits) notes.push_back({note.pivot, 2 * note.own + 3 * note.turn});
+            else notes.push_back({note.pivot, negate_mod(note.to_one, q_), note.entry});
+        }
+        if constexpr (Row::kQubits) panel_.make(noted_.at(0), notes);
+        else panel_.make(Row::of(noted_.at(0)), notes);
     }
 
     void flush() {
@@ -766,7 +841,8 @@ private:
                     if (applied_[d] == 0 && pending_ == kPending && applies_ >= kSingles) {
                         if (!made) make_panel();
                         made = true;
-                        panel_.apply(alpha(d), kappa_[d]);
+                        if constexpr (Row::kQubits) panel_.apply(alpha(d), kappa_[d]);
+                        else panel_.apply(Row::of(alpha(d)));
                     } else {
                         touch(d);
                     }
@@ -802,7 +878,7 @@ private:
         }
         const U32 g = noted_.get(a, p), to_one = inverse_mod(g, q_), minus = negate_mod(to_one, q_);
         Note& note = notes_[j];
-        note = {p, to_one, 0, noted_.get(b, p)};
+        note = {p, to_one, 0, noted_.get(b, p), g};
         noted_.set(a, p, 0);
         noted_.set(b, p, 0);
         if constexpr (Row::kQubits) {
@@ -988,18 +1064,20 @@ private:
     int pending_ = 0;
     Note notes_[kPending];
     std::vector<I64> measured_;     // the records of rec[0], rec[1], ...
-    const ColumnKernels* kernels_ = nullptr;        // of flat columns
-    SymbolPanel panel_;
+    typename Kernels::Of kernels_ = nullptr;        // of flat columns
+    typename Kernels::Panel panel_;
+    LineStore scratch_;             // a column
 };
 
 template <class Row>
 SymbolError run_with(const SymbolCircuit& circuit, SymbolForms& out, I64& where, Isa isa) {
-    if constexpr (Row::kQubits)
-        if (circuit.n <= Row::kEntries) return Dense<Row, FlatRows>(circuit, out, column_kernels(isa)).run(where);
+    if constexpr (kMayBeFlat<Row>)
+        if (circuit.n <= Row::kEntries)
+            return Dense<Row, FlatRows<Row>>(circuit, out, FlatKernels<Row>::of(isa)).run(where);
     Dense<Row> dense(circuit, out);
     const SymbolError error = dense.run(where);
-    if constexpr (Row::kQubits)
-        if (dense.stopped()) return Dense<Row, FlatRows>(dense, column_kernels(isa)).run(where);
+    if constexpr (kMayBeFlat<Row>)
+        if (dense.stopped()) return Dense<Row, FlatRows<Row>>(dense, FlatKernels<Row>::of(isa)).run(where);
     return error;
 }
 

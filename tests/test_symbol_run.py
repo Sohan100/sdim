@@ -274,6 +274,30 @@ def test_flat_columns_on_every_instruction_set(n, monkeypatch):
             assert_equal_runs(expected, SymbolRun(circuit, backend="native"))
 
 
+@pytest.mark.skipif(_backend._native() is None, reason="sdim._native is not in use")
+@pytest.mark.parametrize("q", (3, 5, 127, 131, 32749, 65537, 536870909, 536870923, 2147483629))
+def test_flat_columns_of_digits_on_every_instruction_set(q, monkeypatch):
+    # The products are added up in ways that depend on the size of q, and more than 60 outcomes wait for a panel.
+    rng = np.random.default_rng(q)
+    for n, gates, measured, rounds in ((9, 60, 0.7, 12), (70, 500, 1.0, 2), (150, 900, 0.4, 4), (150, 60, 0.3, 8)):
+        circuit = Circuit(n, q)
+        for _ in range(rounds):
+            for _ in range(gates):
+                a = int(rng.integers(n))
+                name = ("H", "P", "P_INV", "Z", "MUL", "CNOT", "CNOT_INV", "CZ", "SWAP")[rng.integers(9)]
+                if name == "MUL":
+                    circuit.add_gate(name, a, a=int(rng.integers(1, q)))
+                else:
+                    circuit.add_gate(name, a, *([int((a + rng.integers(1, n)) % n)]
+                                                if name in ("CNOT", "CNOT_INV", "CZ", "SWAP") else []))
+            for a in rng.permutation(n)[:max(1, int(measured * n))].tolist():
+                circuit.add_gate(("M", "M", "M_X", "RESET")[rng.integers(4)], a)
+        expected = SymbolRun(circuit, backend="numba")
+        for isa in _backend._native().supported_isas():
+            monkeypatch.setattr(_backend, "native_isa", lambda isa=isa: isa)
+            assert_equal_runs(expected, SymbolRun(circuit, backend="native"))
+
+
 @pytest.mark.parametrize("q", (2, 3))
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_a_run_stops_at_a_limit_of_terms(q, backend):
