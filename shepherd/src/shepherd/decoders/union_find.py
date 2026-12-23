@@ -1493,6 +1493,9 @@ class CompiledUnionFind(CompiledDecoder):
 
     def _decode_shots_threads(self, detections: np.ndarray, threads: int) -> np.ndarray:
         """`decode_shots` on up to `threads` threads, with the same predictions (see `_threads`)."""
+        if (type(detections) is np.ndarray and detections.ndim == 2 and len(detections) < _threads.FEWEST_SHOTS
+                and type(threads) is int and threads > 0):
+            return self.decode_shots(detections)
         return _threads.decode_union_find(self, detections, _threads.check_threads(threads))
 
     def _decode_shots_sparse_threads(self, shot_ptr, detectors, values, threads: int) -> np.ndarray:

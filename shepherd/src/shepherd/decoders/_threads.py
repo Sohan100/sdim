@@ -17,6 +17,7 @@ there and timed, and each thread that starts must have `_SECONDS_PER_THREAD` of 
 
 from __future__ import annotations
 
+import os
 import time
 
 import numpy as np
@@ -26,6 +27,11 @@ from sdim.dem import _run_tasks
 from shepherd.decoder import checked_sparse_rows
 from shepherd.decoders._jit import jit_enabled, sdim_native
 
+# A batch of fewer shots than this is one chunk, so the plain call takes it.
+FEWEST_SHOTS = 128
+# The most threads of a call, or the number of cores the process may use if that is larger. It
+# lets a test ask for more threads than a small machine has cores.
+_MOST_THREADS = 16
 # The shots decoded on the calling thread, and timed, before any thread starts. A probe that
 # takes under `_PROBE_SECONDS` is mostly the fixed cost of a call, so `_PROBE_MORE` further
 # shots are then timed for the estimate.
@@ -46,12 +52,21 @@ _MIN_CHUNK = 64
 _MAX_CHUNK_ENTRIES = 1 << 22
 
 
+def _cores() -> int:
+    """The number of cores this process may use."""
+    if hasattr(os, "sched_getaffinity"):
+        return len(os.sched_getaffinity(0))
+    return os.cpu_count() or 1
+
+
 def check_threads(threads) -> int:
-    """`threads` as an int of at least 1."""
+    """`threads` as an int of at least 1, cut to the most threads a call starts."""
     if isinstance(threads, bool) or not isinstance(threads, (int, np.integer)):
         raise TypeError(f"threads must be an integer, not {type(threads).__name__}")
     if threads < 1:
         raise ValueError(f"threads must be at least 1, not {threads}")
+    if threads > _MOST_THREADS:
+        threads = min(threads, max(_MOST_THREADS, _cores()))
     return int(threads)
 
 
@@ -62,7 +77,7 @@ def _short(detections) -> bool:
     for a few shots costs what the plain call costs.
     """
     shape = getattr(detections, "shape", ())
-    return len(shape) != 2 or shape[0] < 2 * _PROBE or shape[0] * shape[1] < _MIN_ENTRIES
+    return len(shape) != 2 or shape[0] < FEWEST_SHOTS or shape[0] * shape[1] < _MIN_ENTRIES
 
 
 def _probe(decode, shots: int) -> tuple[list, int, float]:
@@ -194,7 +209,7 @@ def decode_matching(decoder, detections: np.ndarray, threads: int) -> np.ndarray
 
 def decode_matching_sparse(decoder, shot_ptr, detectors, values, threads: int) -> np.ndarray:
     """`CompiledMatchingDecoder.decode_shots_sparse` on up to `threads` threads, as `decode_matching`."""
-    if threads == 1 or (size := np.size(shot_ptr) - 1) < 2 * _PROBE or size * decoder.num_detectors < _MIN_ENTRIES:
+    if threads == 1 or (size := np.size(shot_ptr) - 1) < FEWEST_SHOTS or size * decoder.num_detectors < _MIN_ENTRIES:
         return decoder.decode_shots_sparse(shot_ptr, detectors, values)
     ptr, idx, val = checked_sparse_rows(shot_ptr, detectors, values, decoder.num_detectors, decoder.dimension)
     shots = len(ptr) - 1
@@ -265,7 +280,7 @@ def decode_union_find(decoder, detections: np.ndarray, threads: int) -> np.ndarr
 
 def decode_union_find_sparse(decoder, shot_ptr, detectors, values, threads: int) -> np.ndarray:
     """`CompiledUnionFind.decode_shots_sparse` on up to `threads` threads, with the same predictions."""
-    if threads == 1 or (size := np.size(shot_ptr) - 1) < 2 * _PROBE or size * decoder.num_detectors < _MIN_ENTRIES:
+    if threads == 1 or (size := np.size(shot_ptr) - 1) < FEWEST_SHOTS or size * decoder.num_detectors < _MIN_ENTRIES:
         return decoder.decode_shots_sparse(shot_ptr, detectors, values)
     ptr, idx, val = checked_sparse_rows(shot_ptr, detectors, values, decoder.num_detectors, decoder.dimension)
     shots = len(ptr) - 1
