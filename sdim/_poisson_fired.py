@@ -19,6 +19,7 @@ from ._lazy_jit import _kernel, njit, thread_count
 from ._poisson_build import (B_BITS, B_CELL, B_COUNT, B_EVERY, B_FIRST, B_KIND, B_ROOM, B_THRESHOLD, B_VALUES,
                              BLOCK_FIELDS, C_BITS, C_CELL, GUIDE_BITS, _cut_blocks, _fill_choices, _limbs,
                              _listed_sources, _prime_sources, _reduce_mechanisms, _set_counts, _source_order)
+from ._poisson_kept import KeptLists
 from ._poisson_kernel import _fill_words, _high, _seed_lanes
 from ._poisson_rates import (FIXED, LINE, ONCE, RATE_BITS, event_sources, neg_log_ratio, subgroup_rate, table_choices,
                              table_rates)
@@ -691,6 +692,7 @@ class FiredLists:
         # A tile has a pair of numbers for each block of marks and of zero events.
         self._pairs = len(plan.blocks) + len(p.zeros)
         self._counts = None
+        self._kept = KeptLists(plan.shots)
         self._rows = None
         if native is not None:
             self._rows = native.FiredRows(plan.dimension, plan.shots, rules.values_per_word(plan.dimension), *p[:-1])
@@ -706,6 +708,11 @@ class FiredLists:
 
     def draw(self, stream, first: int, shots: int, threads: int | None = None):
         """The lists of shots first .. first + shots - 1 of the stream, as a `FiredMechanisms`."""
+        return self._kept.lists(lambda *part: self._draw(stream, *part), (stream._start, stream._gamma, stream._stream),
+                                first, shots, threads)
+
+    def _draw(self, stream, first: int, shots: int, threads: int | None = None):
+        """`draw`, without the lists that are kept."""
         from .dem import FiredMechanisms, _fired_from_counts, _no_fired
 
         plan = stream.plan

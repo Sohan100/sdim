@@ -231,6 +231,10 @@ The stream $D = 3$ has $B$ blocks of marks, one for each block of the first draw
 - **Zero events.** The sources are the mechanisms of step 2 with rate $\lfloor \lambda_m / |H| \rfloor$, and the tables with $z > 0$ and a generator entry. Step 2 is for rank 1 with a rate and for rank 0, where $|H| = 1$. A mechanism of rank 0 with $\pi = 1$, and a table with $z \ge 1 - s'$, have one event in every shot. They are sorted by these keys: with a rate before one in every shot, mechanisms before tables, the number of value steps, model order. They are cut into blocks as in rule 2, and drawn as in rule 4 with $D = 3$. Their value words give the $c_f$, or pick the row from the table's rows without effect. A table has a value step only if it has more than one such row.
 - **Composite $q$.** The basic generators are the ones that aren't empty, and the empty ones are free. The rows of a table count as different effects if their coefficients on the generators that aren't empty differ.
 
+### Kept lists
+
+The lists of one shot need the events of its whole tile. So a stream that is read a few shots at a time draws ahead and keeps what is left for the next calls. The first call draws its own shots only. After it, a call that finds nothing kept draws 8 times as many shots as the last draw, up to the end of the tile. This is a rule for speed, and the lists of a shot do not depend on it. It keeps the lists of one tile at most.
+
 ## Weights of shots
 
 A rare event of a model shows up more often in a model with larger probabilities $\pi'$. Draw the shots there, and give a shot the weight $w = P / P'$, the ratio of its probabilities in the two models. The mean of $w$ over the shots with the event is then its probability in the first model, without bias.
