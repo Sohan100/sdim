@@ -2,7 +2,7 @@
 import numpy as np
 import pytest
 
-from sdim import Circuit
+from sdim import Circuit, gatedata
 from sdim._gate_facts import gate_facts, num_measurements, reference_values
 from sdim.gatedata import GateData
 
@@ -113,3 +113,24 @@ def test_reference_values_refuses_a_product_of_records():
     circuit.add_gate("DETECTOR", expr="rec[0]*rec[1]")
     with pytest.raises(ValueError, match="linear"):
         reference_values(circuit)
+
+
+def test_reference_values_counts_observables_with_an_index(monkeypatch):
+    monkeypatch.setattr(gatedata, "_OBSERVABLE_PARTS", True)
+    monkeypatch.setattr(gatedata, "_SWEEP_VALUES", True)
+    circuit = Circuit(2, 5)
+    circuit.add_gate("X", 0)
+    circuit.add_gate("M", [0, 1])
+    circuit.add_gate("LOGICAL_OBSERVABLE", index=2, expr="rec[-2]")
+    circuit.add_gate("LOGICAL_OBSERVABLE", expr="3*rec[0]")
+    circuit.add_gate("DETECTOR", expr="2*rec[-2]")
+    circuit.add_gate("LOGICAL_OBSERVABLE", index=2, expr="rec[0] + rec[1]")
+    assert reference_values(circuit) == ((2,), (0, 0, 2, 3))
+    product = circuit.copy()
+    product.add_gate("LOGICAL_OBSERVABLE", index=0, pauli="Z0")
+    with pytest.raises(ValueError, match="LOGICAL_OBSERVABLE with index or pauli"):
+        reference_values(product)
+    swept = Circuit(1, 5)
+    swept.add_gate("SWEEP", 0, index=0, pauli="X")
+    with pytest.raises(ValueError, match="SWEEP"):
+        reference_values(swept)

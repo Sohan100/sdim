@@ -17,7 +17,9 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from .gatedata import GateData, _is_prime_dimension
+from ._observables import has_parts, lowered
+from .gatedata import (OBSERVABLE_PART, OBSERVABLE_PART_ID, SWEEP, SWEEP_ID, GateData, _is_prime_dimension,
+                       _non_clifford_gate_error)
 from .program import Program, _linear_form
 
 __all__ = ["GateFacts", "gate_facts", "num_measurements", "reference_values"]
@@ -174,12 +176,19 @@ def reference_values(circuit) -> tuple[tuple, tuple]:
 
     Stim's `Circuit.reference_detector_and_observable_signs` for qudits.  `sample_detectors` gives
     shifts from these values.  A detector that is not fixed without noise gets the value of this
-    one shot.
+    one shot.  Observables with an index come first, each at its number.
 
     Raises:
-        ValueError: For an expression that is not linear in its records.
+        ValueError: For an expression that is not linear in its records, an observable that reads a
+            Pauli product, and a SWEEP.
     """
     q = circuit.dimension
+    if has_parts(circuit, (SWEEP_ID,)):
+        raise _non_clifford_gate_error(SWEEP, "reference_values")
+    if has_parts(circuit):
+        if any(op.gate_id == OBSERVABLE_PART_ID and "pauli" in op.params for op in circuit.operations):
+            raise _non_clifford_gate_error(OBSERVABLE_PART, "reference_values")
+        circuit = lowered(circuit).circuit
     clean = circuit.copy()
     clean.operations = [op for op in circuit.operations if op.name not in _NOISE]
     records: list = []
