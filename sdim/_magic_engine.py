@@ -350,8 +350,17 @@ class Engine:
     def _after(self, level, node, outcome: int) -> tuple:
         return self._settled(self.vectors.close(level, node[0], outcome, node[2][outcome]))
 
-    def rows(self, after, first: int, last: int, faults, out, cache: int = 0, alone: bool = False):
-        """Writes shots first .. last - 1 of the blocks whose generators start from `after`."""
+    def rows(self, after, first: int, last: int, faults, out, cache: int = 0, alone: bool = False, more=None):
+        """
+        Writes shots first .. last - 1 of the blocks whose generators start from `after`.
+
+        All outputs go to `out`, or the first ones there and the others to `more`.
+        """
+        if more is not None:
+            rows = np.empty((last - first, out.shape[1] + more.shape[1]), dtype=out.dtype)
+            self.rows(after, first, last, faults, rows, cache, alone)
+            out[:], more[:] = rows[:, :out.shape[1]], rows[:, out.shape[1]:]
+            return
         size = self.vectors.length(self.plan.width) if self.levels else 1
         blocks = max(1, min(64, (1 << 20) // (_SHOTS * size)))
         for b in range(first // _SHOTS, -(-last // _SHOTS), blocks):
@@ -666,7 +675,9 @@ class StateSampler:
         shots = operator.index(shots)
         if shots < 0:
             raise ValueError(f"cannot draw {shots} shots")
-        out = np.empty((shots, self.num_detectors + self.num_observables), dtype=np.uint8 if self.dimension == 2 else np.uint32)
+        kind = np.uint8 if self.dimension == 2 else np.uint32
+        detectors = np.empty((shots, self.num_detectors), dtype=kind)
+        observables = np.empty((shots, self.num_observables), dtype=kind)
         with self._lock:
             first, last = self._next, self._next + shots
             low, high = first // _SHOTS, -(-last // _SHOTS)
@@ -681,7 +692,7 @@ class StateSampler:
                     kept = self._whole(number)
                     lo, hi = max(first, number * _SHOTS), min(last, (number + 1) * _SHOTS)
                     self._engine.rows(kept[0], lo - number * _SHOTS, hi - number * _SHOTS, kept[1],
-                                      out[lo - first:hi - first], keep, alone)
+                                      detectors[lo - first:hi - first], keep, alone, observables[lo - first:hi - first])
                     return (number, *kept)
 
                 if first % _SHOTS:
@@ -697,11 +708,11 @@ class StateSampler:
                     def task(i):
                         a, b = i * size, min((i + 1) * size, high - low)
                         at = (low + a) * _SHOTS - first
-                        self._engine.rows(states[a:b], 0, (b - a) * _SHOTS, self._walk, out[at:at + (b - a) * _SHOTS],
-                                          keep, alone)
+                        end = at + (b - a) * _SHOTS
+                        self._engine.rows(states[a:b], 0, end - at, self._walk, detectors[at:end], keep, alone,
+                                          observables[at:end])
 
                     dem._run_tasks(task, -(-(high - low) // size), threads)
                 # A call that raised leaves the stream as it was.
                 self._next, self._block = last, block if last % _SHOTS else None
-        detectors = out[:, :self.num_detectors].astype(self.dtype)
-        return detectors, out[:, self.num_detectors:].astype(self.dtype)
+        return detectors.astype(self.dtype, copy=False), observables.astype(self.dtype, copy=False)

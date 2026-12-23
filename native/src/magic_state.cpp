@@ -20,6 +20,7 @@
 #include <nanobind/stl/vector.h>
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cmath>
 #include <cstdint>
@@ -156,6 +157,14 @@ inline uint64_t transposed8(uint64_t x) {
     t = (x ^ x >> 28) & 0x00000000F0F0F0F0ull;
     return x ^ t ^ t << 28;
 }
+
+// Bit i of a byte as byte i.
+constexpr auto kSpread = [] {
+    std::array<std::array<uint8_t, 8>, 256> t{};
+    for (size_t v = 0; v < 256; v++)
+        for (size_t i = 0; i < 8; i++) t[v][i] = static_cast<uint8_t>(v >> i & 1);
+    return t;
+}();
 
 void transpose64(uint64_t* a) {
     uint64_t m = 0x00000000FFFFFFFFull;
@@ -833,8 +842,9 @@ struct Input {
 
 struct WorkerBase {
     virtual ~WorkerBase() = default;
-    // Shots first .. last - 1 of block b. `out` is the row of shot `first`.
-    virtual void block(const Input& in, int64_t b, int first, int last, void* out) = 0;
+    // Shots first .. last - 1 of block b. `out` is the row of shot `first`, for the first `width` outputs, and `more` is
+    // that for the others.
+    virtual void block(const Input& in, int64_t b, int first, int last, size_t width, void* out, void* more) = 0;
     virtual void law(const uint32_t* digits, const uint32_t* shifts, double* out) = 0;
     virtual void limit(size_t numbers, bool alone) = 0;
 };
@@ -856,7 +866,7 @@ public:
         alone_ = alone;
     }
 
-    void block(const Input& in, int64_t b, int first, int last, void* out) override {
+    void block(const Input& in, int64_t b, int first, int last, size_t width, void* out, void* more) override {
         const size_t L = p_.levels.size(), C = static_cast<size_t>(p_.coins), R = static_cast<size_t>(p_.num_rows());
         Lanes lanes(in.after + 4 * b);
         if constexpr (kBits) {
@@ -885,7 +895,8 @@ public:
                 for (int s = first; s < last; s++) set_outcome(l, s, drawn(node[s], draws_[s]));
             }
         }
-        write(first, last, static_cast<Out*>(out));
+        write(first, last, 0, width, static_cast<Out*>(out));
+        if (width < p_.outputs.size()) write(first, last, width, p_.outputs.size() - width, static_cast<Out*>(more));
     }
 
     // The law of the outputs for given faults, over all coins and outcomes: out has q^outputs numbers, the last
@@ -1319,37 +1330,40 @@ private:
         }
     }
 
-    void write(int first, int last, Out* out) {
-        const size_t O = p_.outputs.size();
+    // Writes outputs from .. from + width - 1 of the shots to rows of that width.
+    void write(int first, int last, size_t from, size_t width, Out* out) {
         if constexpr (!kBits) {
-            for (size_t j = 0; j < O; j++)
+            for (size_t j = 0; j < width; j++)
                 for (int s = first; s < last; s++)
-                    out[(s - first) * O + j] = static_cast<uint32_t>(digit(p_.outputs[j], s, p_.constants[j]));
+                    out[(s - first) * width + j] = static_cast<uint32_t>(digit(p_.outputs[from + j], s, p_.constants[from + j]));
         } else {
             uint64_t plane[8][kWords];
-            for (size_t j = 0; j < O; j += 8) {
-                const size_t m = std::min<size_t>(8, O - j);
+            for (size_t j = 0; j < width; j += 8) {
+                const size_t m = std::min<size_t>(8, width - j);
                 for (size_t r = 0; r < m; r++) {
-                    const Slot& t = p_.outputs[j + r];
+                    const Slot& t = p_.outputs[from + j + r];
                     uint64_t* p = plane[r];
                     const auto add = [&](const uint64_t* a) {
                         for (int i = 0; i < kWords; i++) p[i] ^= a[i];
                     };
-                    std::fill(p, p + kWords, p_.constants[j + r] & 1 ? ~uint64_t(0) : 0);
+                    std::fill(p, p + kWords, p_.constants[from + j + r] & 1 ? ~uint64_t(0) : 0);
                     if (planes_) add(planes_ + static_cast<size_t>(t.fault) * kWords);
                     for (const auto& [c, one] : t.coins) add(&coin_[static_cast<size_t>(c) * kWords]);
                     for (const auto& [o, one] : t.outcomes) add(&outcome_[static_cast<size_t>(o) * kWords]);
                 }
+                // Rows of at most 8 bytes come one after the other, so that a store of 8 may reach into the rows after it.
+                const size_t end = static_cast<size_t>(last - first) * width;
                 for (int s = first & ~7; s < last; s += 8) {
                     uint64_t x = 0;
                     for (size_t r = 0; r < m; r++) x |= (plane[r][s >> 6] >> (s & 63) & 255) << (8 * r);
                     x = transposed8(x);
                     for (int i = std::max(0, first - s); i < 8 && s + i < last; i++) {
-                        uint64_t y = (x >> (8 * i) & 255) * 0x0101010101010101ull & 0x8040201008040201ull;
-                        y = ((y + 0x7F7F7F7F7F7F7F7Full) | y) >> 7 & 0x0101010101010101ull;
-                        uint8_t bytes[8];
-                        for (int r = 0; r < 8; r++) bytes[r] = static_cast<uint8_t>(y >> (8 * r));
-                        std::memcpy(out + static_cast<size_t>(s + i - first) * O + j, bytes, m);
+                        const size_t to = static_cast<size_t>(s + i - first) * width + j;
+                        const uint8_t* bytes = kSpread[x >> (8 * i) & 255].data();
+                        if (m == 8 || (width < 8 && to + 8 <= end))
+                            std::memcpy(out + to, bytes, 8);
+                        else
+                            std::copy(bytes, bytes + m, out + to);
                     }
                 }
             }
@@ -1416,7 +1430,8 @@ public:
 
     // Shots first .. last - 1, counted from the start of the first block of `after`. `faults` is None, the rows of the
     // faults of these blocks, or a FaultWalk, which starts from `after` and draws them here.
-    void rows(U64_2 after, int64_t first, int64_t last, nb::object faults, nb::object out, size_t cache, bool alone) {
+    void rows(U64_2 after, int64_t first, int64_t last, nb::object faults, nb::object out, size_t cache, bool alone,
+              nb::object more) {
         Input in{after.data(), nullptr, nullptr};
         const sdim_faults::FaultWalk* walk = nullptr;
         if (nb::isinstance<sdim_faults::FaultWalk>(faults)) {
@@ -1433,30 +1448,35 @@ public:
         };
         U64_3 planes;
         U32_3 digits;
-        Rows8 bytes;
-        Rows32 words;
-        char* data;
-        size_t row;
+        // The arrays for the first outputs, and for the others.
+        char* data[2] = {nullptr, nullptr};
+        size_t width[2] = {O, 0}, unit = program_.q == 2 ? 1 : 4;
+        const auto target = [&](nb::handle array, int i) {
+            const auto take = [&](const auto& a) {
+                ok = ok && static_cast<int64_t>(a.shape(0)) == last - first;
+                width[i] = a.shape(1);
+                data[i] = reinterpret_cast<char*>(a.data());
+            };
+            if (program_.q == 2)
+                take(nb::cast<Rows8>(array, false));
+            else
+                take(nb::cast<Rows32>(array, false));
+        };
+        target(out, 0);
+        if (!more.is_none()) target(more, 1);
+        ok = ok && width[0] + width[1] == O;
         if (program_.q == 2) {
             if (given) {
                 planes = nb::cast<U64_3>(faults, false);
                 fits(planes, kWords);
                 in.planes = planes.data();
             }
-            bytes = nb::cast<Rows8>(out, false);
-            ok = ok && static_cast<int64_t>(bytes.shape(0)) == last - first && bytes.shape(1) == O;
-            data = reinterpret_cast<char*>(bytes.data());
-            row = O;
         } else {
             if (given) {
                 digits = nb::cast<U32_3>(faults, false);
                 fits(digits, kShots);
                 in.digits = digits.data();
             }
-            words = nb::cast<Rows32>(out, false);
-            ok = ok && static_cast<int64_t>(words.shape(0)) == last - first && words.shape(1) == O;
-            data = reinterpret_cast<char*>(words.data());
-            row = 4 * O;
         }
         if (!ok) throw nb::value_error("MagicStateEngine.rows: the arrays do not fit");
         nb::gil_scoped_release release;
@@ -1476,8 +1496,9 @@ public:
                 in = {state, planes_of.data(), digits_of.data()};
                 at = 0;
             }
-            worker->block(in, at, static_cast<int>(s - b * kShots), static_cast<int>(end - b * kShots),
-                          data + static_cast<size_t>(s - first) * row);
+            const size_t row = static_cast<size_t>(s - first) * unit;
+            worker->block(in, at, static_cast<int>(s - b * kShots), static_cast<int>(end - b * kShots), width[0],
+                          data[0] + row * width[0], data[1] ? data[1] + row * width[1] : nullptr);
             s = end;
         }
         // A worker that threw is not used again.
@@ -1530,7 +1551,9 @@ void sdim_state::register_magic_state(nb::module_& m) {
         .def(nb::init<nb::handle, int, std::string_view, const vector<int64_t>&>(), "setup"_a, "grid"_a = 40, "isa"_a = "",
              "reference"_a = vector<int64_t>())
         .def("rows", &StateEngine::rows, "after"_a.noconvert(), "first"_a, "last"_a, "faults"_a.none(), "out"_a, "cache"_a,
-             "alone"_a, "Writes shots first .. last - 1 of the blocks whose generators start from `after`.")
+             "alone"_a, "more"_a.none() = nb::none(),
+             "Writes shots first .. last - 1 of the blocks whose generators start from `after`: all outputs to `out`, or the "
+             "first ones there and the others to `more`.")
         .def("law", &StateEngine::law, "digits"_a.noconvert(), "shifts"_a.noconvert(),
              "The law of the outputs for one set of faults, by a walk over all coins and outcomes.")
         .def_prop_ro(
