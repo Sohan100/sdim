@@ -103,9 +103,10 @@ int64_t grid_tiles(const EventPlanQ& plan, int64_t rows);
 int residue_bytes(uint64_t q);
 
 // Writes tiles first .. first + n - 1 to out, n * shots * stride bytes. Every instruction set gives the same
-// bytes, and one without a kernel here runs the portable one.
+// bytes, and one without a kernel here runs the portable one. A plan with a null guide is drawn without its count tables.
+// False, with nothing useful written, if such a plan needs them for a number of events.
 template <class Entry>
-void draw_event_rows(const EventPlan2<Entry>& plan, int64_t first, int64_t n, uint8_t* out, Isa isa);
+bool draw_event_rows(const EventPlan2<Entry>& plan, int64_t first, int64_t n, uint8_t* out, Isa isa);
 
 // Writes shots first .. first + n - 1 of a tile, the bytes that they have in draw_event_rows. It reads neither counts nor
 // guide nor the columns of the blocks for them. False, with nothing useful written, if a number of events needs them.
@@ -113,7 +114,7 @@ template <class Entry>
 bool draw_few_rows(const EventPlan2<Entry>& plan, int64_t tile, int64_t first, int64_t n, uint8_t* out, Isa isa);
 
 // The same at q > 2 (poisson_rows_q.cpp).
-void draw_event_rows(const EventPlanQ& plan, int64_t first, int64_t n, uint8_t* out, Isa isa);
+bool draw_event_rows(const EventPlanQ& plan, int64_t first, int64_t n, uint8_t* out, Isa isa);
 bool draw_few_rows(const EventPlanQ& plan, int64_t tile, int64_t first, int64_t n, uint8_t* out, Isa isa);
 
 // The number of events of a Poisson law with this mean for the word u, if doubles settle it, else -1. It is the number of

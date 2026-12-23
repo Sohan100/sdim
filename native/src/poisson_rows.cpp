@@ -19,6 +19,7 @@
 #include <mutex>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 namespace sdim_native {
@@ -215,8 +216,8 @@ bool draw_with(const EventPlan2<Entry>& p, int64_t first, int64_t n, uint8_t* ou
 }  // namespace
 
 template <class Entry>
-void draw_event_rows(const EventPlan2<Entry>& plan, int64_t first, int64_t n, uint8_t* out, Isa isa) {
-    draw_with(plan, first, n, out, nullptr, isa);
+bool draw_event_rows(const EventPlan2<Entry>& plan, int64_t first, int64_t n, uint8_t* out, Isa isa) {
+    return draw_with(plan, first, n, out, nullptr, isa);
 }
 
 template <class Entry>
@@ -365,7 +366,7 @@ public:
         need_counts();
         need_grid(n);
         nb::gil_scoped_release release;
-        draw_tiles(first, n, to, isa);
+        draw_tiles(first, n, to, isa, true);
     }
 
     // Writes shots first + from .. first + to - 1 of the stream to rows from .. to - 1 of `det` and `obs`, the detectors
@@ -432,31 +433,54 @@ public:
                 return;
             }
         }
-        need_counts();
+        // The count tables cost more than the numbers of events of a few tiles without them. The rows are the same.
+        const int64_t tiles = to > from ? (first + to - 1) / shots_ - only + 1 : 0;
+        bool counted = ready_ || tiles > kQuickTiles - quick_tiles_;
+        if (!counted) {
+            quick_tiles_ += tiles;
+        }
+        if (counted) {
+            need_counts();
+        }
         need_grid(static_cast<int64_t>(det.shape(0)) / shots_ + 1);
-        nb::gil_scoped_release release;
-        std::unique_ptr<uint8_t[]> rows;
-        for (int64_t at = from; at < to;) {
-            const int64_t tile = (first + at) / shots_, skip = (first + at) % shots_;
-            const int64_t n = std::min(shots_ - skip, to - at);
-            if (n == shots_) {
-                if (!rows) {
-                    rows.reset(new uint8_t[room]);
-                }
-                draw_tiles(tile, 1, rows.get(), isa);
-                put(rows.get(), at, n);
-            } else {
-                const std::lock_guard<std::mutex> hold(kept_lock_);
-                if (kept_tile_ != tile) {
-                    if (!kept_) {
-                        kept_.reset(new uint8_t[room]);
+        // False if a number of events needs a count table.
+        const auto write_all = [&] {
+            nb::gil_scoped_release release;
+            std::unique_ptr<uint8_t[]> rows;
+            for (int64_t at = from; at < to;) {
+                const int64_t tile = (first + at) / shots_, skip = (first + at) % shots_;
+                const int64_t n = std::min(shots_ - skip, to - at);
+                if (n == shots_) {
+                    if (!rows) {
+                        rows.reset(new uint8_t[room]);
                     }
-                    draw_tiles(tile, 1, kept_.get(), isa);
-                    kept_tile_ = tile;
+                    if (!draw_tiles(tile, 1, rows.get(), isa, counted)) {
+                        return false;
+                    }
+                    put(rows.get(), at, n);
+                } else {
+                    const std::lock_guard<std::mutex> hold(kept_lock_);
+                    if (kept_tile_ != tile) {
+                        if (!kept_) {
+                            kept_.reset(new uint8_t[room]);
+                        }
+                        kept_tile_ = kNoTile;
+                        if (!draw_tiles(tile, 1, kept_.get(), isa, counted)) {
+                            return false;
+                        }
+                        kept_tile_ = tile;
+                    }
+                    put(kept_.get() + skip * stride_, at, n);
                 }
-                put(kept_.get() + skip * stride_, at, n);
+                at += n;
             }
-            at += n;
+            return true;
+        };
+        if (!write_all()) {
+            // With no lock held, since the tables can need Python.
+            need_counts();
+            counted = true;
+            write_all();
         }
         if (how == Write::stream) {
             write_fence();
@@ -476,6 +500,8 @@ public:
 
 private:
     static constexpr int64_t kFewShots = 32;
+    static constexpr int64_t kNoTile = -2;     // not the one before tile 0
+    static constexpr int64_t kQuickTiles = 4;   // without count tables, in all calls
 
     // Makes the count tables, if the plan came without them. The caller holds the GIL.
     void need_counts() {
@@ -513,10 +539,13 @@ private:
         }
     }
 
-    void draw_tiles(int64_t first, int64_t n, uint8_t* out, Isa isa) const {
-        with_plan(true, [&](const auto& p) {
-            draw_event_rows(p, first, n, out, isa);
-            return true;
+    // Without `counted` it uses no count tables, and gives false if it needs them.
+    bool draw_tiles(int64_t first, int64_t n, uint8_t* out, Isa isa, bool counted) const {
+        return with_plan(counted, [&](auto p) {
+            if constexpr (std::is_same_v<decltype(p), EventPlanQ>) {
+                p.grid = grid_.load(std::memory_order_acquire);
+            }
+            return draw_event_rows(p, first, n, out, isa);
         });
     }
 
@@ -524,18 +553,17 @@ private:
     template <class Use>
     bool with_plan(bool counted, Use use) const {
         if (q_ != 2) {
-            const SourceGrid* grid = counted ? grid_.load(std::memory_order_acquire) : nullptr;
-            return use(EventPlanQ{plan<uint64_t>(counted), q_, nprime_, per_word_, grid});
+            return use(EventPlanQ{plan<uint64_t>(counted), q_, nprime_, per_word_, nullptr});
         }
         return wide_ ? use(plan<uint64_t>(counted)) : use(plan<uint32_t>(counted));
     }
 
-    // Without `counted` it has the arrays of the constructor, which can lack the count tables.
+    // Without `counted` it has the arrays of the constructor and no guide.
     template <class Entry>
     EventPlan2<Entry> plan(bool counted) const {
         const bool own = counted && !own_guide_.empty();
         return {own ? own_blocks_.data() : at_.blocks, n_blocks_, at_.cells,
-                own ? own_counts_.data() : at_.counts, own ? own_guide_.data() : at_.guide, at_.entries,
+                own ? own_counts_.data() : at_.counts, !counted ? nullptr : own ? own_guide_.data() : at_.guide, at_.entries,
                 static_cast<const Entry*>(at_.entry), at_.choice, at_.choices, at_.factors, shots_, stride_, start_,
                 gamma_, stream_, at_.mean};
     }
@@ -585,7 +613,8 @@ private:
     // The rows of the tile that the last sample ended in.
     std::mutex kept_lock_;
     std::unique_ptr<uint8_t[]> kept_;
-    int64_t kept_tile_ = -2;    // none, and not the one before tile 0
+    int64_t kept_tile_ = kNoTile;
+    int64_t quick_tiles_ = 0;   // the tiles that calls took without count tables
     int64_t begun_tile_ = -1;   // the last tile of which a few shots were drawn alone
 };
 

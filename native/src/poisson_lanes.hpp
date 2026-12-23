@@ -217,7 +217,8 @@ SDIM_PR_INLINE const uint64_t* first_event_factors(const Plan& p, const int64_t*
 // Draws tiles first_tile .. first_tile + n_tiles - 1 to `out`, or the shots `few` of one tile. The plan `p` has the
 // members of EventPlan2, and V makes the words and locates the events. For every round of a block,
 // add(f, w, words, at, n, which, seen, tile) adds the n events of `at` to the rows at `tile`. f are the fields of the
-// block, and which is null or the numbers of the events in the round. False if `few` needs a count table.
+// block, and which is null or the numbers of the events in the round. A plan with a null guide, and `few`, take the
+// numbers of events from quick_count. False if one of them needs a count table.
 template <class V, class Plan, class Add>
 SDIM_PR_INLINE bool draw_tiles(const Plan& p, int64_t first_tile, int64_t n_tiles, uint8_t* out, Few* few, Add add) {
     int64_t longest = 0, most = 0;
@@ -248,7 +249,7 @@ SDIM_PR_INLINE bool draw_tiles(const Plan& p, int64_t first_tile, int64_t n_tile
             seed_lanes(st, p.start, p.gamma, first, 0, 1);
             const uint64_t u = step_lane(st, 0);
             int64_t n = p.shots;
-            if (few && !f[kEvery]) {
+            if ((few || !p.guide) && !f[kEvery]) {
                 const uint64_t* m = p.mean + 3 * b;
                 const double mean = (static_cast<double>(m[2]) + static_cast<double>(m[1]) * 0x1p-64 +
                                      static_cast<double>(m[0]) * 0x1p-128) * static_cast<double>(p.shots);
