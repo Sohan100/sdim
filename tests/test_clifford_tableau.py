@@ -16,7 +16,7 @@ from tests import _statevector
 from tests.test_pauli_run import random_circuit
 
 PRIMES = (2, 3, 5, 7, 65537, 2147483629)
-SMALL = [(2, 1), (2, 2), (2, 4), (3, 1), (3, 2), (3, 4), (5, 1), (5, 2), (5, 3)]
+SMALL = [(2, 1), (2, 2), (2, 4), (3, 1), (3, 2), (3, 4), (5, 1), (5, 2), (5, 3), (5, 4)]
 
 
 def matrix(p):
@@ -340,7 +340,7 @@ def test_clashing_stabilizers_are_named():
     assert len(make([], num_qudits=2, dimension=3, allow_underconstrained=True)) == 2
 
 
-@pytest.mark.parametrize("q,n", [(2, 1), (2, 3), (3, 1), (3, 3), (5, 2)])
+@pytest.mark.parametrize("q,n", [(2, 1), (2, 4), (3, 1), (3, 4), (5, 2), (5, 4)])
 def test_postselection_is_the_projection(q, n):
     rng = np.random.default_rng(q * 10 + n)
     refused = 0
