@@ -47,6 +47,7 @@ U64 hash_of(const CoreKind& k) {
         static_cast<unsigned char>(k.channel));
     add(std::bit_cast<U64>(k.p));
     add(static_cast<U64>(k.factor) << 32 | static_cast<std::uint32_t>(k.tag));
+    add(static_cast<U64>(static_cast<std::uint32_t>(k.slot)) << 32 | (static_cast<std::uint32_t>(k.head) << 1 | (k.own ? 1u : 0u)));
     return h;
 }
 
@@ -113,13 +114,50 @@ void CircuitCore::check(const CoreKind& kind, const I32* words, I64 count) const
             }
             break;
         case CoreShape::loop: throw std::invalid_argument("a loop is made with open_loop");
+        case CoreShape::three:
+            if (count % 3) throw std::invalid_argument("a gate on three qudits needs three");
+            for (I64 i = 0; i < count; i += 3) {
+                const I64 a = words[i], b = words[i + 1], c = words[i + 2];
+                bad |= a | (n - 1 - a) | b | (n - 1 - b) | c | (n - 1 - c) | ((a ^ b) - 1) | ((a ^ c) - 1) | ((b ^ c) - 1);
+            }
+            break;
+        case CoreShape::product: {
+            if (count < 4 || count % 3 != 1) throw std::invalid_argument("a Pauli product needs its sign and three numbers for each factor");
+            bad |= I64{words[0]} | (1 - words[0]) | (q_ == 2 ? 0 : -I64{words[0]});
+            std::vector<I32> seen;
+            for (I64 i = 1; i < count; i += 3) {
+                const I64 a = words[i], x = words[i + 1], z = words[i + 2];
+                bad |= a | (n - 1 - a) | x | (q_ - 1 - x) | z | (q_ - 1 - z) | ((x | z) - 1);
+                seen.push_back(words[i]);
+            }
+            std::sort(seen.begin(), seen.end());
+            if (std::adjacent_find(seen.begin(), seen.end()) != seen.end()) bad = -1;
+            break;
+        }
+        case CoreShape::feedback:
+            if (count & 1) throw std::invalid_argument("feedback needs a record for each qudit");
+            for (I64 i = 0; i < count; i += 2) bad |= (I64{words[i]} + totals_.measured) | I64{words[i + 1]} | (n - 1 - words[i + 1]);
+            break;
+        case CoreShape::decision:
+            if (count != 2) throw std::invalid_argument("a decision has an index and a record");
+            bad |= I64{words[0]} | (I64{words[1]} + totals_.measured);
+            break;
+        case CoreShape::qudits: {
+            for (I64 i = 0; i < count; ++i) bad |= I64{words[i]} | (n - 1 - words[i]);
+            std::vector<I32> seen(words, words + count);
+            std::sort(seen.begin(), seen.end());
+            if (std::adjacent_find(seen.begin(), seen.end()) != seen.end()) bad = -1;
+            break;
+        }
     }
     if (bad < 0) throw std::out_of_range("a qudit or a record isn't there, or a gate acts on one qudit twice");
 }
 
 void CircuitCore::count(const CoreKind& kind, I64 words) {
     CoreTotals now = totals_;
-    const I64 n = kind.shape == CoreShape::one ? words : kind.shape == CoreShape::two ? words / 2 : 1;
+    const bool many = kind.shape == CoreShape::one || kind.shape == CoreShape::two || kind.shape == CoreShape::three ||
+                      kind.shape == CoreShape::feedback;
+    const I64 n = many ? words / core_step(kind.shape) : 1;
     now.operations = plus(now.operations, kind.gate == kMeasureReset ? 2 * n : n);
     if (kind.gate == kCoreM || kind.gate == kCoreMX || kind.gate == kMeasureReset) now.measured = plus(now.measured, n);
     if (kind.gate >= kCoreM && kind.gate <= kCoreReset) now.records = plus(now.records, n);
@@ -145,12 +183,13 @@ void CircuitCore::append(I32 kind, const I32* words, I64 count_of) {
     rows_.push_back(static_cast<U64>(words_.size()) << kKindBits | static_cast<U64>(kind));
 }
 
-void CircuitCore::open_loop(I64 rounds) {
+void CircuitCore::open_loop(I64 rounds, bool own) {
     if (rounds < 1) throw std::invalid_argument("a loop needs a round");
     if (open_.size() >= kMostOpen) throw std::overflow_error("there are too many loops inside each other");
     CoreKind kind;
     kind.gate = kCoreLoop;
     kind.shape = CoreShape::loop;
+    kind.own = own;
     const I32 k = kind_index(kind);
     if (static_cast<I64>(words_.size()) + 3 >= kMostWords) throw std::overflow_error("the circuit is too long");
     rows_.reserve(rows_.size() + 1);
@@ -176,33 +215,49 @@ void CircuitCore::close_loop() {
     open_.pop_back();
 }
 
-void CircuitCore::join(const CircuitCore& other, I64 count_of) {
+void CircuitCore::join(const CircuitCore& other, I64 first, I64 last, I64 count_of, I32 slots, bool heads) {
     if (other.q_ != q_) throw std::invalid_argument("the circuits have different dimensions");
     if (!other.open_.empty() || (this == &other && in_loop())) throw std::logic_error("a loop is open");
-    if (count_of < 1 || other.rows_.empty()) return;
-    const std::size_t rows = other.rows_.size(), size = other.words_.size(), old_rows = rows_.size(), old_words = words_.size();
-    const CoreTotals all = other.totals_, before = totals_;
-    const std::size_t opened = open_.size();
-    std::vector<I32> kinds(other.kinds_.size());
-    for (std::size_t i = 0; i < kinds.size(); ++i) {
+    if (first < 0 || first > last || last > other.rows() || slots < 0) throw std::out_of_range("the rows aren't there");
+    if (count_of < 1 || first == last) return;
+    const bool all = first == 0 && last == other.rows();
+    const I64 from = other.start(first), size = other.end(last - 1) - from;
+    const auto rows = static_cast<std::size_t>(last - first);
+    const std::size_t old_rows = rows_.size(), old_words = words_.size(), opened = open_.size();
+    const CoreTotals of_other = other.totals_, before = totals_;
+    if (static_cast<I64>(old_words) + size + 3 >= kMostWords) throw std::overflow_error("the circuit is too long");
+    std::vector<I32> kinds(other.kinds_.size(), -1);
+    const auto kind_here = [&](std::size_t i) {
         CoreKind k = other.kinds_[i];
         if (k.tag >= 0) k.tag = tag_index(std::string(other.tags_[static_cast<std::size_t>(k.tag)]));
-        kinds[i] = kind_index(k);
-    }
-    if (static_cast<I64>(old_words + size) + 3 >= kMostWords) throw std::overflow_error("the circuit is too long");
+        if (k.slot >= 0) {
+            if (k.slot > std::numeric_limits<I32>::max() - slots) throw std::overflow_error("the circuit has too many parameters");
+            k.slot += slots;
+        }
+        if (!heads) k.head = -1;
+        return kind_index(k);
+    };
     try {
         rows_.reserve(old_rows + rows + 1);
-        words_.reserve(old_words + size + 3);
+        words_.reserve(old_words + static_cast<std::size_t>(size) + 3);
         if (count_of > 1) open_loop(count_of);
-        const std::size_t base = words_.size();
+        const auto base = static_cast<I64>(words_.size()) - from;
         // `other` may be this circuit, whose arrays have their room now.
-        words_.insert(words_.end(), other.words_.data(), other.words_.data() + size);
+        words_.resize(words_.size() + static_cast<std::size_t>(size));
+        std::copy_n(other.words_.data() + from, size, words_.data() + base + from);
         for (std::size_t r = 0; r < rows; ++r) {
-            const U64 row = other.rows_[r];
-            rows_.push_back(((row >> kKindBits) + base) << kKindBits | static_cast<U64>(kinds[row & ((1u << kKindBits) - 1)]));
+            const U64 row = other.rows_[static_cast<std::size_t>(first) + r];
+            I32& kind = kinds[row & ((1u << kKindBits) - 1)];
+            if (kind < 0) kind = kind_here(static_cast<std::size_t>(row & ((1u << kKindBits) - 1)));
+            rows_.push_back(static_cast<U64>(static_cast<I64>(row >> kKindBits) + base) << kKindBits | static_cast<U64>(kind));
         }
-        totals_ = {plus(totals_.operations, all.operations), plus(totals_.measured, all.measured), plus(totals_.records, all.records),
-                   plus(totals_.detectors, all.detectors), plus(totals_.observables, all.observables)};
+        if (all) {
+            totals_ = {plus(totals_.operations, of_other.operations), plus(totals_.measured, of_other.measured),
+                       plus(totals_.records, of_other.records), plus(totals_.detectors, of_other.detectors),
+                       plus(totals_.observables, of_other.observables)};
+        } else {
+            count_rows(static_cast<I64>(rows_.size() - rows), static_cast<I64>(rows_.size()));
+        }
         if (count_of > 1) close_loop();
     } catch (...) {
         rows_.resize(old_rows);
@@ -212,6 +267,21 @@ void CircuitCore::join(const CircuitCore& other, I64 count_of) {
         throw;
     }
     widen(other.n_);
+}
+
+// Adds the rows first .. last - 1 to the totals.
+void CircuitCore::count_rows(I64 first, I64 last) {
+    struct Visit {
+        CircuitCore& c;
+        std::vector<CoreTotals> before;
+        void open(I64) { before.push_back(c.totals_); }
+        void close(I64 loop) {
+            c.totals_ = repeated(before.back(), c.totals_, c.rounds(loop));
+            before.pop_back();
+        }
+        void call(I64 row) { c.count(c.kind(row), c.end(row) - c.start(row)); }
+    };
+    walk_stored(*this, first, last, Visit{*this, {}});
 }
 
 // --------------------------------------------------------------------------
@@ -238,6 +308,7 @@ public:
             const I32 gate = kind.gate;
             if (gate == kCoreDetector || gate == kCoreObservable) {
                 if (!frames_) continue;
+                if (kind.shape == CoreShape::none) return false;
                 if (out_.runs.size() > begin && out_.runs.back().gate == gate && out_.runs.back().row + out_.runs.back().count == row) {
                     ++out_.runs.back().count;
                     continue;
@@ -246,6 +317,8 @@ public:
                 continue;
             }
             const bool noise = gate == kCoreN1 || gate == kCoreN2;
+            if (gate == kCoreOutput || gate == kCoreDecision) continue;     // annotations
+            if (size && ((gate > kCoreMul && gate != kMeasureReset) || (frames_ && noise && kind.channel == 't'))) return false;
             if (gate == kCoreTick || gate == 0 || size == 0 || (frames_ ? gate <= 4 : noise)) continue;
             out_.runs.push_back({gate, c_.kind_of(row), c_.words() + from, size / core_step(kind.shape), row});
         }
@@ -301,7 +374,7 @@ struct Leave {};        // for the reader of sdim.stim_io
 
 struct Name {
     std::string_view text;
-    enum What : std::uint8_t { gate, noise1, noise2, measure_reset, reset_x, detector, observable, coordinates, repeat } what;
+    enum What : std::uint8_t { gate, noise1, noise2, measure_reset, reset_x, detector, observable, coordinates, repeat, product, feedback, output, decision, nothing } what;
     I32 id = 0;
     CoreShape shape = CoreShape::one;
     char channel = 0;
@@ -320,6 +393,13 @@ constexpr Name kNames[] = {
     {"SWAP", Name::gate, 13, CoreShape::two}, {"MX", Name::gate, kCoreMX}, {"RX", Name::reset_x},
     {"CNOT", Name::gate, 9, CoreShape::two}, {"MZ", Name::gate, kCoreM}, {"RZ", Name::gate, kCoreReset},
     {"MRZ", Name::measure_reset, kMeasureReset}, {"ZCX", Name::gate, 9, CoreShape::two}, {"ZCZ", Name::gate, 11, CoreShape::two},
+    {"T", Name::gate, kCoreT}, {"T_DAG", Name::gate, kCoreTInv}, {"T_INV", Name::gate, kCoreTInv}, {"CS", Name::gate, kCoreCS, CoreShape::two},
+    {"CS_DAG", Name::gate, kCoreCSInv, CoreShape::two}, {"CS_INV", Name::gate, kCoreCSInv, CoreShape::two},
+    {"CH", Name::gate, kCoreCH, CoreShape::two}, {"CCZ", Name::gate, kCoreCCZ, CoreShape::three},
+    {"TPP", Name::product, kCoreTPP, CoreShape::product, 0, false}, {"TPP_DAG", Name::product, kCoreTPPInv, CoreShape::product, 0, false},
+    {"TPP_INV", Name::product, kCoreTPPInv, CoreShape::product, 0, false}, {"SPP", Name::product, kCoreSPP, CoreShape::product, 0, false},
+    {"SPP_DAG", Name::product, kCoreSPPInv, CoreShape::product, 0, false}, {"SPP_INV", Name::product, kCoreSPPInv, CoreShape::product, 0, false},
+    {"CY", Name::feedback}, {"ZCY", Name::feedback}, {"I", Name::nothing, 0, CoreShape::none, 0, false}, {"OUTPUT_QUBITS", Name::output}, {"DECISION", Name::decision},
 };
 
 constexpr std::size_t kSlots = 128;
@@ -369,6 +449,7 @@ public:
         }
         if (c_.in_loop()) throw Leave{};
         write_observables();
+        c_.widen(1);
     }
 
 private:
@@ -476,18 +557,79 @@ private:
         c_.widen(most + 1);
     }
 
-    // The lookbacks rec[-k] of the line, positive.
+    // A record rec[-k].
+    I32 lookback() {
+        if (!record_next()) throw Leave{};
+        p_ += 5;
+        const I64 k = whole(std::numeric_limits<I32>::max());
+        if (k < 1 || k > c_.measured() || p_ == end_ || *p_ != ']') throw Leave{};
+        ++p_;
+        return static_cast<I32>(-k);
+    }
+    bool record_next() const { return end_ - p_ >= 7 && std::memcmp(p_, "rec[-", 5) == 0; }
+
+    // The lookbacks of the line.
     void lookbacks() {
         words_.clear();
         while (true) {
             spaces();
             if (line_end()) return;
-            if (end_ - p_ < 7 || std::memcmp(p_, "rec[-", 5) != 0) throw Leave{};
-            p_ += 5;
-            const I64 k = whole(std::numeric_limits<I32>::max());
-            if (k < 1 || k > c_.measured() || p_ == end_ || *p_ != ']') throw Leave{};
-            ++p_;
-            words_.push_back(static_cast<I32>(-k));
+            words_.push_back(lookback());
+            if (p_ != end_ && *p_ != ' ' && *p_ != '\t' && *p_ != '#' && *p_ != '\r' && *p_ != '\n') throw Leave{};
+        }
+    }
+
+    I32 qudit() {
+        const I64 v = whole(16777215);
+        c_.widen(v + 1);
+        return static_cast<I32>(v);
+    }
+
+    // Pairs of a record and a qudit. Lines with two qudits in a pair, or the record behind the qudit, are left.
+    void records_and_qudits(I32 tag, char pauli) {
+        words_.clear();
+        while (true) {
+            spaces();
+            if (line_end()) break;
+            words_.push_back(lookback());
+            if (p_ == end_ || (*p_ != ' ' && *p_ != '\t')) throw Leave{};
+            spaces();
+            words_.push_back(qudit());
+            if (p_ != end_ && *p_ != ' ' && *p_ != '\t' && *p_ != '#' && *p_ != '\r' && *p_ != '\n') throw Leave{};
+        }
+        if (pauli == 'Y' && q_ != 2) throw Leave{};
+        if (!words_.empty()) c_.append(kind(kCoreFeedback, CoreShape::feedback, tag, pauli), words_.data(), static_cast<I64>(words_.size()));
+    }
+
+    // Pauli products such as X0*!Y1 without spaces, each one gate. For q = 2.
+    void products(I32 gate, I32 tag) {
+        if (q_ != 2) throw Leave{};
+        std::vector<I32> all;       // of the whole line, whose qudits are all read before the first gate
+        std::vector<std::size_t> ends;
+        while (true) {
+            spaces();
+            if (line_end()) break;
+            const std::size_t sign = all.size();
+            all.push_back(0);
+            while (true) {
+                if (p_ != end_ && *p_ == '!') {
+                    all[sign] ^= 1;
+                    ++p_;
+                }
+                const char letter = p_ == end_ ? '\0' : *p_++;
+                if (letter != 'X' && letter != 'Y' && letter != 'Z') throw Leave{};
+                const I32 at = qudit();
+                all.insert(all.end(), {at, letter != 'Z', letter != 'X'});
+                if (p_ == end_ || *p_ != '*') break;
+                ++p_;
+            }
+            if (p_ != end_ && *p_ != ' ' && *p_ != '\t' && *p_ != '#' && *p_ != '\r' && *p_ != '\n') throw Leave{};
+            ends.push_back(all.size());
+        }
+        std::size_t from = 0;
+        for (const std::size_t to : ends) {
+            c_.append(kind(gate, CoreShape::product, tag), all.data() + from, static_cast<I64>(to - from));
+            from = to;
         }
     }
 
@@ -498,6 +640,7 @@ private:
         k.channel = channel;
         k.p = p;
         k.tag = tag;
+        k.own = true;       // as a call for each operation
         return c_.kind_index(k);
     }
 
@@ -540,6 +683,7 @@ private:
             tag = c_.tag_index({first, static_cast<std::size_t>(p_ - first)});
             ++p_;
         }
+        if (p_ != end_ && *p_ != '(' && *p_ != ' ' && *p_ != '\t' && *p_ != '#' && *p_ != '\r' && *p_ != '\n') throw Leave{};
         if (name.what == Name::repeat) {
             spaces();
             const I64 rounds = whole(I64{1} << 60);
@@ -547,15 +691,16 @@ private:
             if (rounds == 0 || p_ == end_ || *p_ != '{') throw Leave{};
             ++p_;
             finish_line();
-            return c_.open_loop(rounds);
+            return c_.open_loop(rounds, true);
         }
         double value = 0.0;
         const int values = arguments(value);
         const bool noise = name.what == Name::noise1 || name.what == Name::noise2;
-        if (values != (noise || name.what == Name::observable ? 1 : 0) && name.what != Name::coordinates && name.what != Name::detector) {
+        if (values != (noise || name.what == Name::observable || name.what == Name::decision ? 1 : 0) && name.what != Name::coordinates && name.what != Name::detector) {
             throw Leave{};
         }
         switch (name.what) {
+            case Name::nothing:
             case Name::coordinates:
                 return qudits();
             case Name::detector:
@@ -571,7 +716,34 @@ private:
                 for (const I32 back : words_) observables_[k].push_back(c_.measured() + back);
                 return;
             }
+            case Name::product:
+                return products(name.id, tag);
+            case Name::feedback:
+                return records_and_qudits(tag, 'Y');
+            case Name::output: {
+                spaces();
+                const char* const first = p_;
+                while (p_ != end_ && *p_ > ' ' && *p_ < 0x7f && *p_ != '#') ++p_;
+                if (p_ == first || tag >= 0 || q_ != 2) throw Leave{};
+                const I32 register_name = c_.tag_index({first, static_cast<std::size_t>(p_ - first)});
+                qudits();
+                return c_.append(kind(kCoreOutput, CoreShape::qudits, register_name), words_.data(), static_cast<I64>(words_.size()));
+            }
+            case Name::decision: {
+                if (q_ != 2 || !(value >= 0 && value < 2147483648.0) || value != static_cast<double>(static_cast<I64>(value))) throw Leave{};
+                spaces();
+                const I32 words[2] = {static_cast<I32>(value), lookback()};
+                finish_line();
+                return c_.append(kind(kCoreDecision, CoreShape::decision, tag), words, 2);
+            }
             default: break;
+        }
+        if (name.id == kCoreCnot || name.id == 11) {
+            const char* const from_here = p_;
+            spaces();
+            const bool record = record_next();
+            p_ = from_here;
+            if (record) return records_and_qudits(tag, name.id == 11 ? 'Z' : 'X');
         }
         if (name.shape == CoreShape::none) {
             finish_line();
@@ -582,6 +754,15 @@ private:
             const auto q = static_cast<double>(q_);
             const double most = name.what == Name::noise2 ? 1.0 - 1.0 / (q * q * q * q) : name.channel == 'd' ? 1.0 - 1.0 / (q * q) : 1.0 - 1.0 / q;
             if (!(value >= 0.0 && value <= most)) throw Leave{};
+            if (value == 0.0) {     // no gate, but the targets have to be right
+                if (name.shape == CoreShape::two) {
+                    if (words_.size() & 1) throw Leave{};
+                    for (std::size_t i = 0; i < words_.size(); i += 2) {
+                        if (words_[i] == words_[i + 1]) throw Leave{};
+                    }
+                }
+                return;
+            }
         }
         if (words_.empty()) return;
         if (name.what == Name::reset_x) {       // each RESET with its H, in the order of the other reader

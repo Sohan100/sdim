@@ -9,6 +9,7 @@
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/string_view.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cstring>
 #include <string>
@@ -97,7 +98,50 @@ void append_sum(Handle& self, bool logical, nb::sequence records, nb::sequence c
     core.append(core.kind_index(kind), from.data(), static_cast<I64>(from.size()));
 }
 
-// The operations with the loops written out: (gate id, qudit or None, target or None, channel, p, lookbacks, coefficients).
+// A row that sdim._circuit_core has checked against the gate table. The words are ints of the shape.
+void append_row(Handle& self, I32 gate, int shape, nb::sequence values, const char* channel, double p, I64 scalar, I64 inverse, I32 slot,
+                I32 head, bool own, std::string_view tag) {
+    if (gate < 0 || gate > kCoreDecision || shape < 0 || shape > static_cast<int>(CoreShape::qudits)) throw nb::value_error("no such gate");
+    std::vector<I32> words;
+    for (nb::handle v : values) words.push_back(nb::cast<I32>(v));
+    CircuitCore& core = self.own();
+    CoreKind kind;
+    kind.gate = gate;
+    kind.shape = static_cast<CoreShape>(shape);
+    kind.channel = channel[0];
+    kind.p = p;
+    if (gate == kCoreMul) {
+        const auto q = static_cast<U64>(core.dimension());
+        if (scalar < 1 || inverse < 1 || static_cast<U64>(scalar) >= q || static_cast<U64>(inverse) >= q ||
+            static_cast<U64>(scalar) * static_cast<U64>(inverse) % q != 1) {
+            throw nb::value_error("the factor and its inverse aren't those of the dimension");
+        }
+        kind.factor = static_cast<std::uint32_t>(scalar);
+        kind.inverse = static_cast<std::uint32_t>(inverse);
+    }
+    kind.slot = slot;
+    kind.head = head;
+    kind.own = own;
+    kind.tag = core.tag_index(tag);
+    core.append(core.kind_index(kind), words.data(), static_cast<I64>(words.size()));
+}
+
+// (gate, shape, words, channel, p, factor, slot, head, own, tag) of a row, or (-1, rounds, rows of the body, own) of a loop.
+nb::tuple row(const Handle& self, I64 at) {
+    const std::shared_ptr<CircuitCore> held = self.core;
+    const CircuitCore& c = *held;
+    if (at < 0 || at >= c.rows()) throw nb::index_error("the row isn't there");
+    const CoreKind& k = c.kind(at);
+    if (k.shape == CoreShape::loop) return nb::make_tuple(-1, c.rounds(at), c.body(at), k.own);
+    nb::list words;
+    for (I64 i = c.start(at); i < c.end(at); ++i) words.append(c.words()[i]);
+    const std::string tag = k.tag < 0 ? std::string() : c.tags()[static_cast<std::size_t>(k.tag)];
+    return nb::make_tuple(k.gate, static_cast<int>(k.shape), words, nb::str(&k.channel, k.channel ? 1 : 0), k.p, k.factor, k.slot, k.head,
+                          k.own, tag);
+}
+
+// The operations with the loops written out: (gate id, qudit or None, target or None, channel, p, lookbacks, coefficients). A
+// gate on three qudits, a Pauli product, a decision and OUTPUT_QUBITS have their words in place of the lookbacks.
 nb::list operations(const Handle& self) {
     const std::shared_ptr<CircuitCore> held = self.core;
     const CircuitCore& c = *held;
@@ -118,6 +162,24 @@ nb::list operations(const Handle& self) {
                     records.append(*w);
                     coefs.append(pairs ? w[1] : 1);
                 }
+            }
+            if (k.shape == CoreShape::feedback) {
+                for (; w != end; w += 2) {
+                    nb::list one, coef;
+                    one.append(*w);
+                    coef.append(1);
+                    put(k.gate, k, nb::int_(w[1]), nb::none(), one, coef);
+                }
+                return;
+            }
+            if (k.shape >= CoreShape::three) {
+                const I64 step = k.shape == CoreShape::three ? 3 : std::max<I64>(end - w, 1);
+                do {
+                    nb::list all;
+                    for (I64 i = 0; i < step && w != end; ++i) all.append(*w++);
+                    put(k.gate, k, nb::none(), nb::none(), all, nb::list());
+                } while (w != end);
+                return;
             }
             if (k.shape != CoreShape::one && k.shape != CoreShape::two) return put(k.gate, k, nb::none(), nb::none(), records, coefs);
             for (; w != end; w += core_step(k.shape)) {
@@ -213,13 +275,30 @@ void bind_circuit_core(nb::module_& m) {
         .def("append", &append, nb::arg("gate"), nb::arg("control").none() = nb::none(), nb::arg("target").none() = nb::none(),
              nb::arg("channel") = "", nb::arg("p") = 0.0)
         .def("append_sum", &append_sum)
-        .def("open_loop", [](Handle& h, I64 rounds) { h.own().open_loop(rounds); })
+        .def("append_row", &append_row, nb::arg("gate"), nb::arg("shape"), nb::arg("words"), nb::arg("channel") = "", nb::arg("p") = 0.0,
+             nb::arg("scalar") = 0, nb::arg("inverse") = 0, nb::arg("slot") = -1, nb::arg("head") = -1,
+             nb::arg("own") = false, nb::arg("tag") = "")
+        .def("row", &row)
+        .def("open_loop", [](Handle& h, I64 rounds, bool own) { h.own().open_loop(rounds, own); }, nb::arg("rounds"), nb::arg("own") = false)
         .def("close_loop", [](Handle& h) { h.own().close_loop(); })
         .def("copy", [](const Handle& h) { return Handle{h.core}; })
         .def("join", [](Handle& h, const Handle& other, I64 times) {
             const std::shared_ptr<CircuitCore> held = other.core;
             h.own().join(h.core.get() == held.get() ? *h.core : *held, times);
         }, nb::arg("other"), nb::arg("times") = 1)
+        // The rows first .. end - 1 of another circuit, `times` in a row, with `slots` added to their slots and without their heads.
+        .def("join_rows", [](Handle& h, const Handle& other, I64 first, I64 end, I64 times, I32 slots) {
+            const std::shared_ptr<CircuitCore> held = other.core;
+            h.own().join(h.core.get() == held.get() ? *h.core : *held, first, end, times, slots, false);
+        })
+        // A new circuit of the rows first .. end - 1.
+        .def("part", [](const Handle& h, I64 first, I64 end) {
+            const std::shared_ptr<CircuitCore> held = h.core;
+            if (first == 0 && end == held->rows()) return Handle{held};
+            auto made = std::make_shared<CircuitCore>(held->qudits(), held->dimension());
+            made->join(*held, first, end, 1, 0, true);
+            return Handle{std::move(made)};
+        })
         .def("operations", &operations)
         .def("noiseless_shot", &noiseless_shot)
         .def("frame_shots", &frame_shots);

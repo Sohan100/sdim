@@ -1,19 +1,34 @@
 """
 The circuit object of the extension (native/circuit-core.md) for tests and timings. Nothing in the library uses it yet.
 
-`noiseless_shot` and `frame_shots` run a new circuit in one call into the extension. They give the rows of
-`_symbol_run.one_shot` and of the forward frame sampler for the same seed, or None for a circuit that those have to take.
+`HeldCircuit` holds the object with the Python values that go with it, makes the list of instructions, and keeps track of
+what other circuits share. `held_of` reads a circuit into it and `circuit_of` goes back. `noiseless_shot` and `frame_shots`
+run a new circuit in one call into the extension. They give the rows of `_symbol_run.one_shot` and of the forward frame
+sampler for the same seed, or None for a circuit that those have to take.
 """
 from __future__ import annotations
 
+from array import array
 from functools import lru_cache
+from threading import RLock
 
 from . import _backend
 from . import _frame_draws as rules
+from . import circuit as _circuit
 from ._frame_forward import _digits, _plain_rate, _slow_count
+from .gatedata import GateData, _is_prime_dimension, _pauli_product, parse_pauli_product
 
 _GATE_IDS = {"I": 0, "X": 1, "X_INV": 2, "Z": 3, "Z_INV": 4, "H": 5, "H_INV": 6, "P": 7, "P_INV": 8, "CNOT": 9, "CNOT_INV": 10,
              "CZ": 11, "CZ_INV": 12, "SWAP": 13, "M": 14, "M_X": 15, "RESET": 16, "N1": 17, "N2": 18, "TICK": 21}
+_ALL_IDS = {**_GATE_IDS, "DETECTOR": 19, "LOGICAL_OBSERVABLE": 20, "MUL": 22, "T": 23, "T_INV": 24, "CS": 25, "CS_INV": 26,
+            "CCZ": 27, "CH": 28, "TPP": 29, "TPP_INV": 30, "SPP": 31, "SPP_INV": 32, "FEEDBACK": 33, "OUTPUT_QUBITS": 34,
+            "DECISION": 35}
+_NAMES = {number: name for name, number in _ALL_IDS.items()}
+_MEASURE_RESET = 1000
+# CoreShape of circuit_core.hpp.
+_NONE, _ONE, _TWO, _RECORDS, _TERMS, _LOOP, _THREE, _PRODUCT, _FEEDBACK, _DECISION, _QUDITS = range(11)
+_PAULIS = {"X": "X", "X_INV": "x", "Z": "Z", "Z_INV": "z", "Y": "Y"}
+_PAULI_NAMES = {letter: name for name, letter in _PAULIS.items()}
 
 
 def new_core(num_qudits: int, dimension: int):
@@ -29,6 +44,8 @@ def core_of_text(text: str, dimension: int = 2):
 
 
 def noiseless_shot(core, seed: int, shot: int = 0, resets: bool = True):
+    if not _is_prime_dimension(core.dimension):
+        return None
     return core.noiseless_shot(seed, shot, resets, _backend.native_isa())
 
 
@@ -40,4 +57,357 @@ def _facts(q: int, dtype) -> tuple:
 
 
 def frame_shots(core, shots: int, seed: int, dtype="auto"):
+    if not _is_prime_dimension(core.dimension):
+        return None
     return core.frame_shots(shots, seed, *_facts(core.dimension, dtype), _backend.native_isa())
+
+
+# A call as a row, and a row as calls.
+
+
+def _sum_words(expr, q: int):
+    """(shape, words) of a text that is a sum of records counted from its place, or None."""
+    from .dem import _LINEAR_SOURCE, _linear_terms
+    if type(expr) is not str:
+        return None
+    if expr == "0":
+        return _RECORDS, []
+    if _LINEAR_SOURCE.fullmatch(expr) is None:
+        return None
+    terms = _linear_terms(expr, q)
+    if terms is None or not terms[1]:
+        return None
+    needed, _, records, coefs = terms
+    pairs = sorted((record - needed, coef) for record, coef in zip(records, coefs))
+    if not pairs or pairs[0][0] != -needed:
+        return None         # the record that is needed cancels
+    if all(coef == 1 for _, coef in pairs):
+        return _RECORDS, [record for record, _ in pairs]
+    return _TERMS, [x for pair in pairs for x in pair]
+
+
+def _row_of(gate_id: int, controls, targets, params: dict, q: int):
+    """(shape, words, channel, p, factor, inverse, tag) of a call. None if the object has no form for it."""
+    channel, p, factor, inverse, tag = "", 0.0, 0, 0, ""
+    if gate_id in (17, 18):
+        if params.get("pauli_probs") is not None or params.get("prob_dist") is not None:
+            channel = "t"
+        else:
+            channel, p = params["noise_channel"] if gate_id == 17 else "", float(params["prob"])
+    if gate_id == 22:
+        factor = int(params.get("a", params.get("scalar"))) % q
+        inverse = pow(factor, -1, q)
+    if gate_id == 33:
+        shape, words, channel = _FEEDBACK, [x for qudit in controls for x in (params["rec"], qudit)], _PAULIS[params["pauli"]]
+    elif targets is not None:
+        shape, words = _TWO, [x for pair in zip(controls, targets, strict=True) for x in pair]
+    elif controls[0] is not None:
+        shape, words = _ONE, list(controls)
+    elif gate_id in (19, 20):
+        shape, words = _sum_words(params.get("expr"), q) or (_NONE, [])
+    elif gate_id == 27:
+        shape, words = _THREE, list(params["qudits"])
+    elif 29 <= gate_id <= 32:
+        product = parse_pauli_product(params["pauli"], q)
+        shape, words = _PRODUCT, [int(product.negated), *(x for factor_ in product.factors for x in factor_)]
+    elif gate_id == 34:
+        shape, words, tag = _QUDITS, list(params["qudits"]), params["name"]
+    elif gate_id == 35:
+        shape, words = _DECISION, [params["index"], params["rec"]]
+    elif gate_id == 21:
+        shape, words = _NONE, []
+    else:
+        return None
+    return shape, words, channel, p, factor, inverse, tag
+
+
+def _params_of(gate_id: int, shape: int, words, channel: str, p: float, factor: int, tag: str, q: int) -> dict:
+    """The params that a row without a slot stands for."""
+    if gate_id == 17:
+        return {"noise_channel": channel, "prob": p}
+    if gate_id == 18:
+        return {"prob": p}
+    if gate_id == 22:
+        return {"a": factor}
+    if gate_id in (19, 20):
+        pairs = words if shape == _TERMS else [x for record in words for x in (record, 1)]
+        return _circuit._terms_params((None, None, None, None, ("expr",), (None,)), pairs)
+    if shape == _THREE:
+        return {"qudits": tuple(words)}
+    if shape == _PRODUCT:
+        factors = tuple(tuple(words[i:i + 3]) for i in range(1, len(words), 3))
+        # Read back, since the calls of a product share the text that this keeps.
+        return {"pauli": parse_pauli_product(_pauli_product(factors, bool(words[0]), q).text, q).text}
+    if shape == _FEEDBACK:
+        return {"rec": words[0], "pauli": _PAULI_NAMES[channel]}
+    if shape == _DECISION:
+        return {"index": words[0], "rec": words[1]}
+    if shape == _QUDITS:
+        return {"name": tag, "qudits": tuple(words)}
+    return {}
+
+
+def _same(a, b) -> bool:
+    """Whether two values of params are the same, with types and the order of keys. False for types that it doesn't know."""
+    if type(a) is not type(b):
+        return False
+    if type(a) is dict:
+        return len(a) == len(b) and all(_same(x, y) for x, y in zip(a.items(), b.items()))
+    if type(a) is tuple:
+        return len(a) == len(b) and all(map(_same, a, b))
+    if type(a) is float:
+        return a.hex() == b.hex()
+    return type(a) in (int, str) and a == b
+
+
+class _Part:
+    """
+    Rows whose instructions belong to several circuits. `instructions` makes them once, for whichever circuit reads its list
+    first. Code can change them from then on, so a circuit that holds this object is then read through its list.
+    """
+    __slots__ = ("_rows", "made")
+    _lock = RLock()
+
+    def __init__(self, *rows):
+        self._rows, self.made = rows, None
+
+    def instructions(self) -> list:
+        with _Part._lock:
+            if self.made is None:
+                self.made = _instructions(*self._rows)
+                self._rows = None
+            return self.made
+
+
+def _node_list(nodes) -> list:
+    made = []
+    for node in nodes:
+        made += node.instructions() if type(node) is _Part else _node_list(node[0]) * node[1]
+    return made
+
+
+def _any_made(nodes) -> bool:
+    return any([node.made is not None if type(node) is _Part else _any_made(node[0]) for node in nodes])
+
+
+def _instructions(core, gate_data, heads, objects) -> list:
+    """The CircuitInstructions of all rows, sharing what those of the store share."""
+    q = core.dimension
+
+    def calls(row):
+        gate_id, shape, words, channel, p, factor, slot, head, own, tag = row
+        if gate_id == _MEASURE_RESET:
+            return [call for qudit in words for gate in (14, 16)
+                    for call in calls((gate, _ONE, [qudit], "", 0.0, 0, -1, head, own, ""))]
+        size = {_THREE: 3, _FEEDBACK: 2}.get(shape)
+        if size and len(words) > size and (own or shape == _THREE):
+            return [call for i in range(0, len(words), size) for call in calls((*row[:2], words[i:i + size], *row[3:]))]
+        table, given, name = (gate_data, None, None) if head < 0 else heads[head]
+        if name is None:
+            name = table.get_gate_name(gate_id)
+        params = dict(objects[slot]) if slot >= 0 else _params_of(gate_id, shape, words, channel, p, factor, tag, q)
+        controls = words if shape == _ONE else words[::2] if shape == _TWO else words[1::2] if shape == _FEEDBACK else (None,)
+        targets = words[1::2] if shape == _TWO else None
+        kind = (controls[0:1] != (None,)) | (targets is not None) << 1 | (_circuit._OWN_VALUES if own else 0)
+        return [(controls, targets, gate_id, kind, params, table, (given or name).upper(), name)]
+
+    def run(first, end):
+        made = []
+        while first < end:
+            row = core.row(first)
+            first += 1
+            if row[0] != -1:
+                made += _circuit._block_instructions(calls(row))
+                continue
+            _, rounds, body, own = row
+            if own:
+                for _ in range(rounds):
+                    made += run(first, first + body)
+            else:
+                made += run(first, first + body) * rounds
+            first += body
+        return made
+
+    return run(0, core.rows())
+
+
+class HeldCircuit:
+    """
+    A circuit object with what Python has to keep for it: the gate tables and names of calls that don't have the usual ones
+    (`heads`) and the params that the object has no numbers for (`objects`). Rows have indices into both lists, which only
+    grow. `nodes` lists what the first `covered` rows are made of when other circuits share their instructions, a _Part or a
+    pair (nodes, repetitions).
+
+    Appends, joins and copies take the lock. An engine runs `core`, which doesn't change under it.
+    """
+    __slots__ = ("core", "gate_data", "heads", "objects", "nodes", "covered", "lock", "_slots", "_head_slots", "_joined")
+
+    def __init__(self, core, gate_data=None):
+        self.core = core
+        self.gate_data = gate_data or GateData(core.dimension)
+        self.heads, self.objects, self.nodes, self.covered, self.lock = [], [], [], 0, RLock()
+        self._slots, self._head_slots, self._joined = {}, {}, {}
+
+    def append(self, block) -> bool:
+        """
+        Appends a call as `_OperationStore.blocks` gives it. False, with no change, if the object can't hold it: a gate that
+        isn't in the usual table, a negative qudit, or a number that has no int32.
+        """
+        controls, targets, gate_id, kind, params, gate_data, gate_name, name = block
+        q = self.core.dimension
+        if _NAMES.get(gate_id) != name or type(params) is not dict or not controls:
+            return False
+        if any(type(qudit) is not int or qudit < 0 for qudit in (*(controls if kind & 1 else ()), *(targets or ()))):
+            return False
+        try:
+            row = _row_of(gate_id, controls, targets, params, q)
+        except (KeyError, TypeError, ValueError, OverflowError):
+            return False
+        if row is None or (gate_id in (17, 18) and row[2] not in "fpdt"):
+            return False
+        with self.lock:
+            head = -1
+            if gate_data is not self.gate_data or gate_name != name or gate_data.get_gate_name(gate_id) is not name:
+                key = (id(gate_data), gate_name, id(name))
+                head = self._head_slots.get(key, len(self.heads))
+                if head == len(self.heads):
+                    self.heads.append((gate_data, gate_name, name))
+                    self._head_slots[key] = head
+            own = bool(kind & _circuit._OWN_VALUES)
+            if self._put(gate_id, row, params, head, own):
+                return True
+            # A sum that reaches before the first record. It can still be right in a longer circuit.
+            return gate_id in (19, 20) and self._put(gate_id, (_NONE, [], "", 0.0, 0, 0, ""), params, head, own)
+
+    def _put(self, gate_id, row, params, head, own) -> bool:
+        shape, words, channel, p, factor, inverse, tag = row
+        slot = -1
+        if channel == "t" or not _same(params, _params_of(gate_id, shape, words, channel, p, factor, tag, self.core.dimension)):
+            slot = self._slots.get(id(params), len(self.objects))
+            if slot == len(self.objects):
+                self.objects.append(params)
+                self._slots[id(params)] = slot
+        try:
+            self.core.append_row(gate_id, shape, words, channel, p, factor, inverse, slot, head, own, tag)
+        except (IndexError, ValueError, OverflowError, RuntimeError):
+            return False
+        return True
+
+    def share(self) -> tuple:
+        """The nodes of the circuit, with all its rows in them from then on."""
+        with self.lock:
+            rows = self.core.rows()
+            if self.covered < rows:
+                self.nodes.append(_Part(self.core.part(self.covered, rows), self.gate_data, self.heads, self.objects))
+                self.covered = rows
+            return tuple(self.nodes)
+
+    def exposed(self) -> bool:
+        """Whether code has been given instructions that this circuit shares. It may have changed them, so the list counts."""
+        return _any_made(self.nodes)
+
+    def instructions(self) -> list:
+        """A new list of the instructions, which are the same objects each time and in each circuit that shares them."""
+        return _node_list(self.share())
+
+    def copy(self) -> "HeldCircuit":
+        with self.lock:
+            nodes = self.share()
+            made = HeldCircuit(self.core.copy(), self.gate_data)
+            made.heads, made.objects, made.nodes, made.covered = self.heads[:], self.objects[:], list(nodes), self.covered
+            made._slots, made._head_slots, made._joined = self._slots.copy(), self._head_slots.copy(), self._joined.copy()
+        return made
+
+    def join(self, other: "HeldCircuit", times: int = 1) -> None:
+        """Appends the calls of another circuit, or of this one, `times` in a row. Both share the instructions."""
+        with other.lock:
+            nodes, core, objects, count = other.share(), other.core.copy(), other.objects, len(other.objects)
+        if times < 1 or not nodes:
+            return
+        with self.lock:
+            self.share()
+            base = 0
+            if objects is not self.objects:
+                _, base, known = self._joined.get(id(objects), (None, 0, -1))
+                if known != count:
+                    base = len(self.objects)
+                    self.objects += objects[:count]
+                    self._joined[id(objects)] = objects, base, count
+            self.core.join_rows(core, 0, core.rows(), times, base)
+            self.nodes += nodes if times == 1 else [(nodes, times)]
+            self.covered = self.core.rows()
+
+
+def held_of(circuit):
+    """
+    The circuit as a HeldCircuit with its loops, or None if the object can't hold it. It makes instructions of its own, equal
+    to those of the circuit. Operations next to each other that share a params dict share one again.
+    """
+    core = new_core(circuit.num_qudits, circuit.dimension) if circuit.num_qudits <= 2 ** 29 else None
+    if core is None:
+        return None
+    held, operations = HeldCircuit(core, circuit.gate_data), _circuit.operations_of(circuit)
+    if type(operations) is not _circuit._OperationStore:
+        return held if all(map(held.append, _calls_of(operations))) else None
+    view, ends, row = operations.folded_store(), [], 0
+    if view.open_loops:
+        return None
+    rows = list(_circuit._ROW.iter_unpack(bytes(view.rows)))
+    while row < len(rows) or ends:
+        while ends and ends[-1] == row:
+            core.close_loop()
+            ends.pop()
+        if row == len(rows):
+            break
+        gate_id, _, _, times, kind, body = rows[row]
+        row += 1
+        if gate_id != _circuit._LOOP_GATE:
+            if not held.append(_call_at(view, row - 1)):
+                return None
+        elif times and body:
+            core.open_loop(times, not kind & _circuit._SHARED_ROUNDS)
+            ends.append(row + body)
+        else:
+            row += body
+    return held
+
+
+def _call_at(view, row: int) -> tuple:
+    """`_OperationStore._tuples` for one row of a store whose loops stay as they are."""
+    if row in view.odd:
+        return view.odd[row]
+    _, head, end, _, kind, _ = _circuit._ROW.unpack_from(view.rows, 32 * row)
+    start = _circuit._ROW.unpack_from(view.rows, 32 * row - 32)[2] if row else 0
+    gate_data, gate_id, name, gate_name, _, _ = view.heads[head]
+    return (array("q", view.qudits[8 * start:8 * end]).tolist() if kind & 1 else (None,),
+            array("q", view.targets[8 * start:8 * end]).tolist() if kind & 2 else None,
+            gate_id, kind & (3 | _circuit._OWN_VALUES), view._params(row), gate_data, gate_name.upper(), name)
+
+
+_FIELDS = ["gate_data", "gate_name", "qudit_index", "target_index", "gate_id", "name", "params"]
+
+
+def _calls_of(operations):
+    """The calls of a list of instructions, as `append` takes them. () for a list with something else in it."""
+    calls, last = [], None
+    for op in operations:
+        if type(op) is not _circuit.CircuitInstruction or list(vars(op)) != _FIELDS:
+            return [((), None, None, 0, None, None, None, None)]
+        control, target = op.qudit_index, op.target_index
+        kind = (control is not None) | (target is not None) << 1
+        if (last is not None and kind and last[3] == kind and last[4] is op.params and last[5] is op.gate_data
+                and last[6] is op.gate_name and last[2] == op.gate_id and last[7] is op.name):
+            last[0].append(control)
+            if kind & 2:
+                last[1].append(target)
+            continue
+        last = ([control], [target] if kind & 2 else None, op.gate_id, kind, op.params, op.gate_data, op.gate_name, op.name)
+        calls.append(last)
+    return calls
+
+
+def circuit_of(held: HeldCircuit):
+    """A circuit whose list has the instructions of `held`. Its pickles are those of the circuit that `held` was read from."""
+    made = _circuit.Circuit(held.core.num_qudits, held.core.dimension, None, held.gate_data)
+    made.operations = held.instructions()
+    return made

@@ -16,7 +16,9 @@ namespace sdim_native {
 // Gate ids of sdim, and kMeasureReset, which is an M and a RESET for each qudit in turn and stays inside of this object.
 enum CoreGate : std::int32_t {
     kCoreCnot = 9, kCoreSwap = 13, kCoreM = 14, kCoreMX = 15, kCoreReset = 16, kCoreN1 = 17, kCoreN2 = 18, kCoreDetector = 19,
-    kCoreObservable = 20, kCoreTick = 21, kCoreMul = 22, kCoreLoop = -1, kMeasureReset = 1000
+    kCoreObservable = 20, kCoreTick = 21, kCoreMul = 22, kCoreT = 23, kCoreTInv = 24, kCoreCS = 25, kCoreCSInv = 26, kCoreCCZ = 27,
+    kCoreCH = 28, kCoreTPP = 29, kCoreTPPInv = 30, kCoreSPP = 31, kCoreSPPInv = 32, kCoreFeedback = 33, kCoreOutput = 34,
+    kCoreDecision = 35, kCoreLoop = -1, kMeasureReset = 1000
 };
 
 // What the words of a row are.
@@ -26,17 +28,27 @@ enum class CoreShape : std::uint8_t {
     two,            // two qudits for each operation
     records,        // lookbacks (negative) of a sum whose coefficients are 1
     terms,          // pairs of a lookback and a coefficient in [1, q)
-    loop            // the rounds, low half first, and the rows of the body
+    loop,           // the rounds, low half first, and the rows of the body
+    three,          // three qudits for each operation, of a CCZ
+    product,        // 1 for a negated Pauli product or 0, then a qudit and the powers of X and Z of each factor
+    feedback,       // a record as the params give it and a qudit for each operation. The channel is the Pauli: X, Y, Z, or x and z
+                    // for X_INV and Z_INV.
+    decision,       // the index and the record as the params give it
+    qudits          // qudits of one operation, of an OUTPUT_QUBITS, whose name is the tag
 };
 
 // What the rows of one kind share. A row names its kind, so there are few of them.
 struct CoreKind {
     std::int32_t gate = 0;
     CoreShape shape = CoreShape::none;
-    char channel = 0;               // of an N1: 'f', 'p' or 'd'
+    char channel = 0;               // of an N1: 'f', 'p' or 'd'. 't' for a noise gate with a table, which only Python has.
     double p = 0.0;                 // of an N1 or N2
     std::uint32_t factor = 0, inverse = 0;      // of a MUL
     std::int32_t tag = -1;          // index into the tags
+    // What sdim._circuit_core needs to make the instructions, and no engine reads.
+    std::int32_t slot = -1;         // of the params in a list in Python, when the fields and words don't say them
+    std::int32_t head = -1;         // of the gate table and the names in a list in Python, when they aren't the usual ones
+    bool own = false;               // each operation has a params dict of its own, and each round of a loop its own instructions
 
     bool operator==(const CoreKind&) const = default;
 };
@@ -84,13 +96,15 @@ public:
     std::int32_t kind_index(const CoreKind& kind);
     std::int32_t tag_index(std::string_view tag);
     void append(std::int32_t kind, const std::int32_t* words, std::int64_t count);
-    void open_loop(std::int64_t rounds);
+    void open_loop(std::int64_t rounds, bool own = false);
     void close_loop();
     bool in_loop() const { return !open_.empty(); }
     // The records of M and M_X before the next row, in the first round of the loops that are open.
     std::int64_t measured() const { return totals_.measured; }
     // The rows of another circuit with the same q, `times` in a row, as one loop when that is more than once. It may be this one.
-    void join(const CircuitCore& other, std::int64_t times = 1);
+    void join(const CircuitCore& other, std::int64_t times = 1) { join(other, 0, other.rows(), times, 0, true); }
+    // Its rows first .. end - 1, which hold whole loops. `slots` is added to their slots. Without `heads` they lose their heads.
+    void join(const CircuitCore& other, std::int64_t first, std::int64_t end, std::int64_t times, std::int32_t slots, bool heads);
     void widen(std::int64_t n) {
         if (n > kMostQudits) throw std::invalid_argument("a size is out of range");
         if (n > n_) n_ = n;
@@ -104,6 +118,7 @@ private:
     };
     void check(const CoreKind& kind, const std::int32_t* words, std::int64_t count) const;
     void count(const CoreKind& kind, std::int64_t words);
+    void count_rows(std::int64_t first, std::int64_t last);
 
     std::int64_t n_, q_;
     std::vector<std::uint64_t> rows_;       // the end of the row's words, and its kind in the low bits
@@ -134,15 +149,13 @@ struct CoreRuns {
     std::vector<Rounds> rounds;     // of the loops without a loop inside, in order
 };
 // The runs of a circuit: with `frames`, of everything but TICK and the gates that act as I, else of the gates alone, without
-// noise too. False with more than `most` runs.
+// noise too. False with more than `most` runs, and for a gate, a sum or a noise table that neither engine knows.
 bool list_runs(const CircuitCore& core, bool frames, std::int64_t most, CoreRuns& out);
 
 // The words of an operation.
-inline std::int64_t core_step(CoreShape shape) { return shape == CoreShape::two || shape == CoreShape::terms ? 2 : 1; }
-
-// The object of Python that holds a circuit, or null for another object. Copies share the circuit until one of them changes.
-struct CoreHandle {
-    std::shared_ptr<CircuitCore> core;
-};
+inline std::int64_t core_step(CoreShape shape) {
+    if (shape == CoreShape::three) return 3;
+    return shape == CoreShape::two || shape == CoreShape::terms || shape == CoreShape::feedback ? 2 : 1;
+}
 
 }  // namespace sdim_native

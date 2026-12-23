@@ -8,6 +8,7 @@ This is a prototype behind private names. No public call uses it. `native/src/ci
 - A kind has the gate id, the channel and probability of N1 and N2, the scalar of MUL and its inverse, and a tag. Equal kinds are stored once, so rows have no parameter of their own.
 - A gate on one qudit has one word for each operation, and a gate on two qudits has two. MR is one row, which counts as an M and a RESET for each qudit in turn.
 - A detector or observable has its lookbacks as words, with coefficients only where one of them isn't 1.
+- Gates that only `sdim.magic` runs have their numbers in the words, so an engine in C++ can read them. T, CS, CH and their inverses are gates on one or two qudits. A CCZ has three words for each operation. A TPP or SPP has its sign and then a qudit and the powers of X and Z of each factor. FEEDBACK has pairs of a record and a qudit, DECISION its index and record, and OUTPUT_QUBITS its qudits.
 - A loop is a row with the number of rounds and of the rows in its body, which follow it. Loops nest.
 - The object counts operations, records, detectors and observables for all rounds. A lookback is checked when it is added, in the first round, which has the fewest records before it.
 
@@ -25,9 +26,9 @@ Every change is one call that checks first and writes after that. No Python code
 
 What the frames need besides the rows is small. The size of a group of noise gates is a count for each kind. Record offsets, the place of a source in its group and detector numbers are counters that go up during the run. A lookback is counted from the record counter, so a body has the same words in every round. The list of entries is made once for a body and copied for its other rounds, at 32 bytes an entry.
 
-`circuit_walk.hpp` also visits each stored row once, forwards or backwards, for checks and for passes that go over a body until nothing changes.
+`circuit_walk.hpp` also visits each stored row once, forwards or backwards, for checks and for passes that go over a body until nothing changes. A loop around nothing ends after its first round, so a long one takes no time.
 
-Both engines return None for what they don't know, such as a noise gate with a table. The present ways then take the call.
+Both engines return None for what they don't know, such as a gate of `sdim.magic`, and the frames also for a noise gate with a table and for a detector whose text isn't a sum. The present ways then take the call. OUTPUT_QUBITS and DECISION do nothing in a run and are left out.
 
 ## Running first, analysing later
 
@@ -38,8 +39,10 @@ The default sampler draws other numbers than the forward one. A default call kee
 ## What stays as it is
 
 - `circuit.operations` makes the list of instructions when it is first read. From then on the list counts, as today. An edit of the list or of a `params` dict has to be seen, so such a circuit goes through the list or is read into a new object.
-- Parameters that are Python objects stay in Python. The object needs a kind that names a slot of a Python list for a `pauli_probs` table, a `prob_dist`, a text that isn't a sum, and gates of `sdim.magic`. The prototype has none of these yet.
-- A pickle keeps the format of today, which is the list of operations. It can be written from the object and read into it.
+- Parameters that are Python objects stay in Python, in a list that `HeldCircuit` of `sdim/_circuit_core.py` keeps next to the object. A kind names the slot of its `params` there. A `pauli_probs` table, a `prob_dist` and a text that isn't a sum need one. So does a call whose `params` aren't the ones that its numbers stand for, such as `prob=0` as an int, another order of the keys, or `rec[-1]+rec[-2]` without spaces. The engines still read the numbers of such a call.
+- A pickle keeps the format of today, which is the list of operations. `circuit_of` writes it and `held_of` reads a circuit with a list. The bytes are those of today, with one exception. A text that several calls got as the same Python object is written out again for each of them.
+- Circuits that `copy`, `+` and `*` make share their instructions, as today. The rows of a circuit go into a part that all of them hold, and a part makes its instructions once. After that `exposed()` is true for each circuit with this part, and its list counts.
+- The object can't hold a negative qudit index, a gate that isn't in the usual table, and numbers beyond int32. Such a circuit stays in the store.
 - The gate table of the user, the checks of `add_gate` and all messages stay in Python. The C++ call takes what it knows and leaves the rest.
 - Without the extension the Python store stays, with the same results.
 
@@ -72,6 +75,8 @@ Each step can be merged alone.
 | 5. The default frame sampler and the noisy tableau shot read the object | about 1,500 of 3,200 for the default first detector shot at d = 11, the part that translates the store. This is an estimate |
 | 6. The error model reads the object | an estimate of 15 to 25% of its time, which is what its arrays and parameters take |
 | 7. The old arrays go, where the extension is there | less code, no time |
+
+Step 4 has to fold joins as the store does. `c += c` forty times is one loop there, but the object copies the rows each time.
 
 ## Where it gains nothing
 
