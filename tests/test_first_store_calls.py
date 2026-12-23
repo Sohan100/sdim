@@ -29,27 +29,43 @@ from sdim import circuit as module
 
 given = json.loads(sys.stdin.read())
 
-def in_forks(cases):
-    """{name: what case() returns as JSON, or how its process ended}, each in a process of its own."""
-    out = {}
-    for name, case in cases.items():
-        read, write = os.pipe()
-        child = os.fork()
-        if child == 0:
-            os.close(read)
-            try:
-                text = json.dumps(case())
-            except BaseException as error:
-                text = json.dumps(f"raised {type(error).__name__}: {error}")
-            with os.fdopen(write, "w") as file:
-                file.write(text)
-            os._exit(0)
-        os.close(write)
+def result(case):
+    try:
+        return json.loads(json.dumps(case()))
+    except BaseException as error:
+        return f"raised {type(error).__name__}: {error}"
+
+def start(case):
+    read, write = os.pipe()
+    child = os.fork()
+    if child == 0:
+        os.close(read)
+        with os.fdopen(write, "w") as file:
+            file.write(json.dumps(result(case)))
+        os._exit(0)
+    os.close(write)
+    return child, read
+
+def in_forks(cases, at_once=4):
+    """{name: what case() returns, or how its process ended}, each in a process of its own."""
+    out, running, waiting = {}, [], list(cases.items())
+    while running or waiting:
+        while waiting and len(running) < at_once:
+            name, case = waiting.pop(0)
+            running.append((name, *start(case)))
+        name, child, read = running.pop(0)
         with os.fdopen(read) as file:
             text = file.read()
         status = os.waitpid(child, 0)[1]
         out[name] = json.loads(text) if status == 0 else f"ended with status {status}"
     return out
+
+def after_an_append(cases):
+    """The same with all cases in one process, after an append, which has always told the extension the slots."""
+    def all_of_them():
+        Circuit(1).add_gate("H", 0)
+        return {name: result(case) for name, case in cases.items()}
+    return in_forks({"all": all_of_them})["all"]
 '''
 
 _ENTRIES = _FORKS + r'''
@@ -95,9 +111,7 @@ CALLS = {
     "write_chp": lambda s, c: (s, str),
 }
 
-def case(name, make, configured):
-    if configured:
-        Circuit(1).add_gate("H", 0)
+def case(name, make):
     circuit = make()
     store = circuit.__dict__["operations"]
     assert type(store) is _OperationStore
@@ -108,13 +122,12 @@ def case(name, make, configured):
         made = f"raised {type(error).__name__}: {error}"
     return re.sub("0x[0-9a-f]+", "", made)
 
-first, second = {}, {}
+cases = {}
 for name in CALLS:
     for kind, make in (("empty", lambda: Circuit(2, 3)), ("copy", lambda: Circuit(2, 3).copy())):
-        first[f"{name} {kind}"] = lambda name=name, make=make: case(name, make, False)
-        second[f"{name} {kind}"] = lambda name=name, make=make: case(name, make, True)
+        cases[f"{name} {kind}"] = lambda name=name, make=make: case(name, make)
 takes_store = [name for name in dir(native) if "(store: object" in (getattr(native, name).__doc__ or "")]
-print(json.dumps([sorted(set(takes_store) - set(CALLS)), in_forks(first), in_forks(second)]))
+print(json.dumps([sorted(set(takes_store) - set(CALLS)), in_forks(cases), after_an_append(cases)]))
 '''
 
 _CALLERS = _FORKS + r'''
@@ -154,8 +167,7 @@ def seeded(run):
     return run()
 
 def samples(name, shots, fills, circuit):
-    if fills:
-        os.environ["SDIM_RECORD_FILLS"] = "1"
+    os.environ["SDIM_RECORD_FILLS"] = "1" if fills else "0"
     return seeded(lambda: np.asarray(getattr(Program(circuit), name)(shots)).tolist())
 
 def detectors(circuit):
@@ -216,11 +228,6 @@ KINDS = {
     "from_stim": lambda q: from_stim(),
 }
 
-def later(call, make):
-    """The same after the first append, which has always configured the extension."""
-    Circuit(1).add_gate("H", 0)
-    return call(make())
-
 def without_measurements(circuit):
     made = Circuit(circuit.num_qudits, circuit.dimension)
     made.operations = [op for op in circuit.operations if op.gate_name != "M"]
@@ -228,7 +235,7 @@ def without_measurements(circuit):
 
 UNITARY = ("PauliString.after", "PauliString.before", "CliffordTableau.from_circuit", "PauliRun")
 
-first, second = {}, {}
+cases = {}
 for name, call in CALLERS.items():
     for kind, make in KINDS.items():
         for q in (2, 3) if kind != "from_stim" else (2,):
@@ -237,10 +244,11 @@ for name, call in CALLERS.items():
                 make = lambda q: from_stim("H 0\nCX 0 1\n")
             elif name in UNITARY and kind == "unpickled":
                 make = (lambda q, made=KINDS[kind]: without_measurements(made(q)))
-            first[key] = lambda call=call, make=make, q=q: call(make(q))
-            second[key] = lambda call=call, make=make, q=q: later(call, lambda: make(q))
+            cases[key] = lambda call=call, make=make, q=q: call(make(q))
 assert module._NATIVE_STORE[0] is None and "sdim._native" not in sys.modules
-print(json.dumps([in_forks(first), in_forks(second)]))
+if "SDIM_NO_NATIVE" in os.environ:
+    import numba        # once, and not in each process
+print(json.dumps([in_forks(cases), after_an_append(cases)]))
 '''
 
 
