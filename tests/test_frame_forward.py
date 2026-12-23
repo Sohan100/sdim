@@ -91,7 +91,8 @@ def surface_like(q, qudits, rounds, p=0.01, own_rates=False):
 
 @pytest.mark.parametrize("q", (2, 3, 5, 7, 257, 65537, 2147483629))
 @pytest.mark.parametrize("own_rates", (False, True))
-def test_rows_do_not_depend_on_how_they_are_drawn(q, own_rates):
+def test_rows_do_not_depend_on_how_they_are_drawn(q, own_rates, monkeypatch):
+    monkeypatch.setattr("sdim._frame_forward._THREAD_NS", 1)       # so that a few shots use several threads
     circuit = surface_like(q, 30, 24, own_rates=own_rates)
     plan = plan_of([circuit], circuit.num_qudits, q)
     assert plan.shots < 1024 and plan.n + plan.records > 1024

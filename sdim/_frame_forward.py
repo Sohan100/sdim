@@ -46,9 +46,12 @@ _TABLE_SIZE = 1 << 22
 _GATES_PER_FILL = 16
 _MEAN_PLACES = 16
 _ROW_WORDS = 64
-# A thread is worth it for this many ns of work. A gate or a record takes about _GATE_NS for 64 shots.
-_THREAD_NS = 200_000
-_GATE_NS = 4
+# A thread is worth it for this many ns of work. The other times are in ns too, at q = 2 and above: an event and a value of
+# the output with the table, and a record or a column for 64 shots with the run through the gates.
+_THREAD_NS = 1_000_000
+_EVENT_NS = 17, 60
+_VALUE_NS = 0.1, 0.5
+_ROW_NS = 14, 150
 
 
 class _Unusual(Exception):
@@ -717,7 +720,12 @@ class ForwardShots:
         if count > size:
             from ._lazy_jit import thread_count
 
-            work = count / 64 * _GATE_NS * (plan.records + sum(plan.widths)) + 20 * count * plan.expected
+            large, columns = plan.q > 2, sum(plan.widths)
+            work = count * plan.expected * _EVENT_NS[large]
+            if self.from_table:
+                work += count * columns * _VALUE_NS[large]
+            else:
+                work += count / 64 * (plan.records + columns) * _ROW_NS[large]
             threads = min(thread_count() if threads is None else threads, max(1, int(work / _THREAD_NS)))
             parts = 1 if threads <= 1 else min(4 * threads, -(-count // size))
         if parts == 1:
