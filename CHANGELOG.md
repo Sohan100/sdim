@@ -1048,6 +1048,7 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
   - `sdim._flows`: check, list and complete the stabilizer flows of a circuit
   - `sdim._clifford_unitary`: the tableau of a Clifford unitary and back
   - `sdim._diagrams`: text and SVG drawings of circuits and of matching graphs
+- `THIRD_PARTY_NOTICES.txt` has a notice and the license of Stim, whose error analyzer the new private module `sdim._graphlike` follows. The module splits errors on more than two detectors into parts on at most two, at every prime q.
 
 ### Changed
 
