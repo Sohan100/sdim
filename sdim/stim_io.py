@@ -247,6 +247,21 @@ def _erasure_table(p: float, d: int) -> dict:
     return {"X,I": one, "X,X*": more, "X,Z*": more, "X,X*Z*": both}
 
 
+def _take_rounding(table: dict) -> None:
+    """
+    Takes from the largest entry, a step at a time, what the rounded probabilities of a table have above 1.
+    The caller has checked that this is a rounding. More than 64 steps are taken at once first.
+    """
+    excess = sum(map(Fraction, table.values())) - 1
+    if excess > 0:
+        big = max(table, key=table.get)
+        if excess > 64 * Fraction(math.ulp(table[big])):
+            table[big] = float(Fraction(table[big]) - excess)
+    while table and sum(map(Fraction, table.values())) > 1:
+        big = max(table, key=table.get)
+        table[big] = math.nextafter(table[big], 0.0)
+
+
 def _multiply(factors):
     """The product of factors [(negated, letter, qubit)] in order, as (phase k, [(letter, qubit)]) with
     the product i^k times the listed Paulis (identity factors dropped, qubits in first-seen order).
@@ -518,13 +533,10 @@ class _Reader:
 
     def chain_table(self, support, table, line_no):
         """The disjoint alternatives of a chain on one or two qubits, as one N1 or N2."""
-        # p_k prod_{j<k} (1 - p_j) sums to at most 1 in exact arithmetic, but its rounded terms can
-        # exceed 1 by an ulp: take that back from the largest entry, a step at a time.
+        # p_k prod_{j<k} (1 - p_j) sums to at most 1 in exact arithmetic.
         if sum(map(Fraction, table.values())) > 1 + Fraction(1, 10 ** 12):
             self.fail(line_no, f"the alternatives of this chain sum to {math.fsum(table.values())}, more than 1")
-        big = max(table, key=table.get)
-        while sum(map(Fraction, table.values())) > 1:
-            table[big] = math.nextafter(table[big], 0.0)
+        _take_rounding(table)
         if len(support) == 1:
             self.emit("N1", support[0], pauli_probs=table)
         else:

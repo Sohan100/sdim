@@ -2,8 +2,10 @@
 Heralded noise: `HERALDED_ERASE` and `HERALDED_PAULI_CHANNEL_1` in Stim text, their exact laws, and
 the comparison with Stim.
 """
+import math
 import pickle
 import random
+import time
 
 import numpy as np
 import pytest
@@ -183,3 +185,43 @@ def test_only_the_ancilla_of_from_stim_is_written_as_a_herald():
 def test_malformed_text_is_refused_with_its_line(text, words):
     with pytest.raises(ValueError, match="line 2: .*" + words):
         from_stim("H 0\n" + text + "\n")
+
+
+@pytest.mark.parametrize("line", ["HERALDED_PAULI_CHANNEL_1(0.1, 0.2, 0.3, 0.4) 0", "HERALDED_PAULI_CHANNEL_1(0.4, 0.3, 0.2, 0.1) 0",
+                                  "HERALDED_ERASE(1) 0", "PAULI_CHANNEL_1(0.1, 0.2, 0.7) 0", "PAULI_CHANNEL_1(0.6, 0.3, 0.1) 0",
+                                  "PAULI_CHANNEL_2(" + ", ".join(["0.0666666666666666666"] * 14) + ", 0.06666666666666672) 0 1"])
+def test_probabilities_that_add_up_to_one_with_a_rounding(line):
+    c = from_stim(line + "\nM 0\n")
+    table = next(op.params["pauli_probs"] for op in c.operations if op.name in ("N1", "N2"))
+    assert 1 - 1e-15 < math.fsum(table.values()) <= 1
+    with pytest.raises(ValueError, match="line 1: .* sum to"):
+        from_stim("HERALDED_PAULI_CHANNEL_1(0.1, 0.2, 0.3, 0.400001) 0\n")
+
+
+def test_taking_the_rounding_at_once_changes_no_table():
+    """The tables are the ones of single steps, and a sum far above 1 for a rounding takes few steps."""
+    from fractions import Fraction
+
+    from sdim.stim_io import _take_rounding
+
+    def slowly(table):
+        while sum(map(Fraction, table.values())) > 1:
+            big = max(table, key=table.get)
+            table[big] = math.nextafter(table[big], 0.0)
+
+    rng, seen = random.Random(3), 0
+    for _ in range(4000):
+        size, parts = rng.choice([3, 4, 15]), 10 ** rng.randint(1, 6)
+        cuts = sorted(rng.randint(0, parts) for _ in range(size - 1))
+        table = {k: (b - a) / parts for k, (a, b) in enumerate(zip([0, *cuts], [*cuts, parts]))}
+        seen += sum(map(Fraction, table.values())) > 1
+        want = dict(table)
+        slowly(want)
+        _take_rounding(table)
+        assert table == want
+    assert seen > 500
+    table = {k: 1 / 15 + 6e-14 for k in range(15)}
+    start = time.perf_counter()
+    _take_rounding(table)
+    assert time.perf_counter() - start < 0.1
+    assert 1 - 1e-15 < sum(map(Fraction, table.values())) <= 1
