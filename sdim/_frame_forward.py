@@ -608,8 +608,8 @@ def _read_operations(circuits: list, n: int, q: int, kinds: _Kinds, use_native: 
                 whole = form is not None and hasattr(_compile_detector(source, q), "compiled_from")
             except (ValueError, TypeError, KeyError, SyntaxError) as error:
                 raise _Unusual from error
-            if not whole:
-                raise _Unusual
+            if not whole or form[0]:
+                raise _Unusual      # the rows have no place for a constant
             terms = [(used[j], c) for j, c in form[1].items()]
             columns[int(gate[at] == _OBSERVABLE)].append([(int(measured[record]), c) for record, c in terms])
             if type(text) is str and not _ABSOLUTE_RECORD.search(text):

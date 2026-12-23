@@ -1,5 +1,6 @@
 """Program's frame samplers with SDIM_FRAME_EVENTS=1: their rows, their draws, and the reference shot that waits."""
 
+import contextlib
 import copy
 import pickle
 import random
@@ -167,7 +168,7 @@ def test_a_changed_table_is_seen():
     assert program.sample_detectors(4000)[0].all()
 
 
-@pytest.mark.parametrize("expr", ("rec[0] * rec[1]", "rec[0] ** 2 + rec[-1]"))
+@pytest.mark.parametrize("expr", ("rec[0] * rec[1]", "rec[0] ** 2 + rec[-1]", "1 + rec[-1]", "rec[0] - rec[1] + 2", "1"))
 def test_other_detectors_keep_the_other_sampler(expr, monkeypatch):
     circuit = Circuit(2, 3)
     circuit.add_gates("N1", [0, 1], noise_channel="d", prob=0.4)
@@ -182,6 +183,20 @@ def test_other_detectors_keep_the_other_sampler(expr, monkeypatch):
     monkeypatch.delenv("SDIM_FRAME_EVENTS")
     off = rows()
     assert (on[0] == off[0]).all() and on[1] == off[1]
+
+
+@pytest.mark.parametrize("q", (2, 3, 5))
+@pytest.mark.parametrize("name", ("DETECTOR", "LOGICAL_OBSERVABLE"))
+@pytest.mark.parametrize("expr, value", (("1 + rec[-1]", 1), ("rec[-1] + 1", 1), ("1", 1), ("-1 - rec[-1]", -1), ("1 + rec[-1] - 1", 0)))
+@pytest.mark.parametrize("native", (True, False))
+def test_a_constant_in_a_detector_is_kept(q, name, expr, value, native):
+    circuit = Circuit(1, q)
+    circuit.add_gate("M", 0)
+    circuit.add_gate(name, expr=expr)
+    with contextlib.nullcontext() if native else _backend._without_native():
+        for shots in (1, 300):
+            det, obs = Program(circuit).sample_detectors(shots)
+            assert (np.concatenate((det, obs), axis=1) == value % q).all() and det.size + obs.size == shots
 
 
 def test_what_the_other_sampler_refuses_is_refused_the_same_way(monkeypatch):
