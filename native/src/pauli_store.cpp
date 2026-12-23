@@ -5,8 +5,8 @@
 // * pauli_store_string takes one string through the gates as they are read, for a circuit that is used once.
 //
 // Both return None or -1 for a circuit that they leave to sdim/_pauli_run.py: a gate that is not Clifford, a
-// qudit out of range, parameters in an unusual form.  That code has the messages.  They hold the GIL, because
-// an append could move the arrays.
+// qudit out of range, parameters in an unusual form.  That code has the messages.  They run without the GIL (see
+// HeldStore), and take it for a moment every few milliseconds to see whether Ctrl-C was pressed.
 #include "circuit_store.hpp"
 #include "frame_events_shared.hpp"
 #include "pauli_words.hpp"
@@ -106,6 +106,41 @@ struct Steps {
 };
 constexpr Steps kSteps;
 
+// A store whose arrays stay where they are while this lives.  An append by another thread then goes into a copy of
+// them (StoreWriter::grow), so they can be read without the GIL.  Made and ended with the GIL.
+class HeldStore {
+public:
+    explicit HeldStore(PyObject* store) {
+        if (!view.read(store)) throw nb::python_error();
+        const Py_ssize_t slots[3] = {store_slots.rows, store_slots.qudits, store_slots.targets};
+        for (; held_ < 3; ++held_)
+            if (PyObject_GetBuffer(store_slot(store, slots[held_]), &buffers_[held_], PyBUF_SIMPLE) < 0) {
+                release();
+                throw nb::python_error();
+            }
+    }
+    ~HeldStore() { release(); }
+    HeldStore(const HeldStore&) = delete;
+    HeldStore& operator=(const HeldStore&) = delete;
+
+    StoreView view;
+
+private:
+    void release() {
+        while (held_ > 0) PyBuffer_Release(&buffers_[--held_]);
+    }
+    Py_buffer buffers_[3];
+    int held_ = 0;
+};
+
+constexpr I64 kTurn = I64{1} << 21;     // operations or rows between two looks at the signals
+
+// Called without the GIL.  Runs the handlers of signals, and throws what they raise.
+void look_at_signals() {
+    nb::gil_scoped_acquire acquire;
+    if (PyErr_CheckSignals() != 0) throw nb::python_error();
+}
+
 // The scalar of a MUL mod q, or 0 for one that sdim/_pauli_run.py has to look at.
 U64 scalar_of(const StoreView& store, const StoreRow& row, U64 q) {
     if (row.param < 0 || row.param >= PyList_GET_SIZE(store.params) || row.head < 0 ||
@@ -134,10 +169,12 @@ U64 scalar_of(const StoreView& store, const StoreRow& row, U64 q) {
     return static_cast<U64>(r < 0 ? r + static_cast<long long>(q) : r);
 }
 
-// What a row is at q = 2, where MUL by an odd number does nothing.
+// What a row is at q = 2, where MUL by an odd number does nothing.  Called without the GIL.
 Kind kind_at_2(const StoreView& store, I64 r) {
     const std::int32_t gate = store.rows[r].gate;
-    return gate == kMul && scalar_of(store, store.rows[r], 2) != 0 ? kSkip : kind_of(gate);
+    if (gate != kMul) return kind_of(gate);
+    nb::gil_scoped_acquire acquire;
+    return scalar_of(store, store.rows[r], 2) != 0 ? kSkip : kOther;
 }
 
 U64 inverse_mod(U64 a, U64 q) {
@@ -275,8 +312,12 @@ bool qubit_words(const StoreView& store, U64 n, const U8* compose, Words& out, U
         return true;
     };
     constexpr I64 kBlock = 8;
-    I64 i = 0;
+    I64 i = 0, next_look = kTurn;
     for (I64 r = 0; r < store.count;) {
+        if (SDIM_FE_UNLIKELY(r >= next_look)) {
+            look_at_signals();
+            next_look = r + kTurn;
+        }
         if (r % kBlock == 0) {
             read_ahead<1>(store, r, i);
             // Most circuits have one operation in each row.
@@ -358,27 +399,45 @@ using State = nb::ndarray<U32, nb::shape<-1, 2>, nb::c_contig, nb::device::cpu>;
 
 // (words, count), or None.  last is zeros, and is not to be used after None.
 nb::object store_words_qubits(nb::handle circuit, In<U8> compose, InOut<U8> last) {
-    StoreView store;
-    if (!store.read(circuit.ptr())) throw nb::python_error();
+    const HeldStore held(circuit.ptr());
+    const StoreView& store = held.view;
     if (compose.shape(0) < 32 * kIds) throw std::invalid_argument("the arrays do not belong together");
     Words words;
-    if (!qubit_words(store, last.shape(0), compose.data(), words, last.data())) return nb::none();
+    bool good = false;
+    {
+        const U64 n = last.shape(0);
+        const U8* const table = compose.data();
+        U8* const classes = last.data();
+        nb::gil_scoped_release release;
+        good = qubit_words(store, n, table, words, classes);
+    }
+    if (!good) return nb::none();
     const I64 count = words.count;
     return nb::make_tuple(words.array(), count);
 }
 
 // (words, count, scalars), or None.
 nb::object store_words_qudits(nb::handle circuit, I64 n, I64 q) {
-    StoreView store;
-    if (!store.read(circuit.ptr())) throw nb::python_error();
+    const HeldStore held(circuit.ptr());
+    const StoreView& store = held.view;
     Scalars scalars;
     if (n < 0 || q < 3 || q >= I64{1} << 31 || !scalars.read(store, static_cast<U64>(q)))
         return nb::none();
     Words words;
     const I64 size = store.count ? store.rows[store.count - 1].end : 0;
     words.grow(size);
-    if (!QuditPacker{store, scalars, static_cast<U64>(n)}.pack(0, 0, size, words.data.get(), words.count))
-        return nb::none();
+    bool good = true;
+    {
+        const QuditPacker packer{store, scalars, static_cast<U64>(n)};
+        nb::gil_scoped_release release;
+        I64 row = 0;
+        for (I64 first = 0; good && first < size; first += kTurn) {
+            if (first) look_at_signals();
+            while (store.rows[row].end <= first) ++row;
+            good = packer.pack(row, first, std::min(size, first + kTurn), words.data.get(), words.count);
+        }
+    }
+    if (!good) return nb::none();
     const std::size_t pairs = scalars.pairs.size() / 2;
     I64* copy = new I64[scalars.pairs.size() + 1];
     std::copy(scalars.pairs.begin(), scalars.pairs.end(), copy);
@@ -431,7 +490,12 @@ I64 string_qubits(const StoreView& store, U64 n, U8* const state) {
         return true;
     };
     constexpr I64 kBlock = 8;
+    I64 next_look = kTurn;
     for (I64 done = 0; done < count;) {
+        if (SDIM_FE_UNLIKELY(done >= next_look)) {
+            look_at_signals();
+            next_look = done + kTurn;
+        }
         const I64 block = std::min(kBlock, count - done), low = Inverse ? count - done - block : done;
         const I64 first = low ? rows[low - 1].end : 0;
         read_ahead<Inverse ? -1 : 1>(store, low, first);
@@ -459,13 +523,14 @@ I64 string_qubits(const StoreView& store, U64 n, U8* const state) {
 
 // One string, x + 2 z of each qubit, through the circuit in place.  After -1 the state is not to be used.
 I64 store_string_qubits(nb::handle circuit, InOut<U8> state, bool inverse) {
-    StoreView store;
-    if (!store.read(circuit.ptr())) throw nb::python_error();
+    const HeldStore held(circuit.ptr());
+    const StoreView& store = held.view;
     const U64 n = state.shape(0);
     U8* s = state.data();
     for (U64 a = 0; a < n; ++a)
         if (s[a] > 3) throw std::invalid_argument("the state of a qubit is 0, 1, 2 or 3");
     const bool far = static_cast<I64>(n) >= kFarQubits;
+    nb::gil_scoped_release release;
     if (inverse) return far ? string_qubits<true, true>(store, n, s) : string_qubits<true, false>(store, n, s);
     return far ? string_qubits<false, true>(store, n, s) : string_qubits<false, false>(store, n, s);
 }
@@ -473,8 +538,8 @@ I64 store_string_qubits(nb::handle circuit, InOut<U8> state, bool inverse) {
 // The same at q > 2 for the pairs (x, z), through words that are made a few thousand at a time.
 I64 store_string_qudits(nb::handle circuit, State state, I64 q, bool inverse) {
     constexpr I64 kBlock = 2048;
-    StoreView store;
-    if (!store.read(circuit.ptr())) throw nb::python_error();
+    const HeldStore held(circuit.ptr());
+    const StoreView& store = held.view;
     const I64 n = static_cast<I64>(state.shape(0));
     Scalars scalars;
     if (q < 3 || q >= I64{1} << 31 || !scalars.read(store, static_cast<U64>(q))) return -1;
@@ -484,8 +549,11 @@ I64 store_string_qudits(nb::handle circuit, State state, I64 q, bool inverse) {
     const QuditPacker packer{store, scalars, static_cast<U64>(n)};
     U64 words[kBlock + kPadding] = {};
     U64 phase = 0;
+    U32* const values = state.data();
+    nb::gil_scoped_release release;
     I64 row = inverse ? store.count - 1 : 0;
     for (I64 done = 0; done < size;) {
+        if (done && done % kTurn == 0) look_at_signals();
         const I64 step = std::min(kBlock, size - done), first = inverse ? size - done - step : done;
         if (inverse)
             while (store.start(row) > first) --row;
@@ -494,7 +562,7 @@ I64 store_string_qudits(nb::handle circuit, State state, I64 q, bool inverse) {
         I64 count = 0;
         if (!packer.pack(row, first, first + step, words, count)) return -1;
         std::fill_n(words + count, kPadding, U64{0});
-        phase += run_qudit_words(words, count, scalars.pairs.data(), state.data(), n, static_cast<U32>(q), inverse);
+        phase += run_qudit_words(words, count, scalars.pairs.data(), values, n, static_cast<U32>(q), inverse);
         done += step;
     }
     return static_cast<I64>(phase % static_cast<U64>(q));

@@ -104,6 +104,11 @@ def _pack(bits, words):
     words[...] = padded.view("<u8")
 
 
+def _unpack(words, n):
+    """The uint8 bits (..., n) of words (..., ceil(n / 64))."""
+    return np.unpackbits(words.astype("<u8").view(np.uint8), axis=-1, count=n, bitorder="little")
+
+
 def _conjugate(run, x, z, phase, inverse, threads):
     n, q = run.num_qudits, run.dimension
     x, z = np.asarray(x), np.asarray(z)
@@ -125,8 +130,7 @@ def _conjugate(run, x, z, phase, inverse, threads):
         states = tuple(np.ascontiguousarray(part, dtype=_state_type(q)) for part in (x, z))
     run_rows(run, *states, phase, inverse=inverse, threads=threads)
     if q == 2:
-        states = tuple(np.unpackbits(part.astype("<u8", copy=False).view(np.uint8), axis=1, count=n, bitorder="little")
-                       for part in states)
+        states = tuple(_unpack(part, n) for part in states)
     return *(part.astype(np.int64) for part in states), phase.astype(np.int64)
 
 

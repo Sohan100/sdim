@@ -284,3 +284,85 @@ def test_an_array_of_strings_equals_its_strings(q):
     assert there == PauliString.stack([p.after(c) for p in many]) and there.before(c) == many
     square = PauliString.random(70, q, (2, 3), rng=rng)
     assert square.after(c).row((1, 2)) == square.row((1, 2)).after(c)
+
+
+@needs_native
+@pytest.mark.parametrize("q", (2, 3))
+def test_appends_and_signals_during_a_long_read(q):
+    # The store is read without the GIL.  Another thread's appends go elsewhere, and Ctrl-C ends the call.
+    import signal
+    import threading
+
+    n, rows = 1000, 300000
+    c = Circuit(n, q)
+    a = (np.arange(8 * rows) * 7 % n).tolist()
+    c.add_gates("H", a)
+    c.add_gates("CNOT", a, [(v + 1) % n for v in a])
+    state = draw_state(np.random.default_rng(1), n, q)
+    expected = state.copy()
+    phase = PauliRun(c).run(expected)
+    stop = threading.Event()
+
+    def append():
+        while not stop.is_set():
+            c.add_gate("I", 0)
+    thread = threading.Thread(target=append)
+    thread.start()
+    try:
+        for _ in range(20):
+            found = state.copy()
+            assert string_through(c, found) == phase and np.array_equal(found, expected)
+            assert PauliRun(c).count > 0
+    finally:
+        stop.set()
+        thread.join()
+    if hasattr(signal, "setitimer"):
+        def interrupt(*_):
+            raise KeyboardInterrupt
+        old = signal.signal(signal.SIGALRM, interrupt)
+        try:
+            signal.setitimer(signal.ITIMER_REAL, 0.02)
+            with pytest.raises(KeyboardInterrupt):
+                for _ in range(1000):
+                    string_through(c, state)
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            signal.signal(signal.SIGALRM, old)
+
+
+@pytest.mark.parametrize("q", (2, 3, 5, 65537))
+@pytest.mark.parametrize("shape", ((), (1,), (4,), (2, 3), (0,)))
+def test_moved_strings_stay_packed_and_equal_int64_strings(q, shape):
+    rng = np.random.default_rng(q)
+    n = 70
+    c = random_circuit(rng, n, q, 300)
+    top = 4 if q == 2 else q
+    strings = PauliString(rng.integers(0, q, (*shape, n)), rng.integers(0, q, (*shape, n)), q,
+                          rng.integers(0, top, shape))
+    run = PauliRun(c)
+    for circuit in (c, run):
+        for moved, back in ((strings.after(circuit), "before"), (strings.before(circuit), "after")):
+            assert moved._ints is None and moved.shape == shape
+            again = getattr(moved, back)(circuit)
+            assert moved._ints is None and again._ints is None
+            assert again == strings and strings == again
+            plain = PauliString(moved.x.copy(), moved.z.copy(), q, moved.phase.copy())
+            assert moved == plain and moved.x.dtype == moved.z.dtype == np.int64
+            assert not moved.x.flags.writeable
+            if shape:
+                fresh = strings.after(circuit)
+                for index in (slice(None, None, -2), slice(1)) + (((1, 2),) if shape == (2, 3) else ()):
+                    part = fresh.row(index)
+                    assert part._ints is None and part == strings.row(index).after(circuit)
+                    assert part.before(circuit) == strings.row(index)
+    if q > 2:
+        other = PauliString._of_words(*strings._as_words(), strings.phase, n, 7 if q == 5 else 5)
+        assert other != strings
+
+
+@pytest.mark.parametrize("q", (2, 3))
+def test_circuits_that_do_not_fit_a_string_are_refused(q):
+    single = PauliString(np.ones(4, dtype=np.int64), np.zeros(4, dtype=np.int64), q)
+    for circuit in (Circuit(5, q), Circuit(4, 5), PauliRun(Circuit(3, q))):
+        with pytest.raises(ValueError, match="does not act on strings"):
+            single.after(circuit)

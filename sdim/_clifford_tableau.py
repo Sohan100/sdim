@@ -218,10 +218,7 @@ class CliffordTableau:
         """The operation of a circuit of Clifford gates (or of its PauliRun)."""
         run = circuit if isinstance(circuit, PauliRun) else PauliRun(circuit)
         n, q = run.num_qudits, run.dimension
-        images = (generators(run, kind) for kind in "XZ")
-        if q == 2:
-            return cls._of(*(PauliString._of_words(*image, n) for image in images))
-        return cls._of(*(PauliString._of(*(part.astype(np.int64) for part in image), q) for image in images))
+        return cls._of(*(PauliString._of_words(*generators(run, kind), n, q) for kind in "XZ"))
 
     @classmethod
     def from_conjugated_generators(cls, *, xs, zs) -> CliffordTableau:

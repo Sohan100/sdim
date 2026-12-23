@@ -3,7 +3,7 @@ The short ways of sdim._pauli_run and sdim._pauli_rows through the C++ extension
 
 * `store_words` makes the words of a PauliRun straight from the flat arrays of a circuit.
 * `string_through` takes one string through a circuit that is used once, without making words, and `through_once`
-  does so for int64 arrays.
+  does so for a row of `run_rows`.
 * `run_tiles` takes many strings through a PauliRun as bits, at q = 2 and q = 3.
 * `generators` gives U X_k U^dagger or U Z_k U^dagger for every k, at q = 2 as rows of bits.
 
@@ -69,21 +69,36 @@ def string_through(circuit, state: np.ndarray, *, inverse: bool = False, backend
     return None if phase < 0 else phase
 
 
-def through_once(circuit, x, z, phase, inverse: bool):
-    """(x, z, phase) of PauliRun(circuit).after or before for reduced int64 arrays x and z, or None."""
-    n, q = len(x), circuit.dimension
-    if circuit.num_qudits != n or n > 1 << 27:
-        return None
-    if q == 2:
-        state = x.astype(np.uint8) | z.astype(np.uint8) << 1
-    else:
-        state = np.empty((n, 2), dtype=np.uint32)
-        state[:, 0], state[:, 1] = x, z
-    gain = string_through(circuit, state, inverse=inverse)
+def through_once(circuit, x, z, phase: int, inverse: bool) -> tuple:
+    """
+    (x, z, phase) of one string after a circuit or before it, or a PauliRun of one, for x and z as single rows of
+    `run_rows`.  The number and the dimension of the qudits have to fit, which is not checked here.
+    """
+    from ._pauli_rows import _pack, _state_type, _unpack
+    from ._pauli_run import PauliRun
+
+    n, q = circuit.num_qudits, circuit.dimension
+
+    def start():
+        if q == 2:
+            return _unpack(x, n) | _unpack(z, n) << 1
+        return np.stack([x, z], axis=1).astype(np.uint32, copy=False)
+
+    state, gain = start(), None
+    if not isinstance(circuit, PauliRun):
+        if n <= 1 << 27:
+            gain = string_through(circuit, state, inverse=inverse)
+        if gain is None:
+            state, circuit = start(), PauliRun(circuit)
     if gain is None:
-        return None
-    x, z = (state & 1, state >> 1) if q == 2 else (state[:, 0], state[:, 1])
-    return x.astype(np.int64), z.astype(np.int64), (phase + gain) % (4 if q == 2 else q)
+        gain = circuit.run(state, inverse=inverse)
+    if q == 2:
+        x, z = np.empty((2, *x.shape), dtype=np.uint64)
+        _pack(state & 1, x)
+        _pack(state >> 1, z)
+    else:
+        x, z = state[:, 0].astype(_state_type(q)), state[:, 1].astype(_state_type(q))
+    return x, z, (phase + gain) % (4 if q == 2 else q)
 
 
 def _joined(module, run):
