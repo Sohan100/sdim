@@ -16,9 +16,9 @@ import numpy as np
 from ._lazy_jit import _kernel
 from .circuit import Circuit
 from .dem import _detector_coefficients, _split_build
-from .gatedata import _MAGIC_ONLY_GATE_IDS, _magic_gate_name, _non_clifford_gate_error
 from ._backend import compile_operations
 from ._pauli import Pauli
+from ._program_arrays import program_arrays
 
 __all__ = ["Regions", "detecting_regions"]
 
@@ -214,36 +214,6 @@ def _sweep(q, n, gate, qa, qb, scalar, record_start, record_entries, wanted_tick
     return out, count, -1, -1
 
 
-def _program(circuit: Circuit) -> tuple:
-    """(gate ids, first qudits, second qudits, MUL scalars, number of TICKs) of a Clifford circuit."""
-    q = int(circuit.dimension)
-    n = circuit.num_qudits
-    operations = circuit.operations
-    gate = np.fromiter((op.gate_id for op in operations), np.int64, len(operations))
-    refused = np.flatnonzero((gate >= _MAGIC_ONLY_GATE_IDS[0]) & (gate <= _MAGIC_ONLY_GATE_IDS[-1]))
-    if len(refused):
-        raise _non_clifford_gate_error(_magic_gate_name(int(gate[refused[0]])), "detecting_regions")
-    qa = np.fromiter((-1 if op.qudit_index is None else op.qudit_index for op in operations), np.int64,
-                     len(operations))
-    qb = np.fromiter((-1 if op.target_index is None else op.target_index for op in operations), np.int64,
-                     len(operations))
-    # Noise and annotations are skipped, so their qudits are not looked at.
-    used = (gate >= 5) & (gate <= 16) | (gate == 22)
-    two = (gate >= 9) & (gate <= 13)
-    for index, mask in ((qa, used), (qb, two)):
-        bad = np.flatnonzero(mask & ((index < -n) | (index >= n)))
-        if len(bad):
-            raise IndexError(f"a gate acts on qudit {index[bad[0]]}, but the circuit has {n} qudits")
-        index[mask] %= n
-    if np.any(two & (qa == qb)):
-        raise ValueError("a two-qudit gate needs two different qudits")
-    scalar = np.zeros(len(operations), np.int64)
-    for i in np.flatnonzero(gate == 22).tolist():
-        params = operations[i].params
-        scalar[i] = int(params.get("a", params.get("scalar"))) % q
-    return gate, qa, qb, scalar, int(np.count_nonzero(gate == 21))
-
-
 class Regions(Mapping):
     """
     {target: {tick: Pauli}} of `detecting_regions`, read only.  The Paulis of a target are made
@@ -311,7 +281,8 @@ def detecting_regions(circuit: Circuit, targets=None, ticks=None, *,
     def name(target):
         return f"D{target}" if target < num_detectors else f"L{target - num_detectors}"
 
-    gate, qa, qb, scalar, num_ticks = _program(circuit)
+    gate, qa, qb, scalar = program_arrays(circuit, "detecting_regions")
+    num_ticks = int(np.count_nonzero(gate == 21))
     records = int(np.count_nonzero((gate == 14) | (gate == 15)))
     record_start = np.zeros(records + 1, np.int64)
     rows = []
