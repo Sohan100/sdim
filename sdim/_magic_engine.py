@@ -24,8 +24,10 @@ from __future__ import annotations
 import functools
 import hashlib
 import operator
+import os
 import threading
 import warnings
+import weakref
 
 import numpy as np
 
@@ -911,9 +913,9 @@ def prepare(circuit, faults=(), limit: int = _LIMIT, grid: int = _GRID, isa: str
     The plan and the engine of a circuit.
 
     With `reference` the set-up also finds the values that the circuit without faults fixes.  Most are read off.  For
-    the others it draws up to 256 noiseless shots, at least two and otherwise as many as fit into about a quarter of a
-    second by the count of `_work`, and spends up to about 0.1 seconds in `_expected`.  All limits are counts from the circuit, so every machine
-    takes the same steps.
+    the others it draws up to 256 noiseless shots, as many as fit into about a quarter of a second by the count of
+    `_work`, but at least two however long they take.  That can be a minute or more at large q.  It also spends up to
+    about 0.1 seconds in `_expected`.  All limits are counts from the circuit, so every machine takes the same steps.
 
     Args:
         limit (int): The most bytes for the vectors of one shot.
@@ -1046,28 +1048,36 @@ class _PythonWalk:
             out[b], after[b] = python_block(self._gates, self._columns, state)
 
 
-def _run(task, count: int, threads: int, stop=None) -> None:
+def _run(task, count: int, threads: int, stop=None, failures=None) -> None:
     """
     Calls task(i) for i in range(count) on up to `threads` threads, the calling one included.
 
     As `sdim.dem._run_tasks`, but a task can be long.  The calling thread waits in short steps, so it sees a signal at
-    once.  After an exception it calls `stop`, which ends the tasks that run, and does not wait for them.
+    once.  After an exception it calls `stop`, which ends the tasks that run, and does not wait for them.  A thread that
+    has no memory even to note its exception leaves its task undone, and that is a MemoryError.
+
+    Args:
+        failures (list, optional): An empty list for the exceptions, for tests.
     """
-    places, failures = iter(range(count)), []
-    lock = threading.Lock()
+    places, failures = iter(range(count)), [] if failures is None else failures
+    lock, done, ended = threading.Lock(), bytearray(count), bytearray(1)  # to set a byte needs no memory
 
     def work():
         try:
-            while not failures:
+            while not ended[0]:
                 with lock:
                     i = next(places, None)
                 if i is None:
                     return
                 task(i)
+                done[i] = 1
         except BaseException as error:
-            failures.append(error)
+            try:
+                failures.append(error)
+            finally:
+                ended[0] = 1
 
-    others = []
+    others, error = [], None
     try:
         for _ in range(min(threads, count) - 1):
             thread = threading.Thread(target=work, name="sdim-state-worker", daemon=True)
@@ -1077,14 +1087,32 @@ def _run(task, count: int, threads: int, stop=None) -> None:
                 break
             others.append(thread)
         work()
-        while not failures and any(t.is_alive() for t in others):
+        while not ended[0] and any(t.is_alive() for t in others):
             next(t for t in others if t.is_alive() or t is others[-1]).join(0.05)
-    except BaseException as error:
-        failures.append(error)
-    if failures:
+    except BaseException as caught:
+        ended[0] = 1
+        error = caught
+    if error is None and failures:
+        error = failures[0]
+    if error is None and 0 in done:
+        error = MemoryError("a thread of the state engine ended without memory")
+    if error is not None:
         if stop is not None:
             stop()
-        raise failures[0]
+        raise error
+
+
+# The samplers of this process. A child that is forked during a call finds its lock held by a thread that it lacks.
+_samplers: weakref.WeakSet = weakref.WeakSet()
+
+
+def _after_fork_in_child():
+    for sampler in _samplers:
+        sampler._lock = threading.Lock()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_after_fork_in_child)
 
 
 class StateSampler:
@@ -1154,6 +1182,7 @@ class StateSampler:
         self._next = 0
         self._block = None  # (number, state after the faults, faults) of the last block with shots left
         self._lock = threading.Lock()
+        _samplers.add(self)
 
     def _whole(self, number: int) -> tuple:
         """(state after the faults, faults) of one block, kept from the last call when that ended inside it."""

@@ -1790,11 +1790,21 @@ public:
             }
         }
         if (!ok) throw nb::value_error("MagicStateEngine.rows: the arrays do not fit");
+        // Only a thread with the GIL takes the lock, so a fork of the process never finds it held.
+        std::unique_ptr<WorkerBase> worker = idle();
+        run(worker, walk, in, after.data(), first, last, data, width, unit, cache, tight);
+        // A worker that threw is not used again.
+        const std::lock_guard<std::mutex> lock(mutex_);
+        if (workers_.size() < 64) workers_.push_back(std::move(worker));
+    }
+    void run(std::unique_ptr<WorkerBase>& worker, const sdim_faults::FaultWalk* walk, Input in, const uint64_t* after,
+             int64_t first, int64_t last, char* const* data, const size_t* width, size_t unit, size_t cache, bool tight) {
         nb::gil_scoped_release release;
+        const auto R = static_cast<size_t>(program_.num_rows());
         uint64_t state[4];
         vector<uint64_t> planes_of(walk && program_.q == 2 ? R * kWords : 0);
         vector<uint32_t> digits_of(walk && program_.q != 2 ? R * kShots : 0);
-        std::unique_ptr<WorkerBase> worker = lease();
+        if (!worker) worker = fresh();
         worker->limit(cache, tight);
         worker->watch(&stops_);
         const uint64_t before = worker->steps();
@@ -1803,9 +1813,9 @@ public:
             int64_t at = b;
             if (walk) {
                 if (program_.q == 2)
-                    walk->block(after.data() + 4 * b, planes_of.data(), state);
+                    walk->block(after + 4 * b, planes_of.data(), state);
                 else
-                    walk->block(after.data() + 4 * b, digits_of.data(), state);
+                    walk->block(after + 4 * b, digits_of.data(), state);
                 in = {state, planes_of.data(), digits_of.data()};
                 at = 0;
             }
@@ -1815,9 +1825,6 @@ public:
             s = end;
         }
         steps_ += worker->steps() - before;
-        // A worker that threw is not used again.
-        const std::lock_guard<std::mutex> lock(mutex_);
-        if (workers_.size() < 64) workers_.push_back(std::move(worker));
     }
 
     // Drops the workers that hold more than so many numbers.
@@ -1851,16 +1858,13 @@ private:
         if (program_.q == 2) return std::make_unique<Worker<Qubits>>(program_, *kernels_);
         return std::make_unique<Worker<Qudits>>(program_, *kernels_);
     }
-    std::unique_ptr<WorkerBase> lease() {
-        {
-            const std::lock_guard<std::mutex> lock(mutex_);
-            if (!workers_.empty()) {
-                std::unique_ptr<WorkerBase> w = std::move(workers_.back());
-                workers_.pop_back();
-                return w;
-            }
-        }
-        return fresh();
+    // A worker of an earlier call, or null.
+    std::unique_ptr<WorkerBase> idle() {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        if (workers_.empty()) return nullptr;
+        std::unique_ptr<WorkerBase> w = std::move(workers_.back());
+        workers_.pop_back();
+        return w;
     }
 
     Program program_;
