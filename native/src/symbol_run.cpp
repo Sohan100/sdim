@@ -79,6 +79,7 @@ using U8 = std::uint8_t;
 
 constexpr int kPending = SymbolPanel::kNotes;
 constexpr I64 kFlatPart = 2;    // the columns become flat when one line in this many has an entry
+constexpr I64 kBusyFlatPart = 20;       // the same when the noted outcomes go into many columns
 constexpr I64 kWords = 8;       // the words of a line of 64 bytes
 
 SDIM_FE_INLINE U32 add_mod(U32 a, U32 b, U32 q) {
@@ -616,9 +617,8 @@ public:
                 where = now_ = i;
                 if constexpr (kMayBeFlat<Row> && !kFlat)
                     if (--look_ <= 0) {
-                        const bool asked = look_ < 0;
                         look_ = n_;
-                        if (asked || is_dense()) {
+                        if (is_dense()) {
                             flush();
                             row_now_ = row;
                             stopped_ = true;
@@ -718,7 +718,7 @@ private:
         I64 filled = 0, seen = 0;
         for (I64 d = 0; d < 2 * n_; d += 16, seen += 2 * columns_.lines())
             filled += columns_.filled(alpha(static_cast<U32>(d))) + columns_.filled(beta(static_cast<U32>(d)));
-        return kFlatPart * filled >= seen;
+        return flat_part_ * filled >= seen;
     }
 
     void find_last_uses() {
@@ -936,8 +936,11 @@ private:
                 applied_[d] = 0;
             }
             for (int j = 0; j <= 2 * kPending; ++j) noted_.clear(noted_.at(j));
-            // Then a panel for all columns costs less.
-            if (applies_ > n_) look_ = -1;
+            // A panel for all columns costs less than many applies, if the columns are not nearly empty.
+            if (applies_ > n_) {
+                flat_part_ = kBusyFlatPart;
+                look_ = 0;
+            }
             applies_ = 0;
         }
         pending_ = 0;
@@ -1185,6 +1188,7 @@ private:
     I64 row_now_ = 0;               // where run() starts, with now_
     I64 look_ = 0;                  // operations until run() looks whether the columns are dense
     I64 applies_ = 0;               // since the last flush
+    I64 flat_part_ = kFlatPart;
     bool stopped_ = false;
     std::vector<U8> hidden_;        // by symbol
     bool any_hidden_ = false;

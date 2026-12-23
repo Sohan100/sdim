@@ -337,6 +337,39 @@ def test_a_run_stops_at_a_limit_of_terms(q, backend):
         SymbolRun._of_arrays(4, q, fields, circuit.gate_data, backend=backend, most_terms=3)
 
 
+@pytest.mark.skipif("native" not in BACKENDS, reason="needs the extension")
+@pytest.mark.skipif(numba.config.DISABLE_JIT, reason="the numba twin takes many minutes here without its JIT")
+@pytest.mark.parametrize("q", (2, 5, 127, 131, 32749, 65537, 536870909, 536870923, 2147483629))
+def test_records_after_the_way_back_on_every_instruction_set(q, monkeypatch):
+    """
+    Outcomes in a scrambled frame go into the columns by panels.  After the inverse gates most records are fixed
+    combinations of them, so a wrong entry of a column shows, which it does not when all later records are random.
+    """
+    rng = np.random.default_rng(q + 2)       # a wrong pivot row of beta shows at every odd q here
+    for n, count in ((70, 60), (70, 61), (130, 125), (70, 200)):
+        gates = []
+        for _ in range(6):
+            gates += [(("H", "P", "X", "Z", "H_INV")[rng.integers(5)], a) for a in range(n)]
+            pairs = rng.permutation(n).tolist()
+            gates += [(("CNOT", "CZ", "CNOT_INV")[rng.integers(3)], a, b) for a, b in zip(pairs[::2], pairs[1::2])]
+        circuit = Circuit(n, q)
+        for name, *qudits in gates:
+            circuit.add_gate(name, *qudits)
+        for a in (rng.permutation(n)[:count] if count <= n else rng.integers(n, size=count)).tolist():
+            if count > n:       # some pivot rows more than once in a panel
+                circuit.add_gate("H", a)
+                circuit.add_gate("CNOT", a, (a + 1) % n)
+            circuit.add_gate(("M", "M_X", "RESET")[rng.integers(3)], a)
+        for name, *qudits in reversed(gates):
+            circuit.add_gate(name[:-4] if name.endswith("_INV") else name + "_INV", *qudits)
+        circuit.add_gate("M", list(range(n)))
+        expected = SymbolRun(circuit, backend="numba")
+        assert np.count_nonzero((expected.random < 0) & (np.diff(expected.start) > 0)) > 5
+        for isa in _backend._native().supported_isas():
+            monkeypatch.setattr(_backend, "native_isa", lambda isa=isa: isa)
+            assert_equal_runs(expected, SymbolRun(circuit, backend="native"))
+
+
 def assert_same_shot(c, seed, shot=0, backend="native"):
     for resets in (True, False):
         run = SymbolRun(c, resets=resets, backend=backend)
