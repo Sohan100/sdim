@@ -204,9 +204,13 @@ MatchTables* make_tables(int64_t n, I64In2 wide, I64In1 ball_ptr, I64In1 ball_no
     for (int64_t e = 0; e < entries; ++e)
         if (bd[e] < 0 || bd[e] >= kFarthest) return out.release();
 
+    const int64_t cols = static_cast<int64_t>(wide.shape(1));
+    auto m1 = [&](int64_t x) { return wide.data()[x * cols]; };
     out->arc_start.resize(static_cast<std::size_t>(n) + 1);
     out->arcs.reserve(static_cast<std::size_t>(arcs));
     for (int64_t x = 0; x < n; ++x) {
+        // Check all boundary distances before adding those of any pair.
+        if (m1(x) < 0 || m1(x) > kInf || radius.data()[x] < 0) return out.release();
         out->arc_start[x] = static_cast<int64_t>(out->arcs.size());
         for (int64_t a = as[x]; a < as[x + 1]; ++a)
             if (ao[a] >= 0)
@@ -215,8 +219,6 @@ MatchTables* make_tables(int64_t n, I64In2 wide, I64In1 ball_ptr, I64In1 ball_no
     }
     out->arc_start[n] = static_cast<int64_t>(out->arcs.size());
 
-    const int64_t cols = static_cast<int64_t>(wide.shape(1));
-    auto m1 = [&](int64_t x) { return wide.data()[x * cols]; };
     std::vector<uint64_t> label(static_cast<std::size_t>(n), 0);
     std::vector<int64_t> dist(static_cast<std::size_t>(n), -1);
     std::vector<uint8_t> tied(static_cast<std::size_t>(n), 0);
@@ -258,7 +260,7 @@ MatchTables* make_tables(int64_t n, I64In2 wide, I64In1 ball_ptr, I64In1 ball_no
         }
         if (!out->coboundary)
             for (int64_t e = bp[x]; e < bp[x + 1]; ++e) dist[bn[e]] = -1;
-        out->nodes[x] = {2 * std::min(m1(x), kInf), 2 * std::min(r, kInf), to_boundary.data()[x], p.data()[x], begin,
+        out->nodes[x] = {2 * m1(x), 2 * std::min(r, kInf), to_boundary.data()[x], p.data()[x], begin,
                          static_cast<int32_t>(static_cast<int64_t>(out->near.size()) - begin),
                          wide.data()[x * cols + 1] <= m1(x)};
     }

@@ -330,7 +330,8 @@ def test_boundary_potentials_on_tight_components(bridge, common):
     ambiguous = (bridge == 2) & (terms[2] != terms[3]) & (fired[:, 2] & fired[:, 3]).astype(bool)
     np.testing.assert_array_equal(solved, ~ambiguous)
     assert (weights[ambiguous] == AMBIGUOUS).all()
-    boundary, _ = _decoders.integer_weights(weight[:n])
+    prices, _ = _decoders.integer_weights(weight)
+    boundary = prices[:n]
     np.testing.assert_array_equal(weights[solved], 2 * (fired[solved] @ boundary))
     np.testing.assert_array_equal(outcomes[solved], (fired[solved] @ obs[:n]) & 1)
 
@@ -347,5 +348,81 @@ def test_tight_boundary_paths_through_two_interior_events(nodes, different):
     rows = np.zeros((16, nodes), dtype=np.uint8)
     rows[:, :4] = (np.arange(16)[:, None] >> np.arange(4)) & 1
     status = assert_exact(compiled, rows)
-    assert status[-1] == (AMBIGUOUS if different else 24)
+    prices = _decoders.integer_weights(weight)[0]
+    assert status[-1] == (AMBIGUOUS if different else 2 * (prices[2] + prices[4]))
     np.testing.assert_array_equal(compiled.decode_shots(rows), per_shot(compiled).decode_shots(rows))
+
+
+@pytest.mark.parametrize("field, value", [(3, -1), (8, -1), (3, -(1 << 62)), (3, (1 << 63) - 1)])
+def test_invalid_matching_distances_refuse_the_table(field, value):
+    compiled, _ = compare_decoder("surface", True, 3, 2, "dep", 0.01)
+    compiled._build_lift()
+    found = list(_decoders._masks_and_tables(compiled)[1])
+    found[field] = found[field].copy()
+    found[field].flat[0] = value
+    assert _decoders._match_tables(compiled, tuple(found)) is None
+
+
+@pytest.mark.parametrize("last", [4, 6])
+def test_four_events_reconsider_the_first_tie(last):
+    """The last pairing either wins outright or ties two different projections."""
+    edges = [(0, 1, 6), (0, 2, 6), (0, 3, last), (1, 2, last), (1, 3, 6), (2, 3, 6)]
+    edges.extend((i, -1, 20) for i in range(4))
+    u, v, w = np.array(edges, dtype=np.int64).T.copy()
+    obs = np.zeros((len(w), 64), dtype=np.int64)
+    obs[1:3, 63] = 1
+    compiled = decoder_of(4, u, v, w.astype(np.float64), obs)
+    fired = np.ones((1, 4), dtype=np.uint8)
+    solved, out, weight = solve(compiled, fired)
+    if last == 6:
+        assert not solved[0] and weight[0] == AMBIGUOUS
+    else:
+        assert solved[0] and weight[0] == 4 * _decoders.integer_weights(w)[0][2]
+        np.testing.assert_array_equal(out[0], obs[2])
+
+
+@pytest.mark.parametrize("single", [0, 1, 2])
+def test_three_events_choose_each_singleton(single):
+    u = np.array([0, 0, 1, 0, 1, 2], dtype=np.int64)
+    v = np.array([1, 2, 2, -1, -1, -1], dtype=np.int64)
+    weight = np.array([2., 2., 2., 4., 4., 4.])
+    weight[3 + single] = 3.
+    obs = np.eye(6, dtype=np.int64)
+    compiled = decoder_of(3, u, v, weight, obs)
+    solved, out, cost = solve(compiled, np.ones((1, 3), dtype=np.uint8))
+    prices = _decoders.integer_weights(weight)[0]
+    assert solved[0] and cost[0] == 2 * (prices[2 - single] + prices[3 + single])
+    np.testing.assert_array_equal(out[0], obs[2 - single] ^ obs[3 + single])
+
+
+def test_unique_pair_beats_tied_singleton():
+    u = np.array([0, 0, 1], dtype=np.int64)
+    v = np.array([1, -1, -1], dtype=np.int64)
+    weight = np.array([1., 2., 1.])
+    obs = np.eye(3, dtype=np.int64)
+    compiled = decoder_of(2, u, v, weight, obs)
+    fired = np.array([[1, 0], [1, 1]], dtype=np.uint8)
+    solved, out, cost = solve(compiled, fired)
+    np.testing.assert_array_equal(solved, [False, True])
+    np.testing.assert_array_equal(cost, [AMBIGUOUS, 2 * _decoders.integer_weights(weight)[0][0]])
+    np.testing.assert_array_equal(out[1], obs[0])
+
+
+def test_pair_at_excluded_radius_can_tie_boundaries(monkeypatch):
+    """The pair is absent from both initial lists. It ties the two singletons."""
+    u = np.array([0, 0, 1], dtype=np.int64)
+    v = np.array([1, -1, -1], dtype=np.int64)
+    weight = np.array([2., 1., 1.])
+    obs = np.array([[1], [0], [0]], dtype=np.int64)
+    compiled = decoder_of(2, u, v, weight, obs)
+    make = _decoders._match_tables
+    radius = _decoders.integer_weights(weight)[0][0]
+
+    def clipped(decoder, found):
+        limited = list(found)
+        limited[8] = np.full_like(found[8], radius)
+        return make(decoder, tuple(limited))
+
+    monkeypatch.setattr(_decoders, "_match_tables", clipped)
+    solved, _, cost = solve(compiled, np.ones((1, 2), dtype=np.uint8))
+    assert not solved[0] and cost[0] == AMBIGUOUS
