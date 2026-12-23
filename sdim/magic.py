@@ -5590,7 +5590,7 @@ class MagicSampler:
 
 
 def compile_sampler(source, seed: int | Sequence[int] | np.random.SeedSequence | None = None, dtype=np.int64, *,
-                    merge: bool = True, p_factor: float | None = None) -> MagicSampler:
+                    merge: bool = True, p_factor: float | None = None, _state: bool = False) -> MagicSampler:
     """
     Compiles an exact sampler of the detectors and observables of a noisy Clifford+T circuit.
 
@@ -5658,7 +5658,24 @@ def compile_sampler(source, seed: int | Sequence[int] | np.random.SeedSequence |
         raise TypeError(f"compile_sampler takes a Circuit or a MagicModel, or the MagicDetectorErrorModel of one, "
                         f"not {type(source).__name__}")
     _sample_dtype(dtype, source.dimension)
-    return MagicSampler(model(source, merge=merge), seed, dtype)
+    made = None
+    if _state:
+        # When two T gates do not commute even after every merge, `model` refuses the circuit for sure.
+        from . import _magic_engine
+        with _gc_paused():
+            made, written, clash = _native_model(source, True, merge)
+            sweep = _Sweep(source, written=written) if clash else None
+            quiet = _magic_engine.clashing(sweep) if clash else None
+        if quiet is not None:
+            return _magic_engine.StateSampler(source, seed, dtype, strict=True, _sweep=sweep, _quiet=quiet)
+    try:
+        return MagicSampler(model(source, merge=merge) if made is None else made, seed, dtype)
+    except MagicCircuitError as error:
+        # `_state` is private: circuits whose T gates do not commute then go to the state engine.
+        from . import _magic_engine
+        if not _state or error.code not in _magic_engine.CODES:
+            raise
+    return _magic_engine.StateSampler(source, seed, dtype, strict=True)
 
 
 # ------------------------------------------------------------------------------ exact correction after decoding
