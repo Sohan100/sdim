@@ -15,6 +15,7 @@
 #include <string_view>
 #include <vector>
 
+#include "model_store.hpp"
 #include "text_write.hpp"
 
 namespace nb = nanobind;
@@ -87,19 +88,15 @@ nb::object to_str(const std::string& text) {
     return nb::steal(out);
 }
 
+// A field name as an interned str. Raises where there is no memory for it.
+nb::object interned(const char* name) {
+    PyObject* made = PyUnicode_InternFromString(name);
+    if (!made) throw nb::python_error();
+    return nb::steal(made);
+}
+
 struct Names {
-    PyObject *probability, *generators, *source, *table;
-    Names()
-        : probability(PyUnicode_InternFromString("probability")),
-          generators(PyUnicode_InternFromString("generators")),
-          source(PyUnicode_InternFromString("source")),
-          table(PyUnicode_InternFromString("table")) {}
-    ~Names() {
-        Py_XDECREF(probability);
-        Py_XDECREF(generators);
-        Py_XDECREF(source);
-        Py_XDECREF(table);
-    }
+    nb::object probability = interned("probability"), generators = interned("generators"), source = interned("source"), table = interned("table");
 };
 
 // The ERROR lines of DetectorErrorModel.__str__, each ending in "\n".
@@ -114,9 +111,9 @@ nb::object dem_text(nb::handle mechanisms, int64_t num_detectors, nb::handle tab
     for (Py_ssize_t index = 0; index < PyList_GET_SIZE(list); ++index) {
         nb::object mechanism = nb::borrow(PyList_GET_ITEM(list, index));
         if (reinterpret_cast<PyObject*>(Py_TYPE(mechanism.ptr())) != cls.ptr()) return nb::none();
-        nb::object generators = nb::steal(PyObject_GetAttr(mechanism.ptr(), names.generators));
-        nb::object source = nb::steal(PyObject_GetAttr(mechanism.ptr(), names.source));
-        nb::object table = nb::steal(PyObject_GetAttr(mechanism.ptr(), names.table));
+        nb::object generators = nb::steal(PyObject_GetAttr(mechanism.ptr(), names.generators.ptr()));
+        nb::object source = nb::steal(PyObject_GetAttr(mechanism.ptr(), names.source.ptr()));
+        nb::object table = nb::steal(PyObject_GetAttr(mechanism.ptr(), names.table.ptr()));
         if (!generators.is_valid() || !source.is_valid() || !table.is_valid()) {
             PyErr_Clear();
             return nb::none();
@@ -138,7 +135,7 @@ nb::object dem_text(nb::handle mechanisms, int64_t num_detectors, nb::handle tab
             out.append(data, static_cast<std::size_t>(size));
             out += "] ";
         } else {
-            nb::object probability = nb::steal(PyObject_GetAttr(mechanism.ptr(), names.probability));
+            nb::object probability = nb::steal(PyObject_GetAttr(mechanism.ptr(), names.probability.ptr()));
             if (!probability.is_valid()) {
                 PyErr_Clear();
                 return nb::none();
@@ -189,6 +186,80 @@ nb::object dem_text(nb::handle mechanisms, int64_t num_detectors, nb::handle tab
             out += " # ";
             out.append(data, static_cast<std::size_t>(size));
         }
+        out += '\n';
+    }
+    return to_str(out);
+}
+
+// dem_text of the arrays of a sdim._model_store.ModelStore, whose sources hold no line break.
+nb::object dem_text_columns(ConstDoubleVector probability, ConstInt64Vector first_in, ConstInt64Vector offset_in,
+                            ConstInt64Vector target_in, ConstInt64Vector value_in, int64_t num_detectors,
+                            ConstInt64Vector source_first, nb::handle source_rows, nb::handle names,
+                            std::optional<ConstInt64Vector> pick_first, std::optional<ConstInt64Vector> pick) {
+    if (num_detectors < 0) return nb::none();      // as dem_text
+    const std::size_t m = probability.shape(0);
+    const I64Span first{first_in.data(), first_in.shape(0)}, offset{offset_in.data(), offset_in.shape(0)};
+    const int64_t *target = target_in.data(), *value = value_in.data();
+    if (offset.n == 0 || value_in.shape(0) != target_in.shape(0) || !splits(first, m, offset.n - 1) ||
+        !splits(offset, offset.n - 1, target_in.shape(0)))
+        throw nb::value_error("the columns of the model do not fit together");
+    const SourceTexts sources(m, source_first, source_rows, names, pick_first, pick);
+    std::string out;
+    out.reserve(m * 64);
+    // The texts of the last few distinct probabilities: a model repeats a handful over its lines.
+    std::vector<std::pair<uint64_t, std::string>> written;
+    std::size_t next = 0;
+    std::vector<std::pair<int64_t, int64_t>> items;
+    auto put = [&](int64_t t, int64_t v) {
+        char text[48];
+        char* at = text;
+        *at++ = t < num_detectors ? 'D' : 'L';
+        write_int(at, t < num_detectors ? t : t - num_detectors);
+        *at++ = '=';
+        write_int(at, v);
+        out.append(text, static_cast<std::size_t>(at - text));
+    };
+    for (std::size_t i = 0; i < m; ++i) {
+        uint64_t bits;
+        std::memcpy(&bits, probability.data() + i, sizeof bits);
+        std::size_t k = 0;
+        while (k < written.size() && written[k].first != bits) ++k;
+        if (k == written.size()) {
+            std::string text = "ERROR(";
+            if (!append_repr(text, probability.data()[i])) return nb::none();
+            text += ") ";
+            if (written.size() < 16) {
+                written.emplace_back(bits, std::move(text));
+            } else {
+                k = next;
+                next = (next + 1) % written.size();
+                written[k] = {bits, std::move(text)};
+            }
+        }
+        out += written[k].second;
+        for (int64_t g = first.p[i]; g < first.p[i + 1]; ++g) {
+            if (g != first.p[i]) out += " | ";
+            const int64_t lo = offset.p[g], hi = offset.p[g + 1];
+            if (std::is_sorted(target + lo, target + hi)) {
+                for (int64_t e = lo; e < hi; ++e) {
+                    if (e != lo) out += ' ';
+                    put(target[e], value[e]);
+                }
+                continue;
+            }
+            items.clear();
+            for (int64_t e = lo; e < hi; ++e) items.emplace_back(target[e], value[e]);
+            std::sort(items.begin(), items.end());
+            for (std::size_t e = 0; e < items.size(); ++e) {
+                if (e != 0) out += ' ';
+                put(items[e].first, items[e].second);
+            }
+        }
+        // An empty source has no comment.
+        const std::size_t before = out.size();
+        out += " # ";
+        sources.append(out, i);
+        if (out.size() == before + 3) out.resize(before);
         out += '\n';
     }
     return to_str(out);
@@ -286,20 +357,9 @@ bool append_coordinate(std::string& out, PyObject* x) {
 enum Kind { SKIP, TICK, DETECTOR, OBSERVABLE, ONE, TWO, CCZ, PRODUCT, OUTPUT, DECISION, FEEDBACK, N1, N2 };
 
 struct Fields {
-    PyObject *name, *gate_id, *qudit_index, *target_index, *params;
-    Fields()
-        : name(PyUnicode_InternFromString("name")),
-          gate_id(PyUnicode_InternFromString("gate_id")),
-          qudit_index(PyUnicode_InternFromString("qudit_index")),
-          target_index(PyUnicode_InternFromString("target_index")),
-          params(PyUnicode_InternFromString("params")) {}
-    ~Fields() {
-        Py_XDECREF(name);
-        Py_XDECREF(gate_id);
-        Py_XDECREF(qudit_index);
-        Py_XDECREF(target_index);
-        Py_XDECREF(params);
-    }
+    nb::object name = interned("name"), gate_id = interned("gate_id"),
+               qudit_index = interned("qudit_index"), target_index = interned("target_index"),
+               params = interned("params");
 };
 
 // params[key], or nullptr when it is missing. A lookup that raises is missing too.
@@ -340,11 +400,11 @@ nb::object stim_text(nb::handle operations, int64_t num_qudits, nb::handle gates
 
     for (Py_ssize_t index = 0; index < PyList_GET_SIZE(list); ++index) {
         nb::object op = nb::borrow(PyList_GET_ITEM(list, index));
-        nb::object name = nb::steal(PyObject_GetAttr(op.ptr(), fields.name));
-        nb::object gate_id = nb::steal(PyObject_GetAttr(op.ptr(), fields.gate_id));
-        nb::object qudit = nb::steal(PyObject_GetAttr(op.ptr(), fields.qudit_index));
-        nb::object target = nb::steal(PyObject_GetAttr(op.ptr(), fields.target_index));
-        nb::object params = nb::steal(PyObject_GetAttr(op.ptr(), fields.params));
+        nb::object name = nb::steal(PyObject_GetAttr(op.ptr(), fields.name.ptr()));
+        nb::object gate_id = nb::steal(PyObject_GetAttr(op.ptr(), fields.gate_id.ptr()));
+        nb::object qudit = nb::steal(PyObject_GetAttr(op.ptr(), fields.qudit_index.ptr()));
+        nb::object target = nb::steal(PyObject_GetAttr(op.ptr(), fields.target_index.ptr()));
+        nb::object params = nb::steal(PyObject_GetAttr(op.ptr(), fields.params.ptr()));
         if (!name.is_valid() || !gate_id.is_valid() || !qudit.is_valid() || !target.is_valid() ||
             !params.is_valid()) {
             PyErr_Clear();
@@ -599,6 +659,10 @@ nb::object stim_text(nb::handle operations, int64_t num_qudits, nb::handle gates
 
 void bind_text_write(nb::module_& m) {
     m.def("dem_text", &dem_text);
+    m.def("dem_text_columns", &dem_text_columns, nb::arg("probability").noconvert(), nb::arg("first").noconvert(),
+          nb::arg("offset").noconvert(), nb::arg("target").noconvert(), nb::arg("coefficient").noconvert(),
+          nb::arg("num_detectors"), nb::arg("source_first").noconvert(), nb::arg("source_rows"),
+          nb::arg("names").none(), nb::arg("pick_first").noconvert().none(), nb::arg("pick").noconvert().none());
     m.def("stim_text", &stim_text);
 }
 

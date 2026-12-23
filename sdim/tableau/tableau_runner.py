@@ -248,7 +248,7 @@ class TableauRunner:
             return False, None
         n, d = tableau.num_qudits, tableau.dimension
         store = getattr(circuits[0], "__dict__", {}).get("operations")
-        if type(n) is not int or type(d) is not int or type(store) is not _OperationStore or _backend._native() is None:
+        if type(n) is not int or type(d) is not int or type(store) is not _OperationStore or _backend._native() is None or store.exposed():
             return False, None
         arrays = store.block_arrays()   # first: an append since drops what _derived kept
         kept = None if arrays is None else store._derived.get(("tableau_runner", cls, n, d))
@@ -977,6 +977,16 @@ class LazyTableau:
         lazy.items = lazy.records = lazy.shot = None
         if native is not None:
             lazy.shot = native.BitsShot(n) if initial.dimension == 2 else native.DenseShot(n, initial.dimension)
+        return lazy
+
+    @classmethod
+    def after(cls, initial):
+        """A LazyTableau for the default tableau after a shot that the caller puts in `shot`, or None."""
+        if not plain_copies() or _fresh_keys() is None:
+            return None
+        lazy = object.__new__(cls)
+        lazy.num_qudits, lazy.dimension = initial.num_qudits, initial.dimension
+        lazy.items = lazy.shot = None
         return lazy
 
     def materialize(self):

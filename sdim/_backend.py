@@ -409,7 +409,8 @@ def compile_operations(circuit):
     """
     operations = getattr(circuit, "__dict__", {}).get("operations")
     if (type(operations) is _OperationStore and _native() is not None
-            and operations.block_arrays() is not None):
+            and not (operations.nodes and operations.exposed())
+            and operations.block_arrays(False) is not None):
         return operations
     return circuit.operations
 

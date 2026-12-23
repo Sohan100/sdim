@@ -13,7 +13,7 @@ they need, kernels load numba's own way.  The machine code is the same either wa
 """
 
 import functools
-import os
+import os as _os
 import re
 import threading
 
@@ -177,7 +177,7 @@ class _RandomIds:
         return self
 
     def __next__(self) -> int:
-        return _FIRST_RANDOM_ID | int.from_bytes(os.urandom(8), "little") >> 2
+        return _FIRST_RANDOM_ID | int.from_bytes(_os.urandom(8), "little") >> 2
 
 
 # The random ids are 62 random bits with this bit set, so an id below it is one that numba counted.

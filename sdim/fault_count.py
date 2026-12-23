@@ -176,12 +176,13 @@ import threading
 from typing import NamedTuple
 
 import numpy as np
-import numpy.random
+import numpy.random as _numpy_random  # noqa: F401  (loaded here so that a first sample does not pay for it)
 
 from . import _backend
 from ._geometric import _skip_unit, log_keep as _log_keep, log_unit as _log_unit
 from ._lazy_jit import _kernel
-from .dem import (_BlockStream, _SAMPLE_CHUNK, _SAMPLE_PARALLEL_WORK, _SAMPLE_TASKS_PER_THREAD,
+from ._model_store import ModelStore as _ModelStore
+from .dem import (_held_mechanisms, _BlockStream, _SAMPLE_CHUNK, _SAMPLE_PARALLEL_WORK, _SAMPLE_TASKS_PER_THREAD,
                   _fired_from_counts, _next_u64, _no_fired, _open_unit, _run_tasks, _thread_count)
 
 # Extra spawn_key word of the fault-count stream, the ASCII bytes of "FCNT". A SeedSequence gives its
@@ -433,11 +434,15 @@ def _counted_mechanisms(dem) -> tuple:
     Raises:
         ValueError: If a mechanism probability is NaN.
     """
-    mechs = dem.mechanisms
-    prob = np.array([m.probability for m in mechs], dtype=np.float64).reshape(len(mechs))
+    mechs = _held_mechanisms(dem)
+    if type(mechs) is _ModelStore:
+        prob = mechs.probability
+        has_entries = np.diff(mechs.offset[mechs.first]) > 0
+    else:
+        prob = np.array([m.probability for m in mechs], dtype=np.float64).reshape(len(mechs))
+        has_entries = np.fromiter((any(map(len, m.generators)) for m in mechs), dtype=np.bool_, count=len(mechs))
     if np.isnan(prob).any():
         raise ValueError("a mechanism probability is NaN")
-    has_entries = np.fromiter((any(map(len, m.generators)) for m in mechs), dtype=np.bool_, count=len(mechs))
     counted = np.flatnonzero(has_entries & (prob > 0.0) & (prob < 1.0))
     always = np.flatnonzero(has_entries & (prob >= 1.0))
     return prob, counted, always

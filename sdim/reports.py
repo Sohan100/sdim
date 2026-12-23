@@ -164,12 +164,19 @@ def _faults_part(m) -> dict:
 
 
 def _dem_part(dem) -> dict:
-    gens = [g for mech in dem.mechanisms for g in mech.generators]
+    from ._model_store import ModelStore
+    from .dem import _held_mechanisms
+    held = _held_mechanisms(dem)
+    if type(held) is ModelStore:
+        mechanisms, tables, generators, entries = len(held), 0, len(held.offset) - 1, len(held.target)
+    else:
+        gens = [g for mech in held for g in mech.generators]
+        mechanisms, generators, entries = len(held), len(gens), sum(len(g) for g in gens)
+        tables = sum(1 for mech in held if mech.table is not None)
     return {"dimension": int(dem.dimension), "num_detectors": int(dem.num_detectors),
             "num_observables": int(dem.num_observables),
-            "faults": {"num_mechanisms": len(dem.mechanisms),
-                       "num_table_mechanisms": sum(1 for mech in dem.mechanisms if mech.table is not None),
-                       "num_generators": len(gens), "generator_entries": sum(len(g) for g in gens)}}
+            "faults": {"num_mechanisms": mechanisms, "num_table_mechanisms": tables,
+                       "num_generators": generators, "generator_entries": entries}}
 
 
 def _xdem_part(obj) -> dict:

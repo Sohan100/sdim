@@ -32,6 +32,14 @@ struct X86Words {
 // what isa_supported answers on x86-64 from the words of the CPU it runs on.
 std::vector<Isa> x86_isas(const X86Words& w);
 
+// The words of the CPU this process runs on, read once; all zero on another architecture.
+const X86Words& x86_words();
+
+// The kernel of a set compiled for avx2 with BMI1, BMI2 and LZCNT and for avx512 to run for `isa` on a
+// CPU with these words: avx512, avx2 or scalar. The avx2 level does not ask for the three features. A CPU
+// without LZCNT runs the instruction as BSR and gives another number, with no error.
+Isa x86_bmi_kernel(std::string_view isa, const X86Words& w);
+
 // Whether a CPU with these words has BMI1, BMI2 and LZCNT and runs PEXT and PDEP in a few cycles. AMD's before
 // family 19h (Zen 3) and Hygon's take up to hundreds of cycles for one, more than a loop over the bits.
 bool x86_fast_pext(const X86Words& w);

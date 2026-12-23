@@ -37,7 +37,8 @@ def _reduced_copy(tableau, memo):
 _H, _H_INV, _P, _P_INV, _CNOT, _CNOT_INV, _PAULI, _MULTIPLY = range(8)
 
 
-@dataclass
+# eq=False keeps Tableau.__eq__, since the one that @dataclass makes fails on arrays.
+@dataclass(eq=False)
 class ExtendedTableau(Tableau):
     """
     Represents an extended stabilizer tableau for quantum circuit simulation.

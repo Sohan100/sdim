@@ -656,7 +656,7 @@ print("numba" in sys.modules, p._frame_cache.replays, bool(p._frame_cache.affine
 
 
 def test_when_the_model_is_due():
-    """The rule reads counts only, never says yes at odd q or on a small circuit, and else after a few calls."""
+    """The rule reads counts only, never says yes on a small circuit, and else after a few calls."""
     class Counts:
         def __init__(self, n, d, operations, records, draws, replays):
             self.size, self.draws, self.replays = (n, d), draws, replays
@@ -665,7 +665,6 @@ def test_when_the_model_is_due():
     def calls(*counts):
         return next(k for k in range(10 ** 6) if program._model_is_due(Counts(*counts, k)))
 
-    assert not program._model_is_due(Counts(1000, 3, 21000, 1000, 1000, 10 ** 9))
     assert not program._model_is_due(Counts(26, 2, 188, 74, 8, 10 ** 9))
     # A wide circuit with few operations, whose shot costs what clearing its strings costs.
     assert calls(3000, 2, 11, 1, 1) <= 5

@@ -1199,9 +1199,9 @@ class ChainWalk:
         Raises:
             ValueError: As `DetectorErrorModel.sample`.
         """
-        from .dem import _native_sampler_plan, _python_sampler_arrays, _sampler_dimension
+        from .dem import _held_mechanisms, _native_sampler_plan, _python_sampler_arrays, _sampler_dimension
         nd, no = int(dem.num_detectors), int(dem.num_observables)
-        if not dem.mechanisms:
+        if not _held_mechanisms(dem):
             return EmptyWalk(nd, no)
         # Preserve both getter reads: the walk checked the dimension before the packer read it.
         _sampler_dimension(dem)

@@ -223,6 +223,10 @@ def _to_chain_coordinates(rows: list, restarts: list, d: int) -> list:
     return out
 
 
+# A model keeps this many models of single frames that it does not serve itself.
+_FRAME_MODELS = 64
+
+
 class DecisionModel:
     """
     The joint model of the detectors, observables and decisions of a noisy Clifford+T circuit.
@@ -259,6 +263,9 @@ class DecisionModel:
         self.classes = ["coin" if row else "deterministic" for row in coin_rows]
         self.port_rows = []
         self._frame_checks = []
+        # For a model with ports: how it was built, and the models of single frames that it does not serve.
+        self._source = None
+        self._of_frame = {}
 
     @property
     def num_targets(self) -> int:
@@ -290,35 +297,86 @@ class DecisionModel:
             CosetLaw: Over all targets. Detector and observable entries are shifts, decision
                 entries raw values.
         """
+        faults = list(faults)
         F, chain = self.model._totals_chain(faults)
         if frame is not None:
-            frame = [operator.index(v) for v in frame]
-            if len(frame) != len(self.port_rows):
-                raise ValueError(f"the frame has {len(frame)} entries, but the model has {len(self.port_rows)} port "
-                                 "coordinates")
-            self._check_frame(np.array([[v % self.dimension for v in frame]], dtype=np.int64))
+            frame = self._frame(frame)
+            other = self.for_frame(frame)
+            if other is not self:
+                if len(faults):
+                    self._refuse(frame, other)
+                return other.law(frame=frame)
             for v, (f, ch) in zip(frame, self.port_rows):
                 _add_row(F, f, v, self.dimension)
                 _add_row(chain, ch, v, self.dimension)
         return self._law(F, chain)
 
-    def _check_frame(self, frames: np.ndarray) -> None:
+    def for_frame(self, frame) -> "DecisionModel":
         """
-        Refuses frames, one per row as residues mod q, that do not commute with the axis of two gates
-        that are merged across the port (section 24.8).
+        The model that serves this input frame (section 24.8), which is this one for most frames.
+
+        A model with ports can need two gates on the two sides of a port merged, and it then serves the
+        frames that commute with their axis. Another model of the same circuit, with other merges, can
+        serve a frame that this one does not. `law(frame=...)` and the sampler look it up themselves.
+        The fault tables of two such models can differ, so read the faults of a sample
+        (`return_fired`) with the model it came from.
+
+        Args:
+            frame: The Pauli on the input port, as for `law`.
+
+        Raises:
+            MagicCircuitError: `FAULT_BETWEEN_MERGED_GATES` if no choice of merges serves the frame.
         """
+        frame = self._frame(frame)
+        if self._serves(frame):
+            return self
+        key = tuple(frame)
+        found = self._of_frame.get(key)
+        if found is None:
+            try:
+                with _gc_paused():
+                    found = _decision_model(*self._source, frame=frame)
+            except MagicCircuitError:
+                self._refuse(frame)
+            if not found._serves(frame):
+                self._refuse(frame)
+            if len(self._of_frame) >= _FRAME_MODELS:
+                self._of_frame.pop(next(iter(self._of_frame)))
+            self._of_frame[key] = found
+        return found
+
+    def _frame(self, frame) -> list:
+        """A frame as residues mod q."""
+        frame = [operator.index(v) % self.dimension for v in frame]
+        if len(frame) != len(self.port_rows):
+            raise ValueError(f"the frame has {len(frame)} entries, but the model has {len(self.port_rows)} port "
+                             "coordinates")
+        return frame
+
+    def _failed(self, frames: np.ndarray) -> np.ndarray:
+        """Per row of residues mod q, the first of `_frame_checks` that the frame fails, or -1."""
         d = self.dimension
-        for row, gates, names, port in self._frame_checks:
+        failed = np.full(len(frames), -1, dtype=np.int64)
+        for i, (row, *_) in enumerate(self._frame_checks):
             total = np.zeros(len(frames), dtype=np.int64)
             for c in np.flatnonzero(row).tolist():
                 total = (total + frames[:, c] * row[c]) % d
-            if total.any():
-                raise MagicCircuitError(
-                    "FAULT_BETWEEN_MERGED_GATES",
-                    f"this model needs {names[0]} at instruction {gates[0]} and {names[1]} at instruction {gates[1]}, on "
-                    "the two sides of the input port, merged, and this input frame does not commute with their axis. "
-                    "Frames that commute with it are served.", gates=gates,
-                    noise_gates=(port,))
+            failed[(failed < 0) & (total != 0)] = i
+        return failed
+
+    def _serves(self, frame: list) -> bool:
+        return self._failed(np.array([frame], dtype=np.int64))[0] < 0
+
+    def _refuse(self, frame: list, other=None):
+        """Raises the refusal of a frame that no model serves, or that only the model `other` serves."""
+        _, gates, names, port = self._frame_checks[self._failed(np.array([frame], dtype=np.int64))[0]]
+        raise MagicCircuitError(
+            "FAULT_BETWEEN_MERGED_GATES",
+            f"this model needs {names[0]} at instruction {gates[0]} and {names[1]} at instruction {gates[1]}, on "
+            "the two sides of the input port, merged, and this input frame does not commute with their axis. "
+            + ("Frames that commute with it are served." if other is None else
+               "`for_frame(frame)` is a model that serves this frame. Its faults and coins can have other numbers, so "
+               "use its own `law` and sampler for them."), gates=gates, noise_gates=(port,))
 
     def _law(self, F: dict, chain: dict) -> CosetLaw:
         if self.dimension == 2:
@@ -579,14 +637,16 @@ def decision_model(circuit: Circuit, decisions=None, *, merge: bool = True, comp
         return _decision_model(circuit, decisions, merge, (), compress)
 
 
-def _decision_model(circuit: Circuit, decisions, merge: bool, ports: tuple = (), compress: bool = True) -> DecisionModel:
+def _decision_model(circuit: Circuit, decisions, merge: bool, ports: tuple = (), compress: bool = True,
+                    frame: list | None = None) -> DecisionModel:
     """
     `decision_model`, with the `N1` gates `ports` as input ports for a frame (section 24.8).
 
     Gates merge across a port only where the axes need it, since each such merge refuses frames.
     Two gates that stay apart keep an axis, and a random decision can then read it where the circuit
     without ports has no axis. So a refused decision is tried again with the gates merged whose axes
-    it reads, and at last with every gate.
+    it reads, and at last with every gate. With a `frame`, gates merge across a port only where this frame
+    commutes with their axis, so the model serves it.
     """
     # Read once: an iterator would be empty at the second try.
     decisions = None if decisions is None else tuple(decisions)
@@ -594,7 +654,10 @@ def _decision_model(circuit: Circuit, decisions, merge: bool, ports: tuple = (),
     everything = frozenset(range(len(circuit.operations))) if ports else across
     for attempt in range(5):
         try:
-            return _build_decision_model(circuit, decisions, merge, ports, compress, across)
+            model = _build_decision_model(circuit, decisions, merge, ports, compress, across, frame)
+            if ports:
+                model._source = circuit, decisions, merge, ports, compress
+            return model
         except MagicCircuitError as error:
             if refused is None:
                 if not ports or error.code not in ("QUBIT_ROTATED_DECISION", "BORN_DECISION"):
@@ -607,7 +670,7 @@ def _decision_model(circuit: Circuit, decisions, merge: bool, ports: tuple = (),
     raise refused
 
 
-def _build_decision_model(circuit, decisions, merge, ports, compress, across) -> DecisionModel:
+def _build_decision_model(circuit, decisions, merge, ports, compress, across, frame) -> DecisionModel:
     if not isinstance(circuit, Circuit):
         raise TypeError(f"decision_model takes an sdim Circuit, not {type(circuit).__name__}")
     plain, exprs = _decision_expressions(circuit, decisions)
@@ -617,8 +680,10 @@ def _build_decision_model(circuit, decisions, merge, ports, compress, across) ->
     # commute with its axis.
     held = {id(op): i for i, op in enumerate(ports)}
     port_at = {i: held[id(op)] for i, op in enumerate(copy.operations) if id(op) in held} if held else {}
+    at_port = None if frame is None else {(i, kind): frame[kind * len(ports) + p] for i, p in port_at.items()
+                                          for kind in (0, 1) if frame[kind * len(ports) + p]}
     an, faults = _analyze(copy, compress, check=False, noise=True, fires=frozenset(port_at),
-                          across=across)
+                          across=across, frame=at_port)
     frame_checks = _frame_checks(an, port_at)
     port_rows = _port_rows(copy, an, faults, ports)
     n_dec = len(exprs)
@@ -1082,6 +1147,8 @@ class DecisionSampler:
         else:
             seq = np.random.SeedSequence(seed)
         walk_seed, coin_seed = seq.spawn(2)
+        self._seq = seq
+        self._others = []  # the samplers of the frames that the model does not serve
         self._key = np.uint64(int(coin_seed.generate_state(1, dtype=np.uint64)[0]))
         mm = model.model
         an = mm.analysis
@@ -1196,7 +1263,9 @@ class DecisionSampler:
                 (shots, 2 * ports): the X powers of the port qudits, then their Z powers, as
                 xtim's `input_pauli`. A zero row is the shot without a
                 frame. It acts as a fault at the port, so the law of each shot is (24.4) with its
-                rows added.
+                rows added. A shot whose frame only another model of the circuit serves
+                (`DecisionModel.for_frame`) is drawn from that model, on a stream of its own.
+                `return_fired` and `return_coins` refuse such a frame.
 
         Returns:
             tuple: detectors (shots, num_detectors), observables (shots, num_observables) and
@@ -1222,7 +1291,9 @@ class DecisionSampler:
             if not frame.any():
                 frame = None
             else:
-                self._model._check_frame(frame)
+                served = self._route(frame, return_fired or return_coins)
+                if served is not None:
+                    return self._sample_routed(shots, frame, served)
         empty = np.zeros(0, dtype=np.int64)
         term_ptr = np.zeros(shots + 1, dtype=np.int64)
         term_run = term_w = term_a = empty
@@ -1301,6 +1372,46 @@ class DecisionSampler:
             result.append(MagicCoins(offsets, column, value))
         self._shot += shots
         return tuple(result)
+
+    def _route(self, frame: np.ndarray, alone: bool):
+        """
+        Per shot, 0 for this sampler and i + 1 for `_others[i]`, or None when this one serves every frame.
+
+        Every sampler that a new frame needs is made here. A refused call makes none, so it does not
+        change the rows of the next one.
+        """
+        left = np.flatnonzero(self._model._failed(frame) >= 0)
+        if not len(left):
+            return None
+        served = np.zeros(len(frame), dtype=np.int64)
+        models = [other._model for other in self._others]
+        at = 0
+        while len(left):
+            first = frame[left[0]].tolist()
+            if at == len(models):
+                models.append(self._model.for_frame(first))
+            if alone:
+                self._model._refuse(first, models[at])
+            mine = models[at]._failed(frame[left]) < 0
+            at += 1
+            served[left[mine]] = at
+            left = left[~mine]
+        for model in models[len(self._others):]:
+            self._others.append(DecisionSampler(model, seed=self._seq.spawn(1)[0], dtype=self._dtype))
+        return served
+
+    def _sample_routed(self, shots: int, frame: np.ndarray, served: np.ndarray) -> tuple:
+        """
+        `sample` when some shots come from `_others`. This sampler draws every shot, with no frame in
+        those, so that its other shots are the ones it draws without them.
+        """
+        out = self.sample(shots, np.where((served == 0)[:, None], frame, 0))
+        for i, other in enumerate(self._others):
+            rows = np.flatnonzero(served == i + 1)
+            if len(rows):
+                for to, part in zip(out, other.sample(len(rows), frame[rows])):
+                    to[rows] = part
+        return out
 
     def _correct_q3(self, obs, n_obs, term_ptr, hyp_ptr, hyp_row, hyp_coef, term_run, term_w, term_a) -> None:
         """
