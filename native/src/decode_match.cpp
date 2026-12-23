@@ -918,6 +918,57 @@ int64_t decode_match(const MatchTables& tables, U64In2 src, U64In1 keep, U64Out2
     return left;
 }
 
+// As in decode_match, but the input already lists the matchable events
+// in order. Only unresolved shots need a bit-packed row for PyMatching.
+using U8Out2 = nb::ndarray<uint8_t, nb::ndim<2>, nb::c_contig, nb::device::cpu>;
+
+int64_t decode_match_sparse(const MatchTables& tables, I64In1 offsets, I64In1 events, U8Out2 packed,
+                            I64Out2 out, I64Out1 rest) {
+    const auto shots = out.shape(0);
+    const auto no = out.shape(1);
+    const auto width = (static_cast<std::size_t>(tables.n) + 7) / 8;
+    const auto count = static_cast<int64_t>(events.shape(0));
+    if (!tables.usable || no > 64 || packed.shape(0) < shots || packed.shape(1) != width ||
+        rest.shape(0) < shots || offsets.shape(0) != shots + 1 || offsets.data()[0] != 0 ||
+        offsets.data()[shots] != count)
+        throw std::invalid_argument("decode_match_sparse: invalid tables or array shapes");
+    nb::gil_scoped_release release;
+    Matcher matcher(tables);
+    std::vector<int32_t> ev(static_cast<std::size_t>(std::min(count, kMaxEvents)));
+    int64_t left = 0;
+    int64_t begin = 0;
+    for (std::size_t s = 0; s < shots; ++s) {
+        const int64_t end = offsets.data()[s + 1];
+        if (end < begin || end > count)
+            throw std::invalid_argument("decode_match_sparse: invalid offsets");
+        const int64_t k = end - begin;
+        int64_t previous = -1;
+        for (int64_t i = begin; i < end; ++i) {
+            const int64_t x = events.data()[i];
+            if (x <= previous || x >= tables.n)
+                throw std::invalid_argument("decode_match_sparse: invalid event list");
+            previous = x;
+            if (k <= kMaxEvents) ev[i - begin] = static_cast<int32_t>(x);
+        }
+        uint64_t mask = 0;
+        int64_t weight = 0;
+        if (k <= kMaxEvents && matcher.solve(static_cast<int32_t>(k), ev.data(), mask, weight)) {
+            for (std::size_t o = 0; o < no; ++o) out.data()[s * no + o] = static_cast<int64_t>((mask >> o) & 1u);
+        } else {
+            auto* row = packed.data() + left * width;
+            std::fill_n(row, width, uint8_t{0});
+            for (int64_t i = begin; i < end; ++i) {
+                const int64_t x = k <= kMaxEvents ? ev[i - begin] : events.data()[i];
+                if (x < 0 || x >= tables.n) throw std::invalid_argument("decode_match_sparse: invalid event");
+                row[x >> 3] |= static_cast<uint8_t>(1u << (x & 7));
+            }
+            rest.data()[left++] = static_cast<int64_t>(s);
+        }
+        begin = end;
+    }
+    return left;
+}
+
 }  // namespace
 
 namespace sdim_native {
@@ -931,6 +982,9 @@ void bind_decode_match(nb::module_& m) {
           "to_boundary"_a.noconvert(), "wint"_a.noconvert(), "masks"_a.noconvert(), "adj_start"_a.noconvert(),
           "adj_other"_a.noconvert(), "adj_edge"_a.noconvert(), nb::rv_policy::take_ownership,
           "The tables of decode_match, from those of shepherd's _certify.tables and the decoder's graph.");
+    m.def("decode_match_sparse", &decode_match_sparse, "tables"_a, "offsets"_a.noconvert(),
+          "events"_a.noconvert(), "packed"_a.noconvert(), "out"_a.noconvert(), "rest"_a.noconvert(),
+          "Solve sorted event lists and pack the unresolved shots for PyMatching.");
     m.def("decode_match", &decode_match, "tables"_a, "src"_a.noconvert(), "keep"_a.noconvert(),
           "packed"_a.noconvert(), "out"_a.noconvert(), "rest"_a.noconvert(), "weights"_a.noconvert(),
           "Predicts every shot whose minimum-weight corrections all move the same observables, and packs the "

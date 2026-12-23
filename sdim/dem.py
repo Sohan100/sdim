@@ -381,6 +381,7 @@ import weakref
 from typing import NamedTuple
 
 import numpy as np
+import numpy.random  # loaded here so that a first sample does not pay for it
 
 from . import _tls  # noqa: F401  (right after NumPy loads; see sdim/_tls.py)
 from ._dem_primality import (
@@ -391,6 +392,7 @@ from ._dem_primality import (
     _MILLER_RABIN_EXACT,
 )
 from ._gc import _gc_paused
+from ._model_store import ModelStore
 from ._geometric import _skip_unit, log_keep as _log_keep
 from .dem_fast import _table_row
 from . import _backend
@@ -1009,6 +1011,85 @@ class ErrorMechanism:
         return len(self.generators)
 
 
+def _read_table_line(line: str, number: int, tables: dict, has_mechanisms: bool, dimension: int) -> tuple:
+    """Reads one TABLE line into `tables` and returns (name, table, coordinates)."""
+    fields = line.split()
+    if (len(fields) < 3 or fields[1][:1] != "T" or not fields[1][1:].isascii()
+            or not fields[1][1:].isdigit() or not fields[2].isascii() or not fields[2].isdigit()):
+        raise ValueError(f"line {number}: expected TABLE T<index> <coordinates> <probability>:"
+                         f"<c_1>,...,<c_n> ..., not {line!r}")
+    if fields[1] in tables:
+        raise ValueError(f"line {number}: table {fields[1]} is given twice")
+    if has_mechanisms:
+        raise ValueError(f"line {number}: TABLE lines must come before the first ERROR line")
+    if fields[2] not in ("2", "4"):
+        raise ValueError(f"line {number}: table {fields[1]} has {fields[2][:20]} coordinates; a table "
+                         "has 2 (one qudit) or 4 (two qudits)")
+    width = int(fields[2])
+    rows, row_probs = [], []
+    for item in fields[3:]:
+        prob_text, _, coeff_text = item.partition(":")
+        coeffs = coeff_text.split(",")
+        try:
+            row_probs.append(_read_probability(prob_text))
+        except ValueError:
+            coeffs = ()
+        if len(coeffs) != width or not all(c.isascii() and c.isdigit() for c in coeffs):
+            raise ValueError(f"line {number}: bad table row {item[:80]!r}; expected <probability>:"
+                             f"<c_1>,...,<c_{width}> with coefficients written as residues")
+        rows.append([int(c) for c in coeffs])
+    try:
+        if rows and max(map(max, rows)) >= dimension:
+            # Before NumPy sees it: a coefficient may not fit in int64.
+            raise ValueError(f"a coefficient is outside 0 .. {dimension - 1}")
+        table = PauliTable(width, rows, row_probs)
+        table.check(dimension)
+    except ValueError as error:
+        raise ValueError(f"line {number}: table {fields[1]}: {error}") from None
+    tables[fields[1]] = table
+    return fields[1], table, width
+
+
+def _read_dem_native(cls, text: str, check_dimension_prime: bool):
+    """
+    The model of `text` read by sdim._native's read_dem, or None without the extension or for text
+    that reader does not take, which `read_from_file`'s loop then reads or refuses. Errors of a
+    DIMENSION or TABLE line are raised here, as that loop raises them.
+    """
+    native = _backend._native()
+    if native is None:
+        return None
+    tables: dict = {}
+    dimension = []
+
+    def on_dimension(number, value):
+        if check_dimension_prime and not _is_prime(value):
+            raise ValueError(f"line {number}: DIMENSION {value} is not prime; compact qudit DEMs "
+                             "require a prime dimension (Z_d must be a field)")
+        dimension.append(value)
+
+    def on_table(number, line, has_mechanisms):
+        name, table, width = _read_table_line(line, number, tables, has_mechanisms, dimension[0])
+        return name, table, table.probability, width
+
+    with _gc_paused():
+        out = native.read_dem(text, ErrorMechanism, on_dimension, on_table, cls is DetectorErrorModel)
+    if out is None:
+        return None
+    q, num_detectors, num_observables, approximate, labels, mechanisms = out
+    dem = cls(q)
+    dem.num_detectors, dem.num_observables, dem.approximate = num_detectors, num_observables, approximate
+    lines = text.split("\n", 1)[0]
+    verbatim = lines.lstrip().startswith("#") and _V1_HEADER_TAG in lines
+    det_labels, obs_labels = {}, {}
+    for detector, index, label in labels:
+        (det_labels if detector else obs_labels)[index] = label if verbatim or not label else _read_label(label)
+    dem.mechanisms = ModelStore.read(*mechanisms) if type(mechanisms) is tuple else mechanisms
+    dem.detector_labels = [det_labels.get(i, "") for i in range(num_detectors)]
+    dem.observable_labels = [obs_labels.get(i, "") for i in range(num_observables)]
+    return dem
+
+
 @dataclass
 class DetectorErrorModel:
     """
@@ -1165,7 +1246,8 @@ class DetectorErrorModel:
                 dem = object.__new__(cls)
                 dem.dimension = _plain_int(d)
                 if type(compiled) is tuple:
-                    nd, no, det, obs, dem.mechanisms = compiled
+                    nd, no, det, obs, columns = compiled
+                    dem.mechanisms = ModelStore.built(*columns)
                     dem.num_detectors, dem.num_observables = nd, no
                     dem.detector_labels = _padded_labels(det, nd)
                     dem.observable_labels = _padded_labels(obs, no)
@@ -1185,8 +1267,14 @@ class DetectorErrorModel:
                           observable_labels=list(compiled.observable_labels))
             # Same result as keeping every noise gate with prob > 0 and a visible unit fault, then
             # calling merge_lines(), but built from flat arrays.
-            dem.mechanisms = compiled.mechanisms(merge)
+            dem.mechanisms = compiled.mechanisms(merge, cls is DetectorErrorModel)
         return dem
+
+    def __getstate__(self):
+        # Pickles and copies hold the list of mechanisms.
+        self.mechanisms
+        # The state of a class without this method: also the slots of a subclass, or what its other base gives.
+        return super().__getstate__()
 
     def merge_lines(self) -> None:
         """
@@ -1213,6 +1301,12 @@ class DetectorErrorModel:
             ValueError: If two merged mechanisms have probabilities outside [0, 1].
         """
         d = _plain_int(self.dimension)
+        held = _held_mechanisms(self)
+        if type(held) is ModelStore:
+            store = held.merged(d)
+            if store is not None:
+                self.mechanisms = store
+                return
         merged: dict = {}
         sources: dict = {}
         lines: list = []
@@ -1325,6 +1419,12 @@ class DetectorErrorModel:
         out = DetectorErrorModel(d, self.num_detectors, self.num_observables, [],
                                  list(self.detector_labels), list(self.observable_labels),
                                  approximate=bool(self.approximate) or has_tables)
+        if type(mechs) is ModelStore:
+            store = _line_store(mechs, pls, d)
+            if store is not None:
+                out.mechanisms = store
+                return out
+            mechs, pls = list(self.mechanisms), pls.tolist()
         with _gc_paused():
             lines = _lines_from_arrays(mechs, pls, d)
             if lines is not None:
@@ -1352,13 +1452,19 @@ class DetectorErrorModel:
 
         Returns (d, has_tables, mechs, pls): the dimension as a Python int, whether the model has
         a table mechanism, the mechanisms to expand (each table mechanism replaced by its
-        first-order lines) and the line probability of each. Raises what `to_lines` raises
+        first-order lines) and the line probability of each. A model that holds a ModelStore gives
+        the store and an array of probabilities instead of two lists. Raises what `to_lines` raises
         before it expands anything.
         """
         d = _plain_int(self.dimension)
         if not _is_prime(d):
             raise ValueError(f"to_lines needs a prime dimension, not {d}: the split into independent line "
                              "mechanisms only holds when Z_d is a field")
+        held = _held_mechanisms(self)
+        if type(held) is ModelStore:
+            pls = _store_line_probabilities(held, d, max_lines_per_mechanism)
+            if pls is not None:
+                return d, False, held, pls
         has_tables = _any_table(self.mechanisms)
         if has_tables and not approximate:
             self._refuse_tables("to_lines", "A general Pauli channel has no exact split into independent line "
@@ -1518,7 +1624,8 @@ class DetectorErrorModel:
                 consistent with its table (see `ErrorMechanism`) or a table
                 fails `PauliTable.check`.
         """
-        has_tables = _any_table(self.mechanisms)
+        held = _held_mechanisms(self)
+        has_tables = type(held) is not ModelStore and _any_table(held)
         if has_tables and not approximate:
             self._refuse_tables("to_generator_lines", "A general Pauli channel is not a subgroup, so it has no "
                                 "basis of lines. Pass approximate=True for first-order lines, at most one per row "
@@ -1531,7 +1638,18 @@ class DetectorErrorModel:
             self._tables()
         nd = _plain_int(self.num_detectors)
         arrays = None if has_tables else _generator_line_arrays(
-            self.mechanisms, d, nd, nd + _plain_int(self.num_observables))
+            held, d, nd, nd + _plain_int(self.num_observables))
+        if arrays is not None and type(held) is ModelStore:
+            line_mech, lptr, ltgt, lval, replaced = arrays
+            model = GeneratorLineModel(d, self.num_detectors, self.num_observables, [],
+                                       list(self.detector_labels), list(self.observable_labels),
+                                       approximate=bool(self.approximate) or replaced,
+                                       line_mechanism=line_mech.tolist())
+            each = np.arange(len(line_mech) + 1, dtype=np.int64)
+            # Copies, since the kernel's arrays have room for more.
+            model.mechanisms = ModelStore(held.probability[line_mech], each, lptr.copy(), ltgt.copy(), lval.copy(),
+                                          held.sources.picked(each, line_mech.copy()))
+            return model
         if arrays is not None:
             # The same lines, computed in numba. Their entries are Python ints already.
             line_mech, lptr, ltgt, lval, replaced = arrays
@@ -1573,9 +1691,11 @@ class DetectorErrorModel:
             ValueError: If a target or coefficient is not an integer, or a
                 target is outside 0 .. num_detectors + num_observables - 1.
         """
-        mechs = self.mechanisms
         d = int(self.dimension)
         n_targets = int(self.num_detectors) + int(self.num_observables)
+        mechs = _held_mechanisms(self)
+        if type(mechs) is ModelStore:
+            return self._checked_flat(mechs.probability.copy(), *mechs.flat(), d, n_targets)
         mech_prob = np.array([m.probability for m in mechs], dtype=np.float64)
         flat = _flat_generators(mechs)
         if flat is not None:
@@ -1644,8 +1764,8 @@ class DetectorErrorModel:
         Raises:
             ValueError: As `_tables`, or if a table has 2**32 rows or more.
         """
-        mechs = self.mechanisms
-        if not _any_table(mechs):
+        mechs = _held_mechanisms(self)
+        if type(mechs) is ModelStore or not _any_table(mechs):
             return None
         tabled = [i for i, m in enumerate(mechs) if m.table is not None]
         self._tables()
@@ -1877,7 +1997,7 @@ class DetectorErrorModel:
             nd = self.num_detectors
             det = _backend.output_zeros((shots, (nd + 7) // 8), np.uint8)
             obs = _backend.output_zeros((shots, (self.num_observables + 7) // 8), np.uint8)
-            if self.mechanisms and shots:
+            if len(_held_mechanisms(self)) and shots:
                 _draw_blocks(_sampler_arrays(self), _BlockStream(seed), 0, det, obs, bits=nd)
             return det, obs
         if postselect is not None:
@@ -1889,7 +2009,7 @@ class DetectorErrorModel:
         nd = self.num_detectors
         det = _backend.output_zeros((shots, nd), dtype)
         obs = _backend.output_zeros((shots, self.num_observables), dtype)
-        if not self.mechanisms or shots == 0:
+        if not len(_held_mechanisms(self)) or shots == 0:
             return det, obs
         _draw_blocks(_sampler_arrays(self), _BlockStream(seed), 0, det, obs)
         return det, obs
@@ -1957,7 +2077,7 @@ class DetectorErrorModel:
             return _replay_arrays(n_gens, sizes, ent_tgt, ent_val, mech_table, tab_info, tab_coef, None)
 
         return _apply_fired(fired, _sample_dtype(dtype, self.dimension), d, self.num_detectors,
-                            self.num_observables, len(self.mechanisms), load)
+                            self.num_observables, len(_held_mechanisms(self)), load)
 
     def fault_count_distribution(self, *window: int, kmin: int | None = None, kmax: int | None = None):
         """
@@ -2108,15 +2228,21 @@ class DetectorErrorModel:
         for i, label in enumerate(self.observable_labels):
             if label:
                 lines.append(f"LOGICAL_OBSERVABLE L{i} {json.dumps(str(label))}")
-        # Mechanisms added after the constructor may hold NumPy integers (a uint64 target minus
-        # num_detectors is a float under NumPy 1.x).
-        _normalize_generators(self.mechanisms)
+        written = self._native_mechanism_lines()
+        if written is not None:
+            tables, names, mechanism_text = written
+        else:
+            # Mechanisms added after the constructor may hold NumPy integers (a uint64 target minus
+            # num_detectors is a float under NumPy 1.x).
+            _normalize_generators(self.mechanisms)
+            tables, names = self._tables()
         nd = _plain_int(self.num_detectors)
-        tables, names = self._tables()
         for table in tables:
             rows = [f"{p!r}:{','.join(map(str, row))}"
                     for p, row in zip(table.probabilities.tolist(), table.coefficients.tolist())]
             lines.append(" ".join([f"TABLE {names[id(table)]} {table.num_coords}"] + rows))
+        if written is not None:
+            return "\n".join(lines) + "\n" + mechanism_text
         for m in self.mechanisms:
             tag = f" # {' '.join(str(m.source).splitlines())}" if m.source else ""
             if m.table is None:
@@ -2128,6 +2254,27 @@ class DetectorErrorModel:
                                              for t, v in sorted(g.items())]) or "0" for g in m.generators])
                 lines.append(f"ERROR[{names[id(m.table)]}] {gens}{tag}")
         return "\n".join(lines) + "\n"
+
+    def _native_mechanism_lines(self):
+        """
+        (tables, names, the ERROR lines of `str(self)`), written in one native pass, or None without
+        the extension and for a model that pass does not read (entries that are not Python ints, a
+        source with a line break, a table that fails `_tables`, ...), which `str` then writes or refuses.
+        """
+        native = _backend._native()
+        nd = _plain_int(self.num_detectors)
+        if native is None or type(nd) is not int or not 0 <= nd < 2 ** 63:
+            return None
+        held = _held_mechanisms(self)
+        if type(held) is ModelStore:
+            text = held.text(nd)
+            return None if text is None else ([], {}, text)
+        try:
+            tables, names = self._tables()
+            text = native.dem_text(self.mechanisms, nd, names, ErrorMechanism)
+        except Exception:
+            return None
+        return None if text is None else (tables, names, text)
 
     def write_to_file(self, path: str | Path, comment: str = "") -> None:
         """
@@ -2155,7 +2302,8 @@ class DetectorErrorModel:
             "# Coefficients are residues mod DIMENSION.  Targets Dk are detectors, Lk observables.",
             "# Labels are JSON string literals.",
         ]
-        if any(m.table is not None for m in self.mechanisms):
+        held = _held_mechanisms(self)
+        if type(held) is not ModelStore and any(m.table is not None for m in held):
             header += [
                 "# TABLE Tk n p:c_1,...,c_n ... : the disjoint alternatives of a general Pauli channel.",
                 "# ERROR[Tk] g_1 | ... | g_n : with probability p of a row, add sum_j c_j g_j; a generator",
@@ -2212,7 +2360,11 @@ class DetectorErrorModel:
         obs_labels: dict = {}
         mechanisms = []
         seen = set()
-        lines = Path(path).read_text(encoding="utf-8").splitlines()
+        text = Path(path).read_text(encoding="utf-8")
+        read = _read_dem_native(cls, text, check_dimension_prime)
+        if read is not None:
+            return read
+        lines = text.splitlines()
         # Format v1 wrote labels verbatim; its files start with this header line.
         verbatim_labels = bool(lines) and lines[0].lstrip().startswith("#") and _V1_HEADER_TAG in lines[0]
         for number, raw in enumerate(lines, start=1):
@@ -2266,40 +2418,7 @@ class DetectorErrorModel:
                 seen.add(head)
                 dem.approximate = True
             elif head == "TABLE":
-                fields = line.split()
-                if (len(fields) < 3 or fields[1][:1] != "T" or not fields[1][1:].isascii()
-                        or not fields[1][1:].isdigit() or not fields[2].isascii() or not fields[2].isdigit()):
-                    raise ValueError(f"line {number}: expected TABLE T<index> <coordinates> <probability>:"
-                                     f"<c_1>,...,<c_n> ..., not {line!r}")
-                if fields[1] in tables:
-                    raise ValueError(f"line {number}: table {fields[1]} is given twice")
-                if mechanisms:
-                    raise ValueError(f"line {number}: TABLE lines must come before the first ERROR line")
-                if fields[2] not in ("2", "4"):
-                    raise ValueError(f"line {number}: table {fields[1]} has {fields[2][:20]} coordinates; a table "
-                                     "has 2 (one qudit) or 4 (two qudits)")
-                width = int(fields[2])
-                rows, row_probs = [], []
-                for item in fields[3:]:
-                    prob_text, _, coeff_text = item.partition(":")
-                    coeffs = coeff_text.split(",")
-                    try:
-                        row_probs.append(_read_probability(prob_text))
-                    except ValueError:
-                        coeffs = ()
-                    if len(coeffs) != width or not all(c.isascii() and c.isdigit() for c in coeffs):
-                        raise ValueError(f"line {number}: bad table row {item[:80]!r}; expected <probability>:"
-                                         f"<c_1>,...,<c_{width}> with coefficients written as residues")
-                    rows.append([int(c) for c in coeffs])
-                try:
-                    if rows and max(map(max, rows)) >= dem.dimension:
-                        # Before NumPy sees it: a coefficient may not fit in int64.
-                        raise ValueError(f"a coefficient is outside 0 .. {dem.dimension - 1}")
-                    table = PauliTable(width, rows, row_probs)
-                    table.check(dem.dimension)
-                except ValueError as error:
-                    raise ValueError(f"line {number}: table {fields[1]}: {error}") from None
-                tables[fields[1]] = table
+                _read_table_line(line, number, tables, bool(mechanisms), dem.dimension)
             elif head.startswith("ERROR(") or head.startswith("ERROR["):
                 if head[5] == "(":
                     table = None
@@ -2355,6 +2474,51 @@ class DetectorErrorModel:
         dem.detector_labels = [det_labels.get(i, "") for i in range(dem.num_detectors)]
         dem.observable_labels = [obs_labels.get(i, "") for i in range(dem.num_observables)]
         return dem
+
+
+def _get_mechanisms(self) -> list:
+    fields = self.__dict__
+    try:
+        mechanisms = fields["mechanisms"]
+    except KeyError:
+        raise AttributeError(f"'{type(self).__name__}' object has no attribute 'mechanisms'") from None
+    if type(mechanisms) is ModelStore:
+        mechanisms = mechanisms.materialize(fields, ErrorMechanism)
+    return mechanisms
+
+
+def _set_mechanisms(self, mechanisms) -> None:
+    self.__dict__["mechanisms"] = mechanisms
+
+
+def _del_mechanisms(self) -> None:
+    try:
+        del self.__dict__["mechanisms"]
+    except KeyError:
+        raise AttributeError("mechanisms") from None
+
+
+# The list of mechanisms.  from_circuit keeps a new model's in a ModelStore, and the list is made
+# from it when it is first read: from then on the list is the model's, and changes to it are the
+# model's changes, as for any list.
+DetectorErrorModel.mechanisms = property(_get_mechanisms, _set_mechanisms, _del_mechanisms,
+                                         doc=DetectorErrorModel.__doc__ and
+                                         "list[ErrorMechanism]: The error mechanisms of the model.")
+
+
+def _held_mechanisms(dem):
+    """The mechanisms of a model as it holds them, a ModelStore or a list: for their number, or to read the store."""
+    held = getattr(dem, "__dict__", {}).get("mechanisms")
+    return held if type(held) is ModelStore else dem.mechanisms
+
+
+def _model_input(dem):
+    """What sdim._native's sampler set-up reads of a model: its list, or a ModelStore's columns (None without any)."""
+    held = dem.__dict__.get("mechanisms")
+    if type(held) is ModelStore:
+        return held.columns() if len(held.probability) else None
+    held = dem.mechanisms
+    return held if type(held) is list else None
 
 
 class FiredMechanisms(NamedTuple):
@@ -3043,11 +3207,11 @@ class CompiledDemSampler:
         self._arrays_made = None
         self._flat_made = None
         # Whether the sampler draws anything: the fast walk, or a model with mechanisms.
-        self._live = bool(fast or dem.mechanisms)
+        self._live = bool(fast or _held_mechanisms(dem))
         if fast:
             from .dem_fast import FastWalk
             self._fast = FastWalk(dem)
-        elif dem.mechanisms:
+        elif _held_mechanisms(dem):
             self._core = _native_sampler_core(dem, seed, self._on_chain)
             if self._core is None:
                 flat = self._flat_made = []
@@ -3904,7 +4068,9 @@ def _sampler_replay_arrays(arrays: tuple, fired_arrays: tuple, loose: tuple) -> 
     gen_ptr = np.zeros(n_mech + 1, dtype=np.int64)
     np.cumsum(n_gens, out=gen_ptr[1:])
     sizes = np.zeros(int(gen_ptr[-1]), dtype=np.int64)
-    _pack_sizes(pack, block_start, np.ascontiguousarray(gen_ptr[order]), np.ascontiguousarray(n_gens[order]), sizes)
+    native = _backend._native()
+    read_sizes = _pack_sizes if native is None or not hasattr(native, "pack_sizes") else native.pack_sizes
+    read_sizes(pack, block_start, np.ascontiguousarray(gen_ptr[order]), np.ascontiguousarray(n_gens[order]), sizes)
     ent_ptr = np.zeros(len(sizes) + 1, dtype=np.int64)
     np.cumsum(sizes, out=ent_ptr[1:])
     gens = _segments(gen_ptr[order], n_gens[order])
@@ -4044,8 +4210,10 @@ def _apply_fired(fired, dtype, d: int, num_detectors: int, num_observables: int,
                              f"{int(tab_info[table_of[e], 1]) - 1}")
         raise ValueError(f"fired mechanism {e} (mechanism {index}) has coefficient {int(coefficients[c])}, "
                          f"outside 0 .. {d - 1}")
-    _replay_fired(det, obs, d, offsets, mechanism_index, coefficient_offsets, coefficients, gen_ptr, ent_ptr,
-                  ent_tgt, ent_val, mech_table, tab_info, tab_coef)
+    native = _backend._native()
+    replay = _replay_fired if native is None or not hasattr(native, "replay_fired") else native.replay_fired
+    replay(det, obs, d, offsets, mechanism_index, coefficient_offsets, coefficients, gen_ptr, ent_ptr,
+           ent_tgt, ent_val, mech_table, tab_info, tab_coef)
     return det, obs
 
 
@@ -4176,9 +4344,9 @@ def _native_sampler_plan(dem: DetectorErrorModel, d: int, flat: list | None = No
     packs otherwise (tables, probabilities or entries that are not Python floats and ints, a
     target out of range, a NaN), which then goes through its own steps.
     """
-    mechs = dem.mechanisms
+    mechs = _model_input(dem)
     n_targets = dem.num_detectors + dem.num_observables
-    if type(mechs) is not list or type(n_targets) is not int or not 0 <= n_targets < 1 << 62:
+    if mechs is None or type(n_targets) is not int or not 0 <= n_targets < 1 << 62:
         return None
     native = _backend._native()
     if native is None:
@@ -4209,10 +4377,10 @@ def _native_sampler_core(dem: DetectorErrorModel, seed, chain: bool = False):
     and where the dimension is one `_sampler_arrays` raises on or the native walk is missing; the
     caller then takes `_sampler_arrays`' steps.
     """
-    mechs = dem.mechanisms
+    mechs = _model_input(dem)
     num_detectors, num_observables = dem.num_detectors, dem.num_observables
     d = dem.dimension
-    if (type(mechs) is not list or type(num_detectors) is not int or type(num_observables) is not int
+    if (mechs is None or type(num_detectors) is not int or type(num_observables) is not int
             or type(d) is not int or not 1 <= d <= _MAX_SAMPLE_DIMENSION
             or not 0 <= num_detectors + num_observables < 1 << 62 or num_detectors < 0 or num_observables < 0):
         return None
@@ -4261,9 +4429,9 @@ def _native_compiled_sampler(dem: DetectorErrorModel, seed: int, dtype):
     global _NATIVE_SAMPLER_CONTEXT, _NATIVE_CHAIN_CONTEXT
     d = dem.dimension
     dt = _sample_dtype(dtype, d)
-    mechs = dem.mechanisms
+    mechs = _model_input(dem)
     num_detectors, num_observables = dem.num_detectors, dem.num_observables
-    if (type(mechs) is not list or not mechs or type(num_detectors) is not int or type(num_observables) is not int
+    if (mechs is None or not mechs or type(num_detectors) is not int or type(num_observables) is not int
             or type(d) is not int or not 1 <= d <= _MAX_SAMPLE_DIMENSION
             or not 0 <= num_detectors + num_observables < 1 << 62 or num_detectors < 0 or num_observables < 0):
         return None
@@ -4405,7 +4573,7 @@ def _sample_table_chunks(c_lo, c_hi, states, lk, tb, tab_info, tab_keep, tab_ali
 
 
 def _draw_blocks(arrays: tuple, stream: _BlockStream, first: int, det, obs, axes: tuple | None = None,
-                 bits: int | None = None, walk: list | None = None, core=None) -> int:
+                 bits: int | None = None, walk: list | None = None, core=None, dirty: bool = False) -> int:
     """
     Fills det and obs, zero arrays with one row per shot, from blocks first, first + 1, ... of a stream.
 
@@ -4423,7 +4591,8 @@ def _draw_blocks(arrays: tuple, stream: _BlockStream, first: int, det, obs, axes
     keeps their DemWalkPlan for the next calls. With `core`, the sampler's
     sdim._native DemSamplerCore, `arrays` is None: the core draws the blocks
     in the single call of dem_walk below when it makes one, and gives the
-    arrays otherwise.
+    arrays otherwise. With `dirty`, det and obs may hold anything before
+    the call (`core` does not take it).
 
     Returns:
         int: The block after the last one used.
@@ -4458,8 +4627,11 @@ def _draw_blocks(arrays: tuple, stream: _BlockStream, first: int, det, obs, axes
         if axes is None and n_tasks == 1 and plan is not None and native.dem_walk(
                 plan, 0, n_chunks, det, obs, _SAMPLE_CHUNK, states, bin_ptr, bin_pmax, bin_log_keep, always_off, pack,
                 d, int(thresh), int(nprime), tab_info, tab_keep, tab_alias, tab_coef, -1 if bits is None else bits,
-                isa):
+                isa, dirty):
             return first + n_chunks
+    if dirty:
+        det.fill(0)
+        obs.fill(0)
     bounds = [n_chunks * i // n_tasks for i in range(n_tasks + 1)]
     if native is None and axes is None and bits is None and len(tab_info):
         nd = det.shape[1]
@@ -5803,6 +5975,34 @@ def _unpack_line_batches(batches, mechs, pls):
     return lines
 
 
+def _line_store(held: ModelStore, pls: np.ndarray, d: int) -> ModelStore | None:
+    """
+    The mechanisms of `DetectorErrorModel.to_lines` for a model that holds a ModelStore, as a store.
+
+    pls[i] is the line probability of mechanism i, in [0, 1]. None where `_expanded_lines` gives none
+    and without the extension.
+    """
+    native = _backend._native()
+    expanded = None if native is None else _expanded_lines(held, d)
+    if expanded is None:
+        return None
+    line_mech, lptr, ltgt, lval = expanded
+    group = _line_groups(lptr, ltgt, lval)
+    probability, first = native.merge_line_groups(np.ascontiguousarray(group, dtype=np.int64),
+                                                              pls[line_mech])
+    sizes = lptr[first + 1] - lptr[first]
+    offset = np.zeros(len(first) + 1, dtype=np.int64)
+    np.cumsum(sizes, out=offset[1:])
+    take = _segments(lptr[first], sizes)
+    pick_first = np.zeros(len(first) + 1, dtype=np.int64)
+    np.cumsum(np.bincount(group, minlength=len(first)), out=pick_first[1:])
+    pick = line_mech[np.argsort(group, kind="stable")]
+    # Lines of the same mechanisms share a source where `_unpack_line_batches` makes them.
+    share = _LINE_BATCH if len(group) > _LINE_BATCH else 0
+    return ModelStore(probability, np.arange(len(first) + 1, dtype=np.int64), offset, ltgt[take], lval[take],
+                      held.sources.picked(pick_first, pick, share))
+
+
 def _lines_from_arrays(mechs: list, pls: list, d: int):
     """
     The mechanisms of `DetectorErrorModel.to_lines`, expanded and merged in numba.
@@ -5984,6 +6184,25 @@ def _subgroup_line_probabilities(mechanisms, d: int, max_lines_per_mechanism: in
         return probs            # line_probability(pi, d, 1) is pi
     return [p if k == 1 else (1.0 if p == 1.0 else 0.0 if p == 0.0 else _line_probability(p, d, k))
             for p, k in zip(probs, ranks)]
+
+
+def _store_line_probabilities(held: ModelStore, d: int, max_lines_per_mechanism: int) -> np.ndarray | None:
+    """`_subgroup_line_probabilities` of a ModelStore as an array, each distinct probability and rank worked out once."""
+    probs, ranks = held.probability, np.diff(held.first)
+    if not len(probs):
+        return probs
+    if not (probs.min() >= 0.0 and probs.max() <= 1.0):     # also a NaN
+        return None
+    if (d ** int(ranks.max()) - 1) // (d - 1) > max_lines_per_mechanism:
+        return None
+    out = probs.copy()
+    for k in np.unique(ranks).tolist():
+        if k == 1:
+            continue                # line_probability(pi, d, 1) is pi
+        at = np.flatnonzero(ranks == k)
+        distinct, inverse = np.unique(probs[at], return_inverse=True)
+        out[at] = np.array([p if p in (0.0, 1.0) else _line_probability(p, d, k) for p in distinct.tolist()])[inverse]
+    return out
 
 
 def _line_capacity(gen_ptr, ent_ptr, d: int) -> tuple:
@@ -6479,9 +6698,10 @@ class _Compiled:
                                      self.pi[i], responses[start[i]:start[i + 1]], self.source(i), self.tables[i]))
         return out
 
-    def mechanisms(self, merge: bool) -> list:
+    def mechanisms(self, merge: bool, store: bool = False) -> list | ModelStore:
         """
-        The mechanisms of `DetectorErrorModel.from_circuit`.
+        The mechanisms of `DetectorErrorModel.from_circuit`, with `store` as a ModelStore where
+        sdim._native can make one.
 
         Every noise gate with prob > 0 and a visible unit fault gives one mechanism whose
         generators are its non-empty responses. A subgroup of the split of a gate with class
@@ -6509,9 +6729,9 @@ class _Compiled:
                 # The mechanisms below, made in one pass over the arrays.
                 out = native.dem_mechanisms(ErrorMechanism, _CLASS_NAME_LIST, d, merge,
                                             self.codes, self.channels, self.ir_index, self.q0, self.q1,
-                                            self.prob, pi, start, self.ptr, self.tgt, self.val)
+                                            self.prob, pi, start, self.ptr, self.tgt, self.val, store)
                 if out is not None:
-                    return out
+                    return ModelStore.built(*out) if store else out
         if has_table is None:
             has_table = _CODE_TABLE[np.array(self.codes, dtype=np.int64)]
         nonempty = np.diff(self.ptr) > 0
@@ -6889,7 +7109,7 @@ def _store_compiled(operations, circuit: Circuit, n_qudits: int, d: int, merge: 
     if merge is not None:
         out = native.dem_from_blocks(operations.flat(), n_qudits, circuit.dimension, d, _store_resolver(d), _N1,
                                      *den, _PROBE_COUNT, _PROBE_QUDIT_FLAT, _PROBE_KIND_FLAT, _CODE_TWO_QUDIT_INT,
-                                     _class_rows(d), ErrorMechanism, _CLASS_NAME_LIST, merge,
+                                     _class_rows(d), _CLASS_NAME_LIST, merge,
                                      _program_module._NON_CLIFFORD_SCAN)
     else:
         arrays = operations.block_arrays()
@@ -10314,6 +10534,8 @@ def _flat_generators(mechs: list) -> tuple | None:
     lists of the model, a few passes over its entries in all, or in one pass in sdim._native when
     the generators are lists of plain dicts.
     """
+    if type(mechs) is ModelStore:
+        return mechs.flat()
     if type(mechs) is list:
         from ._backend import _native
         native = _native()
@@ -10667,7 +10889,7 @@ def _generator_line_arrays(mechs: list, d: int, nd: int, n_targets: int):
     mechanism above `_DENSE_MECHANISM_LIMIT`. In those cases `_generator_lines` gives the result,
     or the error, that it always gave. q must be prime.
     """
-    if d > _MAX_SAMPLE_DIMENSION or _any_table(mechs):
+    if d > _MAX_SAMPLE_DIMENSION or (type(mechs) is not ModelStore and _any_table(mechs)):
         return None
     flat = _flat_generators(mechs)
     if flat is None:

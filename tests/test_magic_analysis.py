@@ -349,6 +349,19 @@ def test_dimension_refusals():
         magic.analyze("H 0")
 
 
+@pytest.mark.parametrize("compile_it", (magic.analyze, magic.model, magic.compile_sampler, magic.to_dem))
+def test_the_type_is_checked_before_anything_is_read(compile_it):
+    class NotACircuit:
+        @property
+        def dimension(self):
+            raise RuntimeError("read")
+
+        num_qudits = operations = dimension
+
+    with pytest.raises(TypeError, match="NotACircuit|Circuit"):
+        compile_it(NotACircuit())
+
+
 @pytest.mark.parametrize("d,tail", [(5, ["T", "T"]), (3, ["T", "T"]), (7, ["T"]), (2147483629, ["T_INV"])])
 def test_noncommuting_gates_are_named(d, tail):
     """
