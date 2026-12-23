@@ -73,5 +73,7 @@ void bind_decode_tables(nanobind::module_& m);    // decode_tables.cpp
 void bind_phase_space(nanobind::module_& m);     // phase_space.cpp
 void bind_frame_forward(nanobind::module_& m);   // frame_forward.cpp
 void bind_periods(nanobind::module_& m);  // periods.cpp
+void bind_frame_small(nanobind::module_& m);     // frame_small.cpp
+void bind_kept_rows(nanobind::module_& m);       // kept_rows.cpp
 
 }  // namespace sdim_native

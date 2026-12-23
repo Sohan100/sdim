@@ -943,6 +943,7 @@ def _switched_on(name: str) -> bool:
 
 _ENCODED = {name: os.environ.encodekey(name) if hasattr(os.environ, "encodekey") else name
             for name in ("SDIM_FRAME_CHAIN", "SDIM_FRAME_EVENTS")}
+_CHAIN_NAME, _EVENTS_NAME = _ENCODED.values()
 
 
 def _chain():
@@ -959,14 +960,25 @@ _FEW_SHOTS = 512
 
 
 def _frame_events_on() -> bool:
-    return _switched_on("SDIM_FRAME_EVENTS")
+    # _switched_on("SDIM_FRAME_EVENTS") without its call. Every Program asks.
+    try:
+        return os.environ._data.get(_EVENTS_NAME) in ("1", b"1")
+    except AttributeError:
+        return _switched_on("SDIM_FRAME_EVENTS")
 
 
 def _frame_forward():
     """sdim._frame_forward when the frame samplers draw noise events (SDIM_FRAME_EVENTS=1), else None."""
-    if not _frame_events_on() or _chain() is not None:
+    if not _frame_events_on():
         return None
-    return _sdim_module("_frame_forward")
+    try:
+        # What _chain() looks at first.
+        chain = "sdim.frame_chain" in sys.modules or os.environ._data.get(_CHAIN_NAME) in ("1", b"1")
+    except AttributeError:
+        chain = True
+    if chain and _chain() is not None:
+        return None
+    return _SDIM_MODULES.get("_frame_forward") or _sdim_module("_frame_forward")
 
 
 def _frame_block_size(n_qudits: int, z_used: bool) -> int:
@@ -4558,7 +4570,15 @@ class _FrameCache:
             if same is None:
                 return False
             for (fields, count), held in zip(self.fields, self.store_params):
-                if held is not None and not same(fields.params_list(count), count, held):
+                if held is None:
+                    continue
+                # `same` only reads the first `count` items, so the list that params_list copies them from will do.
+                kept = fields._cache
+                if kept is None or kept[1] is None or kept[0] < count or fields.folded or fields.odd:
+                    params = fields.params_list(count)
+                else:
+                    params = kept[1][3]
+                if not same(params, count, held):
                     return False
         return True
 
@@ -4975,6 +4995,17 @@ class Program:
         # Before the tableau is allocated: a circuit with T can never run here (see sdim.magic).
         with _circuit_lock(circuit):
             _refuse_non_clifford_gates([circuit], _PROGRAM_REFUSAL)
+        if tableau is None and type(self) is Program:
+            n, d = circuit.num_qudits, circuit.dimension
+            if type(n) is int and type(d) is int and 0 <= n < _PENDING_MAX_QUDITS and (d == 2 or isprime(d)):
+                # The fields that the steps below set, at once. Nobody else has the object yet.
+                pending = PendingIdentity(n, d)
+                self.__dict__ = {
+                    "_pending_reference": None, "_frame_cache": None, "_frame_signature": None, "_dem_cache": None,
+                    "_stabilizer_tableau": pending, "circuits": [circuit], "_reference_records": None,
+                    "_measurement_results": [], "initial_tableau": pending, "_tableau_noise_enabled": True,
+                    "_pauli_samplers": None}
+                return
         # The frame samplers' cache and the reference shot it has not run yet (see _FrameCache).
         self._pending_reference = None
         self._frame_cache = None
@@ -4988,19 +5019,6 @@ class Program:
                 if type(n) is int and type(d) is int and 0 <= n < _PENDING_MAX_QUDITS:
                     # ExtendedTableau(n, d) and its copy, made when one of them is first read.
                     pending = PendingIdentity(n, d)
-                    if type(self) is Program:
-                        # Before publication there is no pending shot or reader. Initialize
-                        # in the setters' order without taking the same lock three more times.
-                        state = self.__dict__
-                        state.pop("_lazy_tableau", None)
-                        state["_stabilizer_tableau"] = pending
-                        self.circuits = [circuit]
-                        state["_reference_records"] = None
-                        state["_measurement_results"] = []
-                        state["initial_tableau"] = pending
-                        self._tableau_noise_enabled = True
-                        self._pauli_samplers = None
-                        return
                     self.stabilizer_tableau = pending
                 else:
                     self.stabilizer_tableau = ExtendedTableau(n, d)
@@ -5516,12 +5534,13 @@ class Program:
                 is not deterministic without noise).
             IndexError: If a gate acts on a qudit outside the program.
         """
-        with self._lock, _circuit_locks(self.circuits):
-            if (type(shots) is int and 0 < shots <= _FEW_SHOTS and chunk_size is None and method == "frame"
-                    and reference == "tableau" and (forward := _frame_forward()) is not None):
+        if (type(shots) is int and 0 < shots <= _FEW_SHOTS and chunk_size is None and method == "frame"
+                and reference == "tableau" and (forward := _frame_forward()) is not None):
+            with self._lock:
                 rows = forward.few_detectors(self, shots, dtype, bool(bit_packed))
-                if rows is not None:
-                    return rows
+            if rows is not None:
+                return rows
+        with self._lock, _circuit_locks(self.circuits):
             sampler = self._detector_sampler(shots, chunk_size, dtype, bool(bit_packed), method, reference)
             return sampler.take(sampler.shots)
 
@@ -5944,7 +5963,8 @@ class Program:
         """The _ArraySampler of sample_detectors and iter_detectors with `method` (see _DETECTOR_METHODS)."""
         if not (isinstance(method, str) and method in _DETECTOR_METHODS):
             raise ValueError(f'method must be "frame" or "dem", not {method!r}.')
-        _check_reference(reference, method)
+        if type(reference) is not str or reference != "tableau":
+            _check_reference(reference, method)
         if method == "dem":
             return self._dem_array_sampler(shots, chunk_size, dtype, bit_packed)
         return self._array_sampler(shots, chunk_size, dtype, detectors=True, bit_packed=bit_packed,
@@ -6053,7 +6073,8 @@ class Program:
 
     def _array_sampler(self, shots, chunk_size, dtype, detectors: bool, bit_packed: bool = False,
                        reference: str = "tableau") -> _ArraySampler:
-        _check_reference(reference, "frame")
+        if type(reference) is not str or reference != "tableau":
+            _check_reference(reference, "frame")
         # The checks, the reference shot and the IR all read the circuits' fields: once is enough.
         with _backend.shared_instruction_fields():
             shots = operator.index(shots)

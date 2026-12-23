@@ -1014,7 +1014,7 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
   frame goes forwards through the gates and draws noise events, so nothing has to be known about the
   detectors before the first shot. From 256 shots on (64 at q > 2) the extension first finds what
   each noise gate reaches, with the same rows. A new circuit of distance 5 gives its first shot in
-  0.04 ms, one of distance 21 in 0.8 ms. The rows have the exact law of the default stream. They depend on
+  0.02 ms, one of distance 21 in 0.8 ms. One more shot of that program takes 0.007 ms. The rows have the exact law of the default stream. They depend on
   the circuit, q and the seed only, not on earlier calls, the chunk size or the number of threads.
   With the option on, the reference shot runs only when `measurement_results` or
   `stabilizer_tableau` is read. `docs/frame-events.md` has the rules. Native and numba kernels give
@@ -1094,6 +1094,17 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
 - With the C++ extension, a build made by MSVC, which has no 128-bit integer, takes the same native routes as other builds and draws the same bytes: the one-call shot and law above, the coins of `XdemModel.sample` and its one call for a file with axes
 - `XdemModel.sample` of an xdem file with axes takes one native call after the lines that fire are drawn, for up to 256 detectors and observables, 256 axes, 64 gauges and 65,536 lines and an int seed. Lines whose draw repeats a shot are drawn again natively too, with the numbers of `numpy.random.Generator.choice`. On 15 of xtim's 17 example files, 100,000 packed shots on one core take 0.43 to 0.91 times as long as before, and as long as before on `distillation_15_1_3` and `tdag_cycle`. The rows of a seed do not change
 - The numba kernels of the frame samplers load only when a draw needs them.
+- Small calls of a sampler from `DetectorErrorModel.compile_sampler` take less time with the C++ extension. The next row of a
+  distance-5 surface code takes 2.5 us instead of 5.1, and 64 rows take 13 us instead of 17. The sampler keeps two blocks of
+  256 shots and copies rows out of them, so a call allocates only the arrays it returns until it needs a new block. The rows
+  for a seed stay the same.
+- The first `sample(n, bit_packed=True)` of a sampler from `DetectorErrorModel.compile_sampler`, with n up to 32, draws only
+  its own rows with the C++ extension, as unpacked calls do. At distance 5 and 1,000 rounds it takes 0.1 ms instead of 19.
+  The next call sets up the tables for whole blocks. The rows are the same.
+- On a CPU with AVX-512 the samplers of error models draw one to three blocks of 256 shots at q = 2 with the four scalar
+  lanes instead of the eight vector lanes. 256 bit-packed shots of a distance-11 surface code take 0.15 ms instead of 0.39,
+  512 take 0.22 instead of 0.42. The rows are the same.
+- `DetectorErrorModel.from_circuit` finds what each noise gate reaches with less work in the C++ extension. The sweep through the circuit no longer copies the targets of a qudit at every gate. Models are the same. Building the model of a surface or repetition code takes 4 to 19 percent less time: 0.53 ms instead of 0.65 at distance 5, and 79 ms instead of 87 at distance 21.
 - `Circuit` keeps the calls of `add_gate` and `add_gates` in flat arrays and makes the instruction objects when `Circuit.operations` is first read. Nothing changes in use. With the C++ extension a surface code memory circuit of distance 3 with 5,000 rounds builds in 150 ms instead of 346 ms and takes 19 MB instead of 65 MB. Without the extension the build takes as long as before
 - With the compiled part present, the first `simulate`, `sample_measurements` and tableau-method call of a process no longer loads numba: the tableau gates, the frame kernel and its helpers run in C++, with the same values for the same seeds. At q = 3, a small call made before numba is loaded uses the unpacked frame kernel, whose records are those of the packed one.
 - With the compiled part present, the first `fault_count_distribution`, `sample_with_fault_count` and `apply_fired` call of a process no longer loads numba: their kernels run in C++, with the same probabilities and draws.

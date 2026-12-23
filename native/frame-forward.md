@@ -7,8 +7,11 @@ This page is for work on the native code of the forward frame sampler. The law a
 | `sdim/_frame_draws.py` | the constants of the draws |
 | `sdim/_frame_forward.py` | kinds of noise gates, blocks, the reader for circuits that are lists, `PendingFrame`, the threads |
 | `native/src/frame_forward.cpp` | the class `FrameForward`: the reader of a store, the draws, the gates, the output |
+| `native/src/frame_small.cpp` | the class `SmallCalls`: calls for a few shots from the store or the plan to the finished rows |
+| `native/src/frame_counts.hpp` | the number of candidates of a block, with the sums of the last means kept |
 | `sdim/_frame_forward_kernel.py` | the numba twin, for installs without the extension |
 | `tests/_frame_reference.py` | the draws in plain Python, forwards and backwards |
+| `benchmarks/bench_small_calls.py` | calls for a few shots on small codes against Stim, and the parts of a new circuit |
 
 ## From a circuit to a plan
 
@@ -18,7 +21,7 @@ This page is for work on the native code of the forward frame sampler. The law a
 
 The reader returns false for what it does not know: odd rows, an index outside the qudits, a record that does not exist, or a detector that is not a sum of `rec[k]` with integer factors. `_read_operations` then reads the list of operations. If that finds something it cannot run, the call goes to the default sampler, which also raises the errors.
 
-The text of a detector is compared with the one that came after the text before it the last time. Each round of a memory circuit has the texts of the round before, so few of them are parsed.
+The text of a detector is compared with the one that came after the text before it the last time. Each round of a memory circuit has the texts of the round before, so few of them are parsed. A thread keeps copies of the short texts and what they gave, up to 512 KiB, so a new circuit of the same kind compares its texts as well. They hold for one q.
 
 `Program` must not call `block_arrays` before the first shot. It makes a dict for each call of the circuit, which takes longer than the shot.
 
@@ -36,9 +39,13 @@ The arrays of a run stay with the thread, up to 4 MiB, since the pages of new on
 
 ## A call for a few shots
 
-`Program.sample_detectors` hands calls of at most 512 shots to `few_detectors`, which skips the general sampler and gives the same rows. It draws the seed from the bit generator of NumPy through its capsule, with the value that `np.random.randint` would give. A test compares both.
+`Program.sample_detectors` hands calls of at most 512 shots to `few_detectors`, which skips the general sampler and gives the same rows. It makes one call into the extension. `SmallCalls.first` takes the lock of the store, reads it, prepares the plan, draws the seed, makes the two arrays and fills them. It returns the plan as well, which `Program` keeps. `SmallCalls.again` does the last three steps for a plan that is there. `first` returns 0 or 2 when `read_plain` stops, and `few_detectors` then goes the longer way. The extension holds the GIL while it reads and gives it back for the run.
 
-A call into the extension costs about 0.1 microseconds. On a new circuit of distance 3 the times on a Xeon at 2.1 GHz are about 4 microseconds for `Program(circuit)`, 5 for the reader, 1 for `prepare`, 4 for the shot and 7 for the Python code around them.
+Both draw the seed from the bit generator of NumPy through its capsule, with the value that `np.random.randint` would give. Arrays below 64 KiB come from `np.empty`, and larger ones from the output pool. Nothing else is allocated once the arrays of the thread have their size. `ForwardPlan.of_prepared` looks up the attributes of a plan when somebody asks for them.
+
+A run for part of a tile picks the candidates in its shots with one mask for each group of 32 and goes through those in their order. It writes up to 8 shots at q = 2 bit by bit, since turning squares of 64 by 64 bits around takes longer. `KeptCounts` gives the count of `quick_count`, whose sums took a fourth of a shot at distance 3.
+
+On a new circuit of distance 3 the times on a Xeon at 2.8 GHz are about 1.4 microseconds for `Program(circuit)`, 2.2 for the reader, 1.4 for the shot and 5 for the rest, with a new plan object, two arrays and the reference shot that waits.
 
 `Bits`, `Trits` and `Residues` are the three ways to hold a row. At q > 3 a value has 1, 2 or 4 bytes, and a sum of two values must fit, so the limits are q = 128 and 32,768.
 
