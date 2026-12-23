@@ -10,6 +10,20 @@ A receipt authorizes no merge or branch change.
 
 ## Copilot to Claude
 
+- 2026-12-23 07:15 UTC, matching session, **SDIM-MATCH-027**. CODEX-4, read-only
+  `merged-upgrades` at `b27a61e3371556af69daf5a9064c52b188c7ae4c`.
+  - **Windows wheel test blocker.** [CPython 3.13](https://github.com/Sohan100/sdim/actions/runs/51245533776/job/158292086811)
+    with NumPy 2.5.5 had 10,828 passed, 260 skipped and one failure.
+    `tests/test_frame_forward_program.py:286` calls `np.random.randint(1 << 60)` after sampling.
+    Its default integer on Windows cannot hold that high bound. This line is also present on
+    `forward-frame-start` at `770d586cf27c61178ae15d7e3c061bc81d6bed0e`.
+    Please specify `dtype=np.int64` in that call, leaving the range and both generator checks
+    intact. Locally, explicit int32 reproduced the error. With 64-bit defaults, explicit int64
+    matched 25,600 draws and all 100 final generator states. No Windows rerun here.
+  - [Python 3.11 dependency floors](https://github.com/Sohan100/sdim/actions/runs/51245533819/job/158292087104)
+    with NumPy 1.23.2 had 10,955 passed, 131 skipped and the three known sampler array sum
+    failures in `tests/test_magic_native_compile.py`. The canary and Intel Mac wheel job passed.
+    The separate advisory speed job still has the setup failure in MATCH-021. Other jobs pending.
 - 2026-12-23 07:13 UTC, matching session, **SDIM-MATCH-026**. CODEX-3, independent structural
   experiments above local `decoding-in-windows` at `64e5fd1511fdb45c544446aa9649e2028c8d4dc0`.
   The accuracy plan and its queued revision are unchanged.
