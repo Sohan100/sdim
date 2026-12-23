@@ -30,6 +30,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -266,6 +267,11 @@ class Matcher {
         int32_t j;
         int32_t next;
     };
+    struct Cursor {
+        int32_t vertex;
+        std::ptrdiff_t at, remaining;
+    };
+    std::vector<Cursor> cursors_;
     struct Vertex {
         int64_t y;
         int64_t m1;
@@ -399,16 +405,20 @@ class Matcher {
         const int32_t x = ev_[i];
         if (longer_->lists.empty()) longer_->lists.resize(static_cast<std::size_t>(T.n));
         if (longer_->lists[x].level <= v.level) {
-            // Making a list moves the others.
-            const Entry* old = longer_->near.data();
-            const uint64_t* old_label = longer_->labels.data();
-            make_longer(x, v.level + 1);
+            // A longer list can move the storage behind every other cursor.
+            // Save each offset while the original pointers are still valid.
+            cursors_.clear();
             for (int32_t j = 0; j < k_; ++j) {
-                Vertex& w = vertices_[j];
+                const Vertex& w = vertices_[j];
                 if (w.level == 0 || j == i) continue;
-                w.at = longer_->near.data() + (w.at - old);
-                w.end = longer_->near.data() + (w.end - old);
-                if (!T.coboundary) w.label = longer_->labels.data() + (w.label - old_label);
+                cursors_.push_back({j, w.at - longer_->near.data(), w.end - w.at});
+            }
+            make_longer(x, v.level + 1);
+            for (auto [j, at, remaining] : cursors_) {
+                Vertex& w = vertices_[j];
+                w.at = longer_->near.data() + at;
+                w.end = w.at + remaining;
+                if (!T.coboundary) w.label = longer_->labels.data() + at;
             }
         }
         const Longer::List& list = longer_->lists[x];

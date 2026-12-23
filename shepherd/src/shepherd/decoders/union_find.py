@@ -182,7 +182,7 @@ import numpy as np
 from shepherd import gf_q
 from shepherd.decoders import _threads
 from shepherd.decoders._jit import _kernel, sdim_native
-from shepherd.decoder import CompiledDecoder, Decoder, checked_sparse_rows
+from shepherd.decoder import CompiledDecoder, Decoder, _aligned_contiguous, _reduce_uint64, checked_sparse_rows
 from shepherd.decoders.edges import check_edges, edge_model, has_tables, native_input
 from shepherd.decoders.edges import edge_sources
 
@@ -1625,7 +1625,7 @@ class CompiledUnionFind(CompiledDecoder):
         if fired is not None:
             det = np.asarray(detections)
             if det.dtype.kind in "biu" and det.dtype.isnative and det.shape[1:] == (self.num_detectors,):
-                return fired(np.ascontiguousarray(det), self.dimension)
+                return fired(_aligned_contiguous(_reduce_uint64(det, self.dimension)), self.dimension)
         return _dense_to_sparse(self._as_detections(detections), self.dimension)
 
     def decode_shots_reference(self, detections: np.ndarray) -> np.ndarray:
@@ -1657,7 +1657,7 @@ class CompiledUnionFind(CompiledDecoder):
 
     def _as_detections(self, detections: np.ndarray) -> np.ndarray:
         """The batch as a C-contiguous int64 array, after the shape check of `decode_shots`."""
-        det = np.ascontiguousarray(detections, dtype=np.int64)
+        det = _aligned_contiguous(_reduce_uint64(detections, self.dimension), dtype=np.int64)
         if det.ndim != 2 or det.shape[1] != self.num_detectors:
             raise ValueError(f"detections has shape {det.shape}, expected "
                              f"(shots, {self.num_detectors})")
@@ -1670,7 +1670,7 @@ class CompiledUnionFind(CompiledDecoder):
         reproduces the syndrome exactly.
         """
         q = self.dimension
-        s = np.asarray(syndrome, dtype=np.int64) % q
+        s = np.asarray(_reduce_uint64(syndrome, q), dtype=np.int64) % q
         det_edges, edge_dets = self._det_edges, self.edge_dets
 
         parent: dict[int, int] = {}
