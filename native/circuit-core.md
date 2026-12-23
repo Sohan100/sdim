@@ -95,6 +95,7 @@ The default sampler draws other numbers than the forward one. A default call kee
 - Parameters that are Python objects stay in Python, in a list that `HeldCircuit` of `sdim/_circuit_core.py` keeps next to the object. A kind names the slot of its `params` there. A `pauli_probs` table, a `prob_dist` and a text that isn't a sum need one. So does a call whose `params` aren't the ones that its numbers stand for, such as `prob=0` as an int, another order of the keys, or `rec[-1]+rec[-2]` without spaces. The engines still read the numbers of such a call.
 - A pickle keeps the format of today, which is the list of operations. `circuit_of` writes it and `held_of` reads a circuit with a list. The bytes are those of today, with two exceptions. A text that several calls got as the same Python object is written out again for each of them. The `qudits` tuple of a CCZ or OUTPUT_QUBITS in a REPEAT is one object for all rounds from `from_stim`, and one for each round here.
 - Circuits that `copy`, `+` and `*` make share their instructions, as today. The rows of a circuit go into a part that all of them hold, and a part makes its instructions once. After that `exposed()` is true for each circuit with this part, and its list counts.
+- The engines read the rows and the params that they get, and can't see that somebody has changed an instruction or its params in place. So whoever calls them has to ask `exposed()` first, each time, and take the list of instructions if it is true. This holds for every entry: `noiseless_shot`, `noisy_records` and `noisy_shot`, `counted_records` and `counted_shot`, and `frame_shots`, also when the object has kept a plan or a table. The dicts in `HeldCircuit.objects` belong to the object, and nobody may hand them out in another way.
 - The object can't hold a negative qudit index, a gate that isn't in the usual table, and numbers beyond int32. Such a circuit stays in the store.
 - The gate table of the user, the checks of `add_gate` and all messages stay in Python. The C++ call takes what it knows and leaves the rest.
 - Without the extension the Python store stays, with the same results.
@@ -162,7 +163,18 @@ The kernel leaves out rounds that repeat (native/pauli-tiles.md), and takes them
 | 5 | before | 57 | 517 | 1,005 | 6,942 | 17,374 | |
 | 5 | now | 57 | 319 | 659 | 2,276 | 2,972 | 16,839 |
 
-Without a number the columns have d rounds. A round with a random outcome is never left out. At odd q a stretch needs 6 rounds. An `M_X` and a RESET of the same ancilla make one in every round, `H_INV` and `M` don't.
+Without a number the columns have d rounds. A round with a random outcome that anything else depends on is never left out. At odd q a stretch needs 6 rounds. 
+
+A RESET of a qudit in a state of its own has a random outcome that only its record shows, as after an `M_X` of the same ancilla. The run then goes on as after a 0, and draws the value for the record all the same. In rounds that it leaves out it draws the values of these records anew, in their order, so the rows are those of a run through every round. With `M_X` instead of `H_INV` and `M` for the X checks, in µs:
+
+| q | | d = 5 | 9 | 11 | 21 | 21, 60 rounds | 21, 1,000 rounds |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 2 | with a random outcome in each round | 52 | 437 | 1,010 | 9,553 | 24,543 | |
+| 2 | now | 53 | 240 | 430 | 2,955 | 3,859 | 15,740 |
+| 3 | with a random outcome in each round | 83 | 587 | 1,195 | 9,618 | 25,459 | |
+| 3 | now | 82 | 295 | 490 | 2,015 | 2,588 | 15,316 |
+| 5 | with a random outcome in each round | 68 | 669 | 1,524 | 11,155 | 29,848 | |
+| 5 | now | 67 | 456 | 768 | 2,526 | 3,190 | 16,268 |
 
 ## Order of work
 

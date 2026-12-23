@@ -704,6 +704,7 @@ public:
         failed_ = from.failed_;
         keeps_all_ = from.keeps_all_;
         records_before_ = from.records_before_;
+        coins_ = std::move(from.coins_);
         if constexpr (!Row::kQubits) saved_ = std::move(from.saved_);
     }
 
@@ -800,6 +801,7 @@ public:
                         hadamard(z, x);
                         break;
                     case 16:
+                        if (c_.draws && c_.repeated && reset_alone(z, x)) break;
                         measure(z, x, c_.resets, false);
                         shift(slot_[x], q_ - 1);
                         break;
@@ -1016,6 +1018,7 @@ private:
         if (in_hidden_ != 0) {
             failed_ = kFailures;        // the forms are not empty
         } else if (saved_.there) {
+            if (pending_) flush();      // the outcomes of reset_alone()
             const I64 shift = round_ - saved_.place;
             const std::size_t records =
                 (out_.constant.size() - saved_.records) / static_cast<std::size_t>(shift / s.period);
@@ -1029,7 +1032,9 @@ private:
                 out_.left_out += c_.repeated->start(next) - c_.repeated->start(row);
                 row = next;
             } else if (shift >= kMostRounds * s.period) {
-                failed_ = kFailures;
+                // With coins the first round can still differ from the later ones, so there is a second attempt from here.
+                if (++failed_ < kFailures && !coins_.empty() && round_ + 2 * s.period <= s.end) save();
+                else failed_ = kFailures;
             }
         } else if (round_ + 2 * s.period > s.end) {
             failed_ = kFailures;        // no round would be left out
@@ -1091,16 +1096,18 @@ private:
         return made;
     }
 
-    // Whether the last round gave the records of the one before.  If not, the state is hardly back.
+    // Whether the last round gave the records of the one before, but for coins.  If not, the state is hardly back.
     bool same_records(std::size_t records) const {
         const std::size_t size = out_.constant.size();
-        return size >= 2 * records
-               && std::equal(out_.constant.end() - static_cast<std::ptrdiff_t>(records), out_.constant.end(),
-                             out_.constant.end() - static_cast<std::ptrdiff_t>(2 * records));
+        if (size < 2 * records) return false;
+        const auto coin = [&](std::size_t k) { return std::binary_search(coins_.begin(), coins_.end(), static_cast<I64>(k)); };
+        for (std::size_t k = size - records; k < size; ++k)
+            if (out_.constant[k] != out_.constant[k - records] && !(coin(k) && coin(k - records))) return false;
+        return true;
     }
 
     // Whether everything that a later operation can read is as it was: the state, and the records that a FEEDBACK of
-    // the stretch may look back at.  No outcome waits, since none was random.
+    // the stretch may look back at.  No outcome may wait.
     bool is_saved(I64 lookback) const {
         if constexpr (Row::kQubits) {
             if (!same_columns()) return false;
@@ -1167,15 +1174,20 @@ private:
         return true;
     }
 
-    // Gives the records since save() again, `times` times.
+    // Gives the records since save() again, `times` times, with new values for the coins.
     void repeat_records(I64 times) {
         const std::size_t records = out_.constant.size() - saved_.records, measured = measured_.size() - saved_.measured;
         out_.constant.reserve(out_.constant.size() + records * static_cast<std::size_t>(times));
         measured_.reserve(measured_.size() + measured * static_cast<std::size_t>(times));
+        const auto coins = std::lower_bound(coins_.begin(), coins_.end(), static_cast<I64>(saved_.records));
         for (I64 t = 0; t < times; ++t) {
             for (std::size_t k = 0; k < records; ++k) out_.constant.push_back(out_.constant[out_.constant.size() - records]);
             for (std::size_t k = 0; k < measured; ++k)
                 measured_.push_back(measured_[measured_.size() - measured] + static_cast<I64>(records));
+            for (auto coin = coins; coin != coins_.end(); ++coin) {
+                const I64 at = *coin + (t + 1) * static_cast<I64>(records);
+                out_.constant[static_cast<std::size_t>(at)] = value_of(at);
+            }
         }
     }
 
@@ -1471,8 +1483,10 @@ private:
 
     U32 draw() {
         ++drawn_;
-        return c_.source ? c_.source->outcome(static_cast<I64>(out_.constant.size())) : c_.draws->next();
+        return value_of(static_cast<I64>(out_.constant.size()));
     }
+    // The next value, for a record.
+    U32 value_of(I64 record) { return c_.source ? c_.source->outcome(record) : c_.draws->next(); }
 
     // The entry of a column whose row the fewest columns have, as far as weight_ knows, among a few entries.  Every
     // column with that row changes.  In a chain of parity checks the first entry has the row of all checks before.
@@ -1541,6 +1555,39 @@ private:
         record(-1, numbered);
     }
 
+    // Whether the qudit of the columns d of Z_a and e of X_a is in a state of its own, by their alphas, which are multiples of each
+    // other then.  Only looks at columns with a few entries, such as those after an M_X.  false says nothing.
+    bool alone(U32 d, U32 e) const {
+        I64 at[kFew], with[kFew];
+        const int size = columns_.few(alpha(d), at), other = columns_.few(alpha(e), with);
+        if (other == 0) return true;
+        if (size != other || size > kFew || !std::equal(at, at + size, with)) return false;
+        if constexpr (!Row::kQubits) {
+            const U32 c = mul_mod(columns_.get(alpha(e), at[0]), inverse_mod(columns_.get(alpha(d), at[0]), q_), q_);
+            for (int k = 1; k < size; ++k)
+                if (columns_.get(alpha(e), at[k]) != mul_mod(c, columns_.get(alpha(d), at[k]), q_)) return false;
+        }
+        return true;
+    }
+
+    // A RESET with a random outcome that nothing but its record depends on.  The state goes on as after a 0, so it can
+    // come back after a round.  Its value is drawn all the same, in the order of the records.
+    bool reset_alone(U32 z, U32 x) {
+        const U32 d = slot_[z], e = slot_[x];
+        touch(d);
+        const I64 p = columns_.first(alpha(d));
+        if (p < 0) return false;
+        touch(e);
+        if (!alone(d, e)) return false;
+        collapse(d, e, pivot(alpha(d), p), -1, 0, false);
+        if (!c_.resets) return true;
+        const I64 at = static_cast<I64>(out_.constant.size());
+        coins_.push_back(at);
+        outcome_is(-1, value_of(at));
+        record(-1, false);
+        return true;
+    }
+
     // The hidden symbol h, which the outcome has c times, becomes h + (s - outcome) / c everywhere, with v for s if s < 0.
     void replace_hidden(I64 h, U32 c, I64 s, U32 value) {
         --in_hidden_;
@@ -1607,6 +1654,7 @@ private:
     static constexpr I64 kMostRounds = 2;           // after which the state has to be back
     static constexpr I64 kManyRounds = 20;
     SavedState saved_;
+    std::vector<I64> coins_;        // the records of reset_alone(), but for those of rounds that were left out
     I64 records_before_ = -1;       // the records before the last round, -1 for a round that was not seen
     std::size_t stretch_ = 0;       // of c_.repeated, the one that runs or comes next
     I64 round_ = 0, round_row_ = -1;                // where its next round ends, a place and a row

@@ -282,3 +282,52 @@ def test_rounds_that_are_left_out(q):
         core = core_of_text(text, q)
         assert core is not None
         compare(from_stim(text, q), core, (k,))
+
+
+def coins_text(rng):
+    """Loops with a RESET whose random outcome only its record shows, next to others whose outcome changes other qudits."""
+    n = rng.randint(3, 7)
+    lines = []
+
+    def some(most, among):
+        for _ in range(rng.randint(0, most)):
+            a, b = rng.sample(among, 2)
+            lines.append(rng.choice((f"{rng.choice(['H', 'S', 'X', 'Z'])} {a}", f"{rng.choice(['CX', 'CZ', 'SWAP'])} {a} {b}")))
+
+    some(4 * n, range(n))
+    if rng.random() < 0.7:
+        lines.append("M " + " ".join(map(str, rng.sample(range(n), rng.randint(1, n)))))
+    for _ in range(rng.randint(1, 2)):
+        a, *others = rng.sample(range(n), n)
+        lines.append(f"REPEAT {rng.choice((5, 7, 8, 21, 30))} {{")
+        lines.append(rng.choice((f"H {a}", "TICK", f"S {a}")))
+        for b in rng.sample(others, rng.randint(0, 2)):
+            lines.append(rng.choice((f"CX {a} {b}", f"CX {b} {a}", f"CZ {a} {b}")))
+        if rng.random() < 0.3:
+            some(2, others)
+        for _ in range(rng.randint(0, 2)):
+            b, c = rng.sample(range(n), 2)
+            lines.append(rng.choice((f"X_ERROR(0.05) {b}", f"Z_ERROR(0.05) {b}", f"DEPOLARIZE2(0.05) {b} {c}")))
+        lines += rng.choice(([f"MX {a}", f"R {a}"], [f"MX {a}", f"S {a}", f"R {a}"], [f"R {a}"], [f"H {a}", f"R {a}"], [f"MX {a}", f"MR {a}"]))
+        if rng.random() < 0.4:
+            lines.append(f"M {rng.choice(others)}")
+        lines.append("}")
+        some(2, range(n))
+    lines.append(f"{rng.choice(['M', 'MX'])} " + " ".join(map(str, range(n))))
+    return "\n".join(lines) + "\n"
+
+
+@pytest.mark.parametrize("q", PRIMES)
+def test_rounds_with_coins_are_left_out(q):
+    for k in range(200):
+        text = coins_text(random.Random(1000 * q + k))
+        compare(from_stim(text, q), core_of_text(text, q), (k,))
+
+
+@pytest.mark.parametrize("q, text", [
+    (3, "X 0\nSWAP 0 3\nREPEAT 30 {\nCX 3 0\nCX 0 1\nH 0\nR 0\n}\nM 0 1 2 3 4 5 6\n"),
+    (5, "X 1\nREPEAT 30 {\nCX 1 2\nCX 2 0\nH 2\nR 2\n}\nM 0 1 2\n"),
+])
+def test_a_coin_waits_when_the_rounds_are_compared(q, text):
+    """A qudit counts up from round to round. The columns are only those of the state once the last coin has gone into them."""
+    compare(from_stim(text, q), core_of_text(text, q), range(5))
