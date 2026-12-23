@@ -6,7 +6,8 @@ that the caller can keep the body once.  A row is one add_gate call of the circu
 native/circuit-store.md), or one instruction where the circuit holds a list.  Two rows are equal
 when they have the same gate, qudits, targets and parameters, with measurement records read as
 lookbacks from the row: rec[7] after 8 records equals rec[15] after 16.  A parameter "coords" (a
-sequence of numbers) may move by one vector per round, the same vector for every row of the loop.
+sequence of numbers) of a detector may move by one vector per round, the same vector for every
+detector of the loop.
 
 The search has two steps.  The first is a filter on one 64-bit number per row (gate, operand count,
 first qudit, first target).  A loop that leaves out at least `need` rows (need = max(min_saved,
@@ -44,7 +45,9 @@ class Period(NamedTuple):
             body that holds the loop for a loop in `body`.
         length (int): Rows of the body.
         count (int): Rounds, at least 2.
-        shift (tuple): What each round adds to the "coords" of the one before, () without coords.
+        shift (tuple): What each round adds to the "coords" of the one before, () without coords.  Only
+            the coords of detectors move: those of round k are those of round 0 plus k times the shift,
+            computed in one step.
         body (tuple): The loops found inside the body, as Periods counted from the body's start.
     """
     start: int
@@ -91,6 +94,21 @@ def _value_key(value, arrays: dict):
     if isinstance(value, np.generic):
         return kind, value.tobytes()
     return "object", id(value)
+
+
+def _exact_coords(value) -> tuple | None:
+    """The coords as floats, None unless they are numbers that floats hold exactly."""
+    if not isinstance(value, (tuple, list, np.ndarray)):
+        return None
+    out = []
+    for v in value:
+        if isinstance(v, (int, np.integer)):
+            if not -2 ** 53 <= v <= 2 ** 53:
+                return None
+        elif not (isinstance(v, (float, np.floating)) and np.asarray(v).itemsize <= 8):
+            return None
+        out.append(float(v))
+    return tuple(out)
 
 
 def _first_rows(slots, rows, known):
@@ -150,17 +168,19 @@ class _Rows:
             items = []
             for name, value in params.items():
                 if name == "coords" and gate == _DETECTOR:
-                    try:
-                        self._coords[row] = tuple(float(v) for v in value)
-                    except (TypeError, ValueError):
+                    coords = _exact_coords(value)
+                    if coords is None:
                         return -1 - row
+                    self._coords[row] = coords
                     items.append((name, len(self._coords[row])))
                 elif name == "expr" and gate in (_DETECTOR, _OBSERVABLE):
                     found = self._expression(str(value), int(self.records_before()[row]))
                     if found is None:
                         return -1 - row
                     items.append((name, found))
-                elif name == "rec" and type(value) is int:
+                elif name == "rec" and gate in (_FEEDBACK, _DECISION):
+                    if type(value) is not int:
+                        return -1 - row
                     records = int(self.records_before()[row])
                     lookback = value - records if value >= 0 else value
                     if not -records <= lookback < 0:
@@ -189,7 +209,7 @@ class _Rows:
             k = int(digits)
             if not -records <= k < records:
                 return None
-            lookbacks.append(k if digits[0] == "-" else k - records)
+            lookbacks.append(k if k < 0 else k - records)     # rec[-0] is record 0
         else:
             return tuple(lookbacks)
         template = _record_template(source)

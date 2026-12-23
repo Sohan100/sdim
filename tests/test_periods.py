@@ -556,3 +556,32 @@ def test_indices_beyond_int64(index):
         circuit.add_gate("H", index)
         circuit.add_gate("H", 1)
     assert find_periods(circuit) == ()
+
+
+@pytest.mark.parametrize("expr", ["rec[-0]", "2*rec[-0]"])
+def test_minus_zero_is_record_zero(expr):
+    calls = [("RESET", (0,), {}), ("N1", (0,), {"prob": 0.1, "noise_channel": "f"}), ("M", (0,), {}),
+             ("DETECTOR", (), {"expr": expr})] * 6
+    assert find_periods(circuit_of(calls, 1, 3)) == ()
+
+
+@pytest.mark.parametrize("name", ["FEEDBACK", "DECISION"])
+@pytest.mark.parametrize("rec", [np.int64(0), True, "rec[0]"])
+def test_records_that_are_not_ints_match_nothing(name, rec):
+    """Set by hand in a list of instructions; add_gate does not make them."""
+    call = (name, (1,), {"rec": -1, "pauli": "X"}) if name == "FEEDBACK" else (name, (), {"index": 0, "rec": -1})
+    circuit = circuit_of([("M", (0,), {}), call] * 20, 2)
+    assert find_periods(circuit) != ()
+    for op in circuit.operations:
+        if op.gate_id in (_periods._FEEDBACK, _periods._DECISION):
+            op.params["rec"] = rec
+    assert find_periods(circuit) == ()
+
+
+@pytest.mark.parametrize("coords", [(2 ** 53, 2 ** 53 + 1), ((1, 2), "12"), (("1",), ("2",)),
+                                    (np.longdouble(1), np.longdouble(2))])
+def test_coords_that_floats_do_not_hold(coords):
+    calls = []
+    for k in range(20):
+        calls += [("H", (0,), {}), ("M", (0,), {}), ("DETECTOR", (), {"expr": "rec[-1]", "coords": coords[k % 2]})]
+    assert find_periods(circuit_of(calls, 1)) == ()
