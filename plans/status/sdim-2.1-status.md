@@ -1,6 +1,6 @@
 # SDIM 2.1 public status
 
-Snapshot of 2026-12-23, 03:43 UTC, written by the planner. Measurements are in
+Snapshot of 2026-12-23, 03:59 UTC, written by the planner. Measurements are in
 `next-progress.md` next to this file. Rows marked local belong to commits that aren't pushed yet. Nothing here
 authorizes a merge, and no speed is promised.
 
@@ -25,7 +25,7 @@ Comparisons for equal output stay against 2.0.0.
 | `poisson-sampler-qudits` | `1c7d193b02e708c6ae8d408a23c8003433e38668` | Event sampler, q > 2, off by default | no | Review, test tree, CI |
 | `stim-text-reader-writer` | `257967ef9a71c4a17ee27a3f39a42953e524a59b` | Native text readers and writers | yes | All suites passed, also in the test tree. The review found one wrong acceptance and one slow case, both are being fixed. CI |
 | `native-128-bit-on-windows` | `6577b6ecdf4d162923e9dbdb06c6d1340202f91c` | Native xdem files on Windows | no | Windows CI fails on the same test |
-| `benchmark-grid` | `309ad6fca4f2c5358b4bc1018d5d1910de5e3e9b` | Benchmark grid | yes | Full run |
+| `benchmark-grid` | `9ad9dcda2ac8bdd8692ce74cb6ababd5df7cd151` | Benchmark grid | yes | Full run |
 
 A local test tree starts from 750c0bfe and takes these branches one by one. It isn't pushed. It holds `2906202c`,
 `4c373608`, `1c7d193b`, `bdfe4c9d` and `257967ef`, and the full suites, the stored results and the comparison with 2.0.0
@@ -70,4 +70,4 @@ passed on it. `6577b6ec` passed on top, `c88910c9` is being tested, then the nex
 2. The local test tree, then an independent review of each branch.
 3. Merges into `upgrades-2.1` only on the owner's direction.
 
-ETA of 2.1 is unknown. More than 40 tasks haven't started.
+ETA of 2.1 is unknown. 18 tasks haven't started, since they wait for others.
