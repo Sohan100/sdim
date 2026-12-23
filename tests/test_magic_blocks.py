@@ -109,6 +109,7 @@ def lanes(monkeypatch):
 def python_rows(model, dtype, sizes, monkeypatch):
     with monkeypatch.context() as patch:
         patch.setattr(magic, "_native_magic_walk", lambda *args: None)
+        patch.setattr(magic.MagicSampler, "_shot_walk", lambda self: None)
         patch.setattr(magic.MagicSampler, "_lane_plan", lambda self, shots: None)
         sampler = magic.compile_sampler(model, seed=11, dtype=dtype)
         return [sampler.sample(shots) for shots in sizes]
