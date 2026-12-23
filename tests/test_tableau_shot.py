@@ -268,7 +268,7 @@ def arrays_of(shot, n):
     return out
 
 
-@pytest.mark.parametrize("sizes, seeds", [((2, 3, 5, 9), 60), ((30, 63, 64, 65, 100), 40), ((200, 511, 513, 700), 12)])
+@pytest.mark.parametrize("sizes, seeds", [((2, 3, 5, 9), 60), ((30, 63, 64, 65, 100), 40), ((200, 511, 513, 700), 12), ((1500,), 2)])
 def test_columns_give_the_records_of_the_rows_on_every_instruction_set(sizes, seeds):
     for seed in range(seeds):
         rng = random.Random(seed)

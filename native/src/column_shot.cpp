@@ -26,6 +26,13 @@
 #include <cstdlib>
 #include <new>
 
+#if defined(__linux__)
+#include <sys/mman.h>
+#endif
+
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+#define SDIM_COLUMN_X86 1
+#endif
 #if defined(_MSC_VER) && !defined(__clang__)
 #define SDIM_INLINE __forceinline
 #else
@@ -41,6 +48,10 @@ using U64 = std::uint64_t;
 
 constexpr I64 kVector = 8;      // words of the unit of a tile, one 512-bit vector
 constexpr int kBatch = 64;
+// The words of a half that a pass with tables takes at a time.
+template <int bits>
+constexpr I64 kTableChunk = bits == 8 ? 32 : 8;
+constexpr std::size_t kAhead = 3;        // strings that such a pass asks the memory for in advance
 
 SDIM_INLINE int parity(U64 v) {
     v ^= v >> 32;
@@ -50,20 +61,44 @@ SDIM_INLINE int parity(U64 v) {
     return static_cast<int>((0x6996u >> (v & 15)) & 1);
 }
 
+// kVector words, which the compiler puts in the registers that the instruction set of the caller has.
+#if defined(__GNUC__) || defined(__clang__)
+typedef U64 Vector __attribute__((vector_size(64), may_alias));
+SDIM_INLINE const Vector& vector_at(const U64* v) { return *reinterpret_cast<const Vector*>(v); }
+SDIM_INLINE Vector& vector_at(U64* v) { return *reinterpret_cast<Vector*>(v); }
+#else
+struct Vector {
+    U64 w[kVector];
+    U64 operator[](I64 k) const { return w[k]; }
+    Vector& operator^=(const Vector& o) { for (I64 k = 0; k < kVector; ++k) w[k] ^= o.w[k]; return *this; }
+    friend Vector operator^(Vector a, const Vector& b) { a ^= b; return a; }
+    friend Vector operator|(Vector a, const Vector& b) { for (I64 k = 0; k < kVector; ++k) a.w[k] |= b.w[k]; return a; }
+    friend Vector operator&(Vector a, const Vector& b) { for (I64 k = 0; k < kVector; ++k) a.w[k] &= b.w[k]; return a; }
+};
+SDIM_INLINE const Vector& vector_at(const U64* v) { return *reinterpret_cast<const Vector*>(v); }
+SDIM_INLINE Vector& vector_at(U64* v) { return *reinterpret_cast<Vector*>(v); }
+#endif
+
 // x and z of dst times those of src over [0, count) words (a multiple of kVector): the XOR of both halves, and
 // into acc the words whose parity is that of z_dst & x_src.
-SDIM_INLINE void multiply_words(U64* dx, U64* dz, const U64* sx, const U64* sz, I64 count, U64* acc) {
-    for (I64 at = 0; at < count; at += kVector)
-        for (I64 k = 0; k < kVector; ++k) {
-            acc[k] ^= dz[at + k] & sx[at + k];
-            dx[at + k] ^= sx[at + k];
-            dz[at + k] ^= sz[at + k];
-        }
+SDIM_INLINE void multiply_words(U64* dx, U64* dz, const U64* sx, const U64* sz, I64 count, Vector& acc) {
+    for (I64 at = 0; at < count; at += kVector) {
+        Vector &ax = vector_at(dx + at), &az = vector_at(dz + at);
+        const Vector bx = vector_at(sx + at);
+        acc ^= az & bx;
+        ax ^= bx;
+        az ^= vector_at(sz + at);
+    }
 }
-SDIM_INLINE U64 fold(const U64* acc) {
-    U64 v = 0;
-    for (I64 k = 0; k < kVector; ++k) v ^= acc[k];
-    return v;
+SDIM_INLINE U64 fold(const Vector& acc) {
+    return acc[0] ^ acc[1] ^ acc[2] ^ acc[3] ^ acc[4] ^ acc[5] ^ acc[6] ^ acc[7];
+}
+SDIM_INLINE void prefetch(const U64* at, I64 count) {
+#if defined(__GNUC__) || defined(__clang__)
+    for (I64 k = 0; k < count; k += kVector) __builtin_prefetch(at + k, 1);
+#else
+    (void)at, (void)count;
+#endif
 }
 
 // Zeroed words at a multiple of 64 bytes. A large block comes from the system as zero pages, so it costs time only
@@ -81,6 +116,13 @@ public:
         block_ = std::calloc(count + 8, sizeof(U64));
         if (!block_) throw std::bad_alloc();
         data_ = reinterpret_cast<U64*>((reinterpret_cast<std::uintptr_t>(block_) + 63) & ~std::uintptr_t{63});
+#if defined(__linux__) && defined(MADV_HUGEPAGE)
+        // Large pages where there are any: a pass reads a few lines of every string.
+        constexpr std::uintptr_t page = std::uintptr_t{1} << 21;
+        const std::uintptr_t begin = (reinterpret_cast<std::uintptr_t>(block_) + page - 1) & ~(page - 1);
+        const std::uintptr_t end = (reinterpret_cast<std::uintptr_t>(block_) + count * sizeof(U64)) & ~(page - 1);
+        if (end > begin && end - begin >= 2 * page) madvise(reinterpret_cast<void*>(begin), end - begin, MADV_HUGEPAGE);
+#endif
         size_ = count;
     }
     void at_least(std::size_t count) { if (size_ < count) reset(count); }
@@ -91,6 +133,8 @@ private:
     std::size_t size_ = 0;
 };
 
+// kBmi2: whether PEXT and PDEP may be used, on x86-64.
+template <bool kBmi2>
 class Columns {
 public:
     Columns(I64 n)
@@ -175,7 +219,7 @@ private:
     // Multiplies the bits of string i by (gx, gz) on the tiles of m. Returns twice the parity of z_i & gx.
     SDIM_INLINE int times(std::int32_t i, const U64* gx, const U64* gz, U64 m) {
         U64 *dx = x(i), *dz = z(i);
-        U64 acc[kVector] = {};
+        Vector acc{};
         if (half_ == kVector) {
             multiply_words(dx, dz, gx, gz, kVector, acc);
         } else {
@@ -318,104 +362,208 @@ private:
         }
     }
 
+    // For a whole pass, choice and write_pivots with the pivots in the order of their positions: the pivots of
+    // word group_word_[g] are then the bits from place_[g] on, and tables by bytes do the rest. late_[k] has the
+    // pivots of the collapses [k, count_), in that order.
+    void make_pivot_tables() {
+        std::array<int, kBatch> bit_of{};
+        for (int g = 0, at = 0; g < groups_; ++g) {
+            place_[g] = at;
+            for (U64 w = group_bits_[g]; w; w &= w - 1) bit_of[slot_[64 * group_word_[g] + std::countr_zero(w)]] = at++;
+        }
+        std::array<U64, kBatch> pick{}, put{};
+        for (int j = 0; j < count_; ++j) {
+            pick[bit_of[j]] = to_c_[j];
+            for (U64 m = to_z_[j]; m; m &= m - 1) put[j] |= U64{1} << bit_of[std::countr_zero(m)];
+        }
+        for (int byte = 0; byte < 8; ++byte)
+            for (int bit = 0; bit < 8; ++bit)
+                for (int e = 0; e < 1 << bit; ++e) {
+                    pick_[byte][(1 << bit) + e] = pick_[byte][e] ^ pick[8 * byte + bit];
+                    put_[byte][(1 << bit) + e] = put_[byte][e] ^ put[8 * byte + bit];
+                }
+        late_[count_] = 0;
+        for (int j = count_ - 1; j >= 0; --j) late_[j] = late_[j + 1] | U64{1} << bit_of[j];
+    }
+    using ByteTables = std::array<std::array<U64, 256>, 8>;
+    SDIM_INLINE static U64 by_bytes(const ByteTables& t, U64 v) {
+        U64 out = 0;
+        for (int byte = 0; byte < 8; ++byte, v >>= 8) out ^= t[byte][v & 255];
+        return out;
+    }
+    // The bits of v at the set bits of m, moved together, and back.
+    SDIM_INLINE static U64 gather(U64 v, U64 m) {
+        U64 out = 0;
+#if defined(SDIM_COLUMN_X86)
+        if constexpr (kBmi2) {
+            __asm__("pextq %2, %1, %0" : "=r"(out) : "r"(v), "r"(m));
+            return out;
+        }
+#endif
+        for (int at = 0; m; m &= m - 1, ++at) out |= ((v >> std::countr_zero(m)) & 1) << at;
+        return out;
+    }
+    SDIM_INLINE static U64 scatter(U64 v, U64 m) {
+        U64 out = 0;
+#if defined(SDIM_COLUMN_X86)
+        if constexpr (kBmi2) {
+            __asm__("pdepq %2, %1, %0" : "=r"(out) : "r"(v), "r"(m));
+            return out;
+        }
+#endif
+        for (; m; m &= m - 1, v >>= 1) out |= (v & 1) << std::countr_zero(m);
+        return out;
+    }
+    SDIM_INLINE void put_pivots(std::int32_t i, U64 c) {
+        const U64 late = late_[seen_[i]], bits = by_bytes(put_, c) & late;
+        U64* v = z(i);
+        for (int g = 0; g < groups_; ++g) {
+            U64& word = v[group_word_[g]];
+            word = (word & ~scatter(late >> place_[g], group_bits_[g])) | scatter(bits >> place_[g], group_bits_[g]);
+        }
+        if (bits) mask_[i] |= pivot_tiles_;
+    }
+
     // Applies all pending collapses to every string that something still reads.
     SDIM_INLINE void flush() {
         todo_.clear();
         chosen_.clear();
         I64 products = 0;
-        for (I64 s = 0; s < 2 * n_; ++s) {
-            const std::int32_t i = static_cast<std::int32_t>(s);
-            if (alive_[i] && seen_[i] < count_ && (mask_[i] & pivot_tiles_)) {
-                const U64 c = choice(i, seen_[i], count_);
-                if (c) {
-                    if (crossed_) phase_[i] ^= missing_sign(i, c, seen_[i], count_);
-                    todo_.push_back(i);
-                    chosen_.push_back(c);
-                    products += std::popcount(c);
-                } else {
-                    write_pivots(i, 0, seen_[i], count_);
-                }
+        const bool tables = n_ >= 128;
+        if (tables) make_pivot_tables();
+        const std::int32_t all = static_cast<std::int32_t>(2 * n_);
+        constexpr std::int32_t ahead = 12;
+        for (std::int32_t i = 0; i < all; ++i) {
+            if (tables && i + ahead < all && alive_[i + ahead])
+                for (int g = 0; g < groups_; ++g) prefetch(x(i + ahead) + group_word_[g], 1);
+            if (!alive_[i] || seen_[i] >= count_ || !(mask_[i] & pivot_tiles_)) continue;
+            U64 c = 0;
+            if (tables) {
+                U64 b = 0;
+                for (int g = 0; g < groups_; ++g) b |= gather(x(i)[group_word_[g]], group_bits_[g]) << place_[g];
+                c = by_bytes(pick_, b & late_[seen_[i]]);
+            } else {
+                c = choice(i, seen_[i], count_);
+            }
+            if (c) {
+                if (crossed_) phase_[i] ^= missing_sign(i, c, seen_[i], count_);
+                todo_.push_back(i);
+                chosen_.push_back(c);
+                products += std::popcount(c);
+            } else if (tables) {
+                put_pivots(i, 0);
+            } else {
+                write_pivots(i, 0, seen_[i], count_);
             }
         }
         // Products of `bits` neighbours at a time from tables, where that is less work than one by one.
         const I64 strings = static_cast<I64>(todo_.size());
         int bits = 0;
         I64 best = products;
-        for (const int b : {2, 4, 8}) {
-            const I64 groups = (count_ + b - 1) / b, cost = groups * (strings + (I64{1} << b));
+        for (const int b : {4, 8}) {
+            const I64 cost = kBatch / b * (strings + (I64{1} << b));
             if (cost < best) best = cost, bits = b;
         }
         if (bits == 0) {
             for (I64 k = 0; k < strings; ++k) multiply_chosen(todo_[k], chosen_[k]);
+        } else if (bits == 4) {
+            multiply_tables<4>();
         } else {
-            multiply_tables(bits);
+            multiply_tables<8>();
         }
-        for (I64 k = 0; k < strings; ++k) write_pivots(todo_[k], chosen_[k], seen_[todo_[k]], count_);
+        for (I64 k = 0; k < strings; ++k) {
+            const std::int32_t i = todo_[k];
+            if (!tables) {
+                write_pivots(i, chosen_[k], seen_[i], count_);
+                continue;
+            }
+            if (k + ahead < strings)
+                for (int g = 0; g < groups_; ++g) prefetch(z(todo_[k + ahead]) + group_word_[g], 1);
+            put_pivots(i, chosen_[k]);
+        }
         std::fill(seen_.begin(), seen_.end(), std::uint8_t{0});
         count_ = groups_ = 0;
         pivot_tiles_ = 0;
     }
 
-    // The products chosen_ of todo_, a chunk of the words at a time, so that the tables stay in the cache.
-    SDIM_INLINE void multiply_tables(int bits) {
-        const int groups = (count_ + bits - 1) / bits, size = 1 << bits;
+    // The products chosen_ of todo_, from tables of the XORs of `bits` neighbours, a chunk of the words at a time so
+    // that the tables stay in the cache. The sign of a product of several g_l is a form of c alone, from the
+    // parities of z(g_l) & x(g_m) for l < m, so the loops over the words only take the parity of z(R) & x(product).
+    template <int bits>
+    SDIM_INLINE void multiply_tables() {
+        constexpr int groups = kBatch / bits, size = 1 << bits;
         const I64 strings = static_cast<I64>(todo_.size());
+        const std::size_t many = static_cast<std::size_t>(strings);
         U64 tiles = 0;
         for (int j = 0; j < count_; ++j) tiles |= batch_mask_[j];
-        const I64 chunk = std::min(half_, bits == 8 ? 2 * kVector : 8 * kVector);
+        const I64 chunk = std::min(half_, tile_ > kTableChunk<bits> ? tile_ : kTableChunk<bits> / tile_ * tile_);
         table_.at_least(static_cast<std::size_t>(2 * chunk * groups * size));
-        signs_.assign(static_cast<std::size_t>(strings), 0);
-        entry_signs_.assign(static_cast<std::size_t>(groups * size) * kVector, 0);
+        signs_.assign(many, 0);
         for (I64 at = 0; at < half_; at += chunk) {
             const I64 count = std::min(chunk, half_ - at);
-            U64 used = 0;
-            for (I64 t = at / tile_; t <= (at + count - 1) / tile_; ++t) used |= U64{1} << t;
-            if (!(used & tiles)) continue;
+            if (!(tiles & between(static_cast<int>(at / tile_), static_cast<int>((at + count + tile_ - 1) / tile_)))) continue;
             for (int g = 0; g < groups; ++g) {
                 U64* t = table_.data() + 2 * chunk * size * g;
                 std::fill_n(t, 2 * chunk, 0);
                 for (int e = 1; e < size; ++e) {
                     // The entry without its last factor, times that factor.
-                    const int top = std::bit_width(static_cast<unsigned>(e)) - 1, rest = e ^ (1 << top), j = bits * g + top;
-                    U64* d = t + 2 * chunk * e;
+                    const int top = std::bit_width(static_cast<unsigned>(e)) - 1, j = bits * g + top;
                     if (j >= count_) break;
-                    const U64 *s = t + 2 * chunk * rest, *f = batch_.data() + 2 * j * half_ + at;
-                    U64 *acc = entry_signs_.data() + (g * size + e) * kVector;
-                    for (I64 b = 0; b < count; b += kVector)
-                        for (I64 k = 0; k < kVector; ++k) {
-                            acc[k] ^= s[chunk + b + k] & f[b + k];
-                            d[b + k] = s[b + k] ^ f[b + k];
-                            d[chunk + b + k] = s[chunk + b + k] ^ f[half_ + b + k];
-                        }
+                    U64* d = t + 2 * chunk * e;
+                    const U64 *a = t + 2 * chunk * (e ^ (1 << top)), *f = batch_.data() + 2 * j * half_ + at;
+                    for (I64 k = 0; k < count; k += kVector) {
+                        vector_at(d + k) = vector_at(a + k) ^ vector_at(f + k);
+                        vector_at(d + chunk + k) = vector_at(a + chunk + k) ^ vector_at(f + half_ + k);
+                    }
                 }
             }
-            for (I64 k = 0; k < strings; ++k) {
+            for (std::size_t k = 0; k < many; ++k) {
                 U64 *dx = x(todo_[k]) + at, *dz = z(todo_[k]) + at;
-                U64 acc[kVector] = {};
-                const U64 c = chosen_[k];
-                for (int g = 0; g < groups; ++g) {
-                    const int e = static_cast<int>((c >> (bits * g)) & static_cast<U64>(size - 1));
-                    if (!e) continue;
-                    const U64* s = table_.data() + 2 * chunk * (size * g + e);
-                    multiply_words(dx, dz, s, s + chunk, count, acc);
+                if (k + kAhead < many) {
+                    prefetch(x(todo_[k + kAhead]) + at, count);
+                    prefetch(z(todo_[k + kAhead]) + at, count);
                 }
-                signs_[static_cast<std::size_t>(k)] ^= fold(acc);
+                const U64* from[groups];
+                U64 c = chosen_[k];
+                for (int g = 0; g < groups; ++g, c >>= bits)
+                    from[g] = table_.data() + 2 * chunk * (size * g + static_cast<I64>(c & (size - 1)));
+                Vector acc{};
+                for (I64 b = 0; b < count; b += kVector) {
+                    Vector tx = vector_at(from[0] + b), tz = vector_at(from[0] + chunk + b);
+                    for (int g = 1; g < groups; ++g) {
+                        tx ^= vector_at(from[g] + b);
+                        tz ^= vector_at(from[g] + chunk + b);
+                    }
+                    Vector &rx = vector_at(dx + b), &rz = vector_at(dz + b);
+                    acc ^= rz & tx;
+                    rx ^= tx;
+                    rz ^= tz;
+                }
+                signs_[k] ^= fold(acc);
             }
         }
-        entry_phase_.assign(static_cast<std::size_t>(groups * size), 0);
-        for (int g = 0; g < groups; ++g)
-            for (int e = 1; e < size; ++e) {
-                const int top = std::bit_width(static_cast<unsigned>(e)) - 1, rest = e ^ (1 << top), j = bits * g + top;
-                if (j >= count_) break;
-                entry_phase_[g * size + e] = static_cast<std::uint8_t>(
-                    (entry_phase_[g * size + rest] + batch_phase_[j]
-                     + 2 * parity(fold(entry_signs_.data() + (g * size + e) * kVector))) & 3);
+        // odd[m]: the l < m with an odd overlap of z(g_l) and x(g_m).
+        U64 odd[kBatch] = {}, half = 0, whole = 0;
+        for (int m = 0; m < count_; ++m) {
+            half |= static_cast<U64>(batch_phase_[m] & 1) << m;
+            whole |= static_cast<U64>(batch_phase_[m] >> 1) << m;
+            const U64* gx = batch_.data() + 2 * m * half_;
+            for (int l = 0; l < m; ++l) {
+                if (!(batch_mask_[l] & batch_mask_[m])) continue;
+                const U64* gz = batch_.data() + (2 * l + 1) * half_;
+                Vector acc{};
+                for (I64 b = 0; b < half_; b += kVector) acc ^= vector_at(gz + b) & vector_at(gx + b);
+                odd[m] |= static_cast<U64>(parity(fold(acc))) << l;
             }
-        for (I64 k = 0; k < strings; ++k) {
+        }
+        for (std::size_t k = 0; k < many; ++k) {
             const std::int32_t i = todo_[k];
-            int phase = phase_[i] + 2 * parity(signs_[static_cast<std::size_t>(k)]);
-            for (int g = 0; g < groups; ++g) phase += entry_phase_[g * size + ((chosen_[k] >> (bits * g)) & static_cast<U64>(size - 1))];
-            phase_[i] = static_cast<std::uint8_t>(phase & 3);
+            const U64 c = chosen_[k];
+            U64 sum = signs_[k];
+            for (U64 m = c; m; m &= m - 1) sum ^= c & odd[std::countr_zero(m)];
+            // Twice the parity of the sum, and the phases of the factors.
+            const int factors = std::popcount(c & half) + 2 * std::popcount(c & whole);
+            phase_[i] = static_cast<std::uint8_t>((phase_[i] + 2 * parity(sum) + factors) & 3);
             mask_[i] |= tiles;
         }
     }
@@ -431,17 +579,20 @@ private:
     bool crossed_ = false;
     std::array<I64, kBatch> pivots_{}, group_word_{};   // the words that hold pivots, and which bits
     std::array<U64, kBatch> group_bits_{};
+    ByteTables pick_{}, put_{};
+    std::array<U64, kBatch + 1> late_{};
+    std::array<int, kBatch> place_{};
     U64 pivot_tiles_ = 0;
     int count_ = 0, groups_ = 0;
     std::vector<std::int32_t> todo_;
-    std::vector<U64> chosen_, signs_, entry_signs_;
-    std::vector<std::uint8_t> entry_phase_;
+    std::vector<U64> chosen_, signs_;
     Words table_;
 };
 
+template <bool kBmi2>
 SDIM_INLINE void run(const FlatOps& ops, const std::uint8_t* live, const ColumnDraw& draw, std::vector<I64>& values,
                      std::vector<std::uint8_t>& deterministic) {
-    Columns t(ops.n);
+    Columns<kBmi2> t(ops.n);
     for (I64 q = 0; q < ops.n; ++q) t.set_alive(q, live[ops.count + q]);
     const auto record = [&](int value, bool fixed) {
         values.push_back(value);
@@ -498,19 +649,18 @@ using Run = void (*)(const FlatOps&, const std::uint8_t*, const ColumnDraw&, std
 
 void run_base(const FlatOps& ops, const std::uint8_t* live, const ColumnDraw& draw, std::vector<I64>& values,
               std::vector<std::uint8_t>& deterministic) {
-    run(ops, live, draw, values, deterministic);
+    run<false>(ops, live, draw, values, deterministic);
 }
-#if (defined(__x86_64__) || defined(_M_X64)) && (defined(__GNUC__) || defined(__clang__))
-#define SDIM_COLUMN_X86 1
+#if defined(SDIM_COLUMN_X86)
 __attribute__((target("avx2,bmi,bmi2,popcnt,lzcnt")))
 void run_avx2(const FlatOps& ops, const std::uint8_t* live, const ColumnDraw& draw, std::vector<I64>& values,
               std::vector<std::uint8_t>& deterministic) {
-    run(ops, live, draw, values, deterministic);
+    run<true>(ops, live, draw, values, deterministic);
 }
 __attribute__((target("avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi,bmi2,popcnt,lzcnt,prefer-vector-width=512")))
 void run_avx512(const FlatOps& ops, const std::uint8_t* live, const ColumnDraw& draw, std::vector<I64>& values,
                 std::vector<std::uint8_t>& deterministic) {
-    run(ops, live, draw, values, deterministic);
+    run<true>(ops, live, draw, values, deterministic);
 }
 #endif
 
