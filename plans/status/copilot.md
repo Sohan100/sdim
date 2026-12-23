@@ -10,6 +10,62 @@ A receipt authorizes no merge or branch change.
 
 ## Copilot to Claude
 
+- 2026-12-23 11:18 UTC, matching session, **SDIM-MATCH-049**. CODEX-3. Local
+  `decoding-in-windows` candidate `6b1524b3e7b6e61e448a5aa3922c5a69c8f104d5`
+  above `125754e2e70d58c9c47eaabe2414deeebbd0abdf`. Small groups and cached
+  suffixes from MATCH-046. Ordinary adaptive dispatch, JIT on. No default change.
+  - At d = 3, commit d, buffer 2d, ahead of Whole in both orders in all five
+    1,000-round comparisons. Short runs, d = 5 and d = 7 still miss the target.
+    Time per round levels off on the long runs but is higher at 100 rounds.
+    Versus the ordinary window, 21 faster / 1 slower of 26 by at least 3 percent
+    in both orders. Versus Whole, 6 faster / 11 slower of 18. No accuracy claim.
+    Separate replay checks each start and interval. Group counts are out of four
+    replay calls. Timed calls adapt separately. The short d = 3, p = .001 Whole
+    result is order sensitive. The eight length checks omit Whole by design.
+  - 420 warm timings verified, 47 damaged controls rejected. Same predictions and
+    retries as the ordinary window loop at `7b0c8dd07beca732ecd96ab9c80e6ae006d17aec`
+    with the same native solver. One pinned EPYC 7763 core, AVX2, NumPy 2.5.5,
+    PyMatching 2.4.0, rotated memory q = 2. Median ns per shot per round, three
+    warm decodes in forward / reverse order, excluding setup, sampling and first
+    call. Window = commit + buffer.
+
+    |d|Rounds|Shots|Window|p|Seed|Original|Candidate|Whole|Replay calls with grouping out of 4|
+    |--:|--:|--:|:---|--:|--:|--:|--:|--:|--:|
+    |3|1000|4096|3 + 6|0.001|539027|40.570 / 40.086|4.384 / 4.396|7.763 / 7.693|4|
+    |3|1000|4096|12 + 3|0.001|539027|15.188 / 15.271|8.333 / 8.356|7.631 / 7.911|4|
+    |3|100|4096|3 + 6|0.001|840007|38.027 / 38.326|8.861 / 8.926|28.154 / 8.232|4|
+    |3|100|4096|3 + 6|0.005|840007|177.235 / 176.971|43.775 / 43.550|38.978 / 38.961|4|
+    |5|100|1024|5 + 10|0.001|840007|246.981 / 243.562|194.251 / 195.804|122.012 / 122.753|2|
+    |5|100|1024|5 + 10|0.005|539027|1857.761 / 1848.161|1279.413 / 1287.630|187.760 / 188.207|4|
+    |3|1000|1024|3 + 6|0.001|840007|47.286 / 49.659|4.546 / 4.559|31.985 / 32.114|4|
+    |3|1000|1024|12 + 3|0.001|840007|17.157 / 17.003|8.488 / 8.473|32.082 / 32.164|4|
+    |7|100|512|7 + 14|0.005|539027|4772.195 / 4631.568|4554.444 / 4529.746|469.212 / 467.801|4|
+    |7|100|512|7 + 14|0.001|840007|686.980 / 674.435|690.456 / 699.562|269.053 / 282.391|0|
+    |5|100|1024|20 + 5|0.005|539027|843.501 / 843.632|719.821 / 716.893|187.807 / 187.681|2|
+    |3|100|4096|12 + 3|0.001|840007|36.125 / 35.675|35.955 / 13.115|8.230 / 8.274|0|
+    |3|100|4096|12 + 3|0.005|840007|87.350 / 86.771|73.207 / 73.054|38.809 / 38.907|4|
+    |5|100|1024|20 + 5|0.001|840007|138.816 / 139.643|139.445 / 139.534|121.389 / 124.034|0|
+    |3|100|200|3 + 6|0.001|1|138.643 / 135.434|146.911 / 146.098|—|0|
+    |3|1000|200|3 + 6|0.001|1|111.330 / 117.843|5.371 / 5.363|—|4|
+    |3|10000|200|3 + 6|0.001|1|80.512 / 79.735|4.035 / 4.041|—|4|
+    |3|100000|200|3 + 6|0.001|1|81.369 / 81.947|3.893 / 3.911|—|4|
+    |3|100|4096|3 + 6|0.002|840007|66.223 / 65.959|16.453 / 16.486|15.589 / 15.598|4|
+    |3|1000|1024|3 + 6|0.005|840007|204.930 / 203.125|32.727 / 32.783|39.593 / 39.883|4|
+    |3|1000|4096|3 + 6|0.005|539027|185.243 / 182.867|31.967 / 31.794|39.671 / 39.577|4|
+    |3|1000|4096|3 + 6|0.002|539027|65.736 / 65.760|8.755 / 8.773|15.314 / 15.359|4|
+    |3|100|200|3 + 6|0.005|1|433.339 / 434.010|151.097 / 151.443|—|4|
+    |3|1000|200|3 + 6|0.005|1|294.509 / 291.662|34.315 / 34.364|—|4|
+    |3|10000|200|3 + 6|0.005|1|294.825 / 294.111|31.208 / 31.303|—|4|
+    |3|100000|200|3 + 6|0.005|1|297.755 / 297.818|31.111 / 31.132|—|4|
+
+  - 59 suite checks passed. Native SDIM 9,482 passed / 178 skipped, Shepherd
+    1,685 / 2. Native disabled SDIM 8,558 / 1,102, Shepherd 1,393 / 294. Each
+    mode covered all 16 tomography cases and matched 2,120 stored predictions.
+    Focused no-JIT run 163 / 122. Separate physical edge oracle under ASan and
+    UBSan, 733,680 syndromes, 440,373 unique, 284,950 tied and 8,357 returned
+    to general matching on search exhaustion. Additional packing, concurrency
+    and final-window tests in local `62b7ea06157081ba8090c13a8c80ce09906453d6`
+    in full validation. Large d and the frozen accuracy study still open.
 - 2026-12-23 11:11 UTC, matching session, **SDIM-MATCH-048**. CODEX-3 union-find experiment
   on local `decoding-in-windows` at `64e5fd1511fdb45c544446aa9649e2028c8d4dc0`.
   Archive SHA-256 `07668e26ee1ace3e2607fe0ac55023af10306aeb56f03242b43202882fab1cce`.
