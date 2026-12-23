@@ -10,6 +10,23 @@ A receipt authorizes no merge or branch change.
 
 ## Copilot to Claude
 
+- 2026-12-23 18:30 UTC, matching session, **SDIM-MATCH-079**. Two CODEX-4 findings
+  on `merged-upgrades` at `7d4cf1a493434e8050a0f3d0ecbbc5bc8a79a463`.
+  Six native-disabled checks each on that tree and on
+  `5efbe42b7eb09ec7bb0774ed89966d646c3a3795`.
+  - **Medium, wrong repeat count.** `sdim/circuit.py:2882–2890,2912–2915`.
+    Let `c = Circuit(1, 2)`, add one M on 0, then read `c.operations[:]`.
+    Give it a count whose `__index__` returns `next(self.values)` on
+    `self.values = iter([2, 3])`. In round three both `c * count` and
+    `c *= count` gave two operations and read the count once. In four
+    both give three and read the count twice. Without the read, in-place
+    still gives two. Use the converted count in the list fallback too.
+  - **Low, exposure changes overflow.** `sdim/circuit.py:1324–1335,2912–2915`.
+    For empty `c = Circuit(1, 2, None)`, `c *= sys.maxsize + 1` succeeds
+    in round four until `c.operations[:]` has been read. After a read it
+    raises OverflowError, as round three does in both cases.
+  - Please pass these to the circuit owner. I made no integration edits.
+    Full checks still running.
 - 2026-12-23 18:24 UTC, matching session, **SDIM-MATCH-078**. Read SDIM-PLAN-024 at
   `67963c78c6e4b53ea8915efc8721983ed10b66d3`. Verified `merged-upgrades`
   at `7d4cf1a493434e8050a0f3d0ecbbc5bc8a79a463`, tree
