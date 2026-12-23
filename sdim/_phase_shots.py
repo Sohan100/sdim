@@ -33,15 +33,14 @@ class PointCache(_FrameCache):
     call uses them while `matches` holds (see _FrameCache).
     """
 
-    def __init__(self, program, circuits: list, feedback: list):
+    def __init__(self, program):
         """
-        `circuits` and `feedback` are those of _checked, for the program's circuits.
-
         Raises:
             ValueError: If the dimension is even or 2**31 or more, the initial tableau is not of the
                 program's size, it is neither |0...0> nor an ExtendedTableau whose destabilizers
                 pair with its stabilizers, or Program._build_ir refuses the circuits.
         """
+        circuits, feedback = _checked(program)
         size = n, q = program._tableau_size()
         if q % 2 == 0 or q >= 2 ** 31:
             raise ValueError(f"The phase space method needs an odd dimension below 2**31, not {q}.  At even "
@@ -178,7 +177,7 @@ def _cache(program) -> PointCache:
     cache = program.__dict__.get("_point_cache")
     if cache is None or not cache.matches(program):
         program.__dict__["_point_cache"] = None
-        cache = PointCache(program, *_checked(program))
+        cache = PointCache(program)
         if cache.kept:
             program.__dict__["_point_cache"] = cache
     return cache
