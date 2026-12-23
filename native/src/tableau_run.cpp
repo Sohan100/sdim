@@ -1439,6 +1439,23 @@ struct FlatRecords {
         return nb::make_tuple(numpy_array<I64>(ops->measured()), numpy_array<I64>(std::vector<I64>(values)),
                               numpy_bools(std::vector<std::uint8_t>(deterministic)));
     }
+    // What tableau_run_reference returns for the same shot on `program`, the runner's rows of the same
+    // operations, where m, mx and reset are the codes of the measurements.
+    nb::object reference(Program program, I64 m, I64 mx, I64 reset, ConstVector qudits,
+                         ConstVector record_qudit) const {
+        std::vector<I64> rows;
+        rows.reserve(values.size());
+        for (size_t r = 0; r < program.shape(0); ++r) {
+            const I64 code = program.data()[5 * r];
+            if (code == m || code == mx || code == reset) rows.push_back(static_cast<I64>(r));
+        }
+        if (rows.size() != values.size()) throw nb::value_error("the program has other measurements");
+        const std::unique_ptr<bool[]> flags(new bool[values.size() + 1]);
+        std::copy(deterministic.begin(), deterministic.end(), flags.get());
+        const I64 count = static_cast<I64>(values.size());
+        return reference_records(program, std::move(rows), std::vector<I64>(values), flags.get(), count, qudits,
+                                 record_qudit, ops->d);
+    }
     // fill_impl on private lists: the results in qudit order, and per qudit in groups.
     nb::list results(nb::handle cls, bool fast, nb::list groups, bool defer) const {
         const std::vector<I64> qudits = ops->measured();
@@ -1647,6 +1664,8 @@ void bind_tableau_run(nb::module_& m) {
     nb::class_<FlatRecords>(m, "FlatRecords", "The records of one shot of FlatOps.")
         .def("row", &FlatRecords::row)
         .def("arrays", &FlatRecords::arrays)
+        .def("reference", &FlatRecords::reference, "program"_a.noconvert(), "m"_a, "mx"_a, "reset"_a,
+             "qudits"_a.noconvert(), "record_qudit"_a.noconvert())
         .def("results", &FlatRecords::results, "cls"_a, "fast"_a, "groups"_a, "defer"_a);
     m.def("store_has_gate", [](nb::handle store, ConstBool gates) -> nb::object {
         if (store_slots.rows < 0) return nb::none();

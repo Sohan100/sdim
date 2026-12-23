@@ -383,3 +383,62 @@ def test_a_replay_refuses_the_records_of_another_shot():
             raise error
         with pytest.raises(error):
             native.flat_column_shot(ops, broken)
+
+
+def noisy_circuit(q, seed, n, length):
+    """A random circuit whose gate loop is worth a native reference shot, with noise and detectors."""
+    c = random_circuit(q, seed, n, length, noise=True, measure=0.15)
+    for k in range(1, n + 1):
+        c.add_gate("DETECTOR", expr=f"rec[-{k}]")
+    return c
+
+
+def sampled(circuit, seed, calls, detectors):
+    """The arrays of repeated frame sampler calls, and after each what the program and the generator hold."""
+    random.seed(seed)
+    p = Program(circuit)
+    out = []
+    for k in range(calls):
+        sample = p.sample_detectors if detectors and k % 2 else p.sample_measurements
+        np.random.seed(seed + k)
+        got = sample(5)
+        got = got if isinstance(got, tuple) else (got,)
+        out.append(([(a.dtype, a.shape, a.tobytes()) for a in got if isinstance(a, np.ndarray)], random.getstate()))
+        if k == calls - 1 or k == 1 and seed % 2:
+            out.append(state_of(p))
+    return out
+
+
+@pytest.mark.parametrize("q", DIMENSIONS)
+def test_the_frame_samplers_reference_shot_is_the_same_on_every_path(q, monkeypatch):
+    replays = []
+    kept = tableau_runner.flat_reference
+    monkeypatch.setattr(tableau_runner, "flat_reference", lambda *a: replays.append(kept(*a)) or replays[-1])
+    fused = []
+    shot = tableau_runner.flat_shot
+    monkeypatch.setattr(tableau_runner, "flat_shot", lambda *a: fused.append(shot(*a)) or fused[-1])
+    for seed in range(8):
+        n = (3, 5, 20, 70)[seed % 4]
+        circuit = lambda: noisy_circuit(q, seed, n, 12 * n + 60)  # noqa: B023, E731
+        new = sampled(circuit(), seed, 4, seed >= 4)
+        with monkeypatch.context() as m:
+            m.setattr(tableau_runner, "columns_run", lambda n, d: False)
+            m.setattr(program, "_REPLAY_REFERENCE", False)
+            old = sampled(circuit(), seed, 4, seed >= 4)
+        assert len(new) == len(old)
+        for a, b in zip(new, old):
+            assert a == b and repr(a) == repr(b), (seed, n)
+    assert any(r is not None for r in fused) and any(r is not None for r in replays)
+
+
+def test_the_model_of_the_reference_shot_takes_over_at_two(monkeypatch):
+    models = []
+    kept = program._affine_reference
+    monkeypatch.setattr(program, "_affine_reference", lambda *a: models.append(kept(*a)) or models[-1])
+    monkeypatch.setattr(program, "_REFERENCE_REPLAYS", 3)
+    new = sampled(noisy_circuit(2, 1, 20, 300), 1, 9, False)
+    assert len(models) == 1 and models[0]
+    with monkeypatch.context() as m:
+        m.setattr(program, "_REPLAY_REFERENCE", False)
+        old = sampled(noisy_circuit(2, 1, 20, 300), 1, 9, False)
+    assert new == old

@@ -805,6 +805,11 @@ _COLUMN_QUDITS = 64
 _COLUMN_QUDITS_ODD = 3
 
 
+def columns_run(n: int, d: int) -> bool:
+    """Whether flat_shot runs a shot of this size on the columns with phases."""
+    return n >= (_COLUMN_QUDITS if d == 2 else _COLUMN_QUDITS_ODD)
+
+
 def flat_operations(store, n: int, d: int, records_needed):
     """
     The operations of a circuit's store as sdim._native's shots read them in place (FlatOps), checked
@@ -838,7 +843,7 @@ def flat_shot(store, initial, noise_on: bool, records_needed):
     if (not _NATIVE_RUN or not JIT_ENABLED or type(n) is not int or type(d) is not int or n < 1
             or (d == 2 and not _BIT_ROWS)):
         return None
-    columns = n >= (_COLUMN_QUDITS if d == 2 else _COLUMN_QUDITS_ODD)
+    columns = columns_run(n, d)
     if d != 2 and n > 1024 and not columns:
         return None
     native = _backend._native()
@@ -858,6 +863,28 @@ def flat_shot(store, initial, noise_on: bool, records_needed):
     if lazy is None:
         return None
     return lazy, native.flat_shot(operations, lazy.shot, bits)
+
+
+def flat_reference(store, n: int, d: int, records_needed):
+    """
+    The FlatRecords of one noiseless shot from the default tableau on the operations of an open store,
+    with the draws of `TableauRunner.run` and no tableau kept, or None, with nothing drawn, where
+    flat_shot would not run it.
+    """
+    if not _NATIVE_RUN or not JIT_ENABLED or type(n) is not int or type(d) is not int or n < 1:
+        return None
+    columns = columns_run(n, d)
+    if not columns and (d != 2 or not _BIT_ROWS):
+        return None
+    native = _backend._native()
+    bits = stock_getrandbits(measurement_outcome)
+    if native is None or bits is None:
+        return None
+    operations = flat_operations(store, n, d, records_needed)
+    if operations is None or not operations.measurements:
+        return None
+    return native.flat_column_shot(operations, bits) if columns else native.flat_shot(operations, native.BitsShot(n),
+                                                                                      bits)
 
 
 _TABLEAU_ARRAYS = ("x_block", "z_block", "phase_vector", "destab_x_block", "destab_z_block", "destab_phase_vector")
