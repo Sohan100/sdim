@@ -1,6 +1,6 @@
 # The native event sampler
 
-This page is for work on the native code of the event sampler. The law and the random streams are in `docs/noise-events.md`, and that page decides when the two differ. No public function uses the sampler yet.
+This page is for work on the native code of the event sampler. The law and the random streams are in `docs/noise-events.md`, and that page decides when the two differ. The DEM samplers use it with `SDIM_DEM_EVENTS=1`, through `sdim/_dem_event_sampler.py`.
 
 | File | What it does |
 |---|---|

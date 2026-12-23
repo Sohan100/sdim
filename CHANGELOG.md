@@ -1005,6 +1005,7 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
     its own shots. `fast=True` then draws the same rows as `fast=False` and offers every call.
     `sdim.magic.MagicSampler` keeps its stream. `sdim.attempts`, `sdim.port` and the samplers of
     magic decisions draw their faults with a `CompiledDemSampler`, so their rows follow the switch.
+  - `SDIM_DEM_EVENTS=1` draws the rows of the DEM samplers from noise events (`docs/noise-events.md`). Calls with `return_fired` keep the rows of the default walk
 - `benchmarks/fingerprints.py --chains` turns both streams on. The 670 keys whose values they change
   are in `benchmarks/fingerprints-chains.json`, and `--check --chains` checks them and that every
   other key keeps its value.

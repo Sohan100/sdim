@@ -2,7 +2,7 @@
 
 Part of the [sdim documentation](../README.md).
 
-This page has the theory and the random streams of a sampler that draws noise events directly. `sdim/_poisson_rates.py` holds the rates, `sdim/_poisson_tables.py` the tables and `sdim/_poisson_plan.py` every constant of the rules. `tests/_poisson_reference.py` is the whole sampler in plain Python. No public sampler uses it yet, so seeded output is what it was.
+This page has the theory and the random streams of a sampler that draws noise events directly. `sdim/_poisson_rates.py` holds the rates, `sdim/_poisson_tables.py` the tables and `sdim/_poisson_plan.py` every constant of the rules. `tests/_poisson_reference.py` is the whole sampler in plain Python. The DEM samplers draw from it with `SDIM_DEM_EVENTS=1` (`sdim/_dem_event_sampler.py`). Without the switch their seeded output is what it was.
 
 Today's samplers ask of every mechanism in which shots it fires. The event sampler takes a block of many mechanisms and a tile of many shots together. It draws how many events fall into the block and tile, and then the mechanism and the shot of each event. The cost follows the number of events. It does not depend on q, or on how many different probabilities the model has.
 
@@ -117,8 +117,10 @@ These rules fix every random bit. A row depends on the model, the seed and the n
 
 - as dense, sparse and bit-packed rows, and in every `dtype`,
 - for every `chunk_size`, every number of threads and every way to split the shots over calls,
-- with and without `return_fired`, and with and without post-selection, which only leaves rows out,
+- with and without post-selection, which only leaves rows out,
 - on every instruction set, and in compiled C++, numba and plain Python.
+
+Lists of fired mechanisms are the exception. The events do not give them yet. A call with `return_fired` for the shots $a$ to $b$ of a stream returns the rows and lists that the default sampler has for its shots $a$ to $b$, and the stream moves on by as many shots. So its rows differ from those of the same call without `return_fired`. They still do not depend on how the shots are split over calls.
 
 ### 1. Tiles
 

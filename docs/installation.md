@@ -12,9 +12,10 @@ With the extension, large sampler outputs reuse memory. An array of 64 KiB or mo
 
 ## Experimental sampler streams
 
-Two environment variables turn on other random streams in the samplers. Both are experimental and off by default, and a later release may remove them or make a stream the default. sdim reads them when it loads, so set them before the first import.
+Three environment variables turn on other random streams in the samplers. They are experimental and off by default, and a later release may remove them or make a stream the default. sdim reads them when it loads, so set them before the first import.
 
 - `SDIM_FRAME_CHAIN=1` changes the stream of the frame samplers (`Program.sample_detectors`, `iter_detectors`, `sample_measurements`, `iter_measurements` and the frame shots of `simulate`).
 - `SDIM_DEM_CHAIN=1` changes the stream of the DEM samplers (`DetectorErrorModel.sample`, `CompiledDemSampler` and `method="dem"`), and of `sdim.attempts`, `sdim.port` and the samplers of magic decisions, which draw their faults with one.
+- `SDIM_DEM_EVENTS=1` draws `DetectorErrorModel.sample` and `CompiledDemSampler` from [noise events](noise-events.md). `SDIM_DEM_CHAIN=1` goes first if both are set. A call with `return_fired` then returns other rows than the same call without it.
 
 The law of the rows is the same, but the rows for a seed differ when a switch is on. Don't compare seeded output across the two settings.

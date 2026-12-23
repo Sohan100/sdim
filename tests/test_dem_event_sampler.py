@@ -1,0 +1,342 @@
+"""The DEM sampler on noise events (SDIM_DEM_EVENTS=1): its rows, the calls on one stream and what keeps the default walk."""
+
+import contextlib
+import os
+import subprocess
+import sys
+import threading
+
+import numpy as np
+import pytest
+
+import sdim
+from sdim import _backend
+from sdim import dem as dem_module
+from sdim._backend import _without_native
+from sdim._dem_event_sampler import EventDemSampler
+from sdim._model_store import ModelStore
+from sdim._poisson_kernel import EventStream
+from sdim.circuit import Circuit
+from sdim.dem import CompiledDemSampler, DetectorErrorModel, ErrorMechanism, PauliTable
+
+from . import _law
+from .testdata import make_event_vectors as vectors
+
+_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+@pytest.fixture(autouse=True)
+def _events_on(monkeypatch):
+    monkeypatch.setattr(dem_module, "_EVENT_STREAM", True)
+    monkeypatch.setattr(dem_module, "_CHAIN_STREAM", False)
+
+
+def _circuit(q, rounds=3):
+    c = Circuit(5, q)
+    for r in range(rounds):
+        c.add_gate("N1", [0, 2, 4], noise_channel="d", prob=0.05)
+        c.add_gate("CNOT", [0, 2], [1, 3])
+        c.add_gate("N2", [0, 2], [1, 3], prob=0.04)
+        c.add_gate("N1", [1, 3], noise_channel="f", prob=0.1)
+        c.add_gate("M", [1, 3])
+        c.add_gate("DETECTOR", expr="rec[-1]" if r == 0 else "rec[-1] - rec[-3]")
+        c.add_gate("DETECTOR", expr="rec[-2]" if r == 0 else "rec[-2] - rec[-4]")
+    c.add_gate("M", [0, 2, 4])
+    c.add_gate("DETECTOR", expr="rec[-1]")
+    return c
+
+
+def _default(dem, seed, dtype=np.int64):
+    saved, dem_module._EVENT_STREAM = dem_module._EVENT_STREAM, False
+    try:
+        sampler = dem.compile_sampler(seed, dtype)
+    finally:
+        dem_module._EVENT_STREAM = saved
+    assert type(sampler) is CompiledDemSampler
+    return sampler
+
+
+def _expected(dem, seed, shots):
+    rows = EventStream(dem, seed).rows(shots)
+    return rows[:, :dem.num_detectors], rows[:, dem.num_detectors:]
+
+
+def _equal(a, b):
+    assert len(a) == len(b)
+    for x, y in zip(a, b):
+        if isinstance(x, tuple):
+            _equal(x, y)
+        else:
+            assert np.array_equal(x, y)
+
+
+@pytest.mark.parametrize("native", [True, False])
+@pytest.mark.parametrize("q", [2, 3, 5, 6, 257, 65537, 2147483629])
+def test_every_output_has_the_rows_of_the_stream(q, native):
+    dem = vectors.mixed_model(q)
+    want = _expected(dem, 5, 2500)
+    with _without_native() if not native else contextlib.nullcontext():
+        for dtype in ("auto", np.uint32, np.int64):
+            _equal(dem.sample(2500, 5, dtype), want)
+            sampler = dem.compile_sampler(5, dtype)
+            assert type(sampler) is EventDemSampler
+            got = sampler.sample(2500)
+            _equal(got, want)
+            assert got[0].dtype == got[1].dtype == sampler.dtype
+        sampler = dem.compile_sampler(5)
+        into = np.full(want[0].shape, 7, dtype=np.int64), np.full(want[1].shape, 7, dtype=np.int64)
+        sampler.sample_into(*into)
+        _equal(into, want)
+        sparse, obs = dem.compile_sampler(5, "auto").sample_sparse(2500)
+        _equal((sparse.to_dense(dem.num_detectors), obs), want)
+        assert sparse.offsets.dtype == sparse.detector_index.dtype == np.int64 and sparse.value.dtype == obs.dtype
+        _equal(dem.compile_sampler(5, fast=True).sample(2500), want)
+        _equal(dem.sample(2500, 5, fast=True), want)
+        if q == 2:
+            packed = tuple(np.packbits(x.astype(np.uint8), axis=1, bitorder="little") for x in want)
+            _equal(dem.sample(2500, 5, bit_packed=True), packed)
+            _equal(dem.compile_sampler(5).sample(2500, bit_packed=True), packed)
+
+
+@pytest.mark.parametrize("q", [2, 3, 65537])
+def test_calls_of_every_kind_continue_one_stream(q):
+    dem = vectors.mixed_model(q)
+    total = 6000
+    want = _expected(dem, 9, total)
+    lists = _default(dem, 9).sample(total, True)
+    rng = np.random.default_rng(q)
+    for _ in range(6):
+        sampler, at = dem.compile_sampler(9), 0
+        while at < total:
+            n = min(total - at, int(rng.choice([0, 1, 7, 32, 33, 255, 256, 700, 1024, 1500])))
+            kind = int(rng.integers(6))
+            part = tuple(x[at:at + n] for x in want)
+            fired = (lists[0][at:at + n], lists[1][at:at + n], dem_module._fired_rows(lists[2], at, at + n))
+            if kind == 0:
+                _equal(sampler.sample(n), part)
+            elif kind == 1:
+                sparse, obs = sampler.sample_sparse(n)
+                _equal((sparse.to_dense(dem.num_detectors), obs), part)
+            elif kind == 2:
+                into = np.ones(part[0].shape, dtype=np.int64), np.ones(part[1].shape, dtype=np.int64)
+                sampler.sample_into(*into)
+                _equal(into, part)
+            elif kind == 3:
+                # The rows and the lists that the default walk has for the same shots.
+                _equal(sampler.sample(n, True), fired)
+            elif kind == 4:
+                sparse, obs, got = sampler.sample_sparse(n, True)
+                _equal((sparse.to_dense(dem.num_detectors), obs, got), fired)
+            else:
+                keep = (part[0][:, [0, 2]] == 0).all(axis=1)
+                got = sampler.sample(n, postselect=[2, 0])
+                _equal(got[:2], tuple(x[keep] for x in part))
+                assert got[2] == n - keep.sum()
+            at += n
+
+
+def test_iterators_and_fired_rows_with_a_mask():
+    dem = vectors.mixed_model(3)
+    want = _expected(dem, 4, 3000)
+    chunks = list(dem.compile_sampler(4).iter_sample(3000, 700))
+    _equal([np.concatenate(x) for x in zip(*chunks)], want)
+    chunks = list(dem.compile_sampler(4).iter_sample_sparse(3000, 700))
+    _equal([np.concatenate([s.to_dense(dem.num_detectors) for s, _ in chunks]),
+            np.concatenate([o for _, o in chunks])], want)
+    _equal(dem.compile_sampler(4).sample(900, True, postselect=[1]), _default(dem, 4).sample(900, True, postselect=[1]))
+    _equal(dem.compile_sampler(4).sample_sparse(900, True, postselect=[1]),
+           _default(dem, 4).sample_sparse(900, True, postselect=[1]))
+
+
+@pytest.mark.parametrize("q", [2, 3])
+def test_threads_do_not_change_the_rows(q, monkeypatch):
+    dem = vectors.mixed_model(q)
+    want = _expected(dem, 6, 50_000)
+    from sdim import _poisson_kernel
+    monkeypatch.setattr(_poisson_kernel, "_THREAD_NS", 1)
+    monkeypatch.setattr(_poisson_kernel, "thread_count", lambda: 4)
+    sampler = dem.compile_sampler(6, "auto")
+    det, obs = np.ones(want[0].shape, sampler.dtype), np.ones(want[1].shape, sampler.dtype)
+    sampler.sample_into(det[:333], obs[:333])
+    sampler.sample_into(det[333:], obs[333:])
+    _equal((det, obs), want)
+    _equal(dem.sample(50_000, 6), want)
+
+
+def test_small_pieces_of_sparse_rows(monkeypatch):
+    from sdim import _dem_event_sampler
+    monkeypatch.setattr(_dem_event_sampler, "_SPARSE_PIECE_BYTES", 1)
+    for q in (2, 5):
+        dem = vectors.mixed_model(q)
+        want = _expected(dem, 2, 5000)
+        sampler = dem.compile_sampler(2)
+        parts = [sampler.sample_sparse(n) for n in (10, 4000, 990)]
+        _equal((np.concatenate([s.to_dense(dem.num_detectors) for s, _ in parts]),
+                np.concatenate([o for _, o in parts])), want)
+
+
+def test_calls_from_several_threads_share_the_stream(monkeypatch):
+    from sdim import _dem_event_sampler
+    monkeypatch.setattr(_dem_event_sampler, "_SPARSE_PIECE_BYTES", 1)
+    dem = DetectorErrorModel.from_circuit(_circuit(3))
+    sampler, found, lock = dem.compile_sampler(8), [], threading.Lock()
+
+    def work(k):
+        for _ in range(8):
+            rows = sampler.sample(1500)[0] if k % 2 else sampler.sample_sparse(1500)[0].to_dense(dem.num_detectors)
+            with lock:
+                found.append(rows.tobytes())
+
+    threads = [threading.Thread(target=work, args=(k,)) for k in range(4)]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    rows = _expected(dem, 8, 32 * 1500)[0]
+    assert sorted(found) == sorted(rows[i:i + 1500].tobytes() for i in range(0, len(rows), 1500))
+
+
+@pytest.mark.parametrize("q", [2, 3, 5])
+def test_the_rows_have_the_law_of_the_circuit_model(q):
+    dem = DetectorErrorModel.from_circuit(_circuit(q, 1 if q > 2 else 2))
+    assert type(dem.__dict__["mechanisms"]) is ModelStore or _backend._native() is None
+    law = _law.dem_law(dem)
+    det, obs = dem.compile_sampler(3).sample(1_000_000)
+    assert _law.chi_square_test(det, obs, law).passed
+
+
+@pytest.mark.parametrize("q", [2, 3])
+def test_a_model_from_a_circuit_never_makes_its_list(q):
+    if _backend._native() is None:
+        pytest.skip("the arrays come from the extension")
+    dem = DetectorErrorModel.from_circuit(_circuit(q))
+    rows = []
+    for native in (True, False):
+        with contextlib.nullcontext() if native else _without_native():
+            sampler = dem.compile_sampler(7)
+            rows.append(sampler.sample(3000))
+            assert type(dem.__dict__["mechanisms"]) is ModelStore
+    sampler.sample(5, True)
+    assert type(dem.__dict__["mechanisms"]) is ModelStore
+    _equal(*rows)
+    assert dem.mechanisms                      # makes the list
+    _equal(dem.compile_sampler(7).sample(3000), rows[0])
+
+
+@pytest.mark.parametrize("read", [False, True])
+def test_later_changes_to_the_model_do_not_reach_the_sampler(read):
+    dem = DetectorErrorModel.from_circuit(_circuit(2))
+    other = DetectorErrorModel.from_circuit(_circuit(2))
+    if read:
+        assert dem.mechanisms
+    sampler = dem.compile_sampler(1)
+    for m in dem.mechanisms:
+        m.probability = 1.0
+    del dem.mechanisms[2:]
+    _equal(sampler.sample(500), _expected(other, 1, 500))
+    _equal(sampler.sample(500, True), tuple(_default(other, 1).sample(1000, True)[:2][i][500:] for i in (0, 1))
+           + (dem_module._fired_rows(_default(other, 1).sample(1000, True)[2], 500, 1000),))
+    _equal(sampler.fault_count_distribution(4), _default(other, 1).fault_count_distribution(4))
+    _equal(sampler.sample_with_fault_count(2, 300), _default(other, 1).sample_with_fault_count(2, 300))
+    fired = _default(other, 1).sample(200, True)
+    _equal(sampler.apply_fired(fired[2]), fired[:2])
+
+
+# What the events do not take, with its rows or its error on the default walk.
+_KEPT = {"below 0": (2, [ErrorMechanism(-0.1, [{0: 1}]), ErrorMechanism(0.2, [{1: 1}])]),
+         "above 1": (3, [ErrorMechanism(1.5, [{0: 1}])]),
+         "below 0 at a composite q": (4, [ErrorMechanism(-0.1, [{0: 1}])]),
+         "dimension 1": (1, [ErrorMechanism(0.5, [{0: 1}])])}
+_WRONG = {"nan": (2, [ErrorMechanism(float("nan"), [{0: 1}])]), "target": (2, [ErrorMechanism(0.1, [{9: 1}])]),
+          "dimension 0": (0, [ErrorMechanism(0.1, [{0: 1}])]),
+          "dimension 2**31": (1 << 31, [ErrorMechanism(0.1, [{0: 1}])])}
+
+
+@pytest.mark.parametrize("name", list(_KEPT))
+def test_a_model_that_keeps_the_default_walk(name):
+    q, mechanisms = _KEPT[name]
+    dem = DetectorErrorModel(q, 3, 1, mechanisms)
+    want = _default(dem, 3).sample(700, True)
+    sampler = dem.compile_sampler(3)
+    assert type(sampler) is CompiledDemSampler
+    _equal(sampler.sample(700, True), want)
+    _equal(dem.sample(700, 3), want[:2])
+
+
+@pytest.mark.parametrize("name", list(_WRONG))
+def test_a_wrong_model_gives_the_error_of_the_default_walk(name):
+    q, mechanisms = _WRONG[name]
+    dem = DetectorErrorModel(q, 3, 1, mechanisms)
+    with pytest.raises(ValueError) as want:
+        _default(dem, 3)
+    for call in (lambda: dem.compile_sampler(3), lambda: dem.sample(5, 3)):
+        with pytest.raises(ValueError) as got:
+            call()
+        assert str(got.value) == str(want.value)
+
+
+@pytest.mark.parametrize("q", [2, 3])
+def test_tables_without_rates_need_no_default_walk(q):
+    """A table that has X and Z often and XZ never has a negative rate. Its first events have its law."""
+    table = PauliTable(2, [(1, 0), (0, 1)], [0.2, 0.3])
+    dem = DetectorErrorModel(q, 2, 0, [ErrorMechanism(table.probability, [{0: 1}, {1: 1}], table=table)])
+    sampler = dem.compile_sampler(2)
+    assert type(sampler) is EventDemSampler
+    det, obs = sampler.sample(1_000_000)
+    assert _law.chi_square_test(det, obs, _law.dem_law(dem)).passed
+
+
+def test_models_and_calls_without_rows():
+    for dem in (DetectorErrorModel(3, 2, 1, []), DetectorErrorModel(2, 0, 0, []),
+                DetectorErrorModel(2, 2, 0, [ErrorMechanism(0.0, [{0: 1}])])):
+        sampler = dem.compile_sampler(1)
+        for n in (0, 5):
+            det, obs = sampler.sample(n)
+            assert det.shape == (n, dem.num_detectors) and obs.shape == (n, dem.num_observables)
+            assert not det.any() and not obs.any()
+            sparse, obs = sampler.sample_sparse(n)
+            assert sparse.num_shots == n and not len(sparse.value) and obs.shape == (n, dem.num_observables)
+            assert sampler.sample(n, True)[2].num_shots == n
+
+
+def test_a_call_that_raises_leaves_the_stream_where_it_was(monkeypatch):
+    from sdim import _dem_event_sampler
+    monkeypatch.setattr(_dem_event_sampler, "_SPARSE_PIECE_BYTES", 1)
+    dem = vectors.mixed_model(5)
+    want = _expected(dem, 4, 4000)
+    sampler = dem.compile_sampler(4)
+    _equal(sampler.sample(100), tuple(x[:100] for x in want))
+    calls = []
+
+    def fails(det):
+        calls.append(len(det))
+        if len(calls) == 2:
+            raise KeyboardInterrupt
+        return dem_module._sparsify(det)
+
+    monkeypatch.setattr(_dem_event_sampler, "_sparsify", fails)
+    with pytest.raises(KeyboardInterrupt):
+        sampler.sample_sparse(3500)
+    with pytest.raises(ValueError):
+        sampler.sample(-1)
+    _equal(sampler.sample(3900), tuple(x[100:] for x in want))
+
+
+_SEEDED = """
+from sdim import dem
+m = dem.DetectorErrorModel(2, 3, 0, [dem.ErrorMechanism(0.3, [{0: 1, 2: 1}]), dem.ErrorMechanism(0.2, [{1: 1}])])
+print(type(m.compile_sampler(5)).__name__, m.sample(300, 5)[0].tobytes().hex(), m.compile_sampler(5).sample(300)[0].tobytes().hex())
+"""
+
+
+def test_the_switch_is_off_by_default_and_the_chain_goes_first():
+    out = {}
+    source = os.path.dirname(os.path.dirname(os.path.abspath(sdim.__file__)))
+    for events, chain in (("", ""), ("1", ""), ("1", "1"), ("", "1")):
+        env = dict(os.environ, SDIM_DEM_EVENTS=events, SDIM_DEM_CHAIN=chain)
+        env["PYTHONPATH"] = os.pathsep.join([source] + [p for p in [env.get("PYTHONPATH")] if p])
+        result = subprocess.run([sys.executable, "-P", "-c", _SEEDED], env=env, cwd=_ROOT, capture_output=True,
+                                text=True, timeout=600)
+        assert result.returncode == 0, result.stderr
+        out[events + "/" + chain] = result.stdout.split()
+    assert [out[k][0] for k in ("/", "1/", "1/1")] == ["CompiledDemSampler", "EventDemSampler", "ChainDemSampler"]
+    assert out["1/1"] == out["/1"]
+    assert out["/"][1] != out["1/"][1] and all(rows[1] == rows[2] for rows in out.values())

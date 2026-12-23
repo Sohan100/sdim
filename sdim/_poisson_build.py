@@ -20,6 +20,7 @@ import numpy as np
 from . import _backend
 from . import _poisson_plan as rules
 from ._lazy_jit import _kernel, njit
+from ._model_store import ModelStore
 from ._poisson_rates import (FIXED, LINE, ONCE, RATE_BITS, SPAN, event_sources, once_rate, subgroup_rate,
                              table_choices, table_rates)
 from ._poisson_tables import CountTable, choice_table, count_table
@@ -471,11 +472,12 @@ def _prime_sources(dem, q: int) -> _Sources:
     mech_prob, n_gens, sizes, tgt, val = dem._flatten()
     n = len(n_gens)
     width = dem.num_detectors + dem.num_observables
-    if q == 2 and n and n_gens.max() <= rules.FIELD_ROWS and all(m.table is None for m in dem.mechanisms):
+    listed = [] if type(dem.__dict__.get("mechanisms")) is ModelStore else dem.mechanisms
+    if q == 2 and n and n_gens.max() <= rules.FIELD_ROWS and all(m.table is None for m in listed):
         return _qubit_sources(mech_prob, n_gens, sizes, tgt, val, width)
     table_of = np.full(n, -1, dtype=np.int64)
     tables: dict = {}
-    for m, mechanism in enumerate(dem.mechanisms):
+    for m, mechanism in enumerate(listed):
         if mechanism.table is not None:
             table_of[m] = tables.setdefault(mechanism.table, len(tables))
     gen_ptr = np.concatenate(([0], np.cumsum(n_gens)))
@@ -1138,7 +1140,10 @@ def build_plan(dem, counts: bool = True) -> EventPlan:
         raise ValueError("the event sampler takes at most 2**32 detectors and observables")
     shots = rules.tile_shots(width, q)
     prime = isprime(q)
-    plan = _native_plan(dem.mechanisms, q, width, shots, counts) if prime else None
+    held = dem.__dict__.get("mechanisms")
+    # The arrays of a model that has them, without its list of mechanisms. Such a model has no tables.
+    mechanisms = (*held.columns(), None, []) if type(held) is ModelStore else dem.mechanisms if prime else None
+    plan = _native_plan(mechanisms, q, width, shots, counts) if prime else None
     if plan is not None:
         return plan
     source = _prime_sources(dem, q) if prime else _listed_sources(event_sources(dem), q, width)
