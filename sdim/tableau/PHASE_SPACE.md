@@ -106,4 +106,4 @@ The tableau draws a number only for a random measurement. This method never lear
 
 1. D. Gross, "Hudson's theorem for finite-dimensional quantum systems", J. Math. Phys. 47, 122107 (2006), [arXiv:quant-ph/0602001](https://arxiv.org/abs/quant-ph/0602001).
 2. V. Veitch, C. Ferrie, D. Gross and J. Emerson, "Negative quasi-probability as a resource for quantum computation", New J. Phys. 14, 113011 (2012), [arXiv:1201.1256](https://arxiv.org/abs/1201.1256).
-3. A. Mari and J. Eisert, "Positive Wigner functions render classical simulation of quantum computation efficient", Phys. Rev. Lett. 109, 230503 (2012), [arXiv:1208.3645](https://arxiv.org/abs/1208.3645).
+3. A. Mari and J. Eisert, "Positive Wigner functions render classical simulation of quantum computation efficient", Phys. Rev. Lett. 109, 230503 (2012), [arXiv:1208.3660](https://arxiv.org/abs/1208.3660).
