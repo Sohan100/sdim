@@ -300,14 +300,20 @@ def _known_dense(program, circuits: list, n: int, q: int) -> bool:
     return dense
 
 
+def dense_for(program, circuits: list, n: int, q: int) -> bool:
+    """Whether the default sampler serves circuits because they are dense, whatever basis state they start in."""
+    if q == 2 or n < _DENSE_QUDITS:
+        return False
+    return is_dense(circuits, n, q) if program is None else _known_dense(program, circuits, n, q)
+
+
 def first_plan(circuits: list, n: int, q: int, program=None) -> records.RecordPlan | None:
     """
     The plan of circuits in |0>, or None for those that neither forms nor relations serve.  The Program of the circuits
     keeps that they are dense.
     """
-    if q > 2 and n >= _DENSE_QUDITS:
-        if is_dense(circuits, n, q) if program is None else _known_dense(program, circuits, n, q):
-            return None
+    if dense_for(program, circuits, n, q):
+        return None
     size = 0
     for circuit in circuits:
         operations = operations_of(circuit)

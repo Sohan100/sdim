@@ -420,12 +420,12 @@ def record_sampler(program, shots: int, bit_packed: bool):
 
 def _kept_plan(program, circuits: list, n: int, q: int, initial) -> RecordPlan | None:
     """`plan_of` for a call, or the plan of the call before it if nothing can have changed since."""
-    from ._form_shots import first_plan
+    from ._form_shots import dense_for, first_plan
 
     store = operations_of(circuits[0]) if len(circuits) == 1 else None
     kept = program.__dict__.get("_record_plan")
     if initial is not None:
-        return plan_of(circuits, n, q, initial)
+        return None if dense_for(program, circuits, n, q) else plan_of(circuits, n, q, initial)
     if type(store) is _OperationStore and not store.closed:
         # Rows are only added to an open store. A dict of a noise table can be changed by its owner, so it has a copy.
         key = store, len(store.rows), len(store.pending), n, q

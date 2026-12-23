@@ -1,6 +1,8 @@
 """sdim._form_shots: the records of a program from forms, their law, and the choice between forms and relations."""
+import copy
 import functools
 import itertools
+import pickle
 import random
 from concurrent.futures import ThreadPoolExecutor
 
@@ -441,6 +443,30 @@ def test_dense_circuits_with_noise_keep_the_default_sampler(q, monkeypatch):
     # The rule starts at 128 qudits and q = 3.
     assert first_plan([layers(q, 127, 10, rng, noise=0.01)], 127, q) is not None
     assert first_plan([layers(2, 128, 10, rng, noise=0.01)], 128, 2) is not None
+
+
+@pytest.mark.parametrize("q", (3, 5, 2147483629))
+def test_a_copy_of_a_program_makes_the_same_choice(q):
+    # A copy has its start state as a tableau.
+    rng = np.random.default_rng(q)
+    for noise in (0.0, 0.01):
+        for depth in (1, 10):
+            circuit = layers(q, 128, depth, rng, noise=noise)
+
+            def rows(program, shots):
+                np.random.seed(shots)
+                random.seed(shots)
+                return program.sample_measurements(shots)
+
+            for shots in (1, 2, 50):
+                wanted = rows(Program(circuit), shots)
+                program = Program(circuit)
+                for made in (copy.deepcopy(program), pickle.loads(pickle.dumps(program))):
+                    assert np.array_equal(rows(made, shots), wanted)
+                    # It keeps the answer for its next call.
+                    again = Program(circuit)
+                    rows(again, shots)
+                    assert np.array_equal(rows(made, 3), rows(again, 3))
 
 
 @pytest.mark.skipif(_backend._native() is None, reason="sdim._native is not in use")
