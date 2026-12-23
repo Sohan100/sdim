@@ -325,6 +325,18 @@ class Result(_Frozen):
         return F, _expand(self._segment._model._axes, chain)
 
     @property
+    def _group_plans(self) -> tuple:
+        """
+        Per group (content, digest): what its faults do to the T gates, and the BLAKE2b digest of it in 16 bytes.
+
+        The content is the part of the key with the totals of the axes. Groups with the same content have the same
+        rotations and the same coin space, and differ in the shift F. It is empty for a group without a rotation.
+        xtim's `group_plan_content`.
+        """
+        self._need("groups", "_group_plans")
+        return self._groups.plans()
+
+    @property
     def counters(self) -> dict:
         """Counters of the record route: shots, fired_faults, rotating_shots, terms, max_terms, groups, coins."""
         self._need("groups", "counters")
@@ -403,6 +415,22 @@ class Segment(_Frozen):
         dm = self._decided
         return tuple(DecisionRow(kind, expression, int(ref), {int(c): int(v) for c, v in row.items()})
                      for kind, expression, ref, row in zip(dm.classes, dm.expressions, dm.reference, dm.coin_rows))
+
+    @property
+    def _decision_operators(self):
+        """
+        The operator that each random decision measures, with the rotated axes: a
+        `sdim._port_axes.DecisionOperators`. xtim's `born_dec`. Needs `decisions`.
+        """
+        if not self._consume.decisions:
+            raise AttributeError("Segment has no '_decision_operators': declare Consume(decisions=True) to read it")
+        found = self._signs.get("decisions")
+        if found is None:
+            from ._port_axes import decision_operators
+            dm = self._decided
+            found = self._signs["decisions"] = decision_operators(self._model._axes._sweep,
+                                                                  dm.num_detectors + dm.num_observables, dm.classes)
+        return found
 
     def plan_structure(self, key: bytes):
         """
@@ -595,7 +623,7 @@ class _Groups:
         self.counters = counters
         self.x = None
         self._laws = {}
-        self._keys = None
+        self._keys = self._plans = None
 
     def _slice(self, g: int) -> tuple:
         s = int(self.first[g])
@@ -684,6 +712,18 @@ class _Groups:
                                      np.array([len(tk)], "<i8").tobytes(), np.stack((tk, tv), 1).astype("<i8").tobytes())))
             self._keys = tuple(out)
         return self._keys
+
+
+    def plans(self) -> tuple:
+        if self._plans is None:
+            from hashlib import blake2b
+            out = []
+            for g in range(len(self.first)):
+                _, _, key, value = self._slice(g)
+                content = np.stack((key, value), 1).astype("<i8").tobytes()
+                out.append((content, blake2b(content, digest_size=16).digest()))
+            self._plans = tuple(out)
+        return self._plans
 
 
 def _column(segment, consume, target: int) -> int:

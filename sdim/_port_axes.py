@@ -10,6 +10,8 @@ from the records when some product of stabilizers takes it there.
 
 from __future__ import annotations
 
+from typing import NamedTuple
+
 import numpy as np
 
 
@@ -22,7 +24,7 @@ class ForwardAxes:
     of section 19.1. The first `targets` detectors and observables of the sweep can be read.
     """
 
-    def __init__(self, sweep, targets: int):
+    def __init__(self, sweep, targets: int, images: bool = False):
         q, n = int(sweep.dimension), int(sweep.num_qudits)
         gid = sweep.gid.tolist()
         records, resets = sum(g in (14, 15) for g in gid), sum(g == 16 for g in gid)
@@ -30,13 +32,18 @@ class ForwardAxes:
         self.modulus = mod = 4 if q == 2 else q
         self.size = size = n + records + resets
         axes = int(sweep.num_axes)
-        rows = axes + size
-        # Row g is axis g once its gate is reached, and row axes + v starts as Z of wire v.
+        rows = axes + size * (3 if images else 1)
+        # Row g is axis g once its gate is reached, and row axes + v starts as Z of wire v. With `images` the X and
+        # then the Z of every wire follow, which no rotation changes.
         x, z = np.zeros((size, rows), dtype=np.int64), np.zeros((size, rows), dtype=np.int64)
         c = np.zeros(rows, dtype=np.int64)
         z[np.arange(size), axes + np.arange(size)] = 1
         alive = np.ones(rows, dtype=bool)
         alive[:axes] = False
+        alive[axes + size:] = False
+        if images:
+            x[np.arange(size), axes + size + np.arange(size)] = 1
+            z[np.arange(size), axes + 2 * size + np.arange(size)] = 1
         half = 0 if q == 2 else (q + 1) // 2
         unit = mod // q if q == 2 else 1                         # the phase of w
 
@@ -98,6 +105,7 @@ class ForwardAxes:
             c %= mod
         self.axes = [(x[:, g].copy(), z[:, g].copy(), int(c[g])) for g in range(axes)]
         self.stabilizers = [(x[:, s].copy(), z[:, s].copy(), int(c[s])) for s in np.flatnonzero(alive).tolist()]
+        self.images = (x[:, axes + size:], z[:, axes + size:], c[axes + size:]) if images else None
         # The records that each detector and observable reads.
         self.reads = np.zeros((records, targets), dtype=np.int64)
         ptr, target, value = sweep.rptr.tolist(), sweep.rtgt.tolist(), sweep.rcoef.tolist()
@@ -119,6 +127,24 @@ class ForwardAxes:
             power = -int(x[a, s]) * inverse % q
             x[:, s], z[:, s], c[s] = self.times((x[:, s], z[:, s], int(c[s])), old, power)
         alive[pivot] = False
+
+    def pull_back(self, rows: list) -> tuple:
+        """
+        V^-1 A V for operators A at the end, with V the Clifford circuit without its rotations, as (labels, phases).
+        Needs `images`.
+
+        V W(u) V^-1 = w^(c . u) W(S u), where the images are the columns S and c. S keeps the symplectic form, which
+        gives S^-1.
+        """
+        mod, (sx, sz, c), n = self.modulus, self.images, self.size
+        x, z = (np.array([row[i] for row in rows], dtype=np.int64).reshape(len(rows), n) % mod for i in (0, 1))
+        # [S u, S e] = [u, e], with e the X of a wire and then the Z of it.
+        form = (_product(z, sx, mod) - _product(x, sz, mod)) % mod
+        labels = np.concatenate((-form[:, n:] % mod, form[:, :n]), axis=1)
+        phases = (np.array([row[2] for row in rows], dtype=np.int64) - _product(labels, c[:, None], mod)[:, 0]) % mod
+        found = [self.bits(u[:n], u[n:], int(phase)) for u, phase in zip(labels, phases)]
+        return (np.array([np.concatenate(row[:2]) for row in found], dtype=np.int64).reshape(len(rows), 2 * n),
+                np.array([row[2] for row in found], dtype=np.int64))
 
     def times(self, u, v, power: int) -> tuple:
         """u v^power for two commuting rows."""
@@ -167,6 +193,51 @@ class ForwardAxes:
                 row = self.times(row, s, power)
         _, _, phase = self.bits(*row)
         return phase, found[len(self.stabilizers):]
+
+
+class DecisionOperators(NamedTuple):
+    """
+    What the random decisions of a circuit measure, before any of its Clifford gates act.
+
+    The circuit is V prod_g S_{P_g} |0...0>, with V Clifford and every record and reset on a wire of its own.
+    Decision k then measures O_k = w^phase W(x, z) on prod_g S_{P_g} |0...0>, and has the value v on the
+    eigenspace w^v. A fault set with the totals (F, T) sets the exponents of the S_{P_g} by T, and adds F to the value.
+
+    Attributes:
+        decisions (np.ndarray): int64[k]: the random decisions, in the order of `Result.decisions`. The others
+            have one value without noise.
+        operators (np.ndarray): int64[k, 2 n]: O_k on the n wires, the X powers and then the Z powers. The
+            wires are the qudits of the circuit, the records in circuit order, then the qudits that resets drop.
+        phases (np.ndarray): int64[k]: the power of w in front of each O_k.
+        axes (np.ndarray): int64[g, 2 n]: P_g of every axis, numbered as in `Segment.analysis`.
+        axis_phases (np.ndarray): int64[g]: the power of w in front of each P_g.
+    """
+
+    decisions: np.ndarray
+    operators: np.ndarray
+    phases: np.ndarray
+    axes: np.ndarray
+    axis_phases: np.ndarray
+
+
+def decision_operators(sweep, first: int, classes: list) -> DecisionOperators:
+    """The table of the decisions, which are the targets `first`, `first` + 1, ... of the sweep."""
+    forward = ForwardAxes(sweep, first + len(classes), images=True)
+    n, size = forward.num_qudits, forward.size
+    random = [k for k, name in enumerate(classes) if name != "deterministic"]
+
+    records = []
+    for k in random:
+        z = np.zeros(size, dtype=np.int64)
+        z[n:n + forward.num_records] = forward.reads[:, first + k]
+        records.append((np.zeros(size, dtype=np.int64), z, 0))
+    return DecisionOperators(np.array(random, dtype=np.int64), *forward.pull_back(records), *forward.pull_back(forward.axes))
+
+
+def _product(a, b, mod: int) -> np.ndarray:
+    """a @ b mod `mod`, for entries in [0, mod) below 2^31 and fewer than 2^16 terms per sum."""
+    high = (a >> 16) @ b % mod if mod > 1 << 16 else 0
+    return (high * (1 << 16) + (a & 0xFFFF) @ b) % mod
 
 
 def _solve(a: np.ndarray, b: np.ndarray, q: int) -> np.ndarray | None:

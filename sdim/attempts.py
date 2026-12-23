@@ -618,6 +618,42 @@ def _check_seed(seed):
     return seed
 
 
+def _splitmix64(x: int) -> int:
+    """The 64-bit finalizer of x + 0x9E3779B97F4A7C15 (Steele, Lea, Flood 2014)."""
+    mask = (1 << 64) - 1
+    z = (x + 0x9E3779B97F4A7C15) & mask
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9 & mask
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EB & mask
+    return z ^ (z >> 31)
+
+
+def _segment_seed(seed: int, segment: int) -> int:
+    """
+    The seed of piece number `segment` of a long run that is split into pieces, each a call of its own.
+
+    It is `seed` for piece 0 and splitmix64(seed ^ splitmix64(segment)) for the others, as xtim's `segment_seed`. The
+    pieces of one seed have different seeds. sdim does not split its own stream, so no call here uses it.
+
+    Args:
+        seed (int): In [0, 2^64). A larger one is refused, since the rule reads 64 bits.
+        segment (int): The number of the piece, in [0, 2^64).
+
+    Raises:
+        AttemptRefusal: `ATTEMPT_SEED` or `ATTEMPT_ARGUMENT`.
+    """
+    values = []
+    for code, name, v in (("ATTEMPT_SEED", "seed", seed), ("ATTEMPT_ARGUMENT", "segment", segment)):
+        try:
+            value = -1 if isinstance(v, (bool, np.bool_)) else operator.index(v)
+        except TypeError:
+            value = -1
+        if not 0 <= value < 1 << 64:
+            raise AttemptRefusal(code, f"{name} must be an int in [0, 2^64), got {v!r}")
+        values.append(value)
+    seed, segment = values
+    return seed if segment == 0 else _splitmix64(seed ^ _splitmix64(segment))
+
+
 def sample_until_accept(program: AttemptProgram, rows: int, seed, *, min_round=1) -> UntilAccept:
     """
     For every row, the attempts until its first accept, and its aborts by stage.

@@ -2834,10 +2834,11 @@ The record route draws the fired mechanisms of each shot with the walk of `sdim.
 
 xtim's group-indexed record surface compares as follows:
 
-1. Plan contents (kind 0, a diagonal plan $S^a\cdot CZ$, and kind 2, a term-route plan) and their 128-bit digests describe the Clifford that xtim's engine applies to its stored output state for the shot. sdim keeps no output state on this route. The sdim equivalent is the law of the group, given by its totals: the rotation exponents $\eta_g = \lambda\sigma_gT_g$ of (4.1), the offset (6.1) and the coin space (6.2).
+1. Plan contents (kind 0, a diagonal plan $S^a\cdot CZ$, and kind 2, a term-route plan) and their 128-bit digests describe the Clifford that xtim's engine applies to its stored output state for the shot. sdim keeps no output state on this route. The sdim equivalent is the law of the group, given by its totals: the rotation exponents $\eta_g = \lambda\sigma_gT_g$ of (4.1), the offset (6.1) and the coin space (6.2). The internal `Result._group_plans` gives the part $\tilde R$ of the key and a 128-bit digest of it. Groups with the same content have the same rotations and coin space. There is one kind of content. xtim's contents also differ for fault sets that turn two gates on one Pauli by opposite angles, or that only rename a coin. sdim merges the first and leaves out the second, so its contents can be equal there.
 2. Layout-3 record keys (kind, length, content, $P_{\mathrm{rec}}$ words, $y$ words) are a byte layout of the engine, versioned by `RECORD_KEY_LAYOUT`. The sdim key is the totals as above. Two shots have equal keys exactly when they have equal totals, and then equal laws. xtim's keys hold the coins of the shot too, so its groups are finer.
 3. `group_outcomes` ($u \Vert z$) are the coin and Born outcomes of the engine. In sdim they are the coins of each shot of a group on the basis of the group's coin space.
 4. `group_prefix`, `signs` and `plan_structure` read the output register, see 25.6. `record_layout` and `output_wires` describe the engine's internal wires and have no sdim meaning.
+5. `born_dec` holds the operator of every random decision. The internal `Segment._decision_operators` has them for the wires of the normal form, with $V$ the Clifford circuit without its rotations. Decision $k$ measures $O_k = V^{-1}\big(\prod_rZ_r^{a_{kr}}\big)V$, with $a_{kr}$ its coefficient on record $r$, on the state $\prod_gS_{P_g}\lvert0\ldots0\rangle$, with $P_g$ the axes moved to the start in the same way. A fault set changes $P_g$ into $\omega^{T_g}P_g$ and adds $F_k$ to the value. We carry the $X$ and $Z$ of every wire through $V$, which gives $V\widehat W(u)V^{-1} = \omega^{c\cdot u}\widehat W(Su)$. $S$ keeps the symplectic form, so $S^{-1}$ needs no elimination. xtim picks another start state, so its rows differ from these and the products of its operators with its axes do not.
 
 #### 25.6 The output register
 
@@ -2892,6 +2893,8 @@ Compiling attempts costs the model, plus per mechanism with $n$ rows an eliminat
 | Decisions in the port and in attempts against the state vector, and against xtim at $q = 2$ | `tests/test_port_decisions.py` | 2, 3, 5 |
 | Proposition 25.3 in both directions and the exponents, on random circuits with fixed faults | `tests/test_port_output.py::test_signs_are_those_of_the_state_vector` | 2, 3, 5 |
 | (25.1) with the $P$, $\eta_g$ and labels of the port | `tests/test_port_output.py::test_prefix_and_plan_give_the_noisy_state` | 2, 3, 5 |
+| The operators of the random decisions and the totals of a group give the law of the state vector, also for decisions that sdim refuses | `tests/test_port_tables.py::test_operators_give_the_law_of_the_decisions`, `test_operators_and_totals_give_the_law_of_a_group` | 2, 3, 5 |
+| The random decisions, how they commute with the axes, their law and the group contents against xtim's (live run) | `tests/test_port_tables.py` | 2 |
 | The joint counts of records and signs against xtim's (live run) | `tests/test_port_output.py::test_live_signs_have_xtims_law` | 2 |
 
 ### 26. Rejected shots
