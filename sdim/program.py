@@ -6855,7 +6855,11 @@ class Program:
         arrays = operations.block_arrays(False)
         n, d = initial.num_qudits, initial.dimension
         count = len(operations)
-        if (arrays is None or count < runner._MIN_WORK or count < runner._MIN_PER_SHOT
+        # The shot on the packed columns makes no n x n array, so it needs no least number of operations.
+        packed = (type(initial) is PendingIdentity and _LAZY_REFERENCE and runner.JIT_ENABLED
+                  and type(n) is int and type(d) is int and runner.columns_run(n, d))
+        if arrays is None or not count or not packed and (
+                count < runner._MIN_WORK or count < runner._MIN_PER_SHOT
                 or count * runner._QUDITS_SQUARED_PER_OPERATION < n ** 2):
             return None
         # The pauli_probs noise gates' rows and tables (see _TableRows).

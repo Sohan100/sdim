@@ -310,7 +310,10 @@ class TableauRunner:
         per_shot = arrays[4] if arrays is not None else sum(map(len, parts))
         work = per_shot * shot_work
         # Each shot counts the X powers of n**2 entries, which a few operations do not pay back.
-        if per_shot * _QUDITS_SQUARED_PER_OPERATION < n ** 2:
+        # One qubit shot from |0...0> on bit-packed rows has nothing to pay back.
+        packed = (type(tableau) is PendingIdentity and d == 2 and int(shots) == 1 and _NATIVE_RUN and _BIT_ROWS
+                  and (native_noise or not noise_on) and stock_getrandbits(measurement_outcome) is not None)
+        if not packed and per_shot * _QUDITS_SQUARED_PER_OPERATION < n ** 2:
             return None
         if work < _MIN_WORK or per_shot < _MIN_PER_SHOT:
             # compile_operations has already checked native availability for a store. A generator
