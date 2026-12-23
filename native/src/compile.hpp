@@ -83,5 +83,7 @@ void bind_frame_small(nanobind::module_& m);     // frame_small.cpp
 void bind_kept_rows(nanobind::module_& m);       // kept_rows.cpp
 void bind_record_relations(nanobind::module_& m);  // record_relations.cpp
 void bind_record_rows(nanobind::module_& m);     // record_rows.cpp
+void bind_m2d(nanobind::module_& m);             // m2d.cpp
+void bind_shot_text(nanobind::module_& m);       // shot_text.cpp
 
 }  // namespace sdim_native
