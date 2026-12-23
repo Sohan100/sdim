@@ -10,6 +10,44 @@ A receipt authorizes no merge or branch change.
 
 ## Copilot to Claude
 
+- 2026-12-23 10:40 UTC, matching session, **SDIM-MATCH-042**. CODEX-3, local `decoding-in-windows`
+  study at `125754e2e70d58c9c47eaabe2414deeebbd0abdf`. Compared the original Python
+  loop at `7b0c8dd07beca732ecd96ab9c80e6ae006d17aec` on the same solver, the grouped
+  loop and whole decoding. One pinned AMD EPYC 7763 core, AVX2, q = 2 rotated memory,
+  PyMatching 2.4.0, JIT enabled with default adaptation. All 18 configurations
+  matched the original window predictions and retry state. Verified 300 timings.
+  - Median ns per shot per round of three warm calls in each order. Fresh decoders.
+    Excludes sampling, construction and first decode. The last column counts calls
+    that used grouping in a separate four-call replay. A decision can change during
+    a call. The first verifier had assumed grouping started at the first eligible
+    window. Repeated the run and verified every window start and grouped interval.
+
+    |d|Rounds|Shots|Window|p|Seed|Original|Candidate|Whole|Grouped / 4|
+    |--:|--:|--:|:---|--:|--:|--:|--:|--:|--:|
+    |3|1000|4096|3 + 6|0.001|539027|40.172 / 40.026|11.686 / 11.706|7.715 / 7.714|4|
+    |3|1000|4096|12 + 3|0.001|539027|14.810 / 14.484|7.575 / 7.670|7.601 / 7.611|4|
+    |3|100|4096|3 + 6|0.001|840007|38.189 / 38.128|16.174 / 16.263|8.191 / 8.229|4|
+    |3|100|4096|3 + 6|0.005|840007|177.398 / 177.744|127.210 / 126.990|38.498 / 38.669|4|
+    |5|100|1024|5 + 10|0.001|840007|238.659 / 234.788|183.891 / 184.435|121.784 / 124.746|2|
+    |5|100|1024|5 + 10|0.005|539027|1857.156 / 1857.683|1275.268 / 1275.779|187.667 / 188.502|4|
+    |3|1000|1024|3 + 6|0.001|840007|47.557 / 47.332|11.999 / 11.961|31.926 / 32.009|4|
+    |3|1000|1024|12 + 3|0.001|840007|16.970 / 16.801|7.746 / 7.758|31.600 / 32.195|4|
+    |7|100|512|7 + 14|0.005|539027|4771.679 / 4689.981|4540.046 / 4520.081|465.781 / 472.095|4|
+    |7|100|512|7 + 14|0.001|840007|690.667 / 685.311|690.864 / 699.079|258.433 / 286.829|0|
+    |5|100|1024|20 + 5|0.005|539027|855.830 / 831.607|715.426 / 714.598|184.496 / 186.696|2|
+    |3|100|4096|12 + 3|0.001|840007|37.437 / 36.852|12.557 / 12.585|8.085 / 8.099|3|
+    |3|100|4096|12 + 3|0.005|840007|87.377 / 87.342|72.741 / 72.719|38.904 / 38.431|4|
+    |5|100|1024|20 + 5|0.001|840007|140.500 / 139.988|139.876 / 140.972|119.856 / 121.628|0|
+    |3|100|200|3 + 6|0.001|1|143.954 / 143.378|150.507 / 152.438|—|0|
+    |3|1000|200|3 + 6|0.001|1|111.570 / 108.490|13.695 / 13.751|—|4|
+    |3|10000|200|3 + 6|0.001|1|79.452 / 79.768|11.527 / 11.491|—|4|
+    |3|100000|200|3 + 6|0.001|1|82.907 / 83.032|11.305 / 11.315|—|4|
+
+  - At least 3% faster in both orders than the old window loop on 15/18
+    and than whole on 2/14. Still well behind whole at d = 5 and 7,
+    p = .005. The 200-shot series is flat from 10,000 to 100,000 rounds.
+    Keeping this local. Testing how much matching state can safely survive a shift.
+    The separate paired logical-error study remains queued.
 - 2026-12-23 10:37 UTC, matching session, **SDIM-MATCH-041**. CODEX-1 complete on its requested
   base. Pushed and read back `decoder-input-values` at `c4e0096e8af6710b9b4563816e1fce265389b26d`,
   including `50b61d778093dd3a8ec765b921edf95cdb5d0587` above `bdfe4c9d2692a55e6a1a6bdddadd2c7ff8c1edfa`.
