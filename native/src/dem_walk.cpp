@@ -3860,6 +3860,21 @@ nb::object magic_kept_draw(const KeptPlan& plan, ConstU64_2 states, int64_t c_lo
 
 constexpr int64_t kLaneTask = 4;
 
+// Draws n blocks into the rows of `out`, which starts at the first of them. The lanes take blocks side by side, so a
+// task has at least kLaneTask of them. Without the GIL.
+void lane_blocks(const KeptPlan& plan, const uint64_t* st, int64_t n, const RowsOut& out, int level, int64_t threads) {
+    const int64_t tasks = std::clamp<int64_t>(n / kLaneTask, 1, std::max<int64_t>(threads, 1));
+    sdim_native::on_team(tasks, threads, [&](int64_t i) {
+        const int64_t lo = n * i / tasks, hi = n * (i + 1) / tasks;
+        const TurnLease lease(plan);
+        RowsOut own = out;
+        own.det += lo * kKeptChunk * own.ds;
+        own.obs += lo * kKeptChunk * own.os;
+        own.cache = lease.cache.get();
+        walk_kept(plan, st + 4 * lo, hi - lo, own, level);
+    });
+}
+
 // Writes the shots of whole blocks with these random states into arrays, rows 256 * c onwards for block c:
 // integers of any size, or bit-packed rows with nd = bits_nd detectors when that is not negative. Returns False, with
 // nothing written, when the arrays do not fit.
@@ -3885,16 +3900,81 @@ bool magic_lane_rows(const KeptPlan& plan, ConstU64_2 states, int64_t c_lo, int6
     const uint64_t* const st = states.data();
     const int level = walk_level(isa);
     nb::gil_scoped_release release;
-    // The lanes take blocks side by side, so a task has at least kLaneTask of them.
-    const int64_t blocks = c_hi - c_lo, tasks = std::clamp<int64_t>(blocks / kLaneTask, 1, std::max<int64_t>(threads, 1));
-    sdim_native::on_team(tasks, threads, [&](int64_t i) {
-        const int64_t lo = c_lo + blocks * i / tasks, hi = c_lo + blocks * (i + 1) / tasks;
-        const TurnLease lease(plan);
-        const RowsOut out{d + lo * kKeptChunk * dc * item, o + lo * kKeptChunk * oc * item, static_cast<int>(nd), plan.width,
-                          packed ? 0 : item, dc * item, oc * item, lease.cache.get()};
-        walk_kept(plan, st + 4 * lo, hi - lo, out, level);
-    });
+    const RowsOut out{d + c_lo * kKeptChunk * dc * item, o + c_lo * kKeptChunk * oc * item, static_cast<int>(nd), plan.width,
+                      packed ? 0 : item, dc * item, oc * item, nullptr};
+    lane_blocks(plan, st + 4 * c_lo, c_hi - c_lo, out, level, threads);
     return true;
+}
+
+// A call of a sampler, with T the integers of its rows. `rest` is None or the rows (det, obs) of the last block of the
+// call before, of which `used` are given out. The states are those of the blocks after it, as many as the call
+// starts. Returns (det, obs, rest), with `rest` the rows of the last block when the call ends in it, else None. The
+// arrays can have rows past the last shot, and None is in the place of an array without columns.
+template <typename T>
+nb::object lane_call(const KeptPlan& plan, ConstU64_2 states, int64_t shots, nb::object rest, int64_t used, int64_t nd,
+                     const std::string& isa, int64_t threads) {
+    using Rows2 = nb::ndarray<T, nb::ndim<2>, nb::c_contig, nb::device::cpu>;
+    if (!g_tables_set.load()) throw nb::value_error("magic_lane_call: call dem_walk_tables first");
+    const int64_t no = plan.width - nd;
+    if (shots < 1 || nd < 1 || no < 0 || states.shape(1) != 4 || used < 0 || used > kKeptChunk)
+        throw nb::value_error("magic_lane_call: wrong sizes");
+    const size_t ds = static_cast<size_t>(nd) * sizeof(T), os = static_cast<size_t>(no) * sizeof(T);
+    const int64_t done = rest.is_none() ? 0 : std::min(shots, kKeptChunk - used);
+    const int64_t n = (shots - done + kKeptChunk - 1) / kKeptChunk, left = (shots - done) % kKeptChunk;
+    if (static_cast<int64_t>(states.shape(0)) < n) throw nb::value_error("magic_lane_call: the states do not cover the blocks");
+    // With a part of a block at the end, a small call draws into a buffer and a large one into rows past the end.
+    const size_t drawn = static_cast<size_t>(done + n * kKeptChunk);
+    const bool buffered = left && drawn * (ds + os) <= size_t{1} << 16;
+    const size_t rows = left && !buffered ? drawn : static_cast<size_t>(shots);
+    nb::object det = sdim_native::numpy_output<T>(rows, static_cast<size_t>(nd), false);
+    nb::object obs = no ? sdim_native::numpy_output<T>(rows, static_cast<size_t>(no), false) : nb::none();
+    const auto bytes = [](nb::handle a) { return reinterpret_cast<uint8_t*>(nb::cast<Rows2>(a).data()); };
+    uint8_t none = 0;  // where the rows of no observables are
+    uint8_t *const d = bytes(det), *const o = no ? bytes(obs) : &none;
+    if (done) {
+        const auto give = [&](nb::handle from, int64_t width, uint8_t* to) {
+            const Rows2 part = nb::cast<Rows2>(from);
+            if (static_cast<int64_t>(part.shape(0)) != kKeptChunk || static_cast<int64_t>(part.shape(1)) != width)
+                throw nb::value_error("magic_lane_call: wrong sizes");
+            std::memcpy(to, part.data() + used * width, static_cast<size_t>(done * width) * sizeof(T));
+        };
+        const nb::tuple parts = nb::cast<nb::tuple>(rest);
+        give(parts[0], nd, d);
+        if (no) give(parts[1], no, o);
+    }
+    std::unique_ptr<uint8_t[]> buffer;
+    uint8_t *to_d = d + static_cast<size_t>(done) * ds, *to_o = o + static_cast<size_t>(done) * os;
+    const size_t rows_drawn = static_cast<size_t>(n * kKeptChunk);
+    if (buffered) {
+        buffer.reset(new uint8_t[rows_drawn * (ds + os)]);
+        to_d = buffer.get();
+        to_o = to_d + rows_drawn * ds;
+    }
+    if (n) {
+        const uint64_t* const st = states.data();
+        const int level = walk_level(isa);
+        const RowsOut out{to_d, to_o, static_cast<int>(nd), plan.width, static_cast<int>(sizeof(T)), static_cast<int64_t>(ds),
+                          static_cast<int64_t>(os), nullptr};
+        nb::gil_scoped_release release;
+        lane_blocks(plan, st, n, out, level, threads);
+    }
+    if (!left) return nb::make_tuple(det, obs, nb::none());
+    if (buffered) {
+        std::memcpy(d + static_cast<size_t>(done) * ds, to_d, static_cast<size_t>(shots - done) * ds);
+        std::memcpy(o + static_cast<size_t>(done) * os, to_o, static_cast<size_t>(shots - done) * os);
+    }
+    const size_t last = static_cast<size_t>((n - 1) * kKeptChunk);
+    const nb::object more = nb::make_tuple(
+        sdim_native::numpy_copy<T>(to_d + last * ds, static_cast<size_t>(kKeptChunk), static_cast<size_t>(nd)),
+        no ? sdim_native::numpy_copy<T>(to_o + last * os, static_cast<size_t>(kKeptChunk), static_cast<size_t>(no)) : nb::none());
+    return nb::make_tuple(det, obs, more);
+}
+
+nb::object magic_lane_call(const KeptPlan& plan, ConstU64_2 states, int64_t shots, nb::object rest, int64_t used, int64_t nd,
+                           int item, const std::string& isa, int64_t threads) {
+    if (item == 1) return lane_call<uint8_t>(plan, states, shots, rest, used, nd, isa, threads);
+    if (item == 8) return lane_call<int64_t>(plan, states, shots, rest, used, nd, isa, threads);
+    throw nb::value_error("magic_lane_call: rows of uint8 or int64");
 }
 
 // Writes the rows of magic_kept_draw into zero arrays of an integer dtype.
@@ -4010,6 +4090,9 @@ void register_dem_walk(nb::module_& m) {
     m.def("magic_lane_rows", &magic_lane_rows, "plan"_a, "states"_a.noconvert(), "c_lo"_a, "c_hi"_a, "det"_a.noconvert(),
           "obs"_a.noconvert(), "isa"_a, "bits_nd"_a = -1, "threads"_a = 1,
           "Write the shots of magic_walk on whole blocks of 256 shots into arrays, or return False.");
+    m.def("magic_lane_call", &magic_lane_call, "plan"_a, "states"_a.noconvert(), "shots"_a, "rest"_a.none(), "used"_a,
+          "nd"_a, "item"_a, "isa"_a, "threads"_a,
+          "The rows (det, obs, rest) of the next shots of a sampler with a plan, after those left of its last block.");
     m.def("magic_kept_rows", &magic_kept_rows, "at"_a.noconvert(), "rows"_a.noconvert(), "det"_a.noconvert(), "obs"_a.noconvert(),
           "Write the rows of magic_kept_draw into zero arrays of detectors and observables.");
     m.def("dem_walk", &dem_walk, "plan"_a, "c_lo"_a, "c_hi"_a, "det"_a.noconvert(), "obs"_a.noconvert(), "chunk"_a,

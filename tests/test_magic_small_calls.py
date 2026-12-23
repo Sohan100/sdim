@@ -11,14 +11,16 @@ import pytest
 
 from sdim import _backend, _magic_sample, magic
 
-from .test_magic_blocks import MODELS
+from .test_magic_blocks import MODELS, cultivation
 from .test_magic_sampler_options import PythonWalk, noisy_protocol
 
 native = _backend._native()
 
 
-@pytest.fixture(scope="module", params=["four words", "cultivation_d5", "no axes", "q = 3"])
+@pytest.fixture(scope="module", params=["four words", "cultivation_d5", "distillation", "no axes", "q = 3"])
 def model(request):
+    if request.param == "distillation":  # no observables
+        return magic.model(cultivation("distillation_15_1_3_gatenoise"))
     return magic.model(noisy_protocol(3)) if request.param == "q = 3" else MODELS[request.param]()
 
 
@@ -122,3 +124,53 @@ def test_a_call_with_a_partial_block_draws_it_with_the_others(monkeypatch):
     assert calls[1:] == [(4, 3)]
     sampler.sample(200, threads=3)
     assert calls[2:] == [(1, 1)]
+
+
+@pytest.mark.skipif(native is None, reason="needs the C++ extension")
+@pytest.mark.parametrize("dtype", [np.uint8, np.int64])
+@pytest.mark.parametrize("isa", [i for i in ("scalar", "avx2", "avx512") if i in _backend.native_supported_isas()])
+@pytest.mark.parametrize("name", ["cultivation_d5", "distillation"])
+def test_the_rows_of_one_call_of_the_extension(name, isa, dtype, monkeypatch):
+    monkeypatch.setattr(magic, "_LANE_SHOTS", 0)
+    monkeypatch.setenv("SDIM_NATIVE_ISA", "avx512")
+    made = MODELS[name]() if name in MODELS else magic.model(cultivation("distillation_15_1_3_gatenoise"))
+    sampler = magic.MagicSampler(made, seed=6, dtype=dtype)
+    plan, nd = sampler._lane_plan(1 << 30), sampler.num_detectors
+    if plan is None:
+        pytest.skip("no plan on this machine")
+    want = whole(made, 6, 40 * 256, dtype)
+    item, states = np.dtype(dtype).itemsize, sampler._stream.states(0, 40)
+    for threads in (1, 3):
+        at, rest, block = 0, None, 0
+        for shots in (1, 254, 2, 255, 256, 300, 212, 512, 1000, 1024, 24, 5000, 1):
+            used = at % 256
+            det, obs, more = native.magic_lane_call(plan, states[block:], shots, rest, used, nd, item, isa, threads)
+            assert det.dtype == dtype and np.array_equal(det[:shots], want[0][at:at + shots])
+            assert (obs is None) == (sampler.num_observables == 0)
+            assert obs is None or np.array_equal(obs[:shots], want[1][at:at + shots])
+            new = max(0, -(-(at + shots) // 256) - block)
+            at, block = at + shots, block + new
+            assert (more is not None) == (new > 0 and at % 256 > 0)
+            if new:
+                rest = more
+            elif at % 256 == 0:
+                rest = None
+            if more is not None:
+                assert np.array_equal(more[0], want[0][256 * (block - 1):256 * block])
+
+
+@pytest.mark.skipif(native is None, reason="needs the C++ extension")
+def test_one_call_of_the_extension_refuses_wrong_sizes(monkeypatch):
+    monkeypatch.setattr(magic, "_LANE_SHOTS", 0)
+    sampler = magic.MagicSampler(MODELS["cultivation_d5"](), seed=6, dtype=np.uint8)
+    plan, nd = sampler._lane_plan(1 << 30), sampler.num_detectors
+    if plan is None:
+        pytest.skip("no plan on this machine")
+    states, no = sampler._stream.states(0, 4), sampler.num_observables
+    good = dict(states=states, shots=1024, rest=None, used=0, nd=nd, item=1, isa="scalar", threads=1)
+    native.magic_lane_call(plan, **good)
+    short = np.zeros((9, nd), np.uint8), np.zeros((9, no), np.uint8)
+    for wrong in (dict(shots=0), dict(shots=1025), dict(states=states[:, :3].copy()), dict(used=257), dict(used=-1),
+                  dict(nd=0), dict(nd=nd + no + 1), dict(item=2), dict(rest=short, used=8)):
+        with pytest.raises(ValueError):
+            native.magic_lane_call(plan, **{**good, **wrong})

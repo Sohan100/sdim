@@ -218,7 +218,7 @@ import numpy as np
 
 from ._lazy_jit import _kernel, njit
 from ._random import unread_draws
-from . import _magic_qubit
+from . import _backend, _magic_qubit
 from ._magic_gates import DECOMPOSITIONS, decompose
 from .gatedata import signed_t_weight, t_phase_order
 from .circuit import Circuit, CircuitInstruction
@@ -4954,6 +4954,7 @@ class MagicSampler:
         self._next_block = 0
         # The last block drawn, while the calls have returned only its first rows: (det, obs, rows returned).
         self._rest = None
+        self._lane_item, self._lane_ns = 0, 0.0  # of `_lane_call`, set with the plan
         # (block, fired lists of the whole block) for the block of `_rest`, when a call with return_fired drew it.
         self._rest_fired = None
         self._model = model
@@ -5275,6 +5276,10 @@ class MagicSampler:
 
     def _draw(self, shots: int, fired: bool, threads, packed=False):
         """The next `shots` rows of the stream, (det, obs) or with `fired` (det, obs, FiredMechanisms, MagicCoins)."""
+        if self._lanes and self._lane_item and shots and not fired and not packed:
+            rows = self._lane_call(shots, threads)
+            if rows is not None:
+                return rows
         from ._magic_sample import (coin_rows, coins_of, draw, draw_lanes, draw_walk, fired_lists, join_coins, no_coins,
                                     team_size)
         rows = np.zeros
@@ -5388,6 +5393,39 @@ class MagicSampler:
             return det, obs, _join_fired([p[0] for p in parts]), join_coins([p[1] for p in parts])
         return det, obs
 
+    def _lane_call(self, shots: int, threads):
+        """`_draw` of rows from the plan in one call of the extension, or None without it."""
+        native = _backend._native()
+        if native is None:
+            return None
+        with self._lock:
+            block, rest, used = self._next_block, None, 0
+            if self._rest is not None:
+                rest_det, rest_obs, used = self._rest
+                rest = rest_det, rest_obs
+            n = (shots + used - 1) // _SAMPLE_CHUNK if used else -(-shots // _SAMPLE_CHUNK)
+            ns, team = self._lane_ns, 1
+            if n * _SAMPLE_CHUNK * ns > 5e5:
+                from ._magic_sample import _TEAM_NS, team_size
+                if n * _SAMPLE_CHUNK * ns > _TEAM_NS[1]:
+                    return None  # `draw_lanes` takes long calls apart
+                team = team_size(n, ns, threads)
+            det, obs, last = native.magic_lane_call(self._lanes, self._stream.states(block, n), shots, rest, used,
+                                                    self._num_detectors, self._lane_item, _backend.native_isa(), team)
+            if obs is None:
+                obs = np.empty((len(det), 0), dtype=self._dtype)
+                if last is not None:
+                    last = last[0], np.empty((_SAMPLE_CHUNK, 0), dtype=self._dtype)
+            # The stream moves on only here, as in `_draw`.
+            self._next_block = block + n
+            if last is not None:
+                self._rest = (*last, (shots + used) % _SAMPLE_CHUNK)
+            elif n == 0 and used + shots < _SAMPLE_CHUNK:
+                self._rest = rest_det, rest_obs, used + shots
+            else:
+                self._rest = self._rest_fired = None
+        return (det, obs) if len(det) == shots else (det[:shots], obs[:shots])
+
     def _draws_in_pieces(self, shots: int, threads) -> bool:
         """Whether `_draw` makes these shots with `_draw_in_pieces`: one thread draws them."""
         return (threads is None and self._has_mechanisms
@@ -5445,6 +5483,10 @@ class MagicSampler:
             elif isa != "avx512":
                 fits = False
             plan = self._make_kept_plan(np.zeros(0, dtype=np.int64)) if fits else None
+            self._lane_ns = 10.0 * self._draw_cost()
+            self._lane_item = {np.dtype(np.uint8): 1, np.dtype(np.int64): 8}.get(np.dtype(self._dtype), 0)
+            if not self._num_detectors:
+                self._lane_item = 0
             self._lanes = False if plan is None else plan
         return self._lanes or None
 

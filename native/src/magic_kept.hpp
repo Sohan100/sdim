@@ -199,8 +199,8 @@ struct OddLaw {
     uint64_t odd[2]{};  // empty for no law
     sdim_magic::Image shift;
     int draws = 0, rank = 0;
-    std::array<uint32_t, kRank> mask;
-    std::array<sdim_magic::Image, kRank> row;
+    std::array<uint32_t, kRank> mask{};
+    std::array<sdim_magic::Image, kRank> row{};
 };
 
 // The rotations of shots with several faults that came up lately. One thread uses it at a time. What it holds
@@ -445,6 +445,7 @@ struct OddMap {
         std::array<sdim_magic::Image, OddLaw::kDraws> column;
         for (int c = 0; c < n; ++c) column[c] = sum[order[c]];
         law.rank = 0;
+        law.mask.fill(0);
         for (int c = 0; c < n; ++c) {
             const sdim_magic::Image v = column[c];
             if (!v) continue;
@@ -688,6 +689,20 @@ struct KeptStreams {
     }
 };
 
+#if SDIM_WALK_X86
+// The top bits of eight words, the first in the lowest bit.
+SDIM_WALK_TARGET("avx512f,avx512dq") inline uint32_t top_bits_avx512(const uint64_t* r) {
+    return _mm512_movepi64_mask(_mm512_loadu_si512(r));
+}
+
+SDIM_WALK_TARGET("avx2") inline uint32_t top_bits_avx2(const uint64_t* r) {
+    const auto four = [&](int at) SDIM_WALK_TARGET("avx2") {
+        return static_cast<uint32_t>(_mm256_movemask_pd(_mm256_loadu_pd(reinterpret_cast<const double*>(r + at))));
+    };
+    return four(0) | four(4) << 4;
+}
+#endif
+
 // The next `count` coins of lane l, at most OddLaw::kDraws, the first in the lowest bit.
 template <int Level>
 [[gnu::always_inline]] inline uint32_t take_coins(const GeoTables& g, KeptStreams& st, int l, int count) {
@@ -698,6 +713,14 @@ template <int Level>
     }
     const uint64_t* const r = st.buf[l] + st.i[l];
     st.i[l] += count;
+#if SDIM_WALK_X86
+    // Most shots draw at most eight coins, and how many is hard to predict. The words after the last one are of the
+    // same object.
+    if constexpr (Level >= kLevelAvx2) {
+        if (count <= 8) [[likely]]
+            return (Level == kLevelAvx512 ? top_bits_avx512(r) : top_bits_avx2(r)) & ((uint32_t{1} << count) - 1);
+    }
+#endif
     for (int c = 0; c < count; ++c) coins |= static_cast<uint32_t>(r[c] >> 63) << c;
     return coins;
 }
@@ -734,9 +757,13 @@ template <int Level>
         }
         if (law.rank != OddLaw::kNone) [[likely]] {
             const uint32_t coins = take_coins<Level>(g, st, l, law.draws);
-            if (law.rank == OddLaw::kLong) image ^= p.odd.once<Level>(law, coins);
             image ^= law.shift;
-            for (int j = 0; j < law.rank; ++j) {
+            if (law.rank == OddLaw::kLong) [[unlikely]] {
+                image ^= p.odd.once<Level>(law, coins);
+                return image;
+            }
+            // The masks after the last vector are 0, so most shots take the same number of steps.
+            for (int j = 0; j < (law.rank <= 4 ? 4 : OddLaw::kRank); ++j) {
                 const uint64_t on = uint64_t{0} - (std::popcount(coins & law.mask[j]) & 1);
                 image.word[0] ^= law.row[j].word[0] & on;
                 image.word[1] ^= law.row[j].word[1] & on;
@@ -1519,6 +1546,8 @@ void walk_kept_lanes_avx2(const GeoTables& g, const KeptPlan& p, int64_t chunk, 
 
 template <int Words, typename Out>
 void walk_kept_words(const KeptPlan& p, const uint64_t* states, int64_t n_blocks, const Out& out, int level) {
+    // One or two blocks leave most lanes of a register empty. With many candidates two blocks are faster in lanes.
+    if (n_blocks == 1 || (n_blocks == 2 && p.candidates < 400)) level = kLevelScalar;
 #if SDIM_WALK_X86
     if (level == kLevelAvx512) return walk_kept_lanes<Words>(g_tables, p, kKeptChunk, states, n_blocks, out);
     if (level == kLevelAvx2 && lanes_avx2(p, kKeptChunk))

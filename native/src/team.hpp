@@ -16,6 +16,10 @@ namespace sdim_native {
 // returns, so none lives when the process forks. The first exception of a task is thrown here. Without the GIL.
 template <typename Task>
 void on_team(int64_t n, int64_t threads, const Task& task) {
+    if (threads < 2 || n < 2) {
+        for (int64_t i = 0; i < n; ++i) task(i);
+        return;
+    }
     std::atomic<int64_t> next{0};
     std::exception_ptr failure;
     std::mutex lock;
