@@ -1,0 +1,369 @@
+"""
+The numba twin of native/src/record_relations.cpp and native/src/record_rows.cpp, for installs without the extension.
+
+The search for relations can end at other relations than the one in C++, and the rows are still the same (Lemma 9 of
+`docs/measurement-records.md`).
+"""
+
+from __future__ import annotations
+
+import numpy as np
+
+from . import _frame_draws as rules
+from . import _poisson_plan as events
+from . import frame_packed
+from ._lazy_jit import _kernel
+from ._poisson_kernel import _fill_words, _high, _seed_lanes
+
+_LANES = events.LANES
+_FILL_BLOCK = rules.FILL_BLOCK
+# Word 0 of the pairs of the stream D = 2.
+_STREAM = 4 + events.MAGIC_STREAM << 61
+# The most entries that the search for relations of more than two sums writes.
+_MOST_SOLVING = 1 << 28
+# The shots that go through the records at a time.
+_RUN_SHOTS = 512
+
+
+# --------------------------------------------------------------------------
+# Relations
+
+
+@_kernel(nogil=True)
+def _transposed_gates(rows, gates, begin, end, factors, q):
+    """Takes the rows of all sums (the X parts, then the Z parts) back through the gates end - 1 .. begin."""
+    n = rows.shape[0] // 2
+    width = rows.shape[1]
+    for i in range(end - 1, begin - 1, -1):
+        g = gates[i, 0]
+        a = gates[i, 1]
+        b = gates[i, 2]
+        if g == 5 or g == 6:            # H and its inverse
+            for s in range(width):
+                x = rows[a, s]
+                z = rows[n + a, s]
+                if g == 5:
+                    rows[a, s] = z
+                    rows[n + a, s] = q - x if x else 0
+                else:
+                    rows[a, s] = q - z if z else 0
+                    rows[n + a, s] = x
+        elif g == 7 or g == 8:          # P and its inverse
+            c = 1 if g == 7 else q - 1
+            for s in range(width):
+                rows[a, s] = (rows[a, s] + c * rows[n + a, s]) % q
+        elif g == 9 or g == 10:         # CNOT and its inverse
+            c = 1 if g == 9 else q - 1
+            for s in range(width):
+                rows[a, s] = (rows[a, s] + c * rows[b, s]) % q
+                rows[n + b, s] = (rows[n + b, s] + (q - c) * rows[n + a, s]) % q
+        elif g == 11 or g == 12:        # CZ and its inverse
+            c = 1 if g == 11 else q - 1
+            for s in range(width):
+                rows[a, s] = (rows[a, s] + c * rows[n + b, s]) % q
+                rows[b, s] = (rows[b, s] + c * rows[n + a, s]) % q
+        elif g == 13:
+            for s in range(width):
+                rows[a, s], rows[b, s] = rows[b, s], rows[a, s]
+                rows[n + a, s], rows[n + b, s] = rows[n + b, s], rows[n + a, s]
+        elif g == 22:
+            for s in range(width):
+                rows[a, s] = rows[a, s] * factors[2 * b] % q
+                rows[n + a, s] = rows[n + a, s] * factors[2 * b + 1] % q
+
+
+@_kernel(nogil=True)
+def _add_column(rows, p, factors, q):
+    """Adds factors[s] times column p to each column s."""
+    for r in range(rows.shape[0]):
+        c = rows[r, p]
+        if c:
+            for s in range(rows.shape[1]):
+                if factors[s]:
+                    rows[r, s] = (rows[r, s] + c * factors[s]) % q
+
+
+@_kernel(nogil=True)
+def _reduce(work, high, q, inverse, solved):
+    """Marks the rows of work whose first `high` entries are a combination of earlier rows, and reduces them."""
+    m = work.shape[0]
+    pivot = np.full(m, -1, dtype=np.int64)
+    for i in range(m):
+        for k in range(i):
+            if pivot[k] >= 0:
+                c = work[i, pivot[k]]
+                if c:
+                    for t in range(work.shape[1]):
+                        work[i, t] = (work[i, t] + (q - c) * work[k, t]) % q
+        for t in range(high):
+            if work[i, t]:
+                pivot[i] = t
+                break
+        if pivot[i] < 0:
+            solved[i] = True
+            continue
+        # c**(q - 2) is the inverse of c.
+        c = work[i, pivot[i]]
+        back = 1
+        e = inverse
+        while e:
+            if e & 1:
+                back = back * c % q
+            c = c * c % q
+            e >>= 1
+        if back != 1:
+            for t in range(work.shape[1]):
+                work[i, t] = work[i, t] * back % q
+
+
+class _Search:
+    """The sums of records of record_relations.cpp, with a dict of factors for each. The last record of a sum leads it."""
+
+    def __init__(self, n: int, q: int):
+        self.n, self.q = n, q
+        self.rows = np.zeros((2 * n, 64), dtype=np.int64)
+        self.terms: list = [None] * 64
+        self.dirty: set = set()
+        self.done: list = []
+        self.added = self.solving = 0
+
+    def used(self) -> list:
+        """The sums by their leading record."""
+        return sorted((s for s, terms in enumerate(self.terms) if terms), key=lambda s: max(self.terms[s]))
+
+    def add(self, to: dict, terms: dict, c: int) -> None:
+        for record, factor in terms.items():
+            value = (to.get(record, 0) + c * factor) % self.q
+            if value:
+                to[record] = value
+            else:
+                del to[record]
+
+    def finish(self, s: int) -> None:
+        terms = self.terms[s]
+        back = pow(terms[max(terms)], -1, self.q)
+        self.done.append(sorted((record, factor * back % self.q) for record, factor in terms.items()))
+        self.rows[:, s] = 0
+        self.terms[s] = None
+
+    def clear_fill(self, row: int) -> None:
+        q = self.q
+        hit = np.flatnonzero(self.rows[row]).tolist()
+        if not hit:
+            return
+        p = min(hit, key=lambda s: max(self.terms[s]))
+        back = pow(int(self.rows[row, p]), -1, q)
+        factors = np.zeros(self.rows.shape[1], dtype=np.int64)
+        for s in hit:
+            if s != p:
+                factors[s] = c = -int(self.rows[row, s]) * back % q
+                self.add(self.terms[s], self.terms[p], c)
+                self.dirty.add(s)
+        _add_column(self.rows, p, factors, q)
+        self.rows[:, p] = 0
+        self.terms[p] = None
+        self.dirty.discard(p)
+
+    def measure(self, gate: int, a: int, record: int) -> None:
+        read, filled = (self.n + a, a) if gate == 15 else (a, self.n + a)
+        self.clear_fill(filled)
+        if gate != 16:
+            for s in np.flatnonzero(self.rows[read]).tolist():
+                self.add(self.terms[s], {record: 1}, -int(self.rows[read, s]))
+        self.rows[read] = 0
+        if None not in self.terms:
+            self.rows = np.concatenate((self.rows, np.zeros_like(self.rows)), axis=1)
+            self.terms += [None] * len(self.terms)
+        s = self.terms.index(None)
+        self.terms[s] = {record: 1}
+        self.rows[read, s] = 1
+        self.dirty.discard(s)
+        self.added += 1
+
+    def settle(self) -> None:
+        """Finishes the sums that nothing reaches, and those that the same parts reach as an earlier sum."""
+        self.added = 0
+        last: dict = {}
+        ready = []
+        for s in self.used():
+            column = self.rows[:, s]
+            if not column.any():
+                ready.append((s, None))
+                continue
+            key = column.tobytes()
+            if key in last:
+                ready.append((s, last[key]))
+            last[key] = s
+        for s, other in reversed(ready):
+            if other is not None:
+                self.add(self.terms[s], self.terms[other], -1)
+        for s, _ in ready:
+            self.finish(s)
+            self.dirty.discard(s)
+        if self.dirty:
+            self.solve(0)
+
+    def solve(self, begin: int) -> None:
+        """Finishes the sums that are combinations of sums with earlier leading records, by the rows from `begin` on."""
+        order = self.used()
+        m, high = len(order), 2 * self.n - begin
+        self.dirty.clear()
+        if not begin:
+            self.solving += m * m * (high + m)
+            if self.solving > _MOST_SOLVING:
+                return
+        work = np.ascontiguousarray(np.concatenate((self.rows[begin:, order].T, np.eye(m, dtype=np.int64)), axis=1))
+        solved = np.zeros(m, dtype=np.bool_)
+        _reduce(work, high, self.q, self.q - 2, solved)
+        for i in np.flatnonzero(solved).tolist():
+            for k in np.flatnonzero(work[i, high:]).tolist():
+                if k != i:
+                    self.add(self.terms[order[i]], self.terms[order[k]], int(work[i, high + k]))
+        for i in np.flatnonzero(solved).tolist():
+            self.finish(order[i])
+
+    def size(self) -> int:
+        return sum(map(len, self.done)) + sum(len(terms) for terms in self.terms if terms)
+
+
+def record_relations(n: int, q: int, gates: np.ndarray, factors: np.ndarray, most: int):
+    """What sdim._native.record_relations gives: columns (ends, records, factors), or None with more than `most` terms."""
+    gates = gates.reshape(-1, 3)
+    search = _Search(n, q)
+    measured = np.flatnonzero((gates[:, 0] >= 14) & (gates[:, 0] <= 16))
+    end = len(gates)
+    for record in range(len(measured) - 1, -1, -1):
+        at = int(measured[record])
+        if at + 1 < end:
+            if 4 * search.added >= sum(1 for terms in search.terms if terms) + 32:
+                search.settle()
+                if search.size() > most:
+                    return None
+            _transposed_gates(search.rows, gates, at + 1, end, factors, q)
+        search.measure(int(gates[at, 0]), int(gates[at, 1]), record)
+        end = at
+    _transposed_gates(search.rows, gates, 0, end, factors, q)
+    # The X parts start at 0, and the Z parts with fills.
+    search.rows[:n] = 0
+    search.settle()
+    search.solve(n)
+    if search.size() > most:
+        return None
+    done = sorted(search.done, key=lambda relation: relation[-1][0])
+    terms = np.array([term for relation in done for term in relation], dtype=np.int64).reshape(-1, 2)
+    ends = np.cumsum([0] + [len(relation) for relation in done], dtype=np.int64)
+    return ends, terms[:, 0].copy(), terms[:, 1].copy()
+
+
+# --------------------------------------------------------------------------
+# Rows
+
+
+@_kernel(nogil=True)
+def _fills(start, gamma, group, fills, width, q, out):
+    """out[f] has the values of fill f, from the 64 shots of `group` on, or at q = 2 a word for each 64 shots."""
+    state = np.empty((4, _LANES), dtype=np.uint64)
+    blocks = (fills + _FILL_BLOCK - 1) // _FILL_BLOCK
+    words = np.empty(_FILL_BLOCK * width + _LANES, dtype=np.uint64)
+    qu = np.uint64(q)
+    for g in range(out.shape[1] if q == 2 else out.shape[1] // 64):
+        for b in range(blocks):
+            n = min(_FILL_BLOCK, fills - b * _FILL_BLOCK)
+            pair = np.uint64((group + g) * blocks + b)
+            _seed_lanes(state, start, gamma, np.uint64(_STREAM) + np.uint64(32) * pair, 0, _LANES)
+            _fill_words(state, words, (n * width + _LANES - 1) // _LANES, _LANES)
+            for f in range(n):
+                if q == 2:
+                    out[b * _FILL_BLOCK + f, g] = words[f]
+                else:
+                    for w in range(width):
+                        x = words[f * width + w]
+                        for s in range(w, 64, width):
+                            out[b * _FILL_BLOCK + f, 64 * g + s] = np.int64(_high(x, qu))
+                            x = x * qu
+
+
+@_kernel(nogil=True)
+def _detector_words(det, count, out, block):
+    """The bits of the first `count` packed rows as a row of words for each detector."""
+    for g in range(out.shape[1]):
+        for c0 in range(0, out.shape[0], 64):
+            for i in range(64):
+                word = np.uint64(0)
+                if 64 * g + i < count:
+                    for k in range(min(8, det.shape[1] - c0 // 8)):
+                        word |= np.uint64(det[64 * g + i, c0 // 8 + k]) << np.uint64(8 * k)
+                block[i] = word
+            frame_packed._transpose64(block)
+            for c in range(c0, min(c0 + 64, out.shape[0])):
+                out[c, g] = block[c - c0]
+
+
+@_kernel(nogil=True)
+def _bit_records(fixed, ends, rows, constants, fills, det, out):
+    f = 0
+    d = 0
+    for r in range(out.shape[0]):
+        if not fixed[r]:
+            for w in range(out.shape[1]):
+                out[r, w] = fills[f, w]
+            f += 1
+            continue
+        flip = np.uint64(0) - np.uint64(constants[d])
+        for w in range(out.shape[1]):
+            out[r, w] = det[d, w] ^ flip
+        for t in range(ends[d], ends[d + 1] - 1):
+            for w in range(out.shape[1]):
+                out[r, w] ^= out[rows[t], w]
+        d += 1
+
+
+@_kernel(nogil=True)
+def _value_records(fixed, ends, rows, coefs, constants, fills, det, noisy, q, out):
+    f = 0
+    d = 0
+    for r in range(out.shape[0]):
+        if not fixed[r]:
+            for s in range(out.shape[1]):
+                out[r, s] = fills[f, s]
+            f += 1
+            continue
+        for s in range(out.shape[1]):
+            out[r, s] = (constants[d] + (np.int64(det[s, d]) if noisy else 0)) % q
+        for t in range(ends[d], ends[d + 1] - 1):
+            c = q - coefs[t]
+            k = rows[t]
+            for s in range(out.shape[1]):
+                out[r, s] = (out[r, s] + c * out[k, s]) % q
+        d += 1
+
+
+def record_rows(plan, key: tuple, first: int, det, out, packed: bool) -> None:
+    """What RecordRows.sample writes, for a plan of sdim._measurement_records."""
+    q, n = plan.q, plan.records
+    ends, rows, coefs, constants = plan.relations
+    fixed = np.ones(n, dtype=np.bool_)
+    fixed[plan.random] = False
+    start, gamma = map(np.uint64, key)
+    n_fills = len(plan.random)
+    for lo in range(0, len(out), _RUN_SHOTS):
+        part = out[lo:lo + _RUN_SHOTS]
+        count = len(part)
+        groups = -(-count // 64)
+        size = groups if q == 2 else 64 * groups
+        kind = np.uint64 if q == 2 else np.int64
+        fills = np.empty((n_fills, size), dtype=kind)
+        _fills(start, gamma, first // 64 + lo // 64, n_fills, plan.noise.fill_width, q, fills)
+        if q == 2:
+            found = np.zeros((len(constants), size), dtype=np.uint64)
+            if det is not None:
+                _detector_words(det[lo:lo + count], count, found, np.empty(64, dtype=np.uint64))
+            made = np.empty((n, size), dtype=np.uint64)
+            _bit_records(fixed, ends, rows, constants, fills, found, made)
+            if n:
+                frame_packed.write(made, made, 2, np.zeros(n, dtype=np.int64), count, part, packed)
+            continue
+        made = np.empty((n, count), dtype=np.int64)
+        own = np.zeros((0, 0), dtype=np.uint8) if det is None else det[lo:lo + count]
+        _value_records(fixed, ends, rows, coefs, constants, fills, own, det is not None, q, made)
+        part[...] = made.T

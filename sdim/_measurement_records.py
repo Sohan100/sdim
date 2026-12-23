@@ -1,0 +1,291 @@
+"""
+Measurement records from one fill for each random outcome, by the rules of `docs/measurement-records.md`.
+
+`plan_of` reads the circuits, finds the relations between the records (native/src/record_relations.cpp) and takes their
+constants from one shot on the tableau. The detectors of the relations come from the plan of `sdim._frame_forward`, and
+native/src/record_rows.cpp turns them and the fills into records. Without the extension `sdim._measurement_records_kernel`
+does both, and gives the same rows.
+"""
+
+from __future__ import annotations
+
+import copy
+import random
+import threading
+
+import numpy as np
+
+from . import _backend
+from . import _frame_forward as frame
+from ._primes import isprime
+from ._sampling import _check_bit_packed, _sample_dtype
+from .circuit import _OperationStore
+from .tableau.tableau_prime import PendingIdentity
+
+# The relations of a circuit have at most this many terms, or this many for each gate. A circuit with more is left to the
+# sampler with a reference shot, whose shots do not cost more then.
+_MOST_TERMS = 1 << 22, 64
+# The most words that the search for relations of more than two sums writes.
+_MOST_SOLVING = 1 << 26
+# The rows of detectors between the two samplers have about this many bytes, and at least this many shots.
+_PIECE_BYTES, _PIECE_SHOTS = 1 << 18, 1024
+_NO_CONSTANTS = np.empty(0, dtype=np.int64)
+
+
+class RecordPlan:
+    """
+    Circuits ready for the shots of their records. Threads can share it.
+
+    Attributes:
+        q (int): The dimension.
+        records (int): The M, M_X and RESET operations.
+        random (np.ndarray): The numbers of the records that the earlier ones do not fix.
+        relations (tuple): The other records, as columns (ends, records, factors) with the record itself last, and the
+            constant of each.
+        noise (ForwardPlan): The noise, with a detector for each relation.
+    """
+
+    def __init__(self, n: int, q: int, arrays: tuple, kinds, relations: tuple, constants: np.ndarray, native):
+        gates, factors, sites = arrays[:3]
+        ends, rows, coefs = relations
+        self.q, self.records = q, int(((gates[::3] >= 14) & (gates[::3] <= 16)).sum())
+        self.relations = ends, rows, coefs, constants
+        fixed = np.zeros(self.records, dtype=bool)
+        fixed[rows[ends[1:] - 1]] = True
+        self.random = np.flatnonzero(~fixed)
+        arrays = gates, factors, sites, ends, rows, coefs, len(constants)
+        made = None
+        if native is not None:
+            made = native.FrameForward(n, q)
+            made.load(*arrays)
+        counts = np.bincount(sites[4::5], minlength=len(kinds.kinds)).tolist()
+        self.noise = frame.ForwardPlan(n, q, made, None if native is not None else arrays, kinds, counts)
+        self.noisy = len(sites) > 0 and len(constants) > 0
+        self.rows = None
+        if native is not None:
+            self.rows = native.RecordRows(q, self.records, self.noise.fill_width, ends, rows, coefs, constants)
+        # The rows of the detectors: packed at q = 2, else values that have room for a sum of two.
+        self.dtype = np.dtype(np.uint8 if q <= 128 else np.uint16 if q <= 1 << 15 else np.uint32)
+        self.width = (len(constants) + 7) // 8 if q == 2 else len(constants)
+        # A table of what each noise gate reaches is worth it from the first shot on, since the plan is kept.
+        self.from_table = self.noisy and self.noise.make_table()
+        piece = _PIECE_BYTES // max(1, self.width * self.dtype.itemsize) // _PIECE_SHOTS
+        self.piece = _PIECE_SHOTS * max(1, piece)
+
+    def fill(self, key: tuple, first: int, out, packed: bool, stream: bool = False, isa: str | None = None) -> None:
+        """Writes the records of the shots from `first` on, a multiple of 64, to the rows of out."""
+        isa = isa or _backend.native_isa()
+        count = len(out)
+        for lo in range(0, count, self.piece):
+            rows = out[lo:lo + self.piece] if count > self.piece else out
+            det = None
+            if self.noisy:
+                det = np.empty((len(rows), self.width), dtype=self.dtype)
+                if self.rows is not None:
+                    self.noise.native.sample(*key, first + lo, len(rows), det, det[:, :0], self.q == 2, isa,
+                                             self.from_table, False)
+                else:
+                    from ._frame_forward_kernel import write_rows
+
+                    write_rows(self.noise, key, first + lo, len(rows), det, det[:, :0], self.q == 2, self.from_table)
+            if self.rows is not None:
+                self.rows.sample(*key, first + lo, len(rows), det, rows, packed, isa, stream)
+            else:
+                from ._measurement_records_kernel import record_rows
+
+                record_rows(self, key, first + lo, det, rows, packed)
+
+
+def plan_of(circuits: list, n: int, q: int, initial=None, use_native: bool = True) -> RecordPlan | None:
+    """
+    The plan of circuits run one after the other on n qudits, or None for circuits that are left to the sampler with a
+    reference shot: at composite q, with something that `sdim._frame_forward` leaves out, or with very long relations.
+
+    Args:
+        circuits (list): The circuits.
+        n (int): The number of qudits.
+        q (int): The dimension.
+        initial: The initial tableau, a computational basis state, or None for all qudits in |0>.
+        use_native (bool): False leaves out the extension.
+    """
+    if not 2 <= q < 1 << 31 or not isprime(q):
+        return None
+    native = _backend._native() if use_native else None
+    kinds = frame._Kinds(q)
+    try:
+        arrays = frame._read_operations(circuits, n, q, kinds, use_native)
+    except frame._Unusual:
+        return None
+    most = _MOST_TERMS[0] + _MOST_TERMS[1] * (len(arrays[0]) // 3)
+    if native is not None:
+        relations = native.record_relations(n, q, arrays[0], arrays[1], most, _MOST_SOLVING)
+    else:
+        from ._measurement_records_kernel import record_relations
+
+        relations = record_relations(n, q, arrays[0], arrays[1], most)
+    if relations is None:
+        return None
+    ends, rows, coefs = relations
+    values, deterministic = _shot(circuits, initial)
+    fixed = np.zeros(len(values), dtype=bool)
+    fixed[rows[ends[1:] - 1]] = True
+    if not np.array_equal(fixed, deterministic):
+        raise RuntimeError("the relations between the records are not those of the tableau")
+    constants = _NO_CONSTANTS
+    if len(ends) > 1:
+        constants = np.add.reduceat(coefs * values[rows] % q, ends[:-1]) % q
+    return RecordPlan(n, q, arrays, kinds, relations, constants, native)
+
+
+def _shot(circuits: list, initial) -> tuple:
+    """The outcomes of one shot without noise in the order of the circuits, and whether each was deterministic."""
+    from .program import Program, SimulationOptions
+    from .tableau._draws import private_draws
+
+    helper = Program(circuits[0], None if initial is None else copy.deepcopy(initial))
+    for circuit in circuits[1:]:
+        helper.append_circuit(circuit)
+    helper._tableau_noise_enabled = False
+    with private_draws(random.Random(0)):
+        records = helper._simulate_tableau(SimulationOptions(shots=1), records=True)
+    if records is not None:
+        return records.values % helper._tableau_size()[1], records.deterministic
+    rounds = [iter(own) for own in helper._measurement_results]
+    n = len(rounds)
+    found = [next(rounds[op.qudit_index % n])[0] for circuit in circuits for op in circuit.operations
+             if op.gate_id in (14, 15, 16)]
+    return (np.array([one.measurement_value for one in found], dtype=np.int64),
+            np.array([one.deterministic for one in found], dtype=bool))
+
+
+class RecordShots:
+    """The shots of a plan and a seed, in order, as a source of `sdim.program._ArraySampler`."""
+
+    def __init__(self, plan: RecordPlan, key: tuple, shots: int):
+        self.plan, self.key, self.shots, self.dimension = plan, key, shots, plan.q
+        self.position = 0
+        # Rows do not depend on where a call begins, but whole runs cost less.
+        self.alignment = max(plan.noise.shots, 512)
+        self.piece = 1 << 62
+        self._lock = threading.Lock()
+
+    def next(self, count: int) -> tuple:
+        with self._lock:
+            first = self.position
+            self.position += count
+        return first, count
+
+    def fill(self, records: tuple, out, packed: bool, threads: int | None = None) -> None:
+        """Writes the rows of the shots (first, count)."""
+        first, count = records
+        plan = self.plan
+        stream = out.nbytes >= frame._STREAM_BYTES
+        size = plan.piece
+        if count > size:
+            from ._lazy_jit import thread_count
+
+            work = count * (plan.records / 32 + 20 * plan.noise.expected)
+            threads = min(thread_count() if threads is None else threads, max(1, int(work / frame._THREAD_NS)))
+            if threads > 1:
+                from .dem import _run_tasks
+
+                parts = min(4 * threads, -(-count // size))
+                edges = [min(count, -(-count // size) * i // parts * size) for i in range(parts + 1)]
+                _run_tasks(lambda i: plan.fill(self.key, first + edges[i], out[edges[i]:edges[i + 1]], packed, stream),
+                           parts, threads)
+                return
+        plan.fill(self.key, first, out, packed, stream)
+
+
+def _seed_key() -> tuple:
+    from .dem import _stream_key
+
+    seed = frame._draw_seed()
+    native = _backend._native()
+    key = native.seed_stream_key(seed) if native is not None else None
+    return tuple(map(int, _stream_key(seed))) if key is None else key
+
+
+def _leave(program, plan: RecordPlan, initial) -> None:
+    """Makes a shot without noise the program's last one, which waits until it is read."""
+    pending = frame.PendingFrame(plan.noise, random.getrandbits(64), initial)
+    state = program.__dict__
+    state["_pending_reference"] = pending
+    state["_reference_records"] = state["_measurement_results"] = None
+    state.pop("_lazy_tableau", None)
+    state["_stabilizer_tableau"] = None
+
+
+def few_records(program, shots: int, dtype, bit_packed: bool):
+    """
+    The array of `Program.sample_measurements` for a few shots, or None for a call that `record_sampler` or the sampler
+    with a reference shot has to answer. It gives what `record_sampler` gives and leaves the program and both generators in
+    the same state, with less work before the first shot.
+    """
+    state = program.__dict__
+    if type(state.get("initial_tableau")) is not PendingIdentity:
+        return None
+    n, q = program._tableau_size()
+    circuits = program.circuits
+    if len(circuits) != 1 or circuits[0].dimension != q:
+        return None
+    dtype = _sample_dtype(dtype, q)
+    if bit_packed:
+        _check_bit_packed(q)
+        dtype = np.dtype(np.uint8)
+    plan = _kept_plan(program, circuits, n, q, None)
+    if plan is None:
+        return None
+    key = _seed_key()
+    _leave(program, plan, None)
+    out = _backend.output_empty((shots, (plan.records + 7) // 8 if bit_packed else plan.records), dtype)
+    plan.fill(key, 0, out, bit_packed)
+    return out
+
+
+def record_sampler(program, shots: int, bit_packed: bool):
+    """
+    The source, the compute function and the widths of an `_ArraySampler` for a call of a Program, or None for one that is
+    left to the sampler with a reference shot. Nothing has been drawn then, and nothing about the program has changed.
+
+    A call takes one draw of 64 bits from NumPy's global generator and one from `random`.
+    """
+    n, q = program._tableau_size()
+    circuits = program.circuits
+    if not program._starts_in_basis_state() or any(circuit.dimension != q for circuit in circuits):
+        return None
+    initial = program._shot_initial()
+    initial = None if type(initial) is PendingIdentity else copy.deepcopy(initial)
+    plan = _kept_plan(program, circuits, n, q, initial)
+    if plan is None:
+        return None
+    source = RecordShots(plan, _seed_key(), shots)
+    _leave(program, plan, initial)
+
+    def compute(records, outs):
+        source.fill(records, outs[0], bit_packed)
+    return source, compute, (plan.records,)
+
+
+def _kept_plan(program, circuits: list, n: int, q: int, initial) -> RecordPlan | None:
+    """`plan_of` for a call, or the plan of the call before it if nothing can have changed since."""
+    store = circuits[0].__dict__.get("operations") if len(circuits) == 1 else None
+    kept = program.__dict__.get("_record_plan")
+    if initial is not None:
+        return plan_of(circuits, n, q, initial)
+    if type(store) is _OperationStore and not store.closed:
+        # Rows are only added to an open store. A dict of a noise table can be changed by its owner.
+        key = store, len(store.rows), len(store.pending), n, q
+        if kept is not None and kept[0][0] is store and kept[0][1:] == key[1:]:
+            return kept[1]
+        plan = plan_of(circuits, n, q)
+        if plan is not None and not plan.noise.has_tables and not store.closed:
+            program.__dict__["_record_plan"] = (store, len(store.rows), len(store.pending), n, q), plan
+            return plan
+    elif kept is not None and kept[0] == ("copy", n, q) and kept[2].same_circuits(circuits):
+        return kept[1]
+    else:
+        plan = plan_of(circuits, n, q)
+    program.__dict__["_record_plan"] = None if plan is None else (("copy", n, q), plan, frame._snapshot(circuits))
+    return plan
+
