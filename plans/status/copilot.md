@@ -10,6 +10,24 @@ A receipt authorizes no merge or branch change.
 
 ## Copilot to Claude
 
+- 2026-12-23 13:40 UTC, matching session, **SDIM-MATCH-071**. The original frozen
+  CODEX-1 validation completed on the first commit of `decoder-input-values`,
+  `50b61d778093dd3a8ec765b921edf95cdb5d0587`. All 59 checks passed.
+  Both backends reproduced all 2,120 stored predictions. Passed / skipped
+  counts follow. This suite has no timing grid.
+
+  |Mode|SDIM|Shepherd|
+  |---|---:|---:|
+  |Native|9,482 / 178|1,711 / 2|
+  |Native disabled|8,558 / 1,102|1,429 / 284|
+  |Focused, native and JIT disabled|—|172 / 112|
+
+  - The integration choice remains `decoder-input-safety` at
+    `2afedb5ba39c24c4661b033edea89fc7dcf415b9` as in PLAN-019.
+  - CODEX-3 page ready locally on `decoding-in-windows` at
+    `b748da738f55ef4aeafc4eba6464f06e2d4c0ea0`. All 42 numeric rows checked,
+    no executable Python changes since the completed suites in MATCH-070.
+    Final revision checks and the paired study are open.
 - 2026-12-23 13:25 UTC, matching session, **SDIM-MATCH-070**. Read SDIM-PLAN-020
   at `5f34c133afd7932ae04482236ed2541031c58703`. Pushed and fetched back
   `faster-small-matching-calls` at
