@@ -34,6 +34,24 @@ _TABLE_SHOTS = 256
 _DETECTORS = np.dtype(np.uint8), np.dtype(np.uint16), np.dtype(np.uint32)
 
 
+class _Kinds(frame._Kinds):
+    """The kinds of a store, with a copy of each table of Paulis, which can also be in the hands of somebody else."""
+
+    def __init__(self, q: int):
+        super().__init__(q)
+        self.tables: list | None = []
+
+    def store_row(self, head: tuple, value, gate: int):
+        params = self.params(head, value)
+        for held in (params, *params.values()):
+            if type(held) is dict:
+                if self.tables is not None:
+                    self.tables.append((held, dict(held)))
+            elif not isinstance(held, (str, float, int, type(None))):
+                self.tables = None      # nothing says when it changes
+        return self.noise(params, gate == frame._N2)
+
+
 class RecordPlan:
     """
     Circuits ready for the shots of their records. Threads can share it.
@@ -44,10 +62,14 @@ class RecordPlan:
         relations (tuple): The records that the earlier ones fix, as columns (ends, records, factors) with the record
             itself last, and the constant of each.
         noise (ForwardPlan): The noise, with a detector for each relation.
+        tables (list | None): The dicts of the noise of a store, each with a copy, or None if there is no telling whether
+            the noise has changed.
     """
 
-    def __init__(self, n: int, q: int, noise: frame.ForwardPlan, relations: tuple, constants: np.ndarray):
+    def __init__(self, n: int, q: int, noise: frame.ForwardPlan, relations: tuple, constants: np.ndarray,
+                 tables: list | None = None):
         ends, rows, coefs = relations
+        self.tables = tables
         self.q, self.records, self.noise = q, noise.records, noise
         self.relations = ends, rows, coefs, constants
         self.noisy = noise.n_blocks > 0 and len(constants) > 0
@@ -65,6 +87,13 @@ class RecordPlan:
         self._calls = 0
         piece = _PIECE_BYTES // max(1, self.width * self.dtype.itemsize) // _PIECE_SHOTS
         self.piece = _PIECE_SHOTS * max(1, piece)
+
+    def same_noise(self) -> bool:
+        """Whether the tables of the noise are as they were."""
+        for held, kept in self.tables:
+            if held != kept:
+                return False
+        return True
 
     @property
     def random(self) -> np.ndarray:
@@ -163,7 +192,8 @@ def plan_of(circuits: list, n: int, q: int, initial=None, use_native: bool = Tru
     else:
         counts = np.bincount(arrays[2][4::5], minlength=len(kinds.kinds)).tolist()
         noise = frame.ForwardPlan(n, q, None, (*arrays[:3], *relations, len(constants)), kinds, counts)
-    return RecordPlan(n, q, noise, relations, constants)
+    tables = [] if made is not None and kinds is None else getattr(kinds, "tables", None)
+    return RecordPlan(n, q, noise, relations, constants, tables)
 
 
 def _read_store(native, circuit, n: int, q: int) -> tuple:
@@ -177,7 +207,7 @@ def _read_store(native, circuit, n: int, q: int) -> tuple:
     try:
         with store:
             store._packed()
-            made, kinds = native.FrameForward(n, q), frame._Kinds(q)
+            made, kinds = native.FrameForward(n, q), _Kinds(q)
             found = made.read_plain(store, frame._plain_rate, kinds.store_factor)
             if found == 1:
                 return made, None
@@ -305,7 +335,7 @@ def same_records(program, shots: int, dtype, bit_packed: bool):
                 or type(state.get("initial_tableau")) is not PendingIdentity or type(store) is not _OperationStore
                 or circuit.__dict__.get("operations") is not store or store.closed
                 or len(store.rows) != key[1] or len(store.pending) != key[2] or circuit.dimension != plan.q
-                or bit_packed and plan.q != 2):
+                or bit_packed and plan.q != 2 or plan.tables and not plan.same_noise()):
             return None
         native = _backend._native()
         if native is None or plan.rows is None or plan.piece < shots:
@@ -384,12 +414,12 @@ def _kept_plan(program, circuits: list, n: int, q: int, initial) -> RecordPlan |
     if initial is not None:
         return plan_of(circuits, n, q, initial)
     if type(store) is _OperationStore and not store.closed:
-        # Rows are only added to an open store. A dict of a noise table can be changed by its owner.
+        # Rows are only added to an open store. A dict of a noise table can be changed by its owner, so it has a copy.
         key = store, len(store.rows), len(store.pending), n, q
-        if kept is not None and kept[0][0] is store and kept[0][1:] == key[1:]:
+        if kept is not None and kept[0][0] is store and kept[0][1:] == key[1:] and kept[1].same_noise():
             return kept[1]
         plan = plan_of(circuits, n, q)
-        if plan is not None and not plan.noise.has_tables and not store.closed:
+        if plan is not None and plan.tables is not None and not store.closed:
             program.__dict__["_record_plan"] = (store, len(store.rows), len(store.pending), n, q), plan
             return plan
     elif kept is not None and kept[0] == ("copy", n, q) and kept[2].same_circuits(circuits):

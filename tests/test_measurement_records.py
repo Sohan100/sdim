@@ -360,6 +360,30 @@ def test_a_changed_circuit_is_seen():
         assert not program.sample_measurements(100).any()
 
 
+@pytest.mark.parametrize("q", (2, 3))
+def test_a_changed_table_is_seen(q):
+    """A table that a circuit shares with its owner, while the circuit is still a store."""
+    from sdim.pauli_channel import canonical_pauli_probs
+
+    table = canonical_pauli_probs({"X": 0.25}, q, 1)
+    circuit = Circuit(1, q)
+    circuit.add_gate("N1", 0, pauli_probs=table)
+    circuit.add_gate("M", 0)
+    program = Program(circuit)
+    x = next(iter(table))
+    for p in (0.25, 1.0, 0.0):
+        table[x] = p
+        for shots in (1, 100, 3000):
+            for _ in range(3):
+                rows = program.sample_measurements(shots)
+                if shots > 1 or p != 0.25:
+                    assert (rows.any(), rows.all()) == ((True, False) if p == 0.25 else (p == 1, p == 1))
+        plan = program._record_plan
+        program.sample_measurements(1)
+        assert program._record_plan is plan or not NATIVE
+    assert not circuit.__dict__["operations"].closed
+
+
 def test_initial_tableaus_and_several_circuits():
     first, second = Circuit(3, 3), Circuit(3, 3)
     first.add_gate("H", 0)

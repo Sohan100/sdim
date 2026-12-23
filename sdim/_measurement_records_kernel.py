@@ -17,7 +17,7 @@ from ._poisson_kernel import _fill_words, _high, _seed_lanes
 
 _LANES = events.LANES
 _FILL_BLOCK = rules.FILL_BLOCK
-# Word 0 of the pairs of the stream D = 2.
+# Word 0 of the pairs of the domain D = 2, which circuits with T gates have too. A call never uses it for both.
 _STREAM = 4 + events.MAGIC_STREAM << 61
 # The most entries that the search for relations of more than two sums writes.
 _MOST_SOLVING = 1 << 28
