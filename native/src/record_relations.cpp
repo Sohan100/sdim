@@ -16,7 +16,7 @@
 // counts the factors i.
 //
 // In a random circuit a fill reaches about half of the sums, and each has many records. With sums as lists of records the
-// work then grows with n^3 for n qudits. So at q = 2 a long sum is a row of bits.
+// work then grows with n^3 for n qudits. So a long sum is a row with an entry for each record.
 #include "compile.hpp"
 #include "numpy_out.hpp"
 
@@ -113,8 +113,12 @@ public:
                 to[i] = std::min(sum, sum + q);
             }
         } else {
+            // With b = floor(2^32 c / q), c x - floor(b x / 2^32) q is c x mod q or q more, and below 2^32.
+            const uint32_t f = static_cast<uint32_t>(c), b = static_cast<uint32_t>((static_cast<uint64_t>(c) << 32) / q);
             for (size_t i = 0; i < units; ++i) {
-                if (from[i]) to[i] = static_cast<uint32_t>((to[i] + static_cast<uint64_t>(from[i]) * static_cast<uint64_t>(c)) % q);
+                const uint32_t x = from[i], over = static_cast<uint32_t>(static_cast<uint64_t>(b) * x >> 32);
+                const uint32_t product = f * x - over * q, sum = to[i] + std::min(product, product - q);
+                to[i] = std::min(sum, sum - q);
             }
         }
     }
@@ -139,8 +143,9 @@ class Search {
     using Unit = typename Ring::Unit;
 
 public:
-    // `most_terms` is the most records of all sums together, where a sum as bits counts its words. `most_solving` is the
-    // most units that the search for sums that more than one other sum clears may write.
+    // `most_terms` is the most terms of all relations together. `most_solving` is the most entries that the search for sums
+    // that more than one other sum clears may write. sdim/_measurement_records_kernel.py goes through the same steps and
+    // counts the same, so the relations and the choice to stop are the same there.
     Search(int64_t n, int64_t q, size_t most_terms, size_t most_solving)
         : n_(static_cast<size_t>(n)), q_(q), ring_(q), most_terms_(most_terms), most_solving_(most_solving) {
         grow(std::clamp<size_t>(n_, 64, 4096));
@@ -161,7 +166,7 @@ public:
                 seen_ = records_ - --records;
                 measure(code, static_cast<size_t>(a), records);
                 measuring = true;
-                if (terms_ > most_terms_) return false;
+                if (done_terms_.size() > most_terms_) return false;
                 continue;
             }
             if (measuring) {
@@ -181,7 +186,7 @@ public:
         for (size_t r = 0; r < n_; ++r) clear_row(r);
         settle();
         solve(n_, 2 * n_);
-        return terms_ <= most_terms_;
+        return done_terms_.size() <= most_terms_;
     }
 
     struct Relation {
@@ -193,19 +198,18 @@ public:
 
 private:
     static constexpr bool kBits = Ring::kEntries == 64;
-    // A list of records becomes bits once they take at most this many words for each record.
+    // A list of records becomes a row once that takes at most this many units for each record.
     static constexpr size_t kDense = 64;
     struct Sum {
         int64_t lead = 0;
         bool used = false, dirty = false;       // dirty: a fill has mixed it with another sum
         size_t tidy = 0;                        // the number of terms when equal records were last put together
         std::vector<Term> terms;
-        // At q = 2 a long sum has its records as bits instead. Bit i of word w is the record 64 (first + w) + i, counted
-        // from the last one of the circuit.
-        std::vector<uint64_t> bits;
+        // A long sum has a row of factors instead. It begins with unit `first` of a row with an entry for every record, the
+        // last one of the circuit first.
+        std::vector<Unit> row;
         size_t first = 0;
-        bool dense() const { return !bits.empty(); }
-        size_t size() const { return dense() ? bits.size() : terms.size(); }
+        bool dense() const { return !row.empty(); }
     };
 
     size_t slots() const { return sums_.size(); }
@@ -272,23 +276,17 @@ private:
         for (size_t s = slots; s-- > old;) free_.push_back(s);
     }
 
-    // The bits of a sum go from its leading record down, so that a sum with an earlier one adds to the end of its words.
-    size_t bit_of(int64_t record) const { return static_cast<size_t>(records_ - 1 - record); }
-    void flip(Sum& sum, int64_t record) {
-        const size_t bit = bit_of(record), w = bit / 64 - sum.first;
-        if (w >= sum.bits.size()) {
-            terms_ += w + 1 - sum.bits.size();
-            sum.bits.resize(w + 1, 0);
-        }
-        sum.bits[w] ^= uint64_t{1} << (bit % 64);
+    // The row of a sum goes from its leading record down, so that a sum with an earlier one adds to the end of it.
+    void add_record(Sum& sum, int64_t record, int64_t c) {
+        const size_t entry = static_cast<size_t>(records_ - 1 - record) - sum.first * Ring::kEntries;
+        if (entry / Ring::kEntries >= sum.row.size()) sum.row.resize(entry / Ring::kEntries + 1, 0);
+        Ring::set(sum.row.data(), entry, plus(Ring::get(sum.row.data(), entry), c));
     }
     void make_dense(Sum& sum) {
-        terms_ -= sum.terms.size();
-        sum.first = bit_of(sum.lead) / 64;
-        sum.bits.reserve(static_cast<size_t>(seen_ + 63) / 64 - sum.first);
-        sum.bits.assign(1, 0);
-        ++terms_;
-        for (const Term& t : sum.terms) flip(sum, t.first);
+        sum.first = static_cast<size_t>(records_ - 1 - sum.lead) / Ring::kEntries;
+        sum.row.reserve(static_cast<size_t>(seen_ - 1) / Ring::kEntries + 1 - sum.first);
+        sum.row.assign(1, 0);
+        for (const auto& [record, factor] : sum.terms) add_record(sum, record, factor);
         sum.terms.clear();
     }
 
@@ -302,33 +300,26 @@ private:
             while (i < t.size() && t[i].first == one.first) one.second = plus(one.second, t[i++].second);
             if (one.second) t[kept++] = one;
         }
-        terms_ -= t.size() - kept;
         t.resize(kept);
         sum.tidy = kept;
     }
 
     void add_terms(Sum& to, const Sum& from, int64_t c) {
-        if constexpr (kBits) {
-            if (from.dense() && !to.dense()) make_dense(to);
-            if (from.dense()) {
-                const size_t skip = from.first - to.first, end = skip + from.bits.size();
-                if (end > to.bits.size()) {
-                    terms_ += end - to.bits.size();
-                    to.bits.resize(end, 0);
-                }
-                ring_.add(to.bits.data() + skip, from.bits.data(), from.bits.size(), 1);
-                return;
-            }
-            if (to.dense()) {
-                for (const Term& t : from.terms) flip(to, t.first);
-                return;
-            }
+        if (from.dense()) {
+            if (!to.dense()) make_dense(to);
+            const size_t skip = from.first - to.first;
+            if (skip + from.row.size() > to.row.size()) to.row.resize(skip + from.row.size(), 0);
+            ring_.add(to.row.data() + skip, from.row.data(), from.row.size(), c);
+            return;
+        }
+        if (to.dense()) {
+            for (const auto& [record, factor] : from.terms) add_record(to, record, times(factor, c));
+            return;
         }
         for (const auto& [record, factor] : from.terms) to.terms.emplace_back(record, times(factor, c));
-        terms_ += from.terms.size();
         if (to.terms.size() > 2 * to.tidy + 64) {
             tidy(to);
-            if (kBits && kDense * to.terms.size() >= static_cast<size_t>(seen_) / 64) make_dense(to);
+            if (kDense * to.terms.size() >= static_cast<size_t>(seen_) / Ring::kEntries) make_dense(to);
         }
     }
 
@@ -336,16 +327,11 @@ private:
     void finish(size_t s) {
         Sum& sum = sums_[s];
         if (sum.dense()) {
-            for (size_t w = sum.bits.size(); w-- > 0;) {
-                for (uint64_t left = sum.bits[w]; left;) {
-                    const int bit = 63 - std::countl_zero(left);
-                    left ^= uint64_t{1} << bit;
-                    sum.terms.emplace_back(records_ - 1 - static_cast<int64_t>(64 * (sum.first + w)) - bit, 1);
-                }
-            }
-            terms_ += sum.terms.size();
-            terms_ -= sum.bits.size();
-            sum.bits.clear();
+            Ring::each(sum.row.data(), sum.row.size(), [&](size_t e, int64_t v) {
+                sum.terms.emplace_back(records_ - 1 - static_cast<int64_t>(sum.first * Ring::kEntries + e), v);
+            });
+            std::reverse(sum.terms.begin(), sum.terms.end());
+            sum.row.clear();
         }
         tidy(sum);
         const int64_t c = sum.terms.back().second;
@@ -358,17 +344,15 @@ private:
         }
         done_.push_back({sum.lead, constant, done_terms_.size(), sum.terms.size()});
         done_terms_.insert(done_terms_.end(), sum.terms.begin(), sum.terms.end());
-        terms_ += sum.terms.size();
         release(s);
     }
 
     void release(size_t s) {
         Sum& sum = sums_[s];
-        terms_ -= sum.size();
         sum.terms.clear();          // the next sum of the slot takes its room
-        sum.bits.clear();
+        sum.row.clear();
         if (sum.terms.capacity() > 256) sum.terms = {};
-        if (sum.bits.capacity() > 512) sum.bits = {};
+        if (sum.row.capacity() * sizeof(Unit) > 4096) sum.row = {};
         sum.used = false;
         free_.push_back(s);
         --live_;
@@ -508,10 +492,9 @@ private:
             for (const auto& [s, v] : hit_) {
                 Sum& sum = sums_[s];
                 if (sum.dense()) {
-                    flip(sum, record);
+                    add_record(sum, record, minus(v));
                 } else {
                     sum.terms.emplace_back(record, minus(v));
-                    ++terms_;
                 }
                 // A sum with one part, made since the last gate, is a relation now.
                 if (code == kM && fresh_[a] == s) finish(s);
@@ -527,7 +510,6 @@ private:
         sum.tidy = 1;
         sum.terms.assign(1, Term{record, 1});
         order_.emplace_back(s, record);
-        ++terms_;
         ++live_;
         ++added_;
         Ring::set(row(read), s, 1);
@@ -770,7 +752,7 @@ private:
         const size_t left = round(high), width = left + round(m);
         const bool last = begin > 0;
         if (!last) {
-            const size_t work = m * m / 2 * width;
+            const size_t work = m * m / 2 * (high + m);
             for (const size_t s : order) sums_[s].dirty = false;
             if (work > most_solving_) return;
             most_solving_ -= work;
@@ -834,7 +816,7 @@ private:
     int64_t q_, records_ = 0, seen_ = 0;        // the records, and those that the search has come to
     Ring ring_;
     size_t most_terms_, most_solving_;
-    size_t block_ = 1, units_ = 0, live_ = 0, added_ = 0, terms_ = 0;
+    size_t block_ = 1, units_ = 0, live_ = 0, added_ = 0;
     std::vector<Unit> rows_, mask_;             // the X parts, then the Z parts
     std::vector<Unit> phase_, count_;
     std::vector<uint64_t> blocks_;              // of each row, see over()

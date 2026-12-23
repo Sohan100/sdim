@@ -22,11 +22,12 @@ from ._sampling import _check_bit_packed, _sample_dtype
 from .circuit import _OperationStore
 from .tableau.tableau_prime import PendingIdentity
 
-# The relations of a circuit have at most this many terms, or this many for each gate. A circuit with more is left to the
-# sampler with a reference shot, whose shots do not cost more then.
+# The relations of a circuit have at most this many terms, and this many more for each gate. A circuit with more is left to
+# the sampler with a reference shot, whose shots do not cost more then. The two searches find the same relations, so this
+# choice does not depend on the extension.
 _MOST_TERMS = 1 << 22, 64
-# The most words that the search for relations of more than two sums writes.
-_MOST_SOLVING = 1 << 22
+# The most entries that the search for relations of more than two sums writes, at q = 2 and at the others.
+_MOST_SOLVING = 1 << 28, 1 << 22
 # The rows of detectors between the two samplers have about this many bytes, and at least this many shots.
 _PIECE_BYTES, _PIECE_SHOTS = 1 << 18, 1024
 # The first call of a plan makes the table of the noise from this many shots on.
@@ -175,13 +176,13 @@ def plan_of(circuits: list, n: int, q: int, initial=None, use_native: bool = Tru
     most = _MOST_TERMS[0] + _MOST_TERMS[1] * (len(gates) // 3)
     constants = None
     if native is not None:
-        relations = native.record_relations(n, q, gates, factors, most, _MOST_SOLVING)
+        relations = native.record_relations(n, q, gates, factors, most, _MOST_SOLVING[q > 2])
         if relations is not None:
             *relations, constants = relations
     else:
         from ._measurement_records_kernel import record_relations
 
-        relations = record_relations(n, q, gates, factors, most)
+        relations = record_relations(n, q, gates, factors, most, _MOST_SOLVING[q > 2])
     if relations is None:
         return None
     if constants is None or initial is not None:

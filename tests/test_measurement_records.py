@@ -310,7 +310,7 @@ def test_wrong_relations_are_refused(wrong):
 def test_dense_circuits(q, gates, measured):
     """
     Random gates, a measurement of every qudit, and then `gates` with some measurements on the way. The sums of the search
-    get long, and at q = 2 the one in C++ keeps them as bits.
+    get long, and the one in C++ keeps them as rows.
     """
     n, rng = 130, random.Random(6)
     circuit = Circuit(n, q)
@@ -334,6 +334,61 @@ def test_dense_circuits(q, gates, measured):
         for own, out in zip((plan, twin), made):
             own.fill((12345, 0x9E3779B97F4A7C15), 0, out, False)
         assert (made[0] == made[1]).all()
+
+
+def searches(circuit, q):
+    """The relations of the numba search, and before them those of the one in C++ if there is one. None for a circuit left out."""
+    plans = [records.plan_of([circuit], circuit.num_qudits, q, use_native=own) for own in ((True, False) if NATIVE else (False,))]
+    return [plan and plan.relations for plan in plans]
+
+
+@pytest.mark.skipif(not NATIVE, reason="there is one search only")
+@pytest.mark.parametrize("q", PRIMES)
+def test_both_searches_find_the_same_relations(q):
+    circuits = [surface_like(q, 7, 30), surface_like(q, 5, 4)]
+    circuits += [quiet_circuit(q, 6 + seed, 40 + 9 * seed, seed) for seed in range(25)]
+    circuits += [random_circuit(q, seed) for seed in range(25)]
+    for circuit in circuits:
+        one, other = searches(circuit, q)
+        for column, twin in zip(one, other):
+            assert np.array_equal(column, twin)
+
+
+def parity_circuit(n, q, helpers=False):
+    """
+    The last outcome of each of n qudits is a sum of the others' outcomes before. With helpers it is random instead, and only
+    the search meets the long sums.
+    """
+    circuit = Circuit(2 * n + 1 if helpers else n + 1, q)
+    if helpers:
+        circuit.add_gates("M", list(range(n + 1, 2 * n + 1)))
+    circuit.add_gates("M", list(range(n + 1)))
+    for a in range(n):
+        circuit.add_gate("CNOT", a, n)
+    for a in range(n):
+        circuit.add_gate("CNOT", n, a)
+    for a in range(n if helpers else 0):
+        circuit.add_gate("H", n + 1 + a)
+        circuit.add_gate("CNOT", n + 1 + a, a)
+    circuit.add_gates("M", list(range(n)))
+    return circuit
+
+
+@pytest.mark.parametrize("q", (2, 3, LARGE))
+def test_the_limit_on_terms_is_exact(q, monkeypatch):
+    """With and without the extension, a circuit is left out from the same number of terms on. Only relations count."""
+    usual = records._MOST_TERMS
+    long, helped = parity_circuit(90, q), parity_circuit(90, q, helpers=True)
+    for circuit in (long, helped, quiet_circuit(q, 20, 200), surface_like(q, 7, 9)):
+        terms = len(searches(circuit, q)[0][1])
+        gates = sum(1 <= operation.gate_id <= 16 or operation.gate_id == 22 for operation in circuit.operations)
+        for each in (0, 1):
+            for spare in (0, 1, -1):
+                monkeypatch.setattr(records, "_MOST_TERMS", (terms - each * gates + spare, each))
+                if terms - each * gates + spare >= 0:
+                    assert [found is not None for found in searches(circuit, q)] == [spare >= 0] * (1 + NATIVE)
+        monkeypatch.setattr(records, "_MOST_TERMS", usual)
+    assert len(searches(long, q)[0][1]) > 90 ** 2 // 2 > len(searches(helped, q)[0][1])
 
 
 def test_relations_are_short_in_a_memory():

@@ -1,8 +1,8 @@
 """
 The numba twin of native/src/record_relations.cpp and native/src/record_rows.cpp, for installs without the extension.
 
-The search for relations can end at other relations than the one in C++, and the rows are still the same (Lemma 9 of
-`docs/measurement-records.md`).
+The search for relations goes through the steps of the one in C++ in the same order and ends at the same relations, so both
+leave the same circuits to the sampler with a reference shot.
 """
 
 from __future__ import annotations
@@ -19,8 +19,6 @@ _LANES = events.LANES
 _FILL_BLOCK = rules.FILL_BLOCK
 # Word 0 of the pairs of the domain D = 2, which circuits with T gates have too. A call never uses it for both.
 _STREAM = 4 + events.MAGIC_STREAM << 61
-# The most entries that the search for relations of more than two sums writes.
-_MOST_SOLVING = 1 << 28
 # The shots that go through the records at a time.
 _RUN_SHOTS = 512
 
@@ -119,13 +117,14 @@ def _reduce(work, high, q, inverse, solved):
 class _Search:
     """The sums of records of record_relations.cpp, with a dict of factors for each. The last record of a sum leads it."""
 
-    def __init__(self, n: int, q: int):
-        self.n, self.q = n, q
+    def __init__(self, n: int, q: int, most_solving: int):
+        self.n, self.q, self.most_solving = n, q, most_solving
         self.rows = np.zeros((2 * n, 64), dtype=np.int64)
         self.terms: list = [None] * 64
         self.dirty: set = set()
         self.done: list = []
-        self.added = self.solving = 0
+        self.fresh: dict = {}       # the newest sum of a qudit, if it was made since the last gate
+        self.added = self.size = 0
 
     def used(self) -> list:
         """The sums by their leading record."""
@@ -143,8 +142,10 @@ class _Search:
         terms = self.terms[s]
         back = pow(terms[max(terms)], -1, self.q)
         self.done.append(sorted((record, factor * back % self.q) for record, factor in terms.items()))
+        self.size += len(terms)
         self.rows[:, s] = 0
         self.terms[s] = None
+        self.dirty.discard(s)
 
     def clear_fill(self, row: int) -> None:
         q = self.q
@@ -170,6 +171,8 @@ class _Search:
         if gate != 16:
             for s in np.flatnonzero(self.rows[read]).tolist():
                 self.add(self.terms[s], {record: 1}, -int(self.rows[read, s]))
+                if gate == 14 and self.fresh.get(a) == s:
+                    self.finish(s)
         self.rows[read] = 0
         if None not in self.terms:
             self.rows = np.concatenate((self.rows, np.zeros_like(self.rows)), axis=1)
@@ -177,8 +180,14 @@ class _Search:
         s = self.terms.index(None)
         self.terms[s] = {record: 1}
         self.rows[read, s] = 1
-        self.dirty.discard(s)
+        self.fresh[a] = None if gate == 15 else s
         self.added += 1
+
+    def pause(self) -> None:
+        """What comes between a run of measurements and the gates before it."""
+        self.fresh.clear()
+        if 4 * self.added >= max(sum(1 for terms in self.terms if terms) + 32, 192):
+            self.settle()
 
     def settle(self) -> None:
         """Finishes the sums that nothing reaches, and those that the same parts reach as an earlier sum."""
@@ -199,7 +208,6 @@ class _Search:
                 self.add(self.terms[s], self.terms[other], -1)
         for s, _ in ready:
             self.finish(s)
-            self.dirty.discard(s)
         if self.dirty:
             self.solve(0)
 
@@ -209,9 +217,10 @@ class _Search:
         m, high = len(order), 2 * self.n - begin
         self.dirty.clear()
         if not begin:
-            self.solving += m * m * (high + m)
-            if self.solving > _MOST_SOLVING:
+            work = m * m // 2 * (high + m)
+            if work > self.most_solving:
                 return
+            self.most_solving -= work
         work = np.ascontiguousarray(np.concatenate((self.rows[begin:, order].T, np.eye(m, dtype=np.int64)), axis=1))
         solved = np.zeros(m, dtype=np.bool_)
         _reduce(work, high, self.q, self.q - 2, solved)
@@ -222,32 +231,30 @@ class _Search:
         for i in np.flatnonzero(solved).tolist():
             self.finish(order[i])
 
-    def size(self) -> int:
-        return sum(map(len, self.done)) + sum(len(terms) for terms in self.terms if terms)
 
-
-def record_relations(n: int, q: int, gates: np.ndarray, factors: np.ndarray, most: int):
+def record_relations(n: int, q: int, gates: np.ndarray, factors: np.ndarray, most: int, most_solving: int):
     """What sdim._native.record_relations gives: columns (ends, records, factors), or None with more than `most` terms."""
     gates = gates.reshape(-1, 3)
-    search = _Search(n, q)
+    search = _Search(n, q, most_solving)
     measured = np.flatnonzero((gates[:, 0] >= 14) & (gates[:, 0] <= 16))
     end = len(gates)
     for record in range(len(measured) - 1, -1, -1):
         at = int(measured[record])
         if at + 1 < end:
-            if 4 * search.added >= sum(1 for terms in search.terms if terms) + 32:
-                search.settle()
-                if search.size() > most:
-                    return None
+            search.pause()
             _transposed_gates(search.rows, gates, at + 1, end, factors, q)
         search.measure(int(gates[at, 0]), int(gates[at, 1]), record)
+        if search.size > most:
+            return None
         end = at
+    if end:
+        search.pause()
     _transposed_gates(search.rows, gates, 0, end, factors, q)
     # The X parts start at 0, and the Z parts with fills.
     search.rows[:n] = 0
     search.settle()
     search.solve(n)
-    if search.size() > most:
+    if search.size > most:
         return None
     done = sorted(search.done, key=lambda relation: relation[-1][0])
     terms = np.array([term for relation in done for term in relation], dtype=np.int64).reshape(-1, 2)
