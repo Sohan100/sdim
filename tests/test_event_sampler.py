@@ -539,11 +539,11 @@ def test_rows_go_around_the_caches_unchanged(monkeypatch):
                 assert np.array_equal(np.hstack(stream.sample((1 << 14) - 5, dtype)), expected[:-5])
 
 
-def test_the_size_of_both_arrays_decides_how_a_sample_is_written(monkeypatch):
+def test_the_size_of_the_detectors_decides_how_a_sample_is_written(monkeypatch):
     if _native() is None:
         return
     monkeypatch.setattr("sdim._backend.output_empty_warm", lambda shape, dtype: (np.empty(shape, dtype), True))
-    stream, ways = EventStream(DetectorErrorModel(2, 100, 156, [ErrorMechanism(0.1, [{0: 1, 200: 1}])]), 1), []
+    stream, ways = EventStream(DetectorErrorModel(2, 256, 1000, [ErrorMechanism(0.1, [{0: 1, 300: 1}])]), 1), []
 
     class Rows:
         def sample(self, *args):

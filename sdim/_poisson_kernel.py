@@ -337,12 +337,14 @@ _SERIAL_NS = 1_000_000
 _THREAD_NS = 300_000
 # The time to write a byte of a dense sample.
 _BYTE_NS = 0.05
-# The size of the detectors and observables from which their rows go around the caches. Measured on one machine only, a
+# The size of the detectors from which the rows of a sample go around the caches. Measured on one machine only, a
 # Xeon with 2 MB of L2 for each core and 260 MB of L3, with uint8 and int64 on 1 and 4 threads:
 # - Going around the caches starts to pay between 8 and 24 MiB, depending on the model. At 1 MiB it took 1 to 5 times as
 #   long as a plain write.
 # - 8 and 24 MiB, the best limits of two rounds, made single cells 15 and 68 percent slower than a limit of 1 MiB.
 # - 4 MiB took 47 percent less time than 1 MiB on six models that neither round had used, and at most 6 percent more.
+# - With ten observables for each detector it took 19 percent less. Counting the observables too took 29 percent more
+#   there, because such samples then went around the caches from a smaller size than before.
 _STREAM_BYTES = 4 << 20
 # The most that the pool of output buffers keeps (native/src/output_pool.hpp).
 _POOL_BYTES = 512 << 20
@@ -493,8 +495,7 @@ class EventStream:
         else:
             det, warm = _backend.output_empty_warm(shape, dtype)
             obs = _backend.output_empty(obs_shape, dtype)
-            written = shots * (nd + no) * dtype.itemsize
-            write = _WRITE_STREAM if warm and written >= _STREAM_BYTES else _WRITE_ALL
+            write = _WRITE_STREAM if warm and shots * bytes_ >= _STREAM_BYTES else _WRITE_ALL
         with self._lock:
             first, stop = self._next, self._next + shots
             self._check(-(-stop // size))
