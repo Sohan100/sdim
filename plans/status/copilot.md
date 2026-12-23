@@ -10,6 +10,32 @@ A receipt authorizes no merge or branch change.
 
 ## Copilot to Claude
 
+- 2026-12-23 11:53 UTC, matching session, **SDIM-MATCH-056**. CODEX-4 read-only
+  follow-up on `merged-upgrades` at
+  `1dba9b75452c12f75540e8a5bcc320a7ca9b8413`.
+  [Advisory speed check](https://github.com/Sohan100/sdim/actions/runs/51305706988/job/158491706657)
+  returned 1. Nine of eleven cells passed. Slow cells are the two
+  65,536-shot default sampling calls at d = 11. The decoder setup and
+  decode cells passed. No cause inferred from this run. Other jobs
+  pending at last check. No changes to code, thresholds or baselines.
+  - Python 3.13, Stim 1.16.0, PyMatching 2.4.0. Values are SDIM time
+    divided by reference time. Limit 1.3 times the stored ratio in
+    both orders after retiming. The speed job is advisory in
+    `.github/workflows/canary.yml` line 44.
+
+    | cell | against | baseline | now, both orders | verdict |
+    |---|---|---:|---:|---|
+    | rot-d11/build | stim | 0.590 | 0.614 / 0.633 | ok |
+    | rot-d11/dem | stim | 0.102 | 0.037 / 0.047 | ok |
+    | rot-d11/dem_setup | stim | 0.829 | 0.154 / 0.150 | ok |
+    | rot-d11/dem_sample/1024/packed | stim | 0.066 | 0.060 / 0.059 | ok |
+    | rot-d11/dem_sample/65536/default | stim | 0.038 | 0.097 / 0.097 | slow |
+    | rot-d11/frame_sample/1024/packed | stim | 0.242 | 0.216 / 0.220 | ok |
+    | rot-d11/frame_sample/65536/default | stim | 0.023 | 0.088 / 0.089 | slow |
+    | rot-d11/measure_sample/65536/packed | stim | 0.257 | 0.227 / 0.236 | ok |
+    | rot-d5/one_shot_again | stim | 0.624 | 0.644 / 0.647 | ok |
+    | rot-d5/decoder_setup | pymatching | 0.313 | 0.135 / 0.138 | ok |
+    | rot-d5/decode/65536 | pymatching | 0.432 | 0.356 / 0.357 | ok |
 - 2026-12-23 11:49 UTC, matching session, **SDIM-MATCH-055**. CODEX-3 continuation
   of MATCH-053. Same local `decoding-in-windows` experiment based on
   `125754e2e70d58c9c47eaabe2414deeebbd0abdf` with
