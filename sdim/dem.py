@@ -3978,7 +3978,9 @@ def _sampler_replay_arrays(arrays: tuple, fired_arrays: tuple, loose: tuple) -> 
     gen_ptr = np.zeros(n_mech + 1, dtype=np.int64)
     np.cumsum(n_gens, out=gen_ptr[1:])
     sizes = np.zeros(int(gen_ptr[-1]), dtype=np.int64)
-    _pack_sizes(pack, block_start, np.ascontiguousarray(gen_ptr[order]), np.ascontiguousarray(n_gens[order]), sizes)
+    native = _backend._native()
+    read_sizes = _pack_sizes if native is None or not hasattr(native, "pack_sizes") else native.pack_sizes
+    read_sizes(pack, block_start, np.ascontiguousarray(gen_ptr[order]), np.ascontiguousarray(n_gens[order]), sizes)
     ent_ptr = np.zeros(len(sizes) + 1, dtype=np.int64)
     np.cumsum(sizes, out=ent_ptr[1:])
     gens = _segments(gen_ptr[order], n_gens[order])
@@ -4118,8 +4120,10 @@ def _apply_fired(fired, dtype, d: int, num_detectors: int, num_observables: int,
                              f"{int(tab_info[table_of[e], 1]) - 1}")
         raise ValueError(f"fired mechanism {e} (mechanism {index}) has coefficient {int(coefficients[c])}, "
                          f"outside 0 .. {d - 1}")
-    _replay_fired(det, obs, d, offsets, mechanism_index, coefficient_offsets, coefficients, gen_ptr, ent_ptr,
-                  ent_tgt, ent_val, mech_table, tab_info, tab_coef)
+    native = _backend._native()
+    replay = _replay_fired if native is None or not hasattr(native, "replay_fired") else native.replay_fired
+    replay(det, obs, d, offsets, mechanism_index, coefficient_offsets, coefficients, gen_ptr, ent_ptr,
+           ent_tgt, ent_val, mech_table, tab_info, tab_coef)
     return det, obs
 
 
