@@ -7,6 +7,8 @@ from __future__ import annotations
 import copy
 import hashlib
 import pickle
+import sys
+import threading
 
 import numpy as np
 import pytest
@@ -159,6 +161,83 @@ def test_edits_after_the_compile_do_not_count(make, listed, d):
         assert len(got) == len(want)
         for a, b in zip(got, want):
             assert _same(a, b), (edit.__name__, a, b)
+
+
+def _threaded_fidelity(c):
+    """`_fidelity` without the list of patterns, which a `clear` of another thread empties."""
+    from sdim.magic import RecordFidelity
+    fidelity = compile_fidelity(c)
+    evaluator = RecordFidelity(fidelity)
+
+    def read():
+        shots = fidelity.sample(30, seed=5)
+        out = [np.asarray(shots.outputs), fidelity.evaluate(shots), evaluator.evaluate(shots)]
+        evaluator.stats()
+        evaluator.content_structures()
+        evaluator.clear()
+        return [*out, evaluator.evaluate(shots)]
+    return read
+
+
+def _threaded_fidelity_with_decisions(c):
+    c.add_gate("DECISION", index=0, rec=-1)
+    return _threaded_fidelity(c)
+
+
+def _patterns(c):
+    """`_partitioned` without its shots, which are one stream that the threads share out."""
+    branched = BranchedCircuit(3, c.dimension, 1)
+    branched.add(c)
+    first = Circuit(3, c.dimension)
+    first.add_gate("M", 2)
+    first.add_gate("DETECTOR", expr="rec[-1]")
+    branched.add_if(0, first)
+    sampler = compile_partitioned_sampler(branched, seed=7)
+
+    def read():
+        made = [sampler.sampler_for_pattern([k]) for k in (0, 1)]
+        sampler._report()
+        assert all(a is sampler.sampler_for_pattern([k]) for k, a in enumerate(made))
+        return [list(sampler.model_for_pattern([k]).classes) for k in (0, 1)]
+    return read
+
+
+THREADED = {_partitioned: _patterns, _fidelity: _threaded_fidelity,
+            _fidelity_with_decisions: _threaded_fidelity_with_decisions}
+
+
+def _in_threads(read, count=8) -> list:
+    """What `count` threads get that call `read` at the same time."""
+    barrier, out = threading.Barrier(count), []
+
+    def call():
+        barrier.wait()
+        try:
+            out.append(read())
+        except Exception as error:
+            out.append(error)
+    threads = [threading.Thread(target=call) for _ in range(count)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    return out
+
+
+@pytest.mark.parametrize("d", (2, 3))
+@pytest.mark.parametrize("make", [THREADED.get(make, make) for make in OBJECTS])
+def test_threads_that_read_first_at_once_agree(make, d):
+    """Everything that is built at the first read, when eight threads make that read together."""
+    interval = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)
+    try:
+        for listed in (False, True) * 10:
+            want = make(_circuit(d, listed))()
+            for got in _in_threads(make(_circuit(d, listed))):
+                assert not isinstance(got, Exception), repr(got)
+                assert len(got) == len(want) and all(map(_same, got, want))
+    finally:
+        sys.setswitchinterval(interval)
 
 
 def test_the_partitioned_sampler_keeps_its_blocks():

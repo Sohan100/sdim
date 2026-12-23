@@ -2322,12 +2322,12 @@ class RecordFidelity:
                 pattern already there), `plans` (patterns held now) and `held_bytes` (the entries held now,
                 8 bytes for each). `clear` leaves the first three as they are.
         """
-        held = 0
-        if self._law is not None:
-            held = sum(2 * len(key) + rows.size + 1 for key, (rows, _) in self._law.cache.items())
-        held += sum(1 + 2 * len(v) for v in self._tau.values())
+        law = self._law
+        plans = [] if law is None else list(law.cache.items())      # copied, since another thread can add to them
+        held = sum(2 * len(key) + rows.size + 1 for key, (rows, _) in plans)
+        held += sum(1 + 2 * len(v) for v in list(self._tau.values()))
         return {"shots": self._scored, "memo_hits": self._scored - self._computed, "misses": self._computed,
-                "plans": 0 if self._law is None else len(self._law.cache), "held_bytes": 8 * held}
+                "plans": len(plans), "held_bytes": 8 * held}
 
     def content_structures(self) -> list:
         """
@@ -2337,11 +2337,12 @@ class RecordFidelity:
         number of combinations of the output's shifts that must vanish, and `value` is the fidelity
         of a shot in which they do. A shot in which one does not has fidelity 0.
         """
-        if self._law is None:
+        law = self._law
+        if law is None:
             return []
         return [{"id": i, "axes": [int(g) for g, _ in key], "totals": [int(v) for _, v in key],
                  "parities": len(rows), "value": value}
-                for i, (key, (rows, value)) in enumerate(self._law.cache.items())]
+                for i, (key, (rows, value)) in enumerate(list(law.cache.items()))]
 
     def clear(self) -> None:
         """Drops everything the evaluator holds. The next `evaluate` computes it again, with the same values."""
@@ -2385,9 +2386,9 @@ class RecordFidelity:
         if getattr(shots, "outputs", None) is None:
             raise ValueError("RecordFidelity needs the shifts of the V_k that each shot drew (OutputShots.outputs): "
                              "draw the shots with OutputFidelity.sample")
-        if self._law is None:
-            self._law = _RecordLaw(fid)
-        law = self._law
+        law = self._law                         # a `clear` of another thread can set it to None again
+        if law is None:
+            law = self._law = _RecordLaw(fid)
         d = fid.dimension
         model = fid.model
         n_o = len(fid.output)
@@ -2407,7 +2408,7 @@ class RecordFidelity:
         x_sel = x_v[index].copy()
         counts, rows_used, coefs, shot_of = _shot_entries(ptr, row, coef, index, corr, fid._correction_rows, d)
         if corr is not None:
-            x_sel = self._corrected_outputs(shots, index, corr, x_sel, counts, rows_used, coefs, seed)
+            x_sel = self._corrected_outputs(law, shots, index, corr, x_sel, counts, rows_used, coefs, seed)
         # The rotation totals of the axes that change Lambda_F, one row per shot, the correction included.
         axes = list(law.seen)
         column = {g: i for i, g in enumerate(axes)}
@@ -2447,7 +2448,7 @@ class RecordFidelity:
         self._computed += len(law.cache) - known
         return float(out[0]) if scalar else out
 
-    def _corrected_outputs(self, shots, index, corr, x_sel, counts, rows_used, coefs, seed):
+    def _corrected_outputs(self, law, shots, index, corr, x_sel, counts, rows_used, coefs, seed):
         """
         A representative of the corrected V shifts given the records (section 22.6).
         A correction that rotates no axis adds its row f.
@@ -2483,9 +2484,9 @@ class RecordFidelity:
                 "draw the shots with OutputFidelity.sample, which keeps them (OutputShots.coins)"
             raise _error("RF_CORRECTION_ROTATES_OUTPUT", "the correction anticommutes with a rotation of the undo, so "
                          f"its effect given the records depends on the gauge coins of the shot: {hint}")
-        if self._replay is None:
-            self._replay = _QubitReplay(self._law, model) if d == 2 else fid._sampler(0)
         sampler = self._replay
+        if sampler is None:
+            sampler = self._replay = _QubitReplay(law, model) if d == 2 else fid._sampler(0)
         gptr = np.asarray(model.generator_ptr, dtype=np.int64)
         rng = np.random.default_rng(seed)
         if d == 2:

@@ -741,10 +741,14 @@ class Snapshot:
         if self._circuit is None:
             made = Circuit(self.num_qudits, self.dimension, [], self._gate_data)
             if type(parts) is _OperationStore:
-                made.__dict__["operations"] = parts
+                # The store gives its list of instructions to one circuit, so its lock lets one thread make that.
+                with parts.lock:
+                    if self._circuit is None:
+                        made.__dict__["operations"] = parts
+                        self._circuit = made
             else:
                 made.operations = self._instructions(*parts)
-            self._circuit = made
+                self._circuit = made
             self._parts = None
         return self._circuit
 

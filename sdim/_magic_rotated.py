@@ -270,8 +270,8 @@ class RotatedColumn:
                 self.always_zero = True
                 return
             if exact == "unknown":
-                raise self.refuse("its expectation is 0 without noise, and we can't tell whether some set of faults gives it a value: "
-                                  f"the Pauli tables of its noise gates have more than {MAX_SUMS} different sums")
+                raise self.refuse("its expectation is 0 without noise and can have another size after faults: "
+                                  f"the Pauli tables of its noise gates have more than {MAX_SUMS} different sums, too many to look at")
             used, turns = exact
         names = " with ".join(self._source(gate) for gate in sorted(used))
         raise self.refuse(f"its expectation is 0 without noise and has the size {self._size(self._value(turns))} after faults of {names}")

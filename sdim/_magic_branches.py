@@ -218,13 +218,13 @@ class PartitionedSampler:
 
     @property
     def _report_source(self):
-        return next((model.model for model, _, _ in self._cache.values()), None)
+        return next((model.model for model, _, _ in list(self._cache.values())), None)
 
     def _report(self) -> dict:
         """What `sdim.reports.report` gives for this sampler."""
         b = self._own()
         patterns = []
-        for key, (model, _, (detectors, observables)) in self._cache.items():
+        for key, (model, _, (detectors, observables)) in list(self._cache.items()):
             patterns.append({
                 "digits": list(key), "shots": self._shots.get(key, 0), "num_detectors": len(detectors),
                 "num_observables": len(observables),
@@ -242,7 +242,8 @@ class PartitionedSampler:
         if found is None:
             seq = np.random.SeedSequence(self._seed.entropy, spawn_key=self._seed.spawn_key + key)
             model = _decision_model(b.resolve(full), self._decisions, True)
-            found = self._cache[key] = (model, model.compile_sampler(seed=seq, dtype=self._dtype), b.live(full))
+            # Threads that make the same pattern at once keep one sampler, so no two read the same stream.
+            found = self._cache.setdefault(key, (model, model.compile_sampler(seed=seq, dtype=self._dtype), b.live(full)))
         return found[1]
 
     def model_for_pattern(self, pattern) -> DecisionModel:
