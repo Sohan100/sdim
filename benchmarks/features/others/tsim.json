@@ -1,0 +1,5768 @@
+{
+ "tool": "tsim",
+ "version": "1.1.0",
+ "python": "3.13.18",
+ "skipped_modules": [],
+ "items": [
+  {
+   "id": "tsim.Circuit",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "Quantum circuit as a thin wrapper around stim.Circuit."
+  },
+  {
+   "id": "tsim.Circuit.__add__",
+   "kind": "operator",
+   "signature": "(self, other: 'Circuit | stim.Circuit') -> 'Circuit'",
+   "params": [
+    "other"
+   ],
+   "doc": "Return a new circuit with another circuit appended."
+  },
+  {
+   "id": "tsim.Circuit.__eq__",
+   "kind": "operator",
+   "signature": "(self, other: 'object') -> 'bool'",
+   "params": [
+    "other"
+   ],
+   "doc": "Check equality with another circuit."
+  },
+  {
+   "id": "tsim.Circuit.__getitem__",
+   "kind": "operator",
+   "signature": "(self, index_or_slice: 'object') -> 'object'",
+   "params": [
+    "index_or_slice"
+   ],
+   "doc": "Return copies of instructions from the circuit."
+  },
+  {
+   "id": "tsim.Circuit.__iadd__",
+   "kind": "operator",
+   "signature": "(self, other: 'Circuit | stim.Circuit') -> 'Circuit'",
+   "params": [
+    "other"
+   ],
+   "doc": "Append another circuit to this circuit in-place."
+  },
+  {
+   "id": "tsim.Circuit.__imul__",
+   "kind": "operator",
+   "signature": "(self, repetitions: 'int') -> 'Circuit'",
+   "params": [
+    "repetitions"
+   ],
+   "doc": "Repeat this circuit in-place."
+  },
+  {
+   "id": "tsim.Circuit.__init__",
+   "kind": "operator",
+   "signature": "(self, stim_program_text: 'str | stim.Circuit | Circuit' = '')",
+   "params": [
+    "stim_program_text=''"
+   ],
+   "doc": "Initialize circuit from Stim program text or an existing circuit."
+  },
+  {
+   "id": "tsim.Circuit.__len__",
+   "kind": "operator",
+   "signature": "(self) -> 'int'",
+   "params": [],
+   "doc": "Return the number of instructions in the circuit."
+  },
+  {
+   "id": "tsim.Circuit.__mul__",
+   "kind": "operator",
+   "signature": "(self, repetitions: 'int') -> 'Circuit'",
+   "params": [
+    "repetitions"
+   ],
+   "doc": "Return a new circuit repeated the given number of times."
+  },
+  {
+   "id": "tsim.Circuit.__repr__",
+   "kind": "operator",
+   "signature": "(self) -> 'str'",
+   "params": [],
+   "doc": "Return a string representation that can recreate the circuit."
+  },
+  {
+   "id": "tsim.Circuit.__rmul__",
+   "kind": "operator",
+   "signature": "(self, repetitions: 'int') -> 'Circuit'",
+   "params": [
+    "repetitions"
+   ],
+   "doc": "Return a new circuit repeated the given number of times."
+  },
+  {
+   "id": "tsim.Circuit.__str__",
+   "kind": "operator",
+   "signature": "(self) -> 'str'",
+   "params": [],
+   "doc": "Return the circuit as program text."
+  },
+  {
+   "id": "tsim.Circuit.append",
+   "kind": "method",
+   "signature": "(self, name: 'str | stim.CircuitInstruction | stim.CircuitRepeatBlock | stim.Circuit', targets: 'int | stim.GateTarget | stim.PauliString | Iterable[int | stim.GateTarget | stim.PauliString]' = (), arg: 'float | Iterable[float] | None' = None, *, tag: 'str' = '') -> 'None'",
+   "params": [
+    "name",
+    "targets=()",
+    "arg=None",
+    "tag=''"
+   ],
+   "doc": "Append an operation into the circuit."
+  },
+  {
+   "id": "tsim.Circuit.append_from_stim_program_text",
+   "kind": "method",
+   "signature": "(self, stim_program_text: 'str') -> 'None'",
+   "params": [
+    "stim_program_text"
+   ],
+   "doc": "Append operations described by a Stim format program into the circuit."
+  },
+  {
+   "id": "tsim.Circuit.approx_equals",
+   "kind": "method",
+   "signature": "(self, other: 'object', *, atol: 'float') -> 'bool'",
+   "params": [
+    "other",
+    "atol"
+   ],
+   "doc": "Check if a circuit is approximately equal to another circuit."
+  },
+  {
+   "id": "tsim.Circuit.compile_detector_sampler",
+   "kind": "method",
+   "signature": "(self, *, strategy: 'SamplingStrategy' = 'active_statevector', seed: 'int | None' = None, device: 'Device' = 'auto') -> 'CompiledDetectorSampler'",
+   "params": [
+    "strategy='active_statevector'",
+    "seed=None",
+    "device='auto'"
+   ],
+   "doc": "Compile circuit into a detector sampler."
+  },
+  {
+   "id": "tsim.Circuit.compile_m2d_converter",
+   "kind": "method",
+   "signature": "(self, *, skip_reference_sample: 'bool' = False) -> 'stim.CompiledMeasurementsToDetectionEventsConverter'",
+   "params": [
+    "skip_reference_sample=False"
+   ],
+   "doc": "Create a measurement-to-detection-event converter for the given circuit."
+  },
+  {
+   "id": "tsim.Circuit.compile_sampler",
+   "kind": "method",
+   "signature": "(self, *, strategy: 'SamplingStrategy' = 'active_statevector', seed: 'int | None' = None, device: 'Device' = 'auto') -> 'CompiledMeasurementSampler'",
+   "params": [
+    "strategy='active_statevector'",
+    "seed=None",
+    "device='auto'"
+   ],
+   "doc": "Compile circuit into a measurement sampler."
+  },
+  {
+   "id": "tsim.Circuit.copy",
+   "kind": "method",
+   "signature": "(self) -> 'Circuit'",
+   "params": [],
+   "doc": "Create a copy of this circuit."
+  },
+  {
+   "id": "tsim.Circuit.detector_error_model",
+   "kind": "method",
+   "signature": "(self, *, decompose_errors: 'bool' = False, flatten_loops: 'bool' = False, allow_gauge_detectors: 'bool' = False, approximate_disjoint_errors: 'bool | float' = False, ignore_decomposition_failures: 'bool' = False, block_decomposition_from_introducing_remnant_edges: 'bool' = False) -> 'stim.DetectorErrorModel'",
+   "params": [
+    "decompose_errors=False",
+    "flatten_loops=False",
+    "allow_gauge_detectors=False",
+    "approximate_disjoint_errors=False",
+    "ignore_decomposition_failures=False",
+    "block_decomposition_from_introducing_remnant_edges=False"
+   ],
+   "doc": "Return a stim.DetectorErrorModel describing the error processes in the circuit."
+  },
+  {
+   "id": "tsim.Circuit.diagram",
+   "kind": "method",
+   "signature": "(self, type: \"Literal['zx', 'zx-dets', 'zx-meas', 'timeline-svg', 'timeslice-svg', 'timeline-text']\" = 'timeline-svg', tick: 'int | range | None' = None, filter_coords: 'Iterable[Iterable[float] | stim.DemTarget]' = ((),), rows: 'int | None' = None, height: 'float | None' = None, width: 'float | None' = None, zoomable: 'bool' = True, **kwargs: 'Any') -> 'Any'",
+   "params": [
+    "type='timeline-svg'",
+    "tick=None",
+    "filter_coords=((),)",
+    "rows=None",
+    "height=None",
+    "width=None",
+    "zoomable=True",
+    "**kwargs"
+   ],
+   "doc": "Return a diagram of the circuit, from a variety of options."
+  },
+  {
+   "id": "tsim.Circuit.flattened",
+   "kind": "method",
+   "signature": "(self) -> 'Circuit'",
+   "params": [],
+   "doc": "Return a copy of the circuit with all repeat blocks expanded."
+  },
+  {
+   "id": "tsim.Circuit.from_file",
+   "kind": "method",
+   "signature": "(filename: 'str') -> 'Circuit'",
+   "params": [
+    "filename"
+   ],
+   "doc": "Create a Circuit from a file."
+  },
+  {
+   "id": "tsim.Circuit.from_stim_program",
+   "kind": "method",
+   "signature": "(stim_circuit: 'stim.Circuit') -> 'Circuit'",
+   "params": [
+    "stim_circuit"
+   ],
+   "doc": "Create a Circuit from a stim.Circuit object."
+  },
+  {
+   "id": "tsim.Circuit.get_graph",
+   "kind": "method",
+   "signature": "(self) -> 'Graph'",
+   "params": [],
+   "doc": "Construct the circuit's quantum/classical ZX graph, with qubit ports."
+  },
+  {
+   "id": "tsim.Circuit.get_sampling_graph",
+   "kind": "method",
+   "signature": "(self, sample_detectors: 'bool' = False) -> 'Graph'",
+   "params": [
+    "sample_detectors=False"
+   ],
+   "doc": "Get a ZX graph that can be used to compute probabilities."
+  },
+  {
+   "id": "tsim.Circuit.inverse",
+   "kind": "method",
+   "signature": "(self) -> 'Circuit'",
+   "params": [],
+   "doc": "Return the inverse of the circuit."
+  },
+  {
+   "id": "tsim.Circuit.is_clifford",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Check if the circuit is a Clifford circuit."
+  },
+  {
+   "id": "tsim.Circuit.num_detectors",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Counts the number of bits produced when sampling the circuit's detectors."
+  },
+  {
+   "id": "tsim.Circuit.num_measurements",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Counts the number of bits produced when sampling the circuit's measurements."
+  },
+  {
+   "id": "tsim.Circuit.num_observables",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Counts the number of bits produced when sampling the circuit's logical observables."
+  },
+  {
+   "id": "tsim.Circuit.num_qubits",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Counts the number of qubits used when simulating the circuit."
+  },
+  {
+   "id": "tsim.Circuit.num_ticks",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Counts the number of TICK instructions executed when running the circuit."
+  },
+  {
+   "id": "tsim.Circuit.pop",
+   "kind": "method",
+   "signature": "(self, index: 'int' = -1) -> 'stim.CircuitInstruction | stim.CircuitRepeatBlock'",
+   "params": [
+    "index=-1"
+   ],
+   "doc": "Pops an operation from the end of the circuit, or at the given index."
+  },
+  {
+   "id": "tsim.Circuit.stim_circuit",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Return the underlying Stim circuit."
+  },
+  {
+   "id": "tsim.Circuit.tcount",
+   "kind": "method",
+   "signature": "(self) -> 'int'",
+   "params": [],
+   "doc": "Count the spiders whose angle is not a multiple of \u03c0/2."
+  },
+  {
+   "id": "tsim.Circuit.to_tensor",
+   "kind": "method",
+   "signature": "(self, bindings: 'Mapping[int, int] | None' = None) -> 'np.ndarray'",
+   "params": [
+    "bindings=None"
+   ],
+   "doc": "Return the circuit's doubled tensor (its channel, U \u2297 \u016a for unitaries)."
+  },
+  {
+   "id": "tsim.Circuit.without_annotations",
+   "kind": "method",
+   "signature": "(self) -> 'Circuit'",
+   "params": [],
+   "doc": "Return a copy of the circuit with all detector and observable annotations removed."
+  },
+  {
+   "id": "tsim.Circuit.without_noise",
+   "kind": "method",
+   "signature": "(self) -> 'Circuit'",
+   "params": [],
+   "doc": "Return a copy of the circuit with all noise removed."
+  },
+  {
+   "id": "tsim.CompiledDetectorSampler",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "Samples detector and observable outcomes from a quantum circuit."
+  },
+  {
+   "id": "tsim.CompiledDetectorSampler.__init__",
+   "kind": "operator",
+   "signature": "(self, circuit: 'Circuit', *, strategy: 'SamplingStrategy' = 'active_statevector', seed: 'int | None' = None, device: 'Device' = 'auto')",
+   "params": [
+    "circuit",
+    "strategy='active_statevector'",
+    "seed=None",
+    "device='auto'"
+   ],
+   "doc": "Create a detector sampler."
+  },
+  {
+   "id": "tsim.CompiledDetectorSampler.sample",
+   "kind": "method",
+   "signature": "(self, shots: 'int', *, batch_size: 'int | None' = None, prepend_observables: 'bool' = False, append_observables: 'bool' = False, separate_observables: 'bool' = False, bit_packed: 'bool' = False, use_detector_reference_sample: 'bool' = False, use_observable_reference_sample: 'bool' = False, postselection_mask: 'np.ndarray | None' = None) -> 'np.ndarray | tuple[np.ndarray, np.ndarray]'",
+   "params": [
+    "shots",
+    "batch_size=None",
+    "prepend_observables=False",
+    "append_observables=False",
+    "separate_observables=False",
+    "bit_packed=False",
+    "use_detector_reference_sample=False",
+    "use_observable_reference_sample=False",
+    "postselection_mask=None"
+   ],
+   "doc": "Return detector samples from the circuit."
+  },
+  {
+   "id": "tsim.CompiledMeasurementSampler",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "Samples measurement outcomes from a quantum circuit."
+  },
+  {
+   "id": "tsim.CompiledMeasurementSampler.__init__",
+   "kind": "operator",
+   "signature": "(self, circuit: 'Circuit', *, strategy: 'SamplingStrategy' = 'active_statevector', seed: 'int | None' = None, device: 'Device' = 'auto')",
+   "params": [
+    "circuit",
+    "strategy='active_statevector'",
+    "seed=None",
+    "device='auto'"
+   ],
+   "doc": "Create a measurement sampler."
+  },
+  {
+   "id": "tsim.CompiledMeasurementSampler.sample",
+   "kind": "method",
+   "signature": "(self, shots: 'int', *, batch_size: 'int | None' = None, bit_packed: 'bool' = False) -> 'np.ndarray'",
+   "params": [
+    "shots",
+    "batch_size=None",
+    "bit_packed=False"
+   ],
+   "doc": "Sample measurement outcomes from the circuit."
+  },
+  {
+   "id": "tsim.compile.compile.CompiledScalarGraphs",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "JAX-compatible compiled representation of a list of scalar ZX graphs."
+  },
+  {
+   "id": "tsim.compile.compile.CompiledScalarGraphs.__init__",
+   "kind": "operator",
+   "signature": "(self, num_graphs: int, n_params: int, node_phases: tsim.compile.terms.NodePhases, phase_terms: tsim.compile.terms.PhaseTerms, pi_products: tsim.compile.terms.PiProducts, phase_pairs: tsim.compile.terms.PhasePairs, float_terms: tsim.compile.terms.FloatTerms, prefactor: tsim.compile.terms.ScalarPrefactor) -> None",
+   "params": [
+    "num_graphs",
+    "n_params",
+    "node_phases",
+    "phase_terms",
+    "pi_products",
+    "phase_pairs",
+    "float_terms",
+    "prefactor"
+   ],
+   "doc": "Initialize self."
+  },
+  {
+   "id": "tsim.compile.compile.CompiledScalarGraphs.float_terms",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.compile.compile.CompiledScalarGraphs.has_float_terms",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Whether any graph has a float term (a static shape, so safe under jit)."
+  },
+  {
+   "id": "tsim.compile.compile.CompiledScalarGraphs.n_params",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.compile.compile.CompiledScalarGraphs.node_phases",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.compile.compile.CompiledScalarGraphs.num_graphs",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.compile.compile.CompiledScalarGraphs.phase_pairs",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.compile.compile.CompiledScalarGraphs.phase_terms",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.compile.compile.CompiledScalarGraphs.pi_products",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.compile.compile.CompiledScalarGraphs.prefactor",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.compile.compile.compile_scalars",
+   "kind": "function",
+   "signature": "(scalars: list[zxparam.scalar.Scalar], param_ids: list[int]) -> tsim.compile.compile.CompiledScalarGraphs",
+   "params": [
+    "scalars",
+    "param_ids"
+   ],
+   "doc": "Compile exact scalars, one per stabilizer term, into JAX arrays."
+  },
+  {
+   "id": "tsim.compile.evaluate.evaluate",
+   "kind": "function",
+   "signature": "(circuit: tsim.compile.compile.CompiledScalarGraphs, param_vals: jax.Array) -> jax.Array",
+   "params": [
+    "circuit",
+    "param_vals"
+   ],
+   "doc": "Evaluate compiled circuit with batched parameter values."
+  },
+  {
+   "id": "tsim.compile.pipeline.classify_direct",
+   "kind": "function",
+   "signature": "(component: 'Graph', layout: 'ParamLayout') -> 'tuple[int, bool] | None'",
+   "params": [
+    "component",
+    "layout"
+   ],
+   "doc": "Return ``(basis index, flip)`` for a direct output; index -1 means constant."
+  },
+  {
+   "id": "tsim.compile.pipeline.compile_program",
+   "kind": "function",
+   "signature": "(prepared: 'SamplingGraph', *, mode: 'DecompositionMode', strategy: 'SamplingStrategy') -> 'CompiledProgram'",
+   "params": [
+    "prepared",
+    "mode",
+    "strategy"
+   ],
+   "doc": "Compile a prepared graph into an executable sampling program."
+  },
+  {
+   "id": "tsim.compile.terms.FloatTerms",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "Product of terms whose angles are not multiples of \u03c0/4, in floating point."
+  },
+  {
+   "id": "tsim.compile.terms.FloatTerms.__init__",
+   "kind": "operator",
+   "signature": "(self, table: jax.Array, a_params: jax.Array, b_params: jax.Array) -> None",
+   "params": [
+    "table",
+    "a_params",
+    "b_params"
+   ],
+   "doc": "Initialize self."
+  },
+  {
+   "id": "tsim.compile.terms.FloatTerms.a_params",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.compile.terms.FloatTerms.b_params",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.compile.terms.FloatTerms.evaluate",
+   "kind": "method",
+   "signature": "(self, param_vals: jax.Array) -> jax.Array",
+   "params": [
+    "param_vals"
+   ],
+   "doc": "Evaluate the product per graph, batched over ``param_vals``."
+  },
+  {
+   "id": "tsim.compile.terms.FloatTerms.table",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.compile.terms.NodePhases",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "Product of ``1 + exp(i\u00b7(\u03b1 + \u2295params)\u00b7\u03c0)`` terms, one factor per stored term."
+  },
+  {
+   "id": "tsim.compile.terms.NodePhases.__init__",
+   "kind": "operator",
+   "signature": "(self, phases: jax.Array, params: jax.Array, counts: jax.Array) -> None",
+   "params": [
+    "phases",
+    "params",
+    "counts"
+   ],
+   "doc": "Initialize self."
+  },
+  {
+   "id": "tsim.compile.terms.NodePhases.counts",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.compile.terms.NodePhases.evaluate",
+   "kind": "method",
+   "signature": "(self, param_vals: jax.Array) -> tsim.core.exact_scalar.ExactScalarArray",
+   "params": [
+    "param_vals"
+   ],
+   "doc": "Evaluate \u03a0 (1 + \u03c9^(4\u00b7parity + phase)) per graph, batched over param_vals."
+  },
+  {
+   "id": "tsim.compile.terms.NodePhases.params",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.compile.terms.NodePhases.phases",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.compile.terms.PhasePairs",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "Product of ``1 + e^(i\u03b1) + e^(i\u03b2) \u2212 e^(i(\u03b1+\u03b2))`` terms."
+  },
+  {
+   "id": "tsim.compile.terms.PhasePairs.__init__",
+   "kind": "operator",
+   "signature": "(self, alpha: jax.Array, alpha_params: jax.Array, beta: jax.Array, beta_params: jax.Array, counts: jax.Array) -> None",
+   "params": [
+    "alpha",
+    "alpha_params",
+    "beta",
+    "beta_params",
+    "counts"
+   ],
+   "doc": "Initialize self."
+  },
+  {
+   "id": "tsim.compile.terms.PhasePairs.alpha",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.compile.terms.PhasePairs.alpha_params",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.compile.terms.PhasePairs.beta",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.compile.terms.PhasePairs.beta_params",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.compile.terms.PhasePairs.counts",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.compile.terms.PhasePairs.evaluate",
+   "kind": "method",
+   "signature": "(self, param_vals: jax.Array) -> tsim.core.exact_scalar.ExactScalarArray",
+   "params": [
+    "param_vals"
+   ],
+   "doc": "Evaluate \u03a0 (1 + \u03c9^\u03b1 + \u03c9^\u03b2 - \u03c9^(\u03b1+\u03b2)) per graph, batched."
+  },
+  {
+   "id": "tsim.compile.terms.PhaseTerms",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "Product of ``exp(i\u00b7\u03c0\u00b7\u03b1\u00b7\u2295params)`` terms, each angle ``\u03c0\u00b7\u03b1`` a multiple of \u03c0/4."
+  },
+  {
+   "id": "tsim.compile.terms.PhaseTerms.__init__",
+   "kind": "operator",
+   "signature": "(self, coeffs: jax.Array, params: jax.Array) -> None",
+   "params": [
+    "coeffs",
+    "params"
+   ],
+   "doc": "Initialize self."
+  },
+  {
+   "id": "tsim.compile.terms.PhaseTerms.coeffs",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.compile.terms.PhaseTerms.evaluate",
+   "kind": "method",
+   "signature": "(self, param_vals: jax.Array) -> tsim.core.exact_scalar.ExactScalarArray",
+   "params": [
+    "param_vals"
+   ],
+   "doc": "Evaluate \u03c9^(\u03a3 coeffs \u00b7 parity) per graph, batched over param_vals."
+  },
+  {
+   "id": "tsim.compile.terms.PhaseTerms.params",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.compile.terms.PiProducts",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "Product of ``(-1)^(\u03c8 \u00b7 \u03c6)`` terms, with \u03c8 and \u03c6 each a parameter parity."
+  },
+  {
+   "id": "tsim.compile.terms.PiProducts.__init__",
+   "kind": "operator",
+   "signature": "(self, psi_params: jax.Array, phi_params: jax.Array) -> None",
+   "params": [
+    "psi_params",
+    "phi_params"
+   ],
+   "doc": "Initialize self."
+  },
+  {
+   "id": "tsim.compile.terms.PiProducts.evaluate",
+   "kind": "method",
+   "signature": "(self, param_vals: jax.Array) -> tsim.core.exact_scalar.ExactScalarArray",
+   "params": [
+    "param_vals"
+   ],
+   "doc": "Evaluate \u03a0 (-1)^(\u03c8\u00b7\u03c6) per graph as a real \u00b11 exact scalar."
+  },
+  {
+   "id": "tsim.compile.terms.PiProducts.phi_params",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.compile.terms.PiProducts.psi_params",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.compile.terms.ScalarPrefactor",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "Per-graph static scalar prefactor \u2014 independent of parameter values."
+  },
+  {
+   "id": "tsim.compile.terms.ScalarPrefactor.__init__",
+   "kind": "operator",
+   "signature": "(self, floatfactor: jax.Array, power2: jax.Array, approximate_floatfactors: jax.Array, has_approximate_floatfactors: bool) -> None",
+   "params": [
+    "floatfactor",
+    "power2",
+    "approximate_floatfactors",
+    "has_approximate_floatfactors"
+   ],
+   "doc": "Initialize self."
+  },
+  {
+   "id": "tsim.compile.terms.ScalarPrefactor.approximate_floatfactors",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.compile.terms.ScalarPrefactor.floatfactor",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.compile.terms.ScalarPrefactor.has_approximate_floatfactors",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.compile.terms.ScalarPrefactor.power2",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.core.builder.GraphBuilder",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "Builds the ZX graph of a Stim circuit, with quantum wires and classical records."
+  },
+  {
+   "id": "tsim.core.builder.GraphBuilder.__init__",
+   "kind": "operator",
+   "signature": "(self) -> 'None'",
+   "params": [],
+   "doc": "Start an empty circuit."
+  },
+  {
+   "id": "tsim.core.builder.GraphBuilder.add_channel",
+   "kind": "method",
+   "signature": "(self, probs: 'np.ndarray') -> 'int'",
+   "params": [
+    "probs"
+   ],
+   "doc": "Record a noise channel and allocate its error bits."
+  },
+  {
+   "id": "tsim.core.builder.GraphBuilder.add_detector",
+   "kind": "method",
+   "signature": "(self, record_indices: 'list[int]') -> 'None'",
+   "params": [
+    "record_indices"
+   ],
+   "doc": "Add a detector that XORs the given measurement records."
+  },
+  {
+   "id": "tsim.core.builder.GraphBuilder.advance",
+   "kind": "method",
+   "signature": "(self, qubit: 'int') -> 'None'",
+   "params": [
+    "qubit"
+   ],
+   "doc": "Move the wire's end one column (the identity gate)."
+  },
+  {
+   "id": "tsim.core.builder.GraphBuilder.build",
+   "kind": "method",
+   "signature": "(self, *, closed: 'bool', outputs: 'Outputs') -> 'Graph'",
+   "params": [
+    "closed",
+    "outputs"
+   ],
+   "doc": "Return the circuit's graph with its wires closed or given ports."
+  },
+  {
+   "id": "tsim.core.builder.GraphBuilder.channel_probs",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Each noise channel's distribution over its error bits, in bit order."
+  },
+  {
+   "id": "tsim.core.builder.GraphBuilder.correlated_error",
+   "kind": "method",
+   "signature": "(self, qubits: 'list[int]', types: \"list[Literal['X', 'Y', 'Z']]\", p: 'float') -> 'None'",
+   "params": [
+    "qubits",
+    "types",
+    "p"
+   ],
+   "doc": "Add a correlated error term affecting multiple qubits with given Pauli types."
+  },
+  {
+   "id": "tsim.core.builder.GraphBuilder.cx",
+   "kind": "method",
+   "signature": "(self, control: 'int', target: 'int', classically_controlled: 'list[bool] | None' = None) -> 'None'",
+   "params": [
+    "control",
+    "target",
+    "classically_controlled=None"
+   ],
+   "doc": "Apply CNOT; ``classically_controlled`` marks record targets (``rec[-k]``)."
+  },
+  {
+   "id": "tsim.core.builder.GraphBuilder.cz",
+   "kind": "method",
+   "signature": "(self, control: 'int', target: 'int', classically_controlled: 'list[bool] | None' = None) -> 'None'",
+   "params": [
+    "control",
+    "target",
+    "classically_controlled=None"
+   ],
+   "doc": "Apply CZ; ``classically_controlled`` marks record targets (``rec[-k]``)."
+  },
+  {
+   "id": "tsim.core.builder.GraphBuilder.detectors",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "The detector spiders, in order (``det[i]``)."
+  },
+  {
+   "id": "tsim.core.builder.GraphBuilder.finalize_correlated_error",
+   "kind": "method",
+   "signature": "(self) -> 'None'",
+   "params": [],
+   "doc": "Finalize the current correlated error channel."
+  },
+  {
+   "id": "tsim.core.builder.GraphBuilder.graph",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "The live graph built so far, for inspection in tests and debugging."
+  },
+  {
+   "id": "tsim.core.builder.GraphBuilder.hadamard",
+   "kind": "method",
+   "signature": "(self, qubit: 'int') -> 'None'",
+   "params": [
+    "qubit"
+   ],
+   "doc": "Apply a Hadamard gate by toggling the wire's trailing edge."
+  },
+  {
+   "id": "tsim.core.builder.GraphBuilder.include_observable",
+   "kind": "method",
+   "signature": "(self, record_indices: 'list[int]', index: 'int') -> 'None'",
+   "params": [
+    "record_indices",
+    "index"
+   ],
+   "doc": "XOR the given measurement records into observable ``index``."
+  },
+  {
+   "id": "tsim.core.builder.GraphBuilder.measure",
+   "kind": "method",
+   "signature": "(self, qubit: 'int', *, silent: 'bool' = False) -> 'Vertex'",
+   "params": [
+    "qubit",
+    "silent=False"
+   ],
+   "doc": "Measure a qubit in the Z basis and record it as ``rec[i]``."
+  },
+  {
+   "id": "tsim.core.builder.GraphBuilder.num_error_bits",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "The number of error bits, which are the error parameter IDs."
+  },
+  {
+   "id": "tsim.core.builder.GraphBuilder.observables",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "The observable spiders, sorted by index (``obs[k]``)."
+  },
+  {
+   "id": "tsim.core.builder.GraphBuilder.records",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "The measurement record spiders, in record order (``rec[i]``)."
+  },
+  {
+   "id": "tsim.core.builder.GraphBuilder.reset",
+   "kind": "method",
+   "signature": "(self, qubit: 'int') -> 'None'",
+   "params": [
+    "qubit"
+   ],
+   "doc": "Reset a qubit to ``|0\u27e9``."
+  },
+  {
+   "id": "tsim.core.builder.GraphBuilder.spider",
+   "kind": "method",
+   "signature": "(self, qubit: 'int', vertex_type: 'VertexType', phase: 'Phase | Fraction | None' = None, *, col: 'float | None' = None) -> 'Vertex'",
+   "params": [
+    "qubit",
+    "vertex_type",
+    "phase=None",
+    "col=None"
+   ],
+   "doc": "Turn the trailing boundary of a qubit's wire into a quantum spider."
+  },
+  {
+   "id": "tsim.core.builder.GraphBuilder.swap",
+   "kind": "method",
+   "signature": "(self, qubit1: 'int', qubit2: 'int') -> 'None'",
+   "params": [
+    "qubit1",
+    "qubit2"
+   ],
+   "doc": "Swap two wires by exchanging their ends (and rows)."
+  },
+  {
+   "id": "tsim.core.builder.GraphBuilder.tick",
+   "kind": "method",
+   "signature": "(self) -> 'None'",
+   "params": [],
+   "doc": "Align all wire ends to the same column."
+  },
+  {
+   "id": "tsim.core.builder.error_phase",
+   "kind": "function",
+   "signature": "(error_bit: 'int') -> 'Phase'",
+   "params": [
+    "error_bit"
+   ],
+   "doc": "Return the phase of a noise spider for error bit ``error_bit`` (ID = bit)."
+  },
+  {
+   "id": "tsim.core.exact_scalar.ExactScalarArray",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "Exact scalar array for ZX-calculus phase arithmetic using dyadic representation."
+  },
+  {
+   "id": "tsim.core.exact_scalar.ExactScalarArray.__init__",
+   "kind": "operator",
+   "signature": "(self, coeffs: jax.Array, power: jax.Array | None = None)",
+   "params": [
+    "coeffs",
+    "power=None"
+   ],
+   "doc": "Initialize from coefficients and optional power."
+  },
+  {
+   "id": "tsim.core.exact_scalar.ExactScalarArray.__mul__",
+   "kind": "operator",
+   "signature": "(self, other: 'ExactScalarArray') -> 'ExactScalarArray'",
+   "params": [
+    "other"
+   ],
+   "doc": "Element-wise multiplication."
+  },
+  {
+   "id": "tsim.core.exact_scalar.ExactScalarArray.coeffs",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.core.exact_scalar.ExactScalarArray.power",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.core.exact_scalar.ExactScalarArray.prod",
+   "kind": "method",
+   "signature": "(self, axis: int = -1) -> 'ExactScalarArray'",
+   "params": [
+    "axis=-1"
+   ],
+   "doc": "Compute product along the specified axis with a sequential scan."
+  },
+  {
+   "id": "tsim.core.exact_scalar.ExactScalarArray.sum",
+   "kind": "method",
+   "signature": "(self, axis: int = -1) -> 'ExactScalarArray'",
+   "params": [
+    "axis=-1"
+   ],
+   "doc": "Sum elements along the specified axis with a sequential scan."
+  },
+  {
+   "id": "tsim.core.exact_scalar.ExactScalarArray.to_complex",
+   "kind": "method",
+   "signature": "(self) -> jax.Array",
+   "params": [],
+   "doc": "Convert to complex number."
+  },
+  {
+   "id": "tsim.core.graph.prepare_graph",
+   "kind": "function",
+   "signature": "(circuit: 'Circuit', *, sample_detectors: 'bool') -> 'SamplingGraph'",
+   "params": [
+    "circuit",
+    "sample_detectors"
+   ],
+   "doc": "Prepare a circuit for compilation."
+  },
+  {
+   "id": "tsim.core.graph.transform_error_basis",
+   "kind": "function",
+   "signature": "(g: 'Graph', num_errors: 'int') -> 'tuple[Graph, SparseGF2Matrix]'",
+   "params": [
+    "g",
+    "num_errors"
+   ],
+   "doc": "Rewrite error parameters in a smaller basis of error-basis bits."
+  },
+  {
+   "id": "tsim.core.instructions.c_nxyz",
+   "kind": "function",
+   "signature": "(builder: 'GraphBuilder', qubit: 'int') -> 'None'",
+   "params": [
+    "builder",
+    "qubit"
+   ],
+   "doc": "Period 3 axis cycling gate, sending -X -> Y -> Z -> -X."
+  },
+  {
+   "id": "tsim.core.instructions.c_nzyx",
+   "kind": "function",
+   "signature": "(builder: 'GraphBuilder', qubit: 'int') -> 'None'",
+   "params": [
+    "builder",
+    "qubit"
+   ],
+   "doc": "Period 3 axis cycling gate, sending -Z -> Y -> X -> -Z."
+  },
+  {
+   "id": "tsim.core.instructions.c_xnyz",
+   "kind": "function",
+   "signature": "(builder: 'GraphBuilder', qubit: 'int') -> 'None'",
+   "params": [
+    "builder",
+    "qubit"
+   ],
+   "doc": "Period 3 axis cycling gate, sending X -> -Y -> Z -> X."
+  },
+  {
+   "id": "tsim.core.instructions.c_xynz",
+   "kind": "function",
+   "signature": "(builder: 'GraphBuilder', qubit: 'int') -> 'None'",
+   "params": [
+    "builder",
+    "qubit"
+   ],
+   "doc": "Period 3 axis cycling gate, sending X -> Y -> -Z -> X."
+  },
+  {
+   "id": "tsim.core.instructions.c_xyz",
+   "kind": "function",
+   "signature": "(builder: 'GraphBuilder', qubit: 'int') -> 'None'",
+   "params": [
+    "builder",
+    "qubit"
+   ],
+   "doc": "Right handed period 3 axis cycling gate, sending X -> Y -> Z -> X."
+  },
+  {
+   "id": "tsim.core.instructions.c_znyx",
+   "kind": "function",
+   "signature": "(builder: 'GraphBuilder', qubit: 'int') -> 'None'",
+   "params": [
+    "builder",
+    "qubit"
+   ],
+   "doc": "Period 3 axis cycling gate, sending Z -> -Y -> X -> Z."
+  },
+  {
+   "id": "tsim.core.instructions.c_zynx",
+   "kind": "function",
+   "signature": "(builder: 'GraphBuilder', qubit: 'int') -> 'None'",
+   "params": [
+    "builder",
+    "qubit"
+   ],
+   "doc": "Period 3 axis cycling gate, sending Z -> Y -> -X -> Z."
+  },
+  {
+   "id": "tsim.core.instructions.c_zyx",
+   "kind": "function",
+   "signature": "(builder: 'GraphBuilder', qubit: 'int') -> 'None'",
+   "params": [
+    "builder",
+    "qubit"
+   ],
+   "doc": "Left handed period 3 axis cycling gate, sending Z -> Y -> X -> Z."
+  },
+  {
+   "id": "tsim.core.instructions.cnot",
+   "kind": "function",
+   "signature": "(builder: 'GraphBuilder', control: 'int', target: 'int', classically_controlled: 'list[bool] | None' = None) -> 'None'",
+   "params": [
+    "builder",
+    "control",
+    "target",
+    "classically_controlled=None"
+   ],
+   "doc": "Apply CNOT (controlled-X) gate."
+  },
+  {
+   "id": "tsim.core.instructions.cxswap",
+   "kind": "function",
+   "signature": "(builder: 'GraphBuilder', qubit1: 'int', qubit2: 'int') -> 'None'",
+   "params": [
+    "builder",
+    "qubit1",
+    "qubit2"
+   ],
+   "doc": "Apply CX then SWAP."
+  },
+  {
+   "id": "tsim.core.instructions.cy",
+   "kind": "function",
+   "signature": "(builder: 'GraphBuilder', control: 'int', target: 'int', classically_controlled: 'list[bool] | None' = None) -> 'None'",
+   "params": [
+    "builder",
+    "control",
+    "target",
+    "classically_controlled=None"
+   ],
+   "doc": "Apply controlled-Y gate."
+  },
+  {
+   "id": "tsim.core.instructions.cz",
+   "kind": "function",
+   "signature": "(builder: 'GraphBuilder', control: 'int', target: 'int', classically_controlled: 'list[bool] | None' = None) -> 'None'",
+   "params": [
+    "builder",
+    "control",
+    "target",
+    "classically_controlled=None"
+   ],
+   "doc": "Apply controlled-Z gate."
+  },
+  {
+   "id": "tsim.core.instructions.czswap",
+   "kind": "function",
+   "signature": "(builder: 'GraphBuilder', qubit1: 'int', qubit2: 'int') -> 'None'",
+   "params": [
+    "builder",
+    "qubit1",
+    "qubit2"
+   ],
+   "doc": "Apply CZ then SWAP."
+  },
+  {
+   "id": "tsim.core.instructions.depolarize1",
+   "kind": "function",
+   "signature": "(builder: 'GraphBuilder', qubit: 'int', p: 'float') -> 'None'",
+   "params": [
+    "builder",
+    "qubit",
+    "p"
+   ],
+   "doc": "Apply single-qubit depolarizing channel with total error probability p."
+  },
+  {
+   "id": "tsim.core.instructions.depolarize2",
+   "kind": "function",
+   "signature": "(builder: 'GraphBuilder', qubit_i: 'int', qubit_j: 'int', p: 'float') -> 'None'",
+   "params": [
+    "builder",
+    "qubit_i",
+    "qubit_j",
+    "p"
+   ],
+   "doc": "Apply two-qubit depolarizing channel with total error probability p."
+  },
+  {
+   "id": "tsim.core.instructions.h",
+   "kind": "function",
+   "signature": "(builder: 'GraphBuilder', qubit: 'int') -> 'None'",
+   "params": [
+    "builder",
+    "qubit"
+   ],
+   "doc": "Apply Hadamard gate."
+  },
+  {
+   "id": "tsim.core.instructions.h_nxy",
+   "kind": "function",
+   "signature": "(builder: 'GraphBuilder', qubit: 'int') -> 'None'",
+   "params": [
+    "builder",
+    "qubit"
+   ],
+   "doc": "Apply Hadamard-like gate that sends -X <-> Y, Z -> -Z."
+  },
+  {
+   "id": "tsim.core.instructions.h_nxz",
+   "kind": "function",
+   "signature": "(builder: 'GraphBuilder', qubit: 'int') -> 'None'",
+   "params": [
+    "builder",
+    "qubit"
+   ],
+   "doc": "Apply Hadamard-like gate that sends -X <-> Z."
+  },
+  {
+   "id": "tsim.core.instructions.h_nyz",
+   "kind": "function",
+   "signature": "(builder: 'GraphBuilder', qubit: 'int') -> 'None'",
+   "params": [
+    "builder",
+    "qubit"
+   ],
+   "doc": "Apply Hadamard-like gate that sends -Y <-> Z, X -> -X."
+  },
+  {
+   "id": "tsim.core.instructions.h_xy",
+   "kind": "function",
+   "signature": "(builder: 'GraphBuilder', qubit: 'int') -> 'None'",
+   "params": [
+    "builder",
+    "qubit"
+   ],
+   "doc": "Apply variant of Hadamard gate that swaps the X and Y axes (instead of X and Z)."
+  },
+  {
+   "id": "tsim.core.instructions.h_yz",
+   "kind": "function",
+   "signature": "(builder: 'GraphBuilder', qubit: 'int') -> 'None'",
+   "params": [
+    "builder",
+    "qubit"
+   ],
+   "doc": "Apply variant of Hadamard gate that swaps the Y and Z axes (instead of X and Z)."
+  },
+  {
+   "id": "tsim.core.instructions.heralded_erase",
+   "kind": "function",
+   "signature": "(builder: 'GraphBuilder', qubit: 'int', p: 'float') -> 'None'",
+   "params": [
+    "builder",
+    "qubit",
+    "p"
+   ],
+   "doc": "Apply heralded erasure channel."
+  },
+  {
+   "id": "tsim.core.instructions.heralded_pauli_channel_1",
+   "kind": "function",
+   "signature": "(builder: 'GraphBuilder', qubit: 'int', pi: 'float', px: 'float', py: 'float', pz: 'float') -> 'None'",
+   "params": [
+    "builder",
+    "qubit",
+    "pi",
+    "px",
+    "py",
+    "pz"
+   ],
+   "doc": "Apply heralded single-qubit Pauli channel."
+  },
+  {
+   "id": "tsim.core.instructions.i",
+   "kind": "function",
+   "signature": "(builder: 'GraphBuilder', qubit: 'int', *_args: 'float') -> 'None'",
+   "params": [
+    "builder",
+    "qubit",
+    "*_args"
+   ],
+   "doc": "Apply identity (advances the column)."
+  },
+  {
+   "id": "tsim.core.instructions.ii",
+   "kind": "function",
+   "signature": "(builder: 'GraphBuilder', qubit1: 'int', qubit2: 'int', *_args: 'float') -> 'None'",
+   "params": [
+    "builder",
+    "qubit1",
+    "qubit2",
+    "*_args"
+   ],
+   "doc": "Apply two-qubit identity (advances the column on both qubits)."
+  },
+  {
+   "id": "tsim.core.instructions.iswap",
+   "kind": "function",
+   "signature": "(builder: 'GraphBuilder', qubit1: 'int', qubit2: 'int') -> 'None'",
+   "params": [
+    "builder",
+    "qubit1",
+    "qubit2"
+   ],
+   "doc": "Swap two qubits and phase the -1 eigenspace of the ZZ observable by i."
+  },
+  {
+   "id": "tsim.core.instructions.iswap_dag",
+   "kind": "function",
+   "signature": "(builder: 'GraphBuilder', qubit1: 'int', qubit2: 'int') -> 'None'",
+   "params": [
+    "builder",
+    "qubit1",
+    "qubit2"
+   ],
+   "doc": "Swap two qubits and phase the -1 eigenspace of the ZZ observable by -i."
+  },
+  {
+   "id": "tsim.core.instructions.m",
+   "kind": "function",
+   "signature": "(builder: 'GraphBuilder', qubit: 'int', p: 'float' = 0, invert: 'bool' = False) -> 'None'",
+   "params": [
+    "builder",
+    "qubit",
+    "p=0",
+    "invert=False"
+   ],
+   "doc": "Measure qubit in Z basis with optional bit-flip error probability p."
+  },
+  {
+   "id": "tsim.core.instructions.mpad",
+   "kind": "function",
+   "signature": "(builder: 'GraphBuilder', value: 'int', p: 'float' = 0) -> 'None'",
+   "params": [
+    "builder",
+    "value",
+    "p=0"
+   ],
+   "doc": "Pad measurement record with a fixed bit value."
+  },
+  {
+   "id": "tsim.core.instructions.mpp",
+   "kind": "function",
+   "signature": "(builder: 'GraphBuilder', paulis: \"list[tuple[Literal['X', 'Y', 'Z'], int]]\", invert: 'bool' = False, p: 'float' = 0) -> 'None'",
+   "params": [
+    "builder",
+    "paulis",
+    "invert=False",
+    "p=0"
+   ],
+   "doc": "Measure a single Pauli product."
+  },
+  {
+   "id": "tsim.core.instructions.mr",
+   "kind": "function",
+   "signature": "(builder: 'GraphBuilder', qubit: 'int', p: 'float' = 0, invert: 'bool' = False) -> 'None'",
+   "params": [
+    "builder",
+    "qubit",
+    "p=0",
+    "invert=False"
+   ],
+   "doc": "Z-basis demolition measurement (optionally noisy)."
+  },
+  {
+   "id": "tsim.core.instructions.mrx",
+   "kind": "function",
+   "signature": "(builder: 'GraphBuilder', qubit: 'int', p: 'float' = 0, invert: 'bool' = False) -> 'None'",
+   "params": [
+    "builder",
+    "qubit",
+    "p=0",
+    "invert=False"
+   ],
+   "doc": "X-basis demolition measurement (optionally noisy)."
+  },
+  {
+   "id": "tsim.core.instructions.mry",
+   "kind": "function",
+   "signature": "(builder: 'GraphBuilder', qubit: 'int', p: 'float' = 0, invert: 'bool' = False) -> 'None'",
+   "params": [
+    "builder",
+    "qubit",
+    "p=0",
+    "invert=False"
+   ],
+   "doc": "Y-basis demolition measurement (optionally noisy)."
+  },
+  {
+   "id": "tsim.core.instructions.mx",
+   "kind": "function",
+   "signature": "(builder: 'GraphBuilder', qubit: 'int', p: 'float' = 0, invert: 'bool' = False) -> 'None'",
+   "params": [
+    "builder",
+    "qubit",
+    "p=0",
+    "invert=False"
+   ],
+   "doc": "Measure qubit in X basis."
+  },
+  {
+   "id": "tsim.core.instructions.mxx",
+   "kind": "function",
+   "signature": "(builder: 'GraphBuilder', q0: 'int', q1: 'int', p: 'float' = 0, invert: 'bool' = False) -> 'None'",
+   "params": [
+    "builder",
+    "q0",
+    "q1",
+    "p=0",
+    "invert=False"
+   ],
+   "doc": "Measure two qubits in XX basis."
+  },
+  {
+   "id": "tsim.core.instructions.my",
+   "kind": "function",
+   "signature": "(builder: 'GraphBuilder', qubit: 'int', p: 'float' = 0, invert: 'bool' = False) -> 'None'",
+   "params": [
+    "builder",
+    "qubit",
+    "p=0",
+    "invert=False"
+   ],
+   "doc": "Measure qubit in Y basis."
+  },
+  {
+   "id": "tsim.core.instructions.myy",
+   "kind": "function",
+   "signature": "(builder: 'GraphBuilder', q0: 'int', q1: 'int', p: 'float' = 0, invert: 'bool' = False) -> 'None'",
+   "params": [
+    "builder",
+    "q0",
+    "q1",
+    "p=0",
+    "invert=False"
+   ],
+   "doc": "Measure two qubits in YY basis."
+  },
+  {
+   "id": "tsim.core.instructions.mzz",
+   "kind": "function",
+   "signature": "(builder: 'GraphBuilder', q0: 'int', q1: 'int', p: 'float' = 0, invert: 'bool' = False) -> 'None'",
+   "params": [
+    "builder",
+    "q0",
+    "q1",
+    "p=0",
+    "invert=False"
+   ],
+   "doc": "Measure two qubits in ZZ basis."
+  },
+  {
+   "id": "tsim.core.instructions.pauli_channel_1",
+   "kind": "function",
+   "signature": "(builder: 'GraphBuilder', qubit: 'int', px: 'float', py: 'float', pz: 'float') -> 'None'",
+   "params": [
+    "builder",
+    "qubit",
+    "px",
+    "py",
+    "pz"
+   ],
+   "doc": "Apply single-qubit Pauli channel with given X, Y, Z error probabilities."
+  },
+  {
+   "id": "tsim.core.instructions.pauli_channel_2",
+   "kind": "function",
+   "signature": "(builder: 'GraphBuilder', qubit_i: 'int', qubit_j: 'int', pix: 'float', piy: 'float', piz: 'float', pxi: 'float', pxx: 'float', pxy: 'float', pxz: 'float', pyi: 'float', pyx: 'float', pyy: 'float', pyz: 'float', pzi: 'float', pzx: 'float', pzy: 'float', pzz: 'float') -> 'None'",
+   "params": [
+    "builder",
+    "qubit_i",
+    "qubit_j",
+    "pix",
+    "piy",
+    "piz",
+    "pxi",
+    "pxx",
+    "pxy",
+    "pxz",
+    "pyi",
+    "pyx",
+    "pyy",
+    "pyz",
+    "pzi",
+    "pzx",
+    "pzy",
+    "pzz"
+   ],
+   "doc": "Apply two-qubit Pauli channel with given error probabilities for all 15 Pauli pairs."
+  },
+  {
+   "id": "tsim.core.instructions.r",
+   "kind": "function",
+   "signature": "(builder: 'GraphBuilder', qubit: 'int') -> 'None'",
+   "params": [
+    "builder",
+    "qubit"
+   ],
+   "doc": "Z-basis reset."
+  },
+  {
+   "id": "tsim.core.instructions.r_pauli",
+   "kind": "function",
+   "signature": "(builder: 'GraphBuilder', paulis: \"list[tuple[Literal['X', 'Y', 'Z'], int]]\", theta: 'Fraction', dagger: 'bool' = False) -> 'None'",
+   "params": [
+    "builder",
+    "paulis",
+    "theta",
+    "dagger=False"
+   ],
+   "doc": "Apply exp(-i theta pi/2 P) for a Pauli product P, with theta in half-turns."
+  },
+  {
+   "id": "tsim.core.instructions.r_x",
+   "kind": "function",
+   "signature": "(builder: 'GraphBuilder', qubit: 'int', phase: 'Fraction') -> 'None'",
+   "params": [
+    "builder",
+    "qubit",
+    "phase"
+   ],
+   "doc": "Apply R_X rotation gate with given phase (in units of \u03c0)."
+  },
+  {
+   "id": "tsim.core.instructions.r_y",
+   "kind": "function",
+   "signature": "(builder: 'GraphBuilder', qubit: 'int', phase: 'Fraction') -> 'None'",
+   "params": [
+    "builder",
+    "qubit",
+    "phase"
+   ],
+   "doc": "Apply R_Y rotation gate with given phase (in units of \u03c0)."
+  },
+  {
+   "id": "tsim.core.instructions.r_z",
+   "kind": "function",
+   "signature": "(builder: 'GraphBuilder', qubit: 'int', phase: 'Fraction') -> 'None'",
+   "params": [
+    "builder",
+    "qubit",
+    "phase"
+   ],
+   "doc": "Apply R_Z rotation gate with given phase (in units of \u03c0)."
+  },
+  {
+   "id": "tsim.core.instructions.rx",
+   "kind": "function",
+   "signature": "(builder: 'GraphBuilder', qubit: 'int') -> 'None'",
+   "params": [
+    "builder",
+    "qubit"
+   ],
+   "doc": "X-basis reset."
+  },
+  {
+   "id": "tsim.core.instructions.ry",
+   "kind": "function",
+   "signature": "(builder: 'GraphBuilder', qubit: 'int') -> 'None'",
+   "params": [
+    "builder",
+    "qubit"
+   ],
+   "doc": "Y-basis reset."
+  },
+  {
+   "id": "tsim.core.instructions.s",
+   "kind": "function",
+   "signature": "(builder: 'GraphBuilder', qubit: 'int') -> 'None'",
+   "params": [
+    "builder",
+    "qubit"
+   ],
+   "doc": "Apply S gate (\u03c0/2 Z rotation)."
+  },
+  {
+   "id": "tsim.core.instructions.s_dag",
+   "kind": "function",
+   "signature": "(builder: 'GraphBuilder', qubit: 'int') -> 'None'",
+   "params": [
+    "builder",
+    "qubit"
+   ],
+   "doc": "Apply S\u2020 gate (-\u03c0/2 Z rotation)."
+  },
+  {
+   "id": "tsim.core.instructions.spp",
+   "kind": "function",
+   "signature": "(builder: 'GraphBuilder', paulis: \"list[tuple[Literal['X', 'Y', 'Z'], int]]\", dagger: 'bool' = False) -> 'None'",
+   "params": [
+    "builder",
+    "paulis",
+    "dagger=False"
+   ],
+   "doc": "Apply exp(-i pi/4 P) (up to global phase) for a Pauli product P."
+  },
+  {
+   "id": "tsim.core.instructions.sqrt_x",
+   "kind": "function",
+   "signature": "(builder: 'GraphBuilder', qubit: 'int') -> 'None'",
+   "params": [
+    "builder",
+    "qubit"
+   ],
+   "doc": "Apply \u221aX gate (\u03c0/2 X rotation)."
+  },
+  {
+   "id": "tsim.core.instructions.sqrt_x_dag",
+   "kind": "function",
+   "signature": "(builder: 'GraphBuilder', qubit: 'int') -> 'None'",
+   "params": [
+    "builder",
+    "qubit"
+   ],
+   "doc": "Apply \u221aX\u2020 gate (-\u03c0/2 X rotation)."
+  },
+  {
+   "id": "tsim.core.instructions.sqrt_xx",
+   "kind": "function",
+   "signature": "(builder: 'GraphBuilder', qubit1: 'int', qubit2: 'int') -> 'None'",
+   "params": [
+    "builder",
+    "qubit1",
+    "qubit2"
+   ],
+   "doc": "Phases the -1 eigenspace of the XX observable by i."
+  },
+  {
+   "id": "tsim.core.instructions.sqrt_xx_dag",
+   "kind": "function",
+   "signature": "(builder: 'GraphBuilder', qubit1: 'int', qubit2: 'int') -> 'None'",
+   "params": [
+    "builder",
+    "qubit1",
+    "qubit2"
+   ],
+   "doc": "Phases the -1 eigenspace of the XX observable by -i."
+  },
+  {
+   "id": "tsim.core.instructions.sqrt_y",
+   "kind": "function",
+   "signature": "(builder: 'GraphBuilder', qubit: 'int') -> 'None'",
+   "params": [
+    "builder",
+    "qubit"
+   ],
+   "doc": "Apply \u221aY gate (\u03c0/2 Y rotation)."
+  },
+  {
+   "id": "tsim.core.instructions.sqrt_y_dag",
+   "kind": "function",
+   "signature": "(builder: 'GraphBuilder', qubit: 'int') -> 'None'",
+   "params": [
+    "builder",
+    "qubit"
+   ],
+   "doc": "Apply \u221aY\u2020 gate (-\u03c0/2 Y rotation)."
+  },
+  {
+   "id": "tsim.core.instructions.sqrt_yy",
+   "kind": "function",
+   "signature": "(builder: 'GraphBuilder', qubit1: 'int', qubit2: 'int') -> 'None'",
+   "params": [
+    "builder",
+    "qubit1",
+    "qubit2"
+   ],
+   "doc": "Phases the -1 eigenspace of the YY observable by i."
+  },
+  {
+   "id": "tsim.core.instructions.sqrt_yy_dag",
+   "kind": "function",
+   "signature": "(builder: 'GraphBuilder', qubit1: 'int', qubit2: 'int') -> 'None'",
+   "params": [
+    "builder",
+    "qubit1",
+    "qubit2"
+   ],
+   "doc": "Phases the -1 eigenspace of the YY observable by -i."
+  },
+  {
+   "id": "tsim.core.instructions.sqrt_zz",
+   "kind": "function",
+   "signature": "(builder: 'GraphBuilder', qubit1: 'int', qubit2: 'int') -> 'None'",
+   "params": [
+    "builder",
+    "qubit1",
+    "qubit2"
+   ],
+   "doc": "Phases the -1 eigenspace of the ZZ observable by i."
+  },
+  {
+   "id": "tsim.core.instructions.sqrt_zz_dag",
+   "kind": "function",
+   "signature": "(builder: 'GraphBuilder', qubit1: 'int', qubit2: 'int') -> 'None'",
+   "params": [
+    "builder",
+    "qubit1",
+    "qubit2"
+   ],
+   "doc": "Phases the -1 eigenspace of the ZZ observable by -i."
+  },
+  {
+   "id": "tsim.core.instructions.swap",
+   "kind": "function",
+   "signature": "(builder: 'GraphBuilder', qubit1: 'int', qubit2: 'int') -> 'None'",
+   "params": [
+    "builder",
+    "qubit1",
+    "qubit2"
+   ],
+   "doc": "Apply SWAP gate."
+  },
+  {
+   "id": "tsim.core.instructions.swapcx",
+   "kind": "function",
+   "signature": "(builder: 'GraphBuilder', qubit1: 'int', qubit2: 'int') -> 'None'",
+   "params": [
+    "builder",
+    "qubit1",
+    "qubit2"
+   ],
+   "doc": "Apply SWAP then CX."
+  },
+  {
+   "id": "tsim.core.instructions.swapcz",
+   "kind": "function",
+   "signature": "(builder: 'GraphBuilder', qubit1: 'int', qubit2: 'int') -> 'None'",
+   "params": [
+    "builder",
+    "qubit1",
+    "qubit2"
+   ],
+   "doc": "Apply SWAP then CZ."
+  },
+  {
+   "id": "tsim.core.instructions.t",
+   "kind": "function",
+   "signature": "(builder: 'GraphBuilder', qubit: 'int') -> 'None'",
+   "params": [
+    "builder",
+    "qubit"
+   ],
+   "doc": "Apply T gate (\u03c0/4 Z rotation)."
+  },
+  {
+   "id": "tsim.core.instructions.t_dag",
+   "kind": "function",
+   "signature": "(builder: 'GraphBuilder', qubit: 'int') -> 'None'",
+   "params": [
+    "builder",
+    "qubit"
+   ],
+   "doc": "Apply T\u2020 gate (-\u03c0/4 Z rotation)."
+  },
+  {
+   "id": "tsim.core.instructions.tpp",
+   "kind": "function",
+   "signature": "(builder: 'GraphBuilder', paulis: \"list[tuple[Literal['X', 'Y', 'Z'], int]]\", dagger: 'bool' = False) -> 'None'",
+   "params": [
+    "builder",
+    "paulis",
+    "dagger=False"
+   ],
+   "doc": "Apply exp(-i pi/8 P) (up to global phase) for a Pauli product P."
+  },
+  {
+   "id": "tsim.core.instructions.u3",
+   "kind": "function",
+   "signature": "(builder: 'GraphBuilder', qubit: 'int', theta: 'Fraction', phi: 'Fraction', lambda_: 'Fraction') -> 'None'",
+   "params": [
+    "builder",
+    "qubit",
+    "theta",
+    "phi",
+    "lambda_"
+   ],
+   "doc": "Apply U3 gate: U3(\u03b8,\u03c6,\u03bb) = R_Z(\u03c6)\u00b7R_Y(\u03b8)\u00b7R_Z(\u03bb)."
+  },
+  {
+   "id": "tsim.core.instructions.x",
+   "kind": "function",
+   "signature": "(builder: 'GraphBuilder', qubit: 'int') -> 'None'",
+   "params": [
+    "builder",
+    "qubit"
+   ],
+   "doc": "Apply Pauli X gate."
+  },
+  {
+   "id": "tsim.core.instructions.x_error",
+   "kind": "function",
+   "signature": "(builder: 'GraphBuilder', qubit: 'int', p: 'float') -> 'None'",
+   "params": [
+    "builder",
+    "qubit",
+    "p"
+   ],
+   "doc": "Apply X error with probability p."
+  },
+  {
+   "id": "tsim.core.instructions.xcx",
+   "kind": "function",
+   "signature": "(builder: 'GraphBuilder', control: 'int', target: 'int') -> 'None'",
+   "params": [
+    "builder",
+    "control",
+    "target"
+   ],
+   "doc": "X-controlled X gate."
+  },
+  {
+   "id": "tsim.core.instructions.xcy",
+   "kind": "function",
+   "signature": "(builder: 'GraphBuilder', control: 'int', target: 'int') -> 'None'",
+   "params": [
+    "builder",
+    "control",
+    "target"
+   ],
+   "doc": "X-controlled Y gate."
+  },
+  {
+   "id": "tsim.core.instructions.xcz",
+   "kind": "function",
+   "signature": "(builder: 'GraphBuilder', control: 'int', target: 'int', classically_controlled: 'list[bool] | None' = None) -> 'None'",
+   "params": [
+    "builder",
+    "control",
+    "target",
+    "classically_controlled=None"
+   ],
+   "doc": "X-controlled Z gate."
+  },
+  {
+   "id": "tsim.core.instructions.y",
+   "kind": "function",
+   "signature": "(builder: 'GraphBuilder', qubit: 'int') -> 'None'",
+   "params": [
+    "builder",
+    "qubit"
+   ],
+   "doc": "Apply Pauli Y gate."
+  },
+  {
+   "id": "tsim.core.instructions.y_error",
+   "kind": "function",
+   "signature": "(builder: 'GraphBuilder', qubit: 'int', p: 'float') -> 'None'",
+   "params": [
+    "builder",
+    "qubit",
+    "p"
+   ],
+   "doc": "Apply Y error with probability p."
+  },
+  {
+   "id": "tsim.core.instructions.ycx",
+   "kind": "function",
+   "signature": "(builder: 'GraphBuilder', control: 'int', target: 'int') -> 'None'",
+   "params": [
+    "builder",
+    "control",
+    "target"
+   ],
+   "doc": "Y-controlled X gate."
+  },
+  {
+   "id": "tsim.core.instructions.ycy",
+   "kind": "function",
+   "signature": "(builder: 'GraphBuilder', control: 'int', target: 'int') -> 'None'",
+   "params": [
+    "builder",
+    "control",
+    "target"
+   ],
+   "doc": "Y-controlled Y gate."
+  },
+  {
+   "id": "tsim.core.instructions.ycz",
+   "kind": "function",
+   "signature": "(builder: 'GraphBuilder', control: 'int', target: 'int', classically_controlled: 'list[bool] | None' = None) -> 'None'",
+   "params": [
+    "builder",
+    "control",
+    "target",
+    "classically_controlled=None"
+   ],
+   "doc": "Y-controlled Z gate."
+  },
+  {
+   "id": "tsim.core.instructions.z",
+   "kind": "function",
+   "signature": "(builder: 'GraphBuilder', qubit: 'int') -> 'None'",
+   "params": [
+    "builder",
+    "qubit"
+   ],
+   "doc": "Apply Pauli Z gate."
+  },
+  {
+   "id": "tsim.core.instructions.z_error",
+   "kind": "function",
+   "signature": "(builder: 'GraphBuilder', qubit: 'int', p: 'float') -> 'None'",
+   "params": [
+    "builder",
+    "qubit",
+    "p"
+   ],
+   "doc": "Apply Z error with probability p."
+  },
+  {
+   "id": "tsim.core.params.ParamLayout",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "Integer IDs for Tsim's parameters, fixed by the number of error bits."
+  },
+  {
+   "id": "tsim.core.params.ParamLayout.__eq__",
+   "kind": "operator",
+   "signature": "(self, other)",
+   "params": [
+    "other"
+   ],
+   "doc": "Return self==value."
+  },
+  {
+   "id": "tsim.core.params.ParamLayout.__init__",
+   "kind": "operator",
+   "signature": "(self, num_errors: 'int') -> None",
+   "params": [
+    "num_errors"
+   ],
+   "doc": "Initialize self."
+  },
+  {
+   "id": "tsim.core.params.ParamLayout.__repr__",
+   "kind": "operator",
+   "signature": "(self)",
+   "params": [],
+   "doc": "Return repr(self)."
+  },
+  {
+   "id": "tsim.core.params.ParamLayout.basis",
+   "kind": "method",
+   "signature": "(self, j: 'int') -> 'int'",
+   "params": [
+    "j"
+   ],
+   "doc": "Return the ID of error-basis bit ``j``."
+  },
+  {
+   "id": "tsim.core.params.ParamLayout.basis_index",
+   "kind": "method",
+   "signature": "(self, param: 'int') -> 'int'",
+   "params": [
+    "param"
+   ],
+   "doc": "Return ``j`` for the error-basis bit whose ID is ``param``."
+  },
+  {
+   "id": "tsim.core.params.ParamLayout.error",
+   "kind": "method",
+   "signature": "(self, j: 'int') -> 'int'",
+   "params": [
+    "j"
+   ],
+   "doc": "Return the ID of error bit ``j``."
+  },
+  {
+   "id": "tsim.core.params.ParamLayout.kind",
+   "kind": "method",
+   "signature": "(self, param: 'int') -> 'tuple[ParamKind, int]'",
+   "params": [
+    "param"
+   ],
+   "doc": "Return the kind of the bit with ID ``param`` and its index."
+  },
+  {
+   "id": "tsim.core.params.ParamLayout.name",
+   "kind": "method",
+   "signature": "(self, param: 'int') -> 'str'",
+   "params": [
+    "param"
+   ],
+   "doc": "Return the display name ``e{j}``, ``f{j}`` or ``m{i}`` of ``param``."
+  },
+  {
+   "id": "tsim.core.params.ParamLayout.names",
+   "kind": "method",
+   "signature": "(self, params: 'Iterable[int]') -> 'dict[int, str]'",
+   "params": [
+    "params"
+   ],
+   "doc": "Return the display names of ``params``, by ID."
+  },
+  {
+   "id": "tsim.core.params.ParamLayout.num_errors",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.core.params.ParamLayout.output",
+   "kind": "method",
+   "signature": "(self, i: 'int') -> 'int'",
+   "params": [
+    "i"
+   ],
+   "doc": "Return the ID of output bit ``i``."
+  },
+  {
+   "id": "tsim.core.parse.parse_parametric_tag",
+   "kind": "function",
+   "signature": "(instruction: stim._stim_sse2.CircuitInstruction) -> tuple[str, dict[str, fractions.Fraction]] | None",
+   "params": [
+    "instruction"
+   ],
+   "doc": "Parse the parametric tag on an instruction (e.g."
+  },
+  {
+   "id": "tsim.core.parse.parse_stim_circuit",
+   "kind": "function",
+   "signature": "(stim_circuit: stim._stim_sse2.Circuit) -> tsim.core.builder.GraphBuilder",
+   "params": [
+    "stim_circuit"
+   ],
+   "doc": "Parse a Stim circuit into a GraphBuilder."
+  },
+  {
+   "id": "tsim.core.tags.decode_t_user_tag",
+   "kind": "function",
+   "signature": "(tag: str) -> str",
+   "params": [
+    "tag"
+   ],
+   "doc": "Return the user tag attached to an encoded T-family gate tag."
+  },
+  {
+   "id": "tsim.core.tags.encode_t_tag",
+   "kind": "function",
+   "signature": "(user_tag: str = '') -> str",
+   "params": [
+    "user_tag=''"
+   ],
+   "doc": "Encode a T-family gate tag while preserving an optional user tag."
+  },
+  {
+   "id": "tsim.core.tags.format_parametric_tag",
+   "kind": "function",
+   "signature": "(gate_name: str, params: dict[str, fractions.Fraction]) -> str",
+   "params": [
+    "gate_name",
+    "params"
+   ],
+   "doc": "Format a parametric gate tag in its canonical keyword form."
+  },
+  {
+   "id": "tsim.core.tags.is_t_tag",
+   "kind": "function",
+   "signature": "(tag: str) -> bool",
+   "params": [
+    "tag"
+   ],
+   "doc": "Return whether a Stim tag encodes a Tsim T-family gate."
+  },
+  {
+   "id": "tsim.core.tags.parse_parametric_tag_text",
+   "kind": "function",
+   "signature": "(tag: str) -> tuple[str, dict[str, fractions.Fraction]] | None",
+   "params": [
+    "tag"
+   ],
+   "doc": "Parse a parametric gate tag such as ``R_Z(theta=0.3*pi)`` or ``R_Z(0.3)``."
+  },
+  {
+   "id": "tsim.core.types.CompiledComponent",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "A single compiled connected component of a circuit."
+  },
+  {
+   "id": "tsim.core.types.CompiledComponent.__init__",
+   "kind": "operator",
+   "signature": "(self, output_indices: 'tuple[int, ...]', f_selection: 'Array', compiled_scalar_graphs: 'tuple[CompiledScalarGraphs, ...]') -> None",
+   "params": [
+    "output_indices",
+    "f_selection",
+    "compiled_scalar_graphs"
+   ],
+   "doc": "Initialize self."
+  },
+  {
+   "id": "tsim.core.types.CompiledComponent.compiled_scalar_graphs",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.core.types.CompiledComponent.f_selection",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.core.types.CompiledComponent.norm_warning_threshold",
+   "kind": "attribute",
+   "signature": "float",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.core.types.CompiledComponent.output_indices",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.core.types.CompiledProgram",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "A fully compiled circuit program ready for sampling."
+  },
+  {
+   "id": "tsim.core.types.CompiledProgram.__eq__",
+   "kind": "operator",
+   "signature": "(self, other)",
+   "params": [
+    "other"
+   ],
+   "doc": "Return self==value."
+  },
+  {
+   "id": "tsim.core.types.CompiledProgram.__init__",
+   "kind": "operator",
+   "signature": "(self, components: 'tuple[CompiledComponent | StatevectorComponent, ...]', direct_f_indices: 'np.ndarray', direct_flips: 'np.ndarray', output_order: 'np.ndarray', output_reindex: 'np.ndarray | None', num_outputs: 'int', num_detectors: 'int') -> None",
+   "params": [
+    "components",
+    "direct_f_indices",
+    "direct_flips",
+    "output_order",
+    "output_reindex",
+    "num_outputs",
+    "num_detectors"
+   ],
+   "doc": "Initialize self."
+  },
+  {
+   "id": "tsim.core.types.CompiledProgram.__repr__",
+   "kind": "operator",
+   "signature": "(self)",
+   "params": [],
+   "doc": "Return repr(self)."
+  },
+  {
+   "id": "tsim.core.types.CompiledProgram.components",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.core.types.CompiledProgram.direct_f_indices",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.core.types.CompiledProgram.direct_flips",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.core.types.CompiledProgram.num_detectors",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.core.types.CompiledProgram.num_outputs",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.core.types.CompiledProgram.output_order",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.core.types.CompiledProgram.output_reindex",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.core.types.SamplingGraph",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "Result of the graph preparation phase for sampling."
+  },
+  {
+   "id": "tsim.core.types.SamplingGraph.__eq__",
+   "kind": "operator",
+   "signature": "(self, other)",
+   "params": [
+    "other"
+   ],
+   "doc": "Return self==value."
+  },
+  {
+   "id": "tsim.core.types.SamplingGraph.__init__",
+   "kind": "operator",
+   "signature": "(self, graph: 'Graph', error_transform: 'SparseGF2Matrix', channel_probs: 'list[np.ndarray]', num_outputs: 'int', num_detectors: 'int', layout: 'ParamLayout') -> None",
+   "params": [
+    "graph",
+    "error_transform",
+    "channel_probs",
+    "num_outputs",
+    "num_detectors",
+    "layout"
+   ],
+   "doc": "Initialize self."
+  },
+  {
+   "id": "tsim.core.types.SamplingGraph.__repr__",
+   "kind": "operator",
+   "signature": "(self)",
+   "params": [],
+   "doc": "Return repr(self)."
+  },
+  {
+   "id": "tsim.core.types.SamplingGraph.channel_probs",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.core.types.SamplingGraph.error_transform",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.core.types.SamplingGraph.graph",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.core.types.SamplingGraph.layout",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.core.types.SamplingGraph.num_detectors",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.core.types.SamplingGraph.num_outputs",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.experimental.ColorEncoder5",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "Transversal encoder for the [[17,1,5]] 2D color code."
+  },
+  {
+   "id": "tsim.experimental.ColorEncoder5.__init__",
+   "kind": "operator",
+   "signature": "(self)",
+   "params": [],
+   "doc": "Initialize the color code encoder."
+  },
+  {
+   "id": "tsim.experimental.CompiledStateProbs",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "Computes measurement probabilities for a given state."
+  },
+  {
+   "id": "tsim.experimental.CompiledStateProbs.__init__",
+   "kind": "operator",
+   "signature": "(self, circuit: 'Circuit', *, sample_detectors: 'bool' = False, strategy: 'SamplingStrategy' = 'cat5', seed: 'int | None' = None)",
+   "params": [
+    "circuit",
+    "sample_detectors=False",
+    "strategy='cat5'",
+    "seed=None"
+   ],
+   "doc": "Create a probability estimator."
+  },
+  {
+   "id": "tsim.experimental.CompiledStateProbs.probability_of",
+   "kind": "method",
+   "signature": "(self, state: 'np.ndarray', *, batch_size: 'int') -> 'np.ndarray'",
+   "params": [
+    "state",
+    "batch_size"
+   ],
+   "doc": "Compute probabilities for a batch of error samples given a measurement state."
+  },
+  {
+   "id": "tsim.experimental.SteaneEncoder",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "Transversal encoder for the [[7,1,3]] Steane code."
+  },
+  {
+   "id": "tsim.experimental.SteaneEncoder.__init__",
+   "kind": "operator",
+   "signature": "(self)",
+   "params": [],
+   "doc": "Initialize the Steane code encoder."
+  },
+  {
+   "id": "tsim.noise.channels.Channel",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "A probability distribution over error outcomes."
+  },
+  {
+   "id": "tsim.noise.channels.Channel.__eq__",
+   "kind": "operator",
+   "signature": "(self, other)",
+   "params": [
+    "other"
+   ],
+   "doc": "Return self==value."
+  },
+  {
+   "id": "tsim.noise.channels.Channel.__init__",
+   "kind": "operator",
+   "signature": "(self, probs: 'np.ndarray', unique_col_ids: 'tuple[int, ...]') -> None",
+   "params": [
+    "probs",
+    "unique_col_ids"
+   ],
+   "doc": "Initialize self."
+  },
+  {
+   "id": "tsim.noise.channels.Channel.__repr__",
+   "kind": "operator",
+   "signature": "(self)",
+   "params": [],
+   "doc": "Return repr(self)."
+  },
+  {
+   "id": "tsim.noise.channels.Channel.num_bits",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Number of bits in the channel (k where probs has shape 2^k)."
+  },
+  {
+   "id": "tsim.noise.channels.Channel.probs",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.noise.channels.Channel.unique_col_ids",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.noise.channels.ChannelSampler",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "Samples from multiple error channels and transforms to a reduced basis."
+  },
+  {
+   "id": "tsim.noise.channels.ChannelSampler.__init__",
+   "kind": "operator",
+   "signature": "(self, channel_probs: 'list[np.ndarray]', error_transform: 'np.ndarray | SparseGF2Matrix', seed: 'int | np.random.SeedSequence | None' = None)",
+   "params": [
+    "channel_probs",
+    "error_transform",
+    "seed=None"
+   ],
+   "doc": "Initialize the sampler with channel probabilities and a basis transformation."
+  },
+  {
+   "id": "tsim.noise.channels.ChannelSampler.block_seeds",
+   "kind": "method",
+   "signature": "(self, num_samples: 'int') -> 'np.ndarray'",
+   "params": [
+    "num_samples"
+   ],
+   "doc": "Draw the seeds of the blocks of the next ``num_samples`` samples."
+  },
+  {
+   "id": "tsim.noise.channels.ChannelSampler.sample",
+   "kind": "method",
+   "signature": "(self, num_samples: 'int' = 1, seeds: 'np.ndarray | None' = None) -> 'np.ndarray'",
+   "params": [
+    "num_samples=1",
+    "seeds=None"
+   ],
+   "doc": "Sample from all error channels and transform to new error basis."
+  },
+  {
+   "id": "tsim.noise.channels.ChannelSampler.sample_screened_words",
+   "kind": "method",
+   "signature": "(self, out: 'np.ndarray', flips: 'WordTables', seeds: 'np.ndarray', constant: 'np.ndarray', screen: 'np.ndarray') -> 'tuple[np.ndarray, np.ndarray]'",
+   "params": [
+    "out",
+    "flips",
+    "seeds",
+    "constant",
+    "screen"
+   ],
+   "doc": "``sample_words``, then XOR ``constant`` into each row and screen it."
+  },
+  {
+   "id": "tsim.noise.channels.ChannelSampler.sample_words",
+   "kind": "method",
+   "signature": "(self, out: 'np.ndarray', flips: 'WordTables', seeds: 'np.ndarray | None' = None) -> 'None'",
+   "params": [
+    "out",
+    "flips",
+    "seeds=None"
+   ],
+   "doc": "Write ``len(out)`` rows of noise into ``out``, as ``flips`` sets their words."
+  },
+  {
+   "id": "tsim.noise.channels.ChannelSampler.word_tables",
+   "kind": "method",
+   "signature": "(self, f_index: 'np.ndarray', bit: 'np.ndarray', *, bits: 'int' = 64) -> 'WordTables'",
+   "params": [
+    "f_index",
+    "bit",
+    "bits=64"
+   ],
+   "doc": "Return the fault outcomes' flips on rows of words of ``bits`` bits."
+  },
+  {
+   "id": "tsim.noise.channels.WordTables",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "The words each fault outcome XORs into a row."
+  },
+  {
+   "id": "tsim.noise.channels.WordTables.__repr__",
+   "kind": "operator",
+   "signature": "(self)",
+   "params": [],
+   "doc": "Return a nicely formatted representation string"
+  },
+  {
+   "id": "tsim.noise.channels.WordTables.mask",
+   "kind": "attribute",
+   "signature": "_tuplegetter",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.noise.channels.WordTables.start",
+   "kind": "attribute",
+   "signature": "_tuplegetter",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.noise.channels.WordTables.word",
+   "kind": "attribute",
+   "signature": "_tuplegetter",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.noise.channels.absorb_subset_channels",
+   "kind": "function",
+   "signature": "(channels: 'list[Channel]', max_bits: 'int' = 4) -> 'list[Channel]'",
+   "params": [
+    "channels",
+    "max_bits=4"
+   ],
+   "doc": "Absorb channels whose signatures are subsets of others."
+  },
+  {
+   "id": "tsim.noise.channels.chain_error_probs",
+   "kind": "function",
+   "signature": "(masks: 'list[int]', probabilities: 'list[float]', num_bits: 'int') -> 'np.ndarray'",
+   "params": [
+    "masks",
+    "probabilities",
+    "num_bits"
+   ],
+   "doc": "Build the distribution of a correlated error chain whose links set given bits."
+  },
+  {
+   "id": "tsim.noise.channels.channel_num_bits",
+   "kind": "function",
+   "signature": "(probs: 'np.ndarray') -> 'int'",
+   "params": [
+    "probs"
+   ],
+   "doc": "Return the number of bits ``k`` of a channel with ``2^k`` outcomes."
+  },
+  {
+   "id": "tsim.noise.channels.correlated_error_probs",
+   "kind": "function",
+   "signature": "(probabilities: 'list[float]') -> 'np.ndarray'",
+   "params": [
+    "probabilities"
+   ],
+   "doc": "Build probability distribution for correlated error chain."
+  },
+  {
+   "id": "tsim.noise.channels.error_probs",
+   "kind": "function",
+   "signature": "(p: 'float') -> 'np.ndarray'",
+   "params": [
+    "p"
+   ],
+   "doc": "Single-bit error channel."
+  },
+  {
+   "id": "tsim.noise.channels.expand_channel",
+   "kind": "function",
+   "signature": "(channel: 'Channel', target_col_ids: 'tuple[int, ...]') -> 'Channel'",
+   "params": [
+    "channel",
+    "target_col_ids"
+   ],
+   "doc": "Expand a channel's distribution to a larger signature set."
+  },
+  {
+   "id": "tsim.noise.channels.fold_duplicate_channel_bits",
+   "kind": "function",
+   "signature": "(channels: 'list[Channel]') -> 'list[Channel]'",
+   "params": [
+    "channels"
+   ],
+   "doc": "Canonicalize channels by XOR-folding duplicate column IDs."
+  },
+  {
+   "id": "tsim.noise.channels.heralded_pauli_channel_1_probs",
+   "kind": "function",
+   "signature": "(pi: 'float', px: 'float', py: 'float', pz: 'float') -> 'np.ndarray'",
+   "params": [
+    "pi",
+    "px",
+    "py",
+    "pz"
+   ],
+   "doc": "Heralded single-qubit Pauli channel."
+  },
+  {
+   "id": "tsim.noise.channels.merge_identical_channels",
+   "kind": "function",
+   "signature": "(channels: 'list[Channel]') -> 'list[Channel]'",
+   "params": [
+    "channels"
+   ],
+   "doc": "Merge all channels with identical signature sets."
+  },
+  {
+   "id": "tsim.noise.channels.normalize_channels",
+   "kind": "function",
+   "signature": "(channels: 'list[Channel]') -> 'list[Channel]'",
+   "params": [
+    "channels"
+   ],
+   "doc": "Normalize channels by sorting unique_col_ids, permuting probs accordingly."
+  },
+  {
+   "id": "tsim.noise.channels.pauli_channel_1_probs",
+   "kind": "function",
+   "signature": "(px: 'float', py: 'float', pz: 'float') -> 'np.ndarray'",
+   "params": [
+    "px",
+    "py",
+    "pz"
+   ],
+   "doc": "Single-qubit Pauli channel."
+  },
+  {
+   "id": "tsim.noise.channels.pauli_channel_2_probs",
+   "kind": "function",
+   "signature": "(pix: 'float', piy: 'float', piz: 'float', pxi: 'float', pxx: 'float', pxy: 'float', pxz: 'float', pyi: 'float', pyx: 'float', pyy: 'float', pyz: 'float', pzi: 'float', pzx: 'float', pzy: 'float', pzz: 'float') -> 'np.ndarray'",
+   "params": [
+    "pix",
+    "piy",
+    "piz",
+    "pxi",
+    "pxx",
+    "pxy",
+    "pxz",
+    "pyi",
+    "pyx",
+    "pyy",
+    "pyz",
+    "pzi",
+    "pzx",
+    "pzy",
+    "pzz"
+   ],
+   "doc": "Two-qubit Pauli channel."
+  },
+  {
+   "id": "tsim.noise.channels.reduce_null_bits",
+   "kind": "function",
+   "signature": "(channels: 'list[Channel]', null_col_id: 'int | None' = None) -> 'list[Channel]'",
+   "params": [
+    "channels",
+    "null_col_id=None"
+   ],
+   "doc": "Remove bits corresponding to the null column (all-zero column)."
+  },
+  {
+   "id": "tsim.noise.channels.simplify_channels",
+   "kind": "function",
+   "signature": "(channels: 'list[Channel]', max_bits: 'int' = 4, null_col_id: 'int | None' = None) -> 'list[Channel]'",
+   "params": [
+    "channels",
+    "max_bits=4",
+    "null_col_id=None"
+   ],
+   "doc": "Simplify channels by removing null columns, folding, merging identical and absorbing subsets."
+  },
+  {
+   "id": "tsim.noise.channels.unique_columns",
+   "kind": "function",
+   "signature": "(matrix: 'SparseGF2Matrix') -> 'tuple[list[tuple[int, ...]], np.ndarray]'",
+   "params": [
+    "matrix"
+   ],
+   "doc": "Return the distinct columns of ``matrix`` and the index of each column among them."
+  },
+  {
+   "id": "tsim.noise.channels.xor_convolve",
+   "kind": "function",
+   "signature": "(probs_a: 'np.ndarray', probs_b: 'np.ndarray') -> 'np.ndarray'",
+   "params": [
+    "probs_a",
+    "probs_b"
+   ],
+   "doc": "XOR convolution of two probability distributions."
+  },
+  {
+   "id": "tsim.noise.dem.get_detector_error_model",
+   "kind": "function",
+   "signature": "(stim_circuit: stim._stim_sse2.Circuit, *, allow_non_deterministic_observables: bool = True, decompose_errors: bool = False, flatten_loops: bool = False, allow_gauge_detectors: bool = False, approximate_disjoint_errors: bool | float = False, ignore_decomposition_failures: bool = False, block_decomposition_from_introducing_remnant_edges: bool = False) -> stim._stim_sse2.DetectorErrorModel",
+   "params": [
+    "stim_circuit",
+    "allow_non_deterministic_observables=True",
+    "decompose_errors=False",
+    "flatten_loops=False",
+    "allow_gauge_detectors=False",
+    "approximate_disjoint_errors=False",
+    "ignore_decomposition_failures=False",
+    "block_decomposition_from_introducing_remnant_edges=False"
+   ],
+   "doc": "Return a stim.DetectorErrorModel describing the error processes in the circuit."
+  },
+  {
+   "id": "tsim.sampler.SamplerStats",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "Cost statistics of a compiled sampler, returned by its ``stats`` property."
+  },
+  {
+   "id": "tsim.sampler.SamplerStats.__eq__",
+   "kind": "operator",
+   "signature": "(self, other)",
+   "params": [
+    "other"
+   ],
+   "doc": "Return self==value."
+  },
+  {
+   "id": "tsim.sampler.SamplerStats.__init__",
+   "kind": "operator",
+   "signature": "(self, active_width: 'int | None', num_direct_outputs: 'int', num_components: 'int', component_widths: 'tuple[int, ...] | None', num_actions: 'int | None', error_channel_bits: 'int', peak_bytes_per_shot: 'int', compiled_bytes: 'int', device: 'str' = 'cpu') -> None",
+   "params": [
+    "active_width",
+    "num_direct_outputs",
+    "num_components",
+    "component_widths",
+    "num_actions",
+    "error_channel_bits",
+    "peak_bytes_per_shot",
+    "compiled_bytes",
+    "device='cpu'"
+   ],
+   "doc": "Initialize self."
+  },
+  {
+   "id": "tsim.sampler.SamplerStats.__repr__",
+   "kind": "operator",
+   "signature": "(self)",
+   "params": [],
+   "doc": "Return repr(self)."
+  },
+  {
+   "id": "tsim.sampler.SamplerStats.active_width",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.sampler.SamplerStats.compiled_bytes",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.sampler.SamplerStats.component_widths",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.sampler.SamplerStats.device",
+   "kind": "attribute",
+   "signature": "str",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.sampler.SamplerStats.error_channel_bits",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.sampler.SamplerStats.num_actions",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.sampler.SamplerStats.num_components",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.sampler.SamplerStats.num_direct_outputs",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.sampler.SamplerStats.peak_bytes_per_shot",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.sampler.sample_component",
+   "kind": "function",
+   "signature": "(component: 'CompiledComponent', f_params: 'jax.Array', key: 'PRNGKey') -> 'tuple[jax.Array, PRNGKey, jax.Array]'",
+   "params": [
+    "component",
+    "f_params",
+    "key"
+   ],
+   "doc": "Sample outputs from a single component."
+  },
+  {
+   "id": "tsim.sampler.sample_program",
+   "kind": "function",
+   "signature": "(program: 'CompiledProgram', f_params: 'jax.Array', key: 'PRNGKey') -> 'jax.Array'",
+   "params": [
+    "program",
+    "f_params",
+    "key"
+   ],
+   "doc": "Sample all outputs of a program of stabilizer-rank components with JAX."
+  },
+  {
+   "id": "tsim.statevector.gpu.noise.NoiseGroups",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "A set of channels as one launch draws them: their groups, cut into segments."
+  },
+  {
+   "id": "tsim.statevector.gpu.noise.NoiseGroups.__eq__",
+   "kind": "operator",
+   "signature": "(self, other)",
+   "params": [
+    "other"
+   ],
+   "doc": "Return self==value."
+  },
+  {
+   "id": "tsim.statevector.gpu.noise.NoiseGroups.__init__",
+   "kind": "operator",
+   "signature": "(self, max_events: 'int', segments: 'tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]', records: 'np.ndarray', faults: 'float') -> None",
+   "params": [
+    "max_events",
+    "segments",
+    "records",
+    "faults"
+   ],
+   "doc": "Initialize self."
+  },
+  {
+   "id": "tsim.statevector.gpu.noise.NoiseGroups.__repr__",
+   "kind": "operator",
+   "signature": "(self)",
+   "params": [],
+   "doc": "Return repr(self)."
+  },
+  {
+   "id": "tsim.statevector.gpu.noise.NoiseGroups.faults",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.gpu.noise.NoiseGroups.max_events",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.gpu.noise.NoiseGroups.records",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.gpu.noise.NoiseGroups.segments",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.gpu.noise.NoiseTables",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "The host tables of the noise kernels."
+  },
+  {
+   "id": "tsim.statevector.gpu.noise.NoiseTables.__eq__",
+   "kind": "operator",
+   "signature": "(self, other)",
+   "params": [
+    "other"
+   ],
+   "doc": "Return self==value."
+  },
+  {
+   "id": "tsim.statevector.gpu.noise.NoiseTables.__init__",
+   "kind": "operator",
+   "signature": "(self, block_shots: 'int', groups: 'NoiseGroups', records: 'np.ndarray', overflow: 'np.ndarray', p_fire: 'np.ndarray', outcome_start: 'np.ndarray', num_words: 'int', shared_bytes: 'int', shared_words: 'bool' = True) -> None",
+   "params": [
+    "block_shots",
+    "groups",
+    "records",
+    "overflow",
+    "p_fire",
+    "outcome_start",
+    "num_words",
+    "shared_bytes",
+    "shared_words=True"
+   ],
+   "doc": "Initialize self."
+  },
+  {
+   "id": "tsim.statevector.gpu.noise.NoiseTables.__repr__",
+   "kind": "operator",
+   "signature": "(self)",
+   "params": [],
+   "doc": "Return repr(self)."
+  },
+  {
+   "id": "tsim.statevector.gpu.noise.NoiseTables.block_shots",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.gpu.noise.NoiseTables.groups",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.gpu.noise.NoiseTables.num_words",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.gpu.noise.NoiseTables.outcome_start",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.gpu.noise.NoiseTables.overflow",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.gpu.noise.NoiseTables.p_fire",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.gpu.noise.NoiseTables.records",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.gpu.noise.NoiseTables.shared_bytes",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.gpu.noise.NoiseTables.shared_words",
+   "kind": "attribute",
+   "signature": "bool",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.gpu.noise.NoiseTables.subset",
+   "kind": "method",
+   "signature": "(self, select: 'np.ndarray') -> 'NoiseGroups'",
+   "params": [
+    "select"
+   ],
+   "doc": "Return the groups of the channels ``select`` (a boolean mask)."
+  },
+  {
+   "id": "tsim.statevector.gpu.noise.deferred_channels",
+   "kind": "function",
+   "signature": "(channels: 'ChannelSampler', flips: 'WordTables', read: 'np.ndarray') -> 'np.ndarray'",
+   "params": [
+    "channels",
+    "flips",
+    "read"
+   ],
+   "doc": "Return which channels flip none of the bits ``read`` (as shot words)."
+  },
+  {
+   "id": "tsim.statevector.gpu.noise.keep_threshold",
+   "kind": "function",
+   "signature": "(record: 'np.void') -> 'int'",
+   "params": [
+    "record"
+   ],
+   "doc": "Return a record's keep threshold, as the kernels read it from its fields."
+  },
+  {
+   "id": "tsim.statevector.gpu.noise.noise_tables",
+   "kind": "function",
+   "signature": "(channels: 'ChannelSampler', flips: 'WordTables', num_words: 'int', shared_bytes: 'int', shared_words: 'bool' = True) -> 'NoiseTables'",
+   "params": [
+    "channels",
+    "flips",
+    "num_words",
+    "shared_bytes",
+    "shared_words=True"
+   ],
+   "doc": "Return the noise kernels' tables for rows of ``num_words`` shot words."
+  },
+  {
+   "id": "tsim.statevector.gpu.noise.pass_rate",
+   "kind": "function",
+   "signature": "(channels: 'ChannelSampler', flips: 'WordTables', read: 'np.ndarray') -> 'float'",
+   "params": [
+    "channels",
+    "flips",
+    "read"
+   ],
+   "doc": "Return the share of shots whose faults flip no bit of ``read``, to first order."
+  },
+  {
+   "id": "tsim.statevector.gpu.noise.screen_pass_rate",
+   "kind": "function",
+   "signature": "(channels: 'ChannelSampler', layout: 'ShotLayout', plan: 'ShotPlan') -> 'float'",
+   "params": [
+    "channels",
+    "layout",
+    "plan"
+   ],
+   "doc": "Return the estimated share of shots that pass ``plan``'s screen."
+  },
+  {
+   "id": "tsim.statevector.gpu.noise.split",
+   "kind": "function",
+   "signature": "(tables: 'NoiseTables', channels: 'ChannelSampler', layout: 'ShotLayout', plan: 'ShotPlan', psm_words: 'np.ndarray', observables_from: 'int | None' = None) -> 'tuple[NoiseGroups, NoiseGroups] | None'",
+   "params": [
+    "tables",
+    "channels",
+    "layout",
+    "plan",
+    "psm_words",
+    "observables_from=None"
+   ],
+   "doc": "Return a postselected batch's noise passes ``(screened, deferred)``, or None."
+  },
+  {
+   "id": "tsim.statevector.gpu.noise.words_fit",
+   "kind": "function",
+   "signature": "(num_words: 'int', shared_bytes: 'int') -> 'bool'",
+   "params": [
+    "num_words",
+    "shared_bytes"
+   ],
+   "doc": "Return whether rows of ``num_words`` words fit a block's ``shared_bytes``."
+  },
+  {
+   "id": "tsim.statevector.gpu.rows.select",
+   "kind": "function",
+   "signature": "(rows: 'np.ndarray', columns: 'np.ndarray', num_outputs: 'int', bit_packed: 'bool') -> 'np.ndarray'",
+   "params": [
+    "rows",
+    "columns",
+    "num_outputs",
+    "bit_packed"
+   ],
+   "doc": "Return the outputs ``columns`` of rows of every output, as ``read_outputs`` does."
+  },
+  {
+   "id": "tsim.statevector.gpu.tape.Dialect",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "How a GPU language spells the parts of a tape that differ between them."
+  },
+  {
+   "id": "tsim.statevector.gpu.tape.Dialect.__eq__",
+   "kind": "operator",
+   "signature": "(self, other)",
+   "params": [
+    "other"
+   ],
+   "doc": "Return self==value."
+  },
+  {
+   "id": "tsim.statevector.gpu.tape.Dialect.__init__",
+   "kind": "operator",
+   "signature": "(self, inline: 'str', noinline: 'str', private: 'str', deviation: 'str', constant: 'str', float2: 'str', rsqrt: 'str', fmax: 'str', u64: 'str', shuffle2: 'str', shuffle1: 'str', lane_mask: 'bool', goto: 'bool', amplitude_chunk: 'int | None' = None, pair_projections: 'bool' = False) -> None",
+   "params": [
+    "inline",
+    "noinline",
+    "private",
+    "deviation",
+    "constant",
+    "float2",
+    "rsqrt",
+    "fmax",
+    "u64",
+    "shuffle2",
+    "shuffle1",
+    "lane_mask",
+    "goto",
+    "amplitude_chunk=None",
+    "pair_projections=False"
+   ],
+   "doc": "Initialize self."
+  },
+  {
+   "id": "tsim.statevector.gpu.tape.Dialect.__repr__",
+   "kind": "operator",
+   "signature": "(self)",
+   "params": [],
+   "doc": "Return repr(self)."
+  },
+  {
+   "id": "tsim.statevector.gpu.tape.Dialect.amplitude_chunk",
+   "kind": "attribute",
+   "signature": "NoneType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.gpu.tape.Dialect.constant",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.gpu.tape.Dialect.deviation",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.gpu.tape.Dialect.float2",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.gpu.tape.Dialect.fmax",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.gpu.tape.Dialect.goto",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.gpu.tape.Dialect.hex64",
+   "kind": "method",
+   "signature": "(self, value) -> 'str'",
+   "params": [
+    "value"
+   ],
+   "doc": "Return an unsigned 64-bit literal."
+  },
+  {
+   "id": "tsim.statevector.gpu.tape.Dialect.inline",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.gpu.tape.Dialect.lane_mask",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.gpu.tape.Dialect.noinline",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.gpu.tape.Dialect.pair_projections",
+   "kind": "attribute",
+   "signature": "bool",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.gpu.tape.Dialect.private",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.gpu.tape.Dialect.row_parity",
+   "kind": "method",
+   "signature": "(self, row: 'np.ndarray') -> 'str'",
+   "params": [
+    "row"
+   ],
+   "doc": "Return the parity of ``sym & row``, or ``0``."
+  },
+  {
+   "id": "tsim.statevector.gpu.tape.Dialect.rsqrt",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.gpu.tape.Dialect.shuffle1",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.gpu.tape.Dialect.shuffle2",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.gpu.tape.Dialect.u64",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.gpu.tape.TapeKernel",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "The parts of a backend's tape kernel that a plan fills in."
+  },
+  {
+   "id": "tsim.statevector.gpu.tape.TapeKernel.__eq__",
+   "kind": "operator",
+   "signature": "(self, other)",
+   "params": [
+    "other"
+   ],
+   "doc": "Return self==value."
+  },
+  {
+   "id": "tsim.statevector.gpu.tape.TapeKernel.__init__",
+   "kind": "operator",
+   "signature": "(self, functions: 'str', seeds: 'str', calls: 'str', stores: 'str', hits: 'str', psm_words: 'np.ndarray') -> None",
+   "params": [
+    "functions",
+    "seeds",
+    "calls",
+    "stores",
+    "hits",
+    "psm_words"
+   ],
+   "doc": "Initialize self."
+  },
+  {
+   "id": "tsim.statevector.gpu.tape.TapeKernel.__repr__",
+   "kind": "operator",
+   "signature": "(self)",
+   "params": [],
+   "doc": "Return repr(self)."
+  },
+  {
+   "id": "tsim.statevector.gpu.tape.TapeKernel.calls",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.gpu.tape.TapeKernel.functions",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.gpu.tape.TapeKernel.hits",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.gpu.tape.TapeKernel.psm_words",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.gpu.tape.TapeKernel.seeds",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.gpu.tape.TapeKernel.stores",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.gpu.tape.deviation",
+   "kind": "function",
+   "signature": "(bits) -> 'float'",
+   "params": [
+    "bits"
+   ],
+   "doc": "Return the normalization deviation of a call (the bits of a float32), or 0."
+  },
+  {
+   "id": "tsim.statevector.gpu.tape.f32",
+   "kind": "function",
+   "signature": "(value: 'float') -> 'str'",
+   "params": [
+    "value"
+   ],
+   "doc": "Return a float literal of ``value`` rounded to float32."
+  },
+  {
+   "id": "tsim.statevector.gpu.tape.loops",
+   "kind": "function",
+   "signature": "(program: 'LaneProgram', tb: 'int', start: 'int') -> 'bool'",
+   "params": [
+    "program",
+    "tb",
+    "start"
+   ],
+   "doc": "Return whether the tape from action ``start`` loops instead of unrolling."
+  },
+  {
+   "id": "tsim.statevector.gpu.tape.rarest_branch",
+   "kind": "function",
+   "signature": "(layout: 'ShotLayout') -> 'float'",
+   "params": [
+    "layout"
+   ],
+   "doc": "Return the smallest nonzero branch weight (``cos^2``, ``sin^2``) of a rotation."
+  },
+  {
+   "id": "tsim.statevector.gpu.tape.supports",
+   "kind": "function",
+   "signature": "(layout: 'ShotLayout') -> 'bool'",
+   "params": [
+    "layout"
+   ],
+   "doc": "Return whether a GPU executor runs ``layout``."
+  },
+  {
+   "id": "tsim.statevector.gpu.tape.tape_function",
+   "kind": "function",
+   "signature": "(program: 'LaneProgram', index: 'int', tb: 'int', observables: 'dict[int, int]', dialect: 'Dialect') -> 'str'",
+   "params": [
+    "program",
+    "index",
+    "tb",
+    "observables",
+    "dialect"
+   ],
+   "doc": "Return ``component_<index>``: one shot's run of a component's tape."
+  },
+  {
+   "id": "tsim.statevector.gpu.tape.tape_kernel",
+   "kind": "function",
+   "signature": "(layout: 'ShotLayout', plan: 'ShotPlan', mask: 'np.ndarray | None', num_detectors: 'int', tb: 'int', dialect: 'Dialect') -> 'TapeKernel'",
+   "params": [
+    "layout",
+    "plan",
+    "mask",
+    "num_detectors",
+    "tb",
+    "dialect"
+   ],
+   "doc": "Return the tape kernel's parts for ``plan`` of postselection ``mask``."
+  },
+  {
+   "id": "tsim.statevector.gpu.tape.threads_per_shot",
+   "kind": "function",
+   "signature": "(layout: 'ShotLayout', amplitude_axes: 'int' = 5) -> 'int'",
+   "params": [
+    "layout",
+    "amplitude_axes=5"
+   ],
+   "doc": "Return log2 of a shot's threads: one per ``2^amplitude_axes`` amplitudes, at most 32."
+  },
+  {
+   "id": "tsim.statevector.metal.kernels.names",
+   "kind": "function",
+   "signature": "(shared_words: 'bool') -> 'list[str]'",
+   "params": [
+    "shared_words"
+   ],
+   "doc": "Return the kernels of a source; ``noise_kept`` needs ``shared_words``."
+  },
+  {
+   "id": "tsim.statevector.metal.kernels.source",
+   "kind": "function",
+   "signature": "(layout: 'ShotLayout', tables: 'NoiseTables', parts: 'TapeKernel', tb: 'int', num_observables: 'int') -> 'str'",
+   "params": [
+    "layout",
+    "tables",
+    "parts",
+    "tb",
+    "num_observables"
+   ],
+   "doc": "Return the MSL source of every kernel, for tapes of ``2^tb`` threads a shot."
+  },
+  {
+   "id": "tsim.statevector.metal.noise.noise_tables",
+   "kind": "function",
+   "signature": "(channels: 'ChannelSampler', flips: 'WordTables', num_words: 'int') -> 'NoiseTables'",
+   "params": [
+    "channels",
+    "flips",
+    "num_words"
+   ],
+   "doc": "Return the noise kernels' tables, for Metal's threadgroup memory."
+  },
+  {
+   "id": "tsim.statevector.metal.noise.source",
+   "kind": "function",
+   "signature": "(tables: 'NoiseTables', output_words: 'int', num_outputs: 'int') -> 'str'",
+   "params": [
+    "tables",
+    "output_words",
+    "num_outputs"
+   ],
+   "doc": "Return the MSL source of the ``noise`` and ``noise_kept`` kernels."
+  },
+  {
+   "id": "tsim.statevector.metal.runtime.Buffer",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "A shared Metal buffer and a NumPy view of its memory."
+  },
+  {
+   "id": "tsim.statevector.metal.runtime.Buffer.__eq__",
+   "kind": "operator",
+   "signature": "(self, other)",
+   "params": [
+    "other"
+   ],
+   "doc": "Return self==value."
+  },
+  {
+   "id": "tsim.statevector.metal.runtime.Buffer.__init__",
+   "kind": "operator",
+   "signature": "(self, handle: 'Any', array: 'np.ndarray') -> None",
+   "params": [
+    "handle",
+    "array"
+   ],
+   "doc": "Initialize self."
+  },
+  {
+   "id": "tsim.statevector.metal.runtime.Buffer.__repr__",
+   "kind": "operator",
+   "signature": "(self)",
+   "params": [],
+   "doc": "Return repr(self)."
+  },
+  {
+   "id": "tsim.statevector.metal.runtime.Buffer.array",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.metal.runtime.Buffer.handle",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.metal.runtime.CompileError",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "A Metal kernel that does not compile, or whose pipeline cannot be built."
+  },
+  {
+   "id": "tsim.statevector.metal.runtime.Encoder",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "Records kernel dispatches into one command buffer."
+  },
+  {
+   "id": "tsim.statevector.metal.runtime.Encoder.__init__",
+   "kind": "operator",
+   "signature": "(self) -> 'None'",
+   "params": [],
+   "doc": "Start a command buffer with a compute encoder."
+  },
+  {
+   "id": "tsim.statevector.metal.runtime.Encoder.commit",
+   "kind": "method",
+   "signature": "(self) -> 'Any'",
+   "params": [],
+   "doc": "End encoding and commit; return the command buffer."
+  },
+  {
+   "id": "tsim.statevector.metal.runtime.Encoder.dispatch",
+   "kind": "method",
+   "signature": "(self, pipeline: 'Any', arguments: 'list[Argument]', threadgroups: 'int', threads: 'int', threadgroup_bytes: 'int' = 0) -> 'None'",
+   "params": [
+    "pipeline",
+    "arguments",
+    "threadgroups",
+    "threads",
+    "threadgroup_bytes=0"
+   ],
+   "doc": "Dispatch ``threadgroups`` groups of ``threads`` threads of ``pipeline``."
+  },
+  {
+   "id": "tsim.statevector.metal.runtime.Library",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "A compiled Metal library and its kernels' pipeline states."
+  },
+  {
+   "id": "tsim.statevector.metal.runtime.Library.__init__",
+   "kind": "operator",
+   "signature": "(self, source: 'str') -> 'None'",
+   "params": [
+    "source"
+   ],
+   "doc": "Compile ``source`` (Metal Shading Language) with fast math."
+  },
+  {
+   "id": "tsim.statevector.metal.runtime.Library.pipeline",
+   "kind": "method",
+   "signature": "(self, name: 'str') -> 'Any'",
+   "params": [
+    "name"
+   ],
+   "doc": "Return the compute pipeline state of kernel ``name``."
+  },
+  {
+   "id": "tsim.statevector.metal.runtime.available",
+   "kind": "function",
+   "signature": "() -> 'bool'",
+   "params": [],
+   "doc": "Return whether PyObjC's Metal is installed and there is a usable Apple GPU."
+  },
+  {
+   "id": "tsim.statevector.metal.runtime.buffer",
+   "kind": "function",
+   "signature": "(count: 'int', dtype, recycle: 'bool' = False) -> 'Buffer'",
+   "params": [
+    "count",
+    "dtype",
+    "recycle=False"
+   ],
+   "doc": "Return a shared buffer of ``count`` elements of ``dtype`` (zeroed)."
+  },
+  {
+   "id": "tsim.statevector.metal.runtime.check_device",
+   "kind": "function",
+   "signature": "() -> 'None'",
+   "params": [],
+   "doc": "Check that the device runs SIMD groups of 32 threads, in order, as the kernels assume."
+  },
+  {
+   "id": "tsim.statevector.metal.runtime.device",
+   "kind": "function",
+   "signature": "() -> 'Any'",
+   "params": [],
+   "doc": "Return the system's default Metal device."
+  },
+  {
+   "id": "tsim.statevector.metal.runtime.forked_after_init",
+   "kind": "function",
+   "signature": "() -> 'bool'",
+   "params": [],
+   "doc": "Return whether this process was forked after its parent initialized Metal."
+  },
+  {
+   "id": "tsim.statevector.metal.runtime.lanes_in_order",
+   "kind": "function",
+   "signature": "(probed: 'np.ndarray', threads: 'int') -> 'bool'",
+   "params": [
+    "probed",
+    "threads"
+   ],
+   "doc": "Return whether the ``lanes`` probe of threadgroups of ``threads`` found lanes in order."
+  },
+  {
+   "id": "tsim.statevector.metal.runtime.metal",
+   "kind": "function",
+   "signature": "() -> 'ModuleType'",
+   "params": [],
+   "doc": "Return PyObjC's ``Metal`` module."
+  },
+  {
+   "id": "tsim.statevector.metal.runtime.queue",
+   "kind": "function",
+   "signature": "() -> 'Any'",
+   "params": [],
+   "doc": "Return the executor's command queue."
+  },
+  {
+   "id": "tsim.statevector.metal.runtime.unavailable",
+   "kind": "function",
+   "signature": "() -> 'str | None'",
+   "params": [],
+   "doc": "Return why this process cannot sample on Metal, or ``None`` if it can."
+  },
+  {
+   "id": "tsim.statevector.metal.runtime.upload",
+   "kind": "function",
+   "signature": "(values: 'np.ndarray') -> 'Buffer'",
+   "params": [
+    "values"
+   ],
+   "doc": "Return a shared buffer holding a copy of ``values`` (flattened)."
+  },
+  {
+   "id": "tsim.statevector.metal.runtime.wait",
+   "kind": "function",
+   "signature": "(commands: 'Any') -> 'float'",
+   "params": [
+    "commands"
+   ],
+   "doc": "Wait for a committed command buffer; return its GPU time in seconds."
+  },
+  {
+   "id": "tsim.statevector.metal.sampler.MetalShotSampler",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "Samples shot words of a statevector program on a Metal GPU."
+  },
+  {
+   "id": "tsim.statevector.metal.sampler.MetalShotSampler.__init__",
+   "kind": "operator",
+   "signature": "(self, host: 'ShotSampler', channels: 'ChannelSampler', num_detectors: 'int', seed: 'np.random.SeedSequence', *, required: 'bool' = False) -> 'None'",
+   "params": [
+    "host",
+    "channels",
+    "num_detectors",
+    "seed",
+    "required=False"
+   ],
+   "doc": "Upload the noise tables of ``host``'s shot words."
+  },
+  {
+   "id": "tsim.statevector.metal.sampler.MetalShotSampler.bytes_per_shot",
+   "kind": "method",
+   "signature": "(self) -> 'int'",
+   "params": [],
+   "doc": "Return the host memory of one shot's words."
+  },
+  {
+   "id": "tsim.statevector.metal.sampler.MetalShotSampler.device",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Return where this sampler samples (``SamplerStats.device``)."
+  },
+  {
+   "id": "tsim.statevector.metal.sampler.MetalShotSampler.direct_bools",
+   "kind": "method",
+   "signature": "(self, shots: 'int', flip: 'np.ndarray | None' = None, batch_size: 'int | None' = None) -> 'np.ndarray'",
+   "params": [
+    "shots",
+    "flip=None",
+    "batch_size=None"
+   ],
+   "doc": "Return every output bit of a program without components, as booleans."
+  },
+  {
+   "id": "tsim.statevector.metal.sampler.MetalShotSampler.layout",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Return the shot words' layout."
+  },
+  {
+   "id": "tsim.statevector.metal.sampler.MetalShotSampler.plan",
+   "kind": "method",
+   "signature": "(self, mask: 'np.ndarray | None') -> 'ShotPlan'",
+   "params": [
+    "mask"
+   ],
+   "doc": "Return the plan for a postselection ``mask``."
+  },
+  {
+   "id": "tsim.statevector.metal.sampler.MetalShotSampler.reference",
+   "kind": "method",
+   "signature": "(self) -> 'tuple[np.ndarray, float]'",
+   "params": [],
+   "doc": "Return a noiseless sample of every output (on the CPU executor)."
+  },
+  {
+   "id": "tsim.statevector.metal.sampler.MetalShotSampler.sample",
+   "kind": "method",
+   "signature": "(self, shots: 'int', columns: 'list[np.ndarray]', *, bit_packed: 'bool', batch_size: 'int | None' = None, mask: 'np.ndarray | None' = None, flip: 'np.ndarray | None' = None) -> 'tuple[list[np.ndarray], float]'",
+   "params": [
+    "shots",
+    "columns",
+    "bit_packed",
+    "batch_size=None",
+    "mask=None",
+    "flip=None"
+   ],
+   "doc": "Return the output bits ``columns`` of ``shots`` shots and the largest norm deviation."
+  },
+  {
+   "id": "tsim.statevector.metal.sampler.MetalShotSampler.sample_accepted",
+   "kind": "method",
+   "signature": "(self, shots: 'int', *, mask: 'np.ndarray | None' = None, flip: 'np.ndarray | None' = None, expectations: 'bool' = False, batch_size: 'int | None' = None, bools: 'bool' = False, columns: 'list[np.ndarray] | None' = None) -> 'tuple[Any, np.ndarray | None, float]'",
+   "params": [
+    "shots",
+    "mask=None",
+    "flip=None",
+    "expectations=False",
+    "batch_size=None",
+    "bools=False",
+    "columns=None"
+   ],
+   "doc": "Sample ``shots`` shots; return only those that pass postselection."
+  },
+  {
+   "id": "tsim.statevector.metal.sampler.MetalShotSampler.supports",
+   "kind": "method",
+   "signature": "(layout: 'ShotLayout') -> 'bool'",
+   "params": [
+    "layout"
+   ],
+   "doc": "Return whether a GPU executor runs ``layout``."
+  },
+  {
+   "id": "tsim.statevector.metal.shot_sampler",
+   "kind": "function",
+   "signature": "(host: 'ShotSampler', channels: 'ChannelSampler', num_detectors: 'int', seed: 'np.random.SeedSequence', *, required: 'bool') -> 'ShotSampler | MetalShotSampler'",
+   "params": [
+    "host",
+    "channels",
+    "num_detectors",
+    "seed",
+    "required"
+   ],
+   "doc": "Return a Metal shot sampler of ``host``'s program, or ``host`` where Metal cannot run it."
+  },
+  {
+   "id": "tsim.statevector.pbc.ComponentLayout",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "Where a component's parameters and outputs go."
+  },
+  {
+   "id": "tsim.statevector.pbc.ComponentLayout.__eq__",
+   "kind": "operator",
+   "signature": "(self, other)",
+   "params": [
+    "other"
+   ],
+   "doc": "Return self==value."
+  },
+  {
+   "id": "tsim.statevector.pbc.ComponentLayout.__init__",
+   "kind": "operator",
+   "signature": "(self, f_selection: 'tuple[int, ...]', f_position: 'Mapping[int, int]', output_indices: 'tuple[int, ...]') -> None",
+   "params": [
+    "f_selection",
+    "f_position",
+    "output_indices"
+   ],
+   "doc": "Initialize self."
+  },
+  {
+   "id": "tsim.statevector.pbc.ComponentLayout.__repr__",
+   "kind": "operator",
+   "signature": "(self)",
+   "params": [],
+   "doc": "Return repr(self)."
+  },
+  {
+   "id": "tsim.statevector.pbc.ComponentLayout.f_position",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.pbc.ComponentLayout.f_selection",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.pbc.ComponentLayout.of",
+   "kind": "method",
+   "signature": "(component: 'Graph', output_indices: 'Sequence[int]', layout: 'ParamLayout') -> 'ComponentLayout'",
+   "params": [
+    "component",
+    "output_indices",
+    "layout"
+   ],
+   "doc": "Return the layout of ``component``, whose outputs are ``output_indices``."
+  },
+  {
+   "id": "tsim.statevector.pbc.ComponentLayout.output_indices",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.pbc.PauliOps",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "Rotations and measurements in the frame of the initial ``|0\u20260\u27e9`` state."
+  },
+  {
+   "id": "tsim.statevector.pbc.PauliOps.__eq__",
+   "kind": "operator",
+   "signature": "(self, other)",
+   "params": [
+    "other"
+   ],
+   "doc": "Return self==value."
+  },
+  {
+   "id": "tsim.statevector.pbc.PauliOps.__init__",
+   "kind": "operator",
+   "signature": "(self, kind: 'np.ndarray', x: 'np.ndarray', z: 'np.ndarray', angle: 'np.ndarray', sign: 'np.ndarray', slot: 'np.ndarray') -> None",
+   "params": [
+    "kind",
+    "x",
+    "z",
+    "angle",
+    "sign",
+    "slot"
+   ],
+   "doc": "Initialize self."
+  },
+  {
+   "id": "tsim.statevector.pbc.PauliOps.__repr__",
+   "kind": "operator",
+   "signature": "(self)",
+   "params": [],
+   "doc": "Return repr(self)."
+  },
+  {
+   "id": "tsim.statevector.pbc.PauliOps.angle",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.pbc.PauliOps.kind",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.pbc.PauliOps.num_f",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Return the number of component f-bits the signs depend on."
+  },
+  {
+   "id": "tsim.statevector.pbc.PauliOps.num_lines",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Return the number of qubit lines."
+  },
+  {
+   "id": "tsim.statevector.pbc.PauliOps.num_ops",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Return the number of operations."
+  },
+  {
+   "id": "tsim.statevector.pbc.PauliOps.num_outputs",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Return the number of recorded measurements."
+  },
+  {
+   "id": "tsim.statevector.pbc.PauliOps.sign",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.pbc.PauliOps.slot",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.pbc.PauliOps.take",
+   "kind": "method",
+   "signature": "(self, order: 'np.ndarray') -> 'PauliOps'",
+   "params": [
+    "order"
+   ],
+   "doc": "Return the operations in the given order."
+  },
+  {
+   "id": "tsim.statevector.pbc.PauliOps.x",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.pbc.PauliOps.z",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.pbc.anticommute",
+   "kind": "function",
+   "signature": "(x1: 'np.ndarray', z1: 'np.ndarray', x2: 'np.ndarray', z2: 'np.ndarray') -> 'np.ndarray'",
+   "params": [
+    "x1",
+    "z1",
+    "x2",
+    "z2"
+   ],
+   "doc": "Return which Paulis ``(x1, z1)`` anticommute with which Paulis ``(x2, z2)``."
+  },
+  {
+   "id": "tsim.statevector.pbc.read_pauli_ops",
+   "kind": "function",
+   "signature": "(component: 'Graph', layout: 'ComponentLayout') -> 'PauliOps'",
+   "params": [
+    "component",
+    "layout"
+   ],
+   "doc": "Return the operations of a component of the reduced sampling graph."
+  },
+  {
+   "id": "tsim.statevector.plan.AffineRow",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "The parity ``constant \u2295 (XOR of the symbols in terms)``."
+  },
+  {
+   "id": "tsim.statevector.plan.AffineRow.__eq__",
+   "kind": "operator",
+   "signature": "(self, other)",
+   "params": [
+    "other"
+   ],
+   "doc": "Return self==value."
+  },
+  {
+   "id": "tsim.statevector.plan.AffineRow.__init__",
+   "kind": "operator",
+   "signature": "(self, constant: 'bool', terms: 'frozenset[int]') -> None",
+   "params": [
+    "constant",
+    "terms"
+   ],
+   "doc": "Initialize self."
+  },
+  {
+   "id": "tsim.statevector.plan.AffineRow.__repr__",
+   "kind": "operator",
+   "signature": "(self)",
+   "params": [],
+   "doc": "Return repr(self)."
+  },
+  {
+   "id": "tsim.statevector.plan.AffineRow.constant",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.plan.AffineRow.evaluate",
+   "kind": "method",
+   "signature": "(self, symbols: 'Sequence[int]') -> 'int'",
+   "params": [
+    "symbols"
+   ],
+   "doc": "Return the parity's value for the given symbol bits."
+  },
+  {
+   "id": "tsim.statevector.plan.AffineRow.terms",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.plan.MeasureActive",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "Measure the Pauli ``x``, ``z`` on the array, then reset ``pivot`` to ``|0\u27e9``."
+  },
+  {
+   "id": "tsim.statevector.plan.MeasureActive.__eq__",
+   "kind": "operator",
+   "signature": "(self, other)",
+   "params": [
+    "other"
+   ],
+   "doc": "Return self==value."
+  },
+  {
+   "id": "tsim.statevector.plan.MeasureActive.__init__",
+   "kind": "operator",
+   "signature": "(self, x: 'int', z: 'int', pivot: 'int', branch: 'int') -> None",
+   "params": [
+    "x",
+    "z",
+    "pivot",
+    "branch"
+   ],
+   "doc": "Initialize self."
+  },
+  {
+   "id": "tsim.statevector.plan.MeasureActive.__repr__",
+   "kind": "operator",
+   "signature": "(self)",
+   "params": [],
+   "doc": "Return repr(self)."
+  },
+  {
+   "id": "tsim.statevector.plan.MeasureActive.branch",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.plan.MeasureActive.pivot",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.plan.MeasureActive.x",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.plan.MeasureActive.z",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.plan.MeasureDormant",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "Sample a fair bit into symbol ``branch``."
+  },
+  {
+   "id": "tsim.statevector.plan.MeasureDormant.__eq__",
+   "kind": "operator",
+   "signature": "(self, other)",
+   "params": [
+    "other"
+   ],
+   "doc": "Return self==value."
+  },
+  {
+   "id": "tsim.statevector.plan.MeasureDormant.__init__",
+   "kind": "operator",
+   "signature": "(self, branch: 'int') -> None",
+   "params": [
+    "branch"
+   ],
+   "doc": "Initialize self."
+  },
+  {
+   "id": "tsim.statevector.plan.MeasureDormant.__repr__",
+   "kind": "operator",
+   "signature": "(self)",
+   "params": [],
+   "doc": "Return repr(self)."
+  },
+  {
+   "id": "tsim.statevector.plan.MeasureDormant.branch",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.plan.Plan",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "Actions on ``2^width`` amplitudes, and outputs over the symbols."
+  },
+  {
+   "id": "tsim.statevector.plan.Plan.__eq__",
+   "kind": "operator",
+   "signature": "(self, other)",
+   "params": [
+    "other"
+   ],
+   "doc": "Return self==value."
+  },
+  {
+   "id": "tsim.statevector.plan.Plan.__init__",
+   "kind": "operator",
+   "signature": "(self, width: 'int', num_f: 'int', actions: 'tuple[Action, ...]', outputs: 'tuple[AffineRow, ...]') -> None",
+   "params": [
+    "width",
+    "num_f",
+    "actions",
+    "outputs"
+   ],
+   "doc": "Initialize self."
+  },
+  {
+   "id": "tsim.statevector.plan.Plan.__repr__",
+   "kind": "operator",
+   "signature": "(self)",
+   "params": [],
+   "doc": "Return repr(self)."
+  },
+  {
+   "id": "tsim.statevector.plan.Plan.actions",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.plan.Plan.num_branches",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Return the number of branch symbols."
+  },
+  {
+   "id": "tsim.statevector.plan.Plan.num_f",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.plan.Plan.num_symbols",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Return the number of f-bit and branch symbols."
+  },
+  {
+   "id": "tsim.statevector.plan.Plan.outputs",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.plan.Plan.width",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.plan.Rotate",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "Apply ``exp(-i\u03b8 (-1)^sign P)`` for the Pauli with W-bit masks ``x``, ``z``."
+  },
+  {
+   "id": "tsim.statevector.plan.Rotate.__eq__",
+   "kind": "operator",
+   "signature": "(self, other)",
+   "params": [
+    "other"
+   ],
+   "doc": "Return self==value."
+  },
+  {
+   "id": "tsim.statevector.plan.Rotate.__init__",
+   "kind": "operator",
+   "signature": "(self, x: 'int', z: 'int', angle: 'float', sign: 'AffineRow') -> None",
+   "params": [
+    "x",
+    "z",
+    "angle",
+    "sign"
+   ],
+   "doc": "Initialize self."
+  },
+  {
+   "id": "tsim.statevector.plan.Rotate.__repr__",
+   "kind": "operator",
+   "signature": "(self)",
+   "params": [],
+   "doc": "Return repr(self)."
+  },
+  {
+   "id": "tsim.statevector.plan.Rotate.angle",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.plan.Rotate.sign",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.plan.Rotate.x",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.plan.Rotate.z",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.plan.plan",
+   "kind": "function",
+   "signature": "(ops: 'PauliOps', schedule: 'Schedule') -> 'Plan'",
+   "params": [
+    "ops",
+    "schedule"
+   ],
+   "doc": "Return the fixed-width plan of ``ops`` in schedule order."
+  },
+  {
+   "id": "tsim.statevector.program.StatevectorComponent",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "A component compiled for ``strategy=\"active_statevector\"``."
+  },
+  {
+   "id": "tsim.statevector.program.StatevectorComponent.__init__",
+   "kind": "operator",
+   "signature": "(self, output_indices: 'tuple[int, ...]', width: 'int', tape: 'Tape') -> None",
+   "params": [
+    "output_indices",
+    "width",
+    "tape"
+   ],
+   "doc": "Initialize self."
+  },
+  {
+   "id": "tsim.statevector.program.StatevectorComponent.__repr__",
+   "kind": "operator",
+   "signature": "(self)",
+   "params": [],
+   "doc": "Return repr(self)."
+  },
+  {
+   "id": "tsim.statevector.program.StatevectorComponent.norm_warning_threshold",
+   "kind": "attribute",
+   "signature": "float",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.program.StatevectorComponent.num_actions",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Return the number of actions on the tape."
+  },
+  {
+   "id": "tsim.statevector.program.StatevectorComponent.num_outputs",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Return the number of output slots."
+  },
+  {
+   "id": "tsim.statevector.program.StatevectorComponent.num_symbols",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Return the number of f-bit and branch symbols the tape reads."
+  },
+  {
+   "id": "tsim.statevector.program.StatevectorComponent.output_indices",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.program.StatevectorComponent.tape",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.program.StatevectorComponent.width",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.program.Tape",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "A component's actions and outputs as NumPy arrays, one row per action."
+  },
+  {
+   "id": "tsim.statevector.program.Tape.__repr__",
+   "kind": "operator",
+   "signature": "(self)",
+   "params": [],
+   "doc": "Return a nicely formatted representation string"
+  },
+  {
+   "id": "tsim.statevector.program.Tape.branch",
+   "kind": "attribute",
+   "signature": "_tuplegetter",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.program.Tape.cos",
+   "kind": "attribute",
+   "signature": "_tuplegetter",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.program.Tape.extent",
+   "kind": "attribute",
+   "signature": "_tuplegetter",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.program.Tape.f_selection",
+   "kind": "attribute",
+   "signature": "_tuplegetter",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.program.Tape.kind",
+   "kind": "attribute",
+   "signature": "_tuplegetter",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.program.Tape.output_const",
+   "kind": "attribute",
+   "signature": "_tuplegetter",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.program.Tape.output_row",
+   "kind": "attribute",
+   "signature": "_tuplegetter",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.program.Tape.pivot",
+   "kind": "attribute",
+   "signature": "_tuplegetter",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.program.Tape.sign_const",
+   "kind": "attribute",
+   "signature": "_tuplegetter",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.program.Tape.sign_row",
+   "kind": "attribute",
+   "signature": "_tuplegetter",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.program.Tape.sin",
+   "kind": "attribute",
+   "signature": "_tuplegetter",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.program.Tape.x_mask",
+   "kind": "attribute",
+   "signature": "_tuplegetter",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.program.Tape.z_mask",
+   "kind": "attribute",
+   "signature": "_tuplegetter",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.program.compile_statevector_component",
+   "kind": "function",
+   "signature": "(component: 'Graph', output_indices: 'Sequence[int]', layout: 'ParamLayout') -> 'StatevectorComponent'",
+   "params": [
+    "component",
+    "output_indices",
+    "layout"
+   ],
+   "doc": "Compile one non-direct component for ``strategy=\"active_statevector\"``."
+  },
+  {
+   "id": "tsim.statevector.program.lower",
+   "kind": "function",
+   "signature": "(plan: 'Plan', layout: 'ComponentLayout') -> 'StatevectorComponent'",
+   "params": [
+    "plan",
+    "layout"
+   ],
+   "doc": "Return the action tape of ``plan``."
+  },
+  {
+   "id": "tsim.statevector.program.plan_component",
+   "kind": "function",
+   "signature": "(component: 'Graph', output_indices: 'Sequence[int]', layout: 'ParamLayout') -> 'tuple[Plan, ComponentLayout]'",
+   "params": [
+    "component",
+    "output_indices",
+    "layout"
+   ],
+   "doc": "Read the Pauli ops of one non-direct component, schedule and plan them."
+  },
+  {
+   "id": "tsim.statevector.schedule.Schedule",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "An order of the operations and the largest active width it reaches."
+  },
+  {
+   "id": "tsim.statevector.schedule.Schedule.__eq__",
+   "kind": "operator",
+   "signature": "(self, other)",
+   "params": [
+    "other"
+   ],
+   "doc": "Return self==value."
+  },
+  {
+   "id": "tsim.statevector.schedule.Schedule.__init__",
+   "kind": "operator",
+   "signature": "(self, order: 'np.ndarray', width: 'int') -> None",
+   "params": [
+    "order",
+    "width"
+   ],
+   "doc": "Initialize self."
+  },
+  {
+   "id": "tsim.statevector.schedule.Schedule.__repr__",
+   "kind": "operator",
+   "signature": "(self)",
+   "params": [],
+   "doc": "Return repr(self)."
+  },
+  {
+   "id": "tsim.statevector.schedule.Schedule.order",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.schedule.Schedule.width",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.schedule.StabilizerGroup",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "Generators, up to sign, of the Pauli group stabilizing every trajectory."
+  },
+  {
+   "id": "tsim.statevector.schedule.StabilizerGroup.__init__",
+   "kind": "operator",
+   "signature": "(self, num_qubits: 'int') -> 'None'",
+   "params": [
+    "num_qubits"
+   ],
+   "doc": "Start from ``|0\u20260\u27e9``: the generators are ``Z_0 \u2026 Z_{n-1}``."
+  },
+  {
+   "id": "tsim.statevector.schedule.StabilizerGroup.anticommuting",
+   "kind": "method",
+   "signature": "(self, x: 'np.ndarray', z: 'np.ndarray') -> 'np.ndarray'",
+   "params": [
+    "x",
+    "z"
+   ],
+   "doc": "Return which generators anticommute with the Pauli ``(x, z)``."
+  },
+  {
+   "id": "tsim.statevector.schedule.StabilizerGroup.contains",
+   "kind": "method",
+   "signature": "(self, x: 'np.ndarray', z: 'np.ndarray') -> 'bool'",
+   "params": [
+    "x",
+    "z"
+   ],
+   "doc": "Return whether ``(x, z)`` is a product of the generators, up to sign."
+  },
+  {
+   "id": "tsim.statevector.schedule.StabilizerGroup.copy",
+   "kind": "method",
+   "signature": "(self) -> 'StabilizerGroup'",
+   "params": [],
+   "doc": "Return an independent copy of the group."
+  },
+  {
+   "id": "tsim.statevector.schedule.StabilizerGroup.measure",
+   "kind": "method",
+   "signature": "(self, x: 'np.ndarray', z: 'np.ndarray') -> 'None'",
+   "params": [
+    "x",
+    "z"
+   ],
+   "doc": "Update the generators after measuring the Pauli ``(x, z)``."
+  },
+  {
+   "id": "tsim.statevector.schedule.StabilizerGroup.rotate",
+   "kind": "method",
+   "signature": "(self, x: 'np.ndarray', z: 'np.ndarray') -> 'None'",
+   "params": [
+    "x",
+    "z"
+   ],
+   "doc": "Keep the generators that a rotation about ``(x, z)`` preserves."
+  },
+  {
+   "id": "tsim.statevector.schedule.StabilizerGroup.width",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Return the active width: qubits minus independent generators."
+  },
+  {
+   "id": "tsim.statevector.schedule.anticommutation",
+   "kind": "function",
+   "signature": "(ops: 'PauliOps') -> 'np.ndarray'",
+   "params": [
+    "ops"
+   ],
+   "doc": "Return the symmetric matrix of which pairs of operations anticommute."
+  },
+  {
+   "id": "tsim.statevector.schedule.schedule",
+   "kind": "function",
+   "signature": "(ops: 'PauliOps', defer: 'bool' = False) -> 'Schedule'",
+   "params": [
+    "ops",
+    "defer=False"
+   ],
+   "doc": "Return an order of ``ops`` that keeps the active width small."
+  },
+  {
+   "id": "tsim.statevector.shared.KeyBasis",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "A component's key: parities of its f-bits that its rotation signs read."
+  },
+  {
+   "id": "tsim.statevector.shared.KeyBasis.__repr__",
+   "kind": "operator",
+   "signature": "(self)",
+   "params": [],
+   "doc": "Return a nicely formatted representation string"
+  },
+  {
+   "id": "tsim.statevector.shared.KeyBasis.rows",
+   "kind": "attribute",
+   "signature": "_tuplegetter",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.shared.KeyBasis.sign_coords",
+   "kind": "attribute",
+   "signature": "_tuplegetter",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.shared.LaneProgram",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "A component's tape over lane symbols, for one postselection mask."
+  },
+  {
+   "id": "tsim.statevector.shared.LaneProgram.__repr__",
+   "kind": "operator",
+   "signature": "(self)",
+   "params": [],
+   "doc": "Return a nicely formatted representation string"
+  },
+  {
+   "id": "tsim.statevector.shared.LaneProgram.branch",
+   "kind": "attribute",
+   "signature": "_tuplegetter",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.shared.LaneProgram.branch_row",
+   "kind": "attribute",
+   "signature": "_tuplegetter",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.shared.LaneProgram.coin_pattern",
+   "kind": "attribute",
+   "signature": "_tuplegetter",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.shared.LaneProgram.cos",
+   "kind": "attribute",
+   "signature": "_tuplegetter",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.shared.LaneProgram.coupling",
+   "kind": "attribute",
+   "signature": "_tuplegetter",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.shared.LaneProgram.extent",
+   "kind": "attribute",
+   "signature": "_tuplegetter",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.shared.LaneProgram.factor",
+   "kind": "attribute",
+   "signature": "_tuplegetter",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.shared.LaneProgram.i_power",
+   "kind": "attribute",
+   "signature": "_tuplegetter",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.shared.LaneProgram.key_start",
+   "kind": "attribute",
+   "signature": "_tuplegetter",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.shared.LaneProgram.key_words",
+   "kind": "attribute",
+   "signature": "_tuplegetter",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.shared.LaneProgram.kind",
+   "kind": "attribute",
+   "signature": "_tuplegetter",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.shared.LaneProgram.lane_words",
+   "kind": "attribute",
+   "signature": "_tuplegetter",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.shared.LaneProgram.out_words",
+   "kind": "attribute",
+   "signature": "_tuplegetter",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.shared.LaneProgram.output_bit",
+   "kind": "attribute",
+   "signature": "_tuplegetter",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.shared.LaneProgram.output_word",
+   "kind": "attribute",
+   "signature": "_tuplegetter",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.shared.LaneProgram.pivot",
+   "kind": "attribute",
+   "signature": "_tuplegetter",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.shared.LaneProgram.prune_first",
+   "kind": "attribute",
+   "signature": "_tuplegetter",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.shared.LaneProgram.prune_outputs",
+   "kind": "attribute",
+   "signature": "_tuplegetter",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.shared.LaneProgram.prune_row",
+   "kind": "attribute",
+   "signature": "_tuplegetter",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.shared.LaneProgram.pruned",
+   "kind": "attribute",
+   "signature": "_tuplegetter",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.shared.LaneProgram.ps_mask",
+   "kind": "attribute",
+   "signature": "_tuplegetter",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.shared.LaneProgram.ps_word",
+   "kind": "attribute",
+   "signature": "_tuplegetter",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.shared.LaneProgram.ready",
+   "kind": "attribute",
+   "signature": "_tuplegetter",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.shared.LaneProgram.sign_const",
+   "kind": "attribute",
+   "signature": "_tuplegetter",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.shared.LaneProgram.sign_row",
+   "kind": "attribute",
+   "signature": "_tuplegetter",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.shared.LaneProgram.splits",
+   "kind": "attribute",
+   "signature": "_tuplegetter",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.shared.LaneProgram.width",
+   "kind": "attribute",
+   "signature": "_tuplegetter",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.shared.LaneProgram.x_mask",
+   "kind": "attribute",
+   "signature": "_tuplegetter",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.shared.LaneProgram.z_mask",
+   "kind": "attribute",
+   "signature": "_tuplegetter",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.shared.common_prefix",
+   "kind": "function",
+   "signature": "(program: 'LaneProgram') -> 'tuple[int, np.ndarray]'",
+   "params": [
+    "program"
+   ],
+   "doc": "Return the leading actions that run alike on every lane, and the amplitudes after."
+  },
+  {
+   "id": "tsim.statevector.shared.key_basis",
+   "kind": "function",
+   "signature": "(component: 'StatevectorComponent') -> 'KeyBasis'",
+   "params": [
+    "component"
+   ],
+   "doc": "Return a basis of the f-parts of the component's rotation signs."
+  },
+  {
+   "id": "tsim.statevector.shared.lane_bytes",
+   "kind": "function",
+   "signature": "(component: 'StatevectorComponent', key: 'KeyBasis') -> 'int'",
+   "params": [
+    "component",
+    "key"
+   ],
+   "doc": "Return the peak memory of one lane of ``run_lanes``."
+  },
+  {
+   "id": "tsim.statevector.shared.lane_program",
+   "kind": "function",
+   "signature": "(component: 'StatevectorComponent', key: 'KeyBasis', key_start: 'int', postselected: 'np.ndarray') -> 'LaneProgram'",
+   "params": [
+    "component",
+    "key",
+    "key_start",
+    "postselected"
+   ],
+   "doc": "Return the component's tape over lane symbols."
+  },
+  {
+   "id": "tsim.statevector.shared.max_lane_words",
+   "kind": "function",
+   "signature": "(component: 'StatevectorComponent', key: 'KeyBasis') -> 'int'",
+   "params": [
+    "component",
+    "key"
+   ],
+   "doc": "Return the most words of lane symbols that ``lane_program`` gives a component."
+  },
+  {
+   "id": "tsim.statevector.shared.pack_bits",
+   "kind": "function",
+   "signature": "(bits: 'np.ndarray', num_words: 'int') -> 'np.ndarray'",
+   "params": [
+    "bits",
+    "num_words"
+   ],
+   "doc": "Return booleans as uint64 words: bit i is bit i % 64 of word i // 64."
+  },
+  {
+   "id": "tsim.statevector.shots.ShotLayout",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "Where a program's outputs and component keys live in the shot words."
+  },
+  {
+   "id": "tsim.statevector.shots.ShotLayout.__init__",
+   "kind": "operator",
+   "signature": "(self, num_outputs: 'int', output_words: 'int', num_words: 'int', constant: 'np.ndarray', direct: 'np.ndarray', direct_f: 'np.ndarray', components: 'tuple[StatevectorComponent, ...]', keys: 'tuple[KeyBasis, ...]', key_starts: 'tuple[int, ...]', noise: 'WordTables') -> None",
+   "params": [
+    "num_outputs",
+    "output_words",
+    "num_words",
+    "constant",
+    "direct",
+    "direct_f",
+    "components",
+    "keys",
+    "key_starts",
+    "noise"
+   ],
+   "doc": "Initialize self."
+  },
+  {
+   "id": "tsim.statevector.shots.ShotLayout.__repr__",
+   "kind": "operator",
+   "signature": "(self)",
+   "params": [],
+   "doc": "Return repr(self)."
+  },
+  {
+   "id": "tsim.statevector.shots.ShotLayout.components",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.shots.ShotLayout.constant",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.shots.ShotLayout.direct",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.shots.ShotLayout.direct_f",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.shots.ShotLayout.key_starts",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.shots.ShotLayout.keys",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.shots.ShotLayout.noise",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.shots.ShotLayout.num_outputs",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.shots.ShotLayout.num_words",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.shots.ShotLayout.output_words",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.shots.ShotPlan",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "How to finish a layout's shots under a postselection mask."
+  },
+  {
+   "id": "tsim.statevector.shots.ShotPlan.__init__",
+   "kind": "operator",
+   "signature": "(self, screen: 'np.ndarray', programs: 'tuple[LaneProgram, ...]', rejected: 'bool') -> None",
+   "params": [
+    "screen",
+    "programs",
+    "rejected"
+   ],
+   "doc": "Initialize self."
+  },
+  {
+   "id": "tsim.statevector.shots.ShotPlan.__repr__",
+   "kind": "operator",
+   "signature": "(self)",
+   "params": [],
+   "doc": "Return repr(self)."
+  },
+  {
+   "id": "tsim.statevector.shots.ShotPlan.programs",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.shots.ShotPlan.rejected",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.shots.ShotPlan.screen",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.shots.ShotSampler",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "Samples shot words of a program whose components are statevector ones."
+  },
+  {
+   "id": "tsim.statevector.shots.ShotSampler.__getstate__",
+   "kind": "operator",
+   "signature": "(self) -> 'dict'",
+   "params": [],
+   "doc": "Pickle without the scratch words and their lock."
+  },
+  {
+   "id": "tsim.statevector.shots.ShotSampler.__init__",
+   "kind": "operator",
+   "signature": "(self, program: 'CompiledProgram', channels: 'ChannelSampler', num_detectors: 'int', seed: 'np.random.SeedSequence') -> 'None'",
+   "params": [
+    "program",
+    "channels",
+    "num_detectors",
+    "seed"
+   ],
+   "doc": "Lay out the program's shot words."
+  },
+  {
+   "id": "tsim.statevector.shots.ShotSampler.bytes_per_shot",
+   "kind": "method",
+   "signature": "(self) -> 'int'",
+   "params": [],
+   "doc": "Return the peak memory of one shot."
+  },
+  {
+   "id": "tsim.statevector.shots.ShotSampler.device",
+   "kind": "attribute",
+   "signature": "str",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.statevector.shots.ShotSampler.direct_bools",
+   "kind": "method",
+   "signature": "(self, shots: 'int', flip: 'np.ndarray | None' = None, batch_size: 'int | None' = None) -> 'np.ndarray'",
+   "params": [
+    "shots",
+    "flip=None",
+    "batch_size=None"
+   ],
+   "doc": "Return every output bit of a program without components, as booleans."
+  },
+  {
+   "id": "tsim.statevector.shots.ShotSampler.layout",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Return the shot words' layout."
+  },
+  {
+   "id": "tsim.statevector.shots.ShotSampler.plan",
+   "kind": "method",
+   "signature": "(self, mask: 'np.ndarray | None') -> 'ShotPlan'",
+   "params": [
+    "mask"
+   ],
+   "doc": "Return the plan for a postselection ``mask``."
+  },
+  {
+   "id": "tsim.statevector.shots.ShotSampler.reference",
+   "kind": "method",
+   "signature": "(self) -> 'tuple[np.ndarray, float]'",
+   "params": [],
+   "doc": "Return a noiseless sample of every output and its largest norm deviation."
+  },
+  {
+   "id": "tsim.statevector.shots.ShotSampler.sample",
+   "kind": "method",
+   "signature": "(self, shots: 'int', columns: 'list[np.ndarray]', *, bit_packed: 'bool', batch_size: 'int | None' = None, mask: 'np.ndarray | None' = None, flip: 'np.ndarray | None' = None) -> 'tuple[list[np.ndarray], float]'",
+   "params": [
+    "shots",
+    "columns",
+    "bit_packed",
+    "batch_size=None",
+    "mask=None",
+    "flip=None"
+   ],
+   "doc": "Return the output bits ``columns`` of ``shots`` shots and the largest norm deviation."
+  },
+  {
+   "id": "tsim.statevector.shots.bool_outputs",
+   "kind": "function",
+   "signature": "(words: 'np.ndarray', columns: 'np.ndarray') -> 'np.ndarray'",
+   "params": [
+    "words",
+    "columns"
+   ],
+   "doc": "Return the output bits ``columns`` of every shot as booleans."
+  },
+  {
+   "id": "tsim.statevector.shots.memory_budget",
+   "kind": "function",
+   "signature": "() -> 'int'",
+   "params": [],
+   "doc": "Return the memory sampling may use: half of the free memory."
+  },
+  {
+   "id": "tsim.statevector.shots.packed_outputs",
+   "kind": "function",
+   "signature": "(words: 'np.ndarray', count: 'int', num_outputs: 'int') -> 'np.ndarray'",
+   "params": [
+    "words",
+    "count",
+    "num_outputs"
+   ],
+   "doc": "Return the first ``count`` of ``num_outputs`` output bits as ``np.packbits`` does."
+  },
+  {
+   "id": "tsim.statevector.shots.read_outputs",
+   "kind": "function",
+   "signature": "(words: 'np.ndarray', columns: 'np.ndarray', num_outputs: 'int', *, bit_packed: 'bool') -> 'np.ndarray'",
+   "params": [
+    "words",
+    "columns",
+    "num_outputs",
+    "bit_packed"
+   ],
+   "doc": "Return the output bits ``columns`` of shot words, as booleans or bit-packed."
+  },
+  {
+   "id": "tsim.statevector.shots.shot_layout",
+   "kind": "function",
+   "signature": "(program: 'CompiledProgram', channels: 'ChannelSampler') -> 'ShotLayout'",
+   "params": [
+    "program",
+    "channels"
+   ],
+   "doc": "Return the shot-word layout of a program whose components are statevector ones."
+  },
+  {
+   "id": "tsim.statevector.shots.shot_plan",
+   "kind": "function",
+   "signature": "(layout: 'ShotLayout', num_detectors: 'int', mask: 'np.ndarray | None') -> 'ShotPlan'",
+   "params": [
+    "layout",
+    "num_detectors",
+    "mask"
+   ],
+   "doc": "Return the plan of ``layout`` for a postselection ``mask`` over the detectors."
+  },
+  {
+   "id": "tsim.utils.clifford.expand_clifford_rotations",
+   "kind": "function",
+   "signature": "(source: 'stim.Circuit') -> 'stim.Circuit'",
+   "params": [
+    "source"
+   ],
+   "doc": "Return ``source`` with half-\u03c0 parametric rotations expanded to Clifford gates."
+  },
+  {
+   "id": "tsim.utils.clifford.is_clifford",
+   "kind": "function",
+   "signature": "(source: 'stim.Circuit') -> 'bool'",
+   "params": [
+    "source"
+   ],
+   "doc": "Return True iff every instruction in ``source`` is Clifford."
+  },
+  {
+   "id": "tsim.utils.clifford.parametric_to_clifford_gates",
+   "kind": "function",
+   "signature": "(gate_name: 'str', params: 'dict[str, Fraction]') -> 'list[str] | None'",
+   "params": [
+    "gate_name",
+    "params"
+   ],
+   "doc": "Convert a parametric gate with half-\u03c0 angles to Stim Clifford gate names."
+  },
+  {
+   "id": "tsim.utils.cuda_helpers.alloc_pinned_numpy",
+   "kind": "function",
+   "signature": "(nbytes: 'int', dtype, shape) -> 'np.ndarray'",
+   "params": [
+    "nbytes",
+    "dtype",
+    "shape"
+   ],
+   "doc": "Allocate a pinned host region and return it as an ndarray view."
+  },
+  {
+   "id": "tsim.utils.cuda_helpers.copy_d2h",
+   "kind": "function",
+   "signature": "(src: 'Any') -> 'np.ndarray'",
+   "params": [
+    "src"
+   ],
+   "doc": "Device-to-host copy, pinned-destination fast path when available."
+  },
+  {
+   "id": "tsim.utils.diagram.Diagram",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "Wrapper for SVG diagram with Jupyter notebook display support."
+  },
+  {
+   "id": "tsim.utils.diagram.Diagram.__init__",
+   "kind": "operator",
+   "signature": "(self, svg: str, html: str)",
+   "params": [
+    "svg",
+    "html"
+   ],
+   "doc": "Create a diagram from raw SVG markup and an HTML-wrapped version."
+  },
+  {
+   "id": "tsim.utils.diagram.Diagram.__str__",
+   "kind": "operator",
+   "signature": "(self) -> str",
+   "params": [],
+   "doc": "Return the raw SVG string."
+  },
+  {
+   "id": "tsim.utils.diagram.GateLabel",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "Label for a gate in the SVG diagram."
+  },
+  {
+   "id": "tsim.utils.diagram.GateLabel.__eq__",
+   "kind": "operator",
+   "signature": "(self, other)",
+   "params": [
+    "other"
+   ],
+   "doc": "Return self==value."
+  },
+  {
+   "id": "tsim.utils.diagram.GateLabel.__init__",
+   "kind": "operator",
+   "signature": "(self, label: str, annotation: str | None = None) -> None",
+   "params": [
+    "label",
+    "annotation=None"
+   ],
+   "doc": "Initialize self."
+  },
+  {
+   "id": "tsim.utils.diagram.GateLabel.__repr__",
+   "kind": "operator",
+   "signature": "(self)",
+   "params": [],
+   "doc": "Return repr(self)."
+  },
+  {
+   "id": "tsim.utils.diagram.GateLabel.annotation",
+   "kind": "attribute",
+   "signature": "NoneType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.utils.diagram.GateLabel.label",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "tsim.utils.diagram.draw_zx",
+   "kind": "function",
+   "signature": "(g: zxparam.graph.Graph, num_errors: int, kwargs: dict[str, typing.Any], layout: Literal['auto', 'stored', 'outputs'] = 'auto') -> Any",
+   "params": [
+    "g",
+    "num_errors",
+    "kwargs",
+    "layout='auto'"
+   ],
+   "doc": "Draw ``g`` with zxparam's D3 viewer, naming its parameters."
+  },
+  {
+   "id": "tsim.utils.diagram.placeholders_to_t",
+   "kind": "function",
+   "signature": "(svg_string: str, placeholder_id_to_labels: dict[float, tsim.utils.diagram.GateLabel]) -> str",
+   "params": [
+    "svg_string",
+    "placeholder_id_to_labels"
+   ],
+   "doc": "Replace I_ERROR placeholder gates in an SVG diagram with actual gate names."
+  },
+  {
+   "id": "tsim.utils.diagram.render_svg",
+   "kind": "function",
+   "signature": "(c: stim._stim_sse2.Circuit, type: Literal['timeline-svg', 'timeslice-svg'], *, tick: int | range | None = None, filter_coords: Iterable[Union[Iterable[float], stim._stim_sse2.DemTarget]] = ((),), rows: int | None = None, width: float | None = None, height: float | None = None, zoomable: bool = True) -> tsim.utils.diagram.Diagram",
+   "params": [
+    "c",
+    "type",
+    "tick=None",
+    "filter_coords=((),)",
+    "rows=None",
+    "width=None",
+    "height=None",
+    "zoomable=True"
+   ],
+   "doc": "Render a Stim circuit timeline/timeslice diagram with custom labels."
+  },
+  {
+   "id": "tsim.utils.diagram.tagged_gates_to_placeholder",
+   "kind": "function",
+   "signature": "(circuit: stim._stim_sse2.Circuit) -> tuple[stim._stim_sse2.Circuit, dict[float, tsim.utils.diagram.GateLabel]]",
+   "params": [
+    "circuit"
+   ],
+   "doc": "Replace tagged gates with I_ERROR placeholder gates for rendering."
+  },
+  {
+   "id": "tsim.utils.diagram.wrap_svg",
+   "kind": "function",
+   "signature": "(svg: str, *, width: float | None = None, height: float | None = None) -> str",
+   "params": [
+    "svg",
+    "width=None",
+    "height=None"
+   ],
+   "doc": "Wrap an SVG string in a container div."
+  },
+  {
+   "id": "tsim.utils.diagram.wrap_svg_zoomable",
+   "kind": "function",
+   "signature": "(svg: str, *, width: float | None = None, height: float = 700) -> str",
+   "params": [
+    "svg",
+    "width=None",
+    "height=700"
+   ],
+   "doc": "Wrap an SVG in a zoomable, scrollable container."
+  },
+  {
+   "id": "tsim.utils.encoder.TransversalEncoder",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "Base class for transversal quantum error correction encoders."
+  },
+  {
+   "id": "tsim.utils.encoder.TransversalEncoder.__init__",
+   "kind": "operator",
+   "signature": "(self, n: int, encoding_qubit: int, encoding_program_text: str | None, stabilizer_generators: list[list[int]], observables: list[list[int]])",
+   "params": [
+    "n",
+    "encoding_qubit",
+    "encoding_program_text",
+    "stabilizer_generators",
+    "observables"
+   ],
+   "doc": "Initialize the transversal encoder with code parameters."
+  },
+  {
+   "id": "tsim.utils.encoder.TransversalEncoder.diagram",
+   "kind": "method",
+   "signature": "(self, **kwargs)",
+   "params": [
+    "**kwargs"
+   ],
+   "doc": "Return a timeline-svg diagram of the encoded circuit."
+  },
+  {
+   "id": "tsim.utils.encoder.TransversalEncoder.encode_transversally",
+   "kind": "method",
+   "signature": "(self, program_text: str) -> None",
+   "params": [
+    "program_text"
+   ],
+   "doc": "Encode a program transversally by replacing  physicalgates with transversal gates."
+  },
+  {
+   "id": "tsim.utils.encoder.TransversalEncoder.encoding_flow_generators",
+   "kind": "method",
+   "signature": "(self)",
+   "params": [],
+   "doc": "Return the Pauli flow generators for the encoding circuit."
+  },
+  {
+   "id": "tsim.utils.encoder.TransversalEncoder.initialize",
+   "kind": "method",
+   "signature": "(self, program_text: str, encoding_program_text: str | None = None) -> None",
+   "params": [
+    "program_text",
+    "encoding_program_text=None"
+   ],
+   "doc": "Initialize state preparation and apply encoding circuit."
+  },
+  {
+   "id": "tsim.utils.encoder.broadcast_targets",
+   "kind": "function",
+   "signature": "(groups: list[list[stim._stim_sse2.GateTarget]], *, stride: int, offsets: list[int]) -> list[int]",
+   "params": [
+    "groups",
+    "stride",
+    "offsets"
+   ],
+   "doc": "Broadcast gate target groups with a stride and set of offsets."
+  },
+  {
+   "id": "tsim.utils.kernels.jit",
+   "kind": "function",
+   "signature": "(function: collections.abc.Callable | None = None, *, parallel: bool = False, contract: bool = False) -> collections.abc.Callable",
+   "params": [
+    "function=None",
+    "parallel=False",
+    "contract=False"
+   ],
+   "doc": "Compile ``function`` with numba, cached on disk where numba can write."
+  },
+  {
+   "id": "tsim.utils.kernels.kernel",
+   "kind": "function",
+   "signature": "(function: collections.abc.Callable) -> collections.abc.Callable",
+   "params": [
+    "function"
+   ],
+   "doc": "Compile ``function`` serially and in parallel; ``run(work, *args)`` picks one."
+  },
+  {
+   "id": "tsim.utils.kernels.run_tasks",
+   "kind": "function",
+   "signature": "(function: collections.abc.Callable[[~_Task], ~_Result], tasks: collections.abc.Iterable[~_Task], threads: int) -> list[~_Result]",
+   "params": [
+    "function",
+    "tasks",
+    "threads"
+   ],
+   "doc": "Return ``[function(task) for task in tasks]``, on up to ``threads`` threads."
+  },
+  {
+   "id": "tsim.utils.linalg.SparseGF2Matrix",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "A binary matrix stored as the sorted column indices of each row's ones."
+  },
+  {
+   "id": "tsim.utils.linalg.SparseGF2Matrix.__init__",
+   "kind": "operator",
+   "signature": "(self, rows: list[tuple[int, ...]], num_cols: int)",
+   "params": [
+    "rows",
+    "num_cols"
+   ],
+   "doc": "Create the matrix from its rows' column indices; repeats count once."
+  },
+  {
+   "id": "tsim.utils.linalg.SparseGF2Matrix.columns",
+   "kind": "method",
+   "signature": "(self) -> list[tuple[int, ...]]",
+   "params": [],
+   "doc": "Return each column's sorted row indices."
+  },
+  {
+   "id": "tsim.utils.linalg.SparseGF2Matrix.from_dense",
+   "kind": "method",
+   "signature": "(matrix: numpy.ndarray) -> 'SparseGF2Matrix'",
+   "params": [
+    "matrix"
+   ],
+   "doc": "Return the sparse form of a 2-D matrix; nonzero entries count as 1."
+  },
+  {
+   "id": "tsim.utils.linalg.SparseGF2Matrix.shape",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "The shape ``(num_rows, num_cols)``."
+  },
+  {
+   "id": "tsim.utils.linalg.SparseGF2Matrix.toarray",
+   "kind": "method",
+   "signature": "(self) -> numpy.ndarray",
+   "params": [],
+   "doc": "Return the dense uint8 matrix."
+  },
+  {
+   "id": "tsim.utils.linalg.find_basis",
+   "kind": "function",
+   "signature": "(vectors: numpy.ndarray) -> tuple[numpy.ndarray, numpy.ndarray]",
+   "params": [
+    "vectors"
+   ],
+   "doc": "Decompose a set of binary vectors into a basis subset and a transformation matrix over GF(2)."
+  },
+  {
+   "id": "tsim.utils.linalg.find_basis_sparse",
+   "kind": "function",
+   "signature": "(rows: list[tuple[int, ...]]) -> tuple[list[int], list[list[int]]]",
+   "params": [
+    "rows"
+   ],
+   "doc": "``find_basis`` for sparse rows, given as column indices (in any order)."
+  },
+  {
+   "id": "tsim.utils.linalg.matmul_gf2",
+   "kind": "function",
+   "signature": "(a: jax.Array, b: jax.Array) -> jax.Array",
+   "params": [
+    "a",
+    "b"
+   ],
+   "doc": "Compute binary dot products mod 2 as ``a_GTP x b_BP -> b_BGT``."
+  },
+  {
+   "id": "tsim.utils.program_text.controlled_gate_decomposition_lines",
+   "kind": "function",
+   "signature": "(gate: str, *qubits: int | str, tag: str = '') -> list[str]",
+   "params": [
+    "gate",
+    "*qubits",
+    "tag=''"
+   ],
+   "doc": "Return a Clifford+T decomposition of a controlled gate on ``qubits``."
+  },
+  {
+   "id": "tsim.utils.program_text.enriched_stim_error",
+   "kind": "function",
+   "signature": "(exc: ValueError, converted_text: str) -> ValueError",
+   "params": [
+    "exc",
+    "converted_text"
+   ],
+   "doc": "Improve Stim parse errors for Tsim-specific gates."
+  },
+  {
+   "id": "tsim.utils.program_text.shorthand_to_stim",
+   "kind": "function",
+   "signature": "(text: str) -> str",
+   "params": [
+    "text"
+   ],
+   "doc": "Convert Tsim shorthand syntax to valid Stim instructions."
+  },
+  {
+   "id": "tsim.utils.program_text.stim_to_shorthand",
+   "kind": "function",
+   "signature": "(text: str) -> str",
+   "params": [
+    "text"
+   ],
+   "doc": "Convert expanded Stim annotations back to Tsim shorthand."
+  },
+  {
+   "id": "tsim.utils.rng.log1m",
+   "kind": "function",
+   "signature": "(x)",
+   "params": [
+    "x"
+   ],
+   "doc": "Return log(1 - x) for x in [0, 1), within a few ulp of ``np.log1p(-x)``."
+  },
+  {
+   "id": "tsim.utils.rng.next_skip",
+   "kind": "function",
+   "signature": "(state, log_keep)",
+   "params": [
+    "state",
+    "log_keep"
+   ],
+   "doc": "Return the advanced state and the failures before the next success."
+  },
+  {
+   "id": "tsim.utils.rng.next_uniform",
+   "kind": "function",
+   "signature": "(state)",
+   "params": [
+    "state"
+   ],
+   "doc": "Return the advanced state and a uniform float in [0, 1) with 53 bits."
+  },
+  {
+   "id": "tsim.utils.rng.splitmix64",
+   "kind": "function",
+   "signature": "(state)",
+   "params": [
+    "state"
+   ],
+   "doc": "Advance a SplitMix64 state; return it and the next 64-bit output."
+  }
+ ]
+}

@@ -1,0 +1,1922 @@
+{
+ "tool": "quickqudits",
+ "version": "1.0.1",
+ "python": "3.13.18",
+ "skipped_modules": [
+  "quickqudits.accelerators.numba_fast: ModuleNotFoundError: No module named 'numba'",
+  "quickqudits.visualization: ModuleNotFoundError: No module named 'matplotlib'"
+ ],
+ "items": [
+  {
+   "id": "quickqudits.CompositeTableau",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "Composite-dimension stabilizer tableau with exact measurement via SNF."
+  },
+  {
+   "id": "quickqudits.CompositeTableau.measure",
+   "kind": "method",
+   "signature": "(self, qudits_to_measure: 'Union[int, list[int], tuple[int, ...]]', rng: 'Optional[np.random.Generator]' = None, seed: 'Optional[int]' = None, **kwargs) -> 'dict[int, int]'",
+   "params": [
+    "qudits_to_measure",
+    "rng=None",
+    "seed=None",
+    "**kwargs"
+   ],
+   "doc": "Measure a subset of qudits in the computational basis (single shot)."
+  },
+  {
+   "id": "quickqudits.CompositeTableau.measure_all",
+   "kind": "method",
+   "signature": "(self, rng: 'Optional[np.random.Generator]' = None, seed: 'Optional[int]' = None, **kwargs) -> 'np.ndarray'",
+   "params": [
+    "rng=None",
+    "seed=None",
+    "**kwargs"
+   ],
+   "doc": "Measure all qudits in the computational basis (single shot)."
+  },
+  {
+   "id": "quickqudits.CompositeTableau.sample_measurements",
+   "kind": "method",
+   "signature": "(self, shots: 'int', rng: 'Optional[np.random.Generator]' = None, seed: 'Optional[int]' = None) -> 'np.ndarray'",
+   "params": [
+    "shots",
+    "rng=None",
+    "seed=None"
+   ],
+   "doc": "Sample computational-basis measurement outcomes for all qudits."
+  },
+  {
+   "id": "quickqudits.CompositeTableau.sample_measurements_noisy_pf",
+   "kind": "method",
+   "signature": "(self, qc, shots: 'int', rng: 'Optional[np.random.Generator]' = None, seed: 'Optional[int]' = None) -> 'np.ndarray'",
+   "params": [
+    "qc",
+    "shots",
+    "rng=None",
+    "seed=None"
+   ],
+   "doc": "This method overrides the corresponding method of tableau.Tableau, so that it works for composite d."
+  },
+  {
+   "id": "quickqudits.QuantumCircuit",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "A quantum circuit container."
+  },
+  {
+   "id": "quickqudits.QuantumCircuit.CNOT",
+   "kind": "method",
+   "signature": "(self, c: 'int', t: 'int') -> 'None'",
+   "params": [
+    "c",
+    "t"
+   ],
+   "doc": "Add CNOT(c,t)."
+  },
+  {
+   "id": "quickqudits.QuantumCircuit.CNOTdag",
+   "kind": "method",
+   "signature": "(self, c: 'int', t: 'int') -> 'None'",
+   "params": [
+    "c",
+    "t"
+   ],
+   "doc": "Add CNOT\u2020(c,t)."
+  },
+  {
+   "id": "quickqudits.QuantumCircuit.CX",
+   "kind": "method",
+   "signature": "(self, c: 'int', t: 'int') -> 'None'",
+   "params": [
+    "c",
+    "t"
+   ],
+   "doc": "Alias of CNOT(c,t)."
+  },
+  {
+   "id": "quickqudits.QuantumCircuit.CXdag",
+   "kind": "method",
+   "signature": "(self, c: 'int', t: 'int') -> 'None'",
+   "params": [
+    "c",
+    "t"
+   ],
+   "doc": "Alias of CNOT\u2020(c,t)."
+  },
+  {
+   "id": "quickqudits.QuantumCircuit.CZ",
+   "kind": "method",
+   "signature": "(self, c: 'int', t: 'int') -> 'None'",
+   "params": [
+    "c",
+    "t"
+   ],
+   "doc": "Add CZ(c,t)."
+  },
+  {
+   "id": "quickqudits.QuantumCircuit.CZdag",
+   "kind": "method",
+   "signature": "(self, c: 'int', t: 'int') -> 'None'",
+   "params": [
+    "c",
+    "t"
+   ],
+   "doc": "Add CZ\u2020(c,t)."
+  },
+  {
+   "id": "quickqudits.QuantumCircuit.GROUP",
+   "kind": "method",
+   "signature": "(self, q1: 'int', q2: 'int') -> 'None'",
+   "params": [
+    "q1",
+    "q2"
+   ],
+   "doc": "Add a placeholder group gate on qudits q1,q2."
+  },
+  {
+   "id": "quickqudits.QuantumCircuit.H",
+   "kind": "method",
+   "signature": "(self, q: 'int') -> 'None'",
+   "params": [
+    "q"
+   ],
+   "doc": "Add H on q."
+  },
+  {
+   "id": "quickqudits.QuantumCircuit.Hdag",
+   "kind": "method",
+   "signature": "(self, q: 'int') -> 'None'",
+   "params": [
+    "q"
+   ],
+   "doc": "Add H\u2020 on q."
+  },
+  {
+   "id": "quickqudits.QuantumCircuit.I",
+   "kind": "method",
+   "signature": "(self, q: 'int') -> 'None'",
+   "params": [
+    "q"
+   ],
+   "doc": "Add I on qudit q."
+  },
+  {
+   "id": "quickqudits.QuantumCircuit.Idag",
+   "kind": "method",
+   "signature": "(self, q: 'int') -> 'None'",
+   "params": [
+    "q"
+   ],
+   "doc": "Add I\u2020 on qudit q."
+  },
+  {
+   "id": "quickqudits.QuantumCircuit.M",
+   "kind": "method",
+   "signature": "(self, q: 'int') -> 'None'",
+   "params": [
+    "q"
+   ],
+   "doc": "Add measurement on q."
+  },
+  {
+   "id": "quickqudits.QuantumCircuit.P",
+   "kind": "method",
+   "signature": "(self, q: 'int') -> 'None'",
+   "params": [
+    "q"
+   ],
+   "doc": "Add a placeholder gate on q."
+  },
+  {
+   "id": "quickqudits.QuantumCircuit.Pdag",
+   "kind": "method",
+   "signature": "(self, q: 'int') -> 'None'",
+   "params": [
+    "q"
+   ],
+   "doc": "Add a daggered placeholder gate on q."
+  },
+  {
+   "id": "quickqudits.QuantumCircuit.S",
+   "kind": "method",
+   "signature": "(self, q: 'int') -> 'None'",
+   "params": [
+    "q"
+   ],
+   "doc": "Add S on q."
+  },
+  {
+   "id": "quickqudits.QuantumCircuit.SWAP",
+   "kind": "method",
+   "signature": "(self, q1: 'int', q2: 'int') -> 'None'",
+   "params": [
+    "q1",
+    "q2"
+   ],
+   "doc": "Add SWAP(q1,q2)."
+  },
+  {
+   "id": "quickqudits.QuantumCircuit.SWAPdag",
+   "kind": "method",
+   "signature": "(self, q1: 'int', q2: 'int') -> 'None'",
+   "params": [
+    "q1",
+    "q2"
+   ],
+   "doc": "Add SWAP\u2020(q1,q2)."
+  },
+  {
+   "id": "quickqudits.QuantumCircuit.Sdag",
+   "kind": "method",
+   "signature": "(self, q: 'int') -> 'None'",
+   "params": [
+    "q"
+   ],
+   "doc": "Add S\u2020 on q."
+  },
+  {
+   "id": "quickqudits.QuantumCircuit.W",
+   "kind": "method",
+   "signature": "(self, q: 'int', a: 'int', b: 'int', color: 'str' = '#FF0000') -> 'None'",
+   "params": [
+    "q",
+    "a",
+    "b",
+    "color='#FF0000'"
+   ],
+   "doc": "Add Weyl(a,b) on q."
+  },
+  {
+   "id": "quickqudits.QuantumCircuit.Wdag",
+   "kind": "method",
+   "signature": "(self, q: 'int', a: 'int', b: 'int', color: 'str' = '#FF0000') -> 'None'",
+   "params": [
+    "q",
+    "a",
+    "b",
+    "color='#FF0000'"
+   ],
+   "doc": "Add Weyl\u2020(a,b) on q."
+  },
+  {
+   "id": "quickqudits.QuantumCircuit.X",
+   "kind": "method",
+   "signature": "(self, q: 'int') -> 'None'",
+   "params": [
+    "q"
+   ],
+   "doc": "Add X on q."
+  },
+  {
+   "id": "quickqudits.QuantumCircuit.Xdag",
+   "kind": "method",
+   "signature": "(self, q: 'int') -> 'None'",
+   "params": [
+    "q"
+   ],
+   "doc": "Add X\u2020 on q."
+  },
+  {
+   "id": "quickqudits.QuantumCircuit.Y",
+   "kind": "method",
+   "signature": "(self, q: 'int') -> 'None'",
+   "params": [
+    "q"
+   ],
+   "doc": "Add Y on q."
+  },
+  {
+   "id": "quickqudits.QuantumCircuit.Ydag",
+   "kind": "method",
+   "signature": "(self, q: 'int') -> 'None'",
+   "params": [
+    "q"
+   ],
+   "doc": "Add Y\u2020 on q."
+  },
+  {
+   "id": "quickqudits.QuantumCircuit.Z",
+   "kind": "method",
+   "signature": "(self, q: 'int') -> 'None'",
+   "params": [
+    "q"
+   ],
+   "doc": "Add Z on q."
+  },
+  {
+   "id": "quickqudits.QuantumCircuit.Zdag",
+   "kind": "method",
+   "signature": "(self, q: 'int') -> 'None'",
+   "params": [
+    "q"
+   ],
+   "doc": "Add Z\u2020 on q."
+  },
+  {
+   "id": "quickqudits.QuantumCircuit.__copy__",
+   "kind": "operator",
+   "signature": "(self) -> 'QuantumCircuit'",
+   "params": [],
+   "doc": "Create a shallow copy of the circuit using the copy module."
+  },
+  {
+   "id": "quickqudits.QuantumCircuit.__getitem__",
+   "kind": "operator",
+   "signature": "(self, idx: 'int') -> 'tuple[Gate, tuple[int, ...], bool]'",
+   "params": [
+    "idx"
+   ],
+   "doc": "Return the operation at the specified index."
+  },
+  {
+   "id": "quickqudits.QuantumCircuit.__init__",
+   "kind": "operator",
+   "signature": "(self, num_qudits: 'int', dim: 'int', name: 'Optional[str]' = None)",
+   "params": [
+    "num_qudits",
+    "dim",
+    "name=None"
+   ],
+   "doc": "Initialize self."
+  },
+  {
+   "id": "quickqudits.QuantumCircuit.__iter__",
+   "kind": "operator",
+   "signature": "(self) -> 'Generator[tuple[Gate, tuple[int, ...], bool], None, None]'",
+   "params": [],
+   "doc": "Iterate over the operations in the circuit."
+  },
+  {
+   "id": "quickqudits.QuantumCircuit.__len__",
+   "kind": "operator",
+   "signature": "(self) -> 'int'",
+   "params": [],
+   "doc": "Return the number of operations in the circuit."
+  },
+  {
+   "id": "quickqudits.QuantumCircuit.__repr__",
+   "kind": "operator",
+   "signature": "(self) -> 'str'",
+   "params": [],
+   "doc": "Return a string representation of the circuit instance."
+  },
+  {
+   "id": "quickqudits.QuantumCircuit.__str__",
+   "kind": "operator",
+   "signature": "(self) -> 'str'",
+   "params": [],
+   "doc": "Return a string description of the circuit."
+  },
+  {
+   "id": "quickqudits.QuantumCircuit.add_noise_channel",
+   "kind": "method",
+   "signature": "(self, qudit: 'int', noise_model: 'Union[np.ndarray, float]', color: 'str' = '#FF0000') -> 'None'",
+   "params": [
+    "qudit",
+    "noise_model",
+    "color='#FF0000'"
+   ],
+   "doc": "Append a noise channel acting on a single qudit."
+  },
+  {
+   "id": "quickqudits.QuantumCircuit.add_noise_global",
+   "kind": "method",
+   "signature": "(self, noise_model: 'Union[np.ndarray, float]', color: 'str' = '#FF0000') -> 'None'",
+   "params": [
+    "noise_model",
+    "color='#FF0000'"
+   ],
+   "doc": "Insert a noise channel after every operation in the circuit."
+  },
+  {
+   "id": "quickqudits.QuantumCircuit.add_noise_layer",
+   "kind": "method",
+   "signature": "(self, layer_index: 'int', noise_model: 'Union[float, np.ndarray, dict[int, Union[float, np.ndarray, tuple[Union[float, np.ndarray], str]]]]', mode: \"Literal['packed', 'visual']\" = 'packed', where: \"Literal['before', 'after']\" = 'after', include_idle: 'bool' = True, color: 'str' = '#FF0000', in_place: 'bool' = False) -> 'Optional[QuantumCircuit]'",
+   "params": [
+    "layer_index",
+    "noise_model",
+    "mode='packed'",
+    "where='after'",
+    "include_idle=True",
+    "color='#FF0000'",
+    "in_place=False"
+   ],
+   "doc": "Add a layer of noise channels to a specific gate layer in the circuit."
+  },
+  {
+   "id": "quickqudits.QuantumCircuit.append",
+   "kind": "method",
+   "signature": "(self, gate: 'Gate', qudits: 'Union[int, tuple[int, ...]]', dagger: 'bool' = False) -> 'None'",
+   "params": [
+    "gate",
+    "qudits",
+    "dagger=False"
+   ],
+   "doc": "Append a gate to the end of the circuit."
+  },
+  {
+   "id": "quickqudits.QuantumCircuit.change_dim",
+   "kind": "method",
+   "signature": "(self, new_d: 'int') -> 'None'",
+   "params": [
+    "new_d"
+   ],
+   "doc": "Change the dimension of the qudits in the circuit."
+  },
+  {
+   "id": "quickqudits.QuantumCircuit.clear_noise",
+   "kind": "method",
+   "signature": "(self) -> 'None'",
+   "params": [],
+   "doc": "Remove all NoiseChannel placeholders from the circuit in-place."
+  },
+  {
+   "id": "quickqudits.QuantumCircuit.compose",
+   "kind": "method",
+   "signature": "(self, other: 'QuantumCircuit', in_place: 'bool' = False) -> 'QuantumCircuit'",
+   "params": [
+    "other",
+    "in_place=False"
+   ],
+   "doc": "Append another circuit to this one."
+  },
+  {
+   "id": "quickqudits.QuantumCircuit.compose_vertical",
+   "kind": "method",
+   "signature": "(self, other: 'QuantumCircuit', in_place: 'bool' = False) -> 'QuantumCircuit'",
+   "params": [
+    "other",
+    "in_place=False"
+   ],
+   "doc": "Vertically compose two circuits by stacking `other`'s qudits below `self`."
+  },
+  {
+   "id": "quickqudits.QuantumCircuit.copy",
+   "kind": "method",
+   "signature": "(self) -> 'QuantumCircuit'",
+   "params": [],
+   "doc": "Create a shallow copy of the circuit."
+  },
+  {
+   "id": "quickqudits.QuantumCircuit.delete",
+   "kind": "method",
+   "signature": "(self, qudit: 'int', column: 'int') -> 'None'",
+   "params": [
+    "qudit",
+    "column"
+   ],
+   "doc": "Delete the gate at the specified ASAP-scheduled column on the given qudit."
+  },
+  {
+   "id": "quickqudits.QuantumCircuit.delete_at_position",
+   "kind": "method",
+   "signature": "(self, pos: 'int') -> 'None'",
+   "params": [
+    "pos"
+   ],
+   "doc": "Delete the operation at a specific list index."
+  },
+  {
+   "id": "quickqudits.QuantumCircuit.depth",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Calculate the circuit depth (number of parallel layers)."
+  },
+  {
+   "id": "quickqudits.QuantumCircuit.draw",
+   "kind": "method",
+   "signature": "(self, scheduling: 'str' = 'asap', font_color: 'str' = 'black', show_edges: 'bool' = False, gate_colors: 'tuple[str]' = ('#EFBB04', '#0DB8B8', '#4A90E2', '#9B59B6', '#878CED'), save_path: 'Optional[str]' = None, dpi: 'int' = 300, show_title: 'bool' = False, show_info: 'bool' = False, show_image: 'bool' = True) -> 'None'",
+   "params": [
+    "scheduling='asap'",
+    "font_color='black'",
+    "show_edges=False",
+    "gate_colors=('#EFBB04', '#0DB8B8', '#4A90E2', '#9B59B6', '#878CED')",
+    "save_path=None",
+    "dpi=300",
+    "show_title=False",
+    "show_info=False",
+    "show_image=True"
+   ],
+   "doc": "Draws a circuit diagram using matplotlib."
+  },
+  {
+   "id": "quickqudits.QuantumCircuit.execute",
+   "kind": "method",
+   "signature": "(self, psi0: 'Optional[np.ndarray]' = None, normalize: 'bool' = True, print_state: 'bool' = False) -> 'tuple[np.ndarray, dict[int, int]]'",
+   "params": [
+    "psi0=None",
+    "normalize=True",
+    "print_state=False"
+   ],
+   "doc": "Execute the circuit using statevector simulation."
+  },
+  {
+   "id": "quickqudits.QuantumCircuit.execute_density_matrix",
+   "kind": "method",
+   "signature": "(self, initial_state: 'Optional[np.ndarray]' = None) -> 'np.ndarray'",
+   "params": [
+    "initial_state=None"
+   ],
+   "doc": "Execute the circuit using density-matrix simulation."
+  },
+  {
+   "id": "quickqudits.QuantumCircuit.find",
+   "kind": "method",
+   "signature": "(self, name: 'str') -> 'list[tuple[int, tuple[int, ...]]]'",
+   "params": [
+    "name"
+   ],
+   "doc": "Return all indices i and qudits qs such that self._ops[i][0].name == name."
+  },
+  {
+   "id": "quickqudits.QuantumCircuit.get_unitary",
+   "kind": "method",
+   "signature": "(self) -> 'np.ndarray'",
+   "params": [],
+   "doc": "Construct the full unitary matrix of the circuit."
+  },
+  {
+   "id": "quickqudits.QuantumCircuit.insert",
+   "kind": "method",
+   "signature": "(self, gate: 'Gate', qudits: 'Union[int, tuple[int, ...]]', column: 'int', dagger: 'bool' = False) -> 'None'",
+   "params": [
+    "gate",
+    "qudits",
+    "column",
+    "dagger=False"
+   ],
+   "doc": "Insert a gate at a specific ASAP-scheduled column index."
+  },
+  {
+   "id": "quickqudits.QuantumCircuit.insert_at_position",
+   "kind": "method",
+   "signature": "(self, pos: 'int', gate: 'Gate', qudits: 'Union[int, tuple[int, ...]]', dagger: 'bool' = False) -> 'None'",
+   "params": [
+    "pos",
+    "gate",
+    "qudits",
+    "dagger=False"
+   ],
+   "doc": "Insert a gate at a specific list index in the operations list."
+  },
+  {
+   "id": "quickqudits.QuantumCircuit.insert_noise_at_coords",
+   "kind": "method",
+   "signature": "(self, coords: 'Optional[list[tuple[int, int]]]' = None, noise_model: 'Optional[Union[int, float, list, np.ndarray]]' = None, rand_coords: 'Optional[Union[list, tuple[tuple[int, int], tuple[int, int], float]]]' = None, color: 'str' = '#FF0000', seed: 'Optional[int]' = None, in_place: 'bool' = False) -> 'Optional[QuantumCircuit]'",
+   "params": [
+    "coords=None",
+    "noise_model=None",
+    "rand_coords=None",
+    "color='#FF0000'",
+    "seed=None",
+    "in_place=False"
+   ],
+   "doc": "Insert noise channels at specified (qudit, column) coordinates in the visual layout."
+  },
+  {
+   "id": "quickqudits.QuantumCircuit.insert_noise_channel",
+   "kind": "method",
+   "signature": "(self, pos: 'Union[int, tuple[int, int]]', qudit_or_model: 'Union[int, np.ndarray, float]', model_or_none: 'Optional[Union[np.ndarray, float]]' = None, color: 'str' = '#FF0000') -> 'None'",
+   "params": [
+    "pos",
+    "qudit_or_model",
+    "model_or_none=None",
+    "color='#FF0000'"
+   ],
+   "doc": "Insert a noise channel either by ASAP coordinates or by program order."
+  },
+  {
+   "id": "quickqudits.QuantumCircuit.measure",
+   "kind": "method",
+   "signature": "(self, qudits: 'Union[int, tuple[int, ...]]') -> 'None'",
+   "params": [
+    "qudits"
+   ],
+   "doc": "Add a measurement operation to the circuit for specific qudit(s)."
+  },
+  {
+   "id": "quickqudits.QuantumCircuit.measure_all",
+   "kind": "method",
+   "signature": "(self) -> 'None'",
+   "params": [],
+   "doc": "Add measurement operations for all qudits in the circuit."
+  },
+  {
+   "id": "quickqudits.QuantumCircuit.ops",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Get the list of operations in the circuit."
+  },
+  {
+   "id": "quickqudits.QuantumCircuit.push_noise",
+   "kind": "method",
+   "signature": "(self, end: 'bool' = False, in_place: 'bool' = False) -> 'QuantumCircuit'",
+   "params": [
+    "end=False",
+    "in_place=False"
+   ],
+   "doc": "Move all NoiseChannel placeholders to the start or end of the circuit."
+  },
+  {
+   "id": "quickqudits.QuantumCircuit.realize_noise",
+   "kind": "method",
+   "signature": "(self, color: 'str' = '#FF0000', show_identities: 'bool' = False, seed: 'Optional[int]' = None, in_place: 'bool' = True) -> 'Union[list[tuple[Gate, int, int, tuple[int, int]]], tuple[QuantumCircuit, list[tuple[Gate, int, int, tuple[int, int]]]]]'",
+   "params": [
+    "color='#FF0000'",
+    "show_identities=False",
+    "seed=None",
+    "in_place=True"
+   ],
+   "doc": "Replace all NoiseChannel placeholders by sampled Weyl operators."
+  },
+  {
+   "id": "quickqudits.QuantumCircuit.replace",
+   "kind": "method",
+   "signature": "(self, gate: 'Gate', qudits: 'Union[int, tuple[int, ...]]', column: 'int', dagger: 'bool' = False) -> 'None'",
+   "params": [
+    "gate",
+    "qudits",
+    "column",
+    "dagger=False"
+   ],
+   "doc": "Replace an existing gate or insert a new one at the given ASAP-scheduled column."
+  },
+  {
+   "id": "quickqudits.QuantumCircuit.replace_at_position",
+   "kind": "method",
+   "signature": "(self, pos: 'int', gate: 'Gate', qudits: 'Union[int, tuple[int, ...]]', dagger: 'bool' = False) -> 'None'",
+   "params": [
+    "pos",
+    "gate",
+    "qudits",
+    "dagger=False"
+   ],
+   "doc": "Replace the operation at a specific list index."
+  },
+  {
+   "id": "quickqudits.QuantumCircuit.replace_noise_channel",
+   "kind": "method",
+   "signature": "(self, pos: 'Union[int, tuple[int, int]]', qudit_or_model: 'Union[int, np.ndarray, float]', model_or_none: 'Optional[Union[np.ndarray, float]]' = None, color: 'str' = '#FF0000') -> 'None'",
+   "params": [
+    "pos",
+    "qudit_or_model",
+    "model_or_none=None",
+    "color='#FF0000'"
+   ],
+   "doc": "Replace an operation with a noise channel, by ASAP coordinates or program order."
+  },
+  {
+   "id": "quickqudits.QuantumCircuit.reverse",
+   "kind": "method",
+   "signature": "(self, in_place: 'bool' = False) -> 'QuantumCircuit'",
+   "params": [
+    "in_place=False"
+   ],
+   "doc": "Reverse the circuit (gates reversed in order and daggered)."
+  },
+  {
+   "id": "quickqudits.QuantumCircuit.sample",
+   "kind": "method",
+   "signature": "(self, shots: 'int', psi0: 'Optional[np.ndarray]' = None, normalize: 'bool' = True, seed: 'Optional[int]' = None, return_digits: 'bool' = True) -> 'Union[tuple[np.ndarray, np.ndarray, np.ndarray], tuple[np.ndarray, np.ndarray]]'",
+   "params": [
+    "shots",
+    "psi0=None",
+    "normalize=True",
+    "seed=None",
+    "return_digits=True"
+   ],
+   "doc": "Execute the circuit once to obtain the final statevector, then sample measurement outcomes."
+  },
+  {
+   "id": "quickqudits.QuantumCircuit.size",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Get the total number of gates (excluding measurements)."
+  },
+  {
+   "id": "quickqudits.Tableau",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "Stabilizer tableau for ``n`` qudits of dimension ``d``."
+  },
+  {
+   "id": "quickqudits.Tableau.X",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "numpy.ndarray: X exponent block (shape ``(rows, n)``)."
+  },
+  {
+   "id": "quickqudits.Tableau.Z",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "numpy.ndarray: Z exponent block (shape ``(rows, n)``)."
+  },
+  {
+   "id": "quickqudits.Tableau.__eq__",
+   "kind": "operator",
+   "signature": "(self, other: 'Tableau') -> 'bool'",
+   "params": [
+    "other"
+   ],
+   "doc": "Compare two tableaux for equality up to modular normalization."
+  },
+  {
+   "id": "quickqudits.Tableau.__getitem__",
+   "kind": "operator",
+   "signature": "(self, idx: 'int') -> 'np.ndarray'",
+   "params": [
+    "idx"
+   ],
+   "doc": "Bracket indexing for tableau rows."
+  },
+  {
+   "id": "quickqudits.Tableau.__init__",
+   "kind": "operator",
+   "signature": "(self, n: 'int', d: 'int', *, full: 'bool' = True, X: 'Optional[np.ndarray]' = None, Z: 'Optional[np.ndarray]' = None, tau_exp: 'Optional[np.ndarray]' = None)",
+   "params": [
+    "n",
+    "d",
+    "full=True",
+    "X=None",
+    "Z=None",
+    "tau_exp=None"
+   ],
+   "doc": "Initialize self."
+  },
+  {
+   "id": "quickqudits.Tableau.__repr__",
+   "kind": "operator",
+   "signature": "(self) -> 'str'",
+   "params": [],
+   "doc": "str: Debug representation."
+  },
+  {
+   "id": "quickqudits.Tableau.__str__",
+   "kind": "operator",
+   "signature": "(self) -> 'str'",
+   "params": [],
+   "doc": "Return a column-aligned string representation of the full tableau."
+  },
+  {
+   "id": "quickqudits.Tableau.apply_circuit",
+   "kind": "method",
+   "signature": "(self, qc: 'QuantumCircuit', *, engine: 'Optional[str]' = None, print_tableau: 'bool' = False) -> 'Tableau'",
+   "params": [
+    "qc",
+    "engine=None",
+    "print_tableau=False"
+   ],
+   "doc": "Apply a :class:`~qudit_sim.circuit.QuantumCircuit` to this tableau."
+  },
+  {
+   "id": "quickqudits.Tableau.apply_gate",
+   "kind": "method",
+   "signature": "(self, gate: 'Gate', targets: 'Union[int, tuple[int, ...], list[int]]', dagger: 'bool' = False) -> 'None'",
+   "params": [
+    "gate",
+    "targets",
+    "dagger=False"
+   ],
+   "doc": "Apply a single gate to this tableau in-place."
+  },
+  {
+   "id": "quickqudits.Tableau.change_dim",
+   "kind": "method",
+   "signature": "(self, new_d: 'int', in_place: 'bool' = False) -> 'Tableau'",
+   "params": [
+    "new_d",
+    "in_place=False"
+   ],
+   "doc": "Change the dimension ``d -> new_d`` by reducing tableau entries."
+  },
+  {
+   "id": "quickqudits.Tableau.clean_run",
+   "kind": "method",
+   "signature": "(qc: 'QuantumCircuit') -> 'tuple[Tableau, list[tuple[int, np.ndarray, np.ndarray, object]]]'",
+   "params": [
+    "qc"
+   ],
+   "doc": "Run qc once, skipping NoiseChannel ops but caching (q, X[:,q], Z[:,q], model_id) for each noise insertion point."
+  },
+  {
+   "id": "quickqudits.Tableau.copy",
+   "kind": "method",
+   "signature": "(self) -> 'Tableau'",
+   "params": [],
+   "doc": "Return a copy of this tableau."
+  },
+  {
+   "id": "quickqudits.Tableau.d",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "int: Dimension."
+  },
+  {
+   "id": "quickqudits.Tableau.enumerate_outcomes",
+   "kind": "method",
+   "signature": "(self) -> 'np.ndarray'",
+   "params": [],
+   "doc": "Systematically generates all possible measurement outcomes for the state."
+  },
+  {
+   "id": "quickqudits.Tableau.from_rows",
+   "kind": "method",
+   "signature": "(n: 'int', d: 'int', X: 'np.ndarray', Z: 'np.ndarray', tau_exp: 'np.ndarray', full: 'bool' = False) -> 'Tableau'",
+   "params": [
+    "n",
+    "d",
+    "X",
+    "Z",
+    "tau_exp",
+    "full=False"
+   ],
+   "doc": "Construct a tableau from raw row blocks."
+  },
+  {
+   "id": "quickqudits.Tableau.full",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "bool: Whether this is a full (2n-row) tableau."
+  },
+  {
+   "id": "quickqudits.Tableau.full_state",
+   "kind": "method",
+   "signature": "(n: 'int', d: 'int') -> 'Tableau'",
+   "params": [
+    "n",
+    "d"
+   ],
+   "doc": "Create a full (2n-row) input tableau."
+  },
+  {
+   "id": "quickqudits.Tableau.get_row",
+   "kind": "method",
+   "signature": "(self, idx: 'int') -> 'np.ndarray'",
+   "params": [
+    "idx"
+   ],
+   "doc": "Return one tableau row as ``[x0..x_{n-1}, z0..z_{n-1}, tau]``."
+  },
+  {
+   "id": "quickqudits.Tableau.measure",
+   "kind": "method",
+   "signature": "(self, qudits_to_measure: 'Union[int, list[int], tuple[int, ...]]', desired: 'Optional[Union[int, list[int], tuple[int, ...]]]' = None, rng: 'Optional[np.random.Generator]' = None, seed: 'Optional[int]' = None, in_place: 'bool' = False, return_measure_info: 'bool' = False) -> 'Union[tuple[Tableau, dict], tuple[Tableau, dict, dict]]'",
+   "params": [
+    "qudits_to_measure",
+    "desired=None",
+    "rng=None",
+    "seed=None",
+    "in_place=False",
+    "return_measure_info=False"
+   ],
+   "doc": "Measures one or more qudits in the tableau using the CHP algorithm."
+  },
+  {
+   "id": "quickqudits.Tableau.measure_all",
+   "kind": "method",
+   "signature": "(self, desired: 'Optional[Union[list[int], tuple[int, ...]]]' = None, rng: 'Optional[np.random.Generator]' = None, seed: 'Optional[int]' = None, in_place: 'bool' = False) -> 'tuple[Tableau, np.ndarray]'",
+   "params": [
+    "desired=None",
+    "rng=None",
+    "seed=None",
+    "in_place=False"
+   ],
+   "doc": "Measures all qudits in the tableau by calling the measure method."
+  },
+  {
+   "id": "quickqudits.Tableau.measurement_kinds",
+   "kind": "method",
+   "signature": "(self, qudits: 'Optional[Union[int, list[int], tuple[int, ...]]]' = None) -> 'dict[int, str]'",
+   "params": [
+    "qudits=None"
+   ],
+   "doc": "Classify whether measuring given qudits in the Z basis is random or deterministic."
+  },
+  {
+   "id": "quickqudits.Tableau.mod_2d",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "int: Modulus for tau exponents (equals ``2d``)."
+  },
+  {
+   "id": "quickqudits.Tableau.mod_d",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "int: Modulus for X/Z entries (equals ``d``)."
+  },
+  {
+   "id": "quickqudits.Tableau.n",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "int: Number of qudits."
+  },
+  {
+   "id": "quickqudits.Tableau.normalize",
+   "kind": "method",
+   "signature": "(self) -> 'None'",
+   "params": [],
+   "doc": "Normalize the tableau in-place by reducing entries modulo ``d`` / ``2d``."
+  },
+  {
+   "id": "quickqudits.Tableau.post_measure",
+   "kind": "method",
+   "signature": "(self, qudits_to_measure: 'Union[int, list[int], tuple[int, ...]]', desired: 'Optional[Union[int, list[int], tuple[int, ...]]]' = None, rng: 'Optional[np.random.Generator]' = None, seed: 'Optional[int]' = None, in_place: 'bool' = False) -> 'tuple[Tableau, dict[int, object]]'",
+   "params": [
+    "qudits_to_measure",
+    "desired=None",
+    "rng=None",
+    "seed=None",
+    "in_place=False"
+   ],
+   "doc": "Performs projective measurement(s) on the specified qudits and returns a reduced tableau."
+  },
+  {
+   "id": "quickqudits.Tableau.pretty",
+   "kind": "method",
+   "signature": "(self) -> 'str'",
+   "params": [],
+   "doc": "Return a compact human-readable representation (one line per row)."
+  },
+  {
+   "id": "quickqudits.Tableau.print_stabilizers",
+   "kind": "method",
+   "signature": "(self, show_omegas: 'bool' = False) -> 'None'",
+   "params": [
+    "show_omegas=False"
+   ],
+   "doc": "Print a column-aligned table of stabilizer generators."
+  },
+  {
+   "id": "quickqudits.Tableau.random_tableau",
+   "kind": "method",
+   "signature": "(n: 'int', d: 'int', *, full: 'bool' = False, seed: 'Optional[int]' = None) -> 'Tableau'",
+   "params": [
+    "n",
+    "d",
+    "full=False",
+    "seed=None"
+   ],
+   "doc": "Construct a tableau with random entries."
+  },
+  {
+   "id": "quickqudits.Tableau.sample_measurements",
+   "kind": "method",
+   "signature": "(self, shots: 'int', rng: 'Optional[np.random.Generator]' = None, seed: 'Optional[int]' = None) -> 'np.ndarray'",
+   "params": [
+    "shots",
+    "rng=None",
+    "seed=None"
+   ],
+   "doc": "Efficiently samples measurement outcomes using the affine subspace method."
+  },
+  {
+   "id": "quickqudits.Tableau.sample_measurements_noise_push",
+   "kind": "method",
+   "signature": "(self, qc: 'QuantumCircuit', shots: 'int', rng: 'Optional[np.random.Generator]' = None, seed: 'Optional[int]' = None) -> 'np.ndarray'",
+   "params": [
+    "qc",
+    "shots",
+    "rng=None",
+    "seed=None"
+   ],
+   "doc": "Monte-Carlo sampling of measurement outcomes from a noisy circuit via noise pushing."
+  },
+  {
+   "id": "quickqudits.Tableau.sample_measurements_noisy_naive",
+   "kind": "method",
+   "signature": "(self, qc: 'QuantumCircuit', shots: 'int', color: 'str' = '#FF0000', show_identities: 'bool' = False, rng: 'Optional[np.random.Generator]' = None, seed: 'Optional[int]' = None, return_circuits: 'bool' = False) -> 'tuple[np.ndarray, Optional[list[QuantumCircuit]]]'",
+   "params": [
+    "qc",
+    "shots",
+    "color='#FF0000'",
+    "show_identities=False",
+    "rng=None",
+    "seed=None",
+    "return_circuits=False"
+   ],
+   "doc": "Naive Monte-Carlo sampling of measurement outcomes from a noisy circuit."
+  },
+  {
+   "id": "quickqudits.Tableau.sample_measurements_noisy_pf",
+   "kind": "method",
+   "signature": "(self, qc: 'QuantumCircuit', shots: 'int', rng: 'Optional[np.random.Generator]' = None, seed: 'Optional[int]' = None) -> 'np.ndarray'",
+   "params": [
+    "qc",
+    "shots",
+    "rng=None",
+    "seed=None"
+   ],
+   "doc": "Sample Z-basis measurement outcomes from a noisy Clifford circuit using a Pauli-frame method."
+  },
+  {
+   "id": "quickqudits.Tableau.tau_exp",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "numpy.ndarray: Tau exponent column (shape ``(rows,)``)."
+  },
+  {
+   "id": "quickqudits.Tableau.to_probvector",
+   "kind": "method",
+   "signature": "(self, shots: 'int', rng: 'Optional[np.random.Generator]' = None, seed: 'Optional[int]' = None) -> 'np.ndarray'",
+   "params": [
+    "shots",
+    "rng=None",
+    "seed=None"
+   ],
+   "doc": "Estimates the probability vector by efficiently sampling measurement outcomes."
+  },
+  {
+   "id": "quickqudits.Tableau.to_probvector_exact",
+   "kind": "method",
+   "signature": "(self) -> 'np.ndarray'",
+   "params": [],
+   "doc": "Computes the exact probability vector of the stabilizer state."
+  },
+  {
+   "id": "quickqudits.Tableau.to_probvector_noise_push",
+   "kind": "method",
+   "signature": "(self, qc: 'QuantumCircuit', shots: 'int', rng: 'Optional[np.random.Generator]' = None, seed: 'Optional[int]' = None) -> 'np.ndarray'",
+   "params": [
+    "qc",
+    "shots",
+    "rng=None",
+    "seed=None"
+   ],
+   "doc": "Fast Monte-Carlo estimate of the output probability vector for a noisy circuit."
+  },
+  {
+   "id": "quickqudits.Tableau.to_probvector_noisy_naive",
+   "kind": "method",
+   "signature": "(self, qc: 'QuantumCircuit', shots: 'int', rng: 'Optional[np.random.Generator]' = None, seed: 'Optional[int]' = None) -> 'np.ndarray'",
+   "params": [
+    "qc",
+    "shots",
+    "rng=None",
+    "seed=None"
+   ],
+   "doc": "Naive Monte-Carlo estimate of the output probability vector for a noisy circuit."
+  },
+  {
+   "id": "quickqudits.Tableau.to_probvector_noisy_pf",
+   "kind": "method",
+   "signature": "(self, qc: 'QuantumCircuit', shots: 'int', rng: 'Optional[np.random.Generator]' = None, seed: 'Optional[int]' = None) -> 'np.ndarray'",
+   "params": [
+    "qc",
+    "shots",
+    "rng=None",
+    "seed=None"
+   ],
+   "doc": "Monte-Carlo estimate of the output probability vector for a noisy circuit with Pauli frames."
+  },
+  {
+   "id": "quickqudits.Tableau.to_statevector",
+   "kind": "method",
+   "signature": "(self, normalize: 'bool' = True) -> 'np.ndarray'",
+   "params": [
+    "normalize=True"
+   ],
+   "doc": "Return the ``n``-qudit statevector corresponding to this tableau."
+  },
+  {
+   "id": "quickqudits.Tableau.to_statevector_universal",
+   "kind": "method",
+   "signature": "(self, normalize: 'bool' = True) -> 'np.ndarray'",
+   "params": [
+    "normalize=True"
+   ],
+   "doc": "Return the 2n-qudit universal (Choi-like) statevector, length d**(2n)."
+  },
+  {
+   "id": "quickqudits.Tableau.zero_state",
+   "kind": "method",
+   "signature": "(n: 'int', d: 'int') -> 'Tableau'",
+   "params": [
+    "n",
+    "d"
+   ],
+   "doc": "Create a stabilizer-only tableau for the all-|0> state."
+  },
+  {
+   "id": "quickqudits.backend.set_precision",
+   "kind": "function",
+   "signature": "(precision: Literal['single', 'double'] = 'double') -> None",
+   "params": [
+    "precision='double'"
+   ],
+   "doc": "Set the floating-point and complex precision."
+  },
+  {
+   "id": "quickqudits.backend.show_backend_info",
+   "kind": "function",
+   "signature": "() -> None",
+   "params": [],
+   "doc": "Print current backend and precision configuration."
+  },
+  {
+   "id": "quickqudits.gate_class.Gate",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "Represents a quantum gate or channel."
+  },
+  {
+   "id": "quickqudits.gate_class.Gate.__copy__",
+   "kind": "operator",
+   "signature": "(self) -> 'Gate'",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "quickqudits.gate_class.Gate.__init__",
+   "kind": "operator",
+   "signature": "(self, name: 'str', n_qudits: 'int', matrix_fn: 'Optional[Callable[[int], np.ndarray]]', dagger_matrix_fn: 'Optional[Callable[[int], np.ndarray]]' = None, apply_fn: 'Optional[Callable]' = None, color: 'Optional[str]' = None, a: 'Optional[float]' = None, b: 'Optional[float]' = None)",
+   "params": [
+    "name",
+    "n_qudits",
+    "matrix_fn",
+    "dagger_matrix_fn=None",
+    "apply_fn=None",
+    "color=None",
+    "a=None",
+    "b=None"
+   ],
+   "doc": "Initialize self."
+  },
+  {
+   "id": "quickqudits.gate_class.Gate.__repr__",
+   "kind": "operator",
+   "signature": "(self) -> 'str'",
+   "params": [],
+   "doc": "Return repr(self)."
+  },
+  {
+   "id": "quickqudits.gate_class.Gate.__str__",
+   "kind": "operator",
+   "signature": "(self) -> 'str'",
+   "params": [],
+   "doc": "Return str(self)."
+  },
+  {
+   "id": "quickqudits.gate_class.Gate.apply",
+   "kind": "method",
+   "signature": "(self, psi: 'np.ndarray', n: 'int', d: 'int', qudits: 'tuple[int, ...]', dagger: 'bool' = False) -> 'np.ndarray'",
+   "params": [
+    "psi",
+    "n",
+    "d",
+    "qudits",
+    "dagger=False"
+   ],
+   "doc": "Apply this gate to a statevector."
+  },
+  {
+   "id": "quickqudits.gate_class.Gate.apply_density",
+   "kind": "method",
+   "signature": "(self, rho: 'np.ndarray', circuit: 'QuantumCircuit', qudits: 'tuple[int, ...]', dagger: 'bool' = False) -> 'np.ndarray'",
+   "params": [
+    "rho",
+    "circuit",
+    "qudits",
+    "dagger=False"
+   ],
+   "doc": "Applies a gate to a density matrix: rho' = U rho U\u2020."
+  },
+  {
+   "id": "quickqudits.gate_class.Gate.copy",
+   "kind": "method",
+   "signature": "(self, **overrides) -> 'Gate'",
+   "params": [
+    "**overrides"
+   ],
+   "doc": "Create a shallow copy of this gate, optionally overriding attributes."
+  },
+  {
+   "id": "quickqudits.gate_class.Gate.matrix",
+   "kind": "method",
+   "signature": "(self, d: 'int', dagger: 'bool' = False) -> 'np.ndarray'",
+   "params": [
+    "d",
+    "dagger=False"
+   ],
+   "doc": "Return the numerical matrix for this gate at dimension d."
+  },
+  {
+   "id": "quickqudits.gate_class.NoiseChannel",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "Represents a noise channel."
+  },
+  {
+   "id": "quickqudits.gate_class.NoiseChannel.__init__",
+   "kind": "operator",
+   "signature": "(self, model_id: 'int', color: 'Optional[tuple]' = None)",
+   "params": [
+    "model_id",
+    "color=None"
+   ],
+   "doc": "Initialize self."
+  },
+  {
+   "id": "quickqudits.gate_class.NoiseChannel.apply_density",
+   "kind": "method",
+   "signature": "(self, rho: 'np.ndarray', circuit: 'QuantumCircuit', qudits: 'tuple[int, ...]', dagger: 'bool' = False) -> 'np.ndarray'",
+   "params": [
+    "rho",
+    "circuit",
+    "qudits",
+    "dagger=False"
+   ],
+   "doc": "Apply the noise channel to a density matrix using using the Kraus operator sum representation."
+  },
+  {
+   "id": "quickqudits.gates.CNOT",
+   "kind": "function",
+   "signature": "(d: int) -> numpy.ndarray",
+   "params": [
+    "d"
+   ],
+   "doc": "Construct the Generalized CNOT (SUM) matrix."
+  },
+  {
+   "id": "quickqudits.gates.CNOT_dag",
+   "kind": "function",
+   "signature": "(d: int) -> numpy.ndarray",
+   "params": [
+    "d"
+   ],
+   "doc": "Return the dagger of CNOT."
+  },
+  {
+   "id": "quickqudits.gates.CZ",
+   "kind": "function",
+   "signature": "(d: int) -> numpy.ndarray",
+   "params": [
+    "d"
+   ],
+   "doc": "Construct the Generalized CZ matrix."
+  },
+  {
+   "id": "quickqudits.gates.CZ_dag",
+   "kind": "function",
+   "signature": "(d: int) -> numpy.ndarray",
+   "params": [
+    "d"
+   ],
+   "doc": "Return the dagger of CZ."
+  },
+  {
+   "id": "quickqudits.gates.H",
+   "kind": "function",
+   "signature": "(d: int) -> numpy.ndarray",
+   "params": [
+    "d"
+   ],
+   "doc": "Construct the d-dimensional Hadamard (Fourier) matrix."
+  },
+  {
+   "id": "quickqudits.gates.H_dag",
+   "kind": "function",
+   "signature": "(d: int) -> numpy.ndarray",
+   "params": [
+    "d"
+   ],
+   "doc": "Return the dagger of H."
+  },
+  {
+   "id": "quickqudits.gates.I",
+   "kind": "function",
+   "signature": "(d: int) -> numpy.ndarray",
+   "params": [
+    "d"
+   ],
+   "doc": "Construct the d-dimensional Identity matrix."
+  },
+  {
+   "id": "quickqudits.gates.I_dag",
+   "kind": "function",
+   "signature": "(d: int) -> numpy.ndarray",
+   "params": [
+    "d"
+   ],
+   "doc": "Return the dagger of I (which is I)."
+  },
+  {
+   "id": "quickqudits.gates.S",
+   "kind": "function",
+   "signature": "(d: int) -> numpy.ndarray",
+   "params": [
+    "d"
+   ],
+   "doc": "Construct the d-dimensional Phase (S) matrix."
+  },
+  {
+   "id": "quickqudits.gates.SWAP",
+   "kind": "function",
+   "signature": "(d: int) -> numpy.ndarray",
+   "params": [
+    "d"
+   ],
+   "doc": "Construct the SWAP matrix."
+  },
+  {
+   "id": "quickqudits.gates.SWAP_dag",
+   "kind": "function",
+   "signature": "(d: int) -> numpy.ndarray",
+   "params": [
+    "d"
+   ],
+   "doc": "Return the dagger of SWAP (same as SWAP)."
+  },
+  {
+   "id": "quickqudits.gates.S_dag",
+   "kind": "function",
+   "signature": "(d: int) -> numpy.ndarray",
+   "params": [
+    "d"
+   ],
+   "doc": "Return the dagger of S."
+  },
+  {
+   "id": "quickqudits.gates.W",
+   "kind": "function",
+   "signature": "(d: int, a: int, b: int) -> numpy.ndarray",
+   "params": [
+    "d",
+    "a",
+    "b"
+   ],
+   "doc": "Construct the Weyl operator W_{a,b} = \u03c4^{-ab} X^a Z^b."
+  },
+  {
+   "id": "quickqudits.gates.W_dag",
+   "kind": "function",
+   "signature": "(d: int, a: int, b: int) -> numpy.ndarray",
+   "params": [
+    "d",
+    "a",
+    "b"
+   ],
+   "doc": "Construct the dagger of W_{a,b}, which is W_{-a,-b}."
+  },
+  {
+   "id": "quickqudits.gates.X",
+   "kind": "function",
+   "signature": "(d: int) -> numpy.ndarray",
+   "params": [
+    "d"
+   ],
+   "doc": "Construct the d-dimensional Pauli X (Shift) matrix."
+  },
+  {
+   "id": "quickqudits.gates.X_dag",
+   "kind": "function",
+   "signature": "(d: int) -> numpy.ndarray",
+   "params": [
+    "d"
+   ],
+   "doc": "Return the dagger of X."
+  },
+  {
+   "id": "quickqudits.gates.Y",
+   "kind": "function",
+   "signature": "(d: int) -> numpy.ndarray",
+   "params": [
+    "d"
+   ],
+   "doc": "Construct the d-dimensional Pauli Y matrix."
+  },
+  {
+   "id": "quickqudits.gates.Y_dag",
+   "kind": "function",
+   "signature": "(d: int) -> numpy.ndarray",
+   "params": [
+    "d"
+   ],
+   "doc": "Return the dagger of Y."
+  },
+  {
+   "id": "quickqudits.gates.Z",
+   "kind": "function",
+   "signature": "(d: int) -> numpy.ndarray",
+   "params": [
+    "d"
+   ],
+   "doc": "Construct the d-dimensional Pauli Z (Clock) matrix."
+  },
+  {
+   "id": "quickqudits.gates.Z_dag",
+   "kind": "function",
+   "signature": "(d: int) -> numpy.ndarray",
+   "params": [
+    "d"
+   ],
+   "doc": "Return the dagger of Z."
+  },
+  {
+   "id": "quickqudits.gates.apply_CNOT_reshape_idx",
+   "kind": "function",
+   "signature": "(psi: numpy.ndarray, n: int, d: int, qudits: tuple[int, int], dagger: bool = False) -> numpy.ndarray",
+   "params": [
+    "psi",
+    "n",
+    "d",
+    "qudits",
+    "dagger=False"
+   ],
+   "doc": "Apply CNOT to any pair of qudits using reshaping."
+  },
+  {
+   "id": "quickqudits.gates.apply_CZ_reshape_idx",
+   "kind": "function",
+   "signature": "(psi: numpy.ndarray, n: int, d: int, qudits: tuple[int, int], dagger: bool = False) -> numpy.ndarray",
+   "params": [
+    "psi",
+    "n",
+    "d",
+    "qudits",
+    "dagger=False"
+   ],
+   "doc": "Apply a CZ gate using reshaping and broadcasting."
+  },
+  {
+   "id": "quickqudits.gates.apply_SWAP_reshape_idx",
+   "kind": "function",
+   "signature": "(psi: numpy.ndarray, n: int, d: int, qudits: tuple[int, int], dagger: bool = False) -> numpy.ndarray",
+   "params": [
+    "psi",
+    "n",
+    "d",
+    "qudits",
+    "dagger=False"
+   ],
+   "doc": "Apply a SWAP gate by transposing axes."
+  },
+  {
+   "id": "quickqudits.gates.apply_W_reshape_idx",
+   "kind": "function",
+   "signature": "(psi: numpy.ndarray, n: int, d: int, qudits: tuple[int, ...], dagger: bool = False, a: int = 0, b: int = 0) -> numpy.ndarray",
+   "params": [
+    "psi",
+    "n",
+    "d",
+    "qudits",
+    "dagger=False",
+    "a=0",
+    "b=0"
+   ],
+   "doc": "Apply Weyl W_{a,b} to a single qudit using optimized indexing."
+  },
+  {
+   "id": "quickqudits.gates.clear_cache",
+   "kind": "function",
+   "signature": "() -> None",
+   "params": [],
+   "doc": "Clear all cached gate matrices."
+  },
+  {
+   "id": "quickqudits.gates.omega",
+   "kind": "function",
+   "signature": "(d: int) -> numpy.complex128",
+   "params": [
+    "d"
+   ],
+   "doc": "Return the d-th root of unity: \u03c9 = exp(2\u03c0i / d)."
+  },
+  {
+   "id": "quickqudits.gates.tau",
+   "kind": "function",
+   "signature": "(d: int) -> numpy.complex128",
+   "params": [
+    "d"
+   ],
+   "doc": "Return \u03c4 = exp(\u03c0i (d^2 + 1) / d)."
+  },
+  {
+   "id": "quickqudits.io.circuit_io.load_circuit",
+   "kind": "function",
+   "signature": "(path: 'str') -> 'QuantumCircuit'",
+   "params": [
+    "path"
+   ],
+   "doc": "Load a ``QuantumCircuit`` from disk."
+  },
+  {
+   "id": "quickqudits.io.circuit_io.save_circuit",
+   "kind": "function",
+   "signature": "(c: 'QuantumCircuit', path: 'str') -> 'None'",
+   "params": [
+    "c",
+    "path"
+   ],
+   "doc": "Serialize a ``QuantumCircuit`` to disk."
+  },
+  {
+   "id": "quickqudits.io.tableau_io.load_tableau",
+   "kind": "function",
+   "signature": "(path: 'str') -> 'Tableau'",
+   "params": [
+    "path"
+   ],
+   "doc": "Load a Tableau from a .npz file."
+  },
+  {
+   "id": "quickqudits.io.tableau_io.save_tableau",
+   "kind": "function",
+   "signature": "(tab: 'Tableau', path: 'str') -> 'None'",
+   "params": [
+    "tab",
+    "path"
+   ],
+   "doc": "Save a Tableau to a binary file in .npz format."
+  },
+  {
+   "id": "quickqudits.predefined_gates.CNOT_gate",
+   "kind": "constant",
+   "signature": "Gate",
+   "params": [],
+   "doc": "Constant Gate(name='CNOT', n_qudits=2)"
+  },
+  {
+   "id": "quickqudits.predefined_gates.CZ_gate",
+   "kind": "constant",
+   "signature": "Gate",
+   "params": [],
+   "doc": "Constant Gate(name='CZ', n_qudits=2)"
+  },
+  {
+   "id": "quickqudits.predefined_gates.GROUP_gate",
+   "kind": "constant",
+   "signature": "Gate",
+   "params": [],
+   "doc": "Constant Gate(name='GROUP:U(\u03c6)', n_qudits=2)"
+  },
+  {
+   "id": "quickqudits.predefined_gates.H_gate",
+   "kind": "constant",
+   "signature": "Gate",
+   "params": [],
+   "doc": "Constant Gate(name='H', n_qudits=1)"
+  },
+  {
+   "id": "quickqudits.predefined_gates.I_gate",
+   "kind": "constant",
+   "signature": "Gate",
+   "params": [],
+   "doc": "Constant Gate(name='I', n_qudits=1)"
+  },
+  {
+   "id": "quickqudits.predefined_gates.M_gate",
+   "kind": "constant",
+   "signature": "Gate",
+   "params": [],
+   "doc": "Constant Gate(name='M', n_qudits=1)"
+  },
+  {
+   "id": "quickqudits.predefined_gates.NOISE_gate",
+   "kind": "constant",
+   "signature": "Gate",
+   "params": [],
+   "doc": "Constant Gate(name='NOISE_CHANNEL', n_qudits=1)"
+  },
+  {
+   "id": "quickqudits.predefined_gates.P_gate",
+   "kind": "constant",
+   "signature": "Gate",
+   "params": [],
+   "doc": "Constant Gate(name='P', n_qudits=1)"
+  },
+  {
+   "id": "quickqudits.predefined_gates.SWAP_gate",
+   "kind": "constant",
+   "signature": "Gate",
+   "params": [],
+   "doc": "Constant Gate(name='SWAP', n_qudits=2)"
+  },
+  {
+   "id": "quickqudits.predefined_gates.S_gate",
+   "kind": "constant",
+   "signature": "Gate",
+   "params": [],
+   "doc": "Constant Gate(name='S', n_qudits=1)"
+  },
+  {
+   "id": "quickqudits.predefined_gates.W_gate",
+   "kind": "constant",
+   "signature": "Gate",
+   "params": [],
+   "doc": "Constant Gate(name='W_{a,b}', n_qudits=1)"
+  },
+  {
+   "id": "quickqudits.predefined_gates.X_gate",
+   "kind": "constant",
+   "signature": "Gate",
+   "params": [],
+   "doc": "Constant Gate(name='X', n_qudits=1)"
+  },
+  {
+   "id": "quickqudits.predefined_gates.Y_gate",
+   "kind": "constant",
+   "signature": "Gate",
+   "params": [],
+   "doc": "Constant Gate(name='Y', n_qudits=1)"
+  },
+  {
+   "id": "quickqudits.predefined_gates.Z_gate",
+   "kind": "constant",
+   "signature": "Gate",
+   "params": [],
+   "doc": "Constant Gate(name='Z', n_qudits=1)"
+  },
+  {
+   "id": "quickqudits.tableau.choose_signed_dtype_for",
+   "kind": "function",
+   "signature": "(max_dim: 'int') -> 'np.dtype'",
+   "params": [
+    "max_dim"
+   ],
+   "doc": "Return the smallest *signed* integer dtype that can hold any intermediate up to \u00b12*(max_dim-1)^2 exactly."
+  },
+  {
+   "id": "quickqudits.utils.circuit_utils.encoding_circuit",
+   "kind": "function",
+   "signature": "(n: 'int', d: 'int', base: 'int' = 2) -> 'QuantumCircuit'",
+   "params": [
+    "n",
+    "d",
+    "base=2"
+   ],
+   "doc": "Creates the circuit on fig. 3 from this article: http://doi.org/10.1088/0253-6102/55/5/11"
+  },
+  {
+   "id": "quickqudits.utils.circuit_utils.univ_input_state_circuit",
+   "kind": "function",
+   "signature": "(n: 'int', d: 'int') -> 'QuantumCircuit'",
+   "params": [
+    "n",
+    "d"
+   ],
+   "doc": "Construct a universal input state circuit on 2n qudits of dimension d."
+  },
+  {
+   "id": "quickqudits.utils.density.density_matrix_to_probvector",
+   "kind": "function",
+   "signature": "(rho: 'np.ndarray') -> 'np.ndarray'",
+   "params": [
+    "rho"
+   ],
+   "doc": "Extract the computational-basis measurement probability vector from a density matrix."
+  },
+  {
+   "id": "quickqudits.utils.density.get_zero_density_matrix",
+   "kind": "function",
+   "signature": "(n: 'int', d: 'int') -> 'np.ndarray'",
+   "params": [
+    "n",
+    "d"
+   ],
+   "doc": "Construct the density matrix for the pure state |0...0\u27e9\u27e80...0|."
+  },
+  {
+   "id": "quickqudits.utils.density.is_valid_density_matrix",
+   "kind": "function",
+   "signature": "(rho: 'np.ndarray', tol: 'Optional[float]' = None, psd_tol: 'Optional[float]' = None) -> 'tuple[bool, str]'",
+   "params": [
+    "rho",
+    "tol=None",
+    "psd_tol=None"
+   ],
+   "doc": "Validate a density matrix."
+  },
+  {
+   "id": "quickqudits.utils.density.purity",
+   "kind": "function",
+   "signature": "(rho: 'np.ndarray') -> 'float'",
+   "params": [
+    "rho"
+   ],
+   "doc": "Compute the purity Tr(rho^2)."
+  },
+  {
+   "id": "quickqudits.utils.entanglement.schmidt_rank",
+   "kind": "function",
+   "signature": "(tab: 'Tableau', A: 'Union[set[int], list[int], tuple[int, ...]]', B: 'Union[set[int], list[int], tuple[int, ...]]') -> 'tuple[int, int]'",
+   "params": [
+    "tab",
+    "A",
+    "B"
+   ],
+   "doc": "Compute the Schmidt exponent k and Schmidt rank d^k across partition A | B."
+  },
+  {
+   "id": "quickqudits.utils.entanglement.schmidt_rank_vector",
+   "kind": "function",
+   "signature": "(tab: 'Tableau') -> 'tuple[np.ndarray, np.ndarray]'",
+   "params": [
+    "tab"
+   ],
+   "doc": "Compute the Schmidt rank vector for a stabilizer state."
+  },
+  {
+   "id": "quickqudits.utils.fidelity.fidelity_np",
+   "kind": "function",
+   "signature": "(qc: 'QuantumCircuit', shots: 'int', entanglement_fidelity: 'bool' = True, seed: 'Optional[int]' = None) -> 'float'",
+   "params": [
+    "qc",
+    "shots",
+    "entanglement_fidelity=True",
+    "seed=None"
+   ],
+   "doc": "Computes the computational basis fidelity of a noisy circuit using Monte Carlo sampling."
+  },
+  {
+   "id": "quickqudits.utils.fidelity.fidelity_pf",
+   "kind": "function",
+   "signature": "(qc: 'QuantumCircuit', shots: 'int', entanglement_fidelity: 'bool' = True, seed: 'Optional[int]' = None) -> 'float'",
+   "params": [
+    "qc",
+    "shots",
+    "entanglement_fidelity=True",
+    "seed=None"
+   ],
+   "doc": "Computes the computational basis fidelity of a noisy circuit using Pauli-frame Monte Carlo sampling."
+  },
+  {
+   "id": "quickqudits.utils.random_circuits.random_circuit",
+   "kind": "function",
+   "signature": "(num_qudits: 'int', dim: 'int', max_size: 'int' = 10, max_depth: 'int' = 10, gateset: 'Optional[dict[str, float]]' = None, adjacent_only: 'bool' = False, seed: 'Optional[int]' = None) -> 'QuantumCircuit'",
+   "params": [
+    "num_qudits",
+    "dim",
+    "max_size=10",
+    "max_depth=10",
+    "gateset=None",
+    "adjacent_only=False",
+    "seed=None"
+   ],
+   "doc": "Build a random QuantumCircuit with up to `max_size` total gates and up to `max_depth` *true* circuit layers (parallel time steps)."
+  },
+  {
+   "id": "quickqudits.utils.statevector.apply_unitary",
+   "kind": "function",
+   "signature": "(unitary: 'np.ndarray', n: 'int', d: 'int', psi0: 'Optional[np.ndarray]' = None) -> 'np.ndarray'",
+   "params": [
+    "unitary",
+    "n",
+    "d",
+    "psi0=None"
+   ],
+   "doc": "Apply a (d**n x d**n) unitary to an initial statevector."
+  },
+  {
+   "id": "quickqudits.utils.statevector.collapse_universal_to_basis",
+   "kind": "function",
+   "signature": "(vec_2n: 'np.ndarray', n: 'int', d: 'int', basis_index: 'int' = 0, normalize: 'bool' = True) -> 'np.ndarray'",
+   "params": [
+    "vec_2n",
+    "n",
+    "d",
+    "basis_index=0",
+    "normalize=True"
+   ],
+   "doc": "Extract U|basis_index\u27e9 from (U \u2297 I)|\u03a6\u27e9 for a universal (2n-qudit) mat-vec run."
+  },
+  {
+   "id": "quickqudits.utils.statevector.compare_statevectors",
+   "kind": "function",
+   "signature": "(psi1: 'np.ndarray', psi2: 'np.ndarray', atol: 'float' = 1e-08) -> 'bool'",
+   "params": [
+    "psi1",
+    "psi2",
+    "atol=1e-08"
+   ],
+   "doc": "Check whether two statevectors are equal up to a global phase."
+  },
+  {
+   "id": "quickqudits.utils.statevector.entangle_input",
+   "kind": "function",
+   "signature": "(n: 'int', d: 'int') -> 'np.ndarray'",
+   "params": [
+    "n",
+    "d"
+   ],
+   "doc": "Construct a maximally entangled input state on 2n qudits."
+  },
+  {
+   "id": "quickqudits.utils.statevector.flip_endianness_statevector",
+   "kind": "function",
+   "signature": "(psi: 'np.ndarray', n: 'int', d: 'int') -> 'np.ndarray'",
+   "params": [
+    "psi",
+    "n",
+    "d"
+   ],
+   "doc": "Reverse the qudit axis order of a length d**n statevector."
+  },
+  {
+   "id": "quickqudits.utils.statevector.get_projected_state",
+   "kind": "function",
+   "signature": "(psi: 'np.ndarray', n: 'int', d: 'int', q_idx: 'int', outcome: 'int') -> 'Optional[np.ndarray]'",
+   "params": [
+    "psi",
+    "n",
+    "d",
+    "q_idx",
+    "outcome"
+   ],
+   "doc": "Project a statevector onto a specific measurement outcome for a single qudit and trace out that qudit."
+  },
+  {
+   "id": "quickqudits.utils.statevector.get_projected_state_multi",
+   "kind": "function",
+   "signature": "(psi: 'np.ndarray', n: 'int', d: 'int', q_indices: 'Sequence[int]', outcomes: 'Sequence[int]') -> 'Optional[np.ndarray]'",
+   "params": [
+    "psi",
+    "n",
+    "d",
+    "q_indices",
+    "outcomes"
+   ],
+   "doc": "Project onto outcomes for multiple qudits simultaneously and trace them out."
+  },
+  {
+   "id": "quickqudits.utils.statevector.get_zero_vector",
+   "kind": "function",
+   "signature": "(n: 'int', d: 'int') -> 'np.ndarray'",
+   "params": [
+    "n",
+    "d"
+   ],
+   "doc": "Construct the computational |0...0\u27e9 statevector."
+  },
+  {
+   "id": "quickqudits.utils.statevector.measureall",
+   "kind": "function",
+   "signature": "(psi: 'np.ndarray', n: 'int', d: 'int', seed: 'int' = None) -> 'tuple[np.ndarray, int]'",
+   "params": [
+    "psi",
+    "n",
+    "d",
+    "seed=None"
+   ],
+   "doc": "Perform a global computational-basis measurement on |psi\u27e9 \u2208 C^{d^n}."
+  },
+  {
+   "id": "quickqudits.utils.statevector.nonzero_dary_indices",
+   "kind": "function",
+   "signature": "(vector: 'np.ndarray', d: 'int', tol: 'float' = 1e-12) -> 'list[tuple[int, ...]]'",
+   "params": [
+    "vector",
+    "d",
+    "tol=1e-12"
+   ],
+   "doc": "Return the non-zero positions of a statevector/probability vector in base-d (d-ary) form."
+  },
+  {
+   "id": "quickqudits.utils.statevector.norm_diff",
+   "kind": "function",
+   "signature": "(psi1: 'np.ndarray', psi2: 'np.ndarray') -> 'float'",
+   "params": [
+    "psi1",
+    "psi2"
+   ],
+   "doc": "Compute ||psi1 - e^{i\u03c6} psi2|| with the phase chosen to best align the vectors."
+  },
+  {
+   "id": "quickqudits.utils.tableau_utils.check_symplectic_structure",
+   "kind": "function",
+   "signature": "(tab: 'Tableau', canonical: 'bool' = True) -> 'bool'",
+   "params": [
+    "tab",
+    "canonical=True"
+   ],
+   "doc": "Verify that the tableau satisfies symplectic commutation constraints."
+  },
+  {
+   "id": "quickqudits.utils.tableau_utils.warmup_numba",
+   "kind": "function",
+   "signature": "(d: 'int', *, raise_on_fail: 'bool' = False) -> 'bool'",
+   "params": [
+    "d",
+    "raise_on_fail=False"
+   ],
+   "doc": "Trigger JIT compilation of the Numba tableau kernels by running a tiny circuit."
+  }
+ ]
+}

@@ -1,0 +1,732 @@
+{
+ "tool": "lagsim",
+ "version": "0.1.0",
+ "python": "3.13.18",
+ "skipped_modules": [
+  "lagsim.cirq_qutrits: ModuleNotFoundError: No module named 'cirq'"
+ ],
+ "items": [
+  {
+   "id": "lagsim.AffFrame",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "Affine frame simulator: for each simulation run, only a sample from the affine Lagrangian subspace corresponding to the current stabilizer state is tracked."
+  },
+  {
+   "id": "lagsim.AffFrame.__init__",
+   "kind": "operator",
+   "signature": "(self, p: int, n: int, shots: int, rng=None) -> None",
+   "params": [
+    "p",
+    "n",
+    "shots",
+    "rng=None"
+   ],
+   "doc": "Initialize self."
+  },
+  {
+   "id": "lagsim.AffFrame.__repr__",
+   "kind": "operator",
+   "signature": "(self) -> str",
+   "params": [],
+   "doc": "Return repr(self)."
+  },
+  {
+   "id": "lagsim.AffFrame.c",
+   "kind": "method",
+   "signature": "(self, i: int, j: int)",
+   "params": [
+    "i",
+    "j"
+   ],
+   "doc": "Parameters ---------- i : int index of first qupit j : int index of secodn qupit Returns ---------- None"
+  },
+  {
+   "id": "lagsim.AffFrame.c_a",
+   "kind": "method",
+   "signature": "(self, a: int | numpy.ndarray, i: int, j: int)",
+   "params": [
+    "a",
+    "i",
+    "j"
+   ],
+   "doc": "Parameters --------- i : int index of first qupit j : int index of second qupit a : int | np.ndarray gate parameter Returns --------- None"
+  },
+  {
+   "id": "lagsim.AffFrame.h",
+   "kind": "method",
+   "signature": "(self, i: int)",
+   "params": [
+    "i"
+   ],
+   "doc": "Parameters ---------- i : int qupit Index"
+  },
+  {
+   "id": "lagsim.AffFrame.lazy_modulo",
+   "kind": "method",
+   "signature": "(self, i: int)",
+   "params": [
+    "i"
+   ],
+   "doc": "performs modulo on column i if data in that column exceeds range that can safely be handled by self.datatype"
+  },
+  {
+   "id": "lagsim.AffFrame.m",
+   "kind": "method",
+   "signature": "(self, i: int, rng=None) -> numpy.ndarray",
+   "params": [
+    "i",
+    "rng=None"
+   ],
+   "doc": "performs measurement of ith qupit in Z basis"
+  },
+  {
+   "id": "lagsim.AffFrame.s",
+   "kind": "method",
+   "signature": "(self, i: int)",
+   "params": [
+    "i"
+   ],
+   "doc": "Parameters ---------- i : int qupit Index"
+  },
+  {
+   "id": "lagsim.AffFrame.s_a",
+   "kind": "method",
+   "signature": "(self, a: int, i: int)",
+   "params": [
+    "a",
+    "i"
+   ],
+   "doc": "Parameters --------- i : int qupit index a : int gate parameter Returns --------- None"
+  },
+  {
+   "id": "lagsim.AffFrame.x",
+   "kind": "method",
+   "signature": "(self, i: int)",
+   "params": [
+    "i"
+   ],
+   "doc": "Parameters ---------- i : int qupit Index"
+  },
+  {
+   "id": "lagsim.AffFrame.x_a",
+   "kind": "method",
+   "signature": "(self, a: int | numpy.ndarray, i: int) -> None",
+   "params": [
+    "a",
+    "i"
+   ],
+   "doc": "Parameters ---------- i : int qupit Index"
+  },
+  {
+   "id": "lagsim.AffFrame.z",
+   "kind": "method",
+   "signature": "(self, i: int)",
+   "params": [
+    "i"
+   ],
+   "doc": "Parameters ---------- i : int qupit Index"
+  },
+  {
+   "id": "lagsim.AffFrame.z_a",
+   "kind": "method",
+   "signature": "(self, a: int, i: int)",
+   "params": [
+    "a",
+    "i"
+   ],
+   "doc": ""
+  },
+  {
+   "id": "lagsim.Circuit",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "stores a  stabiliser circuit (cliffort + measurements) for odd-prime qupits"
+  },
+  {
+   "id": "lagsim.Circuit.__init__",
+   "kind": "operator",
+   "signature": "(self, dim: int, p: int)",
+   "params": [
+    "dim",
+    "p"
+   ],
+   "doc": "Parameters ---------- dim : int number of qupits p : int qupit dimension (must be odd prime)"
+  },
+  {
+   "id": "lagsim.Circuit.__len__",
+   "kind": "operator",
+   "signature": "(self) -> int",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "lagsim.Circuit.__repr__",
+   "kind": "operator",
+   "signature": "(self) -> str",
+   "params": [],
+   "doc": "Return repr(self)."
+  },
+  {
+   "id": "lagsim.Circuit.__str__",
+   "kind": "operator",
+   "signature": "(self) -> str",
+   "params": [],
+   "doc": "Return str(self)."
+  },
+  {
+   "id": "lagsim.Circuit.addGate",
+   "kind": "method",
+   "signature": "(self, type: lagsim.circuit.GateType, i: int, j: int = None, a: int | None = None)",
+   "params": [
+    "type",
+    "i",
+    "j=None",
+    "a=None"
+   ],
+   "doc": ""
+  },
+  {
+   "id": "lagsim.Circuit.applyGate",
+   "kind": "method",
+   "signature": "(self, sim, gate, results, rng=None)",
+   "params": [
+    "sim",
+    "gate",
+    "results",
+    "rng=None"
+   ],
+   "doc": ""
+  },
+  {
+   "id": "lagsim.Circuit.c",
+   "kind": "method",
+   "signature": "(self, i: int, j: int)",
+   "params": [
+    "i",
+    "j"
+   ],
+   "doc": ""
+  },
+  {
+   "id": "lagsim.Circuit.c_a",
+   "kind": "method",
+   "signature": "(self, i: int, j: int, a: int)",
+   "params": [
+    "i",
+    "j",
+    "a"
+   ],
+   "doc": ""
+  },
+  {
+   "id": "lagsim.Circuit.h",
+   "kind": "method",
+   "signature": "(self, i: int)",
+   "params": [
+    "i"
+   ],
+   "doc": ""
+  },
+  {
+   "id": "lagsim.Circuit.m",
+   "kind": "method",
+   "signature": "(self, i: int)",
+   "params": [
+    "i"
+   ],
+   "doc": "measures qupit i and puts result in classical register j if j is None, set j=i"
+  },
+  {
+   "id": "lagsim.Circuit.random",
+   "kind": "method",
+   "signature": "(n: int, g: int, m: int, p: int, terminal_measurement: bool = True, with_params: bool = False, rng=None) -> Self",
+   "params": [
+    "n",
+    "g",
+    "m",
+    "p",
+    "terminal_measurement=True",
+    "with_params=False",
+    "rng=None"
+   ],
+   "doc": "Generates random circuit currently does not support classical control for each measurement, there is a classical variable which is just used to store the measurement result"
+  },
+  {
+   "id": "lagsim.Circuit.removeParams",
+   "kind": "method",
+   "signature": "(self)",
+   "params": [],
+   "doc": "replaces gates with parameters with multiple non-paramterised gates repleaces gate G(i, j, a) with G(i, j) (a times)"
+  },
+  {
+   "id": "lagsim.Circuit.runAff",
+   "kind": "method",
+   "signature": "(self, shots: int, rng=None) -> numpy.ndarray",
+   "params": [
+    "shots",
+    "rng=None"
+   ],
+   "doc": ""
+  },
+  {
+   "id": "lagsim.Circuit.runN",
+   "kind": "method",
+   "signature": "(self, n: int, rng=None) -> numpy.ndarray",
+   "params": [
+    "n",
+    "rng=None"
+   ],
+   "doc": "runs the circuit n times"
+  },
+  {
+   "id": "lagsim.Circuit.runPauli",
+   "kind": "method",
+   "signature": "(self, shots: int, reference_results: numpy.ndarray, rng=None) -> numpy.ndarray",
+   "params": [
+    "shots",
+    "reference_results",
+    "rng=None"
+   ],
+   "doc": ""
+  },
+  {
+   "id": "lagsim.Circuit.runTableau",
+   "kind": "method",
+   "signature": "(self, rng=None) -> numpy.ndarray",
+   "params": [
+    "rng=None"
+   ],
+   "doc": ""
+  },
+  {
+   "id": "lagsim.Circuit.s",
+   "kind": "method",
+   "signature": "(self, i: int)",
+   "params": [
+    "i"
+   ],
+   "doc": ""
+  },
+  {
+   "id": "lagsim.Circuit.s_a",
+   "kind": "method",
+   "signature": "(self, i: int, a: int)",
+   "params": [
+    "i",
+    "a"
+   ],
+   "doc": ""
+  },
+  {
+   "id": "lagsim.Circuit.toCirq",
+   "kind": "method",
+   "signature": "(self)",
+   "params": [],
+   "doc": "exports circuit to Cirq circuit onject"
+  },
+  {
+   "id": "lagsim.Circuit.toSdim",
+   "kind": "method",
+   "signature": "(self)",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "lagsim.Circuit.x",
+   "kind": "method",
+   "signature": "(self, i: int)",
+   "params": [
+    "i"
+   ],
+   "doc": ""
+  },
+  {
+   "id": "lagsim.Circuit.x_a",
+   "kind": "method",
+   "signature": "(self, i: int, a: int)",
+   "params": [
+    "i",
+    "a"
+   ],
+   "doc": ""
+  },
+  {
+   "id": "lagsim.Circuit.z",
+   "kind": "method",
+   "signature": "(self, i: int)",
+   "params": [
+    "i"
+   ],
+   "doc": ""
+  },
+  {
+   "id": "lagsim.Circuit.z_a",
+   "kind": "method",
+   "signature": "(self, i: int, a: int)",
+   "params": [
+    "i",
+    "a"
+   ],
+   "doc": ""
+  },
+  {
+   "id": "lagsim.Gate",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "lagsim.Gate.__init__",
+   "kind": "operator",
+   "signature": "(self, gtype: lagsim.circuit.GateType, i: int, j: int | None = None, a: int | None = None)",
+   "params": [
+    "gtype",
+    "i",
+    "j=None",
+    "a=None"
+   ],
+   "doc": "Initialize self."
+  },
+  {
+   "id": "lagsim.Gate.__repr__",
+   "kind": "operator",
+   "signature": "(self) -> str",
+   "params": [],
+   "doc": "Return repr(self)."
+  },
+  {
+   "id": "lagsim.Gate.__str__",
+   "kind": "operator",
+   "signature": "(self) -> str",
+   "params": [],
+   "doc": "Return str(self)."
+  },
+  {
+   "id": "lagsim.GateType",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "Create a collection of name/value pairs."
+  },
+  {
+   "id": "lagsim.GateType.C",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "lagsim.GateType.CA",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "lagsim.GateType.H",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "lagsim.GateType.M",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "lagsim.GateType.S",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "lagsim.GateType.SA",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "lagsim.GateType.X",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "lagsim.GateType.XA",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "lagsim.GateType.Z",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "lagsim.GateType.ZA",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "lagsim.GateType.has_multi_index",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "lagsim.GateType.has_param",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "lagsim.GateType.quantum",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "lagsim.PauliFrame",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "lagsim.PauliFrame.__init__",
+   "kind": "operator",
+   "signature": "(self, p: int, n: int, shots: int, reference_results: List[int], rng=None) -> None",
+   "params": [
+    "p",
+    "n",
+    "shots",
+    "reference_results",
+    "rng=None"
+   ],
+   "doc": "Initialize self."
+  },
+  {
+   "id": "lagsim.PauliFrame.apply_gate",
+   "kind": "method",
+   "signature": "(self, gate: lagsim.circuit.Gate, rng=None) -> numpy.ndarray | None",
+   "params": [
+    "gate",
+    "rng=None"
+   ],
+   "doc": "Parameters ---------- gate : Gate gate to apply"
+  },
+  {
+   "id": "lagsim.PauliFrame.lazy_modulo",
+   "kind": "method",
+   "signature": "(self, i: int)",
+   "params": [
+    "i"
+   ],
+   "doc": "performs modulo on column i if data in that column exceeds range that can safely be handled by self.datatype"
+  },
+  {
+   "id": "lagsim.PauliFrame.measure",
+   "kind": "method",
+   "signature": "(self, i: int, rng=None) -> None",
+   "params": [
+    "i",
+    "rng=None"
+   ],
+   "doc": "performs measurement of ith qupit in Z basis"
+  },
+  {
+   "id": "lagsim.TableauSim",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "lagsim.TableauSim.__init__",
+   "kind": "operator",
+   "signature": "(self, dim: int, p: int) -> None",
+   "params": [
+    "dim",
+    "p"
+   ],
+   "doc": "generates tableau for |0>^dim state"
+  },
+  {
+   "id": "lagsim.TableauSim.__repr__",
+   "kind": "operator",
+   "signature": "(self) -> str",
+   "params": [],
+   "doc": "Return repr(self)."
+  },
+  {
+   "id": "lagsim.TableauSim.c",
+   "kind": "method",
+   "signature": "(self, i: int, j: int) -> None",
+   "params": [
+    "i",
+    "j"
+   ],
+   "doc": "cnot i, j"
+  },
+  {
+   "id": "lagsim.TableauSim.c_a",
+   "kind": "method",
+   "signature": "(self, a: int, i: int, j: int) -> None",
+   "params": [
+    "a",
+    "i",
+    "j"
+   ],
+   "doc": "performs the C_a operation from [Comfort2022]): sets colum z_i to z_i - a * z_j and        x_j to x_j + a * x_i"
+  },
+  {
+   "id": "lagsim.TableauSim.detMeasure",
+   "kind": "method",
+   "signature": "(self, i: int) -> int",
+   "params": [
+    "i"
+   ],
+   "doc": "Returns the result of a measurement of qupit i in computational basis, under the assumption that this is deteministically measurable"
+  },
+  {
+   "id": "lagsim.TableauSim.h",
+   "kind": "method",
+   "signature": "(self, i: int) -> None",
+   "params": [
+    "i"
+   ],
+   "doc": "adamard gate /  \"symplectic Fourier Transform\" sets column x_i to -z_i and z_i to x_i"
+  },
+  {
+   "id": "lagsim.TableauSim.lazy_modulo",
+   "kind": "method",
+   "signature": "(self, i: int)",
+   "params": [
+    "i"
+   ],
+   "doc": "performs modulo on columns i, i+dim if data in that column exceeds range that can safely be handled by self.datatype"
+  },
+  {
+   "id": "lagsim.TableauSim.measure",
+   "kind": "method",
+   "signature": "(self, i: int, rng=None) -> int",
+   "params": [
+    "i",
+    "rng=None"
+   ],
+   "doc": "Returns the result of a measurement of qupit i in computational basis if the measurement is stochastic, collapses the state"
+  },
+  {
+   "id": "lagsim.TableauSim.s",
+   "kind": "method",
+   "signature": "(self, i: int) -> None",
+   "params": [
+    "i"
+   ],
+   "doc": "performs the S_1 operation from [Comfort2022]: sets colum z_i to z_i + x_i"
+  },
+  {
+   "id": "lagsim.TableauSim.s_a",
+   "kind": "method",
+   "signature": "(self, a: int, i: int) -> None",
+   "params": [
+    "a",
+    "i"
+   ],
+   "doc": "performs the S_a operation from [Comfort2022]: sets colum z_i to z_i + a * x_i"
+  },
+  {
+   "id": "lagsim.TableauSim.x",
+   "kind": "method",
+   "signature": "(self, i: int) -> None",
+   "params": [
+    "i"
+   ],
+   "doc": "performs Pauli X gate on ith qupit"
+  },
+  {
+   "id": "lagsim.TableauSim.x_a",
+   "kind": "method",
+   "signature": "(self, a: int, i: int) -> None",
+   "params": [
+    "a",
+    "i"
+   ],
+   "doc": "performs Pauli X^a gate on ith qupit phases -> phases -  a * z_i"
+  },
+  {
+   "id": "lagsim.TableauSim.z",
+   "kind": "method",
+   "signature": "(self, i: int) -> None",
+   "params": [
+    "i"
+   ],
+   "doc": "perfroms Pauli Z gate on ith qupit"
+  },
+  {
+   "id": "lagsim.TableauSim.z_a",
+   "kind": "method",
+   "signature": "(self, a, i: int) -> None",
+   "params": [
+    "a",
+    "i"
+   ],
+   "doc": "performs Pauli Z^^a gate on ith qupit phases -> phases - a * x_i"
+  },
+  {
+   "id": "lagsim.utils.assureOddPrime",
+   "kind": "function",
+   "signature": "(p: Any) -> None",
+   "params": [
+    "p"
+   ],
+   "doc": "assures that p is an integer and an odd prime"
+  },
+  {
+   "id": "lagsim.utils.assureValidIndex",
+   "kind": "function",
+   "signature": "(i: Any, dim: int | None = None) -> None",
+   "params": [
+    "i",
+    "dim=None"
+   ],
+   "doc": "assures that i is a valid index (for dimension dim, if provided)"
+  },
+  {
+   "id": "lagsim.utils.isDim",
+   "kind": "function",
+   "signature": "(d: Any) -> None",
+   "params": [
+    "d"
+   ],
+   "doc": "assures that d is a valid dimension raises: ValueError if d is not a positive integer"
+  },
+  {
+   "id": "lagsim.utils.isInteger",
+   "kind": "function",
+   "signature": "(n: Any) -> bool",
+   "params": [
+    "n"
+   ],
+   "doc": ""
+  }
+ ]
+}

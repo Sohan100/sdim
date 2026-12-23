@@ -1,0 +1,3910 @@
+{
+ "tool": "clifft",
+ "version": "0.15.0",
+ "python": "3.13.18",
+ "skipped_modules": [
+  "clifft.sinter: ImportError: Install 'clifft[sinter]' to use clifft.sinter"
+ ],
+ "items": [
+  {
+   "id": "clifft.ActiveWidthSchedulePass",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "Searches legal HIR reorderings to reduce peak active width, then estimated dense work at width >= min_equal_width."
+  },
+  {
+   "id": "clifft.ActiveWidthSchedulePass.__init__",
+   "kind": "operator",
+   "signature": "__init__(self, noise_transparent: bool = True, beam_width: int = 8, search_budget: float | None = 16.0, sink_neutral_rotations: bool = True, min_equal_width: int = 13) -> None",
+   "params": [],
+   "doc": "__init__(self, noise_transparent: bool = True, beam_width: int = 8, search_budget: float | None = 16.0, sink_neutral_rotations: bool = True, min_equal_width: int = 13) -> None"
+  },
+  {
+   "id": "clifft.ActiveWidthSchedulePass.__repr__",
+   "kind": "operator",
+   "signature": "__repr__(self) -> str",
+   "params": [],
+   "doc": "__repr__(self) -> str"
+  },
+  {
+   "id": "clifft.ActiveWidthSchedulePass.applied",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "(self) -> bool"
+  },
+  {
+   "id": "clifft.ActiveWidthSchedulePass.classification_probes",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "(self) -> int"
+  },
+  {
+   "id": "clifft.ActiveWidthSchedulePass.incumbent_dense_work",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "(self) -> float"
+  },
+  {
+   "id": "clifft.ActiveWidthSchedulePass.incumbent_peak",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "(self) -> int"
+  },
+  {
+   "id": "clifft.ActiveWidthSchedulePass.result_dense_work",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "(self) -> float"
+  },
+  {
+   "id": "clifft.ActiveWidthSchedulePass.result_peak",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "(self) -> int"
+  },
+  {
+   "id": "clifft.ActiveWidthSchedulePass.swept_ops",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "(self) -> int"
+  },
+  {
+   "id": "clifft.AstNode",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "A single circuit operation"
+  },
+  {
+   "id": "clifft.AstNode.__init__",
+   "kind": "operator",
+   "signature": "(self, /, *args, **kwargs)",
+   "params": [
+    "*args",
+    "**kwargs"
+   ],
+   "doc": "Initialize self."
+  },
+  {
+   "id": "clifft.AstNode.__repr__",
+   "kind": "operator",
+   "signature": "__repr__(self) -> str",
+   "params": [],
+   "doc": "__repr__(self) -> str"
+  },
+  {
+   "id": "clifft.AstNode.arg",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "(self) -> float"
+  },
+  {
+   "id": "clifft.AstNode.args",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "(self) -> list[float]"
+  },
+  {
+   "id": "clifft.AstNode.gate",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "(self) -> clifft._clifft_core.GateType"
+  },
+  {
+   "id": "clifft.AstNode.source_line",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "(self) -> int"
+  },
+  {
+   "id": "clifft.AstNode.tag",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "(self) -> str"
+  },
+  {
+   "id": "clifft.AstNode.targets",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "(self) -> list[clifft._clifft_core.Target]"
+  },
+  {
+   "id": "clifft.BasisBitstrings",
+   "kind": "constant",
+   "signature": "UnionType",
+   "params": [],
+   "doc": "Constant str | collections.abc.Sequence[str] | NDArray[numpy.bool] | NDArray[numpy.uint8]"
+  },
+  {
+   "id": "clifft.BatchTuningReport",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "Calibration outcome and reusable batch size. sufficient_measurements says whether the automatic choice and an alternative were compared; stop_reason records why calibration ended, including budget exh"
+  },
+  {
+   "id": "clifft.BatchTuningReport.__init__",
+   "kind": "operator",
+   "signature": "(self, /, *args, **kwargs)",
+   "params": [
+    "*args",
+    "**kwargs"
+   ],
+   "doc": "Initialize self."
+  },
+  {
+   "id": "clifft.BatchTuningReport.__repr__",
+   "kind": "operator",
+   "signature": "__repr__(self) -> str",
+   "params": [],
+   "doc": "__repr__(self) -> str"
+  },
+  {
+   "id": "clifft.BatchTuningReport.baseline_batch_size",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "(self) -> int"
+  },
+  {
+   "id": "clifft.BatchTuningReport.batch_size",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "(self) -> int"
+  },
+  {
+   "id": "clifft.BatchTuningReport.elapsed_seconds",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "(self) -> float"
+  },
+  {
+   "id": "clifft.BatchTuningReport.group_by_noise",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "(self) -> bool"
+  },
+  {
+   "id": "clifft.BatchTuningReport.intra_shot_workers",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "(self) -> int"
+  },
+  {
+   "id": "clifft.BatchTuningReport.noise_preparation",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Noise preparation of the selected configuration, or None."
+  },
+  {
+   "id": "clifft.BatchTuningReport.sharing",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "(self) -> bool"
+  },
+  {
+   "id": "clifft.BatchTuningReport.shot_workers",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "(self) -> int"
+  },
+  {
+   "id": "clifft.BatchTuningReport.stop_reason",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "(self) -> str"
+  },
+  {
+   "id": "clifft.BatchTuningReport.sufficient_measurements",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "(self) -> bool"
+  },
+  {
+   "id": "clifft.BatchTuningReport.trial_shots",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "(self) -> int"
+  },
+  {
+   "id": "clifft.BatchTuningReport.trials",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "(self) -> list[clifft._clifft_core.BatchTuningTrial]"
+  },
+  {
+   "id": "clifft.BatchTuningTrial",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "Timing for one batch-size candidate."
+  },
+  {
+   "id": "clifft.BatchTuningTrial.__init__",
+   "kind": "operator",
+   "signature": "(self, /, *args, **kwargs)",
+   "params": [
+    "*args",
+    "**kwargs"
+   ],
+   "doc": "Initialize self."
+  },
+  {
+   "id": "clifft.BatchTuningTrial.__repr__",
+   "kind": "operator",
+   "signature": "__repr__(self) -> str",
+   "params": [],
+   "doc": "__repr__(self) -> str"
+  },
+  {
+   "id": "clifft.BatchTuningTrial.batch_size",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "(self) -> int"
+  },
+  {
+   "id": "clifft.BatchTuningTrial.elapsed_seconds",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "(self) -> float"
+  },
+  {
+   "id": "clifft.BatchTuningTrial.group_by_noise",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "(self) -> bool"
+  },
+  {
+   "id": "clifft.BatchTuningTrial.noise_preparation",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Noise preparation of a packed or shared candidate, or None."
+  },
+  {
+   "id": "clifft.BatchTuningTrial.setup_seconds",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "(self) -> float"
+  },
+  {
+   "id": "clifft.BatchTuningTrial.sharing",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "(self) -> bool"
+  },
+  {
+   "id": "clifft.BatchTuningTrial.shot_workers",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "(self) -> int"
+  },
+  {
+   "id": "clifft.BatchTuningTrial.shots",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "(self) -> int"
+  },
+  {
+   "id": "clifft.BatchTuningTrial.shots_per_second",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Attempted-shot throughput of the fastest timed probe, or zero without timing data."
+  },
+  {
+   "id": "clifft.BatchTuningTrial.used_warmup",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Whether throughput comes from the first probe only."
+  },
+  {
+   "id": "clifft.BatchTuningTrial.warmup_seconds",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "(self) -> float"
+  },
+  {
+   "id": "clifft.BatchTuningTrial.warmup_shots",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "(self) -> int"
+  },
+  {
+   "id": "clifft.Circuit",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "A parsed quantum circuit"
+  },
+  {
+   "id": "clifft.Circuit.__init__",
+   "kind": "operator",
+   "signature": "(self, /, *args, **kwargs)",
+   "params": [
+    "*args",
+    "**kwargs"
+   ],
+   "doc": "Initialize self."
+  },
+  {
+   "id": "clifft.Circuit.__len__",
+   "kind": "operator",
+   "signature": "__len__(self) -> int",
+   "params": [],
+   "doc": "__len__(self) -> int"
+  },
+  {
+   "id": "clifft.Circuit.__repr__",
+   "kind": "operator",
+   "signature": "__repr__(self) -> str",
+   "params": [],
+   "doc": "__repr__(self) -> str"
+  },
+  {
+   "id": "clifft.Circuit.nodes",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "(self) -> list[clifft._clifft_core.AstNode]"
+  },
+  {
+   "id": "clifft.Circuit.num_measurements",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "(self) -> int"
+  },
+  {
+   "id": "clifft.Circuit.num_qubits",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "(self) -> int"
+  },
+  {
+   "id": "clifft.DropNonUnitaryPass",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "Drops non-evolution HIR ops so the remaining program is a unitary skeleton."
+  },
+  {
+   "id": "clifft.DropNonUnitaryPass.__init__",
+   "kind": "operator",
+   "signature": "__init__(self) -> None",
+   "params": [],
+   "doc": "__init__(self) -> None"
+  },
+  {
+   "id": "clifft.GateType",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "Quantum gate types"
+  },
+  {
+   "id": "clifft.GateType.CCX",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.CCZ",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.CH",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.CONTROL_TABLE",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.CORRELATED_ERROR",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.CR_PAULI",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.CSPP",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.CSPP_DAG",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.CX",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.CXSWAP",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.CY",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.CZ",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.CZSWAP",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.C_NXYZ",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.C_NZYX",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.C_XNYZ",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.C_XYNZ",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.C_XYZ",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.C_ZNYX",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.C_ZYNX",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.C_ZYX",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.DEPOLARIZE1",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.DEPOLARIZE2",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.DEPOLARIZE3",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.DETECTOR",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.ELSE_CORRELATED_ERROR",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.EXP_VAL",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.H",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.HERALD_LEAKAGE_EVENT",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.HERALD_LOSS_EVENT",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.H_NXY",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.H_NXZ",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.H_NYZ",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.H_XY",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.H_YZ",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.I",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.II",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.II_ERROR",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.ISWAP",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.ISWAP_DAG",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.I_ERROR",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.LEAKAGE",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.LEAKAGE_INTERACTION",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.LEVEL_TRANSITION",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.LOSS",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.LOSS_INTERACTION",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.M",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.MCONTROL",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.MPAD",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.MPARITY",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.MPP",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.MR",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.MRX",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.MRY",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.MX",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.MXX",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.MY",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.MYY",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.MZZ",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.OBSERVABLE_INCLUDE",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.PAULI_CHANNEL_1",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.PAULI_CHANNEL_2",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.PAULI_CHANNEL_3",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.R",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.READOUT_NOISE",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.RX",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.RY",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.R_PAULI",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.R_X",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.R_XX",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.R_Y",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.R_YY",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.R_Z",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.R_ZZ",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.S",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.SPP",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.SPP_DAG",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.SQRT_X",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.SQRT_XX",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.SQRT_XX_DAG",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.SQRT_X_DAG",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.SQRT_Y",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.SQRT_YY",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.SQRT_YY_DAG",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.SQRT_Y_DAG",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.SQRT_ZZ",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.SQRT_ZZ_DAG",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.SWAP",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.SWAPCX",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.S_DAG",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.T",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.TICK",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.TPP",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.TPP_DAG",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.T_DAG",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.U3",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.UNKNOWN",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.X",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.XCX",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.XCY",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.XCZ",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.X_ERROR",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.Y",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.YCX",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.YCY",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.YCZ",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.Y_ERROR",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.Z",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.Z_ERROR",
+   "kind": "attribute",
+   "signature": "GateType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.GateType.__repr__",
+   "kind": "operator",
+   "signature": "(self)",
+   "params": [],
+   "doc": "Return str(self)."
+  },
+  {
+   "id": "clifft.GateType.__str__",
+   "kind": "operator",
+   "signature": "(self)",
+   "params": [],
+   "doc": "Return str(self)."
+  },
+  {
+   "id": "clifft.HeisenbergOp",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "A single abstract operation in the Heisenberg IR"
+  },
+  {
+   "id": "clifft.HeisenbergOp.__init__",
+   "kind": "operator",
+   "signature": "(self, /, *args, **kwargs)",
+   "params": [
+    "*args",
+    "**kwargs"
+   ],
+   "doc": "Initialize self."
+  },
+  {
+   "id": "clifft.HeisenbergOp.__repr__",
+   "kind": "operator",
+   "signature": "__repr__(self) -> str",
+   "params": [],
+   "doc": "__repr__(self) -> str"
+  },
+  {
+   "id": "clifft.HeisenbergOp.__str__",
+   "kind": "operator",
+   "signature": "__str__(self) -> str",
+   "params": [],
+   "doc": "__str__(self) -> str"
+  },
+  {
+   "id": "clifft.HeisenbergOp.as_dict",
+   "kind": "method",
+   "signature": "as_dict(self) -> dict",
+   "params": [],
+   "doc": "as_dict(self) -> dict"
+  },
+  {
+   "id": "clifft.HeisenbergOp.is_dagger",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "(self) -> bool"
+  },
+  {
+   "id": "clifft.HeisenbergOp.is_hidden",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "(self) -> bool"
+  },
+  {
+   "id": "clifft.HeisenbergOp.op_type",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "(self) -> clifft._clifft_core.OpType"
+  },
+  {
+   "id": "clifft.HeisenbergOp.pauli_string",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "(self) -> str"
+  },
+  {
+   "id": "clifft.HeisenbergOp.sign",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "(self) -> bool"
+  },
+  {
+   "id": "clifft.HirModule",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "Heisenberg Intermediate Representation"
+  },
+  {
+   "id": "clifft.HirModule.__getitem__",
+   "kind": "operator",
+   "signature": "__getitem__(self, arg: int, /) -> clifft._clifft_core.HeisenbergOp",
+   "params": [],
+   "doc": "__getitem__(self, arg: int, /) -> clifft._clifft_core.HeisenbergOp"
+  },
+  {
+   "id": "clifft.HirModule.__init__",
+   "kind": "operator",
+   "signature": "(self, /, *args, **kwargs)",
+   "params": [
+    "*args",
+    "**kwargs"
+   ],
+   "doc": "Initialize self."
+  },
+  {
+   "id": "clifft.HirModule.__iter__",
+   "kind": "operator",
+   "signature": "__iter__(self) -> object",
+   "params": [],
+   "doc": "__iter__(self) -> object"
+  },
+  {
+   "id": "clifft.HirModule.__len__",
+   "kind": "operator",
+   "signature": "__len__(self) -> int",
+   "params": [],
+   "doc": "__len__(self) -> int"
+  },
+  {
+   "id": "clifft.HirModule.__repr__",
+   "kind": "operator",
+   "signature": "__repr__(self) -> str",
+   "params": [],
+   "doc": "__repr__(self) -> str"
+  },
+  {
+   "id": "clifft.HirModule.__str__",
+   "kind": "operator",
+   "signature": "__str__(self) -> str",
+   "params": [],
+   "doc": "__str__(self) -> str"
+  },
+  {
+   "id": "clifft.HirModule.as_dict",
+   "kind": "method",
+   "signature": "as_dict(self) -> dict",
+   "params": [],
+   "doc": "as_dict(self) -> dict"
+  },
+  {
+   "id": "clifft.HirModule.expected_detectors",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Optional noiseless reference parities for detectors."
+  },
+  {
+   "id": "clifft.HirModule.expected_observables",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Optional noiseless reference parities for observables."
+  },
+  {
+   "id": "clifft.HirModule.num_detectors",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "(self) -> int"
+  },
+  {
+   "id": "clifft.HirModule.num_exp_vals",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "(self) -> int"
+  },
+  {
+   "id": "clifft.HirModule.num_measurements",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "(self) -> int"
+  },
+  {
+   "id": "clifft.HirModule.num_observables",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "(self) -> int"
+  },
+  {
+   "id": "clifft.HirModule.num_ops",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "(self) -> int"
+  },
+  {
+   "id": "clifft.HirModule.num_qubits",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "(self) -> int"
+  },
+  {
+   "id": "clifft.HirModule.num_t_gates",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "(self) -> int"
+  },
+  {
+   "id": "clifft.HirModule.postselection_mask",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Optional list of uint8 flags, one per detector, marking postselected detectors."
+  },
+  {
+   "id": "clifft.HirModule.source_map",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Source line mapping parallel to ops (list of list of uint32)."
+  },
+  {
+   "id": "clifft.HirPass",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "Abstract base class for HIR optimization passes."
+  },
+  {
+   "id": "clifft.HirPass.__init__",
+   "kind": "operator",
+   "signature": "(self, /, *args, **kwargs)",
+   "params": [
+    "*args",
+    "**kwargs"
+   ],
+   "doc": "Initialize self."
+  },
+  {
+   "id": "clifft.HirPassManager",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "Runs a sequence of optimization passes over an HirModule."
+  },
+  {
+   "id": "clifft.HirPassManager.__init__",
+   "kind": "operator",
+   "signature": "__init__(self) -> None",
+   "params": [],
+   "doc": "__init__(self) -> None"
+  },
+  {
+   "id": "clifft.HirPassManager.add",
+   "kind": "method",
+   "signature": "add(self, hir_pass: clifft._clifft_core.HirPass) -> None",
+   "params": [],
+   "doc": "add(self, hir_pass: clifft._clifft_core.HirPass) -> None"
+  },
+  {
+   "id": "clifft.HirPassManager.run",
+   "kind": "method",
+   "signature": "run(self, hir: clifft._clifft_core.HirModule) -> None",
+   "params": [],
+   "doc": "run(self, hir: clifft._clifft_core.HirModule) -> None"
+  },
+  {
+   "id": "clifft.MeasurementRecords",
+   "kind": "constant",
+   "signature": "UnionType",
+   "params": [],
+   "doc": "Constant str | collections.abc.Sequence[str] | NDArray[numpy.bool] | NDArray[numpy.uint8]"
+  },
+  {
+   "id": "clifft.NoisePreparation",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "Classical noise preparation strategy for packed and shared batch execution."
+  },
+  {
+   "id": "clifft.NoisePreparation.DENSE",
+   "kind": "attribute",
+   "signature": "NoisePreparation",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.NoisePreparation.SITE_ROWS",
+   "kind": "attribute",
+   "signature": "NoisePreparation",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.NoisePreparation.SITE_SPARSE",
+   "kind": "attribute",
+   "signature": "NoisePreparation",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.NoisePreparation.SPARSE",
+   "kind": "attribute",
+   "signature": "NoisePreparation",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.NoisePreparation.__repr__",
+   "kind": "operator",
+   "signature": "(self)",
+   "params": [],
+   "doc": "Return str(self)."
+  },
+  {
+   "id": "clifft.NoisePreparation.__str__",
+   "kind": "operator",
+   "signature": "(self)",
+   "params": [],
+   "doc": "Return str(self)."
+  },
+  {
+   "id": "clifft.OpType",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "Heisenberg IR operation types"
+  },
+  {
+   "id": "clifft.OpType.CONDITIONAL_CLIFFORD",
+   "kind": "attribute",
+   "signature": "OpType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.OpType.CONDITIONAL_PAULI",
+   "kind": "attribute",
+   "signature": "OpType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.OpType.CONDITIONAL_ROTATION",
+   "kind": "attribute",
+   "signature": "OpType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.OpType.DETECTOR",
+   "kind": "attribute",
+   "signature": "OpType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.OpType.EXP_VAL",
+   "kind": "attribute",
+   "signature": "OpType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.OpType.INSTRUMENT",
+   "kind": "attribute",
+   "signature": "OpType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.OpType.MEASURE",
+   "kind": "attribute",
+   "signature": "OpType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.OpType.NOISE",
+   "kind": "attribute",
+   "signature": "OpType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.OpType.OBSERVABLE",
+   "kind": "attribute",
+   "signature": "OpType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.OpType.PHASE_ROTATION",
+   "kind": "attribute",
+   "signature": "OpType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.OpType.READOUT_NOISE",
+   "kind": "attribute",
+   "signature": "OpType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.OpType.RECORD_PARITY",
+   "kind": "attribute",
+   "signature": "OpType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.OpType.RECORD_TABLE",
+   "kind": "attribute",
+   "signature": "OpType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.OpType.T_GATE",
+   "kind": "attribute",
+   "signature": "OpType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.OpType.__repr__",
+   "kind": "operator",
+   "signature": "(self)",
+   "params": [],
+   "doc": "Return str(self)."
+  },
+  {
+   "id": "clifft.OpType.__str__",
+   "kind": "operator",
+   "signature": "(self)",
+   "params": [],
+   "doc": "Return str(self)."
+  },
+  {
+   "id": "clifft.ParseError",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "Common base class for all non-exit exceptions."
+  },
+  {
+   "id": "clifft.PeepholeFusionPass",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "Symplectic peephole optimization: cancels and fuses T/T-dag gates, canonicalizes rotations within 1e-12 half-turns, and removes terminal phases consumed by same-axis measurements."
+  },
+  {
+   "id": "clifft.PeepholeFusionPass.__init__",
+   "kind": "operator",
+   "signature": "__init__(self) -> None",
+   "params": [],
+   "doc": "__init__(self) -> None"
+  },
+  {
+   "id": "clifft.PeepholeFusionPass.__repr__",
+   "kind": "operator",
+   "signature": "__repr__(self) -> str",
+   "params": [],
+   "doc": "__repr__(self) -> str"
+  },
+  {
+   "id": "clifft.PeepholeFusionPass.cancellations",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "(self) -> int"
+  },
+  {
+   "id": "clifft.PeepholeFusionPass.fusions",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "(self) -> int"
+  },
+  {
+   "id": "clifft.PhasePolynomialPass",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "Reduce commuting T rotations using fixed constraints from the all-zero input, measurements, and feedback."
+  },
+  {
+   "id": "clifft.PhasePolynomialPass.__init__",
+   "kind": "operator",
+   "signature": "__init__(self, max_variables: int = 128, *, max_wide_work: int = 50000000, max_wide_terms: int = 200000) -> None",
+   "params": [],
+   "doc": "__init__(self, max_variables: int = 128, *, max_wide_work: int = 50000000, max_wide_terms: int = 200000) -> None"
+  },
+  {
+   "id": "clifft.PhasePolynomialPass.__repr__",
+   "kind": "operator",
+   "signature": "__repr__(self) -> str",
+   "params": [],
+   "doc": "__repr__(self) -> str"
+  },
+  {
+   "id": "clifft.PhasePolynomialPass.applied",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "(self) -> bool"
+  },
+  {
+   "id": "clifft.PhasePolynomialPass.blocks_reduced",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "(self) -> int"
+  },
+  {
+   "id": "clifft.PhasePolynomialPass.input_t_count",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "(self) -> int"
+  },
+  {
+   "id": "clifft.PhasePolynomialPass.output_t_count",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "(self) -> int"
+  },
+  {
+   "id": "clifft.PhasePolynomialPass.pauli_pullbacks",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "(self) -> int"
+  },
+  {
+   "id": "clifft.PhasePolynomialPass.wide_attempts",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "(self) -> int"
+  },
+  {
+   "id": "clifft.PhasePolynomialPass.wide_budget_exhausted",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "(self) -> bool"
+  },
+  {
+   "id": "clifft.PhasePolynomialPass.wide_rewrites",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "(self) -> int"
+  },
+  {
+   "id": "clifft.PhasePolynomialPass.wide_work",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "(self) -> int"
+  },
+  {
+   "id": "clifft.PlanView",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "Read-only metrics and inspection for one compiled executable."
+  },
+  {
+   "id": "clifft.PlanView.__init__",
+   "kind": "operator",
+   "signature": "(self, /, *args, **kwargs)",
+   "params": [
+    "*args",
+    "**kwargs"
+   ],
+   "doc": "Initialize self."
+  },
+  {
+   "id": "clifft.PlanView.__repr__",
+   "kind": "operator",
+   "signature": "__repr__(self) -> str",
+   "params": [],
+   "doc": "__repr__(self) -> str"
+  },
+  {
+   "id": "clifft.PlanView.fallback_reason",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Why sampling uses the original executable."
+  },
+  {
+   "id": "clifft.PlanView.inspect",
+   "kind": "method",
+   "signature": "inspect(self) -> str",
+   "params": [],
+   "doc": "inspect(self) -> str"
+  },
+  {
+   "id": "clifft.PlanView.inspect_action",
+   "kind": "method",
+   "signature": "inspect_action(self, action: int) -> str",
+   "params": [],
+   "doc": "inspect_action(self, action: int) -> str"
+  },
+  {
+   "id": "clifft.PlanView.num_actions",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Number of actions in this executable."
+  },
+  {
+   "id": "clifft.PlanView.peak_active_width",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Largest active width reached by this executable."
+  },
+  {
+   "id": "clifft.PlanView.reconstruction_selected",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Whether this view describes a reconstructed executable."
+  },
+  {
+   "id": "clifft.PlanView.uses_runtime_frame",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Whether this executable keeps a runtime Clifford frame."
+  },
+  {
+   "id": "clifft.Program",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "A reusable compiled program."
+  },
+  {
+   "id": "clifft.Program.__init__",
+   "kind": "operator",
+   "signature": "(self, /, *args, **kwargs)",
+   "params": [
+    "*args",
+    "**kwargs"
+   ],
+   "doc": "Initialize self."
+  },
+  {
+   "id": "clifft.Program.__repr__",
+   "kind": "operator",
+   "signature": "__repr__(self) -> str",
+   "params": [],
+   "doc": "__repr__(self) -> str"
+  },
+  {
+   "id": "clifft.Program.has_postselection",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "(self) -> bool"
+  },
+  {
+   "id": "clifft.Program.inspect",
+   "kind": "method",
+   "signature": "inspect(self) -> str",
+   "params": [],
+   "doc": "inspect(self) -> str"
+  },
+  {
+   "id": "clifft.Program.inspect_action",
+   "kind": "method",
+   "signature": "inspect_action(self, action: int) -> str",
+   "params": [],
+   "doc": "inspect_action(self, action: int) -> str"
+  },
+  {
+   "id": "clifft.Program.noise_site_probabilities",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Per-site total fault probabilities in the original executable: quantum noise sites followed by readout noise."
+  },
+  {
+   "id": "clifft.Program.num_actions",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Number of actions in the full-output sampling executable."
+  },
+  {
+   "id": "clifft.Program.num_detectors",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "(self) -> int"
+  },
+  {
+   "id": "clifft.Program.num_exp_vals",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "(self) -> int"
+  },
+  {
+   "id": "clifft.Program.num_hidden_measurements",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Number of hidden measurements in the original plan."
+  },
+  {
+   "id": "clifft.Program.num_measurements",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "(self) -> int"
+  },
+  {
+   "id": "clifft.Program.num_observables",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "(self) -> int"
+  },
+  {
+   "id": "clifft.Program.num_qubits",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "(self) -> int"
+  },
+  {
+   "id": "clifft.Program.original_plan",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Read-only view of the original executable used by exact queries and fixed-fault sampling."
+  },
+  {
+   "id": "clifft.Program.peak_active_width",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Largest active width reached by the full-output sampling executable."
+  },
+  {
+   "id": "clifft.Program.peak_rank",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Deprecated alias for peak_active_width."
+  },
+  {
+   "id": "clifft.Program.runtime_frame_fallback_reason",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Why the original plan keeps no runtime Clifford frame."
+  },
+  {
+   "id": "clifft.Program.sampling_plan",
+   "kind": "method",
+   "signature": "sampling_plan(self, *, keep_records: bool | typing.Literal['all', 'syndromes', 'measurements']) -> clifft.PlanView",
+   "params": [],
+   "doc": "sampling_plan(self, *, keep_records: bool | typing.Literal['all', 'syndromes', 'measurements']) -> clifft.PlanView"
+  },
+  {
+   "id": "clifft.Qasm2Import",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "A natively parsed unitary OpenQASM 2 circuit and its source phase correction"
+  },
+  {
+   "id": "clifft.Qasm2Import.__init__",
+   "kind": "operator",
+   "signature": "(self, /, *args, **kwargs)",
+   "params": [
+    "*args",
+    "**kwargs"
+   ],
+   "doc": "Initialize self."
+  },
+  {
+   "id": "clifft.Qasm2Import.__len__",
+   "kind": "operator",
+   "signature": "__len__(self) -> int",
+   "params": [],
+   "doc": "__len__(self) -> int"
+  },
+  {
+   "id": "clifft.Qasm2Import.__repr__",
+   "kind": "operator",
+   "signature": "__repr__(self) -> str",
+   "params": [],
+   "doc": "__repr__(self) -> str"
+  },
+  {
+   "id": "clifft.Qasm2Import.circuit",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "(self) -> clifft._clifft_core.Circuit"
+  },
+  {
+   "id": "clifft.Qasm2Import.global_phase_half_turns",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Source phase correction t representing exp(i * pi * t)."
+  },
+  {
+   "id": "clifft.Qasm2Import.num_qubits",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "(self) -> int"
+  },
+  {
+   "id": "clifft.RemoveNoisePass",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "Strips all stochastic noise and readout noise ops from the HIR."
+  },
+  {
+   "id": "clifft.RemoveNoisePass.__init__",
+   "kind": "operator",
+   "signature": "__init__(self) -> None",
+   "params": [],
+   "doc": "__init__(self) -> None"
+  },
+  {
+   "id": "clifft.RotationSimplificationPass",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "Simplify Pauli rotations using outcome-independent stabilizer constraints."
+  },
+  {
+   "id": "clifft.RotationSimplificationPass.__init__",
+   "kind": "operator",
+   "signature": "__init__(self, max_region_ops: int = 256, max_region_passes: int = 8) -> None",
+   "params": [],
+   "doc": "__init__(self, max_region_ops: int = 256, max_region_passes: int = 8) -> None"
+  },
+  {
+   "id": "clifft.RotationSimplificationPass.applied",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "(self) -> bool"
+  },
+  {
+   "id": "clifft.RotationSimplificationPass.regions_capped",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "(self) -> int"
+  },
+  {
+   "id": "clifft.RotationSimplificationPass.regions_examined",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "(self) -> int"
+  },
+  {
+   "id": "clifft.RotationSimplificationPass.regions_reduced",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "(self) -> int"
+  },
+  {
+   "id": "clifft.RotationSimplificationPass.rotations_removed",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "(self) -> int"
+  },
+  {
+   "id": "clifft.SampleResult",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "Structured result from Clifft sampling functions."
+  },
+  {
+   "id": "clifft.SampleResult.__init__",
+   "kind": "operator",
+   "signature": "(self, measurements: 'npt.NDArray[np.uint8]', detectors: 'npt.NDArray[np.uint8]', observables: 'npt.NDArray[np.uint8]', total_shots: 'int | None' = None, passed_shots: 'int | None' = None, logical_errors: 'int | None' = None, observable_ones: 'npt.NDArray[np.uint64] | None' = None, exp_vals: 'npt.NDArray[np.float64] | None' = None, batch_tuning: 'BatchTuningReport | None' = None, *, retained_shots: 'int | None' = None, bit_packed: 'bool' = False, execution: 'SamplingExecution | None' = None) -> 'None'",
+   "params": [
+    "measurements",
+    "detectors",
+    "observables",
+    "total_shots=None",
+    "passed_shots=None",
+    "logical_errors=None",
+    "observable_ones=None",
+    "exp_vals=None",
+    "batch_tuning=None",
+    "retained_shots=None",
+    "bit_packed=False",
+    "execution=None"
+   ],
+   "doc": "Initialize self."
+  },
+  {
+   "id": "clifft.SampleResult.__iter__",
+   "kind": "operator",
+   "signature": "(self) -> 'Iterator[npt.NDArray[np.uint8]]'",
+   "params": [],
+   "doc": "Yield (measurements, detectors, observables) for tuple unpacking."
+  },
+  {
+   "id": "clifft.SampleResult.__repr__",
+   "kind": "operator",
+   "signature": "(self) -> 'str'",
+   "params": [],
+   "doc": "Return repr(self)."
+  },
+  {
+   "id": "clifft.SampleResult.batch_tuning",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.SampleResult.bit_packed",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.SampleResult.detectors",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.SampleResult.discards",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.SampleResult.execution",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.SampleResult.exp_vals",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.SampleResult.logical_errors",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.SampleResult.measurements",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.SampleResult.observable_ones",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.SampleResult.observables",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.SampleResult.passed_shots",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.SampleResult.retained_shots",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.SampleResult.total_shots",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.SamplingExecution",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "Read-only summary of the effective CPU execution settings for one sampling call."
+  },
+  {
+   "id": "clifft.SamplingExecution.__eq__",
+   "kind": "operator",
+   "signature": "__eq__(self, arg: clifft._clifft_core.SamplingExecution, /) -> bool",
+   "params": [],
+   "doc": "__eq__(self, arg: clifft._clifft_core.SamplingExecution, /) -> bool"
+  },
+  {
+   "id": "clifft.SamplingExecution.__init__",
+   "kind": "operator",
+   "signature": "(self, /, *args, **kwargs)",
+   "params": [
+    "*args",
+    "**kwargs"
+   ],
+   "doc": "Initialize self."
+  },
+  {
+   "id": "clifft.SamplingExecution.__repr__",
+   "kind": "operator",
+   "signature": "__repr__(self) -> str",
+   "params": [],
+   "doc": "__repr__(self) -> str"
+  },
+  {
+   "id": "clifft.SamplingExecution.batch_size",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Effective lane capacity per batch, or 1 for scalar execution."
+  },
+  {
+   "id": "clifft.SamplingExecution.bit_packed",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Whether retained uint8 rows use little-endian b8 packing."
+  },
+  {
+   "id": "clifft.SamplingExecution.executor",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Effective CPU executor mode: 'scalar', 'packed', or 'shared'."
+  },
+  {
+   "id": "clifft.SamplingExecution.group_by_noise",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Whether shared execution partitioned surviving shots upfront by noise sign effects."
+  },
+  {
+   "id": "clifft.SamplingExecution.intra_shot_workers",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Active intra-shot worker count per shot."
+  },
+  {
+   "id": "clifft.SamplingExecution.keep_records",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Resolved output record selection: False, 'all', 'syndromes', or 'measurements'."
+  },
+  {
+   "id": "clifft.SamplingExecution.max_worker_state_bytes",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Per-worker shared quantum state budget in bytes when executor is 'shared', otherwise None."
+  },
+  {
+   "id": "clifft.SamplingExecution.noise_preparation",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Classical noise preparation mode for packed or shared batches, or None for scalar execution."
+  },
+  {
+   "id": "clifft.SamplingExecution.sharing",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Whether the shared execution path ran, including width-zero plans that use packed classical batches."
+  },
+  {
+   "id": "clifft.SamplingExecution.shot_workers",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Active cross-shot worker count, or 0 when shots is zero."
+  },
+  {
+   "id": "clifft.StatevectorSqueezePass",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "Bidirectional bubble sort: moves measurements leftward and non-Clifford gates rightward to minimize peak active width."
+  },
+  {
+   "id": "clifft.StatevectorSqueezePass.__init__",
+   "kind": "operator",
+   "signature": "__init__(self) -> None",
+   "params": [],
+   "doc": "__init__(self) -> None"
+  },
+  {
+   "id": "clifft.Target",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "Encoded quantum target"
+  },
+  {
+   "id": "clifft.Target.__init__",
+   "kind": "operator",
+   "signature": "(self, /, *args, **kwargs)",
+   "params": [
+    "*args",
+    "**kwargs"
+   ],
+   "doc": "Initialize self."
+  },
+  {
+   "id": "clifft.Target.__repr__",
+   "kind": "operator",
+   "signature": "__repr__(self) -> str",
+   "params": [],
+   "doc": "__repr__(self) -> str"
+  },
+  {
+   "id": "clifft.Target.has_pauli",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "(self) -> bool"
+  },
+  {
+   "id": "clifft.Target.is_inverted",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "(self) -> bool"
+  },
+  {
+   "id": "clifft.Target.is_rec",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "(self) -> bool"
+  },
+  {
+   "id": "clifft.Target.pauli",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "(self) -> int"
+  },
+  {
+   "id": "clifft.Target.pauli_char",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "(self) -> str"
+  },
+  {
+   "id": "clifft.Target.value",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "(self) -> int"
+  },
+  {
+   "id": "clifft.active_width_trace",
+   "kind": "function",
+   "signature": "(*args, **kwargs)",
+   "params": [
+    "*args",
+    "**kwargs"
+   ],
+   "doc": "active_width_trace(hir: clifft._clifft_core.HirModule) -> dict"
+  },
+  {
+   "id": "clifft.basis_probabilities",
+   "kind": "function",
+   "signature": "(program: 'Program', bitstrings: 'BasisBitstrings', *, bit_order: 'str' = 'big', return_log: 'bool' = False) -> 'npt.NDArray[np.float64]'",
+   "params": [
+    "program",
+    "bitstrings",
+    "bit_order='big'",
+    "return_log=False"
+   ],
+   "doc": "Exact Born probabilities of computational-basis bitstrings."
+  },
+  {
+   "id": "clifft.compile",
+   "kind": "function",
+   "signature": "(stim_text: 'str', postselection_mask: 'list[int] | None' = None, expected_detectors: 'list[int] | None' = None, expected_observables: 'list[int] | None' = None, normalize_syndromes: 'bool' = False, hir_passes: 'HirPassManager | None | _DefaultPasses' = <clifft._DefaultPasses object at 0x7f45175d5fd0>, input_format: \"Literal['stim', 'qasm2']\" = 'stim', *, reconstruction: \"bool | Literal['auto']\" = 'auto', runtime_frame: \"bool | Literal['auto']\" = False) -> 'Program'",
+   "params": [
+    "stim_text",
+    "postselection_mask=None",
+    "expected_detectors=None",
+    "expected_observables=None",
+    "normalize_syndromes=False",
+    "hir_passes=<clifft._DefaultPasses object at 0x7f45175d5fd0>",
+    "input_format='stim'",
+    "reconstruction='auto'",
+    "runtime_frame=False"
+   ],
+   "doc": "Compile a quantum circuit string to an executable sampling program."
+  },
+  {
+   "id": "clifft.compute_reference_syndrome",
+   "kind": "function",
+   "signature": "(*args, **kwargs)",
+   "params": [
+    "*args",
+    "**kwargs"
+   ],
+   "doc": "compute_reference_syndrome(hir: clifft._clifft_core.HirModule, *, runtime_frame: bool = False) -> dict"
+  },
+  {
+   "id": "clifft.default_hir_pass_manager",
+   "kind": "function",
+   "signature": "(*args, **kwargs)",
+   "params": [
+    "*args",
+    "**kwargs"
+   ],
+   "doc": "default_hir_pass_manager(*, overrides: collections.abc.Sequence[HirPass] = ()) -> HirPassManager"
+  },
+  {
+   "id": "clifft.experimental.cuda.Precision",
+   "kind": "function",
+   "signature": "(*args, **kwargs)",
+   "params": [
+    "*args",
+    "**kwargs"
+   ],
+   "doc": ""
+  },
+  {
+   "id": "clifft.experimental.cuda.Program",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "An immutable, backend-private lowering of a SamplingPlan."
+  },
+  {
+   "id": "clifft.experimental.cuda.Program.__init__",
+   "kind": "operator",
+   "signature": "(self, native: 'Any') -> 'None'",
+   "params": [
+    "native"
+   ],
+   "doc": "Initialize self."
+  },
+  {
+   "id": "clifft.experimental.cuda.Program.__repr__",
+   "kind": "operator",
+   "signature": "(self) -> 'str'",
+   "params": [],
+   "doc": "Return repr(self)."
+  },
+  {
+   "id": "clifft.experimental.cuda.Program.has_postselection",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.experimental.cuda.Program.inspect",
+   "kind": "method",
+   "signature": "(self) -> 'str'",
+   "params": [],
+   "doc": "Return diagnostic text for the packed executable."
+  },
+  {
+   "id": "clifft.experimental.cuda.Program.num_actions",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.experimental.cuda.Program.num_detectors",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.experimental.cuda.Program.num_exp_vals",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.experimental.cuda.Program.num_measurements",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.experimental.cuda.Program.num_observables",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.experimental.cuda.Program.num_records",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Return the visible plus hidden record width required by replay."
+  },
+  {
+   "id": "clifft.experimental.cuda.Program.packed_bytes",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.experimental.cuda.Program.peak_active_width",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.experimental.cuda.ReplayResult",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "Result of one forced-record path through the CUDA interpreter."
+  },
+  {
+   "id": "clifft.experimental.cuda.ReplayResult.__eq__",
+   "kind": "operator",
+   "signature": "(self, other)",
+   "params": [
+    "other"
+   ],
+   "doc": "Return self==value."
+  },
+  {
+   "id": "clifft.experimental.cuda.ReplayResult.__init__",
+   "kind": "operator",
+   "signature": "(self, reachable: 'bool', survived: 'bool', log_probability: 'float', outputs: 'SampleResult') -> None",
+   "params": [
+    "reachable",
+    "survived",
+    "log_probability",
+    "outputs"
+   ],
+   "doc": "Initialize self."
+  },
+  {
+   "id": "clifft.experimental.cuda.ReplayResult.__repr__",
+   "kind": "operator",
+   "signature": "(self)",
+   "params": [],
+   "doc": "Return repr(self)."
+  },
+  {
+   "id": "clifft.experimental.cuda.ReplayResult.log_probability",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.experimental.cuda.ReplayResult.outputs",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.experimental.cuda.ReplayResult.reachable",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.experimental.cuda.ReplayResult.survived",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.experimental.cuda.Sampler",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "A synchronous sampler with one uploaded program and retained workspace."
+  },
+  {
+   "id": "clifft.experimental.cuda.Sampler.__init__",
+   "kind": "operator",
+   "signature": "(self, program: 'Program', *, precision: 'Precision' = 'fp64', max_batch_shots: 'int | None' = None, tier: 'Tier' = 'auto', max_concurrent_shots: 'int' = 0) -> 'None'",
+   "params": [
+    "program",
+    "precision='fp64'",
+    "max_batch_shots=None",
+    "tier='auto'",
+    "max_concurrent_shots=0"
+   ],
+   "doc": "Initialize self."
+  },
+  {
+   "id": "clifft.experimental.cuda.Sampler.allocated_device_bytes",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.experimental.cuda.Sampler.max_batch_shots",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.experimental.cuda.Sampler.max_concurrent_shots",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Return how many shots the cooperative tiers keep resident per launch."
+  },
+  {
+   "id": "clifft.experimental.cuda.Sampler.precision",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.experimental.cuda.Sampler.program",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.experimental.cuda.Sampler.replay_shot",
+   "kind": "method",
+   "signature": "(self, forced_records: 'list[int]') -> 'ReplayResult'",
+   "params": [
+    "forced_records"
+   ],
+   "doc": "Force every record value to probe one measurement branch exactly."
+  },
+  {
+   "id": "clifft.experimental.cuda.Sampler.sample",
+   "kind": "method",
+   "signature": "(self, shots: 'int', *, seed: 'int | None' = None, block_size: 'int | None' = None) -> 'SampleResult'",
+   "params": [
+    "shots",
+    "seed=None",
+    "block_size=None"
+   ],
+   "doc": "Sample fixed rows while reusing the retained device workspace."
+  },
+  {
+   "id": "clifft.experimental.cuda.Sampler.sample_survivors",
+   "kind": "method",
+   "signature": "(self, shots: 'int', *, keep_records: 'bool' = False, seed: 'int | None' = None, block_size: 'int | None' = None) -> 'SampleResult'",
+   "params": [
+    "shots",
+    "keep_records=False",
+    "seed=None",
+    "block_size=None"
+   ],
+   "doc": "Sample and retain only shots that pass postselection."
+  },
+  {
+   "id": "clifft.experimental.cuda.Sampler.tier",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Return the resolved execution tier; never ``\"auto\"``."
+  },
+  {
+   "id": "clifft.experimental.cuda.Tier",
+   "kind": "function",
+   "signature": "(*args, **kwargs)",
+   "params": [
+    "*args",
+    "**kwargs"
+   ],
+   "doc": ""
+  },
+  {
+   "id": "clifft.experimental.cuda.backend_info",
+   "kind": "function",
+   "signature": "() -> 'str'",
+   "params": [],
+   "doc": "Describe the optional extension and any devices visible to CUDA."
+  },
+  {
+   "id": "clifft.experimental.cuda.compile",
+   "kind": "function",
+   "signature": "(stim_text: 'str', postselection_mask: 'list[int] | None' = None, expected_detectors: 'list[int] | None' = None, expected_observables: 'list[int] | None' = None, normalize_syndromes: 'bool' = False, hir_passes: 'HirPassManager | None | _DefaultPasses' = <clifft._DefaultPasses object at 0x7f45175d5fd0>) -> 'Program'",
+   "params": [
+    "stim_text",
+    "postselection_mask=None",
+    "expected_detectors=None",
+    "expected_observables=None",
+    "normalize_syndromes=False",
+    "hir_passes=<clifft._DefaultPasses object at 0x7f45175d5fd0>"
+   ],
+   "doc": "Compile Stim text through the shared HIR and SamplingPlan pipeline."
+  },
+  {
+   "id": "clifft.experimental.cuda.is_available",
+   "kind": "function",
+   "signature": "() -> 'bool'",
+   "params": [],
+   "doc": "Return whether the extension loaded and can see an NVIDIA GPU."
+  },
+  {
+   "id": "clifft.experimental.cuda.is_built",
+   "kind": "function",
+   "signature": "() -> 'bool'",
+   "params": [],
+   "doc": "Return whether this Clifft installation contains the CUDA extension."
+  },
+  {
+   "id": "clifft.experimental.cuda.lower",
+   "kind": "function",
+   "signature": "(hir: 'HirModule', postselection_mask: 'list[int] | None' = None, expected_detectors: 'list[int] | None' = None, expected_observables: 'list[int] | None' = None) -> 'Program'",
+   "params": [
+    "hir",
+    "postselection_mask=None",
+    "expected_detectors=None",
+    "expected_observables=None"
+   ],
+   "doc": "Lower optimized HIR into the experimental CUDA executable format."
+  },
+  {
+   "id": "clifft.experimental.cuda.selected_tier",
+   "kind": "function",
+   "signature": "(program: 'Program', precision: 'Precision' = 'fp64') -> 'Tier'",
+   "params": [
+    "program",
+    "precision='fp64'"
+   ],
+   "doc": "Report the execution tier automatic selection picks on the current device."
+  },
+  {
+   "id": "clifft.experimental.hip.Program",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "An immutable, backend-private lowering of a SamplingPlan."
+  },
+  {
+   "id": "clifft.experimental.hip.Program.__init__",
+   "kind": "operator",
+   "signature": "(self, native: 'Any') -> 'None'",
+   "params": [
+    "native"
+   ],
+   "doc": "Initialize self."
+  },
+  {
+   "id": "clifft.experimental.hip.Program.__repr__",
+   "kind": "operator",
+   "signature": "(self) -> 'str'",
+   "params": [],
+   "doc": "Return repr(self)."
+  },
+  {
+   "id": "clifft.experimental.hip.Program.has_postselection",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.experimental.hip.Program.inspect",
+   "kind": "method",
+   "signature": "(self) -> 'str'",
+   "params": [],
+   "doc": "Return diagnostic text for the packed executable."
+  },
+  {
+   "id": "clifft.experimental.hip.Program.num_actions",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.experimental.hip.Program.num_detectors",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.experimental.hip.Program.num_exp_vals",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.experimental.hip.Program.num_measurements",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.experimental.hip.Program.num_observables",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.experimental.hip.Program.num_records",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Return the visible plus hidden record width required by replay."
+  },
+  {
+   "id": "clifft.experimental.hip.Program.packed_bytes",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.experimental.hip.Program.peak_active_width",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.experimental.hip.ReplayResult",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "Result of one forced-record path through the HIP interpreter."
+  },
+  {
+   "id": "clifft.experimental.hip.ReplayResult.__eq__",
+   "kind": "operator",
+   "signature": "(self, other)",
+   "params": [
+    "other"
+   ],
+   "doc": "Return self==value."
+  },
+  {
+   "id": "clifft.experimental.hip.ReplayResult.__init__",
+   "kind": "operator",
+   "signature": "(self, reachable: 'bool', survived: 'bool', log_probability: 'float', outputs: 'SampleResult') -> None",
+   "params": [
+    "reachable",
+    "survived",
+    "log_probability",
+    "outputs"
+   ],
+   "doc": "Initialize self."
+  },
+  {
+   "id": "clifft.experimental.hip.ReplayResult.__repr__",
+   "kind": "operator",
+   "signature": "(self)",
+   "params": [],
+   "doc": "Return repr(self)."
+  },
+  {
+   "id": "clifft.experimental.hip.ReplayResult.log_probability",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.experimental.hip.ReplayResult.outputs",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.experimental.hip.ReplayResult.reachable",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.experimental.hip.ReplayResult.survived",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.experimental.hip.Sampler",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "A synchronous sampler with one uploaded program and retained workspace."
+  },
+  {
+   "id": "clifft.experimental.hip.Sampler.__init__",
+   "kind": "operator",
+   "signature": "(self, program: 'Program', *, precision: 'Precision' = 'fp64', max_batch_shots: 'int | None' = None, tier: 'Tier' = 'auto') -> 'None'",
+   "params": [
+    "program",
+    "precision='fp64'",
+    "max_batch_shots=None",
+    "tier='auto'"
+   ],
+   "doc": "Initialize self."
+  },
+  {
+   "id": "clifft.experimental.hip.Sampler.allocated_device_bytes",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.experimental.hip.Sampler.max_batch_shots",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.experimental.hip.Sampler.precision",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.experimental.hip.Sampler.program",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.experimental.hip.Sampler.replay_shot",
+   "kind": "method",
+   "signature": "(self, forced_records: 'list[int]') -> 'ReplayResult'",
+   "params": [
+    "forced_records"
+   ],
+   "doc": "Force every record value to probe one measurement branch exactly."
+  },
+  {
+   "id": "clifft.experimental.hip.Sampler.sample",
+   "kind": "method",
+   "signature": "(self, shots: 'int', *, seed: 'int | None' = None, block_size: 'int | None' = None) -> 'SampleResult'",
+   "params": [
+    "shots",
+    "seed=None",
+    "block_size=None"
+   ],
+   "doc": "Sample fixed rows while reusing the retained device workspace."
+  },
+  {
+   "id": "clifft.experimental.hip.Sampler.sample_survivors",
+   "kind": "method",
+   "signature": "(self, shots: 'int', *, keep_records: 'bool' = False, seed: 'int | None' = None, block_size: 'int | None' = None) -> 'SampleResult'",
+   "params": [
+    "shots",
+    "keep_records=False",
+    "seed=None",
+    "block_size=None"
+   ],
+   "doc": "Sample and retain only shots that pass postselection."
+  },
+  {
+   "id": "clifft.experimental.hip.Sampler.tier",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Return the resolved execution tier; never ``\"auto\"``."
+  },
+  {
+   "id": "clifft.experimental.hip.backend_info",
+   "kind": "function",
+   "signature": "() -> 'str'",
+   "params": [],
+   "doc": "Describe the optional extension and any devices visible to HIP."
+  },
+  {
+   "id": "clifft.experimental.hip.compile",
+   "kind": "function",
+   "signature": "(stim_text: 'str', postselection_mask: 'list[int] | None' = None, expected_detectors: 'list[int] | None' = None, expected_observables: 'list[int] | None' = None, normalize_syndromes: 'bool' = False, hir_passes: 'HirPassManager | None | _DefaultPasses' = <clifft._DefaultPasses object at 0x7f45175d5fd0>) -> 'Program'",
+   "params": [
+    "stim_text",
+    "postselection_mask=None",
+    "expected_detectors=None",
+    "expected_observables=None",
+    "normalize_syndromes=False",
+    "hir_passes=<clifft._DefaultPasses object at 0x7f45175d5fd0>"
+   ],
+   "doc": "Compile Stim text through the shared HIR and SamplingPlan pipeline."
+  },
+  {
+   "id": "clifft.experimental.hip.is_available",
+   "kind": "function",
+   "signature": "() -> 'bool'",
+   "params": [],
+   "doc": "Return whether the extension loaded and can see an AMD GPU."
+  },
+  {
+   "id": "clifft.experimental.hip.is_built",
+   "kind": "function",
+   "signature": "() -> 'bool'",
+   "params": [],
+   "doc": "Return whether this Clifft installation contains the HIP extension."
+  },
+  {
+   "id": "clifft.experimental.hip.lower",
+   "kind": "function",
+   "signature": "(hir: 'HirModule', postselection_mask: 'list[int] | None' = None, expected_detectors: 'list[int] | None' = None, expected_observables: 'list[int] | None' = None) -> 'Program'",
+   "params": [
+    "hir",
+    "postselection_mask=None",
+    "expected_detectors=None",
+    "expected_observables=None"
+   ],
+   "doc": "Lower optimized HIR into the experimental HIP executable format."
+  },
+  {
+   "id": "clifft.experimental.hip.selected_tier",
+   "kind": "function",
+   "signature": "(program: 'Program', precision: 'Precision' = 'fp64') -> 'Tier'",
+   "params": [
+    "program",
+    "precision='fp64'"
+   ],
+   "doc": "Return the automatic tier for the current device and precision."
+  },
+  {
+   "id": "clifft.get_statevector",
+   "kind": "function",
+   "signature": "(*args, **kwargs)",
+   "params": [
+    "*args",
+    "**kwargs"
+   ],
+   "doc": "get_statevector(program: clifft._clifft_core.Program) -> numpy.ndarray[dtype=complex128, order='C']"
+  },
+  {
+   "id": "clifft.lower",
+   "kind": "function",
+   "signature": "(*args, **kwargs)",
+   "params": [
+    "*args",
+    "**kwargs"
+   ],
+   "doc": "lower(hir: clifft._clifft_core.HirModule, postselection_mask: collections.abc.Sequence[int] | None = None, expected_detectors: collections.abc.Sequence[int] | None = None, expected_observables: collec"
+  },
+  {
+   "id": "clifft.noncomp.Classifier",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "A measurement classifier: ``P[symbol][level]`` stochastic matrix."
+  },
+  {
+   "id": "clifft.noncomp.Classifier.__init__",
+   "kind": "operator",
+   "signature": "(self, matrix: 'Matrix') -> 'None'",
+   "params": [
+    "matrix"
+   ],
+   "doc": "Initialize self."
+  },
+  {
+   "id": "clifft.noncomp.Classifier.matrix",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.noncomp.InteractionRule",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "Replace a gate's default effect for one source status and direction."
+  },
+  {
+   "id": "clifft.noncomp.InteractionRule.__eq__",
+   "kind": "operator",
+   "signature": "(self, other)",
+   "params": [
+    "other"
+   ],
+   "doc": "Return self==value."
+  },
+  {
+   "id": "clifft.noncomp.InteractionRule.__getstate__",
+   "kind": "operator",
+   "signature": "(self)",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.noncomp.InteractionRule.__init__",
+   "kind": "operator",
+   "signature": "(self, *, gate: 'str', source_operand: 'int', source_status: \"Literal['leaked', 'lost']\", effect: 'PartnerEffect') -> None",
+   "params": [
+    "gate",
+    "source_operand",
+    "source_status",
+    "effect"
+   ],
+   "doc": "Initialize self."
+  },
+  {
+   "id": "clifft.noncomp.InteractionRule.__repr__",
+   "kind": "operator",
+   "signature": "(self)",
+   "params": [],
+   "doc": "Return repr(self)."
+  },
+  {
+   "id": "clifft.noncomp.InteractionRule.effect",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.noncomp.InteractionRule.gate",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.noncomp.InteractionRule.source_operand",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.noncomp.InteractionRule.source_status",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.noncomp.Level",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "Indices of the built-in five-level model, for naming matrix rows/columns."
+  },
+  {
+   "id": "clifft.noncomp.Level.E",
+   "kind": "attribute",
+   "signature": "Level",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.noncomp.Level.G",
+   "kind": "attribute",
+   "signature": "Level",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.noncomp.Level.LEAK_E",
+   "kind": "attribute",
+   "signature": "Level",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.noncomp.Level.LEAK_G",
+   "kind": "attribute",
+   "signature": "Level",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.noncomp.Level.LOST",
+   "kind": "attribute",
+   "signature": "Level",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.noncomp.Model",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "A leakage and loss model over the built-in five-level set."
+  },
+  {
+   "id": "clifft.noncomp.Model.__init__",
+   "kind": "operator",
+   "signature": "(self, initial_state: 'Sequence[float] | None' = None, transitions: 'Mapping[str, Matrix] | None' = None, classifier: 'Classifier | None' = None, reset_restores_lost: 'bool' = False, damping: 'str' = 'exact', *, gate_partner_effects: 'Mapping[str, PartnerEffect] | None' = None, interactions: 'Sequence[InteractionRule] | None' = None) -> 'None'",
+   "params": [
+    "initial_state=None",
+    "transitions=None",
+    "classifier=None",
+    "reset_restores_lost=False",
+    "damping='exact'",
+    "gate_partner_effects=None",
+    "interactions=None"
+   ],
+   "doc": "Initialize self."
+  },
+  {
+   "id": "clifft.noncomp.Model.__repr__",
+   "kind": "operator",
+   "signature": "(self) -> 'str'",
+   "params": [],
+   "doc": "Return repr(self)."
+  },
+  {
+   "id": "clifft.noncomp.NonComputationalProgram",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "Reusable, immutable preparation of a leakage/loss sampling strategy."
+  },
+  {
+   "id": "clifft.noncomp.NonComputationalProgram.__init__",
+   "kind": "operator",
+   "signature": "(self, handle: 'Any') -> 'None'",
+   "params": [
+    "handle"
+   ],
+   "doc": "Initialize self."
+  },
+  {
+   "id": "clifft.noncomp.NonComputationalProgram.explain",
+   "kind": "method",
+   "signature": "(self) -> 'str'",
+   "params": [],
+   "doc": "Describe selection, fallback reasons, and known resource estimates."
+  },
+  {
+   "id": "clifft.noncomp.NonComputationalProgram.sample",
+   "kind": "method",
+   "signature": "(self, shots: 'int', seed: 'int | None' = None, threads: \"int | Literal['auto']\" = 1, *, batch_size: \"int | Literal['auto', 'tune']\" = 'auto', collect_stats: 'bool' = False, tuning_budget_seconds: 'float | None' = None) -> 'NonComputationalSample'",
+   "params": [
+    "shots",
+    "seed=None",
+    "threads=1",
+    "batch_size='auto'",
+    "collect_stats=False",
+    "tuning_budget_seconds=None"
+   ],
+   "doc": "Sample the compiled program, reusing its circuit and model."
+  },
+  {
+   "id": "clifft.noncomp.NonComputationalProgram.strategy",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Selected execution strategy, fixed for this prepared program."
+  },
+  {
+   "id": "clifft.noncomp.NonComputationalSample",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "Sampling outputs with optional detailed final status and statistics."
+  },
+  {
+   "id": "clifft.noncomp.NonComputationalSample.__init__",
+   "kind": "operator",
+   "signature": "(self, measurements: 'npt.NDArray[np.uint8]', detectors: 'npt.NDArray[np.uint8]', observables: 'npt.NDArray[np.uint8]', final_status: 'npt.NDArray[np.uint8] | None', heralds: 'npt.NDArray[np.uint8]', num_qubits: 'int', num_measurements: 'int', num_detectors: 'int', num_observables: 'int', *, stats: 'NonComputationalStats | None' = None, batch_tuning: 'BatchTuningReport | None' = None) -> 'None'",
+   "params": [
+    "measurements",
+    "detectors",
+    "observables",
+    "final_status",
+    "heralds",
+    "num_qubits",
+    "num_measurements",
+    "num_detectors",
+    "num_observables",
+    "stats=None",
+    "batch_tuning=None"
+   ],
+   "doc": "Initialize self."
+  },
+  {
+   "id": "clifft.noncomp.NonComputationalSample.__iter__",
+   "kind": "operator",
+   "signature": "(self) -> 'Iterator[npt.NDArray[np.uint8]]'",
+   "params": [],
+   "doc": "Yield (measurements, detectors, observables) for tuple unpacking."
+  },
+  {
+   "id": "clifft.noncomp.NonComputationalSample.__repr__",
+   "kind": "operator",
+   "signature": "(self) -> 'str'",
+   "params": [],
+   "doc": "Return repr(self)."
+  },
+  {
+   "id": "clifft.noncomp.NonComputationalSample.batch_tuning",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.noncomp.NonComputationalSample.detectors",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.noncomp.NonComputationalSample.final_status",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.noncomp.NonComputationalSample.heralds",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.noncomp.NonComputationalSample.measurements",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.noncomp.NonComputationalSample.num_detectors",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.noncomp.NonComputationalSample.num_measurements",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.noncomp.NonComputationalSample.num_observables",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.noncomp.NonComputationalSample.num_qubits",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.noncomp.NonComputationalSample.observables",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.noncomp.NonComputationalSample.shots",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.noncomp.NonComputationalSample.stats",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.noncomp.NonComputationalSample.symbols",
+   "kind": "method",
+   "signature": "(self) -> 'npt.NDArray[np.uint8]'",
+   "params": [],
+   "doc": "Return measurement symbols, using 2 for heralded slots."
+  },
+  {
+   "id": "clifft.noncomp.NonComputationalStats",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "Performance diagnostics for one sampling call, enabled by ``collect_stats=True``."
+  },
+  {
+   "id": "clifft.noncomp.NonComputationalStats.__eq__",
+   "kind": "operator",
+   "signature": "(self, other)",
+   "params": [
+    "other"
+   ],
+   "doc": "Return self==value."
+  },
+  {
+   "id": "clifft.noncomp.NonComputationalStats.__getstate__",
+   "kind": "operator",
+   "signature": "(self)",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.noncomp.NonComputationalStats.__init__",
+   "kind": "operator",
+   "signature": "(self, strategy: \"Literal['fixed', 'trajectory', 'online']\", fallback_reason: 'str | None', preparation_compilations: 'int', initial_compilations: 'int', continuation_compilations: 'int', fixed_shots: 'int', trajectory_shots: 'int', scalar_shots: 'int', packed_shots: 'int', packed_batches: 'int', batch_size: 'int', workers: 'int', packed_worker_bytes: 'int', peak_active_width: 'int | None', preparation_seconds: 'float', sampling_seconds: 'float', packed_classical_shots: 'int' = 0, online_shots: 'int' = 0, online_state_growths: 'int' = 0) -> None",
+   "params": [
+    "strategy",
+    "fallback_reason",
+    "preparation_compilations",
+    "initial_compilations",
+    "continuation_compilations",
+    "fixed_shots",
+    "trajectory_shots",
+    "scalar_shots",
+    "packed_shots",
+    "packed_batches",
+    "batch_size",
+    "workers",
+    "packed_worker_bytes",
+    "peak_active_width",
+    "preparation_seconds",
+    "sampling_seconds",
+    "packed_classical_shots=0",
+    "online_shots=0",
+    "online_state_growths=0"
+   ],
+   "doc": "Initialize self."
+  },
+  {
+   "id": "clifft.noncomp.NonComputationalStats.__repr__",
+   "kind": "operator",
+   "signature": "(self)",
+   "params": [],
+   "doc": "Return repr(self)."
+  },
+  {
+   "id": "clifft.noncomp.NonComputationalStats.batch_size",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.noncomp.NonComputationalStats.continuation_compilations",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.noncomp.NonComputationalStats.fallback_reason",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.noncomp.NonComputationalStats.fixed_shots",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.noncomp.NonComputationalStats.initial_compilations",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.noncomp.NonComputationalStats.online_shots",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.noncomp.NonComputationalStats.online_state_growths",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.noncomp.NonComputationalStats.packed_batches",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.noncomp.NonComputationalStats.packed_classical_shots",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.noncomp.NonComputationalStats.packed_shots",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.noncomp.NonComputationalStats.packed_worker_bytes",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.noncomp.NonComputationalStats.peak_active_width",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.noncomp.NonComputationalStats.preparation_compilations",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.noncomp.NonComputationalStats.preparation_seconds",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.noncomp.NonComputationalStats.sampling_seconds",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.noncomp.NonComputationalStats.scalar_shots",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.noncomp.NonComputationalStats.strategy",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.noncomp.NonComputationalStats.trajectory_shots",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.noncomp.NonComputationalStats.workers",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.noncomp.PartnerEffect",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "Noise on a computational partner of a leaked or lost operand."
+  },
+  {
+   "id": "clifft.noncomp.PartnerEffect.__eq__",
+   "kind": "operator",
+   "signature": "(self, other)",
+   "params": [
+    "other"
+   ],
+   "doc": "Return self==value."
+  },
+  {
+   "id": "clifft.noncomp.PartnerEffect.__getstate__",
+   "kind": "operator",
+   "signature": "(self)",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.noncomp.PartnerEffect.__init__",
+   "kind": "operator",
+   "signature": "(self, *, pauli: 'Sequence[float]' = (0.0, 0.0, 0.0), spread_probability: 'float' = 0.0) -> 'None'",
+   "params": [
+    "pauli=(0.0, 0.0, 0.0)",
+    "spread_probability=0.0"
+   ],
+   "doc": "Initialize self."
+  },
+  {
+   "id": "clifft.noncomp.PartnerEffect.__repr__",
+   "kind": "operator",
+   "signature": "(self)",
+   "params": [],
+   "doc": "Return repr(self)."
+  },
+  {
+   "id": "clifft.noncomp.PartnerEffect.pauli",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.noncomp.PartnerEffect.spread_probability",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.noncomp.QubitStatus",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "Per-site status stored in ``NonComputationalSample.final_status``."
+  },
+  {
+   "id": "clifft.noncomp.QubitStatus.COMPUTATIONAL",
+   "kind": "attribute",
+   "signature": "QubitStatus",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.noncomp.QubitStatus.LEAK_E",
+   "kind": "attribute",
+   "signature": "QubitStatus",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.noncomp.QubitStatus.LEAK_G",
+   "kind": "attribute",
+   "signature": "QubitStatus",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.noncomp.QubitStatus.LOST",
+   "kind": "attribute",
+   "signature": "QubitStatus",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "clifft.noncomp.compile",
+   "kind": "function",
+   "signature": "(circuit: 'Circuit | str', model: 'Model', *, final_status: 'bool' = False, execution: \"Literal['auto', 'fixed', 'trajectory', 'online']\" = 'auto', max_active_width: 'int | None' = None) -> 'NonComputationalProgram'",
+   "params": [
+    "circuit",
+    "model",
+    "final_status=False",
+    "execution='auto'",
+    "max_active_width=None"
+   ],
+   "doc": "Compile a circuit and model for repeated sampling."
+  },
+  {
+   "id": "clifft.noncomp.sample",
+   "kind": "function",
+   "signature": "(circuit: 'Circuit | str', model: 'Model', shots: 'int', seed: 'int | None' = None, max_active_width: 'int | None' = None, threads: \"int | Literal['auto']\" = 1, *, final_status: 'bool' = False, execution: \"Literal['auto', 'fixed', 'trajectory', 'online']\" = 'auto', batch_size: \"int | Literal['auto', 'tune']\" = 'auto', collect_stats: 'bool' = False, tuning_budget_seconds: 'float | None' = None) -> 'NonComputationalSample'",
+   "params": [
+    "circuit",
+    "model",
+    "shots",
+    "seed=None",
+    "max_active_width=None",
+    "threads=1",
+    "final_status=False",
+    "execution='auto'",
+    "batch_size='auto'",
+    "collect_stats=False",
+    "tuning_budget_seconds=None"
+   ],
+   "doc": "Prepare and sample a circuit under a five-level leakage/loss model."
+  },
+  {
+   "id": "clifft.parse",
+   "kind": "function",
+   "signature": "(*args, **kwargs)",
+   "params": [
+    "*args",
+    "**kwargs"
+   ],
+   "doc": "parse(text: str) -> clifft._clifft_core.Circuit parse(text: str, max_ops: int) -> clifft._clifft_core.Circuit"
+  },
+  {
+   "id": "clifft.parse_file",
+   "kind": "function",
+   "signature": "(*args, **kwargs)",
+   "params": [
+    "*args",
+    "**kwargs"
+   ],
+   "doc": "parse_file(path: str) -> clifft._clifft_core.Circuit parse_file(path: str, max_ops: int) -> clifft._clifft_core.Circuit"
+  },
+  {
+   "id": "clifft.parse_qasm2",
+   "kind": "function",
+   "signature": "(*args, **kwargs)",
+   "params": [
+    "*args",
+    "**kwargs"
+   ],
+   "doc": "parse_qasm2(text: str) -> clifft._clifft_core.Qasm2Import parse_qasm2(text: str, max_ops: int) -> clifft._clifft_core.Qasm2Import"
+  },
+  {
+   "id": "clifft.parse_qasm2_file",
+   "kind": "function",
+   "signature": "(*args, **kwargs)",
+   "params": [
+    "*args",
+    "**kwargs"
+   ],
+   "doc": "parse_qasm2_file(path: str) -> clifft._clifft_core.Qasm2Import parse_qasm2_file(path: str, max_ops: int) -> clifft._clifft_core.Qasm2Import"
+  },
+  {
+   "id": "clifft.record_probabilities",
+   "kind": "function",
+   "signature": "(program: 'Program', records: 'MeasurementRecords', *, return_log: 'bool' = False) -> 'npt.NDArray[np.float64]'",
+   "params": [
+    "program",
+    "records",
+    "return_log=False"
+   ],
+   "doc": "Exact joint probabilities of measurement records under ``sample()``."
+  },
+  {
+   "id": "clifft.runtime_isa",
+   "kind": "function",
+   "signature": "(*args, **kwargs)",
+   "params": [
+    "*args",
+    "**kwargs"
+   ],
+   "doc": "runtime_isa() -> str"
+  },
+  {
+   "id": "clifft.sample",
+   "kind": "function",
+   "signature": "(*args, **kwargs)",
+   "params": [
+    "*args",
+    "**kwargs"
+   ],
+   "doc": "sample(program: Program, shots: int, seed: int | None = None, threads: int | typing.Literal['auto'] = 1, thread_layout: tuple[int, int] | None = None, intra_shot_min_active_width: int | None = None, b"
+  },
+  {
+   "id": "clifft.sample_detectors",
+   "kind": "function",
+   "signature": "(program: 'Program', shots: 'int', seed: 'int | None' = None, threads: \"int | Literal['auto']\" = 1, thread_layout: 'tuple[int, int] | None' = None, intra_shot_min_active_width: 'int | None' = None, batch_size: \"int | Literal['auto']\" = 'auto', *, separate_observables: 'bool' = False, bit_packed: 'bool' = False, tuning_budget_seconds: 'float | None' = None, sharing: \"bool | Literal['auto']\" = 'auto', group_by_noise: \"bool | Literal['auto']\" = 'auto', noise_preparation: \"NoisePreparation | Literal['auto']\" = 'auto', max_worker_state_bytes: 'int' = 67108864, execution: \"SamplingExecution | Literal['auto', 'tune']\" = 'auto') -> 'npt.NDArray[np.bool_] | npt.NDArray[np.uint8] | tuple[npt.NDArray[np.bool_], npt.NDArray[np.bool_]] | tuple[npt.NDArray[np.uint8], npt.NDArray[np.uint8]]'",
+   "params": [
+    "program",
+    "shots",
+    "seed=None",
+    "threads=1",
+    "thread_layout=None",
+    "intra_shot_min_active_width=None",
+    "batch_size='auto'",
+    "separate_observables=False",
+    "bit_packed=False",
+    "tuning_budget_seconds=None",
+    "sharing='auto'",
+    "group_by_noise='auto'",
+    "noise_preparation='auto'",
+    "max_worker_state_bytes=67108864",
+    "execution='auto'"
+   ],
+   "doc": "Sample detector events for decoding without retaining measurement rows."
+  },
+  {
+   "id": "clifft.sample_k",
+   "kind": "function",
+   "signature": "(*args, **kwargs)",
+   "params": [
+    "*args",
+    "**kwargs"
+   ],
+   "doc": "sample_k(program: Program, shots: int, k: int, seed: int | None = None, threads: int | typing.Literal['auto'] = 1, thread_layout: tuple[int, int] | None = None, intra_shot_min_active_width: int | None"
+  },
+  {
+   "id": "clifft.sample_k_survivors",
+   "kind": "function",
+   "signature": "(*args, **kwargs)",
+   "params": [
+    "*args",
+    "**kwargs"
+   ],
+   "doc": "sample_k_survivors(program: Program, shots: int, k: int, seed: int | None = None, keep_records: bool | typing.Literal['all', 'syndromes', 'measurements'] = False, threads: int | typing.Literal['auto']"
+  },
+  {
+   "id": "clifft.sample_survivors",
+   "kind": "function",
+   "signature": "(*args, **kwargs)",
+   "params": [
+    "*args",
+    "**kwargs"
+   ],
+   "doc": "sample_survivors(program: Program, shots: int, seed: int | None = None, keep_records: bool | typing.Literal['all', 'syndromes', 'measurements'] = False, threads: int | typing.Literal['auto'] = 1, thre"
+  },
+  {
+   "id": "clifft.trace",
+   "kind": "function",
+   "signature": "(*args, **kwargs)",
+   "params": [
+    "*args",
+    "**kwargs"
+   ],
+   "doc": "trace(circuit: clifft._clifft_core.Circuit, postselection_mask: collections.abc.Sequence[int] = [], expected_detectors: collections.abc.Sequence[int] = [], expected_observables: collections.abc.Sequen"
+  },
+  {
+   "id": "clifft.version",
+   "kind": "function",
+   "signature": "(*args, **kwargs)",
+   "params": [
+    "*args",
+    "**kwargs"
+   ],
+   "doc": "version() -> str"
+  }
+ ]
+}

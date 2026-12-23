@@ -1,0 +1,397 @@
+{
+ "tool": "pymatching",
+ "version": "2.4.0",
+ "python": "3.13.18",
+ "skipped_modules": [],
+ "items": [
+  {
+   "id": "pymatching.Matching",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "A class for constructing matching graphs and decoding using the minimum-weight perfect matching decoder."
+  },
+  {
+   "id": "pymatching.Matching.__init__",
+   "kind": "operator",
+   "signature": "(self, graph: Union[scipy.sparse._csc.csc_matrix, numpy.ndarray, ForwardRef('rx.PyGraph'), networkx.classes.graph.Graph, List[List[int]], ForwardRef('stim.DetectorErrorModel'), scipy.sparse._matrix.spmatrix] = None, weights: Union[float, numpy.ndarray, List[float]] = None, error_probabilities: Union[float, numpy.ndarray, List[float]] = None, repetitions: int = None, timelike_weights: Union[float, numpy.ndarray, List[float]] = None, measurement_error_probabilities: Union[float, numpy.ndarray, List[float]] = None, *, enable_correlations: bool = False, **kwargs)",
+   "params": [
+    "graph=None",
+    "weights=None",
+    "error_probabilities=None",
+    "repetitions=None",
+    "timelike_weights=None",
+    "measurement_error_probabilities=None",
+    "enable_correlations=False",
+    "**kwargs"
+   ],
+   "doc": "Constructor for the Matching class"
+  },
+  {
+   "id": "pymatching.Matching.__repr__",
+   "kind": "operator",
+   "signature": "(self) -> str",
+   "params": [],
+   "doc": "Return repr(self)."
+  },
+  {
+   "id": "pymatching.Matching.add_boundary_edge",
+   "kind": "method",
+   "signature": "(self, node: int, fault_ids: Union[int, Set[int]] = None, weight: float = 1.0, error_probability: float = None, *, merge_strategy: str = 'disallow', **kwargs) -> None",
+   "params": [
+    "node",
+    "fault_ids=None",
+    "weight=1.0",
+    "error_probability=None",
+    "merge_strategy='disallow'",
+    "**kwargs"
+   ],
+   "doc": "Add an edge connecting `node` to the boundary"
+  },
+  {
+   "id": "pymatching.Matching.add_edge",
+   "kind": "method",
+   "signature": "(self, node1: int, node2: int, fault_ids: Union[int, Set[int]] = None, weight: float = 1.0, error_probability: float = None, *, merge_strategy: str = 'disallow', **kwargs) -> None",
+   "params": [
+    "node1",
+    "node2",
+    "fault_ids=None",
+    "weight=1.0",
+    "error_probability=None",
+    "merge_strategy='disallow'",
+    "**kwargs"
+   ],
+   "doc": "Add an edge to the matching graph"
+  },
+  {
+   "id": "pymatching.Matching.add_noise",
+   "kind": "method",
+   "signature": "(self) -> Optional[Tuple[numpy.ndarray, numpy.ndarray]]",
+   "params": [],
+   "doc": "Add noise by flipping edges in the matching graph with a probability given by the error_probility edge attribute."
+  },
+  {
+   "id": "pymatching.Matching.boundary",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Return the indices of the boundary nodes."
+  },
+  {
+   "id": "pymatching.Matching.decode",
+   "kind": "method",
+   "signature": "(self, z: Union[numpy.ndarray, List[bool], List[int]], *, return_weight: bool = False, enable_correlations: bool = False, **kwargs) -> Union[numpy.ndarray, Tuple[numpy.ndarray, int]]",
+   "params": [
+    "z",
+    "return_weight=False",
+    "enable_correlations=False",
+    "**kwargs"
+   ],
+   "doc": "Decode the syndrome `z` using minimum-weight perfect matching"
+  },
+  {
+   "id": "pymatching.Matching.decode_batch",
+   "kind": "method",
+   "signature": "(self, shots: numpy.ndarray, *, return_weights: bool = False, bit_packed_shots: bool = False, bit_packed_predictions: bool = False, enable_correlations: bool = False) -> Union[numpy.ndarray, Tuple[numpy.ndarray, numpy.ndarray]]",
+   "params": [
+    "shots",
+    "return_weights=False",
+    "bit_packed_shots=False",
+    "bit_packed_predictions=False",
+    "enable_correlations=False"
+   ],
+   "doc": "Decode from a 2D `shots` array containing a batch of syndrome measurements."
+  },
+  {
+   "id": "pymatching.Matching.decode_to_edges_array",
+   "kind": "method",
+   "signature": "(self, syndrome: Union[numpy.ndarray, List[bool], List[int]], *, enable_correlations: bool = False) -> numpy.ndarray",
+   "params": [
+    "syndrome",
+    "enable_correlations=False"
+   ],
+   "doc": "Decode the syndrome `syndrome` using minimum-weight perfect matching, returning the edges in the solution, given as pairs of detector node indices in a numpy array."
+  },
+  {
+   "id": "pymatching.Matching.decode_to_matched_dets_array",
+   "kind": "method",
+   "signature": "(self, syndrome: Union[numpy.ndarray, List[bool], List[int]]) -> numpy.ndarray",
+   "params": [
+    "syndrome"
+   ],
+   "doc": "Decode the syndrome `syndrome` using minimum-weight perfect matching, returning the pairs of matched detection events (or detection events matched to the boundary) as a 2D numpy array."
+  },
+  {
+   "id": "pymatching.Matching.decode_to_matched_dets_dict",
+   "kind": "method",
+   "signature": "(self, syndrome: Union[numpy.ndarray, List[bool], List[int]]) -> Union[numpy.ndarray, Tuple[numpy.ndarray, int]]",
+   "params": [
+    "syndrome"
+   ],
+   "doc": "Decode the syndrome `syndrome` using minimum-weight perfect matching, returning a dictionary giving the detection event that each detection event was matched to (or None if it was matched to the bound"
+  },
+  {
+   "id": "pymatching.Matching.draw",
+   "kind": "method",
+   "signature": "(self) -> None",
+   "params": [],
+   "doc": "Draw the matching graph using matplotlib Draws the matching graph as a matplotlib graph."
+  },
+  {
+   "id": "pymatching.Matching.edges",
+   "kind": "method",
+   "signature": "(self) -> List[Tuple[int, Optional[int], Dict]]",
+   "params": [],
+   "doc": "Edges of the matching graph Returns a list of edges of the matching graph."
+  },
+  {
+   "id": "pymatching.Matching.ensure_num_fault_ids",
+   "kind": "method",
+   "signature": "(self, min_num_fault_ids: int) -> None",
+   "params": [
+    "min_num_fault_ids"
+   ],
+   "doc": "Set the minimum number of fault ids in the matching graph."
+  },
+  {
+   "id": "pymatching.Matching.from_check_matrix",
+   "kind": "method",
+   "signature": "(check_matrix: Union[scipy.sparse._csc.csc_matrix, scipy.sparse._matrix.spmatrix, numpy.ndarray, List[List[int]]], weights: Union[float, numpy.ndarray, List[float]] = None, error_probabilities: Union[float, numpy.ndarray, List[float]] = None, repetitions: int = None, timelike_weights: Union[float, numpy.ndarray, List[float]] = None, measurement_error_probabilities: Union[float, numpy.ndarray, List[float]] = None, *, faults_matrix: Union[scipy.sparse._csc.csc_matrix, scipy.sparse._matrix.spmatrix, numpy.ndarray, List[List[int]]] = None, merge_strategy: str = 'smallest-weight', use_virtual_boundary_node: bool = False, **kwargs) -> 'pymatching.Matching'",
+   "params": [
+    "check_matrix",
+    "weights=None",
+    "error_probabilities=None",
+    "repetitions=None",
+    "timelike_weights=None",
+    "measurement_error_probabilities=None",
+    "faults_matrix=None",
+    "merge_strategy='smallest-weight'",
+    "use_virtual_boundary_node=False",
+    "**kwargs"
+   ],
+   "doc": "Load a matching graph from a check matrix"
+  },
+  {
+   "id": "pymatching.Matching.from_detector_error_model",
+   "kind": "method",
+   "signature": "(model: 'stim.DetectorErrorModel', *, enable_correlations: bool = False) -> 'pymatching.Matching'",
+   "params": [
+    "model",
+    "enable_correlations=False"
+   ],
+   "doc": "Constructs a `pymatching.Matching` object by loading from a `stim.DetectorErrorModel`."
+  },
+  {
+   "id": "pymatching.Matching.from_detector_error_model_file",
+   "kind": "method",
+   "signature": "(dem_path: Union[str, pathlib._local.Path], *, enable_correlations: bool = False) -> 'pymatching.Matching'",
+   "params": [
+    "dem_path",
+    "enable_correlations=False"
+   ],
+   "doc": "Construct a `pymatching.Matching` by loading from a stim DetectorErrorModel file path."
+  },
+  {
+   "id": "pymatching.Matching.from_networkx",
+   "kind": "method",
+   "signature": "(graph: networkx.classes.graph.Graph, *, min_num_fault_ids: int = None) -> 'pymatching.Matching'",
+   "params": [
+    "graph",
+    "min_num_fault_ids=None"
+   ],
+   "doc": "Returns a new `pymatching.Matching` object from a NetworkX graph"
+  },
+  {
+   "id": "pymatching.Matching.from_stim_circuit",
+   "kind": "method",
+   "signature": "(circuit: 'stim.Circuit', *, enable_correlations=False) -> 'pymatching.Matching'",
+   "params": [
+    "circuit",
+    "enable_correlations=False"
+   ],
+   "doc": "Constructs a `pymatching.Matching` object by loading from a `stim.Circuit`"
+  },
+  {
+   "id": "pymatching.Matching.from_stim_circuit_file",
+   "kind": "method",
+   "signature": "(stim_circuit_path: Union[str, pathlib._local.Path], *, enable_correlations: bool = False) -> 'pymatching.Matching'",
+   "params": [
+    "stim_circuit_path",
+    "enable_correlations=False"
+   ],
+   "doc": "Construct a `pymatching.Matching` by loading from a stim circuit file path."
+  },
+  {
+   "id": "pymatching.Matching.get_boundary_edge_data",
+   "kind": "method",
+   "signature": "(self, node: int) -> Dict[str, Union[Set[int], float]]",
+   "params": [
+    "node"
+   ],
+   "doc": "Returns the edge data associated with the boundary edge `(node,)`."
+  },
+  {
+   "id": "pymatching.Matching.get_edge_data",
+   "kind": "method",
+   "signature": "(self, node1: int, node2: int) -> Dict[str, Union[Set[int], float]]",
+   "params": [
+    "node1",
+    "node2"
+   ],
+   "doc": "Returns the edge data associated with the edge `(node1, node2)`."
+  },
+  {
+   "id": "pymatching.Matching.has_boundary_edge",
+   "kind": "method",
+   "signature": "(self, node: int) -> bool",
+   "params": [
+    "node"
+   ],
+   "doc": "Returns True if the boundary edge `(node,)` is in the graph."
+  },
+  {
+   "id": "pymatching.Matching.has_edge",
+   "kind": "method",
+   "signature": "(self, node1: int, node2: int) -> bool",
+   "params": [
+    "node1",
+    "node2"
+   ],
+   "doc": "Returns True if edge `(node1, node2)` is in the graph."
+  },
+  {
+   "id": "pymatching.Matching.load_from_check_matrix",
+   "kind": "method",
+   "signature": "(self, check_matrix: Union[scipy.sparse._csc.csc_matrix, scipy.sparse._matrix.spmatrix, numpy.ndarray, List[List[int]]] = None, weights: Union[float, numpy.ndarray, List[float]] = None, error_probabilities: Union[float, numpy.ndarray, List[float]] = None, repetitions: int = None, timelike_weights: Union[float, numpy.ndarray, List[float]] = None, measurement_error_probabilities: Union[float, numpy.ndarray, List[float]] = None, *, faults_matrix: Union[scipy.sparse._csc.csc_matrix, scipy.sparse._matrix.spmatrix, numpy.ndarray, List[List[int]]] = None, merge_strategy: str = 'smallest-weight', use_virtual_boundary_node: bool = False, **kwargs) -> None",
+   "params": [
+    "check_matrix=None",
+    "weights=None",
+    "error_probabilities=None",
+    "repetitions=None",
+    "timelike_weights=None",
+    "measurement_error_probabilities=None",
+    "faults_matrix=None",
+    "merge_strategy='smallest-weight'",
+    "use_virtual_boundary_node=False",
+    "**kwargs"
+   ],
+   "doc": "Load a matching graph from a check matrix"
+  },
+  {
+   "id": "pymatching.Matching.load_from_networkx",
+   "kind": "method",
+   "signature": "(self, graph: networkx.classes.graph.Graph, *, min_num_fault_ids: int = None) -> None",
+   "params": [
+    "graph",
+    "min_num_fault_ids=None"
+   ],
+   "doc": "Load a matching graph from a NetworkX graph into a `pymatching.Matching` object"
+  },
+  {
+   "id": "pymatching.Matching.load_from_retworkx",
+   "kind": "method",
+   "signature": "(self, graph: 'rx.PyGraph', *, min_num_fault_ids: int = None) -> None",
+   "params": [
+    "graph",
+    "min_num_fault_ids=None"
+   ],
+   "doc": "Load a matching graph from a retworkX graph."
+  },
+  {
+   "id": "pymatching.Matching.load_from_rustworkx",
+   "kind": "method",
+   "signature": "(self, graph: 'rx.PyGraph', *, min_num_fault_ids: int = None) -> None",
+   "params": [
+    "graph",
+    "min_num_fault_ids=None"
+   ],
+   "doc": "Load a matching graph from a rustworkX graph"
+  },
+  {
+   "id": "pymatching.Matching.num_detectors",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "The number of detectors in the matching graph."
+  },
+  {
+   "id": "pymatching.Matching.num_edges",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "The number of edges in the matching graph"
+  },
+  {
+   "id": "pymatching.Matching.num_fault_ids",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "The number of fault IDs defined in the matching graph"
+  },
+  {
+   "id": "pymatching.Matching.num_nodes",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "The number of nodes in the matching graph"
+  },
+  {
+   "id": "pymatching.Matching.set_boundary_nodes",
+   "kind": "method",
+   "signature": "(self, nodes: Set[int]) -> None",
+   "params": [
+    "nodes"
+   ],
+   "doc": "Set boundary nodes in the matching graph."
+  },
+  {
+   "id": "pymatching.Matching.to_networkx",
+   "kind": "method",
+   "signature": "(self) -> networkx.classes.graph.Graph",
+   "params": [],
+   "doc": "Convert to NetworkX graph Returns a NetworkX graph corresponding to the matching graph."
+  },
+  {
+   "id": "pymatching.Matching.to_retworkx",
+   "kind": "method",
+   "signature": "(self) -> 'rx.PyGraph'",
+   "params": [],
+   "doc": "Deprecated, use ``pymatching.Matching.to_rustworkx`` instead (since the `retworkx` package has been renamed to `rustworkx`)."
+  },
+  {
+   "id": "pymatching.Matching.to_rustworkx",
+   "kind": "method",
+   "signature": "(self) -> 'rx.PyGraph'",
+   "params": [],
+   "doc": "Convert to rustworkx graph Returns a rustworkx graph object corresponding to the matching graph."
+  },
+  {
+   "id": "pymatching.cli",
+   "kind": "function",
+   "signature": "main(*, command_line_args: list[str]) -> int",
+   "params": [],
+   "doc": "main(*, command_line_args: list[str]) -> int"
+  },
+  {
+   "id": "pymatching.rand_float",
+   "kind": "function",
+   "signature": "rand_float(from: float, to: float) -> float",
+   "params": [],
+   "doc": "rand_float(from: float, to: float) -> float"
+  },
+  {
+   "id": "pymatching.randomize",
+   "kind": "function",
+   "signature": "randomize() -> None",
+   "params": [],
+   "doc": "randomize() -> None"
+  },
+  {
+   "id": "pymatching.set_seed",
+   "kind": "function",
+   "signature": "set_seed(seed: int) -> None",
+   "params": [],
+   "doc": "set_seed(seed: int) -> None"
+  }
+ ]
+}
