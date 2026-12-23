@@ -1383,6 +1383,7 @@ struct Info {
                     ancilla_uses += s.a == kAncilla;
                     break;
                 case Kind::TableRun1:
+                case Kind::TableRun2:           // of a herald, with the ancilla first
                     ancilla_uses += s.size == 1 && p.ints[s.first] == kAncilla;
                     break;
                 case Kind::Run1:

@@ -225,3 +225,23 @@ def test_taking_the_rounding_at_once_changes_no_table():
     _take_rounding(table)
     assert time.perf_counter() - start < 0.1
     assert 1 - 1e-15 < sum(map(Fraction, table.values())) <= 1
+
+
+def test_heralds_read_natively_are_those_of_the_python_reader():
+    """The same circuit, mark and Stim text from both readers, alone, repeated and joined."""
+    texts = ["HERALDED_ERASE(0.1) 0 1\nM 0\n", "H 0\nREPEAT 3 {\nHERALDED_PAULI_CHANNEL_1(0.1, 0, 0.2, 0) 1\nM(0.2) 0\n}\n",
+             "MPP X0*Z2\nHERALDED_ERASE(0) 1\nHERALDED_ERASE(1) 0\n", "M 0 1 2 3\n"]
+
+    def seen(circuit):
+        return (str(circuit), circuit.num_qudits, getattr(circuit, "_ancilla", None),
+                getattr(circuit, "_ancilla_uses", (None,))[0], to_stim(circuit))
+
+    def made():
+        read = [from_stim(text) for text in texts]
+        return [seen(c) for c in (*read, *(c * 3 for c in read), *(a + b for a in read for b in read))]
+    if _backend._native() is not None:
+        assert all(_from_stim_native(text, 2) is not None for text in texts)
+    first = made()
+    with _backend._without_native():
+        assert made() == first
+    assert first[0][-1].startswith("HERALDED_ERASE(0.1) 0\n") and all("HERALDED" in s[-1] for s in first[:3])
