@@ -4908,21 +4908,18 @@ class _FrameCache:
         return circuits
 
 
-# About what the first import of numba and the load of the model's cached kernels take.
-_NUMBA_LOAD_NS = 190_000_000
-
-
 def _model_is_due(cache: _FrameCache) -> bool:
     """
     Whether the runs of the cached reference shot so far cost about as much as the model of its outcomes
     (sdim._reference_affine), so that a Program pays a few times the cheaper of the two at most, however
-    often it is called. Always False at odd q, where the shot costs about as much as the model's product.
+    often it is called. Always False at odd q and on small circuits, where the shot costs about as much as the
+    model's product.
 
     Both costs are estimates in nanoseconds from the circuit's G operations, n qudits, R records and k random
-    ones: the model runs m = k + 64 noiseless frame shots, O(G m / 64), and eliminates them,
-    O(k m (k + m) / 64) word operations, the shot takes O(G + n k). No clock is read, so the same calls take
-    the same way on every machine. The factors were fitted on circuits of 20 to 2,000 qubits. The first model
-    of a process imports numba for its kernels, and that wait counts as a part of the model until numba is loaded.
+    ones: the model runs m = k + 64 noiseless frame shots, O(G m / 64), eliminates them,
+    O(k m (k + m) / 512) word operations, and multiplies the records, O(R m^2 / 512). The shot takes O(G + n k).
+    No clock is read, so the same calls take the same way on every machine. The factors were fitted on circuits
+    of 20 to 1,000 qubits, for the C++ kernels of both: without them the shot does not run again.
     """
     n, d = cache.size
     if d != 2:
@@ -4930,11 +4927,15 @@ def _model_is_due(cache: _FrameCache) -> bool:
     operations, records, k = cache.plan.op.shape[0], cache.plan.num_records, cache.draws
     m = k + 64
     words = (m + 63) >> 6
-    model = 150_000 + 26 * operations * words + k * m * (words + ((k + 63) >> 6)) // 2 + 4 * records * words * words
-    if "numba" not in _sys.modules:
-        model += _NUMBA_LOAD_NS
-    shot = 5_700 + 29 * operations + 6 * n * k // 5
-    return cache.replays * shot >= model
+    model = (56_000 + 7 * operations * words + k * m * (words + ((k + 63) >> 6)) // 16
+             + records * (18 + 8 * words * words // 5))
+    if n <= 128:
+        shot = 2_500 + 2 * operations + 11 * n * k // 5
+    else:
+        shot = 5_700 + 29 * operations + 6 * n * k // 5
+    # A call on the model reads its draws and multiplies, about 15 us more than the fixed cost of a shot.
+    saved = shot - 15_000
+    return saved > 0 and cache.replays * saved >= model
 
 
 def _affine_reference(cache: _FrameCache, state, reference: np.ndarray):

@@ -45,6 +45,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from . import _backend
 from ._lazy_jit import _kernel, jit_enabled
 
 # The frame shots' seed (any seed gives the same model) and the shots beyond the number of draws,
@@ -351,6 +352,9 @@ class AffineReference:
     def outcomes(self, draws) -> np.ndarray:
         """The reference outcomes mod q (int64) of the draws, one per random measurement in order."""
         r = np.asarray(draws, dtype=np.int64)
+        native = _backend._native() if self.q == 2 else None
+        if native is not None:
+            return native.reference_model_outcomes(self.columns, self.base, np.ascontiguousarray(r))
         out = np.empty(self.num_records, dtype=np.int64)
         if self.q == 2:
             _apply_rows(self.columns, self.base, r, np.zeros(self.columns.shape[1], dtype=np.uint64), out)
@@ -387,7 +391,7 @@ def _noiseless_shifts_packed(plan, noise, shots: int, seed: int) -> np.ndarray:
     are those of the int64 kernel: record i's shot s at bit s % 64 of word s // 64 of row i.
     """
     from . import frame_packed
-    from .program import _FramePlan, _FrameStream, _chain, _frame_block_size, _init_sampled_noise
+    from .program import _FramePlan, _FrameStream, _chain, _frame_block_size, _seed_sampled_noise
     stream = object.__new__(_FrameStream)
     stream.__dict__.update(zip(_FrameStream._NOISE, noise))
     stream.modes = np.zeros_like(stream.modes)           # _NOISE_NEVER
@@ -402,7 +406,7 @@ def _noiseless_shifts_packed(plan, noise, shots: int, seed: int) -> np.ndarray:
     stream.seed = np.uint64(seed)
     stream.chain = _chain()
     stream.next_hit = np.zeros(stream.modes.shape[0], dtype=np.int64)
-    _init_sampled_noise(stream.rng, np.uint64(seed), stream.modes, stream.log_q, shots, stream.next_hit)
+    _seed_sampled_noise(stream.rng, np.uint64(seed), stream.modes, stream.log_q, shots, stream.next_hit)
     if stream.chain is not None:
         stream.rng[0] = stream.seed
     rec_lo, _, _ = frame_packed.PackedFrameShots(stream, None).next(shots)
@@ -463,11 +467,18 @@ def _build_bits(plan, noise, rows: np.ndarray, ref0: np.ndarray) -> AffineRefere
         return AffineReference(2, n, np.zeros((n, kw), dtype=np.uint64), ref0)
     m = k + _SLACK_Q2
     mw = (m + 63) >> 6
-    # Elimination, the product's tables and its work, in words.
-    if k * m * (kw + mw) + 2048 * mw * mw + n * mw * 8 * mw > _MAX_STEPS or 2048 * mw * mw > _MAX_ENTRIES:
+    native = _backend._native()
+    # Elimination, the product's tables and its work, in words. The native elimination takes eight columns at once.
+    if (k * m * (kw + mw) // (8 if native is not None else 1) + 2048 * mw * mw + n * mw * 8 * mw > _MAX_STEPS
+            or 2048 * mw * mw > _MAX_ENTRIES):
         return None
     for attempt in range(_MAX_TRIES):
         rec = _noiseless_shifts_packed(plan, noise, m, _SEED + attempt)
+        if native is not None:
+            made = native.reference_model_bits(np.ascontiguousarray(rec), rows, ref0, _backend.native_isa())
+            if made is None:
+                continue
+            return AffineReference(2, n, *made) if made else None
         matrix = np.empty((mw * 64, mw), dtype=np.uint64)
         if not _solve_bits(rec, rows, m, mw, np.zeros((m, kw + mw), dtype=np.uint64), matrix):
             continue

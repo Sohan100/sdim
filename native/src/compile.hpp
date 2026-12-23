@@ -43,6 +43,7 @@ inline bool instruction_int64(PyObject* value, int64_t& out) {
 nanobind::object list_items(nanobind::handle list);
 
 void bind_tableau_run(nanobind::module_& m);
+void bind_reference_model(nanobind::module_& m);  // reference_model.cpp
 void bind_compile(nanobind::module_& m);
 void bind_dem_build(nanobind::module_& m);  // dem_build.cpp
 void bind_dem_core(nanobind::module_& m);  // dem_core.cpp
