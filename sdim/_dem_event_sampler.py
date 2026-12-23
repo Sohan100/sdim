@@ -13,6 +13,7 @@ reads as never and always, and one that it refuses with its own error. So do the
 from __future__ import annotations
 
 import copy
+import functools
 import operator
 import threading
 
@@ -22,7 +23,7 @@ from . import _backend
 from . import _poisson_kernel as kernel
 from ._model_store import ModelStore
 from ._poisson_build import build_plan, native_rows
-from ._poisson_plan import DEM_STREAM, MAX_PAIRS, value_bytes
+from ._poisson_plan import DEM_STREAM, value_bytes
 from .dem import (
     CompiledDemSampler,
     DetectorErrorModel,
@@ -45,7 +46,9 @@ from .dem import (
 _SPARSE_PIECE_BYTES = 1 << 22
 # The types of the rows of a tile by the bytes of a value.
 _ROW_TYPES = {n: np.dtype(f"u{n}") for n in (1, 2, 4)}
-_BITS = np.dtype(np.uint8)
+# Calls of at most this many shots, those of a tile, try `_EventRows.sample_small`.
+_SMALL_SHOTS = 1024
+_BYTES = np.dtype(np.uint8)
 # The shots of a block of the default walk.
 _DEFAULT_BLOCK = 256
 
@@ -86,8 +89,26 @@ def _native_key(seed) -> tuple | None:
 class _EventRows(kernel.EventStream):
     """An `EventStream` that writes to arrays of the caller."""
 
+    # What `EventStream.__init__` sets, for the streams of `native_rows`. The cached properties are for later calls.
+    _stream, _next, _kept, _tile_ns = DEM_STREAM, 0, (-1, None), None
+    _nprime = None      # of the numba kernel
+    _made = None
     # The columns of the list of the model, as sdim._native packs them, or None for a stream that was made another way.
     copy = None
+
+    @functools.cached_property
+    def plan(self) -> _NativePlan:
+        return _NativePlan(*self._made[:4])
+
+    @functools.cached_property
+    def _stride(self) -> int:
+        q, width = self._made[:2]
+        return (width + 7) // 8 if q == 2 else width
+
+    @functools.cached_property
+    def _dtype(self) -> np.dtype:
+        q = self._made[0]
+        return _ROW_TYPES[1 if q == 2 else value_bytes(q)]
 
     def __init__(self, dem, seed, plan=None, made: tuple | None = None):
         key, made = made or (None if plan is not None else _native_key(seed), None)
@@ -96,20 +117,25 @@ class _EventRows(kernel.EventStream):
         if made is None:
             super().__init__(dem, seed, plan=plan)
             return
-        q, width, shots, rows, self.copy = made
-        self.plan = _NativePlan(q, width, shots, rows)
+        self._made, self._rows, self.copy = made, made[3], made[4]
         self._start, self._gamma = key
-        self._stream = DEM_STREAM
         self._columns = (dem.num_detectors, dem.num_observables)
-        self._next = 0
-        self._kept = (-1, None)
         self._lock = threading.Lock()
-        self._nprime = None     # of the numba kernel
-        self._stride = (width + 7) // 8 if q == 2 else width
-        self._dtype = _ROW_TYPES[1 if q == 2 else value_bytes(q)]
-        self._tile_ns = None
         self._isa = _backend.native_isa()
-        self._rows = rows
+
+    def sample_small(self, shots: int, dtype, bit_packed: bool) -> tuple | None:
+        """
+        `sample` for a small call, by one native call that makes the arrays. None if it does not take them. The caller holds
+        the lock of its sampler, so that no other call uses this stream.
+        """
+        rows = self._rows
+        if rows is None:
+            return None
+        first = self._next
+        made = rows.sample_new(first, shots, _BYTES if bit_packed else dtype, *self._columns, bit_packed, self._isa)
+        if made is not None:
+            self._next = first + shots
+        return made
 
     def fill(self, det, obs, bit_packed: bool, write: int = kernel._WRITE_ALL) -> None:
         """Writes the next len(det) shots to every row of two C-contiguous arrays of one type."""
@@ -132,10 +158,20 @@ class _EventRows(kernel.EventStream):
             if tiles == 1:
                 task(0, 1)
             else:
-                work = tiles * self._tile_cost() + kernel._BYTE_NS * shots * det.shape[1] * dtype.itemsize
+                # A tile that an earlier call began is kept, so only the other tiles are drawn.
+                drawn = tiles - (first % size > 0)
+                work = drawn * self._tile_cost() + kernel._BYTE_NS * shots * det.shape[1] * dtype.itemsize
                 self._share(task, tiles, work, None)
             # Only here, so a call that raised above leaves the stream as it was.
             self._next = stop
+
+
+def _model_of(store: ModelStore, dimension: int, num_detectors: int, num_observables: int) -> DetectorErrorModel:
+    """A model with the mechanisms of a store, without labels."""
+    model = object.__new__(DetectorErrorModel)
+    model.__dict__.update(dimension=dimension, num_detectors=num_detectors, num_observables=num_observables,
+                          mechanisms=store, approximate=False)
+    return model
 
 
 def _rows_of(dem, seed) -> _EventRows | None:
@@ -145,8 +181,9 @@ def _rows_of(dem, seed) -> _EventRows | None:
         return None
     try:
         return _EventRows(dem, seed)
-    except ValueError:
-        # The default walk samples the model or says what is wrong with it.
+    except (TypeError, ValueError):
+        # The default walk samples the model or says what is wrong with it. A TypeError comes from a probability that is
+        # no number.
         return None
 
 
@@ -165,7 +202,7 @@ class ModelEvents:
             return None
         try:
             return cls(dem, build_plan(dem))
-        except ValueError:
+        except (TypeError, ValueError):
             return None
 
     def rows(self, seed: int) -> _EventRows:
@@ -261,23 +298,8 @@ class EventDemSampler(CompiledDemSampler):
         if default is None:
             self._default_args = dem.__dict__.get("mechanisms") if rows.copy is None else rows.copy, seed
         self._default_next = 0
-        self._short = self._short_call()
         self._lock = threading.Lock()
         self._made_lock = threading.Lock()
-
-    def _short_call(self) -> tuple:
-        """
-        What a short call needs: the native call or None, the largest number of shots, the shots of a tile, the end of
-        the stream, and the instruction set.
-        """
-        rows, dtype, tile = self._events._rows, self._dtype, self._events.plan.shots
-        if (rows is None or dtype.kind not in "biu" or not dtype.isnative
-                or self._dimension > 2 and (dtype.kind == "b" or dtype.itemsize < self._events._dtype.itemsize)):
-            return None, 0, 1, 0, ""
-        most = min(kernel._SMALL_SHOTS, kernel._SMALL_BYTES // max(1, self._num_detectors * dtype.itemsize))
-        # The native calls count shots in 64 bits.
-        end = min(MAX_PAIRS // max(1, rows.blocks) * tile, (1 << 63) - 2 * tile)
-        return rows.sample_new, most, tile, end, self._events._isa
 
     def _default(self) -> _DefaultSampler:
         """The sampler of the default walk with the same model and seed, made on first use."""
@@ -290,8 +312,7 @@ class EventDemSampler(CompiledDemSampler):
                     store, seed = self._default_args
                     if type(store) is not ModelStore:
                         store = ModelStore.copied(_backend._native().unpacked_columns(store))
-                    model = DetectorErrorModel(self._dimension, self._num_detectors, self._num_observables)
-                    model.__dict__["mechanisms"] = store
+                    model = _model_of(store, self._dimension, self._num_detectors, self._num_observables)
                     made = self._default_made = _DefaultSampler(model, seed, self._dtype)
                     self._default_args = None
         return made
@@ -301,18 +322,6 @@ class EventDemSampler(CompiledDemSampler):
 
     def sample(self, shots: int, return_fired: bool = False, *, postselect=None, bit_packed: bool = False):
         shots = operator.index(shots)
-        draw, most, tile, end, isa = self._short
-        if 0 < shots <= most and not return_fired and postselect is None and (not bit_packed or self._dimension == 2):
-            # One native call makes both arrays, if the shots are in one tile.
-            with self._lock:
-                events = self._events
-                first = events._next
-                stop = first + shots
-                if first // tile == (stop - 1) // tile and stop <= end:
-                    rows = draw(first, shots, _BITS if bit_packed else self._dtype, self._num_detectors,
-                                self._num_observables, bool(bit_packed), isa)
-                    events._next = stop
-                    return rows
         if shots < 0:
             raise ValueError(f"cannot draw {shots} shots")
         if bit_packed:
@@ -328,6 +337,12 @@ class EventDemSampler(CompiledDemSampler):
             return _postselected(result, mask)
         if return_fired:
             return self._with_default(shots, lambda sampler, n: sampler.sample(n, True), self._cut_dense)
+        if 0 < shots <= _SMALL_SHOTS and shots * (self._num_detectors >> 3 if bit_packed else self._num_detectors
+                                                  * self._dtype.itemsize) < kernel._SMALL_BYTES:
+            with self._lock:
+                result = self._events.sample_small(shots, self._dtype, bool(bit_packed))
+            if result is not None:
+                return result
         with self._lock:
             return self._events.sample(shots, self._dtype, bool(bit_packed))
 

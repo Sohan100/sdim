@@ -3,7 +3,11 @@
 import json
 import random
 import re
+import subprocess
+import sys
+import textwrap
 import threading
+import tracemalloc
 from contextlib import nullcontext
 
 import numpy as np
@@ -1034,3 +1038,109 @@ def test_the_native_plan_is_the_same_for_the_first_and_later_models_of_a_dimensi
         with _without_native():
             expected = build.build_plan(dem)
         _assert_equal_plans(build.build_plan(dem), expected)
+
+
+@pytest.mark.parametrize("q", [2, 3, 257])
+def test_a_mechanism_with_many_equal_generators_needs_little_memory(q):
+    # Its matrix has a column for each target, not for each entry: 40,000 cells here, not 8 * 10**8.
+    n = 20000
+    many = DetectorErrorModel(q, 5, 0, [ErrorMechanism(0.1, [{1: 1, 3: q - 1}, {3: q - 1, 1: 1}] * (n // 2)),
+                                        ErrorMechanism(0.2, [{0: 1}])])
+    few = DetectorErrorModel(q, 5, 0, [ErrorMechanism(0.1, [{1: 1, 3: q - 1}]), ErrorMechanism(0.2, [{0: 1}])])
+    for native in (True, False):
+        with nullcontext() if native else _without_native():
+            tracemalloc.start()
+            try:
+                made = build.build_plan(many)
+                peak = tracemalloc.get_traced_memory()[1]
+            finally:
+                tracemalloc.stop()
+            assert peak < 200 << 20
+            _assert_equal_plans(made, build.build_plan(few))
+
+
+@pytest.mark.parametrize("q", [3, 257])
+def test_wide_mechanisms_give_the_same_plan(q, monkeypatch):
+    rng = random.Random(q)
+    mechanisms = [ErrorMechanism(0.1, [{t: rng.randrange(1, q) for t in rng.sample(range(30), 12)}
+                                       for _ in range(rng.randint(1, 8))]) for _ in range(20)]
+    dem = DetectorErrorModel(q, 30, 0, mechanisms)
+    with _without_native():
+        expected = build.build_plan(dem)
+        monkeypatch.setattr(build, "_MANY_CELLS", 0)
+        _assert_equal_plans(build.build_plan(dem), expected)
+
+
+@pytest.mark.parametrize("q", [0, -3, 1 << 31, 2147483659, 4294967291, (1 << 61) - 1])
+def test_a_dimension_outside_the_range_is_refused(q):
+    # Products of two residues leave int64 above it.
+    dem = DetectorErrorModel(q, 2, 0, [ErrorMechanism(0.5, [{0: 5, 1: 7}, {0: 5, 1: 7}])])
+    for native in (True, False):
+        with nullcontext() if native else _without_native(), pytest.raises(ValueError, match="needs a dimension between"):
+            build.build_plan(dem)
+
+
+def _run_alone(code):
+    """Runs code in a process of its own, where a crash is a failed test."""
+    setup = """
+        import numpy as np
+        import sdim._native as native
+        from sdim import _poisson_build as build, _poisson_plan as rules
+        from sdim._poisson_kernel import EventStream, _slow_counts
+        from sdim.dem import DetectorErrorModel, ErrorMechanism
+
+        def rows_of(q, shots, stride):
+            p = build.build_plan(DetectorErrorModel(q, 9, 0, [ErrorMechanism(0.4, [{0: 1, 8: 1}])]))
+            stream = EventStream(DetectorErrorModel(q, 9, 0, []), 1)
+            return native.EventRows(p.blocks, p.cells, p.counts, p.guide, p.entries, p.entry, p.choice, p.choices,
+                                    p.factors, p.mean, _slow_counts, shots, stride, 1, 3, 0, q, stream._nprime,
+                                    rules.values_per_word(q))
+
+        def refused(call, *args):
+            try:
+                call(*args)
+            except ValueError:
+                return
+            raise AssertionError(f"{args} was not refused")
+    """
+    done = subprocess.run([sys.executable, "-c", textwrap.dedent(setup) + textwrap.dedent(code)],
+                          capture_output=True, text=True, timeout=300)
+    assert done.returncode == 0, (done.returncode, done.stderr[-2000:])
+
+
+@pytest.mark.parametrize("q", [2, 3])
+def test_a_tile_whose_bytes_leave_int64_is_refused(q):
+    if _native() is None:
+        return
+    _run_alone(f"""
+        for shots, stride in ((1024, 1 << 53), (1024, 1 << 54), (1024, 1 << 61), (1024, 1 << 62), (2, 1 << 62),
+                              (1024, (1 << 63) - 1), (2048, 9), (1 << 62, 9), (3, 9), (0, 9), (1024, 0)):
+            refused(rows_of, {q}, shots, stride)
+        for shots, stride in ((1024, (1 << 53) - 1), (1, (1 << 63) - 1), (1024, 9)):
+            rows_of({q}, shots, stride).draw(0, 0, np.zeros(0, dtype=np.uint8), "scalar")
+        out = np.zeros(1024 * 9, dtype=np.uint8)
+        rows_of({q}, 1024, 9).draw(0, 1, out, "scalar")
+        assert out.any()
+    """)
+
+
+@pytest.mark.parametrize("q", [2, 3, 257])
+def test_numbers_of_columns_near_the_end_of_int64_are_refused(q):
+    if _native() is None:
+        return
+    _run_alone(f"""
+        top = (1 << 63) - 1
+        det, obs = np.zeros((4, 9), dtype=np.int64), np.zeros((4, 0), dtype=np.int64)
+        bits, none = np.zeros((4, 2), dtype=np.uint8), np.zeros((4, 0), dtype=np.uint8)
+        for shots, stride in ((1024, 18), (1, top), (1, 1 << 61)):
+            rows = rows_of({q}, shots, stride)
+            for detectors, observables in ((top, 0), (top - 1, 0), (top - 7, 7), (0, top), (top, top), (1 << 62, 1 << 62),
+                                           (-1, 1), (1, -1)):
+                refused(rows.sample, 0, 0, 4, det, obs, detectors, observables, False, 0, "scalar")
+                refused(rows.sample, 0, 0, 4, bits, none, detectors, observables, True, 0, "scalar")
+        rows = rows_of({q}, 1024, 18)
+        rows.sample(0, 0, 4, det, obs, 9, 0, False, 0, "scalar")
+        most = 144 if {q} == 2 else 18 if {q} == 3 else 9
+        rows.sample(0, 0, 4, np.zeros((4, most), dtype=np.int64), obs, most, 0, False, 0, "scalar")
+        refused(rows.sample, 0, 0, 4, np.zeros((4, most + 1), dtype=np.int64), obs, most + 1, 0, False, 0, "scalar")
+    """)

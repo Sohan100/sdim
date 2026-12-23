@@ -164,6 +164,73 @@ def test_a_changed_table_is_seen():
     assert program.sample_detectors(4000)[0].all()
 
 
+@pytest.mark.parametrize("q", (2, 3))
+@pytest.mark.parametrize("shots", (10, 600))
+@pytest.mark.parametrize("before", (0.0, 0.5))
+def test_a_changed_table_with_one_row_is_seen(q, shots, before):
+    """Also one that did nothing when the plan was made."""
+    table = {(1, 0): 0.5}
+    circuit = Circuit(1, q)
+    circuit.add_gate("N1", 0, pauli_probs=table)
+    table[1, 0] = before
+    circuit.add_gate("M", 0)
+    circuit.add_gate("DETECTOR", expr="rec[-1]")
+    program = Program(circuit)
+    for _ in range(3):
+        assert before or not program.sample_detectors(shots)[0].any()
+    table[1, 0] = 1.0
+    for _ in range(2):
+        assert (program.sample_detectors(shots)[0] == 1).all()
+    table[1, 0] = 0.0
+    assert not program.sample_detectors(shots)[0].any()
+
+
+@pytest.mark.parametrize("shots", (10, 600))
+def test_a_changed_array_with_one_number_is_seen(shots):
+    prob, factor = np.array(0.0), np.array(1)
+    circuit = Circuit(1, 5)
+    circuit.add_gate("N1", 0, noise_channel="f", prob=prob)
+    circuit.add_gate("M", 0)
+    circuit.add_gate("DETECTOR", expr="rec[-1]")
+    program = Program(circuit)
+    for _ in range(3):
+        assert not program.sample_detectors(shots)[0].any()
+    prob[...] = 1.0
+    for _ in range(2):
+        assert program.sample_detectors(shots)[0].all()
+    # The other plan has nothing that can change but the factor.
+    circuit = Circuit(2, 5)
+    circuit.add_gate("N1", 0, noise_channel="f", prob=1.0)
+    circuit.add_gate("CNOT", 0, 1)
+    circuit.add_gate("MUL", 1, a=factor)
+    circuit.add_gate("M", [0, 1])
+    circuit.add_gate("DETECTOR", expr="rec[-1] - rec[-2]")
+    program = Program(circuit)
+    for _ in range(3):
+        assert not program.sample_detectors(shots)[0].any()
+    factor[...] = 2
+    for _ in range(2):
+        assert program.sample_detectors(shots)[0].all()
+
+
+@pytest.mark.parametrize("q", (2, 3))
+@pytest.mark.parametrize("expr", ("1 + rec[-1]", "rec[-1] + 1", "rec[-1] - rec[-2] - 1", "1"))
+def test_a_detector_with_a_constant_keeps_the_other_sampler(q, expr, monkeypatch):
+    circuit = Circuit(2, q)
+    circuit.add_gates("N1", [0, 1], noise_channel="d", prob=0.4)
+    circuit.add_gates("M", [0, 1])
+    circuit.add_gate("DETECTOR", expr=expr)
+
+    def rows(shots):
+        seeded(1)
+        return Program(circuit).sample_detectors(shots)[0], random.getstate()
+
+    on = [rows(shots) for shots in (10, 600)]
+    monkeypatch.delenv("SDIM_FRAME_EVENTS")
+    for (det, state), (other, after) in zip(on, [rows(shots) for shots in (10, 600)]):
+        assert (det == other).all() and state == after
+
+
 @pytest.mark.parametrize("expr", ("rec[0] * rec[1]", "rec[0] ** 2 + rec[-1]"))
 def test_other_detectors_keep_the_other_sampler(expr, monkeypatch):
     circuit = Circuit(2, 3)
@@ -283,7 +350,7 @@ def test_a_call_for_a_few_shots_gives_what_a_long_way_gives(monkeypatch):
                     program = Program(random_circuit(q, 5))
                     program.sample_detectors(3)     # whose reference shot nobody reads
                     det, obs = program.sample_detectors(shots, **options)
-                    after = int(np.random.randint(1 << 60)), random.random()
+                    after = int(np.random.randint(1 << 60, dtype=np.int64)), random.random()
                     found.append((det.dtype, obs.dtype, det.tolist(), obs.tolist(), after, outcomes(program)))
                 assert found[0] == found[1]
 

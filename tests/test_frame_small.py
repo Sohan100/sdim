@@ -1,7 +1,9 @@
 """Calls of the forward frame sampler for a few shots (native/src/frame_small.cpp) against its reference and the longer way."""
 
 import gc
+import os
 import random
+import subprocess
 import sys
 import threading
 import weakref
@@ -19,6 +21,9 @@ from sdim import Circuit, Program, _backend, _frame_forward
 DIMENSIONS = (2, 3, 5, 7, 65537, 2147483629)
 NATIVE = _backend._native() is not None
 native_only = pytest.mark.skipif(not NATIVE, reason="needs the extension")
+# The calls take their 64 bits from np.random.get_bit_generator, and sdim goes the longer way without it.
+GENERATOR = hasattr(np.random, "get_bit_generator")
+needs_generator = pytest.mark.skipif(not GENERATOR, reason="needs np.random.get_bit_generator, which NumPy has from 1.24 on")
 
 
 @pytest.fixture(autouse=True)
@@ -43,7 +48,7 @@ def calls(monkeypatch):
             counts["again"] += 1
             return made.again(*args)
 
-    monkeypatch.setattr(_frame_forward, "_small_calls", lambda: Counted())
+    monkeypatch.setattr(_frame_forward, "_small_calls", lambda: Counted() if made is not None else None)
     return counts
 
 
@@ -120,12 +125,24 @@ def test_every_type_and_packed_rows_are_those_of_the_longer_way(q):
 def test_a_new_circuit_takes_one_call(q, calls):
     program = Program(plain_circuit(q, 0))
     program.sample_detectors(1)
-    assert calls == {"first": 1, "again": 0}
+    assert calls == {"first": int(GENERATOR), "again": 0}
     program.sample_detectors(40)
-    assert calls == {"first": 1, "again": 1}
+    assert calls == {"first": int(GENERATOR), "again": int(GENERATOR)}
     program.circuits[0].add_gate("DETECTOR", expr="rec[-1]")
     before = program.sample_detectors(1)[0].shape[1]
-    assert before == 4 * 4 + 1 and calls["first"] == 2
+    assert before == 4 * 4 + 1 and calls["first"] == 2 * GENERATOR
+
+
+@native_only
+@pytest.mark.parametrize("q", DIMENSIONS)
+def test_the_rows_without_a_bit_generator_to_ask_for(q, monkeypatch):
+    """NumPy before 1.24 has no get_bit_generator."""
+    want = [call(plain_circuit(q, 7), 7, shots) for shots in (1, 9, 512)]
+    monkeypatch.setattr(_frame_forward, "_bit_generator", None)
+    monkeypatch.setattr(_frame_forward, "_made_calls", (None, None))
+    assert _frame_forward._small_calls() is None
+    for shots, rows in zip((1, 9, 512), want, strict=True):
+        assert same(call(plain_circuit(q, 7), 7, shots), rows)
 
 
 def test_outputs_above_the_size_of_the_pool():
@@ -272,7 +289,7 @@ def test_the_order_of_the_parameters_of_a_noise_gate_does_not_matter(calls):
         circuit.add_gate("M", 0)
         circuit.add_gate("DETECTOR", expr="rec[-1]")
         rows.append(call(circuit, 5, 60))
-    assert same(*rows) and rows[0][0].any() and calls["first"] == 2
+    assert same(*rows) and rows[0][0].any() and calls["first"] == 2 * GENERATOR
 
 
 @native_only
@@ -302,6 +319,7 @@ def test_a_kept_count_is_the_count_without_its_table():
 
 
 @native_only
+@needs_generator
 def test_arguments_that_cannot_be():
     calls = _frame_forward._small_calls()
     circuit = plain_circuit(2, 0)
@@ -323,7 +341,7 @@ def test_arguments_that_cannot_be():
 
 @native_only
 def test_nothing_is_left_behind():
-    """Neither the store, its readers and its lock, nor references to shared objects, also after an error."""
+    """Neither the store, its readers and its lock, nor references to shared objects."""
     circuit = plain_circuit(2, 0)
     store = circuit.__dict__["operations"]
     for _ in range(3):
@@ -343,6 +361,12 @@ def test_nothing_is_left_behind():
     del circuit, store, watched
     gc.collect()
     assert alive() is None
+
+
+@native_only
+@needs_generator
+def test_nothing_is_left_behind_after_an_error():
+    byte = np.dtype(np.uint8)
 
     def bad(*_):
         raise KeyError("rate")
@@ -384,6 +408,7 @@ def test_threads_with_circuits_of_their_own_and_one_shared():
         assert all(pool.map(run, range(8)))
 
 
+@needs_generator
 def test_another_bit_generator_of_numpy():
     """np.random.seed and set_bit_generator decide where a call takes its 64 bits from."""
     before = np.random.get_bit_generator()
@@ -414,3 +439,57 @@ def test_other_threads_wait_for_the_lock_of_the_circuit():
         assert not done.wait(0.1)
     assert done.wait(20)
     thread.join()
+
+
+FIRST_CALLS = '''
+import sys
+import numpy as np
+from sdim import Circuit, Program
+q, kind = int(sys.argv[1]), sys.argv[2]
+circuit = Circuit(2, q)
+if kind == "sums":
+    circuit.add_gate("DETECTOR", expr="0")
+    circuit.add_gate("LOGICAL_OBSERVABLE", expr="0")
+elif kind == "records":
+    circuit.add_gates("M", [0, 1])
+elif kind == "gate":
+    circuit.add_gate("H", 0)
+rest = [{}, {"dtype": np.uint8}] + [{"bit_packed": True}] * (q == 2)
+rest = rest[int(sys.argv[3]):] + rest[:int(sys.argv[3])]
+for shots in (10, 0, 1, 3000):
+    for more in rest:
+        sums = int(kind == "sums")
+        for part in Program(circuit).sample_detectors(shots, **more):
+            assert part.shape == (shots, sums) and not part.any()
+        records = Program(circuit).sample_measurements(shots, **more)
+        width = 2 if kind == "records" else 0
+        assert records.shape == (shots, (width + 7) // 8 if "bit_packed" in more else width) and not records.any()
+print("ok")
+'''
+
+
+@pytest.mark.parametrize("first", (0, 1, 2))
+@pytest.mark.parametrize("kind", ("nothing", "sums", "records", "gate"))
+@pytest.mark.parametrize("q", (2, 3))
+def test_the_first_call_of_a_process_for_a_circuit_without_noise(q, kind, first, tmp_path):
+    """An empty circuit has used nothing of the extension before, and a packed call nothing of NumPy's types."""
+    if q > 2 and first == 2:
+        return
+    path = os.pathsep.join(x for x in sys.path if x)
+    done = subprocess.run([sys.executable, "-P", "-c", FIRST_CALLS, str(q), kind, str(first)], capture_output=True, text=True,
+                          cwd=tmp_path, env={**os.environ, "PYTHONPATH": path})
+    assert done.returncode == 0 and done.stdout == "ok\n", done.stderr[-2000:]
+
+
+@pytest.mark.parametrize("dtype", (np.uint8, np.uint16, np.uint32, np.uint64))
+def test_many_observables_from_a_table(dtype):
+    """The observables stand behind the detectors in a row of the table, whose end is the end of the memory."""
+    circuit = Circuit(1, 2)
+    circuit.add_gate("N1", 0, prob=0.01, noise_channel="f")
+    circuit.add_gate("M", 0)
+    circuit.add_gate("DETECTOR", expr="rec[-1]")
+    for _ in range(62):
+        circuit.add_gate("LOGICAL_OBSERVABLE", expr="rec[-1]")
+    for shots in (64, 256, 1000):
+        det, obs = Program(circuit).sample_detectors(shots, dtype=dtype)
+        assert det.shape == (shots, 1) and obs.shape == (shots, 62) and (obs == det).all()

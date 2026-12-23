@@ -931,6 +931,8 @@ nb::object model_columns_of_rows(const NoiseRowInts& rows, I64Span ir_index, PyO
                          rows.q1.data(), w.code.data(), std::move(names));
 }
 
+double merge_probabilities(double a, double b) { return merge_pair_exact(a, b); }
+
 nb::object mechanisms_core(nb::handle cls, nb::handle class_names, int64_t d, bool merge,
                            nb::handle codes_obj, nb::handle channels_obj, nb::handle ir_obj, nb::handle q0_obj,
                            nb::handle q1_obj, nb::handle prob_obj, nb::handle pi_obj, I64Span probe_start,

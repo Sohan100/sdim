@@ -35,6 +35,8 @@ _TRUE = {"1", "true", "yes", "on"}
 _native_module = None
 # The extension whose chain walk has received the geometric tables.
 _chain_module = None
+# The extension whose fault-count kernels have received them.
+_fault_count_module = None
 # Why the extension is not used, once it has been looked up and is not.
 _native_error = None
 # The instruction set of `native_isa()`, read once from SDIM_NATIVE_ISA or the CPU.
@@ -59,6 +61,23 @@ def _native_chain():
     native.chain_walk_tables(_LN_C, _geometric._LN_C_LO, _INV_C, _geometric._INV_K_HI, _geometric._INV_K_LO,
                              float(_LN2), float(_geometric._LN2_LO))
     _chain_module = native
+    return native
+
+
+def _fault_count_native():
+    """`_native()` with the logarithm tables of its fault-count kernels set, or None."""
+    global _fault_count_module
+    native = _native()
+    if native is None or native is _fault_count_module:
+        return native
+    if not hasattr(native, "group_pmfs"):
+        return None
+    from . import _geometric
+    from .dem_fast import _INV_C, _LN2, _LN_C
+
+    native.fault_count_tables(_LN_C, _geometric._LN_C_LO, _INV_C, _geometric._INV_K_HI, _geometric._INV_K_LO,
+                              float(_LN2), float(_geometric._LN2_LO))
+    _fault_count_module = native
     return native
 
 
@@ -390,7 +409,8 @@ def compile_operations(circuit):
     """
     operations = getattr(circuit, "__dict__", {}).get("operations")
     if (type(operations) is _OperationStore and _native() is not None
-            and operations.block_arrays() is not None):
+            and not (operations.nodes and operations.exposed())
+            and operations.block_arrays(False) is not None):
         return operations
     return circuit.operations
 

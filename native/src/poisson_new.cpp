@@ -7,6 +7,7 @@
 #include <stdexcept>
 #include <utility>
 
+#include "compile.hpp"
 #include "model_store.hpp"
 #include "numpy_out.hpp"
 
@@ -15,6 +16,9 @@ using namespace nb::literals;
 
 namespace sdim_native {
 namespace {
+
+// The most shots of a tile (sdim._poisson_plan.tile_shots).
+constexpr int64_t kMostTileShots = 1024;
 
 // What sdim._poisson_build._row_rules and _plan_rules say about a model, and the key of its stream.
 struct RowRules {
@@ -31,7 +35,8 @@ struct RowRules {
 template <class Plan>
 nb::object rows_of(const RowRules& r, const Plan& plan) {
     EventArrays arrays;
-    if (r.shots < 1 || (r.shots & (r.shots - 1)) != 0 || r.stride < 1 || r.block_sources < 1 || r.per_word < 1 ||
+    if (r.shots < 1 || r.shots > kMostTileShots || (r.shots & (r.shots - 1)) != 0 || r.stride < 1 ||
+        r.stride > INT64_MAX / r.shots || r.block_sources < 1 || r.per_word < 1 ||
         r.rate_span < 0 || r.rate_span > 128 || r.class_cells < 1) {
         throw std::invalid_argument("these are not the rules of a plan");
     }

@@ -504,14 +504,15 @@ class EventStream:
         with `bit_packed` bits in little-endian order.
         """
         shots = _checked_shots(shots)
-        p, dtype = self.plan, _BITS if bit_packed else np.dtype(dtype)
+        dtype = _BITS if bit_packed else np.dtype(dtype)
         nd, no = columns = self._columns
+        q = self.plan.dimension
         if (self._rows is None or dtype.kind not in "biu" or not dtype.isnative
-                or p.dimension > 2 and (bit_packed or dtype.kind == "b" or dtype.itemsize < self._dtype.itemsize)):
+                or q > 2 and (bit_packed or dtype.kind == "b" or dtype.itemsize < self._dtype.itemsize)):
             return self._split(self.packed(shots, threads), columns, dtype, bit_packed)
         if bit_packed:
             nd, no = (nd + 7) // 8, (no + 7) // 8
-        size, bytes_ = p.shots, nd * dtype.itemsize
+        size, bytes_ = self.plan.shots, nd * dtype.itemsize
         if 0 < shots <= _SMALL_SHOTS and shots * bytes_ <= _SMALL_BYTES:
             # The usual small call costs little more than its two arrays. It makes them without the pool.
             det, obs = np.empty((shots, nd), dtype), np.empty((shots, no), dtype)
@@ -529,7 +530,7 @@ class EventStream:
         # write only the ones pays for the wide types at q = 2. Small arrays never come from the pool.
         if shots * bytes_ < _SMALL_BYTES:
             det, obs, write = np.empty(shape, dtype), np.empty(obs_shape, dtype), _WRITE_ALL
-        elif shots * bytes_ > _POOL_BYTES and p.dimension == 2 and dtype.itemsize >= 4:
+        elif shots * bytes_ > _POOL_BYTES and q == 2 and dtype.itemsize >= 4:
             det, obs, write = np.zeros(shape, dtype), np.zeros(obs_shape, dtype), _WRITE_ONES
         else:
             det, warm = _backend.output_empty_warm(shape, dtype)

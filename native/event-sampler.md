@@ -77,7 +77,13 @@ The builder needs the exact rate only for the largest rate of a class. `close_ra
 With the extension, `sample` writes straight from the rows of the tiles. At q > 2 this holds for integer types that are at least as wide as a residue of a row. Every other case goes through `packed` and a conversion.
 
 `native.EventRows` holds the arrays of a plan and the key of a stream. `draw(first, n, out, isa)` writes whole tiles. `sample(first, from, to, det, obs, detectors, observables, packed, write, isa)` writes the shots `first + from` to `first + to - 1` of the stream to rows `from` to `to - 1` of the arrays. Threads can call it at the same time for ranges that do not overlap. It keeps the last tile that a call used in part.
-`sample_new(first, shots, dtype, detectors, observables, packed, isa)` makes the two arrays itself, which saves most of the time of a call for a few shots. `EventDemSampler.sample` uses it for a short call inside one tile.
+`sample_new(first, n, dtype, detectors, observables, packed, isa)` makes the two arrays itself, which saves most of the time of a small call. It gives None, and draws nothing, for shots of more than one tile, for arrays of 64 KiB or more and for a type that `sample` does not write. `EventDemSampler.sample` tries it for every call of up to 1,024 shots.
+
+## Parts that are written later
+
+A plan of `event_rows_of_model` or `event_rows_of_list` has its blocks when the call returns, but not yet the contents of `cells`, `entries` and `entry`. `BlockParts` writes them once, under a lock. A draw of a few shots asks for the cells of the blocks that have an event in its shots, and for the entries of the sources of these events. Any larger draw asks for everything first, and the sources of the model are freed then.
+
+A thread that writes the cells may not hold the GIL, so it cannot call Python for a rate. `plan_arrays` therefore makes each rate exact before it returns, if a cell depends on the difference.
 
 ## The first shots
 
