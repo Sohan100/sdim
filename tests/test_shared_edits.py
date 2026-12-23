@@ -8,11 +8,11 @@ import numpy as np
 import pytest
 
 import sdim.circuit as module
-from sdim import Circuit, Program, _backend, magic
+from sdim import Circuit, Program, _backend, _frame_forward, magic
 from sdim._pauli_run import _operations
 from sdim._periods import find_periods
 from sdim.dem import DetectorErrorModel
-from sdim.stim_io import to_stim
+from sdim.stim_io import from_stim, to_stim
 
 NATIVE = _backend._native() is not None
 NOISE, FLIP = 1, 2      # the places of the N1 and the X in _body
@@ -153,6 +153,41 @@ def test_a_kept_program_sees_one_more_round(q, events, monkeypatch):
             assert program.sample_measurements(shots).shape == (shots, rounds)
 
 
+@pytest.mark.parametrize("events", ("", "1"))
+@pytest.mark.parametrize("noise", (False, True))
+@pytest.mark.parametrize("q", (2, 3))
+def test_a_kept_program_sees_a_repeated_circuit(q, noise, events, monkeypatch):
+    """`*=` changes the count of a loop in place."""
+    if events:
+        monkeypatch.setenv("SDIM_FRAME_EVENTS", "1")
+    one = Circuit(1, q)
+    if noise:
+        one.add_gate("N1", 0, prob=0.3, noise_channel="f")
+    one.add_gate("M", 0)
+    one.add_gate("DETECTOR", expr="rec[-1]")
+    for shots in (1, 20, 700):
+        for rounds in (1, 2, 5):
+            whole = one * rounds
+            program = Program(whole)
+            for _ in range(3):
+                assert program.sample_detectors(shots)[0].shape == (shots, rounds)
+                whole *= 2
+                rounds *= 2
+
+
+@pytest.mark.parametrize("use_native", (False, True))
+@pytest.mark.parametrize("q", (2, 3))
+def test_a_forward_plan_sees_the_change(q, use_native):
+    """`plan_of` by itself, since the callers in sdim have asked for the operations before it."""
+    x = _body(q) * 5
+    y = x * 1
+    x.operations[NOISE].params["prob"] = 0.0
+    x.operations[FLIP].qudit_index = 1
+    found = _frame_forward.plan_of([y], 2, q, use_native=use_native)
+    wanted = _frame_forward.plan_of([_listed(y)], 2, q, use_native=use_native)
+    assert found.expected == wanted.expected
+
+
 def test_the_magic_model_of_the_reviewer():
     b = Circuit(1, 3)
     b.add_gate("T", 0)
@@ -164,3 +199,36 @@ def test_the_magic_model_of_the_reviewer():
     x.operations[1].params["prob"] = 0.3
     assert _model(y) == _model(_listed(y))
     assert magic.model(y).probability.sum() > 2 * before
+
+
+def test_the_magic_arrays_of_a_shared_circuit():
+    """By themselves, since `_native_model` looks at the circuit too."""
+    x = _body(3, t_gate=True) * 5
+    y = x * 1
+    x.operations[NOISE].params["prob"] = 0.4
+    assert magic._store_arguments(y, 3, 2) is None
+    assert magic._native_model(y, True, False) == (None, None, False)
+
+
+def _state(circuit):
+    return ([(op.gate_id, op.qudit_index, op.target_index, op.params) for op in circuit.operations], circuit.num_qudits,
+            circuit.__dict__.get("_ancilla"))
+
+
+def test_the_ancilla_of_circuits_that_could_share_their_arrays(monkeypatch):
+    """The ancilla of a product measurement moves behind the qudits of the wider circuit in every join."""
+    measured = "MPP X0*X1\nDETECTOR rec[-1]"
+    for texts in ((measured, "H 3\nM 3"), ("H 3\nM 3", measured), (measured, "MPP Z0*Z1*Z3"), (measured, measured)):
+        found = []
+        for least in (-1, 10 ** 9):     # sharing, and the lists
+            monkeypatch.setattr(module, "_SMALL_CALLS", least)
+            a, b = (from_stim(text) for text in texts)
+            joined = a + b
+            grown = a.copy()
+            grown += b
+            repeated = b * 3
+            repeated *= 2
+            found.append([_state(c) for c in (joined, grown, repeated, joined * 2 + b)])
+        assert found[0] == found[1]
+        assert found[0][0] == found[0][1]
+        assert found[0][0] == _state(from_stim("\n".join(texts)))
