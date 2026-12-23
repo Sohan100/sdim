@@ -184,6 +184,9 @@ def test_dense_rows_of_the_chain_walk_are_made_sparse_without_nonzero(monkeypatc
     def refuse(*args):
         raise AssertionError("np.nonzero on the dense rows")
 
+    # Building the walk's plan uses NumPy's nonzero, so it is built first.
+    sampler.sample_sparse(1)
+
     monkeypatch.setattr(np, "nonzero", refuse)
     sampler.sample_sparse(3000)
 

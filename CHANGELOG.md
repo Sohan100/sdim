@@ -1000,6 +1000,10 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
 
 ### Changed
 
+- `sample_sparse` with `SDIM_DEM_CHAIN=1` is faster for large calls. It draws its dense pieces in
+  the narrowest type that holds the residues and finds their nonzeros without `np.nonzero`. Calls of
+  65,536 shots on surface codes took 0.06 to 0.51 times as long as before (4-core x86-64). The rows
+  for a seed do not change.
 - The numba kernels of the frame samplers load only when a draw needs them.
 - `Circuit` keeps the calls of `add_gate` and `add_gates` in flat arrays and makes the instruction objects when `Circuit.operations` is first read. Nothing changes in use. With the C++ extension a surface code memory circuit of distance 3 with 5,000 rounds builds in 150 ms instead of 346 ms and takes 19 MB instead of 65 MB. Without the extension the build takes as long as before
 - The package metadata names the three authors without their email addresses, so that PyPI's page shows Sohan Ghosh, Steven Nguyen and Adeeb Kabir. With addresses it showed only the first
