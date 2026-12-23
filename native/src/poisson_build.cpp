@@ -733,7 +733,8 @@ private:
     // `read` at q = 2 for a model without tables.
     bool read_bits(size_t n, const double* probability, const int64_t* first, const int64_t* offset,
                    const int64_t* target, const int64_t* value) {
-        masks.need(static_cast<size_t>(offset[first[n]]));
+        // One more than the entries, since the short way below writes a place that it may not keep.
+        masks.need(static_cast<size_t>(offset[first[n]]) + 1);
         const auto width = static_cast<uint64_t>(width_);
         double last = -1.0;
         int32_t which = -1;
