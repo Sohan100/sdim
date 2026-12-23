@@ -336,6 +336,7 @@ class _Group:
             frame = declarations[k].frame
             copy.add_gate("LOGICAL_OBSERVABLE", expr=f"rec[{n_rec + i}]" + (f" + {frame}" if frame else ""))
         self.members = members
+        self.circuit = copy                 # read by nothing after this: it shares the caller's instructions
         an, faults = _analyze(copy, True, check=False, noise=True)
         self.analysis = an
         self.faults = faults
