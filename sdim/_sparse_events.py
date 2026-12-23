@@ -25,7 +25,7 @@ from .dem import SparseDetectors, _no_sparse
 # The native kernel writes a row straight from its events where the packed row has at least this many bytes for each
 # event that a shot expects, and draws a dense tile and reads it where it has fewer: for q = 2, q <= 256 and above.
 # The rows are the same, so these only say which is faster. Measured on rotated surface codes of distance 3 to 21.
-_MARKS_BYTES = (150, 100, 40)
+_MARKS_BYTES = (20, 20, 100)
 # A task draws dense tiles of at most this many bytes at once.
 _PIECE_BYTES = 1 << 21
 # The work for which marked tiles get one more thread.
