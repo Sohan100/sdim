@@ -37,6 +37,7 @@ import numpy as np
 from ._magic_decisions import DecisionModel, _decision_model
 from ._magic_output import _qudits_of
 from ._magic_tools import without_noise
+from ._observables import refuse_parts
 from .circuit import Circuit
 from .dem import _gc_paused
 from .gatedata import PAULI_PRODUCT_GATES, _pauli_product, parse_pauli_product
@@ -123,6 +124,7 @@ class BranchedCircuit:
     def _check(self, segment: Circuit) -> None:
         if not isinstance(segment, Circuit):
             raise TypeError(f"a segment is an sdim Circuit, not {type(segment).__name__}")
+        refuse_parts(segment, "sdim.magic.BranchedCircuit")
         if segment.dimension != self.dimension or segment.num_qudits != self.num_qudits:
             raise ValueError(f"a segment has {segment.num_qudits} qudits at q = {segment.dimension}, but the "
                              f"branched circuit has {self.num_qudits} at q = {self.dimension}")
@@ -290,6 +292,7 @@ class CarriedState:
     def __init__(self, producer: Circuit, output_qudits: Sequence[int]):
         if not isinstance(producer, Circuit):
             raise TypeError(f"a producer is an sdim Circuit, not {type(producer).__name__}")
+        refuse_parts(producer, "A carried state")
         out = [operator.index(q) for q in output_qudits]
         if len(set(out)) != len(out) or any(not 0 <= q < producer.num_qudits for q in out) or not out:
             raise ValueError(f"the output qudits {out} must be distinct qudits of the producer")

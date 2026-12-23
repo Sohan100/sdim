@@ -1,4 +1,5 @@
-from .gatedata import (GateData, NON_CLIFFORD_GATES, MAGIC_ONLY_CLIFFORD_GATES, PAULI_PRODUCT_GATES, FEEDBACK_PAULIS,
+from . import gatedata
+from .gatedata import (OBSERVABLE_PART, GateData, NON_CLIFFORD_GATES, MAGIC_ONLY_CLIFFORD_GATES, PAULI_PRODUCT_GATES, FEEDBACK_PAULIS,
                        FEEDBACK_PAULI_NAMES, FEEDBACK_GATE_OF_PAULI, _check_t_dimension, _GET_GATE_ID, _GET_GATE_NAME,
                        _dataclass_eq, _dataclass_repr, parse_pauli_product)
 from .pauli_channel import _is_bool, _numpy_type, _reuse_or_canonical
@@ -278,7 +279,8 @@ def _remember_call(key, before, kwargs, gate_data, gate_name_upper, primary_name
     as pauli_probs alone (see _known_call).
     """
     if (type(gate_data) is not GateData or primary_name in _MAGIC_GATES or primary_name in _SKIPPED_ANNOTATIONS
-            or primary_name == "MUL"):
+            or primary_name == "MUL" or primary_name == OBSERVABLE_PART
+            or primary_name == "LOGICAL_OBSERVABLE" and ("index" in kwargs or "pauli" in kwargs)):
         return
     gate = gate_data.gateMap.get(primary_name)
     if gate is None or gate.gate_id != gate_id:
@@ -390,7 +392,7 @@ def _own_operations(circuit) -> list:
     n = circuit.num_qudits
     out = []
     for op in circuit.operations:
-        if op.name not in ("DETECTOR", "LOGICAL_OBSERVABLE", "TICK"):
+        if op.name not in ("DETECTOR", "LOGICAL_OBSERVABLE", "TICK", OBSERVABLE_PART):
             q, t = _own_index(op.qudit_index, n), _own_index(op.target_index, n)
             if q != op.qudit_index or t != op.target_index:
                 op = CircuitInstruction(op.gate_data, op.gate_name, q, t, params=op.params)
@@ -1734,6 +1736,16 @@ class Circuit:
         gate_name_upper = gate_name.upper()
         primary_name = self.gate_data.aliasMap.get(gate_name_upper, gate_name_upper)
         gate = self.gate_data.gateMap.get(primary_name)
+        if primary_name == OBSERVABLE_PART or primary_name == "LOGICAL_OBSERVABLE":
+            if gatedata._OBSERVABLE_PARTS and not (has_control or has_target) and (
+                    primary_name == OBSERVABLE_PART or "index" in kwargs or "pauli" in kwargs):
+                from ._observables import part_params
+                params = part_params(self, kwargs)
+                kwargs.clear()
+                kwargs.update(params)
+                return OBSERVABLE_PART, OBSERVABLE_PART
+            if primary_name == OBSERVABLE_PART:
+                raise ValueError(f"Gate {gate_name_upper} not found")
 
         # A missing qudit used to be stored as None, which the frame sampler read as the last
         # qudit and the tableau could not apply.  A target given to a one-qudit gate was silently

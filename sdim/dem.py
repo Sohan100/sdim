@@ -401,6 +401,8 @@ from ._random import unread_draws
 from ._sampling import (_MAX_SAMPLE_DIMENSION, _SAMPLE_DTYPES, _bit_packed_rows, _check_bit_packed,
                         _check_sample_dtype, _sample_dtype as _cached_sample_dtype)
 from .circuit import Circuit, _OperationStore
+from .gatedata import ObservablePartsError
+from ._observables import has_parts
 from . import pauli_channel as _pauli_channel
 from .pauli_channel import (STAR, MixedTableError, _MixedProbs, canonical_pauli_probs, format_pauli_key,
                             is_class_table)
@@ -1327,7 +1329,12 @@ class DetectorErrorModel:
             raise ValueError("Compact qudit DEMs require a prime dimension (Z_d must be a field).")
         with _gc_paused():
             direct = cls is DetectorErrorModel and type(circuit) is Circuit and type(merge) is bool
-            compiled = _shared_compile(circuit, merge if direct else None)
+            try:
+                compiled = _shared_compile(circuit, merge if direct else None)
+            except ObservablePartsError:
+                compiled = None
+            if compiled is None:
+                compiled = _compile_parts(circuit)
             if cls is DetectorErrorModel:
                 # What __init__ and __post_init__ do with these arguments (the mechanisms are set below).
                 dem = object.__new__(cls)
@@ -7288,7 +7295,18 @@ def _split_build(circuit: Circuit, operations, n_qudits: int, d: int) -> tuple:
     return ir_array, detector_info, noise, plain
 
 
-def _compile(circuit: Circuit, backward: bool | None = None, gauges: bool = False) -> _Compiled:
+def _compile_parts(circuit: Circuit, gauges: bool = False) -> _Compiled:
+    """_compile for a circuit whose LOGICAL_OBSERVABLE lines have an index or read a Pauli product."""
+    from ._observables import lowered
+    plain, clean, places = lowered(circuit)
+    compiled = _compile(plain, gauges=gauges, clean=clean)
+    # The noise gates are named by their place in the circuit as it was given.
+    compiled.ir_index = [places[i] for i in compiled.ir_index]
+    return compiled
+
+
+def _compile(circuit: Circuit, backward: bool | None = None, gauges: bool = False,
+             clean: int | None = None) -> _Compiled:
     """
     Computes the unit-fault responses of every noise gate. See `compile_unit_responses`.
 
@@ -7306,6 +7324,8 @@ def _compile(circuit: Circuit, backward: bool | None = None, gauges: bool = Fals
     With `gauges`, detectors that are random without noise are allowed. The responses are then
     the ones `_without_gauge_pivots` gives and `gauges` of the result holds the generators of the
     random part. sdim._native's sweeps stop at a random detector, so the kernels here run instead.
+
+    `clean` is a qudit whose Z frame RESET and M do not make random (see sdim._observables).
     """
     # Before any other work: T and T_INV are not Clifford gates (see sdim.magic).
     _refuse_non_clifford_gates([circuit], "sdim.dem")
@@ -7318,7 +7338,7 @@ def _compile(circuit: Circuit, backward: bool | None = None, gauges: bool = Fals
     # One pass over the circuit: the non-noise ops, and each noise gate with its IR index
     # (_build_ir drops identity gates, id 0) and the number of non-noise ops before it.
     operations = _backend.compile_operations(circuit)
-    if backward and not gauges:
+    if backward and not gauges and clean is None:
         compiled = _store_compiled(operations, circuit, n_qudits, d)
         if compiled is not None:
             return compiled
@@ -7406,7 +7426,7 @@ def _compile(circuit: Circuit, backward: bool | None = None, gauges: bool = Fals
         # The fault sits right after the gate: the kernel starts at the first op after probe_op.
         probe_ops = [noise[row][2] - 1 for row in gate_rows] if plain else ir_indices
 
-    if backward and incidence is not None and not gauges:
+    if backward and incidence is not None and not gauges and clean is None:
         code_arr = np.array(codes, dtype=np.int64)
         q0_arr = np.array(q0s, dtype=np.int64)
         q1_arr = np.array(q1s, dtype=np.int64)
@@ -7437,6 +7457,8 @@ def _compile(circuit: Circuit, backward: bool | None = None, gauges: bool = Fals
     # random parts cancel.  A unit fault of that kind at each of those points must therefore reach
     # no detector or observable.
     resets = np.flatnonzero((gid == _M) | (gid == _M_X) | (gid == _RESET))
+    if clean is not None:
+        resets = resets[qa[resets] != clean]
     probe_op = np.concatenate((noise_op, np.full(n_qudits, -1, dtype=np.int64), resets)).astype(np.int64)
     probe_qudit = np.concatenate((noise_qudit, np.arange(n_qudits, dtype=np.int64), qa[resets])).astype(np.int64)
     reset_kind = np.where(gid[resets] == _M_X, 0, 1).astype(np.int64)
@@ -7581,7 +7603,7 @@ def _dem_with_gauges(circuit: Circuit, merge: bool = True) -> DetectorErrorModel
     if not _is_prime(circuit.dimension):
         raise ValueError("Compact qudit DEMs require a prime dimension (Z_d must be a field).")
     with _gc_paused():
-        compiled = _compile(circuit, gauges=True)
+        compiled = _compile_parts(circuit, True) if has_parts(circuit) else _compile(circuit, gauges=True)
         mechanisms = compiled.mechanisms(merge)
         return DetectorErrorModel(
             dimension=_plain_int(circuit.dimension), num_detectors=_plain_int(compiled.num_detectors),
@@ -7681,7 +7703,7 @@ def compile_unit_responses(circuit: Circuit) -> CompiledResponses:
         IndexError: If a gate acts on a qudit outside the circuit.
     """
     with _gc_paused():
-        compiled = _compile(circuit)
+        compiled = _compile_parts(circuit) if has_parts(circuit) else _compile(circuit)
         return CompiledResponses(compiled.num_detectors, compiled.num_observables, compiled.detector_labels,
                                  compiled.observable_labels, compiled.locations())
 

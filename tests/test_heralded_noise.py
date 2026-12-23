@@ -2,12 +2,13 @@
 Heralded noise: `HERALDED_ERASE` and `HERALDED_PAULI_CHANNEL_1` in Stim text, their exact laws, and
 the comparison with Stim.
 """
+import pickle
 import random
 
 import numpy as np
 import pytest
 
-from sdim import Program, _backend
+from sdim import Circuit, Program, _backend
 from sdim.dem import DetectorErrorModel
 from sdim.stim_io import _from_stim_native, from_stim, to_stim
 from tests._law import dem_law
@@ -158,6 +159,16 @@ def test_an_ancilla_that_is_used_again_keeps_the_gates(after):
     assert to_stim(c).startswith("R 1\nPAULI_CHANNEL_2(0.0, 0.0, 0.0, 0.05, 0.05, 0.05, 0.05, 0.0")
     c.add_gate("RESET", 1)
     assert "HERALDED" not in to_stim(c)
+
+
+def test_only_the_ancilla_of_from_stim_is_written_as_a_herald():
+    c = from_stim("HERALDED_ERASE(0.2) 0\n")
+    assert c._ancilla == 1 and _python("HERALDED_ERASE(0.2) 0\n")._ancilla == 1
+    assert pickle.loads(pickle.dumps(c))._ancilla == 1 and "HERALDED" in to_stim(pickle.loads(pickle.dumps(c)))
+    by_hand = Circuit(2, 2)
+    by_hand.operations = list(c.operations)
+    assert "HERALDED" not in to_stim(by_hand) and "PAULI_CHANNEL_2" in to_stim(by_hand)
+    assert "_ancilla" not in from_stim("M 0\n").__dict__ and "_ancilla" not in _python("M 0\n").__dict__
 
 
 @pytest.mark.parametrize("text, words", [

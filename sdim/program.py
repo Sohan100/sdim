@@ -5,7 +5,7 @@ from _thread import RLock
 import weakref
 from .circuit import CircuitInstruction, Circuit, _OperationStore, _block_instructions, _run_lock_of
 from .circuit import _fork_locks_of, _FORK_MODULE_LOCKS
-from .gatedata import _MAGIC_ONLY_GATE_IDS, _magic_gate_name, _non_clifford_gate_error, _dataclass_eq, _dataclass_repr
+from .gatedata import OBSERVABLE_PART_ID, _REFUSED_GATE_IDS, ObservablePartsError, _magic_gate_name, _non_clifford_gate_error, _dataclass_eq, _dataclass_repr
 from .tableau.tableau_composite import WeylTableau
 from .tableau.tableau_prime import ExtendedTableau, PendingIdentity
 from .tableau import tableau_prime as _tableau_prime
@@ -281,7 +281,7 @@ def _member(gate_ids: np.ndarray, table: np.ndarray) -> np.ndarray:
 
 # Lookup tables of _member.
 _FRAME_GATE_TABLE = _gate_table(_FRAME_GATES.tolist())
-_NON_CLIFFORD_TABLE = _gate_table(_MAGIC_ONLY_GATE_IDS)
+_NON_CLIFFORD_TABLE = _gate_table(_REFUSED_GATE_IDS)
 _TWO_QUDIT_FRAME_TABLE = _gate_table((9, 10, 11, 12, 13, 18))
 
 # Below this many detectors and observables the setup takes its per-instruction loop, whose fixed
@@ -1317,8 +1317,11 @@ class _FrameStream:
 
     @property
     def mixed(self) -> bool:
-        """Whether a gate has a table that mixes `*` with fixed exponents, which only _frame_ops draws."""
-        return self.memo.get("mixed", False)
+        """
+        Whether only _frame_ops runs the plan: a gate has a table that mixes `*` with fixed exponents, or a
+        qudit is kept clean (see sdim._observables).
+        """
+        return self.memo.get("mixed", False) or "clean" in self.plan.__dict__
 
     @property
     def noise(self) -> tuple:
@@ -2393,12 +2396,12 @@ _PROGRAM_REFUSAL = "Program (the stabilizer tableau and the Pauli frame simulato
 # blocks (8 TiB each at 2**20) fail to allocate there at once, while a pending one is made only after
 # a shot has built its per-qudit result lists, which take all memory from about 2**31 qudits on.
 _PENDING_MAX_QUDITS = 1 << 20
-_NON_CLIFFORD_ID_SET = frozenset(_MAGIC_ONLY_GATE_IDS)
+_NON_CLIFFORD_ID_SET = frozenset(_REFUSED_GATE_IDS)
 # Up to this many gate ids, _refuse_non_clifford_gates looks them up in the set above.
 _SMALL_ID_SCAN = 256
 # The table of sdim._native's first_gate_in for that check, wide enough for every gate id.
 _NON_CLIFFORD_SCAN = np.zeros(256, dtype=np.bool_)
-_NON_CLIFFORD_SCAN[list(_MAGIC_ONLY_GATE_IDS)] = True
+_NON_CLIFFORD_SCAN[list(_REFUSED_GATE_IDS)] = True
 _GATE_ID = operator.attrgetter("gate_id")
 
 
@@ -2464,6 +2467,38 @@ def _refuse_non_clifford_gates(circuits: list, where: str) -> None:
                 if instruction.gate_id in _NON_CLIFFORD_ID_SET:
                     raise _non_clifford_gate_error(instruction.name, where, offset + index)
         offset += len(operations)
+
+
+def _refuse_unknown_gates(circuits: list) -> None:
+    """
+    _refuse_non_clifford_gates for a Program that is made or grows. LOGICAL_OBSERVABLE lines with an
+    index or a Pauli product pass, since the sampling methods hand them to sdim._observables.
+    """
+    try:
+        _refuse_non_clifford_gates(circuits, _PROGRAM_REFUSAL)
+    except ObservablePartsError:
+        rest = [_Operations([op for op in circuit.operations if op.gate_id != OBSERVABLE_PART_ID]) for circuit in circuits]
+        _refuse_non_clifford_gates(rest, _PROGRAM_REFUSAL)
+
+
+class _Operations:
+    """A list of instructions, as a circuit that is only scanned."""
+
+    def __init__(self, operations: list):
+        self.operations = operations
+
+
+def _with_observable_parts(method):
+    """A sampling method of Program that hands circuits with observable parts to sdim._observables."""
+    @functools.wraps(method)
+    def call(self, *args, **kwargs):
+        try:
+            return method(self, *args, **kwargs)
+        except ObservablePartsError:
+            pass
+        with self._lock:
+            return _sdim_module("_observables").run(self, method.__name__, args, kwargs)
+    return call
 
 
 def _references_in_range(operations: list, positions: np.ndarray, seen: np.ndarray) -> bool:
@@ -4960,7 +4995,7 @@ class Program:
         self._lock = RLock()
         # Before the tableau is allocated: a circuit with T can never run here (see sdim.magic).
         with _circuit_lock(circuit):
-            _refuse_non_clifford_gates([circuit], _PROGRAM_REFUSAL)
+            _refuse_unknown_gates([circuit])
         # The frame samplers' cache and the reference shot it has not run yet (see _FrameCache).
         self._pending_reference = None
         self._frame_cache = None
@@ -5246,6 +5281,7 @@ class Program:
 
     #     return
 
+    @_with_observable_parts
     def simulate(self, shots: int = 1, show_measurement: bool = False, record_tableau: bool = False, force_tableau: bool = False,
                  verbose: bool = False, show_gate: bool = False, exact: bool = False, 
                  building_error_mechanism : bool = False, raw_detector_output : bool = False, options: SimulationOptions = None) -> list[list[list[MeasurementResult]]] | tuple[list[list[list[MeasurementResult]]], dict[str, list(dict[str, str | np.ndarray])]]:
@@ -5371,6 +5407,7 @@ class Program:
         else:
             return self._simulate_tableau(options)
 
+    @_with_observable_parts
     def sample_detectors(self, shots: int, *, chunk_size: int | None = None, dtype=np.int64,
                          bit_packed: bool = False, method: str = "frame",
                          reference: str = "tableau") -> tuple[np.ndarray, np.ndarray]:
@@ -5503,6 +5540,7 @@ class Program:
             sampler = self._detector_sampler(shots, chunk_size, dtype, bool(bit_packed), method, reference)
             return sampler.take(sampler.shots)
 
+    @_with_observable_parts
     def iter_detectors(self, shots: int, *, chunk_size: int | None = None, dtype=np.int64,
                        bit_packed: bool = False, method: str = "frame", reference: str = "tableau"):
         """
@@ -5569,6 +5607,7 @@ class Program:
             sampler = self._detector_sampler(shots, chunk_size, dtype, bool(bit_packed), method, reference)
         return sampler.chunks(sampler.chunk_size)
 
+    @_with_observable_parts
     def sample_measurements(self, shots: int, *, chunk_size: int | None = None, dtype=np.int64,
                             bit_packed: bool = False, method: str = "frame",
                             reference: str = "tableau") -> np.ndarray:
@@ -5825,6 +5864,7 @@ class Program:
         tableau.modulo()
         return values
 
+    @_with_observable_parts
     def iter_measurements(self, shots: int, *, chunk_size: int | None = None, dtype=np.int64,
                           bit_packed: bool = False, reference: str = "tableau"):
         """
@@ -6974,7 +7014,7 @@ class Program:
         try:
             gate_function = GATE_FUNCTIONS[instruc.gate_id]
         except KeyError:
-            if instruc.gate_id in _MAGIC_ONLY_GATE_IDS:
+            if instruc.gate_id in _REFUSED_GATE_IDS:
                 raise _non_clifford_gate_error(instruc.name, "The stabilizer tableau simulator") from None
             raise ValueError("Invalid gate value") from None
         # The property only when a reference shot is pending (see _FrameCache): this runs per gate.
@@ -7257,7 +7297,7 @@ class Program:
         if self.circuits[-1].dimension != circuit.dimension:
             raise ValueError("Circuits must have the same dimension")
         with _circuit_locks(self.circuits + [circuit]):
-            _refuse_non_clifford_gates(self.circuits + [circuit], _PROGRAM_REFUSAL)
+            _refuse_unknown_gates(self.circuits + [circuit])
         initial_tableau = self._with_zero_qudits(self.initial_tableau, circuit.num_qudits)
         stabilizer_tableau = self._with_zero_qudits(self.stabilizer_tableau, circuit.num_qudits)
         self.initial_tableau, self.stabilizer_tableau = initial_tableau, stabilizer_tableau

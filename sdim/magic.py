@@ -220,7 +220,7 @@ from ._lazy_jit import _kernel, njit
 from ._random import unread_draws
 from . import _magic_qubit
 from ._magic_gates import DECOMPOSITIONS, decompose
-from .gatedata import signed_t_weight, t_phase_order
+from .gatedata import OBSERVABLE_PART, ObservablePartsError, _non_clifford_gate_error, signed_t_weight, t_phase_order
 from .circuit import Circuit, CircuitInstruction
 from .dem import (_CODE_TABLE, _LINE_BATCH, _M, _M_X, _MUL, _N1, _N2, _NO_TABLES, _PROBE_COUNT, _PROBE_KIND_FLAT,
                   _PROBE_QUDIT_FLAT, _RESET, _SAMPLE_CHUNK,
@@ -814,7 +814,10 @@ class _Sweep:
         stripped = copy.copy(circuit)
         stripped.operations = kept
         # _build_ir also draws one noise sample, which is not used.
-        ir_array, _, detector_info = Program._build_ir([stripped], 1, rng=unread_draws())
+        try:
+            ir_array, _, detector_info = Program._build_ir([stripped], 1, rng=unread_draws())
+        except ObservablePartsError:
+            raise _non_clifford_gate_error(OBSERVABLE_PART, "sdim.magic") from None
         gid = np.ascontiguousarray(ir_array["gate_id"], dtype=np.int64)
         qa = np.ascontiguousarray(ir_array["qudit_index"], dtype=np.int64)
         qb = np.ascontiguousarray(ir_array["target_index"], dtype=np.int64)
