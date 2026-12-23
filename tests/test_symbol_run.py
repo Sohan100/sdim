@@ -742,6 +742,82 @@ def test_rounds_with_other_columns_and_the_same_state(q):
         assert left_out(c, resets=False) == left * len(body)
 
 
+@pytest.mark.parametrize("q", (3, 5, 7))
+@pytest.mark.parametrize("rounds", (7, 25))
+def test_rounds_after_a_qudit_that_nobody_uses_again(q, rounds):
+    """Qudit 0 is entangled with qudit 2 and then left alone, and qudit 2 counts up without a record of it."""
+    circuit = Circuit(3, q)
+    circuit.add_gate("CNOT", 2, 0)
+    circuit.add_gate("H", 2)
+    circuit.add_gate("M", 2)
+    for _ in range(rounds):
+        circuit.add_gate("X", 2)
+        circuit.add_gate("M", 1)
+    circuit.add_gate("M", 2)
+    run = SymbolRun(circuit)
+    for seed in range(20):
+        shown = one_shot(circuit, seed)[0]
+        assert shown[-1] == (shown[0] + rounds) % q
+        assert np.array_equal(shown, run.sample(1, seed)[0])
+
+
+@pytest.mark.parametrize("q", (2, 3, 5))
+@pytest.mark.parametrize("rounds", (24, 25))
+def test_rounds_that_move_the_value_of_a_reset_that_no_record_shows(q, rounds):
+    """Qudit 1 has the value that the RESET of qudit 0 did not record, and each round swaps it with qudit 2."""
+    circuit = Circuit(4, q)
+    circuit.add_gate("H", 0)
+    circuit.add_gate("CNOT", 0, 1)
+    circuit.add_gate("RESET", 0)
+    for _ in range(rounds):
+        circuit.add_gate("SWAP", 1, 2)
+        circuit.add_gate("M", 3)
+    circuit.add_gate("M", [1, 2])
+    run = SymbolRun(circuit, resets=False)
+    shots = np.array([one_shot(circuit, seed, resets=False)[0] for seed in range(20)])
+    assert np.array_equal(shots, [run.sample(1, seed)[0] for seed in range(20)])
+    still, moved = (-1, -2) if rounds % 2 == 0 else (-2, -1)
+    assert not shots[:, still].any() and shots[:, moved].any()
+
+
+def dropping_circuit(q, rng):
+    """
+    Some qudits are used for the last time just before a kept one is measured.  Then come quiet rounds that move the
+    kept one, whose records are those of the last qudit, and a last measurement.
+    """
+    n = int(rng.integers(3, 8))
+    kept, *dropped = rng.permutation(n - 1).tolist()
+    c = Circuit(n, q)
+    for _ in range(int(rng.integers(0, 2 * n))):
+        a, b = rng.permutation(n - 1)[:2].tolist()
+        c.add_gate(str(rng.choice(ONE)), a)
+        c.add_gate(str(rng.choice(TWO)), a, b)
+    for a in dropped:
+        pair = (kept, a) if rng.random() < 0.5 else (a, kept)
+        c.add_gate(str(rng.choice(["CNOT", "CNOT_INV", "CZ"])), *pair)
+        if rng.random() < 0.4:
+            c.add_gate(str(rng.choice(["M_X", "M", "H"])), a)
+    c.add_gate(str(rng.choice(["H", "H", "P", "I"])), kept)
+    along_x = rng.random() < 0.3
+    c.add_gate("M_X" if along_x else "M", kept)
+    moves = [str(rng.choice(["X", "X_INV", "Z", "P"])) for _ in range(int(rng.integers(1, 3)))]
+    for _ in range(int(rng.choice([5, 8, 21, 24]))):
+        for gate in moves:
+            c.add_gate(gate, kept)
+        c.add_gate("M", n - 1)
+    c.add_gate("M_X" if along_x else "M", kept)
+    return c
+
+
+@pytest.mark.skipif("native" not in BACKENDS, reason="needs the extension")
+@pytest.mark.parametrize("q", [2, 3, 5, 7, 131, 65537])
+def test_rounds_after_random_qudits_drop_out(q):
+    rng = np.random.default_rng(q)
+    for k in range(150):
+        c = dropping_circuit(q, rng)
+        assert np.array_equal(one_shot(c, k), SymbolRun(c).sample(1, k))
+
+
 @pytest.mark.skipif("native" not in BACKENDS, reason="needs the extension")
 @pytest.mark.parametrize("q", [2, 3])
 @pytest.mark.parametrize("reset", [True, False])

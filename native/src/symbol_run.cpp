@@ -610,6 +610,8 @@ struct FlatKernels<Ints<T, Wide>> {
 struct Last {
     I64 at = -1, before = -1, gate = 0;
 };
+// Of a qudit whose columns must stay those of the state, whether anything uses it again or not.
+constexpr Last kInUse{std::numeric_limits<I64>::max(), std::numeric_limits<I64>::max(), 0};
 
 // q = 3 has no panel yet.
 template <class Row>
@@ -683,6 +685,7 @@ public:
         drawn_ = from.drawn_;
         drawn_before_ = from.drawn_before_;
         failed_ = from.failed_;
+        keeps_all_ = from.keeps_all_;
         records_before_ = from.records_before_;
         if constexpr (!Row::kQubits) saved_ = std::move(from.saved_);
     }
@@ -805,7 +808,10 @@ private:
             columns_.set(alpha(static_cast<U32>(n_ + i)), i, 1);
         }
         for (I64 i = 0; i < 2 * n_; ++i) slot_[static_cast<std::size_t>(i)] = static_cast<U32>(i);
-        find_last_uses();
+        // same_stabilizers() needs all columns.  next_round() looks for the last uses when nothing is left to compare.
+        keeps_all_ = !Row::kQubits && c_.repeated;
+        if (keeps_all_) std::fill(last_.begin(), last_.end(), kInUse);
+        else find_last_uses();
     }
 
     // Whether enough lines have an entry, from one column in 16.
@@ -953,6 +959,11 @@ private:
                     return;
                 }
         }
+        if (keeps_all_) {
+            keeps_all_ = false;
+            std::fill(last_.begin(), last_.end(), Last{});
+            find_last_uses();
+        }
     }
 
     // At the end of a round, before `row`.  Returns the row to go on with.
@@ -1029,7 +1040,7 @@ private:
 
     // The stabilizers of the saved state.  Number i is the product of (Weyl operator of place `at`)^v for its entries,
     // and it is what the run takes to W(0, -e_i).  It has X_a as often as the alpha of Z_a has an entry i, and Z_a minus
-    // as often as the alpha of X_a has one, since the columns are symplectic.
+    // as often as the alpha of X_a has one, since the columns are symplectic.  That holds while keeps_all_ does.
     Lists saved_stabilizers() const {
         const Lists& alphas = saved_.alphas;
         Lists made;
@@ -1540,6 +1551,7 @@ private:
     std::vector<U32> slot_;         // the place of the column of Z_a at a, of X_a at n + a
     std::vector<U8> applied_;       // by column, how many of the noted outcomes it has
     std::vector<Last> last_;        // by qudit
+    bool keeps_all_ = false;        // whether last_ is kInUse for every qudit
     std::vector<U32> weight_;       // by row, about how many alphas have an entry there
     I64 now_ = 0;                   // the operation that runs
     I64 row_now_ = 0;               // where run() starts, with now_

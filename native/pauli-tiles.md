@@ -68,10 +68,12 @@ rounds.
 At odd q the columns of ancillas are not back for q rounds or more, though the state is. So the run compares
 stabilizers. It writes those of the first state as products of Weyl operators from the entries of the
 alphas, and checks that each product has alpha 0 in the later columns and the same value. This needs no
-phases of products, since W(v) goes to omega^l(v) W(M v) with a linear l at odd q. The comparison is skipped
-when a round has other records than the one before, and with fewer than 20 rounds the state is saved only
-after two equal rounds. An attempt that fails then costs about 3 %. An ancilla that is measured and not
-reset counts up from round to round, so its state is back after q rounds only, and nothing is left out.
+phases of products, since W(v) goes to omega^l(v) W(M v) with a linear l at odd q. The products are the
+stabilizers only if the columns of all qudits are up to date. So the run also updates qudits that nothing
+uses again, until it has no comparison left to make. The comparison is skipped when a round has other
+records than the one before, and with fewer than 20 rounds the state is saved only after two equal rounds.
+An attempt that fails then costs about 3 %. An ancilla that is measured and not reset counts up from round
+to round, so its state is back after q rounds only, and nothing is left out.
 
 ## Tableaus from stabilizers
 
@@ -96,4 +98,5 @@ the kernel copies it.
 | forms of the records | the law of the records from a state vector, q = 2, 3, 5 | `test_symbol_run.py::test_forms_are_the_law_of_the_records` |
 | one shot | the same shot from the forms, all q | `test_symbol_run.py::test_one_shot_is_the_first_of_many`, `test_one_shot_of_wide_circuits` |
 | repeated rounds | the same, with rounds that differ in one gate, target, phase or record | `test_symbol_run.py::test_repeated_rounds_are_left_out` and the tests after it |
+| repeated rounds after qudits drop out | the first shot of many | `test_symbol_run.py::test_rounds_after_random_qudits_drop_out` |
 | tableaus from stabilizers | the Python elimination, and Stim at q = 2 | `test_clifford_tableau.py::test_kernels_give_what_numpy_gives`, `test_the_same_states_as_stim` |
