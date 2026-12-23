@@ -1,0 +1,558 @@
+// Rows of measurement records from their relations (docs/measurement-records.md).
+//
+// RecordRows has the records of a circuit in order. A random one is a fill, and any other is a constant plus earlier records
+// plus a detector, whose values come in as rows of another sampler. The kernel turns those rows into one row for each
+// detector, goes through the records with up to 512 shots at a time, and turns the records back into rows of shots.
+#include "compile.hpp"
+#include "cpu.hpp"
+#include "poisson_rows.hpp"
+#include "scratch_lease.hpp"
+
+#include <nanobind/nanobind.h>
+#include <nanobind/ndarray.h>
+#include <nanobind/stl/string.h>
+
+#include <algorithm>
+#include <bit>
+#include <cstdint>
+#include <cstring>
+#include <string>
+#include <type_traits>
+#include <vector>
+
+#if defined(__GNUC__) || defined(__clang__)
+#define SDIM_RR_INLINE inline __attribute__((always_inline))
+#if defined(__x86_64__)
+#define SDIM_RR_X86 1
+#define SDIM_RR_TARGET(x) __attribute__((target(x)))
+#endif
+#else
+#define SDIM_RR_INLINE __forceinline
+#endif
+
+namespace nb = nanobind;
+using namespace nb::literals;
+
+namespace sdim_native {
+namespace {
+
+constexpr int64_t kFillBlock = 1024;        // fills of one generator
+constexpr int kLanes = 8;
+
+inline uint64_t mix(uint64_t z) {
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
+    return z ^ (z >> 31);
+}
+
+inline uint64_t high(uint64_t x, uint64_t y) {      // floor(x * y / 2**64) for y < 2**32
+    return ((x >> 32) * y + ((x & 0xFFFFFFFFu) * y >> 32)) >> 32;
+}
+
+// `steps` steps of the generator of a pair of the stream D = 2, as in docs/noise-events.md.
+SDIM_RR_INLINE void draw_words(uint64_t start, uint64_t gamma, uint64_t pair, int64_t steps, uint64_t* out) {
+    uint64_t s[4][kLanes];
+    const uint64_t first = (uint64_t{6} << 61) + 32 * pair;
+    for (int lane = 0; lane < kLanes; ++lane) {
+        for (int k = 0; k < 4; ++k) s[k][lane] = mix(start + (first + static_cast<uint64_t>(4 * lane + k + 1)) * gamma);
+    }
+    for (int64_t r = 0; r < steps; ++r) {
+        uint64_t t[kLanes];
+        for (int l = 0; l < kLanes; ++l) {
+            const uint64_t x = s[0][l] + s[3][l];
+            out[kLanes * r + l] = ((x << 23) | (x >> 41)) + s[0][l];
+        }
+        for (int l = 0; l < kLanes; ++l) t[l] = s[1][l] << 17;
+        for (int l = 0; l < kLanes; ++l) s[2][l] ^= s[0][l];
+        for (int l = 0; l < kLanes; ++l) s[3][l] ^= s[1][l];
+        for (int l = 0; l < kLanes; ++l) s[1][l] ^= s[2][l];
+        for (int l = 0; l < kLanes; ++l) s[0][l] ^= s[3][l];
+        for (int l = 0; l < kLanes; ++l) s[2][l] ^= t[l];
+        for (int l = 0; l < kLanes; ++l) s[3][l] = (s[3][l] << 45) | (s[3][l] >> 19);
+    }
+}
+
+// Transposes W squares of 64 bits a side, where word i of square g is m[i * W + g].
+template <int W>
+SDIM_RR_INLINE void transpose_all(uint64_t* m) {
+    uint64_t mask = 0x00000000FFFFFFFFull;
+    for (int j = 32; j; j >>= 1, mask ^= mask << j) {
+        if constexpr (W == 1) {     // the loop that compilers turn into vectors
+            for (int k = 0; k < 64; k += 2 * j) {
+                for (int i = k; i < k + j; ++i) {
+                    const uint64_t t = ((m[i] >> j) ^ m[i + j]) & mask;
+                    m[i] ^= t << j;
+                    m[i + j] ^= t;
+                }
+            }
+            continue;
+        }
+        for (int k = 0; k < 64; k = ((k | j) + 1) & ~j) {
+            uint64_t *a = m + k * W, *b = m + (k + j) * W;
+            for (int g = 0; g < W; ++g) {
+                const uint64_t t = ((a[g] >> j) ^ b[g]) & mask;
+                a[g] ^= t << j;
+                b[g] ^= t;
+            }
+        }
+    }
+}
+
+// A square of 8 / sizeof(T) values a side, one word for each row.
+template <class T>
+SDIM_RR_INLINE void transpose_values(uint64_t* w) {
+    if constexpr (sizeof(T) == 1) {
+        for (int k = 0; k < 8; k += 2) {
+            const uint64_t t = ((w[k] >> 8) ^ w[k + 1]) & 0x00FF00FF00FF00FFull;
+            w[k] ^= t << 8;
+            w[k + 1] ^= t;
+        }
+        for (int k = 0; k < 8; k += (k & 1) ? 3 : 1) {
+            const uint64_t t = ((w[k] >> 16) ^ w[k + 2]) & 0x0000FFFF0000FFFFull;
+            w[k] ^= t << 16;
+            w[k + 2] ^= t;
+        }
+        for (int k = 0; k < 4; ++k) {
+            const uint64_t t = ((w[k] >> 32) ^ w[k + 4]) & 0x00000000FFFFFFFFull;
+            w[k] ^= t << 32;
+            w[k + 4] ^= t;
+        }
+    } else if constexpr (sizeof(T) == 2) {
+        for (int k = 0; k < 4; k += 2) {
+            const uint64_t t = ((w[k] >> 16) ^ w[k + 1]) & 0x0000FFFF0000FFFFull;
+            w[k] ^= t << 16;
+            w[k + 1] ^= t;
+        }
+        for (int k = 0; k < 2; ++k) {
+            const uint64_t t = ((w[k] >> 32) ^ w[k + 2]) & 0x00000000FFFFFFFFull;
+            w[k] ^= t << 32;
+            w[k + 2] ^= t;
+        }
+    } else {
+        const uint64_t t = ((w[0] >> 32) ^ w[1]) & 0x00000000FFFFFFFFull;
+        w[0] ^= t << 32;
+        w[1] ^= t;
+    }
+}
+
+// to[j * to_stride + i] = from[i * from_stride + j] for i < n and j < width. Both rows have room for whole squares.
+template <class T>
+SDIM_RR_INLINE void transpose_rows(const T* from, int64_t from_stride, int64_t n, int64_t width, T* to, int64_t to_stride) {
+    constexpr int64_t K = 8 / sizeof(T);
+    int64_t i = 0;
+    if constexpr (std::endian::native == std::endian::little) {
+        for (; i + K <= n; i += K) {
+            int64_t j = 0;
+            for (; j + K <= width; j += K) {
+                uint64_t w[K];
+                for (int64_t k = 0; k < K; ++k) std::memcpy(w + k, from + (i + k) * from_stride + j, 8);
+                transpose_values<T>(w);
+                for (int64_t k = 0; k < K; ++k) std::memcpy(to + (j + k) * to_stride + i, w + k, 8);
+            }
+            for (; j < width; ++j) {
+                for (int64_t k = 0; k < K; ++k) to[j * to_stride + i + k] = from[(i + k) * from_stride + j];
+            }
+        }
+    }
+    for (; i < n; ++i) {
+        for (int64_t j = 0; j < width; ++j) to[j * to_stride + i] = from[i * from_stride + j];
+    }
+}
+
+struct Record {
+    int64_t constant;
+    uint32_t terms;         // the end of its terms
+    int32_t detector;       // or -1 for a random record
+};
+
+struct Term {
+    uint32_t record, factor;        // what is added is factor * record
+};
+
+struct Plan {
+    int64_t q = 2, detectors = 0, fills = 0, fill_width = 1;
+    std::vector<Record> records;
+    std::vector<Term> terms;
+    int64_t size() const { return static_cast<int64_t>(records.size()); }
+};
+
+struct Job {
+    uint64_t start, gamma;
+    int64_t first, count;
+    const uint8_t* det;         // rows of det_stride bytes, or null without noise
+    int64_t det_stride;
+    uint8_t* out;
+    int item;                   // the bytes of a value, 0 for packed bits
+    Write how;
+    Isa isa;
+};
+
+struct Scratch {
+    std::vector<uint64_t> fills, records, detectors, rows;
+    void trim() { trim_vectors(size_t{1} << 23, fills, records, detectors, rows); }
+};
+
+// The fills of `groups` groups of 64 shots: word w of fill f of group g goes to out[(f * width + w) * groups + g].
+SDIM_RR_INLINE void draw_fills(const Plan& p, const Job& job, int64_t group, int64_t groups, uint64_t* out) {
+    const int64_t width = p.fill_width, blocks = (p.fills + kFillBlock - 1) / kFillBlock;
+    uint64_t words[kLanes * 64];
+    for (int64_t g = 0; g < groups; ++g) {
+        for (int64_t b = 0; b < blocks; ++b) {
+            const int64_t n = std::min(kFillBlock, p.fills - b * kFillBlock) * width;
+            uint64_t* to = out + b * kFillBlock * width * groups + g;
+            const auto pair = static_cast<uint64_t>((group + g) * blocks + b);
+            if (groups == 1) {      // whole steps, for which the array has room
+                draw_words(job.start, job.gamma, pair, (n + kLanes - 1) / kLanes, to);
+                continue;
+            }
+            // All words of the pair at once, so that the generator has no state between calls.
+            std::vector<uint64_t> many;
+            uint64_t* w = words;
+            if (n > kLanes * 64) {
+                many.resize(static_cast<size_t>(n + kLanes));
+                w = many.data();
+            }
+            draw_words(job.start, job.gamma, pair, (n + kLanes - 1) / kLanes, w);
+            for (int64_t i = 0; i < n; ++i) to[i * groups] = w[i];
+        }
+    }
+}
+
+constexpr int64_t kBlocks = 8;      // of 64 columns in a cache line
+
+// Up to 8 bytes at `from`, the first ones lowest, without a call for a part of a word. And back.
+SDIM_RR_INLINE uint64_t load_word(const uint8_t* from, int64_t bytes) {
+    uint64_t w = 0;
+    if (bytes == 8) {
+        std::memcpy(&w, from, 8);
+    } else {
+        for (int64_t i = 0; i < bytes; ++i) w |= uint64_t{from[i]} << (8 * i);
+    }
+    return w;
+}
+SDIM_RR_INLINE void store_word(uint8_t* to, uint64_t w, int64_t bytes) {
+    if (bytes == 8) {
+        std::memcpy(to, &w, 8);
+    } else {
+        for (int64_t i = 0; i < bytes; ++i) to[i] = static_cast<uint8_t>(w >> (8 * i));
+    }
+}
+
+// q = 2, for the shots of W words.
+template <int W>
+SDIM_RR_INLINE void bit_rows(const Plan& p, const Job& job, int64_t done, int64_t count, Scratch& s) {
+    const int64_t n = p.size(), group = (job.first + done) / 64;
+    s.fills.resize(static_cast<size_t>((p.fills + kLanes) * W));
+    s.records.resize(static_cast<size_t>(n * W));
+    s.detectors.resize(static_cast<size_t>(2 * kBlocks * 64 * W));
+    draw_fills(p, job, group, W, s.fills.data());
+    uint64_t* rec = s.records.data();
+    uint64_t *det = s.detectors.data(), *made = det + kBlocks * 64 * W;
+    const uint8_t* rows = job.det ? job.det + done * job.det_stride : nullptr;
+    const int64_t row_bytes = (n + 7) / 8;
+    const bool plain = job.item == 0;
+    const int64_t out_stride = plain ? row_bytes : (n + 63) / 64 * 8;
+    uint8_t* out = job.out + done * row_bytes;
+    if (!plain) {
+        s.rows.resize(static_cast<size_t>(out_stride / 8 * count));
+        out = reinterpret_cast<uint8_t*>(s.rows.data());
+    }
+    if (!rows) std::memset(det, 0, static_cast<size_t>(kBlocks * 64 * W) * 8);
+    // The next detectors, in blocks of 64 rows of W words. The rows of the shots are far apart, so a visit takes a cache line.
+    const auto load = [&](int64_t d) {
+        const int64_t at = d / 8, bytes = std::min<int64_t>(8 * kBlocks, job.det_stride - at), blocks = (bytes + 7) / 8;
+        if (count < 64 * W) std::memset(det, 0, static_cast<size_t>(blocks * 64 * W) * 8);
+        for (int64_t i = 0; i < count; ++i) {
+            const uint8_t* from = rows + i * job.det_stride + at;
+            if (count <= 4) {       // few bits are set
+                for (int64_t b = 0; b < blocks; ++b) {
+                    for (uint64_t w = load_word(from + 8 * b, std::min<int64_t>(8, bytes - 8 * b)); w; w &= w - 1) {
+                        det[(64 * b + std::countr_zero(w)) * W] |= uint64_t{1} << i;
+                    }
+                }
+                continue;
+            }
+            uint64_t* to = det + i % 64 * W + i / 64;
+            for (int64_t b = 0; b + 1 < blocks; ++b) std::memcpy(to + b * 64 * W, from + 8 * b, 8);
+            to[(blocks - 1) * 64 * W] = load_word(from + 8 * (blocks - 1), bytes - 8 * (blocks - 1));
+        }
+        for (int64_t b = 0; count > 4 && b < blocks; ++b) transpose_all<W>(det + b * 64 * W);
+    };
+    const Term* term = p.terms.data();
+    const uint64_t* fill = s.fills.data();
+    for (int64_t j = 0; j < n;) {
+        const int64_t begin = j, end = std::min(j + 64, n);
+        for (; j < end; ++j) {
+            const Record& r = p.records[static_cast<size_t>(j)];
+            uint64_t v[W];
+            if (r.detector < 0) {
+                std::memcpy(v, fill, sizeof v);
+                fill += W;
+            } else {
+                if (rows && r.detector % (64 * kBlocks) == 0) load(r.detector);
+                std::memcpy(v, det + r.detector % (64 * kBlocks) * W, sizeof v);
+                const uint64_t flip = uint64_t{0} - static_cast<uint64_t>(r.constant);
+                for (int w = 0; w < W; ++w) v[w] ^= flip;
+                for (const Term* last = p.terms.data() + r.terms; term != last; ++term) {
+                    const uint64_t* other = rec + int64_t{term->record} * W;
+                    for (int w = 0; w < W; ++w) v[w] ^= other[w];
+                }
+            }
+            std::memcpy(rec + j * W, v, sizeof v);
+        }
+        if (count <= 4) {
+            const int64_t at = begin / 8, bytes = std::min<int64_t>(8, out_stride - at);
+            for (int64_t i = 0; i < count; ++i) {
+                uint64_t w = 0;
+                for (int64_t k = begin; k < end; ++k) w |= (rec[k * W] >> i & 1) << (k - begin);
+                std::memcpy(out + i * out_stride + at, &w, static_cast<size_t>(bytes));
+            }
+            continue;
+        }
+        const int64_t b = begin / 64 % kBlocks;
+        uint64_t* block = made + b * 64 * W;
+        std::memcpy(block, rec + begin * W, static_cast<size_t>((end - begin) * W) * 8);
+        std::memset(block + (end - begin) * W, 0, static_cast<size_t>((64 - (end - begin)) * W) * 8);
+        transpose_all<W>(block);
+        if (b + 1 < kBlocks && end < n) continue;
+        const int64_t at = (begin / 64 - b) * 8, bytes = std::min<int64_t>(8 * kBlocks, out_stride - at);
+        for (int64_t i = 0; i < count; ++i) {
+            const uint64_t* from = made + i % 64 * W + i / 64;
+            uint8_t* to = out + i * out_stride + at;
+            for (int64_t k = 0; k < b; ++k) std::memcpy(to + 8 * k, from + k * 64 * W, 8);
+            store_word(to + 8 * b, from[b * 64 * W], bytes - 8 * b);
+        }
+    }
+    if (!plain) write_columns(out, out_stride, count, 0, n, job.item, job.out + done * n * job.item, job.how, job.isa);
+}
+
+// q > 2, for the shots of `groups` groups of 64.
+template <class T>
+SDIM_RR_INLINE void value_rows(const Plan& p, const Job& job, int64_t done, int64_t count, int64_t groups, Scratch& s) {
+    constexpr int64_t kSlack = 8 / sizeof(T);
+    const int64_t n = p.size(), S = 64 * groups, width = p.fill_width;
+    const auto q = static_cast<T>(p.q);
+    const auto wide = static_cast<uint64_t>(p.q);
+    const auto words = [](int64_t values) { return static_cast<size_t>((values + kSlack - 1) / kSlack); };
+    s.fills.resize(static_cast<size_t>((p.fills * width + kLanes) * groups));
+    s.records.resize(words(n * S));
+    s.detectors.resize(words(std::max<int64_t>(p.detectors, 1) * S));
+    draw_fills(p, job, (job.first + done) / 64, groups, s.fills.data());
+    auto* rec = reinterpret_cast<T*>(s.records.data());
+    auto* det = reinterpret_cast<T*>(s.detectors.data());
+    if (job.det) {
+        transpose_rows(reinterpret_cast<const T*>(job.det + done * job.det_stride), job.det_stride / static_cast<int64_t>(sizeof(T)),
+                       count, p.detectors, det, S);
+    }
+    uint64_t* fill = s.fills.data();
+    const Term* term = p.terms.data();
+    for (int64_t j = 0; j < n; ++j) {
+        const Record& r = p.records[static_cast<size_t>(j)];
+        T* v = rec + j * S;
+        if (r.detector < 0) {
+            for (int64_t g = 0; g < groups; ++g) {
+                for (int64_t i = 0; i < 64; i += width) {
+                    for (int64_t w = 0; w < width; ++w) {
+                        uint64_t& x = fill[w * groups + g];
+                        v[64 * g + i + w] = static_cast<T>(high(x, wide));
+                        x *= wide;
+                    }
+                }
+            }
+            fill += width * groups;
+            continue;
+        }
+        const auto c = static_cast<T>(r.constant);
+        if (job.det) {
+            const T* d = det + r.detector * S;
+            for (int64_t i = 0; i < S; ++i) {
+                const T sum = static_cast<T>(d[i] + c);
+                v[i] = std::min(sum, static_cast<T>(sum - q));
+            }
+        } else {
+            std::fill_n(v, S, c);
+        }
+        for (const Term* last = p.terms.data() + r.terms; term != last; ++term) {
+            const T* other = rec + int64_t{term->record} * S;
+            if (term->factor == 1) {
+                for (int64_t i = 0; i < S; ++i) {
+                    const T sum = static_cast<T>(v[i] + other[i]);
+                    v[i] = std::min(sum, static_cast<T>(sum - q));
+                }
+            } else if (term->factor == wide - 1) {
+                for (int64_t i = 0; i < S; ++i) {
+                    const T sum = static_cast<T>(v[i] - other[i]);
+                    v[i] = std::min(sum, static_cast<T>(sum + q));
+                }
+            } else {
+                const uint64_t f = term->factor;
+                for (int64_t i = 0; i < S; ++i) v[i] = static_cast<T>((v[i] + f * other[i]) % wide);
+            }
+        }
+    }
+    if (job.item == static_cast<int>(sizeof(T))) {
+        transpose_rows(rec, S, n, count, reinterpret_cast<T*>(job.out) + done * n, n);
+        return;
+    }
+    s.rows.resize(words(n * count));
+    auto* rows = reinterpret_cast<T*>(s.rows.data());
+    transpose_rows(rec, S, n, count, rows, n);
+    const auto widen = [&](auto* to) {
+        for (int64_t i = 0; i < n * count; ++i) to[i] = static_cast<std::remove_pointer_t<decltype(to)>>(rows[i]);
+    };
+    switch (job.item) {
+        case 1: widen(reinterpret_cast<uint8_t*>(job.out) + done * n); break;
+        case 2: widen(reinterpret_cast<uint16_t*>(job.out) + done * n); break;
+        case 4: widen(reinterpret_cast<uint32_t*>(job.out) + done * n); break;
+        default: widen(reinterpret_cast<uint64_t*>(job.out) + done * n); break;
+    }
+}
+
+// The bytes of a value inside the kernel. A sum of two values must fit.
+inline int value_bytes(int64_t q) { return q <= 128 ? 1 : q <= 1 << 15 ? 2 : 4; }
+
+SDIM_RR_INLINE void all_rows(const Plan& p, const Job& job, Scratch& s) {
+    for (int64_t done = 0; done < job.count;) {
+        const int64_t left = job.count - done;
+        const int64_t now = std::min<int64_t>(left, p.q == 2 ? 512 : 256);
+        if (p.q == 2) {
+            if (now <= 64) {
+                bit_rows<1>(p, job, done, now, s);
+            } else {
+                bit_rows<8>(p, job, done, now, s);
+            }
+        } else {
+            switch (value_bytes(p.q)) {
+                case 1: value_rows<uint8_t>(p, job, done, now, (now + 63) / 64, s); break;
+                case 2: value_rows<uint16_t>(p, job, done, now, (now + 63) / 64, s); break;
+                default: value_rows<uint32_t>(p, job, done, now, (now + 63) / 64, s); break;
+            }
+        }
+        done += now;
+    }
+}
+
+void rows_plain(const Plan& p, const Job& job, Scratch& s) { all_rows(p, job, s); }
+
+#ifdef SDIM_RR_X86
+SDIM_RR_TARGET("avx2,bmi,bmi2")
+void rows_avx2(const Plan& p, const Job& job, Scratch& s) { all_rows(p, job, s); }
+
+SDIM_RR_TARGET("avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi,bmi2,prefer-vector-width=512")
+void rows_avx512(const Plan& p, const Job& job, Scratch& s) { all_rows(p, job, s); }
+#endif
+
+using I64 = nb::ndarray<const int64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
+
+class RecordRows {
+public:
+    // The relations are columns (ends, rows, factors) as record_relations gives them, with the constant of each.
+    RecordRows(int64_t q, int64_t records, int64_t fill_width, I64 ends, I64 rows, I64 factors, I64 constants) {
+        const auto inside = [](int64_t v, int64_t end) { return v >= 0 && v < end; };
+        const size_t n = constants.shape(0), terms = rows.shape(0);
+        bool good = q >= 2 && q < int64_t{1} << 31 && inside(records, int64_t{1} << 31) && ends.shape(0) == n + 1 &&
+                    factors.shape(0) == terms && terms < size_t{1} << 32 && ends.data()[0] == 0 &&
+                    static_cast<size_t>(ends.data()[n]) == terms && (fill_width == 1) == (q == 2) &&
+                    (q == 2 || (fill_width >= 8 && fill_width <= 64 && std::has_single_bit(static_cast<uint64_t>(fill_width))));
+        plan_.q = q;
+        plan_.fill_width = fill_width;
+        plan_.detectors = static_cast<int64_t>(n);
+        int64_t next = 0;
+        const auto random_to = [&](int64_t end) {
+            for (; next < end; ++next, ++plan_.fills) plan_.records.push_back({0, static_cast<uint32_t>(plan_.terms.size()), -1});
+        };
+        for (size_t i = 0; good && i < n; ++i) {
+            const int64_t from = ends.data()[i], to = ends.data()[i + 1];
+            good = from < to && to <= static_cast<int64_t>(terms) && inside(constants.data()[i], q);
+            if (!good) break;
+            const int64_t lead = rows.data()[to - 1];
+            good = lead >= next && lead < records && factors.data()[to - 1] == 1;
+            for (int64_t t = from; good && t < to; ++t) good = inside(rows.data()[t], t + 1 < to ? lead : records) && inside(factors.data()[t], q);
+            if (!good) break;
+            random_to(lead);
+            for (int64_t t = from; t + 1 < to; ++t) {
+                const int64_t f = factors.data()[t];
+                if (f) plan_.terms.push_back({static_cast<uint32_t>(rows.data()[t]), static_cast<uint32_t>(q - f)});
+            }
+            plan_.records.push_back({constants.data()[i], static_cast<uint32_t>(plan_.terms.size()), static_cast<int32_t>(i)});
+            ++next;
+        }
+        if (!good) throw nb::value_error("RecordRows: the relations are not valid");
+        random_to(records);
+    }
+
+    // The shots first .. first + count - 1 of the stream of a key, to the first rows of out. `det` has the detectors of these
+    // shots as FrameForward.sample writes them, packed at q = 2 and else in values of value_bytes() bytes, or is None if they
+    // are all 0. first is a multiple of 64.
+    void sample(uint64_t start, uint64_t gamma, int64_t first, int64_t count, nb::handle det, nb::handle out, bool packed,
+                const std::string& isa_text, bool stream) const {
+        Isa isa;
+        const int64_t n = plan_.size(), q = plan_.q;
+        if (!isa_from_name(isa_text, isa) || !isa_supported(isa) || first < 0 || first % 64 || count < 0 || (packed && q != 2)) {
+            throw nb::value_error("RecordRows: the arguments of a draw are not valid");
+        }
+        struct Views {
+            Py_buffer all[2];
+            int held = 0;
+            ~Views() {
+                while (held) PyBuffer_Release(&all[--held]);
+            }
+            Py_buffer& open(nb::handle array, int flags) {
+                if (PyObject_GetBuffer(array.ptr(), &all[held], flags | PyBUF_C_CONTIGUOUS) != 0) throw nb::python_error();
+                return all[held++];
+            }
+        } views;
+        const Py_buffer& to = views.open(out, PyBUF_WRITABLE);
+        const auto item = static_cast<int>(to.itemsize);
+        bool good = to.ndim == 2 && to.shape[0] >= count && to.shape[1] == (packed ? (n + 7) / 8 : n) &&
+                    (packed ? item == 1 : item == 1 || item == 2 || item == 4 || item == 8);
+        Job job{start, gamma, first, count, nullptr, 0, static_cast<uint8_t*>(to.buf), packed ? 0 : item,
+                stream ? Write::stream : Write::all, isa};
+        if (!det.is_none()) {
+            const Py_buffer& from = views.open(det, PyBUF_SIMPLE);
+            const int bytes = q == 2 ? 1 : value_bytes(q);
+            good = good && from.ndim == 2 && from.itemsize == bytes && from.shape[0] >= count &&
+                   from.shape[1] == (q == 2 ? (plan_.detectors + 7) / 8 : plan_.detectors);
+            job.det = static_cast<const uint8_t*>(from.buf);
+            if (good) job.det_stride = from.shape[1] * bytes;
+            if (plan_.detectors == 0) job.det = nullptr;
+        }
+        if (!good) throw nb::value_error("RecordRows: an array has the wrong shape or type");
+        if (count == 0 || n == 0) return;
+        nb::gil_scoped_release unlocked;
+        ScratchLease<Scratch> scratch;
+#ifdef SDIM_RR_X86
+        const Isa kernel = x86_bmi_kernel(isa_text, x86_words());     // avx2 does not promise BMI1 and BMI2
+        if (kernel == Isa::avx512) {
+            rows_avx512(plan_, job, *scratch);
+        } else if (kernel == Isa::avx2) {
+            rows_avx2(plan_, job, *scratch);
+        } else
+#endif
+        {
+            rows_plain(plan_, job, *scratch);
+        }
+        if (stream) write_fence();
+    }
+
+    int64_t fills() const { return plan_.fills; }
+    int64_t detectors() const { return plan_.detectors; }
+    int bytes() const { return plan_.q == 2 ? 1 : value_bytes(plan_.q); }
+
+private:
+    Plan plan_;
+};
+
+}  // namespace
+
+void bind_record_rows(nb::module_& m) {
+    nb::class_<RecordRows>(m, "RecordRows")
+        .def(nb::init<int64_t, int64_t, int64_t, I64, I64, I64, I64>())
+        .def("sample", &RecordRows::sample, "start"_a, "gamma"_a, "first"_a, "count"_a, "det"_a.none(), "out"_a, "packed"_a,
+             "isa"_a, "stream"_a)
+        .def("fills", &RecordRows::fills)
+        .def("detectors", &RecordRows::detectors)
+        .def("value_bytes", &RecordRows::bytes);
+}
+
+}  // namespace sdim_native

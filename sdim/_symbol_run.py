@@ -8,6 +8,8 @@ Every record of a noiseless circuit is an affine form mod q in the records that 
 The symbols u[0], u[1], ... are independent and uniform in [0, q), and each is a random record,
 in the order of the records.  random[r] is the symbol of record r, or -1 when the records before it
 fix it.  `SymbolRun` finds the forms in one run, and `sample` draws the symbols and adds up the forms.
+The symbols of the shots are the fills of docs/measurement-records.md, so that the shots are those that
+`sdim._measurement_records` has under the same key.
 sdim/tableau/SYMBOLIC.md has the method.
 
 sdim._native has the same kernels (native/src/symbol_run.cpp and symbol_shots.cpp), with equal results.
@@ -21,16 +23,18 @@ import numpy as np
 from . import _backend
 from ._lazy_jit import _kernel
 from ._pauli_run import _MUL, _SKIPPED, _GATE_IDS, _operations, mul_scalar
-from ._phase_space import _draw_ints, _fill_step, _seed_block
 from ._primes import isprime
 from .gatedata import feedback_label
 
-_M, _M_X, _RESET, _FEEDBACK = 14, 15, 16, 33
+_M, _M_X, _RESET, _N1, _N2, _FEEDBACK = 14, 15, 16, 17, 18, 33
 # Shots per block, which shares its generators.
 BLOCK = 512
-_WORDS = BLOCK // 64
 _ERRORS = ("", "acts on qudit {a}{b}, which a circuit of {n} qudits does not allow",
            "acts on qudit {a} twice", "reads a record that is not there yet")
+
+
+class TooManyTerms(ValueError):
+    """The records of a run have more terms than its caller allows."""
 
 
 # --------------------------------------------------------------------------
@@ -145,7 +149,41 @@ def _collapse(a, b, kappa, forms, constants, column, partner, p, s, work, q):
 
 
 @_kernel
-def _run(ends, gates, qudits, targets, first, second, n, q, resets, a, b, records):
+def _repack(forms, names, used, extra):
+    """
+    The first `used` columns of the forms without those that are zero, and with zero columns for the symbols of
+    extra, which ascend as the names do.  Returns (forms, names, used), at most half full.
+    """
+    n = forms.shape[0]
+    filled = np.zeros(used, dtype=np.bool_)
+    for i in range(n):
+        for j in range(used):
+            filled[j] |= forms[i, j] != 0
+    room = 64
+    while room < 2 * (filled.sum() + extra.shape[0]):
+        room *= 2
+    made = np.zeros((n, room), dtype=forms.dtype)
+    called = np.zeros(room, dtype=np.int32)
+    count = j = k = 0
+    while j < used or k < extra.shape[0]:
+        if k == extra.shape[0] or (j < used and names[j] < extra[k]):
+            if filled[j]:
+                called[count] = names[j]
+                made[:, count] = forms[:, j]
+                count += 1
+            j += 1
+            continue
+        called[count] = extra[k]
+        if j < used and names[j] == extra[k]:
+            made[:, count] = forms[:, j]
+            j += 1
+        k += 1
+        count += 1
+    return made, called, count
+
+
+@_kernel
+def _run(ends, gates, qudits, targets, first, second, n, q, resets, a, b, records, most_terms):
     """
     Runs the circuit on the columns a and b, zeros of shape (2 n, n).  records is the number of M, M_X and
     RESET.  Returns (error, operation, constant, start, symbol, coef, random), with arrays that may be longer.
@@ -163,7 +201,11 @@ def _run(ends, gates, qudits, targets, first, second, n, q, resets, a, b, record
     slot = np.arange(2 * n)
     constants = np.zeros(n, dtype=np.int64)
     work = np.zeros((2, n), dtype=a.dtype)
+    # Column j of the forms is symbol names[j], in ascending order, for j < used.  When the columns are full, those
+    # that no form needs any more go, so that a step does not take longer with the number of rounds.
     forms = np.zeros((n, 64), dtype=a.dtype)
+    names = np.zeros(64, dtype=np.int32)
+    used = 0
     outcome = np.zeros(64, dtype=a.dtype)
     for i in range(n):
         b[i, i] = 1
@@ -223,9 +265,20 @@ def _run(ends, gates, qudits, targets, first, second, n, q, resets, a, b, record
                 k = targets[i]
                 if k < 0 or k >= numbered:
                     return 3, i, constant, start, symbol, coef, random, 0, 0
-                outcome[:] = 0
-                for j in range(start[measured[k]], start[measured[k] + 1]):
-                    outcome[symbol[j]] = coef[j]
+                lo, hi = start[measured[k]], start[measured[k] + 1]
+                for again in range(2):
+                    outcome[:] = 0
+                    j = 0
+                    for at in range(lo, hi):
+                        while j < used and names[j] < symbol[at]:
+                            j += 1
+                        if j == used or names[j] != symbol[at]:
+                            break
+                        outcome[j] = coef[at]
+                    else:
+                        break
+                    forms, names, used = _repack(forms, names, used, symbol[lo:hi])
+                    outcome = np.zeros(forms.shape[1], dtype=a.dtype)
                 value = constant[measured[k]]
                 _add_forms(forms, constants, a[slot[x]], first[row], outcome, value, q)
                 _add_forms(forms, constants, a[slot[z]], second[row], outcome, value, q)
@@ -234,13 +287,9 @@ def _run(ends, gates, qudits, targets, first, second, n, q, resets, a, b, record
 
             # The measurement of Z.
             keep = g != 16 or resets
-            if symbols == forms.shape[1]:
-                wider = np.zeros((n, 2 * symbols), dtype=a.dtype)
-                wider[:, :symbols] = forms
-                forms = wider
-                longer = np.zeros(2 * symbols, dtype=a.dtype)
-                longer[:symbols] = outcome
-                outcome = longer
+            if used == forms.shape[1]:
+                forms, names, used = _repack(forms, names, used, symbol[:0])
+                outcome = np.zeros(forms.shape[1], dtype=a.dtype)
             d = slot[z]
             p = 0
             while p < n and a[d, p] == 0:
@@ -251,7 +300,9 @@ def _run(ends, gates, qudits, targets, first, second, n, q, resets, a, b, record
                 hidden[new] = not keep
                 any_hidden |= not keep
                 symbols += 1
-                _collapse(a, b, kappa, forms, constants, d, slot[x], p, new, work, q)
+                names[used] = new
+                used += 1
+                _collapse(a, b, kappa, forms, constants, d, slot[x], p, used - 1, work, q)
             else:
                 value = kappa[d] >> 1 if q == 2 else kappa[d]
                 outcome[:] = 0
@@ -262,47 +313,51 @@ def _run(ends, gates, qudits, targets, first, second, n, q, resets, a, b, record
                         value = (value + by * constants[j]) % q
                 if keep and any_hidden:
                     h = -1
-                    for j in range(symbols):
-                        if hidden[j] and outcome[j] != 0:
+                    for j in range(used):
+                        if outcome[j] != 0 and hidden[names[j]]:
                             h = j
                     if h >= 0:
                         # The hidden symbol h becomes h + (new - outcome) / c everywhere.
                         new = symbols
                         symbols += 1
+                        names[used] = new
+                        used += 1
                         by = _inverse(np.int64(outcome[h]), q)
                         for j in range(n):
                             v = np.int64(forms[j, h])
                             if v != 0:
                                 v = v * by % q
                                 _add_row(forms[j], outcome, q - v, q)
-                                forms[j, new] = v
+                                forms[j, used - 1] = v
                                 constants[j] = (constants[j] - v * value) % q
             if new >= 0:
                 outcome[:] = 0
-                outcome[new] = 1
+                outcome[used - 1] = 1
                 value = 0
             if keep:
                 constant[count] = value
                 random[count] = new
-                used = start[count]
-                if used + symbols > symbol.shape[0]:
-                    size = 2 * (used + symbols)
+                terms = start[count]
+                if terms + used > symbol.shape[0]:
+                    size = 2 * (terms + used)
                     more = np.zeros(size, dtype=np.int32)
-                    more[:used] = symbol[:used]
+                    more[:terms] = symbol[:terms]
                     symbol = more
                     many = np.zeros(size, dtype=np.int64)
-                    many[:used] = coef[:used]
+                    many[:terms] = coef[:terms]
                     coef = many
-                for j in range(symbols):
+                for j in range(used):
                     if outcome[j] != 0:
-                        symbol[used] = j
-                        coef[used] = outcome[j]
-                        used += 1
+                        symbol[terms] = names[j]
+                        coef[terms] = outcome[j]
+                        terms += 1
+                if terms > most_terms:
+                    return 4, i, constant, start, symbol, coef, random, 0, 0
                 if g != 16:
                     measured[numbered] = count
                     numbered += 1
                 count += 1
-                start[count] = used
+                start[count] = terms
             if g == 15:
                 slot[z], slot[x] = slot[x], slot[z]
                 if q != 2:
@@ -327,50 +382,94 @@ def _run(ends, gates, qudits, targets, first, second, n, q, resets, a, b, record
 
 
 # --------------------------------------------------------------------------
-# Shots.  Block k draws a row of BLOCK entries per symbol from generators seeded from (seed, k).
+# Shots.
+
+def _shots(q, key, first, last, symbols, constant, start, symbol, coef, out, packed):
+    """The numba twin of symbol_shots.cpp."""
+    from ._measurement_records_kernel import _fills
+    from .frame_packed import write
+
+    for at in range(first // 64 * 64, last, BLOCK):
+        lo, hi = max(first, at), min(last, at + BLOCK)
+        groups = (hi - at + 63) // 64
+        drawn = np.empty((symbols, groups if q == 2 else 64 * groups), dtype=np.uint64 if q == 2 else np.int64)
+        _fills(*map(np.uint64, key), at // 64, symbols, _digit_words(q), q, drawn)
+        made = np.empty((len(constant), drawn.shape[1]), dtype=drawn.dtype)
+        if q == 2:
+            _bit_sums(constant, start, symbol, drawn, made)
+            rows = np.empty((hi - at, out.shape[1]), dtype=out.dtype)
+            write(made, made, 2, np.zeros(len(constant), dtype=np.int64), hi - at, rows, packed)
+            out[lo - first:hi - first] = rows[lo - at:]
+        else:
+            _value_sums(constant, start, symbol, coef, drawn, q, made)
+            out[lo - first:hi - first] = made[:, lo - at:hi - at].T
 
 
 @_kernel(nogil=True)
-def _shots(q, seed, first, last, symbols, constant, start, symbol, coef, out, packed):
-    records = constant.shape[0]
-    noise = np.zeros(4, dtype=np.uint64)
-    fill = np.zeros((4, 8), dtype=np.uint64)
-    buffer = np.zeros(8, dtype=np.uint64)
-    used = np.zeros(1, dtype=np.int64)
-    bits = np.zeros((symbols if q == 2 else 0, _WORDS), dtype=np.uint64)
-    ints = np.zeros((0 if q == 2 else symbols, BLOCK), dtype=np.int64)
-    word = np.zeros(_WORDS, dtype=np.uint64)
-    total = np.zeros(BLOCK, dtype=np.int64)
-    for block in range(first // BLOCK, (last + BLOCK - 1) // BLOCK):
-        _seed_block(seed, block, noise, fill)
-        used[0] = 8
-        lo = max(first, block * BLOCK)
-        hi = min(last, (block + 1) * BLOCK)
-        if q == 2:
-            for s in range(symbols):
-                _fill_step(fill, bits[s])
-        else:
-            for s in range(symbols):
-                _draw_ints(fill, buffer, used, q, ints[s])
-        for r in range(records):
-            if q == 2:
-                word[:] = ~np.uint64(0) if constant[r] else np.uint64(0)
-                for k in range(start[r], start[r + 1]):
-                    for w in range(_WORDS):
-                        word[w] ^= bits[symbol[k], w]
-                for s in range(lo, hi):
-                    i = s - block * BLOCK
-                    bit = (word[i >> 6] >> np.uint64(i & 63)) & np.uint64(1)
-                    if packed:
-                        out[s - first, r >> 3] |= bit << np.uint64(r & 7)
-                    else:
-                        out[s - first, r] = bit
-                continue
-            total[:] = constant[r]
-            for k in range(start[r], start[r + 1]):
-                _add_row(total, ints[symbol[k]], coef[k], q)
-            for s in range(lo, hi):
-                out[s - first, r] = total[s - block * BLOCK]
+def _bit_sums(constant, start, symbol, drawn, made):
+    for r in range(made.shape[0]):
+        made[r] = ~np.uint64(0) if constant[r] else np.uint64(0)
+        for k in range(start[r], start[r + 1]):
+            for w in range(made.shape[1]):
+                made[r, w] ^= drawn[symbol[k], w]
+
+
+@_kernel(nogil=True)
+def _value_sums(constant, start, symbol, coef, drawn, q, made):
+    for r in range(made.shape[0]):
+        made[r] = constant[r]
+        for k in range(start[r], start[r + 1]):
+            _add_row(made[r], drawn[symbol[k]], coef[k], q)
+
+
+def _digit_words(q):
+    """The words that hold the values of a symbol for 64 shots."""
+    from ._frame_draws import fill_words
+    from ._poisson_plan import values_per_word
+
+    return 1 if q == 2 else fill_words(values_per_word(q))
+
+
+def stream_key(seed: int) -> tuple:
+    """The two words that the generators of the shots start from, as sdim._measurement_records makes them."""
+    module = _backend._native()
+    if module is not None:
+        return module.seed_stream_key(seed)
+    from .dem import _stream_key
+
+    return _stream_key(seed)
+
+
+def circuit_arrays(circuit, *, noise: bool = True) -> tuple:
+    """
+    (ends, gates, qudits, targets, first, second) of a circuit as int64 arrays, for SymbolRun.  Row i has the
+    operations ends[i - 1] .. ends[i].  The target of a FEEDBACK is its record, counted from the start.  first and
+    second are the scalar of a MUL and its inverse, or the exponents of X and Z of a FEEDBACK.
+
+    With noise=False, N1 and N2 count as I.  Otherwise they are refused, as other gates that do not fit.
+    """
+    q = int(circuit.dimension)
+    ends, gates, qudits, targets, params = _operations(circuit)
+    special = _check_gates(gates, circuit, noise)
+    first, second = np.zeros((2, len(gates)), dtype=np.int64)
+    if not special:
+        return ends, gates, qudits, targets, first, second
+    sizes = np.diff(ends, prepend=np.int64(0))
+    for row in np.flatnonzero(gates == _MUL):
+        first[row] = mul_scalar(params(int(row)), q)
+        second[row] = pow(int(first[row]), -1, q)
+    rows = np.flatnonzero(gates == _FEEDBACK)
+    if len(rows):
+        targets = targets.copy()
+        before = np.cumsum(np.where((gates == _M) | (gates == _M_X), sizes, 0))
+        for row in rows:
+            record = int(params(int(row))["rec"])
+            targets[ends[row] - sizes[row]:ends[row]] = record + (before[row] if record < 0 else 0)
+            first[row], second[row] = (v % q for v in feedback_label(params(int(row))["pauli"], q))
+    if noise:
+        return ends, gates, qudits, targets, first, second
+    left = np.where((gates == _N1) | (gates == _N2), 0, gates)
+    return ends, left, qudits, targets, first, second
 
 
 class SymbolRun:
@@ -400,49 +499,63 @@ class SymbolRun:
                 Clifford, or an operation is on a qudit or a record that is not there.
         """
         n, q = int(circuit.num_qudits), int(circuit.dimension)
-        if not (2 <= q < 2 ** 31 and isprime(q)):
-            raise ValueError(f"A run with symbols needs a prime dimension below 2**31, not {q}.")
         self.num_qudits, self.dimension = n, q
         self._backend = backend
-        ends, gates, qudits, targets, params = _operations(circuit)
-        _check_gates(gates, circuit)
-        sizes = np.diff(ends, prepend=np.int64(0))
-        first, second = np.zeros(len(gates), dtype=np.int64), np.zeros(len(gates), dtype=np.int64)
-        for row in np.flatnonzero(gates == _MUL):
-            first[row] = mul_scalar(params(int(row)), q)
-            second[row] = pow(int(first[row]), -1, q)
-        rows = np.flatnonzero(gates == _FEEDBACK)
-        if len(rows):
-            targets = targets.copy()
-            before = np.cumsum(np.where((gates == _M) | (gates == _M_X), sizes, 0))
-            for row in rows:
-                record = int(params(int(row))["rec"])
-                targets[ends[row] - sizes[row]:ends[row]] = record + (before[row] if record < 0 else 0)
-                first[row], second[row] = (v % q for v in feedback_label(params(int(row))["pauli"], q))
-        arrays = (ends, gates, qudits, targets, first, second, n, q)
+        self._fill(circuit_arrays(circuit), circuit.gate_data, resets)
+
+    @classmethod
+    def _of_arrays(cls, num_qudits, dimension, arrays, gate_data, *, resets=True, backend="auto",
+                   most_terms=2 ** 62):
+        """
+        The run of a circuit that is given as the arrays of `circuit_arrays`.  Raises TooManyTerms once `symbol` would
+        be longer than most_terms.
+        """
+        made = object.__new__(cls)
+        made.num_qudits, made.dimension, made._backend = num_qudits, dimension, backend
+        made._fill(arrays, gate_data, resets, most_terms)
+        return made
+
+    def _fill(self, fields, gate_data, resets, most_terms=2 ** 62):
+        n, q, backend = self.num_qudits, self.dimension, self._backend
+        # Every way to make a run comes through here.
+        if not (2 <= q < 2 ** 31 and isprime(q)):
+            raise ValueError(f"A run with symbols needs a prime dimension below 2**31, not {q}.")
+        ends, gates, qudits, targets = fields[:4]
         module = _backend._choose(backend)
         if module is not None:
-            native = [np.ascontiguousarray(a, dtype=np.int64) for a in arrays[:6]]
-            error, where, *result = module.symbol_run(n, q, *native, bool(resets))
+            native = [np.ascontiguousarray(a, dtype=np.int64) for a in fields]
+            error, where, *result = module.symbol_run(n, q, *native, bool(resets), _backend.native_isa(),
+                                                most_terms)
         else:
             dtype = np.uint8 if q <= 256 else np.uint32
             a, b = np.zeros((2 * n, n), dtype=dtype), np.zeros((2 * n, n), dtype=dtype)
+            sizes = np.diff(ends, prepend=np.int64(0))
             records = int(sizes[(gates >= _M) & (gates <= _RESET)].sum())
-            error, where, *result, count, _ = _run(*arrays, bool(resets), a, b, records)
+            error, where, *result, count, _ = _run(*fields, n, q, bool(resets), a, b, records, most_terms)
             constant, start, symbol, coef, random = result
             terms = start[count]
             result = [v.copy() for v in (constant[:count], start[:count + 1], symbol[:terms], coef[:terms],
                                          random[:count])]
+        if error == 4:
+            raise TooManyTerms(f"The records of the circuit have more than {most_terms} terms.")
         if error:
             row = int(np.searchsorted(ends, where, side="right"))
             pair = f" and {int(targets[where])}" if 9 <= gates[row] <= 13 else ""
             text = _ERRORS[error].format(a=int(qudits[where]), b=pair, n=n)
-            raise ValueError(f"Operation {where} ({circuit.gate_data.get_gate_name(int(gates[row]))}) {text}.")
-        self.constant, self.start, self.symbol, self.coef, self.random = result
+            raise ValueError(f"Operation {where} ({gate_data.get_gate_name(int(gates[row]))}) {text}.")
+        self.constant, self.start, self.symbol, self._coef, self.random = result
         for array in result:
             array.flags.writeable = False
         self.num_records = len(self.constant)
         self.num_symbols = int(np.count_nonzero(self.random >= 0))
+
+    @property
+    def coef(self):
+        # The C++ kernel leaves out the ones of q = 2, which take longer to write than many a run.
+        if len(self._coef) != len(self.symbol):
+            self._coef = np.ones(len(self.symbol), dtype=np.int64)
+            self._coef.flags.writeable = False
+        return self._coef
 
     @property
     def dtype(self):
@@ -466,30 +579,48 @@ class SymbolRun:
         shots, first, seed = int(shots), int(first), int(seed)
         if shots < 0 or first < 0:
             raise ValueError("shots and first must not be negative.")
+        if first + shots >= 2 ** 63:
+            raise ValueError("first + shots must be below 2**63.")
         if not 0 <= seed < 2 ** 64:
             raise ValueError("seed must be in [0, 2**64).")
         if bit_packed and self.dimension != 2:
             raise ValueError("bit_packed needs dimension 2.")
-        forms = self.constant, self.start, self.symbol, self.coef
-        module = _backend._choose(self._backend)
+        module, key = _backend._choose(self._backend), stream_key(seed)
+        forms = self.constant, self.start, self.symbol, self._coef if module is not None else self.coef
         shape = shots, (self.num_records + 7) // 8 if bit_packed else self.num_records
         if module is not None:
             out = np.empty(shape, dtype=self.dtype)
             view = out.view(np.uint8) if out.size else np.empty((shots, shape[1] * out.itemsize), dtype=np.uint8)
-            module.symbol_shots(self.dimension, seed, first, first + shots, self.num_symbols, *forms, view,
+            module.symbol_shots(self.dimension, *key, _digit_words(self.dimension), first, first + shots, self.num_symbols, *forms, view,
                                 bool(bit_packed))
             return out
         out = np.zeros(shape, dtype=self.dtype)
-        _shots(self.dimension, np.uint64(seed), first, first + shots, self.num_symbols, *forms, out, bool(bit_packed))
+        _shots(self.dimension, key, first, first + shots, self.num_symbols, *forms, out, bool(bit_packed))
         return out
 
 
-def _check_gates(gates, circuit):
-    allowed = np.zeros(_GATE_IDS, dtype=bool)
-    allowed[1:_RESET + 1] = True
-    allowed[[*_SKIPPED, _MUL, _FEEDBACK]] = True
-    known = (gates >= 0) & (gates < _GATE_IDS)
-    bad = ~(known & allowed[np.where(known, gates, 0)])
-    if bad.any():
-        name = circuit.gate_data.get_gate_name(int(gates[int(np.argmax(bad))]))
+def _gate_table():
+    """By gate id: 0 for a gate that is refused, 1 for noise, 2 for MUL and FEEDBACK, 3 for every other one."""
+    table = np.zeros(_GATE_IDS, dtype=np.int8)
+    table[1:_RESET + 1] = 3
+    table[list(_SKIPPED)] = 3
+    table[[_N1, _N2]] = 1
+    table[[_MUL, _FEEDBACK]] = 2
+    return table
+
+
+_GATE_TABLE = _gate_table()
+
+
+def _check_gates(gates, circuit, noise):
+    """Refuses the gates that do not fit.  Returns whether there is a MUL, a FEEDBACK or noise."""
+    if not len(gates):
+        return False
+    if gates.min() < 0 or gates.max() >= _GATE_IDS:
+        kinds = np.where((gates >= 0) & (gates < _GATE_IDS), _GATE_TABLE[np.clip(gates, 0, _GATE_IDS - 1)], 0)
+    else:
+        kinds = _GATE_TABLE[gates]
+    if kinds.min() < (2 if noise else 1):
+        name = circuit.gate_data.get_gate_name(int(gates[int(np.argmin(kinds != 0 if not noise else kinds >= 2))]))
         raise ValueError(f"A run with symbols takes noiseless Clifford circuits, and this one has {name}.")
+    return kinds.min() < 3

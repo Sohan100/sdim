@@ -13,12 +13,18 @@ number of gates is O(n^2) at every q.
 
 from __future__ import annotations
 
+import math
+
 import numpy as np
 
+from . import _backend
+from ._pauli_direct import generators
 from ._pauli_run import PauliRun
 from ._pauli_string import PauliString, check_dimension, dot, matmul
 from .circuit import Circuit
 from .tableau.tableau_prime import ExtendedTableau
+
+_BACKEND = "auto"       # of the kernels in native/src/tableau_algebra.cpp, without them NumPy gives the same
 
 _INVERSE = {"H": "H_INV", "H_INV": "H", "P": "P_INV", "P_INV": "P", "CNOT": "CNOT_INV", "CNOT_INV": "CNOT",
             "SWAP": "SWAP", "MUL": "MUL"}
@@ -143,32 +149,66 @@ class CliffordTableau:
     def __init__(self, num_qudits: int, dimension: int = 2):
         """The identity."""
         eye = np.eye(num_qudits, dtype=np.int64)
-        self.xs = PauliString(eye, 0 * eye, dimension)
-        self.zs = PauliString(0 * eye, eye, dimension)
+        self._set(PauliString(eye, 0 * eye, dimension), PauliString(0 * eye, eye, dimension))
+
+    # A tableau is `_images`, the strings xs and zs, or `_block`, their bits and phases at q = 2.  Each is made from the
+    # other when it is first read.  The strings know their own letter signs, and nothing else is derived.
+    def _set(self, xs, zs):
+        self.num_qudits, self.dimension, self._images, self._block = len(xs), xs.dimension, (xs, zs), None
 
     @classmethod
     def _of(cls, xs, zs):
         made = object.__new__(cls)
-        made.xs, made.zs = xs, zs
+        made._set(xs, zs)
         return made
 
-    @property
-    def num_qudits(self) -> int:
-        return len(self.xs)
+    # At q = 2 the C++ kernels take and give a whole tableau as one block of bits, (2, 2 n, words), x and then z of
+    # the images of all X and all Z, and 2 n phases.  The block and the strings are made from each other when needed.
+    @classmethod
+    def _of_block(cls, bits, phases, n):
+        made = object.__new__(cls)
+        made.num_qudits, made.dimension, made._images, made._block = n, 2, None, (bits, phases)
+        return made
+
+    def _as_block(self):
+        if self._block is None:
+            xs, zs = self._images
+            bits = np.stack([np.concatenate(parts) for parts in zip(xs._as_words(), zs._as_words())])
+            self._block = bits, np.concatenate([xs.phase, zs.phase]).astype(np.uint8)
+        return self._block
+
+    def _strings(self):
+        if self._images is None:
+            (bits, phases), n = self._block, self.num_qudits
+            self._images = tuple(PauliString._of_words(bits[0, part], bits[1, part], phases[part], n)
+                                 for part in (slice(0, n), slice(n, 2 * n)))
+        return self._images
 
     @property
-    def dimension(self) -> int:
-        return self.xs.dimension
+    def xs(self) -> PauliString:
+        return self._strings()[0]
+
+    @property
+    def zs(self) -> PauliString:
+        return self._strings()[1]
+
+    @staticmethod
+    def _new_block(n):
+        return np.empty((2, 2 * n, (n + 63) // 64), dtype=np.uint64), np.empty(2 * n, dtype=np.uint8)
 
     def __len__(self) -> int:
-        return len(self.xs)
+        return self.num_qudits
 
     def __repr__(self) -> str:
         return f"<CliffordTableau of {len(self)} qudits of dimension {self.dimension}>"
 
     def __eq__(self, other):
         """Whether both are the same operation, up to a global phase."""
-        return self.xs == other.xs and self.zs == other.zs if isinstance(other, CliffordTableau) else NotImplemented
+        if not isinstance(other, CliffordTableau):
+            return NotImplemented
+        if self._block is not None and other._block is not None:
+            return self.num_qudits == other.num_qudits and all(map(np.array_equal, self._block, other._block))
+        return self.xs == other.xs and self.zs == other.zs
 
     __hash__ = None
 
@@ -179,8 +219,12 @@ class CliffordTableau:
     def from_circuit(cls, circuit) -> CliffordTableau:
         """The operation of a circuit of Clifford gates (or of its PauliRun)."""
         run = circuit if isinstance(circuit, PauliRun) else PauliRun(circuit)
-        start = cls(run.num_qudits, run.dimension)
-        return cls._of(start.xs.after(run), start.zs.after(run))
+        n, q = run.num_qudits, run.dimension
+        parts = []
+        for kind in "XZ":
+            letters = np.empty(n, dtype=np.int64) if _backend._choose(run._backend) is not None else None
+            parts.append(PauliString._of_words(*generators(run, kind, letters=letters), n, q, letters))
+        return cls._of(*parts)
 
     @classmethod
     def from_conjugated_generators(cls, *, xs, zs) -> CliffordTableau:
@@ -230,13 +274,66 @@ class CliffordTableau:
             ValueError: If two strings do not commute, no state has them all, or the two options do not allow
                 what is there.  The message names the strings.
         """
-        circuit, rows = _state_circuit(stabilizers, allow_redundant, allow_underconstrained, num_qudits, dimension)
+        module = _backend._choose(_BACKEND)
+        if (module is not None and type(stabilizers) is PauliString and stabilizers.dimension == 2
+                and num_qudits is None and dimension in (None, 2) and stabilizers.shape == (len(stabilizers),)):
+            # The usual case in one call.  Whatever it refuses goes on below.
+            n = len(stabilizers)
+            bits, phases = cls._new_block(n)
+            if module.tableau_from_stabilizers(*stabilizers._as_words(), stabilizers.phase, n, bits, phases,
+                                               _backend.native_isa()):
+                return cls._of_block(bits, phases, n)
+        strings = _checked_stabilizers(stabilizers, num_qudits, dimension)
+        if module is not None:
+            made = cls._from_stabilizers_native(module, strings, allow_redundant, allow_underconstrained)
+            if made is not None:
+                return made
+        circuit, kept = _state_circuit(strings, allow_redundant, allow_underconstrained)
         made = cls.from_circuit(circuit)
-        zs = made.zs
-        # A Pauli in front of the circuit sets the phases: X_i^-k takes Z_i to w^k Z_i.
-        phase = zs.phase.copy()
-        phase[:rows.shape[0]] = rows.phase
-        return cls._of(made.xs, PauliString._of(zs.x, zs.z, phase, zs.dimension))
+        return cls._with_stabilizers(made.xs, made.zs, strings.phase[kept])
+
+    @classmethod
+    def _with_stabilizers(cls, xs, zs, phase):
+        """
+        The labels of xs and zs, with these phases for the first ones of zs and Weyl phases 0 for all others.  A
+        Pauli in front of the circuit sets the phases.
+        """
+        q = zs.dimension
+        phases = zs._weyl_offset()
+        phases[:len(phase)] = phase
+        return cls._of(xs.times_phase(-xs.weyl_phase), zs.times_phase(phases - zs.phase))
+
+    @classmethod
+    def _from_stabilizers_native(cls, module, strings, allow_redundant, allow_underconstrained):
+        """from_stabilizers in C++, or None if it has to refuse them, for the message."""
+        q, n, k = strings.dimension, len(strings), strings.shape[0]
+        kept = np.empty(n, dtype=np.int64)
+        if q == 2:
+            x, z = (part.copy() for part in strings._as_words())
+        else:
+            kind = np.uint16 if q < 2 ** 15 else np.uint32
+            x, z = np.array(strings.x, dtype=kind, order="C"), np.array(strings.z, dtype=kind, order="C")
+        tx, tz = np.empty((2, 2 * n, x.shape[1]), dtype=x.dtype)
+        found, clash = module.stabilizer_tableau(x, z, kept, tx, tz, n, q, _backend.native_isa())
+        if clash >= 0 or (found < k and not allow_redundant) or (found < n and not allow_underconstrained):
+            return None
+        zeros = np.zeros(n, dtype=np.int64)
+        if q == 2:
+            xs, zs = (PauliString._of_words(tx[part], tz[part], zeros, n) for part in (slice(0, n), slice(n, 2 * n)))
+        else:
+            xs, zs = (PauliString._of(tx[part].astype(np.int64), tz[part].astype(np.int64), zeros, q)
+                      for part in (slice(0, n), slice(n, 2 * n)))
+        kept = kept[:found]
+        made = cls._with_stabilizers(xs, zs, strings.phase[kept])
+        if found < k:
+            # The others are products of these.  z holds the powers.
+            others = np.setdiff1d(np.arange(k), kept)
+            none = np.zeros(len(others), dtype=np.int64)
+            powers = PauliString._of_words(np.zeros_like(z[others]), z[others], none, n) if q == 2 else \
+                PauliString._of(np.zeros((len(others), n), dtype=np.int64), z[others].astype(np.int64), none, q)
+            if not np.array_equal(made(powers).phase, strings.phase[others]):
+                return None
+        return made
 
     @classmethod
     def random(cls, num_qudits: int, dimension: int = 2, *, rng=None) -> CliffordTableau:
@@ -286,10 +383,26 @@ class CliffordTableau:
         """U P U^dagger for a string or an array of them."""
         strings._match(self.xs)
         q, n = self.dimension, len(self)
+        if q > 2:
+            # Weyl operators go to Weyl operators, and their phases are linear in the labels.
+            m = np.concatenate([strings.x, strings.z], axis=-1).reshape(math.prod(strings.shape), 2 * n)
+            labels = matmul(m, np.block([[self.xs.x, self.xs.z], [self.zs.x, self.zs.z]]), q)
+            phase = dot(m, np.concatenate([self.xs.weyl_phase, self.zs.weyl_phase]), q)
+            x, z = (part.reshape(strings.shape + (n,)) for part in (labels[:, :n], labels[:, n:]))
+            bare = PauliString._of(x, z, np.zeros(strings.shape, dtype=np.int64), q)
+            return bare.times_phase(bare._weyl_offset() + strings.weyl_phase + phase.reshape(strings.shape))
+        module = _backend._choose(_BACKEND)
+        if module is not None:
+            rows = strings if len(strings.shape) == 1 else PauliString._of(
+                *(part.reshape(math.prod(strings.shape), n) for part in (strings.x, strings.z)),
+                strings.phase.reshape(-1), 2)
+            made = self._products_native(module, rows)
+            return made if rows is strings else PauliString._of(
+                made.x.reshape(strings.x.shape), made.z.reshape(strings.x.shape), made.phase.reshape(strings.shape), 2)
         order = strings.phase_order
         rows_x, rows_z = np.concatenate([self.xs.x, self.zs.x]), np.concatenate([self.xs.z, self.zs.z])
         phases = np.concatenate([self.xs.phase, self.zs.phase])
-        m = np.concatenate([strings.x, strings.z], axis=-1).reshape(-1, 2 * n)
+        m = np.concatenate([strings.x, strings.z], axis=-1).reshape(math.prod(strings.shape), 2 * n)
         # The product of R_0^m0 R_1^m1 ... for the rows R: each power, and w^(z x) for each pair in order.
         pairs = np.triu(matmul(rows_z, rows_x.T, q), 1)
         phase = m * phases % order
@@ -299,8 +412,21 @@ class CliffordTableau:
         x, z = matmul(m, rows_x, q), matmul(m, rows_z, q)
         return PauliString._of(x.reshape(strings.x.shape), z.reshape(strings.x.shape), phase.reshape(strings.shape), q)
 
+    def _products_native(self, module, strings):
+        images, phases = self._as_block()
+        (mx, mz), phase = strings._as_words(), strings.phase.astype(np.uint8)
+        x, z = np.empty((2, *mx.shape), dtype=np.uint64)
+        module.pauli_products_qubits(mx, mz, images[0], images[1], phases, len(self), x, z, phase, _backend.native_isa())
+        return PauliString._of_words(x, z, phase, len(self))
+
     def then(self, second: CliffordTableau) -> CliffordTableau:
         """The operation V U for the operation V = second."""
+        module = _backend._choose(_BACKEND) if self.dimension == 2 == second.dimension else None
+        if module is not None and self.num_qudits == second.num_qudits:
+            n = self.num_qudits
+            bits, phases = self._new_block(n)
+            module.tableau_then(*self._as_block(), *second._as_block(), n, bits, phases, _backend.native_isa())
+            return self._of_block(bits, phases, n)
         return self._of(second(self.xs), second(self.zs))
 
     def __mul__(self, other) -> CliffordTableau:
@@ -309,12 +435,20 @@ class CliffordTableau:
 
     def inverse(self) -> CliffordTableau:
         """The operation U^dagger."""
-        q = self.dimension
+        q, n = self.dimension, len(self)
         # The labels: the inverse of a symplectic matrix [[a, b], [c, d]] is [[d^T, -b^T], [-c^T, a^T]].
-        xs = PauliString(self.zs.z.T, -self.xs.z.T, q)
-        zs = PauliString(-self.zs.x.T, self.xs.x.T, q)
-        if q == 2:
-            xs, zs = PauliString.weyl(xs.x, xs.z), PauliString.weyl(zs.x, zs.z)
+        if q > 2:
+            xs, zs = PauliString.weyl(self.zs.z.T, -self.xs.z.T, q), PauliString.weyl(-self.zs.x.T, self.xs.x.T, q)
+            # U takes each of these to its generator times w to the power that is linear in its labels.
+            phases = [(dot(part.x, self.xs.weyl_phase, q) + dot(part.z, self.zs.weyl_phase, q)) % q
+                      for part in (xs, zs)]
+            return self._of(xs.times_phase(-phases[0]), zs.times_phase(-phases[1]))
+        module = _backend._choose(_BACKEND)
+        if module is not None:
+            bits, phases = self._new_block(n)
+            module.tableau_inverse(*self._as_block(), n, bits, phases, _backend.native_isa())
+            return self._of_block(bits, phases, n)
+        xs, zs = PauliString(self.zs.z.T, self.xs.z.T), PauliString(self.zs.x.T, self.xs.x.T)
         # U takes each of these to its generator, up to the phase that they need.
         return self._of(xs.times_phase(-self(xs).phase), zs.times_phase(-self(zs).phase))
 
@@ -345,7 +479,7 @@ class CliffordTableau:
     @classmethod
     def from_state(cls, state: ExtendedTableau) -> CliffordTableau:
         """A tableau U with U|0...0> the state."""
-        q = state.dimension
+        q = check_dimension(state.dimension)
         return cls._of(PauliString(state.destab_x_block.T, state.destab_z_block.T, q, state.destab_phase_vector),
                        PauliString(state.x_block.T, state.z_block.T, q, state.phase_vector))
 
@@ -388,8 +522,8 @@ def _check_order(strings, name):
             raise ValueError(f"{name(k)}, {strings.row(k)}, has an imaginary sign.")
 
 
-def _state_circuit(stabilizers, allow_redundant, allow_underconstrained, num_qudits, dimension):
-    """(circuit, rows): the independent rows, and a circuit that takes Z_k to the k-th, up to a phase."""
+def _checked_stabilizers(stabilizers, num_qudits, dimension) -> PauliString:
+    """The stabilizers as one array, on num_qudits qudits."""
     if not isinstance(stabilizers, PauliString):
         stabilizers = PauliString.stack(stabilizers, dimension=dimension, num_qudits=num_qudits)
     strings = _as_array(stabilizers)
@@ -401,6 +535,12 @@ def _state_circuit(stabilizers, allow_redundant, allow_underconstrained, num_qud
             raise ValueError(f"the stabilizers have {n} qudits, more than {num_qudits}.")
         strings, n = strings + PauliString.identity(num_qudits - n, q), num_qudits
     _check_order(strings, lambda k: f"stabilizer {k}")
+    return strings
+
+
+def _state_circuit(strings, allow_redundant, allow_underconstrained):
+    """(circuit, kept): the independent strings, and a circuit that takes Z_k to the k-th, up to a phase."""
+    q, n = strings.dimension, len(strings)
     wrong = np.argwhere(np.triu(strings.commutators()))
     if len(wrong):
         i, j = wrong[0].tolist()
@@ -434,7 +574,7 @@ def _state_circuit(stabilizers, allow_redundant, allow_underconstrained, num_qud
     if len(kept) < n and not allow_underconstrained:
         raise ValueError(f"{len(kept)} independent stabilizers do not fix a state of {n} qudits.  Pass "
                          "allow_underconstrained=True to choose the others.")
-    return work.inverse_circuit(n), strings.row(np.array(kept, dtype=np.int64))
+    return work.inverse_circuit(n), np.array(kept, dtype=np.int64)
 
 
 # --------------------------------------------------------------------------------------------
@@ -509,8 +649,9 @@ def postselect(state: ExtendedTableau, qudits, value: int = 0) -> None:
 
     Raises:
         ValueError: If that cannot happen, naming the first qudit that has another value.
+        IndexError: If there is no such qudit.
     """
-    n, q = state.num_qudits, state.dimension
+    n, q = state.num_qudits, check_dimension(state.dimension)
     names = ("x_block", "z_block", "phase_vector", "destab_x_block", "destab_z_block", "destab_phase_vector")
     before = {name: getattr(state, name) for name in names}
     try:

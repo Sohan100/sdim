@@ -190,7 +190,7 @@ The number of words $x$ that give a kept candidate of source $i$ is exact up to 
 Each pair of a tile $j$ and a block $b$ has its own generator. So tiles and blocks can run in any order and on any thread.
 
 - `_stream_key(seed)` gives the 64-bit words `start` and `gamma`, as for today's samplers. Word $n$ of the seeding sequence is `mix(start + (n + 1) * gamma)` mod $2^{64}$, with the output function `mix` of SplitMix64. `gamma` is odd and `mix` is one to one, so all $2^{64}$ words differ.
-- The generator of $(j, b)$ has eight lanes. Lane $l$ is a xoshiro256++ generator whose state is the four words from $2^{63} + 2^{61} D + 32 (jB + b) + 4l$ on. $D$ is 0 for the DEM sampler, 1 for the frame sampler, 2 for circuits with T gates, and 3 for the lists of fired mechanisms.
+- The generator of $(j, b)$ has eight lanes. Lane $l$ is a xoshiro256++ generator whose state is the four words from $2^{63} + 2^{61} D + 32 (jB + b) + 4l$ on. $D$ is 0 for the DEM sampler, 1 for the frame sampler, 2 for circuits with T gates and for the fills of [measurement records](measurement-records.md), and 3 for the lists of fired mechanisms.
 - $jB + b$ has to stay below $2^{56}$, and a call that would pass this raises an error.
 - A step advances all eight lanes once. Step $r$ gives the words $8r + l$, $l = 0 .. 7$.
 

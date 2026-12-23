@@ -1,0 +1,131 @@
+# Measurement records without a reference shot
+
+Part of the [sdim documentation](../README.md).
+
+This page is about the values of `Program.sample_measurements` and `iter_measurements`. The default sampler runs one reference shot on the tableau and adds the shifts of the Pauli frame to it. This page says why the reference can be the same for every call, and goes one step further to a sampler that draws one fill for each random outcome. Both hold for every prime q.
+
+## Do the frames carry all of the randomness?
+
+Yes, at q = 2 and at every other q. The frame of a shot starts with a uniform Z part on every qudit, `M` and `RESET` replace the Z part of their qudit by a new uniform value, and `M_X` replaces the X part. Let $u$ be the vector of these fills and $e$ the noise of the shot. The frame is linear, so the records are
+
+$$m = m_0 + A u + N e \pmod q ,$$
+
+where $m_0$ is the reference shot. A fill multiplies the state by a power of a stabilizer that it has at that moment. This changes no probability, and it maps the outcomes of one shot to those of another shot with the same probability. Every shot without noise is reached, all of them equally often. So $m_0$ can be any one possible shot, and a fixed one is as good as a new one.
+
+## Random and fixed outcomes
+
+Take the records in the order of the circuit. Given the earlier ones, an outcome is uniform on $\mathbb{Z}_q$, or it is a function of them. Which of the two depends on the gates alone. The noise does not change it, and neither do the outcomes.
+
+- A random outcome is uniform whatever the noise and the earlier records are.
+- For every other record $j$ there is a relation $m_j = c_j + \sum_{k<j} b_{jk} m_k$ in every shot without noise. With noise, $m_j - \sum_k b_{jk} m_k - c_j$ is a detector $D_j(e)$, which no fill reaches.
+
+This gives the sampler as follows.
+
+1. Draw the noise and compute the detectors $D_j$, with the draws of [frame-events.md](frame-events.md).
+2. Draw one uniform value for each random outcome.
+3. Go through the records in order. A random one is its fill, and the others are $c_j + \sum_k b_{jk} m_k + D_j$.
+
+**Lemma 8.** The rows have the law of the circuit. Proof. The noise has its law by step 1. Given the noise, both the sampler and the circuit draw a uniform value at each random outcome, and compute each other record from the earlier ones by the same formula. $\square$
+
+**Lemma 9.** A row depends on the noise and the fills only, and not on which relations are used. Proof. The difference of two relations for $m_j$ is a relation between earlier records. It holds in the row by induction. $\square$
+
+So the search for relations can prefer short ones, and a detector $D_j$ that few faults reach. In a memory experiment it takes the last outcome of the same check.
+
+## The fills
+
+The fills use the generators of [frame-events.md](frame-events.md) with the domain $D = 2$, and the events of the same call have $D = 1$. So no word of a call is used twice. $D = 2$ is also the domain of circuits with T gates, which `Program` refuses.
+
+- The random records have the numbers $f = 0, 1, \ldots, F - 1$ in the order of the circuit. A fill block has 1024 of them, and $B = \lceil F / 1024 \rceil$.
+- The values for the shots $64g .. 64g + 63$ come from the generator with the pair number $gB + \lfloor f / 1024 \rfloor$. The rest of the rule is the one for a fill block in section 5 of that page, with $u = 0$.
+- At q = 2 a fill is one word for 64 shots, so a random outcome costs one random bit for each shot.
+
+The key is that of the events, made from one 64-bit draw of NumPy's global generator. A row depends on the circuit, q, the seed and the number of the shot, and on nothing else.
+
+## Two other ways
+
+The same law comes out of two other forms, and both also need one reference only.
+
+1. **Frames with fills.** Every fill goes through the gates to the records that it reaches. That is the sampler of `SDIM_FRAME_EVENTS=1` for records. It draws a fill for each qudit and each measurement, though most of them reach no record.
+2. **A product.** Give every random outcome a symbol. Then $m = S C^T + b + F$, with fresh random symbols $S$ for each shot, a fixed matrix $C$, and the flips $F$ that the noise makes in each record.
+
+The relations are this product with the substitution left undone. A fixed record is written with earlier records and not with symbols, and so its noise part is a detector and not a flip. A fault flips every later record of a check but only one or two detectors, so the noise part stays short in a long memory. In the table, a term is one row of bits added to another.
+
+| Circuit | Records | Random | Fills of the frames | Terms of the relations |
+|---|---:|---:|---:|---:|
+| d = 5 | 290 | 24 | 339 | 262 |
+| d = 21 | 19,362 | 440 | 20,243 | 22,990 |
+| d = 5, 1,000 rounds | 48,050 | 24 | 48,099 | 48,022 |
+| 1,000 qubits, 200,000 random gates | 1,000 | 998 | 2,000 | 1,001 |
+
+The circuits are rotated surface codes with r = d if nothing else is given, and the records include the resets. At d = 21 without noise the product needs fewer additions, since many checks repeat a symbol or are 0. All of this holds at odd q too, where a term is a multiplication and an addition.
+
+## Finding the relations
+
+The search goes backwards through the gates (`native/src/record_relations.cpp`). It holds sums of records, and for each sum the factors with which the X and Z parts of the frame reach it. Where the frame gets a fill, one of the sums that the fill reaches is used up to clear the others. That is the sum with the earliest last record, so the last records of the sums stay different, and at the end they are the fixed records. Two sums with equal factors differ by a relation, which keeps the relations short in a memory. The rest is elimination at the end.
+
+The factors of a sum are also a product of Pauli operators. Its phase gives the constant $c_j$, so no shot has to run on the tableau. All sums commute, since each one was cleared at every later measurement.
+
+In a large random circuit a fill reaches about half of the sums, and each of them has many records. So the search in C++ keeps a long sum as a row with an entry for each record, which is one bit at q = 2 and 32 bits at the other q. The search for sums that more than one other sum clears stops after $2^{28}$ entries at q = 2 and $2^{22}$ at the other q. In the memory circuits above, relations do not get shorter with more.
+
+A circuit with noise keeps the default sampler if its relations have more than $2^{22}$ terms and 64 more for each gate that acts, where a measurement counts as a gate. There is no other limit on the work. The search in C++ and the one in numba take the same steps in the same order, so they find the same relations and count the same terms. A seed then gives the same rows with and without the extension, also for circuits near the limit.
+
+## Relations with random records only
+
+Without noise there is a second way to relations. One run through the circuit keeps each random outcome as a symbol ([SYMBOLIC.md](../sdim/tableau/SYMBOLIC.md)), and gives every fixed record as a constant plus random records. We call this the form of the record. A form is a relation too, and it uses the same fills. A row depends on the fills only, so both ways give the same bytes. `tests/test_same_records.py` compares them.
+
+We choose as follows:
+
+1. A circuit with noise takes the relations of the search above.
+2. A circuit without noise takes its forms, because the run is faster than the search on all but small circuits. A circuit with fewer than 4,096 gate statements at q = 2, or 1,024 at the other q, and at most 256 qudits starts with the search.
+3. The run stops when the forms have more than 4 terms for each record and 1,024 more. This happens in a running parity, where a form has all earlier outcomes. The circuit then takes the relations of the search.
+4. If the relations are over their limit as well, the circuit takes its forms up to the same limit. The default sampler has the rest.
+
+The run may keep $2^{28}$ bytes, counted as one number for each qudit and record. A larger circuit takes the search. The number of shots plays no part in these rules, so a seed gives the same rows in every call. `sdim/_form_shots.py` has them.
+
+## The switch
+
+`SDIM_RECORD_FILLS=1` turns the sampler on. It is off by default, and sdim reads it at every call. It works with and without `SDIM_FRAME_EVENTS`, and comes before it for records. A call takes one 64-bit draw from NumPy's global generator and one from `random`, which `measurement_results` uses when it is read.
+
+A program keeps its plan until its circuits change. The first call for less than 256 shots takes the noise through the gates, and later calls look up what each noise gate reaches. The rows are the same.
+
+## Times
+
+These are microseconds for a call on one core of a 2.3 GHz Xeon with AVX-512, at q = 2, with noise of 0.1 percent and one byte for each record. The first three columns are for the first shot of a circuit that was just built, with the set-up but without the building. The others are for one shot from a program that has run before.
+
+| Circuit | New, with fills | New, default | New, Stim | Again, with fills | Again, default | Again, Stim |
+|---|---:|---:|---:|---:|---:|---:|
+| d = 3 | 77 | 169 | 25 | 4.7 | 68 | 5.4 |
+| d = 5 | 175 | 354 | 53 | 5.9 | 80 | 13 |
+| d = 11 | 978 | 2,704 | 467 | 16 | 203 | 85 |
+| d = 21 | 8,210 | 20,490 | 4,651 | 86 | 987 | 566 |
+
+On a new circuit the first shot takes less than half the time of the default sampler and 1.8 to 3.3 times that of Stim. The search takes about 0.4 ms of it at d = 11 and 4 ms at d = 21. A new `Program` of a circuit that was sampled before is a third case. The default sampler keeps a cache for the circuit and takes 0.2 ms at d = 11. This one searches again and takes 0.7 ms.
+
+Large random circuits are the hard case for the search. The next table has n qudits with 30n random H, P and CNOT gates and a measurement of all of them, and then the same once more, without noise. The times are milliseconds for the first shot of a new circuit.
+
+| Circuit | With fills | Default |
+|---|---:|---:|
+| q = 2, n = 100 | 0.7 | 1.3 |
+| q = 2, n = 400 | 4.8 | 20 |
+| q = 2, n = 900 | 22 | 145 |
+| q = 2, n = 1,500 | 70 | 607 |
+| q = 2, n = 3,000 | 451 | 4,722 |
+| q = 3, n = 400 | 39 | 598 |
+| q = 3, n = 900 | 364 | 6,565 |
+| q = 3, n = 1,500 | 1,438 | 40,628 |
+| q = 5, n = 400 | 104 | 820 |
+| q = 5, n = 900 | 1,078 | 9,550 |
+| q = 5, n = 1,500 | 4,808 | 54,527 |
+
+On other random circuits with few and many measurements, the first shot at q = 2 took 0.06 to 1.18 times as long as with the default, for 144 circuits of 30 to 1,500 qubits. The slowest of them have 100 qubits and a measurement after every gate. At q = 3 and q = 5 it took 0.08 to 0.75 times as long, for 216 circuits of 30 to 200 qudits.
+
+At composite q an outcome can be uniform on a part of $\mathbb{Z}_q$. The default sampler runs these circuits.
+
+## What it changes
+
+- **Seeds.** `Program` has no argument for a seed. Its calls draw from the global generators of NumPy and `random`, and it cannot know whether somebody has seeded them. So the rows under a seed change for every caller, and the sampler needs a switch.
+- **`measurement_results`.** They are still a possible shot without noise, drawn from `random` when they are read, but the rows are no longer shifts from it. Code that subtracts them from the rows gets another shot's difference.
+- **`deterministic` flags.** They stay as they are. They come from the tableau, and say the same as the split above.
+- **Detectors.** Their values are shifts and never needed the reference.
+- **Feedback.** `RESET` is a measurement with a correction, and the frame has it. `Program` refuses `FEEDBACK` and T gates. `sdim.magic` runs them with its own samplers, which this page leaves alone.
+- **Initial tableaus** that are not a computational basis state keep the shots on the tableau.
