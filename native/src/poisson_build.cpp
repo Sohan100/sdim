@@ -330,7 +330,8 @@ struct Residues {
     };
 
     uint64_t q = 0;
-    std::vector<uint64_t> scaled;           // v 2**32 mod q in the high half, for small q
+    std::vector<uint64_t> scaled;           // v 2**32 mod q in the high half, or empty
+    uint64_t computed = 0;                  // entries made without `scaled`
     std::vector<Shape> shapes;
     std::array<int16_t, 1024> at;           // of a shape by its hash, or -1
 
@@ -342,14 +343,24 @@ struct Residues {
         shapes.clear();
         at.fill(-1);
         scaled.clear();
-        for (uint64_t v = 0; v < of && of <= 4096; ++v) {
-            scaled.push_back((v << 32) % of << 32);
-        }
+        computed = 0;
         q = of;
     }
 
-    uint64_t entry(int32_t target, uint64_t v) const {
-        return (scaled.empty() ? (v << 32) % q << 32 : scaled[v]) | static_cast<uint32_t>(target);
+    uint64_t entry(int32_t target, uint64_t v) {
+        return (scaled.empty() ? scale(v) : scaled[v]) | static_cast<uint32_t>(target);
+    }
+
+    // At a small q this makes the table once it has made q values, so a small model does not pay for it.
+    uint64_t scale(uint64_t v) {
+        if (q <= 4096 && computed++ == q) {
+            std::vector<uint64_t> all(q);
+            for (uint64_t u = 0; u < q; ++u) {
+                all[u] = (u << 32) % q << 32;
+            }
+            scaled.swap(all);
+        }
+        return (v << 32) % q << 32;
     }
 };
 
