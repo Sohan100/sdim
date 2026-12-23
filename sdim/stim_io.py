@@ -516,7 +516,8 @@ class _Reader:
         none_yet = 1.0
         for p, factors in chain:
             if wide:
-                keys.append((factors, p * none_yet))
+                if p and factors:
+                    keys.append((factors, p * none_yet))
                 none_yet *= 1 - p
                 continue
             letters = {q: words[letter] for _, letter, q in factors}
@@ -609,9 +610,7 @@ class _Reader:
             if name == "ELSE_CORRELATED_ERROR" and not self.chain:
                 self.fail(line_no, "ELSE_CORRELATED_ERROR must follow E or another ELSE_CORRELATED_ERROR")
             factors = [f for product in self.products(targets, line_no) for f in product]
-            if any(n for n, _, _ in factors):
-                self.fail(line_no, f"{name} takes no inverted targets")
-            # Paulis on one qubit multiply, as in Stim; the phase of an error does not matter.
+            # Paulis on one qubit multiply, as in Stim. The phase of an error does not matter, so `!X0` is `X0`.
             factors = [(0, letter, q) for letter, q in _multiply(factors)[1]]
             if name == "E":
                 self.chain_line = line_no
