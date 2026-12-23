@@ -112,8 +112,9 @@ from fractions import Fraction
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import _ancilla, pauli_channel as _pauli_channel
+from . import _ancilla, gatedata, pauli_channel as _pauli_channel
 from ._gc import _gc_paused
+from ._observables import has_parts, lowered
 from .circuit import Circuit
 
 __all__ = ["StimInfo", "from_stim", "read_stim", "to_stim"]
@@ -196,6 +197,11 @@ _MAX_QUBIT = 2 ** 24 - 1
 MAX_INSTRUCTIONS = 10 ** 8
 MAX_OBSERVABLES = 10 ** 6
 _PAULI_FACTOR = re.compile(r"(!?)([XYZ])(\d+)$")
+_OBSERVABLE_PAULI = re.compile(r"(!?)([XYZ])(\d+)(?:\^([+-]?\d+))?", re.ASCII)
+# Whether from_stim gives every observable its index, so that a circuit repeated or joined after
+# reading keeps one observable per index, as Stim does. False gives the index only to a text whose
+# observables have Pauli targets.
+_INDEX_EVERY_TEXT = False
 _REC = re.compile(r"rec\[(-\d+)\]$")
 _NO_ARGUMENTS = (ONE_QUBIT.keys() | TWO_QUBIT.keys() | _MAGIC_ONE.keys() | _MAGIC_TWO.keys()
                  | {"R", "RX", "RY", "CCZ", "TPP", "TPP_INV", "SPP", "SPP_INV", "TICK", "OUTPUT_QUBITS"})
@@ -292,6 +298,8 @@ class _Reader:
         self.uses_ancilla = False
         self.records = 0
         self.observables = {}         # k -> {record: coefficient}
+        self.product = {}             # the Pauli targets of an OBSERVABLE_INCLUDE: qubit -> (x, z)
+        self.has_pauli = False        # whether an observable has a Pauli target
         self.shift = []
         self.chain = []
         self.chain_line = 0
@@ -355,6 +363,21 @@ class _Reader:
         self.flip(a, "f", p)
         self.emit("M", a)
         self.records += 1
+
+    def observable_pauli(self, target, line_no):
+        """
+        One Pauli target of OBSERVABLE_INCLUDE, multiplied into self.product. A sign does not move the
+        observable and Stim ignores it. At odd q a power such as X0^-1 is read too.
+        """
+        match = _OBSERVABLE_PAULI.fullmatch(target)
+        if match is None or (match.group(4) and self.d == 2) or (match.group(1) and self.d != 2):
+            self.fail(line_no, f"OBSERVABLE_INCLUDE takes records and Paulis such as X0, not {target!r}")
+        self.has_pauli = True
+        power = int(match.group(4) or 1)
+        q = self.qubit(match.group(3), line_no)
+        x, z = self.product.get(q, (0, 0))
+        letter = match.group(2)
+        self.product[q] = (x + power * (letter != "Z")) % self.d, (z + power * (letter != "X")) % self.d
 
     def herald(self, q, table):
         """
@@ -601,10 +624,17 @@ class _Reader:
             obs = self.observables.setdefault(int(args[0]), {})
             for t in targets:
                 if not t.startswith("rec["):
-                    self.fail(line_no, "OBSERVABLE_INCLUDE with Pauli targets is refused: sdim observables "
-                                       "read measurement records")
+                    if not gatedata._OBSERVABLE_PARTS:
+                        self.fail(line_no, "OBSERVABLE_INCLUDE with Pauli targets is refused: sdim observables "
+                                           "read measurement records")
+                    self.observable_pauli(t, line_no)
+                    continue
                 k = self.records + self.record(t, line_no)
                 obs[k] = obs.get(k, 0) + 1
+            factors = [(q, *label) for q, label in self.product.items() if label != (0, 0)]
+            self.product = {}
+            if factors:
+                self.emit("LOGICAL_OBSERVABLE", index=int(args[0]), pauli=factors)
             return
         if name == "OUTPUT_QUBITS":
             if not targets:
@@ -1072,7 +1102,8 @@ def from_stim(text: str, dimension: int = 2, *, return_info: bool = False):
 
     if isinstance(dimension, bool) or not _is_prime_dimension(int(dimension)):
         raise ValueError(f"from_stim reads a circuit at a prime dimension q (2, 3, 5, ...), not {dimension!r}")
-    read = _from_stim_native(text, int(dimension), bool(return_info))
+    read = (None if _INDEX_EVERY_TEXT and gatedata._OBSERVABLE_PARTS
+            else _from_stim_native(text, int(dimension), bool(return_info)))
     if read is not None:
         return read if return_info else read[0]
     reader = _Reader(int(dimension))
@@ -1140,10 +1171,12 @@ def from_stim(text: str, dimension: int = 2, *, return_info: bool = False):
             circuit.add_gate(name, control, **params)
         else:
             circuit.add_gate(name, control, target, **params)
+    indexed = gatedata._OBSERVABLE_PARTS and (reader.has_pauli or _INDEX_EVERY_TEXT)
     for k in range(max(reader.observables, default=-1) + 1):
         # Collected by absolute index, since the lines stand at different places.
         terms = {record - reader.records: c for record, c in reader.observables.get(k, {}).items()}
-        circuit.add_gate("LOGICAL_OBSERVABLE", expr=_expression(terms, int(dimension)))
+        circuit.add_gate("LOGICAL_OBSERVABLE", **({"index": k} if indexed else {}),
+                         expr=_expression(terms, int(dimension)))
     info = reader.info
     info.num_qubits = n_stim
     info.ancilla = ancilla
@@ -1294,10 +1327,13 @@ def to_stim(circuit: Circuit, info: StimInfo | None = None) -> str:
     """
     if int(circuit.dimension) != 2:
         raise ValueError(f"to_stim writes circuits of dimension 2, not {circuit.dimension}")
-    written = _to_stim_native(circuit, info)
-    if written is not None and info is not None:
+    written = None if has_parts(circuit) else _to_stim_native(circuit, info)
+    if written is None:
+        written = _to_stim_python(circuit, info)
+    elif info is not None:
         _warn_without_coords(("\n" + written).count("\nDETECTOR"), info.detector_coords)
-    return _with_heralds(_to_stim_python(circuit, info) if written is None else written, circuit.num_qudits - 1)
+    ancilla = _ancilla.ancilla_of(circuit)
+    return written if ancilla is None else _with_heralds(written, ancilla)
 
 
 def _to_stim_python(circuit: Circuit, info: StimInfo | None) -> str:
@@ -1307,7 +1343,8 @@ def _to_stim_python(circuit: Circuit, info: StimInfo | None) -> str:
     from .dem import _detector_coefficients
 
     n = circuit.num_qudits
-    _, _, detector_info = Program._build_ir([_without_magic(circuit)], 1, rng=unread_draws())
+    plain = lowered(circuit, reads=False).circuit if has_parts(circuit) else circuit
+    _, _, detector_info = Program._build_ir([_without_magic(plain)], 1, rng=unread_draws())
     dets, obs, _, _ = _detector_coefficients(detector_info, 2)
     lines = []
     if info is not None:
@@ -1339,6 +1376,9 @@ def _to_stim_python(circuit: Circuit, info: StimInfo | None) -> str:
             lines.append(f"{head} {targets}".rstrip())
         elif name == "LOGICAL_OBSERVABLE":
             continue
+        elif name == gatedata.OBSERVABLE_PART:
+            if "pauli" in params:
+                lines.append(f"OBSERVABLE_INCLUDE({params['index']}) {params['pauli'].replace('*', ' ')}")
         elif name in _ONE_OUT:
             lines.append(f"{_ONE_OUT[name]} {q}")
             if name in ("M", "M_X"):

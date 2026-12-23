@@ -3,7 +3,7 @@ from .circuit import Circuit, _OperationStore
 from ._gc import _gc_paused
 from .pauli_channel import canonical_pauli_probs as _canonical_pauli_probs
 from .pauli_channel import format_pauli_key as _format_pauli_key
-from .gatedata import _check_t_dimension, PAULI_PRODUCT_GATES, FEEDBACK_GATE_OF_PAULI
+from .gatedata import OBSERVABLE_PART, OBSERVABLE_PART_ID, _check_t_dimension, PAULI_PRODUCT_GATES, FEEDBACK_GATE_OF_PAULI
 import numpy as np
 from . import _tls  # noqa: F401  (right after NumPy loads; see sdim/_tls.py)
 import ast
@@ -573,6 +573,8 @@ def _magic_gate_words(gate):
         return f"{gate.gate_name} {params['pauli']}"
     if name == "FEEDBACK" and "rec" in params and params.get("pauli") in FEEDBACK_GATE_OF_PAULI:
         return f"{FEEDBACK_GATE_OF_PAULI[params['pauli']]} rec[{params['rec']}] {gate.qudit_index}"
+    if name == OBSERVABLE_PART:
+        return " ".join(["LOGICAL_OBSERVABLE", *(_format_param(key, value, {}) for key, value in params.items())])
     if name == "OUTPUT_QUBITS" and "name" in params and "qudits" in params:
         return f"{gate.gate_name} {params['name']} " + " ".join(str(q) for q in params["qudits"])
     if name == "DECISION" and "index" in params and "rec" in params:
@@ -588,7 +590,8 @@ def _write_native(circuit: Circuit, pauli_texts: dict):
     store = circuit.__dict__.get("operations")
     native = _backend._native()
     if (type(store) is not _OperationStore or native is None or not hasattr(native, "write_chp")
-            or store.pending or store.odd or store.exposed()):
+            or store.pending or store.odd or store.exposed()
+            or any(head[1] == OBSERVABLE_PART_ID for head in store.heads)):
         return None
 
     def suffix(row):
@@ -735,7 +738,7 @@ def circuit_to_cirq_circuit(circuit, measurement=False, print_circuit=False, ign
 
     # Apply each gate in the circuit.
     for op in circuit.operations:
-        if op.name in ("TICK", "DETECTOR", "LOGICAL_OBSERVABLE", "OUTPUT_QUBITS", "DECISION"):
+        if op.name in ("TICK", "DETECTOR", "LOGICAL_OBSERVABLE", "OUTPUT_QUBITS", "DECISION", OBSERVABLE_PART):
             continue
         if op.name in ("N1", "N2"):
             if ignore_noise:
