@@ -985,6 +985,9 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
 
 ### Added
 
+- Shepherd's `pymatching` decoder accepts the output of `sample_sparse` through
+  `decode_shots_sparse(*rows)`. For qubit graphs that support batch matching the decoder works
+  directly with event lists and packed bits. Predictions agree with dense input.
 - Two experimental sampler streams, both off by default. Each has the exact law of the default
   stream, and the rows for a seed differ when it is on. With both off, every seeded output is that of
   2.0.0. A later release may remove the switches or make a stream the default. The
@@ -1024,6 +1027,12 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
 
 ### Changed
 
+- Shepherd workers find distinct uint8 syndromes by comparing each detector row as a single byte string.
+  The order of the rows, predictions and error counts stay the same. See `benchmarks/bench_matching_rows.py`.
+- Shepherd's `union_find.decode_shots_sparse` now rejects scalars and nonempty object arrays,
+  even when they contain integers. Pass one-dimensional numeric arrays or lists, for example
+  `decode_shots_sparse([0, 1], [0], [1])` for one shot with one fired detector. Whole-number
+  floats in the signed 64-bit range remain valid. Fractions, NaN and infinities raise `ValueError`.
 - `sdim.magic.MagicSampler.sample` is faster at q = 2 with the C++ extension on a CPU with AVX-512 or AVX2. With AVX-512 the memory, magic state and cultivation circuits of `benchmarks/xtim_compare.py` take 0.4 to 0.9 times as long, once the sampler has drawn 100 shots per mechanism. The rows of a seed do not change
 - `sdim.magic.MagicSampler.sample(shots, postselect=mask)` stops the work on a shot as soon as its faults alone set a masked detector that no T gate can change. At q = 2 with the C++ extension it is about 10 times faster on xtim's `cultivation_d5` and `color5_cultivation` with every detector masked, 0.065 and 0.053 us per attempted shot on one core. The compiled Python walk is 1.2 to 2.8 times faster at q = 2, 3, 7 and 2147483629. The kept rows of a seed do not change
 - `sdim.magic` merges T gates about one axis faster, and the gain grows with the circuit. On a qudit checked 512 times, with a pair of T gates that cancel in every check, building the model takes about 110 ms at q = 2 (250 ms before) and 115 ms at q = 3 (340 ms before). A mirror of 400 nested T gates takes 150 ms at q = 2 (740 ms before). With 64 checks it takes 6 ms (8 ms before). Results do not change
@@ -1036,3 +1045,9 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
 - `DetectorErrorModel` keeps the mechanisms that `from_circuit`, `read_from_file`, `to_lines`, `to_generator_lines` and `merge_lines` make in flat arrays, and makes the list when `mechanisms` is first read. From then on the list is the model, as before. Nothing changes in use, and seeded samples, texts and pickles are the same bytes. The samplers, the lines and the text are made from the arrays. For the rotated surface code of distance 5 with 1,000 rounds at q = 2 (129,017 mechanisms), building the model takes 112 ms instead of 240, `compile_sampler` 19 instead of 39, `write_to_file` 29 instead of 439 and `read_from_file` 85 instead of 1,068. A built model takes 37 MiB instead of 125, and one read from a file 19 instead of 141. Building the model and reading `mechanisms` right away takes as long as before. All this needs the C++ extension. Without it, and for models with a `pauli_probs` table, for subclasses and for q of 2^31 or more, a model holds the list from the start
 - shepherd: the default `pymatching` decoder is faster at q = 2 with sdim's native module, and predicts the same as before. A new kernel, `sdim._native.decode_match`, solves the minimum-weight matching of a shot's fired detectors exactly, blossoms included, in PyMatching's integer weights. It predicts a shot only when every correction of least weight moves the same observables. Any other shot is decoded by PyMatching as before. It also takes shots of more than 256 fired detectors and circuits whose observables are not a coboundary (biased noise), which the old solver left to PyMatching. On the rotated surface code, per shot and against PyMatching on bit-packed rows on the same core: d = 5 with 1,000 rounds 41 us against 150 (194 before), d = 3 with 5,000 rounds 52 against 240 (297 before), d = 11 with biased noise 2.7 against 6.5 (8.0 before), d = 11 at p = 0.01 52 against 129 (134 before) and d = 21 20 against 53 (41 before). Without the native module nothing changes. Tests are in `shepherd/tests/test_match_kernel.py`, and `benchmarks/bench_decoder_stages.py` gives the timings
 - shepherd: the `union_find` decoder is about 3 times faster with sdim's native module where every edge touches at most two detectors, as generator edges on surface and repetition codes do, and predicts the same as before. A new kernel, `sdim._native.decode_growth`, grows the same clusters in the same order, but tests and solves each one on its spanning forest instead of eliminating a matrix mod q. On the rotated surface code at p = 0.001 and d = 11 a shot takes 7.0 us at q = 3 (23.4 before), 10.1 us at q = 7 (34.4) and 10.5 us at q = 2147483629 (31.8), and the differences between the q follow the number of fired detectors. At p = 0.01, where most shots have a cluster above `max_cluster_cells`, it takes 318 us at q = 3 and d = 11 (1,920 before). `last_sparse_rows` and the `sparse_path_shots` of the results keep their values, and `last_sparse_fill` and `last_dense_fallbacks` are worked out when they are read. Edges on three or more detectors, `decode_shots_with_lines` and clusters above `DENSE_FALLBACK_MAX_CELLS` still use the numba kernel, as does everything without the native module. Tests are in `shepherd/tests/test_growth_kernel.py`, and `benchmarks/bench_union_find_kernels.py` gives the timings
+
+### Fixed
+
+- Shepherd's `union_find.decode_shots_sparse` reduces unsigned 64-bit detector values modulo the
+  qudit dimension before converting to signed integers. Values above `2**63 - 1` could previously
+  give incorrect predictions at odd dimensions.
