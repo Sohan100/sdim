@@ -1021,9 +1021,11 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
   records and flags for a seed are unchanged. `stabilizer_tableau` is the same too, and is now made by
   a second run with the recorded outcomes when it is first read, so that read costs one shot of the
   old kind. `benchmarks/bench_tableau_large.py` compares the shot with Stim.
+  From 4,096 qubits on, a pass of collapses finds the operators it changes from a list per qubit, so shallow
+  circuits don't look at the others.
 - The same shots on three or more qudits of an odd prime dimension keep only the X exponents of each
   qudit operator and its phase, with 2 bits per entry at q = 3, 2 bytes below 2^15 and 4 above. The
-  kernel is 4 to 180 times faster than before from 5 to 300 qudits at q = 3, 7, 65537 and 2147483629.
+  kernel is 2 to 180 times faster than before from 5 to 300 qudits at q = 3, 7, 65537 and 2147483629.
   Records, flags and `stabilizer_tableau` for a seed are unchanged.
 - The first tableau shot of a circuit no longer makes an array row or a list entry per operation.
   `Program.sample_measurements(1, method="tableau")` and `Program.simulate(shots=1)` check the

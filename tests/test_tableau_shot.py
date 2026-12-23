@@ -291,6 +291,39 @@ def test_columns_give_the_records_of_the_rows_on_every_instruction_set(sizes, se
         assert all(a.tobytes() == b.tobytes() for a, b in zip(arrays_of(rows, n), arrays_of(replayed, n)))
 
 
+@pytest.mark.parametrize("layers, reach", [(3, 1), (6, 4), (8, 5000)])
+def test_columns_with_lists_of_the_strings_at_each_qubit_give_the_records_of_the_rows(layers, reach):
+    """
+    From 4,096 qubits on a pass finds its strings from lists. The three circuits have only strings in the lists,
+    some that left them, and so many that left them that the shot gives the lists up.
+    """
+    n = 5000
+    rng = random.Random(layers)
+    c = Circuit(n, 2)
+    for _ in range(layers):
+        for gate in ("H", "P", "X"):
+            c.add_gate(gate, rng.sample(range(n), n // 2))
+        order = list(range(n))
+        for at in range(0, n, reach):
+            order[at:at + reach] = rng.sample(order[at:at + reach], len(order[at:at + reach]))
+        shift = rng.randrange(2)
+        for k in range(shift, n - 1, 2):
+            c.add_gate(rng.choice(["CNOT", "CZ", "SWAP"]), order[k], order[k + 1])
+        for gate in ("M", "M_X", "RESET"):
+            c.add_gate(gate, rng.sample(range(n), n // 40))
+    c.add_gate("M", list(range(n)))
+    native, ops = flat_ops(c)
+    random.seed(7)
+    want = native.flat_shot(ops, native.BitsShot(n), random.getrandbits)
+    after = random.getstate()
+    for isa in native.supported_isas():
+        random.seed(7)
+        got = native.flat_column_shot(ops, random.getrandbits, isa)
+        assert random.getstate() == after
+        for a, b in zip(want.arrays(), got.arrays()):
+            assert (a == b).all(), isa
+
+
 @pytest.mark.parametrize("q", [3, 5, 32749, 32771, 65537, 2147483629])
 def test_residues_give_the_records_of_the_dense_shot_on_every_instruction_set(q):
     for seed in range(60):

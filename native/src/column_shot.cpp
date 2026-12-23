@@ -140,12 +140,23 @@ public:
     Columns(I64 n)
         : n_(n), half_((n + 511) / 512 * kVector), tile_((half_ / kVector + 63) / 64 * kVector),
           words_(static_cast<std::size_t>(4 * n * half_)), batch_(static_cast<std::size_t>(2 * kBatch * half_)),
-          mask_(2 * n), batch_mask_(kBatch), phase_(2 * n), alive_(2 * n), seen_(2 * n), string_(2 * n), slot_(n) {
+          mask_(2 * n), batch_mask_(kBatch), phase_(2 * n), alive_(2 * n), seen_(2 * n), string_(2 * n), slot_(n),
+          indexed_(n >= kIndexed) {
         for (I64 q = 0; q < n; ++q) {
             z(q)[q >> 6] = x(n + q)[q >> 6] = U64{1} << (q & 63);
             mask_[q] = mask_[n + q] = tile_of(q);
             string_[2 * q] = static_cast<std::int32_t>(q);
             string_[2 * q + 1] = static_cast<std::int32_t>(n + q);
+        }
+        if (indexed_) {
+            head_.assign(static_cast<std::size_t>(n), -1);
+            weight_.assign(static_cast<std::size_t>(2 * n), 1);
+            stamp_.assign(static_cast<std::size_t>(2 * n), 0);
+            links_.reserve(static_cast<std::size_t>(8 * n));
+            for (I64 q = 0; q < n; ++q) {
+                link(q, static_cast<std::int32_t>(q));
+                link(q, static_cast<std::int32_t>(n + q));
+            }
         }
     }
 
@@ -163,6 +174,7 @@ public:
             const int to = std::max(seen_[i], seen_[j]);
             catch_up(seen_[i] < to ? i : j, to);
         }
+        if (indexed_) join(i, x(j), z(j), mask_[j], weight_[j]);
         phase_[i] = static_cast<std::uint8_t>((phase_[i] + phase_[j] + extra + times(i, x(j), z(j), mask_[j])) & 3);
         mask_[i] |= mask_[j];
     }
@@ -187,6 +199,7 @@ public:
         U64 *gx = batch_.data() + 2 * j * half_, *gz = gx + half_;
         std::memcpy(gx, x(i), sizeof(U64) * static_cast<std::size_t>(2 * half_));
         batch_mask_[j] = mask_[i];
+        if (indexed_) batch_weight_[j] = weight_[i];
         batch_phase_[j] = static_cast<std::uint8_t>((phase_[i] + 2 * value) & 3);
         const std::int32_t h = xs(a);
         if (keep_x) catch_up(h, count_);
@@ -196,9 +209,18 @@ public:
         z(i)[p >> 6] = U64{1} << (p & 63);
         mask_[i] = tile_of(p);
         phase_[i] = static_cast<std::uint8_t>(2 * value);
+        if (indexed_) {
+            dense_ -= weight_[i] == kDense;
+            weight_[i] = 1;
+            link(p, i);
+        }
         if (keep_x) {
             const U64 bit = U64{1} << (p & 63);
             const bool c = x(h)[p >> 6] & bit;
+            if (indexed_ && c) join(h, gx, gz, batch_mask_[j], batch_weight_[j]);
+            if (indexed_ && !c) {
+                add_position(h, p);
+            }
             if (c) {
                 phase_[h] = static_cast<std::uint8_t>((phase_[h] + batch_phase_[j] + times(h, gx, gz, batch_mask_[j])) & 3);
                 mask_[h] |= batch_mask_[j];
@@ -212,6 +234,98 @@ public:
     }
 
 private:
+    // From kIndexed qubits on, head_ and links_ list for each input qubit the strings that have or had a bit there,
+    // so that a pass finds the strings with a bit at a pivot without a look at the others. A string leaves the
+    // index when its weight, counted without cancellations, passes kSparse. Every pass looks at those that left.
+    static constexpr I64 kIndexed = 4096;
+    static constexpr int kSparse = 24, kDense = 255;
+    struct Link { std::int32_t string, next; };
+    void link(I64 p, std::int32_t i) {
+        links_.push_back({i, head_[p]});
+        head_[p] = static_cast<std::int32_t>(links_.size() - 1);
+    }
+    void make_dense(std::int32_t i) {
+        weight_[i] = kDense;
+        // The index costs more than it saves once many strings have left it, and is given up for this shot.
+        if (++dense_ <= n_ / 2) return;
+        indexed_ = false;
+        links_ = {};
+    }
+    void add_position(std::int32_t i, I64 p) {
+        if (weight_[i] == kDense) return;
+        if (((x(i)[p >> 6] | z(i)[p >> 6]) >> (p & 63)) & 1) return;
+        if (++weight_[i] > kSparse) make_dense(i);
+        else link(p, i);
+    }
+    // Before a product of string i with (gx, gz) of that weight and mask.
+    SDIM_INLINE void join(std::int32_t i, const U64* gx, const U64* gz, U64 tiles, int weight) {
+        if (weight_[i] == kDense) return;
+        if (weight_[i] + weight > kSparse) {
+            make_dense(i);
+            return;
+        }
+        const U64 *dx = x(i), *dz = z(i);
+        for (U64 m = tiles; m; m &= m - 1) {
+            const I64 at = std::countr_zero(m) * tile_, end = std::min(at + tile_, half_);
+            for (I64 k = at; k < end; ++k)
+                for (U64 w = (gx[k] | gz[k]) & ~(dx[k] | dz[k]); w; w &= w - 1) {
+                    link(64 * k + std::countr_zero(w), i);
+                    ++weight_[i];
+                }
+        }
+    }
+    // The strings that a pass has to look at, once each.
+    SDIM_INLINE void find_candidates() {
+        candidates_.clear();
+        const auto consider = [&](std::int32_t i) {
+            if (alive_[i] && seen_[i] < count_ && (mask_[i] & pivot_tiles_)) candidates_.push_back(i);
+        };
+        if (!indexed_) {
+            for (std::int32_t i = 0; i < 2 * n_; ++i) consider(i);
+            return;
+        }
+        ++pass_;
+        // In the order of the memory, which a pass over many of them needs.
+        for (std::int32_t i = 0; i < 2 * n_; ++i)
+            if (weight_[i] == kDense) consider(i);
+        for (int j = 0; j < count_; ++j)
+            for (std::int32_t at = head_[pivots_[j]]; at >= 0; at = links_[at].next) {
+                const std::int32_t i = links_[at].string;
+                if (stamp_[i] == pass_ || weight_[i] == kDense) continue;
+                stamp_[i] = pass_;
+                consider(i);
+            }
+    }
+    // After a pass: only the strings with a bit at a pivot stay in its list. Links are never reused, and all lists
+    // are made anew when most links are dead.
+    void trim_lists() {
+        for (int j = 0; j < count_; ++j) {
+            const I64 p = pivots_[j];
+            std::int32_t* from = &head_[p];
+            while (*from >= 0) {
+                const Link& l = links_[*from];
+                const bool stays = alive_[l.string] && weight_[l.string] != kDense
+                    && (((x(l.string)[p >> 6] | z(l.string)[p >> 6]) >> (p & 63)) & 1);
+                if (stays) from = &links_[*from].next;
+                else *from = l.next;
+            }
+        }
+        if (links_.size() < static_cast<std::size_t>(4 * kSparse * n_)) return;
+        std::vector<Link> old;
+        old.swap(links_);
+        for (I64 p = 0; p < n_; ++p) {
+            std::int32_t at = head_[p];
+            head_[p] = -1;
+            ++pass_;
+            for (; at >= 0; at = old[at].next) {
+                const std::int32_t i = old[at].string;
+                if (stamp_[i] == pass_ || !alive_[i] || weight_[i] == kDense) continue;
+                stamp_[i] = pass_;
+                link(p, i);
+            }
+        }
+    }
+
     U64* x(std::int32_t i) { return words_.data() + 2 * half_ * i; }
     U64* z(std::int32_t i) { return words_.data() + 2 * half_ * i + half_; }
     U64 tile_of(I64 position) const { return U64{1} << ((position >> 6) / tile_); }
@@ -357,6 +471,7 @@ private:
         for (; c; c &= c - 1) {
             const int j = std::countr_zero(c);
             const U64* g = batch_.data() + 2 * j * half_;
+            if (indexed_) join(i, g, g + half_, batch_mask_[j], batch_weight_[j]);
             phase_[i] = static_cast<std::uint8_t>((phase_[i] + batch_phase_[j] + times(i, g, g + half_, batch_mask_[j])) & 3);
             mask_[i] |= batch_mask_[j];
         }
@@ -431,12 +546,13 @@ private:
         I64 products = 0;
         const bool tables = n_ >= 128;
         if (tables) make_pivot_tables();
-        const std::int32_t all = static_cast<std::int32_t>(2 * n_);
-        constexpr std::int32_t ahead = 12;
-        for (std::int32_t i = 0; i < all; ++i) {
-            if (tables && i + ahead < all && alive_[i + ahead])
-                for (int g = 0; g < groups_; ++g) prefetch(x(i + ahead) + group_word_[g], 1);
-            if (!alive_[i] || seen_[i] >= count_ || !(mask_[i] & pivot_tiles_)) continue;
+        find_candidates();
+        const std::size_t all = candidates_.size();
+        constexpr I64 ahead = 12;
+        for (std::size_t at = 0; at < all; ++at) {
+            const std::int32_t i = candidates_[at];
+            if (at + ahead < all)
+                for (int g = 0; g < groups_; ++g) prefetch(x(candidates_[at + ahead]) + group_word_[g], 1);
             U64 c = 0;
             if (tables) {
                 U64 b = 0;
@@ -447,6 +563,12 @@ private:
             }
             if (c) {
                 if (crossed_) phase_[i] ^= missing_sign(i, c, seen_[i], count_);
+                if (indexed_ && weight_[i] != kDense) {
+                    multiply_chosen(i, c);
+                    if (tables) put_pivots(i, c);
+                    else write_pivots(i, c, seen_[i], count_);
+                    continue;
+                }
                 todo_.push_back(i);
                 chosen_.push_back(c);
                 products += std::popcount(c);
@@ -461,7 +583,7 @@ private:
         int bits = 0;
         I64 best = products;
         for (const int b : {4, 8}) {
-            const I64 cost = kBatch / b * (strings + (I64{1} << b));
+            const I64 cost = kBatch / b * (strings + (I64{1} << b)) + kBatch * kBatch / 8;
             if (cost < best) best = cost, bits = b;
         }
         if (bits == 0) {
@@ -481,6 +603,7 @@ private:
                 for (int g = 0; g < groups_; ++g) prefetch(z(todo_[k + ahead]) + group_word_[g], 1);
             put_pivots(i, chosen_[k]);
         }
+        if (indexed_) trim_lists();
         std::fill(seen_.begin(), seen_.end(), std::uint8_t{0});
         count_ = groups_ = 0;
         pivot_tiles_ = 0;
@@ -549,10 +672,11 @@ private:
             whole |= static_cast<U64>(batch_phase_[m] >> 1) << m;
             const U64* gx = batch_.data() + 2 * m * half_;
             for (int l = 0; l < m; ++l) {
-                if (!(batch_mask_[l] & batch_mask_[m])) continue;
                 const U64* gz = batch_.data() + (2 * l + 1) * half_;
                 Vector acc{};
-                for (I64 b = 0; b < half_; b += kVector) acc ^= vector_at(gz + b) & vector_at(gx + b);
+                for (U64 t = batch_mask_[l] & batch_mask_[m]; t; t &= t - 1)
+                    for (I64 b = std::countr_zero(t) * tile_, end = std::min(b + tile_, half_); b < end; b += kVector)
+                        acc ^= vector_at(gz + b) & vector_at(gx + b);
                 odd[m] |= static_cast<U64>(parity(fold(acc))) << l;
             }
         }
@@ -574,7 +698,13 @@ private:
     std::vector<std::uint8_t> phase_, alive_, seen_;
     std::vector<std::int32_t> string_;          // the strings Z_a and X_a of each qudit
     std::vector<std::uint8_t> slot_;            // the pending collapse of a pivot
-    std::array<std::uint8_t, kBatch> batch_phase_{};
+    std::array<std::uint8_t, kBatch> batch_phase_{}, batch_weight_{};
+    bool indexed_;
+    std::vector<std::int32_t> head_, candidates_, stamp_;
+    std::vector<Link> links_;
+    std::vector<std::uint8_t> weight_;
+    std::int32_t pass_ = 0;
+    I64 dense_ = 0;
     std::array<U64, kBatch> to_c_{}, to_z_{}, x_before_{}, z_after_{};
     bool crossed_ = false;
     std::array<I64, kBatch> pivots_{}, group_word_{};   // the words that hold pivots, and which bits
