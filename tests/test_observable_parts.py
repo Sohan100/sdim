@@ -11,6 +11,7 @@ import pytest
 
 from sdim import Circuit, Program, _backend, gatedata, read_circuit, stim_io, write_circuit
 from sdim import dem as dem_module
+from sdim import frame_chain
 from sdim._observables import has_parts, lowered
 from sdim.dem import DetectorErrorModel, _dem_with_gauges
 from sdim.gatedata import ObservablePartsError
@@ -24,6 +25,16 @@ BIG = 2147483629
 @pytest.fixture(autouse=True)
 def parts(monkeypatch):
     monkeypatch.setattr(gatedata, "_OBSERVABLE_PARTS", True)
+
+
+def _switch_on(patch, name):
+    """Turns a stream on. Two of the switches are read when their module loads, so the attribute that keeps them is set."""
+    if name == "SDIM_FRAME_CHAIN":
+        patch.setattr(frame_chain, "ENABLED", True)
+    elif name == "SDIM_DEM_EVENTS":
+        patch.setattr(dem_module, "_EVENT_STREAM", True)
+    else:
+        patch.setenv(name, "1")
 
 
 def _circuit(q, n, *gates):
@@ -289,9 +300,9 @@ def test_chunks_dtypes_and_streams(q, monkeypatch):
         assert (packed[1] == np.packbits(whole[1].astype(np.uint8), axis=1, bitorder="little")).all()
     law = dem_law(DetectorErrorModel.from_circuit(c))
     for name in ("SDIM_FRAME_CHAIN", "SDIM_FRAME_EVENTS"):
-        monkeypatch.setenv(name, "1")
-        chi_square_test(*Program(c).sample_detectors(60_000), law)
-        monkeypatch.delenv(name)
+        with monkeypatch.context() as patch:
+            _switch_on(patch, name)
+            chi_square_test(*Program(c).sample_detectors(60_000), law)
     monkeypatch.setattr(dem_module, "_BACKWARD", False)
     np.testing.assert_allclose(dem_law(DetectorErrorModel.from_circuit(c)), law, atol=1e-12)
 
@@ -367,10 +378,10 @@ def test_unit_responses():
         assert dem_module.compile_unit_responses(_routed(kind)).num_observables == 3
 
 
-@pytest.mark.parametrize("name, value", [("SDIM_FRAME_CHAIN", "1"), ("SDIM_FRAME_EVENTS", "1"), ("SDIM_DEM_EVENTS", "1")])
+@pytest.mark.parametrize("name", ["SDIM_FRAME_CHAIN", "SDIM_FRAME_EVENTS", "SDIM_DEM_EVENTS"])
 @pytest.mark.parametrize("kind", ["index", "pauli"])
-def test_switched_streams(name, value, kind, monkeypatch):
-    monkeypatch.setenv(name, value)
+def test_switched_streams(name, kind, monkeypatch):
+    _switch_on(monkeypatch, name)
     for route in ("frame", "one shot", "model", "method dem"):
         _check(READ[route](_routed(kind)))
 
