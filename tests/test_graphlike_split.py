@@ -165,6 +165,37 @@ def test_line_limit_is_named():
         split_model(dem)
 
 
+def test_a_line_on_thousands_of_detectors():
+    n = 3000
+    singles = [ErrorMechanism(0.1, [{t: 1}]) for t in range(n)]
+    dem = DetectorErrorModel(3, n, 0, singles + [ErrorMechanism(0.1, [{t: 1 for t in range(n)}])])
+    split = split_model(dem, remnant_edges=False)
+    assert split.num_errors == n + 1 and split.num_unsplit == 0
+    assert len(split.errors()[-1][1]) == n
+    with _backend._without_native():
+        _same(split, split_model(dem, remnant_edges=False))
+
+
+@pytest.mark.parametrize("p", [float("nan"), -0.1, 1.5])
+@pytest.mark.parametrize("generators", [False, True])
+def test_bad_probabilities_are_refused(p, generators):
+    dem = DetectorErrorModel(3, 2, 0, [ErrorMechanism(0.1, [{0: 1}]), ErrorMechanism(0.1, [{0: 1, 1: 1}])])
+    dem.mechanisms[1].probability = p
+    with pytest.raises(ValueError, match="mechanism 1 has the probability"):
+        split_model(dem, generators=generators)
+    with _backend._without_native(), pytest.raises(ValueError, match="mechanism 1 has the probability"):
+        split_model(dem, generators=generators)
+
+
+@pytest.mark.parametrize("text", [
+    f"error(0.1) D{2 ** 64}", f"error(0.1) L{2 ** 63}", f"error(0.1) D{2 ** 63 - 1}", f"detector D{'9' * 5000}",
+    f"DIMENSION 3\nDETECTORS {2 ** 63}", f"DIMENSION {2 ** 89 - 1}",
+])
+def test_reader_refuses_numbers_above_64_bits(text):
+    with pytest.raises(ValueError, match="64 bits"):
+        read_split_text(text)
+
+
 @pytest.mark.parametrize("text, message", [
     ("error(0.1) D0 ^", "line 1: an empty part"),
     ("error(0.1) ^ D0", "line 1: an empty part"),

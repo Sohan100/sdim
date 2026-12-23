@@ -72,11 +72,20 @@ Copyright 2021 Google LLC
 Licensed under the Apache License, Version 2.0, whose text is below.
 
 sdim/_graphlike.py and native/src/graphlike_split.cpp split errors into parts on at most two
-detectors. The stages of the split and their order follow the error analyzer of Stim 1.16.0
-(src/stim/simulators/error_analyzer.cc). The sdim authors wrote the code anew, for every prime q
-and not only for qubits, and changed what happens to observables that Stim loses. No file of Stim
-is part of sdim.
+detectors. They follow the design of two files of Stim 1.16.0, src/stim/simulators/error_analyzer.cc
+and src/stim/util_bot/error_decomp.cc:
 
+- the split inside one noise gate and the order of its choices (`_parts_in_gate`, `Gate::cover`)
+- the order of the Pauli errors of a gate (`_ORDER`)
+- the independent X, Y and Z flips of a one-qubit channel (`_xyz_split`)
+- the table of known parts, the search over them and the step with a new part (`_Known`, `Known`)
+- the pass over the whole model (`_split_python`, `split_over_model`)
+- the options `remnant_edges` and `ignore_failures`, after Stim's
+  `block_decomposition_from_introducing_remnant_edges` and `ignore_decomposition_failures`
+
+The code is modified: the sdim authors wrote it anew, for every prime q and not only for qubits,
+with chains of parts at q > 2, and it keeps the observables that Stim loses. No file of Stim is part
+of sdim.
 
                                  Apache License
                            Version 2.0, January 2004

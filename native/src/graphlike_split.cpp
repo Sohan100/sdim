@@ -6,9 +6,9 @@
 // left over the known parts of the whole model. Everything is computed on the entries of one gate
 // at a time, so the cost is linear in the number of lines.
 //
-// The stages of the split and their order follow the error analyzer of Stim 1.16.0
-// (src/stim/simulators/error_analyzer.cc), Copyright 2021 Google LLC, Apache License 2.0, and are
-// written anew here for every prime q (see THIRD_PARTY_NOTICES.txt).
+// Copyright 2021 Google LLC, Apache License 2.0, modified. The stages of the split and their order
+// follow the error analyzer of Stim 1.16.0 (src/stim/simulators/error_analyzer.cc) and are written
+// anew here for every prime q. THIRD_PARTY_NOTICES.txt names the functions and has the license.
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
 
@@ -381,32 +381,53 @@ struct Known {
         }
     }
 
-    bool search(const Vec& vector, bool chains, int64_t& steps, std::vector<Vec>& out) const {
-        const int64_t n = dets(vector.data(), vector.size());
-        if (n == 0) return vector.empty();
-        if (--steps < 0) return false;
-        const auto [a, x] = vector[0];
-        auto take = [&](const Vec& w) {
-            const size_t size = out.size();
-            out.push_back(w);
-            scale(out.back(), x, f);
-            if (search(combined(vector, x, w, f), chains, steps, out)) return true;
-            out.resize(size);
-            return false;
-        };
+    // The known parts that can cancel the lowest detector of the vector, in the order of step 2.
+    std::vector<const Vec*> first_parts(const Vec& vector, int64_t n, bool chains) const {
+        std::vector<const Vec*> out;
+        const Entry a = vector[0];
         for (int64_t j = 1; j < n; ++j) {
-            const auto it = pair.find({a, vector[j].t});
+            const auto it = pair.find({a.t, vector[j].t});
             if (it == pair.end()) continue;
             if (chains) {
-                for (const auto& known : it->second)
-                    if (take(known.second.w)) return true;
-            } else {
-                const auto exact = it->second.find(f.mul(vector[j].v, f.inverse(x)));
-                if (exact != it->second.end() && take(exact->second.w)) return true;
+                for (const auto& known : it->second) out.push_back(&known.second.w);
+            } else if (const Vec* w = known_pair(a, vector[j])) {
+                out.push_back(w);
             }
         }
-        const auto it = single.find(a);
-        return it != single.end() && take(it->second.w);
+        const auto it = single.find(a.t);
+        if (it != single.end()) out.push_back(&it->second.w);
+        return out;
+    }
+
+    // Step 2: parts that add up to the vector, observables included. False after `steps` vectors.
+    bool search(Vec vector, bool chains, int64_t steps, std::vector<Vec>& out) const {
+        struct Open {
+            Vec before;
+            std::vector<const Vec*> untried;
+            size_t next;
+        };
+        std::vector<Open> open;    // one per part in `out`, and the vector that is tried now
+        out.clear();
+        while (!vector.empty()) {
+            const int64_t n = dets(vector.data(), vector.size());
+            if (n > 0 && --steps >= 0) {
+                auto untried = first_parts(vector, n, chains);
+                open.push_back({std::move(vector), std::move(untried), 0});
+            }
+            // Back to the last vector that has a part left to try.
+            while (!open.empty() && open.back().next == open.back().untried.size()) open.pop_back();
+            if (open.empty()) {
+                out.clear();
+                return false;
+            }
+            Open& at = open.back();
+            out.resize(open.size() - 1);
+            const Vec& w = *at.untried[at.next++];
+            out.push_back(w);
+            scale(out.back(), at.before[0].v, f);
+            vector = combined(at.before, at.before[0].v, w, f);
+        }
+        return true;
     }
 
     // Step 3. `open` holds the entries of the vector that no part has taken. Its first one leaves with
@@ -484,14 +505,8 @@ void split_over_model(Errors& errors, const Field& f, int64_t nd, bool remnant, 
             size_t b = a;
             while (b < n && e[b].t != kEnd) ++b;
             const Vec w(e + a, e + b);
-            parts.clear();
-            int64_t steps = max_steps;
-            bool found = known.search(w, false, steps, parts);
-            if (!found && f.q > 2) {
-                parts.clear();
-                steps = max_steps;
-                found = known.search(w, true, steps, parts);
-            }
+            bool found = known.search(w, false, max_steps, parts);
+            if (!found && f.q > 2) found = known.search(w, true, max_steps, parts);
             if (!found) {
                 parts.clear();
                 found = remnant && known.dets(w.data(), w.size()) > 2 && known.with_remnant(w, parts);

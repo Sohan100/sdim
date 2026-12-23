@@ -36,18 +36,23 @@ order of their codes, c_1 + c_2 q + c_3 q**2 + ..., where the last non-zero c_j 
 
 The parts always add up to the line. Stim's do not when a noise gate holds an error that no
 detector sees and an observable does: it writes `D0 D1 D2 L0` as `D0 ^ D1 ^ D2`. Here the last
-part then takes what is missing, `D0 ^ D1 ^ D2 L0`. That is the only difference from Stim.
+part then takes what is missing, `D0 ^ D1 ^ D2 L0`. A model with such a line can differ from Stim's
+in other lines too. Step 2 then knows other parts, so it can split another line in another way, and
+with `remnant_edges=False` it can find no split for a line that Stim splits. An error that only
+observables see is a line as well, so a part can hold an observable and no detector.
 
-The stages and their order follow the error analyzer of Stim 1.16.0
-(`src/stim/simulators/error_analyzer.cc`), Copyright 2021 Google LLC, Apache License 2.0, and are
-written anew here for every prime q (see THIRD_PARTY_NOTICES.txt).
+Copyright 2021 Google LLC, Apache License 2.0, modified. The stages and their order follow the
+error analyzer of Stim 1.16.0 (`src/stim/simulators/error_analyzer.cc`) and are written anew here
+for every prime q. THIRD_PARTY_NOTICES.txt names the functions and has the license.
 
 Large q. The lines of a gate number (q**s - 1) / (q - 1), so the split above has a limit,
 `max_lines`. `generators=True` takes one line per basis vector of each gate instead, with the
 probability of the gate, as `DetectorErrorModel.to_generator_lines` does. The basis prefers vectors
 on one or two detectors, so most lines need no split, and steps 2 to 4 split the others. The size
 does not depend on q. The result is an approximation for a gate with two or more generators, and the
-model is marked `approximate`: the basis vectors of one gate become independent errors.
+model is marked `approximate`: the basis vectors of one gate become independent errors. That is not
+the law of the lines. For a depolarizing gate on two qudits with p = 0.01 that reaches two detectors
+at q = 5, both fire with probability 0.00006 in this form and 0.0064 in the lines.
 
 A finished model against the circuit. `split_model` reads the generators of a finished model,
 which leaves out the responses that are zero. Which of the X and Z faults a generator came from
@@ -58,6 +63,7 @@ order. `split_circuit` has the order and gives Stim's choice.
 
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass
 
@@ -201,14 +207,21 @@ def _code_of(coefficients, q: int) -> int:
 
 
 def _xyz_split(x: float, y: float, z: float):
-    """Independent flips (X, Y, Z) with the law of the disjoint ones, or None (as Stim's PAULI_CHANNEL_1)."""
-    if not (x + z < 0.5 and x + y < 0.5 and y + z < 0.5):
+    """
+    Independent flips (X, Y, Z) with the law of the disjoint ones, or None where there are none.
+
+    The channel has three Fourier values F_P = 1 - 2 (the probability of a Pauli that anticommutes
+    with P). A flip Q with probability r multiplies F_P by 1 - 2 r for each P that anticommutes with
+    Q, so 1 - 2 r = sqrt(F_P F_R / F_Q) for the other two Paulis P and R. The square roots are taken
+    first, one per value, which gives the last bit of Stim's probabilities.
+    """
+    others = ((y, z), (x, z), (x, y))
+    fourier = [1 - 2 * p - 2 * r for p, r in others]
+    if min(fourier) <= 0 or any(p + r >= 0.5 for p, r in others):
         return None
-    a, b, c = (1 - 2 * x - 2 * z) ** 0.5, (1 - 2 * x - 2 * y) ** 0.5, (1 - 2 * y - 2 * z) ** 0.5
-    out = [0.5 - 0.5 * a * b / c, 0.5 - 0.5 * b * c / a, 0.5 - 0.5 * a * c / b]
-    if min(out) < -1e-15:
-        return None
-    return [max(p, 0.0) for p in out]
+    roots = [math.sqrt(value) for value in fourier]
+    flips = [0.5 - 0.5 * (roots[k - 1] * roots[k - 2] / roots[k]) for k in range(3)]
+    return None if min(flips) < -1e-15 else [max(r, 0.0) for r in flips]
 
 
 def _table_probabilities(table, order, vectors, q: int, approximate: bool) -> tuple:
@@ -326,6 +339,14 @@ def _input_of_arrays(c, codes, q: int, nd: int, no: int, max_lines: int) -> _Inp
                   np.zeros(0))
 
 
+def _check_probabilities(dem) -> None:
+    for i, mech in enumerate(dem.mechanisms):
+        values = [mech.probability] if mech.table is None else mech.table.probabilities.tolist()
+        for p in values:
+            if not 0.0 <= p <= 1.0:
+                raise ValueError(f"mechanism {i} has the probability {p}, which is not in [0, 1]")
+
+
 def _input_of_model(dem, max_lines: int, approximate: bool) -> _Input:
     """The mechanisms of a finished model. Generators 1 and 2, and 3 and 4, change places (see the module docstring)."""
     from .dem import _is_prime, line_probability
@@ -334,6 +355,7 @@ def _input_of_model(dem, max_lines: int, approximate: bool) -> _Input:
     if not _is_prime(q):
         raise ValueError(f"the split needs a prime dimension, not {q}")
     gates, first_order = [], bool(dem.approximate)
+    _check_probabilities(dem)
     for mech in dem.mechanisms:
         probes = [{int(t): int(v) % q for t, v in g.items() if int(v) % q} for g in mech.generators]
         if any(not 0 <= t < nd + no for g in probes for t in g):
@@ -347,7 +369,7 @@ def _input_of_model(dem, max_lines: int, approximate: bool) -> _Input:
                 gates.append(([probes[j] for j in order], 0.0, per_line))
             continue
         generators = [g for g in probes if g]
-        if not generators or not mech.probability > 0.0:
+        if not generators or mech.probability == 0.0:
             continue
         for j in range(0, len(generators) - 1, 2):
             generators[j], generators[j + 1] = generators[j + 1], generators[j]
@@ -357,6 +379,7 @@ def _input_of_model(dem, max_lines: int, approximate: bool) -> _Input:
 
 def _input_of_generators(dem, approximate: bool) -> _Input:
     """One line per basis vector of each mechanism, each a gate of its own."""
+    _check_probabilities(dem)
     lines = dem.to_generator_lines(approximate=approximate)
     inp = _input_of_model(lines, 1, False)
     inp.approximate = bool(dem.approximate) or any(m.table is not None or m.rank > 1 for m in dem.mechanisms)
@@ -568,32 +591,43 @@ class _Known:
                     self.pair.setdefault(at[:2], {})[at[2]] = w
         self.pair = {k: dict(sorted(v.items())) for k, v in self.pair.items()}
 
-    def search(self, vector, chains: bool, steps: list):
-        """Step 2: parts that add up to `vector`, observables included, or None."""
-        q, nd = self.q, self.nd
-        dets = [t for t, _ in vector if t < nd]
-        if not dets:
-            return None if vector else []
-        steps[0] -= 1
-        if steps[0] < 0:
-            return None
-        value = dict(vector)
-        a, x = dets[0], value[dets[0]]
-        for b in dets[1:]:
-            known = self.pair.get((a, b))
-            if known is None:
-                continue
-            exact = value[b] * pow(x, -1, q) % q
-            for w in (known.values() if chains else [known[exact]] if exact in known else []):
-                rest = self.search(_combined(vector, x, w, q), chains, steps)
-                if rest is not None:
-                    return [_scaled(w, x, q)] + rest
-        w = self.single.get(a)
-        if w is not None:
-            rest = self.search(_combined(vector, x, w, q), chains, steps)
-            if rest is not None:
-                return [_scaled(w, x, q)] + rest
-        return None
+    def _first_parts(self, vector, chains: bool):
+        """The known parts that can cancel the lowest detector of `vector`, in the order of step 2."""
+        (a, x), *others = [(t, v) for t, v in vector if t < self.nd]
+        for b, y in others:
+            known = self.pair.get((a, b), {})
+            exact = y * pow(x, -1, self.q) % self.q
+            if chains:
+                yield from known.values()
+            elif exact in known:
+                yield known[exact]
+        if a in self.single:
+            yield self.single[a]
+
+    def search(self, vector, chains: bool, steps: int):
+        """Step 2: parts that add up to `vector`, observables included, or None after `steps` vectors."""
+        parts: list = []
+        open_: list = []            # per part taken: the vector before it, and the parts still to try
+        while True:
+            if not vector:
+                return parts
+            if _num_dets(vector, self.nd):
+                steps -= 1
+                if steps >= 0:
+                    open_.append((vector, self._first_parts(vector, chains)))
+            # Back to the last vector that has a part left to try.
+            while open_:
+                del parts[len(open_) - 1:]
+                before, untried = open_[-1]
+                w = next(untried, None)
+                if w is not None:
+                    break
+                open_.pop()
+            else:
+                return None
+            x = before[0][1]
+            parts.append(_scaled(w, x, self.q))
+            vector = _combined(before, x, w, self.q)
 
     def with_remnant(self, vector):
         """Step 3: known parts and one new one, or None."""
@@ -654,9 +688,9 @@ def _split_python(inp: _Input, remnant: bool) -> tuple:
         for key in large:
             parts = []
             for w in key:
-                found = known.search(w, False, [_SEARCH_STEPS])
+                found = known.search(w, False, _SEARCH_STEPS)
                 if found is None and q > 2:
-                    found = known.search(w, True, [_SEARCH_STEPS])
+                    found = known.search(w, True, _SEARCH_STEPS)
                 if found is None and remnant and _num_dets(w, nd) > 2:
                     found = known.with_remnant(w)
                 parts += [w] if found is None else found
@@ -706,12 +740,17 @@ def read_split_text(text: str) -> SplitModel:
     def refuse(n, why):
         raise ValueError(f"line {n}: {why}")
 
+    def number(n, digits):
+        if len(digits.lstrip("0")) > 19 or int(digits) >= 2 ** 63:
+            refuse(n, f"the number {digits[:30]} does not fit in 64 bits")
+        return int(digits)
+
     for n, line in lines:
         words = line.split()
         if qudit and words[0] in ("DIMENSION", "DETECTORS", "OBSERVABLES"):
             if len(words) != 2 or not (words[1].isascii() and words[1].isdigit()):
                 refuse(n, f"{words[0]} needs one number")
-            count = int(words[1])
+            count = number(n, words[1])
             if words[0] == "DIMENSION":
                 q = count
             elif words[0] == "DETECTORS":
@@ -726,9 +765,9 @@ def read_split_text(text: str) -> SplitModel:
             for word in words[1:]:
                 found = _TARGET.fullmatch(word)
                 if found and found[1] == "D":
-                    nd = max(nd, int(found[2]) + 1)
+                    nd = max(nd, number(n, found[2]) + 1)
                 elif found:
-                    no = max(no, int(found[2]) + 1)
+                    no = max(no, number(n, found[2]) + 1)
             continue
         found = _ERROR.fullmatch(line)
         if found is None:
@@ -749,7 +788,7 @@ def read_split_text(text: str) -> SplitModel:
             target = _TARGET.fullmatch(word)
             if target is None or (target[3] is None) == qudit:
                 refuse(n, f"bad target {word!r}")
-            key, v = (target[1], int(target[2])), int(target[3]) if qudit else 1
+            key, v = (target[1], number(n, target[2])), number(n, target[3]) if qudit else 1
             if qudit and key[1] >= (nd if key[0] == "D" else no):
                 refuse(n, f"target {word!r} is outside the model")
             parts[-1][key] = (parts[-1].get(key, 0) + v) % q
@@ -767,6 +806,8 @@ def read_split_text(text: str) -> SplitModel:
 
         if not _is_prime(q):
             raise ValueError(f"DIMENSION {q} is not a prime")
+    if nd + no >= 2 ** 63:
+        raise ValueError(f"{nd} detectors and {no} observables do not fit in 64 bits")
     prob, error_ptr, part_ptr, tgt, val, unsplit = [], [0], [0], [], [], 0
     for p, parts in errors:
         prob.append(p)
