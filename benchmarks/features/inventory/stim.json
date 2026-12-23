@@ -1,0 +1,5692 @@
+{
+ "tool": "stim",
+ "version": "1.16.0",
+ "python": "3.13.18",
+ "skipped_modules": [],
+ "items": [
+  {
+   "id": "stim-command.analyze_errors",
+   "kind": "command",
+   "signature": "",
+   "params": [],
+   "doc": "Converts a circuit into a detector error model."
+  },
+  {
+   "id": "stim-command.analyze_errors.--allow_gauge_detectors",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "Allows non-deterministic detectors to appear in the circuit."
+  },
+  {
+   "id": "stim-command.analyze_errors.--approximate_disjoint_errors",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "Allows disjoint errors to be approximated during the conversion."
+  },
+  {
+   "id": "stim-command.analyze_errors.--block_decompose_from_introducing_remnant_edges",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "Prevents A*B from being decomposed unless A,B BOTH appear elsewhere."
+  },
+  {
+   "id": "stim-command.analyze_errors.--decompose_errors",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "Decomposes errors with many detection events into \"graphlike\" parts."
+  },
+  {
+   "id": "stim-command.analyze_errors.--fold_loops",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "Allows the output to contain `repeat` blocks."
+  },
+  {
+   "id": "stim-command.analyze_errors.--ignore_decomposition_failures",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "Allows non-graphlike errors into the output when decomposing errors."
+  },
+  {
+   "id": "stim-command.analyze_errors.--in",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "Chooses the stim circuit file to read the circuit to convert from."
+  },
+  {
+   "id": "stim-command.analyze_errors.--out",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "Chooses where to write the output detector error model."
+  },
+  {
+   "id": "stim-command.convert",
+   "kind": "command",
+   "signature": "",
+   "params": [],
+   "doc": "Convert data between result formats."
+  },
+  {
+   "id": "stim-command.convert.--bits_per_shot",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "Specifies the number of bits per shot in the input/output files."
+  },
+  {
+   "id": "stim-command.convert.--circuit",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "Specifies where the circuit that generated the data is."
+  },
+  {
+   "id": "stim-command.convert.--in",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "Chooses the file to read data from."
+  },
+  {
+   "id": "stim-command.convert.--in_format",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "Specifies the data format to use when reading data."
+  },
+  {
+   "id": "stim-command.convert.--num_detectors",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "Specifies the number of detectors in the input/output files."
+  },
+  {
+   "id": "stim-command.convert.--num_measurements",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "Specifies the number of measurements in the input/output files."
+  },
+  {
+   "id": "stim-command.convert.--num_observables",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "Specifies the number of observables in the input/output files."
+  },
+  {
+   "id": "stim-command.convert.--obs_out",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "Specifies the file to write observable flip data to."
+  },
+  {
+   "id": "stim-command.convert.--obs_out_format",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "Specifies the data format to use when writing observable flip data."
+  },
+  {
+   "id": "stim-command.convert.--out",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "Chooses where to write the data to."
+  },
+  {
+   "id": "stim-command.convert.--out_format",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "Specifies the data format to use when writing output data."
+  },
+  {
+   "id": "stim-command.convert.--types",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "Specifies the types of events in the files."
+  },
+  {
+   "id": "stim-command.detect",
+   "kind": "command",
+   "signature": "",
+   "params": [],
+   "doc": "Sample detection events and observable flips from a circuit."
+  },
+  {
+   "id": "stim-command.detect.--append_observables",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "Appends observable flips to the end of samples as extra detectors."
+  },
+  {
+   "id": "stim-command.detect.--in",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "Chooses the stim circuit file to read the circuit to sample from."
+  },
+  {
+   "id": "stim-command.detect.--obs_out",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "Specifies the file to write observable flip data to."
+  },
+  {
+   "id": "stim-command.detect.--obs_out_format",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "Specifies the data format to use when writing observable flip data."
+  },
+  {
+   "id": "stim-command.detect.--out",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "Chooses where to write the sampled data to."
+  },
+  {
+   "id": "stim-command.detect.--out_format",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "Specifies the data format to use when writing output data."
+  },
+  {
+   "id": "stim-command.detect.--seed",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "Makes simulation results PARTIALLY deterministic."
+  },
+  {
+   "id": "stim-command.detect.--shots",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "Specifies the number of samples to take from the circuit."
+  },
+  {
+   "id": "stim-command.diagram",
+   "kind": "command",
+   "signature": "",
+   "params": [],
+   "doc": "Produces various kinds of diagrams."
+  },
+  {
+   "id": "stim-command.diagram.--filter_coords",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "Specifies coordinate filters that determine what appears in the diagram."
+  },
+  {
+   "id": "stim-command.diagram.--in",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "Where to read the object to diagram from."
+  },
+  {
+   "id": "stim-command.diagram.--out",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "Chooses where to write the diagram to."
+  },
+  {
+   "id": "stim-command.diagram.--remove_noise",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "Removes noise from the input before turning it into a diagram."
+  },
+  {
+   "id": "stim-command.diagram.--tick",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "Specifies that the diagram should apply to a specific TICK or range of TICKS from the input circuit."
+  },
+  {
+   "id": "stim-command.diagram.--type",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "The type of diagram to make."
+  },
+  {
+   "id": "stim-command.explain_errors",
+   "kind": "command",
+   "signature": "",
+   "params": [],
+   "doc": "Find circuit errors that produce certain detection events."
+  },
+  {
+   "id": "stim-command.explain_errors.--dem_filter",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "Specifies a detector error model to use as a filter."
+  },
+  {
+   "id": "stim-command.explain_errors.--in",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "Chooses the stim circuit file to read the explanatory circuit from."
+  },
+  {
+   "id": "stim-command.explain_errors.--out",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "Chooses where to write the explanations to."
+  },
+  {
+   "id": "stim-command.explain_errors.--single",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "Explain using a single simple error instead of all possible errors."
+  },
+  {
+   "id": "stim-command.gen",
+   "kind": "command",
+   "signature": "",
+   "params": [],
+   "doc": "Generates example circuits."
+  },
+  {
+   "id": "stim-command.gen.--after_clifford_depolarization",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "Specifies a depolarizing noise level for unitary gates."
+  },
+  {
+   "id": "stim-command.gen.--after_reset_flip_probability",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "Specifies a reset noise level."
+  },
+  {
+   "id": "stim-command.gen.--before_measure_flip_probability",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "Specifies a measurement noise level."
+  },
+  {
+   "id": "stim-command.gen.--before_round_data_depolarization",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "Specifies a quantum phenomenological noise level."
+  },
+  {
+   "id": "stim-command.gen.--code",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "The error correcting code to use."
+  },
+  {
+   "id": "stim-command.gen.--distance",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "The minimum number of physical errors that cause a logical error."
+  },
+  {
+   "id": "stim-command.gen.--out",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "Chooses where to write the generated circuit to."
+  },
+  {
+   "id": "stim-command.gen.--rounds",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "The number of times the circuit's measurement qubits are measured."
+  },
+  {
+   "id": "stim-command.gen.--task",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "What the generated circuit should do; the experiment it should run."
+  },
+  {
+   "id": "stim-command.help",
+   "kind": "command",
+   "signature": "",
+   "params": [],
+   "doc": "Prints helpful information about using stim."
+  },
+  {
+   "id": "stim-command.m2d",
+   "kind": "command",
+   "signature": "",
+   "params": [],
+   "doc": "Convert measurement data into detection event data."
+  },
+  {
+   "id": "stim-command.m2d.--append_observables",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "Appends observable flips to the end of samples as extra detectors."
+  },
+  {
+   "id": "stim-command.m2d.--circuit",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "Specifies where the circuit that generated the measurements is."
+  },
+  {
+   "id": "stim-command.m2d.--in",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "Chooses the file to read measurement data from."
+  },
+  {
+   "id": "stim-command.m2d.--in_format",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "Specifies the data format to use when reading measurement data."
+  },
+  {
+   "id": "stim-command.m2d.--obs_out",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "Specifies the file to write observable flip data to."
+  },
+  {
+   "id": "stim-command.m2d.--obs_out_format",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "Specifies the data format to use when writing observable flip data."
+  },
+  {
+   "id": "stim-command.m2d.--out",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "Chooses where to write the sampled data to."
+  },
+  {
+   "id": "stim-command.m2d.--out_format",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "Specifies the data format to use when writing output detection data."
+  },
+  {
+   "id": "stim-command.m2d.--ran_without_feedback",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "Converts the results assuming all feedback operations were skipped."
+  },
+  {
+   "id": "stim-command.m2d.--skip_reference_sample",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "Asserts the circuit can produce a noiseless sample that is just 0s."
+  },
+  {
+   "id": "stim-command.m2d.--sweep",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "Specifies a file to read sweep configuration data from."
+  },
+  {
+   "id": "stim-command.m2d.--sweep_format",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "Specifies the data format to use when reading sweep config data."
+  },
+  {
+   "id": "stim-command.repl",
+   "kind": "command",
+   "signature": "",
+   "params": [],
+   "doc": "Runs stim in interactive read-evaluate-print (REPL) mode."
+  },
+  {
+   "id": "stim-command.sample",
+   "kind": "command",
+   "signature": "",
+   "params": [],
+   "doc": "Samples measurements from a circuit."
+  },
+  {
+   "id": "stim-command.sample.--in",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "Chooses the stim circuit file to read the circuit to sample from."
+  },
+  {
+   "id": "stim-command.sample.--out",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "Chooses where to write the sampled data to."
+  },
+  {
+   "id": "stim-command.sample.--out_format",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "Specifies the data format to use when writing output data."
+  },
+  {
+   "id": "stim-command.sample.--seed",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "Makes simulation results PARTIALLY deterministic."
+  },
+  {
+   "id": "stim-command.sample.--shots",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "Specifies the number of samples to take from the circuit."
+  },
+  {
+   "id": "stim-command.sample.--skip_loop_folding",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "Skips loop folding logic on the reference sample calculation."
+  },
+  {
+   "id": "stim-command.sample.--skip_reference_sample",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "Asserts the circuit can produce a noiseless sample that is just 0s."
+  },
+  {
+   "id": "stim-command.sample_dem",
+   "kind": "command",
+   "signature": "",
+   "params": [],
+   "doc": "Samples detection events from a detector error model."
+  },
+  {
+   "id": "stim-command.sample_dem.--err_out",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "Specifies a file to write a record of which errors occurred."
+  },
+  {
+   "id": "stim-command.sample_dem.--err_out_format",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "Specifies the data format to use when writing recorded error data."
+  },
+  {
+   "id": "stim-command.sample_dem.--in",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "Chooses the file to read the detector error model to sample from."
+  },
+  {
+   "id": "stim-command.sample_dem.--obs_out",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "Specifies the file to write observable flip data to."
+  },
+  {
+   "id": "stim-command.sample_dem.--obs_out_format",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "Specifies the data format to use when writing observable flip data."
+  },
+  {
+   "id": "stim-command.sample_dem.--out",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "Chooses where to write the sampled data to."
+  },
+  {
+   "id": "stim-command.sample_dem.--out_format",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "Specifies the data format to use when writing output data."
+  },
+  {
+   "id": "stim-command.sample_dem.--replay_err_in",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "Specifies a file to read error data to replay from."
+  },
+  {
+   "id": "stim-command.sample_dem.--replay_err_in_format",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "Specifies the data format to use when reading error data to replay."
+  },
+  {
+   "id": "stim-command.sample_dem.--seed",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "Makes simulation results PARTIALLY deterministic."
+  },
+  {
+   "id": "stim-command.sample_dem.--shots",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "Specifies the number of samples to take from the detector error model."
+  },
+  {
+   "id": "stim-dem-instruction.detector",
+   "kind": "format",
+   "signature": "",
+   "params": [],
+   "doc": "Error model text instruction detector"
+  },
+  {
+   "id": "stim-dem-instruction.error",
+   "kind": "format",
+   "signature": "",
+   "params": [],
+   "doc": "Error model text instruction error"
+  },
+  {
+   "id": "stim-dem-instruction.logical_observable",
+   "kind": "format",
+   "signature": "",
+   "params": [],
+   "doc": "Error model text instruction logical_observable"
+  },
+  {
+   "id": "stim-dem-instruction.repeat",
+   "kind": "format",
+   "signature": "",
+   "params": [],
+   "doc": "Error model text instruction repeat"
+  },
+  {
+   "id": "stim-dem-instruction.separator",
+   "kind": "format",
+   "signature": "",
+   "params": [],
+   "doc": "Error model text instruction separator"
+  },
+  {
+   "id": "stim-dem-instruction.shift_detectors",
+   "kind": "format",
+   "signature": "",
+   "params": [],
+   "doc": "Error model text instruction shift_detectors"
+  },
+  {
+   "id": "stim-diagram.detslice-svg",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "An SVG image of the stabilizers that detectors declared by the circuit correspond to during the TICK instruction identified by the `tick` argument."
+  },
+  {
+   "id": "stim-diagram.detslice-svg-html",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "Same as detslice-svg but the SVG image is inside a resizable HTML iframe."
+  },
+  {
+   "id": "stim-diagram.detslice-text",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "An ASCII diagram of the stabilizers that detectors declared by the circuit correspond to during the TICK instruction identified by the `tick` argument."
+  },
+  {
+   "id": "stim-diagram.detslice-with-ops-svg",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "A combination of timeslice-svg and detslice-svg, with the operations overlaid over the detector slices taken from the TICK after the operations were applied."
+  },
+  {
+   "id": "stim-diagram.detslice-with-ops-svg-html",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "Same as detslice-with-ops-svg but the SVG image is inside a resizable HTML iframe."
+  },
+  {
+   "id": "stim-diagram.interactive",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "An HTML web page containing Crumble (an interactive editor for 2D stabilizer circuits) initialized with the given circuit as its default contents."
+  },
+  {
+   "id": "stim-diagram.interactive-html",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "Diagram type interactive-html"
+  },
+  {
+   "id": "stim-diagram.matchgraph-3d",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "An 3D model of the match graph extracted from the circuit by stim.Circuit.detector_error_model."
+  },
+  {
+   "id": "stim-diagram.matchgraph-3d-html",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "Same 3d model as 'match-graph-3d' but embedded into an HTML web page containing an interactive THREE.js viewer for the 3d model."
+  },
+  {
+   "id": "stim-diagram.matchgraph-svg",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "An SVG image of the match graph extracted from the circuit by stim.Circuit.detector_error_model."
+  },
+  {
+   "id": "stim-diagram.matchgraph-svg-html",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "Same as matchgraph-svg but the SVG image is inside a resizable HTML iframe."
+  },
+  {
+   "id": "stim-diagram.timeline-3d",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "A 3d model, in GLTF format, of the operations applied by the circuit over time."
+  },
+  {
+   "id": "stim-diagram.timeline-3d-html",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "Same 3d model as 'timeline-3d' but embedded into an HTML web page containing an interactive THREE.js viewer for the 3d model."
+  },
+  {
+   "id": "stim-diagram.timeline-svg",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "An SVG image of the operations applied by the circuit over time."
+  },
+  {
+   "id": "stim-diagram.timeline-svg-html",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "A resizable SVG image viewer of the operations applied by the circuit over time."
+  },
+  {
+   "id": "stim-diagram.timeline-text",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "An ASCII diagram of the operations applied by the circuit over time."
+  },
+  {
+   "id": "stim-diagram.timeslice-svg",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "An SVG image of the operations applied between two TICK instructions in the circuit, with the operations laid out in 2d."
+  },
+  {
+   "id": "stim-diagram.timeslice-svg-html",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "Same as timeslice-svg but the SVG image is inside a resizable HTML iframe."
+  },
+  {
+   "id": "stim-format.01",
+   "kind": "format",
+   "signature": "",
+   "params": [],
+   "doc": "Shot data format 01"
+  },
+  {
+   "id": "stim-format.b8",
+   "kind": "format",
+   "signature": "",
+   "params": [],
+   "doc": "Shot data format b8"
+  },
+  {
+   "id": "stim-format.circuit-text(.stim)",
+   "kind": "format",
+   "signature": "",
+   "params": [],
+   "doc": "Text format: circuit-text(.stim)"
+  },
+  {
+   "id": "stim-format.detector-error-model-text(.dem)",
+   "kind": "format",
+   "signature": "",
+   "params": [],
+   "doc": "Text format: detector-error-model-text(.dem)"
+  },
+  {
+   "id": "stim-format.dets",
+   "kind": "format",
+   "signature": "",
+   "params": [],
+   "doc": "Shot data format dets"
+  },
+  {
+   "id": "stim-format.hits",
+   "kind": "format",
+   "signature": "",
+   "params": [],
+   "doc": "Shot data format hits"
+  },
+  {
+   "id": "stim-format.ptb64",
+   "kind": "format",
+   "signature": "",
+   "params": [],
+   "doc": "Shot data format ptb64"
+  },
+  {
+   "id": "stim-format.r8",
+   "kind": "format",
+   "signature": "",
+   "params": [],
+   "doc": "Shot data format r8"
+  },
+  {
+   "id": "stim-gate.CX",
+   "kind": "gate",
+   "signature": "aliases=['CNOT', 'CX', 'ZCX'] args=[0]",
+   "params": [
+    "is_unitary",
+    "takes_measurement_record_targets",
+    "is_two_qubit_gate"
+   ],
+   "doc": "Alternate name: `CNOT` Alternate name: `ZCX` The Z-controlled X gate."
+  },
+  {
+   "id": "stim-gate.CXSWAP",
+   "kind": "gate",
+   "signature": "aliases=['CXSWAP'] args=[0]",
+   "params": [
+    "is_unitary",
+    "is_two_qubit_gate"
+   ],
+   "doc": "A combination CX-then-SWAP gate."
+  },
+  {
+   "id": "stim-gate.CY",
+   "kind": "gate",
+   "signature": "aliases=['CY', 'ZCY'] args=[0]",
+   "params": [
+    "is_unitary",
+    "takes_measurement_record_targets",
+    "is_two_qubit_gate"
+   ],
+   "doc": "Alternate name: `ZCY` The Z-controlled Y gate."
+  },
+  {
+   "id": "stim-gate.CZ",
+   "kind": "gate",
+   "signature": "aliases=['CZ', 'ZCZ'] args=[0]",
+   "params": [
+    "is_unitary",
+    "takes_measurement_record_targets",
+    "is_two_qubit_gate"
+   ],
+   "doc": "Alternate name: `ZCZ` The Z-controlled Z gate."
+  },
+  {
+   "id": "stim-gate.CZSWAP",
+   "kind": "gate",
+   "signature": "aliases=['CZSWAP', 'SWAPCZ'] args=[0]",
+   "params": [
+    "is_unitary",
+    "is_two_qubit_gate"
+   ],
+   "doc": "Alternate name: `SWAPCZ` A combination CZ-and-SWAP gate."
+  },
+  {
+   "id": "stim-gate.C_NXYZ",
+   "kind": "gate",
+   "signature": "aliases=['C_NXYZ'] args=[0]",
+   "params": [
+    "is_unitary",
+    "is_single_qubit_gate"
+   ],
+   "doc": "Performs the period-3 cycle -X -> Y -> Z -> -X."
+  },
+  {
+   "id": "stim-gate.C_NZYX",
+   "kind": "gate",
+   "signature": "aliases=['C_NZYX'] args=[0]",
+   "params": [
+    "is_unitary",
+    "is_single_qubit_gate"
+   ],
+   "doc": "Performs the period-3 cycle X -> -Z -> Y -> X."
+  },
+  {
+   "id": "stim-gate.C_XNYZ",
+   "kind": "gate",
+   "signature": "aliases=['C_XNYZ'] args=[0]",
+   "params": [
+    "is_unitary",
+    "is_single_qubit_gate"
+   ],
+   "doc": "Performs the period-3 cycle X -> -Y -> Z -> X."
+  },
+  {
+   "id": "stim-gate.C_XYNZ",
+   "kind": "gate",
+   "signature": "aliases=['C_XYNZ'] args=[0]",
+   "params": [
+    "is_unitary",
+    "is_single_qubit_gate"
+   ],
+   "doc": "Performs the period-3 cycle X -> Y -> -Z -> X."
+  },
+  {
+   "id": "stim-gate.C_XYZ",
+   "kind": "gate",
+   "signature": "aliases=['C_XYZ'] args=[0]",
+   "params": [
+    "is_unitary",
+    "is_single_qubit_gate"
+   ],
+   "doc": "Right handed period 3 axis cycling gate, sending X -> Y -> Z -> X."
+  },
+  {
+   "id": "stim-gate.C_ZNYX",
+   "kind": "gate",
+   "signature": "aliases=['C_ZNYX'] args=[0]",
+   "params": [
+    "is_unitary",
+    "is_single_qubit_gate"
+   ],
+   "doc": "Performs the period-3 cycle X -> Z -> -Y -> X."
+  },
+  {
+   "id": "stim-gate.C_ZYNX",
+   "kind": "gate",
+   "signature": "aliases=['C_ZYNX'] args=[0]",
+   "params": [
+    "is_unitary",
+    "is_single_qubit_gate"
+   ],
+   "doc": "Performs the period-3 cycle -X -> Z -> Y -> -X."
+  },
+  {
+   "id": "stim-gate.C_ZYX",
+   "kind": "gate",
+   "signature": "aliases=['C_ZYX'] args=[0]",
+   "params": [
+    "is_unitary",
+    "is_single_qubit_gate"
+   ],
+   "doc": "Left handed period 3 axis cycling gate, sending Z -> Y -> X -> Z."
+  },
+  {
+   "id": "stim-gate.DEPOLARIZE1",
+   "kind": "noise",
+   "signature": "aliases=['DEPOLARIZE1'] args=[1]",
+   "params": [
+    "is_noisy_gate",
+    "is_single_qubit_gate"
+   ],
+   "doc": "The single qubit depolarizing channel."
+  },
+  {
+   "id": "stim-gate.DEPOLARIZE2",
+   "kind": "noise",
+   "signature": "aliases=['DEPOLARIZE2'] args=[1]",
+   "params": [
+    "is_noisy_gate",
+    "is_two_qubit_gate"
+   ],
+   "doc": "The two qubit depolarizing channel."
+  },
+  {
+   "id": "stim-gate.DETECTOR",
+   "kind": "gate",
+   "signature": "aliases=['DETECTOR'] args=[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180, 181, 182, 183, 184, 185, 186, 187, 188, 189, 190, 191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 219, 220, 221, 222, 223, 224, 225, 226, 227, 228, 229, 230, 231, 232, 233, 234, 235, 236, 237, 238, 239, 240, 241, 242, 243, 244, 245, 246, 247, 248, 249, 250, 251, 252, 253, 254, 255]",
+   "params": [
+    "takes_measurement_record_targets"
+   ],
+   "doc": "Annotates that a set of measurements can be used to detect errors, because the set's parity should be deterministic."
+  },
+  {
+   "id": "stim-gate.E",
+   "kind": "noise",
+   "signature": "aliases=['CORRELATED_ERROR', 'E'] args=[1]",
+   "params": [
+    "is_noisy_gate",
+    "takes_pauli_targets"
+   ],
+   "doc": "Alternate name: `CORRELATED_ERROR` Probabilistically applies a Pauli product error with a given probability."
+  },
+  {
+   "id": "stim-gate.ELSE_CORRELATED_ERROR",
+   "kind": "noise",
+   "signature": "aliases=['ELSE_CORRELATED_ERROR'] args=[1]",
+   "params": [
+    "is_noisy_gate",
+    "takes_pauli_targets"
+   ],
+   "doc": "Probabilistically applies a Pauli product error with a given probability, unless the \"correlated error occurred flag\" is set."
+  },
+  {
+   "id": "stim-gate.H",
+   "kind": "gate",
+   "signature": "aliases=['H', 'H_XZ'] args=[0]",
+   "params": [
+    "is_unitary",
+    "is_single_qubit_gate"
+   ],
+   "doc": "Alternate name: `H_XZ` The Hadamard gate."
+  },
+  {
+   "id": "stim-gate.HERALDED_ERASE",
+   "kind": "gate",
+   "signature": "aliases=['HERALDED_ERASE'] args=[1]",
+   "params": [
+    "produces_measurements",
+    "is_noisy_gate",
+    "is_single_qubit_gate"
+   ],
+   "doc": "The heralded erasure noise channel."
+  },
+  {
+   "id": "stim-gate.HERALDED_PAULI_CHANNEL_1",
+   "kind": "gate",
+   "signature": "aliases=['HERALDED_PAULI_CHANNEL_1'] args=[4]",
+   "params": [
+    "produces_measurements",
+    "is_noisy_gate",
+    "is_single_qubit_gate"
+   ],
+   "doc": "A heralded error channel that applies biased noise."
+  },
+  {
+   "id": "stim-gate.H_NXY",
+   "kind": "gate",
+   "signature": "aliases=['H_NXY'] args=[0]",
+   "params": [
+    "is_unitary",
+    "is_single_qubit_gate"
+   ],
+   "doc": "A variant of the Hadamard gate that swaps the -X and +Y axes."
+  },
+  {
+   "id": "stim-gate.H_NXZ",
+   "kind": "gate",
+   "signature": "aliases=['H_NXZ'] args=[0]",
+   "params": [
+    "is_unitary",
+    "is_single_qubit_gate"
+   ],
+   "doc": "A variant of the Hadamard gate that swaps the -X and +Z axes."
+  },
+  {
+   "id": "stim-gate.H_NYZ",
+   "kind": "gate",
+   "signature": "aliases=['H_NYZ'] args=[0]",
+   "params": [
+    "is_unitary",
+    "is_single_qubit_gate"
+   ],
+   "doc": "A variant of the Hadamard gate that swaps the -Y and +Z axes."
+  },
+  {
+   "id": "stim-gate.H_XY",
+   "kind": "gate",
+   "signature": "aliases=['H_XY'] args=[0]",
+   "params": [
+    "is_unitary",
+    "is_single_qubit_gate"
+   ],
+   "doc": "A variant of the Hadamard gate that swaps the X and Y axes (instead of X and Z)."
+  },
+  {
+   "id": "stim-gate.H_YZ",
+   "kind": "gate",
+   "signature": "aliases=['H_YZ'] args=[0]",
+   "params": [
+    "is_unitary",
+    "is_single_qubit_gate"
+   ],
+   "doc": "A variant of the Hadamard gate that swaps the Y and Z axes (instead of X and Z)."
+  },
+  {
+   "id": "stim-gate.I",
+   "kind": "gate",
+   "signature": "aliases=['I'] args=[0]",
+   "params": [
+    "is_unitary",
+    "is_single_qubit_gate"
+   ],
+   "doc": "The identity gate."
+  },
+  {
+   "id": "stim-gate.II",
+   "kind": "gate",
+   "signature": "aliases=['II'] args=[0]",
+   "params": [
+    "is_unitary",
+    "is_two_qubit_gate"
+   ],
+   "doc": "A two-qubit identity gate."
+  },
+  {
+   "id": "stim-gate.II_ERROR",
+   "kind": "noise",
+   "signature": "aliases=['II_ERROR'] args=[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180, 181, 182, 183, 184, 185, 186, 187, 188, 189, 190, 191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 219, 220, 221, 222, 223, 224, 225, 226, 227, 228, 229, 230, 231, 232, 233, 234, 235, 236, 237, 238, 239, 240, 241, 242, 243, 244, 245, 246, 247, 248, 249, 250, 251, 252, 253, 254, 255]",
+   "params": [
+    "is_noisy_gate",
+    "is_two_qubit_gate"
+   ],
+   "doc": "Applies a two-qubit identity with a given probability."
+  },
+  {
+   "id": "stim-gate.ISWAP",
+   "kind": "gate",
+   "signature": "aliases=['ISWAP'] args=[0]",
+   "params": [
+    "is_unitary",
+    "is_two_qubit_gate"
+   ],
+   "doc": "Swaps two qubits and phases the -1 eigenspace of the ZZ observable by i."
+  },
+  {
+   "id": "stim-gate.ISWAP_DAG",
+   "kind": "gate",
+   "signature": "aliases=['ISWAP_DAG'] args=[0]",
+   "params": [
+    "is_unitary",
+    "is_two_qubit_gate"
+   ],
+   "doc": "Swaps two qubits and phases the -1 eigenspace of the ZZ observable by -i."
+  },
+  {
+   "id": "stim-gate.I_ERROR",
+   "kind": "noise",
+   "signature": "aliases=['I_ERROR'] args=[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180, 181, 182, 183, 184, 185, 186, 187, 188, 189, 190, 191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 219, 220, 221, 222, 223, 224, 225, 226, 227, 228, 229, 230, 231, 232, 233, 234, 235, 236, 237, 238, 239, 240, 241, 242, 243, 244, 245, 246, 247, 248, 249, 250, 251, 252, 253, 254, 255]",
+   "params": [
+    "is_noisy_gate",
+    "is_single_qubit_gate"
+   ],
+   "doc": "Applies an identity with a given probability."
+  },
+  {
+   "id": "stim-gate.M",
+   "kind": "gate",
+   "signature": "aliases=['M', 'MZ'] args=[0, 1]",
+   "params": [
+    "produces_measurements",
+    "is_noisy_gate",
+    "is_single_qubit_gate"
+   ],
+   "doc": "Alternate name: `MZ` Z-basis measurement."
+  },
+  {
+   "id": "stim-gate.MPAD",
+   "kind": "gate",
+   "signature": "aliases=['MPAD'] args=[0, 1]",
+   "params": [
+    "produces_measurements"
+   ],
+   "doc": "Pads the measurement record with the listed measurement results."
+  },
+  {
+   "id": "stim-gate.MPP",
+   "kind": "gate",
+   "signature": "aliases=['MPP'] args=[0, 1]",
+   "params": [
+    "produces_measurements",
+    "is_noisy_gate",
+    "takes_pauli_targets"
+   ],
+   "doc": "Measures general pauli product operators, like X1*Y2*Z3."
+  },
+  {
+   "id": "stim-gate.MR",
+   "kind": "gate",
+   "signature": "aliases=['MR', 'MRZ'] args=[0, 1]",
+   "params": [
+    "is_reset",
+    "produces_measurements",
+    "is_noisy_gate",
+    "is_single_qubit_gate"
+   ],
+   "doc": "Alternate name: `MRZ` Z-basis demolition measurement (optionally noisy)."
+  },
+  {
+   "id": "stim-gate.MRX",
+   "kind": "gate",
+   "signature": "aliases=['MRX'] args=[0, 1]",
+   "params": [
+    "is_reset",
+    "produces_measurements",
+    "is_noisy_gate",
+    "is_single_qubit_gate"
+   ],
+   "doc": "X-basis demolition measurement (optionally noisy)."
+  },
+  {
+   "id": "stim-gate.MRY",
+   "kind": "gate",
+   "signature": "aliases=['MRY'] args=[0, 1]",
+   "params": [
+    "is_reset",
+    "produces_measurements",
+    "is_noisy_gate",
+    "is_single_qubit_gate"
+   ],
+   "doc": "Y-basis demolition measurement (optionally noisy)."
+  },
+  {
+   "id": "stim-gate.MX",
+   "kind": "gate",
+   "signature": "aliases=['MX'] args=[0, 1]",
+   "params": [
+    "produces_measurements",
+    "is_noisy_gate",
+    "is_single_qubit_gate"
+   ],
+   "doc": "X-basis measurement."
+  },
+  {
+   "id": "stim-gate.MXX",
+   "kind": "gate",
+   "signature": "aliases=['MXX'] args=[0, 1]",
+   "params": [
+    "produces_measurements",
+    "is_noisy_gate",
+    "is_two_qubit_gate"
+   ],
+   "doc": "Two-qubit X basis parity measurement."
+  },
+  {
+   "id": "stim-gate.MY",
+   "kind": "gate",
+   "signature": "aliases=['MY'] args=[0, 1]",
+   "params": [
+    "produces_measurements",
+    "is_noisy_gate",
+    "is_single_qubit_gate"
+   ],
+   "doc": "Y-basis measurement."
+  },
+  {
+   "id": "stim-gate.MYY",
+   "kind": "gate",
+   "signature": "aliases=['MYY'] args=[0, 1]",
+   "params": [
+    "produces_measurements",
+    "is_noisy_gate",
+    "is_two_qubit_gate"
+   ],
+   "doc": "Two-qubit Y basis parity measurement."
+  },
+  {
+   "id": "stim-gate.MZZ",
+   "kind": "gate",
+   "signature": "aliases=['MZZ'] args=[0, 1]",
+   "params": [
+    "produces_measurements",
+    "is_noisy_gate",
+    "is_two_qubit_gate"
+   ],
+   "doc": "Two-qubit Z basis parity measurement."
+  },
+  {
+   "id": "stim-gate.OBSERVABLE_INCLUDE",
+   "kind": "gate",
+   "signature": "aliases=['OBSERVABLE_INCLUDE'] args=[1]",
+   "params": [
+    "takes_measurement_record_targets",
+    "takes_pauli_targets"
+   ],
+   "doc": "Adds measurement records to a specified logical observable."
+  },
+  {
+   "id": "stim-gate.PAULI_CHANNEL_1",
+   "kind": "noise",
+   "signature": "aliases=['PAULI_CHANNEL_1'] args=[3]",
+   "params": [
+    "is_noisy_gate",
+    "is_single_qubit_gate"
+   ],
+   "doc": "A single qubit Pauli error channel with explicitly specified probabilities for each case."
+  },
+  {
+   "id": "stim-gate.PAULI_CHANNEL_2",
+   "kind": "noise",
+   "signature": "aliases=['PAULI_CHANNEL_2'] args=[15]",
+   "params": [
+    "is_noisy_gate",
+    "is_two_qubit_gate"
+   ],
+   "doc": "A two qubit Pauli error channel with explicitly specified probabilities for each case."
+  },
+  {
+   "id": "stim-gate.QUBIT_COORDS",
+   "kind": "gate",
+   "signature": "aliases=['QUBIT_COORDS'] args=[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180, 181, 182, 183, 184, 185, 186, 187, 188, 189, 190, 191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 219, 220, 221, 222, 223, 224, 225, 226, 227, 228, 229, 230, 231, 232, 233, 234, 235, 236, 237, 238, 239, 240, 241, 242, 243, 244, 245, 246, 247, 248, 249, 250, 251, 252, 253, 254, 255]",
+   "params": [],
+   "doc": "Annotates the location of a qubit."
+  },
+  {
+   "id": "stim-gate.R",
+   "kind": "gate",
+   "signature": "aliases=['R', 'RZ'] args=[0]",
+   "params": [
+    "is_reset",
+    "is_single_qubit_gate"
+   ],
+   "doc": "Alternate name: `RZ` Z-basis reset."
+  },
+  {
+   "id": "stim-gate.REPEAT",
+   "kind": "gate",
+   "signature": "aliases=['REPEAT'] args=[0]",
+   "params": [],
+   "doc": "Repeats the instructions in its body N times."
+  },
+  {
+   "id": "stim-gate.RX",
+   "kind": "gate",
+   "signature": "aliases=['RX'] args=[0]",
+   "params": [
+    "is_reset",
+    "is_single_qubit_gate"
+   ],
+   "doc": "X-basis reset."
+  },
+  {
+   "id": "stim-gate.RY",
+   "kind": "gate",
+   "signature": "aliases=['RY'] args=[0]",
+   "params": [
+    "is_reset",
+    "is_single_qubit_gate"
+   ],
+   "doc": "Y-basis reset."
+  },
+  {
+   "id": "stim-gate.S",
+   "kind": "gate",
+   "signature": "aliases=['S', 'SQRT_Z'] args=[0]",
+   "params": [
+    "is_unitary",
+    "is_single_qubit_gate"
+   ],
+   "doc": "Alternate name: `SQRT_Z` Principal square root of Z gate."
+  },
+  {
+   "id": "stim-gate.SHIFT_COORDS",
+   "kind": "gate",
+   "signature": "aliases=['SHIFT_COORDS'] args=[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180, 181, 182, 183, 184, 185, 186, 187, 188, 189, 190, 191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 219, 220, 221, 222, 223, 224, 225, 226, 227, 228, 229, 230, 231, 232, 233, 234, 235, 236, 237, 238, 239, 240, 241, 242, 243, 244, 245, 246, 247, 248, 249, 250, 251, 252, 253, 254, 255]",
+   "params": [],
+   "doc": "Accumulates offsets that affect qubit coordinates and detector coordinates."
+  },
+  {
+   "id": "stim-gate.SPP",
+   "kind": "gate",
+   "signature": "aliases=['SPP'] args=[0]",
+   "params": [
+    "is_unitary",
+    "takes_pauli_targets"
+   ],
+   "doc": "The generalized S gate."
+  },
+  {
+   "id": "stim-gate.SPP_DAG",
+   "kind": "gate",
+   "signature": "aliases=['SPP_DAG'] args=[0]",
+   "params": [
+    "is_unitary",
+    "takes_pauli_targets"
+   ],
+   "doc": "The generalized S_DAG gate."
+  },
+  {
+   "id": "stim-gate.SQRT_X",
+   "kind": "gate",
+   "signature": "aliases=['SQRT_X'] args=[0]",
+   "params": [
+    "is_unitary",
+    "is_single_qubit_gate"
+   ],
+   "doc": "Principal square root of X gate."
+  },
+  {
+   "id": "stim-gate.SQRT_XX",
+   "kind": "gate",
+   "signature": "aliases=['SQRT_XX'] args=[0]",
+   "params": [
+    "is_unitary",
+    "is_two_qubit_gate"
+   ],
+   "doc": "Phases the -1 eigenspace of the XX observable by i."
+  },
+  {
+   "id": "stim-gate.SQRT_XX_DAG",
+   "kind": "gate",
+   "signature": "aliases=['SQRT_XX_DAG'] args=[0]",
+   "params": [
+    "is_unitary",
+    "is_two_qubit_gate"
+   ],
+   "doc": "Phases the -1 eigenspace of the XX observable by -i."
+  },
+  {
+   "id": "stim-gate.SQRT_X_DAG",
+   "kind": "gate",
+   "signature": "aliases=['SQRT_X_DAG'] args=[0]",
+   "params": [
+    "is_unitary",
+    "is_single_qubit_gate"
+   ],
+   "doc": "Adjoint of the principal square root of X gate."
+  },
+  {
+   "id": "stim-gate.SQRT_Y",
+   "kind": "gate",
+   "signature": "aliases=['SQRT_Y'] args=[0]",
+   "params": [
+    "is_unitary",
+    "is_single_qubit_gate"
+   ],
+   "doc": "Principal square root of Y gate."
+  },
+  {
+   "id": "stim-gate.SQRT_YY",
+   "kind": "gate",
+   "signature": "aliases=['SQRT_YY'] args=[0]",
+   "params": [
+    "is_unitary",
+    "is_two_qubit_gate"
+   ],
+   "doc": "Phases the -1 eigenspace of the YY observable by i."
+  },
+  {
+   "id": "stim-gate.SQRT_YY_DAG",
+   "kind": "gate",
+   "signature": "aliases=['SQRT_YY_DAG'] args=[0]",
+   "params": [
+    "is_unitary",
+    "is_two_qubit_gate"
+   ],
+   "doc": "Phases the -1 eigenspace of the YY observable by -i."
+  },
+  {
+   "id": "stim-gate.SQRT_Y_DAG",
+   "kind": "gate",
+   "signature": "aliases=['SQRT_Y_DAG'] args=[0]",
+   "params": [
+    "is_unitary",
+    "is_single_qubit_gate"
+   ],
+   "doc": "Adjoint of the principal square root of Y gate."
+  },
+  {
+   "id": "stim-gate.SQRT_ZZ",
+   "kind": "gate",
+   "signature": "aliases=['SQRT_ZZ'] args=[0]",
+   "params": [
+    "is_unitary",
+    "is_two_qubit_gate"
+   ],
+   "doc": "Phases the -1 eigenspace of the ZZ observable by i."
+  },
+  {
+   "id": "stim-gate.SQRT_ZZ_DAG",
+   "kind": "gate",
+   "signature": "aliases=['SQRT_ZZ_DAG'] args=[0]",
+   "params": [
+    "is_unitary",
+    "is_two_qubit_gate"
+   ],
+   "doc": "Phases the -1 eigenspace of the ZZ observable by -i."
+  },
+  {
+   "id": "stim-gate.SWAP",
+   "kind": "gate",
+   "signature": "aliases=['SWAP'] args=[0]",
+   "params": [
+    "is_unitary",
+    "is_two_qubit_gate"
+   ],
+   "doc": "Swaps two qubits."
+  },
+  {
+   "id": "stim-gate.SWAPCX",
+   "kind": "gate",
+   "signature": "aliases=['SWAPCX'] args=[0]",
+   "params": [
+    "is_unitary",
+    "is_two_qubit_gate"
+   ],
+   "doc": "A combination SWAP-then-CX gate."
+  },
+  {
+   "id": "stim-gate.S_DAG",
+   "kind": "gate",
+   "signature": "aliases=['SQRT_Z_DAG', 'S_DAG'] args=[0]",
+   "params": [
+    "is_unitary",
+    "is_single_qubit_gate"
+   ],
+   "doc": "Alternate name: `SQRT_Z_DAG` Adjoint of the principal square root of Z gate."
+  },
+  {
+   "id": "stim-gate.TICK",
+   "kind": "gate",
+   "signature": "aliases=['TICK'] args=[0]",
+   "params": [],
+   "doc": "Annotates the end of a layer of gates, or that time is advancing."
+  },
+  {
+   "id": "stim-gate.X",
+   "kind": "gate",
+   "signature": "aliases=['X'] args=[0]",
+   "params": [
+    "is_unitary",
+    "is_single_qubit_gate"
+   ],
+   "doc": "The Pauli X gate."
+  },
+  {
+   "id": "stim-gate.XCX",
+   "kind": "gate",
+   "signature": "aliases=['XCX'] args=[0]",
+   "params": [
+    "is_unitary",
+    "is_two_qubit_gate"
+   ],
+   "doc": "The X-controlled X gate."
+  },
+  {
+   "id": "stim-gate.XCY",
+   "kind": "gate",
+   "signature": "aliases=['XCY'] args=[0]",
+   "params": [
+    "is_unitary",
+    "is_two_qubit_gate"
+   ],
+   "doc": "The X-controlled Y gate."
+  },
+  {
+   "id": "stim-gate.XCZ",
+   "kind": "gate",
+   "signature": "aliases=['XCZ'] args=[0]",
+   "params": [
+    "is_unitary",
+    "takes_measurement_record_targets",
+    "is_two_qubit_gate"
+   ],
+   "doc": "The X-controlled Z gate."
+  },
+  {
+   "id": "stim-gate.X_ERROR",
+   "kind": "noise",
+   "signature": "aliases=['X_ERROR'] args=[1]",
+   "params": [
+    "is_noisy_gate",
+    "is_single_qubit_gate"
+   ],
+   "doc": "Applies a Pauli X with a given probability."
+  },
+  {
+   "id": "stim-gate.Y",
+   "kind": "gate",
+   "signature": "aliases=['Y'] args=[0]",
+   "params": [
+    "is_unitary",
+    "is_single_qubit_gate"
+   ],
+   "doc": "The Pauli Y gate."
+  },
+  {
+   "id": "stim-gate.YCX",
+   "kind": "gate",
+   "signature": "aliases=['YCX'] args=[0]",
+   "params": [
+    "is_unitary",
+    "is_two_qubit_gate"
+   ],
+   "doc": "The Y-controlled X gate."
+  },
+  {
+   "id": "stim-gate.YCY",
+   "kind": "gate",
+   "signature": "aliases=['YCY'] args=[0]",
+   "params": [
+    "is_unitary",
+    "is_two_qubit_gate"
+   ],
+   "doc": "The Y-controlled Y gate."
+  },
+  {
+   "id": "stim-gate.YCZ",
+   "kind": "gate",
+   "signature": "aliases=['YCZ'] args=[0]",
+   "params": [
+    "is_unitary",
+    "takes_measurement_record_targets",
+    "is_two_qubit_gate"
+   ],
+   "doc": "The Y-controlled Z gate."
+  },
+  {
+   "id": "stim-gate.Y_ERROR",
+   "kind": "noise",
+   "signature": "aliases=['Y_ERROR'] args=[1]",
+   "params": [
+    "is_noisy_gate",
+    "is_single_qubit_gate"
+   ],
+   "doc": "Applies a Pauli Y with a given probability."
+  },
+  {
+   "id": "stim-gate.Z",
+   "kind": "gate",
+   "signature": "aliases=['Z'] args=[0]",
+   "params": [
+    "is_unitary",
+    "is_single_qubit_gate"
+   ],
+   "doc": "The Pauli Z gate."
+  },
+  {
+   "id": "stim-gate.Z_ERROR",
+   "kind": "noise",
+   "signature": "aliases=['Z_ERROR'] args=[1]",
+   "params": [
+    "is_noisy_gate",
+    "is_single_qubit_gate"
+   ],
+   "doc": "Applies a Pauli Z with a given probability."
+  },
+  {
+   "id": "stim-generated.color_code:memory_xyz",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "Generated example circuit color_code:memory_xyz"
+  },
+  {
+   "id": "stim-generated.repetition_code:memory",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "Generated example circuit repetition_code:memory"
+  },
+  {
+   "id": "stim-generated.surface_code:rotated_memory_x",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "Generated example circuit surface_code:rotated_memory_x"
+  },
+  {
+   "id": "stim-generated.surface_code:rotated_memory_z",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "Generated example circuit surface_code:rotated_memory_z"
+  },
+  {
+   "id": "stim-generated.surface_code:unrotated_memory_x",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "Generated example circuit surface_code:unrotated_memory_x"
+  },
+  {
+   "id": "stim-generated.surface_code:unrotated_memory_z",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "Generated example circuit surface_code:unrotated_memory_z"
+  },
+  {
+   "id": "stim-syntax.coordinates",
+   "kind": "syntax",
+   "signature": "M 0\nDETECTOR(1,2) rec[-1]\nSHIFT_COORDS(0,1)",
+   "params": [],
+   "doc": "Circuit text such as: M 0 DETECTOR(1,2) rec[-1] SHIFT_COORDS(0,1)"
+  },
+  {
+   "id": "stim-syntax.inverted-pauli-product",
+   "kind": "syntax",
+   "signature": "MPP !X0*Z1",
+   "params": [],
+   "doc": "Circuit text such as: MPP !X0*Z1"
+  },
+  {
+   "id": "stim-syntax.inverted-result",
+   "kind": "syntax",
+   "signature": "M !0",
+   "params": [],
+   "doc": "Circuit text such as: M !0"
+  },
+  {
+   "id": "stim-syntax.noisy-result",
+   "kind": "syntax",
+   "signature": "M(0.1) 0",
+   "params": [],
+   "doc": "Circuit text such as: M(0.1) 0"
+  },
+  {
+   "id": "stim-syntax.pauli-observable",
+   "kind": "syntax",
+   "signature": "OBSERVABLE_INCLUDE(0) X0",
+   "params": [],
+   "doc": "Circuit text such as: OBSERVABLE_INCLUDE(0) X0"
+  },
+  {
+   "id": "stim-syntax.pauli-product",
+   "kind": "syntax",
+   "signature": "MPP X0*Z1",
+   "params": [],
+   "doc": "Circuit text such as: MPP X0*Z1"
+  },
+  {
+   "id": "stim-syntax.record-target",
+   "kind": "syntax",
+   "signature": "M 0\nCX rec[-1] 1",
+   "params": [],
+   "doc": "Circuit text such as: M 0 CX rec[-1] 1"
+  },
+  {
+   "id": "stim-syntax.repeat-block",
+   "kind": "syntax",
+   "signature": "REPEAT 2 {\n H 0\n}",
+   "params": [],
+   "doc": "Circuit text such as: REPEAT 2 { H 0 }"
+  },
+  {
+   "id": "stim-syntax.separator-in-correlated-error",
+   "kind": "syntax",
+   "signature": "E(0.1) X0 Y1",
+   "params": [],
+   "doc": "Circuit text such as: E(0.1) X0 Y1"
+  },
+  {
+   "id": "stim-syntax.sweep-target",
+   "kind": "syntax",
+   "signature": "CX sweep[0] 0",
+   "params": [],
+   "doc": "Circuit text such as: CX sweep[0] 0"
+  },
+  {
+   "id": "stim-syntax.tag",
+   "kind": "syntax",
+   "signature": "H[mytag] 0",
+   "params": [],
+   "doc": "Circuit text such as: H[mytag] 0"
+  },
+  {
+   "id": "stim.Circuit",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "A mutable stabilizer circuit."
+  },
+  {
+   "id": "stim.Circuit.__add__",
+   "kind": "operator",
+   "signature": "(second) -> stim.Circuit",
+   "params": [
+    "second"
+   ],
+   "doc": "Creates a circuit by appending two circuits."
+  },
+  {
+   "id": "stim.Circuit.__eq__",
+   "kind": "operator",
+   "signature": "(arg0) -> bool",
+   "params": [
+    "arg0"
+   ],
+   "doc": "Determines if two circuits have identical contents."
+  },
+  {
+   "id": "stim.Circuit.__getitem__",
+   "kind": "operator",
+   "signature": "(index_or_slice) -> Union[stim.CircuitInstruction, stim.CircuitRepeatBlock] | (index_or_slice) -> stim.Circuit | (index_or_slice) -> object",
+   "params": [
+    "index_or_slice"
+   ],
+   "doc": "Returns copies of instructions from the circuit."
+  },
+  {
+   "id": "stim.Circuit.__iadd__",
+   "kind": "operator",
+   "signature": "(second) -> stim.Circuit",
+   "params": [
+    "second"
+   ],
+   "doc": "Appends a circuit into the receiving circuit (mutating it)."
+  },
+  {
+   "id": "stim.Circuit.__imul__",
+   "kind": "operator",
+   "signature": "(repetitions) -> stim.Circuit",
+   "params": [
+    "repetitions"
+   ],
+   "doc": "Mutates the circuit by putting its contents into a REPEAT block."
+  },
+  {
+   "id": "stim.Circuit.__init__",
+   "kind": "operator",
+   "signature": "(stim_program_text='') -> None",
+   "params": [
+    "stim_program_text=''"
+   ],
+   "doc": "Creates a stim.Circuit."
+  },
+  {
+   "id": "stim.Circuit.__len__",
+   "kind": "operator",
+   "signature": "() -> int",
+   "params": [],
+   "doc": "Returns the number of top-level instructions and blocks in the circuit."
+  },
+  {
+   "id": "stim.Circuit.__mul__",
+   "kind": "operator",
+   "signature": "(repetitions) -> stim.Circuit",
+   "params": [
+    "repetitions"
+   ],
+   "doc": "Repeats the circuit using a REPEAT block."
+  },
+  {
+   "id": "stim.Circuit.__repr__",
+   "kind": "operator",
+   "signature": "() -> str",
+   "params": [],
+   "doc": "Returns text that is a valid python expression evaluating to an equivalent `stim.Circuit`."
+  },
+  {
+   "id": "stim.Circuit.__rmul__",
+   "kind": "operator",
+   "signature": "(repetitions) -> stim.Circuit",
+   "params": [
+    "repetitions"
+   ],
+   "doc": "Repeats the circuit using a REPEAT block."
+  },
+  {
+   "id": "stim.Circuit.__str__",
+   "kind": "operator",
+   "signature": "() -> str",
+   "params": [],
+   "doc": "Returns stim instructions (that can be saved to a file and parsed by stim) for the current circuit."
+  },
+  {
+   "id": "stim.Circuit.append",
+   "kind": "method",
+   "signature": "(name, targets, arg=None, tag='') -> None | (name) -> None | (name, targets=(), arg=None, tag='') -> None",
+   "params": [
+    "name",
+    "targets",
+    "arg=None",
+    "tag=''",
+    "targets=()"
+   ],
+   "doc": "Appends an operation into the circuit."
+  },
+  {
+   "id": "stim.Circuit.append_from_stim_program_text",
+   "kind": "method",
+   "signature": "(stim_program_text) -> None",
+   "params": [
+    "stim_program_text"
+   ],
+   "doc": "Appends operations described by a STIM format program into the circuit."
+  },
+  {
+   "id": "stim.Circuit.append_operation",
+   "kind": "method",
+   "signature": "(name, targets=(), arg=None, tag='') -> None",
+   "params": [
+    "name",
+    "targets=()",
+    "arg=None",
+    "tag=''"
+   ],
+   "doc": "[DEPRECATED] use stim.Circuit.append instead"
+  },
+  {
+   "id": "stim.Circuit.approx_equals",
+   "kind": "method",
+   "signature": "(other, atol) -> bool",
+   "params": [
+    "other",
+    "atol"
+   ],
+   "doc": "Checks if a circuit is approximately equal to another circuit."
+  },
+  {
+   "id": "stim.Circuit.clear",
+   "kind": "method",
+   "signature": "() -> None",
+   "params": [],
+   "doc": "Clears the contents of the circuit."
+  },
+  {
+   "id": "stim.Circuit.compile_detector_sampler",
+   "kind": "method",
+   "signature": "(seed=None) -> stim.CompiledDetectorSampler",
+   "params": [
+    "seed=None"
+   ],
+   "doc": "Returns an object that can batch sample detection events from the circuit."
+  },
+  {
+   "id": "stim.Circuit.compile_m2d_converter",
+   "kind": "method",
+   "signature": "(skip_reference_sample=False) -> stim.CompiledMeasurementsToDetectionEventsConverter",
+   "params": [
+    "skip_reference_sample=False"
+   ],
+   "doc": "Creates a measurement-to-detection-event converter for the given circuit."
+  },
+  {
+   "id": "stim.Circuit.compile_sampler",
+   "kind": "method",
+   "signature": "(skip_reference_sample=False, seed=None, reference_sample=None) -> stim.CompiledMeasurementSampler",
+   "params": [
+    "skip_reference_sample=False",
+    "seed=None",
+    "reference_sample=None"
+   ],
+   "doc": "Returns an object that can quickly batch sample measurements from the circuit."
+  },
+  {
+   "id": "stim.Circuit.copy",
+   "kind": "method",
+   "signature": "() -> stim.Circuit",
+   "params": [],
+   "doc": "Returns a copy of the circuit."
+  },
+  {
+   "id": "stim.Circuit.count_determined_measurements",
+   "kind": "method",
+   "signature": "(unknown_input=False) -> int",
+   "params": [
+    "unknown_input=False"
+   ],
+   "doc": "Counts the number of predictable measurements in the circuit."
+  },
+  {
+   "id": "stim.Circuit.decomposed",
+   "kind": "method",
+   "signature": "() -> stim.Circuit",
+   "params": [],
+   "doc": "Recreates the circuit using (mostly) the {H,S,CX,M,R} gate set."
+  },
+  {
+   "id": "stim.Circuit.detecting_regions",
+   "kind": "method",
+   "signature": "(targets=None, ticks=None) -> Dict[stim.DemTarget, Dict[int, stim.PauliString]]",
+   "params": [
+    "targets=None",
+    "ticks=None"
+   ],
+   "doc": "Records where detectors and observables are sensitive to errors over time."
+  },
+  {
+   "id": "stim.Circuit.detector_error_model",
+   "kind": "method",
+   "signature": "(decompose_errors=False, flatten_loops=False, allow_gauge_detectors=False, approximate_disjoint_errors=False, ignore_decomposition_failures=False, block_decomposition_from_introducing_remnant_edges=False) -> stim.DetectorErrorModel",
+   "params": [
+    "decompose_errors=False",
+    "flatten_loops=False",
+    "allow_gauge_detectors=False",
+    "approximate_disjoint_errors=False",
+    "ignore_decomposition_failures=False",
+    "block_decomposition_from_introducing_remnant_edges=False"
+   ],
+   "doc": "Returns a stim.DetectorErrorModel describing the error processes in the circuit."
+  },
+  {
+   "id": "stim.Circuit.diagram",
+   "kind": "method",
+   "signature": "(type='timeline-text', tick=None, filter_coords=((),), rows=None) -> 'stim._DiagramHelper'",
+   "params": [
+    "type='timeline-text'",
+    "tick=None",
+    "filter_coords=((),)",
+    "rows=None"
+   ],
+   "doc": "Returns a diagram of the circuit, from a variety of options."
+  },
+  {
+   "id": "stim.Circuit.explain_detector_error_model_errors",
+   "kind": "method",
+   "signature": "(dem_filter=None, reduce_to_one_representative_error=False) -> List[stim.ExplainedError]",
+   "params": [
+    "dem_filter=None",
+    "reduce_to_one_representative_error=False"
+   ],
+   "doc": "Explains how detector error model errors are produced by circuit errors."
+  },
+  {
+   "id": "stim.Circuit.flattened",
+   "kind": "method",
+   "signature": "() -> stim.Circuit",
+   "params": [],
+   "doc": "Creates an equivalent circuit without REPEAT or SHIFT_COORDS."
+  },
+  {
+   "id": "stim.Circuit.flattened_operations",
+   "kind": "method",
+   "signature": "() -> list",
+   "params": [],
+   "doc": "[DEPRECATED]"
+  },
+  {
+   "id": "stim.Circuit.flow_generators",
+   "kind": "method",
+   "signature": "() -> List[stim.Flow]",
+   "params": [],
+   "doc": "Returns a list of flows that generate all of the circuit's flows."
+  },
+  {
+   "id": "stim.Circuit.from_file",
+   "kind": "method",
+   "signature": "(file) -> stim.Circuit",
+   "params": [
+    "file"
+   ],
+   "doc": "Reads a stim circuit from a file."
+  },
+  {
+   "id": "stim.Circuit.generated",
+   "kind": "method",
+   "signature": "(code_task, distance, rounds, after_clifford_depolarization=0.0, before_round_data_depolarization=0.0, before_measure_flip_probability=0.0, after_reset_flip_probability=0.0) -> stim.Circuit",
+   "params": [
+    "code_task",
+    "distance",
+    "rounds",
+    "after_clifford_depolarization=0.0",
+    "before_round_data_depolarization=0.0",
+    "before_measure_flip_probability=0.0",
+    "after_reset_flip_probability=0.0"
+   ],
+   "doc": "Generates common circuits."
+  },
+  {
+   "id": "stim.Circuit.get_detector_coordinates",
+   "kind": "method",
+   "signature": "(only=None) -> Dict[int, List[float]]",
+   "params": [
+    "only=None"
+   ],
+   "doc": "Returns the coordinate metadata of detectors in the circuit."
+  },
+  {
+   "id": "stim.Circuit.get_final_qubit_coordinates",
+   "kind": "method",
+   "signature": "() -> Dict[int, List[float]]",
+   "params": [],
+   "doc": "Returns the coordinate metadata of qubits in the circuit."
+  },
+  {
+   "id": "stim.Circuit.has_all_flows",
+   "kind": "method",
+   "signature": "(flows, unsigned=False) -> bool",
+   "params": [
+    "flows",
+    "unsigned=False"
+   ],
+   "doc": "Determines if the circuit has all the given stabilizer flow or not."
+  },
+  {
+   "id": "stim.Circuit.has_flow",
+   "kind": "method",
+   "signature": "(flow, unsigned=False) -> bool",
+   "params": [
+    "flow",
+    "unsigned=False"
+   ],
+   "doc": "Determines if the circuit has the given stabilizer flow or not."
+  },
+  {
+   "id": "stim.Circuit.insert",
+   "kind": "method",
+   "signature": "(index, operation) -> None",
+   "params": [
+    "index",
+    "operation"
+   ],
+   "doc": "Inserts an operation at the given index, pushing existing operations forward."
+  },
+  {
+   "id": "stim.Circuit.inverse",
+   "kind": "method",
+   "signature": "() -> stim.Circuit",
+   "params": [],
+   "doc": "Returns a circuit that applies the same operations but inverted and in reverse."
+  },
+  {
+   "id": "stim.Circuit.likeliest_error_sat_problem",
+   "kind": "method",
+   "signature": "(quantization=100, format='WDIMACS') -> str",
+   "params": [
+    "quantization=100",
+    "format='WDIMACS'"
+   ],
+   "doc": "Makes a maxSAT problem for the circuit's likeliest undetectable logical error."
+  },
+  {
+   "id": "stim.Circuit.missing_detectors",
+   "kind": "method",
+   "signature": "(unknown_input=False) -> int",
+   "params": [
+    "unknown_input=False"
+   ],
+   "doc": "Finds deterministic measurements independent of declared detectors/observables."
+  },
+  {
+   "id": "stim.Circuit.num_detectors",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Counts the number of bits produced when sampling the circuit's detectors."
+  },
+  {
+   "id": "stim.Circuit.num_measurements",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Counts the number of bits produced when sampling the circuit's measurements."
+  },
+  {
+   "id": "stim.Circuit.num_observables",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Counts the number of logical observables defined by the circuit."
+  },
+  {
+   "id": "stim.Circuit.num_qubits",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Counts the number of qubits used when simulating the circuit."
+  },
+  {
+   "id": "stim.Circuit.num_sweep_bits",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Returns the number of sweep bits needed to completely configure the circuit."
+  },
+  {
+   "id": "stim.Circuit.num_ticks",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Counts the number of TICK instructions executed when running the circuit."
+  },
+  {
+   "id": "stim.Circuit.pop",
+   "kind": "method",
+   "signature": "(index=-1) -> Union[stim.CircuitInstruction, stim.CircuitRepeatBlock]",
+   "params": [
+    "index=-1"
+   ],
+   "doc": "Pops an operation from the end of the circuit, or at the given index."
+  },
+  {
+   "id": "stim.Circuit.reference_detector_and_observable_signs",
+   "kind": "method",
+   "signature": "(bit_packed=False) -> Tuple[np.ndarray, np.ndarray]",
+   "params": [
+    "bit_packed=False"
+   ],
+   "doc": "Determines noiseless parities of the measurement sets of detectors/observables."
+  },
+  {
+   "id": "stim.Circuit.reference_sample",
+   "kind": "method",
+   "signature": "(bit_packed=False) -> np.ndarray",
+   "params": [
+    "bit_packed=False"
+   ],
+   "doc": "Samples the given circuit in a deterministic fashion."
+  },
+  {
+   "id": "stim.Circuit.search_for_undetectable_logical_errors",
+   "kind": "method",
+   "signature": "(dont_explore_detection_event_sets_with_size_above, dont_explore_edges_with_degree_above, dont_explore_edges_increasing_symptom_degree, canonicalize_circuit_errors=False) -> List[stim.ExplainedError]",
+   "params": [
+    "dont_explore_detection_event_sets_with_size_above",
+    "dont_explore_edges_with_degree_above",
+    "dont_explore_edges_increasing_symptom_degree",
+    "canonicalize_circuit_errors=False"
+   ],
+   "doc": "Searches for small sets of errors that form an undetectable logical error."
+  },
+  {
+   "id": "stim.Circuit.shortest_error_sat_problem",
+   "kind": "method",
+   "signature": "(format='WDIMACS') -> str",
+   "params": [
+    "format='WDIMACS'"
+   ],
+   "doc": "Makes a maxSAT problem of the circuit's distance, that other tools can solve."
+  },
+  {
+   "id": "stim.Circuit.shortest_graphlike_error",
+   "kind": "method",
+   "signature": "(ignore_ungraphlike_errors=True, canonicalize_circuit_errors=False) -> List[stim.ExplainedError]",
+   "params": [
+    "ignore_ungraphlike_errors=True",
+    "canonicalize_circuit_errors=False"
+   ],
+   "doc": "Finds a minimum set of graphlike errors to produce an undetected logical error."
+  },
+  {
+   "id": "stim.Circuit.solve_flow_measurements",
+   "kind": "method",
+   "signature": "(flows) -> List[Optional[List[int]]]",
+   "params": [
+    "flows"
+   ],
+   "doc": "Finds measurements to explain the starts/ends of the given flows, ignoring sign."
+  },
+  {
+   "id": "stim.Circuit.time_reversed_for_flows",
+   "kind": "method",
+   "signature": "(flows, dont_turn_measurements_into_resets=False) -> Tuple[stim.Circuit, List[stim.Flow]]",
+   "params": [
+    "flows",
+    "dont_turn_measurements_into_resets=False"
+   ],
+   "doc": "Time-reverses the circuit while preserving error correction structure."
+  },
+  {
+   "id": "stim.Circuit.to_crumble_url",
+   "kind": "method",
+   "signature": "(skip_detectors=False, mark=None) -> str",
+   "params": [
+    "skip_detectors=False",
+    "mark=None"
+   ],
+   "doc": "Returns a URL that opens up crumble and loads this circuit into it."
+  },
+  {
+   "id": "stim.Circuit.to_file",
+   "kind": "method",
+   "signature": "(file) -> None",
+   "params": [
+    "file"
+   ],
+   "doc": "Writes the stim circuit to a file."
+  },
+  {
+   "id": "stim.Circuit.to_qasm",
+   "kind": "method",
+   "signature": "(open_qasm_version, skip_dets_and_obs=False) -> str",
+   "params": [
+    "open_qasm_version",
+    "skip_dets_and_obs=False"
+   ],
+   "doc": "Creates an equivalent OpenQASM implementation of the circuit."
+  },
+  {
+   "id": "stim.Circuit.to_quirk_url",
+   "kind": "method",
+   "signature": "() -> str",
+   "params": [],
+   "doc": "Returns a URL that opens up quirk and loads this circuit into it."
+  },
+  {
+   "id": "stim.Circuit.to_tableau",
+   "kind": "method",
+   "signature": "(ignore_noise=False, ignore_measurement=False, ignore_reset=False) -> stim.Tableau",
+   "params": [
+    "ignore_noise=False",
+    "ignore_measurement=False",
+    "ignore_reset=False"
+   ],
+   "doc": "Converts the circuit into an equivalent stabilizer tableau."
+  },
+  {
+   "id": "stim.Circuit.with_inlined_feedback",
+   "kind": "method",
+   "signature": "() -> stim.Circuit",
+   "params": [],
+   "doc": "Returns a circuit without feedback with rewritten detectors/observables."
+  },
+  {
+   "id": "stim.Circuit.without_noise",
+   "kind": "method",
+   "signature": "() -> stim.Circuit",
+   "params": [],
+   "doc": "Returns a copy of the circuit with all noise processes removed."
+  },
+  {
+   "id": "stim.Circuit.without_tags",
+   "kind": "method",
+   "signature": "() -> stim.Circuit",
+   "params": [],
+   "doc": "Returns a copy of the circuit with all tags removed."
+  },
+  {
+   "id": "stim.CircuitErrorLocation",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "Describes the location of an error mechanism from a stim circuit."
+  },
+  {
+   "id": "stim.CircuitErrorLocation.__init__",
+   "kind": "operator",
+   "signature": "(tick_offset, flipped_pauli_product, flipped_measurement, instruction_targets, stack_frames, noise_tag='') -> None",
+   "params": [
+    "tick_offset",
+    "flipped_pauli_product",
+    "flipped_measurement",
+    "instruction_targets",
+    "stack_frames",
+    "noise_tag=''"
+   ],
+   "doc": "Creates a stim.CircuitErrorLocation."
+  },
+  {
+   "id": "stim.CircuitErrorLocation.flipped_measurement",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "The measurement that was flipped by the error mechanism."
+  },
+  {
+   "id": "stim.CircuitErrorLocation.flipped_pauli_product",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "The Pauli errors that the error mechanism applied to qubits."
+  },
+  {
+   "id": "stim.CircuitErrorLocation.instruction_targets",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Within the error instruction, which may have hundreds of targets, which specific targets were being executed to produce the error."
+  },
+  {
+   "id": "stim.CircuitErrorLocation.noise_tag",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "The tag on the noise instruction that caused the error."
+  },
+  {
+   "id": "stim.CircuitErrorLocation.stack_frames",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Describes where in the circuit's execution the error happened."
+  },
+  {
+   "id": "stim.CircuitErrorLocation.tick_offset",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "The number of TICKs that executed before the error happened."
+  },
+  {
+   "id": "stim.CircuitErrorLocationStackFrame",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "Describes the location of an instruction being executed within a circuit or loop, distinguishing between separate loop iterations."
+  },
+  {
+   "id": "stim.CircuitErrorLocationStackFrame.__init__",
+   "kind": "operator",
+   "signature": "(instruction_offset, iteration_index, instruction_repetitions_arg) -> None",
+   "params": [
+    "instruction_offset",
+    "iteration_index",
+    "instruction_repetitions_arg"
+   ],
+   "doc": "Creates a stim.CircuitErrorLocationStackFrame."
+  },
+  {
+   "id": "stim.CircuitErrorLocationStackFrame.instruction_offset",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "The index of the instruction within the circuit, or within the instruction's parent REPEAT block."
+  },
+  {
+   "id": "stim.CircuitErrorLocationStackFrame.instruction_repetitions_arg",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "If the instruction being referred to is a REPEAT block, this is the repetition count of that REPEAT block."
+  },
+  {
+   "id": "stim.CircuitErrorLocationStackFrame.iteration_index",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Disambiguates which iteration of the loop containing this instruction is being referred to."
+  },
+  {
+   "id": "stim.CircuitInstruction",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "An instruction, like `H 0 1` or `CNOT rec[-1] 5`, from a circuit."
+  },
+  {
+   "id": "stim.CircuitInstruction.__eq__",
+   "kind": "operator",
+   "signature": "(arg0) -> bool",
+   "params": [
+    "arg0"
+   ],
+   "doc": "Determines if two `stim.CircuitInstruction`s are identical."
+  },
+  {
+   "id": "stim.CircuitInstruction.__init__",
+   "kind": "operator",
+   "signature": "(name, targets=None, gate_args=None, tag='') -> None",
+   "params": [
+    "name",
+    "targets=None",
+    "gate_args=None",
+    "tag=''"
+   ],
+   "doc": "Creates or parses a `stim.CircuitInstruction`."
+  },
+  {
+   "id": "stim.CircuitInstruction.__repr__",
+   "kind": "operator",
+   "signature": "() -> str",
+   "params": [],
+   "doc": "Returns text that is a valid python expression evaluating to an equivalent `stim.CircuitInstruction`."
+  },
+  {
+   "id": "stim.CircuitInstruction.__str__",
+   "kind": "operator",
+   "signature": "() -> str",
+   "params": [],
+   "doc": "Returns a text description of the instruction as a stim circuit file line."
+  },
+  {
+   "id": "stim.CircuitInstruction.gate_args_copy",
+   "kind": "method",
+   "signature": "() -> List[float]",
+   "params": [],
+   "doc": "Returns the gate's arguments (numbers parameterizing the instruction)."
+  },
+  {
+   "id": "stim.CircuitInstruction.name",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "The name of the instruction (e.g."
+  },
+  {
+   "id": "stim.CircuitInstruction.num_measurements",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Returns the number of bits produced when running this instruction."
+  },
+  {
+   "id": "stim.CircuitInstruction.tag",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "The custom tag attached to the instruction."
+  },
+  {
+   "id": "stim.CircuitInstruction.target_groups",
+   "kind": "method",
+   "signature": "() -> List[List[stim.GateTarget]]",
+   "params": [],
+   "doc": "Splits the instruction's targets into groups depending on the type of gate."
+  },
+  {
+   "id": "stim.CircuitInstruction.targets_copy",
+   "kind": "method",
+   "signature": "() -> List[stim.GateTarget]",
+   "params": [],
+   "doc": "Returns a copy of the targets of the instruction."
+  },
+  {
+   "id": "stim.CircuitRepeatBlock",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "A REPEAT block from a circuit."
+  },
+  {
+   "id": "stim.CircuitRepeatBlock.__eq__",
+   "kind": "operator",
+   "signature": "(arg0) -> bool",
+   "params": [
+    "arg0"
+   ],
+   "doc": "Determines if two `stim.CircuitRepeatBlock`s are identical."
+  },
+  {
+   "id": "stim.CircuitRepeatBlock.__init__",
+   "kind": "operator",
+   "signature": "(repeat_count, body, tag='') -> None",
+   "params": [
+    "repeat_count",
+    "body",
+    "tag=''"
+   ],
+   "doc": "Initializes a `stim.CircuitRepeatBlock`."
+  },
+  {
+   "id": "stim.CircuitRepeatBlock.__repr__",
+   "kind": "operator",
+   "signature": "() -> str",
+   "params": [],
+   "doc": "Returns valid python code evaluating to an equivalent `stim.CircuitRepeatBlock`."
+  },
+  {
+   "id": "stim.CircuitRepeatBlock.body_copy",
+   "kind": "method",
+   "signature": "() -> stim.Circuit",
+   "params": [],
+   "doc": "Returns a copy of the body of the repeat block."
+  },
+  {
+   "id": "stim.CircuitRepeatBlock.name",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Returns the name \"REPEAT\"."
+  },
+  {
+   "id": "stim.CircuitRepeatBlock.num_measurements",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Returns the number of bits produced when running this loop."
+  },
+  {
+   "id": "stim.CircuitRepeatBlock.repeat_count",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "The repetition count of the repeat block."
+  },
+  {
+   "id": "stim.CircuitRepeatBlock.tag",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "The custom tag attached to the REPEAT instruction."
+  },
+  {
+   "id": "stim.CircuitTargetsInsideInstruction",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "Describes a range of targets within a circuit instruction."
+  },
+  {
+   "id": "stim.CircuitTargetsInsideInstruction.__init__",
+   "kind": "operator",
+   "signature": "(gate, tag='', args, target_range_start, target_range_end, targets_in_range) -> None",
+   "params": [
+    "gate",
+    "tag=''",
+    "args",
+    "target_range_start",
+    "target_range_end",
+    "targets_in_range"
+   ],
+   "doc": "Creates a stim.CircuitTargetsInsideInstruction."
+  },
+  {
+   "id": "stim.CircuitTargetsInsideInstruction.args",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Returns parens arguments of the gate / instruction that was being executed."
+  },
+  {
+   "id": "stim.CircuitTargetsInsideInstruction.gate",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Returns the name of the gate / instruction that was being executed."
+  },
+  {
+   "id": "stim.CircuitTargetsInsideInstruction.tag",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Returns the tag of the gate / instruction that was being executed."
+  },
+  {
+   "id": "stim.CircuitTargetsInsideInstruction.target_range_end",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Returns the exclusive end of the range of targets that were executing within the gate / instruction."
+  },
+  {
+   "id": "stim.CircuitTargetsInsideInstruction.target_range_start",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Returns the inclusive start of the range of targets that were executing within the gate / instruction."
+  },
+  {
+   "id": "stim.CircuitTargetsInsideInstruction.targets_in_range",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Returns the subset of targets of the gate/instruction that were being executed."
+  },
+  {
+   "id": "stim.CliffordString",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "A tensor product of single qubit Clifford gates (e.g. \"H \\u2297 X \\u2297 S\")."
+  },
+  {
+   "id": "stim.CliffordString.__add__",
+   "kind": "operator",
+   "signature": "(rhs) -> stim.CliffordString",
+   "params": [
+    "rhs"
+   ],
+   "doc": "Concatenates two CliffordStrings."
+  },
+  {
+   "id": "stim.CliffordString.__eq__",
+   "kind": "operator",
+   "signature": "(arg0) -> bool",
+   "params": [
+    "arg0"
+   ],
+   "doc": "Determines if two Clifford strings have identical contents."
+  },
+  {
+   "id": "stim.CliffordString.__getitem__",
+   "kind": "operator",
+   "signature": "(index_or_slice) -> stim.GateData | (index_or_slice) -> stim.CliffordString | (index_or_slice) -> Union[stim.GateData, stim.CliffordString]",
+   "params": [
+    "index_or_slice"
+   ],
+   "doc": "Returns a Clifford or substring from the CliffordString."
+  },
+  {
+   "id": "stim.CliffordString.__iadd__",
+   "kind": "operator",
+   "signature": "(rhs) -> stim.CliffordString",
+   "params": [
+    "rhs"
+   ],
+   "doc": "Mutates the CliffordString by concatenating onto it."
+  },
+  {
+   "id": "stim.CliffordString.__imul__",
+   "kind": "operator",
+   "signature": "(rhs) -> stim.CliffordString",
+   "params": [
+    "rhs"
+   ],
+   "doc": "Inplace CliffordString multiplication."
+  },
+  {
+   "id": "stim.CliffordString.__init__",
+   "kind": "operator",
+   "signature": "(arg) -> None",
+   "params": [
+    "arg"
+   ],
+   "doc": "Initializes a stim.CliffordString from the given argument."
+  },
+  {
+   "id": "stim.CliffordString.__ipow__",
+   "kind": "operator",
+   "signature": "(num_qubits) -> object",
+   "params": [
+    "num_qubits"
+   ],
+   "doc": "Mutates the CliffordString into itself raised to a power."
+  },
+  {
+   "id": "stim.CliffordString.__len__",
+   "kind": "operator",
+   "signature": "() -> int",
+   "params": [],
+   "doc": "Returns the number of Clifford operations in the string."
+  },
+  {
+   "id": "stim.CliffordString.__mul__",
+   "kind": "operator",
+   "signature": "(rhs) -> stim.CliffordString",
+   "params": [
+    "rhs"
+   ],
+   "doc": "CliffordString multiplication."
+  },
+  {
+   "id": "stim.CliffordString.__pow__",
+   "kind": "operator",
+   "signature": "(power) -> stim.CliffordString",
+   "params": [
+    "power"
+   ],
+   "doc": "Returns the CliffordString raised to a power."
+  },
+  {
+   "id": "stim.CliffordString.__repr__",
+   "kind": "operator",
+   "signature": "() -> str",
+   "params": [],
+   "doc": "Returns text that is a valid python expression evaluating to an equivalent `stim.CliffordString`."
+  },
+  {
+   "id": "stim.CliffordString.__rmul__",
+   "kind": "operator",
+   "signature": "(lhs) -> stim.CliffordString",
+   "params": [
+    "lhs"
+   ],
+   "doc": "CliffordString left-multiplication."
+  },
+  {
+   "id": "stim.CliffordString.__setitem__",
+   "kind": "operator",
+   "signature": "(index_or_slice, new_value) -> None",
+   "params": [
+    "index_or_slice",
+    "new_value"
+   ],
+   "doc": "Overwrites an indexed Clifford, or slice of Cliffords, with the given value."
+  },
+  {
+   "id": "stim.CliffordString.__str__",
+   "kind": "operator",
+   "signature": "() -> str",
+   "params": [],
+   "doc": "Returns a string representation of the CliffordString's operations."
+  },
+  {
+   "id": "stim.CliffordString.all_cliffords_string",
+   "kind": "method",
+   "signature": "() -> stim.CliffordString",
+   "params": [],
+   "doc": "Returns a stim.CliffordString containing each single qubit Clifford once."
+  },
+  {
+   "id": "stim.CliffordString.copy",
+   "kind": "method",
+   "signature": "() -> stim.CliffordString",
+   "params": [],
+   "doc": "Returns a copy of the CliffordString."
+  },
+  {
+   "id": "stim.CliffordString.random",
+   "kind": "method",
+   "signature": "(num_qubits) -> stim.CliffordString",
+   "params": [
+    "num_qubits"
+   ],
+   "doc": "Samples a uniformly random CliffordString."
+  },
+  {
+   "id": "stim.CliffordString.x_outputs",
+   "kind": "method",
+   "signature": "(bit_packed_signs=False) -> Tuple[stim.PauliString, np.ndarray]",
+   "params": [
+    "bit_packed_signs=False"
+   ],
+   "doc": "Returns what each Clifford in the CliffordString conjugates an X input into."
+  },
+  {
+   "id": "stim.CliffordString.y_outputs",
+   "kind": "method",
+   "signature": "(bit_packed_signs=False) -> Tuple[stim.PauliString, np.ndarray]",
+   "params": [
+    "bit_packed_signs=False"
+   ],
+   "doc": "Returns what each Clifford in the CliffordString conjugates a Y input into."
+  },
+  {
+   "id": "stim.CliffordString.z_outputs",
+   "kind": "method",
+   "signature": "(bit_packed_signs=False) -> Tuple[stim.PauliString, np.ndarray]",
+   "params": [
+    "bit_packed_signs=False"
+   ],
+   "doc": "Returns what each Clifford in the CliffordString conjugates a Z input into."
+  },
+  {
+   "id": "stim.CompiledDemSampler",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "A helper class for efficiently sampler from a detector error model."
+  },
+  {
+   "id": "stim.CompiledDemSampler.sample",
+   "kind": "method",
+   "signature": "(shots, bit_packed=False, return_errors=False, recorded_errors_to_replay=None) -> Tuple[np.ndarray, np.ndarray, Optional[np.ndarray]]",
+   "params": [
+    "shots",
+    "bit_packed=False",
+    "return_errors=False",
+    "recorded_errors_to_replay=None"
+   ],
+   "doc": "Samples the detector error model's error mechanisms to produce sample data."
+  },
+  {
+   "id": "stim.CompiledDemSampler.sample_write",
+   "kind": "method",
+   "signature": "(shots, det_out_file, det_out_format='01', obs_out_file, obs_out_format='01', err_out_file=None, err_out_format='01', replay_err_in_file=None, replay_err_in_format='01') -> None",
+   "params": [
+    "shots",
+    "det_out_file",
+    "det_out_format='01'",
+    "obs_out_file",
+    "obs_out_format='01'",
+    "err_out_file=None",
+    "err_out_format='01'",
+    "replay_err_in_file=None",
+    "replay_err_in_format='01'"
+   ],
+   "doc": "Samples the detector error model and writes the results to disk."
+  },
+  {
+   "id": "stim.CompiledDetectorSampler",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "An analyzed stabilizer circuit whose detection events can be sampled quickly."
+  },
+  {
+   "id": "stim.CompiledDetectorSampler.__init__",
+   "kind": "operator",
+   "signature": "(circuit, seed=None) -> None",
+   "params": [
+    "circuit",
+    "seed=None"
+   ],
+   "doc": "Creates an object that can sample the detection events from a circuit."
+  },
+  {
+   "id": "stim.CompiledDetectorSampler.__repr__",
+   "kind": "operator",
+   "signature": "() -> str",
+   "params": [],
+   "doc": "Returns valid python code evaluating to an equivalent `stim.CompiledDetectorSampler`."
+  },
+  {
+   "id": "stim.CompiledDetectorSampler.sample",
+   "kind": "method",
+   "signature": "(shots, prepend_observables=False, append_observables=False, separate_observables=False, bit_packed=False, dets_out=None, obs_out=None) -> Union[np.ndarray, Tuple[np.ndarray, np.ndarray]]",
+   "params": [
+    "shots",
+    "prepend_observables=False",
+    "append_observables=False",
+    "separate_observables=False",
+    "bit_packed=False",
+    "dets_out=None",
+    "obs_out=None"
+   ],
+   "doc": "Returns a numpy array containing a batch of detector samples from the circuit."
+  },
+  {
+   "id": "stim.CompiledDetectorSampler.sample_bit_packed",
+   "kind": "method",
+   "signature": "(shots, prepend_observables=False, append_observables=False) -> object",
+   "params": [
+    "shots",
+    "prepend_observables=False",
+    "append_observables=False"
+   ],
+   "doc": "[DEPRECATED] Use sampler.sample(..., bit_packed=True) instead."
+  },
+  {
+   "id": "stim.CompiledDetectorSampler.sample_write",
+   "kind": "method",
+   "signature": "(shots, filepath, format='01', obs_out_filepath=None, obs_out_format='01', prepend_observables=False, append_observables=False) -> None",
+   "params": [
+    "shots",
+    "filepath",
+    "format='01'",
+    "obs_out_filepath=None",
+    "obs_out_format='01'",
+    "prepend_observables=False",
+    "append_observables=False"
+   ],
+   "doc": "Samples detection events from the circuit and writes them to a file."
+  },
+  {
+   "id": "stim.CompiledMeasurementSampler",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "An analyzed stabilizer circuit whose measurements can be sampled quickly."
+  },
+  {
+   "id": "stim.CompiledMeasurementSampler.__init__",
+   "kind": "operator",
+   "signature": "(circuit, skip_reference_sample=False, seed=None, reference_sample=None) -> None",
+   "params": [
+    "circuit",
+    "skip_reference_sample=False",
+    "seed=None",
+    "reference_sample=None"
+   ],
+   "doc": "Creates a measurement sampler for the given circuit."
+  },
+  {
+   "id": "stim.CompiledMeasurementSampler.__repr__",
+   "kind": "operator",
+   "signature": "() -> str",
+   "params": [],
+   "doc": "Returns text that is a valid python expression evaluating to an equivalent `stim.CompiledMeasurementSampler`."
+  },
+  {
+   "id": "stim.CompiledMeasurementSampler.sample",
+   "kind": "method",
+   "signature": "(shots, bit_packed=False) -> np.ndarray",
+   "params": [
+    "shots",
+    "bit_packed=False"
+   ],
+   "doc": "Samples a batch of measurement samples from the circuit."
+  },
+  {
+   "id": "stim.CompiledMeasurementSampler.sample_bit_packed",
+   "kind": "method",
+   "signature": "(shots) -> np.ndarray",
+   "params": [
+    "shots"
+   ],
+   "doc": "[DEPRECATED] Use sampler.sample(..., bit_packed=True) instead."
+  },
+  {
+   "id": "stim.CompiledMeasurementSampler.sample_write",
+   "kind": "method",
+   "signature": "(shots, filepath, format='01') -> None",
+   "params": [
+    "shots",
+    "filepath",
+    "format='01'"
+   ],
+   "doc": "Samples measurements from the circuit and writes them to a file."
+  },
+  {
+   "id": "stim.CompiledMeasurementsToDetectionEventsConverter",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "A tool for quickly converting measurements from an analyzed stabilizer circuit into detection events."
+  },
+  {
+   "id": "stim.CompiledMeasurementsToDetectionEventsConverter.__init__",
+   "kind": "operator",
+   "signature": "(circuit, skip_reference_sample=False) -> None",
+   "params": [
+    "circuit",
+    "skip_reference_sample=False"
+   ],
+   "doc": "Creates a measurement-to-detection-events converter for the given circuit."
+  },
+  {
+   "id": "stim.CompiledMeasurementsToDetectionEventsConverter.__repr__",
+   "kind": "operator",
+   "signature": "() -> str",
+   "params": [],
+   "doc": "Returns text that is a valid python expression evaluating to an equivalent `stim.CompiledMeasurementsToDetectionEventsConverter`."
+  },
+  {
+   "id": "stim.CompiledMeasurementsToDetectionEventsConverter.convert",
+   "kind": "method",
+   "signature": "(measurements, sweep_bits=None, append_observables=False, bit_packed=False) -> np.ndarray | (measurements, sweep_bits=None, separate_observables, append_observables=False, bit_packed=False) -> Tuple[np.ndarray, np.ndarray] | (measurements, sweep_bits=None, separate_observables=False, append_observables=False, bit_packed=False) -> Union[np.ndarray, Tuple[np.ndarray, np.ndarray]]",
+   "params": [
+    "measurements",
+    "sweep_bits=None",
+    "append_observables=False",
+    "bit_packed=False",
+    "separate_observables",
+    "separate_observables=False"
+   ],
+   "doc": "Converts measurement data into detection event data."
+  },
+  {
+   "id": "stim.CompiledMeasurementsToDetectionEventsConverter.convert_file",
+   "kind": "method",
+   "signature": "(measurements_filepath, measurements_format='01', sweep_bits_filepath=None, sweep_bits_format='01', detection_events_filepath, detection_events_format='01', append_observables=False, obs_out_filepath=None, obs_out_format='01') -> None",
+   "params": [
+    "measurements_filepath",
+    "measurements_format='01'",
+    "sweep_bits_filepath=None",
+    "sweep_bits_format='01'",
+    "detection_events_filepath",
+    "detection_events_format='01'",
+    "append_observables=False",
+    "obs_out_filepath=None",
+    "obs_out_format='01'"
+   ],
+   "doc": "Reads measurement data from a file and writes detection events to another file."
+  },
+  {
+   "id": "stim.DemInstruction",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "An instruction from a detector error model."
+  },
+  {
+   "id": "stim.DemInstruction.__eq__",
+   "kind": "operator",
+   "signature": "(arg0) -> bool",
+   "params": [
+    "arg0"
+   ],
+   "doc": "Determines if two instructions have identical contents."
+  },
+  {
+   "id": "stim.DemInstruction.__init__",
+   "kind": "operator",
+   "signature": "(type, args=None, targets=None, tag='') -> None",
+   "params": [
+    "type",
+    "args=None",
+    "targets=None",
+    "tag=''"
+   ],
+   "doc": "Creates or parses a stim.DemInstruction."
+  },
+  {
+   "id": "stim.DemInstruction.__repr__",
+   "kind": "operator",
+   "signature": "() -> str",
+   "params": [],
+   "doc": "Returns text that is a valid python expression evaluating to an equivalent `stim.DetectorErrorModel`."
+  },
+  {
+   "id": "stim.DemInstruction.__str__",
+   "kind": "operator",
+   "signature": "() -> str",
+   "params": [],
+   "doc": "Returns detector error model (.dem) instructions (that can be parsed by stim) for the model."
+  },
+  {
+   "id": "stim.DemInstruction.args_copy",
+   "kind": "method",
+   "signature": "() -> List[float]",
+   "params": [],
+   "doc": "Returns a copy of the list of numbers parameterizing the instruction."
+  },
+  {
+   "id": "stim.DemInstruction.tag",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Returns the arbitrary text tag attached to the instruction."
+  },
+  {
+   "id": "stim.DemInstruction.target_groups",
+   "kind": "method",
+   "signature": "() -> List[List[stim.DemTarget]]",
+   "params": [],
+   "doc": "Returns a copy of the instruction's targets, split by target separators."
+  },
+  {
+   "id": "stim.DemInstruction.targets_copy",
+   "kind": "method",
+   "signature": "() -> List[Union[int, stim.DemTarget]]",
+   "params": [],
+   "doc": "Returns a copy of the instruction's targets."
+  },
+  {
+   "id": "stim.DemInstruction.type",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "The name of the instruction type (e.g. \"error\" or \"shift_detectors\")."
+  },
+  {
+   "id": "stim.DemRepeatBlock",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "A repeat block from a detector error model."
+  },
+  {
+   "id": "stim.DemRepeatBlock.__eq__",
+   "kind": "operator",
+   "signature": "(arg0) -> bool",
+   "params": [
+    "arg0"
+   ],
+   "doc": "Determines if two repeat blocks are identical."
+  },
+  {
+   "id": "stim.DemRepeatBlock.__init__",
+   "kind": "operator",
+   "signature": "(repeat_count, block) -> None",
+   "params": [
+    "repeat_count",
+    "block"
+   ],
+   "doc": "Creates a stim.DemRepeatBlock."
+  },
+  {
+   "id": "stim.DemRepeatBlock.__repr__",
+   "kind": "operator",
+   "signature": "() -> str",
+   "params": [],
+   "doc": "Returns text that is a valid python expression evaluating to an equivalent `stim.DemRepeatBlock`."
+  },
+  {
+   "id": "stim.DemRepeatBlock.body_copy",
+   "kind": "method",
+   "signature": "() -> stim.DetectorErrorModel",
+   "params": [],
+   "doc": "Returns a copy of the block's body, as a stim.DetectorErrorModel."
+  },
+  {
+   "id": "stim.DemRepeatBlock.repeat_count",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "The number of times the repeat block's body is supposed to execute."
+  },
+  {
+   "id": "stim.DemRepeatBlock.type",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Returns the type name \"repeat\"."
+  },
+  {
+   "id": "stim.DemTarget",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "An instruction target from a detector error model (.dem) file."
+  },
+  {
+   "id": "stim.DemTarget.__eq__",
+   "kind": "operator",
+   "signature": "(arg0) -> bool",
+   "params": [
+    "arg0"
+   ],
+   "doc": "Determines if two `stim.DemTarget`s are identical."
+  },
+  {
+   "id": "stim.DemTarget.__init__",
+   "kind": "operator",
+   "signature": "(arg) -> None",
+   "params": [
+    "arg"
+   ],
+   "doc": "Creates a stim.DemTarget from the given object."
+  },
+  {
+   "id": "stim.DemTarget.__repr__",
+   "kind": "operator",
+   "signature": "() -> str",
+   "params": [],
+   "doc": "Returns valid python code evaluating to an equivalent `stim.DemTarget`."
+  },
+  {
+   "id": "stim.DemTarget.__str__",
+   "kind": "operator",
+   "signature": "() -> str",
+   "params": [],
+   "doc": "Returns a text description of the detector error model target."
+  },
+  {
+   "id": "stim.DemTarget.is_logical_observable_id",
+   "kind": "method",
+   "signature": "() -> bool",
+   "params": [],
+   "doc": "Determines if the detector error model target is a logical observable id target."
+  },
+  {
+   "id": "stim.DemTarget.is_relative_detector_id",
+   "kind": "method",
+   "signature": "() -> bool",
+   "params": [],
+   "doc": "Determines if the detector error model target is a relative detector id target."
+  },
+  {
+   "id": "stim.DemTarget.is_separator",
+   "kind": "method",
+   "signature": "() -> bool",
+   "params": [],
+   "doc": "Determines if the detector error model target is a separator."
+  },
+  {
+   "id": "stim.DemTarget.logical_observable_id",
+   "kind": "method",
+   "signature": "(index) -> stim.DemTarget",
+   "params": [
+    "index"
+   ],
+   "doc": "Returns a logical observable id identifying a frame change."
+  },
+  {
+   "id": "stim.DemTarget.relative_detector_id",
+   "kind": "method",
+   "signature": "(index) -> stim.DemTarget",
+   "params": [
+    "index"
+   ],
+   "doc": "Returns a relative detector id (e.g. \"D5\" in a .dem file)."
+  },
+  {
+   "id": "stim.DemTarget.separator",
+   "kind": "method",
+   "signature": "() -> stim.DemTarget",
+   "params": [],
+   "doc": "Returns a target separator (e.g. \"^\" in a .dem file)."
+  },
+  {
+   "id": "stim.DemTarget.val",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Returns the target's integer value."
+  },
+  {
+   "id": "stim.DemTargetWithCoords",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "A detector error model instruction target with associated coords."
+  },
+  {
+   "id": "stim.DemTargetWithCoords.__init__",
+   "kind": "operator",
+   "signature": "(dem_target, coords) -> None",
+   "params": [
+    "dem_target",
+    "coords"
+   ],
+   "doc": "Creates a stim.DemTargetWithCoords."
+  },
+  {
+   "id": "stim.DemTargetWithCoords.coords",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Returns the associated coordinate information as a list of floats."
+  },
+  {
+   "id": "stim.DemTargetWithCoords.dem_target",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Returns the actual DEM target as a `stim.DemTarget`."
+  },
+  {
+   "id": "stim.DetectorErrorModel",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "An error model built out of independent error mechanics."
+  },
+  {
+   "id": "stim.DetectorErrorModel.__add__",
+   "kind": "operator",
+   "signature": "(second) -> stim.DetectorErrorModel",
+   "params": [
+    "second"
+   ],
+   "doc": "Creates a detector error model by appending two models."
+  },
+  {
+   "id": "stim.DetectorErrorModel.__eq__",
+   "kind": "operator",
+   "signature": "(arg0) -> bool",
+   "params": [
+    "arg0"
+   ],
+   "doc": "Determines if two detector error models have identical contents."
+  },
+  {
+   "id": "stim.DetectorErrorModel.__getitem__",
+   "kind": "operator",
+   "signature": "(index_or_slice) -> Union[stim.DemInstruction, stim.DemRepeatBlock] | (index_or_slice) -> stim.DetectorErrorModel | (index_or_slice) -> object",
+   "params": [
+    "index_or_slice"
+   ],
+   "doc": "Returns copies of instructions from the detector error model."
+  },
+  {
+   "id": "stim.DetectorErrorModel.__iadd__",
+   "kind": "operator",
+   "signature": "(second) -> stim.DetectorErrorModel",
+   "params": [
+    "second"
+   ],
+   "doc": "Appends a detector error model into the receiving model (mutating it)."
+  },
+  {
+   "id": "stim.DetectorErrorModel.__imul__",
+   "kind": "operator",
+   "signature": "(repetitions) -> stim.DetectorErrorModel",
+   "params": [
+    "repetitions"
+   ],
+   "doc": "Mutates the detector error model by putting its contents into a repeat block."
+  },
+  {
+   "id": "stim.DetectorErrorModel.__init__",
+   "kind": "operator",
+   "signature": "(detector_error_model_text='') -> None",
+   "params": [
+    "detector_error_model_text=''"
+   ],
+   "doc": "Creates a stim.DetectorErrorModel."
+  },
+  {
+   "id": "stim.DetectorErrorModel.__len__",
+   "kind": "operator",
+   "signature": "() -> int",
+   "params": [],
+   "doc": "Returns the number of top-level instructions/blocks in the detector error model."
+  },
+  {
+   "id": "stim.DetectorErrorModel.__mul__",
+   "kind": "operator",
+   "signature": "(repetitions) -> stim.DetectorErrorModel",
+   "params": [
+    "repetitions"
+   ],
+   "doc": "Repeats the detector error model using a repeat block."
+  },
+  {
+   "id": "stim.DetectorErrorModel.__repr__",
+   "kind": "operator",
+   "signature": "() -> str",
+   "params": [],
+   "doc": "Returns valid python code evaluating to an equivalent `stim.DetectorErrorModel`."
+  },
+  {
+   "id": "stim.DetectorErrorModel.__rmul__",
+   "kind": "operator",
+   "signature": "(repetitions) -> stim.DetectorErrorModel",
+   "params": [
+    "repetitions"
+   ],
+   "doc": "Repeats the detector error model using a repeat block."
+  },
+  {
+   "id": "stim.DetectorErrorModel.__str__",
+   "kind": "operator",
+   "signature": "() -> str",
+   "params": [],
+   "doc": "Returns the contents of a detector error model file (.dem) encoding the model."
+  },
+  {
+   "id": "stim.DetectorErrorModel.append",
+   "kind": "method",
+   "signature": "(instruction, parens_arguments=None, targets=(), tag='') -> None",
+   "params": [
+    "instruction",
+    "parens_arguments=None",
+    "targets=()",
+    "tag=''"
+   ],
+   "doc": "Appends an instruction to the detector error model."
+  },
+  {
+   "id": "stim.DetectorErrorModel.approx_equals",
+   "kind": "method",
+   "signature": "(other, atol) -> bool",
+   "params": [
+    "other",
+    "atol"
+   ],
+   "doc": "Checks if detector error models are approximately equal."
+  },
+  {
+   "id": "stim.DetectorErrorModel.clear",
+   "kind": "method",
+   "signature": "() -> None",
+   "params": [],
+   "doc": "Clears the contents of the detector error model."
+  },
+  {
+   "id": "stim.DetectorErrorModel.compile_sampler",
+   "kind": "method",
+   "signature": "(seed=None) -> stim.CompiledDemSampler",
+   "params": [
+    "seed=None"
+   ],
+   "doc": "Returns a CompiledDemSampler that can batch sample from detector error models."
+  },
+  {
+   "id": "stim.DetectorErrorModel.copy",
+   "kind": "method",
+   "signature": "() -> stim.DetectorErrorModel",
+   "params": [],
+   "doc": "Returns a copy of the detector error model."
+  },
+  {
+   "id": "stim.DetectorErrorModel.diagram",
+   "kind": "method",
+   "signature": "(type='matchgraph-svg') -> Any",
+   "params": [
+    "type='matchgraph-svg'"
+   ],
+   "doc": "Returns a diagram of the circuit, from a variety of options."
+  },
+  {
+   "id": "stim.DetectorErrorModel.flattened",
+   "kind": "method",
+   "signature": "() -> stim.DetectorErrorModel",
+   "params": [],
+   "doc": "Returns the detector error model without repeat or detector_shift instructions."
+  },
+  {
+   "id": "stim.DetectorErrorModel.from_file",
+   "kind": "method",
+   "signature": "(file) -> stim.DetectorErrorModel",
+   "params": [
+    "file"
+   ],
+   "doc": "Reads a detector error model from a file."
+  },
+  {
+   "id": "stim.DetectorErrorModel.get_detector_coordinates",
+   "kind": "method",
+   "signature": "(only=None) -> Dict[int, List[float]]",
+   "params": [
+    "only=None"
+   ],
+   "doc": "Returns the coordinate metadata of detectors in the detector error model."
+  },
+  {
+   "id": "stim.DetectorErrorModel.num_detectors",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Counts the number of detectors (e.g."
+  },
+  {
+   "id": "stim.DetectorErrorModel.num_errors",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Counts the number of errors (e.g."
+  },
+  {
+   "id": "stim.DetectorErrorModel.num_observables",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Counts the number of frame changes (e.g."
+  },
+  {
+   "id": "stim.DetectorErrorModel.rounded",
+   "kind": "method",
+   "signature": "(arg0) -> stim.DetectorErrorModel",
+   "params": [
+    "arg0"
+   ],
+   "doc": "Creates an equivalent detector error model but with rounded error probabilities."
+  },
+  {
+   "id": "stim.DetectorErrorModel.shortest_graphlike_error",
+   "kind": "method",
+   "signature": "(ignore_ungraphlike_errors=True) -> stim.DetectorErrorModel",
+   "params": [
+    "ignore_ungraphlike_errors=True"
+   ],
+   "doc": "Finds a minimum set of graphlike errors to produce an undetected logical error."
+  },
+  {
+   "id": "stim.DetectorErrorModel.to_file",
+   "kind": "method",
+   "signature": "(file) -> None",
+   "params": [
+    "file"
+   ],
+   "doc": "Writes the detector error model to a file."
+  },
+  {
+   "id": "stim.DetectorErrorModel.without_tags",
+   "kind": "method",
+   "signature": "() -> stim.DetectorErrorModel",
+   "params": [],
+   "doc": "Returns a copy of the detector error model with all tags removed."
+  },
+  {
+   "id": "stim.ExplainedError",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "Describes the location of an error mechanism from a stim circuit."
+  },
+  {
+   "id": "stim.ExplainedError.__init__",
+   "kind": "operator",
+   "signature": "(dem_error_terms, circuit_error_locations) -> None",
+   "params": [
+    "dem_error_terms",
+    "circuit_error_locations"
+   ],
+   "doc": "Creates a stim.ExplainedError."
+  },
+  {
+   "id": "stim.ExplainedError.circuit_error_locations",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "The locations of circuit errors that produce the symptoms in dem_error_terms."
+  },
+  {
+   "id": "stim.ExplainedError.dem_error_terms",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "The detectors and observables flipped by this error mechanism."
+  },
+  {
+   "id": "stim.FlipSimulator",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "A simulator that tracks whether things are flipped, instead of what they are."
+  },
+  {
+   "id": "stim.FlipSimulator.__init__",
+   "kind": "operator",
+   "signature": "(batch_size, disable_stabilizer_randomization=False, num_qubits=0, seed=None) -> None",
+   "params": [
+    "batch_size",
+    "disable_stabilizer_randomization=False",
+    "num_qubits=0",
+    "seed=None"
+   ],
+   "doc": "Initializes a stim.FlipSimulator."
+  },
+  {
+   "id": "stim.FlipSimulator.append_measurement_flips",
+   "kind": "method",
+   "signature": "(measurement_flip_data) -> None",
+   "params": [
+    "measurement_flip_data"
+   ],
+   "doc": "Appends measurement flip data to the simulator's measurement record."
+  },
+  {
+   "id": "stim.FlipSimulator.batch_size",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Returns the number of instances being simulated by the simulator."
+  },
+  {
+   "id": "stim.FlipSimulator.broadcast_pauli_errors",
+   "kind": "method",
+   "signature": "(pauli, mask, p=1) -> None",
+   "params": [
+    "pauli",
+    "mask",
+    "p=1"
+   ],
+   "doc": "Applies a pauli error to all qubits in all instances, filtered by a mask."
+  },
+  {
+   "id": "stim.FlipSimulator.clear",
+   "kind": "method",
+   "signature": "() -> None",
+   "params": [],
+   "doc": "Clears the simulator's state, so it can be reused for another simulation."
+  },
+  {
+   "id": "stim.FlipSimulator.copy",
+   "kind": "method",
+   "signature": "(copy_rng=False, seed=None) -> stim.FlipSimulator",
+   "params": [
+    "copy_rng=False",
+    "seed=None"
+   ],
+   "doc": "Returns a simulator with the same internal state, except perhaps its prng."
+  },
+  {
+   "id": "stim.FlipSimulator.do",
+   "kind": "method",
+   "signature": "(obj) -> None",
+   "params": [
+    "obj"
+   ],
+   "doc": "Applies a circuit or circuit instruction to the simulator's state."
+  },
+  {
+   "id": "stim.FlipSimulator.generate_bernoulli_samples",
+   "kind": "method",
+   "signature": "(num_samples, p, bit_packed=False, out=None) -> np.ndarray",
+   "params": [
+    "num_samples",
+    "p",
+    "bit_packed=False",
+    "out=None"
+   ],
+   "doc": "Uses the simulator's random number generator to produce biased coin flips."
+  },
+  {
+   "id": "stim.FlipSimulator.get_detector_flips",
+   "kind": "method",
+   "signature": "(detector_index=None, instance_index=None, bit_packed=False) -> np.ndarray",
+   "params": [
+    "detector_index=None",
+    "instance_index=None",
+    "bit_packed=False"
+   ],
+   "doc": "Retrieves detector flip data from the simulator's detection event record."
+  },
+  {
+   "id": "stim.FlipSimulator.get_measurement_flips",
+   "kind": "method",
+   "signature": "(record_index=None, instance_index=None, bit_packed=False) -> np.ndarray",
+   "params": [
+    "record_index=None",
+    "instance_index=None",
+    "bit_packed=False"
+   ],
+   "doc": "Retrieves measurement flip data from the simulator's measurement record."
+  },
+  {
+   "id": "stim.FlipSimulator.get_observable_flips",
+   "kind": "method",
+   "signature": "(observable_index=None, instance_index=None, bit_packed=False) -> np.ndarray",
+   "params": [
+    "observable_index=None",
+    "instance_index=None",
+    "bit_packed=False"
+   ],
+   "doc": "Retrieves observable flip data from the simulator's detection event record."
+  },
+  {
+   "id": "stim.FlipSimulator.num_detectors",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Returns the number of detectors that have been simulated and stored."
+  },
+  {
+   "id": "stim.FlipSimulator.num_measurements",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Returns the number of measurements that have been simulated and stored."
+  },
+  {
+   "id": "stim.FlipSimulator.num_observables",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Returns the number of observables currently tracked by the simulator."
+  },
+  {
+   "id": "stim.FlipSimulator.num_qubits",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Returns the number of qubits currently tracked by the simulator."
+  },
+  {
+   "id": "stim.FlipSimulator.peek_pauli_flips",
+   "kind": "method",
+   "signature": "() -> List[stim.PauliString] | (instance_index) -> stim.PauliString | (instance_index=None) -> Union[stim.PauliString, List[stim.PauliString]]",
+   "params": [
+    "instance_index",
+    "instance_index=None"
+   ],
+   "doc": "Returns the current pauli errors packed into stim.PauliString instances."
+  },
+  {
+   "id": "stim.FlipSimulator.set_pauli_flip",
+   "kind": "method",
+   "signature": "(pauli, qubit_index, instance_index) -> None",
+   "params": [
+    "pauli",
+    "qubit_index",
+    "instance_index"
+   ],
+   "doc": "Sets the pauli flip on a given qubit in a given simulation instance."
+  },
+  {
+   "id": "stim.FlipSimulator.to_numpy",
+   "kind": "method",
+   "signature": "(bit_packed=False, transpose=False, output_xs=False, output_zs=False, output_measure_flips=False, output_detector_flips=False, output_observable_flips=False) -> Optional[Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]]",
+   "params": [
+    "bit_packed=False",
+    "transpose=False",
+    "output_xs=False",
+    "output_zs=False",
+    "output_measure_flips=False",
+    "output_detector_flips=False",
+    "output_observable_flips=False"
+   ],
+   "doc": "Writes the simulator state into numpy arrays."
+  },
+  {
+   "id": "stim.FlippedMeasurement",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "Describes a measurement that was flipped."
+  },
+  {
+   "id": "stim.FlippedMeasurement.__init__",
+   "kind": "operator",
+   "signature": "(measurement_record_index, measured_observable)",
+   "params": [
+    "measurement_record_index",
+    "measured_observable"
+   ],
+   "doc": "Creates a stim.FlippedMeasurement."
+  },
+  {
+   "id": "stim.FlippedMeasurement.observable",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Returns the observable of the flipped measurement."
+  },
+  {
+   "id": "stim.FlippedMeasurement.record_index",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "The measurement record index of the flipped measurement."
+  },
+  {
+   "id": "stim.Flow",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "A stabilizer flow (e.g. \"XI -> XX xor rec[-1]\")."
+  },
+  {
+   "id": "stim.Flow.__eq__",
+   "kind": "operator",
+   "signature": "(arg0) -> bool",
+   "params": [
+    "arg0"
+   ],
+   "doc": "Determines if two flows have identical contents."
+  },
+  {
+   "id": "stim.Flow.__init__",
+   "kind": "operator",
+   "signature": "(arg=None, input=None, output=None, measurements=None, included_observables=None) -> None",
+   "params": [
+    "arg=None",
+    "input=None",
+    "output=None",
+    "measurements=None",
+    "included_observables=None"
+   ],
+   "doc": "Initializes a stim.Flow."
+  },
+  {
+   "id": "stim.Flow.__mul__",
+   "kind": "operator",
+   "signature": "(rhs) -> stim.Flow",
+   "params": [
+    "rhs"
+   ],
+   "doc": "Computes the product of two flows."
+  },
+  {
+   "id": "stim.Flow.__repr__",
+   "kind": "operator",
+   "signature": "() -> str",
+   "params": [],
+   "doc": "Returns valid python code evaluating to an equivalent `stim.Flow`."
+  },
+  {
+   "id": "stim.Flow.__str__",
+   "kind": "operator",
+   "signature": "() -> str",
+   "params": [],
+   "doc": "Returns a shorthand description of the flow."
+  },
+  {
+   "id": "stim.Flow.included_observables_copy",
+   "kind": "method",
+   "signature": "() -> List[int]",
+   "params": [],
+   "doc": "Returns a copy of the flow's included observable indices."
+  },
+  {
+   "id": "stim.Flow.input_copy",
+   "kind": "method",
+   "signature": "() -> stim.PauliString",
+   "params": [],
+   "doc": "Returns a copy of the flow's input stabilizer."
+  },
+  {
+   "id": "stim.Flow.measurements_copy",
+   "kind": "method",
+   "signature": "() -> List[int]",
+   "params": [],
+   "doc": "Returns a copy of the flow's measurement indices."
+  },
+  {
+   "id": "stim.Flow.output_copy",
+   "kind": "method",
+   "signature": "() -> stim.PauliString",
+   "params": [],
+   "doc": "Returns a copy of the flow's output stabilizer."
+  },
+  {
+   "id": "stim.GateData",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "Details about a gate supported by stim."
+  },
+  {
+   "id": "stim.GateData.__eq__",
+   "kind": "operator",
+   "signature": "(arg0) -> bool",
+   "params": [
+    "arg0"
+   ],
+   "doc": "Determines if two GateData instances are identical."
+  },
+  {
+   "id": "stim.GateData.__init__",
+   "kind": "operator",
+   "signature": "(name) -> None",
+   "params": [
+    "name"
+   ],
+   "doc": "Finds gate data for the named gate."
+  },
+  {
+   "id": "stim.GateData.__repr__",
+   "kind": "operator",
+   "signature": "() -> str",
+   "params": [],
+   "doc": "Returns text that is a valid python expression evaluating to an equivalent `stim.GateData`."
+  },
+  {
+   "id": "stim.GateData.__str__",
+   "kind": "operator",
+   "signature": "() -> str",
+   "params": [],
+   "doc": "Returns text describing the gate data."
+  },
+  {
+   "id": "stim.GateData.aliases",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Returns all aliases that can be used to name the gate."
+  },
+  {
+   "id": "stim.GateData.flows",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Returns stabilizer flow generators for the gate, or else None."
+  },
+  {
+   "id": "stim.GateData.generalized_inverse",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "The closest-thing-to-an-inverse for the gate, if forced to pick something."
+  },
+  {
+   "id": "stim.GateData.hadamard_conjugated",
+   "kind": "method",
+   "signature": "(unsigned=False) -> Optional[stim.GateData]",
+   "params": [
+    "unsigned=False"
+   ],
+   "doc": "Returns a stim gate equivalent to this gate conjugated by Hadamard gates."
+  },
+  {
+   "id": "stim.GateData.inverse",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "The inverse of the gate, or None if it has no inverse."
+  },
+  {
+   "id": "stim.GateData.is_noisy_gate",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Returns whether or not the gate can produce noise."
+  },
+  {
+   "id": "stim.GateData.is_reset",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Returns whether or not the gate resets qubits in any basis."
+  },
+  {
+   "id": "stim.GateData.is_single_qubit_gate",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Returns whether or not the gate is a single qubit gate."
+  },
+  {
+   "id": "stim.GateData.is_symmetric_gate",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Returns whether or not the gate is the same when its targets are swapped."
+  },
+  {
+   "id": "stim.GateData.is_two_qubit_gate",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Returns whether or not the gate is a two qubit gate."
+  },
+  {
+   "id": "stim.GateData.is_unitary",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Returns whether or not the gate is a unitary gate."
+  },
+  {
+   "id": "stim.GateData.name",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Returns the canonical name of the gate."
+  },
+  {
+   "id": "stim.GateData.num_parens_arguments_range",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Returns the min/max parens arguments taken by the gate, as a python range."
+  },
+  {
+   "id": "stim.GateData.produces_measurements",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Returns whether or not the gate produces measurement results."
+  },
+  {
+   "id": "stim.GateData.tableau",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Returns the gate's tableau, or None if the gate has no tableau."
+  },
+  {
+   "id": "stim.GateData.takes_measurement_record_targets",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Returns whether or not the gate can accept rec targets."
+  },
+  {
+   "id": "stim.GateData.takes_pauli_targets",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Returns whether or not the gate expects pauli targets."
+  },
+  {
+   "id": "stim.GateData.unitary_matrix",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Returns the gate's unitary matrix, or None if the gate isn't unitary."
+  },
+  {
+   "id": "stim.GateTarget",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "Represents a gate target, like `0` or `rec[-1]`, from a circuit."
+  },
+  {
+   "id": "stim.GateTarget.__eq__",
+   "kind": "operator",
+   "signature": "(arg0) -> bool",
+   "params": [
+    "arg0"
+   ],
+   "doc": "Determines if two `stim.GateTarget`s are identical."
+  },
+  {
+   "id": "stim.GateTarget.__init__",
+   "kind": "operator",
+   "signature": "(value) -> None",
+   "params": [
+    "value"
+   ],
+   "doc": "Initializes a `stim.GateTarget`."
+  },
+  {
+   "id": "stim.GateTarget.__repr__",
+   "kind": "operator",
+   "signature": "() -> str",
+   "params": [],
+   "doc": "Returns text that is a valid python expression evaluating to an equivalent `stim.GateTarget`."
+  },
+  {
+   "id": "stim.GateTarget.is_combiner",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Returns whether or not this is a combiner target like `*`."
+  },
+  {
+   "id": "stim.GateTarget.is_inverted_result_target",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Returns whether or not this is an inverted target like `!5` or `!X4`."
+  },
+  {
+   "id": "stim.GateTarget.is_measurement_record_target",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Returns whether or not this is a measurement record target like `rec[-5]`."
+  },
+  {
+   "id": "stim.GateTarget.is_qubit_target",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Returns whether or not this is a qubit target like `5` or `!6`."
+  },
+  {
+   "id": "stim.GateTarget.is_sweep_bit_target",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Returns whether or not this is a sweep bit target like `sweep[4]`."
+  },
+  {
+   "id": "stim.GateTarget.is_x_target",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Returns whether or not this is an X pauli target like `X2` or `!X7`."
+  },
+  {
+   "id": "stim.GateTarget.is_y_target",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Returns whether or not this is a Y pauli target like `Y2` or `!Y7`."
+  },
+  {
+   "id": "stim.GateTarget.is_z_target",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Returns whether or not this is a Z pauli target like `Z2` or `!Z7`."
+  },
+  {
+   "id": "stim.GateTarget.pauli_type",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Returns whether this is an 'X', 'Y', or 'Z' target."
+  },
+  {
+   "id": "stim.GateTarget.qubit_value",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Returns the integer value of the targeted qubit, or else None."
+  },
+  {
+   "id": "stim.GateTarget.value",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "The numeric part of the target."
+  },
+  {
+   "id": "stim.GateTargetWithCoords",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "A gate target with associated coordinate information."
+  },
+  {
+   "id": "stim.GateTargetWithCoords.__init__",
+   "kind": "operator",
+   "signature": "(gate_target, coords) -> None",
+   "params": [
+    "gate_target",
+    "coords"
+   ],
+   "doc": "Creates a stim.GateTargetWithCoords."
+  },
+  {
+   "id": "stim.GateTargetWithCoords.coords",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Returns the associated coordinate information as a list of floats."
+  },
+  {
+   "id": "stim.GateTargetWithCoords.gate_target",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Returns the actual gate target as a `stim.GateTarget`."
+  },
+  {
+   "id": "stim.PauliString",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "A signed Pauli tensor product (e.g. \"+X \\u2297 X \\u2297 X\" or \"-Y \\u2297 Z\"."
+  },
+  {
+   "id": "stim.PauliString.__add__",
+   "kind": "operator",
+   "signature": "(rhs) -> stim.PauliString",
+   "params": [
+    "rhs"
+   ],
+   "doc": "Returns the tensor product of two Pauli strings."
+  },
+  {
+   "id": "stim.PauliString.__eq__",
+   "kind": "operator",
+   "signature": "(arg0) -> bool",
+   "params": [
+    "arg0"
+   ],
+   "doc": "Determines if two Pauli strings have identical contents."
+  },
+  {
+   "id": "stim.PauliString.__getitem__",
+   "kind": "operator",
+   "signature": "(index_or_slice) -> int | (index_or_slice) -> stim.PauliString | (index_or_slice) -> object",
+   "params": [
+    "index_or_slice"
+   ],
+   "doc": "Returns an individual Pauli or Pauli string slice from the pauli string."
+  },
+  {
+   "id": "stim.PauliString.__iadd__",
+   "kind": "operator",
+   "signature": "(rhs) -> stim.PauliString",
+   "params": [
+    "rhs"
+   ],
+   "doc": "Performs an inplace tensor product."
+  },
+  {
+   "id": "stim.PauliString.__imul__",
+   "kind": "operator",
+   "signature": "(rhs) -> stim.PauliString",
+   "params": [
+    "rhs"
+   ],
+   "doc": "Inplace right-multiplies the Pauli string."
+  },
+  {
+   "id": "stim.PauliString.__init__",
+   "kind": "operator",
+   "signature": "(arg=None) -> None",
+   "params": [
+    "arg=None"
+   ],
+   "doc": "Initializes a stim.PauliString from the given argument."
+  },
+  {
+   "id": "stim.PauliString.__itruediv__",
+   "kind": "operator",
+   "signature": "(rhs) -> stim.PauliString",
+   "params": [
+    "rhs"
+   ],
+   "doc": "Inplace divides the Pauli string by a complex unit."
+  },
+  {
+   "id": "stim.PauliString.__len__",
+   "kind": "operator",
+   "signature": "() -> int",
+   "params": [],
+   "doc": "Returns the length the pauli string; the number of qubits it operates on."
+  },
+  {
+   "id": "stim.PauliString.__mul__",
+   "kind": "operator",
+   "signature": "(rhs) -> stim.PauliString",
+   "params": [
+    "rhs"
+   ],
+   "doc": "Right-multiplies the Pauli string."
+  },
+  {
+   "id": "stim.PauliString.__neg__",
+   "kind": "operator",
+   "signature": "() -> stim.PauliString",
+   "params": [],
+   "doc": "Returns the negation of the pauli string."
+  },
+  {
+   "id": "stim.PauliString.__repr__",
+   "kind": "operator",
+   "signature": "() -> str",
+   "params": [],
+   "doc": "Returns valid python code evaluating to an equivalent `stim.PauliString`."
+  },
+  {
+   "id": "stim.PauliString.__rmul__",
+   "kind": "operator",
+   "signature": "(lhs) -> stim.PauliString",
+   "params": [
+    "lhs"
+   ],
+   "doc": "Left-multiplies the Pauli string."
+  },
+  {
+   "id": "stim.PauliString.__setitem__",
+   "kind": "operator",
+   "signature": "(index, new_pauli) -> None",
+   "params": [
+    "index",
+    "new_pauli"
+   ],
+   "doc": "Mutates an entry in the pauli string using the encoding 0=I, 1=X, 2=Y, 3=Z."
+  },
+  {
+   "id": "stim.PauliString.__str__",
+   "kind": "operator",
+   "signature": "() -> str",
+   "params": [],
+   "doc": "Returns a text description."
+  },
+  {
+   "id": "stim.PauliString.__truediv__",
+   "kind": "operator",
+   "signature": "(rhs) -> stim.PauliString",
+   "params": [
+    "rhs"
+   ],
+   "doc": "Divides the Pauli string by a complex unit."
+  },
+  {
+   "id": "stim.PauliString.after",
+   "kind": "method",
+   "signature": "(operation) -> stim.PauliString | (operation, targets) -> stim.PauliString | (operation, targets=None) -> stim.PauliString",
+   "params": [
+    "operation",
+    "targets",
+    "targets=None"
+   ],
+   "doc": "Returns the result of conjugating the Pauli string by an operation."
+  },
+  {
+   "id": "stim.PauliString.before",
+   "kind": "method",
+   "signature": "(operation) -> stim.PauliString | (operation, targets) -> stim.PauliString | (operation, targets=None) -> stim.PauliString",
+   "params": [
+    "operation",
+    "targets",
+    "targets=None"
+   ],
+   "doc": "Returns the result of conjugating the Pauli string by an operation."
+  },
+  {
+   "id": "stim.PauliString.commutes",
+   "kind": "method",
+   "signature": "(other) -> bool",
+   "params": [
+    "other"
+   ],
+   "doc": "Determines if two Pauli strings commute or not."
+  },
+  {
+   "id": "stim.PauliString.copy",
+   "kind": "method",
+   "signature": "() -> stim.PauliString",
+   "params": [],
+   "doc": "Returns a copy of the pauli string."
+  },
+  {
+   "id": "stim.PauliString.extended_product",
+   "kind": "method",
+   "signature": "(other) -> Tuple[complex, stim.PauliString]",
+   "params": [
+    "other"
+   ],
+   "doc": "[DEPRECATED] Use multiplication (__mul__ or *) instead."
+  },
+  {
+   "id": "stim.PauliString.from_numpy",
+   "kind": "method",
+   "signature": "(xs, zs, sign=+1, num_qubits=None) -> stim.PauliString",
+   "params": [
+    "xs",
+    "zs",
+    "sign=+1",
+    "num_qubits=None"
+   ],
+   "doc": "Creates a pauli string from X bit and Z bit numpy arrays, using the encoding:"
+  },
+  {
+   "id": "stim.PauliString.from_unitary_matrix",
+   "kind": "method",
+   "signature": "(matrix, endian='little', unsigned=False) -> stim.PauliString",
+   "params": [
+    "matrix",
+    "endian='little'",
+    "unsigned=False"
+   ],
+   "doc": "Creates a stim.PauliString from the unitary matrix of a Pauli group member."
+  },
+  {
+   "id": "stim.PauliString.iter_all",
+   "kind": "method",
+   "signature": "(num_qubits, min_weight=0, max_weight=None, allowed_paulis='XYZ') -> stim.PauliStringIterator",
+   "params": [
+    "num_qubits",
+    "min_weight=0",
+    "max_weight=None",
+    "allowed_paulis='XYZ'"
+   ],
+   "doc": "Returns an iterator that iterates over all matching pauli strings."
+  },
+  {
+   "id": "stim.PauliString.pauli_indices",
+   "kind": "method",
+   "signature": "(included_paulis='XYZ') -> List[int]",
+   "params": [
+    "included_paulis='XYZ'"
+   ],
+   "doc": "Returns the indices of non-identity Paulis, or of specified Paulis."
+  },
+  {
+   "id": "stim.PauliString.random",
+   "kind": "method",
+   "signature": "(num_qubits, allow_imaginary=False) -> stim.PauliString",
+   "params": [
+    "num_qubits",
+    "allow_imaginary=False"
+   ],
+   "doc": "Samples a uniformly random Hermitian Pauli string."
+  },
+  {
+   "id": "stim.PauliString.sign",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "The sign of the Pauli string."
+  },
+  {
+   "id": "stim.PauliString.to_numpy",
+   "kind": "method",
+   "signature": "(bit_packed=False) -> Tuple[np.ndarray, np.ndarray]",
+   "params": [
+    "bit_packed=False"
+   ],
+   "doc": "Decomposes the contents of the pauli string into X bit and Z bit numpy arrays."
+  },
+  {
+   "id": "stim.PauliString.to_tableau",
+   "kind": "method",
+   "signature": "() -> stim.Tableau",
+   "params": [],
+   "doc": "Creates a Tableau equivalent to this Pauli string."
+  },
+  {
+   "id": "stim.PauliString.to_unitary_matrix",
+   "kind": "method",
+   "signature": "(endian) -> np.ndarray[np.complex64]",
+   "params": [
+    "endian"
+   ],
+   "doc": "Converts the pauli string into a unitary matrix."
+  },
+  {
+   "id": "stim.PauliString.weight",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Returns the number of non-identity pauli terms in the pauli string."
+  },
+  {
+   "id": "stim.PauliStringIterator",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "Iterates over all pauli strings matching specified patterns."
+  },
+  {
+   "id": "stim.PauliStringIterator.__iter__",
+   "kind": "operator",
+   "signature": "() -> stim.PauliStringIterator",
+   "params": [],
+   "doc": "Returns an independent copy of the pauli string iterator."
+  },
+  {
+   "id": "stim.PauliStringIterator.__next__",
+   "kind": "operator",
+   "signature": "() -> stim.PauliString",
+   "params": [],
+   "doc": "Returns the next iterated pauli string."
+  },
+  {
+   "id": "stim.Tableau",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "A stabilizer tableau."
+  },
+  {
+   "id": "stim.Tableau.__add__",
+   "kind": "operator",
+   "signature": "(rhs) -> stim.Tableau",
+   "params": [
+    "rhs"
+   ],
+   "doc": "Returns the direct sum (diagonal concatenation) of two Tableaus."
+  },
+  {
+   "id": "stim.Tableau.__call__",
+   "kind": "operator",
+   "signature": "(pauli_string) -> stim.PauliString",
+   "params": [
+    "pauli_string"
+   ],
+   "doc": "Returns the equivalent PauliString after the Tableau's Clifford operation."
+  },
+  {
+   "id": "stim.Tableau.__eq__",
+   "kind": "operator",
+   "signature": "(arg0) -> bool",
+   "params": [
+    "arg0"
+   ],
+   "doc": "Determines if two tableaus have identical contents."
+  },
+  {
+   "id": "stim.Tableau.__iadd__",
+   "kind": "operator",
+   "signature": "(rhs) -> stim.Tableau",
+   "params": [
+    "rhs"
+   ],
+   "doc": "Performs an inplace direct sum (diagonal concatenation)."
+  },
+  {
+   "id": "stim.Tableau.__init__",
+   "kind": "operator",
+   "signature": "(num_qubits) -> None",
+   "params": [
+    "num_qubits"
+   ],
+   "doc": "Creates an identity tableau over the given number of qubits."
+  },
+  {
+   "id": "stim.Tableau.__len__",
+   "kind": "operator",
+   "signature": "() -> int",
+   "params": [],
+   "doc": "Returns the number of qubits operated on by the tableau."
+  },
+  {
+   "id": "stim.Tableau.__mul__",
+   "kind": "operator",
+   "signature": "(rhs) -> stim.Tableau",
+   "params": [
+    "rhs"
+   ],
+   "doc": "Returns the product of two tableaus."
+  },
+  {
+   "id": "stim.Tableau.__pow__",
+   "kind": "operator",
+   "signature": "(exponent) -> stim.Tableau",
+   "params": [
+    "exponent"
+   ],
+   "doc": "Raises the tableau to an integer power."
+  },
+  {
+   "id": "stim.Tableau.__repr__",
+   "kind": "operator",
+   "signature": "() -> str",
+   "params": [],
+   "doc": "Returns valid python code evaluating to an equal `stim.Tableau`."
+  },
+  {
+   "id": "stim.Tableau.__str__",
+   "kind": "operator",
+   "signature": "() -> str",
+   "params": [],
+   "doc": "Returns a text description."
+  },
+  {
+   "id": "stim.Tableau.append",
+   "kind": "method",
+   "signature": "(gate, targets) -> None",
+   "params": [
+    "gate",
+    "targets"
+   ],
+   "doc": "Appends an operation's effect into this tableau, mutating this tableau."
+  },
+  {
+   "id": "stim.Tableau.copy",
+   "kind": "method",
+   "signature": "() -> stim.Tableau",
+   "params": [],
+   "doc": "Returns a copy of the tableau."
+  },
+  {
+   "id": "stim.Tableau.from_circuit",
+   "kind": "method",
+   "signature": "(circuit, ignore_noise=False, ignore_measurement=False, ignore_reset=False) -> stim.Tableau",
+   "params": [
+    "circuit",
+    "ignore_noise=False",
+    "ignore_measurement=False",
+    "ignore_reset=False"
+   ],
+   "doc": "Converts a circuit into an equivalent stabilizer tableau."
+  },
+  {
+   "id": "stim.Tableau.from_conjugated_generators",
+   "kind": "method",
+   "signature": "(xs, zs) -> stim.Tableau",
+   "params": [
+    "xs",
+    "zs"
+   ],
+   "doc": "Creates a tableau from the given outputs for each generator."
+  },
+  {
+   "id": "stim.Tableau.from_named_gate",
+   "kind": "method",
+   "signature": "(name) -> stim.Tableau",
+   "params": [
+    "name"
+   ],
+   "doc": "Returns the tableau of a named Clifford gate."
+  },
+  {
+   "id": "stim.Tableau.from_numpy",
+   "kind": "method",
+   "signature": "(self, x2x, x2z, z2x, z2z, x_signs=None, z_signs=None) -> stim.Tableau",
+   "params": [
+    "self",
+    "x2x",
+    "x2z",
+    "z2x",
+    "z2z",
+    "x_signs=None",
+    "z_signs=None"
+   ],
+   "doc": "Creates a tableau from numpy arrays x2x, x2z, z2x, z2z, x_signs, and z_signs."
+  },
+  {
+   "id": "stim.Tableau.from_stabilizers",
+   "kind": "method",
+   "signature": "(stabilizers, allow_redundant=False, allow_underconstrained=False) -> stim.Tableau",
+   "params": [
+    "stabilizers",
+    "allow_redundant=False",
+    "allow_underconstrained=False"
+   ],
+   "doc": "Creates a tableau representing a state with the given stabilizers."
+  },
+  {
+   "id": "stim.Tableau.from_state_vector",
+   "kind": "method",
+   "signature": "(state_vector, endian) -> stim.Tableau",
+   "params": [
+    "state_vector",
+    "endian"
+   ],
+   "doc": "Creates a tableau representing the stabilizer state of the given state vector."
+  },
+  {
+   "id": "stim.Tableau.from_unitary_matrix",
+   "kind": "method",
+   "signature": "(matrix, endian='little') -> stim.Tableau",
+   "params": [
+    "matrix",
+    "endian='little'"
+   ],
+   "doc": "Creates a tableau from the unitary matrix of a Clifford operation."
+  },
+  {
+   "id": "stim.Tableau.inverse",
+   "kind": "method",
+   "signature": "(unsigned=False) -> stim.Tableau",
+   "params": [
+    "unsigned=False"
+   ],
+   "doc": "Computes the inverse of the tableau."
+  },
+  {
+   "id": "stim.Tableau.inverse_x_output",
+   "kind": "method",
+   "signature": "(input_index, unsigned=False) -> stim.PauliString",
+   "params": [
+    "input_index",
+    "unsigned=False"
+   ],
+   "doc": "Conjugates a single-qubit X Pauli generator by the inverse of the tableau."
+  },
+  {
+   "id": "stim.Tableau.inverse_x_output_pauli",
+   "kind": "method",
+   "signature": "(input_index, output_index) -> int",
+   "params": [
+    "input_index",
+    "output_index"
+   ],
+   "doc": "Constant-time version of `tableau.inverse().x_output(input_index)[output_index]`"
+  },
+  {
+   "id": "stim.Tableau.inverse_y_output",
+   "kind": "method",
+   "signature": "(input_index, unsigned=False) -> stim.PauliString",
+   "params": [
+    "input_index",
+    "unsigned=False"
+   ],
+   "doc": "Conjugates a single-qubit Y Pauli generator by the inverse of the tableau."
+  },
+  {
+   "id": "stim.Tableau.inverse_y_output_pauli",
+   "kind": "method",
+   "signature": "(input_index, output_index) -> int",
+   "params": [
+    "input_index",
+    "output_index"
+   ],
+   "doc": "Constant-time version of `tableau.inverse().y_output(input_index)[output_index]`"
+  },
+  {
+   "id": "stim.Tableau.inverse_z_output",
+   "kind": "method",
+   "signature": "(input_index, unsigned=False) -> stim.PauliString",
+   "params": [
+    "input_index",
+    "unsigned=False"
+   ],
+   "doc": "Conjugates a single-qubit Z Pauli generator by the inverse of the tableau."
+  },
+  {
+   "id": "stim.Tableau.inverse_z_output_pauli",
+   "kind": "method",
+   "signature": "(input_index, output_index) -> int",
+   "params": [
+    "input_index",
+    "output_index"
+   ],
+   "doc": "Constant-time version of `tableau.inverse().z_output(input_index)[output_index]`"
+  },
+  {
+   "id": "stim.Tableau.iter_all",
+   "kind": "method",
+   "signature": "(num_qubits, unsigned=False) -> stim.TableauIterator",
+   "params": [
+    "num_qubits",
+    "unsigned=False"
+   ],
+   "doc": "Returns an iterator that iterates over all Tableaus of a given size."
+  },
+  {
+   "id": "stim.Tableau.prepend",
+   "kind": "method",
+   "signature": "(gate, targets) -> None",
+   "params": [
+    "gate",
+    "targets"
+   ],
+   "doc": "Prepends an operation's effect into this tableau, mutating this tableau."
+  },
+  {
+   "id": "stim.Tableau.random",
+   "kind": "method",
+   "signature": "(num_qubits) -> stim.Tableau",
+   "params": [
+    "num_qubits"
+   ],
+   "doc": "Samples a uniformly random Clifford operation and returns its tableau."
+  },
+  {
+   "id": "stim.Tableau.then",
+   "kind": "method",
+   "signature": "(second) -> stim.Tableau",
+   "params": [
+    "second"
+   ],
+   "doc": "Returns the result of composing two tableaus."
+  },
+  {
+   "id": "stim.Tableau.to_circuit",
+   "kind": "method",
+   "signature": "(method='elimination') -> stim.Circuit",
+   "params": [
+    "method='elimination'"
+   ],
+   "doc": "Synthesizes a circuit that implements the tableau's Clifford operation."
+  },
+  {
+   "id": "stim.Tableau.to_numpy",
+   "kind": "method",
+   "signature": "(bit_packed=False) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]",
+   "params": [
+    "bit_packed=False"
+   ],
+   "doc": "Decomposes the contents of the tableau into six numpy arrays."
+  },
+  {
+   "id": "stim.Tableau.to_pauli_string",
+   "kind": "method",
+   "signature": "() -> stim.PauliString",
+   "params": [],
+   "doc": "Return a Pauli string equivalent to the tableau."
+  },
+  {
+   "id": "stim.Tableau.to_stabilizers",
+   "kind": "method",
+   "signature": "(canonicalize=False) -> List[stim.PauliString]",
+   "params": [
+    "canonicalize=False"
+   ],
+   "doc": "Returns the stabilizer generators of the tableau, optionally canonicalized."
+  },
+  {
+   "id": "stim.Tableau.to_state_vector",
+   "kind": "method",
+   "signature": "(endian='little') -> np.ndarray[np.complex64]",
+   "params": [
+    "endian='little'"
+   ],
+   "doc": "Returns the state vector produced by applying the tableau to the |0..0> state."
+  },
+  {
+   "id": "stim.Tableau.to_unitary_matrix",
+   "kind": "method",
+   "signature": "(endian) -> np.ndarray[np.complex64]",
+   "params": [
+    "endian"
+   ],
+   "doc": "Converts the tableau into a unitary matrix."
+  },
+  {
+   "id": "stim.Tableau.x_output",
+   "kind": "method",
+   "signature": "(target) -> stim.PauliString",
+   "params": [
+    "target"
+   ],
+   "doc": "Returns the result of conjugating a Pauli X by the tableau's Clifford operation."
+  },
+  {
+   "id": "stim.Tableau.x_output_pauli",
+   "kind": "method",
+   "signature": "(input_index, output_index) -> int",
+   "params": [
+    "input_index",
+    "output_index"
+   ],
+   "doc": "Constant-time version of `tableau.x_output(input_index)[output_index]`"
+  },
+  {
+   "id": "stim.Tableau.x_sign",
+   "kind": "method",
+   "signature": "(target) -> int",
+   "params": [
+    "target"
+   ],
+   "doc": "Returns just the sign of the result of conjugating an X generator."
+  },
+  {
+   "id": "stim.Tableau.y_output",
+   "kind": "method",
+   "signature": "(target) -> stim.PauliString",
+   "params": [
+    "target"
+   ],
+   "doc": "Returns the result of conjugating a Pauli Y by the tableau's Clifford operation."
+  },
+  {
+   "id": "stim.Tableau.y_output_pauli",
+   "kind": "method",
+   "signature": "(input_index, output_index) -> int",
+   "params": [
+    "input_index",
+    "output_index"
+   ],
+   "doc": "Constant-time version of `tableau.y_output(input_index)[output_index]`"
+  },
+  {
+   "id": "stim.Tableau.y_sign",
+   "kind": "method",
+   "signature": "(target) -> int",
+   "params": [
+    "target"
+   ],
+   "doc": "Returns just the sign of the result of conjugating a Y generator."
+  },
+  {
+   "id": "stim.Tableau.z_output",
+   "kind": "method",
+   "signature": "(target) -> stim.PauliString",
+   "params": [
+    "target"
+   ],
+   "doc": "Returns the result of conjugating a Pauli Z by the tableau's Clifford operation."
+  },
+  {
+   "id": "stim.Tableau.z_output_pauli",
+   "kind": "method",
+   "signature": "(input_index, output_index) -> int",
+   "params": [
+    "input_index",
+    "output_index"
+   ],
+   "doc": "Constant-time version of `tableau.z_output(input_index)[output_index]`"
+  },
+  {
+   "id": "stim.Tableau.z_sign",
+   "kind": "method",
+   "signature": "(target) -> int",
+   "params": [
+    "target"
+   ],
+   "doc": "Returns just the sign of the result of conjugating a Z generator."
+  },
+  {
+   "id": "stim.TableauIterator",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "Iterates over all stabilizer tableaus of a specified size."
+  },
+  {
+   "id": "stim.TableauIterator.__iter__",
+   "kind": "operator",
+   "signature": "() -> stim.TableauIterator",
+   "params": [],
+   "doc": "Returns an independent copy of the tableau iterator."
+  },
+  {
+   "id": "stim.TableauIterator.__next__",
+   "kind": "operator",
+   "signature": "() -> stim.Tableau",
+   "params": [],
+   "doc": "Returns the next iterated tableau."
+  },
+  {
+   "id": "stim.TableauSimulator",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "A stabilizer circuit simulator that tracks an inverse stabilizer tableau."
+  },
+  {
+   "id": "stim.TableauSimulator.__init__",
+   "kind": "operator",
+   "signature": "(seed=None) -> None",
+   "params": [
+    "seed=None"
+   ],
+   "doc": "Initializes a stim.TableauSimulator."
+  },
+  {
+   "id": "stim.TableauSimulator.c_xyz",
+   "kind": "method",
+   "signature": "(*targets) -> None",
+   "params": [
+    "*targets"
+   ],
+   "doc": "Applies a C_XYZ gate to the simulator's state."
+  },
+  {
+   "id": "stim.TableauSimulator.c_zyx",
+   "kind": "method",
+   "signature": "(*targets) -> None",
+   "params": [
+    "*targets"
+   ],
+   "doc": "Applies a C_ZYX gate to the simulator's state."
+  },
+  {
+   "id": "stim.TableauSimulator.canonical_stabilizers",
+   "kind": "method",
+   "signature": "() -> List[stim.PauliString]",
+   "params": [],
+   "doc": "Returns a standardized list of the simulator's current stabilizer generators."
+  },
+  {
+   "id": "stim.TableauSimulator.cnot",
+   "kind": "method",
+   "signature": "(*targets) -> None",
+   "params": [
+    "*targets"
+   ],
+   "doc": "Applies a controlled X gate to the simulator's state."
+  },
+  {
+   "id": "stim.TableauSimulator.copy",
+   "kind": "method",
+   "signature": "(copy_rng=False, seed=None) -> stim.TableauSimulator",
+   "params": [
+    "copy_rng=False",
+    "seed=None"
+   ],
+   "doc": "Returns a simulator with the same internal state, except perhaps its prng."
+  },
+  {
+   "id": "stim.TableauSimulator.current_inverse_tableau",
+   "kind": "method",
+   "signature": "() -> stim.Tableau",
+   "params": [],
+   "doc": "Returns a copy of the internal state of the simulator as a stim.Tableau."
+  },
+  {
+   "id": "stim.TableauSimulator.current_measurement_record",
+   "kind": "method",
+   "signature": "() -> List[bool]",
+   "params": [],
+   "doc": "Returns a copy of the record of all measurements performed by the simulator."
+  },
+  {
+   "id": "stim.TableauSimulator.cx",
+   "kind": "method",
+   "signature": "(*targets) -> None",
+   "params": [
+    "*targets"
+   ],
+   "doc": "Applies a controlled X gate to the simulator's state."
+  },
+  {
+   "id": "stim.TableauSimulator.cy",
+   "kind": "method",
+   "signature": "(*targets) -> None",
+   "params": [
+    "*targets"
+   ],
+   "doc": "Applies a controlled Y gate to the simulator's state."
+  },
+  {
+   "id": "stim.TableauSimulator.cz",
+   "kind": "method",
+   "signature": "(*targets) -> None",
+   "params": [
+    "*targets"
+   ],
+   "doc": "Applies a controlled Z gate to the simulator's state."
+  },
+  {
+   "id": "stim.TableauSimulator.depolarize1",
+   "kind": "method",
+   "signature": "(*targets, p)",
+   "params": [
+    "*targets",
+    "p"
+   ],
+   "doc": "Probabilistically applies single-qubit depolarization to targets."
+  },
+  {
+   "id": "stim.TableauSimulator.depolarize2",
+   "kind": "method",
+   "signature": "(*targets, p)",
+   "params": [
+    "*targets",
+    "p"
+   ],
+   "doc": "Probabilistically applies two-qubit depolarization to targets."
+  },
+  {
+   "id": "stim.TableauSimulator.do",
+   "kind": "method",
+   "signature": "(circuit_or_pauli_string) -> None",
+   "params": [
+    "circuit_or_pauli_string"
+   ],
+   "doc": "Applies a circuit or pauli string to the simulator's state."
+  },
+  {
+   "id": "stim.TableauSimulator.do_circuit",
+   "kind": "method",
+   "signature": "(circuit) -> None",
+   "params": [
+    "circuit"
+   ],
+   "doc": "Applies a circuit to the simulator's state."
+  },
+  {
+   "id": "stim.TableauSimulator.do_pauli_string",
+   "kind": "method",
+   "signature": "(pauli_string) -> None",
+   "params": [
+    "pauli_string"
+   ],
+   "doc": "Applies the paulis from a pauli string to the simulator's state."
+  },
+  {
+   "id": "stim.TableauSimulator.do_tableau",
+   "kind": "method",
+   "signature": "(tableau, targets) -> None",
+   "params": [
+    "tableau",
+    "targets"
+   ],
+   "doc": "Applies a custom tableau operation to qubits in the simulator."
+  },
+  {
+   "id": "stim.TableauSimulator.h",
+   "kind": "method",
+   "signature": "(*targets) -> None",
+   "params": [
+    "*targets"
+   ],
+   "doc": "Applies a Hadamard gate to the simulator's state."
+  },
+  {
+   "id": "stim.TableauSimulator.h_xy",
+   "kind": "method",
+   "signature": "(*targets) -> None",
+   "params": [
+    "*targets"
+   ],
+   "doc": "Applies an operation that swaps the X and Y axes to the simulator's state."
+  },
+  {
+   "id": "stim.TableauSimulator.h_xz",
+   "kind": "method",
+   "signature": "(*targets) -> None",
+   "params": [
+    "*targets"
+   ],
+   "doc": "Applies a Hadamard gate to the simulator's state."
+  },
+  {
+   "id": "stim.TableauSimulator.h_yz",
+   "kind": "method",
+   "signature": "(*targets) -> None",
+   "params": [
+    "*targets"
+   ],
+   "doc": "Applies an operation that swaps the Y and Z axes to the simulator's state."
+  },
+  {
+   "id": "stim.TableauSimulator.iswap",
+   "kind": "method",
+   "signature": "(*targets) -> None",
+   "params": [
+    "*targets"
+   ],
+   "doc": "Applies an ISWAP gate to the simulator's state."
+  },
+  {
+   "id": "stim.TableauSimulator.iswap_dag",
+   "kind": "method",
+   "signature": "(*targets) -> None",
+   "params": [
+    "*targets"
+   ],
+   "doc": "Applies an ISWAP_DAG gate to the simulator's state."
+  },
+  {
+   "id": "stim.TableauSimulator.measure",
+   "kind": "method",
+   "signature": "(target) -> bool",
+   "params": [
+    "target"
+   ],
+   "doc": "Measures a single qubit."
+  },
+  {
+   "id": "stim.TableauSimulator.measure_kickback",
+   "kind": "method",
+   "signature": "(target) -> tuple",
+   "params": [
+    "target"
+   ],
+   "doc": "Measures a qubit and returns the result as well as its Pauli kickback (if any)."
+  },
+  {
+   "id": "stim.TableauSimulator.measure_many",
+   "kind": "method",
+   "signature": "(*targets) -> List[bool]",
+   "params": [
+    "*targets"
+   ],
+   "doc": "Measures multiple qubits."
+  },
+  {
+   "id": "stim.TableauSimulator.measure_observable",
+   "kind": "method",
+   "signature": "(observable, flip_probability=0.0) -> bool",
+   "params": [
+    "observable",
+    "flip_probability=0.0"
+   ],
+   "doc": "Measures an pauli string observable, as if by an MPP instruction."
+  },
+  {
+   "id": "stim.TableauSimulator.num_qubits",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Returns the number of qubits currently being tracked by the simulator."
+  },
+  {
+   "id": "stim.TableauSimulator.peek_bloch",
+   "kind": "method",
+   "signature": "(target) -> stim.PauliString",
+   "params": [
+    "target"
+   ],
+   "doc": "Returns the state of the qubit as a single-qubit stim.PauliString stabilizer."
+  },
+  {
+   "id": "stim.TableauSimulator.peek_observable_expectation",
+   "kind": "method",
+   "signature": "(observable) -> int",
+   "params": [
+    "observable"
+   ],
+   "doc": "Determines the expected value of an observable."
+  },
+  {
+   "id": "stim.TableauSimulator.peek_x",
+   "kind": "method",
+   "signature": "(target) -> int",
+   "params": [
+    "target"
+   ],
+   "doc": "Returns the expected value of a qubit's X observable."
+  },
+  {
+   "id": "stim.TableauSimulator.peek_y",
+   "kind": "method",
+   "signature": "(target) -> int",
+   "params": [
+    "target"
+   ],
+   "doc": "Returns the expected value of a qubit's Y observable."
+  },
+  {
+   "id": "stim.TableauSimulator.peek_z",
+   "kind": "method",
+   "signature": "(target) -> int",
+   "params": [
+    "target"
+   ],
+   "doc": "Returns the expected value of a qubit's Z observable."
+  },
+  {
+   "id": "stim.TableauSimulator.postselect_observable",
+   "kind": "method",
+   "signature": "(observable, desired_value=False) -> None",
+   "params": [
+    "observable",
+    "desired_value=False"
+   ],
+   "doc": "Projects into a desired observable, or raises an exception if it was impossible."
+  },
+  {
+   "id": "stim.TableauSimulator.postselect_x",
+   "kind": "method",
+   "signature": "(targets, desired_value) -> None",
+   "params": [
+    "targets",
+    "desired_value"
+   ],
+   "doc": "Postselects qubits in the X basis, or raises an exception."
+  },
+  {
+   "id": "stim.TableauSimulator.postselect_y",
+   "kind": "method",
+   "signature": "(targets, desired_value) -> None",
+   "params": [
+    "targets",
+    "desired_value"
+   ],
+   "doc": "Postselects qubits in the Y basis, or raises an exception."
+  },
+  {
+   "id": "stim.TableauSimulator.postselect_z",
+   "kind": "method",
+   "signature": "(targets, desired_value) -> None",
+   "params": [
+    "targets",
+    "desired_value"
+   ],
+   "doc": "Postselects qubits in the Z basis, or raises an exception."
+  },
+  {
+   "id": "stim.TableauSimulator.reset",
+   "kind": "method",
+   "signature": "(*targets) -> None",
+   "params": [
+    "*targets"
+   ],
+   "doc": "Resets qubits to the |0> state."
+  },
+  {
+   "id": "stim.TableauSimulator.reset_x",
+   "kind": "method",
+   "signature": "(*targets) -> None",
+   "params": [
+    "*targets"
+   ],
+   "doc": "Resets qubits to the |+> state."
+  },
+  {
+   "id": "stim.TableauSimulator.reset_y",
+   "kind": "method",
+   "signature": "(*targets) -> None",
+   "params": [
+    "*targets"
+   ],
+   "doc": "Resets qubits to the |i> state."
+  },
+  {
+   "id": "stim.TableauSimulator.reset_z",
+   "kind": "method",
+   "signature": "(*targets) -> None",
+   "params": [
+    "*targets"
+   ],
+   "doc": "Resets qubits to the |0> state."
+  },
+  {
+   "id": "stim.TableauSimulator.s",
+   "kind": "method",
+   "signature": "(*targets) -> None",
+   "params": [
+    "*targets"
+   ],
+   "doc": "Applies a SQRT_Z gate to the simulator's state."
+  },
+  {
+   "id": "stim.TableauSimulator.s_dag",
+   "kind": "method",
+   "signature": "(*targets) -> None",
+   "params": [
+    "*targets"
+   ],
+   "doc": "Applies a SQRT_Z_DAG gate to the simulator's state."
+  },
+  {
+   "id": "stim.TableauSimulator.set_inverse_tableau",
+   "kind": "method",
+   "signature": "(new_inverse_tableau) -> None",
+   "params": [
+    "new_inverse_tableau"
+   ],
+   "doc": "Overwrites the simulator's internal state with the given inverse tableau."
+  },
+  {
+   "id": "stim.TableauSimulator.set_num_qubits",
+   "kind": "method",
+   "signature": "(new_num_qubits) -> None",
+   "params": [
+    "new_num_qubits"
+   ],
+   "doc": "Resizes the simulator's internal state."
+  },
+  {
+   "id": "stim.TableauSimulator.set_state_from_stabilizers",
+   "kind": "method",
+   "signature": "(stabilizers, allow_redundant=False, allow_underconstrained=False) -> None",
+   "params": [
+    "stabilizers",
+    "allow_redundant=False",
+    "allow_underconstrained=False"
+   ],
+   "doc": "Sets the tableau simulator's state to a state satisfying the given stabilizers."
+  },
+  {
+   "id": "stim.TableauSimulator.set_state_from_state_vector",
+   "kind": "method",
+   "signature": "(state_vector, endian) -> None",
+   "params": [
+    "state_vector",
+    "endian"
+   ],
+   "doc": "Sets the simulator's state to a superposition specified by an amplitude vector."
+  },
+  {
+   "id": "stim.TableauSimulator.sqrt_x",
+   "kind": "method",
+   "signature": "(*targets) -> None",
+   "params": [
+    "*targets"
+   ],
+   "doc": "Applies a SQRT_X gate to the simulator's state."
+  },
+  {
+   "id": "stim.TableauSimulator.sqrt_x_dag",
+   "kind": "method",
+   "signature": "(*targets) -> None",
+   "params": [
+    "*targets"
+   ],
+   "doc": "Applies a SQRT_X_DAG gate to the simulator's state."
+  },
+  {
+   "id": "stim.TableauSimulator.sqrt_y",
+   "kind": "method",
+   "signature": "(*targets) -> None",
+   "params": [
+    "*targets"
+   ],
+   "doc": "Applies a SQRT_Y gate to the simulator's state."
+  },
+  {
+   "id": "stim.TableauSimulator.sqrt_y_dag",
+   "kind": "method",
+   "signature": "(*targets) -> None",
+   "params": [
+    "*targets"
+   ],
+   "doc": "Applies a SQRT_Y_DAG gate to the simulator's state."
+  },
+  {
+   "id": "stim.TableauSimulator.state_vector",
+   "kind": "method",
+   "signature": "(endian='little') -> np.ndarray[np.complex64]",
+   "params": [
+    "endian='little'"
+   ],
+   "doc": "Returns a wavefunction for the simulator's current state."
+  },
+  {
+   "id": "stim.TableauSimulator.swap",
+   "kind": "method",
+   "signature": "(*targets) -> None",
+   "params": [
+    "*targets"
+   ],
+   "doc": "Applies a swap gate to the simulator's state."
+  },
+  {
+   "id": "stim.TableauSimulator.x",
+   "kind": "method",
+   "signature": "(*targets) -> None",
+   "params": [
+    "*targets"
+   ],
+   "doc": "Applies a Pauli X gate to the simulator's state."
+  },
+  {
+   "id": "stim.TableauSimulator.x_error",
+   "kind": "method",
+   "signature": "(*targets, p)",
+   "params": [
+    "*targets",
+    "p"
+   ],
+   "doc": "Probabilistically applies X errors to targets."
+  },
+  {
+   "id": "stim.TableauSimulator.xcx",
+   "kind": "method",
+   "signature": "(*targets) -> None",
+   "params": [
+    "*targets"
+   ],
+   "doc": "Applies an X-controlled X gate to the simulator's state."
+  },
+  {
+   "id": "stim.TableauSimulator.xcy",
+   "kind": "method",
+   "signature": "(*targets) -> None",
+   "params": [
+    "*targets"
+   ],
+   "doc": "Applies an X-controlled Y gate to the simulator's state."
+  },
+  {
+   "id": "stim.TableauSimulator.xcz",
+   "kind": "method",
+   "signature": "(*targets) -> None",
+   "params": [
+    "*targets"
+   ],
+   "doc": "Applies an X-controlled Z gate to the simulator's state."
+  },
+  {
+   "id": "stim.TableauSimulator.y",
+   "kind": "method",
+   "signature": "(*targets) -> None",
+   "params": [
+    "*targets"
+   ],
+   "doc": "Applies a Pauli Y gate to the simulator's state."
+  },
+  {
+   "id": "stim.TableauSimulator.y_error",
+   "kind": "method",
+   "signature": "(*targets, p)",
+   "params": [
+    "*targets",
+    "p"
+   ],
+   "doc": "Probabilistically applies Y errors to targets."
+  },
+  {
+   "id": "stim.TableauSimulator.ycx",
+   "kind": "method",
+   "signature": "(*targets) -> None",
+   "params": [
+    "*targets"
+   ],
+   "doc": "Applies a Y-controlled X gate to the simulator's state."
+  },
+  {
+   "id": "stim.TableauSimulator.ycy",
+   "kind": "method",
+   "signature": "(*targets) -> None",
+   "params": [
+    "*targets"
+   ],
+   "doc": "Applies a Y-controlled Y gate to the simulator's state."
+  },
+  {
+   "id": "stim.TableauSimulator.ycz",
+   "kind": "method",
+   "signature": "(*targets) -> None",
+   "params": [
+    "*targets"
+   ],
+   "doc": "Applies a Y-controlled Z gate to the simulator's state."
+  },
+  {
+   "id": "stim.TableauSimulator.z",
+   "kind": "method",
+   "signature": "(*targets) -> None",
+   "params": [
+    "*targets"
+   ],
+   "doc": "Applies a Pauli Z gate to the simulator's state."
+  },
+  {
+   "id": "stim.TableauSimulator.z_error",
+   "kind": "method",
+   "signature": "(*targets, p)",
+   "params": [
+    "*targets",
+    "p"
+   ],
+   "doc": "Probabilistically applies Z errors to targets."
+  },
+  {
+   "id": "stim.TableauSimulator.zcx",
+   "kind": "method",
+   "signature": "(*targets) -> None",
+   "params": [
+    "*targets"
+   ],
+   "doc": "Applies a controlled X gate to the simulator's state."
+  },
+  {
+   "id": "stim.TableauSimulator.zcy",
+   "kind": "method",
+   "signature": "(*targets) -> None",
+   "params": [
+    "*targets"
+   ],
+   "doc": "Applies a controlled Y gate to the simulator's state."
+  },
+  {
+   "id": "stim.TableauSimulator.zcz",
+   "kind": "method",
+   "signature": "(*targets) -> None",
+   "params": [
+    "*targets"
+   ],
+   "doc": "Applies a controlled Z gate to the simulator's state."
+  },
+  {
+   "id": "stim.gate_data",
+   "kind": "function",
+   "signature": "(name) -> stim.GateData | () -> Dict[str, stim.GateData] | (name=None) -> Union[str, Dict[str, stim.GateData]]",
+   "params": [
+    "name",
+    "name=None"
+   ],
+   "doc": "Returns gate data for the given named gate, or all gates."
+  },
+  {
+   "id": "stim.main",
+   "kind": "function",
+   "signature": "(command_line_args) -> int",
+   "params": [
+    "command_line_args"
+   ],
+   "doc": "Runs the command line tool version of stim on the given arguments."
+  },
+  {
+   "id": "stim.read_shot_data_file",
+   "kind": "function",
+   "signature": "(path, format, bit_packed=False, num_measurements=0, num_detectors=0, num_observables=0) -> np.ndarray | (path, format, bit_packed=False, num_measurements=0, num_detectors=0, num_observables=0, separate_observables) -> Tuple[np.ndarray, np.ndarray] | (path, format, bit_packed=False, num_measurements=0, num_detectors=0, num_observables=0, separate_observables=False) -> Union[Tuple[np.ndarray, np.ndarray], np.ndarray]",
+   "params": [
+    "path",
+    "format",
+    "bit_packed=False",
+    "num_measurements=0",
+    "num_detectors=0",
+    "num_observables=0",
+    "separate_observables",
+    "separate_observables=False"
+   ],
+   "doc": "Reads shot data, such as measurement samples, from a file."
+  },
+  {
+   "id": "stim.target_combined_paulis",
+   "kind": "function",
+   "signature": "(paulis, invert=False) -> stim.GateTarget",
+   "params": [
+    "paulis",
+    "invert=False"
+   ],
+   "doc": "Returns a list of targets encoding a pauli product for instructions like MPP."
+  },
+  {
+   "id": "stim.target_combiner",
+   "kind": "function",
+   "signature": "() -> stim.GateTarget",
+   "params": [],
+   "doc": "Returns a target combiner that can be used to build Pauli products."
+  },
+  {
+   "id": "stim.target_inv",
+   "kind": "function",
+   "signature": "(qubit_index) -> stim.GateTarget",
+   "params": [
+    "qubit_index"
+   ],
+   "doc": "Returns a target flagged as inverted."
+  },
+  {
+   "id": "stim.target_logical_observable_id",
+   "kind": "function",
+   "signature": "(index) -> stim.DemTarget",
+   "params": [
+    "index"
+   ],
+   "doc": "Returns a logical observable id identifying a frame change."
+  },
+  {
+   "id": "stim.target_pauli",
+   "kind": "function",
+   "signature": "(qubit_index, pauli, invert=False) -> stim.GateTarget",
+   "params": [
+    "qubit_index",
+    "pauli",
+    "invert=False"
+   ],
+   "doc": "Returns a pauli target that can be passed into `stim.Circuit.append`."
+  },
+  {
+   "id": "stim.target_rec",
+   "kind": "function",
+   "signature": "(lookback_index) -> stim.GateTarget",
+   "params": [
+    "lookback_index"
+   ],
+   "doc": "Returns a measurement record target with the given lookback."
+  },
+  {
+   "id": "stim.target_relative_detector_id",
+   "kind": "function",
+   "signature": "(index) -> stim.DemTarget",
+   "params": [
+    "index"
+   ],
+   "doc": "Returns a relative detector id (e.g. \"D5\" in a .dem file)."
+  },
+  {
+   "id": "stim.target_separator",
+   "kind": "function",
+   "signature": "() -> stim.DemTarget",
+   "params": [],
+   "doc": "Returns a target separator (e.g. \"^\" in a .dem file)."
+  },
+  {
+   "id": "stim.target_sweep_bit",
+   "kind": "function",
+   "signature": "(sweep_bit_index) -> stim.GateTarget",
+   "params": [
+    "sweep_bit_index"
+   ],
+   "doc": "Returns a sweep bit target that can be passed into `stim.Circuit.append`."
+  },
+  {
+   "id": "stim.target_x",
+   "kind": "function",
+   "signature": "(qubit_index, invert=False) -> stim.GateTarget",
+   "params": [
+    "qubit_index",
+    "invert=False"
+   ],
+   "doc": "Returns a Pauli X target that can be passed into `stim.Circuit.append`."
+  },
+  {
+   "id": "stim.target_y",
+   "kind": "function",
+   "signature": "(qubit_index, invert=False) -> stim.GateTarget",
+   "params": [
+    "qubit_index",
+    "invert=False"
+   ],
+   "doc": "Returns a Pauli Y target that can be passed into `stim.Circuit.append`."
+  },
+  {
+   "id": "stim.target_z",
+   "kind": "function",
+   "signature": "(qubit_index, invert=False) -> stim.GateTarget",
+   "params": [
+    "qubit_index",
+    "invert=False"
+   ],
+   "doc": "Returns a Pauli Z target that can be passed into `stim.Circuit.append`."
+  },
+  {
+   "id": "stim.write_shot_data_file",
+   "kind": "function",
+   "signature": "(data, path, format, num_measurements=0, num_detectors=0, num_observables=0) -> None",
+   "params": [
+    "data",
+    "path",
+    "format",
+    "num_measurements=0",
+    "num_detectors=0",
+    "num_observables=0"
+   ],
+   "doc": "Writes shot data, such as measurement samples, to a file."
+  }
+ ]
+}

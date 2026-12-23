@@ -1,0 +1,4068 @@
+{
+ "tool": "xtim",
+ "version": "4.4.0",
+ "python": "3.13.18",
+ "skipped_modules": [],
+ "items": [
+  {
+   "id": "xtim-command.analyze_errors",
+   "kind": "command",
+   "signature": "",
+   "params": [],
+   "doc": "export the detector error model"
+  },
+  {
+   "id": "xtim-command.analyze_errors.--clifford-cutoff",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "keep only each Clifford fault's patterns flipping <= T detectors (default 2 = graphlike/matching-friendly, but dropped patterns can lower the suppression order and faults whose fixed part flips > 2 de"
+  },
+  {
+   "id": "xtim-command.analyze_errors.--erasure",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "research option: write each coset Clifford record as ONE line 'erasure[clifford:f<id>](p) <offset> | <gen 1> | ... | <gen v>' (flip offset + a uniformly random element of span(gens) with probability p"
+  },
+  {
+   "id": "xtim-command.analyze_errors.--in",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "circuit file (extended Stim dialect)"
+  },
+  {
+   "id": "xtim-command.analyze_errors.--no-expectations",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "omit the PAULI_EXPECTATION L-columns (detector/observable-only DEM)"
+  },
+  {
+   "id": "xtim-command.analyze_errors.--out",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "default: stdout"
+  },
+  {
+   "id": "xtim-command.detect",
+   "kind": "command",
+   "signature": "",
+   "params": [],
+   "doc": "sample detection events (+ observable flips)"
+  },
+  {
+   "id": "xtim-command.detect.--in",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "circuit file (extended Stim dialect)"
+  },
+  {
+   "id": "xtim-command.detect.--obs_out",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "observable flips"
+  },
+  {
+   "id": "xtim-command.detect.--out",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "detection events (default: stdout)"
+  },
+  {
+   "id": "xtim-command.detect.--out_format",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "01|b8|dets|r8 (Stim byte conventions; dets/r8 bit- record formats label channels D#/L#)"
+  },
+  {
+   "id": "xtim-command.detect.--seed",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "engine RNG seed (default 0)"
+  },
+  {
+   "id": "xtim-command.detect.--shots",
+   "kind": "option",
+   "signature": "",
+   "params": [],
+   "doc": "number of shots to sample"
+  },
+  {
+   "id": "xtim-format.01",
+   "kind": "format",
+   "signature": "",
+   "params": [],
+   "doc": "Shot data format 01"
+  },
+  {
+   "id": "xtim-format.b8",
+   "kind": "format",
+   "signature": "",
+   "params": [],
+   "doc": "Shot data format b8"
+  },
+  {
+   "id": "xtim-format.circuit-text(extended Stim)",
+   "kind": "format",
+   "signature": "",
+   "params": [],
+   "doc": "Circuit text, Stim's with more instructions"
+  },
+  {
+   "id": "xtim-format.dets",
+   "kind": "format",
+   "signature": "",
+   "params": [],
+   "doc": "Shot data format dets"
+  },
+  {
+   "id": "xtim-format.r8",
+   "kind": "format",
+   "signature": "",
+   "params": [],
+   "doc": "Shot data format r8"
+  },
+  {
+   "id": "xtim-format.xdem",
+   "kind": "format",
+   "signature": "",
+   "params": [],
+   "doc": "Extended detector error model file"
+  },
+  {
+   "id": "xtim-gate.CCZ",
+   "kind": "gate",
+   "signature": "XtimParseError: line 1: CCZ: target count must be a positive multiple of 3",
+   "params": [],
+   "doc": "Doubly controlled Z"
+  },
+  {
+   "id": "xtim-gate.CH",
+   "kind": "gate",
+   "signature": "XtimParseError: line 1: CH: target count must be a positive multiple of 2",
+   "params": [],
+   "doc": "Controlled Hadamard"
+  },
+  {
+   "id": "xtim-gate.CNOT",
+   "kind": "gate",
+   "signature": "XtimParseError: line 1: CNOT: target count must be a positive multiple of 2",
+   "params": [],
+   "doc": "Alternate name: `CNOT` Alternate name: `ZCX` The Z-controlled X gate."
+  },
+  {
+   "id": "xtim-gate.CORRELATED_ERROR",
+   "kind": "gate",
+   "signature": "XtimParseError: line 1: CORRELATED_ERROR: expected exactly one probability argument",
+   "params": [],
+   "doc": "Alternate name: `CORRELATED_ERROR` Probabilistically applies a Pauli product error with a given probability."
+  },
+  {
+   "id": "xtim-gate.CS",
+   "kind": "gate",
+   "signature": "XtimParseError: line 1: CS: target count must be a positive multiple of 2",
+   "params": [],
+   "doc": "Controlled S"
+  },
+  {
+   "id": "xtim-gate.CS_DAG",
+   "kind": "gate",
+   "signature": "XtimParseError: line 1: CS_DAG: target count must be a positive multiple of 2",
+   "params": [],
+   "doc": "Inverse of controlled S"
+  },
+  {
+   "id": "xtim-gate.CX",
+   "kind": "gate",
+   "signature": "XtimParseError: line 1: CX: target count must be a positive multiple of 2",
+   "params": [],
+   "doc": "Alternate name: `CNOT` Alternate name: `ZCX` The Z-controlled X gate."
+  },
+  {
+   "id": "xtim-gate.CXSWAP",
+   "kind": "gate",
+   "signature": "XtimParseError: line 1: CXSWAP: target count must be a positive multiple of 2",
+   "params": [],
+   "doc": "A combination CX-then-SWAP gate."
+  },
+  {
+   "id": "xtim-gate.CY",
+   "kind": "gate",
+   "signature": "XtimParseError: line 1: CY: target count must be a positive multiple of 2",
+   "params": [],
+   "doc": "Alternate name: `ZCY` The Z-controlled Y gate."
+  },
+  {
+   "id": "xtim-gate.CZ",
+   "kind": "gate",
+   "signature": "XtimParseError: line 1: CZ: target count must be a positive multiple of 2",
+   "params": [],
+   "doc": "Alternate name: `ZCZ` The Z-controlled Z gate."
+  },
+  {
+   "id": "xtim-gate.CZSWAP",
+   "kind": "gate",
+   "signature": "XtimParseError: line 1: CZSWAP: target count must be a positive multiple of 2",
+   "params": [],
+   "doc": "Alternate name: `SWAPCZ` A combination CZ-and-SWAP gate."
+  },
+  {
+   "id": "xtim-gate.C_NXYZ",
+   "kind": "gate",
+   "signature": "",
+   "params": [],
+   "doc": "Performs the period-3 cycle -X -> Y -> Z -> -X."
+  },
+  {
+   "id": "xtim-gate.C_NZYX",
+   "kind": "gate",
+   "signature": "",
+   "params": [],
+   "doc": "Performs the period-3 cycle X -> -Z -> Y -> X."
+  },
+  {
+   "id": "xtim-gate.C_XNYZ",
+   "kind": "gate",
+   "signature": "",
+   "params": [],
+   "doc": "Performs the period-3 cycle X -> -Y -> Z -> X."
+  },
+  {
+   "id": "xtim-gate.C_XYNZ",
+   "kind": "gate",
+   "signature": "",
+   "params": [],
+   "doc": "Performs the period-3 cycle X -> Y -> -Z -> X."
+  },
+  {
+   "id": "xtim-gate.C_XYZ",
+   "kind": "gate",
+   "signature": "",
+   "params": [],
+   "doc": "Right handed period 3 axis cycling gate, sending X -> Y -> Z -> X."
+  },
+  {
+   "id": "xtim-gate.C_ZNYX",
+   "kind": "gate",
+   "signature": "",
+   "params": [],
+   "doc": "Performs the period-3 cycle X -> Z -> -Y -> X."
+  },
+  {
+   "id": "xtim-gate.C_ZYNX",
+   "kind": "gate",
+   "signature": "",
+   "params": [],
+   "doc": "Performs the period-3 cycle -X -> Z -> Y -> -X."
+  },
+  {
+   "id": "xtim-gate.C_ZYX",
+   "kind": "gate",
+   "signature": "",
+   "params": [],
+   "doc": "Left handed period 3 axis cycling gate, sending Z -> Y -> X -> Z."
+  },
+  {
+   "id": "xtim-gate.DECISION",
+   "kind": "gate",
+   "signature": "XtimParseError: line 1: DECISION: needs one non-negative integer argument",
+   "params": [],
+   "doc": "Names a record as a decision bit"
+  },
+  {
+   "id": "xtim-gate.DEPOLARIZE1",
+   "kind": "gate",
+   "signature": "XtimParseError: line 1: DEPOLARIZE1: expected 1 probability argument(s)",
+   "params": [],
+   "doc": "The single qubit depolarizing channel."
+  },
+  {
+   "id": "xtim-gate.DEPOLARIZE2",
+   "kind": "gate",
+   "signature": "XtimParseError: line 1: DEPOLARIZE2: expected 1 probability argument(s)",
+   "params": [],
+   "doc": "The two qubit depolarizing channel."
+  },
+  {
+   "id": "xtim-gate.DETECTOR",
+   "kind": "gate",
+   "signature": "XtimParseError: line 1: DETECTOR: expected rec[-k], got '0'",
+   "params": [],
+   "doc": "Annotates that a set of measurements can be used to detect errors, because the set's parity should be deterministic."
+  },
+  {
+   "id": "xtim-gate.E",
+   "kind": "gate",
+   "signature": "XtimParseError: line 1: E: expected exactly one probability argument",
+   "params": [],
+   "doc": "Alternate name: `CORRELATED_ERROR` Probabilistically applies a Pauli product error with a given probability."
+  },
+  {
+   "id": "xtim-gate.ELSE_CORRELATED_ERROR",
+   "kind": "gate",
+   "signature": "XtimParseError: line 1: ELSE_CORRELATED_ERROR: expected exactly one probability argument",
+   "params": [],
+   "doc": "Probabilistically applies a Pauli product error with a given probability, unless the \"correlated error occurred flag\" is set."
+  },
+  {
+   "id": "xtim-gate.H",
+   "kind": "gate",
+   "signature": "",
+   "params": [],
+   "doc": "Alternate name: `H_XZ` The Hadamard gate."
+  },
+  {
+   "id": "xtim-gate.HERALDED_ERASE",
+   "kind": "gate",
+   "signature": "XtimParseError: line 1: 'HERALDED_ERASE' is a Stim heralded/erasure-noise instruction, not supported in v1; model erasures with PAULI_CHANNEL_* or post-selection",
+   "params": [],
+   "doc": "The heralded erasure noise channel."
+  },
+  {
+   "id": "xtim-gate.HERALDED_PAULI_CHANNEL_1",
+   "kind": "gate",
+   "signature": "XtimParseError: line 1: 'HERALDED_PAULI_CHANNEL_1' is a Stim heralded/erasure-noise instruction, not supported in v1; model erasures with PAULI_CHANNEL_* or post-selection",
+   "params": [],
+   "doc": "A heralded error channel that applies biased noise."
+  },
+  {
+   "id": "xtim-gate.H_NXY",
+   "kind": "gate",
+   "signature": "",
+   "params": [],
+   "doc": "A variant of the Hadamard gate that swaps the -X and +Y axes."
+  },
+  {
+   "id": "xtim-gate.H_NXZ",
+   "kind": "gate",
+   "signature": "",
+   "params": [],
+   "doc": "A variant of the Hadamard gate that swaps the -X and +Z axes."
+  },
+  {
+   "id": "xtim-gate.H_NYZ",
+   "kind": "gate",
+   "signature": "",
+   "params": [],
+   "doc": "A variant of the Hadamard gate that swaps the -Y and +Z axes."
+  },
+  {
+   "id": "xtim-gate.H_XY",
+   "kind": "gate",
+   "signature": "",
+   "params": [],
+   "doc": "A variant of the Hadamard gate that swaps the X and Y axes (instead of X and Z)."
+  },
+  {
+   "id": "xtim-gate.H_XZ",
+   "kind": "gate",
+   "signature": "",
+   "params": [],
+   "doc": "Alternate name: `H_XZ` The Hadamard gate."
+  },
+  {
+   "id": "xtim-gate.H_YZ",
+   "kind": "gate",
+   "signature": "",
+   "params": [],
+   "doc": "A variant of the Hadamard gate that swaps the Y and Z axes (instead of X and Z)."
+  },
+  {
+   "id": "xtim-gate.I",
+   "kind": "gate",
+   "signature": "",
+   "params": [],
+   "doc": "The identity gate."
+  },
+  {
+   "id": "xtim-gate.IF",
+   "kind": "gate",
+   "signature": "XtimParseError: line 1: malformed IF (expected 'IF [!]name[bit] {')",
+   "params": [],
+   "doc": "Block that runs when a named decision bit is set"
+  },
+  {
+   "id": "xtim-gate.II",
+   "kind": "gate",
+   "signature": "XtimParseError: line 1: II: target count must be a positive multiple of 2",
+   "params": [],
+   "doc": "A two-qubit identity gate."
+  },
+  {
+   "id": "xtim-gate.II_ERROR",
+   "kind": "gate",
+   "signature": "XtimParseError: line 1: II_ERROR: target count must be a multiple of 2",
+   "params": [],
+   "doc": "Applies a two-qubit identity with a given probability."
+  },
+  {
+   "id": "xtim-gate.INPUT_BITS",
+   "kind": "gate",
+   "signature": "XtimParseError: line 1: INPUT_BITS: the first target is the port NAME, got the number '0' \u2014 write `INPUT_BITS <name> 0 ...` (e.g. `INPUT_BITS in 0 ...`)",
+   "params": [],
+   "doc": "Names the classical inputs of a segment"
+  },
+  {
+   "id": "xtim-gate.INPUT_QUBITS",
+   "kind": "gate",
+   "signature": "XtimParseError: line 1: INPUT_QUBITS: the first target is the port NAME, got the number '0' \u2014 write `INPUT_QUBITS <name> 0 ...` (e.g. `INPUT_QUBITS in 0 ...`)",
+   "params": [],
+   "doc": "Names the input qubits of a segment"
+  },
+  {
+   "id": "xtim-gate.ISWAP",
+   "kind": "gate",
+   "signature": "XtimParseError: line 1: ISWAP: target count must be a positive multiple of 2",
+   "params": [],
+   "doc": "Swaps two qubits and phases the -1 eigenspace of the ZZ observable by i."
+  },
+  {
+   "id": "xtim-gate.ISWAP_DAG",
+   "kind": "gate",
+   "signature": "XtimParseError: line 1: ISWAP_DAG: target count must be a positive multiple of 2",
+   "params": [],
+   "doc": "Swaps two qubits and phases the -1 eigenspace of the ZZ observable by -i."
+  },
+  {
+   "id": "xtim-gate.I_ERROR",
+   "kind": "gate",
+   "signature": "",
+   "params": [],
+   "doc": "Applies an identity with a given probability."
+  },
+  {
+   "id": "xtim-gate.M",
+   "kind": "gate",
+   "signature": "",
+   "params": [],
+   "doc": "Alternate name: `MZ` Z-basis measurement."
+  },
+  {
+   "id": "xtim-gate.MPAD",
+   "kind": "gate",
+   "signature": "",
+   "params": [],
+   "doc": "Pads the measurement record with the listed measurement results."
+  },
+  {
+   "id": "xtim-gate.MPP",
+   "kind": "gate",
+   "signature": "XtimParseError: line 1: MPP: bad Pauli term '0'",
+   "params": [],
+   "doc": "Measures general pauli product operators, like X1*Y2*Z3."
+  },
+  {
+   "id": "xtim-gate.MR",
+   "kind": "gate",
+   "signature": "",
+   "params": [],
+   "doc": "Alternate name: `MRZ` Z-basis demolition measurement (optionally noisy)."
+  },
+  {
+   "id": "xtim-gate.MRX",
+   "kind": "gate",
+   "signature": "",
+   "params": [],
+   "doc": "X-basis demolition measurement (optionally noisy)."
+  },
+  {
+   "id": "xtim-gate.MRY",
+   "kind": "gate",
+   "signature": "",
+   "params": [],
+   "doc": "Y-basis demolition measurement (optionally noisy)."
+  },
+  {
+   "id": "xtim-gate.MRZ",
+   "kind": "gate",
+   "signature": "",
+   "params": [],
+   "doc": "Alternate name: `MRZ` Z-basis demolition measurement (optionally noisy)."
+  },
+  {
+   "id": "xtim-gate.MX",
+   "kind": "gate",
+   "signature": "",
+   "params": [],
+   "doc": "X-basis measurement."
+  },
+  {
+   "id": "xtim-gate.MXX",
+   "kind": "gate",
+   "signature": "XtimParseError: line 1: MXX: needs an even, positive number of targets",
+   "params": [],
+   "doc": "Two-qubit X basis parity measurement."
+  },
+  {
+   "id": "xtim-gate.MY",
+   "kind": "gate",
+   "signature": "",
+   "params": [],
+   "doc": "Y-basis measurement."
+  },
+  {
+   "id": "xtim-gate.MYY",
+   "kind": "gate",
+   "signature": "XtimParseError: line 1: MYY: needs an even, positive number of targets",
+   "params": [],
+   "doc": "Two-qubit Y basis parity measurement."
+  },
+  {
+   "id": "xtim-gate.MZ",
+   "kind": "gate",
+   "signature": "",
+   "params": [],
+   "doc": "Alternate name: `MZ` Z-basis measurement."
+  },
+  {
+   "id": "xtim-gate.MZZ",
+   "kind": "gate",
+   "signature": "XtimParseError: line 1: MZZ: needs an even, positive number of targets",
+   "params": [],
+   "doc": "Two-qubit Z basis parity measurement."
+  },
+  {
+   "id": "xtim-gate.OBSERVABLE_INCLUDE",
+   "kind": "gate",
+   "signature": "XtimParseError: line 1: OBSERVABLE_INCLUDE: needs one non-negative integer argument",
+   "params": [],
+   "doc": "Adds measurement records to a specified logical observable."
+  },
+  {
+   "id": "xtim-gate.OUTPUT_QUBITS",
+   "kind": "gate",
+   "signature": "XtimParseError: line 1: OUTPUT_QUBITS: the first target is the port NAME, got the qubit index '0' \u2014 write `OUTPUT_QUBITS <name> 0 ...` (e.g. `OUTPUT_QUBITS out 0 ...`)",
+   "params": [],
+   "doc": "Names the output qubits"
+  },
+  {
+   "id": "xtim-gate.PAULI_CHANNEL_1",
+   "kind": "gate",
+   "signature": "XtimParseError: line 1: PAULI_CHANNEL_1: expected 3 probability argument(s)",
+   "params": [],
+   "doc": "A single qubit Pauli error channel with explicitly specified probabilities for each case."
+  },
+  {
+   "id": "xtim-gate.PAULI_CHANNEL_2",
+   "kind": "gate",
+   "signature": "XtimParseError: line 1: PAULI_CHANNEL_2: expected 15 probability argument(s)",
+   "params": [],
+   "doc": "A two qubit Pauli error channel with explicitly specified probabilities for each case."
+  },
+  {
+   "id": "xtim-gate.PAULI_EXPECTATION",
+   "kind": "gate",
+   "signature": "XtimParseError: line 1: PAULI_EXPECTATION: needs one integer label argument",
+   "params": [],
+   "doc": "Expectation value of a Pauli product"
+  },
+  {
+   "id": "xtim-gate.QUBIT_COORDS",
+   "kind": "gate",
+   "signature": "",
+   "params": [],
+   "doc": "Annotates the location of a qubit."
+  },
+  {
+   "id": "xtim-gate.R",
+   "kind": "gate",
+   "signature": "",
+   "params": [],
+   "doc": "Alternate name: `RZ` Z-basis reset."
+  },
+  {
+   "id": "xtim-gate.REPEAT",
+   "kind": "gate",
+   "signature": "XtimParseError: line 1: malformed REPEAT (expected 'REPEAT <n> {')",
+   "params": [],
+   "doc": "Repeats the instructions in its body N times."
+  },
+  {
+   "id": "xtim-gate.RX",
+   "kind": "gate",
+   "signature": "",
+   "params": [],
+   "doc": "X-basis reset."
+  },
+  {
+   "id": "xtim-gate.RY",
+   "kind": "gate",
+   "signature": "",
+   "params": [],
+   "doc": "Y-basis reset."
+  },
+  {
+   "id": "xtim-gate.RZ",
+   "kind": "gate",
+   "signature": "",
+   "params": [],
+   "doc": "Alternate name: `RZ` Z-basis reset."
+  },
+  {
+   "id": "xtim-gate.S",
+   "kind": "gate",
+   "signature": "",
+   "params": [],
+   "doc": "Alternate name: `SQRT_Z` Principal square root of Z gate."
+  },
+  {
+   "id": "xtim-gate.SHIFT_COORDS",
+   "kind": "gate",
+   "signature": "",
+   "params": [],
+   "doc": "Accumulates offsets that affect qubit coordinates and detector coordinates."
+  },
+  {
+   "id": "xtim-gate.SPP",
+   "kind": "gate",
+   "signature": "XtimParseError: line 1: SPP: bad Pauli term '0'",
+   "params": [],
+   "doc": "The generalized S gate."
+  },
+  {
+   "id": "xtim-gate.SPP_DAG",
+   "kind": "gate",
+   "signature": "XtimParseError: line 1: SPP_DAG: bad Pauli term '0'",
+   "params": [],
+   "doc": "The generalized S_DAG gate."
+  },
+  {
+   "id": "xtim-gate.SQRT_X",
+   "kind": "gate",
+   "signature": "",
+   "params": [],
+   "doc": "Principal square root of X gate."
+  },
+  {
+   "id": "xtim-gate.SQRT_XX",
+   "kind": "gate",
+   "signature": "XtimParseError: line 1: SQRT_XX: target count must be a positive multiple of 2",
+   "params": [],
+   "doc": "Phases the -1 eigenspace of the XX observable by i."
+  },
+  {
+   "id": "xtim-gate.SQRT_XX_DAG",
+   "kind": "gate",
+   "signature": "XtimParseError: line 1: SQRT_XX_DAG: target count must be a positive multiple of 2",
+   "params": [],
+   "doc": "Phases the -1 eigenspace of the XX observable by -i."
+  },
+  {
+   "id": "xtim-gate.SQRT_X_DAG",
+   "kind": "gate",
+   "signature": "",
+   "params": [],
+   "doc": "Adjoint of the principal square root of X gate."
+  },
+  {
+   "id": "xtim-gate.SQRT_Y",
+   "kind": "gate",
+   "signature": "",
+   "params": [],
+   "doc": "Principal square root of Y gate."
+  },
+  {
+   "id": "xtim-gate.SQRT_YY",
+   "kind": "gate",
+   "signature": "XtimParseError: line 1: SQRT_YY: target count must be a positive multiple of 2",
+   "params": [],
+   "doc": "Phases the -1 eigenspace of the YY observable by i."
+  },
+  {
+   "id": "xtim-gate.SQRT_YY_DAG",
+   "kind": "gate",
+   "signature": "XtimParseError: line 1: SQRT_YY_DAG: target count must be a positive multiple of 2",
+   "params": [],
+   "doc": "Phases the -1 eigenspace of the YY observable by -i."
+  },
+  {
+   "id": "xtim-gate.SQRT_Y_DAG",
+   "kind": "gate",
+   "signature": "",
+   "params": [],
+   "doc": "Adjoint of the principal square root of Y gate."
+  },
+  {
+   "id": "xtim-gate.SQRT_Z",
+   "kind": "gate",
+   "signature": "",
+   "params": [],
+   "doc": "Alternate name: `SQRT_Z` Principal square root of Z gate."
+  },
+  {
+   "id": "xtim-gate.SQRT_ZZ",
+   "kind": "gate",
+   "signature": "XtimParseError: line 1: SQRT_ZZ: target count must be a positive multiple of 2",
+   "params": [],
+   "doc": "Phases the -1 eigenspace of the ZZ observable by i."
+  },
+  {
+   "id": "xtim-gate.SQRT_ZZ_DAG",
+   "kind": "gate",
+   "signature": "XtimParseError: line 1: SQRT_ZZ_DAG: target count must be a positive multiple of 2",
+   "params": [],
+   "doc": "Phases the -1 eigenspace of the ZZ observable by -i."
+  },
+  {
+   "id": "xtim-gate.SQRT_Z_DAG",
+   "kind": "gate",
+   "signature": "",
+   "params": [],
+   "doc": "Alternate name: `SQRT_Z_DAG` Adjoint of the principal square root of Z gate."
+  },
+  {
+   "id": "xtim-gate.SWAP",
+   "kind": "gate",
+   "signature": "XtimParseError: line 1: SWAP: target count must be a positive multiple of 2",
+   "params": [],
+   "doc": "Swaps two qubits."
+  },
+  {
+   "id": "xtim-gate.SWAPCX",
+   "kind": "gate",
+   "signature": "XtimParseError: line 1: SWAPCX: target count must be a positive multiple of 2",
+   "params": [],
+   "doc": "A combination SWAP-then-CX gate."
+  },
+  {
+   "id": "xtim-gate.SWAPCZ",
+   "kind": "gate",
+   "signature": "XtimParseError: line 1: SWAPCZ: target count must be a positive multiple of 2",
+   "params": [],
+   "doc": "Alternate name: `SWAPCZ` A combination CZ-and-SWAP gate."
+  },
+  {
+   "id": "xtim-gate.S_DAG",
+   "kind": "gate",
+   "signature": "",
+   "params": [],
+   "doc": "Alternate name: `SQRT_Z_DAG` Adjoint of the principal square root of Z gate."
+  },
+  {
+   "id": "xtim-gate.T",
+   "kind": "gate",
+   "signature": "",
+   "params": [],
+   "doc": "The T gate"
+  },
+  {
+   "id": "xtim-gate.TICK",
+   "kind": "gate",
+   "signature": "XtimParseError: line 1: TICK takes no targets",
+   "params": [],
+   "doc": "Annotates the end of a layer of gates, or that time is advancing."
+  },
+  {
+   "id": "xtim-gate.TPP",
+   "kind": "gate",
+   "signature": "XtimParseError: line 1: TPP: bad Pauli term '0'",
+   "params": [],
+   "doc": "T rotation about a Pauli product"
+  },
+  {
+   "id": "xtim-gate.TPP_DAG",
+   "kind": "gate",
+   "signature": "XtimParseError: line 1: TPP_DAG: bad Pauli term '0'",
+   "params": [],
+   "doc": "Inverse of TPP"
+  },
+  {
+   "id": "xtim-gate.T_DAG",
+   "kind": "gate",
+   "signature": "",
+   "params": [],
+   "doc": "Inverse of the T gate"
+  },
+  {
+   "id": "xtim-gate.X",
+   "kind": "gate",
+   "signature": "",
+   "params": [],
+   "doc": "The Pauli X gate."
+  },
+  {
+   "id": "xtim-gate.XCX",
+   "kind": "gate",
+   "signature": "XtimParseError: line 1: XCX: target count must be a positive multiple of 2",
+   "params": [],
+   "doc": "The X-controlled X gate."
+  },
+  {
+   "id": "xtim-gate.XCY",
+   "kind": "gate",
+   "signature": "XtimParseError: line 1: XCY: target count must be a positive multiple of 2",
+   "params": [],
+   "doc": "The X-controlled Y gate."
+  },
+  {
+   "id": "xtim-gate.XCZ",
+   "kind": "gate",
+   "signature": "XtimParseError: line 1: XCZ: target count must be a positive multiple of 2",
+   "params": [],
+   "doc": "The X-controlled Z gate."
+  },
+  {
+   "id": "xtim-gate.X_ERROR",
+   "kind": "gate",
+   "signature": "XtimParseError: line 1: X_ERROR: expected 1 probability argument(s)",
+   "params": [],
+   "doc": "Applies a Pauli X with a given probability."
+  },
+  {
+   "id": "xtim-gate.Y",
+   "kind": "gate",
+   "signature": "",
+   "params": [],
+   "doc": "The Pauli Y gate."
+  },
+  {
+   "id": "xtim-gate.YCX",
+   "kind": "gate",
+   "signature": "XtimParseError: line 1: YCX: target count must be a positive multiple of 2",
+   "params": [],
+   "doc": "The Y-controlled X gate."
+  },
+  {
+   "id": "xtim-gate.YCY",
+   "kind": "gate",
+   "signature": "XtimParseError: line 1: YCY: target count must be a positive multiple of 2",
+   "params": [],
+   "doc": "The Y-controlled Y gate."
+  },
+  {
+   "id": "xtim-gate.YCZ",
+   "kind": "gate",
+   "signature": "XtimParseError: line 1: YCZ: target count must be a positive multiple of 2",
+   "params": [],
+   "doc": "The Y-controlled Z gate."
+  },
+  {
+   "id": "xtim-gate.Y_ERROR",
+   "kind": "gate",
+   "signature": "XtimParseError: line 1: Y_ERROR: expected 1 probability argument(s)",
+   "params": [],
+   "doc": "Applies a Pauli Y with a given probability."
+  },
+  {
+   "id": "xtim-gate.Z",
+   "kind": "gate",
+   "signature": "",
+   "params": [],
+   "doc": "The Pauli Z gate."
+  },
+  {
+   "id": "xtim-gate.ZCX",
+   "kind": "gate",
+   "signature": "XtimParseError: line 1: ZCX: target count must be a positive multiple of 2",
+   "params": [],
+   "doc": "Alternate name: `CNOT` Alternate name: `ZCX` The Z-controlled X gate."
+  },
+  {
+   "id": "xtim-gate.ZCY",
+   "kind": "gate",
+   "signature": "XtimParseError: line 1: ZCY: target count must be a positive multiple of 2",
+   "params": [],
+   "doc": "Alternate name: `ZCY` The Z-controlled Y gate."
+  },
+  {
+   "id": "xtim-gate.ZCZ",
+   "kind": "gate",
+   "signature": "XtimParseError: line 1: ZCZ: target count must be a positive multiple of 2",
+   "params": [],
+   "doc": "Alternate name: `ZCZ` The Z-controlled Z gate."
+  },
+  {
+   "id": "xtim-gate.Z_ERROR",
+   "kind": "gate",
+   "signature": "XtimParseError: line 1: Z_ERROR: expected 1 probability argument(s)",
+   "params": [],
+   "doc": "Applies a Pauli Z with a given probability."
+  },
+  {
+   "id": "xtim.Circuit",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "A parsed extended-dialect (strict Stim superset) circuit."
+  },
+  {
+   "id": "xtim.Circuit.__add__",
+   "kind": "operator",
+   "signature": "(self, other: \"'Circuit | str'\") -> \"'Circuit'\"",
+   "params": [
+    "other"
+   ],
+   "doc": "Concatenate two circuits (or a circuit and raw Stim text), mirroring ``stim.Circuit.__add__``."
+  },
+  {
+   "id": "xtim.Circuit.__eq__",
+   "kind": "operator",
+   "signature": "(self, other) -> 'bool'",
+   "params": [
+    "other"
+   ],
+   "doc": "Return self==value."
+  },
+  {
+   "id": "xtim.Circuit.__iadd__",
+   "kind": "operator",
+   "signature": "(self, other: \"'Circuit | str'\") -> \"'Circuit'\"",
+   "params": [
+    "other"
+   ],
+   "doc": ""
+  },
+  {
+   "id": "xtim.Circuit.__imul__",
+   "kind": "operator",
+   "signature": "(self, repeats: 'int') -> \"'Circuit'\"",
+   "params": [
+    "repeats"
+   ],
+   "doc": ""
+  },
+  {
+   "id": "xtim.Circuit.__init__",
+   "kind": "operator",
+   "signature": "(self, text: 'str' = '', *, _source: 'str | None' = None)",
+   "params": [
+    "text=''",
+    "_source=None"
+   ],
+   "doc": "Initialize self."
+  },
+  {
+   "id": "xtim.Circuit.__len__",
+   "kind": "operator",
+   "signature": "(self) -> 'int'",
+   "params": [],
+   "doc": "The number of top-level instructions (a REPEAT block counts as one), mirroring ``len(stim.Circuit)``."
+  },
+  {
+   "id": "xtim.Circuit.__mul__",
+   "kind": "operator",
+   "signature": "(self, repeats: 'int') -> \"'Circuit'\"",
+   "params": [
+    "repeats"
+   ],
+   "doc": "Repeat the circuit ``repeats`` times as a ``REPEAT`` block, mirroring ``stim.Circuit.__mul__``."
+  },
+  {
+   "id": "xtim.Circuit.__radd__",
+   "kind": "operator",
+   "signature": "(self, other: 'str') -> \"'Circuit'\"",
+   "params": [
+    "other"
+   ],
+   "doc": ""
+  },
+  {
+   "id": "xtim.Circuit.__repr__",
+   "kind": "operator",
+   "signature": "(self) -> 'str'",
+   "params": [],
+   "doc": "Return repr(self)."
+  },
+  {
+   "id": "xtim.Circuit.__rmul__",
+   "kind": "operator",
+   "signature": "(self, repeats: 'int') -> \"'Circuit'\"",
+   "params": [
+    "repeats"
+   ],
+   "doc": ""
+  },
+  {
+   "id": "xtim.Circuit.__str__",
+   "kind": "operator",
+   "signature": "(self) -> 'str'",
+   "params": [],
+   "doc": "Return str(self)."
+  },
+  {
+   "id": "xtim.Circuit.append",
+   "kind": "method",
+   "signature": "(self, name: 'str', targets=(), arg=None) -> 'None'",
+   "params": [
+    "name",
+    "targets=()",
+    "arg=None"
+   ],
+   "doc": "Append one instruction, mirroring `stim.Circuit.append`."
+  },
+  {
+   "id": "xtim.Circuit.compile_detector_sampler",
+   "kind": "method",
+   "signature": "(self, *, seed: \"'int | None'\" = None) -> \"'TwirlDetectorSampler'\"",
+   "params": [
+    "seed=None"
+   ],
+   "doc": "A detection-event sampler (mirrors ``stim.Circuit.compile_detector_sampler``), backed by the twirl record engine: every detector and observable is sampled from the exact joint record law (gauge and AN"
+  },
+  {
+   "id": "xtim.Circuit.copy",
+   "kind": "method",
+   "signature": "(self) -> \"'Circuit'\"",
+   "params": [],
+   "doc": "A new independent Circuit with the same text (mirrors stim.Circuit.copy)."
+  },
+  {
+   "id": "xtim.Circuit.detector_error_model",
+   "kind": "method",
+   "signature": "(self, *, include_expectations: 'bool' = True, decompose_errors: 'bool' = False, ignore_decomposition_failures: 'bool' = False, drop_gauge_observables: 'bool' = False, approximate_disjoint_errors: \"'bool | float'\" = False, clifford_cutoff: \"'int | float | None'\" = 2, format: 'str' = 'stim', require_canonical: 'bool' = False) -> \"'stim.DetectorErrorModel'\"",
+   "params": [
+    "include_expectations=True",
+    "decompose_errors=False",
+    "ignore_decomposition_failures=False",
+    "drop_gauge_observables=False",
+    "approximate_disjoint_errors=False",
+    "clifford_cutoff=2",
+    "format='stim'",
+    "require_canonical=False"
+   ],
+   "doc": "Our Stim-format DEM text, parsed into a real stim.DetectorErrorModel."
+  },
+  {
+   "id": "xtim.Circuit.detector_error_model_text",
+   "kind": "method",
+   "signature": "(self, *, include_expectations: 'bool' = True, decompose_errors: 'bool' = False, ignore_decomposition_failures: 'bool' = False, drop_gauge_observables: 'bool' = False, approximate_disjoint_errors: \"'bool | float'\" = False, clifford_cutoff: \"'int | float | None'\" = 2, erasure: 'bool' = False, format: 'str' = 'stim', require_canonical: 'bool' = False, provenance: 'bool' = False) -> 'str'",
+   "params": [
+    "include_expectations=True",
+    "decompose_errors=False",
+    "ignore_decomposition_failures=False",
+    "drop_gauge_observables=False",
+    "approximate_disjoint_errors=False",
+    "clifford_cutoff=2",
+    "erasure=False",
+    "format='stim'",
+    "require_canonical=False",
+    "provenance=False"
+   ],
+   "doc": "Stim-format DEM text (with erasure=True: an xtim research format, see below)."
+  },
+  {
+   "id": "xtim.Circuit.detector_error_model_with_reject",
+   "kind": "method",
+   "signature": "(self, *, include_expectations: 'bool' = True, decompose_errors: 'bool' = False, ignore_decomposition_failures: 'bool' = False, drop_gauge_observables: 'bool' = False, approximate_disjoint_errors: \"'bool | float'\" = False, clifford_cutoff: \"'int | float | None'\" = 2, format: 'str' = 'stim') -> \"'DemWithReject'\"",
+   "params": [
+    "include_expectations=True",
+    "decompose_errors=False",
+    "ignore_decomposition_failures=False",
+    "drop_gauge_observables=False",
+    "approximate_disjoint_errors=False",
+    "clifford_cutoff=2",
+    "format='stim'"
+   ],
+   "doc": "A sound+complete decoder model: the Pauli-correctable DEM (`dem`) plus `postselect_faults` \u2014 the PRIMARY output, the not-Pauli-correctable faults (those that change a logical magnitude) each flagged a"
+  },
+  {
+   "id": "xtim.Circuit.expectation_columns",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "DEM L-column indices of the PAULI_EXPECTATION declarations."
+  },
+  {
+   "id": "xtim.Circuit.extract_frame",
+   "kind": "method",
+   "signature": "(self, operator: 'str', *, minimal: 'bool' = True) -> 'list[int]'",
+   "params": [
+    "operator",
+    "minimal=True"
+   ],
+   "doc": "Return the byproduct-frame rec[-k] offsets for *operator*."
+  },
+  {
+   "id": "xtim.Circuit.from_file",
+   "kind": "method",
+   "signature": "(path: 'str | os.PathLike') -> \"'Circuit'\"",
+   "params": [
+    "path"
+   ],
+   "doc": ""
+  },
+  {
+   "id": "xtim.Circuit.get_detector_coordinates",
+   "kind": "method",
+   "signature": "(self, only: \"'Iterable[int] | None'\" = None) -> 'dict[int, list[float]]'",
+   "params": [
+    "only=None"
+   ],
+   "doc": "Detector coordinates, keyed by detector index (mirrors Stim's method)."
+  },
+  {
+   "id": "xtim.Circuit.get_final_qubit_coordinates",
+   "kind": "method",
+   "signature": "(self) -> 'dict[int, list[float]]'",
+   "params": [],
+   "doc": "Final qubit coordinates, keyed by qubit index (mirrors Stim's method)."
+  },
+  {
+   "id": "xtim.Circuit.num_detectors",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.Circuit.num_expectations",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.Circuit.num_measurements",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.Circuit.num_observables",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.Circuit.num_qubits",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.Circuit.postselected_logical_error_rate",
+   "kind": "method",
+   "signature": "(self, *, p: 'float' = 0.001, shots: 'int' = 1000000, seed: 'int' = 0, p0: 'float' = 0.001) -> \"'PostselectedLER'\"",
+   "params": [
+    "p=0.001",
+    "shots=1000000",
+    "seed=0",
+    "p0=0.001"
+   ],
+   "doc": "Estimate this circuit's post-selected logical error rate on its OBSERVABLE_INCLUDE observable(s) in ONE call: every shot in which ANY deterministic detector fired is DISCARDED (the exact noiseless det"
+  },
+  {
+   "id": "xtim.Circuit.text",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.Circuit.to_file",
+   "kind": "method",
+   "signature": "(self, file: \"'str | os.PathLike | object'\") -> 'None'",
+   "params": [
+    "file"
+   ],
+   "doc": "Write the circuit text to a path or open text file (mirrors stim's ``to_file``)."
+  },
+  {
+   "id": "xtim.Circuit.without_noise",
+   "kind": "method",
+   "signature": "(self) -> \"'Circuit'\"",
+   "params": [],
+   "doc": "A copy with all noise removed (mirrors stim's ``without_noise``): noise-channel instructions are dropped and a measurement readout-flip probability is stripped (``M(0.01)`` -> ``M``)."
+  },
+  {
+   "id": "xtim.Consume",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "Declares exactly what the consumer will read from a Segment."
+  },
+  {
+   "id": "xtim.Consume.__eq__",
+   "kind": "operator",
+   "signature": "(self, other)",
+   "params": [
+    "other"
+   ],
+   "doc": "Return self==value."
+  },
+  {
+   "id": "xtim.Consume.__init__",
+   "kind": "operator",
+   "signature": "(self, dets: 'bool' = False, decisions: 'bool' = False, groups: 'bool' = False, residual_law: 'bool' = False) -> None",
+   "params": [
+    "dets=False",
+    "decisions=False",
+    "groups=False",
+    "residual_law=False"
+   ],
+   "doc": "Initialize self."
+  },
+  {
+   "id": "xtim.Consume.__repr__",
+   "kind": "operator",
+   "signature": "(self)",
+   "params": [],
+   "doc": "Return repr(self)."
+  },
+  {
+   "id": "xtim.Consume.decisions",
+   "kind": "attribute",
+   "signature": "bool",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.Consume.dets",
+   "kind": "attribute",
+   "signature": "bool",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.Consume.groups",
+   "kind": "attribute",
+   "signature": "bool",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.Consume.residual_law",
+   "kind": "attribute",
+   "signature": "bool",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.DemWithReject",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "A DEM paired with the not-Pauli-correctable faults to FLAG."
+  },
+  {
+   "id": "xtim.DemWithReject.__eq__",
+   "kind": "operator",
+   "signature": "(self, other)",
+   "params": [
+    "other"
+   ],
+   "doc": "Return self==value."
+  },
+  {
+   "id": "xtim.DemWithReject.__init__",
+   "kind": "operator",
+   "signature": "(self, dem: \"'stim.DetectorErrorModel'\", reject_detectors: 'list[int]', postselect_faults: \"list['PostselectFault']\", dropped_expectation_columns: 'list[tuple[int, str]]' = <factory>, clifford_faults: 'int' = 0, clifford_dropped_mass: 'float' = 0.0) -> None",
+   "params": [
+    "dem",
+    "reject_detectors",
+    "postselect_faults",
+    "dropped_expectation_columns=<factory>",
+    "clifford_faults=0",
+    "clifford_dropped_mass=0.0"
+   ],
+   "doc": "Initialize self."
+  },
+  {
+   "id": "xtim.DemWithReject.__repr__",
+   "kind": "operator",
+   "signature": "(self) -> 'str'",
+   "params": [],
+   "doc": "Return repr(self)."
+  },
+  {
+   "id": "xtim.DemWithReject.clifford_dropped_mass",
+   "kind": "attribute",
+   "signature": "float",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.DemWithReject.clifford_faults",
+   "kind": "attribute",
+   "signature": "int",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.DemWithReject.dem",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.DemWithReject.dropped_expectation_columns",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.DemWithReject.keep_mask",
+   "kind": "method",
+   "signature": "(self, dets: 'np.ndarray') -> 'np.ndarray'",
+   "params": [
+    "dets"
+   ],
+   "doc": "Boolean mask over shots \u2014 True where NO reject detector fired (the shots to keep / post-select)."
+  },
+  {
+   "id": "xtim.DemWithReject.postselect_faults",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.DemWithReject.reject_detectors",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.ENGINE_VERSION",
+   "kind": "constant",
+   "signature": "str",
+   "params": [],
+   "doc": "Constant 'xtim-engine-19'"
+  },
+  {
+   "id": "xtim.NOISELESS_PREFIX_CONTRACT",
+   "kind": "constant",
+   "signature": "int",
+   "params": [],
+   "doc": "Constant 1"
+  },
+  {
+   "id": "xtim.OutputState",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "The noiseless output state on ``qubits`` as ``|psi> = R |S>``."
+  },
+  {
+   "id": "xtim.OutputState.__eq__",
+   "kind": "operator",
+   "signature": "(self, other)",
+   "params": [
+    "other"
+   ],
+   "doc": "Return self==value."
+  },
+  {
+   "id": "xtim.OutputState.__init__",
+   "kind": "operator",
+   "signature": "(self, qubits: 'tuple', rotations: 'tuple', pauli_stabilizers: 'tuple', clifford_paulis: 'tuple') -> None",
+   "params": [
+    "qubits",
+    "rotations",
+    "pauli_stabilizers",
+    "clifford_paulis"
+   ],
+   "doc": "Initialize self."
+  },
+  {
+   "id": "xtim.OutputState.__repr__",
+   "kind": "operator",
+   "signature": "(self)",
+   "params": [],
+   "doc": "Return repr(self)."
+  },
+  {
+   "id": "xtim.OutputState.clifford_paulis",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.OutputState.pauli_stabilizers",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.OutputState.qubits",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.OutputState.rotations",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.PostselectFault",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "One detectable-but-not-Pauli-correctable fault: the detector signature it flips/randomizes (no Pauli correction exists, so it cannot be a DEM edge) plus its probability."
+  },
+  {
+   "id": "xtim.PostselectFault.__eq__",
+   "kind": "operator",
+   "signature": "(self, other)",
+   "params": [
+    "other"
+   ],
+   "doc": "Return self==value."
+  },
+  {
+   "id": "xtim.PostselectFault.__init__",
+   "kind": "operator",
+   "signature": "(self, detectors: 'list[int]', probability: 'float') -> None",
+   "params": [
+    "detectors",
+    "probability"
+   ],
+   "doc": "Initialize self."
+  },
+  {
+   "id": "xtim.PostselectFault.__repr__",
+   "kind": "operator",
+   "signature": "(self)",
+   "params": [],
+   "doc": "Return repr(self)."
+  },
+  {
+   "id": "xtim.PostselectFault.detectors",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.PostselectFault.probability",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.PostselectedLER",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "The result of :meth:`Circuit.postselected_logical_error_rate` \u2014 a small, plot-ready record."
+  },
+  {
+   "id": "xtim.PostselectedLER.__eq__",
+   "kind": "operator",
+   "signature": "(self, other)",
+   "params": [
+    "other"
+   ],
+   "doc": "Return self==value."
+  },
+  {
+   "id": "xtim.PostselectedLER.__init__",
+   "kind": "operator",
+   "signature": "(self, value: 'float', sem: 'float', acceptance: 'float', kept: 'int', shots: 'int', mode: 'str', p: \"'float | None'\", upper_bound: \"'float | None'\" = None, warnings: 'list' = <factory>) -> None",
+   "params": [
+    "value",
+    "sem",
+    "acceptance",
+    "kept",
+    "shots",
+    "mode",
+    "p",
+    "upper_bound=None",
+    "warnings=<factory>"
+   ],
+   "doc": "Initialize self."
+  },
+  {
+   "id": "xtim.PostselectedLER.__repr__",
+   "kind": "operator",
+   "signature": "(self) -> 'str'",
+   "params": [],
+   "doc": "Return repr(self)."
+  },
+  {
+   "id": "xtim.PostselectedLER.acceptance",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.PostselectedLER.kept",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.PostselectedLER.mode",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.PostselectedLER.p",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.PostselectedLER.sem",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.PostselectedLER.shots",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.PostselectedLER.upper_bound",
+   "kind": "attribute",
+   "signature": "NoneType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.PostselectedLER.value",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.PostselectedLER.warnings",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.RecordFidelity",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "Exact per-shot register fidelity evaluator of one sampler's layout-3 records (see the module docstring)."
+  },
+  {
+   "id": "xtim.RecordFidelity.__init__",
+   "kind": "operator",
+   "signature": "(self, sampler, *, max_bytes: 'int' = 0, cache_budget: \"'int | float | None'\" = None)",
+   "params": [
+    "sampler",
+    "max_bytes=0",
+    "cache_budget=None"
+   ],
+   "doc": "Initialize self."
+  },
+  {
+   "id": "xtim.RecordFidelity.clear",
+   "kind": "method",
+   "signature": "(self) -> 'None'",
+   "params": [],
+   "doc": "Drop everything the evaluator holds: the memo, the plan contents and their kernels (values are pure functions of their keys)."
+  },
+  {
+   "id": "xtim.RecordFidelity.content_structures",
+   "kind": "method",
+   "signature": "(self) -> 'list'",
+   "params": [],
+   "doc": "Per interned content (route 3b): nM, nG, kprime, ksec, dC, full, class_route (a mechanism probe)."
+  },
+  {
+   "id": "xtim.RecordFidelity.evaluate",
+   "kind": "method",
+   "signature": "(self, buffer, shot_index=None, *, correction=None, keep_memo: 'bool' = False, threads=1)",
+   "params": [
+    "buffer",
+    "shot_index=None",
+    "correction=None",
+    "keep_memo=False",
+    "threads=1"
+   ],
+   "doc": "Exact per-shot fidelity of ``buffer``'s shots: float64[shots] (``shot_index`` None), float64[len] for a sequence of indices, a float for one index."
+  },
+  {
+   "id": "xtim.RecordFidelity.stats",
+   "kind": "method",
+   "signature": "(self) -> 'dict'",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.Result",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "Immutable container for one Segment.run() call."
+  },
+  {
+   "id": "xtim.Result.__init__",
+   "kind": "operator",
+   "signature": "(self, *, dets: 'Optional[np.ndarray]', decisions: 'Optional[np.ndarray]', has_dets: 'bool', has_decisions: 'bool', has_groups: 'bool' = False, buffer=None) -> 'None'",
+   "params": [
+    "dets",
+    "decisions",
+    "has_dets",
+    "has_decisions",
+    "has_groups=False",
+    "buffer=None"
+   ],
+   "doc": "Initialize self."
+  },
+  {
+   "id": "xtim.Result.__repr__",
+   "kind": "operator",
+   "signature": "(self) -> 'str'",
+   "params": [],
+   "doc": "Return repr(self)."
+  },
+  {
+   "id": "xtim.Result.decisions",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.Result.dets",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.Result.group_decisions",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.Result.group_dets",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.Result.group_first_shot",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.Result.group_id",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.Result.group_keys",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.Result.group_outcomes",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Each group's outcomes u \u2016 z (the first shot's; identical across the group by construction)."
+  },
+  {
+   "id": "xtim.Result.group_plan",
+   "kind": "method",
+   "signature": "(self, g: 'int') -> 'dict'",
+   "params": [
+    "g"
+   ],
+   "doc": "Group ``g``'s plan {kind, content, digest} and, for kind 0, its S^a\u00b7CZ view {a, cz}."
+  },
+  {
+   "id": "xtim.Result.group_plan_content",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Per group (kind, content bytes, 128-bit digest): kind 0 (diagonal S^a\u00b7CZ plans) and kind 2 (term-route plans) alike (renamed from group_plans in 3.2.0)."
+  },
+  {
+   "id": "xtim.Result.group_prefix",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "uint64[n_groups, 2*PNW]: each group's P_rec (X words then Z words) from its layout-3 key."
+  },
+  {
+   "id": "xtim.Result.group_signs",
+   "kind": "method",
+   "signature": "(self, paulis) -> 'np.ndarray'",
+   "params": [
+    "paulis"
+   ],
+   "doc": "int8[n_groups, len(paulis)]: signs() of each group's first shot (+1 / -1 definite, 0 indefinite or not certified)."
+  },
+  {
+   "id": "xtim.Result.n_groups",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.Result.signs",
+   "kind": "method",
+   "signature": "(self, paulis) -> 'np.ndarray'",
+   "params": [
+    "paulis"
+   ],
+   "doc": "int8[shots, len(paulis)]: BarrierBuffer.signs (+1 / -1 definite, 0 indefinite or not certified)."
+  },
+  {
+   "id": "xtim.Segment",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "A compiled, immutable segment: one circuit + one Consume declaration."
+  },
+  {
+   "id": "xtim.Segment.__init__",
+   "kind": "operator",
+   "signature": "(self, text: 'str', consume: 'Consume', sampler, n_det: 'int', n_dec: 'int', route: 'str', born_dec=None, out_wires=None) -> 'None'",
+   "params": [
+    "text",
+    "consume",
+    "sampler",
+    "n_det",
+    "n_dec",
+    "route",
+    "born_dec=None",
+    "out_wires=None"
+   ],
+   "doc": "Initialize self."
+  },
+  {
+   "id": "xtim.Segment.__repr__",
+   "kind": "operator",
+   "signature": "(self) -> 'str'",
+   "params": [],
+   "doc": "Return repr(self)."
+  },
+  {
+   "id": "xtim.Segment.born_dec",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "The Born-measured DECISION operators (declaration order); a decision's raw outcome is a record of the shot's plan table."
+  },
+  {
+   "id": "xtim.Segment.output_wires",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.Segment.plan_structure",
+   "kind": "method",
+   "signature": "(self, plan_content: 'bytes') -> 'dict'",
+   "params": [
+    "plan_content"
+   ],
+   "doc": "plan_structure() (the plan-structure dict) of one layout-3 plan content ([kind][len] content, e.g."
+  },
+  {
+   "id": "xtim.Segment.record_layout",
+   "kind": "method",
+   "signature": "(self) -> 'dict'",
+   "params": [],
+   "doc": "The layout-3 record key and outcome order (``TwirlSampler.record_layout``)."
+  },
+  {
+   "id": "xtim.Segment.run",
+   "kind": "method",
+   "signature": "(self, shots: 'int', seed: 'int') -> 'Result'",
+   "params": [
+    "shots",
+    "seed"
+   ],
+   "doc": "Sample ``shots`` records, seeded in-place (no reconstruction)."
+  },
+  {
+   "id": "xtim.TwirlClass",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "The classes of circuits / requests the twirl engine refuses BY NAME (by design: no silent fallback)."
+  },
+  {
+   "id": "xtim.TwirlClass.EXPECTATIONS_NOT_SERVED",
+   "kind": "attribute",
+   "signature": "TwirlClass",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.TwirlClass.LAW_LIMITATION_CARRIED_AXIS",
+   "kind": "attribute",
+   "signature": "TwirlClass",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.TwirlClass.LAW_LIMITATION_PROPAGATION",
+   "kind": "attribute",
+   "signature": "TwirlClass",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.TwirlClass.NONCOMMUTING_MAGIC",
+   "kind": "attribute",
+   "signature": "TwirlClass",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.TwirlClass.OUTSIDE_T_DEPTH_1",
+   "kind": "attribute",
+   "signature": "TwirlClass",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.TwirlClass.RAW_RECORDS_NOT_SERVED",
+   "kind": "attribute",
+   "signature": "TwirlClass",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.TwirlDetectorSampler",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "Detector-event sampler backed by the twirl record engine (``Circuit.compile_detector_sampler()``)."
+  },
+  {
+   "id": "xtim.TwirlDetectorSampler.__init__",
+   "kind": "operator",
+   "signature": "(self, sampler, seed: 'int')",
+   "params": [
+    "sampler",
+    "seed"
+   ],
+   "doc": "Initialize self."
+  },
+  {
+   "id": "xtim.TwirlDetectorSampler.__repr__",
+   "kind": "operator",
+   "signature": "(self) -> 'str'",
+   "params": [],
+   "doc": "Return repr(self)."
+  },
+  {
+   "id": "xtim.TwirlDetectorSampler.engine_report",
+   "kind": "method",
+   "signature": "(self) -> 'dict'",
+   "params": [],
+   "doc": "Which engine backs this sampler: ``{\"engine\": \"twirl\"}`` (the only engine)."
+  },
+  {
+   "id": "xtim.TwirlDetectorSampler.record_report",
+   "kind": "method",
+   "signature": "(self) -> 'dict'",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.TwirlDetectorSampler.sample",
+   "kind": "method",
+   "signature": "(self, shots: 'int', *, separate_observables: 'bool' = False, append_observables: 'bool' = False, return_expectations: 'bool' = False, return_measurements: 'bool' = False, bit_packed: 'bool' = False, threads=1) -> \"'np.ndarray | tuple[np.ndarray, ...]'\"",
+   "params": [
+    "shots",
+    "separate_observables=False",
+    "append_observables=False",
+    "return_expectations=False",
+    "return_measurements=False",
+    "bit_packed=False",
+    "threads=1"
+   ],
+   "doc": "One engine run -> dets[, obs]."
+  },
+  {
+   "id": "xtim.TwirlDetectorSampler.seed",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.XdemSampler",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "File-only sampler of an xdem text (``Circuit.detector_error_model_text(format=\"xdem\")``) or of any conventional stim DEM (no flag), given as text or as a ``stim.DetectorErrorModel`` (read through ``st"
+  },
+  {
+   "id": "xtim.XdemSampler.__init__",
+   "kind": "operator",
+   "signature": "(self, text, *, cache_cap: 'int' = 65536, device: 'str' = 'cpu', fast_dual_m: 'bool' = False, threads: \"'int | None'\" = None)",
+   "params": [
+    "text",
+    "cache_cap=65536",
+    "device='cpu'",
+    "fast_dual_m=False",
+    "threads=None"
+   ],
+   "doc": "Initialize self."
+  },
+  {
+   "id": "xtim.XdemSampler.__repr__",
+   "kind": "operator",
+   "signature": "(self) -> 'str'",
+   "params": [],
+   "doc": "Return repr(self)."
+  },
+  {
+   "id": "xtim.XdemSampler.correction",
+   "kind": "method",
+   "signature": "(self, status: 'XdemStatus', *, lines, correction: 'str' = 'r2b') -> 'XdemCorrection'",
+   "params": [
+    "status",
+    "lines",
+    "correction='r2b'"
+   ],
+   "doc": "The correction of ``score(status, lines=L, correction=...)`` per shot, as an ``XdemCorrection`` (docs/xdem.md \u00a75): \"r2b\" (the default; refused with ``XtimXdemError`` when ``r2b_available[0]`` is False"
+  },
+  {
+   "id": "xtim.XdemSampler.counters",
+   "kind": "method",
+   "signature": "(self) -> 'dict'",
+   "params": [],
+   "doc": "The C++ sampler's counters: shots, ext_shots, coin_shots, cache_*, num_cspaces, thread_slots, fast_path; for score(lines=): lines_shots, lines_applied, lines_withheld, lines_coin_after, lines_lossy, l"
+  },
+  {
+   "id": "xtim.XdemSampler.device",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "\"cpu\", or the GPU in use (\"metal\", \"cuda\"); ``device=\"gpu\"`` resolves to the device's name."
+  },
+  {
+   "id": "xtim.XdemSampler.extended",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "False for a conventional DEM (no xdem header)."
+  },
+  {
+   "id": "xtim.XdemSampler.fast_dual_m",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Opt-in (default False) dual m-space coin solver for multi-word files (more than 64 gauge qubits or image rank)."
+  },
+  {
+   "id": "xtim.XdemSampler.from_file",
+   "kind": "method",
+   "signature": "(path, *, sampler_only: 'bool' = False, cache_cap: 'int' = 65536, device: 'str' = 'cpu', fast_dual_m: 'bool' = False, threads: \"'int | None'\" = None) -> \"'XdemSampler'\"",
+   "params": [
+    "path",
+    "sampler_only=False",
+    "cache_cap=65536",
+    "device='cpu'",
+    "fast_dual_m=False",
+    "threads=None"
+   ],
+   "doc": "Load an xdem / DEM file from disk (UTF-8)."
+  },
+  {
+   "id": "xtim.XdemSampler.infidelity",
+   "kind": "method",
+   "signature": "(self, shots: 'int', decoder, *, seed: 'int', threads: 'int' = 1, batch: 'int' = 100000, postselect=None, lines: 'bool' = False, correction: \"'str | None'\" = None) -> 'InfidelityResult'",
+   "params": [
+    "shots",
+    "decoder",
+    "seed",
+    "threads=1",
+    "batch=100000",
+    "postselect=None",
+    "lines=False",
+    "correction=None"
+   ],
+   "doc": "Sample, decode and score ``shots`` shots in batches; 1 - mean(pass) over the accepted shots."
+  },
+  {
+   "id": "xtim.XdemSampler.invisible_residues",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "rank(img[A1]) - rank(img[A1] on the detectors), A1 = the axes with an odd rot on some line, computed from the file."
+  },
+  {
+   "id": "xtim.XdemSampler.late_axes",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "The axis ids with a nonzero late exponent on some line, ascending."
+  },
+  {
+   "id": "xtim.XdemSampler.law",
+   "kind": "method",
+   "signature": "(self, lines, *, postselect=None) -> 'XdemLaw'",
+   "params": [
+    "lines",
+    "postselect=None"
+   ],
+   "doc": "The exact law of one set of fired lines (docs/xdem.md \u00a73, \u00a73.1), as an ``XdemLaw``: the outcome space (offset and coins), the acceptance probability under ``postselect``, each observable's marginal an"
+  },
+  {
+   "id": "xtim.XdemSampler.num_axes",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.XdemSampler.num_detectors",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.XdemSampler.num_gauge",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "r, the gauge qubits."
+  },
+  {
+   "id": "xtim.XdemSampler.num_hidden",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "m, the hidden-syndrome qubits."
+  },
+  {
+   "id": "xtim.XdemSampler.num_lines",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.XdemSampler.num_observables",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.XdemSampler.num_rotating",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "The error lines with a nonempty rot or late field."
+  },
+  {
+   "id": "xtim.XdemSampler.r2b_available",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "``(True, None)``, or ``(False, reason)`` naming the first line or axis that stops rule R2b (docs/xdem.md \u00a74): a line at or after t_c that flips a detector or carries a rotation, or a late axis with a "
+  },
+  {
+   "id": "xtim.XdemSampler.sample",
+   "kind": "method",
+   "signature": "(self, shots: 'int', *, seed: 'int', threads: 'int' = 1, postselect=None, fired: 'bool' = False, status: 'bool' = True, compute_cspace: 'bool' = True)",
+   "params": [
+    "shots",
+    "seed",
+    "threads=1",
+    "postselect=None",
+    "fired=False",
+    "status=True",
+    "compute_cspace=True"
+   ],
+   "doc": "``(dets, status)``: dets uint8[shots, ceil(D/8)] (stim b8 packing), status an ``XdemStatus``."
+  },
+  {
+   "id": "xtim.XdemSampler.sampler_only",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "True if loaded with ``from_file(..., sampler_only=True)`` from an ``.xdem`` v1 file (sampling only: see ``from_file`` for what it drops)."
+  },
+  {
+   "id": "xtim.XdemSampler.score",
+   "kind": "method",
+   "signature": "(self, status: 'XdemStatus', flips=None, *, lines=None, correction: \"'str | None'\" = None, bit_packed: 'bool' = False, threads: 'int' = 1) -> 'np.ndarray'",
+   "params": [
+    "status",
+    "flips=None",
+    "lines=None",
+    "correction=None",
+    "bit_packed=False",
+    "threads=1"
+   ],
+   "doc": "float64[shots], per shot."
+  },
+  {
+   "id": "xtim.XdemSampler.tc",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "The first late line's index (num_lines for a conventional DEM)."
+  },
+  {
+   "id": "xtim.XtimCapacityError",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "The circuit's bare state cannot be represented: it needs chi = 2^r stabilizer branches with r above the engine limit (2^30), or the allocation at that chi failed."
+  },
+  {
+   "id": "xtim.XtimCorrectnessWarning",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "An engine self-check found an actual mismatch (an engine bug, please report it)."
+  },
+  {
+   "id": "xtim.XtimDemError",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "The circuit's error->flip map is not expressible as a Stim DEM (CLI exit 4)."
+  },
+  {
+   "id": "xtim.XtimDemWarning",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "DEM export left something out on purpose and says so once (e.g. a PAULI_EXPECTATION column whose noiseless per-shot value varies shot by shot has no DEM column)."
+  },
+  {
+   "id": "xtim.XtimError",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "Base class for all xtim errors."
+  },
+  {
+   "id": "xtim.XtimFidelityRefusal",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "``RecordFidelity``, or an output-state helper, refuses this circuit or evaluation BY NAME."
+  },
+  {
+   "id": "xtim.XtimGpuError",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "The GPU sampler (`XdemSampler(text, device=...)`, `xtim.gpu`) cannot serve the request, and says why: no usable device (no Metal device or no pyobjc: `pip install \"xtim[metal]\"`; a CUDA backend that i"
+  },
+  {
+   "id": "xtim.XtimInvariantError",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "An engine invariant failed on a built state (e.g. the bare state's squared norm is not 1)."
+  },
+  {
+   "id": "xtim.XtimParseError",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "Circuit parse failure."
+  },
+  {
+   "id": "xtim.XtimPerformanceWarning",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "A slower path than the fast one served the request."
+  },
+  {
+   "id": "xtim.XtimRejectError",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "Pipeline reject (CLI exit 3): the circuit left the v1 simulable class at a gate, or a supplied reference mismatched."
+  },
+  {
+   "id": "xtim.XtimStimMissingError",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "`stim` is required for detector_error_model() but is not installed."
+  },
+  {
+   "id": "xtim.XtimTwirlRefusal",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "The twirl engine refuses this circuit or request BY NAME."
+  },
+  {
+   "id": "xtim.XtimVerificationWarning",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "Verification is running in a reduced or diagnostic form, and xtim says so."
+  },
+  {
+   "id": "xtim.XtimWarning",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "Base of every xtim warning category (the diagnostics policy)."
+  },
+  {
+   "id": "xtim.XtimXdemError",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "An xdem text was refused by the reader (docs/xdem.md \u00a78): a structural or spelling error (unknown version, a header field unknown, missing, repeated or out of range, an axis line out of order or after"
+  },
+  {
+   "id": "xtim.attempts.ACCEPT",
+   "kind": "constant",
+   "signature": "int",
+   "params": [],
+   "doc": "Constant 255"
+  },
+  {
+   "id": "xtim.attempts.AttemptProgram",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "A compiled attempt circuit with its stage map and its acceptance proof (made only by :func:`compile`)."
+  },
+  {
+   "id": "xtim.attempts.AttemptProgram.__copy__",
+   "kind": "operator",
+   "signature": "(self)",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.attempts.AttemptProgram.__deepcopy__",
+   "kind": "operator",
+   "signature": "(self, memo)",
+   "params": [
+    "memo"
+   ],
+   "doc": ""
+  },
+  {
+   "id": "xtim.attempts.AttemptProgram.__init__",
+   "kind": "operator",
+   "signature": "(self, *args, **kwargs)",
+   "params": [
+    "*args",
+    "**kwargs"
+   ],
+   "doc": "Initialize self."
+  },
+  {
+   "id": "xtim.attempts.AttemptProgram.__repr__",
+   "kind": "operator",
+   "signature": "(self)",
+   "params": [],
+   "doc": "Return repr(self)."
+  },
+  {
+   "id": "xtim.attempts.AttemptProgram.classify",
+   "kind": "method",
+   "signature": "(self, dets_b8) -> 'np.ndarray'",
+   "params": [
+    "dets_b8"
+   ],
+   "doc": "uint8[n]: the first firing stage of each row of Stim b8-packed detectors (``sampler.sample()[0]``), ACCEPT (255) when no checked detector fired."
+  },
+  {
+   "id": "xtim.attempts.AttemptProgram.decisions",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "The compile's ``decisions`` flag."
+  },
+  {
+   "id": "xtim.attempts.AttemptProgram.n_stages",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "Number of stages = the width of ``aborts`` (compile's ``n_stages``, default max stage + 1; at most 255)."
+  },
+  {
+   "id": "xtim.attempts.AttemptProgram.p_factor",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "The noise scale the program was compiled and proven at."
+  },
+  {
+   "id": "xtim.attempts.AttemptProgram.sampler",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "The engine sampler (``_xtim.TwirlSampler``)."
+  },
+  {
+   "id": "xtim.attempts.AttemptProgram.stage_of_detector",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "int64[num_detectors] stage per detector, -1 unchecked: a read-only view of the program's private copy (its base is not writeable, so ``flags.writeable = True`` is refused)."
+  },
+  {
+   "id": "xtim.attempts.AttemptProgram.text_sha256",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "sha256 hex digest of the compiled text (UTF-8)."
+  },
+  {
+   "id": "xtim.attempts.UntilAccept",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "Result of :func:`sample_until_accept`: ``attempts`` int64[rows], ``aborts`` int64[rows, n_stages], ``drawn`` (engine shots drawn, consumed and discarded) and ``calls`` (engine sample() calls), both Py"
+  },
+  {
+   "id": "xtim.attempts.UntilAccept.__init__",
+   "kind": "operator",
+   "signature": "(self, attempts: 'np.ndarray', aborts: 'np.ndarray', drawn: 'int', calls: 'int') -> None",
+   "params": [
+    "attempts",
+    "aborts",
+    "drawn",
+    "calls"
+   ],
+   "doc": "Initialize self."
+  },
+  {
+   "id": "xtim.attempts.UntilAccept.__repr__",
+   "kind": "operator",
+   "signature": "(self)",
+   "params": [],
+   "doc": "Return repr(self)."
+  },
+  {
+   "id": "xtim.attempts.UntilAccept.aborts",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.attempts.UntilAccept.attempts",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.attempts.UntilAccept.calls",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.attempts.UntilAccept.drawn",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.attempts.XtimAttemptRefusal",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "An :mod:`xtim.attempts` request refused BY NAME."
+  },
+  {
+   "id": "xtim.attempts.sample_until_accept",
+   "kind": "function",
+   "signature": "(prog: 'AttemptProgram', rows: 'int', seed: 'int', *, min_round=1, threads=1) -> 'UntilAccept'",
+   "params": [
+    "prog",
+    "rows",
+    "seed",
+    "min_round=1",
+    "threads=1"
+   ],
+   "doc": "Per row, the attempts until its first accept (module docstring: round rule, stream, statistics)."
+  },
+  {
+   "id": "xtim.attempts.segment_seed",
+   "kind": "function",
+   "signature": "(seed: 'int', segment: 'int') -> 'int'",
+   "params": [
+    "seed",
+    "segment"
+   ],
+   "doc": "The engine seed of stream segment ``segment``: ``seed`` for segment 0, else ``splitmix64(seed ^ splitmix64(segment))`` (splitmix64: Steele, Lea, Flood 2014; the 64-bit finalizer of ``x + 0x9E3779B97F4"
+  },
+  {
+   "id": "xtim.bare_state_of",
+   "kind": "function",
+   "signature": "(circuit_text: 'str') -> \"'_xtim.FramedSuperposition'\"",
+   "params": [
+    "circuit_text"
+   ],
+   "doc": "Build and return the :class:`_xtim.FramedSuperposition` bare state of ``circuit_text``."
+  },
+  {
+   "id": "xtim.compile_segment",
+   "kind": "function",
+   "signature": "(circuit_text: 'str', consume: 'Consume') -> \"'Segment'\"",
+   "params": [
+    "circuit_text",
+    "consume"
+   ],
+   "doc": "Compile a circuit for the declared consumption; cached per (text, consume)."
+  },
+  {
+   "id": "xtim.compile_twirl_sampler",
+   "kind": "function",
+   "signature": "(circuit_text: 'str', p_factor: 'float' = 1.0, *, selfcheck: 'int' = 2000, decisions: 'bool' = True, plan_payload_budget: \"'int | float | None'\" = None)",
+   "params": [
+    "circuit_text",
+    "p_factor=1.0",
+    "selfcheck=2000",
+    "decisions=True",
+    "plan_payload_budget=None"
+   ],
+   "doc": "Compile ``circuit_text`` into a twirl record sampler."
+  },
+  {
+   "id": "xtim.compile_twirl_sampler_from_ideal_state",
+   "kind": "function",
+   "signature": "(circuit_text: 'str', *, ideal_state, p_factor: 'float' = 1.0, selfcheck: 'int' = 2000, decisions: 'bool' = True, plan_payload_budget: \"'int | float | None'\" = None)",
+   "params": [
+    "circuit_text",
+    "ideal_state",
+    "p_factor=1.0",
+    "selfcheck=2000",
+    "decisions=True",
+    "plan_payload_budget=None"
+   ],
+   "doc": "Build a twirl sampler for a consumer stage whose ``INPUT_QUBITS`` carry ``ideal_state``."
+  },
+  {
+   "id": "xtim.correction_from_observables",
+   "kind": "function",
+   "signature": "(sampler, pred, duals) -> 'np.ndarray'",
+   "params": [
+    "sampler",
+    "pred",
+    "duals"
+   ],
+   "doc": "The decoder's per-shot output-Pauli correction for ``RecordFidelity.evaluate(buf, correction=...)``."
+  },
+  {
+   "id": "xtim.example_path",
+   "kind": "function",
+   "signature": "(name: 'str') -> 'str'",
+   "params": [
+    "name"
+   ],
+   "doc": "Filesystem path to a bundled example `.stim` (accepts ``\"cube_ccz\"`` or ``\"cube_ccz.stim\"``)."
+  },
+  {
+   "id": "xtim.extract_frame",
+   "kind": "function",
+   "signature": "(circuit: \"'Circuit'\", operator: 'str', *, minimal: 'bool' = True) -> 'list[int]'",
+   "params": [
+    "circuit",
+    "operator",
+    "minimal=True"
+   ],
+   "doc": "Return the byproduct-frame rec[-k] offsets for *operator*."
+  },
+  {
+   "id": "xtim.gpu.available",
+   "kind": "function",
+   "signature": "() -> \"'str | None'\"",
+   "params": [],
+   "doc": "The name of the first usable GPU device of ``_DEVICES`` (\"metal\", then \"cuda\": a CUDA device needs CuPy importable and a device it can use), or None."
+  },
+  {
+   "id": "xtim.gpu.backend.GpuBackend",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "Batched GPU sampling of one compiled xdem file (``cpu``: the ``_xtim._XdemSampler`` holding its tables and its table of distinct C, which the returned cspace ids index)."
+  },
+  {
+   "id": "xtim.gpu.backend.GpuBackend.__init__",
+   "kind": "operator",
+   "signature": "(self, cpu, launcher: 'Launcher', *, block: 'int | None' = None, max_batch_bytes: 'int | None' = None, law_table: 'bool | None' = None, defer: 'bool | None' = None, structured: 'bool | None' = None)",
+   "params": [
+    "cpu",
+    "launcher",
+    "block=None",
+    "max_batch_bytes=None",
+    "law_table=None",
+    "defer=None",
+    "structured=None"
+   ],
+   "doc": "Initialize self."
+  },
+  {
+   "id": "xtim.gpu.backend.GpuBackend.counters",
+   "kind": "method",
+   "signature": "(self) -> 'dict'",
+   "params": [],
+   "doc": "what the backend has run: ``shots`` (attempted shots drawn by sample / sample_ps / estimate), ``batches`` (submissions, relaunches not counted), ``relaunches`` (batches rerun after a pair overflow), `"
+  },
+  {
+   "id": "xtim.gpu.backend.GpuBackend.estimate",
+   "kind": "method",
+   "signature": "(self, shots: 'int', seed: 'int', flags, *, first_block: 'int' = 0) -> 'tuple[int, int, np.ndarray]'",
+   "params": [
+    "shots",
+    "seed",
+    "flags",
+    "first_block=0"
+   ],
+   "doc": "The zero decoder's scores over the stream of ``sample(shots, seed, first_block=...)``, with nothing but the batch totals downloaded (``hist_total``, ``hist_layout(dimc).count`` u64 per batch): ``(atte"
+  },
+  {
+   "id": "xtim.gpu.backend.GpuBackend.prepare",
+   "kind": "method",
+   "signature": "(self) -> 'None'",
+   "params": [],
+   "doc": "Compile the kernels, ask the device for its free memory and upload the read-only tables without a mask, so that a device that cannot run them fails here (``XtimGpuError``), not at the first call."
+  },
+  {
+   "id": "xtim.gpu.backend.GpuBackend.sample",
+   "kind": "method",
+   "signature": "(self, shots: 'int', seed: 'int', *, first_block: 'int' = 0, status: 'bool' = True)",
+   "params": [
+    "shots",
+    "seed",
+    "first_block=0",
+    "status=True"
+   ],
+   "doc": "``(dets uint8[shots, ceil(D/8)], obs uint8[shots, ceil(O/8)], cspace int32[shots])``, the CPU sampler's ``sample`` layouts; cspace indexes the CPU sampler's table of C."
+  },
+  {
+   "id": "xtim.gpu.backend.GpuBackend.sample_ps",
+   "kind": "method",
+   "signature": "(self, shots: 'int', seed: 'int', flags, *, first_block: 'int' = 0, status: 'bool' = True)",
+   "params": [
+    "shots",
+    "seed",
+    "flags",
+    "first_block=0",
+    "status=True"
+   ],
+   "doc": "Postselected ``sample``: ``(dets, obs, cspace, counts)`` for the survivors of ``shots`` attempted shots of the stream (``sample(shots, seed, first_block=...)``'s), in order: the shots whose detectors "
+  },
+  {
+   "id": "xtim.gpu.cuda.CudaLauncher",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.gpu.cuda.CudaLauncher.__init__",
+   "kind": "operator",
+   "signature": "(self) -> 'None'",
+   "params": [],
+   "doc": "Initialize self."
+  },
+  {
+   "id": "xtim.gpu.cuda.CudaLauncher.alloc",
+   "kind": "method",
+   "signature": "(self, name: 'str', dtype, count: 'int') -> 'None'",
+   "params": [
+    "name",
+    "dtype",
+    "count"
+   ],
+   "doc": "A buffer of at least `count` elements of `dtype`, contents unspecified; an existing one of that dtype and at least that size is kept as it is."
+  },
+  {
+   "id": "xtim.gpu.cuda.CudaLauncher.compile",
+   "kind": "method",
+   "signature": "(self, source: 'str', capacities: 'dict[str, int]') -> 'None'",
+   "params": [
+    "source",
+    "capacities"
+   ],
+   "doc": "Compile the kernel source with these capacity macros (the actual sizes); one function per kernel."
+  },
+  {
+   "id": "xtim.gpu.cuda.CudaLauncher.describe",
+   "kind": "method",
+   "signature": "(self) -> 'dict'",
+   "params": [],
+   "doc": "The device and software versions (tools/gpu_validate.py's report)."
+  },
+  {
+   "id": "xtim.gpu.cuda.CudaLauncher.download",
+   "kind": "method",
+   "signature": "(self, name: 'str', count: 'int | None' = None) -> 'np.ndarray'",
+   "params": [
+    "name",
+    "count=None"
+   ],
+   "doc": ""
+  },
+  {
+   "id": "xtim.gpu.cuda.CudaLauncher.free_bytes",
+   "kind": "method",
+   "signature": "(self) -> 'int'",
+   "params": [],
+   "doc": "The device's free memory plus what CuPy's memory pool holds free."
+  },
+  {
+   "id": "xtim.gpu.cuda.CudaLauncher.name",
+   "kind": "attribute",
+   "signature": "str",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.gpu.cuda.CudaLauncher.run",
+   "kind": "method",
+   "signature": "(self, kernel: 'str', n: 'int', lanes: 'int | None' = None) -> 'None'",
+   "params": [
+    "kernel",
+    "n",
+    "lanes=None"
+   ],
+   "doc": "Run `kernel` over n threads (thread id = block for \"walk\" and \"reduce\", shot for \"resolve\" and \"emit\", hist_total slot for \"reduce2\"); blocks until done."
+  },
+  {
+   "id": "xtim.gpu.cuda.CudaLauncher.run_batch",
+   "kind": "method",
+   "signature": "(self, steps: 'list[tuple[str, int]]') -> 'None'",
+   "params": [
+    "steps"
+   ],
+   "doc": "Launch the steps (kernel, threads) in order on the current stream (each launch sees the previous ones' writes) and synchronize once at the end."
+  },
+  {
+   "id": "xtim.gpu.cuda.CudaLauncher.upload",
+   "kind": "method",
+   "signature": "(self, buffers: 'dict[str, np.ndarray]') -> 'None'",
+   "params": [
+    "buffers"
+   ],
+   "doc": "Create or replace named buffers; one of the same dtype and size is overwritten in place."
+  },
+  {
+   "id": "xtim.gpu.cuda.CudaLauncher.view",
+   "kind": "method",
+   "signature": "(self, name: 'str', count: 'int') -> 'np.ndarray'",
+   "params": [
+    "name",
+    "count"
+   ],
+   "doc": "The buffer's first `count` elements, read-only."
+  },
+  {
+   "id": "xtim.gpu.cuda.program",
+   "kind": "function",
+   "signature": "(source: 'str', capacities: 'dict[str, int]') -> 'str'",
+   "params": [
+    "source",
+    "capacities"
+   ],
+   "doc": "The exact CUDA C++ text ``compile`` hands NVRTC: prelude, capacity macros, kernel source, entry stubs."
+  },
+  {
+   "id": "xtim.gpu.launch.Launcher",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "Base class for protocol classes."
+  },
+  {
+   "id": "xtim.gpu.launch.Launcher.__init__",
+   "kind": "operator",
+   "signature": "(self, *args, **kwargs)",
+   "params": [
+    "*args",
+    "**kwargs"
+   ],
+   "doc": ""
+  },
+  {
+   "id": "xtim.gpu.launch.Launcher.alloc",
+   "kind": "method",
+   "signature": "(self, name: 'str', dtype, count: 'int') -> 'None'",
+   "params": [
+    "name",
+    "dtype",
+    "count"
+   ],
+   "doc": ""
+  },
+  {
+   "id": "xtim.gpu.launch.Launcher.compile",
+   "kind": "method",
+   "signature": "(self, source: 'str', capacities: 'dict[str, int]') -> 'None'",
+   "params": [
+    "source",
+    "capacities"
+   ],
+   "doc": ""
+  },
+  {
+   "id": "xtim.gpu.launch.Launcher.download",
+   "kind": "method",
+   "signature": "(self, name: 'str', count: 'int | None' = None) -> 'np.ndarray'",
+   "params": [
+    "name",
+    "count=None"
+   ],
+   "doc": ""
+  },
+  {
+   "id": "xtim.gpu.launch.Launcher.free_bytes",
+   "kind": "method",
+   "signature": "(self) -> 'int'",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.gpu.launch.Launcher.run",
+   "kind": "method",
+   "signature": "(self, kernel: 'str', n: 'int', lanes: 'int | None' = None) -> 'None'",
+   "params": [
+    "kernel",
+    "n",
+    "lanes=None"
+   ],
+   "doc": ""
+  },
+  {
+   "id": "xtim.gpu.launch.Launcher.run_batch",
+   "kind": "method",
+   "signature": "(self, steps: 'list[tuple[str, int]]') -> 'None'",
+   "params": [
+    "steps"
+   ],
+   "doc": ""
+  },
+  {
+   "id": "xtim.gpu.launch.Launcher.upload",
+   "kind": "method",
+   "signature": "(self, buffers: 'dict[str, np.ndarray]') -> 'None'",
+   "params": [
+    "buffers"
+   ],
+   "doc": ""
+  },
+  {
+   "id": "xtim.gpu.launch.Launcher.view",
+   "kind": "method",
+   "signature": "(self, name: 'str', count: 'int') -> 'np.ndarray'",
+   "params": [
+    "name",
+    "count"
+   ],
+   "doc": ""
+  },
+  {
+   "id": "xtim.gpu.metal.MetalLauncher",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.gpu.metal.MetalLauncher.__init__",
+   "kind": "operator",
+   "signature": "(self) -> 'None'",
+   "params": [],
+   "doc": "Initialize self."
+  },
+  {
+   "id": "xtim.gpu.metal.MetalLauncher.alloc",
+   "kind": "method",
+   "signature": "(self, name: 'str', dtype, count: 'int') -> 'None'",
+   "params": [
+    "name",
+    "dtype",
+    "count"
+   ],
+   "doc": "A buffer of at least `count` elements of `dtype`, contents unspecified; an existing one of that dtype and at least that size is kept as it is."
+  },
+  {
+   "id": "xtim.gpu.metal.MetalLauncher.compile",
+   "kind": "method",
+   "signature": "(self, source: 'str', capacities: 'dict[str, int]') -> 'None'",
+   "params": [
+    "source",
+    "capacities"
+   ],
+   "doc": "Compile the kernel source with these capacity macros (the actual sizes); one compute pipeline per kernel."
+  },
+  {
+   "id": "xtim.gpu.metal.MetalLauncher.describe",
+   "kind": "method",
+   "signature": "(self) -> 'dict'",
+   "params": [],
+   "doc": "The device and software versions (tools/gpu_validate.py's report)."
+  },
+  {
+   "id": "xtim.gpu.metal.MetalLauncher.download",
+   "kind": "method",
+   "signature": "(self, name: 'str', count: 'int | None' = None) -> 'np.ndarray'",
+   "params": [
+    "name",
+    "count=None"
+   ],
+   "doc": ""
+  },
+  {
+   "id": "xtim.gpu.metal.MetalLauncher.free_bytes",
+   "kind": "method",
+   "signature": "(self) -> 'int'",
+   "params": [],
+   "doc": "The device's recommended working set less what is allocated now."
+  },
+  {
+   "id": "xtim.gpu.metal.MetalLauncher.name",
+   "kind": "attribute",
+   "signature": "str",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.gpu.metal.MetalLauncher.run",
+   "kind": "method",
+   "signature": "(self, kernel: 'str', n: 'int', lanes: 'int | None' = None) -> 'None'",
+   "params": [
+    "kernel",
+    "n",
+    "lanes=None"
+   ],
+   "doc": "Run `kernel` over n threads (thread id = block for \"walk\" and \"reduce\", shot for \"resolve\" and \"emit\", hist_total slot for \"reduce2\"); blocks until done."
+  },
+  {
+   "id": "xtim.gpu.metal.MetalLauncher.run_batch",
+   "kind": "method",
+   "signature": "(self, steps: 'list[tuple[str, int]]') -> 'None'",
+   "params": [
+    "steps"
+   ],
+   "doc": "Run the steps (kernel, threads) in order as one command buffer (one serial compute encoder: each dispatch sees the previous ones' writes) and wait once at the end."
+  },
+  {
+   "id": "xtim.gpu.metal.MetalLauncher.upload",
+   "kind": "method",
+   "signature": "(self, buffers: 'dict[str, np.ndarray]') -> 'None'",
+   "params": [
+    "buffers"
+   ],
+   "doc": "Create or replace named buffers; one of the same dtype and size is overwritten in place."
+  },
+  {
+   "id": "xtim.gpu.metal.MetalLauncher.view",
+   "kind": "method",
+   "signature": "(self, name: 'str', count: 'int') -> 'np.ndarray'",
+   "params": [
+    "name",
+    "count"
+   ],
+   "doc": "The buffer's first `count` elements, read-only and not copied: the caller copies what it keeps before the next upload, alloc or run (which may overwrite or free the memory)."
+  },
+  {
+   "id": "xtim.gpu.structure.Plan",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "The layout the structured kernel reads (``st_table``) and the axis renumbering it needs (``renumber``)."
+  },
+  {
+   "id": "xtim.gpu.structure.Plan.Lall",
+   "kind": "attribute",
+   "signature": "_tuplegetter",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.gpu.structure.Plan.__repr__",
+   "kind": "operator",
+   "signature": "(self)",
+   "params": [],
+   "doc": "Return a nicely formatted representation string"
+  },
+  {
+   "id": "xtim.gpu.structure.Plan.gbits",
+   "kind": "attribute",
+   "signature": "_tuplegetter",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.gpu.structure.Plan.nG",
+   "kind": "attribute",
+   "signature": "_tuplegetter",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.gpu.structure.Plan.nonleaf",
+   "kind": "attribute",
+   "signature": "_tuplegetter",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.gpu.structure.Plan.perm",
+   "kind": "attribute",
+   "signature": "_tuplegetter",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.gpu.structure.Plan.rD",
+   "kind": "attribute",
+   "signature": "_tuplegetter",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.gpu.structure.Plan.records",
+   "kind": "attribute",
+   "signature": "_tuplegetter",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.gpu.structure.Plan.sw",
+   "kind": "attribute",
+   "signature": "_tuplegetter",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.gpu.structure.Plan.u",
+   "kind": "attribute",
+   "signature": "_tuplegetter",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.gpu.structure.axes",
+   "kind": "function",
+   "signature": "(t: 'dict') -> 'tuple[list[int], list[int]]'",
+   "params": [
+    "t"
+   ],
+   "doc": "(kappa_a, T_a) of every axis as Python ints, T_a in beta coordinates (beta_D = bits [0, rho - rhoL), then beta_L)."
+  },
+  {
+   "id": "xtim.gpu.structure.beta_rows",
+   "kind": "function",
+   "signature": "(t: 'dict') -> 'np.ndarray'",
+   "params": [
+    "t"
+   ],
+   "doc": "a multi-word file's beta vectors, u64[rho * WF] (beta_j = sum_l GbW[j]_l gamma_l, WF words each): the table the structured law's correction, in beta coordinates, is XORed from (the generic multi-word "
+  },
+  {
+   "id": "xtim.gpu.structure.certified",
+   "kind": "function",
+   "signature": "(t: 'dict') -> 'bool'",
+   "params": [
+    "t"
+   ],
+   "doc": "T_a = Lambda kappa_a for one linear map Lambda over every axis (rank [kappa_a] = rank [kappa_a | T_a]): then the law's two internal checks (odd phase on the kernel, a non-linear phase) cannot fail for"
+  },
+  {
+   "id": "xtim.gpu.structure.detect",
+   "kind": "function",
+   "signature": "(t: 'dict') -> 'dict'",
+   "params": [
+    "t"
+   ],
+   "doc": "The structure of a one-word file's law tables, or ``{\"structure\": False, \"reason\": ...}``."
+  },
+  {
+   "id": "xtim.gpu.structure.plan",
+   "kind": "function",
+   "signature": "(t: 'dict') -> 'tuple[Plan | None, str]'",
+   "params": [
+    "t"
+   ],
+   "doc": "(the structured layout, \"\") for a file the structured kernel takes, else (None, the reason)."
+  },
+  {
+   "id": "xtim.gpu.structure.renumber",
+   "kind": "function",
+   "signature": "(t: 'dict', p: 'Plan') -> 'dict'",
+   "params": [
+    "t",
+    "p"
+   ],
+   "doc": "the device tables with axis a renumbered p.perm[a]: Kc, Tc, bb permuted (a multi-word file: KcW, GcW and bb, and its beta vectors added as \"beta\", ``beta_rows``), every extended line's record in xa re"
+  },
+  {
+   "id": "xtim.gpu.structure.st_table",
+   "kind": "function",
+   "signature": "(p: 'Plan') -> 'np.ndarray'",
+   "params": [
+    "p"
+   ],
+   "doc": "The kernel's read-only structure table ``sct`` (u64): header [0] the leaf slots Lall, [1] the dense direction u (leaf gauge bits = slots), [2] the non-leaf axes' mask (they are axes 0 .."
+  },
+  {
+   "id": "xtim.gpu.supports",
+   "kind": "function",
+   "signature": "(text) -> \"'tuple[bool, str | None]'\"",
+   "params": [
+    "text"
+   ],
+   "doc": "``(True, None)`` if ``XdemSampler(text, device=\"gpu\")`` can sample this xdem / DEM text (a ``str`` or a ``stim.DetectorErrorModel``), else ``(False, reason)`` with the numbers that rule it out."
+  },
+  {
+   "id": "xtim.gpu.tables.HistLayout",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "The counters' layout for dims[XK_DIM_DIMC] = dimc (xdem_kernels.h, hist): per block ``stride`` u32 (SURVIVE, PASS + k for k = 0..dimc, ``error``); hist_total ``count`` u64 (the ``stride`` sums, ``pair"
+  },
+  {
+   "id": "xtim.gpu.tables.HistLayout.__repr__",
+   "kind": "operator",
+   "signature": "(self)",
+   "params": [],
+   "doc": "Return a nicely formatted representation string"
+  },
+  {
+   "id": "xtim.gpu.tables.HistLayout.capacity",
+   "kind": "attribute",
+   "signature": "_tuplegetter",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.gpu.tables.HistLayout.count",
+   "kind": "attribute",
+   "signature": "_tuplegetter",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.gpu.tables.HistLayout.dimc",
+   "kind": "attribute",
+   "signature": "_tuplegetter",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.gpu.tables.HistLayout.error",
+   "kind": "attribute",
+   "signature": "_tuplegetter",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.gpu.tables.HistLayout.pairs",
+   "kind": "attribute",
+   "signature": "_tuplegetter",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.gpu.tables.HistLayout.stride",
+   "kind": "attribute",
+   "signature": "_tuplegetter",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.gpu.tables.StaticTables",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "The read-only part of the kernels' buffers (``static_tables``): uploaded once per (tables, mask)."
+  },
+  {
+   "id": "xtim.gpu.tables.StaticTables.__repr__",
+   "kind": "operator",
+   "signature": "(self)",
+   "params": [],
+   "doc": "Return a nicely formatted representation string"
+  },
+  {
+   "id": "xtim.gpu.tables.StaticTables.dims",
+   "kind": "attribute",
+   "signature": "_tuplegetter",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.gpu.tables.StaticTables.rmask",
+   "kind": "attribute",
+   "signature": "_tuplegetter",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.gpu.tables.StaticTables.span",
+   "kind": "attribute",
+   "signature": "_tuplegetter",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.gpu.tables.StaticTables.tab32",
+   "kind": "attribute",
+   "signature": "_tuplegetter",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.gpu.tables.StaticTables.tab64",
+   "kind": "attribute",
+   "signature": "_tuplegetter",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.gpu.tables.WalkPlan",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "The walk's work for blocks of ``block`` shots (xdem_kernels.h, K1; ``walk_plan``): every block has the same segments and items."
+  },
+  {
+   "id": "xtim.gpu.tables.WalkPlan.J",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": "the largest J of a threshold row (0: none)"
+  },
+  {
+   "id": "xtim.gpu.tables.WalkPlan.__repr__",
+   "kind": "operator",
+   "signature": "(self)",
+   "params": [],
+   "doc": "Return a nicely formatted representation string"
+  },
+  {
+   "id": "xtim.gpu.tables.WalkPlan.block",
+   "kind": "attribute",
+   "signature": "_tuplegetter",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.gpu.tables.WalkPlan.item_beg",
+   "kind": "attribute",
+   "signature": "_tuplegetter",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.gpu.tables.WalkPlan.nitems",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.gpu.tables.WalkPlan.seg",
+   "kind": "attribute",
+   "signature": "_tuplegetter",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.gpu.tables.WalkPlan.thr",
+   "kind": "attribute",
+   "signature": "_tuplegetter",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.gpu.tables.capacities",
+   "kind": "function",
+   "signature": "(tables: 'dict', block: 'int', pair_cap: 'int', *, plan: 'WalkPlan | None' = None, struct=None, walk: 'int | None' = None) -> 'dict[str, int]'",
+   "params": [
+    "tables",
+    "block",
+    "pair_cap",
+    "plan=None",
+    "struct=None",
+    "walk=None"
+   ],
+   "doc": "The kernel's capacity macros for these tables: the actual sizes (at least 1 each)."
+  },
+  {
+   "id": "xtim.gpu.tables.coord_words",
+   "kind": "function",
+   "signature": "(tables: 'dict') -> 'int'",
+   "params": [
+    "tables"
+   ],
+   "doc": "dims[XK_DIM_CW]: the multi-word law's words per coordinate vector (coord_words >= 2 with axes), else 0"
+  },
+  {
+   "id": "xtim.gpu.tables.cspace_table",
+   "kind": "function",
+   "signature": "(keys: 'np.ndarray', ids: 'np.ndarray') -> 'np.ndarray'",
+   "params": [
+    "keys",
+    "ids"
+   ],
+   "doc": "K4's read-only C-id table (xdem_kernels.h, xk_cspace_lookup) of distinct nonzero keys (u64[m, kw]) and their ids (int32[m], >= 0): [n] (n = the slots, a power of two >= 2 m; 0 when m = 0), the n slots"
+  },
+  {
+   "id": "xtim.gpu.tables.dimc_of",
+   "kind": "function",
+   "signature": "(tables: 'dict') -> 'int'",
+   "params": [
+    "tables"
+   ],
+   "doc": "dims[XK_DIM_DIMC] of these tables: max(64, rhoL)"
+  },
+  {
+   "id": "xtim.gpu.tables.geo_skip_py",
+   "kind": "function",
+   "signature": "(thr: 'Sequence[int]', words: 'Sequence[int]', tie: 'Callable[[int, int], int]') -> 'int | None'",
+   "params": [
+    "thr",
+    "words",
+    "tie"
+   ],
+   "doc": "Reference of the kernel's skip (xk_skip): ``None`` when the segment ends, else the skip ``k``."
+  },
+  {
+   "id": "xtim.gpu.tables.geo_thresholds",
+   "kind": "function",
+   "signature": "(p: 'float', slots: 'int') -> 'tuple[int, np.ndarray]'",
+   "params": [
+    "p",
+    "slots"
+   ],
+   "doc": "Thresholds for sampling ``skip ~ Geometric(p)`` truncated at ``2^J`` slots."
+  },
+  {
+   "id": "xtim.gpu.tables.hist_layout",
+   "kind": "function",
+   "signature": "(dimc: 'int' = 64) -> 'HistLayout'",
+   "params": [
+    "dimc=64"
+   ],
+   "doc": "the hist layout of dims[XK_DIM_DIMC] = dimc (64: the XK_HIST_* constants)"
+  },
+  {
+   "id": "xtim.gpu.tables.item_pos",
+   "kind": "function",
+   "signature": "(seed: 'int', block: 'int', item: 'int') -> 'int'",
+   "params": [
+    "seed",
+    "block",
+    "item"
+   ],
+   "doc": "the stream position of item ``item`` of global block ``block`` (xk_item_pos): its draws are mix(pos + k gamma), word n of the item at k = 2 n + 1, the j-th tie of word n at k = 2 (8 n + j + 1)"
+  },
+  {
+   "id": "xtim.gpu.tables.key_hash",
+   "kind": "function",
+   "signature": "(keys: 'np.ndarray') -> 'np.ndarray'",
+   "params": [
+    "keys"
+   ],
+   "doc": "xk_key_hash of each row of keys (u64[n, kw]): h = gamma, then h = mix(h ^ word) + gamma per word"
+  },
+  {
+   "id": "xtim.gpu.tables.key_words",
+   "kind": "function",
+   "signature": "(tables: 'dict') -> 'int'",
+   "params": [
+    "tables"
+   ],
+   "doc": "u64 words of a shot's status key (ckey): max(rhoL, 1) vectors of max(CW, 1) words"
+  },
+  {
+   "id": "xtim.gpu.tables.law_pays",
+   "kind": "function",
+   "signature": "(tables: 'dict') -> 'bool'",
+   "params": [
+    "tables"
+   ],
+   "doc": "whether GpuBackend uses the single-line law table and K2's queue by default (``LAW_MAX_MEAN_EXT``)"
+  },
+  {
+   "id": "xtim.gpu.tables.law_table",
+   "kind": "function",
+   "signature": "(tables: 'dict') -> 'tuple[np.ndarray, np.ndarray]'",
+   "params": [
+    "tables"
+   ],
+   "doc": "``(xlaw uint32[len(xa)], lawt uint64[])``: the single-line law table of a one-word file with axes (xdem_kernels.h, xk_law_table: one entry per distinct nonzero line odd mask lo_l whose law passes post"
+  },
+  {
+   "id": "xtim.gpu.tables.law_threads",
+   "kind": "function",
+   "signature": "(nshots: 'int') -> 'int'",
+   "params": [
+    "nshots"
+   ],
+   "doc": "K2b's (\"resolve_law\") thread count for a batch of nshots shots (xk_law_threads)"
+  },
+  {
+   "id": "xtim.gpu.tables.line_law",
+   "kind": "function",
+   "signature": "(tables: 'dict', odd: 'list[int]') -> 'tuple | None'",
+   "params": [
+    "tables",
+    "odd"
+   ],
+   "doc": "post_fast's objects for the odd axis set ``odd`` of a one-word file, as xk_law_fast computes them: ``(omega, pivots [(p, col_p, S[p])] ascending, key)`` (key: C's fully reduced echelon, pivot = highes"
+  },
+  {
+   "id": "xtim.gpu.tables.mix",
+   "kind": "function",
+   "signature": "(z: 'int') -> 'int'",
+   "params": [
+    "z"
+   ],
+   "doc": "krng::mix (SplitMix64's output finalizer) on a 64-bit integer."
+  },
+  {
+   "id": "xtim.gpu.tables.mw_words",
+   "kind": "function",
+   "signature": "(tables: 'dict') -> 'int'",
+   "params": [
+    "tables"
+   ],
+   "doc": "the multi-word law's scratch words per shot (xk_mw_words: 8 cw + 4 rho cw + 4 rho), 0 for a one-word file"
+  },
+  {
+   "id": "xtim.gpu.tables.obs_table",
+   "kind": "function",
+   "signature": "(tables: 'dict', sw: 'int' = 0) -> 'tuple[np.ndarray, np.ndarray]'",
+   "params": [
+    "tables",
+    "sw=0"
+   ],
+   "doc": "``(stab uint64[64 WO], rtab uint64[64 WO * WO])``: the zero decoder's map from the observable row v to its beta_L coordinates s and its rest (xdem_kernels.h, xk_zero_passes: v reduced by beta_L's obse"
+  },
+  {
+   "id": "xtim.gpu.tables.pack",
+   "kind": "function",
+   "signature": "(tables: 'dict', *, block: 'int', pair_cap: 'int', shots: 'int', seed: 'int', first_block: 'int' = 0, mode: 'int' = 0, span: 'dict | None' = None, struct=None) -> 'dict[str, np.ndarray]'",
+   "params": [
+    "tables",
+    "block",
+    "pair_cap",
+    "shots",
+    "seed",
+    "first_block=0",
+    "mode=0",
+    "span=None",
+    "struct=None"
+   ],
+   "doc": "The kernels' buffers for one batch, by launcher buffer name (xtim/gpu/xdem_kernels.h): ``static_tables`` and ``pack_batch`` together, plus the working buffers."
+  },
+  {
+   "id": "xtim.gpu.tables.pack_batch",
+   "kind": "function",
+   "signature": "(st: 'StaticTables', *, pair_cap: 'int', shots: 'int', seed: 'int', first_block: 'int' = 0, mode: 'int' = 0) -> 'dict[str, np.ndarray]'",
+   "params": [
+    "st",
+    "pair_cap",
+    "shots",
+    "seed",
+    "first_block=0",
+    "mode=0"
+   ],
+   "doc": "The per-batch buffers ``dims`` (``st.dims`` with the run fields) and ``seed`` (the stream keys of ``seed``, ``first_block``: the global index of the batch's first block, ``rmask``)."
+  },
+  {
+   "id": "xtim.gpu.tables.pass_words",
+   "kind": "function",
+   "signature": "(nt: 'int') -> 'int'",
+   "params": [
+    "nt"
+   ],
+   "doc": "the words a pass of nt tests draws (ceil(nt / 8))"
+  },
+  {
+   "id": "xtim.gpu.tables.rec_shift",
+   "kind": "function",
+   "signature": "(tables: 'dict', block: 'int') -> 'int'",
+   "params": [
+    "tables",
+    "block"
+   ],
+   "doc": "the walk's packed records (xdem_kernels.h, XK_DIM_RECSH): K1 appends xo | s << shift (s < block the shot, xo the record offset into xa) when both fit in 32 bits, which lets sort_ext scatter in one pas"
+  },
+  {
+   "id": "xtim.gpu.tables.shm_words",
+   "kind": "function",
+   "signature": "(block: 'int', W: 'int', walk: 'int') -> 'int'",
+   "params": [
+    "block",
+    "W",
+    "walk"
+   ],
+   "doc": "the walk's group memory in u32 words (xdem_kernels.h, xk_shm_need)"
+  },
+  {
+   "id": "xtim.gpu.tables.static_tables",
+   "kind": "function",
+   "signature": "(tables: 'dict', *, block: 'int', span: 'dict | None' = None, plan: 'WalkPlan | None' = None, law=True, struct=None, walk: 'int | None' = None) -> 'StaticTables'",
+   "params": [
+    "tables",
+    "block",
+    "span=None",
+    "plan=None",
+    "law=True",
+    "struct=None",
+    "walk=None"
+   ],
+   "doc": "The arenas ``tab64`` / ``tab32`` (every read-only table at its offset) and the ``dims`` fields that do not change from batch to batch."
+  },
+  {
+   "id": "xtim.gpu.tables.stream_key",
+   "kind": "function",
+   "signature": "(seed: 'int', tag: 'int') -> 'int'",
+   "params": [
+    "seed",
+    "tag"
+   ],
+   "doc": "krng::stream_key: ``mix(seed ^ mix(tag))``."
+  },
+  {
+   "id": "xtim.gpu.tables.walk_block_py",
+   "kind": "function",
+   "signature": "(tables: 'dict', plan: 'WalkPlan', block: 'int', *, seed: 'int', first_block: 'int' = 0, draws: 'list | None' = None) -> 'list[tuple[int, int]]'",
+   "params": [
+    "tables",
+    "plan",
+    "block",
+    "seed",
+    "first_block=0",
+    "draws=None"
+   ],
+   "doc": "Reference of the walk's draws (xdem_kernels.h, K1 phase 1) for one block (local index ``block`` of a batch starting at global block ``first_block``): the fired ``(member, shot)`` slots, item by item, "
+  },
+  {
+   "id": "xtim.gpu.tables.walk_flags",
+   "kind": "function",
+   "signature": "(tables: 'dict', block: 'int') -> 'int'",
+   "params": [
+    "tables",
+    "block"
+   ],
+   "doc": "the walk's default options (dims[XK_DIM_WALK]): rows XORed in device memory (group memory was slower on every file measured: it holds fewer groups per core), the postselection screen in the walk for a"
+  },
+  {
+   "id": "xtim.gpu.tables.walk_plan",
+   "kind": "function",
+   "signature": "(tables: 'dict', block: 'int', *, fires: 'float | None' = None, item_cost: 'float | None' = None) -> 'WalkPlan'",
+   "params": [
+    "tables",
+    "block",
+    "fires=None",
+    "item_cost=None"
+   ],
+   "doc": "The walk's segments and items for blocks of ``block`` shots (exact integer thresholds: costly for many chains, so a caller packing many batches computes it once and passes it to ``capacities`` and ``s"
+  },
+  {
+   "id": "xtim.input_state_of",
+   "kind": "function",
+   "signature": "(circuit_text: 'str') -> \"'_InputState'\"",
+   "params": [
+    "circuit_text"
+   ],
+   "doc": "Build the physical carried state of ``circuit_text`` + its carried-wire map."
+  },
+  {
+   "id": "xtim.list_examples",
+   "kind": "function",
+   "signature": "() -> \"'list[str]'\"",
+   "params": [],
+   "doc": "The names of the bundled example circuits (any is valid for load_example)."
+  },
+  {
+   "id": "xtim.live_state_bytes",
+   "kind": "function",
+   "signature": "live_state_bytes() -> int",
+   "params": [],
+   "doc": "live_state_bytes() -> int"
+  },
+  {
+   "id": "xtim.load_example",
+   "kind": "function",
+   "signature": "(name: 'str') -> \"'Circuit'\"",
+   "params": [
+    "name"
+   ],
+   "doc": "Load a bundled example as an ``xtim.Circuit`` (no repo clone needed)."
+  },
+  {
+   "id": "xtim.output_candidates",
+   "kind": "function",
+   "signature": "(circuit) -> 'list'",
+   "params": [
+    "circuit"
+   ],
+   "doc": "The qubits live at the end of ``circuit``: acted on by a gate or feedback, with no measurement or reset ON THEM after their last gate, ascending."
+  },
+  {
+   "id": "xtim.output_is_deterministic",
+   "kind": "function",
+   "signature": "(circuit, qubits, explain: 'bool' = False)",
+   "params": [
+    "circuit",
+    "qubits",
+    "explain=False"
+   ],
+   "doc": "True iff the noiseless state on ``qubits`` is pure and the same for every measurement outcome."
+  },
+  {
+   "id": "xtim.output_state",
+   "kind": "function",
+   "signature": "(circuit, qubits) -> 'OutputState'",
+   "params": [
+    "circuit",
+    "qubits"
+   ],
+   "doc": "The noiseless output state of ``circuit`` on ``qubits`` (see :class:`OutputState`)."
+  },
+  {
+   "id": "xtim.postselected_logical_error_rate",
+   "kind": "function",
+   "signature": "(circuit, *, p: 'float' = 0.001, shots: 'int' = 1000000, seed: 'int' = 0, p0: 'float' = 0.001) -> 'PostselectedLER'",
+   "params": [
+    "circuit",
+    "p=0.001",
+    "shots=1000000",
+    "seed=0",
+    "p0=0.001"
+   ],
+   "doc": "Estimate the **post-selected** logical error rate of ``circuit``'s ``OBSERVABLE_INCLUDE`` observable(s) in ONE call."
+  },
+  {
+   "id": "xtim.scale_noise",
+   "kind": "function",
+   "signature": "(text: 'str', p: 'float', p0: 'float' = 0.001) -> 'str'",
+   "params": [
+    "text",
+    "p",
+    "p0=0.001"
+   ],
+   "doc": "Scale every noise-instruction argument of `text` by p/p0 \u2014 the measurement flip probabilities (M(p), MR(p), MX(p), MY(p), MRX(p), MPP(p), MXX(p), ...) included."
+  },
+  {
+   "id": "xtim.score_plain",
+   "kind": "function",
+   "signature": "(obs, flips, *, bit_packed: 'bool' = False) -> 'np.ndarray'",
+   "params": [
+    "obs",
+    "flips",
+    "bit_packed=False"
+   ],
+   "doc": "float64[shots]: 1 if a shot's observables equal its flips, else 0 \u2014 the plain XOR score, for any bit sampler (e.g."
+  },
+  {
+   "id": "xtim.state_budget_bytes",
+   "kind": "function",
+   "signature": "state_budget_bytes() -> int",
+   "params": [],
+   "doc": "state_budget_bytes() -> int"
+  },
+  {
+   "id": "xtim.twirl.PartitionedTwirlSampler",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "Twirl sampler for circuits with IF-branch blocks (Task 5 / decoder-feedback)."
+  },
+  {
+   "id": "xtim.twirl.PartitionedTwirlSampler.__init__",
+   "kind": "operator",
+   "signature": "(self, circuit_text: 'str', p_factor: 'float', *, selfcheck: 'int', decisions: 'bool' = True, plan_payload_budget: \"'int | float | None'\" = None) -> 'None'",
+   "params": [
+    "circuit_text",
+    "p_factor",
+    "selfcheck",
+    "decisions=True",
+    "plan_payload_budget=None"
+   ],
+   "doc": "Initialize self."
+  },
+  {
+   "id": "xtim.twirl.PartitionedTwirlSampler.num_decisions",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.twirl.PartitionedTwirlSampler.num_detectors",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.twirl.PartitionedTwirlSampler.num_observables",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.twirl.PartitionedTwirlSampler.record_report",
+   "kind": "method",
+   "signature": "(self) -> 'dict'",
+   "params": [],
+   "doc": "The reference (all-zeros pattern) sampler's static schema (``classes``, ``nondeterministic_*``, ``record_layout``), plus ``route_counts`` and ``counters`` SUMMED over the inner samplers built so far, "
+  },
+  {
+   "id": "xtim.twirl.PartitionedTwirlSampler.sample",
+   "kind": "method",
+   "signature": "(self, shots: 'int', seed=None, *, decision_bits=None, input_pauli=None, return_mask: 'bool' = False, threads=1)",
+   "params": [
+    "shots",
+    "seed=None",
+    "decision_bits=None",
+    "input_pauli=None",
+    "return_mask=False",
+    "threads=1"
+   ],
+   "doc": "Sample ``shots`` records using decision bits to select per-shot circuits."
+  },
+  {
+   "id": "xtim.twirl.PartitionedTwirlSampler.sample_barrier",
+   "kind": "method",
+   "signature": "(self, *args, **kwargs)",
+   "params": [
+    "*args",
+    "**kwargs"
+   ],
+   "doc": ""
+  },
+  {
+   "id": "xtim.twirl.PartitionedTwirlSampler.sampler_for_pattern",
+   "kind": "method",
+   "signature": "(self, decision_bits) -> \"'_xtim.TwirlSampler'\"",
+   "params": [
+    "decision_bits"
+   ],
+   "doc": "The (cached) inner ``_xtim.TwirlSampler`` of ONE full decision-bit vector (``total_bits_width`` entries, the same row layout as ``sample(decision_bits=...)``)."
+  },
+  {
+   "id": "xtim.twirl.TwirlBatch",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "TwirlBatch(dets, obs, live_mask, amps, decisions)"
+  },
+  {
+   "id": "xtim.twirl.TwirlBatch.__repr__",
+   "kind": "operator",
+   "signature": "(self)",
+   "params": [],
+   "doc": "Return a nicely formatted representation string"
+  },
+  {
+   "id": "xtim.twirl.TwirlBatch.amps",
+   "kind": "attribute",
+   "signature": "_tuplegetter",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.twirl.TwirlBatch.decisions",
+   "kind": "attribute",
+   "signature": "_tuplegetter",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.twirl.TwirlBatch.dets",
+   "kind": "attribute",
+   "signature": "_tuplegetter",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.twirl.TwirlBatch.live_mask",
+   "kind": "attribute",
+   "signature": "_tuplegetter",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.twirl.TwirlBatch.obs",
+   "kind": "attribute",
+   "signature": "_tuplegetter",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.xdem.InfidelityResult",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "``XdemSampler.infidelity``'s result."
+  },
+  {
+   "id": "xtim.xdem.InfidelityResult.__eq__",
+   "kind": "operator",
+   "signature": "(self, other)",
+   "params": [
+    "other"
+   ],
+   "doc": "Return self==value."
+  },
+  {
+   "id": "xtim.xdem.InfidelityResult.__init__",
+   "kind": "operator",
+   "signature": "(self, mean: 'float', stderr: 'float', shots: 'int', accepted: 'int', giveup_fraction: 'float') -> None",
+   "params": [
+    "mean",
+    "stderr",
+    "shots",
+    "accepted",
+    "giveup_fraction"
+   ],
+   "doc": "Initialize self."
+  },
+  {
+   "id": "xtim.xdem.InfidelityResult.__repr__",
+   "kind": "operator",
+   "signature": "(self)",
+   "params": [],
+   "doc": "Return repr(self)."
+  },
+  {
+   "id": "xtim.xdem.InfidelityResult.accepted",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.xdem.InfidelityResult.giveup_fraction",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.xdem.InfidelityResult.mean",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.xdem.InfidelityResult.shots",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.xdem.InfidelityResult.stderr",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.xdem.XdemCorrection",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "``XdemSampler.correction``'s export (docs/xdem.md \u00a75): the correction per shot, for a physical implementation."
+  },
+  {
+   "id": "xtim.xdem.XdemCorrection.__init__",
+   "kind": "operator",
+   "signature": "(self, kind: 'str', axes: \"'tuple | None'\" = None, pivots: \"'tuple | None'\" = None, y: \"'np.ndarray | None'\" = None, frame: \"'np.ndarray | None'\" = None, lossy: \"'np.ndarray | None'\" = None, late: \"'tuple | None'\" = None, late_tau: \"'tuple | None'\" = None, applied: \"'np.ndarray | None'\" = None, c: \"'np.ndarray | None'\" = None) -> None",
+   "params": [
+    "kind",
+    "axes=None",
+    "pivots=None",
+    "y=None",
+    "frame=None",
+    "lossy=None",
+    "late=None",
+    "late_tau=None",
+    "applied=None",
+    "c=None"
+   ],
+   "doc": "Initialize self."
+  },
+  {
+   "id": "xtim.xdem.XdemCorrection.__repr__",
+   "kind": "operator",
+   "signature": "(self)",
+   "params": [],
+   "doc": "Return repr(self)."
+  },
+  {
+   "id": "xtim.xdem.XdemCorrection.applied",
+   "kind": "attribute",
+   "signature": "NoneType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.xdem.XdemCorrection.axes",
+   "kind": "attribute",
+   "signature": "NoneType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.xdem.XdemCorrection.c",
+   "kind": "attribute",
+   "signature": "NoneType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.xdem.XdemCorrection.frame",
+   "kind": "attribute",
+   "signature": "NoneType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.xdem.XdemCorrection.kind",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.xdem.XdemCorrection.late",
+   "kind": "attribute",
+   "signature": "NoneType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.xdem.XdemCorrection.late_tau",
+   "kind": "attribute",
+   "signature": "NoneType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.xdem.XdemCorrection.lossy",
+   "kind": "attribute",
+   "signature": "NoneType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.xdem.XdemCorrection.pivots",
+   "kind": "attribute",
+   "signature": "NoneType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.xdem.XdemCorrection.y",
+   "kind": "attribute",
+   "signature": "NoneType",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.xdem.XdemLaw",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "``XdemSampler.law``'s result (docs/xdem.md \u00a73.1): the exact outcome law of one fired line set, read from the file, and its conditionals given a post-selection mask."
+  },
+  {
+   "id": "xtim.xdem.XdemLaw.__init__",
+   "kind": "operator",
+   "signature": "(self, offset: 'np.ndarray', coins: 'np.ndarray', acceptance: 'float', observable_marginals: 'np.ndarray', p_observables_all_zero: 'float') -> None",
+   "params": [
+    "offset",
+    "coins",
+    "acceptance",
+    "observable_marginals",
+    "p_observables_all_zero"
+   ],
+   "doc": "Initialize self."
+  },
+  {
+   "id": "xtim.xdem.XdemLaw.__repr__",
+   "kind": "operator",
+   "signature": "(self)",
+   "params": [],
+   "doc": "Return repr(self)."
+  },
+  {
+   "id": "xtim.xdem.XdemLaw.acceptance",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.xdem.XdemLaw.coins",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.xdem.XdemLaw.dim",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.xdem.XdemLaw.observable_marginals",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.xdem.XdemLaw.offset",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.xdem.XdemLaw.p_observables_all_zero",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.xdem.XdemStatus",
+   "kind": "class",
+   "signature": "",
+   "params": [],
+   "doc": "Per-shot status of an ``XdemSampler.sample`` call (docs/xdem.md \u00a75)."
+  },
+  {
+   "id": "xtim.xdem.XdemStatus.__init__",
+   "kind": "operator",
+   "signature": "(self, obs: 'np.ndarray', cspace: 'np.ndarray', cspaces: \"'list | None'\", _owner=None, _ncs=None, fired=None, _dets=None)",
+   "params": [
+    "obs",
+    "cspace",
+    "cspaces",
+    "_owner=None",
+    "_ncs=None",
+    "fired=None",
+    "_dets=None"
+   ],
+   "doc": "Initialize self."
+  },
+  {
+   "id": "xtim.xdem.XdemStatus.__len__",
+   "kind": "operator",
+   "signature": "(self) -> 'int'",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.xdem.XdemStatus.__repr__",
+   "kind": "operator",
+   "signature": "(self) -> 'str'",
+   "params": [],
+   "doc": "Return repr(self)."
+  },
+  {
+   "id": "xtim.xdem.XdemStatus.cspace",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.xdem.XdemStatus.cspaces",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.xdem.XdemStatus.fired",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.xdem.XdemStatus.num_cspaces",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.xdem.XdemStatus.obs",
+   "kind": "property",
+   "signature": "",
+   "params": [],
+   "doc": ""
+  },
+  {
+   "id": "xtim.xdem.canonical_report",
+   "kind": "function",
+   "signature": "(circuit) -> \"'tuple[bool, str | None]'\"",
+   "params": [
+    "circuit"
+   ],
+   "doc": "``(True, None)`` if ``circuit`` (an ``xtim.Circuit`` or its text) is in canonical single-stage form, else ``(False, reason)``: the exact check and message of ``detector_error_model_text(format=\"xdem\","
+  },
+  {
+   "id": "xtim.xdem.read_provenance",
+   "kind": "function",
+   "signature": "(text: 'str') -> 'dict'",
+   "params": [
+    "text"
+   ],
+   "doc": "The provenance comments of ``detector_error_model_text(format=\"xdem\", provenance=True)`` (docs/xdem.md \u00a72.1) as ``{line id: [location, ...], None: [...]}``; key None holds the fault alternatives no si"
+  }
+ ]
+}
