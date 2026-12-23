@@ -78,6 +78,10 @@ its generator rows were built before the clock started.
 `results/one-shot-732f5029.md` and `-f08c30bf.md` time `sdim._symbol_run.one_shot(circuit, seed, resets=False)` of
 `732f5029` and `f08c30bf` on `faster-pauli-rows` against ultsim's one shot, by turns, at one thread.
 
+`f08c30bf` can give wrong records at odd q. The branch from `ecb73413` on has the fix. The cells
+here are at q = 2, where neither the records nor the timed code changed, so `ecb73413` was not
+timed again.
+
 ## What a time is
 
 - "new" is the first call of a new process on inputs made just before it. "prepared" is a later
