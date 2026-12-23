@@ -190,6 +190,30 @@ def test_a_numpy_integer_does_not_wrap_at_the_end_of_a_stream():
         ForwardShots(plan, 7, np.int64((1 << 63) - 1))
 
 
+@pytest.mark.skipif(not NATIVE, reason="needs the extension")
+def test_arrays_that_cannot_hold_the_rows_are_refused():
+    plan = plan_of([random_circuit(2, 3)], 4, 2)
+    source = ForwardShots(plan, 7, 5)
+    swapped = np.dtype(np.int64).newbyteorder()
+
+    def draw(dtypes, packed=False):
+        outs = tuple(np.zeros((5, (w + 7) // 8 if packed else w), dtype=t) for w, t in zip(plan.widths, dtypes))
+        source.fill((0, 5), outs, packed)
+        return outs
+    for dtype in (float, np.float32, complex, bool, swapped, "S1", "m8[s]", [("a", np.int64)]):
+        for dtypes in ((dtype, dtype), (np.dtype(f"i{np.dtype(dtype).itemsize}") if np.dtype(dtype).itemsize <= 8 else np.int64, dtype)):
+            with pytest.raises((ValueError, BufferError)):
+                draw(dtypes)
+    with pytest.raises(ValueError, match="wrong shape or type"):
+        draw((bool, bool), True)
+    outs = [np.frombuffer(bytearray(5 * w * 8 + 1), np.int64, 5 * w, 1).reshape(5, w) for w in plan.widths]
+    with pytest.raises(ValueError, match="wrong shape or type"):
+        source.fill((0, 5), outs, False)
+    expected = [part.tolist() for part in draw((np.int64, np.int64))]
+    for code in "bBhHiIlLqQ":
+        assert [part.tolist() for part in draw((code, code))] == expected
+
+
 def noisy_circuit(q, noise, gates=60):
     """Gates with the noise (name, params) in turn, and a detector for each measurement."""
     circuit = Circuit(5, q)

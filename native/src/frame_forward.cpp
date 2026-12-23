@@ -2310,14 +2310,16 @@ public:
         const nb::handle arrays[2] = {det, obs};
         for (int part = 0; part < 2 && good; ++part) {
             Py_buffer& v = views[part];
-            if (PyObject_GetBuffer(arrays[part].ptr(), &v, PyBUF_WRITABLE | PyBUF_C_CONTIGUOUS) != 0) {
+            if (PyObject_GetBuffer(arrays[part].ptr(), &v, PyBUF_WRITABLE | PyBUF_C_CONTIGUOUS | PyBUF_FORMAT) != 0) {
                 release();
                 throw nb::python_error();
             }
             ++held;
             const int64_t width = packed ? (out.width[part] + 7) / 8 : out.width[part];
             const auto item = static_cast<int>(v.itemsize);
-            good = v.ndim == 2 && v.shape[0] >= count && v.shape[1] == width && (!packed || item == 1) &&
+            // One letter is an aligned integer in the byte order of the machine. NumPy writes '<', '>' or '=' before the others.
+            const char* const format = v.format ? v.format : "B";
+            good = format[0] && !format[1] && std::strchr("bBhHiIlLqQ", format[0]) && v.ndim == 2 && v.shape[0] >= count && v.shape[1] == width && (!packed || item == 1) &&
                    (item == 1 || item == 2 || item == 4 || item == 8) && (part == 0 || packed || item == out.item);
             out.item = packed ? 0 : item;
             out.data[part] = static_cast<uint8_t*>(v.buf);
