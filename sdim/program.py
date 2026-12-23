@@ -2609,19 +2609,6 @@ class _Operations:
         self.operations = operations
 
 
-def _with_observable_parts(method):
-    """A sampling method of Program that hands circuits with observable parts to sdim._observables."""
-    @functools.wraps(method)
-    def call(self, *args, **kwargs):
-        try:
-            return method(self, *args, **kwargs)
-        except ObservablePartsError:
-            pass
-        with self._lock:
-            return _sdim_module("_observables").run(self, method.__name__, args, kwargs)
-    return call
-
-
 def _references_in_range(operations: list, positions: np.ndarray, seen: np.ndarray) -> bool:
     """
     Whether the detectors at `positions` of `operations` all pass the check of
@@ -5589,7 +5576,11 @@ class Program:
 
     #     return
 
-    @_with_observable_parts
+    def _run_with_parts(self, method: str, shots, /, **options):
+        """A sampling method for circuits with observable parts, which its usual way refuses (see sdim._observables)."""
+        with self._lock:
+            return _sdim_module("_observables").run(self, method, () if shots is None else (shots,), options)
+
     def simulate(self, shots: int = 1, show_measurement: bool = False, record_tableau: bool = False, force_tableau: bool = False,
                  verbose: bool = False, show_gate: bool = False, exact: bool = False, 
                  building_error_mechanism : bool = False, raw_detector_output : bool = False, options: SimulationOptions = None) -> list[list[list[MeasurementResult]]] | tuple[list[list[list[MeasurementResult]]], dict[str, list(dict[str, str | np.ndarray])]]:
@@ -5662,8 +5653,12 @@ class Program:
                 exact=exact,
                 raw_detector_output=raw_detector_output
             )
-        with self._lock, _circuit_locks(self.circuits):
-            return self._simulate(options, building_error_mechanism)
+        try:
+            with self._lock, _circuit_locks(self.circuits):
+                return self._simulate(options, building_error_mechanism)
+        except ObservablePartsError:
+            pass
+        return self._run_with_parts("simulate", None, options=options, building_error_mechanism=building_error_mechanism)
 
     def _simulate(self, options: SimulationOptions, building_error_mechanism: bool):
         # Every mode refuses T and T_INV (again: the circuits may have changed since the Program was
@@ -5723,7 +5718,6 @@ class Program:
         else:
             return self._simulate_tableau(options)
 
-    @_with_observable_parts
     def sample_detectors(self, shots: int, *, chunk_size: int | None = None, dtype=np.int64,
                          bit_packed: bool = False, method: str = "frame",
                          reference: str = "tableau") -> tuple[np.ndarray, np.ndarray]:
@@ -5847,17 +5841,21 @@ class Program:
                 is not deterministic without noise).
             IndexError: If a gate acts on a qudit outside the program.
         """
-        if (type(shots) is int and 0 < shots <= _FEW_SHOTS and chunk_size is None and method == "frame"
-                and reference == "tableau" and (forward := _frame_forward()) is not None):
-            with self._lock:
-                rows = forward.few_detectors(self, shots, dtype, bool(bit_packed))
-            if rows is not None:
-                return rows
-        with self._lock, _circuit_locks(self.circuits):
-            sampler = self._detector_sampler(shots, chunk_size, dtype, bool(bit_packed), method, reference)
-            return sampler.take(sampler.shots)
+        try:
+            if (type(shots) is int and 0 < shots <= _FEW_SHOTS and chunk_size is None and method == "frame"
+                    and reference == "tableau" and (forward := _frame_forward()) is not None):
+                with self._lock:
+                    rows = forward.few_detectors(self, shots, dtype, bool(bit_packed))
+                if rows is not None:
+                    return rows
+            with self._lock, _circuit_locks(self.circuits):
+                sampler = self._detector_sampler(shots, chunk_size, dtype, bool(bit_packed), method, reference)
+                return sampler.take(sampler.shots)
+        except ObservablePartsError:
+            pass
+        return self._run_with_parts("sample_detectors", shots, chunk_size=chunk_size, dtype=dtype, bit_packed=bit_packed,
+                                    method=method, reference=reference)
 
-    @_with_observable_parts
     def iter_detectors(self, shots: int, *, chunk_size: int | None = None, dtype=np.int64,
                        bit_packed: bool = False, method: str = "frame", reference: str = "tableau"):
         """
@@ -5920,11 +5918,15 @@ class Program:
                 also as in `sample_detectors`.
             IndexError: If a gate acts on a qudit outside the program.
         """
-        with self._lock, _circuit_locks(self.circuits):
-            sampler = self._detector_sampler(shots, chunk_size, dtype, bool(bit_packed), method, reference)
-        return sampler.chunks(sampler.chunk_size)
+        try:
+            with self._lock, _circuit_locks(self.circuits):
+                sampler = self._detector_sampler(shots, chunk_size, dtype, bool(bit_packed), method, reference)
+            return sampler.chunks(sampler.chunk_size)
+        except ObservablePartsError:
+            pass
+        return self._run_with_parts("iter_detectors", shots, chunk_size=chunk_size, dtype=dtype, bit_packed=bit_packed,
+                                        method=method, reference=reference)
 
-    @_with_observable_parts
     def sample_measurements(self, shots: int, *, chunk_size: int | None = None, dtype=np.int64,
                             bit_packed: bool = False, method: str = "frame",
                             reference: str = "tableau") -> np.ndarray:
@@ -6054,34 +6056,39 @@ class Program:
                 that refers to a measurement record that does not exist.  With
                 method="tableau", what `simulate(shots=1)` raises.
         """
-        if (method == "tableau" and dtype is np.int64 and type(shots) is int and shots == 1 and chunk_size is None
-                and bit_packed is False and reference == "tableau"):
-            row = self._one_shot_row()
-            if row is not None:
-                return row
-        records = None
-        if (type(shots) is int and 0 < shots <= _FEW_SHOTS and chunk_size is None and method == "frame"
-                and reference == "tableau" and (records := _record_fills()) is not None):
-            rows = records.same_records(self, shots, dtype, bool(bit_packed))
-            if rows is not None:
-                return rows
-        with self._lock, _circuit_locks(self.circuits):
-            if reference != "tableau":
-                _check_reference(reference, method)
-            if method == "tableau":
-                return self._tableau_measurements(shots, chunk_size, dtype, bool(bit_packed))
-            if method == "phase_space":
-                return _sdim_module("_phase_shots").sample_measurements(self, shots, chunk_size, dtype,
-                                                                        bool(bit_packed))
-            if method != "frame":
-                raise ValueError(f'method must be "frame", "tableau" or "phase_space", not {method!r}.')
-            if records is not None:
-                rows = records.few_records(self, shots, dtype, bool(bit_packed))
+        try:
+            if (method == "tableau" and dtype is np.int64 and type(shots) is int and shots == 1 and chunk_size is None
+                    and bit_packed is False and reference == "tableau"):
+                row = self._one_shot_row()
+                if row is not None:
+                    return row
+            records = None
+            if (type(shots) is int and 0 < shots <= _FEW_SHOTS and chunk_size is None and method == "frame"
+                    and reference == "tableau" and (records := _record_fills()) is not None):
+                rows = records.same_records(self, shots, dtype, bool(bit_packed))
                 if rows is not None:
                     return rows
-            sampler = self._array_sampler(shots, chunk_size, dtype, detectors=False, bit_packed=bool(bit_packed),
-                                          reference=reference)
-            return sampler.take(sampler.shots)[0]
+            with self._lock, _circuit_locks(self.circuits):
+                if reference != "tableau":
+                    _check_reference(reference, method)
+                if method == "tableau":
+                    return self._tableau_measurements(shots, chunk_size, dtype, bool(bit_packed))
+                if method == "phase_space":
+                    return _sdim_module("_phase_shots").sample_measurements(self, shots, chunk_size, dtype,
+                                                                            bool(bit_packed))
+                if method != "frame":
+                    raise ValueError(f'method must be "frame", "tableau" or "phase_space", not {method!r}.')
+                if records is not None:
+                    rows = records.few_records(self, shots, dtype, bool(bit_packed))
+                    if rows is not None:
+                        return rows
+                sampler = self._array_sampler(shots, chunk_size, dtype, detectors=False, bit_packed=bool(bit_packed),
+                                              reference=reference)
+                return sampler.take(sampler.shots)[0]
+        except ObservablePartsError:
+            pass
+        return self._run_with_parts("sample_measurements", shots, chunk_size=chunk_size, dtype=dtype,
+                                    bit_packed=bit_packed, method=method, reference=reference)
 
     def _tableau_measurements(self, shots, chunk_size, dtype, bit_packed: bool, *, tried: bool = False) -> np.ndarray:
         """
@@ -6259,7 +6266,6 @@ class Program:
         tableau.modulo()
         return values
 
-    @_with_observable_parts
     def iter_measurements(self, shots: int, *, chunk_size: int | None = None, dtype=np.int64,
                           bit_packed: bool = False, reference: str = "tableau"):
         """
@@ -6309,10 +6315,15 @@ class Program:
                 refuses with a ValueError when it uses the frame simulator, such as a detector
                 that refers to a measurement record that does not exist.
         """
-        with self._lock, _circuit_locks(self.circuits):
-            sampler = self._array_sampler(shots, chunk_size, dtype, detectors=False, bit_packed=bool(bit_packed),
-                                          reference=reference)
-        return sampler.chunks(sampler.chunk_size)
+        try:
+            with self._lock, _circuit_locks(self.circuits):
+                sampler = self._array_sampler(shots, chunk_size, dtype, detectors=False, bit_packed=bool(bit_packed),
+                                              reference=reference)
+            return sampler.chunks(sampler.chunk_size)
+        except ObservablePartsError:
+            pass
+        return self._run_with_parts("iter_measurements", shots, chunk_size=chunk_size, dtype=dtype,
+                                        bit_packed=bit_packed, reference=reference)
 
     def _detector_sampler(self, shots, chunk_size, dtype, bit_packed: bool, method, reference) -> _ArraySampler:
         """The _ArraySampler of sample_detectors and iter_detectors with `method` (see _DETECTOR_METHODS)."""

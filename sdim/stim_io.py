@@ -34,7 +34,8 @@ the same measurement records in the same order:
   `'d'` and `N2` with `prob`, which at q = 2 are the same channels. `Y_ERROR` is a flip between `P_INV`
   and `P` (`S X S^dag = Y`). `PAULI_CHANNEL_1`, `PAULI_CHANNEL_2` and an `E` / `ELSE_CORRELATED_ERROR`
   chain of several alternatives on at most two qubits are `pauli_probs` tables (a chain's alternatives
-  are disjoint, the k-th with probability `p_k prod_{j<k} (1 - p_j)`). A lone `E` on one qubit is an
+  are disjoint, the k-th with probability `p_k prod_{j<k} (1 - p_j)`). On more than two qubits such a
+  chain is one `N2` between Clifford gates that take its Paulis to two qubits, and back. A lone `E` on one qubit is an
   `X_ERROR`, `Y_ERROR` or `Z_ERROR`, and on two or more qubits a flip of the reset ancilla followed by
   controlled Paulis from it, which applies the product exactly when the flip fires. At q = 2 a flip
   probability above 1/2 is a one-entry Pauli table, so it stays noise and the detection events are
@@ -64,7 +65,7 @@ the same measurement records in the same order:
 Refused by name, with a `ValueError` that gives the line: `sweep[k]` targets, `IF`
 blocks, `INPUT_QUBITS`, `PAULI_EXPECTATION`, Pauli targets of `OBSERVABLE_INCLUDE`, a measurement-record
 control on anything but a Pauli feedback gate, and an `ELSE_CORRELATED_ERROR` chain on more than two
-qubits.
+qubits with more than 4 independent Paulis, or with 4 that all commute.
 
 Malformed text is refused with its line: a zero-count or unclosed `REPEAT` block, an unmatched `}`,
 numeric arguments on argument-free Stim gates, a noise instruction without its probability, a
@@ -494,20 +495,29 @@ class _Reader:
                 if letter in ("X", "Y"):
                     self.emit("CNOT", a, q)
             return
-        if len(support) > 2:
-            self.fail(line_no, "an ELSE_CORRELATED_ERROR chain on more than two qubits is refused: its "
-                               "alternatives are disjoint, and sdim's noise gates act on at most two qudits")
         words = {"X": "X", "Y": "XZ", "Z": "Z"}
         table = {}
+        keys, wide = [], len(support) > 2
         none_yet = 1.0
         for p, factors in chain:
+            if wide:
+                keys.append((factors, p * none_yet))
+                none_yet *= 1 - p
+                continue
             letters = {q: words[letter] for _, letter, q in factors}
             key = ",".join(letters.get(q, "I") for q in support)
             if p and any(letters.values()):
                 table[key] = table.get(key, 0.0) + p * none_yet
             none_yet *= 1 - p
+        if wide:
+            self.wide_chain([(f, p) for f, p in keys if p], line_no)
+            return
         if not table:
             return
+        self.chain_table(support, table, line_no)
+
+    def chain_table(self, support, table, line_no):
+        """The disjoint alternatives of a chain on one or two qubits, as one N1 or N2."""
         # p_k prod_{j<k} (1 - p_j) sums to at most 1 in exact arithmetic, but its rounded terms can
         # exceed 1 by an ulp: take that back from the largest entry, a step at a time.
         if sum(map(Fraction, table.values())) > 1 + Fraction(1, 10 ** 12):
@@ -519,6 +529,36 @@ class _Reader:
             self.emit("N1", support[0], pauli_probs=table)
         else:
             self.emit("N2", support[0], support[1], pauli_probs=table)
+
+    def wide_chain(self, cases, line_no):
+        """A chain on more than two qubits, cases [(factors, probability)]: see sdim._chains."""
+        from ._chains import on_two_qubits
+        if not cases:
+            return
+        letters = {"X": (1, 0), "Y": (1, 1), "Z": (0, 1)}
+        found = on_two_qubits([{q: letters[letter] for _, letter, q in factors} for factors, _ in cases], "ANC")
+        if found is None:
+            self.fail(line_no, "this ELSE_CORRELATED_ERROR chain on more than two qubits is refused: its alternatives "
+                               "are disjoint, and sdim's noise gates hold them exactly for at most 4 independent "
+                               "Paulis, or 3 if all of them commute")
+        gates, targets, images, spare = found
+        if spare:
+            self.emit("RESET", self.ancilla())
+        for name, *qubits in gates:
+            self.clifford(name, qubits)
+        table = {}
+        words = {(0, 0): "I", (1, 0): "X", (1, 1): "XZ", (0, 1): "Z"}
+        for image, (_, p) in zip(images, cases):
+            key = ",".join(words[image.get(q, (0, 0))] for q in targets)
+            table[key] = table.get(key, 0.0) + p
+        self.chain_table(targets, table, line_no)
+        for name, *qubits in reversed(gates):
+            self.clifford({"S": "S_DAG", "SX": "SX_DAG"}.get(name, name), qubits)
+
+    def clifford(self, name, qubits):
+        for gate in {"H": ("H",), "S": ("P",), "S_DAG": ("P_INV",), "SX": ("H", "P", "H"),
+                     "SX_DAG": ("H", "P_INV", "H"), "CX": ("CNOT",)}[name]:
+            self.emit(gate, *qubits)
 
     def flip(self, q, channel, p):
         """X (channel 'f') or Z ('p') on qubit q with probability p. At q = 2 a probability above 1/2,

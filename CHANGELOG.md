@@ -985,6 +985,8 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
 
 ### Added
 
+- `from_stim` reads an `ELSE_CORRELATED_ERROR` chain on more than two qubits, with its exact law. It refuses
+  a chain with more than 4 independent Paulis, or with 4 that all commute.
 - `from_stim` reads `HERALDED_ERASE` and `HERALDED_PAULI_CHANNEL_1` at q = 2, and `to_stim` writes them
   back. The record and the error have their exact joint law in the simulators and in the error model,
   where Stim's own error model takes the cases as independent.
