@@ -320,3 +320,27 @@ def test_a_call_without_memory_leaves_the_stream(lanes):
                           input=(XDEM / "distillation_15_1_3_gatenoise.stim").read_text(), text=True, env={**os.environ, "NUMBA_NUM_THREADS": "1"})
     assert done.returncode == 0, done.stderr[-2000:]
     assert int(done.stdout) > 20
+
+
+@pytest.mark.parametrize("d", (2, 3, 65537))
+def test_calls_served_from_the_drawn_block(d):
+    """A call whose rows are all in the block drawn last returns copies of them, and an own list of the faults later."""
+    from .test_magic_dem import noisy_memory
+    circuit = noisy_memory(d, 3, 2)
+    det, obs, fired = magic.compile_sampler(circuit, seed=5, dtype="auto").sample(512, return_fired=True)
+    sampler = magic.compile_sampler(circuit, seed=5, dtype="auto")
+    done = 0
+    for shots in (1, 1, 0, 60, 194, 1, 100, 155):  # ends on the end of a block twice
+        got_det, got_obs = sampler.sample(shots)
+        assert np.array_equal(got_det, det[done:done + shots]) and np.array_equal(got_obs, obs[done:done + shots])
+        assert got_det.dtype == det.dtype and got_det.flags.owndata and got_obs.flags.owndata
+        got_det[...] = 1  # the array belongs to the caller
+        got_obs[...] = 1
+        done += shots
+    assert done == 512
+    sampler = magic.compile_sampler(circuit, seed=5, dtype="auto")
+    sampler.sample(1)
+    sampler.sample(3)
+    again = sampler.sample(20, return_fired=True)
+    start, end = fired.offsets[4], fired.offsets[24]
+    assert np.array_equal(again[0], det[4:24]) and np.array_equal(again[2].mechanism_index, fired.mechanism_index[start:end])

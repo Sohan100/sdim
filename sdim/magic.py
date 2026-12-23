@@ -5309,6 +5309,17 @@ class MagicSampler:
             rows = self._lane_call(shots, threads)
             if rows is not None:
                 return rows
+        rest = self._rest
+        if rest is not None and rest[0] is not None and 0 < shots <= _SAMPLE_CHUNK - rest[2] and not fired and not packed:
+            # All rows are of the block drawn last.
+            det, obs, used = rest
+            end = used + shots
+            result = det[used:end].copy(), obs[used:end].copy()
+            if end < _SAMPLE_CHUNK:
+                self._rest = det, obs, end
+            else:
+                self._rest = self._rest_fired = None
+            return result
         from ._magic_sample import (coin_rows, coins_of, draw, draw_lanes, draw_walk, fired_lists, join_coins, no_coins,
                                     team_size)
         rows = np.zeros
