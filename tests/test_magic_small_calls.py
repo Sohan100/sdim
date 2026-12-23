@@ -47,7 +47,7 @@ def team(request, monkeypatch):
 @pytest.mark.parametrize("dtype", [np.int64, "auto"])
 @pytest.mark.parametrize("lanes", [False, True])
 def test_rows_do_not_depend_on_the_calls(model, team, lanes, dtype, monkeypatch):
-    monkeypatch.setattr(magic, "_LANE_SHOTS", 0 if lanes else 1 << 40)
+    monkeypatch.setattr(magic, "_LANE_BUILD", (0.0 if lanes else np.inf, 0.0, 0.0))
     want = whole(model, 5, 40_000, dtype)
     assert want[0].any() and not want[0].all()
     rng = np.random.default_rng(3)
@@ -136,11 +136,11 @@ def test_a_call_with_a_partial_block_draws_it_with_the_others(monkeypatch):
 @pytest.mark.parametrize("isa", [i for i in ("scalar", "avx2", "avx512") if i in _backend.native_supported_isas()])
 @pytest.mark.parametrize("name", ["cultivation_d5", "distillation"])
 def test_the_rows_of_one_call_of_the_extension(name, isa, dtype, monkeypatch):
-    monkeypatch.setattr(magic, "_LANE_SHOTS", 0)
+    monkeypatch.setattr(magic, "_LANE_BUILD", (0.0, 0.0, 0.0))
     monkeypatch.setenv("SDIM_NATIVE_ISA", "avx512")
     made = MODELS[name]() if name in MODELS else magic.model(cultivation("distillation_15_1_3_gatenoise"))
     sampler = magic.MagicSampler(made, seed=6, dtype=dtype)
-    plan, nd = sampler._lane_plan(1 << 30), sampler.num_detectors
+    plan, nd = sampler._lane_plan(1000), sampler.num_detectors
     if plan is None:
         pytest.skip("no plan on this machine")
     want = whole(made, 6, 40 * 256, dtype)
@@ -166,9 +166,9 @@ def test_the_rows_of_one_call_of_the_extension(name, isa, dtype, monkeypatch):
 
 @pytest.mark.skipif(native is None, reason="needs the C++ extension")
 def test_one_call_of_the_extension_refuses_wrong_sizes(monkeypatch):
-    monkeypatch.setattr(magic, "_LANE_SHOTS", 0)
+    monkeypatch.setattr(magic, "_LANE_BUILD", (0.0, 0.0, 0.0))
     sampler = magic.MagicSampler(MODELS["cultivation_d5"](), seed=6, dtype=np.uint8)
-    plan, nd = sampler._lane_plan(1 << 30), sampler.num_detectors
+    plan, nd = sampler._lane_plan(1000), sampler.num_detectors
     if plan is None:
         pytest.skip("no plan on this machine")
     states, no = sampler._stream.states(0, 4), sampler.num_observables
@@ -275,7 +275,7 @@ from sdim import magic
 from sdim.stim_io import from_stim
 
 resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-magic._LANE_SHOTS = int(sys.argv[1])
+magic._LANE_BUILD = float(sys.argv[1]), 0.0, 0.0
 made = magic.model(from_stim("".join(x for x in sys.stdin.readlines() if not x.startswith("OUTPUT_QUBITS"))))
 raised = 0
 mask = np.arange(magic.MagicSampler(made).num_detectors) == 0

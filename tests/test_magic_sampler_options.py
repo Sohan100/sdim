@@ -91,7 +91,7 @@ def test_packed_blocks_are_written_directly_with_threads(rotate, threads, monkey
 
     monkeypatch.setattr(magic, "_bit_packed_rows", counted)
     for n in (300, 20_000, 4353, 100, 256):
-        plan = sampler._lane_plan(sampler._next_block * 256 + n) is not None
+        plan = sampler._lane_plan(n) is not None
         sizes.clear()
         got = sampler.sample(n, bit_packed=True, threads=threads)
         assert not plan or max(sizes, default=0) <= 256
