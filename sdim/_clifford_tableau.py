@@ -21,6 +21,7 @@ from . import _backend
 from ._pauli_direct import generators
 from ._pauli_run import PauliRun
 from ._pauli_string import PauliString, check_dimension, dot, matmul
+from ._tableau_entries import TableauEntries
 from .circuit import Circuit
 from .tableau.tableau_prime import ExtendedTableau
 
@@ -137,7 +138,7 @@ class _Elimination:
         return circuit
 
 
-class CliffordTableau:
+class CliffordTableau(TableauEntries):
     """
     A Clifford operation U on n qudits, up to its global phase.
 
