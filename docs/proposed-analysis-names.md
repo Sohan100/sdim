@@ -5,7 +5,8 @@ None of this is public yet. The code is in modules whose names start with an und
 the private modules, so they run today.
 
 In all of it q is the prime qudit dimension, and records count the measurements M and M_X from 0, or
-from the end when negative.
+from the end when negative. Composite q is refused with a `ValueError` everywhere on this page except
+in `inverse`, the diagrams and `approx_equals` of circuits.
 
 ## Paulis
 
@@ -134,22 +135,141 @@ assert matchgraph_text(circuit) == ""
 assert matchgraph_svg(circuit).startswith("<svg")
 ```
 
+## Determined measurements
+
+`Circuit.count_determined_measurements(*, unknown_input=False) -> int`
+
+This is the number of records that follow from earlier ones. The qudits start in $\lvert 0\rangle$
+unless `unknown_input` is set. Stim 1.16 also counts an outcome that a later RESET throws away as
+determined. The count here does not, which agrees with sampling.
+
+```python
+from sdim._determined import count_determined_measurements
+
+circuit = Circuit(2, 3)
+circuit.add_gate("M", [0, 1])
+assert count_determined_measurements(circuit) == 2
+assert count_determined_measurements(circuit, unknown_input=True) == 0
+```
+
+## Inverse
+
+`Circuit.inverse() -> Circuit` for unitary gates and TICKs, at any q. It refuses measurements, resets,
+noise and annotations.
+
+```python
+from sdim._inverse import inverse
+
+circuit = Circuit(1, 3)
+circuit.add_gate("H", 0)
+circuit.add_gate("P", 0)
+assert [op.name for op in inverse(circuit).operations] == ["P_INV", "H_INV"]
+```
+
+## Explaining errors
+
+`Circuit.explain_errors(errors=None, *, one_location=False) -> list[ExplainedError]`
+
+`errors` is a `DetectorErrorModel`, an `ErrorSet` or `None` for every generator of the circuit's own
+model. An `ExplainedError` has `detectors`, `observables` and `locations`. A location has
+`instruction`, `tick`, `source` (the name `ErrorMechanism.source` uses), `qudits`, `pauli`,
+`invisible`, `record` and `probability`.
+
+```python
+from sdim._explain import explain_errors
+
+circuit = Circuit(1, 3)
+circuit.add_gate("N1", 0, prob=0.01, noise_channel="f")
+circuit.add_gate("M", 0)
+circuit.add_gate("DETECTOR", expr="rec[-1]")
+assert explain_errors(circuit)[0].locations[0].instruction == 0
+```
+
+## Flip simulator
+
+`sdim.FlipSimulator(*, batch_size, disable_stabilizer_randomization=False, num_qubits=0, seed=None,
+dimension=2)`
+
+The methods and their arguments are those of `stim.FlipSimulator`: `do`, `set_pauli_flip`,
+`broadcast_pauli_errors`, `append_measurement_flips`, `get_measurement_flips`, `get_detector_flips`,
+`get_observable_flips`, `peek_pauli_flips`, `clear`, `copy`, and the counts `num_qubits`,
+`num_measurements`, `num_detectors`, `num_observables` and `batch_size`. Flips are bool at q = 2 and
+int64 mod q otherwise. A Pauli is one of Stim's names or `(x, z)`.
+
+```python
+from sdim._flip_simulator import FlipSimulator
+
+simulator = FlipSimulator(batch_size=8, dimension=3, num_qubits=1, seed=1,
+                          disable_stabilizer_randomization=True)
+simulator.set_pauli_flip((2, 0), qubit_index=0, instance_index=3)
+circuit = Circuit(1, 3)
+circuit.add_gate("M", 0)
+simulator.do(circuit)
+assert simulator.get_measurement_flips(record_index=0).tolist() == [0, 0, 0, 2, 0, 0, 0, 0]
+```
+
+## MaxSAT problems
+
+`Circuit.shortest_error_sat_problem(*, format="WDIMACS") -> str` and
+`Circuit.likeliest_error_sat_problem(*, quantization=100, format="WDIMACS") -> str`, with the same on
+`DetectorErrorModel`.
+
+Each running sum mod q has one variable per residue, so the clauses grow as $q^2$. Sizes of the
+shortest-error file for the rotated surface code with depolarizing noise and d rounds are as follows.
+
+| q | d = 3 | d = 5 |
+|---|---|---|
+| 2 | 0.06 MB, 2,853 clauses | 0.40 MB, 17,533 clauses |
+| 3 | 0.15 MB, 6,844 clauses | 0.98 MB, 42,126 clauses |
+| 5 | 0.44 MB, 20,070 clauses | 3.11 MB, 123,586 clauses |
+
+The likeliest-error files are up to 17% larger. A model that would need more than 50 million clauses
+is refused.
+
+```python
+from sdim._sat import shortest_error_sat_problem
+
+circuit = Circuit(1, 3)
+circuit.add_gate("N1", 0, prob=0.01, noise_channel="f")
+circuit.add_gate("M", 0)
+circuit.add_gate("LOGICAL_OBSERVABLE", expr="rec[-1]")
+assert "p wcnf" in shortest_error_sat_problem(circuit)
+```
+
+## Time reversal
+
+`Circuit.time_reversed_for_flows(flows=(), *, dont_turn_measurements_into_resets=False) ->
+(Circuit, list[Flow])`
+
+It keeps the detectors, the observables and the given flows. As in Stim, signs are not computed. A
+measurement in the X basis turns into a RESET and an H. A detector or observable that relies on the
+circuit starting in $\lvert 0\rangle$ is refused, so add a RESET first.
+
+```python
+from sdim._time_reverse import time_reversed_for_flows
+
+circuit = Circuit(1, 3)
+circuit.add_gate("RESET", 0)
+reverse, flows = time_reversed_for_flows(circuit, ["I -> Z0"])
+assert [op.name for op in reverse.operations] == ["M"]
+assert str(flows[0]) == "Z0 -> I + rec[0]"
+```
+
+## Comparing and rounding
+
+`Circuit.approx_equals(other, *, atol)`, `DetectorErrorModel.approx_equals(other, *, atol)` and
+`DetectorErrorModel.rounded(digits)`.
+
+```python
+from sdim._approx import approx_equals
+
+a, b = Circuit(1, 3), Circuit(1, 3)
+a.add_gate("N1", 0, prob=0.01)
+b.add_gate("N1", 0, prob=0.011)
+assert approx_equals(a, b, atol=0.01) and not approx_equals(a, b, atol=1e-6)
+```
+
 ## Where sdim is slower than Stim
 
-Measured at q = 2 on four cores of a 2.1 GHz Xeon, median of three runs, rotated surface code and
-repetition code with rounds equal to d.
-
-| what | case | Stim (s) | sdim (s) |
-|---|---|---|---|
-| all region Paulis read | surface d = 21 | 0.37 | 0.72 |
-| `has_all_flows` on all generators | surface d = 21 | 0.023 | 0.083 |
-| `has_flow`, unsigned | surface d = 21 | 0.0006 | 0.0024 |
-| `tableau_from_unitary` | 1 to 4 qubits | under 0.0003 | under 0.0013 |
-| `unitary_from_tableau` | 1 and 2 qubits | 0.00003 | 0.00016 |
-| circuit diagram, text | surface d = 11 | 0.005 | 0.12 |
-| circuit diagram, text | surface d = 21 | 0.027 | 1.51 |
-| circuit diagram, SVG | surface d = 21 | 0.060 | 0.39 |
-| matching graph, SVG | surface d = 21 | 0.56 | 0.63 |
-
-The diagrams are written in Python and Stim's in C++. The shortest error searches and the detecting
-region computation were as fast as Stim or faster in every case measured.
+The timings for the current code are still to be measured. `benchmarks/bench_analysis.py` prints them
+and marks each case where sdim is slower than Stim at q = 2.
