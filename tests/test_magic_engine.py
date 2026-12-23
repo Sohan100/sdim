@@ -473,6 +473,29 @@ def test_a_shot_with_too_much_work_is_refused(version):
 
 @native_only
 @pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="needs timers")
+def test_a_signal_ends_the_search():
+    circuit = _random_circuit(np.random.default_rng(1), 2, 30, 6000, measured=30)
+    sweep = _Sweep(circuit)
+
+    class Stop(Exception):
+        pass
+
+    def stop(*_):
+        raise Stop
+
+    old = signal.signal(signal.SIGALRM, stop)
+    try:
+        signal.setitimer(signal.ITIMER_REAL, 0.1)
+        with pytest.raises(Stop):
+            while True:
+                engine.native_setup(NATIVE, sweep)
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, old)
+
+
+@native_only
+@pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="needs timers")
 def test_a_signal_ends_a_long_call():
     sampler = engine.StateSampler(_three_turns(16381), 1)
 

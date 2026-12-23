@@ -556,8 +556,14 @@ struct Search {
         order.clear();
         settle(s, order);
         int peak = 0;
+        size_t tried = 0;  // since the last look for a signal
         while (!s.left.empty()) {
             const vector<int> can = ready(s);
+            if ((tried += can.size()) >= 1024) {
+                tried = 0;
+                nb::gil_scoped_acquire gil;
+                if (PyErr_CheckSignals() != 0) throw nb::python_error();
+            }
             const Swaps all = swaps(s, can);
             State best_state;
             vector<int> best_taken;
