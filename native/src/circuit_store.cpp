@@ -2,6 +2,7 @@
 #include "circuit_store.hpp"
 
 #include "compile.hpp"
+#include "numpy_out.hpp"
 
 #include <nanobind/ndarray.h>
 #include <nanobind/stl/vector.h>
@@ -1088,17 +1089,18 @@ nb::object flat_columns(nb::handle store, std::vector<int64_t>& ends, std::vecto
 
 namespace {
 
-// An int64 array whose values are not set yet.
+// A NumPy array of n int64 whose values are not set yet.
 struct NewInts {
-    explicit NewInts(std::int64_t n) : size(static_cast<std::size_t>(n)), data(new std::int64_t[size]) {}
-    nb::object array() {
-        std::int64_t* held = data.get();
-        nb::capsule owner(held, [](void* p) noexcept { delete[] static_cast<std::int64_t*>(p); });
-        data.release();
-        return nb::cast(nb::ndarray<nb::numpy, std::int64_t, nb::ndim<1>>(held, {size}, owner));
+    explicit NewInts(std::int64_t n) {
+        auto& numpy = numpy_out_detail::numpy();
+        if (!numpy.ok()) throw nb::import_error("sdim._native cannot make NumPy arrays: numpy did not import");
+        void* out = nullptr;
+        array = nb::steal(numpy.empty(numpy.dtype<std::int64_t>(), 1, static_cast<std::size_t>(n), 0, out));
+        if (!array.is_valid()) throw nb::python_error();
+        data = static_cast<std::int64_t*>(out);
     }
-    std::size_t size;
-    std::unique_ptr<std::int64_t[]> data;
+    nb::object array;
+    std::int64_t* data = nullptr;
 };
 
 // _OperationStore.block_arrays of a store without odd rows and loops.
@@ -1122,13 +1124,11 @@ nb::object store_arrays(nb::handle store, bool sums) {
     const std::int64_t size = count ? view.rows[count - 1].end : 0;
     if (size < 0 || size > view.qudits.size() || size > view.targets.size()) throw nb::value_error("a row without its entries");
     NewInts qudits(size), targets(size);
-    view.qudits.copy(size, qudits.data.get());
-    view.targets.copy(size, targets.data.get());
-    const nb::object ends_array = ends.array();
-    nb::object ends_view = nb::steal(PyMemoryView_FromObject(ends_array.ptr()));
+    view.qudits.copy(size, qudits.data);
+    view.targets.copy(size, targets.data);
+    nb::object ends_view = nb::steal(PyMemoryView_FromObject(ends.array.ptr()));
     if (!ends_view.is_valid()) throw nb::python_error();
-    return nb::make_tuple(ends_array, gates.array(), kinds.array(), params, nb::int_(size), qudits.array(), targets.array(),
-                          ends_view);
+    return nb::make_tuple(ends.array, gates.array, kinds.array, params, nb::int_(size), qudits.array, targets.array, ends_view);
 }
 
 // The writer's methods that Python has no other way to reach, for the tests.
