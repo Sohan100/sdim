@@ -1,14 +1,15 @@
 """
 Shortest undetectable logical errors of a detector error model, at every prime q.
 
-An error here is one mechanism of the model applying one of its nonzero effects.  A set of errors
-is logical when its detector values sum to zero mod q and its observable values do not.  The size
-of a set is the number of errors in it, so X and X^2 of one mechanism are one error each, and a
-set never holds both.  At q = 2 this is Stim's definition.  A table mechanism counts every nonzero
-multiple of a listed row as one error.
+An error here is something the circuit can do: one mechanism of the model applying one effect that
+it lists with a probability above 0.  A set holds at most one effect of each mechanism.  It is
+logical when its detector values sum to zero mod q and its observable values do not, and its size
+is the number of errors in it, so the smallest size is the fault distance of the model.  A mechanism
+without a table lists every combination of its generators.  A table mechanism lists its rows, so one
+that lists X alone never applies X^2.
 
 `shortest_graphlike_error` only uses errors that flip at most two detectors.  `shortest_error`
-uses all of them.
+uses all of them, or with `max_degree` those that flip at most that many.
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ from itertools import combinations
 import numpy as np
 
 from ._lazy_jit import _kernel
+from ._primes import isprime
 from .dem import DetectorErrorModel
 
 __all__ = ["ModelError", "ErrorSet", "shortest_graphlike_error", "shortest_error"]
@@ -260,18 +262,24 @@ class _Errors:
     """
     The errors of a model, element by element.  Element i flips `target[start[i]:start[i + 1]]`
     (detectors first, then num_detectors + observable) by `value[...]`, comes from mechanism
-    `mechanism[i]` and is the sum of its generators with `coefficients(i)`.  `distinct` lists the
-    elements with distinct flips up to a multiple.  At q > 2, `groups` holds the elements of each
-    mechanism (or table row) that has more than one.  `pure` is an error that flips observables and
-    no detector, if any.
+    `mechanism[i]` and is the sum of its generators with `coefficients(i)`.
+
+    A free element may be applied with any nonzero multiple.  A fixed one (a table row whose
+    multiples are not all listed, q > 2 only) only as it is.  `distinct` lists the free elements
+    with distinct flips up to a multiple, and every fixed one.  `members` holds the elements of each
+    mechanism that has more than one.  `pure` is an error that flips observables and no detector,
+    if any.
     """
 
     def __init__(self, dem: DetectorErrorModel, max_degree: int | None):
         q = self.q = int(dem.dimension)
+        if not isprime(q):
+            raise ValueError(f"the error searches need a prime dimension, not {q}")
         nd = self.num_detectors = int(dem.num_detectors)
         self.dem = dem
+        self.max_degree = max_degree
         mech_prob, n_gens, sizes, ent_target, ent_value = dem._flatten()
-        tabled = np.array([m.table is not None for m in dem.mechanisms], np.bool_)
+        tabled = self.tabled = np.array([m.table is not None for m in dem.mechanisms], np.bool_)
         live = mech_prob != 0
         simple = live & ~tabled & ((n_gens == 1) | ((q == 2) & (n_gens <= 16)))
         first_gen = np.cumsum(n_gens) - n_gens
@@ -298,49 +306,76 @@ class _Errors:
 
         # The others, one at a time.
         more_start, more_target, more_value, more_mechanism, more_coefficients = [], [], [], [], []
-        self.groups = []
+        more_fixed, self.rows = [], {}
+
+        def add(index, flips, coefficients, fixed):
+            more_target.extend(t for t, _ in flips)
+            more_value.extend(v for _, v in flips)
+            more_start.append(len(flips))
+            more_mechanism.append(index)
+            more_coefficients.append(coefficients)
+            more_fixed.append(fixed)
+
         for index in np.flatnonzero(live & ~simple).tolist():
             mech = dem.mechanisms[index]
-            generators = mech.generators
             if mech.table is None:
-                subgroups = [(None, generators)]
-            else:
-                subgroups = []
-                for row, p in zip(mech.table.coefficients.tolist(), mech.table.probabilities.tolist()):
-                    if p:
-                        column = {}
-                        for a, gen in zip(row, generators):
-                            for t, v in gen.items():
-                                column[t] = (column.get(t, 0) + a * v) % q
-                        subgroups.append((row, [column]))
-            for row, columns in subgroups:
-                elements, pure = _effects(columns, nd, q, max_degree)
+                elements, pure = _effects(mech.generators, nd, q, max_degree)
                 if pure is not None and self.pure is None:
-                    self.pure = (index, self._lift(pure[0], row), pure[1], pure[2])
-                if len(elements) > 1 and q > 2:
-                    self.groups.append(list(range(count + len(more_mechanism), count + len(more_mechanism)
-                                                  + len(elements))))
+                    self.pure = (index, tuple(pure[0]), pure[1], pure[2])
                 for c, d, o in elements:
-                    flips = sorted(d.items()) + sorted((nd + k, v) for k, v in o.items())
-                    more_target += [t for t, _ in flips]
-                    more_value += [v for _, v in flips]
-                    more_start.append(len(flips))
-                    more_mechanism.append(index)
-                    more_coefficients.append(self._lift(c, row))
+                    add(index, sorted(d.items()) + sorted((nd + k, v) for k, v in o.items()), tuple(c), False)
+                continue
+            listed: dict = {}       # flips -> the first row that has them
+            for row, p in zip(mech.table.coefficients.tolist(), mech.table.probabilities.tolist()):
+                if p:
+                    total: dict = {}
+                    for a, gen in zip(row, mech.generators):
+                        for t, v in gen.items():
+                            total[t] = (total.get(t, 0) + a * v) % q
+                    flips = tuple(sorted((t, v) for t, v in total.items() if v))
+                    if flips:
+                        listed.setdefault(flips, tuple(row))
+            done = set()
+            for flips, row in listed.items():
+                if flips in done:
+                    continue
+                degree = sum(t < nd for t, _ in flips)
+                if max_degree is not None and degree > max_degree:
+                    continue
+                line = None
+                if 2 < q <= len(listed) + 1:
+                    line = [tuple((t, a * v % q) for t, v in flips) for a in range(1, q)]
+                    if not all(multiple in listed for multiple in line):
+                        line = None
+                if line is not None:
+                    done.update(line)
+                    self.rows[count + len(more_mechanism)] = {a: listed[multiple]
+                                                              for a, multiple in enumerate(line, 1)}
+                if not degree and self.pure is None:
+                    self.pure = (index, row, {}, {t - nd: v for t, v in flips})
+                add(index, flips, row, q > 2 and line is None)
         used = int(start[count])
         self.start = np.concatenate([start[:count + 1], used + np.cumsum(np.array(more_start, np.int64))])
         self.target = np.concatenate([target[:used], np.array(more_target, np.int64)])
         self.value = np.concatenate([value[:used], np.array(more_value, np.int64)])
         self.mechanism = np.concatenate([mechanism[:count], np.array(more_mechanism, np.int64)])
+        self.fixed = np.concatenate([np.zeros(count, np.bool_), np.array(more_fixed, np.bool_)])
         self._bits, self._n_gens, self._more = bits[:count], n_gens, more_coefficients
         table = np.full(1 << max(4, (2 * len(self.mechanism)).bit_length()), -1, np.int64)
-        self.distinct = np.flatnonzero(_distinct(q, nd, self.start, self.target, self.value, table))
+        first = _distinct(q, nd, self.start, self.target, self.value, table)
+        first[self.fixed] = self._detects()[self.fixed]
+        self.distinct = np.flatnonzero(first)
+        shared = np.bincount(self.mechanism, minlength=len(n_gens))[self.mechanism] > 1
+        self.members: dict = {}
+        for i in np.flatnonzero(shared).tolist():
+            self.members.setdefault(int(self.mechanism[i]), []).append(i)
 
-    def _lift(self, c, row):
-        """Coefficients over the generators of the mechanism."""
-        if row is None:
-            return tuple(c)
-        return tuple(a * c[0] % self.q for a in row)
+    def _detects(self) -> np.ndarray:
+        """Which elements flip a detector (their first target is one)."""
+        out = np.zeros(len(self.mechanism), np.bool_)
+        nonempty = self.start[1:] > self.start[:-1]
+        out[nonempty] = self.target[self.start[:-1][nonempty]] < self.num_detectors
+        return out
 
     def coefficients(self, i: int) -> tuple:
         if i >= len(self._bits):
@@ -358,19 +393,58 @@ class _Errors:
     def combine(self, parts: list) -> ModelError | None:
         """The error sum_i a_i element_i of one mechanism, parts = [(i, a_i)], or None if it is zero."""
         q = self.q
+        mech = int(self.mechanism[parts[0][0]])
         coefficients, detectors, observables = None, {}, {}
         for i, a in parts:
-            c = [a * x % q for x in self.coefficients(i)]
+            if not a % q:
+                continue
+            if self.tabled[mech]:
+                # One element only.  A free one stands for a line of rows.
+                c = list(self.rows[i][a % q]) if i in self.rows else list(self.coefficients(i))
+                if i not in self.rows and a % q != 1:
+                    c = [a * x % q for x in c]      # q = 2
+            else:
+                c = [a * x % q for x in self.coefficients(i)]
             coefficients = c if coefficients is None else [(x + y) % q for x, y in zip(coefficients, c)]
             for total, effect in zip((detectors, observables), self.flips(i)):
                 for t, v in effect.items():
                     total[t] = (total.get(t, 0) + a * v) % q
-        if not any(coefficients):
+        if coefficients is None or not any(coefficients):
             return None
-        mech = int(self.mechanism[parts[0][0]])
         m = self.dem.mechanisms[mech]
         return ModelError(mech, tuple(coefficients), {t: v for t, v in detectors.items() if v},
                           {t: v for t, v in observables.items() if v}, float(m.probability), m.source)
+
+    def merged(self, found: list) -> ErrorSet | None:
+        """
+        `found` with at most one error to a mechanism: errors of one mechanism are added up.  None
+        when such a sum is not an error: a table mechanism, or more detectors than `max_degree`.
+        """
+        q = self.q
+        by_mechanism: dict = {}
+        for error in found:
+            by_mechanism.setdefault(error.mechanism, []).append(error)
+        out = ErrorSet()
+        for mech, errors in by_mechanism.items():
+            if len(errors) == 1:
+                out.append(errors[0])
+                continue
+            if self.tabled[mech]:
+                return None
+            totals = [{}, {}]
+            for error in errors:
+                for total, effect in zip(totals, (error.detectors, error.observables)):
+                    for t, v in effect.items():
+                        total[t] = (total.get(t, 0) + v) % q
+            detectors, observables = ({t: v for t, v in total.items() if v} for total in totals)
+            if self.max_degree is not None and len(detectors) > self.max_degree:
+                return None
+            coefficients = tuple(sum(column) % q for column in zip(*(e.coefficients for e in errors)))
+            if any(coefficients):
+                first = errors[0]
+                out.append(ModelError(mech, coefficients, detectors, observables, first.probability, first.source))
+        out.sort(key=lambda error: error.mechanism)
+        return out
 
     def make_pure(self) -> ErrorSet:
         index, c, d, o = self.pure
@@ -527,11 +601,13 @@ def _graph_edges(errors: _Errors) -> tuple:
     nd = errors.num_detectors
     before = np.concatenate([[0], np.cumsum(errors.target < nd)])
     degree = before[errors.start[1:]] - before[errors.start[:-1]]
-    first = errors.distinct[degree[errors.distinct] <= 2]
+    first = errors.distinct[(degree[errors.distinct] <= 2) & ~errors.fixed[errors.distinct]]
     second = np.full(len(first), -1, np.int64)
     pairs = [], []
     seen = set()
-    for group in errors.groups:
+    for mech, group in errors.members.items():
+        if errors.tabled[mech] or errors.q == 2:
+            continue
         single = [i for i in group if degree[i] == 1]
         for i, j in combinations(single, 2):
             a, b = errors.flips(i), errors.flips(j)
@@ -650,29 +726,49 @@ def _graph_search(errors: _Errors, edges: tuple, max_size: int):
 def _solution(errors: _Errors, units: list, chosen: list):
     """The errors of the chosen units with coefficients that make them logical, or None."""
     q = errors.q
-    columns = [i for u in chosen for i in units[u]]
-    flips = [errors.flips(i) for i in columns]
-    dets = sorted({t for d, _ in flips for t in d})
-    rows = [[d.get(t, 0) for d, _ in flips] for t in dets]
-    for v in _nullspace(rows, len(columns), q):
-        total: dict = {}
-        for a, (_, observables) in zip(v, flips):
+    free = [i for u in chosen if not errors.fixed[units[u][0]] for i in units[u]]
+    fixed = [units[u][0] for u in chosen if errors.fixed[units[u][0]]]
+    flips = [errors.flips(i) for i in free]
+    given: tuple = ({}, {})
+    for i in fixed:
+        for total, effect in zip(given, errors.flips(i)):
+            for t, v in effect.items():
+                total[t] = (total.get(t, 0) + v) % q
+    dets = sorted({t for d, _ in flips for t in d} | {t for t, v in given[0].items() if v})
+    # The free coefficients x with sum x_i d_i = -given, as one solution and the nullspace.
+    rows = [[d.get(t, 0) for d, _ in flips] + [given[0].get(t, 0)] for t in dets]
+    reduced, pivots = _rref(rows, len(free) + 1, q)
+    if len(free) in pivots:
+        return None
+    particular = [0] * len(free)
+    for row, col in zip(reduced, pivots):
+        particular[col] = -row[-1] % q
+    null = _nullspace([row[:-1] for row in reduced], len(free), q)
+
+    def observed(x, base):
+        total = dict(base)
+        for a, (_, observables) in zip(x, flips):
             for k, o in observables.items():
                 total[k] = (total.get(k, 0) + a * o) % q
-        if any(total.values()):
-            scales = iter(v)
-            found = [errors.combine([(i, next(scales)) for i in units[u]]) for u in chosen]
-            return ErrorSet(sorted((e for e in found if e is not None), key=lambda e: e.mechanism))
-    return None
+        return any(total.values())
+
+    x = particular if observed(particular, given[1]) else next(
+        ([(a + b) % q for a, b in zip(particular, v)] for v in null if observed(v, {})), None)
+    if x is None:
+        return None
+    scales = iter(x)
+    found = [errors.combine([(i, 1 if errors.fixed[i] else next(scales)) for i in units[u]]) for u in chosen]
+    return ErrorSet(sorted((e for e in found if e is not None), key=lambda e: e.mechanism))
 
 
 def _exact_search(errors: _Errors, units: list, max_size: int):
     """
     A smallest logical set of at most `max_size` errors, or None.  A unit is the elements that one
-    error can combine.  Exact: a smallest logical set is connected through its detectors, and so
-    can be grown one error at a time.
+    error can combine, and a set holds one unit of a mechanism at most.  Exact: a smallest logical
+    set is connected through its detectors, and so can be grown one error at a time.
     """
     supports = [frozenset(t for i in unit for t in errors.flips(i)[0]) for unit in units]
+    owner = [int(errors.mechanism[unit[0]]) for unit in units]
     touching: dict = {}
     for u, support in enumerate(supports):
         for t in support:
@@ -680,7 +776,7 @@ def _exact_search(errors: _Errors, units: list, max_size: int):
     degree = max(map(len, supports), default=0)
     logical = [u for u, unit in enumerate(units) if any(errors.flips(i)[1] for i in unit)]
 
-    def grow(chosen: frozenset, dets: frozenset, odd: frozenset, size: int, visited: set):
+    def grow(chosen: frozenset, used: frozenset, dets: frozenset, odd: frozenset, size: int, visited: set):
         found = _solution(errors, units, sorted(chosen))
         if found is not None:
             return found
@@ -690,7 +786,7 @@ def _exact_search(errors: _Errors, units: list, max_size: int):
             return None
         for t in (sorted(odd)[:1] if odd else sorted(dets)):
             for u in touching.get(t, ()):
-                if u in chosen:
+                if owner[u] in used:
                     continue
                 grown = chosen | {u}
                 if grown in visited:
@@ -698,7 +794,7 @@ def _exact_search(errors: _Errors, units: list, max_size: int):
                 visited.add(grown)
                 mine = supports[u]
                 once = (odd - mine) | (mine - dets) if len(units[u]) == 1 else odd - mine
-                out = grow(grown, dets | mine, once, size, visited)
+                out = grow(grown, used | {owner[u]}, dets | mine, once, size, visited)
                 if out is not None:
                     return out
         return None
@@ -707,7 +803,7 @@ def _exact_search(errors: _Errors, units: list, max_size: int):
         visited: set = set()
         for first in logical:
             single = supports[first] if len(units[first]) == 1 else frozenset()
-            out = grow(frozenset([first]), supports[first], single, size, visited)
+            out = grow(frozenset([first]), frozenset([owner[first]]), supports[first], single, size, visited)
             if out is not None:
                 return out
     return None
@@ -719,6 +815,88 @@ def _independent(errors: _Errors, group: list) -> list:
     targets = sorted({t for d in flips for t in d})
     rows = [[d.get(t, 0) for d in flips] for t in targets]
     return [group[p] for p in _rref(rows, len(group), errors.q)[1]]
+
+
+def _units(errors: _Errors) -> list:
+    """
+    The units of the exact search.  Elements of a mechanism without a table combine freely: all of
+    them without a degree limit, and with one every largest set whose detectors together stay within
+    it.  A table row is a unit by itself.
+    """
+    q, limit = errors.q, errors.max_degree
+    units = []
+    for mech, group in errors.members.items():
+        if errors.tabled[mech] or q == 2:
+            units += [(i,) for i in group]
+        elif limit is None:
+            units.append(tuple(_independent(errors, group)))
+        else:
+            supports = [frozenset(errors.flips(i)[0]) for i in group]
+            unions = set(supports)
+            todo = list(unions)
+            while todo:
+                have = todo.pop()
+                for other in supports:
+                    both = have | other
+                    if len(both) <= limit and both not in unions:
+                        unions.add(both)
+                        todo.append(both)
+            largest = [u for u in unions if not any(u < v for v in unions)]
+            for union in sorted(largest, key=sorted):
+                inside = [i for i, support in zip(group, supports) if support <= union]
+                units.append(tuple(_independent(errors, inside)))
+    # A mechanism with one unit of one element is as good as any other with the same effect, up to
+    # q - 1 of them when the element is fixed.
+    count: dict = {}
+    for unit in units:
+        mech = int(errors.mechanism[unit[0]])
+        count[mech] = count.get(mech, 0) + 1
+    alone = np.ones(len(errors.mechanism), np.bool_)
+    for group in errors.members.values():
+        alone[group] = False
+    detects = errors._detects()
+    seen: dict = {}
+    for i in np.flatnonzero(alone & detects).tolist():
+        a, b = int(errors.start[i]), int(errors.start[i + 1])
+        value = errors.value[a:b]
+        if not errors.fixed[i] and q > 2:
+            value = value * pow(int(value[0]), -1, q) % q
+        key = (bool(errors.fixed[i]), errors.target[a:b].tobytes(), value.tobytes())
+        seen[key] = seen.get(key, 0) + 1
+        if seen[key] <= (q - 1 if errors.fixed[i] else 1):
+            units.append((i,))
+    return units
+
+
+def _exists(errors: _Errors, elements) -> bool:
+    """
+    Whether the elements span a combination that flips an observable and no detector: needed for a
+    logical set, and by linear algebra rather than by search.
+    """
+    q, nd = errors.q, errors.num_detectors
+    basis: dict = {}        # leading detector -> vector with 1 there
+    for i in elements:
+        a, b = int(errors.start[i]), int(errors.start[i + 1])
+        vector = dict(zip(errors.target[a:b].tolist(), errors.value[a:b].tolist()))
+        while True:
+            lead = min(vector, default=None)
+            if lead is None:
+                break
+            if lead >= nd:
+                return True
+            other = basis.get(lead)
+            if other is None:
+                scale = pow(vector[lead], -1, q)
+                basis[lead] = {t: v * scale % q for t, v in vector.items()}
+                break
+            factor = vector[lead]
+            for t, v in other.items():
+                new = (vector.get(t, 0) - factor * v) % q
+                if new:
+                    vector[t] = new
+                else:
+                    del vector[t]
+    return False
 
 
 # ----------------------------------------------------------------- the truncated search
@@ -743,7 +921,8 @@ def _hash(pool, at, length):
 
 
 @_kernel
-def _breadth_first(q, k, start, det, val, obs, at_start, at_element, max_size, max_detectors, no_degree_increase):
+def _breadth_first(q, k, start, det, val, obs, at_start, at_element, fixed, once, max_size, max_detectors,
+                   no_degree_increase):
     """
     The states of `_truncated_search` in breadth-first order.  Returns (found, parent, element,
     coefficient): found is the index of the first state with no detector and a nonzero observable,
@@ -799,6 +978,15 @@ def _breadth_first(q, k, start, det, val, obs, at_start, at_element, max_size, m
                                 x0, x1 = x1, x0 - quotient * x1
                             c = (q - pool[base + 2]) * (x0 % q) % q
                             break
+                # A fixed element is used as it is, and one that may not repeat is not repeated.
+                if fixed[i] and c != 1:
+                    continue
+                if once[i] >= 0:
+                    p = previous
+                    while p >= 0 and once[element[p]] != once[i]:
+                        p = parent[p]
+                    if p >= 0:
+                        continue
             # Merge the state with c times element i into the pool.
             need = used + 1 + 2 * (n_old + start[i + 1] - start[i]) + k
             if need > pool.shape[0]:
@@ -897,16 +1085,26 @@ def _truncated_search(errors: _Errors, max_size: int, max_detectors: int, no_deg
     start = np.concatenate([[0], np.cumsum(np.bincount(owner, minlength=m))])
     order = np.argsort(det, kind="stable")
     at_start = np.searchsorted(det[order], np.arange(nd + 1))
+    # Errors of one mechanism are added up afterwards where their sum is again an error.  Where it
+    # need not be (a table, or a degree limit) the search does not take two.
+    mechanism = errors.mechanism[elements]
+    once = mechanism.copy()
+    if errors.max_degree is None:
+        once[~errors.tabled[mechanism]] = -1
+    else:
+        many = np.zeros(len(errors.tabled), np.bool_)
+        many[list(errors.members)] = True
+        once[~errors.tabled[mechanism] & ~many[mechanism]] = -1
     found, parent, element, coefficient = _breadth_first(
-        errors.q, len(used), start, det, val, obs, at_start, owner[order], min(max_size, 2 ** 62),
-        max_detectors, no_degree_increase)
+        errors.q, len(used), start, det, val, obs, at_start, owner[order], errors.fixed[elements], once,
+        min(max_size, 2 ** 62), max_detectors, no_degree_increase)
     if found < 0:
         return None
     out = []
     while found >= 0:
         out.append(errors.combine([(int(elements[element[found]]), int(coefficient[found]))]))
         found = int(parent[found])
-    return ErrorSet(out[::-1])
+    return errors.merged(out[::-1])
 
 
 # ----------------------------------------------------------------- entry points
@@ -916,6 +1114,12 @@ def shortest_graphlike_error(model, max_size: int | None = None) -> ErrorSet | N
     """
     A smallest logical set of errors that each flip at most two detectors.
 
+    The search is a shortest path search over the graph of the errors, and fast.  It turns into an
+    exponential one, over sets of errors, when a smaller set could lie outside the graph: at q > 2
+    with loops of errors whose ratios do not cancel, with a table that lists a Pauli without all its
+    multiples, or when the shortest loop uses two errors of one mechanism that are not one error.
+    Without `max_size` it first checks by linear algebra that a logical set can exist.
+
     Args:
         model (DetectorErrorModel or Circuit): A circuit is turned into its model first.
         max_size (int, optional): Give up above this size.  Defaults to no limit.
@@ -924,18 +1128,26 @@ def shortest_graphlike_error(model, max_size: int | None = None) -> ErrorSet | N
         ErrorSet or None: None when there is no such set of at most `max_size` errors.
     """
     errors = _Errors(_as_model(model), max_degree=2)
-    if max_size is None:
+    bounded = max_size is not None
+    if not bounded:
         max_size = errors.num_detectors + 2
     if max_size < 1:
         return None
     if errors.pure is not None:
         return errors.make_pure()
     edges = _graph_edges(errors)
+    fixed = errors.fixed[errors.distinct].any()
+    if not bounded and not _exists(errors, range(len(errors.mechanism))):
+        return None
     found, exact = _graph_search(errors, edges, max_size)
-    if not exact:
-        # Loops with a gain other than 1 can end a chain of errors.  Look for a smaller set.
-        units = [(i,) if j < 0 else (i, j) for i, j in zip(*(part.tolist() for part in edges))]
-        smaller = _exact_search(errors, units, len(found) - 1 if found else max_size)
+    if found is not None:
+        found = errors.merged(found)
+        if found is None:
+            exact = False       # two errors of a mechanism that do not add up to one
+    if not exact or fixed:
+        # Loops with a gain other than 1 can end a chain of errors, rows without their multiples are
+        # not edges of the graph, and the set found may repeat a mechanism.  Look further.
+        smaller = _exact_search(errors, _units(errors), len(found) - 1 if found else max_size)
         found = smaller or found
     return found
 
@@ -947,14 +1159,16 @@ def shortest_error(model, max_size: int, *, max_detectors: int | None = None, ma
 
     Without `max_detectors` the search is exact, and its time grows exponentially with `max_size`.
     With `max_detectors` it is Stim's truncated search: it can miss a set, and a set it returns is
-    always logical.
+    always logical.  At q > 2 its size is an upper bound only, however large `max_detectors` is,
+    since each step must cancel a detector.
 
     Args:
         model (DetectorErrorModel or Circuit): A circuit is turned into its model first.
         max_size (int): The largest number of errors to look for.
         max_detectors (int, optional): Truncated search, exploring no partial set that flips more
             detectors than this.
-        max_degree (int, optional): Ignore errors that flip more detectors than this.
+        max_degree (int, optional): Ignore errors that flip more detectors than this: the whole
+            effect of a mechanism counts, however many generators it adds up.
         no_degree_increase (bool): With `max_detectors`, never add an error that increases the
             number of flipped detectors.
 
@@ -969,8 +1183,5 @@ def shortest_error(model, max_size: int, *, max_detectors: int | None = None, ma
     if max_detectors is None:
         if no_degree_increase:
             raise ValueError("no_degree_increase needs max_detectors")
-        grouped = {i for group in errors.groups for i in group}
-        units = [(i,) for i in errors.distinct.tolist() if i not in grouped]
-        units += [_independent(errors, group) for group in errors.groups]
-        return _exact_search(errors, units, max_size)
+        return _exact_search(errors, _units(errors), max_size)
     return _truncated_search(errors, max_size, max_detectors, no_degree_increase)

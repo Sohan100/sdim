@@ -1,6 +1,6 @@
 """The analysis features at composite q: each gives a right answer or refuses with a clear message.
 
-Detecting regions are right there; tests/test_regions.py checks them against inserted errors."""
+Only the diagrams without regions answer there."""
 
 import numpy as np
 import pytest
@@ -57,11 +57,15 @@ def test_tableaus_refuse(q):
 
 
 @pytest.mark.parametrize("q", COMPOSITE)
-def test_regions_and_circuit_diagrams_answer(q):
+def test_regions_refuse_and_circuit_diagrams_answer(q):
     circuit = _circuit(q)
-    region = detecting_regions(circuit, "D0", ignore_anticommutation_errors=True)["D0"]
-    assert region[0].factors == {1: (0, 1)}
+    with pytest.raises(ValueError, match=f"prime dimension, not {q}"):
+        detecting_regions(circuit, "D0", ignore_anticommutation_errors=True)
     text = circuit_text(circuit)
     assert "D0" in text and "L0" in text
-    assert "Z" in circuit_text(circuit, "D0", ignore_anticommutation_errors=True)
-    assert circuit_svg(circuit, "D0", ignore_anticommutation_errors=True).startswith("<svg")
+    assert circuit_svg(circuit).startswith("<svg")
+    for draw in (circuit_text, circuit_svg):
+        with pytest.raises(ValueError, match="prime dimension"):
+            draw(circuit, "D0", ignore_anticommutation_errors=True)
+
+

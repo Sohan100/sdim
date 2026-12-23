@@ -7,7 +7,7 @@ import pytest
 
 from sdim import Circuit
 from sdim._error_search import shortest_error, shortest_graphlike_error
-from sdim.dem import DetectorErrorModel, ErrorMechanism
+from sdim.dem import DetectorErrorModel, ErrorMechanism, PauliTable
 
 EVERY = 10 ** 9
 
@@ -17,11 +17,19 @@ def _model(q, num_detectors, num_observables, generators):
                               [ErrorMechanism(0.01, [dict(g) for g in gens]) for gens in generators])
 
 
-def _check(model, found):
-    """A returned set is detector-free and logical, and each entry is its mechanism's effect."""
+def _check(model, found, max_degree=None):
+    """
+    A returned set is detector-free and logical, holds each mechanism once, and each entry is an
+    effect its mechanism lists, within the degree limit.
+    """
     q = model.dimension
     detectors, observables = {}, {}
+    assert len({error.mechanism for error in found}) == len(found)
     for error in found:
+        assert max_degree is None or len(error.detectors) <= max_degree, error
+        table = model.mechanisms[error.mechanism].table
+        if table is not None:
+            assert list(error.coefficients) in table.coefficients.tolist()
         assert any(error.coefficients)
         effect = {}
         for a, gen in zip(error.coefficients, model.mechanisms[error.mechanism].generators):
@@ -43,25 +51,28 @@ def _size(found):
     return None if found is None else len(found)
 
 
-def _brute(model, max_degree, max_size):
-    """
-    The smallest logical set, over every coefficient of every set of mechanisms.  With `max_degree`
-    a mechanism may appear twice, as two errors of low degree.
-    """
+def _listed(model, mech, max_degree):
+    """The effects a mechanism can apply: every combination of its generators, or the rows of its table."""
     q, nd = model.dimension, model.num_detectors
-    effects = []  # per mechanism: the vectors it can apply
-    for mech in model.mechanisms:
-        vectors = set()
-        for c in product(range(q), repeat=len(mech.generators)):
-            v = [0] * (nd + model.num_observables)
-            for a, gen in zip(c, mech.generators):
-                for t, x in gen.items():
-                    v[t] = (v[t] + a * x) % q
-            if any(v) and (max_degree is None or sum(map(bool, v[:nd])) <= max_degree):
-                vectors.add(tuple(v))
-        effects.append(sorted(vectors))
-    if max_degree is not None:
-        effects += effects
+    if mech.table is None:
+        rows = product(range(q), repeat=len(mech.generators))
+    else:
+        rows = [row for row, p in zip(mech.table.coefficients.tolist(), mech.table.probabilities.tolist()) if p]
+    vectors = set()
+    for c in rows:
+        v = [0] * (nd + model.num_observables)
+        for a, gen in zip(c, mech.generators):
+            for t, x in gen.items():
+                v[t] = (v[t] + a * x) % q
+        if any(v) and (max_degree is None or sum(map(bool, v[:nd])) <= max_degree):
+            vectors.add(tuple(v))
+    return sorted(vectors)
+
+
+def _brute(model, max_degree, max_size):
+    """The smallest logical set, over every listed effect of every set of mechanisms, one to each."""
+    q, nd = model.dimension, model.num_detectors
+    effects = [e for e in (_listed(model, mech, max_degree) for mech in model.mechanisms) if e]
     for size in range(1, max_size + 1):
         for chosen in combinations(range(len(effects)), size):
             for vectors in product(*(effects[i] for i in chosen)):
@@ -312,3 +323,140 @@ def test_a_gain_loop_ends_a_chain():
     found = shortest_graphlike_error(model)
     assert len(found) == 5
     _check(model, found)
+
+
+def _random_model(rng, q):
+    """Small models with mechanisms of rank 1 to 3, with and without tables, some listing part of a line."""
+    nd = int(rng.integers(2, 5))
+    mechanisms = []
+    for _ in range(int(rng.integers(2, 6))):
+        tabled = rng.random() < 0.4
+        rank = (4 if q < 5 and rng.random() < 0.2 else 2) if tabled else int(rng.choice([1, 1, 2, 3 if q < 5 else 2]))
+        generators = []
+        for _ in range(rank):
+            generators += _random_generators(rng, q, nd, 1, 1, 3, max_rank=1)[0]
+        if tabled:
+            rows = [c for c in product(range(q), repeat=rank) if any(c)]
+            picks = rng.choice(len(rows), int(rng.integers(1, min(len(rows), 2 * q) + 1)), replace=False)
+            chosen = {rows[i] for i in picks.tolist()}
+            if rng.random() < 0.4:      # the whole line of one row
+                base = rows[int(picks[0])]
+                chosen |= {tuple(a * x % q for x in base) for a in range(1, q)}
+            chosen = sorted(chosen)
+            table = PauliTable(rank, np.array(chosen), np.full(len(chosen), 0.01 / len(chosen)))
+            mechanisms.append(ErrorMechanism(table.probability, generators, table=table))
+        else:
+            mechanisms.append(ErrorMechanism(0.01, generators))
+    return DetectorErrorModel(q, nd, 1, mechanisms)
+
+
+@pytest.mark.parametrize("q", [2, 3, 5])
+def test_all_searches_against_brute_force_with_tables_and_limits(q):
+    rng = np.random.default_rng(100 + q)
+    found_some = graphlike_found = 0
+    for trial in range(1500 if q < 5 else 400):
+        model = _random_model(rng, q)
+        limit = [None, 1, 2, 3][int(rng.integers(4))]
+        expected = _brute(model, limit, 4)
+        found = shortest_error(model, 4, max_degree=limit)
+        assert _size(found) == expected, (trial, limit, model)
+        if found:
+            found_some += 1
+            _check(model, found, limit)
+        truncated = shortest_error(model, 6, max_degree=limit, max_detectors=50)
+        if truncated:
+            _check(model, truncated, limit)
+            assert expected is None or len(truncated) >= expected, (trial, limit, model)
+            if q == 2 and limit is None and all(m.table is None and len(m.generators) == 1 for m in model.mechanisms):
+                assert len(truncated) == expected
+        two = _brute(model, 2, len(model.mechanisms))
+        graphlike = shortest_graphlike_error(model)
+        assert _size(graphlike) == two, (trial, model)
+        if graphlike:
+            graphlike_found += 1
+            _check(model, graphlike, 2)
+            assert shortest_graphlike_error(model, two - 1) is None
+    assert found_some > 80 and graphlike_found > 80
+
+
+def test_a_channel_that_lists_only_x_never_applies_x_squared():
+    """Two X channels on a detector and a logical: at q = 3 no listed effects cancel the detector."""
+    only_x = PauliTable(2, np.array([[1, 0]]), np.array([0.01]))
+    mechanisms = [ErrorMechanism(0.01, [{0: 1, 1: 1}, {}], table=only_x),
+                  ErrorMechanism(0.01, [{0: 1}, {}], table=only_x)]
+    model = DetectorErrorModel(3, 1, 1, mechanisms)
+    assert shortest_error(model, 4) is None and shortest_graphlike_error(model) is None
+    assert shortest_error(model, 4, max_detectors=4) is None
+    # A third one lets the three add up: 1 + 1 + 1 = 0.
+    model.mechanisms.append(ErrorMechanism(0.01, [{0: 1}, {}], table=only_x))
+    for found in (shortest_error(model, 4), shortest_graphlike_error(model)):
+        assert len(found) == 3
+        _check(model, found)
+
+
+@pytest.mark.parametrize("q", [4, 6, 9])
+def test_composite_dimensions_are_refused_by_name(q):
+    model = _model(q, 1, 1, [[{0: 1, 1: 1}], [{0: 1}]])
+    for search in (shortest_graphlike_error, lambda m: shortest_error(m, 3),
+                   lambda m: shortest_error(m, 3, max_detectors=3)):
+        with pytest.raises(ValueError, match=f"prime dimension, not {q}"):
+            search(model)
+
+
+# (q, detectors, generators, right size) of models that a review found answered wrongly
+MAX_DEGREE_2 = [
+    (3, 3, [[{2: 1, 3: 1}, {0: 2, 1: 1, 2: 1}], [{1: 2}, {0: 2, 2: 2}]], None),
+    (3, 3, [[{0: 1, 1: 1}, {2: 1}], [{0: 1, 1: 2}, {1: 2, 2: 2, 3: 2}]], None),
+    (5, 3, [[{1: 2}], [{0: 1, 2: 2}, {0: 2, 1: 1, 3: 3}], [{0: 2, 2: 2}]], None),
+    (5, 3, [[{2: 1, 3: 2}, {0: 4, 1: 1, 2: 1}], [{1: 3}, {0: 3, 2: 4}]], None),
+    (5, 3, [[{0: 3}, {0: 3, 1: 2, 2: 4}], [{2: 4}], [{2: 4, 3: 3}, {0: 1, 1: 2}]], 2),
+]
+# (q, detectors, generators, size of the truncated search, smallest size)
+TRUNCATED = [
+    (3, 2, [[{1: 2}, {0: 1}], [{0: 1, 1: 2, 2: 2}]], 2),
+    (5, 2, [[{1: 3}, {0: 2}], [{0: 1, 1: 3, 2: 3}]], 2),
+    (5, 2, [[{0: 3, 1: 1}], [{0: 4, 1: 4}], [{0: 1, 1: 4, 2: 2}]], 3),
+    (3, 3, [[{1: 1, 2: 2}], [{1: 1, 3: 2}, {2: 2}]], 2),
+    (3, 3, [[{1: 1, 2: 1}], [{1: 1, 2: 2}, {1: 2, 2: 1}], [{0: 2, 2: 2, 3: 1}], [{0: 2, 2: 1, 3: 2}]], 4),
+]
+
+
+@pytest.mark.parametrize("q, detectors, generators, right", MAX_DEGREE_2)
+def test_the_degree_limit_holds_for_a_whole_mechanism(q, detectors, generators, right):
+    model = _model(q, detectors, 1, generators)
+    assert _brute(model, 2, 6) == right
+    found = shortest_error(model, 6, max_degree=2)
+    assert _size(found) == right
+    if found:
+        _check(model, found, 2)
+
+
+@pytest.mark.parametrize("q, detectors, generators, smallest", TRUNCATED)
+def test_the_truncated_search_holds_each_mechanism_once(q, detectors, generators, smallest):
+    model = _model(q, detectors, 1, generators)
+    assert _size(shortest_error(model, 30)) == smallest
+    found = shortest_error(model, 30, max_detectors=99)
+    if found:
+        assert len(found) >= smallest
+        _check(model, found)
+
+
+def test_the_reviewed_table_models_have_no_logical_error():
+    only_x = PauliTable(2, [(1, 0)], [0.01])
+    x_or_z = PauliTable(2, [(1, 0), (0, 1)], [0.01, 0.01])
+    for model in (
+            DetectorErrorModel(3, 1, 1, [ErrorMechanism(0.01, [{0: 1}, {}], table=only_x),
+                                         ErrorMechanism(0.01, [{0: 1, 1: 1}, {}], table=only_x)]),
+            DetectorErrorModel(3, 2, 1, [ErrorMechanism(0.02, [{0: 1}, {1: 1}], table=x_or_z),
+                                         ErrorMechanism(0.01, [{0: 1, 1: 1, 2: 1}])])):
+        assert shortest_error(model, 6) is None
+        assert shortest_error(model, 6, max_detectors=9) is None
+
+
+def test_a_loop_of_gains_without_a_logical_set_returns_at_once():
+    side = 4
+    n = side * side
+    gens = [{i * side + j: 1, (i + a) * side + j + b: 2} for i in range(side) for j in range(side)
+            for a, b in ((0, 1), (1, 0)) if i + a < side and j + b < side]
+    gens += [{n - 1: 1, n: 1, n + 3: 1}, {n: 1, n + 1: 1}, {n + 1: 1, n + 2: 1}, {n: 1, n + 2: 1}]
+    assert shortest_graphlike_error(_model(3, n + 3, 1, [[g] for g in gens])) is None

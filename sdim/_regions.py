@@ -18,6 +18,7 @@ from .circuit import Circuit
 from .dem import _detector_coefficients, _split_build
 from ._backend import compile_operations
 from ._pauli import Pauli
+from ._primes import isprime
 from ._program_arrays import program_arrays
 
 __all__ = ["Regions", "detecting_regions"]
@@ -295,9 +296,12 @@ def detecting_regions(circuit: Circuit, targets=None, ticks=None, *,
             region is the identity are left out.
 
     Raises:
-        ValueError: For a gate that is not Clifford, or a target that is not deterministic.
+        ValueError: For a composite dimension, a gate that is not Clifford, or a target that is not
+            deterministic.
     """
     q = int(circuit.dimension)
+    if not isprime(q):
+        raise ValueError(f"detecting regions need a prime dimension, not {q}")
     n = circuit.num_qudits
     terms, num_detectors, num_observables = _record_terms(circuit)
     wanted = _wanted(targets, num_detectors, num_observables)

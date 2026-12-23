@@ -11,6 +11,8 @@ q = 2 this is Stim's flow.  Noise is ignored.  The dimension must be prime.
 
 from __future__ import annotations
 
+import re
+
 from itertools import chain
 
 import numpy as np
@@ -52,6 +54,26 @@ class Flow:
                 raise ValueError(f"a flow is written 'input -> output + rec[0]', not {text!r}")
             output_text, *terms = right.split("+") if not right.strip().startswith("+") else right.strip()[1:].split("+")
             input, output, records = left.strip(), output_text.strip(), {}
+            # As Stim writes them: "1 -> rec[0]" has the identity as output, and "1 -> -rec[0]" has
+            # it with a minus sign at q = 2.  At odd q a minus before a record negates it.
+            if output.startswith("-") and output[1:].rpartition("*")[2].strip().startswith("rec["):
+                if int(dimension) == 2:
+                    output, terms = "-I", [output[1:], *terms]
+                else:
+                    coefficient, _, record = output[1:].rpartition("*")
+                    output, terms = "I", [f"{-int(coefficient.strip() or 1)}*{record.strip()}", *terms]
+            elif output.rpartition("*")[2].strip().startswith("rec["):
+                output, terms = "I", [output, *terms]
+            # "a - 2*rec[1]" is "a + -2*rec[1]".
+            terms = [part for term in terms for part in re.sub(
+                r"(?<=[\]\dIXYZ])\s*-\s*(?:(\d+)\s*\*\s*)?rec\[",
+                lambda found: f"+-{found[1] or 1}*rec[", term.strip()).split("+")]
+            if re.search(r"\s-\s*(\d+\s*\*\s*)?rec\[", output):
+                output, *more = re.sub(r"\s-\s*(?:(\d+)\s*\*\s*)?rec\[",
+                                       lambda found: f"+-{found[1] or 1}*rec[", output).split("+")
+                output, terms = output.strip(), [*more, *terms]
+            if input == "1":
+                input = "I"
             for term in terms:
                 term = term.strip()
                 coefficient, star, record = term.rpartition("*")

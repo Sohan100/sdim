@@ -5,14 +5,17 @@ None of this is public yet. The code is in modules whose names start with an und
 the private modules, so they run today.
 
 In all of it q is the prime qudit dimension, and records count the measurements M and M_X from 0, or
-from the end when negative.
+from the end when negative. A composite q is refused with a `ValueError` by everything here except the
+diagrams without regions.
 
 ## Paulis
 
 `sdim.Pauli(factors=None, dimension=2, phase=0)`, a product of Weyl operators on numbered qudits.
 
-- `factors` is text such as `"X0*Z2^2"`, or `{qudit: (x, z)}`. Text may start with `-` at q = 2 or
-  `w^k*` at odd q.
+- `factors` is text such as `"X0*Z2^2"`, or `{qudit: (x, z)}`. Text may start with `w^k*` at any q,
+  or with `-` at q = 2.
+- The value is $\omega^{\mathrm{phase}} \prod_j W(x_j, z_j)$ with $W(x, z) = \omega^{xz/2} X^x Z^z$ and
+  $\omega = e^{2 \pi i / q}$. At q = 2, $W(1, 1) = Y$, so `"X0*Z0"` reads back as `Y0` with its phase.
 - Attributes: `dimension`, `factors` (`{qudit: (x, z)}`), `phase`.
 
 ```python
@@ -31,12 +34,27 @@ no_degree_increase=False)`, with the same two methods on `Circuit`.
 Both return an `ErrorSet` (a list of `ModelError`) or `None`. A `ModelError` has `mechanism`,
 `coefficients`, `detectors`, `observables`, `probability` and `source`, and prints as one line.
 
-**Size.** One error is one mechanism applying one nonzero effect. $E$ and $E^k$ for $k \neq 0$ cost
-the same, so X and X^2 each count once. In the graphlike search an error flips at most two detectors,
-and two such errors from one mechanism count as two, as in Stim.
+**Size.** An error is something the circuit can do, that is one mechanism applying one effect that it
+lists with a probability above 0. A mechanism gives one outcome in a shot, so a set holds at most one
+effect of each mechanism. The smallest size is then the fault distance of the model. A table channel
+that lists X alone never applies $X^2$.
+
+`shortest_graphlike_error` is the one search that counts two parts of one mechanism as two errors, as
+Stim does, each part flipping at most two detectors. So its size can differ from that of
+`shortest_error`.
 
 `shortest_error` without `max_detectors` is exact and takes time exponential in `max_size`. With
-`max_detectors` it is Stim's truncated search, which can miss a set.
+`max_detectors` it is Stim's truncated search, which explores no partial set flipping more detectors
+than that and can miss a set. At odd q its size is an upper bound only, however large `max_detectors`
+is, since each step must cancel a detector. `max_degree` leaves out effects that flip more detectors
+than it, and the limit is on the whole effect of a mechanism. `no_degree_increase` (only with
+`max_detectors`) never adds an error that raises the number of flipped detectors. The `probability` of
+a `ModelError` is that of its whole mechanism, not of the one effect.
+
+`shortest_graphlike_error` is a shortest path search and fast, except where it must search over sets:
+at odd q with loops of errors whose ratios do not cancel, or with a table that lists a Pauli without
+all its multiples. There it can take time exponential in the size. Without `max_size` it first checks
+by linear algebra that a logical set can exist at all.
 
 ```python
 from sdim import Circuit
@@ -54,14 +72,19 @@ assert len(shortest_graphlike_error(circuit)) == 2
 
 `Circuit.detecting_regions(targets=None, ticks=None, *, ignore_anticommutation_errors=False)`
 
-- `targets`: `"D3"`, `"L0"`, `"D"`, `"L"` or a list of these. All of them by default.
-- `ticks`: the TICK numbers wanted. All by default.
+- `targets`: `"D3"`, `"L0"`, `"D"`, `"L"` or a list of these. All of them by default. An unknown name
+  raises.
+- `ticks`: the TICK numbers wanted. All by default. A number that no TICK has, -1 included, is ignored.
+- A TICK where a region is the identity is left out of the mapping.
+- A target that is not deterministic raises. With `ignore_anticommutation_errors` the part of its
+  region that anticommutes with a measurement, a reset or the start is dropped instead.
 - Returns a read-only mapping `{"D0": {tick: Pauli}}` that builds each Pauli when it is read.
 
 An error $X^x Z^z$ at a TICK where the region holds $(a, b)$ shifts the target by
 $bx - az \bmod q$.
 
 ```python
+from sdim import Circuit
 from sdim._regions import detecting_regions
 
 circuit = Circuit(1, 3)
@@ -82,9 +105,14 @@ assert str(detecting_regions(circuit)["D0"][0]) == "Z0"
 
 **Sign.** `"A -> B + c*rec[k]"` says that the value of A before the circuit equals the value of B
 after it plus $\sum c_k \, \mathrm{rec}_k \bmod q$. So one M has the flows `Z0 -> I + rec[0]` and
-`Z0 -> Z0`.
+`Z0 -> Z0`. Text is also read as Stim writes it: `Z0 -> rec[0]` has the identity as output, `1` is the
+identity as input, and `-rec[0]` is a minus sign at q = 2 and the coefficient -1 at odd q.
+
+`solve_flow_measurements` gives None for a flow that no records make hold. Where the circuit has
+detectors the records are not unique, and it returns one choice.
 
 ```python
+from sdim import Circuit
 from sdim._flows import Flow, has_flow
 
 circuit = Circuit(1, 3)
@@ -123,6 +151,7 @@ assert np.allclose(unitary_from_tableau(tableau), hadamard)
 TICKs. Today these are the four functions below.
 
 ```python
+from sdim import Circuit
 from sdim._diagrams import circuit_svg, circuit_text, matchgraph_svg, matchgraph_text
 
 circuit = Circuit(2, 3)
@@ -134,22 +163,27 @@ assert matchgraph_text(circuit) == ""
 assert matchgraph_svg(circuit).startswith("<svg")
 ```
 
-## Where sdim is slower than Stim
+## Speed against Stim
 
-Measured at q = 2 on four cores of a 2.1 GHz Xeon, median of three runs, rotated surface code and
-repetition code with rounds equal to d.
+Measured at q = 2 on four cores of a 2.1 GHz Xeon against Stim 1.16, rotated surface code with
+`after_clifford_depolarization` and `before_measure_flip_probability` 0.001 and d rounds, or the
+repetition code, median of three or five runs. `benchmarks/bench_analysis.py` prints the flow, region,
+diagram and unitary rows.
 
-| what | case | Stim (s) | sdim (s) |
+| what | case | Stim (ms) | sdim (ms) |
 |---|---|---|---|
-| all region Paulis read | surface d = 21 | 0.37 | 0.72 |
-| `has_all_flows` on all generators | surface d = 21 | 0.023 | 0.083 |
-| `has_flow`, unsigned | surface d = 21 | 0.0006 | 0.0024 |
-| `tableau_from_unitary` | 1 to 4 qubits | under 0.0003 | under 0.0013 |
-| `unitary_from_tableau` | 1 and 2 qubits | 0.00003 | 0.00016 |
-| circuit diagram, text | surface d = 11 | 0.005 | 0.12 |
-| circuit diagram, text | surface d = 21 | 0.027 | 1.51 |
-| circuit diagram, SVG | surface d = 21 | 0.060 | 0.39 |
-| matching graph, SVG | surface d = 21 | 0.56 | 0.63 |
+| graphlike search | surface d = 11 | 330 | 23 |
+| graphlike search | surface d = 21 | 8100 | 250 |
+| truncated search, limit 4 | surface d = 7 | 89000 | 17000 |
+| truncated search, limit 2 | surface d = 11 | 380 | 250 |
+| `has_all_flows` on all generators | surface d = 21 | 24 | 21 |
+| `has_flow`, unsigned | surface d = 21 | 0.6 | 1.4 |
+| all region Paulis read | surface d = 11 | 27 | 39 |
+| all region Paulis read | surface d = 21 | 343 | 435 |
+| circuit diagram, text | surface d = 21 | 30 | 91 |
+| circuit diagram, SVG | surface d = 21 | 65 | 148 |
+| `tableau_from_unitary` | 1 to 4 qubits | 0.02 to 0.19 | 0.13 to 0.56 |
+| `unitary_from_tableau` | 1 and 2 qubits | 0.02 | 0.07 to 0.08 |
 
-The diagrams are written in Python and Stim's in C++. The shortest error searches and the detecting
-region computation were as fast as Stim or faster in every case measured.
+sdim is also slower for every repetition code case with flows, regions or diagrams, where both take
+under 6 ms. A reviewer measured regions at d = 5 at 1.8 ms against 1.6 ms for Stim.
