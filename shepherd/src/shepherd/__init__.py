@@ -38,6 +38,10 @@ _EXPORTS = {
 
 __all__ = sorted(_EXPORTS) + ["__version__"]
 
+# The release, part of the mark under which sdim saves shepherd's numba kernels. Reading it from the
+# package metadata would slow the first kernel call. It is that of pyproject.toml.
+_CACHE_MARK = "0.1.0"
+
 
 def _package_version() -> str:
     # importlib.metadata takes about 40 ms to import, so __version__ is read on first access.
