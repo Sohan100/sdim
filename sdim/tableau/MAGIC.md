@@ -2795,6 +2795,15 @@ Step 2 is there for the stream. The coins of a shot come before the candidates o
 
 At $q = 2$ the code of `magic_kept.hpp` serves models with at most 128 detectors and observables, 64 gauge columns and 256 axes that a fault can rotate, without general channels. For all other models, and for every odd $q$, the C++ extension has a second walk for calls with and without a mask (`native/src/magic_shots.cpp`). It has no limit on the size. It visits only the shots with a candidate, unless some mechanism fires in every shot. Draws and rows are those of `sdim.dem._sample_chunks_magic`, which runs without the extension. `tests/test_magic_shot_walk.py` compares the two at $q = 2, 3, 5, 7, 65537$ and $2147483629$, and at $q = 2$ just below, at and above each limit. At $q = 2$ this walk also keeps the affine map of section 27 for each generator, for the shots in which no other one reaches a chain.
 
+A masked shot costs about twice as much in the second walk as in the first one, and this factor hardly depends on the size. With 0.6 faults per shot, 20 gauge columns, 80 axes and every detector masked, one core of a busy Xeon takes these times.
+
+| detectors and observables | 128 | 129 | 200 | 300 | 400 | 600 |
+|---|---|---|---|---|---|---|
+| walk | first | second | second | second | second | second |
+| ns per shot | 18.8 | 38.5 | 39.0 | 40.9 | 42.4 | 46.0 |
+
+Wider words in the first walk would therefore move the step to a larger size and not remove it. Two changes of the second walk brought nothing beyond the noise of the timing. One drew eight blocks in turn, so that the wait for a random number of one block overlaps with the work of another. The other flipped the targets of a coin without a branch.
+
 The test of this section is `tests/test_magic_postselect.py`. It compares the kept rows with the filtered full call at $q = 2, 3, 5, 7, 65537$ and $2147483629$, for several masks, split calls, thread counts and instruction sets, and the law of the kept shots with the state vector at $q = 2, 3, 5, 7$.
 
 ### 27. Many blocks at a time
