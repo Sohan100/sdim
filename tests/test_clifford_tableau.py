@@ -470,6 +470,9 @@ def test_a_tableau_without_qudits(q, monkeypatch):
 
 
 def test_refusals_of_other_numbers_and_states():
+    for dimension in (float("inf"), float("nan")):
+        with pytest.raises(ValueError):
+            PauliString([1], [1], dimension)
     for values in ([1.5], [1.0], [None]):
         with pytest.raises(ValueError, match="integers"):
             PauliString(np.array(values, dtype=object), [1], 3)

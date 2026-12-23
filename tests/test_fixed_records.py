@@ -11,7 +11,7 @@ import pytest
 
 from sdim import Circuit, Program
 from sdim._fixed_records import FixedRecords, declared_detectors, missing_detectors
-from sdim._symbol_run import SymbolRun
+from sdim._symbol_run import SymbolRun, circuit_arrays
 
 sys.path[:0] = [str(Path(__file__).parents[1] / "benchmarks" / "compare"),
                 str(Path(__file__).parents[1] / "benchmarks" / "compare" / "adapters")]
@@ -289,3 +289,17 @@ def test_refusals_and_noise():
     with pytest.raises(ValueError, match="takes noiseless Clifford circuits, and this one has T"):
         FixedRecords(circuit)
     assert len(FixedRecords(Circuit(2, 5))) == 0
+
+
+@pytest.mark.parametrize("q", (4, 6, 9))
+def test_composite_dimensions_are_refused(q):
+    circuit = Circuit(2, q)
+    for name, *qudits in (("H", 0), ("M", 1), ("CNOT", 0, 1), ("CNOT", 0, 1), ("M", 1), ("M", 0), ("RESET", 0), ("M", 1)):
+        circuit.add_gate(name, *qudits)
+    # The elimination divides by entries that may have no inverse.  At q = 4 it gave rec[3] + 2 rec[1] = 0 here.
+    for make in (FixedRecords, missing_detectors, SymbolRun):
+        for backend in ("numba", "auto"):
+            with pytest.raises(ValueError, match="prime"):
+                make(circuit, backend=backend)
+    with pytest.raises(ValueError, match="prime"):
+        SymbolRun._of_arrays(2, q, circuit_arrays(circuit), circuit.gate_data)
