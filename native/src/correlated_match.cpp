@@ -30,6 +30,7 @@
 #include <cstring>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -128,8 +129,8 @@ void find_ways(Tables& T) {
     }
 }
 
-Tables* make_tables(int64_t n, I64In1 u, I64In1 v, I64In1 length, U64In1 mask, I64In1 row, I64In1 partner,
-                    I64In1 lowered) {
+void fill_tables(Tables& T, int64_t n, I64In1 u, I64In1 v, I64In1 length, U64In1 mask, I64In1 row, I64In1 partner,
+                 I64In1 lowered) {
     const int64_t m = static_cast<int64_t>(u.shape(0));
     const int64_t entries = static_cast<int64_t>(partner.shape(0));
     if (n < 0 || n >= (int64_t(1) << 30) || m >= kMaxEdges || static_cast<int64_t>(v.shape(0)) != m ||
@@ -146,8 +147,6 @@ Tables* make_tables(int64_t n, I64In1 u, I64In1 v, I64In1 length, U64In1 mask, I
         if (partner.data()[k] < 0 || partner.data()[k] >= m || !good(lowered.data()[k]))
             throw std::invalid_argument("correlated_tables: a partner out of range");
 
-    auto out = std::make_unique<Tables>();
-    Tables& T = *out;
     T.n = n;
     T.edges = m;
     T.start.assign(static_cast<std::size_t>(n) + 1, 0);
@@ -185,7 +184,6 @@ Tables* make_tables(int64_t n, I64In1 u, I64In1 v, I64In1 length, U64In1 mask, I
     for (int64_t e = 0; e < m; ++e)
         if (T.v[e] == n) T.wall[next[T.u[e]]++] = static_cast<int32_t>(e);
     find_ways(T);
-    return out.release();
 }
 
 // One pass over one set of events.
@@ -228,22 +226,26 @@ class Pass {
         chosen.clear();
         id = 0;
         steps = 0;
-        option_.clear();
-        hold();
-        first_.assign(static_cast<std::size_t>(k_) + 1, 0);
-        count_.assign(static_cast<std::size_t>(k_), 0);
+        const bool plain = blossoms_.empty();
+        if (!plain) hold();
+        const std::size_t k = static_cast<std::size_t>(k_);
+        if (option_.size() < k + links_.size()) option_.resize(2 * (k + links_.size()));
+        first_.resize(k + 1);
+        count_.resize(k);
+        Choice* to = option_.data();
         for (int32_t i = 0; i < k_; ++i) {
-            first_[i] = static_cast<int32_t>(option_.size());
+            Choice* const from = to;
+            first_[i] = static_cast<int32_t>(from - option_.data());
             const Vertex& v = vertices_[i];
-            if (v.y == v.m1) option_.push_back({i, kBoundary, kNone});
+            if (v.y == v.m1) *to++ = {i, kBoundary, kNone};
             for (int32_t e = v.links; e >= 0; e = links_[e].next) {
                 const int32_t j = links_[e].j;
                 const int64_t over = v.y + vertices_[j].y - links_[e].dist;
-                if (over == 0 || (over > 0 && over == shared(i, j))) option_.push_back({i, j, e});
+                if (over == 0 || (!plain && over > 0 && over == shared(i, j))) *to++ = {i, j, e};
             }
-            count_[i] = static_cast<int32_t>(option_.size()) - first_[i];
+            count_[i] = static_cast<int32_t>(to - from);
         }
-        first_[k_] = static_cast<int32_t>(option_.size());
+        first_[k_] = static_cast<int32_t>(to - option_.data());
         taken_.assign(static_cast<std::size_t>(k_), 0);
         stack_.clear();
         for (int32_t i = 0; i < k_; ++i)
@@ -317,6 +319,13 @@ class Pass {
                 x = T.u[e] == x ? T.v[e] : T.u[e];
             }
         }
+    }
+
+    // Whether a search has read a node of `marked`.
+    bool touches(const std::vector<uint8_t>& marked) const {
+        for (const Reached& r : reached_)
+            if (marked[r.node]) return true;
+        return false;
     }
 
     void clear() {
@@ -870,7 +879,8 @@ double seconds() {
 class Decoder {
   public:
     explicit Decoder(const Tables& tables)
-        : T(tables), pass_(tables), arcs_(tables.arcs), length_(tables.length) {}
+        : T(tables), pass_(tables), arcs_(tables.arcs), length_(tables.length),
+          marked_(static_cast<std::size_t>(tables.n) + 1, 0) {}
 
     std::vector<int32_t> fired;          // the edges of the first pass
     double spent[5] = {0, 0, 0, 0, 0};    // seconds: pass 1, its check, the changed lengths, pass 2, its check
@@ -892,14 +902,15 @@ class Decoder {
             status = pass_.choose();
             if (status == kSolved) pass_.edges(fired);
         }
-        pass_.clear();
         lap(1);
-        if (status != kSolved) return status;
-        lower();
+        if (status == kSolved) lower();
+        const bool same = status != kSolved || unmoved(k);
+        pass_.clear();
         lap(2);
-        if (changed_.empty()) {
+        if (same) {
+            restore();
             for (int32_t e : fired) mask ^= T.mask[e];
-            return kSolved;
+            return status;
         }
         status = pass_.match(k, ev, arcs_.data(), length_.data(), nullptr, T.mask.data());
         lap(3);
@@ -918,6 +929,20 @@ class Decoder {
     std::vector<Arc> arcs_;
     std::vector<int64_t> length_;
     std::vector<int32_t> changed_;
+    std::vector<uint8_t> marked_;    // by node, the boundary last
+
+    // Whether the first pass answers the second one too. A way that is shorter now takes a changed edge. If
+    // that edge is not next to a node that a search has read, the way is at least as long as the dual
+    // or the two duals that it has to cover. So the duals still prove the answer, with the same tight pairs.
+    // Only small shots are tried, since a large one nearly always has a changed edge next to an event.
+    bool unmoved(int32_t k) {
+        if (changed_.empty()) return true;
+        if (k > 16) return false;
+        for (int32_t e : changed_) marked_[T.u[e]] = marked_[T.v[e]] = 1;
+        const bool out = !pass_.touches(marked_);
+        for (int32_t e : changed_) marked_[T.u[e]] = marked_[T.v[e]] = 0;
+        return out;
+    }
 
     void set(int32_t e, int64_t length) {
         length_[e] = length;
@@ -942,11 +967,42 @@ class Decoder {
     }
 };
 
+// Tables with the decoders of earlier calls, since a new one copies all arcs.
+struct Graph {
+    Tables tables;
+    std::mutex lock;
+    std::vector<std::unique_ptr<Decoder>> spare;
+
+    std::unique_ptr<Decoder> borrow() {
+        {
+            std::lock_guard<std::mutex> guard(lock);
+            if (!spare.empty()) {
+                auto out = std::move(spare.back());
+                spare.pop_back();
+                return out;
+            }
+        }
+        return std::make_unique<Decoder>(tables);
+    }
+    void give_back(std::unique_ptr<Decoder> decoder) {
+        std::lock_guard<std::mutex> guard(lock);
+        if (spare.size() < 4) spare.push_back(std::move(decoder));
+    }
+};
+
+Graph* make_graph(int64_t n, I64In1 u, I64In1 v, I64In1 length, U64In1 mask, I64In1 row, I64In1 partner,
+                  I64In1 lowered) {
+    auto out = std::make_unique<Graph>();
+    fill_tables(out->tables, n, u, v, length, mask, row, partner, lowered);
+    return out.release();
+}
+
 // Decodes the rows of `detections` (bytes, 0 or not). Returns (observables as one word per shot,
 // status per shot, start of each shot's edges, edges of the first pass, seconds per part). The edges are left
 // out without `with_edges`, and the seconds are 0 without `timed`.
-nb::tuple decode(const Tables& tables, U8In2 detections, bool with_edges, bool timed) {
+nb::tuple decode(Graph& graph, U8In2 detections, bool with_edges, bool timed) {
     const int64_t shots = static_cast<int64_t>(detections.shape(0));
+    const Tables& tables = graph.tables;
     const int64_t n = tables.n;
     if (static_cast<int64_t>(detections.shape(1)) != n)
         throw std::invalid_argument("correlated_match: detections of the wrong shape");
@@ -955,7 +1011,10 @@ nb::tuple decode(const Tables& tables, U8In2 detections, bool with_edges, bool t
     std::vector<double> spent;
     {
         nb::gil_scoped_release release;
-        Decoder decoder(tables);
+        // A decoder that a failed allocation interrupted is not given back.
+        std::unique_ptr<Decoder> borrowed = graph.borrow();
+        Decoder& decoder = *borrowed;
+        std::fill_n(decoder.spent, 5, 0.0);
         std::vector<int32_t> ev;
         for (int64_t s = 0; s < shots; ++s) {
             const uint8_t* row = detections.data() + s * n;
@@ -989,6 +1048,7 @@ nb::tuple decode(const Tables& tables, U8In2 detections, bool with_edges, bool t
             ptr.push_back(static_cast<int64_t>(edges.size()));
         }
         spent.assign(decoder.spent, decoder.spent + 5);
+        graph.give_back(std::move(borrowed));
     }
     return nb::make_tuple(sdim_native::numpy_array(std::move(masks)), sdim_native::numpy_array(std::move(status)),
                           sdim_native::numpy_array(std::move(ptr)), sdim_native::numpy_array(std::move(edges)),
@@ -1000,8 +1060,8 @@ nb::tuple decode(const Tables& tables, U8In2 detections, bool with_edges, bool t
 namespace sdim_native {
 
 void bind_correlated_match(nb::module_& m) {
-    nb::class_<Tables>(m, "CorrelatedTables");
-    m.def("correlated_tables", &make_tables, "n"_a, "u"_a.noconvert(), "v"_a.noconvert(), "length"_a.noconvert(),
+    nb::class_<Graph>(m, "CorrelatedTables");
+    m.def("correlated_tables", &make_graph, "n"_a, "u"_a.noconvert(), "v"_a.noconvert(), "length"_a.noconvert(),
           "mask"_a.noconvert(), "row"_a.noconvert(), "partner"_a.noconvert(), "lowered"_a.noconvert(),
           nb::rv_policy::take_ownership, "The graph of sdim/_correlated_matching.py for correlated_match.");
     m.def("correlated_match", &decode, "tables"_a, "detections"_a.noconvert(), "with_edges"_a, "timed"_a,
