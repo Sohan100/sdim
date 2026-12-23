@@ -324,6 +324,17 @@ def _operations(circuit):
     return np.arange(1, size + 1, dtype=np.int64), gates, qudits, targets, lambda i: operations[i].params
 
 
+def mul_scalar(params, q: int) -> int:
+    """The scalar of a MUL mod q, from its parameters."""
+    value = (params or {}).get("a", (params or {}).get("scalar"))
+    if value is None:
+        raise ValueError("Multiplication gate requires an 'a' parameter.")
+    scalar = int(value) % q
+    if scalar == 0:
+        raise ValueError(f"Scalar {scalar} is not coprime with the dimension {q}.")
+    return scalar
+
+
 class PauliRun:
     """
     The gates of a circuit, packed for one Pauli string at a time (see the module docstring).
@@ -367,7 +378,7 @@ class PauliRun:
             self.words = np.zeros(capacity + PADDING, dtype=np.uint64)
             self.last = np.zeros(n, dtype=np.uint8)
             for row in np.flatnonzero(gates == _MUL):
-                self._scalar(params(int(row)))
+                mul_scalar(params(int(row)), q)
             count = kernels[0](ends, gates, qudits, targets, n, _qubit_tables()[0], self.words, self.last)
         else:
             capacity = int(sizes[((gates >= 1) & (gates <= 13)) | (gates == _MUL)].sum())
@@ -375,7 +386,7 @@ class PauliRun:
             rows = np.zeros(len(gates), dtype=np.int64)
             pairs = {}
             for row in np.flatnonzero(gates == _MUL):
-                rows[row] = pairs.setdefault(self._scalar(params(int(row))), len(pairs))
+                rows[row] = pairs.setdefault(mul_scalar(params(int(row)), q), len(pairs))
             self.scalars = np.array([(c, pow(c, -1, q)) for c in pairs], dtype=np.int64).reshape(-1, 2)
             count = kernels[1](ends, gates, qudits, targets, rows, n, self.words)
         if count < 0:
@@ -397,15 +408,6 @@ class PauliRun:
             row = int(np.argmax(bad))
             name = circuit.gate_data.get_gate_name(int(gates[row]))
             raise ValueError(f"A Pauli string can only go through Clifford gates, and the circuit has {name}.")
-
-    def _scalar(self, params) -> int:
-        value = (params or {}).get("a", (params or {}).get("scalar"))
-        if value is None:
-            raise ValueError("Multiplication gate requires an 'a' parameter.")
-        scalar = int(value) % self.dimension
-        if scalar == 0:
-            raise ValueError(f"Scalar {scalar} is not coprime with the dimension {self.dimension}.")
-        return scalar
 
     def _kernels(self):
         module = _backend._choose(self._backend)

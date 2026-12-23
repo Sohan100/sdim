@@ -43,6 +43,14 @@ A column with $\alpha_p = 0$ only changes in $p$, by $\beta_p \mathrel{+}= r\cdo
 
 `M_X` is `H_INV`, `M`, `H`, as everywhere in sdim.
 
+**The same in one step.** The columns keep their commutators. Afterwards $A$ is a power of $Z_p$, so the only column with $\alpha_p \neq 0$ is that of $X_a$. We therefore know row $p$ of every column in advance and can do the five steps at once. Let $A'$ be $A$ without its row $p$, $\ell = (\beta_A)_p$, $v = \sum_{i \neq p} (\alpha_A)_i (\beta_A)_i / g$ and $w = -1/g$ for the column of $X_a$, else $w = 0$. A column with the entry $\alpha_p$ in row $p$ changes as follows:
+
+1. Outside row $p$, $\alpha \mathrel{-}= (\alpha_p/g)\,\alpha_{A'}$ and $\beta \mathrel{-}= (\alpha_p/g)\,\beta_{A'}$.
+2. In row $p$, $(\alpha_p, \beta_p) \to (w, -\alpha_p)$.
+3. At $q = 2$, $\kappa \mathrel{+}= \alpha_p\,(2\,(\beta_{A'}\cdot\alpha + v + w) + 3\,(\ell + v \bmod 2))$, with the $\alpha$ from before step 1.
+
+At odd $q$ we keep the phase of the Weyl operator instead, $\kappa_W = \kappa - \alpha\cdot\beta/2$. Then step 3 is not needed, because a random outcome changes no $\kappa_W$. The gates get simpler too. The columns that `CNOT` and `CZ` multiply commute, so their $\kappa_W$ add up, an inverse negates it, `MUL` scales it, and `P` adds $1/2$. No phase needs a dot product at odd $q$.
+
 ### 4. Feedback and reset
 
 A Pauli $X_b^{x m} Z_b^{z m}$ with $m$ an outcome form adds $m\,(x\,\alpha_{X_b} + z\,\alpha_{Z_b})$ to $f$, where $\alpha_{X_b}$ and $\alpha_{Z_b}$ belong to the two columns of $b$. Its global phase does not matter. A reset is a measurement with form $o$, then the same rule with $m = -o$, $x = 1$, $z = 0$.
@@ -66,11 +74,20 @@ So on codes both the forms and the columns are sparse, at any $q$. On scrambled 
 
 ### 6. Noiseless shots as a matrix product
 
-Let $k$ be the number of symbols, $S$ an $N \times k$ matrix of uniform numbers mod $q$ and $C$ the records' matrix of coefficients. Then $N$ shots are $R = S C^{T} + b \pmod q$. For a random record the column of $R$ is a column of $S$, and for a fixed one it is a sum of the few columns in its form. At $q = 2$ a column is one bit per shot. For $d = 21$, 64 shots need 440 random words and about 7,700 word additions for all 9,681 records. If $C$ is dense we use tables of the sums of 8 columns at $q = 2$.
+Let $k$ be the number of symbols, $S$ an $N \times k$ matrix of uniform numbers mod $q$ and $C$ the records' matrix of coefficients. Then $N$ shots are $R = S C^{T} + b \pmod q$. For a random record the column of $R$ is a column of $S$, and for a fixed one it is a sum of the few columns in its form. At $q = 2$ a column is one bit per shot. For $d = 21$, 64 shots need 440 random words and about 7,700 word additions for all 9,681 records. A block of 512 shots draws its rows of $S$ from generators seeded from the seed and the number of the block, so a shot depends on the seed and its own number only.
 
-### 7. What was checked
+### 7. The kernels
 
-The prototype was compared with state vectors on 2,900 random circuits of one to three qudits (1,500 at $q = 2$, 700 at $q = 3$, 500 at $q = 5$ and 200 at $q = 7$) with `H`, `P`, `CNOT`, `CZ`, their inverses, Paulis, `M`, `M_X`, `RESET` and feedback. The branches and their probabilities were equal in all of them, 904 hidden symbols included. `MUL` was not in these circuits.
+`sdim/_symbol_run.py` has the class `SymbolRun`, which finds the forms and draws shots from them. It uses the C++ extension or numba.
+
+1. The forms of the records are the only ones in which each random record is a symbol of its own. So every correct run gives the same arrays, whatever pivots it takes. The two kernels are compared entry by entry.
+2. The native kernel stores a column in lines of 64 bytes, with one bit per entry at $q = 2$, two at $q = 3$ and one, two or four bytes at larger $q$. It keeps only the lines that have an entry. On codes this is a small part of them, and on dense states a gate still handles 512 qubits per line.
+3. Random outcomes wait in a list of at most 64. A column takes them when a gate or a measurement reads it, or when the list is full. A column with no entry in the pivot rows of the list needs one test for all of them.
+4. The numba kernel keeps plain arrays of $4n^2$ entries and is meant for installs without the extension.
+
+### 8. What is checked
+
+`tests/test_symbol_run.py` compares the forms with all branches of random circuits on state vectors at $q = 2$, $3$ and $5$, with every gate, `MUL`, feedback and resets included, and with measurements of $Y$ at $q = 2$. The native and the numba kernel are compared at nine primes up to $2147483629$, for the forms and for the shots.
 
 ### References
 
