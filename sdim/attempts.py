@@ -231,7 +231,7 @@ class AttemptProgram:
 
     __slots__ = ("model", "backend", "dimension", "num_detectors", "stage_of_detector", "num_stages",
                  "harmless", "accept_lower_bound", "log10_accept_lower_bound", "_order", "_order_stage", "_dtype",
-                 "decisions", "p_factor", "_text", "_digest")
+                 "decisions", "p_factor", "_circuit", "_digest")
 
     def __init__(self, *args, **kwargs):
         raise TypeError("AttemptProgram has no public constructor: use sdim.attempts.compile_attempts")
@@ -239,8 +239,10 @@ class AttemptProgram:
     @property
     def text_sha256(self) -> str | None:
         """The SHA-256 of the source circuit, see the class. Computed when it is first read."""
-        if self._digest is None and self._text is not None:
-            object.__setattr__(self, "_digest", hashlib.sha256(self._text().encode()).hexdigest())
+        if self._digest is None and self._circuit is not None:
+            from .circuit_io import _circuit_text
+            text = _circuit_text(self._circuit.circuit())
+            object.__setattr__(self, "_digest", hashlib.sha256(text.encode()).hexdigest())
         return self._digest
 
     def __setattr__(self, name, value):
@@ -476,7 +478,8 @@ def _log10(x: Fraction) -> float:
 
 
 # ------------------------------------------------------------------------------------------------ compile
-def _model_of(source, merge: bool):
+def _model_of(source, merge: bool, names=None):
+    """The exact model of `source` and its backend. `names` is the set of its gate names, where it is known."""
     from .dem import DetectorErrorModel
     from .magic import MagicDetectorErrorModel, MagicModel, model
     if isinstance(source, (MagicModel, MagicDetectorErrorModel)):
@@ -487,7 +490,9 @@ def _model_of(source, merge: bool):
                              "sampled; compile the attempts from the circuit or from the exact model")
         return source, "dem"
     if isinstance(source, Circuit):
-        if any(op.name in _MAGIC_GATES for op in source.operations):
+        if names is None:
+            names = (op.name for op in source.operations)
+        if any(name in _MAGIC_GATES for name in names):
             return model(source, merge=merge), "magic"
         return DetectorErrorModel.from_circuit(source, merge=merge), "dem"
     raise TypeError(f"compile_attempts takes a Circuit, a MagicModel, a MagicDetectorErrorModel or a "
@@ -530,15 +535,22 @@ def compile_attempts(source, stage_of_detector, *, num_stages=None, p_factor: fl
             detector that is random without noise.
         TypeError: If `source` is of another type.
     """
-    text = None
+    from ._backend import shared_instruction_fields
+    with shared_instruction_fields():
+        return _compile_attempts(source, stage_of_detector, num_stages, p_factor, merge, decisions)
+
+
+def _compile_attempts(source, stage_of_detector, num_stages, p_factor, merge: bool, decisions: bool) -> AttemptProgram:
+    kept = names = None
     if isinstance(source, Circuit):
-        from .circuit_io import _snapshot
-        text = _snapshot(source)
+        from .circuit_io import Snapshot
+        kept = Snapshot(source)
+        names = kept.names
     if p_factor is not None:
         if not isinstance(source, Circuit):
             raise TypeError("p_factor scales the noise of a circuit; pass a Circuit, or scale the model yourself")
         from ._magic_tools import scale_noise
-        source = scale_noise(source, float(p_factor), 1.0)
+        source, names = scale_noise(source, float(p_factor), 1.0), None
     decided = None
     if decisions:
         if not isinstance(source, Circuit):
@@ -547,7 +559,7 @@ def compile_attempts(source, stage_of_detector, *, num_stages=None, p_factor: fl
         decided = decision_model(source, merge=merge)
         mdl, backend = decided.model, "magic"
     else:
-        mdl, backend = _model_of(source, merge)
+        mdl, backend = _model_of(source, merge, names)
     n_det = (mdl._axes.num_detectors if backend == "magic" else int(mdl.num_detectors))
     stage, n_st = _stage_array(stage_of_detector, n_det, num_stages)
     hs = _prove(mdl, backend, stage >= 0)
@@ -564,7 +576,7 @@ def compile_attempts(source, stage_of_detector, *, num_stages=None, p_factor: fl
                         ("accept_lower_bound", _float_down(bound)), ("log10_accept_lower_bound", _log10(bound)),
                         ("_order", order), ("_order_stage", stage[order].astype(np.uint8)),
                         ("_dtype", _sample_dtype("auto", d)), ("decisions", decided),
-                        ("p_factor", None if p_factor is None else float(p_factor)), ("_text", text), ("_digest", None)):
+                        ("p_factor", None if p_factor is None else float(p_factor)), ("_circuit", kept), ("_digest", None)):
         object.__setattr__(prog, name, value)
     return prog
 

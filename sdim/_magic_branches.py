@@ -38,6 +38,7 @@ from ._magic_decisions import DecisionModel, _decision_model
 from ._magic_output import _qudits_of
 from ._magic_tools import without_noise
 from .circuit import Circuit
+from .circuit_io import Snapshot
 from .dem import _gc_paused
 from .gatedata import PAULI_PRODUCT_GATES, _pauli_product, parse_pauli_product
 
@@ -199,11 +200,21 @@ class PartitionedSampler:
                     raise ValueError(f"decision {item!r} names a record by its absolute index, but the records before "
                                      "it depend on the blocks a shot takes; count back with rec[-k] or a negative index")
         self.branched = branched
+        # The blocks as they are now: a pattern is compiled when a shot first needs it.
+        self._kept = kept = BranchedCircuit(branched.num_qudits, branched.dimension, branched.num_inputs)
+        kept.segments = [(cond, Snapshot(segment)) for cond, segment in branched.segments]
         self._decisions = decisions
         self._seed = seed if isinstance(seed, np.random.SeedSequence) else np.random.SeedSequence(seed)
         self._dtype = dtype
         self._cache: dict = {}
         self._shots: dict = {}
+
+    def _own(self) -> BranchedCircuit:
+        """The branched circuit of the sampler, whose blocks are made at the first read."""
+        kept = self._kept
+        kept.segments = [(cond, segment.circuit() if isinstance(segment, Snapshot) else segment)
+                         for cond, segment in kept.segments]
+        return kept
 
     @property
     def _report_source(self):
@@ -211,7 +222,7 @@ class PartitionedSampler:
 
     def _report(self) -> dict:
         """What `sdim.reports.report` gives for this sampler."""
-        b = self.branched
+        b = self._own()
         patterns = []
         for key, (model, _, (detectors, observables)) in self._cache.items():
             patterns.append({
@@ -224,7 +235,7 @@ class PartitionedSampler:
 
     def sampler_for_pattern(self, pattern):
         """The exact sampler (a `DecisionSampler`) of the circuit that the input digits `pattern` select."""
-        b = self.branched
+        b = self._own()
         full = [operator.index(v) % b.dimension for v in pattern]
         key = tuple(full[i] for i in b.driving_inputs)
         found = self._cache.get(key)
@@ -238,7 +249,7 @@ class PartitionedSampler:
         """The exact model of the circuit that the input digits `pattern` select."""
         pattern = tuple(pattern)
         self.sampler_for_pattern(pattern)
-        b = self.branched
+        b = self._own()
         full = [operator.index(v) % b.dimension for v in pattern]
         return self._cache[tuple(full[i] for i in b.driving_inputs)][0]
 
@@ -256,7 +267,7 @@ class PartitionedSampler:
                 returns it. Observables have no mask: an observable of a block the shot did not
                 take reads 0, and `branched.live(pattern)` gives its positions.
         """
-        b = self.branched
+        b = self._own()
         inputs = np.asarray(inputs)
         if inputs.ndim != 2 or inputs.shape[1] != b.num_inputs or not np.issubdtype(inputs.dtype, np.integer):
             raise ValueError(f"inputs must be integers of shape (shots, {b.num_inputs}), not {inputs.shape}")

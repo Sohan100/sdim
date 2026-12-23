@@ -51,6 +51,7 @@ from typing import NamedTuple
 import numpy as np
 
 from .circuit import Circuit, _own_operations
+from .circuit_io import Snapshot
 from .gatedata import parse_pauli_product
 
 _M_GATES = ("M", "M_X")
@@ -923,7 +924,7 @@ class _Output:
     """
 
     def __init__(self, circuit: Circuit, output: list):
-        self.circuit = circuit
+        self._circuit = circuit
         self.rows = rows = _Rows(circuit, output)
         d = rows.d
         self.dimension = d
@@ -984,6 +985,17 @@ class _Output:
             self.stabilizer_values = [_value(rows, axes, c) for c in self.stabilizers]
             ext_axes = axes + _undo_axes(rows, self.undo)
             self.generator_values = [_value(rows, ext_axes, c) for c in self.generators]
+
+    @property
+    def circuit(self) -> Circuit:
+        """The circuit, which is only read."""
+        kept = self._circuit
+        return kept.circuit() if isinstance(kept, Snapshot) else kept
+
+    def keep(self, kept: Snapshot) -> None:
+        """Reads the circuit from `kept` from now on, so that later changes to it do not count."""
+        self._circuit = kept
+        self.rows.circuit = self.undone = None      # read by the constructor only
 
     def text(self, coefficients) -> str:
         """The Pauli product text of an output label, in the circuit's qudit indices."""
@@ -1384,6 +1396,7 @@ class OutputFidelity:
                  allow_independent_observables: bool = False):
         if not isinstance(circuit, Circuit):
             raise TypeError(f"compile_fidelity needs a Circuit, not {type(circuit).__name__}")
+        kept = Snapshot(circuit)
         qudits = _output_qudits(circuit, output, name)
         _check_outputs_unmeasured(circuit, qudits)
         m = _magic()
@@ -1431,6 +1444,8 @@ class OutputFidelity:
             self._correction_rows = self._num_fault_rows + np.arange(2 * n_o, dtype=np.int64).reshape(n_o, 2)
             self._order = np.arange(self.num_detectors + self.num_observables, dtype=np.int64)
         self._corrector = None
+        # The decisions and the law of the records read the circuit again, when they are first asked for.
+        out.keep(kept)
 
     @property
     def num_fault_rows(self) -> int:

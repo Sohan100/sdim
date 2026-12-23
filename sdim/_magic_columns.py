@@ -25,13 +25,15 @@ from typing import NamedTuple
 import numpy as np
 
 from .circuit import Circuit, _own_operations
-from .magic import MagicCircuitError, _analyze, _build_model
-
-__all__ = ["DemWarning"]
 
 
 class DemWarning(UserWarning):
     """A detector error model left something out. The message says what, and how to keep it."""
+
+
+from .magic import MagicCircuitError, _analyze, _build_model  # noqa: E402  (sdim.magic imports DemWarning)
+
+__all__ = ["DemWarning"]
 
 
 class Columns(NamedTuple):

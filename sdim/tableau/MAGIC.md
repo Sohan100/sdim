@@ -1775,6 +1775,7 @@ Building the operator model costs the sweep of `model`, one sweep over the rever
 | Section 20.4 at $q = 2$: the corrected readout measured on the statevector gives the exported phase $c_k$, with $r_L = 1$ and with $b'_g = 1$ | `test_optimal_phase_at_q2_is_the_measurement_of_the_corrected_observable` | 2 |
 | Section 20.6: the export of `"optimal"` against xtim's `XdemSampler.correction` per shot on three stored files, and the sign of $\iota$ on one qubit | `test_optimal_export_at_q2_is_xtims_on_its_files`, `test_the_phase_of_the_corrected_readout_on_one_qubit` with `tests/testdata/xtim/correction_export.json` | 2 |
 | Section 20.6: the zero decoder (with and without post-selection) and the genie under each rule against xtim's `XdemSampler`, within 5 standard errors, and the availability of `"r2b"` | `tests/test_magic_corrections_xtim.py` with `tests/testdata/xtim/corrections.json` | 2 |
+| The arrays applied to a state vector, with the fired faults as the hypothesis: the corrected state is the noiseless one, for "optimal", and for "r2b" as a Pauli at $t_c$ and as rotations undone at the end | `tests/test_magic_correction_states.py` | 2, 3, 5, 7 |
 
 ### 21. Line forms for decoders
 

@@ -170,6 +170,8 @@ class CorrectionArrays(NamedTuple):
         late_tau (tuple): "r2b", one row per shot: the late axes that the Pauli at t_c shifts, and the shifts.
         applied (np.ndarray): "r2b", bool[shots]: whether the Pauli is applied.
         c (np.ndarray): "r2b", int64[shots, num_observables]: the predicted observables.
+            An observable that the law leaves open has no prediction: `CliffordCorrection.lossy` says which, and
+            as in xtim there is no member for it here.
     """
 
     kind: str

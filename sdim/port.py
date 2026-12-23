@@ -430,7 +430,7 @@ class Segment(_Frozen):
         found = self._signs.get(key)
         if found is None:
             exprs = self._decided.expressions if self._decided is not None else []
-            found = self._signs[key] = SignRule(self._circuit, exprs, factors, self._model._axes)
+            found = self._signs[key] = SignRule(self._circuit.circuit(), exprs, factors, self._model._axes)
         return found
 
     @property
@@ -904,13 +904,19 @@ def compile_segment(source, consume: Consume, *, merge: bool = True) -> Segment:
     if not any(dataclasses.astuple(consume)):
         raise ValueError("Consume declares nothing: set at least one of detectors, observables, groups, model, "
                          "decisions, output")
+    from ._backend import shared_instruction_fields
+    with shared_instruction_fields():
+        return _compile_segment(source, consume, merge)
+
+
+def _compile_segment(source, consume: Consume, merge: bool) -> Segment:
     from .attempts import _model_of
     if not isinstance(source, Circuit):
         from .dem import DetectorErrorModel
         from .magic import _FaultTable
         if not isinstance(source, (DetectorErrorModel, _FaultTable)):
             raise TypeError(f"compile_segment takes a Circuit or an exact model, not {type(source).__name__}")
-    decided = output = None
+    decided = output = kept = None
     if consume.output and not isinstance(source, Circuit):
         raise TypeError(f"Consume(output=True) reads the OUTPUT_QUBITS register of a Circuit, not a {type(source).__name__}")
     if consume.decisions:
@@ -938,6 +944,8 @@ def compile_segment(source, consume: Consume, *, merge: bool = True) -> Segment:
     if consume.output:
         from ._magic_output import _check_outputs_unmeasured, _output_qudits
         from ._port_output import OutputTable
+        from .circuit_io import Snapshot
+        kept = Snapshot(source)                 # what `Result.signs` reads at the first read of a Pauli
         register = _output_qudits(source, None, None)
         _check_outputs_unmeasured(source, register)
         table = output = OutputTable(source, register, decided.expressions if decided is not None else [], mdl._axes)
@@ -946,4 +954,4 @@ def compile_segment(source, consume: Consume, *, merge: bool = True) -> Segment:
     walker = _walker(table, backend) if record else None
     rows = _row_arrays(table, backend, n_t) if record else None
     return Segment(consume, mdl, backend, walker, rows, n_det, n_obs, int(mdl.dimension), decided, output,
-                   source if consume.output else None)
+                   kept)

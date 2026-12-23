@@ -2169,12 +2169,15 @@ def _noise_columns(segments: list) -> list:
 
 def _noise_gate_count(circuit) -> int:
     """The number of N1 and N2 gates of a circuit."""
-    from ._backend import compile_operations, is_store
+    from ._backend import compile_operations, is_store, shared_fields
     operations = compile_operations(circuit)
     if is_store(operations):
         ends, gate_ids, _, _, _, _, _, _ = operations.block_arrays()
         counts = np.diff(ends, prepend=0)
         return int(counts[(gate_ids == 17) | (gate_ids == 18)].sum())
+    fields = shared_fields(operations)
+    if fields is not None:
+        return int(np.count_nonzero((fields[0] == 17) | (fields[0] == 18)))
     return sum(1 for instruction in operations if instruction.gate_id in (17, 18))
 
 

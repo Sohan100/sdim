@@ -45,6 +45,7 @@ from typing import NamedTuple
 import numpy as np
 
 from .circuit import Circuit, _own_operations
+from .circuit_io import Snapshot
 from .dem import _gc_paused
 from ._magic_decisions import _random_targets
 from .magic import (MagicCircuitError, _analyze, _build_model, _expand, _law_chain, _seen_rows, _target_name,
@@ -335,7 +336,6 @@ class _Group:
             frame = declarations[k].frame
             copy.add_gate("LOGICAL_OBSERVABLE", expr=f"rec[{n_rec + i}]" + (f" + {frame}" if frame else ""))
         self.members = members
-        self.circuit = copy
         an, faults = _analyze(copy, True, check=False, noise=True)
         self.analysis = an
         self.faults = faults
@@ -388,7 +388,7 @@ class ExpectationModel:
         self.paulis = [dc.pauli for dc in declarations]
         self.frames = [dc.frame for dc in declarations]
         self._decl = declarations
-        self._circuit = circuit
+        self._source = circuit
         # Greedy groups of pairwise commuting declarations.
         groups: list = []
         for k, dc in enumerate(declarations):
@@ -424,6 +424,11 @@ class ExpectationModel:
         else:
             self.num_detectors = self.num_observables = 0
         self.classes = [self._class(k) for k in range(len(declarations))]
+
+    @property
+    def _circuit(self) -> Circuit:
+        kept = self._source
+        return kept.circuit() if isinstance(kept, Snapshot) else kept
 
     @property
     def num_expectations(self) -> int:
@@ -660,4 +665,7 @@ def expectation_model(circuit: Circuit, expectations=None) -> ExpectationModel:
         raise TypeError(f"expectation_model takes an sdim Circuit, not {type(circuit).__name__}")
     with _gc_paused():
         plain, decl = _declarations(circuit, expectations)
-        return ExpectationModel(plain, decl)
+        kept = Snapshot(plain)
+        out = ExpectationModel(plain, decl)
+        out._source = kept                      # `to_dem` reads the circuit again
+        return out

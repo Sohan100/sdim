@@ -1001,6 +1001,10 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
   mod q. `MagicStatus.spaces()` gives the distinct coin spaces and the index of each shot's
   space, and `XdemLaw.dim` the dimension of a coin space. The keys of
   `CliffordCorrection.details` are as before.
+- Objects that read their circuit again after the compile read it as it was then. Before, an edit of the circuit
+  after the compile, by `add_gate`, on an instruction or in a params dict, could change what
+  `compile_partitioned_sampler`, `compile_fidelity` (with decisions), `RecordFidelity` and
+  `ExpectationModel.to_dem` returned later.
 - `sdim.port.Consume(output=True)` reads the `OUTPUT_QUBITS` register at every prime q. `Result.signs(paulis)`
   and `Result.group_signs(paulis)` say whether the output state of a shot is an eigenstate of a Pauli,
   given its faults and declared records, and with which exponent. `Result.group_prefix` is

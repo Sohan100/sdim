@@ -11,7 +11,8 @@ import copy
 import os
 import re
 import shlex
-from operator import attrgetter
+from itertools import chain
+from operator import attrgetter, is_
 
 
 # How write_circuit writes a gate parameter, and how read_circuit reads it back:
@@ -638,44 +639,145 @@ def _circuit_text(circuit: Circuit) -> str:
     return "".join(lines)
 
 
-_FIELDS = tuple(attrgetter(name) for name in ("gate_name", "qudit_index", "target_index"))
+_FIELDS = tuple(attrgetter(name) for name in ("gate_name", "name", "gate_id", "qudit_index", "target_index"))
 _PARAMS = attrgetter("params")
+_PLAIN_TYPES = frozenset((int, float, str, bool, type(None)))
+_DICT_TYPE = frozenset((dict,))
 
 
-def _snapshot(circuit: Circuit):
+def _own_value(value, made: dict):
     """
-    A function that returns `_circuit_text` of the circuit as it is now, also after later changes to the
-    circuit or its instructions. This call only copies, which takes a few percent of the time of the text.
+    A parameter value that later changes to `value` do not reach: a copy of each dict, list and array in it, at
+    any depth. `made` holds {id: (object, copy)}, so what several instructions share is copied once.
     """
-    head = Circuit(circuit.num_qudits, circuit.dimension, [], circuit.gate_data)
-    store = circuit.__dict__.get("operations")
-    if type(store) is _OperationStore:
-        with store.lock:
-            kept = store.prefix(store.count())
-        kept.params = [value.copy() if type(value) is dict else value for value in kept.params]
+    if type(value) in _PLAIN_TYPES:
+        return value
+    if type(value) is tuple:
+        items = [_own_value(item, made) for item in value]
+        return value if all(map(is_, items, value)) else tuple(items)
+    found = made.get(id(value))
+    if found is None:
+        if type(value) is dict:
+            if _PLAIN_TYPES.issuperset(map(type, value.values())):
+                own = value.copy()
+            else:
+                own = {key: _own_value(item, made) for key, item in value.items()}
+        elif type(value) is list:
+            own = [_own_value(item, made) for item in value]
+        else:
+            own = copy.deepcopy(value)
+        found = made[id(value)] = (value, own)
+    return found[1]
 
-        def text():
-            head.__dict__["operations"] = kept
-            return _circuit_text(head)
-        return text
-    operations = list(circuit.operations)
-    # Flat lists and one dict per instruction with parameters: a tuple per instruction would set off
-    # more passes of the garbage collector.
-    names, qudits, targets = (list(map(field, operations)) for field in _FIELDS)
-    params = list(map(_PARAMS, operations))
-    has_params = list(map(bool, params))
-    params = list(map(dict.copy, filter(None, params)))
 
-    def text():
-        values, made = iter(params), []
-        for op, name, qudit, target, some in zip(operations, names, qudits, targets, has_params):
+class Snapshot:
+    """
+    A circuit as it is when this is made, whatever happens later to the circuit, its instructions or their
+    parameters. For the objects that read their circuit again after the compile.
+
+    Making one only copies fields, a few percent of a compile. `circuit()` builds the circuit when it is first
+    asked for. `names` is the set of the gate table's names in it, or None where that takes a loop.
+    """
+    __slots__ = ("num_qudits", "dimension", "names", "_gate_data", "_parts", "_circuit")
+
+    def __init__(self, circuit: Circuit):
+        self.num_qudits, self.dimension, self._gate_data = circuit.num_qudits, circuit.dimension, circuit.gate_data
+        self._circuit = None
+        made: dict = {}
+        store = circuit.__dict__.get("operations")
+        if type(store) is _OperationStore:
+            with store.lock:
+                kept = store.prefix(store.count())
+            kept.params = [_own_value(value, made) for value in kept.params]
+            kept.heads = [(*head[:5], _own_value(head[5], made)) for head in kept.heads]
+            kept.odd = {row: (*block[:4], _own_value(block[4], made), *block[5:]) for row, block in kept.odd.items()}
+            self.names = {head[2] for head in kept.heads} | {block[7] for block in kept.odd.values()}
+            self._parts = kept
+            return
+        operations = circuit.operations
+        # The arrays are those that the compile passes read too (see shared_instruction_fields). The other
+        # fields are flat lists: a tuple per instruction would set off more passes of the garbage collector.
+        arrays = _backend.instruction_fields(operations)
+        operations = list(operations)
+        fields = [list(map(field, operations)) for field in (_FIELDS if arrays is None else _FIELDS[:1])]
+        ids = None if arrays is None else arrays[0]
+        if ids is not None and ids.size and ids.min() >= 0 and ids.max() < 4096:
+            self.names = {self._gate_data.get_gate_name(g) for g in np.flatnonzero(np.bincount(ids)).tolist()}
+        else:
+            self.names = None
+        params = list(map(_PARAMS, operations))
+        # A dict that is empty now has no copy, and is read as empty.
+        held = list(filter(None, params))
+        self._parts = operations, fields, arrays, params, held, self._own_params(held)
+
+    @staticmethod
+    def _own_params(held: list):
+        """What `held`, the params that are not empty, hold now: sdim._native's flat list, or {id: copy}."""
+        native = _backend._native()
+        if native is not None:
+            listed = native.store_frame_params(held, len(held))
+            if listed is not None:
+                return listed
+        made: dict = {}
+        if not _DICT_TYPE.issuperset(map(type, held)):
+            return {id(value): _own_value(value, made) for value in held}
+        with _gc_paused():
+            copies = dict(zip(map(id, held), map(dict.copy, held)))
+            inner = [value for value in chain.from_iterable(map(dict.values, copies.values()))
+                     if type(value) not in _PLAIN_TYPES]
+            if not inner:
+                return copies
+            if (_DICT_TYPE.issuperset(map(type, inner))
+                    and _PLAIN_TYPES.issuperset(map(type, chain.from_iterable(map(dict.values, inner))))):
+                made = dict(zip(map(id, inner), zip(inner, map(dict.copy, inner))))
+            else:
+                for value in inner:
+                    _own_value(value, made)
+        return copies, made
+
+    def circuit(self) -> Circuit:
+        """The circuit, the same object every time. Callers only read it."""
+        if self._circuit is None:
+            made = Circuit(self.num_qudits, self.dimension, [], self._gate_data)
+            parts = self._parts
+            if type(parts) is _OperationStore:
+                made.__dict__["operations"] = parts
+            else:
+                made.operations = self._instructions(*parts)
+            self._circuit, self._parts = made, None
+        return self._circuit
+
+    @staticmethod
+    def _instructions(operations, fields, arrays, params, held, copies) -> list:
+        if type(copies) is list:
+            from .program import _listed_params
+            copies = dict(zip(map(id, held), _listed_params(copies)))
+        elif type(copies) is tuple:
+            copies, inner = copies
+            for values in copies.values():
+                for key, value in values.items():
+                    if type(value) not in _PLAIN_TYPES:
+                        values[key] = _own_value(value, inner)
+        if arrays is not None:
+            gid, qudit, target, no_qudit, no_target = (array.tolist() for array in arrays)
+            names = {g: operations[0].gate_data.get_gate_name(g) for g in set(gid)}
+            fields = [*fields, [names[g] for g in gid], gid,
+                      [None if none else v for v, none in zip(qudit, no_qudit)],
+                      [None if none else v for v, none in zip(target, no_target)]]
+        made = []
+        for op, values, gate_name, name, gate_id, a, b in zip(operations, params, *fields):
             op = copy.copy(op)
-            op.gate_name, op.qudit_index, op.target_index = name, qudit, target
-            op.params = next(values) if some else None
+            op.gate_name, op.name, op.gate_id, op.qudit_index, op.target_index = gate_name, name, gate_id, a, b
+            op.params = copies[id(values)] if id(values) in copies else {} if type(values) is dict else values
             made.append(op)
-        head.operations = made
-        return _circuit_text(head)
-    return text
+        return made
+
+    def __getstate__(self):
+        return self.num_qudits, self.dimension, self.names, self.circuit()
+
+    def __setstate__(self, state):
+        self.num_qudits, self.dimension, self.names, self._circuit = state
+        self._gate_data, self._parts = self._circuit.gate_data, None
 
 
 def write_circuit(circuit: Circuit, output_file: str = "random_circuit.chp", comment: str = "", directory: str = None):
