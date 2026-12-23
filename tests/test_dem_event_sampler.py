@@ -3,6 +3,7 @@
 import contextlib
 import gc
 import os
+import random
 import subprocess
 import sys
 import threading
@@ -436,3 +437,90 @@ def test_a_program_whose_model_the_events_refuse_keeps_the_default_walk(monkeypa
     monkeypatch.setattr(dem_module, "_EVENT_STREAM", False)
     np.random.seed(4)
     _equal(got, Program(_circuit(3)).sample_detectors(600, method="dem"))
+
+
+@pytest.mark.parametrize("q", [2, 3, 65537])
+def test_threads_share_rows_that_own_their_arrays(q, tmp_path):
+    # Calls of a few shots read the arrays while the first call of many shots makes the count tables. Every round has new
+    # rows, whose tables are not made yet.
+    if _backend._native() is None:
+        pytest.skip("rows of the extension")
+    listed = DetectorErrorModel(q, 59, 1, [ErrorMechanism(0.02, [{i % 60: 1 + i % (q - 1)}]) for i in range(4000)])
+    path = tmp_path / "model.dem"
+    listed.write_to_file(path)
+    dem = DetectorErrorModel.read_from_file(path)
+    assert type(dem.__dict__["mechanisms"]) is ModelStore
+    dtype = np.uint8 if q < 256 else np.uint32
+    end = 4 * 1024
+    want = EventStream(dem, 9).rows(end)
+    key = _backend._native().seed_stream_key(9)
+    for round_ in range(12):
+        rows = native_rows(dem, *key, DEM_STREAM)[3]
+        gc.collect()
+        start, wrong = threading.Barrier(4), []
+
+        def work(number, rows=rows, start=start, wrong=wrong, round_=round_):
+            rng = random.Random(100 * round_ + number)
+            start.wait()
+            for _ in range(30):
+                n = rng.choice((1, 2, 7, 32, 33, 1024, 2000))
+                first = rng.randrange(end - n)
+                det, obs = np.empty((n, 59), dtype), np.empty((n, 1), dtype)
+                rows.sample(first, 0, n, det, obs, 59, 1, False, 0, _backend.native_isa())
+                if not np.array_equal(np.hstack((det, obs)), want[first:first + n]):
+                    wrong.append((first, n))
+
+        threads = [threading.Thread(target=work, args=(number,)) for number in range(4)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        assert not wrong
+
+
+def _read(tmp_path, dem):
+    """The same model from a file, which holds arrays where the extension reads it."""
+    path = tmp_path / "model.dem"
+    dem.write_to_file(path)
+    return DetectorErrorModel.read_from_file(path)
+
+
+@pytest.mark.parametrize("q", [2, 3, 65537])
+@pytest.mark.parametrize("mechanisms", ["none", "empty", "one without effect", "some probability 0"])
+def test_models_with_little_or_nothing_to_draw(tmp_path, q, mechanisms):
+    some = [ErrorMechanism(0.25, [{0: 1, 2: q - 1}])]
+    listed = DetectorErrorModel(q, 3, 1, {
+        "none": [], "empty": [ErrorMechanism(0.3, [{}]), ErrorMechanism(0.2, [{}, {}])],
+        "one without effect": [ErrorMechanism(0.3, [{}])] + some, "some probability 0": [ErrorMechanism(0.0, [{1: 1}])] + some,
+    }[mechanisms])
+    dem = _read(tmp_path, listed)
+    for shots in (1, 40, 2100):
+        want = _expected(listed, 5, shots)
+        _equal(dem.compile_sampler(5).sample(shots), want)
+        _equal(dem.sample(shots, 5), want)
+    assert want[0].any() == (mechanisms not in ("none", "empty"))
+
+
+def test_a_store_that_the_native_call_gives_up_on(monkeypatch):
+    # The call can stop after it has filled a part of its arrays. The rows then come from the plan in Python.
+    dem = DetectorErrorModel.from_circuit(_circuit(3))
+    want = _expected(dem, 5, 2100)
+    asked = []
+    monkeypatch.setattr("sdim._dem_event_sampler.native_rows", lambda *args: asked.append(args))
+    _equal(dem.compile_sampler(5).sample(2100), want)
+    assert len(asked) == (_backend._native() is not None)
+
+
+def test_the_native_call_refuses_a_target_after_many_good_ones():
+    if _backend._native() is None:
+        pytest.skip("a call of the extension")
+    n = 3000
+    targets = np.arange(n) % 60
+    columns = [np.full(n, 0.01), np.arange(n + 1), np.arange(n + 1), targets, np.ones(n, dtype=np.int64)]
+    call = _backend._native().event_rows_of_model
+    rest = [1024, 1024, 16, 32, build._rate_words, build._slow_counts, 8, 1, 3, 0, 0]
+    assert call(tuple(columns), 2, 60, *rest) is not None
+    for column, value in ((3, 60), (3, -1), (0, 1.5), (0, float("nan"))):
+        bad = [c.copy() for c in columns]
+        bad[column][-1] = value
+        assert call(tuple(bad), 2, 60, *rest) is None
