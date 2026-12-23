@@ -56,7 +56,8 @@ basis, so an observable is random without noise and `sdim.magic` refuses it.
   no new qudit.
 - `ex422_obs` is a loss. "Exact" is 2 for rotations by any angles. Clifft also needs 2 when every T gate gets an angle
   of its own, and it needs 1 when the angles are equal. So it uses the equal angles, and it keeps all five outputs.
-- A lower width is worth something only for circuits that `sdim.magic` refuses, and sdim has no engine for them.
+- A lower width is worth something only for circuits that `sdim.magic` refuses. For those `sdim/_magic_state.py` has a
+  slow reference version of an engine that keeps the state, and nothing calls it yet.
 
 ## Times on the circuits that `sdim.magic` accepts
 
