@@ -19,6 +19,7 @@ from sdim._determined import count_determined_measurements
 from sdim._diagrams import circuit_svg, circuit_text
 from sdim._explain import explain_errors
 from sdim._flip_simulator import FlipSimulator
+from sdim._sat import shortest_error_sat_problem
 from sdim._flows import flow_generators, has_all_flows, has_flow
 from sdim._regions import detecting_regions
 from sdim.dem import DetectorErrorModel
@@ -74,6 +75,7 @@ def cases():
                     FlipSimulator(batch_size=shots, num_qubits=c.num_qudits, seed=1).do(c)
 
                 yield f"flip_simulator_{shots}", where, flip_stim, flip_sdim
+            yield "shortest_sat", where, theirs.shortest_error_sat_problem, lambda c=ours: shortest_error_sat_problem(c)
             yield "explain_one_error", where, _explain_stim(theirs), _explain_sdim(ours)
             yield "diagram_text", where, lambda s=theirs: str(s.diagram("timeline-text")), \
                 lambda c=ours: circuit_text(c)
