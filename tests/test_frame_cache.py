@@ -19,6 +19,7 @@ import time
 import numpy as np
 import pytest
 
+from sdim._lazy_jit import jit_enabled
 from sdim import Circuit, Program
 from sdim import program as sdim_program
 from sdim._backend import _native
@@ -40,6 +41,10 @@ _MODEL_TESTS = {"test_new_random_states_use_the_affine_reference",
                 "test_model_that_mispredicts_falls_back_to_the_reference_shot",
                 "test_first_call_cache_leaves_the_random_checks_to_its_uses",
                 "test_shared_cache_makes_the_model_from_the_cached_shot"}
+
+
+# With NUMBA_DISABLE_JIT there is no model of the reference shot (see sdim._reference_affine.build).
+_needs_the_model = pytest.mark.skipif(not jit_enabled(), reason="there is no model without the JIT")
 
 
 def pytest_generate_tests(metafunc):
@@ -219,6 +224,7 @@ def _surface_memory(d, distance):
 
 
 @pytest.mark.parametrize("d", (3, 5, 7, 2147483629))
+@_needs_the_model
 def test_a_large_code_keeps_the_affine_reference(d, monkeypatch):
     """At q > 2 the work follows the records that differ, so a stabilizer measured in every round counts once."""
     monkeypatch.setattr(sdim_program, "_model_is_due", lambda cache: True)
@@ -244,6 +250,7 @@ def _calls_like_fresh(program, c, calls):
 
 
 @pytest.mark.parametrize("d", (3, 2147483629))
+@_needs_the_model
 def test_the_affine_model_is_made_once_the_shots_are_worth_it(d, monkeypatch):
     """The model comes in the first call where the rule says so, and the rows are the same before and after."""
     monkeypatch.setattr(sdim_program, "_model_is_due", lambda cache: cache.replays >= 2)
@@ -257,6 +264,7 @@ def test_the_affine_model_is_made_once_the_shots_are_worth_it(d, monkeypatch):
     assert program._frame_cache.replays == 2
 
 
+@_needs_the_model
 def test_when_the_model_is_due_at_odd_q():
     """The rule reads counts only. The numbers are those of surface codes of distance 11, 31 and 51."""
     class Counts:
@@ -280,6 +288,7 @@ def test_when_the_model_is_due_at_odd_q():
 
 
 @pytest.mark.parametrize("d", (3, 2147483629))
+@_needs_the_model
 def test_a_model_that_costs_many_shots_waits(d):
     """100 qudits measured at random five times: the model costs more than 100 reference shots."""
     c = Circuit(100, d)
@@ -293,6 +302,7 @@ def test_a_model_that_costs_many_shots_waits(d):
 
 
 @pytest.mark.parametrize("d", (3, 2147483629))
+@_needs_the_model
 def test_the_model_does_not_depend_on_the_parts_of_its_shots(d, monkeypatch):
     from sdim import _reference_affine
     c = _surface_memory(d, 7)
@@ -323,6 +333,7 @@ def test_no_model_above_the_memory_limit(d, monkeypatch):
 
 
 @pytest.mark.parametrize("d", (2, 3))
+@_needs_the_model
 def test_threads_that_need_the_model_together_make_it_once(d, monkeypatch):
     """Calls on one circuit take turns, so four threads that all want the model cause one build. Two of them call
     the program that has the cache, and two call new ones, which share it where the circuit is held as a store."""
