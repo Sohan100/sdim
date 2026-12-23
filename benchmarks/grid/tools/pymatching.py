@@ -13,7 +13,8 @@ def versions(args) -> dict:
     import numpy
     import pymatching
     import stim
-    return {"pymatching": pymatching.__version__, "stim": stim.__version__, "numpy": numpy.__version__}
+    return {"pymatching": pymatching.__version__, "stim": stim.__version__,
+            "isa": "not reported by the package", "numpy": numpy.__version__}
 
 
 class Runner:
@@ -46,4 +47,6 @@ class Runner:
         matching = pymatching.Matching.from_detector_error_model(self._dem())
         sampler = self._circuit().detector_error_model().compile_sampler(seed=self.args.seed + 1)
         detectors = sampler.sample(batch, bit_packed=True)[0]
-        return Case(lambda: matching.decode_batch(detectors, bit_packed_shots=True, bit_packed_predictions=True))
+        import numpy as np
+        return Case(lambda: matching.decode_batch(detectors, bit_packed_shots=True, bit_packed_predictions=True),
+                    info={"fired_per_shot": float(np.unpackbits(detectors, axis=1).sum()) / batch})

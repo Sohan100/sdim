@@ -12,7 +12,8 @@ REFERENCE = False
 def versions(args) -> dict:
     import numpy
     import xtim
-    return {"xtim": xtim.__version__, "engine": xtim.ENGINE_VERSION, "numpy": numpy.__version__}
+    return {"xtim": xtim.__version__, "engine": xtim.ENGINE_VERSION,
+            "isa": "not reported by the package", "numpy": numpy.__version__}
 
 
 def _packed_only(output):

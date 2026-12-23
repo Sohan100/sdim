@@ -90,6 +90,16 @@ def _added(orders: dict) -> list:
     return out
 
 
+# Decoding cells draw their own detectors. Rows whose two sides saw this much apart are marked.
+FIRED_APART = 0.02
+
+
+def _fired(orders: dict) -> float | None:
+    """The mean number of fired detectors per shot a decode cell was handed, None where unknown."""
+    seen = [c["fired_per_shot"] for c in orders.values() if c.get("status") == "ok" and "fired_per_shot" in c]
+    return statistics.mean(seen) if seen else None
+
+
 def _best(forms: list) -> list:
     """For each order the smallest time of several output forms."""
     return [min((t for t in times if t is not None), default=None) for times in zip(*forms)]
@@ -136,6 +146,9 @@ def table(data, reference: str = REFERENCE) -> list[dict]:
             if result == "failed":
                 reason = next((f"{c['status']}: {c.get('reason', '')}" for c in tools[reference].values()
                                if c.get("status") != "ok"), "")
+            fired = (_fired(tools[reference]), _fired(rows.get(key, {}).get(tool, {})))
+            if None not in fired and abs(fired[0] - fired[1]) > FIRED_APART * max(fired):
+                reason = f"fired detectors per shot differ: {fired[0]:.3g} and {fired[1]:.3g}"
             out.append({"circuit": circuit, "step": step, "batch": batch, "output": output, "mode": mode,
                         "threads": threads, "tool": tool, "verdict": result, "ours": ours, "theirs": theirs,
                         "reason": reason, "ours_median": middle, "theirs_median": other_middle,
@@ -252,7 +265,8 @@ def report(data, *, every_row: bool = False, reference: str = REFERENCE) -> str:
         lines.append(f"- {tool}: " + ", ".join(f"{k} {v}" for k, v in version.items() if k != "file"))
     for header in data["header"]:
         m = header["machine"]
-        lines.append(f"- run of {header['time']} on {m['cpu']}, {m['cores']} cores")
+        lines.append(f"- run of {header['time']} on {m['cpu']}, {m['cores']} cores"
+                     + (f", with {m['simd']}" if m.get("simd") else ""))
     lines += ["", "## Counts", "", "| against | step | mode | " + " | ".join(VERDICTS) + " |",
               "|---|---|---|" + "---:|" * len(VERDICTS)]
     counts: dict = {}

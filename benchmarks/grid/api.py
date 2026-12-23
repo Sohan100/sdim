@@ -32,9 +32,11 @@ class Case:
     """
     One timed call. `run` is timed. When `prepare` is given it builds `run`'s one argument
     outside the timer, afresh for every call, so that nothing a tool keeps on an object is reused.
+    `info` is written into the cell's result, such as what the call is handed.
     """
     run: Callable
     prepare: Callable | None = None
+    info: dict | None = None
 
 
 @dataclass

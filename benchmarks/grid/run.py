@@ -57,6 +57,17 @@ def run_order(names, order: int) -> list:
     return list(names) if order % 2 == 0 else list(names)[::-1]
 
 
+def _simd() -> str:
+    """The vector instruction sets of this CPU that a tool might use, "" where unknown."""
+    wanted = ("sse2", "sse4_2", "avx", "avx2", "bmi2", "avx512f", "avx512bw", "avx512vl", "neon", "asimd")
+    try:
+        with open("/proc/cpuinfo") as f:
+            flags = next(line for line in f if line.startswith(("flags", "Features"))).split()
+    except (OSError, StopIteration):
+        return ""
+    return " ".join(name for name in wanted if name in flags)
+
+
 def machine() -> dict:
     cpu = platform.processor()
     try:
@@ -65,7 +76,7 @@ def machine() -> dict:
     except (OSError, StopIteration):
         pass
     load = os.getloadavg() if hasattr(os, "getloadavg") else None
-    return {"cpu": cpu, "cores": os.cpu_count(), "platform": platform.platform(), "load": load}
+    return {"simd": _simd(), "cpu": cpu, "cores": os.cpu_count(), "platform": platform.platform(), "load": load}
 
 
 def run_worker(python: str, tool_path: Path, job: dict, timeout: float):

@@ -37,7 +37,8 @@ def versions(args) -> dict:
     dirty = subprocess.run(git + ["status", "--porcelain", "--", "sdim", "native", "shepherd/src"],
                            capture_output=True, text=True).stdout.strip()
     return {"sdim": getattr(sdim, "__version__", None), "commit": commit, "dirty": bool(dirty),
-            "backend": backend.report(), "file": sdim.__file__, "numpy": numpy.__version__}
+            "backend": backend.report(), "isa": backend.native_isa() or "numba",
+            "file": sdim.__file__, "numpy": numpy.__version__}
 
 
 class Runner:
@@ -137,7 +138,9 @@ class Runner:
     def decode(self, batch, output):
         decoder = self._get("decoder", lambda: self._make_decoder(self._dem()))
         detectors, _ = self._dem().compile_sampler(self.args.seed + 1, dtype="auto").sample(batch)
-        return Case(lambda: decoder.decode_shots(detectors))
+        import numpy as np
+        return Case(lambda: decoder.decode_shots(detectors),
+                    info={"fired_per_shot": float(np.count_nonzero(detectors)) / batch})
 
     def _noiseless(self):
         """The circuit without noise and without the resets that act on |0>, which Stim also gets."""

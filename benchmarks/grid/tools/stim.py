@@ -17,7 +17,8 @@ REFERENCE = False
 def versions(args) -> dict:
     import numpy
     import stim
-    return {"stim": stim.__version__, "module": stim.Circuit.__module__, "numpy": numpy.__version__}
+    return {"stim": stim.__version__, "module": stim.Circuit.__module__,
+            "isa": stim.Circuit.__module__.rsplit("_", 1)[-1], "numpy": numpy.__version__}
 
 
 class Runner:

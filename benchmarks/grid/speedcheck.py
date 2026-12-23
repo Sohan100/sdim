@@ -119,6 +119,11 @@ def main(argv=None) -> int:
         print(f"wrote {args.baseline}")
         return 0
 
+    machine = data["header"][-1]["machine"]
+    print(f"CPU: {machine['cpu']}\nInstruction sets it has: {machine['simd'] or 'not known'}")
+    for tool, version in sorted(data["versions"].items()):
+        print(f"{tool} ran with: {version.get('isa', 'not known')}")
+    print()
     print("| cell | against | baseline | now, both orders | verdict |\n|---|---|---:|---:|---|")
     bad = 0
     for cell in CELLS:

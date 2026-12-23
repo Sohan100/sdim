@@ -370,3 +370,17 @@ def test_a_cell_is_slower_only_if_both_halves_of_the_turns_say_so():
     judged = slower.repeat([(2.0, key, "time")], {"A": ("base", "py"), "B": ("new", "py")}, run=run)
     text = slower.report([], 4, judged)
     assert "(1 of 4; 1 timed again in turns)" in text and "| 1 ms | 2 ms | 1 ms | 2.000 |" in text
+
+
+def test_decode_rows_with_different_detectors_are_marked(tmp_path):
+    import results
+    import wins
+    path = _results(tmp_path / "r.jsonl", _both("sdim", "decode", [1.0], batch=64)
+                    + _both("pymatching", "decode", [2.0], batch=64))
+    lines = [json.loads(x) for x in Path(path).read_text().splitlines()]
+    for row in lines:
+        if row["event"] == "cell":
+            row["fired_per_shot"] = 10.0 if row["tool"] == "sdim" else 10.5
+    Path(path).write_text("".join(json.dumps(x) + "\n" for x in lines))
+    row, = wins.table(results.load(str(path)))
+    assert row["verdict"] == "win" and "differ: 10 and 10.5" in row["reason"]

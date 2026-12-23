@@ -204,6 +204,7 @@ def main() -> None:
                 record["call_median"] = middle
             else:
                 values, calls = measure(case, job["repeats"], job["mode"] == "first")
+            record.update(case.info or {})
             del case
             if held is not None:
                 peak = _status_mb("VmHWM")
