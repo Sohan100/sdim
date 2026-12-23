@@ -76,6 +76,20 @@ when it is called MR. A lookback past the first record is a ValueError.
 
 The Stim reader makes a loop for each `REPEAT` block.
 
+Four readers in C++ take the rows with their loops:
+
+- `store_length` counts the operations as they would be written out. `len()` of a store uses it.
+- `store_sums_in_range` checks the records of the detectors. It reads each row once, since a later round has
+  at least the records of the first one before it.
+- `store_sums` (without loops) and `loop_reference_prep` give the detectors as offsets, records and
+  coefficients. No text is made of a row that holds its terms as numbers. A text that was given is
+  parsed once per row.
+- `loop_reference_prep` also makes the frame plan and the noise rows of the first sampling call. It runs the
+  passes of `frame_reference_prep` on the rows, each once, and copies the result out per round.
+
+`block_arrays(False)` gives the arrays with None for the params of the detectors held as numbers. A pass that
+reads the params of the other rows alone asks for it.
+
 ## Circuits that share their instructions
 
 `c * n`, `a + b`, `a += b`, `c *= n` and `c.copy()` hold the instruction objects of the circuits they are
