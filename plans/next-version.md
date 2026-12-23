@@ -228,12 +228,12 @@ The lost cells of the first grid run, by cause, are in `plans/status/losses-firs
 
 ## 4. The checklist
 
-State on 2026-12-23 at 01:45 UTC, 100 tasks.
+State on 2026-12-23 at 02:30 UTC, 100 tasks.
 
-- 25 finished, ticked below. 19 are in `upgrades-2.1`, B1, B3, B4, G2, G6 and G7 wait on pushed branches.
-- 14 pushed with a check or a gate open. B2, B5, B8, B12, D1, D2, D3, G1, G4, H1, H2, H6, I3, J5.
-- 14 under way and not pushed. A7, E2, F1, F2, F3, G8, H3, H5, H7, H8, H10, J3, K1, M1.
-- 45 not started, D4 and D5 dropped.
+- 25 finished, ticked below. 19 are in `upgrades-2.1`, B1, B3, B4, G2, G6 and G7 wait on pushed branches. G7 goes in only together with G8.
+- 17 pushed with a check or a gate open. B2, B5, B8, B12, D1, D2, D3, G1, G4, H1, H2, H5, H6, H7, H8, I3, J5.
+- 12 under way and not pushed. A7, E2, E3, F1, F2, F3, G8, H3, H10, J3, K1, M1.
+- 44 not started, D4 and D5 dropped.
 
 Every task has an id, a model, what it delivers, and the gate that closes it. "Law" as a gate means the
 exact tests of section 7.
