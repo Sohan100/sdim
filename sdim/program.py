@@ -4177,10 +4177,8 @@ _NATIVE_FUSED_PREP = True
 # Whether _fused_reference runs the reference shot of a pending default tableau at q = 2 on a
 # LazyTableau (False: on the int64 arrays of a fresh default tableau, the same results and tableau).
 _LAZY_REFERENCE = True
-# The calls at q = 2 that run a cached reference shot again before they make the model of its outcomes
-# (see Program._replayed_reference). The model costs as much as 7 to 15 shots, or a compile of its kernels.
-_REFERENCE_REPLAYS = 16
-# Whether they do; False makes the model at once, at every q, with the same outcomes.
+# Whether calls run a cached reference shot again before they make the model of its outcomes (see
+# _model_is_due). False makes the model at once, at every q, with the same outcomes.
 _REPLAY_REFERENCE = True
 # Whether _fused_reference has sdim._native build the detectors and their linear rows (see _store_detectors).
 _NATIVE_FRAME_DETECTORS = True
@@ -4566,6 +4564,29 @@ class _FrameCache:
             frozen.operations = operations
             circuits.append(frozen)
         return circuits
+
+
+def _model_is_due(cache: _FrameCache) -> bool:
+    """
+    Whether the runs of the cached reference shot so far cost about as much as the model of its outcomes
+    (sdim._reference_affine), so that a Program pays a few times the cheaper of the two at most, however
+    often it is called. Always False at odd q, where the shot costs about as much as the model's product.
+
+    Both costs are estimates in nanoseconds from the circuit's G operations, n qudits, R records and k random
+    ones: the model runs m = k + 64 noiseless frame shots, O(G m / 64), and eliminates them,
+    O(k m (k + m) / 64) word operations, the shot takes O(G + n k). No clock is read, so the same calls take
+    the same way on every machine. The factors were fitted on circuits of 20 to 2,000 qubits. They leave out
+    that the first model of a process loads its compiled kernels, about 0.2 s.
+    """
+    n, d = cache.size
+    if d != 2:
+        return False
+    operations, records, k = cache.plan.op.shape[0], cache.plan.num_records, cache.draws
+    m = k + 64
+    words = (m + 63) >> 6
+    model = 150_000 + 26 * operations * words + k * m * (words + ((k + 63) >> 6)) // 2 + 4 * records * words * words
+    shot = 5_700 + 29 * operations + 6 * n * k // 5
+    return cache.replays * shot >= model
 
 
 def _affine_reference(cache: _FrameCache, state, reference: np.ndarray):
@@ -6512,9 +6533,15 @@ class Program:
             state = cache.state_before
         else:
             state = random.getstate()
-        replayed = None if detectors or same or cache.affine else self._replayed_reference(cache)
-        if not (detectors or same) and replayed is None and cache.affine is None:
-            cache.affine = _affine_reference(cache, cache.state_before, cache.reference)
+        replayed = None
+        if not (detectors or same or cache.affine):
+            # A model that could not be made is False: such a cache runs the shot again at every call.
+            if cache.affine is not None or not _model_is_due(cache):
+                replayed = self._replayed_reference(cache)
+            if replayed is None and cache.affine is None:
+                cache.affine = _affine_reference(cache, cache.state_before, cache.reference)
+                if not cache.affine:
+                    replayed = self._replayed_reference(cache)
         if detectors or same:
             _choice_draws(random, int(cache.size[1]), cache.draws)
             self._pending_reference = _PendingReference(cache, state, True, True)
@@ -6560,13 +6587,9 @@ class Program:
         """
         The outcomes mod q of the cached reference shot for the draws that `random` makes next, by
         plan record, from a noiseless shot that keeps no tableau (tableau_runner.flat_reference).
-        None, with nothing drawn, where that shot does not run, and at q = 2 after _REFERENCE_REPLAYS
-        calls: from then on the model of sdim._reference_affine costs less. At odd q the shot costs
-        about as much as the model's matrix product, and the model is never made.
+        None, with nothing drawn, where that shot does not run.
         """
-        d = cache.size[1]
-        if (not _REPLAY_REFERENCE or cache.pending_size is None or len(self.circuits) != 1
-                or d == 2 and cache.replays >= _REFERENCE_REPLAYS):
+        if not _REPLAY_REFERENCE or cache.pending_size is None or len(self.circuits) != 1:
             return None
         store = _open_store(self.circuits[0])
         if store is None:

@@ -1017,28 +1017,31 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
   the sign of each qudit operator and applies up to 64 random measurements in one pass over the state,
   two ideas of Nasrallah and Kholodov (arXiv 2612.28715). The state is never transposed. It holds for
   `Program.sample_measurements(1, method="tableau")` and `Program.simulate(shots=1)`. A shot of 20
-  random layers and a measurement of every qubit takes 4 ms at 1,000 qubits instead of 112 ms. The
+  random layers and a measurement of every qubit takes 2.3 ms at 1,000 qubits instead of 111 ms. The
   records and flags for a seed are unchanged. `stabilizer_tableau` is the same too, and is now made by
   a second run with the recorded outcomes when it is first read, so that read costs one shot of the
   old kind. `benchmarks/bench_tableau_large.py` compares the shot with Stim.
   From 4,096 qubits on, a pass of collapses finds the operators it changes from a list per qubit, so shallow
   circuits don't look at the others.
 - The same shots on three or more qudits of an odd prime dimension keep only the X exponents of each
-  qudit operator and its phase, with 2 bits per entry at q = 3, 2 bytes below 2^15 and 4 above. The
-  kernel is 2 to 180 times faster than before from 5 to 300 qudits at q = 3, 7, 65537 and 2147483629.
+  qudit operator and its phase, with 2 bits per entry at q = 3, 2 bytes below 2^15 and 4 above. One
+  shot of a surface-code circuit at q = 3 is 10 to 18 times faster than before at d = 11 and 50 to 95 times
+  at d = 21.
   Records, flags and `stabilizer_tableau` for a seed are unchanged.
 - The frame samplers run their noiseless reference shot the same way. At q = 3 the first
-  `sample_measurements(1)` of a new d = 21 surface-code circuit takes 20 ms instead of 260 ms. Later
+  `sample_measurements(1)` of a new d = 21 surface-code circuit takes 13 ms instead of 208 ms. Later
   calls that need other reference outcomes run that shot again instead of building a linear model of it
-  first, at q = 2 for the first 16 calls and at odd q always. The second such call takes 7 ms instead of
-  300 ms there, and at q = 2 it no longer waits for a numba compile. Samples, records and tableaus for a
+  first, at odd q always, and at q = 2 until those runs have cost about as much as the model, or always
+  where the circuit is too large for one. The second such call takes 4.6 ms instead of 220 ms at q = 3, and
+  at q = 2 it no longer waits for a numba compile. There a Program called some dozens of times can take
+  about a fifth longer in all than with the model from the second call on. Samples, records and tableaus for a
   seed are unchanged.
 - The first tableau shot of a circuit no longer makes an array row or a list entry per operation.
   `Program.sample_measurements(1, method="tableau")` and `Program.simulate(shots=1)` check the
   circuit's own arrays once and run on them in place, and `measurement_results` and
   `stabilizer_tableau` are made when they are read. A new noiseless d = 21 surface-code circuit at
-  q = 2 takes 2.8 ms instead of 8.8 ms, and a d = 5 circuit with 1,000 rounds 3.7 ms instead of
-  20.5 ms. Outcomes, `deterministic` flags, tableaus and the state of `random` for a seed are those of
+  q = 2 takes 3 ms instead of 10 ms, and a d = 5 circuit with 1,000 rounds 2.9 ms instead of
+  18 ms. Outcomes, `deterministic` flags, tableaus and the state of `random` for a seed are those of
   2.0.0. Circuits with noise that is on, MUL or feedback gates, and circuits whose `operations`
   were read, run as before.
 - `sdim.magic.MagicSampler.sample` is faster at q = 2 with the C++ extension on a CPU with AVX-512 or AVX2. With AVX-512 the memory, magic state and cultivation circuits of `benchmarks/xtim_compare.py` take 0.4 to 0.9 times as long, once the sampler has drawn 100 shots per mechanism. The rows of a seed do not change

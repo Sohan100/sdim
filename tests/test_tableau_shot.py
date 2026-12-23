@@ -182,7 +182,7 @@ def test_a_bad_detector_raises_what_it_did_and_draws_nothing(expr):
 
 
 def test_texts_of_every_spelling_need_the_records_they_did():
-    pieces = ["rec[-1]", "rec[ -2 ]", "rec[0]", "2*rec[-3]", "rec[-03]", "rec[+1]", "12", "-", "+", "(rec[-2])", "3 * rec[-1]"]
+    pieces = ["rec[-1]", "rec[ -2 ]", "rec[0]", "rec[2]", "rec[02]", "rec[-0]", "2*rec[-3]", "rec[-03]", "rec[+1]", "12", "-", "+", "(rec[-2])", "3 * rec[-1]"]
     for size, text in ((k, " + ".join(t)) for k in (1, 2, 3) for t in itertools.product(pieces, repeat=k)):
         needed = program._records_needed(text)
         for records in range(4):
@@ -431,17 +431,38 @@ def test_the_frame_samplers_reference_shot_is_the_same_on_every_path(q, monkeypa
     assert any(r is not None for r in fused) and any(r is not None for r in replays)
 
 
-def test_the_model_of_the_reference_shot_takes_over_at_two(monkeypatch):
-    models = []
-    kept = program._affine_reference
-    monkeypatch.setattr(program, "_affine_reference", lambda *a: models.append(kept(*a)) or models[-1])
-    monkeypatch.setattr(program, "_REFERENCE_REPLAYS", 3)
-    new = sampled(noisy_circuit(2, 1, 20, 300), 1, 9, False)
-    assert len(models) == 1 and models[0]
+@pytest.mark.parametrize("fits", [True, False])
+def test_the_model_of_the_reference_shot_takes_over_at_two(fits, monkeypatch):
+    """Replays until they cost about a model, then the model, or replays for good where none can be made."""
+    models, replays = [], []
+    kept, shot = program._affine_reference, tableau_runner.flat_reference
+    monkeypatch.setattr(program, "_affine_reference", lambda *a: models.append(kept(*a) if fits else False) or models[-1])
+    monkeypatch.setattr(tableau_runner, "flat_reference", lambda *a: replays.append(shot(*a)) or replays[-1])
+    calls = 60
+    new = sampled(noisy_circuit(2, 1, 20, 300), 1, calls, False)
+    assert len(models) == 1 and bool(models[0]) == fits
+    assert 2 <= len(replays) <= 40 if fits else len(replays) >= calls - 2
     with monkeypatch.context() as m:
         m.setattr(program, "_REPLAY_REFERENCE", False)
-        old = sampled(noisy_circuit(2, 1, 20, 300), 1, 9, False)
+        old = sampled(noisy_circuit(2, 1, 20, 300), 1, calls, False)
     assert new == old
+
+
+def test_when_the_model_is_due():
+    """The rule reads counts only, never says yes at odd q, and needs more calls where a shot is small beside the model."""
+    class Counts:
+        def __init__(self, n, d, operations, records, draws, replays):
+            self.size, self.draws, self.replays = (n, d), draws, replays
+            self.plan = type("Plan", (), {"op": np.zeros(operations), "num_records": records})
+
+    def calls(*counts):
+        return next(k for k in range(10 ** 6) if program._model_is_due(Counts(*counts, k)))
+
+    assert not program._model_is_due(Counts(20, 3, 100, 20, 10, 10 ** 9))
+    found = [calls(n, 2, *rest) for n, *rest in ((26, 188, 74, 8), (118, 1180, 434, 48), (1000, 21000, 1000, 1000),
+                                                 (2014, 24604, 8642, 960))]
+    assert all(3 <= k <= 30 for k in found), found
+    assert calls(2, 2, 3, 1, 1) > calls(118, 2, 1180, 434, 48)
 
 
 def same_records_on_every_instruction_set(circuit, seed):
@@ -561,3 +582,36 @@ def test_the_shot_runs_on_the_instruction_set_that_is_set(q, monkeypatch):
     Program(c).sample_measurements(1, method="tableau")
     assert tableau_runner.flat_reference(_open_store(c), 6, q, None) is not None
     assert asked == ["scalar", "scalar"]
+
+
+@pytest.mark.parametrize("text", ["rec[-1] - rec[-2]", "(rec[-1]) - 2 * rec[-2]"])
+def test_operations_are_kept_while_detector_dicts_hold_the_same_texts(text):
+    """The dict of a detector may be edited: the kept operations stay until its text is another one."""
+    c = Circuit(3, 3)
+    c.add_gate("H", 0)
+    c.add_gate("M", [0, 1])
+    c.add_gate("DETECTOR", expr=text)
+    store = _open_store(c)
+    store._packed()
+    params = store._params(2)
+    asked = []
+
+    def needed(expr):
+        asked.append(expr)
+        return 3 if "3" in expr else 2
+
+    assert params == {"expr": text} and any(p is params for p in store.params)
+    first = tableau_runner.flat_operations(store, 3, 3, needed)
+    checks = len(asked)
+    assert first is not None and tableau_runner.flat_operations(store, 3, 3, needed) is first
+    params["note"] = 1
+    assert tableau_runner.flat_operations(store, 3, 3, needed) is first and len(asked) == checks
+    params["expr"] = "rec[-1] + 0 * (rec[-2])"
+    second = tableau_runner.flat_operations(store, 3, 3, needed)
+    assert second is not None and second is not first and asked[-1] == params["expr"]
+    params["expr"] = "rec[-3]"
+    assert tableau_runner.flat_operations(store, 3, 3, needed) is None
+    params["expr"] = 5
+    assert tableau_runner.flat_operations(store, 3, 3, needed) is None
+    del params["expr"]
+    assert tableau_runner.flat_operations(store, 3, 3, needed) is None

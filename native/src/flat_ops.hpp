@@ -54,7 +54,13 @@ private:
     PyObject* rows_ = nullptr;
     Py_buffer views_[2] = {};
     Py_ssize_t row_bytes_ = 0, params_ = 0;
-    bool fixed_ = true;                 // no detector's text can change in place
+    // The detectors whose params are a dict, which code can edit: the slot of params and the text it had,
+    // held here, so that a dict with another text is seen by the address of its string.
+    struct DictText {
+        std::int64_t slot;
+        PyObject* text;
+    };
+    std::vector<DictText> dict_texts_;
 };
 
 // Whether a store has a call of a gate whose id g has gates[g] set, g < size: 1 or 0, or -1 where the

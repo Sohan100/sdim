@@ -26,7 +26,7 @@ bool in_range(const std::int64_t* v, std::int64_t start, std::int64_t end, std::
     return !bad;
 }
 
-// The records that a text such as "rec[-1] - 2*rec[-5]" needs before it, as sdim.program's
+// The records that a text such as "rec[-1] - 2*rec[-5]" or "rec[3] + rec[7]" needs before it, as sdim.program's
 // _records_needed counts them, or -1 for any other spelling.
 std::int64_t plain_records_needed(const char* s, Py_ssize_t size) {
     const char* end = s + size;
@@ -39,15 +39,18 @@ std::int64_t plain_records_needed(const char* s, Py_ssize_t size) {
             // A coefficient. A letter right after it would make another word of "rec".
             while (s != end && *s >= '0' && *s <= '9') ++s;
             if (s != end && *s == 'r') return -1;
-        } else if (end - s >= 7 && s[0] == 'r' && s[1] == 'e' && s[2] == 'c' && s[3] == '[' && s[4] == '-') {
-            s += 5;
-            if (*s < '1' || *s > '9') return -1;
+        } else if (end - s >= 6 && s[0] == 'r' && s[1] == 'e' && s[2] == 'c' && s[3] == '[') {
+            s += 4;
+            const bool back = *s == '-';
+            if (back) ++s;
+            // A zero in front only as rec[0]: any other spelling goes to Python.
+            if (s == end || *s < '0' || *s > '9' || (*s == '0' && (back || s + 1 == end || s[1] != ']'))) return -1;
             std::int64_t k = 0;
             const char* limit = std::min(end, s + 18);
             while (s != limit && *s >= '0' && *s <= '9') k = 10 * k + (*s++ - '0');
             if (s == end || *s != ']') return -1;
             ++s;
-            needed = std::max(needed, k);
+            needed = std::max(needed, back ? k : k + 1);
         } else {
             return -1;
         }
@@ -63,6 +66,8 @@ void FlatOps::release() {
     for (Py_buffer& view : views_)
         if (view.obj) PyBuffer_Release(&view);
     Py_CLEAR(rows_);
+    for (DictText& held : dict_texts_) Py_CLEAR(held.text);
+    dict_texts_.clear();
 }
 
 int store_has_gate(PyObject* store, const bool* gates, std::int64_t size) {
@@ -82,22 +87,38 @@ int store_has_gate(PyObject* store, const bool* gates, std::int64_t size) {
     return 0;
 }
 
+// The interned "expr", the key of a detector's text.
+static PyObject* expr_key() {
+    static PyObject* key = PyUnicode_InternFromString("expr");
+    if (!key) throw nb::python_error();
+    return key;
+}
+
 bool FlatOps::current(PyObject* store) const {
     PyObject* rows = store_slot(store, store_slots.rows);
     PyObject* params = store_slot(store, store_slots.params);
     PyObject* pending = store_slot(store, store_slots.pending);
     PyObject* odd = store_slot(store, store_slots.odd);
     // The params dict of a call, which code can change, is a new entry of params when it is made.
-    return fixed_ && rows_ != nullptr && rows == rows_ && PyByteArray_GET_SIZE(rows) == row_bytes_
-           && params && PyList_CheckExact(params) && PyList_GET_SIZE(params) == params_
-           && pending && PyList_CheckExact(pending) && PyList_GET_SIZE(pending) == 0
-           && odd && PyDict_CheckExact(odd) && PyDict_GET_SIZE(odd) == 0
-           && store_slot(store, store_slots.folded) == Py_False;
+    if (rows_ == nullptr || rows != rows_ || PyByteArray_GET_SIZE(rows) != row_bytes_
+        || !params || !PyList_CheckExact(params) || PyList_GET_SIZE(params) != params_
+        || !pending || !PyList_CheckExact(pending) || PyList_GET_SIZE(pending) != 0
+        || !odd || !PyDict_CheckExact(odd) || PyDict_GET_SIZE(odd) != 0
+        || store_slot(store, store_slots.folded) != Py_False)
+        return false;
+    for (const DictText& held : dict_texts_) {
+        if (held.slot >= PyList_GET_SIZE(params)) return false;
+        PyObject* value = PyList_GET_ITEM(params, held.slot);
+        if (!PyDict_CheckExact(value)) return false;
+        value = PyDict_GetItemWithError(value, expr_key());
+        if (value == nullptr && PyErr_Occurred()) throw nb::python_error();
+        if (value != held.text) return false;
+    }
+    return true;
 }
 
 bool FlatOps::read(PyObject* store, std::int64_t n_, std::int64_t d_, PyObject* needed) {
-    static PyObject* expr_key = PyUnicode_InternFromString("expr");
-    if (!expr_key) throw nb::python_error();
+    PyObject* const key = expr_key();
     n = n_;
     d = d_;
     PyObject* pending = store_slot(store, store_slots.pending);
@@ -216,19 +237,21 @@ bool FlatOps::read(PyObject* store, std::int64_t n_, std::int64_t d_, PyObject* 
         }
         PyObject* value = PyList_GET_ITEM(view.params, row.param);
         if (PyDict_CheckExact(value)) {
-            fixed_ = false;
-            value = PyDict_GetItemWithError(value, expr_key);
+            value = PyDict_GetItemWithError(value, key);
             if (value == nullptr) {
                 if (PyErr_Occurred()) throw nb::python_error();
                 return false;
             }
+            if (!PyUnicode_CheckExact(value)) return false;
+            dict_texts_.push_back({row.param, nullptr});
+            dict_texts_.back().text = Py_NewRef(value);
         } else {
             PyObject* head = PyList_GET_ITEM(view.heads, row.head);
             PyObject* keys = PyTuple_CheckExact(head) && PyTuple_GET_SIZE(head) == 6 ? PyTuple_GET_ITEM(head, 4) : nullptr;
             if (keys == nullptr || !PyTuple_CheckExact(keys)) return false;
             const Py_ssize_t size = PyTuple_GET_SIZE(keys);
             Py_ssize_t k = 0;
-            while (k < size && PyTuple_GET_ITEM(keys, k) != expr_key) ++k;
+            while (k < size && PyTuple_GET_ITEM(keys, k) != key) ++k;
             if (k == size) return false;
             if (PyTuple_CheckExact(value)) {
                 if (PyTuple_GET_SIZE(value) != size) return false;
@@ -250,7 +273,7 @@ bool FlatOps::read(PyObject* store, std::int64_t n_, std::int64_t d_, PyObject* 
             if (!instruction_int64(asked.ptr(), need) || need < 0) return false;
         }
         if (need > text.seen) return false;
-        last_slot = fixed_ ? row.param : -1;
+        last_slot = dict_texts_.empty() ? row.param : -1;
         last_need = need;
     }
     return true;
