@@ -64,6 +64,14 @@ class TableauEntries:
         # Y = W(1, 1) is zeta^offset X Z.
         return (self.x_output(k) * self.z_output(k)).times_phase(1 if q == 2 else (q + 1) // 2).sign
 
+    def __iadd__(self, other):
+        """The direct sum in place: the qudits of `other` are added after those of self."""
+        made = self.__add__(other)
+        if made is NotImplemented:
+            return made
+        self._set(*made._strings())
+        return self
+
     @classmethod
     def from_state_vector(cls, state_vector, *, dimension: int = 2, endian: str):
         """

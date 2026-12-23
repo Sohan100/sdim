@@ -110,3 +110,16 @@ def test_as_in_stim():
                 assert ([str(s) for s in theirs.to_stabilizers(canonicalize=True)]
                         == [str(s) for s in stim.Tableau.from_stabilizers(
                             [stim.PauliString(str(s)) for s in ours.zs]).to_stabilizers(canonicalize=True)])
+
+
+@pytest.mark.parametrize("q", (2, 3, 2147483629))
+def test_direct_sum_in_place(q):
+    a, b = CliffordTableau.random(3, q, rng=1), CliffordTableau.random(2, q, rng=2)
+    kept, both = a.copy(), a + b
+    alias = a
+    a += b
+    assert a is alias and a == both and len(a) == 5 and len(kept) == 3 and len(b) == 2
+    a += a
+    assert a is alias and a == both + both
+    with pytest.raises((ValueError, TypeError)):
+        a += 1
