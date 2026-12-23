@@ -331,3 +331,21 @@ def test_an_option_of_sdim_has_a_table_of_its_own(tmp_path):
     assert [(r["tool"], r["verdict"]) for r in wins.table(data)] == [("stim", "win")]
     got = [(r["tool"], r["verdict"]) for r in wins.table(data, "sdim_method_phase")]
     assert got == [("sdim", "win"), ("stim", "win")]
+
+
+def test_cells_slower_than_the_base_are_listed_worst_first(tmp_path):
+    import results
+    import slower
+    base = (_both("sdim", "build", [1.0]) + _both("sdim", "dem", [1.0]) + _both("sdim", "read", [1.0])
+            + _both("sdim", "one_shot", [1.0]))
+    new = (_both("sdim", "build", [1.05]) + _both("sdim", "dem", [2.0])
+           # Slower in one order only.
+           + _both("sdim", "read", [1.5], [1.0])
+           # No time any more.
+           + _both("sdim", "one_shot", "timeout"))
+    old = results.load(_results(tmp_path / "base.jsonl", base))
+    now = results.load(_results(tmp_path / "new.jsonl", new))
+    rows, compared = slower.compare(old, now)
+    assert [r[1][1] for r in rows] == ["one_shot", "dem", "build"]
+    assert compared == 4
+    assert "(3 of 4)" in slower.report(old, now)

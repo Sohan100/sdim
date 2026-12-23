@@ -66,6 +66,9 @@ output in a table of its own.
 with `method="phase_space"` or `reference="phase_space"` at odd q, against every tool, sdim's
 defaults included. The default table leaves those two out.
 
+`slower.py --base base.jsonl --new new.jsonl` lists the cells of one sdim that are slower than
+another's by the same rule, when both were run on the same machine.
+
 ## The speed check
 
 `speedcheck.py` times a few cells of sdim and of Stim (PyMatching for decoding) on the same
