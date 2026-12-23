@@ -1,0 +1,68 @@
+# sdim, Stim and ultsim on the tables of the ultsim paper
+
+The circuits of the benchmark tables of arXiv 2612.28715, timed for sdim (held to AVX2 as well),
+Stim and ultsim. Every cell is checked against Stim before it is timed.
+
+## ultsim
+
+- Source: https://github.com/aly-nasrallah/ultsim at `bd94cf3bca7cc99a901e1ce87ffa7eef307deae3`, MIT.
+  Built outside the checkout. Its code is not part of sdim.
+- Build: its first import runs `cc -O3 -std=c99 -shared -fPIC -pthread -march=native` on
+  `ultsim_ext.c` and `ultsim_kernels.c`, with no network access.
+- Compiler: gcc 13.3.0 (Ubuntu). `-march=native` is rocketlake here.
+- Instructions: 256-bit vectors with AVX-512 VL and `vpopcntq`; no 512-bit registers.
+- Threads: its own pthread pool, all 4 CPUs unless `ULTSIM_THREADS` says otherwise.
+- Tests: `python tests/test_ultsim.py`, 70 pass. Three of them are Qiskit tests that return at once,
+  since Qiskit was not installed.
+
+Stim is the 1.16.0 wheel, which loads its SSE2 module (`stim._stim_sse2`). The paper compiles Stim
+with `-march=native` on its servers, so Stim is slower here than it could be. sdim picks AVX-512.
+
+## Running
+
+One environment each: sdim (`pip install -e` of the commit to time, and `stim` for the check),
+Stim (`stim==1.16.0 numpy`) and ultsim (`numpy stim==1.16.0`).
+
+```bash
+ARGS="--python sdim=.../bin/python --python stim=.../bin/python --python ultsim=.../bin/python \
+      --ultsim /path/to/ultsim --work /path/to/scratch"
+python run.py $ARGS --check --out checks.jsonl                          # in sdim's environment
+python run.py $ARGS --checks checks.jsonl --out times.jsonl --threads 1,4
+python report.py times.jsonl > tables.md
+```
+
+## What a time is
+
+- "new" is the first call of a new process on inputs made just before it. "prepared" is a later
+  call that reuses what the tool keeps: Stim's compiled sampler, sdim's Program, ultsim's symbolic
+  result. A tool that keeps nothing does the work again. Reading circuits is never timed.
+- Five processes per tool in each of two orders. A tool over 30 s a call gets one process per
+  order, and one over 10 s no prepared call.
+- One thread and four threads are separate runs, pinned to as many CPUs.
+- sdim's one shot is `sample_measurements(1, method="tableau")`, its shots `sample_measurements`.
+  ultsim's one shot is `simulate(symbolic=False)`, its shots `simulate` then `sample`. Its records
+  include one outcome per reset, which Stim's do not.
+
+## The agreement check
+
+A noiseless record is uniform on an affine space over GF(2). `check.py` learns that space from
+Stim samples and requires every record of a tool to lie in it, the shots to span all of it, and
+64 random parities to be unbiased. Generators must stabilize Stim's final state and be
+independent. A Pauli string must equal Stim's.
+
+Stim draws from a generator with 19,937 bits of linear state, so the shots of one circuit span at
+most that many dimensions. For `stimrandom-1000` (51,000 records) the space is gathered from
+variants of the circuit that read the random stream elsewhere.
+
+## Size limits
+
+`cells.py` holds them (`LIMITS`). The machine has 4 CPUs and 15 GiB. sdim runs out of memory on
+20,000 qubits, so those cells have Stim and ultsim only.
+
+## What connects this to the grid
+
+Nothing in the grid's own files changed. To list these tables from the grid's README, add:
+
+```
+The circuits of the ultsim paper, with sdim, Stim and ultsim: [ultsim/](ultsim/README.md).
+```
