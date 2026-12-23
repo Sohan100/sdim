@@ -1,5 +1,5 @@
 """
-Pauli expectation columns of noisy Clifford+T circuits at odd prime q (section 24.6 of
+Pauli expectation columns of noisy Clifford+T circuits (section 24.6 of
 `sdim/tableau/MAGIC.md`).
 
 xtim's `PAULI_EXPECTATION(k) P rec[...]` declares a Pauli product P, read on the state at the end of
@@ -193,6 +193,74 @@ def _gauss_average(A: dict, lin: dict, d: int) -> tuple:
     return False, omega, sign, i_power % 4, rank
 
 
+def _add_parity(lin: dict, quad: dict, columns: list, flip: int, w: int) -> None:
+    """
+    Adds w p mod 4 to the exponent, p the parity of flip and the coins of `columns`, without its constant w flip.
+
+    The parity of n ones is n - 2 (n choose 2) mod 4. `flip` turns p into 1 - p, so its sign.
+    """
+    w = -w if flip else w
+    for i, a in enumerate(columns):
+        lin[a] = (lin.get(a, 0) + w) % 4
+        if w % 2:
+            for b in columns[i + 1:]:
+                row = quad.setdefault(a, set())
+                row ^= {b}
+                row = quad.setdefault(b, set())
+                row ^= {a}
+
+
+def _gauss_average_z4(quad: dict, lin: dict) -> tuple:
+    """
+    E_u i^(sum_a lin_a u_a + 2 sum_(a, b) u_a u_b) over fair coins u, as (zero, turn, rank).
+
+    The value is exp(2 pi i turn / 8) 2^(-rank / 2). quad holds the pairs {a: set of b} in both directions,
+    without a diagonal. A coin a with an odd coefficient l sums to sqrt(2) exp(2 pi i l / 8) i^(-l s), s the parity
+    of its neighbours, l = 1 or -1. A coin with an even coefficient fixes the parity of its neighbours, so
+    one of them is replaced by the others. Both change quad and lin in place.
+    """
+    turn = rank = 0
+
+    def remove(a):
+        near = quad.pop(a, set())
+        for b in near:
+            quad[b].discard(a)
+        return near, lin.pop(a, 0) % 4
+
+    for a in sorted(set(quad) | set(lin)):
+        if a not in quad and a not in lin:
+            continue
+        near, value = remove(a)
+        if value % 2:
+            sign = 1 if value == 1 else -1
+            turn += sign
+            rank += 1
+            _add_parity(lin, quad, sorted(near), 0, -sign)
+            continue
+        if not near:
+            if value:
+                return True, 0, 0
+            continue
+        # u_b = value / 2 + the other neighbours of a, mod 2.
+        b = min(near)
+        rest = sorted(near - {b})
+        flip = value // 2
+        others, at_b = remove(b)
+        rank += 2
+        _add_parity(lin, quad, rest, flip, at_b)
+        turn += 2 * at_b * flip
+        for c in sorted(others):
+            lin[c] = (lin.get(c, 0) + 2 * flip) % 4
+            for r in rest:
+                if r == c:
+                    lin[c] = (lin[c] + 2) % 4
+                else:
+                    for x, y in ((r, c), (c, r)):
+                        row = quad.setdefault(x, set())
+                        row ^= {y}
+    return False, turn % 8, rank
+
+
 def _substitute(Q: dict, L: dict, j: int, i: int, d: int) -> None:
     """Replaces u_j by u_j + u_i in the quadratic form Q and the linear form L, in place."""
     # Terms with u_j: c_jk u_j u_k (k != j), a_jj u_j^2, l_j u_j.
@@ -354,11 +422,33 @@ class _Group:
                 if it[e] >= self.n_real:
                     self.entries[it[e]].append((g, iv[e]))
         self._kappa: dict = {}
+        self._completions: dict = {}
 
-    def number_mechanisms(self, seen: np.ndarray) -> None:
+    def number_mechanisms(self, seen: np.ndarray, keep_faults: bool) -> None:
         """Builds the model on the unit faults `seen`, the same for every group of a circuit."""
         self.model = _build_model(self.analysis, self.faults, False, seen=seen)
-        self.faults = None
+        if not keep_faults:
+            self.faults = None
+
+    def completion(self, j: int) -> tuple | None:
+        """
+        At q = 2 the axes E among those that target j reads with the sum of their kappa equal to zeta_j,
+        and c'_j of (24.15), or None when there are none and the expectation is 0 under all faults.
+        """
+        if j not in self._completions:
+            from ._magic_qubit import query_phases
+            from ._magic_qubit_decisions import _eliminate, reduce_row
+
+            an = self.analysis
+            axes = [g for g, _ in self.entries[j]]
+            span, _ = _eliminate([(set(self.kappa(g)), {g}) for g in axes])
+            rest, tag = reduce_row(span, {c for c, v in an.zeta(j).items() if v % 2})
+            found = None
+            if not rest:
+                t = int(query_phases(an._sweep, [(sorted(tag), j)])[0])
+                found = frozenset(tag), (t + 2 * sum(int(an.axis_phase[g]) & 1 for g in tag)) % 4
+            self._completions[j] = found
+        return self._completions[j]
 
     def kappa(self, g: int) -> dict:
         found = self._kappa.get(g)
@@ -379,11 +469,11 @@ class ExpectationModel:
         classes (list[str]): Per declaration, "deterministic" (expectation of modulus 1 without
             noise), "gauge" (expectation 0 without noise, a coin) or "born" (it reads a rotated
             axis, modulus q**(-rank/2) or 0). At q = 2 a random declaration that reads an axis is
-            "rotated", and `value` and `to_dem` refuse it.
+            "rotated", and `to_dem` refuses it as it refuses "born".
         num_detectors (int), num_observables (int): The targets of the circuit itself.
     """
 
-    def __init__(self, circuit: Circuit, declarations: list):
+    def __init__(self, circuit: Circuit, declarations: list, *, keep_faults: bool = False):
         d = circuit.dimension
         self.dimension = d
         self.paulis = [dc.pauli for dc in declarations]
@@ -405,7 +495,7 @@ class ExpectationModel:
             # numbering: the faults that some group sees.
             seen = np.logical_or.reduce([_seen_rows(grp.faults) for grp in self._groups])
             for grp in self._groups:
-                grp.number_mechanisms(seen)
+                grp.number_mechanisms(seen, keep_faults)
         self._where = {}
         for gi, grp in enumerate(self._groups):
             for i, k in enumerate(grp.members):
@@ -476,9 +566,13 @@ class ExpectationModel:
         k = operator.index(k)
         if not 0 <= k < self.num_expectations:
             raise IndexError(f"declaration {k} is out of range: there are {self.num_expectations}")
+        grp = self._groups[self._where[k][0]]
+        return self._value_at(k, *grp.model._totals_chain(faults))
+
+    def _value_at(self, k: int, F: dict, chain: dict) -> ExpectationValue:
+        """`value` for the totals F and the chain totals of a set of faults."""
         gi, j = self._where[k]
         grp = self._groups[gi]
-        F, chain = grp.model._totals_chain(faults)
         if self.dimension == 2:
             return self._value_qubit(grp, j, k, F, chain)
         T = _expand(grp.analysis, chain)
@@ -488,15 +582,11 @@ class ExpectationModel:
         """
         At q = 2 (section 24.9): (-1)^(r_j + offset_j) for a deterministic declaration when no coin row of
         the law of section 19.5 touches it, and 0 otherwise. A gauge declaration that reads no axis keeps
-        its coin under every fault set, so its value is 0. A random declaration that reads an axis is refused.
+        its coin under every fault set, so its value is 0. Any other one is the sum (24.15).
         """
         cls = self.classes[k]
         if cls == "rotated":
-            raise MagicCircuitError(
-                "QUBIT_ROTATED_EXPECTATION",
-                f"Pauli expectation {k} is random without noise and reads a T axis at q = 2. Its value is a Z_4 Gauss "
-                "sum, which sdim does not evaluate at q = 2 yet (section 24.9 of MAGIC.md); deterministic declarations "
-                "and those that read no T axis are supported.", targets=(f"E{k}",))
+            return self._value_rotated_qubit(grp, j, F.get(j, 0), _expand(grp.analysis, chain))
         if cls == "gauge":
             return ExpectationValue(True, 0, 0, 1, 0, 0, 2)
         law = _law_chain(grp.analysis, F, chain)
@@ -504,6 +594,33 @@ class ExpectationModel:
             return ExpectationValue(True, 0, 0, 1, 0, 0, 2)
         bit = (int(grp.reference[j]) + law.offset.get(j, 0)) % 2
         return ExpectationValue(False, bit, 0, 1, 0, 0, 2)
+
+    def _value_rotated_qubit(self, grp: _Group, j: int, f: int, T: dict) -> ExpectationValue:
+        """
+        (24.15) for the declaration alone: a sum over the gauge coins with values in the powers of i.
+
+        A fault that does not commute with an axis turns the sign of its T gate, w' of (24.13), and does nothing else.
+        """
+        found = grp.completion(j)
+        if found is None:
+            return ExpectationValue(True, 0, 0, 1, 0, 0, 2)
+        an = grp.analysis
+        phase = found[1] + 2 * f
+        lin = dict.fromkeys(an.zeta(j), 2)
+        quad: dict = {}
+        eighth = 0
+        for g, _ in grp.entries[j]:
+            w = int(an.axis_sign[g]) * (-1 if T.get(g, 0) else 1)
+            eighth -= w
+            _add_parity(lin, quad, [c for c, _ in sorted(grp.kappa(g).items())], int(an.axis_phase[g]) & 1, w)
+            phase += w * (int(an.axis_phase[g]) & 1)
+        zero, turn, rank = _gauss_average_z4(quad, lin)
+        if zero:
+            return ExpectationValue(True, 0, 0, 1, 0, 0, 2)
+        turn = (turn + 2 * phase + eighth) % 8
+        if turn % 4:
+            raise RuntimeError("the expectation of a Pauli is not real")
+        return ExpectationValue(False, turn // 4, 0, 1, 0, rank, 2)
 
     def _value(self, grp: _Group, j: int, f: int, T: dict, shift: int) -> ExpectationValue:
         d = self.dimension

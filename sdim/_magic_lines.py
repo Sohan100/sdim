@@ -495,7 +495,7 @@ def _alternative_laws(model, m, rows):
         yield alt, _law_chain(model._axes, f, chain)
 
 
-def split_records(model, *, max_alternatives: int = DEFAULT_MAX_LINES) -> _Split:
+def split_records(model, *, max_alternatives: int = DEFAULT_MAX_LINES, columns=None) -> _Split:
     """
     Splits the mechanisms of a model into Pauli mechanisms and Clifford records.
 
@@ -505,6 +505,8 @@ def split_records(model, *, max_alternatives: int = DEFAULT_MAX_LINES) -> _Split
     a table of disjoint shifts (its Pauli sub-channel). The others are Clifford records, one per
     distinct law of the mechanism, with the probabilities of the alternatives added in order.
 
+    `columns` is a `RecordColumns`, the expectation columns that some faults change by a record, or None.
+
     Raises:
         ValueError: If the rotating mechanisms have more than `max_alternatives` alternatives in
             all. The count is (q**r - 1) per subgroup mechanism of rank r, so the message names
@@ -513,6 +515,8 @@ def split_records(model, *, max_alternatives: int = DEFAULT_MAX_LINES) -> _Split
     d = model.dimension
     an = model._axes
     rotating = _rotating(model)
+    if columns is not None:
+        rotating = [r or m in columns.mechanisms for m, r in enumerate(rotating)]
     total = sum(count_alternatives(model, m) for m in range(model.num_mechanisms) if rotating[m])
     if total > max_alternatives:
         raise ValueError(f"the line forms of this model read {total} channel alternatives of its rotating mechanisms, "
@@ -539,6 +543,8 @@ def split_records(model, *, max_alternatives: int = DEFAULT_MAX_LINES) -> _Split
         laws: dict = {}
         order = []
         for alt, law in _alternative_laws(model, m, rows):
+            if columns is not None and m in columns.mechanisms:
+                law = columns.extend(m, alt, law)
             if not law.basis:
                 if law.offset:
                     key = _key(law.offset)
@@ -1377,7 +1383,8 @@ def _split_of(source, max_alternatives: int, expectations: bool = True, found: l
         split = _Split(dem.dimension, dem.num_detectors, dem.num_observables, list(dem.mechanisms),
                        [None] * len(dem.mechanisms), [], list(dem.detector_labels), list(dem.observable_labels))
         return split, model, circuit
-    return split_records(model, max_alternatives=max_alternatives), model, circuit
+    records = found[-1].records if found else None
+    return split_records(model, max_alternatives=max_alternatives, columns=records), model, circuit
 
 
 def pattern_lines(source, *, clifford_cutoff=2, max_lines: int = DEFAULT_MAX_LINES,

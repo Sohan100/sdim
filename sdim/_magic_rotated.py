@@ -1,0 +1,567 @@
+"""
+Columns of the `PAULI_EXPECTATION` declarations that read a rotated axis (section 24.6 of `sdim/tableau/MAGIC.md`).
+
+The expectation E of such a declaration P is a Gauss sum of size q^(-r/2) or 0, and r does not depend on the faults. So a
+fault can multiply E by a phase, make it 0, or give a value to an E that was 0. `RotatedColumn` decides
+which of these the noise of the circuit can do, from the unit faults of the noise gates:
+
+- E is 0 under every set of faults: the column holds the shift F_P by the Pauli that a fault leaves at the end.
+- Every fault multiplies E by a phase: the column holds it, if the phases of two gates add up when both fire.
+- Some faults make E 0: they become Clifford records whose coins reach the column, if such a record is exact.
+
+Everything else is refused, with the fault, the declaration and the two sizes.
+"""
+
+from __future__ import annotations
+
+from typing import NamedTuple
+
+import numpy as np
+
+from ._magic_output import _product_mod
+from .magic import CosetLaw, MagicCircuitError, _expand
+
+
+def _reduce(m: np.ndarray, q: int) -> tuple:
+    """The reduced row echelon form of m mod the prime q without its zero rows, and the pivot columns."""
+    m = np.array(m, dtype=np.int64) % q
+    pivots, row = [], 0
+    for column in range(m.shape[1]):
+        if row == len(m):
+            break
+        hit = np.flatnonzero(m[row:, column])
+        if not len(hit):
+            continue
+        k = row + int(hit[0])
+        if k != row:
+            m[[row, k]] = m[[k, row]]
+        m[row] = m[row] * pow(int(m[row, column]), -1, q) % q
+        others = np.flatnonzero(m[:, column])
+        others = others[others != row]
+        m[others] = (m[others] - m[others, column][:, None] * m[row] % q) % q
+        pivots.append(column)
+        row += 1
+    return m[:row], pivots
+
+
+def _null_rows(m: np.ndarray, q: int) -> np.ndarray:
+    """A basis of the x with m x = 0 mod q, as rows."""
+    reduced, pivots = _reduce(m, q)
+    free = np.setdiff1d(np.arange(m.shape[1]), pivots)
+    out = np.zeros((len(free), m.shape[1]), dtype=np.int64)
+    out[np.arange(len(free)), free] = 1
+    if len(pivots):
+        out[:, pivots] = -reduced[:, free].T % q
+    return out
+
+
+def _solve(m: np.ndarray, b: np.ndarray, q: int) -> np.ndarray | None:
+    """One x with m x = b mod q, or None."""
+    n = m.shape[1]
+    reduced, pivots = _reduce(np.concatenate((m, b[:, None]), axis=1), q)
+    if pivots and pivots[-1] == n:
+        return None
+    x = np.zeros(n, dtype=np.int64)
+    x[pivots] = reduced[:, n]
+    return x
+
+
+class Faults(NamedTuple):
+    """
+    The unit faults of a circuit as one target sees them.
+
+    Attributes:
+        shift (np.ndarray): int64[faults]: F_P of each unit fault.
+        turns (np.ndarray): int64[faults, axes]: its totals T_g on the axes that P reads.
+        gates (list): Per noise gate, its unit faults and the combinations that its channel applies, as
+            generators (indices, int64[generators, indices]).
+    """
+
+    shift: np.ndarray
+    turns: np.ndarray
+    gates: list
+
+
+def _unit_rows(faults: tuple):
+    """The entries of each unit fault as lists: a function r -> [(target or axis, value)]."""
+    _, ptr, tgt, val, _ = faults
+    ptr = ptr.tolist()
+
+    def entries(r: int) -> list:
+        a, b = ptr[r], ptr[r + 1]
+        return list(zip(tgt[a:b].tolist(), val[a:b].tolist()))
+    return entries
+
+
+def _totals(faults: tuple, n_targets: int, units, coefficients, q: int) -> tuple:
+    """(F, chain totals) of a combination of unit faults."""
+    entries = _unit_rows(faults)
+    F, chain = {}, {}
+    for r, c in zip(units, coefficients):
+        c = int(c) % q
+        if not c:
+            continue
+        for t, v in entries(int(r)):
+            into, key = (F, t) if t < n_targets else (chain, t - n_targets)
+            into[key] = (into.get(key, 0) + c * v) % q
+    return F, chain
+
+
+class RotatedColumn:
+    """
+    What the noise does to the expectation of declaration k, which reads a rotated axis.
+
+    Attributes:
+        always_zero (bool): Whether E is 0 under every set of faults.
+        values (np.ndarray): int64[unit faults]: the entry of the column for each unit fault.
+        broken (set): The noise gates with a fault that makes E 0, when it is not 0 without noise.
+        curved (set): The noise gates whose phases are not linear in the powers of their Paulis. `values` does not
+            hold for them, and `record` gives the entry of each Pauli.
+    """
+
+    def __init__(self, em, k: int, name: str, source):
+        self.em, self.k, self.name, self._source = em, k, name, source
+        group, self.target = em._where[k]
+        self.group = group = em._groups[group]
+        self.analysis = an = group.analysis
+        self.q = q = em.dimension
+        self.n_targets = int(an.num_targets)
+        self.axes = [g for g, _ in group.entries[self.target]]
+        rows = [group.kappa(g) for g in self.axes]
+        zeta = {c: v % q for c, v in an.zeta(self.target).items() if v % q}
+        self.columns = sorted(set(zeta).union(*rows))
+        at = {c: i for i, c in enumerate(self.columns)}
+        kappa = np.zeros((len(rows), len(at)), dtype=np.int64)
+        for i, row in enumerate(rows):
+            for c, v in row.items():
+                kappa[i, at[c]] = v % q
+        gauge = np.zeros(len(at), dtype=np.int64)
+        for c, v in zeta.items():
+            gauge[at[c]] = v
+        self.kappa, self.gauge = kappa, gauge
+        self._defects()
+        self.faults = self._read_faults()
+        self.start = self._value(np.zeros(len(self.axes), dtype=np.int64))
+        self.zero = self.start.zero
+        if self.zero != bool(self.base.any()):
+            raise RuntimeError("the two tests for an expectation of 0 disagree")
+        self.values = self.faults.shift.copy()
+        self.always_zero, self.broken, self.curved = False, set(), set()
+        if self.zero:
+            self._must_stay_zero()
+        else:
+            self._phases()
+
+    # ---------------------------------------------------------------- when E is 0
+    def _defects(self) -> None:
+        """
+        E is 0 unless base + per_axis T = 0 mod q, with one row per direction of the radical of the quadratic form.
+
+        The exponent of the Gauss sum is linear on the radical, and a coin along a direction with a coefficient
+        that is not 0 averages to 0.
+        """
+        q, an = self.q, self.analysis
+        weight = np.array([int(an.axis_sign[g]) for g in self.axes], dtype=np.int64)
+        phase = np.array([int(an.axis_phase[g]) for g in self.axes], dtype=np.int64) % q
+        if q == 2:
+            self.radical = _null_rows(_product_mod(self.kappa.T, self.kappa, 2), 2)
+            along = _product_mod(self.radical, self.kappa.T, 2)
+            steps = ((phase[None, :] + along) % 2 - phase[None, :]) * weight[None, :]
+            twice = (2 * (self.radical @ self.gauge) + steps.sum(axis=1)) % 4
+            if (twice % 2).any():
+                raise RuntimeError("the exponent of an expectation is not even on its radical")
+            self.base, self.per_axis = twice // 2, along
+            return
+        lam = int(an.lam)
+        s = np.array([-v % q for _, v in self.group.entries[self.target]], dtype=np.int64)
+        scale = -lam * (weight % q) % q * s % q
+        self.radical = _null_rows(_product_mod(self.kappa.T * scale[None, :] % q, self.kappa, q), q)
+        along = _product_mod(self.radical, self.kappa.T, q)
+        self.per_axis = along * scale[None, :] % q
+        self.base = (_product_mod(self.radical, self.gauge[:, None], q)
+                     + _product_mod(self.per_axis, phase[:, None], q))[:, 0] % q
+
+    def _defect(self, turns: np.ndarray) -> np.ndarray:
+        """base + per_axis T for rows of totals."""
+        return (self.base[None, :] + _product_mod(turns, self.per_axis.T, self.q)) % self.q
+
+    # ---------------------------------------------------------------- the faults
+    def _read_faults(self) -> Faults:
+        faults, q = self.group.faults, self.q
+        noise = faults[0]
+        start = noise.probe_start.tolist()
+        entries, n = _unit_rows(faults), self.n_targets
+        at = {g: i for i, g in enumerate(self.axes)}
+        shift = np.zeros(start[-1], dtype=np.int64)
+        turns = np.zeros((start[-1], len(at)), dtype=np.int64)
+        for r in range(start[-1]):
+            chain = {}
+            for t, v in entries(r):
+                if t == self.target:
+                    shift[r] = v % q
+                elif t >= n:
+                    chain[t - n] = v
+            if chain:
+                for g, v in _expand(self.analysis, chain).items():
+                    if g in at:
+                        turns[r, at[g]] = v
+        from .dem import _CODE_TABLE
+
+        gates = []
+        for gate, code in enumerate(noise.code_arr.tolist()):
+            units = np.arange(start[gate], start[gate + 1])
+            if _CODE_TABLE[code]:
+                table = noise.tables[gate]
+                rows = _reduce(table.coefficients[table.probabilities > 0], q)[0]
+            else:
+                rows = np.eye(len(units), dtype=np.int64)
+            gates.append((units, rows))
+        return Faults(shift, turns, gates)
+
+    def _turns(self, gate: int) -> np.ndarray:
+        """The totals of the generators of a noise gate."""
+        units, rows = self.faults.gates[gate]
+        return _product_mod(rows, self.faults.turns[units], self.q)
+
+    def _size(self, value) -> str:
+        return "0" if value.zero else f"{self.q}^(-{value.rank}/2)" if value.rank else "1"
+
+    def _value(self, turns: np.ndarray):
+        """The exact E for totals T with F = 0."""
+        T = {g: int(v) for g, v in zip(self.axes, turns.tolist()) if v}
+        if self.q == 2:
+            return self.em._value_rotated_qubit(self.group, self.target, 0, T)
+        return self.em._value(self.group, self.target, 0, T, 0)
+
+    def refuse(self, why: str) -> MagicCircuitError:
+        return MagicCircuitError(
+            "ROTATED_EXPECTATION",
+            f"{self.name} reads a rotated T axis, and {why}. A column of a detector error model cannot hold this. "
+            "ExpectationModel.value gives the exact expectation for each set of faults, and "
+            "include_expectations=False writes the model without these columns", targets=(f"E{self.k}",))
+
+    def _must_stay_zero(self) -> None:
+        """E is 0 without noise. A set of faults for which it is not 0 is refused."""
+        q = self.q
+        parts = [self._turns(gate) for gate in range(len(self.faults.gates))]
+        owner = [gate for gate, rows in enumerate(parts) for _ in range(len(rows))]
+        rows = np.concatenate(parts) if parts else np.zeros((0, len(self.axes)), dtype=np.int64)
+        found = _solve(_product_mod(rows, self.per_axis.T, q).T, -self.base % q, q)
+        if found is None:
+            self.always_zero = True
+            return
+        used = sorted({owner[i] for i in np.flatnonzero(found)})
+        value = self._value(_product_mod(found[None, :], rows, q)[0])
+        names = " with ".join(self._source(gate) for gate in used)
+        raise self.refuse(f"its expectation is 0 without noise and has the size {self._size(value)} after faults of {names}")
+
+    def missing_frame(self) -> tuple | None:
+        """
+        Records {index: coefficient} to add to the frame that give E a value other than 0 without noise, and that value.
+
+        We look among the combinations of records whose own quadratic form is 0. They leave the form of P as it
+        is, and on its radical their coin rows add to `base`, so this is one linear system.
+        """
+        from ._magic_expectations import ExpectationModel, _Declaration, _Group
+
+        q, em = self.q, self.em
+        plain, declared = em._circuit, em._decl[self.k]
+        n_rec = sum(op.name in ("M", "M_X") for op in plain.operations)
+        if not n_rec:
+            return None
+        copy = plain.copy()
+        copy.operations = [op for op in plain.operations if op.name not in ("DETECTOR", "LOGICAL_OBSERVABLE")]
+        for r in range(n_rec):
+            copy.add_gate("LOGICAL_OBSERVABLE", expr=f"rec[{r}]")
+        group = _Group(copy, [0], [declared])
+        an = group.analysis
+        rows = [{} for _ in range(n_rec + 1)]
+        ptr = an.img_ptr.tolist()
+        for g in range(len(ptr) - 1):
+            for t, v in zip(an.img_target[ptr[g]:ptr[g + 1]].tolist(), an.img_value[ptr[g]:ptr[g + 1]].tolist()):
+                if v % q:
+                    rows[t][g] = -v % q
+        kappa = {g: group.kappa(g) for g in {g for row in rows for g in row}}
+        columns = {c: i for i, c in enumerate(sorted(set().union(*kappa.values(), *(an.zeta(t) for t in range(n_rec + 1)))))}
+
+        def scale(g, s):
+            return int(an.axis_sign[g]) * s % q
+
+        forms: list = []
+        places: dict = {}
+        for row in rows:
+            form: dict = {}
+            for g, s in row.items():
+                items = sorted(kappa[g].items())
+                for i, (a, y) in enumerate(items):
+                    for b, z in items[i:]:
+                        at = places.setdefault((a, b), len(places))
+                        form[at] = (form.get(at, 0) + scale(g, s) * y % q * z) % q
+            forms.append(form)
+        table = np.zeros((n_rec, max(len(places), 1)), dtype=np.int64)
+        for t, form in enumerate(forms[:n_rec]):
+            for at, v in form.items():
+                table[t, at] = v
+        combos = _null_rows(table.T, q)
+        target = np.zeros((len(columns), len(columns)), dtype=np.int64)
+        for (a, b), at in places.items():
+            v = forms[n_rec].get(at, 0)
+            target[columns[a], columns[b]] = target[columns[b], columns[a]] = v
+        radical = _null_rows(target, q)
+
+        def coins(combo: dict) -> np.ndarray:
+            """The linear part of the exponent on the radical, for a combination of targets."""
+            seen: dict = {}
+            out = np.zeros(len(radical), dtype=np.int64)
+            for t, c in combo.items():
+                for g, s in rows[t].items():
+                    seen[g] = (seen.get(g, 0) + c * s) % q
+                for c2, v in an.zeta(t).items():
+                    out = (out + radical[:, columns[c2]] * (c * v % q)) % q
+            if q == 2:
+                out = 2 * out
+            for g, s in seen.items():
+                if not s:
+                    continue
+                along = np.zeros(len(radical), dtype=np.int64)
+                for c, v in kappa[g].items():
+                    along = (along + radical[:, columns[c]] * v) % q
+                b = int(an.axis_phase[g]) % q
+                if q == 2:
+                    out = (out + int(an.axis_sign[g]) * ((b + along) % 2 - b)) % 4
+                else:
+                    out = (out - along * (int(an.lam) * scale(g, s) % q * b % q)) % q
+            if q == 2:
+                if (out % 2).any():
+                    raise RuntimeError("the exponent of an expectation is not even on its radical")
+                out = out // 2
+            return out
+
+        steps = np.array([coins({t: int(v) for t, v in enumerate(row) if v}) for row in combos], dtype=np.int64)
+        found = _solve(steps.reshape(len(combos), len(radical)).T, -coins({n_rec: 1}) % q, q)
+        if found is None:
+            return None
+        frame = {t: int(v) for t, v in enumerate(_product_mod(found[None, :], combos, q)[0]) if v}
+        text = " + ".join([*([declared.frame] if declared.frame else []), *(f"{v}*rec[{t}]" for t, v in frame.items())])
+        value = ExpectationModel(plain, [_Declaration(declared.pauli, text, 0)])._value_at(0, {}, {})
+        return None if value.zero else (frame, value)
+
+    # ---------------------------------------------------------------- phases
+    def _phases(self) -> None:
+        """
+        The column of an E that is not 0 without noise: F_P plus a linear function of T.
+
+        A fault with kappa_g . u0 = T_g on every axis of P, for one choice u0 of the coins, is a change of the
+        coins together with the phase -zeta . u0. With zeta = sum e_g kappa_g this is -e . T, and u0 exists when every
+        relation among the rows kappa holds for T. The other faults that keep the size of E get their phases from E
+        itself (`_fit`).
+        """
+        q = self.q
+        keep = []
+        for gate in range(len(self.faults.gates)):
+            rows = self._turns(gate)
+            change = _product_mod(rows, self.per_axis.T, q)
+            if change.any():
+                self.broken.add(gate)
+                rows = _product_mod(_null_rows(change.T, q), rows, q)
+            keep.extend((gate, row) for row in rows if row.any())
+        e = _solve(self.kappa.T, self.gauge, q)
+        if e is None:
+            raise RuntimeError("an expectation is not 0, but its gauge row is outside the span of its axes")
+        linear = -e % q
+        relations = _null_rows(self.kappa.T, q)
+        if keep and len(relations):
+            rows = np.array([row for _, row in keep])
+            left = _product_mod(rows, relations.T, q)
+            moved = np.flatnonzero(left.any(axis=1))
+            if len(moved):
+                linear = (linear + self._fit([keep[i][0] for i in moved], rows[moved], left[moved], linear, relations)) % q
+        self.values = (self.faults.shift + _product_mod(self.faults.turns, linear[:, None], q)[:, 0]) % q
+
+    def _phase(self, turns: np.ndarray) -> int:
+        """The power of w by which totals T that keep its size multiply E."""
+        start, value = self.start, self._value(turns)
+        if value.zero or value[2:] != start[2:]:
+            raise RuntimeError("a fault changed the size of an expectation that it should keep")
+        return (value.omega - start.omega) % self.q
+
+    def _fit(self, gates: list, rows: np.ndarray, left: np.ndarray, linear: np.ndarray, relations) -> np.ndarray:
+        """
+        What to add to `linear` so that it gives the phases of the faults `rows` of `gates`, which E itself gives.
+
+        The phase is a quadratic function of the totals, so two faults have a cross term. It must be 0 for faults of two
+        gates, because a detector error model adds up what they do. Within one gate it need not be 0: the Paulis of a
+        gate exclude each other, and `record` reads the phase of each one.
+        """
+        q = self.q
+        chosen = _reduce(left.T, q)[1]
+        first = [self._phase(rows[i]) for i in chosen]
+        cross = np.zeros((len(chosen), len(chosen)), dtype=np.int64)
+        for a, i in enumerate(chosen):
+            for b in range(a, len(chosen)):
+                both = self._phase((rows[i] + rows[chosen[b]]) % q)
+                cross[a, b] = cross[b, a] = (both - first[a] - first[b]) % q
+        owner = np.array(gates)
+        if cross.any():
+            # The rows as combinations of the chosen ones.
+            reduced, pivots = _reduce(np.concatenate((left[chosen].T, left.T), axis=1), q)
+            parts = reduced[:len(pivots), len(chosen):].T
+            acts = _product_mod(parts, cross, q)
+            for i in np.flatnonzero(acts.any(axis=1)).tolist():
+                hit = _product_mod(parts, acts[i][:, None], q)[:, 0] != 0
+                other = np.flatnonzero(hit & (owner != owner[i]))
+                if len(other):
+                    raise self.refuse(
+                        f"its phases under faults of {self._source(gates[i])} and {self._source(gates[int(other[0])])} do "
+                        f"not add up when both act, at the size {self._size(self.start)} with and without them")
+                if hit.any():
+                    self.curved.add(gates[i])
+        straight = np.flatnonzero(~np.isin(owner, sorted(self.curved)))
+        if not len(straight):
+            return np.zeros(len(self.axes), dtype=np.int64)
+        chosen = straight[_reduce(left[straight].T, q)[1]]
+        rest = np.array([self._phase(rows[i]) for i in chosen], dtype=np.int64) - _product_mod(rows[chosen], linear[:, None], q)[:, 0]
+        c = _solve(left[chosen], rest % q, q)
+        return _product_mod(c[None, :], relations, q)[0]
+
+    # ---------------------------------------------------------------- faults that make E 0
+    def record(self, gate: int, units, coefficients, law, column: int, text: str):
+        """
+        The law of one fault with this column in it, exact for P times every combination of detectors and observables.
+
+        Args:
+            gate (int): The noise gate.
+            units, coefficients: The fault as a combination of unit faults.
+            law (CosetLaw): Its law, with the entry of `values` in the column.
+            column (int): The target of the column.
+            text (str): The name of the fault, for a refusal.
+        """
+        q, an, n_real = self.q, self.analysis, self.group.n_real
+        turns = _product_mod(np.asarray(coefficients, dtype=np.int64)[None, :] % q, self.faults.turns[units], q)
+        defect = self._defect(turns)[0]
+        if not defect.any():
+            if gate not in self.curved:
+                return law
+            shift = int(_product_mod(np.asarray(coefficients)[None, :] % q, self.faults.shift[units][:, None], q)[0, 0])
+            offset = {t: v for t, v in law.offset.items() if t != column}
+            value = (shift + self._phase(turns[0])) % q
+            if value:
+                offset[column] = value
+            return CosetLaw(dict(sorted(offset.items())), law.basis)
+        # The coin rows of the detectors and observables, per gauge column.
+        _, chain = _totals(self.group.faults, self.n_targets, units, coefficients, q)
+        coins: dict = {}
+        for g, turn in _expand(an, chain).items():
+            a, b = int(an.img_ptr[g]), int(an.img_ptr[g + 1])
+            seen = [(t, v) for t, v in zip(an.img_target[a:b].tolist(), an.img_value[a:b].tolist()) if t < n_real]
+            if not seen:
+                continue
+            w = 1 if q == 2 else int(an.lam) * int(an.axis_sign[g]) % q * turn % q
+            for c, y in self.group.kappa(g).items():
+                row = coins.setdefault(c, {})
+                for t, v in seen:
+                    row[t] = (row.get(t, 0) + w * v % q * y) % q
+        targets = sorted({t for row in coins.values() for t in row})
+        at = {t: i for i, t in enumerate(targets)}
+        where = {c: i for i, c in enumerate(self.columns)}
+        inner = np.zeros((len(self.columns), len(targets)), dtype=np.int64)
+        outer = []
+        for c, row in coins.items():
+            line = np.zeros(len(targets), dtype=np.int64)
+            for t, v in row.items():
+                line[at[t]] = v
+            if c in where:
+                inner[where[c]] = line
+            else:
+                outer.append(line)
+        outer = np.array(outer, dtype=np.int64).reshape(len(outer), len(targets))
+        seen = np.concatenate((_product_mod(self.radical, inner, q), outer))
+        found = _solve(seen, np.concatenate((-defect % q, np.zeros(len(outer), dtype=np.int64))), q)
+        offset = {t: v for t, v in law.offset.items() if t != column}
+        if found is None:
+            # P is 0 with every combination: a coin of its own.
+            return CosetLaw(offset, sorted([*law.basis, {column: 1}], key=min))
+        if len(_reduce(seen, q)[1]) != len(_reduce(np.concatenate((inner, outer)), q)[1]):
+            raise self.refuse(f"the fault {text} changes the size of its expectation from {self._size(self.start)} to 0, but not in a way "
+                              "that the coins of the detectors and observables describe")
+        partner = {t: int(v) for t, v in zip(targets, found.tolist()) if v}
+        basis = []
+        for row in law.basis:
+            value = -sum(v * row.get(t, 0) for t, v in partner.items()) % q
+            basis.append({**row, column: value} if value else row)
+        value = (self._partner_phase(partner, units, coefficients)
+                 - sum(v * offset.get(t, 0) for t, v in partner.items())) % q
+        if value:
+            offset[column] = value
+        return CosetLaw(dict(sorted(offset.items())), [dict(sorted(row.items())) for row in basis])
+
+    def _partner_phase(self, partner: dict, units, coefficients) -> int:
+        """The power of w by which the fault multiplies the expectation of P times the targets of `partner`."""
+        from ._magic_expectations import ExpectationModel, _Declaration
+
+        key = tuple(sorted(partner.items()))
+        kept = self.__dict__.setdefault("_partners", {})
+        if key not in kept:
+            sweep, q = self.analysis._sweep, self.q
+            reads: dict = {}
+            ptr, tgt, coef = sweep.rptr.tolist(), sweep.rtgt.tolist(), sweep.rcoef.tolist()
+            for r in range(len(ptr) - 1 - int(sweep.num_axes)):
+                for i in range(ptr[r], ptr[r + 1]):
+                    if tgt[i] in partner:
+                        reads[r] = (reads.get(r, 0) + partner[tgt[i]] * coef[i]) % q
+            declared = self.em._decl[self.k]
+            frame = " + ".join([*([declared.frame] if declared.frame else []),
+                                *(f"{v}*rec[{r}]" for r, v in sorted(reads.items()) if v)])
+            em = ExpectationModel(self.em._circuit, [_Declaration(declared.pauli, frame, 0)], keep_faults=True)
+            kept[key] = em, em._value_at(0, {}, {})
+        em, start = kept[key]
+        group = em._groups[0]
+        value = em._value_at(0, *_totals(group.faults, int(group.analysis.num_targets), units, coefficients, self.q))
+        if value.zero or value[2:] != start[2:]:
+            raise RuntimeError("the partner of an expectation has another size than it should")
+        return (value.omega - start.omega) % self.q
+
+
+def add_columns(faults: tuple, columns: dict) -> tuple:
+    """The unit faults with the entries {target: value per unit fault} added, and every fault with one of them kept."""
+    noise, row_ptr, row_target, row_value, shift = faults
+    owner = [np.repeat(np.arange(len(row_ptr) - 1), np.diff(row_ptr))]
+    targets, values = [row_target], [row_value]
+    shift = np.array(shift, copy=True)
+    for target, value in sorted(columns.items()):
+        hit = np.flatnonzero(value)
+        owner.append(hit)
+        targets.append(np.full(len(hit), target, dtype=row_target.dtype))
+        values.append(value[hit].astype(row_value.dtype))
+        shift[hit] = False
+    owner, targets, values = np.concatenate(owner), np.concatenate(targets), np.concatenate(values)
+    order = np.lexsort((targets, owner))
+    ptr = np.zeros(len(row_ptr), dtype=row_ptr.dtype)
+    np.cumsum(np.bincount(owner, minlength=len(row_ptr) - 1), out=ptr[1:])
+    return noise, ptr, np.ascontiguousarray(targets[order]), np.ascontiguousarray(values[order]), shift
+
+
+class RecordColumns:
+    """The columns that some faults of a model change in a way that needs a record. `split_records` reads it."""
+
+    def __init__(self, model, columns: list):
+        """`columns` holds pairs (target, RotatedColumn)."""
+        self.model = model
+        self.columns = columns
+        noise = columns[0][1].group.faults[0]
+        unit = {key: r for r, key in enumerate(zip(noise.probe_gate.tolist(), noise.probe_qudit.tolist(),
+                                                   noise.probe_kind.tolist()))}
+        self._unit = [unit[key] for key in zip(model.fault_gate.tolist(), model.fault_qudit.tolist(),
+                                               model.fault_kind.tolist())]
+        special = set().union(*(column.broken | column.curved for _, column in columns))
+        self._gate = model.source_gate[model.source_ptr[:-1]].tolist()
+        self.mechanisms = {m for m in range(model.num_mechanisms)
+                           if self._gate[m] in special}
+
+    def extend(self, m: int, alternative, law):
+        """The law of an alternative of mechanism m with these columns."""
+        units = [self._unit[r] for r in self.model.rows(m)]
+        for target, column in self.columns:
+            law = column.record(self._gate[m], units, alternative.coefficients, law, target,
+                                f"{alternative.name} of {self.model.source(m)}")
+        return law

@@ -1019,7 +1019,11 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
   after the observables, with xtim's numbers, at every prime q. `include_expectations=False` and
   `--no-expectations` leave them out. A declaration whose noiseless value changes with the outcomes
   has no column: `dropped_expectation_columns` lists it, and a `sdim.magic.DemWarning` names the
-  frame that it needs.
+  frame that it needs. A declaration that reads a rotated T axis, such as X on T|+>, has a column with the phase
+  of each fault, and a fault that makes its expectation 0 is a Clifford record. What a column cannot hold is
+  refused with `ROTATED_EXPECTATION`, which names the faults and the sizes.
+- `ExpectationModel.value` gives the exact expectation at q = 2 of random declarations that read a T axis.
+  It refused them before (`QUBIT_ROTATED_EXPECTATION`).
 - `PostselectedLER` has the fields `mode` (always "observable") and `p`, and `AttemptProgram` has
   `p_factor` and `text_sha256`, the digest of the circuit it was compiled from.
 - Stim text + circuit gives a circuit, as in xtim: `"R 0 1" + circuit`.

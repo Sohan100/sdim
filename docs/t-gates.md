@@ -173,7 +173,7 @@ shepherd samples tasks with T gates in dense batches, since the exact sampler ha
 
 xtim's twirl sampler samples a detector that is random without noise as a gauge detector, and its `detector_error_model()` refuses it (`XtimDemError`). sdim refuses it in every function of `sdim.magic` (`NONDETERMINISTIC_DETECTOR`, `err.twirl_class` is None).
 
-Not covered, so not offered: at q = 2, decisions on a T axis whose law is not uniform on a coset (`QUBIT_ROTATED_DECISION`, section 24.9 of `MAGIC.md`) and random expectations that read a T axis (`QUBIT_ROTATED_EXPECTATION`), which xtim samples as its `BORN` columns, and at every q, decisions whose law is a cubic exponential sum (`BORN_DECISION`, section 24.4).
+Not covered, so not offered: at q = 2, decisions on a T axis whose law is not uniform on a coset (`QUBIT_ROTATED_DECISION`, section 24.9 of `MAGIC.md`), which xtim samples as its `BORN` columns, and at every q, decisions whose law is a cubic exponential sum (`BORN_DECISION`, section 24.4).
 
 ## Merged rotations
 
@@ -794,7 +794,7 @@ A shot in which neither the faults nor the hypothesis rotate an axis that reache
 
 ## Decisions, expectations and partitioned circuits
 
-Section 24 of `sdim/tableau/MAGIC.md` has the theory of this part: the joint law of random records with the detectors, the exact value of a Pauli expectation, and how circuits with input digits and carried states reduce to it. The functions below are in `sdim._magic_decisions`, `sdim._magic_expectations` and `sdim._magic_branches`, and `sdim.magic` exports them. They work at every odd prime q. At q = 2 they serve every decision whose law with the detectors is uniform on a coset, on a T axis or not (and the IF partitions and carried states built on them), and Pauli expectations that are deterministic or read no T axis. They refuse Born decisions (`QUBIT_ROTATED_DECISION`) and random expectations on a T axis (`QUBIT_ROTATED_EXPECTATION`) by name.
+Section 24 of `sdim/tableau/MAGIC.md` has the theory of this part: the joint law of random records with the detectors, the exact value of a Pauli expectation, and how circuits with input digits and carried states reduce to it. The functions below are in `sdim._magic_decisions`, `sdim._magic_expectations` and `sdim._magic_branches`, and `sdim.magic` exports them. They work at every odd prime q. At q = 2 they serve every decision whose law with the detectors is uniform on a coset, on a T axis or not (and the IF partitions and carried states built on them), and every Pauli expectation. They refuse Born decisions (`QUBIT_ROTATED_DECISION`) by name.
 
 ### Decision records
 
@@ -852,13 +852,17 @@ pattern_lines(c).expectation_columns                                     # [0], 
 
 `from_stim` and `to_stim` read and write xtim's `PAULI_EXPECTATION(0) Z0 rec[-1]`, and .chp files hold `PAULI_EXPECTATION 0 Z0 expr="2*rec[-1]"`. A declaration whose value depends on records that its frame leaves out has no column: a `DemWarning` names the frame it needs, and `dropped_expectation_columns` lists it. `include_expectations=False`, or `--no-expectations` on the command line, writes the model without the columns. `ExpectationModel.to_dem` numbers its columns without a gap, so its numbers can differ.
 
-Three things differ from xtim's columns by convention at q = 2. Nothing warns about them. Each example is Stim text for both tools, with `;` between the lines.
+A declaration that reads a rotated T axis, such as `X0` on `T|+>`, has an expectation of size q^(-r/2) or 0. Its column holds the phase by which each fault multiplies it. A fault that makes it 0 is a Clifford record, whose coin reaches the column. Records of different gates are independent coins, as for the detectors, so two faults on one axis are right to first order only. Two cases are refused with `ROTATED_EXPECTATION`, and the message names the faults and the sizes: a fault gives a value to an expectation that is 0 without noise, or the phases of two gates do not add up when both fire. `ExpectationModel.value` is exact for every set of faults in all of these. The column is about the mean over the measurement outcomes. Section 24.6 of `MAGIC.md` has the rule.
+
+Five things differ from xtim's columns at q = 2. Nothing warns about them, and only the fourth is refused. Each example is Stim text for both tools, with `;` between the lines.
 
 | what | example | xtim writes | sdim writes |
 |---|---|---|---|
 | A declaration whose expectation is 0 whatever faults fire. Its column holds the Pauli that a fault leaves, and several Paulis stand for the same fault. The tools can pick different ones when a fault that rotates a T gate comes before a random measurement. No expectation changes. | `X_ERROR(0.03) 0; T 0; MX 0; PAULI_EXPECTATION(0) Y0 rec[-1]` | no line with `L0` | `error(0.03) L0` |
 | The Paulis of one noise gate that turn a column into the same coin. xtim writes a Clifford record for each Pauli, as if they were independent. sdim writes one record, since only one of them can fire. | `H 0; T 0; DEPOLARIZE1(0.3) 0; T_DAG 0; MX 0; PAULI_EXPECTATION(0) X0` | two records, `error(0.05) L0` each, for `X0` and `Y0` | one record, `error(0.1) L0`, for `X0\|Y0` |
 | A Clifford record that flips one column and makes another one a coin. xtim writes its outcomes as independent lines, right to first order in the probability, and marks the record `first_order=1`. sdim writes the exact split and gives the probability of the line that it leaves out as `qW`. | `H 1; T 1; X_ERROR(0.02) 1; T_DAG 1; CX 0 1; CX 0 1; MX 1; PAULI_EXPECTATION(1) X1; PAULI_EXPECTATION(0) Z1*Y0` | `error(0.01) L0 L1` and `error(0.01) L1` | `error(0.010102...) L0 L1` and `error(0.010102...) L1`, `qW=-0.000104...` |
+| Two faults on one axis whose phases do not add up. Each one alone keeps the size of the expectation. xtim writes the phase of each one, and a shot with both then has the wrong phase. | `H 0; T 0; X_ERROR(0.02) 0; T 0; X_ERROR(0.02) 0; T 0; PAULI_EXPECTATION(0) X0` | `error(0.0392) L0` | refuses, `ROTATED_EXPECTATION` |
+| An expectation whose sign follows a random record that comes after a T gate on the same qubit, while its mean is not 0. | `H 0; T 0; MX 0; T 0; PAULI_EXPECTATION(0) X0` | drops the declaration and names the frame `rec[-1]` | keeps the column, the phase of the mean |
 
 ### IF blocks and carried states
 

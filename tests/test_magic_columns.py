@@ -83,14 +83,32 @@ def test_the_warning_names_the_frame():
 
 
 @pytest.mark.parametrize("d", (2, 3, 7))
-def test_a_rotated_declaration_is_refused(d):
+def test_a_rotated_declaration_has_the_phase_of_each_fault(d):
+    """X on T|+> has the size d^(-1/2), and a Z^b fault after the T gate multiplies it by a power of w."""
     c = Circuit(1, d)
     c.add_gate("H", 0)
     c.add_gate("T", 0)
     c.add_gate("N1", 0, prob=0.1)
     c.add_gate("PAULI_EXPECTATION", index=2, pauli="X0")
-    with pytest.raises(MagicCircuitError, match=r"PAULI_EXPECTATION 2 \(X0\)"):
+    form = pattern_lines(c)
+    assert form.expectation_columns == [0] and not form.records
+    # Every Z^b with b != 0 multiplies E, so the lines keep it with the probability of a fault without a Z part.
+    kept = np.prod([1 - p for k, p in enumerate(form.line_probability) if form.line(k).get(0)])
+    assert abs(kept - (1 - 0.1 * d ** 2 / (d ** 2 - 1))) < 1e-9
+    assert pattern_lines(c, include_expectations=False).num_observables == 0
+
+
+def test_an_expectation_that_a_fault_brings_to_life_is_refused():
+    """X is 0 on T T|+> and 1 when an X between the gates turns the first one around."""
+    c = Circuit(1, 2)
+    c.add_gate("H", 0)
+    c.add_gate("T", 0)
+    c.add_gate("N1", 0, prob=0.1, noise_channel="f")
+    c.add_gate("T", 0)
+    c.add_gate("PAULI_EXPECTATION", index=2, pauli="X0")
+    with pytest.raises(MagicCircuitError, match=r"PAULI_EXPECTATION 2 \(X0\).* 0 without noise and has the size 1 after faults of N1") as info:
         pattern_lines(c)
+    assert info.value.code == "ROTATED_EXPECTATION"
     assert pattern_lines(c, include_expectations=False).num_observables == 0
 
 

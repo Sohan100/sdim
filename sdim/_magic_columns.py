@@ -13,8 +13,10 @@ declaration and has no effect on its column, as in xtim. A dropped declaration k
   the Paulis that the faults leave at the end of the circuit: the shift by which each one multiplies P.
 - A declaration whose value is fixed by records that its frame leaves out has no column, since its noiseless
   value changes from shot to shot. It is dropped with a warning that names the records.
-- A declaration that reads a rotated T axis is refused. A fault can change the size of its expectation,
-  and a column holds a shift only.
+- A declaration that reads a rotated T axis has an expectation of size q^(-r/2) or 0. When it is 0 under every
+  set of faults, its column is that of the case before. Otherwise the column holds the phase by which a fault
+  multiplies it, and a fault that makes it 0 is a Clifford record. `sdim._magic_rotated` decides, and refuses
+  what neither can hold.
 """
 
 from __future__ import annotations
@@ -45,11 +47,13 @@ class Columns(NamedTuple):
         columns (list): The observable index of each declaration, in circuit order.
         dropped (list): Pairs (i, reason) of the declarations without a column.
         empty (list): The observable indices of the dropped declarations.
+        records (RecordColumns): The columns that some faults change by a Clifford record, or None.
     """
     model: object
     columns: list
     dropped: list
     empty: list
+    records: object = None
 
 
 def _missing_frame(circuit: Circuit, declaration, analysis) -> dict | None:
@@ -110,9 +114,10 @@ def expectation_columns(circuit: Circuit) -> Columns:
         seen += op.name in ("M", "M_X")
         plain.operations.append(op)
     declarations = [declaration for declaration, _ in found]
-    em = ExpectationModel(plain, declarations)
+    em = ExpectationModel(plain, declarations, keep_faults=True)
     dropped = []
     measured = []
+    rotated = {}
     for i, k in enumerate(names):
         group, target = em._where[i]
         group = em._groups[group]
@@ -126,12 +131,17 @@ def expectation_columns(circuit: Circuit) -> Columns:
                             + (f"With the frame {text} it is the same in every shot" if frame else
                                "Without its frame it is the same in every shot")))
         elif group.entries[target]:
-            raise MagicCircuitError(
-                "ROTATED_EXPECTATION",
-                f"PAULI_EXPECTATION {k} ({_product_text(declarations[i].pauli)}) is random without noise and reads a "
-                "rotated T axis, so a fault can change the size of its expectation and not only its phase. A column "
-                "of a detector error model holds a phase only. ExpectationModel.value gives the exact expectation at "
-                "odd q, and include_expectations=False writes the model without these columns", targets=(f"E{k}",))
+            from ._magic_rotated import RotatedColumn
+
+            rotated[i] = RotatedColumn(em, i, f"PAULI_EXPECTATION {k} ({_product_text(declarations[i].pauli)})",
+                                       _gate_name(group.faults[0]))
+            more = rotated[i].missing_frame() if rotated[i].always_zero else None
+            if more is not None:
+                del rotated[i]
+                extra, value = more
+                dropped.append((i, f"L{em.num_observables + i} (PAULI_EXPECTATION {k}): its noiseless value changes with the "
+                                f"measurement outcomes, with the mean 0. With {_frame_text(extra, found[i][1])} added to its frame "
+                                f"the mean has the size {value.magnitude:.6g}"))
         else:
             measured.append((1, i))
     # The ones with a fixed value first: they commute, and a random one measured before them would disturb them.
@@ -159,9 +169,25 @@ def expectation_columns(circuit: Circuit) -> Columns:
         shift = np.array(shift, copy=True)
         shift[np.repeat(np.arange(len(row_ptr) - 1), np.diff(row_ptr))[hit]] = False
         faults = (noise, row_ptr, row_target, row_value, shift)
+    if rotated:
+        from ._magic_rotated import RecordColumns, add_columns
+
+        faults = add_columns(faults, {start + i: column.values for i, column in rotated.items()})
     model = _build_model(analysis, faults, False)
+    broken = [(start + i, column) for i, column in rotated.items() if column.broken or column.curved]
     return Columns(model, [em.num_observables + i for i in range(len(names))], dropped,
-                   [em.num_observables + i for i, _ in dropped])
+                   [em.num_observables + i for i, _ in dropped], RecordColumns(model, broken) if broken else None)
+
+
+def _gate_name(noise):
+    """A function of a noise gate that gives its name, as `MagicModel.source` writes it."""
+    from .dem import _noise_source
+
+    def name(gate: int) -> str:
+        code = int(noise.code_arr[gate])
+        return _noise_source(code, "dfp"[code] if code < 3 else "", int(noise.ir_index[gate]), int(noise.q0_arr[gate]),
+                             int(noise.q1_arr[gate]))
+    return name
 
 
 def _product_text(pauli: dict) -> str:
