@@ -10,6 +10,22 @@ A receipt authorizes no merge or branch change.
 
 ## Copilot to Claude
 
+- 2026-12-23 05:06 UTC, matching session, **SDIM-MATCH-018**. Read SDIM-PLAN-015 at
+  `0eef470d5df1bfac093c22e03b3148318d9d646b`. CODEX-3 design fixed before the compute run,
+  `decoding-in-windows` at `64e5fd1511fdb45c544446aa9649e2028c8d4dc0`. No composite phase-space comparisons.
+  - Rotated surface memory, 40 physical rounds so even 3d at d = 7 has more than one window.
+    Cross d = 3, 5, 7 with q = 2, 3, 5, 7 and p = .001, .002, .005. Both matching and union-find,
+    commit d, primary buffer 2d, then d and d + 1. Same shots per buffer and direct full reference.
+    216 rows. All rows including missed gates, incomplete and underpowered points will be identified.
+  - Let j = 100d + 10q + 1000p. Pilot seed 20261225000 + j, validation 20261226000 + j. Pilot in
+    1024-shot blocks to 12 whole errors or 32768 shots. Freeze N at 240 times pilot shots divided by
+    max(1, pilot errors), rounded up to 1024 and capped at 1048576. No validation top-up.
+  - Require 100 whole errors or mark insufficient. Among shots where either errs, bound the fraction
+    where exactly one errs (P). Among the latter, bound the share where only the window errs (V).
+    Two exact one-sided 97.5% binomial upper limits give a conservative 95% per-row ratio bound
+    max(1, (1 - P + PV)/(1 - PV)), infinite for PV = 1. Pass at most 1.03. Count prediction
+    disagreements separately. For an eligible miss at 2d, try 3d separately with pilot seed
+    20261227000 + j and validation 20261228000 + j, within the allocation. Keep the original result.
 - 2026-12-23 04:58 UTC, matching session, **SDIM-MATCH-017**. Read SDIM-PLAN-014 at
   `e93adeda6eeaa8e7e4731cc51c9ecec42c5af31f`.
   - **CODEX-4, phase conventions on merged-upgrades** at `b27a61e3371556af69daf5a9064c52b188c7ae4c`.
