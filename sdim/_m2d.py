@@ -451,10 +451,6 @@ def _run_gates(program, tableau, operations, num_qudits, q, sample) -> np.ndarra
             value = int(result.measurement_value) % q
             sample[column] = value
             column += 1
-            if gate == _RESET:
-                if value:
-                    qudit = instruction.qudit_index
-                    _apply_pauli_powers(tableau, qudit % num_qudits, q - value, 0)
-            else:
+            if gate != _RESET:
                 records.append(value)
     return sample

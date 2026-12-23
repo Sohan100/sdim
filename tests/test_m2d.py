@@ -11,6 +11,7 @@ import numpy as np
 import pytest
 
 from sdim import Circuit, Program, _backend
+from sdim._feedback_rewrite import FeedbackProgram
 from sdim._m2d import compile_m2d_converter
 from sdim.stim_io import from_stim
 
@@ -457,3 +458,29 @@ def test_composite_reference_takes_zero_for_every_random_outcome(q):
         np.testing.assert_array_equal(converter.reference_sample, [0, 0, 1])
         detectors, _ = converter.convert(records)
         np.testing.assert_array_equal(detectors, [[0, 0, 0], [q - 1, 2, q - 1]])
+
+
+@pytest.mark.parametrize("native", [True, False])
+@pytest.mark.parametrize("q", [2, 3])
+def test_reference_sample_after_resets(q, native):
+    """What every noiseless shot of the frame sampler shares holds in the reference sample: fixed records and differences."""
+    steps = [("H", (0,), {}), ("RESET", (0,), {}), ("X", (1,), {}), ("RESET", (1,), {}), ("M", (0,), {}),
+             ("M", (1,), {}), ("X", (2,), {}), ("M", (2,), {}), ("feedback", ("CNOT", 2, 0), {}), ("M", (0,), {}),
+             ("RESET", (0,), {}), ("M", (0,), {})]
+    circuits = [_circuit(steps, q, 3)]
+    for seed in range(60):
+        ops = [op for op in _random_ops(random.Random(seed), q, 3, 30, True) if op[0] not in ("N1", "N2")]
+        circuits.append(_circuit(ops + [("RESET", (0,), {}), ("M", (0,), {}), ("M", (1,), {})], q, 3))
+    compared = 0
+    with contextlib.nullcontext() if native else _backend._without_native():
+        for circuit in circuits:
+            converter = compile_m2d_converter(circuit)
+            rows = FeedbackProgram(circuit).sample_measurements(80)[:, converter._record_columns]
+            reference = converter.reference_sample
+            for differences, value in ((rows, reference), *(((rows - rows[:, [k]]) % q, (reference - reference[k]) % q)
+                                                            for k in range(rows.shape[1]))):
+                fixed = (differences == differences[0]).all(axis=0)
+                assert np.array_equal(value[fixed], differences[0][fixed])
+                compared += int(np.count_nonzero(differences[0][fixed]))
+        assert compile_m2d_converter(circuits[0]).reference_sample.tolist() == [0, 0, 1, 1, 0]
+    assert compared > 100
