@@ -184,6 +184,14 @@ struct AddResidues {
     }
 };
 
+// A NumPy array that takes over a vector. numpy_out.hpp knows fewer types.
+template <class T>
+nb::object owned_array(std::vector<T>&& values) {
+    auto* data = new std::vector<T>(std::move(values));
+    nb::capsule owner(data, [](void* p) noexcept { delete static_cast<std::vector<T>*>(p); });
+    return nb::ndarray<nb::numpy, T, nb::ndim<1>>(data->data(), {data->size()}, owner).cast();
+}
+
 // The rows of some shots: the number of detectors that are not zero in each, their columns and values, and the
 // observables, which stay dense.
 struct SparseOut {
@@ -403,11 +411,11 @@ nb::object sparse_rows(Table blocks, Cells cells, Array<uint64_t> counts, Array<
     if (!drawn) {
         return nb::none();
     }
-    const size_t n_rows = out.counts.size(), n_cols = out.cols.size(), n_obs = out.obs.size();
-    nb::object values = q == 2 ? nb::none() : numpy_array<uint32_t>(std::move(out.values), n_cols);
+    const size_t n_rows = out.counts.size(), n_cols = out.cols.size();
+    nb::object values = q == 2 ? nb::none() : owned_array(std::move(out.values));
     return nb::make_tuple(numpy_array<int64_t>(std::move(out.counts), n_rows),
                           numpy_array<int64_t>(std::move(out.cols), n_cols), values,
-                          numpy_array<uint32_t>(std::move(out.obs), n_obs));
+                          owned_array(std::move(out.obs)));
 }
 
 // The CSR offsets and columns of the set bits of little-endian bit-packed rows (their padding bits are zero).
@@ -472,7 +480,7 @@ nb::object rows_nonzeros_t(const T* data, size_t n, size_t width) {
     }
     const size_t n_cols = cols.size();
     return nb::make_tuple(numpy_array<int64_t>(std::move(offsets), n + 1),
-                          numpy_array<int64_t>(std::move(cols), n_cols), numpy_array<T>(std::move(values), n_cols));
+                          numpy_array<int64_t>(std::move(cols), n_cols), owned_array(std::move(values)));
 }
 
 // The CSR offsets, columns and values of the entries that are not zero of C-contiguous rows of uint8, uint16, uint32
