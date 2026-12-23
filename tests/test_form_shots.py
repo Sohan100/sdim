@@ -394,7 +394,7 @@ def test_what_the_first_shot_leaves_to_a_plan():
     native = _backend._native() is not None
     layers = functools.partial(globals()["layers"], scalars=False)
     assert takes(layers(3, 64, 2, rng)) == native
-    for circuit in (layers(3, 63, 2, rng), layers(3, 64, 2, rng, noise=0.1), Circuit(64, 3)):
+    for circuit in (layers(3, 31, 2, rng), layers(3, 64, 2, rng, noise=0.1), Circuit(64, 3)):
         assert not takes(circuit)
     # At most 4,096 records.
     for more in (0, 1):

@@ -46,7 +46,7 @@ _SMALL, _FEW_QUDITS = (4096, 1024), 256
 
 # At q > 2, the qudits from which on a first shot comes from the tableau, and the records up to which some plan is sure to
 # serve the circuit later.  The forms of r records have at most (r / 2)^2 terms, and r / 2 more for the random ones.
-_SHOT_QUDITS, _SHOT_RECORDS = 64, 1 << 12
+_SHOT_QUDITS, _SHOT_RECORDS = 32, 1 << 12
 # A circuit with noise on so many qudits is dense if a single Z goes to _DENSE_SPREAD qudits on average.  In the memory
 # of a surface code it goes to about 4.
 _DENSE_QUDITS, _DENSE_SPREAD = 128, 8

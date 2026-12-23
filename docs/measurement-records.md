@@ -90,7 +90,7 @@ The later shots of a dense circuit would be faster with the relations. In the sa
 
 The memory of a surface code keeps its relations, also where the search takes longer than a shot of the default sampler. At q = 3 and distance 21 the search takes 28 ms, and a first shot of the default sampler 13. That shot can't stand in for the first one here, because its row is another one. Every later shot is faster with the relations.
 
-Without noise, a first call for one shot at q > 2 does not wait for the forms. From 64 qudits on and up to 4,096 records we run one shot of the tableau, where random outcome f is fill f. The definition of the fills makes this the same row. The next call makes the forms.
+Without noise, a first call for one shot at q > 2 does not wait for the forms. From 32 qudits on and up to 4,096 records we run one shot of the tableau, where random outcome f is fill f. The definition of the fills makes this the same row. The next call makes the forms.
 
 The run may keep $2^{28}$ bytes, counted as one number for each qudit and record. A larger circuit takes the search. The number of shots plays no part in these rules, so a seed gives the same rows in every call. `sdim/_form_shots.py` has them.
 
@@ -113,23 +113,27 @@ These are microseconds for a call on one core of a 2.3 GHz Xeon with AVX-512, at
 
 On a new circuit the first shot takes less than half the time of the default sampler and 1.8 to 3.3 times that of Stim. The search takes about 0.4 ms of it at d = 11 and 4 ms at d = 21. A new `Program` of a circuit that was sampled before is a third case. The default sampler keeps a cache for the circuit and takes 0.2 ms at d = 11. This one searches again and takes 0.7 ms.
 
-Large random circuits are the hard case for the search. The next table has n qudits with 30n random H, P and CNOT gates and a measurement of all of them, and then the same once more, without noise. The times are milliseconds for the first shot of a new circuit.
+Large random circuits are the hard case for the search. The next table has n qudits with 30n random H, P and CNOT gates and a measurement of all of them, and then the same once more, without noise. The times are milliseconds for a call for one shot. The first call has a new circuit, and the second and third ones are from the same program.
 
-| Circuit | With fills | Default |
-|---|---:|---:|
-| q = 2, n = 100 | 0.7 | 1.3 |
-| q = 2, n = 400 | 4.8 | 20 |
-| q = 2, n = 900 | 22 | 145 |
-| q = 2, n = 1,500 | 70 | 607 |
-| q = 2, n = 3,000 | 451 | 4,722 |
-| q = 3, n = 400 | 39 | 598 |
-| q = 3, n = 900 | 364 | 6,565 |
-| q = 3, n = 1,500 | 1,438 | 40,628 |
-| q = 5, n = 400 | 104 | 820 |
-| q = 5, n = 900 | 1,078 | 9,550 |
-| q = 5, n = 1,500 | 4,808 | 54,527 |
+| Circuit | First, with fills | First, default | Second, with fills | Second, default | Third, with fills | Third, default |
+|---|---:|---:|---:|---:|---:|---:|
+| q = 2, n = 100 | 1.2 | 1.5 | 0.02 | 1.0 | 0.01 | 0.6 |
+| q = 2, n = 400 | 5.0 | 6.2 | 0.02 | 2.7 | 0.01 | 2.2 |
+| q = 2, n = 900 | 14 | 15 | 0.03 | 6.6 | 0.01 | 5.7 |
+| q = 2, n = 1,500 | 27 | 30 | 0.04 | 15 | 0.02 | 14 |
+| q = 2, n = 3,000 | 121 | 110 | 0.04 | 86 | 0.03 | 73 |
+| q = 3, n = 100 | 1.3 | 1.8 | 1.5 | 1.2 | 0.03 | 0.8 |
+| q = 3, n = 400 | 8.1 | 8.5 | 19 | 5.2 | 0.08 | 4.9 |
+| q = 3, n = 900 | 26 | 30 | 88 | 23 | 0.13 | 22 |
+| q = 3, n = 1,500 | 74 | 82 | 318 | 68 | 0.22 | 67 |
+| q = 5, n = 100 | 1.2 | 1.8 | 1.5 | 1.2 | 0.02 | 0.9 |
+| q = 5, n = 400 | 9.9 | 11 | 17 | 8.1 | 0.06 | 7.9 |
+| q = 5, n = 900 | 71 | 74 | 123 | 67 | 0.20 | 67 |
+| q = 5, n = 1,500 | 293 | 298 | 445 | 281 | 0.44 | 280 |
 
-On other random circuits with few and many measurements, the first shot at q = 2 took 0.06 to 1.18 times as long as with the default, for 144 circuits of 30 to 1,500 qubits. The slowest of them have 100 qubits and a measurement after every gate. At q = 3 and q = 5 it took 0.08 to 0.75 times as long, for 216 circuits of 30 to 200 qudits.
+At q = 3 and q = 5 the first call runs one shot of the tableau, and the second call makes the forms. So the second call is slower than with the default, and all later ones are faster. At q = 2 the first call makes the forms, which takes 1.1 times as long as the default at n = 3,000.
+
+We also took random circuits with 3, 10 and 30 gates for each qudit, of which 1, 10, 30 and 50 percent are measurements. At q = 2, for 60 circuits of 30 to 1,500 qubits, the first call took 0.29 to 1.84 times as long as with the default, and 18 of them were slower. The slowest have 1,000 and 1,500 qubits and 30 gates for each. The first two calls together took 0.18 to 1.09 times as long. At q = 3 and q = 5, for 120 circuits of 30 to 200 qudits, the first call took 0.31 to 1.04 times as long, and the first two together 0.20 to 1.77 times.
 
 At composite q an outcome can be uniform on a part of $\mathbb{Z}_q$. The default sampler runs these circuits.
 
