@@ -6657,6 +6657,7 @@ class _Compiled:
     """
 
     no_tables = False   # True when no noise gate has a table (tables is all None)
+    gauges = ()         # the rows of `_gauge_rows`, with `_compile(..., gauges=True)`
 
     def __init__(self, dimension, num_detectors, num_observables, detector_labels, observable_labels,
                  ir_index, gate_id, codes, channels, q0, q1, prob, pi, tables, probe_start, ptr, tgt, val):
@@ -7144,7 +7145,7 @@ def _split_build(circuit: Circuit, operations, n_qudits: int, d: int) -> tuple:
     return ir_array, detector_info, noise, plain
 
 
-def _compile(circuit: Circuit, backward: bool | None = None) -> _Compiled:
+def _compile(circuit: Circuit, backward: bool | None = None, gauges: bool = False) -> _Compiled:
     """
     Computes the unit-fault responses of every noise gate. See `compile_unit_responses`.
 
@@ -7158,6 +7159,10 @@ def _compile(circuit: Circuit, backward: bool | None = None) -> _Compiled:
     The noise gates are left out of the circuit handed to `Program._build_ir`
     when that does not change what it returns or raises, since it would
     otherwise draw a noise sample for each of them.
+
+    With `gauges`, detectors that are random without noise are allowed. The responses are then
+    the ones `_without_gauge_pivots` gives and `gauges` of the result holds the generators of the
+    random part. sdim._native's sweeps stop at a random detector, so the kernels here run instead.
     """
     # Before any other work: T and T_INV are not Clifford gates (see sdim.magic).
     _refuse_non_clifford_gates([circuit], "sdim.dem")
@@ -7170,7 +7175,7 @@ def _compile(circuit: Circuit, backward: bool | None = None) -> _Compiled:
     # One pass over the circuit: the non-noise ops, and each noise gate with its IR index
     # (_build_ir drops identity gates, id 0) and the number of non-noise ops before it.
     operations = _backend.compile_operations(circuit)
-    if backward:
+    if backward and not gauges:
         compiled = _store_compiled(operations, circuit, n_qudits, d)
         if compiled is not None:
             return compiled
@@ -7258,7 +7263,7 @@ def _compile(circuit: Circuit, backward: bool | None = None) -> _Compiled:
         # The fault sits right after the gate: the kernel starts at the first op after probe_op.
         probe_ops = [noise[row][2] - 1 for row in gate_rows] if plain else ir_indices
 
-    if backward and incidence is not None:
+    if backward and incidence is not None and not gauges:
         code_arr = np.array(codes, dtype=np.int64)
         q0_arr = np.array(q0s, dtype=np.int64)
         q1_arr = np.array(q1s, dtype=np.int64)
@@ -7314,12 +7319,132 @@ def _compile(circuit: Circuit, backward: bool | None = None) -> _Compiled:
         ptr, tgt, val = _run_probes(gid, qa, qb, mul_a, mul_inv, rec_of_op, qptr, qops, posa, posb, rptr, rtgt,
                                     rcoef, probe_op, probe_qudit, probe_kind, d, n_targets, n_qudits)
     random_targets = np.unique(tgt[ptr[n_noise_probes]:]).tolist()
-    if random_targets:
+    rows = []
+    if random_targets and gauges:
+        random_observables = [t for t in random_targets if t >= n_det]
+        if random_observables:
+            _raise_random_targets(random_observables, n_det)
+        rows = _gauge_rows(ptr[n_noise_probes:], tgt, val, d)
+    elif random_targets:
         _raise_random_targets(random_targets, n_det)
     end = int(ptr[n_noise_probes])
     ptr = ptr[:n_noise_probes + 1]
-    return _Compiled(d, n_det, n_obs, det_labels, obs_labels, ir_indices, gate_ids, codes, channels,
-                     q0s, q1s, probs, pis, tables, probe_start, ptr, tgt[:end], val[:end])
+    tgt, val = tgt[:end], val[:end]
+    if rows:
+        ptr, tgt, val = _without_gauge_pivots(ptr, tgt, val, rows, d)
+    compiled = _Compiled(d, n_det, n_obs, det_labels, obs_labels, ir_indices, gate_ids, codes, channels,
+                         q0s, q1s, probs, pis, tables, probe_start, ptr, tgt, val)
+    compiled.gauges = rows
+    return compiled
+
+
+def _gauge_rows(ptr, tgt, val, d: int) -> list:
+    """
+    A basis of the span of the responses ptr[k]:ptr[k + 1] of tgt and val mod the prime d, as sorted
+    dicts {target: coefficient}. The pivot of a row is its largest target. It has coefficient 1 there
+    and no other row has that target. The rows come in increasing order of their pivots.
+
+    Equal lines are read once, so a circuit with many random records costs its distinct ones.
+    """
+    rows: dict = {}         # pivot -> row
+    holders: dict = {}      # target -> the pivots of the rows that have it
+    seen = set()
+    for k in np.flatnonzero(np.diff(ptr) > 0).tolist():
+        a, b = int(ptr[k]), int(ptr[k + 1])
+        # Reduce by the rows there are. They hold no pivot but their own, so one pass is enough.
+        new = dict(zip(tgt[a:b].tolist(), val[a:b].tolist()))
+        key = tuple(sorted(_scaled_by(new, pow(new[max(new)], -1, d), d).items()))
+        if key in seen:
+            continue
+        seen.add(key)
+        for t in [t for t in new if t in rows]:
+            _subtract_multiple(new, rows[t], new[t], d)
+        if not new:
+            continue
+        pivot = max(new)
+        new = _scaled_by(new, pow(new[pivot], -1, d), d)
+        for p in list(holders.get(pivot, ())):
+            row = rows[p]
+            before = set(row)
+            _subtract_multiple(row, new, row[pivot], d)
+            for t in before - row.keys():
+                holders[t].discard(p)
+            for t in row.keys() - before:
+                holders.setdefault(t, set()).add(p)
+        rows[pivot] = new
+        for t in new:
+            holders.setdefault(t, set()).add(pivot)
+    return [dict(sorted(rows[p].items())) for p in sorted(rows)]
+
+
+def _scaled_by(row: dict, c: int, d: int) -> dict:
+    return {t: c * v % d for t, v in row.items()}
+
+
+def _subtract_multiple(row: dict, other: dict, c: int, d: int) -> None:
+    """row <- row - c * other mod d, in place, without its zeros."""
+    for t, v in other.items():
+        x = (row.get(t, 0) - c * v) % d
+        if x:
+            row[t] = x
+        else:
+            row.pop(t, None)
+
+
+def _without_gauge_pivots(ptr, tgt, val, rows: list, d: int) -> tuple:
+    """
+    The responses (ptr, tgt, val) with a multiple of the rows of `_gauge_rows` taken from each one so
+    that none has a pivot left. Each row is added to the detectors with a uniformly random factor,
+    independent of all noise, so this changes no law.
+    """
+    pivots = {max(row): row for row in rows}
+    hit = np.flatnonzero(np.isin(tgt, np.fromiter(pivots, dtype=np.int64, count=len(pivots))))
+    if not len(hit):
+        return ptr, tgt, val
+    sizes = np.diff(ptr)
+    pieces_t, pieces_v, done = [], [], 0
+    for k in np.unique(np.searchsorted(ptr, hit, side="right") - 1).tolist():
+        a, b = int(ptr[k]), int(ptr[k + 1])
+        new = dict(zip(tgt[a:b].tolist(), val[a:b].tolist()))
+        for t in [t for t in new if t in pivots]:
+            _subtract_multiple(new, pivots[t], new[t], d)
+        order = sorted(new)
+        pieces_t += [tgt[done:a], np.array(order, dtype=np.int64)]
+        pieces_v += [val[done:a], np.array([new[t] for t in order], dtype=np.int64)]
+        sizes[k] = len(order)
+        done = b
+    out = np.zeros(len(ptr), dtype=np.int64)
+    np.cumsum(sizes, out=out[1:])
+    return out, np.concatenate(pieces_t + [tgt[done:]]), np.concatenate(pieces_v + [val[done:]])
+
+
+# The source of a mechanism that stands for detectors that are random without noise.
+_GAUGE_SOURCE = "gauge"
+
+
+def _dem_with_gauges(circuit: Circuit, merge: bool = True) -> DetectorErrorModel:
+    """
+    `DetectorErrorModel.from_circuit` for circuits with detectors that are random without noise.
+
+    The random part of the detectors is a uniformly random element of a subspace of Z_q^n. Each
+    vector of a basis of it becomes a mechanism of probability 1 with that one generator, which adds
+    a uniform multiple of it (at q = 2, Stim's `error(0.5)`). They come first in the model. Each has
+    a pivot, its largest detector, that no other mechanism has. The law of the model is the law of
+    the frame simulator. Without a random detector the model is `from_circuit`'s.
+
+    Raises:
+        ValueError: As `from_circuit`, and for a random logical observable or a composite q.
+    """
+    if not _is_prime(circuit.dimension):
+        raise ValueError("Compact qudit DEMs require a prime dimension (Z_d must be a field).")
+    with _gc_paused():
+        compiled = _compile(circuit, gauges=True)
+        mechanisms = compiled.mechanisms(merge)
+        return DetectorErrorModel(
+            dimension=_plain_int(circuit.dimension), num_detectors=_plain_int(compiled.num_detectors),
+            num_observables=_plain_int(compiled.num_observables),
+            mechanisms=[ErrorMechanism(1.0, [dict(row)], _GAUGE_SOURCE) for row in compiled.gauges] + mechanisms,
+            detector_labels=list(compiled.detector_labels), observable_labels=list(compiled.observable_labels))
 
 
 # The last _compile of a circuit held as a store (see sdim.program._FrameCache): (the snapshot

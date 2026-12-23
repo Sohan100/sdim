@@ -19,7 +19,7 @@ What it supports:
     - DETECTOR and LOGICAL_OBSERVABLE with sdim's semantics (see `detector_law`);
     - forced Pauli faults X^x Z^z at any location (see `Fault`);
     - the noise gates N1 ('d', 'f' and 'p' with prob) and N2 (prob, or an explicit prob_dist over
-      the q**4 Paulis in sdim's (x1, z1, x2, z2) order).  They are enumerated exactly: each one
+      the q**4 Paulis in sdim's (x1, z1, x2, z2) order), and pauli_probs tables of both.  They are enumerated exactly: each one
       branches into the Paulis it applies, with their probabilities, so the law is the exact
       mixture.  A circuit whose branch tree grows past `max_branches` leaves is refused with a
       ValueError, so this is for small circuits only.
@@ -335,10 +335,20 @@ def _noise_terms(instruction, d: int) -> list:
     N1 'd': a uniformly random non-identity X^a Z^b with probability prob.  'f': X^a, a uniform in
     1..q-1, with probability prob.  'p': Z^b likewise.  N2 with prob: a uniformly random non-identity
     two-qudit Pauli; with prob_dist: entry i is the Pauli (x1, z1, x2, z2) at position i of
-    itertools.product(range(d), repeat=4).
+    itertools.product(range(d), repeat=4).  A gate with pauli_probs: each key (x, z) or
+    (x1, z1, x2, z2) with its probability, a '*' being an exponent of its own, uniform on 1..q-1.
     """
     params = instruction.params or {}
     _check_size(d ** (2 if instruction.name == "N1" else 4), f"the Pauli list of {instruction.name} at d = {d}")
+    table = params.get("pauli_probs")
+    if table is not None:
+        terms = []
+        for key, probability in table.items():
+            choices = [range(1, d) if e == "*" else (int(e),) for e in key]
+            paulis = list(itertools.product(*choices))
+            terms += [(float(probability) / len(paulis), [(j // 2, e[j], e[j + 1]) for j in range(0, len(e), 2)])
+                      for e in paulis]
+        return [(pr, paulis) for pr, paulis in [(1.0 - sum(pr for pr, _ in terms), [])] + terms if pr > 1e-15]
     if instruction.name == "N1":
         channel = params.get("noise_channel", params.get("channel", "d"))
         p = float(params.get("prob", 0.0))
