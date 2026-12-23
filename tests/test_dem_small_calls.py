@@ -243,3 +243,31 @@ def test_a_refused_packed_call_does_not_move_the_sampler():
     with pytest.raises(ValueError):
         sampler.sample(1, bit_packed=True)
     assert all(np.array_equal(a, b) for a, b in zip(sampler.sample(5), dem.compile_sampler(1).sample(5)))
+
+
+@pytest.mark.parametrize("q", (2, 3))
+def test_few_blocks_give_the_rows_of_many_on_every_instruction_set(q, monkeypatch):
+    """Calls of 1 to 9 blocks, whole and cut, against the first rows of one call of 40 blocks."""
+    dem = model(q, detectors=30, mechanisms=300, seed=3)
+    monkeypatch.setattr(_backend, "native_isa", lambda: "scalar")
+    whole = {packed: dem.compile_sampler(8, dtype=np.uint8).sample(40 * 256, bit_packed=packed)
+             for packed in ((False, True) if q == 2 else (False,))}
+    for isa in _backend.native_supported_isas() if _backend._native() is not None else ("scalar",):
+        monkeypatch.setattr(_backend, "native_isa", lambda isa=isa: isa)
+        for packed, want in whole.items():
+            for shots in [*range(256, 2305, 256), 257, 511, 700, 1000, 2047, 2100, 40 * 256]:
+                got = dem.compile_sampler(8, dtype=np.uint8).sample(shots, bit_packed=packed)
+                assert all(np.array_equal(a, b[:shots]) for a, b in zip(got, want)), (isa, packed, shots)
+
+
+@pytest.mark.parametrize("threads", (1, 2, 3, 4, 7))
+def test_few_blocks_for_each_thread_give_the_same_rows(threads, monkeypatch):
+    dem = model(2, detectors=30, mechanisms=300, seed=4)
+    want = dem.compile_sampler(9, dtype=np.uint8).sample(37 * 256 + 5, bit_packed=True)
+    monkeypatch.setattr(dem_module, "_SAMPLE_PARALLEL_WORK", 0)
+    monkeypatch.setattr(dem_module, "_thread_count", lambda: threads)
+    for blocks in (2, 3, 5, 8, 9, 17, 37):
+        for packed in (True, False):
+            rows = dem.compile_sampler(9, dtype=np.uint8).sample(blocks * 256 + 5, bit_packed=packed)
+            for a, b in zip(rows, want):
+                assert np.array_equal(a if packed else np.packbits(a, axis=1, bitorder="little"), b[:blocks * 256 + 5])
