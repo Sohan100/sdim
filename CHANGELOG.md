@@ -1064,3 +1064,4 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
   qudit dimension before converting to signed integers. Values above `2**63 - 1` could previously
   give incorrect predictions at odd dimensions.
 - The opt-in chain walk of the DEM sampler (`SDIM_DEM_CHAIN=1`) runs its AVX2 kernels only on a CPU that shows BMI1, BMI2 and LZCNT, which they use, and the portable kernel otherwise. A virtual machine that hides LZCNT could give wrong samples without an error. The default samplers are not affected
+- With numba's JIT switched off (`NUMBA_DISABLE_JIT=1`), sampling at a probability below about 1e-308 no longer warns "invalid value encountered in scalar subtract". The values do not change
