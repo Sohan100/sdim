@@ -334,8 +334,9 @@ def test_model_of_the_deferred_form(q):
     found = detector_error_model(c)
     expected = DetectorErrorModel.from_circuit(deferred(c))
     assert rewrite(c).circuit.num_qudits > 6
-    lines = lambda model: sorted((round(m.probability, 12), str([sorted(g.items()) for g in m.generators]))
-                               for m in model.mechanisms)
+    def lines(model):
+        return sorted((round(m.probability, 12), str([sorted(g.items()) for g in m.generators]))
+                      for m in model.mechanisms)
     assert lines(found) == lines(expected) and len(found.mechanisms) > 10
 
 
@@ -398,7 +399,7 @@ def test_noisy_samples_follow_the_law(q):
 
 @pytest.mark.parametrize("q", (2, 3, 5, 65537, 2147483629))
 def test_one_reference_shot(q):
-    """The frame rows follow the NumPy seed alone, and no call after the first reads the circuit."""
+    """The frame rows follow the NumPy seed alone, and a changed circuit is rewritten."""
     c = corrected_memory(q)
     fed = FeedbackProgram(c)
 
@@ -425,5 +426,52 @@ def test_one_reference_shot(q):
     other.sample_detectors(10)
     assert np.random.get_state()[1].tolist() == after
     assert fed._program.kept
-    c.add_gate("X", 0)
-    assert same(rows(fed, 5), first)
+    # A gate appended, then a parameter of an instruction changed in place: rows and shot are those
+    # of a new object, and a shot read after a change is that of its call.
+    def shot(program):
+        return [[r.measurement_value for rounds in qudit for r in rounds] for qudit in program.measurement_results]
+
+    before = FeedbackProgram(c)
+    before.sample_measurements(1)
+    fed.sample_measurements(1)
+    c.add_gate("M", 0)
+    assert shot(fed) == shot(before)
+    changed = rows(fed, 5)
+    assert changed[0].shape[1] == first[0].shape[1] + 1 and same(changed, rows(FeedbackProgram(c), 5))
+    noise = next(o for o in c.operations if o.name == "N1")
+    noise.params["prob"] = 1.0
+    noisy = rows(fed, 5)
+    assert not same(noisy, changed) and same(noisy, rows(FeedbackProgram(c), 5))
+
+
+def test_the_dimension_and_gates_checked_again():
+    c = Circuit(2, 3)
+    c.add_gate("M", 0)
+    c.add_gate("CNOT", "rec[-1]", 1)
+    c.add_gate("M", 1)
+    fed = FeedbackProgram(c)
+    c.dimension = 4
+    for call in (lambda: rewrite(c), lambda: FeedbackProgram(c), lambda: fed.sample_measurements(1)):
+        with pytest.raises(ValueError, match="FEEDBACK needs a prime dimension, not 4"):
+            call()
+    for q, name in ((2, "T"), (3, "TPP"), (3, "SPP")):
+        c = Circuit(2, q)
+        c.add_gate("M", 0)
+        c.add_gate("CNOT", "rec[-1]", 1)
+        if name == "T":
+            c.add_gate(name, 0)
+        else:
+            c.add_gate(name, "Z0")
+        with pytest.raises(ValueError) as expected:
+            Program(rewrite_free(c))
+        with pytest.raises(ValueError) as found:
+            rewrite(c)
+        assert str(found.value) == str(expected.value) and name in str(found.value)
+
+
+def rewrite_free(c):
+    """c with a TICK in the place of its FEEDBACK."""
+    out = Circuit(c.num_qudits, c.dimension)
+    for op in c.operations:
+        out.add_gate("TICK") if op.name == "FEEDBACK" else out.operations.append(op)
+    return out

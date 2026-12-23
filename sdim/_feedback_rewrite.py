@@ -21,12 +21,15 @@ import numpy as np
 
 from . import _backend
 from ._magic_feedback import FEEDBACK_GATE_ID, read
+from ._primes import isprime
 from .circuit import Circuit, CircuitInstruction
-from .gatedata import FEEDBACK_PAULI_NAMES, FEEDBACK_PAULIS
-from .program import Program, _FrameShots, _FrameStream
+from .gatedata import (FEEDBACK_PAULI_NAMES, FEEDBACK_PAULIS, NON_CLIFFORD_GATE_IDS,
+                       MAGIC_ONLY_CLIFFORD_GATE_IDS, _non_clifford_gate_error)
+from .program import Program, _FrameCache, _FrameShots, _FrameStream, _PROGRAM_REFUSAL
 
 _UNITS = {FEEDBACK_PAULI_NAMES[gate]: units for gate, units in FEEDBACK_PAULIS.items()}
 _M, _M_X, _RESET = 14, 15, 16
+_REFUSED = frozenset(NON_CLIFFORD_GATE_IDS + MAGIC_ONLY_CLIFFORD_GATE_IDS) - {FEEDBACK_GATE_ID}
 _TWO_QUDIT = (9, 10, 11, 12, 13, 18)
 
 
@@ -100,6 +103,8 @@ def _parse(circuit: Circuit) -> tuple:
             feedback[i] = (record, a % n, *units)
         elif gate == 0:
             identities.append(i)
+        elif gate in _REFUSED:
+            raise _non_clifford_gate_error(instr.name, _PROGRAM_REFUSAL, i)
     return operations, used, measured, feedback, records, identities, from_end
 
 
@@ -150,12 +155,16 @@ def rewrite(circuit: Circuit) -> Rewritten:
     Time and memory are linear in the circuit.
 
     Raises:
-        ValueError: If a FEEDBACK names no earlier M or M_X record or another Pauli, or the circuit
-            has a gate that is not Clifford.
+        ValueError: If a FEEDBACK names no earlier M or M_X record or another Pauli, the circuit
+            has a FEEDBACK and a composite dimension, or it has a gate that Program refuses as not
+            Clifford.
         IndexError: If a gate acts on a qudit outside the circuit.
     """
     n, d = circuit.num_qudits, circuit.dimension
     operations, used, measured, feedback, records, identities, from_end = _parse(circuit)
+    # add_gate checks this, but the dimension may have been set since.
+    if feedback and not isprime(d):
+        raise ValueError(f"FEEDBACK needs a prime dimension, not {d}.")
     next_use = _next_uses(used, measured, feedback)
     resets = _find_resets(used, measured, records, feedback, next_use, d)
     in_reset = {i for run in resets.values() for i in run}
@@ -263,7 +272,8 @@ class _OneReference(Program):
     """
     The Program of a rewritten circuit.  Its frame sampler makes the reference shot once, from a
     fixed state of `random`, and keeps what it built: the frame simulator randomizes the outcomes
-    around any one shot.  Later calls draw nothing from `random` and do not read the circuit again.
+    around any one shot.  Later calls draw nothing from `random`, and do not check the rewritten
+    circuit for changes: FeedbackProgram makes a new one where the original changes.
     """
 
     kept = None                         # whether the frame cache is kept, None before it is built
@@ -301,22 +311,41 @@ class _OneReference(Program):
 class FeedbackProgram:
     """
     The sampling methods of Program for a circuit with FEEDBACK.  Arguments, results and messages
-    are Program's.  The frame sampler reads the circuit once and keeps one reference shot, so
-    under the same NumPy seed it gives the same rows whatever the state of `random`.
-    measurement_results and stabilizer_tableau hold the reference shot of the last call, and only
-    the original's qudits and records.
+    are Program's.  A call after a change of the circuit rewrites it again.  The frame sampler
+    keeps one reference shot, so under the same NumPy seed it gives the same rows whatever the
+    state of `random`.  measurement_results and stabilizer_tableau hold the reference shot of the
+    last call, and only the original's qudits and records.
     """
 
     def __init__(self, circuit: Circuit):
         self.circuits = [circuit]
-        self.num_qudits, self.dimension = circuit.num_qudits, circuit.dimension
-        self._rewritten = rewrite(circuit)
+        self._build()
+
+    def _build(self):
+        """Rewrites the circuit, and notes what it was."""
+        circuit = self.circuits[0]
+        rewritten = rewrite(circuit)
         # The checks of the circuit as it was written, with their messages.
-        Program(self._rewritten.stripped)
-        Program._build_ir([self._rewritten.stripped], 1, sample_noise=False)
-        self._program = _OneReference(self._rewritten.circuit)
+        Program(rewritten.stripped)
+        Program._build_ir([rewritten.stripped], 1, sample_noise=False)
+        # Program's test for a changed circuit (see _FrameCache), and nothing else of its cache.
+        entries, fields, params, copies, plain, _ = _FrameCache.snapshot_and_kind(self.circuits)
+        self._seen = _FrameCache(entries, fields, params, copies, None, None, None, None, None, None, 0, None, None,
+                                 plain)
+        # The circuit for the replay of the reference shot, which may come after a change.
+        frozen = Circuit(circuit.num_qudits, circuit.dimension)
+        frozen.gate_data = circuit.gate_data
+        frozen.operations = [_frozen(instr) for instr in circuit.operations]
+        self._frozen = frozen
+        self.num_qudits, self.dimension = circuit.num_qudits, circuit.dimension
+        self._rewritten = rewritten
+        self._program = _OneReference(rewritten.circuit)
         self._state = None
         self._shot = None
+
+    def _refresh(self):
+        if not self._seen.same_circuits(self.circuits):
+            self._build()
 
     def _before_call(self, options: dict):
         kept = (options.get("method", "frame") == "frame" and options.get("reference", "tableau") == "tableau"
@@ -330,12 +359,14 @@ class FeedbackProgram:
         return np.packbits(records.astype(np.uint8), axis=1, bitorder="little") if bit_packed else records
 
     def sample_measurements(self, shots: int, *, bit_packed: bool = False, **options) -> np.ndarray:
+        self._refresh()
         if bit_packed and self.dimension != 2:
             return Program(self._rewritten.stripped).sample_measurements(shots, bit_packed=True, **options)
         self._before_call(options)
         return self._columns(self._program.sample_measurements(shots, **options), bit_packed)
 
     def iter_measurements(self, shots: int, *, bit_packed: bool = False, **options):
+        self._refresh()
         if bit_packed and self.dimension != 2:
             return Program(self._rewritten.stripped).iter_measurements(shots, bit_packed=True, **options)
         self._before_call(options)
@@ -343,10 +374,12 @@ class FeedbackProgram:
         return (self._columns(chunk, bit_packed) for chunk in chunks)
 
     def sample_detectors(self, shots: int, **options) -> tuple:
+        self._refresh()
         self._before_call(options)
         return self._program.sample_detectors(shots, **options)
 
     def iter_detectors(self, shots: int, **options):
+        self._refresh()
         self._before_call(options)
         return self._program.iter_detectors(shots, **options)
 
@@ -358,7 +391,7 @@ class FeedbackProgram:
             now = random.getstate()
             random.setstate(self._state)
             try:
-                self._shot = _run_on_tableau(self.circuits[0])
+                self._shot = _run_on_tableau(self._frozen)
             finally:
                 random.setstate(now)
         return self._shot
@@ -372,6 +405,15 @@ class FeedbackProgram:
     def stabilizer_tableau(self):
         shot = self._reference()
         return Program(self._rewritten.stripped).stabilizer_tableau if shot is None else shot[0]
+
+
+def _frozen(instr):
+    """The instruction, with params of its own."""
+    if not instr.params:
+        return instr
+    frozen = copy.copy(instr)
+    frozen.params = dict(instr.params)
+    return frozen
 
 
 def _run_on_tableau(circuit: Circuit) -> tuple:
