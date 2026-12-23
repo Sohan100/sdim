@@ -88,6 +88,8 @@ At q > 2 the search is slow for dense circuits with noise. On 900 qudits with te
 
 The later shots of a dense circuit would be faster with the relations. In the same example a second shot takes 0.5 ms with them and 8 ms without. A long ladder of CNOT gates counts as dense too.
 
+The memory of a surface code keeps its relations, also where the search takes longer than a shot of the default sampler. At q = 3 and distance 21 the search takes 28 ms, and a first shot of the default sampler 13. That shot can't stand in for the first one here, because its row is another one. Every later shot is faster with the relations.
+
 Without noise, a first call for one shot at q > 2 does not wait for the forms. From 64 qudits on and up to 4,096 records we run one shot of the tableau, where random outcome f is fill f. The definition of the fills makes this the same row. The next call makes the forms.
 
 The run may keep $2^{28}$ bytes, counted as one number for each qudit and record. A larger circuit takes the search. The number of shots plays no part in these rules, so a seed gives the same rows in every call. `sdim/_form_shots.py` has them.

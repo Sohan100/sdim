@@ -280,8 +280,34 @@ class _Shot:
         self.noise = noise
 
 
-def first_plan(circuits: list, n: int, q: int) -> records.RecordPlan | None:
-    """The plan of circuits in |0>, or None for those that neither forms nor relations serve."""
+def _known_dense(program, circuits: list, n: int, q: int) -> bool:
+    """`is_dense`, which a program keeps under the keys of `_kept_plan` until a circuit changes."""
+    store = operations_of(circuits[0]) if len(circuits) == 1 else None
+    kept = program.__dict__.get("_record_dense")
+    if _backend.is_store(store) and not store.closed:
+        key = store, len(store.rows), len(store.pending), n, q
+        if kept is not None and kept[0][0] is store and not store.folded and kept[0][1:] == key[1:]:
+            return kept[1]
+        dense = is_dense(circuits, n, q)
+        if not store.closed and not _scalar_can_change(circuits[0]):
+            # Reading the store can have packed its rows.
+            program.__dict__["_record_dense"] = (store, len(store.rows), len(store.pending), n, q), dense
+        return dense
+    if kept is not None and kept[0] == ("copy", n, q) and kept[2].same_circuits(circuits):
+        return kept[1]
+    dense = is_dense(circuits, n, q)
+    program.__dict__["_record_dense"] = ("copy", n, q), dense, frame._snapshot(circuits)
+    return dense
+
+
+def first_plan(circuits: list, n: int, q: int, program=None) -> records.RecordPlan | None:
+    """
+    The plan of circuits in |0>, or None for those that neither forms nor relations serve.  The Program of the circuits
+    keeps that they are dense.
+    """
+    if q > 2 and n >= _DENSE_QUDITS:
+        if is_dense(circuits, n, q) if program is None else _known_dense(program, circuits, n, q):
+            return None
     size = 0
     for circuit in circuits:
         operations = operations_of(circuit)
@@ -291,7 +317,5 @@ def first_plan(circuits: list, n: int, q: int) -> records.RecordPlan | None:
         else:
             size += len(circuit.operations)
     small = size < _SMALL[q > 2] and n <= _FEW_QUDITS
-    if q > 2 and n >= _DENSE_QUDITS and is_dense(circuits, n, q):
-        return None
     return (None if small else form_plan(circuits, n, q, short=True)) or records.plan_of(circuits, n, q) \
         or form_plan(circuits, n, q)

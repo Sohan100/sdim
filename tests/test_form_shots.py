@@ -111,7 +111,7 @@ def test_the_shot_that_a_call_leaves():
             for forms in (True, False):
                 with pytest.MonkeyPatch.context() as patch:
                     if not forms:
-                        patch.setattr(_form_shots, "first_plan", records.plan_of)
+                        patch.setattr(_form_shots, "first_plan", lambda circuits, n, q, program: records.plan_of(circuits, n, q))
                     program = Program(circuit)
                     random.seed(case)
                     np.random.seed(case)
@@ -458,3 +458,46 @@ def test_both_kernels_count_the_same_spread(q, monkeypatch):
             assert _form_shots.spread(n, q, arrays) == found
         seen.add(found)
     assert len(seen) > 10
+
+
+def test_a_program_keeps_that_its_circuit_is_dense(monkeypatch):
+    asked = []
+    is_dense = _form_shots.is_dense
+    monkeypatch.setattr(_form_shots, "is_dense", lambda *args: asked.append(1) or is_dense(*args))
+    rng = np.random.default_rng(4)
+    circuit = layers(3, 128, 10, rng, noise=0.01)
+    program = Program(circuit)
+    for shots in (1, 1, 5, 300):
+        np.random.seed(shots)
+        random.seed(shots)
+        rows = program.sample_measurements(shots)
+        np.random.seed(shots)
+        random.seed(shots)
+        assert np.array_equal(rows, without_switch(Program(circuit), shots))
+    assert len(asked) == 1
+    # A circuit that has grown, or that is a list, is looked at again.
+    circuit.add_gate("M", 0)
+    program.sample_measurements(1)
+    program.sample_measurements(1)
+    assert len(asked) == 2
+    # A list can be edited in place.
+    operations = circuit.operations
+    program.sample_measurements(1)
+    program.sample_measurements(1)
+    assert len(asked) <= 3
+    before = len(asked)
+    del operations[-1]
+    program.sample_measurements(1)
+    program.sample_measurements(1)
+    assert len(asked) == before + 1
+    # Scalars that can change in place are read again.
+    scalar = np.array(2)
+    circuit = layers(3, 128, 10, rng, noise=0.01)
+    circuit.add_gate("MUL", 0, a=scalar)
+    circuit.add_gate("M", 0)
+    program = Program(circuit)
+    program.sample_measurements(1)
+    before = len(asked)
+    scalar[...] = 1
+    program.sample_measurements(1)
+    assert len(asked) > before
