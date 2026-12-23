@@ -465,11 +465,18 @@ class OtherInt(int):
     pass
 
 
+def no_params(*args):
+    instruction = CircuitInstruction(*args, params={})
+    instruction.params = None
+    return instruction
+
+
 #: Changes to the T gate (instruction 1), the noise gate (2), the detector (6) or the list, and whether the
 #: extension still reads the circuit.
 EDITS = {
     "nothing": (lambda ops: None, True),
-    "no params": (lambda ops: setattr(ops[1], "params", None), True),
+    "no params": (lambda ops: setattr(ops[1], "params", None), False),
+    "no params of a pair": (lambda ops: ops.__setitem__(2, no_params(ops[2].gate_data, "N2", 0, 1)), False),
     "no params of noise": (lambda ops: setattr(ops[2], "params", None), False),
     "params of its own": (lambda ops: setattr(ops[2], "params", {"prob": 0.2, "noise_channel": "f"}), True),
     "params changed in place": (lambda ops: ops[2].params.update(prob=0.3), True),
@@ -495,7 +502,7 @@ EDITS = {
     "outside": (lambda ops: setattr(ops[1], "qudit_index", 9), False),
     "huge": (lambda ops: setattr(ops[1], "qudit_index", 2 ** 70), False),
     "class": (lambda ops: ops.__setitem__(1, OtherInstruction(ops[1].gate_data, "T", 0, params={})), False),
-    "params of the class": (lambda ops: delattr(ops[1], "params"), True),
+    "params of the class": (lambda ops: delattr(ops[1], "params"), False),
     "expression": (lambda ops: ops[-1].params.update(expr="rec[-1] - rec[-2]"), True),
     "empty": (lambda ops: ops.clear(), True),
     "order": (lambda ops: ops.reverse(), None),
@@ -533,6 +540,27 @@ def test_edited_instructions_are_read_as_python_reads_them(edit, d, native):
     else:
         for name, value in want.items():
             assert_same(whole[name], value, name)
+
+
+@pytest.mark.parametrize("error", [KeyboardInterrupt, MemoryError, RuntimeError, AttributeError, TypeError])
+@pytest.mark.parametrize("field", ["params", "qudit_index", "name"])
+def test_an_error_while_an_instruction_is_read(field, error, native, monkeypatch):
+    """The extension leaves only a missing or unreadable attribute to Python."""
+    circuit = Circuit(2, 3)
+    circuit.add_gate("CS", 0, 1)
+    operations = circuit.operations
+    del operations[0].__dict__[field]
+
+    def refuse(self):
+        raise error("read")
+    monkeypatch.setattr(CircuitInstruction, field, property(refuse), raising=False)
+    with pytest.raises(error, match="read"):
+        magic.model(circuit)
+    if error in (AttributeError, TypeError):
+        assert magic._parse_store(circuit, 3, 2) is None
+    else:
+        with pytest.raises(error, match="read"):
+            magic._parse_store(circuit, 3, 2)
 
 
 @pytest.mark.parametrize("d", PRIMES)

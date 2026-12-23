@@ -24,6 +24,7 @@
 // do not depend on the order of their terms, so the rows are those of the kernel.
 #include "dem_walk.hpp"
 #include "magic_walk.hpp"
+#include "team.hpp"
 #include "numpy_out.hpp"
 
 #include "cpu.hpp"
@@ -3485,7 +3486,7 @@ bool run(const Plan& plan, const Pack& pack_any, int64_t c_lo, int64_t c_hi, con
          int64_t chunk, const U64_2& states, const I64_1& bin_ptr, const F64_1& bin_pmax, const F64_1& bin_log_keep,
          const I64_1& always_off, int64_t d, uint64_t thresh, uint64_t nprime, const I64_2& tab_info,
          const U64_1& tab_keep, const I64_1& tab_alias, const U64_1& tab_coef, int64_t bits_nd, int level,
-         MagicOut* magic, bool dirty) {
+         MagicOut* magic, bool dirty, int64_t threads) {
     const int64_t n_bins = static_cast<int64_t>(bin_pmax.shape(0));
     if (static_cast<int64_t>(bin_ptr.shape(0)) != n_bins + 1 || static_cast<int64_t>(bin_log_keep.shape(0)) != n_bins)
         return false;
@@ -3531,6 +3532,16 @@ bool run(const Plan& plan, const Pack& pack_any, int64_t c_lo, int64_t c_hi, con
             if (n_bins > 2 && c_hi - c_lo >= (4096 + chunk - 1) / chunk)
                 magic->sparse = lane_bins(plan, m.bin_ptr, m.bin_pmax, m.bin_log_keep, n_bins, n_always, chunk,
                                           magic->bins);
+            const int64_t blocks = c_hi - c_lo, tasks = std::min(blocks, 4 * threads);
+            if (threads > 1 && blocks > 1) {
+                nb::gil_scoped_release release;
+                sdim_native::on_team(tasks, threads, [&](int64_t i) {
+                    MagicOut own = *magic;
+                    walk<P, true>(g_tables, m, own, shots, chunk, st, c_lo + blocks * i / tasks,
+                                  c_lo + blocks * (i + 1) / tasks, level);
+                });
+                return true;
+            }
             run_walk<P, true>(m, *magic, shots, chunk, st, c_lo, c_hi, level);
             return true;
         }
@@ -3634,7 +3645,7 @@ bool walk_of(const Plan& plan, int64_t c_lo, int64_t c_hi, const Rows& det, cons
              const U64_2& states, const I64_1& bin_ptr, const F64_1& bin_pmax, const F64_1& bin_log_keep,
              const I64_1& always_off, const Pack& pack, int64_t d, uint64_t thresh, uint64_t nprime,
              const I64_2& tab_info, const U64_1& tab_keep, const I64_1& tab_alias, const U64_1& tab_coef,
-             int64_t bits_nd, const std::string& isa, MagicOut* magic = nullptr, bool dirty = false) {
+             int64_t bits_nd, const std::string& isa, MagicOut* magic = nullptr, bool dirty = false, int64_t threads = 1) {
     if (!g_tables_set.load()) throw nb::value_error("dem_walk: call dem_walk_tables first");
     if (det.dtype() != obs.dtype()) return false;
     if (static_cast<int64_t>(pack.shape(0)) != plan.pack_size) return false;
@@ -3648,16 +3659,19 @@ bool walk_of(const Plan& plan, int64_t c_lo, int64_t c_hi, const Rows& det, cons
 #endif
     if (pack.dtype() == nb::dtype<int32_t>() && plan.pack_bits == 32)
         return run<int32_t>(plan, pack, c_lo, c_hi, det, obs, chunk, states, bin_ptr, bin_pmax, bin_log_keep,
-                            always_off, d, thresh, nprime, tab_info, tab_keep, tab_alias, tab_coef, bits_nd, level, magic, dirty);
+                            always_off, d, thresh, nprime, tab_info, tab_keep, tab_alias, tab_coef, bits_nd, level, magic, dirty,
+                            threads);
     if (pack.dtype() == nb::dtype<int64_t>() && plan.pack_bits == 64)
         return run<int64_t>(plan, pack, c_lo, c_hi, det, obs, chunk, states, bin_ptr, bin_pmax, bin_log_keep,
-                            always_off, d, thresh, nprime, tab_info, tab_keep, tab_alias, tab_coef, bits_nd, level, nullptr, dirty);
+                            always_off, d, thresh, nprime, tab_info, tab_keep, tab_alias, tab_coef, bits_nd, level, nullptr, dirty,
+                            1);
     return false;
 }
 
 bool magic_walk(const Plan& plan, int64_t c_lo, int64_t c_hi, AnyRows det, AnyRows obs, int64_t chunk,
                 ConstU64_2 states, ConstI64_1 bin_ptr, ConstF64_1 bin_pmax, ConstF64_1 bin_log_keep,
-                ConstI64_1 always_off, AnyPack pack, nb::tuple axes, const std::string& isa, int bits_nd) {
+                ConstI64_1 always_off, AnyPack pack, nb::tuple axes, const std::string& isa, int bits_nd,
+                int64_t threads) {
     using sdim_walk::span_of;
     if (!plan.masked || plan.d != 2 || plan.pack_bits != 32 || !plan.tab_info.empty() || plan.has_zero_entry ||
         det.shape(1) > 128 || obs.shape(1) > 128 - det.shape(1))
@@ -3682,7 +3696,7 @@ bool magic_walk(const Plan& plan, int64_t c_lo, int64_t c_hi, AnyRows det, AnyRo
     return walk_of(plan, c_lo, c_hi, d, o, chunk, span_of<const uint64_t, 2>(states),
                    span_of<const int64_t, 1>(bin_ptr), span_of<const double, 1>(bin_pmax),
                    span_of<const double, 1>(bin_log_keep), span_of<const int64_t, 1>(always_off),
-                   sdim_walk::pack_of(pack), 2, 0, 0, {}, {}, {}, {}, -1, isa, &out);
+                   sdim_walk::pack_of(pack), 2, 0, 0, {}, {}, {}, {}, -1, isa, &out, false, threads);
 }
 
 int walk_level(const std::string& isa) {
@@ -3844,12 +3858,15 @@ nb::object magic_kept_draw(const KeptPlan& plan, ConstU64_2 states, int64_t c_lo
                           sdim_native::numpy_array<uint64_t>(std::move(images), total, 2));
 }
 
+constexpr int64_t kLaneTask = 4;
+
 // Writes the shots of whole blocks with these random states into arrays, rows 256 * c onwards for block c:
 // integers of any size, or bit-packed rows with nd = bits_nd detectors when that is not negative. Returns False, with
 // nothing written, when the arrays do not fit.
 bool magic_lane_rows(const KeptPlan& plan, ConstU64_2 states, int64_t c_lo, int64_t c_hi,
                      nb::ndarray<nb::ndim<2>, nb::c_contig, nb::device::cpu> det,
-                     nb::ndarray<nb::ndim<2>, nb::c_contig, nb::device::cpu> obs, const std::string& isa, int bits_nd) {
+                     nb::ndarray<nb::ndim<2>, nb::c_contig, nb::device::cpu> obs, const std::string& isa, int bits_nd,
+                     int64_t threads) {
     if (!g_tables_set.load()) throw nb::value_error("magic_lane_rows: call dem_walk_tables first");
     const int64_t rows = static_cast<int64_t>(det.shape(0)), dc = static_cast<int64_t>(det.shape(1));
     const int64_t oc = static_cast<int64_t>(obs.shape(1));
@@ -3864,14 +3881,19 @@ bool magic_lane_rows(const KeptPlan& plan, ConstU64_2 states, int64_t c_lo, int6
          type.code != static_cast<uint8_t>(nb::dlpack::dtype_code::Int)) || (packed && type.bits != 8))
         return false;
     const int item = type.bits / 8;
-    const TurnLease lease(plan);
-    RowsOut out{static_cast<uint8_t*>(det.data()), static_cast<uint8_t*>(obs.data()), static_cast<int>(nd), plan.width,
-                packed ? 0 : item, dc * item, oc * item, lease.cache.get()};
-    out.det += c_lo * kKeptChunk * out.ds;
-    out.obs += c_lo * kKeptChunk * out.os;
+    uint8_t *const d = static_cast<uint8_t*>(det.data()), *const o = static_cast<uint8_t*>(obs.data());
+    const uint64_t* const st = states.data();
     const int level = walk_level(isa);
     nb::gil_scoped_release release;
-    walk_kept(plan, states.data() + 4 * c_lo, c_hi - c_lo, out, level);
+    // The lanes take blocks side by side, so a task has at least kLaneTask of them.
+    const int64_t blocks = c_hi - c_lo, tasks = std::clamp<int64_t>(blocks / kLaneTask, 1, std::max<int64_t>(threads, 1));
+    sdim_native::on_team(tasks, threads, [&](int64_t i) {
+        const int64_t lo = c_lo + blocks * i / tasks, hi = c_lo + blocks * (i + 1) / tasks;
+        const TurnLease lease(plan);
+        const RowsOut out{d + lo * kKeptChunk * dc * item, o + lo * kKeptChunk * oc * item, static_cast<int>(nd), plan.width,
+                          packed ? 0 : item, dc * item, oc * item, lease.cache.get()};
+        walk_kept(plan, st + 4 * lo, hi - lo, out, level);
+    });
     return true;
 }
 
@@ -3969,7 +3991,7 @@ void register_dem_walk(nb::module_& m) {
     m.def("magic_walk", &magic_walk, "plan"_a, "c_lo"_a, "c_hi"_a, "det"_a.noconvert(), "obs"_a.noconvert(),
           "chunk"_a, "states"_a.noconvert(), "bin_ptr"_a.noconvert(), "bin_pmax"_a.noconvert(),
           "bin_log_keep"_a.noconvert(), "always_off"_a.noconvert(), "pack"_a.noconvert(), "axes"_a, "isa"_a,
-          "bits_nd"_a = -1,
+          "bits_nd"_a = -1, "threads"_a = 1,
           "Draw bounded qubit rotations in shot order, or return False without touching either output.");
     nb::class_<KeptPlan>(m, "MagicKeptPlan", "What magic_kept_draw reads of a sampler's arrays and one mask.");
     m.def("magic_table_hashes", [](uint64_t low, uint64_t high) {
@@ -3986,7 +4008,7 @@ void register_dem_walk(nb::module_& m) {
           "The shots of magic_walk on whole blocks of 256 shots in which every masked detector is 0: (their number, "
           "the places among them of the rows that are not zero, those rows, two words each).");
     m.def("magic_lane_rows", &magic_lane_rows, "plan"_a, "states"_a.noconvert(), "c_lo"_a, "c_hi"_a, "det"_a.noconvert(),
-          "obs"_a.noconvert(), "isa"_a, "bits_nd"_a = -1,
+          "obs"_a.noconvert(), "isa"_a, "bits_nd"_a = -1, "threads"_a = 1,
           "Write the shots of magic_walk on whole blocks of 256 shots into arrays, or return False.");
     m.def("magic_kept_rows", &magic_kept_rows, "at"_a.noconvert(), "rows"_a.noconvert(), "det"_a.noconvert(), "obs"_a.noconvert(),
           "Write the rows of magic_kept_draw into zero arrays of detectors and observables.");

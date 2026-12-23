@@ -430,6 +430,8 @@ def test_diag_ops_are_the_gates_they_lift(monkeypatch):
         plain = magic.model(circuit, merge=False)
         with monkeypatch.context() as patch:
             patch.setattr(magic, "_Sweep", _DiagSweep)
+            # The extension's compiler of whole circuits does not run the changed sweep.
+            patch.setattr(magic, "_store_arguments", lambda *args: None)
             model = magic.model(circuit, merge=False)
         assert model.analysis.reference.tolist() == plain.analysis.reference.tolist(), circ.name
         rows, plain_rows = unit_rows(model), unit_rows(plain)

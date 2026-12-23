@@ -263,6 +263,18 @@ def fired_hypothesis(model, fired: FiredMechanisms):
     return Hypothesis(ptr, row, c)
 
 
+#: A C++ walk at q = 2 starts its threads itself for a call that takes one thread this many ns. For a shorter call
+#: they do not pay, and for a longer one Python starts them, so an interrupt can end it between two tasks.
+_TEAM_NS = 5e5, 4e7
+
+
+def team_size(n_blocks: int, ns: float, threads) -> int:
+    """The threads that a C++ walk at q = 2 starts itself for these blocks, at about `ns` per shot, or 1."""
+    if n_blocks < 2 or not _TEAM_NS[0] < n_blocks * _SAMPLE_CHUNK * ns <= _TEAM_NS[1]:
+        return 1
+    return min(n_blocks, thread_count() if threads is None else threads)
+
+
 def _lane_tasks(n_blocks: int, cost: float, threads) -> tuple:
     """(bounds, n_threads): the first block of every task, and the number of blocks after the last."""
     n_threads = 1
@@ -286,6 +298,11 @@ def draw_lanes(plan, cost: float, states, det, obs, threads, bits: int = -1) -> 
     """
     from . import _backend
     native, isa = _backend._native(), _backend.native_isa()
+    team = team_size(len(states), 10.0 * cost, threads)
+    if team > 1:
+        if not native.magic_lane_rows(plan, states, 0, len(states), det, obs, isa, bits, team):
+            raise RuntimeError("the rows do not fit the sampler's arrays")
+        return
     bounds, n_threads = _lane_tasks(len(states), cost, threads)
 
     def task(i):

@@ -286,9 +286,13 @@ nb::object instruction_columns(nb::handle operations, nb::handle cls, nb::handle
         for (int f = 0; f <= kFields; ++f) made[f] = PyUnicode_InternFromString(names[f]);
         return made;
     }();
+    // After an attribute that did not read: Python then meets the same error, but another one goes on from here.
+    const auto unread = [] {
+        if (!PyErr_ExceptionMatches(PyExc_AttributeError) && !PyErr_ExceptionMatches(PyExc_TypeError)) throw nb::python_error();
+        PyErr_Clear();
+    };
     if (!PyList_CheckExact(operations.ptr()) || !PyDict_CheckExact(names.ptr())) return nb::none();
     nb::list params;
-    const nb::dict empty;
     PyObject* last_params = nullptr;  // of the last block, which `params` keeps alive
     bool named = false;               // whether the gate of the last block is one of `names`
     const Py_ssize_t count = PyList_GET_SIZE(operations.ptr());
@@ -303,7 +307,7 @@ nb::object instruction_columns(nb::handle operations, nb::handle cls, nb::handle
         for (int f = 0; f < kFields; ++f) {
             value[f] = nb::steal(PyObject_GetAttr(item.ptr(), fields[f]));
             if (!value[f].is_valid()) {
-                PyErr_Clear();
+                unread();
                 return nb::none();
             }
         }
@@ -314,22 +318,21 @@ nb::object instruction_columns(nb::handle operations, nb::handle cls, nb::handle
             return nb::none();
         const int64_t kind = static_cast<int64_t>(on) | static_cast<int64_t>(two) << 1;
         if (!i || named || id != ids.back() || kind != kinds.back() || value[kParams].ptr() != last_params) {
-            const nb::object own = value[kParams].is_none() ? nb::object(empty) : value[kParams];
-            if (!PyDict_CheckExact(own.ptr()) || !plain_params(own.ptr(), true)) return nb::none();
+            if (!PyDict_CheckExact(value[kParams].ptr()) || !plain_params(value[kParams].ptr(), true)) return nb::none();
             PyObject* const wanted = PyDict_GetItemWithError(names.ptr(), value[kId].ptr());
             if (!wanted && PyErr_Occurred()) throw nb::python_error();
             named = wanted != nullptr;
             if (named) {
                 const nb::object name = nb::steal(PyObject_GetAttr(item.ptr(), fields[kFields]));
-                if (!name.is_valid()) PyErr_Clear();
-                if (value[kParams].is_none() || (on && !two) || !name.is_valid() || !PyUnicode_CheckExact(name.ptr()) ||
+                if (!name.is_valid()) unread();
+                if ((on && !two) || !name.is_valid() || !PyUnicode_CheckExact(name.ptr()) ||
                     PyUnicode_Compare(wanted, name.ptr()) != 0)
                     return nb::none();
             }
             ids.push_back(id);
             kinds.push_back(kind);
             ends.push_back(i);
-            params.append(own);
+            params.append(value[kParams]);
             last_params = value[kParams].ptr();
         }
         ends.back() = static_cast<int64_t>(i) + 1;

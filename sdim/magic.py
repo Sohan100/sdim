@@ -260,6 +260,8 @@ _PAIR_CHUNK = 1 << 22
 _LANE_SHOTS = 100
 # `MagicSampler._draw_in_pieces` clears about this many bytes of rows at a time, which fit in the second-level cache.
 _PIECE_BYTES = 1 << 19
+# Up to this many shots `MagicSampler._draw` draws the block of its last rows together with the whole blocks.
+_TOGETHER_SHOTS = 1 << 14
 _MAX_DIMENSION = 2 ** 31 - 1
 
 
@@ -4831,6 +4833,14 @@ def _pack_magic_rows(rows):
     return out
 
 
+def _first_rows(rows: np.ndarray, n: int) -> np.ndarray:
+    """The first n rows of an array that nothing else reads: the array itself, shorter, when it owns its data."""
+    if rows.flags.owndata:
+        rows.resize((n, rows.shape[1]), refcheck=False)
+        return rows
+    return rows[:n]
+
+
 class MagicSampler:
     """
     Draws batches of detector and observable values of a noisy Clifford+T circuit, exactly.
@@ -5265,14 +5275,20 @@ class MagicSampler:
 
     def _draw(self, shots: int, fired: bool, threads, packed=False):
         """The next `shots` rows of the stream, (det, obs) or with `fired` (det, obs, FiredMechanisms, MagicCoins)."""
-        from ._magic_sample import coin_rows, coins_of, draw, draw_lanes, draw_walk, fired_lists, join_coins, no_coins
+        from ._magic_sample import (coin_rows, coins_of, draw, draw_lanes, draw_walk, fired_lists, join_coins, no_coins,
+                                    team_size)
         rows = np.zeros
         if not fired and self._has_mechanisms and self._lane_plan(self._next_block * _SAMPLE_CHUNK + shots) is not None:
             # The plan clears the rows of its blocks, and the others are written whole. A plan once made is kept.
             from ._backend import output_empty as rows
         elif not fired and (self._draws_in_pieces(shots, threads) or self._shot_walk() is not None):
             from ._backend import output_empty as rows
-        if packed:
+        # A small call draws the block of its last rows together with its whole blocks, in rows past the end.
+        together = self._has_mechanisms and not fired and not packed and _SAMPLE_CHUNK < shots <= _TOGETHER_SHOTS
+        if together:
+            det = rows((shots + _SAMPLE_CHUNK, self._num_detectors), dtype=self._dtype)
+            obs = rows((shots + _SAMPLE_CHUNK, self._num_observables), dtype=self._dtype)
+        elif packed:
             det = rows((shots, (self._num_detectors + 7) // 8), dtype=np.uint8)
             obs = rows((shots, (self._num_observables + 7) // 8), dtype=np.uint8)
         else:
@@ -5305,14 +5321,19 @@ class MagicSampler:
             if fired:
                 block, raw = draw(a, self._stream, first, rows_det, rows_obs, threads, walk_arrays)
                 return block, (fired_lists(raw[:3], walk_arrays[2], layout), coins_of(raw[3:]))
-            if threads is None:
+            native = not self._axis_free and _native_magic_walk(a.axes, a.walk[0], a.walk[1], a.walk[4]) is not None
+            if threads is None or native:
                 bits = self._num_detectors if bit_packed else None
+                # The time of `magic_walk` on the circuits of the grid is within a third of this.
+                ns = 10.0 * self._draw_cost() + 3.0 * a.cost
+                team = team_size(-(-len(rows_det) // _SAMPLE_CHUNK), ns, threads) if native else 1
                 if self._draws_in_pieces(shots, threads):
-                    return self._draw_in_pieces(first, rows_det, rows_obs, bits), None
+                    return self._draw_in_pieces(first, rows_det, rows_obs, bits, team), None
                 if self._axis_free:
                     return _draw_blocks((a.cost, a.bins + a.walk), self._stream, first, rows_det, rows_obs,
                                         bits=bits, walk=self._walk_plan), None
-                return _draw_blocks((a.cost, a.bins + a.walk), self._stream, first, rows_det, rows_obs, a.axes, bits), None
+                return _draw_blocks((a.cost, a.bins + a.walk), self._stream, first, rows_det, rows_obs, a.axes, bits,
+                                    team=team, threads=threads), None
             return draw(a, self._stream, first, rows_det, rows_obs, threads), None
 
         def partial(rows, lo, hi):
@@ -5335,7 +5356,12 @@ class MagicSampler:
                     parts.append(rows_of(rest_fired[1], used, used + done))
                 rest = (rest_det, rest_obs, used + done) if used + done < _SAMPLE_CHUNK else None
             whole = (shots - done) // _SAMPLE_CHUNK * _SAMPLE_CHUNK
-            if whole:
+            if together and whole and done + whole < shots:
+                last = done + whole
+                block = blocks(block, det[done:last + _SAMPLE_CHUNK], obs[done:last + _SAMPLE_CHUNK])[0]
+                rest = (det[last:last + _SAMPLE_CHUNK].copy(), obs[last:last + _SAMPLE_CHUNK].copy(), shots - last)
+                done = shots
+            elif whole:
                 block, lists = blocks(block, det[done:done + whole], obs[done:done + whole], packed)
                 if fired:
                     parts.append(lists)
@@ -5344,8 +5370,8 @@ class MagicSampler:
                 rest_det = np.zeros((_SAMPLE_CHUNK, self._num_detectors), dtype=self._dtype)
                 rest_obs = np.zeros((_SAMPLE_CHUNK, self._num_observables), dtype=self._dtype)
                 block, lists = blocks(block, rest_det, rest_obs)
-                det[done:] = partial(rest_det, 0, shots - done)
-                obs[done:] = partial(rest_obs, 0, shots - done)
+                det[done:shots] = partial(rest_det, 0, shots - done)
+                obs[done:shots] = partial(rest_obs, 0, shots - done)
                 if fired:
                     rest_fired = (block - 1, lists)
                     parts.append(rows_of(lists, 0, shots - done))
@@ -5356,6 +5382,8 @@ class MagicSampler:
                 self._rest_fired = None
             elif fired:
                 self._rest_fired = rest_fired
+        if together:
+            det, obs = _first_rows(det, shots), _first_rows(obs, shots)
         if fired:
             return det, obs, _join_fired([p[0] for p in parts]), join_coins([p[1] for p in parts])
         return det, obs
@@ -5378,7 +5406,7 @@ class MagicSampler:
         bin_ptr, bin_pmax = a.bins[:2]
         return 8.0 * (float(np.dot(bin_pmax, np.diff(bin_ptr))) + len(a.bins[5]))
 
-    def _draw_in_pieces(self, first: int, det, obs, bits) -> int:
+    def _draw_in_pieces(self, first: int, det, obs, bits, team: int = 1) -> int:
         """
         `_draw_blocks` into rows that may hold anything, a few blocks at a time.
 
@@ -5394,7 +5422,7 @@ class MagicSampler:
         for lo in range(0, len(det), step):
             piece = det[lo:lo + step], obs[lo:lo + step]
             first = _draw_blocks(arrays, self._stream, first, *piece, axes, bits,
-                                 self._walk_plan if self._axis_free else None, dirty=True)
+                                 self._walk_plan if self._axis_free else None, dirty=True, team=team)
         return first
 
     def _lane_plan(self, shots: int):
