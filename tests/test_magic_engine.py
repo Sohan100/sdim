@@ -15,6 +15,7 @@ from sdim import Circuit, _backend
 from sdim import _magic_engine as engine
 from sdim import _magic_order as _order
 from sdim import _magic_state as state
+from sdim._magic_decisions import DecisionSampler, compile_decision_sampler
 from sdim.magic import MagicCircuitError, MagicSampler, _Sweep, compile_sampler, model
 from sdim.stim_io import from_stim
 
@@ -544,6 +545,119 @@ def test_accepted_circuits_keep_their_sampler():
         circuit.add_gate(name, 0)
     circuit.add_gate("DETECTOR", expr="rec[0]")
     assert isinstance(compile_sampler(circuit, _state=True), MagicSampler)
+
+
+def _decision_circuit(line: str, q: int) -> tuple:
+    """(a line of DECISIONS without its faults and outputs, the outputs as decisions)."""
+    names = {"R": "RESET", "CX": "CNOT", "S": "P", "T_DAG": "T_INV"}
+    n = 1 + max(int(a) for a in re.findall(r"\d+", re.sub(r"OUT \d+", "", line)))
+    circuit, records, reads = Circuit(n, q), 0, []
+    for part in line.split("; "):
+        name, *targets = part.split()
+        targets = [int(a) for a in targets]
+        if name == "OUT":
+            reads.append(records - targets[0])
+        elif name in ("CX", "CZ"):
+            circuit.add_gate(names.get(name, name), *targets)
+        elif name not in ("X", "Z"):
+            for a in targets:
+                circuit.add_gate(names.get(name, name), a)
+                records += name == "M"
+    return circuit, reads
+
+
+@pytest.mark.parametrize("q", [2, 3, 5])
+def test_refused_decisions_follow_the_exact_law(version, q):
+    codes = set()
+    for seed, line in enumerate(DECISIONS.strip().splitlines()):
+        circuit, reads = _decision_circuit(line, q)
+        if q == 5 and circuit.num_qudits > 2:
+            continue
+        try:
+            compile_decision_sampler(circuit, reads, seed)
+            continue
+        except MagicCircuitError as error:
+            codes.add(error.code)
+        sampler = compile_decision_sampler(circuit, iter(reads), seed, np.uint8, _state=True)
+        assert isinstance(sampler, engine.StateSampler) and sampler.num_decisions == len(reads)
+        detectors, observables, decisions = sampler.sample(20_000 if version == "native" else 3_000)
+        assert detectors.shape[1] == observables.shape[1] == 0 and decisions.dtype == np.uint8
+        for r in reads:
+            circuit.add_gate("DETECTOR", expr=f"rec[{r}]")
+        _fits(decisions.astype(np.int64), dense.detector_law(circuit, [], reference="zero"), q)
+    assert ("QUBIT_ROTATED_DECISION" if q == 2 else "BORN_DECISION") in codes
+
+
+@pytest.mark.parametrize("q", [2, 3])
+def test_decisions_are_values_and_detectors_are_shifts(version, q):
+    circuit = Circuit(3, q)
+    circuit.add_gate("X", 0)
+    circuit.add_gate("X", 1)
+    circuit.add_gate("H", 2)
+    circuit.add_gate("T", 2)
+    circuit.add_gate("H", 2)
+    for a in range(3):
+        circuit.add_gate("M", a)
+    circuit.add_gate("DETECTOR", expr="rec[0]")
+    circuit.add_gate("LOGICAL_OBSERVABLE", expr="rec[1]")
+    circuit.add_gate("DECISION", index=1, rec=-1)
+    circuit.add_gate("DECISION", index=0, rec=0)
+    with pytest.raises(MagicCircuitError, match="DECISION"):
+        compile_decision_sampler(circuit, ["rec[1] + rec[2]"], 3)
+    sampler = compile_decision_sampler(circuit, ["rec[1] + rec[2]"], 3, _state=True)
+    parts = [sampler.sample(n, threads=2) for n in (100, 700, 1200)]
+    detectors, observables, decisions = (np.vstack(a) for a in zip(*parts))
+    assert (sampler.num_detectors, sampler.num_observables, sampler.num_decisions) == (1, 1, 3)
+    assert not detectors.any() and not observables.any()
+    assert (decisions[:, 0] == 1).all() and len(np.unique(decisions[:, 1])) == q
+    np.testing.assert_array_equal(decisions[:, 2], (decisions[:, 1] + 1) % q)
+    whole = compile_decision_sampler(circuit, ["rec[1] + rec[2]"], 3, _state=True).sample(2000)
+    np.testing.assert_array_equal(whole[2], decisions)
+
+
+def test_decisions_that_stay_with_their_sampler_or_stay_refused():
+    circuit = Circuit(2, 2)
+    circuit.add_gate("H", 0)
+    circuit.add_gate("M", 0)
+    assert isinstance(compile_decision_sampler(circuit, [0], _state=True), DecisionSampler)
+    # A detector that is random without noise is no question of the engine.
+    circuit.add_gate("DETECTOR", expr="rec[0]")
+    with pytest.raises(MagicCircuitError, match="NONDETERMINISTIC_DETECTOR"):
+        compile_decision_sampler(circuit, [0], _state=True)
+    # `test_outputs_that_read_the_axes` finds one with a state.
+    refused = 0
+    for line in DECISIONS.strip().splitlines():
+        rotated, reads = _decision_circuit(line, 2)
+        exprs = [f"rec[{r}]" for r in reads]
+        if engine.StateSampler(rotated, decisions=exprs).width:
+            refused += 1
+            with pytest.raises(MagicCircuitError, match="STATE_TOO_LARGE"):
+                engine.StateSampler(rotated, limit=50, decisions=exprs)
+    assert refused
+
+
+def test_noisy_decisions_follow_the_exact_law(version):
+    seen = 0
+    for seed in range(12):
+        rng = np.random.default_rng([seed, 12])
+        circuit = _random_circuit(rng, 2, 3, 20)
+        circuit.operations[:] = [op for op in circuit.operations if op.name != "LOGICAL_OBSERVABLE"]
+        # The outputs of the circuit, read as decisions.
+        exprs = [op.params["expr"] for op in circuit.operations if op.name == "DETECTOR"]
+        noisy, tables = _noisy(circuit, rng, 0.2)
+        while np.prod([len(t) for *_, t in tables]) > 700:
+            noisy, tables = _noisy(circuit, rng, 0.2)
+        bare = Circuit(3, 2)
+        bare.operations.extend(op for op in noisy.operations if op.name != "DETECTOR")
+        try:
+            compile_decision_sampler(bare, exprs)
+            continue
+        except MagicCircuitError as error:
+            assert error.code in engine.CODES
+        rows = compile_decision_sampler(bare, exprs, seed, _state=True).sample(40_000 if version == "native" else 4_000)[2]
+        _fits(rows, _exact(circuit, tables), 2)
+        seen += 1
+    assert seen >= 4
 
 
 def _noisy(circuit, rng, p: float) -> tuple:

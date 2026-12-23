@@ -5655,10 +5655,10 @@ def compile_sampler(source, seed: int | Sequence[int] | np.random.SeedSequence |
         return MagicSampler(model(source, merge=merge), seed, dtype)
     except MagicCircuitError as error:
         # `_state` is private: circuits whose T gates do not commute then go to the state engine.
-        if not _state or error.code not in ("NONCOMMUTING_T_GATES", "FAULT_BETWEEN_MERGED_GATES"):
+        from . import _magic_engine
+        if not _state or error.code not in _magic_engine.CODES:
             raise
-    from ._magic_engine import StateSampler
-    return StateSampler(source, seed, dtype)
+    return _magic_engine.StateSampler(source, seed, dtype)
 
 
 # ------------------------------------------------------------------------------ exact correction after decoding

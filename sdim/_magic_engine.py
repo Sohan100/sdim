@@ -37,6 +37,8 @@ _SHOTS = 256                  # in a block
 _NEVER = np.uint64(2**64 - 1)
 _BYTES = _state._BYTES
 _LIMIT = 1 << 30
+# The refusals of the other samplers that the engine can take instead.
+CODES = ("NONCOMMUTING_T_GATES", "FAULT_BETWEEN_MERGED_GATES", "QUBIT_ROTATED_DECISION", "BORN_DECISION")
 _WORK = 1 << 33             # steps of one shot, some 10 to 30 seconds
 _TERMS = 1 << 14            # integers in `_expected`
 _ORDER = {2: 8, 3: 9}         # the angles are multiples of a turn over this, or over q
@@ -672,7 +674,7 @@ def _check_work(q: int, width: int, rotations: int, outcomes: int, steps, limit:
 
 
 def prepare(circuit, faults=(), limit: int = _LIMIT, grid: int = _GRID, isa: str = "", reference: bool = False,
-            sweep=None, work: int = _WORK) -> Prepared:
+            sweep=None, work: int = _WORK, raw: int = 0) -> Prepared:
     """
     The plan and the engine of a circuit.
 
@@ -682,6 +684,7 @@ def prepare(circuit, faults=(), limit: int = _LIMIT, grid: int = _GRID, isa: str
             outputs are shifts from them, as in every sampler of the package.
         sweep (sdim.magic._Sweep, optional): The circuit, if it is at hand.
         work (int): The most steps of one shot, see `_check_work`.
+        raw (int): The last so many outputs keep their values with `reference`.
 
     Raises:
         MagicCircuitError: STATE_TOO_LARGE when one shot needs more than `limit` bytes or `work` steps.
@@ -714,9 +717,9 @@ def prepare(circuit, faults=(), limit: int = _LIMIT, grid: int = _GRID, isa: str
         def build(fixed):
             return native.MagicStateEngine(setup, grid, isa, fixed)
     _check_work(q, setup.width, rotations, setup.num_outcomes, steps, work)
-    raw = build([])
+    plain = build([])
     if not reference:
-        return Prepared(raw, setup)
+        return Prepared(plain, setup)
 
     # Without faults more T gates merge, and more outputs are fixed.
     if slow:
@@ -729,11 +732,11 @@ def prepare(circuit, faults=(), limit: int = _LIMIT, grid: int = _GRID, isa: str
 
     def draw(first, last):
         rows = np.empty((last - first, len(outputs)), dtype=np.uint8 if q == 2 else np.uint32)
-        raw.rows(np.array([[1, 2, 3, 4]], dtype=np.uint64), first, last, None, rows, 0, True)
+        plain.rows(np.array([[1, 2, 3, 4]], dtype=np.uint64), first, last, None, rows, 0, True)
         return rows
 
-    fixed = _reference(q, axes, angles, outputs, draw)
-    return Prepared(build(fixed) if any(fixed) else raw, setup)
+    fixed = _reference(q, axes, angles, outputs[:len(outputs) - raw], draw) + [0] * raw
+    return Prepared(build(fixed) if any(fixed) else plain, setup)
 
 
 # ---------------------------------------------------------------------- the sampler
@@ -779,14 +782,21 @@ class StateSampler:
         seed: Seed of the stream, as for `MagicSampler`.
         dtype: Integer dtype of the rows, or "auto".
         limit (int): The most bytes for state vectors, over all threads.
+        decisions (list, optional): Expressions over the records with absolute places. `sample` then returns their
+            values as a third array. They are the values themselves, and no shifts.
 
     Raises:
         MagicCircuitError: STATE_TOO_LARGE when one shot needs more than `limit` bytes.
     """
 
-    def __init__(self, circuit, seed=None, dtype=np.int64, limit: int = _LIMIT):
+    def __init__(self, circuit, seed=None, dtype=np.int64, limit: int = _LIMIT, decisions=None):
         from . import dem
         from .magic import _Sweep
+
+        self.num_decisions = None if decisions is None else len(decisions)
+        if decisions:
+            from ._magic_decisions import _with_targets
+            circuit = _with_targets(circuit, decisions)
 
         sweep, faults, self._walk = _Sweep(circuit), (), None
         if len(sweep.noise):
@@ -796,7 +806,7 @@ class StateSampler:
             faults = np.stack([gates.instruction, gates.qudit, gates.kind == 0, gates.kind != 0], axis=1).astype(np.int64)
         self.dimension = q = circuit.dimension
         self._limit = limit
-        prepared = prepare(circuit, faults, limit, reference=True, sweep=sweep)
+        prepared = prepare(circuit, faults, limit, reference=True, sweep=sweep, raw=len(decisions or ()))
         self._engine, self.width = prepared.engine, prepared.width
         if len(faults):
             columns = self._engine.fault_columns()
@@ -807,7 +817,7 @@ class StateSampler:
             else:
                 self._walk = native.FaultWalk(gates.walk, columns, _fault_block.skip_tables())
         self.dtype = dem._sample_dtype(dtype, q)
-        self.num_detectors, self.num_observables = sweep.num_detectors, sweep.num_observables
+        self.num_detectors, self.num_observables = sweep.num_detectors, sweep.num_observables - len(decisions or ())
         self._stream = dem._BlockStream(np.random.SeedSequence(seed) if not isinstance(seed, np.random.SeedSequence)
                                         else seed)
         self._next = 0
@@ -828,7 +838,7 @@ class StateSampler:
         return after, faults
 
     def sample(self, shots: int, threads: int | None = None) -> tuple:
-        """The next `shots` rows of the stream: (detectors, observables)."""
+        """The next `shots` rows of the stream: (detectors, observables), and the decisions if there are any to give."""
         from . import dem
         from ._magic_sample import check_threads
 
@@ -838,7 +848,7 @@ class StateSampler:
             raise ValueError(f"cannot draw {shots} shots")
         kind = np.uint8 if self.dimension == 2 else np.uint32
         detectors = np.empty((shots, self.num_detectors), dtype=kind)
-        observables = np.empty((shots, self.num_observables), dtype=kind)
+        observables = np.empty((shots, self.num_observables + (self.num_decisions or 0)), dtype=kind)
         with self._lock:
             first, last = self._next, self._next + shots
             low, high = first // _SHOTS, -(-last // _SHOTS)
@@ -876,4 +886,7 @@ class StateSampler:
                     dem._run_tasks(task, -(-(high - low) // size), threads)
                 # A call that raised leaves the stream as it was.
                 self._next, self._block = last, block if last % _SHOTS else None
-        return detectors.astype(self.dtype, copy=False), observables.astype(self.dtype, copy=False)
+        detectors, observables = (a.astype(self.dtype, copy=False) for a in (detectors, observables))
+        if self.num_decisions is None:
+            return detectors, observables
+        return detectors, observables[:, :self.num_observables], observables[:, self.num_observables:]
