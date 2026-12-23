@@ -15,6 +15,7 @@ import numpy as np
 import stim
 
 from sdim._clifford_unitary import tableau_from_unitary, unitary_from_tableau
+from sdim._determined import count_determined_measurements
 from sdim._diagrams import circuit_svg, circuit_text
 from sdim._flows import flow_generators, has_all_flows, has_flow
 from sdim._regions import detecting_regions
@@ -48,6 +49,8 @@ def cases():
                 lambda c=ours, f=mine[len(mine) // 2]: has_flow(c, f, unsigned=True)
             yield "region_paulis", where, lambda s=theirs: s.detecting_regions(), \
                 lambda c=ours: dict(detecting_regions(c))
+            yield "determined", where, theirs.count_determined_measurements, \
+                lambda c=ours: count_determined_measurements(c)
             yield "diagram_text", where, lambda s=theirs: str(s.diagram("timeline-text")), \
                 lambda c=ours: circuit_text(c)
             yield "diagram_svg", where, lambda s=theirs: str(s.diagram("timeline-svg")), \
