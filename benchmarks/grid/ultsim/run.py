@@ -30,7 +30,8 @@ sys.path.append(str(HERE))
 from cells import cells, circuit_text, pauli_string  # noqa: E402
 
 # sdim-symbols and sdim-batched are later branches of sdim, run when their interpreter is named.
-TOOLS = ("sdim", "sdim-avx2", "sdim-symbols", "sdim-batched", "sdim-direct", "sdim-direct-signs", "stim",
+TOOLS = ("sdim", "sdim-avx2", "sdim-symbols", "sdim-batched", "sdim-direct", "sdim-direct-signs",
+         "sdim-one-shot", "stim",
          "ultsim")
 AVX2 = {"SDIM_NATIVE_ISA": "avx2", "NUMBA_CPU_NAME": "haswell"}
 THREAD_ENV = ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMBA_NUM_THREADS", "ULTSIM_THREADS")

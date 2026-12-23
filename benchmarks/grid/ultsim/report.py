@@ -20,7 +20,8 @@ sys.path.append(str(Path(__file__).resolve().parent))
 
 from cells import LIMITS, cells  # noqa: E402
 
-SDIM = ("sdim", "sdim-avx2", "sdim-symbols", "sdim-batched", "sdim-direct", "sdim-direct-signs")
+SDIM = ("sdim", "sdim-avx2", "sdim-symbols", "sdim-batched", "sdim-direct", "sdim-direct-signs",
+        "sdim-one-shot")
 TOOLS = (*SDIM, "stim", "ultsim")
 KINDS = ("new", "prepared")
 OPS = {"pauli": "one string", "gates": "gates alone", "oneshot": "one shot", "shots1k": "1,000 shots",

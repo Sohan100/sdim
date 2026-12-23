@@ -233,6 +233,26 @@ class Symbols:
         return str(out).replace("_", "I")
 
 
+class OneShot(Sdim):
+    """One noiseless shot by its own call of a later branch, sdim._symbol_run.one_shot."""
+
+    def __init__(self, job, text):
+        if job["op"] != "oneshot":
+            raise NotSupported("one shot only")
+        from sdim._symbol_run import one_shot
+        from sdim.stim_io import from_stim
+        self.one_shot, self.circuit = one_shot, from_stim(text)
+
+    def prepare(self, op, n, state):
+        pass
+
+    def call(self, op, seed, state):
+        return self.one_shot(self.circuit, seed, resets=False)
+
+    def records(self, out):
+        return np.atleast_2d(np.asarray(out, np.uint8))
+
+
 class Direct:
     """
     The short entries of a later branch, sdim._pauli_direct, on strings and generators. A string
@@ -312,7 +332,7 @@ def _codes(n):
     return table[letters]
 
 
-TOOLS = {"sdim-direct": Direct, "sdim-direct-signs": DirectSigns, "sdim": Sdim, "sdim-symbols": Symbols, "sdim-batched": Sdim, "stim": Stim, "ultsim": Ultsim}
+TOOLS = {"sdim-one-shot": OneShot, "sdim-direct": Direct, "sdim-direct-signs": DirectSigns, "sdim": Sdim, "sdim-symbols": Symbols, "sdim-batched": Sdim, "stim": Stim, "ultsim": Ultsim}
 
 
 def _timed(f):

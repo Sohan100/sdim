@@ -73,6 +73,11 @@ Both tools take and return the same data, and everything built from the circuit 
 These ultsim times are not those of `results/tables.md`, where ultsim was given a string as text and
 its generator rows were built before the clock started.
 
+## One shot
+
+`results/one-shot-732f5029.md` times `sdim._symbol_run.one_shot(circuit, seed, resets=False)` of
+`732f5029` on `faster-pauli-rows` against ultsim's one shot, by turns, at one thread.
+
 ## What a time is
 
 - "new" is the first call of a new process on inputs made just before it. "prepared" is a later
