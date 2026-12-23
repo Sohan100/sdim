@@ -1036,3 +1036,73 @@ def test_append_rows_with_a_loop_and_records_runs_like_the_written_rounds(append
         np.random.seed(5)
         drawn.append(Program(circuit).sample_detectors(200))
     assert drawn[0][0].any() and all(np.array_equal(a, b) for a, b in zip(*drawn))
+
+
+@pytest.mark.skipif(module._backend_module()._native() is None, reason="needs sdim._native")
+@pytest.mark.parametrize("q", DIMENSIONS)
+def test_native_unfold_makes_the_buffers_of_the_python_code(monkeypatch, q):
+    rng = random.Random(q + 1)
+    names = ("rows", "qudits", "targets", "params", "terms", "term_ends", "folded", "odd")
+    looped = blocks = dicts = 0
+
+    def fill(store, circuit, script, native):
+        for step in script:
+            if step[0] == "loop":
+                store._open_loop(step[1])
+                fill(store, circuit, step[2], native)
+                store._close_loop()
+            elif step[0] == "terms":
+                native.store_terms_row(store, circuit.gate_data, circuit.gate_data.get_gate_id("DETECTOR"), "DETECTOR",
+                                       "DETECTOR", *step[1:], q, 0 if store.open_loops else records(store))
+            else:
+                getattr(circuit, step[1])(step[2], step[3], step[4], **step[5])
+
+    def records(store):
+        # Before the first loop only, where every row runs once.
+        ends = [0] + [r[2] for r in struct.iter_unpack("<iiqqii", bytes(store.rows))]
+        return sum(b - a for a, b, r in zip(ends, ends[1:], struct.iter_unpack("<iiqqii", bytes(store.rows)))
+                   if r[0] in (14, 15))
+
+    def script(depth):
+        steps = []
+        for _ in range(rng.randint(0, 4)):
+            pick = rng.random()
+            if depth < 3 and pick < 0.35:
+                steps.append(("loop", rng.choice([0, 1, 2, 3]), script(depth + 1)))
+            elif depth and pick < 0.6:
+                n = rng.randint(0, 3)
+                steps.append(("terms", [-rng.randint(1, 3) for _ in range(n)], [rng.randint(1, q) for _ in range(n)]))
+            else:
+                steps += [("call", *call) for call in random_calls(rng, q, 2)]
+        return steps
+
+    native = module._backend_module()._native()
+    for _ in range(60):
+        steps = [("call", "add_gate", "M", [0, 1, 2], None, {})] + script(0)
+        made = []
+        for use in (native, None):
+            circuit = Circuit(10, q)
+            circuit.add_gate("H", 0)
+            store = operations_of(circuit)
+            fill(store, circuit, steps, native)
+            if len(store.rows) and rng is not None:
+                # Rows whose dict has been handed out keep it, and later rounds get copies.
+                for row in range(0, len(store.rows) >> 5, 3):
+                    if struct.unpack_from("<iiqqii", store.rows, 32 * row)[0] >= 0:
+                        store._params(row)
+            looped += store.folded
+            with monkeypatch.context() as m:
+                if use is None:
+                    m.setattr(native, "store_unfold", lambda store: None)
+                else:
+                    assert native.store_unfold(store) is not None
+                store._unfold()
+            made.append(store)
+        a, b = made
+        for name in names:
+            assert getattr(a, name) == getattr(b, name), name
+        blocks += len(a.term_ends) // 8
+        owned = [id(x) for x in a.params if type(x) is dict]
+        dicts += len(owned)
+        assert len(set(owned)) == len(owned)
+    assert looped > 40 and blocks > 20 and dicts > 100

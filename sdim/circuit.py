@@ -886,7 +886,6 @@ class _OperationStore:
         the calls one by one.  Raises without a change for a loop that is still open and for more rows
         or operations than a store can hold.
         """
-        from ._tls import np
         with self:
             if not self.folded:
                 return
@@ -894,6 +893,19 @@ class _OperationStore:
                 raise ValueError("a loop of the circuit is not closed")
             if self.pending:
                 self._pack()
+            native = _NATIVE_STORE[0]
+            if native is not None and not self.odd:
+                # The same as below in one pass.  None for a store that raises below.
+                made = native.store_unfold(self)
+                if made is not None:
+                    rows, qudits, targets, params, terms, term_ends = made
+                    if terms is not None:
+                        self.terms, self.term_ends = terms, term_ends
+                    self.rows, self.qudits, self.targets = rows, qudits, targets
+                    self.params, self.folded = params, False
+                    self._cache, self._derived = None, {}
+                    return
+            from ._tls import np
             rows = np.frombuffer(bytes(self.rows), dtype=_ROW_TYPE)
             gates, ends = rows["gate"].tolist(), rows["end"].tolist()
             repetitions, bodies = rows["param"].tolist(), rows["body"].tolist()
