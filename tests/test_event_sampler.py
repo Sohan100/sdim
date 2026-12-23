@@ -2,7 +2,9 @@
 
 import json
 import random
+import re
 import threading
+from contextlib import nullcontext
 
 import numpy as np
 import pytest
@@ -30,12 +32,10 @@ def always_threads(monkeypatch):
 
 
 def _streams(dem, seed):
-    """A stream of each kernel: numba's, and at q = 2 the native one with every instruction set of this CPU."""
+    """A stream of each kernel: numba's, and the native one with every instruction set of this CPU."""
     with _without_native():
         streams = [EventStream(dem, seed)]
-    if dem.dimension == 2:
-        streams += [EventStream(dem, seed, isa=isa) for isa in native_supported_isas()]
-    return streams
+    return streams + [EventStream(dem, seed, isa=isa) for isa in native_supported_isas()]
 
 
 def _name(case):
@@ -160,14 +160,40 @@ def test_the_kernel_equals_the_reference_on_random_models(q, most, tables):
 @pytest.mark.usefixtures("always_threads")
 @pytest.mark.parametrize("most, tables", [(1, False), (3, False), (4, False), (7, True), (40, True)])
 @pytest.mark.parametrize("width", [30, 900, 20_000])
-def test_every_native_kernel_equals_the_numba_kernel(width, most, tables):
+@pytest.mark.parametrize("q", [2, 3, 5, 7, 257, 65521, 65537, 2147483629])
+def test_every_native_kernel_equals_the_numba_kernel(q, width, most, tables):
     """Models with every size class, more events in a block than one round has, and tiles of few shots."""
-    dem = _random_model(2, width, 400, most, most, tables)
+    if q > 2 and width == 20_000 and most not in (1, 7):
+        width = 3000
+    dem = _random_model(q, width, 400, most, most, tables)
     first, *others = _streams(dem, 3)
     want = first.packed(3000, 2)
     assert want.any()
     for stream in others:
         assert np.array_equal(stream.packed(3000, 2), want)
+
+
+@pytest.mark.parametrize("q", [4, 6, 9, 256, 65536, 2 ** 31 - 2])
+def test_the_native_kernel_at_other_dimensions(q):
+    dem = DetectorErrorModel(q, 60, 1, [ErrorMechanism(0.02, [{t: 1 + t % (q - 1), t + 1: q - 1}, {t // 2: q // 2 or 1}][:1 + t % 2])
+                                        for t in range(60)])
+    first, *others = _streams(dem, 3)
+    want = first.packed(3000, 2)
+    assert want.any()
+    for stream in others:
+        assert np.array_equal(stream.packed(3000, 2), want)
+
+
+@pytest.mark.parametrize("q", [3, 127, 131, 251, 257, 2147483629])
+def test_the_matrices_of_the_sources_do_not_change_the_rows(q):
+    """A stream draws its first tiles from the lists of a source and later ones from matrices."""
+    for width, most in ((5, 2), (17, 3), (400, 4)):
+        dem = _random_model(q, width, 300, most, most, True)
+        first, *others = _streams(dem, 3)
+        want = first.packed(1 << 15, 2)
+        for stream in others:
+            parts = [stream.packed(n, 1) for n in (40, 1000, 1000, 6000, (1 << 15) - 8040)]
+            assert np.array_equal(np.concatenate(parts), want)
 
 
 def test_entries_of_64_bits():
@@ -271,6 +297,29 @@ def test_the_native_builder_gives_the_plan_of_the_numba_builder(q):
         assert native is not None
         _assert_equal_plans(native, numba)
         _assert_equal_plans(_native_plan(_flat(dem), q, native.width), numba)
+
+
+def test_the_native_builder_reduces_every_shape_of_generators():
+    # The builder keeps the reduced form of small generators with the values 1 and -1 by their shape, for one q at a time.
+    # There are more shapes here than it keeps, rows that cancel, and values and sizes that have no shape.
+    if _native() is None:
+        return
+    rng = random.Random(8)
+    for q in (3, 5, 3, 7, 65537, 2147483629, 3):
+        mechanisms = []
+        for i in range(2000):
+            targets = rng.sample(range(40), rng.choice((2, 3, 4, 9)))
+            values = (1, q - 1) if i % 8 else (1, q - 1, 2 % q, 0, -1, q + 1)
+            rows = [{t: rng.choice(values) for t in rng.sample(targets, rng.randint(0, min(3, len(targets))))}
+                    for _ in range(rng.randint(1, 5))]
+            mechanisms.append(ErrorMechanism(rng.choice((0.001, 0.002, 0.3)), rows))
+        native, numba = _plans(DetectorErrorModel(q, 38, 2, mechanisms))
+        _assert_equal_plans(native, numba)
+        _assert_equal_plans(_native_plan(_flat(DetectorErrorModel(q, 38, 2, mechanisms)), q, 40), numba)
+        # The last target is outside the model.
+        assert _native_plan([ErrorMechanism(0.1, [{0: 1, 39: 1}])], q, 40) is not None
+        assert _native_plan([ErrorMechanism(0.1, [{0: 1, 40: 1}])], q, 40) is None
+        assert _native_plan([ErrorMechanism(0.1, [{0: 1, -1: 1}])], q, 40) is None
 
 
 def _flat(dem):
@@ -471,6 +520,44 @@ def test_tables_without_rates_keep_their_law(q, name, coefficients, chances):
     assert _law.chi_square_test(rows, rows[:, :0], _law.dem_law(dem)).passed
 
 
+def _models_of_each_kind(q):
+    """Models of one or two mechanisms on four detectors, each with sources of one kind."""
+    a, b = q - 1, max(1, q // 2)
+    rows = [{0: 1, 1: a}, {1: 1, 2: b}, {2: 1, 3: 1}, {3: 1}]
+    others = [{3: 1, 0: b}, {2: 1, 1: 1}, {1: 1}, {0: 1}]
+    # At q = 2 a table with every combination has a rate for each, and one with few of them has none.
+    pairs = [(c, d) for c in range(q) for d in range(q) if c or d]
+    small = PauliTable(2, pairs, [(1 + i % 3) / 64 / q for i in range(len(pairs))])
+    large = PauliTable(2, [(1, 0), (a, 1), (0, b)], [0.3, 0.25, 0.2])
+    sure = PauliTable(2, [(1, 0), (0, 1), (a, b)], [0.25, 0.5, 0.25])
+    models = {"full table": [ErrorMechanism(small.probability, rows[:2], table=small)],
+              "line": [ErrorMechanism(0.2, rows[:1]), ErrorMechanism(0.1, others[1:2])],
+              "once": [ErrorMechanism(large.probability, rows[1:3], table=large)],
+              "sure once": [ErrorMechanism(sure.probability, rows[:2], table=sure)],
+              "sure span": [ErrorMechanism(1.0, rows[:2])]}
+    for n in (2, 3, 4):
+        models[f"span {n}"] = [ErrorMechanism(0.2, rows[:n]), ErrorMechanism(0.1, others[:n])]
+    return models
+
+
+@pytest.mark.parametrize("name", list(_models_of_each_kind(3)))
+@pytest.mark.parametrize("q", [2, 3, 4, 5, 6])
+def test_each_kind_of_source_has_its_law(q, name):
+    """Against the exact law of the model, from the lists of the numba kernel and the matrices of the native one."""
+    dem = DetectorErrorModel(q, 4, 0, _models_of_each_kind(q)[name])
+    kinds = {(s.kind, s.rate is None) for s in rates.event_sources(dem)}
+    # At q = 2 a line has one row other than 0, and a table can have rates.
+    kind = {"full": rates.ONCE if q > 2 else rates.FIXED, "line": rates.LINE if q > 2 else rates.FIXED,
+            "once": rates.ONCE, "span": rates.SPAN}[name.replace("sure ", "").split()[0]]
+    assert kinds == {(kind, "sure" in name)}
+    law = _law.dem_law(dem)
+    with _without_native():
+        streams = [EventStream(dem, 17)]
+    for stream in streams + [EventStream(dem, 18)]:
+        rows = stream.rows(2_000_000)
+        assert _law.chi_square_test(rows, rows[:, :0], law).passed
+
+
 @pytest.mark.parametrize("q", [65537, 2147483629])
 def test_the_kernel_has_the_law_at_large_dimensions(q):
     """The rate of non-zero values, their spread over Z_q, and fixed ratios, which need no list of all outcomes."""
@@ -510,6 +597,42 @@ def test_samples_in_every_type_are_the_packed_rows(columns):
             assert np.array_equal(np.concatenate(part), np.packbits(whole.astype(np.uint8), axis=1, bitorder="little"))
 
 
+@pytest.mark.parametrize("columns", [(0, 1), (1, 0), (7, 1), (31, 2), (64, 1), (130, 70), (1000, 9)])
+@pytest.mark.parametrize("q", [3, 7, 251, 257, 65521, 65537, 2147483629])
+def test_samples_of_residues_in_every_type(q, columns):
+    width = sum(columns)
+    rng = random.Random(width)
+    dem = DetectorErrorModel(q, *columns, [ErrorMechanism(0.2, [{rng.randrange(width): 1, rng.randrange(width): q - 1}])
+                                           for _ in range(2 * width)])
+    calls = (3, 1021, 1, 2100, 0, 1024, 700)
+    with _without_native():
+        expected = EventStream(dem, 5).rows(sum(calls))
+    parts = expected[:, :columns[0]], expected[:, columns[0]:]
+    for number, stream in enumerate(_streams(dem, 5)):
+        # A type that is too small keeps the low bits, as astype does, and bool says which values are not 0.
+        for dtype in (np.bool_, np.uint8, np.int8, np.int16, np.uint32, np.int32, np.int64, np.float32, ">i4"):
+            stream._next = 0
+            got = [stream.sample(n, dtype, threads=1 + i % 3) for i, n in enumerate(calls)]
+            for part, whole in zip(zip(*got), parts):
+                assert all(x.dtype == np.dtype(dtype) for x in part)
+                assert np.array_equal(np.concatenate(part), whole.astype(dtype)), (number, dtype)
+
+
+def test_the_native_writer_checks_its_arrays_of_residues():
+    if _native() is None:
+        return
+    rows = EventStream(_random_model(257, 11, 20, 1), 1, isa="scalar")._rows
+    det, obs = np.zeros((40, 10), dtype=np.int16), np.zeros((40, 1), dtype=np.int16)
+    good = (0, 0, 40, det, obs, 10, 1, False, 0, "scalar")
+    rows.sample(*good)
+    with pytest.raises(ValueError):
+        rows.sample(*good[:3], det.astype(np.uint8), obs.astype(np.uint8), *good[5:])
+    with pytest.raises(ValueError):
+        rows.sample(*good[:3], np.zeros((40, 10), np.uint8), np.zeros((40, 1), np.uint8), 10, 1, True, 0, "scalar")
+    with pytest.raises(ValueError):
+        rows.sample(*good[:4], np.zeros((40, 70), np.int16), 10, 70, *good[7:])
+
+
 def test_samples_mix_with_packed_rows_and_other_dimensions():
     for q in (2, 3, 257):
         dem = _random_model(q, 40, 60, 3)
@@ -522,21 +645,23 @@ def test_samples_mix_with_packed_rows_and_other_dimensions():
             assert np.array_equal(np.hstack(stream.sample(4400, np.uint16)), whole[1600:])
 
 
-def test_rows_go_around_the_caches_unchanged(monkeypatch):
+@pytest.mark.parametrize("q", [2, 3, 257, 65537])
+def test_rows_go_around_the_caches_unchanged(q, monkeypatch):
     monkeypatch.setattr("sdim._poisson_kernel._STREAM_BYTES", 0)
-    dem = _random_model(2, 700, 900, 4)
-    expected = EventStream(dem, 2).rows(1 << 14)
+    dem = _random_model(q, 700, 900, 4)
+    with _without_native():
+        expected = EventStream(dem, 2).rows(1 << 14)
     for stream in _streams(dem, 2)[1:]:
-        for dtype in (np.uint8, np.int16, np.int32, np.int64):
+        for dtype in (np.uint8, np.int16, np.int32, np.int64)[0 if q < 257 else 1 if q < 65537 else 2:]:
             for _ in range(2):      # the second array takes the pages of the first
                 stream._next = 0
                 got = stream.sample(1 << 14, dtype)
-                assert np.array_equal(np.hstack(got), expected)
+                assert np.array_equal(np.hstack(got), expected.astype(dtype))
                 del got
             with monkeypatch.context() as patch:
                 patch.setattr("sdim._poisson_kernel._POOL_BYTES", 0)
                 stream._next = 0
-                assert np.array_equal(np.hstack(stream.sample((1 << 14) - 5, dtype)), expected[:-5])
+                assert np.array_equal(np.hstack(stream.sample((1 << 14) - 5, dtype)), expected[:-5].astype(dtype))
 
 
 def test_the_size_of_the_detectors_decides_how_a_sample_is_written(monkeypatch):
@@ -627,31 +752,72 @@ def test_a_word_next_to_a_threshold_goes_to_the_table():
 
 
 @pytest.mark.parametrize("columns", [(20, 1), (130, 3)])
-def test_a_few_shots_are_those_of_the_whole_tile(columns):
+@pytest.mark.parametrize("q", [2, 3, 7, 257, 65537, 2147483629])
+def test_a_few_shots_are_those_of_the_whole_tile(q, columns):
     # Tables, lists of rows and mechanisms that always fire, with calls that begin, end and cross tiles.
     width = sum(columns)
-    models = [DetectorErrorModel(2, *columns, _random_model(2, width, 90, seed, 7, True).mechanisms) for seed in range(3)]
-    models += [_random_model(2, width, 40, 1)]
+    dtype = np.uint8 if q < 256 else np.uint32
+    models = [DetectorErrorModel(q, *columns, _random_model(q, width, 90, seed, 7, True).mechanisms) for seed in range(3)]
+    models += [_random_model(q, width, 40, 1)]
     for dem in models:
         whole = EventStream(dem, 4).rows(4096)
         for calls in ([1, 1, 1, 1021, 2, 1], [32], [33, 31], [1020, 9, 5], [1000, 20, 1, 1030], [1024, 7, 7], [2047, 1, 3]):
             for stream in _streams(dem, 4):
                 at = 0
                 for n in calls:
-                    det, obs = stream.sample(n, np.uint8)
+                    det, obs = stream.sample(n, dtype)
                     assert np.array_equal(np.hstack((det, obs)), whole[at:at + n]), (calls, at)
                     at += n
 
 
-def test_the_count_tables_come_when_they_are_needed():
+@pytest.mark.parametrize("q", [2, 3, 65537])
+def test_the_count_tables_come_when_they_are_needed(q):
     if _native() is None:
         return
-    dem = _random_model(2, 60, 90, 2)
+    dem = _random_model(q, 60, 90, 2)
     stream = EventStream(dem, 1)
     assert not len(stream.plan.guide) and not stream.plan.blocks[:, build.B_COUNT].any()
     full = build.build_plan(dem)
     assert len(full.guide) and np.array_equal(full.mean, stream.plan.mean)
     assert np.array_equal(stream.rows(2000), EventStream(dem, 1, plan=full).rows(2000))
+
+
+@pytest.mark.parametrize("q", [2, 3, 7, 257, 65537, 2147483629])
+def test_the_first_tiles_are_the_same_without_count_tables(q):
+    # Calls of a whole tile and of parts, through the last tile without tables and the first with them. The plan with
+    # tables, and draw, never go without.
+    dem = DetectorErrorModel(q, 57, 3, _random_model(q, 60, 90, 2, 7, True).mechanisms)
+    dtype = np.uint8 if q < 256 else np.uint32
+    full, end = build.build_plan(dem), 7 * 1024
+    want = EventStream(dem, 5, plan=full).rows(end)
+    for calls in ([1024] * 7, [33, 991, 1024, 2048, 3072], [40] * 179, [3000, 2000, 2168], [7168]):
+        for plan in (None, full):
+            stream, at = EventStream(dem, 5, plan=plan), 0
+            for n in calls:
+                det, obs = stream.sample(n, dtype)
+                assert np.array_equal(np.hstack((det, obs)), want[at:at + n]), (calls, at)
+                at += n
+
+
+@pytest.mark.parametrize("tile", [0, 1, 2])
+@pytest.mark.parametrize("calls", [[3072], [1024] * 3, [100, 1000, 1972], [2000, 1072]])
+def test_a_whole_tile_that_doubles_do_not_settle_takes_the_tables(tile, calls):
+    # The rate puts the threshold of no event next to the word of the count of this tile.
+    if _native() is None:
+        return
+    for seed in range(6):
+        word = reference.Generator(_stream_key(seed), plan.DEM_STREAM, tile).step()[0]
+        start = -np.expm1(2 * np.log(word / 2 ** 64) / 1024)
+        for step in (-1, 0, 1):
+            dem = DetectorErrorModel(2, 1, 1, [ErrorMechanism(float(start) * (1 + step * 2.0 ** -52), [{0: 1}])])
+            stream = EventStream(dem, seed)
+            assert stream.plan.shots == 1024 and len(stream.plan.blocks) == 1
+            mean = 1024 * (int(stream.plan.mean[0, 2]) + int(stream.plan.mean[0, 1]) / 2 ** 64)
+            assert _native().poisson_quick_count(mean, word) == -1
+            want, at = EventStream(dem, seed, plan=build.build_plan(dem)).rows(3072), 0
+            for n in calls:
+                assert np.array_equal(np.hstack(stream.sample(n, np.uint8)), want[at:at + n])
+                at += n
 
 
 def test_every_kind_of_seed_gives_the_key_of_its_seed_sequence():
@@ -668,24 +834,28 @@ def test_every_kind_of_seed_gives_the_key_of_its_seed_sequence():
 
 
 @pytest.mark.usefixtures("always_threads")
-def test_a_few_shots_next_to_whole_tiles_on_other_threads():
+@pytest.mark.parametrize("q", [2, 3, 257, 65537])
+def test_a_few_shots_next_to_whole_tiles_on_other_threads(q):
     # One thread draws the last shots of the first tile alone while the others make the count tables. The model has many
     # events in few blocks of the same mean, so the tables are done first.
-    dem = DetectorErrorModel(2, 59, 1, [ErrorMechanism(0.02, [{i % 60: 1}]) for i in range(40000)])
+    dem = DetectorErrorModel(q, 59, 1, [ErrorMechanism(0.02, [{i % 60: 1 + i % (q - 1)}]) for i in range(40000)])
+    dtype = np.uint8 if q < 256 else np.uint32
     made = build.build_plan(dem, False)
     want = EventStream(dem, 3).rows(4 * 1024)[1000:]
     for _ in range(20):
         stream = EventStream(dem, 3, plan=made)
         stream._next = 1000
-        det, obs = stream.sample(len(want), np.uint8, threads=4)
+        det, obs = stream.sample(len(want), dtype, threads=4)
         assert np.array_equal(np.hstack((det, obs)), want)
 
 
-def test_threads_read_random_ranges_of_one_stream():
+@pytest.mark.parametrize("q", [2, 3, 257])
+def test_threads_read_random_ranges_of_one_stream(q):
     # Every thread writes its own rows, from calls of one shot to several tiles, in a random order.
     if _native() is None:
         return
-    dem = DetectorErrorModel(2, 57, 3, _random_model(2, 60, 400, 6, 7, True).mechanisms)
+    dem = DetectorErrorModel(q, 57, 3, _random_model(q, 60, 400, 6, 7, True).mechanisms)
+    dtype = np.uint8 if q < 256 else np.uint16
     end = 12 * 1024
     want = EventStream(dem, 9).rows(end)
     made = build.build_plan(dem, False)
@@ -699,7 +869,7 @@ def test_threads_read_random_ranges_of_one_stream():
                 for _ in range(40):
                     n = rng.choice((1, 2, 7, 32, 33, 500, 1024, 3000))
                     first = rng.randrange(end - n)
-                    det, obs = np.empty((n, 57), np.uint8), np.empty((n, 3), np.uint8)
+                    det, obs = np.empty((n, 57), dtype), np.empty((n, 3), dtype)
                     middle = rng.randrange(n + 1)
                     for lo, hi in ((0, middle), (middle, n)):
                         rows._rows.sample(first, lo, hi, det, obs, 57, 3, False, 0, rows._isa)
@@ -716,10 +886,12 @@ def test_threads_read_random_ranges_of_one_stream():
         assert not errors
 
 
-@pytest.mark.parametrize("dtype, bit_packed", [(np.int64, False), (np.bool_, False), (np.uint8, True)])
-def test_small_calls_give_the_rows_of_a_large_one(dtype, bit_packed):
+@pytest.mark.parametrize("q, dtype, bit_packed", [
+    (2, np.int64, False), (2, np.bool_, False), (2, np.uint8, True), (3, np.int64, False), (3, np.uint8, False),
+    (257, np.uint8, False), (257, np.int64, False)])
+def test_small_calls_give_the_rows_of_a_large_one(q, dtype, bit_packed):
     # Calls of up to 64 shots inside a tile take a short way. The others cross tiles or are larger.
-    dem = _random_model(2, 70, 60, 8)
+    dem = _random_model(q, 70, 60, 8)
     want = EventStream(dem, 2).sample(5000, dtype, bit_packed)
     for stream in _streams(dem, 2):
         at = 0
@@ -728,3 +900,102 @@ def test_small_calls_give_the_rows_of_a_large_one(dtype, bit_packed):
             for a, b in zip(got, want):
                 assert a.dtype == b.dtype and np.array_equal(a, b[at:at + n])
             at += n
+
+
+@pytest.mark.parametrize("q", [2, 3, 4, 6, 9, 257])
+@pytest.mark.parametrize("target", [17, -1, 1 << 40, 1 << 70, np.int64(17)])
+def test_a_target_outside_the_model_is_refused(q, target):
+    for rows in ([{target: 1}], [{0: 1, target: 1}], [{0: 1}, {target: 0}]):
+        dem = DetectorErrorModel(q, 17, 0, [ErrorMechanism(0.5, rows)])
+        message = re.escape(f"a generator refers to target {int(target)}, but the model has 17 detectors and 0 observables "
+                            "(targets 0 to 16)")
+        for native in (True, False):
+            with nullcontext() if native else _without_native(), pytest.raises(ValueError, match=message):
+                build.build_plan(dem)
+    # The last target of the model is one of the observables.
+    dem = DetectorErrorModel(q, 16, 1, [ErrorMechanism(1.0, [{16: 1}])])
+    assert build.build_plan(dem).width == 17
+
+
+@pytest.mark.parametrize("q", [2, 3, 4])
+def test_numbers_of_numpy_do_not_overflow(q):
+    dem = _random_model(q, 40, 60, 3)
+    for stream in _streams(dem, 3):
+        blocks = len(stream.plan.blocks)
+        assert blocks > 8       # so that 2**63 shots are too many
+        most = plan.MAX_PAIRS // blocks
+        for number in (int, np.int64, np.uint64):
+            with pytest.raises(ValueError, match="no more shots"):
+                stream._check(number((1 << 62) + 1))
+            with pytest.raises(ValueError, match="no more shots"):
+                stream._check(number(most + 1))
+            with pytest.raises(ValueError, match="no more shots"):
+                stream.tiles(number((1 << 62) + 1), number(1))
+            with pytest.raises(ValueError, match="no more shots"):
+                stream.packed(number((1 << 63) - 1))
+        rows = stream.packed(np.int64(5))
+        assert type(stream._next) is int and stream._next == 5
+        with pytest.raises(ValueError, match="no more shots"):
+            stream.packed(np.int64((1 << 63) - 3))
+        assert stream._next == 5
+        stream.sample(np.int32(4))
+        assert type(stream._next) is int and stream._next == 9
+        assert np.array_equal(rows, stream.tiles(np.int64(0), np.uint8(1))[:5])
+
+
+def test_wrong_numbers_of_shots_leave_the_stream_as_it_is():
+    dem = _random_model(2, 20, 30, 5)
+    whole = EventStream(dem, 3).rows(20)
+    for stream in _streams(dem, 3):
+        assert np.array_equal(stream.rows(7), whole[:7])
+        for draw in (stream.packed, stream.sample, stream.rows):
+            for bad in (-1, np.int64(-1)):
+                with pytest.raises(ValueError, match="negative number of shots, -1"):
+                    draw(bad)
+            for bad in (1.0, "1", None):
+                with pytest.raises(TypeError):
+                    draw(bad)
+        for first, n in ((-1, 1), (0, -1)):
+            with pytest.raises(ValueError, match="Cannot draw"):
+                stream.tiles(first, n)
+        assert np.array_equal(stream.rows(13), whole[7:])
+
+
+@pytest.mark.parametrize("q", [2, 3])
+def test_the_native_sampler_checks_its_range_and_its_arrays(q):
+    if _native() is None:
+        return
+    stream = EventStream(_random_model(q, 11, 60, 1), 1, isa="scalar")
+    rows, size = stream._rows, stream.plan.shots
+    det, obs = np.zeros((40, 10), dtype=np.int64), np.zeros((40, 1), dtype=np.int64)
+    assert len(stream.plan.blocks) > 8      # so that its last shot is below 2**63
+    top, most = (1 << 63) - 1, plan.MAX_PAIRS // len(stream.plan.blocks)
+    for first in (top, top - 20, most * size + (1 << 40), most * size, most * size - 39):
+        for shots in (8, 40):
+            with pytest.raises(ValueError):
+                rows.sample(first, 40 - shots, 40, det, obs, 10, 1, False, 0, "scalar")
+    rows.sample(most * size - 40, 0, 40, det, obs, 10, 1, False, 0, "scalar")
+    for first, n in ((0, 1 << 62), (0, 1 << 61), (top, 1), (most, 1), (-1, 1), (0, -1)):
+        with pytest.raises(ValueError):
+            rows.draw(first, n, np.zeros(0, dtype=np.uint8), "scalar")
+    # An array with strides is refused, not copied.
+    for bad in (np.zeros((40, 20), dtype=np.int64)[:, ::2], np.zeros((80, 10), dtype=np.int64)[::2],
+                np.zeros((40, 10), dtype=np.int64, order="F")):
+        with pytest.raises(TypeError):
+            rows.sample(0, 0, 40, bad, obs, 10, 1, False, 0, "scalar")
+    with pytest.raises(TypeError):
+        rows.sample(0, 0, 40, det, np.zeros((80, 1), dtype=np.int64)[::2], 10, 1, False, 0, "scalar")
+
+
+@pytest.mark.parametrize("q", [3, 257, 4093, 4099])
+def test_the_native_plan_is_the_same_for_the_first_and_later_models_of_a_dimension(q):
+    # The native builder makes its table of the values mod q only after q entries.
+    if _native() is None:
+        return
+    build.build_plan(DetectorErrorModel(5, 1, 0, [ErrorMechanism(0.1, [{0: 1}])]))
+    small = DetectorErrorModel(q, 12, 0, [ErrorMechanism(0.1, [{0: 1, 3: q - 1, 7: 2 % q}])])
+    large = _random_model(q, 40, 3000, 6)
+    for dem in (small, large, small, large):
+        with _without_native():
+            expected = build.build_plan(dem)
+        _assert_equal_plans(build.build_plan(dem), expected)

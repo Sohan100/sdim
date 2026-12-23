@@ -6,16 +6,21 @@
 // sdim.dem._merge_pair merges them (merge_pair_exact, with its ValueError).
 #include "compile.hpp"
 #include "dem_parts.hpp"
+#include "model_store.hpp"
+#include "numpy_out.hpp"
 #include "scratch_lease.hpp"
 
 #include <nanobind/ndarray.h>
+#include <nanobind/stl/optional.h>
 
 #include <algorithm>
 #include <cmath>
 #include <bit>
 #include <cstdint>
 #include <cstring>
+#include <optional>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace nb = nanobind;
@@ -24,7 +29,6 @@ using namespace nb::literals;
 namespace sdim_native {
 namespace {
 
-using ConstInt64Vector = nb::ndarray<const int64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
 
 bool exact_int(PyObject* value, int64_t& out) {
     if (!PyLong_CheckExact(value)) return false;
@@ -54,10 +58,10 @@ PyObject* interned(const char* text) {
 // The fields of an ErrorMechanism, in the order its __init__ sets them.
 PyObject** mechanism_fields() {
     static PyObject* names[4] = {nullptr};
-    if (names[0] == nullptr) {
-        const char* raw[4] = {"probability", "generators", "source", "table"};
-        for (int f = 0; f < 4; ++f) names[f] = interned(raw[f]);
-    }
+    const char* raw[4] = {"probability", "generators", "source", "table"};
+    // One by one, since a call that found no memory for a name leaves it for the next call.
+    for (int f = 0; f < 4; ++f)
+        if (names[f] == nullptr) names[f] = interned(raw[f]);
     return names;
 }
 
@@ -273,19 +277,6 @@ bool probe_layout_ok(Py_ssize_t n, int64_t d, const int64_t* start, const int64_
 
 // The source names, written out by hand: PyUnicode_FromFormat costs more than the rest of a
 // mechanism.
-void put_int(char*& at, int64_t v) {
-    char digits[24];
-    int k = 0;
-    const bool negative = v < 0;
-    uint64_t u = negative ? 0 - static_cast<uint64_t>(v) : static_cast<uint64_t>(v);
-    do {
-        digits[k++] = static_cast<char>('0' + u % 10);
-        u /= 10;
-    } while (u != 0);
-    if (negative) *at++ = '-';
-    while (k > 0) *at++ = digits[--k];
-}
-
 void put_text(char*& at, const char* text, Py_ssize_t size) {
     for (Py_ssize_t k = 0; k < size; ++k) *at++ = text[k];
 }
@@ -310,12 +301,12 @@ Py_ssize_t write_source(char (&buffer)[160], bool two, PyObject* text, int64_t i
         *at++ = ']';
     }
     *at++ = '@';
-    put_int(at, ir);
+    write_int(at, ir);
     put_text(at, ":q", 2);
-    put_int(at, q0);
+    write_int(at, q0);
     if (two) {
         put_text(at, ",q", 2);
-        put_int(at, q1);
+        write_int(at, q1);
     }
     return at - buffer;
 }
@@ -437,11 +428,11 @@ struct ScaledLineEqual {
 constexpr std::size_t kNoLine = ~std::size_t{0};
 
 // The rank-1 lines of scale_rank_one grouped by equal scaled line, in order of first appearance:
-// each group's probability (its lines' pi merged in order by merge_pair_exact), its first line
+// each group's probability (its lines' probability(gate) merged in order by merge_pair_exact), its first line
 // (w.first) and its other lines (a list through w.next, from w.next[first] to w.tail, in order;
 // kNoLine ends it). A solo line is a group of its own.
-std::vector<nb::object> group_rank_one(MechScratch& w, const std::vector<nb::object>& pi_of, const int64_t* tgt,
-                                       const int64_t* sv) {
+template <class Probability>
+std::vector<double> group_rank_one(MechScratch& w, Probability probability, const int64_t* tgt, const int64_t* sv) {
     const std::vector<Py_ssize_t>& ones = w.ones;
     const ScaledLines lines{w.lo, w.hi, tgt, sv};
     // Store group indices plus one in a table at most half full. Compare the
@@ -451,7 +442,7 @@ std::vector<nb::object> group_rank_one(MechScratch& w, const std::vector<nb::obj
     if (!compact) w.slots.assign(std::bit_ceil(ones.size() * 2), 0);
     auto* slots = compact ? small : w.slots.data();
     const std::size_t mask = (compact ? 64 : w.slots.size()) - 1;
-    std::vector<nb::object> prob;
+    std::vector<double> prob;
     if (compact) prob.reserve(ones.size());
     std::vector<std::size_t>&first = w.first, &next = w.next, &tail = w.tail;
     first.clear();
@@ -468,16 +459,13 @@ std::vector<nb::object> group_rank_one(MechScratch& w, const std::vector<nb::obj
             if (!slots[slot]) slots[slot] = prob.size() + 1;
             g = slots[slot] - 1;
         }
-        PyObject* pj = pi_of[static_cast<std::size_t>(ones[j])].ptr();
+        const double pj = probability(ones[j]);
         if (g == prob.size()) {
-            prob.push_back(nb::borrow(pj));
+            prob.push_back(pj);
             first.push_back(j);
             tail.push_back(j);
         } else {
-            PyObject* merged = PyFloat_FromDouble(merge_pair_exact(PyFloat_AS_DOUBLE(prob[g].ptr()),
-                                                                   PyFloat_AS_DOUBLE(pj)));
-            if (merged == nullptr) throw nb::python_error();
-            prob[g] = nb::steal(merged);
+            prob[g] = merge_pair_exact(prob[g], pj);
             next[tail[g]] = j;
             tail[g] = j;
         }
@@ -529,11 +517,355 @@ bool read_source_texts(PyObject* const* lists, PyObject* names, Py_ssize_t n, co
     return true;
 }
 
+// A new NumPy array of n values of T, to be written through `at`.
+template <class T>
+struct Column {
+    nb::object array;
+    T* at = nullptr;
+
+    explicit Column(std::size_t n) {
+        auto& np = numpy_out_detail::numpy();
+        void* data = nullptr;
+        PyObject* made = np.ok() ? np.empty(np.dtype<T>(), 1, n, 0, data) : nullptr;
+        if (made == nullptr) {
+            if (!PyErr_Occurred()) PyErr_SetString(PyExc_ImportError, "sdim._native cannot make NumPy arrays");
+            throw nb::python_error();
+        }
+        array = nb::steal(made);
+        at = static_cast<T*>(data);
+    }
+};
+
+// The columns of a sdim._model_store.ModelStore of a built model with the given numbers of
+// mechanisms, generators, entries and gates in its sources: its arrays, made once at their size.
+struct ModelColumns {
+    Column<double> probability;
+    Column<int64_t> first, offset, target, coefficient, source_first, source_rows;
+    std::vector<std::string> names;     // "N1[ch]@" or "N2[ch]@", what a source starts with
+    int64_t n_generators = 0, n_entries = 0, n_gates = 0;
+
+    ModelColumns(std::size_t mechanisms, std::size_t generators, std::size_t entries, std::size_t gates)
+        : probability(mechanisms), first(mechanisms + 1), offset(generators + 1), target(entries),
+          coefficient(entries), source_first(mechanisms + 1), source_rows(4 * gates) {
+        *first.at++ = 0;
+        *offset.at++ = 0;
+        *source_first.at++ = 0;
+    }
+    void add_generator(const int64_t* targets, const int64_t* values, int64_t size) {
+        for (int64_t e = 0; e < size; ++e) target.at[e] = targets[e];
+        for (int64_t e = 0; e < size; ++e) coefficient.at[e] = values ? values[e] : 1;
+        target.at += size;
+        coefficient.at += size;
+        n_entries += size;
+        ++n_generators;
+        *offset.at++ = n_entries;
+    }
+    void add_gate(int64_t name, int64_t ir, int64_t q0, int64_t q1) {
+        source_rows.at[0] = name;
+        source_rows.at[1] = ir;
+        source_rows.at[2] = q0;
+        source_rows.at[3] = q1;
+        source_rows.at += 4;
+        ++n_gates;
+    }
+    void close(double p) {
+        *probability.at++ = p;
+        *first.at++ = n_generators;
+        *source_first.at++ = n_gates;
+    }
+    nb::object finish() {
+        nb::object texts = nb::steal(PyTuple_New(static_cast<Py_ssize_t>(names.size())));
+        if (!texts.is_valid()) throw nb::python_error();
+        for (std::size_t k = 0; k < names.size(); ++k)
+            PyTuple_SET_ITEM(texts.ptr(), static_cast<Py_ssize_t>(k),
+                             source_name(names[k].data(), static_cast<Py_ssize_t>(names[k].size())).release().ptr());
+        return nb::make_tuple(probability.array, first.array, offset.array, target.array, coefficient.array,
+                              source_first.array, source_rows.array, texts);
+    }
+};
+
+// mechanisms_core's result as columns: the same mechanisms in the same order. Gate i has the
+// probability pi[i] and its source starts with names[name[i]].
+nb::object model_columns(MechScratch& w, Py_ssize_t n, int64_t d, bool merge, const int64_t* start, const int64_t* ptr,
+                         const int64_t* tgt, const int64_t* val, const double* pi, const int64_t* ir, const int64_t* q0,
+                         const int64_t* q1, const int64_t* name, std::vector<std::string>&& names) {
+    // The sizes: a merged line has one generator, and any other gate its non-empty responses.
+    std::vector<double> lines;
+    const int64_t* sv = nullptr;
+    std::size_t mechanisms = 0, generators = 0, entries = 0, gates = 0;
+    if (merge) {
+        sv = scale_rank_one(w, n, d, start, ptr, val, ptr[start[n]]);
+        lines = group_rank_one(w, [&](Py_ssize_t i) { return pi[i]; }, tgt, sv);
+        mechanisms = generators = lines.size();
+        gates = w.ones.size();
+        for (std::size_t g = 0; g < lines.size(); ++g)
+            entries += static_cast<std::size_t>(w.hi[w.first[g]] - w.lo[w.first[g]]);
+    }
+    for (Py_ssize_t i = 0; i < n; ++i) {
+        const auto at = static_cast<std::size_t>(i);
+        if (!w.keep[at] || (merge && w.rank[at] == 1)) continue;
+        ++mechanisms;
+        ++gates;
+        generators += static_cast<std::size_t>(w.rank[at]);
+        entries += static_cast<std::size_t>(ptr[start[i + 1]] - ptr[start[i]]);
+    }
+    ModelColumns out(mechanisms, generators, entries, gates);
+    out.names = std::move(names);
+    auto add_source = [&](Py_ssize_t i) { out.add_gate(name[i], ir[i], q0[i], q1[i]); };
+    for (std::size_t g = 0; g < lines.size(); ++g) {
+        const std::size_t j = w.first[g];
+        out.add_generator(tgt + w.lo[j], sv ? sv + w.lo[j] : nullptr, w.hi[j] - w.lo[j]);
+        for (std::size_t m = j; m != kNoLine; m = w.next[m]) add_source(w.ones[m]);
+        out.close(lines[g]);
+    }
+    for (Py_ssize_t i = 0; i < n; ++i) {
+        const auto at = static_cast<std::size_t>(i);
+        if (!w.keep[at] || (merge && w.rank[at] == 1)) continue;
+        for (int64_t k = start[i]; k < start[i + 1]; ++k)
+            if (ptr[k + 1] != ptr[k]) out.add_generator(tgt + ptr[k], val + ptr[k], ptr[k + 1] - ptr[k]);
+        add_source(i);
+        out.close(pi[i]);
+    }
+    return out.finish();
+}
+
+// What a source starts with for a gate of `text` (a class key or a channel, null for none).
+std::string source_start(bool two, PyObject* text) {
+    std::string name = two ? "N2" : "N1";
+    if (text != nullptr) {
+        Py_ssize_t size = 0;
+        const char* chars = ascii_chars(text, size);
+        name.append("[").append(chars, static_cast<std::size_t>(size)).append("]");
+    }
+    name.push_back('@');
+    return name;
+}
+
+// model_columns for the gates that mechanisms_core has read from its lists.
+nb::object model_columns_of_lists(MechScratch& w, Py_ssize_t n, int64_t d, bool merge, const int64_t* start,
+                                  const int64_t* ptr, const int64_t* tgt, const int64_t* val,
+                                  const std::vector<nb::object>& pi_of, const std::vector<char>& two_of,
+                                  const std::vector<nb::object>& text_of) {
+    std::vector<double> pi(static_cast<std::size_t>(n));
+    std::vector<int64_t> name(static_cast<std::size_t>(n));
+    std::vector<std::string> names;
+    std::unordered_map<std::string, int64_t> numbered;
+    for (std::size_t i = 0; i < pi.size(); ++i) {
+        pi[i] = PyFloat_AS_DOUBLE(pi_of[i].ptr());
+        if (i > 0 && text_of[i].ptr() == text_of[i - 1].ptr() && two_of[i] == two_of[i - 1]) {
+            name[i] = name[i - 1];
+            continue;
+        }
+        std::string text = source_start(two_of[i] != 0, text_of[i].ptr());
+        auto [at, first_seen] = numbered.try_emplace(text, static_cast<int64_t>(names.size()));
+        if (first_seen) names.push_back(std::move(text));
+        name[i] = at->second;
+    }
+    return model_columns(w, n, d, merge, start, ptr, tgt, val, pi.data(), w.ir.data(), w.q0.data(), w.q1.data(),
+                         name.data(), std::move(names));
+}
+
+// The str of every mechanism's source (see SourceTexts). A mechanism of one pick shares its str with
+// the others of that text, and with share > 0 those of the same picks share theirs within each run
+// of `share` mechanisms, as sdim.dem._unpack_line_batches does.
+class SourceStrs {
+public:
+    SourceStrs(const SourceTexts& texts, int64_t share)
+        : texts_(texts), share_(share), made_(texts.picked() ? texts.texts() : 0) {}
+
+    nb::object get(std::size_t i) {
+        if (!texts_.picked()) return made(i);
+        const int64_t* picks = texts_.picks(i);
+        const std::size_t count = texts_.count(i);
+        if (count == 1) {
+            nb::object& one = made_[static_cast<std::size_t>(*picks)];
+            if (!one.is_valid()) one = made(i);
+            return one;
+        }
+        if (share_ <= 0) return made(i);
+        if (i % static_cast<std::size_t>(share_) == 0) shared_.clear();
+        nb::object& one = shared_[std::string(reinterpret_cast<const char*>(picks), count * sizeof(int64_t))];
+        if (!one.is_valid()) one = made(i);
+        return one;
+    }
+
+private:
+    nb::object made(std::size_t i) {
+        text_.clear();
+        texts_.append(text_, i);
+        PyObject* text = PyUnicode_DecodeUTF8(text_.data(), static_cast<Py_ssize_t>(text_.size()), nullptr);
+        if (text == nullptr) throw nb::python_error();
+        return nb::steal(text);
+    }
+
+    const SourceTexts& texts_;
+    int64_t share_;
+    std::string text_;
+    std::vector<nb::object> made_;
+    std::unordered_map<std::string, nb::object> shared_;
+};
+
+// The list of mechanisms that the columns of a ModelStore hold, made as mechanisms_core makes it.
+nb::object model_mechanisms(nb::handle cls, ConstDoubleVector probability, ConstInt64Vector first_arr,
+                            ConstInt64Vector offset_arr, ConstInt64Vector target_arr, ConstInt64Vector coef_arr,
+                            ConstInt64Vector source_first, nb::handle source_rows, nb::handle names,
+                            std::optional<ConstInt64Vector> pick_first_arr, std::optional<ConstInt64Vector> pick_arr,
+                            int64_t share) {
+    // cls.__new__ can run Python code, but the arrays of a store are read-only and held by the caller.
+    const std::size_t m = probability.shape(0);
+    const I64Span first = span(first_arr), offset = span(offset_arr), target = span(target_arr);
+    const I64Span coef = span(coef_arr);
+    if (!PyType_Check(cls.ptr()) || reinterpret_cast<PyTypeObject*>(cls.ptr())->tp_new == nullptr)
+        throw nb::type_error("cls must be a class");
+    const SourceTexts texts(m, source_first, source_rows, names, pick_first_arr, pick_arr);
+    if (offset.n == 0 || coef.n != target.n || !splits(first, m, offset.n - 1) ||
+        !splits(offset, offset.n - 1, target.n))
+        throw nb::value_error("the columns of the model do not fit together");
+    int64_t max_target = -1;
+    if (!max_target_of(target.p, static_cast<int64_t>(target.n), max_target) || max_target >= (int64_t{1} << 26))
+        throw nb::value_error("a target is negative or 2**26 or more");
+    auto* type = reinterpret_cast<PyTypeObject*>(cls.ptr());
+    TargetInts targets(max_target);
+    SourceStrs sources(texts, share);
+    nb::object empty = nb::steal(PyTuple_New(0));
+    if (!empty.is_valid()) throw nb::python_error();
+    PyObject** fields = mechanism_fields();
+    nb::list out;
+    nb::object p;
+    for (std::size_t i = 0; i < m; ++i) {
+        nb::object obj = nb::steal(type->tp_new(type, empty.ptr(), nullptr));
+        if (!obj.is_valid()) throw nb::python_error();
+        const int64_t lo = first.p[i], hi = first.p[i + 1];
+        nb::object gens = nb::steal(PyList_New(static_cast<Py_ssize_t>(hi - lo)));
+        if (!gens.is_valid()) throw nb::python_error();
+        for (int64_t g = lo; g < hi; ++g)
+            PyList_SET_ITEM(gens.ptr(), static_cast<Py_ssize_t>(g - lo),
+                            generator_line(offset.p[g], offset.p[g + 1], target.p, coef.p, targets));
+        nb::object source = sources.get(i);
+        // Neighbours of one probability share its float.
+        const double value = probability.data()[i];
+        if (!p.is_valid() || std::memcmp(&value, &probability.data()[i - 1], sizeof value) != 0) {
+            p = nb::steal(PyFloat_FromDouble(value));
+            if (!p.is_valid()) throw nb::python_error();
+        }
+        PyObject* values[4] = {p.ptr(), gens.ptr(), source.ptr(), Py_None};
+        for (int f = 0; f < 4; ++f)
+            if (PyObject_SetAttr(obj.ptr(), fields[f], values[f]) < 0) throw nb::python_error();
+        out.append(obj);
+    }
+    return out;
+}
+
+// fields[key] = made if fields[key] is `held`. No other thread runs between the look and the change, so an assignment of
+// theirs is never lost.
+void replace_held(nb::dict fields, nb::str key, nb::handle held, nb::handle made) {
+    PyObject* now = PyDict_GetItemWithError(fields.ptr(), key.ptr());
+    if (now == nullptr && PyErr_Occurred()) throw nb::python_error();
+    if (now == held.ptr() && PyDict_SetItem(fields.ptr(), key.ptr(), made.ptr()) < 0) throw nb::python_error();
+}
+
+// sdim.dem.DetectorErrorModel.merge_lines on the columns of a ModelStore: (probability, first, offset,
+// target, coefficient, pick_first, pick) of the merged model, whose mechanism i joins the sources of
+// the mechanisms pick[pick_first[i]] .. .  None for a line whose targets do not increase or whose
+// coefficients are not in 1 .. d - 1, which merge_lines sorts and reduces dict by dict.
+nb::object model_merge_lines(int64_t d, ConstDoubleVector probability, ConstInt64Vector first_arr,
+                             ConstInt64Vector offset_arr, ConstInt64Vector target_arr, ConstInt64Vector coef_arr) {
+    const std::size_t m = probability.shape(0);
+    const I64Span first = span(first_arr), offset = span(offset_arr), target = span(target_arr);
+    const I64Span coef = span(coef_arr);
+    if (offset.n == 0 || coef.n != target.n || !splits(first, m, offset.n - 1) || !splits(offset, offset.n - 1, target.n))
+        throw nb::value_error("the columns of the model do not fit together");
+    if (d < 2 || d >= (int64_t{1} << 31)) return nb::none();
+    ScratchLease<MechScratch> lease;
+    MechScratch& w = *lease;
+    w.ones.clear();
+    w.lo.clear();
+    w.hi.clear();
+    w.solo.clear();
+    w.scaled.resize(target.n);
+    std::vector<std::size_t> others;
+    for (std::size_t i = 0; i < m; ++i) {
+        if (first.p[i + 1] - first.p[i] != 1) {
+            others.push_back(i);
+            continue;
+        }
+        const int64_t lo = offset.p[first.p[i]], hi = offset.p[first.p[i] + 1];
+        if (lo == hi) return nb::none();
+        for (int64_t e = lo; e < hi; ++e)
+            if (coef.p[e] < 1 || coef.p[e] >= d || (e > lo && target.p[e] <= target.p[e - 1])) return nb::none();
+        const int64_t inv = coef.p[lo] == 1 ? 1 : inverse_mod(coef.p[lo], d);
+        for (int64_t e = lo; e < hi; ++e) w.scaled[e] = inv <= 1 ? coef.p[e] : coef.p[e] * inv % d;
+        w.solo.push_back(inv == 0);
+        w.ones.push_back(static_cast<Py_ssize_t>(i));
+        w.lo.push_back(lo);
+        w.hi.push_back(hi);
+    }
+    std::vector<double> prob = group_rank_one(
+        w, [&](Py_ssize_t i) { return probability.data()[i]; }, target.p, w.scaled.data());
+    std::vector<int64_t> out_first{0}, out_offset{0}, out_target, out_coef, pick_first{0}, pick;
+    const std::size_t n_lines = prob.size();
+    out_target.reserve(target.n);
+    out_coef.reserve(target.n);
+    out_first.reserve(n_lines + others.size() + 1);
+    pick_first.reserve(n_lines + others.size() + 1);
+    pick.reserve(m);
+    auto add = [&](int64_t lo, int64_t hi, const int64_t* values) {
+        out_target.insert(out_target.end(), target.p + lo, target.p + hi);
+        out_coef.insert(out_coef.end(), values + lo, values + hi);
+        out_offset.push_back(static_cast<int64_t>(out_target.size()));
+    };
+    auto close = [&]() {
+        out_first.push_back(static_cast<int64_t>(out_offset.size()) - 1);
+        pick_first.push_back(static_cast<int64_t>(pick.size()));
+    };
+    for (std::size_t g = 0; g < n_lines; ++g) {
+        const std::size_t j = w.first[g];
+        add(w.lo[j], w.hi[j], w.scaled.data());
+        for (std::size_t k = j; k != kNoLine; k = w.next[k]) pick.push_back(static_cast<int64_t>(w.ones[k]));
+        close();
+    }
+    for (std::size_t i : others) {
+        for (int64_t g = first.p[i]; g < first.p[i + 1]; ++g) add(offset.p[g], offset.p[g + 1], coef.p);
+        prob.push_back(probability.data()[i]);
+        pick.push_back(static_cast<int64_t>(i));
+        close();
+    }
+    return nb::make_tuple(numpy_array<double>(std::move(prob)), numpy_array<int64_t>(std::move(out_first)),
+                          numpy_array<int64_t>(std::move(out_offset)), numpy_array<int64_t>(std::move(out_target)),
+                          numpy_array<int64_t>(std::move(out_coef)), numpy_array<int64_t>(std::move(pick_first)),
+                          numpy_array<int64_t>(std::move(pick)));
+}
+
+// The merged probability of each group of lines and its first line: group[j] is the group of line j,
+// numbered in order of first appearance, and the lines of a group merge in order as merge_pair_exact does.
+nb::object merge_line_groups(ConstInt64Vector group, ConstDoubleVector probability) {
+    if (group.shape(0) != probability.shape(0)) throw nb::value_error("one probability per line is needed");
+    std::vector<double> merged;
+    std::vector<int64_t> first;
+    for (std::size_t j = 0; j < group.shape(0); ++j) {
+        const int64_t g = group.data()[j];
+        const double p = probability.data()[j];
+        if (g < 0 || g > static_cast<int64_t>(merged.size())) throw nb::value_error("the groups are not in order");
+        const auto at = static_cast<std::size_t>(g);
+        if (at == merged.size()) {
+            merged.push_back(p);
+            first.push_back(static_cast<int64_t>(j));
+        } else {
+            merged[at] = merge_pair_exact(merged[at], p);
+        }
+    }
+    return nb::make_tuple(numpy_array<double>(std::move(merged)), numpy_array<int64_t>(std::move(first)));
+}
+
 // See dem_mechanisms below.
 nb::object dem_mechanisms(nb::handle cls, nb::handle class_names, int64_t d, bool merge,
                           nb::handle codes_obj, nb::handle channels_obj, nb::handle ir_obj, nb::handle q0_obj,
                           nb::handle q1_obj, nb::handle prob_obj, nb::handle pi_obj, ConstInt64Vector probe_start,
-                          ConstInt64Vector ptr_arr, ConstInt64Vector tgt_arr, ConstInt64Vector val_arr) {
+                          ConstInt64Vector ptr_arr, ConstInt64Vector tgt_arr, ConstInt64Vector val_arr,
+                          bool arrays) {
+    if (arrays)     // no Python code runs before the arrays are made
+        return mechanisms_core(cls, class_names, d, merge, codes_obj, channels_obj, ir_obj, q0_obj, q1_obj, prob_obj,
+                               pi_obj, span(probe_start), span(ptr_arr), span(tgt_arr), span(val_arr), true);
     // Python constructors can edit the arrays after validation. The fused path already owns its responses.
     auto snapshot = [](ConstInt64Vector a) {
         if (a.shape(0) == 0) return std::vector<int64_t>{};
@@ -542,15 +874,67 @@ nb::object dem_mechanisms(nb::handle cls, nb::handle class_names, int64_t d, boo
     const auto start = snapshot(probe_start), ptr = snapshot(ptr_arr);
     const auto tgt = snapshot(tgt_arr), val = snapshot(val_arr);
     return mechanisms_core(cls, class_names, d, merge, codes_obj, channels_obj, ir_obj, q0_obj, q1_obj, prob_obj,
-                           pi_obj, span(start), span(ptr), span(tgt), span(val));
+                           pi_obj, span(start), span(ptr), span(tgt), span(val), false);
 }
 
 }  // namespace
 
+nb::object model_columns_of_rows(const NoiseRowInts& rows, I64Span ir_index, PyObject* class_names, int64_t d,
+                                 bool merge, I64Span probe_start, I64Span ptr_in, I64Span tgt_in, I64Span val_in) {
+    const std::size_t n = rows.codes.size();
+    const auto count = static_cast<Py_ssize_t>(n);
+    const auto n_probes = static_cast<int64_t>(ptr_in.n) - 1;
+    if (d < 2 || d >= (int64_t{1} << 31) || !PyList_CheckExact(class_names) || rows.pi.size() != n ||
+        rows.prob.size() != n || rows.gate.size() != n || probe_start.n != n + 1 || n_probes < 0 ||
+        val_in.n != tgt_in.n)
+        return nb::none();
+    if (n == 0) return ModelColumns(0, 0, 0, 0).finish();
+    const int64_t *start = probe_start.p, *ptr = ptr_in.p, *tgt = tgt_in.p, *val = val_in.p;
+    if (!probe_layout_ok(count, d, start, ptr, val, n_probes, static_cast<int64_t>(tgt_in.n))) return nb::none();
+    int64_t max_target = -1;
+    if (!max_target_of(tgt, ptr[n_probes], max_target) || max_target >= (int64_t{1} << 26)) return nb::none();
+    ScratchLease<MechScratch> lease;
+    MechScratch& w = *lease;
+    w.rank.resize(n);
+    w.keep.resize(n);
+    w.ir.resize(n);
+    w.code.resize(n);
+    // The number of each code's name, and the names, in the order they are met.
+    const Py_ssize_t n_codes = PyList_GET_SIZE(class_names);
+    std::vector<int64_t> name_of(static_cast<std::size_t>(n_codes), -1);
+    std::vector<std::string> names;
+    for (std::size_t i = 0; i < n; ++i) {
+        const int64_t code = rows.codes[i], gate = rows.gate[i];
+        if (code < 0 || code >= n_codes || gate < 0 || gate >= static_cast<int64_t>(ir_index.n)) return nb::none();
+        int64_t& name = name_of[static_cast<std::size_t>(code)];
+        if (name < 0) {
+            PyObject* text = PyList_GET_ITEM(class_names, code);
+            Py_ssize_t size = 0;
+            if (text != Py_None) {
+                if (!PyUnicode_CheckExact(text) || ascii_chars(text, size) == nullptr || size > 64) return nb::none();
+                names.push_back(source_start(code > 8, text));
+            } else {
+                // The channels d, f and p of N1, and a depolarizing N2.
+                if (code > 3) return nb::none();
+                names.push_back(code == 0 ? "N1[d]@" : code == 1 ? "N1[f]@" : code == 2 ? "N1[p]@" : "N2@");
+            }
+            name = static_cast<int64_t>(names.size()) - 1;
+        }
+        w.code[i] = name;
+        w.ir[i] = ir_index.p[gate];
+        int64_t rank = 0;
+        for (int64_t k = start[i]; k < start[i + 1]; ++k) rank += ptr[k + 1] > ptr[k];
+        w.rank[i] = rank;
+        w.keep[i] = rank > 0 && !(rows.prob[i] <= 0.0);
+    }
+    return model_columns(w, count, d, merge, start, ptr, tgt, val, rows.pi.data(), w.ir.data(), rows.q0.data(),
+                         rows.q1.data(), w.code.data(), std::move(names));
+}
+
 nb::object mechanisms_core(nb::handle cls, nb::handle class_names, int64_t d, bool merge,
                            nb::handle codes_obj, nb::handle channels_obj, nb::handle ir_obj, nb::handle q0_obj,
                            nb::handle q1_obj, nb::handle prob_obj, nb::handle pi_obj, I64Span probe_start,
-                           I64Span ptr_arr, I64Span tgt_arr, I64Span val_arr) {
+                           I64Span ptr_arr, I64Span tgt_arr, I64Span val_arr, bool arrays) {
     if (!PyType_Check(cls.ptr()) || d < 2 || d >= (int64_t{1} << 31)) return nb::none();
     auto* type = reinterpret_cast<PyTypeObject*>(cls.ptr());
     if (type->tp_new == nullptr) return nb::none();
@@ -572,7 +956,7 @@ nb::object mechanisms_core(nb::handle cls, nb::handle class_names, int64_t d, bo
     const auto n_probes = static_cast<int64_t>(ptr_arr.n) - 1;
     const auto n_entries = static_cast<int64_t>(tgt_arr.n);
     if (n_probes < 0 || static_cast<int64_t>(val_arr.n) != n_entries) return nb::none();
-    if (n == 0) return nb::steal(PyList_New(0));
+    if (n == 0) return arrays ? ModelColumns(0, 0, 0, 0).finish() : nb::steal(PyList_New(0));
     if (!probe_layout_ok(n, d, start, ptr, val, n_probes, n_entries)) return nb::none();
 
     // Per gate: code, IR index, qudits, rank, and whether it gives a mechanism.
@@ -598,6 +982,7 @@ nb::object mechanisms_core(nb::handle cls, nb::handle class_names, int64_t d, bo
     int64_t max_target = -1;
     if (!max_target_of(tgt, ptr[n_probes], max_target)) return nb::none();
     if (max_target >= (int64_t{1} << 26)) return nb::none();
+    if (arrays) return model_columns_of_lists(w, n, d, merge, start, ptr, tgt, val, pi_of, two_of, text_of);
     TargetInts targets(max_target);
     nb::object empty = nb::steal(PyTuple_New(0));
     if (!empty.is_valid()) throw nb::python_error();
@@ -627,7 +1012,8 @@ nb::object mechanisms_core(nb::handle cls, nb::handle class_names, int64_t d, bo
         const int64_t* sv = scale_rank_one(w, n, d, start, ptr, val, ptr[n_probes]);
         const std::vector<Py_ssize_t>& ones = w.ones;
         const std::vector<int64_t>&lo = w.lo, &hi = w.hi;
-        std::vector<nb::object> prob = group_rank_one(w, pi_of, tgt, sv);
+        const std::vector<double> prob = group_rank_one(
+            w, [&](Py_ssize_t i) { return PyFloat_AS_DOUBLE(pi_of[static_cast<std::size_t>(i)].ptr()); }, tgt, sv);
         const std::vector<std::size_t>&first = w.first, &next = w.next;
         std::string joined;
         for (std::size_t g = 0; g < prob.size(); ++g) {
@@ -646,7 +1032,9 @@ nb::object mechanisms_core(nb::handle cls, nb::handle class_names, int64_t d, bo
                 }
                 src = source_name(joined.data(), static_cast<Py_ssize_t>(joined.size()));
             }
-            add(prob[g].ptr(), gens, src);
+            nb::object p = nb::steal(PyFloat_FromDouble(prob[g]));
+            if (!p.is_valid()) throw nb::python_error();
+            add(p.ptr(), gens, src);
         }
         for (Py_ssize_t i = 0; i < n; ++i)
             if (keep[i] && rank[i] > 1) add(pi_of[static_cast<std::size_t>(i)].ptr(), generators(i), source(i));
@@ -684,7 +1072,7 @@ PyObject* key(int k) {
 // Pauli keys, and raises where _noise_rows raises; either way the result is None, so _noise_rows
 // takes its own path and raises the same error.  An N2 gate of class keys on one qudit twice also
 // gives None.  The last column holds each row's gate, or None when `ints` is given (which holds the
-// gates then).
+// gates then).  With ints->only the result is an empty tuple, and ints holds the rows' numbers.
 template <class Gate>
 nb::object rows_of(Py_ssize_t n, Gate gate, int64_t n1_id, int64_t n_qudits, double den1, double den2, double den4,
                    NoiseRowInts* ints = nullptr, PyObject* class_rows = nullptr) {
@@ -702,7 +1090,7 @@ nb::object rows_of(Py_ssize_t n, Gate gate, int64_t n1_id, int64_t n_qudits, dou
         }
     };
     Column cols[10];
-    for (int c = 0; c < 8; ++c) cols[c].v.reserve(static_cast<size_t>(n));
+    for (int c = 0; c < 8 && !(ints != nullptr && ints->only); ++c) cols[c].v.reserve(static_cast<size_t>(n));
     if (ints == nullptr) cols[9].v.reserve(static_cast<size_t>(n));
     if (class_rows == Py_None) class_rows = nullptr;
     // The rows written so far: one per gate unless a gate of class keys has another number of them.
@@ -729,7 +1117,14 @@ nb::object rows_of(Py_ssize_t n, Gate gate, int64_t n1_id, int64_t n_qudits, dou
         ints->q0.reserve(static_cast<size_t>(n));
         ints->q1.reserve(static_cast<size_t>(n));
         ints->gate.reserve(static_cast<size_t>(n));
+        ints->prob.clear();
+        ints->pi.clear();
+        if (ints->only) {
+            ints->prob.reserve(static_cast<size_t>(n));
+            ints->pi.reserve(static_cast<size_t>(n));
+        }
     }
+    const bool numbers = ints != nullptr && ints->only;
     // Sets column c of row n_rows to `value` (a new reference).
     auto put = [&](int c, PyObject* value) { cols[c].v.push_back(value); };
     // A new reference to the int v: one object per qudit index of the circuit, shared by the rows.
@@ -820,6 +1215,15 @@ nb::object rows_of(Py_ssize_t n, Gate gate, int64_t n1_id, int64_t n_qudits, dou
                 } else {
                     put_gate(i);
                 }
+                if (numbers) {
+                    // model_columns_of names a row by its code alone.
+                    if (row.code_int >= 0 && row.code_int < 4 &&
+                        PyUnicode_Compare(row.channel.ptr(), channel_names[row.code_int]) != 0)
+                        return nb::none();
+                    ints->prob.push_back(PyFloat_AS_DOUBLE(row.pi.ptr()));
+                    ints->pi.push_back(PyFloat_AS_DOUBLE(row.pi.ptr()));
+                    continue;
+                }
                 PyObject* made[2] = {int_of(q0), int_of(q1)};
                 PyObject* values[8] = {ir_obj.ptr(), parsed_gate_obj.ptr(), made[0], made[1], row.channel.ptr(),
                                        row.code.ptr(), row.pi.ptr(), row.pi.ptr()};
@@ -899,6 +1303,11 @@ nb::object rows_of(Py_ssize_t n, Gate gate, int64_t n1_id, int64_t n_qudits, dou
         } else {
             put_gate(i);
         }
+        if (numbers) {
+            ints->prob.push_back(PyFloat_AS_DOUBLE(parsed_prob.ptr()));
+            ints->pi.push_back(PyFloat_AS_DOUBLE(parsed_pi.ptr()));
+            continue;
+        }
         PyObject* made[2] = {int_of(q0), int_of(q1)};
         PyObject* values[8] = {ir_obj.release().ptr(), parsed_gate_obj.ptr(), made[0], made[1], parsed_channel.ptr(),
                                parsed_code.ptr(), parsed_prob.ptr(), parsed_pi.ptr()};
@@ -908,6 +1317,7 @@ nb::object rows_of(Py_ssize_t n, Gate gate, int64_t n1_id, int64_t n_qudits, dou
         }
         ++n_rows;
     }
+    if (numbers) return nb::steal(PyTuple_New(0));
     nb::object lists[10];
     for (int c = 0; c < 10; ++c) {
         if (c == 9 && ints != nullptr) {
@@ -975,10 +1385,15 @@ nb::object noise_rows_core(I64Span gid, I64Span q0s, I64Span q1s, I64Span block_
         const int64_t b = block_of.p[i];
         if (b < 0 || b >= PyList_GET_SIZE(params_list)) return false;
         params = PyList_GET_ITEM(params_list, b);
-        hold = nb::borrow(params);
         g = gid.p[i];
         q0 = q0s.p[i];
         q1 = q1s.p[i];
+        if (ints != nullptr && ints->only) {
+            // The list of params and what it holds are the caller's; no IR index is asked for.
+            ir_index = nullptr;
+            return true;
+        }
+        hold = nb::borrow(params);
         ir_index = PyLong_FromLongLong(ir_indices.p[i]);
         if (ir_index == nullptr) throw nb::python_error();
         return true;
@@ -997,13 +1412,25 @@ namespace {
 }  // namespace
 
 void bind_dem_build(nb::module_& m) {
+    m.def("replace_held", &replace_held, "fields"_a, "key"_a, "held"_a, "made"_a);
+    m.def("model_mechanisms", &model_mechanisms, "cls"_a, "probability"_a.noconvert(), "first"_a.noconvert(),
+          "offset"_a.noconvert(), "target"_a.noconvert(), "coefficient"_a.noconvert(), "source_first"_a.noconvert(),
+          "source_rows"_a.noconvert(), "names"_a.none(), "pick_first"_a.noconvert().none(), "pick"_a.noconvert().none(),
+          "share"_a,
+          "The list of mechanisms (instances of `cls`) that the columns of a sdim._model_store.ModelStore hold.");
+    m.def("model_merge_lines", &model_merge_lines, "d"_a, "probability"_a.noconvert(), "first"_a.noconvert(),
+          "offset"_a.noconvert(), "target"_a.noconvert(), "coefficient"_a.noconvert(),
+          "sdim.dem.DetectorErrorModel.merge_lines on the columns of a ModelStore, or None where it needs dicts.");
+    m.def("merge_line_groups", &merge_line_groups, "group"_a.noconvert(), "probability"_a.noconvert(),
+          "The merged probability of each group of lines, and its first line.");
     m.def("dem_mechanisms", &dem_mechanisms, "cls"_a, "class_names"_a, "d"_a, "merge"_a,
           "codes"_a, "channels"_a, "ir_index"_a, "q0"_a, "q1"_a, "prob"_a, "pi"_a,
-          "probe_start"_a.noconvert(), "ptr"_a.noconvert(), "tgt"_a.noconvert(), "val"_a.noconvert(),
+          "probe_start"_a.noconvert(), "ptr"_a.noconvert(), "tgt"_a.noconvert(), "val"_a.noconvert(), "arrays"_a = false,
           "The mechanisms of sdim.dem._Compiled.mechanisms for gates without a table, made as instances of "
           "`cls` (cls.__new__ and the attributes probability, generators, source and table), merging as "
           "sdim.dem._merge_pair does (merge_pair below). Response arrays are read before the first constructor "
-          "runs. None, with nothing made, for anything else.");
+          "runs. None, with nothing made, for anything else. With `arrays`, the columns of a "
+          "sdim._model_store.ModelStore instead of the list.");
     m.def("merge_pair", &merge_pair_exact, "a"_a, "b"_a,
           "sdim.dem._merge_pair: a + b - a * b of two floats in [0, 1] rounded once (ties to even), in integer "
           "arithmetic, with the same ValueError outside [0, 1].");

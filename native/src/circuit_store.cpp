@@ -206,7 +206,22 @@ std::int64_t StoreWriter::param(PyObject* value) {
 
 // The bytes of a buffer from old_size on, after it has grown to old_size + added. A buffer that something
 // views cannot grow: a copy takes its place, and the view keeps the old one.
-char* StoreWriter::grow(Py_ssize_t offset, Py_ssize_t old_size, Py_ssize_t added) {
+inline char* StoreWriter::grow(Py_ssize_t offset, Py_ssize_t old_size, Py_ssize_t added) {
+    PyObject* buffer = store_slot(store_, offset);
+#if PY_VERSION_HEX < 0x030F0000
+    // With room for it and no view, the size is set as PyByteArray_Resize sets it.
+    auto* bytes = reinterpret_cast<PyByteArrayObject*>(buffer);
+    if (added < bytes->ob_alloc - old_size && bytes->ob_exports == 0 && bytes->ob_start == bytes->ob_bytes) {
+        const Py_ssize_t now = old_size + added;
+        Py_SET_SIZE(reinterpret_cast<PyVarObject*>(buffer), now);
+        bytes->ob_start[now] = '\0';
+        return bytes->ob_start + old_size;
+    }
+#endif
+    return grow_slowly(offset, old_size, added);
+}
+
+char* StoreWriter::grow_slowly(Py_ssize_t offset, Py_ssize_t old_size, Py_ssize_t added) {
     PyObject* buffer = store_slot(store_, offset);
     if (added > PY_SSIZE_T_MAX - old_size) {
         PyErr_NoMemory();
@@ -275,6 +290,22 @@ bool StoreWriter::row(std::int64_t head, std::int32_t gate, const std::int64_t* 
     return put(row, qudits, targets, n);
 }
 
+// The slot of one of the last rows with this head and gate for which holds(slot) is true, or -1. It looks at
+// four such rows at most, among the last 64 rows.
+template <class Holds>
+std::int64_t StoreWriter::recent_slot(std::int64_t head, std::int32_t gate, Holds holds) const {
+    PyObject* buffer = store_slot(store_, store_slots.rows);
+    const auto* rows = reinterpret_cast<const StoreRow*>(PyByteArray_AS_STRING(buffer));
+    const std::int64_t count = PyByteArray_GET_SIZE(buffer) / static_cast<Py_ssize_t>(sizeof(StoreRow));
+    const std::int64_t stop = std::max<std::int64_t>(count - 64, 0);
+    for (std::int64_t i = count, tried = 0; i-- > stop && tried < 4;) {
+        if (rows[i].gate != gate || rows[i].head != head || rows[i].param < 0) continue;
+        if (holds(rows[i].param)) return rows[i].param;
+        ++tried;
+    }
+    return -1;
+}
+
 bool StoreWriter::call(PyObject* gate_data, PyObject* id, std::int32_t gate, PyObject* name, PyObject* given,
                        PyObject* values, const std::int64_t* qudits, const std::int64_t* targets, std::int64_t n,
                        StoreHint& hint) {
@@ -297,17 +328,27 @@ bool StoreWriter::call(PyObject* gate_data, PyObject* id, std::int32_t gate, PyO
         slot = param(values);
         if (slot < 0) return false;
     } else if (size) {
-        PyObject* params = store_slot(store_, store_slots.params);
-        PyObject* held = hint.slot >= 0 && hint.slot < PyList_GET_SIZE(params) ? PyList_GET_ITEM(params, hint.slot) : nullptr;
         const bool single = size == 1 && !PyDict_CheckExact(only) && !PyTuple_CheckExact(only);
-        bool same = held != nullptr;
-        if (same && single) {
-            same = same_value(held, only);
-        } else if (same) {
-            same = PyTuple_CheckExact(held) && PyTuple_GET_SIZE(held) == size;
-            Py_ssize_t i = 0;
-            pos = 0;
-            while (same && PyDict_Next(values, &pos, &k, &v)) same = same_value(PyTuple_GET_ITEM(held, i++), v);
+        // Whether the slot holds the values of this call. No code of Python runs here.
+        auto holds = [&](std::int64_t at) {
+            PyObject* params = store_slot(store_, store_slots.params);
+            if (at < 0 || at >= PyList_GET_SIZE(params)) return false;
+            PyObject* held = PyList_GET_ITEM(params, at);
+            if (single) return same_value(held, only);
+            if (!PyTuple_CheckExact(held) || PyTuple_GET_SIZE(held) != size) return false;
+            PyObject *key, *value;
+            Py_ssize_t next = 0;
+            for (Py_ssize_t i = 0; PyDict_Next(values, &next, &key, &value); ++i)
+                if (!same_value(PyTuple_GET_ITEM(held, i), value)) return false;
+            return true;
+        };
+        // Where the hint does not help, the slots of the last few rows of its head: a call may take turns
+        // between values, and before Python 3.12 it has no hint (see circuit_append.cpp). A str alone, as
+        // a detector's expression, seldom comes again.
+        bool same = holds(hint.slot);
+        if (!same && (hint.slot < 0 || !single || !PyUnicode_CheckExact(only))) {
+            hint.slot = recent_slot(h, gate, holds);
+            same = hint.slot >= 0;
         }
         if (same) {
             slot = hint.slot;

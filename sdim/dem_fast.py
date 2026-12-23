@@ -765,7 +765,7 @@ class FastWalk:
     """
 
     def __init__(self, dem):
-        from .dem import _MAX_SAMPLE_DIMENSION
+        from .dem import _held_mechanisms, _MAX_SAMPLE_DIMENSION
         q = int(dem.dimension)
         if not 1 <= q <= _MAX_SAMPLE_DIMENSION:
             raise ValueError(f"sample() needs a dimension between 1 and 2**31 - 1, not {q}")
@@ -773,7 +773,7 @@ class FastWalk:
         self.num_detectors = nd = int(dem.num_detectors)
         self.num_observables = no = int(dem.num_observables)
         self.empty = True
-        if not dem.mechanisms:
+        if not len(_held_mechanisms(dem)):
             return
         mech_prob, n_gens, sizes, ent_tgt, ent_val = dem._flatten()
         if np.isnan(mech_prob).any():

@@ -31,10 +31,18 @@
 #include "dem_chain.hpp"
 #include "frame_events.hpp"
 #include "poisson_rate.hpp"
+#include "text_write.hpp"
+#include "xdem_one.hpp"
+#include "xdem_read.hpp"
+#include "xdem_write.hpp"
+#include "xdem_text.hpp"
 #include "poisson_rows.hpp"
 
 namespace nb = nanobind;
 using namespace nb::literals;
+using sdim_native::XdemProbabilities;
+using sdim_native::xdem_index;
+using sdim_native::xdem_probability;
 
 namespace {
 
@@ -374,22 +382,6 @@ nb::object flat_generators(nb::handle mechanisms) {
                           sdim_native::numpy_wrap<int64_t>(val_data, n_entries, 0, own_val));
 }
 
-// A canonical, nonnegative XDEM column or axis index. Leave diagnostics to Python.
-bool xdem_index(const char*& at, const char* end, int limit, int& value) {
-    if (at == end || *at < '0' || *at > '9') return false;
-    const char* next = at;
-    int64_t index = 0;
-    do {
-        // Each accepted prefix is below the 32-bit limit before the next multiply.
-        index = index * 10 + (*next++ - '0');
-        if (index >= limit) return false;
-    } while (next != end && *next >= '0' && *next <= '9');
-    if (*at == '0' && next != at + 1) return false;
-    value = static_cast<int>(index);
-    at = next;
-    return true;
-}
-
 // Canonical axes before any detector shift or error. Decline the whole
 // line on a miss, leaving order, bounds and spelling diagnostics to Python.
 nb::object xdem_axis(nb::handle line, int expected, int nd, int no, int gauge, int hidden) {
@@ -492,43 +484,6 @@ nb::object xdem_axis_kernel(nb::tuple axes) {
         else kernel.append(row.comb[0]);
     }
     return kernel;
-}
-
-struct XdemProbabilities {
-    struct Entry {
-        std::string_view token;
-        double value;
-    };
-    std::array<Entry, 256> slots{};
-    size_t hits = 0;
-};
-
-// Parse only digit-led probabilities. Use Python's decimal rounding and
-// leave other spellings, out-of-range values and diagnostics to the reader.
-const char* xdem_probability(std::string_view text, double& p, XdemProbabilities* cache = nullptr) {
-    if (text.size() <= 6 || !text.starts_with("error(") || text[6] < '0' || text[6] > '9')
-        return nullptr;
-    XdemProbabilities::Entry* slot = nullptr;
-    std::string_view token;
-    if (cache) {
-        const auto number = text.substr(6, 33);
-        const auto close = number.find(')');
-        if (close != std::string_view::npos) {
-            token = number.substr(0, close);
-            slot = &cache->slots[std::hash<std::string_view>{}(token) % cache->slots.size()];
-            if (slot->token == token) {
-                ++cache->hits;
-                p = slot->value;
-                return text.data() + 7 + close;
-            }
-        }
-    }
-    char* stop;
-    p = PyOS_string_to_double(text.data() + 6, &stop, nullptr);
-    if (PyErr_Occurred()) throw nb::python_error();
-    if (!(p >= 0 && p <= 1) || stop >= text.data() + text.size() || *stop != ')') return nullptr;
-    if (slot) *slot = {token, p};
-    return stop + 1;
 }
 
 struct XdemErrorReader {
@@ -1121,17 +1076,23 @@ NB_MODULE(_native, m) {
     sdim_native::bind_decode_tables(m);
     sdim_native::bind_phase_space(m);
     sdim_native::bind_output_pool(m);
+    sdim_native::bind_text_write(m);
+    sdim_native::bind_text_read(m);
 
     sdim_native::bind_frame_events(m);
     sdim_native::bind_poisson_rows(m);
     sdim_native::bind_poisson_build(m);
     sdim_native::bind_poisson_rate(m);
+    sdim_native::bind_poisson_new(m);
 
     bind_dense_rows<uint8_t>(m);
     bind_dense_rows<uint16_t>(m);
     bind_dense_rows<uint32_t>(m);
     bind_dense_rows<int64_t>(m);
     register_dem_walk(m);
+    register_xdem_read(m);
+    sdim_native::register_xdem_one(m);
+    register_xdem_write(m);
     register_dem_chain(m);
 
     m.def("best_isa", [] { return std::string(sdim_native::isa_name(sdim_native::best_isa())); },
@@ -1154,6 +1115,16 @@ NB_MODULE(_native, m) {
     }, "max_leaf"_a, "leaf1_ecx"_a, "leaf1_edx"_a, "leaf7_ebx"_a, "max_ext_leaf"_a, "ext1_ecx"_a, "xcr0"_a, "os_zmm"_a,
        "The x86-64 instruction sets that supported_isas() would list (after scalar) for a CPU with these CPUID "
        "words and XCR0, on any machine. For tests.");
+
+    m.def("chain_kernel_from_cpuid", [](const std::string& isa, uint32_t max_leaf, uint32_t leaf1_ecx,
+                                        uint32_t leaf1_edx, uint32_t leaf7_ebx, uint32_t max_ext_leaf,
+                                        uint32_t ext1_ecx, uint64_t xcr0, bool os_zmm) {
+        const sdim_native::X86Words w{max_leaf, leaf1_ecx, leaf1_edx, leaf7_ebx, max_ext_leaf, ext1_ecx, xcr0, os_zmm};
+        return std::string(sdim_native::isa_name(sdim_native::x86_bmi_kernel(isa, w)));
+    }, "isa"_a, "max_leaf"_a, "leaf1_ecx"_a, "leaf1_edx"_a, "leaf7_ebx"_a, "max_ext_leaf"_a, "ext1_ecx"_a, "xcr0"_a,
+       "os_zmm"_a,
+       "The kernel (\"scalar\", \"avx2\" or \"avx512\") that chain_walk runs for `isa` on an x86-64 CPU with these "
+       "CPUID words and XCR0, on any machine. For tests.");
 
     m.def("axpy_mod", [](Int64Vector y, ConstInt64Vector x, int64_t c, int64_t q, const std::string& isa) {
         if (q < 2 || q >= (int64_t{1} << 31)) {
