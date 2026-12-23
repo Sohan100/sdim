@@ -19,18 +19,36 @@ that act on one edge merge to pi_1 + pi_2 - pi_1 pi_2, so edge e has the flip pr
 P(e) = pi(e) / 2. For two edges e and f let a, b and c be the merged flip probabilities of the
 errors on both, on e alone and on f alone. Then
 
-    P(e | f) = (a (1 - b) (1 - c) + (1 - a) b c) / P(f).
+    P(e | f)     = (a (1 - b) (1 - c) + (1 - a) b c) / P(f),
+    P(e | not f) = ((1 - a) b (1 - c) + a (1 - b) c) / (1 - P(f)).
+
+Two edges with a common error are partners. An edge that the first pass reports did not always fire.
+So the second pass uses
+
+    P'(e | f) = s P(e | f) + (1 - s) P(e | not f),    s = 0.85.
+
+The number s is measured, not derived. It is the share of the reported edges that fired, in sampled
+errors of the rotated surface code at distance 5 and 7 with noise of 0.005 per location.
+
+P(e | none) is the probability of e when none of its partners fired. The errors on e are grouped by
+the set S of their other edges. A group with the merged flip probability q has the odds
+
+    q / (1 - q) * product over f in S of c_f / (1 - c_f),    c_f the c of the pair (e, f),
+
+because something else has to flip each f in S back. The groups count as independent, which is exact
+if their sets have no edge in common, and merge as above. Without partners P(e | none) is P(e).
 
 Weights. The weight of a probability P is log((1 - P) / P) with P at most 1/2, times
-(2**24 - 1) / (the largest weight of the first pass), rounded to an integer with halves up, and at
-least 1. So no weight is zero or negative. The logarithm is correctly rounded, so every platform has
-the same integers. All of this happens once, at set-up.
+(2**24 - 1) / (the largest weight of all P(e) and P(e | none)), rounded to an integer with halves
+up, and at least 1. So no weight is zero or negative. The logarithm is correctly rounded, so every
+platform has the same integers. All of this happens once, at set-up.
 
 The two passes, integers only.
 
 1. Find the correction F of the detection events with the weights w(e) of P(e).
-2. Give edge e the smallest of w(e) and w(e | f), f in F. An edge in F keeps its weight unless
-   another edge of F lowers it.
+2. If F holds partners of e, its weight is the larger of 1 and w(e) + sum of (w'(e | f) - w(e)) over
+   these partners f. If it holds none, the weight is w(e | none). Whether e itself is in F does not
+   matter.
 3. Find the correction of the same events with these weights. Its observables are the prediction.
 
 A correction is a set of edges that flips the detection events and no other detector. Each edge has
@@ -51,7 +69,8 @@ import numpy as np
 
 from . import _backend, _class_math
 
-_WEIGHT_MAX = 2 ** 24 - 1     # the largest weight of the first pass
+_WEIGHT_MAX = 2 ** 24 - 1     # the largest weight
+_REPORTED = 0.85              # s of the module docstring
 _TIE_BITS = 16
 _MIN_P = 1e-300               # the matching decoder's lower clip of a flip probability
 
@@ -62,8 +81,8 @@ class _CorrelatedGraph:
     The graph of the module docstring.
 
     Edge e joins detector u[e] to v[e], or to the boundary where v[e] is num_detectors. The entries
-    ptr[f]:ptr[f + 1] of `partner` and `lowered` are the edges e with w(e | f) < w(e) and
-    that weight.
+    ptr[f]:ptr[f + 1] of `partner` and `given` are the partners e of f and w'(e | f). `alone` is
+    w(e | none).
     """
     num_detectors: int
     num_observables: int
@@ -71,10 +90,11 @@ class _CorrelatedGraph:
     v: np.ndarray
     observables: np.ndarray      # (edges, num_observables) uint8
     weight: np.ndarray
+    alone: np.ndarray
     tie: np.ndarray
     ptr: np.ndarray
     partner: np.ndarray
-    lowered: np.ndarray
+    given: np.ndarray
     num_left_out: int = 0        # parts on three or more detectors
 
     @property
@@ -120,8 +140,8 @@ def _tie_numbers(n: int) -> np.ndarray:
 
 def _probabilities(split) -> tuple:
     """
-    (u, v, observables, pi(e) of every edge, f, e, P(e | f) of every ordered pair in one error, parts left
-    out), the pairs sorted by (f, e). The extension gives the same bytes.
+    (u, v, observables, pi(e) and P(e | none) of every edge, f, e, P'(e | f) of every ordered pair in one
+    error, parts left out), the pairs sorted by (f, e). The extension gives the same bytes.
     """
     nd, no = split.num_detectors, split.num_observables
     native = getattr(_backend._native(), "correlated_probabilities", None)
@@ -183,36 +203,54 @@ def _probabilities(split) -> tuple:
     pb = np.clip((total[e] - both) / rest, 0, 1) / 2
     pc = np.clip((total[f] - both) / rest, 0, 1) / 2
     given = (pa * (1 - pb) * (1 - pc) + (1 - pa) * pb * pc) / (total[f] / 2)
-    return u, v, flips, total, f, e, given, int((dets > 2).sum())
+    other = ((1 - pa) * pb * (1 - pc) + pa * (1 - pb) * pc) / (1 - total[f] / 2)
+    given = _REPORTED * given + (1 - _REPORTED) * other
+
+    # P(e | none). The errors on the same set of edges are one group for each of them.
+    edges, probs = [np.zeros(0, dtype=np.int64)], [np.zeros(0)]
+    for k in np.unique(size[size > 0]).tolist():
+        first = start[size == k]
+        sets, group = np.unique(edge[first[:, None] + np.arange(k)], axis=0, return_inverse=True)
+        half = _merged(group.reshape(-1), pi[first], len(sets)) / 2
+        for i in range(k):
+            odds = half / (1 - half)
+            for j in range(k):
+                if i != j:
+                    c = pc[np.searchsorted(pair, sets[:, j] * n + sets[:, i])]
+                    odds = odds * (c / (1 - c))
+            edges.append(sets[:, i])
+            probs.append(2 * odds / (1 + odds))
+    alone = _merged(np.concatenate(edges), np.concatenate(probs), n) / 2
+    alone = np.where(np.bincount(e, minlength=n) > 0, alone, total / 2)
+    return u, v, flips, total, alone, f, e, given, int((dets > 2).sum())
 
 
 def _correlated_graph(split) -> _CorrelatedGraph:
-    """The graph and the lowered weights of a `_graphlike.SplitModel` at q = 2."""
+    """The graph and the weights of a `_graphlike.SplitModel` at q = 2."""
     if split.dimension != 2:
         raise ValueError(f"correlated matching needs q = 2, not {split.dimension}")
-    u, v, flips, total, f, e, given, left_out = _probabilities(split)
+    u, v, flips, total, alone, f, e, given, left_out = _probabilities(split)
     n = len(u)
-    odds = _log_odds(total / 2)
-    top = float(odds.max(initial=0.0))
+    odds, odds_alone = _log_odds(total / 2), _log_odds(alone)
+    top = float(max(odds.max(initial=0.0), odds_alone.max(initial=0.0)))
     scale = _WEIGHT_MAX / top if top > 0 else 1.0
-    weight = _rounded(odds, scale)
-    lowered = _rounded(_log_odds(given), scale)
-    less = lowered < weight[e]
-    f, e, lowered = f[less], e[less], lowered[less]
     ptr = np.zeros(n + 1, dtype=np.int64)
     np.cumsum(np.bincount(f, minlength=n), out=ptr[1:])
-    return _CorrelatedGraph(split.num_detectors, split.num_observables, u, v, flips, weight, _tie_numbers(n), ptr, e,
-                            lowered, left_out)
+    return _CorrelatedGraph(split.num_detectors, split.num_observables, u, v, flips, _rounded(odds, scale),
+                            _rounded(odds_alone, scale), _tie_numbers(n), ptr, e, _rounded(_log_odds(given), scale),
+                            left_out)
 
 
 def _second_weights(graph: _CorrelatedGraph, fired) -> np.ndarray:
     """The weights of the second pass when the first one reports the edges `fired`."""
-    out = graph.weight.copy()
+    change = np.zeros(graph.num_edges, dtype=np.int64)
+    partners = np.zeros(graph.num_edges, dtype=bool)
     for f in fired:
         at = slice(graph.ptr[f], graph.ptr[f + 1])
         e = graph.partner[at]
-        out[e] = np.minimum(out[e], graph.lowered[at])
-    return out
+        change[e] += graph.given[at] - graph.weight[e]
+        partners[e] = True
+    return np.where(partners, np.maximum(graph.weight + change, 1), graph.alone)
 
 
 def _lengths(graph: _CorrelatedGraph, weight: np.ndarray) -> np.ndarray:
@@ -315,10 +353,10 @@ class _TwoPassMatching:
         if self.native is not None and graph.num_observables <= 64 and graph.num_edges < 1 << 20:
             bits = np.uint64(1) << np.arange(graph.num_observables, dtype=np.uint64)
             masks = (graph.observables * bits).sum(axis=1, dtype=np.uint64)
-            lowered = (graph.lowered << _TIE_BITS) + graph.tie[graph.partner]
+            given = (graph.given << _TIE_BITS) + graph.tie[graph.partner]
             self.tables = self.native.correlated_tables(
-                graph.num_detectors, graph.u, graph.v, _lengths(graph, graph.weight), masks, graph.ptr,
-                graph.partner, lowered)
+                graph.num_detectors, graph.u, graph.v, _lengths(graph, graph.weight),
+                _lengths(graph, graph.alone), masks, graph.ptr, graph.partner, given)
 
     def decode(self, detections: np.ndarray, *, timed: bool = False) -> np.ndarray:
         """(shots, num_observables) uint8 predictions for a (shots, num_detectors) array of 0 and 1."""
@@ -460,15 +498,18 @@ class _TwoPassPyMatching:
             here = slice(start, start + len(events))
             np.bitwise_xor.at(plain[here], shot, graph.observables[fired])
             out[here] = plain[here]
-            # The rows of all fired edges, one after the other.
-            size = graph.ptr[fired + 1] - graph.ptr[fired]
-            at = np.repeat(graph.ptr[fired] - np.cumsum(size) + size, size) + np.arange(size.sum())
-            shot = np.repeat(shot, size)
             if not len(shot):
                 continue
             again, row = np.unique(shot, return_inverse=True)
-            weight = np.tile(graph.weight, (len(again), 1))
-            np.minimum.at(weight, (row.reshape(-1), graph.partner[at]), graph.lowered[at])
+            # The rows of all fired edges, one after the other.
+            size = graph.ptr[fired + 1] - graph.ptr[fired]
+            at = np.repeat(graph.ptr[fired] - np.cumsum(size) + size, size) + np.arange(size.sum())
+            row, partner = np.repeat(row.reshape(-1), size), graph.partner[at]
+            change = np.zeros((len(again), graph.num_edges), dtype=np.int64)
+            partners = np.zeros(change.shape, dtype=bool)
+            np.add.at(change, (row, partner), graph.given[at] - graph.weight[partner])
+            partners[row, partner] = True
+            weight = np.where(partners, np.maximum(graph.weight + change, 1), graph.alone)
             best = self._best(weight)
             second = self._matching(np.take_along_axis(weight, best, axis=1), best)
             out[start + again] = second.decode(events[again].reshape(-1)).reshape(len(again), -1)

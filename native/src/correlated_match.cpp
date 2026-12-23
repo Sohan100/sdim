@@ -55,6 +55,7 @@ namespace {
 
 constexpr int64_t kInf = int64_t(1) << 62;
 constexpr int64_t kLongest = int64_t(1) << 40;    // the lengths of the edges stay below it
+constexpr int64_t kWeightStep = int64_t(1) << 16; // a length is a weight times this, plus a tie number
 constexpr int64_t kMaxEdges = int64_t(1) << 20;
 constexpr int64_t kMaxEvents = 8192;
 constexpr int64_t kMaxSteps = 1 << 14;            // of the list of pairings of one group
@@ -90,10 +91,16 @@ struct Arc {
     int32_t edge;
 };
 
-// A shorter length for the two arcs of an edge. An edge to the boundary has one arc, which is named twice.
-struct Change {
-    int64_t length;
+// An edge in the second pass: its length in the first pass, its length without a partner in the first answer,
+// and its two arcs. An edge to the boundary has one arc, which is named twice.
+struct Place {
+    int64_t length, alone;    // doubled
     int32_t at, back;
+};
+
+// What one fired edge adds to the length of a partner, in steps of the weight.
+struct Change {
+    int32_t weight, edge;
 };
 
 // The way from a node to the boundary.
@@ -111,8 +118,10 @@ struct Tables {
     std::vector<int64_t> start;            // the arcs of each node to other nodes
     std::vector<int64_t> wall;             // the arcs of each node to the boundary, after all others
     std::vector<Arc> arcs;                 // each node's from the shortest up. One to the boundary names its own node
+    std::vector<Arc> alone;                // the same for the second pass, before any change
+    std::vector<Place> place;
     std::vector<int64_t> row;              // the changes for each edge
-    std::vector<Change> change;            // what the second pass lowers if the row's edge fired
+    std::vector<Change> change;            // what the second pass changes if the row's edge fired
     std::vector<Way> ways;                 // of the first pass
 };
 
@@ -147,22 +156,25 @@ void find_ways(Tables& T) {
     }
 }
 
-void fill_tables(Tables& T, int64_t n, I64In1 u, I64In1 v, I64In1 length, U64In1 mask, I64In1 row, I64In1 partner,
-                 I64In1 lowered) {
+void fill_tables(Tables& T, int64_t n, I64In1 u, I64In1 v, I64In1 length, I64In1 alone, U64In1 mask, I64In1 row,
+                 I64In1 partner, I64In1 given) {
     const int64_t m = static_cast<int64_t>(u.shape(0));
     const int64_t entries = static_cast<int64_t>(partner.shape(0));
     if (n < 0 || n >= (int64_t(1) << 30) || m >= kMaxEdges || static_cast<int64_t>(v.shape(0)) != m ||
-        static_cast<int64_t>(length.shape(0)) != m || static_cast<int64_t>(mask.shape(0)) != m ||
-        static_cast<int64_t>(row.shape(0)) != m + 1 || static_cast<int64_t>(lowered.shape(0)) != entries ||
+        static_cast<int64_t>(length.shape(0)) != m || static_cast<int64_t>(alone.shape(0)) != m ||
+        static_cast<int64_t>(mask.shape(0)) != m ||
+        static_cast<int64_t>(row.shape(0)) != m + 1 || static_cast<int64_t>(given.shape(0)) != entries ||
         row.data()[0] != 0 || row.data()[m] != entries)
         throw std::invalid_argument("correlated_tables: arrays of the wrong shape");
     auto good = [](int64_t x) { return x > 0 && x < kLongest; };
     for (int64_t e = 0; e < m; ++e)
         if (u.data()[e] < 0 || u.data()[e] >= v.data()[e] || v.data()[e] > n || !good(length.data()[e]) ||
+            !good(alone.data()[e]) ||
             row.data()[e + 1] < row.data()[e])
             throw std::invalid_argument("correlated_tables: an edge out of range");
     for (int64_t k = 0; k < entries; ++k)
-        if (partner.data()[k] < 0 || partner.data()[k] >= m || !good(lowered.data()[k]))
+        if (partner.data()[k] < 0 || partner.data()[k] >= m || !good(given.data()[k]) ||
+            (given.data()[k] - length.data()[partner.data()[k]]) % kWeightStep != 0)
             throw std::invalid_argument("correlated_tables: a partner out of range");
 
     T.n = n;
@@ -184,35 +196,39 @@ void fill_tables(Tables& T, int64_t n, I64In1 u, I64In1 v, I64In1 length, U64In1
     for (int64_t x = 0; x < n; ++x) T.start[x + 1] += T.start[x];
     T.wall[0] = T.start[n];
     for (int64_t x = 0; x < n; ++x) T.wall[x + 1] += T.wall[x];
-    T.arcs.resize(static_cast<std::size_t>(T.wall[n]));
-    std::vector<int64_t> next(T.start.begin(), T.start.end()), next_wall(T.wall.begin(), T.wall.end());
-    for (int64_t e = 0; e < m; ++e) {
-        const int64_t twice = 2 * length.data()[e];
-        const int32_t edge = static_cast<int32_t>(e);
-        if (T.v[e] == n) {
-            T.arcs[next_wall[T.u[e]]++] = {twice, T.u[e], edge};
-        } else {
-            T.arcs[next[T.u[e]]++] = {twice, T.v[e], edge};
-            T.arcs[next[T.v[e]]++] = {twice, T.u[e], edge};
+    // Fills the arcs with one of the two lengths.
+    auto fill = [&](std::vector<Arc>& arcs, const int64_t* lengths) {
+        arcs.resize(static_cast<std::size_t>(T.wall[n]));
+        std::vector<int64_t> next(T.start.begin(), T.start.end()), next_wall(T.wall.begin(), T.wall.end());
+        for (int64_t e = 0; e < m; ++e) {
+            const int64_t twice = 2 * lengths[e];
+            const int32_t edge = static_cast<int32_t>(e);
+            if (T.v[e] == n) {
+                arcs[next_wall[T.u[e]]++] = {twice, T.u[e], edge};
+            } else {
+                arcs[next[T.u[e]]++] = {twice, T.v[e], edge};
+                arcs[next[T.v[e]]++] = {twice, T.u[e], edge};
+            }
         }
+        for (int64_t x = 0; x < n; ++x)
+            std::sort(arcs.begin() + T.start[x], arcs.begin() + T.start[x + 1], [](const Arc& a, const Arc& b) {
+                return a.length != b.length ? a.length < b.length : a.edge < b.edge;
+            });
+    };
+    fill(T.arcs, length.data());
+    fill(T.alone, alone.data());
+    for (int64_t e = 0; e < m; ++e)
+        T.place.push_back({2 * length.data()[e], 2 * alone.data()[e], kNone, kNone});
+    for (std::size_t a = 0; a < T.alone.size(); ++a) {
+        Place& p = T.place[T.alone[a].edge];
+        if (p.at == kNone) p.at = static_cast<int32_t>(a);
+        p.back = static_cast<int32_t>(a);
     }
-    for (int64_t x = 0; x < n; ++x)
-        std::sort(T.arcs.begin() + T.start[x], T.arcs.begin() + T.start[x + 1], [](const Arc& a, const Arc& b) {
-            return a.length != b.length ? a.length < b.length : a.edge < b.edge;
-        });
-    std::vector<int32_t> at(static_cast<std::size_t>(m), kNone), back(static_cast<std::size_t>(m), kNone);
-    for (std::size_t a = 0; a < T.arcs.size(); ++a) {
-        const int32_t e = T.arcs[a].edge;
-        if (at[e] == kNone) at[e] = static_cast<int32_t>(a);
-        back[e] = static_cast<int32_t>(a);
-    }
-    T.row.push_back(0);
-    for (int64_t e = 0; e < m; ++e) {
-        for (int64_t k = row.data()[e]; k < row.data()[e + 1]; ++k) {
-            const int64_t p = partner.data()[k];
-            if (lowered.data()[k] < length.data()[p]) T.change.push_back({2 * lowered.data()[k], at[p], back[p]});
-        }
-        T.row.push_back(static_cast<int64_t>(T.change.size()));
+    T.row.assign(row.data(), row.data() + m + 1);
+    for (int64_t k = 0; k < entries; ++k) {
+        const int64_t e = partner.data()[k];
+        T.change.push_back({static_cast<int32_t>((given.data()[k] - length.data()[e]) / kWeightStep),
+                            static_cast<int32_t>(e)});
     }
     find_ways(T);
 }
@@ -351,13 +367,6 @@ class Pass {
                 x = T.u[e] == x ? T.v[e] : T.u[e];
             }
         }
-    }
-
-    // Whether a search has read a node of `marked`.
-    bool touches(const std::vector<uint8_t>& marked) const {
-        for (const Reached& r : reached_)
-            if (marked[r.node]) return true;
-        return false;
     }
 
     void clear() {
@@ -915,8 +924,9 @@ double seconds() {
 class Decoder {
   public:
     explicit Decoder(const Tables& tables)
-        : T(tables), pass_(tables), arcs_(tables.arcs),
-          mixed_(static_cast<std::size_t>(tables.n) + 1, 0), marked_(static_cast<std::size_t>(tables.n) + 1, 0) {}
+        : T(tables), pass_(tables), arcs_(tables.alone), mixed_(static_cast<std::size_t>(tables.n) + 1, 0),
+          sorted_(static_cast<std::size_t>(tables.n) + 1, 0),
+          length_(static_cast<std::size_t>(tables.edges), kUnchanged) {}
 
     std::vector<int32_t> fired;          // the edges of the first pass
     double spent[5] = {0, 0, 0, 0, 0};    // seconds: pass 1, its check, the changed lengths, pass 2, its check
@@ -932,22 +942,17 @@ class Decoder {
         mask = 0;
         fired.clear();
         if (k == 0) return kSolved;
-        int64_t status = pass_.match(k, ev, arcs_.data(), mixed_.data(), T.ways.data(), T.word.data());
+        int64_t status = pass_.match(k, ev, T.arcs.data(), sorted_.data(), T.ways.data(), T.word.data());
         lap(0);
         if (status == kSolved) {
             status = pass_.choose();
             if (status == kSolved) pass_.edges(fired);
         }
         lap(1);
-        if (status == kSolved) lower();
-        const bool same = status != kSolved || unmoved(k);
+        if (status == kSolved) change();
         pass_.clear();
         lap(2);
-        if (same) {
-            restore();
-            for (int32_t e : fired) mask ^= T.mask[e];
-            return status;
-        }
+        if (status != kSolved) return status;
         status = pass_.match(k, ev, arcs_.data(), mixed_.data(), nullptr, T.mask.data());
         lap(3);
         if (status == kSolved) status = pass_.choose();
@@ -962,57 +967,59 @@ class Decoder {
   private:
     const Tables& T;
     Pass pass_;
-    std::vector<Arc> arcs_;          // the tables' own, except between lower and restore
-    std::vector<Change> changed_;    // the lengths before, in the order of the changes
-    std::vector<uint8_t> mixed_;     // by node, the boundary last
-    std::vector<uint8_t> marked_;    // by node, the boundary last
+    static constexpr int64_t kUnchanged = -kInf;
 
-    // Whether the first pass answers the second one too. A way that is shorter now takes a changed edge. If
-    // that edge is not next to a node that a search has read, the way is at least as long as the dual
-    // or the two duals that it has to cover. So the duals still prove the answer, with the same tight pairs.
-    // Only small shots are tried, since a large one nearly always has a changed edge next to an event.
-    bool unmoved(int32_t k) {
-        if (changed_.empty()) return true;
-        if (k > 16) return false;
-        for (const Change& c : changed_) marked_[arcs_[c.at].node] = marked_[arcs_[c.back].node] = 1;
-        const bool out = !pass_.touches(marked_);
-        for (const Change& c : changed_) marked_[arcs_[c.at].node] = marked_[arcs_[c.back].node] = 0;
-        return out;
-    }
+    std::vector<Arc> arcs_;          // T.alone, except between change and restore
+    std::vector<uint8_t> mixed_;     // the nodes next to a changed edge
+    std::vector<uint8_t> sorted_;    // no node, for the first pass
+    std::vector<int64_t> length_;    // of the edges changed so far, else kUnchanged
+    std::vector<int32_t> changed_;
 
-    void set(const Change& c, uint8_t mixed) {
-        Arc &a = arcs_[c.at], &b = arcs_[c.back];
-        a.length = b.length = c.length;
+    void set(const Place& p, int64_t length, uint8_t mixed) {
+        Arc &a = arcs_[p.at], &b = arcs_[p.back];
+        a.length = b.length = length;
         mixed_[a.node] = mixed_[b.node] = mixed;
     }
 
     // The lengths of the second pass.
-    void lower() {
+    void change() {
         changed_.clear();
         // The changes lie all over large tables, so they are fetched ahead, one kind of table after the other.
-        if (T.change.size() > kFewChanges) {
+        const bool large = T.change.size() > kFewChanges;
+        if (large) {
             for (int32_t f : fired) SDIM_MATCH_PREFETCH(T.row.data() + f);
             for (int32_t f : fired)
-                for (int64_t q = T.row[f]; q < T.row[f + 1]; q += 4) SDIM_MATCH_PREFETCH(T.change.data() + q);
+                for (int64_t q = T.row[f]; q < T.row[f + 1]; q += 8) SDIM_MATCH_PREFETCH(T.change.data() + q);
             for (int32_t f : fired)
                 for (int64_t q = T.row[f]; q < T.row[f + 1]; ++q) {
-                    SDIM_MATCH_PREFETCH(arcs_.data() + T.change[q].at);
-                    SDIM_MATCH_PREFETCH(arcs_.data() + T.change[q].back);
+                    SDIM_MATCH_PREFETCH(T.place.data() + T.change[q].edge);
+                    SDIM_MATCH_PREFETCH(length_.data() + T.change[q].edge);
                 }
         }
         for (int32_t f : fired)
             for (int64_t q = T.row[f]; q < T.row[f + 1]; ++q) {
                 const Change& c = T.change[q];
-                const int64_t before = arcs_[c.at].length;
-                if (c.length >= before) continue;
-                changed_.push_back({before, c.at, c.back});
-                set(c, 1);
+                if (length_[c.edge] == kUnchanged) {
+                    length_[c.edge] = T.place[c.edge].length;
+                    changed_.push_back(c.edge);
+                }
+                length_[c.edge] += 2 * kWeightStep * c.weight;
             }
+        if (large)
+            for (int32_t e : changed_) {
+                SDIM_MATCH_PREFETCH(arcs_.data() + T.place[e].at);
+                SDIM_MATCH_PREFETCH(arcs_.data() + T.place[e].back);
+            }
+        for (int32_t e : changed_) {
+            const Place& p = T.place[e];
+            // A weight is at least 1, and the tie number stays.
+            set(p, std::max(length_[e], 2 * kWeightStep + p.length % (2 * kWeightStep)), 1);
+            length_[e] = kUnchanged;
+        }
     }
 
-    // An edge that changed twice gets its first length last.
     void restore() {
-        for (std::size_t q = changed_.size(); q-- > 0;) set(changed_[q], 0);
+        for (int32_t e : changed_) set(T.place[e], T.place[e].alone, 0);
     }
 };
 
@@ -1039,10 +1046,10 @@ struct Graph {
     }
 };
 
-Graph* make_graph(int64_t n, I64In1 u, I64In1 v, I64In1 length, U64In1 mask, I64In1 row, I64In1 partner,
-                  I64In1 lowered) {
+Graph* make_graph(int64_t n, I64In1 u, I64In1 v, I64In1 length, I64In1 alone, U64In1 mask, I64In1 row,
+                  I64In1 partner, I64In1 given) {
     auto out = std::make_unique<Graph>();
-    fill_tables(out->tables, n, u, v, length, mask, row, partner, lowered);
+    fill_tables(out->tables, n, u, v, length, alone, mask, row, partner, given);
     return out.release();
 }
 
@@ -1134,7 +1141,7 @@ nb::tuple decode(Graph& graph, U8In2 detections, bool with_edges, bool timed) {
 }
 
 // The probabilities of the graph, from the arrays of a `SplitModel` at q = 2: the numbered edges, the merged
-// probability of each, and for each ordered pair (f, e) of edges in one error the probability P(e | f).
+// probability of each, P(e | none), and for each ordered pair (f, e) of edges in one error P'(e | f).
 // Every floating-point step is that of `_probabilities` in sdim/_correlated_matching.py, in its order.
 struct Part {
     int64_t u, v;
@@ -1143,6 +1150,8 @@ struct Part {
 };
 
 using F64In1 = nb::ndarray<const double, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
+
+constexpr double kReported = 0.85;    // s of the rule
 
 double merged(double* from, double* to) {
     std::sort(from, to);
@@ -1170,7 +1179,7 @@ nb::tuple probabilities(int64_t nd, int64_t no, F64In1 prob, I64In1 error_ptr, I
             throw std::invalid_argument("correlated_probabilities: a target out of range");
     std::vector<int64_t> out_u, out_v, out_f, out_e;
     std::vector<uint64_t> out_mask;
-    std::vector<double> total, given;
+    std::vector<double> total, given, alone, pair_c;    // pair_c is the c of each pair
     int64_t left_out = 0;
     {
         nb::gil_scoped_release release;
@@ -1223,6 +1232,7 @@ nb::tuple probabilities(int64_t nd, int64_t no, F64In1 prob, I64In1 error_ptr, I
                 edge[*o] = static_cast<int64_t>(out_u.size()) - 1;
             }
         }
+        for (int64_t i = 0; i < errors; ++i) std::sort(edge.begin() + begin[i], edge.begin() + begin[i + 1]);
         // The errors of each edge, then the pairs (f, e) from the errors of f.
         const std::size_t m = out_u.size();
         std::vector<int64_t> row(m + 1, 0), which(found.size());
@@ -1237,6 +1247,7 @@ nb::tuple probabilities(int64_t nd, int64_t no, F64In1 prob, I64In1 error_ptr, I
             total.push_back(merged(values.data(), values.data() + values.size()));
         }
         std::vector<std::pair<int64_t, double>> pairs;
+        std::vector<int64_t> pair_row{0};
         for (std::size_t f = 0; f < m; ++f) {
             pairs.clear();
             for (int64_t k = row[f]; k < row[f + 1]; ++k)
@@ -1254,15 +1265,55 @@ nb::tuple probabilities(int64_t nd, int64_t no, F64In1 prob, I64In1 error_ptr, I
                 const double pc = std::clamp((total[f] - both) / rest, 0.0, 1.0) / 2;
                 out_f.push_back(static_cast<int64_t>(f));
                 out_e.push_back(e);
-                given.push_back((pa * (1 - pb) * (1 - pc) + (1 - pa) * pb * pc) / (total[f] / 2));
+                const double fired = (pa * (1 - pb) * (1 - pc) + (1 - pa) * pb * pc) / (total[f] / 2);
+                const double other = ((1 - pa) * pb * (1 - pc) + pa * (1 - pb) * pc) / (1 - total[f] / 2);
+                given.push_back(kReported * fired + (1 - kReported) * other);
+                pair_c.push_back(pc);
             }
+            pair_row.push_back(static_cast<int64_t>(out_e.size()));
+        }
+        // P(e | none). The errors on the same set of edges are one group for each of them.
+        std::vector<int64_t> group;
+        for (int64_t i = 0; i < errors; ++i)
+            if (begin[i] < begin[i + 1]) group.push_back(i);
+        auto from = [&](int64_t i) { return edge.begin() + begin[i]; };
+        std::sort(group.begin(), group.end(), [&](int64_t i, int64_t j) {
+            return std::lexicographical_compare(from(i), from(i + 1), from(j), from(j + 1));
+        });
+        pairs.clear();
+        for (std::size_t a = 0; a < group.size();) {
+            const int64_t i = group[a];
+            values.clear();
+            for (; a < group.size() && std::equal(from(i), from(i + 1), from(group[a]), from(group[a] + 1)); ++a)
+                values.push_back(prob.data()[group[a]]);
+            const double half = merged(values.data(), values.data() + values.size()) / 2;
+            for (auto e = from(i); e != from(i + 1); ++e) {
+                double odds = half / (1 - half);
+                for (auto f = from(i); f != from(i + 1); ++f) {
+                    if (f == e) continue;
+                    const auto p = std::lower_bound(out_e.begin() + pair_row[*f], out_e.begin() + pair_row[*f + 1], *e);
+                    const double c = pair_c[static_cast<std::size_t>(p - out_e.begin())];
+                    odds = odds * (c / (1 - c));
+                }
+                pairs.push_back({*e, 2 * odds / (1 + odds)});
+            }
+        }
+        std::sort(pairs.begin(), pairs.end());
+        for (std::size_t a = 0; a < pairs.size();) {
+            const std::size_t e = static_cast<std::size_t>(pairs[a].first);
+            values.clear();
+            for (; a < pairs.size() && pairs[a].first == pairs[a - values.size()].first; ++a)
+                values.push_back(pairs[a].second);
+            const double all = merged(values.data(), values.data() + values.size()) / 2;
+            // The pairs of e are in both orders, so e has partners if its own row has entries.
+            alone.push_back(pair_row[e + 1] > pair_row[e] ? all : total[e] / 2);
         }
     }
     using sdim_native::numpy_array;
     return nb::make_tuple(numpy_array(std::move(out_u)), numpy_array(std::move(out_v)),
                           numpy_array(std::move(out_mask)), numpy_array(std::move(total)),
-          numpy_array(std::move(out_f)), numpy_array(std::move(out_e)),
-                          numpy_array(std::move(given)), left_out);
+                          numpy_array(std::move(alone)), numpy_array(std::move(out_f)),
+                          numpy_array(std::move(out_e)), numpy_array(std::move(given)), left_out);
 }
 
 }  // namespace
@@ -1275,7 +1326,8 @@ void bind_correlated_match(nb::module_& m) {
           "part_ptr"_a.noconvert(), "target"_a.noconvert(),
           "The edges of a split model and their probabilities (see sdim/_correlated_matching.py).");
     m.def("correlated_tables", &make_graph, "n"_a, "u"_a.noconvert(), "v"_a.noconvert(), "length"_a.noconvert(),
-          "mask"_a.noconvert(), "row"_a.noconvert(), "partner"_a.noconvert(), "lowered"_a.noconvert(),
+          "alone"_a.noconvert(), "mask"_a.noconvert(), "row"_a.noconvert(), "partner"_a.noconvert(),
+          "given"_a.noconvert(),
           nb::rv_policy::take_ownership, "The graph of sdim/_correlated_matching.py for correlated_match.");
     m.def("correlated_predict", &predict, "tables"_a, "detections"_a.noconvert(), "out"_a.noconvert(),
           "The predictions of correlated_match, written into out.");

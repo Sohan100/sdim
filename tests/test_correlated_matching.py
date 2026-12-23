@@ -51,6 +51,28 @@ def _probability(errors, e, f=None):
     return joint / given
 
 
+def _alone(errors, e):
+    """P(e | none) by its definition: groups with the same other edges, taken as independent."""
+    groups = {}
+    for p, keys in errors:
+        if e in keys:
+            groups[frozenset(keys)] = groups.get(frozenset(keys), []) + [p]
+    if all(len(keys) == 1 for keys in groups):
+        return _probability(errors, e)
+
+    def odd(ps):
+        return (1 - math.prod(1 - 2 * p for p in ps)) / 2
+
+    flips = []
+    for keys, ps in groups.items():
+        odds = odd(ps) / (1 - odd(ps))
+        for f in keys - {e}:
+            c = odd([p for p, k in errors if f in k and e not in k])
+            odds *= c / (1 - c)
+        flips.append(odds / (1 + odds))
+    return odd(flips)
+
+
 def _keys(graph):
     mask = [sum(1 << k for k in np.flatnonzero(row).tolist()) for row in graph.observables]
     return list(zip(graph.u.tolist(), graph.v.tolist(), mask))
@@ -89,22 +111,39 @@ def test_weights_are_those_of_the_conditional_probabilities():
         assert keys == sorted(set().union(*(k for _, k in errors)))
 
         def odds(p):
-            p = min(p, 0.5)
+            p = min(max(p, 1e-300), 0.5)
             return math.log((1 - p) / p)
 
-        first = [odds(_probability(errors, e)) for e in keys]
-        scale = (2 ** 24 - 1) / max(first)
+        first, alone = [odds(_probability(errors, e)) for e in keys], [odds(_alone(errors, e)) for e in keys]
+        scale = (2 ** 24 - 1) / max(first + alone)
         assert np.abs(graph.weight - [max(1, x * scale) for x in first]).max() <= 0.51
-        lowered = {(f, int(graph.partner[k])): int(graph.lowered[k])
-                   for f in range(graph.num_edges) for k in range(graph.ptr[f], graph.ptr[f + 1])}
-        rows += len(lowered)
+        assert np.abs(graph.alone - [max(1, x * scale) for x in alone]).max() <= 0.51
+        given = {(f, int(graph.partner[k])): int(graph.given[k])
+                 for f in range(graph.num_edges) for k in range(graph.ptr[f], graph.ptr[f + 1])}
+        rows += len(given)
         for f, e in itertools.permutations(range(graph.num_edges), 2):
-            shared = any(keys[e] in k and keys[f] in k for _, k in errors)
-            assert shared or (f, e) not in lowered
-            if shared:
-                want = max(1, odds(_probability(errors, keys[e], keys[f])) * scale)
-                assert abs(lowered.get((f, e), graph.weight[e]) - want) <= 0.51 + 1e-6 * want
+            assert ((f, e) in given) == any(keys[e] in k and keys[f] in k for _, k in errors)
+            if (f, e) in given:
+                fired, all_ = _probability(errors, keys[e], keys[f]), _probability(errors, keys[e])
+                on = _probability(errors, keys[f])
+                other = (all_ - fired * on) / (1 - on)
+                want = max(1, odds(0.85 * fired + 0.15 * other) * scale)
+                assert abs(given[f, e] - want) <= 0.51 + 1e-6 * want
     assert rows > 100
+
+
+def test_the_weight_without_partners_is_exact_for_one_partner_each():
+    # Errors on e and one more edge each. The sum over all sets of errors gives P(e | no partner fired).
+    text = ("error(0.1) D0 ^ D1\nerror(0.2) D0 ^ D2\nerror(0.05) D0\nerror(0.3) D1\nerror(0.1) D2\n"
+            "error(0.2) D0 ^ D1\n")
+    split = read_split_text(text)
+    errors, joint, given = _parts(split), 0.0, 0.0
+    for fired in itertools.product((0, 1), repeat=len(errors)):
+        p = math.prod(q if x else 1 - q for x, (q, _) in zip(fired, errors))
+        odd = [sum(x for x, (_, keys) in zip(fired, errors) if (d, 3, 0) in keys) % 2 for d in range(3)]
+        given += p * (odd[1:] == [0, 0])
+        joint += p * (odd == [1, 0, 0])
+    assert _probabilities(split)[4][0] == pytest.approx(joint / given, rel=1e-12)
 
 
 def test_both_passes_equal_brute_force():
@@ -172,26 +211,31 @@ def test_the_cases_of_the_rule():
     keys = _keys(graph)
     assert keys == [(0, 1, 0), (0, 1, 1), (0, 6, 0), (2, 3, 0), (4, 6, 0), (5, 6, 0)]
     assert graph.num_left_out == 1
-    rows = [dict(zip(graph.partner[a:b].tolist(), graph.lowered[a:b].tolist()))
+    rows = [dict(zip(graph.partner[a:b].tolist(), graph.given[a:b].tolist()))
             for a, b in zip(graph.ptr, graph.ptr[1:])]
     assert rows[1] == rows[2] == {}
-    # P(D2 D3 | D0 D1) is above 1/2, and so is the other way round.
-    assert rows[0][3] == rows[3][0] == 1
     assert sorted(rows[0]) == [3, 4, 5] and sorted(rows[4]) == [0, 5] and sorted(rows[5]) == [0, 4]
-    # Several partners give the smallest weight, and an edge of the first pass is lowered by the others only.
+    # Without a reported partner the weight is that of P(e | none), which is P(e) for an edge without partners.
+    assert _second_weights(graph, []).tolist() == graph.alone.tolist()
+    assert graph.alone[[1, 2]].tolist() == graph.weight[[1, 2]].tolist()
+    assert (graph.alone >= graph.weight).all() and graph.alone[3] > graph.weight[3]
+    # The changes of several partners add up, whether the edge itself is reported or not.
     weight = _second_weights(graph, [0, 4, 5])
-    assert weight[5] == min(rows[0][5], rows[4][5]) and weight[0] == min(rows[4][0], rows[5][0])
-    assert _second_weights(graph, [0])[0] == graph.weight[0]
-    assert (weight <= graph.weight).all()
+    w = graph.weight.tolist()
+    assert weight[5] == max(1, rows[0][5] + rows[4][5] - w[5]) and weight[0] == max(1, rows[4][0] + rows[5][0] - w[0])
+    assert _second_weights(graph, [0])[0] == graph.alone[0]
+    assert _second_weights(graph, [0])[3] == rows[0][3] < w[3]
+    assert (weight >= 1).all()
 
 
 def test_the_set_up_is_fixed():
     """The integers of one model. They are the same on every platform."""
     assert _tie_numbers(4).tolist() == [57888, 28280, 1732, 63627]
     graph = _correlated_graph(read_split_text(PINNED))
-    assert graph.weight.tolist() == [16777215, 14904016, 15683158, 13806809]
+    assert graph.weight.tolist() == [8885738, 7893633, 8306291, 7312518]
+    assert graph.alone.tolist() == [16777215, 8303424, 8883590, 7891477]
     assert graph.partner.tolist() == [3, 2, 1, 0]
-    assert graph.lowered.tolist() == [1, 2957808, 1862393, 1877269]
+    assert graph.given.tolist() == [1, 1866443, 1319451, 1329937]
 
 
 PINNED = ("error(0.001) D0 ^ D1 D2 L0\nerror(0.003) D0\nerror(0.002) D1 D2 L0\n"
@@ -208,7 +252,7 @@ def test_the_order_of_the_errors_does_not_matter():
 
 
 def _same(a, b):
-    for name in ("u", "v", "observables", "weight", "tie", "ptr", "partner", "lowered"):
+    for name in ("u", "v", "observables", "weight", "tie", "alone", "ptr", "partner", "given"):
         assert np.array_equal(getattr(a, name), getattr(b, name)), name
 
 
@@ -283,13 +327,19 @@ def test_least_weights_equal_pymatching(task, distance, rounds, p):
 
 
 def _unique(graph, corrections, events, weight):
-    """Whether one correction alone has the least weight: another order of the ties finds it too."""
+    """
+    Whether one correction alone has the least weight: other orders of the ties find it too. Half of the
+    tie numbers are negative, so that they don't favour the set with fewer edges.
+    """
     ties = graph.tie
     found = corrections.find(events, weight)
-    graph.tie = 2 ** 16 - 1 - ties
-    other = corrections.find(events, weight)
+    rng = np.random.default_rng(9)
+    same = True
+    for other in (2 ** 16 - 1 - ties, *rng.integers(-2 ** 15, 2 ** 15, (6, len(ties)))):
+        graph.tie = other
+        same = same and corrections.find(events, weight) == found
     graph.tie = ties
-    return found == other
+    return same
 
 
 def test_pymatching_route_equals_the_reference_without_ties():
@@ -393,10 +443,13 @@ def test_kernel_refuses_wrong_arrays():
     decoder = _kernel(graph)
     make = decoder.native.correlated_tables
     masks = np.zeros(4, dtype=np.uint64)
-    good = [3, graph.u, graph.v, graph.weight, masks, graph.ptr, graph.partner, graph.lowered]
+    step = 1 << 16
+    good = [3, graph.u, graph.v, graph.weight * step, graph.alone * step, masks, graph.ptr, graph.partner,
+            graph.given * step]
     make(*good)
-    for k, bad in ((0, 2), (1, graph.u - 1), (2, graph.u), (3, graph.weight * 0), (3, graph.weight << 20),
-                   (4, masks[:3]), (5, graph.ptr[::-1].copy()), (6, graph.partner + 4), (7, graph.lowered * 0)):
+    for k, bad in ((0, 2), (1, graph.u - 1), (2, graph.u), (3, graph.weight * 0), (3, graph.weight * 2 ** 20),
+                   (4, graph.alone * 0), (4, graph.alone[:3]), (5, masks[:3]), (6, graph.ptr[::-1].copy()),
+                   (7, graph.partner + 4), (8, graph.given * 0), (8, graph.given * step + 1)):
         with pytest.raises(ValueError):
             make(*good[:k], bad, *good[k + 1:])
     with pytest.raises(ValueError):
