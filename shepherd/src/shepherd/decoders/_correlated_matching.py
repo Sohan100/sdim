@@ -34,13 +34,15 @@ the set S of their other edges. A group with the merged flip probability q has t
 
     q / (1 - q) * product over f in S of c_f / (1 - c_f),    c_f the c of the pair (e, f),
 
-because something else has to flip each f in S back. The groups count as independent, which is exact
-if their sets have no edge in common, and merge as above. Without partners P(e | none) is P(e).
+because something else has to flip each f in S back. The groups count as independent, and merge as above.
+That is exact if their sets have no edge in common and no error without e is on two partners of e.
+Without partners P(e | none) is P(e).
 
 Weights. The weight of a probability P is log((1 - P) / P) with P at most 1/2, times
 (2**24 - 1) / (the largest weight of all P(e) and P(e | none)), rounded to an integer with halves
-up, and at least 1. So no weight is zero or negative. The logarithm is correctly rounded, so every
-platform has the same integers. All of this happens once, at set-up.
+up, at least 1 and at most 2**24 - 1. So no weight is zero or negative. A logarithm below 2**-30 counts as
+0, because P is then 1/2 up to rounding, and if all of them are 0 every weight is 1. The logarithm is
+correctly rounded, so every platform has the same integers. All of this happens once, at set-up.
 
 The errors of the model are used twice more. Errors with the same detectors and observables merge, and
 so do errors with the same set of edges. Both get weights as above, up to 2**30 - 1, since an error can
@@ -79,7 +81,9 @@ the edge's number, and w(e) the weight of the pass. Each pass takes the correcti
 sum of W(e). If several have the same sum, it takes the one with the smallest sum of 2**e, which
 differs for any two sets. So each pass has exactly one answer, whatever method finds it, and the
 second sum is needed only where the tie numbers of two sets add up to the same. Without any correction the
-prediction is zero. Events on a detector without an edge are ignored.
+prediction is zero. Events on a detector without an edge are ignored. Every nonzero entry of the detections
+is an event. `_TwoPassMatching` counts the parts left out, and after a call the shots of the third pass and
+the shots without a correction.
 
 sdim's C++ extension solves every shot. Without it the same rule runs in Python with exact integers, which is
 slow. A shot with so many events that these integers could take more than 1 GB raises a RuntimeError there.
@@ -103,6 +107,7 @@ _WHOLE = 8                    # the kernel has its own copy of this and of _EXAC
 _EXACT = 12                   # edges of a group that is cut in the cheapest way
 _TIE_BITS = 16
 _MOST_BYTES = 2 ** 30         # of the distances of a shot in Python
+_LEAST_ODDS = 2.0 ** -30      # a log odds below it counts as 0
 _MIN_P = 1e-300               # the matching decoder's lower clip of a flip probability
 
 
@@ -144,16 +149,22 @@ class _CorrelatedGraph:
 
 
 def _log_odds(p: np.ndarray) -> np.ndarray:
-    """log((1 - p) / p) with the correctly rounded logarithm, for p clipped as in the module docstring."""
+    """
+    log((1 - p) / p) with the correctly rounded logarithm, for p clipped as in the module docstring, and 0 below
+    `_LEAST_ODDS`, where only the rounding of p is left.
+    """
     p = np.clip(p, _MIN_P, 0.5)
     ratio, at = np.unique(p / (1 - p), return_inverse=True)
     # `log` takes at most 1/2, and x - 1 is exact above that.
-    odds = [-_class_math.log(x) if x <= 0.5 else -_class_math.log1p(x - 1) if x < 1 else 0.0 for x in ratio.tolist()]
-    return np.array(odds, dtype=np.float64)[at.reshape(-1)]
+    odds = np.array([-_class_math.log(x) if x <= 0.5 else -_class_math.log1p(x - 1) if x < 1 else 0.0
+                     for x in ratio.tolist()], dtype=np.float64)
+    odds[odds < _LEAST_ODDS] = 0
+    return odds[at.reshape(-1)]
 
 
-def _rounded(weight: np.ndarray, scale: float) -> np.ndarray:
-    return np.maximum(np.floor(weight * scale + 0.5), 1).astype(np.int64)
+def _rounded(odds: np.ndarray, scale: float, top: int) -> np.ndarray:
+    # Clipped before the cast, since a float beyond int64 has no defined integer.
+    return np.clip(np.floor(odds * scale + 0.5), 1, top).astype(np.int64)
 
 
 def _merged(group: np.ndarray, pi: np.ndarray, n: int) -> np.ndarray:
@@ -238,12 +249,18 @@ def _probabilities(split) -> tuple:
                     codes.append(edge[first + i] * n + edge[first + j])
                     probs.append(pi[first])
     pair, group = np.unique(np.concatenate(codes), return_inverse=True)
-    both = _merged(group.reshape(-1), np.concatenate(probs), len(pair))
+    pa = _merged(group.reshape(-1), np.concatenate(probs), len(pair)) / 2
     f, e = pair // max(n, 1), pair % max(n, 1)
-    rest = np.where(both < 1, 1 - both, 1.0)
-    pa = both / 2
-    pb = np.clip((total[e] - both) / rest, 0, 1) / 2
-    pc = np.clip((total[f] - both) / rest, 0, 1) / 2
+    # c is merged from the errors on f without e. Taking a out of P(f) instead would lose them near 1/2.
+    by_edge = np.argsort(edge, kind="stable")
+    count = np.bincount(edge, minlength=n)
+    size_f = count[f]
+    entry = np.repeat(np.arange(len(f)), size_f)
+    shift = np.arange(len(entry)) - np.repeat(np.cumsum(size_f) - size_f, size_f)
+    at = by_edge[(np.cumsum(count) - count)[f[entry]] + shift]
+    without = ~np.isin(error[at] * max(n, 1) + e[entry], error * max(n, 1) + edge)
+    pc = _merged(entry[without], pi[at[without]], len(pair)) / 2
+    pb = pc[np.searchsorted(pair, e * n + f)]
     given = (pa * (1 - pb) * (1 - pc) + (1 - pa) * pb * pc) / (total[f] / 2)
     other = ((1 - pa) * pb * (1 - pc) + pa * (1 - pb) * pc) / (1 - total[f] / 2)
 
@@ -304,14 +321,14 @@ def _correlated_graph(split) -> _CorrelatedGraph:
     ptr = np.zeros(n + 1, dtype=np.int64)
     np.cumsum(np.bincount(f, minlength=n), out=ptr[1:])
 
-    def weights(p):
-        return _rounded(_log_odds(p), scale)
+    def weights(p, most=_WEIGHT_MAX):
+        return _rounded(_log_odds(p), scale, most)
 
-    return _CorrelatedGraph(split.num_detectors, split.num_observables, u, v, flips, _rounded(odds, scale),
-                            _rounded(odds_alone, scale), _tie_numbers(n), ptr, e, weights(given),
+    return _CorrelatedGraph(split.num_detectors, split.num_observables, u, v, flips,
+                            _rounded(odds, scale, _WEIGHT_MAX), _rounded(odds_alone, scale, _WEIGHT_MAX),
+                            _tie_numbers(n), ptr, e, weights(given),
                             weights(_UNSURE * given + (1 - _UNSURE) * other), set_ptr, set_edge,
-                            np.minimum(weights(set_p), _ERROR_MAX), error_ptr, error_target,
-                            np.minimum(weights(error_p), _ERROR_MAX), left_out)
+                            weights(set_p, _ERROR_MAX), error_ptr, error_target, weights(error_p, _ERROR_MAX), left_out)
 
 
 def _second_weights(graph: _CorrelatedGraph, fired, unsure: bool = False) -> np.ndarray:
@@ -788,7 +805,11 @@ class _TwoPassMatching:
         self.graph = graph
         self.corrections = None
         self.tables = None
-        # Of the last call: pass 1, its check, new lengths, later passes, their checks, searches, ties.
+        self.num_left_out = graph.num_left_out    # parts on three or more detectors
+        # Of the last call: shots where a search reached its limit, and shots without a correction.
+        self.num_limited = 0
+        self.num_unmatched = 0
+        # Of the last timed call: pass 1, its check, new lengths, later passes, their checks, searches, ties.
         self.seconds = np.zeros(7)
         native = _backend._native()
         self.native = native if hasattr(native, "correlated_match") else None
@@ -803,29 +824,47 @@ class _TwoPassMatching:
                 graph.set_weight, graph.num_observables, graph.error_ptr, graph.error_target, graph.error_weight,
                 _LIMIT, _SMALL_LIMIT)
 
+    def __reduce__(self):
+        # The tables of the extension are made again.
+        return type(self), (self.graph,)
+
+    def _events(self, detections) -> np.ndarray:
+        """The detections as uint8, 0 where there is no event."""
+        detections = np.asarray(detections)
+        if detections.ndim != 2 or detections.shape[1] != self.graph.num_detectors:
+            raise ValueError(f"detections must have shape (shots, {self.graph.num_detectors}), "
+                             f"not {detections.shape}")
+        if detections.dtype != np.uint8:
+            detections = (detections != 0).astype(np.uint8)
+        return np.ascontiguousarray(detections)
+
     def decode(self, detections: np.ndarray, *, timed: bool = False) -> np.ndarray:
-        """(shots, num_observables) uint8 predictions for a (shots, num_detectors) array of 0 and 1."""
+        """(shots, num_observables) uint8 predictions for a (shots, num_detectors) array, nonzero for an event."""
         if self.tables is None or timed:
             return self._decode(detections, False, timed)[0]
-        detections = np.ascontiguousarray(detections, dtype=np.uint8)
+        detections = self._events(detections)
         out = np.empty((len(detections), self.graph.num_observables), dtype=np.uint8)
-        self.native.correlated_predict(self.tables, detections, out)
+        self.num_limited, self.num_unmatched = self.native.correlated_predict(self.tables, detections, out)
         return out
 
     def _decode(self, detections: np.ndarray, with_edges: bool, timed: bool = False) -> tuple:
         """(predictions, the edges of the first pass per shot, None without a correction)."""
         graph = self.graph
-        detections = np.ascontiguousarray(detections, dtype=np.uint8)
+        detections = self._events(detections)
         out = np.zeros((len(detections), graph.num_observables), dtype=np.uint8)
         first: list = [None] * len(detections)
         if self.tables is None:
             if self.corrections is None:
                 self.corrections = _Corrections(graph)
+            ways = []
             for s, row in enumerate(detections):
-                out[s], first[s], _, _ = _decode_shot(self.corrections, np.flatnonzero(row).tolist())
+                out[s], first[s], _, way = _decode_shot(self.corrections, np.flatnonzero(row).tolist())
+                ways.append(way)
+            self.num_limited, self.num_unmatched = ways.count(2), sum(edges is None for edges in first)
             return out, first
-        masks, status, ptr, edges, self.seconds, _, _ = self.native.correlated_match(
+        masks, status, ptr, edges, self.seconds, ways, _ = self.native.correlated_match(
             self.tables, detections, with_edges, timed)
+        self.num_limited, self.num_unmatched = int((ways == 2).sum()), int((status != 0).sum())
         for k in range(graph.num_observables):
             out[:, k] = (masks >> np.uint64(k)) & np.uint64(1)
         if with_edges:

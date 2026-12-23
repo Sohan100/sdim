@@ -1,12 +1,15 @@
 """Matching in two passes with correlated edges (shepherd/decoders/_correlated_matching.py)."""
 import hashlib
 import heapq
+import copy
 import itertools
 import math
 import os
+import pickle
 import random
 import subprocess
 import sys
+from fractions import Fraction
 
 import numpy as np
 import pytest
@@ -157,6 +160,154 @@ def _check_errors(split, graph, errors, weight):
         assert got.keys() == want.keys()
         for key, ps in want.items():
             assert abs(got[key] - weight((1 - math.prod(1 - 2 * p for p in ps)) / 2)) <= 0.51
+
+
+def _exact_weights(split, graph):
+    """(alone, weight, given and unsure by pair, room for rounding) from the module docstring in exact fractions."""
+    keys = _keys(graph)
+    errors = [(Fraction(p), {keys.index(k) for k in found}) for p, found in _parts(split) if p > 0]
+
+    def odd(ps):
+        return (1 - math.prod((1 - 2 * p for p in ps), start=Fraction(1))) / 2
+
+    def odds(p):
+        if p >= Fraction(1, 2):
+            return 0.0
+        p = max(p, Fraction(1e-300))
+        x = (1 - p) / p
+        found = math.log1p(float(x - 1)) if x < 2 else math.log(x)
+        return found if found >= 2.0 ** -30 else 0.0
+
+    n = len(keys)
+    every = [odd([p for p, k in errors if e in k]) for e in range(n)]
+    alone, given, unsure = [], {}, {}
+    for e in range(n):
+        groups = {}
+        for p, k in errors:
+            if e in k:
+                groups.setdefault(frozenset(k - {e}), []).append(p)
+        flips = []
+        for others, ps in groups.items():
+            x = odd(ps) / (1 - odd(ps))
+            for f in others:
+                c = odd([p for p, k in errors if f in k and e not in k])
+                x *= c / (1 - c)
+            flips.append(x / (1 + x))
+        alone.append(odd(flips) if set(groups) != {frozenset()} else every[e])
+    for f, e in itertools.permutations(range(n), 2):
+        a, b, c = (odd([p for p, k in errors if (e in k, f in k) == on])
+                   for on in ((True, True), (True, False), (False, True)))
+        if a:
+            fired = (a * (1 - b) * (1 - c) + (1 - a) * b * c) / every[f]
+            other = ((1 - a) * b * (1 - c) + a * (1 - b) * c) / (1 - every[f])
+            given[f, e], unsure[f, e] = fired, (7 * fired + 3 * other) / 10
+    top = max(map(odds, every + alone), default=0.0)
+    scale = (2 ** 24 - 1) / top if top else 1.0
+
+    def weight(p):
+        return min(max(1, odds(p) * scale), 2 ** 24 - 1)
+
+    return ([weight(p) for p in alone], [weight(p) for p in every], {k: weight(p) for k, p in given.items()},
+            {k: weight(p) for k, p in unsure.items()}, 0.51 + 4e-15 * scale)
+
+
+NEAR_HALF = [
+    "error(0.4) D0 L0 ^ D0\nerror(0.5) D0\nerror(0.5) D0 L0\nerror(0.4) D0 ^ D0 L0\n",
+    "error(0.4) D0 ^ D0 L0\nerror(0.01) D0\nerror(0.5) D0 L0\nerror(0.5) D0\nerror(0.4) D0\n",
+    "error(0.5) D1\nerror(0.5) D0 ^ D1\n", "error(0.4) D1\nerror(0.5) D1 L0 ^ D1\nerror(0) D0\n"]
+
+
+@pytest.mark.parametrize("native", [True, False])
+def test_weights_at_rates_near_one_half(native):
+    """Exact fractions give the weights, also where 1 - 2 P loses all its digits in a float."""
+    rng = random.Random(31)
+    texts = list(NEAR_HALF)
+    for _ in range(400):
+        rates = rng.choice([[0.5], [0.5, 0.4], [0.5, 0.4999999, 0.01], [0.499999999999, 0.4999999, 0.4],
+                            [0.5, 0.499999999999, 0.4999999, 0.4, 0.1, 0.001]])
+        lines = _random_text(rng, rng.randint(2, 5), rng.randint(1, 2), rng.randint(1, 8)).splitlines()
+        texts.append("\n".join(f"error({rng.choice(rates)}){x[x.index(')') + 1:]}" if x[0] == "e" else x
+                               for x in lines) + "\n")
+    if native:
+        _kernel(_correlated_graph(read_split_text(PINNED)))    # skips without the extension
+    pairs = 0
+    for text in texts:
+        split = read_split_text(text)
+        events = np.array(list(itertools.product((0, 1), repeat=split.num_detectors)), dtype=np.uint8)
+        if native:
+            graph = _correlated_graph(split)
+            _check_kernel(graph, events)
+        else:
+            with _backend._without_native():
+                graph = _correlated_graph(split)
+        alone, weight, given, unsure, room = _exact_weights(split, graph)
+        assert np.abs(graph.alone - alone).max(initial=0) <= room, text
+        assert np.abs(graph.weight - weight).max(initial=0) <= room, text
+        f = np.repeat(np.arange(graph.num_edges), np.diff(graph.ptr)).tolist()
+        assert len(f) == len(given)
+        for x, e, one, two in zip(f, graph.partner.tolist(), graph.given.tolist(), graph.unsure.tolist()):
+            assert abs(one - given[x, e]) <= room and abs(two - unsure[x, e]) <= room, text
+            pairs += 1
+        for w, most in ((graph.set_weight, 2 ** 30), (graph.error_weight, 2 ** 30), (graph.given, 2 ** 24)):
+            assert ((w >= 1) & (w < most)).all()
+    assert pairs > 1000
+
+
+def test_predictions_at_rates_near_one_half():
+    graphs = [_correlated_graph(read_split_text(text)) for text in NEAR_HALF]
+    assert graphs[2].alone.tolist() == graphs[2].weight.tolist() == [1, 1]
+    assert _TwoPassMatching(graphs[3]).decode(np.array([[0, 1]])).tolist() == [[1]]
+    assert _TwoPassMatching(graphs[0]).decode(np.array([[1], [0]])).shape == (2, 1)
+
+
+@pytest.mark.parametrize("native", [True, False])
+def test_the_decoder_object(native, monkeypatch):
+    """Copies, the shape and the values of the detections, and the counts after a call."""
+    split = read_split_text("error(0.1) D0 D1 L0\nerror(0.1) D1 ^ D0\nerror(0.1) D2 D3 L0\nerror(0.1) D0 D1 D2\n")
+    graph = _correlated_graph(split)
+    if native:
+        decoder = _kernel(graph)
+    else:
+        monkeypatch.setattr(_backend, "_native", lambda: None)
+        decoder = _TwoPassMatching(graph)
+        assert decoder.tables is None
+    assert decoder.num_left_out == 1
+    events = np.array([[1, 1, 0, 0], [0, 0, 1, 0], [0, 0, 1, 1], [0, 0, 0, 0]], dtype=np.uint8)
+    want = decoder.decode(events)
+    assert want[2].tolist() == [1] and want[1].tolist() == [0]
+    assert (decoder.num_unmatched, decoder.num_limited) == (1, 0)
+    for same in (copy.deepcopy(decoder), copy.copy(decoder), pickle.loads(pickle.dumps(decoder))):
+        assert (same.tables is None) == (decoder.tables is None)
+        assert np.array_equal(same.decode(events), want) and same.num_unmatched == 1
+    for other in (events.astype(bool), events * 256.0, events * 0.5, events.astype(np.int64) * -256, events * 2,
+                  events.tolist(), np.asfortranarray(events)):
+        assert np.array_equal(decoder.decode(other), want)
+        assert np.array_equal(decoder.decode(other, timed=True), want)
+    for wrong in (events[:, :1], events[:, :3], np.zeros((2, 5)), events[0]):
+        with pytest.raises(ValueError, match="detections must have shape"):
+            decoder.decode(wrong)
+    decoder.decode(events[2:])
+    assert decoder.num_unmatched == 0
+
+
+@pytest.mark.parametrize("native", [True, False])
+def test_the_shots_of_the_third_pass_are_counted(native, monkeypatch):
+    monkeypatch.setattr(rule, "_LIMIT", 0)
+    monkeypatch.setattr(rule, "_SMALL_LIMIT", 0)
+    split = read_split_text(_random_text(random.Random(12), 10, 1, 40))
+    graph = _correlated_graph(split)
+    events = (np.random.default_rng(1).random((60, 10)) < 0.6).astype(np.uint8)
+    corrections = _Corrections(graph)
+    want = sum(_decode_shot(corrections, np.flatnonzero(x).tolist())[3] == 2 for x in events)
+    assert want > 0
+    if native:
+        decoder = _kernel(graph)
+    else:
+        monkeypatch.setattr(_backend, "_native", lambda: None)
+        decoder = _TwoPassMatching(graph)
+    for timed in (False, True):
+        decoder.decode(events, timed=timed)
+        assert decoder.num_limited == want
 
 
 def test_an_error_can_be_rarer_than_every_edge():

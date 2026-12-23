@@ -27,6 +27,7 @@
 
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
+#include <nanobind/stl/pair.h>
 #include <nanobind/stl/vector.h>
 
 #include <algorithm>
@@ -1883,22 +1884,26 @@ void read_events(const Tables& T, const uint8_t* row, std::vector<int32_t>& ev) 
 
 using U8Out2 = nb::ndarray<uint8_t, nb::ndim<2>, nb::c_contig, nb::device::cpu>;
 
-// Writes the predictions of the rows of `detections` into `out`.
-void predict(Graph& graph, U8In2 detections, U8Out2 out) {
+// Writes the predictions of the rows of `detections` into `out`. Returns how many shots a search left to a third pass
+// and how many have no correction.
+std::pair<int64_t, int64_t> predict(Graph& graph, U8In2 detections, U8Out2 out) {
     const Tables& T = graph.tables;
     const int64_t shots = static_cast<int64_t>(detections.shape(0)), no = static_cast<int64_t>(out.shape(1));
     if (static_cast<int64_t>(detections.shape(1)) != T.n || static_cast<int64_t>(out.shape(0)) != shots || no > 64)
         throw std::invalid_argument("correlated_predict: arrays of the wrong shape");
+    int64_t cut = 0, none = 0;
     nb::gil_scoped_release release;
     std::unique_ptr<Decoder> decoder = graph.borrow();
     std::vector<int32_t> ev;
     for (int64_t s = 0; s < shots; ++s) {
         read_events(T, detections.data() + s * T.n, ev);
         uint64_t mask = 0;
-        decoder->decode(static_cast<int32_t>(ev.size()), ev.data(), mask, false);
+        none += decoder->decode(static_cast<int32_t>(ev.size()), ev.data(), mask, false) != kSolved;
+        cut += decoder->way == Decoder::kCut;
         for (int64_t o = 0; o < no; ++o) out.data()[s * no + o] = static_cast<uint8_t>((mask >> o) & 1u);
     }
     graph.give_back(std::move(decoder));
+    return {cut, none};
 }
 
 // Decodes the rows of `detections` (bytes, 0 or not). Returns (observables as one word per shot,
@@ -1983,7 +1988,7 @@ nb::tuple probabilities(int64_t nd, int64_t no, F64In1 prob, I64In1 error_ptr, I
             throw std::invalid_argument("correlated_probabilities: a target out of range");
     std::vector<int64_t> out_u, out_v, out_f, out_e;
     std::vector<uint64_t> out_mask;
-    std::vector<double> total, given, other, alone, pair_c;    // pair_c is the c of each pair
+    std::vector<double> total, given, other, alone, pair_a, pair_c;    // the a and c of each pair
     std::vector<int64_t> set_begin{0}, set_edge, error_begin{0}, error_node;
     std::vector<double> set_prob, error_prob;
     int64_t left_out = 0;
@@ -2053,29 +2058,45 @@ nb::tuple probabilities(int64_t nd, int64_t no, F64In1 prob, I64In1 error_ptr, I
             total.push_back(merged(values.data(), values.data() + values.size()));
         }
         std::vector<std::pair<int64_t, double>> pairs;
-        std::vector<int64_t> pair_row{0};
+        std::vector<int64_t> pair_row{0}, on_f;
         for (std::size_t f = 0; f < m; ++f) {
             pairs.clear();
             for (int64_t k = row[f]; k < row[f + 1]; ++k)
                 for (int64_t j = begin[which[k]]; j < begin[which[k] + 1]; ++j)
                     if (edge[j] != static_cast<int64_t>(f)) pairs.push_back({edge[j], prob.data()[which[k]]});
             std::sort(pairs.begin(), pairs.end());
+            on_f.assign(which.begin() + row[f], which.begin() + row[f + 1]);
+            std::sort(on_f.begin(), on_f.end(),
+                      [&](int64_t i, int64_t j) { return prob.data()[i] < prob.data()[j]; });
             for (std::size_t a = 0; a < pairs.size();) {
                 const int64_t e = pairs[a].first;
                 values.clear();
                 for (; a < pairs.size() && pairs[a].first == e; ++a) values.push_back(pairs[a].second);
-                const double both = merged(values.data(), values.data() + values.size());
-                const double rest = both < 1 ? 1 - both : 1.0;
-                const double pa = both / 2;
-                const double pb = std::clamp((total[e] - both) / rest, 0.0, 1.0) / 2;
-                const double pc = std::clamp((total[f] - both) / rest, 0.0, 1.0) / 2;
+                pair_a.push_back(merged(values.data(), values.data() + values.size()) / 2);
+                // The errors on f without e, from the least probability up. Taking `both` out of total[f] instead
+                // would lose them near 1/2.
+                double c = 0.0;
+                for (int64_t i : on_f)
+                    if (std::find(edge.begin() + begin[i], edge.begin() + begin[i + 1], e) ==
+                        edge.begin() + begin[i + 1])
+                        c = c + prob.data()[i] - c * prob.data()[i];
+                pair_c.push_back(c / 2);
                 out_f.push_back(static_cast<int64_t>(f));
                 out_e.push_back(e);
-                given.push_back((pa * (1 - pb) * (1 - pc) + (1 - pa) * pb * pc) / (total[f] / 2));
-                other.push_back(((1 - pa) * pb * (1 - pc) + pa * (1 - pb) * pc) / (1 - total[f] / 2));
-                pair_c.push_back(pc);
             }
             pair_row.push_back(static_cast<int64_t>(out_e.size()));
+        }
+        // The entry of the pair (f, e).
+        auto pair = [&](int64_t f, int64_t e) {
+            const auto first = out_e.begin();
+            return static_cast<std::size_t>(
+                std::lower_bound(first + pair_row[f], first + pair_row[f + 1], e) - first);
+        };
+        for (std::size_t k = 0; k < out_e.size(); ++k) {
+            const int64_t f = out_f[k];
+            const double pa = pair_a[k], pb = pair_c[pair(out_e[k], f)], pc = pair_c[k];
+            given.push_back((pa * (1 - pb) * (1 - pc) + (1 - pa) * pb * pc) / (total[f] / 2));
+            other.push_back(((1 - pa) * pb * (1 - pc) + pa * (1 - pb) * pc) / (1 - total[f] / 2));
         }
         // P(e | none). The errors on the same set of edges are one group for each of them.
         std::vector<int64_t> group;
@@ -2099,8 +2120,7 @@ nb::tuple probabilities(int64_t nd, int64_t no, F64In1 prob, I64In1 error_ptr, I
                 double odds = half / (1 - half);
                 for (auto f = from(i); f != from(i + 1); ++f) {
                     if (f == e) continue;
-                    const auto p = std::lower_bound(out_e.begin() + pair_row[*f], out_e.begin() + pair_row[*f + 1], *e);
-                    const double c = pair_c[static_cast<std::size_t>(p - out_e.begin())];
+                    const double c = pair_c[pair(*f, *e)];
                     odds = odds * (c / (1 - c));
                 }
                 pairs.push_back({*e, 2 * odds / (1 + odds)});
