@@ -23,14 +23,21 @@ memory", 2002, section VI.B). A window is `commit` rounds followed by `buffer` r
 
 All windows in the middle share one decoder, so there are only a few decoders to build, and the
 memory is that of one window whatever the number of rounds. The prediction can differ from that
-of the whole graph where a correction of a window depends on rounds after its buffer. A buffer of
-about the code distance makes that as rare as a logical error.
+of the whole graph where a correction of a window depends on rounds after its buffer. A buffer
+shorter than the code distance can change many predictions even when every match succeeds.
+Check logical error rates on the same shots as a decoder compiled from the full circuit.
+
+For union-find, the optional graph from `edge_rounds(..., preserve_order=True)` retains the
+growth order of the edges incident to each detector when that order repeats. This restores
+the full graph's tie breaking on an uncut graph with those orders. It cannot restore paths
+excluded by a cut. Without this option the prototype orders edges by their detector tuples.
 """
 
 from __future__ import annotations
 
 import math
 from collections import defaultdict
+from graphlib import CycleError, TopologicalSorter
 
 import numpy as np
 
@@ -56,6 +63,7 @@ class Rounds:
     """
 
     def __init__(self, items, layout: tuple[int, int, int], num_detectors: int):
+        self.incident = None
         self.layout = first, middle, last = layout
         if middle < 1 or min(first, last) < 0:
             raise ValueError("the middle round must be nonempty and detector counts nonnegative")
@@ -122,8 +130,11 @@ class Rounds:
                 yield r, value, vectors
 
 
-def edge_rounds(compiled, layout: tuple[int, int, int]) -> Rounds:
-    """The `Rounds` of the edges of a compiled matching or union-find decoder."""
+def edge_rounds(compiled, layout: tuple[int, int, int], *, preserve_order: bool = False) -> Rounds:
+    """
+    The repeated graph of a compiled decoder. For union-find, `preserve_order` also
+    repeats the incident edge order at each detector, which decides growth ties.
+    """
     nd = compiled.num_detectors
     if isinstance(compiled, CompiledUnionFind):
         ends = [dict(zip(dets, coefs)) for dets, coefs in zip(compiled.edge_dets, compiled.edge_coefs)]
@@ -135,8 +146,46 @@ def edge_rounds(compiled, layout: tuple[int, int, int]) -> Rounds:
         values = compiled.edge_weight.tolist()
     rows = np.asarray(compiled.edge_obs, dtype=np.int64)
     observables = rows.reshape(len(ends), compiled.num_observables).tolist()
-    return Rounds(((value, [{**end, **{nd + o: c for o, c in enumerate(row) if c}}])
-                   for value, end, row in zip(values, ends, observables)), layout, nd)
+    graph = Rounds(((value, [{**end, **{nd + o: c for o, c in enumerate(row) if c}}])
+                    for value, end, row in zip(values, ends, observables)), layout, nd)
+    if preserve_order and isinstance(compiled, CompiledUnionFind):
+        # At a detector, describe each incident edge relative to that detector.
+        # The first and last rounds can have different orders even if the edges repeat.
+        ranks = [{tuple((t - i, c) for t, c in sorted(ends[e].items())): k
+                  for k, e in enumerate(incident)} for i, incident in enumerate(compiled._det_edges)]
+        n = graph.short
+        graph.incident = [ranks[graph.start(r, n):graph.start(r + 1, n)] for r in range(n)]
+        mid = n // 2
+        for r, order in enumerate(graph.incident):
+            if order != graph.incident[mid]:
+                if r < mid:
+                    graph.head = max(graph.head, r + 1)
+                else:
+                    graph.tail = max(graph.tail, n - r)
+        if n - graph.head - graph.tail < 3:
+            raise ValueError("incident edge order does not repeat, use a longer experiment")
+    return graph
+
+
+def _in_growth_order(edges, kept, begin, end, rounds):
+    """Restore the order of edges that can compete at a detector, including at a cut."""
+    ranks = [row for r in range(begin, end) for row in edges.incident[edges.kind(r, rounds)]]
+    incident = [[] for _ in ranks]
+    for k, (_, _, inside, full, _) in enumerate(kept):
+        for t, _ in inside:
+            # Identify an edge by its uncut endpoints, even at the right boundary.
+            key = tuple((u - t, c) for u, c in full)
+            incident[t].append((ranks[t][key], k))
+    order = TopologicalSorter()
+    for row in incident:
+        previous = ()
+        for _, k in sorted(row):
+            order.add(k, *previous)
+            previous = (k,)
+    try:
+        return [kept[k] for k in order.static_order()]
+    except CycleError as exc:
+        raise ValueError("inconsistent incident edge orders in repeated graph") from exc
 
 
 def _all_reach_boundary(kept, width):
@@ -188,6 +237,20 @@ class _Window:
             found[tuple(t for t, _ in inside)].append((value, r - begin, inside, full, row))
         # Edges that the end of the window cut to the same detectors become one.
         kept, values = [], []
+        if not matching and edges.incident is not None:
+            # Merge equal cut edges in growth order. Replacing an edge by a
+            # likelier one must keep the first edge's position at each detector.
+            candidates = [edge for group in found.values() for edge in group]
+            ordered = _in_growth_order(edges, candidates, begin, end, rounds)
+            unique = {}
+            for edge in ordered:
+                key = tuple(edge[2])  # the first coefficient is normalized to one
+                previous = unique.get(key)
+                if previous is None or (previous[4] != edge[4] and edge[0] > previous[0]):
+                    unique[key] = edge
+            kept = list(unique.values())
+            values = [edge[0] for edge in kept]
+            found.clear()
         for _, same in sorted(found.items()):
             if matching:                       # the values are weights, log((1 - t) / t)
                 kept.append(min(same, key=lambda edge: edge[0]))
@@ -286,6 +349,7 @@ class WindowDecoder:
         self.last_whole_retries = 0
         self.last_retries = 0
         self._windows = {}
+        self._last_retry = None
 
     def rounds_of(self, num_detectors: int) -> int:
         first, middle, last = self.edges.layout
@@ -361,6 +425,7 @@ class WindowDecoder:
                     carry %= q
             begin += self.commit
 
+        self._last_retry = retry.copy() if retry is not None else None
         if retry is not None and retry.any():
             self.last_retries = int(retry.sum())
             if self.retry_unmatched == "left" and _closed_forest(edges, rounds, q):

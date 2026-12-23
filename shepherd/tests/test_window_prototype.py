@@ -331,3 +331,62 @@ def test_retry_strided_unsigned_pair(mode):
     np.testing.assert_array_equal(decoder.decode_shots(x), decoder.whole(25).decode_shots(canonical))
     assert decoder.last_retries == 2
     assert decoder.last_whole_retries == (0 if mode == "left" else 2)
+
+
+def _incident_edges(compiled):
+    return [[(compiled.edge_dets[e], compiled.edge_coefs[e], tuple(compiled.edge_obs[e]))
+             for e in edges] for edges in compiled._det_edges]
+
+
+@pytest.mark.parametrize("q", [2, 3, 5, 7])
+def test_union_find_keeps_incident_order_across_repeated_rounds(q):
+    _, short = _compiled("union_find", surface_code, q, 12)
+    model, full = _compiled("union_find", surface_code, q, 24)
+    layout = _layout(surface_code, q)
+    graph = edge_rounds(short, layout, preserve_order=True)
+    decoder = WindowDecoder(short, layout, 100, 3, graph=graph)
+    rounds = decoder.rounds_of(model.num_detectors)
+    reconstructed = decoder.whole(rounds)
+    assert _incident_edges(reconstructed) == _incident_edges(full)
+    rng = np.random.default_rng(42)
+    x = np.zeros((64, model.num_detectors), dtype=np.int64)
+    x[np.arange(64)[:, None], rng.integers(16, size=(64, 3))] = rng.integers(1, q, size=(64, 3))
+    np.testing.assert_array_equal(decoder.decode_shots(x), full.decode_shots(x))
+
+
+@pytest.mark.parametrize("begin,u,v,a,b", [(0, 0, 1, 3, 4), (6, 11, 13, 15, 17)])
+def test_cut_preserves_first_incident_slot(begin, u, v, a, b):
+    from shepherd.decoders.union_find import CompiledUnionFind
+
+    layout = (1, 2, 3)
+    compiled = CompiledUnionFind(
+        dimension=2, num_detectors=18, num_observables=1,
+        edge_dets=[(v, a), (u, v), (v, b)], edge_coefs=[(1, 1)] * 3,
+        edge_obs=np.array([[0], [0], [1]]), edge_prob=np.array([.01, .02, .03]),
+    )
+    graph = edge_rounds(compiled, layout, preserve_order=True)
+    decoder = WindowDecoder(compiled, layout, 1, 1, graph=graph)
+    cut = decoder.window(begin, begin + 2, 9).decoder
+    local = v - graph.start(begin, 9)
+    assert [cut.edge_dets[e] for e in cut._det_edges[local]] == [(local,), (0, local)]
+    assert cut.edge_prob[cut._det_edges[local][0]] == .03
+
+
+def test_inconsistent_repeated_growth_order_is_rejected():
+    from shepherd.decoders.union_find import CompiledUnionFind
+
+    # In eight rounds the long steps make two chains. In nine rounds one
+    # joins both bridges, closing a cycle in the required order of visits.
+    pairs = ([(2 * i, 2 * i + 4) for i in (1, 3, 5)] + [(14, 15)]
+             + [(2 * i + 1, 2 * i + 3) for i in reversed(range(7))]
+             + [(0, 1)] + [(2 * i, 2 * i + 4) for i in (0, 2, 4)])
+    compiled = CompiledUnionFind(
+        dimension=2, num_detectors=16, num_observables=1,
+        edge_dets=pairs, edge_coefs=[(1, 1)] * len(pairs),
+        edge_obs=np.zeros((len(pairs), 1), dtype=np.int64), edge_prob=np.full(len(pairs), .1),
+    )
+    graph = edge_rounds(compiled, (2, 2, 2), preserve_order=True)
+    decoder = WindowDecoder(compiled, graph.layout, 1, 2, graph=graph)
+    assert _incident_edges(decoder.whole(8)) == _incident_edges(compiled)
+    with pytest.raises(ValueError, match="inconsistent incident"):
+        decoder.whole(9)

@@ -36,7 +36,7 @@ from sdim_adapter import to_sdim  # noqa: E402
 
 from sdim.dem import DetectorErrorModel, ErrorMechanism  # noqa: E402
 from shepherd.decoder import Decoder  # noqa: E402
-from shepherd.decoders._window import Rounds, WindowDecoder  # noqa: E402
+from shepherd.decoders._window import Rounds, WindowDecoder, edge_rounds  # noqa: E402
 
 BLOCK = 500     # rounds sampled at a time
 
@@ -84,8 +84,9 @@ class Memory:
 
 
 def decoder_of(memory: Memory, name: str, commit: int, buffer: int, retry_unmatched: bool = False) -> WindowDecoder:
-    return WindowDecoder(Decoder.create(name).compile_decoder_for_dem(memory.short), memory.layout, commit, buffer,
-                         retry_unmatched=retry_unmatched)
+    compiled = Decoder.create(name).compile_decoder_for_dem(memory.short)
+    graph = edge_rounds(compiled, memory.layout, preserve_order=True)
+    return WindowDecoder(compiled, memory.layout, commit, buffer, graph=graph, retry_unmatched=retry_unmatched)
 
 
 def timing(args, memory: Memory) -> None:
