@@ -79,6 +79,7 @@ from fractions import Fraction
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from ._gc import _gc_paused
 from .circuit import Circuit
 
 __all__ = ["StimInfo", "from_stim", "read_stim", "to_stim"]
@@ -852,6 +853,75 @@ def _lines(text: str):
     return walk(tree)
 
 
+# The gate ids and names of the gates the native reader (native/src/stim_read.cpp) appends, and the
+# tables above as it takes them. Built at the first read.
+_READ_TABLES: list = []
+# What the Python reader is made of, as this module defines it: _python_reader(), set at its end.
+_PYTHON_READER: tuple = ()
+
+
+def _python_reader() -> tuple:
+    return (Circuit.add_gate, dict(vars(_Reader)), _INSTRUCTION, _REC, _PAULI_FACTOR, _parse_args, _lines,
+            _expression, _add_feedback, _multiply)
+
+
+def _read_tables() -> list:
+    if not _READ_TABLES:
+        from .gatedata import GateData
+
+        gate_data = GateData(2)
+        ids = {name: (gate.gate_id, gate_data.get_gate_name(gate.gate_id)) for name, gate in gate_data.gateMap.items()}
+        tables = (ONE_QUBIT, TWO_QUBIT, _ALIASES, _QUDIT_OK, _NO_ARGUMENTS, _REFUSED)
+        _READ_TABLES.extend((tables, ids))
+    return _READ_TABLES
+
+
+def _from_stim_native(text: str, dimension: int, want_info: bool = True):
+    """
+    (circuit, info) from the native reader, which keeps REPEAT blocks as loops of the circuit's store,
+    or None when the extension is not in use or the text holds anything that reader leaves to
+    `_Reader`, such as every text that is refused.
+    """
+    from . import _backend
+
+    native = _backend._native()
+    if native is None or type(text) is not str:
+        return None
+    from . import circuit as circuit_module
+    from .gatedata import GateData, parse_pauli_product
+
+    # A replaced add_gate, or a replaced part of _Reader, is to be called as the Python reader calls it.
+    if _python_reader() != _PYTHON_READER or circuit_module._make_instructions is not circuit_module._new_instructions:
+        return None
+
+    def make(num_qudits):
+        circuit = Circuit(num_qudits, dimension)
+        gate_data = circuit.gate_data
+        if type(gate_data) is not GateData or circuit_module._lookups_replaced(gate_data):
+            return None
+        return circuit
+
+    if circuit_module._append_known is circuit_module._first_append_known:
+        # The first append sets up the store's C++ side.
+        circuit_module._first_append_known(Circuit(1), "H", 0, None, {})
+    tables, ids = _read_tables()
+    try:
+        # The coordinates of the detectors are tuples made one after another, which would set the collector
+        # off again and again.
+        with _gc_paused():
+            read = native.read_stim(text, dimension, tables, ids, int(MAX_INSTRUCTIONS), int(MAX_OBSERVABLES), make,
+                                    circuit_module._reuse_or_canonical, parse_pauli_product, want_info)
+    except Exception:
+        # Python reads the text again and raises its own error.
+        return None
+    if read is None:
+        return None
+    circuit, coords, detector_coords, detectors, outputs, decisions, n_stim, ancilla, records, observables = read
+    return circuit, StimInfo(num_qubits=n_stim, ancilla=ancilla, qubit_coords=coords, detector_coords=detector_coords,
+                             output_qubits=outputs, decisions=decisions, num_measurements=records,
+                             num_detectors=detectors, num_observables=observables)
+
+
 def from_stim(text: str, dimension: int = 2, *, return_info: bool = False):
     """
     Reads Stim circuit text, with xtim's extra instructions, into an sdim Circuit.
@@ -878,6 +948,9 @@ def from_stim(text: str, dimension: int = 2, *, return_info: bool = False):
 
     if isinstance(dimension, bool) or not _is_prime_dimension(int(dimension)):
         raise ValueError(f"from_stim reads a circuit at a prime dimension q (2, 3, 5, ...), not {dimension!r}")
+    read = _from_stim_native(text, int(dimension), bool(return_info))
+    if read is not None:
+        return read if return_info else read[0]
     reader = _Reader(int(dimension))
     # Flat strings need no numbered line buffer. Keep block validation and
     # custom splitlines callbacks eager on the original route.
@@ -989,6 +1062,62 @@ def _coords_text(coords) -> str:
     return ", ".join(str(int(x)) if float(x).is_integer() else repr(float(x)) for x in coords)
 
 
+# What the native writer (native/src/text_write.cpp) does with each instruction name: a kind, the
+# gate id the name must carry, and the Stim gate. Built at the first write.
+_NATIVE_GATES: dict = {}
+
+
+def _native_gates() -> dict:
+    if not _NATIVE_GATES:
+        from .gatedata import GateData
+
+        gate_map = GateData(2).gateMap
+        # The kinds are the order of the enum Kind in text_write.cpp.
+        kinds = {"I": (0, ""), "TICK": (1, ""), "DETECTOR": (2, ""), "LOGICAL_OBSERVABLE": (3, ""),
+                 "CCZ": (6, ""), "OUTPUT_QUBITS": (8, ""), "DECISION": (9, ""), "FEEDBACK": (10, ""),
+                 "N1": (11, ""), "N2": (12, "")}
+        kinds.update({name: (4, stim) for name, stim in _ONE_OUT.items()})
+        kinds.update({name: (5, stim) for name, stim in _TWO_OUT.items()})
+        kinds.update({name: (7, name.replace("_INV", "_DAG")) for name in ("TPP", "TPP_INV", "SPP", "SPP_INV")})
+        _NATIVE_GATES.update({name: (kind, gate_map[name].gate_id, stim)
+                              for name, (kind, stim) in kinds.items() if name in gate_map})
+    return _NATIVE_GATES
+
+
+def _to_stim_native(circuit: Circuit, info: StimInfo | None) -> str | None:
+    """
+    `to_stim` in one native pass, or None when the extension is not in use or the circuit holds
+    anything the pass does not read, such as a detector expression of another form than from_stim
+    writes, or an invalid noise gate, so that the Python route below writes or refuses it.
+    """
+    from . import _backend
+
+    native = _backend._native()
+    if native is None:
+        return None
+    det_coords = list(info.detector_coords) if info is not None else None
+    tables = []
+    try:
+        body = native.stim_text(circuit.operations, int(circuit.num_qudits), _native_gates(), det_coords, tables)
+    except (TypeError, OverflowError):
+        return None
+    if body is None:
+        return None
+    if tables:
+        from .pauli_channel import pauli_table_sampler
+
+        try:
+            for table, qudits in tables:
+                pauli_table_sampler(table, 2, qudits, f"N{qudits} pauli_probs")
+        except Exception:
+            return None
+    head = ""
+    if info is not None:
+        head = "".join(f"QUBIT_COORDS({_coords_text(info.qubit_coords[qubit])}) {qubit}\n"
+                       for qubit in sorted(info.qubit_coords))
+    return head + body or "\n"
+
+
 def to_stim(circuit: Circuit, info: StimInfo | None = None) -> str:
     """
     Writes an sdim circuit at q = 2 as Stim text, with xtim's names for the non-Clifford gates.
@@ -1023,6 +1152,9 @@ def to_stim(circuit: Circuit, info: StimInfo | None = None) -> str:
 
     if int(circuit.dimension) != 2:
         raise ValueError(f"to_stim writes circuits of dimension 2, not {circuit.dimension}")
+    written = _to_stim_native(circuit, info)
+    if written is not None:
+        return written
     n = circuit.num_qudits
     _, _, detector_info = Program._build_ir([_without_magic(circuit)], 1, rng=unread_draws())
     dets, obs, _, _ = _detector_coefficients(detector_info, 2)
@@ -1138,3 +1270,5 @@ def _noise2(params: dict, a: int, b: int) -> str:
             probs[index] += value
     return f"PAULI_CHANNEL_2({', '.join(_format_probability(p) for p in probs[1:])}) {a} {b}"
 
+
+_PYTHON_READER = _python_reader()

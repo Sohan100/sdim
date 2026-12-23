@@ -14,6 +14,7 @@ from numba.core import types
 from numba.core.registry import CPUDispatcher
 
 import sdim.program as program_module
+from sdim import _backend
 from sdim.circuit import Circuit
 from sdim.dem import DetectorErrorModel
 from sdim.program import Program, _run_frame, simulate_frame
@@ -401,15 +402,17 @@ def _noisy_circuit():
 
 def _check_frame_kernel_signatures():
     """Runs both frame paths, then checks that each kernel was compiled once, for plain types."""
-    c = _noisy_circuit()
-    np.random.seed(0)
-    Program(c).simulate(shots=50)  # sampled noise
-    prog = Program(c)
-    prog._tableau_noise_enabled = False
-    prog.simulate(shots=1)
-    ref = prog._results_to_array(prog.measurement_results)
-    ir, noise, info = Program._build_ir([c], 7)
-    _run_frame(ir, ref, c.num_qudits, c.dimension, 7, noise, info, None)  # injected noise
+    # With sdim._native the frame runs in C++, so the numba kernels compile only without it.
+    with _backend._without_native():
+        c = _noisy_circuit()
+        np.random.seed(0)
+        Program(c).simulate(shots=50)  # sampled noise
+        prog = Program(c)
+        prog._tableau_noise_enabled = False
+        prog.simulate(shots=1)
+        ref = prog._results_to_array(prog.measurement_results)
+        ir, noise, info = Program._build_ir([c], 7)
+        _run_frame(ir, ref, c.num_qudits, c.dimension, 7, noise, info, None)  # injected noise
 
     signatures = program_module._frame_ops.signatures
     assert len(signatures) == 1, f"_frame_ops was compiled {len(signatures)} times: {signatures}"

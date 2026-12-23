@@ -34,6 +34,11 @@
 #include "xdem_read.hpp"
 #include "xdem_write.hpp"
 #include "xdem_text.hpp"
+#include "stim_read.hpp"
+#include "frame_kernel.hpp"
+#include "fault_count.hpp"
+#include "tableau_gates.hpp"
+#include "text_write.hpp"
 
 namespace nb = nanobind;
 using namespace nb::literals;
@@ -1073,6 +1078,12 @@ NB_MODULE(_native, m) {
     sdim_native::bind_decode_tables(m);
     sdim_native::bind_phase_space(m);
     sdim_native::bind_output_pool(m);
+    sdim_native::bind_text_write(m);
+    sdim_native::bind_text_read(m);
+    sdim_native::bind_stim_read(m);
+    sdim_native::bind_frame_kernel(m);
+    sdim_native::bind_fault_count(m);
+    sdim_native::bind_tableau_gates(m);
 
     sdim_native::bind_frame_events(m);
 
