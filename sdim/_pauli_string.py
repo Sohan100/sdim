@@ -114,6 +114,22 @@ class PauliString:
         return cls(bare.x, bare.z, dimension, _reduce(phase, bare.phase_order, "phase") + bare._weyl_offset())
 
     @classmethod
+    def from_factors(cls, factors, dimension: int = 2, num_qudits: int | None = None, phase: int = 0) -> PauliString:
+        """
+        w^phase W for the factors {qudit: (x, z)}, on num_qudits qudits, by default up to the last one named.
+        At q = 2 a phase of 1 is a minus sign.
+        """
+        q = check_dimension(dimension)
+        n = 1 + max(factors, default=-1) if num_qudits is None else num_qudits
+        wrong = [k for k in factors if not 0 <= k < n]
+        if wrong:
+            raise ValueError(f"qudit {wrong[0]} is not one of {n}.")
+        x, z = np.zeros((2, n), dtype=np.int64)
+        for qudit, (a, b) in factors.items():
+            x[qudit], z[qudit] = a % q, b % q
+        return cls.weyl(x, z, q, int(phase) % q * (2 if q == 2 else 1))
+
+    @classmethod
     def random(cls, num_qudits: int, dimension: int = 2, shape: tuple = (), *, rng=None) -> PauliString:
         """Uniform strings with an eigenvalue 1: uniform labels, and w^k or at q = 2 a sign in front of W."""
         rng = np.random.default_rng(rng)
@@ -129,7 +145,7 @@ class PauliString:
         At q = 2 Stim's dense form, a sign (+, -, i, +i or -i) and a letter I, _, X, Y or Z for each qubit.  At
         every q the form of the TPP and SPP gates (see gatedata.parse_pauli_product), such as X0*Z3^2, after an
         optional power of w, as in w^2*X0*Z3^2 (at q = 2 a sign).  The powers count from the Weyl operator.
-        "1" is the identity.
+        "1" and "I" are the identity.
 
         Args:
             text (str or sequence of str): One string, or many for an array of them.
@@ -146,10 +162,10 @@ class PauliString:
             match = re.match(r"[+-]?i?", body)
             phase, body = _SIGNS[match[0]], body[match.end():].lstrip()
             body = body.removeprefix("*").lstrip()
-        else:
-            match = re.match(r"w(?:\s*\^\s*(-?\d+))?\s*(?:\*\s*|$)", body)
-            if match:
-                phase, body = int(match[1] or 1), body[match.end():].lstrip()
+        match = re.match(r"w(?:\s*\^\s*(-?\d+))?\s*(?:\*\s*|$)", body)
+        if match:
+            phase += int(match[1] or 1) * (2 if q == 2 else 1)
+            body = body[match.end():].lstrip()
         if q == 2 and re.fullmatch(r"[IXYZ_]*", body):
             codes = [_LETTERS.index(letter.replace("I", "_")) for letter in body]
             n = len(codes) if num_qudits is None else num_qudits
@@ -157,14 +173,11 @@ class PauliString:
                 raise ValueError(f"{text!r} has {len(codes)} qudits, more than {n}.")
             codes = np.array(codes + [0] * (n - len(codes)), dtype=np.int64)
             return cls.weyl(codes & 1, codes >> 1, 2, phase)
-        if body in ("", "1"):
+        if body in ("", "1", "I"):
             return cls.weyl(*np.zeros((2, num_qudits or 0), dtype=np.int64), q, phase)
         product = parse_pauli_product(body, q, num_qudits)
-        n = 1 + max(qudit for qudit, _, _ in product.factors) if num_qudits is None else num_qudits
-        x, z = np.zeros((2, n), dtype=np.int64)
-        for qudit, a, b in product.factors:
-            x[qudit], z[qudit] = a, b
-        return cls.weyl(x, z, q, phase + 2 * bool(product.negated))
+        factors = {qudit: (a, b) for qudit, a, b in product.factors}
+        return cls.from_factors(factors, q, num_qudits).times_phase(phase + 2 * bool(product.negated))
 
     @classmethod
     def stack(cls, strings, *, dimension: int | None = None, num_qudits: int | None = None) -> PauliString:
@@ -215,6 +228,24 @@ class PauliString:
         return (self.phase - self._weyl_offset()) % self.phase_order
 
     @property
+    def exponent(self):
+        """
+        The k in [0, q) with w^k in front of the Weyl operator, at q = 2 of -1 in front of the letters.  This is
+        the phase of from_factors.  A string with an imaginary sign has none and raises a ValueError.
+        """
+        phase = self.weyl_phase
+        if self.dimension == 2:
+            if (phase & 1).any():
+                raise ValueError("a string with the sign i or -i has no exponent of -1.")
+            phase = phase // 2
+        return phase[()]
+
+    @property
+    def factors(self) -> dict:
+        """{qudit: (x, z)} on the qudits where a single string is not the identity."""
+        return {k: (int(self.x[k]), int(self.z[k])) for k in self.pauli_indices()}
+
+    @property
     def sign(self):
         """zeta^weyl_phase as a complex number (or an array of them), at q = 2 Stim's sign."""
         value = np.exp(2j * np.pi * self.weyl_phase / self.phase_order)
@@ -254,8 +285,8 @@ class PauliString:
         if q == 2:
             return _SIGN_TEXT[phase] + "".join(_LETTERS[a + 2 * b] for a, b in zip(self.x.tolist(), self.z.tolist()))
         factors = [f"w^{phase}"] if phase else []
-        for qudit in self.pauli_indices():
-            for letter, power in (("X", int(self.x[qudit])), ("Z", int(self.z[qudit]))):
+        for qudit, (a, b) in self.factors.items():
+            for letter, power in (("Y", a),) if a == b else (("X", a), ("Z", b)):
                 if power:
                     factors.append(f"{letter}{qudit}" + (f"^{power}" if power != 1 else ""))
         return "*".join(factors) or "1"
@@ -276,7 +307,8 @@ class PauliString:
         return (self.dimension == other.dimension and np.array_equal(self.x, other.x)
                 and np.array_equal(self.z, other.z) and np.array_equal(self.phase, other.phase))
 
-    __hash__ = None
+    def __hash__(self):
+        return hash((self.dimension, self.x.shape, self.x.tobytes(), self.z.tobytes(), self.phase.tobytes()))
 
     # ----------------------------------------------------------------------------------------
     # Algebra

@@ -125,13 +125,30 @@ def test_text_forms():
     assert read("i").phase == 1 and len(read("+")) == 0 and read("1", 3, 2) == PauliString.identity(2, 3)
     p = read("w^2 * X0*Z0^2*Y3^-1", 5)
     assert p.x.tolist() == [1, 0, 0, 4] and p.z.tolist() == [2, 0, 0, 4] and p.weyl_phase == 2
-    assert str(p) == "w^2*X0*Z0^2*X3^4*Z3^4" and str(read("w^-1", 5, 1)) == "w^4"
+    assert str(p) == "w^2*X0*Z0^2*Y3^4" and str(read("w^-1", 5, 1)) == "w^4"
     assert np.allclose(p.sign, np.exp(4j * np.pi / 5))
     for bad, q in (("XQ", 2), ("w^2*X0*", 3), ("X0^3", 3), ("-X0", 3)):
         with pytest.raises(ValueError):
             read(bad, q)
     with pytest.raises(ValueError, match="more than 1"):
         read("XX", num_qudits=1)
+
+
+@pytest.mark.parametrize("q", PRIMES)
+def test_factors(q):
+    rng = np.random.default_rng(q)
+    for n in (0, 1, 6):
+        p = PauliString.random(n, q, rng=rng)
+        again = PauliString.from_factors(p.factors, q, n, p.exponent)
+        assert again == p and hash(again) == hash(p) and len({p, again, p.times_phase(1)}) == 2
+        assert list(p.factors) == p.pauli_indices()
+    assert PauliString.from_factors({3: (-1, q)}, q) == PauliString.from_text("X3^-1", q)
+    assert PauliString.from_factors({}, q) == PauliString.from_text("", q)
+    assert PauliString.from_text("w^1*X0", q) == PauliString.from_factors({0: (1, 0)}, q, phase=1)
+    with pytest.raises(ValueError, match="qudit 3 is not one of 2"):
+        PauliString.from_factors({3: (1, 0)}, q, 2)
+    with pytest.raises(ValueError, match="no exponent"):
+        PauliString.from_text("iX").exponent
 
 
 def test_string_refusals():
