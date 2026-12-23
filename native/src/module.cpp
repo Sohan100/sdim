@@ -36,6 +36,8 @@
 #include "xdem_text.hpp"
 #include "stim_read.hpp"
 #include "frame_kernel.hpp"
+#include "fault_count.hpp"
+#include "chp_text.hpp"
 #include "tableau_gates.hpp"
 #include "text_write.hpp"
 #include "poisson_rows.hpp"
@@ -1082,6 +1084,8 @@ NB_MODULE(_native, m) {
     sdim_native::bind_text_read(m);
     sdim_native::bind_stim_read(m);
     sdim_native::bind_frame_kernel(m);
+    sdim_native::bind_fault_count(m);
+    sdim_native::bind_chp_text(m);
     sdim_native::bind_tableau_gates(m);
 
     sdim_native::bind_frame_events(m);

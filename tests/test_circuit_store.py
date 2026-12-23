@@ -590,7 +590,7 @@ def test_the_same_bytes_with_and_without_the_extension():
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     outs = []
     for off in ("", "1"):
-        env = dict(os.environ, SDIM_NO_NATIVE=off, PYTHONPATH=root)
+        env = dict(os.environ, SDIM_NO_NATIVE=off, PYTHONPATH=os.path.dirname(os.path.dirname(os.path.abspath(module.__file__))))
         done = subprocess.run([sys.executable, "-c", PICKLES], cwd=root, env=env, capture_output=True, text=True)
         assert done.returncode == 0, done.stderr
         outs.append(json.loads(done.stdout))
