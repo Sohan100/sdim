@@ -850,6 +850,14 @@ pattern_lines(c).expectation_columns                                     # [0], 
 
 `from_stim` and `to_stim` read and write xtim's `PAULI_EXPECTATION(0) Z0 rec[-1]`, and .chp files hold `PAULI_EXPECTATION 0 Z0 expr="2*rec[-1]"`. A declaration whose value depends on records that its frame leaves out has no column: a `DemWarning` names the frame it needs, and `dropped_expectation_columns` lists it. `include_expectations=False`, or `--no-expectations` on the command line, writes the model without the columns. `ExpectationModel.to_dem` numbers its columns without a gap, so its numbers can differ.
 
+Three things differ from xtim's columns by convention at q = 2. Nothing warns about them. Each example is Stim text for both tools, with `;` between the lines.
+
+| what | example | xtim writes | sdim writes |
+|---|---|---|---|
+| A declaration whose expectation is 0 whatever faults fire. Its column holds the Pauli that a fault leaves, and several Paulis stand for the same fault. The tools can pick different ones when a fault that rotates a T gate comes before a random measurement. No expectation changes. | `X_ERROR(0.03) 0; T 0; MX 0; PAULI_EXPECTATION(0) Y0 rec[-1]` | no line with `L0` | `error(0.03) L0` |
+| The Paulis of one noise gate that turn a column into the same coin. xtim writes a Clifford record for each Pauli, as if they were independent. sdim writes one record, since only one of them can fire. | `H 0; T 0; DEPOLARIZE1(0.3) 0; T_DAG 0; MX 0; PAULI_EXPECTATION(0) X0` | two records, `error(0.05) L0` each, for `X0` and `Y0` | one record, `error(0.1) L0`, for `X0\|Y0` |
+| A Clifford record that flips one column and makes another one a coin. xtim writes its outcomes as independent lines, right to first order in the probability, and marks the record `first_order=1`. sdim writes the exact split and gives the probability of the line that it leaves out as `qW`. | `H 1; T 1; X_ERROR(0.02) 1; T_DAG 1; CX 0 1; CX 0 1; MX 1; PAULI_EXPECTATION(1) X1; PAULI_EXPECTATION(0) Z1*Y0` | `error(0.01) L0 L1` and `error(0.01) L1` | `error(0.010102...) L0 L1` and `error(0.010102...) L1`, `qW=-0.000104...` |
+
 ### IF blocks and carried states
 
 A `BranchedCircuit` holds segments, some guarded by `input[i] == v` on digits of Z_q that the caller gives per shot (xtim's `IF b[i]` is `v = 1` at q = 2). `compile_partitioned_sampler(branched, seed=...)` samples each pattern of digits with the exact sampler of the circuit it selects and returns the detectors over all segments with a live mask, as xtim's `PartitionedTwirlSampler`.
