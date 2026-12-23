@@ -200,3 +200,22 @@ def _table_circuit():
     c.add_gates("M", [0])
     c.add_gate("DETECTOR", expr="rec[-1]")
     return c
+
+
+@pytest.mark.parametrize("options", OPTIONS, ids=NAMES)
+def test_results_rows_name_the_option_and_are_not_summed_with_plain_ones(options, tmp_path):
+    """The task id is that of the plain decoder, so only the settings tell the rows apart."""
+    from test_collect import repetition_circuit
+
+    from shepherd.collect import collect
+    from shepherd.task import Task
+
+    path = tmp_path / "rows.jsonl"
+    made = Task(repetition_circuit(), "union_find")
+    on = {"union_find": Decoder.create("union_find", **options)}
+    (stats,) = collect(tasks=[made], num_workers=0, max_shots=500, custom_decoders=on, save_resume_filepath=path)
+    assert stats.strong_id == made.strong_id()
+    assert stats.decoder_settings == {"max_cluster_cells": union_find.DEFAULT_MAX_CLUSTER_CELLS,
+                                      "edges": "generators", **options}
+    with pytest.raises(ValueError, match="settings"):
+        collect(tasks=[made], num_workers=0, max_shots=1000, save_resume_filepath=path)
