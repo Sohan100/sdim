@@ -490,7 +490,8 @@ bool StoreWriter::terms_row(std::int64_t head, std::int32_t gate, const std::int
 }
 
 bool StoreWriter::terms_rows(std::int64_t head, std::int32_t gate, const std::int64_t* records,
-                             const std::int64_t* ends, std::int64_t count, std::int64_t q, std::int64_t records_before) {
+                             const std::int64_t* ends, std::int64_t count, std::int64_t q, std::int64_t records_before,
+                             const std::int64_t* coefs) {
     if (count <= 0) return true;
     if (q < 2) {
         PyErr_SetString(PyExc_ValueError, "the dimension of a sum of records is at least 2");
@@ -509,8 +510,32 @@ bool StoreWriter::terms_rows(std::int64_t head, std::int32_t gate, const std::in
                : 0;
     std::vector<std::int64_t> pairs, pair_ends(static_cast<std::size_t>(count)), one;
     pairs.reserve(static_cast<std::size_t>(2 * ends[count - 1]));
+    std::vector<std::pair<std::int64_t, std::int64_t>> sum;
     std::int64_t from = 0, used = 0;
     for (std::int64_t i = 0; i < count; ++i) {
+        if (coefs) {
+            sum.clear();
+            for (; from < ends[i]; ++from) {
+                std::int64_t record = records[from];
+                if (!lookback(record, records_before)) return false;
+                const std::int64_t coef = coefs[from] % q;
+                sum.emplace_back(record, coef < 0 ? coef + q : coef);
+            }
+            std::sort(sum.begin(), sum.end());
+            for (std::size_t j = 0; j < sum.size();) {
+                const std::int64_t record = sum[j].first;
+                std::uint64_t coef = 0;
+                for (; j < sum.size() && sum[j].first == record; ++j)
+                    coef = (coef + static_cast<std::uint64_t>(sum[j].second)) % static_cast<std::uint64_t>(q);
+                if (coef) {
+                    pairs.push_back(record);
+                    pairs.push_back(static_cast<std::int64_t>(coef));
+                    ++used;
+                }
+            }
+            pair_ends[static_cast<std::size_t>(i)] = first_pair + used;
+            continue;
+        }
         one.assign(records + from, records + ends[i]);
         from = ends[i];
         for (std::int64_t& record : one)
@@ -1072,6 +1097,33 @@ void store_close_loop(nb::handle store) {
     if (!StoreWriter(store.ptr()).close_loop()) throw nb::python_error();
 }
 
+using Ints = nb::ndarray<const std::int64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
+
+// _OperationStore._append_sums, False where the store does not take rows now.
+bool store_terms_rows(nb::handle store, nb::tuple head, Ints records, Ints ends, Ints coefs, std::int64_t q,
+                      std::int64_t before) {
+    check_store(store);
+    const auto count = static_cast<std::int64_t>(ends.shape(0)), size = static_cast<std::int64_t>(records.shape(0));
+    std::int64_t last = 0, gate;
+    for (std::int64_t i = 0; i < count; ++i) {
+        if (ends.data()[i] < last) throw nb::value_error("the ends of the sums are not in order");
+        last = ends.data()[i];
+    }
+    if (last != size || coefs.shape(0) != records.shape(0))
+        throw nb::value_error("the ends and coefficients do not fit the records");
+    if (nb::len(head) != 6 || !PyTuple_CheckExact(nb::object(head[4]).ptr()) || !PyTuple_CheckExact(nb::object(head[5]).ptr())
+        || !instruction_int64(nb::object(head[1]).ptr(), gate) || gate < 0 || gate > std::numeric_limits<std::int32_t>::max())
+        throw nb::value_error("cannot append these terms");
+    StoreWriter writer(store.ptr());
+    if (!writer.ready()) return false;
+    const nb::object data = head[0], id = head[1], name = head[2], given = head[3], keys = head[4], fixed = head[5];
+    const std::int64_t at = writer.head(data.ptr(), id.ptr(), name.ptr(), given.ptr(), keys.ptr(), -1, fixed.ptr());
+    if (at < 0 || !writer.terms_rows(at, static_cast<std::int32_t>(gate), records.data(), ends.data(), count, q, before,
+                                     coefs.data()))
+        throw nb::python_error();
+    return true;
+}
+
 void store_terms_row(nb::handle store, nb::handle gate_data, nb::handle id, nb::handle name, nb::handle given,
                      std::vector<int64_t> records, std::vector<int64_t> coefs, std::int64_t q, std::int64_t before) {
     check_store(store);
@@ -1118,6 +1170,8 @@ void bind_circuit_store(nb::module_& m) {
     m.def("store_params", &store_params, "store"_a, "row"_a, "The params dict of a row, the same one every time.");
     m.def("store_open_loop", &store_open_loop, "store"_a, "repetitions"_a);
     m.def("store_close_loop", &store_close_loop, "store"_a);
+    m.def("store_terms_rows", &store_terms_rows, "store"_a, "head"_a, "records"_a.noconvert(), "ends"_a.noconvert(),
+          "coefs"_a.noconvert(), "q"_a, "records_before"_a);
     m.def("store_terms_row", &store_terms_row, "store"_a, "gate_data"_a, "id"_a, "name"_a, "given"_a,
           "records"_a, "coefs"_a, "q"_a, "records_before"_a, "StoreWriter::terms_row, for the tests.");
     m.def("store_record_row", &store_record_row, "store"_a, "gate_data"_a, "id"_a, "name"_a, "given"_a, "keys"_a,

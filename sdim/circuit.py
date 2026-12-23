@@ -942,6 +942,38 @@ class _OperationStore:
             self._extend("rows", 32 * count, _ROW.pack(head[1], self.heads.index(head), end + len(values), -2 - ends,
                                                        _ABSOLUTE_TERMS | (qudits is not None), 0))
 
+    def _append_sums(self, head: tuple, records, ends, coefs, q: int, before: int = 0) -> None:
+        """
+        One _append_terms (with qudits None) per entry of `ends`, in one call: call i sums
+        coefs[j] * rec[records[j]] mod q for j from ends[i - 1] to ends[i] - 1.  records, ends and coefs
+        are arrays of integers.  Every record is a lookback from the row, so negative, and `before` is
+        the number of records before these rows, which is not read inside a loop.  A record that does
+        not exist raises a ValueError and appends nothing.
+        """
+        from ._tls import np
+        records, ends, coefs = (np.ascontiguousarray(x, dtype=np.int64) for x in (records, ends, coefs))
+        if records.ndim != 1 or ends.ndim != 1 or coefs.shape != records.shape:
+            raise ValueError("the ends and coefficients do not fit the records")
+        with self.lock:
+            if self.pending:
+                self._pack()
+            native = _NATIVE_STORE[0]
+            if native is not None and native.store_terms_rows(self, head, records, ends, coefs, q, before):
+                return
+            if q < 2:
+                raise ValueError("the dimension of a sum of records is at least 2")
+            if np.any(np.diff(ends, prepend=0) < 0):
+                raise ValueError("the ends of the sums are not in order")
+            if (int(ends[-1]) if len(ends) else 0) != len(records):
+                raise ValueError("the ends and coefficients do not fit the records")
+            for record in records.tolist():
+                if record >= 0 or not self.open_loops and before + record < 0:
+                    raise ValueError(f"rec[{record}] is not one of the {before} records before it")
+            records, coefs, start = records.tolist(), coefs.tolist(), 0
+            for end in ends.tolist():
+                self._append_terms(head, None, records[start:end], coefs[start:end], q, before)
+                start = end
+
     def _close_loop(self) -> None:
         with self.lock:
             if not self.open_loops:

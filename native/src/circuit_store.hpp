@@ -147,9 +147,11 @@ public:
                    std::int64_t n, std::int64_t q, std::int64_t records_before);
 
     // count rows of terms_row, one after another and with the same head, gate and records_before: row i
-    // sums, with coefficient 1, the lookbacks records[ends[i - 1]] to records[ends[i] - 1].
+    // sums the lookbacks records[ends[i - 1]] to records[ends[i] - 1], with the coefficients at the same
+    // places of coefs, or 1 where coefs is null.
     bool terms_rows(std::int64_t head, std::int32_t gate, const std::int64_t* records, const std::int64_t* ends,
-                    std::int64_t count, std::int64_t q, std::int64_t records_before);
+                    std::int64_t count, std::int64_t q, std::int64_t records_before,
+                    const std::int64_t* coefs = nullptr);
 
     // A row with one record as a parameter, the None in the head's fixed: FEEDBACK or DECISION, with the
     // operands of row. The params give the absolute record number, as sdim.stim_io does.

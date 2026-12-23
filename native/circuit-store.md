@@ -132,7 +132,8 @@ Circuits of a few operations are joined as lists all the same, since that takes 
   reader does for a line that names many qubits.
 - `StoreWriter::terms_row` appends a DETECTOR or LOGICAL_OBSERVABLE from numbers, in any order and with
   repeats. `StoreWriter::record_row` appends a FEEDBACK or DECISION. Both take lookbacks, inside and
-  outside loops. `_append_terms` is both of them in Python.
+  outside loops. `_append_terms` is both of them in Python. `_append_sums` appends many detectors from arrays
+  of lookbacks, ends and coefficients.
 - Do not open a loop in a store that has `nodes`.
 - A row of `add_gate` or `add_gates` on several qudits gives all its instructions one params dict. A row of
   the Stim reader holds a whole source line, which the Python reader reads as one call per operation, so it
