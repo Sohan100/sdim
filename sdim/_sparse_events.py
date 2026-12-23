@@ -152,8 +152,8 @@ class SparseEventStream:
             ValueError: If shots is negative, `dtype` does not hold the values, or the stream has no more shots.
         """
         stream = self.stream
-        if shots > 0 and self._typed[1] is not None and dtype == self._typed[1]:
-            rows = self._kept_rows(shots)
+        if shots > 0 and self._kept[0] >= 0:
+            rows = self._kept_rows(shots, dtype)
             if rows is not None:
                 return rows
         dtype = np.dtype(dtype)
@@ -188,12 +188,20 @@ class SparseEventStream:
                 hi = min(stop - tile * size, size)
                 parts.append(_slice(self._kept[1], at - tile * size, hi))
                 at = tile * size + hi
-            if at < stop:
-                parts.extend(self._tiles(at, stop))
+            # The rest comes in whole tiles, to the end of the last one.
+            fresh = at < stop
+            # A call inside one tile that is not kept: the whole tile is drawn, and its first `skip` shots are dropped.
+            skip = at % size if stop % size and at // size == stop // size else 0
+            if fresh:
+                parts.extend(self._tiles(at - skip, -(-stop // size) * size))
+            counts, cols, values, obs = _join(parts)
+            if fresh and stop % size:
+                counts, cols, values, obs = self._keep_last(stop // size, skip + shots, counts, cols, values, obs)
+            if skip:
+                a = int(counts[:skip].sum())
+                counts, cols, obs = counts[skip:], cols[a:], obs[skip * observables:]
+                values = None if values is None else values[a:]
             stream._next = stop
-            if self._kept[0] == (stop - 1) // size and stop % size:
-                self._keep(dtype)
-        counts, cols, values, obs = _join(parts)
         return _sparse(counts, cols, values, dtype), obs.astype(dtype).reshape(shots, observables)
 
     def _marks_tiles(self, first: int, n_tiles: int, begin: int, end: int) -> tuple:
@@ -232,32 +240,38 @@ class SparseEventStream:
         return parts
 
     def _tiles(self, at: int, stop: int) -> list:
-        """The rows of shots at .. stop - 1, from whole tiles, keeping the last one if the call ends in it."""
+        """The rows of shots at .. stop - 1, from whole tiles. `stop` is the end of a tile."""
         stream = self.stream
         size = stream.plan.shots
-        begin, end = at // size, -(-stop // size)
-        partial = stop % size != 0
-        n = end - begin - partial
+        begin = at // size
+        n = stop // size - begin
         found = {}
-        if n:
-            def task(lo, hi):
-                tile = begin + lo
-                found[lo] = self._draw(tile, hi - lo, max(0, at - tile * size),
-                                       min((hi - lo) * size, stop - tile * size))
 
-            if self._marks and len(stream.plan.guide):
-                self._share_marks(task, n)
-            else:
-                stream._share(task, n, 0, None)
-        parts = [part for lo in sorted(found) for part in found[lo]]
-        if partial:
-            tile = end - 1
-            counts, cols, values, obs = self._draw(tile, 1, 0, size)[0]
-            offsets = np.zeros(size + 1, dtype=np.int64)
-            np.cumsum(counts, out=offsets[1:])
-            self._kept = (tile, (counts, cols, values, obs, offsets))
-            parts.append(_slice(self._kept[1], max(0, at - tile * size), stop - tile * size))
-        return parts
+        def task(lo, hi):
+            tile = begin + lo
+            found[lo] = self._draw(tile, hi - lo, max(0, at - tile * size), (hi - lo) * size)
+
+        if self._marks and len(stream.plan.guide):
+            self._share_marks(task, n)
+        else:
+            stream._share(task, n, 0, None)
+        return [part for lo in sorted(found) for part in found[lo]]
+
+    def _keep_last(self, tile: int, shots: int, counts, cols, values, obs) -> tuple:
+        """
+        Of rows that run to the end of tile `tile`: keeps that tile's, in copies, and returns those of the first
+        `shots`.
+        """
+        size = self.stream.plan.shots
+        observables = self.stream._columns[1]
+        head = len(counts) - size
+        start = int(counts[:head].sum())
+        offsets = np.zeros(size + 1, dtype=np.int64)
+        np.cumsum(counts[head:], out=offsets[1:])
+        self._kept = (tile, (counts[head:].copy(), cols[start:].copy(), None if values is None else
+                             values[start:].copy(), obs[head * observables:].copy(), offsets))
+        n = start + int(offsets[shots - head])
+        return counts[:shots], cols[:n], None if values is None else values[:n], obs[:shots * observables]
 
     def _share_marks(self, task, n_tiles: int) -> None:
         """
@@ -272,15 +286,21 @@ class SparseEventStream:
         edges = [n_tiles * i // parts for i in range(parts + 1)]
         _run_tasks(lambda i: task(edges[i], edges[i + 1]), parts, threads)
 
-    def _kept_rows(self, shots: int):
-        """sample_sparse for shots that are all in the kept tile, or None."""
+    def _kept_rows(self, shots: int, dtype):
+        """sample_sparse for shots that are all in the kept tile, with a dtype seen before, or None."""
         stream = self.stream
-        number, _, offsets, cols, values, obs = self._typed
         size = stream.plan.shots
         with stream._lock:
             tile, lo = divmod(stream._next, size)
-            if tile != number or lo + shots > size:
+            if tile != self._kept[0] or lo + shots > size:
                 return None
+            if self._typed[0] != tile or self._typed[1] != dtype:
+                dtype = np.dtype(dtype)
+                q = stream.plan.dimension
+                if dtype.kind not in "biu" or (q > 2 and (dtype.kind == "b" or np.iinfo(dtype).max < q - 1)):
+                    return None
+                self._keep(dtype)
+            _, _, offsets, cols, values, obs = self._typed
             a, b = offsets.item(lo), offsets.item(lo + shots)
             # Copies, so that a caller who writes to them does not change the kept rows.
             rows = SparseDetectors(offsets[lo:lo + shots + 1] - a, cols[a:b].copy(), values[a:b].copy())

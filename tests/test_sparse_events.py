@@ -175,6 +175,24 @@ def test_sparsify_reads_any_width(dtype):
         _same(_sparse_events.sparsify_packed(packed, width, dtype), (det != 0).astype(dtype))
 
 
+@pytest.mark.parametrize("q", [2, 3, 65537])
+def test_short_calls_that_change_dtype_and_start_inside_a_tile(q):
+    dem = MODELS["wide"](q)
+    for stream in _ways(dem, 8):
+        size = stream.stream.plan.shots
+        other = EventStream(dem, 8)
+        # A dense call, short calls inside one tile, calls that cross tiles, and a change of dtype at each.
+        stream.stream.sample(3, np.int64)
+        other.sample(3, np.int64)
+        kinds = [np.int64, np.uint32, np.int32]
+        for i, shots in enumerate([1, 1, 2, size, 1, 3, 2 * size + 1, 5, 5, size - 1]):
+            sparse, obs = stream.sample_sparse(shots, kinds[i % 3])
+            det, want_obs = other.sample(shots, np.int64)
+            assert sparse.value.dtype == kinds[i % 3]
+            _same(sparse, det)
+            np.testing.assert_array_equal(obs, want_obs)
+
+
 def test_dense_rows_of_the_chain_walk_are_made_sparse_without_nonzero(monkeypatch):
     if not DEM_CHAIN or _native() is None:
         pytest.skip("the native route of the chain stream, SDIM_DEM_CHAIN=1")
