@@ -325,12 +325,13 @@ def shot_walk(arrays, num_detectors: int):
     return native.MagicShotWalk(arrays.bins, arrays.walk, arrays.axes, logs, num_detectors, _backend.native_isa())
 
 
-def draw_walk(walk, cost: float, states, det, obs, threads) -> None:
-    """`draw_lanes` from a `MagicShotWalk`."""
+def draw_walk(walk, cost: float, states, det, obs, threads, lanes: bool = False, packed: bool = False) -> None:
+    """`draw_lanes` from a `MagicShotWalk`, with its `lanes` if it has them. Only these write packed rows."""
     bounds, n_threads = _lane_tasks(len(states), cost, threads)
 
     def task(i):
-        if not walk.rows(states, bounds[i], bounds[i + 1], det, obs):
+        lo, hi = bounds[i], bounds[i + 1]
+        if not (walk.lanes(states, lo, hi, det, obs, packed) if lanes else walk.rows(states, lo, hi, det, obs)):
             raise RuntimeError("the rows do not fit the sampler's arrays")
 
     _run_tasks(task, len(bounds) - 1, n_threads)

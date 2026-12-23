@@ -818,7 +818,7 @@ template <int Level, int Words>
 
 // What a walk does with the end of a shot. KeptOut lists the rows of the kept shots that are not zero.
 struct KeptOut {
-    static constexpr bool kAll = false, kMarks = false;
+    static constexpr bool kAll = false, kMarks = false, kEvents = false;
     std::vector<KeptRow>* rows;
     KeptBlock* blocks;
     TurnCache* cache;
@@ -890,7 +890,7 @@ struct TailOut : KeptOut {
 
 // RowsOut writes every shot into arrays: rows of one integer per target, or bit-packed ones (item = 0).
 struct RowsOut {
-    static constexpr bool kAll = true, kMarks = false;
+    static constexpr bool kAll = true, kMarks = false, kEvents = false;
     uint8_t *det, *obs;
     int nd, width, item;
     int64_t ds, os;  // the bytes of a row
@@ -981,6 +981,19 @@ struct RowsOut {
         put(row, image);
     }
 };
+
+// The words of a fault. An Out with events has an index of them.
+template <int Stride, typename Out>
+[[gnu::always_inline]] inline const uint64_t* out_entry(const KeptPlan& p, const Out& out, uint64_t entry) {
+    if constexpr (Out::kEvents) return p.words + Stride * static_cast<size_t>(out.plan->which[entry]);
+    else return p.words + Stride * static_cast<size_t>(entry);
+}
+
+// Adds a fault to the list that ends at `to`, unless its coefficients are all 0.
+[[gnu::always_inline]] inline void put_event(uint64_t*& to, uint64_t event) {
+    *to = event;
+    to += (event >> 40) != 0;
+}
 
 // The first candidate of every bin in a new block of lane l, as keys (see LaneBin).
 template <typename Put>
@@ -1093,7 +1106,9 @@ SDIM_WALK_ALIGN void walk_kept_scalar(const GeoTables& g, const KeptPlan& p, int
             const int64_t at = i + B.coin[cls];
             st.i[l] = at + 1;
             const uint32_t mask = static_cast<uint32_t>(buf[at]) & ((uint32_t{1} << (meta & kMetaSlow)) - 1);
-            const uint64_t* const e = p.words + kStride * static_cast<size_t>(p.offsets[k] + (mask & fires));
+            const uint64_t* const e = out_entry<kStride>(p, out, p.offsets[k] + (mask & fires));
+            if constexpr (Out::kEvents)
+                put_event(out.at[l], static_cast<uint64_t>(k) | static_cast<uint64_t>(s) << 32 | uint64_t{mask & fires} << 40);
             L.mixed = (L.mixed & ~past) | (L.acc[7] & ~past & e[7]);
             for (int a = 0; a < kStride; a += 8) {
                 for (int w = a; w < a + 4; ++w) L.acc[w] = (L.acc[w] & ~past) ^ e[w];
@@ -1281,20 +1296,26 @@ void walk_kept_lanes(const GeoTables& g, const KeptPlan& p, int64_t chunk, const
         _mm512_store_si512(st.i, _mm512_mask_mov_epi64(_mm512_load_si512(st.i), live, _mm512_mask_add_epi64(i, coin, i, one)));
         const __m512i entry = _mm512_add_epi64(_mm512_srli_epi64(info, 32),
                                                _mm512_maskz_and_epi64(fires, _mm512_and_si512(r, info), _mm512_set1_epi64(63)));
-        alignas(64) uint64_t entries[8];
-        _mm512_store_si512(entries, _mm512_slli_epi64(entry, Words == 2 ? 3 : 4));
+        alignas(64) uint64_t entries[8], events[8];
+        _mm512_store_si512(entries, entry);
+        if constexpr (Out::kEvents) {
+            const __m512i coins = _mm512_maskz_and_epi64(fires, _mm512_and_si512(r, info), _mm512_set1_epi64(63));
+            _mm512_store_si512(events, _mm512_or_si512(_mm512_or_si512(k, _mm512_slli_epi64(s, 32)), _mm512_slli_epi64(coins, 40)));
+        }
         unsigned open = 0, mixed = 0;
         SDIM_WALK_UNROLL(8)
         for (int l = 0; l < 8; ++l) {
             const __mmask8 keep = static_cast<__mmask8>(-static_cast<int>(~(next >> l) & 1));
             const __m512i a = _mm512_maskz_load_epi64(keep, G.acc[l]);
-            const __m512i e = _mm512_load_si512(p.words + entries[l]);
+            const uint64_t* const from = out_entry<kStride>(p, out, entries[l]);
+            const __m512i e = _mm512_load_si512(from);
+            if constexpr (Out::kEvents) put_event(out.at[G.first_lane + l], events[l]);
             mixed |= static_cast<unsigned>(_mm512_test_epi64_mask(a, e) >> 7) << l;
             const __m512i sum = _mm512_mask_xor_epi64(_mm512_or_si512(a, e), 15, a, e);
             open |= static_cast<unsigned>(_mm512_test_epi64_mask(sum, fixed) == 0) << l;
             _mm512_store_si512(G.acc[l], sum);
             if constexpr (Words == 4) {
-                const __m512i a2 = _mm512_maskz_load_epi64(keep, G.acc[l] + 8), e2 = _mm512_load_si512(p.words + entries[l] + 8);
+                const __m512i a2 = _mm512_maskz_load_epi64(keep, G.acc[l] + 8), e2 = _mm512_load_si512(from + 8);
                 _mm512_store_si512(G.acc[l] + 8, _mm512_mask_xor_epi64(_mm512_or_si512(a2, e2), 15, a2, e2));
             }
             G.coins[l] = std::popcount(G.acc[l][6]);
@@ -1505,6 +1526,8 @@ void walk_kept_lanes_avx2(const GeoTables& g, const KeptPlan& p, int64_t chunk, 
         if (n_bins > 8)
             first = _mm256_blendv_epi8(first, _mm256_permutevar8x32_epi32(load(firsts + 8), b), _mm256_cmpgt_epi32(b, _mm256_set1_epi32(7)));
         alignas(32) int32_t ks[8], bs[8];
+        alignas(32) uint32_t ss[8];
+        if constexpr (Out::kEvents) _mm256_store_si256(at(ss), s);
         alignas(32) uint64_t rs[8];
         _mm256_store_si256(at(ks), _mm256_andnot_si256(dead, _mm256_add_epi32(first, place)));
         _mm256_store_si256(at(bs), b);
@@ -1519,8 +1542,11 @@ void walk_kept_lanes_avx2(const GeoTables& g, const KeptPlan& p, int64_t chunk, 
             const uint64_t r = st.buf[l][i + static_cast<int64_t>(coin)];
             rs[l] = r;
             st.i[l] = i + static_cast<int64_t>((1 + coin) & (uint64_t{0} - ((G.live >> l) & 1)));
-            const uint64_t entry = (info >> 32) + (r & info & 63 & (uint64_t{0} - fires));
-            const uint64_t* const e = p.words + kStride * entry;
+            const uint64_t coins = r & info & 63 & (uint64_t{0} - fires);
+            const uint64_t* const e = out_entry<kStride>(p, out, (info >> 32) + coins);
+            if constexpr (Out::kEvents)
+                put_event(out.at[G.first_lane + l], static_cast<uint64_t>(static_cast<uint32_t>(ks[l])) |
+                                                        static_cast<uint64_t>(ss[l]) << 32 | (coins & (uint64_t{0} - ((G.live >> l) & 1))) << 40);
             const uint64_t* const a = (next >> l) & 1 ? kEmpty : G.acc[l];
             mixed |= static_cast<unsigned>((a[7] & e[7]) != 0) << l;
             const __m256i sum = _mm256_xor_si256(load(a), load(e));

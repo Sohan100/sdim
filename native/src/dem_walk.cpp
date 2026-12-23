@@ -2780,6 +2780,7 @@ struct MagicOut {
 };
 
 #include "magic_kept.hpp"
+#include "magic_wide.hpp"
 
 template <typename P, bool Masked, typename Out>
 void walk(const GeoTables& g, const Model<P>& m, Out& out, int64_t shots, int64_t chunk, const uint64_t* states,
@@ -3000,6 +3001,36 @@ bool fill_flips(Plan& plan, const P* pack, const I64_2& tab_info) {
     return true;
 }
 
+// Plan::fix and Plan::fix_len from Plan::flip.
+void fill_fix(Plan& plan) {
+    const size_t n = plan.foff.size();
+    bool fits = true;
+    uint32_t longest = 1;
+    for (size_t k = 0; k < n && fits; ++k) {
+        longest = std::max(longest, plan.flip[plan.foff[k]]);
+        fits = longest <= kFixMax;
+    }
+    if (fits) {
+        plan.fix_len = static_cast<int>(std::bit_ceil(longest));
+        plan.fix.resize(n * kFixMax);
+        for (size_t k = 0; k < n; ++k) {
+            const uint32_t* fl = plan.flip.data() + plan.foff[k];
+            uint32_t* pw = plan.fix.data() + k * kFixMax;
+            // A pad takes the target of the entry kFixMax - n before it rather than of the first, so that
+            // the chains of read-modify-writes of one byte stay short.
+            const int64_t n_fl = fl[0];
+            const int64_t m = std::min<int64_t>(n_fl, kFixMax);
+            for (int64_t j = 0; j < m; ++j) pw[j] = fl[j + 1];
+            // fl[1 + (j - n_fl) % n_fl] for j from n_fl on: the pad n_fl before, itself an entry or a pad.
+            if (n_fl == 0) {
+                for (int64_t j = 0; j < kFixMax; ++j) pw[j] = 31u;
+            } else {
+                for (int64_t j = m; j < kFixMax; ++j) pw[j] = (pw[j - n_fl] & ~31u) | 31u;
+            }
+        }
+    }
+}
+
 // Plan::qfix of the binned mechanisms, or none (left empty) when one does not fit.
 template <typename P>
 void fill_qfix(Plan& plan, const P* pack) {
@@ -3152,34 +3183,7 @@ nb::object plan_of(const I64_2& info, const Pack& pack, const I64_2& tab_info, c
                                  : fill_flips(*plan, static_cast<const int64_t*>(src), tab_info);
         if (!ok_flip) plan->masked = false;
     }
-    if (plan->masked) {
-        const size_t n = plan->foff.size();
-        bool fits = true;
-        uint32_t longest = 1;
-        for (size_t k = 0; k < n && fits; ++k) {
-            longest = std::max(longest, plan->flip[plan->foff[k]]);
-            fits = longest <= kFixMax;
-        }
-        if (fits) {
-            plan->fix_len = static_cast<int>(std::bit_ceil(longest));
-            plan->fix.resize(n * kFixMax);
-            for (size_t k = 0; k < n; ++k) {
-                const uint32_t* fl = plan->flip.data() + plan->foff[k];
-                uint32_t* pw = plan->fix.data() + k * kFixMax;
-                // A pad takes the target of the entry kFixMax - n before it rather than of the first, so that
-                // the chains of read-modify-writes of one byte stay short.
-                const int64_t n_fl = fl[0];
-                const int64_t m = std::min<int64_t>(n_fl, kFixMax);
-                for (int64_t j = 0; j < m; ++j) pw[j] = fl[j + 1];
-                // fl[1 + (j - n_fl) % n_fl] for j from n_fl on: the pad n_fl before, itself an entry or a pad.
-                if (n_fl == 0) {
-                    for (int64_t j = 0; j < kFixMax; ++j) pw[j] = 31u;
-                } else {
-                    for (int64_t j = m; j < kFixMax; ++j) pw[j] = (pw[j - n_fl] & ~31u) | 31u;
-                }
-            }
-        }
-    }
+    if (plan->masked) fill_fix(*plan);
     if (d > 2) {
         if (plan->pack_bits == 32) {
             fill_qfix(*plan, static_cast<const int32_t*>(src));
@@ -3354,6 +3358,27 @@ bool word_lists(const Plan& plan, int64_t nd, int64_t obs_bytes) {
         }
     }
     return plan.words_nd == nd && (!plan.words.empty() || !plan.bytes.empty());
+}
+
+// Calls f with the sink of bit-packed rows that word_lists has made lists for.
+template <typename F>
+void with_word_sink(const Plan& plan, const LaneBitsSink& sink, const F& f) {
+    if (plan.words.empty()) {
+        if (plan.words_obs) f(LaneByteSink<true>{sink, plan.bytes.data()});
+        else f(LaneByteSink<false>{sink, plan.bytes.data()});
+        return;
+    }
+    const auto pick = [&]<int G, int W>() {
+        if (plan.words_obs) f(LaneWordSink<G, W, true>{sink, plan.words.data()});
+        else f(LaneWordSink<G, W, false>{sink, plan.words.data()});
+    };
+    const int gw = plan.words_g * 10 + plan.words_w;
+    if (gw == 21) pick.template operator()<2, 1>();
+    else if (gw == 22) pick.template operator()<2, 2>();
+    else if (gw == 23) pick.template operator()<2, 3>();
+    else if (gw == 41) pick.template operator()<4, 1>();
+    else if (gw == 42) pick.template operator()<4, 2>();
+    else pick.template operator()<4, 3>();
 }
 
 template <typename T>
@@ -3582,36 +3607,7 @@ bool run(const Plan& plan, const Pack& pack_any, int64_t c_lo, int64_t c_hi, con
                            fixed_lists(plan), s, shots, chunk, st, c_lo, c_hi, level, plan, used);
             };
             if (word_lists(plan, bits_nd, static_cast<int64_t>(obs.shape(1)))) {
-                if (plan.words.empty()) {
-                    if (plan.words_obs) {
-                        lanes(LaneByteSink<true>{sink, plan.bytes.data()});
-                    } else {
-                        lanes(LaneByteSink<false>{sink, plan.bytes.data()});
-                    }
-                    return true;
-                }
-                const uint64_t* w = plan.words.data();
-                const auto pick = [&]<int G, int W>() {
-                    if (plan.words_obs) {
-                        lanes(LaneWordSink<G, W, true>{sink, w});
-                    } else {
-                        lanes(LaneWordSink<G, W, false>{sink, w});
-                    }
-                };
-                const int gw = plan.words_g * 10 + plan.words_w;
-                if (gw == 21) {
-                    pick.template operator()<2, 1>();
-                } else if (gw == 22) {
-                    pick.template operator()<2, 2>();
-                } else if (gw == 23) {
-                    pick.template operator()<2, 3>();
-                } else if (gw == 41) {
-                    pick.template operator()<4, 1>();
-                } else if (gw == 42) {
-                    pick.template operator()<4, 2>();
-                } else {
-                    pick.template operator()<4, 3>();
-                }
+                with_word_sink(plan, sink, lanes);
                 return true;
             }
             lanes(sink);
@@ -4091,6 +4087,125 @@ nb::object plan(const I64_2& info, const Pack& pack, const I64_2& tab_info, cons
 }
 
 bool tables_set() { return g_tables_set.load(); }
+
+std::shared_ptr<const void> wide_plan(nb::handle dem, const I64_1& bin_ptr, const F64_1& bin_pmax, const F64_1& bin_log_keep,
+                                      int64_t n_always, const WideAxes& axes, int64_t nd, int64_t n_real) {
+    const Plan& plan = nb::cast<const Plan&>(dem);
+    const int64_t n_bins = static_cast<int64_t>(bin_pmax.shape(0));
+    if (!plan.masked || plan.d != 2 || !plan.tab_info.empty() || plan.has_zero_entry || n_bins < 1 || n_bins > kKeptBins ||
+        static_cast<int64_t>(bin_ptr.shape(0)) != n_bins + 1 || static_cast<int64_t>(bin_log_keep.shape(0)) != n_bins ||
+        static_cast<int64_t>(plan.bin_ptr.size()) != n_bins + 1 || plan.max_target >= n_real + 256 ||
+        !std::equal(plan.bin_ptr.begin(), plan.bin_ptr.end(), bin_ptr.data()))
+        return nullptr;
+    for (int64_t b = 0; b < n_bins; ++b) {
+        const double pmax = bin_pmax.data()[b], lk = bin_log_keep.data()[b];
+        if (!(pmax > 0.0 && pmax < 1.0) || !(lk < 0.0) || !std::isfinite(lk)) return nullptr;
+    }
+    auto wide = std::make_shared<WidePlan>();
+    KeptPlan& kept = wide->walk;
+    if (!lane_bins(plan, bin_ptr.data(), bin_pmax.data(), bin_log_keep.data(), n_bins, n_always, kKeptChunk, kept.bins))
+        return nullptr;
+    kept.n_bins = static_cast<int>(n_bins);
+    kept.axes.size = 0;
+    kept.meta8 = plan.meta8;
+    for (int64_t b = 0; b < n_bins; ++b) kept.candidates += bin_pmax.data()[b] * static_cast<double>(kept.bins[b].n_b * kKeptChunk);
+    wide->axes = axes;
+    wide->nd = nd;
+    const size_t n = static_cast<size_t>(plan.n_mech);
+    kept.offsets.resize(n);
+    kept.info.resize(n);
+    wide->flips.foff.resize(n);
+    using Pattern = std::array<uint64_t, 8>;
+    const auto from = chain_ends(axes);
+    struct Hash {
+        size_t operator()(const Pattern& p) const {
+            uint64_t h = 0;
+            for (const uint64_t w : p) h = (std::rotl(h, 29) ^ w) * 0x9E3779B97F4A7C15ull;
+            return static_cast<size_t>(h ^ h >> 32);
+        }
+    };
+    std::vector<Pattern> patterns(1);  // the first one is empty
+    std::unordered_map<Pattern, uint16_t, Hash> known;
+    known.reserve(n);
+    for (int64_t b = 0; b < n_bins; ++b) {
+        for (size_t k = static_cast<size_t>(bin_ptr.data()[b]); k < static_cast<size_t>(bin_ptr.data()[b + 1]); ++k) {
+            const uint32_t gens = plan.meta8[k] & kMetaSlow, cls = plan.meta8[k] >> kMetaShift;
+            if (gens > 6 || wide->which.size() >= (size_t{1} << 31)) return nullptr;
+            kept.offsets[k] = static_cast<uint32_t>(wide->which.size());
+            kept.info[k] = uint64_t{kept.offsets[k]} << 32 | static_cast<uint64_t>(kept.bins[b].coin[cls]) << 16 | cls << 8 | ((1u << gens) - 1);
+            Pattern of[6]{};
+            uint32_t chained = 0;  // the generators that flip a position
+            const size_t count = wide->flips.flip.size();
+            wide->flips.foff[k] = static_cast<uint32_t>(count);
+            wide->flips.flip.push_back(0);
+            const uint32_t* const fl = plan.flip.data() + plan.foff[k];
+            for (uint32_t j = 1; j <= fl[0]; ++j) {
+                const int64_t t = static_cast<int64_t>(fl[j] >> 5) - n_real;
+                if (t < 0) {
+                    wide->flips.flip.push_back(fl[j]);
+                    ++wide->flips.flip[count];
+                    continue;
+                }
+                Pattern& to = of[fl[j] & 31];
+                for (size_t w = 0; w < 4; ++w) to[w] ^= from[static_cast<size_t>(t)][w];
+                to[static_cast<size_t>(4 + (t >> 6))] |= uint64_t{1} << (t & 63);
+                chained |= 1u << (fl[j] & 31);
+            }
+            const size_t first = wide->which.size();
+            wide->which.resize(first + (size_t{1} << gens));
+            if (!chained) continue;
+            std::array<Pattern, 64> sums;
+            sums[0] = {};
+            for (uint32_t m = 1; m < 1u << gens; ++m) {
+                const Pattern &rest = sums[m & (m - 1)], &one = of[std::countr_zero(m)];
+                Pattern& sum = sums[m];
+                for (size_t w = 0; w < 8; ++w) sum[w] = w < 4 ? rest[w] ^ one[w] : rest[w] | one[w];
+                if (!(m & chained)) continue;
+                const auto [found, fresh] = known.try_emplace(sum, static_cast<uint16_t>(patterns.size()));
+                if (fresh) {
+                    if (patterns.size() == size_t{1} << 16) return nullptr;
+                    patterns.push_back(sum);
+                }
+                wide->which[first + m] = found->second;
+            }
+        }
+    }
+    fill_fix(wide->flips);
+    kept.store.resize(8 * patterns.size() + 8);
+    uint64_t* to = kept.store.data();
+    while (reinterpret_cast<uintptr_t>(to) % 64) ++to;
+    kept.words = to;
+    for (const Pattern& p : patterns) to = std::copy(p.begin(), p.end(), to);
+    return wide;
+}
+
+void wide_rows(const void* made, const uint64_t* states, int64_t n, const WideRows& rows, const WideTurn& turn,
+               const std::string& isa) {
+    const WidePlan& plan = *static_cast<const WidePlan*>(made);
+    const int level = walk_level(isa);
+    std::vector<uint64_t> list[kKeptGroups * kKeptLanes];
+    uint64_t* at[kKeptGroups * kKeptLanes];
+    for (int l = 0; l < kKeptGroups * kKeptLanes; ++l) {
+        list[l].resize(plan.walk.info.size() + static_cast<size_t>(2 * plan.walk.candidates) + 64);
+        at[l] = list[l].data();
+    }
+    const auto draw = [&](const auto& sink) {
+        walk_kept_words<2>(plan.walk, states, n, WideOut<std::decay_t<decltype(sink)>>{&plan, sink, rows.det, rows.obs, rows.ds, rows.os, &turn, list, at},
+                           level, kKeptChunk);
+    };
+    const auto dense = [&](auto zero) {
+        using T = decltype(zero);
+        const int64_t size = sizeof(T);
+        draw(LaneDenseSink<T>{reinterpret_cast<T*>(rows.det), reinterpret_cast<T*>(rows.obs), rows.ds / size, rows.os / size, plan.nd, plan.flips.fix_len});
+    };
+    if (rows.item == 1) return dense(uint8_t{0});
+    if (rows.item == 2) return dense(uint16_t{0});
+    if (rows.item == 4) return dense(uint32_t{0});
+    if (rows.item == 8) return dense(uint64_t{0});
+    const LaneBitsSink bits{rows.det, rows.obs, rows.ds, rows.os, plan.nd};
+    if (!word_lists(plan.flips, plan.nd, rows.os)) return draw(bits);
+    with_word_sink(plan.flips, bits, draw);
+}
 
 Logs logs_with(const std::string& isa) {
     if (!tables_set()) return nullptr;
