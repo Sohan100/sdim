@@ -750,7 +750,7 @@ def test_native_objects_need_classes_that_object_new_makes():
     c = sdim.Circuit(1, 3)
     c.add_gate("N1", 0, prob=0.1)
     c.add_gate("M", 0)
-    c.add_gate("DETECTOR", 0, params={"expr": "rec[-1]"})
+    c.add_gate("DETECTOR", expr="rec[-1]")
     model = m.DetectorErrorModel.from_circuit(c)
     d = model.dimension
     ctx = (m.CompiledDemSampler, m._BlockStream, (0, m._NO_STATES), m.ErrorMechanism, m._LOG_KEEP_CACHE, m._log_keep,

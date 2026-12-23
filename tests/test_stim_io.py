@@ -331,7 +331,7 @@ def test_coordinates_output_qubits_decisions_and_repeat():
     ("H 0\nM sweep[0]\n", "sweep"),
     ("PAULI_EXPECTATION X0\n", "expectation"),
     ("IF rec[-1] {\nX 0\n}\n", "IF"),
-    ("R 0 1 2\nE(0.1) X0\nELSE_CORRELATED_ERROR(0.1) X1 X2 Z0\nM 0\n", "chain"),
+    ("E(0.1) X0\nELSE_CORRELATED_ERROR(0.1) X1\nELSE_CORRELATED_ERROR(0.1) X2\nELSE_CORRELATED_ERROR(0.1) X3\n", "chain"),
     ("M 0\nDETECTOR rec[-2]\n", "record"),
     ("M 0\nOBSERVABLE_INCLUDE(0) X0\n", "Pauli targets"),
 ])
