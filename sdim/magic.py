@@ -1489,6 +1489,10 @@ class _Chains(NamedTuple):
     useful_end: np.ndarray
 
 
+# An int64 array with one entry per gauge column has fewer than 2**63 bytes up to here.
+_MAX_GAUGE_COLUMNS = 2 ** 60 - 2
+
+
 def _build_chains(d, sign, phase, img_ptr, img_tgt, img_val, kap_ptr, kap_col, kap_val, parent,
                   n_cols: int) -> _Chains:
     """
@@ -1507,6 +1511,9 @@ def _build_chains(d, sign, phase, img_ptr, img_tgt, img_val, kap_ptr, kap_col, k
         _Chains: The chain form. The time is linear in the axes and the entries of img and
             kappa~, plus the entries of kappa' that it writes.
     """
+    if n_cols > _MAX_GAUGE_COLUMNS:
+        raise ValueError(f"the model has {n_cols} gauge columns, more than the {_MAX_GAUGE_COLUMNS} that a sampler "
+                         "or decoder can take")
     found = _native_stage("magic_chains", d, sign, phase, img_ptr, img_tgt, img_val, kap_ptr, kap_col, kap_val, parent,
                           n_cols)
     if found is not None:
