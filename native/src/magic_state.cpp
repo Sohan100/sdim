@@ -1227,7 +1227,7 @@ private:
                     x = transposed8(x);
                     for (int i = std::max(0, first - s); i < 8 && s + i < last; i++) {
                         uint64_t y = (x >> (8 * i) & 255) * 0x0101010101010101ull & 0x8040201008040201ull;
-                        y = (y + 0x7F7F7F7F7F7F7F7Full | y) >> 7 & 0x0101010101010101ull;
+                        y = ((y + 0x7F7F7F7F7F7F7F7Full) | y) >> 7 & 0x0101010101010101ull;
                         uint8_t bytes[8];
                         for (int r = 0; r < 8; r++) bytes[r] = static_cast<uint8_t>(y >> (8 * r));
                         std::memcpy(out + static_cast<size_t>(s + i - first) * O + j, bytes, m);
