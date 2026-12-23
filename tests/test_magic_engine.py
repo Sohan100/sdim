@@ -2,10 +2,13 @@
 
 import collections
 import itertools
+import json
 import re
 import signal
+import subprocess
 import sys
 import time
+import warnings
 from pathlib import Path
 
 import numpy as np
@@ -432,9 +435,22 @@ def test_the_subtracted_values_are_those_of_the_exact_law(version, q, n, count, 
     assert hard and (fixed or q > 2 or version == "numpy")
 
 
-def test_fixed_values_of_sums_too_long_to_write_out(version, monkeypatch):
+def test_values_that_are_taken_from_shots_give_a_warning(version, monkeypatch):
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        test_a_fixed_value_that_only_the_law_shows(version)
     monkeypatch.setattr(engine, "_TERMS", 0)
-    test_a_fixed_value_that_only_the_law_shows(version)
+    with pytest.warns(RuntimeWarning, match=r"too costly to compute: D0\. .* 256 noiseless shots"):
+        test_a_fixed_value_that_only_the_law_shows(version)
+
+
+@pytest.mark.parametrize("n", [8, 9, 5, 7, 101, 8209])
+def test_the_primes_hold_a_root_of_unity(n):
+    primes, roots = engine._primes(n)
+    assert len(set(primes.tolist())) == 4
+    for p, r in zip(primes.tolist(), roots):
+        assert 2**30 < p < 2**31 and p % n == 1 and all(p % d for d in range(2, 46341))
+        assert pow(r, n, p) == 1 and all(pow(r, k, p) != 1 for k in range(1, n))
 
 
 @pytest.mark.parametrize("threads,error", [(0, ValueError), (-1, ValueError), ("a", TypeError), (1.5, TypeError)])
@@ -470,6 +486,45 @@ def test_a_shot_with_too_much_work_is_refused(version):
             engine.prepare(_three_turns(101), work=1000)
         text.append(str(error.value))
     assert text[0] == text[1]
+
+
+LARGE = """
+import resource, sys
+from sdim import Circuit, _backend, _magic_engine
+if sys.argv[1] == "numpy":
+    _backend._native_module = False
+q = 2147483629
+def one(*gates):
+    circuit = Circuit(2, q)
+    for name, *targets in gates:
+        circuit.add_gate(name, *targets)
+    return circuit
+circuits = [one(("H", 0), ("M", 0)),
+            one(("H", 0), ("T", 1), ("M", 0)),
+            one(("X", 0), ("T", 0), ("N1", 0), ("CNOT", 0, 1), ("M", 0), ("M", 1)),
+            one(("H", 0), ("T", 0), ("T_INV", 0), ("H_INV", 0), ("X", 0), ("M", 0)),
+            one(("H", 0), ("CNOT", 0, 1), ("T", 1), ("M", 1), ("M", 0))]
+start = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+for circuit in circuits:
+    circuit.add_gate("DETECTOR", expr="rec[-1]")
+    sampler = _magic_engine.StateSampler(circuit, seed=1)
+    assert sampler.width == 0
+    print(sampler.sample(600, threads=1)[0].reshape(-1).tolist())
+peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - start
+assert peak < (1 << 28 if sys.platform == "darwin" else 1 << 18), peak  # 256 MiB, in bytes or KiB
+"""
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs resource")
+def test_circuits_without_a_state_take_little_memory_at_the_largest_q():
+    text = {}
+    for name in ("numpy", *(("native",) if NATIVE else ())):
+        done = subprocess.run([sys.executable, "-c", LARGE, name], capture_output=True, text=True, timeout=300)
+        assert done.returncode == 0, done.stderr
+        text[name] = done.stdout
+    assert len(set(text.values())) == 1
+    rows = [json.loads(line) for line in text["numpy"].splitlines()]
+    assert len(set(rows[0])) == 600 and max(rows[0]) > 2**30
 
 
 @native_only

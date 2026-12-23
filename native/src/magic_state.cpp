@@ -894,10 +894,12 @@ public:
         : p_(p), k_(k), v_(p, k, watch_), q_(p.q), asked_(p.levels.size()), met_(p.levels.size()) {
         const size_t numbers = p.levels.empty() ? 0 : 2 * v_.length(p.width);
         for (auto& b : buffer_) b.resize(numbers);
-        weight_.resize(p.levels.empty() ? 0 : p.q);
+        // Only the levels use these, and without one q can be too large for them.
+        const size_t values = p.levels.empty() ? 0 : p.q;
+        weight_.resize(values);
         made_.resize(p.levels.size());
-        one_threshold_.resize(p.q - 1);
-        one_norm_.resize(p.q);
+        one_threshold_.resize(values ? values - 1 : 0);
+        one_norm_.resize(values);
         settles_ = kBits && std::all_of(p.levels.begin(), p.levels.end(), [](const Level& v) { return v.bits <= kKnownBits; });
     }
     void watch(std::atomic<uint64_t>* stops) override { watch_.start(stops); }

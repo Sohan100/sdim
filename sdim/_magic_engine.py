@@ -21,8 +21,10 @@ with k the open qudits after each.
 
 from __future__ import annotations
 
+import functools
 import operator
 import threading
+import warnings
 
 import numpy as np
 
@@ -40,7 +42,8 @@ _LIMIT = 1 << 30
 # The refusals of the other samplers that the engine can take instead.
 CODES = ("NONCOMMUTING_T_GATES", "FAULT_BETWEEN_MERGED_GATES", "QUBIT_ROTATED_DECISION", "BORN_DECISION")
 _WORK = 1 << 33             # steps of one shot, some 10 to 30 seconds
-_TERMS = 1 << 14            # integers in `_expected`
+_TERMS = 1 << 18            # Paulis in `_expected`
+_TERM_STEPS = 1 << 22       # steps in `_expected`, about a second
 _ORDER = {2: 8, 3: 9}         # the angles are multiples of a turn over this, or over q
 
 
@@ -541,89 +544,122 @@ def _tables(sweep) -> tuple:
 
 
 # ---------------------------------------------------------------------- the values without noise
-def _canonical(c, n: int) -> tuple:
-    """The sum of c[a] z^a for a primitive n-th root of unity z, n = 8, 9 or a prime, in a basis of the integers."""
-    if n == 8:
-        return tuple(c[a] - c[a + 4] for a in range(4))
-    if n == 9:
-        return tuple(c[a] - c[a % 3 + 6] for a in range(6))
-    return tuple(v - c[-1] for v in c[:-1])
+@functools.lru_cache(maxsize=8)
+def _primes(n: int) -> tuple:
+    """The four largest primes below 2**31 that are 1 mod n, and a root of unity of order n for each."""
+    sieve = np.ones(46342, dtype=bool)  # up to the square root of 2**31
+    sieve[:2] = False
+    for d in range(2, 216):
+        if sieve[d]:
+            sieve[d * d::d] = False
+    small, below = np.flatnonzero(sieve), {8: 4, 9: 3}.get(n, 1)
+    primes, roots, p = [], [], (2**31 - 2) // n * n + 1
+    while len(primes) < 4:
+        if (p % small).all():
+            root = next(r for r in (pow(g, (p - 1) // n, p) for g in range(2, p)) if pow(r, below, p) != 1)
+            primes.append(p)
+            roots.append(root)
+        p -= n
+    return np.array(primes, dtype=np.uint64), tuple(roots)
 
 
 def _expected(q: int, axes, angles, output) -> int | None:
     """
     The value of an output of a normal form without faults, if every shot has the same one, or None.
 
-    The output is taken back through the rotations as a sum of Paulis with coefficients in the integers with a root
-    of unity, over a power of q.  Its expectation in the first state is w^m exactly when the value is always m, so
-    integers alone decide, and no rounding.
+    The output is taken back through the rotations as a sum of Paulis.  Its expectation in the first state is w^m
+    exactly when the value is always m.  The coefficients are integers with a root of unity of order 8, 9 or q, over a
+    power of q, and they are kept modulo four fixed primes p = 1 mod that order, about 124 bits together.
+
+    A value that is always m gives w^m modulo every prime, so None proves that the output varies.  An output that
+    varies could only pass for a fixed one if the difference vanished modulo all four primes.  That isn't proved to be
+    impossible, but no rounding and no random number enters, so the answer is the same everywhere.
 
     Raises:
-        OverflowError: When the sum needs more than `_TERMS` coefficients.
+        OverflowError: When the sum needs more than `_TERMS` Paulis, or more than `_TERM_STEPS` steps in all.
     """
+    if q * q > _TERM_STEPS:
+        raise OverflowError  # before anything of size q
     size = len(output) // 2
-    paulis = _state._Paulis(q, size)
     n = _ORDER.get(q, q)
+    primes, roots = _primes(n)
+    power = np.array([[pow(r, k, int(p)) for p, r in zip(primes.tolist(), roots)] for k in range(n)], dtype=np.uint64)
+    unit = 2 if q == 2 else n // q                 # of the exponent, for one unit of the phase of a Pauli
+    phases, half = (4, 0) if q == 2 else (q, (q + 1) // 2)
+    inverse = np.array([pow(q, -1, p) for p in primes.tolist()], dtype=np.uint64)
+    axes, output = np.asarray(axes, dtype=np.int64), np.asarray(output, dtype=np.int64)
 
-    def split(row):
-        return tuple(row[:-1].tolist()), int(row[-1]) * (n // q if q > 2 else 2)
+    # All Paulis here are products of the output and the axes, so their entries at the pivots tell them apart.
+    pivots = np.array([int(np.flatnonzero(r)[0]) for r in
+                       _order._reduce(np.vstack([axes[:, :-1], output[None, :-1]]) % q, q)[0] if r.any()], dtype=np.int64)
+    each = max(1, int(62 / np.log2(q)))
+    words = [pivots[i:i + each] for i in range(0, len(pivots), each)]
 
-    key, turn = split(np.asarray(output, dtype=np.int64))
-    start = [0] * n
-    start[turn % n] = 1
-    terms, scale = {key: start}, 1
+    rows = (output[None, :-1] % q).astype(np.int16 if q < 128 else np.int64)
+    coefficients = power[[output[-1] * unit % n]]
+    steps = 0
     for axis, row in zip(axes[::-1], angles[::-1]):
-        if q <= 3:
-            e = [int(v) for v in row]
-        else:
-            a, b, d = (int(v) for v in row)
-            e = [((a * k + b) * k + d) * k % q for k in range(q)]
-        moved = {c: paulis.form(axis, np.array(c + (0,), dtype=np.int64)) for c in terms}
-        if not any(moved.values()):
+        ax, az, turn = axis[:size], axis[size:-1], int(axis[-1])
+        # <axis, P> for every Pauli P of the sum.
+        c = (az @ rows[:, :size].T % q - ax @ rows[:, size:].T % q) % q
+        moved = np.flatnonzero(c)
+        kept, kinds = np.flatnonzero(c == 0), c[moved]
+        some = np.unique(kinds)
+        steps += len(rows) + q * (len(moved) + q * len(some))
+        if len(moved) * q > 4 * _TERMS or steps > _TERM_STEPS:
+            raise OverflowError
+        if not len(moved):
             continue
-        scale *= q
-        new: dict = {}
-        # The powers of the axis times a Pauli, and U^-1 P U = sum_j P A^j (1/q) sum_l z^(e_l - e_(l + c)) w^(-l j).
-        for pauli, coefficient in terms.items():
-            c = moved[pauli]
-            if not c:
-                old = new.setdefault(pauli, [0] * n)
-                for k in range(n):
-                    old[k] += q * coefficient[k]
-                continue
-            if (len(new) + q) * n > _TERMS:
-                raise OverflowError
-            product = np.array(pauli + (0,), dtype=np.int64)
-            for j in range(q):
-                target, turn = split(product)
-                old = new.setdefault(target, [0] * n)
-                for v in range(q):
-                    shift = turn + e[v] - e[(v + c) % q] - n // q * v * j
-                    for k in range(n):
-                        if coefficient[k]:
-                            old[(k + shift) % n] += coefficient[k]
-                product = paulis.times(product, axis)
-        terms = {k: v for k, v in new.items() if any(_canonical(v, n))}
-    total = [0] * n
-    for pauli, coefficient in terms.items():
-        if not any(pauli[:size]):
-            total = [x + y for x, y in zip(total, coefficient)]
-    total = _canonical(total, n)
+        if q <= 3:
+            e = np.array([int(v) for v in row])
+        else:
+            k, (a, b, d) = np.arange(q), (int(v) for v in row)
+            e = ((a * k + b) % q * k + d) % q * k % q
+        # U^-1 P U = sum_j P A^j (1/q) sum_v z^(e_v - e_(v + c)) w^(-v j).
+        old, weight = rows[moved], coefficients[moved]
+        new_rows, new_weights = [], []
+        v = np.arange(q)
+        for j in range(q):
+            factor = np.zeros((q, 4), dtype=np.uint64)
+            for kind in some:
+                factor[kind] = power[(e - e[(v + kind) % q] - n // q * v % n * j) % n].sum(axis=0) % primes * inverse % primes
+            product = ((old + j * axis[:-1]) % q).astype(rows.dtype)
+            if q == 2:
+                phase = j * (turn + 2 * (old[:, size:] @ ax))
+            else:
+                # The Weyl form: W(P) W(A)^j = w^(<P, A> j / 2) W(P + j A), and <P, A> = -<A, P>.
+                phase = j * turn - kinds * j % q * half
+            new_rows.append(product)
+            new_weights.append(weight * factor[kinds] % primes * power[phase % phases * unit % n] % primes)
+        found, weights = np.vstack(new_rows), np.vstack(new_weights)
+        keys = [found[:, w] @ q**np.arange(len(w), dtype=np.int64) for w in words]
+        order = np.lexsort(keys)
+        change = np.zeros(len(order), dtype=bool)
+        change[0] = True
+        for key in keys:
+            change[1:] |= np.diff(key[order]) != 0
+        first = np.flatnonzero(change)
+        weights = np.add.reduceat(weights[order], first, axis=0) % primes
+        live = weights.any(axis=1)
+        rows = np.vstack([rows[kept], found[order[first[live]]]])
+        coefficients = np.vstack([coefficients[kept], weights[live]])
+        if len(rows) > _TERMS:
+            raise OverflowError
+    total = coefficients[~rows[:, :size].any(axis=1)].sum(axis=0) % primes
     for m in range(q):
-        one = [0] * n
-        one[m * (n // q)] = scale
-        if _canonical(one, n) == total:
+        if (power[m * (n // q)] == total).all():
             return m
     return None
 
 
-def _reference(q: int, axes, angles, outputs, draw) -> list:
+def _reference(q: int, axes, angles, outputs, draw) -> tuple:
     """
-    The values that a normal form without faults fixes, and 0 for the outputs that vary.
+    The values that a normal form without faults fixes, and 0 for the outputs that vary: (values, unsure).
 
     Most outputs are products of Zs of the first state that commute with every rotation, or commute with all and are
     no such product.  Of the others, `draw(first, last)` gives noiseless shots and rules out nearly all that vary.
-    `_expected` then decides exactly.  An output too large for it counts as fixed when a block of shots agrees.
+    `_expected` then decides.  An output too large for it counts as fixed when a block of 256 noiseless shots agrees.
+    That proves nothing, and `unsure` has the places of these outputs.
     """
     n = axes.shape[1] // 2
     outputs = outputs.astype(np.int64, copy=False)
@@ -639,13 +675,15 @@ def _reference(q: int, axes, angles, outputs, draw) -> list:
         seen = rows[0] if seen is None else seen
         # Where 0 was seen, the value is 0 or the output varies, and both count as 0.
         left, first = left[(seen[left] != 0) & (rows[:, left] == seen[left]).all(axis=0)], last
+    unsure = []
     for j in left.tolist():
         try:
             fixed[j] = _expected(q, axes, angles, outputs[j]) or 0
         except OverflowError:
             if (draw(first, _SHOTS)[:, j] == seen[j]).all():
                 fixed[j] = seen[j]
-    return fixed.tolist()
+                unsure.append(j)
+    return fixed.tolist(), unsure
 
 
 def _check_work(q: int, width: int, rotations: int, outcomes: int, steps, limit: int) -> None:
@@ -659,8 +697,10 @@ def _check_work(q: int, width: int, rotations: int, outcomes: int, steps, limit:
 
     if (rotations + 2 * outcomes) * q**width * (q if q > 2 else 1) + rotations * q * q <= limit:
         return
-    work, k = 0 if q == 2 else 2 * q * q, 0
-    for rotate, x in steps():
+    work, k = 0, 0
+    for place, (rotate, x) in enumerate(steps()):
+        if not place and q > 2:
+            work = 2 * q * q
         if rotate:
             k = len(x)
         flips = q if q > 2 and any(x) else 1
@@ -735,7 +775,15 @@ def prepare(circuit, faults=(), limit: int = _LIMIT, grid: int = _GRID, isa: str
         plain.rows(np.array([[1, 2, 3, 4]], dtype=np.uint64), first, last, None, rows, 0, True)
         return rows
 
-    fixed = _reference(q, axes, angles, outputs[:len(outputs) - raw], draw) + [0] * raw
+    fixed, unsure = _reference(q, axes, angles, outputs[:len(outputs) - raw], draw)
+    fixed += [0] * raw
+    if unsure:
+        n_det = (_Sweep(circuit) if sweep is None else sweep).num_detectors
+        names = [f"D{j}" if j < n_det else f"L{j - n_det}" for j in unsure]
+        warnings.warn(f"The noiseless values of these detectors / observables are too costly to compute: "
+                      f"{', '.join(names[:20])}{' ...' if len(names) > 20 else ''}. They had one value in "
+                      f"{_SHOTS} noiseless shots, and it is taken as their reference. If one of them does vary "
+                      "without noise, its shifts are from that value.", RuntimeWarning, stacklevel=3)
     return Prepared(build(fixed) if any(fixed) else plain, setup)
 
 
