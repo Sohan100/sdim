@@ -180,6 +180,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from shepherd import gf_q
+from shepherd.decoders import _threads
 from shepherd.decoders._jit import _kernel, sdim_native
 from shepherd.decoder import CompiledDecoder, Decoder, checked_sparse_rows
 from shepherd.decoders.edges import check_edges, edge_model, has_tables
@@ -1440,6 +1441,15 @@ class CompiledUnionFind(CompiledDecoder):
         """
         ptr, idx, val = checked_sparse_rows(shot_ptr, detectors, values, self.num_detectors, self.dimension)
         return self._decode_sparse(ptr, idx, val)
+
+    def _decode_shots_threads(self, detections: np.ndarray, threads: int) -> np.ndarray:
+        """`decode_shots` on up to `threads` threads, with the same predictions (see `_threads`)."""
+        return _threads.decode_union_find(self, detections, _threads.check_threads(threads))
+
+    def _decode_shots_sparse_threads(self, shot_ptr, detectors, values, threads: int) -> np.ndarray:
+        """`decode_shots_sparse` on up to `threads` threads, with the same predictions."""
+        return _threads.decode_union_find_sparse(self, shot_ptr, detectors, values,
+                                                 _threads.check_threads(threads))
 
     def decode_shots_with_lines(self, detections: np.ndarray) -> tuple:
         """
