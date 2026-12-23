@@ -107,7 +107,9 @@ set(SDIM_SOURCES src/module.cpp src/cpu.cpp src/axpy_mod.cpp src/tableau_run.cpp
     src/tableau_gates.cpp
     src/frame_kernel.cpp
     src/poisson_rows.cpp
+    src/poisson_rows_q.cpp
     src/poisson_out.cpp
+    src/poisson_out_q.cpp
     src/poisson_build.cpp
     src/frame_forward.cpp)
 
