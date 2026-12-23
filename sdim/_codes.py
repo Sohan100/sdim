@@ -112,18 +112,14 @@ class _Builder:
             self.add(gate, qubits)
             self.noise1(qubits, "d", self.clifford)
 
-    def two(self, pairs, negated=()):
-        """One layer of SUM gates: CNOT on `pairs`, CNOT_INV on `negated`, then their noise."""
-        controls = [c for c, _ in pairs]
-        targets = [t for _, t in pairs]
+    def two(self, controls, targets, negated_controls=(), negated_targets=()):
+        """One layer of SUM gates, CNOT on the first pairs and CNOT_INV on the others, then their noise."""
         if controls:
             self.add("CNOT", controls, targets)
-        if negated:
-            more_controls = [c for c, _ in negated]
-            more_targets = [t for _, t in negated]
-            self.add("CNOT_INV", more_controls, more_targets)
-            controls += more_controls
-            targets += more_targets
+        if negated_controls:
+            self.add("CNOT_INV", negated_controls, negated_targets)
+            controls = controls + negated_controls
+            targets = targets + negated_targets
         if self.clifford and controls:
             self.add("N2", controls, targets, prob=self.clifford)
 
@@ -149,9 +145,16 @@ class _Builder:
             add("DETECTOR", expr=expression)
 
     def repeat(self, one_round, times):
-        # The rounds are written out. With loops in the circuit storage this becomes a body circuit
-        # times `times`: every record lookback is relative, so the body is the same in each round.
-        for _ in range(times):
+        """
+        `times` rounds of `one_round`, kept by the circuit as one body with a count. Every record
+        lookback in a round is relative, so the body is the same in each round.
+        """
+        if times > 1:
+            operations = self.circuit.__dict__["operations"]
+            operations._open_loop(times)
+            one_round()
+            operations._close_loop()
+        elif times:
             one_round()
 
 
@@ -165,31 +168,36 @@ def _repetition(distance, rounds, dimension, noise):
     data = list(range(0, 2 * distance - 1, 2))
     measure = list(range(1, 2 * distance - 1, 2))
     m, n = len(measure), len(data)
+    left = [a - 1 for a in measure]
+    right = [a + 1 for a in measure]
     b = _Builder(2 * distance - 1, dimension, noise)
 
     def one_round():
         b.start_round(data)
-        b.two([(a - 1, a) for a in measure])
+        b.two(left, measure)
         b.add("TICK")
-        right = [(a + 1, a) for a in measure]
-        b.two(right if dimension == 2 else [], [] if dimension == 2 else right)
+        if dimension == 2:
+            b.two(right, measure)
+        else:
+            b.two([], [], right, measure)
         b.add("TICK")
         b.measure_reset(measure)
 
     b.reset(list(range(2 * distance - 1)))
     one_round()
-    b.detectors([_sum([(1, m - i)]) for i in range(m)])
-    compare = [_sum([(1, m - i), (-1, 2 * m - i)]) for i in range(m)]
+    b.detectors([f"rec[-{m - i}]" for i in range(m)])
 
     def later_round():
         one_round()
         b.detectors(compare)
 
-    b.repeat(later_round, rounds - 1)
+    if rounds > 1:
+        compare = [f"rec[-{m - i}]-rec[-{2 * m - i}]" for i in range(m)]
+        b.repeat(later_round, rounds - 1)
     b.measure(data)
-    right = 1 if dimension == 2 else -1
-    b.detectors([_sum([(1, n - i), (right, n - i - 1), (-1, n + m - i)]) for i in range(m)])
-    b.add("LOGICAL_OBSERVABLE", expr=_sum([(1, 1)]))
+    sign = "+" if dimension == 2 else "-"
+    b.detectors([f"rec[-{n - i}]{sign}rec[-{n - i - 1}]-rec[-{n + m - i}]" for i in range(m)])
+    b.add("LOGICAL_OBSERVABLE", expr="rec[-1]")
 
     def info():
         coords = [(float(a), float(t)) for t in range(rounds + 1) for a in measure]
@@ -200,92 +208,90 @@ def _repetition(distance, rounds, dimension, noise):
 
 def _surface_layout(distance, rotated):
     """
-    The data qubits, the X and Z measure qubits (all as sorted (x, y) coordinates), the qubit index
-    of a coordinate, and the order in which each type of measure qubit meets its neighbours.
+    The X and Z measure qubits as (x, y, qubit) sorted by (x, y), all of them as (x, y, qubit) in
+    qubit order, the data qubits in qubit order, and the order in which each type of measure qubit
+    meets its neighbours. A qubit's index is x + (y // 2) (2 d + 1) in the rotated code and
+    x + y (2 d - 1) in the unrotated one.
     """
     d = distance
+    x_checks, z_checks = [], []
     if rotated:
-        data = [(x, y) for x in range(1, 2 * d, 2) for y in range(1, 2 * d, 2)]
-        x_measure, z_measure = [], []
-        for i in range(d + 1):
-            for j in range(d + 1):
-                odd = i % 2 != j % 2
-                if (i in (0, d) and odd) or (j in (0, d) and not odd):
-                    continue
-                (x_measure if odd else z_measure).append((2 * i, 2 * j))
         width = 2 * d + 1
-
-        def index(c):
-            return c[0] + c[1] // 2 * width
-
+        data = [x + j * width for j in range(d) for x in range(1, 2 * d, 2)]
+        for i in range(d + 1):
+            side = i == 0 or i == d
+            for j in range(d + 1):
+                odd = (i + j) % 2
+                if (side and odd) or ((j == 0 or j == d) and not odd):
+                    continue
+                (x_checks if odd else z_checks).append((2 * i, 2 * j, 2 * i + j * width))
         x_order = ((1, 1), (-1, 1), (1, -1), (-1, -1))
         z_order = ((1, 1), (1, -1), (-1, 1), (-1, -1))
     else:
-        side = range(2 * d - 1)
-        data = [(x, y) for x in side for y in side if x % 2 == y % 2]
-        x_measure = [(x, y) for x in side for y in side if x % 2 == 1 and y % 2 == 0]
-        z_measure = [(x, y) for x in side for y in side if x % 2 == 0 and y % 2 == 1]
         width = 2 * d - 1
-
-        def index(c):
-            return c[0] + c[1] * width
-
+        data = list(range(0, width * width, 2))
+        for x in range(width):
+            checks = x_checks if x % 2 else z_checks
+            checks.extend((x, y, x + y * width) for y in range(1 - x % 2, width, 2))
         x_order = z_order = ((1, 0), (0, 1), (0, -1), (-1, 0))
-    return data, x_measure, z_measure, index, x_order, z_order
+    measure = sorted(x_checks + z_checks, key=lambda c: c[2])
+    return x_checks, z_checks, measure, data, x_order, z_order
 
 
 def _surface(distance, rounds, dimension, noise, rotated, basis):
-    data, x_measure, z_measure, index, x_order, z_order = _surface_layout(distance, rotated)
-    qubit = {c: index(c) for c in data + x_measure + z_measure}
-    data_coords = sorted(data, key=qubit.__getitem__)
-    measure_coords = sorted(x_measure + z_measure, key=qubit.__getitem__)
-    data_qubits = [qubit[c] for c in data_coords]
-    measure_qubits = [qubit[c] for c in measure_coords]
-    x_qubits = sorted(qubit[c] for c in x_measure)
+    d = distance
+    x_checks, z_checks, measure, data_qubits, x_order, z_order = _surface_layout(d, rotated)
+    measure_qubits = [c[2] for c in measure]
+    x_qubits = sorted(c[2] for c in x_checks)
     n, m = len(data_qubits), len(measure_qubits)
-    data_record = {c: i for i, c in enumerate(data_coords)}
-    measure_record = {c: i for i, c in enumerate(measure_coords)}
-    # The exponent of each check on each of its data qubits (see the module docstring). At q = 2 all
-    # are 1.
+    width = 2 * d + 1 if rotated else 2 * d - 1
+    # The data coordinates run from `low` to `high`, and the qubit at offset (dx, dy) from a
+    # measure qubit is its index plus `offset(dx, dy)`.
+    low, high = (1, 2 * d - 1) if rotated else (0, 2 * d - 2)
+
+    def offset(dx, dy):
+        if rotated:
+            return dx - width if dy < 0 else dx
+        return dx + dy * width
+
+    # The exponents (see the module docstring), all 1 at q = 2.
+    signed = dimension > 2
+
     def kappa(x, y):
-        if dimension == 2:
-            return 1
-        half = x // 2 if rotated else x // 2 + y // 2
-        return -1 if half % 2 else 1
+        return -1 if signed and (x // 2 if rotated else x // 2 + y // 2) % 2 else 1
 
     def data_sign(x, y):
-        if dimension == 2:
-            return 1
-        return -1 if ((x + y - 2) // 2 if rotated else x) % 2 else 1
-
-    exponent = {}
-    for checks, order in ((x_measure, x_order), (z_measure, z_order)):
-        for x, y in checks:
-            for dx, dy in order:
-                v = (x + dx, y + dy)
-                if v in data_record:
-                    exponent[(x, y), v] = kappa(x, y) * (1 if checks is x_measure else data_sign(*v))
+        return -1 if signed and ((x + y - 2) // 2 if rotated else x) % 2 else 1
 
     layers = []
     for k in range(4):
-        pairs, negated = [], []
-        for checks, order in ((x_measure, x_order), (z_measure, z_order)):
+        controls, targets, negated_controls, negated_targets = [], [], [], []
+        for checks, order, is_x in ((x_checks, x_order, True), (z_checks, z_order, False)):
             dx, dy = order[k]
-            for x, y in checks:
-                v = (x + dx, y + dy)
-                if v in data_record:
-                    pair = (qubit[x, y], qubit[v]) if checks is x_measure else (qubit[v], qubit[x, y])
-                    (pairs if exponent[(x, y), v] > 0 else negated).append(pair)
-        layers.append((pairs, negated))
+            shift = offset(dx, dy)
+            met = [c for c in checks if low <= c[0] + dx <= high and low <= c[1] + dy <= high]
+            if signed:
+                signs = [kappa(x, y) * (1 if is_x else data_sign(x + dx, y + dy)) for x, y, _ in met]
+                for wanted, first, second in ((1, controls, targets), (-1, negated_controls, negated_targets)):
+                    ancillas = [c[2] for c, sign in zip(met, signs) if sign == wanted]
+                    partners = [a + shift for a in ancillas]
+                    first.extend(ancillas if is_x else partners)
+                    second.extend(partners if is_x else ancillas)
+            else:
+                ancillas = [c[2] for c in met]
+                partners = [a + shift for a in ancillas]
+                controls.extend(ancillas if is_x else partners)
+                targets.extend(partners if is_x else ancillas)
+        layers.append((controls, targets, negated_controls, negated_targets))
 
-    b = _Builder(max(qubit.values()) + 1, dimension, noise)
+    b = _Builder(max(measure_qubits[-1], data_qubits[-1]) + 1, dimension, noise)
 
     def one_round():
         b.start_round(data_qubits)
         b.one("H", x_qubits)
         b.add("TICK")
-        for pairs, negated in layers:
-            b.two(pairs, negated)
+        for layer in layers:
+            b.two(*layer)
             b.add("TICK")
         b.one("H_INV", x_qubits)
         b.add("TICK")
@@ -294,48 +300,66 @@ def _surface(distance, rounds, dimension, noise, rotated, basis):
     b.reset(data_qubits, basis)
     b.reset(measure_qubits)
     one_round()
-    chosen = x_measure if basis == "X" else z_measure
-    b.detectors([_sum([(1, m - measure_record[c])]) for c in chosen])
-    compare = [_sum([(1, m - i), (-1, 2 * m - i)]) for i in range(m)]
+    chosen = x_checks if basis == "X" else z_checks
+    measure_record = {q: i for i, q in enumerate(measure_qubits)}
+    b.detectors([f"rec[-{m - measure_record[c[2]]}]" for c in chosen])
 
     def later_round():
         one_round()
         b.detectors(compare)
 
-    b.repeat(later_round, rounds - 1)
+    if rounds > 1:
+        compare = [f"rec[-{m - i}]-rec[-{2 * m - i}]" for i in range(m)]
+        b.repeat(later_round, rounds - 1)
     b.measure(data_qubits, basis)
+
+    def data_back(q):
+        """The lookback of data qubit q in the final measurement."""
+        return n - ((q // width) * d + q % width // 2 if rotated else q // 2)
+
+    # A Z check's ancilla reads the sum of exponent * z over the data. An X check's ancilla reads
+    # minus the sum of exponent * M_X record, since M_X records k for the X eigenvalue w^-k.
+    ancilla_sign = "+" if basis == "X" and signed else "-"
+    is_x = basis == "X"
     final = []
-    for x, y in chosen:
+    for x, y, q in chosen:
         terms = []
         for dx, dy in z_order:
-            v = (x + dx, y + dy)
-            if v in data_record:
-                terms.append((exponent[(x, y), v], n - data_record[v]))
-        # A Z check's ancilla reads the sum of exponent * z over the data. An X check's ancilla reads
-        # minus the sum of exponent * M_X record, since M_X records k for the X eigenvalue w^-k.
-        terms.append((1 if basis == "X" and dimension > 2 else -1, n + m - measure_record[x, y]))
-        final.append(_sum(terms))
+            if low <= x + dx <= high and low <= y + dy <= high:
+                back = data_back(q + offset(dx, dy))
+                if signed and kappa(x, y) * (1 if is_x else data_sign(x + dx, y + dy)) < 0:
+                    terms.append(f"-rec[-{back}]")
+                else:
+                    terms.append(f"+rec[-{back}]")
+        terms.append(f"{ancilla_sign}rec[-{n + m - measure_record[q]}]")
+        text = "".join(terms)
+        final.append(text[1:] if text[0] == "+" else text)
     b.detectors(final)
 
     # The logical operator of the memory's basis: a column (X) or row (Z) of data qubits, with the
     # exponents that commute with the checks of the other type.
     if basis == "X":
-        line = [c for c in data_coords if c[0] == (1 if rotated else 0)]
-        logical = {c: -1 if dimension > 2 and not rotated and c[1] // 2 % 2 else 1 for c in line}
+        line = [low + j * width for j in range(d)] if rotated else [2 * j * width for j in range(d)]
+        flips = not rotated
     else:
-        line = [c for c in data_coords if c[1] == (1 if rotated else 0)]
-        half = (lambda c: (c[0] - 1) // 2) if rotated else (lambda c: c[0] // 2)
-        logical = {c: -1 if dimension > 2 and half(c) % 2 else 1 for c in line}
-    b.add("LOGICAL_OBSERVABLE", expr=_sum([(logical[c], n - data_record[c]) for c in line]))
+        line = [low + 2 * i for i in range(d)] if rotated else [2 * i for i in range(d)]
+        flips = True
+    b.add("LOGICAL_OBSERVABLE",
+          expr=_sum([(-1 if signed and flips and i % 2 else 1, data_back(q)) for i, q in enumerate(line)]))
 
     def info():
         def coords(c, t):
             return (float(c[0]), float(c[1]), float(t))
 
         detector_coords = [coords(c, 0) for c in chosen]
-        detector_coords += [coords(c, t) for t in range(1, rounds) for c in measure_coords]
+        detector_coords += [coords(c, t) for t in range(1, rounds) for c in measure]
         detector_coords += [coords(c, rounds) for c in chosen]
-        qubit_coords = {qubit[c]: (float(c[0]), float(c[1])) for c in qubit}
+        if rotated:
+            data = [(x, y) for y in range(1, 2 * d, 2) for x in range(1, 2 * d, 2)]
+        else:
+            data = [(q % width, q // width) for q in data_qubits]
+        qubit_coords = {q: (float(x), float(y)) for q, (x, y) in zip(data_qubits, data)}
+        qubit_coords.update((q, (float(x), float(y))) for x, y, q in measure)
         return dict(sorted(qubit_coords.items())), detector_coords
 
     return b.circuit, info
@@ -361,8 +385,8 @@ def _color(distance, rounds, dimension, noise):
         sublattices = [[qubit[c] for c in data if ((c[0] - c[1]) // 2 + 2 * c[1]) % 3 == k] for k in (0, 1)]
     layers = []
     for dx, dy in _COLOR_DELTAS:
-        layers.append([(qubit[x + dx, y + dy], qubit[x, y]) for x, y in sorted(measure)
-                       if (x + dx, y + dy) in data_record])
+        met = [c for c in sorted(measure) if (c[0] + dx, c[1] + dy) in data_record]
+        layers.append(([qubit[x + dx, y + dy] for x, y in met], [qubit[c] for c in met]))
 
     b = _Builder(len(qubit), dimension, noise)
 
@@ -377,8 +401,8 @@ def _color(distance, rounds, dimension, noise):
         b.start_round(data_qubits)
         data_gate()
         b.add("TICK")
-        for pairs in layers:
-            b.two(pairs)
+        for controls, targets in layers:
+            b.two(controls, targets)
             b.add("TICK")
         b.measure_reset(measure_qubits)
 

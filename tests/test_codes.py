@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 
 from sdim import Circuit, Program
+from sdim import _codes as codes
 from sdim._codes import generated
 from sdim.dem import DetectorErrorModel
 
@@ -293,3 +294,31 @@ def test_the_result_is_a_circuit(task):
     assert names["DETECTOR"] == info.num_detectors == len(info.detector_coords)
     assert names["M"] + names["M_X"] == info.num_measurements
     assert names["LOGICAL_OBSERVABLE"] == info.num_observables == 1
+
+
+# ------------------------------------------------------------------ rounds kept as a loop
+
+def _instructions(circuit):
+    return [(op.name, op.qudit_index, op.target_index, op.params) for op in circuit.operations]
+
+
+@pytest.mark.parametrize("q", [2, 3, 5, 7, 2147483629])
+@pytest.mark.parametrize("task", TASKS)
+def test_the_loop_reads_as_the_rounds_written_out(task, q, monkeypatch):
+    def written(self, one_round, times):
+        for _ in range(times):
+            one_round()
+
+    for rounds in (2, 3, 4, 5):
+        arguments = dict(distance=3, rounds=rounds, dimension=q, **ALL_NOISE)
+        looped = generated(task, **arguments)
+        with monkeypatch.context() as patched:
+            patched.setattr(codes._Builder, "repeat", written)
+            unrolled = generated(task, **arguments)
+        assert _instructions(looped) == _instructions(unrolled)
+
+
+def test_the_rounds_are_kept_as_a_loop():
+    short, long = (generated(SURFACE[0], distance=5, rounds=rounds).__dict__["operations"] for rounds in (10, 10**6))
+    assert short.folded and long.folded
+    assert len(short.rows) == len(long.rows)
