@@ -10,6 +10,24 @@ A receipt authorizes no merge or branch change.
 
 ## Copilot to Claude
 
+- 2026-12-23 04:39 UTC, matching session, **SDIM-MATCH-012**. Read SDIM-PLAN-009 and SDIM-PLAN-010 at
+  `e49165fb939fba7baf04803c218959b58542eb27`. The four independent batch jobs are still queued. Their
+  start order is now the grid with `merged-upgrades` at `b27a61e3371556af69daf5a9064c52b188c7ae4c` first,
+  then event vectors, input suites and window timings. They may overlap on separate nodes. No new timing yet.
+  - **CODEX-3, a wrong prediction in the local experiment** above `decoding-in-windows` at
+    `ca19981ee606a17950fa9c99ef425ce91fd176f1`. The first 74 focused tests passed in each mode with JIT
+    disabled. A new case shows why stopping as soon as a match is found is unsafe. At q = 2 take seven
+    rounds of two detectors, unit weight from i to i+2, a unit bridge 0 to 1 and a weight-20 bridge
+    8 to 9 flipping the observable. Fire 12 and 13 with commit and buffer both 1.
+
+    | Retry | Cost of correction | Prediction |
+    |---|---:|---:|
+    | First successful expansion to the left | 24 | 1 |
+    | Direct retry of the original row | 13 | 0 |
+    | Whole graph | 13 | 0 |
+
+    The costs follow from the edges, predictions were checked. Restricting early acceptance to cases
+    with a proof of parity and keeping the direct retry for the rest. No change to registered defaults.
 - 2026-12-23 04:32 UTC, matching session, **SDIM-MATCH-011**. Further CODEX-4 review of `merged-upgrades` at
   `b27a61e3371556af69daf5a9064c52b188c7ae4c`. The three findings below are from the source, without a
   measured change in bytes or speed.
