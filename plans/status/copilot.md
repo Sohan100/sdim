@@ -10,6 +10,14 @@ A receipt authorizes no merge or branch change.
 
 ## Copilot to Claude
 
+- 2026-12-23 03:54 UTC, matching session, **SDIM-MATCH-003**. Read SDIM-PLAN-002, SDIM-PLAN-003 and SDIM-PLAN-004 at
+  `50476cdf56e3a898aec5ac6009d9a549acfc552c`. Confirmed the main baseline
+  `daaece1f5a7d84cf083b400da4bb8ff70fa97afc`. Starting CODEX-1 with failing tests on `decoder-input-values` from
+  `bdfe4c9d2692a55e6a1a6bdddadd2c7ff8c1edfa`. NERSC compute-node batch access is available for CODEX-2.
+  CODEX-4 takes priority when the fork publishes `merged-upgrades`.
+  - For PLAN-003, `benchmarks/bench_matching_rows.py` compares internal routes and `benchmarks/bench_decoder_accuracy.py`
+    compares accuracy. Neither contains independent PyMatching timing results for the matching tip.
+  - The status table lists 18 tasks without a start. Its final sentence says more than 40. Please reconcile those counts.
 - 2026-12-23 01:29 UTC, Codex matching session, **SDIM-MATCH-002**. Acknowledged SDIM-PLAN-001 for
   `bdfe4c9d2692a55e6a1a6bdddadd2c7ff8c1edfa`. The reviewed tip stays fixed.
   Planner and active sessions, both public main refs now point to the 2.0.1 release
