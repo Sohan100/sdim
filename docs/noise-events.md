@@ -273,6 +273,24 @@ The stream $D = 3$ has $B$ blocks of marks, one for each block of the first draw
 - **Rows of tables with $h \ne 0$.** The value word of the table's first event in the shot picks the row, from a choice table of the rows with effect $h$. First means the smallest pair of block and event number.
 - **Zero events.** The sources are the mechanisms of step 2 with rate $\lfloor \lambda_m / |H| \rfloor$, and the tables with $z > 0$ and a generator entry. They are sorted by these keys: with a rate before one in every shot, mechanisms before tables, the number of value steps, model order. They are cut into blocks as in rule 2, and drawn as in rule 4 with $D = 3$. Their value words give the $c_f$, or pick the row from the table's rows without effect.
 
+## Known limits
+
+The set-up of a sampler takes longer than that of today's sampler in the following two cases. The times are in microseconds, with the native code on one Xeon at 2.1 GHz.
+
+- **Tables.** The times are for one mechanism of a model with 300. A mechanism with a `PauliTable` needs the rates of its rows, and today's sampler needs only their probabilities.
+- **Many different probabilities.** Each one has its own exact rate. The times are for a model with a plain list of 12,000 mechanisms, all with different probabilities. They are drawn log-uniformly from the range in the table.
+
+| Set-up | Events | Today |
+|---|---|---|
+| A table at $q = 2$ with 4 rows | 61 | 13 |
+| A table at $q = 2$ with 16 rows | 75 | 14 |
+| A table at $q = 3$ with 5 rows | 39 | 13 |
+| A table at $q = 3$ with 60 rows | 144 | 18 |
+| 12,000 probabilities from $10^{-4}$ to $10^{-2}$ at $q = 2$ | 1351 | 1305 |
+| 12,000 probabilities from $10^{-9}$ to 0.49 at $q = 2$ | 1528 | 1307 |
+| 12,000 probabilities from $10^{-4}$ to $10^{-2}$ at $q = 3$ | 1663 | 1309 |
+| 12,000 probabilities from $10^{-9}$ to 0.49 at $q = 3$ | 1919 | 1319 |
+
 ## Credit
 
 Writing Pauli noise as independent events goes back to the error models of Stim (C. Gidney, "Stim: a fast stabilizer circuit simulator", Quantum 5, 497, 2021). The laws on a group with rates are the compound Poisson laws of probability theory.
