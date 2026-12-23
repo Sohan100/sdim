@@ -9,8 +9,13 @@ as the Pauli on each wire.
 from __future__ import annotations
 
 import copy
+import re
 from xml.sax.saxutils import escape
 
+import numpy as np
+
+from ._backend import compile_operations, instruction_fields, is_store
+from ._lazy_jit import _kernel
 from ._error_search import _Errors, _graph_edges
 from ._regions import _record_terms, detecting_regions
 from .circuit import Circuit
@@ -31,63 +36,57 @@ def _label(name: str, params) -> str:
     return _SHORT.get(name, name)
 
 
-def _cells(circuit: Circuit, names: dict) -> tuple:
-    """
-    Places every instruction.  Returns (cells, links, ticks, width): cells[(wire, column)] is a
-    label, links lists (column, lowest wire, highest wire), ticks lists the column of each TICK.
-    `names` maps a record to the detectors and observables that are complete at it.
-    """
-    n = circuit.num_qudits
-    free = [0] * n
-    cells: dict = {}
-    links, ticks = [], []
-    width = record = 0
-
-    def place(wires: list, labels: list) -> int:
-        nonlocal width
-        low, high = min(wires), max(wires)
-        column = max(free[low:high + 1])
-        for wire, label in zip(wires, labels):
-            cells[wire, column] = label
-        if high > low:
-            links.append((column, low, high))
-        free[low:high + 1] = [column + 1] * (high + 1 - low)
-        width = max(width, column + 1)
-        return column
-
-    for op in circuit.operations:
-        name = op.name
-        if name == "TICK":
-            column = max(free)
-            ticks.append(column)
-            free[:] = [column + 1] * n
-            width = max(width, column + 1)
-            continue
-        if name in ("I", "DETECTOR", "LOGICAL_OBSERVABLE", "OUTPUT_QUBITS", "DECISION"):
-            continue
-        params = op.params or {}
-        if op.qudit_index is None:
-            # CCZ and the gates about a Pauli product.
-            if "qudits" in params:
-                wires = [w % n for w in params["qudits"]]
-            else:
-                wires = [w % n for w, _, _ in params["pauli"].factors]
-            place(wires, [name] * len(wires))
-        elif op.target_index is None:
-            wire = op.qudit_index % n
-            place([wire], [_label(name, params)])
-            if name in ("M", "M_X"):
-                for target in names.get(record, ()):
-                    place([wire], [target])
-                record += 1
-        else:
-            first, second = _PAIRS.get(name, (name, name))
-            place([op.qudit_index % n, op.target_index % n], [first, second])
-    return cells, links, ticks, width
+# How an instruction is placed.
+_SKIP, _ONE, _TWO, _TICK, _SPAN = 0, 1, 2, 3, 4
+_REFERENCE = re.compile(r"rec\[\s*(-?\d+)\s*\]")
+_KINDS = np.array([_SKIP if g in (0, 19, 20, 34, 35) else _TICK if g == 21 else
+                   _SPAN if g in (27, 29, 30, 31, 32) else _TWO if g in (9, 10, 11, 12, 13, 18, 25, 26, 28) else _ONE
+                   for g in range(36)], np.int64)
 
 
-def _layout(circuit: Circuit, targets, ignore_anticommutation_errors: bool) -> tuple:
-    """`_cells` and, per TICK column, {wire: [(target, x, z)]} of the chosen regions."""
+def _record_names(circuit: Circuit, operations, gate) -> dict:
+    """{record: names of the detectors and observables that are complete at it}."""
+    positions = np.flatnonzero((gate == 19) | (gate == 20))
+    if not len(positions):
+        return {}
+    records = (gate == 14) | (gate == 15)
+    total = int(np.count_nonzero(records))
+    if is_store(operations):
+        params = operations.params_at(positions)
+    else:
+        params = [operations[i].params for i in positions.tolist()]
+    try:
+        expressions = [str(entry["expr"]) for entry in params]
+    except (KeyError, TypeError):
+        return _record_names_from_terms(circuit)
+    # Few expressions differ, so each is read once.
+    number: dict = {}
+    which = np.fromiter((number.setdefault(e, len(number)) for e in expressions), np.int64, len(expressions))
+    spans = np.zeros((len(number), 4), np.int64)        # lowest and highest from the end, from the start
+    for i, expression in enumerate(number):
+        found = [int(r) for r in _REFERENCE.findall(expression)]
+        if len(found) != expression.count("rec"):
+            return _record_names_from_terms(circuit)
+        back, ahead = [r for r in found if r < 0], [r for r in found if r >= 0]
+        spans[i] = (min(back, default=0), max(back, default=-(1 << 60)), max(ahead, default=-1), len(found))
+    low, high, ahead, count = spans[which].T
+    seen = np.cumsum(records)[positions]
+    if np.any(seen + low < 0) or np.any(ahead >= total):
+        return _record_names_from_terms(circuit)
+    record = np.maximum(seen + high, ahead)
+    observable = gate[positions] == 20
+    num_detectors = int(np.count_nonzero(~observable))
+    target = np.where(observable, num_detectors + np.cumsum(observable) - 1, np.cumsum(~observable) - 1)
+    keep = (count > 0) & (record >= 0)
+    order = np.argsort(target[keep], kind="stable")
+    names: dict = {}
+    for t, r in zip(target[keep][order].tolist(), record[keep][order].tolist()):
+        names.setdefault(r, []).append(f"D{t}" if t < num_detectors else f"L{t - num_detectors}")
+    return names
+
+
+def _record_names_from_terms(circuit: Circuit) -> dict:
+    """`_record_names` for expressions that need evaluating."""
     # The expressions say which records each one reads; the other gates do not matter to that.  Leaving
     # them out also lets a circuit with non-Clifford gates be drawn.
     bare = copy.copy(circuit)
@@ -102,17 +101,151 @@ def _layout(circuit: Circuit, targets, ignore_anticommutation_errors: bool) -> t
     for target, record in sorted(last.items()):
         label = f"D{target}" if target < num_detectors else f"L{target - num_detectors}"
         names.setdefault(record, []).append(label)
-    cells, links, ticks, width = _cells(circuit, names)
+    return names
+
+
+@_kernel
+def _place(n, kind, a, b, first, second, extra_start, extra, column, cells, links, ticks):
+    """
+    Gives each instruction the first column in which its wires, and those between them, are free.
+    Fills `column`, the (wire, column, label) rows of `cells`, the (column, lowest, highest wire)
+    rows of `links` and the column of each TICK.  Returns their lengths and the number of columns.
+    """
+    free = np.zeros(n, np.int64)
+    used, linked, ticked, width, base = 0, 0, 0, 0, 0
+    for i in range(kind.shape[0]):
+        k = kind[i]
+        if k == 0:
+            continue
+        if k == 3:
+            here = base
+            for w in range(n):
+                here = max(here, free[w])
+            ticks[ticked] = here
+            ticked += 1
+            # Every wire is taken up to here.
+            base = here + 1
+            width = max(width, base)
+            column[i] = here
+            continue
+        low, high = a[i], a[i]
+        if k != 1:
+            low, high = min(a[i], b[i]), max(a[i], b[i])
+        here = base
+        for w in range(low, high + 1):
+            here = max(here, free[w])
+        column[i] = here
+        if k != 4:
+            cells[used, 0], cells[used, 1], cells[used, 2] = a[i], here, first[i]
+            used += 1
+        if k == 2:
+            cells[used, 0], cells[used, 1], cells[used, 2] = b[i], here, second[i]
+            used += 1
+        if high > low:
+            links[linked, 0], links[linked, 1], links[linked, 2] = here, low, high
+            linked += 1
+        for w in range(low, high + 1):
+            free[w] = here + 1
+        for e in range(extra_start[i], extra_start[i + 1]):
+            here += 1
+            cells[used, 0], cells[used, 1], cells[used, 2] = a[i], here, extra[e]
+            used += 1
+            free[a[i]] = here + 1
+        width = max(width, here + 1)
+    return used, linked, ticked, width
+
+
+def _layout(circuit: Circuit, targets, ignore_anticommutation_errors: bool) -> tuple:
+    """
+    (labels, cells, links, ticks, width, marks): `cells` has (wire, column, label number) rows,
+    `links` (column, lowest wire, highest wire) rows, `ticks` the column of each TICK and `marks`
+    {column: {wire: [(target, x, z)]}} of the chosen regions.
+    """
+    n = circuit.num_qudits
+    operations = compile_operations(circuit)
+    fields = instruction_fields(operations)
+    if fields is not None:
+        gate, a, b, no_a, no_b = fields
+    else:
+        if is_store(operations):
+            operations = circuit.operations
+        count = len(operations)
+        gate = np.fromiter((op.gate_id for op in operations), np.int64, count)
+        a = np.fromiter((0 if op.qudit_index is None else op.qudit_index for op in operations), np.int64, count)
+        b = np.fromiter((0 if op.target_index is None else op.target_index for op in operations), np.int64, count)
+    kind = _KINDS[gate]
+    if n:
+        a, b = a % n, b % n
+
+    labels: list = []
+    numbers: dict = {}
+
+    def number(label: str) -> int:
+        if label not in numbers:
+            numbers[label] = len(labels)
+            labels.append(label)
+        return numbers[label]
+
+    names = {g.gate_id: name for name, g in circuit.gate_data.gateMap.items()}
+    first_of, second_of = np.zeros(36, np.int64), np.zeros(36, np.int64)
+    for g in np.flatnonzero(np.bincount(gate, minlength=36)).tolist():
+        name = names[g]
+        pair = _PAIRS.get(name, (name, name)) if _KINDS[g] == _TWO else (_SHORT.get(name, name),) * 2
+        if _KINDS[g] in (_ONE, _TWO) and g != 22:
+            first_of[g], second_of[g] = number(pair[0]), number(pair[1])
+    first, second = first_of[gate], second_of[gate]
+
+    def params_of(positions) -> list:
+        if is_store(operations):
+            return operations.params_at(positions)
+        return [operations[i].params for i in positions.tolist()]
+
+    scaled = np.flatnonzero(gate == 22)
+    if len(scaled):
+        first[scaled] = [number(_label("MUL", params)) for params in params_of(scaled)]
+    # CCZ and the gates about a Pauli product: the wires are in the params.
+    spans = np.flatnonzero(kind == _SPAN)
+    wires_of = []
+    for i, params in zip(spans.tolist(), params_of(spans) if len(spans) else []):
+        if "qudits" in params:
+            wires = [w % n for w in params["qudits"]]
+        else:
+            wires = [w % n for w, _, _ in params["pauli"].factors]
+        a[i], b[i] = min(wires), max(wires)
+        wires_of.append(wires)
+
+    # The names of the detectors follow the measurement that completes them.
+    per_record = _record_names(circuit, operations, gate)
+    extra_count = np.zeros(len(gate) + 1, np.int64)
+    extra = []
+    if per_record:
+        at = np.flatnonzero((gate == 14) | (gate == 15))
+        for record in sorted(per_record):
+            extra_count[at[record] + 1] = len(per_record[record])
+            extra += [number(name) for name in per_record[record]]
+    extra_start = np.cumsum(extra_count)
+    column = np.zeros(len(gate), np.int64)
+    cells = np.zeros((2 * len(gate) + len(extra), 3), np.int64)
+    links = np.zeros((len(gate), 3), np.int64)
+    ticks = np.zeros(int(np.count_nonzero(gate == 21)), np.int64)
+    used, linked, _, width = _place(n, kind, a, b, first, second, extra_start, np.array(extra, np.int64), column,
+                                    cells, links, ticks)
+    cells = cells[:used]
+    if len(spans):
+        more = [(wire, column[i], number(names[int(gate[i])]))
+                for i, wires in zip(spans.tolist(), wires_of) for wire in wires]
+        cells = np.concatenate((cells, np.array(more, np.int64)))
+    ticks = ticks.tolist()
     marks: dict = {}
     if targets is not None:
         regions = detecting_regions(circuit, targets,
                                     ignore_anticommutation_errors=ignore_anticommutation_errors)
         for target in regions:
             for tick, pauli in regions[target].items():
-                column = marks.setdefault(ticks[tick], {})
+                here = marks.setdefault(ticks[tick], {})
                 for wire, (x, z) in pauli.factors.items():
-                    column.setdefault(wire, []).append((target, x, z))
-    return cells, links, ticks, width, marks
+                    here.setdefault(wire, []).append((target, x, z))
+    return labels, cells, links[:linked], ticks, width, marks
 
 
 def _pauli_text(x: int, z: int) -> str:
@@ -138,50 +271,62 @@ def circuit_text(circuit: Circuit, targets=None, *, ignore_anticommutation_error
         str: One line per qudit, with links between them.  "@" is a control, "+" and "+'" the
             targets of CNOT and CNOT_INV, ":" a TICK, and D3 marks where detector 3 is complete.
     """
-    cells, links, ticks, width, marks = _layout(circuit, targets, ignore_anticommutation_errors)
+    labels, cells, links, ticks, width, marks = _layout(circuit, targets, ignore_anticommutation_errors)
     n = circuit.num_qudits
+    if not n:
+        return ""
     one = len({t for wires in marks.values() for entries in wires.values() for t, _, _ in entries}) == 1
-    for column in ticks:
-        for wire, entries in marks.get(column, {}).items():
-            # With one target the Paulis need no name.
-            cells[wire, column] = ",".join(_pauli_text(x, z) + ("" if one else f"({t})") for t, x, z in entries)
-    widths = [1] * width
-    for (_, column), label in cells.items():
-        widths[column] = max(widths[column], len(label))
-    # Column c starts at character starts[c] of its line, one character after the column before.
-    starts = [0] * (width + 1)
-    for column, w in enumerate(widths):
-        starts[column + 1] = starts[column] + w + 1
-    prefix = len(f"q{n - 1}: ")
-    # Per line, {column: text}; only the occupied places, so the cost does not grow with their number.
-    wires = [{column: ":" for column in ticks} for _ in range(n)]
-    gaps = [dict(wires[0]) for _ in range(n - 1)] if n else []
-    for (wire, column), label in cells.items():
-        wires[wire][column] = label
-    for column, low, high in links:
-        for gap in range(low, high):
-            gaps[gap][column] = "|"
-        for wire in range(low + 1, high):
-            if (wire, column) not in cells:
-                wires[wire][column] = "|"
+    if marks:
+        more = []
+        for column, wires in marks.items():
+            for wire, entries in wires.items():
+                # With one target the Paulis need no name.
+                more.append((wire, column, len(labels)))
+                labels.append(",".join(_pauli_text(x, z) + ("" if one else f"({t})") for t, x, z in entries))
+        cells = np.concatenate((cells, np.array(more, np.int64)))
 
-    def line(entries: dict, fill: str) -> str:
-        parts, end = [], 0
-        for column in sorted(entries):
-            text, w = entries[column], widths[column]
-            left = (w - len(text)) // 2
-            parts.append(fill * (starts[column] + left - end))
-            parts.append(text)
-            end = starts[column] + left + len(text)
-        parts.append(fill * (starts[width] - 1 - end))
-        return "".join(parts)
-
-    lines = []
+    lengths = np.array([len(label) for label in labels] + [0], np.int64)
+    letters = np.zeros((len(labels) + 1, max(int(lengths.max()), 1)), np.uint8)
+    for i, label in enumerate(labels):
+        letters[i, :len(label)] = np.frombuffer(label.encode("ascii"), np.uint8)
+    widths = np.ones(width, np.int64)
+    np.maximum.at(widths, cells[:, 1], lengths[cells[:, 2]])
+    # Column c starts at character starts[c], one character after the column before.
+    prefix = len(f"q{n - 1}: ") + 1
+    starts = prefix + np.concatenate(([0], np.cumsum(widths + 1)))
+    total = int(starts[-1]) if width else prefix + 1
+    canvas = _draw(2 * n - 1, total, starts, widths, cells, links, np.array(ticks, np.int64), letters, lengths)
     for wire in range(n):
-        lines.append(f"q{wire}: ".ljust(prefix) + "-" + line(wires[wire], "-") + "-")
-        if wire < n - 1:
-            lines.append((" " * (prefix + 1) + line(gaps[wire], " ")).rstrip())
+        head = f"q{wire}: ".ljust(prefix - 1) + "-"
+        canvas[2 * wire, :prefix] = np.frombuffer(head.encode("ascii"), np.uint8)
+    text = canvas.tobytes().decode("ascii")
+    lines = [text[i:i + total] for i in range(0, len(text), total)]
+    lines[1::2] = [line.rstrip() for line in lines[1::2]]
     return "\n".join(lines)
+
+
+@_kernel
+def _draw(height, total, starts, widths, cells, links, ticks, letters, lengths):
+    """The characters of the text diagram: a line for each wire and one between neighbors."""
+    canvas = np.empty((height, total), np.uint8)
+    for row in range(height):
+        canvas[row] = 45 if row % 2 == 0 else 32          # "-" or " "
+    for column in ticks:
+        at = starts[column] + (widths[column] - 1) // 2
+        for row in range(height):
+            canvas[row, at] = 58                          # ":"
+    for i in range(links.shape[0]):
+        column, low, high = links[i, 0], links[i, 1], links[i, 2]
+        at = starts[column] + (widths[column] - 1) // 2
+        for row in range(2 * low + 1, 2 * high):
+            canvas[row, at] = 124                         # "|"
+    for i in range(cells.shape[0]):
+        wire, column, label = cells[i, 0], cells[i, 1], cells[i, 2]
+        length = lengths[label]
+        at = starts[column] + (widths[column] - length) // 2
+        for k in range(length):
+            canvas[2 * wire, at + k] = letters[label, k]
+    return canvas
 
 
 _COLORS = ("#d62728", "#1f77b4", "#2ca02c", "#9467bd", "#ff7f0e", "#17becf", "#8c564b", "#e377c2")
@@ -202,8 +347,7 @@ def _shape(label: str) -> tuple:
         inner = f'<circle r="9" fill="white" stroke="black"/><text y="4">{escape(label)}</text>'
     else:
         half = max(11, 7 * len(label) // 2 + 3)
-        fill = "#ffe9a8" if label[0] in "DL" and label[1:].isdigit() else "white"
-        inner = (f'<rect x="{-half}" y="-10" width="{2 * half}" height="20" fill="{fill}" stroke="black"/>'
+        inner = (f'<rect x="{-half}" y="-10" width="{2 * half}" height="20" fill="white" stroke="black"/>'
                  f'<text y="4">{escape(label)}</text>')
     return name, f'<g id="{name}">{inner}</g>'
 
@@ -216,9 +360,9 @@ def circuit_svg(circuit: Circuit, targets=None, *, ignore_anticommutation_errors
         str: The SVG text.  Each region has its own color, and its Paulis carry the target as a
             tooltip.
     """
-    cells, links, ticks, width, marks = _layout(circuit, targets, ignore_anticommutation_errors)
+    labels, cells, links, ticks, width, marks = _layout(circuit, targets, ignore_anticommutation_errors)
     n = circuit.num_qudits
-    longest = max((len(label) for label in cells.values()), default=1)
+    longest = max((len(labels[i]) for i in np.unique(cells[:, 2]).tolist()), default=1)
     step, row, left = max(34, 7 * longest + 10), 30, 50
 
     def x_of(column):
@@ -237,17 +381,32 @@ def circuit_svg(circuit: Circuit, targets=None, *, ignore_anticommutation_errors
         x = x_of(column)
         body.append(f'<line x1="{x}" y1="10" x2="{x}" y2="{height - 8}" stroke="#bbb" stroke-dasharray="3 3"/>'
                     f'<text x="{x}" y="9" fill="#888">{tick}</text>')
-    for column, low, high in links:
-        x = x_of(column)
-        body.append(f'<line x1="{x}" y1="{y_of(low)}" x2="{x}" y2="{y_of(high)}" stroke="black"/>')
-    shapes: dict = {}
-    for (wire, column), label in cells.items():
-        x, y = x_of(column), y_of(wire)
-        shape = shapes.get(label)
-        if shape is None:
-            shape = shapes[label] = _shape(label)
-        body.append(f'<use href="#{shape[0]}" x="{x}" y="{y}"/>')
-    body.append("<defs>" + "".join(definition for _, definition in shapes.values()) + "</defs>")
+    if len(links):
+        xs = x_of(links[:, 0]).tolist()
+        body.append("".join(map('<path d="M%d %dV%d" stroke="black"/>'.__mod__,
+                                zip(xs, y_of(links[:, 1]).tolist(), y_of(links[:, 2]).tolist()))))
+    definitions = []
+    named = np.array([text[:1] in ("D", "L") and text[1:].isdigit() for text in labels], np.bool_)
+    order = np.argsort(cells[:, 2], kind="stable")
+    cells = cells[order]
+    gates = cells[~named[cells[:, 2]]]
+    present, begin = np.unique(gates[:, 2], return_index=True)
+    for label, lo, hi in zip(present.tolist(), begin.tolist(), [*begin[1:].tolist(), len(gates)]):
+        name, definition = _shape(labels[label])
+        definitions.append(definition)
+        points = zip(x_of(gates[lo:hi, 1]).tolist(), y_of(gates[lo:hi, 0]).tolist())
+        body.append("".join(map(f'<use href="#{name}" x="%d" y="%d"/>'.__mod__, points)))
+    # There are as many names of detectors and observables as targets, so they share their boxes.
+    targets_at = cells[named[cells[:, 2]]]
+    if len(targets_at):
+        halves = [max(11, 7 * len(text) // 2 + 3) for text in labels]
+        xs, ys = x_of(targets_at[:, 1]).tolist(), y_of(targets_at[:, 0]).tolist()
+        body.append("".join(f'<use href="#t{halves[i]}" x="{x}" y="{y}"/><text x="{x}" y="{y + 4}">{labels[i]}</text>'
+                            for i, x, y in zip(targets_at[:, 2].tolist(), xs, ys)))
+        for half in sorted({halves[i] for i in targets_at[:, 2].tolist()}):
+            definitions.append(f'<g id="t{half}"><rect x="{-half}" y="-10" width="{2 * half}" height="20" '
+                               f'fill="#ffe9a8" stroke="black"/></g>')
+    body.append("<defs>" + "".join(definitions) + "</defs>")
     color: dict = {}
     for column, wires in sorted(marks.items()):
         for wire, entries in wires.items():
