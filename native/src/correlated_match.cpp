@@ -25,6 +25,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <compare>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -1055,12 +1056,147 @@ nb::tuple decode(Graph& graph, U8In2 detections, bool with_edges, bool timed) {
                           sdim_native::numpy_array(std::move(spent)));
 }
 
+// The probabilities of the graph, from the arrays of a `SplitModel` at q = 2: the numbered edges, the merged
+// probability of each, and for each ordered pair (f, e) of edges in one error the probability P(e | f).
+// Every floating-point step is that of `_probabilities` in sdim/_correlated_matching.py, in its order.
+struct Part {
+    int64_t u, v;
+    uint64_t mask;
+    auto operator<=>(const Part&) const = default;
+};
+
+using F64In1 = nb::ndarray<const double, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
+
+double merged(double* from, double* to) {
+    std::sort(from, to);
+    double out = 0.0;
+    for (; from != to; ++from) out = out + *from - out * *from;
+    return out;
+}
+
+nb::tuple probabilities(int64_t nd, int64_t no, F64In1 prob, I64In1 error_ptr, I64In1 part_ptr, I64In1 target) {
+    const int64_t errors = static_cast<int64_t>(prob.shape(0));
+    const int64_t parts = static_cast<int64_t>(part_ptr.shape(0)) - 1;
+    const int64_t entries = static_cast<int64_t>(target.shape(0));
+    auto rises = [](I64In1 ptr, int64_t rows, int64_t end) {
+        if (static_cast<int64_t>(ptr.shape(0)) != rows + 1 || ptr.data()[0] != 0 || ptr.data()[rows] != end)
+            return false;
+        for (int64_t i = 0; i < rows; ++i)
+            if (ptr.data()[i + 1] < ptr.data()[i]) return false;
+        return true;
+    };
+    if (nd < 0 || nd >= (int64_t(1) << 30) || no < 0 || no > 64 || parts < 0 || !rises(error_ptr, errors, parts) ||
+        !rises(part_ptr, parts, entries))
+        throw std::invalid_argument("correlated_probabilities: arrays of the wrong shape");
+    for (int64_t k = 0; k < entries; ++k)
+        if (target.data()[k] < 0 || target.data()[k] >= nd + no)
+            throw std::invalid_argument("correlated_probabilities: a target out of range");
+    std::vector<int64_t> out_u, out_v, out_f, out_e;
+    std::vector<uint64_t> out_mask;
+    std::vector<double> total, given;
+    int64_t left_out = 0;
+    {
+        nb::gil_scoped_release release;
+        // The parts that count, error by error. A part twice in one error cancels.
+        std::vector<Part> found;
+        std::vector<int64_t> begin{0};
+        for (int64_t i = 0; i < errors; ++i) {
+            const std::size_t first = found.size();
+            for (int64_t j = error_ptr.data()[i]; j < error_ptr.data()[i + 1]; ++j) {
+                Part part{nd, -1, 0};
+                int64_t dets = 0;
+                for (int64_t k = part_ptr.data()[j]; k < part_ptr.data()[j + 1]; ++k) {
+                    const int64_t t = target.data()[k];
+                    if (t >= nd) {
+                        part.mask |= uint64_t(1) << (t - nd);
+                        continue;
+                    }
+                    ++dets;
+                    part.u = std::min(part.u, t);
+                    part.v = std::max(part.v, t);
+                }
+                if (dets == 1) part.v = nd;
+                left_out += dets > 2;
+                if (dets < 1 || dets > 2 || !(prob.data()[i] > 0.0)) continue;
+                const auto same = std::find(found.begin() + static_cast<std::ptrdiff_t>(first), found.end(), part);
+                if (same == found.end())
+                    found.push_back(part);
+                else
+                    found.erase(same);
+            }
+            begin.push_back(static_cast<int64_t>(found.size()));
+        }
+        // Number the edges, one lower detector after the other.
+        std::vector<int64_t> at(static_cast<std::size_t>(nd) + 1, 0), order(found.size()), edge(found.size());
+        for (const Part& part : found) ++at[part.u + 1];
+        for (int64_t x = 0; x < nd; ++x) at[x + 1] += at[x];
+        const std::vector<int64_t> start = at;
+        for (std::size_t k = 0; k < found.size(); ++k) order[at[found[k].u]++] = static_cast<int64_t>(k);
+        std::vector<double> values;
+        for (int64_t x = 0; x < nd; ++x) {
+            const auto from = order.begin() + start[x], to = order.begin() + start[x + 1];
+            std::sort(from, to, [&](int64_t a, int64_t b) { return found[a] < found[b]; });
+            for (auto o = from; o != to; ++o) {
+                const Part& part = found[*o];
+                if (o == from || part != found[*(o - 1)]) {
+                    out_u.push_back(part.u);
+                    out_v.push_back(part.v);
+                    out_mask.push_back(part.mask);
+                }
+                edge[*o] = static_cast<int64_t>(out_u.size()) - 1;
+            }
+        }
+        // The errors of each edge, then the pairs (f, e) from the errors of f.
+        const std::size_t m = out_u.size();
+        std::vector<int64_t> row(m + 1, 0), which(found.size());
+        for (int64_t e : edge) ++row[e + 1];
+        for (std::size_t e = 0; e < m; ++e) row[e + 1] += row[e];
+        at.assign(row.begin(), row.end() - 1);
+        for (int64_t i = 0; i < errors; ++i)
+            for (int64_t k = begin[i]; k < begin[i + 1]; ++k) which[at[edge[k]]++] = i;
+        for (std::size_t e = 0; e < m; ++e) {
+            values.clear();
+            for (int64_t k = row[e]; k < row[e + 1]; ++k) values.push_back(prob.data()[which[k]]);
+            total.push_back(merged(values.data(), values.data() + values.size()));
+        }
+        std::vector<std::pair<int64_t, double>> pairs;
+        for (std::size_t f = 0; f < m; ++f) {
+            pairs.clear();
+            for (int64_t k = row[f]; k < row[f + 1]; ++k)
+                for (int64_t j = begin[which[k]]; j < begin[which[k] + 1]; ++j)
+                    if (edge[j] != static_cast<int64_t>(f)) pairs.push_back({edge[j], prob.data()[which[k]]});
+            std::sort(pairs.begin(), pairs.end());
+            for (std::size_t a = 0; a < pairs.size();) {
+                const int64_t e = pairs[a].first;
+                values.clear();
+                for (; a < pairs.size() && pairs[a].first == e; ++a) values.push_back(pairs[a].second);
+                const double both = merged(values.data(), values.data() + values.size());
+                const double rest = both < 1 ? 1 - both : 1.0;
+                const double pa = both / 2;
+                const double pb = std::clamp((total[e] - both) / rest, 0.0, 1.0) / 2;
+                const double pc = std::clamp((total[f] - both) / rest, 0.0, 1.0) / 2;
+                out_f.push_back(static_cast<int64_t>(f));
+                out_e.push_back(e);
+                given.push_back((pa * (1 - pb) * (1 - pc) + (1 - pa) * pb * pc) / (total[f] / 2));
+            }
+        }
+    }
+    using sdim_native::numpy_array;
+    return nb::make_tuple(numpy_array(std::move(out_u)), numpy_array(std::move(out_v)),
+                          numpy_array(std::move(out_mask)), numpy_array(std::move(total)),
+          numpy_array(std::move(out_f)), numpy_array(std::move(out_e)),
+                          numpy_array(std::move(given)), left_out);
+}
+
 }  // namespace
 
 namespace sdim_native {
 
 void bind_correlated_match(nb::module_& m) {
     nb::class_<Graph>(m, "CorrelatedTables");
+    m.def("correlated_probabilities", &probabilities, "nd"_a, "no"_a, "prob"_a.noconvert(), "error_ptr"_a.noconvert(),
+          "part_ptr"_a.noconvert(), "target"_a.noconvert(),
+          "The edges of a split model and their probabilities (see sdim/_correlated_matching.py).");
     m.def("correlated_tables", &make_graph, "n"_a, "u"_a.noconvert(), "v"_a.noconvert(), "length"_a.noconvert(),
           "mask"_a.noconvert(), "row"_a.noconvert(), "partner"_a.noconvert(), "lowered"_a.noconvert(),
           nb::rv_policy::take_ownership, "The graph of sdim/_correlated_matching.py for correlated_match.");

@@ -8,7 +8,7 @@ import pytest
 
 from sdim import _backend
 from sdim._correlated_matching import (_Corrections, _TwoPassMatching, _TwoPassPyMatching, _correlated_graph,
-                                       _decode_shot, _second_weights, _tie_numbers)
+                                       _decode_shot, _probabilities, _second_weights, _tie_numbers)
 from sdim._graphlike import read_split_text, split_circuit
 
 
@@ -359,6 +359,23 @@ def test_kernel_equals_the_reference_on_random_graphs(tie_bits):
 def test_kernel_equals_the_reference_on_codes(task, distance, rounds, p):
     circuit, events = _generated(task, distance, rounds, p, 40)
     assert _check_kernel(_correlated_graph(split_circuit(circuit)), events) == 0
+
+
+def test_set_up_gives_the_same_bytes_without_the_extension():
+    rng = random.Random(8)
+    models = [read_split_text(_random_text(rng, 8, 3, 25)) for _ in range(100)]
+    models += [split_circuit(_generated(*code, 1)[0]) for code in CODES]
+    models += [read_split_text("detector D2\n"),
+               read_split_text("error(0) D0\nerror(0.5) D0 D1 ^ D1\nerror(0.5) D1\n")]
+    if not hasattr(_backend._native(), "correlated_probabilities"):
+        pytest.skip("sdim._native is not built")
+    for split in models:
+        with _backend._without_native():
+            want = _probabilities(split)
+        got = _probabilities(split)
+        assert got[-1] == want[-1]
+        for a, b in zip(got[:-1], want[:-1]):
+            assert a.dtype == b.dtype and a.shape == b.shape and a.tobytes() == b.tobytes()
 
 
 def test_same_answers_without_the_extension():

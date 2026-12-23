@@ -118,11 +118,17 @@ def _tie_numbers(n: int) -> np.ndarray:
     return ((x ^ (x >> np.uint64(31))) >> np.uint64(64 - _TIE_BITS)).astype(np.int64)
 
 
-def _correlated_graph(split) -> _CorrelatedGraph:
-    """The graph and the lowered weights of a `_graphlike.SplitModel` at q = 2."""
-    if split.dimension != 2:
-        raise ValueError(f"correlated matching needs q = 2, not {split.dimension}")
+def _probabilities(split) -> tuple:
+    """
+    (u, v, observables, pi(e) of every edge, f, e, P(e | f) of every ordered pair in one error, parts left
+    out), the pairs sorted by (f, e). The extension gives the same bytes.
+    """
     nd, no = split.num_detectors, split.num_observables
+    native = getattr(_backend._native(), "correlated_probabilities", None)
+    if native is not None and no <= 64:
+        u, v, masks, *rest = native(nd, no, split.probability, split.error_ptr, split.part_ptr, split.target)
+        flips = (masks[:, None] >> np.arange(no, dtype=np.uint64)) & np.uint64(1)
+        return u, v, flips.astype(np.uint8), *rest
     parts = len(split.part_ptr) - 1
     part = np.repeat(np.arange(parts), np.diff(split.part_ptr))
     error = np.repeat(np.arange(split.num_errors), np.diff(split.error_ptr))
@@ -157,10 +163,6 @@ def _correlated_graph(split) -> _CorrelatedGraph:
     u, v, flips = u[used], v[used], flips[used]
     pi = split.probability[error]
     total = _merged(edge, pi, n)
-    odds = _log_odds(total / 2)
-    top = float(odds.max(initial=0.0))
-    scale = _WEIGHT_MAX / top if top > 0 else 1.0
-    weight = _rounded(odds, scale)
 
     # The ordered pairs (f, e) of edges in one error.
     size = np.bincount(error, minlength=split.num_errors)
@@ -181,12 +183,26 @@ def _correlated_graph(split) -> _CorrelatedGraph:
     pb = np.clip((total[e] - both) / rest, 0, 1) / 2
     pc = np.clip((total[f] - both) / rest, 0, 1) / 2
     given = (pa * (1 - pb) * (1 - pc) + (1 - pa) * pb * pc) / (total[f] / 2)
+    return u, v, flips, total, f, e, given, int((dets > 2).sum())
+
+
+def _correlated_graph(split) -> _CorrelatedGraph:
+    """The graph and the lowered weights of a `_graphlike.SplitModel` at q = 2."""
+    if split.dimension != 2:
+        raise ValueError(f"correlated matching needs q = 2, not {split.dimension}")
+    u, v, flips, total, f, e, given, left_out = _probabilities(split)
+    n = len(u)
+    odds = _log_odds(total / 2)
+    top = float(odds.max(initial=0.0))
+    scale = _WEIGHT_MAX / top if top > 0 else 1.0
+    weight = _rounded(odds, scale)
     lowered = _rounded(_log_odds(given), scale)
     less = lowered < weight[e]
     f, e, lowered = f[less], e[less], lowered[less]
     ptr = np.zeros(n + 1, dtype=np.int64)
     np.cumsum(np.bincount(f, minlength=n), out=ptr[1:])
-    return _CorrelatedGraph(nd, no, u, v, flips, weight, _tie_numbers(n), ptr, e, lowered, int((dets > 2).sum()))
+    return _CorrelatedGraph(split.num_detectors, split.num_observables, u, v, flips, weight, _tie_numbers(n), ptr, e,
+                            lowered, left_out)
 
 
 def _second_weights(graph: _CorrelatedGraph, fired) -> np.ndarray:
