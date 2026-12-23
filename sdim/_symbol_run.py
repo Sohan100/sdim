@@ -486,8 +486,6 @@ class SymbolRun:
                 Clifford, or an operation is on a qudit or a record that is not there.
         """
         n, q = int(circuit.num_qudits), int(circuit.dimension)
-        if not (2 <= q < 2 ** 31 and isprime(q)):
-            raise ValueError(f"A run with symbols needs a prime dimension below 2**31, not {q}.")
         self.num_qudits, self.dimension = n, q
         self._backend = backend
         self._fill(circuit_arrays(circuit), circuit.gate_data, resets)
@@ -502,6 +500,9 @@ class SymbolRun:
 
     def _fill(self, fields, gate_data, resets):
         n, q, backend = self.num_qudits, self.dimension, self._backend
+        # Every way to make a run comes through here.
+        if not (2 <= q < 2 ** 31 and isprime(q)):
+            raise ValueError(f"A run with symbols needs a prime dimension below 2**31, not {q}.")
         ends, gates, qudits, targets = fields[:4]
         module = _backend._choose(backend)
         if module is not None:

@@ -27,7 +27,11 @@ _SIGN_TEXT = ("+", "+i", "-", "-i")
 
 
 def check_dimension(q) -> int:
-    q, given = int(q), q
+    given = q
+    try:
+        q = int(q)
+    except OverflowError:       # infinity
+        q = None
     if q != given:
         raise ValueError(f"the dimension must be an integer, not {given}.")
     if not (2 <= q < 2 ** 31 and isprime(q)):
