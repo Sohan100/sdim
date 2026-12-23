@@ -527,21 +527,41 @@ class _Shared:
     it.  `instructions` makes the objects once, for whichever circuit reads its list first, and drops
     the store.  Code can change the objects from then on, so each circuit that holds this object is
     read through its list (see _OperationStore.exposed).
+
+    The C++ circuit_again keeps only the arrays of the calls in `_store`, for most are never read: a
+    tuple of those that Python code makes a store of when it asks for it.
     """
-    __slots__ = ("store", "made", "rows")
+    __slots__ = ("_store", "made", "rows")
 
     def __init__(self, store):
-        self.store = store
+        self._store = store
         self.made = None
         self.rows = store._written_rows()       # with the loops written out
+
+    @property
+    def store(self):
+        if type(self._store) is tuple:
+            with _SHARED_LOCK:
+                if type(self._store) is tuple:
+                    store = _OperationStore()
+                    for name, value in zip(("rows", "qudits", "targets", "terms", "term_ends"), self._store):
+                        setattr(store, name, bytearray(value))
+                    store.heads, store.params, store.odd = self._store[5:]
+                    self._store = store
+        return self._store
 
     def instructions(self) -> list:
         with _SHARED_LOCK:
             if self.made is None:
                 self.made = self.store.instructions()
-                self.store = None
+                self._store = None
                 _SHARED_MADE[0] += 1
             return self.made
+
+
+def _head_key(head: tuple) -> tuple:
+    """What two of _OperationStore.heads have in common if they hold the same objects."""
+    return (id(head[0]), head[1], id(head[2]), head[3], head[4], tuple(map(repr, head[5])) if head[5] else ())
 
 
 def _node_rows(nodes) -> int:
@@ -674,7 +694,7 @@ class _OperationStore:
     """
     __slots__ = ("nodes", "starts", "covered", "leaves", "joined", "short", "_checked", "_exposed",
                  "rows", "qudits", "targets", "heads", "params", "odd", "pending", "terms", "term_ends", "folded", "open_loops", "item_size",
-                 "lock", "readers", "closed", "made", "taken", "_cache", "_bare", "_derived", "_known_heads")
+                 "lock", "readers", "closed", "made", "taken", "_cache", "_bare", "_derived", "_known_heads", "_head_table")
 
     def __init__(self, blocks=()):
         self.rows = bytearray()
@@ -702,7 +722,8 @@ class _OperationStore:
         self._bare = None
         # What instructions_at and subset made from the arrays in _cache, kept as long as they are.
         self._derived = {}
-        self._known_heads = {}      # _append_block's index of heads
+        self._known_heads = {}      # the index of heads of _head and _head_at
+        self._head_table = None     # and the one that the C++ store_put_calls keeps
         self.nodes, self.starts, self.covered = [], [], 0
         self.leaves = {}            # the _Shared in nodes, by id
         self.joined = {}            # id of a _Shared: where its heads, params and terms are here
@@ -789,6 +810,21 @@ class _OperationStore:
             self.heads.append((gate_data, gate_id, name, gate_name, (), ()))
             self._known_heads[key] = head
         return head
+
+    def _head_at(self, head) -> int:
+        """
+        The index in `heads` of one with the same objects as `head`, which is added if there is none.
+        _known_heads has the index of the first len heads, len being its entry None.  The C++ HeadIndex
+        does the same with a table of its own.
+        """
+        known, heads = self._known_heads, self.heads
+        for at in range(known.get(None, 0), len(heads)):
+            known.setdefault(_head_key(heads[at]), at)
+        at = known.setdefault(_head_key(head), len(heads))
+        if at == len(heads):
+            heads.append(head)
+        known[None] = len(heads)
+        return at
 
     def _pack_plain(self, blocks, end):
         """(rows, qudits, targets, params) of calls that are all plain (see _plain_columns), else None."""
@@ -931,15 +967,13 @@ class _OperationStore:
             end = _ROW.unpack_from(self.rows, 32 * count - 32)[2] if count else 0
             ends = len(self.term_ends) >> 3
             last = _INT64.unpack_from(self.term_ends, 8 * ends - 8)[0] if ends else 0
-            if head not in self.heads:
-                self.heads.append(head)
             values = [0] if qudits is None else qudits
             values = array("q", values)
             self._extend("terms", 16 * last, array("q", pairs))
             self._extend("term_ends", 8 * ends, _INT64.pack(last + len(pairs) // 2))
             self._extend("qudits", 8 * end, values)
             self._extend("targets", 8 * end, bytes(8 * len(values)))
-            self._extend("rows", 32 * count, _ROW.pack(head[1], self.heads.index(head), end + len(values), -2 - ends,
+            self._extend("rows", 32 * count, _ROW.pack(head[1], self._head_at(head), end + len(values), -2 - ends,
                                                        _ABSOLUTE_TERMS | (qudits is not None), 0))
 
     def _append_sums(self, head: tuple, records, ends, coefs, q: int, before: int = 0) -> None:
@@ -1092,13 +1126,18 @@ class _OperationStore:
         last = int(rows["end"][-1]) if len(rows) else first
         rows["end"] -= first
         store.qudits, store.targets = bytearray(self.qudits[8 * first:8 * last]), bytearray(self.targets[8 * first:8 * last])
-        store.heads = self.heads[:]
         loops = rows["gate"] == _LOOP_GATE
         store.folded = bool(loops.any())
         store.odd = {row - start: block for row, block in self.odd.items() if start <= row < stop}
         if start == 0 and stop == len(self.rows) >> 5:
             store.params, store.terms, store.term_ends = self.params[:], self.terms[:], self.term_ends[:]
+            store.heads = self.heads[:]
         else:
+            plain = ~loops & (rows["kind"] & _ODD_ROW == 0)
+            used, at = np.unique(rows["head"][plain], return_inverse=True)
+            rows["head"][plain] = at.reshape(-1)
+            rows["head"][~loops & ~plain] = 0
+            store.heads = [self.heads[head] for head in used.tolist()]
             param = rows["param"]
             slots, at = np.unique(param[~loops & (param >= 0)], return_inverse=True)
             param[~loops & (param >= 0)] = at.reshape(-1)
@@ -1187,6 +1226,24 @@ class _OperationStore:
             self._derived, self._checked = {}, made
             return True
 
+    def start_with(self, other) -> bool:
+        """
+        `join` of all nodes of `other` to a store without calls: a copy of the arrays, however many nodes
+        they are of.  False, with no change, where other.share() gives None.
+        """
+        with other:
+            if not other._cover():
+                return False
+            view = other.folded_store()
+            for name in ("rows", "qudits", "targets", "heads", "params", "terms", "term_ends", "nodes", "starts"):
+                setattr(self, name, getattr(view, name)[:])
+            self.odd, self.leaves, self.joined = view.odd.copy(), view.leaves.copy(), other.joined.copy()
+            self.folded, self.covered = view.folded, len(view.rows) >> 5
+            self._known_heads = other._known_heads.copy()
+            self._head_table = None if other._head_table is None else other._head_table[:]
+            self._checked, self._exposed = other._checked, False
+            return True
+
     def _start(self, node) -> bool:
         """
         `join` of one node to a store without calls, where the node is a _Shared or repeats one: then the
@@ -1237,7 +1294,7 @@ class _OperationStore:
             for name in ("rows", "qudits", "targets", "heads", "params", "odd", "terms", "term_ends", "folded", "nodes",
                          "starts", "covered", "leaves", "joined"):
                 setattr(self, name, getattr(store, name))
-            self.short, self._known_heads = None, {}
+            self.short, self._known_heads, self._head_table = None, {}, None
             self._cache = self._bare = None
             self._derived, self._checked = {}, made
             return True
@@ -1275,20 +1332,12 @@ class _OperationStore:
         count = len(self.rows) >> 5
         end = _ROW.unpack_from(self.rows, 32 * count - 32)[2] if count else 0
         if known is None:
-            index = {(id(head[0]), *head[1:3], id(head[2]), *head[3:5], tuple(map(repr, head[5]))): at
-                     for at, head in enumerate(self.heads)}
-            heads = []
-            for head in store.heads:
-                key = (id(head[0]), *head[1:3], id(head[2]), *head[3:5], tuple(map(repr, head[5])))
-                if key not in index:
-                    index[key] = len(self.heads)
-                    self.heads.append(head)
-                heads.append(index[key])
+            heads = [self._head_at(head) for head in store.heads]
             blocks = len(self.term_ends) >> 3
             pairs = _INT64.unpack_from(self.term_ends, 8 * blocks - 8)[0] if blocks else 0
             known = (np.array(heads or [0], dtype=np.int32).tobytes(), len(self.params), blocks)
             self.params += store.params
-            self.terms = self.terms[:16 * pairs] + store.terms
+            self._extend("terms", 16 * pairs, store.terms)
             ends = np.frombuffer(bytes(store.term_ends), dtype=np.int64) + pairs
             self._extend("term_ends", 8 * blocks, ends.tobytes())
         heads, slot, block = known
@@ -1981,6 +2030,15 @@ def _nodes_of(circuit):
         return None
     operations = circuit.__dict__.get("operations")
     return operations.share() if type(operations) is _OperationStore else None
+
+
+def _copy_of(circuit, num_qudits, gate_data=None):
+    """A new Circuit that shares the instructions of `circuit`, or None where they have been made."""
+    operations = circuit.__dict__.get("operations") if type(circuit) is Circuit else None
+    if type(operations) is not _OperationStore:
+        return None
+    made = Circuit(num_qudits, circuit.dimension, None, gate_data)
+    return made if made.__dict__["operations"].start_with(operations) else None
 
 
 def _times(repetitions):
@@ -2757,8 +2815,7 @@ class Circuit:
         Returns:
             Circuit: The copy.
         """
-        nodes = None if _is_small(self) else _nodes_of(self)
-        made = None if nodes is None else _circuit_of_nodes(self.num_qudits, self.dimension, nodes, self.gate_data)
+        made = None if _is_small(self) else _copy_of(self, self.num_qudits, self.gate_data)
         if made is not None:
             return made
         return Circuit(self.num_qudits, self.dimension, list(self.operations), self.gate_data)
@@ -2819,11 +2876,9 @@ class Circuit:
             raise ValueError("Cannot add circuits with different dimensions")
 
         new_num_qudits = max(self.num_qudits, other.num_qudits)
-        first = None if _is_small(self) and _is_small(other) else _nodes_of(self)
-        second = None if first is None else _nodes_of(other)
-        if first is not None and second is not None:
-            joined = _circuit_of_nodes(new_num_qudits, self.dimension, first + second)
-            if joined is not None:
+        if not (_is_small(self) and _is_small(other)) and _nodes_of(other) is not None:
+            joined = _copy_of(self, new_num_qudits)
+            if joined is not None and joined._join_shared(other):
                 return joined
         new_circuit = Circuit(new_num_qudits, self.dimension)
         
@@ -2848,10 +2903,18 @@ class Circuit:
         Raises:
             ValueError: If the dimensions of the two circuits don't match.
         """
+        if self._join_shared(other):
+            return self
+        self.operations.extend(other.operations)
+
+        return self
+
+    def _join_shared(self, other) -> bool:
+        """What __iadd__ does where the instructions of `other` need not be made.  Else False, with no change."""
         native = _NATIVE_STORE[0]
         if (native is not None and type(self) is Circuit and type(other) is Circuit
-                and native.circuit_again(self.__dict__, other.__dict__, _SHARED_MADE[0])):
-            return self         # one more round of the same circuit
+                and native.circuit_again(self.__dict__, other.__dict__, _SHARED_MADE[0], _Shared)):
+            return True         # one more round of the same circuit, or a plain one behind the others
         if self.dimension != other.dimension:
             raise ValueError("Cannot add circuits with different dimensions")
 
@@ -2861,11 +2924,8 @@ class Circuit:
         operations = self.__dict__.get("operations")
         if type(operations) is _OperationStore and not _joins_lists(operations, other):
             nodes = _nodes_of(other)
-            if nodes is not None and operations.join(nodes):
-                return self
-        self.operations.extend(other.operations)
-
-        return self
+            return nodes is not None and operations.join(nodes)
+        return False
     
     def __str__(self):
         """

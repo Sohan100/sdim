@@ -25,7 +25,7 @@ from ._primes import isprime
 from ._gc import _gc_paused
 import numpy as np
 # NumPy loads its random module on first use; load it here so that no first call pays for it.
-import numpy.random
+import numpy.random as _numpy_random  # noqa: F401  (loaded here so that a first sample does not pay for it)
 import ast
 import contextlib
 import copy

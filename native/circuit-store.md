@@ -102,7 +102,14 @@ Circuits of a few operations are joined as lists all the same, since that takes 
 `sdim/circuit.py`). Without the extension `a += b` joins arrays only where one of the two holds a loop.
 
 - `share()` puts the calls that the store has so far in a `_Shared`, which the store and every circuit
-  joined from it point to. Its calls never change.
+  joined from it point to. Its calls never change. The C++ `circuit_again` gives it the arrays alone, and
+  `_Shared.store` makes a store of them when it is first asked for.
+- `a + b` and `c.copy()` copy the arrays of the first circuit whole (`start_with`), however many nodes it has.
+- A join looks up each head of the new calls in a hash table that the store keeps (`_head_table`, and in
+  Python `_known_heads`), so it takes as long with many heads as with few. Two heads are one only if they
+  hold the same gate table object, since an instruction shows the gate table of the circuit it was added to.
+  `store_heads_compared` counts the comparisons, for the tests.
+- A slice of some rows has the heads of those rows only.
 - `nodes` lists what the first `covered` rows of a store are made of. A node is a `_Shared`, or a pair
   of nodes and a number of repetitions.
 - `c * n` is one loop with `kind` bit 8, whose rounds share their instruction objects. `a += b` for a `b`

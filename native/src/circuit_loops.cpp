@@ -261,10 +261,14 @@ nb::object store_unfold(nb::handle store, std::int64_t covered, std::int64_t tak
     return nb::make_tuple(rows, qudits, targets, params, odd, terms, term_ends, new_covered, new_taken);
 }
 
-// _OperationStore._slice into the new store `made`.
-void store_slice(nb::handle store, nb::handle made, std::int64_t start, std::int64_t stop) {
-    check_store(store);
-    check_store(made);
+// What a store of some rows of another one holds.
+struct Slice {
+    nb::object rows, qudits, targets, terms, ends, heads, params, odd;
+    bool folded = false;
+};
+
+// The rows start to stop of a store, whole loops, with the heads, params and terms they use.
+Slice slice_of(nb::handle store, std::int64_t start, std::int64_t stop) {
     StoreView view;
     if (!view.read(store.ptr())) throw nb::python_error();
     if (start < 0 || start > stop || stop > view.count) throw nb::index_error("row out of range");
@@ -275,12 +279,12 @@ void store_slice(nb::handle store, nb::handle made, std::int64_t start, std::int
         PyByteArray_AS_STRING(store_slot(store.ptr(), store_slots.qudits)) + 8 * first, 8 * (last - first)));
     nb::object targets = take(PyByteArray_FromStringAndSize(
         PyByteArray_AS_STRING(store_slot(store.ptr(), store_slots.targets)) + 8 * first, 8 * (last - first)));
-    nb::object heads = take(PyList_GetSlice(view.heads, 0, PyList_GET_SIZE(view.heads)));
+    nb::object heads;
     auto* to = data_of<StoreRow>(rows);
     copy_bytes(to, view.rows + start, n * static_cast<std::int64_t>(sizeof(StoreRow)));
     bool folded = false, any_odd = false;
-    // The slots and blocks that the rows use, in order, as in Python.
-    std::vector<std::int64_t> slots, blocks;
+    // The slots, blocks and heads that the rows use, in order, as in Python.
+    std::vector<std::int64_t> slots, blocks, used_heads;
     const bool whole = start == 0 && stop == view.count;
     for (std::int64_t i = 0; i < n; ++i) {
         to[i].end -= first;
@@ -289,14 +293,17 @@ void store_slice(nb::handle store, nb::handle made, std::int64_t start, std::int
         if (whole || to[i].gate == kLoopGate) continue;
         if (to[i].param >= 0) slots.push_back(to[i].param);
         else if (to[i].param <= -2) blocks.push_back(-2 - to[i].param);
+        if (to[i].kind & kOddRow) to[i].head = 0;
+        else used_heads.push_back(to[i].head);
     }
     nb::object params, terms, ends;
     if (whole) {
+        heads = take(PyList_GetSlice(view.heads, 0, PyList_GET_SIZE(view.heads)));
         params = take(PyList_GetSlice(view.params, 0, PyList_GET_SIZE(view.params)));
         terms = take(PyByteArray_FromObject(store_slot(store.ptr(), store_slots.terms)));
         ends = take(PyByteArray_FromObject(store_slot(store.ptr(), store_slots.term_ends)));
     } else {
-        for (auto* used : {&slots, &blocks}) {
+        for (auto* used : {&slots, &blocks, &used_heads}) {
             std::sort(used->begin(), used->end());
             used->erase(std::unique(used->begin(), used->end()), used->end());
         }
@@ -304,6 +311,11 @@ void store_slice(nb::handle store, nb::handle made, std::int64_t start, std::int
         for (const std::int64_t slot : slots) {
             if (slot >= PyList_GET_SIZE(view.params)) throw nb::value_error("a row without its parameters");
             if (PyList_Append(params.ptr(), PyList_GET_ITEM(view.params, slot)) < 0) throw nb::python_error();
+        }
+        heads = take(PyList_New(0));
+        for (const std::int64_t head : used_heads) {
+            if (head < 0 || head >= PyList_GET_SIZE(view.heads)) throw nb::value_error("a row without its head");
+            if (PyList_Append(heads.ptr(), PyList_GET_ITEM(view.heads, head)) < 0) throw nb::python_error();
         }
         std::vector<std::int64_t> pairs, pair_ends;
         for (const std::int64_t block : blocks) {
@@ -319,6 +331,7 @@ void store_slice(nb::handle store, nb::handle made, std::int64_t start, std::int
             if (to[i].gate == kLoopGate) continue;
             if (to[i].param >= 0) to[i].param = place(slots, to[i].param);
             else if (to[i].param <= -2) to[i].param = -2 - place(blocks, -2 - to[i].param);
+            if (!(to[i].kind & kOddRow)) to[i].head = static_cast<std::int32_t>(place(used_heads, to[i].head));
         }
         terms = bytes_of(static_cast<std::int64_t>(pairs.size()) * 8);
         copy_bytes(data_of<char>(terms), pairs.data(), static_cast<std::int64_t>(pairs.size()) * 8);
@@ -334,16 +347,36 @@ void store_slice(nb::handle store, nb::handle made, std::int64_t start, std::int
             if (PyDict_SetItem(odd.ptr(), index.ptr(), block.ptr()) < 0) throw nb::python_error();
         }
     }
+    return {rows, qudits, targets, terms, ends, heads, params, odd, folded};
+}
+
+// _OperationStore._slice into the new store `made`.
+void store_slice(nb::handle store, nb::handle made, std::int64_t start, std::int64_t stop) {
+    check_store(store);
+    check_store(made);
+    const Slice some = slice_of(store, start, stop);
     PyObject* s = made.ptr();
-    set_slot(s, store_slots.rows, rows);
-    set_slot(s, store_slots.qudits, qudits);
-    set_slot(s, store_slots.targets, targets);
-    set_slot(s, store_slots.heads, heads);
-    set_slot(s, store_slots.params, params);
-    set_slot(s, store_slots.odd, odd);
-    set_slot(s, store_slots.terms, terms);
-    set_slot(s, store_slots.term_ends, ends);
-    set_slot(s, store_slots.folded, nb::borrow(folded ? Py_True : Py_False));
+    set_slot(s, store_slots.rows, some.rows);
+    set_slot(s, store_slots.qudits, some.qudits);
+    set_slot(s, store_slots.targets, some.targets);
+    set_slot(s, store_slots.heads, some.heads);
+    set_slot(s, store_slots.params, some.params);
+    set_slot(s, store_slots.odd, some.odd);
+    set_slot(s, store_slots.terms, some.terms);
+    set_slot(s, store_slots.term_ends, some.ends);
+    set_slot(s, store_slots.folded, nb::borrow(some.folded ? Py_True : Py_False));
+}
+
+// How many pairs of heads the joins have compared, for the tests: about one per head that is there already,
+// however many the store has.
+std::int64_t heads_compared = 0;
+
+bool same_repr(PyObject* a, PyObject* b) {
+    if (a == b) return true;
+    const nb::object x = take(PyObject_Repr(a)), y = take(PyObject_Repr(b));
+    const int same = PyObject_RichCompareBool(x.ptr(), y.ptr(), Py_EQ);
+    if (same < 0) throw nb::python_error();
+    return same == 1;
 }
 
 bool equal(PyObject* a, PyObject* b) {
@@ -353,14 +386,117 @@ bool equal(PyObject* a, PyObject* b) {
     return same == 1;
 }
 
-// Whether two heads are of one kind of call: the same gate table and gate name in it, and equal rest.
-bool equal_heads(PyObject* a, PyObject* b) {
+// Whether two heads hold the same objects (equal keys of sdim.circuit._head_key).
+bool same_objects(PyObject* a, PyObject* b) {
+    ++heads_compared;
     if (a == b) return true;
-    if (!PyTuple_CheckExact(a) || !PyTuple_CheckExact(b) || PyTuple_GET_SIZE(a) != 6 || PyTuple_GET_SIZE(b) != 6) return false;
-    return PyTuple_GET_ITEM(a, 0) == PyTuple_GET_ITEM(b, 0) && PyTuple_GET_ITEM(a, 2) == PyTuple_GET_ITEM(b, 2)
-           && equal(PyTuple_GET_ITEM(a, 1), PyTuple_GET_ITEM(b, 1)) && equal(PyTuple_GET_ITEM(a, 3), PyTuple_GET_ITEM(b, 3))
-           && equal(PyTuple_GET_ITEM(a, 4), PyTuple_GET_ITEM(b, 4)) && equal(PyTuple_GET_ITEM(a, 5), PyTuple_GET_ITEM(b, 5));
+    const auto x = [&](Py_ssize_t i) { return PyTuple_GET_ITEM(a, i); };
+    const auto y = [&](Py_ssize_t i) { return PyTuple_GET_ITEM(b, i); };
+    if (x(0) != y(0) || x(2) != y(2) || !equal(x(1), y(1)) || !equal(x(3), y(3)) || !equal(x(4), y(4))) return false;
+    const Py_ssize_t n = PyTuple_GET_SIZE(x(5));
+    if (PyTuple_GET_SIZE(y(5)) != n) return false;
+    for (Py_ssize_t i = 0; i < n; ++i)
+        if (!same_repr(PyTuple_GET_ITEM(x(5), i), PyTuple_GET_ITEM(y(5), i))) return false;
+    return true;
 }
+
+// _OperationStore._head_at for the heads of one join.  The store keeps a hash table of its first `indexed`
+// heads in `_head_table`: a bytearray with that number and then 2^k places, at most half of them taken.
+class HeadIndex {
+public:
+    HeadIndex(PyObject* store, PyObject* heads) : slot_(store_slot(store, store_slots.head_table)), heads_(heads) {
+        if (slot_ == nullptr || !PyByteArray_CheckExact(slot_) || places() < 8 || indexed() > PyList_GET_SIZE(heads_)) resize(8);
+        while (indexed() < PyList_GET_SIZE(heads_)) {
+            const std::int64_t i = indexed();
+            find(PyList_GET_ITEM(heads_, i), i);
+            count() = i + 1;
+        }
+    }
+
+    // The index of a head with the same objects, added if there is none.
+    std::int64_t add(PyObject* head) {
+        const std::int64_t next = PyList_GET_SIZE(heads_), found = find(head, next);
+        if (found == next) {
+            if (PyList_Append(heads_, head) < 0) {
+                resize(8);          // made again by the next join
+                throw nb::python_error();
+            }
+            count() = next + 1;
+        }
+        return found;
+    }
+
+private:
+    struct Place {
+        std::uint32_t hash;
+        std::int32_t index;         // of the head, from 1 on, or 0 for a free place
+    };
+
+    std::int64_t& count() { return *reinterpret_cast<std::int64_t*>(PyByteArray_AS_STRING(slot_)); }
+    std::int64_t indexed() { return count(); }
+    std::int64_t places() const { return PyByteArray_GET_SIZE(slot_) / static_cast<Py_ssize_t>(sizeof(Place)) - 1; }
+    Place* first() { return reinterpret_cast<Place*>(PyByteArray_AS_STRING(slot_)) + 1; }
+
+    static std::uint64_t mix(std::uint64_t h, std::uint64_t v) {
+        h = (h ^ v) * 0x9E3779B97F4A7C15ull;
+        return h ^ (h >> 32);
+    }
+
+    static std::uint32_t hash(PyObject* head) {
+        if (!PyTuple_CheckExact(head) || PyTuple_GET_SIZE(head) != 6 || !PyTuple_CheckExact(PyTuple_GET_ITEM(head, 5)))
+            throw nb::type_error("not a head");
+        std::uint64_t h = mix(0, reinterpret_cast<std::uintptr_t>(PyTuple_GET_ITEM(head, 0)));
+        h = mix(h, reinterpret_cast<std::uintptr_t>(PyTuple_GET_ITEM(head, 2)));
+        const auto add = [&](PyObject* value) {
+            const Py_hash_t v = PyObject_Hash(value);
+            if (v == -1) throw nb::python_error();
+            h = mix(h, static_cast<std::uint64_t>(v));
+        };
+        for (const Py_ssize_t i : {1, 3, 4}) add(PyTuple_GET_ITEM(head, i));
+        PyObject* fixed = PyTuple_GET_ITEM(head, 5);
+        for (Py_ssize_t i = 0; i < PyTuple_GET_SIZE(fixed); ++i) add(take(PyObject_Repr(PyTuple_GET_ITEM(fixed, i))).ptr());
+        return static_cast<std::uint32_t>(h ^ (h >> 29));
+    }
+
+    // An empty table of that many places.
+    void resize(std::int64_t places) {
+        const nb::object made = bytes_of((places + 1) * static_cast<std::int64_t>(sizeof(Place)));
+        std::memset(PyByteArray_AS_STRING(made.ptr()), 0, static_cast<std::size_t>(PyByteArray_GET_SIZE(made.ptr())));
+        PyObject* old = slot_;
+        slot_ = Py_NewRef(made.ptr());
+        Py_XDECREF(old);
+    }
+
+    // The index of the first head with the objects of `head`, else `next`, which is entered for it.
+    std::int64_t find(PyObject* head, std::int64_t next) {
+        const std::uint32_t h = hash(head);
+        if (2 * (next + 1) > places()) {
+            const nb::object old = nb::borrow(slot_);
+            const std::int64_t size = places(), held = count();
+            const auto* from = reinterpret_cast<const Place*>(PyByteArray_AS_STRING(old.ptr())) + 1;
+            resize(std::max<std::int64_t>(4 * size, 8));
+            count() = held;
+            const std::uint64_t mask = static_cast<std::uint64_t>(places()) - 1;
+            for (std::int64_t i = 0; i < size; ++i) {
+                if (!from[i].index) continue;
+                std::uint64_t at = from[i].hash & mask;
+                while (first()[at].index) at = (at + 1) & mask;
+                first()[at] = from[i];
+            }
+        }
+        const std::uint64_t mask = static_cast<std::uint64_t>(places()) - 1;
+        std::uint64_t at = h & mask;
+        for (; first()[at].index; at = (at + 1) & mask) {
+            const std::int64_t i = first()[at].index - 1;
+            if (first()[at].hash == h && i < PyList_GET_SIZE(heads_) && same_objects(PyList_GET_ITEM(heads_, i), head)) return i;
+        }
+        first()[at] = {h, static_cast<std::int32_t>(next + 1)};
+        return next;
+    }
+
+    PyObject*& slot_;
+    PyObject* heads_;
+};
 
 // Adds n bytes after the first `size` of a buffer of the store (_OperationStore._extend).
 char* extend(nb::handle store, const char* name, Py_ssize_t offset, std::int64_t size, const nb::object& more) {
@@ -389,13 +525,9 @@ nb::object store_put_calls(nb::handle store, nb::handle calls, nb::object known)
     if (known.is_none()) {
         nb::object index = take(PyBytes_FromStringAndSize(nullptr, 4 * PyList_GET_SIZE(from.heads)));
         auto* heads = reinterpret_cast<std::int32_t*>(PyBytes_AS_STRING(index.ptr()));
-        for (Py_ssize_t h = 0; h < PyList_GET_SIZE(from.heads); ++h) {
-            PyObject* head = PyList_GET_ITEM(from.heads, h);
-            Py_ssize_t i = 0;
-            while (i < PyList_GET_SIZE(view.heads) && !equal_heads(PyList_GET_ITEM(view.heads, i), head)) ++i;
-            if (i == PyList_GET_SIZE(view.heads) && PyList_Append(view.heads, head) < 0) throw nb::python_error();
-            heads[h] = static_cast<std::int32_t>(i);
-        }
+        HeadIndex all(store.ptr(), view.heads);
+        for (Py_ssize_t h = 0; h < PyList_GET_SIZE(from.heads); ++h)
+            heads[h] = static_cast<std::int32_t>(all.add(PyList_GET_ITEM(from.heads, h)));
         const std::int64_t slot = PyList_GET_SIZE(view.params), blocks = view.term_blocks;
         const std::int64_t pairs = blocks ? view.term_ends[blocks - 1] : 0;
         if (PyList_SetSlice(view.params, slot, slot, from.params) < 0) throw nb::python_error();
@@ -552,8 +684,181 @@ bool store_again(nb::handle a, nb::handle b, std::int64_t made) {
     return true;
 }
 
-// store_again for two circuits given by their __dict__: also what Circuit.__iadd__ checks before it.
-bool circuit_again(nb::handle a, nb::handle b, std::int64_t made) {
+// The slots of sdim.circuit._Shared.
+struct SharedSlots {
+    PyObject* type = nullptr;
+    Py_ssize_t store = -1, made = -1, rows = -1;
+
+    bool read(PyObject* shared) {
+        if (shared == type) return true;
+        if (!PyType_Check(shared)) return false;
+        const Py_ssize_t s = slot_offset(shared, "_store"), m = slot_offset(shared, "made"), r = slot_offset(shared, "rows");
+        if (s < 0 || m < 0 || r < 0) return false;
+        store = s, made = m, rows = r;
+        Py_XSETREF(type, Py_NewRef(shared));
+        return true;
+    }
+};
+SharedSlots shared_slots;
+
+// No collection, and so no Python code, runs while one lives.
+class NoCollection {
+public:
+    NoCollection() : on_(PyGC_Disable()) {}
+    ~NoCollection() { if (on_) PyGC_Enable(); }
+    NoCollection(const NoCollection&) = delete;
+    NoCollection& operator=(const NoCollection&) = delete;
+
+private:
+    int on_;
+};
+
+nb::object new_object(PyObject* type) {
+    static PyObject* const none = PyTuple_New(0);
+    auto* t = reinterpret_cast<PyTypeObject*>(type);
+    return take(t->tp_new(t, none, nullptr));
+}
+
+// A new _Shared of `rows` calls whose store _Shared.store makes from these arrays.
+nb::object shared_of(const nb::object& arrays, std::int64_t rows) {
+    const nb::object leaf = new_object(shared_slots.type);
+    set_slot(leaf.ptr(), shared_slots.store, arrays);
+    set_slot(leaf.ptr(), shared_slots.made, nb::none());
+    set_slot(leaf.ptr(), shared_slots.rows, index_object(rows));
+    return leaf;
+}
+
+// The arrays of all calls of a store without loops.
+nb::object all_arrays(PyObject* y) {
+    const nb::object arrays = take(PyTuple_New(8));
+    Py_ssize_t i = 0;
+    for (const Py_ssize_t offset : {store_slots.rows, store_slots.qudits, store_slots.targets, store_slots.terms, store_slots.term_ends}) {
+        PyObject* held = store_slot(y, offset);
+        PyTuple_SET_ITEM(arrays.ptr(), i++, take(PyBytes_FromStringAndSize(PyByteArray_AS_STRING(held), PyByteArray_GET_SIZE(held))).release().ptr());
+    }
+    for (const Py_ssize_t offset : {store_slots.heads, store_slots.params}) {
+        PyObject* held = store_slot(y, offset);
+        PyTuple_SET_ITEM(arrays.ptr(), i++, take(PyList_GetSlice(held, 0, PyList_GET_SIZE(held))).release().ptr());
+    }
+    PyTuple_SET_ITEM(arrays.ptr(), i, take(PyDict_Copy(store_slot(y, store_slots.odd))).release().ptr());
+    return arrays;
+}
+
+// Puts the rows of x from `covered` on in a node, as _OperationStore._cover does.  False, with no change, for
+// rows with a loop.
+bool cover(PyObject* x, std::int64_t covered, std::int64_t rows) {
+    if (covered == rows) return true;
+    nb::object arrays;
+    if (covered == 0 && store_slot(x, store_slots.folded) == Py_False) {
+        arrays = all_arrays(x);
+    } else {
+        const Slice some = slice_of(x, covered, rows);
+        if (some.folded) return false;
+        arrays = nb::make_tuple(some.rows, some.qudits, some.targets, some.terms, some.ends, some.heads, some.params, some.odd);
+    }
+    const nb::object leaf = shared_of(arrays, rows - covered), key = take(PyLong_FromVoidPtr(leaf.ptr()));
+    if (PyList_Append(store_slot(x, store_slots.starts), index_object(covered).ptr()) < 0
+        || PyList_Append(store_slot(x, store_slots.nodes), leaf.ptr()) < 0
+        || PyDict_SetItem(store_slot(x, store_slots.leaves), key.ptr(), leaf.ptr()) < 0)
+        throw nb::python_error();
+    set_slot(x, store_slots.covered, index_object(rows));
+    return true;
+}
+
+// _OperationStore.join in its commonest other case, `a += b` for a b without loops that a does not end with,
+// both read by nobody.  In every other case False, and the calls are as they were.
+bool store_behind(PyObject* x, PyObject* y, std::int64_t made, PyObject* shared) {
+    if (x == y || !shared_slots.read(shared)) return false;
+    const auto list = [](PyObject* s, Py_ssize_t offset) {
+        PyObject* held = store_slot(s, offset);
+        return held != nullptr && PyList_CheckExact(held) ? PyList_GET_SIZE(held) : Py_ssize_t{-1};
+    };
+    const auto dict = [](PyObject* s, Py_ssize_t offset) {
+        PyObject* held = store_slot(s, offset);
+        return held != nullptr && PyDict_CheckExact(held);
+    };
+    const auto is_int = [](PyObject* s, Py_ssize_t offset, std::int64_t value) {
+        std::int64_t v = 0;
+        PyObject* held = store_slot(s, offset);
+        return held != nullptr && instruction_int64(held, v) && v == value;
+    };
+    // Python also puts a copy in the place of an array that something views.
+    const auto free_bytes = [](PyObject* s, Py_ssize_t offset) {
+        PyObject* held = store_slot(s, offset);
+        return held != nullptr && PyByteArray_CheckExact(held) && reinterpret_cast<PyByteArrayObject*>(held)->ob_exports == 0;
+    };
+    std::int64_t rows[2];
+    for (int k = 0; k < 2; ++k) {
+        PyObject* s = k ? y : x;
+        for (const Py_ssize_t offset : {store_slots.rows, store_slots.qudits, store_slots.targets, store_slots.terms, store_slots.term_ends})
+            if (!free_bytes(s, offset)) return false;
+        rows[k] = PyByteArray_GET_SIZE(store_slot(s, store_slots.rows)) / static_cast<Py_ssize_t>(sizeof(StoreRow));
+        if (store_slot(s, store_slots.closed) != Py_False || !is_int(s, store_slots.readers, 0) || list(s, store_slots.pending) != 0
+            || list(s, store_slots.open_loops) != 0 || store_slot(s, store_slots.short_form) != Py_None || rows[k] == 0
+            || list(s, store_slots.nodes) < 0 || list(s, store_slots.starts) != list(s, store_slots.nodes)
+            || list(s, store_slots.heads) < 0 || list(s, store_slots.params) < 0
+            || !dict(s, store_slots.odd) || !dict(s, store_slots.leaves) || !dict(s, store_slots.known_heads)
+            || !dict(s, store_slots.joined))
+            return false;
+        if (list(s, store_slots.nodes)
+            && (store_slot(s, store_slots.exposed) != Py_False || !is_int(s, store_slots.checked, made)))
+            return false;
+    }
+    std::int64_t before = 0;
+    if (!instruction_int64(store_slot(x, store_slots.covered), before) || before < 0 || before > rows[0]
+        || (before == 0) != (list(x, store_slots.nodes) == 0) || store_slot(y, store_slots.folded) != Py_False || rows[0] + rows[1] >= kMaxRows
+        || store_slot(y, store_slots.lock) == nullptr)
+        return false;
+    const NoCollection guard;
+    nb::object leaf, calls;
+    if (list(y, store_slots.nodes) == 0) {
+        if (!is_int(y, store_slots.covered, 0) || !cover(x, before, rows[0])) return false;
+        cover(y, 0, rows[1]);
+        leaf = nb::borrow(PyList_GET_ITEM(store_slot(y, store_slots.nodes), 0));
+        calls = nb::borrow(y);
+    } else {
+        PyObject* held = PyList_GET_ITEM(store_slot(y, store_slots.nodes), 0);
+        if (list(y, store_slots.nodes) != 1 || !is_int(y, store_slots.covered, rows[1])
+            || reinterpret_cast<PyObject*>(Py_TYPE(held)) != shared_slots.type)
+            return false;
+        PyObject* store = store_slot(held, shared_slots.store);
+        if (store == nullptr || reinterpret_cast<PyObject*>(Py_TYPE(store)) != store_class || !cover(x, before, rows[0]))
+            return false;
+        leaf = nb::borrow(held);
+        calls = nb::borrow(store);
+    }
+    const nb::object key = take(PyLong_FromVoidPtr(leaf.ptr())), at = index_object(rows[0]);
+    const nb::object count = index_object(made), covered = index_object(rows[0] + rows[1]);
+    // One more round of a loop, or the second one, is store_again's or Python's.
+    PyObject* last = PyList_GET_ITEM(store_slot(x, store_slots.nodes), list(x, store_slots.nodes) - 1);
+    if (last == leaf.ptr()) return false;
+    if (PyTuple_CheckExact(last)) {
+        PyObject* body = PyTuple_GET_SIZE(last) == 2 ? PyTuple_GET_ITEM(last, 0) : nullptr;
+        if (body == nullptr || !PyTuple_CheckExact(body)
+            || (PyTuple_GET_SIZE(body) == 1 && PyTuple_GET_ITEM(body, 0) == leaf.ptr()))
+            return false;
+    }
+    PyObject* known = PyDict_GetItemWithError(store_slot(x, store_slots.joined), key.ptr());
+    if (known == nullptr && PyErr_Occurred()) throw nb::python_error();
+    const nb::object now = store_put_calls(x, calls, known == nullptr ? nb::none() : nb::borrow(known));
+    if (PyList_Append(store_slot(x, store_slots.starts), at.ptr()) < 0
+        || PyList_Append(store_slot(x, store_slots.nodes), leaf.ptr()) < 0
+        || PyDict_SetItem(store_slot(x, store_slots.leaves), key.ptr(), leaf.ptr()) < 0
+        || PyDict_SetItem(store_slot(x, store_slots.joined), key.ptr(), now.ptr()) < 0)
+        throw nb::python_error();
+    set_slot(x, store_slots.covered, covered);
+    set_slot(x, store_slots.checked, count);
+    // Last, as dropping what they hold can run other code.
+    const nb::object fresh = take(PyDict_New());
+    set_slot(x, store_slots.cache, nb::none());
+    set_slot(x, store_slots.bare, nb::none());
+    set_slot(x, store_slots.derived, fresh);
+    return true;
+}
+
+// store_again or else store_behind for two circuits given by their __dict__: also what Circuit.__iadd__ checks
+// before them.  `shared` is the class _Shared.
+bool circuit_again(nb::handle a, nb::handle b, std::int64_t made, nb::handle shared) {
     if (!PyDict_CheckExact(a.ptr()) || !PyDict_CheckExact(b.ptr())) return false;
     static PyObject* const names[3] = {PyUnicode_InternFromString("dimension"), PyUnicode_InternFromString("num_qudits"),
                                        PyUnicode_InternFromString("operations")};
@@ -576,7 +881,7 @@ bool circuit_again(nb::handle a, nb::handle b, std::int64_t made) {
     if (numbers[0][0] != numbers[1][0] || numbers[0][1] < numbers[1][1] || PyList_CheckExact(x) || PyList_CheckExact(y)
         || reinterpret_cast<PyObject*>(Py_TYPE(x)) != store_class || Py_TYPE(x) != Py_TYPE(y))
         return false;
-    return store_again(held[0][2], held[1][2], made);
+    return store_again(held[0][2], held[1][2], made) || store_behind(x, y, made, shared.ptr());
 }
 
 }  // namespace
@@ -586,7 +891,8 @@ void bind_circuit_loops(nb::module_& m) {
           "The arrays of a store with its loops written out (see sdim.circuit._OperationStore._unfold).");
     m.def("store_slice", &store_slice, "store"_a, "made"_a, "start"_a, "stop"_a);
     m.def("store_again", &store_again, "store"_a, "more"_a, "made"_a);
-    m.def("circuit_again", &circuit_again, "circuit"_a, "more"_a, "made"_a);
+    m.def("circuit_again", &circuit_again, "circuit"_a, "more"_a, "made"_a, "shared"_a);
+    m.def("store_heads_compared", [] { return heads_compared; }, "How many pairs of heads the joins have compared, for the tests.");
     m.def("store_put_calls", &store_put_calls, "store"_a, "calls"_a, "known"_a.none());
 }
 

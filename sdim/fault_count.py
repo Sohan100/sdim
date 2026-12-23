@@ -176,7 +176,7 @@ import threading
 from typing import NamedTuple
 
 import numpy as np
-import numpy.random
+import numpy.random as _numpy_random  # noqa: F401  (loaded here so that a first sample does not pay for it)
 
 from . import _backend
 from ._geometric import _skip_unit, log_keep as _log_keep, log_unit as _log_unit

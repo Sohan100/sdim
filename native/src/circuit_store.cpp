@@ -20,8 +20,6 @@ namespace sdim_native {
 
 StoreSlots store_slots;
 
-namespace {
-
 Py_ssize_t slot_offset(PyObject* type, const char* name) {
     nb::object key = nb::steal(PyUnicode_InternFromString(name));
     if (!key.is_valid()) return -1;
@@ -30,6 +28,8 @@ Py_ssize_t slot_offset(PyObject* type, const char* name) {
     PyMemberDef* member = reinterpret_cast<PyMemberDescrObject*>(descr)->d_member;
     return member->type == T_OBJECT_EX || member->type == T_OBJECT ? member->offset : -1;
 }
+
+namespace {
 
 bool same_text(PyObject* a, PyObject* b) {
     if (a == b) return true;
@@ -110,6 +110,9 @@ bool configure_store(PyObject* type) {
         {&StoreSlots::nodes, "nodes"}, {&StoreSlots::starts, "starts"}, {&StoreSlots::covered, "covered"},
         {&StoreSlots::short_form, "short"}, {&StoreSlots::cache, "_cache"}, {&StoreSlots::derived, "_derived"},
         {&StoreSlots::checked, "_checked"}, {&StoreSlots::exposed, "_exposed"},
+        {&StoreSlots::lock, "lock"}, {&StoreSlots::made, "made"}, {&StoreSlots::taken, "taken"}, {&StoreSlots::bare, "_bare"},
+        {&StoreSlots::known_heads, "_known_heads"}, {&StoreSlots::leaves, "leaves"}, {&StoreSlots::joined, "joined"},
+        {&StoreSlots::head_table, "_head_table"},
     };
     StoreSlots found;
     for (auto& n : names) {
