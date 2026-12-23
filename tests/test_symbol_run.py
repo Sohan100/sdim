@@ -231,3 +231,23 @@ def test_any_part_of_the_shots(q, backend):
         assert np.array_equal(run.sample(shots, 5, first=first), whole[first:first + shots])
     with pytest.raises(ValueError, match="below"):
         run.sample(2, 5, first=2 ** 63 - 2)
+
+
+@pytest.mark.skipif(_backend._native() is None, reason="sdim._native is not in use")
+@pytest.mark.parametrize("n", (256, 300, 520))
+def test_native_and_numba_agree_on_scrambled_circuits(n):
+    # From 256 qubits on, the C++ kernel takes several random outcomes at once.
+    rng = np.random.default_rng(n)
+    circuit = Circuit(n, 2)
+    for layer in range(3):
+        for _ in range((12, 3, 1)[layer] * n):
+            a = int(rng.integers(n))
+            name = ("H", "P", "X", "Z", "CNOT", "CZ")[rng.integers(6)]
+            circuit.add_gate(name, a, *([int((a + rng.integers(1, n)) % n)] if name[0] == "C" else []))
+        for a in rng.permutation(n)[:n if layer == 2 else n // 2].tolist():
+            circuit.add_gate(("M", "M_X", "RESET")[rng.integers(3)], a)
+        circuit.add_gate("M", 0)
+        circuit.add_gate("FEEDBACK", int(rng.integers(n)), rec=-1, pauli="Y")
+    for resets in (True, False):
+        assert_equal_runs(SymbolRun(circuit, resets=resets, backend="numba"),
+                          SymbolRun(circuit, resets=resets, backend="native"))

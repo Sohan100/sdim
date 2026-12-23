@@ -4,7 +4,7 @@ import random
 import numpy as np
 
 from sdim import Circuit, Program
-from sdim._form_shots import forms_for, sample_records
+from sdim._form_shots import forms_for, program_forms, sample_measurements, sample_records
 from sdim._symbol_run import SymbolRun
 from tests.test_fixed_records import random_circuit
 
@@ -54,3 +54,58 @@ def test_forms_chunks_and_refusals():
         other = Circuit(1, q)
         other.add_gate(name, 0, **params)
         assert forms_for(other) is None
+
+
+def test_a_program_keeps_its_forms():
+    circuit = Circuit(2, 2)
+    circuit.add_gate("H", 0)
+    circuit.add_gate("CNOT", 0, 1)
+    circuit.add_gate("M", [0, 1])
+    program = Program(circuit)
+    shots = sample_measurements(program, 200)
+    assert shots.dtype == np.int64 and (shots[:, 0] == shots[:, 1]).all() and 0 < shots[:, 0].sum() < 200
+    run = program_forms(program)
+    assert program_forms(program) is run
+    # A change of the circuit, also in place, makes new forms.
+    circuit.add_gate("X", 0)
+    circuit.add_gate("M", 0)
+    shots = sample_measurements(program, 200, "auto")
+    assert shots.dtype == np.uint8 and shots.shape == (200, 3) and (shots[:, 2] == 1 - shots[:, 0]).all()
+    assert program_forms(program) is not run
+    packed = sample_measurements(program, 9, bit_packed=True)
+    assert packed.shape == (9, 1)
+    for seeds in ((1, 2), (2, 1), (1, 1)):
+        random.seed(seeds[0])
+        np.random.seed(seeds[1])
+        first = sample_measurements(program, 100)
+        random.seed(seeds[0])
+        np.random.seed(seeds[1])
+        assert np.array_equal(first, sample_measurements(program, 100))
+
+
+def test_a_program_of_several_circuits():
+    rng = np.random.default_rng(4)
+    parts = [clifford(rng, 3, 15) for _ in range(3)]
+    joined = parts[0] + parts[1] + parts[2]
+    program = Program(parts[0])
+    for part in parts[1:]:
+        program.append_circuit(part)
+    ours, theirs = program_forms(program), SymbolRun(joined)
+    for name in ("constant", "start", "symbol", "coef", "random"):
+        assert np.array_equal(getattr(ours, name), getattr(theirs, name))
+
+
+def test_programs_that_the_forms_do_not_serve():
+    for name, q, params in (("N1", 2, {"prob": 0.1}), ("H", 3, {})):
+        circuit = Circuit(1, q)
+        circuit.add_gate(name, 0, **params)
+        circuit.add_gate("M", 0)
+        assert sample_measurements(Program(circuit), 5) is None
+    circuit = Circuit(1, 2)
+    circuit.add_gate("X", 0)
+    first = Program(circuit)
+    first.simulate()
+    measured = Circuit(1, 2)
+    measured.add_gate("M", 0)
+    assert sample_measurements(Program(measured, tableau=first.stabilizer_tableau), 5) is None
+    assert (sample_measurements(Program(measured), 5) == 0).all()
