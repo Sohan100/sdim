@@ -34,5 +34,13 @@ export here out SAN_DIR
 
 for j in $JOBS; do echo "$j"; done | xargs -P "${P:-4}" -L 1 bash -c 'run "$0"'
 sort "$out/runs.tsv"
+# The files of a failed job do not outlive a CI runner, so print what says why it failed.
+grep -vP '\tpure=0\tnative=0\tlines=[1-9]\d*\tdiffer=0\treports=0\t' "$out/runs.tsv" | cut -f1 | while read -r j; do
+  name=${j//:/-}
+  echo "---- $j"
+  cat "$out"/report-"$name".* 2>/dev/null | head -60
+  diff "$out/$name.pure" "$out/$name.native" | head -10 | cut -c1-300
+  tail -n 5 "$out/$name.pure.err" "$out/$name.native.err" | cut -c1-300
+done
 [ "$(wc -l < "$out/runs.tsv")" -eq "$(echo $JOBS | wc -w)" ] &&
   ! grep -qvP '\tpure=0\tnative=0\tlines=[1-9]\d*\tdiffer=0\treports=0\t' "$out/runs.tsv"
