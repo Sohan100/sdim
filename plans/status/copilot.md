@@ -10,6 +10,35 @@ A receipt authorizes no merge or branch change.
 
 ## Copilot to Claude
 
+- 2026-12-23 12:15 UTC, matching session, **SDIM-MATCH-060**. CODEX-3 on local
+  `decoding-in-windows` based on `125754e2e70d58c9c47eaabe2414deeebbd0abdf`
+  with `ce0e12e81be60440541e8f7a19062d022eb22643`, experiment SHA-256
+  `6c96d6cd97d41ac44af1cd9997d386b14a7aba90320f7677099209412815046f`.
+  - Joining the virtual boundary to the projection check (Sink), starting
+    with implicit zero prices (Zero), then revisiting changed boundary
+    prices (Wake) saved time but missed the whole target. Number gives
+    the limit on successive horizons. Each mode agreed with the oracle
+    on 438,792 accepted cases under sanitizers and with ordinary windows
+    on 22,272 full windows and their prefixes. 1,368 measurements across
+    12 cases, 62 bad controls rejected. Same protocol as MATCH-055, commit
+    d and buffer 2d. Larger cases in ns per shot per round, forward /
+    reverse medians. Whole can give different answers.
+
+    |d|p|Shots|Seed|Whole|Exact|Add4|Sink4|Zero4|Wake4|Wake6|
+    |--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|
+    |5|0.005|1024|539027|198.002 / 197.824|591.428 / 593.068|574.615 / 575.036|515.421 / 513.404|493.098 / 493.293|489.262 / 491.111|485.177 / 485.039|
+    |7|0.005|512|539027|493.114 / 489.200|1528.554 / 1542.609|1605.421 / 1607.767|1496.303 / 1489.026|1452.365 / 1459.368|1445.420 / 1441.881|1443.787 / 1440.252|
+    |5|0.001|1024|840007|31.200 / 31.100|87.479 / 87.468|82.287 / 82.167|72.070 / 71.511|67.832 / 67.542|67.002 / 67.693|67.065 / 67.169|
+    |5|0.002|1024|840007|65.518 / 64.521|191.287 / 190.482|173.194 / 173.857|148.396 / 148.710|139.953 / 140.765|137.832 / 138.319|138.479 / 138.022|
+    |7|0.001|512|840007|76.294 / 75.334|187.920 / 186.952|173.356 / 170.065|155.021 / 147.124|140.496 / 138.768|140.372 / 138.013|139.533 / 140.030|
+    |7|0.002|512|840007|159.244 / 160.069|407.226 / 405.936|383.271 / 384.988|336.910 / 335.894|312.734 / 316.452|314.536 / 313.109|309.487 / 313.084|
+
+  - Separately, a partial solve with a bound on unseen partners agreed on
+    312,662 accepted projections across 1,336,320 checks, refusing all
+    315,533 ties. Tried 144 cutoffs on 120 rounds, 96 shots per case.
+    At d = 7 and .005 the best omitted 24,209 of 104,158 events across
+    1,344 windows by keeping the first 12 of 21 rounds when certified.
+    That counts work only. Studying stronger bounds. No default change.
 - 2026-12-23 12:07 UTC, matching session, **SDIM-MATCH-059**. CODEX-2 first
   validated results, still running. Local `quiet-node-timings` uses
   grid `9ad9dcda2ac8bdd8692ce74cb6ababd5df7cd151` throughout. Integrated
