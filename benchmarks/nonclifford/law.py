@@ -61,7 +61,7 @@ TWO = {
     "CH": np.block([[I2, 0 * I2], [0 * I2, H]]),
 }
 CCZ = np.diag([1, 1, 1, 1, 1, 1, 1, -1])
-KNOWN = set(ONE) | set(TWO) | {"I", "CCZ", "R", "RX", "M", "MX", "MPP", "X_ERROR", "Y_ERROR", "Z_ERROR",
+KNOWN = set(ONE) | set(TWO) | {"MR", "I", "CCZ", "R", "RX", "M", "MX", "MPP", "X_ERROR", "Y_ERROR", "Z_ERROR",
                                "DEPOLARIZE1", "DEPOLARIZE2", "DETECTOR", "OBSERVABLE_INCLUDE", "TICK",
                                "QUBIT_COORDS", "SHIFT_COORDS"}
 NOISE = {"X_ERROR", "Y_ERROR", "Z_ERROR", "DEPOLARIZE1", "DEPOLARIZE2"}
@@ -81,6 +81,11 @@ def parse(text):
         args = [float(a) for a in args.split(",")] if args else []
         if name in ("M", "MX") and args:
             raise ValueError("measurement noise is not enumerated")
+        if name == "MR":
+            if args or len(rest) != len(set(rest)):
+                raise ValueError("MR with noise or a repeated target is not enumerated")
+            ops += [("M", [], rest), ("R", [], rest)]
+            continue
         ops.append((name, args, rest))
     return ops
 
@@ -284,7 +289,12 @@ def check(args):
                 continue
             counts = np.array(record["all"]["counts"])
             index = np.arange(1 << width)
-            tried = [(chi_square(counts, probs[index ^ r]), r) for r in ([0] if result["raw"] else offsets)]
+            # The state engine of sdim subtracts an output's noiseless value only where that output is constant,
+            # which with random detectors need not be a noiseless row.
+            rows = reference(text, n_det)
+            fixed = sum(1 << j for j in range(width) if all(row[j] for row in rows))
+            own = [fixed] if label.startswith("sdim_state") else offsets
+            tried = [(chi_square(counts, probs[index ^ r]), r) for r in ([0] if result["raw"] else own)]
             p_all, r = max(tried)
             text_cell = f"{'pass' if p_all > threshold else 'FAIL'} p={p_all:.3g}"
             if "error" in record["post"]:
@@ -312,7 +322,11 @@ def main():
     ap.add_argument("--label")
     ap.add_argument("--shots", type=int, default=2_000_000)
     ap.add_argument("--out", required=True)
+    ap.add_argument("--stim", action="append", default=[], metavar="NAME=PATH", help="check this file as well")
     args = ap.parse_args()
+    for item in args.stim:
+        name, path = item.split("=", 1)
+        LAW[name] = lambda path=path: Path(path).read_text()
     (sample if args.what == "sample" else check)(args)
 
 

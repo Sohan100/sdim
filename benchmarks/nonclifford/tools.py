@@ -58,6 +58,19 @@ class Sdim:
         return det, obs
 
 
+class SdimState(Sdim):
+    """compile_sampler with the private `_state` flag: circuits whose T gates do not commute go to the
+    state engine."""
+
+    name = "sdim_state"
+
+    def compile(self, text, postselect=False):
+        sampler = self.magic.compile_sampler(self.from_stim(text), seed=self.seed, dtype="auto", _state=True)
+        if postselect:
+            sampler._grid_mask = np.ones(sampler.sample(0)[0].shape[1], dtype=bool)
+        return sampler
+
+
 class Clifft:
     name = "clifft"
     records_only = False
@@ -168,4 +181,4 @@ class Xtim:
         return det[keep], obs[keep]
 
 
-ADAPTERS = {a.name: a for a in (Sdim, Clifft, ClifftShare, ClifftRecon, Tsim, Xtim)}
+ADAPTERS = {a.name: a for a in (Sdim, SdimState, Clifft, ClifftShare, ClifftRecon, Tsim, Xtim)}
