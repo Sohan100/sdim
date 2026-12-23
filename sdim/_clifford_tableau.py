@@ -13,7 +13,9 @@ number of gates is O(n^2) at every q.
 
 from __future__ import annotations
 
+import itertools
 import math
+import operator
 
 import numpy as np
 
@@ -376,6 +378,36 @@ class CliffordTableau(TableauEntries):
         """U Z_k U^dagger."""
         return self.zs.row(int(k))
 
+    def y_output(self, k: int) -> PauliString:
+        """U W U^dagger for the Weyl operator W of X_k and Z_k, which is Y_k at q = 2."""
+        return self(self._generator(k, 1, 1))
+
+    def inverse_x_output(self, k: int) -> PauliString:
+        """U^dagger X_k U, without the rest of the inverse."""
+        return self._inverse_output(k, 1, 0)
+
+    def inverse_y_output(self, k: int) -> PauliString:
+        """U^dagger W U for the W of `y_output`."""
+        return self._inverse_output(k, 1, 1)
+
+    def inverse_z_output(self, k: int) -> PauliString:
+        """U^dagger Z_k U."""
+        return self._inverse_output(k, 0, 1)
+
+    def _generator(self, k, x, z):
+        n, k = len(self), int(k)
+        if not -n <= k < n:
+            raise IndexError(f"qudit {k} is not one of {n}.")
+        return PauliString.from_factors({k % n: (x, z)}, self.dimension, n)
+
+    def _inverse_output(self, k, x, z):
+        q, wanted = self.dimension, self._generator(k, x, z)
+        k = int(k)
+        # The columns of the inverse, as in `inverse`.
+        xs, zs = self.xs, self.zs
+        bare = PauliString((x * zs.z[:, k] - z * zs.x[:, k]) % q, (z * xs.x[:, k] - x * xs.z[:, k]) % q, q)
+        return bare.times_phase(wanted.phase - self(bare).phase)
+
     def to_stabilizers(self) -> PauliString:
         """The n stabilizers of U|0...0>, the images of Z_0, Z_1, ..."""
         return self.zs
@@ -433,6 +465,131 @@ class CliffordTableau(TableauEntries):
     def __mul__(self, other) -> CliffordTableau:
         """The operator product: self after other."""
         return other.then(self) if isinstance(other, CliffordTableau) else NotImplemented
+
+    def __add__(self, other) -> CliffordTableau:
+        """The operation on both sets of qudits, those of `other` after those of self."""
+        if not isinstance(other, CliffordTableau):
+            return NotImplemented
+        q, n, m = self.dimension, len(self), len(other)
+        left, right = PauliString.identity(n, q, (m,)), PauliString.identity(m, q, (n,))
+        parts = [(ours + right, left + theirs) for ours, theirs in ((self.xs, other.xs), (self.zs, other.zs))]
+        return self._of(*(PauliString._of(*(np.concatenate(pair) for pair in
+                                            ((a.x, b.x), (a.z, b.z), (a.phase, b.phase))), q) for a, b in parts))
+
+    def __pow__(self, exponent: int) -> CliffordTableau:
+        """U^exponent, for negative exponents a power of the inverse."""
+        exponent = operator.index(exponent)
+        base = self if exponent >= 0 else self.inverse()
+        made, exponent = CliffordTableau(len(self), self.dimension), abs(exponent)
+        while exponent:
+            if exponent & 1:
+                made = made.then(base)
+            exponent >>= 1
+            if exponent:
+                base = base.then(base)
+        return made
+
+    def copy(self) -> CliffordTableau:
+        """A tableau that `append` and `prepend` on this one do not change."""
+        made = object.__new__(CliffordTableau)
+        made.__dict__.update(self.__dict__)
+        return made
+
+    def _targets(self, gate, targets):
+        if gate.dimension != self.dimension:
+            raise ValueError(f"tableaus of dimension {self.dimension} and {gate.dimension} do not go together.")
+        n, targets = len(self), [operator.index(k) for k in targets]
+        if len(targets) != len(gate) or len(set(targets)) != len(targets):
+            raise ValueError(f"an operation on {len(gate)} qudits needs as many different targets, not {targets}.")
+        for k in targets:
+            if not 0 <= k < n:
+                raise IndexError(f"qudit {k} is not one of {n}.")
+        return targets
+
+    def append(self, gate: CliffordTableau, targets) -> None:
+        """Changes U to `gate` on the qudits `targets` after U."""
+        targets, q = self._targets(gate, targets), self.dimension
+        rows = []
+        for old in (self.xs, self.zs):
+            x, z = old.x.copy(), old.z.copy()
+            # X^x Z^z is the product of its parts on the targets and on the rest, with no phase.
+            new = gate(PauliString(x[:, targets], z[:, targets], q))
+            x[:, targets], z[:, targets] = new.x, new.z
+            rows.append(PauliString(x, z, q, old.phase + new.phase))
+        self._set(*rows)
+
+    def prepend(self, gate: CliffordTableau, targets) -> None:
+        """Changes U to `gate` on the qudits `targets` before U."""
+        targets, q, n = self._targets(gate, targets), self.dimension, len(self)
+        rows = []
+        for old, part in ((self.xs, gate.xs), (self.zs, gate.zs)):
+            x, z = np.zeros((2, len(targets), n), dtype=np.int64)
+            x[:, targets], z[:, targets] = part.x, part.z
+            new = self(PauliString(x, z, q, part.phase))
+            whole = old.x.copy(), old.z.copy(), old.phase.copy()
+            for array, value in zip(whole, (new.x, new.z, new.phase)):
+                array[targets] = value
+            rows.append(PauliString._of(*whole, q))
+        self._set(*rows)
+
+    @classmethod
+    def iter_all(cls, num_qudits: int, dimension: int = 2, *, unsigned: bool = False):
+        """
+        Every Clifford operation on n qudits once, one at a time.
+
+        Args:
+            num_qudits, dimension (int): n and q.  There are q^(n^2 + 2 n) (q^2 - 1) (q^4 - 1) ... (q^(2 n) - 1).
+            unsigned (bool): Only those whose images are Weyl operators without a phase, one in q^(2 n).
+
+        Raises:
+            ValueError: If q^(2 n) is above 2^20, which nobody could wait for.
+        """
+        q, n = check_dimension(dimension), operator.index(num_qudits)
+        if n < 0 or q ** (2 * n) > 1 << 20:
+            raise ValueError(f"there are too many operations on {n} qudits of dimension {q} to go through.")
+        return cls._all(n, q, unsigned)
+
+    @classmethod
+    def _all(cls, n, q, unsigned):
+        labels = np.indices((q,) * (2 * n), dtype=np.int64).reshape(2 * n, q ** (2 * n)).T
+        unit = 2 if q == 2 else 1
+
+        def commutators(rows, one):
+            return (dot(rows[:, n:], one[:n], q) - dot(rows[:, :n], one[n:], q)) % q
+
+        def pairs(rows, chosen):
+            """Fills in the images of one generator pair after the other from the labels that commute with the others."""
+            if len(chosen) == 2 * n:
+                yield np.array(chosen, dtype=np.int64).reshape(2 * n, 2 * n)
+                return
+            for x_image in rows[rows.any(axis=1)]:
+                c = commutators(rows, x_image)
+                left = rows[c == 0]
+                for z_image in rows[c == 1]:
+                    yield from pairs(left[commutators(left, z_image) == 0], [*chosen, x_image, z_image])
+
+        for made in pairs(labels, []):
+            xs, zs = (PauliString.weyl(made[k::2, :n], made[k::2, n:], q) for k in (0, 1))
+            for phases in [(0,) * (2 * n)] if unsigned else itertools.product(range(0, unit * q, unit), repeat=2 * n):
+                yield cls._of(xs.times_phase(phases[:n]), zs.times_phase(phases[n:]))
+
+    @classmethod
+    def from_pauli_string(cls, string: PauliString) -> CliffordTableau:
+        """Conjugation by a Pauli string.  Its phase does not matter."""
+        string._single("from_pauli_string")
+        made = cls(len(string), string.dimension)
+        unit = 2 if string.dimension == 2 else 1
+        return cls._of(*(part.times_phase(unit * string.commutator(part)) for part in (made.xs, made.zs)))
+
+    def to_pauli_string(self) -> PauliString:
+        """The Weyl operator that acts as U.  Raises ValueError if U is not a Pauli string."""
+        n, q = len(self), self.dimension
+        plain = CliffordTableau(n, q)
+        if not all(np.array_equal(a.x, b.x) and np.array_equal(a.z, b.z)
+                   for a, b in ((self.xs, plain.xs), (self.zs, plain.zs))):
+            raise ValueError("the operation is not a Pauli string.")
+        unit = 2 if q == 2 else 1
+        return PauliString.weyl(-(self.zs.phase // unit) % q, self.xs.phase // unit % q, q)
 
     def inverse(self) -> CliffordTableau:
         """The operation U^dagger."""
@@ -666,3 +823,57 @@ def postselect(state: ExtendedTableau, qudits, value: int = 0) -> None:
         for name, array in before.items():
             setattr(state, name, array)
         raise
+
+
+def _set_state(state: ExtendedTableau, tableau: CliffordTableau) -> None:
+    for names, rows in ((("x_block", "z_block", "phase_vector"), tableau.zs),
+                        (("destab_x_block", "destab_z_block", "destab_phase_vector"), tableau.xs)):
+        for name, part in zip(names, (rows.x, rows.z, rows.phase)):
+            setattr(state, name, np.array(part.T, order="C"))
+
+
+def _checked_state(state: ExtendedTableau, dimension: int) -> None:
+    if state.dimension != dimension:
+        raise ValueError(f"the state has dimension {state.dimension}, not {dimension}.")
+
+
+def current_inverse_tableau(state: ExtendedTableau) -> CliffordTableau:
+    """U^dagger for an operation U with U|0...0> the state."""
+    return CliffordTableau.from_state(state).inverse()
+
+
+def set_inverse_tableau(state: ExtendedTableau, inverse: CliffordTableau) -> None:
+    """Changes the state to U|0...0> for inverse = U^dagger.  Qudits after those of the tableau are then in |0>."""
+    _checked_state(state, inverse.dimension)
+    more = state.num_qudits - len(inverse)
+    if more < 0:
+        raise ValueError(f"a tableau of {len(inverse)} qudits does not fit a state of {state.num_qudits}.")
+    _set_state(state, inverse.inverse() + CliffordTableau(more, state.dimension))
+
+
+def do_tableau(state: ExtendedTableau, tableau: CliffordTableau, targets) -> None:
+    """Applies an operation to the qudits `targets` of a state."""
+    _checked_state(state, tableau.dimension)
+    made = CliffordTableau.from_state(state)
+    made.append(tableau, targets)
+    _set_state(state, made)
+
+
+def measure_kickback(state: ExtendedTableau, qudit: int) -> tuple:
+    """
+    Measures a qudit.  Returns its value and None, or for a random value a Pauli string K without a phase: K takes the
+    state after the measurement to the one with the value + 1 (mod q), and the other values come from its powers.
+    """
+    n, qudit = state.num_qudits, operator.index(qudit)
+    if not 0 <= qudit < n:
+        raise IndexError(f"qudit {qudit} is not one of {n}.")
+    q = check_dimension(state.dimension)
+    powers = np.asarray(state.x_block)[qudit] % q
+    kick = None
+    if powers.any():
+        # A stabilizer of the state before that moves the qudit commutes with all other stabilizers of the state after.
+        p = int(np.flatnonzero(powers)[0])
+        by = pow(int(powers[p]), -1, q)
+        x, z = (np.asarray(block)[:, p].astype(np.int64) % q * by % q for block in (state.x_block, state.z_block))
+        kick = PauliString.weyl(x, z, q)
+    return state.measure(qudit).measurement_value, kick

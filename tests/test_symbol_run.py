@@ -5,6 +5,8 @@ vectors, the numba twin against the extension, and shots against the forms.
 import itertools
 
 import numba
+import signal
+
 import numpy as np
 import pytest
 
@@ -335,3 +337,37 @@ def test_a_run_stops_at_a_limit_of_terms(q, backend):
     assert_equal_runs(run, SymbolRun(circuit, backend=backend))
     with pytest.raises(TooManyTerms, match="more than 3 terms"):
         SymbolRun._of_arrays(4, q, fields, circuit.gate_data, backend=backend, most_terms=3)
+
+
+@pytest.mark.skipif(_backend._native() is None or not hasattr(signal, "setitimer"), reason="needs the run in C++ and a timer")
+@pytest.mark.parametrize("q", (2, 3, 5))
+def test_signals_are_handled_during_a_run(q):
+    rng = np.random.default_rng(q)
+    n = {2: 6000, 3: 1500, 5: 1500}[q]
+    circuit = Circuit(n, q)
+    for _ in range(400):       # A run of several tenths of a second, as it looks for signals in every one of them.
+        order = rng.permutation(n)
+        circuit.add_gates("H", order[::2].tolist())
+        circuit.add_gates("P", order[::3].tolist())
+        circuit.add_gates("CNOT", order[:n // 2].tolist(), order[n // 2:].tolist())
+    circuit.add_gate("M", list(range(n)))
+
+    def stop(*_):
+        raise KeyboardInterrupt
+
+    calls = []
+    before = signal.signal(signal.SIGALRM, stop)
+    try:
+        signal.setitimer(signal.ITIMER_REAL, 0.1)
+        with pytest.raises(KeyboardInterrupt):
+            SymbolRun(circuit)
+        # Signals that wait for the end of the run would make one call.
+        signal.signal(signal.SIGALRM, lambda *_: calls.append(None))
+        signal.setitimer(signal.ITIMER_REAL, 0.02, 0.02)
+        made = SymbolRun(circuit)
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, before)
+    assert len(calls) > 1
+    again = SymbolRun(circuit)
+    assert all(np.array_equal(getattr(made, name), getattr(again, name)) for name in ("constant", "start", "symbol", "coef"))

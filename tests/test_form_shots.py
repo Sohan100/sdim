@@ -1,4 +1,5 @@
 """sdim._form_shots: the records of a program from forms, their law, and the choice between forms and relations."""
+import functools
 import itertools
 import random
 from concurrent.futures import ThreadPoolExecutor
@@ -9,7 +10,7 @@ import pytest
 from sdim import Circuit, Program, _backend, _form_shots
 from sdim import _measurement_records as records
 from sdim._form_shots import FormPlan, first_plan, form_plan
-from sdim._symbol_run import SymbolRun, stream_key
+from sdim._symbol_run import SymbolRun, circuit_arrays, stream_key
 from tests import _statevector
 from tests.test_fixed_records import random_circuit
 from tests.test_symbol_run import random_circuit as mixed_circuit
@@ -110,7 +111,7 @@ def test_the_shot_that_a_call_leaves():
             for forms in (True, False):
                 with pytest.MonkeyPatch.context() as patch:
                     if not forms:
-                        patch.setattr(_form_shots, "first_plan", records.plan_of)
+                        patch.setattr(_form_shots, "first_plan", lambda circuits, n, q, program: records.plan_of(circuits, n, q))
                     program = Program(circuit)
                     random.seed(case)
                     np.random.seed(case)
@@ -321,3 +322,182 @@ def test_a_scalar_that_is_changed_in_place_is_seen(small, monkeypatch):
         assert (program.sample_measurements(3) == value).all()
         assert (program.sample_measurements(3) == value).all()
     assert (type(program._record_plan[1]) is FormPlan) == (small == 0)
+
+
+def layers(q, n, depth, rng, *, noise=0.0, rounds=1, measured=None, scalars=True):
+    """Random gates on random pairs of qudits, with measurements and resets after each round."""
+    circuit = Circuit(n, q)
+    for _ in range(rounds):
+        for _ in range(depth):
+            for a, b in rng.permutation(n)[:n // 2 * 2].reshape(-1, 2).tolist():
+                circuit.add_gate(("CNOT", "CZ", "CNOT_INV", "SWAP")[rng.integers(4)], a, b)
+                circuit.add_gate(("H", "P", "H_INV", "P_INV", "X", "Z")[rng.integers(6)], a)
+                if scalars and q > 2 and rng.random() < 0.2:
+                    circuit.add_gate("MUL", b, a=int(rng.integers(1, q)))
+                if noise:
+                    circuit.add_gate("N1", a, prob=noise)
+        for a in rng.permutation(n)[:measured or n].tolist():
+            circuit.add_gate(("M", "M_X", "RESET")[rng.integers(3)], a)
+    return circuit
+
+
+def calls(program, shots, seed):
+    """The rows of calls for these numbers of shots, and what they leave of the generators and the program."""
+    np.random.seed(seed)
+    random.seed(seed)
+    out = []
+    for count in shots:
+        rows = program.sample_measurements(count)
+        out.append((rows.dtype, rows.shape, rows.flags.c_contiguous, rows.tobytes(), random.random(), np.random.random()))
+    return out, str(program.measurement_results)
+
+
+@pytest.mark.parametrize("q", (2, 3, 5, 65537, 2147483629))
+def test_a_first_shot_of_the_tableau_is_the_row_of_the_plan(q, monkeypatch):
+    rng = np.random.default_rng(q)
+    ran = []
+    first_row = _form_shots.first_row
+    monkeypatch.setattr(_form_shots, "first_row", lambda *args: ran.append(first_row(*args)) or ran[-1])
+    for case in range(8):
+        n = int(rng.integers(64, 90))
+        circuit = layers(q, n, int(rng.integers(1, 6)), rng, rounds=int(rng.integers(1, 4)), measured=int(rng.integers(1, n)),
+                         scalars=case == 7)
+        if case % 2:
+            circuit = circuit * 3
+        circuit.add_gate("DETECTOR", expr="rec[-1]")
+        with monkeypatch.context() as patch:
+            patch.setattr(_form_shots, "first_row", lambda *args: None)
+            plans = calls(Program(circuit), (1, 1, 64), case), calls(Program(circuit), (1,), case)
+        ran.clear()
+        program = Program(circuit)
+        found = calls(program, (1, 1, 64), case), calls(Program(circuit), (1,), case)
+        assert found == plans
+        # The shot in C++ leaves MUL to the plan.
+        if q > 2 and _backend._native() is not None and case < 7:
+            assert [row is not None for row in ran] == [True, False, True]
+        else:
+            assert all(row is None for row in ran)
+        # The same key gives this row first in a call of 66 shots.
+        whole = rows_of(program._record_plan[1], 66, case)
+        if ran[0] is not None:
+            with monkeypatch.context() as patch:
+                patch.setattr(records, "_seed_key", lambda: stream_key(case))
+                assert np.array_equal(Program(circuit).sample_measurements(1), whole[:1])
+
+
+def test_what_the_first_shot_leaves_to_a_plan():
+    rng = np.random.default_rng(2)
+
+    def takes(circuit, q=3):
+        n = circuit.num_qudits
+        return _form_shots.first_row(Program(circuit), circuit, n, q) is not None
+    native = _backend._native() is not None
+    layers = functools.partial(globals()["layers"], scalars=False)
+    assert takes(layers(3, 64, 2, rng)) == native
+    for circuit in (layers(3, 31, 2, rng), layers(3, 64, 2, rng, noise=0.1), Circuit(64, 3)):
+        assert not takes(circuit)
+    # At most 4,096 records.
+    for more in (0, 1):
+        circuit = layers(3, 64, 1, rng, rounds=64)
+        for _ in range(more):
+            circuit.add_gate("M", 0)
+        assert takes(circuit) == (native and not more)
+    # A list of instructions is left out, and a circuit that has changed is new.
+    circuit = layers(3, 64, 2, rng)
+    program = Program(circuit)
+    first = _form_shots.first_row(program, circuit, 64, 3)
+    assert (first is not None) == native
+    assert _form_shots.first_row(program, circuit, 64, 3) is None
+    circuit.add_gate("M", 0)
+    assert (_form_shots.first_row(program, circuit, 64, 3) is not None) == native
+    circuit.operations
+    assert _form_shots.first_row(Program(circuit), circuit, 64, 3) is None
+    # A wrong detector raises what the default sampler raises.
+    circuit = layers(3, 64, 1, rng)
+    circuit.add_gate("DETECTOR", expr="rec[-65]")
+    with pytest.raises(ValueError) as ours:
+        Program(circuit).sample_measurements(1)
+    with pytest.raises(ValueError) as theirs:
+        without_switch(Program(circuit), 1)
+    assert str(ours.value) == str(theirs.value)
+
+
+@pytest.mark.parametrize("q", (3, 5, 2147483629))
+def test_dense_circuits_with_noise_keep_the_default_sampler(q, monkeypatch):
+    rng = np.random.default_rng(q)
+    for noise in (0.0, 0.01):
+        for depth in (1, 10):
+            circuit = layers(q, 128, depth, rng, noise=noise)
+            dense = bool(noise) and depth == 10
+            assert _form_shots.is_dense([circuit], 128, q) == dense
+            assert (first_plan([circuit], 128, q) is None) == dense
+            if dense:
+                results = []
+                for one in (Program(circuit), Program(circuit)):
+                    np.random.seed(1)
+                    random.seed(1)
+                    results.append(one.sample_measurements(20) if not results else without_switch(one, 20))
+                assert np.array_equal(*results)
+    # The rule starts at 128 qudits and q = 3.
+    assert first_plan([layers(q, 127, 10, rng, noise=0.01)], 127, q) is not None
+    assert first_plan([layers(2, 128, 10, rng, noise=0.01)], 128, 2) is not None
+
+
+@pytest.mark.skipif(_backend._native() is None, reason="sdim._native is not in use")
+@pytest.mark.parametrize("q", (2, 3, 5, 65537, 2147483629))
+def test_both_kernels_count_the_same_spread(q, monkeypatch):
+    rng = np.random.default_rng(q)
+    seen = set()
+    for _ in range(30):
+        n = int(rng.integers(2, 60))
+        circuit = layers(q, n, int(rng.integers(0, 6)), rng, noise=0.1, rounds=int(rng.integers(1, 4)))
+        arrays = circuit_arrays(circuit, noise=False)
+        found = _form_shots.spread(n, q, arrays)
+        with monkeypatch.context() as patch:
+            patch.setattr(_backend, "_native", lambda: None)
+            assert _form_shots.spread(n, q, arrays) == found
+        seen.add(found)
+    assert len(seen) > 10
+
+
+def test_a_program_keeps_that_its_circuit_is_dense(monkeypatch):
+    asked = []
+    is_dense = _form_shots.is_dense
+    monkeypatch.setattr(_form_shots, "is_dense", lambda *args: asked.append(1) or is_dense(*args))
+    rng = np.random.default_rng(4)
+    circuit = layers(3, 128, 10, rng, noise=0.01)
+    program = Program(circuit)
+    for shots in (1, 1, 5, 300):
+        np.random.seed(shots)
+        random.seed(shots)
+        rows = program.sample_measurements(shots)
+        np.random.seed(shots)
+        random.seed(shots)
+        assert np.array_equal(rows, without_switch(Program(circuit), shots))
+    assert len(asked) == 1
+    # A circuit that has grown, or that is a list, is looked at again.
+    circuit.add_gate("M", 0)
+    program.sample_measurements(1)
+    program.sample_measurements(1)
+    assert len(asked) == 2
+    # A list can be edited in place.
+    operations = circuit.operations
+    program.sample_measurements(1)
+    program.sample_measurements(1)
+    assert len(asked) <= 3
+    before = len(asked)
+    del operations[-1]
+    program.sample_measurements(1)
+    program.sample_measurements(1)
+    assert len(asked) == before + 1
+    # Scalars that can change in place are read again.
+    scalar = np.array(2)
+    circuit = layers(3, 128, 10, rng, noise=0.01)
+    circuit.add_gate("MUL", 0, a=scalar)
+    circuit.add_gate("M", 0)
+    program = Program(circuit)
+    program.sample_measurements(1)
+    before = len(asked)
+    scalar[...] = 1
+    program.sample_measurements(1)
+    assert len(asked) > before

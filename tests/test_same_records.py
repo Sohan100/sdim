@@ -120,7 +120,7 @@ def test_programs_give_the_same_and_leave_the_same_generators(q, monkeypatch):
             for options in ({}, {"dtype": "auto"}) + (({"bit_packed": True},) if q == 2 else ()):
                 results = []
                 for make in (records.plan_of, _form_shots.form_plan):
-                    monkeypatch.setattr(_form_shots, "first_plan", make)
+                    monkeypatch.setattr(_form_shots, "first_plan", lambda circuits, n, q, program, make=make: make(circuits, n, q))
                     program = Program(circuit)
                     np.random.seed(case)
                     random.seed(case)

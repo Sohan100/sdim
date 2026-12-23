@@ -376,6 +376,12 @@ def few_records(program, shots: int, dtype, bit_packed: bool):
     if bit_packed:
         _check_bit_packed(q)
         dtype = np.dtype(np.uint8)
+    if shots == 1:
+        from ._form_shots import first_row
+
+        row = first_row(program, circuits[0], n, q)
+        if row is not None:
+            return row.astype(dtype, order="C")
     plan = _kept_plan(program, circuits, n, q, None)
     if plan is None:
         return None
@@ -426,14 +432,14 @@ def _kept_plan(program, circuits: list, n: int, q: int, initial) -> RecordPlan |
         if (kept is not None and kept[0][0] is store and not store.folded and kept[0][1:] == key[1:]
                 and kept[1].same_noise()):
             return kept[1]
-        plan = first_plan(circuits, n, q)
+        plan = first_plan(circuits, n, q, program)
         if plan is not None and plan.tables is not None and not store.closed:
             program.__dict__["_record_plan"] = (store, len(store.rows), len(store.pending), n, q), plan
             return plan
     elif kept is not None and kept[0] == ("copy", n, q) and kept[2].same_circuits(circuits):
         return kept[1]
     else:
-        plan = first_plan(circuits, n, q)
+        plan = first_plan(circuits, n, q, program)
     program.__dict__["_record_plan"] = None if plan is None else (("copy", n, q), plan, frame._snapshot(circuits))
     return plan
 

@@ -51,7 +51,8 @@ def expectation_values(state, observables: PauliString) -> np.ndarray:
     """
     phases = expectation_phases(state, observables)
     order = observables.phase_order
-    if order == 4 and not (((observables.x & observables.z).sum(axis=-1) + observables.phase) % 2).any():
+    # The sign of the letters is i or -i for what is not Hermitian.
+    if order == 4 and not (observables.weyl_phase & 1).any():
         return np.where(phases < 0, 0, 1 - phases)
     if order == 4:
         roots = np.array([1, 1j, -1, -1j])[phases]
