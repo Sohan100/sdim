@@ -26,9 +26,10 @@ A circuit without a repeat stops there.  Below a number of rows nothing is searc
 
 from __future__ import annotations
 
+from array import array
 from typing import NamedTuple
 
-from .circuit import _NATIVE_STORE, _ROW_TYPE, _OperationStore, operations_of
+from .circuit import _NATIVE_STORE, _ROW_TYPE, _OperationStore, _terms_params, operations_of
 from .gatedata import GateData
 from .program import _record_template, _resolve_record_references
 from ._tls import np
@@ -65,15 +66,14 @@ _PEEK = 256             # rows from the end of a chunk searched for a noise row 
 _WINDOW = 8             # rows a probe compares before it takes a distance as a candidate
 _CANDIDATES = 8         # distances tried per probe
 _MULTIPLES = 2          # p, 2p, ... tried where the rows at distance p differ in their parameters
-_SAMPLES, _LOOK = 64, 32    # noise rows compared before the columns are made, and rows searched for one
+_LOOK = 2048            # the most rows of a window in which hopeless looks for a noise row that differs
 _DEPTH = 8              # loops inside loops
 _FRACTION = 8            # a loop must also leave out this part of the rows around it
 # Below this many rows nothing is searched, since keeping a loop could not pay.  A folded error model
 # takes the same time for any number of rounds: 0.14 to 0.5 ms in C++ (repetition d = 9, surface d = 3
-# and 5) and 3 to 27 ms as a Python prototype.  The model of 1,000 rows written out takes 0.2 to 0.4 ms
-# natively, and about 0.3 us a row without sdim._native.
-_MIN_ROWS_NATIVE = 1000
-_MIN_ROWS_PYTHON = 10000
+# and 5) and 3 to 27 ms as a Python prototype.  Written out, a row takes about 0.3 us without
+# sdim._native.  The limit is the same with and without it, so that both find the same loops.
+_MIN_ROWS = 10000
 
 
 def _value_key(value, arrays: dict):
@@ -153,26 +153,33 @@ class _Rows:
         self.slots = slots
         self._slot_ids = None if slots is None else np.full(slot_count + 1, _UNKNOWN)
 
-    def hopeless(self, a: int, b: int, p: int) -> bool:
+    def hopeless(self, a: int, b: int, p: int, need: int) -> bool:
         """
-        Whether noise rows spread over [a, b) all differ from the rows p and 2p later, as they do where
-        every probability is its own.  The columns are then not worth making.  A loop in a small part of
-        the stretch can be missed.
+        Whether [a, b) holds no `need` rows in a row that each equal the row p later, nor the row 2p
+        later, as told from the noise rows without the columns.  Windows are placed so that any `need`
+        rows in a row hold a whole one, and each must hold a noise row that differs at both distances.
+        So True never hides a loop, and the loops found are those found without this check.
         """
         if self.noise is None or self.gates is not None:
             return False
-        differs = False
-        for at in range(a, b, max(1, (b - a) // _SAMPLES)):
-            for row in range(at, min(at + _LOOK, b)):
+        window = min(need // 2, _LOOK)
+        if not window:
+            return False
+        for at in range(a, b, need - window + 1):
+            for row in range(at, min(at + window, b)):
                 params = self.noise(row)
-                if params:
-                    if any(row + k * p < self.n and self.noise(row + k * p) is not None
-                           and _value_key(self.noise(row + k * p), self._arrays) == _value_key(params, self._arrays)
-                           for k in range(1, _MULTIPLES + 1)):
-                        return False
-                    differs = True
+                if not params:
+                    continue
+                key = _value_key(params, self._arrays)
+                for later in (row + p, row + 2 * p):
+                    other = self.noise(later) if later < self.n else None
+                    if other is not None and _value_key(other, self._arrays) == key:
+                        break
+                else:
                     break
-        return differs
+            else:
+                return False
+        return True
 
     # -- the exact comparison ----------------------------------------------------------------
     def records_before(self):
@@ -364,7 +371,9 @@ class _Rows:
         shift = tuple(b - a for a, b in zip(base[0], self._coords[rows[0] + p]))
         for k in range(1, count):
             for row, first in zip(rows, base):
-                if self._coords[row + k * p] != tuple(v + k * s for v, s in zip(first, shift)):
+                got, want = self._coords[row + k * p], tuple(v + k * s for v, s in zip(first, shift))
+                # 0.0 == -0.0, but the two print differently.
+                if got != want or 0.0 in got and tuple(map(repr, got)) != tuple(map(repr, want)):
                     return k, shift
         return count, shift
 
@@ -413,7 +422,7 @@ class _Rows:
                 if span is None:
                     a, b = self.sig_extent(i, p, lo, hi)
                     spans.append((a, max(b, i + 1)))
-                    if b - a >= max(need, p) and not self.hopeless(a, b, p):
+                    if b - a >= max(need, p) and not self.hopeless(a, b, p, need):
                         self._check(a, b, p, hi, need, found)
                 else:
                     a, b = span
@@ -460,9 +469,12 @@ class _Rows:
             for s, e, *_ in chosen:
                 free = [piece for x, y in free for piece in ((x, min(y, s)), (max(x, e), y)) if piece[1] > piece[0]]
             for x, y in free:
-                rounds = (y - x) // p
+                rounds, moved = (y - x) // p, shift
+                if x != start and rounds >= 2:
+                    # The coords were checked from `start`; from x the sums may differ in the last bit.
+                    rounds, moved = self.coords_rounds(x, p, rounds)
                 if rounds >= 2 and (rounds - 1) * p >= need:
-                    chosen.append((x, x + rounds * p, p, rounds, shift))
+                    chosen.append((x, x + rounds * p, p, rounds, moved))
         chosen.sort()
         result = []
         previous = lo
@@ -481,8 +493,9 @@ class _Rows:
 
 
 def _signature(gates, last_operands):
-    """The filter's number of each row, from its gate (and head) and its last qudit."""
+    """The filter's number of each row, from its gate and its last qudit (0 for a row without one)."""
     sig = last_operands.astype(np.int64)
+    sig &= 0x3FFFFF
     sig <<= 40
     sig ^= gates
     return sig
@@ -497,7 +510,13 @@ def _from_arrays(store) -> _Rows:
     ends = words[:, 1]
     size = int(ends[-1]) if count else 0
     operands = np.frombuffer(store.qudits, dtype=np.int64, count=size)
-    sig = _signature(words[:, 0], operands[ends - 1]) if size else words[:, 0].copy()
+    gates = words[:, 0] & 0xFFFFFFFF            # the high half is the head
+    if size:
+        last = operands[ends - 1]
+        last[np.diff(ends, prepend=0) == 0] = 0
+        sig = _signature(gates, last)
+    else:
+        sig = gates
     del words, ends, operands           # a viewed buffer cannot grow
 
     def columns():
@@ -507,8 +526,8 @@ def _from_arrays(store) -> _Rows:
         # Heads that hold the same are one.
         made, canon = {}, []
         for head in store.heads:
-            gate_data, gate_id, name, gate_name, keys, fixed = head
-            key = (id(gate_data), gate_id, name, gate_name, keys, tuple(map(repr, fixed)))
+            gate_data, _, name, gate_name, _, _ = head
+            key = (id(gate_data), gate_name.upper(), name)
             canon.append(made.setdefault(key, len(made)))
         heads = np.array(canon or [0], dtype=np.int64)[rows["head"]]
         head_list, slots, params = rows["head"], rows["param"], store.params
@@ -518,7 +537,8 @@ def _from_arrays(store) -> _Rows:
             slot = int(slots[row])
             if slot == -1:
                 return None, None
-            keys, fixed = store.heads[head_list[row]][4:]
+            head = store.heads[head_list[row]]
+            keys = head[4]
             if slot >= 0:
                 value = params[slot]
                 if type(value) is dict:
@@ -529,12 +549,9 @@ def _from_arrays(store) -> _Rows:
             first = int.from_bytes(term_ends[8 * block - 8:8 * block], "little", signed=True) if block else 0
             last = int.from_bytes(term_ends[8 * block:8 * block + 8], "little", signed=True)
             pairs = np.frombuffer(bytes(terms[16 * first:16 * last]), dtype=np.int64)
-            before = int(found.records_before()[row])
-            lookbacks = np.where(pairs[::2] >= 0, pairs[::2] - before, pairs[::2])
-            return None, ("terms", tuple(lookbacks.tolist()), tuple(pairs[1::2].tolist()),
-                          tuple((k, _value_key(v, {})) for k, v in zip(keys, fixed)))
+            return _terms_params(head, array("q", pairs.tolist())), None
 
-        return (rows["gate"].astype(np.int64), heads, rows["kind"].astype(np.int64), rows["end"].astype(np.int64),
+        return (rows["gate"].astype(np.int64), heads, (rows["kind"] & 3).astype(np.int64), rows["end"].astype(np.int64),
                 qudits, targets, params_of, slots, len(params))
 
     found = _Rows(sig, columns)
@@ -547,8 +564,10 @@ def _from_tuples(blocks) -> _Rows:
     name).  The columns are made only for a candidate, and raise OverflowError or TypeError for
     indices that do not fit in int64.
     """
-    sig = np.fromiter((block[2] | ((block[0][-1] & 0x3FFFFF) << 40 if block[3] & 1 and block[0] else 0)
-                       for block in blocks), np.int64, len(blocks))
+    count = len(blocks)
+    sig = _signature(np.fromiter((block[2] for block in blocks), np.int64, count),
+                     np.fromiter((block[0][-1] & 0x3FFFFF if block[3] & 1 and block[0] else 0 for block in blocks),
+                                 np.int64, count))
 
     def columns():
         made = {}
@@ -609,8 +628,7 @@ def find_periods(circuit, min_saved: int = 8, min_rows: int | None = None) -> tu
         circuit (Circuit): The circuit, which is not changed.
         min_saved (int): The fewest rows a loop must leave out, length * (count - 1).  In a long
             circuit a loop must also leave out an eighth of the rows around it.
-        min_rows (int, optional): A circuit of fewer rows is not searched. Defaults to 1,000
-            with sdim._native and 10,000 without it.
+        min_rows (int, optional): A circuit of fewer rows is not searched. Defaults to 10,000.
 
     Returns:
         tuple: Periods in order of their start, not overlapping (see the module docstring for the
@@ -620,7 +638,7 @@ def find_periods(circuit, min_saved: int = 8, min_rows: int | None = None) -> tu
     min_saved = max(1, min_saved)
     native = _NATIVE_STORE[0]
     if min_rows is None:
-        min_rows = _MIN_ROWS_PYTHON if native is None else _MIN_ROWS_NATIVE
+        min_rows = _MIN_ROWS
     if type(operations) is not _OperationStore:
         return () if len(operations) < min_rows else _search_tuples(_from_list, operations, min_saved)
     # The lock is held for the whole search: the exact columns are read from the store when needed.
