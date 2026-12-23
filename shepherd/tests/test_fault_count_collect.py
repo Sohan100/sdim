@@ -8,6 +8,8 @@ debug helper. The large-q runs check that the results are well-formed and that n
 
 from __future__ import annotations
 
+import hashlib
+from collections import Counter
 import json
 import math
 
@@ -415,10 +417,22 @@ def test_fits_on_fault_count_rows_agree_with_direct_rows(tmp_path, monkeypatch):
     """
     from shepherd.analysis import _arrays, crossings, load_results, thresholds
 
-    def seeded_sampler(dem, dtype=np.int64):
-        return dem.compile_sampler(seed=1234, dtype=dtype)
+    # Every batch of a task draws from its own seed, and every batch has one size, so the rows are
+    # the same on every machine. A worker keeps fewer compiled tasks than there are here, and
+    # batches sized by measured time differ from machine to machine.
+    batches = Counter()
+    get_compiled = worker._get_compiled
 
-    monkeypatch.setattr(worker, "compile_task_sampler", seeded_sampler)
+    def seeded(strong_id, state=None):
+        compiled = get_compiled(strong_id, state)
+        state = worker._state if state is None else state
+        batches[strong_id] += 1
+        key = f"{strong_id}/{batches[strong_id]}".encode()
+        seed = int.from_bytes(hashlib.sha256(key).digest()[:4], "little")
+        compiled.sampler = state.tasks[strong_id].dem.compile_sampler(seed=seed, dtype=compiled.sampler.dtype)
+        return compiled
+
+    monkeypatch.setattr(worker, "_get_compiled", seeded)
 
     tasks = []
     for L in (3, 5):
@@ -429,7 +443,9 @@ def test_fits_on_fault_count_rows_agree_with_direct_rows(tmp_path, monkeypatch):
     found = {}
     for sampling in ("direct", "fault_count"):
         path = tmp_path / f"{sampling}.jsonl"
-        collect(tasks=tasks, num_workers=0, max_shots=20_000, sampling=sampling, save_resume_filepath=path)
+        batches.clear()
+        collect(tasks=tasks, num_workers=0, max_shots=20_000, sampling=sampling, save_resume_filepath=path,
+                start_batch_shots=1000, max_batch_shots=1000)
         rows = load_results(path)
         _, _, n, e = _arrays(rows)
         assert np.allclose(e / n, [r["ler"] for r in rows], rtol=1e-12)
