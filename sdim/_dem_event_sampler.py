@@ -12,6 +12,7 @@ reads as never and always, and one that it refuses with its own error. So do the
 
 from __future__ import annotations
 
+import copy
 import operator
 import threading
 
@@ -199,12 +200,25 @@ def sample_model(dem, shots: int, seed, dtype, postselect, bit_packed: bool) -> 
     return sampler.sample(shots, postselect=postselect, bit_packed=bit_packed)
 
 
+def _own_seed(seed):
+    """
+    The seed for a sampler that reads it again later: an int, or a SeedSequence that shares nothing with the caller's seed.
+
+    A SeedSequence keeps the list or the array it is made from, so it is copied as a whole, with the state it has now.
+    """
+    if type(seed) is int:
+        return seed
+    try:
+        return copy.deepcopy(seed if isinstance(seed, np.random.SeedSequence) else np.random.SeedSequence(seed))
+    except (TypeError, ValueError):
+        return seed     # not a seed: the default walk says so, after its checks of the model
+
+
 def start(sampler, dem, seed, dtype, fast: bool) -> bool:
     """Makes a new `CompiledDemSampler` an `EventDemSampler`. False, with nothing changed, for the default walk."""
     dtype = _sample_dtype(dtype, dem.dimension)
-    if seed is None:
-        # The default walk behind the sampler takes the same fresh entropy.
-        seed = np.random.SeedSequence()
+    # The default walk behind the sampler is made later, from the same seed. None becomes one fresh entropy for both.
+    seed = _own_seed(seed)
     # The arrays of a store never change. A list can change later, so the stream comes with a copy of it. Where it does not,
     # the default walk packs the list now. It comes before the plan, which does not check the tables, so both routes refuse
     # the same models with the same errors.

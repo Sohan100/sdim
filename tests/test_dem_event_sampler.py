@@ -331,6 +331,75 @@ _WRONG = {"nan": (2, [ErrorMechanism(float("nan"), [{0: 1}])]), "target": (2, [E
           "dimension 2**31": (1 << 31, [ErrorMechanism(0.1, [{0: 1}])])}
 
 
+def _changed_list(seed):
+    seed[0] = 6
+
+
+def _changed_inside(seed):
+    seed.entropy[0] = 6
+
+
+# How a seed is made, and what the caller does with it once the sampler is there.
+_SEEDS = {
+    "int": (lambda: 5, None),
+    "numpy int": (lambda: np.int64(5), None),
+    "list": (lambda: [5, 9], _changed_list),
+    "array": (lambda: np.array([5, 9]), _changed_list),
+    "sequence of an int": (lambda: np.random.SeedSequence(5), lambda seed: seed.spawn(3)),
+    "sequence of a list": (lambda: np.random.SeedSequence([5, 9]), _changed_inside),
+    "sequence of an array": (lambda: np.random.SeedSequence(np.array([5, 9])), _changed_inside),
+    "child": (lambda: np.random.SeedSequence([5, 9], pool_size=8).spawn(2)[1], _changed_inside),
+}
+
+
+@pytest.mark.parametrize("native", [True, False])
+@pytest.mark.parametrize("stored", [True, False])
+@pytest.mark.parametrize("name", list(_SEEDS))
+@pytest.mark.parametrize("q", [2, 3, 5, 7, 65537, 2147483629])
+def test_later_changes_to_the_seed_do_not_reach_the_sampler(q, name, stored, native):
+    make, change = _SEEDS[name]
+    dem = vectors.mixed_model(q)
+    if stored:
+        dem = DetectorErrorModel.from_circuit(_circuit(q))
+    calls = (lambda s: s.sample(300), lambda s: s.sample(300, return_fired=True), lambda s: s.sample_with_fault_count(2, 300))
+    with _without_native() if not native else contextlib.nullcontext():
+        want = [call(dem.compile_sampler(make())) for call in calls]
+        _equal(want[0], _expected(dem, make(), 300))
+        for i, call in enumerate(calls):
+            seed = make()
+            sampler = dem.compile_sampler(seed)
+            assert type(sampler) is EventDemSampler
+            if change is not None:
+                change(seed)
+            _equal(call(sampler), want[i])
+        # The default walk behind the sampler has the seed of the caller, too.
+        _equal(want[1][:2], _default(dem, make()).sample(300))
+        _equal(want[2], _default(dem, make()).sample_with_fault_count(2, 300))
+
+
+def test_a_seed_changed_before_it_is_used_keeps_the_state_of_its_sequence():
+    dem = vectors.mixed_model(2)
+    entropy = [5, 9]
+    seed = np.random.SeedSequence(entropy)
+    entropy[0] = 6
+    sampler = dem.compile_sampler(seed)
+    _equal(sampler.sample(300), _expected(dem, [5, 9], 300))
+    assert seed.entropy is entropy and seed.n_children_spawned == 0
+
+
+@pytest.mark.parametrize("fast", [False, True])
+@pytest.mark.parametrize("seed", [np.random.default_rng(5), -1, [-1], "5", 1.5], ids=str)
+def test_a_wrong_seed_gives_the_error_of_the_default_walk(monkeypatch, seed, fast):
+    dem = vectors.mixed_model(2)
+    errors = []
+    for switch in (False, True):
+        monkeypatch.setattr(dem_module, "_EVENT_STREAM", switch)
+        with pytest.raises((TypeError, ValueError)) as error:
+            dem.compile_sampler(seed, fast=fast)
+        errors.append((error.type, str(error.value)))
+    assert errors[0] == errors[1]
+
+
 @pytest.mark.parametrize("name", list(_KEPT))
 def test_a_model_that_keeps_the_default_walk(name):
     q, mechanisms = _KEPT[name]
