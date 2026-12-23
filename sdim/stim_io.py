@@ -860,6 +860,12 @@ def from_stim(text: str, dimension: int = 2, *, return_info: bool = False):
     that act as the same operator up to a global phase and give the same records in the same order, so
     detectors, observables and their laws are those of the Stim circuit.
 
+    At q > 2 a Stim detector that compares two rounds becomes the sum of the two records, not their
+    difference, so one error keeps firing in every later round. An exact decoder loses nothing, but
+    `union_find` made about 1.5 times as many errors on Stim's `repetition_code:memory` (d = 3,
+    5 rounds, q = 3). For memory circuits at q > 2, use circuits made for that q, such as those
+    of shepherd (`docs/shepherd.md`).
+
     Args:
         text (str): The circuit text.
         dimension (int): The qudit dimension, 2 by default. At an odd prime only the instructions with

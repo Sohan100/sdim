@@ -8,8 +8,8 @@ q is the qudit dimension.
 
 | trap | a Stim user expects | sdim does | a change would break | recommendation | warned |
 |---|---|---|---|---|---|
+| `det, obs = dem.sample(n)`, then `x[~det[:, 0]]` | bool arrays | returns int64 values mod q. `~det` gives -1 and -2, and the index picks the last rows, not a mask | code that does arithmetic on the arrays, and a dtype that would depend on q | Keep int64. Add a bool dtype at q = 2 and say in the docs to use `!= 0` as a mask. | no, the dtype is stated |
 | `if sim.measure(0):` | a bool, false for outcome 0 | returns a `MeasurementResult`, which is true for every outcome. The value is `.measurement_value` | code that uses the object's truth to mean "there is a result" | Make `bool(result)` raise a `TypeError` that names `.measurement_value`. A loud failure is safer than picking a meaning for q > 2. | no |
-| `det = sampler.sample(n)`, then `~det` or `x[det[:, 0]]` | bool arrays | returns int64 values mod q. `~det` gives -1 and -2, and the index picks rows 0 and 1 | code that does arithmetic on the arrays, and a dtype that would depend on q | Keep int64. Add a bool dtype at q = 2 and say in the docs to use `!= 0` as a mask. | no, the dtype is stated |
 | `infidelity(shots, decoder)` with an xtim decoder | the decoder gets bool rows | passes int64, so a decoder that masks with them is scored wrong (0.25 where xtim gives 0.0) | a decoder written against sdim that relies on int64 | Pass bool at q = 2. This is the one row where an xtim decoder runs unchanged and scores wrong. | no |
 | the probability printed in a DEM | `error(0.125)` is the chance of a flip | `ERROR(0.25)` is the chance of adding a uniform multiple, zero included | the DEM file format and every saved file | Keep. It is the convention that works at every q. | yes, in `dem.md` |
 | `sample_measurements` columns after `R` | one column for each measurement | one column for each `M`, `M_X` and reset, so later columns shift | record indices in existing detector expressions | Keep. Add an option that returns measurement columns only. | stated in `dem.md` |
@@ -22,7 +22,7 @@ q is the qudit dimension.
 
 | trap | a Stim user expects | sdim does | a change would break | recommendation | warned |
 |---|---|---|---|---|---|
-| `DETECTOR rec[-1] rec[-3]` | a comparison of two rounds | a sum, so a persistent error fires it in every later round | circuits read today, and detectors that are meant as sums | Say so in the documentation and send users to circuits written for q levels. | the sum is stated, its effect is not |
+| `DETECTOR rec[-1] rec[-3]` | a comparison of two rounds | a sum, so a persistent error fires it in every later round | circuits read today, and detectors that are meant as sums | Say so in the documentation and send users to circuits written for q levels. | yes, in the docstring of `from_stim` |
 | `CX rec[-1] q` as a correction | the qubit returns to 0 | applies X^{+k} and leaves 2k | the meaning of record control, shared with `sdim.magic` | Document. Use `R` or `MR` to reset. | no |
 | `CX`, `CZ` or `H` twice | the identity | the gate squared, because it has order q (H has order 4) | nothing to change, this is the qudit gate | Document. | no |
 
@@ -41,17 +41,17 @@ No information is lost, since each set of detectors can be computed from the oth
 
 ## Smaller ones
 
-| trap | a user expects | sdim does | recommendation | warned |
-|---|---|---|---|---|
-| `compile_sampler(c).sample(n)` | the detector array | the pair (detectors, observables), so `len` is 2 | Keep and document. | stated |
-| `output_state(...).pauli_stabilizers` | signs +1 and -1 | exponents 0 and 1 | Keep, since signs do not exist at q > 2. Document. | no |
-| `extract_frame` | record indices | pairs (record, coefficient) | Keep for the same reason. Document. | no |
-| `python -m sdim detect` without `--seed` | the same output each time, as in xtim | random output, as in Stim | Keep. | no |
-| `Consume(True, True)` | (detectors, decisions) | (detectors, observables) | Accept these by keyword only. | no |
-| `status.fired` | xdem line numbers | numbers of sdim's own mechanisms | Document. | no |
-| `counters()['shots']` | counts the shots of `infidelity` | stays 0 | Count them. | no |
-| `group_id` | xtim's grouping | groups by detector and axis totals | Keep. | stated |
-| `op.name` | `CX`, `R`, `MX` | `CNOT`, `RESET`, `M_X` | Keep and give a table of the names. | no |
-| `PauliProduct` | a Pauli string | a named tuple, so `len` is 3, `+` joins fields and `==` depends on the order written | Replace with the Pauli string type when it exists. | no |
-| `if circuit:` or `if not dem:` | false when empty | always true | Add `__len__`. | no |
-| `dem_a == dem_b` | equal error models compare equal | also compares source comments and the order of mechanisms | Compare mechanisms as a set. | no |
+| trap | example | a user expects | sdim does | recommendation | warned |
+|---|---|---|---|---|---|
+| `compile_sampler(c).sample(n)` | `len(s.sample(10))` is 2 | the detector array | the pair (detectors, observables), so `len` is 2 | Keep and document. | stated |
+| `output_state(...).pauli_stabilizers` | `X 0` then ask for Z: xtim -1, sdim 1 | signs +1 and -1 | exponents 0 and 1 | Keep, since signs do not exist at q > 2. Document. | no |
+| `extract_frame` | `H`, `T`, `CX`, then `M` on the second qubit: xtim `[]`, sdim `[(1, 1)]` | record indices | pairs (record, coefficient) | Keep for the same reason. Document. | no |
+| `python -m sdim detect` without `--seed` | two runs differ, xtim's are equal | the same output each time, as in xtim | random output, as in Stim | Keep. | no |
+| `Consume(True, True)` | fields `detectors`, `observables` | (detectors, decisions) | (detectors, observables) | Accept these by keyword only. | no |
+| `status.fired` | `[0.4]` where xtim lists `[0.2]` | xdem line numbers | numbers of sdim's own mechanisms | Document. | no |
+| `counters()['shots']` | 1000 shots of `infidelity`: xtim 1000, sdim 0 | counts the shots of `infidelity` | stays 0 | Count them. | no |
+| `group_id` | xtim 4 groups, sdim 2 | xtim's grouping | groups by detector and axis totals | Keep. | stated |
+| `op.name` | `op.name == 'CX'` is False | `CX`, `R`, `MX` | `CNOT`, `RESET`, `M_X` | Keep and give a table of the names. | no |
+| `PauliProduct` | `len(p)` is 3 for `X0*Z1` | a Pauli string | a named tuple, so `len` is 3, `+` joins fields and `==` depends on the order written | Replace with the Pauli string type when it exists. | no |
+| `if circuit:` or `if not dem:` | `bool(Circuit(1, 2))` is True | false when empty | always true | Add `__len__`. | no |
+| `dem_a == dem_b` | two gates in another order: False | equal error models compare equal | also compares source comments and the order of mechanisms | Compare mechanisms as a set. | no |
