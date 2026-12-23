@@ -124,3 +124,29 @@ def test_text_goes_out_and_comes_back():
     c = from_stim(text)
     np.testing.assert_allclose(dem_law(DetectorErrorModel.from_circuit(from_stim(to_stim(c)))),
                                dem_law(DetectorErrorModel.from_circuit(c)), atol=1e-12)
+
+
+@pytest.mark.parametrize("lines, cases", [
+    (["E(0.1) X0", "ELSE_CORRELATED_ERROR(0.2)", "ELSE_CORRELATED_ERROR(0.2) Z1 Z2"],
+     [(0.1, {0: "X"}), (0.2, {}), (0.2, {1: "Z", 2: "Z"})]),
+    (["E(0.1) X0 X0", "ELSE_CORRELATED_ERROR(0.2) X0", "ELSE_CORRELATED_ERROR(0.3) Z1 Z2"],
+     [(0.1, {}), (0.2, {0: "X"}), (0.3, {1: "Z", 2: "Z"})]),
+    (["E(0.1) X0", "ELSE_CORRELATED_ERROR(1) Y1 Y1", "ELSE_CORRELATED_ERROR(0.3) Z1 Z2"],
+     [(0.1, {0: "X"}), (1, {}), (0.3, {1: "Z", 2: "Z"})]),
+])
+def test_a_line_without_a_pauli_takes_its_probability(lines, cases):
+    law = dem_law(DetectorErrorModel.from_circuit(from_stim(_circuits(3, lines))))
+    np.testing.assert_allclose(np.asarray(law).reshape((2,) * 6), _law(3, cases), atol=1e-12)
+
+
+@pytest.mark.parametrize("lines", [
+    ["E(0.1) !X0"], ["E(0.1) !X0 Y1 !Z2"], ["E(0.1) !X0*!Z1"], ["E(0.1) X0", "ELSE_CORRELATED_ERROR(0.2) !Z0 Y1"],
+    ["E(0.1) X0", "ELSE_CORRELATED_ERROR(0.2) !Z1 !Z2"], ["E(0.1) !X0 X0"],
+])
+def test_an_inverted_target_is_the_same_error(lines):
+    text = _circuits(3, lines)
+    plain = text.replace("!", "")
+    assert from_stim(text).operations == from_stim(plain).operations
+    stim = pytest.importorskip("stim")
+    one, other = (stim.Circuit(t).detector_error_model(approximate_disjoint_errors=True) for t in (text, plain))
+    assert one == other
