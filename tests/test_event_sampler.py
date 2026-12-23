@@ -4,6 +4,7 @@ import json
 import random
 import re
 import threading
+import tracemalloc
 from contextlib import nullcontext
 
 import numpy as np
@@ -879,3 +880,43 @@ def test_the_native_plan_is_the_same_for_the_first_and_later_models_of_a_dimensi
         with _without_native():
             expected = build.build_plan(dem)
         _assert_equal_plans(build.build_plan(dem), expected)
+
+
+@pytest.mark.parametrize("q", [2, 3, 257])
+def test_a_mechanism_with_many_equal_generators_needs_little_memory(q):
+    # Its matrix has a column for each target, not for each entry: 40,000 cells here, not 8 * 10**8.
+    n = 20000
+    many = DetectorErrorModel(q, 5, 0, [ErrorMechanism(0.1, [{1: 1, 3: q - 1}, {3: q - 1, 1: 1}] * (n // 2)),
+                                        ErrorMechanism(0.2, [{0: 1}])])
+    few = DetectorErrorModel(q, 5, 0, [ErrorMechanism(0.1, [{1: 1, 3: q - 1}]), ErrorMechanism(0.2, [{0: 1}])])
+    for native in (True, False):
+        with nullcontext() if native else _without_native():
+            tracemalloc.start()
+            try:
+                made = build.build_plan(many)
+                peak = tracemalloc.get_traced_memory()[1]
+            finally:
+                tracemalloc.stop()
+            assert peak < 200 << 20
+            _assert_equal_plans(made, build.build_plan(few))
+
+
+@pytest.mark.parametrize("q", [3, 257])
+def test_wide_mechanisms_give_the_same_plan(q, monkeypatch):
+    rng = random.Random(q)
+    mechanisms = [ErrorMechanism(0.1, [{t: rng.randrange(1, q) for t in rng.sample(range(30), 12)}
+                                       for _ in range(rng.randint(1, 8))]) for _ in range(20)]
+    dem = DetectorErrorModel(q, 30, 0, mechanisms)
+    with _without_native():
+        expected = build.build_plan(dem)
+        monkeypatch.setattr(build, "_MANY_CELLS", 0)
+        _assert_equal_plans(build.build_plan(dem), expected)
+
+
+@pytest.mark.parametrize("q", [0, -3, 1 << 31, 2147483659, 4294967291, (1 << 61) - 1])
+def test_a_dimension_outside_the_range_is_refused(q):
+    # Products of two residues leave int64 above it.
+    dem = DetectorErrorModel(q, 2, 0, [ErrorMechanism(0.5, [{0: 5, 1: 7}, {0: 5, 1: 7}])])
+    for native in (True, False):
+        with nullcontext() if native else _without_native(), pytest.raises(ValueError, match="needs a dimension between"):
+            build.build_plan(dem)

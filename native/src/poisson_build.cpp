@@ -1,5 +1,6 @@
 // The plan of the event sampler (sdim._poisson_build.build_plan) for a model of a prime dimension, from its list
-// of mechanisms or from flat arrays. Every array has the bytes of the numba builder.
+// of mechanisms or from flat arrays. Every array has the bytes of the numba builder, but at q = 2 the entries of a
+// source can have another order. They are added bits, so the rows are the same.
 //
 // docs/noise-events.md defines the tables by exact integers and floors. The numbers here have up to four limbs of 64
 // bits. A floor comes from a lower bound of known error, and where that does not decide it, from a product.

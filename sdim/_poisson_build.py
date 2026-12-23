@@ -466,6 +466,20 @@ def _recipes(dem, mech_prob, rank, table_of, tables, coord_ptr, coord, q: int) -
     return recipe, arrays, sets
 
 
+# Up to this many cells a matrix with a column for each entry of a mechanism is no cost.
+_MANY_CELLS = 1 << 16
+
+
+def _distinct_targets(sizes: np.ndarray, targets: np.ndarray) -> np.ndarray:
+    """The number of different targets of each mechanism, whose entries are the next sizes[m] of `targets`."""
+    owner = np.repeat(np.arange(len(sizes)), sizes)
+    order = np.lexsort((targets, owner))
+    owner, targets = owner[order], targets[order]
+    new = np.ones(len(owner), dtype=np.bool_)
+    new[1:] = (owner[1:] != owner[:-1]) | (targets[1:] != targets[:-1])
+    return np.bincount(owner[new], minlength=len(sizes))
+
+
 def _prime_sources(dem, q: int) -> _Sources:
     """`event_sources` at a prime q, as arrays."""
     mech_prob, n_gens, sizes, tgt, val = dem._flatten()
@@ -483,6 +497,8 @@ def _prime_sources(dem, q: int) -> _Sources:
     mech_ent = ent_ptr[gen_ptr[1:]] - ent_ptr[gen_ptr[:-1]]
     tabled = table_of >= 0
     cells = n_gens * mech_ent
+    if cells.max(initial=0) > _MANY_CELLS:
+        cells = n_gens * _distinct_targets(mech_ent, tgt)
     most = int(cells.max(initial=0))
     rank = np.empty(n, dtype=np.int64)
     col_ptr, mat_ptr, coord_ptr = (np.zeros(n + 1, dtype=np.int64) for _ in range(3))
@@ -1129,10 +1145,12 @@ def build_plan(dem, counts: bool = True) -> EventPlan:
         EventPlan: Its arrays. They depend on the model alone.
 
     Raises:
-        ValueError: As `_poisson_rates.event_sources`, for a target outside the model, or for a model with more
-            than 2**32 detectors and observables.
+        ValueError: As `_poisson_rates.event_sources`, for a target outside the model, for a dimension that is not
+            between 1 and 2**31 - 1, or for a model with more than 2**32 detectors and observables.
     """
     q = int(dem.dimension)
+    if not 1 <= q < 1 << 31:
+        raise ValueError(f"the event sampler needs a dimension between 1 and 2**31 - 1, not {q}")
     width = int(dem.num_detectors) + int(dem.num_observables)
     if width > 1 << 32:
         raise ValueError("the event sampler takes at most 2**32 detectors and observables")
