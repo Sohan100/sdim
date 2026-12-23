@@ -240,6 +240,78 @@ def test_native_walk_gives_the_bytes_of_numba_for_every_isa(monkeypatch):
         assert calls[0] > 0
 
 
+def _even_models():
+    """Models at q = 2 whose bins each have one probability: one, two and three bins, with short and long lists."""
+    def lists(n_det, n_mech, probs, gens, size):
+        mechs = [ErrorMechanism(probs[k % len(probs)],
+                                [{(k + 5 * g + 3 * i) % (n_det + 1): 1 for i in range(size(k))} for g in range(gens(k))])
+                 for k in range(n_mech)]
+        return DetectorErrorModel(2, n_det, 1, mechs)
+
+    models = {}
+    for name, probs in {"one": [0.07], "one_rare": [1e-5], "one_half": [0.5], "one_most": [0.97], "two": [0.04, 0.07],
+                        "two_far": [1e-4, 0.3], "three": [0.003, 0.04, 0.3]}.items():
+        models[f"{name}_short"] = lists(40, 41, probs, lambda k: 1, lambda k: 1)
+        models[f"{name}_pairs"] = lists(90, 120, probs, lambda k: 1, lambda k: 1 + k % 3)
+        models[f"{name}_mixed"] = lists(70, 200, probs, lambda k: 1 + k % 3, lambda k: 1 + k % 5)
+        models[f"{name}_long"] = lists(30, 60, probs, lambda k: 2, lambda k: 5 + k % 20)
+        models[f"{name}_few"] = lists(3, len(probs), probs, lambda k: 2, lambda k: 1)
+    return models
+
+
+@dem_default_only
+@pytest.mark.parametrize("name", _even_models())
+def test_bins_of_one_probability_give_the_bytes_of_numba_for_every_isa(monkeypatch, name):
+    from sdim import _backend
+    if dem_module._native_walk() is None:
+        pytest.skip("no native extension")
+    dem = _even_models()[name]
+    # Whole blocks, a block that is not full, and a number of blocks that eight does not divide.
+    calls = [(dtype, packed, shots) for dtype, packed in ((np.uint8, True), (np.uint8, False), (np.int64, False))
+             for shots in (900, 1025, 2048, 6000)]
+
+    def rows():
+        out = []
+        for dtype, packed, shots in calls:
+            sampler = dem.compile_sampler(seed=11, dtype=dtype)
+            out += sampler.sample(shots, bit_packed=True) if packed else sampler.sample(shots)
+        return [(a.dtype, a.shape, a.tobytes()) for a in out]
+
+    with monkeypatch.context() as m:
+        m.setattr(dem_module, "_native_walk", lambda: None)
+        expected = rows()
+    for isa in _backend.native_supported_isas():
+        monkeypatch.setattr(_backend, "native_isa", lambda isa=isa: isa)
+        assert rows() == expected, isa
+
+
+@dem_default_only
+@pytest.mark.parametrize("isa", ["scalar", "avx2", "avx512", None])
+def test_dirty_rows_do_not_show(monkeypatch, isa):
+    """`_draw_blocks` with dirty=True writes the same rows into arrays that held something."""
+    from sdim import _backend
+    if isa is None:
+        monkeypatch.setattr(dem_module, "_native_walk", lambda: None)
+    elif dem_module._native_walk() is None or isa not in _backend.native_supported_isas():
+        pytest.skip(f"no native extension, or this CPU has no {isa}")
+    else:
+        monkeypatch.setattr(_backend, "native_isa", lambda: isa)
+    models = {**_even_models(), **{k: m for k, m in _walk_models().items() if k in ("d2", "d3", "d2_crowded", "d5_tables")}}
+    models["wide"] = _model(2, 3000, 1, 700, [0.02])
+    models["wide_rare"] = _model(2, 3000, 1, 700, [1e-6, 3e-6])
+    for name, dem in models.items():
+        arrays = dem_module._sampler_arrays(dem)
+        nd, no = dem.num_detectors, dem.num_observables
+        for shots, bits in ((300, None), (2500, None)) + (((2500, nd),) if dem.dimension == 2 else ()):
+            widths = (nd, no) if bits is None else ((nd + 7) // 8, (no + 7) // 8)
+            out = []
+            for fill in (0, 0xAB):
+                rows = [np.full((shots, w), fill, dtype=np.uint8) for w in widths]
+                dem_module._draw_blocks(arrays, dem_module._BlockStream(5), 3, *rows, bits=bits, dirty=fill > 0)
+                out.append([r.tobytes() for r in rows])
+            assert out[0] == out[1], (name, shots, bits)
+
+
 @dem_chain_only
 def test_native_walk_gives_the_bytes_of_numba_for_every_isa_on_the_chain(monkeypatch):
     from sdim import _backend, dem_chain

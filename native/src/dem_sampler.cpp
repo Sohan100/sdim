@@ -3,7 +3,7 @@
 // of the fired lists), and the block states of _block_states.  Integer work and comparisons of
 // doubles only, except the cost, which repeats NumPy's pairwise sum operation for operation.
 #include "seed_mixer.hpp"
-#include "u128.hpp"
+#include "xdem_coins.hpp"
 #include "compile.hpp"
 #include "dem_walk.hpp"
 #include "dem_chain.hpp"
@@ -75,11 +75,15 @@ double pairwise_sum(const double* a, size_t n) {
     return pairwise_sum(a, n2) + pairwise_sum(a + n2, n - n2);
 }
 
+}  // namespace
+
 // sdim.dem._pairwise_sum(x) of a float64 array x of non-negative numbers (x.sum() on NumPy >= 2.3).
 double numpy_sum(const std::vector<double>& x) {
     if (x.empty()) return 0.0;
     return pairwise_sum(x.data(), x.size());
 }
+
+namespace {
 
 struct Names {
     PyObject* probability = nullptr;
@@ -639,34 +643,6 @@ nb::object seed_stream_key(nb::handle seed) {
 }
 
 #if SIZE_MAX == UINT64_MAX
-// PCG64 seeded by the child (1, block). NumPy's uint8 draw in [0, 2) consumes
-// the high bit of each byte, low byte first, and starts a fresh stream per block.
-void fill_coin_bits(const uint32_t* prefix, uint32_t block, uint8_t* out, size_t count) {
-    SeedMixer mixer;
-    // Four entropy words, twelve cross-mixes and four mixes for the first spawn key.
-    for (int i = 0; i < 20; ++i) mixer.hash_const *= 0x931e8875u;
-    uint32_t pool[4];
-    for (int i = 0; i < 4; ++i) pool[i] = mixer.mix(prefix[i], mixer.hashmix(block));
-
-    // SeedSequence.generate_state(4, uint64) pairs successive 32-bit outputs low first.
-    uint32_t h = 0x8b51f9ddu;
-    uint64_t seed[4] = {};
-    for (int i = 0; i < 8; ++i) {
-        uint32_t v = pool[i % 4] ^ h;
-        h *= 0x58f38dedu;
-        v *= h;
-        seed[i / 2] |= static_cast<uint64_t>(v ^ (v >> 16)) << (32 * (i % 2));
-    }
-    constexpr U128 multiplier = (U128{0x2360ed051fc65da4ULL} << 64) | 0x4385df649fccf645ULL;
-    const U128 inc = ((U128{seed[2]} << 64 | seed[3]) << 1) | 1;
-    U128 state = ((U128{seed[0]} << 64 | seed[1]) + inc) * multiplier + inc;
-    for (size_t i = 0; i < count;) {
-        state = state * multiplier + inc;
-        const auto bits = std::rotr(static_cast<uint64_t>(state ^ (state >> 64)), static_cast<int>(static_cast<uint64_t>(state >> 122)));
-        for (int j = 7; j < 64 && i < count; j += 8) out[i++] = (bits >> j) & 1;
-    }
-}
-
 nb::object xdem_coin_bits(nb::ndarray<const uint32_t, nb::ndim<1>, nb::c_contig, nb::device::cpu> prefix,
                           sdim_walk::ConstI64_1 blocks, sdim_walk::ConstI64_1 ptr) {
     const size_t n = blocks.shape(0);

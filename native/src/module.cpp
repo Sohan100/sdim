@@ -31,6 +31,8 @@
 #include "dem_chain.hpp"
 #include "frame_events.hpp"
 #include "xdem_one.hpp"
+#include "magic_odd.hpp"
+#include "xdem_shots.hpp"
 #include "xdem_read.hpp"
 #include "xdem_write.hpp"
 #include "xdem_text.hpp"
@@ -41,6 +43,10 @@
 #include "tableau_gates.hpp"
 #include "text_write.hpp"
 #include "poisson_rows.hpp"
+
+namespace sdim_native {
+void bind_magic_compile(nanobind::module_& m);   // magic_compile.cpp
+}
 
 namespace nb = nanobind;
 using namespace nb::literals;
@@ -1024,6 +1030,7 @@ void xor_xdem_ranges(PackedRows det, PackedRows obs, size_t nd, ConstInt64Vector
 
 NB_MODULE(_native, m) {
     sdim_native::bind_qubit_sweep(m);
+    sdim_native::bind_magic_compile(m);
     tls_generation_touch = 1;
     m.doc() = "The optional C++ kernels of sdim. Use them through sdim._backend.";
     m.def("plain_xdem", &plain_xdem<false>);
@@ -1100,6 +1107,8 @@ NB_MODULE(_native, m) {
     register_dem_walk(m);
     register_xdem_read(m);
     sdim_native::register_xdem_one(m);
+    sdim_native::register_xdem_shots(m);
+    sdim_native::register_magic_odd(m);
     register_xdem_write(m);
     register_dem_chain(m);
 
