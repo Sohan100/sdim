@@ -22,6 +22,7 @@ with k the open qudits after each.
 from __future__ import annotations
 
 import functools
+import hashlib
 import operator
 import threading
 import warnings
@@ -44,8 +45,9 @@ CODES = ("NONCOMMUTING_T_GATES", "FAULT_BETWEEN_MERGED_GATES", "QUBIT_ROTATED_DE
 _WORK = 30 * 10**9          # ns of one shot, by the count of `_work`
 _DRAWS = 1 << 28            # ns of all shots drawn during set-up, by the same count
 _TASK = 5 * 10**8           # ns of one task of a call on several threads, by the same count
-_TERMS = 1 << 18            # Paulis in `_expected`
-_TERM_STEPS = 1 << 18       # steps in `_expected` for all outputs of a circuit, about 1 s with 40 qudits, 4 s with 100
+_TERMS = 1 << 14            # Paulis in `_expected`
+_SEEN: dict = {}            # the last results of `_expected`
+_TERM_STEPS = 1 << 18       # steps in `_expected` for all outputs of a circuit, about 0.1 s
 _ORDER = {2: 8, 3: 9}         # the angles are multiples of a turn over this, or over q
 
 
@@ -546,6 +548,25 @@ def _tables(sweep) -> tuple:
             (table(ptr), table(flat[:, 0]), table(flat[:, 1])), table(sweep.axis_sign), table(sweep.axis_instruction))
 
 
+def clashing(sweep):
+    """
+    The noiseless normal form of a circuit if two of its rotations do not commute even after every merge, or else None.
+
+    Rotations about one axis merge when no rotation between them fails to commute with it.  Any order of these merges
+    ends with the same axes, and `simplify` makes them all, also across faults, and leaves out rotations that do
+    nothing.  `sdim.magic` makes some of them.  So if two axes do not commute here, two of its axes don't either, and it
+    refuses the circuit with one of the first two `CODES`.
+    """
+    native = _backend._native()
+    if native is None or not hasattr(native, "MagicStateEngine"):
+        return None
+    tables = _tables(sweep)
+    axes, angles, outputs, *_ = native_setup(native, sweep, (), 2, -1, tables=tables).normal()
+    n, q = axes.shape[1] // 2, sweep.dimension
+    product = _order._dot(axes[:, :n], axes[:, n:-1].T, q)
+    return (tables, axes, angles, outputs) if (product != product.T).any() else None
+
+
 # ---------------------------------------------------------------------- the values without noise
 @functools.lru_cache(maxsize=8)
 def _primes(n: int) -> tuple:
@@ -566,98 +587,233 @@ def _primes(n: int) -> tuple:
     return np.array(primes, dtype=np.uint64), tuple(roots)
 
 
-def _expected(q: int, axes, angles, output, budget: list | None = None) -> int | None:
+def _known(q: int, axes) -> list:
     """
-    The value of an output of a normal form without faults, if every shot has the same one, or None.
+    For every place t = 0 .. len(axes), what is known there and no longer after rotation t.
 
-    The output is taken back through the rotations as a sum of Paulis.  Its expectation in the first state is w^m
-    exactly when the value is always m.  The coefficients are integers with a root of unity of order 8, 9 or q, over a
-    power of q, and they are kept modulo four fixed primes p = 1 mod that order, about 124 bits together.
-
-    A value that is always m gives w^m modulo every prime, so None proves that the output varies.  An output that
-    varies could only pass for a fixed one if the difference vanished modulo all four primes.  That isn't proved to be
-    impossible, but no rounding and no random number enters, so the answer is the same everywhere.
-
-    Raises:
-        OverflowError: When the sum needs more than `_TERMS` Paulis, or more than half of the steps in
-            `budget`, a list with the steps left for all outputs. What is used is taken off.
+    The Zs of the first state fix it, and those that commute with rotations 0 .. t - 1 fix the state after these.  A
+    group shrinks by at most one generator for each rotation.  Entry t holds the rows z (with the place of a 1 that no
+    row of a later entry has) that join on the way back, so entries t .. len(axes) span the group before rotation t.
     """
-    budget = [_TERM_STEPS] if budget is None else budget
-    most = budget[0] // 2
-    if q * q > most:
-        raise OverflowError  # before anything of size q
-    size = len(output) // 2
+    size = axes.shape[1] // 2
+    group = np.eye(size, dtype=np.int64)
+    lost: list = []
+    for axis in axes:
+        c = group @ axis[:size] % q
+        out = np.flatnonzero(c)
+        if not len(out):
+            lost.append(None)
+            continue
+        k = out[-1]
+        lost.append(group[k])
+        group = np.delete((group - np.outer(c * pow(int(c[k]), -1, q) % q, group[k])) % q, k, axis=0)
+    found, basis, pivots = [], [], []
+    for rows in [list(group), *([] if v is None else [v] for v in reversed(lost))]:
+        new = []
+        for z in rows:
+            for b, p in zip(basis, pivots):
+                z = (z - b * z[p]) % q
+            p = int(np.flatnonzero(z)[0])
+            z = z * pow(int(z[p]), -1, q) % q
+            basis.append(z)
+            pivots.append(p)
+            new.append((z, p))
+        found.append(new)
+    return found[::-1]
+
+
+def _smaller(q: int, axes, outputs) -> tuple:
+    """
+    The axes and outputs on fewer qudits, with the same law of the outputs, and which outputs commute with what is cut.
+
+    The Zs that commute with every axis fix the state after every rotation.  So each Pauli can be multiplied with them
+    until its z vanishes at their pivots, and an x that commutes with them is known from its other entries.  An output
+    that does not commute with one of them is random.
+    """
+    size = axes.shape[1] // 2
+    reduced, kept = _order._reduce(np.unique(axes[:, :size], axis=0), q)
+    free = np.setdiff1d(np.arange(size), kept)
+    kept = np.array(kept, dtype=np.int64)
+    # For each free qudit c there is one such Z with a 1 at c, no other free qudit, and -reduced[:, c] at the kept ones.
+    links = reduced[:, free]
+    even = ~((outputs[:, free] - outputs[:, kept] @ links) % q).any(axis=1)
+
+    def cut(rows):
+        z = (rows[:, size + kept] + rows[:, size + free] @ links.T) % q
+        return np.hstack([rows[:, kept], z, rows[:, -1:]])
+
+    return cut(axes), cut(outputs), even
+
+
+def _expected(q: int, axes, angles, outputs) -> list:
+    """
+    For each output of a normal form without faults its value if every shot has the same one, None if it varies, or
+    -1 if the sum is too long.
+
+    The outputs are taken back through the rotations as sums of Paulis.  The expectation of an output in the first
+    state is w^m exactly when the value is always m.  On the way, a Pauli that does not commute with one that fixes the
+    state there has expectation 0 and goes, and two that differ by one that fixes the state are equal.  So a sum has at
+    most as many Paulis as the open qudits have there.
+
+    The coefficients are integers with a root of unity of order 8, 9 or q, over a power of q, and they are kept modulo
+    four fixed primes p = 1 mod that order, about 124 bits together.  A value that is always m gives w^m modulo every
+    prime, so None proves that the output varies.  An output that varies could only pass for a fixed one if the
+    difference vanished modulo all four primes.  That isn't proved to be impossible, but no rounding and no random
+    number enters, so the answer is the same everywhere.
+
+    The outputs that do not commute with up to 12 rotations go first and together, since they mostly meet the same
+    ones, and then the others one by one, the easiest first.  An output is given up when the sums have more than
+    `_TERMS` Paulis and its own is the longest, or after `_TERM_STEPS` steps for all outputs.
+    """
+    axes, outputs = np.asarray(axes, dtype=np.int64), np.asarray(outputs, dtype=np.int64)
+    values: list = [-1] * len(outputs)
+    if not len(outputs) or q * q > _TERM_STEPS:  # before anything of size q
+        return values
+    axes, outputs, even = _smaller(q, axes, outputs)
+    size = outputs.shape[1] // 2
+    met = np.count_nonzero((outputs[:, :size] @ axes[:, size:-1].T - outputs[:, size:-1] @ axes[:, :size].T) % q, axis=1)
+    known, left = _known(q, axes), _TERM_STEPS
+    order = np.argsort(met, kind="stable")
+    order, random = order[even[order]], np.flatnonzero(~even).tolist()
+    easy = int(np.count_nonzero(met[order] <= 12))
+    for j in random:
+        values[j] = None
+    for batch in ([order[:easy]] if easy else []) + [order[k:k + 1] for k in range(easy, len(order))]:
+        found, left = _sums(q, axes, angles, outputs[batch], known, left)
+        for j, value in zip(batch.tolist(), found):
+            values[j] = value
+    return values
+
+
+def _sums(q: int, axes, angles, outputs, known, steps: int) -> tuple:
+    """`_expected` for some outputs, with the steps left before and after."""
+    values: list = [-1] * len(outputs)
+    size = outputs.shape[1] // 2
     n = _ORDER.get(q, q)
     primes, roots = _primes(n)
     power = np.array([[pow(r, k, int(p)) for p, r in zip(primes.tolist(), roots)] for k in range(n)], dtype=np.uint64)
     unit = 2 if q == 2 else n // q                 # of the exponent, for one unit of the phase of a Pauli
     phases, half = (4, 0) if q == 2 else (q, (q + 1) // 2)
     inverse = np.array([pow(q, -1, p) for p in primes.tolist()], dtype=np.uint64)
-    axes, output = np.asarray(axes, dtype=np.int64), np.asarray(output, dtype=np.int64)
 
-    # All Paulis here are products of the output and the axes, so their entries at the pivots tell them apart.
-    pivots = np.array([int(np.flatnonzero(r)[0]) for r in
-                       _order._reduce(np.vstack([axes[:, :-1], output[None, :-1]]) % q, q)[0] if r.any()], dtype=np.int64)
     each = max(1, int(62 / np.log2(q)))
-    words = [pivots[i:i + each] for i in range(0, len(pivots), each)]
+    place = q**np.arange(each, dtype=np.int64)
 
-    rows = (output[None, :-1] % q).astype(np.int16 if q < 128 else np.int64)
-    coefficients = power[[output[-1] * unit % n]]
-    for axis, row in zip(axes[::-1], angles[::-1]):
-        ax, az, turn = axis[:size], axis[size:-1], int(axis[-1])
-        # <axis, P> for every Pauli P of the sum.
-        c = (az @ rows[:, :size].T % q - ax @ rows[:, size:].T % q) % q
-        moved = np.flatnonzero(c)
-        kept, kinds = np.flatnonzero(c == 0), c[moved]
-        some = np.unique(kinds)
-        steps = len(rows) + q * (len(moved) + q * len(some))
-        if len(moved) * q > 4 * _TERMS or steps > most:
-            budget[0] -= most
-            raise OverflowError
-        most -= steps
-        budget[0] -= steps
-        if not len(moved):
-            continue
-        if q <= 3:
-            e = np.array([int(v) for v in row])
-        else:
-            k, (a, b, d) = np.arange(q), (int(v) for v in row)
-            e = ((a * k + b) % q * k + d) % q * k % q
-        # U^-1 P U = sum_j P A^j (1/q) sum_v z^(e_v - e_(v + c)) w^(-v j).
-        old, weight = rows[moved], coefficients[moved]
-        new_rows, new_weights = [], []
-        v = np.arange(q)
-        for j in range(q):
-            factor = np.zeros((q, 4), dtype=np.uint64)
-            for kind in some:
-                factor[kind] = power[(e - e[(v + kind) % q] - n // q * v % n * j) % n].sum(axis=0) % primes * inverse % primes
-            product = ((old + j * axis[:-1]) % q).astype(rows.dtype)
-            if q == 2:
-                phase = j * (turn + 2 * (old[:, size:] @ ax))
-            else:
-                # The Weyl form: W(P) W(A)^j = w^(<P, A> j / 2) W(P + j A), and <P, A> = -<A, P>.
-                phase = j * turn - kinds * j % q * half
-            new_rows.append(product)
-            new_weights.append(weight * factor[kinds] % primes * power[phase % phases * unit % n] % primes)
-        found, weights = np.vstack(new_rows), np.vstack(new_weights)
-        keys = [found[:, w] @ q**np.arange(len(w), dtype=np.int64) for w in words]
-        order = np.lexsort(keys)
-        change = np.zeros(len(order), dtype=bool)
-        change[0] = True
+    owner = np.arange(len(outputs))
+    rows = (outputs[:, :-1] % q).astype(np.int16 if q < 128 else np.int64)
+    coefficients = power[outputs[:, -1] * unit % n]
+    lost: set = set()
+
+    def reduced(rows, generators):
+        """The rows that commute with new generators, reduced by them, and which these are."""
+        keep = np.arange(len(rows))
+        for z, p in generators:
+            good = rows[:, :size] @ z % q == 0
+            keep, rows = keep[good], rows[good]
+            factor = rows[:, size + p]
+            some = np.flatnonzero(factor)
+            if len(some):
+                rows[some, size:] = (rows[some, size:] - np.outer(factor[some], z)) % q
+        return rows, keep
+
+    def merged(owner, rows, coefficients):
+        """The sum with equal Paulis of an output put together."""
+        if len(rows) < 2:
+            return owner, rows, coefficients
+        used = np.flatnonzero(rows.any(axis=0))
+        keys = [rows[:, w].astype(np.int64) @ place[:len(w)] for w in np.split(used, range(each, len(used), each))]
+        order = np.lexsort([*keys, owner])
+        change = np.ones(len(order), dtype=bool)
+        change[1:] = np.diff(owner[order]) != 0
         for key in keys:
             change[1:] |= np.diff(key[order]) != 0
         first = np.flatnonzero(change)
-        weights = np.add.reduceat(weights[order], first, axis=0) % primes
-        live = weights.any(axis=1)
-        rows = np.vstack([rows[kept], found[order[first[live]]]])
-        coefficients = np.vstack([coefficients[kept], weights[live]])
-        if len(rows) > _TERMS:
-            raise OverflowError
-    total = coefficients[~rows[:, :size].any(axis=1)].sum(axis=0) % primes
-    for m in range(q):
-        if (power[m * (n // q)] == total).all():
-            return m
-    return None
+        total = np.add.reduceat(coefficients[order], first, axis=0) % primes
+        live = total.any(axis=1)
+        chosen = order[first[live]]
+        return owner[chosen], rows[chosen], total[live]
+
+    rows, keep = reduced(rows, known[len(axes)])
+    owner, coefficients = owner[keep], coefficients[keep]
+    v = np.arange(q)
+    for t in range(len(axes) - 1, -1, -1):
+        axis, row = axes[t], angles[t]
+        ax, az, turn = axis[:size], axis[size:-1], int(axis[-1])
+        # <axis, P> for every Pauli P of the sums.
+        c = (rows[:, :size] @ az - rows[:, size:] @ ax) % q
+        moved = np.flatnonzero(c)
+        if len(moved):
+            kinds = c[moved]
+            some = np.unique(kinds)
+            while (len(rows) + (q - 1) * len(moved)) > _TERMS:
+                count = np.bincount(owner, minlength=len(values)) + (q - 1) * np.bincount(owner[moved], minlength=len(values))
+                gone = int(count.argmax())
+                lost.add(gone)
+                left = owner != gone
+                owner, rows, coefficients, c = owner[left], rows[left], coefficients[left], c[left]
+                moved = np.flatnonzero(c)
+                kinds = c[moved]
+            steps -= len(rows) + q * (len(moved) + q * len(some))
+            if steps < 0:
+                lost.update(owner.tolist())
+                # An output whose sum has no Pauli left varies, and that is known.
+                break
+        if len(moved):
+            if q <= 3:
+                e = np.array([int(x) for x in row])
+            else:
+                a, b, d = (int(x) for x in row)
+                e = ((a * v + b) % q * v + d) % q * v % q
+            # U^-1 P U = sum_j P A^j (1/q) sum_v z^(e_v - e_(v + c)) w^(-v j).
+            kept = np.flatnonzero(c == 0)
+            old, weight = rows[moved], coefficients[moved]
+            owners, new_rows, new_weights = [owner[kept]], [rows[kept]], [coefficients[kept]]
+            for j in range(q):
+                factor = np.zeros((q, 4), dtype=np.uint64)
+                for kind in some:
+                    factor[kind] = (power[(e - e[(v + kind) % q] - n // q * v % n * j) % n].sum(axis=0) % primes * inverse
+                                    % primes)
+                if q == 2:
+                    phase = j * (turn + 2 * (old[:, size:] @ ax))
+                else:
+                    # The Weyl form: W(P) W(A)^j = w^(<P, A> j / 2) W(P + j A), and <P, A> = -<A, P>.
+                    phase = j * turn - kinds * j % q * half
+                owners.append(owner[moved])
+                new_rows.append(((old + j * axis[:-1]) % q).astype(rows.dtype))
+                new_weights.append(weight * factor[kinds] % primes * power[phase % phases * unit % n] % primes)
+            owner, rows, coefficients = np.concatenate(owners), np.vstack(new_rows), np.vstack(new_weights)
+        if known[t]:
+            rows, keep = reduced(rows, known[t])
+            owner, coefficients = owner[keep], coefficients[keep]
+        if len(moved) or known[t]:
+            owner, rows, coefficients = merged(owner, rows, coefficients)
+    else:
+        # Here all Zs are known, so only the identity is left of each sum.
+        for j in set(range(len(values))) - lost:
+            total = coefficients[owner == j].sum(axis=0) % primes
+            values[j] = next((m for m in range(q) if (power[m * (n // q)] == total).all()), None)
+        return values, steps
+    for j in set(range(len(values))) - lost:
+        values[j] = None
+    return values, 0
+
+
+def _remembered(q: int, axes, angles, outputs) -> list:
+    """`_expected`, which a second compile of the same circuit does not repeat."""
+    if not len(outputs):
+        return []
+    arrays = [np.ascontiguousarray(a, dtype=np.int64) for a in (axes, angles, outputs)]
+    key = hashlib.sha256(repr((q, _TERMS, _TERM_STEPS, *(a.shape for a in arrays))).encode())
+    for a in arrays:
+        key.update(a)
+    key = key.digest()
+    values = _SEEN.get(key)
+    if values is None:
+        values = _expected(q, *arrays)
+        if len(_SEEN) >= 64:
+            _SEEN.clear()
+        _SEEN[key] = values
+    return values
 
 
 def _reference(q: int, axes, angles, outputs, draw, shots: int, strict: bool = False) -> tuple:
@@ -689,15 +845,14 @@ def _reference(q: int, axes, angles, outputs, draw, shots: int, strict: bool = F
         same = (rows[:, left] == seen[left]).all(axis=0)
         vary.update(left[~same].tolist())
         left, first = left[same & (strict | (seen[left] != 0))], last
-    unsure, budget = [], [_TERM_STEPS]
-    for j in left.tolist():
-        try:
-            value = _expected(q, axes, angles, outputs[j], budget)
-            if value is None:
-                vary.add(j)
-            fixed[j] = value or 0
-        except OverflowError:
+    unsure = []
+    for j, value in zip(left.tolist(), _remembered(q, axes, angles, outputs[left])):
+        if value is None:
+            vary.add(j)
+        elif value < 0:
             unsure.append(j)
+        else:
+            fixed[j] = value
     if unsure and shots:
         rows = draw(first, shots)
         seen = rows[0] if seen is None else seen
@@ -735,14 +890,13 @@ def _work(q: int, width: int, steps) -> int:
 
 def prepare(circuit, faults=(), limit: int = _LIMIT, grid: int = _GRID, isa: str = "", reference: bool = False,
             sweep=None, work: int = _WORK, raw: int = 0,
-            strict: bool = False) -> Prepared:
+            strict: bool = False, quiet=None) -> Prepared:
     """
     The plan and the engine of a circuit.
 
     With `reference` the set-up also finds the values that the circuit without faults fixes.  Most are read off.  For
     the others it draws up to 256 noiseless shots, as many as fit into about a quarter of a second by the count of
-    `_work`, and spends up to `_TERM_STEPS` steps in `_expected`, which is
-    about a second with 40 qudits and 4 seconds with 100.  All limits are counts from the circuit, so every machine
+    `_work`, and spends up to about 0.1 seconds in `_expected`.  All limits are counts from the circuit, so every machine
     takes the same steps.
 
     Args:
@@ -753,6 +907,7 @@ def prepare(circuit, faults=(), limit: int = _LIMIT, grid: int = _GRID, isa: str
         work (int): The most time of one shot in ns, by the count of `_work`.
         raw (int): The last so many outputs keep their values with `reference`.
         strict (bool): Whether the other outputs have to be fixed without faults, with `reference`.
+        quiet (tuple, optional): `clashing(sweep)`, if it is at hand.
 
     Raises:
         MagicCircuitError: STATE_TOO_LARGE when one shot needs more than `limit` bytes or `work` steps, and
@@ -774,7 +929,7 @@ def prepare(circuit, faults=(), limit: int = _LIMIT, grid: int = _GRID, isa: str
             return Engine(setup, grid, fixed)
     else:
         sweep = _Sweep(circuit) if sweep is None else sweep
-        tables = _tables(sweep)
+        tables = _tables(sweep) if quiet is None else quiet[0]
         setup = native_setup(native, sweep, faults, 1, 1, limit, tables)
         if setup.refused_width >= 0:
             raise _state.too_large(setup.refused_gate, setup.refused_width, q, limit)
@@ -798,12 +953,13 @@ def prepare(circuit, faults=(), limit: int = _LIMIT, grid: int = _GRID, isa: str
 
     # Without faults more T gates merge, and more outputs are fixed.
     if slow:
-        quiet, _ = _state.simplify(_state.normal_form(circuit), True)
+        form, _ = _state.simplify(_state.normal_form(circuit), True)
         turn = _ORDER.get(q)
-        angles = np.rint(quiet.phases * turn).astype(np.int64) % turn if turn else quiet.phases
-        axes, outputs = quiet.axes, quiet.outputs
+        angles = np.rint(form.phases * turn).astype(np.int64) % turn if turn else form.phases
+        axes, outputs = form.axes, form.outputs
     else:
-        axes, angles, outputs, *_ = native_setup(native, sweep, (), 2, -1, tables=tables).normal()
+        axes, angles, outputs = quiet[1:] if quiet is not None else native_setup(
+            native, sweep, (), 2, -1, tables=tables).normal()[:3]
 
     def draw(first, last):
         rows = np.empty((last - first, len(outputs)), dtype=np.uint8 if q == 2 else np.uint32)
@@ -889,7 +1045,7 @@ class StateSampler:
     """
 
     def __init__(self, circuit, seed=None, dtype=np.int64, limit: int = _LIMIT, decisions=None,
-                 strict: bool = False):
+                 strict: bool = False, _sweep=None, _quiet=None):
         from . import dem
         from .magic import _Sweep
 
@@ -898,7 +1054,7 @@ class StateSampler:
             from ._magic_decisions import _with_targets
             circuit = _with_targets(circuit, decisions)
 
-        sweep, faults, self._walk = _Sweep(circuit), (), None
+        sweep, faults, self._walk = _Sweep(circuit) if _sweep is None else _sweep, (), None
         if len(sweep.noise):
             from . import _fault_block
             gates = _fault_block.fault_gates(circuit, sweep)
@@ -907,7 +1063,7 @@ class StateSampler:
         self.dimension = q = circuit.dimension
         self._limit = limit
         prepared = prepare(circuit, faults, limit, reference=True, sweep=sweep, raw=len(decisions or ()),
-                           strict=strict)
+                           strict=strict, quiet=_quiet)
         self._engine, self.width, self._cost = prepared.engine, prepared.width, max(1, prepared.cost)
         if len(faults):
             columns = self._engine.fault_columns()

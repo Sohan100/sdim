@@ -428,7 +428,7 @@ def test_the_subtracted_values_are_those_of_the_exact_law(version, q, n, count, 
         angles = np.rint(quiet.phases * turn).astype(np.int64) % turn if turn else quiet.phases
         for j, output in enumerate(quiet.outputs):
             marginal = law.sum(axis=tuple(k for k in range(law.ndim) if k != j))
-            value = engine._expected(q, quiet.axes, angles, output)
+            value, = engine._expected(q, quiet.axes, angles, output[None])
             assert value == (int(marginal.argmax()) if marginal.max() > 1 - 1e-9 else None)
             hard += value is None
     assert hard and (fixed or q > 2 or version == "numpy")
@@ -910,3 +910,69 @@ def test_a_walk_of_other_rows_is_refused():
     states, out = np.ones((1, 4), dtype=np.uint64), np.empty((256, quiet.num_qudits), dtype=np.uint8)
     with pytest.raises(ValueError, match="the walk is not one of these rows"):
         other.rows(states, 0, 256, sampler._walk, out, 0, False)
+
+
+def _pairs(seed: int) -> Circuit:
+    """Pairs of T gates about one axis, some with a fault or another axis between them."""
+    rng = np.random.default_rng(seed)
+    n = int(rng.integers(1, 4))
+    circuit = Circuit(n, int(rng.choice([2, 2, 3, 5])))
+    for name in rng.choice(["H", "P", "T", "T_INV", "PAIR", "PAIR", "CNOT", "N1"], size=int(rng.integers(6, 24))).tolist():
+        a = int(rng.integers(n))
+        if name == "CNOT":
+            if n > 1:
+                circuit.add_gate(name, a, (a + 1) % n)
+        elif name == "N1":
+            circuit.add_gate(name, a, prob=0.1, noise_channel="d")
+        elif name == "PAIR":
+            circuit.add_gate("T", a)
+            circuit.add_gate(*[("I", a), ("H", a), ("Z", a)][int(rng.integers(3))])
+            circuit.add_gate("T_INV", a)
+        else:
+            circuit.add_gate(name, a)
+    circuit.add_gate("M", 0)
+    circuit.add_gate("LOGICAL_OBSERVABLE", expr="rec[0]")
+    return circuit
+
+
+@native_only
+def test_the_short_way_to_the_engine_changes_nothing(monkeypatch):
+    """`clashing` finds only circuits that `model` refuses, and rows and errors are those of the way through `model`."""
+    from sdim import magic
+    from sdim.magic import _Sweep, model
+
+    def result(circuit):
+        try:
+            sampler = compile_sampler(circuit, 1, _state=True)
+        except MagicCircuitError as error:
+            return error.code, str(error), error.targets
+        return type(sampler), np.hstack(sampler.sample(50)).tobytes()
+
+    short = merged = 0
+    clashing = engine.clashing
+    for seed in range(1500):
+        circuit = _pairs(seed)
+        if clashing(_Sweep(circuit)) is None:
+            continue
+        short += 1
+        with pytest.raises(MagicCircuitError) as error:
+            model(circuit)
+        assert error.value.code in engine.CODES[:2]
+        merged += "were merged" in str(error.value)
+        found = result(circuit)
+        with monkeypatch.context() as patch:
+            patch.setattr(engine, "clashing", lambda sweep: None)
+            assert result(circuit) == found
+    assert short > 100 and merged > 5
+    # The analysis isn't started at all.
+    monkeypatch.setattr(magic, "model", None)
+    assert isinstance(compile_sampler(_toffolis(False), 1, _state=True), engine.StateSampler)
+
+
+def test_a_second_compile_does_not_repeat_the_sums(version, monkeypatch):
+    circuit = _toffolis(False)
+    monkeypatch.setattr(engine, "_SEEN", {})
+    first = engine.StateSampler(circuit, 1, strict=True).sample(20)
+    monkeypatch.setattr(engine, "_expected", None)
+    again = engine.StateSampler(circuit, 1, strict=True).sample(20)
+    assert (np.hstack(first) == np.hstack(again)).all()

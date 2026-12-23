@@ -5651,8 +5651,18 @@ def compile_sampler(source, seed: int | Sequence[int] | np.random.SeedSequence |
         raise TypeError(f"compile_sampler takes a Circuit or a MagicModel, or the MagicDetectorErrorModel of one, "
                         f"not {type(source).__name__}")
     _sample_dtype(dtype, source.dimension)
+    made = None
+    if _state:
+        # When two T gates do not commute even after every merge, `model` refuses the circuit for sure.
+        from . import _magic_engine
+        with _gc_paused():
+            made, written, clash = _native_model(source, True, merge)
+            sweep = _Sweep(source, written=written) if clash else None
+            quiet = _magic_engine.clashing(sweep) if clash else None
+        if quiet is not None:
+            return _magic_engine.StateSampler(source, seed, dtype, strict=True, _sweep=sweep, _quiet=quiet)
     try:
-        return MagicSampler(model(source, merge=merge), seed, dtype)
+        return MagicSampler(model(source, merge=merge) if made is None else made, seed, dtype)
     except MagicCircuitError as error:
         # `_state` is private: circuits whose T gates do not commute then go to the state engine.
         from . import _magic_engine
