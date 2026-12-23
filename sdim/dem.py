@@ -441,6 +441,9 @@ _BACKWARD = True
 # Whether the samplers draw with the chain walk of `sdim.dem_chain`: another random stream of the
 # same law. Off unless SDIM_DEM_CHAIN is 1 when this module loads.
 _CHAIN_STREAM = os.environ.get("SDIM_DEM_CHAIN", "") == "1"
+# Whether the DEM samplers draw noise events (`sdim._dem_event_sampler`), another random stream for the same
+# law. Off unless SDIM_DEM_EVENTS is 1 when this module loads. The chain walk goes first.
+_EVENT_STREAM = os.environ.get("SDIM_DEM_EVENTS", "") == "1"
 
 
 def _sample_threads(blocks: int, shots: int, cost: float) -> int:
@@ -1989,6 +1992,13 @@ class DetectorErrorModel:
                 _check_bit_packed(self.dimension)
             from ._dem_chain_sampler import sample_model
             return sample_model(self, shots, seed, dtype, postselect, bit_packed)
+        if _EVENT_STREAM:
+            if bit_packed:
+                _check_bit_packed(self.dimension)
+            from ._dem_event_sampler import sample_model
+            result = sample_model(self, shots, seed, dtype, postselect, bit_packed)
+            if result is not None:
+                return result
         if bit_packed:
             _check_bit_packed(self.dimension)
             if postselect is not None:
@@ -2182,7 +2192,7 @@ class DetectorErrorModel:
                 cannot be sampled.
         """
         self._refuse_sampling("compile_sampler")
-        if (not fast or _CHAIN_STREAM) and type(seed) is int and 0 <= seed < 1 << 64:
+        if (not fast or _CHAIN_STREAM) and (_CHAIN_STREAM or not _EVENT_STREAM) and type(seed) is int and 0 <= seed < 1 << 64:
             sampler = _native_compiled_sampler(self, seed, dtype)
             if sampler is not None:
                 if fast:
@@ -3193,6 +3203,10 @@ class CompiledDemSampler:
             self.__class__ = ChainDemSampler
             self.__init__(dem, seed, dtype, fast=fast)
             return
+        if _EVENT_STREAM and not _CHAIN_STREAM and type(self) is CompiledDemSampler:
+            from ._dem_event_sampler import start
+            if start(self, dem, seed, dtype, fast):
+                return
         self._dtype = _sample_dtype(dtype, dem.dimension)
         # The packed targets are fixed, so the widths of the arrays the kernel writes into must be too.
         self._num_detectors = dem.num_detectors

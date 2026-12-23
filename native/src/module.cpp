@@ -55,6 +55,13 @@ using sdim_native::XdemProbabilities;
 using sdim_native::xdem_index;
 using sdim_native::xdem_probability;
 
+namespace sdim_native {
+void bind_pauli_run(nb::module_& m);    // pauli_run.cpp
+void bind_pauli_rows(nb::module_& m);   // pauli_rows.cpp
+void bind_symbol_run(nb::module_& m);   // symbol_run.cpp
+void bind_symbol_shots(nb::module_& m); // symbol_shots.cpp
+}
+
 namespace {
 
 using Int64Vector = nb::ndarray<int64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
@@ -1088,8 +1095,13 @@ NB_MODULE(_native, m) {
     sdim_native::bind_decode_presolve(m);
     sdim_native::bind_decode_tables(m);
     sdim_native::bind_phase_space(m);
+    sdim_native::bind_pauli_run(m);
+    sdim_native::bind_pauli_rows(m);
+    sdim_native::bind_symbol_run(m);
+    sdim_native::bind_symbol_shots(m);
     sdim_native::bind_output_pool(m);
     sdim_native::bind_text_write(m);
+    sdim_native::bind_periods(m);
     sdim_native::bind_text_read(m);
     sdim_native::bind_stim_read(m);
     sdim_native::bind_frame_kernel(m);
@@ -1101,6 +1113,7 @@ NB_MODULE(_native, m) {
     sdim_native::bind_poisson_rows(m);
     sdim_native::bind_poisson_build(m);
     sdim_native::bind_frame_forward(m);
+    sdim_native::bind_poisson_new(m);
 
     bind_dense_rows<uint8_t>(m);
     bind_dense_rows<uint16_t>(m);

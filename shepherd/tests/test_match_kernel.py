@@ -256,3 +256,28 @@ def test_zero_weights_give_no_tables():
     assert _decoders._match_tables(compiled, found) is not None
     compiled.edge_weight = np.array([1.0, 0.0, 3.0])
     assert _decoders._match_tables(compiled, found) is None
+
+
+@pytest.mark.parametrize("cycle", [False, True])
+def test_multiple_active_lists_grow(cycle):
+    """Several distant events exhaust their near lists in the same matching search."""
+    nodes = 1025
+    u = np.r_[np.arange(nodes), 0].astype(np.int64)
+    v = np.r_[np.arange(1, nodes), -1, -1].astype(np.int64)
+    weight = np.ones(nodes + 1, dtype=np.float64)
+    obs = np.zeros((nodes + 1, 2), dtype=np.int64)
+    obs[::5, 0] = 1
+    if cycle:
+        # A chord with a different label also exercises the separate mask lists.
+        u = np.append(u, 0)
+        v = np.append(v, 2)
+        weight = np.append(weight, 300.)
+        obs = np.vstack((obs, [0, 1]))
+    compiled = decoder_of(nodes, u, v, weight, obs)
+    fired = np.zeros((8, nodes), dtype=np.uint8)
+    for k in range(len(fired)):
+        fired[k, np.array([110, 215, 420, 525, 750, 855]) + k] = 1
+    weights = assert_exact(compiled, fired)
+    if not cycle:
+        assert (weights >= 0).all()
+    np.testing.assert_array_equal(compiled.decode_shots(fired), per_shot(compiled).decode_shots(fired))
