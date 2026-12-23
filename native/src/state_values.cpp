@@ -18,10 +18,10 @@
 #include <vector>
 
 // Lambdas have to be inlined too, for the instruction set of the function around them.
-#ifdef _MSC_VER
-#define SDIM_VALUES_LAMBDA
-#else
+#if defined(__GNUC__) || defined(__clang__)
 #define SDIM_VALUES_LAMBDA __attribute__((always_inline))
+#else
+#define SDIM_VALUES_LAMBDA
 #endif
 
 namespace nb = nanobind;
