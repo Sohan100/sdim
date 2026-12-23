@@ -72,6 +72,18 @@ def _qubit_tables():
     is the new s_a + 4 s_b + 16 * phase after the classes and then CNOT a b, and table_inv undoes it.
     last[4 c + s] is the new s + 4 * phase after class c, and last_inv undoes it.
     """
+    module = _backend._native()
+    if module is None:
+        result = _make_qubit_tables()
+    else:
+        compose, *rest = module.pauli_class_tables()
+        result = compose.reshape(_GATE_IDS, 32), *rest
+    for array in result:
+        array.flags.writeable = False
+    return result
+
+
+def _make_qubit_tables():
     def after(first, second):
         return tuple((second[t & 3] & 3) | (((t >> 2) + (second[t & 3] >> 2)) & 3) << 2 for t in first)
 
@@ -103,10 +115,7 @@ def _qubit_tables():
     old = np.broadcast_to(np.arange(16), (k, k, 16))
     cb, ca = np.ogrid[:k, :k]
     table_inv[cb[..., None], ca[..., None], new.reshape(k, k, 16)] = old | (-phase.reshape(k, k, 16) & 3) << 4
-    result = compose, table.reshape(-1), table_inv.reshape(-1), last.reshape(-1), last_inv.reshape(-1)
-    for array in result:
-        array.flags.writeable = False
-    return result
+    return compose, table.reshape(-1), table_inv.reshape(-1), last.reshape(-1), last_inv.reshape(-1)
 
 
 # --------------------------------------------------------------------------

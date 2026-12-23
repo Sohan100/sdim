@@ -8,7 +8,7 @@ import pytest
 from sdim import Circuit, _backend, _pauli_direct, _pauli_run
 from sdim._clifford_tableau import CliffordTableau
 from sdim._pauli_direct import generators, string_through
-from sdim._pauli_rows import _state_type, run_rows
+from sdim._pauli_rows import _state_type, _unpack, run_rows
 from sdim._pauli_run import PADDING, PauliRun, _qubit_tables
 from sdim._pauli_string import PauliString
 from tests.test_pauli_run import ONE, TWO, random_circuit
@@ -118,6 +118,14 @@ def draw_rows(rng, count, n, q):
     return x.copy(), z.copy(), rng.integers(4, size=count).astype(np.uint8)
 
 
+def weyl_phases(x, z, phase, n, q):
+    """The phases in front of the Weyl operators, from the definition."""
+    if q == 2:
+        return PauliString(*(_unpack(part, n) for part in (x, z)), 2, phase).weyl_phase
+    sums = [sum(a * b for a, b in zip(*rows)) for rows in zip(x.tolist(), z.tolist())]
+    return np.array([(k - s * (q + 1) // 2) % q for k, s in zip(phase.tolist(), sums)])
+
+
 @needs_native
 @pytest.mark.parametrize("q", (2, 3, 5, 127, 131, 32749, 32771, 2147483629))
 def test_tiles_equal_the_older_kernel(q, monkeypatch):
@@ -134,7 +142,9 @@ def test_tiles_equal_the_older_kernel(q, monkeypatch):
             for isa in _native.supported_isas():
                 monkeypatch.setattr(_backend, "native_isa", lambda isa=isa: isa)
                 found = tuple(part.copy() for part in start)
-                run_rows(run, *found, inverse=inverse, threads=1 + (isa == "scalar"))
+                letters = np.full(count, -1)
+                assert run_rows(run, *found, inverse=inverse, threads=1 + (isa == "scalar"), letters=letters)
+                assert np.array_equal(letters, weyl_phases(*found, n, q))
                 assert all(np.array_equal(a, b) for a, b in zip(found, expected)), (n, isa, inverse)
 
 
@@ -275,16 +285,16 @@ def test_arrays_that_do_not_belong_together_are_refused_before_any_write():
     c.add_gate("H", 0)
     c.add_gate("CNOT", 0, 1)
     run = PauliRun(c)
-    table = _qubit_tables()[3]
+    none = np.empty(0, np.int64)
     x, z, phase = np.ones((3, 1), np.uint64), np.ones((3, 1), np.uint64), np.ones(3, np.uint8)
-    good = [run.words, run.count, run.last, table, x, z, phase, 0, 3, False, 0, "scalar"]
-    for at, value in ((1, run.count + 1), (1, -1), (3, table[:64]), (4, x[:2]), (5, np.ones((3, 2), np.uint64)),
-                      (7, -1), (8, 4), (10, 3), (11, "nothing")):
+    good = [run.words, run.count, run.last, x, z, phase, 0, 3, False, 0, "scalar", none]
+    for at, value in ((1, run.count + 1), (1, -1), (3, x[:2]), (4, np.ones((3, 2), np.uint64)), (6, -1), (7, 4),
+                      (9, 3), (10, "nothing"), (11, np.empty(2, np.int64))):
         with pytest.raises(ValueError):
             _native.pauli_tiles_qubits(*(value if k == at else part for k, part in enumerate(good)))
     four = np.ones((4, 1), np.uint64), np.ones((4, 1), np.uint64), np.ones(4, np.uint8)
     with pytest.raises(ValueError):         # four generators of three qubits
-        _native.pauli_tiles_qubits(*good[:4], *four, 0, 4, False, 2, "scalar")
+        _native.pauli_tiles_qubits(*good[:3], *four, 0, 4, False, 2, "scalar", none)
     assert all((part == 1).all() for part in (x, z, phase, *four))
     with pytest.raises(ValueError, match="0, 1, 2 or 3"):
         string_through(c, np.array([0, 4, 0], dtype=np.uint8))
@@ -295,14 +305,14 @@ def test_arrays_that_do_not_belong_together_are_refused_before_any_write():
                                  np.empty(17, np.uint64), np.empty(3, np.uint16), np.empty(3, np.int32))
     fives = PauliRun(Circuit(3, 5))
     x, z, phase = np.ones((3, 3), np.uint8), np.ones((3, 3), np.uint8), np.ones(3, np.int64)
-    good = [fives.words, 0, fives.scalars, x, z, phase, 5, 0, 3, False, 0, "scalar"]
+    good = [fives.words, 0, fives.scalars, x, z, phase, 5, 0, 3, False, 0, "scalar", none]
     for at, value in ((1, 1), (1, -1), (3, x[:2]), (4, np.ones((3, 4), np.uint8)), (6, 2), (6, 128), (7, -1), (8, 4),
-                      (10, 3), (11, "nothing")):
+                      (10, 3), (11, "nothing"), (12, np.empty(2, np.int64))):
         with pytest.raises(ValueError):
             _native.pauli_tiles_digits(*(value if k == at else part for k, part in enumerate(good)))
     with pytest.raises(ValueError):         # four generators of three qudits
         _native.pauli_tiles_digits(*good[:3], *(np.ones((4, 3), np.uint8) for _ in "xz"), np.ones(4, np.int64), 5, 0, 4,
-                                   False, 1, "scalar")
+                                   False, 1, "scalar", none)
     assert all((part == 1).all() for part in (x, z, phase))
     with pytest.raises(ValueError, match="kind"):
         generators(run, "Y")
@@ -363,6 +373,24 @@ def test_appends_and_signals_during_a_long_read(q):
             signal.signal(signal.SIGALRM, old)
 
 
+def plain_of(strings):
+    return PauliString(strings.x, strings.z, strings.dimension, strings.phase)
+
+
+@pytest.mark.parametrize("q", (2, 3, 5, 65537))
+def test_tableaus_know_their_letter_signs(q):
+    n = 40
+    tableau = CliffordTableau.from_circuit(random_circuit(np.random.default_rng(q), n, q, 400))
+    for part in (tableau.xs, tableau.zs):
+        assert np.array_equal(part.weyl_phase, plain_of(part).weyl_phase)
+
+
+@needs_native
+def test_the_tables_of_the_extension_are_those_of_python():
+    for a, b in zip(_qubit_tables(), _pauli_run._make_qubit_tables(), strict=True):
+        assert a.dtype == b.dtype and np.array_equal(a, b) and not a.flags.writeable
+
+
 @pytest.mark.parametrize("q", (2, 3, 5, 65537))
 @pytest.mark.parametrize("shape", ((), (1,), (4,), (2, 3), (0,)))
 def test_moved_strings_stay_packed_and_equal_int64_strings(q, shape):
@@ -380,6 +408,7 @@ def test_moved_strings_stay_packed_and_equal_int64_strings(q, shape):
             assert moved._ints is None and again._ints is None
             assert again == strings and strings == again
             plain = PauliString(moved.x.copy(), moved.z.copy(), q, moved.phase.copy())
+            assert np.array_equal(moved.weyl_phase, plain.weyl_phase) and np.shape(moved.weyl_phase) == shape
             assert moved == plain and moved.x.dtype == moved.z.dtype == np.int64
             assert not moved.x.flags.writeable
             if shape:
@@ -387,6 +416,7 @@ def test_moved_strings_stay_packed_and_equal_int64_strings(q, shape):
                 for index in (slice(None, None, -2), slice(1)) + (((1, 2),) if shape == (2, 3) else ()):
                     part = fresh.row(index)
                     assert part._ints is None and part == strings.row(index).after(circuit)
+                    assert np.array_equal(part.weyl_phase, plain_of(part).weyl_phase)
                     assert part.before(circuit) == strings.row(index)
     if q > 2:
         other = PauliString._of_words(*strings._as_words(), strings.phase, n, 7 if q == 5 else 5)

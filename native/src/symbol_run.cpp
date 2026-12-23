@@ -69,7 +69,7 @@ using U32 = std::uint32_t;
 using U8 = std::uint8_t;
 
 constexpr int kPending = SymbolPanel::kNotes;
-constexpr I64 kFlatPart = 4;    // the columns become flat when one line in this many has an entry
+constexpr I64 kFlatPart = 2;    // the columns become flat when one line in this many has an entry
 constexpr I64 kWords = 8;       // the words of a line of 64 bytes
 
 SDIM_FE_INLINE U32 add_mod(U32 a, U32 b, U32 q) {
@@ -506,7 +506,7 @@ public:
                 if constexpr (Row::kQubits && !kFlat)
                     if (--look_ <= 0) {
                         const bool asked = look_ < 0;
-                        look_ = 4 * n_;
+                        look_ = n_;
                         if (asked || is_dense()) {
                             flush();
                             row_now_ = row;

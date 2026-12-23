@@ -37,10 +37,8 @@ def store_words(circuit, n: int, q: int, backend: str = "auto"):
     if module is None:
         return None
     if q == 2:
-        from ._pauli_run import _qubit_tables
-
         last = np.zeros(n, dtype=np.uint8)
-        made = module.pauli_store_words_qubits(store, _qubit_tables()[0].reshape(-1), last)
+        made = module.pauli_store_words_qubits(store, last)
         return made and (*made, last, None)
     made = module.pauli_store_words_qudits(store, n, q)
     return made and (made[0], made[1], None, made[2])
@@ -71,8 +69,9 @@ def string_through(circuit, state: np.ndarray, *, inverse: bool = False, backend
 
 def through_once(circuit, x, z, phase: int, inverse: bool) -> tuple:
     """
-    (x, z, phase) of one string after a circuit or before it, or a PauliRun of one, for x and z as single rows of
-    `run_rows`.  The number and the dimension of the qudits have to fit, which is not checked here.
+    (x, z, phase, letters) of one string after a circuit or before it, or a PauliRun of one, for x and z as single
+    rows of `run_rows`.  The number and the dimension of the qudits have to fit, which is not checked here.
+    letters is the phase in front of the Weyl operator, or None at q > 2.
     """
     from ._pauli_rows import _pack, _state_type, _unpack
     from ._pauli_run import PauliRun
@@ -96,9 +95,10 @@ def through_once(circuit, x, z, phase: int, inverse: bool) -> tuple:
         x, z = np.empty((2, *x.shape), dtype=np.uint64)
         _pack(state & 1, x)
         _pack(state >> 1, z)
-    else:
-        x, z = state[:, 0].astype(_state_type(q)), state[:, 1].astype(_state_type(q))
-    return x, z, (phase + gain) % (4 if q == 2 else q)
+        phase = phase + gain & 3
+        return x, z, phase, phase - np.count_nonzero(state == 3) & 3
+    x, z = state[:, 0].astype(_state_type(q)), state[:, 1].astype(_state_type(q))
+    return x, z, (phase + gain) % q, None
 
 
 def _joined(module, run):
@@ -112,26 +112,26 @@ def _joined(module, run):
     return made
 
 
-def run_tiles(module, run, x, z, phase, inverse: bool, isa: str, start: int = 0):
+def run_tiles(module, run, x, z, phase, inverse: bool, isa: str, start: int = 0, letters=None):
     """
     What `run_rows` asks for the strings first .. end, as a function of them.
 
-    With start 1 or 2 string k is X_k or Z_k, and x, z and phase are only written.
+    With start 1 or 2 string k is X_k or Z_k, and x, z and phase are only written.  letters as in `run_rows`.
     """
+    letters = np.empty(0, dtype=np.int64) if letters is None else letters
     if run.dimension == 2:
-        from ._pauli_run import _qubit_tables
-
-        table = _qubit_tables()[4 if inverse else 3]
-        return lambda first, end: module.pauli_tiles_qubits(run.words, run.count, run.last, table, x, z, phase, first,
-                                                            end, inverse, start, isa)
+        return lambda first, end: module.pauli_tiles_qubits(run.words, run.count, run.last, x, z, phase, first,
+                                                            end, inverse, start, isa, letters)
     if run.dimension == 3 and len(phase) >= _JOIN_FROM and run.num_qudits <= _MAX_TRIT_PLACES:
         joined = _joined(module, run)
-        return lambda first, end: module.pauli_tiles_trits(*joined, x, z, phase, first, end, inverse, start, isa)
+        return lambda first, end: module.pauli_tiles_trits(*joined, x, z, phase, first, end, inverse, start, isa,
+                                                           letters)
     return lambda first, end: module.pauli_tiles_digits(run.words, run.count, run.scalars, x, z, phase, run.dimension,
-                                                        first, end, inverse, start, isa)
+                                                        first, end, inverse, start, isa, letters)
 
 
-def generators(run, kind: str = "Z", *, inverse: bool = False, threads: int = 1) -> tuple:
+def generators(run, kind: str = "Z", *, inverse: bool = False, threads: int = 1,
+               letters: np.ndarray | None = None) -> tuple:
     """
     (x, z, phase) of U P_k U^dagger for P_k = X_k or Z_k and k = 0 .. n - 1, in the arrays of `run_rows`.  The Z
     are the stabilizers of U|0...0>.
@@ -141,6 +141,7 @@ def generators(run, kind: str = "Z", *, inverse: bool = False, threads: int = 1)
         kind (str): "X" or "Z".
         inverse (bool): U^dagger P U instead.
         threads (int): At most this many at once.
+        letters (np.ndarray): As in `run_rows`, only written with the extension.
     """
     from ._pauli_rows import _TILE, _in_parts, _state_type, run_rows
 
@@ -154,8 +155,8 @@ def generators(run, kind: str = "Z", *, inverse: bool = False, threads: int = 1)
     if module is not None:
         x, z = np.empty(shape, dtype=dtype), np.empty(shape, dtype=dtype)
         phase = np.empty(n, dtype=np.uint8 if q == 2 else np.int64)
-        _in_parts(run_tiles(module, run, x, z, phase, inverse, _backend.native_isa(), 1 if kind == "X" else 2), n, _TILE,
-                  threads)
+        _in_parts(run_tiles(module, run, x, z, phase, inverse, _backend.native_isa(), 1 if kind == "X" else 2,
+                            letters), n, _TILE, threads)
         return x, z, phase
     x, z = np.zeros(shape, dtype=dtype), np.zeros(shape, dtype=dtype)
     k = np.arange(n)

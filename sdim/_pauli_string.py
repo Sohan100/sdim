@@ -103,6 +103,7 @@ class PauliString:
     def _set(self, x, z, phase, q):
         self.dimension, self.phase = q, np.asarray(phase).view()
         self._ints, self._words, self._labels_shape = (x.view(), z.view()), None, x.shape
+        self._letters = None
         for part in (*self._ints, self.phase):
             part.flags.writeable = False
 
@@ -114,14 +115,16 @@ class PauliString:
         return made
 
     @classmethod
-    def _of_words(cls, x, z, phase, n, q=2):
+    def _of_words(cls, x, z, phase, n, q=2, letters=None):
         """
         From the arrays of sdim._pauli_rows.run_rows, of shape (..., ceil(n / 64)) and uint64 for the bits at q = 2,
         else (..., n) of the smallest type.  x and z are made when they are read.
+        letters is weyl_phase, if it is known.
         """
         made = object.__new__(cls)
         made.dimension, made.phase = q, np.asarray(phase, dtype=np.int64).view()
         made._ints, made._words, made._labels_shape = None, (x, z), (*made.phase.shape, n)
+        made._letters = letters
         for part in (x, z, made.phase):
             part.flags.writeable = False
         return made
@@ -284,6 +287,8 @@ class PauliString:
     @property
     def weyl_phase(self) -> np.ndarray:
         """The exponent of zeta in front of the Weyl operator, at q = 2 of i in front of the letters."""
+        if self._letters is not None:
+            return self._letters.copy()[()]
         return (self.phase - self._weyl_offset()) % self.phase_order
 
     @property
@@ -332,7 +337,8 @@ class PauliString:
         phase = self.phase[index]
         if self._ints is None:
             return self._of_words(*(np.ascontiguousarray(part[(*index, Ellipsis, slice(None))]) for part in self._words),
-                                  phase, len(self), self.dimension)
+                                  phase, len(self), self.dimension,
+                                  None if self._letters is None else np.asarray(self._letters[index]))
         x = self.x[(*index, Ellipsis, slice(None))]
         return self._of(x, self.z[(*index, Ellipsis, slice(None))], phase, self.dimension)
 
@@ -468,9 +474,10 @@ class PauliString:
         n, q = len(self), self.dimension
         if self.phase.size == 1 and circuit.num_qudits == n and circuit.dimension == q:
             # A circuit that is used once needs no PauliRun.
-            x, z, phase = through_once(circuit, *(part.reshape(-1) for part in self._as_words()),
+            x, z, phase, letters = through_once(circuit, *(part.reshape(-1) for part in self._as_words()),
                                        int(self.phase.reshape(-1)[0]), inverse)
             phase = np.full(self.shape, phase, dtype=np.int64)
+            letters = None if letters is None else np.full(self.shape, letters, dtype=np.int64)
         else:
             run = circuit if isinstance(circuit, PauliRun) else PauliRun(circuit)
             if run.num_qudits != n or run.dimension != q:
@@ -478,9 +485,10 @@ class PauliString:
                                  f"strings of {n} of dimension {q}.")
             x, z = (part.reshape(self.phase.size, part.shape[-1]).copy() for part in self._as_words())
             phase = self.phase.reshape(-1).astype(np.uint8 if q == 2 else np.int64)
-            run_rows(run, x, z, phase, inverse=inverse)
+            letters = np.empty(len(phase), dtype=np.int64)
+            letters = letters.reshape(self.shape) if run_rows(run, x, z, phase, inverse=inverse, letters=letters) else None
         x, z = (part.reshape(*self.shape, part.shape[-1]) for part in (x, z))
-        return self._of_words(x, z, phase.reshape(self.shape), n, q)
+        return self._of_words(x, z, phase.reshape(self.shape), n, q, letters)
 
     def after(self, circuit) -> PauliString:
         """U P U^dagger for the Clifford circuit U (a Circuit, or a PauliRun of one)."""

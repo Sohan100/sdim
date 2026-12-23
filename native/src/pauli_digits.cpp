@@ -40,7 +40,7 @@ struct Job {
     I64 n;
     U32 q;
     T *x, *z;                   // (strings, n)
-    I64* phase;
+    I64 *phase, *letters;       // letters: the phases of the Weyl operators, or null
     I64 first, end;
     bool inverse;
     int start;
@@ -272,9 +272,10 @@ SDIM_FE_INLINE void run_part(const Job<T>& J, I64 first, I64 end) {
         move_out<T, kLane>(J.z + tile * J.n, J.n, strings, state + kLane);
         for (I64 s = 0; s < strings; ++s) {
             // kappa = Weyl phase + x z / 2.
-            const U64 twice = (after[s] + (q - before[s]) + halves[s]) % q;
-            const U64 old = J.start == kGiven ? static_cast<U64>(J.phase[tile + s]) : 0;
-            J.phase[tile + s] = static_cast<I64>((old + phase[s] + twice * half) % q);
+            const U64 twice = (q - before[s]) + halves[s];
+            const U64 old = (J.start == kGiven ? static_cast<U64>(J.phase[tile + s]) : 0) + phase[s];
+            J.phase[tile + s] = static_cast<I64>((old + (twice + after[s]) % q * half) % q);
+            if (J.letters) J.letters[tile + s] = static_cast<I64>((old + twice % q * half) % q);
         }
     }
 }
@@ -312,15 +313,17 @@ using InOut = nb::ndarray<T, nb::ndim<D>, nb::c_contig, nb::device::cpu>;
 
 // Takes the strings first .. end in place through the words of pauli_run.cpp, with x and z of shape (strings, n) and
 // phases mod q.  With start 1 or 2 string k is X_k or Z_k, and x, z and phase are only written.
+// letters gets the phases of the Weyl operators, unless it is empty.
 template <class T>
 void pauli_tiles_digits(In<U64> words, I64 count, In<I64, 2> scalars, InOut<T, 2> x, InOut<T, 2> z, InOut<I64> phase,
-                        I64 q, I64 first, I64 end, bool inverse, int start, const char* isa_name) {
+                        I64 q, I64 first, I64 end, bool inverse, int start, const char* isa_name,
+                        InOut<I64> letters) {
     const I64 n = static_cast<I64>(x.shape(1));
     if (count < 0 || count + kPadding > static_cast<I64>(words.shape(0)) || q < 3 ||
-        q >= I64{1} << (8 * sizeof(T) - 1) || scalars.shape(1) != 2 || !fits(x, z, phase, n, n, first, end, start))
+        q >= I64{1} << (8 * sizeof(T) - 1) || scalars.shape(1) != 2 || !fits(x, z, phase, n, n, first, end, start) || !fits_letters(letters, phase))
         throw std::invalid_argument("the arrays do not belong together");
     const Job<T> J{words.data(), count,        scalars.data(), n,   static_cast<U32>(q), x.data(),
-                   z.data(),     phase.data(), first,          end, inverse,             start};
+                   z.data(),     phase.data(), letters.shape(0) ? letters.data() : nullptr, first, end, inverse, start};
     Isa isa;
     if (!isa_from_name(isa_name, isa) || !isa_supported(isa))
         throw std::invalid_argument("this CPU or build has no kernels for this isa");

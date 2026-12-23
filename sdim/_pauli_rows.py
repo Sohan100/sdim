@@ -30,7 +30,7 @@ def _state_type(q: int):
 
 
 def run_rows(run: PauliRun, x: np.ndarray, z: np.ndarray, phase: np.ndarray, *, inverse: bool = False,
-             threads: int = 1) -> None:
+             threads: int = 1, letters: np.ndarray | None = None) -> bool:
     """
     Takes k strings through a circuit in place.
 
@@ -42,6 +42,11 @@ def run_rows(run: PauliRun, x: np.ndarray, z: np.ndarray, phase: np.ndarray, *, 
         phase (np.ndarray): The exponents of zeta, k of them, uint8 at q = 2 and else int64.
         inverse (bool): U^dagger P U instead of U P U^dagger.
         threads (int): At most this many at once.
+        letters (np.ndarray): If given, int64 of the shape of phase, for the phases in front of the Weyl operators
+            W(x, z), at q = 2 in front of the letters.  The extension has them at no cost.
+
+    Returns:
+        bool: Whether letters is filled.
     """
     n, q = run.num_qudits, run.dimension
     dtype, width = _state_type(q), (n + 63) // 64 if q == 2 else n
@@ -56,9 +61,10 @@ def run_rows(run: PauliRun, x: np.ndarray, z: np.ndarray, phase: np.ndarray, *, 
     module = _backend._choose(run._backend)
     if module is None:
         _run_one_by_one(run, x, z, phase, inverse)
-        return
-    part = run_tiles(module, run, x, z, phase, inverse, _backend.native_isa())
+        return False
+    part = run_tiles(module, run, x, z, phase, inverse, _backend.native_isa(), letters=letters)
     _in_parts(part, count, _TILE, threads)
+    return letters is not None
 
 
 def _in_parts(part, count, tile, threads):

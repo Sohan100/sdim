@@ -123,5 +123,10 @@ bool fits(const X& x, const X& z, const P& phase, I64 width, I64 n, I64 first, I
            (start == kGiven || strings <= n);
 }
 
+template <class L, class P>
+bool fits_letters(const L& letters, const P& phase) {
+    return letters.shape(0) == 0 || letters.shape(0) == phase.shape(0);
+}
+
 }  // namespace
 }  // namespace sdim_native

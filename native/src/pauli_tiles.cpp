@@ -14,6 +14,7 @@
 #include "cpu.hpp"
 #include "frame_events_shared.hpp"
 #include "pauli_lines.hpp"
+#include "pauli_words.hpp"
 
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
@@ -215,6 +216,7 @@ struct Job {
     Rows x, z;
     U8* phase_bits;                     // the phases, uint8 at q = 2
     I64* phase_trits;                   //             int64 at q = 3
+    I64* letters;                       // the phases of the Weyl operators, or null
     I64 first, end;
     bool inverse;
     int start;
@@ -329,9 +331,10 @@ SDIM_FE_INLINE void run_tiles(const Job<BitRows>& J) {
         for (int k = 0; k < 5; ++k) std::memcpy(v[k], parts[k], 64);
         for (I64 s = 0; s < strings; ++s) {
             const auto bit = [&](int k) SDIM_TILES_LAMBDA { return static_cast<int>(v[k][s >> 6] >> (s & 63) & 1); };
-            const int gain = 2 * bit(0) + bit(3) + 2 * bit(4) - bit(1) - 2 * bit(2);
             const int before = J.start == kGiven ? J.phase_bits[tile + s] : 0;
-            J.phase_bits[tile + s] = static_cast<U8>((before + gain) & 3);
+            const int letters = before + 2 * bit(0) - bit(1) - 2 * bit(2);
+            J.phase_bits[tile + s] = static_cast<U8>((letters + bit(3) + 2 * bit(4)) & 3);
+            if (J.letters) J.letters[tile + s] = letters & 3;
         }
     }
 }
@@ -496,14 +499,17 @@ SDIM_FE_INLINE void run_tiles(const Job<TritRows>& J) {
         J.x.move_out(tile, strings, lines, place(out, 0), square);
         J.z.move_out(tile, strings, lines, place(out, 2), square);
         // The exponent in front of X^x Z^z is the Weyl phase + x z / 2, and 1 / 2 = 2.
-        const Trits gain = plus(phase, minus(before, now));
-        U64 one[8], two[8];
-        std::memcpy(one, &gain.one, 64);
-        std::memcpy(two, &gain.two, 64);
+        const Trits letters = plus(phase, before), gain = minus(letters, now);
+        const auto at = [](const Trits& t, I64 s) SDIM_TILES_LAMBDA {
+            U64 one, two;
+            std::memcpy(&one, reinterpret_cast<const char*>(&t.one) + 8 * (s >> 6), 8);
+            std::memcpy(&two, reinterpret_cast<const char*>(&t.two) + 8 * (s >> 6), 8);
+            return static_cast<I64>((one >> (s & 63) & 1) + 2 * (two >> (s & 63) & 1));
+        };
         for (I64 s = 0; s < strings; ++s) {
-            const I64 more = static_cast<I64>((one[s >> 6] >> (s & 63) & 1) + 2 * (two[s >> 6] >> (s & 63) & 1));
             const I64 old = J.start == kGiven ? J.phase_trits[tile + s] : 0;
-            J.phase_trits[tile + s] = (old + more) % 3;
+            J.phase_trits[tile + s] = (old + at(gain, s)) % 3;
+            if (J.letters) J.letters[tile + s] = (old + at(letters, s)) % 3;
         }
     }
 }
@@ -547,16 +553,19 @@ using InOut = nb::ndarray<T, nb::ndim<D>, nb::c_contig, nb::device::cpu>;
 
 // Takes the strings first .. end in place through the words of pauli_run.cpp: bit rows x and z, and phases
 // mod 4.  With start 1 or 2 string k is X_k or Z_k, and x, z and phase are only written.
-void pauli_tiles_qubits(In<U64> words, I64 count, In<U8> last, In<U8> table, InOut<U64, 2> x, InOut<U64, 2> z,
-                        InOut<U8> phase, I64 first, I64 end, bool inverse, int start, const char* isa) {
+// letters gets the phases of the Weyl operators, unless it is empty.
+void pauli_tiles_qubits(In<U64> words, I64 count, In<U8> last, InOut<U64, 2> x, InOut<U64, 2> z,
+                        InOut<U8> phase, I64 first, I64 end, bool inverse, int start, const char* isa,
+                        InOut<I64> letters) {
     const I64 n = static_cast<I64>(last.shape(0)), stride = (n + 63) / 64;
-    if (count < 0 || count + kPadding > static_cast<I64>(words.shape(0)) || table.shape(0) != 128 ||
-        !fits(x, z, phase, stride, n, first, end, start))
+    if (count < 0 || count + kPadding > static_cast<I64>(words.shape(0)) ||
+        !fits(x, z, phase, stride, n, first, end, start) || !fits_letters(letters, phase))
         throw std::invalid_argument("the arrays do not belong together");
     Job<BitRows> job{};
-    job.words = words.data(), job.count = count, job.n = n, job.last = last.data(), job.table = table.data();
+    job.words = words.data(), job.count = count, job.n = n, job.last = last.data(), job.table = inverse ? qubit_classes().last_inv : qubit_classes().last;
     job.x = {x.data(), stride, n}, job.z = {z.data(), stride, n}, job.phase_bits = phase.data();
     job.first = first, job.end = end, job.inverse = inverse, job.start = start;
+    job.letters = letters.shape(0) ? letters.data() : nullptr;
     run_job(job, isa);
 }
 
@@ -606,15 +615,17 @@ I64 pauli_trit_words(In<U64> words_, I64 count, In<I64, 2> scalars, InOut<U64> j
 
 // pauli_tiles_qubits at q = 3, through the words of pauli_trit_words, with x and z as bytes and phases mod 3.
 void pauli_tiles_trits(In<U64> words, I64 count, In<std::uint16_t> last, In<std::int32_t> where, InOut<U8, 2> x,
-                       InOut<U8, 2> z, InOut<I64> phase, I64 first, I64 end, bool inverse, int start, const char* isa) {
+                       InOut<U8, 2> z, InOut<I64> phase, I64 first, I64 end, bool inverse, int start, const char* isa,
+                       InOut<I64> letters) {
     const I64 n = static_cast<I64>(last.shape(0));
     if (count < 0 || count + kPadding > static_cast<I64>(words.shape(0)) || static_cast<I64>(where.shape(0)) != n ||
-        !fits(x, z, phase, n, n, first, end, start))
+        !fits(x, z, phase, n, n, first, end, start) || !fits_letters(letters, phase))
         throw std::invalid_argument("the arrays do not belong together");
     Job<TritRows> job{};
     job.words = words.data(), job.count = count, job.n = n, job.last_trits = last.data(), job.where = where.data();
     job.x = {x.data(), n}, job.z = {z.data(), n}, job.phase_trits = phase.data();
     job.first = first, job.end = end, job.inverse = inverse, job.start = start;
+    job.letters = letters.shape(0) ? letters.data() : nullptr;
     run_job(job, isa);
 }
 

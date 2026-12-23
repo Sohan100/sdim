@@ -59,17 +59,19 @@ struct Kernels {
         static_assert(SymbolPanel::kGroups == 10);
         const Bits* r[10];
         for (int t = 0; t < 10; ++t) r[t] = lines_of(rows[t]);
-        const auto sum_at = [&](I64 k) SDIM_TILES_LAMBDA {
-            return (r[0][k] ^ r[1][k] ^ r[2][k]) ^ (r[3][k] ^ r[4][k] ^ r[5][k]) ^
-                   (r[6][k] ^ r[7][k] ^ (r[8][k] ^ r[9][k]));
+        const auto sum_at = [&](I64 k, Bits& v) SDIM_TILES_LAMBDA {
+            v = (r[0][k] ^ r[1][k] ^ r[2][k]) ^ (r[3][k] ^ r[4][k] ^ r[5][k]) ^
+                (r[6][k] ^ r[7][k] ^ (r[8][k] ^ r[9][k]));
         };
         Bits* const d = lines_of(d_);
         Bits sum;
         fill(sum, 0);
         for (I64 k = 0; k < L; ++k) {
-            const Bits a = d[k], b = sum_at(L + k);
-            sum = sum ^ (a & b);
-            d[k] = a ^ sum_at(k);
+            Bits a, b;
+            sum_at(k, a);
+            sum_at(L + k, b);
+            sum = sum ^ (d[k] & b);
+            d[k] = d[k] ^ a;
             d[L + k] = (d[L + k] & lines_of(keep)[k]) ^ b;
         }
         return odd(sum);

@@ -1028,6 +1028,7 @@ void xor_xdem_ranges(PackedRows det, PackedRows obs, size_t nd, ConstInt64Vector
 
 NB_MODULE(_native, m) {
     sdim_native::bind_qubit_sweep(m);
+    (void)sdim_native::best_isa();       // asks the CPU now, not in the first call of a kernel
     tls_generation_touch = 1;
     m.doc() = "The optional C++ kernels of sdim. Use them through sdim._backend.";
     m.def("plain_xdem", &plain_xdem<false>);

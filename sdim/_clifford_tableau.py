@@ -218,7 +218,11 @@ class CliffordTableau:
         """The operation of a circuit of Clifford gates (or of its PauliRun)."""
         run = circuit if isinstance(circuit, PauliRun) else PauliRun(circuit)
         n, q = run.num_qudits, run.dimension
-        return cls._of(*(PauliString._of_words(*generators(run, kind), n, q) for kind in "XZ"))
+        parts = []
+        for kind in "XZ":
+            letters = np.empty(n, dtype=np.int64) if _backend._choose(run._backend) is not None else None
+            parts.append(PauliString._of_words(*generators(run, kind, letters=letters), n, q, letters))
+        return cls._of(*parts)
 
     @classmethod
     def from_conjugated_generators(cls, *, xs, zs) -> CliffordTableau:
