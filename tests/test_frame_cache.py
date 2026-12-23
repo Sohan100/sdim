@@ -13,6 +13,8 @@ import copy
 import copyreg
 import pickle
 import random
+import threading
+import time
 
 import numpy as np
 import pytest
@@ -210,6 +212,122 @@ def test_a_large_code_keeps_the_affine_reference(d):
     assert draws >= 144 and draws * (draws + 16) * records > 10 ** 8
     assert cache.affine
     assert cache.affine.columns.nbytes < draws * records
+
+
+def _calls_like_fresh(program, c, calls):
+    """Measurement calls from new random states, each against a fresh program."""
+    for k in calls:
+        random.seed(k)
+        np.random.seed(k)
+        _check_against_fresh(program, "sample_measurements", (1, 5, 70)[k % 3], lambda: Program(c))
+
+
+@pytest.mark.parametrize("d", (3, 2147483629))
+def test_the_affine_model_is_made_once_the_shots_are_worth_it(d, monkeypatch):
+    """The model comes in the first call where the rule says so, and the rows are the same before and after."""
+    asked = []
+    monkeypatch.setattr(sdim_program, "_model_is_due", lambda cache: asked.append(cache.replays) or cache.replays >= 2)
+    c = _surface_memory(d, 3)
+    program = Program(c)
+    with _unshared():
+        # The cache comes with the second call, so the third is the first that can use a model.
+        for call in range(1, 8):
+            _calls_like_fresh(program, c, [call])
+            assert bool(program._frame_cache and program._frame_cache.affine) == (call >= 5)
+    assert asked == [0, 1, 2]
+
+
+def test_when_the_model_is_due_at_odd_q():
+    """The rule reads counts only. The numbers are those of surface codes of distance 11, 31 and 51."""
+    class Counts:
+        def __init__(self, n, d, operations, records, draws, groups, replays):
+            self.size, self.draws, self.replays, self.record_groups = (n, d), draws, replays, groups
+            self.plan = type("Plan", (), {"op": np.zeros(operations), "num_records": records})
+
+    def replays(*counts):
+        return next(k for k in range(10 ** 4) if sdim_program._model_is_due(Counts(*counts, k)))
+
+    for d, most in ((3, 4), (65537, 8), (2147483629, 8)):
+        found = [replays(n, d, *rest) for n, *rest in ((241, 20_800, 2_882, 120, 182), (1_921, 470_000, 61_442, 960, 1_442),
+                                                       (5_201, 2_100_000, 270_000, 2_600, 3_900))]
+        assert found == sorted(found) and found[0] == 0 and found[-1] <= most, (d, found)
+    assert replays(100, 3, 1_000, 500, 500, 500) > 20
+
+
+@pytest.mark.parametrize("d", (3, 2147483629))
+def test_a_model_that_costs_many_shots_waits(d):
+    """100 qudits measured at random five times: the model costs more than 100 reference shots."""
+    c = Circuit(100, d)
+    for _ in range(5):
+        c.add_gates("H", list(range(100)))
+        c.add_gates("M", list(range(100)))
+    program = Program(c)
+    with _unshared():
+        _calls_like_fresh(program, c, range(6))
+    assert program._frame_cache.affine is None and program._frame_cache.replays == 4
+
+
+@pytest.mark.parametrize("d", (3, 2147483629))
+def test_the_model_does_not_depend_on_the_parts_of_its_shots(d, monkeypatch):
+    from sdim import _reference_affine
+    c = _surface_memory(d, 7)
+    models = []
+    monkeypatch.setattr(sdim_program, "_model_is_due", lambda cache: True)
+    for entries in (1 << 24, 1):
+        monkeypatch.setattr(_reference_affine, "_PART_ENTRIES", entries)
+        monkeypatch.setattr(_reference_affine, "_SLACK", 150)       # more than one part of 64 shots
+        program = Program(c)
+        with _unshared():
+            _calls_like_fresh(program, c, range(4))
+        models.append(program._frame_cache.affine)
+    whole, parts = models
+    assert np.array_equal(whole.base, parts.base) and np.array_equal(whole.index, parts.index)
+    assert np.array_equal(whole.columns, parts.columns)
+
+
+@pytest.mark.parametrize("d", (2, 3))
+def test_no_model_above_the_memory_limit(d, monkeypatch):
+    from sdim import _reference_affine
+    monkeypatch.setattr(_reference_affine, "_MAX_ENTRIES", 10)
+    c = _surface_memory(d, 3)
+    program = Program(c)
+    with _unshared():
+        _calls_like_fresh(program, c, range(5))
+    assert program._frame_cache.affine is False
+
+
+@pytest.mark.parametrize("d", (2, 3))
+def test_threads_that_need_the_model_together_make_it_once(d, monkeypatch):
+    """Calls on one circuit take turns, so four threads that all want the model cause one build."""
+    from sdim import _reference_affine
+    c = _surface_memory(d, 3)
+    first = Program(c)
+    for _ in range(3):
+        first.sample_detectors(2)
+    cache = first._frame_cache
+    assert cache is not None and cache.affine is None
+    builds, results, real = [], [], _reference_affine.build
+    barrier = threading.Barrier(4)
+
+    def build(*args):
+        builds.append(1)
+        time.sleep(0.05)
+        return real(*args)
+
+    def call():
+        program = Program(c)
+        barrier.wait(60)
+        results.append((program.sample_measurements(3), program._frame_cache is cache))
+
+    monkeypatch.setattr(_reference_affine, "build", build)
+    random.seed(11)
+    threads = [threading.Thread(target=call) for _ in range(4)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(60)
+    assert builds == [1] and cache.affine
+    assert len(results) == 4 and all(shared for _, shared in results)
 
 
 @pytest.mark.parametrize("q", (3, 65537, 2147483629))

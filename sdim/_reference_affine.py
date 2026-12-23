@@ -38,6 +38,13 @@ in every shot (`_distinct`). The model keeps one column of A by record for each 
 group. A stabilizer measured in every round so counts once: a rotated surface code of distance 21 over 21
 rounds has 19,362 records and 662 groups.
 
+When to make it is a question of time only, since the rows are the same with and without the model. At
+q > 2 it is made once the reference shots that ran for a circuit cost about as much as making it (see
+sdim.program._model_is_due), and the only limit on its size is one of memory, _MAX_ENTRIES. Above it there
+is no model, and every call from another state of `random` runs its reference shot. A rotated surface code
+gets there at a distance of about 110, where the tableau itself takes about 20 GB. At q = 2 there is also
+a limit on the steps, _MAX_STEPS.
+
 `build` makes the model, or returns None where it does not apply (no record order, too large,
 NUMBA_DISABLE_JIT); the caller also checks one prediction against the tableau before using it.
 """
@@ -53,9 +60,14 @@ _SEED = 0x243F6A8885A308D3
 _SLACK_Q2 = 64
 _SLACK = 16
 _MAX_TRIES = 3
-# Work and memory bounds: elimination steps (64 records per step at q = 2), and frame records.
+# The most elimination steps at q = 2 (64 records per step), and the most entries (8 bytes) of each array of
+# the model and of its making.
 _MAX_STEPS = 4 * 10 ** 8
 _MAX_ENTRIES = 6 * 10 ** 7
+# The noiseless shots at q > 2 run in parts of at most this many record entries (int32), but at least 64 shots.
+_PART_ENTRIES = 1 << 24
+# The shots that count the groups of equal records (see record_groups).
+_PROBE_SHOTS = 16
 
 
 @_kernel
@@ -433,25 +445,69 @@ def build(plan, noise, random_rows: np.ndarray, reference: np.ndarray) -> Affine
         return AffineReference(q, n, np.zeros((0, 1), dtype=np.int64), ref0, np.zeros(n, dtype=np.int64))
     m = k + _SLACK
     # The random records differ from each other, so there are at least k groups.
-    if k * m * k > _MAX_STEPS or n * m > _MAX_ENTRIES:
+    if _too_large(n, k, k):
         return None
     r0 = ref0[rows]
-    first, index = np.empty(n, dtype=np.int64), np.empty(n, dtype=np.int64)
     for attempt in range(_MAX_TRIES):
-        records = _noiseless_shifts(plan, noise, m, _SEED + attempt)
-        groups = _distinct(records, np.full(1 << (2 * n - 1).bit_length(), -1, dtype=np.int64), first, index)
-        if k * m * groups > _MAX_STEPS:
+        made = _grouped_shifts(plan, noise, m, _SEED + attempt)
+        if made is None:
             return None
-        shots = np.ascontiguousarray(records[first[:groups]].T, dtype=np.int64)
-        del records
+        shots, index = made
         if not _eliminate_mod(shots, index[rows], np.int64(q)):
             continue
         columns = shots[:k].copy()
         correction = np.empty(n, dtype=np.int64)
-        _apply_mod(columns, index, np.zeros(n, dtype=np.int64), r0, np.int64(q), np.zeros(groups, dtype=np.int64),
-                   correction)
+        _apply_mod(columns, index, np.zeros(n, dtype=np.int64), r0, np.int64(q),
+                   np.zeros(columns.shape[1], dtype=np.int64), correction)
         return AffineReference(q, n, columns, (ref0 - correction) % q, index)
     return None
+
+
+def _groups(records) -> tuple:
+    """(first, index) of _distinct for the rows of records (n, m), int32."""
+    n = records.shape[0]
+    first, index = np.empty(n, dtype=np.int64), np.empty(n, dtype=np.int64)
+    count = _distinct(records, np.full(1 << (2 * n - 1).bit_length(), -1, dtype=np.int64), first, index)
+    return first[:count], index
+
+
+def _grouped_shifts(plan, noise, m: int, seed: int):
+    """
+    (shots, index): m noiseless shots by shot, int64, with one column for each group of records that are
+    equal in all of them, and the group of each record. None where they would be too large.
+
+    The shots run in parts with seeds of their own, so that the records of all shots are never held at once.
+    """
+    n = int(plan.num_records)
+    size = max(_PART_ENTRIES // n // 64 * 64, 64)
+    kept, index = [], None
+    for part, start in enumerate(range(0, m, size)):
+        records = _noiseless_shifts(plan, noise, min(size, m - start), seed + (part << 32))
+        if index is None:
+            first, index = _groups(records)
+        else:
+            # Records of one group so far stay together where they are equal in this part too.
+            old = index
+            first, index = _groups(np.concatenate((records, old[:, None].astype(np.int32)), axis=1))
+            kept = [rows[old[first]] for rows in kept]
+        if first.shape[0] * m > _MAX_ENTRIES:
+            return None
+        kept.append(records[first])
+        del records
+    return np.concatenate(kept, axis=1).T.astype(np.int64, order="C"), index
+
+
+def _too_large(n: int, k: int, groups: int) -> bool:
+    """Whether an array of the model of k draws and n records at q > 2 passes _MAX_ENTRIES (groups: see _distinct)."""
+    return max((k + _SLACK) * groups, n) > _MAX_ENTRIES
+
+
+def record_groups(plan, noise) -> int:
+    """
+    The groups of equal records in _PROBE_SHOTS noiseless shots at q > 2, which is what the elimination's work
+    grows with. Records that differ can agree in all of them by chance, so it may be a little low at small q.
+    """
+    return _groups(_noiseless_shifts(plan, noise, _PROBE_SHOTS, _SEED))[0].shape[0]
 
 
 def _build_bits(plan, noise, rows: np.ndarray, ref0: np.ndarray) -> AffineReference | None:
