@@ -38,6 +38,13 @@ The parts always add up to the line. Stim's do not when a noise gate holds an er
 detector sees and an observable does: it writes `D0 D1 D2 L0` as `D0 ^ D1 ^ D2`. Here the last
 part then takes what is missing, `D0 ^ D1 ^ D2 L0`. That is the only difference from Stim.
 
+Large q. The lines of a gate number (q**s - 1) / (q - 1), so the split above has a limit,
+`max_lines`. `generators=True` takes one line per basis vector of each gate instead, with the
+probability of the gate, as `DetectorErrorModel.to_generator_lines` does. The basis prefers vectors
+on one or two detectors, so most lines need no split, and steps 2 to 4 split the others. The size
+does not depend on q. The result is an approximation for a gate with two or more generators, and the
+model is marked `approximate`: the basis vectors of one gate become independent errors.
+
 A finished model against the circuit. `split_model` reads the generators of a finished model,
 which leaves out the responses that are zero. Which of the X and Z faults a generator came from
 is then unknown for a gate with one or three of them left out, and so is their order. Two choices
@@ -175,7 +182,8 @@ def _num_lines(q: int, k: int) -> int:
 def _check_lines(q: int, k: int, max_lines: int) -> None:
     if _num_lines(q, k) > max_lines:
         raise ValueError(f"a noise gate with {k} generators has {_num_lines(q, k)} lines at q = {q}, above "
-                         f"max_lines = {max_lines}")
+                         f"max_lines = {max_lines}. The generator form, generators=True, takes one line per "
+                         "basis vector, so its size does not grow with q")
 
 
 def _code_of(coefficients, q: int) -> int:
@@ -343,12 +351,20 @@ def _input_of_model(dem, max_lines: int, approximate: bool) -> _Input:
     return _assemble(q, nd, no, gates, max_lines, first_order)
 
 
+def _input_of_generators(dem, approximate: bool) -> _Input:
+    """One line per basis vector of each mechanism, each a gate of its own."""
+    lines = dem.to_generator_lines(approximate=approximate)
+    inp = _input_of_model(lines, 1, False)
+    inp.approximate = bool(dem.approximate) or any(m.table is not None or m.rank > 1 for m in dem.mechanisms)
+    return inp
+
+
 # ---------------------------------------------------------------------------------------------
 # The split
 # ---------------------------------------------------------------------------------------------
 
 def split_circuit(circuit, *, remnant_edges: bool = True, ignore_failures: bool = False, approximate: bool = False,
-                  max_lines: int = MAX_LINES_PER_MECHANISM) -> SplitModel:
+                  max_lines: int = MAX_LINES_PER_MECHANISM, generators: bool = False) -> SplitModel:
     """
     The lines of a circuit's detector error model, each split into parts on at most two detectors.
 
@@ -361,24 +377,33 @@ def split_circuit(circuit, *, remnant_edges: bool = True, ignore_failures: bool 
             a product of independent X, Y and Z flips is split exactly and needs no permission.
         max_lines (int): The most lines of one noise gate. A gate has (q**s - 1) / (q - 1) of
             them for s responses, so the cost grows with q.
+        generators (bool): Split one line per basis vector of each gate, at a cost that does not
+            depend on q (see "Large q" in the module docstring).
 
     Raises:
         ValueError: If a line has no split and `ignore_failures` is False, a gate has more than
             `max_lines` lines, or the circuit has a general Pauli channel and `approximate` is
             False. Also as `DetectorErrorModel.from_circuit`.
     """
-    return _split(_input_of_circuit(circuit, max_lines, approximate), remnant_edges, ignore_failures)
+    if generators:
+        from .dem import DetectorErrorModel
+
+        inp = _input_of_generators(DetectorErrorModel.from_circuit(circuit), approximate)
+    else:
+        inp = _input_of_circuit(circuit, max_lines, approximate)
+    return _split(inp, remnant_edges, ignore_failures)
 
 
 def split_model(dem, *, remnant_edges: bool = True, ignore_failures: bool = False, approximate: bool = False,
-                max_lines: int = MAX_LINES_PER_MECHANISM) -> SplitModel:
+                max_lines: int = MAX_LINES_PER_MECHANISM, generators: bool = False) -> SplitModel:
     """
     `split_circuit` for a finished `DetectorErrorModel`, such as one read from a file.
 
     The parts can differ from those of `split_circuit` where several choices are equally good (see
     the module docstring). Both add up to the same lines.
     """
-    return _split(_input_of_model(dem, max_lines, approximate), remnant_edges, ignore_failures)
+    inp = _input_of_generators(dem, approximate) if generators else _input_of_model(dem, max_lines, approximate)
+    return _split(inp, remnant_edges, ignore_failures)
 
 
 def _split(inp: _Input, remnant: bool, ignore: bool) -> SplitModel:

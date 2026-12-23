@@ -139,9 +139,29 @@ def test_known_parts_of_the_model_and_one_new_part():
     assert whole.num_unsplit == 1 and "error(0.05) D0 D1 D2 D3" in whole.to_text()
 
 
+@pytest.mark.parametrize("q", PRIMES)
+def test_generator_form(q):
+    """One error per basis vector, whose number does not depend on q."""
+    circuit = _noisy_circuit(q)
+    split = split_circuit(circuit, generators=True)
+    assert split.approximate and split.num_unsplit == 0
+    lines = DetectorErrorModel.from_circuit(circuit).to_generator_lines()
+    _check_product(split, lines)
+    assert split.num_errors <= len(lines.mechanisms)
+    assert abs(split.num_errors - split_circuit(_noisy_circuit(3), generators=True).num_errors) < 10
+    with _backend._without_native():
+        _same(split, split_circuit(circuit, generators=True))
+    rng = random.Random(q)
+    for _ in range(30):
+        dem = _random_model(rng, q)
+        split = split_model(dem, generators=True, ignore_failures=True)
+        _check_product(split, dem.to_generator_lines())
+        assert split.approximate == any(m.rank > 1 for m in dem.mechanisms)
+
+
 def test_line_limit_is_named():
     dem = DetectorErrorModel(65537, 2, 0, [ErrorMechanism(0.1, [{0: 1}, {1: 1}])])
-    with pytest.raises(ValueError, match="2 generators has 65538 lines at q = 65537, above max_lines = 4096"):
+    with pytest.raises(ValueError, match="2 generators has 65538 lines at q = 65537, above max_lines = 4096.*generator form, generators=True"):
         split_model(dem)
 
 
