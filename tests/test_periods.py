@@ -10,7 +10,7 @@ import re
 import numpy as np
 import pytest
 
-from sdim import Circuit, _periods
+from sdim import Circuit, _periods, stim_io
 from sdim._periods import Period
 from sdim.circuit import _NATIVE_STORE, _OperationStore, operations_of
 from sdim.dem import DetectorErrorModel
@@ -355,8 +355,8 @@ def test_the_circuit_is_not_changed():
 
 @pytest.mark.parametrize("q", [2, 3])
 @pytest.mark.parametrize("rounds", [2, 3, 30, 1000])
-def test_stim_text_read_flat(q, rounds):
-    """from_stim unrolls REPEAT and writes absolute records: the loop is found again."""
+def test_stim_text_read_flat(q, rounds, monkeypatch):
+    """The Python reader of from_stim unrolls REPEAT: the loop is found again. The native one keeps it."""
     text = f"""
         R 0 1 2 3 4
         CX 0 3 1 3 1 4 2 4
@@ -374,7 +374,12 @@ def test_stim_text_read_flat(q, rounds):
         DETECTOR rec[-3] rec[-2] rec[-5]
         OBSERVABLE_INCLUDE(0) rec[-1]
     """
+    kept = from_stim(text, q)
+    if operations_of(kept).folded:
+        assert find_periods(kept) == ()
+    monkeypatch.setattr(stim_io, "_from_stim_native", lambda *args: None)
     circuit = from_stim(text, q)
+    assert not operations_of(circuit).folded and str(circuit) == str(kept)
     periods = find_periods(circuit)
     if rounds < 3:
         assert periods == ()
