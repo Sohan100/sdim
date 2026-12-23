@@ -214,6 +214,10 @@ def _xyz_split(x: float, y: float, z: float):
     with P). A flip Q with probability r multiplies F_P by 1 - 2 r for each P that anticommutes with
     Q, so 1 - 2 r = sqrt(F_P F_R / F_Q) for the other two Paulis P and R. The square roots are taken
     first, one per value, which gives the last bit of Stim's probabilities.
+
+    One case differs. A channel with one rate 0 and the other two above 0 has no exact split. Where
+    those two are below about 1e-6, Stim takes a numerical solution. The result here is then often
+    None, so the caller asks for `approximate=True`, or it differs from Stim's in the late digits.
     """
     others = ((y, z), (x, z), (x, y))
     fourier = [1 - 2 * p - 2 * r for p, r in others]
