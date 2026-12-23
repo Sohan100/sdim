@@ -104,6 +104,7 @@ set(SDIM_SOURCES src/module.cpp src/cpu.cpp src/axpy_mod.cpp src/tableau_run.cpp
     src/poisson_out.cpp
     src/poisson_out_q.cpp
     src/poisson_build.cpp
+    src/poisson_new.cpp
     src/phase_space.cpp src/text_write.cpp src/text_read.cpp src/xdem_one.cpp src/xdem_read.cpp
     src/xdem_write.cpp)
 

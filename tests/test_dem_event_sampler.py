@@ -1,6 +1,7 @@
 """The DEM sampler on noise events (SDIM_DEM_EVENTS=1): its rows, the calls on one stream and what keeps the default walk."""
 
 import contextlib
+import gc
 import os
 import subprocess
 import sys
@@ -11,11 +12,14 @@ import pytest
 
 import sdim
 from sdim import _backend
+from sdim import _poisson_build as build
 from sdim import dem as dem_module
 from sdim._backend import _without_native
 from sdim._dem_event_sampler import EventDemSampler
 from sdim._model_store import ModelStore
+from sdim._poisson_build import build_plan, native_rows
 from sdim._poisson_kernel import EventStream
+from sdim._poisson_plan import DEM_STREAM
 from sdim.circuit import Circuit
 from sdim.dem import CompiledDemSampler, DetectorErrorModel, ErrorMechanism, PauliTable
 
@@ -240,12 +244,19 @@ def test_later_changes_to_the_model_do_not_reach_the_sampler(read):
     _equal(sampler.apply_fired(fired[2]), fired[:2])
 
 
+# Its exact sum is above 1, its sum in floating point is 1.
+_ABOVE_1 = PauliTable(2, [(1, 0), (0, 1), (1, 1)], [0.1, 0.2, 0.7000000000000001])
+_HALF = PauliTable(2, [(1, 0), (0, 1)], [0.2, 0.3])
+
 # What the events do not take, with its rows or its error on the default walk.
 _KEPT = {"below 0": (2, [ErrorMechanism(-0.1, [{0: 1}]), ErrorMechanism(0.2, [{1: 1}])]),
          "above 1": (3, [ErrorMechanism(1.5, [{0: 1}])]),
          "below 0 at a composite q": (4, [ErrorMechanism(-0.1, [{0: 1}])]),
          "dimension 1": (1, [ErrorMechanism(0.5, [{0: 1}])])}
 _WRONG = {"nan": (2, [ErrorMechanism(float("nan"), [{0: 1}])]), "target": (2, [ErrorMechanism(0.1, [{9: 1}])]),
+          "table above 1": (2, [ErrorMechanism(_ABOVE_1.probability, [{0: 1}, {1: 1}], table=_ABOVE_1)]),
+          "table of another total": (2, [ErrorMechanism(0.4, [{0: 1}, {1: 1}], table=_HALF)]),
+          "table with a generator too few": (3, [ErrorMechanism(0.5, [{0: 1}], table=_HALF)]),
           "dimension 0": (0, [ErrorMechanism(0.1, [{0: 1}])]),
           "dimension 2**31": (1 << 31, [ErrorMechanism(0.1, [{0: 1}])])}
 
@@ -282,6 +293,38 @@ def test_tables_without_rates_need_no_default_walk(q):
     assert type(sampler) is EventDemSampler
     det, obs = sampler.sample(1_000_000)
     assert _law.chi_square_test(det, obs, _law.dem_law(dem)).passed
+
+
+@pytest.mark.parametrize("q", [2, 3, 5, 257, 65537, 2147483629])
+def test_the_rows_made_in_one_call_are_those_of_the_plan(q):
+    if _backend._native() is None:
+        pytest.skip("a call of the extension")
+    dem = DetectorErrorModel.from_circuit(_circuit(q))
+    key = _backend._native().seed_stream_key(11)
+    size, width, shots, rows = native_rows(dem, *key, DEM_STREAM)
+    plan = build_plan(dem)
+    assert (size, width, shots) == plan[:3] and rows.blocks == len(plan.blocks)
+    events = float(plan.mean[:, 2].sum()) + float(plan.mean[:, 1].sum(dtype=float)) / 2 ** 64
+    assert rows.events == pytest.approx(events, rel=1e-12)
+    stream = EventStream(dem, 11, plan=plan)
+    out = np.empty(3 * shots * stream._stride * stream._dtype.itemsize, dtype=np.uint8)
+    gc.collect()
+    rows.draw(2, 3, out, _backend.native_isa())
+    assert out.tobytes() == stream.tiles(2, 3).tobytes()
+
+
+def test_the_native_call_checks_its_arguments():
+    if _backend._native() is None:
+        pytest.skip("a call of the extension")
+    store = DetectorErrorModel.from_circuit(_circuit(2)).__dict__["mechanisms"]
+    call = _backend._native().event_rows_of_model
+    good = [store.columns(), 2, 7, 1024, 1024, 16, 32, build._rate_words, build._slow_counts, 1, 1, 3, 0, 0]
+    assert call(*good) is not None
+    assert call(*[(1, 2), *good[1:]]) is None               # not the columns of a store
+    assert call(*[*good[:2], 3, *good[3:]]) is None         # a target outside the model
+    for at, value in ((3, 1000), (3, 0), (4, 0), (6, 0), (9, 0)):
+        with pytest.raises(ValueError):
+            call(*good[:at], value, *good[at + 1:])
 
 
 def test_models_and_calls_without_rows():

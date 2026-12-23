@@ -1119,6 +1119,27 @@ def _native_plan(mechanisms, q: int, width: int, shots: int, counts: bool = True
     return EventPlan(q, width, shots, blocks, cells, thresholds, guide, entries, entry, choice, choices, factors, mean)
 
 
+def native_rows(dem, start: int, gamma: int, stream: int):
+    """
+    (q, width, shots, rows) for a model that holds its mechanisms as arrays: `rows` is the native EventRows of
+    `build_plan(dem, False)`, made without the arrays of an EventPlan. None for any other model, and for one that
+    `build_plan` refuses.
+    """
+    held = dem.__dict__.get("mechanisms")
+    native = _backend._native()
+    if native is None or type(held) is not ModelStore:
+        return None
+    q = dem.dimension
+    width = dem.num_detectors + dem.num_observables
+    if not 0 < width <= 1 << 32 or not isprime(q):
+        return None
+    shots = rules.tile_shots(width, q)
+    rows = native.event_rows_of_model(
+        held.columns(), q, width, shots, *_plan_rules(q, shots), _rate_words, _slow_counts, rules.row_bytes(width, q),
+        start, gamma, stream, -pow(q, -1, 1 << 32) % (1 << 32) if q > 2 else 0)
+    return None if rows is None else (q, width, shots, rows)
+
+
 def build_plan(dem, counts: bool = True) -> EventPlan:
     """
     The plan of the event sampler for a model.

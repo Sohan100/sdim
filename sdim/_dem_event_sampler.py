@@ -19,6 +19,8 @@ import numpy as np
 from . import _backend
 from . import _poisson_kernel as kernel
 from ._model_store import ModelStore
+from ._poisson_build import native_rows
+from ._poisson_plan import DEM_STREAM, value_bytes
 from .dem import (
     CompiledDemSampler,
     DetectorErrorModel,
@@ -38,6 +40,8 @@ from .dem import (
 
 # Sparse rows are made from dense or packed rows of about this many bytes at a time.
 _SPARSE_PIECE_BYTES = 1 << 22
+# The types of the rows of a tile by the bytes of a value.
+_ROW_TYPES = {n: np.dtype(f"u{n}") for n in (1, 2, 4)}
 # The shots of a block of the default walk.
 _DEFAULT_BLOCK = 256
 
@@ -46,8 +50,49 @@ class _DefaultSampler(CompiledDemSampler):
     """A `CompiledDemSampler` that draws the default walk whatever the switches say."""
 
 
+class _NativePlan:
+    """What an `EventStream` reads of its plan when a native EventRows holds the arrays."""
+
+    __slots__ = ("dimension", "width", "shots", "_rows")
+
+    def __init__(self, dimension: int, width: int, shots: int, rows):
+        self.dimension, self.width, self.shots, self._rows = dimension, width, shots, rows
+
+    @property
+    def blocks(self) -> range:
+        return range(self._rows.blocks)
+
+    @property
+    def mean(self) -> np.ndarray:
+        """One row for all blocks: the limbs of the mean number of events of a shot, to the precision of a double."""
+        events = self._rows.events
+        return np.array([[0, int(events % 1 * 2 ** 64), int(events)]], dtype=np.uint64)
+
+
 class _EventRows(kernel.EventStream):
     """An `EventStream` that writes to arrays of the caller."""
+
+    def __init__(self, dem, seed):
+        native = _backend._native()
+        key = native.seed_stream_key(seed) if native is not None and type(seed) is int else None
+        made = None if key is None else native_rows(dem, *key, DEM_STREAM)
+        if made is None:
+            super().__init__(dem, seed)
+            return
+        q, width, shots, rows = made
+        self.plan = _NativePlan(*made)
+        self._start, self._gamma = key
+        self._stream = DEM_STREAM
+        self._columns = (dem.num_detectors, dem.num_observables)
+        self._next = 0
+        self._kept = (-1, None)
+        self._lock = threading.Lock()
+        self._nprime = None     # of the numba kernel
+        self._stride = (width + 7) // 8 if q == 2 else width
+        self._dtype = _ROW_TYPES[1 if q == 2 else value_bytes(q)]
+        self._tile_ns = None
+        self._isa = _backend.native_isa()
+        self._rows = rows
 
     def fill(self, det, obs, bit_packed: bool, write: int = kernel._WRITE_ALL) -> None:
         """Writes the next len(det) shots to every row of two C-contiguous arrays of one type."""
@@ -92,6 +137,9 @@ def sample_model(dem, shots: int, seed, dtype, postselect, bit_packed: bool) -> 
     rows = _rows_of(dem, seed)
     if rows is None:
         return None
+    if type(dem.__dict__.get("mechanisms")) is not ModelStore:
+        # Raises for a wrong table, as the default walk does. A store has no tables.
+        dem._table_arrays()
     sampler = object.__new__(EventDemSampler)
     sampler._set(dem, seed, dtype, False, rows, None)
     return sampler.sample(shots, postselect=postselect, bit_packed=bit_packed)
@@ -135,11 +183,7 @@ class EventDemSampler(CompiledDemSampler):
         self._default_made = default
         self._default_args = None
         if default is None:
-            # Another model on the same store, whose list `dem` may make and change.
-            store = dem.__dict__.get("mechanisms")
-            model = DetectorErrorModel(dem.dimension, dem.num_detectors, dem.num_observables)
-            model.__dict__["mechanisms"] = store
-            self._default_args = model, seed, dtype
+            self._default_args = dem.__dict__.get("mechanisms"), seed
         self._default_next = 0
         self._lock = threading.Lock()
         self._made_lock = threading.Lock()
@@ -151,7 +195,11 @@ class EventDemSampler(CompiledDemSampler):
             with self._made_lock:
                 made = self._default_made
                 if made is None:
-                    made = self._default_made = _DefaultSampler(*self._default_args)
+                    # Another model on the same store, since the caller's can have made its list and changed it.
+                    store, seed = self._default_args
+                    model = DetectorErrorModel(self._dimension, self._num_detectors, self._num_observables)
+                    model.__dict__["mechanisms"] = store
+                    made = self._default_made = _DefaultSampler(model, seed, self._dtype)
                     self._default_args = None
         return made
 
