@@ -453,6 +453,24 @@ def test_the_kernel_has_the_law_of_the_model(q):
     assert _law.chi_square_test(rows, rows[:, :0], _law.dem_law(dem)).passed
 
 
+@pytest.mark.parametrize("name, coefficients, chances", [
+    ("negative rate", lambda q: [(1, 0), (0, 1)], (0.2, 0.3)),
+    ("above a half", lambda q: [(1, 0), (0, 1), (1, 1)], (0.45, 0.25, 0.2)),
+    ("missing rate", lambda q: [(1, 0), (0 if q == 2 else q - 1, 1)], (0.5, 0.25)),
+    ("every shot", lambda q: [(1, 0), (0, 1), (1, q - 1)], (0.5, 0.25, 0.25)),
+], ids=["negative", "half", "missing", "every"])
+@pytest.mark.parametrize("q", [2, 3, 5])
+def test_tables_without_rates_keep_their_law(q, name, coefficients, chances):
+    table = PauliTable(2, coefficients(q), chances)
+    dem = DetectorErrorModel(q, 3, 0, [
+        ErrorMechanism(table.probability, [{0: 1, 1: 1}, {1: 1, 2: 1}], table=table),
+        ErrorMechanism(0.1, [{0: 1}]), ErrorMechanism(0.05, [{2: 1}])])
+    first, = [s for s in rates.event_sources(dem) if s.kind == rates.ONCE]
+    assert (first.rate is None) == (name == "every shot")
+    rows = EventStream(dem, 31).rows(200_000)
+    assert _law.chi_square_test(rows, rows[:, :0], _law.dem_law(dem)).passed
+
+
 @pytest.mark.parametrize("q", [65537, 2147483629])
 def test_the_kernel_has_the_law_at_large_dimensions(q):
     """The rate of non-zero values, their spread over Z_q, and fixed ratios, which need no list of all outcomes."""
