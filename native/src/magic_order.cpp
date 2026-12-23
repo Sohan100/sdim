@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <bit>
 #include <cstddef>
+#include <memory>
 #include <numeric>
 #include <stdexcept>
 #include <string>
@@ -217,24 +218,39 @@ template <class F>
 struct Search {
     using T = typename F::T;
     using M = Matrix<F>;
-    struct State {
-        M group;
-        vector<int> left;
-    };
     // A reduced echelon basis that takes its rows one at a time.
     struct Echelon {
         M rows;
         vector<int> pivots, row_of;
+    };
+    // The span of the outputs and of the rotations left, as rows <v, .>, and what commutes with all of it. The basis
+    // takes the last rotations first, so it holds for most of the rotations that go: only `members` change the span.
+    struct Span {
+        Echelon rows;
+        M apart, dual;  // `dual` holds the rows <v, .> of `apart`
+        vector<char> members;
+    };
+    // The stabilizer group, always in reduced echelon form.
+    struct Group : M {
+        vector<int> pivots;
+    };
+    struct State {
+        Group group;
+        vector<int> left;
+        vector<uint64_t> mask;             // the bits of `left`
+        std::shared_ptr<const Span> span;  // of `left`, or null when it is not known
     };
 
     F f;
     int size, half, m, no;
     size_t W;
     M form, axes, outs, dual, dual_out, start;
-    vector<uint8_t> clash;
-    vector<int> same;    // the first axis equal to each one
-    M* found = nullptr;  // gets every Pauli that is measured
+    size_t words;
+    vector<uint64_t> before;  // for each rotation the bits of the earlier ones that do not commute with it
+    vector<int> same;         // the first axis equal to each one
+    M* found = nullptr;       // gets every Pauli that is measured
     vector<T> spare;
+    vector<uint32_t> values;
     Echelon ends;  // the span of the outputs
 
     Search(F field, int size_, const M& form_, const M& axes_, const M& outs_, const M& start_)
@@ -250,13 +266,15 @@ struct Search {
           dual(m, size_),
           dual_out(no, size_),
           start(start_),
-          clash(static_cast<size_t>(m) * m),
+          words((static_cast<size_t>(m) + 63) / 64),
+          before(words * m),
           same(m) {
         for (int i = 0; i < m; i++) image(axes[i], dual[i]);
         for (int i = 0; i < no; i++) image(outs[i], dual_out[i]);
         for (int i = 0; i < m; i++) {
             same[i] = i;
-            for (int j = 0; j < m; j++) clash[static_cast<size_t>(i) * m + j] = f.dot(dual[i], axes[j], W) != 0;
+            for (int j = 0; j < i; j++)
+                if (f.dot(dual[i], axes[j], W)) before[i * words + j / 64] |= uint64_t(1) << (j % 64);
             for (int j = 0; j < i; j++)
                 if (std::equal(axes[i], axes[i] + W, axes[j])) {
                     same[i] = j;
@@ -298,15 +316,29 @@ struct Search {
         }
         return k;
     }
-    // The span of the outputs and of the rotations left, as rows <v, .>.
-    Echelon span(const vector<int>& left) {
-        Echelon e = ends;
-        for (int i : left)
-            if (same[i] == i || std::find(left.begin(), left.end(), same[i]) == left.end()) {
-                if (e.rows.n == size) break;
-                join(e, dual[i]);
+    const Span& span(State& s) {
+        if (!s.span) {
+            auto p = std::make_shared<Span>();
+            p->rows = ends;
+            p->members.assign(m, 0);
+            vector<char> seen(m, 0);
+            for (size_t k = s.left.size(); k-- > 0 && p->rows.rows.n < size;) {
+                const int i = s.left[k];
+                if (seen[same[i]]) continue;
+                seen[same[i]] = 1;
+                if (join(p->rows, dual[i])) p->members[i] = 1;
             }
-        return e;
+            p->apart = kernel(p->rows);
+            p->dual = M(p->apart.n, size);
+            for (int k = 0; k < p->apart.n; k++) image(p->apart[k], p->dual[k]);
+            s.span = std::move(p);
+        }
+        return *s.span;
+    }
+    static void remove(State& s, int i) {
+        s.left.erase(std::lower_bound(s.left.begin(), s.left.end(), i));
+        s.mask[i / 64] &= ~(uint64_t(1) << (i % 64));
+        if (s.span && s.span->members[i]) s.span.reset();
     }
     bool meets(const State& s, int i) const {
         for (int k = 0; k < s.group.n; k++)
@@ -325,18 +357,42 @@ struct Search {
             if (i != k && v[i]) f.add(g[i], g[k], f.neg(f.mul(v[i], inverse)), W);
         return k;
     }
-    void restrict(M& group, const T* d) const {
-        const int k = isolate(group, d, 0, nullptr);
-        if (k >= 0) group.drop(k);
+    // Keeps the part of the group that commutes with a Pauli. The row that goes has the last pivot of all that do not
+    // commute, so adding it to the others leaves them reduced.
+    void restrict(Group& g, const T* d) {
+        values.resize(g.n);
+        int k = -1;
+        for (int i = 0; i < g.n; i++)
+            if ((values[i] = f.dot(d, g[i], W)) && (k < 0 || g.pivots[i] > g.pivots[k])) k = i;
+        if (k < 0) return;
+        const uint32_t inverse = f.inv(values[k]);
+        for (int i = 0; i < g.n; i++)
+            if (i != k && values[i]) f.add(g[i], g[k], f.neg(f.mul(values[i], inverse)), W);
+        g.drop(k);
+        g.pivots.erase(g.pivots.begin() + k);
+    }
+    // Adds a Pauli to the group. False when it is there already.
+    bool insert(Group& g, const T* row) {
+        spare.assign(row, row + W);
+        T* v = spare.data();
+        for (int i = 0; i < g.n; i++)
+            if (const uint32_t x = F::get(v, g.pivots[i])) f.add(v, g[i], f.neg(x), W);
+        const int p = F::lead(v, W);
+        if (p < 0) return false;
+        f.scale(v, f.inv(F::get(v, p)), W);
+        for (int i = 0; i < g.n; i++)
+            if (const uint32_t x = F::get(g[i], p)) f.add(g[i], v, f.neg(x), W);
+        g.push(v);
+        g.pivots.push_back(p);
+        return true;
     }
     // The Pauli to measure before rotation i, see `_swap_for`. False when there is none.
-    bool swap_for(const State& s, int i, const M& apart, vector<T>& out) const {
+    bool swap_for(const State& s, int i, const Span& span, vector<T>& out) const {
+        const M& apart = span.apart;
         const int c = apart.n;
         M t(s.group.n, c + 1);
-        vector<T> g(W);
         for (int r = 0; r < s.group.n; r++) {
-            image(s.group[r], g.data());
-            for (int k = 0; k < c; k++) F::set(t[r], k, f.dot(g.data(), apart[k], W));
+            for (int k = 0; k < c; k++) F::set(t[r], k, f.neg(f.dot(span.dual[k], s.group[r], W)));
             F::set(t[r], c, f.neg(f.dot(dual[i], s.group[r], W)));
         }
         const vector<int> pivots = Algebra<F>{f}.reduce(t, c + 1);
@@ -345,47 +401,50 @@ struct Search {
         for (int r = 0; r < t.n; r++) f.add(out.data(), apart[pivots[r]], F::get(t[r], c), W);
         return true;
     }
-    // Rotation i. True when it opens a qudit. `apart` is the kernel of the span of what was left before it.
-    bool rotate(State& s, int i, const M* apart) {
+    // Rotation i. True when it opens a qudit.
+    bool rotate(State& s, int i) {
         bool grew = false;
         if (meets(s, i)) {
-            M own;
-            if (!apart) {
-                own = kernel(span(s.left));
-                apart = &own;
-            }
             vector<T> v;
-            if (swap_for(s, i, *apart, v)) {
+            if (swap_for(s, i, span(s), v)) {
                 vector<T> d(W);
                 image(v.data(), d.data());
                 restrict(s.group, d.data());
-                s.group.push(v.data());
+                insert(s.group, v.data());
                 if (found) found->push(v.data());
             } else {
                 restrict(s.group, dual[i]);
                 grew = true;
             }
         }
-        s.left.erase(std::find(s.left.begin(), s.left.end(), i));
+        remove(s, i);
         return grew;
     }
     // Measures all that commutes with what is left, the outputs and the group.
     bool forget(State& s) {
         if (s.group.n == half) return false;
-        Echelon e = span(s.left);
-        vector<T> d(W);
+        const Span& now = span(s);
+        const int c = now.apart.n;
+        if (!c) return false;
+        // The combinations of `apart` that commute with the group.
+        M t(0, c);
+        vector<T> d(W), line(t.w);
         for (int k = 0; k < s.group.n; k++) {
-            image(s.group[k], d.data());
-            join(e, d.data());
+            std::fill(line.begin(), line.end(), T(0));
+            bool some = false;
+            for (int a = 0; a < c; a++)
+                if (const uint32_t x = f.dot(now.dual[a], s.group[k], W)) {
+                    F::set(line.data(), a, x);
+                    some = true;
+                }
+            if (some) t.push(line.data());
         }
-        M apart = kernel(e);
-        Echelon known = empty();
-        for (int k = 0; k < s.group.n; k++) join(known, s.group[k]);
+        const Algebra<F> algebra{f};
+        M apart = t.n ? algebra.times(algebra.kernel(std::move(t), c), now.apart, size) : now.apart;
         bool any = false;
         vector<char> gone(apart.n, 0);
         for (int a = 0; a < apart.n && s.group.n < half; a++) {
-            if (gone[a] || !join(known, apart[a])) continue;
-            s.group.push(apart[a]);
+            if (gone[a] || !insert(s.group, apart[a])) continue;
             if (found) found->push(apart[a]);
             any = true;
             image(apart[a], d.data());
@@ -398,14 +457,9 @@ struct Search {
     vector<int> ready(const State& s) const {
         vector<int> out;
         for (int i : s.left) {
+            const uint64_t* b = &before[i * words];
             bool free = true;
-            for (int j : s.left) {
-                if (j >= i) break;
-                if (clash[static_cast<size_t>(i) * m + j]) {
-                    free = false;
-                    break;
-                }
-            }
+            for (size_t w = s.left[0] / 64; w <= static_cast<size_t>(i) / 64 && free; w++) free = !(b[w] & s.mask[w]);
             if (free) out.push_back(i);
         }
         return out;
@@ -415,14 +469,16 @@ struct Search {
             vector<int> free;
             for (int i : ready(s))
                 if (!meets(s, i)) free.push_back(i);
-            for (int i : free) s.left.erase(std::find(s.left.begin(), s.left.end(), i));
+            for (int i : free) remove(s, i);
             taken.insert(taken.end(), free.begin(), free.end());
             if (!forget(s) && free.empty()) return;
         }
     }
     State first() const {
-        State s{start, vector<int>(m)};
+        State s{{start, {}}, vector<int>(m), vector<uint64_t>(words), nullptr};
+        for (int k = 0; k < start.n; k++) s.group.pivots.push_back(F::lead(start[k], W));
         std::iota(s.left.begin(), s.left.end(), 0);
+        for (int i = 0; i < m; i++) s.mask[i / 64] |= uint64_t(1) << (i % 64);
         return s;
     }
     // The most open qudits of the order of the circuit.
@@ -431,7 +487,7 @@ struct Search {
         int peak = 0;
         forget(s);
         for (int i = 0; i < m; i++) {
-            rotate(s, i, nullptr);
+            rotate(s, i);
             peak = std::max(peak, half - s.group.n);
             forget(s);
         }
@@ -446,7 +502,7 @@ struct Search {
         int peak = 0;
         while (!s.left.empty()) {
             const vector<int> can = ready(s);
-            const M apart = kernel(span(s.left));
+            span(s);  // once for all the copies
             State best_state;
             vector<int> best_taken;
             int chosen = -1;
@@ -458,7 +514,7 @@ struct Search {
                 for (size_t b = 0; b < a && !seen; b++) seen = same[can[b]] == same[i];
                 if (seen) continue;
                 State t = s;
-                const bool grew = rotate(t, i, &apart);
+                const bool grew = rotate(t, i);
                 vector<int> taken;
                 settle(t, taken);
                 const std::pair<int, size_t> key(half - t.group.n, t.left.size());
@@ -1095,7 +1151,7 @@ struct Setup {
             for (int k = 0; k < more; k++) F::set(start[known.n + k], size + k, 1);
             algebra.reduce(start, total);
         } else {
-            start = known;
+            start = known;  // reduced
         }
         for (int i = 0; i < rows_n; i++)
             F::each(coordinates[i], size, [&](int k, uint32_t v) { F::set(i < m ? axis_rows[i] : output_rows[i - m], k, v); });
@@ -1201,7 +1257,7 @@ struct Setup {
         s.forget(state);
         flush();
         for (int i : order) {
-            s.rotate(state, i, nullptr);
+            s.rotate(state, i);
             flush();
             rotate(i, axes[i]);
             if (refused && static_cast<int>(open.size()) == peak) {
@@ -1430,7 +1486,8 @@ void sdim_state::register_magic_order(nb::module_& m) {
         .def_prop_ro("width", [](const StateSetup& s) { return s.plan.width; })
         .def_prop_ro("num_coins", [](const StateSetup& s) { return s.plan.coins; })
         .def_prop_ro("num_outcomes", [](const StateSetup& s) { return s.plan.outcomes; })
-        .def_prop_ro("num_rotations", [](const StateSetup& s) { return s.axes.second; }, "The rotations left after the merge.")
+        .def_prop_ro(
+            "num_rotations", [](const StateSetup& s) { return s.axes.second; }, "The rotations left after the merge.")
         .def(
             "normal",
             [](const StateSetup& s) {

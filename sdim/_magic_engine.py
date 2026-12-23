@@ -506,7 +506,8 @@ class Prepared:
         self.width, self.num_outcomes = setup.width, setup.num_outcomes
 
 
-def native_setup(native, sweep, faults=(), merge: int = 1, order: int = 1, limit: int = _LIMIT):
+def native_setup(native, sweep, faults=(), merge: int = 1, order: int = 1, limit: int = _LIMIT,
+                 tables=None):
     """
     The `MagicStateSetup` of a circuit.
 
@@ -516,20 +517,25 @@ def native_setup(native, sweep, faults=(), merge: int = 1, order: int = 1, limit
         merge (int): 0 leaves the rotations as they are, 1 is `simplify`, 2 is `simplify` for quiet faults.
         order (int): 1 searches the order, 0 takes that of the circuit, -1 makes no plan.
         limit (int): The most bytes for the vectors of one shot.
+        tables: `_tables(sweep)`, if it is at hand.
     """
+    rows = np.array(faults, dtype=np.int64).reshape(-1, 4)
+    rows[:, 0] = np.searchsorted(sweep.instruction, rows[:, 0], side="right")
+    ops, reads, signs, gates = _tables(sweep) if tables is None else tables
+    return native.MagicStateSetup(sweep.dimension, sweep.num_qudits, ops, rows, reads, signs, gates, merge, order,
+                                  limit / _BYTES)
+
+
+def _tables(sweep) -> tuple:
+    """The arrays of a circuit for `native_setup`."""
     def table(a):
         return np.ascontiguousarray(a, dtype=np.int64)
 
-    q = sweep.dimension
-    rows = np.array(faults, dtype=np.int64).reshape(-1, 4)
-    rows[:, 0] = np.searchsorted(sweep.instruction, rows[:, 0], side="right")
     reads = _state._output_rows(sweep)
     ptr = np.cumsum([0] + [len(r) for r in reads])
     flat = np.array([t for r in reads for t in r], dtype=np.int64).reshape(-1, 2)
-    ops = tuple(table(a) for a in (sweep.gid, sweep.qa, sweep.qb, sweep.mul_a, sweep.mul_inv))
-    return native.MagicStateSetup(q, sweep.num_qudits, ops, table(rows),
-                                  (table(ptr), table(flat[:, 0]), table(flat[:, 1])), table(sweep.axis_sign),
-                                  table(sweep.axis_instruction), merge, order, limit / _BYTES)
+    return (tuple(table(a) for a in (sweep.gid, sweep.qa, sweep.qb, sweep.mul_a, sweep.mul_inv)),
+            (table(ptr), table(flat[:, 0]), table(flat[:, 1])), table(sweep.axis_sign), table(sweep.axis_instruction))
 
 
 # ---------------------------------------------------------------------- the values without noise
@@ -696,7 +702,8 @@ def prepare(circuit, faults=(), limit: int = _LIMIT, grid: int = _GRID, isa: str
             return Engine(setup, grid, fixed)
     else:
         sweep = _Sweep(circuit) if sweep is None else sweep
-        setup = native_setup(native, sweep, faults, 1, 1, limit)
+        tables = _tables(sweep)
+        setup = native_setup(native, sweep, faults, 1, 1, limit, tables)
         if setup.refused_width >= 0:
             raise _state.too_large(setup.refused_gate, setup.refused_width, q, limit)
         rotations = setup.num_rotations
@@ -718,7 +725,7 @@ def prepare(circuit, faults=(), limit: int = _LIMIT, grid: int = _GRID, isa: str
         angles = np.rint(quiet.phases * turn).astype(np.int64) % turn if turn else quiet.phases
         axes, outputs = quiet.axes, quiet.outputs
     else:
-        axes, angles, outputs, *_ = native_setup(native, sweep, (), 2, -1).normal()
+        axes, angles, outputs, *_ = native_setup(native, sweep, (), 2, -1, tables=tables).normal()
 
     def draw(first, last):
         rows = np.empty((last - first, len(outputs)), dtype=np.uint8 if q == 2 else np.uint32)
