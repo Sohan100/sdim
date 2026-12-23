@@ -98,6 +98,8 @@ bool too_many_rows() {
 
 }  // namespace
 
+PyObject* store_class = nullptr;
+
 bool configure_store(PyObject* type) {
     struct { Py_ssize_t StoreSlots::*field; const char* name; } names[] = {
         {&StoreSlots::rows, "rows"}, {&StoreSlots::qudits, "qudits"}, {&StoreSlots::targets, "targets"},
@@ -118,6 +120,8 @@ bool configure_store(PyObject* type) {
         }
     }
     store_slots = found;
+    Py_INCREF(type);
+    Py_XSETREF(store_class, type);
     return true;
 }
 
@@ -614,6 +618,7 @@ nb::object numpy_vector(std::vector<T>&& values) {
 void check_store(nb::handle store) {
     if (store_slots.rows < 0) throw nb::type_error("circuit_append_configure has not been called");
     PyTypeObject* type = Py_TYPE(store.ptr());
+    if (reinterpret_cast<PyObject*>(type) == store_class) return;
     if (slot_offset(reinterpret_cast<PyObject*>(type), "open_loops") != store_slots.open_loops) {
         PyErr_Clear();
         throw nb::type_error("not an _OperationStore");

@@ -18,6 +18,12 @@ from .test_circuit_store import appends, build, random_calls     # noqa: F401 (a
 DIMENSIONS = (2, 3, 5, 7, 65537, 2147483629)
 
 
+@pytest.fixture(autouse=True, params=(-1, module._SMALL_CALLS), ids=("arrays", "small as lists"))
+def small_calls(request, monkeypatch):
+    """Every test with the arrays joined for small circuits too, and as they are by default."""
+    monkeypatch.setattr(module, "_SMALL_CALLS", request.param)
+
+
 def loop_text(rng):
     return (f"H 0\nM 0 1\nREPEAT {rng.randint(1, 4)} {{\nCX 0 1\nM 1\nDETECTOR rec[-1] rec[-2]\n"
             f"REPEAT {rng.randint(1, 3)} {{\nX_ERROR(0.125) 0\nM 0 0\nOBSERVABLE_INCLUDE(0) rec[-1] rec[-3]\n}}\n}}\n"
@@ -131,7 +137,8 @@ def test_the_arrays_hold_what_the_list_holds(appends, seed):    # noqa: F811
                     for c, t in zip(b[0], b[1] or [None] * len(b[0]))] == [x[:4] for x in same]
 
 
-def test_a_product_keeps_one_body(appends):     # noqa: F811
+def test_a_product_keeps_one_body(appends, monkeypatch):     # noqa: F811
+    monkeypatch.setattr(module, "_SMALL_CALLS", -1)
     circuit = Circuit(3, 3)
     circuit.add_gate("H", [0, 1])
     circuit.add_gate("M", 0)

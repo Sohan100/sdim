@@ -577,6 +577,12 @@ def _node_instructions(nodes) -> list:
 # The params of every call without any, in what the compile passes read (see _OperationStore._pass_params).
 _EMPTY = {}
 
+# `c * n`, `a + b` and `c.copy()` join circuits of at most this many operations as lists, if the new one has
+# at most _SMALL_JOIN: making so few instructions takes less time than joining the arrays does.  Without
+# sdim._native the arrays are joined in Python, so there it is 8 times as many, of any number of rounds, and
+# `a += b` joins lists unless one of the two holds a loop.
+_SMALL_CALLS, _SMALL_JOIN = 8, 64
+
 
 def _terms_params(head: tuple, pairs) -> dict:
     """
@@ -1106,6 +1112,9 @@ class _OperationStore:
         """
         with self:
             made = _SHARED_MADE[0]
+            if not self.rows and not self.pending and not self.closed and len(nodes) == 1 and self._start(nodes[0]):
+                self._cache, self._derived, self._checked = None, {}, made
+                return True
             leaves = _node_leaves(nodes, {})
             stores = {key: leaf.store for key, leaf in leaves.items()}
             if self.closed or None in stores.values() or not self._cover():
@@ -1140,6 +1149,38 @@ class _OperationStore:
             self.covered = len(self.rows) >> 5
             self._cache, self._derived, self._checked = None, {}, made
             return True
+
+    def _start(self, node) -> bool:
+        """
+        `join` of one node to a store without calls, where the node is a _Shared or repeats one: then the
+        rows are those of the _Shared, behind the row of the loop.  False, with no change, for others.
+        """
+        leaf, loop = node, None
+        if type(node) is tuple:
+            if len(node[0]) != 1:
+                return False
+            leaf, loop = node[0][0], node[1]
+        store = leaf.store if type(leaf) is _Shared else None
+        if store is None or self.nodes or self.open_loops or self.heads or self.params:
+            return False
+        count = len(store.rows) >> 5
+        if loop is None:
+            self.rows, self.folded = store.rows[:], store.folded
+            self.odd = store.odd.copy()
+        else:
+            if count >= _MAX_ROWS:
+                return False
+            self.rows = bytearray(_ROW.pack(_LOOP_GATE, 0, 0, loop, _SHARED_ROUNDS, count))
+            self.rows += store.rows
+            self.odd = {row + 1: block for row, block in store.odd.items()} if store.odd else {}
+            self.folded = True
+        self.qudits, self.targets = store.qudits[:], store.targets[:]
+        self.heads, self.params = store.heads[:], store.params[:]
+        self.terms, self.term_ends = store.terms[:], store.term_ends[:]
+        self.joined = {id(leaf): (array("i", range(len(self.heads) or 1)).tobytes(), 0, 0)}
+        self.nodes, self.starts, self.leaves = [node], [0], {id(leaf): leaf}
+        self.covered = len(self.rows) >> 5
+        return True
 
     def repeat(self, times: int) -> bool:
         """
@@ -1852,6 +1893,24 @@ def operations_of(circuit):
     if type(operations) is _OperationStore and operations.nodes and operations.exposed():
         return circuit.operations
     return operations
+
+
+def _is_small(circuit) -> bool:
+    """Whether a Circuit has at most _SMALL_CALLS operations, and no list or loops yet."""
+    store = circuit.__dict__.get("operations")
+    most = _SMALL_CALLS if _NATIVE_STORE[0] is not None else 8 * _SMALL_CALLS
+    if type(store) is not _OperationStore or store.folded or len(store.qudits) > 8 * most:
+        return False
+    pending = store.pending
+    return not pending or (len(pending) <= most
+                           and (len(store.qudits) >> 3) + sum([len(block[0]) for block in pending]) <= most)
+
+
+def _joins_lists(store, other) -> bool:
+    """Whether `a += b` joins lists for speed: without sdim._native, where neither holds a loop."""
+    more = other.__dict__.get("operations") if type(other) is Circuit else None
+    return (_NATIVE_STORE[0] is None and _SMALL_CALLS >= 0 and not store.folded
+            and not (type(more) is _OperationStore and more.folded))
 
 
 def _nodes_of(circuit):
@@ -2639,7 +2698,7 @@ class Circuit:
         Returns:
             Circuit: The copy.
         """
-        nodes = _nodes_of(self)
+        nodes = None if _is_small(self) else _nodes_of(self)
         made = None if nodes is None else _circuit_of_nodes(self.num_qudits, self.dimension, nodes, self.gate_data)
         if made is not None:
             return made
@@ -2657,7 +2716,8 @@ class Circuit:
                 (no operations for repetitions <= 0, as for lists).  This circuit is unchanged.
         """
         times = _times(repetitions)
-        nodes = None if times is None else _nodes_of(self)
+        few = times is not None and (times * _SMALL_CALLS <= _SMALL_JOIN or _NATIVE_STORE[0] is None)
+        nodes = None if times is None or few and _is_small(self) else _nodes_of(self)
         if nodes and times > 1:
             nodes = ((nodes, times),) if times * _node_rows(nodes) < 2 ** 62 else None
         made = None if nodes is None else _circuit_of_nodes(self.num_qudits, self.dimension, nodes, self.gate_data)
@@ -2700,7 +2760,7 @@ class Circuit:
             raise ValueError("Cannot add circuits with different dimensions")
 
         new_num_qudits = max(self.num_qudits, other.num_qudits)
-        first = _nodes_of(self)
+        first = None if _is_small(self) and _is_small(other) else _nodes_of(self)
         second = None if first is None else _nodes_of(other)
         if first is not None and second is not None:
             joined = _circuit_of_nodes(new_num_qudits, self.dimension, first + second)
@@ -2729,6 +2789,10 @@ class Circuit:
         Raises:
             ValueError: If the dimensions of the two circuits don't match.
         """
+        native = _NATIVE_STORE[0]
+        if (native is not None and type(self) is Circuit and type(other) is Circuit
+                and native.circuit_again(self.__dict__, other.__dict__, _SHARED_MADE[0])):
+            return self         # one more round of the same circuit
         if self.dimension != other.dimension:
             raise ValueError("Cannot add circuits with different dimensions")
 
@@ -2736,11 +2800,7 @@ class Circuit:
         
         # Append operations from other
         operations = self.__dict__.get("operations")
-        if type(operations) is _OperationStore:
-            native, more = _NATIVE_STORE[0], other.__dict__.get("operations")
-            if (native is not None and type(other) is Circuit and type(more) is _OperationStore
-                    and native.store_again(operations, more, _SHARED_MADE[0])):
-                return self
+        if type(operations) is _OperationStore and not _joins_lists(operations, other):
             nodes = _nodes_of(other)
             if nodes is not None and operations.join(nodes):
                 return self

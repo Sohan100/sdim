@@ -39,6 +39,7 @@ struct StoreSlots {
                short_form = -1, cache = -1, derived = -1, checked = -1, exposed = -1;
 };
 extern StoreSlots store_slots;
+extern PyObject* store_class;       // the type _OperationStore, once it is configured
 
 // Sets store_slots from the type _OperationStore. False with a TypeError when a slot is missing.
 bool configure_store(PyObject* type);

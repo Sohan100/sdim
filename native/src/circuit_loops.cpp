@@ -449,9 +449,53 @@ nb::object store_put_calls(nb::handle store, nb::handle calls, nb::object known)
     return known;
 }
 
-// The commonest case of _OperationStore.join, `a += b` once more for the b that a already ends with some
-// rounds of: raises the count of a's last loop.  False, with no change, in every other case.  `made` is
-// _SHARED_MADE[0]: a checked at that count shares no instruction that code has been given.
+// The last nodes of the store x are those in `more`: they become the body of a loop of 2 rounds.
+bool second_round(PyObject* x, PyObject* more) {
+    const auto get = [&](Py_ssize_t offset) { return store_slot(x, offset); };
+    PyObject *nodes = get(store_slots.nodes), *starts = get(store_slots.starts), *odd = get(store_slots.odd);
+    PyObject* loops = get(store_slots.open_loops);
+    if (odd == nullptr || !PyDict_CheckExact(odd) || PyDict_GET_SIZE(odd) || loops == nullptr || !PyList_CheckExact(loops)
+        || PyList_GET_SIZE(loops))
+        return false;
+    const nb::object body = take(PyList_AsTuple(more)), two = index_object(2);
+    const nb::object node = take(PyTuple_Pack(2, body.ptr(), two.ptr()));
+    const nb::object made = take(PyList_New(0));
+    if (PyList_Append(made.ptr(), node.ptr()) < 0) throw nb::python_error();
+    // Making them can run a collection, and that Python code: look again.
+    const Py_ssize_t size = PyTuple_GET_SIZE(body.ptr()), count = PyList_GET_SIZE(nodes);
+    PyObject* held = get(store_slots.rows);
+    if (size == 0 || size > count || PyList_GET_SIZE(starts) != count || held == nullptr || !PyByteArray_CheckExact(held))
+        return false;
+    for (Py_ssize_t i = 0; i < size; ++i)
+        if (PyList_GET_ITEM(nodes, count - size + i) != PyTuple_GET_ITEM(body.ptr(), i)) return false;
+    const auto rows = static_cast<std::int64_t>(PyByteArray_GET_SIZE(held) / static_cast<Py_ssize_t>(sizeof(StoreRow)));
+    std::int64_t at = 0;
+    if (!instruction_int64(PyList_GET_ITEM(starts, count - size), at) || at < 0 || at >= rows || rows >= kMaxRows)
+        return false;
+    const nb::object covered = index_object(rows + 1);
+    if (PyByteArray_Resize(held, static_cast<Py_ssize_t>((rows + 1) * static_cast<std::int64_t>(sizeof(StoreRow)))) < 0)
+        throw nb::python_error();
+    StoreRow* all = reinterpret_cast<StoreRow*>(PyByteArray_AS_STRING(held));
+    std::memmove(all + at + 1, all + at, static_cast<std::size_t>(rows - at) * sizeof(StoreRow));
+    StoreRow loop{};
+    loop.gate = kLoopGate;
+    loop.end = at ? all[at - 1].end : 0;
+    loop.param = 2;
+    loop.kind = kSharedRounds;
+    loop.body = static_cast<std::int32_t>(rows - at);
+    all[at] = loop;
+    if (PyList_SetSlice(starts, count - size + 1, count, nullptr) < 0
+        || PyList_SetSlice(nodes, count - size, count, made.ptr()) < 0)
+        throw nb::python_error();
+    set_slot(x, store_slots.covered, covered);
+    set_slot(x, store_slots.folded, nb::borrow(Py_True));
+    return true;
+}
+
+// The commonest cases of _OperationStore.join, `a += b` once more for the b that a already ends with, or with
+// some rounds of: makes a loop of 2 rounds, or raises the count of a's last loop.  False, with no change, in
+// every other case.  `made` is _SHARED_MADE[0]: a checked at that count shares no instruction that code has
+// been given.
 bool store_again(nb::handle a, nb::handle b, std::int64_t made) {
     check_store(a);
     check_store(b);
@@ -476,14 +520,19 @@ bool store_again(nb::handle a, nb::handle b, std::int64_t made) {
     }
     PyObject *nodes = get(x, store_slots.nodes), *starts = get(x, store_slots.starts), *more = get(y, store_slots.nodes);
     PyObject* derived = get(x, store_slots.derived);
-    if (x == y || get(x, store_slots.folded) != Py_True || get(x, store_slots.short_form) != Py_None
+    if (x == y || get(x, store_slots.short_form) != Py_None
         || get(x, store_slots.cache) != Py_None || derived == nullptr || !PyDict_CheckExact(derived)
         || PyDict_GET_SIZE(derived) || get(x, store_slots.exposed) != Py_False || number(x, store_slots.checked) != made
         || starts == nullptr || !PyList_CheckExact(starts) || PyList_GET_SIZE(starts) != PyList_GET_SIZE(nodes))
         return false;
     const Py_ssize_t last = PyList_GET_SIZE(nodes) - 1;
     PyObject* loop = PyList_GET_ITEM(nodes, last);
-    if (!PyTuple_CheckExact(loop) || PyTuple_GET_SIZE(loop) != 2) return false;
+    const Py_ssize_t size = PyList_GET_SIZE(more);
+    bool ends_with = size <= last + 1;
+    for (Py_ssize_t i = 0; ends_with && i < size; ++i)
+        ends_with = PyList_GET_ITEM(nodes, last + 1 - size + i) == PyList_GET_ITEM(more, i);
+    if (ends_with) return second_round(x, more);
+    if (get(x, store_slots.folded) != Py_True || !PyTuple_CheckExact(loop) || PyTuple_GET_SIZE(loop) != 2) return false;
     PyObject* body = PyTuple_GET_ITEM(loop, 0);
     if (!PyTuple_CheckExact(body) || PyTuple_GET_SIZE(body) != PyList_GET_SIZE(more)) return false;
     for (Py_ssize_t i = 0; i < PyTuple_GET_SIZE(body); ++i)
@@ -503,6 +552,33 @@ bool store_again(nb::handle a, nb::handle b, std::int64_t made) {
     return true;
 }
 
+// store_again for two circuits given by their __dict__: also what Circuit.__iadd__ checks before it.
+bool circuit_again(nb::handle a, nb::handle b, std::int64_t made) {
+    if (!PyDict_CheckExact(a.ptr()) || !PyDict_CheckExact(b.ptr())) return false;
+    static PyObject* const names[3] = {PyUnicode_InternFromString("dimension"), PyUnicode_InternFromString("num_qudits"),
+                                       PyUnicode_InternFromString("operations")};
+    nb::object held[2][3];
+    for (int i = 0; i < 3; ++i) {
+        for (int k = 0; k < 2; ++k) {
+            PyObject* value = PyDict_GetItemWithError((k ? b : a).ptr(), names[i]);
+            if (value == nullptr) {
+                PyErr_Clear();
+                return false;
+            }
+            held[k][i] = nb::borrow(value);
+        }
+    }
+    std::int64_t numbers[2][2];
+    for (int k = 0; k < 2; ++k)
+        for (int i = 0; i < 2; ++i)
+            if (!PyLong_CheckExact(held[k][i].ptr()) || !instruction_int64(held[k][i].ptr(), numbers[k][i])) return false;
+    PyObject *x = held[0][2].ptr(), *y = held[1][2].ptr();
+    if (numbers[0][0] != numbers[1][0] || numbers[0][1] < numbers[1][1] || PyList_CheckExact(x) || PyList_CheckExact(y)
+        || reinterpret_cast<PyObject*>(Py_TYPE(x)) != store_class || Py_TYPE(x) != Py_TYPE(y))
+        return false;
+    return store_again(held[0][2], held[1][2], made);
+}
+
 }  // namespace
 
 void bind_circuit_loops(nb::module_& m) {
@@ -510,6 +586,7 @@ void bind_circuit_loops(nb::module_& m) {
           "The arrays of a store with its loops written out (see sdim.circuit._OperationStore._unfold).");
     m.def("store_slice", &store_slice, "store"_a, "made"_a, "start"_a, "stop"_a);
     m.def("store_again", &store_again, "store"_a, "more"_a, "made"_a);
+    m.def("circuit_again", &circuit_again, "circuit"_a, "more"_a, "made"_a);
     m.def("store_put_calls", &store_put_calls, "store"_a, "calls"_a, "known"_a.none());
 }
 

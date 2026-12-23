@@ -18,6 +18,12 @@ from sdim.tableau.tableau_prime import ExtendedTableau
 DIMENSIONS = (2, 3, 5, 7, 65537, 2147483629)
 
 
+@pytest.fixture(autouse=True)
+def loops_of_small_circuits(monkeypatch):
+    """`*` keeps the loop of a circuit of a few calls too, and not a list."""
+    monkeypatch.setattr("sdim.circuit._SMALL_CALLS", -1)
+
+
 def written_out(circuit):
     """The outcomes and whether each was determined, one gate at a time on the exact tableau."""
     n, d = circuit.num_qudits, circuit.dimension

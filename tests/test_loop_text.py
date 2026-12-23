@@ -60,7 +60,8 @@ def test_the_length_does_not_grow_with_the_rounds():
     assert to_stim_loops(small) == folded.replace("1000000", "4")
 
 
-def test_rounds_of_a_repeated_circuit():
+def test_rounds_of_a_repeated_circuit(monkeypatch):
+    monkeypatch.setattr("sdim.circuit._SMALL_CALLS", -1)       # the loop of so few calls is a list otherwise
     body = Circuit(2)
     body.add_gate("CNOT", 0, 1)
     body.add_gate("M", 1)
