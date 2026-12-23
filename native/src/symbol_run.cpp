@@ -71,6 +71,15 @@ SDIM_FE_INLINE U32 add_mod(U32 a, U32 b, U32 q) {
     const U32 t = a + b;
     return t >= q ? t - q : t;
 }
+// Whether a word has an odd number of ones.  The build has no popcount instruction to count on.
+SDIM_FE_INLINE U32 odd(U64 t) {
+#if defined(__GNUC__) || defined(__clang__)
+    return static_cast<U32>(__builtin_parityll(t));
+#else
+    for (int half = 32; half; half >>= 1) t ^= t >> half;
+    return static_cast<U32>(t & 1);
+#endif
+}
 SDIM_FE_INLINE U32 negate_mod(U32 a, U32 q) { return a ? q - a : 0; }
 SDIM_FE_INLINE U32 mul_mod(U32 a, U32 b, U32 q) { return static_cast<U32>(U64{a} * b % q); }
 U32 inverse_mod(U32 a, U32 q) {
@@ -333,7 +342,7 @@ public:
                 const U64 *x = data(a, k), *y = other.data(b, k);
                 for (I64 j = 0; j < kWords; ++j) t ^= x[j] & y[j];
             }
-        return static_cast<U32>(std::popcount(t)) & 1;
+        return odd(t);
     }
 
 private:

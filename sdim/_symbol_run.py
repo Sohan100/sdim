@@ -383,9 +383,11 @@ def circuit_arrays(circuit, *, noise: bool = True) -> tuple:
     """
     q = int(circuit.dimension)
     ends, gates, qudits, targets, params = _operations(circuit)
-    _check_gates(gates, circuit, noise)
+    special = _check_gates(gates, circuit, noise)
+    first, second = np.zeros((2, len(gates)), dtype=np.int64)
+    if not special:
+        return ends, gates, qudits, targets, first, second
     sizes = np.diff(ends, prepend=np.int64(0))
-    first, second = np.zeros(len(gates), dtype=np.int64), np.zeros(len(gates), dtype=np.int64)
     for row in np.flatnonzero(gates == _MUL):
         first[row] = mul_scalar(params(int(row)), q)
         second[row] = pow(int(first[row]), -1, q)
@@ -446,18 +448,17 @@ class SymbolRun:
 
     def _fill(self, fields, gate_data, resets):
         n, q, backend = self.num_qudits, self.dimension, self._backend
-        ends, gates, qudits, targets, first, second = fields
-        sizes = np.diff(ends, prepend=np.int64(0))
-        arrays = (*fields, n, q)
+        ends, gates, qudits, targets = fields[:4]
         module = _backend._choose(backend)
         if module is not None:
-            native = [np.ascontiguousarray(a, dtype=np.int64) for a in arrays[:6]]
+            native = [np.ascontiguousarray(a, dtype=np.int64) for a in fields]
             error, where, *result = module.symbol_run(n, q, *native, bool(resets))
         else:
             dtype = np.uint8 if q <= 256 else np.uint32
             a, b = np.zeros((2 * n, n), dtype=dtype), np.zeros((2 * n, n), dtype=dtype)
+            sizes = np.diff(ends, prepend=np.int64(0))
             records = int(sizes[(gates >= _M) & (gates <= _RESET)].sum())
-            error, where, *result, count, _ = _run(*arrays, bool(resets), a, b, records)
+            error, where, *result, count, _ = _run(*fields, n, q, bool(resets), a, b, records)
             constant, start, symbol, coef, random = result
             terms = start[count]
             result = [v.copy() for v in (constant[:count], start[:count + 1], symbol[:terms], coef[:terms],
@@ -513,14 +514,28 @@ class SymbolRun:
         return out
 
 
+def _gate_table():
+    """By gate id: 0 for a gate that is refused, 1 for noise, 2 for MUL and FEEDBACK, 3 for every other one."""
+    table = np.zeros(_GATE_IDS, dtype=np.int8)
+    table[1:_RESET + 1] = 3
+    table[list(_SKIPPED)] = 3
+    table[[_N1, _N2]] = 1
+    table[[_MUL, _FEEDBACK]] = 2
+    return table
+
+
+_GATE_TABLE = _gate_table()
+
+
 def _check_gates(gates, circuit, noise):
-    allowed = np.zeros(_GATE_IDS, dtype=bool)
-    allowed[1:_RESET + 1] = True
-    allowed[[*_SKIPPED, _MUL, _FEEDBACK]] = True
-    if not noise:
-        allowed[[_N1, _N2]] = True
-    known = (gates >= 0) & (gates < _GATE_IDS)
-    bad = ~(known & allowed[np.where(known, gates, 0)])
-    if bad.any():
-        name = circuit.gate_data.get_gate_name(int(gates[int(np.argmax(bad))]))
+    """Refuses the gates that do not fit.  Returns whether there is a MUL, a FEEDBACK or noise."""
+    if not len(gates):
+        return False
+    if gates.min() < 0 or gates.max() >= _GATE_IDS:
+        kinds = np.where((gates >= 0) & (gates < _GATE_IDS), _GATE_TABLE[np.clip(gates, 0, _GATE_IDS - 1)], 0)
+    else:
+        kinds = _GATE_TABLE[gates]
+    if kinds.min() < (2 if noise else 1):
+        name = circuit.gate_data.get_gate_name(int(gates[int(np.argmin(kinds != 0 if not noise else kinds >= 2))]))
         raise ValueError(f"A run with symbols takes noiseless Clifford circuits, and this one has {name}.")
+    return kinds.min() < 3
