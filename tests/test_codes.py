@@ -168,6 +168,26 @@ def test_frame_sampler_detectors_are_zero(task, q):
     assert not detectors.any() and not observables.any()
 
 
+@pytest.mark.parametrize("q", [3, 7, 2147483629])
+@pytest.mark.parametrize("rounds", [1, 3])
+@pytest.mark.parametrize("task", ["repetition_code:memory", *SURFACE])
+def test_a_fault_changes_its_two_detectors_by_opposite_amounts(task, rounds, q):
+    # What a matching decoder relies on. The colour code is not matchable: a fault in one of its
+    # measurements changes three detectors by the same amount.
+    for noise in ("before_measure_flip_probability", "before_round_data_depolarization",
+                  "after_reset_flip_probability"):
+        circuit = generated(task, distance=3, rounds=rounds, dimension=q, **{noise: 0.01})
+        model = DetectorErrorModel.from_circuit(circuit)
+        pairs = 0
+        for mechanism in model.mechanisms:
+            for generator in mechanism.generators:
+                values = [v for target, v in generator.items() if target < model.num_detectors]
+                if len(values) == 2:
+                    pairs += 1
+                    assert sum(values) % q == 0, (noise, generator)
+        assert pairs
+
+
 # ------------------------------------------------------------------ fault distance
 
 def _faults(model):
@@ -284,6 +304,15 @@ def test_refused_arguments(arguments, message):
     task = arguments.pop("code_task")
     with pytest.raises(ValueError, match=message):
         generated(task, **arguments)
+
+
+@pytest.mark.parametrize("name", ["distance", "rounds", "dimension"])
+@pytest.mark.parametrize("value", [3.7, 3.0, "3"])
+def test_integer_arguments_are_not_rounded(name, value):
+    arguments = dict(distance=3, rounds=3, dimension=3)
+    arguments[name] = value
+    with pytest.raises(TypeError):
+        generated(SURFACE[0], **arguments)
 
 
 @pytest.mark.parametrize("task", TASKS)

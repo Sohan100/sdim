@@ -65,12 +65,19 @@ The four arguments have Stim's meaning at q = 2. At q > 2:
   in the X basis) with k uniform in 1 .. q - 1.
 - ``after_reset_flip_probability``: the same shifts after a reset.
 
+## Decoding
+
+At q > 2 use shepherd's "union_find" decoder. Its "pymatching" decoder matches on which detectors
+fired and not on their values, and on these circuits its logical error rate grows with the distance.
+
 ## Detectors
 
 Detector and observable values are differences from a noiseless reference sample, as in Stim.
 """
 
 from __future__ import annotations
+
+import operator
 
 from .circuit import Circuit
 from .gatedata import _is_prime_dimension
@@ -317,9 +324,10 @@ def _surface(distance, rounds, dimension, noise, rotated, basis):
         """The lookback of data qubit q in the final measurement."""
         return n - ((q // width) * d + q % width // 2 if rotated else q // 2)
 
-    # A Z check's ancilla reads the sum of exponent * z over the data. An X check's ancilla reads
-    # minus the sum of exponent * M_X record, since M_X records k for the X eigenvalue w^-k.
-    ancilla_sign = "+" if basis == "X" and signed else "-"
+    # A last detector is the check read off the data minus its ancilla's last record, as the later
+    # minus the earlier record of a round. A Z check's ancilla reads the sum of exponent * z over the
+    # data. An X check's reads minus the sum of exponent * M_X record, since M_X records k for the X
+    # eigenvalue w^-k.
     is_x = basis == "X"
     final = []
     for x, y, q in chosen:
@@ -327,11 +335,9 @@ def _surface(distance, rounds, dimension, noise, rotated, basis):
         for dx, dy in z_order:
             if low <= x + dx <= high and low <= y + dy <= high:
                 back = data_back(q + offset(dx, dy))
-                if signed and kappa(x, y) * (1 if is_x else data_sign(x + dx, y + dy)) < 0:
-                    terms.append(f"-rec[-{back}]")
-                else:
-                    terms.append(f"+rec[-{back}]")
-        terms.append(f"{ancilla_sign}rec[-{n + m - measure_record[q]}]")
+                exponent = kappa(x, y) * (-1 if is_x else data_sign(x + dx, y + dy)) if signed else 1
+                terms.append(f"-rec[-{back}]" if exponent < 0 else f"+rec[-{back}]")
+        terms.append(f"-rec[-{n + m - measure_record[q]}]")
         text = "".join(terms)
         final.append(text[1:] if text[0] == "+" else text)
     b.detectors(final)
@@ -483,12 +489,14 @@ def generated(code_task: str, *, distance: int, rounds: int, dimension: int = 2,
     Raises:
         ValueError: For an unknown code task, a distance or number of rounds that the code does not
             have, a dimension that is not a prime, or a probability outside [0, 1].
+        TypeError: If distance, rounds or dimension is not an integer.
     """
     if code_task not in _TASKS:
         raise ValueError(f"unknown code task {code_task!r}; the tasks are {', '.join(_TASKS)}")
-    if isinstance(dimension, bool) or not _is_prime_dimension(int(dimension)):
+    distance, rounds = operator.index(distance), operator.index(rounds)
+    if isinstance(dimension, bool) or not _is_prime_dimension(operator.index(dimension)):
         raise ValueError(f"the qudit dimension q must be a prime, not {dimension!r}")
-    distance, rounds, dimension = int(distance), int(rounds), int(dimension)
+    dimension = operator.index(dimension)
     color = code_task == "color_code:memory_xyz"
     if color and (distance < 3 or distance % 2 == 0):
         raise ValueError(f"the colour code needs an odd distance of at least 3, not {distance}")
