@@ -9,19 +9,21 @@ reference result.
 from __future__ import annotations
 
 import copy
+import os
 import weakref
 import re
 from types import SimpleNamespace
 
 import numpy as np
 
-from ._backend import compile_operations, is_store
+from ._backend import _native, compile_operations, instruction_fields, is_store
 from ._lazy_jit import _kernel
 from ._pauli import Pauli
 from ._primes import isprime
 from ._program_arrays import program_arrays
 from ._regions import _record_terms
 from .circuit import Circuit
+from .gatedata import _MAGIC_ONLY_GATE_IDS
 from .pauli_channel import parse_pauli_key
 
 __all__ = ["FlipSimulator"]
@@ -77,16 +79,21 @@ def _noise(circuit: Circuit, operations, gate: np.ndarray, qa, qb) -> tuple:
     else:
         params = [operations[i].params for i in positions.tolist()]
     # Many gates have equal params: each kind is read once.
-    number: dict = {}
-    which = np.empty(len(params), np.int64)
-    kinds: list = []
-    for i, (pair, entry) in enumerate(zip(two.tolist(), params)):
-        key = (pair, *[v if type(v) in (float, str) else id(v) for v in entry.values()], *entry)
-        found = number.get(key)
-        if found is None:
-            found = number[key] = len(kinds)
-            kinds.append(SimpleNamespace(name="N2" if pair else "N1", params=entry))
-        which[i] = found
+    native = _native()
+    if native is not None:
+        which, first = native.flip_number_noise(params, two.astype(np.int64))
+        kinds = [SimpleNamespace(name="N2" if two[i] else "N1", params=params[i]) for i in first.tolist()]
+    else:
+        number: dict = {}
+        which = np.empty(len(params), np.int64)
+        kinds = []
+        for i, (pair, entry) in enumerate(zip(two.tolist(), params)):
+            key = (pair, *[v if type(v) in (float, str) else id(v) for v in entry.values()], *entry)
+            found = number.get(key)
+            if found is None:
+                found = number[key] = len(kinds)
+                kinds.append(SimpleNamespace(name="N2" if pair else "N1", params=entry))
+            which[i] = found
     made = np.zeros((len(kinds), 3))
     shares: list = []
     values: list = []
@@ -121,6 +128,11 @@ def _sums(operations, gate: np.ndarray, q: int):
     records = (gate == 14) | (gate == 15)
     observable = gate[positions] == 20
     num_detectors = int(np.count_nonzero(~observable))
+    native = _native()
+    if native is not None:
+        before = np.cumsum(records)[positions].astype(np.int64)
+        made = native.flip_sums(list(params), gate[positions].astype(np.int64), before, q)
+        return None if made is None else (*made, num_detectors, len(positions) - num_detectors)
     number: dict = {}
     try:
         which = np.fromiter((number.setdefault(entry["expr"], len(number)) for entry in params), np.int64, len(params))
@@ -147,11 +159,29 @@ def _sums(operations, gate: np.ndarray, q: int):
     return rows, absolute, num_detectors, len(positions) - num_detectors
 
 
+def _program_arrays(obj: Circuit, operations) -> tuple:
+    """program_arrays, with its qudit check in C++ when the extension is there (no numba to load)."""
+    native = _native()
+    fields = instruction_fields(operations) if native is not None else None
+    if fields is None:
+        return program_arrays(obj, "FlipSimulator")
+    gate, qa, qb, no_qa, no_qb = fields
+    qa[no_qa] = -1
+    qb[no_qb] = -1
+    bad = native.flip_check_qudits(obj.num_qudits, gate, qa, qb)[0]
+    if bad >= 0 or np.isin(gate, _MAGIC_ONLY_GATE_IDS).any():
+        return program_arrays(obj, "FlipSimulator")  # raises
+    scalar = np.zeros(len(gate), np.int64)
+    if (gate == 22).any():
+        scalar = program_arrays(obj, "FlipSimulator")[3]
+    return gate, qa, qb, scalar
+
+
 class _Compiled:
     """What a run needs of a circuit, worked out once."""
 
     def __init__(self, obj: Circuit, operations):
-        gate, qa, qb, scalar = program_arrays(obj, "FlipSimulator")
+        gate, qa, qb, scalar = _program_arrays(obj, operations)
         wires, probability, span, shares, values = _noise(obj, operations, gate, qa, qb)
         rates, which = np.unique(probability, return_inverse=True)
         self.noise = (wires, which.astype(np.int64).reshape(-1), span, shares, values)
@@ -160,9 +190,33 @@ class _Compiled:
         self.annotated = bool(np.any((gate == 19) | (gate == 20)))
         self.sums = _sums(operations, gate, int(obj.dimension)) if self.annotated else None
         self.all_gates = gate
+        self.detectors, self.observables = (0, 0) if self.sums is None else self.sums[2:]
+        self._local: tuple = (None, None)
+
         # Only the instructions that change a flip.
         keep = (gate >= 5) & ((gate < 19) | (gate == 22))
         self.gate, self.qa, self.qb, self.scalar = gate[keep], qa[keep], qb[keep], scalar[keep]
+
+    def local(self, earlier: int):
+        """
+        The rows of the sums with records counted from the circuit's first one, for a run after
+        `earlier` measurements, which C++ then adds up in the pass itself; None when a sum reaches
+        further or is not plain.
+        """
+        if not self.annotated:
+            return np.zeros((0, 3), np.int64)
+        if self.sums is None:
+            return None
+        at, rows = self._local
+        rows_in, absolute = self.sums[:2]
+        key = earlier if absolute.any() else 0
+        if at != key:
+            rows = np.array(rows_in, np.int64)
+            rows[absolute, 1] -= earlier
+            if len(rows) and not 0 <= rows[:, 1].min() <= rows[:, 1].max() < self.count:
+                rows = None
+            self._local = key, rows
+        return rows
 
 
 # By id(circuit): (weak reference to it, its store, key, _Compiled).  Beside the circuit and not on it,
@@ -270,6 +324,19 @@ def _draw_fault(state, q, two, start, stop, shares, values, out):
     for j in range(4):
         v = values[row, j]
         out[j] = 1 + _below(state, q - 1) if v < 0 else v
+
+
+@_kernel
+def _fill(state, q, out):
+    """Uniform powers for every instance of every row, at q = 2 and 3."""
+    half = out.shape[1] // 2
+    for a in range(out.shape[0]):
+        if q == 2:
+            for w in range(out.shape[1]):
+                out[a, w] = _next64(state)
+        else:
+            for w in range(half):
+                out[a, w], out[a, w + half] = _trits(state)
 
 
 @_kernel
@@ -542,13 +609,23 @@ def _run_mod(state, q, randomize, gate, qa, qb, scalar, x, z, flips, rates, wire
                     z[a, s] = _below(state, q)
 
 
+def _seeded(seed) -> np.ndarray:
+    """The state of the kernels' generator."""
+    if seed is None:
+        value = int.from_bytes(os.urandom(8), "little")
+    elif isinstance(seed, (int, np.integer)) and seed >= 0:
+        value = int(seed) % (1 << 64)
+    else:
+        value = int(np.random.default_rng(seed).integers(0, 1 << 64, dtype=np.uint64))
+    return np.array([value], np.uint64)
+
+
 class FlipSimulator:
     """
     Many instances of the Pauli flips of a noisy Clifford circuit, run piece by piece.
 
-    The methods and their arguments are those of `stim.FlipSimulator`.  Flips are bool at q = 2
-    and otherwise integers mod q in the smallest unsigned type that holds them, so convert before
-    subtracting them.
+    The methods and their arguments are those of `stim.FlipSimulator`.  Flips are read as bool at q = 2 and
+    as int64 mod q otherwise, the type `Program.sample_detectors` returns by default.
     """
 
     def __init__(self, *, batch_size: int, disable_stabilizer_randomization: bool = False, num_qubits: int = 0,
@@ -559,7 +636,7 @@ class FlipSimulator:
             disable_stabilizer_randomization (bool): Leave out the random part that a preparation or
                 a measurement puts on the Pauli that the state absorbs.
             num_qubits (int): Qudits to start with; more are added as circuits use them.
-            seed: Anything `numpy.random.default_rng` takes.
+            seed: A nonnegative int, or anything else `numpy.random.default_rng` takes.
             dimension (int): The prime q.
         """
         q = int(dimension)
@@ -569,7 +646,7 @@ class FlipSimulator:
             raise ValueError("batch_size must be at least 1")
         self.dimension, self.batch_size = q, int(batch_size)
         self._randomize = not disable_stabilizer_randomization
-        self._rng = np.random.default_rng(seed)
+        self._state = _seeded(seed)
         self._x = np.zeros((0, self._width()), self._word())
         self._z = self._x.copy()
         self._grow(num_qubits)
@@ -588,19 +665,33 @@ class FlipSimulator:
     def _flip_type(self):
         return np.bool_ if self.dimension == 2 else np.int64
 
-    def _uniform(self, shape) -> np.ndarray:
-        if self.dimension == 2:
-            return self._rng.integers(0, 1 << 64, shape, np.uint64)
-        if self.dimension == 3:
-            return self._packed(self._rng.integers(0, 3, (shape[0], self.batch_size), np.uint8))
-        return self._rng.integers(0, self.dimension, shape, self._word())
+    def _generator(self) -> np.random.Generator:
+        """A numpy generator seeded from the stream, for what the kernels do not draw."""
+        return np.random.default_rng(self._generator_seed())
+
+    def _generator_seed(self) -> int:
+        self._state += np.uint64(0x9E3779B97F4A7C15)
+        return int(self._state[0])
+
+    def _uniform(self, rows: int) -> np.ndarray:
+        """Stored rows of uniform powers."""
+        q = self.dimension
+        if q > 3:
+            return self._generator().integers(0, q, (rows, self._width()), self._word())
+        out = np.empty((rows, self._width()), np.uint64)
+        native = _native()
+        if native is not None:
+            native.flip_fill(q, self._state, out)
+        else:
+            _fill(self._state, q, out)
+        return out
 
     def _grow(self, count: int) -> None:
         more = count - len(self._x)
         if more > 0:
             shape = (more, self._width())
             self._x = np.concatenate((self._x, np.zeros(shape, self._word())))
-            fresh = self._uniform(shape) if self._randomize else np.zeros(shape, self._word())
+            fresh = self._uniform(more) if self._randomize else np.zeros(shape, self._word())
             self._z = np.concatenate((self._z, fresh))
 
     def _packed(self, values: np.ndarray) -> np.ndarray:
@@ -645,7 +736,7 @@ class FlipSimulator:
         out._detectors, out._observables = list(self._detectors), list(self._observables)
         if copy_rng and seed is not None:
             raise ValueError("give copy_rng or a seed, not both")
-        out._rng = copy.deepcopy(self._rng) if copy_rng else np.random.default_rng(seed)
+        out._state = self._state.copy() if copy_rng else _seeded(seed)
         return out
 
     @property
@@ -666,22 +757,48 @@ class FlipSimulator:
             raise ValueError(f"the circuit has dimension {obj.dimension}, the simulator {q}")
         made = _compiled(obj)
         self._grow(obj.num_qudits)
-        flips = np.empty((made.count, self._width()), self._word())
-        state = self._rng.integers(0, 1 << 64, 1, np.uint64)
-        if q == 2:
-            _run_bits(state, self.batch_size, self._randomize, made.gate, made.qa, made.qb, self._x, self._z,
-                      flips, made.rates, *made.noise)
-        elif q == 3:
-            _run_trit(state, self.batch_size, self._randomize, made.gate, made.qa, made.qb, made.scalar, self._x,
-                      self._z, flips, made.rates, *made.noise)
+        width, word = self._width(), self._word()
+        flips = np.empty((made.count, width), word)
+        local = made.local(self.num_measurements)
+        sizes = (0, 0) if local is None else (made.detectors, made.observables)
+        total = np.zeros((sum(sizes), width), word)
+        if local is None:
+            local = np.zeros((0, 3), np.int64)
+        native = _native()
+        if native is not None:
+            arguments = (q, self._state, self.batch_size, self._randomize, made.gate, made.qa, made.qb, made.scalar,
+                         self._x, self._z, flips, made.rates, *made.noise, local, total)
+            if q <= 3:
+                native.flip_run_bits(*arguments)
+            else:
+                native.flip_run_mod(*arguments)
         else:
-            _run_mod(state, q, self._randomize, made.gate, made.qa, made.qb, made.scalar, self._x, self._z,
-                     flips, made.rates, *made.noise)
+            if q == 2:
+                _run_bits(self._state, self.batch_size, self._randomize, made.gate, made.qa, made.qb, self._x,
+                          self._z, flips, made.rates, *made.noise)
+                _add_up_bits(local, flips, total)
+            elif q == 3:
+                _run_trit(self._state, self.batch_size, self._randomize, made.gate, made.qa, made.qb, made.scalar,
+                          self._x, self._z, flips, made.rates, *made.noise)
+                _add_up_trits(local, flips, total)
+            else:
+                _run_mod(self._state, q, self._randomize, made.gate, made.qa, made.qb, made.scalar, self._x,
+                         self._z, flips, made.rates, *made.noise)
+                _add_up(q, local, flips, total)
         earlier = self.num_measurements
         self._records.append(flips)
         self.num_measurements += made.count
         if made.annotated:
-            self._annotate(obj, made, earlier, flips)
+            if total.shape[0] == made.detectors + made.observables and made.local(earlier) is not None:
+                self._append_sums(total, *sizes)
+            else:
+                self._annotate(obj, made, earlier, flips)
+
+    def _append_sums(self, total: np.ndarray, num_detectors: int, num_observables: int) -> None:
+        self._detectors.append(total[:num_detectors])
+        self._observables.append(total[num_detectors:])
+        self.num_detectors += num_detectors
+        self.num_observables += num_observables
 
     def _annotate(self, obj: Circuit, made: _Compiled, earlier: int, flips: np.ndarray) -> None:
         """Appends the flips of the circuit's detectors and observables; `flips` are its own records."""
@@ -708,10 +825,7 @@ class FlipSimulator:
             _add_up_trits(rows, flips, total)
         else:
             _add_up(q, rows, flips, total)
-        self._detectors.append(total[:num_detectors])
-        self._observables.append(total[num_detectors:])
-        self.num_detectors += num_detectors
-        self.num_observables += num_observables
+        self._append_sums(total, num_detectors, num_observables)
 
     def _general_sums(self, obj: Circuit, gate: np.ndarray, earlier: int) -> tuple:
         """(rows, detectors, observables) for expressions that need evaluating."""
@@ -775,7 +889,7 @@ class FlipSimulator:
         if not 0 <= p <= 1:
             raise ValueError("p must be between 0 and 1")
         if p < 1:
-            mask = mask & (self._rng.random(mask.shape) < p)
+            mask = mask & (self._generator().random(mask.shape) < p)
         self._grow(len(mask))
         for array, value in ((self._x, x), (self._z, z)):
             if not value:
@@ -801,8 +915,8 @@ class FlipSimulator:
         if row is not None:
             data = data[row][None]
         data = self._bits(data)
-        if self.dimension > 3:
-            data = data.copy()
+        if self.dimension != 2:
+            data = data.astype(np.int64)
         if row is not None:
             data = data[0]
         if instance is not None:
