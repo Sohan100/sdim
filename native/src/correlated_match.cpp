@@ -17,20 +17,27 @@
 // The answer of a pass must be the only one. Every correction of least length uses tight pairs only,
 // a tight way to the boundary being a pair too. An event with one tight option left takes it. The
 // groups that are left are small, and all their pairings are listed. Two answers are told apart by
-// an identity: the XOR of one 64-bit word per edge in the first pass, where the edges count, and
-// the observables in the second. A shot with two answers is left to exact integers in Python.
+// an identity: the XOR of one 64-bit word per edge, or the observables where only those count. A shot with two
+// answers is left to exact integers in Python.
+//
+// If the two passes flip other observables, a search over the errors of the model decides (class Search). It is an
+// A* search over sets of open detectors. The lower bound is a packing of odd sets, as in the dual of Edmonds'
+// linear program, here with sets of one detector.
 
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
 #include <nanobind/stl/vector.h>
 
 #include <algorithm>
+#include <bit>
 #include <chrono>
 #include <compare>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <functional>
+#include <iterator>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
@@ -56,9 +63,13 @@ namespace {
 constexpr int64_t kInf = int64_t(1) << 62;
 constexpr int64_t kLongest = int64_t(1) << 40;    // the lengths of the edges stay below it
 constexpr int64_t kWeightStep = int64_t(1) << 16; // a length is a weight times this, plus a tie number
+constexpr int64_t kHeaviest = int64_t(1) << 30;   // the weights of the errors stay below it
 constexpr int64_t kMaxEdges = int64_t(1) << 20;
 constexpr int64_t kMaxEvents = 8192;
 constexpr int64_t kMaxSteps = 1 << 14;            // of the list of pairings of one group
+
+constexpr int32_t kWhole = 8;                     // a shot of at most this many events is searched as one part
+constexpr int32_t kExact = 12;                    // edges of a group that is split in the cheapest way
 
 constexpr std::size_t kFewChanges = 1 << 16;      // tables of this size stay in the cache
 
@@ -111,8 +122,31 @@ struct Way {
     bool tied = false;       // ways of the same length differ in their identity
 };
 
+// The errors of the model as sets of edges. One edge alone always has an entry, in `single`.
+struct Sets {
+    std::vector<int64_t> single;    // by edge
+    std::vector<int64_t> row;       // the larger sets by their lowest edge
+    std::vector<int64_t> begin;     // the edges of each of them, in increasing order
+    std::vector<int32_t> edge;
+    std::vector<int64_t> weight;
+};
+
+// The errors of the model as sets of detectors. Observable o counts as detector n + o.
+struct Errors {
+    std::vector<int64_t> begin;     // the detectors of each error, in increasing order
+    std::vector<int32_t> node;
+    std::vector<int32_t> weight;
+    std::vector<uint64_t> flips;
+    std::vector<int64_t> row;       // the errors on each detector
+    std::vector<int32_t> on;
+    std::vector<int64_t> least;     // for each observable the least weight / (number of observables) of an error on it
+};
+
 struct Tables {
     int64_t n = 0, edges = 0;
+    int64_t limit = 0, small_limit = 0;    // states of a search, and of one in a shot of few events
+    Sets sets;
+    Errors errors;
     std::vector<int32_t> u, v;             // v is n at the boundary
     std::vector<uint64_t> word, mask;
     std::vector<int64_t> start;            // the arcs of each node to other nodes
@@ -122,6 +156,7 @@ struct Tables {
     std::vector<Place> place;
     std::vector<int64_t> row;              // the changes for each edge
     std::vector<Change> change;            // what the second pass changes if the row's edge fired
+    std::vector<int32_t> unsure;           // the same weights if a reported edge is not taken as certain
     std::vector<Way> ways;                 // of the first pass
 };
 
@@ -157,13 +192,14 @@ void find_ways(Tables& T) {
 }
 
 void fill_tables(Tables& T, int64_t n, I64In1 u, I64In1 v, I64In1 length, I64In1 alone, U64In1 mask, I64In1 row,
-                 I64In1 partner, I64In1 given) {
+                 I64In1 partner, I64In1 given, I64In1 unsure) {
     const int64_t m = static_cast<int64_t>(u.shape(0));
     const int64_t entries = static_cast<int64_t>(partner.shape(0));
     if (n < 0 || n >= (int64_t(1) << 30) || m >= kMaxEdges || static_cast<int64_t>(v.shape(0)) != m ||
         static_cast<int64_t>(length.shape(0)) != m || static_cast<int64_t>(alone.shape(0)) != m ||
         static_cast<int64_t>(mask.shape(0)) != m ||
         static_cast<int64_t>(row.shape(0)) != m + 1 || static_cast<int64_t>(given.shape(0)) != entries ||
+        static_cast<int64_t>(unsure.shape(0)) != entries ||
         row.data()[0] != 0 || row.data()[m] != entries)
         throw std::invalid_argument("correlated_tables: arrays of the wrong shape");
     auto good = [](int64_t x) { return x > 0 && x < kLongest; };
@@ -174,7 +210,8 @@ void fill_tables(Tables& T, int64_t n, I64In1 u, I64In1 v, I64In1 length, I64In1
             throw std::invalid_argument("correlated_tables: an edge out of range");
     for (int64_t k = 0; k < entries; ++k)
         if (partner.data()[k] < 0 || partner.data()[k] >= m || !good(given.data()[k]) ||
-            (given.data()[k] - length.data()[partner.data()[k]]) % kWeightStep != 0)
+            !good(unsure.data()[k]) || (given.data()[k] - length.data()[partner.data()[k]]) % kWeightStep != 0 ||
+            (unsure.data()[k] - length.data()[partner.data()[k]]) % kWeightStep != 0)
             throw std::invalid_argument("correlated_tables: a partner out of range");
 
     T.n = n;
@@ -229,8 +266,76 @@ void fill_tables(Tables& T, int64_t n, I64In1 u, I64In1 v, I64In1 length, I64In1
         const int64_t e = partner.data()[k];
         T.change.push_back({static_cast<int32_t>((given.data()[k] - length.data()[e]) / kWeightStep),
                             static_cast<int32_t>(e)});
+        T.unsure.push_back(static_cast<int32_t>((unsure.data()[k] - length.data()[e]) / kWeightStep));
     }
     find_ways(T);
+}
+
+// Whether `begin` cuts `items` into sets of numbers below `end`, each in increasing order and not empty, with one
+// weight per set.
+bool are_sets(I64In1 begin, I64In1 items, I64In1 weight, int64_t end) {
+    const int64_t sets = static_cast<int64_t>(weight.shape(0)), entries = static_cast<int64_t>(items.shape(0));
+    if (static_cast<int64_t>(begin.shape(0)) != sets + 1 || begin.data()[0] != 0 || begin.data()[sets] != entries ||
+        sets >= (int64_t(1) << 31))
+        return false;
+    for (int64_t q = 0; q < sets; ++q) {
+        const int64_t from = begin.data()[q], to = begin.data()[q + 1];
+        if (from >= to || to > entries || weight.data()[q] < 1 || weight.data()[q] >= kHeaviest) return false;
+        for (int64_t k = from; k < to; ++k)
+            if (items.data()[k] < (k == from ? 0 : items.data()[k - 1] + 1) || items.data()[k] >= end) return false;
+    }
+    return true;
+}
+
+// The sets have to be in the order of their edges.
+void fill_sets(Tables& T, I64In1 begin, I64In1 edge, I64In1 weight) {
+    if (!are_sets(begin, edge, weight, T.edges))
+        throw std::invalid_argument("correlated_tables: a set of edges out of range");
+    Sets& S = T.sets;
+    for (const Place& p : T.place) S.single.push_back(p.alone / (2 * kWeightStep));
+    S.row.assign(static_cast<std::size_t>(T.edges) + 1, 0);
+    S.begin.push_back(0);
+    int64_t before = 0;
+    for (std::size_t q = 0; q < weight.shape(0); ++q) {
+        const int64_t from = begin.data()[q], to = begin.data()[q + 1], lowest = edge.data()[from];
+        if (lowest < before) throw std::invalid_argument("correlated_tables: the sets of edges are not in order");
+        before = lowest;
+        if (to - from == 1) {
+            S.single[lowest] = weight.data()[q];
+            continue;
+        }
+        ++S.row[lowest + 1];
+        for (int64_t k = from; k < to; ++k) S.edge.push_back(static_cast<int32_t>(edge.data()[k]));
+        S.begin.push_back(static_cast<int64_t>(S.edge.size()));
+        S.weight.push_back(weight.data()[q]);
+    }
+    for (int64_t e = 0; e < T.edges; ++e) S.row[e + 1] += S.row[e];
+}
+
+void fill_errors(Tables& T, int64_t no, I64In1 begin, I64In1 node, I64In1 weight) {
+    if (no < 0 || no > 64 || !are_sets(begin, node, weight, T.n + no))
+        throw std::invalid_argument("correlated_tables: an error out of range");
+    Errors& E = T.errors;
+    E.begin.assign(begin.data(), begin.data() + begin.shape(0));
+    E.node.assign(node.data(), node.data() + node.shape(0));
+    E.weight.assign(weight.data(), weight.data() + weight.shape(0));
+    E.flips.assign(E.weight.size(), 0);
+    E.row.assign(static_cast<std::size_t>(T.n + no) + 1, 0);
+    E.least.assign(static_cast<std::size_t>(no), kLongest);
+    for (int32_t x : E.node) ++E.row[x + 1];
+    for (int64_t x = 0; x < T.n + no; ++x) E.row[x + 1] += E.row[x];
+    std::vector<int64_t> at(E.row.begin(), E.row.end());
+    E.on.resize(E.node.size());
+    for (std::size_t m = 0; m < E.weight.size(); ++m) {
+        for (int64_t k = E.begin[m]; k < E.begin[m + 1]; ++k) {
+            E.on[at[E.node[k]]++] = static_cast<int32_t>(m);
+            if (E.node[k] >= T.n) E.flips[m] |= uint64_t(1) << (E.node[k] - T.n);
+        }
+        for (uint64_t f = E.flips[m]; f; f &= f - 1) {
+            int64_t& least = E.least[std::countr_zero(f)];
+            least = std::min<int64_t>(least, E.weight[m] / std::popcount(E.flips[m]));
+        }
+    }
 }
 
 // One pass over one set of events.
@@ -347,7 +452,7 @@ class Pass {
         return kSolved;
     }
 
-    // The edges of the answer, for the first pass.
+    // The edges of the answer.
     void edges(std::vector<int32_t>& out) const {
         out.clear();
         auto back = [&](int32_t r) {
@@ -358,6 +463,11 @@ class Pass {
                 back(links_[c.link].near);
                 back(links_[c.link].far);
                 out.push_back(links_[c.link].edge);
+                continue;
+            }
+            if (ways_ == nullptr) {
+                back(vertices_[c.from].last);
+                out.push_back(vertices_[c.from].wall);
                 continue;
             }
             int32_t x = ev_[c.from];
@@ -404,6 +514,7 @@ class Pass {
         int32_t links, top;
         uint64_t way;       // the identity of the way to the boundary, whose length is m1 if m1 <= reach
         bool tied;
+        int32_t last, wall; // the way's last node and its edge to the boundary, if the search found it
     };
     struct Edge {
         int32_t from, to;
@@ -551,6 +662,8 @@ class Pass {
                 v.tied = reached_[r].tied || (to == v.m1 && (v.tied || v.way != id));
                 v.m1 = to;
                 v.way = id;
+                v.last = r;
+                v.wall = arcs_[w].edge;
             }
         const int64_t start = T.start[x], end = T.start[x + 1];
         for (int64_t a = start; a < end; ++a)
@@ -643,7 +756,7 @@ class Pass {
         vertices_.resize(k);
         if (heaps_.size() < k) heaps_.resize(k);
         for (int32_t i = 0; i < k_; ++i) {
-            vertices_[i] = {0, kInf, 0, kInf, kNone, i, 0, false};
+            vertices_[i] = {0, kInf, 0, kInf, kNone, i, 0, false, kNone, kNone};
             if (ways_ != nullptr) {
                 const Way& w = ways_[ev_[i]];
                 vertices_[i].m1 = w.dist;
@@ -920,16 +1033,324 @@ double seconds() {
     return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
+// The cheapest split of a set of edges into the sets of the errors, each edge covered once.
+class Split {
+  public:
+    explicit Split(const Tables& tables) : S(tables.sets), where_(static_cast<std::size_t>(tables.edges), kNone) {}
+
+    // The weight of the split. The edges are in increasing order. A group of more than kExact edges is split greedily.
+    int64_t cost(const std::vector<int32_t>& edges) {
+        const int32_t n = static_cast<int32_t>(edges.size());
+        up_.resize(edges.size());
+        inside_.clear();
+        for (int32_t i = 0; i < n; ++i) where_[edges[i]] = up_[i] = i;
+        each(edges, [&](int32_t i, int64_t q) {
+            inside_.push_back({i, q});
+            for (int64_t k = S.begin[q] + 1; k < S.begin[q + 1]; ++k) up_[root(where_[S.edge[k]])] = root(i);
+        });
+        int64_t total = 0;
+        for (int32_t g = 0; g < n; ++g) {
+            if (root(g) != g) continue;
+            group_.clear();
+            if (inside_.empty()) {
+                group_.push_back(edges[g]);
+            } else {
+                for (int32_t i = 0; i < n; ++i)
+                    if (root(i) == g) {
+                        where_[edges[i]] = static_cast<int32_t>(group_.size());
+                        group_.push_back(edges[i]);
+                    }
+            }
+            total += group_.size() == 1 ? S.single[group_[0]] : group_.size() <= kExact ? exact(g) : greedy(g);
+        }
+        for (int32_t e : edges) where_[e] = kNone;
+        return total;
+    }
+
+    // Calls join(first, other) for the edges of every error inside the set.
+    template <class Join>
+    void join(const std::vector<int32_t>& edges, Join join) {
+        for (int32_t e : edges) where_[e] = 0;
+        each(edges, [&](int32_t i, int64_t q) {
+            for (int64_t k = S.begin[q] + 1; k < S.begin[q + 1]; ++k) join(edges[i], S.edge[k]);
+        });
+        for (int32_t e : edges) where_[e] = kNone;
+    }
+
+  private:
+    const Sets& S;
+    std::vector<int32_t> where_;    // the place of an edge in the set, then in its group, else kNone
+    std::vector<int32_t> up_, group_;
+    std::vector<std::pair<int32_t, int64_t>> inside_;    // (place of the lowest edge, error) of errors inside the set
+    std::vector<int64_t> best_;
+    std::vector<std::pair<uint32_t, int64_t>> choice_[kExact];
+    std::vector<std::pair<int64_t, int64_t>> order_;
+    std::vector<uint8_t> done_;
+
+    template <class Do>
+    void each(const std::vector<int32_t>& edges, Do act) const {
+        for (std::size_t i = 0; i < edges.size(); ++i)
+            for (int64_t q = S.row[edges[i]]; q < S.row[edges[i] + 1]; ++q) {
+                bool in = true;
+                for (int64_t k = S.begin[q]; in && k < S.begin[q + 1]; ++k) in = where_[S.edge[k]] != kNone;
+                if (in) act(static_cast<int32_t>(i), q);
+            }
+    }
+    int32_t root(int32_t i) {
+        while (up_[i] != i) i = up_[i] = up_[up_[i]];
+        return i;
+    }
+    // By dynamic programming over the subsets, always covering the lowest edge that is left.
+    int64_t exact(int32_t g) {
+        const std::size_t n = group_.size();
+        for (std::size_t i = 0; i < n; ++i) choice_[i].assign(1, {uint32_t(1) << i, S.single[group_[i]]});
+        for (const auto& [i, q] : inside_) {
+            if (root(i) != g) continue;
+            uint32_t set = 0;
+            for (int64_t k = S.begin[q]; k < S.begin[q + 1]; ++k) set |= uint32_t(1) << where_[S.edge[k]];
+            choice_[where_[S.edge[S.begin[q]]]].push_back({set, S.weight[q]});
+        }
+        const uint32_t all = (uint32_t(1) << n) - 1;
+        best_.assign(std::size_t(all) + 1, kInf);
+        best_[0] = 0;
+        for (uint32_t set = 0; set < all; ++set)
+            if (best_[set] < kInf)
+                for (const auto& [more, w] : choice_[std::countr_one(set)])
+                    if (!(set & more)) best_[set | more] = std::min(best_[set | more], best_[set] + w);
+        return best_[all];
+    }
+    // The error that saves most against single edges first, then the one with the lower number.
+    int64_t greedy(int32_t g) {
+        order_.clear();
+        for (const auto& [i, q] : inside_) {
+            if (root(i) != g) continue;
+            int64_t save = -S.weight[q];
+            for (int64_t k = S.begin[q]; k < S.begin[q + 1]; ++k) save += S.single[S.edge[k]];
+            if (save > 0) order_.push_back({-save, q});
+        }
+        std::sort(order_.begin(), order_.end());
+        done_.assign(group_.size(), 0);
+        int64_t total = 0;
+        for (const auto& [save, q] : order_) {
+            bool free = true;
+            for (int64_t k = S.begin[q]; k < S.begin[q + 1]; ++k) free = free && !done_[where_[S.edge[k]]];
+            if (!free) continue;
+            for (int64_t k = S.begin[q]; k < S.begin[q + 1]; ++k) done_[where_[S.edge[k]]] = 1;
+            total += S.weight[q];
+        }
+        for (std::size_t i = 0; i < group_.size(); ++i)
+            if (!done_[i]) total += S.single[group_[i]];
+        return total;
+    }
+};
+
+// Which of two sets of observables has the cheaper set of errors that flips given detectors.
+//
+// A state is a set of open detectors, with the observables that its class still has to flip as detectors of their own.
+// Each open detector takes a number y, so that no error has more than its weight on its open detectors. What is left
+// of the weight is the slack of the error. Every completion has an error on each open detector, so it costs at least
+// the sum of the y. After an error the detectors on it drop out of the sum, so the bound of the new state, with
+// the weight of the error, is at least the old bound plus the slack. That prices a child before its set is made.
+class Search {
+  public:
+    explicit Search(const Tables& tables) : E(tables.errors), n_(static_cast<int32_t>(tables.n)) {}
+
+    int64_t cost[2] = {0, 0};    // the least cost known of each class, to be set before the call
+
+    // Whether class 1 (observables b) is cheaper than class 0 (observables a). `cut` tells that the limit came first.
+    bool second(const std::vector<int32_t>& open, uint64_t a, uint64_t b, int64_t limit, bool& cut) {
+        if (left_.empty()) {
+            left_.assign(E.weight.size(), {0, 0});
+            table_.assign(1 << 10, kNone);
+        }
+        std::fill(table_.begin(), table_.end(), kNone);
+        states_.clear();
+        nodes_.clear();
+        heap_.clear();
+        order_ = 0;
+        cut = false;
+        for (int32_t c = 0; c < 2; ++c) {
+            open_ = open;
+            for (uint64_t f = c ? b : a; f; f &= f - 1) open_.push_back(n_ + std::countr_zero(f));
+            if (open_.empty())
+                cost[c] = 0;
+            else if (enter(0, c))
+                expand(0, 0, c);
+        }
+        for (int64_t read = 0; !heap_.empty();) {
+            const Child x = heap_.front();
+            if (!matters(x.bound, x.c)) break;
+            std::pop_heap(heap_.begin(), heap_.end(), later);
+            heap_.pop_back();
+            const State& from = states_[x.from];
+            open_.clear();
+            std::set_symmetric_difference(nodes_.begin() + from.begin, nodes_.begin() + from.begin + from.size,
+                                          E.node.begin() + E.begin[x.error], E.node.begin() + E.begin[x.error + 1],
+                                          std::back_inserter(open_));
+            if (!enter(x.sum, x.c)) continue;
+            if (read++ == limit) {
+                cut = true;
+                break;
+            }
+            expand(x.bound, x.sum, x.c);
+        }
+        return cost[1] < cost[0];
+    }
+
+  private:
+    struct State {
+        int64_t sum, begin;     // its cost so far and its part of nodes_
+        uint64_t hash;
+        int32_t size, c;        // c is the class
+    };
+    struct Child {
+        int64_t bound, sum;
+        uint32_t order;
+        int32_t from, error, c;
+    };
+    struct Left {
+        uint32_t at;            // the state that x belongs to
+        int32_t x;
+    };
+    static bool later(const Child& x, const Child& y) {
+        if (x.bound != y.bound) return x.bound > y.bound;
+        if (x.c != y.c) return x.c > y.c;
+        return x.order > y.order;
+    }
+
+    const Errors& E;
+    const int32_t n_;
+    std::vector<int32_t> open_, nodes_, table_, flipping_;
+    std::vector<State> states_;
+    std::vector<Child> heap_;
+    std::vector<Left> left_;
+    int64_t taken_[64] = {};    // by the open observables
+    uint32_t now_ = 0, order_ = 0;
+    int32_t self_ = 0;
+
+    // Whether a set of errors of class c with this cost would change the result. Class 0 wins on equality.
+    bool matters(int64_t sum, int32_t c) const {
+        const int64_t best = std::min(cost[0], cost[1]);
+        return sum < best || (sum == best && c == 0 && cost[0] > best);
+    }
+
+    // Notes the state open_. False if it was there before at no higher cost. Both classes share the states, since what
+    // follows costs the same.
+    bool enter(int64_t sum, int32_t c) {
+        uint64_t hash = open_.size();
+        for (int32_t x : open_) hash = edge_word(hash ^ static_cast<uint64_t>(x));
+        std::size_t t = hash & (table_.size() - 1);
+        for (; table_[t] != kNone; t = (t + 1) & (table_.size() - 1)) {
+            State& y = states_[table_[t]];
+            if (y.hash != hash || y.size != static_cast<int32_t>(open_.size()) ||
+                !std::equal(open_.begin(), open_.end(), nodes_.begin() + y.begin))
+                continue;
+            if (y.sum < sum || (y.sum == sum && y.c <= c)) return false;
+            y.sum = sum;
+            y.c = c;
+            self_ = table_[t];
+            return true;
+        }
+        self_ = table_[t] = static_cast<int32_t>(states_.size());
+        states_.push_back({sum, static_cast<int64_t>(nodes_.size()), hash, static_cast<int32_t>(open_.size()), c});
+        nodes_.insert(nodes_.end(), open_.begin(), open_.end());
+        if (2 * states_.size() > table_.size()) {
+            table_.assign(2 * table_.size(), kNone);
+            for (std::size_t j = 0; j < states_.size(); ++j) {
+                std::size_t u = states_[j].hash & (table_.size() - 1);
+                while (table_[u] != kNone) u = (u + 1) & (table_.size() - 1);
+                table_[u] = static_cast<int32_t>(j);
+            }
+        }
+        return true;
+    }
+
+    // The slack of an error, with what the observables took.
+    int64_t slack(int32_t m) const {
+        int64_t x = left_[m].at == now_ ? left_[m].x : E.weight[m];
+        for (uint64_t f = E.flips[m]; f; f &= f - 1) x -= taken_[std::countr_zero(f)];
+        return x;
+    }
+
+    // Finds the bound of open_ and puts its children into the heap.
+    void expand(int64_t bound, int64_t sum, int32_t c) {
+        if (++now_ == 0) {
+            std::fill(left_.begin(), left_.end(), Left{0, 0});
+            now_ = 1;
+        }
+        const std::size_t n = open_.size();
+        std::size_t dets = n;    // the detectors come before the observables
+        while (dets > 0 && open_[dets - 1] >= n_) --dets;
+        const int32_t* const on = E.on.data();
+        flipping_.clear();
+        for (std::size_t i = 0; i < dets; ++i)
+            for (int64_t k = E.row[open_[i]]; k < E.row[open_[i] + 1]; ++k) {
+                Left& l = left_[on[k]];
+                if (l.at == now_) continue;
+                l = {now_, E.weight[on[k]]};
+                if (dets < n && E.flips[on[k]]) flipping_.push_back(on[k]);
+            }
+        int64_t least = sum;
+        for (std::size_t i = 0; i < dets; ++i) {
+            const int64_t from = E.row[open_[i]], to = E.row[open_[i] + 1];
+            int32_t y = std::numeric_limits<int32_t>::max();
+            for (int64_t k = from; k < to; ++k) y = std::min(y, left_[on[k]].x);
+            if (from == to) return;    // nothing flips this detector
+            if (y)
+                for (int64_t k = from; k < to; ++k) left_[on[k]].x -= y;
+            least += y;
+            if (!matters(least, c)) return;
+        }
+        for (std::size_t i = dets; i < n; ++i) {
+            const int32_t o = open_[i] - n_;
+            int64_t y = E.least[o];
+            for (int32_t m : flipping_)
+                if (E.flips[m] >> o & 1) y = std::min(y, slack(m));
+            taken_[o] = y;
+            least += y;
+        }
+        // The open detector with the fewest children goes on. Without one it is the first observable.
+        bound = std::max(bound, least);
+        std::size_t pick = 0;
+        int64_t fewest = kInf;
+        for (std::size_t i = 0; i < std::max<std::size_t>(dets, 1); ++i) {
+            int64_t count = 0;
+            for (int64_t k = E.row[open_[i]]; k < E.row[open_[i] + 1] && count < fewest; ++k)
+                count += matters(std::max(bound, least + slack(on[k])), c);
+            if (count < fewest) {
+                fewest = count;
+                pick = i;
+            }
+        }
+        for (int64_t k = E.row[open_[pick]]; k < E.row[open_[pick] + 1]; ++k) {
+            const int32_t m = on[k];
+            const int64_t child = std::max(bound, least + slack(m)), total = sum + E.weight[m];
+            if (!matters(child, c)) continue;
+            if (std::equal(open_.begin(), open_.end(), E.node.begin() + E.begin[m], E.node.begin() + E.begin[m + 1])) {
+                cost[c] = std::min(cost[c], total);
+                continue;
+            }
+            heap_.push_back({child, total, order_++, self_, m, c});
+            std::push_heap(heap_.begin(), heap_.end(), later);
+        }
+        for (std::size_t i = dets; i < n; ++i) taken_[open_[i] - n_] = 0;
+    }
+};
+
 // Both passes for one shot after another.
 class Decoder {
   public:
     explicit Decoder(const Tables& tables)
         : T(tables), pass_(tables), arcs_(tables.alone), mixed_(static_cast<std::size_t>(tables.n) + 1, 0),
           sorted_(static_cast<std::size_t>(tables.n) + 1, 0),
-          length_(static_cast<std::size_t>(tables.edges), kUnchanged) {}
+          length_(static_cast<std::size_t>(tables.edges), kUnchanged), split_(tables), search_(tables),
+          label_(static_cast<std::size_t>(tables.edges + tables.n), kNone) {}
 
-    std::vector<int32_t> fired;          // the edges of the first pass
-    double spent[5] = {0, 0, 0, 0, 0};    // seconds: pass 1, its check, the changed lengths, pass 2, its check
+    std::vector<int32_t> fired;    // the edges of the first pass
+    double spent[6] = {};          // seconds: pass 1, its check, changed lengths, later passes, their checks, search
+    int64_t way = 0;               // how the last shot was decided, kAgree, kSearched or kCut
+
+    static constexpr int64_t kAgree = 0, kSearched = 1, kCut = 2;
 
     int64_t decode(int32_t k, const int32_t* ev, uint64_t& mask, bool timed) {
         double t = timed ? seconds() : 0;
@@ -939,28 +1360,40 @@ class Decoder {
             spent[part] += now - t;
             t = now;
         };
+        // One later pass. `ids` tells its answers apart.
+        auto again = [&](bool unsure, const uint64_t* ids, std::vector<int32_t>* edges) {
+            change(unsure);
+            lap(2);
+            int64_t status = pass_.match(k, ev, arcs_.data(), mixed_.data(), nullptr, ids);
+            lap(3);
+            if (status == kSolved) status = pass_.choose();
+            if (status == kSolved && edges != nullptr) pass_.edges(*edges);
+            pass_.clear();
+            lap(4);
+            restore();
+            lap(2);
+            return status;
+        };
         mask = 0;
+        way = kAgree;
         fired.clear();
         if (k == 0) return kSolved;
         int64_t status = pass_.match(k, ev, T.arcs.data(), sorted_.data(), T.ways.data(), T.word.data());
         lap(0);
-        if (status == kSolved) {
-            status = pass_.choose();
-            if (status == kSolved) pass_.edges(fired);
-        }
-        lap(1);
-        if (status == kSolved) change();
-        pass_.clear();
-        lap(2);
-        if (status != kSolved) return status;
-        status = pass_.match(k, ev, arcs_.data(), mixed_.data(), nullptr, T.mask.data());
-        lap(3);
         if (status == kSolved) status = pass_.choose();
-        mask = pass_.id;
+        if (status == kSolved) pass_.edges(fired);
         pass_.clear();
-        lap(4);
-        restore();
-        lap(2);
+        lap(1);
+        if (status != kSolved) return status;
+        status = again(false, T.word.data(), &second_);
+        if (status != kSolved) return status;
+        mask = flips(fired);
+        if (flips(second_) == mask) return kSolved;
+        way = search(k <= kWhole, mask) ? kSearched : kCut;
+        lap(5);
+        if (way == kSearched) return kSolved;
+        status = again(true, T.mask.data(), nullptr);
+        mask = pass_.id;
         return status;
     }
 
@@ -974,6 +1407,90 @@ class Decoder {
     std::vector<uint8_t> sorted_;    // no node, for the first pass
     std::vector<int64_t> length_;    // of the edges changed so far, else kUnchanged
     std::vector<int32_t> changed_;
+    std::vector<int32_t> second_;    // the edges of the second pass
+    Split split_;
+    Search search_;
+    std::vector<int32_t> label_;     // of the edges and detectors of both answers, for their parts
+    std::vector<int32_t> used_, one_, two_, open_;
+
+    uint64_t flips(const std::vector<int32_t>& edges) const {
+        uint64_t out = 0;
+        for (int32_t e : edges) out ^= T.mask[e];
+        return out;
+    }
+
+    int32_t root(int32_t x) {
+        while (label_[x] != x) x = label_[x] = label_[label_[x]];
+        return x;
+    }
+    void join(int32_t x, int32_t y) {
+        x = root(x);
+        y = root(y);
+        if (x != y) label_[std::max(x, y)] = std::min(x, y);
+    }
+
+    // Settles the parts of the shot where the two answers flip other observables. `mask` starts as that of the first
+    // answer. False if the limit cut a search off.
+    bool search(bool whole, uint64_t& mask) {
+        std::sort(fired.begin(), fired.end());
+        std::sort(second_.begin(), second_.end());
+        used_.clear();
+        auto add = [&](int32_t x) {
+            if (label_[x] != kNone) return;
+            label_[x] = x;
+            used_.push_back(x);
+        };
+        const int32_t base = static_cast<int32_t>(T.edges);
+        for (const auto* edges : {&fired, &second_}) {
+            for (int32_t e : *edges) {
+                add(e);
+                for (int32_t x : {T.u[e], T.v[e]}) {
+                    if (x == T.n) continue;
+                    add(base + x);
+                    join(e, base + x);
+                }
+            }
+            split_.join(*edges, [&](int32_t e, int32_t f) { join(e, f); });
+        }
+        if (whole)
+            for (int32_t x : used_) join(x, used_[0]);
+        std::sort(used_.begin(), used_.end());
+        bool done = true;
+        for (std::size_t i = 0; done && i < used_.size(); ++i) {
+            const int32_t part = used_[i];
+            if (root(part) != part) continue;
+            auto pick = [&](const std::vector<int32_t>& from, std::vector<int32_t>& to) {
+                to.clear();
+                for (int32_t e : from)
+                    if (root(e) == part) to.push_back(e);
+            };
+            pick(fired, one_);
+            pick(second_, two_);
+            const uint64_t a = flips(one_), b = flips(two_);
+            if (a == b) continue;
+            // The detectors on an odd number of edges.
+            open_.clear();
+            for (int32_t e : one_)
+                for (int32_t x : {T.u[e], T.v[e]})
+                    if (x < T.n) open_.push_back(x);
+            std::sort(open_.begin(), open_.end());
+            std::size_t kept = 0;
+            for (int32_t x : open_) {
+                if (kept && open_[kept - 1] == x)
+                    --kept;
+                else
+                    open_[kept++] = x;
+            }
+            open_.resize(kept);
+            search_.cost[0] = split_.cost(one_);
+            search_.cost[1] = split_.cost(two_);
+            bool cut = false;
+            if (search_.second(open_, a, b, whole ? T.small_limit : T.limit, cut)) mask ^= a ^ b;
+            done = !cut;
+        }
+        for (int32_t x : used_) label_[x] = kNone;
+        return done;
+    }
 
     void set(const Place& p, int64_t length, uint8_t mixed) {
         Arc &a = arcs_[p.at], &b = arcs_[p.back];
@@ -981,8 +1498,8 @@ class Decoder {
         mixed_[a.node] = mixed_[b.node] = mixed;
     }
 
-    // The lengths of the second pass.
-    void change() {
+    // The lengths of a later pass.
+    void change(bool unsure) {
         changed_.clear();
         // The changes lie all over large tables, so they are fetched ahead, one kind of table after the other.
         const bool large = T.change.size() > kFewChanges;
@@ -1003,7 +1520,7 @@ class Decoder {
                     length_[c.edge] = T.place[c.edge].length;
                     changed_.push_back(c.edge);
                 }
-                length_[c.edge] += 2 * kWeightStep * c.weight;
+                length_[c.edge] += 2 * kWeightStep * (unsure ? T.unsure[q] : c.weight);
             }
         if (large)
             for (int32_t e : changed_) {
@@ -1047,9 +1564,16 @@ struct Graph {
 };
 
 Graph* make_graph(int64_t n, I64In1 u, I64In1 v, I64In1 length, I64In1 alone, U64In1 mask, I64In1 row,
-                  I64In1 partner, I64In1 given) {
+                  I64In1 partner, I64In1 given, I64In1 unsure, I64In1 set_begin, I64In1 set_edge, I64In1 set_weight,
+                  int64_t no, I64In1 error_begin, I64In1 error_node, I64In1 error_weight, int64_t limit,
+                  int64_t small_limit) {
+    if (limit < 0 || small_limit < 0) throw std::invalid_argument("correlated_tables: a limit below 0");
     auto out = std::make_unique<Graph>();
-    fill_tables(out->tables, n, u, v, length, alone, mask, row, partner, given);
+    fill_tables(out->tables, n, u, v, length, alone, mask, row, partner, given, unsure);
+    fill_sets(out->tables, set_begin, set_edge, set_weight);
+    fill_errors(out->tables, no, error_begin, error_node, error_weight);
+    out->tables.limit = limit;
+    out->tables.small_limit = small_limit;
     return out.release();
 }
 
@@ -1100,7 +1624,8 @@ std::vector<int64_t> predict(Graph& graph, U8In2 detections, U8Out2 out) {
 }
 
 // Decodes the rows of `detections` (bytes, 0 or not). Returns (observables as one word per shot,
-// status per shot, start of each shot's edges, edges of the first pass, seconds per part). The edges are left
+// status per shot, start of each shot's edges, edges of the first pass, seconds per part, how each shot was
+// decided). The edges are left
 // out without `with_edges`, and the seconds are 0 without `timed`.
 nb::tuple decode(Graph& graph, U8In2 detections, bool with_edges, bool timed) {
     const int64_t shots = static_cast<int64_t>(detections.shape(0));
@@ -1109,14 +1634,14 @@ nb::tuple decode(Graph& graph, U8In2 detections, bool with_edges, bool timed) {
     if (static_cast<int64_t>(detections.shape(1)) != n)
         throw std::invalid_argument("correlated_match: detections of the wrong shape");
     std::vector<uint64_t> masks(static_cast<std::size_t>(shots));
-    std::vector<int64_t> status(static_cast<std::size_t>(shots)), ptr{0}, edges;
+    std::vector<int64_t> status(static_cast<std::size_t>(shots)), way(static_cast<std::size_t>(shots)), ptr{0}, edges;
     std::vector<double> spent;
     {
         nb::gil_scoped_release release;
         // A decoder that a failed allocation interrupted is not given back.
         std::unique_ptr<Decoder> borrowed = graph.borrow();
         Decoder& decoder = *borrowed;
-        std::fill_n(decoder.spent, 5, 0.0);
+        std::fill_n(decoder.spent, 6, 0.0);
         std::vector<int32_t> ev;
         for (int64_t s = 0; s < shots; ++s) {
             read_events(tables, detections.data() + s * n, ev);
@@ -1125,6 +1650,7 @@ nb::tuple decode(Graph& graph, U8In2 detections, bool with_edges, bool timed) {
                             ? kTooLarge
                             : decoder.decode(static_cast<int32_t>(ev.size()), ev.data(), mask, timed);
             masks[s] = status[s] == kSolved ? mask : 0;
+            way[s] = status[s] == kSolved ? decoder.way : 0;
             if (!with_edges) continue;
             if (status[s] == kSolved) {
                 std::sort(decoder.fired.begin(), decoder.fired.end());
@@ -1132,17 +1658,18 @@ nb::tuple decode(Graph& graph, U8In2 detections, bool with_edges, bool timed) {
             }
             ptr.push_back(static_cast<int64_t>(edges.size()));
         }
-        spent.assign(decoder.spent, decoder.spent + 5);
+        spent.assign(decoder.spent, decoder.spent + 6);
         graph.give_back(std::move(borrowed));
     }
     return nb::make_tuple(sdim_native::numpy_array(std::move(masks)), sdim_native::numpy_array(std::move(status)),
                           sdim_native::numpy_array(std::move(ptr)), sdim_native::numpy_array(std::move(edges)),
-                          sdim_native::numpy_array(std::move(spent)));
+                          sdim_native::numpy_array(std::move(spent)), sdim_native::numpy_array(std::move(way)));
 }
 
 // The probabilities of the graph, from the arrays of a `SplitModel` at q = 2: the numbered edges, the merged
-// probability of each, P(e | none), and for each ordered pair (f, e) of edges in one error P'(e | f)
-// with the share s = `reported`.
+// probability of each, P(e | none), and for each ordered pair (f, e) of edges in one error P(e | f) and
+// P(e | not f). Then the errors with the same edges merged, in the order of the edges, and the errors with the same
+// detectors and observables merged, in the order of these from the highest down.
 // Every floating-point step is that of `_probabilities` in sdim/_correlated_matching.py, in its order.
 struct Part {
     int64_t u, v;
@@ -1159,8 +1686,7 @@ double merged(double* from, double* to) {
     return out;
 }
 
-nb::tuple probabilities(int64_t nd, int64_t no, F64In1 prob, I64In1 error_ptr, I64In1 part_ptr, I64In1 target,
-                        double reported) {
+nb::tuple probabilities(int64_t nd, int64_t no, F64In1 prob, I64In1 error_ptr, I64In1 part_ptr, I64In1 target) {
     const int64_t errors = static_cast<int64_t>(prob.shape(0));
     const int64_t parts = static_cast<int64_t>(part_ptr.shape(0)) - 1;
     const int64_t entries = static_cast<int64_t>(target.shape(0));
@@ -1171,8 +1697,6 @@ nb::tuple probabilities(int64_t nd, int64_t no, F64In1 prob, I64In1 error_ptr, I
             if (ptr.data()[i + 1] < ptr.data()[i]) return false;
         return true;
     };
-    if (!(reported >= 0.0 && reported <= 1.0))
-        throw std::invalid_argument("correlated_probabilities: a share out of range");
     if (nd < 0 || nd >= (int64_t(1) << 30) || no < 0 || no > 64 || parts < 0 || !rises(error_ptr, errors, parts) ||
         !rises(part_ptr, parts, entries))
         throw std::invalid_argument("correlated_probabilities: arrays of the wrong shape");
@@ -1181,7 +1705,9 @@ nb::tuple probabilities(int64_t nd, int64_t no, F64In1 prob, I64In1 error_ptr, I
             throw std::invalid_argument("correlated_probabilities: a target out of range");
     std::vector<int64_t> out_u, out_v, out_f, out_e;
     std::vector<uint64_t> out_mask;
-    std::vector<double> total, given, alone, pair_c;    // pair_c is the c of each pair
+    std::vector<double> total, given, other, alone, pair_c;    // pair_c is the c of each pair
+    std::vector<int64_t> set_begin{0}, set_edge, error_begin{0}, error_node;
+    std::vector<double> set_prob, error_prob;
     int64_t left_out = 0;
     {
         nb::gil_scoped_release release;
@@ -1267,9 +1793,8 @@ nb::tuple probabilities(int64_t nd, int64_t no, F64In1 prob, I64In1 error_ptr, I
                 const double pc = std::clamp((total[f] - both) / rest, 0.0, 1.0) / 2;
                 out_f.push_back(static_cast<int64_t>(f));
                 out_e.push_back(e);
-                const double fired = (pa * (1 - pb) * (1 - pc) + (1 - pa) * pb * pc) / (total[f] / 2);
-                const double other = ((1 - pa) * pb * (1 - pc) + pa * (1 - pb) * pc) / (1 - total[f] / 2);
-                given.push_back(reported * fired + (1 - reported) * other);
+                given.push_back((pa * (1 - pb) * (1 - pc) + (1 - pa) * pb * pc) / (total[f] / 2));
+                other.push_back(((1 - pa) * pb * (1 - pc) + pa * (1 - pb) * pc) / (1 - total[f] / 2));
                 pair_c.push_back(pc);
             }
             pair_row.push_back(static_cast<int64_t>(out_e.size()));
@@ -1289,6 +1814,9 @@ nb::tuple probabilities(int64_t nd, int64_t no, F64In1 prob, I64In1 error_ptr, I
             for (; a < group.size() && std::equal(from(i), from(i + 1), from(group[a]), from(group[a] + 1)); ++a)
                 values.push_back(prob.data()[group[a]]);
             const double half = merged(values.data(), values.data() + values.size()) / 2;
+            set_edge.insert(set_edge.end(), from(i), from(i + 1));
+            set_begin.push_back(static_cast<int64_t>(set_edge.size()));
+            set_prob.push_back(half);
             for (auto e = from(i); e != from(i + 1); ++e) {
                 double odds = half / (1 - half);
                 for (auto f = from(i); f != from(i + 1); ++f) {
@@ -1310,12 +1838,49 @@ nb::tuple probabilities(int64_t nd, int64_t no, F64In1 prob, I64In1 error_ptr, I
             // The pairs of e are in both orders, so e has partners if its own row has entries.
             alone.push_back(pair_row[e + 1] > pair_row[e] ? all : total[e] / 2);
         }
+        // What each error flips, from the highest down. An error that flips no detector is left out.
+        std::vector<int64_t> flip, flip_begin{0};
+        group.clear();
+        for (int64_t i = 0; i < errors; ++i) {
+            const std::size_t first = flip.size();
+            if (prob.data()[i] > 0.0)
+                flip.insert(flip.end(), target.data() + part_ptr.data()[error_ptr.data()[i]],
+                            target.data() + part_ptr.data()[error_ptr.data()[i + 1]]);
+            std::sort(flip.begin() + static_cast<std::ptrdiff_t>(first), flip.end(), std::greater<int64_t>{});
+            std::size_t kept = first;
+            for (std::size_t k = first; k < flip.size(); ++k) {
+                if (kept > first && flip[kept - 1] == flip[k])
+                    --kept;
+                else
+                    flip[kept++] = flip[k];
+            }
+            flip.resize(kept);
+            flip_begin.push_back(static_cast<int64_t>(kept));
+            if (kept > first && flip.back() < nd) group.push_back(i);
+        }
+        auto down = [&](int64_t i) { return flip.begin() + flip_begin[i]; };
+        std::sort(group.begin(), group.end(), [&](int64_t i, int64_t j) {
+            return std::lexicographical_compare(down(i), down(i + 1), down(j), down(j + 1));
+        });
+        for (std::size_t a = 0; a < group.size();) {
+            const int64_t i = group[a];
+            values.clear();
+            for (; a < group.size() && std::equal(down(i), down(i + 1), down(group[a]), down(group[a] + 1)); ++a)
+                values.push_back(prob.data()[group[a]]);
+            error_node.insert(error_node.end(), std::make_reverse_iterator(down(i + 1)),
+                              std::make_reverse_iterator(down(i)));
+            error_begin.push_back(static_cast<int64_t>(error_node.size()));
+            error_prob.push_back(merged(values.data(), values.data() + values.size()) / 2);
+        }
     }
     using sdim_native::numpy_array;
     return nb::make_tuple(numpy_array(std::move(out_u)), numpy_array(std::move(out_v)),
                           numpy_array(std::move(out_mask)), numpy_array(std::move(total)),
                           numpy_array(std::move(alone)), numpy_array(std::move(out_f)),
-                          numpy_array(std::move(out_e)), numpy_array(std::move(given)), left_out);
+                          numpy_array(std::move(out_e)), numpy_array(std::move(given)), numpy_array(std::move(other)),
+                          numpy_array(std::move(set_begin)), numpy_array(std::move(set_edge)),
+                          numpy_array(std::move(set_prob)), numpy_array(std::move(error_begin)),
+                          numpy_array(std::move(error_node)), numpy_array(std::move(error_prob)), left_out);
 }
 
 }  // namespace
@@ -1325,16 +1890,18 @@ namespace sdim_native {
 void bind_correlated_match(nb::module_& m) {
     nb::class_<Graph>(m, "CorrelatedTables");
     m.def("correlated_probabilities", &probabilities, "nd"_a, "no"_a, "prob"_a.noconvert(), "error_ptr"_a.noconvert(),
-          "part_ptr"_a.noconvert(), "target"_a.noconvert(), "reported"_a,
+          "part_ptr"_a.noconvert(), "target"_a.noconvert(),
           "The edges of a split model and their probabilities (see sdim/_correlated_matching.py).");
     m.def("correlated_tables", &make_graph, "n"_a, "u"_a.noconvert(), "v"_a.noconvert(), "length"_a.noconvert(),
           "alone"_a.noconvert(), "mask"_a.noconvert(), "row"_a.noconvert(), "partner"_a.noconvert(),
-          "given"_a.noconvert(),
+          "given"_a.noconvert(), "unsure"_a.noconvert(), "set_begin"_a.noconvert(), "set_edge"_a.noconvert(),
+          "set_weight"_a.noconvert(), "no"_a, "error_begin"_a.noconvert(), "error_node"_a.noconvert(),
+          "error_weight"_a.noconvert(), "limit"_a, "small_limit"_a,
           nb::rv_policy::take_ownership, "The graph of sdim/_correlated_matching.py for correlated_match.");
     m.def("correlated_predict", &predict, "tables"_a, "detections"_a.noconvert(), "out"_a.noconvert(),
           "The predictions of correlated_match, written into out.");
     m.def("correlated_match", &decode, "tables"_a, "detections"_a.noconvert(), "with_edges"_a, "timed"_a,
-          "Both passes of sdim/_correlated_matching.py (see correlated_match.cpp).");
+          "The rule of sdim/_correlated_matching.py (see correlated_match.cpp).");
 }
 
 }  // namespace sdim_native

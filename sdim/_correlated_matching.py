@@ -23,12 +23,11 @@ errors on both, on e alone and on f alone. Then
     P(e | not f) = ((1 - a) b (1 - c) + a (1 - b) c) / (1 - P(f)).
 
 Two edges with a common error are partners. An edge that the first pass reports did not always fire.
-So the second pass uses
+So there are two sets of weights,
 
-    P'(e | f) = s P(e | f) + (1 - s) P(e | not f),    s = 0.85.
+    P'(e | f) = s P(e | f) + (1 - s) P(e | not f),
 
-The number s is measured, not derived. It is the share of the reported edges that fired, in sampled
-errors of the rotated surface code at distance 5 and 7 with noise of 0.005 per location.
+with s = 1 for the second pass and s = 0.7 for a third one that few shots need.
 
 P(e | none) is the probability of e when none of its partners fired. The errors on e are grouped by
 the set S of their other edges. A group with the merged flip probability q has the odds
@@ -43,13 +42,36 @@ Weights. The weight of a probability P is log((1 - P) / P) with P at most 1/2, t
 up, and at least 1. So no weight is zero or negative. The logarithm is correctly rounded, so every
 platform has the same integers. All of this happens once, at set-up.
 
-The two passes, integers only.
+The errors of the model are used twice more. Errors with the same detectors and observables merge, and
+so do errors with the same set of edges. Both get weights as above, up to 2**30 - 1, since an error can
+be rarer than every edge. An error without a detector is left out of the first list.
+
+The rule, integers only.
 
 1. Find the correction F of the detection events with the weights w(e) of P(e).
 2. If F holds partners of e, its weight is the larger of 1 and w(e) + sum of (w'(e | f) - w(e)) over
-   these partners f. If it holds none, the weight is w(e | none). Whether e itself is in F does not
-   matter.
-3. Find the correction of the same events with these weights. Its observables are the prediction.
+   these partners f, with s = 1. If it holds none, the weight is w(e | none). Whether e itself is in F does not
+   matter. S is the correction of the same events with these weights.
+3. If F and S flip the same observables, these are the prediction.
+4. Otherwise the shot is cut into parts. Two edges of F or S are in one part if they share a detector, or
+   if an error whose edges all lie in F, or all in S, holds both. A shot of at most 8 events is one part.
+   A part where F and S flip the same observables keeps them.
+5. In any other part let D be the detectors that F flips there. The cost of F is the smallest sum of
+   weights of a set of errors that flips D and the observables that F flips in the part, or the split cost
+   of F if that is smaller. The cost of S is the same with S. The part takes the observables of S if S
+   costs less, else those of F.
+6. The search for these costs reads states, which are sets of open detectors. It may read 512 of them in a
+   part, or 2**14 in a shot of at most 8 events. If that is not enough in one part, the prediction for the
+   whole shot is that of another pass as in step 2, with s = 0.7.
+
+The split cost of a set of edges is the smallest sum of weights over the ways to cut it into edge sets of
+errors, each edge covered once. An edge without an error of its own has the weight w(e | none). A group
+of more than 12 edges that errors join is cut greedily. The split cost does not see two errors that
+cancel on an edge, but the search does.
+
+In the usual noise of a surface code an error flips up to 4 detectors. So a shot that two errors explain
+is one part, and its search compares the true costs unless it reaches the limit. Then S wins only if a
+set of errors with less weight explains the shot.
 
 A correction is a set of edges that flips the detection events and no other detector. Each edge has
 one integer length W(e) = w(e) * 2**16 + r(e), with a tie number r(e) in [0, 2**16), a fixed hash of
@@ -70,7 +92,12 @@ import numpy as np
 from . import _backend, _class_math
 
 _WEIGHT_MAX = 2 ** 24 - 1     # the largest weight
-_REPORTED = 0.85              # s of the module docstring
+_ERROR_MAX = 2 ** 30 - 1      # the largest weight of an error, which can be rarer than every edge
+_UNSURE = 0.7                 # s of the third pass
+_LIMIT = 512                  # states of a search
+_SMALL_LIMIT = 2 ** 14        # and of one in a shot of at most _WHOLE events
+_WHOLE = 8                    # the kernel has its own copy of this and of _EXACT
+_EXACT = 12                   # edges of a group that is cut in the cheapest way
 _TIE_BITS = 16
 _MIN_P = 1e-300               # the matching decoder's lower clip of a flip probability
 
@@ -81,8 +108,10 @@ class _CorrelatedGraph:
     The graph of the module docstring.
 
     Edge e joins detector u[e] to v[e], or to the boundary where v[e] is num_detectors. The entries
-    ptr[f]:ptr[f + 1] of `partner` and `given` are the partners e of f and w'(e | f). `alone` is
-    w(e | none).
+    ptr[f]:ptr[f + 1] of `partner`, `given` and `unsure` are the partners e of f and w'(e | f) for s = 1 and
+    s = 0.7. `alone` is w(e | none). The entries set_ptr[k]:set_ptr[k + 1] of `set_edge` are the edges of the errors of
+    weight set_weight[k], and those of error_ptr and `error_target` the detectors and observables, observable k as
+    num_detectors + k.
     """
     num_detectors: int
     num_observables: int
@@ -95,6 +124,13 @@ class _CorrelatedGraph:
     ptr: np.ndarray
     partner: np.ndarray
     given: np.ndarray
+    unsure: np.ndarray
+    set_ptr: np.ndarray
+    set_edge: np.ndarray
+    set_weight: np.ndarray
+    error_ptr: np.ndarray
+    error_target: np.ndarray
+    error_weight: np.ndarray
     num_left_out: int = 0        # parts on three or more detectors
 
     @property
@@ -140,14 +176,15 @@ def _tie_numbers(n: int) -> np.ndarray:
 
 def _probabilities(split) -> tuple:
     """
-    (u, v, observables, pi(e) and P(e | none) of every edge, f, e, P'(e | f) of every ordered pair in one
-    error, parts left out), the pairs sorted by (f, e). The extension gives the same bytes.
+    (u, v, observables, pi(e) and P(e | none) of every edge, f, e, P(e | f), P(e | not f) of every ordered pair in
+    one error, starts, edges and probabilities of the errors by edges, starts, targets and probabilities of
+    the errors by targets, parts left out). The pairs are sorted by (f, e), the edge sets by their edges and
+    the others by their targets from the highest down. The extension gives the same bytes.
     """
     nd, no = split.num_detectors, split.num_observables
     native = getattr(_backend._native(), "correlated_probabilities", None)
     if native is not None and no <= 64:
-        u, v, masks, *rest = native(nd, no, split.probability, split.error_ptr, split.part_ptr, split.target,
-                                       _REPORTED)
+        u, v, masks, *rest = native(nd, no, split.probability, split.error_ptr, split.part_ptr, split.target)
         flips = (masks[:, None] >> np.arange(no, dtype=np.uint64)) & np.uint64(1)
         return u, v, flips.astype(np.uint8), *rest
     parts = len(split.part_ptr) - 1
@@ -205,14 +242,14 @@ def _probabilities(split) -> tuple:
     pc = np.clip((total[f] - both) / rest, 0, 1) / 2
     given = (pa * (1 - pb) * (1 - pc) + (1 - pa) * pb * pc) / (total[f] / 2)
     other = ((1 - pa) * pb * (1 - pc) + pa * (1 - pb) * pc) / (1 - total[f] / 2)
-    given = _REPORTED * given + (1 - _REPORTED) * other
 
     # P(e | none). The errors on the same set of edges are one group for each of them.
-    edges, probs = [np.zeros(0, dtype=np.int64)], [np.zeros(0)]
+    edges, probs, by_edges = [np.zeros(0, dtype=np.int64)], [np.zeros(0)], []
     for k in np.unique(size[size > 0]).tolist():
         first = start[size == k]
         sets, group = np.unique(edge[first[:, None] + np.arange(k)], axis=0, return_inverse=True)
         half = _merged(group.reshape(-1), pi[first], len(sets)) / 2
+        by_edges += zip(map(tuple, sets.tolist()), half.tolist())
         for i in range(k):
             odds = half / (1 - half)
             for j in range(k):
@@ -223,33 +260,65 @@ def _probabilities(split) -> tuple:
             probs.append(2 * odds / (1 + odds))
     alone = _merged(np.concatenate(edges), np.concatenate(probs), n) / 2
     alone = np.where(np.bincount(e, minlength=n) > 0, alone, total / 2)
-    return u, v, flips, total, alone, f, e, given, int((dets > 2).sum())
+    return (u, v, flips, total, alone, f, e, given, other, *_rows(sorted(by_edges)), *_rows(_by_targets(split)),
+            int((dets > 2).sum()))
+
+
+def _by_targets(split) -> list:
+    """[(targets, flip probability)] of the errors that flip a detector, as `_probabilities` has them."""
+    found: dict = {}
+    for i, p in enumerate(split.probability.tolist()):
+        targets: set = set()
+        for t in split.target[split.part_ptr[split.error_ptr[i]]:split.part_ptr[split.error_ptr[i + 1]]].tolist():
+            targets ^= {t}
+        if p > 0 and targets and min(targets) < split.num_detectors:
+            found.setdefault(tuple(sorted(targets, reverse=True)), []).append(p)
+    keys = sorted(found)
+    group = np.repeat(np.arange(len(keys)), [len(found[k]) for k in keys])
+    pi = np.array([p for k in keys for p in found[k]], dtype=np.float64)
+    return [(k[::-1], p / 2) for k, p in zip(keys, _merged(group, pi, len(keys)).tolist())]
+
+
+def _rows(rows: list) -> tuple:
+    """(starts, entries, values) of a list of (entries, value)."""
+    ptr = np.zeros(len(rows) + 1, dtype=np.int64)
+    np.cumsum([len(a) for a, _ in rows], out=ptr[1:])
+    entries = np.array([x for a, _ in rows for x in a], dtype=np.int64)
+    return ptr, entries, np.array([p for _, p in rows], dtype=np.float64)
 
 
 def _correlated_graph(split) -> _CorrelatedGraph:
     """The graph and the weights of a `_graphlike.SplitModel` at q = 2."""
     if split.dimension != 2:
         raise ValueError(f"correlated matching needs q = 2, not {split.dimension}")
-    u, v, flips, total, alone, f, e, given, left_out = _probabilities(split)
+    (u, v, flips, total, alone, f, e, given, other, set_ptr, set_edge, set_p, error_ptr, error_target, error_p,
+     left_out) = _probabilities(split)
     n = len(u)
     odds, odds_alone = _log_odds(total / 2), _log_odds(alone)
     top = float(max(odds.max(initial=0.0), odds_alone.max(initial=0.0)))
     scale = _WEIGHT_MAX / top if top > 0 else 1.0
     ptr = np.zeros(n + 1, dtype=np.int64)
     np.cumsum(np.bincount(f, minlength=n), out=ptr[1:])
+
+    def weights(p):
+        return _rounded(_log_odds(p), scale)
+
     return _CorrelatedGraph(split.num_detectors, split.num_observables, u, v, flips, _rounded(odds, scale),
-                            _rounded(odds_alone, scale), _tie_numbers(n), ptr, e, _rounded(_log_odds(given), scale),
-                            left_out)
+                            _rounded(odds_alone, scale), _tie_numbers(n), ptr, e, weights(given),
+                            weights(_UNSURE * given + (1 - _UNSURE) * other), set_ptr, set_edge,
+                            np.minimum(weights(set_p), _ERROR_MAX), error_ptr, error_target,
+                            np.minimum(weights(error_p), _ERROR_MAX), left_out)
 
 
-def _second_weights(graph: _CorrelatedGraph, fired) -> np.ndarray:
-    """The weights of the second pass when the first one reports the edges `fired`."""
+def _second_weights(graph: _CorrelatedGraph, fired, unsure: bool = False) -> np.ndarray:
+    """The weights of the second pass when the first one reports the edges `fired`, or those with s = 0.7."""
     change = np.zeros(graph.num_edges, dtype=np.int64)
     partners = np.zeros(graph.num_edges, dtype=bool)
+    given = graph.unsure if unsure else graph.given
     for f in fired:
         at = slice(graph.ptr[f], graph.ptr[f + 1])
         e = graph.partner[at]
-        change[e] += graph.given[at] - graph.weight[e]
+        change[e] += given[at] - graph.weight[e]
         partners[e] = True
     return np.where(partners, np.maximum(graph.weight + change, 1), graph.alone)
 
@@ -264,6 +333,7 @@ class _Corrections:
 
     def __init__(self, graph: _CorrelatedGraph):
         self.graph = graph
+        self.errors = _Errors(graph)
         self.around: list = [[] for _ in range(graph.num_detectors)]
         for e, (u, v) in enumerate(zip(graph.u.tolist(), graph.v.tolist())):
             self.around[u].append((v, e))
@@ -324,19 +394,210 @@ class _Corrections:
         return sorted(edges)
 
 
+class _Errors:
+    """The errors of the model for steps 4 to 6 of the module docstring. For tests, not for speed."""
+
+    def __init__(self, graph: _CorrelatedGraph):
+        self.graph = graph
+        self.single = graph.alone.tolist()
+        self.sets: list = [[] for _ in range(graph.num_edges)]    # (edges, weight), by the lowest edge
+        for a, b, w in zip(graph.set_ptr.tolist(), graph.set_ptr[1:].tolist(), graph.set_weight.tolist()):
+            edges = tuple(graph.set_edge[a:b].tolist())
+            if len(edges) == 1:
+                self.single[edges[0]] = w
+            else:
+                self.sets[edges[0]].append((edges, w))
+        self.on: list = [[] for _ in range(graph.num_detectors + graph.num_observables)]    # (targets, weight)
+        for a, b, w in zip(graph.error_ptr.tolist(), graph.error_ptr[1:].tolist(), graph.error_weight.tolist()):
+            targets = tuple(graph.error_target[a:b].tolist())
+            for t in targets:
+                self.on[t].append((targets, w))
+        self.least = [0] * graph.num_observables
+        for o in range(graph.num_observables):
+            self.least[o] = min((w // self._flips(t) for t, w in self.on[graph.num_detectors + o]), default=2 ** 40)
+
+    def _flips(self, targets) -> int:
+        return sum(t >= self.graph.num_detectors for t in targets)
+
+    def inside(self, edges) -> list:
+        """The errors on two edges or more, all of them among `edges`."""
+        have = set(edges)
+        return [x for e in edges for x in self.sets[e] if have.issuperset(x[0])]
+
+    def split_cost(self, edges) -> int:
+        """The split cost of a set of edges."""
+        inside = self.inside(sorted(edges))
+        total = 0
+        for group in _joined(edges, [x for x, _ in inside]):
+            here = [(set(x), w) for x, w in inside if x[0] in group]
+            if len(group) <= _EXACT:
+                total += self._cheapest(frozenset(group), here, {})
+                continue
+            here.sort(key=lambda x: (x[1] - sum(self.single[e] for e in x[0]), sorted(x[0])))
+            for x, w in here:
+                if x <= group and w < sum(self.single[e] for e in x):
+                    group = group - x
+                    total += w
+            total += sum(self.single[e] for e in group)
+        return total
+
+    def _cheapest(self, edges: frozenset, errors: list, known: dict) -> int:
+        if not edges:
+            return 0
+        if edges not in known:
+            first = min(edges)
+            known[edges] = min([self.single[first] + self._cheapest(edges - {first}, errors, known)]
+                               + [w + self._cheapest(edges - x, errors, known)
+                                  for x, w in errors if first in x and x <= edges])
+        return known[edges]
+
+    def second_wins(self, detectors, a, b, costs, limit: int):
+        """
+        Whether the observables b have a cheaper set of errors that flips the detectors than a, None at the limit.
+        `costs` are the split costs. The kernel reads the same states in the same order (class Search there).
+        """
+        nd = self.graph.num_detectors
+        best = list(costs)
+        seen: dict = {}      # state: (cost, class)
+        heap: list = []      # (bound, class, number, cost, state)
+        number = 0
+
+        def matters(cost, c):
+            return (cost, c) < min((best[0], 0), (best[1], 1))
+
+        def expand(bound, cost, c, state):
+            nonlocal number
+            nodes = sorted(state)
+            dets = [x for x in nodes if x < nd]
+            left = {error: error[1] for x in dets for error in self.on[x]}
+            least = cost
+            for x in dets:
+                y = min((left[error] for error in self.on[x]), default=None)
+                if y is None:
+                    return
+                for error in self.on[x]:
+                    left[error] -= y
+                least += y
+                if not matters(least, c):
+                    return
+            taken = [0] * self.graph.num_observables
+
+            def slack(error):
+                return left.get(error, error[1]) - sum(taken[t - nd] for t in error[0] if t >= nd)
+
+            for x in nodes[len(dets):]:
+                y = min([self.least[x - nd]] + [slack(error) for error in left if x in error[0]])
+                taken[x - nd] = y
+                least += y
+            bound = max(bound, least)
+            children = {x: [(max(bound, least + slack(error)), error) for error in self.on[x]]
+                        for x in dets or nodes[:1]}
+            pick = min(children, key=lambda x: (sum(matters(child, c) for child, _ in children[x]), x))
+            for child, (targets, w) in children[pick]:
+                if not matters(child, c):
+                    continue
+                if state == frozenset(targets):
+                    best[c] = min(best[c], cost + w)
+                    continue
+                heapq.heappush(heap, (child, c, number, cost + w, state.symmetric_difference(targets)))
+                number += 1
+
+        for c, observables in enumerate((a, b)):
+            state = frozenset(detectors) | {nd + o for o in observables}
+            if not state:
+                best[c] = 0
+                continue
+            seen[state] = (0, c)
+            expand(0, 0, c, state)
+        read = 0
+        while heap:
+            bound, c, _, cost, state = heapq.heappop(heap)
+            if not matters(bound, c):
+                break
+            if state in seen and seen[state] <= (cost, c):
+                continue
+            seen[state] = (cost, c)
+            if read == limit:
+                return None
+            read += 1
+            expand(bound, cost, c, state)
+        return best[1] < best[0]
+
+    def settle(self, first: list, second: list, num_events: int):
+        """The observables of steps 4 to 6 as a set, None if a search needs more states than its limit."""
+        graph = self.graph
+        nd = graph.num_detectors
+        out = _odd(graph, first)[1]
+        ends = {e: {int(graph.u[e]), int(graph.v[e])} - {nd} for e in {*first, *second}}
+        links = [x for edges in (first, second) for x, _ in self.inside(edges)]
+        at: dict = {}
+        for e, nodes in ends.items():
+            for x in nodes:
+                links.append((at.setdefault(x, e), e))
+        if num_events <= _WHOLE:
+            links.append(tuple(ends))
+        for part in _joined(ends, links):
+            one, two = [e for e in first if e in part], [e for e in second if e in part]
+            detectors, a = _odd(graph, one)
+            _, b = _odd(graph, two)
+            if a == b:
+                continue
+            wins = self.second_wins(detectors, a, b, (self.split_cost(one), self.split_cost(two)),
+                                    _SMALL_LIMIT if num_events <= _WHOLE else _LIMIT)
+            if wins is None:
+                return None
+            if wins:
+                out = out ^ a ^ b
+        return out
+
+
+def _joined(items, links) -> list:
+    """The items in groups, as the links (sequences of items) join them."""
+    group = {x: {x} for x in items}
+    for link in links:
+        for x in link[1:]:
+            if group[x] is not group[link[0]]:
+                union = group[x] | group[link[0]]
+                for y in union:
+                    group[y] = union
+    return list({id(g): g for g in group.values()}.values())
+
+
+def _odd(graph: _CorrelatedGraph, edges) -> tuple:
+    """(detectors, observables) that the edges flip."""
+    detectors: set = set()
+    observables: set = set()
+    for e in edges:
+        detectors ^= {int(graph.u[e]), int(graph.v[e])}
+        observables ^= set(np.flatnonzero(graph.observables[e]).tolist())
+    return detectors - {graph.num_detectors}, observables
+
+
 def _decode_shot(corrections: _Corrections, events):
-    """(prediction, edges of the first pass, edges of the second pass), edges None without a correction."""
+    """
+    (prediction, edges of the first pass, edges of the second pass, how the shot was decided), edges None without
+    a correction. The last is 0 if both agree, 1 after a search and 2 after a third pass.
+    """
     graph = corrections.graph
+    out = np.zeros(graph.num_observables, dtype=np.uint8)
     first = corrections.find(events, graph.weight)
     if first is None:
-        return np.zeros(graph.num_observables, dtype=np.uint8), None, None
+        return out, None, None, 0
     second = corrections.find(events, _second_weights(graph, first))
-    return graph.observables[second].sum(axis=0, dtype=np.int64).astype(np.uint8) & 1, first, second
+    observables, way = _odd(graph, first)[1], 0
+    if observables != _odd(graph, second)[1]:
+        count = sum(bool(corrections.around[x]) for x in events)
+        observables, way = corrections.errors.settle(first, second, count), 1
+        if observables is None:
+            third = corrections.find(events, _second_weights(graph, first, unsure=True))
+            observables, way = _odd(graph, third)[1], 2
+    out[sorted(observables)] = 1
+    return out, first, second, way
 
 
 class _TwoPassMatching:
     """
-    Both passes for many shots, exactly as `_decode_shot`.
+    The rule for many shots, exactly as `_decode_shot`.
 
     The kernel of sdim's C++ extension solves nearly all shots. It leaves a shot with two answers of the
     same length, and one that is too large for it, to `_decode_shot`, which also decodes everything
@@ -348,16 +609,20 @@ class _TwoPassMatching:
         self.corrections = None
         self.tables = None
         self.left = 0                    # shots of the last call that the kernel left
-        self.seconds = np.zeros(5)       # of the last call: pass 1, its check, new lengths, pass 2, its check
+        # Of the last call: pass 1, its check, new lengths, later passes, their checks, searches.
+        self.seconds = np.zeros(6)
         native = _backend._native()
         self.native = native if hasattr(native, "correlated_match") else None
         if self.native is not None and graph.num_observables <= 64 and graph.num_edges < 1 << 20:
             bits = np.uint64(1) << np.arange(graph.num_observables, dtype=np.uint64)
             masks = (graph.observables * bits).sum(axis=1, dtype=np.uint64)
-            given = (graph.given << _TIE_BITS) + graph.tie[graph.partner]
+            tie = graph.tie[graph.partner]
             self.tables = self.native.correlated_tables(
                 graph.num_detectors, graph.u, graph.v, _lengths(graph, graph.weight),
-                _lengths(graph, graph.alone), masks, graph.ptr, graph.partner, given)
+                _lengths(graph, graph.alone), masks, graph.ptr, graph.partner,
+                (graph.given << _TIE_BITS) + tie, (graph.unsure << _TIE_BITS) + tie, graph.set_ptr, graph.set_edge,
+                graph.set_weight, graph.num_observables, graph.error_ptr, graph.error_target, graph.error_weight,
+                _LIMIT, _SMALL_LIMIT)
 
     def decode(self, detections: np.ndarray, *, timed: bool = False) -> np.ndarray:
         """(shots, num_observables) uint8 predictions for a (shots, num_detectors) array of 0 and 1."""
@@ -376,7 +641,7 @@ class _TwoPassMatching:
         if self.corrections is None:
             self.corrections = _Corrections(self.graph)
         for s in shots:
-            out[s], edges, _ = _decode_shot(self.corrections, np.flatnonzero(detections[s]).tolist())
+            out[s], edges, _, _ = _decode_shot(self.corrections, np.flatnonzero(detections[s]).tolist())
             if first is not None:
                 first[s] = edges
 
@@ -389,7 +654,7 @@ class _TwoPassMatching:
         if self.tables is None:
             left = np.arange(len(detections))
         else:
-            masks, status, ptr, edges, self.seconds = self.native.correlated_match(
+            masks, status, ptr, edges, self.seconds, _ = self.native.correlated_match(
                 self.tables, detections, with_edges, timed)
             for k in range(graph.num_observables):
                 out[:, k] = (masks >> np.uint64(k)) & np.uint64(1)
@@ -399,119 +664,3 @@ class _TwoPassMatching:
         self.left = len(left)
         self._solve(detections, left.tolist(), out, first)
         return out, first
-
-
-class _TwoPassPyMatching:
-    """
-    Both passes for many shots, with the matching left to PyMatching's public interface.
-
-    The weights w(e) of both passes are those of the module docstring, but the answers are not always
-    those of `_decode_shot`. This route differs in ties: PyMatching takes no tie numbers beside
-    weights of 24 bits, so a shot with several corrections of the least weight, or nearly so, can get
-    another one, in either pass. This class is there to
-    measure logical error rates. Needs PyMatching and SciPy.
-    """
-
-    def __init__(self, graph: _CorrelatedGraph, block_edges: int = 1 << 13):
-        from scipy.sparse import coo_matrix
-        from scipy.sparse.csgraph import connected_components
-
-        self.graph = graph
-        n, nd = graph.num_edges, graph.num_detectors
-        self.copies = max(1, block_edges // max(n, 1))
-        # Parallel edges are neighbours in the numbering. PyMatching gets the best one of each pair.
-        same = (graph.u[1:] == graph.u[:-1]) & (graph.v[1:] == graph.v[:-1])
-        self.pair = np.cumsum(np.concatenate([[True], ~same]))[:n] - 1
-        self.pairs = int(self.pair[-1]) + 1 if n else 0
-        first = np.flatnonzero(np.concatenate([[True], ~same]))[:self.pairs]
-        self.u, self.v = graph.u[first], graph.v[first]
-        self.has_edge = np.zeros(nd, dtype=bool)
-        self.has_edge[self.u] = True
-        self.has_edge[self.v[self.v < nd]] = True
-        # The rows of the check matrix, column by column. An edge to the boundary has one.
-        ends = np.stack([self.u, self.v], axis=1)
-        self.ends, self.size = ends[ends < nd], 1 + (self.v < nd)
-        # The detectors by component, without those that the boundary reaches.
-        links = coo_matrix((np.ones(self.pairs), (self.u, self.v)), shape=(nd + 1, nd + 1))
-        _, label = connected_components(links, directed=False)
-        self.closed = [np.flatnonzero(label[:nd] == k) for k in np.unique(label[:nd][self.has_edge]).tolist()
-                       if k != label[nd]]
-        self.best = self._best(graph.weight[None])[0]
-        if n:
-            self.first = self._matching(graph.weight[self.best][None], None)
-
-    def _best(self, weight: np.ndarray) -> np.ndarray:
-        """(shots, pairs) the edge of each pair of detectors with the smallest (length, number)."""
-        n = self.graph.num_edges
-        if self.pairs == n:
-            return np.broadcast_to(np.arange(n), weight.shape)
-        out = np.empty((len(weight), self.pairs), dtype=np.int64)
-        for s, w in enumerate(weight):
-            order = np.lexsort((_lengths(self.graph, w), self.pair))
-            out[s] = order[np.unique(self.pair, return_index=True)[1]]
-        return out
-
-    def _matching(self, weight: np.ndarray, best):
-        """One graph with a copy of the pairs per row of `weight`. The fault ids are pairs, or observables."""
-        import pymatching
-        from scipy.sparse import csc_matrix
-
-        nd, no = self.graph.num_detectors, self.graph.num_observables
-        copies, m = weight.shape
-        rows = (np.arange(copies)[:, None] * nd + self.ends).reshape(-1)
-        ptr = np.concatenate([[0], np.cumsum(np.tile(self.size, copies))])
-        check = csc_matrix((np.ones(len(rows), dtype=np.uint8), rows, ptr), shape=(copies * nd, copies * m))
-        if best is None:
-            faults = csc_matrix((np.ones(m, dtype=np.uint8), np.arange(m), np.arange(m + 1)), shape=(m, m))
-        else:
-            flips = self.graph.observables[best.reshape(-1)]
-            col, row = np.nonzero(flips)
-            ptr = np.concatenate([[0], np.cumsum(flips.sum(axis=1, dtype=np.int64))])
-            faults = csc_matrix((np.ones(len(row), dtype=np.uint8), row + col // m * no, ptr),
-                                shape=(copies * no, copies * m))
-        return pymatching.Matching.from_check_matrix(check, weights=weight.reshape(-1).astype(np.float64),
-                                                     faults_matrix=faults)
-
-    def decode(self, detections: np.ndarray) -> np.ndarray:
-        """(shots, num_observables) uint8 predictions for a (shots, num_detectors) array of 0 and 1."""
-        return self.decode_both(detections)[1]
-
-    def decode_both(self, detections: np.ndarray) -> tuple:
-        """(predictions of the first pass alone, predictions of both passes), as `decode`."""
-        detections = np.asarray(detections, dtype=np.uint8)
-        _, one, back = np.unique(np.packbits(detections, axis=1), axis=0, return_index=True, return_inverse=True)
-        plain, out = self._decode(detections[one])
-        return plain[back.reshape(-1)], out[back.reshape(-1)]
-
-    def _decode(self, detections: np.ndarray) -> tuple:
-        """`decode_both` for different syndromes."""
-        graph = self.graph
-        out = np.zeros((len(detections), graph.num_observables), dtype=np.uint8)
-        plain = out.copy()
-        if not graph.num_edges or not graph.num_observables:
-            return plain, out
-        for start in range(0, len(detections), self.copies):
-            events = detections[start:start + self.copies] * self.has_edge
-            for nodes in self.closed:
-                events[events[:, nodes].sum(axis=1) % 2 == 1] = 0
-            shot, pair = np.nonzero(self.first.decode_batch(events))
-            fired = self.best[pair]
-            here = slice(start, start + len(events))
-            np.bitwise_xor.at(plain[here], shot, graph.observables[fired])
-            out[here] = plain[here]
-            if not len(shot):
-                continue
-            again, row = np.unique(shot, return_inverse=True)
-            # The rows of all fired edges, one after the other.
-            size = graph.ptr[fired + 1] - graph.ptr[fired]
-            at = np.repeat(graph.ptr[fired] - np.cumsum(size) + size, size) + np.arange(size.sum())
-            row, partner = np.repeat(row.reshape(-1), size), graph.partner[at]
-            change = np.zeros((len(again), graph.num_edges), dtype=np.int64)
-            partners = np.zeros(change.shape, dtype=bool)
-            np.add.at(change, (row, partner), graph.given[at] - graph.weight[partner])
-            partners[row, partner] = True
-            weight = np.where(partners, np.maximum(graph.weight + change, 1), graph.alone)
-            best = self._best(weight)
-            second = self._matching(np.take_along_axis(weight, best, axis=1), best)
-            out[start + again] = second.decode(events[again].reshape(-1)).reshape(len(again), -1)
-        return plain, out

@@ -1,4 +1,5 @@
 """Matching in two passes with correlated edges (sdim/_correlated_matching.py)."""
+import heapq
 import itertools
 import math
 import random
@@ -7,8 +8,9 @@ import numpy as np
 import pytest
 
 from sdim import _backend
-from sdim._correlated_matching import (_Corrections, _TwoPassMatching, _TwoPassPyMatching, _correlated_graph,
-                                       _decode_shot, _probabilities, _second_weights, _tie_numbers)
+from sdim import _correlated_matching as rule
+from sdim._correlated_matching import (_Corrections, _TwoPassMatching, _correlated_graph, _decode_shot,
+                                       _probabilities, _second_weights, _tie_numbers)
 from sdim._graphlike import read_split_text, split_circuit
 
 
@@ -118,7 +120,7 @@ def test_weights_are_those_of_the_conditional_probabilities():
         scale = (2 ** 24 - 1) / max(first + alone)
         assert np.abs(graph.weight - [max(1, x * scale) for x in first]).max() <= 0.51
         assert np.abs(graph.alone - [max(1, x * scale) for x in alone]).max() <= 0.51
-        given = {(f, int(graph.partner[k])): int(graph.given[k])
+        given = {(f, int(graph.partner[k])): (int(graph.given[k]), int(graph.unsure[k]))
                  for f in range(graph.num_edges) for k in range(graph.ptr[f], graph.ptr[f + 1])}
         rows += len(given)
         for f, e in itertools.permutations(range(graph.num_edges), 2):
@@ -127,9 +129,35 @@ def test_weights_are_those_of_the_conditional_probabilities():
                 fired, all_ = _probability(errors, keys[e], keys[f]), _probability(errors, keys[e])
                 on = _probability(errors, keys[f])
                 other = (all_ - fired * on) / (1 - on)
-                want = max(1, odds(0.85 * fired + 0.15 * other) * scale)
-                assert abs(given[f, e] - want) <= 0.51 + 1e-6 * want
+                for got, p in zip(given[f, e], (fired, 0.7 * fired + 0.3 * other)):
+                    want = max(1, odds(p) * scale)
+                    assert abs(got - want) <= 0.51 + 1e-6 * want
+        _check_errors(split, graph, errors, lambda p: max(1, odds(p) * scale))
     assert rows > 100
+
+
+def _check_errors(split, graph, errors, weight):
+    """The errors by their edges and by what they flip, each with the weight of its merged probability."""
+    nd, keys = split.num_detectors, _keys(graph)
+    sets, flips = {}, {}
+    for (p, edges), (_, parts) in zip(errors, split.errors()):
+        if edges:
+            sets.setdefault(tuple(sorted(keys.index(e) for e in edges)), []).append(p)
+        targets = [t for part in parts for t, _ in part]
+        odd = tuple(sorted(t for t in set(targets) if targets.count(t) % 2))
+        if odd and odd[0] < nd:
+            flips.setdefault(odd, []).append(p)
+    for want, ptr, entries, weights in ((sets, graph.set_ptr, graph.set_edge, graph.set_weight),
+                                        (flips, graph.error_ptr, graph.error_target, graph.error_weight)):
+        got = {tuple(entries[a:b].tolist()): w for a, b, w in zip(ptr, ptr[1:], weights.tolist())}
+        assert got.keys() == want.keys()
+        for key, ps in want.items():
+            assert abs(got[key] - weight((1 - math.prod(1 - 2 * p for p in ps)) / 2)) <= 0.51
+
+
+def test_an_error_can_be_rarer_than_every_edge():
+    graph = _correlated_graph(read_split_text("error(0.001) D0 ^ D1\nerror(0.1) D0\nerror(0.1) D1\n"))
+    assert graph.weight.max() < 2 ** 24 <= graph.error_weight.max() == graph.set_weight.max()
 
 
 def test_the_weight_without_partners_is_exact_for_one_partner_each():
@@ -162,17 +190,16 @@ def test_both_passes_equal_brute_force():
         for _ in range(8):
             events = [x for x in range(detectors) if rng.random() < 0.5]
             seen = [x for x in events if covered[x]]
-            prediction, first, second = _decode_shot(corrections, events)
+            _, first, second, _ = _decode_shot(corrections, events)
             want, equal = _brute_force(graph, seen, graph.weight)
             assert first == want
             if want is None:
                 none += 1
-                assert second is None and not prediction.any()
+                assert second is None
                 continue
             weight = _second_weights(graph, want)
             again, equal_again = _brute_force(graph, seen, weight)
             assert second == again
-            assert prediction.tolist() == (graph.observables[again].sum(axis=0) % 2).tolist()
             ties += (equal > 1) + (equal_again > 1)
             changed += first != second
     assert min(ties, none, changed, parallel) > 20
@@ -235,7 +262,10 @@ def test_the_set_up_is_fixed():
     assert graph.weight.tolist() == [8885738, 7893633, 8306291, 7312518]
     assert graph.alone.tolist() == [16777215, 8303424, 8883590, 7891477]
     assert graph.partner.tolist() == [3, 2, 1, 0]
-    assert graph.given.tolist() == [1, 1866443, 1319451, 1329937]
+    assert graph.given.tolist() == [1, 1566547, 986382, 994261]
+    assert graph.unsure.tolist() == [1, 2207512, 1689898, 1703909]
+    assert graph.set_weight.tolist() == [8885738, 8304377, 9878562, 8885738, 7891477]
+    assert graph.error_weight.tolist() == [8304377, 7891477, 8885738, 8885738, 9878562]
 
 
 PINNED = ("error(0.001) D0 ^ D1 D2 L0\nerror(0.003) D0\nerror(0.002) D1 D2 L0\n"
@@ -252,7 +282,8 @@ def test_the_order_of_the_errors_does_not_matter():
 
 
 def _same(a, b):
-    for name in ("u", "v", "observables", "weight", "tie", "alone", "ptr", "partner", "given"):
+    for name in ("u", "v", "observables", "weight", "tie", "alone", "ptr", "partner", "given", "unsure", "set_ptr",
+                 "set_edge", "set_weight", "error_ptr", "error_target", "error_weight"):
         assert np.array_equal(getattr(a, name), getattr(b, name)), name
 
 
@@ -282,7 +313,7 @@ def test_repetition_code_equals_brute_force():
     corrections = _Corrections(graph)
     for syndrome in range(1 << graph.num_detectors):
         events = [x for x in range(graph.num_detectors) if syndrome >> x & 1]
-        _, first, second = _decode_shot(corrections, events)
+        _, first, second, _ = _decode_shot(corrections, events)
         assert first == _brute_force(graph, events, graph.weight)[0]
         assert second == _brute_force(graph, events, _second_weights(graph, first))[0]
 
@@ -309,7 +340,7 @@ def test_least_weights_equal_pymatching(task, distance, rounds, p):
     changed = 0
     for shot in events:
         fired = np.flatnonzero(shot).tolist()
-        _, first, second = _decode_shot(corrections, fired)
+        _, first, second, _ = _decode_shot(corrections, fired)
         weight = _second_weights(graph, first)
         changed += first != second
         for edges, w in ((first, graph.weight), (second, weight)):
@@ -326,45 +357,95 @@ def test_least_weights_equal_pymatching(task, distance, rounds, p):
     assert changed or task.startswith("repetition")
 
 
-def _unique(graph, corrections, events, weight):
-    """
-    Whether one correction alone has the least weight: other orders of the ties find it too. Half of the
-    tie numbers are negative, so that they don't favour the set with fewer edges.
-    """
-    ties = graph.tie
-    found = corrections.find(events, weight)
-    rng = np.random.default_rng(9)
-    same = True
-    for other in (2 ** 16 - 1 - ties, *rng.integers(-2 ** 15, 2 ** 15, (6, len(ties)))):
-        graph.tie = other
-        same = same and corrections.find(events, weight) == found
-    graph.tie = ties
-    return same
+def _cheapest_sets(graph):
+    """The least weight of a set of errors for every set of targets, by Dijkstra's algorithm over all of them."""
+    errors = [(sum(1 << t for t in graph.error_target[a:b].tolist()), w)
+              for a, b, w in zip(graph.error_ptr, graph.error_ptr[1:], graph.error_weight.tolist())]
+    dist, heap = {0: 0}, [(0, 0)]
+    while heap:
+        d, x = heapq.heappop(heap)
+        if d > dist[x]:
+            continue
+        for flips, w in errors:
+            if d + w < dist.get(x ^ flips, math.inf):
+                dist[x ^ flips] = d + w
+                heapq.heappush(heap, (d + w, x ^ flips))
+    return dist
 
 
-def test_pymatching_route_equals_the_reference_without_ties():
-    pytest.importorskip("pymatching")
-    compared = corrected = 0
-    models = [_correlated_graph(split_circuit(c)) for c, _ in (_generated(*code, 1) for code in CODES[:3])]
-    rng = random.Random(6)
-    models += [_correlated_graph(read_split_text(_random_text(rng, 6, 2, 9))) for _ in range(40)]
-    for k, graph in enumerate(models):
-        events = _generated(*CODES[k], 60)[1] if k < 3 else np.array(
-            [[rng.random() < 0.4 for _ in range(6)] for _ in range(20)], dtype=np.uint8)
-        corrections = _Corrections(graph)
-        plain, both = _TwoPassPyMatching(graph, block_edges=1 << 11).decode_both(events)
-        for shot, one, two in zip(events, plain, both):
-            fired = np.flatnonzero(shot).tolist()
-            want, first, second = _decode_shot(corrections, fired)
+def _split_cost(errors, single, edges):
+    """The least weight of a partition of the edges into sets of errors, by trying all partitions."""
+    if not edges:
+        return 0
+    first, best = edges[0], single[edges[0]] + _split_cost(errors, single, edges[1:])
+    for size in range(1, len(edges)):
+        for others in itertools.combinations(edges[1:], size):
+            if (first, *others) in errors:
+                rest = [e for e in edges if e not in (first, *others)]
+                best = min(best, errors[first, *others] + _split_cost(errors, single, rest))
+    return best
+
+
+def test_the_search_finds_the_cheaper_class():
+    """Shots of at most 8 events are searched whole. The answer is the class with the cheapest set of errors."""
+    rng = random.Random(10)
+    searched = second_wins = 0
+    for _ in range(250):
+        graph = _correlated_graph(read_split_text(_random_text(rng, rng.randint(3, 6), 2, rng.randint(4, 14))))
+        if not graph.num_edges:
+            continue
+        corrections, nd = _Corrections(graph), graph.num_detectors
+        cheapest = _cheapest_sets(graph)
+        errors = {tuple(graph.set_edge[a:b].tolist()): w
+                  for a, b, w in zip(graph.set_ptr, graph.set_ptr[1:], graph.set_weight.tolist())}
+        single = [errors.get((e,), w) for e, w in enumerate(graph.alone.tolist())]
+        for _ in range(12):
+            events = [x for x in range(nd) if rng.random() < 0.5 and corrections.around[x]]
+            prediction, first, second, way = _decode_shot(corrections, events)
             if first is None:
-                assert not one.any() and not two.any()
-            elif _unique(graph, corrections, fired, graph.weight):
-                assert one.tolist() == (graph.observables[first].sum(axis=0) % 2).tolist()
-                if _unique(graph, corrections, fired, _second_weights(graph, first)):
-                    assert two.tolist() == want.tolist()
-                    compared += 1
-                    corrected += one.tolist() != two.tolist()
-    assert compared > 200 and corrected > 5
+                assert not prediction.any() and way == 0
+                continue
+            answers, costs = [], []
+            for edges in (first, second):
+                observables = (graph.observables[edges].sum(axis=0) % 2).tolist()
+                target = sum(1 << x for x in events) + sum(x << (nd + k) for k, x in enumerate(observables))
+                answers.append(observables)
+                split = _split_cost(errors, single, edges)
+                assert corrections.errors.split_cost(edges) == split
+                costs.append(min(cheapest.get(target, math.inf), split))
+            assert way == (answers[0] != answers[1])
+            assert prediction.tolist() == answers[costs[1] < costs[0]]
+            searched += way
+            second_wins += way and costs[1] < costs[0]
+    assert searched > 100 and second_wins > 30
+
+
+@pytest.mark.parametrize("task", ["surface_code:rotated_memory_z", "surface_code:rotated_memory_x"])
+def test_one_error_never_fails_at_distance_3(task):
+    circuit, _ = _generated(task, 3, 3, 0.001, 1)
+    graph = _correlated_graph(split_circuit(circuit))
+    nd = graph.num_detectors
+    flips = np.zeros((len(graph.error_weight), nd + 1), dtype=np.uint8)
+    flips[np.repeat(np.arange(len(flips)), np.diff(graph.error_ptr)), graph.error_target] = 1
+    assert np.array_equal(_TwoPassMatching(graph).decode(flips[:, :nd].copy()), flips[:, nd:])
+
+
+def test_the_third_pass_decides_at_the_limit(monkeypatch):
+    monkeypatch.setattr(rule, "_LIMIT", 0)
+    monkeypatch.setattr(rule, "_SMALL_LIMIT", 0)
+    rng = random.Random(11)
+    third = 0
+    for _ in range(100):
+        graph = _correlated_graph(read_split_text(_random_text(rng, 6, 2, 14)))
+        corrections = _Corrections(graph)
+        for _ in range(10):
+            events = [x for x in range(6) if rng.random() < 0.5]
+            prediction, first, _, way = _decode_shot(corrections, events)
+            if way == 2:
+                edges = corrections.find(events, _second_weights(graph, first, unsure=True))
+                assert prediction.tolist() == (graph.observables[edges].sum(axis=0) % 2).tolist()
+                third += 1
+    assert third > 20
 
 
 def _kernel(graph):
@@ -380,11 +461,12 @@ def _check_kernel(graph, events):
     decoder, corrections = _kernel(graph), _Corrections(graph)
     predictions, first = decoder._decode(events, True)
     assert np.array_equal(predictions, decoder.decode(events))
-    _, status, _, _, _ = decoder.native.correlated_match(decoder.tables, events, False, False)
-    for shot, prediction, edges, code in zip(events, predictions, first, status.tolist()):
-        want, one, _ = _decode_shot(corrections, np.flatnonzero(shot).tolist())
+    _, status, _, _, _, way = decoder.native.correlated_match(decoder.tables, events, False, False)
+    for shot, prediction, edges, code, got in zip(events, predictions, first, status.tolist(), way.tolist()):
+        want, one, _, how = _decode_shot(corrections, np.flatnonzero(shot).tolist())
         assert prediction.tolist() == want.tolist()
         assert edges == one
+        assert got == how or code < 0
         assert (code == 1) == (one is None) or code < 0
     return decoder.left
 
@@ -402,6 +484,32 @@ def test_kernel_equals_the_reference_on_random_graphs(tie_bits):
         left += _check_kernel(graph, events)
         shots += len(events)
     assert left < 5 if tie_bits == 16 else 5 < left < shots
+
+
+@pytest.mark.parametrize("limit, whole", [(0, 0), (3, 20), (40, 2 ** 14)])
+def test_kernel_equals_the_reference_at_the_limit(limit, whole, monkeypatch):
+    """Both count the states of a search in the same order."""
+    monkeypatch.setattr(rule, "_LIMIT", limit)
+    monkeypatch.setattr(rule, "_SMALL_LIMIT", whole)
+    rng = random.Random(12)
+    ways = np.zeros(3, dtype=int)
+    for _ in range(120):
+        graph = _correlated_graph(read_split_text(_random_text(rng, rng.randint(6, 16), rng.randint(1, 3), 40)))
+        events = np.array([[rng.random() < 0.6 for _ in range(graph.num_detectors)] for _ in range(8)], dtype=np.uint8)
+        _check_kernel(graph, events)
+        decoder = _kernel(graph)
+        ways += np.bincount(decoder.native.correlated_match(decoder.tables, events, False, False)[5], minlength=3)
+    assert ways[2] > 10 and (limit == 0 or ways[1] > 100)
+
+
+def test_kernel_equals_the_reference_on_noisy_codes():
+    """Many searches, some of them cut off."""
+    circuit, events = _generated("surface_code:rotated_memory_z", 5, 5, 0.012, 250)
+    graph = _correlated_graph(split_circuit(circuit))
+    assert _check_kernel(graph, events) == 0
+    decoder = _kernel(graph)
+    ways = np.bincount(decoder.native.correlated_match(decoder.tables, events, False, False)[5], minlength=3)
+    assert ways[1] > 5 and ways[2] > 0
 
 
 @pytest.mark.parametrize("task, distance, rounds, p", CODES + [("surface_code:rotated_memory_z", 7, 7, 0.005),
@@ -445,11 +553,16 @@ def test_kernel_refuses_wrong_arrays():
     masks = np.zeros(4, dtype=np.uint64)
     step = 1 << 16
     good = [3, graph.u, graph.v, graph.weight * step, graph.alone * step, masks, graph.ptr, graph.partner,
-            graph.given * step]
+            graph.given * step, graph.unsure * step, graph.set_ptr, graph.set_edge, graph.set_weight, 1,
+            graph.error_ptr, graph.error_target, graph.error_weight, 512, 1 << 14]
     make(*good)
     for k, bad in ((0, 2), (1, graph.u - 1), (2, graph.u), (3, graph.weight * 0), (3, graph.weight * 2 ** 20),
                    (4, graph.alone * 0), (4, graph.alone[:3]), (5, masks[:3]), (6, graph.ptr[::-1].copy()),
-                   (7, graph.partner + 4), (8, graph.given * 0), (8, graph.given * step + 1)):
+                   (7, graph.partner + 4), (8, graph.given * 0), (8, graph.given * step + 1),
+                   (9, graph.unsure * 0), (9, graph.unsure[1:]), (10, graph.set_ptr[1:]), (11, graph.set_edge + 3),
+                   (11, graph.set_edge[::-1].copy()), (12, graph.set_weight * 0), (12, graph.set_weight << 30),
+                   (13, 0), (13, 65), (14, graph.error_ptr + 1), (15, graph.error_target - 1),
+                   (16, graph.error_weight[1:]), (17, -1), (18, -1)):
         with pytest.raises(ValueError):
             make(*good[:k], bad, *good[k + 1:])
     with pytest.raises(ValueError):
