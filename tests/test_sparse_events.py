@@ -178,7 +178,7 @@ def test_sparsify_reads_any_width(dtype):
 @pytest.mark.parametrize("q", [2, 3, 65537])
 def test_short_calls_that_change_dtype_and_start_inside_a_tile(q):
     dem = MODELS["wide"](q)
-    for stream in _ways(dem, 8):
+    for _, stream in _ways(dem, 8):
         size = stream.stream.plan.shots
         other = EventStream(dem, 8)
         # A dense call, short calls inside one tile, calls that cross tiles, and a change of dtype at each.
@@ -188,8 +188,7 @@ def test_short_calls_that_change_dtype_and_start_inside_a_tile(q):
         for i, shots in enumerate([1, 1, 2, size, 1, 3, 2 * size + 1, 5, 5, size - 1]):
             sparse, obs = stream.sample_sparse(shots, kinds[i % 3])
             det, want_obs = other.sample(shots, np.int64)
-            assert sparse.value.dtype == kinds[i % 3]
-            _same(sparse, det)
+            _same(sparse, det.astype(kinds[i % 3]))
             np.testing.assert_array_equal(obs, want_obs)
 
 
