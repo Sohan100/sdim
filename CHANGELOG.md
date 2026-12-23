@@ -999,8 +999,8 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
 - `CliffordCorrection.arrays(q)` gives the correction of each shot as flat arrays under the names of xtim's
   `XdemCorrection` (`axes`, `pivots`, `y`, `frame`, `lossy`, `late`, `late_tau`, `applied`, `c`), with coefficients
   mod q. `MagicStatus.spaces()` gives the distinct coin spaces and the index of each shot's
-  space, and `XdemLaw.dim` the dimension of a coin space. The details of an "r2b" correction have
-  the new key `exponent`, and those of an "optimal" one the key `y`.
+  space, and `XdemLaw.dim` the dimension of a coin space. The keys of
+  `CliffordCorrection.details` are as before.
 - `sdim.port.Consume(output=True)` reads the `OUTPUT_QUBITS` register at every prime q. `Result.signs(paulis)`
   and `Result.group_signs(paulis)` say whether the output state of a shot is an eigenstate of a Pauli,
   given its faults and declared records, and with which exponent. `Result.group_prefix` is
