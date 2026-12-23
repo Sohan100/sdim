@@ -1,10 +1,10 @@
 """
-The Python reference of two private options of the "union_find" decoder: edge lengths from the
-chances of the edges, and a second pass that starts the likely partners of the first correction
-half grown. Every number here is a Python int.
+The Python reference of the private `_weighting` option of the "union_find" decoder: edge lengths
+from the chances of the edges, and a second pass that starts the likely partners of the first
+correction half grown. "lengths" and "second_pass" turn on one of the two, "both" turns on both. Every number here is a Python int.
 
-Without either option the decoder is `CompiledUnionFind.decode_correction`, and this module gives
-the same corrections when both are off. It takes edges on one or two detectors from generators
+Without the option the decoder is `CompiledUnionFind.decode_correction`, and this module gives
+the same corrections when both parts are off. It takes edges on one or two detectors from generators
 only, without table mechanisms.
 
 Lengths
@@ -21,7 +21,11 @@ Growth
     are tested.
 
 Second pass
-    b is a partner of a when 10 (q - 1) SJ(a, b) >= 3 q S(a) and SJ(a, b) > 0. The partners of
+    The detector graph has the detectors as vertices, and every edge of the decoder on two
+    detectors joins them, those with chance 0 too. An edge on one detector joins nothing: the
+    boundary is not a vertex. Every edge lies in the connected part of its first detector.
+    b is a partner of a when SJ(a, b) > 0, 10 (q - 1) SJ(a, b) >= 3 q S(a), and a and b lie in
+    different parts. If the whole graph is connected there are no partners. The partners of
     the edges of the first correction that are not in it start at half their length, and the
     syndrome is decoded again. The idea of matching again with the probabilities of the causes of
     the used edges is A. G. Fowler's, arXiv 1310.0863, section II.
@@ -100,9 +104,32 @@ def edge_lengths(total: list[int], q: int, which=None) -> list[int]:
     return [min(_LONGEST, max(1, (32 * w + median2) // (2 * median2))) for w in weights]
 
 
-def partners(total: list[int], joint: list[dict[int, int]], q: int) -> list[list[int]]:
-    """The partners of every edge, in increasing order."""
-    return [sorted(b for b, s in joint[a].items() if s > 0 and 10 * (q - 1) * s >= 3 * q * total[a])
+def parts(edge_dets) -> list[int]:
+    """For every edge, the number of the connected part of the detector graph that holds it."""
+    near: dict[int, list[int]] = {}
+    for dets in edge_dets:
+        for t in dets:
+            near.setdefault(t, []).extend(u for u in dets if u != t)
+    part: dict[int, int] = {}
+    count = 0
+    for first in near:
+        if first in part:
+            continue
+        part[first] = number = count
+        count += 1
+        reached = [first]
+        for t in reached:
+            for u in near[t]:
+                if u not in part:
+                    part[u] = number
+                    reached.append(u)
+    return [part[dets[0]] for dets in edge_dets]
+
+
+def partners(total: list[int], joint: list[dict[int, int]], q: int, part: list[int]) -> list[list[int]]:
+    """The partners of every edge, in increasing order, with `part` as `parts` gives it."""
+    return [sorted(b for b, s in joint[a].items()
+                   if s > 0 and 10 * (q - 1) * s >= 3 * q * total[a] and part[a] != part[b])
             for a in range(len(total))]
 
 
@@ -214,7 +241,7 @@ class ReferenceWeightedUnionFind:
         q = dem.dimension
         total, joint = edge_chances(dem, decoder)
         self.lengths = edge_lengths(total, q) if lengths else [2] * len(total)
-        self.partners = partners(total, joint, q)
+        self.partners = partners(total, joint, q, parts(decoder.edge_dets))
 
     def decode_correction(self, syndrome) -> tuple[list[int], list[int]]:
         """(edges, powers) of the correction of one syndrome."""

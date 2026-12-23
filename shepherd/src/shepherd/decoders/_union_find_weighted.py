@@ -1,10 +1,10 @@
 """
-The set-up and the numba kernel of the two private options of "union_find": edge lengths from the
-chances of the edges, and a second pass that starts likely partners half grown. The rule is stated
+The set-up and the numba kernel of the private `_weighting` option of "union_find": edge lengths from
+the chances of the edges, and a second pass that starts likely partners half grown. The rule is stated
 in `_union_find_weighted_reference`, which is also its Python reference.
 
 `weighting` gives three flat arrays: the length of every edge and the partners of every edge in CSR
-form. Without the first option every length is 2, and without the second no edge has a partner.
+form. Without lengths every length is 2, and without the second pass no edge has a partner.
 `_decode_weighted` takes them in place of `_decode_batch`, and native/src/decode_growth.cpp takes
 them through `growth_tables`.
 """
@@ -53,7 +53,26 @@ def _sums(index: np.ndarray, values: np.ndarray, size: int) -> np.ndarray:
     return out
 
 
-def _partners(mechanism, edge, chance, total, ne: int, q: int) -> tuple:
+def _parts(edge_dets, num_detectors: int) -> np.ndarray:
+    """
+    For every edge, a label of the connected part of the detector graph that holds it: the edges
+    on two detectors join them, an edge on one detector joins nothing.
+    """
+    parent = list(range(num_detectors))
+
+    def find(t):
+        while parent[t] != t:
+            parent[t] = parent[parent[t]]
+            t = parent[t]
+        return t
+
+    for dets in edge_dets:
+        if len(dets) == 2:
+            parent[find(dets[0])] = find(dets[1])
+    return np.fromiter((find(dets[0]) for dets in edge_dets), dtype=np.int64, count=len(edge_dets))
+
+
+def _partners(mechanism, edge, chance, total, part, ne: int, q: int) -> tuple:
     """(partner_ptr, partner): the partners of edge a are partner[ptr[a]:ptr[a + 1]], increasing."""
     empty = np.zeros(ne + 1, dtype=np.int64), np.zeros(0, dtype=np.int32)
     if not mechanism.size:
@@ -63,7 +82,7 @@ def _partners(mechanism, edge, chance, total, ne: int, q: int) -> tuple:
     each = count[mechanism]                          # every entry meets all entries of its mechanism
     a = np.repeat(np.arange(mechanism.size), each)
     b = np.repeat(first[mechanism] - (np.cumsum(each) - each), each) + np.arange(a.size)
-    keep = a != b
+    keep = (a != b) & (part[edge[a]] != part[edge[b]])      # partners are in different parts
     a, b = a[keep], b[keep]
     if not a.size:
         return empty
@@ -93,7 +112,7 @@ def weighting(dem, lines, edge_dets, edge_coefs, *, lengths: bool, second_pass: 
     if outside.size:
         i = int(outside[0])
         raise ValueError(f"mechanism {i} (source {dem.mechanisms[i].source!r}) has probability "
-                         f"{float(probability[i])!r}: _lengths and _second_pass need probabilities in [0, 1]")
+                         f"{float(probability[i])!r}: _weighting needs probabilities in [0, 1]")
     mechanism, edge = _edges_of_mechanisms(lines, edge_dets, edge_coefs, dem.num_detectors, q)
     chance = np.floor(probability * float(_ONE)).astype(np.int64)
     total = _sums(edge, chance[mechanism], ne)
@@ -104,7 +123,8 @@ def weighting(dem, lines, edge_dets, edge_coefs, *, lengths: bool, second_pass: 
     else:
         length = np.full(ne, 2, dtype=np.int32)
     if second_pass:
-        partner_ptr, partner = _partners(mechanism, edge, chance, total, ne, q)
+        partner_ptr, partner = _partners(mechanism, edge, chance, total,
+                                         _parts(edge_dets, dem.num_detectors), ne, q)
     else:
         partner_ptr, partner = np.zeros(ne + 1, dtype=np.int64), np.zeros(0, dtype=np.int32)
     return length, partner_ptr, partner

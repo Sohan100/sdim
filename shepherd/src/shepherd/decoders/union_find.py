@@ -1852,19 +1852,20 @@ class QuditUnionFindDecoder(Decoder, name="union_find"):
     names_lines = True
 
     def __init__(self, max_cluster_cells: int = DEFAULT_MAX_CLUSTER_CELLS, edges: str = "auto",
-                 _lengths: bool = False, _second_pass: bool = False):
+                 _weighting: str | None = None):
         """
         Raises:
             ValueError: max_cluster_cells is not a positive int, or edges is not one of
                 "auto", "lines", "generators".
         """
         check_edges(edges)
-        # The private options of `_union_find_weighted`. A setting names one only when it is on,
+        # The private option of `_union_find_weighted`. A setting names it only when it is on,
         # so the fingerprint and the results rows of the plain decoder are unchanged.
-        options = {name: True for name, on in (("_lengths", _lengths), ("_second_pass", _second_pass)) if on}
+        if _weighting not in (None, "lengths", "second_pass", "both"):
+            raise ValueError(f'_weighting must be None, "lengths", "second_pass" or "both", got {_weighting!r}')
+        options = {} if _weighting is None else {"_weighting": _weighting}
         if options and edges == "lines":
-            raise ValueError(f'{" and ".join(options)} cannot be used with edges="lines": the edges have to be '
-                             "generators")
+            raise ValueError('_weighting cannot be used with edges="lines": the edges have to be generators')
         super().__init__(max_cluster_cells=_checked_max_cluster_cells(max_cluster_cells),
                          edges=edges, **options)
         self.edges = edges
@@ -1891,7 +1892,7 @@ class QuditUnionFindDecoder(Decoder, name="union_find"):
         best: dict[tuple, tuple[float, tuple, np.ndarray]] = {}
         invisible = ambiguous = 0
         if self._options and has_tables(dem):
-            raise ValueError("_lengths and _second_pass cannot be used on a model with table mechanisms")
+            raise ValueError("_weighting cannot be used on a model with table mechanisms")
         model = edge_model(dem, resolved)
         for mech in model.mechanisms:
             for t in mech.generators[0]:
@@ -1936,10 +1937,10 @@ class QuditUnionFindDecoder(Decoder, name="union_find"):
         compiled._lines_model = dem            # read on the first decode_shots_with_lines call
         if self._options:
             if any(len(dets) > 2 for dets in compiled.edge_dets):
-                raise ValueError("_lengths and _second_pass need edges on at most two detectors, and this model "
+                raise ValueError("_weighting needs edges on at most two detectors, and this model "
                                  "has an edge on more")
             from shepherd.decoders._union_find_weighted import weighting
             compiled._weighting = weighting(dem, model, compiled.edge_dets, compiled.edge_coefs,
-                                            lengths="_lengths" in self.params,
-                                            second_pass="_second_pass" in self.params)
+                                            lengths=self.params["_weighting"] != "second_pass",
+                                            second_pass=self.params["_weighting"] != "lengths")
         return compiled
