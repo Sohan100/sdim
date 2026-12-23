@@ -362,7 +362,7 @@ public:
             }
             const bool noise = gate == kCoreN1 || gate == kCoreN2;
             if (gate == kCoreOutput || gate == kCoreDecision) continue;     // annotations
-            if (size && ((gate > kCoreMul && gate != kMeasureReset) || (frames_ && noise && kind.channel == 't'))) return false;
+            if (size && gate > kCoreMul && gate != kMeasureReset) return false;
             if (gate == kCoreTick || gate == 0 || size == 0 || (noise && !noise_) || (gate <= 4 && !paulis_)) continue;
             out_.runs.push_back({gate, c_.kind_of(row), c_.words() + from, size / core_step(kind.shape), row});
         }

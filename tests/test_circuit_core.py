@@ -1,12 +1,13 @@
 """The circuit object of the extension: what it holds, and that its engines give the rows of the present ones."""
 import random
+import re
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 import pytest
 
 from sdim import Circuit, _backend, _circuit_core
-from sdim._circuit_core import _GATE_IDS, core_of_text, frame_shots, new_core, noiseless_shot
+from sdim._circuit_core import _GATE_IDS, core_of_text, frame_shots, held_of, new_core, noiseless_shot
 from sdim._frame_forward import ForwardShots, plan_of
 from sdim._symbol_run import one_shot
 from sdim.stim_io import from_stim
@@ -61,7 +62,7 @@ def listed(circuit):
     return out
 
 
-def same_frames(core, circuit, shots, seed):
+def same_frames(core, circuit, shots, seed, objects=()):
     plan = plan_of([circuit], circuit.num_qudits, circuit.dimension)
     dtype = np.uint8 if circuit.dimension <= 256 else np.int64
     want = [np.empty((shots, width), dtype=dtype) for width in plan.widths]
@@ -71,10 +72,10 @@ def same_frames(core, circuit, shots, seed):
         with pytest.MonkeyPatch.context() as patch:
             patch.setattr(_circuit_core, "_MOST_WRITTEN", 0)
             _circuit_core._facts.cache_clear()
-            for a, b in zip(frame_shots(core, shots, seed, dtype), want):
+            for a, b in zip(frame_shots(core.copy(), shots, seed, dtype, objects), want):
                 assert np.array_equal(a, b)
         _circuit_core._facts.cache_clear()
-    got = frame_shots(core, shots, seed, dtype)
+    got = frame_shots(core, shots, seed, dtype, objects)
     assert got is not None
     for a, b in zip(got, want):
         assert a.dtype == b.dtype and np.array_equal(a, b)
@@ -164,11 +165,6 @@ def test_many_rounds_stay_folded():
 ])
 def test_other_text_is_left_to_the_present_reader(text):
     assert core_of_text(text) is None
-
-
-@pytest.mark.parametrize("text", ["DEPOLARIZE1(0.3) 0\nM 0\nDETECTOR rec[-1]"])
-def test_noise_with_a_table_of_its_own_is_left_to_the_present_sampler(text):
-    assert frame_shots(core_of_text(text), 1, 1) is None
 
 
 @pytest.mark.parametrize("isa", _backend.native_supported_isas())
@@ -453,3 +449,78 @@ def test_threads_draw_from_one_table():
         for got in pool.map(lambda _: frame_shots(core, 3000, 8), range(40)):
             for a, b in zip(got, want):
                 assert np.array_equal(a, b)
+
+
+def every_noise(q, rng, n=6, size=60):
+    """A circuit with loops and noise of all kinds, among them rates up to 1, tables, and rates that share a group."""
+    c = Circuit(n, q)
+    for _ in range(size):
+        a, b = rng.sample(range(n), 2)
+        name = rng.choice(["H", "P", "CNOT", "CZ_INV", "M", "RESET", "M_X", "MUL", "table", "N1", "N1", "N2"])
+        if name == "table":
+            kind = rng.randrange(4 if q < 4 else 3)
+            if kind == 0:
+                c.add_gate("N1", [a, b], pauli_probs={(1, 0): 0.2, (q - 1, 1): rng.choice((0.1, 0.7))})
+            elif kind == 1:
+                c.add_gate("N2", a, b, pauli_probs={"X*,Z*": 0.01, "Z*,X*": 0.02})
+            elif kind == 2:
+                c.add_gate("N1", a, pauli_probs={"X*": 0.005})
+            else:
+                dist = [30.0] + [rng.random() for _ in range(q ** 4 - 1)]
+                c.add_gate("N2", a, b, prob_dist=[x / sum(dist) for x in dist])
+        elif name == "N1":
+            c.add_gate(name, [a, b], prob=rng.choice((0.001, 0.0011, 0.3, 0.4, 0.5, 0.7, 0.9, 1.0)), noise_channel=rng.choice("fpd"))
+        elif name == "N2":
+            c.add_gate(name, a, b, prob=rng.choice((0.002, 0.5, 0.95, 1.0)))
+        elif name == "MUL":
+            c.add_gate(name, a, a=rng.randrange(1, q))
+        else:
+            c.add_gate(name, a, *([b] if name.startswith("C") else []))
+    c.add_gate("M", list(range(n)))
+    c.add_gate("DETECTOR", expr="rec[-1] + rec[-3]")
+    c.add_gate("DETECTOR", expr=f"{q - 1}*rec[-2]")
+    c.add_gate("LOGICAL_OBSERVABLE", expr="rec[-4]")
+    return c
+
+
+@pytest.mark.parametrize("q", PRIMES)
+def test_noise_of_every_kind(q):
+    planned = 0
+    for k in range(10):
+        rng = random.Random(q + k)
+        circuit = every_noise(q, rng) * rng.choice((1, 40))
+        held = held_of(circuit)
+        for shots in 1, 70, 1500:
+            same_frames(held.core, circuit, shots, k, held.objects)
+        # The table that is kept, and a copy that changes after it.
+        assert held.core.table_bytes() > 0
+        same_frames(held.core, circuit, 5, k + 1, held.objects)
+        planned += held_of(circuit).core.frame_shots(1, 1, *_circuit_core._facts(q, np.int64), "scalar", None, 0.0) is False
+        circuit.add_gate("N1", 0, pauli_probs={(1, 0): 0.6})
+        held = held_of(circuit)
+        same_frames(held.core, circuit, 300, k, held.objects)
+    assert planned > 5
+
+
+@pytest.mark.parametrize("q", [2, 3, 32771])
+def test_large_rates_in_text(q):
+    """Up to the rates that leave a qudit without any information, where the reader stops."""
+    limits = {"X_ERROR": 1 - 1 / q, "Z_ERROR": 1 - 1 / q, "DEPOLARIZE1": 0.75, "DEPOLARIZE2": 0.9375}
+    for part in 0.3, 0.6, 0.9, 1:
+        def noisy(match):
+            return f"{match[1]}({int(limits[match[1]] * part * 1e6) / 1e6})"
+        text = re.sub(r"(\w*ERROR|DEPOLARIZE\d)\(.*?\)", noisy, MEMORY)
+        core = core_of_text(text, q)
+        assert core is not None and text != MEMORY
+        for shots in 1, 9, 2000:
+            same_frames(core, from_stim(text, q), shots, 4)
+
+
+def test_what_the_forward_sampler_refuses():
+    core = new_core(2, 3)
+    core.append_row(17, 1, [0], "t", 0.0, 0, 0, 0)
+    core.append_row(14, 1, [0])
+    core.append_sum(False, [-1], [1])
+    assert frame_shots(core, 3, 1) is None                                              # without its table
+    assert frame_shots(core, 3, 1, objects=[{"pauli_probs": {(1, 0): 1.5}}]) is None    # which isn't valid
+    assert frame_shots(core, 3, 1, objects=[{"pauli_probs": {(1, 0): 1.0}}])[0].tolist() == [[1]] * 3

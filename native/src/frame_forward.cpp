@@ -309,6 +309,11 @@ struct Group {
         while (guide.size() << kGuide < end) guide.push_back(static_cast<uint32_t>(runs.size() - 1));
         return pairs.data() + old;
     }
+    // The same without the qudits, behind `before` gates.
+    void add_run(int64_t before, int64_t n, uint32_t kind) {
+        if (runs.empty() || runs.back().kind != kind) runs.push_back({before, 0, kind});
+        while (static_cast<int64_t>(guide.size()) << kGuide < before + n) guide.push_back(static_cast<uint32_t>(runs.size() - 1));
+    }
     SDIM_FF_INLINE const Run& run(uint64_t i) const {
         size_t r = guide[i >> kGuide];
         while (r + 1 < runs.size() && runs[r + 1].first <= static_cast<int64_t>(i)) ++r;
@@ -1079,6 +1084,7 @@ struct Plan {
     const CircuitCore* core = nullptr;
     CoreRuns runs;
     std::vector<int64_t> group_sizes;
+    bool by_run = false;                // whether the groups have the kinds of their gates, in runs, which first events need
     std::vector<std::pair<int32_t, uint32_t>> noise;    // by kind of the circuit object: the group, or -1, and the kind here
 };
 
@@ -1458,8 +1464,7 @@ public:
         }
     }
 
-    // The errors of shot 0, see FrameForward::core_events. With kNamed the groups have only their sizes.
-    template <bool kNamed>
+    // The errors of shot 0, see FrameForward::core_events.
     void first_events(const CoreRuns& runs, std::vector<CoreRecords::Error>& out) {
         take(0, 1, 0, 1);
         events_.clear();
@@ -1472,15 +1477,9 @@ public:
             events_.push_back({0, 0, 0, {v[0], v[1], v[2], v[3]}});
             shares_.push_back(share);
         };
-        if constexpr (kNamed) {
-            draw_events<true>(0, 1, 0, 1, [&](const Block& block, uint64_t source, uint64_t share, int64_t, const uint32_t* v) {
-                add(block, source, share, v);
-            }, [](const Block&, int64_t, int64_t, Lanes&) { return false; });
-        } else {
-            draw_events(0, 1, 0, 1, [&](const Block& block, const Group::Run&, const Group::Pair&, uint64_t source, int64_t, const uint32_t* v) {
-                add(block, source, 0, v);
-            }, [](const Block&, int64_t, int64_t, Lanes&) { return false; });
-        }
+        draw_events<true>(0, 1, 0, 1, [&](const Block& block, uint64_t source, uint64_t share, int64_t, const uint32_t* v) {
+            add(block, source, share, v);
+        }, [](const Block&, int64_t, int64_t, Lanes&) { return false; });
         out.clear();
         if (found.empty()) return;
         for (size_t e = 0; e < found.size(); ++e) order_.push_back(e);
@@ -1503,7 +1502,7 @@ public:
                     const uint64_t e = order_[place.next];
                     if (found[e].first != static_cast<uint64_t>(group) || found[e].second >= stop) break;
                     const Kind& own = p_.kinds[kind];
-                    if (kNamed && !own.all && shares_[e] >= own.keep) continue;
+                    if (!own.all && shares_[e] >= own.keep) continue;
                     const uint32_t* v = events_[e].v;
                     const int64_t gate = gates + static_cast<int64_t>(found[e].second - begin);
                     if (out.empty() || out.back().gate != gate) out.push_back({gate, {}});
@@ -1940,7 +1939,7 @@ private:
     // all wanted, and returns whether it did.
     //
     // With kNamed the events name their source only: emit(block, source, share, shot, exponents), where a source whose kind has a
-    // `keep` has the event if share < keep.
+    // `keep` has the event if share < keep. With by_run that has been checked, and share is 0.
     template <bool kNamed = false, class Emit, class Whole>
     SDIM_FF_INLINE void draw_events(int64_t first, int64_t tiles, int64_t from, int64_t to, Emit&& emit, Whole&& whole) {
         const uint64_t mask = static_cast<uint64_t>(p_.shots - 1);
@@ -2002,8 +2001,20 @@ private:
                         const uint64_t source = high(own[0], count);
                         if constexpr (kNamed) {
                             uint32_t v[4] = {0, 0, 0, 0};
-                            values(block, Kind{}, field, own + kLanes, q, v);
-                            if (v[0] | v[1] | v[2] | v[3]) emit(block, begin + source, own[0] * count, shot, v);
+                            uint64_t share = own[0] * count;
+                            if (p_.by_run) {
+                                const Kind& kind = p_.kinds[sites.run(begin + source).kind];
+                                if (!block.equal && !kind.all && share >= kind.keep) continue;
+                                if (block.form >= kFirstEvent && !block.every &&
+                                    !seen_.add(source * static_cast<uint64_t>(p_.shots) + (field & mask))) {
+                                    continue;
+                                }
+                                values(block, kind, field, own + kLanes, q, v);
+                                share = 0;
+                            } else {
+                                values(block, Kind{}, field, own + kLanes, q, v);
+                            }
+                            if (v[0] | v[1] | v[2] | v[3]) emit(block, begin + source, share, shot, v);
                             continue;
                         } else {
                         const Group::Run& run = sites.run(begin + source);
@@ -2396,70 +2407,59 @@ public:
         return true;
     }
 
-    // The noise of a circuit object of any kind, for ForwardPlan and finish(). kind_of(gate, channel, p, slot) gives (group, kind),
-    // or None for noise that never happens. Its shots then have events only, see core_events. False as in read_core.
-    bool read_core_noise(const CircuitCore& core, nb::handle kind_of) {
+    // The same for noise of any kind, with finish() to come next, from ForwardPlan. kind_of(gate, channel, p, slot) gives (group,
+    // kind), or None for noise that never happens. This object holds the circuit from then on. False as in read_core.
+    bool read_core_kinds(std::shared_ptr<const CircuitCore> held, CoreList what, nb::handle kind_of) {
+        const CircuitCore& core = *held;
         Plan& p = plan_;
-        if (ready_ || core.qudits() != p.circuit.n || core.dimension() != p.circuit.q || core.totals().operations > int64_t{1} << 26 ||
-            !list_runs(core, CoreList::noise, kMostRuns, p.runs)) {
+        if (ready_ || p.core || core.qudits() != p.circuit.n || core.dimension() != p.circuit.q ||
+            core.totals().records >= int64_t{1} << 40 || !list_runs(core, what, kMostRuns, p.runs)) {
             return false;
         }
-        p.core = &core;
         p.circuit.records = core.totals().records;
+        p.circuit.detectors = core.totals().detectors;
         p.noise.assign(core.kinds().size(), {-1, 0});
         std::vector<char> known(core.kinds().size(), 0);
         for (const CoreRun& run : p.runs.runs) {
+            if (run.gate != kN1 && run.gate != kN2) continue;
             const auto k = static_cast<size_t>(run.kind);
-            if ((run.gate != kN1 && run.gate != kN2) || known[k]) continue;
-            known[k] = 1;
-            const CoreKind kind = core.kinds()[k];
-            const nb::object made = kind_of(run.gate, std::string(kind.channel ? 1 : 0, kind.channel), kind.p, kind.slot);
-            if (made.is_none()) continue;
-            const auto group = nb::cast<int64_t>(made[0]);
-            if (group < 0 || group >= kMaxIndex) throw nb::value_error("FrameForward: a group is out of range");
-            p.noise[k] = {static_cast<int32_t>(group), nb::cast<uint32_t>(made[1])};
-            while (p.circuit.groups.size() <= static_cast<size_t>(group)) p.circuit.add_group();
+            if (!known[k]) {
+                known[k] = 1;
+                const CoreKind& kind = core.kinds()[k];
+                const nb::object made = kind_of(run.gate, std::string(kind.channel ? 1 : 0, kind.channel), kind.p, kind.slot);
+                if (!made.is_none()) {
+                    const auto group = nb::cast<int64_t>(made[0]);
+                    if (group < 0 || group >= kMaxIndex) throw nb::value_error("FrameForward: a group is out of range");
+                    p.noise[k] = {static_cast<int32_t>(group), nb::cast<uint32_t>(made[1])};
+                    while (p.circuit.groups.size() <= static_cast<size_t>(group)) p.circuit.add_group();
+                    p.group_sizes.resize(p.circuit.groups.size(), 0);
+                }
+            }
+            const auto [group, kind] = p.noise[k];
+            if (group < 0) continue;
+            int64_t& size = p.group_sizes[static_cast<size_t>(group)];
+            p.circuit.groups[static_cast<size_t>(group)].add_run(size, run.count, kind);
+            if ((size += run.count) >= int64_t{1} << 40) return false;
         }
-        write_out();
-        p.core = nullptr;       // the caller keeps it only for this call
-        p.runs = {};
+        p.by_run = true;
+        held_core_ = std::move(held);
+        p.core = held_core_.get();
         return true;
     }
+    bool of_core(const CircuitCore& core) const { return ready_ && plan_.core == &core; }
 
-    // The errors of shot 0, by the number of their noise gate in the circuit. `runs` are the `noise` of the circuit that was read.
-    void core_events(const CoreRuns& runs, uint64_t start, uint64_t gamma, std::vector<CoreRecords::Error>& out) const {
-        const auto as = [&](auto ring) {
-            Run<decltype(ring)> run(plan_, ring, start, gamma, slow_count_);
-            if (plan_.core) {
-                run.template first_events<true>(runs, out);
-            } else {
-                run.template first_events<false>(runs, out);
-            }
-        };
-        if (!ready_) throw nb::value_error("FrameForward: there is no plan yet");
+    // The errors of shot 0, by the number of their noise gate in the circuit object.
+    void core_events(uint64_t start, uint64_t gamma, std::vector<CoreRecords::Error>& out) const {
+        if (!ready_ || !plan_.core) throw nb::value_error("FrameForward: there is no plan yet");
         if (plan_.circuit.q == 2) {
-            as(Bits{});
+            Run<Bits>(plan_, Bits{}, start, gamma, slow_count_).first_events(plan_.runs, out);
         } else {
-            as(Residues<uint32_t>{static_cast<uint64_t>(plan_.circuit.q)});
+            const Residues<uint32_t> ring{static_cast<uint64_t>(plan_.circuit.q)};
+            Run<Residues<uint32_t>>(plan_, ring, start, gamma, slow_count_).first_events(plan_.runs, out);
         }
     }
     const CoreRuns& runs() const { return plan_.runs; }
     CoreRuns take_runs() { return std::move(plan_.runs); }
-    // Whether read_core_noise() has read this circuit, or one with the same noise.
-    bool fits(const CircuitCore& core, const CoreRuns& runs) const {
-        if (!ready_ || plan_.core || core.dimension() != plan_.circuit.q || plan_.noise.size() != core.kinds().size()) return false;
-        std::vector<int64_t> sizes(plan_.circuit.groups.size(), 0);
-        for (const CoreRun& run : runs.runs) {
-            if (run.gate != kN1 && run.gate != kN2) continue;
-            const int32_t group = plan_.noise[static_cast<size_t>(run.kind)].first;
-            if (group >= 0) sizes[static_cast<size_t>(group)] += run.count;
-        }
-        for (size_t g = 0; g < sizes.size(); ++g) {
-            if (sizes[g] != plan_.circuit.groups[g].size()) return false;
-        }
-        return true;
-    }
-
     // What sdim._frame_forward.ForwardPlan does before finish(), for the kinds of read_plain. slow_count(three limbs of the
     // mean, word) is the number of candidates that quick_count leaves open. Returns the expected number of events in a shot.
     double prepare(int64_t per_word, int64_t fill_width, int64_t least_events, int64_t most_work, int64_t most_events,
@@ -2552,7 +2552,7 @@ public:
         }
         slow_count_ = std::move(slow_count);
         ready_ = true;
-        return expected_ = total.value();
+        return total.value();
     }
 
     // The blocks and kinds as finish() takes them, for tests.
@@ -2646,12 +2646,15 @@ public:
     }
 
     // The number of sites of each kind.
+    int64_t group_size(int64_t g) const {
+        return plan_.core ? plan_.group_sizes[static_cast<size_t>(g)] : plan_.circuit.groups[static_cast<size_t>(g)].size();
+    }
     nb::list counts(int64_t kinds) const {
         std::vector<int64_t> found(static_cast<size_t>(std::max<int64_t>(kinds, 0)), 0);
         for (const Group& g : plan_.circuit.groups) {
             for (size_t r = 0; r < g.runs.size(); ++r) {
                 if (g.runs[r].kind >= found.size()) throw nb::value_error("FrameForward: a kind is out of range");
-                found[g.runs[r].kind] += (r + 1 < g.runs.size() ? g.runs[r + 1].first : g.size()) - g.runs[r].first;
+                found[g.runs[r].kind] += (r + 1 < g.runs.size() ? g.runs[r + 1].first : group_size(&g - plan_.circuit.groups.data())) - g.runs[r].first;
             }
         }
         nb::list out;
@@ -2683,7 +2686,7 @@ public:
             made.mean = nb::cast<double>(b[7]);
             if (made.group < 0 || made.group >= static_cast<int64_t>(p.circuit.groups.size()) || made.first < 0 ||
                 made.count < 1 || made.words < 0 || made.words > 8 ||
-                made.first + made.count > static_cast<int64_t>(p.circuit.groups[static_cast<size_t>(made.group)].size())) {
+                made.first + made.count > group_size(made.group)) {
                 throw nb::value_error("FrameForward: a block is out of range");
             }
             p.blocks.push_back(made);
@@ -2744,7 +2747,6 @@ public:
         }
         return all;
     }
-    double expected() const { return expected_; }
     int64_t gate_count() const { return static_cast<int64_t>(plan_.circuit.gates.size()); }
 
     // For a circuit object after prepare(): the table for a call of many shots, from the circuit with its loops written out.
@@ -2761,7 +2763,7 @@ public:
         if (made) {
             drop(plan_.runs.runs, plan_.runs.rounds);
         } else {
-            for (Group& g : c.groups) g = Group{};
+            for (Group& g : c.groups) drop(g.pairs);
         }
         return made;
     }
@@ -2873,6 +2875,7 @@ private:
         std::vector<Term> logical;
         std::vector<int64_t> logical_ends;
         int64_t record = 0;
+        for (Group& g : c.groups) g = Group{};
         c.ends.assign(1, 0);
         const auto take = [](Group::Pair* to, const uint32_t* w, int64_t count, bool two, uint32_t second) {
             if (two) {
@@ -2953,7 +2956,7 @@ private:
     std::unique_ptr<Table> table_;
     nb::object slow_count_;
     bool ready_ = false;
-    double expected_ = 0.0;         // of prepare(), the events in a shot
+    std::shared_ptr<const CircuitCore> held_core_;      // of read_core_kinds()
 };
 
 // The next 64 bits of a NumPy BitGenerator, from its capsule, whose struct NumPy documents in numpy/random/bitgen.h. The
@@ -2975,36 +2978,53 @@ static constexpr int64_t kTableShots = 256, kTableShotsAbove = 64;
 
 struct CoreFrame {
     std::shared_ptr<const CircuitCore> core;
-    FrameForward frame;
+    std::unique_ptr<FrameForward> own;
+    nb::object plan;                // or the FrameForward of a ForwardPlan
+    FrameForward* frame = nullptr;
+    double expected = 0.0;          // events in a shot
     bool from_table = false;
-    explicit CoreFrame(std::shared_ptr<const CircuitCore> of) : core(std::move(of)), frame(core->qudits(), core->dimension()) {}
 };
 
 bool wants_table(const CircuitCore& core, int64_t shots) { return shots >= (core.dimension() == 2 ? kTableShots : kTableShotsAbove); }
 
-size_t core_frame_bytes(const CoreFrame& f) { return f.frame.bytes(); }
+size_t core_frame_bytes(const CoreFrame& f) { return f.frame->bytes(); }
 
 std::shared_ptr<const CoreFrame> make_core_frame(std::shared_ptr<const CircuitCore> core, nb::handle rate_of, nb::object slow_count,
                                                  int64_t per_word, int64_t fill_width, int64_t most_work, int64_t most_written, bool table) {
-    auto made = std::make_shared<CoreFrame>(std::move(core));
-    if (!made->frame.read_core(*made->core, CoreList::frames, rate_of)) return nullptr;
-    made->frame.prepare(per_word, fill_width, kEvents, most_work, int64_t{1} << 14, std::move(slow_count));
-    made->from_table = table && made->frame.make_core_table(most_written);
+    auto made = std::make_shared<CoreFrame>();
+    made->own = std::make_unique<FrameForward>(core->qudits(), core->dimension());
+    made->frame = made->own.get();
+    made->core = std::move(core);
+    if (!made->frame->read_core(*made->core, CoreList::frames, rate_of)) return nullptr;
+    made->expected = made->frame->prepare(per_word, fill_width, kEvents, most_work, int64_t{1} << 14, std::move(slow_count));
+    made->from_table = table && made->frame->make_core_table(most_written);
+    return made;
+}
+
+std::shared_ptr<const CoreFrame> core_frame_of(std::shared_ptr<const CircuitCore> core, nb::object plan, double expected,
+                                               int64_t most_written, bool table) {
+    auto made = std::make_shared<CoreFrame>();
+    made->frame = &nb::cast<FrameForward&>(plan);
+    if (!made->frame->of_core(*core)) return nullptr;
+    made->plan = std::move(plan);
+    made->core = std::move(core);
+    made->expected = expected;
+    made->from_table = table && made->frame->make_core_table(most_written);
     return made;
 }
 
 void draw_core_frame(const CoreFrame& f, nb::handle share, uint64_t start, uint64_t gamma, int64_t count, uint8_t* det, uint8_t* obs, int item, Isa isa) {
     const auto draw = [&](int64_t from, int64_t to) {
         if (from < 0 || to > count || from > to) throw nb::value_error("these aren't shots of the call");
-        f.frame.draw_core(start, gamma, from, to, count, det, obs, item, isa, f.from_table);
+        f.frame->draw_core(start, gamma, from, to, count, det, obs, item, isa, f.from_table);
     };
     // The parts meet at multiples of `size`, so that no tile is drawn twice.
-    const int64_t size = std::max<int64_t>(f.frame.shots(), 512);
+    const int64_t size = std::max<int64_t>(f.frame->shots(), 512);
     if (count <= size) {
         draw(0, count);
     } else {        // it has called `draw` for all shots, and no thread is in it any more, when it returns or raises
         const CoreTotals& all = f.core->totals();
-        share(nb::cpp_function(draw), count, size, all.records + all.detectors + all.observables, f.frame.expected());
+        share(nb::cpp_function(draw), count, size, all.records + all.detectors + all.observables, f.expected);
     }
 }
 
@@ -3013,20 +3033,21 @@ bool core_events(const CircuitCore& core, CoreRuns& runs, nb::handle rate_of, nb
     FrameForward frame(core.qudits(), core.dimension());
     if (!frame.read_core(core, CoreList::noise, rate_of)) return false;
     frame.prepare(per_word, fill_width, kEvents, most_work, int64_t{1} << 14, std::move(slow_count));
-    frame.core_events(frame.runs(), start, gamma, out);
+    frame.core_events(start, gamma, out);
     runs = frame.take_runs();
     return true;
 }
 
-bool core_read_noise(const CircuitCore& core, nb::handle frame, nb::handle kind_of) {
-    return nb::cast<FrameForward&>(frame).read_core_noise(core, kind_of);
+bool core_read_kinds(std::shared_ptr<const CircuitCore> core, nb::handle frame, bool frames, nb::handle kind_of) {
+    return nb::cast<FrameForward&>(frame).read_core_kinds(std::move(core), frames ? CoreList::frames : CoreList::noise, kind_of);
 }
 
 bool core_events_of(const CircuitCore& core, nb::handle frame, CoreRuns& runs, uint64_t start, uint64_t gamma,
                     std::vector<CoreRecords::Error>& out) {
     const auto& plan = nb::cast<const FrameForward&>(frame);
-    if (!list_runs(core, CoreList::noise, kMostRuns, runs) || !plan.fits(core, runs)) return false;
-    plan.core_events(runs, start, gamma, out);
+    if (!plan.of_core(core)) return false;
+    plan.core_events(start, gamma, out);
+    runs = plan.runs();
     return true;
 }
 

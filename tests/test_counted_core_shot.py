@@ -198,7 +198,7 @@ def test_what_the_shot_leaves_to_others():
 
 
 def test_a_plan_of_another_circuit():
-    from sdim._circuit_core import _facts, _noise_plan
+    from sdim._circuit_core import _facts, _plan_of
     table = [{"pauli_probs": {(1, 0): 0.5}}]
     cores = []
     for count in 1, 2:
@@ -207,7 +207,7 @@ def test_a_plan_of_another_circuit():
             core.append_row(17, 1, [0, 1], "t", 0.0, 0, 0, 0)
         core.append_row(14, 1, [0, 1])
         cores.append(core)
-    plan = _noise_plan(cores[0], table)
+    plan = _plan_of(cores[0], table, False)
     facts = _facts(3, "auto")[2]
     assert cores[0].counted_shot(1, facts, plan.native, "scalar") is not None
     assert cores[1].counted_shot(1, facts, plan.native, "scalar") is None

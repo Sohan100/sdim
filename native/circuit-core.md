@@ -23,7 +23,7 @@ A failed allocation raises `MemoryError` and leaves the object as it was. One ca
 `list_runs` gives an engine one entry for each row that runs, with a pointer to its words. The rounds of a loop get the same pointers, and no operation is copied.
 
 - **Noiseless shot.** `core_shot` runs the kernel of `symbol_run.cpp` on these entries. It knows the rounds from the loops and leaves out those that repeat. The records are those of `one_shot`.
-- **Frames.** `core_frame` counts the noise gates of each kind, makes the tiles and blocks as `FrameForward` does, draws the events and runs the gates. The rows are those of `FrameForward` for the same seed, for any number of shots.
+- **Frames.** `core_frame` counts the noise gates of each kind, makes the tiles and blocks as `FrameForward` does, draws the events and runs the gates. The rows are those of `FrameForward` for the same seed, for any number of shots. Large rates and noise with a table need tables that Python makes. For them `_plan_of` in `sdim/_circuit_core.py` lets `ForwardPlan` make its plan from the noise of the object, and the object runs its own rows with it. The gates and the kernel are the same.
 - **Shot with noise.** `noisy_records` runs the noiseless kernel, and the errors go through the circuit as one Pauli next to it. Pauli errors don't change which outcomes are random. Such a record is the number drawn. The kernel goes on with that number minus the shift of the errors at that place, so later records that depend on it are right. The records and both generators after it are those of a tableau shot.
 - **Error model.** It still needs a reader for the entries. It goes backwards, so it takes the list from the end.
 
@@ -55,6 +55,19 @@ The object keeps its table, and copies share it until one of them changes. Any c
 | 21 | 1,000 | 0.01 | 1,114 | 1,120 | 641 | 633 | 105 |
 
 One more shot after such a call takes 2 µs at d = 11 and 5 µs at d = 21.
+
+With one thread and rounds = d, in µs, for noise that needs a plan. "Large rates" are p = 0.4 before each measurement, "table" is one N1 gate with `pauli_probs`, both next to p = 0.001.
+
+| d | noise | first 1,024 shots, object / FrameForward | the next 1,024 | one shot | one more shot |
+| --- | --- | --- | --- | --- | --- |
+| 5 | large rates | 1,288 / 1,408 | 1,143 / 1,202 | 140 / 205 | 127 / 81 |
+| 5 | table | 402 / 416 | 95 / 101 | 304 / 274 | 265 / 54 |
+| 11 | large rates | 11,524 / 11,798 | 11,028 / 11,168 | 374 / 514 | 312 / 239 |
+| 11 | table | 1,050 / 1,163 | 433 / 415 | 412 / 581 | 355 / 111 |
+| 21 | large rates | 79,645 / 77,358 | 76,953 / 76,935 | 1,604 / 2,376 | 1,430 / 1,198 |
+| 21 | table | 5,206 / 5,402 | 2,403 / 2,567 | 969 / 1,866 | 768 / 351 |
+
+The last column is slower than with a kept `ForwardPlan`, since a small call keeps nothing and makes the plan again.
 
 From the object or the `Circuit` to 1,024 detector shots at q = 2, in ms, each program timed alone. `FrameForward` makes its table too.
 

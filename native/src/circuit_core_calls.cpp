@@ -253,8 +253,10 @@ nb::object noiseless_shot(const Handle& self, U64 seed, I64 shot, bool resets, c
 }
 
 // (detectors, observables) of shots 0 .. shots - 1, the rows of the forward frame sampler for this seed. facts is what
-// sdim._circuit_core keeps for a dimension. None if the other ways have to take the circuit.
-nb::object frame_shots(Handle& self, I64 shots, U64 seed, nb::handle dtype, int item, nb::tuple facts, const char* isa_name) {
+// sdim._circuit_core keeps for a dimension. None if the other ways have to take the circuit, False for noise
+// that needs a plan, which comes with the next call.
+nb::object frame_shots(Handle& self, I64 shots, U64 seed, nb::handle dtype, int item, nb::tuple facts, const char* isa_name,
+                       nb::handle plan, double expected) {
     const Isa isa = isa_of(isa_name);
     const std::shared_ptr<CircuitCore> held = self.core;
     if (shots < 1 || held->in_loop() || !numpy_out_detail::numpy().ok()) return nb::none();
@@ -263,9 +265,10 @@ nb::object frame_shots(Handle& self, I64 shots, U64 seed, nb::handle dtype, int 
     std::shared_ptr<const CoreFrame> frame = self.frame;
     if (!frame) {
         const bool table = wants_table(*held, shots);
-        frame = make_core_frame(held, facts[0], facts[1], nb::cast<I64>(facts[3]), nb::cast<I64>(facts[4]), nb::cast<I64>(facts[5]),
+        if (!plan.is_none()) frame = core_frame_of(held, nb::borrow(plan), expected, nb::cast<I64>(facts[6]), table);
+        else frame = make_core_frame(held, facts[0], facts[1], nb::cast<I64>(facts[3]), nb::cast<I64>(facts[4]), nb::cast<I64>(facts[5]),
                                 nb::cast<I64>(facts[6]), table);
-        if (!frame) return nb::none();
+        if (!frame) return nb::bool_(false);
         if (table && self.core == held) self.frame = frame;     // Python code has run, which can have changed the circuit
     }
     void *det = nullptr, *obs = nullptr;
@@ -324,7 +327,7 @@ nb::object noisy_shot(const Handle& self, nb::handle python, nb::handle numpy, n
 }
 
 // The same shot with counter based numbers, the ones of shot 0 of a batch with this seed. `facts` is that of frame_shots. `plan` is
-// None, or a FrameForward that read_noise() and its finish() have made ready. False if the noise needs one, and None where the
+// None, or a FrameForward that read_kinds() and its finish() have made ready. False if the noise needs one, and None where the
 // other ways have to run.
 nb::object counted_shot(const Handle& self, U64 seed, nb::tuple facts, nb::handle plan, const char* isa_name) {
     const Isa isa = isa_of(isa_name);
@@ -403,12 +406,13 @@ void bind_circuit_core(nb::module_& m) {
         })
         .def("operations", &operations)
         .def("noiseless_shot", &noiseless_shot)
-        .def("frame_shots", &frame_shots)
+        .def("frame_shots", &frame_shots, nb::arg("shots"), nb::arg("seed"), nb::arg("dtype"), nb::arg("item"), nb::arg("facts"),
+             nb::arg("isa"), nb::arg("plan").none(), nb::arg("expected"))
         .def("noisy_shot", &noisy_shot)
         .def("counted_shot", &counted_shot, nb::arg("seed"), nb::arg("facts"), nb::arg("plan").none(), nb::arg("isa"))
-        .def("read_noise", [](const Handle& h, nb::handle frame, nb::handle kind_of) {
+        .def("read_kinds", [](const Handle& h, nb::handle frame, bool frames, nb::handle kind_of) {
             const std::shared_ptr<CircuitCore> held = h.core;
-            return !held->in_loop() && core_read_noise(*held, frame, kind_of);
+            return !held->in_loop() && core_read_kinds(held, frame, frames, kind_of);
         })
         // (slot, qudits) of each kind of noise gate with a table.
         .def("tables", [](const Handle& h) {

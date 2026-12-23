@@ -131,12 +131,15 @@ def counted_records(core, seed: int, objects=()):
     records = core.counted_shot(seed, facts, None, _backend.native_isa())
     if records is not False:
         return records
-    plan = _noise_plan(core, objects)
+    plan = _plan_of(core, objects, False)
     return None if plan is None else core.counted_shot(seed, facts, plan.native, _backend.native_isa())
 
 
-def _noise_plan(core, objects):
-    """The ForwardPlan of the noise of a circuit, for tables and large rates. None if it would refuse the noise."""
+def _plan_of(core, objects, frames: bool):
+    """
+    The ForwardPlan of the object for noise with tables and large rates, whose first events need tables that Python makes. Without
+    `frames` it is for the errors alone. None if ForwardPlan refuses the noise.
+    """
     kinds = _Kinds(core.dimension)
 
     def kind_of(gate, channel, p, slot):
@@ -148,7 +151,7 @@ def _noise_plan(core, objects):
 
     native = _backend._native().FrameForward(core.num_qudits, core.dimension)
     try:
-        if not core.read_noise(native, kind_of):
+        if not core.read_kinds(native, frames, kind_of):
             return None
     except (_Unusual, IndexError):
         return None
@@ -184,10 +187,20 @@ def _facts(q: int, dtype) -> tuple:
     return dtype, dtype.itemsize, (_plain_rate, _slow_count, _share_shots, *_digits(q), rules.MAX_BLOCK_WORK, _MOST_WRITTEN)
 
 
-def frame_shots(core, shots: int, seed: int, dtype="auto"):
+def frame_shots(core, shots: int, seed: int, dtype="auto", objects=()):
+    """
+    (detectors, observables) of shots 0 .. shots - 1, the rows of FrameForward for this seed. `objects` are those of the
+    HeldCircuit, for noise with a table. None where FrameForward gives up too, or for a detector that isn't a sum of records.
+    """
     if not _is_prime_dimension(core.dimension):
         return None
-    return core.frame_shots(shots, seed, *_facts(core.dimension, dtype), _backend.native_isa())
+    facts = _facts(core.dimension, dtype)
+    out = core.frame_shots(shots, seed, *facts, _backend.native_isa(), None, 0.0)
+    if out is not False:
+        return out
+    plan = _plan_of(core, objects, True)
+    out = plan and core.frame_shots(shots, seed, *facts, _backend.native_isa(), plan.native, plan.expected)
+    return out or None
 
 
 # A call as a row, and a row as calls.

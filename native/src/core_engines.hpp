@@ -31,12 +31,19 @@ bool core_records(const CircuitCore& core, Isa isa, OutcomeSource& source, std::
 
 // frame_forward.cpp: a circuit ready for its detectors and observables. It holds the circuit, and never changes, so threads can
 // share it. rate_of and slow_count are sdim._frame_forward._plain_rate and _slow_count. With `table` it writes the loops out for the
-// table of a call of many shots, if that is at most `most_written` operations and the table isn't too large. Null for noise or a
-// circuit that the other ways have to take. The caller holds the GIL here and when it lets go of one.
+// table of a call of many shots, if that is at most `most_written` operations and the table isn't too large. Null for noise that
+// needs a plan, see core_frame_of, or a circuit that the other ways have to take. The caller holds the GIL here and when it lets go of one.
 struct CoreFrame;
 std::shared_ptr<const CoreFrame> make_core_frame(std::shared_ptr<const CircuitCore> core, nanobind::handle rate_of,
                                                  nanobind::object slow_count, std::int64_t per_word, std::int64_t fill_width,
                                                  std::int64_t most_work, std::int64_t most_written, bool table);
+// The same from the FrameForward of a ForwardPlan, which core_read_kinds has filled. It takes noise of every kind. `expected` are the
+// events in a shot. Null if it has read another circuit.
+std::shared_ptr<const CoreFrame> core_frame_of(std::shared_ptr<const CircuitCore> core, nanobind::object plan, double expected,
+                                               std::int64_t most_written, bool table);
+// Fills an empty FrameForward with the sizes and noise of a circuit, whose detectors come too with `frames`.
+// sdim._circuit_core._plan_of makes the plan from it. False for a circuit that the other ways have to take.
+bool core_read_kinds(std::shared_ptr<const CircuitCore> core, nanobind::handle frame, bool frames, nanobind::handle kind_of);
 // Whether a call of so many shots is worth the table.
 bool wants_table(const CircuitCore& core, std::int64_t shots);
 std::size_t core_frame_bytes(const CoreFrame& frame);
@@ -47,14 +54,11 @@ void draw_core_frame(const CoreFrame& frame, nanobind::handle share, std::uint64
                      std::uint8_t* det, std::uint8_t* obs, int item, Isa isa);
 
 // frame_forward.cpp: the errors of shot 0 of FrameForward for this key, by the number of their noise gate, and the `noise` runs of
-// the circuit. The arguments after `runs` are those of make_core_frame. False for noise that needs a plan from
-// sdim._frame_forward.ForwardPlan, which core_read_noise and core_events_of are for: the first fills the FrameForward of a plan
-// with the noise, and the second draws from it. False there for a circuit that is too long or isn't the plan's. The caller holds
-// the GIL.
+// the circuit. The arguments after `runs` are those of make_core_frame. False for noise that needs a plan,
+// from which core_events_of draws. That is false for the plan of another circuit. The caller holds the GIL.
 bool core_events(const CircuitCore& core, CoreRuns& runs, nanobind::handle rate_of, nanobind::object slow_count, std::int64_t per_word,
                  std::int64_t fill_width, std::int64_t most_work, std::uint64_t start, std::uint64_t gamma,
                  std::vector<CoreRecords::Error>& out);
-bool core_read_noise(const CircuitCore& core, nanobind::handle frame, nanobind::handle kind_of);
 bool core_events_of(const CircuitCore& core, nanobind::handle frame, CoreRuns& runs, std::uint64_t start, std::uint64_t gamma,
                     std::vector<CoreRecords::Error>& out);
 
