@@ -1035,8 +1035,9 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
   as long as before. The first shot of a new circuit took 1.0 ms at d = 11 where the
   default takes 2.7 ms. A new `Program` of a circuit that was sampled before is slower than with the
   default stream at that size, 0.7 ms against 0.2 ms, which keeps a cache for the circuit.
-  On 1,500 qudits with two rounds of 45,000 random gates and a measurement of all, the first shot took 70 ms
-  at q = 2 and 1.4 s at q = 3, where the default takes 0.61 s and 41 s.
+  On large random circuits the default is faster. On 1,500 qudits with two rounds of 45,000 random gates and
+  a measurement of all, the first shot took 75 ms at q = 2 and 2.0 s at q = 3, where the default takes 28 ms
+  and 87 ms. These times are from two checkouts, 0e79200a for this stream and 7d4cf1a4 for the default.
   The rows have the exact law of the default stream, and native and numba kernels give the same rows. They
   depend on the circuit, q and the seed only. With the option on, `measurement_results` holds a possible
   shot without noise, and the rows are not shifts from it. `docs/measurement-records.md` has the rules.
