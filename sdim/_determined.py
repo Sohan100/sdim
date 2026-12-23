@@ -44,7 +44,7 @@ def _take(pool, offset, length, k, part, event, out, count):
 
 
 @_kernel
-def _conditions(q, n, gate, qa, qb, scalar, records):
+def _conditions(q, n, gate, qa, qb, scalar, records, zero_start):
     """The (event, record, value) rows of the conditions, and their number."""
     pool = np.empty((max(64, 4 * n), 3), np.int64)
     offset = np.arange(n) * 4
@@ -105,8 +105,12 @@ def _conditions(q, n, gate, qa, qb, scalar, records):
             length[a], length[b] = length[b], length[a]
             capacity[a], capacity[b] = capacity[b], capacity[a]
     for k in range(n):
+        # |0> fixes Z; an unknown start fixes nothing, so there the Z part must vanish too.
         out, count = _take(pool, offset, length, k, 1, event, out, count)
         event += 1
+        if not zero_start:
+            out, count = _take(pool, offset, length, k, 2, event, out, count)
+            event += 1
     return out, count
 
 
@@ -151,15 +155,18 @@ def _rank(q: int, rows: np.ndarray) -> int:
     return len(pivots)
 
 
-def count_determined_measurements(circuit: Circuit) -> int:
+def count_determined_measurements(circuit: Circuit, *, unknown_input: bool = False) -> int:
     """
     The number of independent determined combinations of the measurement records.
 
-    At q = 2 this is `stim.Circuit.count_determined_measurements`: the number of measurements whose
-    result is fixed once the earlier ones are known.
+    This is the number of measurements whose result is fixed once the earlier ones are known, when
+    every qudit starts in |0>, or nothing is known of the start with `unknown_input`.  At q = 2 it
+    is `stim.Circuit.count_determined_measurements`, except that a result fixed by the outcome a
+    RESET throws away does not count here, since no record holds that outcome.
 
     Args:
         circuit (Circuit): A Clifford circuit of prime dimension.  Noise is ignored.
+        unknown_input (bool): Assume nothing about the start instead of |0> on every qudit.
 
     Returns:
         int: Between 0 and the number of M and M_X.
@@ -172,5 +179,5 @@ def count_determined_measurements(circuit: Circuit) -> int:
         raise ValueError(f"counting determined measurements needs a prime dimension, not {q}")
     gate, qa, qb, scalar = program_arrays(circuit, "count_determined_measurements")
     records = int(np.count_nonzero((gate == 14) | (gate == 15)))
-    out, count = _conditions(q, circuit.num_qudits, gate, qa, qb, scalar, records)
+    out, count = _conditions(q, circuit.num_qudits, gate, qa, qb, scalar, records, not unknown_input)
     return records - _rank(q, out[:count])

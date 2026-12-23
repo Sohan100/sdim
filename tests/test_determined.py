@@ -74,6 +74,22 @@ def test_equals_stim_on_random_circuits_without_resets():
         assert count_determined_measurements(_circuit(2, n, ops)) == _stim(n, ops).count_determined_measurements(), trial
 
 
+def test_unknown_input_equals_stim():
+    rng = np.random.default_rng(3)
+    for trial in range(1000):
+        n = int(rng.integers(1, 6))
+        ops = [op for op in _random_ops(rng, n) if op[0] != "RESET"]
+        found = count_determined_measurements(_circuit(2, n, ops), unknown_input=True)
+        assert found == _stim(n, ops).count_determined_measurements(unknown_input=True), trial
+
+
+@pytest.mark.parametrize("q", [2, 3, 7])
+def test_unknown_input(q):
+    once = _circuit(q, 1, [("M", [0])])
+    assert (count_determined_measurements(once), count_determined_measurements(once, unknown_input=True)) == (1, 0)
+    assert count_determined_measurements(_circuit(q, 1, [("M", [0]), ("M", [0])]), unknown_input=True) == 1
+
+
 def test_reset_of_an_entangled_qudit_determines_nothing():
     circuit = _circuit(2, 2, [("H", [0]), ("CNOT", [0, 1]), ("RESET", [1]), ("M", [0])])
     assert count_determined_measurements(circuit) == 0

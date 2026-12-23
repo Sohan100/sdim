@@ -27,7 +27,7 @@ class FaultLocation:
     Attributes:
         instruction (int): Position of the N1 or N2 gate in `circuit.operations`.
         tick (int): The number of TICKs before it.
-        gate (str): "N1" or "N2".
+        source (str): The gate's name as `ErrorMechanism.source` gives it.
         qudits (tuple[int, ...]): The qudits of the gate.
         pauli (Pauli): One fault of the gate that causes the error.
         invisible (list[Pauli]): Faults that change no detector and no observable.  Every product of
@@ -39,7 +39,7 @@ class FaultLocation:
 
     instruction: int
     tick: int
-    gate: str
+    source: str
     qudits: tuple
     pauli: Pauli
     invisible: list = field(default_factory=list)
@@ -47,7 +47,7 @@ class FaultLocation:
     probability: float = 0.0
 
     def __str__(self) -> str:
-        text = f"tick {self.tick}, instruction {self.instruction}: {self.gate} on {list(self.qudits)} applies {self.pauli}"
+        text = f"tick {self.tick}, instruction {self.instruction}: {self.source} on {list(self.qudits)} applies {self.pauli}"
         if self.invisible:
             text += f" (times {', '.join(map(str, self.invisible))})"
         return text if self.record is None else f"{text}, flipping rec[{self.record}]"
@@ -107,8 +107,9 @@ def _solve(columns: list, target: dict, q: int) -> tuple | None:
 class _Gate:
     """A noise gate: its unit responses in the order X, Z on each of its qudits."""
 
-    def __init__(self, instruction, tick, name, qudits, probability):
-        self.instruction, self.tick, self.name, self.qudits, self.probability = instruction, tick, name, qudits, probability
+    def __init__(self, instruction, tick, qudits):
+        self.instruction, self.tick, self.qudits = instruction, tick, qudits
+        self.source, self.probability = "", 0.0
         self.columns = [{} for _ in range(2 * len(qudits))]
         self.present = [False] * (2 * len(qudits))
         self.patterns: set | None = None      # supports of the listed class keys
@@ -128,7 +129,7 @@ def _gates(circuit: Circuit, compiled) -> list:
             tick += 1
         elif name in ("N1", "N2"):
             qudits = (op.qudit_index % n,) if name == "N1" else (op.qudit_index % n, op.target_index % n)
-            gate = _Gate(position, tick, name, qudits, 0.0)
+            gate = _Gate(position, tick, qudits)
             gates.append(gate)
             table = (op.params or {}).get("pauli_probs")
             if table:
@@ -157,6 +158,7 @@ def _gates(circuit: Circuit, compiled) -> list:
             index, previous = index + 1, location.ir_index
         gate = gates[index]
         gate.probability += location.probability
+        gate.source = location.source
         for coordinate, response in zip(_coordinates(location), location.responses):
             gate.columns[coordinate] = response
             gate.present[coordinate] = True
@@ -314,7 +316,7 @@ def explain_errors(circuit: Circuit, errors=None, *, one_location: bool = False)
                         after = gate.records[k]
                         if after is not None and powers[2 * k + (after[1] == "M_X")]:
                             record = after[0]
-                    locations.append(FaultLocation(gate.instruction, gate.tick, gate.name, gate.qudits,
+                    locations.append(FaultLocation(gate.instruction, gate.tick, gate.source, gate.qudits,
                                                    _pauli(gate, powers, q), [_pauli(gate, v, q) for v in basis],
                                                    record, gate.probability))
                     if one_location:

@@ -172,6 +172,8 @@ def test_flipped_records_shortest_errors_and_text():
         (location,) = explained.locations
         assert location.record in (0, 1) and location.tick == 0
         assert f"flipping rec[{location.record}]" in str(explained)
+    model = DetectorErrorModel.from_circuit(circuit)
+    assert {e.locations[0].source for e in explain_errors(circuit)} == {m.source for m in model.mechanisms}
     assert len(explain_errors(circuit)) == 2
     with pytest.raises(ValueError, match="prime dimension"):
         explain_errors(Circuit(1, 4))
