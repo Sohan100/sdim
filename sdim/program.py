@@ -10,7 +10,10 @@ from .tableau.tableau_composite import WeylTableau
 from .tableau.tableau_prime import ExtendedTableau, PendingIdentity
 from .tableau import tableau_prime as _tableau_prime
 from .tableau.tableau_gates import *
-from .tableau.tableau_gates import _apply_pauli_powers, apply_pauli_table_noise
+from .tableau.tableau_gates import (
+    _apply_pauli_powers, _draw_pauli_table_noise, _draw_single_qudit_noise, _draw_two_qudit_noise,
+    apply_pauli_table_noise,
+)
 from .tableau.dataclasses import _MEASUREMENT_RESULT, _MEASUREMENT_RESULT_INIT, _MEASUREMENT_RESULT_CODE
 from .pauli_channel import pauli_table_sampler
 from .tableau._draws import private_draws
@@ -5857,11 +5860,13 @@ class Program:
         self._measurement_results = [[] for _ in range(num_qudits)]
         initial = self._shot_initial()
         noise_on = self._tableau_noise_enabled
+        native_noise = self._native_noise()
         found, runner = _sdim_module("tableau.tableau_runner").TableauRunner.kept_runner(
-            self.circuits, initial, noise_on, 1)
+            self.circuits, initial, noise_on, 1, native_noise=native_noise)
         if runner is None:
             return None
-        lazy, bits = runner.lazy_shot_draws(initial, noise_on)
+        noise = self._noise_draws(runner) if native_noise else None
+        lazy, bits = runner.lazy_shot_draws(initial, noise_on, noise)
         if lazy is None:
             return None
         # From here as _run_tableau's lazy branch, which runs no code of others before the shot, so
@@ -5870,8 +5875,10 @@ class Program:
         self.__dict__["_lazy_tableau"] = lazy
         arrays = runner.record_arrays()
         try:
-            runner.run_lazy_shot(lazy, *arrays, bits=bits)
+            self._pauli_samplers = {}
+            runner.run_lazy_shot(lazy, *arrays, bits=bits, noise=noise)
         finally:
+            self._pauli_samplers = None
             values = self._keep_records(runner, num_qudits, arrays, lazy.shot.count)
         # The row view reduced into an independent (1, count) array.
         values = values[None, :]
@@ -6792,10 +6799,12 @@ class Program:
         # record, with the same draws, without a Python call per gate or the periodic modulo.  It
         # does not print, so it only runs without verbose, show_gate and record_tableau.
         runner = None
+        native_noise = options.shots == 1 and not records and self._native_noise()
         if not (options.verbose or options.show_gate or options.record_tableau):
             TableauRunner = _sdim_module("tableau.tableau_runner").TableauRunner
             runner = TableauRunner.compile(self.circuits, self._shot_initial(), self._qudit_positions,
-                                           self._tableau_noise_enabled, options.shots)
+                                           self._tableau_noise_enabled, options.shots, native_noise=native_noise)
+        noise = self._noise_draws(runner) if native_noise and runner is not None else None
 
         # The loops below hold the results and the tableau of the shot in locals: both are
         # properties, and nothing in a shot replaces the objects.
@@ -6805,7 +6814,7 @@ class Program:
         # integer (1.0 == 1) raises TypeError there as in the shot loop below and at daa2041.
         shot_range = range(options.shots)
         if options.shots == 1 and not records and runner is not None:
-            lazy = runner.lazy_shot(self._shot_initial(), self._tableau_noise_enabled)
+            lazy = runner.lazy_shot(self._shot_initial(), self._tableau_noise_enabled, noise)
             if lazy is not None:
                 if (type(self) is Program and self._pending_reference is None
                         and Program.stabilizer_tableau is _PROGRAM_TABLEAU):
@@ -6816,11 +6825,11 @@ class Program:
                 if array:
                     arrays = runner.record_arrays()
                     try:
-                        runner.run_lazy_shot(lazy, *arrays)
+                        runner.run_lazy_shot(lazy, *arrays, noise=noise)
                     finally:
                         values = self._keep_records(runner, num_qudits, arrays, lazy.shot.count)
                     return values
-                return self._run_lazy_shot(runner, lazy, results, options)
+                return self._run_lazy_shot(runner, lazy, results, options, noise)
         compile_operations = _backend.compile_operations
         if options.show_gate:
             length = sum(len(compile_operations(circuit)) for circuit in self.circuits)
@@ -6845,12 +6854,13 @@ class Program:
                 self.__dict__["_reference_records"] = reference_records
                 return reference_records
             if options.shots == 1 and runner is not None and runner.accepts(tableau):
-                # One shot without noise to apply runs in sdim._native's tableau_run, with the
+                # One shot whose noise is off or drawn by `noise` runs in sdim._native's tableau_run, with the
                 # draws and the final tableau of runner.run, and its results are made from the arrays.
                 arrays = runner.record_arrays()
                 arrays[0].fill(-1)
                 try:
-                    native_records = runner._native_records(tableau, self._tableau_noise_enabled, arrays, fresh=fresh)
+                    native_records = runner._native_records(tableau, self._tableau_noise_enabled, arrays, fresh=fresh,
+                                                            noise=noise)
                 except BaseException:
                     # The results before a draw that raised, as the loop below keeps them: the
                     # records are written in order, over operation indices of -1.
@@ -6950,7 +6960,7 @@ class Program:
         else:
             return self.measurement_results
 
-    def _run_lazy_shot(self, runner, lazy, results: list, options: SimulationOptions) -> list:
+    def _run_lazy_shot(self, runner, lazy, results: list, options: SimulationOptions, noise=None) -> list:
         """
         The one shot of _run_tableau in native storage (TableauRunner.lazy_shot), with the draws,
         results and final tableau of the loop below: the tableau stays private until it is read (a
@@ -6959,7 +6969,7 @@ class Program:
         """
         cls = MeasurementResult
         flat = runner.run_lazy_results(lazy, cls, _fast_result_class(cls), results,
-                                       defer_rounds=not options.show_measurement)
+                                       defer_rounds=not options.show_measurement, noise=noise)
         if type(flat) is tuple:
             flat, groups = flat
             self.__dict__["_reference_records"] = _SingleShotResults(groups)
@@ -7109,19 +7119,52 @@ class Program:
         Raises:
             ValueError: If the table is not valid (see sdim.pauli_channel.pauli_table_sampler).
         """
+        apply_pauli_table_noise(tableau, qudit_index, target_index, self._pauli_sampler(instruc, tableau.dimension))
+
+    def _pauli_sampler(self, instruc: CircuitInstruction, d: int):
+        """The sampling form of the pauli_probs table of an N1 or N2 gate (see _apply_pauli_table)."""
         table = instruc.params['pauli_probs']
         num_table_qudits = 1 if instruc.gate_id == 17 else 2
         name = f"N{num_table_qudits} pauli_probs"
         cache = getattr(self, '_pauli_samplers', None)
         if cache is None:
-            sampler = pauli_table_sampler(table, tableau.dimension, num_table_qudits, name)
+            return pauli_table_sampler(table, d, num_table_qudits, name)
         else:
             memo = (id(table), num_table_qudits)
             entry = cache.get(memo)
             if entry is None:
-                entry = cache[memo] = (table, pauli_table_sampler(table, tableau.dimension, num_table_qudits, name))
-            sampler = entry[1]
-        apply_pauli_table_noise(tableau, qudit_index, target_index, sampler)
+                entry = cache[memo] = (table, pauli_table_sampler(table, d, num_table_qudits, name))
+            return entry[1]
+
+    def _native_noise(self) -> bool:
+        """Whether the noise gates of a tableau shot are the ones of this module, so that _noise_draws can draw them."""
+        gate, table = self.apply_gate, self._apply_pauli_table
+        return (self._tableau_noise_enabled and _backend._native() is not None
+                and getattr(gate, "__func__", None) is _PROGRAM_APPLY_GATE and gate.__self__ is self
+                and getattr(table, "__func__", None) is _PROGRAM_PAULI_TABLE and table.__self__ is self
+                and GATE_FUNCTIONS.get(17) is _NOISE_GATES[0] and GATE_FUNCTIONS.get(18) is _NOISE_GATES[1])
+
+    def _noise_draws(self, runner):
+        """
+        A function of the operation of a noise gate of `runner` that makes the draws of apply_gate for
+        it and returns the powers of the error, or None for no error (see TableauRunner.run_lazy_shot).
+        None for a circuit without noise.
+        """
+        if not runner._has_noise:
+            return None
+        instructions, d = runner._instructions, runner.dimension
+
+        def drawn(op):
+            instruc = instructions[op]
+            params = instruc.params
+            if params and params.get('pauli_probs') is not None:
+                error = _draw_pauli_table_noise(d, self._pauli_sampler(instruc, d))
+                return None if error is None else tuple(map(int, error))
+            if instruc.gate_id == 17:
+                return _draw_single_qudit_noise(d, params)
+            return _draw_two_qudit_noise(d, params)
+
+        return drawn
 
     @staticmethod
     def _qudit_positions(instruc: CircuitInstruction, num_qudits: int) -> tuple:
@@ -7429,6 +7472,8 @@ class Program:
 
 
 _PROGRAM_APPLY_GATE = Program.apply_gate
+_PROGRAM_PAULI_TABLE = Program._apply_pauli_table
+_NOISE_GATES = (apply_single_qudit_noise, apply_two_qudit_noise)
 _PROGRAM_RESULTS = Program.measurement_results
 _PROGRAM_TABLEAU = Program.stabilizer_tableau
 

@@ -471,41 +471,28 @@ def apply_single_qudit_noise(tableau : Tableau, qudit_index: int, _, params: dic
         apply_pauli_table_noise(tableau, qudit_index, None,
                                 pauli_table_sampler(table, tableau.dimension, 1, "N1 pauli_probs"))
         return None
+    drawn = _draw_single_qudit_noise(tableau.dimension, params)
+    if drawn is not None:
+        _apply_pauli_powers(tableau, qudit_index, *drawn)
+    return None
+
+
+def _draw_single_qudit_noise(d: int, params: dict) -> Optional[Tuple[int, int]]:
+    """The powers (a, b) of the error X^a Z^b that N1 without a table draws, or None for no error."""
     prob = float(params.get('prob', 0.5))
     noise_channel = _get_noise_channel(params)
-
+    if noise_channel not in ('d', 'f', 'p'):
+        raise ValueError("Must specify a valid noise channel.")
+    # Whether to apply I.
+    if random.uniform(0.0, 1.0) < 1.0 - prob:
+        return None
     if noise_channel == 'd':
-        num = random.uniform(0.0, 1.0)
-        # Determine whether to apply I or not
-        if num < 1.0 - prob:
-            return None
-        
-        # Sample error from all non-identity Pauli gates 
-        elem = random.randint(1, tableau.dimension ** 2 - 1)
-        x_exp = elem % tableau.dimension
-        z_exp = elem // tableau.dimension
+        # Uniform over all non-identity Paulis.
+        elem = random.randint(1, d ** 2 - 1)
+        return elem % d, elem // d
+    power = random.randint(1, d - 1)
+    return (power, 0) if noise_channel == 'f' else (0, power)
 
-        _apply_pauli_powers(tableau, qudit_index, x_exp, z_exp)
-        return None
-    
-    elif noise_channel == 'f' or noise_channel == 'p':
-        num = random.uniform(0.0, 1.0)
-        flip = (noise_channel == 'f')
-        # Determine whether to apply I or not
-        if num < 1.0 - prob:
-            return None
-        # Sample non-identity Pauli exponent
-        op_exp = random.randint(1, tableau.dimension - 1)
-        # Apply appropriate error
-        if flip:
-            _apply_pauli_powers(tableau, qudit_index, op_exp, 0)
-        else:
-            _apply_pauli_powers(tableau, qudit_index, 0, op_exp)
-        
-        return None
-    
-
-    raise ValueError("Must specify a valid noise channel.")
 
 def apply_two_qudit_noise(tableau: Tableau, qudit_index: int, target_index: int, params: dict) -> None:
     """
@@ -540,16 +527,27 @@ def apply_two_qudit_noise(tableau: Tableau, qudit_index: int, target_index: int,
                                 pauli_table_sampler(table, tableau.dimension, 2, "N2 pauli_probs"))
         return None
 
+    drawn = _draw_two_qudit_noise(tableau.dimension, params)
+    if drawn is not None:
+        _apply_pauli_powers(tableau, qudit_index, drawn[0], drawn[1])
+        _apply_pauli_powers(tableau, target_index, drawn[2], drawn[3])
+    return None
+
+
+def _draw_two_qudit_noise(d: int, params: Optional[dict]) -> Optional[Tuple[int, int, int, int]]:
+    """The powers (x1, z1, x2, z2) of the error that N2 without a table draws, or None for no error."""
+    if params is None:
+        params = {}
     if params.get('prob_dist') is not None:
         distribution = np.asarray(params['prob_dist'], dtype=float).reshape(-1)
-        required_length = tableau.dimension ** 4
+        required_length = d ** 4
         if distribution.size != required_length:
             raise ValueError(
                 f"Input distribution has length {distribution.size} instead of the required {required_length}."
             )
 
         noise_index = np.random.choice(required_length, p=distribution)
-        x_1, z_1, x_2, z_2 = np.unravel_index(noise_index, (tableau.dimension,) * 4)
+        x_1, z_1, x_2, z_2 = np.unravel_index(noise_index, (d,) * 4)
     elif params.get('prob') is not None:
         prob = float(params['prob'])
         if np.random.uniform(0.0, 1.0) >= prob:
@@ -558,14 +556,12 @@ def apply_two_qudit_noise(tableau: Tableau, qudit_index: int, target_index: int,
         # Uniform over the q**4 - 1 non-identity Paulis: redraw until not all exponents are zero.
         noise = np.zeros(4, dtype=np.int64)
         while not noise.any():
-            noise = _randint(0, tableau.dimension, size=4)
+            noise = _randint(0, d, size=4)
         x_1, z_1, x_2, z_2 = noise
     else:
         raise ValueError("Two-qudit noise requires either a 'prob' or a 'prob_dist' parameter.")
 
-    _apply_pauli_powers(tableau, qudit_index, int(x_1), int(z_1))
-    _apply_pauli_powers(tableau, target_index, int(x_2), int(z_2))
-    return None
+    return int(x_1), int(z_1), int(x_2), int(z_2)
 
 
 def apply_pauli_table_noise(tableau: Tableau, qudit_index: int, target_index: Optional[int],
@@ -596,6 +592,18 @@ def apply_pauli_table_noise(tableau: Tableau, qudit_index: int, target_index: Op
         IndexError: If a qudit index is outside the tableau.  The table itself is checked when
             pauli_table_sampler builds the sampler, so nothing about it is raised here.
     """
+    pauli = _draw_pauli_table_noise(tableau.dimension, sampler)
+    if pauli is None:
+        return None
+    if pauli[0] or pauli[1]:
+        _apply_pauli_powers(tableau, qudit_index, pauli[0], pauli[1])
+    if len(pauli) == 4 and (pauli[2] or pauli[3]):
+        _apply_pauli_powers(tableau, target_index, pauli[2], pauli[3])
+    return None
+
+
+def _draw_pauli_table_noise(d: int, sampler: PauliTableSampler) -> Optional[tuple]:
+    """The powers that apply_pauli_table_noise draws, (a, b) or (a1, b1, a2, b2), or None for no error."""
     two_qudit = sampler.num_qudits == 2
     u = float(np.random.uniform(0.0, 1.0)) if two_qudit else random.random()
     i = sampler.pick(u)
@@ -603,13 +611,8 @@ def apply_pauli_table_noise(tableau: Tableau, qudit_index: int, target_index: Op
         return None
     pauli = sampler.paulis[i]
     if sampler.uniform:
-        d = tableau.dimension
         if two_qudit:
             pauli = tuple(int(_randint(1, d)) if entry else 0 for entry in sampler.exponents[i].tolist())
         else:
             pauli = tuple(random.randrange(1, d) if entry else 0 for entry in sampler.exponents[i].tolist())
-    if pauli[0] or pauli[1]:
-        _apply_pauli_powers(tableau, qudit_index, pauli[0], pauli[1])
-    if two_qudit and (pauli[2] or pauli[3]):
-        _apply_pauli_powers(tableau, target_index, pauli[2], pauli[3])
-    return None
+    return pauli
