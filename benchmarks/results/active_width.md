@@ -43,8 +43,12 @@ basis, so an observable is random without noise and `sdim.magic` refuses it.
 
 - The search is for one order of the T gates as written. It merges no T gates and simplifies no phases. The other
   tools do both, and where they report less than "exact" they must have done more than change the order.
-- The d = 7 circuit is built from the published protocol. It isn't the file that others have timed, but it has the same
-  widths, 19 in circuit order and 8 for Tsim.
+- The d = 7 circuit is built from the published protocol. It has 127 T gates and 74 qubits, one more of each when the
+  observable is fixed. The file that others have timed has 127 and 80, so it's another circuit and its published
+  widths, 19 in circuit order and 8 for Tsim, don't carry over by themselves. The numbers above were all measured on
+  the circuit built here.
+- Every single fault of the built cultivation circuits with a fixed observable is seen by a detector or harmless,
+  1,252 faults at d = 3, 5,429 at d = 5 and 14,312 at d = 7. The logical state is right without noise.
 - The search is Python and takes 30 s at d = 7. It isn't used when a circuit is compiled.
 - A lower width is worth something only for circuits that `sdim.magic` refuses, and sdim has no engine for them.
 
@@ -54,15 +58,15 @@ One pinned core of a 4-core x86 cloud machine, p = 0.001, all shots, median of t
 
 | circuit | tool | compile, ms | microseconds per shot |
 |---|---|---:|---:|
-| `built_cultivation_d5_fixed` | sdim | 4.4 | 0.192 |
-| | Clifft | 22.8 | 0.779 |
-| | Tsim | 103 | 0.349 |
-| `built_cultivation_d7_fixed` | sdim | 14.1 | 2.83 |
-| | Clifft | 126 | 5.19 |
-| | Tsim | 373 | 7.75 |
+| `built_cultivation_d5_fixed` | sdim | 6.0 | 0.259 |
+| | Clifft | 30.5 | 1.055 |
+| | Tsim | 115 | 0.362 |
+| `built_cultivation_d7_fixed` | sdim | 15.8 | 2.80 |
+| | Clifft | 139 | 5.12 |
+| | Tsim | 354 | 7.07 |
 
-- The d = 7 circuit has more than 128 detectors, so sdim used its numba walk there. Its first call took 19 s of
-  numba compilation, which isn't in the table.
-- At d = 7 sdim and Clifft agree in the rates of all 184 detectors and all 16,836 pairs of them, in two comparisons
-  at 1,200,000 shots each. An earlier one at 500,000 shots had one pair at 6.0 standard errors. That pair was at
-  0.6 and 0.9 in the later two.
+- The d = 7 circuit has more than 128 detectors, so sdim used its numba walk there. Its first call on a
+  machine without a numba cache took 19 s, which isn't in the table.
+- At d = 7 sdim and Clifft agree in the rates of all 219 detectors and the observable and of all 24,090 pairs of
+  them, at 1,200,000 shots each. The largest difference is 3.9 standard errors. In 8,000,000 shots each, sdim accepts
+  1,473,304 and has 67 wrong ones among them, Clifft 1,474,440 and 56.

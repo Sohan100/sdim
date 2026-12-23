@@ -218,7 +218,10 @@ def cultivation(distance: int, p: float = 0.001, end: str = "fixed") -> str:
             w.detector([record])
         old, old_faces = now.data, [now.support[f] for f in now.faces]
 
+    # A round without noise, so that a fault of the last noisy round is seen too.
     w.p = 0
+    for record in round_of(code).values():
+        w.detector([record])
     everyone = [index[s] for s in code.data]
     if end == "fixed":
         out = first_cat + (len(everyone) + 1) // 2

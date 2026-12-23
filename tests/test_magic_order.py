@@ -9,7 +9,7 @@ import pytest
 
 from sdim import Circuit
 from sdim import _magic_order as order
-from sdim.magic import MagicCircuitError, analyze
+from sdim.magic import MagicCircuitError, analyze, model
 from sdim.stim_io import from_stim, read_stim
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -285,6 +285,24 @@ def test_the_cultivation_circuits_are_correct(circuits, distance, written):
     assert order.width_of(order.rotations_of(circuit)) == written
     with pytest.raises(MagicCircuitError, match="NONDETERMINISTIC_DETECTOR"):
         analyze(from_stim(circuits.cultivation(distance, end="random")))
+
+
+def test_every_single_fault_of_the_cultivation_circuit_is_seen_or_harmless(circuits):
+    # Every point of the law of every fault, at d = 3: no detector fires only when the observable is right.
+    noisy = model(from_stim(circuits.cultivation(3)), merge=False)
+    n_det = noisy.analysis.num_detectors
+    checked = 0
+    for k in range(noisy.num_mechanisms):
+        for fault in itertools.product((0, 1), repeat=len(noisy.rows(k))):
+            if not any(fault):
+                continue
+            law = noisy.law([(k, fault)])
+            points = {frozenset(law.offset)}
+            for b in law.basis:
+                points |= {point ^ frozenset(b) for point in points}
+            assert not any(point and min(point) >= n_det for point in points), noisy.source(k)
+            checked += 1
+    assert checked > 1000
 
 
 @pytest.mark.parametrize("num_out,num_in", [(1, 15), (2, 14), (4, 20)])
