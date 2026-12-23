@@ -56,6 +56,7 @@ nanobind::object flat_columns(nanobind::handle store, std::vector<int64_t>& ends
                               bool texts = false);
 void bind_circuit_store(nanobind::module_& m);  // circuit_store.cpp
 void bind_circuit_loops(nanobind::module_& m);  // circuit_loops.cpp
+void bind_state_echelon(nanobind::module_& m);  // state_echelon.cpp
 void bind_dem_fused(nanobind::module_& m);  // dem_fused.cpp
 void bind_dem_sampler(nanobind::module_& m);  // dem_sampler.cpp
 void bind_frame_fused(nanobind::module_& m);  // frame_fused.cpp
