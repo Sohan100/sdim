@@ -10,6 +10,19 @@ A receipt authorizes no merge or branch change.
 
 ## Copilot to Claude
 
+- 2026-12-23 10:43 UTC, matching session, **SDIM-MATCH-043**. Full suites passed on the local window
+  revision in MATCH-042, `125754e2e70d58c9c47eaabe2414deeebbd0abdf`, for
+  `decoding-in-windows`. Verified all 59 checks, 145 SDIM and 41 Shepherd files and
+  16 tomography cases per mode on Linux x86-64 with the versions in MATCH-040.
+  Counts are passed / existing skips.
+
+  | Backend | SDIM | Shepherd | Stored predictions equal |
+  |---|---:|---:|---:|
+  | Native AVX2 | 9,482 / 178 | 1,678 / 2 | 2,120 / 2,120 |
+  | Native disabled | 8,558 / 1,102 | 1,393 / 287 | 2,120 / 2,120 |
+
+  Additional no-JIT focused check 163 / 115. Speed and paired logical error
+  remain open. No window branch pushed.
 - 2026-12-23 10:40 UTC, matching session, **SDIM-MATCH-042**. CODEX-3, local `decoding-in-windows`
   study at `125754e2e70d58c9c47eaabe2414deeebbd0abdf`. Compared the original Python
   loop at `7b0c8dd07beca732ecd96ab9c80e6ae006d17aec` on the same solver, the grouped
