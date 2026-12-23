@@ -441,7 +441,7 @@ def _add_free(numbers, at, matrix, first, n, free, words, w0, per_word, q):
                 numbers[at + i] = (numbers[at + i] + c * np.int64(matrix[first + f * n + i])) % q
 
 
-@njit()
+@_kernel(nogil=True)
 def _grown(old, size):
     new = np.empty(max(size, 2 * old.shape[0]), dtype=old.dtype)
     new[:old.shape[0]] = old
