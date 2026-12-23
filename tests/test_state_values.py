@@ -89,7 +89,7 @@ def test_instruction_sets_agree(q, monkeypatch):
     start, more = (CliffordTableau.from_circuit(random_circuit(rng, 90, q, 600)), random_circuit(rng, 90, q, 300))
     paulis = random_paulis(rng, start.then(CliffordTableau.from_circuit(more)), 20)
     results = []
-    for isa in ("generic", "avx2", "avx512"):
+    for isa in ("scalar", "sse2", "avx2", "avx512", "neon"):
         if isa not in _supported(module):
             continue
         monkeypatch.setattr(_backend, "native_isa", lambda isa=isa: isa)
@@ -104,12 +104,13 @@ def test_instruction_sets_agree(q, monkeypatch):
 def _supported(module):
     found = []
     blocks = [np.zeros((1, 1), dtype=np.int64), np.zeros((1, 1), dtype=np.int64), np.zeros(1, dtype=np.int64)] * 2
-    for isa in ("generic", "avx2", "avx512"):
+    for isa in ("scalar", "sse2", "avx2", "avx512", "neon"):
         try:
             module.state_pack_qubits(*blocks, np.zeros((4, 1), np.uint64), np.zeros((4, 1), np.uint64), isa)
         except ValueError:
             continue
         found.append(isa)
+    assert "scalar" in found
     return found
 
 

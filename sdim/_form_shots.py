@@ -1,7 +1,7 @@
 """
 Shots of all records of a noiseless circuit of prime dimension q from one run with symbols, in the form that
 Program.sample_measurements returns them.  sample_measurements(program, ...) keeps the run with the
-program.  Nothing in sdim calls it yet, since the values under a seed differ from those of the frame sampler.
+program.  Its shots are those of sdim._measurement_records, which finds relations between the records instead.
 At odd q method="phase_space" is faster for many shots of a prepared circuit.
 """
 
@@ -12,6 +12,7 @@ import random
 
 import numpy as np
 
+from ._frame_forward import _draw_seed
 from ._primes import isprime
 from ._sampling import _check_bit_packed, _sample_dtype
 from ._symbol_run import SymbolRun, TooManyTerms, circuit_arrays
@@ -81,8 +82,8 @@ def _starts_at_zero(program) -> bool:
 def program_forms(program) -> SymbolRun | None:
     """
     The run of a program, from its last call if the gates are the same, or None if the forms do not serve it: they
-    take a prime q, noiseless Clifford circuits and the start |0...0>.  It is also None if the forms or the run could take more memory
-    than MOST_TERMS and MOST_WORK allow.
+    take a prime q, noiseless Clifford circuits and the start |0...0>.  It is also None if the forms or the run could
+    take more memory than MOST_TERMS and MOST_WORK allow.
     """
     n, q = program._tableau_size()
     if q >= 2 ** 31 or not isprime(q) or not program.circuits or not _starts_at_zero(program):
@@ -119,8 +120,9 @@ def sample_measurements(program, shots: int, dtype=np.int64, bit_packed: bool = 
     """
     Program.sample_measurements from the forms, or None if they do not serve the program.
 
-    Without a seed it takes one draw from `random` and one from `np.random` for it, so both change the shots.  Shot
-    first + s depends on the seed and first + s only, however the shots are split into calls.  It does
+    Without a seed it takes one from `np.random`, and one draw from `random` that has no effect on the shots, as
+    sdim._measurement_records does.  Shot first + s depends on the seed and first + s only, however the shots are
+    split into calls.  It does
     not set measurement_results or stabilizer_tableau, and does not check the records that detectors name.
     """
     shots = operator.index(shots)
@@ -134,5 +136,6 @@ def sample_measurements(program, shots: int, dtype=np.int64, bit_packed: bool = 
         if bit_packed:
             _check_bit_packed(run.dimension)
         if seed is None:
-            seed = random.getrandbits(64) ^ int(np.random.randint(0, 2 ** 64, dtype=np.uint64))
+            seed = _draw_seed()
+            random.getrandbits(64)
         return sample_records(run, shots, seed, first=first, dtype=dtype, bit_packed=bool(bit_packed))
