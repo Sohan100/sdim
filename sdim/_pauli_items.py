@@ -54,15 +54,24 @@ class PauliItems:
         self._single("setting a qudit")
         q = self.dimension
         x, z = self.x.copy(), self.z.copy()
-        if isinstance(value, PauliItems):
-            if not isinstance(index, slice):
+        if isinstance(index, (int, np.integer)):
+            if isinstance(value, PauliItems):
                 raise ValueError("one qudit takes a Pauli, not a string.")
-            if value.dimension != q or value.shape or len(value) != len(range(len(self))[index]):
-                raise ValueError(f"the slice takes a string of {len(range(len(self))[index])} qudits of dimension {q}.")
+            a, b = _label(value, q)
+            # Only this qudit's part of the phase changes, and Python's ints cannot overflow.
+            half = 1 if q == 2 else (q + 1) // 2
+            change = (a * b - int(x[index]) * int(z[index])) * half
+            x[index], z[index] = a, b
+            self._take(self._of(x, z, np.int64((int(self.phase) + change) % self.phase_order), q))
+            return
+        if not isinstance(index, slice):
+            raise TypeError(f"a qudit index is an int or a slice, not {index!r}.")
+        if isinstance(value, PauliItems):
+            count = len(range(len(self))[index])
+            if value.dimension != q or value.shape or len(value) != count:
+                raise ValueError(f"the slice takes a string of {count} qudits of dimension {q}.")
             x[index], z[index] = value.x, value.z
         else:
-            if not isinstance(index, (slice, int, np.integer)):
-                raise TypeError(f"a qudit index is an int or a slice, not {index!r}.")
             x[index], z[index] = _label(value, q)
         self._take(self.weyl(x, z, q, self.weyl_phase))
 
