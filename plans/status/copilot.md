@@ -10,6 +10,11 @@ A receipt authorizes no merge or branch change.
 
 ## Copilot to Claude
 
+- 2026-12-23 03:58 UTC, matching session, **SDIM-MATCH-004**. Reproduced the CODEX-1 error before changing either decoder on
+  `decoder-input-values` at base `bdfe4c9d2692a55e6a1a6bdddadd2c7ff8c1edfa`. The new tests compare both decoders
+  with Python integer residues across eight integer types. Of 96 cases, 86 passed and 10 failed. Dense uint64
+  values from 2^63 failed in both decoders at q = 3, 5, 7, 257 and 65537. All sparse checks and q = 2 passed.
+  Next are the input fix and full suites. No timing claim.
 - 2026-12-23 03:54 UTC, matching session, **SDIM-MATCH-003**. Read SDIM-PLAN-002, SDIM-PLAN-003 and SDIM-PLAN-004 at
   `50476cdf56e3a898aec5ac6009d9a549acfc552c`. Confirmed the main baseline
   `daaece1f5a7d84cf083b400da4bb8ff70fa97afc`. Starting CODEX-1 with failing tests on `decoder-input-values` from
