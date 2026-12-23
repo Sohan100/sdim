@@ -61,12 +61,13 @@ One pinned core of a 4-core x86 cloud machine, p = 0.001, all shots, median of t
 | `built_cultivation_d5_fixed` | sdim | 6.0 | 0.259 |
 | | Clifft | 30.5 | 1.055 |
 | | Tsim | 115 | 0.362 |
-| `built_cultivation_d7_fixed` | sdim | 15.8 | 2.80 |
+| `built_cultivation_d7_fixed` | sdim | 15.8 | 1.50 |
 | | Clifft | 139 | 5.12 |
 | | Tsim | 354 | 7.07 |
 
-- The d = 7 circuit has more than 128 detectors, so sdim used its numba walk there. Its first call on a
-  machine without a numba cache took 19 s, which isn't in the table.
+- The d = 7 circuit has more than 128 detectors. Before the native walk took models of that size, sdim needed 2.80
+  microseconds per shot there, and 19 s for the first call on a machine without a numba cache. The first 1,000
+  shots now take 8 ms.
 - At d = 7 sdim and Clifft agree in the rates of all 219 detectors and the observable and of all 24,090 pairs of
   them, at 1,200,000 shots each. The largest difference is 3.9 standard errors. In 8,000,000 shots each, sdim accepts
   1,473,304 and has 67 wrong ones among them, Clifft 1,474,440 and 56.
