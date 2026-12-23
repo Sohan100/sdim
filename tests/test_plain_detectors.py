@@ -9,7 +9,7 @@ import random
 import numpy as np
 import pytest
 
-from sdim import Circuit, Program, program
+from sdim import Circuit, Program, _backend, program
 
 
 def _native():
@@ -143,11 +143,13 @@ def test_native_linear_targets_are_the_numba_kernel(q):
     for record_type in (np.int32, np.int64):
         records = rng.integers(0, q, (num_records, shots)).astype(record_type)
         for dtype in (np.uint8, np.uint16, np.uint32, np.int32, np.int64):
-            got, want = np.zeros((shots, targets + 2), dtype), np.zeros((shots, targets + 2), dtype)
-            native.frame_linear_targets(records, *linear, q, got)
+            want = np.zeros((shots, targets + 2), dtype)
             program._linear_targets(records, *linear, q, np.empty(program._DETECTOR_TILE, np.int64), want)
-            np.testing.assert_array_equal(got, want)
+            for isa in _backend.native_supported_isas():
+                got = np.zeros_like(want)
+                native.frame_linear_targets(records, *linear, q, got, isa)
+                np.testing.assert_array_equal(got, want, err_msg=isa)
     with pytest.raises(ValueError):
-        native.frame_linear_targets(records, offsets, rows + num_records, coefs, consts, cols, q, got)
+        native.frame_linear_targets(records, offsets, rows + num_records, coefs, consts, cols, q, got, "scalar")
     with pytest.raises(ValueError):
-        native.frame_linear_targets(records, offsets, rows, coefs, consts, cols + 2, q, got[:, :2].copy())
+        native.frame_linear_targets(records, offsets, rows, coefs, consts, cols + 2, q, got[:, :2].copy(), "scalar")

@@ -3428,7 +3428,7 @@ def _linear_targets_run(records, linear, d: int, acc: np.ndarray, out: np.ndarra
                 and records.flags.c_contiguous and out.flags.c_contiguous
                 and (out.dtype.kind == "u" and out.dtype.itemsize <= 4
                      or out.dtype.kind == "i" and out.dtype.itemsize in (4, 8))):
-            native.frame_linear_targets(records, *linear, d, out)
+            native.frame_linear_targets(records, *linear, d, out, _backend.native_isa())
             return
     _linear_targets(records, *linear, d, acc, out)
 
