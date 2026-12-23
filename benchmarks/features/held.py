@@ -23,9 +23,21 @@ _P, _PS, _CT = "pauli-strings-through-circuits", "sdim/_pauli_string.py", "sdim/
 _G, _GS = "graphlike-error-splitting", "sdim/_graphlike.py"
 _H, _C = "heralded-noise", "code-circuit-generators"
 _F, _GF = "feature-comparison", "sdim/_gate_facts.py"
+_X = "missing-xtim-features"
 PUB, PRIV, NOCMD = "public", "private", "private, no command"
 
 RULES = (
+    # missing xtim features
+    (r"xtim\.Circuit\.expectation_columns", _X, "sdim/_magic_columns.py", "def expectation_columns", PUB),
+    (r"xtim\.Result\.(decisions|group_decisions|group_outcomes|group_prefix|group_signs|signs)$|"
+     r"xtim\.Segment\.plan_structure", _X, "sdim/port.py", "def group_signs", PUB),
+    (r"xtim\.(Consume\.decisions|RecordFidelity\.|attempts\.AttemptProgram\.|twirl\.PartitionedTwirlSampler\."
+     r"record_report)", _X, "sdim/port.py", "def group_decisions", PUB),
+    (r"xtim\.XtimDemWarning", _X, "sdim/magic.py", "DemWarning", PUB),
+    (r"xtim\.xdem\.XdemCorrection\.late", _X, "sdim/_magic_correct.py", "late: dict", PUB),
+    (r"xtim\.xdem\.XdemStatus\.num_cspaces", _X, "sdim/_magic_loop.py", "def spaces", PUB),
+    # detectors that a circuit misses
+    (r"Circuit\.missing_detectors", _P, "sdim/_fixed_records.py", "def missing_detectors", PRIV),
     # heralded noise
     (r"stim-gate\.HERALDED_", _H, "sdim/stim_io.py", "HERALDED_ERASE", "public, q=2"),
     (r"allow_gauge_detectors", _H, "sdim/dem.py", "def _dem_with_gauges", PRIV),
@@ -88,7 +100,7 @@ ULTSIM = {
     _P: (".apply .apply_gate .from_paulis .to_arrays .to_paulis PauliRows conjugate conjugate_many "
          ".commutes_with .identity .letters .sign .single .support .to_label .weight PauliString pauli "
          "pauli_product commutation_index .evaluate .expression .parity_symbols .record .symbolic "
-         "MeasurementRecord").split(),
+         "MeasurementRecord .detector .detectors expectation .expectation").split(),
 }
 
 

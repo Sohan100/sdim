@@ -73,17 +73,17 @@ These entries are missing here and are not merged. `held.py` says which branch h
 | Pauli strings and symbolic outcomes | 72 | 18 | 54 | pauli-strings-through-circuits |
 | error search, regions and flows | 66 | 32 | 34 | error-search-and-flows, feature-comparison, pauli-strings-through-circuits |
 | gate and target data | 44 | 12 | 32 | feature-comparison, graphlike-error-splitting |
-| missing-xtim-features | 30 | 0 | 30 | none |
 | loops kept folded | 23 | 0 | 23 | none |
 | shot files and detection events | 44 | 32 | 12 | shot-files-and-conversion |
+| missing-xtim-features | 30 | 19 | 11 | missing-xtim-features |
 | heralded noise | 14 | 4 | 10 | heralded-noise |
 | not planned for now | 4 | 0 | 4 | none |
-| detectors found without annotations | 1 | 0 | 1 | none |
 | record feedback | 2 | 1 | 1 | feedback-circuits-odd-q |
 | code circuits with noise | 9 | 9 | 0 | code-circuit-generators |
+| detectors found without annotations | 1 | 1 | 0 | pauli-strings-through-circuits |
 | graphlike splitting | 5 | 5 | 0 | graphlike-error-splitting |
 | one Pauli string through a circuit | 3 | 3 | 0 | pauli-strings-through-circuits |
-| all | 317 | 116 | 201 | all above |
+| all | 317 | 136 | 181 | all above |
 
 ## stim: missing entries
 
@@ -132,7 +132,7 @@ These entries are missing here and are not merged. `held.py` says which branch h
 | `stim.Circuit.has_all_flows` | 2 | M | error-search-and-flows (private) | none | none | Check a list of flows at once. |
 | `stim.Circuit.has_flow` | 2 | M | error-search-and-flows (private) | none | none | Check that a circuit implements one flow, with unsigned=. |
 | `stim.Circuit.inverse` | 2 | S | error search, regions and flows | none | none | The inverse of a unitary circuit: reversed order, each gate replaced by its _INV (and noise kept), refusing measurements and resets. |
-| `stim.Circuit.missing_detectors` | 2 | M | detectors found without annotations | none | none | Return the detectors that the circuit's deterministic parities allow but no DETECTOR declares. |
+| `stim.Circuit.missing_detectors` | 2 | M | pauli-strings-through-circuits (private) | none | none | Return the detectors that the circuit's deterministic parities allow but no DETECTOR declares. |
 | `stim.Circuit.search_for_undetectable_logical_errors` | 2 | M | error-search-and-flows (private) | none | none | Heuristic search for a small set of circuit faults that flips a logical and no detector (the circuit distance). |
 | `stim.Circuit.to_tableau` | 2 | M | pauli-strings-through-circuits (private) | none | none | The Clifford tableau (images of every X and Z) of a unitary circuit, with ignore_noise/ignore_measurement/ignore_reset. sdim's tableau is that of the state, not of the map. |
 | `stim.CircuitErrorLocation.tick_offset` | 2 | S | error search, regions and flows | none | none | The number of TICKs before the fault, to find it in time; today one must count TICKs up to NoiseLocation.ir_index by hand. |
@@ -784,35 +784,35 @@ These entries are missing here and are not merged. `held.py` says which branch h
 | `xtim.gpu.supports` | 2 | L | not planned for now | none | none | sdim has no GPU sampling, so nothing says whether a GPU can serve a model. |
 | `xtim-command.analyze_errors.--no-expectations` | 1 | S | missing-xtim-features | none | none | python -m sdim has no --no-expectations, and it cannot read a circuit with PAULI_EXPECTATION at all (from_stim refuses the instruction, exit 2), which is the only circuit the option changes. |
 | `xtim.Circuit.__radd__` | 1 | S | missing-xtim-features | none | build | sdim cannot add Stim text on the left of a circuit (TypeError); write from_stim(text) + c. |
-| `xtim.Circuit.expectation_columns` | 1 | S | missing-xtim-features | none | build | No attribute. The columns are those after the observables, in declaration order: compute range(O, O + ExpectationModel.num_expectations). |
-| `xtim.Consume.decisions` | 1 | M | missing-xtim-features | none | none | sdim.port serves no DECISION bits; sdim.magic.compile_partitioned_sampler returns them. |
+| `xtim.Circuit.expectation_columns` | 1 | S | missing-xtim-features (public) | none | build | No attribute. The columns are those after the observables, in declaration order: compute range(O, O + ExpectationModel.num_expectations). |
+| `xtim.Consume.decisions` | 1 | M | missing-xtim-features (public) | none | none | sdim.port serves no DECISION bits; sdim.magic.compile_partitioned_sampler returns them. |
 | `xtim.DemWithReject.dropped_expectation_columns` | 1 | S | missing-xtim-features | none | none | No report of expectation columns left out; ExpectationModel.to_dem has no list of them on a reject result. |
 | `xtim.PostselectedLER.mode` | 1 | S | missing-xtim-features | none | none | No .mode field (xtim says whether the rate is over observables or expectations). |
 | `xtim.PostselectedLER.p` | 1 | S | missing-xtim-features | none | none | The result does not keep the p it was run at. |
-| `xtim.RecordFidelity.clear` | 1 | S | missing-xtim-features | none | none | No method that drops the memo. |
-| `xtim.RecordFidelity.content_structures` | 1 | M | missing-xtim-features | none | none | No listing of the structures that the evaluator built. |
-| `xtim.RecordFidelity.stats` | 1 | S | missing-xtim-features | none | none | No counters on the evaluator. |
-| `xtim.Result.decisions` | 1 | M | missing-xtim-features | none | none | No DECISION bits in the port's result. |
-| `xtim.Result.group_decisions` | 1 | M | missing-xtim-features | none | none | No DECISION bits in the port's result. |
-| `xtim.Result.group_outcomes` | 1 | M | missing-xtim-features | none | none | No outcome record of a group; group_totals(g) gives the shot totals (F, T) instead. |
+| `xtim.RecordFidelity.clear` | 1 | S | missing-xtim-features (public) | none | none | No method that drops the memo. |
+| `xtim.RecordFidelity.content_structures` | 1 | M | missing-xtim-features (public) | none | none | No listing of the structures that the evaluator built. |
+| `xtim.RecordFidelity.stats` | 1 | S | missing-xtim-features (public) | none | none | No counters on the evaluator. |
+| `xtim.Result.decisions` | 1 | M | missing-xtim-features (public) | none | none | No DECISION bits in the port's result. |
+| `xtim.Result.group_decisions` | 1 | M | missing-xtim-features (public) | none | none | No DECISION bits in the port's result. |
+| `xtim.Result.group_outcomes` | 1 | M | missing-xtim-features (public) | none | none | No outcome record of a group; group_totals(g) gives the shot totals (F, T) instead. |
 | `xtim.Result.group_plan_content` | 1 | L | missing-xtim-features | none | none | No plan bytes; a group is described by group_law(g) and group_totals(g). |
-| `xtim.Result.group_prefix` | 1 | M | missing-xtim-features | none | none | The residual Pauli of a group is not exported as Pauli words. |
-| `xtim.Result.group_signs` | 1 | M | missing-xtim-features | none | none | No signs of chosen Paulis on a group's state. |
-| `xtim.Result.signs` | 1 | M | missing-xtim-features | none | none | No signs of chosen Paulis per shot. |
+| `xtim.Result.group_prefix` | 1 | M | missing-xtim-features (public) | none | none | The residual Pauli of a group is not exported as Pauli words. |
+| `xtim.Result.group_signs` | 1 | M | missing-xtim-features (public) | none | none | No signs of chosen Paulis on a group's state. |
+| `xtim.Result.signs` | 1 | M | missing-xtim-features (public) | none | none | No signs of chosen Paulis per shot. |
 | `xtim.Segment.born_dec` | 1 | L | missing-xtim-features | none | none | No table of the Born-measured DECISION operators. |
-| `xtim.Segment.plan_structure` | 1 | L | missing-xtim-features | none | none | No per-plan read model for a consumer that does its own feed-forward; Segment.analysis gives the axes of the model and Result.group_law the exact law of a group. |
-| `xtim.XtimDemWarning` | 1 | S | missing-xtim-features | none | none | ExpectationModel.to_dem(drop_gauge=True) leaves a gauge column out silently; xtim warns once. |
+| `xtim.Segment.plan_structure` | 1 | L | missing-xtim-features (public) | none | none | No per-plan read model for a consumer that does its own feed-forward; Segment.analysis gives the axes of the model and Result.group_law the exact law of a group. |
+| `xtim.XtimDemWarning` | 1 | S | missing-xtim-features (public) | none | none | ExpectationModel.to_dem(drop_gauge=True) leaves a gauge column out silently; xtim warns once. |
 | `xtim.XtimGpuError` | 1 | S | not planned for now | none | none | sdim has no GPU sampler, so nothing raises a GPU error. It comes with GPU sampling. |
-| `xtim.attempts.AttemptProgram.decisions` | 1 | M | missing-xtim-features | none | none | No decisions flag and no DECISION bits in an attempt program. |
-| `xtim.attempts.AttemptProgram.p_factor` | 1 | S | missing-xtim-features | none | none | compile_attempts takes p_factor but the program does not keep it. |
-| `xtim.attempts.AttemptProgram.text_sha256` | 1 | S | missing-xtim-features | none | none | The program keeps no hash of the circuit. |
+| `xtim.attempts.AttemptProgram.decisions` | 1 | M | missing-xtim-features (public) | none | none | No decisions flag and no DECISION bits in an attempt program. |
+| `xtim.attempts.AttemptProgram.p_factor` | 1 | S | missing-xtim-features (public) | none | none | compile_attempts takes p_factor but the program does not keep it. |
+| `xtim.attempts.AttemptProgram.text_sha256` | 1 | S | missing-xtim-features (public) | none | none | The program keeps no hash of the circuit. |
 | `xtim.attempts.segment_seed` | 1 | S | missing-xtim-features | none | none | sdim's stream is derived inside its sampler; no function gives the seed of a stream segment. |
 | `xtim.live_state_bytes` | 1 | M | missing-xtim-features | none | none | sdim has no process-wide count of state memory (it stores no branch amplitudes). |
 | `xtim.state_budget_bytes` | 1 | M | missing-xtim-features | none | none | sdim has no process-wide memory budget (only line budgets of DEM export). |
-| `xtim.twirl.PartitionedTwirlSampler.record_report` | 1 | S | missing-xtim-features | none | none | sdim.reports.report refuses a PartitionedSampler, and it has no counters. |
-| `xtim.xdem.XdemCorrection.late` | 1 | M | missing-xtim-features | none | none | details[s]['late'] gives the shift, not the exponent. |
+| `xtim.twirl.PartitionedTwirlSampler.record_report` | 1 | S | missing-xtim-features (public) | none | none | sdim.reports.report refuses a PartitionedSampler, and it has no counters. |
+| `xtim.xdem.XdemCorrection.late` | 1 | M | missing-xtim-features (public) | none | none | details[s]['late'] gives the shift, not the exponent. |
 | `xtim.xdem.XdemLaw.dim` | 1 | S | missing-xtim-features | none | none | No .dim; it is len(law.coins). |
-| `xtim.xdem.XdemStatus.num_cspaces` | 1 | M | missing-xtim-features | none | none | No table of the distinct coin spaces; MagicStatus.rank and .open hold the coin space of each shot. |
+| `xtim.xdem.XdemStatus.num_cspaces` | 1 | M | missing-xtim-features (public) | none | none | No table of the distinct coin spaces; MagicStatus.rank and .open hold the coin space of each shot. |
 
 ## xtim: differs
 
@@ -904,7 +904,7 @@ These entries are missing here and are not merged. `held.py` says which branch h
 | `xtim.Circuit.__repr__` | other name or form | repr(circuit) | every prime tried | none | none | xtim gives the counts of qubits, records, detectors and observables; sdim gives the dataclass dump of every gate. Display only. |
 | `xtim.Circuit.postselected_logical_error_rate` | other name or form | sdim.magic.postselected_logical_error_rate(circuit, ...) (a function, not a method) | every prime tried | tests/test_magic_tools.py::test_postselected_rate_matches_the_exact_value | one_shot | Same numbers. A function of sdim.magic instead of a Circuit method, and the result has no .mode or .p (it has .errors). A function of sdim.magic; refuses p > 1/2 on Pauli noise. |
 | `xtim.Consume.__repr__` | other name or form | repr(Consume) | every prime tried | none | none | Field names differ. Display only. |
-| `xtim.DemWithReject` | other name or form | sdim.magic.DemWithReject | not at 2147483629 (ValueError: the line forms of this model read 2147483628 channel alternatives of its rotating mechanisms, above the budg) | tests/test_magic_dem_lines.py::test_reject_list | dem | Same role; no dropped_expectation_columns, and r.dem is an sdim DetectorErrorModel. xtim flags the faults that change a requested expectation; sdim has no expectation columns here and flags, with flag_unmodelled=True, the faults that its DEM does not model (same list on this circuit). Same flags on circuits sdim reads; r.dem is another type. |
+| `xtim.DemWithReject` | other name or form | sdim.magic.DemWithReject | not at 65537 (TimeoutError: more than 60 s); 2147483629 (ValueError: the line forms of this model read 2147483628 channel alternatives of its rotating mechanisms, above the budg) | tests/test_magic_dem_lines.py::test_reject_list | dem | Same role; no dropped_expectation_columns, and r.dem is an sdim DetectorErrorModel. xtim flags the faults that change a requested expectation; sdim has no expectation columns here and flags, with flag_unmodelled=True, the faults that its DEM does not model (same list on this circuit). Same flags on circuits sdim reads; r.dem is another type. |
 | `xtim.DemWithReject.__repr__` | other name or form | repr(DemWithReject) | not at 2147483629 (ValueError: the line forms of this model read 2147483628 channel alternatives of its rotating mechanisms, above the budg) | none | none | Other fields are printed. Display only. |
 | `xtim.DemWithReject.postselect_faults` | other name or form | DemWithReject.postselect_faults | not at 2147483629 (ValueError: the line forms of this model read 2147483628 channel alternatives of its rotating mechanisms, above the budg) | tests/test_magic_dem_lines.py::test_reject_list | dem | xtim flags the faults that change a requested expectation; sdim has no expectation columns here and flags, with flag_unmodelled=True, the faults that its DEM does not model (same list on this circuit). Agree without PAULI_EXPECTATION, which sdim's text reader refuses; flag_unmodelled is an extra. |
 | `xtim.DemWithReject.reject_detectors` | other name or form | DemWithReject.reject_detectors | not at 2147483629 (ValueError: the line forms of this model read 2147483628 channel alternatives of its rotating mechanisms, above the budg) | tests/test_magic_dem_lines.py::test_reject_list | dem | xtim flags the faults that change a requested expectation; sdim has no expectation columns here and flags, with flag_unmodelled=True, the faults that its DEM does not model (same list on this circuit). Agree without PAULI_EXPECTATION, which sdim's text reader refuses; flag_unmodelled is an extra. |

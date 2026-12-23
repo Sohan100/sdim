@@ -1530,7 +1530,7 @@ A name under shepherd is in the companion package `shepherd/`.
 
 Exact, q = 2 only, no noise, at commit `bd94cf3b` (MIT). It is built from source and is not on PyPI, so these rows were judged from its public names and signatures and were not run against it. A leading dot is a method or attribute.
 
-`pauli-strings-through-circuits` has a private call for 26 of the 53 distinct missing names: `.apply`, `.apply_gate`, `.from_paulis`, `.to_arrays`, `.to_paulis`, `PauliRows`, `conjugate`, `conjugate_many`, `.commutes_with`, `.identity`, `.letters`, `.sign`, `.single`, `.support`, `.to_label`, `.weight`, `PauliString`, `pauli`, `pauli_product`, `commutation_index`, `.evaluate`, `.expression`, `.parity_symbols`, `.record`, `.symbolic`, `MeasurementRecord`. No pushed branch has the rest.
+`pauli-strings-through-circuits` has a private call for 30 of the 53 distinct missing names: `.apply`, `.apply_gate`, `.from_paulis`, `.to_arrays`, `.to_paulis`, `PauliRows`, `conjugate`, `conjugate_many`, `.commutes_with`, `.identity`, `.letters`, `.sign`, `.single`, `.support`, `.to_label`, `.weight`, `PauliString`, `pauli`, `pauli_product`, `commutation_index`, `.evaluate`, `.expression`, `.parity_symbols`, `.record`, `.symbolic`, `MeasurementRecord`, `.detector`, `.detectors`, `expectation`, `.expectation`. No pushed branch has the rest.
 
 | state | names |
 |---|---|
