@@ -67,7 +67,20 @@ The factors of a sum are also a product of Pauli operators. Its phase gives the 
 
 In a large random circuit a fill reaches about half of the sums, and each of them has many records. So the search in C++ keeps a long sum as a row with an entry for each record, which is one bit at q = 2 and 32 bits at the other q. The search for sums that more than one other sum clears stops after $2^{28}$ entries at q = 2 and $2^{22}$ at the other q. In the memory circuits above, relations do not get shorter with more.
 
-A circuit keeps the default sampler if its relations have more than $2^{22}$ terms and 64 more for each gate that acts, where a measurement counts as a gate. There is no other limit on the work. The search in C++ and the one in numba take the same steps in the same order, so they find the same relations and count the same terms. A seed then gives the same rows with and without the extension, also for circuits near the limit.
+A circuit with noise keeps the default sampler if its relations have more than $2^{22}$ terms and 64 more for each gate that acts, where a measurement counts as a gate. There is no other limit on the work. The search in C++ and the one in numba take the same steps in the same order, so they find the same relations and count the same terms. A seed then gives the same rows with and without the extension, also for circuits near the limit.
+
+## Relations with random records only
+
+Without noise there is a second way to relations. One run through the circuit keeps each random outcome as a symbol ([SYMBOLIC.md](../sdim/tableau/SYMBOLIC.md)), and gives every fixed record as a constant plus random records. We call this the form of the record. A form is a relation too, and it uses the same fills. A row depends on the fills only, so both ways give the same bytes. `tests/test_same_records.py` compares them.
+
+We choose as follows:
+
+1. A circuit with noise takes the relations of the search above.
+2. A circuit without noise takes its forms, because the run is faster than the search on all but small circuits. A circuit with fewer than 4,096 gate statements at q = 2, or 1,024 at the other q, and at most 256 qudits starts with the search.
+3. The run stops when the forms have more than 4 terms for each record and 1,024 more. This happens in a running parity, where a form has all earlier outcomes. The circuit then takes the relations of the search.
+4. If the relations are over their limit as well, the circuit takes its forms up to the same limit. The default sampler has the rest.
+
+The run may keep $2^{28}$ bytes, counted as one number for each qudit and record. A larger circuit takes the search. The number of shots plays no part in these rules, so a seed gives the same rows in every call. `sdim/_form_shots.py` has them.
 
 ## The switch
 
