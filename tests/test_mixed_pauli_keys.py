@@ -8,6 +8,7 @@ import math
 import pickle
 import random
 
+import numba
 import numpy as np
 import pytest
 
@@ -154,7 +155,8 @@ def test_erasure_mixes_the_qudit_and_tells(d):
 @pytest.mark.parametrize("native", [True, False])
 @pytest.mark.parametrize("d", [3, 5])
 def test_every_sampler_follows_the_exact_law(d, native):
-    shots = 400_000
+    # Fewer shots without numba's compiler, where 400,000 take more than ten minutes.
+    shots, single = (20_000, 2000) if numba.config.DISABLE_JIT else (400_000, 20_000)
     c = _random_circuit(random.Random(7), d)
     dem = DetectorErrorModel.from_circuit(c)
     law = circuit_law(c)
@@ -175,7 +177,7 @@ def test_every_sampler_follows_the_exact_law(d, native):
         samples["fired"] = fired[:2]
         rows = [r.reshape(shots, -1) for r in dem.apply_fired(fired[2])]
         program = Program(c)
-        program.simulate(shots=20_000)
+        program.simulate(shots=single)
         results = program.measurement_results
     for a, b in zip(rows, fired[:2]):
         np.testing.assert_array_equal(a, b)
