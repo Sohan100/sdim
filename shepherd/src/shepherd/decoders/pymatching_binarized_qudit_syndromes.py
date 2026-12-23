@@ -95,6 +95,7 @@ from shepherd.decoders._jit import _kernel, jit_enabled
 from shepherd.decoders.edges import AUTO_MAX_LINES_PER_MECHANISM, check_edges, edge_model, has_tables
 from shepherd.decoders.edges import resolve_edges, resolved_settings
 from shepherd.decoders.edges import edge_sources
+from shepherd.decoders._split_edges import split_model
 from shepherd.decoders._certify import _BUCKET, _MAX_PRESOLVED, _masks, certify, coboundary
 from shepherd.decoders._certify import integer_weights, presolve, tables
 from shepherd.decoders._matching_edges import matching_edge_arrays, native_matching_edges
@@ -1959,7 +1960,8 @@ class MatchingDecoder(Decoder, name="pymatching"):
 
     def __init__(self, hyperedges: str = "decompose", matching_passes: int = 4, edges: str = "auto",
                  fast: bool = False):
-        check_edges(edges)
+        if edges != "split":          # not public yet: see decoders/_split_edges.py
+            check_edges(edges)
         if hyperedges not in HYPEREDGE_MODES:
             raise ValueError(f"hyperedges must be one of {HYPEREDGE_MODES}, got {hyperedges!r}")
         if not isinstance(matching_passes, int) or isinstance(matching_passes, bool) or matching_passes < 1:
@@ -1983,7 +1985,13 @@ class MatchingDecoder(Decoder, name="pymatching"):
         `"approximate_tables": True` when the model has a table mechanism. `fast` is omitted when
         the model's dimension or observable count prevents the fast path.
         """
-        settings = resolved_settings(self.params, self.edges, dem)
+        if self.edges == "split":
+            _check_split(dem)
+            settings = dict(self.params)
+            if has_tables(dem):
+                settings["approximate_tables"] = True
+        else:
+            settings = resolved_settings(self.params, self.edges, dem)
         if self.fast and (dem.dimension != 2 or not 1 <= dem.num_observables <= 64):
             settings.pop("fast")
         return settings
@@ -2063,7 +2071,10 @@ class MatchingDecoder(Decoder, name="pymatching"):
         # The edges in one native call for a model on "lines" without table mechanisms, else from
         # arrays in numba where it can (see decoders/_matching_edges.py), else from the line
         # mechanisms in Python. All three give the same edges bit for bit.
-        check_edges(self.edges)
+        if self.edges == "split":
+            _check_split(dem)
+        else:
+            check_edges(self.edges)
         columns = None
         edges = native_matching_edges(dem, self.edges, self.hyperedges, _MIN_Q, AUTO_MAX_LINES_PER_MECHANISM,
                                       _MAX_EDGE_WEIGHT)
@@ -2071,10 +2082,11 @@ class MatchingDecoder(Decoder, name="pymatching"):
             edges, columns, resolved = edges
             tables = False
         else:
-            resolved = resolve_edges(self.edges, dem)
+            resolved = "split" if self.edges == "split" else resolve_edges(self.edges, dem)
             edges = matching_edge_arrays(dem, resolved, self.hyperedges, _MIN_Q)
             if edges is None:
-                edges = self._edges_from_lines(edge_model(dem, resolved), d, nd, no)
+                lines = split_model(dem) if resolved == "split" else edge_model(dem, resolved)
+                edges = self._edges_from_lines(lines, d, nd, no)
             tables = has_tables(dem)
         edge_u, edge_cu, edge_v, edge_cv, edge_obs, edge_weight, dropped = edges
 
@@ -2084,10 +2096,15 @@ class MatchingDecoder(Decoder, name="pymatching"):
             edge_obs=edge_obs, edge_weight=edge_weight, num_dropped_hyperedges=dropped,
             matching_passes=self.matching_passes, fast=self.fast, _columns=columns)
 
-        compiled.edges = resolved              # "lines" or "generators": what the lines were built from
+        compiled.edges = resolved              # "lines", "generators" or "split": the edge set
         compiled.approximate_tables = tables
         compiled._lines_model = dem            # read on the first decode_shots_with_lines call
         return compiled
+
+def _check_split(dem) -> None:
+    if dem.dimension != 2:
+        raise ValueError(f'edges="split" needs q = 2, not q = {dem.dimension}')
+
 
 def _decompose(vec: dict[int, int], nd: int, d: int,
                by_detector: dict[int, list[tuple]]) -> list[tuple] | None:

@@ -353,6 +353,10 @@ def _lines(dem, resolved: str):
     """
     from sdim.dem import _MAX_SAMPLE_DIMENSION, _generator_line_arrays, _is_prime
 
+    if resolved == "split":
+        from shepherd.decoders._split_edges import split_lines
+
+        return split_lines(dem)
     mechanisms = dem.mechanisms
     if _has_tables(mechanisms):
         return None
@@ -384,7 +388,7 @@ def _lines(dem, resolved: str):
 
 
 _HYPER_MODE = {"decompose": 0, "drop": 1, "raise": 2}
-_FORM = {"lines": 0, "auto": 1, "generators": 2}     # matching_graph's `form`
+_FORM = {"lines": 0, "auto": 1, "generators": 2, "split": 3}     # matching_graph's `form`
 
 
 def native_matching_edges(dem, edges: str, hyperedges: str, min_q: float, auto_max_lines: int,
@@ -413,7 +417,7 @@ def native_matching_edges(dem, edges: str, hyperedges: str, min_q: float, auto_m
 
     if edges == "auto":
         max_lines = auto_max_lines
-    elif edges == "lines":
+    elif edges == "lines" or (edges == "split" and max_weight is not None and dem.dimension == 2):
         max_lines = 10 ** 6          # the cap of DetectorErrorModel._line_arrays
     elif edges != "generators" or max_weight is None:
         return None
@@ -432,7 +436,7 @@ def native_matching_edges(dem, edges: str, hyperedges: str, min_q: float, auto_m
                                      _HYPER_MODE[hyperedges], min_q)
     packed = getattr(native, "matching_graph", None)
     if packed is None:
-        if edges == "generators":
+        if edges in ("generators", "split"):
             return None
         found = native.matching_edges(dem.mechanisms, d, nd, no, max_lines, _line_probability,
                                       _HYPER_MODE[hyperedges], min_q, max_weight)
@@ -444,7 +448,7 @@ def native_matching_edges(dem, edges: str, hyperedges: str, min_q: float, auto_m
     # The same arrays as matching_edges gives, as views of the three that matching_graph packs
     # them into (see dem_edges.cpp).
     ints, w, flags, dropped, info, generators = found
-    resolved = "generators" if generators else "lines"
+    resolved = "generators" if generators else "split" if edges == "split" else "lines"
     m = w.shape[0]
     a = 4 * m + m * no
     edges = (ints[:m], ints[m:2 * m], ints[2 * m:3 * m], ints[3 * m:4 * m], ints[4 * m:a].reshape(m, no), w,
