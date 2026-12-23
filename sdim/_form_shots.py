@@ -1,8 +1,8 @@
 """
-Shots of all records of a noiseless qubit circuit from one run with symbols, in the form that
+Shots of all records of a noiseless circuit of prime dimension q from one run with symbols, in the form that
 Program.sample_measurements returns them.  sample_measurements(program, ...) keeps the run with the
 program.  Nothing in sdim calls it yet, since the values under a seed differ from those of the frame sampler.
-At odd q method="phase_space" is faster on a prepared circuit, so the forms serve q = 2 only.
+At odd q method="phase_space" is faster for many shots of a prepared circuit.
 """
 
 from __future__ import annotations
@@ -12,17 +12,23 @@ import random
 
 import numpy as np
 
-from ._sampling import _sample_dtype
-from ._symbol_run import SymbolRun, circuit_arrays
-from .program import _check_simulation, _circuit_locks
+from ._primes import isprime
+from ._sampling import _check_bit_packed, _sample_dtype
+from ._symbol_run import SymbolRun, TooManyTerms, circuit_arrays
+from .program import _check_simulation, _circuit_locks, _open_store
 from .tableau.tableau_prime import ExtendedTableau, PendingIdentity
+
+# Where another sampler takes over.  A term takes 12 bytes, so the forms take 192 MiB at most.  The run itself keeps up
+# to one number for each qudit and record.
+MOST_TERMS = 2 ** 24
+MOST_WORK = 2 ** 28         # bytes
 
 _CLIFFORD = frozenset((*range(17), 19, 20, 21, 22))       # gate ids without noise, T gates and feedback
 
 
 def forms_for(circuit) -> SymbolRun | None:
     """The run to sample from, to be kept for later calls, or None if the forms do not serve this circuit."""
-    if circuit.dimension != 2 or not _CLIFFORD.issuperset({op.gate_id for op in circuit.operations}):
+    if not isprime(circuit.dimension) or not _CLIFFORD.issuperset({op.gate_id for op in circuit.operations}):
         return None
     return SymbolRun(circuit)
 
@@ -38,17 +44,18 @@ def sample_records(run: SymbolRun, shots: int, seed: int, *, first: int = 0, dty
     Args:
         run (SymbolRun): From forms_for.
         shots, seed, first, bit_packed: As in SymbolRun.sample.
-        dtype ("auto" or an integer dtype): Of the values, "auto" is uint8.
+        dtype ("auto" or an integer dtype): Of the values, "auto" is the smallest of uint8,
+            uint16 and uint32 that holds q - 1.
     """
     values = run.sample(shots, seed, first=first, bit_packed=bit_packed)
     return values if bit_packed or dtype == "auto" else values.astype(np.dtype(dtype), copy=False)
 
 
-def _program_arrays(program, n):
+def _program_arrays(program, n, q):
     """The arrays of circuit_arrays for all circuits of a program one after the other, or None if one does not fit."""
     parts = []
     for circuit in program.circuits:
-        if circuit.num_qudits != n or circuit.dimension != 2:
+        if circuit.num_qudits != n or circuit.dimension != q:
             return None
         try:
             parts.append(circuit_arrays(circuit))
@@ -67,35 +74,53 @@ def _starts_at_zero(program) -> bool:
     initial = program._shot_initial()
     if type(initial) is PendingIdentity:
         return True
-    return type(initial) is ExtendedTableau and not (initial.x_block % 2).any() and not (initial.phase_vector % 4).any()
+    return type(initial) is ExtendedTableau and not (initial.x_block % initial.dimension).any() \
+        and not (initial.phase_vector % (4 if initial.dimension == 2 else initial.dimension)).any()
 
 
 def program_forms(program) -> SymbolRun | None:
     """
     The run of a program, from its last call if the gates are the same, or None if the forms do not serve it: they
-    take qubits, noiseless Clifford circuits and the start |0...0>.
+    take a prime q, noiseless Clifford circuits and the start |0...0>.  It is also None if the forms or the run could take more memory
+    than MOST_TERMS and MOST_WORK allow.
     """
     n, q = program._tableau_size()
-    if q != 2 or not program.circuits or not _starts_at_zero(program):
+    if q >= 2 ** 31 or not isprime(q) or not program.circuits or not _starts_at_zero(program):
         return None
-    arrays = _program_arrays(program, n)
+    kept, stores = program.__dict__.get("_forms"), None
+    if all(circuit.num_qudits == n and circuit.dimension == q for circuit in program.circuits):
+        # An open store only grows, so the same one of the same length has the same gates.
+        stores = [_open_store(circuit) for circuit in program.circuits]
+        stores = None if None in stores else [(store, store.count()) for store in stores]
+    if kept is not None and kept[0] == (n, q) and stores is not None and kept[3] is not None \
+            and len(stores) == len(kept[3]) and all(a is b and k == m for (a, k), (b, m) in zip(stores, kept[3])):
+        return kept[2]
+    arrays = _program_arrays(program, n, q)
     if arrays is None:
         return None
-    # first and second (arrays 4 and 5) do nothing at q = 2 without FEEDBACK.
-    kept = program.__dict__.get("_forms")
-    if kept is not None and kept[0] == n and all(map(np.array_equal, kept[1], arrays)):
+    if kept is not None and kept[0] == (n, q) and all(map(np.array_equal, kept[1], arrays)):
         return kept[2]
     _check_simulation(program.circuits)
-    run = SymbolRun._of_arrays(n, 2, arrays, program.circuits[0].gate_data)
-    program.__dict__["_forms"] = n, tuple(a.copy() for a in arrays[:4]), run
+    ends, gates = arrays[:2]
+    records = int(np.diff(ends, prepend=0)[(gates >= 14) & (gates <= 16)].sum())
+    bits = 1 if q == 2 else 2 if q == 3 else 8 if q < 128 else 16 if q < 32768 else 32
+    run = None
+    if n * records * bits <= 8 * MOST_WORK:
+        try:
+            run = SymbolRun._of_arrays(n, q, arrays, program.circuits[0].gate_data, most_terms=MOST_TERMS)
+        except TooManyTerms:
+            pass
+    program.__dict__["_forms"] = (n, q), tuple(a.copy() for a in arrays), run, stores
     return run
 
 
-def sample_measurements(program, shots: int, dtype=np.int64, bit_packed: bool = False) -> np.ndarray | None:
+def sample_measurements(program, shots: int, dtype=np.int64, bit_packed: bool = False, *, seed: int | None = None,
+                        first: int = 0) -> np.ndarray | None:
     """
     Program.sample_measurements from the forms, or None if they do not serve the program.
 
-    It takes one draw from `random` and one from `np.random` for its seed, so both seeds change the shots.  It does
+    Without a seed it takes one draw from `random` and one from `np.random` for it, so both change the shots.  Shot
+    first + s depends on the seed and first + s only, however the shots are split into calls.  It does
     not set measurement_results or stabilizer_tableau, and does not check the records that detectors name.
     """
     shots = operator.index(shots)
@@ -105,6 +130,9 @@ def sample_measurements(program, shots: int, dtype=np.int64, bit_packed: bool = 
         run = program_forms(program)
         if run is None:
             return None
-        dtype = _sample_dtype(dtype, 2)
-        seed = random.getrandbits(64) ^ int(np.random.randint(0, 2 ** 64, dtype=np.uint64))
-        return sample_records(run, shots, seed, dtype=dtype, bit_packed=bool(bit_packed))
+        dtype = _sample_dtype(dtype, run.dimension)
+        if bit_packed:
+            _check_bit_packed(run.dimension)
+        if seed is None:
+            seed = random.getrandbits(64) ^ int(np.random.randint(0, 2 ** 64, dtype=np.uint64))
+        return sample_records(run, shots, seed, first=first, dtype=dtype, bit_packed=bool(bit_packed))

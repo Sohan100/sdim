@@ -4,6 +4,7 @@ vectors, the numba twin against the extension, and shots against the forms.
 """
 import itertools
 
+import numba
 import numpy as np
 import pytest
 
@@ -234,6 +235,7 @@ def test_any_part_of_the_shots(q, backend):
 
 
 @pytest.mark.skipif(_backend._native() is None, reason="sdim._native is not in use")
+@pytest.mark.skipif(numba.config.DISABLE_JIT, reason="the numba twin takes many minutes here without its JIT")
 @pytest.mark.parametrize("n", (256, 300, 520))
 def test_native_and_numba_agree_on_scrambled_circuits(n):
     # From 256 qubits on, the C++ kernel takes several random outcomes at once.
