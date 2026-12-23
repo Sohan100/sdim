@@ -30,6 +30,7 @@ from .circuit import Circuit, CircuitInstruction, _NO_PARAMS, _ROW_TYPE, _Operat
 from .gatedata import (FEEDBACK_PAULI_NAMES, FEEDBACK_PAULIS, NON_CLIFFORD_GATE_IDS,
                        MAGIC_ONLY_CLIFFORD_GATE_IDS, _non_clifford_gate_error)
 from .program import Program, _FrameCache, _FrameShots, _FrameStream, _PROGRAM_REFUSAL
+from .tableau.tableau_gates import _apply_pauli_powers
 
 _UNITS = {FEEDBACK_PAULI_NAMES[gate]: units for gate, units in FEEDBACK_PAULIS.items()}
 _M, _M_X, _RESET = 14, 15, 16
@@ -534,7 +535,8 @@ def _frozen(instr):
 def _run_on_tableau(circuit: Circuit) -> tuple:
     """
     One noiseless shot of a circuit with FEEDBACK on the tableau: (the tableau, the results by qudit
-    and round).  At any prime q a power of a Pauli is the Pauli between two MUL gates.
+    and round).  A RESET runs as M and then X^-m here, so that the shot does not depend on what
+    Program.apply_gate does with RESET.
     """
     n, d, gate_data = circuit.num_qudits, circuit.dimension, circuit.gate_data
     operations, _, _, feedback, *_ = _parse(circuit)
@@ -542,35 +544,21 @@ def _run_on_tableau(circuit: Circuit) -> tuple:
     results = [[] for _ in range(n)]
     values = []                         # the M and M_X records
 
-    def apply(name, qudit, **params):
-        return program.apply_gate(CircuitInstruction(gate_data, name, qudit, params=params or None))
-
-    def apply_power(name, qudit, power):
-        """name^power for X or Z, with 0 < power < d."""
-        if d == 2:
-            apply(name, qudit)
-            return
-        # MUL(c) X MUL(c)^-1 = X^c, and MUL(c) Z MUL(c)^-1 = Z^(1/c).
-        c = power if name == "X" else pow(power, -1, d)
-        apply("MUL", qudit, a=pow(c, -1, d))
-        apply(name, qudit)
-        apply("MUL", qudit, a=c)
-
     for i, instr in enumerate(operations):
+        gate = instr.gate_id
         if i in feedback:
             record, qudit, x, z = feedback[i]
             value = values[record]
-            for unit, name in ((x, "X"), (z, "Z")):
-                if unit * value % d:
-                    apply_power(name, qudit, unit * value % d)
-        elif 1 <= instr.gate_id <= 16 or instr.gate_id == 22:
+            _apply_pauli_powers(program.stabilizer_tableau, qudit, x * value, z * value)
+        elif gate == _RESET:
+            result = program.apply_gate(CircuitInstruction(gate_data, "M", instr.qudit_index))
+            results[result.qudit_index].append([result])
+            _apply_pauli_powers(program.stabilizer_tableau, result.qudit_index, -result.measurement_value, 0)
+        elif 1 <= gate <= 15 or gate == 22:
             result = program.apply_gate(instr)
-            if instr.gate_id in (_M, _M_X, _RESET):
+            if gate in (_M, _M_X):
                 results[result.qudit_index].append([result])
-                if instr.gate_id != _RESET:
-                    values.append(result.measurement_value)
-                elif result.measurement_value:     # apply_gate only measures for RESET
-                    apply_power("X", result.qudit_index, d - result.measurement_value)
+                values.append(result.measurement_value)
     return program.stabilizer_tableau, results
 
 

@@ -573,3 +573,19 @@ def test_the_sampler_of_a_circuit_in_either_form(make):
     c.add_gate("M", 0)
     if make is not as_a_list:                   # the list is a copy
         assert program.sample_measurements(2).shape[1] == rows + 1
+
+
+@pytest.mark.parametrize("q", (2, 3, 4, 5, 65537, 2147483629))
+def test_the_replayed_shot_leaves_a_reset_qudit_in_zero(q):
+    c = Circuit(2, q)
+    c.add_gate("H", 0)
+    c.add_gate("CNOT", 0, 1)
+    c.add_gate("RESET", 0)
+    c.add_gate("M", [0, 1])
+    fed = FeedbackProgram(c)
+    np.random.seed(3)
+    for _ in range(20):
+        fed.sample_measurements(1, method="tableau")
+        results = fed.measurement_results
+        first, last = (result[0].measurement_value for result in results[0])
+        assert last == 0 and results[1][0][0].measurement_value == first
