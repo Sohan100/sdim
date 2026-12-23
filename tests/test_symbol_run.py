@@ -4,11 +4,12 @@ vectors, the numba twin against the extension, and shots against the forms.
 """
 import itertools
 
+import numba
 import numpy as np
 import pytest
 
 from sdim import Circuit, _backend
-from sdim._symbol_run import BLOCK, SymbolRun
+from sdim._symbol_run import BLOCK, SymbolRun, TooManyTerms, circuit_arrays, one_shot
 from tests import _statevector
 
 BACKENDS = ["numba", "native"] if _backend._native() is not None else ["numba"]
@@ -196,3 +197,398 @@ def test_what_it_refuses(backend):
             run.sample(*arguments)
     with pytest.raises(ValueError, match="dimension 2"):
         run.sample(1, 0, bit_packed=True)
+
+
+@pytest.mark.parametrize("q", (2, 3, 65537))
+def test_long_circuits_that_read_old_records(q):
+    # Few symbols stay in use, and a feedback reads one that no form has any more.
+    rng = np.random.default_rng(q)
+    for resets in (True, False):
+        circuit = Circuit(3, q)
+        measured = 0
+        for _ in range(400):
+            circuit.add_gate("H", 0)
+            circuit.add_gate("CNOT", 0, int(rng.integers(1, 3)))
+            if rng.random() < 0.3:
+                circuit.add_gate("RESET", int(rng.integers(3)))
+            circuit.add_gate("M", 0)
+            circuit.add_gate("M", 1)
+            measured += 2
+            if rng.random() < 0.3:
+                circuit.add_gate("FEEDBACK", int(rng.integers(3)), rec=int(rng.integers(measured)), pauli="X")
+        slow = SymbolRun(circuit, resets=resets, backend="numba")
+        assert slow.num_symbols > 128
+        if _backend._choose("auto") is not None:
+            assert_equal_runs(slow, SymbolRun(circuit, resets=resets, backend="native"))
+
+
+@pytest.mark.parametrize("backend", ("numba", "auto"))
+@pytest.mark.parametrize("q", (2, 3, 257, 65537, 2147483629))
+def test_any_part_of_the_shots(q, backend):
+    circuit = random_circuit(q, 4, 80, np.random.default_rng(q))
+    run = SymbolRun(circuit, backend=backend)
+    whole = run.sample(1100, 5)
+    for first, shots in ((0, 1), (511, 1), (511, 2), (700, 17), (3, 509), (500, 600), (1024, 9)):
+        assert np.array_equal(run.sample(shots, 5, first=first), whole[first:first + shots])
+    with pytest.raises(ValueError, match="below"):
+        run.sample(2, 5, first=2 ** 63 - 2)
+
+
+@pytest.mark.skipif(_backend._native() is None, reason="sdim._native is not in use")
+@pytest.mark.skipif(numba.config.DISABLE_JIT, reason="the numba twin takes many minutes here without its JIT")
+@pytest.mark.parametrize("n", (256, 300, 520))
+def test_native_and_numba_agree_on_scrambled_circuits(n):
+    # From 256 qubits on, the C++ kernel takes several random outcomes at once.
+    rng = np.random.default_rng(n)
+    circuit = Circuit(n, 2)
+    for layer in range(3):
+        for _ in range((12, 3, 1)[layer] * n):
+            a = int(rng.integers(n))
+            name = ("H", "P", "X", "Z", "CNOT", "CZ")[rng.integers(6)]
+            circuit.add_gate(name, a, *([int((a + rng.integers(1, n)) % n)] if name[0] == "C" else []))
+        for a in rng.permutation(n)[:n if layer == 2 else n // 2].tolist():
+            circuit.add_gate(("M", "M_X", "RESET")[rng.integers(3)], a)
+        circuit.add_gate("M", 0)
+        circuit.add_gate("FEEDBACK", int(rng.integers(n)), rec=-1, pauli="Y")
+    for resets in (True, False):
+        assert_equal_runs(SymbolRun(circuit, resets=resets, backend="numba"),
+                          SymbolRun(circuit, resets=resets, backend="native"))
+
+
+@pytest.mark.skipif(numba.config.DISABLE_JIT, reason="the numba twin takes many minutes here without its JIT")
+@pytest.mark.skipif(_backend._native() is None, reason="sdim._native is not in use")
+@pytest.mark.parametrize("n", (3, 70, 513, 1030))
+def test_flat_columns_on_every_instruction_set(n, monkeypatch):
+    # Rounds of gates and measurements, so that later outcomes meet the pivot rows of earlier ones that still wait.
+    # Above 512 qubits the run starts with sparse columns, and changes to flat ones on the way.
+    rng = np.random.default_rng(n)
+    for gates, measured, rounds in ((6 * n, 1.0, 2), (n // 2, 0.2, 6), (n // 8 + 1, 0.3, 8), (4 * n, 0.1, 5)):
+        circuit = Circuit(n, 2)
+        for _ in range(rounds):
+            for _ in range(gates):
+                a = int(rng.integers(n))
+                name = ("H", "P", "P_INV", "Z", "CNOT", "CZ", "SWAP")[rng.integers(7)]
+                circuit.add_gate(name, a, *([int((a + rng.integers(1, n)) % n)] if name in TWO else []))
+            for a in rng.permutation(n)[:max(1, int(measured * n))].tolist():
+                circuit.add_gate(("M", "M", "M_X", "RESET")[rng.integers(4)], a)
+        expected = SymbolRun(circuit, backend="numba")
+        for isa in _backend._native().supported_isas():
+            monkeypatch.setattr(_backend, "native_isa", lambda isa=isa: isa)
+            assert_equal_runs(expected, SymbolRun(circuit, backend="native"))
+
+
+@pytest.mark.skipif(numba.config.DISABLE_JIT, reason="the numba twin takes many minutes here without its JIT")
+@pytest.mark.skipif(_backend._native() is None, reason="sdim._native is not in use")
+@pytest.mark.parametrize("q", (3, 5, 127, 131, 32749, 65537, 536870909, 536870923, 2147483629))
+def test_flat_columns_of_digits_on_every_instruction_set(q, monkeypatch):
+    # The products are added up in ways that depend on the size of q, and more than 60 outcomes wait for a panel.
+    rng = np.random.default_rng(q)
+    for n, gates, measured, rounds in ((9, 60, 0.7, 12), (70, 500, 1.0, 2), (150, 900, 0.4, 4), (150, 60, 0.3, 8)):
+        circuit = Circuit(n, q)
+        for _ in range(rounds):
+            for _ in range(gates):
+                a = int(rng.integers(n))
+                name = ("H", "P", "P_INV", "Z", "MUL", "CNOT", "CNOT_INV", "CZ", "SWAP")[rng.integers(9)]
+                if name == "MUL":
+                    circuit.add_gate(name, a, a=int(rng.integers(1, q)))
+                else:
+                    circuit.add_gate(name, a, *([int((a + rng.integers(1, n)) % n)]
+                                                if name in ("CNOT", "CNOT_INV", "CZ", "SWAP") else []))
+            for a in rng.permutation(n)[:max(1, int(measured * n))].tolist():
+                circuit.add_gate(("M", "M", "M_X", "RESET")[rng.integers(4)], a)
+        expected = SymbolRun(circuit, backend="numba")
+        for isa in _backend._native().supported_isas():
+            monkeypatch.setattr(_backend, "native_isa", lambda isa=isa: isa)
+            assert_equal_runs(expected, SymbolRun(circuit, backend="native"))
+
+
+@pytest.mark.skipif(numba.config.DISABLE_JIT, reason="the numba twin takes many minutes here without its JIT")
+@pytest.mark.skipif(_backend._native() is None, reason="sdim._native is not in use")
+@pytest.mark.parametrize("n", (40, 600))
+def test_records_with_many_terms(n):
+    # The first outcomes are random, and the later records are sums of up to n of them.
+    circuit = Circuit(n, 2)
+    circuit.add_gates("H", list(range(n)))
+    circuit.add_gates("CNOT", list(range(n - 1)), list(range(1, n)))
+    circuit.add_gates("M", list(range(n)))
+    for _ in range(2):
+        circuit.add_gates("CNOT", list(range(n - 1)), list(range(1, n)))
+        circuit.add_gates("M", list(range(n)))
+        circuit.add_gates("CNOT", list(range(n - 1))[::-1], list(range(1, n))[::-1])
+    circuit.add_gates("RESET", list(range(0, n, 3)))
+    circuit.add_gates("M", list(range(n)))
+    run = SymbolRun(circuit, backend="native")
+    assert np.diff(run.start).max() > n // 2
+    assert_equal_runs(SymbolRun(circuit, backend="numba"), run)
+    assert np.array_equal(run.sample(70, 3), SymbolRun(circuit, backend="numba").sample(70, 3))
+
+
+@pytest.mark.parametrize("q", (2, 3))
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_a_run_stops_at_a_limit_of_terms(q, backend):
+    circuit = Circuit(4, q)
+    for a in range(4):
+        circuit.add_gate("H", a)
+        circuit.add_gate("M", a)
+    fields = circuit_arrays(circuit)
+    run = SymbolRun._of_arrays(4, q, fields, circuit.gate_data, backend=backend, most_terms=4)
+    assert_equal_runs(run, SymbolRun(circuit, backend=backend))
+    with pytest.raises(TooManyTerms, match="more than 3 terms"):
+        SymbolRun._of_arrays(4, q, fields, circuit.gate_data, backend=backend, most_terms=3)
+
+
+@pytest.mark.skipif("native" not in BACKENDS, reason="needs the extension")
+@pytest.mark.skipif(numba.config.DISABLE_JIT, reason="the numba twin takes many minutes here without its JIT")
+@pytest.mark.parametrize("q", (2, 5, 127, 131, 32749, 65537, 536870909, 536870923, 2147483629))
+def test_records_after_the_way_back_on_every_instruction_set(q, monkeypatch):
+    """
+    Outcomes in a scrambled frame go into the columns by panels.  After the inverse gates most records are fixed
+    combinations of them, so a wrong entry of a column shows, which it does not when all later records are random.
+    """
+    rng = np.random.default_rng(q + 2)       # a wrong pivot row of beta shows at every odd q here
+    for n, count in ((70, 60), (70, 61), (130, 125), (70, 200)):
+        gates = []
+        for _ in range(6):
+            gates += [(("H", "P", "X", "Z", "H_INV")[rng.integers(5)], a) for a in range(n)]
+            pairs = rng.permutation(n).tolist()
+            gates += [(("CNOT", "CZ", "CNOT_INV")[rng.integers(3)], a, b) for a, b in zip(pairs[::2], pairs[1::2])]
+        circuit = Circuit(n, q)
+        for name, *qudits in gates:
+            circuit.add_gate(name, *qudits)
+        for a in (rng.permutation(n)[:count] if count <= n else rng.integers(n, size=count)).tolist():
+            if count > n:       # some pivot rows more than once in a panel
+                circuit.add_gate("H", a)
+                circuit.add_gate("CNOT", a, (a + 1) % n)
+            circuit.add_gate(("M", "M_X", "RESET")[rng.integers(3)], a)
+        for name, *qudits in reversed(gates):
+            circuit.add_gate(name[:-4] if name.endswith("_INV") else name + "_INV", *qudits)
+        circuit.add_gate("M", list(range(n)))
+        expected = SymbolRun(circuit, backend="numba")
+        assert np.count_nonzero((expected.random < 0) & (np.diff(expected.start) > 0)) > 5
+        for isa in _backend._native().supported_isas():
+            monkeypatch.setattr(_backend, "native_isa", lambda isa=isa: isa)
+            assert_equal_runs(expected, SymbolRun(circuit, backend="native"))
+
+
+def assert_same_shot(c, seed, shot=0, backend="native"):
+    for resets in (True, False):
+        run = SymbolRun(c, resets=resets, backend=backend)
+        for packed in (False, True) if c.dimension == 2 else (False,):
+            want = run.sample(1, seed, first=shot, bit_packed=packed)
+            got = one_shot(c, seed, shot=shot, resets=resets, bit_packed=packed, backend=backend)
+            assert got.dtype == want.dtype and np.array_equal(got, want)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("q", PRIMES)
+def test_one_shot_is_the_first_of_many(q, backend):
+    rng = np.random.default_rng(q + 7)
+    for k in range(60 if backend == "native" else 6):
+        c = random_circuit(q, int(rng.integers(1, 9)), int(rng.integers(0, 120)), rng)
+        assert_same_shot(c, int(rng.integers(2 ** 63)), int(rng.choice([0, 1, 63, 64, 511, 512, 5000])), backend)
+
+
+@pytest.mark.skipif("native" not in BACKENDS, reason="needs the extension")
+@pytest.mark.parametrize("q,n", [(2, 700), (3, 300), (5, 90), (131, 70), (65537, 40)])
+def test_one_shot_of_wide_circuits(q, n, monkeypatch):
+    """Sparse columns that become flat, with hidden outcomes of resets on the way."""
+    rng = np.random.default_rng(n)
+    c = random_circuit(q, n, 12 * n, rng)
+    for isa in _backend._native().supported_isas():
+        monkeypatch.setattr(_backend, "native_isa", lambda isa=isa: isa)
+        assert_same_shot(c, 11, 3)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_one_shot_refuses_what_a_run_refuses(backend):
+    c = Circuit(2, 2)
+    c.add_gate("H", 0)
+    for seed, shot in ((-1, 0), (2 ** 64, 0), (0, -1)):
+        with pytest.raises(ValueError):
+            one_shot(c, seed, shot=shot, backend=backend)
+    with pytest.raises(ValueError):
+        one_shot(Circuit(2, 3), 0, bit_packed=True, backend=backend)
+    with pytest.raises(ValueError, match="prime"):
+        one_shot(Circuit(2, 4), 0, backend=backend)
+    c.add_gate("M", 5)
+    with pytest.raises(ValueError, match="acts on qudit 5"):
+        one_shot(c, 0, backend=backend)
+
+
+INVERSE = {"X": "X_INV", "Z": "Z_INV", "H": "H_INV", "P": "P_INV", "CNOT": "CNOT_INV", "CZ": "CZ_INV", "SWAP": "SWAP"}
+
+
+def repeated_operations(q, n, rounds, rng, feedback=0, change=None, resets=False):
+    """
+    A random start, then `rounds` times the same measurements of commuting products, then M everywhere.
+
+    Operations are (gate, qudits, params).  feedback adds that many X^m to a round, for records m of the round before
+    it.  change(operations) may put something else into the last round.
+    """
+    def gate():
+        name = str(rng.choice(["X", "Z", "H", "H", "P", "CNOT", "CNOT", "CZ", "SWAP"]))
+        a = int(rng.integers(n))
+        on = (a, int((a + rng.integers(1, n)) % n)) if name in TWO else (a,)
+        return (name, on, {})
+    start = [gate() for _ in range(3 * n)]
+    there = [gate() for _ in range(3 * n)]
+    back = [(INVERSE.get(name) or name[:-4], on, {}) for name, on, _ in reversed(there)]
+    middle = [("M", (a,), {}) for a in range(0, n, 2)]
+    if resets:
+        middle += [("RESET", (0,), {})]
+    shifts = [("FEEDBACK", (int(rng.integers(n)),), {"rec": -int(rng.integers(1, len(range(0, n, 2)) + 1)), "pauli": "X"})
+              for _ in range(feedback)]
+    body = there + middle + shifts + back + [("TICK", (0,), {})]
+    last = change(list(body)) if change else body
+    return [start + there + [("M", (a,), {}) for a in range(0, n, 2)] + back] + [body] * (rounds - 1) + [last] + [
+        [("M", (a,), {}) for a in range(n)]]
+
+
+def circuit_of(q, n, parts):
+    c = Circuit(n, q)
+    for name, on, params in (op for part in parts for op in part):
+        c.add_gate(name, *on, **params)
+    return c
+
+
+def left_out(c, seed=3, resets=True):
+    fields = [np.ascontiguousarray(a, dtype=np.int64) for a in circuit_arrays(c)]
+    return _backend._native().symbol_values(c.num_qudits, c.dimension, *fields, resets, _backend.native_isa(), seed, 0)[3]
+
+
+@pytest.mark.skipif("native" not in BACKENDS, reason="needs the extension")
+@pytest.mark.parametrize("q", [2, 3, 5, 131, 65537])
+def test_repeated_rounds_are_left_out(q):
+    rng = np.random.default_rng(q)
+    for k in range(40):
+        n, rounds = int(rng.integers(2, 12)), int(rng.integers(1, 12))
+        c = circuit_of(q, n, repeated_operations(q, n, rounds, rng, resets=k % 4 == 3))
+        assert_same_shot(c, k)
+        # The first measurements are the random ones, and a comparison takes a round or two.
+        if k % 4 != 3 and rounds >= 6:
+            assert left_out(c) > 0
+
+
+def _changes(rng):
+    def another_gate(ops):
+        k = next(i for i, op in enumerate(ops) if op[0] in ("H", "P", "X", "Z"))
+        return ops[:k] + [({"H": "P", "P": "H", "X": "Z", "Z": "X"}[ops[k][0]], *ops[k][1:])] + ops[k + 1:]
+
+    def another_target(ops):
+        k = next(i for i, op in enumerate(ops) if len(op[1]) == 2)
+        return ops[:k] + [(ops[k][0], ops[k][1][::-1], {})] + ops[k + 1:]
+
+    def another_phase(ops):
+        k = next(i for i, op in enumerate(ops) if op[0] == "M")
+        return ops[:k] + [("X", ops[k][1], {})] + ops[k:]
+
+    def one_less(ops):
+        k = int(rng.integers(len(ops)))
+        return ops[:k] + ops[k + 1:]
+    return [another_gate, another_target, another_phase, one_less]
+
+
+@pytest.mark.skipif("native" not in BACKENDS, reason="needs the extension")
+@pytest.mark.parametrize("q", [2, 3, 5, 65537])
+@pytest.mark.parametrize("change", range(4))
+def test_a_last_round_that_differs_is_not_left_out(q, change):
+    rng = np.random.default_rng(10 * q + change)
+    found = 0
+    for k in range(25):
+        n = int(rng.integers(3, 10))
+        parts = repeated_operations(q, n, 9, rng, change=_changes(rng)[change])
+        c = circuit_of(q, n, parts)
+        assert_same_shot(c, k)
+        found += left_out(c) > 0
+        # The same with a changed round in the middle, and two repeated parts one after the other.
+        assert_same_shot(circuit_of(q, n, parts[:-1] + parts[1:-2]), k)
+    assert found > 12
+
+
+@pytest.mark.skipif("native" not in BACKENDS, reason="needs the extension")
+@pytest.mark.parametrize("q", [2, 3, 5])
+def test_rounds_that_read_earlier_records(q):
+    rng = np.random.default_rng(q + 50)
+    found = 0
+    for k in range(60):
+        n = int(rng.integers(2, 9))
+        c = circuit_of(q, n, repeated_operations(q, n, 10, rng, feedback=int(rng.integers(1, 3))))
+        assert_same_shot(c, k)
+        found += left_out(c) > 0
+    assert found > 5
+
+
+@pytest.mark.skipif("native" not in BACKENDS, reason="needs the extension")
+@pytest.mark.parametrize("q", [2, 3, 131])
+def test_two_repeated_parts(q):
+    rng = np.random.default_rng(q)
+    for k in range(10):
+        n = int(rng.integers(3, 9))
+        first, second = (repeated_operations(q, n, 8, rng) for _ in range(2))
+        c = circuit_of(q, n, first + second)
+        assert_same_shot(c, k)
+        assert left_out(c) > left_out(circuit_of(q, n, first)) > 0
+
+
+@pytest.mark.skipif("native" not in BACKENDS, reason="needs the extension")
+@pytest.mark.parametrize("q,n", [(2, 1100), (3, 300), (5, 150)])
+def test_repeated_rounds_of_wide_circuits(q, n, monkeypatch):
+    """Columns of several lines, sparse and flat, on every instruction set."""
+    c = circuit_of(q, n, repeated_operations(q, n, 7, np.random.default_rng(q)))
+    near = Circuit(n, q)
+    for _ in range(8):
+        for a in range(0, n - 2, 2):
+            near.add_gate("CNOT", a, a + 1)
+            near.add_gate("CNOT_INV", a + 2, a + 1)
+        for a in range(1, n, 2):
+            near.add_gate("M", a)
+            near.add_gate("RESET", a)
+    for isa in _backend._native().supported_isas():
+        monkeypatch.setattr(_backend, "native_isa", lambda isa=isa: isa)
+        for circuit in (c, near):
+            assert_same_shot(circuit, 5)
+        assert left_out(c) > 0
+
+
+@pytest.mark.skipif("native" not in BACKENDS, reason="needs the extension")
+@pytest.mark.parametrize("q", [2, 3, 5])
+def test_rounds_that_differ_in_a_phase_or_a_record_only(q):
+    """The columns are the same after each round.  A gate X moves a phase, and a FEEDBACK brings an old record back."""
+    n = 2
+    drift = Circuit(n, q)
+    for _ in range(12):
+        drift.add_gate("X", 0)
+        drift.add_gate("M", 0)
+    assert one_shot(drift, 1)[0].tolist() == [(k + 1) % q for k in range(12)]
+    assert (left_out(drift) > 0) == (q == 2)
+    for back in (1, 2, 3, 5):
+        for bits in itertools.product((0, 1), repeat=back):
+            line = Circuit(n, q)
+            for bit in bits:
+                line.add_gate("X" if bit else "Z", 1)
+                line.add_gate("M", 1)
+                line.add_gate("RESET", 1)
+            for _ in range(20):
+                line.add_gate("FEEDBACK", 1, rec=-back, pauli="X")
+                line.add_gate("M", 1)
+                line.add_gate("RESET", 1)
+            shot = one_shot(line, 1, resets=False)[0]
+            assert shot.tolist() == [bits[k % back] for k in range(back + 20)]
+            assert_same_shot(line, 1)
+            if back == 1:
+                assert left_out(line) > 0
+
+
+@pytest.mark.skipif("native" not in BACKENDS, reason="needs the extension")
+@pytest.mark.parametrize("q", [2, 3])
+@pytest.mark.parametrize("reset", [True, False])
+def test_random_rounds_are_not_left_out(q, reset):
+    c = Circuit(2, q)
+    for _ in range(12):
+        c.add_gate("H", 0)
+        c.add_gate("M", 0)
+        if reset:
+            c.add_gate("RESET", 0)
+    for seed in range(40):
+        assert left_out(c, seed) == 0
+        assert_same_shot(c, seed)

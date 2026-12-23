@@ -63,6 +63,8 @@ public:
     Operands(const char* data, Py_ssize_t bytes) : data_(data), size_(bytes / 8) {}
     std::int64_t at(std::int64_t i) const { return reinterpret_cast<const std::int64_t*>(data_)[i]; }
     std::int64_t size() const { return size_; }
+    // For prefetches.
+    const char* data() const { return data_; }
     // The first n operands.
     void copy(std::int64_t n, std::vector<std::int64_t>& out) const {
         const auto* first = reinterpret_cast<const std::int64_t*>(data_);
