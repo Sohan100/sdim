@@ -343,6 +343,82 @@ def test_a_fault_on_two_axes_gives_two_coins(q):
     assert apart.value(0, [(0, model.table(0).coefficients[0].tolist())]).zero
 
 
+def _cubic(c, a, b, e, inverse=False):
+    """The diagonal gate with the phase of the product of three coins, up to a factor, from T gates on their sums."""
+    q = c.dimension
+    terms = [(1, 1, 1, 1), (1, 1, -1, -1), (1, -1, 1, -1), (1, -1, -1, 1)] if q > 2 else \
+        [(1, 1, 1, 1), (1, 1, 0, -1), (1, 0, 1, -1), (0, 1, 1, -1), (1, 0, 0, 1), (0, 1, 0, 1), (0, 0, 1, 1)]
+    for x, y, z, sign in terms:
+        on = [(v, k) for v, k in zip((a, b, e), (x, y, z)) if k]
+        (target, scale), rest = on[0], on[1:]
+        assert scale == 1
+        for v, k in rest:
+            c.add_gate("CNOT" if k == 1 else "CNOT_INV", v, target)
+        c.add_gate("T" if (sign == 1) != inverse else "T_INV", target)
+        for v, k in rest:
+            c.add_gate("CNOT_INV" if k == 1 else "CNOT", v, target)
+
+
+@pytest.mark.parametrize("q", (2, 3, 5) + LARGE)
+def test_a_size_that_depends_on_the_detectors_is_refused(q):
+    """After X on qudit 3, P D^J is not 0 for two J that differ by a detector with a coin. No record holds that."""
+    c = Circuit(7, q)
+    for a in range(7):
+        c.add_gate("H", a)
+    first = ((1, 4, 3), (0, 5, 3), (2, 5, 3))
+    for x in first:
+        _cubic(c, *x)
+    c.add_gate("N1", 3, pauli_probs={(1, 0): 0.01})
+    for x in first[::-1]:
+        _cubic(c, *x, inverse=True)
+    _cubic(c, 0, 4, 6)
+    for a in (1, 2):
+        c.add_gate("M_X", a)
+        c.add_gate("DETECTOR", expr="rec[-1]")
+    model = expectation_model(c, ["X0"]).mechanisms()
+    fault = [(0, model.table(0).coefficients[0].tolist())]
+    sizes = []
+    for a, b in itertools.product(range(min(q, 3)), repeat=2):
+        for s in {1, q - 1}:
+            em = expectation_model(c, [("X0", f"{a}*rec[0] + {s * b % q}*rec[1]")])
+            assert not em.value(0).zero
+            sizes.append((a, s * b % q, em.value(0, fault).zero))
+    kept = {(a, b) for a, b, zero in sizes if not zero}
+    assert {a for a, _ in kept} == set(range(min(q, 3))) and len({b for _, b in kept}) == 1 and 0 not in {b for _, b in kept}
+    with pytest.raises(MagicCircuitError, match="changes the size of its expectation") as error:
+        pattern_lines(_with(c, "X0", ""), clifford_cutoff=None)
+    assert error.value.code == "ROTATED_EXPECTATION"
+
+
+@pytest.mark.parametrize("q, before, probabilities, after, pauli", (
+    (5, "T_INV", {(3, 1): 0.01}, "T", "X0^2*Z0^3"),
+    (3, "T", {(0, 2): 0.01, (1, 2): 0.01}, "T_INV", "X0^2*Z0"),
+))
+def test_a_pauli_that_the_table_does_not_have_refuses_nothing(q, before, probabilities, after, pauli):
+    """A multiple or a sum of the Paulis of a table gives these expectations a value, and no fault of the table does."""
+    c = Circuit(1, q)
+    c.add_gate("H", 0)
+    c.add_gate(before, 0)
+    c.add_gate("N1", 0, pauli_probs=probabilities)
+    c.add_gate(after, 0)
+    em = expectation_model(c, [pauli])
+    model = em.mechanisms()
+    assert em.value(0).zero
+    for m in range(model.num_mechanisms):
+        for alternative, _ in _alternative_laws(model, m, model.rows(m)):
+            assert em.value(0, [(m, alternative.coefficients)]).zero
+    assert not expectation_columns(_with(c, pauli, "")).dropped
+    # The same table twice applies the sums, and they give a value.
+    c = Circuit(1, q)
+    c.add_gate("H", 0)
+    c.add_gate(before, 0)
+    for _ in range(q):
+        c.add_gate("N1", 0, pauli_probs=probabilities)
+    c.add_gate(after, 0)
+    with pytest.raises(MagicCircuitError, match="is 0 without noise and has the size"):
+        expectation_columns(_with(c, pauli, ""))
+
+
 @pytest.mark.parametrize("q", (2, 3, 5))
 def test_two_faults_on_one_axis_are_first_order(q):
     """X^a and X^-a on one axis give the value back. The lines miss this, a difference of second order."""

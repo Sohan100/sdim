@@ -75,11 +75,13 @@ class Faults(NamedTuple):
         turns (np.ndarray): int64[faults, axes]: its totals T_g on the axes that P reads.
         gates (list): Per noise gate, its unit faults and the combinations that its channel applies, as
             generators (indices, int64[generators, indices]).
+        applied (list): Per noise gate, all these combinations when its table does not have the whole span, else None.
     """
 
     shift: np.ndarray
     turns: np.ndarray
     gates: list
+    applied: list
 
 
 def _unit_rows(faults: tuple):
@@ -108,6 +110,7 @@ def _totals(faults: tuple, n_targets: int, units, coefficients, q: int) -> tuple
 
 
 MAX_TRIED = 31          # up to this q, `SharedCoins` tries every ratio of two columns
+MAX_SUMS = 100_000      # the different sums of the Paulis of noise tables that `RotatedColumn` looks at
 
 
 class RotatedColumn:
@@ -210,16 +213,20 @@ class RotatedColumn:
                         turns[r, at[g]] = v
         from .dem import _CODE_TABLE
 
-        gates = []
+        gates, applied = [], []
         for gate, code in enumerate(noise.code_arr.tolist()):
             units = np.arange(start[gate], start[gate + 1])
             if _CODE_TABLE[code]:
                 table = noise.tables[gate]
-                rows = _reduce(table.coefficients[table.probabilities > 0], q)[0]
+                every = table.coefficients[table.probabilities > 0]
+                rows = _reduce(every, q)[0]
+                every = np.unique(every % q, axis=0)
+                applied.append(every if len(every) + (not (every == 0).all(axis=1).any()) < q ** len(rows) else None)
             else:
+                applied.append(None)
                 rows = np.eye(len(units), dtype=np.int64)
             gates.append((units, rows))
-        return Faults(shift, turns, gates)
+        return Faults(shift, turns, gates, applied)
 
     def _turns(self, gate: int) -> np.ndarray:
         """The totals of the generators of a noise gate."""
@@ -253,10 +260,70 @@ class RotatedColumn:
         if found is None:
             self.always_zero = True
             return
-        used = sorted({owner[i] for i in np.flatnonzero(found)})
-        value = self._value(_product_mod(found[None, :], rows, q)[0])
-        names = " with ".join(self._source(gate) for gate in used)
-        raise self.refuse(f"its expectation is 0 without noise and has the size {self._size(value)} after faults of {names}")
+        used = {owner[i] for i in np.flatnonzero(found)}
+        turns = _product_mod(found[None, :], rows, q)[0]
+        listed = [gate for gate, every in enumerate(self.faults.applied) if every is not None]
+        if listed:
+            # The solution can use a combination that a table does not have.
+            exact = self._applied_faults(listed, parts)
+            if exact is None:
+                self.always_zero = True
+                return
+            if exact == "unknown":
+                raise self.refuse("its expectation is 0 without noise, and we can't tell whether some set of faults gives it a value: "
+                                  f"the Pauli tables of its noise gates have more than {MAX_SUMS} different sums")
+            used, turns = exact
+        names = " with ".join(self._source(gate) for gate in sorted(used))
+        raise self.refuse(f"its expectation is 0 without noise and has the size {self._size(self._value(turns))} after faults of {names}")
+
+    def _applied_faults(self, listed: list, parts: list):
+        """
+        (gates, totals) of a set of faults that the channels apply and that gives E a value, None, or "unknown".
+
+        The gates outside `listed` apply their whole span, so we work modulo it. For the others we keep every sum that
+        their tables can give, one gate after the other.
+        """
+        q, per_axis = self.q, self.per_axis.T
+        free = [gate for gate in range(len(parts)) if gate not in set(listed) and len(parts[gate])]
+        rows = np.concatenate([parts[gate] for gate in free]) if free else np.zeros((0, len(self.axes)), dtype=np.int64)
+        owner = [gate for gate in free for _ in range(len(parts[gate]))]
+        span = _product_mod(rows, per_axis, q)
+        checks = _null_rows(span, q) if len(span) else np.eye(len(self.base), dtype=np.int64)
+        goal = tuple(_product_mod(checks, -self.base[:, None] % q, q)[:, 0].tolist())
+        start = (0,) * len(checks)
+        seen = {start: None}                    # sum -> (the sum before it, gate, row of the table)
+        choices = {}
+        for gate in listed:
+            units = self.faults.gates[gate][0]
+            choices[gate] = turns = _product_mod(self.faults.applied[gate], self.faults.turns[units], q)
+            moves = _product_mod(_product_mod(turns, per_axis, q), checks.T, q)
+            moves, first = np.unique(moves, axis=0, return_index=True)
+            added = {}
+            for move, row in zip(moves.tolist(), first.tolist()):
+                if not any(move):
+                    continue
+                for before in seen:
+                    after = tuple((a + b) % q for a, b in zip(before, move))
+                    if after not in seen:
+                        added.setdefault(after, (before, gate, row))
+                if len(seen) + len(added) > MAX_SUMS and goal not in added:
+                    return "unknown"
+            seen.update(added)
+            if goal in seen:
+                break
+        if goal not in seen:
+            return None
+        used, total, at = set(), np.zeros(len(self.axes), dtype=np.int64), goal
+        while seen[at] is not None:
+            at, gate, row = seen[at]
+            used.add(gate)
+            total = (total + choices[gate][row]) % q
+        rest = (-self.base - _product_mod(total[None, :], per_axis, q)[0]) % q
+        if rest.any():
+            found = _solve(span.T, rest, q)
+            used.update(owner[i] for i in np.flatnonzero(found))
+            total = (total + _product_mod(found[None, :], rows, q)[0]) % q
+        return used, total
 
     def missing_frame(self) -> tuple | None:
         """
@@ -360,7 +427,7 @@ class RotatedColumn:
         itself (`_fit`).
         """
         q = self.q
-        keep = []
+        keep, applied = [], []
         for gate in range(len(self.faults.gates)):
             rows = self._turns(gate)
             change = _product_mod(rows, self.per_axis.T, q)
@@ -368,18 +435,35 @@ class RotatedColumn:
                 self.broken.add(gate)
                 rows = _product_mod(_null_rows(change.T, q), rows, q)
             keep.extend((gate, row) for row in rows if row.any())
+            every = self.faults.applied[gate]
+            if every is not None:
+                rows = _product_mod(every, self.faults.turns[self.faults.gates[gate][0]], q)
+                rows = np.unique(rows[~_product_mod(rows, self.per_axis.T, q).any(axis=1)], axis=0)
+            applied.extend((gate, row) for row in rows if row.any())
         e = _solve(self.kappa.T, self.gauge, q)
         if e is None:
             raise RuntimeError("an expectation is not 0, but its gauge row is outside the span of its axes")
         linear = -e % q
         relations = _null_rows(self.kappa.T, q)
         if keep and len(relations):
-            rows = np.array([row for _, row in keep])
-            left = _product_mod(rows, relations.T, q)
-            moved = np.flatnonzero(left.any(axis=1))
-            if len(moved):
-                linear = (linear + self._fit([keep[i][0] for i in moved], rows[moved], left[moved], linear, relations)) % q
+            try:
+                linear = self._fitted(keep, linear, relations)
+            except MagicCircuitError:
+                # The generators can be combinations that a table does not have. The Paulis of the tables decide.
+                if all(every is None for every in self.faults.applied):
+                    raise
+                self.curved.clear()
+                linear = self._fitted(applied, linear, relations)
         self.values = (self.faults.shift + _product_mod(self.faults.turns, linear[:, None], q)[:, 0]) % q
+
+    def _fitted(self, faults: list, linear: np.ndarray, relations) -> np.ndarray:
+        """`linear` changed so that it gives the phases of `faults`, pairs (gate, totals)."""
+        rows = np.array([row for _, row in faults], dtype=np.int64).reshape(len(faults), len(self.axes))
+        left = _product_mod(rows, relations.T, self.q)
+        moved = np.flatnonzero(left.any(axis=1))
+        if not len(moved):
+            return linear
+        return (linear + self._fit([faults[i][0] for i in moved], rows[moved], left[moved], linear, relations)) % self.q
 
     def _phase(self, turns: np.ndarray) -> int:
         """The power of w by which totals T that keep its size multiply E."""
