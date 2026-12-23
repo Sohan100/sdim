@@ -25,6 +25,8 @@
 // The method is that of J. Edmonds, "Paths, trees, and flowers" (1965). Growing regions around
 // detection events is due to O. Higgott and C. Gidney, "Sparse Blossom" (arXiv:2303.15933).
 
+#include "window_pairs.hpp"
+
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
 
@@ -117,6 +119,8 @@ struct MatchTables {
     std::vector<uint64_t> labels;    // those of `near`, without a coboundary
     std::vector<int64_t> arc_start;
     std::vector<Arc> arcs;
+    mutable std::once_flag window_once;
+    mutable std::unique_ptr<const sdim_native::WindowPairs> window_pairs;
     mutable std::mutex lock;
     mutable std::vector<std::unique_ptr<Longer>> spare;
 
@@ -1029,17 +1033,29 @@ int32_t keep_overlap(const int32_t* old, int32_t n, int32_t step, uint64_t carry
     return used;
 }
 
+// Pack up to 64 detector parities in increasing detector order.
+uint64_t window_bits(const uint8_t* row, std::size_t count) {
+    uint64_t result = 0;
+    if constexpr (std::endian::native == std::endian::little) {
+        for (std::size_t i = 0; i < count; i += 8) {
+            uint64_t word;
+            std::memcpy(&word, row + i, 8);
+            result |= (((word & 0x0101010101010101ULL) * kPackMul) >> 56) << i;
+        }
+    } else {
+        for (std::size_t i = 0; i < count; ++i) result |= uint64_t(row[i] & 1u) << i;
+    }
+    return result;
+}
+
 // Identical interior windows: keep advancing each shot until a tie or an
 // incomplete certificate requires the original graph. Batch those rows,
 // then resume each shot at its own next window. No history of rounds.
-nb::object decode_match_windows(const MatchTables& tables, U8In2 src, std::size_t offset, std::size_t step,
-                                std::size_t windows, U8In2 first, std::size_t no, nb::callable fallback) {
+template <bool small>
+nb::object advance_windows(const MatchTables& tables, U8In2 src, std::size_t offset, std::size_t step,
+                           std::size_t windows, U8In2 first, std::size_t no, nb::callable fallback) {
     const auto shots = src.shape(0), nd = src.shape(1), nc = first.shape(1);
     const auto width = static_cast<std::size_t>(tables.n);
-    if (!tables.usable || shots > 16384 || first.shape(0) != shots || !no || no > 64 || nc > 64 - no ||
-        !width || width > kMaxEvents || !step || step < nc || step > width || width > nd ||
-        !windows || offset > nd - width || windows - 1 > (nd - width - offset) / step)
-        throw std::invalid_argument("decode_match_windows: invalid layout or batch");
     const auto cols = no + nc, bytes = (width + 7) / 8;
     const uint64_t undeclared = cols == 64 ? 0 : ~uint64_t(0) << cols;
     const uint64_t logical = no == 64 ? ~uint64_t(0) : (uint64_t(1) << no) - 1;
@@ -1061,7 +1077,9 @@ nb::object decode_match_windows(const MatchTables& tables, U8In2 src, std::size_
         uint64_t key = 0, prediction = 0;
         std::size_t waiting = 0;  // one-based row of a fallback still to be resolved
     };
-    std::vector<Cached> cache(4096);
+    std::vector<Cached> cache(small ? 1 : 4096);
+    std::unique_ptr<sdim_native::WindowPairs::Lookup> lookup;
+    if constexpr (small) lookup = std::make_unique<sdim_native::WindowPairs::Lookup>(*tables.window_pairs);
     auto cached = [&](uint64_t key) -> Cached& {
         const uint64_t hash = (key ^ (key >> 23)) * 0x9e3779b97f4a7c15ULL;
         return cache[(hash ^ (hash >> 32)) & (cache.size() - 1)];
@@ -1071,7 +1089,7 @@ nb::object decode_match_windows(const MatchTables& tables, U8In2 src, std::size_
     // With more overlap than new detectors, only scan the incoming suffix.
     // The correction passed from earlier windows must fit in the overlap.
     const bool roll = overlap > step && nc <= overlap;
-    std::vector<int32_t> old(roll ? width : 0);
+    std::vector<int32_t> old(!small && roll ? width : 0);
     Matcher matcher(tables);
     while (!active.empty()) {
         std::vector<uint8_t> packed;
@@ -1084,47 +1102,69 @@ nb::object decode_match_windows(const MatchTables& tables, U8In2 src, std::size_
                 // A new shot, or a shot resuming after a fallback, must
                 // reconstruct its first event list from the original row.
                 int32_t known = -1;
+                uint64_t previous = 0;
+                if constexpr (small) {
+                    if (shot.next < windows)
+                        previous = window_bits(src.data() + shot.id * nd + offset + shot.next * step, overlap);
+                }
                 while (shot.next < windows) {
                     const uint8_t* row = src.data() + shot.id * nd + offset + shot.next++ * step;
                     const uint64_t carry = nc ? shot.mask >> no : 0;
                     int32_t n;
-                    if (roll && known >= 0) {
-                        old.swap(events);
-                        n = keep_overlap(old.data(), known, static_cast<int32_t>(step), carry, events.data());
-                        n += window_events(row + overlap, step, 0, events.data() + n, static_cast<int32_t>(overlap));
+                    uint64_t prefix = 0, extra = 0;
+                    if constexpr (small) {
+                        prefix = previous ^ carry;
+                        extra = window_bits(row + overlap, step);
+                        // Only the discarded prefix can contain incoming corrections.
+                        previous = overlap > step ? (prefix >> step) | (extra << (overlap - step))
+                                                  : extra >> (step - overlap);
+                        n = 0;
+                        for (auto v = prefix; v; v &= v - 1) events[n++] = std::countr_zero(v);
+                        for (auto v = extra; v; v &= v - 1)
+                            events[n++] = static_cast<int32_t>(overlap) + std::countr_zero(v);
                     } else {
-                        n = window_events(row, width, carry, events.data());
+                        if (roll && known >= 0) {
+                            old.swap(events);
+                            n = keep_overlap(old.data(), known, static_cast<int32_t>(step), carry, events.data());
+                            n += window_events(row + overlap, step, 0, events.data() + n,
+                                               static_cast<int32_t>(overlap));
+                        } else {
+                            n = window_events(row, width, carry, events.data());
+                        }
+                        known = n;
                     }
-                    known = n;
                     shot.mask &= logical;
                     if (!n) continue;
-                    uint64_t key = 0;
-                    if (n <= 4)
+                    uint64_t key = 0, mask = 0;
+                    int status = 0;
+                    if constexpr (small) {
+                        status = lookup->solve(n, events.data(), prefix, extra, static_cast<int>(overlap), mask);
+                    } else if (n <= 4) {
                         for (int32_t i = 0; i < n; ++i) key = (key << 16) | uint64_t(events[i] + 1);
-                    auto& entry = cached(key);
-                    if (key && key == entry.key) {
-                        if (!entry.waiting) {
-                            shot.mask ^= entry.prediction;
-                            continue;
+                        const auto& entry = cached(key);
+                        if (key == entry.key) {
+                            if (!entry.waiting) {
+                                shot.mask ^= entry.prediction;
+                                continue;
+                            }
+                            shot.answer = entry.waiting - 1;
+                            active[left++] = shot;
+                            unresolved = true;
+                            break;
                         }
-                        shot.answer = entry.waiting - 1;
-                        active[left++] = shot;
-                        unresolved = true;
-                        break;
                     }
-                    uint64_t mask = 0;
                     int64_t weight = 0;
-                    if (matcher.solve(n, events.data(), mask, weight)) {
+                    if (status > 0 || (status == 0 && matcher.solve(n, events.data(), mask, weight))) {
                         if (mask & undeclared)
                             throw std::invalid_argument("decode_match_windows: correction exceeds the projection");
-                        if (key) entry = {key, mask};
+                        if (key) cached(key) = {key, mask};
                         shot.mask ^= mask;
                         continue;
                     }
                     if (pending.empty()) packed.reserve(active.size() * bytes);
                     shot.answer = pending.size();
                     pending.push_back(key);
-                    if (key) entry = {key, 0, pending.size()};
+                    if (key) cached(key) = {key, 0, pending.size()};
                     packed.resize(pending.size() * bytes);
                     for (int32_t i = 0; i < n; ++i) {
                         const auto event = static_cast<std::size_t>(events[i]);
@@ -1159,6 +1199,31 @@ nb::object decode_match_windows(const MatchTables& tables, U8In2 src, std::size_
         for (auto& shot : active) shot.mask ^= pending[shot.answer];
     }
     return sdim_native::numpy_array(std::move(result), shots, cols);
+}
+
+nb::object decode_match_windows(const MatchTables& tables, U8In2 src, std::size_t offset, std::size_t step,
+                                std::size_t windows, U8In2 first, std::size_t no, nb::callable fallback) {
+    const auto shots = src.shape(0), nd = src.shape(1), nc = first.shape(1);
+    const auto width = static_cast<std::size_t>(tables.n);
+    if (!tables.usable || shots > 16384 || first.shape(0) != shots || !no || no > 64 || nc > 64 - no ||
+        !width || width > kMaxEvents || !step || step < nc || step > width || width > nd ||
+        !windows || offset > nd - width || windows - 1 > (nd - width - offset) / step)
+        throw std::invalid_argument("decode_match_windows: invalid layout or batch");
+    const auto cols = no + nc;
+    // Amortize the bounded all-pairs table over a large group of short
+    // windows. The overlap and the incoming sites each fit in one word.
+    const std::size_t keep = width - step;
+    if (shots && windows >= (8192 + shots - 1) / shots && cols <= 16 &&
+        width <= sdim_native::WindowPairs::kMaxSites && keep && keep <= 64 && step <= 64 &&
+        keep % 8 == 0 && step % 8 == 0 && nc <= keep) {
+        {
+            nb::gil_scoped_release release;
+            std::call_once(tables.window_once, [&] { tables.window_pairs = sdim_native::WindowPairs::make(tables); });
+        }
+        if (tables.window_pairs)
+            return advance_windows<true>(tables, src, offset, step, windows, first, no, fallback);
+    }
+    return advance_windows<false>(tables, src, offset, step, windows, first, no, fallback);
 }
 
 }  // namespace

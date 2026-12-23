@@ -298,3 +298,61 @@ def test_declared_window_projection_bounds():
     np.testing.assert_array_equal(run(compiled._near, rows, 0, 1, 1, first, 2, fallback), rows)
     with pytest.raises(ValueError, match="projection"):
         run(compiled._near, rows, 0, 1, 1, first, 1, fallback)
+
+
+def test_short_window_paths_outside_an_unrelated_cycle():
+    """A short cycle off the fired path must not force a round trip for a unique result."""
+    nodes = 16
+    edges = [(i, -1, 4, 0) for i in range(nodes)]
+    edges += [(0, 15, 2, 1), (1, 2, 1, 0), (2, 3, 1, 0), (1, 3, 1, 1)]
+    u, v, weight, obs = np.asarray(edges, dtype=np.int64).T.copy()
+    compiled = decoder_of(nodes, u, v, weight.astype(np.float64), obs[:, None])
+    assert compiled._certifies() and compiled._near is not None
+    run = _decoders._sdim_native()._decode_match_windows
+    rows = np.zeros((8192, nodes), dtype=np.uint8)
+    rows[:, [0, 15]] = 1
+
+    def fallback(packed):
+        raise AssertionError("the only optimal path carries observable 0")
+
+    actual = run(compiled._near, rows, 0, 8, 1, np.empty((len(rows), 0), dtype=np.uint8), 1, fallback)
+    np.testing.assert_array_equal(actual, np.ones((len(rows), 1), dtype=np.uint8))
+
+
+@pytest.mark.parametrize("nodes,step", [(16, 8), (24, 16), (64, 24), (72, 8), (72, 24), (72, 64)])
+def test_short_window_projection_matches_every_step(nodes, step):
+    """Check sparse, dense and tied rows, including the low bit of the last input byte."""
+    rng = np.random.default_rng(1749 + step + nodes)
+    shots, windows, nc = 1024, 8, 8
+    u = np.concatenate([np.arange(nodes), np.arange(nodes - 1), np.arange(nodes - 8)])
+    v = np.concatenate([-np.ones(nodes, dtype=np.int64), np.arange(1, nodes), np.arange(8, nodes)])
+    obs = rng.integers(0, 2, size=(len(u), 16), dtype=np.int64)
+    w = rng.integers(1, 4, size=len(u)).astype(np.float64)
+    compiled = decoder_of(nodes, u.astype(np.int64), v.astype(np.int64), w, obs)
+    assert compiled._certifies() and compiled._near is not None
+    run = _decoders._sdim_native()._decode_match_windows
+    rows = np.zeros((shots, 3 + nodes + (windows - 1) * step), dtype=np.uint8)
+    for part, rate in zip(np.split(rows, 4), (0.0, 0.04, 0.19, 0.70)):
+        part[:] = rng.random(part.shape) < rate
+    rows[0, 3 + nodes - 1] = 1
+    rows[1, [3, 3 + nodes - 1]] = 1
+    rows |= 254
+    rows.flags.writeable = False
+    first = rng.integers(0, 2, size=(shots, nc), dtype=np.uint8)
+    first[:2] = 0
+    first.flags.writeable = False
+    expected = np.zeros((shots, 16), dtype=np.uint8)
+    expected[:, 8:] = first
+
+    def fallback(packed):
+        return np.ascontiguousarray(compiled._predict_packed(packed), dtype=np.uint8)
+
+    for i in range(windows):
+        start = 3 + i * step
+        block = rows[:, start:start + nodes] & 1
+        block[:, :nc] ^= expected[:, 8:]
+        answer = compiled._matching.decode_batch(block)[:, :16]
+        expected[:, :8] ^= answer[:, :8]
+        expected[:, 8:] = answer[:, 8:]
+        actual = run(compiled._near, rows, 3, step, i + 1, first, 8, fallback)
+        np.testing.assert_array_equal(actual, expected)
