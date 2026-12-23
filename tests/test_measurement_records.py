@@ -305,6 +305,37 @@ def test_wrong_relations_are_refused(wrong):
     assert made.widths() == (1, 0)
 
 
+@pytest.mark.parametrize("q", (2, 3))
+@pytest.mark.parametrize("gates, measured", ((("H", "P", "CNOT"), 0.0), (("H", "P", "CNOT"), 0.5), (("X", "CNOT"), 0.02)))
+def test_dense_circuits(q, gates, measured):
+    """
+    Random gates, a measurement of every qudit, and then `gates` with some measurements on the way. The sums of the search
+    get long, and at q = 2 the one in C++ keeps them as bits.
+    """
+    n, rng = 130, random.Random(6)
+    circuit = Circuit(n, q)
+    for kinds, chance in ((("H", "P", "CNOT"), 0.0), (gates, measured)):
+        for _ in range(12 * n):
+            a, b = rng.sample(range(n), 2)
+            gate = rng.choice(kinds)
+            circuit.add_gate(gate, a, *(b,) * (gate == "CNOT"))
+            if rng.random() < chance:
+                circuit.add_gate(rng.choice(("M", "M_X", "RESET")), b)
+        circuit.add_gates("M", list(range(n)))
+    plan = records.plan_of([circuit], n, q)
+    ends, rows, factors, constants = plan.relations
+    # The tableau has the same random outcomes, and the same constants.
+    assert (constants == records._shot_constants([circuit], None, q, (ends, rows, factors))).all()
+    if "X" in gates:
+        assert (np.diff(ends) > n // 3).sum() > n // 3 and constants.any()
+    if NATIVE:
+        twin = records.plan_of([circuit], n, q, use_native=False)
+        made = [np.empty((200, plan.records), dtype=np.int64) for _ in range(2)]
+        for own, out in zip((plan, twin), made):
+            own.fill((12345, 0x9E3779B97F4A7C15), 0, out, False)
+        assert (made[0] == made[1]).all()
+
+
 def test_relations_are_short_in_a_memory():
     """A check is compared with its last outcome, and the last round of data with the checks."""
     circuit = surface_like(2, 12, 40)

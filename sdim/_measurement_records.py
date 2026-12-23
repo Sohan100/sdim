@@ -26,7 +26,7 @@ from .tableau.tableau_prime import PendingIdentity
 # sampler with a reference shot, whose shots do not cost more then.
 _MOST_TERMS = 1 << 22, 64
 # The most words that the search for relations of more than two sums writes.
-_MOST_SOLVING = 1 << 26
+_MOST_SOLVING = 1 << 22
 # The rows of detectors between the two samplers have about this many bytes, and at least this many shots.
 _PIECE_BYTES, _PIECE_SHOTS = 1 << 18, 1024
 # The first call of a plan makes the table of the noise from this many shots on.
