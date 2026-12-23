@@ -2377,6 +2377,8 @@ _SMALL_ID_SCAN = 256
 # The table of sdim._native's first_gate_in for that check, wide enough for every gate id.
 _NON_CLIFFORD_SCAN = np.zeros(256, dtype=np.bool_)
 _NON_CLIFFORD_SCAN[list(_MAGIC_ONLY_GATE_IDS)] = True
+# The same table for store_has_gate, which every Program() calls: bytes pass to C++ faster than an array.
+_NON_CLIFFORD_BYTES = _NON_CLIFFORD_SCAN.tobytes()
 _GATE_ID = operator.attrgetter("gate_id")
 
 
@@ -2407,7 +2409,7 @@ def _refuse_non_clifford_gates(circuits: list, where: str) -> None:
             # Every call has its gate id in one of the few heads. block_arrays would make a dict for each call,
             # which the forward frame sampler does not need.
             return
-        if native is not None and store is not None and native.store_has_gate(store, _NON_CLIFFORD_SCAN) is False:
+        if native is not None and store is not None and native.store_has_gate(store, _NON_CLIFFORD_BYTES) is False:
             store._derived["non_clifford"] = False
             return
         if native is not None and store is not None and store.block_arrays() is not None and store._derived.get("non_clifford") is False:
@@ -4620,6 +4622,10 @@ class _FrameCache:
         return circuits
 
 
+# About what the first import of numba and the load of the model's cached kernels take.
+_NUMBA_LOAD_NS = 190_000_000
+
+
 def _model_is_due(cache: _FrameCache) -> bool:
     """
     Whether the runs of the cached reference shot so far cost about as much as the model of its outcomes
@@ -4629,8 +4635,8 @@ def _model_is_due(cache: _FrameCache) -> bool:
     Both costs are estimates in nanoseconds from the circuit's G operations, n qudits, R records and k random
     ones: the model runs m = k + 64 noiseless frame shots, O(G m / 64), and eliminates them,
     O(k m (k + m) / 64) word operations, the shot takes O(G + n k). No clock is read, so the same calls take
-    the same way on every machine. The factors were fitted on circuits of 20 to 2,000 qubits. They leave out
-    that the first model of a process loads its compiled kernels, about 0.2 s.
+    the same way on every machine. The factors were fitted on circuits of 20 to 2,000 qubits. The first model
+    of a process imports numba for its kernels, and that wait counts as a part of the model until numba is loaded.
     """
     n, d = cache.size
     if d != 2:
@@ -4639,6 +4645,8 @@ def _model_is_due(cache: _FrameCache) -> bool:
     m = k + 64
     words = (m + 63) >> 6
     model = 150_000 + 26 * operations * words + k * m * (words + ((k + 63) >> 6)) // 2 + 4 * records * words * words
+    if "numba" not in sys.modules:
+        model += _NUMBA_LOAD_NS
     shot = 5_700 + 29 * operations + 6 * n * k // 5
     return cache.replays * shot >= model
 
@@ -5014,8 +5022,8 @@ class Program:
         self._dem_cache = None
         pending = None
         if tableau is None:
-            if isprime(circuit.dimension):
-                n, d = circuit.num_qudits, circuit.dimension
+            n, d = circuit.num_qudits, circuit.dimension
+            if (d == 2 and type(d) is int) or isprime(d):
                 if type(n) is int and type(d) is int and 0 <= n < _PENDING_MAX_QUDITS:
                     # ExtendedTableau(n, d) and its copy, made when one of them is first read.
                     pending = PendingIdentity(n, d)
@@ -5739,6 +5747,11 @@ class Program:
                 that refers to a measurement record that does not exist.  With
                 method="tableau", what `simulate(shots=1)` raises.
         """
+        if (method == "tableau" and dtype is np.int64 and type(shots) is int and shots == 1 and chunk_size is None
+                and bit_packed is False and reference == "tableau"):
+            row = self._one_shot_row()
+            if row is not None:
+                return row
         with self._lock, _circuit_locks(self.circuits):
             if reference != "tableau":
                 _check_reference(reference, method)
@@ -5753,8 +5766,11 @@ class Program:
                                           reference=reference)
             return sampler.take(sampler.shots)[0]
 
-    def _tableau_measurements(self, shots, chunk_size, dtype, bit_packed: bool) -> np.ndarray:
-        """sample_measurements(method="tableau"): `shots` shots of simulate(shots=1), as one array."""
+    def _tableau_measurements(self, shots, chunk_size, dtype, bit_packed: bool, *, tried: bool = False) -> np.ndarray:
+        """
+        sample_measurements(method="tableau"): `shots` shots of simulate(shots=1), as one array.  `tried`:
+        _lazy_array_shot has just returned None for this call.
+        """
         shots = operator.index(shots)
         if shots < 0:
             raise ValueError(f"Cannot sample a negative number of shots, {shots}.")
@@ -5769,7 +5785,7 @@ class Program:
             if bit_packed:
                 _check_bit_packed(dimension)
         if shots == 1 and dtype is np.int64 and not bit_packed and type(dimension) is int:
-            values = self._lazy_array_shot()    # makes simulate's checks
+            values = None if tried else self._lazy_array_shot()    # makes simulate's checks
             if values is not None:
                 return values
         else:
@@ -5793,6 +5809,27 @@ class Program:
                         for circuit in self.circuits for instruction in circuit.operations)
             out = np.empty((0, count), dtype=dtype)
         return _bit_packed_rows(out.astype(np.uint8)) if bit_packed else out
+
+    def _one_shot_row(self):
+        """
+        _tableau_measurements(1, None, np.int64, False) under the locks of `with self._lock,
+        _circuit_locks(self.circuits)`, with fewer steps before the shot.  For a program of one circuit in
+        an open store that starts from the default tableau.  None for any other, with nothing done.
+        """
+        with self._lock:
+            circuits = self.circuits
+            store = _open_store(circuits[0]) if type(circuits) is list and len(circuits) == 1 else None
+            if store is None or type(self.__dict__.get("initial_tableau")) is not PendingIdentity:
+                return None
+            # `with store`, without its two calls.
+            store.lock.acquire()
+            store.readers += 1
+            try:
+                row = self._lazy_array_shot()
+                return self._tableau_measurements(1, None, np.int64, False, tried=True) if row is None else row
+            finally:
+                store.readers -= 1
+                store.lock.release()
 
     def _flat_shot(self):
         """

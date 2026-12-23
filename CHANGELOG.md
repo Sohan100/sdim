@@ -1056,7 +1056,7 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
 - `DetectorErrorModel.sample`, `CompiledDemSampler` and `sdim.magic.MagicSampler` draw a model at q = 2 with one or two different fault probabilities about 2 times faster with AVX-512 and 2.5 to 3 times faster with AVX2. A circuit of 100 copies of a pair of cancelling SPP gates takes 0.09 and 0.11 us per shot on one core of a Xeon at 2.1 GHz (0.19 and 0.34 before). Other models at q = 2 gain a few percent. The rows of a seed do not change
 - `sdim.magic.analyze`, `model`, `to_dem` and `compile_sampler` read the circuit and do most of the later work in C++ when the extension is there. `compile_sampler` is 3.3 to 11 times faster at q = 2 on 47 circuits with 147 to 56366 characters of Stim text (0.14 ms instead of 1.4 ms for a small CCZ circuit, 6.0 ms instead of 20 ms for a distance 7 surface code with T gates over 10 rounds, on a Xeon at 2.1 GHz). The models and the seeded shots are the same
 - The first call of `sdim.magic.analyze`, `model`, `to_dem` or `compile_sampler` in a process no longer loads numba at odd q with the C++ extension. The first `analyze` of a small circuit at q = 3 takes about 8 ms instead of 157 ms on a Xeon at 2.1 GHz
-- With the C++ extension, one noiseless tableau shot of a qubit circuit with 64 or more qubits keeps
+- With the C++ extension, one noiseless tableau shot of a qubit circuit keeps
   the sign of each qudit operator and applies up to 64 random measurements in one pass over the state,
   two ideas of Nasrallah and Kholodov (arXiv 2612.28715). The state is never transposed. It holds for
   `Program.sample_measurements(1, method="tableau")` and `Program.simulate(shots=1)`. A shot of 20
@@ -1064,6 +1064,9 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
   records and flags for a seed are unchanged. `stabilizer_tableau` is the same too, and is now made by
   a second run with the recorded outcomes when it is first read, so that read costs one shot of the
   old kind. `benchmarks/bench_tableau_large.py` compares the shot with Stim.
+  Up to 128 qubits the bits of an operator are one or two machine words, and each random measurement is
+  one pass over all of them. With SSE2 a new circuit of 40 qubits with 20 random gates per qubit takes 38 us
+  instead of 58, and a shallow one of 40 qubits 17 us instead of 22.
   From 4,096 qubits on, a pass of collapses finds the operators it changes from a list per qubit, so shallow
   circuits don't look at the others.
 - The same shots on three or more qudits of an odd prime dimension keep only the X exponents of each
@@ -1075,11 +1078,12 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
   `sample_measurements(1)` of a new d = 21 surface-code circuit takes 13 ms instead of 208 ms. Later
   calls that need other reference outcomes run that shot again instead of building a linear model of it
   first, at odd q always, and at q = 2 until those runs have cost about as much as the model, or always
-  where the circuit is too large for one. The second such call takes 4.6 ms instead of 220 ms at q = 3, and
-  at q = 2 it no longer waits for a numba compile. There a Program called some dozens of times can take
-  about a fifth longer in all than with the model from the second call on. One of the first calls of
-  `sample_measurements(1)` can load numba to make the model, which takes about 190 ms. Samples, records and
-  tableaus for a seed are unchanged.
+  where the circuit is too large for one. The second such call takes 4.6 ms instead of 220 ms at q = 3,
+  and at q = 2 it no longer waits for a numba compile. That wait comes only once the runs of the
+  shot have cost as much, at call 62 at d = 21 and call 391 at d = 11. It is the load of numba, about 0.2 s,
+  or several seconds when numba's cache is empty (4.0 s measured). There a Program called some dozens of
+  times can take about a fifth longer in all than with the model from the second call on. Samples, records
+  and tableaus for a seed are unchanged.
 - The first tableau shot of a circuit no longer makes an array row or a list entry per operation.
   `Program.sample_measurements(1, method="tableau")` and `Program.simulate(shots=1)` check the
   circuit's own arrays once and run on them in place, and `measurement_results` and

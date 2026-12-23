@@ -6,8 +6,11 @@ the same errors, and the same behaviour when the circuit changes between shots.
 """
 
 import copy
+import importlib
 import itertools
 import random
+import subprocess
+import sys
 
 import numpy as np
 import pytest
@@ -42,6 +45,8 @@ def random_circuit(q, seed, n=None, length=None, *, noise=False, measure=0.3):
         elif r < measure + 0.25:
             c.add_gate(rng.choice(ONE), rng.sample(range(n), rng.randint(1, n)))
         elif r < 0.9:
+            if n == 1:
+                continue
             a, b = rng.sample(range(n), 2)
             c.add_gate(rng.choice(TWO), a, b)
         elif r < 0.95 and records:
@@ -116,6 +121,52 @@ def test_more_qudits_than_a_word(q, state):
     for seed, n in ((0, 63), (1, 64), (2, 65), (3, 130)):
         circuit = lambda: random_circuit(q, seed, n, 6 * n, measure=0.08)  # noqa: E731
         same(run(circuit(), seed, "flat", "sample"), run(circuit(), seed, "runner", "sample"))
+
+
+def test_one_row_in_int64_equals_the_row_of_the_general_call():
+    for q in (2, 3):
+        for seed in range(12):
+            outs = []
+            for options in ({}, {"chunk_size": 1}, {"dtype": np.dtype(np.int64)}):
+                p = Program(random_circuit(q, seed))
+                random.seed(seed)
+                row = p.sample_measurements(1, method="tableau", **options)
+                outs.append((row.tobytes(), row.shape, row.dtype, row.flags.writeable, random.getstate(),
+                             repr(p.measurement_results)))
+            assert outs[0] == outs[1] == outs[2]
+
+
+def test_a_call_with_one_row_keeps_the_locks_and_the_errors():
+    circuit = Circuit(2, 2)
+    circuit.add_gate("H", 0)
+    circuit.add_gate("M", [0, 1])
+    p = Program(circuit)
+    store = _open_store(circuit)
+    p.sample_measurements(1, method="tableau")
+    assert store.readers == 0
+    circuit.add_gate("DETECTOR", expr="rec[-7]")
+    with pytest.raises(ValueError):
+        p.sample_measurements(1, method="tableau")
+    assert store.readers == 0
+    for bad in ({"reference": "x"}, {"reference": "phase_space"}, {"chunk_size": 0}, {"bit_packed": 1, "dtype": float}):
+        with pytest.raises((ValueError, TypeError)):
+            Program(circuit).sample_measurements(1, method="tableau", **bad)
+
+
+def test_attributes_are():
+    native = _backend._native()
+
+    class Some:
+        a = None
+
+    value = Some.a = object()
+    assert native.attributes_are(()) and native.attributes_are(((Some, "a", value),))
+    assert not native.attributes_are(((Some, "a", value), (Some, "a", None)))
+    with pytest.raises(AttributeError):
+        native.attributes_are(((Some, "b", None),))
+    for bad in ([], (1,), ((Some, "a"),)):
+        with pytest.raises(TypeError):
+            native.attributes_are(bad)
 
 
 def test_the_gate_ids_are_those_of_the_gate_table():
@@ -269,7 +320,7 @@ def arrays_of(shot, n):
     return out
 
 
-@pytest.mark.parametrize("sizes, seeds", [((2, 3, 5, 9), 60), ((30, 63, 64, 65, 100), 40), ((200, 511, 513, 700), 12), ((1500,), 2)])
+@pytest.mark.parametrize("sizes, seeds", [((1, 2, 3, 5, 9), 80), ((30, 63, 64), 60), ((65, 100, 127, 128, 129), 80), ((200, 511, 513, 700), 12), ((1500,), 2)])
 def test_columns_give_the_records_of_the_rows_on_every_instruction_set(sizes, seeds):
     for seed in range(seeds):
         rng = random.Random(seed)
@@ -434,6 +485,7 @@ def test_the_frame_samplers_reference_shot_is_the_same_on_every_path(q, monkeypa
 @pytest.mark.parametrize("fits", [True, False])
 def test_the_model_of_the_reference_shot_takes_over_at_two(fits, monkeypatch):
     """Replays until they cost about a model, then the model, or replays for good where none can be made."""
+    monkeypatch.setitem(sys.modules, "numba", sys.modules.get("numba") or importlib.import_module("numba"))
     models, replays = [], []
     kept, shot = program._affine_reference, tableau_runner.flat_reference
     monkeypatch.setattr(program, "_affine_reference", lambda *a: models.append(kept(*a) if fits else False) or models[-1])
@@ -448,12 +500,33 @@ def test_the_model_of_the_reference_shot_takes_over_at_two(fits, monkeypatch):
     assert new == old
 
 
-def test_when_the_model_is_due():
+def test_a_short_run_of_a_new_process_never_loads_numba():
+    code = """
+import sys, sdim
+from sdim import Circuit, Program
+c = Circuit(20, 2)
+for _ in range(4):
+    c.add_gate("H", list(range(20)))
+    c.add_gate("CNOT", list(range(0, 20, 2)), list(range(1, 20, 2)))
+    c.add_gate("N1", list(range(20)), prob=0.01, noise_channel="d")
+    c.add_gate("M", list(range(20)))
+p = Program(c)
+for _ in range(200):
+    p.sample_measurements(1)
+print("numba" in sys.modules, p._frame_cache.replays)
+"""
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True).stdout.split()
+    assert out[0] == "False" and int(out[1]) >= 198
+
+
+def test_when_the_model_is_due(monkeypatch):
     """The rule reads counts only, never says yes at odd q, and needs more calls where a shot is small beside the model."""
     class Counts:
         def __init__(self, n, d, operations, records, draws, replays):
             self.size, self.draws, self.replays = (n, d), draws, replays
             self.plan = type("Plan", (), {"op": np.zeros(operations), "num_records": records})
+
+    monkeypatch.setitem(sys.modules, "numba", sys.modules.get("numba") or importlib.import_module("numba"))
 
     def calls(*counts):
         return next(k for k in range(10 ** 6) if program._model_is_due(Counts(*counts, k)))
@@ -463,6 +536,10 @@ def test_when_the_model_is_due():
                                                  (2014, 24604, 8642, 960))]
     assert all(3 <= k <= 30 for k in found), found
     assert calls(2, 2, 3, 1, 1) > calls(118, 2, 1180, 434, 48)
+    # Before numba is loaded its import counts too: about 190 ms, however large the circuit.
+    before = calls(2014, 2, 24604, 8642, 960)
+    monkeypatch.delitem(sys.modules, "numba")
+    assert before + 40 <= calls(2014, 2, 24604, 8642, 960) <= before + 200
 
 
 def same_records_on_every_instruction_set(circuit, seed):
