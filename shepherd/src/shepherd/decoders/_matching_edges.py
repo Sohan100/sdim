@@ -41,7 +41,7 @@ from sdim.dem import _merge_certified, _mod_inverse
 
 from shepherd.decoders._jit import _kernel, njit
 
-from shepherd.decoders.edges import _has_tables
+from shepherd.decoders.edges import _has_tables, model_store, native_input
 
 _OK = 0
 _NOT_CANONICAL = 1
@@ -353,16 +353,20 @@ def _lines(dem, resolved: str):
     """
     from sdim.dem import _MAX_SAMPLE_DIMENSION, _generator_line_arrays, _is_prime
 
-    mechanisms = dem.mechanisms
-    if _has_tables(mechanisms):
+    store = model_store(dem)
+    mechanisms = dem.mechanisms if store is None else store
+    if store is None and _has_tables(mechanisms):
         return None
     d = int(dem.dimension)
     if not _is_prime(d) or d > _MAX_SAMPLE_DIMENSION:
         return None
     if resolved == "generators":
-        probabilities = list(map(operator.attrgetter("probability"), mechanisms))
-        if not set(map(type, probabilities)) <= {float}:
-            return None
+        if store is None:
+            probabilities = list(map(operator.attrgetter("probability"), mechanisms))
+            if not set(map(type, probabilities)) <= {float}:
+                return None
+        else:
+            probabilities = store.probability
         nd = int(dem.num_detectors)
         arrays = _generator_line_arrays(mechanisms, d, nd, nd + int(dem.num_observables))
         if arrays is None:
@@ -428,16 +432,16 @@ def native_matching_edges(dem, edges: str, hyperedges: str, min_q: float, auto_m
     if not (2 <= d < 2 ** 31 and 0 <= nd < 2 ** 62 and 0 <= no < 2 ** 62):
         return None
     if max_weight is None:
-        return native.matching_edges(dem.mechanisms, d, nd, no, max_lines, _line_probability,
+        return native.matching_edges(native_input(dem), d, nd, no, max_lines, _line_probability,
                                      _HYPER_MODE[hyperedges], min_q)
     packed = getattr(native, "matching_graph", None)
     if packed is None:
         if edges == "generators":
             return None
-        found = native.matching_edges(dem.mechanisms, d, nd, no, max_lines, _line_probability,
+        found = native.matching_edges(native_input(dem), d, nd, no, max_lines, _line_probability,
                                       _HYPER_MODE[hyperedges], min_q, max_weight)
         return None if found is None else (*found, "lines")
-    found = packed(dem.mechanisms, d, nd, no, max_lines, _line_probability, _HYPER_MODE[hyperedges], min_q,
+    found = packed(native_input(dem), d, nd, no, max_lines, _line_probability, _HYPER_MODE[hyperedges], min_q,
                    max_weight, _FORM[edges])
     if found is None:
         return None
