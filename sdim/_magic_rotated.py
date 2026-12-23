@@ -107,6 +107,9 @@ def _totals(faults: tuple, n_targets: int, units, coefficients, q: int) -> tuple
     return F, chain
 
 
+MAX_TRIED = 31          # up to this q, `SharedCoins` tries every ratio of two columns
+
+
 class RotatedColumn:
     """
     What the noise does to the expectation of declaration k, which reads a rotated axis.
@@ -514,12 +517,122 @@ class RotatedColumn:
                                 *(f"{v}*rec[{r}]" for r, v in sorted(reads.items()) if v)])
             em = ExpectationModel(self.em._circuit, [_Declaration(declared.pauli, frame, 0)], keep_faults=True)
             kept[key] = em, em._value_at(0, {}, {})
-        em, start = kept[key]
-        group = em._groups[0]
-        value = em._value_at(0, *_totals(group.faults, int(group.analysis.num_targets), units, coefficients, self.q))
-        if value.zero or value[2:] != start[2:]:
+        phase = _factor(*kept[key], units, coefficients)
+        if phase is None:
             raise RuntimeError("the partner of an expectation has another size than it should")
-        return (value.omega - start.omega) % self.q
+        return phase
+
+
+def _factor(em, start, units, coefficients) -> int | None:
+    """The power of w by which a fault multiplies the first expectation of `em`, or None when it makes it 0."""
+    group = em._groups[0]
+    value = em._value_at(0, *_totals(group.faults, int(group.analysis.num_targets), units, coefficients, em.dimension))
+    if value.zero or value[2:] != start[2:]:
+        return None
+    return (value.omega - start.omega) % em.dimension
+
+
+class SharedCoins:
+    """
+    Which declarations keep one coin after a fault that makes both 0.
+
+    If the fault multiplies the expectation of P R^-a by a phase, the column of P is a times the column of R plus that
+    phase. We ask this of two declarations at a time.
+    """
+
+    def __init__(self, em):
+        self.em, self._pairs, self._products = em, {}, {}
+
+    def relation(self, i: int, j: int, units, coefficients) -> tuple | None:
+        """(a, phase) for declarations i and j, or None."""
+        from ._magic_expectations import ExpectationModel, _commute
+
+        em, q = self.em, self.em.dimension
+        mine, theirs = em._decl[i], em._decl[j]
+        if not _commute(mine.pauli, theirs.pauli, q):
+            return None
+        if (i, j) not in self._pairs:
+            self._pairs[i, j] = ExpectationModel(em._circuit, [mine, theirs], keep_faults=True)._groups[0]
+        pair = self._pairs[i, j]
+        for a in self._ratios(pair, units, coefficients):
+            product, start = self._product(i, j, a, pair)
+            phase = None if start.zero else _factor(product, start, units, coefficients)
+            if phase is not None:
+                return a, phase
+        return None
+
+    def _product(self, i: int, j: int, a: int, pair) -> tuple:
+        """The model of P R^-a and its value without noise."""
+        from ._magic_expectations import ExpectationModel, _Declaration
+
+        em, q = self.em, self.em.dimension
+        if (i, j, a) not in self._products:
+            mine, theirs = em._decl[i], em._decl[j]
+            pauli = {v: tuple((x - a * y) % q for x, y in zip(mine.pauli.get(v, (0, 0)), theirs.pauli.get(v, (0, 0))))
+                     for v in sorted({*mine.pauli, *theirs.pauli})}
+            first, second = self._frames(pair)
+            frame = {r: (first.get(r, 0) - a * second.get(r, 0)) % q for r in sorted({*first, *second})}
+            text = " + ".join(f"{v}*rec[{r}]" for r, v in frame.items() if v)
+            product = ExpectationModel(em._circuit, [_Declaration({v: p for v, p in pauli.items() if any(p)}, text, 0)],
+                                       keep_faults=True)
+            self._products[i, j, a] = product, product._value_at(0, {}, {})
+        return self._products[i, j, a]
+
+    @staticmethod
+    def _frames(pair) -> tuple:
+        """{record: coefficient} of the two frames. The two ancillas come after the records."""
+        sweep = pair.analysis._sweep
+        ptr, tgt, coef = sweep.rptr.tolist(), sweep.rtgt.tolist(), sweep.rcoef.tolist()
+        records = len(ptr) - 1 - int(sweep.num_axes) - 2
+        return tuple({r: coef[e] for r in range(records) for e in range(ptr[r], ptr[r + 1]) if tgt[e] == pair.n_real + t}
+                     for t in (0, 1))
+
+    @staticmethod
+    def _ratios(pair, units, coefficients):
+        """
+        The a, 1 <= a < q, for which the fault keeps an expectation of P R^-a that is not 0 without it.
+
+        The condition is that of `RotatedColumn._defects` with the entries of P minus a times those of R. On a
+        direction in the radicals of both forms it is linear in a. Without one we try every a up to q = MAX_TRIED,
+        and above it only 1 and -1.
+        """
+        an, q = pair.analysis, int(pair.analysis.dimension)
+        if q == 2:
+            return [1]
+        _, chain = _totals(pair.faults, int(an.num_targets), units, coefficients, q)
+        turned = _expand(an, chain)
+        first, second = (dict(pair.entries[pair.n_real + t]) for t in (0, 1))
+        axes = sorted({*first, *second})
+        rows = [pair.kappa(g) for g in axes]
+        columns = sorted(set().union(*rows))
+        kappa = np.array([[row.get(c, 0) % q for c in columns] for row in rows], dtype=np.int64).reshape(len(axes), len(columns))
+        turns = np.array([turned.get(g, 0) % q for g in axes], dtype=np.int64)
+        weight = np.array([-int(an.lam) * int(an.axis_sign[g]) % q for g in axes], dtype=np.int64)
+        mine, theirs = (weight * np.array([entries.get(g, 0) % q for g in axes], dtype=np.int64) % q
+                        for entries in (first, second))
+
+        def form(scale):
+            return _product_mod(kappa.T * scale[None, :] % q, kappa, q)
+
+        def defect(radical, scale):
+            return _product_mod(_product_mod(radical, kappa.T, q) * scale[None, :] % q, turns[:, None], q)[:, 0]
+
+        both = _null_rows(np.concatenate((form(mine), form(theirs))), q)
+        x, y = defect(both, mine), defect(both, theirs)
+        fixed = np.flatnonzero(y)
+        if len(fixed):
+            i = int(fixed[0])
+            tried = [int(x[i]) * pow(int(y[i]), -1, q) % q]
+        elif x.any():
+            tried = []
+        else:
+            tried = [1, q - 1, *range(2, q - 1)] if q <= MAX_TRIED else [1, q - 1]
+        kept = []
+        for a in tried:
+            scale = (mine - a * theirs % q) % q
+            if a and not defect(_null_rows(form(scale), q), scale).any():
+                kept.append(a)
+        return kept
 
 
 def add_columns(faults: tuple, columns: dict) -> tuple:
@@ -544,10 +657,12 @@ def add_columns(faults: tuple, columns: dict) -> tuple:
 class RecordColumns:
     """The columns that some faults of a model change in a way that needs a record. `split_records` reads it."""
 
-    def __init__(self, model, columns: list):
-        """`columns` holds pairs (target, RotatedColumn)."""
+    def __init__(self, model, columns: list, fixed: list):
+        """`columns` holds pairs (target, RotatedColumn), and `fixed` pairs (target, declaration) of those with one value."""
         self.model = model
         self.columns = columns
+        self.fixed = fixed
+        self._shared = SharedCoins(columns[0][1].em)
         noise = columns[0][1].group.faults[0]
         unit = {key: r for r, key in enumerate(zip(noise.probe_gate.tolist(), noise.probe_qudit.tolist(),
                                                    noise.probe_kind.tolist()))}
@@ -561,7 +676,34 @@ class RecordColumns:
     def extend(self, m: int, alternative, law):
         """The law of an alternative of mechanism m with these columns."""
         units = [self._unit[r] for r in self.model.rows(m)]
+        partners = list(self.fixed)                              # the columns whose coin a later one can share
         for target, column in self.columns:
             law = column.record(self._gate[m], units, alternative.coefficients, law, target,
                                 f"{alternative.name} of {self.model.source(m)}")
+            if {target: 1} in law.basis:
+                law = self._share(column.k, target, partners, units, alternative.coefficients, law)
+            partners.append((target, column.k))
+        return law
+
+    def _share(self, k: int, target: int, partners: list, units, coefficients, law):
+        """The law with the own coin of a column replaced by that of an earlier one, if their product keeps its size."""
+        q = self.model.dimension
+        for earlier, other in partners:
+            if not any(earlier in row for row in law.basis):
+                continue
+            found = self._shared.relation(k, other, units, coefficients)
+            if found is None:
+                continue
+            a, phase = found
+            basis = []
+            for row in law.basis:
+                if row == {target: 1}:
+                    continue
+                value = a * row.get(earlier, 0) % q
+                basis.append(dict(sorted({**row, target: value}.items())) if value else row)
+            offset = {t: v for t, v in law.offset.items() if t != target}
+            value = (phase + a * offset.get(earlier, 0)) % q
+            if value:
+                offset[target] = value
+            return CosetLaw(dict(sorted(offset.items())), basis)
         return law

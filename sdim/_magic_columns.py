@@ -174,9 +174,10 @@ def expectation_columns(circuit: Circuit) -> Columns:
 
         faults = add_columns(faults, {start + i: column.values for i, column in rotated.items()})
     model = _build_model(analysis, faults, False)
+    fixed = [(start + i, i) for kind, i in measured if not kind]
     broken = [(start + i, column) for i, column in rotated.items() if column.broken or column.curved]
     return Columns(model, [em.num_observables + i for i in range(len(names))], dropped,
-                   [em.num_observables + i for i, _ in dropped], RecordColumns(model, broken) if broken else None)
+                   [em.num_observables + i for i, _ in dropped], RecordColumns(model, broken, fixed) if broken else None)
 
 
 def _gate_name(noise):

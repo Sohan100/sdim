@@ -18,7 +18,7 @@ import pytest
 from sdim import Circuit, magic
 from sdim._magic_columns import expectation_columns
 from sdim._magic_decisions import _absolute
-from sdim._magic_expectations import expectation_model
+from sdim._magic_expectations import _commute, expectation_model
 from sdim._magic_lines import _alternative_laws
 from sdim.stim_io import to_stim
 
@@ -210,6 +210,159 @@ def test_columns_match_the_state_vector(q, seeds):
     assert seen["refused, from 0"] and seen["refused, phases"], seen
     if q < 5:
         assert seen["record, coin"] + seen["record, tied"] > 1, seen
+
+
+def _pairs(q, seed):
+    """A circuit with faults between T gates and their inverses, and three declarations that are often related."""
+    r = np.random.default_rng([q, seed, 77])
+    n = int(r.integers(1, 4 if q == 2 else 3))
+    c = Circuit(n + 1, q)
+    records = places = 0
+    for a in range(n):
+        if r.random() < 0.9:
+            c.add_gate("H", a)
+    for _ in range(int(r.integers(2, 7))):
+        x, a = r.random(), int(r.integers(n))
+        b = (a + 1 + int(r.integers(max(n - 1, 1)))) % n
+        if x < 0.5 and places < 3:
+            c.add_gate("T", a)
+            if n > 1 and r.random() < 0.3:
+                c.add_gate(*(("CNOT", b, a) if r.random() < 0.5 else ("CZ", a, b)))
+            c.add_gate("N1", a, prob=0.01, noise_channel="df"[int(r.integers(2))])
+            places += 1
+            c.add_gate("T_INV", a)
+        elif x < 0.7 and n > 1:
+            c.add_gate(("CNOT", "CZ")[int(r.integers(2))], a, b)
+        elif x < 0.85:
+            c.add_gate(("P", "T")[x > 0.8], a)
+        elif records < 2:
+            c.add_gate(("M", "M_X")[int(r.integers(4)) > 0], a)
+            records += 1
+    declared = []
+    for _ in range(3):
+        on = sorted(r.choice(n, size=int(r.integers(1, n + 1)), replace=False).tolist())
+        frame = f"{int(r.integers(1, q))}*rec[{int(r.integers(records))}]" if records and r.random() < 0.3 else ""
+        declared.append(("*".join("XYXXZ"[int(r.integers(5))] + str(a) for a in on), frame))
+    if records and r.random() < 0.5:
+        declared[2] = (declared[0][0], f"rec[{int(r.integers(records))}]")
+    return c, declared
+
+
+def _some_law_holds(q, factors) -> bool:
+    """Whether an offset and a coin space of two columns give the factors {(a, b): k, or None for 0} of P^a R^b."""
+    lines = [(1, x) for x in range(q)] + [(0, 1)]
+    for space in [[], *([v] for v in lines), [(1, 0), (0, 1)]]:
+        for x, y in itertools.product(range(q), repeat=2):
+            if all((k is None) == any((a * u + b * v) % q for u, v in space) and (k is None or (a * x + b * y) % q == k)
+                   for (a, b), k in factors.items()):
+                return True
+    return False
+
+
+@pytest.mark.parametrize("q, seeds", ((2, 600), (3, 1500), (5, 100)))
+def test_two_columns_share_their_coins(q, seeds):
+    """
+    After every single fault, the products of two commuting declarations have the factor that their columns
+    give, unless no law of two columns gives them all. That happens at q = 3 here.
+    """
+    seen: Counter = Counter()
+    w = np.exp(2j * np.pi / q)
+    for seed in range(seeds):
+        c, declared = _pairs(q, seed)
+        full = Circuit(c.num_qudits, q)
+        full.operations.extend(c.operations)
+        for i, (p, f) in enumerate(declared):
+            full.add_gate("PAULI_EXPECTATION", index=i, pauli=p, **({"expr": f} if f else {}))
+        try:
+            em = expectation_model(c, [(p, f) if f else p for p, f in declared])
+            columns = expectation_columns(full)
+        except MagicCircuitError:
+            continue
+        model = columns.model
+        first = int(model._axes.num_targets) - 3
+        dropped = {i for i, _ in columns.dropped}
+        kept = [i for i in range(3) if i not in dropped and not em.value(i).zero]
+        for i, j in itertools.combinations(kept, 2):
+            if not _commute(em.paulis[i], em.paulis[j], q):
+                continue
+            U, V = (_weyl(q, em.paulis[k], c.num_qudits) for k in (i, j))
+            f, g = (_frame_fn(declared[k][1], q) for k in (i, j))
+            products = {(a, b): (np.linalg.matrix_power(U, a) @ np.linalg.matrix_power(V, b),
+                                 lambda rec, a=a, b=b: (a * f(rec) + b * g(rec)) % q)
+                        for a, b in [(1, 0), (0, 1), *((1, b) for b in range(1, q))]}
+            clean = {key: _truth(c, [], *product, []).flat[0] for key, product in products.items()}
+            for m in range(model.num_mechanisms):
+                for alternative, law in _alternative_laws(model, m, model.rows(m)):
+                    if columns.records is not None and m in columns.records.mechanisms:
+                        law = columns.records.extend(m, alternative, law)
+                    fault = _faults(model, [(m, alternative.coefficients)])
+                    true, mine = {}, {}
+                    for (a, b), product in products.items():
+                        if abs(clean[a, b]) < 1e-9:
+                            continue
+                        ratio = _truth(c, fault, *product, []).flat[0] / clean[a, b]
+                        k = int(round(np.angle(ratio) * q / (2 * np.pi))) % q
+                        true[a, b] = None if abs(ratio) < 1e-9 else k if abs(ratio - w ** k) < 1e-9 else "no power of w"
+
+                        def dot(row, a=a, b=b):
+                            return (a * row.get(first + i, 0) + b * row.get(first + j, 0)) % q
+                        mine[a, b] = None if any(dot(row) for row in law.basis) else dot(law.offset)
+                    assert all(true[key] == mine[key] for key in ((1, 0), (0, 1))), (seed, i, j)
+                    if mine != true:
+                        assert not _some_law_holds(q, true), (seed, i, j, true, mine)
+                        seen["no law"] += 1
+                    elif true[1, 0] is None and true[0, 1] is None:
+                        seen["one coin" if any(k is not None for k in true.values()) else "two coins"] += 1
+                    seen["one is 0"] += (true[1, 0] is None) != (true[0, 1] is None)
+    assert seen["one coin"] > 10 and seen["one is 0"] > 10, seen
+    assert (seen["no law"] > 0) == (q == 3), seen
+
+
+@pytest.mark.parametrize("q", (2, 3, 5) + LARGE)
+def test_a_fault_on_two_axes_gives_two_coins(q):
+    """X on two qudits turns two axes. X0*X2 and X1*X2 get a coin each, and X0*X2 declared again shares the first."""
+    c = Circuit(3, q)
+    for a in range(3):
+        c.add_gate("H", a)
+        c.add_gate("T", a)
+    c.add_gate("N2", 0, 1, pauli_probs={(1, 0, 1, 0): 0.01})
+    for a in (0, 1):
+        c.add_gate("T_INV", a)
+    declared = ("X0*X2", "X1*X2", "X0*X2")
+    em, apart = expectation_model(c, declared), expectation_model(c, ["X0*X1^-1" if q > 2 else "X0*X1"])
+    assert all(not em.value(k).zero for k in range(3)) and not apart.value(0).zero
+    for k, pauli in enumerate(declared):
+        c.add_gate("PAULI_EXPECTATION", index=k, pauli=pauli)
+    columns = expectation_columns(c)
+    model = columns.model
+    ((alternative, law),) = _alternative_laws(model, 0, model.rows(0))
+    law = columns.records.extend(0, alternative, law)
+    assert law.offset.get(0, 0) == law.offset.get(2, 0)
+    assert sorted(law.basis, key=min) == [{0: 1, 2: 1}, {1: 1}]
+    model = apart.mechanisms()
+    assert apart.value(0, [(0, model.table(0).coefficients[0].tolist())]).zero
+
+
+@pytest.mark.parametrize("q", (2, 3, 5))
+def test_two_faults_on_one_axis_are_first_order(q):
+    """X^a and X^-a on one axis give the value back. The lines miss this, a difference of second order."""
+    p = 0.01
+    c = Circuit(1, q)
+    for gate in ("H", "T", "N1", "N1", "T_INV"):
+        c.add_gate(gate, 0, **({"prob": p, "noise_channel": "f"} if gate == "N1" else {}))
+    em = expectation_model(c, ["X0"])
+    model = em.mechanisms()
+    size = [abs(em.value(0, [(0, (a,)), (1, (b,))]).value) for a in range(q) for b in range(q)]
+    assert [round(v, 12) for v in size] == [float((a + b) % q == 0) for a in range(q) for b in range(q)]
+    form = pattern_lines(_with(c, "X0", ""), clifford_cutoff=None)
+    column = form.expectation_columns[0] + form.dem.num_detectors
+    lines = np.prod([1 - form.line_probability[k] for k in range(form.num_lines) if form.line(k).get(column)])
+    assert model.num_mechanisms == 2
+    # The lines keep the value when no fault fires. It also comes back when two opposite ones fire.
+    assert lines == pytest.approx((1 - p) ** 2, abs=1e-12)
+    exact = (1 - p) ** 2 + p ** 2 / (q - 1)
+    chances = {0: 1 - p, **{a: p / (q - 1) for a in range(1, q)}}
+    assert sum(chances[a] * chances[b] * size[a * q + b] for a in range(q) for b in range(q)) == pytest.approx(exact)
 
 
 @pytest.mark.parametrize("q", (2, 3, 5) + LARGE)
