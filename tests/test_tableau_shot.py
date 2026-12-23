@@ -667,6 +667,8 @@ def test_when_the_model_is_due():
 
     assert not program._model_is_due(Counts(1000, 3, 21000, 1000, 1000, 10 ** 9))
     assert not program._model_is_due(Counts(26, 2, 188, 74, 8, 10 ** 9))
+    # A wide circuit with few operations, whose shot costs what clearing its strings costs.
+    assert calls(3000, 2, 11, 1, 1) <= 5
     found = [calls(n, 2, *rest) for n, *rest in ((241, 9500, 1500, 120), (1000, 21000, 1000, 1000),
                                                  (2014, 24604, 8642, 960))]
     assert all(1 <= k <= 30 for k in found), found

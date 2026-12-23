@@ -106,7 +106,7 @@ def test_arrays_that_do_not_fit_are_refused():
 
 def test_a_program_makes_and_uses_its_model_without_numba():
     code = """
-import random, sys, numpy as np
+import copy, random, sys, numpy as np
 from sdim import Circuit, Program, program
 program._REPLAY_REFERENCE = False
 c = Circuit(20, 2)
@@ -120,7 +120,7 @@ for k in range(5):
     random.seed(k); np.random.seed(k)
     got = p.sample_measurements(7)
     random.seed(k); np.random.seed(k)
-    assert np.array_equal(got, Program(c).sample_measurements(7))
+    assert np.array_equal(got, Program(copy.deepcopy(c)).sample_measurements(7))
 print(bool(p._frame_cache.affine), "numba" in sys.modules)
 """
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True).stdout.split()

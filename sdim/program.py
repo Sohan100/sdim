@@ -4583,7 +4583,8 @@ def _model_is_due(cache: _FrameCache) -> bool:
 
     Both costs are estimates in nanoseconds from the circuit's G operations, n qudits, R records and k random
     ones: the model runs m = k + 64 noiseless frame shots, O(G m / 64), eliminates them,
-    O(k m (k + m) / 512) word operations, and multiplies the records, O(R m^2 / 512). The shot takes O(G + n k).
+    O(k m (k + m) / 512) word operations, and multiplies the records, O(R m^2 / 512). The shot takes O(G + n k), and
+    above 128 qubits it also clears n^2 / 2 bytes.
     No clock is read, so the same calls take the same way on every machine. The factors were fitted on circuits
     of 20 to 1,000 qubits, for the C++ kernels of both: without them the shot does not run again.
     """
@@ -4598,7 +4599,7 @@ def _model_is_due(cache: _FrameCache) -> bool:
     if n <= 128:
         shot = 2_500 + 2 * operations + 11 * n * k // 5
     else:
-        shot = 5_700 + 29 * operations + 6 * n * k // 5
+        shot = 5_700 + 29 * operations + 6 * n * k // 5 + n * n // 40
     # A call on the model reads its draws and multiplies, about 15 us more than the fixed cost of a shot.
     saved = shot - 15_000
     return saved > 0 and cache.replays * saved >= model
