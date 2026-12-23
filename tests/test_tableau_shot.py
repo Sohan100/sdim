@@ -17,8 +17,10 @@ import pytest
 
 from sdim import Circuit, Program
 from sdim import _backend, program
+from sdim.dem import _stream_key
 from sdim.gatedata import GateData
 from sdim.program import _open_store
+from sdim.stim_io import from_stim
 from sdim.tableau import tableau_runner
 
 DIMENSIONS = [2, 3, 5, 7, 65537, 2147483629]
@@ -221,6 +223,69 @@ def test_the_generator_is_found_with_and_without_the_extension(monkeypatch):
         with _backend._without_native():
             assert found() is (choice.__self__ if want else None)
         assert found() is (choice.__self__ if want else None)
+
+
+@pytest.mark.parametrize("q", DIMENSIONS)
+def test_a_row_without_a_program_is_the_row_of_a_program(q):
+    for case in range(12):
+        make = lambda: random_circuit(q, case, case % 6 + 3)  # noqa: E731
+        random.seed(case)
+        want = Program(make()).sample_measurements(1, method="tableau")
+        after = random.getstate()
+        random.seed(case)
+        got = program._sample_row(make())
+        assert random.getstate() == after
+        same_row = got.dtype == want.dtype and got.shape == want.shape and got.tobytes() == want.tobytes()
+        assert same_row and got.flags.writeable
+    noisy, t, empty = Circuit(2, q), Circuit(2, q), Circuit(2, q)
+    noisy.add_gate("N1", 0, prob=0.5, noise_channel="d")
+    noisy.add_gate("M", 0)
+    t.add_gate("T", 0)
+    t.add_gate("M", 0)
+    for circuit in (noisy, t, empty):
+        assert program._sample_row(circuit, 1) is None
+    assert random.getstate() == after
+
+
+def seeded_outcomes(seed, d):
+    """The outcomes of a seeded row in plain Python: floor(x d / 2^64) of the words x of one xoshiro256++ generator."""
+    full = (1 << 64) - 1
+    start, gamma = _stream_key(seed)
+
+    def mix(z):
+        z = (z ^ z >> 30) * 0xBF58476D1CE4E5B9 & full
+        z = (z ^ z >> 27) * 0x94D049BB133111EB & full
+        return z ^ z >> 31
+
+    def rotl(x, k):
+        return (x << k | x >> 64 - k) & full
+
+    s = [mix((start + (2 ** 62 + j + 1) * gamma) & full) for j in range(4)]
+    while True:
+        yield ((rotl((s[0] + s[3]) & full, 23) + s[0]) & full) * d >> 64
+        t = s[1] << 17 & full
+        s[2] ^= s[0]
+        s[3] ^= s[1]
+        s[1] ^= s[2]
+        s[0] ^= s[3]
+        s[2] ^= t
+        s[3] = rotl(s[3], 45)
+
+
+@pytest.mark.parametrize("q", DIMENSIONS)
+def test_a_seeded_row_draws_from_its_own_generator(q):
+    before = random.getstate(), np.random.get_state()[1].tobytes()
+    for seed in (0, 1, 2 ** 64 - 1, 2 ** 200 + 7, np.random.SeedSequence(5)):
+        for case in range(6):
+            circuit = random_circuit(q, case, 6)
+            native, ops = flat_ops(circuit)
+            words = seeded_outcomes(seed, q)
+            shot = native.BitsShot(6) if q == 2 else native.DenseShot(6, q)
+            want = native.flat_shot(ops, shot, lambda bits: next(words)).row()
+            assert np.array_equal(program._sample_row(circuit, seed), want)
+    assert before == (random.getstate(), np.random.get_state()[1].tobytes())
+    with pytest.raises((TypeError, ValueError)):
+        program._sample_row(circuit, "seed")
 
 
 def test_a_shot_reads_the_operations_that_are_kept():
@@ -602,6 +667,8 @@ def test_when_the_model_is_due():
 
     assert not program._model_is_due(Counts(1000, 3, 21000, 1000, 1000, 10 ** 9))
     assert not program._model_is_due(Counts(26, 2, 188, 74, 8, 10 ** 9))
+    # A wide circuit with few operations, whose shot costs what clearing its strings costs.
+    assert calls(3000, 2, 11, 1, 1) <= 5
     found = [calls(n, 2, *rest) for n, *rest in ((241, 9500, 1500, 120), (1000, 21000, 1000, 1000),
                                                  (2014, 24604, 8642, 960))]
     assert all(1 <= k <= 30 for k in found), found
@@ -761,3 +828,63 @@ def test_operations_are_kept_while_detector_dicts_hold_the_same_texts(text):
     assert tableau_runner.flat_operations(store, 3, 3, needed) is None
     del params["expr"]
     assert tableau_runner.flat_operations(store, 3, 3, needed) is None
+
+
+def looped(q, seed, *, noise=False):
+    """The text of a circuit with nested loops, and a detector in each round."""
+    rng = random.Random(seed)
+    n = rng.randint(3, 7)
+
+    def body():
+        lines = []
+        for _ in range(rng.randint(1, 6)):
+            a, b = rng.sample(range(n), 2)
+            lines += [rng.choice([f"H {a}", f"CNOT {a} {b}", f"CZ {a} {b}", f"R {a}", f"MX {a}", f"M {a}"])]
+        if noise:
+            lines.append(f"X_ERROR(0.2) {rng.randrange(n)}")
+        a = rng.randrange(n)
+        return lines + [f"M {a} {(a + 1) % n}", "DETECTOR rec[-1] rec[-2]"]
+
+    lines = body() + ["REPEAT %d {" % rng.randint(1, 5), *body(), "REPEAT %d {" % rng.randint(1, 4), *body(), "}", *body(), "}"]
+    return "\n".join(lines + body() + ["M " + " ".join(map(str, range(n)))])
+
+
+@pytest.mark.parametrize("q", [2, 3, 5])
+def test_a_circuit_with_loops_runs_from_the_arrays(q):
+    for seed in range(15):
+        text = looped(q, seed)
+        got = run(from_stim(text, q), seed, "flat", "sample")
+        same(got, run(from_stim(text, q), seed, "runner", "sample"))
+        circuit = from_stim(text, q)
+        assert _open_store(circuit).folded
+        random.seed(seed)
+        row = program._sample_row(circuit)
+        assert row.dtype == got[0].dtype and row.shape == got[0].shape and row.tobytes() == got[0].tobytes()
+        noisy = looped(q, seed, noise=True)
+        states = []
+        for native in (True, False):
+            with pytest.MonkeyPatch.context() as m:
+                m.setattr(tableau_runner, "_NATIVE_RUN", native)
+                random.seed(seed)
+                np.random.seed(seed)
+                p = Program(from_stim(noisy, q))
+                states.append((p.sample_measurements(1, method="tableau").tolist(), state_of(p), random.getstate()))
+        assert states[0] == states[1]
+
+
+def test_a_loop_that_cannot_be_written_out_raises_as_before():
+    messages = []
+    for native in (True, False):
+        with pytest.MonkeyPatch.context() as m:
+            m.setattr(tableau_runner, "_NATIVE_RUN", native)
+            circuit = Circuit(1, 2)
+            circuit.add_gate("H", 0)
+            store = _open_store(circuit)
+            store._open_loop(10 ** 15)
+            circuit.add_gate("M", 0)
+            store._close_loop()
+            with pytest.raises(OverflowError) as error:
+                Program(circuit).sample_measurements(1, method="tableau")
+            messages.append(str(error.value))
+    assert messages[0] == messages[1]
+    assert program._sample_row(circuit) is None

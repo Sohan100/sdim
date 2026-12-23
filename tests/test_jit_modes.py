@@ -242,7 +242,11 @@ def _check_kernels_load_from_the_user_cache(root, cache):
         long.add_gate("N1", [0, 1], noise_channel="d", prob=0.01)
         long.add_gate("M", [1, 2])
     long.add_gate("M_X", 2)
+    # The C++ extension would run it without numba.
+    from sdim.tableau import tableau_runner
+    tableau_runner._NATIVE_RUN = False
     Program(long).simulate()
+    tableau_runner._NATIVE_RUN = True
     dem = DetectorErrorModel.from_circuit(c)
     dem.compile_sampler(0, dtype="auto").sample(5)
     used = [(name, kernel) for name, kernel in _package_kernels() if kernel.signatures]

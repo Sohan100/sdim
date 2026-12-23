@@ -1115,6 +1115,14 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
   circuits of 20 to 1,000 qubits, and takes over after a few calls on circuits whose shot costs more than using
   it. 200 calls of `sample_measurements(1)` at d = 21 take 0.4 s, and none after the first takes longer than 20 ms.
   Samples, records and tableaus for a seed are unchanged.
+- A tableau shot of a circuit whose `REPEAT` blocks are still loops, as `sdim.stim_io` reads them, runs straight
+  from the circuit's arrays like any other. The first shot of a d = 21 surface code over 21 rounds takes 6 ms
+  instead of 56 ms, and a later one 1.6 ms instead of 4.2 ms.
+- One tableau shot with noise, from `Program.sample_measurements(1, method="tableau")` or
+  `Program.simulate(shots=1)`, runs in C++ as one without noise does, at every prime q. The errors are drawn by
+  the same calls in the same order, so outcomes, tableaus and generator states for a seed are unchanged. It no
+  longer loads numba. The first shot of a process takes 4 ms instead of 230 ms on a d = 5 surface code, and later
+  shots of a d = 21 one take 0.17 s instead of 0.59 s.
 - The first tableau shot of a circuit no longer makes an array row or a list entry per operation.
   `Program.sample_measurements(1, method="tableau")` and `Program.simulate(shots=1)` check the
   circuit's own arrays once and run on them in place, and `measurement_results` and

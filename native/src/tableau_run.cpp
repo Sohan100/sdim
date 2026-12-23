@@ -19,13 +19,16 @@
 #include "scratch_lease.hpp"
 
 #include <nanobind/ndarray.h>
+#include <nanobind/stl/pair.h>
 #include <nanobind/stl/string.h>
 
 #include <algorithm>
 #include <bit>
 #include <memory>
+#include <optional>
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace nb = nanobind;
@@ -780,6 +783,9 @@ I64 draw_outcome(nb::handle draw, I64 d) { return nb::cast<I64>(draw(d)); }
 struct Draw {
     nb::handle draw;
     PyObject* getrandbits = nullptr;
+    // Called with the row of each noise gate, or null while the noise is off: the powers (a, b) of the error, or
+    // (a1, b1, a2, b2) for two qudits, or None for no error.
+    PyObject* noise = nullptr;
 
     I64 operator()(I64 d) const {
         if (!getrandbits) return draw_outcome(draw, d);
@@ -794,6 +800,27 @@ struct Draw {
         }
     }
 };
+
+// A noise gate in row i of the program, on q or on q and tq.
+template <class State>
+void noise_gate(State& t, const Draw& draw, I64 i, I64 q, I64 tq, I64 d) {
+    if (!draw.noise) return;
+    const nb::object row = nb::steal(PyLong_FromLongLong(i));
+    if (!row.is_valid()) throw nb::python_error();
+    const nb::object drawn = nb::steal(PyObject_CallOneArg(draw.noise, row.ptr()));
+    if (!drawn.is_valid()) throw nb::python_error();
+    if (drawn.is_none()) return;
+    if (!PyTuple_CheckExact(drawn.ptr()) || (PyTuple_GET_SIZE(drawn.ptr()) != 2 && PyTuple_GET_SIZE(drawn.ptr()) != 4))
+        throw nb::type_error("a noise gate draws None or a tuple of 2 or 4 powers");
+    I64 power[4] = {};
+    for (Py_ssize_t j = 0; j < PyTuple_GET_SIZE(drawn.ptr()); ++j) {
+        const long long v = PyLong_AsLongLong(PyTuple_GET_ITEM(drawn.ptr(), j));
+        if (v == -1 && PyErr_Occurred()) throw nb::python_error();
+        power[j] = floor_mod(v, d);
+    }
+    if (power[0] || power[1]) t.pauli(q, power[0], power[1]);
+    if (power[2] || power[3]) t.pauli(tq, power[2], power[3]);
+}
 
 // M, M_X or RESET of one qudit.
 template <class Drawn, typename Record>
@@ -867,8 +894,10 @@ I64 run_dense(Dense& t, const I64* prog, I64 g, const Codes& k, const Draw& draw
         // and the program can share memory with the tableau or output arrays: each row's qudits are
         // read once and checked here.
         if (q < 0 || q >= t.n || tq < 0 || tq >= t.n) throw nb::value_error("qudit out of range");
-        if (code == k.skip || code == k.noise) continue;
-        if (code == k.cnot || code == k.cnot_inv) {
+        if (code == k.skip) continue;
+        if (code == k.noise) {
+            noise_gate(t, draw, i, q, tq, t.d);
+        } else if (code == k.cnot || code == k.cnot_inv) {
             t.cnot(q, tq, code == k.cnot_inv);
         } else if (code == k.measure || code == k.reset || code == k.measure_x) {
             measure_dense(t, q, code == k.measure ? Op::measure : code == k.reset ? Op::reset : Op::measure_x, draw,
@@ -907,8 +936,10 @@ void run_bits(Bits& t, const I64* prog, I64 g, const Codes& k, const Draw& draw,
         const I64 code = op[0], q = op[1], tq = op[2];
         // As in run_dense: draw(d) can change the program after the caller checked it.
         if (q < 0 || q >= t.n || tq < 0 || tq >= t.n) throw nb::value_error("qudit out of range");
-        if (code == k.skip || code == k.noise || code == k.multiply) continue;
-        if (code == k.cnot || code == k.cnot_inv) {
+        if (code == k.skip || code == k.multiply) continue;
+        if (code == k.noise) {
+            noise_gate(t, draw, i, q, tq, 2);
+        } else if (code == k.cnot || code == k.cnot_inv) {
             t.cnot(q, tq);
         } else if (code == k.measure || code == k.reset || code == k.measure_x) {
             measure_bits(t, q, code == k.measure ? Op::measure : code == k.reset ? Op::reset : Op::measure_x, draw,
@@ -1010,7 +1041,7 @@ void check_program(const Program& program, I64 n) {
 
 I64 tableau_run(Program program, ConstVector codes, Matrix x, Matrix z, Vector ph, Matrix dx, Matrix dz, Vector dph,
                 I64 d, I64 order, I64 po, bool bits, Vector out_ops, Vector out_values, BoolOut out_det,
-                Vector xcount, nb::handle draw, nb::handle getrandbits) {
+                Vector xcount, nb::handle draw, nb::handle getrandbits, nb::handle noise) {
     const I64 n = static_cast<I64>(x.shape(0));
     for (auto* a : {&x, &z, &dx, &dz})
         if (static_cast<I64>(a->shape(0)) != n || static_cast<I64>(a->shape(1)) != n)
@@ -1044,7 +1075,7 @@ I64 tableau_run(Program program, ConstVector codes, Matrix x, Matrix z, Vector p
         det[count] = deterministic;
         ++count;
     };
-    const Draw outcome{draw, getrandbits.is_none() ? nullptr : getrandbits.ptr()};
+    const Draw outcome{draw, getrandbits.is_none() ? nullptr : getrandbits.ptr(), noise.is_none() ? nullptr : noise.ptr()};
     if (bits) {
         Bits t(x.data(), z.data(), ph.data(), dx.data(), dz.data(), dph.data(), n);
         try {
@@ -1175,7 +1206,7 @@ struct ShotCount {
 
 template <class Shot>
 I64 shot_run(Shot& s, Program program, ConstVector codes, Vector out_ops, Vector out_values, BoolOut out_det,
-             nb::handle draw, nb::handle getrandbits) {
+             nb::handle draw, nb::handle getrandbits, nb::handle noise) {
     const Codes k = read_codes(codes);
     check_program(program, s.t.n);
     if (out_values.shape(0) != out_ops.shape(0) || out_det.shape(0) != out_ops.shape(0))
@@ -1191,7 +1222,7 @@ I64 shot_run(Shot& s, Program program, ConstVector codes, Vector out_ops, Vector
         det[count.written] = deterministic;
         count.advance();
     };
-    s.execute(program, k, Draw{draw, getrandbits.is_none() ? nullptr : getrandbits.ptr()}, record);
+    s.execute(program, k, Draw{draw, getrandbits.is_none() ? nullptr : getrandbits.ptr(), noise.is_none() ? nullptr : noise.ptr()}, record);
     return count.written;
 }
 
@@ -1204,7 +1235,7 @@ nb::object BitsShot::run_reference(Program program, ConstVector codes, I64 cap, 
     std::unique_ptr<bool[]> det(new bool[static_cast<size_t>(cap) + 1]);
     const size_t shape_cap[1] = {static_cast<size_t>(cap)};
     const I64 k = shot_run(*this, program, codes, Vector(ops.data(), 1, shape_cap), Vector(values.data(), 1, shape_cap),
-                           BoolOut(det.get(), 1, shape_cap), draw, getrandbits);
+                           BoolOut(det.get(), 1, shape_cap), draw, getrandbits, nb::none());
     return reference_records(program, std::move(ops), std::move(values), det.get(), k, qudits, record_qudit, 2);
 }
 
@@ -1389,7 +1420,7 @@ nb::list fill_results(nb::handle cls, bool fast, nb::dict measured, ConstVector 
 template <class Shot>
 nb::list shot_results(Shot& s, Program program, ConstVector codes, nb::handle draw,
                       nb::handle getrandbits, nb::handle cls, bool fast, nb::handle measured,
-                      nb::handle table, nb::handle results, I64 capacity, nb::handle groups) {
+                      nb::handle table, nb::handle results, I64 capacity, nb::handle groups, nb::handle noise) {
     const Codes k = read_codes(codes);
     check_program(program, s.t.n);
     std::vector<I64> ops, values;
@@ -1406,7 +1437,7 @@ nb::list shot_results(Shot& s, Program program, ConstVector codes, nb::handle dr
         det.push_back(deterministic);
         count.advance();
     };
-    const Draw d{draw, getrandbits.is_none() ? nullptr : getrandbits.ptr()};
+    const Draw d{draw, getrandbits.is_none() ? nullptr : getrandbits.ptr(), noise.is_none() ? nullptr : noise.ptr()};
     try {
         s.execute(program, k, d, record);
     } catch (...) {
@@ -1483,7 +1514,36 @@ FlatRecords flat_shot(nb::object ops, Shot& shot, nb::handle getrandbits) {
     return out;
 }
 
-// The records of flat_shot, with the same draws, from column_shot or residue_shot, which leave no tableau.
+// The outcomes of a seeded shot, uniform on 0 .. d - 1 up to 2^-64. Word n of a seed is mix(start + (n + 1) gamma) with
+// SplitMix64's mix, and the shot reads the xoshiro256++ generator whose state is the words 2^62 to 2^62 + 3. The DEM
+// sampler counts its words from 0, and those from 2^63 on are for samplers that draw noise events. A random measurement takes the next word x and gives floor(x d / 2^64).
+struct SeededDraw {
+    U64 s[4];
+    U64 d;
+
+    SeededDraw(U64 start, U64 gamma, I64 dimension) : d(static_cast<U64>(dimension)) {
+        for (U64 j = 0; j < 4; ++j) {
+            U64 z = start + ((U64{1} << 62) + j + 1) * gamma;
+            z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9u;
+            z = (z ^ (z >> 27)) * 0x94D049BB133111EBu;
+            s[j] = z ^ (z >> 31);
+        }
+    }
+    I64 next() {
+        const U64 x = std::rotl(s[0] + s[3], 23) + s[0], t = s[1] << 17;
+        s[2] ^= s[0];
+        s[3] ^= s[1];
+        s[1] ^= s[2];
+        s[0] ^= s[3];
+        s[2] ^= t;
+        s[3] = std::rotl(s[3], 45);
+        // d < 2^31, so neither product overflows and the result is exact.
+        return static_cast<I64>(((x >> 32) * d + (((x & 0xFFFFFFFFu) * d) >> 32)) >> 32);
+    }
+};
+
+// The records of flat_shot, with the same draws, from column_shot or residue_shot, which leave no tableau. With a
+// tuple (start, gamma) of native.seed_stream_key in place of getrandbits, the draws are those of SeededDraw.
 FlatRecords flat_column_shot(nb::object ops, nb::handle getrandbits, const std::string& isa, bool pext) {
     FlatOps& flat = nb::cast<FlatOps&>(ops);
     Isa kind = best_isa();
@@ -1495,10 +1555,16 @@ FlatRecords flat_column_shot(nb::object ops, nb::handle getrandbits, const std::
     out.values.reserve(static_cast<size_t>(flat.measurements));
     out.deterministic.reserve(static_cast<size_t>(flat.measurements));
     struct Drawer { Draw draw; I64 d; } drawer{Draw{nb::handle(), getrandbits.ptr()}, flat.d};
-    const ColumnDraw draw{[](void* self) {
+    ColumnDraw draw{[](void* self) {
         const auto* from = static_cast<const Drawer*>(self);
         return static_cast<int>(from->draw(from->d));
     }, &drawer};
+    std::optional<SeededDraw> seeded;
+    if (PyTuple_CheckExact(getrandbits.ptr())) {
+        const auto [start, gamma] = nb::cast<std::pair<U64, U64>>(getrandbits);
+        seeded.emplace(start, gamma, flat.d);
+        draw = ColumnDraw{[](void* self) { return static_cast<int>(static_cast<SeededDraw*>(self)->next()); }, &*seeded};
+    }
     if (flat.d == 2)
         column_shot(flat, flat.live.data(), kind, pext && has_fast_pext(), draw, out.values, out.deterministic);
     else
@@ -1634,7 +1700,7 @@ nb::object tableau_run_reference(Program program, ConstVector codes, Matrix x, M
     const I64 count = tableau_run(program, codes, x, z, ph, dx, dz, dph, d, order, po, bits,
                                   Vector(ops.data(), 1, shape_cap), Vector(values.data(), 1, shape_cap),
                                   BoolOut(det.get(), 1, shape_cap), Vector(xcount.data(), 1, shape_n), draw,
-                                  getrandbits);
+                                  getrandbits, nb::none());
     tableau_reduce(x, z, ph, dx, dz, dph, d, order);
     return reference_records(program, std::move(ops), std::move(values), det.get(), count, qudits, record_qudit, d);
 }
@@ -1672,10 +1738,11 @@ nb::object reference_records(Program& program, std::vector<I64>&& ops, std::vect
 template <class Shot>
 void bind_shot(nb::class_<Shot>& cls) {
     cls.def("run", &shot_run<Shot>, "program"_a.noconvert(), "codes"_a.noconvert(), "ops"_a.noconvert(),
-            "values"_a.noconvert(), "deterministic"_a.noconvert(), "draw"_a, "getrandbits"_a = nb::none())
+            "values"_a.noconvert(), "deterministic"_a.noconvert(), "draw"_a, "getrandbits"_a = nb::none(),
+            "noise"_a = nb::none())
         .def("run_results", &shot_results<Shot>, "program"_a.noconvert(), "codes"_a.noconvert(), "draw"_a,
              "getrandbits"_a.none(), "cls"_a, "fast"_a, "measured"_a, "table"_a.none(), "results"_a, "capacity"_a,
-             "groups"_a = nb::none(),
+             "groups"_a = nb::none(), "noise"_a = nb::none(),
              "run(...) and fill_results(...) on its records in one call: returns the flat list of results. "
              "getrandbits, where not None, is the bound getrandbits of the generator that draw(d) = "
              "choice(range(d)) reads, called as random.Random._randbelow calls it.")
@@ -1698,8 +1765,9 @@ void bind_tableau_run(nb::module_& m) {
           "z"_a.noconvert(), "ph"_a.noconvert(), "dx"_a.noconvert(), "dz"_a.noconvert(), "dph"_a.noconvert(),
           "d"_a, "order"_a, "po"_a, "bits"_a, "ops"_a.noconvert(), "values"_a.noconvert(),
           "deterministic"_a.noconvert(), "xcount"_a.noconvert(), "draw"_a, "getrandbits"_a = nb::none(),
+          "noise"_a = nb::none(),
           "Runs the compiled operations of sdim.tableau.tableau_runner (rows code, qudit, target, a, b) "
-          "with the noise off on the reduced int64 tableau arrays, in place, as TableauRunner.run_records "
+          "with the noise off, or with the errors that noise(row) draws, on the reduced int64 tableau arrays, in place, as TableauRunner.run_records "
           "does: on bit-packed rows when `bits` (d = 2), else on the arrays. Each measurement writes its "
           "operation, outcome and whether it was deterministic; a random one draws its outcome with "
           "draw(d). xcount gets the X counts of the stabilizers. Returns the number of measurements.");
