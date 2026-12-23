@@ -31,6 +31,7 @@
 #include <structmember.h>
 
 #include <cstdint>
+#include <new>
 #include <vector>
 
 namespace nb = nanobind;
@@ -995,7 +996,12 @@ bool watch(PyObject* dict) {
         PyErr_Clear();
         return false;
     }
-    table.watched.push_back(dict);
+    try {
+        table.watched.push_back(dict);
+    } catch (const std::bad_alloc&) {   // the callers are plain C functions
+        PyDict_Unwatch(watcher, dict);
+        return false;
+    }
     return true;
 }
 
