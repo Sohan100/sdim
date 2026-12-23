@@ -90,6 +90,10 @@ Four readers in C++ take the rows with their loops:
 `block_arrays(False)` gives the arrays with None for the params of the detectors held as numbers. A pass that
 reads the params of the other rows alone asks for it.
 
+The frame samplers' cache keeps the rows of a store with loops and a list of its params dicts
+(`_LoopSnapshot` in `sdim/program.py`). A later call compares these, and no loop is written out. When other
+code writes the loops out, the next call makes the cache again.
+
 ## Circuits that share their instructions
 
 `c * n`, `a + b`, `a += b`, `c *= n` and `c.copy()` hold the instruction objects of the circuits they are

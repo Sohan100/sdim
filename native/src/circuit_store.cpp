@@ -946,9 +946,10 @@ nb::object store_params_list(nb::handle store, std::int64_t count, bool sums) {
     nb::object out = nb::steal(PyList_New(0));
     if (!out.is_valid()) throw nb::python_error();
     for (std::int64_t b = 0; b < count; ++b) {
-        // Without the sums, None for a detector or observable held as numbers.
-        const bool left_out = !sums && b < view.count && view.rows[b].param <= -2
-                              && (view.rows[b].gate == 19 || view.rows[b].gate == 20);
+        // Without the sums, None for a detector or observable held as numbers, and for a loop.
+        const bool left_out = !sums && b < view.count
+                              && (view.rows[b].gate == kLoopGate
+                                  || (view.rows[b].param <= -2 && (view.rows[b].gate == 19 || view.rows[b].gate == 20)));
         nb::object p = left_out ? nb::none() : pass_params(store.ptr(), view, b);
         if (PyList_Append(out.ptr(), p.ptr()) < 0) throw nb::python_error();
     }

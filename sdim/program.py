@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Tuple, Optional, Callable
 from _thread import RLock
 import weakref
-from .circuit import CircuitInstruction, Circuit, _OperationStore, _block_instructions, _run_lock_of
+from .circuit import CircuitInstruction, Circuit, _OperationStore, _ROW_TYPE, _block_instructions, _run_lock_of
 from .circuit import _fork_locks_of, _FORK_MODULE_LOCKS
 from .gatedata import _MAGIC_ONLY_GATE_IDS, _magic_gate_name, _non_clifford_gate_error, _dataclass_eq, _dataclass_repr
 from .tableau.tableau_composite import WeylTableau
@@ -4118,6 +4118,63 @@ def _store_params_snapshot(store, count: int):
     return None if snapshot is None else snapshot(store.params_list(count), count)
 
 
+class _LoopSnapshot:
+    """
+    What _FrameCache keeps of the params of a store that holds its loops: its rows, the arrays they
+    point into (which are replaced when the loops are written out, and only grow until then), and
+    the store_params_snapshot of the params dicts in the rows.  Sums of records that the store has as numbers
+    are not in the list, since nothing changes a number in a store.
+    """
+
+    __slots__ = ("rows", "listed", "arrays")
+
+    def __init__(self, store, listed: list):
+        self.rows, self.listed = bytes(store.rows), listed
+        self.arrays = store.qudits, store.targets, store.heads, store.terms, store.term_ends
+
+    @staticmethod
+    def params(store):
+        """Per row of the store its params dict, None for a loop and for a sum held as numbers; or None."""
+        native = _backend._native()
+        if not store.folded or store.pending or store.odd or not hasattr(native, "store_sums"):
+            return None
+        return native.store_params_list(store, len(store.rows) >> 5, False)
+
+    @classmethod
+    def of(cls, store):
+        """The snapshot of a store, or None where it holds no loop or other params than plain ones."""
+        params = cls.params(store)
+        if params is None:
+            return None
+        dicts = [p for p in params if p is not None]
+        listed = _backend._native().store_frame_params(dicts, len(dicts))
+        return None if listed is None else cls(store, listed)
+
+    def same(self, store) -> bool:
+        params = self.params(store)
+        if params is None or len(params) << 5 != len(self.rows):
+            return False
+        dicts = [p for p in params if p is not None]
+        return _backend._native().store_params_same(dicts, len(dicts), self.listed)
+
+    def blocks(self) -> list:
+        """The calls of the store as it was, with the loops written out and params dicts of their own."""
+        frozen = _OperationStore()
+        rows = np.frombuffer(self.rows, dtype=_ROW_TYPE).copy()
+        params = iter(_listed_params(self.listed))
+        for row, (gate, param) in enumerate(zip(rows["gate"].tolist(), rows["param"].tolist())):
+            if gate == -1 or (param <= -2 and gate in (19, 20)):
+                continue
+            own = next(params)
+            rows["param"][row] = len(frozen.params) if own else -1
+            if own:
+                frozen.params.append(own)
+        frozen.rows = bytearray(rows.tobytes())
+        frozen.qudits, frozen.targets, frozen.heads, frozen.terms, frozen.term_ends = self.arrays
+        frozen.folded = True
+        return frozen._tuples()
+
+
 def _listed_params(listed: list) -> list:
     """The params dicts that a store_params_snapshot lists: per block its size, then its keys and values."""
     dicts, at = [], 0
@@ -4508,9 +4565,11 @@ class _FrameCache:
             store = _open_store(circuit)
             if store is not None:
                 # The store and its number of blocks (see the class docstring).
-                count = store.count()
+                held = _LoopSnapshot.of(store) if listed and store.folded else None
+                count = store.count() if held is None else _store_blocks(store)
                 fields.append((store, count))
-                held = _store_params_snapshot(store, count) if listed else None
+                if held is None and listed:
+                    held = _store_params_snapshot(store, count)
                 store_params.append(held)
                 if held is None:
                     params = store.params_list(count)
@@ -4584,7 +4643,8 @@ class _FrameCache:
                 return False
             if type(fields) is _OperationStore:
                 # The store, still the circuit's, open and of the same size (see the class docstring).
-                if _open_store(circuit) is not fields or fields.count() != count:
+                if (_open_store(circuit) is not fields
+                        or (_store_blocks(fields) if fields.folded else fields.count()) != count):
                     return False
             elif _open_store(circuit) is not None or len(circuit.operations) != len(fields):
                 return False
@@ -4612,7 +4672,10 @@ class _FrameCache:
             if same is None:
                 return False
             for (fields, count), held in zip(self.fields, self.store_params):
-                if held is not None and not same(fields.params_list(count), count, held):
+                if type(held) is _LoopSnapshot:
+                    if not held.same(fields):
+                        return False
+                elif held is not None and not same(fields.params_list(count), count, held):
                     return False
         return True
 
@@ -4626,7 +4689,9 @@ class _FrameCache:
             if type(fields) is _OperationStore:
                 # The store's first `ids` blocks, with the copies of their params.  The circuit is
                 # not copied with copy.copy, which would make its own instructions.
-                if held is not None:
+                if type(held) is _LoopSnapshot:
+                    blocks = held.blocks()
+                elif held is not None:
                     blocks = [block[:4] + (params,) + block[5:]
                               for block, params in zip(fields._tuples(0, ids), _listed_params(held))]
                 else:
