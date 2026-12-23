@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 from sdim import Circuit, _backend
-from sdim._symbol_run import BLOCK, SymbolRun, TooManyTerms, circuit_arrays
+from sdim._symbol_run import BLOCK, SymbolRun, TooManyTerms, circuit_arrays, one_shot
 from tests import _statevector
 
 BACKENDS = ["numba", "native"] if _backend._native() is not None else ["numba"]
@@ -335,3 +335,48 @@ def test_a_run_stops_at_a_limit_of_terms(q, backend):
     assert_equal_runs(run, SymbolRun(circuit, backend=backend))
     with pytest.raises(TooManyTerms, match="more than 3 terms"):
         SymbolRun._of_arrays(4, q, fields, circuit.gate_data, backend=backend, most_terms=3)
+
+
+def assert_same_shot(c, seed, shot=0, backend="native"):
+    for resets in (True, False):
+        run = SymbolRun(c, resets=resets, backend=backend)
+        for packed in (False, True) if c.dimension == 2 else (False,):
+            want = run.sample(1, seed, first=shot, bit_packed=packed)
+            got = one_shot(c, seed, shot=shot, resets=resets, bit_packed=packed, backend=backend)
+            assert got.dtype == want.dtype and np.array_equal(got, want)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("q", PRIMES)
+def test_one_shot_is_the_first_of_many(q, backend):
+    rng = np.random.default_rng(q + 7)
+    for k in range(60 if backend == "native" else 6):
+        c = random_circuit(q, int(rng.integers(1, 9)), int(rng.integers(0, 120)), rng)
+        assert_same_shot(c, int(rng.integers(2 ** 63)), int(rng.choice([0, 1, 63, 64, 511, 512, 5000])), backend)
+
+
+@pytest.mark.skipif("native" not in BACKENDS, reason="needs the extension")
+@pytest.mark.parametrize("q,n", [(2, 700), (3, 300), (5, 90), (131, 70), (65537, 40)])
+def test_one_shot_of_wide_circuits(q, n, monkeypatch):
+    """Sparse columns that become flat, with hidden outcomes of resets on the way."""
+    rng = np.random.default_rng(n)
+    c = random_circuit(q, n, 12 * n, rng)
+    for isa in _backend._native().supported_isas():
+        monkeypatch.setattr(_backend, "native_isa", lambda isa=isa: isa)
+        assert_same_shot(c, 11, 3)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_one_shot_refuses_what_a_run_refuses(backend):
+    c = Circuit(2, 2)
+    c.add_gate("H", 0)
+    for seed, shot in ((-1, 0), (2 ** 64, 0), (0, -1)):
+        with pytest.raises(ValueError):
+            one_shot(c, seed, shot=shot, backend=backend)
+    with pytest.raises(ValueError):
+        one_shot(Circuit(2, 3), 0, bit_packed=True, backend=backend)
+    with pytest.raises(ValueError, match="prime"):
+        one_shot(Circuit(2, 4), 0, backend=backend)
+    c.add_gate("M", 5)
+    with pytest.raises(ValueError, match="acts on qudit 5"):
+        one_shot(c, 0, backend=backend)

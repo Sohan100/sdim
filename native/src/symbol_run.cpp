@@ -13,11 +13,15 @@
 //   enough of their lines have an entry.  Then a pass takes all noted outcomes at once (symbol_panel.hpp and
 //   symbol_digit_panel.hpp).
 //
+// * One shot needs no forms.  Given draws, a run takes a value for each symbol that a record is, and the
+//   constants hold everything but the symbols that no record has yet.
+//
 // sdim/_symbol_run.py has the numba twin.  The forms are the only ones in which each random record is a
 // symbol of its own, so any correct run gives the same arrays.
 #include "frame_events_shared.hpp"
 #include "numpy_out.hpp"
 #include "symbol_digit_panel.hpp"
+#include "symbol_draws.hpp"
 #include "symbol_panel.hpp"
 
 #include <nanobind/nanobind.h>
@@ -28,6 +32,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <new>
 #include <type_traits>
@@ -54,6 +59,7 @@ struct SymbolCircuit {
     std::int64_t rows;
     bool resets;            // whether a RESET leaves a record
     std::int64_t most_terms;        // the run stops with an error when the records have more terms than this
+    SymbolDraws* draws = nullptr;   // for the records of one shot, which are then the constants of SymbolForms
 };
 
 // The records as affine forms: constant, then (symbol, coefficient) for the terms start[r] .. start[r + 1],
@@ -291,6 +297,15 @@ public:
     SDIM_FE_INLINE void put(Handle s, I64 k, const U64* line) {
         if (!empty(line)) std::memcpy(take(s, k), line, 64);
     }
+    // At q = 2, the parity of the number of entries in both s and a row with all lines.
+    SDIM_FE_INLINE U32 parity_with(Handle s, const U64* all) const {
+        U64 t = 0;
+        each_line(s, [&](I64 k) SDIM_LAMBDA_INLINE {
+            const U64* from = data(s, k);
+            for (I64 j = 0; j < kWords; ++j) t ^= from[j] & all[kWords * k + j];
+        });
+        return odd(t);
+    }
     // At q = 2, to += s for a row `to` with all lines.
     SDIM_FE_INLINE void add_to(U64* SDIM_RESTRICT to, Handle s) const {
         each_line(s, [&](I64 k) SDIM_LAMBDA_INLINE {
@@ -468,6 +483,15 @@ public:
         }
         return -1;
     }
+    SDIM_FE_INLINE U32 parity_with(Handle s, const U64* all) const {
+        U64 t = 0;
+        for (I64 w = 0; w < kWords * lines_; ++w) t ^= s[w] & all[w];
+        return odd(t);
+    }
+    SDIM_FE_INLINE void add_to(U64* SDIM_RESTRICT to, Handle s) const {
+        const U64* SDIM_RESTRICT from = s;
+        for (I64 w = 0; w < kWords * lines_; ++w) to[w] ^= from[w];
+    }
     void take(const Rows<Row>& rows) {
         for (I64 i = 0; i < count_; ++i) rows.each(rows.at(i), [&](I64 k, U32 v) { set(at(i), k, v); });
     }
@@ -475,6 +499,35 @@ public:
 private:
     I64 count_, lines_;
     LineStore store_;
+};
+
+// A number mod q for each row, in one row with all lines at q = 2.
+template <class Row>
+class Constants {
+public:
+    explicit Constants(I64 n) {
+        const I64 lines = (n + Row::kEntries - 1) / Row::kEntries;
+        if constexpr (Row::kQubits) {
+            bits_ = LineStore(lines);
+            std::fill_n(bits_.data(), kWords * lines, U64{0});
+        } else {
+            numbers_.assign(static_cast<std::size_t>(n), 0);
+        }
+    }
+    SDIM_FE_INLINE U32 get(I64 i) const {
+        if constexpr (Row::kQubits) return Row::get(bits_.data() + kWords * (i / Row::kEntries), i % Row::kEntries);
+        else return numbers_[static_cast<std::size_t>(i)];
+    }
+    SDIM_FE_INLINE void set(I64 i, U32 v) {
+        if constexpr (Row::kQubits) Row::set(bits_.data() + kWords * (i / Row::kEntries), i % Row::kEntries, v);
+        else numbers_[static_cast<std::size_t>(i)] = v;
+    }
+    SDIM_FE_INLINE void add(I64 i, U32 v, U32 q) { set(i, add_mod(get(i), v, q)); }
+    U64* bits() const { return bits_.data(); }
+
+private:
+    LineStore bits_;
+    std::vector<U32> numbers_;
 };
 
 // What works on flat columns of a kind of row.
@@ -515,7 +568,7 @@ public:
         : c_(circuit), out_(out), n_(circuit.n), q_(static_cast<U32>(circuit.q)), row_(q_),
           columns_(row_, 4 * circuit.n, circuit.n), noted_(row_, 2 * kPending + 1, circuit.n),
           forms_(row_, circuit.n, 1), outcomes_(row_, 2, 1), kappa_(static_cast<std::size_t>(2 * circuit.n)),
-          constants_(static_cast<std::size_t>(circuit.n)), slot_(static_cast<std::size_t>(2 * circuit.n)),
+          constants_(circuit.n), slot_(static_cast<std::size_t>(2 * circuit.n)),
           applied_(static_cast<std::size_t>(2 * circuit.n)), last_(static_cast<std::size_t>(circuit.n)) {
         set_start();
     }
@@ -526,7 +579,7 @@ public:
         : c_(circuit), out_(out), n_(circuit.n), q_(static_cast<U32>(circuit.q)), row_(q_), columns_(4 * n_, n_),
           noted_(2 * kPending, n_), forms_(row_, n_, 1), outcomes_(row_, 2, 1),
           kappa_(static_cast<std::size_t>(2 * n_)),
-          constants_(static_cast<std::size_t>(n_)), slot_(static_cast<std::size_t>(2 * n_)),
+          constants_(n_), slot_(static_cast<std::size_t>(2 * n_)),
           applied_(static_cast<std::size_t>(2 * n_)), last_(static_cast<std::size_t>(n_)), kernels_(kernels),
           panel_(Kernels::panel(columns_.lines(), q_, kernels)) {
         set_start();
@@ -539,7 +592,7 @@ public:
           noted_(2 * kPending, n_), forms_(std::move(from.forms_)), outcomes_(std::move(from.outcomes_)),
           constant_(from.constant_), kappa_(std::move(from.kappa_)), constants_(std::move(from.constants_)),
           slot_(std::move(from.slot_)), applied_(static_cast<std::size_t>(2 * n_)), last_(std::move(from.last_)),
-          now_(from.now_), row_now_(from.row_now_), hidden_(std::move(from.hidden_)), any_hidden_(from.any_hidden_),
+          now_(from.now_), row_now_(from.row_now_), hidden_(std::move(from.hidden_)), any_hidden_(from.any_hidden_), in_hidden_(from.in_hidden_),
           measured_(std::move(from.measured_)), kernels_(kernels),
           panel_(Kernels::panel(columns_.lines(), q_, kernels)) {
         columns_.take(from.columns_);
@@ -890,8 +943,8 @@ private:
         pending_ = 0;
     }
 
-    // `last`: nobody reads the partner again.
-    void collapse(U32 column, U32 partner, I64 p, I64 s, bool last) {
+    // The outcome is the symbol s, or the value v if s < 0.  `last`: nobody reads the partner again.
+    void collapse(U32 column, U32 partner, I64 p, I64 s, U32 v, bool last) {
         if (pending_ == kPending) flush();
         if (!last) touch(partner);
         touch(column);
@@ -915,7 +968,7 @@ private:
         }
 
         const Handle pivot = forms_.at(p);
-        add_forms(noted_, a, minus, forms_, pivot, constants_[static_cast<std::size_t>(p)]);
+        add_forms(noted_, a, minus, forms_, pivot, constants_.get(p));
 
         if constexpr (!kFlat) noted_.mark(noted_.at(2 * kPending), p);
         ++pending_;
@@ -927,9 +980,10 @@ private:
         }
 
         forms_.clear(pivot);
-        forms_.set(pivot, s, minus);
-        constants_[static_cast<std::size_t>(p)] =
-            mul_mod(to_one, Row::kQubits ? kappa_[column] >> 1 : kappa_[column], q_);
+        U32 constant = mul_mod(to_one, Row::kQubits ? kappa_[column] >> 1 : kappa_[column], q_);
+        if (s >= 0) forms_.set(pivot, s, minus);
+        else constant = add_mod(constant, times(minus, v), q_);
+        constants_.set(p, constant);
     }
 
     // --------------------------------------------------------------------------------------------
@@ -944,21 +998,19 @@ private:
     // f += c form a, for the entries a of a column.
     template <class Of>
     void add_forms(const Of& columns, typename Of::Handle a, U32 c, const Rows<Row>& forms, Handle form, U32 constant) {
-        if (forms.zero(form)) {
-            if (constant == 0) return;
-            const U32 by = times(c, constant);
+        const bool none = forms.zero(form);
+        if constexpr (Row::kQubits) {
+            if (constant) columns.add_to(constants_.bits(), a);
+            if (none) return;
+            columns.each(a, [&](I64 i, U32) SDIM_LAMBDA_INLINE { forms_.add(forms_.at(i), forms, form, 1); });
+        } else {
+            if (none && constant == 0) return;
+            const U32 by = mul_mod(c, constant, q_);
             columns.each(a, [&](I64 i, U32 v) SDIM_LAMBDA_INLINE {
-                U32& own = constants_[static_cast<std::size_t>(i)];
-                own = add_mod(own, times(by, v), q_);
+                if (!none) forms_.add(forms_.at(i), forms, form, row_.factor(mul_mod(c, v, q_)));
+                constants_.add(i, mul_mod(by, v, q_), q_);
             });
-            return;
         }
-        columns.each(a, [&](I64 i, U32 v) SDIM_LAMBDA_INLINE {
-            const U32 by = times(c, v);
-            forms_.add(forms_.at(i), forms, form, row_.factor(by));
-            U32& own = constants_[static_cast<std::size_t>(i)];
-            own = add_mod(own, times(by, constant), q_);
-        });
     }
 
     I64 new_symbol(bool hidden) {
@@ -969,6 +1021,7 @@ private:
         }
         hidden_.push_back(hidden);
         any_hidden_ |= hidden;
+        in_hidden_ += hidden;
         return s;
     }
 
@@ -984,6 +1037,7 @@ private:
     void record(I64 random, bool numbered) {
         if (numbered) measured_.push_back(static_cast<I64>(out_.constant.size()));
         out_.constant.push_back(constant_);
+        if (c_.draws) return;
         if (Row::kQubits && many_terms_) {
             const std::size_t at = out_.symbol.size(), end = at + static_cast<std::size_t>(outcomes_.entries(outcome()));
             if (end > out_.symbol.capacity()) out_.symbol.reserve(2 * end);
@@ -1004,26 +1058,27 @@ private:
     void load_record(I64 r) {
         constant_ = out_.constant[static_cast<std::size_t>(r)];
         outcomes_.clear(outcome());
+        if (c_.draws) return;
         for (I64 k = out_.start[static_cast<std::size_t>(r)]; k < out_.start[static_cast<std::size_t>(r) + 1]; ++k)
             outcomes_.set(outcome(), out_.symbol[static_cast<std::size_t>(k)],
                           Row::kQubits ? 1 : out_.coef[static_cast<std::size_t>(k)]);
     }
 
-    void outcome_is(I64 s) {
-        constant_ = 0;
+    void outcome_is(I64 s, U32 v) {
+        constant_ = v;
         outcomes_.clear(outcome());
-        outcomes_.set(outcome(), s, 1);
+        if (s >= 0) outcomes_.set(outcome(), s, 1);
     }
 
     // At q = 2, adds the forms of the entries of a column to the empty outcome() and to constant_.  After some of them
     // the rest goes to a row with all lines, which costs less for each.
     void add_up(Column b) {
         constexpr I64 kFew = 12;
+        constant_ ^= columns_.parity_with(b, constants_.bits());
+        if (c_.draws && in_hidden_ == 0) return;
         I64 entries = 0;
-        U32 constant = constant_;
         U64* sum = nullptr;
         columns_.each(b, [&](I64 i, U32) SDIM_LAMBDA_INLINE {
-            constant ^= constants_[static_cast<std::size_t>(i)];
             if (sum) return forms_.add_to(sum, forms_.at(i));
             outcomes_.add(outcome(), forms_, forms_.at(i), row_.factor(1));
             if (++entries < kFew || forms_.lines() > kSumLines) return;
@@ -1032,7 +1087,6 @@ private:
             outcomes_.add_to(sum, outcome());
             outcomes_.clear(outcome());
         });
-        constant_ = constant;
         many_terms_ = sum != nullptr;
         if (sum)
             for (I64 k = 0; k < forms_.lines(); ++k) outcomes_.put(outcome(), k, sum + kWords * k);
@@ -1044,9 +1098,11 @@ private:
         touch(d);
         const I64 p = columns_.first(alpha(d));
         if (p >= 0) {
-            const I64 s = new_symbol(!keep);
-            collapse(d, slot_[x], p, s, numbered && now_ == last_[z % n_].at);
-            outcome_is(s);
+            const bool drawn = keep && c_.draws;
+            const I64 s = drawn ? -1 : new_symbol(!keep);
+            const U32 v = drawn ? c_.draws->next() : 0;
+            collapse(d, slot_[x], p, s, v, numbered && now_ == last_[z % n_].at);
+            outcome_is(s, v);
             if (keep) record(s, numbered);
             return;
         }
@@ -1056,8 +1112,8 @@ private:
             add_up(beta(d));
         } else {
             columns_.each(beta(d), [&](I64 i, U32 v) SDIM_LAMBDA_INLINE {
-                outcomes_.add(outcome(), forms_, forms_.at(i), row_.factor(v));
-                constant_ = add_mod(constant_, mul_mod(v, constants_[static_cast<std::size_t>(i)], q_), q_);
+                if (!c_.draws || in_hidden_) outcomes_.add(outcome(), forms_, forms_.at(i), row_.factor(v));
+                constant_ = add_mod(constant_, mul_mod(v, constants_.get(i), q_), q_);
             });
         }
         if (!keep) return;
@@ -1071,9 +1127,10 @@ private:
                 }
             });
             if (h >= 0) {
-                const I64 s = new_symbol(false);
-                replace_hidden(h, c, s);
-                outcome_is(s);
+                const I64 s = c_.draws ? -1 : new_symbol(false);
+                const U32 v = c_.draws ? c_.draws->next() : 0;
+                replace_hidden(h, c, s, v);
+                outcome_is(s, v);
                 record(s, numbered);
                 return;
             }
@@ -1081,26 +1138,26 @@ private:
         record(-1, numbered);
     }
 
-    // The hidden symbol h, which the outcome has c times, becomes h + (s - outcome) / c everywhere.
-    void replace_hidden(I64 h, U32 c, I64 s) {
+    // The hidden symbol h, which the outcome has c times, becomes h + (s - outcome) / c everywhere, with v for s if s < 0.
+    void replace_hidden(I64 h, U32 c, I64 s, U32 value) {
+        --in_hidden_;
         const U32 by = inverse_mod(c, q_), minus = negate_mod(by, q_);
         const Handle change = outcomes_.at(1);
         outcomes_.clear(change);
         outcomes_.add(change, outcome(), row_.factor(minus));
-        outcomes_.set(change, s, by);
-        const U32 constant = mul_mod(minus, constant_, q_);
+        if (s >= 0) outcomes_.set(change, s, by);
+        const U32 constant = mul_mod(by, add_mod(value, negate_mod(constant_, q_), q_), q_);
         for (I64 i = 0; i < n_; ++i) {
             const U32 v = forms_.get(forms_.at(i), h);
             if (v == 0) continue;
             forms_.add(forms_.at(i), outcomes_, change, row_.factor(v));
-            U32& own = constants_[static_cast<std::size_t>(i)];
-            own = add_mod(own, mul_mod(v, constant, q_), q_);
+            constants_.add(i, mul_mod(v, constant, q_), q_);
         }
     }
 
     // Numbers the symbols that records hold, in the order of their records.
     void finish() {
-        if (!any_hidden_) return;
+        if (!any_hidden_ || c_.draws) return;
         std::vector<I64> number(hidden_.size());
         I64 count = 0;
         for (std::size_t s = 0; s < hidden_.size(); ++s) number[s] = hidden_[s] ? -1 : count++;
@@ -1119,7 +1176,8 @@ private:
                                     // then the marks of all pivot rows
     Rows<Row> forms_, outcomes_;
     U32 constant_ = 0;
-    std::vector<U32> kappa_, constants_;
+    std::vector<U32> kappa_;
+    Constants<Row> constants_;      // of the forms
     std::vector<U32> slot_;         // the place of the column of Z_a at a, of X_a at n + a
     std::vector<U8> applied_;       // by column, how many of the noted outcomes it has
     std::vector<Last> last_;        // by qudit
@@ -1130,6 +1188,7 @@ private:
     bool stopped_ = false;
     std::vector<U8> hidden_;        // by symbol
     bool any_hidden_ = false;
+    I64 in_hidden_ = 0;             // how many of them no record has shown
     int pending_ = 0;
     Note notes_[kPending];
     std::vector<I64> measured_;     // the records of rec[0], rec[1], ...
@@ -1156,31 +1215,37 @@ SymbolError run_with(const SymbolCircuit& circuit, SymbolForms& out, I64& where,
 template <class T>
 using In = nb::ndarray<const T, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
 
+SymbolCircuit checked_circuit(I64 n, I64 q, const In<I64>& ends, const In<I64>& gates, const In<I64>& qudits,
+                              const In<I64>& targets, const In<I64>& first, const In<I64>& second, bool resets,
+                              const char* isa_name, Isa& isa) {
+    if (n < 0 || n >= (I64{1} << 30) || q < 2 || q >= (I64{1} << 31)) throw nb::value_error("n or q out of range");
+    if (!isa_from_name(isa_name, isa) || !isa_supported(isa))
+        throw nb::value_error("this CPU or build has no kernels for this isa");
+    return {n, q, ends.data(), gates.data(), qudits.data(), targets.data(), first.data(), second.data(),
+            static_cast<I64>(ends.shape(0)), resets, std::numeric_limits<I64>::max()};
+}
+
+SymbolError run_circuit(const SymbolCircuit& circuit, SymbolForms& out, I64& where, Isa isa) {
+    if (circuit.q == 2) return run_with<Bits>(circuit, out, where, isa);
+    if (circuit.q == 3) return run_with<Trits>(circuit, out, where, isa);
+    if (circuit.q < 128) return run_with<Ints<std::uint8_t, std::uint16_t>>(circuit, out, where, isa);
+    if (circuit.q < 32768) return run_with<Ints<std::uint16_t, std::uint32_t>>(circuit, out, where, isa);
+    return run_with<Ints<std::uint32_t, std::uint64_t>>(circuit, out, where, isa);
+}
+
 // (error, operation, constant, start, symbol, coef, random).  coef is empty at q = 2, where all are 1.
 nb::object symbol_run(I64 n, I64 q, In<I64> ends, In<I64> gates, In<I64> qudits, In<I64> targets, In<I64> first,
                       In<I64> second, bool resets, const char* isa_name, I64 most_terms) {
-    if (n < 0 || n >= (I64{1} << 30) || q < 2 || q >= (I64{1} << 31)) throw nb::value_error("n or q out of range");
     Isa isa;
-    if (!isa_from_name(isa_name, isa) || !isa_supported(isa))
-        throw nb::value_error("this CPU or build has no kernels for this isa");
-    const SymbolCircuit circuit{n, q, ends.data(), gates.data(), qudits.data(), targets.data(), first.data(),
-                                second.data(), static_cast<I64>(ends.shape(0)), resets, most_terms};
+    SymbolCircuit circuit = checked_circuit(n, q, ends, gates, qudits, targets, first, second, resets, isa_name, isa);
+    circuit.most_terms = most_terms;
     SymbolForms out;
     I64 where = 0;
     SymbolError error;
     std::vector<I64> constant, coef;
     {
         nb::gil_scoped_release release;
-        if (q == 2)
-            error = run_with<Bits>(circuit, out, where, isa);
-        else if (q == 3)
-            error = run_with<Trits>(circuit, out, where, isa);
-        else if (q < 128)
-            error = run_with<Ints<std::uint8_t, std::uint16_t>>(circuit, out, where, isa);
-        else if (q < 32768)
-            error = run_with<Ints<std::uint16_t, std::uint32_t>>(circuit, out, where, isa);
-        else
-            error = run_with<Ints<std::uint32_t, std::uint64_t>>(circuit, out, where, isa);
+        error = run_circuit(circuit, out, where, isa);
         constant.assign(out.constant.begin(), out.constant.end());
         coef.assign(out.coef.begin(), out.coef.end());
     }
@@ -1189,8 +1254,43 @@ nb::object symbol_run(I64 n, I64 q, In<I64> ends, In<I64> gates, In<I64> qudits,
                           numpy_array(std::move(coef)), numpy_array(std::move(out.random)));
 }
 
+template <class T>
+std::vector<U8> bytes_of(const std::vector<U32>& values) {
+    std::vector<U8> bytes(values.size() * sizeof(T));
+    for (std::size_t i = 0; i < values.size(); ++i) {
+        const T value = static_cast<T>(values[i]);
+        std::memcpy(bytes.data() + sizeof(T) * i, &value, sizeof(T));
+    }
+    return bytes;
+}
+
+// (error, operation, records): the bytes of the shot of symbol_shots.cpp, without the forms.
+nb::object symbol_values(I64 n, I64 q, In<I64> ends, In<I64> gates, In<I64> qudits, In<I64> targets, In<I64> first,
+                         In<I64> second, bool resets, const char* isa_name, U64 seed, I64 shot) {
+    Isa isa;
+    SymbolCircuit circuit = checked_circuit(n, q, ends, gates, qudits, targets, first, second, resets, isa_name, isa);
+    if (shot < 0) throw nb::value_error("shot out of range");
+    SymbolForms out;
+    I64 where = 0;
+    SymbolError error;
+    std::vector<U8> bytes;
+    {
+        nb::gil_scoped_release release;
+        SymbolDraws draws(static_cast<U32>(q), seed, shot);
+        circuit.draws = &draws;
+        error = run_circuit(circuit, out, where, isa);
+        bytes = q < 128     ? bytes_of<std::uint8_t>(out.constant)
+                : q < 32768 ? bytes_of<std::uint16_t>(out.constant)
+                            : bytes_of<std::uint32_t>(out.constant);
+    }
+    return nb::make_tuple(static_cast<I64>(error), where, numpy_array(std::move(bytes)));
+}
+
 }  // namespace
 
-void bind_symbol_run(nb::module_& m) { m.def("symbol_run", &symbol_run); }
+void bind_symbol_run(nb::module_& m) {
+    m.def("symbol_run", &symbol_run);
+    m.def("symbol_values", &symbol_values);
+}
 
 }  // namespace sdim_native

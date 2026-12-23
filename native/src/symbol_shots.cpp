@@ -5,6 +5,7 @@
 // (seed, k), as in phase_space.cpp, and always draws all of its shots.  So shot s depends on the seed and s only.
 // At q = 2 a row of symbols is a bit per shot, otherwise an integer per shot.
 #include "frame_events_shared.hpp"
+#include "symbol_draws.hpp"
 
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
@@ -359,6 +360,29 @@ void symbol_shots(I64 q, U64 seed, I64 first, I64 last, I64 symbols, In<I64> con
 }
 
 }  // namespace
+
+struct SymbolDraws::State {
+    U32 q;
+    I64 place;              // of the shot in its block
+    Generators from;
+};
+
+SymbolDraws::SymbolDraws(U32 q, U64 seed, I64 shot)
+    : state_(new State{q, shot % kShots, Generators(seed, shot / kShots)}) {}
+SymbolDraws::~SymbolDraws() = default;
+
+U32 SymbolDraws::next() {
+    State& s = *state_;
+    if (s.q == 2) {
+        U64 words[kWords];
+        s.from.step(words);
+        return static_cast<U32>(words[s.place / 64] >> (s.place % 64) & 1);
+    }
+    // The type of the row does not change what is drawn.
+    U32 row[kShots];
+    Residues<U32>{s.q}.draw(s.from, row);
+    return row[s.place];
+}
 
 void bind_symbol_shots(nb::module_& m) { m.def("symbol_shots", &symbol_shots); }
 

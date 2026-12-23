@@ -511,8 +511,7 @@ class SymbolRun:
     def _fill(self, fields, gate_data, resets, most_terms=2 ** 62):
         n, q, backend = self.num_qudits, self.dimension, self._backend
         # Every way to make a run comes through here.
-        if not (2 <= q < 2 ** 31 and isprime(q)):
-            raise ValueError(f"A run with symbols needs a prime dimension below 2**31, not {q}.")
+        _check_dimension(q)
         ends, gates, qudits, targets = fields[:4]
         module = _backend._choose(backend)
         if module is not None:
@@ -532,10 +531,7 @@ class SymbolRun:
         if error == 4:
             raise TooManyTerms(f"The records of the circuit have more than {most_terms} terms.")
         if error:
-            row = int(np.searchsorted(ends, where, side="right"))
-            pair = f" and {int(targets[where])}" if 9 <= gates[row] <= 13 else ""
-            text = _ERRORS[error].format(a=int(qudits[where]), b=pair, n=n)
-            raise ValueError(f"Operation {where} ({gate_data.get_gate_name(int(gates[row]))}) {text}.")
+            raise _error(error, where, fields, n, gate_data)
         self.constant, self.start, self.symbol, self._coef, self.random = result
         for array in result:
             array.flags.writeable = False
@@ -553,7 +549,7 @@ class SymbolRun:
     @property
     def dtype(self):
         """The type of the shots: uint8 at q < 128, uint16 at q < 2**15, else uint32."""
-        return np.dtype(np.uint8 if self.dimension < 128 else np.uint16 if self.dimension < 2 ** 15 else np.uint32)
+        return _shot_dtype(self.dimension)
 
     def sample(self, shots: int, seed: int, *, first: int = 0, bit_packed: bool = False) -> np.ndarray:
         """
@@ -590,6 +586,48 @@ class SymbolRun:
         out = np.zeros(shape, dtype=self.dtype)
         _shots(self.dimension, np.uint64(seed), first, first + shots, self.num_symbols, *forms, out, bool(bit_packed))
         return out
+
+
+def _shot_dtype(q):
+    return np.dtype(np.uint8 if q < 128 else np.uint16 if q < 2 ** 15 else np.uint32)
+
+
+def _check_dimension(q):
+    if not (2 <= q < 2 ** 31 and isprime(q)):
+        raise ValueError(f"A run with symbols needs a prime dimension below 2**31, not {q}.")
+
+
+def _error(error, where, fields, n, gate_data):
+    """The ValueError for what the kernel says about operation `where`."""
+    ends, gates, qudits, targets = fields[:4]
+    row = int(np.searchsorted(ends, where, side="right"))
+    pair = f" and {int(targets[where])}" if 9 <= gates[row] <= 13 else ""
+    text = _ERRORS[error].format(a=int(qudits[where]), b=pair, n=n)
+    return ValueError(f"Operation {where} ({gate_data.get_gate_name(int(gates[row]))}) {text}.")
+
+
+def one_shot(circuit, seed: int, *, shot: int = 0, resets: bool = True, bit_packed: bool = False,
+             backend: str = "auto") -> np.ndarray:
+    """
+    SymbolRun(circuit, resets=resets).sample(1, seed, first=shot), without the forms where the extension is
+    there.  It takes less time and memory for a circuit whose records have many terms.
+    """
+    n, q, seed, shot = int(circuit.num_qudits), int(circuit.dimension), int(seed), int(shot)
+    module = _backend._choose(backend)
+    if module is None:
+        return SymbolRun(circuit, resets=resets, backend=backend).sample(1, seed, first=shot, bit_packed=bit_packed)
+    if not (0 <= seed < 2 ** 64 and 0 <= shot < 2 ** 63 - 1):
+        raise ValueError("seed must be in [0, 2**64), and shot in [0, 2**63 - 1).")
+    if bit_packed and q != 2:
+        raise ValueError("bit_packed needs dimension 2.")
+    fields = circuit_arrays(circuit)
+    _check_dimension(q)
+    native = [np.ascontiguousarray(a, dtype=np.int64) for a in fields]
+    error, where, shown = module.symbol_values(n, q, *native, bool(resets), _backend.native_isa(), seed, shot)
+    if error:
+        raise _error(error, where, fields, n, circuit.gate_data)
+    records = shown.view(_shot_dtype(q))
+    return np.packbits(records[None], axis=1, bitorder="little") if bit_packed else records[None]
 
 
 def _gate_table():
