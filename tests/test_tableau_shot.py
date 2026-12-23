@@ -442,3 +442,99 @@ def test_the_model_of_the_reference_shot_takes_over_at_two(monkeypatch):
         m.setattr(program, "_REPLAY_REFERENCE", False)
         old = sampled(noisy_circuit(2, 1, 20, 300), 1, 9, False)
     assert new == old
+
+
+def same_records_on_every_instruction_set(circuit, seed):
+    """Compares flat_column_shot with the shot that keeps the whole tableau."""
+    n, q = circuit.num_qudits, circuit.dimension
+    native, ops = flat_ops(circuit)
+    random.seed(seed)
+    want = native.flat_shot(ops, native.BitsShot(n) if q == 2 else native.DenseShot(n, q), random.getrandbits)
+    after = random.getstate()
+    for isa in native.supported_isas():
+        random.seed(seed)
+        got = native.flat_column_shot(ops, random.getrandbits, isa)
+        assert random.getstate() == after
+        for a, b in zip(want.arrays(), got.arrays()):
+            assert (a == b).all(), (seed, isa)
+
+
+def test_a_circuit_that_needs_the_phase_of_a_later_pivot():
+    """The smallest circuit found with a wrong record when a batch drops column_shot.cpp's missing_sign."""
+    c = Circuit(2, 2)
+    for gate, *qubits in (("H", 0), ("CNOT", 0, 1), ("M", 1), ("H", 1), ("H", 0), ("M", 1), ("P", 0), ("CZ", 0, 1),
+                          ("P", 0), ("H", 0), ("M", 0)):
+        c.add_gate(gate, *qubits)
+    for seed in range(16):
+        same_records_on_every_instruction_set(c, seed)
+
+
+@pytest.mark.parametrize("q", [2, 3, 65537])
+@pytest.mark.parametrize("pairs", [1, 2, 63, 64, 65])
+def test_the_same_pivot_many_times_in_a_batch(q, pairs):
+    """Measure, H and measure again on one qudit, so that collapses that wait together use one pivot."""
+    for seed in range(4):
+        for n in (1, 3, 70):
+            c = Circuit(n, q)
+            for a in range(n):
+                c.add_gate("H", a)
+                if a:
+                    c.add_gate("CNOT" if a % 2 else "CZ", a - 1, a)
+                c.add_gate("P", a)
+            for _ in range(pairs):
+                c.add_gate("M", seed % n)
+                c.add_gate("H", seed % n)
+                c.add_gate("M", seed % n)
+                c.add_gate("P", seed % n)
+                c.add_gate("H", seed % n)
+            c.add_gate("M", list(range(n)))
+            same_records_on_every_instruction_set(c, seed)
+
+
+@pytest.mark.parametrize("n", [1100, 2100])
+@pytest.mark.parametrize("q", [3, 257, 2147483629])
+def test_random_circuits_on_more_than_1024_qudits(q, n):
+    rng = random.Random(q + n)
+    c = Circuit(n, q)
+    near = [rng.randrange(n) for _ in range(40)]        # they meet often, and lie in many blocks of the state
+    for _ in range(500):
+        if rng.random() < 0.45:
+            c.add_gate(rng.choice(ONE), rng.choice(near))
+        elif rng.random() < 0.75:
+            c.add_gate(rng.choice(TWO), *rng.sample(sorted(set(near)), 2))
+        else:
+            c.add_gate(rng.choice(MEASURE), rng.choice(near))
+    c.add_gate("M", sorted(set(near)))
+    same_records_on_every_instruction_set(c, 5)
+
+
+@pytest.mark.parametrize("change", ["circuit", "seed", "options"])
+@pytest.mark.parametrize("call", ["sample", "simulate"])
+@pytest.mark.parametrize("q", [2, 3, 65537])
+def test_what_changes_between_a_shot_and_the_read_of_its_results(q, call, change, state):
+    """measurement_results and stabilizer_tableau are made when they are read, and are those of the shot that ran."""
+    def shot():
+        c = random_circuit(q, 11, 6, 80, noise=True)
+        p = Program(c)
+        random.seed(8)
+        p._tableau_noise_enabled = False
+        p.sample_measurements(1, method="tableau") if call == "sample" else p.simulate(shots=1)
+        return c, p
+
+    want = state_of(shot()[1])
+    c, p = shot()
+    assert "_lazy_tableau" in p.__dict__
+    if change == "circuit":
+        c.add_gate("H", 0)
+        c.add_gate("M", [0, 1])
+        c.operations[0].gate_name = "X"
+        c.operations.pop(3)
+    elif change == "seed":
+        random.seed(12345)
+    else:
+        p._tableau_noise_enabled = True
+        p.initial_tableau = None
+    before = random.getstate()
+    got = state_of(p)
+    assert got == want and repr(got[2]) == repr(want[2])
+    assert random.getstate() == before
