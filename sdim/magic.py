@@ -602,6 +602,10 @@ def _store_expander(d: int, gate_id):
             except KeyError:
                 return None
         qudits = pauli = None
+        # The undo of a fidelity writes a rotation as one TPP with its weight (see _magic_gates.tpp).
+        weight = params.get("_weight", 1)
+        if type(weight) is not int:
+            return None
         if gate == _CCZ:
             qudits = tuple(params["qudits"])
         elif gate in _TWO_QUDIT_MAGIC:
@@ -612,7 +616,7 @@ def _store_expander(d: int, gate_id):
                 return None
         if qudits is not None and (len(set(qudits)) != len(qudits) or any(type(q) is not int for q in qudits)):
             return None
-        key = gate, d, pauli
+        key = gate, d, pauli, weight
         ops = _EXPANSIONS.get(key)
         if ops is None:
             try:
@@ -628,10 +632,12 @@ def _store_expander(d: int, gate_id):
 
 def _parse_store(circuit: Circuit, d: int, n_qudits: int):
     """
-    `_Sweep._parse` of a circuit that still holds its gates in flat arrays, without making its instructions.
+    `_Sweep._parse` of a circuit in the C++ extension.
 
-    The C++ extension reads the arrays. The result is None when there are none, for noise with a table of
-    Pauli keys, and wherever `_parse` would raise. `_parse` then reads the circuit and raises its own errors.
+    It reads the flat arrays of the circuit, without making its instructions, or the list of instructions once there
+    is one. The result is None for noise with a table of Pauli keys, for instructions that `Circuit` would not make
+    (another class, say, or an index that is not an int), and wherever `_parse` would raise. `_parse` then reads
+    the circuit and raises its own errors.
     """
     args = _store_arguments(circuit, d, n_qudits)
     found = None if args is None else _native_stage("magic_store", *args)
@@ -639,13 +645,18 @@ def _parse_store(circuit: Circuit, d: int, n_qudits: int):
 
 
 def _store_arguments(circuit: Circuit, d: int, n_qudits: int):
-    """The arguments of magic_store for a circuit, or None if it does not hold its gates in flat arrays."""
+    """The arguments of magic_store for a circuit, or None if it holds its gates in another way than `Circuit` does."""
     operations = getattr(circuit, "__dict__", {}).get("operations")
-    if not is_store(operations) or type(circuit.dimension) is not int or type(n_qudits) is not int:
+    if type(circuit.dimension) is not int or type(n_qudits) is not int or not 0 < n_qudits < 2 ** 31:
         return None
-    if not 0 < n_qudits < 2 ** 31:
+    if is_store(operations):
+        gates = operations.flat()
+    elif type(operations) is list and circuit.operations is operations:
+        # Code that reads `Circuit.operations` turns the flat arrays into this list.
+        gates = operations, CircuitInstruction, _DECOMPOSED_NAMES
+    else:
         return None
-    return (operations.flat(), n_qudits, circuit.dimension, d, _store_resolver(d), _STORE_REFUSED, _N1,
+    return (gates, n_qudits, circuit.dimension, d, _store_resolver(d), _STORE_REFUSED, _N1,
             *(1.0 - 1 / d ** k for k in (1, 2, 4)), _class_rows(d), _store_expander(d, circuit.gate_data.get_gate_id),
             (_rotation_name(1, d), _rotation_name(-1, d)))
 
@@ -3623,14 +3634,14 @@ def _model_of(analysis: MagicAnalysis, merge: bool, arrays: tuple, tables: list,
 
 def _native_model(circuit: Circuit, compress: bool, merge: bool) -> tuple:
     """
-    `model` of a circuit that holds its gates in flat arrays, from one call of the C++ extension.
+    `model` of a circuit from one call of the C++ extension.
 
     Returns:
         tuple: (model, written, clash). The model is None where the Python code has to go on or to raise. `written`
             is then the `_Sweep._parse` of the circuit, or None, and `clash` says that two of its T gates do not
             commute as written, so that `_analyze` can start with `merge=True`.
     """
-    if not isinstance(circuit, Circuit) or not is_store(circuit.__dict__.get("operations")):
+    if not isinstance(circuit, Circuit):
         return None, None, False
     d, n_qudits = getattr(circuit, "dimension", None), getattr(circuit, "num_qudits", None)
     if type(d) is not int:

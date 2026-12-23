@@ -478,6 +478,8 @@ def test_gauge_shift_lookup_matches_grouping(d, collide, monkeypatch):
         return out
 
     monkeypatch.setattr(magic, "_gauge_shifts", recording)
+    # The extension's compiler of whole circuits does not call the Python function.
+    monkeypatch.setattr(magic, "_store_arguments", lambda *args: None)
     if collide:
         monkeypatch.setattr(magic, "_line_hashes", lambda ptr, tgt, val: np.zeros(len(ptr) - 1, dtype=np.uint64))
     circs = oracle_circuits(d)[:4] + [circuits.shared_gauge(d), circuits.mid_measure(d)]

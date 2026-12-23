@@ -43,6 +43,13 @@ nanobind::object block_columns(nanobind::handle blocks, std::vector<int64_t>& en
                                std::vector<int64_t>& kinds, std::vector<int64_t>& qudits,
                                std::vector<int64_t>& targets, bool indices = false);
 
+// The same columns of a list of `cls` (sdim.circuit.CircuitInstruction), with a block for each run of instructions
+// that share gate id and params.  None also where an instruction is of another class or has indices that are not
+// ints, and for a gate of `names` ({gate id: name}) that has another name, no params, or a qudit without a target.
+nanobind::object instruction_columns(nanobind::handle operations, nanobind::handle cls, nanobind::handle names,
+                                     std::vector<int64_t>& ends, std::vector<int64_t>& ids, std::vector<int64_t>& kinds,
+                                     std::vector<int64_t>& qudits, std::vector<int64_t>& targets);
+
 // sdim.dem._pairwise_sum of non-negative numbers: the additions of NumPy's sum, in its order.
 double numpy_sum(const std::vector<double>& x);
 

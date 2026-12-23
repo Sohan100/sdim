@@ -569,6 +569,8 @@ def test_record_controlled_paulis_have_the_statevector_law(patterns, seed, count
     patterns uses one slot for two records.
     """
     monkeypatch.setattr(magic, "_Sweep", _FeedbackSweep)
+    # The extension's compiler of whole circuits does not run the changed sweep.
+    monkeypatch.setattr(magic, "_store_arguments", lambda *args: None)
     monkeypatch.setattr(_FeedbackSweep, "replaced", 0)
     rng = np.random.default_rng(23)
     checked = shifted = 0
