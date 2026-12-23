@@ -81,7 +81,7 @@ void encode(const Spec& spec, const T* values, size_t shots, Writer& w) {
                     first = false;
                     w.number(c);
                     if (qudits) {
-                        w.out.push_back(':');
+                        w.out.push_back('=');
                         w.number(row[c]);
                     }
                 }
@@ -98,7 +98,7 @@ void encode(const Spec& spec, const T* values, size_t shots, Writer& w) {
                         w.out.push_back("MDL"[kind]);
                         w.number(i);
                         if (qudits) {
-                            w.out.push_back(':');
+                            w.out.push_back('=');
                             w.number(row[c]);
                         }
                     }
@@ -186,11 +186,11 @@ Step shot(const Spec& spec, Cursor& in, T* row, std::vector<uint8_t>& seen, Fail
     const size_t n = spec.columns;
     const bool qudits = spec.q > 2;
     const auto put = [&](size_t column, size_t at) -> Step {
-        // The value after "column:" of hits and dets.
+        // The value after "column=" of hits and dets.
         uint64_t v = 1;
         if (qudits) {
             if (!in.more()) return starved(in, f);
-            if (in.peek() != ':') return f.set(kCharacter, in.at, in.peek());
+            if (in.peek() != '=') return f.set(kCharacter, in.at, in.peek());
             ++in.at;
             const size_t start = in.at;
             SDIM_STEP(number(in, v, f));

@@ -401,3 +401,39 @@ def test_sweep_table_adds_its_product(q):
                                    sweep_bits=np.packbits(table.astype(np.uint8), axis=1, bitorder="little"),
                                    input_bit_packed=True, bit_packed=True, append_observables=True)
         np.testing.assert_array_equal(packed, np.packbits(got.astype(np.uint8), axis=1, bitorder="little"))
+
+
+@pytest.mark.parametrize("q", [4, 6, 9])
+def test_composite_dimension(q):
+    """Composite q runs gate by gate: the detectors of records are those of sample_detectors."""
+    circuit = Circuit(3, q)
+    circuit.add_gate("H", 0)
+    circuit.add_gate("CNOT", 0, 1)
+    circuit.add_gate("M", [0, 1])
+    circuit.add_gate("DETECTOR", expr="rec[-1] - rec[-2]")
+    circuit.add_gate("RESET", 0)
+    circuit.add_gate("X", 2)
+    circuit.add_gate("N1", [0, 2], prob=0.4)
+    circuit.add_gate("M", [0, 2])
+    circuit.add_gate("DETECTOR", expr="rec[-2]")
+    circuit.add_gate("DETECTOR", expr="rec[-1] - 1")
+    circuit.add_gate("LOGICAL_OBSERVABLE", expr="2*rec[-1] + rec[-3] - rec[-4]")
+    converter = compile_m2d_converter(circuit)
+    assert converter.dimension == q and converter.num_measurements == 4
+    shots = 300
+    random.seed(q)
+    np.random.seed(q)
+    detectors, observables = Program(circuit).sample_detectors(shots)
+    random.seed(q)
+    np.random.seed(q)
+    records = Program(circuit).sample_measurements(shots)[:, _record_columns(circuit)]
+    ours, logicals = converter.convert(records)
+    # The first detector compares two records of one Bell pair: zero on every shot, whatever the draws.
+    assert not ours[:, 0].any() and not detectors[:, 0].any()
+    # The samples are separate runs, so compare the law of the noisy ones by their definition.
+    shifts = (records - converter.reference_sample) % q
+    np.testing.assert_array_equal(ours[:, 0], (shifts[:, 1] - shifts[:, 0]) % q)
+    np.testing.assert_array_equal(ours[:, 1], shifts[:, 2])
+    np.testing.assert_array_equal(ours[:, 2], (shifts[:, 3] - 1) % q)
+    np.testing.assert_array_equal(logicals[:, 0], (2 * shifts[:, 3] + shifts[:, 1] - shifts[:, 0]) % q)
+    assert (ours[:, 1] != 0).any() and observables.shape == logicals.shape

@@ -25,8 +25,8 @@ import numpy as np
 from . import _backend
 from .circuit import Circuit
 from .gatedata import _MAGIC_ONLY_GATE_IDS, _is_prime_dimension, _magic_gate_name, _non_clifford_gate_error
-from .program import (DetectorData, Program, _add_detector_entry, _detector_caches, _detector_value,
-                      _DetectorProgram)
+from .program import (DetectorData, Program, _add_detector_entry, _bulk_ir_fields, _detector_batch, _detector_caches,
+                      _detector_value, _DetectorProgram)
 from ._sampling import _check_bit_packed, _sample_dtype
 from .tableau._draws import private_draws
 from .tableau.tableau_gates import _apply_pauli_powers
@@ -62,6 +62,82 @@ def compile_m2d_converter(circuit, *, skip_reference_sample: bool = False) -> "M
     return M2DConverter(circuit, skip_reference_sample=skip_reference_sample)
 
 
+def _walk(circuits, q):
+    """
+    One pass over the instructions: (detector functions, detector entries, None, records, columns of a
+    sample with the RESETs, detectors, observables, the column of each record, feedback, first
+    non-Clifford gate id).  Raises the errors of bad detectors in circuit order.
+    """
+    templates, functions = _detector_caches()
+    detector_data, detector_list = [], []
+    records = columns = detectors = observables = 0
+    record_columns = []        # the input column of each record with reset_columns
+    feedback, magic = False, None
+    for part in circuits:
+        for instruction in part.operations:
+            gate = instruction.gate_id
+            if gate == _M or gate == _M_X:
+                record_columns.append(columns)
+                records += 1
+                columns += 1
+            elif gate == _RESET:
+                columns += 1
+            elif gate == _DETECTOR or gate == _OBSERVABLE:
+                _add_detector_entry(instruction, records, detectors, observables, templates, functions,
+                                    q, detector_data, detector_list)
+                detectors += gate == _DETECTOR
+                observables += gate == _OBSERVABLE
+            elif gate == _FEEDBACK:
+                feedback = True
+            elif gate in _MAGIC_ONLY_GATE_IDS and magic is None:
+                magic = gate
+    return (detector_list, detector_data, None, records, columns, detectors, observables,
+            np.array(record_columns, dtype=np.int64), feedback, magic)
+
+
+def _walk_batched(circuits, q):
+    """
+    _walk by whole arrays, with the detectors in the groups Program._build_ir makes for the frame
+    sampler, one per expression.  None where that does not take every detector; _walk then does, and
+    raises what there is to raise.
+    """
+    templates, functions = _detector_caches()
+    groups, logicals, record_columns = [], [], []
+    records = columns = detectors = observables = 0
+    feedback, magic = False, None
+    for part in circuits:
+        operations = part.operations
+        fields = _bulk_ir_fields(operations, int(part.num_qudits))
+        if fields is None:
+            return None
+        gates = fields[0]
+        measured = (gates == _M) | (gates == _M_X)
+        sampled = measured | (gates == _RESET)
+        positions = np.flatnonzero((gates == _DETECTOR) | (gates == _OBSERVABLE))
+        if positions.shape[0]:
+            seen = np.cumsum(measured)[positions] + records
+            batch = _detector_batch(operations, positions, gates, seen, templates, functions, q,
+                                    detectors + observables, lazy=True)
+            if batch is None:
+                return None
+            _, _, made, logical = batch
+            groups += [(function, indices + detectors + observables, table) for function, indices, table in made]
+            logicals.append(logical)
+            count = int(np.count_nonzero(logical))
+            observables += count
+            detectors += logical.shape[0] - count
+        record_columns.append(np.cumsum(sampled)[measured] - 1 + columns)
+        records += int(np.count_nonzero(measured))
+        columns += int(np.count_nonzero(sampled))
+        feedback = feedback or bool((gates == _FEEDBACK).any())
+        if magic is None:
+            found = np.flatnonzero(np.isin(gates, list(set(_MAGIC_ONLY_GATE_IDS) - {_FEEDBACK})))
+            magic = int(gates[found[0]]) if found.shape[0] else None
+    logical = np.concatenate(logicals) if logicals else np.zeros(0, dtype=np.bool_)
+    record_columns = np.concatenate(record_columns) if record_columns else np.zeros(0, dtype=np.int64)
+    return ([], [], (groups, logical), records, columns, detectors, observables, record_columns, feedback, magic)
+
+
 class M2DConverter:
     """
     Converts measurement records to detectors and observables (see compile_m2d_converter).
@@ -90,34 +166,14 @@ class M2DConverter:
             num_qudits = max(num_qudits, int(initial.num_qudits))
         self.dimension = q
 
-        templates, functions = _detector_caches()
-        detector_data, detector_list = [], []
-        records = columns = detectors = observables = 0
-        record_columns = []        # the input column of each record with reset_columns
-        feedback, magic = False, None
-        for part in circuits:
-            for instruction in part.operations:
-                gate = instruction.gate_id
-                if gate == _M or gate == _M_X:
-                    record_columns.append(columns)
-                    records += 1
-                    columns += 1
-                elif gate == _RESET:
-                    columns += 1
-                elif gate == _DETECTOR or gate == _OBSERVABLE:
-                    _add_detector_entry(instruction, records, detectors, observables, templates, functions,
-                                        q, detector_data, detector_list)
-                    detectors += gate == _DETECTOR
-                    observables += gate == _OBSERVABLE
-                elif gate == _FEEDBACK:
-                    feedback = True
-                elif gate in _MAGIC_ONLY_GATE_IDS and magic is None:
-                    magic = gate
+        walked = _walk_batched(circuits, q) or _walk(circuits, q)
+        detector_list, detector_data, groups, records, columns, detectors, observables, record_columns, \
+            feedback, magic = walked
         self.num_measurements = records
         self.num_resets = columns - records
         self.num_detectors = detectors
         self.num_observables = observables
-        self._record_columns = np.array(record_columns, dtype=np.int64)
+        self._record_columns = np.ascontiguousarray(record_columns, dtype=np.int64)
 
         if skip_reference_sample:
             reference = np.zeros(records, dtype=np.int64)
@@ -132,6 +188,8 @@ class M2DConverter:
 
         info = DetectorData(detector_data=detector_data, detector_functions=detector_list,
                             num_detector_events=detectors, num_logical_operators=observables)
+        if groups is not None:
+            info._groups = groups
         program = _DetectorProgram(info, np.arange(records, dtype=np.int64), q)
         self._compile_targets(program, reference)
         # What one step of each sweep bit adds to each detector and observable, (sweep bits, detectors +
@@ -325,18 +383,18 @@ def _numpy_run(data, packed_in, columns, q, offsets, rows, coefs, consts, cols, 
 def _reference_sample(circuits, num_qudits, q, initial, feedback, columns) -> np.ndarray:
     """One noiseless sample, random outcomes 0: an int64 per M, M_X and RESET in circuit order."""
     program = Program(Circuit(num_qudits, q))
-    if initial is not None:
+    if initial is not None:          # else the new program's tableau is the one of |0...0>
         program.initial_tableau = copy.deepcopy(initial)
-    program.stabilizer_tableau = copy.deepcopy(program.initial_tableau)
+        program.stabilizer_tableau = copy.deepcopy(program.initial_tableau)
     tableau = program.stabilizer_tableau
     sample = np.zeros(columns, dtype=np.int64)
-    if not feedback and _is_prime_dimension(q) and _run_compiled(program, tableau, circuits, sample):
+    if not feedback and _is_prime_dimension(q) and _run_compiled(program, tableau, circuits, sample, initial is None):
         return sample
     operations = [instruction for part in circuits for instruction in part.operations]
     return _run_gates(program, tableau, operations, num_qudits, q, sample)
 
 
-def _run_compiled(program, tableau, circuits, sample) -> bool:
+def _run_compiled(program, tableau, circuits, sample, reduced) -> bool:
     """_reference_sample by the compiled gate loop of the tableau (see TableauRunner); False where it cannot."""
     from .tableau import tableau_runner as runners
     runner = runners.TableauRunner.compile(circuits, tableau, program._qudit_positions, False, 1)
@@ -347,7 +405,8 @@ def _run_compiled(program, tableau, circuits, sample) -> bool:
         with private_draws(_Zero()):
             values = runner.run_records(tableau, program._shot_gate(), False)[1]
     else:
-        tableau.modulo()
+        if not reduced:                # a given initial tableau may hold entries of any size
+            tableau.modulo()
         d, order, po = tableau._fast_params()
         ops, values, deterministic = runner.record_arrays()
         count = native.tableau_run(runner._program, runners._BIT_CODES, tableau.x_block, tableau.z_block,

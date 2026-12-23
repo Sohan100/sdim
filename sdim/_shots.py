@@ -1,17 +1,18 @@
 """
 Files of shots in Stim's formats 01, b8, r8, hits, dets and ptb64.
 
-At q = 2 the files are byte for byte what Stim writes, with no header.  The readers accept what
-Stim's accept, except that they refuse a set bit past the last column of a b8 record.
+At q = 2 the files are byte for byte what Stim writes, with no header, and the readers accept what
+Stim's accept.
 
 At q > 2 a file starts with one line that names the version of the format, q, the format and the
-number of columns (docs/shot-files.md), and then holds, per shot:
+number of columns, ends with a line that counts its shots (docs/shot-files.md), and between them
+holds, per shot:
 
     01     the residues, separated by commas
     b8     each residue in the fewest whole bytes that hold q - 1 (1, 2 or 4), little-endian
     r8     Stim's runs of zeros, with each nonzero's value after its run in those bytes
-    hits   index:value of each nonzero, separated by commas
-    dets   "shot D0:2 L1:6" (M, D and L as in Stim)
+    hits   index=value of each nonzero, separated by commas
+    dets   "shot D0=2 L1=6" (M, D and L as in Stim)
     ptb64  per 64 shots and per column, one uint64 per bit of q - 1, low bit first
 
 Every reader refuses a value of q or more.  A row holds num_measurements, then num_detectors, then
@@ -41,10 +42,12 @@ FORMATS = ("01", "b8", "r8", "hits", "dets", "ptb64")
 _TEXT = ("01", "hits", "dets")
 _NATIVE_FORMATS = {"01": 0, "hits": 1, "dets": 2, "r8": 3}
 # The error codes of shots_decode.
-_CUT, _CHARACTER, _SHORT, _LONG, _INDEX, _VALUE, _TWICE, _PAST, _PADDING = range(1, 10)
+_CUT, _CHARACTER, _SHORT, _LONG, _INDEX, _VALUE, _TWICE, _PAST = range(1, 9)
 _MAGIC = b"sdim-shots "
 _VERSION = 1
 _HEADER = re.compile(rb"sdim-shots ([0-9]{1,9}) q=([0-9]{1,10}) format=([a-z0-9]{1,8}) columns=([0-9]{1,18})\n")
+_END = re.compile(rb"sdim-end rows=([0-9]{20})\n")
+_END_BYTES = len(b"sdim-end rows=%020d\n" % 0)     # one width, so a reader can hold it back
 _BLOCK = 1 << 20              # bytes read at a time
 _CHUNK_BYTES = 1 << 24        # decoded values of a default chunk
 
@@ -131,9 +134,9 @@ def _py_encode(layout: _Layout, values: np.ndarray) -> bytes:
         if format == "01":
             out += ("," if qudits else "").join(map(str, row)).encode() + b"\n"
         elif format == "hits":
-            out += ",".join(f"{c}:{v}" if qudits else str(c) for c, v in enumerate(row) if v).encode() + b"\n"
+            out += ",".join(f"{c}={v}" if qudits else str(c) for c, v in enumerate(row) if v).encode() + b"\n"
         elif format == "dets":
-            out += "".join([" " + (f"{name}:{v}" if qudits else name) for name, v in zip(names, row) if v]
+            out += "".join([" " + (f"{name}={v}" if qudits else name) for name, v in zip(names, row) if v]
                            ).join(("shot", "\n")).encode()
         else:
             following = 0
@@ -250,7 +253,7 @@ def _py_decode(layout: _Layout, data: bytes, start: int, final: bool, out: np.nd
         nonlocal at
         value = 1
         if qudits:
-            if peek() != ord(":"):
+            if peek() != ord("="):
                 raise _Stop(_CHARACTER, at, data[at])
             at += 1
             first = at
@@ -391,6 +394,35 @@ def _py_decode(layout: _Layout, data: bytes, start: int, final: bool, out: np.nd
 # ---------------------------------------------------------------------------
 # Readers and writers.
 
+class _Body:
+    """
+    A file without its end marker: `left` bytes from here, or, with left None (a pipe), everything but
+    the last _END_BYTES bytes, which are `kept` once the file has ended.
+    """
+
+    def __init__(self, file, left: int | None):
+        self.file, self.left, self.kept = file, left, b""
+
+    def read(self, size: int) -> bytes:
+        if self.left is not None:
+            data = self.file.read(min(size, self.left))
+            self.left -= len(data)
+            return data
+        while len(self.kept) < size + _END_BYTES:
+            more = self.file.read(size + _END_BYTES - len(self.kept))
+            if not more:
+                break
+            self.kept += more
+        take = max(0, min(size, len(self.kept) - _END_BYTES))
+        data, self.kept = self.kept[:take], self.kept[take:]
+        return data
+
+    def readinto(self, view) -> int:
+        data = self.read(len(view))
+        view[:len(data)] = data
+        return len(data)
+
+
 class ShotReader:
     """
     Reads a shot file in pieces.
@@ -419,8 +451,11 @@ class ShotReader:
         self._pending = None
         self._final = False
         try:
+            self._body = self._file            # the file up to its end marker
+            self._expected, self._decoded = None, 0
             if q != 2:
                 q = self._read_header(q, format, sum(counts))
+                self._body = self._open_body()
             self._layout = _Layout(format, counts, q)
         except BaseException:
             self._file.close()
@@ -450,6 +485,34 @@ class ShotReader:
         self._offset, self._lines = len(line), 1
         return q
 
+    def _open_body(self):
+        status = os.fstat(self._file.fileno())
+        if not stat.S_ISREG(status.st_mode):
+            return _Body(self._file, None)      # the marker is read when the file ends
+        start = self._file.tell()
+        end = max(start, status.st_size - _END_BYTES)
+        self._file.seek(end)
+        self._read_marker(self._file.read(), end)
+        self._file.seek(start)
+        return _Body(self._file, end - start)
+
+    def _read_marker(self, marker: bytes, position: int):
+        found = _END.fullmatch(marker)
+        if not found:
+            raise ShotFileError(f"{self.path}: byte {position}: the file does not end with its end marker "
+                                "\"sdim-end rows=...\"; it was cut off or is not whole.")
+        self._expected = int(found[1])
+
+    def _finish(self):
+        """At the end of the shots: there are as many as the marker says."""
+        if self._layout.q == 2:
+            return
+        if self._expected is None:
+            self._read_marker(self._body.kept, self._offset)
+        if self._decoded != self._expected:
+            raise ShotFileError(f"{self.path}: the file holds {self._decoded} shots and its end marker says "
+                                f"{self._expected}.")
+
     def close(self):
         self._file.close()
 
@@ -465,7 +528,7 @@ class ShotReader:
         self._offset += len(used)
         self._lines += used.count(b"\n")
         rest = self._data[self._at:]
-        block = self._file.read(max(_BLOCK, len(rest)))        # doubles for a shot longer than a block
+        block = self._body.read(max(_BLOCK, len(rest)))        # doubles for a shot longer than a block
         self._data, self._at = rest + block, 0
         self._final = not block
 
@@ -478,28 +541,25 @@ class ShotReader:
         q, n = layout.q, layout.columns
         record = (n + 7) // 8 if q == 2 else n * layout.width
         if not record:
-            if shots and self._file.read(1):
-                raise self._error(_CHARACTER, 0, -1)
-            return np.empty((0, 0 if q == 2 else n), dtype=layout.values)
+            return self._empty_rows(shots)
         status = os.fstat(self._file.fileno())
         if stat.S_ISREG(status.st_mode):
-            rows = min(shots, -(-max(0, status.st_size - self._file.tell()) // record))
+            left = self._body.left if q != 2 else max(0, status.st_size - self._file.tell())
+            rows = min(shots, -(-left // record))
         else:
             rows = min(shots, max(1, _CHUNK_BYTES // record))
         raw = np.empty((rows, record), dtype=np.uint8)
         view, have = memoryview(raw).cast("B") if raw.size else memoryview(b""), 0
         while have < raw.size:
-            got = self._file.readinto(view[have:])
+            got = self._body.readinto(view[have:])
             if not got:
                 break
             have += got
         rows = have // record
         raw = raw[:rows]
         if q == 2:
-            if n % 8 and rows:
-                bad = raw[:, -1] >> (n % 8) != 0
-                if bad.any():
-                    raise self._error(_PADDING, int(np.argmax(bad)) * record + record - 1, n)
+            if n % 8:
+                raw[:, -1] &= (1 << n % 8) - 1      # the bits past the last column, as Stim drops them
             values = raw
         else:
             values = raw.view(f"<u{layout.width}").reshape(rows, n)
@@ -509,7 +569,21 @@ class ShotReader:
         if have % record:
             raise self._error(_CUT, rows * record, record)
         self._offset += have
+        self._decoded += rows
+        if shots and not rows:
+            self._finish()
         return values
+
+    def _empty_rows(self, shots: int) -> np.ndarray:
+        """b8 and ptb64 with no columns hold no bytes: at q > 2 the end marker says how many shots."""
+        layout = self._layout
+        if shots and self._body.read(1):
+            raise self._error(_CHARACTER, 0, -1)
+        if layout.q != 2 and self._expected is None:
+            self._read_marker(self._body.kept, self._offset)
+        rows = 0 if layout.q == 2 else max(0, min(shots, self._expected - self._decoded))
+        self._decoded += rows
+        return np.empty((rows, 0), dtype=layout.values)
 
     def read(self, shots: int) -> np.ndarray:
         """The next `shots` shots, (rows, columns) of self.dtype; fewer rows only at the end of the file."""
@@ -518,8 +592,10 @@ class ShotReader:
             if self.dimension != 2:
                 return values.astype(self.dtype, copy=False)
             if not values.shape[1]:
-                return np.empty((0, self.columns), dtype=self.dtype)
+                return np.empty((values.shape[0], self.columns), dtype=self.dtype)
             return np.unpackbits(values, axis=1, count=self.columns, bitorder="little")
+        if self._layout.format == "ptb64" and not self.columns:
+            return self._empty_rows(shots).astype(self.dtype)
         parts, have = [], 0
         while have < shots:
             if self._pending is None:
@@ -529,11 +605,13 @@ class ShotReader:
                 moved, self._at = at != self._at, at
                 if not values.shape[0]:
                     if self._final and not moved:
+                        self._finish()
                         break
                     if not moved:
                         self._more()
                     continue
                 self._pending = values
+                self._decoded += values.shape[0]
             take = self._pending[:shots - have]
             self._pending = self._pending[take.shape[0]:] if take.shape[0] < self._pending.shape[0] else None
             parts.append(take)
@@ -566,8 +644,6 @@ class ShotReader:
             what = f"index {detail} is past the last column"
         elif code == _VALUE:
             what = f"{detail} is not a value here, with q = {self.dimension}"
-        elif code == _PADDING:
-            what = f"a bit past the last of the {detail} columns is set"
         elif code == _TWICE:
             what = f"column {detail} is named twice"
         else:
@@ -754,8 +830,12 @@ class ShotWriter:
         if self._file.closed:
             return
         self._head()
+        whole = self._rest is None or not self._layout.columns
+        if whole and self._layout.q != 2:
+            # Only a file that is complete gets its marker.
+            self._file.write(b"sdim-end rows=%020d\n" % self.shots)
         self._file.close()
-        if self._rest is not None and self._layout.columns:
+        if not whole:
             raise ValueError(f"ptb64 holds groups of 64 shots, and {self.shots} shots are not a multiple of 64.")
 
     def __enter__(self):
