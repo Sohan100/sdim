@@ -16,6 +16,7 @@ import re
 import numpy as np
 
 from ._pauli_direct import through_once
+from ._pauli_items import PauliItems
 from ._pauli_rows import _pack, _state_type, _unpack, run_rows
 from ._pauli_run import PauliRun
 from ._primes import isprime
@@ -70,12 +71,13 @@ def _reduce(values, q, name):
     return (values % q if values.dtype in (object, np.uint64) else values.astype(np.int64) % q).astype(np.int64)
 
 
-class PauliString:
+class PauliString(PauliItems):
     """
     One Pauli string (x and z of shape (n,)) or an array of them (shape (..., n)).
 
     `*`, `**`, `commutes` and the rest go string by string, with NumPy's broadcasting, so that one string can
-    be multiplied into many.  Strings are values: no method changes one.
+    be multiplied into many.  Only item assignment and the operators in place (see sdim._pauli_items) change a
+    single string.
 
     Attributes:
         dimension (int): q.
@@ -396,9 +398,9 @@ class PauliString:
                              f"of dimension {other.dimension} do not go together.")
 
     def __mul__(self, other) -> PauliString:
-        """The operator product, with its phase."""
+        """The operator product, with its phase.  With a number, see sdim._pauli_items."""
         if not isinstance(other, PauliString):
-            return NotImplemented
+            return self._scaled(other)
         self._match(other)
         q, order = self.dimension, self.phase_order
         phase = self.phase + other.phase + order // q * dot(self.z, other.x, q)
