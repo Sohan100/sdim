@@ -1456,6 +1456,7 @@ struct FlatRecords {
     const FlatOps* ops;
     std::vector<I64> values;
     std::vector<std::uint8_t> deterministic;
+    I64 work = 0;       // what residue_shot returned, 0 for the other shots
 
     // The outcomes as a new array of shape (1, measurements).
     nb::object row() const {
@@ -1502,7 +1503,7 @@ FlatRecords flat_shot(nb::object ops, Shot& shot, nb::handle getrandbits) {
     const FlatOps& flat = nb::cast<const FlatOps&>(ops);
     if (flat.n != shot.t.n || flat.d != shot_dimension(shot)) throw nb::value_error("the shot has another size");
     if (getrandbits.is_none()) throw nb::type_error("a flat shot needs getrandbits");
-    FlatRecords out{ops, &flat, {}, {}};
+    FlatRecords out{ops, &flat, {}, {}, 0};
     out.values.reserve(static_cast<size_t>(flat.measurements));
     out.deterministic.reserve(static_cast<size_t>(flat.measurements));
     ShotCount count(shot.count);
@@ -1551,7 +1552,7 @@ FlatRecords flat_column_shot(nb::object ops, nb::handle getrandbits, const std::
     if (flat.d != 2 && !(flat.d & 1)) throw nb::value_error("column shots need a prime dimension");
     if (getrandbits.is_none()) throw nb::type_error("a flat shot needs getrandbits");
     if (flat.live.empty() && (flat.d != 2 || flat.n > kSmallColumns)) flat.live = column_liveness(flat);
-    FlatRecords out{ops, &flat, {}, {}};
+    FlatRecords out{ops, &flat, {}, {}, 0};
     out.values.reserve(static_cast<size_t>(flat.measurements));
     out.deterministic.reserve(static_cast<size_t>(flat.measurements));
     struct Drawer { Draw draw; I64 d; } drawer{Draw{nb::handle(), getrandbits.ptr()}, flat.d};
@@ -1568,7 +1569,7 @@ FlatRecords flat_column_shot(nb::object ops, nb::handle getrandbits, const std::
     if (flat.d == 2)
         column_shot(flat, flat.live.data(), kind, pext && has_fast_pext(), draw, out.values, out.deterministic);
     else
-        residue_shot(flat, flat.live.data(), kind, draw, out.values, out.deterministic);
+        out.work = residue_shot(flat, flat.live.data(), kind, draw, out.values, out.deterministic);
     return out;
 }
 
@@ -1795,6 +1796,7 @@ void bind_tableau_run(nb::module_& m) {
         .def_ro("dimension", &FlatOps::d);
     nb::class_<FlatRecords>(m, "FlatRecords", "The records of one shot of FlatOps.")
         .def("row", &FlatRecords::row)
+        .def_ro("work", &FlatRecords::work)
         .def("arrays", &FlatRecords::arrays)
         .def("reference", &FlatRecords::reference, "program"_a.noconvert(), "m"_a, "mx"_a, "reset"_a,
              "qudits"_a.noconvert(), "record_qudit"_a.noconvert())

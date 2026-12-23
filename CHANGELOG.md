@@ -1078,12 +1078,17 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
 - The frame samplers run their noiseless reference shot the same way. At q = 3 the first
   `sample_measurements(1)` of a new d = 21 surface-code circuit takes 13 ms instead of 208 ms. Later
   calls that need other reference outcomes run that shot again instead of building a linear model of it
-  first, at odd q always, and at q = 2 until those runs have cost about as much as the model, or always
-  where the circuit is too large for one. The second such call takes 4.6 ms instead of 220 ms at q = 3,
+  first, until those runs have cost about as much as the model, or always where the circuit is too large
+  for one. The second such call takes 4.6 ms instead of 220 ms at q = 3,
   and at q = 2 it no longer waits for numba. The model of a qubit circuit is made in C++ in 0.05 to 6 ms on
   circuits of 20 to 1,000 qubits, and takes over after a few calls on circuits whose shot costs more than using
   it. 200 calls of `sample_measurements(1)` at d = 21 take 0.4 s, and none after the first takes longer than 20 ms.
   Samples, records and tableaus for a seed are unchanged.
+- At q > 2 that model is made in C++ as well, without numba. At d = 31 (1,921 qudits) it takes 0.4 s instead of
+  3.5 s at q = 3, and a call on it 2 ms instead of 9 ms. It takes over after 3 to 40 calls on most circuits, and dense
+  tableaus, whose shot is slow, now get one. 300 calls of `sample_measurements(1)` take 3 s instead of 5 s at q = 3
+  and 4 s instead of 13 s at q = 2147483629 on that circuit, and 1.1 s instead of 60 s on a scrambled one of 1,000
+  qudits at q = 2147483629. The call that makes the model is slower than its neighbours, by up to 0.5 s there.
 - A tableau shot of a circuit whose `REPEAT` blocks are still loops, as `sdim.stim_io` reads them, runs straight
   from the circuit's arrays like any other. The first shot of a d = 21 surface code over 21 rounds takes 6 ms
   instead of 56 ms, and a later one 1.6 ms instead of 4.2 ms.

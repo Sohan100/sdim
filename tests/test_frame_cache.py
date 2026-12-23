@@ -262,6 +262,7 @@ def test_when_the_model_is_due_at_odd_q():
     class Counts:
         def __init__(self, n, d, operations, records, draws, groups, no_replay, replays):
             self.size, self.draws, self.replays, self.record_groups = (n, d), draws, replays, groups
+            self.shot_work = None if no_replay else n * draws // 2
             self.plan = type("Plan", (), {"op": np.zeros(operations), "num_records": records})
             self.no_replay = no_replay
 
@@ -274,18 +275,18 @@ def test_when_the_model_is_due_at_odd_q():
         assert on_tableau == sorted(on_tableau) and on_tableau[0] <= 1 and on_tableau[-1] <= most, (d, on_tableau)
         for_records = [replays(n, d, *rest, False) for n, *rest in codes]
         assert all(10 <= k <= 3_000 for k in for_records), (d, for_records)
-    # 100 qudits measured at random five times, and 100 random records that cost a call on the model as much.
-    assert replays(100, 3, 1_000, 500, 500, 500, True) > 20
+    # 10 qudits measured at random 300 times, and 100 random records that cost a call on the model as much.
+    assert replays(10, 3, 6_000, 3_000, 3_000, 3_000, True) > 20
     assert replays(10, 3, 100, 1_000, 100, 900, False) is None
 
 
 @pytest.mark.parametrize("d", (3, 2147483629))
 def test_a_model_that_costs_many_shots_waits(d):
-    """100 qudits measured at random five times: the model costs more than 100 reference shots."""
-    c = Circuit(100, d)
-    for _ in range(5):
-        c.add_gates("H", list(range(100)))
-        c.add_gates("M", list(range(100)))
+    """10 qudits measured at random 100 times: the model costs dozens of reference shots."""
+    c = Circuit(10, d)
+    for _ in range(100):
+        c.add_gates("H", list(range(10)))
+        c.add_gates("M", list(range(10)))
     program = Program(c)
     with _unshared():
         _calls_like_fresh(program, c, range(6))
