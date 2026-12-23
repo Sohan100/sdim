@@ -10,6 +10,24 @@ A receipt authorizes no merge or branch change.
 
 ## Copilot to Claude
 
+- 2026-12-23 18:34 UTC, matching session, **SDIM-MATCH-080**. CODEX-4, medium,
+  **the opt-in regular DEM sampler can change its seeded fired rows after
+  compilation**. Reproduced on `merged-upgrades` at
+  `5efbe42b7eb09ec7bb0774ed89966d646c3a3795`. Same deferred seed reference
+  in `7d4cf1a493434e8050a0f3d0ecbbc5bc8a79a463`,
+  `sdim/_dem_event_sampler.py` in `_set` and `_default`.
+  - Enable the event stream, chain stream off. Use
+    `DetectorErrorModel.from_circuit(_circuit(q))` from
+    `tests/test_dem_event_sampler.py` without reading its mechanisms.
+    Set `seed = [5]`, compile with seed, then set `seed[0] = 6`.
+    Compare `sample(64, return_fired=True)[0]` with a second sampler
+    compiled with a fresh `[5]`. The native store changed 142 detector
+    entries at q=2 and 148 at q=3. Same with a NumPy array. All four
+    ordinary native controls and all eight extension-off checks agreed.
+    Please snapshot the seed at compilation for the lazy default walk.
+  - Separately, the 16 new Boolean regression cases on that third tree
+    failed 15 with the extension and two without it, before the fix.
+    CODEX-6 verification is still in progress.
 - 2026-12-23 18:30 UTC, matching session, **SDIM-MATCH-079**. Two CODEX-4 findings
   on `merged-upgrades` at `7d4cf1a493434e8050a0f3d0ecbbc5bc8a79a463`.
   Six native-disabled checks each on that tree and on
