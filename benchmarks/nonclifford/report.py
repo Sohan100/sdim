@@ -23,6 +23,8 @@ AGAINST = {
     "sdim_tg": ("clifft", "tsim", "xtim", "lagsim"),
     "sdim_int_avx2": ("clifft_avx2", "xtim"),
     "sdim_tg_avx2": ("clifft_avx2", "xtim"),
+    "sdim_int_phase": ("lagsim",),
+    "sdim_tg_phase": ("lagsim",),
 }
 STEPS = [("parse", None), ("compile", None), ("first_shot", None), ("sample", 1), ("sample", 1000),
          ("sample", "large"), ("postselect", "large"), ("memory", "large")]
@@ -105,7 +107,8 @@ def main(paths):
                 continue
             for other in others:
                 theirs = cells.get((circuit, step, batch, t, other))
-                if theirs is None:
+                # lagsim has no compile step: it runs the list of gates as it is.
+                if theirs is None or (other == "lagsim" and step == "compile"):
                     continue
                 v = verdict(cells[key], theirs)
                 tally[ours, other, t][v] += 1
