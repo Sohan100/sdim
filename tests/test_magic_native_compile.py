@@ -1,0 +1,680 @@
+"""
+Tests of the C++ stages that `sdim.magic` compiles a circuit with (native/src/magic_compile.cpp).
+
+Every stage must return the arrays of its Python counterpart, dtype included, on any input that the
+counterpart takes, and a new process must not load numba for them.
+"""
+from __future__ import annotations
+
+import dataclasses
+import subprocess
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from sdim import Circuit, _backend, _magic_qubit, magic
+from sdim import dem as dem_module
+from sdim.dem import is_store
+from sdim.stim_io import from_stim
+
+from .test_magic_analysis import fixed_circuits, mutated_circuit, random_circuit
+from .test_magic_model import noisy, noisy_memory
+
+PRIMES = [2, 3, 5, 7, 65537, 2147483629]
+ONE = [0, 1, 2, 3, 4, 5, 6, 7, 8, 14, 15, 16, 19, 22, 23, 24, 1000, 1001, 1002]
+TWO = [9, 10, 11, 12, 13]
+CIRCUITS = sorted((Path(__file__).parent / "testdata" / "xtim").rglob("*.stim"))
+
+
+def random_sweep(rng, d: int, n_ops: int, n_qudits: int, n_targets: int, n_probes: int, feedback: bool = True):
+    """Arguments of `_magic_kernel` for a random op list with records, feedback slots and every kind of probe."""
+    codes = np.array([g for g in ONE if feedback or g < 1001] + (TWO if n_qudits > 1 else []))
+    gid = rng.choice(codes, n_ops).astype(np.int64)
+    qa = rng.integers(0, n_qudits, n_ops)
+    qa[gid == 19] = -1
+    qb = np.full(n_ops, -1, dtype=np.int64)
+    two = np.isin(gid, TWO)
+    qb[two] = (qa[two] + rng.integers(1, max(n_qudits, 2), two.sum())) % n_qudits
+    slots = 3 if feedback else 0
+    fed = gid >= 1001
+    qb[fed] = rng.integers(0, max(slots, 1), fed.sum())
+    record = np.isin(gid, (14, 15, 23, 24))
+    if slots and fed.any():
+        top = int(qb[fed].max()) + 1
+        read = record & (rng.random(n_ops) < 0.4)
+        qb[read] = rng.integers(0, top, read.sum())
+    mul_a, mul_inv = np.ones(n_ops, dtype=np.int64), np.ones(n_ops, dtype=np.int64)
+    for i in np.flatnonzero(gid == 22):
+        mul_a[i] = int(rng.integers(1, d))
+        mul_inv[i] = pow(int(mul_a[i]), -1, d)
+    for i in np.flatnonzero(gid >= 1000):
+        mul_a[i], mul_inv[i] = int(rng.integers(0 if gid[i] == 1000 else 1, d)), int(rng.integers(0, d))
+    rec_of_op = np.full(n_ops, -1, dtype=np.int64)
+    n_recs = int(record.sum())
+    rec_of_op[record] = np.arange(n_recs)
+    rows = [np.flatnonzero(rng.random(n_targets) < min(0.5, 3 / n_targets)) for _ in range(n_recs)]
+    rptr = np.concatenate(([0], np.cumsum([len(r) for r in rows]))).astype(np.int64)
+    rtgt = (np.concatenate(rows) if rows else np.zeros(0)).astype(np.int64)
+    rcoef = rng.integers(1, d, len(rtgt))
+    probe_op = rng.integers(-1, n_ops, n_probes)
+    probe_qudit, probe_kind = rng.integers(0, n_qudits, n_probes), rng.integers(0, 2, n_probes)
+    probe_dedupe = rng.choice([0, 1, 1, 2, 3], n_probes).astype(np.int64)
+    visit = np.argsort(-probe_op, kind="stable")
+    stop = int(rng.integers(0, n_probes + 1)) if rng.random() < 0.3 else 0
+    return (gid, qa, qb, mul_a, mul_inv, rec_of_op, rptr, rtgt, rcoef, visit, probe_op, probe_qudit, probe_kind,
+            probe_dedupe, d, n_qudits, n_targets, stop, int(rng.integers(0, n_targets)), int(rng.integers(1, 4)))
+
+
+def assert_arrays(got, want):
+    assert len(got) == len(want)
+    for a, b in zip(got, want):
+        assert type(a) is np.ndarray and a.dtype == b.dtype and a.shape == b.shape and a.flags.writeable
+        np.testing.assert_array_equal(a, b)
+
+
+@pytest.fixture
+def native():
+    module = _backend._native()
+    if module is None:
+        pytest.skip("needs sdim._native")
+    return module
+
+
+@pytest.mark.parametrize("d", PRIMES)
+def test_sweep_returns_the_arrays_of_the_python_kernel(d, native):
+    rng = np.random.default_rng(d)
+    entries = repeats = 0
+    for case in range(150):
+        args = random_sweep(rng, d, int(rng.integers(0, 120)), int(rng.integers(1, 7)), int(rng.integers(1, 40)),
+                            int(rng.integers(0, 60)), feedback=case % 2 == 0)
+        got = native.magic_sweep(*args)
+        assert got is not None
+        assert_arrays(got, magic._magic_kernel_jit(*args))
+        entries += len(got[1])
+        repeats += int(((got[4] >= 0) & (got[4] != np.arange(len(got[4])))).sum())
+    assert entries > 1000 and repeats > 100
+
+
+@pytest.mark.parametrize("d", [3, 2147483629])
+def test_sweep_of_a_long_circuit(d, native):
+    """Enough rows for the pool to be compacted and the table of stored responses to grow."""
+    rng = np.random.default_rng(1)
+    args = random_sweep(rng, d, 6000, 40, 900, 5000)
+    args = args[:17] + (0, 0, 2)
+    assert_arrays(native.magic_sweep(*args), magic._magic_kernel_jit(*args))
+
+
+def test_sweep_declines_what_it_cannot_read(native):
+    """An index out of range must not be read. The Python kernel then takes the call."""
+    args = random_sweep(np.random.default_rng(3), 5, 50, 4, 9, 20)
+    assert native.magic_sweep(*args) is not None
+    for place, value in [(1, 4), (1, -1), (5, 10 ** 6), (7, 9), (7, -1), (8, 5), (9, 20), (11, 99), (12, 2), (13, -1)]:
+        bad = [a.copy() if isinstance(a, np.ndarray) else a for a in args]
+        at = int(np.flatnonzero(np.isin(args[0], (14, 15)))[0]) if place in (1, 5) else 0
+        bad[place][at] = value
+        assert native.magic_sweep(*bad) is None, place
+    assert native.magic_sweep(*args[:14], 2 ** 31, *args[15:]) is None
+
+
+@pytest.mark.parametrize("d", [2, 3, 7])
+@pytest.mark.parametrize("call", ["analyze", "model", "to_dem", "compile_sampler"])
+def test_the_first_call_does_not_load_numba(d, call, native):
+    code = f"""
+import sys
+import sdim
+from sdim import magic
+c = sdim.Circuit(2, {d})
+for g in ("H", "T"):
+    c.add_gate(g, 0)
+c.add_gate("N1", 0, prob=0.01)
+c.add_gate("T_INV", 0)
+c.add_gate("H_INV", 0)
+c.add_gate("CNOT", 0, 1)
+c.add_gate("M", 0)
+c.add_gate("DETECTOR", expr="rec[0]")
+magic.{call}(c)
+assert "numba" not in sys.modules
+"""
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr[-2000:]
+
+
+# ------------------------------------------------------------------------------ the stages on real circuits
+#: The Python functions with a C++ stage: (module, name).
+STAGES = [(magic, "_record_rows"), (magic, "_gauge_rows"), (magic, "_column_basis"), (magic, "_build_chains"), (magic, "_net_run_kappas"), (magic, "_chain_sums"), (magic, "_gauge_shifts"),
+          (magic, "_determinism"), (magic, "_build_model"), (magic, "_chain_rows"), (magic, "_sampler_arrays"), (_magic_qubit, "signs"), (_magic_qubit, "determinism")]
+
+
+def run_quietly(function, args, kwargs):
+    try:
+        return function(*args, **kwargs)
+    except (RuntimeError, ValueError) as error:
+        return type(error), str(error)
+
+
+def assert_same(got, want, where):
+    assert type(got) is type(want) or isinstance(got, tuple) and isinstance(want, tuple), where
+    if isinstance(want, (tuple, list)):
+        assert len(got) == len(want), where
+        for k, (a, b) in enumerate(zip(got, want)):
+            assert_same(a, b, (where, k))
+    elif isinstance(want, np.ndarray):
+        assert got.dtype == want.dtype and got.shape == want.shape, (where, got, want)
+        assert got.flags.writeable or not want.flags.writeable, where
+        assert got.tobytes() == want.tobytes(), (where, got, want)
+    elif isinstance(want, magic.MagicModel):
+        assert got.analysis is want.analysis and len(got.tables) == len(want.tables), where
+        assert all(a is b for a, b in zip(got.tables, want.tables)), where
+        for field in dataclasses.fields(want):
+            if field.name not in ("analysis", "tables"):
+                assert_same(getattr(got, field.name), getattr(want, field.name), (where, field.name))
+    else:
+        assert got == want, where
+
+
+@pytest.fixture
+def compare_stages(native, monkeypatch):
+    """Runs every call of a stage with and without the extension. Returns the number of comparisons by name."""
+    seen: dict = {}
+    stage = magic._native_stage
+
+    def off(*args):
+        return None
+
+    def patch(module, name):
+        function = getattr(module, name)
+
+        def both(*args, **kwargs):
+            answers = []
+            taken = []
+            with pytest.MonkeyPatch.context() as patched:
+                patched.setattr(magic, "_native_stage", lambda *a: taken.append(stage(*a)) or taken[-1])
+                answers.append(run_quietly(function, args, kwargs))
+                assert taken and all(t is not None for t in taken), f"the extension did not take a call of {name}"
+                patched.setattr(magic, "_native_stage", off)
+                answers.append(run_quietly(function, args, kwargs))
+            assert_same(*answers, name)
+            seen[name] = seen.get(name, 0) + 1
+            if isinstance(answers[0], tuple) and answers[0] and isinstance(answers[0][0], type):
+                raise answers[0][0](answers[0][1])
+            return answers[0]
+
+        monkeypatch.setattr(module, name, both)
+
+    for module, name in STAGES:
+        patch(module, name)
+    return seen
+
+
+def compile_all(circuit):
+    """The analysis and the unit faults of a circuit, also when its detectors are random."""
+    for compress in (True, False):
+        for chains in (True, False):
+            try:
+                analysis, faults = magic._analyze(circuit, compress, check=False, noise=True, chains=chains)
+            except magic.MagicCircuitError:
+                continue
+            for merge in (True, False):
+                magic.MagicSampler(magic._build_model(analysis, faults, merge))
+    for merge in (True, False):
+        try:
+            magic.compile_sampler(circuit, merge=merge)
+        except magic.MagicCircuitError:
+            pass
+
+
+@pytest.mark.parametrize("d", PRIMES[1:])
+def test_stages_of_random_circuits(d, compare_stages):
+    rng = np.random.default_rng(d)
+    for seed in range(40 if d == 2 else 100):
+        for circ in (random_circuit(d, seed), mutated_circuit(d, seed)):
+            compile_all(noisy(circ, rng)[0])
+    for circ in fixed_circuits(d):
+        compile_all(noisy(circ, rng)[0])
+    compile_all(noisy_memory(d, 3, 3))
+    assert set(compare_stages) == {name for module, name in STAGES if module is magic}
+    assert min(compare_stages.values()) >= 100
+
+
+def random_qubit_text(rng) -> str:
+    """A noisy qubit circuit in Stim's format with T gates, most of whose detectors are not random."""
+    n = int(rng.integers(2, 6))
+    lines, records = [], 0
+    pairs = [int(v) for v in rng.permutation(n)]
+    for _ in range(int(rng.integers(2, 7))):
+        q, r = (int(v) for v in rng.choice(n, 2, replace=False))
+        kind = int(rng.integers(6))
+        if kind == 0:
+            lines += [f"H {q}", f"T {q}", f"Z_ERROR(0.01) {q}", f"T_DAG {q}", f"H {q}"]
+        elif kind == 1:
+            lines += [f"T {q}", f"DEPOLARIZE1(0.02) {q}", f"S {q}"]
+        elif kind == 2:
+            lines += [f"CX {q} {r}", f"DEPOLARIZE2(0.03) {q} {r}", f"CZ {q} {r}"]
+        elif kind == 3:
+            lines += [f"M {q}", f"X_ERROR(0.1) {q}", f"M {q}"]
+            records += 2
+            lines.append("DETECTOR rec[-1] rec[-2]")
+        elif kind == 4:
+            lines += [f"MX {q}", f"T {q}", f"T {r}", f"MX {q}"]
+            records += 2
+            lines.append("DETECTOR rec[-1] rec[-2]")
+        else:
+            lines += [f"R {q}", f"H {q}", f"T_DAG {q}", f"Y_ERROR(0.05) {q}"]
+    lines.append("M " + " ".join(map(str, pairs)))
+    records += n
+    for _ in range(3):
+        size = int(rng.integers(1, min(records, 4) + 1))
+        lines.append("DETECTOR " + " ".join(f"rec[-{int(k) + 1}]" for k in rng.choice(records, size, replace=False)))
+    return "\n".join(lines) + "\n"
+
+
+def test_stages_of_random_qubit_circuits(compare_stages):
+    rng = np.random.default_rng(5)
+    for _ in range(200):
+        compile_all(from_stim(random_qubit_text(rng)))
+    assert set(compare_stages) == {name for module, name in STAGES} - {"_determinism"}
+    assert min(compare_stages.values()) >= 100
+
+
+@pytest.mark.parametrize("path", CIRCUITS, ids=lambda path: path.stem)
+def test_stages_of_the_stored_qubit_circuits(path, compare_stages):
+    compile_all(from_stim(path.read_text()))
+    assert compare_stages
+
+
+# ------------------------------------------------------------------------------ circuits held in flat arrays
+def as_store(circuit) -> Circuit:
+    """The circuit built again with add_gate, so that it holds its gates in flat arrays."""
+    out = Circuit(circuit.num_qudits, circuit.dimension)
+    for instr in circuit.operations:
+        qudits = [q for q in (instr.qudit_index, instr.target_index) if q is not None]
+        out.add_gate(instr.name, *qudits, **instr.params)
+    return out
+
+
+def comparable(written: tuple) -> dict:
+    """The parse of a circuit in one form, for both the readers of stores and of instructions."""
+    names = ("d n_qudits gid qa qb mul_a mul_inv instruction t_qudit t_sign t_instr t_source t_parent noise rows "
+             "n_det n_obs targets det_labels obs_labels").split()
+    assert len(names) == len(written)
+    out = dict(zip(names, written))
+    out["noise"] = np.array(out["noise"], dtype=np.int64).reshape(-1, 3)
+    out["targets"] = tuple(magic._record_rows(out["gid"], out["targets"], out["t_parent"], out["d"]))
+    del out["rows"]
+    return out
+
+
+def check_store(circuit) -> bool:
+    """Whether the extension reads the store of a circuit. The parse and the noise must then be those of `_parse`."""
+    store = as_store(circuit)
+    d, n = int(circuit.dimension), circuit.num_qudits
+    got = magic._parse_store(store, d, n)
+    if got is None:
+        return False
+    assert is_store(store.__dict__["operations"])
+    circuit.operations
+    want = magic._Sweep._parse(circuit)
+    for name, value in comparable(want).items():
+        assert_same(comparable(got)[name], value, name)
+    rows = magic._read_noise_rows(circuit, SimpleNamespace(noise=want[13], dimension=d, num_qudits=n))
+    assert list(map(list, got[14])) == list(map(list, rows))
+    return True
+
+
+@pytest.mark.parametrize("d", PRIMES)
+def test_a_store_is_read_like_its_instructions(d, native):
+    rng = np.random.default_rng(d)
+    read = 0
+    for seed in range(60):
+        base = random_circuit(d, seed) if d != 2 else None
+        circuit = (from_stim(random_qubit_text(rng)) if d == 2
+                   else noisy(base, rng, kinds=("d", "f", "p", "d2") if seed % 2 else ("d", "t1", "t2"))[0])
+        circuit.operations
+        read += check_store(circuit)
+    assert read >= 30
+
+
+def test_a_store_with_negative_qudits_loops_of_calls_and_labels(native):
+    circuit = Circuit(4, 5)
+    circuit.add_gate("H", [0, -1])
+    circuit.add_gate("I", 2)
+    circuit.add_gate("T", [-1, 1, -1])
+    circuit.add_gate("N1", [0, -2], prob=0.01, noise_channel="f")
+    circuit.add_gate("CNOT", [0, -1], [-2, 1])
+    circuit.add_gate("RESET", -1)
+    circuit.add_gate("T_INV", [3, 1])
+    circuit.add_gate("MUL", [1, 2], a=-3)
+    circuit.add_gate("N2", 1, -1, prob=0.02)
+    circuit.add_gate("M", [0, 1, 2])
+    circuit.add_gate("M_X", 3)
+    circuit.add_gate("LOGICAL_OBSERVABLE", expr="rec[-1] - rec[-2]", label="last")
+    circuit.add_gate("DETECTOR", expr="2*rec[-4] + 3*rec[-3] + 2*rec[-4]", label="first")
+    circuit.add_gate("DETECTOR", expr="rec[0] - rec[0]")
+    twin = Circuit(4, 5)
+    twin.operations = list(as_store(circuit).operations)
+    assert check_store(twin)
+
+
+@pytest.mark.parametrize("change", ["qudit", "twice", "probability", "table", "record", "expression", "mixed"])
+def test_a_store_that_needs_the_python_reader(change, native):
+    """The extension declines, and both forms of the circuit then give the same model or the same error."""
+    def build():
+        circuit = Circuit(3, 3)
+        circuit.add_gate("H", 0)
+        circuit.add_gate("T", 0)
+        if change == "qudit":
+            circuit.add_gate("T", 3)
+        elif change == "twice":
+            circuit.add_gate("N2", 1, -2, prob=0.1)
+        elif change == "probability":
+            circuit.add_gate("N1", 1, prob=0.99)
+        elif change == "table":
+            circuit.add_gate("N1", 1, pauli_probs={(1, 0): 0.1, (2, 1): 0.05})
+        elif change == "record":
+            circuit.add_gate("CNOT", "rec[-1]", 1)
+        circuit.add_gate("T_INV", 0)
+        circuit.add_gate("H_INV", 0)
+        circuit.add_gate("M", [0, 1])
+        circuit.add_gate("DETECTOR", expr={"expression": "rec[0]*rec[1]", "mixed": "rec[0] + 0*rec[-1]"}.get(change, "rec[0]"))
+        return circuit
+
+    def answer(circuit):
+        try:
+            model = magic.model(circuit)
+        except (ValueError, IndexError) as error:
+            return type(error), str(error)
+        return model.probability.tolist(), model.f_target.tolist(), model.tau_axis.tolist()
+
+    store, listed = build(), build()
+    listed.operations
+    assert magic._parse_store(store, 3, 3) is None
+    assert answer(store) == answer(listed)
+
+
+@pytest.mark.parametrize("d", PRIMES)
+def test_a_store_with_decomposed_gates_and_feedback(d, native):
+    rng = np.random.default_rng(d + 1)
+    for _ in range(12):
+        circuit = Circuit(4, d)
+        circuit.add_gate("OUTPUT_QUBITS", name="out", qudits=[0, 1])
+        records = 0
+        for _ in range(30):
+            a, b, c = (int(q) for q in rng.permutation(4)[:3])
+            kind = int(rng.integers(12))
+            if kind < 3:
+                circuit.add_gate(("CS", "CS_INV", "CH")[kind], a, b)
+            elif kind == 3:
+                circuit.add_gate("CCZ", [a, b, c])
+            elif kind < 6:
+                circuit.add_gate(("TPP", "TPP_INV")[kind - 4], pauli=f"X{a}*Z{b}*Y{c}")
+            elif kind == 6:
+                circuit.add_gate(("SPP", "SPP_INV")[a % 2], pauli=f"Z{a}*Y{b}")
+            elif kind == 7:
+                circuit.add_gate(("M", "M_X", "RESET")[a % 3], b)
+                records += a % 3 != 2
+            elif kind == 8 and records:
+                name = ("CNOT", "CNOT_INV", "CZ", "CZ_INV", "CY")[int(rng.integers(5))]
+                k = int(rng.integers(records))
+                circuit.add_gate(name, f"rec[{k - records if a % 2 else k}]", b)
+            elif kind == 9:
+                circuit.add_gate(("T", "T_INV")[a % 2], b)
+            elif kind == 10:
+                circuit.add_gate("N1", a, prob=0.01, noise_channel="d")
+            else:
+                circuit.add_gate("CNOT", a, b)
+        circuit.add_gate("M", [0, 1, 2, 3])
+        circuit.add_gate("DETECTOR", expr="rec[-1] - rec[-2]")
+        listed = Circuit(4, d)
+        store = magic._parse_store(circuit, d, 4)
+        listed.operations = list(circuit.operations)
+        assert store is not None
+        want = magic._Sweep._parse(listed)
+        for name, value in comparable(want).items():
+            assert_same(comparable(store)[name], value, name)
+
+
+# ------------------------------------------------------------------------------ the exported model
+def without_the_extension(monkeypatch, call):
+    """The result of `call` from the Python paths of sdim.magic."""
+    with monkeypatch.context() as patch:
+        patch.setattr(magic, "_native_stage", lambda name, *args: None)
+        return outcome(call)
+
+
+def outcome(call):
+    """What a call returns, or the type and the text of its error."""
+    try:
+        return call()
+    except (ValueError, TypeError) as error:
+        return type(error), str(error)
+
+
+def exported_models(d):
+    rng = np.random.default_rng(d + 7)
+    for seed in range(40 if d == 2 else 100):
+        circuit = (from_stim(random_qubit_text(rng)) if d == 2
+                   else noisy(random_circuit(d, seed), rng, kinds=("d", "t1", "t2", "f"))[0])
+        try:
+            yield magic.model(circuit)
+        except magic.MagicCircuitError:
+            continue
+
+
+@pytest.mark.parametrize("d", PRIMES)
+def test_the_export_is_the_one_of_python(d, native, monkeypatch):
+    count = 0
+    for made in exported_models(d):
+        dem = made.to_dem()
+        assert dem == without_the_extension(monkeypatch, made.to_dem)
+        assert dem.sources == [made.source(m) for m in range(made.num_mechanisms)]
+        text = str(dem)
+        assert dem._native_body() is not None
+        assert text == without_the_extension(monkeypatch, lambda: str(dem))
+        assert magic.MagicDetectorErrorModel.from_text(text) == dem
+        count += 1
+    assert count >= 10
+
+
+def example_dem(d: int = 5, **changes) -> magic.MagicDetectorErrorModel:
+    arrays = dict(dimension=d, num_detectors=2, num_observables=1, num_gauge_columns=2, axis_sign=[1, -1, 2],
+                  axis_phase=[0, 3, 1], img_ptr=[0, 2, 2, 3], img_target=[0, 2, 1], img_value=[1, 4, 2],
+                  kappa_ptr=[0, 0, 1, 3], kappa_column=[1, 0, 1], kappa_value=[1, 1, 3],
+                  probability=[0.1, 1e-17, 0.0, 1.0], generator_ptr=[0, 1, 3, 3, 4], table_index=[-1, -1, -1, -1],
+                  tables=[], f_ptr=[0, 2, 2, 2, 3], f_target=[0, 2, 1], f_value=[1, 2, 3], tau_ptr=[0, 1, 1, 2, 2],
+                  tau_axis=[2, 0], tau_value=[1, 4], sources=["a b", "", "N1@3:q0", "x"], axis_parent=[-1, 0, 1])
+    arrays.update(changes)
+    return magic.MagicDetectorErrorModel(**arrays)
+
+
+@pytest.mark.parametrize("changes", [
+    {}, {"sources": ["é", "a", "b", "c"]}, {"sources": [" a", "", "", ""]}, {"sources": ["a\nb", "", "", ""]},
+    {"sources": ["a\x7f", "", "", ""]}, {"sources": ["a\tb", "", "", ""]}, {"detector_labels": ["", "é \""]},
+    {"probability": [0.1, float("nan"), 0, 1]}, {"probability": [0.1, 1.5, 0, 1]}, {"probability": [-0.1, 1, 0, 1]},
+    {"axis_sign": [1, 5, 2]}, {"axis_sign": [1, 3, 2]}, {"axis_sign": [1, 2]}, {"axis_phase": [0, 5, 1]},
+    {"axis_phase": [0, 1]}, {"axis_parent": [0, 0, 1]}, {"axis_parent": [-1, 0, 0]}, {"axis_parent": [-1, 0]},
+    {"axis_parent": [-2, 0, 1]}, {"axis_parent": None}, {"img_target": [2, 0, 1]}, {"img_target": [0, 0, 1]},
+    {"img_target": [0, 3, 1]}, {"img_target": [-1, 2, 1]}, {"img_value": [0, 4, 2]}, {"img_value": [1, 5, 2]},
+    {"img_value": [1, 4]}, {"img_ptr": [0, 2, 1, 3]}, {"img_ptr": [0, 2, 2]}, {"img_ptr": [1, 2, 2, 3]},
+    {"img_ptr": [0, 2, 2, 4]}, {"img_ptr": []}, {"img_ptr": [0, 9, 2, 3]}, {"kappa_column": [2, 0, 1]},
+    {"kappa_value": [1, 1, 7]}, {"generator_ptr": [0, 1, 3, 2, 4]}, {"generator_ptr": [0, 1, 3, 4]},
+    {"generator_ptr": [0, 1, 3, 3, 5]}, {"table_index": [-1, -2, -1, -1]}, {"table_index": [-1, 0, -1, -1]},
+    {"table_index": [-1]}, {"f_ptr": [0, 2, 2, 3]}, {"f_ptr": []}, {"tau_axis": [3, 0]}, {"tau_ptr": [0, 1, 1, 2, 3]},
+    {"tau_value": [1, 0]}, {"f_target": [0, 2, 9]}, {"num_detectors": 1}, {"sources": ["a"]}, {"d": 4}, {"d": 3},
+])
+def test_a_model_made_by_hand_is_checked_and_written_alike(changes, native, monkeypatch):
+    """The same model and text, or the same error, with and without the extension."""
+    want = without_the_extension(monkeypatch, lambda: example_dem(**changes))
+    got = outcome(lambda: example_dem(**changes))
+    assert type(got) is type(want) and got == want
+    if isinstance(got, magic.MagicDetectorErrorModel):
+        assert outcome(lambda: str(got)) == without_the_extension(monkeypatch, lambda: str(got))
+
+
+def test_the_text_follows_edits_of_the_arrays(native, monkeypatch):
+    dem = example_dem()
+    edits = [("f_target", dem.f_target - 3), ("tau_value", dem.tau_value.astype(np.int32)), ("sources", ("a",) * 4),
+             ("probability", dem.probability.astype(np.float32)), ("axis_sign", np.array([1, -1, 3])),
+             ("f_value", dem.f_value * 0.5), ("tau_axis", dem.tau_axis + 7), ("f_ptr", dem.f_ptr[:-1])]
+    for name, value in edits:
+        dem = example_dem()
+        setattr(dem, name, value)
+        with monkeypatch.context() as patch:
+            patch.setattr(magic, "_native_stage", lambda name, *args: None)
+            want = catch(lambda: str(dem))
+        assert catch(lambda: str(dem)) == want, name
+
+
+def catch(call):
+    try:
+        return call()
+    except Exception as error:
+        return type(error), str(error)
+
+
+# ------------------------------------------------------------------------------ the compile in one call
+def parts_of(circuit) -> dict:
+    """Everything that a compile keeps: the model, its analysis, the sweep and the arrays of the sampler."""
+    made = magic.model(circuit)
+    sampler = magic.MagicSampler(made, seed=3)
+    out = {f"model.{f.name}": getattr(made, f.name) for f in dataclasses.fields(made) if f.name not in ("analysis", "tables")}
+    out["model.tables"] = [(t.probabilities, t.coefficients) for t in made.tables]
+    for f in dataclasses.fields(made.analysis):
+        if f.name != "_sweep":
+            out[f"analysis.{f.name}"] = getattr(made.analysis, f.name)
+    out["chains"] = tuple(made.analysis._chain_form)
+    sweep = dict(vars(made.analysis._sweep))
+    for name in ("written", "noise_rows", "merge_report"):
+        sweep.pop(name)
+    sweep["noise"] = np.array(sweep["noise"], dtype=np.int64).reshape(-1, 3)
+    out["sweep"] = [sweep[name] for name in sorted(sweep)]
+    out["arrays"] = tuple(sampler._arrays)
+    out["shots"] = sampler.sample(70)
+    return out
+
+
+def both_ways(monkeypatch, make):
+    """The parts, or the error, from the compile in one call and from the separate stages."""
+    def run():
+        try:
+            return parts_of(make())
+        except (magic.MagicCircuitError, ValueError, IndexError) as error:
+            return type(error), str(error)
+    got = run()
+    stage = magic._native_stage
+    with monkeypatch.context() as patch:
+        patch.setattr(magic, "_native_stage",
+                      lambda name, *args: None if name in ("magic_compile", "magic_sampler") else stage(name, *args))
+        want = run()
+    assert type(got) is type(want)
+    if isinstance(want, tuple):
+        assert got == want
+        return False
+    assert got.keys() == want.keys()
+    for name in want:
+        assert_same(got[name], want[name], name)
+    return True
+
+
+@pytest.mark.parametrize("d", PRIMES)
+def test_the_compile_in_one_call_gives_the_same_parts(d, native, monkeypatch):
+    rng = np.random.default_rng(d + 11)
+    calls = []
+    stage = magic._native_stage
+
+    def counted(name, *args):
+        result = stage(name, *args)
+        if name == "magic_compile" and result is not None:
+            calls.append("clash" if result[1] else "left" if result[2] is None else "done")
+        return result
+    monkeypatch.setattr(magic, "_native_stage", counted)
+    done = 0
+    for seed in range(60 if d == 2 else 240):
+        if d == 2:
+            text = random_qubit_text(rng)
+
+            def make(text=text):
+                return from_stim(text)
+        else:
+            base = noisy(random_circuit(d, seed), rng, kinds=("d", "f", "p", "t1", "d2", "t2")[:3 + seed % 4])[0]
+
+            def make(base=base):
+                return as_store(base)
+        done += both_ways(monkeypatch, make)
+    assert done >= 5
+    assert calls.count("done") >= 5 and calls.count("left") + calls.count("clash") >= 5
+
+
+@pytest.mark.parametrize("path", CIRCUITS, ids=lambda p: p.stem)
+def test_the_compile_in_one_call_of_the_stored_circuits(path, native, monkeypatch):
+    text = path.read_text(encoding="utf-8")
+    both_ways(monkeypatch, lambda: from_stim(text))
+
+
+@pytest.mark.parametrize("d", [2, 3, 5])
+def test_the_compile_in_one_call_of_small_and_merged_circuits(d, native, monkeypatch):
+    def empty():
+        return Circuit(1, d)
+
+    def only_noise():
+        circuit = Circuit(2, d)
+        circuit.add_gate("N1", [0, 1], prob=0.1, noise_channel="d")
+        circuit.add_gate("M", [0, 1])
+        circuit.add_gate("DETECTOR", expr="rec[0]")
+        return circuit
+
+    def certain():
+        circuit = Circuit(2, d)
+        circuit.add_gate("N1", [0, 1], prob=0.0, noise_channel="f")
+        circuit.add_gate("N1", 0, prob=(d - 1) / d, noise_channel="f")
+        circuit.add_gate("M", [0, 1])
+        circuit.add_gate("DETECTOR", expr="rec[0] - rec[1]")
+        return circuit
+
+    def merged():
+        circuit = Circuit(1, d)
+        circuit.add_gate("T", 0)
+        circuit.add_gate("H", 0)
+        circuit.add_gate("T", 0)
+        circuit.add_gate("T_INV", 0)
+        circuit.add_gate("H_INV", 0)
+        circuit.add_gate("N1", 0, prob=0.1, noise_channel="p")
+        circuit.add_gate("T_INV", 0)
+        circuit.add_gate("M", 0)
+        circuit.add_gate("DETECTOR", expr="rec[0]")
+        return circuit
+
+    def random_target():
+        circuit = Circuit(1, d)
+        circuit.add_gate("H", 0)
+        circuit.add_gate("M", 0)
+        circuit.add_gate("DETECTOR", expr="rec[0]")
+        return circuit
+
+    assert [both_ways(monkeypatch, make) for make in (empty, only_noise, certain, merged, random_target)] == [
+        True, True, True, True, False]
+
+
+@pytest.mark.parametrize("name", ("color5_cultivation", "cultivation_d5"))
+def test_the_cost_of_a_sampler_changes_no_row(name, monkeypatch):
+    """The cost is a float sum that only sets the number of threads, so any cost gives the same rows."""
+    monkeypatch.setattr(dem_module, "_thread_count", lambda: 4)
+    circuit = from_stim(next(p for p in CIRCUITS if p.stem == name).read_text(encoding="utf-8"))
+    shots = 20000
+
+    def rows(cost=None, **options):
+        sampler = magic.compile_sampler(circuit, seed=8)
+        if cost is not None:
+            sampler._arrays = sampler._arrays._replace(cost=cost)
+            pieces.append(sampler._draws_in_pieces(shots, None))
+        return sampler.sample(shots, **options)
+
+    pieces: list = []
+    want = rows(threads=1)
+    assert want[0].any()
+    for got in (rows(), rows(threads=4), rows(cost=0.0), rows(cost=1e9)):
+        np.testing.assert_array_equal(got[0], want[0])
+        np.testing.assert_array_equal(got[1], want[1])
+    assert pieces == [True, False]

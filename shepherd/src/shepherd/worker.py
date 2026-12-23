@@ -312,7 +312,16 @@ def _decode_batch_counted(decoder: Any, detections: np.ndarray, num_observables:
         return np.asarray(decoder.decode_shots(rows))
     
     if getattr(decoder, "deduplicate_syndromes", True) and detections.shape[1] > 0:
-        unique, inverse = np.unique(detections, axis=0, return_inverse=True)
+        if detections.dtype == np.uint8:
+            # A bytewise comparison has the same order as a lexicographic
+            # comparison of uint8s. One opaque value per shot also keeps
+            # embedded and trailing zeros, without a dtype field per detector.
+            width = detections.shape[1]
+            rows = np.ascontiguousarray(detections).view(np.dtype((np.void, width))).reshape(-1)
+            distinct, inverse = np.unique(rows, return_inverse=True)
+            unique = distinct.view(np.uint8).reshape(-1, width)
+        else:
+            unique, inverse = np.unique(detections, axis=0, return_inverse=True)
         predictions = decode(for_decoder(unique))
         _check_shape(predictions, unique.shape[0], num_observables)
         mask = sparse_rows(unique.shape[0])
@@ -323,6 +332,12 @@ def _decode_batch_counted(decoder: Any, detections: np.ndarray, num_observables:
     _check_shape(predictions, shots, num_observables)
     mask = sparse_rows(shots)
     return predictions, 0 if mask is None else int(mask.sum())
+
+
+def _use_sparse_rows(decoder: Any) -> bool:
+    """Decoders that accept either form can prefer the faster dense sampler."""
+    return (callable(getattr(decoder, "decode_shots_sparse", None))
+            and not getattr(decoder, "prefers_dense_samples", False))
 
 
 def _decode_sparse_batch_counted(decoder: Any, sparse: Any, num_observables: int) -> tuple[np.ndarray, int]:
@@ -420,11 +435,11 @@ def run_fault_count_batch(strong_id: str, strata: list[tuple[int, int]], state: 
     """
     Draws and decodes shots of a task with a fixed fault count, for each (k, shots) of `strata`.
 
-    Each stratum's shots come from `CompiledDemSampler.sample_with_fault_count(k, shots)`, with
-    the task's post-selection and the same decoding as `run_batch`: the non-zero detectors of each
-    row for a decoder with `decode_shots_sparse` (the sampler draws these shots as dense rows, and
-    one pass finds them), dense rows with deduplicated syndromes for the others, and fired lists
-    for a decoder that `needs_fired`.
+    `CompiledDemSampler.sample_with_fault_count(k, shots)` draws dense rows for each stratum
+    with the task's post-selection. A decoder that `needs_fired` also gets the fired lists.
+    Otherwise, if the decoder provides `decode_shots_sparse` and `prefers_dense_samples` is
+    false, the worker finds the non-zero detectors in one pass over the rows. Other decoders
+    get dense rows, deduplicated if requested.
 
     Each stratum is drawn in chunks of `fault_count_chunk_shots` shots, so the memory of a
     batch is that of one chunk, about FAULT_COUNT_CHUNK_VALUES detector and observable values,
@@ -479,7 +494,7 @@ def _fault_count_chunk(compiled: _Compiled, k: int, shots: int) -> tuple[int, in
     else:
         detections, observables, discards = compiled.sampler.sample_with_fault_count(
             k, shots, postselect=compiled.postselection)
-        if callable(getattr(compiled.decoder, "decode_shots_sparse", None)):
+        if _use_sparse_rows(compiled.decoder):
             # As in run_batch, the decoder reads the non-zero detectors of each shot.
             predictions, sparse_path_shots = _decode_sparse_batch_counted(
                 compiled.decoder, _sparse_rows(detections), observables.shape[1])
@@ -515,7 +530,7 @@ def run_batch(strong_id: str, shots: int, state: WorkerState | None = None) -> t
         sparse_path_shots = 0
     # The exact sampler of a circuit with T gates has no sparse form, so its batches are dense,
     # as are those corrected after decoding.
-    elif (compiled.corrector is None and callable(getattr(compiled.decoder, "decode_shots_sparse", None))
+    elif (compiled.corrector is None and _use_sparse_rows(compiled.decoder)
             and callable(getattr(compiled.sampler, "sample_sparse", None))):
         # The decoder reads the non-zero detectors of each shot, so the batch never becomes a dense
         # (shots, num_detectors) array. The shots are those of the dense path for the same stream.

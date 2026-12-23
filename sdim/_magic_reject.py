@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from .circuit import Circuit
-from .dem import DetectorErrorModel
+from .dem import DetectorErrorModel, _held_mechanisms
 
 __all__ = ["absorbed_faults", "canonical_report", "PostselectFault", "DemWithReject",
            "detector_error_model_with_reject"]
@@ -334,7 +334,7 @@ class DemWithReject:
     def __repr__(self) -> str:
         return ("DemWithReject(detectors=%d, mechanisms=%d, reject_detectors=%d, postselect_faults=%d, "
                 "clifford_faults=%d, clifford_dropped_mass=%.3g)" % (
-                    self.dem.num_detectors, len(self.dem.mechanisms), len(self.reject_detectors),
+                    self.dem.num_detectors, len(_held_mechanisms(self.dem)), len(self.reject_detectors),
                     len(self.postselect_faults), self.clifford_faults, self.clifford_dropped_mass))
 
     def keep_mask(self, dets) -> np.ndarray:

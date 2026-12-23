@@ -1,6 +1,6 @@
 """
-The numba kernels of the event sampler, and the stream of rows that they draw. native/src/poisson_rows.cpp has the
-native kernel at q = 2, with the same bytes.
+The numba kernels of the event sampler, and the stream of rows that they draw. At prime q the native kernels draw the
+same bytes: native/src/poisson_rows.cpp at q = 2 and native/src/poisson_rows_q.cpp above.
 
 `docs/noise-events.md` has the rules that fix every bit. A tile of shots is drawn block by block into packed
 rows: bits at q = 2, the smallest unsigned integers that hold a residue otherwise. Each pair of a tile and a
@@ -9,6 +9,7 @@ block has its own generator, so tiles can be drawn on any thread.
 
 from __future__ import annotations
 
+import operator
 import threading
 
 import numpy as np
@@ -337,8 +338,18 @@ _BYTE_NS = 0.05
 _STREAM_BYTES = 1 << 20
 # The most that the pool of output buffers keeps (native/src/output_pool.hpp).
 _POOL_BYTES = 512 << 20
+# Arrays below this size never come from the pool.
+_SMALL_BYTES = 1 << 16
 # The ways of the native kernel to write a sample (Write in native/src/poisson_rows.hpp).
 _WRITE_ALL, _WRITE_STREAM, _WRITE_ONES = range(3)
+
+
+def _checked_shots(shots) -> int:
+    """A number of shots as a Python integer, whose sums and products do not overflow."""
+    shots = operator.index(shots)
+    if shots < 0:
+        raise ValueError(f"Cannot sample a negative number of shots, {shots}.")
+    return shots
 
 
 class EventStream:
@@ -357,7 +368,7 @@ class EventStream:
         native = _native()
         if plan is None:
             # The native kernel makes count tables when it needs them.
-            plan = build_plan(dem, native is None or dem.dimension != 2)
+            plan = build_plan(dem, native is None)
         self.plan = plan
         key = native.seed_stream_key(seed) if native is not None and type(seed) is int else None
         self._start, self._gamma = _stream_key(seed) if key is None else key
@@ -372,18 +383,20 @@ class EventStream:
         self._stride = rules.row_bytes(self.plan.width, 2) if q == 2 else self.plan.width
         self._dtype = np.dtype(f"u{1 if q == 2 else rules.value_bytes(q)}")
         self._tile_ns = None
-        # The native kernel, at q = 2, and its instruction set.
+        # The native kernel and its instruction set.
         self._rows = None
-        if native is not None and q == 2 and self._stride:
+        if native is not None and self._stride and q > 1:
             p = self.plan
             self._isa = native_isa() if isa is None else isa
             self._rows = native.EventRows(p.blocks, p.cells, p.counts, p.guide, p.entries, p.entry, p.choice, p.choices,
-                                          p.factors, p.mean, _slow_counts, p.shots, self._stride, int(self._start), int(self._gamma), stream)
+                                          p.factors, p.mean, _slow_counts, p.shots, self._stride * self._dtype.itemsize,
+                                          int(self._start), int(self._gamma), stream, q, self._nprime,
+                                          rules.values_per_word(q))
 
     def _draw(self, first: int, n_tiles: int, out) -> None:
         p = self.plan
         if self._rows is not None:
-            self._rows.draw(first, n_tiles, out, self._isa)
+            self._rows.draw(first, n_tiles, out.view(np.uint8), self._isa)
             return
         _draw_tiles(first, n_tiles, np.uint64(self._start), np.uint64(self._gamma), self._stream, p.dimension, p.shots,
                     self._stride, rules.values_per_word(p.dimension) if p.dimension > 1 else 1,
@@ -395,10 +408,14 @@ class EventStream:
         The packed rows of tiles first .. first + n_tiles - 1.
 
         Raises:
-            ValueError: If the stream has no such tiles.
+            ValueError: If the stream has no such tiles, or a number is negative.
+            TypeError: If one is not an integer.
         """
         from ._backend import output_empty
 
+        first, n_tiles = operator.index(first), operator.index(n_tiles)
+        if first < 0 or n_tiles < 0:
+            raise ValueError(f"Cannot draw {n_tiles} tiles from tile {first} on.")
         size, blocks = self.plan.shots, len(self.plan.blocks)
         self._check(first + n_tiles)
         if not blocks or not self._stride:
@@ -414,7 +431,7 @@ class EventStream:
 
     def _check(self, end: int) -> None:
         """Raises if the stream does not have the tiles before `end`."""
-        if end * max(1, len(self.plan.blocks)) > rules.MAX_PAIRS:
+        if operator.index(end) * max(1, len(self.plan.blocks)) > rules.MAX_PAIRS:
             raise ValueError("the stream of this seed has no more shots")
 
     def _share(self, task, n_tiles: int, more_ns: float, threads: int | None) -> None:
@@ -437,7 +454,7 @@ class EventStream:
 
     def packed(self, shots: int, threads: int | None = None) -> np.ndarray:
         """The next `shots` rows: bits in little-endian order at q = 2, residues otherwise."""
-        size = self.plan.shots
+        shots, size = _checked_shots(shots), self.plan.shots
         with self._lock:
             first, stop = self._next, self._next + shots
             tile, end = first // size, -(-stop // size)
@@ -462,15 +479,20 @@ class EventStream:
         """
         from ._backend import output_empty, output_empty_warm
 
+        shots = _checked_shots(shots)
         p, dtype = self.plan, np.dtype(np.uint8 if bit_packed else dtype)
         columns = self._columns
-        if self._rows is None or dtype.kind not in "biu" or not dtype.isnative:
+        if (self._rows is None or dtype.kind not in "biu" or not dtype.isnative
+                or p.dimension > 2 and (bit_packed or dtype.kind == "b" or dtype.itemsize < self._dtype.itemsize)):
             return self._split(self.packed(shots, threads), columns, dtype, bit_packed)
         nd, no = [(c + 7) // 8 for c in columns] if bit_packed else columns
         shape, obs_shape = (shots, nd), (shots, no)
         size, bytes_ = p.shots, nd * dtype.itemsize
-        # An array too large for the pool of buffers has new pages, which are zero before the first write to them.
-        if shots * bytes_ > _POOL_BYTES and not bit_packed:
+        # An array too large for the pool of buffers has new pages, which are zero before the first write to them. To
+        # write only the ones pays for the wide types at q = 2.
+        if shots * bytes_ < _SMALL_BYTES:
+            det, obs, write = np.empty(shape, dtype), np.empty(obs_shape, dtype), _WRITE_ALL
+        elif shots * bytes_ > _POOL_BYTES and p.dimension == 2 and dtype.itemsize >= 4:
             det, obs, write = np.zeros(shape, dtype), np.zeros(obs_shape, dtype), _WRITE_ONES
         else:
             det, warm = output_empty_warm(shape, dtype)
