@@ -183,7 +183,7 @@ def _repack(forms, names, used, extra):
 
 
 @_kernel
-def _run(ends, gates, qudits, targets, first, second, n, q, resets, a, b, records):
+def _run(ends, gates, qudits, targets, first, second, n, q, resets, a, b, records, most_terms):
     """
     Runs the circuit on the columns a and b, zeros of shape (2 n, n).  records is the number of M, M_X and
     RESET.  Returns (error, operation, constant, start, symbol, coef, random), with arrays that may be longer.
@@ -351,6 +351,8 @@ def _run(ends, gates, qudits, targets, first, second, n, q, resets, a, b, record
                         symbol[terms] = names[j]
                         coef[terms] = outcome[j]
                         terms += 1
+                if terms > most_terms:
+                    return 4, i, constant, start, symbol, coef, random, 0, 0
                 if g != 16:
                     measured[numbered] = count
                     numbered += 1
@@ -499,7 +501,7 @@ class SymbolRun:
                    most_terms=2 ** 62):
         """
         The run of a circuit that is given as the arrays of `circuit_arrays`.  Raises TooManyTerms once `symbol` would
-        be longer than most_terms, which the C++ kernel sees on the way and the numba one at the end.
+        be longer than most_terms.
         """
         made = object.__new__(cls)
         made.num_qudits, made.dimension, made._backend = num_qudits, dimension, backend
@@ -522,13 +524,11 @@ class SymbolRun:
             a, b = np.zeros((2 * n, n), dtype=dtype), np.zeros((2 * n, n), dtype=dtype)
             sizes = np.diff(ends, prepend=np.int64(0))
             records = int(sizes[(gates >= _M) & (gates <= _RESET)].sum())
-            error, where, *result, count, _ = _run(*fields, n, q, bool(resets), a, b, records)
+            error, where, *result, count, _ = _run(*fields, n, q, bool(resets), a, b, records, most_terms)
             constant, start, symbol, coef, random = result
             terms = start[count]
             result = [v.copy() for v in (constant[:count], start[:count + 1], symbol[:terms], coef[:terms],
                                          random[:count])]
-            if not error and terms > most_terms:
-                error = 4
         if error == 4:
             raise TooManyTerms(f"The records of the circuit have more than {most_terms} terms.")
         if error:
