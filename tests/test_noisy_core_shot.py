@@ -1,5 +1,6 @@
 """The noisy shot of the circuit object: today's rows, and both generators left where today's shot leaves them."""
 import random
+import threading
 
 import numpy as np
 import pytest
@@ -165,7 +166,7 @@ LONG = "R 0 1 2 3\nREPEAT 2500 {\n    H 0\n    DEPOLARIZE1(0.001) 0 1\n    CX 0 
 @pytest.mark.parametrize("q", [2, 3, 32771])
 @pytest.mark.parametrize("long", [False, True])
 def test_every_place_of_the_generators(q, long):
-    """A short circuit draws only the words it needs, a long one works on a copy of the states."""
+    """A shot draws only the words it needs, a long one in several blocks."""
     circuit = from_stim(LONG, q) if long else random_circuit(random.Random(3), q, 5, 400)
     core = held_of(circuit).core
     for words in (0, 1, 311, 621, 622, 623):
@@ -211,3 +212,30 @@ def test_circuits_of_the_older_ways_draw_nothing():
         held.objects[0] = params
         assert noisy_shot(held.core, held.objects) is None
     assert states() == before
+
+
+def test_a_long_shot_beside_another_thread():
+    """No number comes twice, and none is lost, when somebody else draws in between."""
+    core = core_of_text("REPEAT 60000 {\n    X_ERROR(0.001) 0 1 2 3\n}\nM 0 1 2 3\n")
+    seed(4)
+    drawn = [random.getrandbits(32) for _ in range(3_000_000)]
+    seed(4)
+    seen, stop = [], threading.Event()
+
+    def other():
+        while not stop.is_set() and len(seen) < 500_000:
+            seen.append(random.getrandbits(32))
+
+    thread = threading.Thread(target=other)
+    thread.start()
+    try:
+        for _ in range(3):
+            noisy_shot(core)
+    finally:
+        stop.set()
+        thread.join()
+    used = len(seen) + 3 * 2 * 4 * 60000
+    follow = iter(drawn[:used + 2 * 1000])      # an error can draw a little more
+    assert all(value in follow for value in seen)
+    after = random.getrandbits(32)
+    assert after in drawn[used:used + 2000]

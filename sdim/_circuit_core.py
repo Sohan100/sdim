@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import random
 from array import array
-from functools import lru_cache, partial
+from functools import lru_cache
 from threading import RLock
 
 import numpy as np
@@ -55,9 +55,7 @@ def noiseless_shot(core, seed: int, shot: int = 0, resets: bool = True):
     return core.noiseless_shot(seed, shot, resets, _backend.native_isa())
 
 
-_PYTHON = random._inst
-_PYTHON_STATE = _PYTHON.randbytes, _PYTHON.getstate, _PYTHON.setstate
-_NUMPY_STATE = np.random.bytes, partial(np.random.get_state, legacy=False), np.random.set_state
+_PYTHON_BYTES, _NUMPY_BYTES = random._inst.randbytes, np.random.bytes
 _PYTHON_DRAWS = tuple((name, getattr(random, name)) for name in ("random", "uniform", "randint", "getrandbits"))
 _NUMPY_DRAWS = tuple((name, getattr(np.random, name)) for name in ("uniform", "randint"))
 
@@ -101,7 +99,7 @@ def _table_of(params, qudits: int, q: int):
 
 def noisy_records(core, objects=()):
     """
-    One shot with noise, by the draws of a tableau shot: `row()` is the array that
+    One shot with noise, by the draws of a tableau shot of sdim 2.0, for the tests against it: `row()` is the array that
     `Program(circuit).sample_measurements(1, method="tableau")` gives, `arrays()` and `results(...)` have the qudits and flags.
     Python's `random` and NumPy's global generator are left as that shot leaves them. The object keeps the errors, so a
     `LazyTableau` with it as `records` makes the tableau at the end of the shot when that is read. `objects` are those of the
@@ -114,7 +112,7 @@ def noisy_records(core, objects=()):
         tables = [None] * len(objects)
         for slot, qudits in core.tables():
             tables[slot] = _table_of(objects[slot], qudits, core.dimension)
-    return core.noisy_shot(_PYTHON_STATE, _NUMPY_STATE, tables, _backend.native_isa())
+    return core.noisy_shot(_PYTHON_BYTES, _NUMPY_BYTES, tables, _backend.native_isa())
 
 
 def noisy_shot(core, objects=()):

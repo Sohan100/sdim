@@ -16,6 +16,8 @@ The noisy surface code with d = 21 takes 932 rows and 183 KB, for any number of 
 
 Every change is one call that checks first and writes after that. No Python code runs in between, so no reader sees half of a change. Copies share the object until one of them changes. An engine holds it while it runs without the GIL, so an append from another thread makes a copy and the engine goes on with the old one.
 
+A failed allocation raises `MemoryError` and leaves the object as it was. One case is outside of our code. nanobind 3.1 keeps a table of all instances and lets it grow inside a `noexcept` function (`nb_type_put`, `inst_new_int`, `rehash_impl`). If that allocation fails, the process ends. It can happen to any call of the extension that makes such an object.
+
 ## How the engines run it
 
 `list_runs` gives an engine one entry for each row that runs, with a pointer to its words. The rounds of a loop get the same pointers, and no operation is copied.
@@ -31,7 +33,7 @@ What the frames need besides the rows is small. The size of a group of noise gat
 
 Both engines return None for what they don't know, such as a gate of `sdim.magic`, and the frames also for a noise gate with a table and for a detector whose text isn't a sum. The present ways then take the call. OUTPUT_QUBITS and DECISION do nothing in a run and are left out.
 
-The numbers of the shot with noise come from one class, `ShotDraws`, which another one can replace. It makes the draws of the tableau, N1 and outcomes from Python's `random` and N2 from NumPy's global generator. A shot knows how many words of a generator it needs at least. With few, it asks for these as bytes, and for more only when it needs more. With many, it copies the state, makes the words itself in blocks of 624, and sets the state at the end.
+The numbers of the shot with noise come from one class. `ShotDraws` makes the draws of sdim 2.0's tableau, N1 and outcomes from Python's `random` and N2 from NumPy's global generator. It is there for the tests against 2.0. It asks for the words that it needs as bytes, one block after the other, and never sets a state, since another thread can draw in between. Each random outcome is a call into Python, so it is slow for circuits with many of them.
 
 A second class, `CounterDraws`, takes its numbers from one 64-bit seed and draws nothing from the two generators. `counted_records` in `sdim/_circuit_core.py` runs it. The errors are those of shot 0 of `FrameForward`, from the stream $D = 1$. Random outcome $f$ of the circuit is shot 0 of fill $f$, from the stream $D = 2$, with the outcomes of RESET counted. The fills of the frames are not drawn, since the run knows which outcomes are random. So the shot is row 0 of a batch of records with the same seed. Tables and rates near 1 take a `ForwardPlan` made from the object's noise. No call of `Program` uses this shot yet.
 
@@ -123,7 +125,7 @@ With the counter based numbers, in another run on the same machine when everythi
 | 11 | 278 / 470 | 350 / 642 | 312 / 476 | 397 / 669 |
 | 21 | 1648 / 4918 | 1910 / 5510 | 1574 / 4930 | 1999 / 5589 |
 
-With the draws of today, at q = 3 on the same circuits it takes 104, 300 and 4675 at d = 3, 5 and 11, medians of 5 calls. `sample_measurements(1, method="tableau")` takes 1774, 4639 and 62041 on this branch. The branch with the noisy shot in C++ isn't in it.
+With the draws of 2.0, at q = 3 on the same circuits it takes 104, 300 and 4675 at d = 3, 5 and 11, medians of 5 calls. `sample_measurements(1, method="tableau")` takes 1774, 4639 and 62041 on this branch. The branch with the noisy shot in C++ isn't in it.
 
 At q = 3 on qutrit surface codes without loops, the first detector shot takes 11, 23, 96, 152 and 813, and the noiseless one 21, 76, 368, 590 and 4260. `one_shot` on the store of today takes 61, 171, 757, 1315 and 9156.
 

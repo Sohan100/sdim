@@ -17,30 +17,19 @@ namespace sdim_native {
 // A Mersenne Twister that somebody else owns, Python's or NumPy's.
 class TwisterOwner {
 public:
-    static constexpr int kWords = 624;
     virtual ~TwisterOwner() = default;
     // Draws the next `count` words.
     virtual void draw(std::uint32_t* to, std::int64_t count) = 0;
-    // The state, and how many words of its block have been read.
-    virtual int state(std::uint32_t* key) = 0;
-    virtual void set_state(const std::uint32_t* key, int place) = 0;
-    // With more words than this a copy of the state costs less than draw().
-    virtual std::int64_t most_drawn() const = 0;
 };
 
-// The words of a generator. A shot knows how many words it needs at least. With few, it draws just these, and more only when
-// it needs more, so the generator ends where the shot does. With many, it works on a copy of the state and gives that back.
+// The words of a generator. A shot knows how many words it needs at least. It draws these in blocks, and more only when it needs
+// more, so the generator ends where the shot does. It never sets a state, since another thread can draw between two calls.
 class Twister {
 public:
-    static constexpr int kWords = TwisterOwner::kWords;
     explicit Twister(TwisterOwner& owner) : owner_(owner) {}
 
     // Before the first word: fraction() will be called `fractions` times.
-    void begin(std::int64_t fractions);
-    // After the last one.
-    void end() {
-        if (copied_) owner_.set_state(key_.data(), kWords - static_cast<int>(end_ - at_));
-    }
+    void begin(std::int64_t fractions) { needed_ = 2 * fractions; }
 
     // The next number k < 2^53, for which random.random() is k / 2^53.
     std::uint64_t fraction() {
@@ -81,14 +70,11 @@ private:
         return word();
     }
     void more();
-    void advance();
-    void temper();
 
     TwisterOwner& owner_;
-    std::vector<std::uint32_t> words_, key_;
+    std::vector<std::uint32_t> words_;
     const std::uint32_t *at_ = nullptr, *end_ = nullptr;        // in words_
-    std::int64_t needed_ = 0, drawn_ = 0;       // words so far, with those of begin(), without a copy
-    bool copied_ = false;
+    std::int64_t needed_ = 0, drawn_ = 0;       // words so far, with those of begin()
 };
 
 // The error of a noise gate, X^x Z^z on its first qudit and on its second.
@@ -116,9 +102,9 @@ struct NoiseTable {
     bool uniform = false;
 };
 
-// Where a shot reads its numbers. This one makes the draws of the tableau in sdim/tableau/tableau_gates.py, N1 and outcomes
-// from Python's generator and N2 from NumPy's. CounterDraws below takes its place in
-// noisy_records for numbers of sdim's own.
+// Where a shot reads its numbers. This one makes the draws of sdim 2.0's tableau in sdim/tableau/tableau_gates.py, N1 and outcomes
+// from Python's generator and N2 from NumPy's. It is for the tests against 2.0 and not fast, with one call into Python for each
+// random outcome. CounterDraws below takes its place in noisy_records for the calls of users.
 class ShotDraws {
 public:
     ShotDraws(TwisterOwner& python_owner, TwisterOwner& numpy_owner) : python(python_owner), numpy(numpy_owner) {}
@@ -127,10 +113,7 @@ public:
         python.begin(ones);
         numpy.begin(twos);
     }
-    void end() {
-        python.end();
-        numpy.end();
-    }
+    void end() {}
     // What a kind of noise gate needs.
     struct Rate {
         std::uint64_t bound = 0;

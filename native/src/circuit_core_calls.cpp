@@ -275,15 +275,12 @@ nb::object frame_shots(Handle& self, I64 shots, U64 seed, nb::handle dtype, int 
     return nb::make_tuple(to_det, to_obs);
 }
 
-// Python's random or NumPy's global generator, by the functions of a tuple: one that gives so many bytes, one that gives the
-// state, and one that sets it.
-class Generator : public TwisterOwner {
+// Python's random or NumPy's global generator, by the function that gives so many bytes.
+class Generator final : public TwisterOwner {
 public:
-    explicit Generator(nb::tuple calls) : calls_(calls) {
-        if (nb::len(calls) != 3) throw nb::value_error("a generator is three functions");
-    }
+    explicit Generator(nb::handle bytes) : bytes_(nb::borrow(bytes)) {}
     void draw(std::uint32_t* to, I64 count) override {
-        const nb::object got = calls_[0](4 * count);
+        const nb::object got = bytes_(4 * count);
         if (!PyBytes_CheckExact(got.ptr()) || PyBytes_GET_SIZE(got.ptr()) != 4 * count) throw nb::type_error("these aren't the bytes");
         const auto* from = reinterpret_cast<const std::uint8_t*>(PyBytes_AS_STRING(got.ptr()));
         if constexpr (std::endian::native == std::endian::little) {
@@ -293,69 +290,17 @@ public:
         }
     }
 
-protected:
-    nb::tuple calls_;
-    nb::object state_;
-};
-
-// The state is (3, 624 words and the place, gauss_next).
-class PythonGenerator final : public Generator {
-public:
-    using Generator::Generator;
-    int state(std::uint32_t* key) override {
-        state_ = calls_[1]();
-        const nb::tuple from = nb::cast<nb::tuple>(state_[1]);
-        if (nb::cast<int>(state_[0]) != 3 || nb::len(from) != kWords + 1) throw nb::value_error("the state has another form");
-        for (int i = 0; i < kWords; ++i) {
-            const unsigned long v = PyLong_AsUnsignedLong(PyTuple_GET_ITEM(from.ptr(), i));
-            if (PyErr_Occurred()) throw nb::python_error();
-            key[i] = static_cast<std::uint32_t>(v);
-        }
-        return nb::cast<int>(from[kWords]);
-    }
-    void set_state(const std::uint32_t* key, int place) override {
-        const nb::object words = nb::steal(PyTuple_New(kWords + 1));
-        if (!words.is_valid()) throw nb::python_error();
-        for (int i = 0; i <= kWords; ++i) {
-            PyObject* v = PyLong_FromUnsignedLong(i < kWords ? key[i] : static_cast<std::uint32_t>(place));
-            if (v == nullptr) throw nb::python_error();
-            PyTuple_SET_ITEM(words.ptr(), i, v);
-        }
-        calls_[2](nb::make_tuple(state_[0], words, state_[2]));
-    }
-    I64 most_drawn() const override { return 1200; }
-};
-
-// The state is the dict of get_state(legacy=False).
-class NumpyGenerator final : public Generator {
-public:
-    using Generator::Generator;
-    int state(std::uint32_t* key) override {
-        state_ = calls_[1]();
-        const auto from = nb::cast<Key>(state_["state"]["key"]);
-        std::memcpy(key, from.data(), kWords * sizeof *key);
-        return nb::cast<int>(state_["state"]["pos"]);
-    }
-    void set_state(const std::uint32_t* key, int place) override {
-        const auto to = nb::cast<Key>(state_["state"]["key"]);
-        std::memcpy(to.data(), key, kWords * sizeof *key);
-        state_["state"]["pos"] = place;
-        calls_[2](state_);
-    }
-    I64 most_drawn() const override { return 15000; }
-
 private:
-    using Key = nb::ndarray<std::uint32_t, nb::shape<kWords>, nb::c_contig>;
+    nb::object bytes_;
 };
 
 // The CoreRecords of one noisy shot with the draws of the tableau. None, with nothing drawn, if other ways
 // have to take the circuit.
 // `tables` has None or (bounds, powers, uniform) for each slot (NoiseTable), as bytes of uint64 and uint32 numbers.
-nb::object noisy_shot(const Handle& self, nb::tuple python, nb::tuple numpy, nb::list tables, const char* isa_name) {
+nb::object noisy_shot(const Handle& self, nb::handle python, nb::handle numpy, nb::list tables, const char* isa_name) {
     const Isa isa = isa_of(isa_name);
     if (self.core->in_loop()) return nb::none();
-    PythonGenerator python_owner(python);
-    NumpyGenerator numpy_owner(numpy);
+    Generator python_owner(python), numpy_owner(numpy);
     ShotDraws draws(python_owner, numpy_owner);
     std::vector<NoiseTable> held(nb::len(tables));
     for (std::size_t i = 0; i < held.size(); ++i) {

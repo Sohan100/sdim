@@ -18,52 +18,14 @@ using U64 = std::uint64_t;
 // --------------------------------------------------------------------------
 // The generators.
 
-void Twister::begin(I64 fractions) {
-    needed_ = 2 * fractions;
-    copied_ = needed_ > owner_.most_drawn();
-    if (!copied_) return;
-    key_.resize(kWords);
-    words_.resize(kWords);
-    const int place = owner_.state(key_.data());
-    if (place < 0 || place > kWords) throw std::invalid_argument("the place of a generator is out of range");
-    if (place < kWords) temper();
-    at_ = words_.data() + place;
-    end_ = words_.data() + kWords;
-}
-
 void Twister::more() {
-    if (copied_) return advance();
-    const I64 count = needed_ - drawn_;
+    const I64 count = std::min<I64>(needed_ - drawn_, 1 << 14);
     if (count < 1) throw std::logic_error("a shot reads more words than it needs");
     words_.resize(static_cast<std::size_t>(count));
+    at_ = end_ = words_.data();
     owner_.draw(words_.data(), count);
-    drawn_ = needed_;
-    at_ = words_.data();
+    drawn_ += count;
     end_ = at_ + count;
-}
-
-void Twister::temper() {
-    for (int i = 0; i < kWords; ++i) {
-        U32 y = key_[static_cast<std::size_t>(i)];
-        y ^= y >> 11;
-        y ^= (y << 7) & 0x9d2c5680u;
-        y ^= (y << 15) & 0xefc60000u;
-        words_[static_cast<std::size_t>(i)] = y ^ y >> 18;
-    }
-}
-
-void Twister::advance() {
-    U32* const key = key_.data();
-    constexpr int kFar = 397, kNear = kWords - kFar;
-    const auto mix = [](U32 a, U32 b) {
-        const U32 y = (a & 0x80000000u) | (b & 0x7fffffffu);
-        return y >> 1 ^ ((~(b & 1) + 1) & 0x9908b0dfu);
-    };
-    for (int i = 0; i < kNear; ++i) key[i] = key[i + kFar] ^ mix(key[i], key[i + 1]);
-    for (int i = kNear; i < kWords - 1; ++i) key[i] = key[i - kNear] ^ mix(key[i], key[i + 1]);
-    key[kWords - 1] = key[kFar - 1] ^ mix(key[kWords - 1], key[0]);
-    temper();
-    at_ = words_.data();
 }
 
 template <bool kAbove>
