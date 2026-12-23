@@ -161,12 +161,12 @@ class ModelEvents:
 
 def sample_model(dem, shots: int, seed, dtype, postselect, bit_packed: bool) -> tuple | None:
     """`DetectorErrorModel.sample` for its checked `shots`, `dtype` and `bit_packed`, or None for the default walk."""
+    if type(dem.__dict__.get("mechanisms")) is not ModelStore:
+        # Raises for a wrong table, as the default walk does, before the plan reads it. A store has no tables.
+        dem._table_arrays()
     rows = _rows_of(dem, seed)
     if rows is None:
         return None
-    if type(dem.__dict__.get("mechanisms")) is not ModelStore:
-        # Raises for a wrong table, as the default walk does. A store has no tables.
-        dem._table_arrays()
     sampler = object.__new__(EventDemSampler)
     sampler._set(dem, seed, dtype, False, rows, None)
     return sampler.sample(shots, postselect=postselect, bit_packed=bit_packed)
@@ -178,12 +178,18 @@ def start(sampler, dem, seed, dtype, fast: bool) -> bool:
     if seed is None:
         # The default walk behind the sampler takes the same fresh entropy.
         seed = np.random.SeedSequence()
+    # The arrays of a store never change. A list can change later, so the default walk packs it now. It comes before the
+    # plan, which does not check the tables, so both routes refuse the same models with the same errors.
+    held = dem.__dict__.get("mechanisms")
+    try:
+        default = None if type(held) is ModelStore else _DefaultSampler(dem, seed, dtype)
+    except ValueError:
+        if not fast:
+            raise
+        return False        # the fast walk reports the error in its own order
     rows = _rows_of(dem, seed)
     if rows is None:
         return False
-    # The arrays of a store never change. A list can change later, so the default walk packs it now.
-    held = dem.__dict__.get("mechanisms")
-    default = None if type(held) is ModelStore else _DefaultSampler(dem, seed, dtype)
     sampler.__class__ = EventDemSampler
     sampler._set(dem, seed, dtype, fast, rows, default)
     return True

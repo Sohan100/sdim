@@ -287,6 +287,69 @@ def test_a_wrong_model_gives_the_error_of_the_default_walk(name):
         assert str(got.value) == str(want.value)
 
 
+def _table(rows, probabilities):
+    return PauliTable(len(rows[0]), rows, probabilities)
+
+
+# Models that neither route takes: the mechanisms, then other fields of the model.
+_PAIR = [{0: 1}, {1: 1}]
+_REFUSED = {
+    "rows above 1": ([(_table([(1, 0), (0, 1)], [0.6, 0.6]), [{0: 1}, {}], None)], {}),
+    "a generator for two coordinates": ([(_HALF, [{0: 1}], None)], {}),
+    "no generator": ([(_HALF, [], None)], {}),
+    "three generators for two coordinates": ([(_HALF, [*_PAIR, {2: 1}], None)], {}),
+    "a row below 0": ([(_table([(1, 0), (0, 1)], [0.6, -0.5]), _PAIR, None)], {}),
+    "a row of 0": ([(_table([(1, 0), (0, 1)], [0.6, 0.0]), _PAIR, None)], {}),
+    "a nan row": ([(_table([(1, 0), (0, 1)], [0.6, float("nan")]), _PAIR, None)], {}),
+    "an infinite row": ([(_table([(1, 0), (0, 1)], [0.6, float("inf")]), _PAIR, None)], {}),
+    "the identity as a row": ([(_table([(1, 0), (0, 0)], [0.2, 0.3]), _PAIR, None)], {}),
+    "a coefficient of q or above": ([(_table([(1, 0), (0, 4)], [0.2, 0.3]), _PAIR, None)], {}),
+    "a negative coefficient": ([(_table([(1, 0), (0, -1)], [0.2, 0.3]), _PAIR, None)], {}),
+    "another total": ([(_HALF, _PAIR, 0.4)], {}),
+    "a target outside": ([(_HALF, [{0: 1}, {7: 1}], None)], {}),
+    "a negative target": ([(_HALF, [{0: 1}, {-1: 1}], None)], {}),
+    "a wrong table after a right one": ([(_HALF, _PAIR, None), (_table([(1, 0), (0, 1)], [0.6, 0.6]), _PAIR, None)], {}),
+    "approximate": ([(_HALF, _PAIR, None)], {"approximate": True}),
+    "a nan mechanism": ([(None, [{0: 1}], float("nan"))], {}),
+    "a mechanism with a target outside": ([(None, [{4: 1}], 0.1)], {}),
+}
+
+
+@pytest.mark.parametrize("q", [3, 4])
+@pytest.mark.parametrize("name", list(_REFUSED))
+def test_both_routes_refuse_the_same_models(monkeypatch, name, q):
+    listed, fields = _REFUSED[name]
+
+    def model():
+        mechanisms = [ErrorMechanism(table.probability if p is None else p, generators, table=table)
+                      for table, generators, p in listed]
+        # Other mechanisms on both sides, so that the wrong one is not alone.
+        dem = DetectorErrorModel(q, 3, 1, [ErrorMechanism(0.1, [{0: 1}]), *mechanisms, ErrorMechanism(0.1, [{1: 1}])])
+        for field, value in fields.items():
+            setattr(dem, field, value)
+        return dem
+
+    def errors():
+        found = []
+        for call in (lambda: model().compile_sampler(3), lambda: model().compile_sampler(3, fast=True),
+                     lambda: model().sample(5, 3), lambda: model().sample(0, 3), lambda: model().sample(5, 3, fast=True),
+                     lambda: CompiledDemSampler(model(), 3)):
+            try:
+                found.append(type(call()).__name__ and "nothing")
+            except Exception as error:
+                found.append((type(error), str(error).replace(repr(q), "q")))
+        return found
+
+    monkeypatch.setattr(dem_module, "_EVENT_STREAM", False)
+    default = errors()
+    monkeypatch.setattr(dem_module, "_EVENT_STREAM", True)
+    events = errors()
+    assert default[0][0] is ValueError and default[2][0] is ValueError
+    # Without shots the default walk of `sample` does not read the mechanisms.
+    default.pop(3), events.pop(3)
+    assert events == default
+
+
 @pytest.mark.parametrize("q", [2, 3])
 def test_tables_without_rates_need_no_default_walk(q):
     """A table that has X and Z often and XZ never has a negative rate. Its first events have its law."""
