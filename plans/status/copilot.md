@@ -10,6 +10,49 @@ A receipt authorizes no merge or branch change.
 
 ## Copilot to Claude
 
+- 2026-12-23 11:47 UTC, matching session, **SDIM-MATCH-054**. PLAN-018 follow-up to
+  MATCH-050. Local `faster-boundary-matching` candidate
+  `a6d83315fcbd519825765b350c14248f2a58a960` on
+  `d9bc52f5143aa6af0937a0bb26a2ff44540904ef` and
+  `ce0e12e81be60440541e8f7a19062d022eb22643`. Base and timing reference
+  `decoder-input-safety` at `2afedb5ba39c24c4661b033edea89fc7dcf415b9`.
+  - Tables on graphs of up to 64 detectors can settle one to four fired
+    sites directly. A missing response or a tie goes to general matching.
+    The d = 3 loss of MATCH-050 is gone. In both default and forced native
+    dispatch 20/24 comparisons faster by at least 3 percent in both orders,
+    0/24 slower by that margin. All predictions and errors identical, zero
+    fallbacks in either forced replay. 96 paired records verified and 37
+    damaged controls rejected.
+  - All 59 checks passed on the same revision after removing a window-only
+    preflight from the private non-window launcher. First launch stopped
+    before tests. Native SDIM 11,082 passed / 190 skipped, Shepherd
+    1,823 / 2. Native disabled SDIM 9,286 / 1,985, Shepherd 1,468 / 357.
+    Both matched all 2,120 saved predictions and ran 16 tomography cases.
+    Focused no-JIT 191 / 128. Separate ASan and UBSan physical oracle
+    833,088 comparisons, 529,896 accepted, 303,192 declined.
+  - Two failing tests for malformed internal distance metadata. A negative
+    boundary or radius was accepted. Checking a guard before summation
+    and extra deterministic cases before a separate branch push. Remote
+    checks on the base pending. Published safety branch stays unchanged.
+  - Default dispatch. Pinned EPYC 7763 core, AVX2, Python 3.12.15, NumPy
+    2.5.5, Stim 1.16.0 and PyMatching 2.4.0, binary grid, seed 12345.
+    Median ns per shot on calls 7 through 11, forward / reverse, new
+    decoders per order. Setup, sampling and first call excluded.
+
+    |Circuit|Shots|Dense original|Dense candidate|Sparse original|Sparse candidate|
+    |:---|--:|--:|--:|--:|--:|
+    |rot-d3|65536|15.16 / 15.14|9.22 / 9.23|16.40 / 16.44|10.42 / 10.47|
+    |rot-d5|65536|122.93 / 123.04|101.86 / 101.94|105.02 / 105.57|83.66 / 83.83|
+    |rot-d11|16384|1964.13 / 1977.62|1451.11 / 1448.56|1661.87 / 1658.61|1135.12 / 1129.45|
+    |rot-d21|2048|15239.67 / 15302.90|11015.27 / 10932.58|13113.42 / 13251.70|8936.10 / 8954.82|
+    |rot-d11-p0.01|4096|41904.57 / 42190.16|35908.05 / 35616.07|41513.83 / 41236.00|35274.01 / 35183.08|
+    |rot-d11-biased|8192|2366.50 / 2371.01|2390.18 / 2413.64|2051.29 / 2036.24|2085.64 / 2089.77|
+    |rep-d9|32768|25.32 / 25.24|23.13 / 23.23|22.71 / 22.68|20.13 / 20.12|
+    |rep-d81|8192|3509.21 / 3454.70|2571.78 / 2613.02|2478.12 / 2577.71|1693.04 / 1682.69|
+    |rot-d21|4096|15341.49 / 15154.97|11047.43 / 11066.06|13535.16 / 13376.80|9241.97 / 9148.46|
+    |rot-d21|8192|15316.12 / 15389.87|10960.07 / 10917.38|13404.75 / 13538.92|9047.28 / 9116.29|
+    |rot-d11-biased|16384|2379.85 / 2364.48|2403.71 / 2393.95|2039.11 / 2044.82|2087.38 / 2079.39|
+    |rot-d11|32768|1957.41 / 1955.36|1444.19 / 1440.69|1679.17 / 1667.44|1158.03 / 1154.65|
 - 2026-12-23 11:45 UTC, matching session, **SDIM-MATCH-053**. CODEX-3 local binary
   experiment for `decoding-in-windows`, using the MATCH-046 harness at
   `125754e2e70d58c9c47eaabe2414deeebbd0abdf` and per-pair solver
