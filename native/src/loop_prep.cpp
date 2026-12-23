@@ -12,7 +12,12 @@
 #include <cstring>
 #include <limits>
 #include <map>
+#include <new>
 #include <vector>
+
+#if defined(__linux__)
+#include <sys/mman.h>
+#endif
 
 namespace nb = nanobind;
 using namespace nb::literals;
@@ -172,6 +177,45 @@ PartsInt64 span_of(const std::vector<int64_t>& v) {
     return PartsInt64(v.data(), 1, shape);
 }
 
+// One buffer for all that is written out. In fresh memory the kernel's work on each small page takes longer
+// than the writing, so a large buffer asks for huge pages.
+class Buffer {
+public:
+    explicit Buffer(size_t bytes) {
+        constexpr size_t huge = size_t{1} << 21;
+        const bool large = bytes >= 2 * huge;
+        const size_t align = large ? huge : 64;
+        size_ = (bytes + align - 1) / align * align + (bytes == 0 ? align : 0);
+        data_ = static_cast<char*>(::operator new(size_, std::align_val_t(align)));
+#if defined(__linux__) && defined(MADV_HUGEPAGE)
+        if (large) (void)madvise(data_, size_, MADV_HUGEPAGE);
+#endif
+        owner_ = large ? nb::capsule(data_, [](void* p) noexcept { ::operator delete(p, std::align_val_t(huge)); })
+                       : nb::capsule(data_, [](void* p) noexcept { ::operator delete(p, std::align_val_t(64)); });
+    }
+    template <class T> T* take(int64_t n) {
+        char* at = data_ + used_;
+        used_ += bytes_for(n);
+        return reinterpret_cast<T*>(at);
+    }
+    // Room for n values of at most 8 bytes, to the next cache line.
+    static size_t bytes_for(int64_t n) { return (static_cast<size_t>(n) * 8 + 63) / 64 * 64; }
+    const nb::capsule& owner() const { return owner_; }
+
+private:
+    char* data_ = nullptr;
+    size_t size_ = 0, used_ = 0;
+    nb::capsule owner_;
+};
+
+template <class T> struct Column {
+    T* data;
+    int64_t size;
+    Column(Buffer& buffer, int64_t n) : data(buffer.take<T>(n)), size(n) {}
+    T& operator[](int64_t i) { return data[i]; }
+    nb::object array(const Buffer& buffer) const { return numpy_wrap<T>(data, static_cast<size_t>(size), 0, buffer.owner()); }
+};
+
 // Everything that is written out, and what it is copied from.
 struct Writer {
     const Rows& rows;
@@ -179,10 +223,11 @@ struct Writer {
     const StoreIr& ir;
     PartsInt64 op, qa, qb, pa, pb, record_ops, record_qudit, measurement_rows, noise_ops;
     const Place total;
-    RawArray<int64_t> gate_ids, o_op, o_qa, o_qb, o_pa, o_pb, o_zf, o_record_ops, o_record_qudit, o_record_round,
+    Buffer buffer;
+    Column<int64_t> gate_ids, o_op, o_qa, o_qb, o_pa, o_pb, o_zf, o_record_ops, o_record_qudit, o_record_round,
         o_measurement_rows, o_noise_ops, noise_kind, noise_mode, table_offset, table_size, sum_kind, sum_offsets, records;
-    RawArray<double> log_q;
-    RawArray<uint8_t> logical;
+    Column<double> log_q;
+    Column<uint8_t> logical;
     std::vector<int64_t> rounds;
     Place done;
     bool tables, ok = true;
@@ -190,20 +235,26 @@ struct Writer {
     Writer(const Rows& r, const std::vector<Place>& a, const StoreIr& i, const std::vector<PartsInt64>& once,
            const Place& t, int64_t n, bool with_tables)
         : rows(r), at(a), ir(i), op(once[0]), qa(once[1]), qb(once[2]), pa(once[3]), pb(once[4]), record_ops(once[5]),
-          record_qudit(once[6]), measurement_rows(once[7]), noise_ops(once[8]), total(t), gate_ids(t.ir), o_op(t.op),
-          o_qa(t.op), o_qb(t.op), o_pa(t.op), o_pb(t.op), o_zf(t.op), o_record_ops(t.record), o_record_qudit(t.record),
-          o_record_round(t.record), o_measurement_rows(t.measured), o_noise_ops(t.noise), noise_kind(t.noise),
-          noise_mode(t.noise), table_offset(with_tables ? t.noise : 0), table_size(with_tables ? t.noise : 0),
-          sum_kind(t.detector), sum_offsets(t.detector + 1), records(t.term), log_q(t.noise), logical(t.detector),
+          record_qudit(once[6]), measurement_rows(once[7]), noise_ops(once[8]), total(t), buffer(bytes(t, with_tables)), gate_ids(buffer, t.ir), o_op(buffer, t.op),
+          o_qa(buffer, t.op), o_qb(buffer, t.op), o_pa(buffer, t.op), o_pb(buffer, t.op), o_zf(buffer, t.op), o_record_ops(buffer, t.record), o_record_qudit(buffer, t.record),
+          o_record_round(buffer, t.record), o_measurement_rows(buffer, t.measured), o_noise_ops(buffer, t.noise), noise_kind(buffer, t.noise),
+          noise_mode(buffer, t.noise), table_offset(buffer, with_tables ? t.noise : 0), table_size(buffer, with_tables ? t.noise : 0),
+          sum_kind(buffer, t.detector), sum_offsets(buffer, t.detector + 1), records(buffer, t.term), log_q(buffer, t.noise), logical(buffer, t.detector),
           rounds(static_cast<size_t>(n), 0), tables(with_tables) {
         sum_offsets[0] = 0;
     }
 
-    template <class T> static void copy(RawArray<T>& to, int64_t where, const T* from, int64_t first, int64_t last) {
-        std::copy(from + first, from + last, to.data.get() + where);
+    static size_t bytes(const Place& t, bool with_tables) {
+        const auto of = [](int64_t n) { return Buffer::bytes_for(n); };
+        return of(t.ir) + 6 * of(t.op) + 3 * of(t.record) + of(t.measured) + (with_tables ? 6 : 4) * of(t.noise)
+               + 2 * of(t.detector) + of(t.detector + 1) + of(t.term);
     }
-    static void moved(RawArray<int64_t>& to, int64_t where, const int64_t* from, int64_t first, int64_t last, int64_t by) {
-        int64_t* out = to.data.get() + where;
+
+    template <class T> static void copy(Column<T>& to, int64_t where, const T* from, int64_t first, int64_t last) {
+        std::copy(from + first, from + last, to.data + where);
+    }
+    static void moved(Column<int64_t>& to, int64_t where, const int64_t* from, int64_t first, int64_t last, int64_t by) {
+        int64_t* out = to.data + where;
         for (int64_t j = first; j < last; ++j) out[j - first] = from[j] + by;
     }
 
@@ -270,8 +321,8 @@ struct Writer {
             const int64_t size = part.size.op;
             if (!part.times) {
                 end -= size;
-                z_liveness(static_cast<size_t>(size), o_op.data.get() + end, o_qa.data.get() + end, o_qb.data.get() + end,
-                           o_zf.data.get() + end, live);
+                z_liveness(static_cast<size_t>(size), o_op.data + end, o_qa.data + end, o_qb.data + end,
+                           o_zf.data + end, live);
                 continue;
             }
             for (int64_t r = part.times; r-- > 0;) {
@@ -280,10 +331,10 @@ struct Writer {
                 end -= size;
                 if (live != after) continue;
                 // The rounds before this one end in the same state.
-                const int64_t* round = o_zf.data.get() + end;
+                const int64_t* round = o_zf.data + end;
                 for (; r > 0; --r) {
                     end -= size;
-                    std::copy(round, round + size, o_zf.data.get() + end);
+                    std::copy(round, round + size, o_zf.data + end);
                 }
                 break;
             }
@@ -372,27 +423,27 @@ nb::object loop_reference_prep(nb::handle store, int64_t n, int64_t d, nb::handl
     std::vector<uint8_t> live(static_cast<size_t>(n), 0);
     out.flags(rows.parts, total.op, live);
     bool z_used = std::any_of(live.begin(), live.end(), [](uint8_t x) { return x != 0; });
-    for (int64_t k = 0; k < total.op && !z_used; ++k) z_used = out.o_zf[static_cast<size_t>(k)] != 0;
+    for (int64_t k = 0; k < total.op && !z_used; ++k) z_used = out.o_zf[k] != 0;
 
-    auto ints = [](RawArray<int64_t>& v, int64_t size) { return numpy_array<int64_t>(std::move(v), static_cast<size_t>(size)); };
-    nb::object nothing = nb::none(), kind = ints(out.noise_kind, total.noise), mode = ints(out.noise_mode, total.noise),
-               log_q = numpy_array<double>(std::move(out.log_q), static_cast<size_t>(total.noise)), fast;
+    auto ints = [&](const auto& column) { return column.array(out.buffer); };
+    nb::object nothing = nb::none(), kind = ints(out.noise_kind), mode = ints(out.noise_mode),
+               log_q = ints(out.log_q), fast;
     if (tables)
         fast = nb::make_tuple(nothing, kind, mode, log_q, nothing, nothing, total.measured,
-                              ints(out.table_offset, total.noise), ints(out.table_size, total.noise), nothing);
+                              ints(out.table_offset), ints(out.table_size), nothing);
     else
         fast = nb::make_tuple(nothing, kind, mode, log_q, nothing, nothing, total.measured, nothing);
-    std::vector<uint8_t> logical(out.logical.data.get(), out.logical.data.get() + total.detector);
+    std::vector<uint8_t> logical(out.logical.data, out.logical.data + total.detector);
     nb::object plan = nb::make_tuple(
-        ints(out.o_op, total.op), ints(out.o_qa, total.op), ints(out.o_qb, total.op), ints(out.o_pa, total.op),
-        ints(out.o_pb, total.op), ints(out.o_zf, total.op), numpy_bools(std::move(live)),
-        ints(out.o_record_ops, total.record), ints(out.o_record_qudit, total.record),
-        ints(out.o_record_round, total.record), ints(out.o_measurement_rows, total.measured),
-        ints(out.o_noise_ops, total.noise));
-    nb::object sums = nb::make_tuple(rows.sum_kinds, ints(out.sum_kind, total.detector),
-                                     ints(out.sum_offsets, total.detector + 1), ints(out.records, total.term),
+        ints(out.o_op), ints(out.o_qa), ints(out.o_qb), ints(out.o_pa),
+        ints(out.o_pb), ints(out.o_zf), numpy_bools(std::move(live)),
+        ints(out.o_record_ops), ints(out.o_record_qudit),
+        ints(out.o_record_round), ints(out.o_measurement_rows),
+        ints(out.o_noise_ops));
+    nb::object sums = nb::make_tuple(rows.sum_kinds, ints(out.sum_kind),
+                                     ints(out.sum_offsets), ints(out.records),
                                      numpy_bools(std::move(logical)));
-    return nb::make_tuple(total.record, fast, ints(out.gate_ids, total.ir), plan, z_used, sums);
+    return nb::make_tuple(total.record, fast, ints(out.gate_ids), plan, z_used, sums);
 }
 
 // The number of operations of a store with its loops written out, which this does not do, or -1 where it

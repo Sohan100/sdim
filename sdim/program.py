@@ -1846,33 +1846,16 @@ def _linear_sums(sums, compiled_detectors: dict, dimension: int, rows: np.ndarra
         functions.append(function)
         widths.append(len(form[1]))
         reduced += form[1].values()
-    counts = np.diff(offsets)
-    if (np.array(widths, dtype=np.int64)[kind_of] != counts).any():
-        return None             # a coefficient that is 0 mod q
-    # The place of each record's coefficient in `reduced`: the start of its kind and its place in the sum.
-    starts = np.cumsum([0] + widths)[kind_of]
-    coefs = np.array(reduced, dtype=np.int64)[np.repeat(starts - offsets[:-1], counts) + np.arange(records.shape[0])]
-    if int(records.max()) >= rows.shape[0]:
+    # None for a record without a row, and for a coefficient that is 0 mod q.
+    linear = _backend._native().sum_rows(kind_of, offsets, records, logical, np.array(widths, dtype=np.int64),
+                                         np.array(reduced, dtype=np.int64), rows)
+    if linear is None:
         return None
-    measured, linear = rows[records], []
-    if logical.any():
-        logical_terms = np.repeat(logical, counts)
-    for wanted in (False, True):
-        some = logical == wanted
-        width = int(np.count_nonzero(some))
-        if width == logical.shape[0]:
-            parts = offsets, measured, coefs
-        elif width:
-            terms = logical_terms == wanted
-            parts = np.concatenate((np.zeros(1, dtype=np.int64), np.cumsum(counts[some]))), measured[terms], coefs[terms]
-        else:
-            linear.append(None)
-            continue
-        linear.append((*parts, np.zeros(width, dtype=np.int64), np.arange(width, dtype=np.int64)))
-    function_of = functions * kind_of.shape[0] if len(functions) == 1 else [functions[k] for k in kind_of.tolist()]
+    function_of = functions * kind_of.shape[0] if len(functions) == 1 else (
+        list(map(functions.__getitem__, kind_of.tolist())))
     entries = _PendingEntries((_sum_entries, offsets, records, [""] * logical.shape[0], logical))
     observables = int(np.count_nonzero(logical))
-    return entries, function_of, None, [], logical.shape[0] - observables, observables, tuple(linear)
+    return entries, function_of, None, [], logical.shape[0] - observables, observables, linear
 
 
 def _store_detectors(operations, detector_at: np.ndarray, detector_seen: np.ndarray, dimension: int,

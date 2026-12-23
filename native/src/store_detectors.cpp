@@ -171,10 +171,66 @@ nb::object store_sums(nb::handle store, In positions, In seen) {
                           numpy_bools(std::move(logical)));
 }
 
+// The linear rows of _DetectorProgram, (detectors, observables), of detectors whose sums are of the given
+// kinds: a detector of kind k reads widths[k] records, whose coefficients follow those of the kinds before in
+// coefs, at rows[record]. None for another number of records, or a record without a row.
+nb::object sum_rows(In kind_of, In offsets, In records, nb::ndarray<const bool, nb::ndim<1>, nb::c_contig, nb::device::cpu> logical,
+                    In widths, In coefs, In rows) {
+    const std::int64_t n = static_cast<std::int64_t>(kind_of.shape(0)), kinds = static_cast<std::int64_t>(widths.shape(0));
+    if (offsets.shape(0) != kind_of.shape(0) + 1 || logical.shape(0) != kind_of.shape(0)) return nb::none();
+    std::vector<std::int64_t> first(static_cast<std::size_t>(kinds) + 1, 0);
+    for (std::int64_t k = 0; k < kinds; ++k) {
+        if (widths.data()[k] < 0) return nb::none();
+        first[k + 1] = first[k] + widths.data()[k];
+    }
+    if (first[kinds] != static_cast<std::int64_t>(coefs.shape(0)) || offsets.data()[0] != 0
+        || offsets.data()[n] != static_cast<std::int64_t>(records.shape(0)))
+        return nb::none();
+    std::int64_t count[2] = {0, 0}, terms[2] = {0, 0};
+    for (std::int64_t i = 0; i < n; ++i) {
+        const std::int64_t k = kind_of.data()[i], size = offsets.data()[i + 1] - offsets.data()[i];
+        if (k < 0 || k >= kinds || size != widths.data()[k]) return nb::none();
+        ++count[logical.data()[i]];
+        terms[logical.data()[i]] += size;
+    }
+    nb::object made[2];
+    for (int which = 0; which < 2; ++which) {
+        if (!count[which]) {
+            made[which] = nb::none();
+            continue;
+        }
+        const auto width = static_cast<std::size_t>(count[which]), size = static_cast<std::size_t>(terms[which]);
+        RawArray<std::int64_t> ends(width + 1), row(size), coef(size), consts(width), columns(width);
+        ends[0] = 0;
+        std::size_t c = 0, t = 0;
+        for (std::int64_t i = 0; i < n; ++i) {
+            if (logical.data()[i] != (which == 1)) continue;
+            const std::int64_t* from = coefs.data() + first[kind_of.data()[i]];
+            for (std::int64_t j = offsets.data()[i]; j < offsets.data()[i + 1]; ++j, ++t) {
+                const std::int64_t record = records.data()[j];
+                if (record < 0 || record >= static_cast<std::int64_t>(rows.shape(0))) return nb::none();
+                row[t] = rows.data()[record];
+                coef[t] = *from++;
+            }
+            consts[c] = 0;
+            columns[c] = static_cast<std::int64_t>(c);
+            ends[++c] = static_cast<std::int64_t>(t);
+        }
+        made[which] = nb::make_tuple(numpy_array<std::int64_t>(std::move(ends), width + 1),
+                                     numpy_array<std::int64_t>(std::move(row), size),
+                                     numpy_array<std::int64_t>(std::move(coef), size),
+                                     numpy_array<std::int64_t>(std::move(consts), width),
+                                     numpy_array<std::int64_t>(std::move(columns), width));
+    }
+    return nb::make_tuple(made[0], made[1]);
+}
+
 }  // namespace
 
 void bind_store_detectors(nb::module_& m) {
     m.def("store_sums_in_range", &store_sums_in_range, "store"_a, "need"_a);
+    m.def("sum_rows", &sum_rows, "kind_of"_a.noconvert(), "offsets"_a.noconvert(), "records"_a.noconvert(),
+          "logical"_a.noconvert(), "widths"_a.noconvert(), "coefs"_a.noconvert(), "rows"_a.noconvert());
     m.def("store_sums", &store_sums, "store"_a, "positions"_a.noconvert(), "seen"_a.noconvert());
 }
 
