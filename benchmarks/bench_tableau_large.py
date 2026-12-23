@@ -6,6 +6,7 @@ Every call runs a circuit that ran once before. The circuits are, on n qubits,
     scrambled   20 layers of H, S and CX on random qubits, then every qubit is measured
     shallow     3 such layers, then every qubit is measured
     layers      20 such layers with a random tenth of the qubits measured after each, then every qubit
+    many        20 such layers, then 1,000 measurements of random qubits, one after the other
     surface     3 rounds of a rotated surface-code memory (n is the nearest size)
 
 Columns: `sample_measurements(1, method="tableau")` on a kept Program, the kernel alone, the shot on
@@ -56,7 +57,7 @@ def make(family: str, n: int) -> stim.Circuit:
         out.append("CX", qubits[:n // 2 * 2])
         if family == "layers":
             out.append("M", rng.sample(qubits, max(1, n // 10)))
-    out.append("M", range(n))
+    out.append("M", [rng.randrange(n) for _ in range(1000)] if family == "many" else range(n))
     return out
 
 
@@ -80,7 +81,7 @@ def median_ms(call, budget: float) -> float:
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--circuits", nargs="+", default=["scrambled", "shallow", "layers", "surface"])
+    ap.add_argument("--circuits", nargs="+", default=["scrambled", "shallow", "layers", "many", "surface"])
     ap.add_argument("--sizes", nargs="+", type=int, default=[20, 50, 100, 300, 1000, 3000])
     ap.add_argument("--rows", type=int, default=1000)
     ap.add_argument("--budget", type=float, default=1.0, help="seconds per number")

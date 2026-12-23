@@ -168,6 +168,12 @@ public:
     }
     void flip(std::int32_t i) { phase_[i] ^= 2; }
 
+    // Before a block of gates that multiply strings. On many qubits they bring most strings up to date one by one,
+    // which one pass over all strings does for less.
+    SDIM_INLINE void before_products(I64 gates) {
+        if (count_ >= 4 && 4 * gates >= n_) flush();
+    }
+
     // String i times string j, and i^extra.
     SDIM_INLINE void multiply(std::int32_t i, std::int32_t j, int extra) {
         if (seen_[i] != seen_[j]) {
@@ -729,6 +735,12 @@ SDIM_INLINE void run(const FlatOps& ops, const std::uint8_t* live, const ColumnD
         deterministic.push_back(fixed);
     };
     for (const OpBlock& block : ops.blocks) {
+        switch (block.op) {
+            case Op::p: case Op::p_inv: case Op::cnot: case Op::cnot_inv: case Op::cz: case Op::cz_inv:
+                t.before_products(block.end - block.start);
+                break;
+            default: break;
+        }
         for (I64 i = block.start; i < block.end; ++i) {
             const I64 q = ops.qudits[i];
             const unsigned after = live[i];
