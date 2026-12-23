@@ -146,32 +146,64 @@ class CliffordTableau:
     def __init__(self, num_qudits: int, dimension: int = 2):
         """The identity."""
         eye = np.eye(num_qudits, dtype=np.int64)
-        self.xs = PauliString(eye, 0 * eye, dimension)
-        self.zs = PauliString(0 * eye, eye, dimension)
+        self._set(PauliString(eye, 0 * eye, dimension), PauliString(0 * eye, eye, dimension))
+
+    def _set(self, xs, zs):
+        self.num_qudits, self.dimension, self._images, self._block = len(xs), xs.dimension, (xs, zs), None
 
     @classmethod
     def _of(cls, xs, zs):
         made = object.__new__(cls)
-        made.xs, made.zs = xs, zs
+        made._set(xs, zs)
         return made
 
-    @property
-    def num_qudits(self) -> int:
-        return len(self.xs)
+    # At q = 2 the C++ kernels take and give a whole tableau as one block of bits, (2, 2 n, words), x and then z of
+    # the images of all X and all Z, and 2 n phases.  The block and the strings are made from each other when needed.
+    @classmethod
+    def _of_block(cls, bits, phases, n):
+        made = object.__new__(cls)
+        made.num_qudits, made.dimension, made._images, made._block = n, 2, None, (bits, phases)
+        return made
+
+    def _as_block(self):
+        if self._block is None:
+            xs, zs = self._images
+            bits = np.stack([np.concatenate(parts) for parts in zip(xs._as_words(), zs._as_words())])
+            self._block = bits, np.concatenate([xs.phase, zs.phase]).astype(np.uint8)
+        return self._block
+
+    def _strings(self):
+        if self._images is None:
+            (bits, phases), n = self._block, self.num_qudits
+            self._images = tuple(PauliString._of_words(bits[0, part], bits[1, part], phases[part], n)
+                                 for part in (slice(0, n), slice(n, 2 * n)))
+        return self._images
 
     @property
-    def dimension(self) -> int:
-        return self.xs.dimension
+    def xs(self) -> PauliString:
+        return self._strings()[0]
+
+    @property
+    def zs(self) -> PauliString:
+        return self._strings()[1]
+
+    @staticmethod
+    def _new_block(n):
+        return np.empty((2, 2 * n, (n + 63) // 64), dtype=np.uint64), np.empty(2 * n, dtype=np.uint8)
 
     def __len__(self) -> int:
-        return len(self.xs)
+        return self.num_qudits
 
     def __repr__(self) -> str:
         return f"<CliffordTableau of {len(self)} qudits of dimension {self.dimension}>"
 
     def __eq__(self, other):
         """Whether both are the same operation, up to a global phase."""
-        return self.xs == other.xs and self.zs == other.zs if isinstance(other, CliffordTableau) else NotImplemented
+        if not isinstance(other, CliffordTableau):
+            return NotImplemented
+        if self._block is not None and other._block is not None:
+            return self.num_qudits == other.num_qudits and all(map(np.array_equal, self._block, other._block))
+        return self.xs == other.xs and self.zs == other.zs
 
     __hash__ = None
 
@@ -233,8 +265,16 @@ class CliffordTableau:
             ValueError: If two strings do not commute, no state has them all, or the two options do not allow
                 what is there.  The message names the strings.
         """
-        strings = _checked_stabilizers(stabilizers, num_qudits, dimension)
         module = _backend._choose(_BACKEND)
+        if (module is not None and type(stabilizers) is PauliString and stabilizers.dimension == 2
+                and num_qudits is None and dimension in (None, 2) and stabilizers.shape == (len(stabilizers),)):
+            # The usual case in one call.  Whatever it refuses goes on below.
+            n = len(stabilizers)
+            bits, phases = cls._new_block(n)
+            if module.tableau_from_stabilizers(*stabilizers._as_words(), stabilizers.phase, n, bits, phases,
+                                               _backend.native_isa()):
+                return cls._of_block(bits, phases, n)
+        strings = _checked_stabilizers(stabilizers, num_qudits, dimension)
         if module is not None:
             made = cls._from_stabilizers_native(module, strings, allow_redundant, allow_underconstrained)
             if made is not None:
@@ -363,15 +403,20 @@ class CliffordTableau:
         return PauliString._of(x.reshape(strings.x.shape), z.reshape(strings.x.shape), phase.reshape(strings.shape), q)
 
     def _products_native(self, module, strings):
-        images = [np.concatenate(parts) for parts in zip(self.xs._as_words(), self.zs._as_words())]
-        phases = np.concatenate([self.xs.phase, self.zs.phase]).astype(np.uint8)
+        images, phases = self._as_block()
         (mx, mz), phase = strings._as_words(), strings.phase.astype(np.uint8)
         x, z = np.empty((2, *mx.shape), dtype=np.uint64)
-        module.pauli_products_qubits(mx, mz, *images, phases, len(self), x, z, phase, _backend.native_isa())
+        module.pauli_products_qubits(mx, mz, images[0], images[1], phases, len(self), x, z, phase, _backend.native_isa())
         return PauliString._of_words(x, z, phase, len(self))
 
     def then(self, second: CliffordTableau) -> CliffordTableau:
         """The operation V U for the operation V = second."""
+        module = _backend._choose(_BACKEND) if self.dimension == 2 == second.dimension else None
+        if module is not None and self.num_qudits == second.num_qudits:
+            n = self.num_qudits
+            bits, phases = self._new_block(n)
+            module.tableau_then(*self._as_block(), *second._as_block(), n, bits, phases, _backend.native_isa())
+            return self._of_block(bits, phases, n)
         return self._of(second(self.xs), second(self.zs))
 
     def __mul__(self, other) -> CliffordTableau:
@@ -389,15 +434,11 @@ class CliffordTableau:
                       for part in (xs, zs)]
             return self._of(xs.times_phase(-phases[0]), zs.times_phase(-phases[1]))
         module = _backend._choose(_BACKEND)
-        if module is None:
-            xs, zs = PauliString(self.zs.z.T, self.xs.z.T), PauliString(self.zs.x.T, self.xs.x.T)
-        else:
-            turned = []
-            for part in (*self.xs._as_words(), *self.zs._as_words()):
-                turned.append(np.empty_like(part))
-                module.transpose_bits(part, turned[-1])
-            zeros = np.zeros(n, dtype=np.int64)
-            xs, zs = (PauliString._of_words(turned[a], turned[b], zeros, n) for a, b in ((3, 1), (2, 0)))
+        if module is not None:
+            bits, phases = self._new_block(n)
+            module.tableau_inverse(*self._as_block(), n, bits, phases, _backend.native_isa())
+            return self._of_block(bits, phases, n)
+        xs, zs = PauliString(self.zs.z.T, self.xs.z.T), PauliString(self.zs.x.T, self.xs.x.T)
         # U takes each of these to its generator, up to the phase that they need.
         return self._of(xs.times_phase(-self(xs).phase), zs.times_phase(-self(zs).phase))
 

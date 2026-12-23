@@ -475,13 +475,8 @@ void pauli_products_qubits(In<U64, 2> mx, In<U64, 2> mz, In<U64, 2> gx, In<U64, 
 }
 
 // The transpose of n rows of n bits.
-void transpose_bits(In<U64, 2> from, InOut<U64, 2> to) {
-    const I64 n = static_cast<I64>(from.shape(0)), stride = (n + 63) / 64;
-    if (!has_shape(from, n, stride) || !has_shape(to, n, stride))
-        throw std::invalid_argument("the arrays do not belong together");
-    const U64* const in = from.data();
-    U64* const out = to.data();
-    nb::gil_scoped_release release;
+void transpose(const U64* in, U64* out, I64 n) {
+    const I64 stride = (n + 63) / 64;
     for (I64 i = 0; i < stride; ++i) {
         for (I64 j = 0; j < stride; ++j) {
             U64 block[64];
@@ -497,6 +492,88 @@ void transpose_bits(In<U64, 2> from, InOut<U64, 2> to) {
             for (I64 r = 0; r < 64 && 64 * j + r < n; ++r) out[(64 * j + r) * stride + i] = block[r];
         }
     }
+}
+
+// A whole tableau at q = 2: bits of shape (2, 2 n, stride), first x and then z, of the images of X_0 .. X_n-1 and
+// Z_0 .. Z_n-1, and their 2 n phases mod 4.
+struct TableauShape {
+    I64 n, stride, rows;
+
+    template <class Bits_, class Phases>
+    void check(const Bits_& bits, const Phases& phases) const {
+        if (bits.shape(0) != 2 || static_cast<I64>(bits.shape(1)) != rows ||
+            static_cast<I64>(bits.shape(2)) != stride || static_cast<I64>(phases.shape(0)) != rows)
+            throw std::invalid_argument("the arrays do not belong together");
+    }
+};
+
+TableauShape shape_of(I64 n) {
+    if (n < 0) throw std::invalid_argument("n must not be negative");
+    return {n, (n + 63) / 64, 2 * n};
+}
+
+// The operation a and then b.
+void tableau_then(In<U64, 3> a, In<U8> a_phase, In<U64, 3> b, In<U8> b_phase, I64 n, InOut<U64, 3> out,
+                  InOut<U8> out_phase, const char* isa) {
+    const TableauShape shape = shape_of(n);
+    shape.check(a, a_phase);
+    shape.check(b, b_phase);
+    shape.check(out, out_phase);
+    const I64 z = shape.rows * shape.stride;
+    std::copy(a_phase.data(), a_phase.data() + shape.rows, out_phase.data());
+    run_job(ProductsJob{a.data(), a.data() + z, shape.rows, b.data(), b.data() + z, b_phase.data(), n, shape.stride,
+                        out.data(), out.data() + z, out_phase.data()},
+            isa);
+}
+
+void tableau_inverse(In<U64, 3> a, In<U8> a_phase, I64 n, InOut<U64, 3> out, InOut<U8> out_phase, const char* isa) {
+    const TableauShape shape = shape_of(n);
+    shape.check(a, a_phase);
+    shape.check(out, out_phase);
+    const I64 z = shape.rows * shape.stride, half = n * shape.stride;
+    // [[A, B], [C, D]] becomes [[D^T, B^T], [C^T, A^T]].
+    transpose(a.data() + z + half, out.data(), n);
+    transpose(a.data() + z, out.data() + z, n);
+    transpose(a.data() + half, out.data() + half, n);
+    transpose(a.data(), out.data() + z + half, n);
+    // a takes each of these to its generator, up to the phase that it needs.
+    std::vector<U64> scratch(static_cast<std::size_t>(2 * z));
+    U8* const phase = out_phase.data();
+    std::fill(phase, phase + shape.rows, U8{0});
+    run_job(ProductsJob{out.data(), out.data() + z, shape.rows, a.data(), a.data() + z, a_phase.data(), n, shape.stride,
+                        scratch.data(), scratch.data() + z, phase},
+            isa);
+    for (I64 r = 0; r < shape.rows; ++r) phase[r] = static_cast<U8>(-phase[r] & 3);
+}
+
+// The tableau of n independent stabilizers of n qubits, or false if they are not that.
+bool tableau_from_stabilizers(In<U64, 2> x, In<U64, 2> z, In<I64> phase, I64 n, InOut<U64, 3> out, InOut<U8> out_phase,
+                              const char* isa) {
+    const TableauShape shape = shape_of(n);
+    const I64 stride = shape.stride, size = n * stride, half = shape.rows * stride;
+    shape.check(out, out_phase);
+    if (!has_shape(x, n, stride) || !has_shape(z, n, stride) || static_cast<I64>(phase.shape(0)) != n)
+        throw std::invalid_argument("the arrays do not belong together");
+    const auto letters = [&](const U64* a, const U64* b) {
+        int count = 0;
+        for (I64 w = 0; w < stride; ++w) count += std::popcount(a[w] & b[w]);
+        return count & 3;
+    };
+    for (I64 k = 0; k < n; ++k)
+        if ((phase.data()[k] - letters(x.data() + k * stride, z.data() + k * stride)) & 1) return false;
+    std::vector<U64> copies(static_cast<std::size_t>(2 * size));
+    std::copy(x.data(), x.data() + size, copies.data());
+    std::copy(z.data(), z.data() + size, copies.data() + size);
+    std::vector<I64> kept(static_cast<std::size_t>(n));
+    U64 *const tx = out.data(), *const tz = tx + half;
+    std::fill(tx, tx + 2 * half, U64{0});
+    I64 found = 0, clash = -1;
+    run_job(StabilizersJob<BitSteps>{n, 2, n, copies.data(), copies.data() + size, kept.data(), tx, tz, &found, &clash},
+            isa);
+    if (clash >= 0 || found < n) return false;
+    for (I64 r = 0; r < shape.rows; ++r)
+        out_phase.data()[r] = static_cast<U8>(r < n ? letters(tx + r * stride, tz + r * stride) : phase.data()[r - n] & 3);
+    return true;
 }
 
 // (independent strings, first string that does not commute with one before it or -1).  Writes the labels of a
@@ -524,7 +601,9 @@ nb::tuple stabilizer_tableau(InOut<typename Steps::Cell, 2> x, InOut<typename St
 
 void bind_tableau_algebra(nb::module_& m) {
     m.def("pauli_products_qubits", &pauli_products_qubits);
-    m.def("transpose_bits", &transpose_bits);
+    m.def("tableau_then", &tableau_then);
+    m.def("tableau_inverse", &tableau_inverse);
+    m.def("tableau_from_stabilizers", &tableau_from_stabilizers);
     m.def("stabilizer_tableau", &stabilizer_tableau<BitSteps>);
     m.def("stabilizer_tableau", &stabilizer_tableau<ResidueSteps<std::uint16_t>>);
     m.def("stabilizer_tableau", &stabilizer_tableau<ResidueSteps<U32>>);

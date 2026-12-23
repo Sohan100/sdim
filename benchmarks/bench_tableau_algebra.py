@@ -16,7 +16,6 @@ import numpy as np
 
 from sdim import _clifford_tableau
 from sdim._clifford_tableau import CliffordTableau
-from sdim._pauli_string import PauliString
 from sdim.circuit import Circuit
 
 
@@ -58,10 +57,7 @@ def main():
             rng = np.random.default_rng(1)
             a, b = random_tableau(n, q, rng), random_tableau(n, q, rng)
             if q == 2:
-                for part in (a.xs, a.zs, b.xs, b.zs):
-                    part._as_words()
-                a, b = (CliffordTableau._of(*(PauliString._of_words(*p._as_words(), p.phase, n) for p in (t.xs, t.zs)))
-                        for t in (a, b))
+                a._as_block(), b._as_block()
             runs = [lambda: a.then(b), a.inverse, lambda: CliffordTableau.from_stabilizers(a.zs)]
             for name, backend in (("sdim", "auto"), ("numpy", "numba"))[:1 + args.numpy]:
                 _clifford_tableau._BACKEND = backend
