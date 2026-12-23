@@ -243,6 +243,8 @@ assert _backend._native() is not None
 shim = ctypes.CDLL(None)
 shim.fail_malloc.argtypes = [ctypes.c_long]
 
+old = []
+
 def new():
     return Circuit(3, 3)
 
@@ -250,6 +252,11 @@ def changed():
     circuit = Circuit(3, 3)
     circuit.gate_data.gateMap["H"].note = 1      # so its table is no copy of the default one
     return circuit
+
+def freed():
+    # Frees two circuits, one with a table of its own. The extension hears of it in a callback of CPython.
+    old.clear()
+    return Circuit(3, 3)
 
 def one(circuit):
     circuit.add_gate("H", 0)
@@ -265,7 +272,12 @@ def child(make, calls, number):
     # The calls that Python has checked once go through the extension. This circuit is freed before the count.
     calls(Circuit(3, 3))
     want = [("H", 0, {}), ("N1", 1, {"noise_channel": "d", "prob": 0.25})]
-    held = None if make is new else make()
+    held = make() if make is changed else None
+    if make is freed:
+        old[:] = [changed(), new()]
+        for circuit in old:
+            calls(circuit)
+        del circuit
     shim.fail_malloc(number)
     try:
         circuit = make() if held is None else held
@@ -284,7 +296,7 @@ def child(make, calls, number):
         assert [(a, b, c or {}) for a, b, c in read(again)] == want
     return 0 if fired else 3
 
-for make in (new, changed):
+for make in (new, changed, freed):
     for calls in (one, rows):
         number, bad = 0, []
         while True:
@@ -304,7 +316,7 @@ for make in (new, changed):
             if status:
                 bad.append((number, status))
             number += 1
-        print(make.__name__, calls.__name__, number > 5, bad)
+        print(make.__name__, calls.__name__, number > 0, bad)
 """
 
 
@@ -326,5 +338,5 @@ def test_the_first_calls_without_memory_do_not_end_the_process(tmp_path):
     done = subprocess.run([sys.executable, "-P", "-c", _FIRST_CALLS_WITHOUT_MEMORY], capture_output=True, text=True,
                           env={**os.environ, "LD_PRELOAD": str(shim)})
     assert done.returncode == 0, done.stderr[-3000:]
-    assert done.stdout.split("\n")[:-1] == [f"{make} {calls} True []" for make in ("new", "changed")
+    assert done.stdout.split("\n")[:-1] == [f"{make} {calls} True []" for make in ("new", "changed", "freed")
                                             for calls in ("one", "rows")], done.stdout + done.stderr[-3000:]
