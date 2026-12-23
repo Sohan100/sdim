@@ -39,6 +39,7 @@ from ._magic_output import _qudits_of
 from ._magic_tools import without_noise
 from .circuit import Circuit
 from .dem import _gc_paused
+from .magic import _kept_seed
 from .gatedata import PAULI_PRODUCT_GATES, _pauli_product, parse_pauli_product
 
 _RECORD_TARGETS = ("DETECTOR", "LOGICAL_OBSERVABLE", "DECISION", "PAULI_EXPECTATION")
@@ -200,7 +201,7 @@ class PartitionedSampler:
                                      "it depend on the blocks a shot takes; count back with rec[-k] or a negative index")
         self.branched = branched
         self._decisions = decisions
-        self._seed = seed if isinstance(seed, np.random.SeedSequence) else np.random.SeedSequence(seed)
+        self._seed = _kept_seed(seed)
         self._dtype = dtype
         self._cache: dict = {}
 

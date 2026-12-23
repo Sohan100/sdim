@@ -750,3 +750,52 @@ def test_a_frame_is_refused_when_it_is_refused_as_noise(seed):
     want = [accepted_as_noise(f) for f in frames]
     assert [accepted(f) for f in frames] == want
     assert sum(want) > 1
+
+
+# The seeds made from a list or an array.
+_SEEDS = {
+    "list": lambda raw: raw,
+    "array": lambda raw: raw,
+    "sequence": np.random.SeedSequence,
+    "child": lambda raw: np.random.SeedSequence(raw, pool_size=8).spawn(2)[1],
+}
+
+
+def _seeds(kind, raw):
+    """The same seed twice, the first with the list or array it was made from."""
+    make = (lambda: np.array(raw)) if kind == "array" else (lambda: list(raw))
+    held = make()
+    return held, _SEEDS[kind](held), _SEEDS[kind](make())
+
+
+@pytest.mark.parametrize("kind", [*_SEEDS, "sequence of an array"])
+@pytest.mark.parametrize("d", (2, 3, 5, 2147483629))
+def test_a_partitioned_sampler_keeps_the_seed_it_was_given(d, kind):
+    """The rows do not change with the caller's list or array, also for patterns that are used first later."""
+    if kind == "sequence of an array":
+        held = np.array([5, 9])
+        seed, same = np.random.SeedSequence(held), np.random.SeedSequence(np.array([5, 9]))
+    else:
+        held, seed, same = _seeds(kind, [5, 9])
+    b = branched(d)
+    p, q = compile_partitioned_sampler(b, seed=seed), compile_partitioned_sampler(b, seed=same)
+    start, inputs = np.zeros((50, 2), dtype=np.int64), np.array([[0, 0], [1, 2], [0, 2], [1, 0]] * 60)
+    for x, y in zip(p.sample(start), q.sample(start)):
+        assert np.array_equal(x, y)
+    held[0] = 6
+    for x, y in zip(p.sample(inputs), q.sample(inputs)):
+        assert np.array_equal(x, y)
+
+
+@pytest.mark.parametrize("kind", _SEEDS)
+def test_the_samplers_of_later_frames_keep_the_seed(kind):
+    """A frame that another choice of merges serves gets its sampler at its first use, from the seed as it was."""
+    state, c, _ = _choice("CNOT", [("N1", 0, 0.2), ("N1", 1, 0.2)])
+    model = carried_model(c, state, [0, 1], decisions=[-2, -1])
+    frames = _choice_frames(model, 500, 1)
+    held, seed, same = _seeds(kind, [5, 9])
+    p, q = model.compile_sampler(seed=seed), model.compile_sampler(seed=same)
+    held[0] = 6
+    for x, y in zip(p.sample(500, input_frame=frames), q.sample(500, input_frame=frames)):
+        assert np.array_equal(x, y)
+    assert p._others

@@ -4850,6 +4850,22 @@ def _first_rows(rows: np.ndarray, n: int) -> np.ndarray:
     return rows[:n]
 
 
+def _kept_seed(seed) -> np.random.SeedSequence:
+    """
+    The SeedSequence of `seed` for an object that reads its entropy again later.
+
+    A SeedSequence holds the list or array it was made from, not a copy, so its `entropy` changes with it. Then
+    the result has a copy of its own. Any other SeedSequence is returned itself.
+    """
+    seq = seed if isinstance(seed, np.random.SeedSequence) else np.random.SeedSequence(seed)
+    entropy = seq.entropy
+    if entropy is None or isinstance(entropy, (int, np.integer, tuple)):
+        return seq
+    own = entropy.copy() if isinstance(entropy, np.ndarray) else list(entropy)
+    return np.random.SeedSequence(own, spawn_key=seq.spawn_key, pool_size=seq.pool_size,
+                                  n_children_spawned=seq.n_children_spawned)
+
+
 class MagicSampler:
     """
     Draws batches of detector and observable values of a noisy Clifford+T circuit, exactly.
@@ -4959,7 +4975,7 @@ class MagicSampler:
         self._has_mechanisms = model.num_mechanisms > 0
         self._generator_ptr = model.generator_ptr
         seed = seed if isinstance(seed, np.random.SeedSequence) else np.random.SeedSequence(seed)
-        self._seed_sequence = seed
+        self._seed_sequence = _kept_seed(seed)
         self._stream = _BlockStream(seed, ahead=64)
         self._next_block = 0
         # The last block drawn, while the calls have returned only its first rows: (det, obs, rows returned), with
@@ -4989,9 +5005,10 @@ class MagicSampler:
 
         It is the entropy of the stream's `np.random.SeedSequence`: the int or the sequence given,
         or with seed=None the 128-bit int drawn from the operating system. A SeedSequence given with
-        a spawn key is returned itself, since its entropy alone does not give its stream.
+        a spawn key is returned itself, since its entropy alone does not give its stream. A list or an
+        array, alone or in a SeedSequence, is returned as a copy with the values it had when the sampler was made.
         """
-        ss = self._seed_sequence
+        ss = _kept_seed(self._seed_sequence)
         return ss if ss.spawn_key else ss.entropy
 
     @property
