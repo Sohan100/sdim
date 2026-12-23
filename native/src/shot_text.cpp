@@ -379,10 +379,120 @@ std::tuple<size_t, size_t, int, size_t, uint64_t> shots_decode(int format, uint6
     return decode(spec, in, static_cast<uint32_t*>(out.data()), out.shape(0));
 }
 
+// ptb64: per group of 64 shots, per column, one little-endian uint64 per bit plane, shot s in bit s.
+// So byte b of a word holds shots 8b..8b+7, and both directions work on 8 shots at a time.
+
+// The 8x8 bit matrix of 8 bytes, transposed: bit j of byte i goes to bit i of byte j.
+inline uint64_t transpose8(uint64_t x) {
+    uint64_t t = (x ^ (x >> 7)) & 0x00AA00AA00AA00AAull;
+    x ^= t ^ (t << 7);
+    t = (x ^ (x >> 14)) & 0x0000CCCC0000CCCCull;
+    x ^= t ^ (t << 14);
+    t = (x ^ (x >> 28)) & 0x00000000F0F0F0F0ull;
+    return x ^ t ^ (t << 28);
+}
+
+constexpr uint64_t kLows = 0x0101010101010101ull;
+
+// `out`: 8 * columns * planes bytes per group.  `values`: (64 * groups, columns).
+template <class T>
+void planes_pack(const T* values, size_t groups, size_t n, int planes, uint8_t* out) {
+    for (size_t g = 0; g < groups; ++g, out += 8 * n * planes) {
+        for (size_t b = 0; b < 8; ++b) {
+            const T* rows = values + (64 * g + 8 * b) * n;
+            size_t c = 0;
+            if constexpr (sizeof(T) == 1) {
+                // Eight columns at once: byte j of row[i] is shot i of column c + j.
+                for (; c + 8 <= n; c += 8) {
+                    uint64_t row[8];
+                    for (int i = 0; i < 8; ++i) std::memcpy(&row[i], rows + i * n + c, 8);
+                    for (int p = 0; p < planes; ++p) {
+                        uint64_t bits = 0;
+                        for (int i = 0; i < 8; ++i) bits |= ((row[i] >> p) & kLows) << i;
+                        for (int j = 0; j < 8; ++j) out[((c + j) * planes + p) * 8 + b] = static_cast<uint8_t>(bits >> (8 * j));
+                    }
+                }
+            }
+            for (; c < n; ++c) {
+                for (int low = 0; low < planes; low += 8) {
+                    uint64_t x = 0;
+                    for (int i = 0; i < 8; ++i) x |= uint64_t{(static_cast<uint32_t>(rows[i * n + c]) >> low) & 255u} << (8 * i);
+                    x = transpose8(x);
+                    for (int p = low; p < planes && p < low + 8; ++p) out[(c * planes + p) * 8 + b] = static_cast<uint8_t>(x >> (8 * (p - low)));
+                }
+            }
+        }
+    }
+}
+
+template <class T>
+void planes_unpack(const uint8_t* data, size_t groups, size_t n, int planes, T* values) {
+    for (size_t g = 0; g < groups; ++g, data += 8 * n * planes) {
+        for (size_t b = 0; b < 8; ++b) {
+            T* rows = values + (64 * g + 8 * b) * n;
+            size_t c = 0;
+            if constexpr (sizeof(T) == 1) {
+                for (; c + 8 <= n; c += 8) {
+                    uint64_t row[8] = {};
+                    for (int p = 0; p < planes; ++p) {
+                        uint64_t bits = 0;
+                        for (int j = 0; j < 8; ++j) bits |= uint64_t{data[((c + j) * planes + p) * 8 + b]} << (8 * j);
+                        for (int i = 0; i < 8; ++i) row[i] |= ((bits >> i) & kLows) << p;
+                    }
+                    for (int i = 0; i < 8; ++i) std::memcpy(rows + i * n + c, &row[i], 8);
+                }
+            }
+            for (; c < n; ++c) {
+                uint32_t value[8] = {};
+                for (int low = 0; low < planes; low += 8) {
+                    uint64_t x = 0;
+                    for (int p = low; p < planes && p < low + 8; ++p) x |= uint64_t{data[(c * planes + p) * 8 + b]} << (8 * (p - low));
+                    x = transpose8(x);
+                    for (int i = 0; i < 8; ++i) value[i] |= static_cast<uint32_t>((x >> (8 * i)) & 255u) << low;
+                }
+                for (int i = 0; i < 8; ++i) rows[i * n + c] = static_cast<T>(value[i]);
+            }
+        }
+    }
+}
+
+nb::bytes shots_pack_planes(int planes, ConstValues values) {
+    const size_t shots = values.shape(0), n = values.shape(1);
+    const int itemsize = static_cast<int>(values.itemsize());
+    if (planes < 1 || planes > 8 * itemsize || shots % 64) throw nb::value_error("shots: planes");
+    std::string out(shots / 8 * n * planes, '\0');
+    uint8_t* to = reinterpret_cast<uint8_t*>(out.data());
+    {
+        nb::gil_scoped_release release;
+        if (itemsize == 1) planes_pack(static_cast<const uint8_t*>(values.data()), shots / 64, n, planes, to);
+        else if (itemsize == 2) planes_pack(static_cast<const uint16_t*>(values.data()), shots / 64, n, planes, to);
+        else if (itemsize == 4) planes_pack(static_cast<const uint32_t*>(values.data()), shots / 64, n, planes, to);
+        else throw nb::value_error("shots: dtype");
+    }
+    return nb::bytes(out.data(), out.size());
+}
+
+void shots_unpack_planes(int planes, nb::bytes data, size_t start, Values out) {
+    const size_t shots = out.shape(0), n = out.shape(1);
+    const int itemsize = static_cast<int>(out.itemsize());
+    if (planes < 1 || planes > 8 * itemsize || shots % 64 || start > data.size() ||
+        data.size() - start < shots / 8 * n * planes) {
+        throw nb::value_error("shots: planes");
+    }
+    const uint8_t* from = reinterpret_cast<const uint8_t*>(data.c_str()) + start;
+    nb::gil_scoped_release release;
+    if (itemsize == 1) planes_unpack(from, shots / 64, n, planes, static_cast<uint8_t*>(out.data()));
+    else if (itemsize == 2) planes_unpack(from, shots / 64, n, planes, static_cast<uint16_t*>(out.data()));
+    else if (itemsize == 4) planes_unpack(from, shots / 64, n, planes, static_cast<uint32_t*>(out.data()));
+    else throw nb::value_error("shots: dtype");
+}
+
 }  // namespace
 
 void bind_shot_text(nb::module_& m) {
     m.def("shots_encode", &shots_encode, "format"_a, "q"_a, "counts"_a, "width"_a, "values"_a.noconvert());
+    m.def("shots_pack_planes", &shots_pack_planes, "planes"_a, "values"_a.noconvert());
+    m.def("shots_unpack_planes", &shots_unpack_planes, "planes"_a, "data"_a, "start"_a, "out"_a.noconvert());
     m.def("shots_decode", &shots_decode, "format"_a, "q"_a, "counts"_a, "width"_a, "data"_a, "start"_a,
           "final"_a, "out"_a.noconvert());
 }

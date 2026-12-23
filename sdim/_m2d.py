@@ -134,6 +134,9 @@ class M2DConverter:
                             num_detector_events=detectors, num_logical_operators=observables)
         program = _DetectorProgram(info, np.arange(records, dtype=np.int64), q)
         self._compile_targets(program, reference)
+        # What one step of each sweep bit adds to each detector and observable, (sweep bits, detectors +
+        # observables).  No gate of sdim reads sweep bits yet, so it has no rows.
+        self._sweep_matrix = np.zeros((0, detectors + observables), dtype=np.int64)
 
     def _compile_targets(self, program, reference):
         """The linear targets as one CSR over records, the reference folded into the constants."""
@@ -164,7 +167,7 @@ class M2DConverter:
         self._consts = (joined(consts) - (terms[self._offsets[1:]] - terms[self._offsets[:-1]])) % q
 
     def convert(self, measurements, *, dtype=np.int64, bit_packed: bool = False, input_bit_packed: bool = False,
-                append_observables: bool = False, reset_columns: bool = False):
+                append_observables: bool = False, reset_columns: bool = False, sweep_bits=None):
         """
         The detectors and observables of each shot of `measurements`.
 
@@ -177,6 +180,9 @@ class M2DConverter:
                 byte c // 8 (Stim's layout).  The bits past the last column are not read.
             append_observables (bool): One array with the observables after the detectors.
             reset_columns (bool): The rows also hold a column per RESET, which no detector reads.
+            sweep_bits (optional): A residue per shot and sweep bit, (shots, sweep bits), bit-packed
+                with input_bit_packed.  The circuits of sdim have no sweep-controlled gate yet, so
+                the only table that fits has no columns.
 
         Returns:
             tuple[np.ndarray, np.ndarray]: detectors and observables, or one array with
@@ -203,11 +209,12 @@ class M2DConverter:
             data = data.astype(data.dtype.newbyteorder("="))
         data = np.require(data, requirements=("C", "A"))
         shots = data.shape[0]
+        sweep = None if sweep_bits is None else self._sweep_table(sweep_bits, shots, input_bit_packed)
         dtype = _sample_dtype(dtype, q)
         rows = self._record_columns[self._rows] if reset_columns else self._rows
         nd, no = self.num_detectors, self.num_observables
         widths = (nd + no, 0) if append_observables else (nd, no)
-        packed_out = bit_packed and not self._other
+        packed_out = bit_packed and not self._other and sweep is None
         out_dtype = np.dtype(np.uint8) if packed_out else dtype
         outs = [(np.zeros if self._other else np.empty)((shots, (w + 7) // 8 if packed_out else w), dtype=out_dtype)
                 for w in widths]
@@ -221,9 +228,46 @@ class M2DConverter:
                              f"which is not a residue mod {q}.")
         if self._other:
             self._fill_other(data, outs, widths, columns, input_bit_packed, reset_columns)
-            if bit_packed:
-                outs = [np.packbits(out.astype(np.uint8), axis=1, bitorder="little") for out in outs]
+        if sweep is not None:
+            self._add_sweep(sweep, outs, widths)
+        if bit_packed and not packed_out:
+            outs = [np.packbits(out.astype(np.uint8), axis=1, bitorder="little") for out in outs]
         return outs[0] if append_observables else (outs[0], outs[1])
+
+    def _sweep_table(self, sweep_bits, shots, packed):
+        """The sweep bits as (shots, sweep bits) residues, or None where they change nothing."""
+        q, count = self.dimension, self._sweep_matrix.shape[0]
+        table = np.asarray(sweep_bits)
+        width = (count + 7) // 8 if packed else count
+        if table.dtype.kind not in "biu" or table.shape != (shots, width) or (packed and table.dtype != np.uint8):
+            raise ValueError(f"sweep_bits must have shape ({shots}, {width}), an integer or bool dtype (uint8 "
+                             f"when bit-packed), and this circuit has {count} sweep bits.")
+        if packed:
+            table = np.unpackbits(table, axis=1, count=count, bitorder="little")
+        if table.size and table.dtype != bool and (int(table.min()) < 0 or int(table.max()) >= q):
+            raise ValueError(f"sweep_bits holds a value that is not a residue mod {q}.")
+        if not count:
+            return None
+        if self._other:
+            raise ValueError("Sweep bits need every detector and observable to be a linear expression.")
+        return table.astype(np.int64)
+
+    def _add_sweep(self, sweep, outs, widths):
+        """Adds (sweep @ matrix) mod q to the outputs."""
+        q, matrix = self.dimension, self._sweep_matrix % self.dimension
+        first = 0
+        for out, width in zip(outs, widths):
+            part = matrix[:, first:first + width]
+            first += width
+            piece = max(1, (1 << 20) // max(width, 1))
+            for start in range(0, sweep.shape[0], piece):
+                total = out[start:start + piece].astype(np.int64)
+                if sweep.shape[1] * (q - 1) ** 2 < 2 ** 62:
+                    total = (total + sweep[start:start + piece] @ part) % q
+                else:                              # one term at a time, each below 2**62
+                    for j in range(sweep.shape[1]):
+                        total = (total + sweep[start:start + piece, j, None] * part[j]) % q
+                out[start:start + piece] = total
 
     def _fill_other(self, data, outs, widths, columns, input_bit_packed, reset_columns):
         """The expressions that are not linear, by their compiled functions, as the frame sampler runs them."""

@@ -1,9 +1,11 @@
 """
 Files of shots in Stim's formats 01, b8, r8, hits, dets and ptb64.
 
-At q = 2 the files are byte for byte what Stim writes, and the readers accept what Stim's accept.
+At q = 2 the files are byte for byte what Stim writes, with no header.  The readers accept what
+Stim's accept, except that they refuse a set bit past the last column of a b8 record.
 
-At q > 2 a file starts with one line, "q=7", and then holds, per shot:
+At q > 2 a file starts with one line that names the version of the format, q, the format and the
+number of columns (docs/shot-files.md), and then holds, per shot:
 
     01     the residues, separated by commas
     b8     each residue in the fewest whole bytes that hold q - 1 (1, 2 or 4), little-endian
@@ -12,8 +14,9 @@ At q > 2 a file starts with one line, "q=7", and then holds, per shot:
     dets   "shot D0:2 L1:6" (M, D and L as in Stim)
     ptb64  per 64 shots and per column, one uint64 per bit of q - 1, low bit first
 
-A row holds num_measurements, then num_detectors, then num_observables columns; only dets tells
-them apart.  Readers and writers work in pieces, so a file can be larger than memory.
+Every reader refuses a value of q or more.  A row holds num_measurements, then num_detectors, then
+num_observables columns; only dets tells them apart.  Readers and writers work in pieces, so a file
+can be larger than memory.
 
 sdim._native parses the text formats and r8 (native/src/shot_text.cpp).  The functions _py_encode
 and _py_decode are its Python route, with the same bytes and the same errors.
@@ -24,6 +27,7 @@ from __future__ import annotations
 import operator
 import os
 import re
+import stat
 
 import numpy as np
 
@@ -37,8 +41,10 @@ FORMATS = ("01", "b8", "r8", "hits", "dets", "ptb64")
 _TEXT = ("01", "hits", "dets")
 _NATIVE_FORMATS = {"01": 0, "hits": 1, "dets": 2, "r8": 3}
 # The error codes of shots_decode.
-_CUT, _CHARACTER, _SHORT, _LONG, _INDEX, _VALUE, _TWICE, _PAST = range(1, 9)
-_HEADER = re.compile(rb"q=([0-9]{1,10})\n")
+_CUT, _CHARACTER, _SHORT, _LONG, _INDEX, _VALUE, _TWICE, _PAST, _PADDING = range(1, 10)
+_MAGIC = b"sdim-shots "
+_VERSION = 1
+_HEADER = re.compile(rb"sdim-shots ([0-9]{1,9}) q=([0-9]{1,10}) format=([a-z0-9]{1,8}) columns=([0-9]{1,18})\n")
 _BLOCK = 1 << 20              # bytes read at a time
 _CHUNK_BYTES = 1 << 24        # decoded values of a default chunk
 
@@ -60,7 +66,8 @@ class _Layout:
         self.width = 1 if q <= 256 else 2 if q <= 65536 else 4
         self.values = np.dtype(f"u{self.width}")
         self.planes = (q - 1).bit_length()
-        self.header = b"" if q == 2 else b"q=%d\n" % q
+        self.header = b"" if q == 2 else b"%s%d q=%d format=%s columns=%d\n" % (
+            _MAGIC, _VERSION, q, format.encode(), self.columns)
 
 
 def _check_counts(num_measurements, num_detectors, num_observables) -> tuple:
@@ -70,23 +77,24 @@ def _check_counts(num_measurements, num_detectors, num_observables) -> tuple:
     return counts
 
 
-def _check_q(q) -> int:
-    q = operator.index(q)
-    if not 2 <= q < 2 ** 31:
-        raise ValueError(f"q must be a dimension from 2 to 2**31 - 1, not {q}.")
-    return q
+def _check_dimension(dimension) -> int:
+    dimension = operator.index(dimension)
+    if not 2 <= dimension < 2 ** 31:
+        raise ValueError(f"dimension must be from 2 to 2**31 - 1, not {dimension}.")
+    return dimension
 
 
 # ---------------------------------------------------------------------------
 # Encoding: (shots, columns) values of layout.values -> bytes.
 
-def _encode(layout: _Layout, values: np.ndarray) -> bytes:
+def _encode(layout: _Layout, values: np.ndarray):
+    """The bytes of the shots, as bytes or, for b8 at q > 2, as the array that holds them."""
     format, q = layout.format, layout.q
     shots, n = values.shape
     if format == "b8":
         if q == 2:
             return np.packbits(values, axis=1, bitorder="little").tobytes()
-        return values.astype(f"<u{layout.width}", copy=False).tobytes()
+        return np.ascontiguousarray(values, dtype=f"<u{layout.width}")
     if format == "01" and q == 2:
         lines = np.full((shots, n + 1), ord("\n"), dtype=np.uint8)
         lines[:, :n] = values + ord("0")
@@ -94,6 +102,9 @@ def _encode(layout: _Layout, values: np.ndarray) -> bytes:
     if format == "ptb64":
         if not n or not shots:
             return b""
+        native = _backend._native()
+        if native is not None:
+            return native.shots_pack_planes(layout.planes, values)
         groups = values.reshape(shots // 64, 64, n)
         # (groups, columns, planes, 64 shots), then 8 bytes of the 64 bits.
         bits = np.stack([(groups >> p) & 1 for p in range(layout.planes)], axis=1).transpose(0, 3, 1, 2)
@@ -144,45 +155,31 @@ def _py_encode(layout: _Layout, values: np.ndarray) -> bytes:
 def _decode(layout: _Layout, data: bytes, start: int, final: bool, rows: int) -> tuple:
     format, n, q = layout.format, layout.columns, layout.q
     left = len(data) - start
-    if format == "b8":
-        record = (n + 7) // 8 if q == 2 else n * layout.width
-        if not record:
-            return _fixed_end(layout, start, left, final)
-        shots = min(rows, left // record)
-        raw = np.frombuffer(data, np.uint8, shots * record, start).reshape(shots, record)
-        if q == 2:
-            values = np.unpackbits(raw, axis=1, count=n, bitorder="little")
-        else:
-            values = np.frombuffer(data, f"<u{layout.width}", shots * n, start).reshape(shots, n)
-            bad = values >= q
-            if bad.any():
-                k = int(np.argmax(bad))
-                return values[:k // n], start, (_VALUE, start + k * layout.width, int(values.flat[k]))
-            values = values.astype(layout.values)
-        error = None
-        if final and shots < rows and left - shots * record:
-            error = (_CUT, start + shots * record, record)
-        return values, start + shots * record, error
     if format == "ptb64":
         record = 8 * n * layout.planes
         if not record:
             return _fixed_end(layout, start, left, final)
         groups = min((rows + 63) // 64, left // record)
-        raw = np.frombuffer(data, np.uint8, groups * record, start).reshape(groups, n, layout.planes, 8)
-        bits = np.unpackbits(raw, axis=3, bitorder="little")
-        values = np.zeros((groups, n, 64), dtype=np.uint32)
-        for p in range(layout.planes):
-            values |= bits[:, :, p].astype(np.uint32) << p
-        values = values.transpose(0, 2, 1).reshape(64 * groups, n)
+        native = _backend._native()
+        if native is None:
+            raw = np.frombuffer(data, np.uint8, groups * record, start).reshape(groups, n, layout.planes, 8)
+            bits = np.unpackbits(raw, axis=3, bitorder="little")
+            values = np.zeros((groups, n, 64), dtype=layout.values)
+            for p in range(layout.planes):
+                values |= bits[:, :, p].astype(layout.values) << layout.values.type(p)
+            values = values.transpose(0, 2, 1).reshape(64 * groups, n)
+        else:
+            values = np.empty((64 * groups, n), dtype=layout.values)
+            native.shots_unpack_planes(layout.planes, data, start, values)
         bad = values >= q
         if bad.any():
             shot, column = divmod(int(np.argmax(bad)), n)
             position = start + (shot // 64) * record + column * layout.planes * 8
-            return values[:shot // 64 * 64].astype(layout.values), start, (_VALUE, position, int(values[shot, column]))
+            return values[:shot // 64 * 64], start, (_VALUE, position, int(values[shot, column]))
         error = None
         if final and 64 * groups < rows and left - groups * record:
             error = (_CUT, start + groups * record, record)
-        return values.astype(layout.values), start + groups * record, error
+        return values, start + groups * record, error
     if format == "01" and q == 2 and left >= n + 1:
         # The layout as written: rows of n characters 0 or 1 and a newline.
         shots = min(rows, left // (n + 1))
@@ -204,7 +201,7 @@ def _decode(layout: _Layout, data: bytes, start: int, final: bool, rows: int) ->
 
 
 def _fixed_end(layout, start, left, final) -> tuple:
-    """b8 and ptb64 with no columns: a file holds no bytes, and so no shots."""
+    """ptb64 with no columns: a file holds no bytes, and so no shots."""
     values = np.empty((0, layout.columns), dtype=layout.values)
     return values, start, (_CHARACTER, start, -1) if left and final else None
 
@@ -402,44 +399,56 @@ class ShotReader:
         path: The file.
         format (str): One of FORMATS.
         num_measurements, num_detectors, num_observables (int): The columns of a shot.
-        q: The dimension, 2 by default, which the header of a file with q > 2 must agree with.
-            "file" takes it from that header.
+        dimension (int, optional): 2 by default.  A file with q > 2 names q in its header, which this
+            must agree with; None takes it from there.
 
     Attributes:
-        q (int), columns (int), dtype (np.dtype): The narrowest unsigned dtype that holds q - 1.
+        dimension (int), columns (int), dtype (np.dtype): The narrowest unsigned dtype that holds q - 1.
     """
 
     def __init__(self, path, format: str, *, num_measurements: int = 0, num_detectors: int = 0,
-                 num_observables: int = 0, q=2):
+                 num_observables: int = 0, dimension=2):
         counts = _check_counts(num_measurements, num_detectors, num_observables)
-        from_file = isinstance(q, str) and q == "file"
-        q = None if from_file else _check_q(q)
+        q = None if dimension is None else _check_dimension(dimension)
         if format not in FORMATS:
             raise ValueError(f"format must be one of {', '.join(FORMATS)}, not {format!r}.")
         self.path = os.fspath(path)
         self._file = open(self.path, "rb")
         self._data, self._at = b"", 0
-        self._offset, self._lines = 0, 0          # of _data[0] in the file
+        self._offset, self._lines = 0, 0          # of _data[0] in the file (b8: of the next record)
         self._pending = None
         self._final = False
         try:
             if q != 2:
-                q = self._read_header(q)
+                q = self._read_header(q, format, sum(counts))
             self._layout = _Layout(format, counts, q)
         except BaseException:
             self._file.close()
             raise
-        self.q, self.columns, self.dtype = q, self._layout.columns, self._layout.values
+        self.dimension, self.columns, self.dtype = q, self._layout.columns, self._layout.values
 
-    def _read_header(self, q):
-        line = self._file.readline(16)
+    def _read_header(self, dimension, format, columns):
+        def broken(what):
+            return ShotFileError(f"{self.path}: line 1: {what}.")
+
+        line = self._file.readline(128)
         found = _HEADER.fullmatch(line)
-        if not found or not 3 <= int(found[1]) < 2 ** 31:
-            raise ShotFileError(f"{self.path}: line 1: a file with q > 2 starts with a line q=..., not {line!r}.")
-        if q is not None and int(found[1]) != q:
-            raise ShotFileError(f"{self.path}: line 1: the file has q={int(found[1])}, and q={q} was asked for.")
+        if not line.startswith(_MAGIC) or not found:
+            raise broken(f"a file with q > 2 starts with a line \"sdim-shots 1 q=... format=... columns=...\", "
+                         f"not {line[:60]!r}")
+        version, q, named, count = int(found[1]), int(found[2]), found[3].decode(), int(found[4])
+        if version != _VERSION:
+            raise broken(f"the file is version {version} of the format, and this reader knows {_VERSION}")
+        if not 3 <= q < 2 ** 31:
+            raise broken(f"q={q} is not a dimension a file has a header for")
+        if dimension is not None and q != dimension:
+            raise broken(f"the file has q={q}, and dimension={dimension} was asked for")
+        if named != format:
+            raise broken(f"the file has format={named}, and {format} was asked for")
+        if count != columns:
+            raise broken(f"the file has columns={count}, and {columns} were asked for")
         self._offset, self._lines = len(line), 1
-        return int(found[1])
+        return q
 
     def close(self):
         self._file.close()
@@ -460,8 +469,57 @@ class ShotReader:
         self._data, self._at = rest + block, 0
         self._final = not block
 
+    def _read_b8(self, shots: int) -> np.ndarray:
+        """
+        The next records of a b8 file, read straight into the array returned: at q > 2 the
+        (rows, columns) values, at q = 2 the (rows, bytes) packed rows.
+        """
+        layout = self._layout
+        q, n = layout.q, layout.columns
+        record = (n + 7) // 8 if q == 2 else n * layout.width
+        if not record:
+            if shots and self._file.read(1):
+                raise self._error(_CHARACTER, 0, -1)
+            return np.empty((0, 0 if q == 2 else n), dtype=layout.values)
+        status = os.fstat(self._file.fileno())
+        if stat.S_ISREG(status.st_mode):
+            rows = min(shots, -(-max(0, status.st_size - self._file.tell()) // record))
+        else:
+            rows = min(shots, max(1, _CHUNK_BYTES // record))
+        raw = np.empty((rows, record), dtype=np.uint8)
+        view, have = memoryview(raw).cast("B") if raw.size else memoryview(b""), 0
+        while have < raw.size:
+            got = self._file.readinto(view[have:])
+            if not got:
+                break
+            have += got
+        rows = have // record
+        raw = raw[:rows]
+        if q == 2:
+            if n % 8 and rows:
+                bad = raw[:, -1] >> (n % 8) != 0
+                if bad.any():
+                    raise self._error(_PADDING, int(np.argmax(bad)) * record + record - 1, n)
+            values = raw
+        else:
+            values = raw.view(f"<u{layout.width}").reshape(rows, n)
+            if values.size and int(values.max()) >= q:
+                k = int(np.argmax(values >= q))
+                raise self._error(_VALUE, k * layout.width, int(values.flat[k]))
+        if have % record:
+            raise self._error(_CUT, rows * record, record)
+        self._offset += have
+        return values
+
     def read(self, shots: int) -> np.ndarray:
         """The next `shots` shots, (rows, columns) of self.dtype; fewer rows only at the end of the file."""
+        if self._layout.format == "b8":
+            values = self._read_b8(shots)
+            if self.dimension != 2:
+                return values.astype(self.dtype, copy=False)
+            if not values.shape[1]:
+                return np.empty((0, self.columns), dtype=self.dtype)
+            return np.unpackbits(values, axis=1, count=self.columns, bitorder="little")
         parts, have = [], 0
         while have < shots:
             if self._pending is None:
@@ -507,13 +565,16 @@ class ShotReader:
         elif code == _INDEX:
             what = f"index {detail} is past the last column"
         elif code == _VALUE:
-            what = f"{detail} is not a value here, with q = {self.q}"
+            what = f"{detail} is not a value here, with q = {self.dimension}"
+        elif code == _PADDING:
+            what = f"a bit past the last of the {detail} columns is set"
         elif code == _TWICE:
             what = f"column {detail} is named twice"
         else:
             what = f"a run of zeros ends at column {detail}, past the {self.columns} columns"
-        if format == "01" and self.q == 2 and code == _CHARACTER and detail == ord("q"):
-            what += " (a file with q > 2? pass q)"
+        if format in _TEXT and self.dimension == 2 and not self._offset and self._data.startswith(_MAGIC):
+            where, what = "line 1", ("the file starts with sdim-shots, the header of a file with q > 2; "
+                                     "pass dimension")
         return ShotFileError(f"{self.path}: {where}: {what}.")
 
 
@@ -522,7 +583,7 @@ def _default_chunk(layout: _Layout) -> int:
 
 
 def iter_shots(path, format: str, *, num_measurements: int = 0, num_detectors: int = 0, num_observables: int = 0,
-               q=2, chunk_shots: int | None = None, dtype="auto", bit_packed: bool = False):
+               dimension=2, chunk_shots: int | None = None, dtype="auto", bit_packed: bool = False):
     """
     The shots of a file, as arrays of chunk_shots rows (the last may have fewer).
 
@@ -533,9 +594,9 @@ def iter_shots(path, format: str, *, num_measurements: int = 0, num_detectors: i
         if chunk_shots < 1:
             raise ValueError(f"chunk_shots must be at least 1, not {chunk_shots}.")
     reader = ShotReader(path, format, num_measurements=num_measurements, num_detectors=num_detectors,
-                        num_observables=num_observables, q=q)
+                        num_observables=num_observables, dimension=dimension)
     try:
-        convert = _converter(reader.q, dtype, bit_packed)
+        convert = _converter(reader.dimension, dtype, bit_packed)
     except BaseException:
         reader.close()
         raise
@@ -544,6 +605,12 @@ def iter_shots(path, format: str, *, num_measurements: int = 0, num_detectors: i
         with reader:
             size = chunk_shots or _default_chunk(reader._layout)
             while True:
+                if bit_packed and format == "b8" and reader.columns:
+                    packed = reader._read_b8(size)
+                    if not packed.shape[0]:
+                        return
+                    yield packed
+                    continue
                 values = reader.read(size)
                 if not values.shape[0]:
                     return
@@ -562,7 +629,7 @@ def _converter(q: int, dtype, bit_packed: bool):
 
 
 def read_shots(path, format: str, *, num_measurements: int = 0, num_detectors: int = 0, num_observables: int = 0,
-               q=2, dtype="auto", bit_packed: bool = False, separate_observables: bool = False):
+               dimension=2, dtype="auto", bit_packed: bool = False, separate_observables: bool = False):
     """
     All the shots of a file.
 
@@ -579,19 +646,22 @@ def read_shots(path, format: str, *, num_measurements: int = 0, num_detectors: i
         ShotFileError: If the file is broken, naming the line or byte.
     """
     with ShotReader(path, format, num_measurements=num_measurements, num_detectors=num_detectors,
-                    num_observables=num_observables, q=q) as reader:
-        convert = _converter(reader.q, dtype, bit_packed)
-        parts, size = [], _default_chunk(reader._layout)
-        while True:
-            values = reader.read(size)
-            if not values.shape[0] and parts:
-                break
-            parts.append(values)
-            if not values.shape[0]:
-                break
-    values = np.concatenate(parts) if len(parts) > 1 else parts[0]
-    if separate_observables:
+                    num_observables=num_observables, dimension=dimension) as reader:
+        convert = _converter(reader.dimension, dtype, bit_packed)
         split = reader.columns - _check_counts(0, 0, num_observables)[2]
+        if format == "b8" and reader.columns:
+            # A regular file comes in one read, so there is nothing to join.
+            packed = bit_packed and not separate_observables
+            read, size = reader._read_b8 if packed else reader.read, 1 << 62
+            if packed:
+                convert = lambda values: values            # noqa: E731
+        else:
+            read, size = reader.read, _default_chunk(reader._layout)
+        parts = [read(size)]
+        while parts[-1].shape[0]:
+            parts.append(read(size))
+    values = np.concatenate(parts[:-1]) if len(parts) > 2 else parts[0]
+    if separate_observables:
         return convert(values[:, :split]), convert(values[:, split:])
     return convert(values)
 
@@ -605,21 +675,28 @@ class ShotWriter:
         format (str): One of FORMATS.
         num_measurements, num_detectors, num_observables (int): The columns of a shot.  Except for
             dets, all three may stay 0, and the first write then fixes the number of columns.
-        q (int): The dimension.
+        dimension (int): q, 2 by default.
 
     ptb64 holds groups of 64 shots, so close() raises unless the total is a multiple of 64.
     """
 
     def __init__(self, path, format: str, *, num_measurements: int = 0, num_detectors: int = 0,
-                 num_observables: int = 0, q: int = 2):
+                 num_observables: int = 0, dimension: int = 2):
         counts = _check_counts(num_measurements, num_detectors, num_observables)
-        self._layout = _Layout(format, counts, _check_q(q))
+        self._layout = _Layout(format, counts, _check_dimension(dimension))
         self._known = bool(self._layout.columns)
         self.shots = 0
         self._rest = None              # ptb64: shots that do not fill a group yet
         self.path = os.fspath(path)
         self._file = open(self.path, "wb")
-        self._file.write(self._layout.header)
+        self._headed = False               # the header waits for the number of columns
+        if self._known:
+            self._head()
+
+    def _head(self):
+        if not self._headed:
+            self._file.write(self._layout.header)
+            self._headed = True
 
     def write(self, data, *, bit_packed: bool = False):
         """
@@ -648,9 +725,13 @@ class ShotWriter:
                 raise ValueError("dets needs num_measurements, num_detectors or num_observables.")
             self._layout = layout = _Layout(layout.format, (data.shape[1], 0, 0), layout.q)
             self._known = True
+        self._head()
         if data.shape[1] != layout.columns:
             raise ValueError(f"data must have {layout.columns} columns, not {data.shape[1]}.")
-        if data.size and data.dtype != bool and (int(data.min()) < 0 or int(data.max()) >= layout.q):
+        # A scan only where the dtype can hold something that is not a residue.
+        limits = None if data.dtype == bool or not data.size else np.iinfo(data.dtype)
+        if limits and ((limits.min < 0 and int(data.min()) < 0)
+                       or (limits.max >= layout.q and int(data.max()) >= layout.q)):
             shot, column = np.argwhere((data < 0) | (data >= layout.q))[0]
             raise ValueError(f"data[{shot}, {column}] is {data[shot, column]}, which is not a residue mod {layout.q}.")
         values = np.ascontiguousarray(data, dtype=layout.values)
@@ -661,6 +742,10 @@ class ShotWriter:
             whole = values.shape[0] // 64 * 64
             self._rest = values[whole:].copy() if whole < values.shape[0] else None
             values = values[:whole]
+        if layout.format == "b8" and layout.q > 2 and self._file.seekable():
+            # The file holds the array as it is, and tofile is the fastest copy to it.
+            values.astype(f"<u{layout.width}", copy=False).tofile(self._file)
+            return
         piece = _default_chunk(layout)
         for start in range(0, values.shape[0], piece):
             self._file.write(_encode(layout, values[start:start + piece]))
@@ -668,6 +753,7 @@ class ShotWriter:
     def close(self):
         if self._file.closed:
             return
+        self._head()
         self._file.close()
         if self._rest is not None and self._layout.columns:
             raise ValueError(f"ptb64 holds groups of 64 shots, and {self.shots} shots are not a multiple of 64.")
@@ -683,7 +769,7 @@ class ShotWriter:
 
 
 def write_shots(path, data, format: str, *, num_measurements: int = 0, num_detectors: int = 0,
-                num_observables: int = 0, q: int = 2, bit_packed: bool = False):
+                num_observables: int = 0, dimension: int = 2, bit_packed: bool = False):
     """
     Writes all of `data` to a shot file (see ShotWriter and its write).  With no counts, every column
     of `data` is a measurement; dets needs the counts.
@@ -692,12 +778,13 @@ def write_shots(path, data, format: str, *, num_measurements: int = 0, num_detec
     if format == "ptb64" and data.ndim == 2 and data.shape[0] % 64:
         raise ValueError(f"ptb64 holds groups of 64 shots, and {data.shape[0]} shots are not a multiple of 64.")
     with ShotWriter(path, format, num_measurements=num_measurements, num_detectors=num_detectors,
-                    num_observables=num_observables, q=q) as writer:
+                    num_observables=num_observables, dimension=dimension) as writer:
         writer.write(data, bit_packed=bit_packed)
 
 
 def convert_shots(in_path, in_format: str, out_path, out_format: str, *, num_measurements: int = 0,
-                  num_detectors: int = 0, num_observables: int = 0, q=2, chunk_shots: int | None = None) -> int:
+                  num_detectors: int = 0, num_observables: int = 0, dimension=2,
+                  chunk_shots: int | None = None) -> int:
     """
     Rewrites a shot file in another format, in pieces, and returns the number of shots.  If it
     fails, out_path is removed.
@@ -707,11 +794,11 @@ def convert_shots(in_path, in_format: str, out_path, out_format: str, *, num_mea
     if out_format not in FORMATS:
         raise ValueError(f"format must be one of {', '.join(FORMATS)}, not {out_format!r}.")
     counts = dict(num_measurements=num_measurements, num_detectors=num_detectors, num_observables=num_observables)
-    with ShotReader(in_path, in_format, q=q, **counts) as reader:
+    with ShotReader(in_path, in_format, dimension=dimension, **counts) as reader:
         size = operator.index(chunk_shots) if chunk_shots is not None else _default_chunk(reader._layout)
         if size < 1:
             raise ValueError(f"chunk_shots must be at least 1, not {size}.")
-        writer = ShotWriter(out_path, out_format, q=reader.q, **counts)
+        writer = ShotWriter(out_path, out_format, dimension=reader.dimension, **counts)
         try:
             with writer:
                 while True:
@@ -767,7 +854,7 @@ def sample_to_file(circuit, shots: int, path, format: str = "01", *, measurement
         columns = [gate for gate in gates if gate in (14, 15, 16)]
         records = [i for i, gate in enumerate(columns) if gate != 16]
         chunks = program.iter_measurements(shots, chunk_size=chunk_size, dtype="auto")
-        with ShotWriter(path, format, num_measurements=len(records), q=q) as writer:
+        with ShotWriter(path, format, num_measurements=len(records), dimension=q) as writer:
             for values in chunks:
                 writer.write(values if len(records) == len(columns) else values[:, records])
         return
@@ -777,8 +864,9 @@ def sample_to_file(circuit, shots: int, path, format: str = "01", *, measurement
     packed = (q == 2 and format == "b8" and nd > 0 and not append_observables
               and (obs_path is None or (obs_format == "b8" and no > 0)))
     chunks = program.iter_detectors(shots, chunk_size=chunk_size, dtype="auto", bit_packed=packed)
-    with ShotWriter(path, format, num_detectors=nd, num_observables=no if append_observables else 0, q=q) as writer:
-        observables = None if obs_path is None else ShotWriter(obs_path, obs_format, num_observables=no, q=q)
+    with ShotWriter(path, format, num_detectors=nd, num_observables=no if append_observables else 0,
+                    dimension=q) as writer:
+        observables = None if obs_path is None else ShotWriter(obs_path, obs_format, num_observables=no, dimension=q)
         try:
             for detectors, logicals in chunks:
                 if observables is not None:

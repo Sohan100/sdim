@@ -296,7 +296,7 @@ SDIM_M2D_INLINE void run_body(Job& job) {
 
 template <class T>
 void run_base(Job& job) { run_body<T>(job); }
-#if SDIM_M2D_X86
+#if SDIM_M2D_X86 && (defined(__GNUC__) || defined(__clang__))
 template <class T>
 __attribute__((target("avx2"))) void run_avx2(Job& job) { run_body<T>(job); }
 template <class T>

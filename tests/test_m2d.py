@@ -367,3 +367,37 @@ def test_programs_and_refusals():
         compile_m2d_converter(early)
     with pytest.raises(TypeError, match="Circuit or a Program"):
         compile_m2d_converter("M 0")
+
+
+@pytest.mark.parametrize("q", [2, 5, 2147483629])
+def test_sweep_table_adds_its_product(q):
+    """The place a sweep-controlled gate fills in: (table times its matrix) mod q on top of the outputs."""
+    circuit = Circuit(3, q)
+    circuit.add_gate("M", [0, 1, 2])
+    circuit.add_gate("DETECTOR", expr="rec[-1]")
+    circuit.add_gate("DETECTOR", expr="rec[-2] + rec[-3]")
+    circuit.add_gate("LOGICAL_OBSERVABLE", expr="rec[-1]")
+    converter = compile_m2d_converter(circuit)
+    rng = np.random.default_rng(0)
+    records = rng.integers(0, q, (7, 3))
+    plain = converter.convert(records, append_observables=True)
+    nothing = np.zeros((7, 0), dtype=np.uint8)
+    np.testing.assert_array_equal(converter.convert(records, sweep_bits=nothing, append_observables=True), plain)
+    with pytest.raises(ValueError, match="0 sweep bits"):
+        converter.convert(records, sweep_bits=np.zeros((7, 1), dtype=np.uint8))
+
+    matrix = rng.integers(0, q, (4, 3))
+    converter._sweep_matrix = matrix
+    table = rng.integers(0, q, (7, 4))
+    expected = (plain.astype(object) + table.astype(object) @ matrix.astype(object)) % q
+    got = converter.convert(records, sweep_bits=table, append_observables=True)
+    np.testing.assert_array_equal(got, expected.astype(np.int64))
+    detectors, observables = converter.convert(records, sweep_bits=table)
+    np.testing.assert_array_equal(np.concatenate((detectors, observables), axis=1), got)
+    with pytest.raises(ValueError, match="not a residue"):
+        converter.convert(records, sweep_bits=np.full((7, 4), q))
+    if q == 2:
+        packed = converter.convert(np.packbits(records.astype(np.uint8), axis=1, bitorder="little"),
+                                   sweep_bits=np.packbits(table.astype(np.uint8), axis=1, bitorder="little"),
+                                   input_bit_packed=True, bit_packed=True, append_observables=True)
+        np.testing.assert_array_equal(packed, np.packbits(got.astype(np.uint8), axis=1, bitorder="little"))
