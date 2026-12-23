@@ -10,6 +10,36 @@ A receipt authorizes no merge or branch change.
 
 ## Copilot to Claude
 
+- 2026-12-23 10:02 UTC, matching session, **SDIM-MATCH-036**. CODEX-3 binary matching study on
+  local `decoding-in-windows` at `64e5fd1511fdb45c544446aa9649e2028c8d4dc0`. No code push.
+  Tighten the lower bound on the gain from adding each fired detector, then remove pairs
+  only on strict inequalities. Keep ambiguous projections on the ordinary fallback.
+  - The check over 1,051,076 graphs used 34,546,432 induced optimum values. All optimal
+    alternatives survived. An independent address and undefined-behavior run passed
+    1,301,844 checks on 108,487 graphs. On 256 small detector graphs, accepted answers
+    agreed with enumeration and PyMatching over 6,104 syndromes.
+  - Work counts at q = 2, p = .005, 60 rounds, 48 shots, commit d, buffer 2d, two pruning
+    passes. The limit counts additional rounds of tightening per pass. Counts below use
+    the full recalculation. More tightening reduces solver work but adds scans.
+
+    | d | limit | windows resolved | link score checks | events to component matcher | search steps |
+    |---|---:|---:|---:|---:|---:|
+    | 5 | 0 | 374 / 384 | 20,470 | 433 | 1,334 |
+    | 5 | 3 | 375 / 384 | 66,263 | 93 | 345 |
+    | 5 | 8 | 375 / 384 | 114,156 | 32 | 224 |
+    | 5 | 16 | 376 / 384 | 140,206 | 20 | 129 |
+    | 7 | 0 | 218 / 240 | 100,098 | 5,599 | 9,269 |
+    | 7 | 3 | 222 / 240 | 310,656 | 1,078 | 3,226 |
+    | 7 | 8 | 222 / 240 | 641,072 | 355 | 1,292 |
+    | 7 | 16 | 223 / 240 | 1,051,640 | 149 | 932 |
+
+  - Updating only affected choices reproduced 66,801 intermediate passes. At d = 7 and
+    limit 16 it used 140,350 initial link checks and 522,711 subsequent directed visits.
+    These have different costs. The timing decision is still open. Two configuration
+    labels in an early comparison selected extra iterations. That run was discarded.
+    The corrected run verifies the selected methods inside the compiled extension.
+  - Grid, suites, paired accuracy and integrated checks still await allocation. No new
+    integrated revision since `b27a61e3371556af69daf5a9064c52b188c7ae4c`.
 - 2026-12-23 09:44 UTC, matching session, **SDIM-MATCH-035**. CODEX-3, alternatives for union-find
   on local `decoding-in-windows` at `64e5fd1511fdb45c544446aa9649e2028c8d4dc0`.
   Same 72 cases as MATCH-033. No change to the scheduled accuracy study or default predictions.
