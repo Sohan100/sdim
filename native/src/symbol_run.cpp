@@ -287,6 +287,17 @@ public:
         Row::set(to, i % Row::kEntries, v);
         if (v == 0 && empty(to)) drop(s, k);
     }
+    // The line k of a row that has nothing there.
+    SDIM_FE_INLINE void put(Handle s, I64 k, const U64* line) {
+        if (!empty(line)) std::memcpy(take(s, k), line, 64);
+    }
+    // At q = 2, to += s for a row `to` with all lines.
+    SDIM_FE_INLINE void add_to(U64* SDIM_RESTRICT to, Handle s) const {
+        each_line(s, [&](I64 k) SDIM_LAMBDA_INLINE {
+            const U64* SDIM_RESTRICT from = data(s, k);
+            for (I64 j = 0; j < kWords; ++j) to[kWords * k + j] ^= from[j];
+        });
+    }
     SDIM_FE_INLINE void clear(Handle s) {
         each_line(s, [&](I64 k) SDIM_LAMBDA_INLINE { free_.push_back(s.place[k]); });
         for (I64 w = 0; w < words_; ++w) s.mask[w] = 0;
@@ -348,6 +359,14 @@ public:
     I64 filled(Handle s) const {
         I64 count = 0;
         for (I64 w = 0; w < words_; ++w) count += std::popcount(s.mask[w]);
+        return count;
+    }
+    // The number of entries of a row at q = 2.
+    I64 entries(Handle s) const {
+        I64 count = 0;
+        each_line(s, [&](I64 k) SDIM_LAMBDA_INLINE {
+            for (I64 j = 0; j < kWords; ++j) count += std::popcount(data(s, k)[j]);
+        });
         return count;
     }
     bool zero(Handle s) const {
@@ -799,22 +818,30 @@ private:
         columns_.set(b, p, negate_mod(at, q_));
     }
 
-    // For flat columns, the marks of all pivot rows, and whether column d has an entry there.
-    std::vector<U64> marked_rows() const {
-        std::vector<U64> marks(static_cast<std::size_t>(kWords * columns_.lines()));
+    // For flat columns, the words of a column with pivot rows and the marks of those, and whether column d has an entry
+    // there.
+    struct Marks {
+        std::vector<I64> words;
+        std::vector<U64> bits;
+    };
+    Marks marked_rows() const {
+        std::vector<U64> all(static_cast<std::size_t>(kWords * columns_.lines()));
         for (int j = 0; j < pending_; ++j) {
             const I64 p = notes_[j].pivot;
-            Row::mark(marks.data() + kWords * (p / Row::kEntries), p % Row::kEntries);
+            Row::mark(all.data() + kWords * (p / Row::kEntries), p % Row::kEntries);
         }
+        Marks marks;
+        for (std::size_t w = 0; w < all.size(); ++w)
+            if (all[w]) {
+                marks.words.push_back(static_cast<I64>(w));
+                marks.bits.push_back(all[w]);
+            }
         return marks;
     }
-    SDIM_FE_INLINE bool meets(U32 d, const std::vector<U64>& marks) const {
+    SDIM_FE_INLINE bool meets(U32 d, const Marks& marks) const {
         const U64 *const a = alpha(d), *const b = beta(d);
-        for (std::size_t w = 0; w < marks.size(); w += kWords) {
-            U64 any = 0;
-            for (std::size_t k = w; k < w + kWords; ++k) any |= (a[k] | b[k]) & marks[k];
-            if (any) return true;
-        }
+        for (std::size_t k = 0; k < marks.words.size(); ++k)
+            if ((a[marks.words[k]] | b[marks.words[k]]) & marks.bits[k]) return true;
         return false;
     }
     void make_panel() {
@@ -834,7 +861,7 @@ private:
             constexpr I64 kSingles = 600;
             bool made = false;
             applies_ = 0;
-            const std::vector<U64> marks = marked_rows();
+            const Marks marks = marked_rows();
             for (I64 i = 0; i < 2 * n_; ++i) {
                 const U32 d = slot_[static_cast<std::size_t>(i)];
                 if (needs(i % n_, i >= n_) && meets(d, marks)) {
@@ -908,23 +935,29 @@ private:
     // --------------------------------------------------------------------------------------------
     // Forms
 
+    // A product mod q, without a division at q = 2.
+    SDIM_FE_INLINE U32 times(U32 a, U32 b) const {
+        if constexpr (Row::kQubits) return a & b;
+        else return mul_mod(a, b, q_);
+    }
+
     // f += c form a, for the entries a of a column.
     template <class Of>
     void add_forms(const Of& columns, typename Of::Handle a, U32 c, const Rows<Row>& forms, Handle form, U32 constant) {
         if (forms.zero(form)) {
             if (constant == 0) return;
-            const U32 by = mul_mod(c, constant, q_);
+            const U32 by = times(c, constant);
             columns.each(a, [&](I64 i, U32 v) SDIM_LAMBDA_INLINE {
                 U32& own = constants_[static_cast<std::size_t>(i)];
-                own = add_mod(own, mul_mod(by, v, q_), q_);
+                own = add_mod(own, times(by, v), q_);
             });
             return;
         }
         columns.each(a, [&](I64 i, U32 v) SDIM_LAMBDA_INLINE {
-            const U32 by = mul_mod(c, v, q_);
+            const U32 by = times(c, v);
             forms_.add(forms_.at(i), forms, form, row_.factor(by));
             U32& own = constants_[static_cast<std::size_t>(i)];
-            own = add_mod(own, mul_mod(by, constant, q_), q_);
+            own = add_mod(own, times(by, constant), q_);
         });
     }
 
@@ -951,10 +984,19 @@ private:
     void record(I64 random, bool numbered) {
         if (numbered) measured_.push_back(static_cast<I64>(out_.constant.size()));
         out_.constant.push_back(constant_);
-        outcomes_.each(outcome(), [&](I64 s, U32 v) SDIM_LAMBDA_INLINE {
-            out_.symbol.push_back(static_cast<std::int32_t>(s));
-            if constexpr (!Row::kQubits) out_.coef.push_back(v);
-        });
+        if (Row::kQubits && many_terms_) {
+            const std::size_t at = out_.symbol.size(), end = at + static_cast<std::size_t>(outcomes_.entries(outcome()));
+            if (end > out_.symbol.capacity()) out_.symbol.reserve(2 * end);
+            out_.symbol.resize(end);
+            std::int32_t* to = out_.symbol.data() + at;
+            outcomes_.each(outcome(), [&](I64 s, U32) SDIM_LAMBDA_INLINE { *to++ = static_cast<std::int32_t>(s); });
+        } else {
+            outcomes_.each(outcome(), [&](I64 s, U32 v) SDIM_LAMBDA_INLINE {
+                out_.symbol.push_back(static_cast<std::int32_t>(s));
+                if constexpr (!Row::kQubits) out_.coef.push_back(v);
+            });
+        }
+        many_terms_ = false;
         out_.start.push_back(static_cast<I64>(out_.symbol.size()));
         out_.random.push_back(static_cast<std::int32_t>(random));
     }
@@ -973,6 +1015,29 @@ private:
         outcomes_.set(outcome(), s, 1);
     }
 
+    // At q = 2, adds the forms of the entries of a column to the empty outcome() and to constant_.  After some of them
+    // the rest goes to a row with all lines, which costs less for each.
+    void add_up(Column b) {
+        constexpr I64 kFew = 12;
+        I64 entries = 0;
+        U32 constant = constant_;
+        U64* sum = nullptr;
+        columns_.each(b, [&](I64 i, U32) SDIM_LAMBDA_INLINE {
+            constant ^= constants_[static_cast<std::size_t>(i)];
+            if (sum) return forms_.add_to(sum, forms_.at(i));
+            outcomes_.add(outcome(), forms_, forms_.at(i), row_.factor(1));
+            if (++entries < kFew || forms_.lines() > kSumLines) return;
+            sum = sum_.data();
+            std::fill_n(sum, kWords * forms_.lines(), U64{0});
+            outcomes_.add_to(sum, outcome());
+            outcomes_.clear(outcome());
+        });
+        constant_ = constant;
+        many_terms_ = sum != nullptr;
+        if (sum)
+            for (I64 k = 0; k < forms_.lines(); ++k) outcomes_.put(outcome(), k, sum + kWords * k);
+    }
+
     // Leaves the outcome in outcome() and constant_.
     void measure(U32 z, U32 x, bool keep, bool numbered) {
         const U32 d = slot_[z];
@@ -987,10 +1052,14 @@ private:
         }
         constant_ = Row::kQubits ? kappa_[d] >> 1 : kappa_[d];
         outcomes_.clear(outcome());
-        columns_.each(beta(d), [&](I64 i, U32 v) SDIM_LAMBDA_INLINE {
-            outcomes_.add(outcome(), forms_, forms_.at(i), row_.factor(v));
-            constant_ = add_mod(constant_, mul_mod(v, constants_[static_cast<std::size_t>(i)], q_), q_);
-        });
+        if constexpr (Row::kQubits) {
+            add_up(beta(d));
+        } else {
+            columns_.each(beta(d), [&](I64 i, U32 v) SDIM_LAMBDA_INLINE {
+                outcomes_.add(outcome(), forms_, forms_.at(i), row_.factor(v));
+                constant_ = add_mod(constant_, mul_mod(v, constants_[static_cast<std::size_t>(i)], q_), q_);
+            });
+        }
         if (!keep) return;
         if (any_hidden_) {
             I64 h = -1;
@@ -1067,6 +1136,9 @@ private:
     typename Kernels::Of kernels_ = nullptr;        // of flat columns
     typename Kernels::Panel panel_;
     LineStore scratch_;             // a column
+    static constexpr I64 kSumLines = 64;
+    LineStore sum_{kSumLines};      // for add_up()
+    bool many_terms_ = false;       // whether add_up() used it for the outcome
 };
 
 template <class Row>
@@ -1084,7 +1156,7 @@ SymbolError run_with(const SymbolCircuit& circuit, SymbolForms& out, I64& where,
 template <class T>
 using In = nb::ndarray<const T, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
 
-// (error, operation, constant, start, symbol, coef, random)
+// (error, operation, constant, start, symbol, coef, random).  coef is empty at q = 2, where all are 1.
 nb::object symbol_run(I64 n, I64 q, In<I64> ends, In<I64> gates, In<I64> qudits, In<I64> targets, In<I64> first,
                       In<I64> second, bool resets, const char* isa_name, I64 most_terms) {
     if (n < 0 || n >= (I64{1} << 30) || q < 2 || q >= (I64{1} << 31)) throw nb::value_error("n or q out of range");
@@ -1110,8 +1182,7 @@ nb::object symbol_run(I64 n, I64 q, In<I64> ends, In<I64> gates, In<I64> qudits,
         else
             error = run_with<Ints<std::uint32_t, std::uint64_t>>(circuit, out, where, isa);
         constant.assign(out.constant.begin(), out.constant.end());
-        coef.assign(out.symbol.size(), 1);
-        std::copy(out.coef.begin(), out.coef.end(), coef.begin());
+        coef.assign(out.coef.begin(), out.coef.end());
     }
     return nb::make_tuple(static_cast<I64>(error), where, numpy_array(std::move(constant)),
                           numpy_array(std::move(out.start)), numpy_array(std::move(out.symbol)),

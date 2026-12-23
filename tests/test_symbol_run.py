@@ -298,6 +298,26 @@ def test_flat_columns_of_digits_on_every_instruction_set(q, monkeypatch):
             assert_equal_runs(expected, SymbolRun(circuit, backend="native"))
 
 
+@pytest.mark.skipif(_backend._native() is None, reason="sdim._native is not in use")
+@pytest.mark.parametrize("n", (40, 600))
+def test_records_with_many_terms(n):
+    # The first outcomes are random, and the later records are sums of up to n of them.
+    circuit = Circuit(n, 2)
+    circuit.add_gates("H", list(range(n)))
+    circuit.add_gates("CNOT", list(range(n - 1)), list(range(1, n)))
+    circuit.add_gates("M", list(range(n)))
+    for _ in range(2):
+        circuit.add_gates("CNOT", list(range(n - 1)), list(range(1, n)))
+        circuit.add_gates("M", list(range(n)))
+        circuit.add_gates("CNOT", list(range(n - 1))[::-1], list(range(1, n))[::-1])
+    circuit.add_gates("RESET", list(range(0, n, 3)))
+    circuit.add_gates("M", list(range(n)))
+    run = SymbolRun(circuit, backend="native")
+    assert np.diff(run.start).max() > n // 2
+    assert_equal_runs(SymbolRun(circuit, backend="numba"), run)
+    assert np.array_equal(run.sample(70, 3), SymbolRun(circuit, backend="numba").sample(70, 3))
+
+
 @pytest.mark.parametrize("q", (2, 3))
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_a_run_stops_at_a_limit_of_terms(q, backend):
