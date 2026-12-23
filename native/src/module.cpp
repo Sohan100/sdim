@@ -1133,6 +1133,16 @@ NB_MODULE(_native, m) {
        "The x86-64 instruction sets that supported_isas() would list (after scalar) for a CPU with these CPUID "
        "words and XCR0, on any machine. For tests.");
 
+    m.def("chain_kernel_from_cpuid", [](const std::string& isa, uint32_t max_leaf, uint32_t leaf1_ecx,
+                                        uint32_t leaf1_edx, uint32_t leaf7_ebx, uint32_t max_ext_leaf,
+                                        uint32_t ext1_ecx, uint64_t xcr0, bool os_zmm) {
+        const sdim_native::X86Words w{max_leaf, leaf1_ecx, leaf1_edx, leaf7_ebx, max_ext_leaf, ext1_ecx, xcr0, os_zmm};
+        return std::string(sdim_native::isa_name(sdim_native::x86_bmi_kernel(isa, w)));
+    }, "isa"_a, "max_leaf"_a, "leaf1_ecx"_a, "leaf1_edx"_a, "leaf7_ebx"_a, "max_ext_leaf"_a, "ext1_ecx"_a, "xcr0"_a,
+       "os_zmm"_a,
+       "The kernel (\"scalar\", \"avx2\" or \"avx512\") that chain_walk runs for `isa` on an x86-64 CPU with these "
+       "CPUID words and XCR0, on any machine. For tests.");
+
     m.def("axpy_mod", [](Int64Vector y, ConstInt64Vector x, int64_t c, int64_t q, const std::string& isa) {
         if (q < 2 || q >= (int64_t{1} << 31)) {
             throw nb::value_error("q must be in 2 .. 2**31 - 1");

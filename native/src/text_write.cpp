@@ -88,19 +88,15 @@ nb::object to_str(const std::string& text) {
     return nb::steal(out);
 }
 
+// A field name as an interned str. Raises where there is no memory for it.
+nb::object interned(const char* name) {
+    PyObject* made = PyUnicode_InternFromString(name);
+    if (!made) throw nb::python_error();
+    return nb::steal(made);
+}
+
 struct Names {
-    PyObject *probability, *generators, *source, *table;
-    Names()
-        : probability(PyUnicode_InternFromString("probability")),
-          generators(PyUnicode_InternFromString("generators")),
-          source(PyUnicode_InternFromString("source")),
-          table(PyUnicode_InternFromString("table")) {}
-    ~Names() {
-        Py_XDECREF(probability);
-        Py_XDECREF(generators);
-        Py_XDECREF(source);
-        Py_XDECREF(table);
-    }
+    nb::object probability = interned("probability"), generators = interned("generators"), source = interned("source"), table = interned("table");
 };
 
 // The ERROR lines of DetectorErrorModel.__str__, each ending in "\n".
@@ -115,9 +111,9 @@ nb::object dem_text(nb::handle mechanisms, int64_t num_detectors, nb::handle tab
     for (Py_ssize_t index = 0; index < PyList_GET_SIZE(list); ++index) {
         nb::object mechanism = nb::borrow(PyList_GET_ITEM(list, index));
         if (reinterpret_cast<PyObject*>(Py_TYPE(mechanism.ptr())) != cls.ptr()) return nb::none();
-        nb::object generators = nb::steal(PyObject_GetAttr(mechanism.ptr(), names.generators));
-        nb::object source = nb::steal(PyObject_GetAttr(mechanism.ptr(), names.source));
-        nb::object table = nb::steal(PyObject_GetAttr(mechanism.ptr(), names.table));
+        nb::object generators = nb::steal(PyObject_GetAttr(mechanism.ptr(), names.generators.ptr()));
+        nb::object source = nb::steal(PyObject_GetAttr(mechanism.ptr(), names.source.ptr()));
+        nb::object table = nb::steal(PyObject_GetAttr(mechanism.ptr(), names.table.ptr()));
         if (!generators.is_valid() || !source.is_valid() || !table.is_valid()) {
             PyErr_Clear();
             return nb::none();
@@ -139,7 +135,7 @@ nb::object dem_text(nb::handle mechanisms, int64_t num_detectors, nb::handle tab
             out.append(data, static_cast<std::size_t>(size));
             out += "] ";
         } else {
-            nb::object probability = nb::steal(PyObject_GetAttr(mechanism.ptr(), names.probability));
+            nb::object probability = nb::steal(PyObject_GetAttr(mechanism.ptr(), names.probability.ptr()));
             if (!probability.is_valid()) {
                 PyErr_Clear();
                 return nb::none();
@@ -200,6 +196,7 @@ nb::object dem_text_columns(ConstDoubleVector probability, ConstInt64Vector firs
                             ConstInt64Vector target_in, ConstInt64Vector value_in, int64_t num_detectors,
                             ConstInt64Vector source_first, nb::handle source_rows, nb::handle names,
                             std::optional<ConstInt64Vector> pick_first, std::optional<ConstInt64Vector> pick) {
+    if (num_detectors < 0) return nb::none();      // as dem_text
     const std::size_t m = probability.shape(0);
     const I64Span first{first_in.data(), first_in.shape(0)}, offset{offset_in.data(), offset_in.shape(0)};
     const int64_t *target = target_in.data(), *value = value_in.data();
@@ -360,20 +357,9 @@ bool append_coordinate(std::string& out, PyObject* x) {
 enum Kind { SKIP, TICK, DETECTOR, OBSERVABLE, ONE, TWO, CCZ, PRODUCT, OUTPUT, DECISION, FEEDBACK, N1, N2 };
 
 struct Fields {
-    PyObject *name, *gate_id, *qudit_index, *target_index, *params;
-    Fields()
-        : name(PyUnicode_InternFromString("name")),
-          gate_id(PyUnicode_InternFromString("gate_id")),
-          qudit_index(PyUnicode_InternFromString("qudit_index")),
-          target_index(PyUnicode_InternFromString("target_index")),
-          params(PyUnicode_InternFromString("params")) {}
-    ~Fields() {
-        Py_XDECREF(name);
-        Py_XDECREF(gate_id);
-        Py_XDECREF(qudit_index);
-        Py_XDECREF(target_index);
-        Py_XDECREF(params);
-    }
+    nb::object name = interned("name"), gate_id = interned("gate_id"),
+               qudit_index = interned("qudit_index"), target_index = interned("target_index"),
+               params = interned("params");
 };
 
 // params[key], or nullptr when it is missing. A lookup that raises is missing too.
@@ -414,11 +400,11 @@ nb::object stim_text(nb::handle operations, int64_t num_qudits, nb::handle gates
 
     for (Py_ssize_t index = 0; index < PyList_GET_SIZE(list); ++index) {
         nb::object op = nb::borrow(PyList_GET_ITEM(list, index));
-        nb::object name = nb::steal(PyObject_GetAttr(op.ptr(), fields.name));
-        nb::object gate_id = nb::steal(PyObject_GetAttr(op.ptr(), fields.gate_id));
-        nb::object qudit = nb::steal(PyObject_GetAttr(op.ptr(), fields.qudit_index));
-        nb::object target = nb::steal(PyObject_GetAttr(op.ptr(), fields.target_index));
-        nb::object params = nb::steal(PyObject_GetAttr(op.ptr(), fields.params));
+        nb::object name = nb::steal(PyObject_GetAttr(op.ptr(), fields.name.ptr()));
+        nb::object gate_id = nb::steal(PyObject_GetAttr(op.ptr(), fields.gate_id.ptr()));
+        nb::object qudit = nb::steal(PyObject_GetAttr(op.ptr(), fields.qudit_index.ptr()));
+        nb::object target = nb::steal(PyObject_GetAttr(op.ptr(), fields.target_index.ptr()));
+        nb::object params = nb::steal(PyObject_GetAttr(op.ptr(), fields.params.ptr()));
         if (!name.is_valid() || !gate_id.is_valid() || !qudit.is_valid() || !target.is_valid() ||
             !params.is_valid()) {
             PyErr_Clear();
