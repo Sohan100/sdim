@@ -522,3 +522,30 @@ def test_grouped_windows_preserve_open_shots(monkeypatch):
     assert dec.last_retries == dec.last_whole_retries == 3
     if run is not None:
         assert calls == [12]
+
+
+@pytest.mark.parametrize("name, q", [("pymatching", 2), ("union_find", 2), ("union_find", 3)])
+def test_forward_only_columns_match_dense_windows(name, q):
+    layout = _layout(surface_code, q)
+    decoder = WindowDecoder(_compiled(name, surface_code, q, 12)[1], layout, commit=3, buffer=6)
+    dem = _model(surface_code, q, 40)
+    values = np.asarray(dem.compile_sampler(17).sample(128)[0], dtype=np.uint8)
+    values.setflags(write=False)
+
+    class Columns:
+        shape, ndim, dtype = values.shape, values.ndim, values.dtype
+        start = end = 0
+
+        def __getitem__(self, key):
+            rows, cols = key
+            assert rows == slice(None) and cols.step is None
+            assert self.start <= cols.start <= self.end < cols.stop <= self.shape[1]
+            assert cols.stop - cols.start <= 9 * layout[1]
+            self.start, self.end = cols.start, cols.stop
+            return values[key]
+
+    expected = decoder.decode_shots(values)
+    columns = Columns()
+    actual = decoder.decode_shots(columns)
+    assert columns.start > 0 and columns.end == dem.num_detectors
+    assert actual.dtype == expected.dtype and np.array_equal(actual, expected)

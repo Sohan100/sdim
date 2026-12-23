@@ -422,7 +422,8 @@ class WindowDecoder:
         scratch = None
         advance = None
         if (q == 2 and isinstance(self.like, CompiledMatchingDecoder) and shots
-                and detections.dtype == np.uint8 and detections.flags.c_contiguous):
+                and isinstance(detections, np.ndarray) and detections.dtype == np.uint8
+                and detections.flags.c_contiguous):
             advance = getattr(sdim_native(), "_decode_match_windows", None)
         begin = 0
         while begin < rounds:

@@ -65,18 +65,23 @@ class Memory:
         return DetectorErrorModel(dimension=self.short.dimension, num_detectors=nd,
                                   num_observables=self.short.num_observables, mechanisms=mechanisms)
 
-    def sample(self, rounds: int, shots: int, seed: int) -> tuple:
-        """(detections, observables) of `shots` shots of `rounds` detector rounds."""
-        faults, q = self.faults, self.short.dimension
-        detections = np.zeros((shots, faults.start(rounds, rounds)), dtype=np.uint8 if q < 128 else np.int64)
-        observables = np.zeros((shots, self.short.num_observables), dtype=np.int64)
+    def _blocks(self, rounds: int, shots: int, seed: int):
+        """Detector columns from each group of mechanisms, including spill into the next group."""
+        faults = self.faults
         for begin in range(0, rounds, BLOCK):
             end = min(begin + BLOCK, rounds)
             key = (begin == 0, min(rounds - end, faults.span + faults.tail + 1), end - begin)
             if (seed, key) not in self._samplers:
                 self._samplers[seed, key] = self.model(begin, end, rounds).compile_sampler([seed, *key])
             fired, moved = self._samplers[seed, key].sample(shots)
-            at = faults.start(begin, rounds)
+            yield faults.start(begin, rounds), faults.start(end, rounds), fired, moved
+
+    def sample(self, rounds: int, shots: int, seed: int) -> tuple:
+        """(detections, observables) of `shots` shots of `rounds` detector rounds."""
+        faults, q = self.faults, self.short.dimension
+        detections = np.zeros((shots, faults.start(rounds, rounds)), dtype=np.uint8 if q < 128 else np.int64)
+        observables = np.zeros((shots, self.short.num_observables), dtype=np.int64)
+        for at, _, fired, moved in self._blocks(rounds, shots, seed):
             part = detections[:, at:at + fired.shape[1]]
             part[:] = (part + fired) % q
             observables += moved
