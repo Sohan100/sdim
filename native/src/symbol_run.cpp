@@ -17,6 +17,7 @@
 // symbol of its own, so any correct run gives the same arrays.
 #include "frame_events_shared.hpp"
 #include "numpy_out.hpp"
+#include "signals.hpp"
 #include "symbol_digit_panel.hpp"
 #include "symbol_panel.hpp"
 
@@ -640,6 +641,7 @@ public:
                     }
                 }
                 if (static_cast<I64>(out_.symbol.size()) > c_.most_terms) return SymbolError::terms;
+                signals_.work(std::exchange(updates_, 0));
             }
             start = end;
         }
@@ -709,6 +711,7 @@ private:
 
     // Column d times column e or its inverse.  Both commute, except for the P gate, which adds its phase.
     void multiply(U32 d, U32 e, bool minus) {
+        ++updates_;
         touch(d);
         touch(e);
         if constexpr (kFlat && Row::kQubits) {
@@ -856,6 +859,7 @@ private:
     }
 
     void flush() {
+        updates_ += 2 * static_cast<std::size_t>(n_);
         if constexpr (kFlat) {
             // A panel is worth its tables once the columns take this many outcomes one by one.
             constexpr I64 kSingles = 600;
@@ -1040,6 +1044,7 @@ private:
 
     // Leaves the outcome in outcome() and constant_.
     void measure(U32 z, U32 x, bool keep, bool numbered) {
+        updates_ += static_cast<std::size_t>(n_) / 4;      // for the forms
         const U32 d = slot_[z];
         touch(d);
         const I64 p = columns_.first(alpha(d));
@@ -1128,6 +1133,8 @@ private:
     I64 look_ = 0;                  // operations until run() looks whether the columns are dense
     I64 applies_ = 0;               // since the last flush
     bool stopped_ = false;
+    std::size_t updates_ = 0;       // of columns, by the operation that runs
+    Signals signals_{4096};
     std::vector<U8> hidden_;        // by symbol
     bool any_hidden_ = false;
     int pending_ = 0;
@@ -1169,7 +1176,7 @@ nb::object symbol_run(I64 n, I64 q, In<I64> ends, In<I64> gates, In<I64> qudits,
     I64 where = 0;
     SymbolError error;
     std::vector<I64> constant, coef;
-    {
+    try {
         nb::gil_scoped_release release;
         if (q == 2)
             error = run_with<Bits>(circuit, out, where, isa);
@@ -1183,6 +1190,8 @@ nb::object symbol_run(I64 n, I64 q, In<I64> ends, In<I64> gates, In<I64> qudits,
             error = run_with<Ints<std::uint32_t, std::uint64_t>>(circuit, out, where, isa);
         constant.assign(out.constant.begin(), out.constant.end());
         coef.assign(out.coef.begin(), out.coef.end());
+    } catch (const Raised&) {
+        throw nb::python_error();
     }
     return nb::make_tuple(static_cast<I64>(error), where, numpy_array(std::move(constant)),
                           numpy_array(std::move(out.start)), numpy_array(std::move(out.symbol)),
