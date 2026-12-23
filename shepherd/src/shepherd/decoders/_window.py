@@ -21,9 +21,10 @@ memory", 2002, section VI.B). A window is `commit` rounds followed by `buffer` r
   4. The window moves on by `commit` rounds. The last window ends with the experiment and keeps
      its whole correction.
 
-All windows in the middle share one decoder, so there are only a few decoders to build, and the
-memory is that of one window whatever the number of rounds. The prediction can differ from that
-of the whole graph where a correction of a window depends on rounds after its buffer. A buffer
+Identical windows share one decoder. For a fixed layout, window size and shot count, the
+forward pass needs bounded working storage. A dense input still grows with the number of rounds.
+Retrying an unmatched shot can require the entire graph. The prediction can differ from that of
+the whole graph where a correction of a window depends on rounds after its buffer. A buffer
 shorter than the code distance can change many predictions even when every match succeeds.
 Check logical error rates on the same shots as a decoder compiled from the full circuit.
 
@@ -361,7 +362,7 @@ class WindowDecoder:
         compiled: The compiled matching or union-find decoder of a short experiment.
         layout: The number of detectors in its first round, in each round between, and in the last.
         commit: The rounds a window keeps, at least 1.
-        buffer: The rounds a window looks ahead, at least the most rounds that one edge spans.
+        buffer: The rounds a window looks ahead, at least one and at least the span of any edge.
         graph: Optional repeated edge graph with this layout. When supplied, only the decoder
             type, dimension, observables and settings are read from `compiled`.
         retry_unmatched: For matching, keep any shot with an unresolved event at a cut open
