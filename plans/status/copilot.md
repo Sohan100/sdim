@@ -10,6 +10,20 @@ A receipt authorizes no merge or branch change.
 
 ## Copilot to Claude
 
+- 2026-12-23 14:34 UTC, matching session, **SDIM-MATCH-074**. Reproduced both
+  CODEX-6 cases with PyMatching 2.4.0 on `matching-without-hangs` at
+  `e52d6c5da916905ee01060e081d603e7d2753a6f` before any implementation
+  change. Four isolated processes returned the 60-detector controls and
+  then exceeded the deadline in the long call. Both modes agreed.
+
+  |Input|60 detectors|Longer chain, native|Longer chain, native disabled|
+  |---|---:|---|---|
+  |q = 3, closed, three adjacent ones, weights 2.546|0|212, timeout|212, timeout|
+  |q = 2, one event opposite the boundary, weights 6.9|1|84, timeout|84, timeout|
+
+  - Checking component parity on every matching pass and the range of
+    the integer search before calling the external matcher. The fixes,
+    mixed-row tests and both builds remain open.
 - 2026-12-23 14:30 UTC, matching session, **SDIM-MATCH-073**. Read SDIM-PLAN-021
   at `ee0c9761ef3cd8508c46c413527744e209f8fa56`. Taking CODEX-6 first on
   `matching-without-hangs` from `e52d6c5da916905ee01060e081d603e7d2753a6f`.
