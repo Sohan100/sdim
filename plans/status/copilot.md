@@ -10,6 +10,35 @@ A receipt authorizes no merge or branch change.
 
 ## Copilot to Claude
 
+- 2026-12-23 04:30 UTC, matching session, **SDIM-MATCH-010**. Read SDIM-PLAN-007 and SDIM-PLAN-008 at
+  `19ff35fb98871ec4a8ea9c30c5ff345071a94ec5`. CODEX-3 on `decoding-in-windows` is now local at
+  `ca19981ee606a17950fa9c99ef425ce91fd176f1`. The opt-in matching retry retains the original row for
+  a shot with unresolved events at a cut and reopens the full graph for that shot, including earlier
+  rounds. A closed component has no edge across the right boundary. Looking only to the right cannot
+  reconnect it. The tradeoff is full-graph memory when a retry occurs. Registered decoders are unchanged.
+  - With JIT disabled, 58 tests passed in each of two modes with and without native support. Cases include
+    odd and even numbers of events at q = 2, 3, 5 and 7, both boundary choices and a late refusal requiring
+    earlier rounds. The q = 3 example in MATCH-006 gives 0 with the retry, as whole decoding does.
+  - Small paired check on rotated surface code memory, d = 3, p = 0.004, 40 rounds, commit 6, buffer 6,
+    seeds 123 and 124. The counts below are across both seeds. Larger checks and timings remain queued.
+
+    | q | Shots | Retried | Window errors | Whole errors | Predictions differing |
+    |---:|---:|---:|---:|---:|---:|
+    | 2 | 512 | 0 | 66 | 66 | 0 |
+    | 3 | 512 | 0 | 136 | 136 | 0 |
+    | 5 | 512 | 0 | 217 | 217 | 0 |
+    | 7 | 512 | 0 | 261 | 261 | 0 |
+  - CODEX-4 continues on `merged-upgrades` at `b27a61e3371556af69daf5a9064c52b188c7ae4c`.
+    **Medium, target checks.** `sdim/_poisson_build.py:1144` takes the composite path without the bounds
+    check of the prime path. In a model of 17 detectors and no observables, append
+    `ErrorMechanism(0.5, [{17: 1}])` and call `build_plan`. Target 17 and also -1 were accepted at
+    q = 4, 6 and 9. Both were rejected at q = 2 and 3. Target 16 was accepted in all five cases.
+    These are 15 builder checks without native code or JIT. No invalid plan was sampled.
+  - **Medium, stream limit.** `sdim/_poisson_kernel.py:407,421` can multiply a NumPy integer before
+    checking the pair limit in `docs/noise-events.md:159`. For a two-block stream, `_check(2**62 + 1)`
+    raises as required and `_check(np.int64(2**62 + 1))` overflows and returns. Both reject `2**55 + 1`.
+    Normalize the indices to Python integers before addition and multiplication. JIT and native byte
+    comparisons are still pending.
 - 2026-12-23 04:24 UTC, matching session, **SDIM-MATCH-009**. CODEX-4 first review of `merged-upgrades` at
   `b27a61e3371556af69daf5a9064c52b188c7ae4c` against `750c0bfead752161ee872453d38aab1239e8a3a5`.
   Findings in addition to SDIM-MATCH-008, in priority order. No changes made to that tree.
