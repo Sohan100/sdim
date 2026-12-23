@@ -24,6 +24,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <iterator>
 #include <limits>
 #include <utility>
 #include <vector>
@@ -132,7 +133,8 @@ struct Mechanisms {
 // How `read_mechanisms` resolves the decoder's `edges`: "lines" (refusing a mechanism above
 // max_lines lines), "auto" ("generators" when a mechanism has more than max_lines lines, as
 // shepherd's resolve_edges), or "generators".
-enum Form { kLinesForm = 0, kAutoForm = 1, kGeneratorsForm = 2 };
+// kSplitForm is kLinesForm at q = 2 without the edges that `drop_split_lines` leaves out.
+enum Form { kLinesForm = 0, kAutoForm = 1, kGeneratorsForm = 2, kSplitForm = 3 };
 
 // Reads `mechanisms`, or returns false (with no Python error set) where the numba path must run.
 bool read_mechanisms(PyObject* mechs, int64_t d, int64_t max_lines, PyObject* line_probability, Mechanisms& out,
@@ -190,7 +192,7 @@ bool read_mechanisms(PyObject* mechs, int64_t d, int64_t max_lines, PyObject* li
         for (Py_ssize_t j = 0; !over && j < k; ++j) {
             lines += power;
             if (lines > max_lines) {
-                if (form == kLinesForm) return false;
+                if (form != kAutoForm) return false;
                 over = true;
             }
             // min(power * q, max_lines * q) without overflow (the entry refuses max_lines > INT64_MAX / (q + 1)).
@@ -281,9 +283,89 @@ struct Field {
     int64_t reduce(uint64_t x) const { return d == 2 ? static_cast<int64_t>(x & 1) : static_cast<int64_t>(x % static_cast<uint64_t>(d)); }
 };
 
+// The "split" edge set (shepherd/decoders/_split_edges.py), at q = 2. A line on two detectors is
+// split by its mechanism when two lines of that mechanism, each on one of the detectors, add up to
+// it, observables included. The lines of one mechanism are held here until all of them are known.
+struct Channel {
+    // The lines of the mechanism, as indices of the merged lines, which hold their targets.
+    std::vector<int64_t> held;
+    std::vector<uint8_t> keep;        // per merged line: whether some mechanism does not split it
+    std::vector<int64_t> ones;        // the held lines on one detector
+    bool two_detectors(const int64_t* t, int64_t len, int64_t nd) const {
+        return len >= 2 && t[1] < nd && (len == 2 || t[2] >= nd);
+    }
+    // Whether the observables of the lines i and j add up to obs .. stop.
+    static bool adds_up(const Lines& lines, int64_t i, int64_t j, const int64_t* obs, const int64_t* stop) {
+        const int64_t *x = lines.tgt.data() + lines.ptr[i] + 1, *x_end = lines.tgt.data() + lines.ptr[i + 1];
+        const int64_t *y = lines.tgt.data() + lines.ptr[j] + 1, *y_end = lines.tgt.data() + lines.ptr[j + 1];
+        while (x != x_end || y != y_end) {
+            if (x != x_end && y != y_end && *x == *y) {
+                ++x;
+                ++y;
+                continue;
+            }
+            const int64_t t = y == y_end || (x != x_end && *x < *y) ? *x++ : *y++;
+            if (obs == stop || *obs++ != t) return false;
+        }
+        return obs == stop;
+    }
+    // Marks the merged lines that the mechanism holds without splitting, and forgets its lines.
+    void settle(const Lines& lines, int64_t nd) {
+        keep.resize(static_cast<std::size_t>(lines.count()), 0);
+        bool listed = false;
+        for (const int64_t line : held) {
+            if (keep[line]) continue;       // another mechanism, or this one, keeps it
+            const int64_t* t = lines.tgt.data() + lines.ptr[line];
+            const int64_t len = lines.ptr[line + 1] - lines.ptr[line];
+            if (!two_detectors(t, len, nd)) continue;
+            if (!listed) {
+                ones.clear();
+                for (const int64_t i : held) {
+                    const int64_t first = lines.ptr[i];
+                    if (lines.tgt[first] < nd && (lines.ptr[i + 1] - first == 1 || lines.tgt[first + 1] >= nd))
+                        ones.push_back(i);
+                }
+                listed = true;
+            }
+            bool split = false;
+            for (std::size_t x = 0; !split && x < ones.size(); ++x) {
+                if (lines.tgt[lines.ptr[ones[x]]] != t[0]) continue;
+                for (const int64_t j : ones)
+                    if (lines.tgt[lines.ptr[j]] == t[1] && adds_up(lines, ones[x], j, t + 2, t + len)) {
+                        split = true;
+                        break;
+                    }
+            }
+            if (!split) keep[line] = 1;
+        }
+        held.clear();
+    }
+};
+
+// Removes, in place, the lines on two detectors that every mechanism holding them splits. The
+// others keep the probability merged from every mechanism.
+void drop_split_lines(Lines& lines, const Channel& channel, int64_t nd) {
+    int64_t n = 0, at = 0;
+    for (int64_t g = 0; g < lines.count(); ++g) {
+        const int64_t first = lines.ptr[g], last = lines.ptr[g + 1];
+        if (!channel.keep[g] && channel.two_detectors(lines.tgt.data() + first, last - first, nd)) continue;
+        for (int64_t e = first; e < last; ++e, ++at) {
+            lines.tgt[at] = lines.tgt[e];
+            lines.val[at] = lines.val[e];
+        }
+        lines.prob[n] = lines.prob[g];
+        lines.ptr[++n] = at;
+    }
+    lines.ptr.resize(static_cast<std::size_t>(n) + 1);
+    lines.prob.resize(static_cast<std::size_t>(n));
+    lines.tgt.resize(static_cast<std::size_t>(at));
+    lines.val.resize(static_cast<std::size_t>(at));
+}
+
 // sdim.dem._expand_lines, _line_groups and _merge_line_groups. Every residue is computed as the
 // numba kernel computes it, up to when it is reduced mod q, which does not change it.
-Status expand_and_merge(const Mechanisms& mm, int64_t d, Lines& lines) {
+// With `split_nd` >= 0 (q = 2 only), the "split" edge set of a model with that many detectors.
+Status expand_and_merge(const Mechanisms& mm, int64_t d, Lines& lines, int64_t split_nd = -1) {
     const auto n_mech = static_cast<int64_t>(mm.gen_ptr.size()) - 1;
     const Field field(d);
     // More lines or entries than memory holds are refused before they overflow the sums or `size`.
@@ -317,13 +399,14 @@ Status expand_and_merge(const Mechanisms& mm, int64_t d, Lines& lines) {
     lines.ptr.reserve(static_cast<std::size_t>(capacity) + 1);
     lines.tgt.reserve(static_cast<std::size_t>(entries));
     lines.val.reserve(static_cast<std::size_t>(entries));
+    int64_t last = -1;          // the merged line that the last call of merge_line went to
     auto merge_line = [&](const int64_t* tgt, const int64_t* val, int64_t len, double pl) {
         if (!len) return kOk;
         std::size_t s = line_hash(tgt, val, len) & (size - 1);
         for (;;) {
             const int64_t g = slot[s];
             if (g < 0) {
-                slot[s] = lines.count();
+                slot[s] = last = lines.count();
                 lines.tgt.insert(lines.tgt.end(), tgt, tgt + len);
                 lines.val.insert(lines.val.end(), val, val + len);
                 lines.ptr.push_back(static_cast<int64_t>(lines.tgt.size()));
@@ -340,10 +423,20 @@ Status expand_and_merge(const Mechanisms& mm, int64_t d, Lines& lines) {
                 const double r = merge_certified(a, pl);
                 if (r != r) return kRefuse;
                 lines.prob[g] = r;
+                last = g;
                 return kOk;
             }
             s = (s + 1) & (size - 1);
         }
+    };
+    Channel channel;
+    auto add_line = [&](const int64_t* tgt, const int64_t* val, int64_t len, double pl) {
+        if (merge_line(tgt, val, len, pl) != kOk) return kRefuse;
+        if (split_nd >= 0 && len) channel.held.push_back(last);
+        return kOk;
+    };
+    auto end_of_mechanism = [&]() {
+        if (split_nd >= 0) channel.settle(lines, split_nd);
     };
     // In GF(2) the lines of a generator pair are A, A xor B, B, in that order.
     // Dict keys are distinct within each generator; sorted nonzero supports suffice.
@@ -361,14 +454,16 @@ Status expand_and_merge(const Mechanisms& mm, int64_t d, Lines& lines) {
             const double pl = mm.line_prob[i];
             auto start = targets.begin();
             auto mid = support(g, start);
-            if (merge_line(targets.data(), ones.data(), mid - start, pl) != kOk) return kRefuse;
+            if (add_line(targets.data(), ones.data(), mid - start, pl) != kOk) return kRefuse;
             if (mm.gen_ptr[i + 1] - g == 2) {
                 auto end = support(g + 1, mid);
                 auto stop = std::set_symmetric_difference(start, mid, mid, end, both.begin());
-                if (merge_line(both.data(), ones.data(), stop - both.begin(), pl) != kOk) return kRefuse;
-                if (merge_line(targets.data() + (mid - start), ones.data(), end - mid, pl) != kOk) return kRefuse;
+                if (add_line(both.data(), ones.data(), stop - both.begin(), pl) != kOk) return kRefuse;
+                if (add_line(targets.data() + (mid - start), ones.data(), end - mid, pl) != kOk) return kRefuse;
             }
+            end_of_mechanism();
         }
+        if (split_nd >= 0) drop_split_lines(lines, channel, split_nd);
         return kOk;
     }
     std::vector<int64_t> cols(static_cast<std::size_t>(max_e)), mat(static_cast<std::size_t>(max_k * max_e));
@@ -432,10 +527,12 @@ Status expand_and_merge(const Mechanisms& mm, int64_t d, Lines& lines) {
                         ++len;
                     }
                 }
-                if (merge_line(ltgt.data(), lval.data(), len, pl) != kOk) return kRefuse;
+                if (add_line(ltgt.data(), lval.data(), len, pl) != kOk) return kRefuse;
             }
         }
+        end_of_mechanism();
     }
+    if (split_nd >= 0) drop_split_lines(lines, channel, split_nd);
     return kOk;
 }
 
@@ -1046,7 +1143,7 @@ nb::object matching_graph(nb::handle mechanisms, int64_t d, int64_t nd, int64_t 
                           int form) {
     if (d < 2 || d > 2147483647 || !is_prime(d) || nd < 0 || no < 0 || nd > INT64_MAX - no || max_lines < 1 ||
         max_lines > INT64_MAX / (d + 1) || hyper_mode < 0 || hyper_mode > 2 || !(min_q > 0.0) ||
-        !(max_weight >= 0) || form < kLinesForm || form > kGeneratorsForm)
+        !(max_weight >= 0) || form < kLinesForm || form > kSplitForm || (form == kSplitForm && d != 2))
         return nb::none();
     Mechanisms mm;
     bool generators = false;
@@ -1063,7 +1160,7 @@ nb::object matching_graph(nb::handle mechanisms, int64_t d, int64_t nd, int64_t 
         if (generators) {
             ok = generator_lines(mm, d, nd, nd + no, lines) == kOk;
         } else {
-            ok = expand_and_merge(mm, d, lines) == kOk;
+            ok = expand_and_merge(mm, d, lines, form == kSplitForm ? nd : -1) == kOk;
             for (std::size_t e = 0; ok && e < lines.tgt.size(); ++e)
                 ok = lines.tgt[e] >= 0 && lines.tgt[e] < nd + no;
         }
@@ -1116,7 +1213,7 @@ void bind_dem_edges(nb::module_& m) {
     m.def("matching_graph", &matching_graph, "mechanisms"_a, "d"_a, "nd"_a, "no"_a, "max_lines"_a,
           "line_probability"_a, "hyper_mode"_a, "min_q"_a, "max_weight"_a, "form"_a = 0,
           "matching_edges with a max_weight, its arrays packed into three (see dem_edges.cpp), and whether "
-          "it took the generators (form 0 lines, 1 auto, 2 generators), or None.");
+          "it took the generators (form 0 lines, 1 auto, 2 generators, 3 split), or None.");
     m.def("graph_columns", &graph_columns, "u"_a.noconvert(), "cu"_a.noconvert(), "v"_a.noconvert(),
           "cv"_a.noconvert(), "w"_a.noconvert(), "obs"_a.noconvert(), "nd"_a, "no"_a, "binary"_a, "max_weight"_a,
           "The batch flag, check-matrix columns and matchable detectors of shepherd's matching decoder, or None.");

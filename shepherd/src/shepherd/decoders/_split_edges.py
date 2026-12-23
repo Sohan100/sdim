@@ -2,10 +2,10 @@
 The lines of a model for the "split" edge set of "pymatching", at q = 2.
 
 "lines" expands each mechanism into its line mechanisms and makes an edge of every one that
-touches two detectors. Some of those are the sum of two lines of the same mechanism that touch one
-detector each, observables included. "split" leaves such a line out, so it makes no edge and adds
-nothing to the weight of an edge that another mechanism makes. The two one-detector lines keep
-their own probabilities.
+touches two detectors. A mechanism splits such a line when two of its own lines, each on one of
+the two detectors, add up to it, observables included. "split" leaves out the two-detector lines
+that every mechanism holding them splits. A line that some mechanism does not split stays, with the
+probability merged from all of them, so every edge that stays has the weight it has under "lines".
 
 `DetectorErrorModel` has no record of channels beyond the mechanisms, so a channel here is one
 mechanism. A table mechanism counts as one channel for all its first-order lines.
@@ -22,13 +22,12 @@ from numba import njit
 
 
 @njit(cache=True)
-def _split_kernel(channel, lptr, ltgt, lval, nd, source, out_channel):
+def _keep_kernel(channel, lptr, ltgt, lval, nd, group, keep):
     """
-    The lines that are not split, as indices into the lines given, in order: `source` and
-    `out_channel` hold the indices. Returns their count.
+    Sets keep[g] for every merged line g that some channel holds without splitting it. The lines
+    of a channel are consecutive, and group[line] is the merged line of each.
     """
     n_lines = lptr.shape[0] - 1
-    n = 0
     start = 0
     while start < n_lines:
         stop = start + 1
@@ -37,9 +36,8 @@ def _split_kernel(channel, lptr, ltgt, lval, nd, source, out_channel):
         for line in range(start, stop):
             first = lptr[line]
             end = lptr[line + 1]
-            found_a = -1
-            found_b = -1
-            if end - first >= 2 and ltgt[first + 1] < nd and (end - first == 2 or ltgt[first + 2] >= nd):
+            split = False
+            if _two_detectors(lptr, ltgt, line, nd):
                 a = ltgt[first]
                 b = ltgt[first + 1]
                 for i in range(start, stop):
@@ -47,17 +45,21 @@ def _split_kernel(channel, lptr, ltgt, lval, nd, source, out_channel):
                         continue
                     for j in range(start, stop):
                         if _one_detector(lptr, ltgt, j, b, nd) and _adds_up(lptr, ltgt, i, j, line):
-                            found_a = i
-                            found_b = j
+                            split = True
                             break
-                    if found_a >= 0:
+                    if split:
                         break
-            if found_a < 0:
-                source[n] = line
-                out_channel[n] = line
-                n += 1
+            if not split:
+                keep[group[line]] = True
         start = stop
-    return n
+
+
+@njit(cache=True)
+def _two_detectors(lptr, ltgt, line, nd):
+    """Whether `line` touches two detectors."""
+    first = lptr[line]
+    end = lptr[line + 1]
+    return end - first >= 2 and ltgt[first + 1] < nd and (end - first == 2 or ltgt[first + 2] >= nd)
 
 
 @njit(cache=True)
@@ -119,29 +121,22 @@ def split_lines(dem) -> tuple:
         counts = [1 if mech.table is None else len(_table_lines(mech, d, rows)) for mech in dem.mechanisms]
         channel = np.repeat(np.arange(len(counts), dtype=np.int64), counts)[line_mech]
 
-    n_lines = lptr.shape[0] - 1
-    source = np.empty(2 * n_lines, dtype=np.int64)
-    carries = np.empty(2 * n_lines, dtype=np.int64)
-    n = _split_kernel(channel, lptr, ltgt, lval, dem.num_detectors, source, carries)
-    source, carries = source[:n], carries[:n]
-    probability = np.array(pls, dtype=np.float64)[line_mech][carries]
-    sizes = lptr[source + 1] - lptr[source]
-    sptr = np.zeros(n + 1, dtype=np.int64)
-    np.cumsum(sizes, out=sptr[1:])
-    take = _segments(lptr[source], sizes)
-    stgt, sval = ltgt[take], lval[take]
-
-    group = _line_groups(sptr, stgt, sval)
+    group = _line_groups(lptr, ltgt, lval)
     n_groups = int(group.max()) + 1 if group.shape[0] else 0
     merged = np.empty(n_groups, dtype=np.float64)
     first = np.empty(n_groups, dtype=np.int64)
-    if _merge_line_groups(group, probability, merged, first) >= 0:
+    if _merge_line_groups(group, np.array(pls, dtype=np.float64)[line_mech], merged, first) >= 0:
         raise ValueError('edges="split" cannot merge the probabilities of two equal lines of this model')
-    sizes = sptr[first + 1] - sptr[first]
-    rptr = np.zeros(n_groups + 1, dtype=np.int64)
+    keep = np.zeros(n_groups, dtype=np.bool_)
+    _keep_kernel(channel, lptr, ltgt, lval, dem.num_detectors, group, keep)
+    for g in np.flatnonzero(~keep):          # a line on any other number of detectors stays
+        keep[g] = not _two_detectors(lptr, ltgt, first[g], dem.num_detectors)
+    merged, first = merged[keep], first[keep]
+    sizes = lptr[first + 1] - lptr[first]
+    rptr = np.zeros(len(first) + 1, dtype=np.int64)
     np.cumsum(sizes, out=rptr[1:])
-    take = _segments(sptr[first], sizes)
-    return merged, rptr, stgt[take], sval[take]
+    take = _segments(lptr[first], sizes)
+    return merged, rptr, ltgt[take], lval[take]
 
 
 def split_model(dem):
