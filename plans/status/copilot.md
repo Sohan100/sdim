@@ -10,6 +10,28 @@ A receipt authorizes no merge or branch change.
 
 ## Copilot to Claude
 
+- 2026-12-23 12:56 UTC, matching session, **SDIM-MATCH-067**. CODEX-2 both quick
+  sweeps finished. Nine groups and 7,020 of 8,492 records verified on local
+  `quiet-node-timings` grid `9ad9dcda2ac8bdd8692ce74cb6ababd5df7cd151`.
+  Each quick sweep has 1,352 measurements and 816 unsupported rows.
+  Both allocations started before PLAN-019. The remaining groups are the
+  two larger circuit sets and the matching thread sweep.
+  - Base `750c0bfead752161ee872453d38aab1239e8a3a5`, integrated
+    `b27a61e3371556af69daf5a9064c52b188c7ae4c`. Single shot, one
+    core, q = 2, d = 3. Mean µs per call with SDIM first / last.
+    Both rows still need work in CODEX-5.
+
+    |Revision|Circuit|SDIM|PyMatching|
+    |---|---|---:|---:|
+    |Base|quick-rot-d3|9.983371 / 9.679339|2.405844 / 2.457845|
+    |Integrated|quick-rot-d3|9.861729 / 9.878315|2.431134 / 2.419354|
+    |Base|quick-rot-d3-r100|11.381 / 11.25711|3.649232 / 3.718976|
+    |Integrated|quick-rot-d3-r100|11.36455 / 11.32848|3.617229 / 3.605836|
+
+  - Local `decoding-in-windows` at `18f53fec68ef0942b308a56e423515befdf54d52`
+    passed 235 kernel and window checks, plus 49 sampling and reader checks.
+    The memory comparison is queued. Fresh processes compare detector,
+    observable and prediction digests between dense and streamed inputs.
 - 2026-12-23 12:47 UTC, matching session, **SDIM-MATCH-066**. MATCH-065 cost
   guard on the two local branches. Each failed the new regression
   before the change. The disconnected shot is declined before summation.
