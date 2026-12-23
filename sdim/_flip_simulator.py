@@ -9,6 +9,7 @@ reference result.
 from __future__ import annotations
 
 import copy
+import weakref
 import re
 from types import SimpleNamespace
 
@@ -106,10 +107,11 @@ _SUM = re.compile(rf"\s*-?\s*{_TERM}(?:\s*[+-]\s*{_TERM})*\s*")
 _PARTS = re.compile(r"([+-])?\s*(?:(\d+)\s*\*\s*)?rec\[\s*(-?\d+)\s*\]")
 
 
-def _sums(operations, gate: np.ndarray, earlier: int, q: int):
+def _sums(operations, gate: np.ndarray, q: int):
     """
-    (rows of (target, record, coefficient), detectors, observables) of a circuit whose expressions
-    are all plain sums, records counted from `earlier` before it; else None.
+    (rows of (target, record, coefficient), which records are absolute, detectors, observables) of a
+    circuit whose expressions are all plain sums; else None.  A record that is not absolute counts
+    from the circuit's first one, and is negative when it lies before.
     """
     positions = np.flatnonzero((gate == 19) | (gate == 20))
     if is_store(operations):
@@ -117,7 +119,6 @@ def _sums(operations, gate: np.ndarray, earlier: int, q: int):
     else:
         params = [operations[i].params for i in positions.tolist()]
     records = (gate == 14) | (gate == 15)
-    total = earlier + int(np.count_nonzero(records))
     observable = gate[positions] == 20
     num_detectors = int(np.count_nonzero(~observable))
     number: dict = {}
@@ -139,12 +140,53 @@ def _sums(operations, gate: np.ndarray, earlier: int, q: int):
     sizes = np.diff(ends, prepend=0)[which]
     term = np.repeat((ends[which] - np.cumsum(sizes)), sizes) + np.arange(int(sizes.sum()))
     index = np.array(indices, np.int64)[term]
-    record = np.where(index < 0, np.repeat(earlier + np.cumsum(records)[positions], sizes) + index, index)
-    if np.any((record < 0) | (record >= total)):
-        return None
+    absolute = index >= 0
+    record = np.where(absolute, index, np.repeat(np.cumsum(records)[positions], sizes) + index)
     target = np.where(observable, num_detectors + np.cumsum(observable) - 1, np.cumsum(~observable) - 1)
     rows = np.stack((np.repeat(target, sizes), record, np.array(coefficients, np.int64)[term]), axis=1)
-    return rows, num_detectors, len(positions) - num_detectors
+    return rows, absolute, num_detectors, len(positions) - num_detectors
+
+
+class _Compiled:
+    """What a run needs of a circuit, worked out once."""
+
+    def __init__(self, obj: Circuit, operations):
+        gate, qa, qb, scalar = program_arrays(obj, "FlipSimulator")
+        wires, probability, span, shares, values = _noise(obj, operations, gate, qa, qb)
+        rates, which = np.unique(probability, return_inverse=True)
+        self.noise = (wires, which.astype(np.int64).reshape(-1), span, shares, values)
+        self.rates = rates
+        self.count = int(np.count_nonzero((gate == 14) | (gate == 15)))
+        self.annotated = bool(np.any((gate == 19) | (gate == 20)))
+        self.sums = _sums(operations, gate, int(obj.dimension)) if self.annotated else None
+        self.all_gates = gate
+        # Only the instructions that change a flip.
+        keep = (gate >= 5) & ((gate < 19) | (gate == 22))
+        self.gate, self.qa, self.qb, self.scalar = gate[keep], qa[keep], qb[keep], scalar[keep]
+
+
+# By id(circuit): (weak reference to it, its store, key, _Compiled).  Beside the circuit and not on it,
+# so that a circuit copies and pickles as before.
+_KEPT: dict = {}
+
+
+def _compiled(obj: Circuit) -> _Compiled:
+    """
+    The compiled form of a circuit.  It is kept for a circuit whose instructions are still in the
+    flat store, which only grows; one whose `operations` list has been read is compiled again, since
+    the list can be changed in any way.
+    """
+    operations = compile_operations(obj)
+    at = id(obj)
+    if not is_store(operations):
+        _KEPT.pop(at, None)
+        return _Compiled(obj, operations)
+    key = (len(operations), obj.num_qudits, int(obj.dimension))
+    kept = _KEPT.get(at)
+    if kept is None or kept[0]() is not obj or kept[1] is not operations or kept[2] != key:
+        kept = _KEPT[at] = (weakref.ref(obj, lambda _, at=at: _KEPT.pop(at, None)), operations, key,
+                            _Compiled(obj, operations))
+    return kept[3]
 
 
 @_kernel
@@ -153,7 +195,7 @@ def _add_up(q, rows, records, total):
     for i in range(rows.shape[0]):
         target, record, value = rows[i, 0], rows[i, 1], rows[i, 2]
         for s in range(total.shape[1]):
-            total[target, s] = (total[target, s] + value * records[record, s]) % q
+            total[target, s] = (np.int64(total[target, s]) + value * np.int64(records[record, s])) % q
 
 
 @_kernel
@@ -164,138 +206,301 @@ def _add_up_bits(rows, records, total):
 
 
 @_kernel
-def _draw_fault(rng, q, two, start, stop, shares, values, out):
+def _next64(state):
+    """SplitMix64: the next 64 random bits."""
+    state[0] += np.uint64(0x9E3779B97F4A7C15)
+    z = state[0]
+    z = (z ^ (z >> np.uint64(30))) * np.uint64(0xBF58476D1CE4E5B9)
+    z = (z ^ (z >> np.uint64(27))) * np.uint64(0x94D049BB133111EB)
+    return z ^ (z >> np.uint64(31))
+
+
+@_kernel
+def _below(state, n):
+    """A uniform integer in 0 .. n - 1 for n below 2^32, by multiplication with rejection."""
+    n = np.uint64(n)
+    low = np.uint64(0xFFFFFFFF)
+    product = (_next64(state) >> np.uint64(32)) * n
+    if product & low < n:
+        floor = (np.uint64(1) << np.uint64(32)) % n
+        while product & low < floor:
+            product = (_next64(state) >> np.uint64(32)) * n
+    return np.int64(product >> np.uint64(32))
+
+
+@_kernel
+def _unit(state):
+    return np.float64(_next64(state) >> np.uint64(11)) * (1.0 / 9007199254740992.0)
+
+
+@_kernel
+def _skip(state, probability):
+    """The number of trials before the next one that fires."""
+    if probability >= 1.0:
+        return 0
+    if probability <= 0.0:
+        return 1 << 62
+    return np.int64(min(np.floor(np.log1p(-_unit(state)) / np.log1p(-probability)), 1e18))
+
+
+@_kernel
+def _draw_fault(state, q, two, start, stop, shares, values, out):
     """Fills out[:4] with the powers (x1, z1, x2, z2) of one fault that fired."""
     if start == stop:
+        # Uniform over the Paulis that are not the identity.
+        if q == 2:
+            code = 1 + _below(state, 15 if two else 3)
+            for j in range(4):
+                out[j] = (code >> j) & 1
+            return
         size = 4 if two else 2
         out[:] = 0
         while True:
             some = False
             for j in range(size):
-                out[j] = rng.integers(0, q)
+                out[j] = _below(state, q)
                 some = some or out[j] != 0
             if some:
                 return
     row = start
     if stop - start > 1:
-        u = rng.random()
+        u = _unit(state)
         while row < stop - 1 and u >= shares[row]:
             row += 1
     for j in range(4):
         v = values[row, j]
-        out[j] = rng.integers(1, q) if v < 0 else v
+        out[j] = 1 + _below(state, q - 1) if v < 0 else v
 
 
 @_kernel
-def _next_fire(rng, probability, at):
-    """The next instance at or after `at` that fires, by geometric skipping."""
-    if probability >= 1.0:
-        return at
-    if probability <= 0.0:
-        return 1 << 62
-    step = np.floor(np.log1p(-rng.random()) / np.log1p(-probability))
-    return at + int(min(step, 1e18))
-
-
-@_kernel
-def _run_bits(rng, shots, randomize, gate, qa, qb, x, z, flips, wires, probability, span, shares, values):
+def _run_bits(state, shots, randomize, gate, qa, qb, x, z, flips, rates, wires, which, span, shares, values):
     """The gates at q = 2 on bit-packed instances: bit s % 64 of word s // 64 is instance s."""
     words = x.shape[1]
     one = np.uint64(1)
     powers = np.zeros(4, np.int64)
+    # The gates of one probability are one long row of trials, shots to a gate.
+    left = np.zeros(rates.shape[0], np.int64)
+    for k in range(rates.shape[0]):
+        left[k] = _skip(state, rates[k])
     record, noise = 0, 0
     for i in range(gate.shape[0]):
         g = gate[i]
-        if g == 0 or g >= 19 or g <= 4:
-            continue
         if g == 17 or g == 18:
-            two = g == 18
-            s = _next_fire(rng, probability[noise], 0)
+            rate = which[noise]
+            s = left[rate]
             while s < shots:
-                _draw_fault(rng, 2, two, span[noise, 0], span[noise, 1], shares, values, powers)
+                _draw_fault(state, 2, g == 18, span[noise, 0], span[noise, 1], shares, values, powers)
                 w, bit = s >> 6, one << np.uint64(s & 63)
-                for k in range(2 if two else 1):
+                for k in range(2 if g == 18 else 1):
                     a = wires[noise, k]
                     if powers[2 * k]:
                         x[a, w] ^= bit
                     if powers[2 * k + 1]:
                         z[a, w] ^= bit
-                s = _next_fire(rng, probability[noise], s + 1)
-            noise += 1
-            continue
-        a = qa[i]
-        xa, za = x[a], z[a]
-        if g <= 6:
-            for w in range(words):
-                xa[w], za[w] = za[w], xa[w]
-        elif g <= 8:
-            for w in range(words):
-                za[w] ^= xa[w]
-        elif g <= 10:
-            xb, zb = x[qb[i]], z[qb[i]]
-            for w in range(words):
-                xb[w] ^= xa[w]
-                za[w] ^= zb[w]
-        elif g <= 12:
-            xb, zb = x[qb[i]], z[qb[i]]
-            for w in range(words):
-                za[w] ^= xb[w]
-                zb[w] ^= xa[w]
-        elif g == 13:
-            b = qb[i]
-            for w in range(words):
-                xa[w], x[b, w] = x[b, w], xa[w]
-                za[w], z[b, w] = z[b, w], za[w]
-        elif g == 14 or g == 15:
-            seen, other = (xa, za) if g == 14 else (za, xa)
-            for w in range(words):
-                flips[record, w] = seen[w]
-                if randomize:
-                    other[w] ^= rng.integers(0, 1 << 63, dtype=np.uint64) ^ (rng.integers(0, 2, dtype=np.uint64) << np.uint64(63))
-            record += 1
-        elif g == 16:
-            for w in range(words):
-                xa[w] = 0
-                # Z does nothing to |0>: without randomization it stays, as in Stim.
-                if randomize:
-                    za[w] = rng.integers(0, 1 << 63, dtype=np.uint64) ^ (rng.integers(0, 2, dtype=np.uint64) << np.uint64(63))
-
-
-@_kernel
-def _run_mod(rng, q, randomize, gate, qa, qb, scalar, x, z, flips, wires, probability, span, shares, values):
-    """The gates at odd q: x[a, s] and z[a, s] are the powers of instance s."""
-    shots = x.shape[1]
-    powers = np.zeros(4, np.int64)
-    record, noise = 0, 0
-    for i in range(gate.shape[0]):
-        g = gate[i]
-        if g == 0 or (g >= 19 and g != 22) or g <= 4:
-            continue
-        if g == 17 or g == 18:
-            two = g == 18
-            s = _next_fire(rng, probability[noise], 0)
-            while s < shots:
-                _draw_fault(rng, q, two, span[noise, 0], span[noise, 1], shares, values, powers)
-                for k in range(2 if two else 1):
-                    a = wires[noise, k]
-                    x[a, s] = (x[a, s] + powers[2 * k]) % q
-                    z[a, s] = (z[a, s] + powers[2 * k + 1]) % q
-                s = _next_fire(rng, probability[noise], s + 1)
+                s += 1 + _skip(state, rates[rate])
+            left[rate] = s - shots
             noise += 1
             continue
         a, b = qa[i], qb[i]
-        if g == 5:
+        if g <= 6:
+            for w in range(words):
+                x[a, w], z[a, w] = z[a, w], x[a, w]
+        elif g <= 8:
+            for w in range(words):
+                z[a, w] ^= x[a, w]
+        elif g <= 10:
+            for w in range(words):
+                x[b, w] ^= x[a, w]
+                z[a, w] ^= z[b, w]
+        elif g <= 12:
+            for w in range(words):
+                z[a, w] ^= x[b, w]
+                z[b, w] ^= x[a, w]
+        elif g == 13:
+            for w in range(words):
+                x[a, w], x[b, w] = x[b, w], x[a, w]
+                z[a, w], z[b, w] = z[b, w], z[a, w]
+        elif g == 14:
+            for w in range(words):
+                flips[record, w] = x[a, w]
+            if randomize:
+                for w in range(words):
+                    z[a, w] ^= _next64(state)
+            record += 1
+        elif g == 15:
+            for w in range(words):
+                flips[record, w] = z[a, w]
+            if randomize:
+                for w in range(words):
+                    x[a, w] ^= _next64(state)
+            record += 1
+        elif g == 16:
+            for w in range(words):
+                x[a, w] = 0
+            # Z does nothing to |0>: without randomization it stays, as in Stim.
+            if randomize:
+                for w in range(words):
+                    z[a, w] = _next64(state)
+
+
+# At q = 3 a row is two bit planes, as in sdim.frame_packed: words [0, W) mark the instances where the
+# power is 1 and words [W, 2 W) those where it is 2.  Negation swaps the planes.
+
+@_kernel
+def _add3(t, a, f, b, words, negate):
+    """t[a] += f[b] mod 3, or -= with negate, on two-plane rows."""
+    one, two = (words, 0) if negate else (0, words)
+    for w in range(words):
+        a0, a1, b0, b1 = t[a, w], t[a, w + words], f[b, w + one], f[b, w + two]
+        na, nb = ~(a0 | a1), ~(b0 | b1)
+        t[a, w] = (a0 & nb) | (b0 & na) | (a1 & b1)
+        t[a, w + words] = (a1 & nb) | (b1 & na) | (a0 & b0)
+
+
+@_kernel
+def _negate(t, a, words):
+    for w in range(words):
+        t[a, w], t[a, w + words] = t[a, w + words], t[a, w]
+
+
+@_kernel
+def _trits(state):
+    """The planes of 64 uniform values mod 3."""
+    low, high = np.uint64(0), np.uint64(0)
+    open_ = ~np.uint64(0)
+    while open_:
+        r0, r1 = _next64(state), _next64(state)
+        take = open_ & ~(r0 & r1)
+        low |= take & r0
+        high |= take & r1
+        open_ &= ~take
+    return low, high
+
+
+@_kernel
+def _add_random3(state, t, a, words):
+    for w in range(words):
+        b0, b1 = _trits(state)
+        a0, a1 = t[a, w], t[a, w + words]
+        na, nb = ~(a0 | a1), ~(b0 | b1)
+        t[a, w] = (a0 & nb) | (b0 & na) | (a1 & b1)
+        t[a, w + words] = (a1 & nb) | (b1 & na) | (a0 & b0)
+
+
+@_kernel
+def _add_at3(t, a, words, s, value):
+    """Adds value in {0, 1, 2} to instance s of a two-plane row."""
+    if value:
+        w, bit = s >> 6, np.uint64(1) << np.uint64(s & 63)
+        low, high = t[a, w], t[a, w + words]
+        power = (1 if low & bit else 2 if high & bit else 0)
+        power = (power + value) % 3
+        t[a, w] = (low & ~bit) | (bit if power == 1 else np.uint64(0))
+        t[a, w + words] = (high & ~bit) | (bit if power == 2 else np.uint64(0))
+
+
+@_kernel
+def _run_trit(state, shots, randomize, gate, qa, qb, scalar, x, z, flips, rates, wires, which, span, shares, values):
+    """The gates at q = 3 on two-plane rows."""
+    words = x.shape[1] // 2
+    powers = np.zeros(4, np.int64)
+    left = np.zeros(rates.shape[0], np.int64)
+    for k in range(rates.shape[0]):
+        left[k] = _skip(state, rates[k])
+    record, noise = 0, 0
+    for i in range(gate.shape[0]):
+        g = gate[i]
+        if g == 17 or g == 18:
+            rate = which[noise]
+            s = left[rate]
+            while s < shots:
+                _draw_fault(state, 3, g == 18, span[noise, 0], span[noise, 1], shares, values, powers)
+                for k in range(2 if g == 18 else 1):
+                    a = wires[noise, k]
+                    _add_at3(x, a, words, s, powers[2 * k])
+                    _add_at3(z, a, words, s, powers[2 * k + 1])
+                s += 1 + _skip(state, rates[rate])
+            left[rate] = s - shots
+            noise += 1
+            continue
+        a, b = qa[i], qb[i]
+        if g <= 6:
+            for w in range(2 * words):
+                x[a, w], z[a, w] = z[a, w], x[a, w]
+            _negate(x if g == 5 else z, a, words)
+        elif g <= 8:
+            _add3(z, a, x, a, words, g == 8)
+        elif g == 22:
+            if scalar[i] % 3 == 2:
+                _negate(x, a, words)
+                _negate(z, a, words)
+        elif g <= 10:
+            _add3(x, b, x, a, words, g == 10)
+            _add3(z, a, z, b, words, g == 9)
+        elif g <= 12:
+            _add3(z, a, x, b, words, g == 12)
+            _add3(z, b, x, a, words, g == 12)
+        elif g == 13:
+            for w in range(2 * words):
+                x[a, w], x[b, w] = x[b, w], x[a, w]
+                z[a, w], z[b, w] = z[b, w], z[a, w]
+        elif g == 14 or g == 15:
+            for w in range(2 * words):
+                flips[record, w] = x[a, w] if g == 14 else z[a, w]
+            if randomize:
+                _add_random3(state, z if g == 14 else x, a, words)
+            record += 1
+        elif g == 16:
+            for w in range(2 * words):
+                x[a, w] = 0
+            if randomize:
+                for w in range(words):
+                    z[a, w], z[a, w + words] = _trits(state)
+
+
+@_kernel
+def _add_up_trits(rows, records, total):
+    words = total.shape[1] // 2
+    for i in range(rows.shape[0]):
+        value = rows[i, 2]
+        if value:
+            _add3(total, rows[i, 0], records, rows[i, 1], words, value == 2)
+
+
+@_kernel
+def _run_mod(state, q, randomize, gate, qa, qb, scalar, x, z, flips, rates, wires, which, span, shares, values):
+    """The gates at q >= 5: x[a, s] and z[a, s] are the powers of instance s, in an unsigned type."""
+    shots = x.shape[1]
+    powers = np.zeros(4, np.int64)
+    left = np.zeros(rates.shape[0], np.int64)
+    for k in range(rates.shape[0]):
+        left[k] = _skip(state, rates[k])
+    record, noise = 0, 0
+    for i in range(gate.shape[0]):
+        g = gate[i]
+        if g == 17 or g == 18:
+            rate = which[noise]
+            s = left[rate]
+            while s < shots:
+                _draw_fault(state, q, g == 18, span[noise, 0], span[noise, 1], shares, values, powers)
+                for k in range(2 if g == 18 else 1):
+                    a = wires[noise, k]
+                    x[a, s] = (np.int64(x[a, s]) + powers[2 * k]) % q
+                    z[a, s] = (np.int64(z[a, s]) + powers[2 * k + 1]) % q
+                s += 1 + _skip(state, rates[rate])
+            left[rate] = s - shots
+            noise += 1
+            continue
+        a, b = qa[i], qb[i]
+        if g <= 6:
             for s in range(shots):
-                x[a, s], z[a, s] = -z[a, s] % q, x[a, s]
-        elif g == 6:
+                u, v = np.int64(x[a, s]), np.int64(z[a, s])
+                x[a, s] = (q - v) % q if g == 5 else v
+                z[a, s] = u if g == 5 else (q - u) % q
+        elif g <= 8:
+            sign = 1 if g == 7 else q - 1
             for s in range(shots):
-                x[a, s], z[a, s] = z[a, s], -x[a, s] % q
-        elif g == 7:
-            for s in range(shots):
-                z[a, s] = (z[a, s] + x[a, s]) % q
-        elif g == 8:
-            for s in range(shots):
-                z[a, s] = (z[a, s] - x[a, s]) % q
+                z[a, s] = (np.int64(z[a, s]) + sign * np.int64(x[a, s])) % q
         elif g == 22:
             c = scalar[i]
             u, v, x0, x1 = q, c, 0, 1
@@ -305,18 +510,18 @@ def _run_mod(rng, q, randomize, gate, qa, qb, scalar, x, z, flips, wires, probab
                 x0, x1 = x1, x0 - quotient * x1
             inverse = x0 % q
             for s in range(shots):
-                x[a, s] = x[a, s] * c % q
-                z[a, s] = z[a, s] * inverse % q
+                x[a, s] = np.int64(x[a, s]) * c % q
+                z[a, s] = np.int64(z[a, s]) * inverse % q
         elif g <= 10:
-            sign = 1 if g == 9 else -1
+            add, take = (1, q - 1) if g == 9 else (q - 1, 1)
             for s in range(shots):
-                x[b, s] = (x[b, s] + sign * x[a, s]) % q
-                z[a, s] = (z[a, s] - sign * z[b, s]) % q
+                x[b, s] = (np.int64(x[b, s]) + add * np.int64(x[a, s])) % q
+                z[a, s] = (np.int64(z[a, s]) + take * np.int64(z[b, s])) % q
         elif g <= 12:
-            sign = 1 if g == 11 else -1
+            sign = 1 if g == 11 else q - 1
             for s in range(shots):
-                z[a, s] = (z[a, s] + sign * x[b, s]) % q
-                z[b, s] = (z[b, s] + sign * x[a, s]) % q
+                z[a, s] = (np.int64(z[a, s]) + sign * np.int64(x[b, s])) % q
+                z[b, s] = (np.int64(z[b, s]) + sign * np.int64(x[a, s])) % q
         elif g == 13:
             for s in range(shots):
                 x[a, s], x[b, s] = x[b, s], x[a, s]
@@ -326,15 +531,15 @@ def _run_mod(rng, q, randomize, gate, qa, qb, scalar, x, z, flips, wires, probab
                 flips[record, s] = x[a, s] if g == 14 else z[a, s]
                 if randomize:
                     if g == 14:
-                        z[a, s] = (z[a, s] + rng.integers(0, q)) % q
+                        z[a, s] = (np.int64(z[a, s]) + _below(state, q)) % q
                     else:
-                        x[a, s] = (x[a, s] + rng.integers(0, q)) % q
+                        x[a, s] = (np.int64(x[a, s]) + _below(state, q)) % q
             record += 1
         elif g == 16:
             for s in range(shots):
                 x[a, s] = 0
                 if randomize:
-                    z[a, s] = rng.integers(0, q)
+                    z[a, s] = _below(state, q)
 
 
 class FlipSimulator:
@@ -342,7 +547,8 @@ class FlipSimulator:
     Many instances of the Pauli flips of a noisy Clifford circuit, run piece by piece.
 
     The methods and their arguments are those of `stim.FlipSimulator`.  Flips are bool at q = 2
-    and int64 mod q otherwise.
+    and otherwise integers mod q in the smallest unsigned type that holds them, so convert before
+    subtracting them.
     """
 
     def __init__(self, *, batch_size: int, disable_stabilizer_randomization: bool = False, num_qubits: int = 0,
@@ -372,10 +578,12 @@ class FlipSimulator:
     # ------------------------------------------------------------- storage
 
     def _width(self) -> int:
-        return (self.batch_size + 63) // 64 if self.dimension == 2 else self.batch_size
+        q = self.dimension
+        return (q - 1) * ((self.batch_size + 63) // 64) if q <= 3 else self.batch_size
 
     def _word(self):
-        return np.uint64 if self.dimension == 2 else np.int64
+        q = self.dimension
+        return np.uint64 if q <= 3 else np.uint8 if q <= 256 else np.uint16 if q <= 65536 else np.uint32
 
     def _flip_type(self):
         return np.bool_ if self.dimension == 2 else np.int64
@@ -383,7 +591,9 @@ class FlipSimulator:
     def _uniform(self, shape) -> np.ndarray:
         if self.dimension == 2:
             return self._rng.integers(0, 1 << 64, shape, np.uint64)
-        return self._rng.integers(0, self.dimension, shape, np.int64)
+        if self.dimension == 3:
+            return self._packed(self._rng.integers(0, 3, (shape[0], self.batch_size), np.uint8))
+        return self._rng.integers(0, self.dimension, shape, self._word())
 
     def _grow(self, count: int) -> None:
         more = count - len(self._x)
@@ -394,26 +604,36 @@ class FlipSimulator:
             self._z = np.concatenate((self._z, fresh))
 
     def _packed(self, values: np.ndarray) -> np.ndarray:
-        """(rows, batch_size) values as packed or plain rows."""
-        if self.dimension != 2:
-            return values
-        padded = np.zeros((len(values), 64 * self._width()), np.bool_)
-        padded[:, :self.batch_size] = values
-        return np.packbits(padded, axis=1, bitorder="little").view("<u8")
+        """Rows of one power per instance, reduced mod q, as they are stored."""
+        q = self.dimension
+        if q > 3:
+            return values.astype(self._word())
+        padded = np.zeros((len(values), 64 * ((self.batch_size + 63) // 64)), np.bool_)
+        planes = []
+        for power in range(1, q):
+            padded[:, :self.batch_size] = values == power
+            planes.append(np.packbits(padded, axis=1, bitorder="little").view("<u8"))
+        return planes[0] if q == 2 else np.concatenate(planes, axis=1)
 
     def _bits(self, words: np.ndarray) -> np.ndarray:
-        """(rows, batch_size) values of packed or plain rows."""
-        if self.dimension != 2:
+        """Stored rows as one power per instance: bool at q = 2."""
+        q = self.dimension
+        if q > 3:
             return words
         as_bytes = words.astype("<u8", copy=False).view(np.uint8)
-        return np.unpackbits(as_bytes, axis=1, count=self.batch_size, bitorder="little").view(np.bool_)
+        bits = np.unpackbits(as_bytes, axis=1, bitorder="little")
+        if q == 2:
+            return bits[:, :self.batch_size].view(np.bool_)
+        half = bits.shape[1] // 2
+        return bits[:, :self.batch_size] + 2 * bits[:, half:half + self.batch_size]
 
     def clear(self, *, keep_qudits: bool = False) -> None:
         """Forgets every qudit, record, detector and observable."""
         if not keep_qudits:
             self._x = self._x[:0]
             self._z = self._z[:0]
-        empty = np.zeros((0, self.batch_size), self._flip_type())
+        # Records, detectors and observables, as stored: packed at q = 2 and 3.
+        empty = np.zeros((0, self._width()), self._word())
         self._records, self._detectors, self._observables = [empty], [empty], [empty]
         self.num_measurements = self.num_detectors = self.num_observables = 0
 
@@ -444,46 +664,57 @@ class FlipSimulator:
         q = self.dimension
         if int(obj.dimension) != q:
             raise ValueError(f"the circuit has dimension {obj.dimension}, the simulator {q}")
-        gate, qa, qb, scalar = program_arrays(obj, "FlipSimulator")
-        operations = compile_operations(obj)
-        noise = _noise(obj, operations, gate, qa, qb)
+        made = _compiled(obj)
         self._grow(obj.num_qudits)
-        count = int(np.count_nonzero((gate == 14) | (gate == 15)))
-        flips = np.zeros((count, self._width()), self._word())
+        flips = np.empty((made.count, self._width()), self._word())
+        state = self._rng.integers(0, 1 << 64, 1, np.uint64)
         if q == 2:
-            _run_bits(self._rng, self.batch_size, self._randomize, gate, qa, qb, self._x, self._z, flips, *noise)
+            _run_bits(state, self.batch_size, self._randomize, made.gate, made.qa, made.qb, self._x, self._z,
+                      flips, made.rates, *made.noise)
+        elif q == 3:
+            _run_trit(state, self.batch_size, self._randomize, made.gate, made.qa, made.qb, made.scalar, self._x,
+                      self._z, flips, made.rates, *made.noise)
         else:
-            _run_mod(self._rng, q, self._randomize, gate, qa, qb, scalar, self._x, self._z, flips, *noise)
+            _run_mod(state, q, self._randomize, made.gate, made.qa, made.qb, made.scalar, self._x, self._z,
+                     flips, made.rates, *made.noise)
         earlier = self.num_measurements
-        self.append_measurement_flips(self._bits(flips))
-        if np.any((gate == 19) | (gate == 20)):
-            self._annotate(obj, operations, gate, earlier, flips)
+        self._records.append(flips)
+        self.num_measurements += made.count
+        if made.annotated:
+            self._annotate(obj, made, earlier, flips)
 
-    def _annotate(self, obj: Circuit, operations, gate: np.ndarray, earlier: int, flips: np.ndarray) -> None:
-        """Appends the flips of the circuit's detectors and observables; `flips` are its own, as run."""
+    def _annotate(self, obj: Circuit, made: _Compiled, earlier: int, flips: np.ndarray) -> None:
+        """Appends the flips of the circuit's detectors and observables; `flips` are its own records."""
         q = self.dimension
-        plain = _sums(operations, gate, earlier, q)
+        plain = made.sums
+        if plain is not None:
+            rows, absolute, num_detectors, num_observables = plain
+            record = np.where(absolute, rows[:, 1], rows[:, 1] + earlier)
+            if len(record) and not 0 <= record.min() <= record.max() < earlier + made.count:
+                plain = None
         if plain is None:
-            plain = self._general_sums(obj, gate, earlier)
-        rows, num_detectors, num_observables = plain
-        # All the records, in the form of `flips`.
-        if earlier and len(rows) and rows[:, 1].min() < earlier:
-            records = self._packed(self.get_measurement_flips())
-        else:
-            records = np.concatenate((np.zeros((earlier, self._width()), self._word()), flips))
+            rows, num_detectors, num_observables = self._general_sums(obj, made.all_gates, earlier)
+            record = rows[:, 1]
+        # The records that the terms reach, from `first` on.
+        first = earlier
+        if len(record) and record.min() < earlier:
+            first = 0
+            flips = self._joined(self._records)
+        rows = np.stack((rows[:, 0], record - first, rows[:, 2]), axis=1)
         total = np.zeros((num_detectors + num_observables, self._width()), self._word())
         if q == 2:
-            _add_up_bits(rows, records, total)
+            _add_up_bits(rows, flips, total)
+        elif q == 3:
+            _add_up_trits(rows, flips, total)
         else:
-            _add_up(q, rows, records, total)
-        total = self._bits(total).astype(self._flip_type(), copy=False)
+            _add_up(q, rows, flips, total)
         self._detectors.append(total[:num_detectors])
         self._observables.append(total[num_detectors:])
         self.num_detectors += num_detectors
         self.num_observables += num_observables
 
     def _general_sums(self, obj: Circuit, gate: np.ndarray, earlier: int) -> tuple:
-        """`_sums` for expressions that need evaluating."""
+        """(rows, detectors, observables) for expressions that need evaluating."""
         # The circuit's records follow the earlier ones: put that many measurements in front.
         bare = copy.copy(obj)
         probe = Circuit(1, self.dimension)
@@ -502,7 +733,7 @@ class FlipSimulator:
             raise ValueError(f"measurement flips must have the shape (count, {self.batch_size})")
         if self.dimension != 2:
             data = data % self.dimension
-        self._records.append(data.astype(self._flip_type()))
+        self._records.append(self._packed(data.astype(self._flip_type()) if self.dimension == 2 else data))
         self.num_measurements += len(data)
 
     # ------------------------------------------------------------- errors by hand
@@ -527,6 +758,11 @@ class FlipSimulator:
                 bit = np.uint64(1) << np.uint64(instance % 64)
                 word = array[qubit_index, instance // 64] & ~bit
                 array[qubit_index, instance // 64] = word | (bit if value else np.uint64(0))
+            elif self.dimension == 3:
+                bit = np.uint64(1) << np.uint64(instance % 64)
+                for power in (1, 2):
+                    at = (power - 1) * (array.shape[1] // 2) + instance // 64
+                    array[qubit_index, at] = (array[qubit_index, at] & ~bit) | (bit if value == power else np.uint64(0))
             else:
                 array[qubit_index, instance] = value
 
@@ -548,18 +784,30 @@ class FlipSimulator:
             if self.dimension == 2:
                 rows ^= self._packed(mask)
             else:
-                rows[...] = (rows + value * mask) % self.dimension
+                total = (self._bits(rows).astype(np.int64) + value * mask) % self.dimension
+                rows[...] = self._packed(total)
 
     # ------------------------------------------------------------- reading
 
+    def _joined(self, parts: list) -> np.ndarray:
+        """The stored rows as one array, which replaces the parts."""
+        if len(parts) > 1:
+            parts[:] = [np.concatenate(parts)]
+        return parts[0]
+
     def _select(self, parts: list, row, instance) -> np.ndarray:
-        data = np.concatenate(parts) if len(parts) > 1 else parts[0]
-        parts[:] = [data]
+        """A copy of the flips asked for, unpacked: bool at q = 2 and int64 otherwise."""
+        data = self._joined(parts)
         if row is not None:
-            data = data[row]
+            data = data[row][None]
+        data = self._bits(data)
+        if self.dimension > 3:
+            data = data.copy()
+        if row is not None:
+            data = data[0]
         if instance is not None:
-            data = data[..., instance]
-        return data.copy()
+            data = data[..., instance].copy()
+        return data
 
     def get_measurement_flips(self, *, record_index=None, instance_index=None) -> np.ndarray:
         """Flips of the records: (records, batch_size), less the axes whose index is given."""

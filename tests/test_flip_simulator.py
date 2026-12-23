@@ -2,6 +2,9 @@
 
 from itertools import product
 
+import copy
+import pickle
+
 import numpy as np
 import pytest
 
@@ -199,3 +202,44 @@ def test_detector_expressions_of_every_kind(q):
     expected = np.array([r[3] - 2 * r[1], -r[0] + r[1], (r[3] + r[0]) * 3, 2 * r[2]]) % q
     np.testing.assert_array_equal(sim.get_detector_flips().astype(np.int64), expected)
     np.testing.assert_array_equal(sim.get_observable_flips().astype(np.int64), [2 * r[0] % q])
+
+
+def test_what_is_kept_of_a_circuit():
+    circuit = Circuit(2, 3)
+    circuit.add_gate("N1", 0, prob=1.0, noise_channel="f")
+    circuit.add_gate("M", 0)
+
+    def flips(c):
+        simulator = FlipSimulator(batch_size=8, num_qubits=c.num_qudits, dimension=3, seed=1)
+        simulator.do(c)
+        return simulator.get_measurement_flips()
+
+    assert flips(circuit).shape == (1, 8)
+    for other in (copy.deepcopy(circuit), pickle.loads(pickle.dumps(circuit))):
+        assert flips(other).shape == (1, 8)
+    # The circuit grows after a run, and a read of its operations lets them change in place.
+    circuit.add_gate("M", 1)
+    assert flips(circuit).shape == (2, 8)
+    del circuit.operations[1]
+    assert flips(circuit).shape == (1, 8)
+
+
+@pytest.mark.parametrize("q", [2, 3, 5, 257])
+def test_law_of_one_and_two_qudit_noise(q):
+    circuit = Circuit(2, q)
+    circuit.add_gate("N1", 0, prob=0.3, noise_channel="d")
+    circuit.add_gate("M", 0)
+    circuit.add_gate("RESET", 0)
+    circuit.add_gate("N2", 0, 1, prob=0.4)
+    circuit.add_gate("M", [0, 1])
+    shots = 200_000
+    simulator = FlipSimulator(batch_size=shots, num_qubits=2, dimension=q, seed=5)
+    simulator.do(circuit)
+    records = simulator.get_measurement_flips().astype(np.int64)
+    # Uniform over the Paulis that are not the identity: q of the q^2 - 1 faults shift a record by v != 0.
+    one = 0.3 * q / (q * q - 1)
+    # Of the q^4 - 1 faults on two qudits, q^3 shift one record by v.
+    two = 0.4 * q**3 / (q**4 - 1)
+    for row, rate in zip(records, (one, two, two)):
+        for v in {1, q - 1}:
+            assert abs(np.mean(row == v) - rate) < 6 * np.sqrt(rate / shots) + 1e-9, (q, v)
