@@ -131,6 +131,7 @@ set(SDIM_SOURCES src/module.cpp src/cpu.cpp src/axpy_mod.cpp src/tableau_run.cpp
     src/poisson_build.cpp
     src/record_relations.cpp
     src/record_rows.cpp
+    src/record_spread.cpp
     src/poisson_new.cpp
     src/frame_forward.cpp
     src/periods.cpp

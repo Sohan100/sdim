@@ -431,7 +431,7 @@ def test_signals_are_handled_during_the_search():
     try:
         signal.setitimer(signal.ITIMER_REAL, 0.15)
         with pytest.raises(KeyboardInterrupt):
-            program.sample_measurements(1)
+            records.plan_of([circuit], n, LARGE)
         # Signals that wait for the end of the search would make one call.
         signal.signal(signal.SIGALRM, count)
         signal.setitimer(signal.ITIMER_REAL, 0.05, 0.05)

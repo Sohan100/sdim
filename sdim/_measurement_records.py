@@ -376,6 +376,12 @@ def few_records(program, shots: int, dtype, bit_packed: bool):
     if bit_packed:
         _check_bit_packed(q)
         dtype = np.dtype(np.uint8)
+    if shots == 1:
+        from ._form_shots import first_row
+
+        row = first_row(program, circuits[0], n, q)
+        if row is not None:
+            return row.astype(dtype, order="C")
     plan = _kept_plan(program, circuits, n, q, None)
     if plan is None:
         return None

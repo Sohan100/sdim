@@ -75,10 +75,20 @@ Without noise there is a second way to relations. One run through the circuit ke
 
 We choose as follows:
 
-1. A circuit with noise takes the relations of the search above.
+1. A circuit with noise takes the relations of the search above, unless it is dense.
 2. A circuit without noise takes its forms, because the run is faster than the search on all but small circuits. A circuit with fewer than 4,096 gate statements at q = 2, or 1,024 at the other q, and at most 256 qudits starts with the search.
 3. The run stops when the forms have more than 4 terms for each record and 1,024 more. This happens in a running parity, where a form has all earlier outcomes. The circuit then takes the relations of the search.
 4. If the relations are over their limit as well, the circuit takes its forms up to the same limit. The default sampler has the rest.
+
+At q > 2 the search is slow for dense circuits with noise. On 900 qudits with ten layers of random gates and q = 3 it takes 124 ms, where a first shot of the default sampler takes 10. So such a circuit keeps the default sampler, by this rule:
+
+1. The circuit has noise, q > 2 and at least 128 qudits.
+2. We take the longest stretch of gates without a measurement, and take Z on 32 of the qudits back through it.
+3. The circuit is dense if these strings then act on 8 qudits or more on average. In a surface code memory the average is about 4.
+
+The later shots of a dense circuit would be faster with the relations. In the same example a second shot takes 0.5 ms with them and 8 ms without. A long ladder of CNOT gates counts as dense too.
+
+Without noise, a first call for one shot at q > 2 does not wait for the forms. From 64 qudits on and up to 4,096 records we run one shot of the tableau, where random outcome f is fill f. The definition of the fills makes this the same row. The next call makes the forms.
 
 The run may keep $2^{28}$ bytes, counted as one number for each qudit and record. A larger circuit takes the search. The number of shots plays no part in these rules, so a seed gives the same rows in every call. `sdim/_form_shots.py` has them.
 
