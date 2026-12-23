@@ -843,22 +843,24 @@ def flat_shot(store, initial, noise_on: bool, records_needed):
     if (not _NATIVE_RUN or not JIT_ENABLED or type(n) is not int or type(d) is not int or n < 1
             or (d == 2 and not _BIT_ROWS)):
         return None
-    columns = columns_run(n, d)
-    if d != 2 and n > 1024 and not columns:
-        return None
     native = _backend._native()
-    bits = stock_getrandbits(measurement_outcome)
-    if native is None or bits is None:
+    bits = None if native is None else stock_getrandbits(measurement_outcome)
+    if bits is None:
+        return None
+    if columns_run(n, d):
+        lazy = LazyTableau.identity(initial, None)
+        if lazy is None:
+            return None
+        if store.pending:
+            store._packed()
+        lazy.records = native.flat_store_shot(store, store._derived, n, d, records_needed, noise_on, bits,
+                                              _backend.native_isa())
+        return None if lazy.records is None else (lazy, lazy.records)
+    if d != 2 and n > 1024:
         return None
     operations = flat_operations(store, n, d, records_needed)
     if operations is None or (noise_on and operations.noise) or not operations.measurements:
         return None
-    if columns:
-        lazy = LazyTableau.identity(initial, None)
-        if lazy is None:
-            return None
-        lazy.records = native.flat_column_shot(operations, bits, _backend.native_isa())
-        return lazy, lazy.records
     lazy = LazyTableau.identity(initial, native)
     if lazy is None:
         return None

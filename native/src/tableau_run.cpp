@@ -1534,6 +1534,67 @@ nb::object flat_ops(nb::handle store, I64 n, I64 d, nb::handle needed) {
     return nb::cast(made.release(), nb::rv_policy::take_ownership);
 }
 
+// The checks and the shot of tableau_runner.flat_shot on the columns in one call: the operations kept in
+// `derived` where they are current, else read and kept there, then the records of flat_column_shot. None, with
+// nothing drawn, where the shot has to go through the runner.
+nb::object flat_store_shot(nb::handle store, nb::dict derived, I64 n, I64 d, nb::handle needed, bool noise_on,
+                           nb::handle getrandbits, const std::string& isa) {
+    static PyObject* const key = PyUnicode_InternFromString("flat_operations");
+    if (!key) throw nb::python_error();
+    nb::object ops = nb::borrow(PyDict_GetItemWithError(derived.ptr(), key));
+    if (!ops.is_valid() && PyErr_Occurred()) throw nb::python_error();
+    const FlatOps* flat = nullptr;
+    if (!ops.is_valid() || !nb::try_cast(ops, flat) || !flat || flat->n != n || flat->d != d || !flat->current(store.ptr())) {
+        ops = flat_ops(store, n, d, needed);
+        if (ops.is_none()) return ops;
+        flat = nb::cast<const FlatOps*>(ops);
+        if (PyDict_SetItem(derived.ptr(), key, ops.ptr()) < 0) throw nb::python_error();
+    }
+    if ((noise_on && flat->noise) || !flat->measurements) return nb::none();
+    return nb::cast(flat_column_shot(ops, getrandbits, isa, true), nb::rv_policy::move);
+}
+
+// sdim.tableau._draws.stock_getrandbits after its look at `draw`: the bound getrandbits of the generator that
+// `local`, a threading.local, holds as rng, else of the one behind module.choice, where choice, _randbelow and
+// getrandbits are those of `random`, a tuple of random.Random and the three. None for any other generator.
+nb::object stock_getrandbits(nb::handle module, nb::handle local, nb::tuple random) {
+    static PyObject* names[6] = {};
+    if (!names[5]) {
+        const char* const text[6] = {"choice", "_randbelow", "getrandbits", "__dict__", "rng", nullptr};
+        for (int i = 0; i < 5; ++i)
+            if (!names[i] && !(names[i] = PyUnicode_InternFromString(text[i]))) throw nb::python_error();
+        names[5] = names[4];
+    }
+    const auto attribute = [](PyObject* of, PyObject* name) {
+        nb::object found = nb::steal(PyObject_GetAttr(of, name));
+        if (!found.is_valid()) throw nb::python_error();
+        return found;
+    };
+    if (nb::len(random) != 4) throw nb::value_error("random.Random and three of its methods are needed");
+    PyObject* const* const stock = &PyTuple_GET_ITEM(random.ptr(), 0);
+    const nb::object own = attribute(local.ptr(), names[3]);
+    if (!PyDict_Check(own.ptr())) return nb::none();
+    nb::object rng = nb::borrow(PyDict_GetItemWithError(own.ptr(), names[4]));
+    if (!rng.is_valid() && PyErr_Occurred()) throw nb::python_error();
+    if (!rng.is_valid() || rng.is_none()) {
+        const nb::object choice = attribute(module.ptr(), names[0]);
+        if (!PyMethod_Check(choice.ptr()) || PyMethod_GET_FUNCTION(choice.ptr()) != stock[1]) return nb::none();
+        rng = nb::borrow(PyMethod_GET_SELF(choice.ptr()));
+    }
+    if (!PyObject_TypeCheck(rng.ptr(), reinterpret_cast<PyTypeObject*>(stock[0]))) return nb::none();
+    PyObject* const kind = reinterpret_cast<PyObject*>(Py_TYPE(rng.ptr()));
+    for (int i = 0; i < 3; ++i)
+        if (attribute(kind, names[i]).ptr() != stock[i + 1]) return nb::none();
+    const nb::object set = attribute(rng.ptr(), names[3]);
+    if (!PyDict_Check(set.ptr())) return nb::none();
+    for (int i = 0; i < 3; ++i) {
+        const int has = PyDict_Contains(set.ptr(), names[i]);
+        if (has < 0) throw nb::python_error();
+        if (has) return nb::none();
+    }
+    return attribute(rng.ptr(), names[2]);
+}
+
 // _reduce_vector of tableau_optimized on `size` entries: each one outside [0, m) becomes a % m as
 // Python computes it.
 void reduce_entries(I64* a, size_t size, I64 m) {
@@ -1670,7 +1731,7 @@ void bind_tableau_run(nb::module_& m) {
         .def("reference", &FlatRecords::reference, "program"_a.noconvert(), "m"_a, "mx"_a, "reset"_a,
              "qudits"_a.noconvert(), "record_qudit"_a.noconvert())
         .def("results", &FlatRecords::results, "cls"_a, "fast"_a, "groups"_a, "defer"_a);
-    m.def("attributes_are", [](nb::handle expected) {
+    static const auto attributes_are = [](nb::handle expected) {
         if (!PyTuple_CheckExact(expected.ptr())) throw nb::type_error("attributes_are takes a tuple");
         for (Py_ssize_t i = 0; i < PyTuple_GET_SIZE(expected.ptr()); ++i) {
             PyObject* entry = PyTuple_GET_ITEM(expected.ptr(), i);
@@ -1683,7 +1744,16 @@ void bind_tableau_run(nb::module_& m) {
             if (!same) return false;
         }
         return true;
-    }, "expected"_a, "Whether getattr(object, name) is value for each (object, name, value) of a tuple.");
+    };
+    m.def("plain_copies", [](nb::handle cls, nb::dict registry, nb::handle expected) {
+        static PyObject* const setstate = PyUnicode_InternFromString("__setstate__");
+        const int found = PyDict_Contains(registry.ptr(), cls.ptr());
+        if (!setstate || found < 0) throw nb::python_error();
+        return !found && attributes_are(expected) && !PyObject_HasAttr(cls.ptr(), setstate);
+    }, "cls"_a, "registry"_a, "expected"_a,
+          "attributes_are(expected), for a class that `registry`, copyreg.dispatch_table, does not hold and that has no "
+          "__setstate__.");
+    m.def("attributes_are", attributes_are, "expected"_a, "Whether getattr(object, name) is value for each (object, name, value) of a tuple.");
     m.def("store_has_gate", [](nb::handle store, nb::bytes gates) -> nb::object {
         if (store_slots.rows < 0) return nb::none();
         const int found = store_has_gate(store.ptr(), static_cast<const bool*>(gates.data()), static_cast<I64>(gates.size()));
@@ -1693,6 +1763,9 @@ void bind_tableau_run(nb::module_& m) {
     m.def("flat_shot", &flat_shot<BitsShot>, "ops"_a, "shot"_a, "getrandbits"_a);
     m.def("flat_shot", &flat_shot<DenseShot>, "ops"_a, "shot"_a, "getrandbits"_a);
     m.def("flat_column_shot", &flat_column_shot, "ops"_a, "getrandbits"_a, "isa"_a = "", "pext"_a = true);
+    m.def("flat_store_shot", &flat_store_shot, "store"_a, "derived"_a, "n"_a, "d"_a, "needed"_a, "noise_on"_a,
+          "getrandbits"_a, "isa"_a);
+    m.def("stock_getrandbits", &stock_getrandbits, "module"_a, "local"_a, "random"_a);
     m.def("flat_replay", &flat_replay<BitsShot>, "records"_a, "shot"_a);
     m.def("flat_replay", &flat_replay<DenseShot>, "records"_a, "shot"_a);
     m.def("fill_results", &fill_results, "cls"_a, "fast"_a, "measured"_a, "ops"_a.noconvert(),

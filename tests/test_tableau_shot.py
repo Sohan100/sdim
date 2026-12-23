@@ -169,6 +169,77 @@ def test_attributes_are():
             native.attributes_are(bad)
 
 
+@pytest.mark.parametrize("name", ["__copy__", "__deepcopy__", "__getstate__", "__reduce_ex__", "__reduce__",
+                                  "__setstate__", "registry", None])
+def test_copy_hooks_are_seen_with_and_without_the_extension(name, monkeypatch):
+    import copyreg
+    from sdim.tableau import tableau_prime
+    if name == "registry":
+        monkeypatch.setitem(copyreg.dispatch_table, tableau_prime.ExtendedTableau, lambda t: None)
+    elif name is not None:
+        monkeypatch.setattr(tableau_prime.ExtendedTableau, name, lambda self, *a: None, raising=False)
+    with _backend._without_native():
+        assert tableau_prime.plain_copies() is (name is None)
+    assert tableau_prime.plain_copies() is (name is None)
+    p = Program(random_circuit(2, 3))
+    assert (p._flat_shot() is not None) is (name is None)
+
+
+def test_the_generator_is_found_with_and_without_the_extension(monkeypatch):
+    from sdim.tableau import _draws
+
+    class Plain(random.Random):
+        pass
+
+    class Choice(random.Random):
+        def choice(self, seq):
+            return seq[0]
+
+    class Below(random.Random):
+        def _randbelow(self, n):
+            return 0
+
+    class Bits(random.Random):
+        def getrandbits(self, k):
+            return 0
+
+    def found():
+        bits = _draws.stock_getrandbits(_draws.measurement_outcome)
+        return None if bits is None else bits.__self__
+
+    changed = random.Random(1)
+    changed.getrandbits = lambda k: 0
+    generators = [(random.Random(1), True), (Plain(1), True), (Choice(1), False), (Below(1), False), (Bits(1), False),
+                  (random.SystemRandom(), False), (changed, False), (object(), False)]
+    for rng, stock in generators:
+        with _draws.private_draws(rng):
+            with _backend._without_native():
+                assert found() is (rng if stock else None)
+            assert found() is (rng if stock else None)
+    for choice, want in ((random.Random(2).choice, True), (lambda seq: seq[0], False), (Choice(1).choice, False)):
+        monkeypatch.setattr(random, "choice", choice)
+        with _backend._without_native():
+            assert found() is (choice.__self__ if want else None)
+        assert found() is (choice.__self__ if want else None)
+
+
+def test_a_shot_reads_the_operations_that_are_kept():
+    c = Circuit(3, 2)
+    c.add_gate("H", [0, 1])
+    c.add_gate("M", [0, 1, 2])
+    p = Program(c)
+    p.sample_measurements(1, method="tableau")
+    derived = _open_store(c)._derived
+    kept = derived["flat_operations"]
+    Program(c).sample_measurements(1, method="tableau")
+    assert derived["flat_operations"] is kept
+    derived["flat_operations"] = "something else"
+    assert p.sample_measurements(1, method="tableau").shape == (1, 3)
+    assert derived["flat_operations"].measurements == 3
+    c.add_gate("M", 0)
+    assert p.sample_measurements(1, method="tableau").shape == (1, 4)
+
+
 def test_the_gate_ids_are_those_of_the_gate_table():
     ids = {name: GateData(3).gate_id(name) if hasattr(GateData(3), "gate_id") else None for name in ONE}
     if None in ids.values():
@@ -651,6 +722,10 @@ def test_the_shot_runs_on_the_instruction_set_that_is_set(q, monkeypatch):
         def flat_column_shot(self, ops, getrandbits, isa=""):
             asked.append(isa)
             return native.flat_column_shot(ops, getrandbits, isa)
+
+        def flat_store_shot(self, *args):
+            asked.append(args[-1])
+            return native.flat_store_shot(*args)
 
     monkeypatch.setattr(_backend, "native_isa", lambda: "scalar")
     monkeypatch.setattr(tableau_runner, "columns_run", lambda n, d: True)

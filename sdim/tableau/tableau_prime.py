@@ -831,7 +831,7 @@ def default_extended_tableau(n: int, d: int):
 _OWN_COPY = ExtendedTableau.__copy__
 _OWN_DEEPCOPY = ExtendedTableau.__deepcopy__
 _OWN_GETSTATE = ExtendedTableau.__getstate__
-# What plain_copies checks, for sdim._native.attributes_are.
+# What plain_copies checks, for sdim._native.plain_copies.
 _PLAIN_ATTRIBUTES = ((ExtendedTableau, "__copy__", _OWN_COPY), (ExtendedTableau, "__deepcopy__", _OWN_DEEPCOPY),
                      (ExtendedTableau, "__getstate__", _OWN_GETSTATE),
                      (ExtendedTableau, "__reduce_ex__", object.__reduce_ex__),
@@ -847,8 +847,7 @@ def plain_copies() -> bool:
     cls = ExtendedTableau
     native = _backend._native()
     if native is not None:
-        return (copyreg.dispatch_table.get(cls) is None and native.attributes_are(_PLAIN_ATTRIBUTES)
-                and getattr(cls, "__setstate__", None) is None)
+        return native.plain_copies(cls, copyreg.dispatch_table, _PLAIN_ATTRIBUTES)
     return (copyreg.dispatch_table.get(cls) is None and cls.__copy__ is _OWN_COPY
             and cls.__deepcopy__ is _OWN_DEEPCOPY and cls.__getstate__ is _OWN_GETSTATE
             and cls.__reduce_ex__ is object.__reduce_ex__ and cls.__reduce__ is object.__reduce__
