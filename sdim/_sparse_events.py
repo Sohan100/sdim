@@ -1,14 +1,13 @@
 """
-Sparse detector rows without a dense array between: from the events of the event sampler, and from dense rows that a
-walk has drawn.
+Sparse detector rows without a dense output array: from the tiles of the event sampler, and from the pieces that a walk
+draws.
 
-`sample_sparse(stream, shots)` gives the next shots of an `EventStream` as `SparseDetectors`. They are the rows that
-`stream.sample` would give next, value for value, and calls of both kinds continue the one stream. The native kernel
-(native/src/poisson_sparse.cpp) marks the columns that the events of a shot touch and reads the row back from the
-marks. Without the extension a tile at a time is drawn as packed rows, at most `_poisson_plan.MAX_TILE_BYTES` of them,
-and read. Neither holds a value for each detector of each shot of a call.
+`SparseEventStream.sample_sparse(shots)` gives the next shots of an `EventStream` as `SparseDetectors`. They are the
+rows that `EventStream.sample` would give next, value for value, and calls of both kinds continue the one stream. A
+tile of packed rows, at most `_poisson_plan.MAX_TILE_BYTES` of them on each thread, is drawn by the kernel of the dense
+rows and read into the sparse form, natively (native/src/poisson_sparse.cpp) or in numba with the same result.
 
-`sparsify` and `sparsify_packed` turn dense rows into the same form.
+`sparsify` and `sparsify_packed` turn the dense rows of a walk into the same form.
 """
 
 from __future__ import annotations
@@ -17,43 +16,23 @@ import numpy as np
 
 from . import _backend
 from ._lazy_jit import _kernel
-from .dem import SparseDetectors, _no_sparse, _sparsify
+from .dem import SparseDetectors, _no_sparse
 
-# Fewer shots than this of a tile that no call has read are drawn alone, without count tables.
+# Calls of at most this many shots take the dense rows of the stream's own `sample`, which draws them alone.
 _FEW_SHOTS = 32
-# The rows of the tile that a call ended in are kept, so that the next call does not draw it again.
-_NATIVE_VALUES = (np.uint8, np.uint16, np.uint32, np.int64)
-
-
-def sparsify(det, dtype) -> SparseDetectors:
-    """The sparse rows of dense detector rows, with values of `dtype`."""
-    native = _backend._native()
-    if (native is not None and type(det) is np.ndarray and det.dtype.type in _NATIVE_VALUES
-            and det.dtype.isnative and det.flags.c_contiguous and det.flags.aligned):
-        offsets, cols, values = native.rows_nonzeros(det)
-        return SparseDetectors(offsets, cols, values.astype(dtype, copy=False))
-    rows = _sparsify(det)
-    return rows._replace(value=rows.value.astype(dtype, copy=False))
-
-
-def sparsify_packed(rows, dtype) -> SparseDetectors:
-    """The sparse rows of little-endian bit-packed detector rows with zero padding bits, with values 1 of `dtype`."""
-    from .dem import _packed_nonzeros
-
-    native = _backend._native()
-    offsets, cols = (native.packed_nonzeros if native is not None else _packed_nonzeros)(rows)
-    return SparseDetectors(offsets, cols, np.ones(len(cols), dtype=dtype))
+_NATIVE_TYPES = (np.uint8, np.uint16, np.uint32, np.int64)
 
 
 @_kernel(nogil=True)
-def _scan_rows(rows, columns, detectors, bits):
+def _scan_rows(rows, detectors, columns, bits):
     """
-    The non-zero columns of rows of bits (`bits`) or of residues: for each row the number of non-zero detectors, then
+    The non-zero columns of rows of bits (`bits`) or of values: for each row the number of non-zero detectors, then
     their indices and values, and the columns from `detectors` on as dense observables.
     """
     shots = rows.shape[0]
+    observables = columns - detectors
     counts = np.zeros(shots, dtype=np.int64)
-    obs = np.zeros(shots * (columns - detectors), dtype=np.uint32)
+    obs = np.zeros(shots * observables, dtype=np.uint32)
     for r in range(shots):
         for c in range(columns):
             v = (rows[r, c >> 3] >> (c & 7)) & 1 if bits else rows[r, c]
@@ -61,7 +40,7 @@ def _scan_rows(rows, columns, detectors, bits):
                 if c < detectors:
                     counts[r] += 1
                 else:
-                    obs[r * (columns - detectors) + c - detectors] = v
+                    obs[r * observables + c - detectors] = v
     cols = np.empty(counts.sum(), dtype=np.int64)
     values = np.empty(len(cols), dtype=np.uint32)
     at = 0
@@ -75,51 +54,36 @@ def _scan_rows(rows, columns, detectors, bits):
     return counts, cols, values, obs
 
 
-def _draw(stream, first: int, n_tiles: int, begin: int, end: int, few: bool = False):
-    """
-    (counts, columns, values, observables) of the shots begin .. end - 1, counted from the first shot of tile `first`,
-    of the tiles first .. first + n_tiles - 1. Values are None at q = 2, where each is 1. With `few` (one tile) the
-    shots are drawn alone, and the result is None if they need the count tables.
-    """
-    p = stream.plan
-    q = p.dimension
-    detectors, observables = stream._columns
+def _nonzeros(rows, detectors: int, columns: int, bits: bool) -> tuple:
+    """(counts, columns, values, observables) of `rows`, as `_scan_rows`. The values are None for bits."""
     native = _backend._native()
-    if stream._rows is not None and native is not None:
-        if not few:
-            _ensure_counts(stream)
-            p = stream.plan
-        nprime = stream._nprime
-        from . import _poisson_plan as rules
-
-        return native.poisson_sparse(p.blocks, p.cells, p.counts, p.guide, p.entries, p.entry, p.choice, p.choices,
-                                     p.factors, p.mean, p.shots, int(stream._start), int(stream._gamma),
-                                     stream._stream, q, nprime, rules.values_per_word(q), detectors + observables,
-                                     detectors, first, n_tiles, begin, end, few, stream._isa)
-    if few:
-        return None
-    # One tile at a time: its packed rows are the only dense array.
-    parts = []
-    for j in range(n_tiles):
-        lo, hi = max(0, begin - j * p.shots), min(p.shots, end - j * p.shots)
-        if lo >= hi:
-            continue
-        rows = stream.tiles(first + j, 1, 1)
-        counts, cols, values, obs = _scan_rows(rows[lo:hi], detectors + observables, detectors, q == 2)
-        parts.append((counts, cols, None if q == 2 else values, obs))
-    return _join(parts) if parts else (np.zeros(0, dtype=np.int64), np.zeros(0, dtype=np.int64),
-                                       None if q == 2 else np.zeros(0, dtype=np.uint32), np.zeros(0, dtype=np.uint32))
+    if (native is not None and rows.dtype.type in _NATIVE_TYPES and rows.dtype.isnative and rows.flags.c_contiguous
+            and rows.flags.aligned):
+        return native.row_nonzeros(rows, detectors, columns, bits)
+    counts, cols, values, obs = _scan_rows(rows, detectors, columns, bits)
+    return counts, cols, None if bits else values, obs
 
 
-def _ensure_counts(stream) -> None:
-    """A plan with count tables. The native dense kernel makes its own, and keeps them to itself."""
-    if len(stream.plan.guide) or not len(stream.plan.blocks):
-        return
-    with stream._counts_lock:
-        if not len(stream.plan.guide):
-            from ._poisson_build import build_plan
+def _sparse(counts, cols, values, dtype) -> SparseDetectors:
+    offsets = np.zeros(len(counts) + 1, dtype=np.int64)
+    np.cumsum(counts, out=offsets[1:])
+    values = np.ones(len(cols), dtype=dtype) if values is None else values.astype(dtype, copy=False)
+    return SparseDetectors(offsets, cols, values)
 
-            stream.plan = build_plan(stream._dem, True)
+
+def sparsify(det, dtype) -> SparseDetectors:
+    """The sparse rows of dense detector rows, with values of `dtype`."""
+    values = det.view(np.uint8) if det.dtype == np.bool_ else det
+    if values.dtype.kind != "u" and values.dtype != np.int64:
+        values = values.astype(np.int64)
+    counts, cols, found, _ = _nonzeros(values, det.shape[1], det.shape[1], False)
+    return _sparse(counts, cols, found, dtype)
+
+
+def sparsify_packed(rows, detectors: int, dtype) -> SparseDetectors:
+    """The sparse rows of little-endian bit-packed rows of `detectors` detectors, with values 1 of `dtype`."""
+    counts, cols, found, _ = _nonzeros(rows, detectors, detectors, True)
+    return _sparse(counts, cols, found, dtype)
 
 
 def _join(parts: list) -> tuple:
@@ -146,18 +110,12 @@ class SparseEventStream:
     It holds an `EventStream` and moves it on, so its dense calls and `sample_sparse` share the one sequence of shots.
     """
 
-    def __init__(self, dem, seed=None, stream=None, isa: str | None = None):
-        import threading
-
-        from ._poisson_build import build_plan
+    def __init__(self, dem=None, seed=None, stream=None, isa: str | None = None):
         from ._poisson_kernel import EventStream
 
-        self.stream = EventStream(dem, seed, plan=build_plan(dem, True), isa=isa) if stream is None else stream
-        self.stream._dem = dem
-        self.stream._counts_lock = threading.Lock()
-        # The tile whose rows are kept and its rows, and the tile of which a few shots were drawn alone.
+        self.stream = EventStream(dem, seed, isa=isa) if stream is None else stream
+        # The tile whose rows are kept, and its rows.
         self._kept = (-1, None)
-        self._begun = -1
 
     def sample_sparse(self, shots: int, dtype=np.int64) -> tuple:
         """
@@ -175,15 +133,20 @@ class SparseEventStream:
             raise ValueError(f"cannot draw {shots} shots")
         if dtype.kind not in "biu" or (q > 2 and (dtype.kind == "b" or np.iinfo(dtype).max < q - 1)):
             raise ValueError(f"values below {q} do not fit in {dtype}")
-        observables = stream._columns[1]
-        obs = np.zeros((shots, observables), dtype=dtype)
+        detectors, observables = stream._columns
         size = p.shots
+        if not len(p.blocks) or not stream._stride or not shots:
+            with stream._lock:
+                stream._next += shots
+            return _no_sparse(shots, dtype), np.zeros((shots, observables), dtype=dtype)
+        if shots <= min(_FEW_SHOTS, size // 2) and self._kept[0] != stream._next // size:
+            det, obs = stream.sample(shots, np.uint8 if q <= 256 else np.uint32, q == 2)
+            rows = sparsify_packed(det, detectors, dtype) if q == 2 else sparsify(det, dtype)
+            obs = np.unpackbits(obs, axis=1, count=observables, bitorder="little") if q == 2 else obs
+            return rows, obs.astype(dtype, copy=False)
         with stream._lock:
             first, stop = stream._next, stream._next + shots
             stream._check(-(-stop // size))
-            if not len(p.blocks) or not stream._stride or not shots:
-                stream._next = stop
-                return _no_sparse(shots, dtype), obs
             parts = []
             at = first
             tile = at // size
@@ -191,22 +154,18 @@ class SparseEventStream:
                 hi = min(stop - tile * size, size)
                 parts.append(_slice(self._kept[1], at - tile * size, hi))
                 at = tile * size + hi
-            elif (stream._rows is not None and shots <= min(_FEW_SHOTS, size // 2) and at % size + shots <= size
-                  and tile != self._begun and tile != self._kept[0] + 1):
-                self._begun = tile
-                drawn = _draw(stream, tile, 1, at % size, at % size + shots, few=True)
-                if drawn is not None:
-                    parts.append(drawn)
-                    at = stop
             if at < stop:
                 parts.extend(self._tiles(at, stop))
             stream._next = stop
-        counts, cols, values, flat = _join(parts)
-        offsets = np.zeros(shots + 1, dtype=np.int64)
-        np.cumsum(counts, out=offsets[1:])
-        values = np.ones(len(cols), dtype=dtype) if values is None else values.astype(dtype, copy=False)
-        obs[...] = flat.reshape(obs.shape)
-        return SparseDetectors(offsets, cols, values), obs
+        counts, cols, values, obs = _join(parts)
+        return _sparse(counts, cols, values, dtype), obs.astype(dtype).reshape(shots, observables)
+
+    def _draw(self, tile: int, lo: int, hi: int) -> tuple:
+        """The rows of shots lo .. hi - 1 of a tile."""
+        stream = self.stream
+        detectors, observables = stream._columns
+        rows = stream.tiles(tile, 1, 1)
+        return _nonzeros(rows[lo:hi], detectors, detectors + observables, stream.plan.dimension == 2)
 
     def _tiles(self, at: int, stop: int) -> list:
         """The rows of shots at .. stop - 1, from whole tiles, keeping the last one if the call ends in it."""
@@ -218,17 +177,16 @@ class SparseEventStream:
         parts = [None] * n
         if n:
             def task(lo, hi):
-                parts[lo] = _draw(stream, begin + lo, hi - lo, max(0, at - (begin + lo) * size),
-                                  min((hi - lo) * size, stop - (begin + lo) * size))
+                for j in range(lo, hi):
+                    tile = begin + j
+                    parts[j] = self._draw(tile, max(0, at - tile * size), min(size, stop - tile * size))
 
             stream._share(task, n, 0, None)
-        out = [part for part in parts if part is not None]
         if partial:
             tile = end - 1
-            counts, cols, values, flat = _draw(stream, tile, 1, 0, size)
+            counts, cols, values, obs = self._draw(tile, 0, size)
             offsets = np.zeros(size + 1, dtype=np.int64)
             np.cumsum(counts, out=offsets[1:])
-            kept = (counts, cols, values, flat, offsets)
-            self._kept = (tile, kept)
-            out.append(_slice(kept, max(0, at - tile * size), stop - tile * size))
-        return out
+            self._kept = (tile, (counts, cols, values, obs, offsets))
+            parts.append(_slice(self._kept[1], max(0, at - tile * size), stop - tile * size))
+        return parts

@@ -158,12 +158,13 @@ def test_sampler_rows_are_the_dense_rows(q):
 
 @pytest.mark.parametrize("dtype", [np.uint8, np.uint16, np.uint32, np.int64, np.int8, np.bool_])
 def test_sparsify_reads_any_width(dtype):
+    # Widths around the 64 bytes that the native scanner passes over at once.
     rng = np.random.default_rng(1)
-    for width in (0, 1, 7, 64, 133):
+    for width in (0, 1, 7, 64, 133, 511, 512, 513, 1030):
         det = (rng.random((50, width)) < 0.05).astype(dtype)
         _same(_sparse_events.sparsify(det, dtype), det)
         packed = np.packbits(det != 0, axis=1, bitorder="little")
-        _same(_sparse_events.sparsify_packed(packed, dtype), det != 0 if dtype is np.bool_ else (det != 0).astype(dtype))
+        _same(_sparse_events.sparsify_packed(packed, width, dtype), (det != 0).astype(dtype))
 
 
 def test_dense_rows_of_the_chain_walk_are_made_sparse_without_nonzero(monkeypatch):

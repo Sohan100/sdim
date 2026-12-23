@@ -1,4 +1,4 @@
-// Adds poisson_sparse, packed_nonzeros and rows_nonzeros (poisson_sparse.cpp).
+// Adds row_nonzeros (poisson_sparse.cpp).
 #pragma once
 
 #include <nanobind/nanobind.h>

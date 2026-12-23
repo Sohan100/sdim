@@ -6,8 +6,8 @@ Each line of the output is one cell (route, d, p, q, shots) as JSON. The routes:
 * ``sparse``: `CompiledDemSampler.sample_sparse`, whatever SDIM_DEM_CHAIN makes of it.
 * ``dense``: `sample` and then `sdim.dem._sparsify`, split into the sampling, the dense buffer
   (allocating it and touching its pages) and the conversion.
-* ``events``: the sparse rows of the event sampler, `sdim._sparse_events.EventSparse`, where the
-  module exists.
+* ``events``: the sparse rows of the event sampler, `sdim._sparse_events.SparseEventStream`,
+  where the module exists.
 * ``events-dense``: `EventStream.sample` and then `_sparsify`, split like ``dense``.
 
 Times are in seconds per call, the median of the repeats, on a sampler that has made one call.
@@ -97,8 +97,11 @@ def measure(route: str, dem, shots: int, budget: float) -> dict:
         sampler = EventStream(dem, SEED)
         sampler.sample(1, dtype)
     else:
-        from sdim._sparse_events import EventSparse
-        sampler = EventSparse(dem, SEED)
+        from functools import partial
+
+        from sdim._sparse_events import SparseEventStream
+        made = SparseEventStream(dem, SEED)
+        sampler = argparse.Namespace(sample_sparse=partial(made.sample_sparse, dtype=dtype))
         sampler.sample_sparse(1)
     row = {}
     if route in ("sparse", "events"):

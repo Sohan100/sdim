@@ -1,188 +1,30 @@
-// Sparse detector rows of the event sampler, straight from its events, and the sparse rows of dense ones.
+// The sparse rows of rows of bits or of values, the native twin of sdim._sparse_events._scan_rows.
 //
-// poisson_lanes.hpp draws the events, so a shot has the values that the dense kernels give it (poisson_rows.cpp,
-// poisson_rows_q.cpp). Each shot of a tile has a record here: a bit for each column, and a summary bit for each word
-// of those bits. An event marks what it touches, and the row is read back from the marks in the order of the columns,
-// which leaves the record at zero again. At q = 2 the column bits are the values. At q > 2 a residue for each column
-// sits next to the bits, and a column whose residues cancel is left out. Nothing here holds a value for each detector
-// of each shot of a call.
+// The event sampler draws a tile of at most 512 KiB at a time, and the chain walk a piece of a few MiB. This reads
+// the columns that are not zero, in the order of the columns, and passes over blocks of zeros. The last
+// `columns - detectors` columns are the observables, which stay dense.
 #include "poisson_sparse.hpp"
 
-#include "poisson_lanes.hpp"
-#include "poisson_rows.hpp"
-#include "numpy_out.hpp"
-
 #include <nanobind/ndarray.h>
-#include <nanobind/stl/string.h>
 
 #include <algorithm>
 #include <bit>
+#include <cstddef>
+#include <cstdint>
 #include <cstring>
 #include <stdexcept>
-#include <string>
 #include <vector>
+
+#include "numpy_out.hpp"
+
+#if defined(__x86_64__) || defined(_M_X64)
+#include <emmintrin.h>
+#endif
 
 namespace sdim_native {
 namespace {
 
-using namespace lanes;
 namespace nb = nanobind;
-
-// Products mod q of a residue and the value of an entry, as in poisson_rows_q.cpp.
-struct OddProduct {
-    uint64_t q, nprime;
-
-    SDIM_PR_INLINE uint64_t times(uint64_t a, uint64_t value) const {
-        const uint64_t t = a * value;
-        const uint64_t m = (t & 0xFFFFFFFFu) * nprime & 0xFFFFFFFFu;
-        const uint64_t r = (t + m * q) >> 32;
-        return r >= q ? r - q : r;
-    }
-};
-
-struct EvenProduct {
-    uint64_t q, nprime;
-
-    SDIM_PR_INLINE uint64_t times(uint64_t a, uint64_t value) const { return a * value % q; }
-};
-
-// floor(x * y / 2**64) for y < 2**32.
-SDIM_PR_INLINE uint64_t high_product(uint64_t x, uint64_t y) {
-    return ((x >> 32) * y + ((x & 0xFFFFFFFFu) * y >> 32)) >> 32;
-}
-
-// The records of the shots of a tile, all zero between tiles. T is the type of a residue, void at q = 2.
-struct Marks {
-    size_t words = 0, summaries = 0, stride = 0;  // of one shot, in words of 64 bits
-    std::vector<uint64_t> bits;                   // words, then summaries, for each shot
-    std::vector<uint32_t> residue;                // `width` for each shot at q > 2
-    size_t width = 0;
-
-    Marks(size_t shots, size_t columns, bool residues)
-        : words((columns + 63) / 64), summaries((words + 63) / 64), stride(words + summaries), width(columns) {
-        bits.assign(shots * stride + 1, 0);
-        if (residues) {
-            residue.assign(shots * columns + 1, 0);
-        }
-    }
-};
-
-// q = 2: a flip of column t. `one` is 0 for an entry that the event does not take.
-SDIM_PR_INLINE void flip_bit(uint64_t* record, size_t words, uint64_t t, uint64_t one) {
-    record[t >> 6] ^= one << (t & 63);
-    record[words + (t >> 12)] |= uint64_t{1} << ((t >> 6) & 63);
-}
-
-template <class Entry>
-struct Flip {
-    const EventPlan2<Entry>& p;
-    Marks& marks;
-
-    SDIM_PR_INLINE void operator()(const int64_t* f, const Where& w, const uint64_t* words, const Round& at, int n,
-                                   const int* which, Seen& seen, uint8_t*) const {
-        const int64_t width = f[kWidth];
-        if (width) {
-            const Entry* entry = p.entry + f[kEntry];
-            for (int i = 0; i < n; ++i) {
-                const Entry* e = entry + static_cast<size_t>(at.source[i]) * static_cast<size_t>(width);
-                uint64_t* record = marks.bits.data() + at.base[i] * marks.stride;
-                const unsigned pick = at.pick[i];
-                for (int64_t k = 0; k < width; ++k) {
-                    flip_bit(record, marks.words, static_cast<uint64_t>(e[k]) >> kMaskBits,
-                             (0x6996u >> (e[k] & pick)) & 1u);
-                }
-            }
-            return;
-        }
-        const int64_t rank = f[kRank];
-        const bool once = f[kKind] == kOnce;
-        for (int j = 0; j < n; ++j) {
-            const int i = which ? which[j] : j;
-            const uint64_t source = at.source[j];
-            const uint64_t* value = w.values(words, i);
-            const int64_t* row = p.entries + f[kRow] + static_cast<int64_t>(source) * rank;
-            const uint64_t* factor = nullptr;
-            if (once) {
-                factor = first_event_factors(p, f, w, at, j, value[0], seen);
-                if (!factor) {
-                    continue;
-                }
-            }
-            uint64_t* record = marks.bits.data() + at.base[j] * marks.stride;
-            for (int64_t r = 0; r < rank; ++r) {
-                const bool take = once ? factor[r] != 0 : (value[8 * (r >> 5)] >> (63 - (r & 31))) & 1;
-                if (take) {
-                    for (int64_t e = row[r]; e < row[r + 1]; ++e) {
-                        flip_bit(record, marks.words, static_cast<uint64_t>(p.entry[e]) >> kMaskBits, 1);
-                    }
-                }
-            }
-        }
-    }
-};
-
-template <class Mod>
-struct AddResidues {
-    const EventPlanQ& p;
-    Marks& marks;
-    Mod mod;
-
-    SDIM_PR_INLINE void add(uint64_t shot, const uint64_t* e, int64_t n, uint64_t a) const {
-        uint64_t* record = marks.bits.data() + shot * marks.stride;
-        uint32_t* row = marks.residue.data() + shot * marks.width;
-        for (int64_t k = 0; k < n; ++k) {
-            const uint64_t t = e[k] & 0xFFFFFFFFu;
-            const uint64_t sum = row[t] + mod.times(a, e[k] >> 32);
-            row[t] = static_cast<uint32_t>(sum >= mod.q ? sum - mod.q : sum);
-            record[t >> 6] |= uint64_t{1} << (t & 63);
-            record[marks.words + (t >> 12)] |= uint64_t{1} << ((t >> 6) & 63);
-        }
-    }
-
-    SDIM_PR_INLINE void operator()(const int64_t* f, const Where& w, const uint64_t* words, const Round& at, int n,
-                                   const int* which, Seen& seen, uint8_t*) const {
-        const int64_t width = f[kKind] == kLine ? f[kWidth] : 0;
-        const int64_t rank = f[kRank];
-        for (int j = 0; j < n; ++j) {
-            const int i = which ? which[j] : j;
-            const auto source = static_cast<int64_t>(at.source[j]);
-            const uint64_t* value = w.values(words, i);
-            const uint64_t shot = at.base[j];
-            if (width) {
-                add(shot, p.entry + f[kEntry] + source * width, width, 1 + high_product(value[0], mod.q - 1));
-                continue;
-            }
-            const int64_t* row = p.entries + f[kRow] + source * rank;
-            if (f[kKind] == kLine) {
-                add(shot, p.entry + row[0], row[1] - row[0], 1 + high_product(value[0], mod.q - 1));
-                continue;
-            }
-            const uint64_t* factor = nullptr;
-            if (f[kKind] == kOnce) {
-                factor = first_event_factors(p, f, w, at, j, value[0], seen);
-                if (!factor) {
-                    continue;
-                }
-            }
-            uint64_t x = 0;
-            for (int64_t r = 0; r < rank; ++r) {
-                uint64_t a;
-                if (factor) {
-                    a = factor[r];
-                } else {
-                    if (r % p.per_word == 0) {
-                        x = value[kLanes * (r / p.per_word)];
-                    }
-                    a = high_product(x, mod.q);
-                    x *= mod.q;
-                }
-                if (a) {
-                    add(shot, p.entry + row[r], row[r + 1] - row[r], a);
-                }
-            }
-        }
-    }
-};
 
 // A NumPy array that takes over a vector. numpy_out.hpp knows fewer types.
 template <class T>
@@ -192,314 +34,159 @@ nb::object owned_array(std::vector<T>&& values) {
     return nb::ndarray<nb::numpy, T, nb::ndim<1>>(data->data(), {data->size()}, owner).cast();
 }
 
-// The rows of some shots: the number of detectors that are not zero in each, their columns and values, and the
-// observables, which stay dense.
-struct SparseOut {
-    std::vector<int64_t> counts;
+// Bit k of the result says that row[k] is not zero, for the 64 bytes of values at row.
+template <class T>
+inline uint64_t mask_of(const T* row) {
+    constexpr size_t per = 64 / sizeof(T);
+    uint64_t mask = 0;
+#if defined(__x86_64__) || defined(_M_X64)
+    if constexpr (sizeof(T) == 1) {
+        for (int k = 0; k < 4; ++k) {
+            const __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(row + 16 * k));
+            const auto zero = static_cast<uint64_t>(_mm_movemask_epi8(_mm_cmpeq_epi8(v, _mm_setzero_si128())));
+            mask |= (zero ^ 0xFFFF) << (16 * k);
+        }
+        return mask;
+    }
+#endif
+    for (size_t k = 0; k < per; ++k) {
+        mask |= static_cast<uint64_t>(row[k] != 0) << k;
+    }
+    return mask;
+}
+
+// The columns and values found, written through pointers into buffers that a thread keeps from call to call.
+struct Found {
     std::vector<int64_t> cols;
-    std::vector<uint32_t> values;  // empty at q = 2, where every value is 1
-    std::vector<uint32_t> obs;
+    std::vector<uint32_t> values;
+    size_t n = 0;
+
+    // Room for `more` entries after the n that are there.
+    void room(size_t more, bool residues) {
+        if (cols.size() < n + more) {
+            cols.resize(2 * (n + more));
+        }
+        if (residues && values.size() < n + more) {
+            values.resize(2 * (n + more));
+        }
+    }
 };
 
-// Appends shots lo .. hi - 1 of the records and leaves every record at zero.
-void read_marks(Marks& marks, size_t shots, size_t lo, size_t hi, size_t detectors, bool residues, SparseOut& out) {
-    const size_t observables = marks.width - detectors;
-    for (size_t shot = 0; shot < shots; ++shot) {
-        const bool keep = shot >= lo && shot < hi;
-        uint64_t* record = marks.bits.data() + shot * marks.stride;
-        uint32_t* row = residues ? marks.residue.data() + shot * marks.width : nullptr;
-        const size_t before = out.cols.size(), obs_at = out.obs.size();
-        if (keep) {
-            out.obs.resize(obs_at + observables, 0);
-        }
-        for (size_t s = 0; s < marks.summaries; ++s) {
-            for (uint64_t m = record[marks.words + s]; m != 0; m &= m - 1) {
-                const size_t word = 64 * s + static_cast<size_t>(std::countr_zero(m));
-                for (uint64_t b = record[word]; b != 0; b &= b - 1) {
-                    const size_t t = 64 * word + static_cast<size_t>(std::countr_zero(b));
-                    uint32_t v = 1;
-                    if (residues) {
-                        v = row[t];
-                        row[t] = 0;
-                        if (v == 0) {
-                            continue;
-                        }
-                    }
-                    if (!keep) {
-                        continue;
-                    }
-                    if (t < detectors) {
-                        out.cols.push_back(static_cast<int64_t>(t));
-                        if (residues) {
-                            out.values.push_back(v);
-                        }
-                    } else {
-                        out.obs[obs_at + (t - detectors)] = v;
-                    }
-                }
-                record[word] = 0;
-            }
-            record[marks.words + s] = 0;
-        }
-        if (keep) {
-            out.counts.push_back(static_cast<int64_t>(out.cols.size() - before));
-        }
-    }
-}
+// Buffers above this many entries are freed after the call.
+constexpr size_t kKeptEntries = size_t{1} << 20;
 
-// Draws tiles first .. first + n - 1 and appends the shots from .. to - 1, counted from the first shot of the first
-// tile. With `few` (one tile) only those shots are drawn, without count tables, and false says that they need them.
-template <class V, class Plan, class Add>
-SDIM_PR_INLINE bool sparse_tiles(const Plan& p, int64_t first, int64_t n, int64_t from, int64_t to, Marks& marks,
-                                 size_t detectors, bool residues, Few* few, SparseOut& out, Add add) {
-    // draw_tiles clears a row of one byte for each shot. The rows are not read: at.base is the shot.
-    std::vector<uint8_t> unused(static_cast<size_t>(p.shots) + 64);
-    if (few) {
-        if (!draw_tiles<V>(p, first, 1, unused.data(), few, add)) {
-            return false;
-        }
-        const auto wanted = static_cast<size_t>(few->n);
-        read_marks(marks, wanted, 0, wanted, detectors, residues, out);
-        return true;
-    }
-    const auto shots = static_cast<size_t>(p.shots);
-    for (int64_t j = 0; j < n; ++j) {
-        draw_tiles<V>(p, first + j, 1, unused.data(), nullptr, add);
-        const int64_t at = j * p.shots;
-        const auto lo = static_cast<size_t>(std::clamp<int64_t>(from - at, 0, p.shots));
-        const auto hi = static_cast<size_t>(std::clamp<int64_t>(to - at, 0, p.shots));
-        read_marks(marks, shots, lo, hi, detectors, residues, out);
-    }
-    return true;
-}
-
-struct Call {
-    int64_t first, n, from, to;
-    size_t columns, detectors;
-    uint64_t q, nprime;
-    int64_t per_word;
-};
-
-template <class V, class Entry>
-SDIM_PR_INLINE bool draw_bits(const EventPlan2<Entry>& p, const Call& c, Few* few, SparseOut& out) {
-    Marks marks(static_cast<size_t>(few ? few->n : p.shots), c.columns, false);
-    return sparse_tiles<V>(p, c.first, c.n, c.from, c.to, marks, c.detectors, false, few, out, Flip<Entry>{p, marks});
-}
-
-template <class V>
-SDIM_PR_INLINE bool draw_residues(const EventPlanQ& p, const Call& c, Few* few, SparseOut& out) {
-    Marks marks(static_cast<size_t>(few ? few->n : p.shots), c.columns, true);
-    if (p.q % 2 != 0) {
-        return sparse_tiles<V>(p, c.first, c.n, c.from, c.to, marks, c.detectors, true, few, out,
-                               AddResidues<OddProduct>{p, marks, {p.q, p.nprime}});
-    }
-    return sparse_tiles<V>(p, c.first, c.n, c.from, c.to, marks, c.detectors, true, few, out,
-                           AddResidues<EvenProduct>{p, marks, {p.q, p.nprime}});
-}
-
-#if defined(SDIM_PR_X86)
-template <class Entry>
-SDIM_PR_TARGET("avx2")
-bool bits_avx2(const EventPlan2<Entry>& p, const Call& c, Few* few, SparseOut& out) {
-    return draw_bits<Avx2>(p, c, few, out);
-}
-template <class Entry>
-SDIM_PR_TARGET(SDIM_PR_512)
-bool bits_avx512(const EventPlan2<Entry>& p, const Call& c, Few* few, SparseOut& out) {
-    return draw_bits<Avx512>(p, c, few, out);
-}
-SDIM_PR_TARGET("avx2")
-bool residues_avx2(const EventPlanQ& p, const Call& c, Few* few, SparseOut& out) {
-    return draw_residues<Avx2>(p, c, few, out);
-}
-SDIM_PR_TARGET(SDIM_PR_512)
-bool residues_avx512(const EventPlanQ& p, const Call& c, Few* few, SparseOut& out) {
-    return draw_residues<Avx512>(p, c, few, out);
-}
-#endif
-
-template <class Entry>
-bool bits_with(const EventPlan2<Entry>& p, const Call& c, Few* few, SparseOut& out, Isa isa) {
-    switch (isa) {
-#if defined(SDIM_PR_X86)
-        case Isa::avx512: return bits_avx512(p, c, few, out);
-        case Isa::avx2: return bits_avx2(p, c, few, out);
-#elif defined(SDIM_PR_NEON)
-        case Isa::neon: return draw_bits<Neon>(p, c, few, out);
-#endif
-        default: return draw_bits<Scalar>(p, c, few, out);
-    }
-}
-
-bool residues_with(const EventPlanQ& p, const Call& c, Few* few, SparseOut& out, Isa isa) {
-    switch (isa) {
-#if defined(SDIM_PR_X86)
-        case Isa::avx512: return residues_avx512(p, c, few, out);
-        case Isa::avx2: return residues_avx2(p, c, few, out);
-#elif defined(SDIM_PR_NEON)
-        case Isa::neon: return draw_residues<Neon>(p, c, few, out);
-#endif
-        default: return draw_residues<Scalar>(p, c, few, out);
-    }
-}
-
+// Appends the entries of one row of values to `out`, and writes the columns from `detectors` on to `dense`.
 template <class T>
-using Array = nb::ndarray<const T, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
-using Table = nb::ndarray<const int64_t, nb::ndim<2>, nb::c_contig, nb::device::cpu>;
-using Cells = nb::ndarray<const uint64_t, nb::shape<-1, 2>, nb::c_contig, nb::device::cpu>;
-using Mean = nb::ndarray<const uint64_t, nb::shape<-1, 3>, nb::c_contig, nb::device::cpu>;
-using Entries = nb::ndarray<nb::ndim<1>, nb::c_contig, nb::device::cpu, nb::ro>;
+inline void scan_values(const T* row, size_t detectors, size_t columns, uint32_t* dense, Found& out) {
+    constexpr size_t per = 64 / sizeof(T);
+    int64_t* cols = out.cols.data();
+    uint32_t* values = out.values.data();
+    size_t n = out.n, c = 0;
+    for (; c + per <= detectors; c += per) {
+        for (uint64_t m = mask_of(row + c); m != 0; m &= m - 1) {
+            const size_t t = c + static_cast<size_t>(std::countr_zero(m));
+            cols[n] = static_cast<int64_t>(t);
+            values[n] = static_cast<uint32_t>(row[t]);
+            ++n;
+        }
+    }
+    for (; c < detectors; ++c) {
+        cols[n] = static_cast<int64_t>(c);
+        values[n] = static_cast<uint32_t>(row[c]);
+        n += row[c] != 0;
+    }
+    for (; c < columns; ++c) {
+        dense[c - detectors] = static_cast<uint32_t>(row[c]);
+    }
+    out.n = n;
+}
 
-// The sparse rows of whole tiles of a plan of sdim._poisson_build, or of `few` shots of a tile.
-// Returns (counts, columns, values, observables), values None at q = 2 and observables flat, or None when the few
-// shots need the count tables. It trusts the contents of the arrays, as EventRows does.
-nb::object sparse_rows(Table blocks, Cells cells, Array<uint64_t> counts, Array<int32_t> guide, Array<int64_t> entries,
-                       Entries entry, Array<int64_t> choice, Table choices, Array<uint64_t> factors, Mean mean,
-                       int64_t shots, uint64_t start, uint64_t gamma, uint64_t stream, uint64_t q, uint64_t nprime,
-                       int64_t per_word, int64_t columns, int64_t detectors, int64_t first, int64_t n, int64_t from,
-                       int64_t to, bool few, const std::string& isa_text) {
-    Isa isa;
-    if (!isa_from_name(isa_text, isa) || !isa_supported(isa)) {
-        throw std::invalid_argument("isa \"" + isa_text + "\" is not supported on this CPU");
+// The same for a row of bits in little-endian order. The bytes past the last column are not read.
+inline void scan_bits(const uint8_t* row, size_t detectors, size_t columns, uint32_t* dense, Found& out) {
+    int64_t* cols = out.cols.data();
+    size_t n = out.n;
+    // Two columns are written whether the word has them or not, and n counts those that it has, so that the usual
+    // word needs no branch that a CPU would guess wrong. The buffer has room for both.
+    const auto emit = [&](uint64_t w, size_t first) {
+        constexpr uint64_t kTop = uint64_t{1} << 63;
+        const auto count = static_cast<size_t>(std::popcount(w));
+        const uint64_t rest = w & (w - 1);
+        cols[n] = static_cast<int64_t>(first + static_cast<size_t>(std::countr_zero(w | kTop)));
+        cols[n + 1] = static_cast<int64_t>(first + static_cast<size_t>(std::countr_zero(rest | kTop)));
+        if (count > 2) {
+            size_t at = n + 2;
+            for (uint64_t more = rest & (rest - 1); more != 0; more &= more - 1) {
+                cols[at++] = static_cast<int64_t>(first + static_cast<size_t>(std::countr_zero(more)));
+            }
+        }
+        n += count;
+    };
+    const size_t whole = detectors / 64;
+    for (size_t k = 0; k < whole; ++k) {
+        uint64_t w;
+        std::memcpy(&w, row + 8 * k, 8);
+        emit(w, 64 * k);
     }
-    const bool wide = entry.dtype() == nb::dtype<uint64_t>();
-    if (!wide && entry.dtype() != nb::dtype<uint32_t>()) {
-        throw std::invalid_argument("entry must be uint32 or uint64");
+    if (detectors % 64 != 0) {
+        uint64_t w = 0;
+        std::memcpy(&w, row + 8 * whole, (detectors % 64 + 7) / 8);
+        emit(w & ((uint64_t{1} << (detectors % 64)) - 1), 64 * whole);
     }
-    if (q < 2 || q >= uint64_t{1} << 31 || per_word < 1 || (q > 2 && !wide)) {
-        throw std::invalid_argument("q must be below 2**31, with entries of 64 bits above 2");
+    for (size_t c = detectors; c < columns; ++c) {
+        dense[c - detectors] = (row[c >> 3] >> (c & 7)) & 1;
     }
-    if (blocks.shape(1) != kBlockFields || choices.shape(1) != 4 || mean.shape(0) != blocks.shape(0) ||
-        (guide.shape(0) != 0 && guide.shape(0) != blocks.shape(0) << kGuideBits)) {
-        throw std::invalid_argument("the arrays do not have the shapes of a plan");
+    out.n = n;
+}
+
+// (counts, columns, values, observables) of `rows`, whose rows hold `columns` columns, as values or as bits. The counts
+// and columns are int64, the values and the flat observables uint32, and the values are None for bits.
+template <class T>
+nb::object row_nonzeros(nb::ndarray<const T, nb::ndim<2>, nb::c_contig, nb::device::cpu> rows, size_t detectors,
+                        size_t columns, bool bits) {
+    const size_t shots = rows.shape(0), width = rows.shape(1);
+    if (detectors > columns || (bits ? sizeof(T) != 1 || width < (columns + 7) / 8 : width < columns)) {
+        throw std::invalid_argument("the rows do not have these columns");
     }
-    if (shots < 1 || (shots & (shots - 1)) != 0 || detectors < 0 || columns < detectors || first < 0 || n < 0 ||
-        from < 0 || from > to || (few && (n != 1 || to > shots))) {
-        throw std::invalid_argument("the tiles and shots do not fit together");
-    }
-    if (!few && guide.shape(0) == 0 && blocks.shape(0) != 0) {
-        throw std::invalid_argument("whole tiles need a plan with count tables");
-    }
-    const EventPlan2<uint64_t> head{blocks.data(), static_cast<int64_t>(blocks.shape(0)), cells.data(),
-                                    counts.data(), guide.data(), entries.data(),
-                                    static_cast<const uint64_t*>(entry.data()), choice.data(), choices.data(),
-                                    factors.data(), shots, 1, start, gamma, stream, mean.data()};
-    const Call call{first, n, from, to, static_cast<size_t>(columns), static_cast<size_t>(detectors), q, nprime,
-                    per_word};
-    SparseOut out;
-    Few some;
-    some.first = from;
-    some.n = to - from;
-    Few* wanted = few ? &some : nullptr;
-    bool drawn;
+    static thread_local Found found;
+    found.n = 0;
+    std::vector<int64_t> counts(shots);
+    std::vector<uint32_t> obs(shots * (columns - detectors));
     {
         nb::gil_scoped_release release;
-        out.counts.reserve(static_cast<size_t>(to - from));
-        out.obs.reserve(static_cast<size_t>(to - from) * static_cast<size_t>(columns - detectors));
-        if (q != 2) {
-            EventPlanQ p{head, q, nprime, per_word, nullptr};
-            drawn = residues_with(p, call, wanted, out, isa);
-        } else if (wide) {
-            drawn = bits_with(head, call, wanted, out, isa);
-        } else {
-            const EventPlan2<uint32_t> narrow{head.blocks, head.n_blocks, head.cells, head.counts, head.guide,
-                                              head.entries, static_cast<const uint32_t*>(entry.data()), head.choice,
-                                              head.choices, head.factors, shots, 1, start, gamma, stream, head.mean};
-            drawn = bits_with(narrow, call, wanted, out, isa);
+        for (size_t r = 0; r < shots; ++r) {
+            const T* row = rows.data() + r * width;
+            uint32_t* dense = obs.data() + r * (columns - detectors);
+            const size_t before = found.n;
+            found.room(detectors + 2, !bits);
+            if constexpr (sizeof(T) == 1) {
+                if (bits) {
+                    scan_bits(row, detectors, columns, dense, found);
+                } else {
+                    scan_values(row, detectors, columns, dense, found);
+                }
+            } else {
+                scan_values(row, detectors, columns, dense, found);
+            }
+            counts[r] = static_cast<int64_t>(found.n - before);
         }
     }
-    if (!drawn) {
-        return nb::none();
+    const size_t n = found.n;
+    nb::object made = bits ? nb::none() : owned_array(std::vector<uint32_t>(found.values.begin(), found.values.begin() + n));
+    nb::object cols = numpy_array<int64_t>(std::vector<int64_t>(found.cols.begin(), found.cols.begin() + n), n);
+    if (found.cols.size() > kKeptEntries) {
+        found = Found();
     }
-    const size_t n_rows = out.counts.size(), n_cols = out.cols.size();
-    nb::object values = q == 2 ? nb::none() : owned_array(std::move(out.values));
-    return nb::make_tuple(numpy_array<int64_t>(std::move(out.counts), n_rows),
-                          numpy_array<int64_t>(std::move(out.cols), n_cols), values,
-                          owned_array(std::move(out.obs)));
-}
-
-// The CSR offsets and columns of the set bits of little-endian bit-packed rows (their padding bits are zero).
-nb::object packed_nonzeros(nb::ndarray<const uint8_t, nb::ndim<2>, nb::c_contig, nb::device::cpu> rows) {
-    const size_t n = rows.shape(0), width = rows.shape(1);
-    std::vector<int64_t> offsets(n + 1, 0), cols;
-    {
-        nb::gil_scoped_release release;
-        const uint8_t* data = rows.data();
-        cols.reserve(n * 4);
-        for (size_t r = 0; r < n; ++r) {
-            const uint8_t* row = data + r * width;
-            for (size_t k = 0; k < width; k += 8) {
-                uint64_t w = 0;
-                std::memcpy(&w, row + k, std::min<size_t>(8, width - k));
-                for (; w != 0; w &= w - 1) {
-                    cols.push_back(static_cast<int64_t>(8 * k) + std::countr_zero(w));
-                }
-            }
-            offsets[r + 1] = static_cast<int64_t>(cols.size());
-        }
-    }
-    const size_t n_cols = cols.size();
-    return nb::make_tuple(numpy_array<int64_t>(std::move(offsets), n + 1),
-                          numpy_array<int64_t>(std::move(cols), n_cols));
-}
-
-template <class T>
-nb::object rows_nonzeros_t(const T* data, size_t n, size_t width) {
-    std::vector<int64_t> offsets(n + 1, 0), cols;
-    std::vector<T> values;
-    {
-        nb::gil_scoped_release release;
-        constexpr size_t per = 32 / sizeof(T);
-        cols.reserve(n * 4);
-        values.reserve(n * 4);
-        const auto take = [&](const T* row, size_t c) {
-            if (row[c] != 0) {
-                cols.push_back(static_cast<int64_t>(c));
-                values.push_back(row[c]);
-            }
-        };
-        for (size_t r = 0; r < n; ++r) {
-            const T* row = data + r * width;
-            size_t c = 0;
-            // 32 bytes at a time, skipping the zero ones.
-            for (; c + per <= width; c += per) {
-                uint64_t w[4];
-                std::memcpy(w, row + c, 32);
-                if ((w[0] | w[1] | w[2] | w[3]) == 0) {
-                    continue;
-                }
-                for (size_t k = 0; k < per; ++k) {
-                    take(row, c + k);
-                }
-            }
-            for (; c < width; ++c) {
-                take(row, c);
-            }
-            offsets[r + 1] = static_cast<int64_t>(cols.size());
-        }
-    }
-    const size_t n_cols = cols.size();
-    return nb::make_tuple(numpy_array<int64_t>(std::move(offsets), n + 1),
-                          numpy_array<int64_t>(std::move(cols), n_cols), owned_array(std::move(values)));
-}
-
-// The CSR offsets, columns and values of the entries that are not zero of C-contiguous rows of uint8, uint16, uint32
-// or int64.
-template <class T>
-nb::object rows_nonzeros(nb::ndarray<const T, nb::ndim<2>, nb::c_contig, nb::device::cpu> rows) {
-    return rows_nonzeros_t<T>(rows.data(), rows.shape(0), rows.shape(1));
+    return nb::make_tuple(numpy_array<int64_t>(std::move(counts), shots), cols, made, owned_array(std::move(obs)));
 }
 
 }  // namespace
 
 void bind_poisson_sparse(nb::module_& m) {
     using namespace nb::literals;
-    m.def("poisson_sparse", &sparse_rows);
-    m.def("packed_nonzeros", &packed_nonzeros, "rows"_a.noconvert());
-    m.def("rows_nonzeros", &rows_nonzeros<uint8_t>, "rows"_a.noconvert());
-    m.def("rows_nonzeros", &rows_nonzeros<uint16_t>, "rows"_a.noconvert());
-    m.def("rows_nonzeros", &rows_nonzeros<uint32_t>, "rows"_a.noconvert());
-    m.def("rows_nonzeros", &rows_nonzeros<int64_t>, "rows"_a.noconvert());
+    m.def("row_nonzeros", &row_nonzeros<uint8_t>, "rows"_a.noconvert(), "detectors"_a, "columns"_a, "bits"_a);
+    m.def("row_nonzeros", &row_nonzeros<uint16_t>, "rows"_a.noconvert(), "detectors"_a, "columns"_a, "bits"_a);
+    m.def("row_nonzeros", &row_nonzeros<uint32_t>, "rows"_a.noconvert(), "detectors"_a, "columns"_a, "bits"_a);
+    m.def("row_nonzeros", &row_nonzeros<int64_t>, "rows"_a.noconvert(), "detectors"_a, "columns"_a, "bits"_a);
 }
 
 }  // namespace sdim_native
