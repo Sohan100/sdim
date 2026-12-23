@@ -980,8 +980,8 @@ def prepare(circuit, faults=(), limit: int = _LIMIT, grid: int = _GRID, isa: str
     if vary:
         raise MagicCircuitError(
             "NONDETERMINISTIC_DETECTOR",
-            f"These detectors / observables are random without noise: {listed(vary)}. Declare a random record as a "
-            "decision instead.", targets=tuple(names(vary)))
+            f"These detectors / observables are random without noise: {listed(vary)}. Leave them out of "
+            "the circuit. If you need their values, read their measurement records as decisions.", targets=tuple(names(vary)))
     if unsure:
         text = (f"They had one value in {shots} noiseless shots, and it is taken as their reference."
                 if shots else "Noiseless shots are too slow here as well, so 0 is taken as their reference.")
@@ -1038,6 +1038,12 @@ class StateSampler:
             values as a third array. They are the values themselves, and no shifts.
         strict (bool): Refuses a detector or observable that is random without noise, as the other samplers do. The
             engine draws its values from the right law, and without `strict` it returns them.
+
+    Detectors judged from shots. When it costs too much to compute whether a detector is fixed, up to 256 noiseless
+    shots decide, and a RuntimeWarning names the detector and the number of shots. One that is fixed always passes. One
+    that is random can pass as fixed if all shots agree. It is then not refused, and its shifts are from that value,
+    which a noiseless shot then misses with a small probability p. For a given p the chance of this is about
+    (1 - p)**256, so 8% at p = 0.01, 0.6% at p = 0.02 and 2e-6 at p = 0.05. With fewer shots it is larger.
 
     Raises:
         MagicCircuitError: STATE_TOO_LARGE when one shot needs too much memory or work, and

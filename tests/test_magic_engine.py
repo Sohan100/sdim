@@ -627,6 +627,14 @@ def test_every_reason_for_a_refusal_counts(version):
     assert (rows[2] == [1, 0]).all() and not rows[0].any()
     with pytest.raises(MagicCircuitError, match="NONDETERMINISTIC_DETECTOR"):
         compile_decision_sampler(bad, ["rec[3]"], _state=True)
+    # What the message proposes works: without the detector the circuit passes, and a decision has the values.
+    assert "Leave them out" in str(error.value) and "as decisions" in str(error.value)
+    left = Circuit(4, 2)
+    left.operations = [op for op in bad.operations if getattr(op, "params", None) != {"expr": "rec[3]"}]
+    assert len(left.operations) == len(bad.operations) - 1
+    assert not np.hstack(compile_sampler(left, 1, _state=True).sample(100)).any()
+    values = compile_decision_sampler(left, ["rec[3]"], 1, _state=True).sample(1000)[2]
+    assert 400 < values.sum() < 600
     codes = set()
     for q in (2, 3, 5):
         for seed in range(6):
