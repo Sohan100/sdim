@@ -299,6 +299,7 @@ struct Block {
     int64_t group, first, count;
     bool every, equal;      // one event in every shot, all rates equal
     double mean;            // of the candidates in a tile
+    size_t counts = 0;      // of Plan::counts, unless `every`
 };
 
 struct Kind {
@@ -1011,6 +1012,7 @@ struct Plan {
     std::vector<Kind> kinds;
     std::vector<uint64_t> cells;        // threshold and alias of each cell of the choice tables
     std::vector<uint32_t> choices;      // four exponents for each row
+    std::vector<QuickCounts> counts;    // of the means of the blocks
     int64_t shots = 64;                 // of a tile
     int64_t fill_width = 1;             // words of a fill for 64 shots
     int64_t per_word = 1;               // coefficients from one word
@@ -1692,7 +1694,7 @@ private:
                 lanes.fill(head, 1);
                 int64_t n = p_.shots;
                 if (!block.every) {
-                    n = quick_count(block.mean, head[0]);
+                    n = p_.counts[block.counts](head[0]);
                     if (n < 0) {
                         nb::gil_scoped_acquire gil;
                         if (p_.means.empty()) {
@@ -2108,9 +2110,19 @@ public:
                 p.means.push_back({mean.w[0], mean.w[1], mean.w[2]});
             }
         }
+        set_counts();
         slow_count_ = std::move(slow_count);
         ready_ = true;
         return total.value();
+    }
+
+    // The full blocks of a group have one mean, so there are few tables.
+    void set_counts() {
+        for (Block& b : plan_.blocks) {
+            if (b.every) continue;
+            if (plan_.counts.empty() || plan_.counts.back().mean() != b.mean) plan_.counts.emplace_back(b.mean);
+            b.counts = plan_.counts.size() - 1;
+        }
     }
 
     // The blocks and kinds as finish() takes them, for tests.
@@ -2265,6 +2277,7 @@ public:
         }
         p.cells.assign(cells.data(), cells.data() + cells.shape(0));
         p.choices.assign(choices.data(), choices.data() + choices.shape(0));
+        set_counts();
         slow_count_ = std::move(slow_count);
         ready_ = true;
     }
