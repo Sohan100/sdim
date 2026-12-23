@@ -215,6 +215,16 @@ def _checked_max_cluster_cells(value) -> int:
     return int(value)
 
 
+def _true_bytes(detections):
+    """
+    A boolean array with every non-zero byte as True, for the decoders with a private option:
+    NumPy lets a view hold other bytes than 0 and 1. Anything else is returned as it is.
+    """
+    if isinstance(detections, np.ndarray) and detections.dtype == np.bool_:
+        return detections.view(np.uint8) != 0
+    return detections
+
+
 def min_weight_solution(x0: np.ndarray, kernel: np.ndarray, q: int,
                         cap: int = ENUM_CAP) -> np.ndarray:
     """
@@ -1587,6 +1597,8 @@ class CompiledUnionFind(CompiledDecoder):
 
     def _fired(self, detections: np.ndarray) -> tuple:
         """`_dense_to_sparse` of a batch, after the shape check of `decode_shots`."""
+        if self._weighting is not None:
+            detections = _true_bytes(detections)
         fired = getattr(sdim_native(), "fired_detectors", None)
         if fired is not None:
             det = np.asarray(detections)
@@ -1623,6 +1635,8 @@ class CompiledUnionFind(CompiledDecoder):
 
     def _as_detections(self, detections: np.ndarray) -> np.ndarray:
         """The batch as a C-contiguous int64 array, after the shape check of `decode_shots`."""
+        if self._weighting is not None:
+            detections = _true_bytes(detections)
         det = np.ascontiguousarray(detections, dtype=np.int64)
         if det.ndim != 2 or det.shape[1] != self.num_detectors:
             raise ValueError(f"detections has shape {det.shape}, expected "
@@ -1636,6 +1650,8 @@ class CompiledUnionFind(CompiledDecoder):
         reproduces the syndrome exactly.
         """
         q = self.dimension
+        if self._weighting is not None:
+            syndrome = _true_bytes(syndrome)
         s = np.asarray(syndrome, dtype=np.int64) % q
         det_edges, edge_dets = self._det_edges, self.edge_dets
         if self._weighting is not None:

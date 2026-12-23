@@ -5,6 +5,8 @@ lengths and partners from the model itself.
 """
 
 import pickle
+import zlib
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -190,6 +192,61 @@ def test_refusals(options):
     table = DetectorErrorModel.from_circuit(_table_circuit())
     with pytest.raises(ValueError, match="table mechanisms"):
         compile_(table, **options)
+
+
+@pytest.mark.parametrize("options", OPTIONS, ids=NAMES)
+@pytest.mark.parametrize("probability", [float("nan"), -0.1, 1.5, float("inf")])
+def test_a_probability_outside_0_to_1_is_refused(probability, options):
+    dem = DetectorErrorModel(3, 2, 0, [ErrorMechanism(0.1, [{0: 1}], "fine"),
+                                       ErrorMechanism(0.1, [{1: 1}], "the bad one")])
+    dem.mechanisms[1].probability = probability
+    with pytest.raises(ValueError, match="mechanism 1 .*the bad one"):
+        compile_(dem, **options)
+    compile_(dem)                                        # the plain decoder is as it was
+
+
+@pytest.mark.parametrize("options", OPTIONS, ids=NAMES)
+@pytest.mark.parametrize("q", [2, 3])
+def test_every_non_zero_byte_of_a_boolean_array_is_true(q, options):
+    dem = random_model(q, 5)
+    clean = syndromes(dem, 6) != 0
+    odd = (clean * np.random.default_rng(7).choice(np.array([1, 2, 4, 255], dtype=np.uint8), clean.shape)).view(bool)
+    decoder = compile_(dem, **options)
+    want = decoder.decode_shots(clean)
+    np.testing.assert_array_equal(decoder.decode_shots(odd), want)
+    np.testing.assert_array_equal(decoder.decode_shots_reference(odd), want)
+    np.testing.assert_array_equal(decoder._decode_shots_threads(np.tile(odd, (60, 1)), 4), np.tile(want, (60, 1)))
+    decoder._growth = None
+    np.testing.assert_array_equal(decoder.decode_shots(odd), want)
+
+
+# Checksums of the predictions on the circuits of benchmarks/compare: q, distance, p, shots, then
+# with lengths, with both options, and with the second pass alone.
+CHECKS = [
+    (2, 5, 0.008, 2000, "db5764ab", "3ec36e3a", "36c46de9"),
+    (3, 3, 0.008, 2000, "763983ea", "11f730bf", "875c7176"),
+    (3, 5, 0.008, 2000, "c0346767", "2cb2b785", "74dfbc59"),
+    (5, 5, 0.004, 2000, "461684db", "e1ad14a3", "b68ff25a"),
+    (7, 5, 0.008, 1000, "8f2af05d", "34700f24", "8b9c3bbf"),
+    (65537, 3, 0.008, 500, "8d4b6aa8", "01c5f79d", "436956a6"),
+    (2147483629, 3, 0.008, 200, "b292ba69", "c4667072", "6666d159"),
+]
+COMPARE = Path(__file__).resolve().parents[2] / "benchmarks" / "compare"
+
+
+@pytest.mark.skipif(not (COMPARE / "circuits.py").exists(), reason="the circuits of benchmarks/compare are not here")
+@pytest.mark.parametrize("q, distance, p, shots, lengths, both, second", CHECKS)
+def test_check_values(q, distance, p, shots, lengths, both, second, monkeypatch):
+    for path in (COMPARE, COMPARE / "adapters"):
+        monkeypatch.syspath_prepend(str(path))
+    from circuits import Spec, build
+    from sdim_adapter import to_sdim
+
+    dem = DetectorErrorModel.from_circuit(to_sdim(build(Spec(family="surface", d=q, L=distance, noise="dep", p=p))))
+    det = dem.compile_sampler(7).sample(shots)[0]
+    for options, want in zip((OPTIONS[0], OPTIONS[2], OPTIONS[1]), (lengths, both, second)):
+        predicted = compile_(dem, **options).decode_shots(det)
+        assert f"{zlib.crc32(predicted.astype('<i8').tobytes()):08x}" == want, options
 
 
 def _table_circuit():

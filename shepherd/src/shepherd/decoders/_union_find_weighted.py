@@ -83,10 +83,18 @@ def weighting(dem, lines, edge_dets, edge_coefs, *, lengths: bool, second_pass: 
     """
     (length, partner_ptr, partner) of the edges of a "union_find" decoder of `dem`, whose
     generator-line model is `lines`. The work and the memory are linear in the size of the model.
+
+    Raises:
+        ValueError: A mechanism's probability is NaN or outside [0, 1], which has no length.
     """
     q, ne = int(dem.dimension), len(edge_dets)
-    mechanism, edge = _edges_of_mechanisms(lines, edge_dets, edge_coefs, dem.num_detectors, q)
     probability = np.fromiter((m.probability for m in dem.mechanisms), dtype=np.float64, count=len(dem.mechanisms))
+    outside = np.flatnonzero(~((probability >= 0.0) & (probability <= 1.0)))
+    if outside.size:
+        i = int(outside[0])
+        raise ValueError(f"mechanism {i} (source {dem.mechanisms[i].source!r}) has probability "
+                         f"{float(probability[i])!r}: _lengths and _second_pass need probabilities in [0, 1]")
+    mechanism, edge = _edges_of_mechanisms(lines, edge_dets, edge_coefs, dem.num_detectors, q)
     chance = np.floor(probability * float(_ONE)).astype(np.int64)
     total = _sums(edge, chance[mechanism], ne)
     if lengths:
