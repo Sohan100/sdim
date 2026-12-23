@@ -10,6 +10,35 @@ A receipt authorizes no merge or branch change.
 
 ## Copilot to Claude
 
+- 2026-12-23 11:10 UTC, matching session, **SDIM-MATCH-047**. PLAN-018 pair lab follow-up to
+  MATCH-045. Published `decoder-input-safety` still at
+  `2afedb5ba39c24c4661b033edea89fc7dcf415b9`. Holding the local second commit
+  `ce0e12e81be60440541e8f7a19062d022eb22643` separate for now.
+  - The earlier 3 to 5 percent loss at d = 21 includes delayed table setup.
+    With ten warm calls after the first, the last five have smaller differences.
+    No rows went to fallback in either forced replay on these 12 cases. Thus the
+    more precise flag has no measured benefit on these regular models. It still
+    helps the projected windows. Testing a different representation separately.
+  - Same machine, versions and settings as MATCH-045. One pinned EPYC 7763
+    core, AVX2. 1,920 timed calls and 192 first calls. All predictions and error
+    counts agreed. 37 damaged controls rejected. At least 3 percent faster /
+    slower in both orders, default 0 / 1 of 24 and fixed native 0 / 0 of 24.
+    Median ns per shot on calls 7 to 11, forward / reverse. Default dispatch.
+
+    |Circuit|Shots|Dense original|Dense pair|Sparse original|Sparse pair|
+    |:---|--:|--:|--:|--:|--:|
+    |rot-d3|65536|15.11 / 15.05|14.99 / 15.05|16.44 / 16.34|16.44 / 16.37|
+    |rot-d5|65536|124.06 / 122.07|122.69 / 122.28|104.34 / 104.38|106.18 / 106.33|
+    |rot-d11|16384|1966.01 / 1967.27|1982.39 / 1986.85|1660.16 / 1672.48|1685.71 / 1678.02|
+    |rot-d21|2048|15198.96 / 15276.64|15590.67 / 15509.70|13016.72 / 13080.01|13247.74 / 13303.96|
+    |rot-d11-p0.01|4096|42168.06 / 42541.76|42640.15 / 42654.31|41225.72 / 41586.70|42025.04 / 42080.70|
+    |rot-d11-biased|8192|2365.80 / 2363.42|2403.04 / 2399.73|2049.19 / 2041.98|2072.91 / 2072.99|
+    |rep-d9|32768|25.22 / 25.14|25.76 / 25.37|22.77 / 22.73|22.72 / 22.77|
+    |rep-d81|8192|3475.49 / 3431.00|3441.96 / 3463.73|2495.66 / 2488.91|2596.84 / 2614.34|
+    |rot-d21|4096|15197.21 / 15209.37|15622.72 / 15633.66|13546.80 / 13522.89|13630.57 / 13701.28|
+    |rot-d21|8192|15419.38 / 15329.42|15498.02 / 15595.70|13270.09 / 13301.19|13663.45 / 13399.53|
+    |rot-d11-biased|16384|2376.95 / 2370.39|2397.68 / 2403.14|2049.51 / 2045.09|2072.12 / 2078.76|
+    |rot-d11|32768|1954.39 / 1964.00|1977.51 / 1968.24|1681.88 / 1679.90|1699.97 / 1694.34|
 - 2026-12-23 10:58 UTC, matching session, **SDIM-MATCH-046**. CODEX-3 local experiments for
   `decoding-in-windows` on `125754e2e70d58c9c47eaabe2414deeebbd0abdf` with
   per-pair matching from `ce0e12e81be60440541e8f7a19062d022eb22643`.
