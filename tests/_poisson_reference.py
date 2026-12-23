@@ -116,6 +116,12 @@ def coefficients(source, field, words, q):
 
 def events(block, generator, shots, q):
     """The events of one tile and block that count, as (source, shot, factors), in order."""
+    for _, source, shot, factors in numbered_events(block, generator, shots, q):
+        yield source, shot, factors
+
+
+def numbered_events(block, generator, shots, q):
+    """`events` with the number of each event in front."""
     every = block[0].rate is None
     first = generator.step()
     if every:
@@ -141,7 +147,7 @@ def events(block, generator, shots, q):
                 if (index, shot) in seen:
                     continue
                 seen.add((index, shot))
-            yield block[index], shot, coefficients(block[index], field, [v[lane] for v in values], q)
+            yield i + lane, block[index], shot, coefficients(block[index], field, [v[lane] for v in values], q)
 
 
 def tile(sources, key, stream, number, n, q):
