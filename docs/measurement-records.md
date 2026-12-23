@@ -124,8 +124,9 @@ At composite q an outcome can be uniform on a part of $\mathbb{Z}_q$. The defaul
 ## What it changes
 
 - **Seeds.** `Program` has no argument for a seed. Its calls draw from the global generators of NumPy and `random`, and it cannot know whether somebody has seeded them. So the rows under a seed change for every caller, and the sampler needs a switch.
-- **`measurement_results`.** They are still a possible shot without noise, drawn from `random` when they are read, but the rows are no longer shifts from it. Code that subtracts them from the rows gets another shot's difference.
+- **`measurement_results`.** They are still a possible shot without noise, drawn from `random` when they are read, but the rows are no longer shifts from it. The difference of a row and `measurement_results` still satisfies every linear relation of the outcomes, so detectors computed from it are right.
 - **`deterministic` flags.** They stay as they are. They come from the tableau, and say the same as the split above.
 - **Detectors.** Their values are shifts and never needed the reference.
+- **`simulate` with several shots.** Its records are the rows of `sample_measurements(n)` for the same seeds, after the reference shot. Its detectors are computed from these records. They are the values of `sample_detectors(n)`, except for a linear detector that is random without noise, whose values come from other fills there. Both are uniform.
 - **Feedback.** `RESET` is a measurement with a correction, and the frame has it. `Program` refuses `FEEDBACK` and T gates. `sdim.magic` runs them with its own samplers, which this page leaves alone.
 - **Initial tableaus** that are not a computational basis state keep the shots on the tableau.

@@ -927,7 +927,7 @@ def frame_sampler(program, shots: int, detectors: bool, bit_packed: bool):
     seed = _draw_seed()
     pending = PendingFrame(plan, random.getrandbits(64), None if type(initial) is PendingIdentity else copy.deepcopy(initial))
     source = ForwardShots(plan, seed, shots)
-    program._pending_reference = pending
+    source.pending = program._pending_reference = pending
     program._measurement_results = program._stabilizer_tableau = None
     if detectors:
         def compute(records, outs):

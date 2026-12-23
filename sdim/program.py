@@ -1384,8 +1384,11 @@ class _FrameStream:
 
 def _run_frame(ir_array: np.ndarray, reference_results: np.ndarray, n_qudits: int, dimension: int,
                extra_shots: int, noise_array: np.ndarray | None, detector_info: DetectorData | None,
-               noise_model: NoiseModel | None) -> _FrameRun:
-    """Runs the Pauli frame simulation and evaluates the detectors (see simulate_frame)."""
+               noise_model: NoiseModel | None, records: np.ndarray | None = None) -> _FrameRun:
+    """
+    Runs the Pauli frame simulation and evaluates the detectors (see simulate_frame), or only evaluates the detectors if the
+    `records` of the shots are there, from Program._event_shots.
+    """
     max_rounds = reference_results.shape[1] if reference_results.ndim > 1 else 0
     plan = _prepare_frame(ir_array, max_rounds, n_qudits, dimension, extra_shots)
     d, n_qudits, shots = plan.dimension, plan.n_qudits, plan.shots
@@ -1396,7 +1399,9 @@ def _run_frame(ir_array: np.ndarray, reference_results: np.ndarray, n_qudits: in
     empty_i = np.zeros(0, dtype=np.int64)
     empty_f = np.zeros(0, dtype=np.float64)
     empty_table = np.zeros((0, 4), dtype=np.int64)
-    if noise_array is None:
+    if records is not None:
+        pass
+    elif noise_array is None:
         records = _FrameStream(plan, noise_model).run(shots)
     else:
         # Records hold values in [0, q) with q < 2**31, so int32 is exact and halves their memory.
@@ -4012,6 +4017,13 @@ def _small_without_numba(plan) -> bool:
             and plan.op.shape[0] * plan.shots <= _SMALL_FRAME_WORK)
 
 
+def _shifts(rows: np.ndarray, reference: np.ndarray, dimension: int) -> np.ndarray:
+    """The shifts (value - reference value) mod q of rows of shots, as the frame kernels give them: a row for each record."""
+    rows -= reference
+    rows %= dimension
+    return np.ascontiguousarray(rows.T, dtype=np.int32)
+
+
 def _bit_packed_compute(compute, widths):
     """
     A compute function of _ArraySampler that writes the rows of `compute` (0 or 1 per entry, as
@@ -5562,9 +5574,14 @@ class Program:
             tableau_options = copy.copy(options)
             tableau_options.shots = 1
             tableau_options.show_measurement = False  # every shot is printed at the end
+            events = None if building_error_mechanism else self._event_shots(options.shots - 1)
             self._tableau_noise_enabled = False
             try:
-                self._simulate_tableau(tableau_options)
+                if events is None:
+                    self._simulate_tableau(tableau_options)
+                elif self._pending_reference is not None or options.verbose or options.show_gate:
+                    with private_draws(random.Random(events[1].seed)):
+                        self._simulate_tableau(tableau_options)
             finally:
                 self._tableau_noise_enabled = True
             
@@ -5590,7 +5607,9 @@ class Program:
                 num_shots,
                 noise, 
                 detector_info,
-                noise_model
+                noise_model,
+                None if events is None else _shifts(events[0](), events[1].values(self.measurement_results),
+                                                    self.stabilizer_tableau.dimension)
             )
             
             # Combine results
@@ -5808,8 +5827,12 @@ class Program:
         Samples measurement outcomes with the Pauli frame simulator, as one array.
 
         The method runs the noiseless reference shot on the tableau and then `shots` noisy
-        shots in the frame simulator, and builds no `MeasurementResult` objects.  Each
-        outcome is (reference value + frame shift) mod q, as in `simulate`.
+        shots in the frame simulator, and builds no `MeasurementResult` objects.  The
+        difference (row - `measurement_results`) mod q of any row satisfies every linear relation
+        that the outcomes have without noise, up to the effect of the row's own noise.  So a
+        detector computed from the differences has the value of the detector in that shot, less
+        its value without noise.  The random outcomes of a row need not be a frame shift away
+        from those of the reference shot.
 
         Column r is the r-th M, M_X or RESET of the program in circuit order, over the
         program's circuits in the order they were added.  A RESET has a column because it is
@@ -6331,10 +6354,11 @@ class Program:
                 raise ValueError(f"chunk_size must be at least 1, not {chunk_size}.")
         ways = []
         if engine == "tableau" and shots < _BEYOND_INT64:
-            if not detectors and (records := _record_fills()) is not None:
-                ways.append(lambda: records.record_sampler(self, shots, bit_packed))
-            if (forward := _frame_forward()) is not None:
-                ways.append(lambda: forward.frame_sampler(self, shots, detectors, bit_packed))
+            if not detectors:
+                ways.append(lambda: self._event_records(shots, bit_packed))
+            elif (forward := _frame_forward()) is not None:
+                ways.append(lambda: forward.frame_sampler(self, shots, True, bit_packed))
+                ways.append(lambda: self._event_detectors(shots, bit_packed))
         for make in ways:
             sampler = self._forward_sampler(make, chunk_size, dtype, bit_packed)
             if sampler is not None:
@@ -6436,6 +6460,73 @@ class Program:
         sampler = sampler_type(source, compute, widths, dtype, piece, warm_output=warm_output)
         sampler.chunk_size = chunk_size
         return sampler
+
+    def _event_records(self, shots: int, bit_packed: bool = False):
+        """
+        The (source, compute, widths) of sample_measurements on an event sampler, or None if none is on or none takes the
+        program. Then nothing has been drawn.
+        """
+        if (records := _record_fills()) is not None:
+            made = records.record_sampler(self, shots, bit_packed)
+            if made is not None:
+                return made
+        if (forward := _frame_forward()) is not None:
+            return forward.frame_sampler(self, shots, False, bit_packed)
+        return None
+
+    def _event_detectors(self, shots: int, bit_packed: bool):
+        """
+        (source, compute, widths) for detectors that the forward run leaves out, such as a product of records: they are
+        evaluated on the records of _event_records, less those of the reference shot. None as there.
+        """
+        if not self._starts_in_basis_state():
+            return None
+        try:
+            _refuse_non_clifford_gates(self.circuits, "")
+        except ValueError:
+            return None     # the other sampler refuses them with its own message
+        _check_record_references(self.circuits)
+        n, q = self._tableau_size()
+        # This compiles the detectors, so a bad one fails before a draw.
+        ir_array, _, detector_info, _ = self._build_ir(self.circuits, shots, sample_noise=False, num_qudits=n)
+        made = self._event_records(shots)
+        if made is None:
+            return None
+        source, write, (num_records,) = made
+        reference = source.pending.values(self.measurement_results)
+        rounds = max(map(len, self.measurement_results), default=0)
+        plan = _prepare_frame(ir_array, rounds, n, q, shots)
+        program = _DetectorProgram(detector_info, plan.measurement_rows, q)
+        # A piece has some MiB of records, in whole tiles.
+        most = max(1, (1 << 18) // max(1, num_records) // source.alignment) * source.alignment
+
+        def compute(records, outs):
+            first, count = records
+            for lo in range(0, count, most):
+                rows = np.empty((min(most, count - lo), num_records), dtype=np.int64)
+                write((first + lo, len(rows)), (rows,))
+                program.fill(_shifts(rows, reference, q), *(out[lo:lo + len(rows)] for out in outs))
+        widths = program.num_detectors, program.num_observables
+        return source, _bit_packed_compute(compute, widths) if bit_packed else compute, widths
+
+    def _event_shots(self, shots):
+        """
+        (records, pending) for the shots of `simulate` after its reference shot, from the samplers of sample_measurements, or
+        None as in _event_records. records() gives the records, a row for each shot. pending is the reference shot of the
+        call, and it has run already if self._pending_reference is None.
+        """
+        if _frame_forward() is None or not isinstance(shots, int) or shots >= _BEYOND_INT64:
+            return None
+        made = self._event_records(shots)
+        if made is None:
+            return None
+        source, write, (num_records,) = made
+
+        def records():
+            rows = np.empty((shots, num_records), dtype=np.int64)
+            write(source.next(shots), (rows,))
+            return rows
+        return records, source.pending
 
     def _forward_sampler(self, make, chunk_size, dtype, bit_packed: bool):
         """The sampler of a call from make(), of sdim._frame_forward or sdim._measurement_records, or None if that is None."""
@@ -7568,20 +7659,21 @@ class Program:
         """
         shots = frame_run.records.shape[1]
         values = np.empty(shots, dtype=np.int64)
+        results = self.measurement_results
         with _gc_paused():
             for r in range(frame_run.records.shape[0]):
                 q = int(frame_run.record_qudit[r])
                 m = int(frame_run.record_round[r])
-                if m >= len(self.measurement_results[q]):
+                if m >= len(results[q]):
                     continue
                 # The int64 loop: NumPy 1.x would add the int32 records to the reference value in int32.
                 np.add(frame_run.records[r], reference_results[q, m]['measurement_value'], out=values, dtype=np.int64)
                 np.remainder(values, dimension, out=values)
                 deterministic = bool(reference_results[q, m]['deterministic'])
-                self.measurement_results[q][m].extend(map(
+                results[q][m].extend(map(
                     MeasurementResult, repeat(q, shots), repeat(deterministic, shots), values.tolist()
                 ))
-        return self.measurement_results
+        return results
 
     def _combine_detector_results(self, info : DetectorData, raw_results : DetectorResults, raw_detector_output : bool = False) -> dict[str, list(dict[str, str | np.ndarray])] | tuple[np.array, np.array]:
         """

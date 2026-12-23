@@ -406,6 +406,7 @@ def record_sampler(program, shots: int, bit_packed: bool):
     plan.expect(shots)
     source = RecordShots(plan, _seed_key(), shots)
     _leave(program, plan, initial)
+    source.pending = program._pending_reference
 
     def compute(records, outs):
         source.fill(records, outs[0], bit_packed)
