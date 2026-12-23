@@ -3954,7 +3954,9 @@ class MagicDetectorErrorModel(_FaultTable):
             self.axis_parent = np.full(len(self.axis_sign), -1, dtype=np.int64)
         self.axis_parent = _int_array(self.axis_parent, "axis_parent")
         self.tables = list(self.tables)
-        if not _native_stage("magic_check_model", d, self.num_targets, self.num_gauge_columns, _weight_modulus(d),
+        # Counts outside int64 are left to the Python code.
+        fits = max(self.num_targets, self.num_gauge_columns) < 2 ** 63
+        if not fits or not _native_stage("magic_check_model", d, self.num_targets, self.num_gauge_columns, _weight_modulus(d),
                              self.axis_sign, self.axis_phase, self.axis_parent, *self._csr("img", "kappa"), probability,
                              self.table_index, len(self.tables), self.generator_ptr, *self._csr("f", "tau")):
             self._check_arrays()
@@ -4220,7 +4222,7 @@ class MagicDetectorErrorModel(_FaultTable):
         arrays = (self.axis_sign, self.axis_phase, self.axis_parent)
         if not (_plain_int64(*arrays, self.table_index, self.generator_ptr, *itertools.chain(*rows))
                 and type(self.probability) is np.ndarray and self.probability.dtype == np.float64
-                and type(self.sources) is list):
+                and type(self.sources) is list and self.num_targets < 2 ** 63):
             return None
         kinds = {w: _weight_name(w, self.dimension) for w in set(self.axis_sign.tolist())}
         return _native_stage("magic_text", self.num_detectors, self.num_targets, *arrays, *rows[:2], kinds,
