@@ -32,6 +32,9 @@ struct Three {
 // that is not settled is too rare to be found.
 bool exact_rate(double p, Three& rate, uint64_t doubt = 0);
 
+// The same for x = hi / 2**64 + lo / 2**128, such as a sum of doubles. Also false where x is close to 1.
+bool exact_rate(uint64_t hi, uint64_t lo, Three& rate, uint64_t doubt = 0);
+
 // A number that is at most the rate of exact_rate(p) and less than kClose below it, for p in [2**-30, 2**-7). False for any
 // other p. The rates of two such p differ by more than 2**44.
 constexpr uint64_t kClose = uint64_t{1} << 34;
@@ -40,7 +43,7 @@ bool close_rate(double p, Three& rate);
 // floor(rate (q - 1) / q) for q < 2**31, the rate without the events that add zero in a group of q elements.
 Three without_zero(const Three& rate, uint64_t q);
 
-// Adds poisson_rates and poisson_close_rates, exact_rate and close_rate for an array.
+// Adds poisson_rates, poisson_sum_rates and poisson_close_rates, exact_rate and close_rate for an array.
 void bind_poisson_rate(nanobind::module_& m);
 
 }  // namespace sdim_native

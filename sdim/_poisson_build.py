@@ -22,8 +22,8 @@ from . import _backend
 from . import _poisson_plan as rules
 from ._lazy_jit import _kernel, njit
 from ._model_store import ModelStore
-from ._poisson_rates import (FIXED, LINE, ONCE, RATE_BITS, SPAN, event_sources, once_rate, subgroup_rate,
-                             subgroup_rates, table_choices, table_rates)
+from ._poisson_rates import (FIXED, LINE, ONCE, RATE_BITS, SPAN, event_sources, subgroup_rate,
+                             subgroup_rates, table_parts)
 from ._poisson_tables import CountTable, choice_table, count_table
 from ._primes import isprime
 
@@ -406,16 +406,12 @@ def _table_parts(table, responses: list, q: int, sets: list) -> list:
     The sources of a mechanism with a table, as tuples of a kind, the element of a FIXED source, a rate, and the set of
     choices in `sets`, which gets the new one, or -1. `responses` has those of the generators in terms of the rows.
     """
-    choices = table_choices(table, responses, q)
-    rates = table_rates(choices, q)
+    rates, rate, choices, weights = table_parts(table, responses, q)
     if rates is not None:
         return [(FIXED, element, rate, -1) for element, rate in enumerate(rates) if rate]
-    if not choices:
-        return []
-    rate, weights = once_rate(choices)
     if rate == 0:
         return []
-    sets.append((tuple(choices), weights))
+    sets.append((choices, weights))
     return [(ONCE, 0, rate, len(sets) - 1)]
 
 

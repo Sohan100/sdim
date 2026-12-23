@@ -297,23 +297,20 @@ bool close_rate(double p, Three& out) {
     return true;
 }
 
-bool exact_rate(double p, Three& out, uint64_t doubt) {
-    out = {};
-    if (!(p >= 0.0 && p < 1.0)) {
-        return false;
-    }
-    const auto bits = std::bit_cast<uint64_t>(p) & ~(uint64_t{1} << 63);
-    if (bits == 0) {
-        return true;
-    }
+namespace {
+
+// -ln(1 - p) for p in (0, 1): a whole part and `y` in units of 2**-192. The logarithm is at least that and at most `unsure`
+// units more. False if the numbers here do not give it.
+bool long_rate(double p, Three& y, uint64_t& whole, uint64_t& unsure) {
+    const auto bits = std::bit_cast<uint64_t>(p);
     const int field = static_cast<int>(bits >> 52);
     uint64_t m = (bits & ((uint64_t{1} << 52) - 1)) | (field ? uint64_t{1} << 52 : 0);
     int e = 1075 - std::max(field, 1);      // p = m / 2**e
     const int zeros = std::countr_zero(m);
     m >>= zeros;
     e -= zeros;
-    Three whole{}, y;
-    uint64_t unsure = 10;       // 8 of the series and 1 of the table
+    whole = 0;
+    unsure = 10;        // 8 of the series and 1 of the table
     if (p < 0x1p-7) {
         const int first = e > kNearBits && e < 64 ? static_cast<int>(m >> (e - kNearBits)) : 0;
         if (first) {
@@ -354,20 +351,120 @@ bool exact_rate(double p, Three& out, uint64_t doubt) {
         add_to(y.w, before.w);
         const bool over = y.w[2] != before.w[2] ? y.w[2] < before.w[2]
                                                 : y.w[1] != before.w[1] ? y.w[1] < before.w[1] : y.w[0] < before.w[0];
-        whole.w[2] = sum[3] + over;
+        whole = sum[3] + over;
         unsure = 80;        // s <= 60 floors, and those of the other terms
         if (y.w[0] == 0) {
             return false;   // the second logarithm is too small by less than 1, so y can be too large by that
         }
         --y.w[0];
     }
+    return true;
+}
+
+// The first 128 bits after the point, if the error cannot change them.
+bool floor_of(const Three& y, uint64_t whole, uint64_t unsure, uint64_t doubt, Three& out) {
     if (y.w[0] > ~uint64_t{0} - unsure - std::min(doubt, ~uint64_t{0} - unsure)) {
         return false;
     }
-    out.w[0] = y.w[1];
-    out.w[1] = y.w[2];
-    out.w[2] = whole.w[2];
+    out = {{y.w[1], y.w[2], whole}};
     return true;
+}
+
+// The product of two numbers below 1 in units of 2**-192, rounded down.
+Three product(const Three& a, const Three& b) {
+    uint64_t sum[6] = {};
+    for (int i = 0; i < 3; ++i) {
+        uint64_t carry = 0;
+        for (int j = 0; j < 3; ++j) {
+            uint64_t lo, hi;
+            mul_wide(a.w[i], b.w[j], lo, hi);
+            lo += carry;
+            hi += lo < carry;
+            sum[i + j] += lo;
+            carry = hi + (sum[i + j] < lo);
+        }
+        sum[i + 3] = carry;
+    }
+    return {{sum[3], sum[4], sum[5]}};
+}
+
+// a / n rounded down, for n < 2**32.
+Three quotient(const Three& a, uint64_t n) {
+    Three out{};
+    uint64_t rest = 0;
+    for (int i = 2; i >= 0; --i) {
+        const uint64_t high = rest << 32 | a.w[i] >> 32;
+        const uint64_t low = (high % n) << 32 | (a.w[i] & 0xFFFFFFFFu);
+        out.w[i] = (high / n) << 32 | low / n;
+        rest = low % n;
+    }
+    return out;
+}
+
+}  // namespace
+
+bool exact_rate(double p, Three& out, uint64_t doubt) {
+    out = {};
+    if (!(p >= 0.0 && p < 1.0)) {
+        return false;
+    }
+    if (p == 0.0) {
+        return true;
+    }
+    Three y;
+    uint64_t whole, unsure;
+    return long_rate(p, y, whole, unsure) && floor_of(y, whole, unsure, doubt, out);
+}
+
+bool exact_rate(uint64_t hi, uint64_t lo, Three& out, uint64_t doubt) {
+    out = {};
+    if (!(hi | lo)) {
+        return true;
+    }
+    // x = p + z, where p has the first 53 bits of x. Then 1 - x = (1 - p)(1 - t) with t = z / (1 - p).
+    const int zeros = hi ? std::countl_zero(hi) : 64 + std::countl_zero(lo);
+    const uint64_t top = zeros >= 64 ? lo << (zeros - 64) : zeros ? hi << zeros | lo >> (64 - zeros) : hi;
+    const uint64_t kept = top >> 11 << 11;
+    const auto p = std::bit_cast<double>(static_cast<uint64_t>(1022 - zeros) << 52 | (kept << 1) >> 12);
+    const uint64_t p_hi = zeros >= 64 ? 0 : kept >> zeros;
+    const uint64_t p_lo = zeros >= 64 ? kept >> (zeros - 64) : zeros ? kept << (64 - zeros) : 0;
+    uint64_t z_hi = hi - p_hi - (lo < p_lo), z_lo = lo - p_lo;
+    Three y;
+    uint64_t whole, unsure;
+    if (!long_rate(p, y, whole, unsure)) {
+        return false;
+    }
+    if (z_hi | z_lo) {
+        // The 192 bits of t after the point, one at a time. d = 1 - p in units of 2**-128 is below 2**128, since p > 0.
+        const uint64_t d_lo = uint64_t{0} - p_lo, d_hi = uint64_t{0} - p_hi - (p_lo != 0);
+        Three t{};
+        for (int bit = 191; bit >= 0; --bit) {
+            const bool over = z_hi >> 63;
+            z_hi = z_hi << 1 | z_lo >> 63;
+            z_lo <<= 1;
+            if (over || z_hi > d_hi || (z_hi == d_hi && z_lo >= d_lo)) {
+                z_hi -= d_hi + (z_lo < d_lo);
+                z_lo -= d_lo;
+                t.w[bit >> 6] |= uint64_t{1} << (bit & 63);
+            }
+        }
+        if (t.w[2] >> 24) {
+            return false;       // t is at least 2**-40, which needs x close to 1
+        }
+        // t + t**2 / 2 + t**3 / 3 + t**4 / 4 and less than 2**-202 more. Every number is rounded down. A power is at most 2
+        // units too small, so a quotient is at most 2 and the sum of the four at most 7, and 8 with the rest.
+        const Three square = product(t, t), cube = product(square, t);
+        uint64_t carry = 0;
+        for (const Three& term : {t, quotient(square, 2), quotient(cube, 3), quotient(product(cube, t), 4)}) {
+            const uint64_t before = y.w[2];
+            add_to(y.w, term.w);
+            // The sum of the terms is far below 1, so the highest limb gets smaller only if a whole one is reached.
+            carry += y.w[2] < before;
+        }
+        whole += carry;
+        unsure += 8;
+    }
+    return floor_of(y, whole, unsure, doubt, out);
 }
 
 Three without_zero(const Three& x, uint64_t q) {
@@ -408,6 +505,19 @@ void bind_poisson_rate(nb::module_& m) {
         }
         return nb::make_tuple(numpy_array<uint64_t>(std::move(limbs), n, 3), numpy_array<uint8_t>(std::move(settled), n));
     }, "probabilities"_a, "doubt"_a = 0);
+    // The same for x = x[i][0] / 2**128 + x[i][1] / 2**64, for sums of probabilities that no double holds.
+    m.def("poisson_sum_rates", [](nb::ndarray<const uint64_t, nb::shape<-1, 2>, nb::c_contig, nb::device::cpu> x,
+                                  uint64_t doubt) {
+        const size_t n = x.shape(0);
+        RawArray<uint64_t> limbs(3 * n);
+        RawArray<uint8_t> settled(n);
+        for (size_t i = 0; i < n; ++i) {
+            Three rate{};
+            settled[i] = exact_rate(x.data()[2 * i + 1], x.data()[2 * i], rate, doubt);
+            std::copy(rate.w, rate.w + 3, limbs.data.get() + 3 * i);
+        }
+        return nb::make_tuple(numpy_array<uint64_t>(std::move(limbs), n, 3), numpy_array<uint8_t>(std::move(settled), n));
+    }, "x"_a, "doubt"_a = 0);
     // The same for close_rate. A probability that it does not take is not settled.
     m.def("poisson_close_rates", [](Doubles p) {
         const size_t n = p.shape(0);

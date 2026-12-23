@@ -325,6 +325,92 @@ def test_the_close_rates_are_below_the_exact_ones():
     assert not native.poisson_close_rates(outside)[1].any()
 
 
+def _sums():
+    """Integers x below 2**128 for the rates -ln(1 - x / 2**128)."""
+    rng = np.random.default_rng(12)
+    words = [int.from_bytes(rng.bytes(16), "little") for _ in range(30000)]
+    values = [w >> int(k) for w, k in zip(words, rng.integers(0, 128, len(words)))]
+    values += words[:5000]
+    values += [sum(int(p * 2.0 ** 128) for p in 10 ** rng.uniform(-6, -1.5, 8)) for _ in range(5000)]
+    values += [(1 << k) + d for k in range(128) for d in (-1, 0, 1, 5)]
+    return values + [(1 << 128) - (1 << k) - d for k in range(3, 128) for d in (0, 1)]
+
+
+def test_the_native_rates_of_sums():
+    if _backend._native() is None:
+        pytest.skip("needs sdim._native")
+    values = _sums()
+    words = np.frombuffer(b"".join(x.to_bytes(16, "little") for x in values), dtype="<u8").reshape(-1, 2)
+    limbs, settled = _backend._native().poisson_sum_rates(words.astype(np.uint64))
+    # The rest is close to 1, or its logarithm is close to a whole number of units.
+    assert settled.mean() > 0.98
+    for x, (low, middle, high), known in zip(values, limbs.tolist(), settled.tolist()):
+        assert (low | middle << 64 | high << 128) == (rates.neg_log_ratio((1 << 128) - x, 1 << 128) if known else 0)
+    # A larger possible error leaves more to Python and changes nothing else.
+    fewer, sure = _backend._native().poisson_sum_rates(words.astype(np.uint64), 2 ** 63)
+    assert 0.5 < sure.mean() < 0.8      # the logarithm of a small sum has only zeros after its floor
+    assert np.array_equal(fewer[sure != 0], limbs[sure != 0]) and not (sure & ~settled & 1).any()
+
+
+@pytest.mark.parametrize("bits", [1, 53, 128, 129, 1074])
+def test_the_rates_of_sums(bits):
+    one = 1 << bits
+    values = sorted({0, 1, one // 3, one // 2, one - 1, *(x % one for x in _sums()[:50])})
+    expected = [rates.neg_log_ratio(one - x, one) for x in values]
+    assert rates.sum_rates(values, bits) == expected
+    with _backend._without_native():
+        assert rates.sum_rates(values, bits) == expected
+    assert rates.sum_rates([], bits) == []
+
+
+@pytest.mark.parametrize("q", [2, 3, 7, 65537, 2147483629])
+def test_the_parts_of_a_table_are_those_of_the_fractions(q):
+    rng = np.random.default_rng(q)
+    kinds = set()
+    for k in range(400):
+        n, rank = 2 * int(rng.integers(1, 3)), int(rng.integers(1, 5))
+        # Every pair of a row and a column, some of them twice, and responses that are zero or equal.
+        coefficients = rng.integers(-3 if k % 2 else 0, min(q, 2 ** 31), (int(rng.integers(1, 12)), n))
+        kind = k % 5
+        p = rng.random(len(coefficients)) * 10.0 ** rng.uniform(-5, 0) / len(coefficients)
+        if kind == 1:
+            p[:] = 0.0
+            p[0] = 1.0
+        elif kind == 2:
+            p = 2.0 ** -np.arange(1, len(p) + 1)
+            p[-1] *= 2 if k % 2 else 1
+        elif kind == 3:
+            p[0] = 1e-300
+        elif kind == 4:
+            p[rng.random(len(p)) < 0.4] = 0.0
+        coefficients = np.unique(coefficients % q, axis=0)
+        table = PauliTable(n, coefficients, p[:len(coefficients)])
+        coordinates = [tuple(int(x) for x in rng.integers(0, min(q, 3) if k % 3 else q, rank)) for _ in range(n)]
+        choices = rates.table_choices(table, coordinates, q)
+        expected = rates.table_rates(choices, q)
+        if expected is not None:
+            expected = expected, None, (), ()
+        elif choices:
+            rate, weights = rates.once_rate(choices)
+            expected = None, rate, tuple(choices), weights
+        else:
+            expected = [], None, (), ()
+        kinds.add((expected[0] is None, expected[1] is None, bool(expected[2])))
+        assert rates.table_parts(table, coordinates, q) == expected
+        with _backend._without_native():
+            assert rates.table_parts(table, coordinates, q) == expected
+    # Rates or nothing, first events with a rate, and first events in every shot.
+    assert len(kinds) == 3
+
+
+def test_a_table_above_one_has_no_parts():
+    table = PauliTable(2, [[1, 0], [0, 1]], [0.5, 0.5])
+    object.__setattr__(table, "probabilities", np.array([0.5, 0.75]))
+    for q in (2, 3):
+        with pytest.raises(ValueError, match="sum to more than 1"):
+            rates.table_parts(table, [(1, 0), (0, 1)], q)
+
+
 @pytest.mark.parametrize("q", [2, 3, 65537])
 @pytest.mark.parametrize("doubt", [2 ** 45, 2 ** 53, 2 ** 58, 2 ** 61, 2 ** 62])
 def test_a_wider_margin_of_the_close_rates_changes_no_plan(monkeypatch, q, doubt):
