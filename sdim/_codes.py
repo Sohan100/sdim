@@ -492,18 +492,24 @@ def generated(code_task: str, *, distance: int, rounds: int, dimension: int = 2,
         before_measure_flip_probability (float): Probability of a flip before each measurement.
         after_reset_flip_probability (float): Probability of a flip after each reset.
         return_info (bool): Also return the coordinates and counts, as a `sdim.stim_io.StimInfo`,
-            which `sdim.stim_io.to_stim` takes at q = 2.
+            which `sdim.stim_io.to_stim` takes at q = 2. It writes out the coordinates of every round,
+            which at d = 3 and a million rounds takes about 2.5 s and 1.4 GB.
 
     Returns:
         Circuit, or (Circuit, StimInfo) with `return_info`.
 
     Raises:
         ValueError: For an unknown code task, a distance or number of rounds that the code does not
-            have, a dimension that is not a prime, or a probability outside [0, 1].
-        TypeError: If distance, rounds or dimension is not an integer.
+            have, a dimension that is not a prime, a probability outside [0, 1], or a bool for any of
+            these.
+        TypeError: If distance, rounds or dimension is not an integer, or a probability is a list or
+            an array.
     """
     if code_task not in _TASKS:
         raise ValueError(f"unknown code task {code_task!r}; the tasks are {', '.join(_TASKS)}")
+    for name, value in (("distance", distance), ("rounds", rounds)):
+        if isinstance(value, bool):
+            raise ValueError(f"{name} must be an integer, not {value!r}")
     distance, rounds = operator.index(distance), operator.index(rounds)
     if isinstance(dimension, bool) or not _is_prime_dimension(operator.index(dimension)):
         raise ValueError(f"the qudit dimension q must be a prime, not {dimension!r}")
@@ -518,6 +524,14 @@ def generated(code_task: str, *, distance: int, rounds: int, dimension: int = 2,
         raise ValueError(f"{code_task} needs at least {least} rounds, not {rounds}")
     noise = (after_clifford_depolarization, before_round_data_depolarization,
              before_measure_flip_probability, after_reset_flip_probability)
+    names = ("after_clifford_depolarization", "before_round_data_depolarization",
+             "before_measure_flip_probability", "after_reset_flip_probability")
+    for name, p in zip(names, noise):
+        if isinstance(p, (list, tuple)) or getattr(p, "ndim", 0):
+            raise TypeError(f"{name} must be one number, not a {type(p).__name__}")
+        # NumPy's bool is not a bool subclass, and its dtype says what it is.
+        if isinstance(p, bool) or getattr(getattr(p, "dtype", None), "kind", None) == "b":
+            raise ValueError(f"{name} must be a probability, not {p!r}")
     if not all(0 <= p <= 1 for p in noise):
         raise ValueError(f"noise probabilities must be in [0, 1], not {noise}")
     noise = tuple(map(float, noise))

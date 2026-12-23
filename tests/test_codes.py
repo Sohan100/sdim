@@ -315,6 +315,28 @@ def test_integer_arguments_are_not_rounded(name, value):
         generated(SURFACE[0], **arguments)
 
 
+@pytest.mark.parametrize("name, value", [("distance", True), ("rounds", True), ("dimension", True),
+                                         *((name, value) for name in ALL_NOISE
+                                           for value in (True, np.False_, np.array(True)))])
+def test_bools_are_refused(name, value):
+    arguments = dict(distance=3, rounds=3, dimension=3)
+    arguments[name] = value
+    with pytest.raises(ValueError, match=name):
+        generated(SURFACE[0], **arguments)
+
+
+@pytest.mark.parametrize("value", [[0.1], (0.1, 0.2), np.array([0.1]), np.array([0.1, 0.2])])
+@pytest.mark.parametrize("name", ALL_NOISE)
+def test_a_list_or_array_probability_is_refused_by_name(name, value):
+    with pytest.raises(TypeError, match=name):
+        generated(SURFACE[0], distance=3, rounds=3, **{name: value})
+
+
+@pytest.mark.parametrize("value", [1, np.float32(0.5), np.array(0.5)])
+def test_a_number_of_another_type_is_a_probability(value):
+    generated(SURFACE[0], distance=3, rounds=3, after_clifford_depolarization=value)
+
+
 @pytest.mark.parametrize("task", TASKS)
 def test_the_result_is_a_circuit(task):
     circuit, info = generated(task, distance=3, rounds=3, dimension=5, return_info=True, **ALL_NOISE)
