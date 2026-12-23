@@ -16,6 +16,8 @@ that nothing is paid for a column without an event.
 
 from __future__ import annotations
 
+import operator
+
 import numpy as np
 
 from . import _backend
@@ -151,8 +153,10 @@ class SparseEventStream:
         `dtype`, and the observables as a dense (shots, num_observables) array of `dtype`.
 
         Raises:
+            TypeError: If shots is not an integer.
             ValueError: If shots is negative, `dtype` does not hold the values, or the stream has no more shots.
         """
+        shots = operator.index(shots)
         stream = self.stream
         if shots > 0 and self._kept[1]:
             rows = self._kept_rows(shots, dtype)

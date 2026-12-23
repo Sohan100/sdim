@@ -3821,7 +3821,9 @@ class CompiledDemSampler:
         `return_fired` or `postselect`) continue one stream. So for a seed
         the sparse rows are the non-zero entries of the rows `sample`
         returns, however the shots are split between calls of any kind.
-        The observables are few and stay dense.
+        The observables stay dense, one value of the sampler's dtype per shot
+        and observable, so a model with many observables takes memory: 3,000
+        observables and 50,000 shots take 1.1 GiB at int64.
 
         A shot costs its fired mechanisms and their entries, plus a sort
         of the t detectors they touched: a radix sort of about t + 256
