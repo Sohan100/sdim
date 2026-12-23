@@ -62,6 +62,8 @@ class Clifft:
     name = "clifft"
     records_only = False
     raw = False
+    compile_options: dict = {}
+    sample_options: dict = {}
 
     def __init__(self, seed=1):
         import clifft
@@ -81,17 +83,30 @@ class Clifft:
         mask = None
         if postselect:
             mask = [1] * sum(line.lstrip().startswith("DETECTOR") for line in text.splitlines())
-        return self.clifft.compile(text, postselection_mask=mask, normalize_syndromes=not self.raw)
+        return self.clifft.compile(text, postselection_mask=mask, normalize_syndromes=not self.raw,
+                                   **self.compile_options)
 
     def sample(self, program, shots, threads):
         r = self.clifft.sample(program, shots, seed=self._next_seed(), threads=threads,
-                               keep_records="syndromes")
+                               keep_records="syndromes", **self.sample_options)
         return r.detectors, r.observables
 
     def postsample(self, program, shots, threads):
         r = self.clifft.sample_survivors(program, shots, seed=self._next_seed(), threads=threads,
-                                         keep_records="syndromes")
+                                         keep_records="syndromes", **self.sample_options)
         return r.detectors, r.observables
+
+
+class ClifftShare(Clifft):
+    """Clifft with shots sharing one state, which is off unless asked for in sample()."""
+    name = "clifft_share"
+    sample_options = {"sharing": True}
+
+
+class ClifftRecon(ClifftShare):
+    """The same with the full search for a narrower plan."""
+    name = "clifft_recon"
+    compile_options = {"reconstruction": True}
 
 
 class Tsim:
@@ -153,4 +168,4 @@ class Xtim:
         return det[keep], obs[keep]
 
 
-ADAPTERS = {a.name: a for a in (Sdim, Clifft, Tsim, Xtim)}
+ADAPTERS = {a.name: a for a in (Sdim, Clifft, ClifftShare, ClifftRecon, Tsim, Xtim)}

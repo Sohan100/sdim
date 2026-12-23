@@ -19,10 +19,12 @@ from collections import defaultdict
 SDIM = ("sdim_int", "sdim_tg")
 # Which tools each sdim variant is held against. The AVX2 variants face AVX2 tools only.
 AGAINST = {
-    "sdim_int": ("clifft", "tsim", "xtim", "lagsim"),
-    "sdim_tg": ("clifft", "tsim", "xtim", "lagsim"),
-    "sdim_int_avx2": ("clifft_avx2", "xtim"),
-    "sdim_tg_avx2": ("clifft_avx2", "xtim"),
+    "sdim_int": ("clifft", "clifft_share", "clifft_recon", "tsim", "xtim", "lagsim"),
+    "sdim_tg": ("clifft", "clifft_share", "clifft_recon", "tsim", "xtim", "lagsim"),
+    "sdim_2c": ("clifft", "clifft_share", "clifft_recon", "tsim", "xtim"),
+    "sdim_int_avx2": ("clifft_avx2", "clifft_share_avx2", "clifft_recon_avx2", "xtim"),
+    "sdim_tg_avx2": ("clifft_avx2", "clifft_share_avx2", "clifft_recon_avx2", "xtim"),
+    "sdim_2c_avx2": ("clifft_avx2", "clifft_share_avx2", "clifft_recon_avx2", "xtim"),
     "sdim_int_phase": ("lagsim",),
     "sdim_tg_phase": ("lagsim",),
 }

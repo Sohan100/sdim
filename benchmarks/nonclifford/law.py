@@ -212,7 +212,7 @@ def sample(args):
     # Clifft and Tsim can report raw parities, which needs no offset and no reference shot.
     adapter.raw = True
     result = {"tool": args.tool, "versions": adapter.versions(), "shots": args.shots, "circuits": {},
-              "raw": args.tool in ("clifft", "tsim")}
+              "raw": args.tool.startswith("clifft") or args.tool == "tsim"}
     for name, make in LAW.items():
         text, record = make(), {}
         for mode in ("all", "post"):

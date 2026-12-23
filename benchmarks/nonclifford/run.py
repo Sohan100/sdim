@@ -38,14 +38,14 @@ RECORD_LARGE = {"surface_d11_q3": 100_000, "surface_d11_q65537": 100_000}
 TIMEOUT = 900
 
 
-def load(kind: str, adapter: str, circuit: str):
+def load(kind: str, adapter: str, circuit: str, file: str | None = None):
     """(adapter object, the input of its compile)"""
     if kind == "records":
         from records import RECORD_ADAPTERS, RECORD_CIRCUITS
         return RECORD_ADAPTERS[adapter](), RECORD_CIRCUITS[circuit]()
     from circuits import CIRCUITS
     from tools import ADAPTERS
-    return ADAPTERS[adapter](), CIRCUITS[circuit][1]()
+    return ADAPTERS[adapter](), Path(file).read_text() if file else CIRCUITS[circuit][1]()
 
 
 def error_of(e: Exception) -> dict:
@@ -62,7 +62,7 @@ def worker(job: dict) -> None:
 
     kind, mode, threads = job["kind"], job["mode"], job["threads"]
     large = RECORD_LARGE.get(job["circuit"], LARGE) if kind == "records" else LARGE
-    adapter, source = load(kind, job["adapter"], job["circuit"])
+    adapter, source = load(kind, job["adapter"], job["circuit"], job.get("file"))
     out.write(json.dumps({"event": "hello", "versions": adapter.versions()}) + "\n")
 
     def emit(step, batch, **record):
@@ -157,6 +157,8 @@ def main():
     ap.add_argument("--out")
     ap.add_argument("--threads", type=int, default=1)
     ap.add_argument("--circuits")
+    ap.add_argument("--stim", action="append", default=[], metavar="NAME=PATH",
+                    help="time this Stim file under this name, instead of the circuits of circuits.py")
     ap.add_argument("--kind", choices=("t", "records"), default="t")
     ap.add_argument("--modes", default="first,warm")
     ap.add_argument("--repeats", type=int, default=5, help="first processes per order")
@@ -169,7 +171,8 @@ def main():
         from records import RECORD_CIRCUITS as known
     else:
         from circuits import CIRCUITS as known
-    names = args.circuits.split(",") if args.circuits else list(known)
+    files = dict(item.split("=", 1) for item in args.stim)
+    names = args.circuits.split(",") if args.circuits else list(files or known)
     seen = set()
     with open(args.out, "a") as out:
         def write(obj):
@@ -178,7 +181,7 @@ def main():
 
         def run(label, circuit, mode, order, keep=True):
             job = {"kind": args.kind, "adapter": tools[label]["adapter"], "circuit": circuit, "mode": mode,
-                   "threads": args.threads}
+                   "threads": args.threads, "file": files.get(circuit)}
             records, versions = run_process(tools[label], job)
             if versions and label not in seen:
                 seen.add(label)
@@ -191,7 +194,7 @@ def main():
 
         cpu = next(line.split(":", 1)[1].strip() for line in open("/proc/cpuinfo") if line.startswith("model name"))
         write({"event": "header", "cpu": cpu, "cores": os.cpu_count(), "platform": platform.platform(),
-               "time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "argv": sys.argv[1:]})
+               "time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "circuits": names})
         labels = list(tools)
         for circuit in names:
             print(circuit, time.strftime("%H:%M:%S", time.gmtime()), file=sys.stderr, flush=True)
