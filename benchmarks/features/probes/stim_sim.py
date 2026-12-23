@@ -315,7 +315,7 @@ for name, basis_change, _ in RESET:
         code=PEEK_SD + "c = Circuit(1, q)\nc.add_gate('X', 0)\nc.add_gate('H', 0)\nc.add_gate('RESET', 0)\n"
              f"{basis_change}p = Program(c)\np.simulate()\nout = peek(p.stabilizer_tableau, '{peek.upper()}')",
         note="No reset method on the tableau, and Program.apply_gate of RESET only measures: RESET resets inside "
-             "Program.simulate. It adds a record. " +
+             "Program.simulate. It adds a column to sample_measurements. " +
              ("The X / Y basis reset is RESET followed by H (and P)." if basis_change else ""),
         test="tests/test_frame_arrays.py::test_reset_and_measure_x_match_simulate")
 

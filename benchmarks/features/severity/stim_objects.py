@@ -228,7 +228,7 @@ SILENT = [
         name='reset_adds_measurement_column',
         ref="import stim\nout = stim.Circuit('R 0\\nX 0\\nM 0').compile_sampler().sample(1).astype(int).tolist()",
         code="from sdim import Program\nfrom sdim.stim_io import from_stim\nout = Program(from_stim('R 0\\nX 0\\nM 0')).sample_measurements(1).tolist()",
-        note='sample_measurements has a column for every RESET (R, and the reset of MR and of ancillas), so record indices shift',
+        note='sample_measurements has a column for every RESET (R, and the reset of MR and of ancillas), so column numbers differ from rec indices',
     ),
     dict(
         name='dem_samples_are_int_not_bool',
