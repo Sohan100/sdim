@@ -1472,3 +1472,29 @@ def test_coin_bits_and_one_shot_exist_on_every_64_bit_build():
         got, want = fast.law(chosen), slow.law(chosen)
         np.testing.assert_array_equal(got.offset, want.offset)
         np.testing.assert_array_equal(got.coins, want.coins)
+
+
+def test_the_sources_include_the_header_of_the_algorithms_they_use():
+    """GCC and Clang get std::sort and the like from other headers too. MSVC doesn't, and its build stops."""
+    src = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "native", "src")
+    if not os.path.isdir(src):
+        pytest.skip("needs the C++ sources")
+    names = ("sort|stable_sort|nth_element|min|max|minmax|clamp|fill|fill_n|copy|copy_n|swap_ranges|reverse|rotate|unique|"
+             "lower_bound|upper_bound|binary_search|find|find_if|any_of|all_of|none_of|count|equal|max_element|min_element")
+
+    def text(name):
+        with open(os.path.join(src, name), encoding="utf-8") as f:
+            return f.read()
+
+    def included(name, seen):
+        """Whether the file or a header of sdim that it includes has <algorithm>."""
+        if name in seen or not os.path.isfile(os.path.join(src, name)):
+            return False
+        seen.add(name)
+        return "#include <algorithm>" in text(name) or any(
+            included(other, seen) for other in re.findall(r'#include "([^"]+)"', text(name)))
+
+    users = [name for name in sorted(os.listdir(src)) if name.endswith((".cpp", ".hpp"))
+             and re.search(rf"\bstd::(?:{names})\b\s*[(<]", re.sub(r"//.*", "", text(name)))]
+    assert "state_echelon.cpp" in users
+    assert [name for name in users if not included(name, set())] == []
