@@ -202,6 +202,12 @@ def test_text_gives_the_instructions_of_the_reader(q):
     assert read > 5
 
 
+def test_other_spellings_of_records_and_products():
+    for q in PRIMES:
+        assert same_text("M 0 1\nCZ 1 rec[-1]\nCZ[a] 1 rec[-2]\t3 rec[-1] rec[-1] 2  # rec[-1]\nCZ 0 1 # a [b]\n", q)
+    assert same_text("TPP X0 * !Z1 *Y2 X3* Z4 Z5 \nSPP_DAG X0\t*\tY1# * X2\nTPP X7 * Z8", 2)
+
+
 @pytest.mark.parametrize("path", FILES, ids=os.path.basename)
 def test_files_give_the_instructions_of_the_reader(path):
     with open(path, encoding="utf-8") as file:
@@ -211,8 +217,9 @@ def test_files_give_the_instructions_of_the_reader(path):
 
 
 @pytest.mark.parametrize("text", [
-    "S[T] 0", "S_DAG[T] 0", "SPP[T] X0", "I[R_Z(theta=0.25*pi)] 0", "M 0\nCX rec[-2] 1", "M 0\nCX 1 rec[-1]", "M 0\nCZ 1 rec[-1]",
-    "M 0\nCX rec[-1] 1 2 3", "M 0\nCX rec[-1]", "M 0\nCX rec[-1] rec[-1]", "TPP X0*X0", "TPP X0 * X1", "TPP X0*", "TPP", "TPP X0Z1",
+    "S[T] 0", "S_DAG[T] 0", "SPP[T] X0", "I[R_Z(theta=0.25*pi)] 0", "M 0\nCX rec[-2] 1", "M 0\nCX 1 rec[-1]",
+    "M 0\nCZ 1 rec[-1] 2 3", "M 0\nCZ 1 rec[-1] 2", "M 0\nCZ 1rec[-1]", "M 0\nCZ rec[-1] rec[-1]", "M 0\nCY 1 rec[-1]",
+    "M 0\nCX rec[-1] 1 2 3", "M 0\nCX rec[-1]", "M 0\nCX rec[-1] rec[-1]", "TPP X0*X0", "TPP X0*", "TPP X0 * * X1", "TPP * X0", "TPP ! X0", "TPP", "TPP X0Z1",
     "CCZ 0 1", "CCZ 0 1 1", "CCZ 0 0 1", "CY 0 1", "DECISION rec[-1]", "M 0\nDECISION(0.5) rec[-1]", "M 0\nDECISION(0) rec[-1] rec[-1]",
     "OUTPUT_QUBITS", "OUTPUT_QUBITS a 0 0", "T(0.1) 0", "OUTPUT_QUBITS a !0", "M 0\nCYrec[-1] 1",
     "M 0\nDETECTORrec[-1]", "M 0\nCX[a]rec[-1] 1", "I[x] 0", "I(0.1) 0", "M 0 1\nDETECTOR rec[-1]rec[-2]", "DEPOLARIZE2(0) 0 1 2",

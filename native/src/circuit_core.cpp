@@ -586,23 +586,26 @@ private:
         return static_cast<I32>(v);
     }
 
-    // Pairs of a record and a qudit. Lines with two qudits in a pair, or the record behind the qudit, are left.
+    // Pairs of a record and a qudit, for a CZ in either order. Lines with two qudits in a pair are left.
     void records_and_qudits(I32 tag, char pauli) {
         words_.clear();
         while (true) {
             spaces();
             if (line_end()) break;
-            words_.push_back(lookback());
+            const bool behind = pauli == 'Z' && !record_next();
+            const I32 first = behind ? qudit() : lookback();
             if (p_ == end_ || (*p_ != ' ' && *p_ != '\t')) throw Leave{};
             spaces();
-            words_.push_back(qudit());
+            const I32 second = behind ? lookback() : qudit();
+            words_.push_back(behind ? second : first);
+            words_.push_back(behind ? first : second);
             if (p_ != end_ && *p_ != ' ' && *p_ != '\t' && *p_ != '#' && *p_ != '\r' && *p_ != '\n') throw Leave{};
         }
         if (pauli == 'Y' && q_ != 2) throw Leave{};
         if (!words_.empty()) c_.append(kind(kCoreFeedback, CoreShape::feedback, tag, pauli), words_.data(), static_cast<I64>(words_.size()));
     }
 
-    // Pauli products such as X0*!Y1 without spaces, each one gate. For q = 2.
+    // Pauli products such as X0*!Y1, each one gate. For q = 2.
     void products(I32 gate, I32 tag) {
         if (q_ != 2) throw Leave{};
         std::vector<I32> all;       // of the whole line, whose qudits are all read before the first gate
@@ -621,8 +624,14 @@ private:
                 if (letter != 'X' && letter != 'Y' && letter != 'Z') throw Leave{};
                 const I32 at = qudit();
                 all.insert(all.end(), {at, letter != 'Z', letter != 'X'});
-                if (p_ == end_ || *p_ != '*') break;
+                const char* const factor = p_;
+                spaces();
+                if (p_ == end_ || *p_ != '*') {
+                    p_ = factor;
+                    break;
+                }
                 ++p_;
+                spaces();
             }
             if (p_ != end_ && *p_ != ' ' && *p_ != '\t' && *p_ != '#' && *p_ != '\r' && *p_ != '\n') throw Leave{};
             ends.push_back(all.size());
@@ -740,10 +749,10 @@ private:
             default: break;
         }
         if (name.id == kCoreCnot || name.id == 11) {
-            const char* const from_here = p_;
-            spaces();
-            const bool record = record_next();
-            p_ = from_here;
+            const auto left = static_cast<std::size_t>(end_ - p_);
+            const void* const stop = std::memchr(p_, '\n', left);
+            std::string_view line(p_, stop ? static_cast<std::size_t>(static_cast<const char*>(stop) - p_) : left);
+            const bool record = line.substr(0, line.find('#')).find('[') != line.npos;
             if (record) return records_and_qudits(tag, name.id == 11 ? 'Z' : 'X');
         }
         if (name.shape == CoreShape::none) {
