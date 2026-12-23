@@ -322,7 +322,24 @@ class _TwoPassMatching:
 
     def decode(self, detections: np.ndarray, *, timed: bool = False) -> np.ndarray:
         """(shots, num_observables) uint8 predictions for a (shots, num_detectors) array of 0 and 1."""
-        return self._decode(detections, False, timed)[0]
+        if self.tables is None or timed:
+            return self._decode(detections, False, timed)[0]
+        detections = np.ascontiguousarray(detections, dtype=np.uint8)
+        out = np.empty((len(detections), self.graph.num_observables), dtype=np.uint8)
+        left = self.native.correlated_predict(self.tables, detections, out)
+        self.left = len(left)
+        if left:
+            self._solve(detections, left, out)
+        return out
+
+    def _solve(self, detections: np.ndarray, shots: list, out: np.ndarray, first: list | None = None) -> None:
+        """Decodes the given shots in Python."""
+        if self.corrections is None:
+            self.corrections = _Corrections(self.graph)
+        for s in shots:
+            out[s], edges, _ = _decode_shot(self.corrections, np.flatnonzero(detections[s]).tolist())
+            if first is not None:
+                first[s] = edges
 
     def _decode(self, detections: np.ndarray, with_edges: bool, timed: bool = False) -> tuple:
         """(predictions, the edges of the first pass per shot, None without a correction)."""
@@ -341,10 +358,7 @@ class _TwoPassMatching:
             if with_edges:
                 first = [edges[a:b].tolist() if s == 0 else None for a, b, s in zip(ptr, ptr[1:], status.tolist())]
         self.left = len(left)
-        if len(left) and self.corrections is None:
-            self.corrections = _Corrections(graph)
-        for s in left.tolist():
-            out[s], first[s], _ = _decode_shot(self.corrections, np.flatnonzero(detections[s]).tolist())
+        self._solve(detections, left.tolist(), out, first)
         return out, first
 
 

@@ -22,6 +22,7 @@
 
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
+#include <nanobind/stl/vector.h>
 
 #include <algorithm>
 #include <chrono>
@@ -998,6 +999,52 @@ Graph* make_graph(int64_t n, I64In1 u, I64In1 v, I64In1 length, U64In1 mask, I64
     return out.release();
 }
 
+void read_events(const Tables& T, const uint8_t* row, std::vector<int32_t>& ev) {
+    ev.clear();
+    int64_t x = 0;
+    auto take = [&](int64_t end) {
+        for (; x < end; ++x)
+            // A detector without an edge has neither an arc nor a way to the boundary.
+            if (row[x] && (T.start[x + 1] > T.start[x] || T.ways[x].dist < kInf)) ev.push_back(static_cast<int32_t>(x));
+    };
+    while (x + 8 <= T.n) {
+        uint64_t word;
+        std::memcpy(&word, row + x, 8);
+        if (word)
+            take(x + 8);
+        else
+            x += 8;
+    }
+    take(T.n);
+}
+
+using U8Out2 = nb::ndarray<uint8_t, nb::ndim<2>, nb::c_contig, nb::device::cpu>;
+
+// Writes the predictions of the rows of `detections` into `out` and returns the list of the shots left to Python,
+// whose rows of `out` are 0.
+std::vector<int64_t> predict(Graph& graph, U8In2 detections, U8Out2 out) {
+    const Tables& T = graph.tables;
+    const int64_t shots = static_cast<int64_t>(detections.shape(0)), no = static_cast<int64_t>(out.shape(1));
+    if (static_cast<int64_t>(detections.shape(1)) != T.n || static_cast<int64_t>(out.shape(0)) != shots || no > 64)
+        throw std::invalid_argument("correlated_predict: arrays of the wrong shape");
+    std::vector<int64_t> left;
+    nb::gil_scoped_release release;
+    std::unique_ptr<Decoder> decoder = graph.borrow();
+    std::vector<int32_t> ev;
+    for (int64_t s = 0; s < shots; ++s) {
+        read_events(T, detections.data() + s * T.n, ev);
+        uint64_t mask = 0;
+        const int64_t status = static_cast<int64_t>(ev.size()) > kMaxEvents
+                                   ? kTooLarge
+                                   : decoder->decode(static_cast<int32_t>(ev.size()), ev.data(), mask, false);
+        if (status != kSolved) mask = 0;
+        if (status < 0) left.push_back(s);
+        for (int64_t o = 0; o < no; ++o) out.data()[s * no + o] = static_cast<uint8_t>((mask >> o) & 1u);
+    }
+    graph.give_back(std::move(decoder));
+    return left;
+}
+
 // Decodes the rows of `detections` (bytes, 0 or not). Returns (observables as one word per shot,
 // status per shot, start of each shot's edges, edges of the first pass, seconds per part). The edges are left
 // out without `with_edges`, and the seconds are 0 without `timed`.
@@ -1018,24 +1065,7 @@ nb::tuple decode(Graph& graph, U8In2 detections, bool with_edges, bool timed) {
         std::fill_n(decoder.spent, 5, 0.0);
         std::vector<int32_t> ev;
         for (int64_t s = 0; s < shots; ++s) {
-            const uint8_t* row = detections.data() + s * n;
-            ev.clear();
-            int64_t x = 0;
-            auto take = [&](int64_t end) {
-                for (; x < end; ++x)
-                    // A detector without an edge has neither an arc nor a way to the boundary.
-                    if (row[x] && (tables.start[x + 1] > tables.start[x] || tables.ways[x].dist < kInf))
-                        ev.push_back(static_cast<int32_t>(x));
-            };
-            while (x + 8 <= n) {
-                uint64_t word;
-                std::memcpy(&word, row + x, 8);
-                if (word)
-                    take(x + 8);
-                else
-                    x += 8;
-            }
-            take(n);
+            read_events(tables, detections.data() + s * n, ev);
             uint64_t mask = 0;
             status[s] = static_cast<int64_t>(ev.size()) > kMaxEvents
                             ? kTooLarge
@@ -1200,6 +1230,8 @@ void bind_correlated_match(nb::module_& m) {
     m.def("correlated_tables", &make_graph, "n"_a, "u"_a.noconvert(), "v"_a.noconvert(), "length"_a.noconvert(),
           "mask"_a.noconvert(), "row"_a.noconvert(), "partner"_a.noconvert(), "lowered"_a.noconvert(),
           nb::rv_policy::take_ownership, "The graph of sdim/_correlated_matching.py for correlated_match.");
+    m.def("correlated_predict", &predict, "tables"_a, "detections"_a.noconvert(), "out"_a.noconvert(),
+          "The predictions of correlated_match, written into out.");
     m.def("correlated_match", &decode, "tables"_a, "detections"_a.noconvert(), "with_edges"_a, "timed"_a,
           "Both passes of sdim/_correlated_matching.py (see correlated_match.cpp).");
 }
