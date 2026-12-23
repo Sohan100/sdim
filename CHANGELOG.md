@@ -1001,6 +1001,12 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
   mod q. `MagicStatus.spaces()` gives the distinct coin spaces and the index of each shot's
   space, and `XdemLaw.dim` the dimension of a coin space. The details of an "r2b" correction have
   the new key `exponent`, and those of an "optimal" one the key `y`.
+- `sdim.port.Consume(output=True)` reads the `OUTPUT_QUBITS` register at every prime q. `Result.signs(paulis)`
+  and `Result.group_signs(paulis)` say whether the output state of a shot is an eigenstate of a Pauli,
+  given its faults and declared records, and with which exponent. `Result.group_prefix` is
+  the residual Pauli of each group on the register, and `Segment.plan_structure(key)` lists the axes
+  that a group rotates, with their exponents and Paulis. `Result.group_outcomes(g)` gives the coins of
+  each shot of a group and needs no `output`.
 - Shepherd's `pymatching` decoder accepts the output of `sample_sparse` through
   `decode_shots_sparse(*rows)`. For qubit graphs that support batch matching the decoder works
   directly with event lists and packed bits. Predictions agree with dense input.

@@ -304,7 +304,7 @@ class _Runs:
         return out
 
 
-def find_ties(an, n_real: int, random: list, reference, faults: bool = True) -> tuple:
+def find_ties(an, n_real: int, random: list, reference, faults: bool = True, refuse: bool = True) -> tuple:
     """
     The ties of the random decisions of a circuit at q = 2, or the decisions that make it a Born circuit.
 
@@ -313,6 +313,7 @@ def find_ties(an, n_real: int, random: list, reference, faults: bool = True) -> 
         random (list): The random decisions.
         reference: The noiseless values of all targets, read for those that have one.
         faults (bool): Whether the circuit has noise gates or ports. Without them only the noiseless law counts.
+        refuse (bool): With False a Born circuit gives its ties too. The combinations that fail (D1) are never tied.
 
     Returns:
         tuple: (ties, born): a `QubitTies` and an empty list, or None and the decisions of the
@@ -328,7 +329,7 @@ def find_ties(an, n_real: int, random: list, reference, faults: bool = True) -> 
     # (D1) on them. Its failure is harmless when no run that can act together with the combination completes it.
     quad = [({(0, *e) for e in runs.quadratic(runs.seen(c))}, set(c)) for c in inside]
     failing, combos = _eliminate(quad)
-    if failing:
+    if failing and refuse:
         near, _ = _eliminate([(set(runs.kappa[r]), {r}) for r in sorted(runs.kappa) if runs.fixed[r]])
         born = _born(runs, zeta, inside, near if faults else None)
         if born:

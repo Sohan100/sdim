@@ -532,7 +532,34 @@ run.group_law(0)          # the exact law of the shots of group 0 (a CosetLaw)
 run.group_totals(0)       # their totals (F, T)
 ```
 
-`detectors` and `observables` come from the exact sampler. `groups` runs the record route: it draws the faults of each shot, adds their rows into the totals (F, T) of section 4 of `MAGIC.md`, and groups the shots by their totals. Shots with equal totals have one law, so the group key, the canonical bytes of the totals, is the sdim counterpart of xtim's record keys. The route draws each shot exactly from its group's law, a second exact stream of the same law, as xtim's record surface is. `model` puts the model on the segment. xtim's plan contents, layout-3 keys, `group_prefix`, `group_outcomes`, `signs` and plan read model describe its engine's stored output state, which sdim does not keep. Section 25.5 of `MAGIC.md` gives the sdim meaning of each.
+`detectors` and `observables` come from the exact sampler. `groups` runs the record route: it draws the faults of each shot, adds their rows into the totals (F, T) of section 4 of `MAGIC.md`, and groups the shots by their totals. Shots with equal totals have one law, so the group key, the canonical bytes of the totals, is the sdim counterpart of xtim's record keys. The route draws each shot exactly from its group's law, a second exact stream of the same law, as xtim's record surface is. `model` puts the model on the segment. xtim's plan contents and layout-3 keys describe its engine's stored output state, which sdim does not keep. Section 25.5 of `MAGIC.md` gives the sdim meaning of each.
+
+`group_outcomes(g)` gives the coins of each shot of group g on the basis of `group_law(g)`. xtim's groups are finer than sdim's: its keys hold the coins, so they are equal in a group there.
+
+`output` reads the circuit's `OUTPUT_QUBITS` register:
+
+```python
+from sdim import Circuit
+
+c = Circuit(2, 3)
+c.add_gate("H", 0)
+c.add_gate("CNOT", 0, 1)        # a pair: Z0 and Z1 agree
+c.add_gate("T", 0)
+c.add_gate("N1", 0, prob=0.1)
+c.add_gate("T_INV", 0)
+c.add_gate("M", 1)
+c.add_gate("DECISION", index=0, rec=-1)
+c.add_gate("OUTPUT_QUBITS", name="out", qudits=[0])
+
+segment = compile_segment(c, Consume(decisions=True, groups=True, output=True))
+run = segment.run(shots=1000, seed=1)
+s = run.signs(["Z0", "X0"])                       # also (x powers, z powers) per output qudit
+s.definite, s.exponent                            # Z0 |psi> = w^k |psi>, k the exponent
+run.group_prefix                                  # the residual Pauli of each group, X then Z powers
+segment.plan_structure(run.group_keys[0])         # the axes a group rotates, by how much, and their Paulis
+```
+
+A Pauli is definite when one relation with the declared records gives its exponent for every shot with the same faults (section 25.6 of `MAGIC.md`). Without the `DECISION` above Z0 would have no sign, as in xtim. `s.signs()` is xtim's table of +1, -1 and 0 at q = 2. With `output` the groups are finer and a seed gives other rows than without it, because the residual Pauli belongs to the key.
 
 ## Reports
 
@@ -811,6 +838,8 @@ A `BranchedCircuit` holds segments, some guarded by `input[i] == v` on digits of
 |---|---|
 | `DECISION(k) rec[-j]`, `compile_twirl_sampler(..., decisions=True)` | `decision_model`, `compile_decision_sampler(circuit, decisions)` |
 | `port.Consume(decisions=True)`, `Result.decisions` | `sdim.port.Consume(decisions=True)`, `Result.decisions`, `Result.group_decisions` |
+| `Result.signs`, `Result.group_signs`, `Result.group_prefix`, `Segment.plan_structure` | the same names, with `Consume(output=True)` |
+| `Result.group_outcomes` | `Result.group_outcomes(g)`, per shot of the group |
 | `Segment.born_dec` | `Segment.decision_table` (sdim refuses the Born ones, so its rows are deterministic or coins) |
 | `record_report()["classes"]` | `DecisionModel.classes` (`deterministic`, `coin`) and `ExpectationModel.classes` |
 | `NOISELESS_PREFIX_CONTRACT` | `compile_decision_sampler(..., compress=False)` on a noiseless circuit |

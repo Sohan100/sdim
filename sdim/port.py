@@ -28,6 +28,7 @@ result.counters            # shots, fired faults, rotating shots, terms, groups,
 | `detectors`, `observables` | per-shot values, residues mod q | the exact sampler of the circuit (`sdim.magic.compile_sampler`, or `sdim.dem` for a circuit without a gate that only `sdim.magic` runs) |
 | `groups` | `group_id`, `num_groups`, `group_keys`, `group_first_shot`, `group_detectors`, `group_observables`, `group_law`, `group_totals`, `counters` | the record route below |
 | `decisions` | `Result.decisions`, `Result.group_decisions`, `Segment.decision_table` | the exact sampler of the detectors with the decisions (`sdim.magic.compile_decision_sampler`), or the record route with `groups` |
+| `output` | `Result.signs`, `Segment.plan_structure`, and with `groups` `Result.group_signs`, `Result.group_prefix` | the record route, with the reads of the output register as more targets |
 | `model` | `Segment.model`, `Segment.analysis` | read once when the segment is compiled |
 
 A declaration of nothing is refused. An undeclared output raises AttributeError, and the port does
@@ -52,13 +53,27 @@ the one of the sampler at the same seed, as xtim's bare and record surfaces are.
 The group key is the canonical byte string of the totals: the number of entries of F as a
 little-endian int64, then (target, value) pairs of F in increasing target order, then the number of
 entries of T and its (axis, value) pairs in increasing axis order, all int64, values in [1, q).
-Equal keys mean equal totals, hence equal laws. xtim's layout-3 keys, plan contents, P_rec prefixes,
-signs and the plan read model belong to its engine and have no sdim counterpart
-here; section 25.5 of the note gives the sdim meaning of each.
+Equal keys mean equal totals, hence equal laws. xtim's layout-3 keys and plan contents
+belong to its engine and have no sdim counterpart here; section 25.5 of the note gives the sdim meaning of each.
 
 `run(shots, seed)` is a stateless draw: it compiles a fresh stream from the seed, so equal arguments
 give equal results, whatever ran before. There is no frame or state that crosses from one call to the
 next, as in xtim's seam contract.
+
+## The output register
+
+`Consume(output=True)` reads the circuit's `OUTPUT_QUBITS` register. The totals F of a shot then also
+hold the residual Pauli on the register, as targets after the records: the reads Z_v of its qudits, then
+the reads X_v^-1. So the groups are finer than without it. Shots of one group have one residual
+Pauli (`group_prefix`) and rotate the same axes by the same amounts (`plan_structure` of the group's key).
+xtim's groups are finer still, because its keys hold the coins of a shot and sdim's hold its faults
+only. `group_outcomes` gives those coins, per shot of a group.
+
+`Result.signs(paulis)` says for each shot whether its output state is an eigenstate of a Pauli, given its
+faults and its records: the detectors, the observables and the declared decisions. A record that is
+random and not declared leaves its Pauli without a sign, as in xtim. The test looks for one relation
+between the Pauli and the records that holds for all shots with these faults. A state that is an
+eigenstate only for some values of the records can get no sign, in sdim as in xtim.
 
 ## Cost
 
@@ -95,6 +110,9 @@ class Consume:
             `decisions` it is the model with every decision as one more observable.
         decisions (bool): Per-shot raw values of the `DECISION` records in `Result.decisions`, and
             what each record is in `Segment.decision_table`. Needs a Circuit.
+        output (bool): The state of the circuit's `OUTPUT_QUBITS` register: `Result.signs` and
+            `Segment.plan_structure`, and with `groups` also `Result.group_signs` and
+            `Result.group_prefix`. The groups are finer with it. Needs a Circuit.
     """
 
     detectors: bool = False
@@ -102,6 +120,7 @@ class Consume:
     groups: bool = False
     model: bool = False
     decisions: bool = False
+    output: bool = False
 
     def __post_init__(self):
         for f in dataclasses.fields(self):
@@ -228,8 +247,76 @@ class Result(_Frozen):
         self._need("groups", "group_law")
         return self._groups.law(operator.index(g))
 
+    def group_outcomes(self, g: int) -> np.ndarray:
+        """
+        int64[shots of group g, dim]: the coins of each shot of the group, its digits mod q on the basis of `group_law(g)`.
+
+        Row i belongs to the i-th shot with group_id == g. The shot is offset + digits @ basis. Unlike
+        xtim's, the shots of a group can have different coins: xtim's groups are finer, because
+        its keys hold the coins too. Needs `detectors`, `observables` and `decisions` where the circuit has them.
+        """
+        self._need("groups", "group_outcomes")
+        g = operator.index(g)
+        seg = self._segment
+        for field, count in (("detectors", seg._n_det), ("observables", seg._n_obs)):
+            if count:
+                self._need(field, "group_outcomes")
+        law = self._groups.law(g)
+        shots = np.flatnonzero(self._groups.gid == g)
+        parts = [part[shots] for part in (self._det, self._obs, self._dec) if part is not None]
+        x = np.concatenate(parts, axis=1) if parts else np.zeros((len(shots), 0), np.int64)
+        d = seg._dimension
+        out = np.zeros((len(shots), len(law.basis)), dtype=np.int64)
+        # The basis is reduced: no other row has an entry at the pivot of a row, and that entry is 1.
+        for i, row in enumerate(law.basis):
+            pivot = min(row)
+            out[:, i] = (x[:, _column(seg, self._consume, pivot)] - law.offset.get(pivot, 0)) % d
+        return out
+
+    @property
+    def group_prefix(self) -> np.ndarray:
+        """
+        int64[num_groups, 2 n]: the residual Pauli of each group on the n output qudits, X powers and then Z powers mod q.
+
+        It is the Pauli P in W(P) prod_g S_{Q_g}(eta_g), the noise of the shot moved to the end of the
+        circuit. `Segment.plan_structure` gives the rotations. Needs `output` too.
+        """
+        self._need("groups", "group_prefix")
+        self._need("output", "group_prefix")
+        table = self._segment._output
+        out = np.zeros((self.num_groups, 2 * len(table.output)), dtype=np.int64)
+        for g in range(self.num_groups):
+            out[g] = table.prefix(*self.group_totals(g))
+        return out
+
+    def signs(self, paulis):
+        """
+        Whether the output state of each shot is an eigenstate of each Pauli, and its eigenvalue.
+
+        Args:
+            paulis: A list of Paulis on the output register. Each is a string in the circuit's
+                qudits, such as "X0*Z1^2", or a pair (x powers, z powers) per output qudit, for
+                the Weyl operator W(x, z). At q = 2 xtim's triple (x, z, phase) is read too.
+
+        Returns:
+            Signs: `definite`, a bool per shot and Pauli, and `exponent`, the k of the eigenvalue w^k mod q
+                where it is definite. `Signs.signs()` is xtim's table of +1, -1 and 0 at q = 2.
+        """
+        self._need("output", "signs")
+        return self._groups.signs(paulis, None)
+
+    def group_signs(self, paulis):
+        """`signs` for the first shot of each group."""
+        self._need("groups", "group_signs")
+        self._need("output", "group_signs")
+        return self._groups.signs(paulis, self._groups.first)
+
     def group_totals(self, g: int) -> tuple:
-        """(F, T) of group g: {target: value} and {axis: value} with T per axis (section 4 of the note)."""
+        """
+        (F, T) of group g: {target: value} and {axis: value} with T per axis (section 4 of the note).
+
+        With `output` the targets after the records are the reads Z_v of the output qudits, then the reads X_v^-1.
+        """
         self._need("groups", "group_totals")
         F, chain = self._groups.totals(operator.index(g))
         if not chain:
@@ -275,12 +362,12 @@ class Segment(_Frozen):
     """
 
     __slots__ = ("_consume", "_model", "_backend", "_walker", "_rows", "_n_det", "_n_obs", "_dimension",
-                 "_decided")
+                 "_decided", "_output", "_circuit", "_signs")
 
-    def __init__(self, consume, mdl, backend, walker, rows, n_det, n_obs, d, decided=None):
+    def __init__(self, consume, mdl, backend, walker, rows, n_det, n_obs, d, decided=None, output=None, circuit=None):
         for k, v in (("_consume", consume), ("_model", mdl), ("_backend", backend), ("_walker", walker),
                      ("_rows", rows), ("_n_det", n_det), ("_n_obs", n_obs), ("_dimension", d),
-                     ("_decided", decided)):
+                     ("_decided", decided), ("_output", output), ("_circuit", circuit), ("_signs", {})):
             object.__setattr__(self, k, v)
 
     @property
@@ -317,6 +404,34 @@ class Segment(_Frozen):
         return tuple(DecisionRow(kind, expression, int(ref), {int(c): int(v) for c, v in row.items()})
                      for kind, expression, ref, row in zip(dm.classes, dm.expressions, dm.reference, dm.coin_rows))
 
+    def plan_structure(self, key: bytes):
+        """
+        What the faults of a group do to the output register, from the group's key.
+
+        A pure function of the circuit and the key, for a consumer that does its own feed-forward.
+
+        Args:
+            key (bytes): An entry of `Result.group_keys` of this segment.
+
+        Returns:
+            PlanStructure: The rotated axes, their exponents, their Paulis on the register and the residual Pauli.
+        """
+        if not self._consume.output:
+            raise AttributeError("Segment has no 'plan_structure': declare Consume(output=True) to read it")
+        F, chain = _read_key(key)
+        from .magic import _expand
+        return self._output.structure(F, _expand(self._model._axes, chain))
+
+    def _sign_rule(self, factors: dict):
+        """The `SignRule` of one Pauli, built once."""
+        from ._port_output import SignRule
+        key = tuple(sorted(factors.items()))
+        found = self._signs.get(key)
+        if found is None:
+            exprs = self._decided.expressions if self._decided is not None else []
+            found = self._signs[key] = SignRule(self._circuit, exprs, factors, self._model._axes)
+        return found
+
     @property
     def model(self):
         """The exact model: a `MagicModel` or a `DetectorErrorModel`. Needs `Consume(model=True)`."""
@@ -343,8 +458,9 @@ class Segment(_Frozen):
         from .reports import report
         out = report(self._model)
         out["consume"] = dataclasses.asdict(self._consume)
-        if not self._consume.decisions:
-            del out["consume"]["decisions"]
+        for name in ("decisions", "output"):
+            if not out["consume"][name]:
+                del out["consume"][name]
         return out
 
     def __repr__(self):
@@ -374,7 +490,7 @@ class Segment(_Frozen):
             raise ValueError("seed=None is refused: a run is a function of its seed")
         c = self._consume
         dec = None
-        if c.groups:
+        if c.groups or c.output:
             det, obs, groups = self._run_record(shots, seed)
             if c.decisions:
                 obs, dec = obs[:, :self._n_obs], obs[:, self._n_obs:]
@@ -394,6 +510,12 @@ class Segment(_Frozen):
             return MagicSampler(self._model, seed)
         return self._model.compile_sampler(seed)
 
+    @property
+    def _num_f(self) -> int:
+        """The number of targets in the totals F: the records, then the reads of the output register."""
+        n_t = self._n_det + self._n_obs + self.num_decisions
+        return n_t if self._output is None else n_t + 2 * len(self._output.output)
+
     # ---------------------------------------------------------------------------------------------- record route
     def _run_record(self, shots: int, seed) -> tuple:
         d = self._dimension
@@ -409,7 +531,8 @@ class Segment(_Frozen):
         if shots and self._walker is not None:
             _, _, fired = self._walker.compile_sampler(walk_seed).sample(shots, return_fired=True)
             counters["fired_faults"] = int(len(fired.mechanism_index))
-            n_keys = n_t + (self._model._axes.num_axes if self._backend == "magic" else 0)
+            n_f = self._num_f
+            n_keys = n_f + (self._model._axes.num_axes if self._backend == "magic" else 0)
             ptr, key, val, gid, first = _shot_totals(fired, shots, self._rows, d, n_keys)
         else:
             ptr, key, val = np.zeros(shots + 1, np.int64), np.zeros(0, np.int64), np.zeros(0, np.int64)
@@ -419,6 +542,7 @@ class Segment(_Frozen):
         shot = np.repeat(np.arange(shots, dtype=np.int64), np.diff(ptr))
         is_f = key < n_t
         x[shot[is_f], key[is_f]] = val[is_f]
+        is_axis = key >= self._num_f
         if self._decided is not None:
             # The noiseless law of the decisions on every shot. A rotating group writes its own law over it.
             quiet = self._decided._law({}, {})
@@ -432,7 +556,7 @@ class Segment(_Frozen):
                 for t, v in row.items():
                     x[:, t] = (x[:, t] + u * v % d) % d
         # Groups with chain totals: their law, then the offset and fresh coins for each of their shots.
-        rotating = np.unique(gid[shot[~is_f]]) if len(shot) else np.zeros(0, np.int64)
+        rotating = np.unique(gid[shot[is_axis]]) if len(shot) else np.zeros(0, np.int64)
         if len(rotating):
             from .magic import _terms
             rng = np.random.default_rng(coin_seed)
@@ -456,6 +580,8 @@ class Segment(_Frozen):
                     for t, v in row.items():
                         x[idx, t] = (x[idx, t] + u * v % d) % d
         counters["groups"] = len(first)
+        if self._output is not None:
+            groups.x = x
         return x[:, :n_det], x[:, n_det:], groups
 
 
@@ -466,13 +592,14 @@ class _Groups:
         self.segment, self.gid, self.first = segment, gid, first
         self.ptr, self.key, self.val = ptr, key, val
         self.counters = counters
+        self.x = None
         self._laws = {}
         self._keys = None
 
     def _slice(self, g: int) -> tuple:
         s = int(self.first[g])
         a, b = int(self.ptr[s]), int(self.ptr[s + 1])
-        n_t = self.segment._n_det + self.segment._n_obs + self.segment.num_decisions
+        n_t = self.segment._num_f
         k, v = self.key[a:b], self.val[a:b]
         f = k < n_t
         return k[f], v[f], k[~f] - n_t, v[~f]
@@ -487,6 +614,8 @@ class _Groups:
         if law is None:
             from .magic import CosetLaw, _law_chain
             F, chain = self.totals(g)
+            if self.segment._output is not None:
+                F = {t: v for t, v in F.items() if t < self.segment._output.n_records}
             if self.segment._decided is not None:
                 law = self.segment._decided._law(F, chain)
             elif chain:
@@ -495,6 +624,55 @@ class _Groups:
                 law = CosetLaw(F, [])
             self._laws[g] = law
         return law
+
+    def signs(self, paulis, shots):
+        """`Result.signs` of the given shots, or of all of them."""
+        from ._port_output import Signs, read_pauli
+        seg = self.segment
+        d, table = seg._dimension, seg._output
+        n_rec, n = table.n_records, len(table.output)
+        shots = np.arange(len(self.gid)) if shots is None else shots
+        # The totals F of the shots, dense, and their records.
+        F = np.zeros((len(self.gid), n_rec + 2 * n), dtype=np.int64)
+        shot = np.repeat(np.arange(len(self.gid)), np.diff(self.ptr))
+        is_f = self.key < F.shape[1]
+        F[shot[is_f], self.key[is_f]] = self.val[is_f]
+        F, x = F[shots], self.x[shots]
+        group = self.gid[shots]
+        # The groups with equal chain totals have one relation per Pauli.
+        chains: dict = {}
+        class_of = np.empty(len(self.first), dtype=np.int64)
+        for g in range(len(self.first)):
+            _, chain = self.totals(g)
+            class_of[g] = chains.setdefault(tuple(sorted(chain.items())), len(chains))
+        members = class_of[group] if len(group) else np.zeros(0, np.int64)
+        rows_of = [np.flatnonzero(members == c) for c in range(len(chains))]
+        paulis = list(paulis)
+        definite = np.zeros((len(shots), len(paulis)), dtype=bool)
+        exponent = np.zeros((len(shots), len(paulis)), dtype=np.int64)
+        where = {q: i for i, q in enumerate(table.output)}
+        for p, pauli in enumerate(paulis):
+            factors, scalar = read_pauli(pauli, table.output, d, seg._circuit.num_qudits)
+            if not factors:
+                definite[:, p] = True
+                exponent[:, p] = scalar
+                continue
+            rule = seg._sign_rule(factors)
+            for chain, rows in zip(chains, rows_of):
+                found = rule.relation(dict(chain))
+                if found is None or not len(rows):
+                    continue
+                total = np.full(len(rows), (found[0] + scalar) % d, dtype=np.int64)
+                for t, c in found[1].items():
+                    total = (total + c * ((x[rows, t] - F[rows, t]) % d)) % d
+                # W(a, b) moves the exponent of X^x Z^z by z.a - x.b, and F holds a and b.
+                for q, (a, b) in factors.items():
+                    i = n_rec + where[q]
+                    total = (total + b * F[rows, i]) % d
+                    total = (total + (-a % d) * F[rows, i + n]) % d
+                definite[rows, p] = True
+                exponent[rows, p] = total
+        return Signs(definite, exponent)
 
     def keys(self) -> tuple:
         if self._keys is None:
@@ -505,6 +683,22 @@ class _Groups:
                                      np.array([len(tk)], "<i8").tobytes(), np.stack((tk, tv), 1).astype("<i8").tobytes())))
             self._keys = tuple(out)
         return self._keys
+
+
+def _column(segment, consume, target: int) -> int:
+    """The column of a target among the detectors, observables and decisions that were declared."""
+    return target if consume.detectors else target - segment._n_det
+
+
+def _read_key(key: bytes) -> tuple:
+    """(F, chain totals) of a group key, as dicts."""
+    a = np.frombuffer(key, dtype="<i8")
+    n = int(a[0])
+    m = int(a[1 + 2 * n])
+    if len(a) != 2 + 2 * (n + m):
+        raise ValueError("this is not a key of Result.group_keys")
+    f, t = a[1:1 + 2 * n].reshape(n, 2).tolist(), a[2 + 2 * n:].reshape(m, 2).tolist()
+    return dict(f), dict(t)
 
 
 def _shot_totals(fired, shots: int, rows, d: int, n_keys: int) -> tuple:
@@ -708,14 +902,16 @@ def compile_segment(source, consume: Consume, *, merge: bool = True) -> Segment:
         raise TypeError(f"consume must be an sdim.port.Consume, not {type(consume).__name__}")
     if not any(dataclasses.astuple(consume)):
         raise ValueError("Consume declares nothing: set at least one of detectors, observables, groups, model, "
-                         "decisions")
+                         "decisions, output")
     from .attempts import _model_of
     if not isinstance(source, Circuit):
         from .dem import DetectorErrorModel
         from .magic import _FaultTable
         if not isinstance(source, (DetectorErrorModel, _FaultTable)):
             raise TypeError(f"compile_segment takes a Circuit or an exact model, not {type(source).__name__}")
-    decided = None
+    decided = output = None
+    if consume.output and not isinstance(source, Circuit):
+        raise TypeError(f"Consume(output=True) reads the OUTPUT_QUBITS register of a Circuit, not a {type(source).__name__}")
     if consume.decisions:
         if not isinstance(source, Circuit):
             raise TypeError(f"Consume(decisions=True) reads the DECISION records of a Circuit, not a "
@@ -723,6 +919,9 @@ def compile_segment(source, consume: Consume, *, merge: bool = True) -> Segment:
         from .magic import decision_model
         decided = decision_model(source, merge=merge)
         mdl, backend = decided.model, "magic"
+    elif consume.output:
+        from .magic import model
+        mdl, backend = model(source, merge=merge), "magic"
     else:
         mdl, backend = _model_of(source, merge)
     if backend == "magic":
@@ -734,6 +933,16 @@ def compile_segment(source, consume: Consume, *, merge: bool = True) -> Segment:
     else:
         n_det, n_obs = int(mdl.num_detectors), int(mdl.num_observables)
         n_t = n_det + n_obs
-    walker = _walker(mdl, backend) if consume.groups else None
-    rows = _row_arrays(mdl, backend, n_t) if consume.groups else None
-    return Segment(consume, mdl, backend, walker, rows, n_det, n_obs, int(mdl.dimension), decided)
+    table = mdl
+    if consume.output:
+        from ._magic_output import _check_outputs_unmeasured, _output_qudits
+        from ._port_output import OutputTable
+        register = _output_qudits(source, None, None)
+        _check_outputs_unmeasured(source, register)
+        table = output = OutputTable(source, register, decided.expressions if decided is not None else [], mdl._axes)
+        n_t += 2 * len(register)
+    record = consume.groups or consume.output
+    walker = _walker(table, backend) if record else None
+    rows = _row_arrays(table, backend, n_t) if record else None
+    return Segment(consume, mdl, backend, walker, rows, n_det, n_obs, int(mdl.dimension), decided, output,
+                   source if consume.output else None)

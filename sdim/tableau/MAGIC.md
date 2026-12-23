@@ -2708,6 +2708,8 @@ Pauli expectations at $q = 2$ use a qubit gadget: `H` on the ancilla, `CZ` and `
 | Random carried states with frames: the law, and every point of it from the sampler | `tests/test_magic_branches.py::test_random_carried_states_match_the_statevector` | 2, 3, 5 |
 | A frame between two gates that merge across the port is refused when it does not commute with their axis | `tests/test_magic_branches.py::test_a_frame_between_merged_gates_is_refused`, `test_only_frames_that_do_not_commute_with_the_merge_are_refused` | 2, 3, 5, 7 and the three large primes |
 | A frame is served when some choice of merges serves it, with the law of the state vector | `tests/test_magic_branches.py::test_a_frame_is_served_when_some_choice_of_merges_serves_it` | 2 |
+| Theorem 24.5 on random circuits with every Pauli at every noise place, and every refusal on them | `tests/test_magic_decisions_q2.py::test_random_circuits_match_the_statevector` | 2 |
+| The samples of tied decisions, the noiseless prefix, the ties by name, and the joint counts against xtim's (live run) | `tests/test_magic_decisions_q2.py` | 2 |
 | Decisions of a carried state are accepted when those of the composite are, with the statevector's laws | `tests/test_magic_branches.py::test_carried_decisions_are_accepted_when_the_composite_is` | 2, 3 |
 | Frames in the sampler, IF partitions and their laws | `test_frames_in_the_sampler_follow_the_law`, `test_partitioned_sampler`, `test_partitioned_law_at_large_q` | 3, 5 and the three large primes |
 
@@ -2790,19 +2792,44 @@ xtim splits its stream into segments of $2^{40}$ shots with derived seeds, becau
 
 The record route draws the fired mechanisms of each shot with the walk of `sdim.dem` (`return_fired`), adds their rows into the totals $(F, \tilde R)$ of the shot, with $\tilde R$ the chain totals of section 15.3, and groups the shots by their totals. By section 4 the law of a shot depends on its fault set only through its totals. So all shots of a group have one law, the coset law of section 6, and the route computes it once per group. It then draws each shot of the group uniformly on offset plus coins, with its coins from the same seed. This is a second exact stream of the same law, as in xtim, where the bare and the record surface are different byte streams of one distribution. The group key is the canonical byte string of the totals: the entries of $F$ and of $\tilde R$ in increasing index order, each an index and a residue as little-endian 64-bit integers.
 
-xtim's group-indexed record surface has parts that belong to its engine and have no sdim meaning:
+`decisions` adds the values of the `DECISION` records from the joint law of section 24, and with `groups` the decisions are targets of the record route. `output` adds the output register, see 25.6.
+
+xtim's group-indexed record surface compares as follows:
 
 1. Plan contents (kind 0, a diagonal plan $S^a\cdot CZ$, and kind 2, a term-route plan) and their 128-bit digests describe the Clifford that xtim's engine applies to its stored output state for the shot. sdim keeps no output state on this route. The sdim equivalent is the law of the group, given by its totals: the rotation exponents $\eta_g = \lambda\sigma_gT_g$ of (4.1), the offset (6.1) and the coin space (6.2).
-2. Layout-3 record keys (kind, length, content, $P_{\mathrm{rec}}$ words, $y$ words) are a byte layout of the engine, versioned by `RECORD_KEY_LAYOUT`. The sdim key is the totals as above. Two shots have equal keys exactly when they have equal totals, and then equal laws.
-3. `group_prefix` ($P_{\mathrm{rec}}$, the Pauli frame of the record in X and Z words) is the Pauli part of xtim's residual. sdim reports its readout part, the shift $F$, which is what the law reads. The Pauli $P$ of (4.1) on the qudits is not formed.
-4. `group_outcomes` ($u \Vert z$) are the coin and Born outcomes of the engine. The sdim equivalent is the coin draw of the shot on the basis of the group's coin space.
-5. `signs(paulis)`, `born_dec`, `plan_structure`, `record_layout` and `output_wires` read xtim's output state and its `DECISION` and `OUTPUT_QUBITS` declarations. They need the output state of section 4 of the inventory and are not offered by the port.
+2. Layout-3 record keys (kind, length, content, $P_{\mathrm{rec}}$ words, $y$ words) are a byte layout of the engine, versioned by `RECORD_KEY_LAYOUT`. The sdim key is the totals as above. Two shots have equal keys exactly when they have equal totals, and then equal laws. xtim's keys hold the coins of the shot too, so its groups are finer.
+3. `group_outcomes` ($u \Vert z$) are the coin and Born outcomes of the engine. In sdim they are the coins of each shot of a group on the basis of the group's coin space.
+4. `group_prefix`, `signs` and `plan_structure` read the output register, see 25.6. `record_layout` and `output_wires` describe the engine's internal wires and have no sdim meaning.
 
-#### 25.6 Cost
+#### 25.6 The output register
+
+The register is a set of $n$ qudits that no measurement reads. By (4.1), and by (19.5) at $q = 2$, the noisy circuit gives the state
+
+$$W(P)\prod_gS_{Q_g}(\eta_g)\,\lvert\Psi\rangle, \tag{25.1}$$
+
+projected on the measurement results, with $\lvert\Psi\rangle$ the noiseless state and all operators moved to the end of the circuit. We read the operators on the register from two sweeps. The first one ends with an M of every output qudit and the second one with an M_X. Their readouts are the exponents of $Z_v$ and of $X_v^{-1}$, and a Pauli $X^aZ^b$ on qudit $v$ shifts them by $a$ and $b$. So the rows $f$ of the $2n$ readouts hold the Pauli of each fault on the register, and their rows img hold the labels of the axes $Q_g$. Every axis is the same in both sweeps, because the readouts add no T gate. The faults that `sdim.magic` drops as gauge shifts are kept here, because the test for them reads one sweep.
+
+`group_prefix` is $P$ on the register, $\sum_ip_i + \sum_gM_gv_g$ at odd $q$ and $\sum_ip_i$ at $q = 2$. `plan_structure` gives the $\eta_g \ne 0$, the labels of their axes on the register, and $P$.
+
+The sign of a Pauli. Let $O$ be a Weyl operator on the register. We measure it at the end of a copy of the circuit with an ancilla, so its exponent $y$ is one more target after the records $x$. For a fault set with totals $(F, T)$, we call $O$ definite when there is $J$ such that $y + J\cdot x$ has one value $c$ on the whole support of the joint law. Then the exponent of the shot is $c - J\cdot x$.
+
+**Proposition 25.3.** Let $J' = (J, 1)$ act on the targets $(x, y)$, with $s_g = -J'\cdot\mathrm{img}_g$. At odd $q$, $y + J\cdot x$ has one value exactly when
+
+$$\sum_gw_gs_g\,\kappa_g\kappa_g^{\mathsf T} = 0 \qquad\text{and}\qquad \zeta_{J'} - \lambda\sum_gw_gs_g(b_g + T_g)\,\kappa_g = 0. \tag{25.2}$$
+
+Both conditions are linear in $J'$, and the first one does not depend on the faults. At $q = 2$ the same holds with the space $V$ and the coin row $f_T$ of section 24.9.
+
+*Proof.* The value is fixed exactly when $\lvert\mathbb{E}\,\omega^{J'\cdot(x, y)}\rvert = 1$. By (24.9) this is a phase times the mean over the gauge coins $u$ of $\omega^{\zeta_{J'}\cdot u - \frac{\lambda}{2}\sum_gw_gs_g(b_g + T_g + \kappa_g\cdot u)^2}$. A mean of roots of unity has modulus 1 exactly when all of them are equal, that is when the exponent does not depend on $u$. The exponent is a polynomial of degree at most 2 in each coin. At odd $q$ such a polynomial is constant exactly when its quadratic and its linear coefficients are 0, and these are the two conditions of (25.2). At $q = 2$, $\lvert\mathbb{E}\rvert = 1$ needs $B_{J'} = 0$ and $f_T(J') = 0$ by the same argument for the exponent (24.15) mod 4. $\square$
+
+So we find the space of the first condition once per Pauli, over the decisions and $y$. The detectors and observables pass it, each by itself. For each set of chain totals one elimination over the second condition gives $J$ or shows that there is none, and the value $c$ is the phase of (24.9), or (24.17) at $q = 2$. The relation holds for every shot with these faults. A state can also be an eigenstate for some values of $x$ and not for others, for example when a record decides whether a rotation cancels. Such a Pauli is not definite here. xtim does not certify it either: against the state vector on random noiseless circuits its signs were never wrong, and 160 of 6820 definite cases had sign 0.
+
+A record that is random and is not declared is not in $x$. The Pauli that it would fix then has no sign, as in xtim.
+
+#### 25.7 Cost
 
 Compiling attempts costs the model, plus per mechanism with $n$ rows an elimination of $n$ vectors over the checked detectors and the axes that see them. A call of `sample_until_accept` costs about $\text{rows}/P(\text{accept})$ shots of the sampler, plus per shot a scan of its checked detectors in stage order. The record route of the port costs per shot the walk, the entries of the fired rows and a sort of them, and per group one law (section 11). Nothing depends on $q$: every value is a residue below $q < 2^{31}$, products are reduced at once, inverses come from `pow`, and the bound of 25.2 is a product of fractions whose denominators are powers of $q$ and of 2.
 
-#### 25.7 Tests
+#### 25.8 Tests
 
 | What | Test | Dimensions |
 |---|---|---|
@@ -2814,6 +2841,10 @@ Compiling attempts costs the model, plus per mechanism with $n$ rows an eliminat
 | The result does not depend on the round split, and min_round=1 reads every shot | `test_round_rule_contract`, `test_rows_read_the_stream_in_order` | 3, 2147483629 |
 | Agreement with xtim's `sample_until_accept` at $q = 2$ (stored data, and a live run with `SDIM_XTIM_PYTHON`) | `test_agrees_with_xtim_statistics` | 2 |
 | The record route of the port: equal keys give equal laws, the shots follow the exact law | `tests/test_port.py` | 2, 3, 5, 7 and the three large primes |
+| Decisions in the port and in attempts against the state vector, and against xtim at $q = 2$ | `tests/test_port_decisions.py` | 2, 3, 5 |
+| Proposition 25.3 in both directions and the exponents, on random circuits with fixed faults | `tests/test_port_output.py::test_signs_are_those_of_the_state_vector` | 2, 3, 5 |
+| (25.1) with the $P$, $\eta_g$ and labels of the port | `tests/test_port_output.py::test_prefix_and_plan_give_the_noisy_state` | 2, 3, 5 |
+| The joint counts of records and signs against xtim's (live run) | `tests/test_port_output.py::test_live_signs_have_xtims_law` | 2 |
 
 ### 26. Rejected shots
 
