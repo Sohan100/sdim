@@ -90,6 +90,9 @@ CH 0 1
 TPP X0*!Y1 Z2
 SPP_DAG Z00*X1
 OUTPUT_QUBITS out 0 1
+HERALDED_ERASE(0.1) 0 2
+HERALDED_PAULI_CHANNEL_1(0.01,0,0.02,0.03) 1
+HERALDED_ERASE(0) 1
 E(0.1) X0 Y1 Z2
 E(0.2) Y3
 CORRELATED_ERROR(0.3) Z3
@@ -140,7 +143,7 @@ def test_taken(text):
 @pytest.mark.parametrize("text", [
     "H a", "H 16777216", "M 0\nDETECTOR rec[-2]", "REPEAT 0 {\nH 0\n}", "REPEAT 2 {\nH 0", "}",
     "REPEAT 1000000000 {\nH 0\n}", "REPEAT 2 {\nM 0\n}\nDETECTOR rec[-3]", "FOO 0", "H(1) 0",
-    "X_ERROR(2) 0", "M 0\nELSE_CORRELATED_ERROR(0.1) X0", "CX 0 0", "H sweep[0]", "HERALDED_ERASE(0.1) 0",
+    "X_ERROR(2) 0", "M 0\nELSE_CORRELATED_ERROR(0.1) X0", "CX 0 0", "H sweep[0]", "HERALDED_ERASE(1.1) 0",
     "DECISION(0) rec[-1]", "OUTPUT_QUBITS", "MPP X0*X0", "PAULI_CHANNEL_1(0.5,0.5,0.5) 0", "H\x0c0",
     "H 0\u2028H 1", "DEPOLARIZE1(0.8) 0", "IF c {\n}", "OBSERVABLE_INCLUDE(1000000000) ",
 ])

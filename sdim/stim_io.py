@@ -23,6 +23,11 @@ the same measurement records in the same order:
   same Pauli with the same post-measurement state, and the flip changes the record only, as Stim's
   `M(p)` does. The ancilla is the last qubit of the circuit and is used again by every such
   instruction.
+- `HERALDED_ERASE` and `HERALDED_PAULI_CHANNEL_1` also use the ancilla: it is reset, one `N2` with a
+  `pauli_probs` table acts on (ancilla, qubit), and the ancilla is measured. Every Pauli of the table
+  has an X on the ancilla, so the record says whether the error came, and the joint law of the record
+  and the error is exact, in the simulators and in the error model (a table mechanism). Stim's own
+  error model takes the cases as independent.
 - `R`, `RX`, `RY` are `RESET` followed by a basis change. `MR`, `MRX`, `MRY` measure and then reset.
   `MPAD` measures the reset ancilla, after an `X` for the value 1.
 - `X_ERROR`, `Z_ERROR`, `DEPOLARIZE1` and `DEPOLARIZE2` are `N1` with `noise_channel` `'f'`, `'p'`,
@@ -49,7 +54,7 @@ the same measurement records in the same order:
   `OUTPUT_QUBITS` and `DECISION` become sdim's annotations of the same names (with the decision's record
   as an absolute index) and are also listed in the `StimInfo`. `TICK` is kept.
 
-Refused by name, with a `ValueError` that gives the line: `sweep[k]` targets, heralded noise, `IF`
+Refused by name, with a `ValueError` that gives the line: `sweep[k]` targets, `IF`
 blocks, `INPUT_QUBITS`, `PAULI_EXPECTATION`, Pauli targets of `OBSERVABLE_INCLUDE`, a measurement-record
 control on anything but a Pauli feedback gate, and an `ELSE_CORRELATED_ERROR` chain on more than two
 qubits.
@@ -152,8 +157,6 @@ _QUDIT_OK = {"H", "S", "S_DAG", "CX", "CZ", "SWAP", "X", "Z", "I", "M", "MX", "R
              "Z_ERROR", "DEPOLARIZE1", "DEPOLARIZE2", "T", "T_INV", "CS", "CS_INV", "CCZ", "CH", "DETECTOR",
              "OBSERVABLE_INCLUDE", "REPEAT", "QUBIT_COORDS", "SHIFT_COORDS", "TICK", "I_ERROR", "II_ERROR"}
 _REFUSED = {
-    "HERALDED_ERASE": "heralded noise has no sdim noise gate",
-    "HERALDED_PAULI_CHANNEL_1": "heralded noise has no sdim noise gate",
     "INPUT_QUBITS": "sdim circuits start in |0...0>",
     "PAULI_EXPECTATION": "sdim has no expectation columns",
     "IF": "sdim circuits have no IF blocks",
@@ -168,6 +171,7 @@ _REC = re.compile(r"rec\[(-\d+)\]$")
 _NO_ARGUMENTS = (ONE_QUBIT.keys() | TWO_QUBIT.keys() | _MAGIC_ONE.keys() | _MAGIC_TWO.keys()
                  | {"R", "RX", "RY", "CCZ", "TPP", "TPP_INV", "SPP", "SPP_INV", "TICK", "OUTPUT_QUBITS"})
 _ONE_PROBABILITY = {"X_ERROR", "Y_ERROR", "Z_ERROR", "DEPOLARIZE1", "DEPOLARIZE2"}
+_HERALDED = {"HERALDED_ERASE": 1, "HERALDED_PAULI_CHANNEL_1": 4}     # the probabilities each one takes
 _MEASUREMENTS = {"M", "MX", "MY", "MR", "MRX", "MRY", "MPP", "MXX", "MYY", "MZZ", "MPAD"}
 _INSTRUCTION = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)(?:\(([^)]*)\))?\s*(.*)$")
 
@@ -270,7 +274,7 @@ class _Reader:
         return tuple(values)
 
     # Basis changes taking the Pauli `letter` on qubit q to Z, and back. At odd q, H_INV takes the
-    # eigenvector of X with eigenvalue w^k to |k>, so that M after it gives the record of M_X, and H
+    # eigenvector of X with eigenvalue w^-k to |k>, so that M after it gives the record of M_X, and H
     # undoes it (H is not its own inverse there: H^2 negates).
     def to_z(self, letter, q):
         if letter == "X":
@@ -297,6 +301,18 @@ class _Reader:
         if inverted:
             self.emit("X", a)
         self.flip(a, "f", p)
+        self.emit("M", a)
+        self.records += 1
+
+    def herald(self, q, table):
+        """
+        Heralded noise on qubit q: `table` is the pauli_probs of the (ancilla, qubit) pair, and each
+        of its Paulis has an X on the ancilla, whose record is then the herald.
+        """
+        a = self.ancilla()
+        self.emit("RESET", a)
+        if table:
+            self.emit("N2", a, q, pauli_probs=dict(table))
         self.emit("M", a)
         self.records += 1
 
@@ -607,7 +623,8 @@ class _Reader:
             self.fail(line_no, f"{name} takes one probability, not {len(args)}")
         if name in _MEASUREMENTS and len(args) > 1:
             self.fail(line_no, f"{name} takes at most one probability (the flip of its record), not {len(args)}")
-        if args and (name in _ONE_PROBABILITY or name in _MEASUREMENTS or name.startswith("PAULI_CHANNEL")):
+        if args and (name in _ONE_PROBABILITY or name in _MEASUREMENTS or name in _HERALDED
+                     or name.startswith("PAULI_CHANNEL")):
             for a in args:
                 if not 0 <= a <= 1:
                     self.fail(line_no, f"{name}: a probability must lie in [0, 1], not {args}")
@@ -670,6 +687,17 @@ class _Reader:
                 self.flip(a, "f", p)
                 self.emit("M", a)
                 self.records += 1
+            return
+        if name in _HERALDED:
+            if len(args) != _HERALDED[name]:
+                self.fail(line_no, f"{name} takes {_HERALDED[name]} probabilit"
+                                   f"{'y' if _HERALDED[name] == 1 else 'ies'}, not {len(args)}")
+            cases = [p / 4] * 4 if name == "HERALDED_ERASE" else args
+            if sum(cases) > 1 + 1e-12:
+                self.fail(line_no, f"{name} probabilities sum to {sum(cases)}, more than 1")
+            table = {k: v for k, v in zip(("X,I", "X,X", "X,XZ", "X,Z"), cases) if v}
+            for q in [self.qubit(t, line_no) for t in targets]:
+                self.herald(q, table)
             return
         if name in ("X_ERROR", "Z_ERROR", "Y_ERROR", "DEPOLARIZE1"):
             # The qubits are read even at p = 0, so that a qubit named only here is still a qubit.
@@ -1130,6 +1158,11 @@ def to_stim(circuit: Circuit, info: StimInfo | None = None) -> str:
     Each detector and observable becomes `DETECTOR` or `OBSERVABLE_INCLUDE` over the records with an odd
     coefficient. Observables are written at the end of the text, which Stim reads the same way.
 
+    Heralded noise is a `RESET`, an `N2` table and an `M` on the circuit's last qudit, as `from_stim`
+    writes it. It becomes `HERALDED_ERASE` or `HERALDED_PAULI_CHANNEL_1` again when that qudit is reset
+    before its next use or not used again. Otherwise it stays `R`, `PAULI_CHANNEL_2` and `M`, which has
+    the same law.
+
     An sdim circuit holds no coordinates, so without `info` the text has no `QUBIT_COORDS` and its
     detectors have none. With the `StimInfo` that `from_stim(text, return_info=True)` returned, the
     qubit coordinates come first as `QUBIT_COORDS` and each detector carries its coordinates, with
@@ -1146,15 +1179,18 @@ def to_stim(circuit: Circuit, info: StimInfo | None = None) -> str:
         ValueError: If q is not 2, or for a gate with no Stim form (`N2` with `prob_dist` other than a
             Pauli channel is written as `PAULI_CHANNEL_2`, so every noise gate has one).
     """
+    if int(circuit.dimension) != 2:
+        raise ValueError(f"to_stim writes circuits of dimension 2, not {circuit.dimension}")
+    written = _to_stim_native(circuit, info)
+    return _with_heralds(_to_stim_python(circuit, info) if written is None else written, circuit.num_qudits - 1)
+
+
+def _to_stim_python(circuit: Circuit, info: StimInfo | None) -> str:
+    """The text of `to_stim`, with each herald still as gates on the ancilla."""
     from ._random import unread_draws
     from .program import Program
     from .dem import _detector_coefficients
 
-    if int(circuit.dimension) != 2:
-        raise ValueError(f"to_stim writes circuits of dimension 2, not {circuit.dimension}")
-    written = _to_stim_native(circuit, info)
-    if written is not None:
-        return written
     n = circuit.num_qudits
     _, _, detector_info = Program._build_ir([_without_magic(circuit)], 1, rng=unread_draws())
     dets, obs, _, _ = _detector_coefficients(detector_info, 2)
@@ -1217,6 +1253,45 @@ def to_stim(circuit: Circuit, info: StimInfo | None = None) -> str:
         targets = " ".join(f"rec[{k2 - records}]" for k2 in sorted(coeffs) if coeffs[k2] % 2)
         lines.append(f"OBSERVABLE_INCLUDE({k}) {targets}".rstrip())
     return "\n".join(lines) + "\n"
+
+
+# The start of PAULI_CHANNEL_2 when all its Paulis have an X on the first qubit.
+_HERALD_CHANNEL = "PAULI_CHANNEL_2(0.0, 0.0, 0.0, "
+_QUBITS_IN_TARGETS = re.compile(r"(?<![\w.\[-])!?[XYZ]?(\d+)")
+
+
+def _with_heralds(text: str, ancilla: int) -> str:
+    """The text of `to_stim` with `R a`, `PAULI_CHANNEL_2 a q`, `M a` on the ancilla a as heralded noise."""
+    if _HERALD_CHANNEL not in text:
+        return text
+    lines = text.split("\n")
+    out = []                    # the lines from the last one back
+    free = True                 # no later line needs the ancilla's state
+    at = len(lines) - 1
+    while at >= 0:
+        line = lines[at]
+        if free and at >= 2 and line == f"M {ancilla}" and lines[at - 2] == f"R {ancilla}" \
+                and lines[at - 1].startswith(_HERALD_CHANNEL):
+            arguments, _, targets = lines[at - 1][len(_HERALD_CHANNEL):].partition(") ")
+            cases = arguments.split(", ")
+            first, qubit = targets.split(" ")
+            if first == str(ancilla) and all(float(p) == 0.0 for p in cases[4:]):
+                if len(set(cases[:4])) == 1 and float(cases[0]) * 4 <= 1:
+                    out.append(f"HERALDED_ERASE({_format_probability(float(cases[0]) * 4)}) {qubit}")
+                else:
+                    out.append(f"HERALDED_PAULI_CHANNEL_1({', '.join(cases[:4])}) {qubit}")
+                at -= 3
+                continue
+        name, _, rest = line.partition(" ")
+        if name == "R" and rest == str(ancilla):
+            free = True
+        elif not name.startswith(("DETECTOR", "OBSERVABLE_INCLUDE", "QUBIT_COORDS", "TICK", "DECISION")):
+            targets = line.rpartition(") ")[2] if "(" in name else rest
+            if ancilla in map(int, _QUBITS_IN_TARGETS.findall(targets)):
+                free = False
+        out.append(line)
+        at -= 1
+    return "\n".join(reversed(out))
 
 
 def _without_magic(circuit: Circuit) -> Circuit:
