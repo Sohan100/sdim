@@ -381,7 +381,8 @@ def test_a_changed_table_is_seen(q):
         plan = program._record_plan
         program.sample_measurements(1)
         assert program._record_plan is plan or not NATIVE
-    assert not circuit.__dict__["operations"].closed
+    if NATIVE:  # without it the operations are a plain list
+        assert not circuit.__dict__["operations"].closed
 
 
 def test_initial_tableaus_and_several_circuits():
