@@ -2362,6 +2362,7 @@ def _refuse_non_clifford_gates(circuits: list, where: str) -> None:
     if native is not None and type(circuits) is list and len(circuits) == 1:
         store = _open_store(circuits[0])
         if store is not None and native.store_has_gate(store, _NON_CLIFFORD_SCAN) is False:
+            store._derived["non_clifford"] = False
             return
         if store is not None and store.block_arrays() is not None and store._derived.get("non_clifford") is False:
             return
@@ -5670,17 +5671,12 @@ class Program:
             if bit_packed:
                 _check_bit_packed(dimension)
         if shots == 1 and dtype is np.int64 and not bit_packed and type(dimension) is int:
-            records = self._flat_shot()
-            if records is not None:
-                return records.row()
-        # simulate's checks, up front.
-        _check_simulation(self.circuits)
-        if shots == 1 and dtype is np.int64 and not bit_packed and type(dimension) is int:
-            values = self._lazy_array_shot()
+            values = self._lazy_array_shot()    # makes simulate's checks
             if values is not None:
-                # As the loop below: the row view reduced into an independent (1, count) array.
-                values = values[None, :]
-                return values & 1 if dimension == 2 else values % dimension
+                return values
+        else:
+            # simulate's checks, up front.
+            _check_simulation(self.circuits)
         out = None
         options = SimulationOptions(shots=1)
         single = shots == 1 and dtype is np.int64 and not bit_packed and type(dimension) is int
@@ -5734,18 +5730,23 @@ class Program:
 
     def _lazy_array_shot(self):
         """
-        `_simulate_tableau(SimulationOptions(shots=1), array=True)` for a plain Program whose shot
-        runs as a lazy single shot (TableauRunner.lazy_shot) on a runner an earlier call compiled
+        simulate's checks, then the outcomes mod q of
+        `_simulate_tableau(SimulationOptions(shots=1), array=True)` as a new array of shape (1, count),
+        for a plain Program whose shot runs from the arrays of its circuit (_flat_shot) or as a lazy single shot (TableauRunner.lazy_shot) on a runner an earlier call compiled
         and kept (TableauRunner.kept_runner): the same steps as _run_tableau's lazy array branch,
         and the same state left behind, without the options and the general loop.  For
         sample_measurements(1, method="tableau") only; call it with the program's and its circuits'
-        locks held, after _check_simulation.
+        locks held.
 
         Returns None where the shot does not run that way, and at once without sdim._native.
         Then nothing has changed but measurement_results, made empty as _run_tableau makes it
         first, and the caller runs _simulate_tableau, which does the same steps again and
         compiles as before.
         """
+        records = self._flat_shot()
+        if records is not None:
+            return records.row()
+        _check_simulation(self.circuits)
         if (type(self) is not Program or self._pending_reference is not None
                 or Program.measurement_results is not _PROGRAM_RESULTS
                 or Program.stabilizer_tableau is not _PROGRAM_TABLEAU or _backend._native() is None):
@@ -5770,7 +5771,9 @@ class Program:
             runner.run_lazy_shot(lazy, *arrays, bits=bits)
         finally:
             values = self._keep_records(runner, num_qudits, arrays, lazy.shot.count)
-        return values
+        # The row view reduced into an independent (1, count) array.
+        values = values[None, :]
+        return values & 1 if initial.dimension == 2 else values % initial.dimension
 
     def _keep_records(self, runner, num_qudits: int, arrays, count: int) -> np.ndarray:
         """Keeps the first `count` records of `arrays` as the shot's measurement_results; returns the outcomes."""
