@@ -31,6 +31,28 @@ python run.py $ARGS --checks checks.jsonl --out times.jsonl --threads 1,4
 python report.py times.jsonl > tables.md
 ```
 
+## Columns for later branches
+
+`sdim` and `sdim-avx2` are `750c0bfead752161ee872453d38aab1239e8a3a5`. Two later branches have
+columns of their own, built the same way, at one thread and with AVX-512.
+
+- `sdim-symbols` is `b75ff93f` (`pauli-strings-through-circuits`). Shots and one shot come from
+  `SymbolRun(circuit, resets=False).sample`. Strings and generators go through the circuit with
+  `PauliString.after` on a `PauliRun`.
+- `sdim-batched` is `batched-tableau-measurements` through the same calls as `sdim`. Cells of size
+  up to 1,000 (`cells.py` sizes) are `37d6d10a`, larger ones `9ff3e926`.
+
+Name their interpreters with `--python sdim-symbols=...` and `--python sdim-batched=...`. These
+columns were timed in a later pass than the others, on the same machine with nothing else running.
+
+`on_commit.sh COMMIT FOLDER` times only the Pauli string cells, the generator cells and one shot of
+`measure-3000` and `scrambled-3000` on a given commit.
+
+## Results
+
+`results/tables.md` has every table, the won, tied and lost cells of each column and the ten worst
+cells. `results/shots.jsonl` has one line per process for the shot cells, times in seconds.
+
 ## What a time is
 
 - "new" is the first call of a new process on inputs made just before it. "prepared" is a later

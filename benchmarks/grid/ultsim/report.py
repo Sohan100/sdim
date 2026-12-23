@@ -139,12 +139,14 @@ def worst(values, count: int = 10) -> list[str]:
     """The cells where even the fastest sdim column is furthest behind the faster of Stim and ultsim."""
     best: dict = defaultdict(dict)
     for (t, cell, op, tool, kind), mine in values.items():
+        if t != 1:                  # only one thread has every column
+            continue
         side = "sdim" if tool in SDIM else "other"
         entry = (median(mine), tool)
         if side not in best[(t, cell, op, kind)] or entry < best[(t, cell, op, kind)][side]:
             best[(t, cell, op, kind)][side] = entry
     rows = sorted(((b["sdim"][0] / b["other"][0], key, b) for key, b in best.items() if len(b) == 2), reverse=True)
-    out = ["", "## Worst cells, with the best sdim column", "",
+    out = ["", "## Worst cells at one thread, with the best sdim column", "",
            "| Factor | Threads | Cell | Call | Kind | Best sdim | Time | Best other | Time |",
            "|---:|---:|---|---|---|---|---:|---|---:|"]
     for ratio, (t, cell, op, kind), b in rows[:count]:
