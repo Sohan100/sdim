@@ -500,6 +500,9 @@ _LOOP_GATE, _NO_GATE = -1, -2
 _NO_PARAMS = -1
 _ODD_ROW = 4
 _ABSOLUTE_TERMS = 16
+# Each operation of the row gets a params dict of its own, with its own copies of the dicts in it, when
+# the instructions are made (a row of a reader holds a whole line).
+_OWN_VALUES = 32
 _MAX_ROWS = 2 ** 31 - 1
 _ONLY_INT = {int}
 
@@ -1038,7 +1041,7 @@ class _OperationStore:
                 gate_data, gate_id, name, gate_name, _, _ = self.heads[head]
                 made.append((array("q", self.qudits[8 * at:8 * end]).tolist() if kind & 1 else (None,),
                              array("q", self.targets[8 * at:8 * end]).tolist() if kind & 2 else None,
-                             gate_id, kind & 3, self._params(row), gate_data, gate_name.upper(), name))
+                             gate_id, kind & (3 | _OWN_VALUES), self._params(row), gate_data, gate_name.upper(), name))
             at = end
         return made
 
@@ -1163,7 +1166,7 @@ class _OperationStore:
                 n = len(controls)
                 counts.append(n)
                 gate_ids.append(gate_id)
-                kinds.append(kind)
+                kinds.append(kind & 3)
                 params.append(block[4])
                 if kind & 1:
                     qudits.extend(controls)
@@ -1417,7 +1420,16 @@ def _block_instructions(blocks) -> list:
             return made
     made = []
     for controls, targets, gate_id, kind, params, gate_data, gate_name, name in blocks:
-        made.extend(_new_instructions((gate_data, gate_id, name), gate_name, controls, targets, params))
+        head = (gate_data, gate_id, name)
+        if kind & _OWN_VALUES:
+            # As a call per operation would: its own name, dict, and copies of the dicts in it.
+            for i in range(len(controls)):
+                own = {key: {tuple([*word]): p for word, p in value.items()} if type(value) is dict else value
+                       for key, value in params.items()}
+                made.extend(_new_instructions(head, gate_name.upper(), controls[i:i + 1],
+                                              None if targets is None else targets[i:i + 1], own))
+        else:
+            made.extend(_new_instructions(head, gate_name, controls, targets, params))
     return made
 
 
