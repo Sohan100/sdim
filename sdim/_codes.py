@@ -8,8 +8,14 @@ Memory experiments of code circuits, as `stim.Circuit.generated` builds them, at
 - ``surface_code:unrotated_memory_z`` and ``surface_code:unrotated_memory_x``
 - ``color_code:memory_xyz``
 
-At q = 2 the circuit has Stim's qubits, gate order, detector order, observable and coordinates, so
-its detector error model is that of Stim's circuit.
+At q = 2 the circuit has Stim's qubits, detector order, observable and coordinates, and each qubit
+meets its gates in Stim's order in every layer (the gates between two TICKs). The order of the gates
+of different qubits within a layer differs, so the text is not Stim's text. The detector error model
+is that of Stim's circuit.
+
+The colour code's final measurement differs when rounds % 3 != 0. Stim changes the basis of that
+measurement, and this circuit applies the data gate (-rounds) % 3 more times, without noise, and
+then measures M. The error models are still equal.
 
 ## Signs at q > 2
 
