@@ -148,13 +148,7 @@ class Ultsim:
 
     def prepare(self, op, n, state):
         if op == "pauli":
-            from cells import pauli_string
-            state["string"] = pauli_string(n)
-        if op == "generators":
-            rows = self.u.PauliRows(n, n)
-            q = np.arange(n)
-            rows.Z[q, q >> 6] = np.uint64(1) << (q & 63).astype(np.uint64)
-            state["rows"] = rows
+            state["string"] = self.u.PauliString.from_codes(_codes(n).tobytes())
 
     def call(self, op, seed, state):
         u = self.u
@@ -169,10 +163,11 @@ class Ultsim:
         if op == "pauli":
             return u.conjugate(state["string"], self.circuit)
         if op == "generators":
-            state["used"] = state.get("used", 0) + 1
-            if state["used"] > 1:                          # apply() overwrites the rows
-                self.prepare(op, self.circuit.num_qubits, state)
-            return state["rows"].apply(self.circuit)
+            n = self.circuit.num_qubits
+            rows = u.PauliRows(n, n)                       # Z_0 .. Z_{n-1}
+            q = np.arange(n)
+            rows.Z[q, q >> 6] = np.uint64(1) << (q & 63).astype(np.uint64)
+            return rows.apply(self.circuit)
         if op == "gates":
             return u.StabilizerConfiguration(self.circuit.num_qubits).run(self.circuit)
         return u.simulate(self.circuit, symbolic=False, seed=seed).values
@@ -238,7 +233,86 @@ class Symbols:
         return str(out).replace("_", "I")
 
 
-TOOLS = {"sdim": Sdim, "sdim-symbols": Symbols, "sdim-batched": Sdim, "stim": Stim, "ultsim": Ultsim}
+class Direct:
+    """
+    The short entries of a later branch, sdim._pauli_direct, on strings and generators. A string
+    goes in and out as one byte a qubit, x + 2 z, which are also ultsim's codes. Generators come
+    out as rows of bits. sdim counts phases on X^x Z^z. With `signs` the call also turns them into
+    the signs of the letters I, X, Y and Z, which is what ultsim returns.
+    """
+
+    signs = False
+
+    def __init__(self, job, text):
+        if job["op"] not in ("pauli", "generators"):
+            raise NotSupported("strings and generators only")
+        from sdim import _pauli_direct, _pauli_rows, _pauli_run    # noqa: F401  (loaded before timing)
+        from sdim.stim_io import from_stim
+        self.direct, self.PauliRun = _pauli_direct, _pauli_run.PauliRun
+        self.circuit = from_stim(text)
+
+    versions = Sdim.versions
+
+    def prepare(self, op, n, state):
+        if op == "pauli":
+            state["codes"] = _codes(n)
+
+    def call(self, op, seed, state):
+        if op == "pauli":
+            codes = state["codes"]
+            out = codes.copy()
+            run = state.get("run")
+            gain = self.direct.string_through(self.circuit, out) if run is None else run.run(out)
+            if gain is None:
+                raise NotSupported("string_through left this circuit to PauliRun")
+            if self.signs:
+                gain = (np.count_nonzero(codes == 3) + gain - np.count_nonzero(out == 3)) % 4
+            return out, gain
+        run = state.get("run")
+        if run is None:
+            run = state["run"] = self.PauliRun(self.circuit)
+        x, z, phase = self.direct.generators(run)
+        if self.signs:
+            phase = (phase - np.bitwise_count(x & z).sum(1, dtype=np.uint8)) & 3
+        return x, z, phase
+
+    def warm(self, op, state):
+        """What a prepared string keeps. The new one reads the circuit and keeps nothing."""
+        if op == "pauli":
+            state["run"] = self.PauliRun(self.circuit)
+
+    def generators(self, op, out, n):
+        words, z, phase = out
+        x, z = (np.unpackbits(part.view(np.uint8), axis=1, count=n, bitorder="little").astype(bool)
+                for part in (words, z))
+        letters = np.asarray(phase, np.int64)
+        if not self.signs:
+            letters = (letters - (x & z).sum(1)) % 4
+        if np.any(letters & 1):
+            raise ValueError("a generator is not Hermitian")
+        return x, z, letters == 2
+
+    def pauli(self, out):
+        codes, phase = out
+        if not self.signs:
+            phase = (np.count_nonzero(_codes(len(codes)) == 3) + phase - np.count_nonzero(codes == 3)) % 4
+        return {0: "+", 2: "-"}[int(phase)] + np.frombuffer(b"IXZY", np.uint8)[codes].tobytes().decode()
+
+
+class DirectSigns(Direct):
+    signs = True
+
+
+def _codes(n):
+    """The letters of cells.pauli_string(n) as one byte a qubit: 0 I, 1 X, 2 Z, 3 Y."""
+    from cells import pauli_string
+    letters = np.frombuffer(pauli_string(n).lstrip("+").encode(), np.uint8)
+    table = np.zeros(128, np.uint8)
+    table[list(b"IXZY")] = 0, 1, 2, 3
+    return table[letters]
+
+
+TOOLS = {"sdim-direct": Direct, "sdim-direct-signs": DirectSigns, "sdim": Sdim, "sdim-symbols": Symbols, "sdim-batched": Sdim, "stim": Stim, "ultsim": Ultsim}
 
 
 def _timed(f):
@@ -274,6 +348,8 @@ def main() -> None:
             kept.clear()
             times = []
             if out["new"] < job["slow"]:
+                if hasattr(tool, "warm"):
+                    tool.warm(op, state)
                 for _ in range(WARM if op in SHOTS else 0):
                     tool.call(op, seed, state)
                 while len(times) < 3 or (sum(times) < 0.2 and len(times) < 200):
@@ -292,6 +368,8 @@ def _check_outputs(tool, job, op, n, seed, state):
     """Outputs of the new call and of prepared ones, in the form check.py reads."""
     if op == "pauli":
         a = tool.pauli(tool.call(op, seed, state))
+        if hasattr(tool, "warm"):
+            tool.warm(op, state)                           # check the prepared way too
         b = tool.pauli(tool.call(op, seed + 1, state))
         np.savez(job["check"], pauli=np.array([a, b]))
     elif op in ("gates", "generators"):
