@@ -18,7 +18,8 @@ import numpy as np
 from . import _backend
 from . import _frame_draws as rules
 from . import circuit as _circuit
-from ._frame_forward import _digits, _plain_rate, _slow_count
+from ._frame_forward import _GATE_NS, _THREAD_NS, _digits, _plain_rate, _slow_count
+from ._lazy_jit import thread_count
 from .pauli_channel import pauli_table_sampler
 from .gatedata import GateData, _is_prime_dimension, _pauli_product, parse_pauli_product
 from .tableau._draws import measurement_outcome, outcome_generator, stock_getrandbits
@@ -121,11 +122,28 @@ def noisy_shot(core, objects=()):
     return None if records is None else records.row()
 
 
+# A call of many shots writes the loops of at most this many operations out. Longer circuits run as they are.
+_MOST_WRITTEN = 1 << 26
+
+
+def _share_shots(draw, count: int, size: int, columns: int, events: float) -> None:
+    """Calls draw(first, end) for `count` shots on some threads, by the rule of ForwardShots.fill."""
+    from .dem import _run_tasks
+    threads = min(thread_count(), max(1, int((count / 64 * _GATE_NS * columns + 20 * count * events) / _THREAD_NS)))
+    if threads <= 1:
+        draw(0, count)
+        return
+    groups = -(-count // size)
+    parts = min(4 * threads, groups)
+    edges = [min(count, groups * i // parts * size) for i in range(parts + 1)]
+    _run_tasks(lambda i: draw(edges[i], edges[i + 1]), parts, threads)
+
+
 @lru_cache(maxsize=64)
 def _facts(q: int, dtype) -> tuple:
     from .dem import _sample_dtype
     dtype = _sample_dtype(dtype, q)
-    return dtype, dtype.itemsize, (_plain_rate, _slow_count, *_digits(q), rules.MAX_BLOCK_WORK)
+    return dtype, dtype.itemsize, (_plain_rate, _slow_count, _share_shots, *_digits(q), rules.MAX_BLOCK_WORK, _MOST_WRITTEN)
 
 
 def frame_shots(core, shots: int, seed: int, dtype="auto"):

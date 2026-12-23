@@ -4,7 +4,7 @@ import random
 import numpy as np
 import pytest
 
-from sdim import Circuit, _backend
+from sdim import Circuit, _backend, _circuit_core
 from sdim._circuit_core import _GATE_IDS, core_of_text, frame_shots, new_core, noiseless_shot
 from sdim._frame_forward import ForwardShots, plan_of
 from sdim._symbol_run import one_shot
@@ -66,6 +66,13 @@ def same_frames(core, circuit, shots, seed):
     want = [np.empty((shots, width), dtype=dtype) for width in plan.widths]
     source = ForwardShots(plan, seed, shots)
     source.fill(source.next(shots), want, False)
+    if shots >= 64:         # through the gates, which a call of many shots only takes for a very long circuit
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(_circuit_core, "_MOST_WRITTEN", 0)
+            _circuit_core._facts.cache_clear()
+            for a, b in zip(frame_shots(core, shots, seed, dtype), want):
+                assert np.array_equal(a, b)
+        _circuit_core._facts.cache_clear()
     got = frame_shots(core, shots, seed, dtype)
     assert got is not None
     for a, b in zip(got, want):
@@ -323,3 +330,47 @@ def test_a_run_with_more_than_16_million_events():
     text = "R 0 1\nREPEAT 10000 {\n X_ERROR(0.3) 0 1 0 1 0 1\n M 0\n}\nDETECTOR rec[-1]\nDETECTOR rec[-10000]"
     core = core_of_text(text)
     same_frames(core, from_stim(text), 1024, 3)
+
+
+@pytest.mark.parametrize("q", (2, 5))
+@pytest.mark.parametrize("written", (True, False))
+def test_threads_share_a_call(q, written, monkeypatch):
+    core = core_of_text(MEMORY, q)
+    want = frame_shots(core, 6001, 5)
+    parts = []
+
+    def share(draw, *rest):
+        def counted(first, end):
+            parts.append((first, end))
+            draw(first, end)
+        monkeypatch.setattr(_circuit_core, "thread_count", lambda: 3)
+        monkeypatch.setattr(_circuit_core, "_THREAD_NS", 1)
+        _share_shots(counted, *rest)
+
+    _share_shots = _circuit_core._share_shots
+    monkeypatch.setattr(_circuit_core, "_share_shots", share)
+    if not written:
+        monkeypatch.setattr(_circuit_core, "_MOST_WRITTEN", 0)
+    _circuit_core._facts.cache_clear()
+    try:
+        got = frame_shots(core, 6001, 5)
+    finally:
+        _circuit_core._facts.cache_clear()
+    assert len(parts) > 3 and sorted(parts)[0][0] == 0 and max(parts)[1] == 6001
+    for a, b in zip(got, want):
+        assert np.array_equal(a, b)
+
+
+def test_an_error_in_a_part_comes_out(monkeypatch):
+    core = core_of_text(MEMORY)
+
+    def share(draw, count, *rest):
+        draw(0, count + 1)
+
+    monkeypatch.setattr(_circuit_core, "_share_shots", share)
+    _circuit_core._facts.cache_clear()
+    try:
+        with pytest.raises(ValueError):
+            frame_shots(core, 5000, 5)
+    finally:
+        _circuit_core._facts.cache_clear()

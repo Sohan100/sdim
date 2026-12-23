@@ -39,9 +39,16 @@ The shot keeps its outcomes and errors, 24 bytes for an error, and shares the ob
 
 ## Running first, analysing later
 
-The first shots run through the gates. The table of the frame sampler is made when the number of shots of the call pays for it, as `takes_table` decides today. That depends on the circuit and the arguments only. Both ways use the same draws, so the rows agree.
+The first shots run through the gates. A call of at least 256 shots at q = 2, or 64 above, makes the table of the frame sampler from the circuit with its loops written out. That takes the memory of `FrameForward`, so a circuit with more than 2^26 operations runs through the gates in every call, with its loops as blocks. Both ways use the same draws, so the rows agree. A large call is spread over threads by the rule of `ForwardShots.fill`.
 
-The object doesn't make this table yet. That shows in calls with many events: 1,024 shots of a rotated code with d = 21, 100 rounds and p = 0.01 take 0.26 s, `FrameForward` without its table 0.2 s and with it 0.06 s.
+From the object or the `Circuit` to 1,024 detector shots at q = 2, in ms, each program timed alone. `FrameForward` makes its table too.
+
+| d | rounds | p | object, 1 thread | FrameForward, 1 thread | object, 2 threads | FrameForward, 2 threads |
+| --- | --- | --- | --- | --- | --- | --- |
+| 11 | 11 | 0.001 | 0.52 | 0.58 | 0.77 | 0.88 |
+| 21 | 21 | 0.001 | 3.5 | 4.5 | 3.7 | 4.6 |
+| 21 | 100 | 0.01 | 90 | 102 | 57 | 65 |
+| 21 | 1,000 | 0.01 | 1,260 | 1,259 | 710 | 849 |
 
 The default sampler draws other numbers than the forward one. A default call keeps its seeded values only if the default sampler reads the object too, or if the owner accepts new values.
 
@@ -77,7 +84,7 @@ That table compares unlike builds. The Stim wheel on this machine has only its S
 | 11 | 69.3 / 172 | 45.8 / 115 | 109 / 273 | 259 / 433 | 303 / 549 |
 | 21 | 231 / 590 | 224 / 610 | 438 / 1202 | 1274 / 4345 | 1434 / 4709 |
 
-With the scalar kernels every value is below Stim's too. The closest is the noiseless shot at d = 5 with 39.6 / 45.3. One call of 1,024 detector shots at d = 11 takes 1,146 with AVX-512, 1,760 with SSE2 and 1,837 with the scalar kernels, and Stim about 3,600.
+With the scalar kernels every value is below Stim's too. The closest is the noiseless shot at d = 5 with 39.6 / 45.3. One call of 1,024 detector shots at d = 11 takes 520, and Stim about 3,600.
 
 Stim's noiseless shot is a `TableauSimulator`. Its detector sampler has a seed, since it asks the system for one otherwise. Its smallest run has more than one shot.
 

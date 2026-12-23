@@ -2610,6 +2610,15 @@ public:
     }
     int64_t gate_count() const { return static_cast<int64_t>(plan_.circuit.gates.size()); }
 
+    // For a circuit object after prepare(): the table for a call of many shots, from the circuit with its loops written out.
+    // False if the circuit has more than `most_written` operations or the table is too large, and then the run goes through the gates.
+    bool make_core_table(int64_t most_written) {
+        if (plan_.core->totals().operations > most_written) return false;
+        write_out();
+        const int64_t gates = gate_count();
+        return make_table(std::min((int64_t{1} << 31) - 1, kTableSize + 32 * gates), gates / kGatesPerFill, kMeanPlaces, kRowWords);
+    }
+
     // Shots first .. first + count - 1 of the stream of a key, to the first rows of det and obs.
     void sample(uint64_t start, uint64_t gamma, int64_t first, int64_t count, nb::handle det, nb::handle obs, bool packed,
                 const std::string& isa_text, bool from_table, bool stream) const {
@@ -2681,15 +2690,18 @@ public:
         run(start, gamma, 0, count, out, isa, from_table);
     }
 
-    void draw_core(uint64_t start, uint64_t gamma, int64_t count, uint8_t* det, uint8_t* obs, int item, Isa isa) const {
+    // The rows from .. to - 1 of the arrays of a call of `count` shots.
+    void draw_core(uint64_t start, uint64_t gamma, int64_t from, int64_t to, int64_t count, uint8_t* det, uint8_t* obs, int item,
+                   Isa isa, bool from_table) const {
         Target out{};
-        out.data[0] = det;
-        out.data[1] = obs;
         out.width[0] = plan_.core->totals().detectors;
         out.width[1] = plan_.core->totals().observables;
+        const auto row = [&](int part) { return item ? out.width[part] * item : (out.width[part] + 7) / 8; };
+        out.data[0] = det + from * row(0);
+        out.data[1] = obs + from * row(1);
         out.item = item;
-        out.how = Write::all;
-        run(start, gamma, 0, count, out, isa, false);
+        out.how = row(0) + row(1) >= kStreamBytes / std::max<int64_t>(count, 1) ? Write::stream : Write::all;
+        run(start, gamma, from, to - from, out, isa, from_table);
     }
 
     int64_t shots() const { return plan_.shots; }
@@ -2700,6 +2712,73 @@ public:
     }
 
 private:
+    // As in sdim._frame_forward, where they have the same names.
+    static constexpr int64_t kTableSize = int64_t{1} << 22, kGatesPerFill = 16, kMeanPlaces = 16, kRowWords = 64,
+                             kStreamBytes = int64_t{1} << 22;
+
+    // The gates, noise and sums of the circuit object, as read_store() leaves them.
+    void write_out() {
+        Plan& p = plan_;
+        Circuit& c = p.circuit;
+        const CircuitCore& core = *p.core;
+        std::vector<int32_t> measured;      // the row of each record that lookbacks count
+        measured.reserve(static_cast<size_t>(core.totals().measured));
+        std::vector<Term> logical;
+        std::vector<int64_t> logical_ends;
+        int64_t record = 0;
+        c.ends.assign(1, 0);
+        const auto take = [](Group::Pair* to, const uint32_t* w, int64_t count, bool two, uint32_t second) {
+            if (two) {
+                std::memcpy(to, w, static_cast<size_t>(count) * sizeof(Group::Pair));
+            } else {
+                for (int64_t i = 0; i < count; ++i) to[i] = {w[i], second};
+            }
+        };
+        for (const CoreRun& run : p.runs.runs) {
+            const auto* words = reinterpret_cast<const uint32_t*>(run.at);
+            const int32_t code = run.gate;
+            if (run.count == 0) continue;
+            if (code == kN1 || code == kN2) {
+                const auto [group, kind] = p.noise[static_cast<size_t>(run.kind)];
+                if (group < 0) continue;
+                take(c.groups[static_cast<size_t>(group)].add(run.count, static_cast<uint32_t>(c.gates.size()), kind), words, run.count,
+                     code == kN2, 0);
+            } else if (code == kDetector || code == kObservable) {
+                std::vector<Term>& terms = code == kDetector ? c.terms : logical;
+                std::vector<int64_t>& ends = code == kDetector ? c.ends : logical_ends;
+                for (int64_t row = run.row; row < run.row + run.count; ++row) {
+                    const int32_t *w = core.words() + core.start(row), *end = core.words() + core.end(row);
+                    const int step = core.kind(row).shape == CoreShape::records ? 1 : 2;
+                    for (; w != end; w += step) terms.push_back({measured[measured.size() + static_cast<size_t>(int64_t{*w})], step == 1 ? 1 : w[1]});
+                    ends.push_back(static_cast<int64_t>(terms.size()));
+                }
+            } else if (code == kMeasureReset) {
+                for (int64_t i = 0; i < run.count; ++i) {
+                    *c.add(kM, 1) = {words[i], 0};
+                    *c.add(kReset, 1) = {words[i], 0};
+                    measured.push_back(static_cast<int32_t>(record));
+                    record += 2;
+                }
+            } else {
+                uint32_t second = 0;
+                if (code == kMul) {
+                    const CoreKind& kind = core.kinds()[static_cast<size_t>(run.kind)];
+                    second = static_cast<uint32_t>(c.factors.size() / 2);
+                    c.factors.push_back(kind.factor);
+                    c.factors.push_back(kind.inverse);
+                }
+                take(c.add(static_cast<uint32_t>(code), run.count), words, run.count, code >= kCnot && code <= kSwap, second);
+                if (code == kM || code == kMX) {
+                    for (int64_t i = 0; i < run.count; ++i) measured.push_back(static_cast<int32_t>(record + i));
+                }
+                if (code >= kM && code <= kReset) record += run.count;
+            }
+        }
+        const auto base = static_cast<int64_t>(c.terms.size());
+        c.terms.insert(c.terms.end(), logical.begin(), logical.end());
+        for (const int64_t e : logical_ends) c.ends.push_back(base + e);
+    }
+
     // The run of sample() and draw(), without the GIL.
     void run(uint64_t start, uint64_t gamma, int64_t first, int64_t count, const Target& out, Isa isa, bool from_table) const {
         const auto as = [&](auto ring) {
@@ -2743,12 +2822,27 @@ uint64_t next_uint64(nb::handle capsule) {
 
 }  // namespace
 
-bool core_frame(const CircuitCore& core, nb::handle rate_of, nb::object slow_count, int64_t per_word, int64_t fill_width,
-                int64_t most_work, uint64_t start, uint64_t gamma, int64_t count, uint8_t* det, uint8_t* obs, int item, Isa isa) {
+// _TABLE_SHOTS of sdim._frame_forward.
+static constexpr int64_t kTableShots = 256, kTableShotsAbove = 64;
+
+bool core_frame(const CircuitCore& core, nb::handle rate_of, nb::object slow_count, nb::handle share, int64_t per_word, int64_t fill_width,
+                int64_t most_work, int64_t most_written, uint64_t start, uint64_t gamma, int64_t count, uint8_t* det, uint8_t* obs, int item, Isa isa) {
     FrameForward frame(core.qudits(), core.dimension());
     if (!frame.read_core(core, rate_of)) return false;
-    frame.prepare(per_word, fill_width, kEvents, most_work, int64_t{1} << 14, std::move(slow_count));
-    frame.draw_core(start, gamma, count, det, obs, item, isa);
+    const double expected = frame.prepare(per_word, fill_width, kEvents, most_work, int64_t{1} << 14, std::move(slow_count));
+    const bool from_table = count >= (core.dimension() == 2 ? kTableShots : kTableShotsAbove) && frame.make_core_table(most_written);
+    const auto draw = [&](int64_t from, int64_t to) {
+        if (from < 0 || to > count || from > to) throw nb::value_error("these aren't shots of the call");
+        frame.draw_core(start, gamma, from, to, count, det, obs, item, isa, from_table);
+    };
+    // The parts meet at multiples of `size`, so that no tile is drawn twice.
+    const int64_t size = std::max<int64_t>(frame.shots(), 512);
+    if (count <= size) {
+        draw(0, count);
+    } else {        // it has called `draw` for all shots, and no thread is in it any more, when it returns or raises
+        const CoreTotals& all = core.totals();
+        share(nb::cpp_function(draw), count, size, all.records + all.detectors + all.observables, expected);
+    }
     return true;
 }
 

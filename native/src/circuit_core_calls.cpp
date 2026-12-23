@@ -260,7 +260,7 @@ nb::object frame_shots(const Handle& self, I64 shots, U64 seed, nb::handle dtype
     void *det = nullptr, *obs = nullptr;
     const nb::object to_det = new_array(dtype.ptr(), static_cast<std::size_t>(shots), static_cast<std::size_t>(held->totals().detectors), det);
     const nb::object to_obs = new_array(dtype.ptr(), static_cast<std::size_t>(shots), static_cast<std::size_t>(held->totals().observables), obs);
-    if (!core_frame(*held, facts[0], facts[1], nb::cast<I64>(facts[2]), nb::cast<I64>(facts[3]), nb::cast<I64>(facts[4]), start, gamma,
+    if (!core_frame(*held, facts[0], facts[1], facts[2], nb::cast<I64>(facts[3]), nb::cast<I64>(facts[4]), nb::cast<I64>(facts[5]), nb::cast<I64>(facts[6]), start, gamma,
                     shots, static_cast<std::uint8_t*>(det), static_cast<std::uint8_t*>(obs), item, isa)) {
         return nb::none();
     }

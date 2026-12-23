@@ -29,9 +29,10 @@ bool core_records(const CircuitCore& core, Isa isa, OutcomeSource& source, std::
 
 // frame_forward.cpp: the detectors and observables of shots 0 .. count - 1, the rows that FrameForward gives for the key of a
 // seed. rate_of and slow_count are sdim._frame_forward._plain_rate and _slow_count. The rows have `item` bytes for a value, or
-// packed bits with item = 0. False for noise or a circuit that the other ways have to take. The caller holds the GIL.
-bool core_frame(const CircuitCore& core, nanobind::handle rate_of, nanobind::object slow_count, std::int64_t per_word,
-                std::int64_t fill_width, std::int64_t most_work, std::uint64_t start, std::uint64_t gamma, std::int64_t count,
+// packed bits with item = 0. share is sdim._circuit_core._share_shots, which spreads a large call over threads. A call of many shots
+// writes the loops out if that is at most `most_written` operations. False for noise or a circuit that the other ways have to take. The caller holds the GIL.
+bool core_frame(const CircuitCore& core, nanobind::handle rate_of, nanobind::object slow_count, nanobind::handle share,
+                std::int64_t per_word, std::int64_t fill_width, std::int64_t most_work, std::int64_t most_written, std::uint64_t start, std::uint64_t gamma, std::int64_t count,
                 std::uint8_t* det, std::uint8_t* obs, int item, Isa isa);
 
 }  // namespace sdim_native
