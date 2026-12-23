@@ -131,6 +131,26 @@ struct Sets {
     std::vector<int64_t> weight;
 };
 
+// The errors on two detectors, `node` and a higher one: the least weight of those on no other detector, and the part
+// of Errors::others with the rest.
+struct Near {
+    int32_t node, weight;
+    int32_t begin, end;
+};
+
+// The least weight of the errors on four detectors, or on three, where b is Errors::none. The first two are those of
+// Near. An error on more has its number as a, and b is -1.
+struct Other {
+    int32_t a, b, weight;
+    auto operator<=>(const Other&) const = default;
+};
+
+// An error seen from one of its detectors: its weight and its other nodes, filled up with Errors::none. If it has more
+// than three others, the first one is -1.
+struct Seen {
+    int32_t weight, other[3];
+};
+
 // The errors of the model as sets of detectors. Observable o counts as detector n + o.
 struct Errors {
     std::vector<int64_t> begin;     // the detectors of each error, in increasing order
@@ -139,6 +159,14 @@ struct Errors {
     std::vector<uint64_t> flips;
     std::vector<int64_t> row;       // the errors on each detector
     std::vector<int32_t> on;
+    std::vector<Seen> seen;         // the same errors in the same order
+    std::vector<int32_t> sorted;    // their weights, in increasing order for each detector
+    std::vector<int64_t> beside;    // for each detector x its part of `near`
+    std::vector<Near> near;
+    std::vector<Other> others;
+    int32_t none = 0;               // a node that is never open
+    std::vector<int64_t> flipping;  // for each detector the part of `flips_on` with the errors that flip an observable
+    std::vector<int32_t> flips_on;
     std::vector<int64_t> least;     // for each observable the least weight / (number of observables) of an error on it
 };
 
@@ -336,6 +364,60 @@ void fill_errors(Tables& T, int64_t no, I64In1 begin, I64In1 node, I64In1 weight
             least = std::min<int64_t>(least, E.weight[m] / std::popcount(E.flips[m]));
         }
     }
+    E.beside.push_back(0);
+    E.flipping.push_back(0);
+    E.none = static_cast<int32_t>(T.n + no);
+    for (int64_t x = 0; x < T.n + no; ++x)
+        for (int64_t k = E.row[x]; k < E.row[x + 1]; ++k) {
+            const int32_t m = E.on[k];
+            Seen seen{E.weight[m], {E.none, E.none, E.none}};
+            int others = 0;
+            for (int64_t j = E.begin[m]; j < E.begin[m + 1]; ++j) {
+                if (E.node[j] == x) continue;
+                if (others < 3) seen.other[others] = E.node[j];
+                ++others;
+            }
+            if (others > 3) seen.other[0] = -1;
+            E.seen.push_back(seen);
+        }
+    std::vector<std::pair<int32_t, Other>> pairs;
+    for (int64_t x = 0; x < T.n; ++x) {
+        pairs.clear();
+        for (int64_t k = E.row[x]; k < E.row[x + 1]; ++k) {
+            const int32_t m = E.on[k];
+            E.sorted.push_back(E.weight[m]);
+            if (E.flips[m]) E.flips_on.push_back(m);
+            const int64_t from = E.begin[m], dets = E.begin[m + 1] - from - std::popcount(E.flips[m]);
+            for (int64_t j = 0; E.node[from + j] < x; ++j) {
+                Other other{E.none, E.none, E.weight[m]};
+                if (dets > 4) {
+                    other = {m, -1, E.weight[m]};
+                } else {
+                    for (int64_t i = 0; i < dets; ++i)
+                        if (i != j && E.node[from + i] != x) (other.a == E.none ? other.a : other.b) = E.node[from + i];
+                }
+                pairs.push_back({E.node[from + j], other});
+            }
+        }
+        std::sort(E.sorted.begin() + E.row[x], E.sorted.end());
+        std::sort(pairs.begin(), pairs.end());
+        for (std::size_t j = 0; j < pairs.size(); ++j) {
+            const auto& [node, other] = pairs[j];
+            const bool fresh = j == 0 || node != pairs[j - 1].first;
+            const int32_t at = static_cast<int32_t>(E.others.size());
+            if (fresh) E.near.push_back({node, std::numeric_limits<int32_t>::max(), at, at});
+            Near& near = E.near.back();
+            if (other.a == E.none) {
+                near.weight = std::min(near.weight, other.weight);
+            } else if (fresh || other.a != pairs[j - 1].second.a || other.b != pairs[j - 1].second.b) {
+                E.others.push_back(other);
+                ++near.end;
+            }
+        }
+        E.beside.push_back(static_cast<int64_t>(E.near.size()));
+        E.flipping.push_back(static_cast<int64_t>(E.flips_on.size()));
+    }
+    if (E.others.size() >= (std::size_t(1) << 31)) throw std::invalid_argument("correlated_tables: too many errors");
 }
 
 // One pass over one set of events.
@@ -1153,17 +1235,14 @@ class Split {
 // the weight of the error, is at least the old bound plus the slack. That prices a child before its set is made.
 class Search {
   public:
-    explicit Search(const Tables& tables) : E(tables.errors), n_(static_cast<int32_t>(tables.n)) {}
+    explicit Search(const Tables& tables) : E(tables.errors), n_(static_cast<int32_t>(tables.n)),
+          share_(static_cast<std::size_t>(tables.errors.none) + 1, 0) {}
 
     int64_t cost[2] = {0, 0};    // the least cost known of each class, to be set before the call
 
     // Whether class 1 (observables b) is cheaper than class 0 (observables a). `cut` tells that the limit came first.
     bool second(const std::vector<int32_t>& open, uint64_t a, uint64_t b, int64_t limit, bool& cut) {
-        if (left_.empty()) {
-            left_.assign(E.weight.size(), {0, 0});
-            table_.assign(1 << 10, kNone);
-        }
-        std::fill(table_.begin(), table_.end(), kNone);
+        table_.assign(1 << 10, kNone);
         states_.clear();
         nodes_.clear();
         heap_.clear();
@@ -1208,10 +1287,6 @@ class Search {
         uint32_t order;
         int32_t from, error, c;
     };
-    struct Left {
-        uint32_t at;            // the state that x belongs to
-        int32_t x;
-    };
     static bool later(const Child& x, const Child& y) {
         if (x.bound != y.bound) return x.bound > y.bound;
         if (x.c != y.c) return x.c > y.c;
@@ -1220,12 +1295,12 @@ class Search {
 
     const Errors& E;
     const int32_t n_;
-    std::vector<int32_t> open_, nodes_, table_, flipping_;
+    std::vector<int32_t> open_, nodes_, table_;
+    std::vector<int32_t> share_;    // the number of each open detector and observable, 0 for all others
+    std::vector<int64_t> count_;
     std::vector<State> states_;
     std::vector<Child> heap_;
-    std::vector<Left> left_;
-    int64_t taken_[64] = {};    // by the open observables
-    uint32_t now_ = 0, order_ = 0;
+    uint32_t order_ = 0;
     int32_t self_ = 0;
 
     // Whether a set of errors of class c with this cost would change the result. Class 0 wins on equality.
@@ -1265,67 +1340,105 @@ class Search {
         return true;
     }
 
-    // The slack of an error, with what the observables took.
+    // What the open detectors and observables have left of the weight of an error.
     int64_t slack(int32_t m) const {
-        int64_t x = left_[m].at == now_ ? left_[m].x : E.weight[m];
-        for (uint64_t f = E.flips[m]; f; f &= f - 1) x -= taken_[std::countr_zero(f)];
+        int64_t x = E.weight[m];
+        for (int64_t k = E.begin[m]; k < E.begin[m + 1]; ++k) x -= share_[E.node[k]];
         return x;
     }
 
-    // Finds the bound of open_ and puts its children into the heap.
+    // The same for the error at the place k of Errors::on, `own` the number of the detector there.
+    int64_t slack_at(int64_t k, int32_t own) const {
+        const Seen& e = E.seen[k];
+        if (e.other[0] < 0) return slack(E.on[k]);
+        return int64_t(e.weight) - own - share_[e.other[0]] - share_[e.other[1]] - share_[e.other[2]];
+    }
+
     void expand(int64_t bound, int64_t sum, int32_t c) {
-        if (++now_ == 0) {
-            std::fill(left_.begin(), left_.end(), Left{0, 0});
-            now_ = 1;
-        }
-        const std::size_t n = open_.size();
-        std::size_t dets = n;    // the detectors come before the observables
-        while (dets > 0 && open_[dets - 1] >= n_) --dets;
-        const int32_t* const on = E.on.data();
-        flipping_.clear();
-        for (std::size_t i = 0; i < dets; ++i)
-            for (int64_t k = E.row[open_[i]]; k < E.row[open_[i] + 1]; ++k) {
-                Left& l = left_[on[k]];
-                if (l.at == now_) continue;
-                l = {now_, E.weight[on[k]]};
-                if (dets < n && E.flips[on[k]]) flipping_.push_back(on[k]);
+        const int64_t least = sum + take(sum, c);
+        if (matters(least, c)) branch(std::max(bound, least), least, sum, c);
+        for (int32_t x : open_) share_[x] = 0;
+    }
+
+    // Gives the open detectors and then the observables their numbers in order, each as much as its errors have left.
+    // Returns the sum. It stops where the state no longer matters.
+    int64_t take(int64_t sum, int32_t c) {
+        int64_t all = 0;
+        for (int32_t x : open_) {
+            if (x < n_) {
+                if (E.row[x] == E.row[x + 1]) return kInf / 2;    // nothing flips this detector
+                int32_t y = E.sorted[E.row[x]];
+                // Only errors on an open detector before this one can have less left than their weight.
+                for (int64_t k = E.beside[x]; k < E.beside[x + 1]; ++k) {
+                    const Near& near = E.near[k];
+                    const int32_t before = share_[near.node];
+                    if (before == 0) continue;
+                    y = std::min(y, near.weight - before);
+                    for (int32_t j = near.begin; j < near.end; ++j) {
+                        const Other& other = E.others[j];
+                        y = std::min(y, other.b < 0 ? static_cast<int32_t>(slack(other.a))
+                                                    : other.weight - before - share_[other.a] - share_[other.b]);
+                    }
+                }
+                share_[x] = y;
+                all += y;
+                if (!matters(sum + all, c)) return all;
+            } else {
+                const int32_t o = x - n_;
+                int64_t y = E.least[o];
+                for (int32_t z : open_) {
+                    if (z >= n_) break;
+                    for (int64_t k = E.flipping[z]; k < E.flipping[z + 1]; ++k)
+                        if (E.flips[E.flips_on[k]] >> o & 1) y = std::min(y, slack(E.flips_on[k]));
+                }
+                if (y >= kHeaviest) return kInf / 2;    // nothing flips this observable
+                share_[x] = static_cast<int32_t>(y);
+                all += y;
             }
-        int64_t least = sum;
-        for (std::size_t i = 0; i < dets; ++i) {
-            const int64_t from = E.row[open_[i]], to = E.row[open_[i] + 1];
-            int32_t y = std::numeric_limits<int32_t>::max();
-            for (int64_t k = from; k < to; ++k) y = std::min(y, left_[on[k]].x);
-            if (from == to) return;    // nothing flips this detector
-            if (y)
-                for (int64_t k = from; k < to; ++k) left_[on[k]].x -= y;
-            least += y;
-            if (!matters(least, c)) return;
         }
-        for (std::size_t i = dets; i < n; ++i) {
-            const int32_t o = open_[i] - n_;
-            int64_t y = E.least[o];
-            for (int32_t m : flipping_)
-                if (E.flips[m] >> o & 1) y = std::min(y, slack(m));
-            taken_[o] = y;
-            least += y;
+        return all;
+    }
+
+    // Puts the children by the open detector that has the fewest of them into the heap, the lowest one of several.
+    // Without an open detector it is the first observable.
+    void branch(int64_t bound, int64_t least, int64_t sum, int32_t c) {
+        // A child matters if the slack of its error is below `room`.
+        const int64_t best = std::min(cost[0], cost[1]);
+        const int64_t room = best - least + (c == 0 && cost[0] > best);
+        // For each detector the errors whose weight without its number is below `room`. All of them are children.
+        count_.clear();
+        for (int32_t x : open_) {
+            if (x >= n_) break;
+            const auto from = E.sorted.begin() + E.row[x], to = E.sorted.begin() + E.row[x + 1];
+            count_.push_back(std::lower_bound(from, to, room + share_[x]) - from);
         }
-        // The open detector with the fewest children goes on. Without one it is the first observable.
-        bound = std::max(bound, least);
         std::size_t pick = 0;
-        int64_t fewest = kInf;
-        for (std::size_t i = 0; i < std::max<std::size_t>(dets, 1); ++i) {
-            int64_t count = 0;
-            for (int64_t k = E.row[open_[i]]; k < E.row[open_[i] + 1] && count < fewest; ++k)
-                count += matters(std::max(bound, least + slack(on[k])), c);
-            if (count < fewest) {
-                fewest = count;
-                pick = i;
-            }
+        if (!count_.empty()) {
+            int64_t fewest = kInf;
+            auto look = [&](std::size_t i) {
+                const int32_t x = open_[i];
+                const int32_t own = share_[x];
+                int64_t count = 0;
+                for (int64_t k = E.row[x], end = E.row[x + 1]; k < end && count <= fewest;)
+                    for (const int64_t stop = std::min(k + 8, end); k < stop; ++k) count += slack_at(k, own) < room;
+                if (count < fewest || (count == fewest && i < pick)) {
+                    fewest = count;
+                    pick = i;
+                }
+            };
+            const std::size_t first = static_cast<std::size_t>(std::min_element(count_.begin(), count_.end()) -
+                                                               count_.begin());
+            look(first);
+            for (std::size_t i = 0; i < count_.size(); ++i)
+                if (i != first && (count_[i] < fewest || (count_[i] == fewest && i < pick))) look(i);
         }
-        for (int64_t k = E.row[open_[pick]]; k < E.row[open_[pick] + 1]; ++k) {
-            const int32_t m = on[k];
-            const int64_t child = std::max(bound, least + slack(m)), total = sum + E.weight[m];
+        const int32_t node = open_[pick], own = share_[node];
+        for (int64_t k = E.row[node], end = E.row[node + 1]; k < end; ++k) {
+            // A finished set can have lowered the costs since `room`.
+            const int64_t child = std::max(bound, least + slack_at(k, own));
             if (!matters(child, c)) continue;
+            const int32_t m = E.on[k];
+            const int64_t total = sum + E.weight[m];
             if (std::equal(open_.begin(), open_.end(), E.node.begin() + E.begin[m], E.node.begin() + E.begin[m + 1])) {
                 cost[c] = std::min(cost[c], total);
                 continue;
@@ -1333,7 +1446,6 @@ class Search {
             heap_.push_back({child, total, order_++, self_, m, c});
             std::push_heap(heap_.begin(), heap_.end(), later);
         }
-        for (std::size_t i = dets; i < n; ++i) taken_[open_[i] - n_] = 0;
     }
 };
 
