@@ -10,6 +10,10 @@ import sdim.circuit as module
 from sdim import Circuit, Program, _backend
 from sdim.circuit import _OperationStore, operations_of
 
+# The first add_gate of a process loads the C++ store into module._NATIVE_STORE, which some tests here replace.
+# Loaded in one of those tests it would be lost for all later tests of the process.
+Circuit(1, 2).add_gate("H", 0)
+
 NATIVE = _backend._native() is not None
 needs_native = pytest.mark.skipif(not NATIVE, reason="needs the native extension")
 
