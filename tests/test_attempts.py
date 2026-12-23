@@ -508,3 +508,38 @@ def test_program_keeps_its_scale_and_digest(tmp_path):
     c.add_gate("H", 0)
     assert compile_attempts(c, [0, 1]).text_sha256 != prog.text_sha256
     assert compile_attempts(prog.model, [0, 1]).text_sha256 is None
+
+
+@pytest.mark.parametrize("d", [2, 3, 5])
+@pytest.mark.parametrize("listed", [False, True])
+def test_digest_is_of_the_circuit_as_compiled(d, listed):
+    import hashlib
+
+    from sdim.circuit_io import _circuit_text
+
+    def build():
+        c = Circuit(2, d)
+        c.add_gate("H", 0)
+        c.add_gate("CNOT", 0, 1)
+        c.add_gate("N1", 1, prob=0.1)
+        c.add_gate("M", [0, 1])
+        c.add_gate("DETECTOR", expr=f"rec[-1] + {d - 1}*rec[-2]")
+        return c
+
+    # Changes after the compilation, before the digest is read for the first time.
+    def grow(c):
+        c.add_gate("M", 0)
+
+    def edit(c):
+        c.operations[2].params["prob"] = 0.2
+        c.operations[2].qudit_index = 0
+
+    want = hashlib.sha256(_circuit_text(build()).encode()).hexdigest()
+    for change in (grow, edit, lambda c: c.operations.clear()):
+        c = build()
+        if listed:
+            c.operations
+        prog = compile_attempts(c, [0])
+        change(c)
+        assert prog.text_sha256 == prog.text_sha256 == want
+        assert hashlib.sha256(_circuit_text(c).encode()).hexdigest() != want

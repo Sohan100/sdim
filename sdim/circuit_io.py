@@ -7,9 +7,11 @@ from .gatedata import _check_t_dimension, PAULI_PRODUCT_GATES, FEEDBACK_GATE_OF_
 import numpy as np
 from . import _tls  # noqa: F401  (right after NumPy loads; see sdim/_tls.py)
 import ast
+import copy
 import os
 import re
 import shlex
+from operator import attrgetter
 
 
 # How write_circuit writes a gate parameter, and how read_circuit reads it back:
@@ -633,6 +635,43 @@ def _circuit_text(circuit: Circuit) -> str:
                     gate_str += " " + _format_param(key, value, pauli_texts)
         lines.append(f"{gate_str}\n")
     return "".join(lines)
+
+
+_FIELDS = attrgetter("gate_name", "qudit_index", "target_index")
+_PARAMS = attrgetter("params")
+
+
+def _snapshot(circuit: Circuit):
+    """
+    A function that returns `_circuit_text` of the circuit as it is now, also after later changes to the
+    circuit or its instructions. This call only copies, which takes a few percent of the time of the text.
+    """
+    head = Circuit(circuit.num_qudits, circuit.dimension, [], circuit.gate_data)
+    store = circuit.__dict__.get("operations")
+    if type(store) is _OperationStore:
+        with store.lock:
+            kept = store.prefix(store.count())
+        kept.params = [value.copy() if type(value) is dict else value for value in kept.params]
+
+        def text():
+            head.__dict__["operations"] = kept
+            return _circuit_text(head)
+        return text
+    operations = list(circuit.operations)
+    fields = list(map(_FIELDS, operations))
+    has_params = list(map(bool, map(_PARAMS, operations)))
+    params = list(map(dict.copy, filter(None, map(_PARAMS, operations))))
+
+    def text():
+        values, made = iter(params), []
+        for op, (name, qudit, target), some in zip(operations, fields, has_params):
+            op = copy.copy(op)
+            op.gate_name, op.qudit_index, op.target_index = name, qudit, target
+            op.params = next(values) if some else None
+            made.append(op)
+        head.operations = made
+        return _circuit_text(head)
+    return text
 
 
 def write_circuit(circuit: Circuit, output_file: str = "random_circuit.chp", comment: str = "", directory: str = None):
