@@ -589,3 +589,79 @@ def test_the_replayed_shot_leaves_a_reset_qudit_in_zero(q):
         results = fed.measurement_results
         first, last = (result[0].measurement_value for result in results[0])
         assert last == 0 and results[1][0][0].measurement_value == first
+
+
+def test_an_edited_gate_id_on_a_qudit_counted_from_the_end():
+    c = Circuit(2, 3)
+    c.add_gate("M", 0)
+    c.add_gate("CNOT", "rec[-1]", 0)
+    c.add_gate("Z", -1)
+    c.add_gate("M", 1)
+    c.operations[2].gate_id = 1                 # X, whatever its names say
+    assert FeedbackProgram(c).sample_measurements(20)[:, -1].tolist() == [1] * 20
+
+
+def test_every_gate_id_on_a_qudit_counted_from_the_end():
+    def made(gate_id, two, qudit, q):
+        c = Circuit(3, q)
+        c.add_gate("H", 0)
+        c.add_gate("M", 0)
+        c.add_gate("CNOT", "rec[-1]", 1)
+        if two:
+            c.add_gate("CZ", qudit, 0)
+        else:
+            c.add_gate("Z", qudit)
+        c.operations[-1].gate_id = gate_id
+        c.add_gate("M", [0, 1, 2])
+        return c
+
+    def outcome(c, run):
+        try:
+            return run(c)
+        except (ValueError, IndexError, TypeError, KeyError) as error:
+            return type(error), str(error)
+
+    def samples(c):
+        np.random.seed(7)
+        return FeedbackProgram(c).sample_measurements(30).tolist()
+
+    ran = 0
+    for q in (2, 3):
+        for gate_id in Circuit(1, q).gate_data.gateMap.values():
+            gate_id = gate_id.gate_id
+            two = gate_id in (9, 10, 11, 12, 13, 18)
+            acts = 1 <= gate_id <= 18 or gate_id == 22      # the others keep their index, which nothing reads
+            for run in (lambda c: instructions(rewrite(c).circuit), samples) if acts else (samples,):
+                last = outcome(made(gate_id, two, -1, q), run)
+                assert last == outcome(made(gate_id, two, 2, q), run), (q, gate_id)
+                ran += isinstance(last, list)
+    assert ran > 60
+
+
+def test_every_gate_name_on_a_qudit_counted_from_the_end():
+    # Aliases such as MR keep their names in both passes.
+    taken = 0
+    gates = Circuit(1, 2).gate_data
+    for name in [*gates.gateMap, *gates.aliasMap]:
+        c = Circuit(3, 2)
+        c.add_gate("M", 0)
+        c.add_gate("CNOT", "rec[-1]", 1)
+        try:
+            if Circuit(1, 2).gate_data.get_gate_id(name) in (9, 10, 11, 12, 13):
+                c.add_gate(name, -1, 0)
+            else:
+                c.add_gate(name, -1)
+            expected = instructions(rewrite(as_a_list(c)).circuit)
+        except (ValueError, IndexError, TypeError, KeyError):
+            continue                            # needs params, or is refused
+        assert instructions(rewrite(c).circuit) == expected, name
+        taken += 1
+    assert taken > 20
+
+
+@pytest.mark.parametrize("name", ("num_qudits", "dimension"))
+def test_a_size_that_is_not_an_integer(name):
+    c = corrected_memory(3)
+    setattr(c, name, 3.0)
+    with pytest.raises(TypeError, match=f"^{name} must be an integer, not 3.0$"):
+        FeedbackProgram(c)

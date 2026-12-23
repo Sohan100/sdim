@@ -268,6 +268,11 @@ def rewrite(circuit: Circuit) -> Rewritten:
             Clifford.
         IndexError: If a gate acts on a qudit outside the circuit.
     """
+    # Sizes set by hand since the circuit was made, in the words of Circuit.
+    for name in ("num_qudits", "dimension"):
+        value = getattr(circuit, name)
+        if not hasattr(value, "__index__"):
+            raise TypeError(f"{name} must be an integer, not {value!r}")
     store = _store_of(circuit)
     if store is not None:
         made = _rewrite_store(circuit, store)
@@ -297,9 +302,11 @@ def rewrite(circuit: Circuit) -> Rewritten:
         source = operations.copy()
         for i in from_end:
             instr, qudits = operations[i], used[i]
-            source[i] = CircuitInstruction(gate_data, instr.name, qudits[0],
-                                           qudits[1] if len(qudits) == 2 else instr.target_index,
-                                           params=instr.params)
+            # A copy, which keeps the gate_id and names as they are now.
+            source[i] = copy.copy(instr)
+            source[i].qudit_index = qudits[0]
+            if len(qudits) == 2:
+                source[i].target_index = qudits[1]
 
     out, ir_rows, kept = [], [], []
     record_of = {at: record for record, at in enumerate(measured)}
