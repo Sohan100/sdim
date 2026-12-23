@@ -333,3 +333,19 @@ def test_boundary_potentials_on_tight_components(bridge, common):
     boundary, _ = _decoders.integer_weights(weight[:n])
     np.testing.assert_array_equal(weights[solved], 2 * (fired[solved] @ boundary))
     np.testing.assert_array_equal(outcomes[solved], (fired[solved] @ obs[:n]) & 1)
+
+
+@pytest.mark.parametrize("nodes", [4, 64, 65])
+@pytest.mark.parametrize("different", [False, True])
+def test_tight_boundary_paths_through_two_interior_events(nodes, different):
+    """The middle pair and both end boundaries cost as much as the two outer pairs."""
+    edges = [(0, -1, 1, 1), (3, -1, 1, int(not different)),
+             (0, 1, 3, 0), (1, 2, 4, 0), (2, 3, 3, 0)]
+    edges.extend((i, -1, 1, 0) for i in range(4, nodes))
+    u, v, weight, mask = np.asarray(edges, dtype=np.int64).T.copy()
+    compiled = decoder_of(nodes, u, v, weight.astype(np.float64), mask[:, None])
+    rows = np.zeros((16, nodes), dtype=np.uint8)
+    rows[:, :4] = (np.arange(16)[:, None] >> np.arange(4)) & 1
+    status = assert_exact(compiled, rows)
+    assert status[-1] == (AMBIGUOUS if different else 24)
+    np.testing.assert_array_equal(compiled.decode_shots(rows), per_shot(compiled).decode_shots(rows))
