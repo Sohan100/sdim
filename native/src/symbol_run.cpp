@@ -21,6 +21,7 @@
 // sdim/_symbol_run.py has the numba twin.  The forms are the only ones in which each random record is a
 // symbol of its own, so any correct run gives the same arrays.
 #include "frame_events_shared.hpp"
+#include "held_store.hpp"
 #include "numpy_out.hpp"
 #include "repeated_rows.hpp"
 #include "symbol_digit_panel.hpp"
@@ -38,6 +39,7 @@
 #include <limits>
 #include <memory>
 #include <new>
+#include <optional>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -58,7 +60,9 @@ namespace {
 // scalar and its inverse of a MUL, and the units of x and z of a FEEDBACK, whose targets are record numbers.
 struct SymbolCircuit {
     std::int64_t n, q;
-    const std::int64_t *ends, *gates, *qudits, *targets, *first, *second;
+    RowList list;
+    Operands qudits, targets;
+    const std::int64_t *first, *second;
     std::int64_t rows;
     bool resets;            // whether a RESET leaves a record
     std::int64_t most_terms;        // the run stops with an error when the records have more terms than this
@@ -85,6 +89,7 @@ using U8 = std::uint8_t;
 constexpr int kPending = SymbolPanel::kNotes;
 constexpr I64 kFlatPart = 2;    // the columns become flat when one line in this many has an entry
 constexpr I64 kBusyFlatPart = 20;       // the same when the noted outcomes go into many columns
+constexpr int kFew = 8;         // a column with more entries than this gives its first one as the pivot
 constexpr I64 kWords = 8;       // the words of a line of 64 bytes
 
 SDIM_FE_INLINE U32 add_mod(U32 a, U32 b, U32 q) {
@@ -360,6 +365,19 @@ public:
             }
         return -1;
     }
+    // How many entries there are, with the first kFew in `where`.  Stops early once there are more.
+    int few(Handle s, I64* where) const {
+        int found = 0;
+        for (I64 w = 0; w < words_; ++w)
+            for (U64 m = s.mask[w]; m && found <= kFew; m &= m - 1) {
+                const I64 k = 64 * w + std::countr_zero(m);
+                Row::each(data(s, k), [&](I64 i, U32) SDIM_LAMBDA_INLINE {
+                    if (found < kFew) where[found] = k * Row::kEntries + i;
+                    ++found;
+                });
+            }
+        return found;
+    }
     SDIM_FE_INLINE void mark(Handle s, I64 i) {
         const I64 k = i / Row::kEntries;
         if (!(s.mask[k >> 6] >> (k & 63) & 1)) std::memset(take(s, k), 0, 64);
@@ -509,6 +527,16 @@ public:
         }
         return -1;
     }
+    // As in Rows.
+    int few(Handle s, I64* where) const {
+        int found = 0;
+        for (I64 k = 0; k < lines_ && found <= kFew; ++k)
+            Row::each(s + kWords * k, [&](I64 i, U32) SDIM_LAMBDA_INLINE {
+                if (found < kFew) where[found] = k * Row::kEntries + i;
+                ++found;
+            });
+        return found;
+    }
     SDIM_FE_INLINE U32 parity_with(Handle s, const U64* all) const {
         U64 t = 0;
         for (I64 w = 0; w < kWords * lines_; ++w) t ^= s[w] & all[w];
@@ -595,7 +623,8 @@ public:
           columns_(row_, 4 * circuit.n, circuit.n), noted_(row_, 2 * kPending + 1, circuit.n),
           forms_(row_, circuit.n, 1), outcomes_(row_, 2, 1), kappa_(static_cast<std::size_t>(2 * circuit.n)),
           constants_(circuit.n), slot_(static_cast<std::size_t>(2 * circuit.n)),
-          applied_(static_cast<std::size_t>(2 * circuit.n)), last_(static_cast<std::size_t>(circuit.n)) {
+          applied_(static_cast<std::size_t>(2 * circuit.n)), last_(static_cast<std::size_t>(circuit.n)),
+          weight_(static_cast<std::size_t>(circuit.n), 1) {
         set_start();
     }
 
@@ -606,7 +635,8 @@ public:
           noted_(2 * kPending, n_), forms_(row_, n_, 1), outcomes_(row_, 2, 1),
           kappa_(static_cast<std::size_t>(2 * n_)),
           constants_(n_), slot_(static_cast<std::size_t>(2 * n_)),
-          applied_(static_cast<std::size_t>(2 * n_)), last_(static_cast<std::size_t>(n_)), kernels_(kernels),
+          applied_(static_cast<std::size_t>(2 * n_)), last_(static_cast<std::size_t>(n_)),
+          weight_(static_cast<std::size_t>(n_), 1), kernels_(kernels),
           panel_(Kernels::panel(columns_.lines(), q_, kernels)) {
         set_start();
     }
@@ -618,7 +648,8 @@ public:
           noted_(2 * kPending, n_), forms_(std::move(from.forms_)), outcomes_(std::move(from.outcomes_)),
           constant_(from.constant_), kappa_(std::move(from.kappa_)), constants_(std::move(from.constants_)),
           slot_(std::move(from.slot_)), applied_(static_cast<std::size_t>(2 * n_)), last_(std::move(from.last_)),
-          now_(from.now_), row_now_(from.row_now_), hidden_(std::move(from.hidden_)), any_hidden_(from.any_hidden_), in_hidden_(from.in_hidden_),
+          weight_(std::move(from.weight_)), now_(from.now_), row_now_(from.row_now_),
+          hidden_(std::move(from.hidden_)), any_hidden_(from.any_hidden_), in_hidden_(from.in_hidden_),
           measured_(std::move(from.measured_)), kernels_(kernels),
           panel_(Kernels::panel(columns_.lines(), q_, kernels)) {
         columns_.take(from.columns_);
@@ -640,7 +671,7 @@ public:
                 start = c_.repeated->start(row);
                 if (row == c_.rows) break;
             }
-            const I64 g = c_.gates[row], end = c_.ends[row];
+            const I64 g = c_.list.gate(row), end = c_.list.end(row);
             if (!((g >= 1 && g <= 16) || g == 22 || g == 33)) {
                 start = end;
                 continue;
@@ -657,11 +688,11 @@ public:
                             return SymbolError::none;
                         }
                     }
-                I64 a64 = c_.qudits[i], b64 = 0;
+                I64 a64 = c_.qudits.at(i), b64 = 0;
                 if (a64 < 0) a64 += n_;
                 if (a64 < 0 || a64 >= n_) return SymbolError::index;
                 if (g >= 9 && g <= 13) {
-                    b64 = c_.targets[i];
+                    b64 = c_.targets.at(i);
                     if (b64 < 0) b64 += n_;
                     if (b64 < 0 || b64 >= n_) return SymbolError::index;
                     if (a64 == b64) return SymbolError::same;
@@ -717,7 +748,7 @@ public:
                         power(slot_[x], static_cast<U32>(c_.second[row]));
                         break;
                     default: {
-                        const I64 k = c_.targets[i];
+                        const I64 k = c_.targets.at(i);
                         if (k < 0 || k >= static_cast<I64>(measured_.size())) return SymbolError::record;
                         load_record(measured_[static_cast<std::size_t>(k)]);
                         shift(slot_[x], static_cast<U32>(c_.first[row]));
@@ -771,23 +802,23 @@ private:
         // With repeated rounds most operations do not run, and reading them all would take longer than the rest.
         // Then a qudit without a use for long counts as used at the place where the scan stops.
         const I64 patience = c_.repeated ? 8 * n_ + 64 : std::numeric_limits<I64>::max();
-        I64 progress = c_.rows ? c_.ends[c_.rows - 1] : 0, left_then = left;
+        I64 progress = c_.rows ? c_.list.end(c_.rows - 1) : 0, left_then = left;
         for (I64 row = c_.rows - 1; row >= 0 && left > 0; --row) {
-            const I64 g = c_.gates[row], start = row ? c_.ends[row - 1] : 0;
+            const I64 g = c_.list.gate(row), start = row ? c_.list.end(row - 1) : 0;
             if (left != left_then) {
                 left_then = left;
-                progress = c_.ends[row];
-            } else if (progress - c_.ends[row] > patience) {
+                progress = c_.list.end(row);
+            } else if (progress - c_.list.end(row) > patience) {
                 for (Last& last : last_) {
-                    if (last.at < 0) last.at = c_.ends[row] - 1;
-                    if (last.before < 0) last.before = c_.ends[row] - 1;
+                    if (last.at < 0) last.at = c_.list.end(row) - 1;
+                    if (last.before < 0) last.before = c_.list.end(row) - 1;
                 }
                 return;
             }
             if ((g >= 1 && g <= 16) || g == 22 || g == 33)
-                for (I64 i = c_.ends[row] - 1; i >= start; --i) {
-                    use(c_.qudits[i], i, g);
-                    if (g >= 9 && g <= 13) use(c_.targets[i], i, g);
+                for (I64 i = c_.list.end(row) - 1; i >= start; --i) {
+                    use(c_.qudits.at(i), i, g);
+                    if (g >= 9 && g <= 13) use(c_.targets.at(i), i, g);
                 }
         }
     }
@@ -1256,7 +1287,7 @@ private:
     // At q = 2, adds the forms of the entries of a column to the empty outcome() and to constant_.  After some of them
     // the rest goes to a row with all lines, which costs less for each.
     void add_up(Column b) {
-        constexpr I64 kFew = 12;
+        constexpr I64 kSingle = 12;
         constant_ ^= columns_.parity_with(b, constants_.bits());
         if (c_.draws && in_hidden_ == 0) return;
         I64 entries = 0;
@@ -1264,7 +1295,7 @@ private:
         columns_.each(b, [&](I64 i, U32) SDIM_LAMBDA_INLINE {
             if (sum) return forms_.add_to(sum, forms_.at(i));
             outcomes_.add(outcome(), forms_, forms_.at(i), row_.factor(1));
-            if (++entries < kFew || forms_.lines() > kSumLines) return;
+            if (++entries < kSingle || forms_.lines() > kSumLines) return;
             sum = sum_.data();
             std::fill_n(sum, kWords * forms_.lines(), U64{0});
             outcomes_.add_to(sum, outcome());
@@ -1280,12 +1311,31 @@ private:
         return c_.draws->next();
     }
 
+    // The entry of a column whose row the fewest columns have, as far as weight_ knows, among a few entries.  Every
+    // column with that row changes.  In a chain of parity checks the first entry has the row of all checks before.
+    I64 pivot(Column a, I64 first) {
+        I64 where[kFew];
+        const int entries = columns_.few(a, where);
+        if (entries < 2 || entries > kFew) return first;
+        const auto weight = [&](I64 i) SDIM_LAMBDA_INLINE -> U32& { return weight_[static_cast<std::size_t>(i)]; };
+        I64 p = where[0];
+        for (int k = 1; k < entries; ++k)
+            if (weight(where[k]) < weight(p)) p = where[k];
+        // The columns with row p get the other rows of this one.
+        const U32 most = static_cast<U32>(2 * n_), by = weight(p);
+        for (int k = 0; k < entries; ++k)
+            if (where[k] != p) weight(where[k]) = std::min(most, weight(where[k]) + by);
+        weight(p) = 1;
+        return p;
+    }
+
     // Leaves the outcome in outcome() and constant_.
     void measure(U32 z, U32 x, bool keep, bool numbered) {
         const U32 d = slot_[z];
         touch(d);
-        const I64 p = columns_.first(alpha(d));
+        I64 p = columns_.first(alpha(d));
         if (p >= 0) {
+            p = pivot(alpha(d), p);
             const bool drawn = keep && c_.draws;
             const I64 s = drawn ? -1 : new_symbol(!keep);
             const U32 v = drawn ? draw() : 0;
@@ -1369,6 +1419,7 @@ private:
     std::vector<U32> slot_;         // the place of the column of Z_a at a, of X_a at n + a
     std::vector<U8> applied_;       // by column, how many of the noted outcomes it has
     std::vector<Last> last_;        // by qudit
+    std::vector<U32> weight_;       // by row, about how many alphas have an entry there
     I64 now_ = 0;                   // the operation that runs
     I64 row_now_ = 0;               // where run() starts, with now_
     I64 look_ = 0;                  // operations until run() looks whether the columns are dense
@@ -1412,13 +1463,22 @@ SymbolError run_with(const SymbolCircuit& circuit, SymbolForms& out, I64& where,
 template <class T>
 using In = nb::ndarray<const T, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
 
+Isa checked_isa(I64 n, I64 q, const char* name) {
+    if (n < 0 || n >= (I64{1} << 30) || q < 2 || q >= (I64{1} << 31)) throw nb::value_error("n or q out of range");
+    Isa isa;
+    if (!isa_from_name(name, isa) || !isa_supported(isa))
+        throw nb::value_error("this CPU or build has no kernels for this isa");
+    return isa;
+}
+
 SymbolCircuit checked_circuit(I64 n, I64 q, const In<I64>& ends, const In<I64>& gates, const In<I64>& qudits,
                               const In<I64>& targets, const In<I64>& first, const In<I64>& second, bool resets,
                               const char* isa_name, Isa& isa) {
-    if (n < 0 || n >= (I64{1} << 30) || q < 2 || q >= (I64{1} << 31)) throw nb::value_error("n or q out of range");
-    if (!isa_from_name(isa_name, isa) || !isa_supported(isa))
-        throw nb::value_error("this CPU or build has no kernels for this isa");
-    return {n, q, ends.data(), gates.data(), qudits.data(), targets.data(), first.data(), second.data(),
+    isa = checked_isa(n, q, isa_name);
+    const auto operands = [](const In<I64>& a) {
+        return Operands(reinterpret_cast<const char*>(a.data()), static_cast<Py_ssize_t>(8 * a.shape(0)));
+    };
+    return {n, q, RowList(ends.data(), gates.data()), operands(qudits), operands(targets), first.data(), second.data(),
             static_cast<I64>(ends.shape(0)), resets, std::numeric_limits<I64>::max()};
 }
 
@@ -1461,30 +1521,79 @@ std::vector<U8> bytes_of(const std::vector<U32>& values) {
     return bytes;
 }
 
+// The records of one shot, or an error at operation `where`.
+struct ShotValues {
+    SymbolError error;
+    I64 where = 0;
+    std::vector<U8> bytes;
+    I64 left_out = 0;
+
+    // Runs without the GIL.
+    ShotValues(SymbolCircuit circuit, Isa isa, U64 seed, I64 shot) {
+        const I64 q = circuit.q;
+        SymbolDraws draws(static_cast<U32>(q), seed, shot);
+        circuit.draws = &draws;
+        const RepeatedRows repeated({circuit.list, circuit.qudits, circuit.targets, circuit.first,
+                                     circuit.second, circuit.rows});
+        if (!repeated.stretches().empty()) circuit.repeated = &repeated;
+        SymbolForms out;
+        error = run_circuit(circuit, out, where, isa);
+        bytes = q < 128     ? bytes_of<std::uint8_t>(out.constant)
+                : q < 32768 ? bytes_of<std::uint16_t>(out.constant)
+                            : bytes_of<std::uint32_t>(out.constant);
+        left_out = out.left_out;
+    }
+};
+
 // (error, operation, records, left out): the bytes of the shot of symbol_shots.cpp, without the forms, and how many
 // operations did not run since their rounds repeat earlier ones.
 nb::object symbol_values(I64 n, I64 q, In<I64> ends, In<I64> gates, In<I64> qudits, In<I64> targets, In<I64> first,
                          In<I64> second, bool resets, const char* isa_name, U64 seed, I64 shot) {
     Isa isa;
-    SymbolCircuit circuit = checked_circuit(n, q, ends, gates, qudits, targets, first, second, resets, isa_name, isa);
+    const SymbolCircuit circuit =
+        checked_circuit(n, q, ends, gates, qudits, targets, first, second, resets, isa_name, isa);
     if (shot < 0) throw nb::value_error("shot out of range");
-    SymbolForms out;
-    I64 where = 0;
-    SymbolError error;
-    std::vector<U8> bytes;
+    std::optional<ShotValues> made;
     {
         nb::gil_scoped_release release;
-        SymbolDraws draws(static_cast<U32>(q), seed, shot);
-        circuit.draws = &draws;
-        const RepeatedRows repeated({circuit.ends, circuit.gates, circuit.qudits, circuit.targets, circuit.first,
-                                     circuit.second, circuit.rows});
-        if (!repeated.stretches().empty()) circuit.repeated = &repeated;
-        error = run_circuit(circuit, out, where, isa);
-        bytes = q < 128     ? bytes_of<std::uint8_t>(out.constant)
-                : q < 32768 ? bytes_of<std::uint16_t>(out.constant)
-                            : bytes_of<std::uint32_t>(out.constant);
+        made.emplace(circuit, isa, seed, shot);
     }
-    return nb::make_tuple(static_cast<I64>(error), where, numpy_array(std::move(bytes)), out.left_out);
+    return nb::make_tuple(static_cast<I64>(made->error), made->where, numpy_array(std::move(made->bytes)),
+                          made->left_out);
+}
+
+// The gates that a run reads from the store: I, the Clifford gates without a parameter, M, M_X, RESET and annotations.
+constexpr U64 kPlainGates = ((U64{1} << 17) - 1) | U64{7} << 19 | U64{3} << 34;
+
+// The records of symbol_values, straight from the flat arrays of a circuit.  None for a circuit with a loop, with
+// any other gate or with an error, which sdim/_symbol_run.py takes from there.
+nb::object symbol_values_of_store(nb::handle store, I64 n, I64 q, bool resets, const char* isa_name, U64 seed,
+                                  I64 shot) {
+    const Isa isa = checked_isa(n, q, isa_name);
+    if (shot < 0) throw nb::value_error("shot out of range");
+    const HeldStore held(store.ptr());
+    const StoreView& view = held.view;
+    std::optional<ShotValues> made;
+    {
+        nb::gil_scoped_release release;
+        const std::size_t rows = static_cast<std::size_t>(view.count);
+        bool plain = true;
+        for (std::size_t i = 0; i < rows; ++i) {
+            const std::int32_t gate = view.rows[i].gate;
+            plain &= gate >= 0 && gate < 64 && (kPlainGates >> (gate & 63) & 1);
+        }
+        if (plain) {
+            made.emplace(SymbolCircuit{n, q, RowList(view.rows), view.qudits, view.targets, nullptr, nullptr,
+                                       view.count, resets, std::numeric_limits<I64>::max()},
+                         isa, seed, shot);
+        }
+    }
+    if (!made || made->error != SymbolError::none) return nb::none();
+    // A bytearray, since the first NumPy array of a process takes as long as the shot of a small circuit.
+    PyObject* bytes = PyByteArray_FromStringAndSize(reinterpret_cast<const char*>(made->bytes.data()),
+                                                    static_cast<Py_ssize_t>(made->bytes.size()));
+    if (bytes == nullptr) throw nb::python_error();
+    return nb::steal(bytes);
 }
 
 }  // namespace
@@ -1492,6 +1601,7 @@ nb::object symbol_values(I64 n, I64 q, In<I64> ends, In<I64> gates, In<I64> qudi
 void bind_symbol_run(nb::module_& m) {
     m.def("symbol_run", &symbol_run);
     m.def("symbol_values", &symbol_values);
+    m.def("symbol_values_of_store", &symbol_values_of_store);
 }
 
 }  // namespace sdim_native

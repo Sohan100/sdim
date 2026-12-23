@@ -9,6 +9,7 @@
 // HeldStore), and take it for a moment every few milliseconds to see whether Ctrl-C was pressed.
 #include "circuit_store.hpp"
 #include "frame_events_shared.hpp"
+#include "held_store.hpp"
 #include "numpy_out.hpp"
 #include "pauli_words.hpp"
 
@@ -106,33 +107,6 @@ struct Steps {
     }
 };
 constexpr Steps kSteps;
-
-// A store whose arrays stay where they are while this lives.  An append by another thread then goes into a copy of
-// them (StoreWriter::grow), so they can be read without the GIL.  Made and ended with the GIL.
-class HeldStore {
-public:
-    explicit HeldStore(PyObject* store) {
-        if (!view.read(store)) throw nb::python_error();
-        const Py_ssize_t slots[3] = {store_slots.rows, store_slots.qudits, store_slots.targets};
-        for (; held_ < 3; ++held_)
-            if (PyObject_GetBuffer(store_slot(store, slots[held_]), &buffers_[held_], PyBUF_SIMPLE) < 0) {
-                release();
-                throw nb::python_error();
-            }
-    }
-    ~HeldStore() { release(); }
-    HeldStore(const HeldStore&) = delete;
-    HeldStore& operator=(const HeldStore&) = delete;
-
-    StoreView view;
-
-private:
-    void release() {
-        while (held_ > 0) PyBuffer_Release(&buffers_[--held_]);
-    }
-    Py_buffer buffers_[3];
-    int held_ = 0;
-};
 
 constexpr I64 kTurn = I64{1} << 21;     // operations or rows between two looks at the signals
 

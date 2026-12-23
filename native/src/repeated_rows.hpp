@@ -2,14 +2,31 @@
 // of them out (symbol_run.cpp).
 #pragma once
 
+#include "circuit_store.hpp"
+
 #include <cstdint>
 #include <vector>
 
 namespace sdim_native {
 
+// The gates of rows and where their operations end, from two arrays or from the rows of a circuit store.
+class RowList {
+public:
+    RowList(const std::int64_t* ends, const std::int64_t* gates) : ends_(ends), gates_(gates) {}
+    explicit RowList(const StoreRow* rows) : rows_(rows) {}
+    std::int64_t gate(std::int64_t row) const { return rows_ ? rows_[row].gate : gates_[row]; }
+    std::int64_t end(std::int64_t row) const { return rows_ ? rows_[row].end : ends_[row]; }
+
+private:
+    const std::int64_t *ends_ = nullptr, *gates_ = nullptr;
+    const StoreRow* rows_ = nullptr;
+};
+
 // The rows of a circuit as symbol_run.cpp has them.
 struct RowArrays {
-    const std::int64_t *ends, *gates, *qudits, *targets, *first, *second;
+    RowList list;
+    Operands qudits, targets;
+    const std::int64_t *first, *second;
     std::int64_t rows;
 };
 
@@ -27,7 +44,7 @@ public:
     std::int64_t row(std::int64_t place) const {
         return rows_.empty() ? place : rows_[static_cast<std::size_t>(place)];
     }
-    std::int64_t start(std::int64_t row) const { return row ? a_.ends[row - 1] : 0; }
+    std::int64_t start(std::int64_t row) const { return row ? a_.list.end(row - 1) : 0; }
     // How many places from `from` on, and before `to`, are the same operations as those `shift` places before.
     std::int64_t same(std::int64_t from, std::int64_t to, std::int64_t shift) const;
     // How many records of M and M_X a FEEDBACK at the places from .. to looks back at most.

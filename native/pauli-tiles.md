@@ -42,11 +42,17 @@ This is so for every q but 3. A random outcome is then noted, and 60 of them go 
 them in one pass. `symbol_panel.cpp` does it at q = 2 with ten tables of 64 sums. `symbol_digit_panel.cpp`
 does it at q > 3. It adds products without reducing them for as long as the sums fit.
 
+A random outcome changes every column with an entry in its pivot row. The pivot can be any entry of the
+measured column, and the records don't depend on it. For a column with at most 8 entries the run takes the row
+that the fewest columns have, by a count that it keeps from pivot to pivot and that gates do not update. With
+the first entry instead, n parity checks in a chain change about n^2 / 2 columns.
+
 ### One shot
 
 `_symbol_run.one_shot` runs a circuit with a value for each symbol, so no record has terms. The values are
 those that shot s of `SymbolRun.sample` gives to the symbols, through `SymbolDraws` in `symbol_shots.cpp`. Both
-return the same bytes. A random outcome of a RESET without a record stays a symbol until a record shows it.
+return the same bytes. The kernel reads the gates in place from the flat arrays of the circuit. A circuit with
+MUL, FEEDBACK or an error goes through int64 arrays made in Python. A random outcome of a RESET without a record stays a symbol until a record shows it.
 
 Such a run leaves out repeated rounds. `repeated_rows.cpp` looks at the row where each layer of measurements
 begins, and guesses a period from layers with the same rows before them. After the first round the run saves
@@ -78,6 +84,8 @@ the kernel copies it.
 | forms of the records | the numba kernel | `test_symbol_run.py::test_native_and_numba_agree` |
 | flat columns and panels | the numba kernel, on each instruction set | `test_symbol_run.py::test_flat_columns_on_every_instruction_set`, `test_flat_columns_of_digits_on_every_instruction_set` |
 | entries of the columns after a panel | the numba kernel, with fixed records after the inverse gates | `test_symbol_run.py::test_records_after_the_way_back_on_every_instruction_set` |
+| one shot from the arrays of a circuit | the first shot of many | `test_symbol_run.py::test_one_shot_from_the_store_of_a_circuit` |
+| nearly empty columns | a limit of bytes a gate | `test_symbol_run.py::test_nearly_empty_columns_stay_small` |
 | forms of the records | the law of the records from a state vector, q = 2, 3, 5 | `test_symbol_run.py::test_forms_are_the_law_of_the_records` |
 | one shot | the same shot from the forms, all q | `test_symbol_run.py::test_one_shot_is_the_first_of_many`, `test_one_shot_of_wide_circuits` |
 | repeated rounds | the same, with rounds that differ in one gate, target, phase or record | `test_symbol_run.py::test_repeated_rounds_are_left_out` and the tests after it |

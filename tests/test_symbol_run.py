@@ -3,13 +3,15 @@ sdim._symbol_run: the records of a circuit as affine forms against all branches 
 vectors, the numba twin against the extension, and shots against the forms.
 """
 import itertools
+import subprocess
+import sys
 
 import numba
 import numpy as np
 import pytest
 
 from sdim import Circuit, _backend
-from sdim._symbol_run import BLOCK, SymbolRun, TooManyTerms, circuit_arrays, one_shot
+from sdim._symbol_run import BLOCK, SymbolRun, TooManyTerms, _shot_dtype, circuit_arrays, one_shot
 from tests import _statevector
 
 BACKENDS = ["numba", "native"] if _backend._native() is not None else ["numba"]
@@ -397,6 +399,89 @@ def test_one_shot_of_wide_circuits(q, n, monkeypatch):
     for isa in _backend._native().supported_isas():
         monkeypatch.setattr(_backend, "native_isa", lambda isa=isa: isa)
         assert_same_shot(c, 11, 3)
+
+
+def shot_of_store(c, seed=3, resets=True):
+    """The records that the extension reads from the arrays of a circuit, or None."""
+    store = c.__dict__["operations"]
+    store._packed()
+    made = _backend._native().symbol_values_of_store(store, c.num_qudits, c.dimension, resets, _backend.native_isa(),
+                                                     seed, 0)
+    return made if made is None else np.frombuffer(made, dtype=_shot_dtype(c.dimension))
+
+
+@pytest.mark.skipif("native" not in BACKENDS, reason="needs the extension")
+@pytest.mark.parametrize("q", PRIMES)
+def test_one_shot_from_the_store_of_a_circuit(q):
+    """Circuits without a parameter, in rows of one operation and of many."""
+    rng = np.random.default_rng(q + 17)
+    for k in range(40):
+        n = int(rng.integers(2, 9))
+        c = Circuit(n, q)
+        for _ in range(int(rng.integers(0, 60))):
+            order, size = rng.permutation(n).tolist(), int(rng.integers(1, n // 2 + 1))
+            gate = str(rng.choice(ONE + TWO + ["M", "M_X", "RESET", "I"] * 2))
+            if gate in TWO:
+                c.add_gates(gate, order[:size], order[size:2 * size])
+            else:
+                c.add_gates(gate, order[:size])
+        for resets in (True, False):
+            want = SymbolRun(c, resets=resets).sample(1, k)[0]
+            got = shot_of_store(c, k, resets)
+            assert got.dtype == want.dtype and np.array_equal(got, want)
+        assert_same_shot(c, k, 70)
+
+
+@pytest.mark.skipif("native" not in BACKENDS, reason="needs the extension")
+def test_what_one_shot_does_not_read_from_the_store():
+    def circuit(*gates):
+        c = Circuit(3, 5)
+        for name, qudits, params in (("H", (0,), {}), ("M", (0,), {}), *gates):
+            c.add_gate(name, *qudits, **params)
+        return c
+
+    assert shot_of_store(circuit()) is not None
+    for gate in (("MUL", (1,), {"a": 2}), ("FEEDBACK", (1,), {"rec": -1, "pauli": "X"}), ("M", (3,), {}),
+                 ("N1", (0,), {"prob": 0.1})):
+        assert shot_of_store(circuit(gate)) is None
+    for gate, text in ((("M", (3,), {}), "acts on qudit 3"), (("N1", (0,), {"prob": 0.1}), "noiseless")):
+        with pytest.raises(ValueError, match=text):
+            one_shot(circuit(gate), 0)
+    assert_same_shot(circuit(("MUL", (0,), {"a": 2}), ("FEEDBACK", (1,), {"rec": -1, "pauli": "X"}), ("M", (1,), {})), 4)
+    # A loop that is still one, which the store itself writes out before any other code reads it.
+    c = circuit()
+    native, store = _backend._native(), c.__dict__["operations"]
+    store._packed()
+    native.store_open_loop(store, 3)
+    c.add_gate("M", 1)
+    native.store_close_loop(store)
+    assert native.symbol_values_of_store(store, 3, 5, True, _backend.native_isa(), 0, 0) is None
+
+
+MEMORY = """
+import resource, sys
+import numpy as np
+from sdim import Circuit
+from sdim._symbol_run import SymbolRun
+n, outcomes = 10000, 130
+c = Circuit(n, 5)
+for k in range(outcomes):
+    c.add_gate("H", 0)
+    c.add_gates("CNOT", [0] * (n - 1), list(range(1, n)))
+    c.add_gate("M", 1 + k)
+c.__dict__["operations"].block_arrays()
+before = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+SymbolRun(c)
+print((resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - before) * 1024 / (n * outcomes))
+"""
+
+
+@pytest.mark.skipif("native" not in BACKENDS, reason="needs the extension")
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the unit of ru_maxrss is that of Linux")
+def test_nearly_empty_columns_stay_small():
+    """Each outcome goes into every column and leaves a few entries there.  Flat columns take 400 MB here."""
+    done = subprocess.run([sys.executable, "-c", MEMORY], capture_output=True, text=True, check=True)
+    assert float(done.stdout) < 160         # bytes a gate
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
