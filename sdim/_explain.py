@@ -292,7 +292,7 @@ def explain_errors(circuit: Circuit, errors=None, *, one_location: bool = False,
         circuit (Circuit): A noisy Clifford circuit of prime dimension with detectors.
         errors (optional): What to explain: the `ErrorSet` of a shortest error search, any objects
             with `detectors` and `observables` dicts, or a DetectorErrorModel (each generator of
-            each mechanism).  By default the circuit's own model.
+            each mechanism).  By default the circuit's own model, each distinct effect once.
         one_location (bool): Keep only the first location of each error.
         info (StimInfo, optional): The coordinates of qudits and detectors, as `from_stim` with
             `return_info=True` gives them.
@@ -305,44 +305,73 @@ def explain_errors(circuit: Circuit, errors=None, *, one_location: bool = False,
     q = int(circuit.dimension)
     if not isprime(q):
         raise ValueError(f"explaining errors needs a prime dimension, not {q}")
+    with _gc_paused():
+        return _explain(circuit, q, errors, one_location, info)
+
+
+def _location(gate: _Gate, powers: list, basis: list, q: int, at_qudit, paulis: dict) -> FaultLocation:
+    """The fault of `powers`; the Paulis of one gate are made once (`paulis`)."""
+    record = value = None
+    for k in range(len(gate.qudits)):
+        after = gate.records[k]
+        if after is not None and powers[2 * k + (after[1] == "M_X")]:
+            record, value = after[0], powers[2 * k + (after[1] == "M_X")] % q
+    made = []
+    for vector in (powers, *basis):
+        key = tuple(vector)
+        pauli = paulis.get(key)
+        if pauli is None:
+            pauli = paulis[key] = _pauli(gate, vector, q)
+        made.append(pauli)
+    return FaultLocation(gate.instruction, gate.tick, gate.source, gate.qudits, made[0], made[1:], record,
+                         gate.probability, value, tuple(tuple(at_qudit.get(a, ())) for a in gate.qudits))
+
+
+def _explain(circuit: Circuit, q: int, errors, one_location: bool, info) -> list:
     compiled = compile_unit_responses(circuit)
     num_detectors = compiled.num_detectors
-    if errors is None:
+    default = errors is None
+    if default:
         errors = DetectorErrorModel.from_circuit(circuit)
+    targets = [{t: v % q for t, v in target.items() if v % q} for target in _targets_of(errors, num_detectors)]
+    if default:
+        targets = list({frozenset(target.items()): target for target in targets}.values())
     gates = _gates(circuit, compiled)
-    # The gates that reach each target, so that each error looks only at those that reach all of its.
-    reach: dict = {}
-    for index, gate in enumerate(gates):
-        for target in set().union(*gate.columns):
-            reach.setdefault(target, set()).add(index)
-    nothing: set = set()
-    out = []
     at_qudit = info.qubit_coords if info is not None else {}
     at_detector = info.detector_coords if info is not None else []
-    with _gc_paused():
-        for target in _targets_of(errors, num_detectors):
-            target = {t: v % q for t, v in target.items() if v % q}
-            locations: list = []
+    locations: list = [[] for _ in targets]
+    if q == 2 and all(gate.rows is None and gate.patterns is None for gate in gates):
+        # One pass over the gates: each effect of a gate is looked up among the errors asked for.
+        wanted: dict = {}
+        for index, target in enumerate(targets):
+            wanted.setdefault(frozenset(target), []).append(index)
+        wanted.pop(frozenset(), None)
+        for gate in gates:
+            _faults_of_bits(gate, frozenset())         # makes gate.effects
+            paulis: dict = {}
+            for effect, faults in gate.effects.items():
+                for index in wanted.get(effect, ()):
+                    if not (one_location and locations[index]):
+                        locations[index].append(_location(gate, *faults[0], q, at_qudit, paulis))
+    else:
+        # The gates that reach each target, so that each error looks only at those that reach all of its.
+        reach: dict = {}
+        for index, gate in enumerate(gates):
+            for t in set().union(*gate.columns):
+                reach.setdefault(t, set()).add(index)
+        nothing: set = set()
+        made: list = [{} for _ in gates]
+        for found, target in zip(locations, targets):
             sets = sorted((reach.get(t, nothing) for t in target), key=len)
             for index in sorted(sets[0].intersection(*sets[1:])) if sets else ():
-                gate = gates[index]
-                for powers, basis in (_faults_of_bits(gate, frozenset(target)) if q == 2 and gate.rows is None
-                                      and gate.patterns is None else _faults(gate, target, q)):
-                    record = value = None
-                    for k in range(len(gate.qudits)):
-                        after = gate.records[k]
-                        if after is not None and powers[2 * k + (after[1] == "M_X")]:
-                            record, value = after[0], powers[2 * k + (after[1] == "M_X")] % q
-                    locations.append(FaultLocation(gate.instruction, gate.tick, gate.source, gate.qudits,
-                                                   _pauli(gate, powers, q), [_pauli(gate, v, q) for v in basis],
-                                                   record, gate.probability, value,
-                                                   tuple(tuple(at_qudit.get(a, ())) for a in gate.qudits)))
+                for powers, basis in _faults(gates[index], target, q):
+                    found.append(_location(gates[index], powers, basis, q, at_qudit, made[index]))
                     if one_location:
                         break
-                if one_location and locations:
+                if one_location and found:
                     break
-            out.append(ExplainedError({t: v for t, v in target.items() if t < num_detectors},
-                                      {t - num_detectors: v for t, v in target.items() if t >= num_detectors},
-                                      locations, {t: tuple(at_detector[t]) for t in sorted(target)
-                                                  if t < len(at_detector) and at_detector[t]}))
-    return out
+    return [ExplainedError({t: v for t, v in target.items() if t < num_detectors},
+                           {t - num_detectors: v for t, v in target.items() if t >= num_detectors}, found,
+                           {t: tuple(at_detector[t]) for t in sorted(target)
+                            if t < len(at_detector) and at_detector[t]} if at_detector else {})
+            for target, found in zip(targets, locations)]
