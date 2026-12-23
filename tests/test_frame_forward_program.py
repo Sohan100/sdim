@@ -464,3 +464,18 @@ def test_a_scalar_changed_by_hand_gets_the_message_of_the_default_sampler(params
             Program(circuit).sample_measurements(4)
         messages.append(str(error.value))
     assert messages[0] == messages[1]
+
+
+@pytest.mark.parametrize("channel", ("2", "x", "", "dd", None, 2))
+@pytest.mark.parametrize("name", ("N1", "N2"))
+def test_a_channel_changed_by_hand_is_treated_as_by_the_default_sampler(name, channel, monkeypatch):
+    answers = []
+    for switch in ("1", "0"):
+        monkeypatch.setenv("SDIM_FRAME_EVENTS", switch)
+        circuit = one_gate(name, dict(prob=0.5), 1 if name == "N1" else 2, True)
+        circuit.operations[6].params["noise_channel"] = channel
+        try:
+            answers.append(Program(circuit).sample_measurements(4).shape)
+        except ValueError as error:
+            answers.append(str(error))
+    assert answers[0] == answers[1] and (type(answers[0]) is str) == (name == "N1")

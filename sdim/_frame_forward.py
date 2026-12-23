@@ -166,7 +166,10 @@ def kind_of(params: dict, two: bool, q: int) -> Kind | None:
     """
     if params.get("pauli_probs") is not None or (two and params.get("prob_dist") is not None):
         return _table_kind(params, two, q)
-    return _uniform_kind("2" if two else params["noise_channel"], float(params["prob"]), q)
+    channel = "2" if two else params["noise_channel"]
+    if channel == "2" and not two:
+        raise ValueError("N1 noise_channel must be 'd', 'f' or 'p'")
+    return _uniform_kind(channel, float(params["prob"]), q)
 
 
 @lru_cache(maxsize=256)
