@@ -3,9 +3,13 @@ Sparse detector rows without a dense output array: from the tiles of the event s
 draws.
 
 `SparseEventStream.sample_sparse(shots)` gives the next shots of an `EventStream` as `SparseDetectors`. They are the
-rows that `EventStream.sample` would give next, value for value, and calls of both kinds continue the one stream. A
-tile of packed rows, at most `_poisson_plan.MAX_TILE_BYTES` of them on each thread, is drawn by the kernel of the dense
-rows and read into the sparse form, natively (native/src/poisson_sparse.cpp) or in numba with the same result.
+rows that `EventStream.sample` would give next, value for value, and calls of both kinds continue the one stream.
+
+There are two ways, with the same result. Where rows have many entries, a tile of packed rows, at most
+`_poisson_plan.MAX_TILE_BYTES` of them on each thread, is drawn by the kernel of the dense rows and read into the
+sparse form, natively (native/src/poisson_sparse.cpp) or in numba. Where rows are wide and mostly zero, the native
+kernel (native/src/poisson_marks.cpp) marks the columns that the events touch and reads the row back from the marks, so
+that nothing is paid for a column without an event.
 
 `sparsify` and `sparsify_packed` turn the dense rows of a walk into the same form.
 """
@@ -18,6 +22,12 @@ from . import _backend
 from ._lazy_jit import _kernel
 from .dem import SparseDetectors, _no_sparse
 
+# The native kernel writes a row straight from its events where the packed row has at least this many bytes for each
+# event that a shot expects, and draws a dense tile and reads it where it has fewer: for q = 2, q <= 256 and above.
+# The rows are the same, so these only say which is faster. Measured on rotated surface codes of distance 3 to 21.
+_MARKS_BYTES = (150, 100, 40)
+# A task draws dense tiles of at most this many bytes at once.
+_PIECE_BYTES = 1 << 21
 # Calls of at most this many shots take the dense rows of the stream's own `sample`, which draws them alone.
 _FEW_SHOTS = 32
 _NATIVE_TYPES = (np.uint8, np.uint16, np.uint32, np.int64)
@@ -111,11 +121,23 @@ class SparseEventStream:
     """
 
     def __init__(self, dem=None, seed=None, stream=None, isa: str | None = None):
+        from ._poisson_build import build_plan
         from ._poisson_kernel import EventStream
 
-        self.stream = EventStream(dem, seed, isa=isa) if stream is None else stream
+        # The kernel of the events needs the count tables in the plan.
+        self.stream = EventStream(dem, seed, plan=build_plan(dem, True), isa=isa) if stream is None else stream
+        # Whether to draw from the events and not through a dense tile. Both give the same rows.
+        p = self.stream.plan
+        events = float(p.mean[:, 2].astype(float).sum() + p.mean[:, 1].astype(float).sum() / 2 ** 64)
+        need = _MARKS_BYTES[0 if p.dimension == 2 else 1 if p.dimension <= 256 else 2]
+        row = self.stream._stride * self.stream._dtype.itemsize
+        self._marks = _backend._native() is not None and row >= need * events
         # The tile whose rows are kept, and its rows.
         self._kept = (-1, None)
+        # (tile, dtype, offsets, columns, values, observables) of the kept tile, for calls of the same dtype.
+        self._typed = (-1, None, None, None, None, None)
+        # The tile that the last short call drew from.
+        self._begun = -1
 
     def sample_sparse(self, shots: int, dtype=np.int64) -> tuple:
         """
@@ -126,6 +148,10 @@ class SparseEventStream:
             ValueError: If shots is negative, `dtype` does not hold the values, or the stream has no more shots.
         """
         stream = self.stream
+        if shots > 0 and self._typed[1] is not None and dtype == self._typed[1]:
+            rows = self._kept_rows(shots)
+            if rows is not None:
+                return rows
         dtype = np.dtype(dtype)
         p = stream.plan
         q = p.dimension
@@ -139,7 +165,11 @@ class SparseEventStream:
             with stream._lock:
                 stream._next += shots
             return _no_sparse(shots, dtype), np.zeros((shots, observables), dtype=dtype)
-        if shots <= min(_FEW_SHOTS, size // 2) and self._kept[0] != stream._next // size:
+        tile = stream._next // size
+        # The first short call of a tile draws its shots alone. The next one draws the whole tile and keeps it.
+        if (not self._marks and shots <= min(_FEW_SHOTS, size // 2) and self._kept[0] != tile
+                and self._begun != tile):
+            self._begun = tile
             det, obs = stream.sample(shots, np.uint8 if q <= 256 else np.uint32, q == 2)
             rows = sparsify_packed(det, detectors, dtype) if q == 2 else sparsify(det, dtype)
             obs = np.unpackbits(obs, axis=1, count=observables, bitorder="little") if q == 2 else obs
@@ -157,15 +187,45 @@ class SparseEventStream:
             if at < stop:
                 parts.extend(self._tiles(at, stop))
             stream._next = stop
+            if self._kept[0] == (stop - 1) // size and stop % size:
+                self._keep(dtype)
         counts, cols, values, obs = _join(parts)
         return _sparse(counts, cols, values, dtype), obs.astype(dtype).reshape(shots, observables)
 
-    def _draw(self, tile: int, lo: int, hi: int) -> tuple:
-        """The rows of shots lo .. hi - 1 of a tile."""
+    def _marks_tiles(self, first: int, n_tiles: int, begin: int, end: int) -> tuple:
+        """
+        The rows of the shots begin .. end - 1, counted from the first shot of tile `first`, of the tiles
+        first .. first + n_tiles - 1, straight from their events.
+        """
+        from . import _poisson_plan as rules
+
         stream = self.stream
+        p = stream.plan
         detectors, observables = stream._columns
-        rows = stream.tiles(tile, 1, 1)
-        return _nonzeros(rows[lo:hi], detectors, detectors + observables, stream.plan.dimension == 2)
+        return _backend._native().poisson_marks(
+            p.blocks, p.cells, p.counts, p.guide, p.entries, p.entry, p.choice, p.choices, p.factors, p.mean, p.shots,
+            int(stream._start), int(stream._gamma), stream._stream, p.dimension, stream._nprime,
+            rules.values_per_word(p.dimension), detectors + observables, detectors, first, n_tiles, begin, end, False,
+            stream._isa)
+
+    def _draw(self, first: int, n_tiles: int, begin: int, end: int) -> list:
+        """
+        The rows of the shots begin .. end - 1, counted from the first shot of tile `first`, of the tiles
+        first .. first + n_tiles - 1, as a list of parts in order.
+        """
+        stream = self.stream
+        if self._marks and _backend._native() is not None and len(stream.plan.guide):
+            return [self._marks_tiles(first, n_tiles, begin, end)]
+        detectors, observables = stream._columns
+        size = stream.plan.shots
+        step = max(1, _PIECE_BYTES // (size * stream._stride * stream._dtype.itemsize))
+        parts = []
+        for tile in range(first, first + n_tiles, step):
+            rows = stream.tiles(tile, min(step, first + n_tiles - tile), 1)
+            skip = (tile - first) * size
+            parts.append(_nonzeros(rows[max(0, begin - skip):max(0, end - skip)], detectors, detectors + observables,
+                                   stream.plan.dimension == 2))
+        return parts
 
     def _tiles(self, at: int, stop: int) -> list:
         """The rows of shots at .. stop - 1, from whole tiles, keeping the last one if the call ends in it."""
@@ -174,19 +234,43 @@ class SparseEventStream:
         begin, end = at // size, -(-stop // size)
         partial = stop % size != 0
         n = end - begin - partial
-        parts = [None] * n
+        found = {}
         if n:
             def task(lo, hi):
-                for j in range(lo, hi):
-                    tile = begin + j
-                    parts[j] = self._draw(tile, max(0, at - tile * size), min(size, stop - tile * size))
+                tile = begin + lo
+                found[lo] = self._draw(tile, hi - lo, max(0, at - tile * size),
+                                       min((hi - lo) * size, stop - tile * size))
 
             stream._share(task, n, 0, None)
+        parts = [part for lo in sorted(found) for part in found[lo]]
         if partial:
             tile = end - 1
-            counts, cols, values, obs = self._draw(tile, 0, size)
+            counts, cols, values, obs = self._draw(tile, 1, 0, size)[0]
             offsets = np.zeros(size + 1, dtype=np.int64)
             np.cumsum(counts, out=offsets[1:])
             self._kept = (tile, (counts, cols, values, obs, offsets))
             parts.append(_slice(self._kept[1], max(0, at - tile * size), stop - tile * size))
         return parts
+
+    def _kept_rows(self, shots: int):
+        """sample_sparse for shots that are all in the kept tile, or None."""
+        stream = self.stream
+        number, _, offsets, cols, values, obs = self._typed
+        size = stream.plan.shots
+        with stream._lock:
+            tile, lo = divmod(stream._next, size)
+            if tile != number or lo + shots > size:
+                return None
+            a, b = offsets.item(lo), offsets.item(lo + shots)
+            # Copies, so that a caller who writes to them does not change the kept rows.
+            rows = SparseDetectors(offsets[lo:lo + shots + 1] - a, cols[a:b].copy(), values[a:b].copy())
+            dense = obs[lo:lo + shots].copy()
+            stream._next += shots
+        return rows, dense
+
+    def _keep(self, dtype) -> None:
+        """The kept tile once more with values of `dtype`, for `_kept_rows`."""
+        number, (_, cols, values, obs, offsets) = self._kept
+        size = self.stream.plan.shots
+        values = np.ones(len(cols), dtype=dtype) if values is None else values.astype(dtype)
+        self._typed = (number, dtype, offsets, cols, values, obs.astype(dtype).reshape(size, self.stream._columns[1]))

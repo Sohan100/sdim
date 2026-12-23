@@ -43,16 +43,15 @@ MODELS = {
 }
 
 
-def _isas():
-    """None for the numba route, and every instruction set of the native one."""
-    return [None] + native_supported_isas()
-
-
-def _stream(dem, seed, isa):
-    if isa is None:
-        with _without_native():
-            return _sparse_events.SparseEventStream(dem, seed)
-    return _sparse_events.SparseEventStream(dem, seed, isa=isa)
+def _ways(dem, seed):
+    """The streams of each route: numba's, and with every instruction set both ways to the native rows."""
+    with _without_native():
+        yield "numba", _sparse_events.SparseEventStream(dem, seed)
+    for isa in native_supported_isas():
+        for marks in (False, True):
+            stream = _sparse_events.SparseEventStream(dem, seed, isa=isa)
+            stream._marks = marks
+            yield f"{isa}, marks {marks}", stream
 
 
 def _same(got, det):
@@ -69,8 +68,7 @@ def test_event_rows_are_the_dense_rows(q, name):
     dtype = np.int64 if q > 1 << 16 else np.uint16 if q > 256 else np.uint8
     calls = [1, 1, 3, 0, 30, 1, 700, 2000, 5, 1]
     dense, obs = EventStream(dem, 11).sample(sum(calls), dtype)
-    for isa in _isas():
-        stream = _stream(dem, 11, isa)
+    for _, stream in _ways(dem, 11):
         at = 0
         for shots in calls:
             sparse, got_obs = stream.sample_sparse(shots, dtype)
@@ -84,8 +82,7 @@ def test_dense_and_sparse_calls_share_one_stream(q):
     dem = MODELS["wide"](q)
     total = 4000
     dense, obs = EventStream(dem, 3).sample(total, np.int64)
-    for isa in _isas():
-        stream = _stream(dem, 3, isa)
+    for _, stream in _ways(dem, 3):
         rng = random.Random(1)
         at = 0
         while at < total:
@@ -107,37 +104,48 @@ def test_values_that_cancel_leave_the_row(q):
                              + [ErrorMechanism(0.999999, [{1: 1}])])
     dense, _ = EventStream(dem, 5).sample(2000, np.int64)
     assert (dense[:, 0] == 0).mean() > 0.2
-    for isa in _isas():
-        sparse, _ = _stream(dem, 5, isa).sample_sparse(2000)
+    for _, stream in _ways(dem, 5):
+        sparse, _ = stream.sample_sparse(2000)
         _same(sparse, dense)
         assert (sparse.value != 0).all()
 
 
-def test_shots_do_not_depend_on_threads(monkeypatch):
+@pytest.mark.parametrize("marks", [False, True])
+def test_shots_do_not_depend_on_threads(monkeypatch, marks):
     dem = _model(3, 400, 600, 7)
     with monkeypatch.context() as patch:
         patch.setattr(_sparse_events, "_FEW_SHOTS", 0)
         for threads in (1, 4):
             patch.setattr("sdim._poisson_kernel.thread_count", lambda threads=threads: threads)
             patch.setattr("sdim._poisson_kernel._THREAD_NS", 1)
-            sparse, obs = _sparse_events.SparseEventStream(dem, 9).sample_sparse(20_000)
+            stream = _sparse_events.SparseEventStream(dem, 9)
+            stream._marks = marks and _native() is not None
+            sparse, obs = stream.sample_sparse(20_000)
             if threads == 1:
                 first = sparse, obs
     for a, b in zip((*first[0], first[1]), (*sparse, obs)):
         np.testing.assert_array_equal(a, b)
 
 
+def test_wide_and_dense_rows_take_different_ways():
+    if _native() is None:
+        pytest.skip("both ways are native")
+    wide = DetectorErrorModel(3, 4000, 0, [ErrorMechanism(0.001, [{j: 1}]) for j in range(0, 4000, 40)])
+    dense = DetectorErrorModel(3, 8, 0, [ErrorMechanism(0.3, [{j: 1}]) for j in range(8)])
+    assert _sparse_events.SparseEventStream(wide, 1)._marks
+    assert not _sparse_events.SparseEventStream(dense, 1)._marks
+
+
 def test_empty_models_and_calls():
     empty = DetectorErrorModel(3, 4, 1, [ErrorMechanism(0.0, [{0: 1}])])
-    for isa in _isas():
-        stream = _stream(empty, 1, isa)
+    for _, stream in _ways(empty, 1):
         for shots in (0, 5, 3000):
             sparse, obs = stream.sample_sparse(shots)
             assert sparse.num_shots == shots and not len(sparse.value) and obs.shape == (shots, 1) and not obs.any()
     with pytest.raises(ValueError):
-        _stream(MODELS["small"](5), 1, None).sample_sparse(-1)
+        _sparse_events.SparseEventStream(MODELS["small"](5), 1).sample_sparse(-1)
     with pytest.raises(ValueError):
-        _stream(MODELS["small"](65537), 1, None).sample_sparse(1, np.uint16)
+        _sparse_events.SparseEventStream(MODELS["small"](65537), 1).sample_sparse(1, np.uint16)
 
 
 @pytest.mark.parametrize("q", DIMENSIONS)

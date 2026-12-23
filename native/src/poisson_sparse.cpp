@@ -172,7 +172,10 @@ nb::object row_nonzeros(nb::ndarray<const T, nb::ndim<2>, nb::c_contig, nb::devi
     }
     const size_t n = found.n;
     nb::object made = bits ? nb::none() : owned_array(std::vector<uint32_t>(found.values.begin(), found.values.begin() + n));
-    nb::object cols = numpy_array<int64_t>(std::vector<int64_t>(found.cols.begin(), found.cols.begin() + n), n);
+    nb::object cols = numpy_copy<int64_t>(found.cols.data(), n);
+    if (cols.is_none()) {
+        cols = numpy_array<int64_t>(std::vector<int64_t>(found.cols.begin(), found.cols.begin() + n), n);
+    }
     if (found.cols.size() > kKeptEntries) {
         found = Found();
     }
