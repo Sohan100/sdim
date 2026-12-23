@@ -99,6 +99,10 @@ set(SDIM_SOURCES src/module.cpp src/cpu.cpp src/axpy_mod.cpp src/tableau_run.cpp
     src/decode_presolve.cpp
     src/decode_tables.cpp
     src/output_pool.cpp
+    src/pauli_run.cpp
+    src/pauli_rows.cpp
+    src/symbol_run.cpp
+    src/symbol_shots.cpp
     src/phase_space.cpp src/xdem_one.cpp src/xdem_read.cpp
     src/xdem_shots.cpp src/xdem_write.cpp
     src/magic_compile.cpp src/magic_shots.cpp
@@ -114,7 +118,9 @@ set(SDIM_SOURCES src/module.cpp src/cpu.cpp src/axpy_mod.cpp src/tableau_run.cpp
     src/poisson_out.cpp
     src/poisson_out_q.cpp
     src/poisson_build.cpp
-    src/frame_forward.cpp)
+    src/poisson_new.cpp
+    src/frame_forward.cpp
+    src/periods.cpp)
 
 # A build that fails is retried without CMake (pyproject.toml), and for an editable install that
 # retry has no .pth file, so it falls back to scikit-build-core's own import hook, which imports

@@ -8,6 +8,7 @@ wheel builds in CI), where they fail instead.
 """
 
 import os
+import re
 import subprocess
 import sys
 
@@ -63,7 +64,9 @@ def test_numba_twin_against_python_integers(q):
 def test_native_gives_the_bytes_of_numba_for_every_isa(q):
     _require_native()
     isas = _backend.native_supported_isas()
-    assert isas[0] == "scalar" and _backend.native_isa() == isas[-1]
+    # The set that SDIM_NATIVE_ISA names, else the widest that the CPU supports.
+    in_use = os.environ.get("SDIM_NATIVE_ISA", "").strip().lower() or isas[-1]
+    assert isas[0] == "scalar" and _backend.native_isa() == in_use
     for n in LENGTHS:
         for seed in range(2):
             x, y, c = _inputs(q, n, seed)
@@ -239,6 +242,42 @@ def test_the_avx2_kernel_of_the_chain_needs_bmi_and_lzcnt():
     assert kernels(xcr0=0x3) == ["scalar"] * 4
     # No words at all, as on another architecture.
     assert _native.chain_kernel_from_cpuid("avx2", 0, 0, 0, 0, 0, 0, 0, False) == "scalar"
+
+
+def test_the_avx2_kernel_of_the_forward_frame_needs_bmi():
+    """The AVX2 kernel of FrameForward uses BMI1 and BMI2, which the avx2 level does not ask for."""
+    _require_native()
+    from sdim import _native
+
+    def kernels(**cpu):
+        return [_native.forward_kernel_from_cpuid(isa, *_x86_words(**cpu)) for isa in ("avx512", "avx2", "sse2", "scalar")]
+
+    if kernels() == ["scalar"] * 4:
+        assert set(_backend.native_supported_isas()) <= {"scalar", "neon"} or sys.platform == "win32"
+        pytest.skip("this build has the plain kernel only")
+    assert kernels() == ["avx512", "avx2", "scalar", "scalar"]
+    assert kernels(drop={"avx512f"}) == ["avx2", "avx2", "scalar", "scalar"]
+    for feature in _AVX2_NEEDS | {"bmi1", "bmi2"}:
+        assert kernels(drop={feature}) == ["scalar"] * 4, feature
+    assert _x86_isas(drop={"bmi2"}) == ["sse2", "avx2"]
+
+
+def test_kernels_with_bmi_below_avx512_are_picked_by_their_own_check():
+    """A file with an AVX2 kernel compiled for BMI1, BMI2 or LZCNT must ask x86_bmi_kernel: avx2 promises none of them."""
+    src = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "native", "src")
+    if not os.path.isdir(src):
+        pytest.skip("needs the native/ sources")
+    found = set()
+    for name in sorted(os.listdir(src)):
+        if name.endswith((".cpp", ".hpp", ".h")):
+            with open(os.path.join(src, name), encoding="utf-8") as f:
+                text = f.read()
+            for features in re.findall(r'"([a-z0-9.,=-]+)"', text):
+                names = set(features.split(","))
+                if names & {"bmi", "bmi2", "lzcnt"} and len(names) > 1 and "avx512f" not in names:
+                    found.add(name)
+                    assert "x86_bmi_kernel(" in text, (name, features)
+    assert found == {"dem_chain.cpp", "frame_forward.cpp"}
 
 
 def test_the_extension_module_checks_its_own_arguments():
@@ -1096,7 +1135,6 @@ def test_native_sources_keep_gnu_extensions_to_gnu_branches():
     defined(__SIZEOF_INT128__), or after the branch of defined(_MSC_VER) && !defined(__clang__).
     benchmarks/xplat/windows/msvc_lint.sh checks more.
     """
-    import re
     src = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "native", "src")
     if not os.path.isdir(src):
         pytest.skip("needs the native/ sources")

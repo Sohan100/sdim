@@ -678,3 +678,40 @@ def test_the_cost_of_a_sampler_changes_no_row(name, monkeypatch):
         np.testing.assert_array_equal(got[0], want[0])
         np.testing.assert_array_equal(got[1], want[1])
     assert pieces == [True, False]
+
+
+def test_arrays_out_of_range_are_left_to_python(native, monkeypatch):
+    big = 2 ** 62 + 1
+    assert native.magic_chain_sums(3, np.array([big, 1]), np.array([-1, 0])) is None
+    assert native.magic_chain_sums(3, np.array([-big, 1]), np.array([-1, 0])) is None
+    np.testing.assert_array_equal(native.magic_chain_sums(3, np.array([2, 2]), np.array([-1, 0])), [2, 1])
+
+    circuit = Circuit(1, 2)
+    circuit.add_gate("H", 0)
+    circuit.add_gate("T", 0)
+    circuit.add_gate("N1", 0, prob=0.1, noise_channel="f")
+    circuit.add_gate("T_INV", 0)
+    circuit.add_gate("M_X", 0)
+    circuit.add_gate("DETECTOR", expr="rec[-1]")
+    calls = []
+    stage = magic._native_stage
+
+    def spy(name, *args):
+        calls.append((name, args))
+        return stage(name, *args)
+
+    monkeypatch.setattr(magic, "_native_stage", spy)
+    magic.to_dem(circuit)
+    named = dict(calls)
+    good = named["magic_check_model"]
+    assert native.magic_check_model(*good)
+    for d in (0, 1, -3, 2 ** 31):
+        assert not native.magic_check_model(d, *good[1:])
+    for modulus in (0, -8, 2 ** 62):
+        assert not native.magic_check_model(*good[:3], modulus, *good[4:])
+    args = list(named["magic_compile"])
+    at = next(i for i, a in enumerate(args) if a is magic._PROBE_COUNT)
+    assert native.magic_compile(*args)[2] is not None
+    for count in (-1, 5, 1000):
+        args[at] = np.full_like(magic._PROBE_COUNT, count)
+        assert native.magic_compile(*args)[2] is None

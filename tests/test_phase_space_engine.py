@@ -364,6 +364,7 @@ def test_plain_python_kernels():
 import random, sys, warnings
 import numpy as np
 sys.path.append({root!r})
+import cirq     # before the filter, since old releases of its packages warn when they load
 warnings.simplefilter("error")
 from tests.test_phase_space_engine import compiled, noise_circuit
 for q in (3, 5, 2147483629):

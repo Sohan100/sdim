@@ -1956,10 +1956,21 @@ void run_avx512(const Plan& p, const Table* table, Run<R>& run, int words, int64
 }
 #endif
 
+// The kernel for `isa` on a CPU with these words. The AVX2 one uses BMI1 and BMI2, which the avx2 level does not promise.
+Isa kernel_of(Isa isa, const X86Words& words) {
+#ifdef SDIM_FF_X86
+    return x86_bmi_kernel(isa_name(isa), words);
+#else
+    (void)isa, (void)words;
+    return Isa::scalar;
+#endif
+}
+
 template <class R>
 void sample_as(const Plan& p, const Table* table, R ring, uint64_t start, uint64_t gamma, nb::handle slow_count, int64_t first, int64_t count, Target out, Isa isa) {
     Run<R> run(p, ring, start, gamma, slow_count);
     std::vector<uint64_t>& rows = run.rows();
+    [[maybe_unused]] const Isa kernel = kernel_of(isa, x86_words());
     const int least = static_cast<int>(p.shots / 64), most = std::max(least, 8);
     while (count > 0) {
         const int64_t skip = first % p.shots;
@@ -1969,9 +1980,9 @@ void sample_as(const Plan& p, const Table* table, R ring, uint64_t start, uint64
         while (words < most && reach() < count) words *= 2;
         const int64_t now = std::min(count, reach());
 #ifdef SDIM_FF_X86
-        if (isa == Isa::avx512) {
+        if (kernel == Isa::avx512) {
             run_avx512(p, table, run, words, first, now, out, isa, rows);
-        } else if (isa == Isa::avx2) {
+        } else if (kernel == Isa::avx2) {
             run_avx2(p, table, run, words, first, now, out, isa, rows);
         } else
 #endif
@@ -2376,6 +2387,13 @@ uint64_t next_uint64(nb::handle capsule) {
 void bind_frame_forward(nb::module_& m) {
     m.def("next_uint64", &next_uint64);
     m.def("read_list_sums", &read_list_sums);
+    m.def("forward_kernel_from_cpuid", [](const std::string& isa, uint32_t max_leaf, uint32_t leaf1_ecx, uint32_t leaf1_edx,
+                                          uint32_t leaf7_ebx, uint32_t max_ext_leaf, uint32_t ext1_ecx, uint64_t xcr0, bool os_zmm) {
+        Isa asked;
+        if (!isa_from_name(isa, asked)) throw nb::value_error("unknown instruction set");
+        return std::string(isa_name(kernel_of(asked, {max_leaf, leaf1_ecx, leaf1_edx, leaf7_ebx, max_ext_leaf, ext1_ecx, xcr0, os_zmm})));
+    }, "The kernel (\"scalar\", \"avx2\" or \"avx512\") that FrameForward.sample runs for `isa` on an x86-64 CPU with these CPUID "
+       "words and XCR0. Always \"scalar\" in a build without those kernels. For tests.");
     nb::class_<FrameForward>(m, "FrameForward")
         .def(nb::init<int64_t, int64_t>())
         .def("read", &FrameForward::read)
