@@ -74,10 +74,20 @@ slicing, iteration, `reversed`, `in`, `index`, `count`, `==` in both directions,
 2. `json.dumps(results, default=vars)` raises `TypeError`, because the encoder meets a type that isn't a list. Code in
    C that asks for an exact list would fail too.
 3. The pickle of a four-shot list was 246 bytes against 222. That is the fourth operation that differs.
-4. Reading every object costs more than today. A slot-by-slot loop took 345 to 490 ns per result, against about 145 ns
-   to build and read one today. The collector causes the difference. With it off the loop took 161 ns. Making all
-   slots in one pass at the first loop, with the collector paused, should remove most of that, at the price of making
-   objects a user may never read. I haven't measured it.
+4. Reading every object costs more than today. Today a result takes 125 ns to build and 19 ns to read. With one
+   `ShotList` built at a time, a slot-by-slot loop took 347 ns per result (371 ns at q = 65537). The collector causes
+   the difference, and with it off the loop took 161 ns. We also measured the other choice, which builds all slots in
+   one pass at the first loop with the collector paused:
+
+   | | one slot at a time | all slots at the first loop |
+   |---|---:|---:|
+   | loop over all 2,000,000 results, per result | 347 ns | 235 ns |
+   | the same at q = 65537 | 371 ns | 256 ns |
+   | loop over one slot of 10,000 shots only | 1.9 ms | 449 ms |
+
+   All slots at once takes a third off a full loop and comes close to what building and reading cost today. A user
+   who loops over one slot then pays 449 ms and holds the memory of all 200 slots. We would keep one slot at a time.
+   Most users who want the gain will read a few slots or use `sample_measurements`.
 5. Memory after every object has been read is the same as today, plus the arrays.
 6. Two threads that read one slot at the same moment could get two different objects for one shot. The real version
    needs a lock. The prototype has none.

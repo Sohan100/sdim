@@ -29,7 +29,7 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from shotlist import ShotList  # noqa: E402
 
-FORMS = ("today", "native", "slots", "slots_native", "shared", "lazy")
+FORMS = ("today", "native", "slots", "slots_native", "shared", "lazy", "lazy_group")
 
 
 @cache
@@ -62,7 +62,7 @@ def make(form: str, records: np.ndarray, q: int) -> list:
     with _gc_paused():
         for slot, row in enumerate(records):
             deterministic = slot % 2 == 0
-            if form == "lazy":
+            if form.startswith("lazy"):
                 out.append([ShotList(cls, slot, deterministic, row.astype(np.int32 if q > 65536 else np.uint16))])
                 continue
             shots: list = []
@@ -75,6 +75,10 @@ def make(form: str, records: np.ndarray, q: int) -> list:
                 made = {v: cls(slot, deterministic, v) for v in set(values)}
                 shots.extend(map(made.__getitem__, values))
             out.append([shots])
+    if form == "lazy_group":
+        group = [rounds[0] for rounds in out]
+        for member in group:
+            member.group = group
     return out
 
 

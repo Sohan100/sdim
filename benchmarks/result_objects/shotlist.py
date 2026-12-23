@@ -2,7 +2,8 @@
 A throwaway list of one slot's shots, held as values until someone looks. Not part of sdim.
 
 Reading one shot builds its result object and keeps it, so `shots[3] is shots[3]` and a changed attribute
-stays. A loop over the shots, or a call that changes the list, turns it into a real list once.
+stays. A loop over the shots, or a call that changes the list, turns it into a real list once. With a `group`,
+the first such use turns every list of the group into a real list in one pass.
 """
 
 from __future__ import annotations
@@ -16,12 +17,13 @@ from sdim._gc import _gc_paused
 
 
 class ShotList(MutableSequence):
-    __slots__ = ("cls", "qudit", "deterministic", "values", "made", "items")
+    __slots__ = ("cls", "qudit", "deterministic", "values", "made", "items", "group")
 
     def __init__(self, cls, qudit: int, deterministic: bool, values: np.ndarray, made: dict | None = None):
         self.cls, self.qudit, self.deterministic, self.values = cls, qudit, deterministic, values
         self.made = made if made is not None else {}  # index -> object already handed out
         self.items = None                             # the real list, once changed
+        self.group = None                             # the lists to make together
 
     def _one(self, index: int):
         found = self.made.get(index)
@@ -32,12 +34,17 @@ class ShotList(MutableSequence):
     def _list(self) -> list:
         if self.items is None:
             with _gc_paused():  # as sdim pauses it where it makes these objects today
-                items = list(map(self.cls, repeat(self.qudit, len(self.values)), repeat(self.deterministic),
-                                 self.values.tolist()))
+                for member in self.group or (self,):
+                    member._build()
+        return self.items
+
+    def _build(self) -> None:
+        if self.items is None:
+            items = list(map(self.cls, repeat(self.qudit, len(self.values)), repeat(self.deterministic),
+                             self.values.tolist()))
             for index, found in self.made.items():
                 items[index] = found
             self.items, self.values, self.made = items, None, None
-        return self.items
 
     def __len__(self):
         return len(self.values) if self.items is None else len(self.items)
