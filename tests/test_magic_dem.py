@@ -725,3 +725,12 @@ def test_large_d_export_and_lines_run_in_seconds(d):
                       sum(len(mech.generators[0]) for mech in lines.mechanisms), len(text.splitlines()))
     assert sizes[d] == sizes[3]
     assert elapsed < 30.0
+
+
+@pytest.mark.parametrize("gauge", (2 ** 63 - 1, 2 ** 63, 2 ** 70))
+def test_a_count_outside_int64_is_read_and_written(gauge):
+    """The extension takes int64 counts, and the Python code the others."""
+    text = f"DIMENSION 3\nDETECTORS 2\nOBSERVABLES 0\nAXES 0\nGAUGE {gauge}\n"
+    model = MagicDetectorErrorModel.from_text(text)
+    assert model.num_gauge_columns == gauge and str(model) == text
+    assert MagicDetectorErrorModel.from_text(str(model)) == model

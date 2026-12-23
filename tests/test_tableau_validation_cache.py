@@ -17,6 +17,19 @@ from sdim import Program, _backend
 from sdim.circuit import Circuit, operations_of
 
 
+@pytest.fixture(autouse=True, params=["arrays", "runner"])
+def path(request, monkeypatch):
+    """
+    Every test runs on both paths of one plain shot: straight from the arrays of the store, which
+    keeps its own check (FlatOps), and through the runner, with the check that is kept here.
+    """
+    if request.param == "runner":
+        monkeypatch.setattr(Program, "_flat_shot", lambda self: None)
+    elif _backend._native() is None:
+        pytest.skip("shots from the arrays need sdim._native")
+    return request.param
+
+
 def _circuit():
     c = Circuit(5, 2)
     c.add_gate("H", 0)
@@ -64,7 +77,7 @@ def _run(circuit, form):
 def _uncached(circuit, form):
     """What the call gives with the store's kept checks dropped, so it validates from scratch."""
     if _is_store(circuit):
-        for key in ("record_excess", "detector_events"):
+        for key in ("record_excess", "detector_events", "flat_operations"):
             operations_of(circuit)._derived.pop(key, None)
     return _run(circuit, form)
 
@@ -152,10 +165,15 @@ def test_a_made_list_is_checked_every_call():
     assert _run(circuit, "simulate")[0] == "ok"
 
 
-def test_the_kept_check_is_used():
+def test_the_kept_check_is_used(path):
     if not _watching():
         pytest.skip("no dict watcher here (Python 3.11 or no extension)")
     circuit = _circuit()
     _run(circuit, "simulate")
+    if path == "arrays":
+        kept = operations_of(circuit)._derived["flat_operations"]
+        _run(circuit, "simulate")
+        assert _is_store(circuit) and operations_of(circuit)._derived["flat_operations"] is kept
+        return
     _run(circuit, "simulate")
     assert _is_store(circuit) and operations_of(circuit)._derived.get("detector_events") is not None

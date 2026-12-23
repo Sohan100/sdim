@@ -13,21 +13,27 @@ FEEDBACK = {"X": (1, 0), "X_INV": (-1, 0), "Z": (0, 1), "Z_INV": (0, -1), "Y": (
 MAX_STATES = 2_000_000
 
 
-def gate_map(name: str, q: int, scalar: int = 1) -> tuple:
+def _composite(q: int) -> bool:
+    return any(q % p == 0 for p in range(2, int(q ** 0.5) + 1))
+
+
+def gate_map(name: str, q: int, scalar: int = 1, weyl: bool | None = None) -> tuple:
     """
     (S, t) with U A(u) U^dag = A(S u + t), for points u = (x, z) or (x_a, z_a, x_b, z_b).
 
     Args:
         name (str): The canonical name of a Clifford gate that is not a noise gate.
-        q (int): An odd prime.
+        q (int): An odd number.
         scalar (int): The scalar of MUL.
+        weyl (bool | None): Whether P is the WeylTableau's, which has no offset.  None takes sdim's
+            default tableau: the WeylTableau at composite q.
 
     Returns:
         tuple: The matrix S and the vector t, with entries in [0, q).
     """
     sign = -1 if name.endswith("_INV") else 1
     base = name.removesuffix("_INV")
-    half = (q + 1) // 2
+    half = 0 if (_composite(q) if weyl is None else weyl) else (q + 1) // 2
     offset = np.zeros(4 if base in ("CNOT", "CZ", "SWAP") else 2, dtype=np.int64)
     linear = np.eye(offset.shape[0], dtype=np.int64)
     if base == "X":

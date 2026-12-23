@@ -48,6 +48,8 @@ from collections import namedtuple
 
 import numpy as np
 
+from sdim.unitary import generate_tau, isprime
+
 # A forced Pauli fault: X^x Z^z on `qudit`, applied right after the instruction circuit.operations[after].
 # after = -1 places it before the first instruction.  Several faults at one place apply in list order.
 Fault = namedtuple("Fault", ["after", "qudit", "x", "z"])
@@ -109,7 +111,7 @@ def t_matrix(d: int) -> np.ndarray:
     return np.diag([w ** (k ** 3 * inverse_six % d) for k in range(d)]).astype(complex)
 
 
-def gate_matrix(name: str, d: int, params: dict | None = None) -> np.ndarray:
+def gate_matrix(name: str, d: int, params: dict | None = None, weyl: bool | None = None) -> np.ndarray:
     """
     The matrix of one sdim gate (by its canonical name) at prime dimension q.
 
@@ -117,13 +119,15 @@ def gate_matrix(name: str, d: int, params: dict | None = None) -> np.ndarray:
     with a the control (first) qudit: index a * q + b.
 
     Conventions (sdim's): X|k> = |k + 1>, Z = diag(w^k), H[j, k] = w^(j k) / sqrt(q),
-    P = diag(w^(k (k - 1) / 2)) for odd q and diag(i^(k^2)) = diag(1, i) at q = 2, CNOT|a, b> = |a, b + a>,
+    P = diag(w^(k (k - 1) / 2)) for odd prime q, diag(tau^(k^2)) for odd composite q (see `gate_matrix`) and diag(i^(k^2)) = diag(1, i) at q = 2, CNOT|a, b> = |a, b + a>,
     CZ = diag(w^(a b)), MUL|k> = |a k>, and each _INV gate is the inverse.
 
     Args:
         name (str): The canonical gate name (CircuitInstruction.name).
         d (int): The dimension, a prime.
         params (dict, optional): The gate's parameters (MUL's a or scalar).
+        weyl (bool, optional): Whether P is the WeylTableau's, tau^(k^2), and not the
+            ExtendedTableau's.  None takes sdim's default tableau: the WeylTableau at composite d.
 
     Returns:
         np.ndarray: The complex matrix.
@@ -150,6 +154,8 @@ def gate_matrix(name: str, d: int, params: dict | None = None) -> np.ndarray:
     if name in ("P", "P_INV"):
         if d == 2:
             p = np.diag([1, 1j])
+        elif weyl if weyl is not None else not isprime(d):
+            p = np.diag(generate_tau(d) ** (k * k % (2 * d))).astype(complex)
         else:
             p = np.diag(w ** (k * (k - 1) // 2)).astype(complex)
         return p if name == "P" else p.conj().T

@@ -1,0 +1,411 @@
+"""
+Something uses a circuit before each line of circuit.py that a change or read of the same circuit runs, as a
+signal handler can.  Each circuit must have the calls of the one or the other order of the two.
+
+    python tests/test_store_changes.py          every operation on every circuit, some minutes
+    python tests/test_store_changes.py 0 4      the first of four parts of that
+"""
+import itertools
+import linecache
+import sys
+
+import pytest
+
+import sdim.circuit as module
+from sdim import Circuit
+from sdim.circuit import _OperationStore
+from sdim.stim_io import from_stim
+
+# The first append stores the extension in the list that a test here replaces.
+Circuit(1, 2).add_gate("H", 0)
+
+
+def _written_out(operations):
+    """The calls of a circuit's operations, without a change of a store: of a copy of its arrays."""
+    if type(operations) is _OperationStore:
+        copy = _OperationStore()
+        for name in ("rows", "qudits", "targets", "terms", "term_ends", "heads", "params", "pending", "odd"):
+            setattr(copy, name, getattr(operations, name).copy())
+        copy.params = [dict(p) if type(p) is dict else p for p in copy.params]
+        copy.folded = operations.folded
+        operations = copy.instructions()
+    return tuple([(op.gate_name, op.qudit_index, op.target_index, str(op.params)) for op in operations])
+
+
+def _calls(circuit):
+    return _written_out(circuit.__dict__["operations"])
+
+
+def _in_arrays(circuit, calls):
+    """Whether what the compile passes read has these calls too.  Also of a copy, which starts from the arrays."""
+    for store in (circuit.__dict__["operations"], circuit.copy().__dict__["operations"]):
+        if type(store) is not _OperationStore:
+            continue
+        arrays = store.block_arrays()
+        if arrays is None:                          # a qudit that the arrays do not hold
+            continue
+        _, gates, kinds, params, size, qudits, targets, ends = arrays
+        names, found, start = {block[2]: block[6] for block in store._tuples()}, [], 0
+        for block, end in enumerate(ends):
+            for k in range(start, end):
+                found.append((names[gates[block]], int(qudits[k]) if kinds[block] & 1 else None,
+                              int(targets[k]) if kinds[block] & 2 else None, str(params[block])))
+            start = end
+        if tuple(found) != tuple([(name.upper(), *rest) for name, *rest in calls]) or size != len(calls):
+            return False
+    return True
+
+
+def _stim():
+    return from_stim("REPEAT 5 {\nH 0\nM 0\n}\nM 0\n")
+
+
+def _stim_nested():
+    return from_stim("H 0\nREPEAT 2 {\nM 0 1\nREPEAT 3 {\nCX 0 1\nM 1\nDETECTOR rec[-1] rec[-2]\n}\n"
+                     "X_ERROR(0.25) 1\n}\nDETECTOR rec[-1]\n")
+
+
+def _plain():
+    circuit = Circuit(2, 2)
+    circuit.add_gate("H", 0)
+    circuit.add_gate("N1", 1, prob=0.125, noise_channel="d")
+    circuit.add_gate("X", 2 ** 70)                  # a call that the arrays do not hold
+    circuit.add_gate("M", [0, 1])
+    return circuit
+
+
+def _held():
+    """_plain without the call that the arrays do not hold."""
+    circuit = Circuit(2, 2)
+    circuit.add_gate("H", 0)
+    circuit.add_gate("N1", 1, prob=0.125, noise_channel="d")
+    circuit.add_gate("M", [0, 1])
+    circuit = circuit + _piece()
+    circuit *= 2
+    circuit.add_gate("CNOT", 0, 1)
+    return circuit
+
+
+def _joined():
+    circuit = _plain() + _piece()
+    circuit += _plain()
+    circuit.add_gate("P", 1)
+    return circuit
+
+
+def _looped():
+    circuit = _joined() * 3
+    circuit.add_gate("CNOT", 0, 1)
+    return circuit
+
+
+def _read_before(make):
+    def made():
+        circuit = make()
+        circuit.__dict__["operations"].count()      # its loops are written out, and kept
+        circuit.add_gate("P", 0)
+        return circuit
+    made.__name__ = make.__name__ + "_read"
+    return made
+
+
+def _empty():
+    return Circuit(2, 2)
+
+
+def _piece():
+    circuit = Circuit(2, 2)
+    circuit.add_gate("P", 0)
+    circuit.add_gate("N1", 0, prob=0.5, noise_channel="d")
+    return circuit
+
+
+def _late():
+    circuit = Circuit(2, 2)
+    circuit.add_gate("X", 1)
+    circuit.add_gate("M", 1)
+    return circuit
+
+
+def _twice():
+    circuit = _joined()
+    circuit += _piece()                             # the next one makes a loop
+    return circuit
+
+
+CIRCUITS = {make.__name__.strip("_"): make for make in (
+    _stim, _stim_nested, _plain, _held, _joined, _looped, _twice, _read_before(_stim), _read_before(_looped), _empty)}
+
+
+def _iadd(circuit):
+    circuit += _piece_of[0]
+
+
+def _imul(circuit):
+    circuit *= 2
+
+
+def _join(circuit):
+    if not store_of(circuit).join(store_of(_piece_of[0]).share()):
+        circuit.operations.extend(_piece_of[0].operations)      # as Circuit.__iadd__ does
+
+
+def _clear(circuit):
+    circuit.operations.clear()
+
+
+def store_of(circuit):
+    return circuit.__dict__["operations"]
+
+
+_piece_of = [None]
+# What is done: the work, the calls of its result (or None) and of the circuit afterwards, given those of the circuit.
+OPERATIONS = {
+    "copy": (lambda c: c.copy(), lambda a, p: a, lambda a, p: a),
+    "sum": (lambda c: c + _piece_of[0], lambda a, p: a + p, lambda a, p: a),
+    "sum_behind": (lambda c: _piece_of[0] + c, lambda a, p: p + a, lambda a, p: a),
+    "product": (lambda c: c * 3, lambda a, p: 3 * a, lambda a, p: a),
+    "iadd": (_iadd, None, lambda a, p: a + p),
+    "imul": (_imul, None, lambda a, p: 2 * a),
+    "cover": (lambda c: store_of(c)._cover() and None, None, lambda a, p: a),
+    "join": (_join, None, lambda a, p: a + p),
+    "count": (lambda c: store_of(c).count(), None, lambda a, p: a),
+    "text": (lambda c: str(store_of(c)), None, lambda a, p: a),
+    "arrays": (lambda c: store_of(c).block_arrays() and None, None, lambda a, p: a),
+    "runs_gate": (lambda c: store_of(c).runs_gate({29}) and None, None, lambda a, p: a),
+    "gate": (lambda c: c.add_gate("P", 0), None, None),
+    "list": (lambda c: list(c.operations), lambda a, p: a, lambda a, p: a),
+    "clear": (_clear, None, None),
+}
+HANDLERS = ("read", "copy", "join", "gate", "list", "arrays", "product")
+
+
+def _at_line(number, act, work):
+    """Runs work() with act() before the line `number` that circuit.py runs in it.  (the line or None, the result)"""
+    seen, line = [0], [None]
+
+    def trace(frame, event, _):
+        if frame.f_code.co_filename != module.__file__:
+            return None
+        if event == "line":
+            seen[0] += 1
+            if seen[0] == number:
+                line[0] = f"{frame.f_lineno} {linecache.getline(module.__file__, frame.f_lineno).strip()[:100]}"
+                sys.settrace(None)
+                act()
+        return trace
+    old = sys.gettrace()
+    sys.settrace(trace)
+    try:
+        made = work()
+    finally:
+        sys.settrace(old)
+    return line[0], made
+
+
+def _check(make, operation, handler, step=1, first=1):
+    """The number of lines, and those before which `handler` gave a circuit other calls than it should have."""
+    work, result, after = OPERATIONS[operation]
+    base, piece, late, gate = _calls(make()), _calls(_piece()), _calls(_late()), ()
+    alone = make()
+    _piece_of[0] = _piece()
+    work(alone)
+    if after is None:           # what the operation adds, or all gone
+        end = _calls(alone)
+        done = (lambda a, p: a + end[len(base):]) if operation == "gate" else None
+    else:
+        done = after
+        assert _calls(alone) == after(base, piece)
+    if handler == "gate":
+        one = Circuit(2, 2)
+        one.add_gate("X", 0)
+        gate = _calls(one)
+    more = {"join": late, "gate": gate}.get(handler, ())
+    results = {result(a, piece) for a in (base, base + more)} if result else None
+    if operation == "sum_behind":
+        results = {piece + a for a in (base, base + more)}
+    if operation == "count":        # of calls, not of operations
+        rows = store_of(make()).count()
+        results = {rows, rows + {"join": 2, "gate": 1}.get(handler, 0)}
+    if done is None:
+        finals = {(), more}
+    else:
+        finals = {done(base + more, piece), done(base, piece) + more}
+    # What the handler can find: the circuit before or after the operation, or its list without all of its calls.
+    wrong, number = [], first
+    while True:
+        circuit, taken = make(), []
+        _piece_of[0] = _piece()
+
+        def act():
+            store = store_of(circuit)
+            if handler == "read":
+                taken.append(str(store) if type(store) is _OperationStore else str(circuit))
+            elif handler == "copy":
+                taken.append(circuit.copy())
+            elif handler == "join":
+                other = _late()
+                circuit.__iadd__(other)
+            elif handler == "gate":
+                circuit.add_gate("X", 0)
+            elif handler == "list":
+                circuit.operations
+            elif handler == "product":
+                taken.append(circuit * 2)
+            elif type(store) is _OperationStore:
+                store.block_arrays()
+        line, made = _at_line(number, act, lambda: work(circuit))
+        if line is None:
+            return number - 1, wrong
+        now = _calls(circuit)
+        good = now in finals and _in_arrays(circuit, now)
+        good = good and _calls(circuit * 2) == 2 * now and _calls(circuit) == now
+        if results is not None:
+            got = made if type(made) is int else _written_out(made) if type(made) is list else _calls(made)
+            good = good and got in results and (type(made) is not Circuit or _in_arrays(made, got))
+        if handler in ("copy", "product"):
+            times, got = 1 + (handler == "product"), _calls(taken[0])
+            good = good and got in {times * base, times * finals_of(base, piece, done)} and _in_arrays(taken[0], got)
+        elif handler == "read":
+            good = good and taken[0].count("\n") + bool(taken[0]) in {_operations(base), _operations(finals_of(base, piece, done))}
+        good = good and _calls(_piece_of[0]) == piece
+        if not good:
+            wrong.append((number, line, len(base), len(now)))
+        number += step
+
+
+def finals_of(base, piece, done):
+    return () if done is None else done(base, piece)
+
+
+def _operations(calls):
+    return len(calls)
+
+
+@pytest.fixture(params=["native", "python"])
+def mode(request, monkeypatch):
+    if request.param == "native" and module._NATIVE_STORE[0] is None:
+        pytest.skip("needs the C++ extension")
+    if request.param == "python":
+        monkeypatch.setattr(module, "_NATIVE_STORE", [None])
+        monkeypatch.setattr(module, "_append_known", module._no_append_known)
+    monkeypatch.setattr(module, "_SMALL_CALLS", -1)
+    return request.param
+
+
+@pytest.mark.parametrize("handler", HANDLERS)
+@pytest.mark.parametrize("operation", OPERATIONS)
+def test_a_circuit_is_used_at_every_line(mode, operation, handler):
+    names = list(CIRCUITS)
+    # Every third line of each circuit, another third for the next one: all are run by the main program below.
+    for k, name in enumerate(names):
+        lines, wrong = _check(CIRCUITS[name], operation, handler, 3, 1 + (k + len(operation) + len(handler)) % 3)
+        assert not wrong, name
+
+
+@pytest.mark.parametrize("use", ["copy", "sum", "product"])
+def test_the_error_model_of_a_copy(mode, use):
+    from sdim.dem import DetectorErrorModel
+    text = "REPEAT 3 {\nX_ERROR(0.125) 0 1\nREPEAT 2 {\nCX 0 1\nMR 1\nDETECTOR rec[-1]\n}\n}\nM 0\nDETECTOR rec[-1]\n"
+
+    def made(circuit):
+        return {"copy": circuit.copy, "sum": lambda: circuit + from_stim("X_ERROR(0.25) 0\nM 0\nDETECTOR rec[-1]\n"),
+                "product": lambda: circuit * 2}[use]()
+    want, number = str(DetectorErrorModel.from_circuit(made(from_stim(text)))), 0
+    while True:
+        number += 1
+        circuit = from_stim(text)
+        line, new = _at_line(number, lambda: str(store_of(circuit)), lambda: made(circuit))
+        if line is None:
+            break
+        assert str(DetectorErrorModel.from_circuit(new)) == want, line
+    assert number > 50
+
+
+@pytest.mark.parametrize("name", CIRCUITS)
+def test_a_folded_store_stays_as_it_is(mode, name):
+    for change in ("read", "gate", "piece", "again", "list", "keep"):
+        circuit = CIRCUITS[name]()
+        store = store_of(circuit)
+        written = CIRCUITS[name]().__dict__["operations"].written_store()
+        assert not written.folded and not written.pending and _written_out(written) == _calls(circuit)
+        taken, calls = store.folded_store(), _calls(circuit)
+        assert taken is not store and _written_out(taken) == calls
+        assert taken.version == store.version and taken.folded == any(
+            gate == -1 for gate, *_ in module._ROW.iter_unpack(bytes(taken.rows)))
+        if change == "read":
+            store.count()
+        elif change == "gate":
+            circuit.add_gate("X", 0)
+        elif change == "list":
+            circuit.operations
+        elif change == "keep" and len(store):
+            store._keep(0)
+        else:
+            for _ in range(1 if change == "piece" else 4):
+                circuit += _piece()
+        if _calls(circuit) != calls:
+            assert (taken.version, len(taken.rows)) != (store.version, len(store.rows))
+        assert _written_out(taken) == calls
+
+
+def test_the_lock_of_a_held_store(mode):
+    store = store_of(_looped())
+
+    def work(value):
+        assert store.lock._is_owned() and store.readers == 1
+        if value:
+            raise KeyboardInterrupt
+        return 5
+    assert store.held(work, 0) == 5
+    with pytest.raises(KeyboardInterrupt):
+        store.held(work, 1)
+    assert not store.lock._is_owned() and store.readers == 0
+
+
+@pytest.mark.parametrize("read", [False, True])
+def test_the_count_of_a_product_is_read_once(mode, read):
+    class Count:
+        value = 1
+
+        def __index__(self):
+            self.value += 1
+            return self.value
+    for product in (lambda c: c * Count(), lambda c: c.__imul__(Count())):
+        circuit = Circuit(2, 2)
+        circuit.add_gate("H", 0)
+        if read:
+            circuit.operations
+        assert len(product(circuit).operations) == 2
+
+
+@pytest.mark.parametrize("read", [False, True])
+def test_a_count_that_no_list_takes(mode, read):
+    for product in (lambda c: c * (sys.maxsize + 1), lambda c: c.__imul__(sys.maxsize + 1)):
+        circuit = Circuit(2, 2)
+        if read:
+            circuit.operations
+        with pytest.raises(OverflowError):
+            product(circuit)
+
+
+if __name__ == "__main__":
+    bad = total = 0
+    native = module._NATIVE_STORE[0]
+    module._SMALL_CALLS = -1
+    part, parts = map(int, sys.argv[1:3]) if len(sys.argv) > 2 else (0, 1)
+    for python in ([False, True] if native is not None else [True]):
+        if python:
+            module._NATIVE_STORE = [None]
+            module._append_known = module._no_append_known
+        for operation, handler, name in itertools.islice(itertools.product(OPERATIONS, HANDLERS, CIRCUITS), part, None, parts):
+            try:
+                lines, wrong = _check(CIRCUITS[name], operation, handler)
+            except Exception as error:
+                import traceback
+                lines, wrong = 0, [repr(error)[:150], traceback.format_exc().splitlines()[-3].strip()]
+            total, bad = total + lines, bad + len(wrong)
+            if wrong:
+                print("python" if python else "native", operation, handler, name, lines, len(wrong), wrong[:2], flush=True)
+    print(total, "lines,", bad, "wrong")
+    sys.exit(bad > 0)

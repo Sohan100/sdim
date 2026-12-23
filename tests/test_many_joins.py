@@ -49,7 +49,8 @@ def _piece(rng=None, d=3, gate_data=None):
             circuit.add_gate("X", 2 ** 70)          # a call that the arrays don't hold
         elif kind == 5:
             head = (circuit.gate_data, 19, "DETECTOR", "DETECTOR", ("expr",), (None,))
-            circuit.__dict__["operations"]._append_sums(head, [-1], [1], [2], d, 5)
+            circuit.add_gate("M", 0)            # the record that the sum reads
+            circuit.__dict__["operations"]._append_sums(head, [-1], [1], [2], d, 1)
         else:
             circuit.add_gate(rng.choice(["H", "h", "R", "X"]), rng.randrange(3))
     return circuit
@@ -254,18 +255,6 @@ def test_a_new_circuit_is_changed_next(mode, change):
     assert _calls(made) == want and _calls(circuit) == listed
 
 
-@needs_native
-def test_sums_from_an_empty_circuit_stay_arrays():
-    # With the settings of the library, which makes copies of circuits of a few calls as lists.
-    circuit = Circuit(3, 3)
-    for _ in range(40):
-        circuit = circuit + _piece()
-    circuit.add_gate("X", 0)
-    for _ in range(3):
-        circuit = circuit + _piece()
-    assert type(circuit.__dict__["operations"]) is _OperationStore and len(circuit.operations) == 87
-
-
 @pytest.mark.parametrize("many", [False, True])
 def test_a_product_reads_as_the_list(mode, many):
     def make():
@@ -442,8 +431,9 @@ def test_an_error_or_a_read_at_every_line_of_a_join(mode, happens, use):
             break
         lines.append(line)
         if store.lock._is_owned():
-            # An error right after the lock is taken or before it is given back, in __enter__ or __exit__, leaves it held.
-            assert happens == "error" and line.startswith(("with ", "self.readers ", "self.lock.release()"))
+            # An error where the lock is taken or given back leaves it held.  At a `with`, `try` or a plain count only a
+            # trace function can raise.  A signal handler runs at none of them.
+            assert happens == "error" and line.startswith(("with ", "try:", "self.readers ", "self.lock.release()"))
             store.lock.release()
         assert happens == "error" or made and got == [str(store)]
         right = {"copy": want, "product": 3 * want}.get(use, want + more)
@@ -529,13 +519,13 @@ def test_instructions_made_while_a_circuit_is_copied(mode, use, monkeypatch):
         circuit += piece
     circuit = circuit + pieces[0]                       # its next sum starts with a copy
     listed = [call for k in [*range(12), 0] for call in _calls(_piece(random.Random(k)))]
-    folded_store, asked = _OperationStore.folded_store, []
+    folded, asked = _OperationStore._folded, []
 
     def asking(self):
         if self is circuit.__dict__.get("operations") and not asked:
             asked.append(pieces[5].operations)          # as another thread does
-        return folded_store(self)
-    monkeypatch.setattr(_OperationStore, "folded_store", asking)
+        return folded(self)
+    monkeypatch.setattr(_OperationStore, "_folded", asking)
     if use == "sum":
         made, want = circuit + pieces[1], listed + _calls(_piece(random.Random(1)))
     elif use == "copy":

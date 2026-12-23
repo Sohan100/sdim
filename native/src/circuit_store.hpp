@@ -9,7 +9,6 @@
 #include <nanobind/nanobind.h>
 
 #include <cstdint>
-#include <cstring>
 #include <vector>
 
 namespace sdim_native {
@@ -28,7 +27,7 @@ static_assert(sizeof(StoreRow) == 32 && alignof(StoreRow) == 8, "sdim.circuit._R
 
 constexpr std::int32_t kLoopGate = -1, kNoGate = -2;
 constexpr std::int64_t kNoParams = -1;
-constexpr std::int32_t kHasQudits = 1, kHasTargets = 2, kOddRow = 4, kAbsoluteTerms = 16,
+constexpr std::int32_t kHasQudits = 1, kHasTargets = 2, kOddRow = 4, kRecordTerms = 16,
                        kSharedRounds = 8, kOwnValues = 32;
 constexpr std::int64_t kMaxRows = 2147483647;      // a body's size is an int32
 
@@ -38,7 +37,7 @@ struct StoreSlots {
                term_ends = -1, folded = -1,
                open_loops = -1, item_size = -1, closed = -1, readers = -1, nodes = -1, starts = -1, covered = -1,
                short_form = -1, cache = -1, derived = -1, checked = -1, exposed = -1, lock = -1, made = -1, taken = -1,
-               bare = -1, known_heads = -1, leaves = -1, head_table = -1;
+               bare = -1, known_heads = -1, leaves = -1, joined = -1, head_table = -1;
 };
 extern StoreSlots store_slots;
 extern PyObject* store_class;       // the type _OperationStore, once it is configured
@@ -68,9 +67,6 @@ public:
     void copy(std::int64_t n, std::vector<std::int64_t>& out) const {
         const auto* first = reinterpret_cast<const std::int64_t*>(data_);
         out.assign(first, first + n);
-    }
-    void copy(std::int64_t n, std::int64_t* out) const {
-        if (n) std::memcpy(out, data_, static_cast<std::size_t>(n) * 8);
     }
 
 private:
@@ -149,8 +145,8 @@ public:
     // A DETECTOR or LOGICAL_OBSERVABLE: the sum of coefs[i] * rec[records[i]] mod q, in any order, with
     // repeated records, zero sums and n = 0 allowed. Its head has the keys ("expr",) and fixed (None,).
     // records are lookbacks (negative). records_before is the number of measurements (M and M_X) before
-    // the row, which is not read inside a loop. The params give the text that sdim.stim_io writes, with
-    // absolute record numbers, in every round of a loop its own.
+    // the row, only to refuse a record that does not exist, and is not read inside a loop. The params give
+    // the text that sdim.stim_io writes, with the same lookbacks.
     bool terms_row(std::int64_t head, std::int32_t gate, const std::int64_t* records, const std::int64_t* coefs,
                    std::int64_t n, std::int64_t q, std::int64_t records_before);
 
@@ -162,7 +158,7 @@ public:
                     const std::int64_t* coefs = nullptr);
 
     // A row with one record as a parameter, the None in the head's fixed: FEEDBACK or DECISION, with the
-    // operands of row. The params give the absolute record number, as sdim.stim_io does.
+    // operands of row. The params give the lookback, as sdim.stim_io does.
     bool record_row(std::int64_t head, std::int32_t gate, const std::int64_t* qudits, const std::int64_t* targets,
                     std::int64_t n, std::int64_t record, std::int64_t records_before);
 
@@ -176,7 +172,7 @@ private:
     std::int64_t block(const std::int64_t* pairs, std::int64_t n);
     template <class Holds>
     std::int64_t recent_slot(std::int64_t head, std::int32_t gate, Holds holds) const;
-    bool lookback(std::int64_t& record, std::int64_t records_before) const;
+    bool lookback(std::int64_t record, std::int64_t records_before) const;
     bool put(const StoreRow& row, const std::int64_t* qudits, const std::int64_t* targets, std::int64_t n);
     PyObject* store_;
 };

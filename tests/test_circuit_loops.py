@@ -15,10 +15,6 @@ from sdim.circuit import _OperationStore, operations_of
 from sdim.stim_io import from_stim
 from .test_circuit_store import appends, build, random_calls     # noqa: F401 (a fixture)
 
-# The first add_gate of a process loads the C++ store into module._NATIVE_STORE, which some tests here replace.
-# Loaded in one of those tests it would be lost for all later tests of the process.
-Circuit(1, 2).add_gate("H", 0)
-
 DIMENSIONS = (2, 3, 5, 7, 65537, 2147483629)
 
 

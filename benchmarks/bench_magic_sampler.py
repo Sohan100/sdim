@@ -157,7 +157,7 @@ def point(code, d, length, p, entries, repeats):
     dem_us = per_shot(dem.compile_sampler(seed=1, dtype="auto"), shots, repeats)
     free_us = per_shot(magic.compile_sampler(free, seed=1, dtype="auto"), shots, repeats)
     print(json.dumps(dict(shots=shots,
-        gates=len(circuit.operations), axes=an.num_axes, live=len(arrays.live_axis), detectors=an.num_detectors,
+        gates=len(circuit.operations), axes=an.num_axes, live=len(arrays.axes[3]), detectors=an.num_detectors,
         mechanisms=model.num_mechanisms, columns=an.num_gauge_columns, rot_per_shot=rot_per_shot, coins=coins,
         build=build_seconds, model=model_seconds, pack=pack_seconds, us=us, dem_us=dem_us, free_us=free_us,
         mib=(after - before) / 1024)))

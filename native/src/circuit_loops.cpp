@@ -245,8 +245,6 @@ nb::object store_unfold(nb::handle store, std::int64_t covered, std::int64_t tak
                      held_odd = nb::borrow(old_odd);
     const auto *old_q = data_of<char>(held_qudits), *old_t = data_of<char>(held_targets);
 
-    std::vector<std::int64_t> pairs, pair_ends;     // the new terms, after the old ones
-    const std::int64_t old_pairs = view.term_blocks ? view.term_ends[view.term_blocks - 1] : 0;
     std::map<std::pair<std::int64_t, std::int64_t>, std::int64_t> slots;        // (slot, copy): the copy's slot
     std::map<std::pair<PyObject*, std::int64_t>, nb::object> tuples;
     std::vector<OpenLoop> stack;
@@ -304,17 +302,11 @@ nb::object store_unfold(nb::handle store, std::int64_t covered, std::int64_t tak
             }
             const nb::object index = index_object(at);
             if (PyDict_SetItem(odd.ptr(), index.ptr(), own.ptr()) < 0) throw nb::python_error();
-        } else if (row.param <= -2 && (row.kind & kAbsoluteTerms)) {
-            const std::int64_t block = -2 - row.param;
-            for (std::int64_t i = block ? view.term_ends[block - 1] : 0; i < view.term_ends[block]; ++i) {
-                std::int64_t record = view.terms[2 * i];
-                if (record < 0) record += records - scope;
-                if (record < 0) throw nb::value_error("a sum of records in a loop looks back past the first record of the circuit");
-                pairs.push_back(record);
-                pairs.push_back(view.terms[2 * i + 1]);
-            }
-            made.param = -2 - view.term_blocks - static_cast<std::int64_t>(pair_ends.size());
-            pair_ends.push_back(old_pairs + static_cast<std::int64_t>(pairs.size() / 2));
+        } else if (row.param <= -2 && (row.kind & kRecordTerms)) {
+            // The furthest lookback of a block stands first in it. All rounds share the block.
+            const std::int64_t block = -2 - row.param, first = block ? view.term_ends[block - 1] : 0;
+            if (first < view.term_ends[block] && view.terms[2 * first] + records - scope < 0)
+                throw nb::value_error("a sum of records in a loop looks back past the first record of the circuit");
         } else if (copy && is_dict(params.ptr(), row.param)) {
             // A dict belongs to one copy of the call.
             const auto [known, fresh] = slots.try_emplace({row.param, copy}, PyList_GET_SIZE(params.ptr()));
@@ -329,17 +321,7 @@ nb::object store_unfold(nb::handle store, std::int64_t covered, std::int64_t tak
         ++b;
     }
 
-    nb::object terms = nb::borrow(held_terms), term_ends = nb::borrow(held_ends);
-    if (!pair_ends.empty()) {
-        terms = bytes_of(16 * old_pairs + static_cast<std::int64_t>(pairs.size()) * 8);
-        copy_bytes(data_of<char>(terms), view.terms, 16 * old_pairs);
-        copy_bytes(data_of<char>(terms) + 16 * old_pairs, pairs.data(), static_cast<std::int64_t>(pairs.size()) * 8);
-        term_ends = bytes_of(8 * (view.term_blocks + static_cast<std::int64_t>(pair_ends.size())));
-        copy_bytes(data_of<char>(term_ends), view.term_ends, 8 * view.term_blocks);
-        copy_bytes(data_of<char>(term_ends) + 8 * view.term_blocks, pair_ends.data(),
-                   8 * static_cast<std::int64_t>(pair_ends.size()));
-    }
-    return nb::make_tuple(rows, qudits, targets, params, odd, terms, term_ends, new_covered, new_taken);
+    return nb::make_tuple(rows, qudits, targets, params, odd, held_terms, held_ends, new_covered, new_taken);
 }
 
 // What a store of some rows of another one holds.
@@ -595,31 +577,38 @@ char* extend(nb::handle store, const char* name, Py_ssize_t offset, std::int64_t
     return PyByteArray_AS_STRING(store_slot(store.ptr(), offset)) + size;
 }
 
-// _OperationStore._put_calls: appends the rows of the store `calls`.
-void store_put_calls(nb::handle store, nb::handle calls) {
+// _OperationStore._put_calls: appends the rows of the store `calls`.  `known` is what an earlier call for
+// the same store returned, or None: (its heads here, its first slot of params, its first block of terms).
+nb::object store_put_calls(nb::handle store, nb::handle calls, nb::object known) {
     check_store(store);
     check_store(calls);
     StoreView from, view;
     if (!from.read(calls.ptr()) || !view.read(store.ptr())) throw nb::python_error();
     const std::int64_t end = view.start(view.count), count = view.count;
-    const Py_ssize_t num_heads = PyList_GET_SIZE(from.heads);
-    std::vector<std::int32_t> heads(static_cast<std::size_t>(num_heads));
-    {
+    if (known.is_none()) {
+        nb::object index = take(PyBytes_FromStringAndSize(nullptr, 4 * PyList_GET_SIZE(from.heads)));
+        auto* heads = reinterpret_cast<std::int32_t*>(PyBytes_AS_STRING(index.ptr()));
         HeadIndex all(store.ptr(), view.heads);
-        for (Py_ssize_t h = 0; h < num_heads; ++h)
-            heads[static_cast<std::size_t>(h)] = static_cast<std::int32_t>(all.add(PyList_GET_ITEM(from.heads, h)));
+        for (Py_ssize_t h = 0; h < PyList_GET_SIZE(from.heads); ++h)
+            heads[h] = static_cast<std::int32_t>(all.add(PyList_GET_ITEM(from.heads, h)));
+        const std::int64_t slot = PyList_GET_SIZE(view.params), blocks = view.term_blocks;
+        const std::int64_t pairs = blocks ? view.term_ends[blocks - 1] : 0;
+        if (PyList_SetSlice(view.params, slot, slot, from.params) < 0) throw nb::python_error();
+        if (from.term_blocks) {
+            const std::int64_t used = from.term_ends[from.term_blocks - 1];
+            nb::object more = take(PyByteArray_FromStringAndSize(reinterpret_cast<const char*>(from.terms), 16 * used));
+            extend(store, "terms", store_slots.terms, 16 * pairs, more);
+            more = bytes_of(8 * from.term_blocks);
+            auto* ends = data_of<std::int64_t>(more);
+            for (std::int64_t i = 0; i < from.term_blocks; ++i) ends[i] = from.term_ends[i] + pairs;
+            extend(store, "term_ends", store_slots.term_ends, 8 * blocks, more);
+        }
+        known = nb::make_tuple(index, slot, blocks);
     }
-    const std::int64_t slot = PyList_GET_SIZE(view.params), block = view.term_blocks;
-    if (PyList_SetSlice(view.params, slot, slot, from.params) < 0) throw nb::python_error();
-    if (from.term_blocks) {
-        const std::int64_t pairs = block ? view.term_ends[block - 1] : 0, used = from.term_ends[from.term_blocks - 1];
-        nb::object more = take(PyByteArray_FromStringAndSize(reinterpret_cast<const char*>(from.terms), 16 * used));
-        extend(store, "terms", store_slots.terms, 16 * pairs, more);
-        more = bytes_of(8 * from.term_blocks);
-        auto* ends = data_of<std::int64_t>(more);
-        for (std::int64_t i = 0; i < from.term_blocks; ++i) ends[i] = from.term_ends[i] + pairs;
-        extend(store, "term_ends", store_slots.term_ends, 8 * block, more);
-    }
+    const nb::object index = known[0];
+    const auto slot = nb::cast<std::int64_t>(known[1]), block = nb::cast<std::int64_t>(known[2]);
+    const auto* heads = reinterpret_cast<const std::int32_t*>(PyBytes_AS_STRING(index.ptr()));
+    const std::int64_t num_heads = PyBytes_GET_SIZE(index.ptr()) / 4;
     nb::object rows = bytes_of(from.count * static_cast<std::int64_t>(sizeof(StoreRow)));
     auto* to = data_of<StoreRow>(rows);
     bool folded = false, any_odd = false;
@@ -630,7 +619,7 @@ void store_put_calls(nb::handle store, nb::handle calls) {
             folded = true;
         } else {
             any_odd = any_odd || row.kind & kOddRow;
-            if (row.head < num_heads) row.head = heads[static_cast<std::size_t>(row.head)];
+            if (row.head < num_heads) row.head = heads[row.head];
             if (row.param >= 0) row.param += slot;
             else if (row.param <= -2) row.param -= block;
         }
@@ -652,6 +641,7 @@ void store_put_calls(nb::handle store, nb::handle calls) {
     }
     extend(store, "rows", store_slots.rows, count * static_cast<std::int64_t>(sizeof(StoreRow)), rows);
     if (folded) set_slot(store.ptr(), store_slots.folded, nb::borrow(Py_True));
+    return known;
 }
 
 // The last nodes of the store x are those in `more`: they become the body of a loop of 2 rounds.
@@ -871,7 +861,8 @@ bool store_behind(PyObject* x, PyObject* y, std::int64_t made, PyObject* shared)
             || list(s, store_slots.open_loops) != 0 || store_slot(s, store_slots.short_form) != Py_None || rows[k] == 0
             || list(s, store_slots.nodes) < 0 || list(s, store_slots.starts) != list(s, store_slots.nodes)
             || list(s, store_slots.heads) < 0 || list(s, store_slots.params) < 0
-            || !dict(s, store_slots.odd) || !dict(s, store_slots.leaves) || !dict(s, store_slots.known_heads))
+            || !dict(s, store_slots.odd) || !dict(s, store_slots.leaves) || !dict(s, store_slots.known_heads)
+            || !dict(s, store_slots.joined))
             return false;
         if (list(s, store_slots.nodes)
             && (store_slot(s, store_slots.exposed) != Py_False || !is_int(s, store_slots.checked, made)))
@@ -911,13 +902,18 @@ bool store_behind(PyObject* x, PyObject* y, std::int64_t made, PyObject* shared)
             || (PyTuple_GET_SIZE(body) == 1 && PyTuple_GET_ITEM(body, 0) == leaf.ptr()))
             return false;
     }
-    // All that can fail comes before the rows, which store_put_calls appends last.
-    const nb::object fresh = take(PyDict_New());
+    PyObject* known = PyDict_GetItemWithError(store_slot(x, store_slots.joined), key.ptr());
+    if (known == nullptr && PyErr_Occurred()) throw nb::python_error();
+    // All that can fail comes before the rows, which store_put_calls appends last.  None in `joined` is as good
+    // as no entry, and a value in the place of another needs no allocation.
+    const nb::object before_calls = known == nullptr ? nb::none() : nb::borrow(known), fresh = take(PyDict_New());
+    if (known == nullptr && PyDict_SetItem(store_slot(x, store_slots.joined), key.ptr(), Py_None) < 0) throw nb::python_error();
     NewNode node(x, leaf, at, rows[0]);
-    store_put_calls(x, calls);
+    const nb::object now = store_put_calls(x, calls, before_calls);
     node.keep();
     set_slot(x, store_slots.covered, covered);
     set_slot(x, store_slots.checked, count);
+    if (PyDict_SetItem(store_slot(x, store_slots.joined), key.ptr(), now.ptr()) < 0) PyErr_Clear();
     // Last, as dropping what they hold can run other code.
     set_slot(x, store_slots.cache, nb::none());
     set_slot(x, store_slots.bare, nb::none());
@@ -969,7 +965,7 @@ void bind_circuit_loops(nb::module_& m) {
         if (nodes < 0 || rows < 0) throw nb::value_error("a negative number of nodes or rows");
         cut_store(store.ptr(), nodes, rows);
     }, "store"_a, "nodes"_a, "rows"_a);
-    m.def("store_put_calls", &store_put_calls, "store"_a, "calls"_a);
+    m.def("store_put_calls", &store_put_calls, "store"_a, "calls"_a, "known"_a.none());
 }
 
 }  // namespace sdim_native

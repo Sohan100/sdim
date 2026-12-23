@@ -19,8 +19,8 @@ import numpy as np
 import pytest
 
 import sdim
-from sdim import magic
-from sdim.dem import DetectorErrorModel, ErrorMechanism
+from sdim import Circuit, magic
+from sdim.dem import DetectorErrorModel, ErrorMechanism, PauliTable
 
 from . import _magic_circuits as circuits
 from . import _magic_reference as ref
@@ -752,3 +752,32 @@ def test_non_integer_coefficients_raise(d):
                      lambda: model.law([(m, coefficients)])):
             with pytest.raises(TypeError, match=rf"coefficient {k - 1} of mechanism {m} .* must be integers"):
                 call()
+
+
+@pytest.mark.parametrize("d", (2, 3, 65537))
+def test_a_shared_pauli_table_is_read_once(d, monkeypatch):
+    """The gates that share one table cost one look at its coefficients, however many they are."""
+    reads = []
+    held = property(lambda self: reads.append(1) or self.__dict__["coefficients"],
+                    lambda self, value: self.__dict__.__setitem__("coefficients", value))
+
+    def count(gates: int) -> int:
+        table = {(1, 0): 0.01, (0, 1): 0.02}
+        circuit = Circuit(gates, d)
+        for q in range(gates):
+            circuit.add_gate("H", q)
+            circuit.add_gate("N1", q, pauli_probs=table)
+            circuit.add_gate("H", q)
+            circuit.add_gate("M", q)
+            circuit.add_gate("DETECTOR", expr="rec[-1]")
+        analysis, faults = magic._analyze(circuit, True, noise=True)
+        assert len({id(t) for t in faults[0].tables}) == 1
+        with monkeypatch.context() as patch:
+            patch.setattr(PauliTable, "coefficients", held, raising=False)
+            reads.clear()
+            model = magic._build_model(analysis, faults, False)
+            made = len(reads)
+        assert model.num_mechanisms == gates
+        return made
+
+    assert 1 <= count(9) == count(1)

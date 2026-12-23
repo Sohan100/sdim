@@ -171,11 +171,15 @@ nb::object store_block_arrays(nb::list blocks, Py_ssize_t count) {
     nb::object params = store_columns(blocks, count, ends, gate_ids, kinds, qudits, targets, false);
     if (params.is_none()) return params;
     const int64_t size = ends.empty() ? 0 : ends.back();
-    const nb::object ends_array = ints(std::move(ends));
-    nb::object ends_view = nb::steal(PyMemoryView_FromObject(ends_array.ptr()));
-    if (!ends_view.is_valid()) throw nb::python_error();
-    return nb::make_tuple(ends_array, ints(std::move(gate_ids)), ints(std::move(kinds)), params,
-                          nb::int_(size), ints(std::move(qudits)), ints(std::move(targets)), ends_view);
+    nb::object ends_list = nb::steal(PyList_New(count));
+    if (!ends_list.is_valid()) throw nb::python_error();
+    for (Py_ssize_t b = 0; b < count; ++b) {
+        PyObject* e = PyLong_FromLongLong(ends[static_cast<size_t>(b)]);
+        if (e == nullptr) throw nb::python_error();
+        PyList_SET_ITEM(ends_list.ptr(), b, e);
+    }
+    return nb::make_tuple(ints(std::move(ends)), ints(std::move(gate_ids)), ints(std::move(kinds)), params,
+                          nb::int_(size), ints(std::move(qudits)), ints(std::move(targets)), ends_list);
 }
 
 using ConstInt64Vector = nb::ndarray<const int64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
@@ -733,14 +737,14 @@ bool store_terms_core(I64Span ends, I64Span gate_ids, PyObject* params, I64Span 
     };
     // Per expression (by value, as a dict key): its index in entries.
     std::vector<Entry> entries;
-    nb::dict entry_of;
+    nb::dict entry_of = made_or_throw<nb::dict>(PyDict_New());
     static PyObject* expr_key = PyUnicode_InternFromString("expr");
     static PyObject* label_key = PyUnicode_InternFromString("label");
     if (expr_key == nullptr || label_key == nullptr) throw nb::python_error();
     nb::list& det_labels = result.det_labels;
     nb::list& obs_labels = result.obs_labels;
-    det_labels = nb::list();
-    obs_labels = nb::list();
+    det_labels = made_or_throw<nb::list>(PyList_New(0));
+    obs_labels = made_or_throw<nb::list>(PyList_New(0));
     static PyObject* empty_str = PyUnicode_InternFromString("");
     if (empty_str == nullptr) throw nb::python_error();
     nb::handle empty(empty_str);

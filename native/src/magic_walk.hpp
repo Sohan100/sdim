@@ -237,6 +237,52 @@ inline Image correction_of_few(const Axis* const* terms, int n) {
     return image;
 }
 
+// The same for at most 32 terms and gauge columns below 32. A row and the combination that made it share a word, and
+// a pivot is cleared from all later rows without a branch.
+inline Image correction_of_word(const Axis* const* terms, int n) {
+    uint64_t row[32], null[32];
+    int size = 0;
+    for (int i = 0; i < n; ++i) row[i] = terms[i]->gauge | uint64_t{1} << (32 + i);
+    const auto clear = [](uint64_t* rows, int from, int to) {
+        const uint64_t v = rows[from];
+        const int p = std::countr_zero(v);
+        for (int i = from + 1; i < to; ++i) rows[i] ^= v & (uint64_t{0} - ((rows[i] >> p) & 1));
+    };
+    for (int i = 0; i < n; ++i) {
+        if (static_cast<uint32_t>(row[i])) clear(row, i, n);
+        else null[size++] = row[i] >> 32;
+    }
+    Image image;
+    if (size < 2) {
+        if (size && (std::popcount(null[0]) & 3) == 2) image = terms[std::countr_zero(null[0])]->img;
+        return image;
+    }
+    for (int i = 0; i < size; ++i) row[i] = null[i] << 32;
+    for (int i = 0; i < size; ++i)
+        for (int j = i; j < size; ++j) {
+            const uint64_t odd = std::popcount(null[i] & null[j]) & 1;
+            row[i] |= odd << j;
+            row[j] |= odd << i;
+        }
+    uint64_t radical[32];
+    int count = 0;
+    for (int i = 0; i < size; ++i) {
+        if (static_cast<uint32_t>(row[i])) {
+            clear(row, i, size);
+            continue;
+        }
+        uint64_t c = row[i] >> 32;
+        for (int j = 0; j < count; ++j)
+            if (c & radical[j] & -radical[j]) c ^= radical[j];
+        for (int j = 0; j < count; ++j)
+            if (radical[j] & c & -c) radical[j] ^= c;
+        radical[count++] = c;
+    }
+    for (int j = 0; j < count; ++j)
+        if (std::popcount(radical[j]) & 2) image ^= terms[std::countr_zero(radical[j])]->img;
+    return image;
+}
+
 // Changes the terms. The answer needs only those that are not 0 in every vector of the radical: a term with a gauge
 // column of its own is 0 in ker(K^T), and one without a gauge column in im(K). They are left out, again and again.
 // The reduced basis of the radical has a 0 there, so its other entries stay as they are.

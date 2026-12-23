@@ -82,7 +82,7 @@ bool read_sum(nb::handle store, const StoreView& view, int64_t i, bool shared, n
     Sum sum{0, static_cast<int64_t>(out.records.size()), 0, row.gate == 20};
     if (row.param <= -2) {
         const int64_t block = -2 - row.param;
-        if (shared || block >= view.term_blocks || row.head >= PyList_GET_SIZE(view.heads)) return false;
+        if (block >= view.term_blocks || row.head >= PyList_GET_SIZE(view.heads)) return false;
         PyObject* head = PyList_GET_ITEM(view.heads, row.head);
         PyObject* keys = PyTuple_GET_ITEM(head, 4);
         if (PyTuple_GET_SIZE(keys) != 1 || PyTuple_GET_ITEM(keys, 0) != expr
@@ -92,6 +92,8 @@ bool read_sum(nb::handle store, const StoreView& view, int64_t i, bool shared, n
         if (first < 0 || last <= first || last > view.term_ends[view.term_blocks - 1]) return false;
         std::vector<int64_t> coefs;
         for (int64_t t = first; t < last; ++t) {
+            // The rounds share their instructions, so a record is the same distance from each.
+            if (shared && view.terms[2 * t] >= 0) return false;
             out.records.push_back(view.terms[2 * t]);
             coefs.push_back(view.terms[2 * t + 1]);
         }

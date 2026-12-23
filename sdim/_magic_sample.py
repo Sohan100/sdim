@@ -295,6 +295,55 @@ def draw_lanes(plan, cost: float, states, det, obs, threads, bits: int = -1) -> 
     _run_tasks(task, len(bounds) - 1, n_threads)
 
 
+def shot_walk(arrays, num_detectors: int):
+    """The `MagicShotWalk` of a sampler's arrays, or None without the extension."""
+    from . import _backend, _geometric
+    from .dem_fast import _INV_C, _LN2, _LN_C
+    native = _backend._native()
+    if native is None or not hasattr(native, "MagicShotWalk"):
+        return None
+    logs = (_LN_C, _geometric._LN_C_LO, _INV_C, _geometric._INV_K_HI, _geometric._INV_K_LO, float(_LN2),
+            float(_geometric._LN2_LO))
+    return native.MagicShotWalk(arrays.bins, arrays.walk, arrays.axes, logs, num_detectors)
+
+
+def draw_walk(walk, cost: float, states, det, obs, threads) -> None:
+    """`draw_lanes` from a `MagicShotWalk`."""
+    bounds, n_threads = _lane_tasks(len(states), cost, threads)
+
+    def task(i):
+        if not walk.rows(states, bounds[i], bounds[i + 1], det, obs):
+            raise RuntimeError("the rows do not fit the sampler's arrays")
+
+    _run_tasks(task, len(bounds) - 1, n_threads)
+
+
+def draw_walk_kept(walk, cost: float, states, mask, shape: tuple, dtype, threads) -> tuple:
+    """
+    The rows (det, obs) of the shots in which every masked detector is 0, from a `MagicShotWalk`.
+
+    `shape` is (whole blocks, detectors, observables), and `states` holds the random states of the blocks.
+    """
+    n_blocks, nd, no = shape
+    bounds, n_threads = _lane_tasks(n_blocks, cost, threads)
+    masked = np.zeros(nd, dtype=np.uint8)
+    masked[mask] = 1
+    dtype = np.dtype(dtype)
+    parts = [None] * (len(bounds) - 1)
+
+    def task(i):
+        parts[i] = walk.kept(states, bounds[i], bounds[i + 1], masked, nd, 8 * dtype.itemsize)
+
+    _run_tasks(task, len(parts), n_threads)
+    kept = sum(part[0] for part in parts)
+    det, obs = np.zeros((kept, nd), dtype=dtype), np.zeros((kept, no), dtype=dtype)
+    first = 0
+    for count, at, rows in parts:
+        det[first + at], obs[first + at] = rows[:, :nd], rows[:, nd:]
+        first += count
+    return det, obs
+
+
 def draw_kept(plan, cost: float, states, n_blocks: int, threads):
     """
     The kept shots of `n_blocks` whole blocks with the random states `states`, from a `MagicKeptPlan`.

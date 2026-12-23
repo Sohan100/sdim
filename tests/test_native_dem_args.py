@@ -302,10 +302,12 @@ print(N.dem_responses(*a.values()))
     "gid=i64(9, 14), qb=i64(1 << 40, -1)",
     "rptr=i64(0, -(1 << 20))",
     "rptr=i64(0, 1 << 28)",
+    "rtgt=i64(1 << 40)",
     "**one_gate, probe_count=pc_big",
     "**one_gate, probe_kind=pk_bad",
     "**three, rec_of_op=i64(-1, -(1 << 40), 0)",
-], ids=["qa_past_the_qudits", "qb_past_the_qudits", "rptr_decreasing", "rptr_past_rtgt", "probe_count_above_4",
+], ids=["qa_past_the_qudits", "qb_past_the_qudits", "rptr_decreasing", "rptr_past_rtgt", "target_above_32_bits",
+        "probe_count_above_4",
         "probe_kind_not_0_or_1", "measurement_without_a_record"])
 def test_dem_responses_refuses_arrays_dem_prep_does_not_make(change):
     try:

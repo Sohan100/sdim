@@ -41,17 +41,20 @@
 // start at 32 mod 64 instead of 0 cost 1-2 % per shot).
 #if defined(__GNUC__) || defined(__clang__)
 #define SDIM_WALK_TARGET(x) __attribute__((target(x)))
+#define SDIM_WALK_FLATTEN __attribute__((flatten))
 #define SDIM_WALK_PREFETCH(p) __builtin_prefetch(p)
 #define SDIM_WALK_ALIGN __attribute__((aligned(64)))
 #define SDIM_WALK_PRAGMA(x) _Pragma(#x)
 #define SDIM_WALK_UNROLL(n) SDIM_WALK_PRAGMA(GCC unroll n)
 #elif defined(SDIM_WALK_X86)
 #define SDIM_WALK_TARGET(x)
+#define SDIM_WALK_FLATTEN
 #define SDIM_WALK_PREFETCH(p) _mm_prefetch(reinterpret_cast<const char*>(p), _MM_HINT_T0)
 #define SDIM_WALK_ALIGN
 #define SDIM_WALK_UNROLL(n)
 #else
 #define SDIM_WALK_TARGET(x)
+#define SDIM_WALK_FLATTEN
 #define SDIM_WALK_PREFETCH(p) ((void)(p))
 #define SDIM_WALK_ALIGN
 #define SDIM_WALK_UNROLL(n)
@@ -71,6 +74,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <tuple>
 #include <type_traits>
 #include <unordered_map>
 #include <vector>
@@ -89,6 +93,7 @@ struct GeoTables {
     double inv_k_lo[12];
     double ln2;
     double ln2_lo;
+    alignas(16) double pair[256][2];  // 2**63 * inv_c[i] and ln_c[i], for the vector logarithms
 };
 
 GeoTables g_tables;
@@ -274,36 +279,28 @@ void ln_batch_scalar(const GeoTables& g, const uint64_t* r, double* out, int64_t
 }
 
 #if SDIM_WALK_X86
-// ln_fast(unit_n(r)) of eight numbers: the operations of ln_batch_scalar on each lane, in the same order.
-SDIM_WALK_TARGET("avx512f,avx512dq,avx512cd")
-inline __m512d ln_avx512(const GeoTables& g, __m512i rv) {
-    const __m512d half = _mm512_set1_pd(0.5);
-    const __m512d inv53 = _mm512_set1_pd(1.0 / 9007199254740992.0);
-    const __m512d two54 = _mm512_set1_pd(18014398509481984.0);
-    const __m512i bias = _mm512_set1_epi64(static_cast<int64_t>(0x8000000000000000ull + 0x40000000000000ull));
-    const __m512i nine = _mm512_set1_epi64(9);
-    const __m512i mask8 = _mm512_set1_epi64(255);
-    const __m512d c_half = _mm512_set1_pd(-0.5);
-    const __m512d c_third = _mm512_set1_pd(0.3333333333333333);
-    const __m512d c_quarter = _mm512_set1_pd(-0.25);
-    const __m512d c_fifth = _mm512_set1_pd(0.2);
-    const __m512d ln2 = _mm512_set1_pd(g.ln2);
-    const __m512d top = _mm512_cvtepu64_pd(_mm512_srli_epi64(rv, 11));
-    const __m512d u = _mm512_mul_pd(_mm512_add_pd(top, half), inv53);
-    const __m512i n = _mm512_cvttpd_epu64(_mm512_mul_pd(u, two54));
-    const __m512i lz = _mm512_lzcnt_epi64(n);
-    const __m512i x = _mm512_sllv_epi64(n, lz);
-    const __m512i i = _mm512_and_si512(_mm512_srli_epi64(x, 55), mask8);
-    const __m512i centre = _mm512_add_epi64(bias, _mm512_slli_epi64(i, 55));
-    const __m512d inv_c = _mm512_i64gather_pd(i, g.inv_c, 8);
-    const __m512d t = _mm512_mul_pd(_mm512_cvtepi64_pd(_mm512_sub_epi64(x, centre)), inv_c);
+// ln_fast(unit_n(r)) of eight numbers. With t = r >> 11 the double D = t + 0.5 has the bits of ln_fast's x: n is
+// 2 D, so x is D's significand M in [1, 2) times 2**63, and 9 - lz is D's exponent less 53. The conversion of
+// x - centre there is exact, as is M - c here, with c = 1 + (i + 0.5) / 256, so the products and sums that follow
+// are of the same numbers, in the same order.
+[[gnu::always_inline]] SDIM_WALK_TARGET("avx512f,avx512dq,avx512cd") inline __m512d ln_avx512(const GeoTables& g, __m512i rv) {
+    const auto all = [](double v) SDIM_WALK_TARGET("avx512f") { return _mm512_set1_pd(v); };
+    const __m512d D = _mm512_add_pd(_mm512_cvtepu64_pd(_mm512_srli_epi64(rv, 11)), all(0.5));
+    const __m512i bits = _mm512_castpd_si512(D);
+    const __m512i i = _mm512_and_si512(_mm512_srli_epi64(bits, 44), _mm512_set1_epi64(255));
+    // The first 8 bits of the significand, then a one: (bits & 0xff << 44) | the bits of 1 + 2**-9.
+    const __m512i c = _mm512_ternarylogic_epi64(bits, _mm512_set1_epi64(int64_t{255} << 44),
+                                                _mm512_set1_epi64(0x3ff0080000000000LL), 0xEA);
+    const __m512d M = _mm512_getmant_pd(D, _MM_MANT_NORM_1_2, _MM_MANT_SIGN_src);
+    const __m512d k = _mm512_sub_pd(_mm512_getexp_pd(D), all(53.0));
+    const __m512i at = _mm512_add_epi64(i, i);
+    const __m512d inv_c = _mm512_i64gather_pd(at, g.pair[0], 8), ln_c = _mm512_i64gather_pd(at, g.pair[0] + 1, 8);
+    const __m512d t = _mm512_mul_pd(_mm512_sub_pd(M, _mm512_castsi512_pd(c)), inv_c);
     const __m512d t2 = _mm512_mul_pd(t, t);
-    const __m512d lo = _mm512_add_pd(t, _mm512_mul_pd(t2, c_half));
-    const __m512d hi = _mm512_add_pd(_mm512_add_pd(c_third, _mm512_mul_pd(t, c_quarter)), _mm512_mul_pd(t2, c_fifth));
+    const __m512d lo = _mm512_add_pd(t, _mm512_mul_pd(t2, all(-0.5)));
+    const __m512d hi = _mm512_add_pd(_mm512_add_pd(all(0.3333333333333333), _mm512_mul_pd(t, all(-0.25))), _mm512_mul_pd(t2, all(0.2)));
     const __m512d p = _mm512_add_pd(lo, _mm512_mul_pd(_mm512_mul_pd(t2, t), hi));
-    const __m512d k = _mm512_cvtepi64_pd(_mm512_sub_epi64(nine, lz));
-    const __m512d ln_c = _mm512_i64gather_pd(i, g.ln_c, 8);
-    return _mm512_add_pd(_mm512_mul_pd(k, ln2), _mm512_add_pd(ln_c, p));
+    return _mm512_add_pd(_mm512_mul_pd(k, all(g.ln2)), _mm512_add_pd(ln_c, p));
 }
 
 SDIM_WALK_TARGET("avx512f,avx512dq,avx512cd")
@@ -313,63 +310,43 @@ void ln_batch_avx512(const GeoTables& g, const uint64_t* r, double* out, int64_t
     ln_batch_scalar(g, r + j, out + j, count - j);
 }
 
-// ln_batch_scalar four lanes at a time with AVX2 (no FMA): the same operations on each lane, in the
-// same order. AVX2 has no 64-bit integer <-> double conversions, so unit_n is the integer form,
-// clz64 reads the exponent of an exact double of the high or the low 32 bits, and x - centre
-// (|v| < 2**54) is converted as (hi - 2**23) 2**32 + lo, from v + 2**55 = hi 2**32 + lo: two exact
-// doubles whose sum is v rounded once, as the scalar conversion rounds it.
+// ln_fast(unit_n(r)) of four numbers with AVX2 (no FMA), as ln_avx512. AVX2 has no 64-bit integer to double
+// conversions. t + 0.5 is hi 2**32 + (lo + 0.5) of exact doubles, rounded once, as the scalar sum rounds it.
+[[gnu::always_inline]] SDIM_WALK_TARGET("avx2") inline __m256d ln_avx2(const GeoTables& g, __m256i rv) {
+    const auto all = [](double v) SDIM_WALK_TARGET("avx2") { return _mm256_set1_pd(v); };
+    const auto bits_of = [](int64_t v) SDIM_WALK_TARGET("avx2") { return _mm256_set1_epi64x(v); };
+    const __m256i exp52 = bits_of(0x4330000000000000LL), exp84 = bits_of(0x4530000000000000LL);  // of 2**52 and 2**84
+    const __m256i first8 = bits_of(int64_t{255} << 44), significand = bits_of((int64_t{1} << 52) - 1);
+    const __m256i centre = bits_of(0x3ff0080000000000LL), unit = bits_of(0x3ff0000000000000LL);  // of 1 + 2**-9 and 1
+    const __m256i t = _mm256_srli_epi64(rv, 11);
+    const __m256d high = _mm256_sub_pd(_mm256_castsi256_pd(_mm256_or_si256(_mm256_srli_epi64(t, 32), exp84)), all(0x1p84));
+    const __m256d low = _mm256_sub_pd(_mm256_castsi256_pd(_mm256_blend_epi32(t, exp52, 0xAA)), all(0x1p52 - 0.5));
+    const __m256i bits = _mm256_castpd_si256(_mm256_add_pd(high, low));
+    const __m256d k = _mm256_sub_pd(_mm256_castsi256_pd(_mm256_or_si256(_mm256_srli_epi64(bits, 52), exp52)),
+                                    all(0x1p52 + 1023.0 + 53.0));
+    const __m256d M = _mm256_castsi256_pd(_mm256_or_si256(_mm256_and_si256(bits, significand), unit));
+    const __m256d c = _mm256_castsi256_pd(_mm256_or_si256(_mm256_and_si256(bits, first8), centre));
+    // Four loads of a pair cost less than two gathers.
+    const __m256i index = _mm256_srli_epi64(_mm256_and_si256(bits, first8), 44);
+    const __m128i i01 = _mm256_castsi256_si128(index), i23 = _mm256_extracti128_si256(index, 1);
+    const auto pair = [&](int64_t i) SDIM_WALK_TARGET("avx2") { return _mm_load_pd(g.pair[i]); };
+    const __m256d p02 = _mm256_insertf128_pd(_mm256_castpd128_pd256(pair(_mm_cvtsi128_si64(i01))), pair(_mm_cvtsi128_si64(i23)), 1);
+    const __m256d p13 = _mm256_insertf128_pd(_mm256_castpd128_pd256(pair(_mm_extract_epi64(i01, 1))), pair(_mm_extract_epi64(i23, 1)), 1);
+    const __m256d inv_c = _mm256_unpacklo_pd(p02, p13), ln_c = _mm256_unpackhi_pd(p02, p13);
+    const __m256d tt = _mm256_mul_pd(_mm256_sub_pd(M, c), inv_c);
+    const __m256d t2 = _mm256_mul_pd(tt, tt);
+    const __m256d lo = _mm256_add_pd(tt, _mm256_mul_pd(t2, all(-0.5)));
+    const __m256d hi = _mm256_add_pd(_mm256_add_pd(all(0.3333333333333333), _mm256_mul_pd(tt, all(-0.25))),
+                                     _mm256_mul_pd(t2, all(0.2)));
+    const __m256d p = _mm256_add_pd(lo, _mm256_mul_pd(_mm256_mul_pd(t2, tt), hi));
+    return _mm256_add_pd(_mm256_mul_pd(k, all(g.ln2)), _mm256_add_pd(ln_c, p));
+}
+
 SDIM_WALK_TARGET("avx2")
 void ln_batch_avx2(const GeoTables& g, const uint64_t* r, double* out, int64_t count) {
-    const __m256i one = _mm256_set1_epi64x(1);
-    const __m256i two52 = _mm256_set1_epi64x(int64_t{1} << 52);
-    const __m256i exp52 = _mm256_set1_epi64x(0x4330000000000000LL);  // the bits of 2**52
-    const __m256d d52 = _mm256_set1_pd(4503599627370496.0);
-    const __m256d d52_23 = _mm256_set1_pd(4503599627370496.0 + 8388608.0);
-    const __m256d d32 = _mm256_set1_pd(4294967296.0);
-    const __m256i low32 = _mm256_set1_epi64x(static_cast<int64_t>(kLow32));
-    const __m256i zero = _mm256_setzero_si256();
-    const __m256i c32 = _mm256_set1_epi64x(32);
-    const __m256i c1086 = _mm256_set1_epi64x(1086);  // 63 + 1023
-    const __m256i bias = _mm256_set1_epi64x(static_cast<int64_t>(0x8000000000000000ull + 0x40000000000000ull));
-    const __m256i two55 = _mm256_set1_epi64x(int64_t{1} << 55);
-    const __m256i mask8 = _mm256_set1_epi64x(255);
-    const __m256d nine = _mm256_set1_pd(9.0);
-    const __m256d c_half = _mm256_set1_pd(-0.5);
-    const __m256d c_third = _mm256_set1_pd(0.3333333333333333);
-    const __m256d c_quarter = _mm256_set1_pd(-0.25);
-    const __m256d c_fifth = _mm256_set1_pd(0.2);
-    const __m256d ln2 = _mm256_set1_pd(g.ln2);
     int64_t j = 0;
-    for (; j + 4 <= count; j += 4) {
-        const __m256i t = _mm256_srli_epi64(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(r + j)), 11);
-        const __m256i small = _mm256_cmpgt_epi64(two52, t);
-        const __m256i n_lo = _mm256_add_epi64(_mm256_add_epi64(t, t), one);
-        const __m256i t_even = _mm256_add_epi64(t, _mm256_and_si256(t, one));
-        const __m256i n = _mm256_blendv_epi8(_mm256_add_epi64(t_even, t_even), n_lo, small);
-        const __m256i hi = _mm256_srli_epi64(n, 32);
-        const __m256i hi_zero = _mm256_cmpeq_epi64(hi, zero);
-        const __m256i half = _mm256_blendv_epi8(hi, _mm256_and_si256(n, low32), hi_zero);
-        const __m256d half_d = _mm256_sub_pd(_mm256_castsi256_pd(_mm256_or_si256(half, exp52)), d52);
-        const __m256i lz = _mm256_sub_epi64(_mm256_sub_epi64(c1086, _mm256_srli_epi64(_mm256_castpd_si256(half_d), 52)),
-                                            _mm256_andnot_si256(hi_zero, c32));
-        const __m256i x = _mm256_sllv_epi64(n, lz);
-        const __m256i i = _mm256_and_si256(_mm256_srli_epi64(x, 55), mask8);
-        const __m256i centre = _mm256_add_epi64(bias, _mm256_slli_epi64(i, 55));
-        const __m256i u = _mm256_add_epi64(_mm256_sub_epi64(x, centre), two55);
-        const __m256d u_hi = _mm256_sub_pd(_mm256_castsi256_pd(_mm256_or_si256(_mm256_srli_epi64(u, 32), exp52)), d52_23);
-        const __m256d u_lo = _mm256_sub_pd(_mm256_castsi256_pd(_mm256_or_si256(_mm256_and_si256(u, low32), exp52)), d52);
-        const __m256d v = _mm256_add_pd(_mm256_mul_pd(u_hi, d32), u_lo);
-        const __m256d inv_c = _mm256_i64gather_pd(g.inv_c, i, 8);
-        const __m256d tt = _mm256_mul_pd(v, inv_c);
-        const __m256d t2 = _mm256_mul_pd(tt, tt);
-        const __m256d lo = _mm256_add_pd(tt, _mm256_mul_pd(t2, c_half));
-        const __m256d hi_p = _mm256_add_pd(_mm256_add_pd(c_third, _mm256_mul_pd(tt, c_quarter)), _mm256_mul_pd(t2, c_fifth));
-        const __m256d p = _mm256_add_pd(lo, _mm256_mul_pd(_mm256_mul_pd(t2, tt), hi_p));
-        const __m256d lz_d = _mm256_sub_pd(_mm256_castsi256_pd(_mm256_or_si256(lz, exp52)), d52);
-        const __m256d k = _mm256_sub_pd(nine, lz_d);
-        const __m256d ln_c = _mm256_i64gather_pd(g.ln_c, i, 8);
-        _mm256_storeu_pd(out + j, _mm256_add_pd(_mm256_mul_pd(k, ln2), _mm256_add_pd(ln_c, p)));
-    }
+    for (; j + 4 <= count; j += 4)
+        _mm256_storeu_pd(out + j, ln_avx2(g, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(r + j))));
     ln_batch_scalar(g, r + j, out + j, count - j);
 }
 
@@ -438,6 +415,7 @@ struct Plan {
     // 2**kSkipFree), on the targets of its entries in turn. The lanes apply them in a loop of fixed length,
     // which does not mispredict where the lists' lengths vary. Empty when a list is longer.
     std::vector<uint32_t> fix;
+    int fix_len = kFixMax;  // no list of `fix` is longer: 1, 2, 4 or kFixMax
     // Plan::fix for bit-packed rows of `words_nd` detectors (made by word_lists on the first such
     // walk), when no mechanism has an odd coefficient past its first G = words_g <= 4 generators
     // and its detector targets fit W = words_w <= 3 8-byte windows of the row: mechanism k's
@@ -470,6 +448,10 @@ struct Plan {
     // q = 2 and no mechanism has more than 32 generators: a fired mechanism's coefficients fit in a
     // 32-bit mask.
     bool masked = false;
+    // At q = 2, one or two bins, each of one probability (bin_small). A bin's candidates then all draw a coin or
+    // none does. same_generators: all mechanisms have as many generators.
+    bool even = false;
+    bool same_generators = false;
     bool has_zero_entry = false;
     int64_t d = 0;
     int64_t n_mech = 0;
@@ -1343,6 +1325,7 @@ struct LaneDenseSink {
     T* det;
     T* obs;
     int64_t ds, os, nd;
+    int fix_len;  // Plan::fix_len
     inline void flip(int64_t row, int64_t t, uint32_t bit) const {
         if (t < nd) {
             det[row * ds + t] ^= static_cast<T>(bit);
@@ -1410,7 +1393,7 @@ template <typename Sink>
 concept FiresCoefs = requires(const Sink& s, uint32_t k, const uint32_t* a) { s.fire(k, a); };
 
 // Mechanism k fired in `row` with coefficient mask `mask`, from Plan::fix: a loop of fixed length.
-template <typename Sink>
+template <int Len, typename Sink>
 [[gnu::always_inline]] inline void apply_fixed(const uint32_t* fx, const Sink& sink, uint32_t k, uint32_t mask,
                                                int64_t row) {
     if constexpr (FiresWords<Sink>) {
@@ -1420,7 +1403,18 @@ template <typename Sink>
     const auto r = sink.at(row);
     const uint32_t* fl = fx + kFixMax * k;
     SDIM_WALK_UNROLL(8)
-    for (int64_t j = 0; j < kFixMax; ++j) r.flip(static_cast<int64_t>(fl[j] >> 5), (mask >> (fl[j] & 31)) & 1);
+    for (int64_t j = 0; j < Len; ++j) r.flip(static_cast<int64_t>(fl[j] >> 5), (mask >> (fl[j] & 31)) & 1);
+}
+
+// each.operator()<Len>() with the length of the lists of this sink.
+template <typename Sink, typename Each>
+[[gnu::always_inline]] inline void with_length(const Sink& sink, const Each& each) {
+    if constexpr (requires { sink.fix_len; }) {
+        if (sink.fix_len == 1) return each.template operator()<1>();
+        if (sink.fix_len == 2) return each.template operator()<2>();
+        if (sink.fix_len == 4) return each.template operator()<4>();
+    }
+    each.template operator()<kFixMax>();
 }
 
 template <typename Sink>
@@ -1449,10 +1443,12 @@ template <typename Sink>
 void lane_apply(const uint32_t* flip, const uint32_t* foff, const uint32_t* fx, const LaneEvent* ev, int64_t ne,
                 int64_t lo, const Sink& sink) {
     if (fx != nullptr) {
-        for (int64_t e = 0; e < ne; ++e) {
-            if (e + kPrefetch < ne) prefetch_fixed(fx, sink, ev[e + kPrefetch].k);
-            apply_fixed(fx, sink, ev[e].k, ev[e].mask, lo + ev[e].shot);
-        }
+        with_length(sink, [&]<int Len>() {
+            for (int64_t e = 0; e < ne; ++e) {
+                if (e + kPrefetch < ne) prefetch_fixed(fx, sink, ev[e + kPrefetch].k);
+                apply_fixed<Len>(fx, sink, ev[e].k, ev[e].mask, lo + ev[e].shot);
+            }
+        });
         return;
     }
     for (int64_t e = 0; e < ne; ++e) {
@@ -1701,6 +1697,24 @@ void walk_lanes_avx2(const GeoTables& g, const LaneBin* bins, int64_t n_bins, co
 }
 #endif
 
+// Rows that may hold anything before a walk: arrays without gaps, `det_row` and `obs_row` bytes a row.
+struct UsedRows {
+    uint8_t *det, *obs;
+    int64_t det_row, obs_row;
+
+    void clear(int64_t from, int64_t to) const {
+        if (det_row) std::memset(det + from * det_row, 0, static_cast<size_t>((to - from) * det_row));
+        if (obs_row) std::memset(obs + from * obs_row, 0, static_cast<size_t>((to - from) * obs_row));
+    }
+};
+
+// Whether walk_lanes takes the walk of one or two bins without coins (walk_even_avx512 and walk_even_avx2).
+constexpr int kEvenLanes = 8;
+inline bool walks_even(const Plan& plan, const LaneBin* bins, int64_t n_bins, int64_t chunk, int64_t blocks, int level) {
+    return level != kLevelScalar && plan.even && chunk <= 256 && blocks >= kEvenLanes / 2 && !bins[0].coin[0] &&
+           !(n_bins == 2 && bins[1].coin[0]);
+}
+
 #if SDIM_WALK_X86
 // ---- The lanes eight at a time, in the lanes of AVX-512 registers ----
 //
@@ -1761,39 +1775,21 @@ void vl_draw(VLanes& V, __mmask8 want) {
     _mm512_store_si512(V.h, _mm512_mask_add_epi64(h, want, h, _mm512_set1_epi64(kGen)));
 }
 
-// ln_batch_avx512 of one register.
-[[gnu::always_inline]] SDIM_VL_TARGET inline __m512d vl_ln(const GeoTables& g, __m512i rv) {
-    const __m512d top = _mm512_cvtepu64_pd(_mm512_srli_epi64(rv, 11));
-    const __m512d u = _mm512_mul_pd(_mm512_add_pd(top, _mm512_set1_pd(0.5)), _mm512_set1_pd(1.0 / 9007199254740992.0));
-    const __m512i n = _mm512_cvttpd_epu64(_mm512_mul_pd(u, _mm512_set1_pd(18014398509481984.0)));
-    const __m512i lz = _mm512_lzcnt_epi64(n);
-    const __m512i x = _mm512_sllv_epi64(n, lz);
-    const __m512i i = _mm512_and_si512(_mm512_srli_epi64(x, 55), _mm512_set1_epi64(255));
-    const __m512i centre = _mm512_add_epi64(
-        _mm512_set1_epi64(static_cast<int64_t>(0x8000000000000000ull + 0x40000000000000ull)), _mm512_slli_epi64(i, 55));
-    const __m512d inv_c = _mm512_i64gather_pd(i, g.inv_c, 8);
-    const __m512d t = _mm512_mul_pd(_mm512_cvtepi64_pd(_mm512_sub_epi64(x, centre)), inv_c);
-    const __m512d t2 = _mm512_mul_pd(t, t);
-    const __m512d lo = _mm512_add_pd(t, _mm512_mul_pd(t2, _mm512_set1_pd(-0.5)));
-    const __m512d hi = _mm512_add_pd(_mm512_add_pd(_mm512_set1_pd(0.3333333333333333), _mm512_mul_pd(t, _mm512_set1_pd(-0.25))),
-                                     _mm512_mul_pd(t2, _mm512_set1_pd(0.2)));
-    const __m512d p = _mm512_add_pd(lo, _mm512_mul_pd(_mm512_mul_pd(t2, t), hi));
-    const __m512d k = _mm512_cvtepi64_pd(_mm512_sub_epi64(_mm512_set1_epi64(9), lz));
-    const __m512d ln_c = _mm512_i64gather_pd(i, g.ln_c, 8);
-    return _mm512_add_pd(_mm512_mul_pd(k, _mm512_set1_pd(g.ln2)), _mm512_add_pd(ln_c, p));
-}
-
-// Out of line: vl_service holds the lanes' state, and inlined here the loop would lack registers.
-template <typename Sink>
+// Out of line: vl_service holds the lanes' state, and inlined here the loop would lack registers. An event is
+// its mechanism, then its row past `lo` in ShotBits bits from bit 32, then its mask.
+template <int ShotBits, typename Sink>
 [[gnu::noinline]] void vl_apply(const uint32_t* flip, const uint32_t* foff, const uint32_t* fx, const uint64_t* ev, int64_t ne,
               int64_t lo, const Sink& sink) {
+    constexpr uint64_t kShots = (uint64_t{1} << ShotBits) - 1;
     if (fx != nullptr) {
-        for (int64_t e = 0; e < ne; ++e) {
-            if (e + kPrefetch < ne) prefetch_fixed(fx, sink, static_cast<uint32_t>(ev[e + kPrefetch]));
-            const uint64_t w = ev[e];
-            apply_fixed(fx, sink, static_cast<uint32_t>(w), static_cast<uint32_t>(w >> 40),
-                        lo + static_cast<int64_t>((w >> 32) & 255));
-        }
+        with_length(sink, [&]<int Len>() {
+            for (int64_t e = 0; e < ne; ++e) {
+                if (e + kPrefetch < ne) prefetch_fixed(fx, sink, static_cast<uint32_t>(ev[e + kPrefetch]));
+                const uint64_t w = ev[e];
+                apply_fixed<Len>(fx, sink, static_cast<uint32_t>(w), static_cast<uint32_t>(w >> (32 + ShotBits)),
+                                 lo + static_cast<int64_t>((w >> 32) & kShots));
+            }
+        });
         return;
     }
     for (int64_t e = 0; e < ne; ++e) {
@@ -1805,8 +1801,8 @@ template <typename Sink>
         }
         const uint64_t w = ev[e];
         const uint32_t* fl = flip + foff[static_cast<uint32_t>(w)];
-        const uint32_t mask = static_cast<uint32_t>(w >> 40);
-        const int64_t row = lo + static_cast<int64_t>((w >> 32) & 255);
+        const uint32_t mask = static_cast<uint32_t>(w >> (32 + ShotBits));
+        const int64_t row = lo + static_cast<int64_t>((w >> 32) & kShots);
         const uint32_t n = fl[0];
         for (uint32_t j = 1; j <= n; ++j) sink.flip(row, static_cast<int64_t>(fl[j] >> 5), (mask >> (fl[j] & 31)) & 1);
     }
@@ -1853,7 +1849,7 @@ template <typename Sink>
     for (int l = 0; l < kVL; ++l) {
         if (act >> l & 1) continue;
         if (G.live >> l & 1) {
-            vl_apply(flip, foff, fx, G.ev.get() + l * G.evcap, V.nev[l], V.c[l] * chunk, sink);
+            vl_apply<8>(flip, foff, fx, G.ev.get() + l * G.evcap, V.nev[l], V.c[l] * chunk, sink);
             G.live = static_cast<__mmask8>(G.live & ~(1u << l));
             V.nsh[l] = 0;
             V.c[l] = -1;
@@ -1946,7 +1942,7 @@ template <typename Sink>
     _mm512_mask_i64scatter_epi64(G.ev.get(), em, _mm512_add_epi64(G.evbase, G.vnev), e, 8);
     G.vnev = _mm512_mask_add_epi64(G.vnev, em, G.vnev, one);
     G.vi = _mm512_mask_add_epi64(G.vi, act, G.vi, _mm512_add_epi64(_mm512_maskz_mov_epi64(cm, one), one));
-    const __m512d ln = vl_ln(g, u);
+    const __m512d ln = ln_avx512(g, u);
     const __m512d x = _mm512_mul_pd(ln, _mm512_permutexvar_pd(b, C.inv));
     const __m512d delta = _mm512_mul_pd(_mm512_add_pd(x, _mm512_permutexvar_pd(b, C.ainv)), _mm512_set1_pd(kMargin));
     const __m512d f = _mm512_roundscale_pd(x, _MM_FROUND_TO_NEG_INF | _MM_FROUND_NO_EXC);
@@ -2035,16 +2031,411 @@ SDIM_VL_TARGET void walk_vlanes_avx512(const GeoTables& g, const LaneBin* bins, 
         if (!any && next_c >= c_hi) break;
     }
 }
+
+// ---- One or two bins without coins ----
+//
+// When the mechanisms of a bin all have its largest probability, a candidate takes one number of the stream: its
+// low bits are the coefficients and the skip to the bin's next candidate depends on it alone. The skips of a
+// whole buffer are then known before the walk, and eight blocks advance together, a number of each a step. A
+// block that is done stays where it is until all eight are.
+constexpr int kEvenSteps = 32;     // the numbers of a block in a buffer
+constexpr int kEvenShotBits = 11;  // of an event's row: 8 blocks of at most 256 shots
+
+struct EvenJob {
+    const GeoTables& g;
+    const LaneBin* bins;
+    const uint8_t* meta8;
+    int64_t shots, chunk;
+    const uint64_t* states;
+    int64_t c_lo, c_hi;
+    void (*apply)(const void*, const uint64_t*, int64_t, int64_t);  // vl_apply<kEvenShotBits>
+    const void* to;
+    const UsedRows* used;  // null when the rows are zero
+};
+
+struct alignas(64) EvenState {
+    static constexpr int kSize = kEvenLanes * kEvenSteps;
+    uint64_t s[4][kEvenLanes];
+    int64_t pos[2][kEvenLanes], shot[2][kEvenLanes], last[2][kEvenLanes];  // last: of the bin's positions
+    int64_t n_shots[kEvenLanes], row[kEvenLanes], cleared[kEvenLanes];
+    uint64_t buf[kSize];
+    double ln[kSize];
+    // The skips of the bins, -1 where the logarithm alone does not decide one. With AVX2 bin 1 has the high half.
+    union {
+        int32_t skip[2][kSize];
+        uint64_t pair[kSize];
+    };
+    uint64_t ev[kSize + kEvenLanes];
+
+    void start(const EvenJob& job, int n_bins, int64_t c) {
+        for (int l = 0; l < kEvenLanes; ++l) {
+            const bool used = c + l < job.c_hi;
+            n_shots[l] = used ? std::min(job.chunk, job.shots - (c + l) * job.chunk) : 0;
+            row[l] = l * job.chunk;
+            cleared[l] = 0;
+            for (int w = 0; w < 4; ++w) s[w][l] = used ? job.states[4 * (c + l) + w] : 0;
+            for (int b = 0; b < 2; ++b) {
+                pos[b][l] = shot[b][l] = 0;
+                last[b][l] = b < n_bins ? job.bins[b].n_b * n_shots[l] - 1 : -1;
+            }
+        }
+    }
+
+    // The exact skip of bin b with number `at` of the buffer, when `left` positions are left.
+    int64_t exact(const EvenJob& job, int64_t b, int at, int64_t left) const {
+        const double x = skip_from_ln(job.g, ln[at], buf[at], job.bins[b].lk, job.bins[b].inv, left);
+        return x >= static_cast<double>(left) ? left : static_cast<int64_t>(x);
+    }
+
+    // The first candidate of every bin, from the first numbers of the buffer.
+    void first(const EvenJob& job, int n_bins) {
+        for (int b = 0; b < n_bins; ++b) {
+            for (int l = 0; l < kEvenLanes; ++l) {
+                if (!n_shots[l]) continue;
+                pos[b][l] = exact(job, b, b * kEvenLanes + l, last[b][l] + 1);
+                shot[b][l] = pos[b][l] / job.bins[b].n_b;
+            }
+        }
+    }
+
+    // Clears the rows that the events so far can reach, when the next shot of each block is `next`. Rows are cleared
+    // just before they are written. A step reaches few shots, so narrow rows are cleared some at a time.
+    void clear(const EvenJob& job, int64_t c, const int64_t* next) {
+        if (!job.used) return;
+        for (int l = 0; l < kEvenLanes; ++l) {
+            if (next[l] < cleared[l] || cleared[l] == n_shots[l]) continue;
+            const int64_t ahead = 1 + 2048 / (1 + job.used->det_row);
+            const int64_t to = std::min(next[l] + ahead, n_shots[l]), first = (c + l) * job.chunk;
+            job.used->clear(first + cleared[l], first + to);
+            cleared[l] = to;
+        }
+    }
+
+    bool live(int n_bins) const {
+        for (int l = 0; l < kEvenLanes; ++l)
+            if (shot[0][l] < n_shots[l] || (n_bins == 2 && shot[1][l] < n_shots[l])) return true;
+        return false;
+    }
+};
+
+// The numbers of a buffer, their logarithms and the skips of the bins.
+SDIM_VL_TARGET inline void even_draw_avx512(const EvenJob& job, EvenState& S, int n_bins) {
+    __m512i s0 = _mm512_load_si512(S.s[0]), s1 = _mm512_load_si512(S.s[1]);
+    __m512i s2 = _mm512_load_si512(S.s[2]), s3 = _mm512_load_si512(S.s[3]);
+    const __m512d inv0 = _mm512_set1_pd(job.bins[0].inv), abs0 = _mm512_set1_pd(job.bins[0].abs_inv);
+    const __m512d inv1 = _mm512_set1_pd(job.bins[n_bins - 1].inv), abs1 = _mm512_set1_pd(job.bins[n_bins - 1].abs_inv);
+    const auto skips = [](__m512d ln, __m512d inv, __m512d abs_inv) SDIM_VL_TARGET {
+        const __m512d x = _mm512_mul_pd(ln, inv);
+        const __m512d delta = _mm512_mul_pd(_mm512_add_pd(x, abs_inv), _mm512_set1_pd(kMargin));
+        const __m512d f = _mm512_roundscale_pd(x, _MM_FROUND_TO_NEG_INF | _MM_FROUND_NO_EXC);
+        const __mmask8 sure = _mm512_cmp_pd_mask(_mm512_sub_pd(x, f), delta, _CMP_GT_OQ) &
+                              _mm512_cmp_pd_mask(_mm512_sub_pd(_mm512_add_pd(f, _mm512_set1_pd(1.0)), x), delta, _CMP_GT_OQ);
+        // A bin has fewer than 2**30 positions (lane_bins).
+        return _mm512_mask_cvttpd_epi32(_mm256_set1_epi32(-1), sure, _mm512_min_pd(f, _mm512_set1_pd(1073741824.0)));
+    };
+    for (int j = 0; j < EvenState::kSize; j += kEvenLanes) {
+        const __m512i a = _mm512_rol_epi64(_mm512_add_epi64(_mm512_slli_epi64(s1, 2), s1), 7);
+        const __m512i r = _mm512_add_epi64(_mm512_slli_epi64(a, 3), a);
+        const __m512i t = _mm512_slli_epi64(s1, 17);
+        s2 = _mm512_xor_si512(s2, s0);
+        s3 = _mm512_xor_si512(s3, s1);
+        s1 = _mm512_xor_si512(s1, s2);
+        s0 = _mm512_xor_si512(s0, s3);
+        s2 = _mm512_xor_si512(s2, t);
+        s3 = _mm512_rol_epi64(s3, 45);
+        const __m512d ln = ln_avx512(job.g, r);
+        _mm512_store_si512(S.buf + j, r);
+        _mm512_store_pd(S.ln + j, ln);
+        _mm256_store_si256(reinterpret_cast<__m256i*>(S.skip[0] + j), skips(ln, inv0, abs0));
+        if (n_bins == 2) _mm256_store_si256(reinterpret_cast<__m256i*>(S.skip[1] + j), skips(ln, inv1, abs1));
+    }
+    _mm512_store_si512(S.s[0], s0);
+    _mm512_store_si512(S.s[1], s1);
+    _mm512_store_si512(S.s[2], s2);
+    _mm512_store_si512(S.s[3], s3);
+}
+
+SDIM_WALK_TARGET("avx2") inline void even_draw_avx2(const EvenJob& job, EvenState& S, int n_bins) {
+    const auto at = [](auto* p) SDIM_WALK_TARGET("avx2") { return reinterpret_cast<__m256i*>(p); };
+    for (int h = 0; h < kEvenLanes; h += 4) {
+        __m256i s0 = _mm256_load_si256(at(S.s[0] + h)), s1 = _mm256_load_si256(at(S.s[1] + h));
+        __m256i s2 = _mm256_load_si256(at(S.s[2] + h)), s3 = _mm256_load_si256(at(S.s[3] + h));
+        for (int j = h; j < EvenState::kSize; j += kEvenLanes) {
+            const __m256i five = _mm256_add_epi64(_mm256_slli_epi64(s1, 2), s1);
+            const __m256i a = _mm256_or_si256(_mm256_slli_epi64(five, 7), _mm256_srli_epi64(five, 57));
+            _mm256_store_si256(at(S.buf + j), _mm256_add_epi64(_mm256_slli_epi64(a, 3), a));
+            const __m256i t = _mm256_slli_epi64(s1, 17);
+            s2 = _mm256_xor_si256(s2, s0);
+            s3 = _mm256_xor_si256(s3, s1);
+            s1 = _mm256_xor_si256(s1, s2);
+            s0 = _mm256_xor_si256(s0, s3);
+            s2 = _mm256_xor_si256(s2, t);
+            s3 = _mm256_or_si256(_mm256_slli_epi64(s3, 45), _mm256_srli_epi64(s3, 19));
+        }
+        _mm256_store_si256(at(S.s[0] + h), s0);
+        _mm256_store_si256(at(S.s[1] + h), s1);
+        _mm256_store_si256(at(S.s[2] + h), s2);
+        _mm256_store_si256(at(S.s[3] + h), s3);
+    }
+    ln_batch_avx2(job.g, S.buf, S.ln, EvenState::kSize);
+    // A skip is sure when x - D and x + D have the same floor, with D above the margin of every x a bin can use
+    // (it has fewer than 2**30 positions). 2**52 + (y - 0.5) has the floor of y in its low bits, for y not near an
+    // integer.
+    const auto all = [](double v) SDIM_WALK_TARGET("avx2") { return _mm256_set1_pd(v); };
+    const auto skips = [&](__m256d ln, __m256d inv, __m256d below, __m256d above) SDIM_WALK_TARGET("avx2") {
+        const __m256d x = _mm256_min_pd(_mm256_mul_pd(ln, inv), all(1073741824.5));
+        const __m256i v = _mm256_castpd_si256(_mm256_add_pd(_mm256_sub_pd(x, below), all(0x1p52)));
+        const __m256i w = _mm256_castpd_si256(_mm256_add_pd(_mm256_sub_pd(x, above), all(0x1p52)));
+        return _mm256_or_si256(v, _mm256_xor_si256(_mm256_cmpeq_epi64(v, w), _mm256_set1_epi64x(-1)));
+    };
+    const auto wide = [](const LaneBin& B) { return (0x1p31 + 2 * B.abs_inv) * kMargin; };
+    const LaneBin &B0 = job.bins[0], &B1 = job.bins[n_bins - 1];
+    const __m256d inv0 = all(B0.inv), below0 = all(0.5 + wide(B0)), above0 = all(0.5 - wide(B0));
+    const __m256d inv1 = all(B1.inv), below1 = all(0.5 + wide(B1)), above1 = all(0.5 - wide(B1));
+    for (int j = 0; j < EvenState::kSize; j += 4) {
+        const __m256d ln = _mm256_load_pd(S.ln + j);
+        __m256i v = skips(ln, inv0, below0, above0);
+        if (n_bins == 2) v = _mm256_blend_epi32(v, _mm256_slli_epi64(skips(ln, inv1, below1, above1), 32), 0xAA);
+        _mm256_store_si256(at(S.pair + j), v);
+    }
+}
+
+template <int Bins, bool Same>
+SDIM_VL_TARGET SDIM_WALK_ALIGN void walk_even_avx512(const EvenJob& job) {
+    const auto state = std::make_unique_for_overwrite<EvenState>();
+    EvenState& S = *state;
+    const LaneBin &B0 = job.bins[0], &B1 = job.bins[Bins - 1];
+    const auto both = [](int64_t v) SDIM_VL_TARGET { return _mm512_set1_epi64(v); };
+    const __m512i one = both(1), first0 = both(B0.first), first1 = both(B1.first), nb0 = both(B0.n_b), nb1 = both(B1.n_b);
+    const __m512i magic0 = both(static_cast<int64_t>(B0.magic)), magic1 = both(static_cast<int64_t>(B1.magic));
+    const __m512i shift0 = both(B0.shift), shift1 = both(B1.shift);
+    const __m512i all = both((int64_t{1} << (job.meta8[0] & kMetaSlow)) - 1);
+    for (int64_t c = job.c_lo; c < job.c_hi; c += kEvenLanes) {
+        S.start(job, Bins, c);
+        even_draw_avx512(job, S, Bins);
+        S.first(job, Bins);
+        const __m512i n_shots = _mm512_load_si512(S.n_shots), row = _mm512_load_si512(S.row);
+        const __m512i last0 = _mm512_load_si512(S.last[0]), last1 = _mm512_load_si512(S.last[Bins - 1]);
+        for (int from = Bins; S.live(Bins); from = 0) {
+            if (!from) even_draw_avx512(job, S, Bins);
+            __m512i p0 = _mm512_load_si512(S.pos[0]), p1 = _mm512_load_si512(S.pos[1]);
+            __m512i s0 = _mm512_load_si512(S.shot[0]), s1 = _mm512_load_si512(S.shot[1]);
+            int64_t ne = 0;
+            for (int j = from * kEvenLanes; j < EvenState::kSize; j += kEvenLanes) {
+                const __mmask8 second = Bins == 2 ? _mm512_cmplt_epi64_mask(s1, s0) : __mmask8{0};
+                const auto pick = [second](__m512i a, __m512i b) SDIM_VL_TARGET {
+                    return Bins == 2 ? _mm512_mask_mov_epi64(a, second, b) : a;
+                };
+                const __m512i pos = pick(p0, p1), shot = pick(s0, s1), n_b = pick(nb0, nb1);
+                const __mmask8 act = _mm512_cmplt_epi64_mask(shot, n_shots);
+                const __m512i k = _mm512_sub_epi64(_mm512_add_epi64(pick(first0, first1), pos), _mm512_mul_epu32(shot, n_b));
+                __m512i mask = all;
+                if constexpr (!Same) {
+                    const __m256i meta = _mm512_mask_i64gather_epi32(_mm256_setzero_si256(), act, k, job.meta8, 1);
+                    const __m512i gens = _mm512_and_si512(_mm512_cvtepu32_epi64(meta), _mm512_set1_epi64(kMetaSlow));
+                    mask = _mm512_sub_epi64(_mm512_sllv_epi64(one, gens), one);
+                }
+                mask = _mm512_and_si512(mask, _mm512_load_si512(S.buf + j));
+                const __mmask8 fires = _mm512_mask_test_epi64_mask(act, mask, mask);
+                const __m512i e = _mm512_or_si512(_mm512_or_si512(k, _mm512_slli_epi64(_mm512_add_epi64(row, shot), 32)),
+                                                  _mm512_slli_epi64(mask, 32 + kEvenShotBits));
+                _mm512_storeu_si512(S.ev + ne, _mm512_maskz_compress_epi64(fires, e));
+                ne += std::popcount(static_cast<unsigned>(fires));
+                __m512i skip = _mm512_cvtepi32_epi64(_mm256_load_si256(reinterpret_cast<const __m256i*>(S.skip[0] + j)));
+                if constexpr (Bins == 2)
+                    skip = _mm512_mask_cvtepi32_epi64(skip, second,
+                                                      _mm256_load_si256(reinterpret_cast<const __m256i*>(S.skip[1] + j)));
+                const __m512i left = _mm512_sub_epi64(pick(last0, last1), pos);
+                if (unsigned bad = _mm512_movepi64_mask(skip) & act) [[unlikely]] {
+                    alignas(64) int64_t v[8], most[8];
+                    _mm512_store_si512(v, skip);
+                    _mm512_store_si512(most, left);
+                    for (; bad; bad &= bad - 1) {
+                        const int l = std::countr_zero(bad);
+                        v[l] = S.exact(job, (second >> l) & 1, j + l, most[l]);
+                    }
+                    skip = _mm512_load_si512(v);
+                }
+                // A block that is done has left = -1 and keeps its position.
+                const __m512i np = _mm512_add_epi64(_mm512_add_epi64(pos, one), _mm512_min_epi64(skip, left));
+                const __m512i ns = _mm512_srlv_epi64(_mm512_mul_epu32(np, pick(magic0, magic1)), pick(shift0, shift1));
+                if constexpr (Bins == 2) {
+                    p1 = _mm512_mask_mov_epi64(p1, second, np);
+                    s1 = _mm512_mask_mov_epi64(s1, second, ns);
+                    p0 = _mm512_mask_mov_epi64(np, second, p0);
+                    s0 = _mm512_mask_mov_epi64(ns, second, s0);
+                } else {
+                    p0 = np;
+                    s0 = ns;
+                }
+            }
+            _mm512_store_si512(S.pos[0], p0);
+            _mm512_store_si512(S.pos[1], p1);
+            _mm512_store_si512(S.shot[0], s0);
+            _mm512_store_si512(S.shot[1], s1);
+            alignas(64) int64_t next[8];
+            _mm512_store_si512(next, Bins == 2 ? _mm512_min_epi64(s0, s1) : s0);
+            S.clear(job, c, next);
+            job.apply(job.to, S.ev, ne, c * job.chunk);
+        }
+        S.clear(job, c, S.n_shots);  // blocks without a candidate
+    }
+}
+
+// The order that moves the 64-bit lanes of a mask to the front, as 32-bit lanes.
+struct FrontOrders {
+    alignas(32) int32_t at[16][8]{};
+    constexpr FrontOrders() {
+        for (int m = 0; m < 16; ++m) {
+            int n = 0;
+            for (int l = 0; l < 4; ++l) {
+                if (!((m >> l) & 1)) continue;
+                at[m][n++] = 2 * l;
+                at[m][n++] = 2 * l + 1;
+            }
+        }
+    }
+};
+constexpr FrontOrders kFrontOrders;
+
+template <int Bins, bool Same>
+SDIM_WALK_TARGET("avx2,popcnt") SDIM_WALK_ALIGN void walk_even_avx2(const EvenJob& job) {
+    const auto state = std::make_unique_for_overwrite<EvenState>();
+    EvenState& S = *state;
+    const LaneBin &B0 = job.bins[0], &B1 = job.bins[Bins - 1];
+    const auto all4 = [](int64_t v) SDIM_WALK_TARGET("avx2") { return _mm256_set1_epi64x(v); };
+    const auto load = [](const void* p) SDIM_WALK_TARGET("avx2") { return _mm256_load_si256(static_cast<const __m256i*>(p)); };
+    // A number of each bin, and the one of the bin whose index is bit 1 of `which`.
+    const auto of_bins = [](int64_t a, int64_t b) SDIM_WALK_TARGET("avx2") {
+        return _mm256_castsi256_pd(_mm256_setr_epi64x(a, b, a, b));
+    };
+    const auto pick = [](__m256d of, __m256i which) SDIM_WALK_TARGET("avx2") {
+        return _mm256_castpd_si256(Bins == 2 ? _mm256_permutevar_pd(of, which) : of);
+    };
+    const __m256d first = of_bins(B0.first, B1.first), n_b = of_bins(B0.n_b, B1.n_b), shift = of_bins(B0.shift, B1.shift);
+    const __m256d magic = of_bins(static_cast<int64_t>(B0.magic), static_cast<int64_t>(B1.magic));
+    const __m256i one = all4(1), zero = _mm256_setzero_si256(), bin_bit = all4(int64_t{1} << 32);
+    const __m256i all = all4((int64_t{1} << (job.meta8[0] & kMetaSlow)) - 1);
+    for (int64_t c = job.c_lo; c < job.c_hi; c += kEvenLanes) {
+        S.start(job, Bins, c);
+        even_draw_avx2(job, S, Bins);
+        S.first(job, Bins);
+        // The next candidates of a block, one per bin in no order: shot << 40 | bin << 32 | position. `pos` holds them
+        // between buffers.
+        alignas(32) int64_t(&key)[2][kEvenLanes] = S.pos;
+        for (int l = 0; l < kEvenLanes; ++l)
+            for (int b = 0; b < 2; ++b) key[b][l] |= S.shot[b][l] << 40 | static_cast<int64_t>(b) << 32;
+        for (int from = Bins;; from = 0) {
+            __m256i A[2] = {load(key[0]), load(key[0] + 4)}, B[2] = {load(key[1]), load(key[1] + 4)};
+            __m256i busy = zero;
+            for (int h = 0; h < 2; ++h) {
+                const __m256i n_shots = load(S.n_shots + 4 * h);
+                busy = _mm256_or_si256(busy, _mm256_cmpgt_epi64(n_shots, _mm256_srli_epi64(A[h], 40)));
+                if (Bins == 2) busy = _mm256_or_si256(busy, _mm256_cmpgt_epi64(n_shots, _mm256_srli_epi64(B[h], 40)));
+            }
+            if (_mm256_testz_si256(busy, busy)) break;
+            if (!from) even_draw_avx2(job, S, Bins);
+            int64_t ne = 0;
+            for (int j = from * kEvenLanes; j < EvenState::kSize; j += kEvenLanes) {
+                SDIM_WALK_UNROLL(2)
+                for (int h = 0; h < 2; ++h) {
+                    const int at = j + 4 * h;
+                    __m256i now = A[h];
+                    if constexpr (Bins == 2) {
+                        // The lesser of the two, and the other one stays.
+                        const __m256i swap = _mm256_and_si256(_mm256_xor_si256(A[h], B[h]), _mm256_cmpgt_epi64(A[h], B[h]));
+                        now = _mm256_xor_si256(A[h], swap);
+                        B[h] = _mm256_xor_si256(B[h], swap);
+                    }
+                    const __m256i which = _mm256_srli_epi64(now, 31), shot = _mm256_srli_epi64(now, 40);
+                    const __m256i pos = _mm256_blend_epi32(now, zero, 0xAA);
+                    const __m256i n_shots = load(S.n_shots + 4 * h), size = pick(n_b, which);
+                    const __m256i act = _mm256_cmpgt_epi64(n_shots, shot);
+                    const __m256i k = _mm256_sub_epi64(_mm256_add_epi64(pick(first, which), pos), _mm256_mul_epu32(shot, size));
+                    __m256i mask = all;
+                    if constexpr (!Same) {
+                        const __m128i meta = _mm256_mask_i64gather_epi32(
+                            _mm_setzero_si128(), reinterpret_cast<const int*>(job.meta8), k,
+                            _mm256_castsi256_si128(_mm256_permutevar8x32_epi32(act, _mm256_setr_epi32(0, 2, 4, 6, 0, 2, 4, 6))), 1);
+                        const __m256i gens = _mm256_and_si256(_mm256_cvtepu32_epi64(meta), all4(kMetaSlow));
+                        mask = _mm256_sub_epi64(_mm256_sllv_epi64(one, gens), one);
+                    }
+                    mask = _mm256_and_si256(mask, load(S.buf + at));
+                    const __m256i silent = _mm256_cmpeq_epi64(mask, zero);
+                    const unsigned fires = static_cast<unsigned>(_mm256_movemask_pd(_mm256_castsi256_pd(_mm256_andnot_si256(silent, act))));
+                    const __m256i rows = _mm256_add_epi64(load(S.row + 4 * h), shot);
+                    const __m256i e = _mm256_or_si256(_mm256_or_si256(k, _mm256_slli_epi64(rows, 32)),
+                                                      _mm256_slli_epi64(mask, 32 + kEvenShotBits));
+                    _mm256_storeu_si256(reinterpret_cast<__m256i*>(S.ev + ne),
+                                        _mm256_permutevar8x32_epi32(e, load(kFrontOrders.at[fires])));
+                    ne += std::popcount(fires);
+                    // From here the low halves alone count. The skip of the bin moves to the low half.
+                    __m256i skip = load(S.pair + at);
+                    if constexpr (Bins == 2)
+                        skip = _mm256_srlv_epi64(skip, _mm256_and_si256(_mm256_srli_epi64(now, 27), all4(32)));
+                    // A block that is done has left = -1 and keeps its position.
+                    const __m256i after = _mm256_add_epi64(pos, one);
+                    const __m256i left = _mm256_sub_epi64(_mm256_mul_epu32(n_shots, size), after);
+                    if (unsigned bad = static_cast<unsigned>(_mm256_movemask_pd(_mm256_castsi256_pd(_mm256_and_si256(_mm256_slli_epi64(skip, 32), act)))))
+                        [[unlikely]] {
+                        alignas(32) int64_t v[4], most[4], bin[4];
+                        _mm256_store_si256(reinterpret_cast<__m256i*>(v), skip);
+                        _mm256_store_si256(reinterpret_cast<__m256i*>(most), left);
+                        _mm256_store_si256(reinterpret_cast<__m256i*>(bin), _mm256_srli_epi64(now, 32));
+                        for (; bad; bad &= bad - 1) {
+                            const int l = std::countr_zero(bad);
+                            v[l] = S.exact(job, bin[l] & 1, at + l, most[l]);
+                        }
+                        skip = load(v);
+                    }
+                    const __m256i np = _mm256_blend_epi32(_mm256_add_epi32(after, _mm256_min_epi32(skip, left)), zero, 0xAA);
+                    const __m256i ns = _mm256_srlv_epi64(_mm256_mul_epu32(np, pick(magic, which)), pick(shift, which));
+                    A[h] = _mm256_or_si256(_mm256_or_si256(_mm256_slli_epi64(ns, 40), np), _mm256_and_si256(now, bin_bit));
+                }
+            }
+            for (int h = 0; h < 2; ++h) {
+                _mm256_store_si256(reinterpret_cast<__m256i*>(key[0] + 4 * h), A[h]);
+                _mm256_store_si256(reinterpret_cast<__m256i*>(key[1] + 4 * h), B[h]);
+            }
+            alignas(32) int64_t next[kEvenLanes];
+            for (int l = 0; l < kEvenLanes; ++l) next[l] = (Bins == 2 ? std::min(key[0][l], key[1][l]) : key[0][l]) >> 40;
+            S.clear(job, c, next);
+            job.apply(job.to, S.ev, ne, c * job.chunk);
+        }
+        S.clear(job, c, S.n_shots);  // blocks without a candidate
+    }
+}
 #endif
 
 template <typename Sink>
 void walk_lanes(const GeoTables& g, const LaneBin* bins, int64_t n_bins, const uint8_t* meta8, const uint32_t* flip,
                 const uint32_t* foff, const uint32_t* fx, const Sink& sink, int64_t shots, int64_t chunk, const uint64_t* states,
-                int64_t c_lo, int64_t c_hi, int level) {
+                int64_t c_lo, int64_t c_hi, int level, const Plan& plan, const UsedRows* used) {
     nb::gil_scoped_release release;
 #if SDIM_WALK_X86
     if constexpr (!FiresCoefs<Sink>) {
-        if (level == kLevelAvx512 && chunk <= 256) {
+        if (walks_even(plan, bins, n_bins, chunk, c_hi - c_lo, level)) {
+            const auto apply = [](const void* to, const uint64_t* ev, int64_t ne, int64_t lo) {
+                const auto& [lists, at, fixed, out] = *static_cast<const std::tuple<const uint32_t*, const uint32_t*, const uint32_t*, const Sink&>*>(to);
+                vl_apply<kEvenShotBits>(lists, at, fixed, ev, ne, lo, out);
+            };
+            const std::tuple<const uint32_t*, const uint32_t*, const uint32_t*, const Sink&> to{flip, foff, fx, sink};
+            const EvenJob job{g, bins, meta8, shots, chunk, states, c_lo, c_hi, apply, &to, used};
+            const bool same = plan.same_generators;
+            if (level == kLevelAvx512) {
+                if (n_bins == 1) same ? walk_even_avx512<1, true>(job) : walk_even_avx512<1, false>(job);
+                else same ? walk_even_avx512<2, true>(job) : walk_even_avx512<2, false>(job);
+            } else {
+                if (n_bins == 1) same ? walk_even_avx2<1, true>(job) : walk_even_avx2<1, false>(job);
+                else same ? walk_even_avx2<2, true>(job) : walk_even_avx2<2, false>(job);
+            }
+            return;
+        }
+    }
+    if constexpr (!FiresCoefs<Sink>) {
+        // The vector lanes take as long for one block as for eight. Fewer blocks than kLanes go to the four scalar lanes
+        // below, which draw the same rows.
+        if (level == kLevelAvx512 && chunk <= 256 && c_hi - c_lo >= kLanes) {
             walk_vlanes_avx512(g, bins, n_bins, meta8, flip, foff, fx, sink, shots, chunk, states, c_lo, c_hi);
             return;
         }
@@ -2487,6 +2878,11 @@ void set_tables(ConstF64_1 ln_c, ConstF64_1 ln_c_lo, ConstF64_1 inv_c, ConstF64_
     std::memcpy(t.inv_k_lo, inv_k_lo.data(), sizeof t.inv_k_lo);
     t.ln2 = ln2;
     t.ln2_lo = ln2_lo;
+    for (int i = 0; i < 256; ++i) {
+        t.pair[i][0] = 0x1p63 * t.inv_c[i];
+        t.pair[i][1] = t.ln_c[i];
+    }
+    static_assert(sizeof t == sizeof(double) * (5 * 256 + 2 * kTerms + 2), "no padding, which memcmp below would read");
     if (!g_tables_set.load()) {
         g_tables = t;
         g_tables_set.store(true);
@@ -2754,8 +3150,13 @@ nb::object plan_of(const I64_2& info, const Pack& pack, const I64_2& tab_info, c
     if (plan->masked) {
         const size_t n = plan->foff.size();
         bool fits = true;
-        for (size_t k = 0; k < n && fits; ++k) fits = plan->flip[plan->foff[k]] <= kFixMax;
+        uint32_t longest = 1;
+        for (size_t k = 0; k < n && fits; ++k) {
+            longest = std::max(longest, plan->flip[plan->foff[k]]);
+            fits = longest <= kFixMax;
+        }
         if (fits) {
+            plan->fix_len = static_cast<int>(std::bit_ceil(longest));
             plan->fix.resize(n * kFixMax);
             for (size_t k = 0; k < n; ++k) {
                 const uint32_t* fl = plan->flip.data() + plan->foff[k];
@@ -2818,6 +3219,12 @@ nb::object plan_of(const I64_2& info, const Pack& pack, const I64_2& tab_info, c
             plan->meta8[k] = static_cast<uint8_t>((meta & kMetaSlow) | (c << kMetaShift));
         }
         plan->bin_small[b] = small;
+        plan->even = (b == 0 || plan->even) && small && n_cls == 1 && plan->masked && n_bins <= 2;
+    }
+    if (plan->even) {
+        const auto gens = [&](int64_t k) { return plan->meta8[k] & kMetaSlow; };
+        plan->same_generators = true;
+        for (int64_t k = 1; k < plan->n_mech && plan->same_generators; ++k) plan->same_generators = gens(k) == gens(0);
     }
     return nb::cast(plan.release(), nb::rv_policy::take_ownership);
 }
@@ -3032,7 +3439,7 @@ bool tables_ok(const Plan& plan, const I64_2& tab_info, const U64_1& tab_keep, c
 template <typename P, typename T>
 bool run_dense(const Model<P>& m, const Plan& plan, const LaneBin* lb, const Rows& det, const Rows& obs, int64_t nd,
                int64_t no, int64_t shots, int64_t chunk, const uint64_t* states, int64_t c_lo, int64_t c_hi,
-               int level) {
+               int level, const UsedRows* used) {
     if (!row_ok<T>(det, shots, nd) || !row_ok<T>(obs, shots, no)) return false;
     T* dp = static_cast<T*>(det.data());
     T* op = static_cast<T*>(obs.data());
@@ -3047,18 +3454,18 @@ bool run_dense(const Model<P>& m, const Plan& plan, const LaneBin* lb, const Row
         if (m.nprime != 0) {
             walk_lanes(g_tables, lb, m.n_bins, plan.meta8.data(), nullptr, nullptr, nullptr,
                        LaneModSink<T, true>{dp, op, ds, os, nd, no, m.d, m.thresh, m.nprime, rec, row.data()}, shots, chunk, states,
-                       c_lo, c_hi, level);
+                       c_lo, c_hi, level, plan, used);
         } else {
             walk_lanes(g_tables, lb, m.n_bins, plan.meta8.data(), nullptr, nullptr, nullptr,
                        LaneModSink<T, false>{dp, op, ds, os, nd, no, m.d, m.thresh, m.nprime, rec, row.data()}, shots, chunk, states,
-                       c_lo, c_hi, level);
+                       c_lo, c_hi, level, plan, used);
         }
         return true;
     }
     if (lb != nullptr && m.d == 2) {
         walk_lanes(g_tables, lb, m.n_bins, plan.meta8.data(), plan.flip.data(), plan.foff.data(),
-                   fixed_lists(plan), LaneDenseSink<T>{dp, op, ds, os, nd}, shots, chunk, states, c_lo, c_hi,
-                   level);
+                   fixed_lists(plan), LaneDenseSink<T>{dp, op, ds, os, nd, plan.fix_len}, shots, chunk, states, c_lo, c_hi,
+                   level, plan, used);
         return true;
     }
     if (m.d == 2) {
@@ -3080,7 +3487,7 @@ bool run(const Plan& plan, const Pack& pack_any, int64_t c_lo, int64_t c_hi, con
          int64_t chunk, const U64_2& states, const I64_1& bin_ptr, const F64_1& bin_pmax, const F64_1& bin_log_keep,
          const I64_1& always_off, int64_t d, uint64_t thresh, uint64_t nprime, const I64_2& tab_info,
          const U64_1& tab_keep, const I64_1& tab_alias, const U64_1& tab_coef, int64_t bits_nd, int level,
-         MagicOut* magic = nullptr) {
+         MagicOut* magic, bool dirty) {
     const int64_t n_bins = static_cast<int64_t>(bin_pmax.shape(0));
     if (static_cast<int64_t>(bin_ptr.shape(0)) != n_bins + 1 || static_cast<int64_t>(bin_log_keep.shape(0)) != n_bins)
         return false;
@@ -3135,6 +3542,15 @@ bool run(const Plan& plan, const Pack& pack_any, int64_t c_lo, int64_t c_hi, con
                                             n_always, chunk, lane_bin)
                             ? lane_bin
                             : nullptr;
+    // Rows that may hold anything are cleared here, or row by row in the walk that can.
+    UsedRows rows{}, *used = nullptr;
+    if (dirty) {
+        const int64_t item = det.dtype().bits / 8, dw = static_cast<int64_t>(det.shape(1)), ow = static_cast<int64_t>(obs.shape(1));
+        if (static_cast<int64_t>(det.shape(0)) != shots || (dw && det.stride(0) != dw) || (ow && obs.stride(0) != ow)) return false;
+        rows = {static_cast<uint8_t*>(det.data()), static_cast<uint8_t*>(obs.data()), dw * item, ow * item};
+        if (d == 2 && lb != nullptr && walks_even(plan, lb, n_bins, chunk, c_hi - c_lo, level)) used = &rows;
+        else if (c_hi > c_lo) rows.clear(c_lo * chunk, std::min(shots, c_hi * chunk));
+    }
     if (bits_nd >= 0) {
         if (d != 2 || bits_nd > (int64_t{1} << 62)) return false;
         const int64_t width = static_cast<int64_t>(det.shape(1));
@@ -3148,7 +3564,7 @@ bool run(const Plan& plan, const Pack& pack_any, int64_t c_lo, int64_t c_hi, con
                                     static_cast<int64_t>(det.stride(0)), static_cast<int64_t>(obs.stride(0)), bits_nd};
             const auto lanes = [&](const auto& s) {
                 walk_lanes(g_tables, lb, n_bins, plan.meta8.data(), plan.flip.data(), plan.foff.data(),
-                           fixed_lists(plan), s, shots, chunk, st, c_lo, c_hi, level);
+                           fixed_lists(plan), s, shots, chunk, st, c_lo, c_hi, level, plan, used);
             };
             if (word_lists(plan, bits_nd, static_cast<int64_t>(obs.shape(1)))) {
                 if (plan.words.empty()) {
@@ -3200,17 +3616,17 @@ bool run(const Plan& plan, const Pack& pack_any, int64_t c_lo, int64_t c_hi, con
     const bool is_uint = det.dtype().code == static_cast<uint8_t>(nb::dlpack::dtype_code::UInt);
     switch (det.dtype().bits) {
         case 8:
-            return is_uint ? run_dense<P, uint8_t>(m, plan, lb, det, obs, nd, no, shots, chunk, st, c_lo, c_hi, level)
-                           : run_dense<P, int8_t>(m, plan, lb, det, obs, nd, no, shots, chunk, st, c_lo, c_hi, level);
+            return is_uint ? run_dense<P, uint8_t>(m, plan, lb, det, obs, nd, no, shots, chunk, st, c_lo, c_hi, level, used)
+                           : run_dense<P, int8_t>(m, plan, lb, det, obs, nd, no, shots, chunk, st, c_lo, c_hi, level, used);
         case 16:
-            return is_uint ? run_dense<P, uint16_t>(m, plan, lb, det, obs, nd, no, shots, chunk, st, c_lo, c_hi, level)
-                           : run_dense<P, int16_t>(m, plan, lb, det, obs, nd, no, shots, chunk, st, c_lo, c_hi, level);
+            return is_uint ? run_dense<P, uint16_t>(m, plan, lb, det, obs, nd, no, shots, chunk, st, c_lo, c_hi, level, used)
+                           : run_dense<P, int16_t>(m, plan, lb, det, obs, nd, no, shots, chunk, st, c_lo, c_hi, level, used);
         case 32:
-            return is_uint ? run_dense<P, uint32_t>(m, plan, lb, det, obs, nd, no, shots, chunk, st, c_lo, c_hi, level)
-                           : run_dense<P, int32_t>(m, plan, lb, det, obs, nd, no, shots, chunk, st, c_lo, c_hi, level);
+            return is_uint ? run_dense<P, uint32_t>(m, plan, lb, det, obs, nd, no, shots, chunk, st, c_lo, c_hi, level, used)
+                           : run_dense<P, int32_t>(m, plan, lb, det, obs, nd, no, shots, chunk, st, c_lo, c_hi, level, used);
         case 64:
-            return is_uint ? run_dense<P, uint64_t>(m, plan, lb, det, obs, nd, no, shots, chunk, st, c_lo, c_hi, level)
-                           : run_dense<P, int64_t>(m, plan, lb, det, obs, nd, no, shots, chunk, st, c_lo, c_hi, level);
+            return is_uint ? run_dense<P, uint64_t>(m, plan, lb, det, obs, nd, no, shots, chunk, st, c_lo, c_hi, level, used)
+                           : run_dense<P, int64_t>(m, plan, lb, det, obs, nd, no, shots, chunk, st, c_lo, c_hi, level, used);
         default:
             return false;
     }
@@ -3220,7 +3636,7 @@ bool walk_of(const Plan& plan, int64_t c_lo, int64_t c_hi, const Rows& det, cons
              const U64_2& states, const I64_1& bin_ptr, const F64_1& bin_pmax, const F64_1& bin_log_keep,
              const I64_1& always_off, const Pack& pack, int64_t d, uint64_t thresh, uint64_t nprime,
              const I64_2& tab_info, const U64_1& tab_keep, const I64_1& tab_alias, const U64_1& tab_coef,
-             int64_t bits_nd, const std::string& isa, MagicOut* magic = nullptr) {
+             int64_t bits_nd, const std::string& isa, MagicOut* magic = nullptr, bool dirty = false) {
     if (!g_tables_set.load()) throw nb::value_error("dem_walk: call dem_walk_tables first");
     if (det.dtype() != obs.dtype()) return false;
     if (static_cast<int64_t>(pack.shape(0)) != plan.pack_size) return false;
@@ -3234,10 +3650,10 @@ bool walk_of(const Plan& plan, int64_t c_lo, int64_t c_hi, const Rows& det, cons
 #endif
     if (pack.dtype() == nb::dtype<int32_t>() && plan.pack_bits == 32)
         return run<int32_t>(plan, pack, c_lo, c_hi, det, obs, chunk, states, bin_ptr, bin_pmax, bin_log_keep,
-                            always_off, d, thresh, nprime, tab_info, tab_keep, tab_alias, tab_coef, bits_nd, level, magic);
+                            always_off, d, thresh, nprime, tab_info, tab_keep, tab_alias, tab_coef, bits_nd, level, magic, dirty);
     if (pack.dtype() == nb::dtype<int64_t>() && plan.pack_bits == 64)
         return run<int64_t>(plan, pack, c_lo, c_hi, det, obs, chunk, states, bin_ptr, bin_pmax, bin_log_keep,
-                            always_off, d, thresh, nprime, tab_info, tab_keep, tab_alias, tab_coef, bits_nd, level);
+                            always_off, d, thresh, nprime, tab_info, tab_keep, tab_alias, tab_coef, bits_nd, level, nullptr, dirty);
     return false;
 }
 
@@ -3329,6 +3745,7 @@ nb::object magic_kept_plan(const Plan& plan, ConstI64_1 bin_ptr, ConstF64_1 bin_
         chain_of[i] = uint64_t{1} << (c & 63);
     }
     if (words == 2) kept->coins.read(kept->axes);
+    kept->odd.read(kept->axes);
     for (int64_t b = 0; b < n_bins; ++b)
         kept->candidates += bin_pmax.data()[b] * static_cast<double>(kept->bins[b].n_b * kKeptChunk);
     size_t total = 0;
@@ -3361,6 +3778,12 @@ nb::object magic_kept_plan(const Plan& plan, ConstI64_1 bin_ptr, ConstF64_1 bin_
             for (int i = 0; i < kept->axes.size; ++i)
                 if ((shot.touched[i >> 6] >> (i & 63)) & 1) chains |= chain_of[i];
             const uint64_t seen = coin_columns(kept->axes, shot.value, shot.touched, words);
+            if (kept->odd.fits) {
+                uint64_t active[2];
+                kept->odd.activate(kept->axes, shot.value, active);
+                shot.image ^= kept->odd.signs(active);
+                std::copy(active, active + 2, shot.value);
+            }
             const uint64_t first[8] = {shot.image.word[0], shot.image.word[1], shot.value[0], shot.value[1],
                                        shot.touched[0],    shot.touched[1],    seen,          chains};
             to = std::copy(first, first + 8, to);
@@ -3368,7 +3791,7 @@ nb::object magic_kept_plan(const Plan& plan, ConstI64_1 bin_ptr, ConstF64_1 bin_
                 const uint64_t second[8] = {shot.value[2], shot.value[3], 0, 0, shot.touched[2], shot.touched[3], 0, 0};
                 to = std::copy(second, second + 8, to);
             }
-            if (chains) turning.push_back(shot);
+            if (chains && !kept->odd.fits) turning.push_back(shot);
         }
     }
     size_t places = 1;
@@ -3494,14 +3917,14 @@ bool magic_kept_rows(ConstI64_1 at, ConstU64_2 rows, nb::ndarray<nb::ndim<2>, nb
 bool dem_walk(const Plan& plan, int64_t c_lo, int64_t c_hi, AnyRows det, AnyRows obs, int64_t chunk,
               ConstU64_2 states, ConstI64_1 bin_ptr, ConstF64_1 bin_pmax, ConstF64_1 bin_log_keep,
               ConstI64_1 always_off, AnyPack pack, int64_t d, uint64_t thresh, uint64_t nprime, ConstI64_2 tab_info,
-              ConstU64_1 tab_keep, ConstI64_1 tab_alias, ConstU64_1 tab_coef, int64_t bits_nd, const std::string& isa) {
+              ConstU64_1 tab_keep, ConstI64_1 tab_alias, ConstU64_1 tab_coef, int64_t bits_nd, const std::string& isa, bool dirty) {
     using sdim_walk::span_of;
     return walk_of(plan, c_lo, c_hi, sdim_walk::rows_of(det), sdim_walk::rows_of(obs), chunk,
                    span_of<const uint64_t, 2>(states), span_of<const int64_t, 1>(bin_ptr),
                    span_of<const double, 1>(bin_pmax), span_of<const double, 1>(bin_log_keep),
                    span_of<const int64_t, 1>(always_off), sdim_walk::pack_of(pack), d, thresh, nprime,
                    span_of<const int64_t, 2>(tab_info), span_of<const uint64_t, 1>(tab_keep),
-                   span_of<const int64_t, 1>(tab_alias), span_of<const uint64_t, 1>(tab_coef), bits_nd, isa);
+                   span_of<const int64_t, 1>(tab_alias), span_of<const uint64_t, 1>(tab_coef), bits_nd, isa, nullptr, dirty);
 }
 
 }  // namespace
@@ -3541,6 +3964,13 @@ void register_dem_walk(nb::module_& m) {
           "bits_nd"_a = -1,
           "Draw bounded qubit rotations in shot order, or return False without touching either output.");
     nb::class_<KeptPlan>(m, "MagicKeptPlan", "What magic_kept_draw reads of a sampler's arrays and one mask.");
+    m.def("magic_table_hashes", [](uint64_t low, uint64_t high) {
+        const uint64_t odd[2]{low, high};
+        EntryView one;
+        one.value[0] = one.touched[0] = low;
+        one.value[1] = one.touched[1] = high;
+        return nb::make_tuple(OddMap::hash(odd), Turn::hash(one));
+    }, "low"_a, "high"_a, "The hashes of the tables of a MagicKeptPlan for these 128 chain positions, for the tests.");
     m.def("magic_kept_plan", &magic_kept_plan, "plan"_a, "bin_ptr"_a.noconvert(), "bin_pmax"_a.noconvert(),
           "bin_log_keep"_a.noconvert(), "always_off"_a.noconvert(), "axes"_a, "mask"_a.noconvert(),
           "The MagicKeptPlan of the masked detectors, or None when magic_kept_draw does not take the model.");
@@ -3556,10 +3986,10 @@ void register_dem_walk(nb::module_& m) {
           "states"_a.noconvert(), "bin_ptr"_a.noconvert(), "bin_pmax"_a.noconvert(), "bin_log_keep"_a.noconvert(),
           "always_off"_a.noconvert(), "pack"_a.noconvert(), "d"_a, "thresh"_a, "nprime"_a,
           "tab_info"_a.noconvert(), "tab_keep"_a.noconvert(), "tab_alias"_a.noconvert(), "tab_coef"_a.noconvert(),
-          "bits_nd"_a, "isa"_a,
+          "bits_nd"_a, "isa"_a, "dirty"_a = false,
           "sdim.dem._sample_chunks (bits_nd < 0) or _sample_chunks_bits (bits_nd = the number of detectors) "
-          "on blocks c_lo .. c_hi - 1 of zero rows: the same rows, byte for byte. Returns False, with nothing "
-          "written, when an argument has a shape, dtype or value the walk does not take (a pack other than "
+          "on blocks c_lo .. c_hi - 1 of zero rows: the same rows, byte for byte. With dirty the rows may hold "
+          "anything before. Returns False, with nothing but zeros written, when an argument has a shape, dtype or value the walk does not take (a pack other than "
           "the plan's, rows narrower than its targets, tables other than its own, bins or constants that "
           "_sampler_arrays does not make; the caller then runs numba).");
 }

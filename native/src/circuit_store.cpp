@@ -2,7 +2,6 @@
 #include "circuit_store.hpp"
 
 #include "compile.hpp"
-#include "numpy_out.hpp"
 
 #include <nanobind/ndarray.h>
 #include <nanobind/stl/vector.h>
@@ -11,7 +10,6 @@
 #include <algorithm>
 #include <cstring>
 #include <limits>
-#include <memory>
 #include <string>
 #include <vector>
 
@@ -113,7 +111,7 @@ bool configure_store(PyObject* type) {
         {&StoreSlots::short_form, "short"}, {&StoreSlots::cache, "_cache"}, {&StoreSlots::derived, "_derived"},
         {&StoreSlots::checked, "_checked"}, {&StoreSlots::exposed, "_exposed"},
         {&StoreSlots::lock, "lock"}, {&StoreSlots::made, "made"}, {&StoreSlots::taken, "taken"}, {&StoreSlots::bare, "_bare"},
-        {&StoreSlots::known_heads, "_known_heads"}, {&StoreSlots::leaves, "leaves"},
+        {&StoreSlots::known_heads, "_known_heads"}, {&StoreSlots::leaves, "leaves"}, {&StoreSlots::joined, "joined"},
         {&StoreSlots::head_table, "_head_table"},
     };
     StoreSlots found;
@@ -303,6 +301,22 @@ bool StoreWriter::row(std::int64_t head, std::int32_t gate, const std::int64_t* 
     return put(row, qudits, targets, n);
 }
 
+// The slot of one of the last rows with this head and gate for which holds(slot) is true, or -1. It looks at
+// four such rows at most, among the last 64 rows.
+template <class Holds>
+std::int64_t StoreWriter::recent_slot(std::int64_t head, std::int32_t gate, Holds holds) const {
+    PyObject* buffer = store_slot(store_, store_slots.rows);
+    const auto* rows = reinterpret_cast<const StoreRow*>(PyByteArray_AS_STRING(buffer));
+    const std::int64_t count = PyByteArray_GET_SIZE(buffer) / static_cast<Py_ssize_t>(sizeof(StoreRow));
+    const std::int64_t stop = std::max<std::int64_t>(count - 64, 0);
+    for (std::int64_t i = count, tried = 0; i-- > stop && tried < 4;) {
+        if (rows[i].gate != gate || rows[i].head != head || rows[i].param < 0) continue;
+        if (holds(rows[i].param)) return rows[i].param;
+        ++tried;
+    }
+    return -1;
+}
+
 bool StoreWriter::append_rows(StoreRow* made, std::int64_t n, const std::int64_t* qudits, const std::int64_t* targets,
                               std::int64_t operands) {
     if (n <= 0) return true;
@@ -341,22 +355,6 @@ bool StoreWriter::line_row(std::int64_t head, std::int32_t gate, const std::int6
     const StoreRow row{gate, static_cast<std::int32_t>(head), 0, param,
                        kHasQudits | (targets ? kHasTargets : 0) | (n > 1 || table ? kOwnValues : 0), 0};
     return put(row, qudits, targets, n);
-}
-
-// The slot of one of the last rows with this head and gate for which holds(slot) is true, or -1. It looks at
-// four such rows at most, among the last 64 rows.
-template <class Holds>
-std::int64_t StoreWriter::recent_slot(std::int64_t head, std::int32_t gate, Holds holds) const {
-    PyObject* buffer = store_slot(store_, store_slots.rows);
-    const auto* rows = reinterpret_cast<const StoreRow*>(PyByteArray_AS_STRING(buffer));
-    const std::int64_t count = PyByteArray_GET_SIZE(buffer) / static_cast<Py_ssize_t>(sizeof(StoreRow));
-    const std::int64_t stop = std::max<std::int64_t>(count - 64, 0);
-    for (std::int64_t i = count, tried = 0; i-- > stop && tried < 4;) {
-        if (rows[i].gate != gate || rows[i].head != head || rows[i].param < 0) continue;
-        if (holds(rows[i].param)) return rows[i].param;
-        ++tried;
-    }
-    return -1;
 }
 
 bool StoreWriter::call(PyObject* gate_data, PyObject* id, std::int32_t gate, PyObject* name, PyObject* given,
@@ -434,16 +432,14 @@ bool StoreWriter::odd_row(PyObject* block) {
     return put(StoreRow{kNoGate, 0, 0, kNoParams, kOddRow, 0}, nullptr, nullptr, 0);
 }
 
-// The record as it is stored: a lookback inside a loop, where its absolute number differs between rounds,
-// else the absolute number. False for one that is not a lookback or does not exist.
-bool StoreWriter::lookback(std::int64_t& record, std::int64_t records_before) const {
+// Whether a record is a lookback to a record that exists, or, inside a loop, any lookback. Sets an error if not.
+bool StoreWriter::lookback(std::int64_t record, std::int64_t records_before) const {
     const bool inside = PyList_GET_SIZE(store_slot(store_, store_slots.open_loops)) != 0;
     if (record >= 0 || (!inside && records_before + record < 0)) {
         PyErr_Format(PyExc_ValueError, "rec[%lld] is not one of the %lld records before it",
                      static_cast<long long>(record), static_cast<long long>(records_before));
         return false;
     }
-    if (!inside) record += records_before;
     return true;
 }
 
@@ -472,7 +468,7 @@ bool StoreWriter::terms_row(std::int64_t head, std::int32_t gate, const std::int
     }
     std::vector<std::pair<std::int64_t, std::int64_t>> sum(static_cast<std::size_t>(n));
     for (std::int64_t i = 0; i < n; ++i) {
-        std::int64_t record = records[i], coef = coefs[i] % q;
+        const std::int64_t record = records[i], coef = coefs[i] % q;
         if (!lookback(record, records_before)) return false;
         sum[i] = {record, coef < 0 ? coef + q : coef};
     }
@@ -491,7 +487,7 @@ bool StoreWriter::terms_row(std::int64_t head, std::int32_t gate, const std::int
     }
     const std::int64_t param = block(pairs.data(), static_cast<std::int64_t>(used / 2));
     return param != 0
-           && put(StoreRow{gate, static_cast<std::int32_t>(head), 0, param, kAbsoluteTerms, 0}, nullptr, nullptr, 1);
+           && put(StoreRow{gate, static_cast<std::int32_t>(head), 0, param, kRecordTerms, 0}, nullptr, nullptr, 1);
 }
 
 bool StoreWriter::terms_rows(std::int64_t head, std::int32_t gate, const std::int64_t* records,
@@ -543,7 +539,7 @@ bool StoreWriter::terms_rows(std::int64_t head, std::int32_t gate, const std::in
         }
         one.assign(records + from, records + ends[i]);
         from = ends[i];
-        for (std::int64_t& record : one)
+        for (std::int64_t record : one)
             if (!lookback(record, records_before)) return false;
         std::sort(one.begin(), one.end());
         for (std::size_t j = 0; j < one.size();) {
@@ -575,7 +571,7 @@ bool StoreWriter::terms_rows(std::int64_t head, std::int32_t gate, const std::in
     at = grow(store_slots.rows, row_bytes, count * static_cast<Py_ssize_t>(sizeof(StoreRow)));
     if (at == nullptr) return false;
     for (std::int64_t i = 0; i < count; ++i) {
-        const StoreRow row{gate, static_cast<std::int32_t>(head), start + i + 1, -2 - (blocks + i), kAbsoluteTerms, 0};
+        const StoreRow row{gate, static_cast<std::int32_t>(head), start + i + 1, -2 - (blocks + i), kRecordTerms, 0};
         std::memcpy(at + i * static_cast<std::int64_t>(sizeof(StoreRow)), &row, sizeof(StoreRow));
     }
     return true;
@@ -589,7 +585,7 @@ bool StoreWriter::record_row(std::int64_t head, std::int32_t gate, const std::in
     const std::int64_t param = block(pair, 1);
     return param != 0
            && put(StoreRow{gate, static_cast<std::int32_t>(head), 0, param,
-                           kAbsoluteTerms | (qudits ? kHasQudits : 0) | (targets ? kHasTargets : 0), 0},
+                           kRecordTerms | (qudits ? kHasQudits : 0) | (targets ? kHasTargets : 0), 0},
                   qudits, targets, n);
 }
 
@@ -973,25 +969,15 @@ nb::object store_params_list(nb::handle store, std::int64_t count, bool sums) {
     StoreView view;
     if (!view.read(store.ptr())) throw nb::python_error();
     if (count < 0 || count > view.count) throw nb::index_error("row out of range");
-    // First the rows without parameters, and None in the place of the others, as making a dict can run other code.
-    PyObject* plain = empty_params != nullptr ? empty_params : Py_None;
-    nb::object out = nb::steal(PyList_New(count));
+    nb::object out = nb::steal(PyList_New(0));
     if (!out.is_valid()) throw nb::python_error();
-    std::int64_t others = 0;
     for (std::int64_t b = 0; b < count; ++b) {
-        const bool set = view.rows[b].param == kNoParams && view.rows[b].gate != kLoopGate;
-        others += !set || empty_params == nullptr;
-        PyList_SET_ITEM(out.ptr(), b, Py_NewRef(set ? plain : Py_None));
-    }
-    for (std::int64_t b = 0; others && b < count; ++b) {
-        if (empty_params != nullptr && b < view.count && view.rows[b].param == kNoParams && view.rows[b].gate != kLoopGate) continue;
         // Without the sums, None for a detector or observable held as numbers, and for a loop.
         const bool left_out = !sums && b < view.count
                               && (view.rows[b].gate == kLoopGate
                                   || (view.rows[b].param <= -2 && (view.rows[b].gate == 19 || view.rows[b].gate == 20)));
-        if (left_out) continue;
-        nb::object p = pass_params(store.ptr(), view, b);
-        if (PyList_SetItem(out.ptr(), b, p.release().ptr()) < 0) throw nb::python_error();
+        nb::object p = left_out ? nb::none() : pass_params(store.ptr(), view, b);
+        if (PyList_Append(out.ptr(), p.ptr()) < 0) throw nb::python_error();
     }
     return out;
 }
@@ -1085,46 +1071,20 @@ nb::object flat_columns(nb::handle store, std::vector<int64_t>& ends, std::vecto
 
 namespace {
 
-// A NumPy array of n int64 whose values are not set yet.
-struct NewInts {
-    explicit NewInts(std::int64_t n) {
-        auto& numpy = numpy_out_detail::numpy();
-        if (!numpy.ok()) throw nb::import_error("sdim._native cannot make NumPy arrays: numpy did not import");
-        void* out = nullptr;
-        array = nb::steal(numpy.empty(numpy.dtype<std::int64_t>(), 1, static_cast<std::size_t>(n), 0, out));
-        if (!array.is_valid()) throw nb::python_error();
-        data = static_cast<std::int64_t*>(out);
-    }
-    nb::object array;
-    std::int64_t* data = nullptr;
-};
-
 // _OperationStore.block_arrays of a store without odd rows and loops.
 nb::object store_arrays(nb::handle store, bool sums) {
-    check_store(store);
-    StoreView view;
-    if (!view.read(store.ptr())) throw nb::python_error();
-    const std::int64_t count = view.count;
-    nb::object params = store_params_list(store, count, sums);
-    // Making a dict can run other code.
-    if (!view.read(store.ptr())) throw nb::python_error();
-    if (view.count < count) throw nb::value_error("the store changed");
-    NewInts ends(count), gates(count), kinds(count);
+    std::vector<int64_t> ends, gates, kinds, qudits, targets;
+    nb::object params = flat_columns(store, ends, gates, kinds, qudits, targets, false, sums);
+    nb::object ends_list = nb::steal(PyList_New(0));
+    if (!ends_list.is_valid()) throw nb::python_error();
+    const std::int64_t count = static_cast<std::int64_t>(ends.size()), size = static_cast<std::int64_t>(qudits.size());
     for (std::int64_t b = 0; b < count; ++b) {
-        const StoreRow& row = view.rows[b];
-        if (row.gate < 0 || (row.kind & kOddRow)) throw nb::value_error("store_arrays reads plain rows only");
-        ends.data[b] = row.end;
-        gates.data[b] = row.gate;
-        kinds.data[b] = row.kind & (kHasQudits | kHasTargets);
+        nb::object end = nb::steal(PyLong_FromLongLong(ends[b]));
+        if (!end.is_valid() || PyList_Append(ends_list.ptr(), end.ptr()) < 0) throw nb::python_error();
     }
-    const std::int64_t size = count ? view.rows[count - 1].end : 0;
-    if (size < 0 || size > view.qudits.size() || size > view.targets.size()) throw nb::value_error("a row without its entries");
-    NewInts qudits(size), targets(size);
-    view.qudits.copy(size, qudits.data);
-    view.targets.copy(size, targets.data);
-    nb::object ends_view = nb::steal(PyMemoryView_FromObject(ends.array.ptr()));
-    if (!ends_view.is_valid()) throw nb::python_error();
-    return nb::make_tuple(ends.array, gates.array, kinds.array, params, nb::int_(size), qudits.array, targets.array, ends_view);
+    return nb::make_tuple(numpy_vector(std::move(ends)), numpy_vector(std::move(gates)), numpy_vector(std::move(kinds)),
+                          params, nb::int_(size), numpy_vector(std::move(qudits)), numpy_vector(std::move(targets)),
+                          ends_list);
 }
 
 // The writer's methods that Python has no other way to reach, for the tests.

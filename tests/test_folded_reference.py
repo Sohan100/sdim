@@ -10,7 +10,7 @@ import pytest
 from sdim import Circuit, _backend
 from sdim._folded_reference import _echelon, _Zero, folded_reference
 from sdim.circuit import operations_of
-from sdim.program import Program, _apply_pauli_powers
+from sdim.program import Program
 from sdim.stim_io import from_stim
 from sdim.tableau import tableau_optimized
 from sdim.tableau._draws import private_draws
@@ -38,9 +38,6 @@ def written_out(circuit):
             if op.gate_name in ("N1", "N2", "DETECTOR", "OBSERVABLE_INCLUDE"):
                 continue
             result = program.apply_gate(op)
-            if op.gate_name == "RESET":
-                # The correction that Program.simulate makes after the measurement of a RESET.
-                _apply_pauli_powers(tableau, op.qudit_index, -result.measurement_value % d, 0)
             if op.gate_name in ("M", "M_X"):
                 values.append(result.measurement_value)
                 determined.append(result.deterministic)
