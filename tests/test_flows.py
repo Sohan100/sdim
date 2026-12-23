@@ -295,3 +295,24 @@ def test_many_flows_at_once_agree_with_one_at_a_time(q):
             single = [has_flow(circuit, flow, unsigned=unsigned) for flow in flows]
             assert has_all_flows(circuit, flows, unsigned=unsigned) == all(single)
             assert _Program(circuit).holds(flows, unsigned).tolist() == single
+
+
+def test_flow_text_as_stim_writes_it():
+    """A record may stand where the output is, with or without a minus, and 1 is the identity."""
+    assert Flow("Z0 -> rec[0]", 3) == Flow("Z0 -> I + rec[0]", 3)
+    assert Flow("Z0 -> -rec[0]", 3) == Flow("Z0 -> I + 2*rec[0]", 3)
+    assert Flow("Z0 -> -2*rec[0] + rec[1]", 5) == Flow("Z0 -> I + 3*rec[0] + rec[1]", 5)
+    assert Flow("1 -> -rec[0]") == Flow("I -> -I + rec[0]")
+    assert Flow("Z0 -> X0 - rec[0]", 5) == Flow("Z0 -> X0 + 4*rec[0]", 5)
+    assert Flow("Z0 -> X0 + rec[1] - 2*rec[-1]", 5) == Flow("Z0 -> X0 + rec[1] + 3*rec[-1]", 5)
+    assert Flow("Z0 -> rec[0] - rec[1]", 3) == Flow("Z0 -> I + rec[0] + 2*rec[1]", 3)
+    assert Flow("X0^-1 -> Z0", 5) == Flow("X0^4 -> Z0", 5)
+    assert Flow("1 -> _X xor rec[0]") == Flow("I -> X1 + rec[0]")
+    assert Flow("-X_Z -> 1") == Flow("-X0*Z2 -> I")
+    assert Flow("X -> -1") == Flow("X0 -> -I") and Flow("X -> +1") == Flow("X0 -> I")
+    assert Flow("Z -> rec[0] xor rec[1]") == Flow("Z0 -> I + rec[0] + rec[1]")
+    circuit = Circuit(1, 2)
+    circuit.add_gate("RESET", 0)
+    circuit.add_gate("X", 0)
+    circuit.add_gate("M", 0)
+    assert has_flow(circuit, "1 -> -rec[0]") and not has_flow(circuit, "1 -> rec[0]")

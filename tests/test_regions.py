@@ -120,7 +120,7 @@ def test_equals_stim_on_codes(task):
                 a: int(pauli[a]) for a in range(len(pauli)) if pauli[a]}
 
 
-@pytest.mark.parametrize("q", [3, 4, 5, 6, 7, 9, 65537, 2147483629])
+@pytest.mark.parametrize("q", [3, 5, 7, 65537, 2147483629])
 def test_regions_are_the_shifts_of_inserted_errors(q):
     """Insert X^x Z^z at a TICK, run the circuit, and compare each detector with b x - a z."""
     rng = np.random.default_rng(q % 1000)

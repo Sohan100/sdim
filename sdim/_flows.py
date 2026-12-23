@@ -11,6 +11,8 @@ q = 2 this is Stim's flow.  Noise is ignored.  The dimension must be prime.
 
 from __future__ import annotations
 
+import re
+
 from itertools import chain
 
 import numpy as np
@@ -22,6 +24,17 @@ from ._program_arrays import program_arrays
 from .circuit import Circuit
 
 __all__ = ["Flow", "has_flow", "has_all_flows", "flow_generators", "solve_flow_measurements"]
+
+
+def _stim_pauli(text: str) -> str:
+    """A Pauli as Stim writes it ("1", or dense such as "-_XZ") as sdim's text; other text as it is."""
+    sign, body = (text[0], text[1:]) if text[:1] in ("+", "-") else ("", text)
+    if body == "1":
+        return "-I" if sign == "-" else "I"
+    if not body or set(body) - set("_IXYZ"):
+        return text
+    factors = "*".join(f"{letter}{qubit}" for qubit, letter in enumerate(body) if letter not in "_I")
+    return ("-" if sign == "-" else "") + (factors or "I")
 
 
 class Flow:
@@ -47,14 +60,31 @@ class Flow:
             records (dict or iterable of int, optional): Coefficients by record.
         """
         if text is not None:
-            left, arrow, right = text.partition("->")
+            # Stim writes " xor " between the terms.
+            left, arrow, right = text.replace(" xor ", " + ").partition("->")
             if not arrow:
                 raise ValueError(f"a flow is written 'input -> output + rec[0]', not {text!r}")
             output_text, *terms = right.split("+") if not right.strip().startswith("+") else right.strip()[1:].split("+")
             input, output, records = left.strip(), output_text.strip(), {}
-            # "Z0 -> rec[0]" is the identity output, as Stim writes it.
-            if output.rpartition("*")[2].startswith("rec["):
+            # As Stim writes them: "1 -> rec[0]" has the identity as output, and "1 -> -rec[0]" has
+            # it with a minus sign at q = 2.  At odd q a minus before a record negates it.
+            if output.startswith("-") and output[1:].rpartition("*")[2].strip().startswith("rec["):
+                if int(dimension) == 2:
+                    output, terms = "-I", [output[1:], *terms]
+                else:
+                    coefficient, _, record = output[1:].rpartition("*")
+                    output, terms = "I", [f"{-int(coefficient.strip() or 1)}*{record.strip()}", *terms]
+            elif output.rpartition("*")[2].strip().startswith("rec["):
                 output, terms = "I", [output, *terms]
+            # "a - 2*rec[1]" is "a + -2*rec[1]".
+            terms = [part for term in terms for part in re.sub(
+                r"(?<=[\]\dIXYZ])\s*-\s*(?:(\d+)\s*\*\s*)?rec\[",
+                lambda found: f"+-{found[1] or 1}*rec[", term.strip()).split("+")]
+            if re.search(r"\s-\s*(\d+\s*\*\s*)?rec\[", output):
+                output, *more = re.sub(r"\s-\s*(?:(\d+)\s*\*\s*)?rec\[",
+                                       lambda found: f"+-{found[1] or 1}*rec[", output).split("+")
+                output, terms = output.strip(), [*more, *terms]
+            input, output = _stim_pauli(input), _stim_pauli(output)
             for term in terms:
                 term = term.strip()
                 coefficient, star, record = term.rpartition("*")

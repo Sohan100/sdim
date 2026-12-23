@@ -5,15 +5,17 @@ None of this is public yet. The code is in modules whose names start with an und
 the private modules, so they run today.
 
 In all of it q is the prime qudit dimension, and records count the measurements M and M_X from 0, or
-from the end when negative. Composite q is refused with a `ValueError` everywhere on this page except
-in `inverse`, the diagrams and `approx_equals` of circuits.
+from the end when negative. A composite q is refused with a `ValueError` by everything here except
+`inverse`, `approx_equals` of circuits and the diagrams without regions.
 
 ## Paulis
 
 `sdim.Pauli(factors=None, dimension=2, phase=0)`, a product of Weyl operators on numbered qudits.
 
-- `factors` is text such as `"X0*Z2^2"`, or `{qudit: (x, z)}`. Text may start with `-` at q = 2 or
-  `w^k*` at odd q.
+- `factors` is text such as `"X0*Z2^2"`, or `{qudit: (x, z)}`. Text may start with `w^k*` at any q,
+  or with `-` at q = 2.
+- The value is $\omega^{\mathrm{phase}} \prod_j W(x_j, z_j)$ with $W(x, z) = \omega^{xz/2} X^x Z^z$ and
+  $\omega = e^{2 \pi i / q}$. At q = 2, $W(1, 1) = Y$, so `"X0*Z0"` reads back as `Y0` with its phase.
 - Attributes: `dimension`, `factors` (`{qudit: (x, z)}`), `phase`.
 
 ```python
@@ -32,12 +34,27 @@ no_degree_increase=False)`, with the same two methods on `Circuit`.
 Both return an `ErrorSet` (a list of `ModelError`) or `None`. A `ModelError` has `mechanism`,
 `coefficients`, `detectors`, `observables`, `probability` and `source`, and prints as one line.
 
-**Size.** One error is one mechanism applying one nonzero effect. $E$ and $E^k$ for $k \neq 0$ cost
-the same, so X and X^2 each count once. In the graphlike search an error flips at most two detectors,
-and two such errors from one mechanism count as two, as in Stim.
+**Size.** An error is something the circuit can do, that is one mechanism applying one effect that it
+lists with a probability above 0. A mechanism gives one outcome in a shot, so a set holds at most one
+effect of each mechanism. The smallest size is then the fault distance of the model. A table channel
+that lists X alone never applies $X^2$.
+
+`shortest_graphlike_error` is the one search that counts two parts of one mechanism as two errors, as
+Stim does, each part flipping at most two detectors. So its size can differ from that of
+`shortest_error`.
 
 `shortest_error` without `max_detectors` is exact and takes time exponential in `max_size`. With
-`max_detectors` it is Stim's truncated search, which can miss a set.
+`max_detectors` it is Stim's truncated search, which explores no partial set flipping more detectors
+than that and can miss a set. At odd q its size is an upper bound only, however large `max_detectors`
+is, since each step must cancel a detector. `max_degree` leaves out effects that flip more detectors
+than it, and the limit is on the whole effect of a mechanism. `no_degree_increase` (only with
+`max_detectors`) never adds an error that raises the number of flipped detectors. The `probability` of
+a `ModelError` is that of its whole mechanism, not of the one effect.
+
+`shortest_graphlike_error` is a shortest path search and fast, except where it must search over sets:
+at odd q with loops of errors whose ratios do not cancel, or with a table that lists a Pauli without
+all its multiples. There it can take time exponential in the size. Without `max_size` it first checks
+by linear algebra that a logical set can exist at all.
 
 ```python
 from sdim import Circuit
@@ -55,14 +72,19 @@ assert len(shortest_graphlike_error(circuit)) == 2
 
 `Circuit.detecting_regions(targets=None, ticks=None, *, ignore_anticommutation_errors=False)`
 
-- `targets`: `"D3"`, `"L0"`, `"D"`, `"L"` or a list of these. All of them by default.
-- `ticks`: the TICK numbers wanted. All by default.
+- `targets`: `"D3"`, `"L0"`, `"D"`, `"L"` or a list of these. All of them by default. An unknown name
+  raises.
+- `ticks`: the TICK numbers wanted. All by default. A number that no TICK has, -1 included, is ignored.
+- A TICK where a region is the identity is left out of the mapping.
+- A target that is not deterministic raises. With `ignore_anticommutation_errors` the part of its
+  region that anticommutes with a measurement, a reset or the start is dropped instead.
 - Returns a read-only mapping `{"D0": {tick: Pauli}}` that builds each Pauli when it is read.
 
 An error $X^x Z^z$ at a TICK where the region holds $(a, b)$ shifts the target by
 $bx - az \bmod q$.
 
 ```python
+from sdim import Circuit
 from sdim._regions import detecting_regions
 
 circuit = Circuit(1, 3)
@@ -83,9 +105,15 @@ assert str(detecting_regions(circuit)["D0"][0]) == "Z0"
 
 **Sign.** `"A -> B + c*rec[k]"` says that the value of A before the circuit equals the value of B
 after it plus $\sum c_k \, \mathrm{rec}_k \bmod q$. So one M has the flows `Z0 -> I + rec[0]` and
-`Z0 -> Z0`.
+`Z0 -> Z0`. Text is also read as Stim writes it. `Z0 -> rec[0]` has the identity as output, `1` is
+the identity, `xor` may stand between records, `_X` is a dense Pauli, and `-rec[0]` is a minus sign
+at q = 2 and the coefficient -1 at odd q.
+
+`solve_flow_measurements` gives None for a flow that no records make hold. Where the circuit has
+detectors the records are not unique, and it returns one choice.
 
 ```python
+from sdim import Circuit
 from sdim._flows import Flow, has_flow
 
 circuit = Circuit(1, 3)
@@ -124,6 +152,7 @@ assert np.allclose(unitary_from_tableau(tableau), hadamard)
 TICKs. Today these are the four functions below.
 
 ```python
+from sdim import Circuit
 from sdim._diagrams import circuit_svg, circuit_text, matchgraph_svg, matchgraph_text
 
 circuit = Circuit(2, 3)
@@ -135,141 +164,27 @@ assert matchgraph_text(circuit) == ""
 assert matchgraph_svg(circuit).startswith("<svg")
 ```
 
-## Determined measurements
+## Speed against Stim
 
-`Circuit.count_determined_measurements(*, unknown_input=False) -> int`
+Measured at q = 2 on four cores of a 2.1 GHz Xeon against Stim 1.16, rotated surface code with
+`after_clifford_depolarization` and `before_measure_flip_probability` 0.001 and d rounds, or the
+repetition code, median of three or five runs. `benchmarks/bench_analysis.py` prints the flow, region,
+diagram and unitary rows.
 
-This is the number of records that follow from earlier ones. The qudits start in $\lvert 0\rangle$
-unless `unknown_input` is set. Stim 1.16 also counts an outcome that a later RESET throws away as
-determined. The count here does not, which agrees with sampling.
+| what | case | Stim (ms) | sdim (ms) |
+|---|---|---|---|
+| graphlike search | surface d = 11 | 330 | 23 |
+| graphlike search | surface d = 21 | 8100 | 250 |
+| truncated search, limit 4 | surface d = 7 | 89000 | 17000 |
+| truncated search, limit 2 | surface d = 11 | 380 | 250 |
+| `has_all_flows` on all generators | surface d = 21 | 24 | 21 |
+| `has_flow`, unsigned | surface d = 21 | 0.6 | 1.4 |
+| all region Paulis read | surface d = 11 | 27 | 39 |
+| all region Paulis read | surface d = 21 | 343 | 435 |
+| circuit diagram, text | surface d = 21 | 30 | 91 |
+| circuit diagram, SVG | surface d = 21 | 65 | 148 |
+| `tableau_from_unitary` | 1 to 4 qubits | 0.02 to 0.19 | 0.13 to 0.56 |
+| `unitary_from_tableau` | 1 and 2 qubits | 0.02 | 0.07 to 0.08 |
 
-```python
-from sdim._determined import count_determined_measurements
-
-circuit = Circuit(2, 3)
-circuit.add_gate("M", [0, 1])
-assert count_determined_measurements(circuit) == 2
-assert count_determined_measurements(circuit, unknown_input=True) == 0
-```
-
-## Inverse
-
-`Circuit.inverse() -> Circuit` for unitary gates and TICKs, at any q. It refuses measurements, resets,
-noise and annotations.
-
-```python
-from sdim._inverse import inverse
-
-circuit = Circuit(1, 3)
-circuit.add_gate("H", 0)
-circuit.add_gate("P", 0)
-assert [op.name for op in inverse(circuit).operations] == ["P_INV", "H_INV"]
-```
-
-## Explaining errors
-
-`Circuit.explain_errors(errors=None, *, one_location=False) -> list[ExplainedError]`
-
-`errors` is a `DetectorErrorModel`, an `ErrorSet` or `None` for every generator of the circuit's own
-model. An `ExplainedError` has `detectors`, `observables` and `locations`. A location has
-`instruction`, `tick`, `source` (the name `ErrorMechanism.source` uses), `qudits`, `pauli`,
-`invisible`, `record` and `probability`.
-
-```python
-from sdim._explain import explain_errors
-
-circuit = Circuit(1, 3)
-circuit.add_gate("N1", 0, prob=0.01, noise_channel="f")
-circuit.add_gate("M", 0)
-circuit.add_gate("DETECTOR", expr="rec[-1]")
-assert explain_errors(circuit)[0].locations[0].instruction == 0
-```
-
-## Flip simulator
-
-`sdim.FlipSimulator(*, batch_size, disable_stabilizer_randomization=False, num_qubits=0, seed=None,
-dimension=2)`
-
-The methods and their arguments are those of `stim.FlipSimulator`: `do`, `set_pauli_flip`,
-`broadcast_pauli_errors`, `append_measurement_flips`, `get_measurement_flips`, `get_detector_flips`,
-`get_observable_flips`, `peek_pauli_flips`, `clear`, `copy`, and the counts `num_qubits`,
-`num_measurements`, `num_detectors`, `num_observables` and `batch_size`. Flips are bool at q = 2 and
-int64 mod q otherwise. A Pauli is one of Stim's names or `(x, z)`.
-
-```python
-from sdim._flip_simulator import FlipSimulator
-
-simulator = FlipSimulator(batch_size=8, dimension=3, num_qubits=1, seed=1,
-                          disable_stabilizer_randomization=True)
-simulator.set_pauli_flip((2, 0), qubit_index=0, instance_index=3)
-circuit = Circuit(1, 3)
-circuit.add_gate("M", 0)
-simulator.do(circuit)
-assert simulator.get_measurement_flips(record_index=0).tolist() == [0, 0, 0, 2, 0, 0, 0, 0]
-```
-
-## MaxSAT problems
-
-`Circuit.shortest_error_sat_problem(*, format="WDIMACS") -> str` and
-`Circuit.likeliest_error_sat_problem(*, quantization=100, format="WDIMACS") -> str`, with the same on
-`DetectorErrorModel`.
-
-Each running sum mod q has one variable per residue, so the clauses grow as $q^2$. Sizes of the
-shortest-error file for the rotated surface code with depolarizing noise and d rounds are as follows.
-
-| q | d = 3 | d = 5 |
-|---|---|---|
-| 2 | 0.06 MB, 2,853 clauses | 0.40 MB, 17,533 clauses |
-| 3 | 0.15 MB, 6,844 clauses | 0.98 MB, 42,126 clauses |
-| 5 | 0.44 MB, 20,070 clauses | 3.11 MB, 123,586 clauses |
-
-The likeliest-error files are up to 17% larger. A model that would need more than 50 million clauses
-is refused.
-
-```python
-from sdim._sat import shortest_error_sat_problem
-
-circuit = Circuit(1, 3)
-circuit.add_gate("N1", 0, prob=0.01, noise_channel="f")
-circuit.add_gate("M", 0)
-circuit.add_gate("LOGICAL_OBSERVABLE", expr="rec[-1]")
-assert "p wcnf" in shortest_error_sat_problem(circuit)
-```
-
-## Time reversal
-
-`Circuit.time_reversed_for_flows(flows=(), *, dont_turn_measurements_into_resets=False) ->
-(Circuit, list[Flow])`
-
-It keeps the detectors, the observables and the given flows. As in Stim, signs are not computed. A
-measurement in the X basis turns into a RESET and an H. A detector or observable that relies on the
-circuit starting in $\lvert 0\rangle$ is refused, so add a RESET first.
-
-```python
-from sdim._time_reverse import time_reversed_for_flows
-
-circuit = Circuit(1, 3)
-circuit.add_gate("RESET", 0)
-reverse, flows = time_reversed_for_flows(circuit, ["I -> Z0"])
-assert [op.name for op in reverse.operations] == ["M"]
-assert str(flows[0]) == "Z0 -> I + rec[0]"
-```
-
-## Comparing and rounding
-
-`Circuit.approx_equals(other, *, atol)`, `DetectorErrorModel.approx_equals(other, *, atol)` and
-`DetectorErrorModel.rounded(digits)`.
-
-```python
-from sdim._approx import approx_equals
-
-a, b = Circuit(1, 3), Circuit(1, 3)
-a.add_gate("N1", 0, prob=0.01)
-b.add_gate("N1", 0, prob=0.011)
-assert approx_equals(a, b, atol=0.01) and not approx_equals(a, b, atol=1e-6)
-```
-
-## Where sdim is slower than Stim
-
-The timings for the current code are still to be measured. `benchmarks/bench_analysis.py` prints them
-and marks each case where sdim is slower than Stim at q = 2.
+sdim is also slower for every repetition code case with flows, regions or diagrams, where both take
+under 6 ms. A reviewer measured regions at d = 5 at 1.8 ms against 1.6 ms for Stim.

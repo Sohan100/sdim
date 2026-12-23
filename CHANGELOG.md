@@ -1010,6 +1010,12 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
   other key keeps its value.
 - Add `method="phase_space"` to `Program.sample_measurements`, at every odd q below 2^31, prime or composite. Each noisy shot follows one point of phase space instead of a tableau, so it costs a few additions per gate, whatever q and the number of qudits are. The records have exactly the law of `method="tableau"`, but the values for a seed differ. `measurement_results` and `stabilizer_tableau` are those of the last shot, and run one shot on the tableau when they are first read. At composite q the shot must start from |0...0>. Even q is refused. One noiseless shot of a distance-21 surface code at q = 3 takes 0.5 ms, against 160 ms with `method="tableau"`. The method and its references are in `sdim/tableau/PHASE_SPACE.md`
 - Add `reference="phase_space"` to `sample_measurements`, `sample_detectors`, `iter_measurements` and `iter_detectors`, at the same q. The frame simulator's noiseless reference shot then comes from this method. The detector values stay the same under the same NumPy seed, and the raw outcomes for a seed differ. The default, `reference="tableau"`, keeps its draws and values
+- Analysis of circuits at every prime q, in internal modules whose names start with an underscore. The names are not public and may change until they are agreed. `docs/proposed-analysis-names.md` proposes them, with arguments, examples and timings against Stim
+  - `sdim._error_search`: the shortest undetectable logical errors of a detector error model, over graphlike effects or over all of them
+  - `sdim._regions`: the detecting region of each detector and observable at each TICK
+  - `sdim._flows`: check, list and complete the stabilizer flows of a circuit
+  - `sdim._clifford_unitary`: the tableau of a Clifford unitary and back
+  - `sdim._diagrams`: text and SVG drawings of circuits and of matching graphs
 
 ### Changed
 
