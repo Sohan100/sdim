@@ -5732,8 +5732,9 @@ class Program:
         """
         simulate's checks, then the outcomes mod q of
         `_simulate_tableau(SimulationOptions(shots=1), array=True)` as a new array of shape (1, count),
-        for a plain Program whose shot runs from the arrays of its circuit (_flat_shot) or as a lazy single shot (TableauRunner.lazy_shot) on a runner an earlier call compiled
-        and kept (TableauRunner.kept_runner): the same steps as _run_tableau's lazy array branch,
+        for a plain Program whose shot runs from the arrays of its circuit (_flat_shot) or as a lazy
+        single shot (TableauRunner.lazy_shot) on a runner an earlier call compiled and kept
+        (TableauRunner.kept_runner): the same steps as _run_tableau's lazy array branch,
         and the same state left behind, without the options and the general loop.  For
         sample_measurements(1, method="tableau") only; call it with the program's and its circuits'
         locks held.

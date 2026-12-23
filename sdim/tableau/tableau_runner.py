@@ -881,8 +881,8 @@ class LazyTableau:
     arrays are ints or bools (which a deep copy keeps), so the made tableau is the deep copy.
 
     After a shot that left only its records, `shot` is None and `records` are those records: the
-    shot then runs again on a BitsShot or DenseShot when the tableau is read, with the recorded outcomes in place
-    of draws, and ends with the tableau of the shot that drew them.
+    shot then runs again on a BitsShot or DenseShot when the tableau is read, with the recorded
+    outcomes in place of draws, and ends with the tableau of the shot that drew them.
     """
 
     __slots__ = ("shot", "items", "num_qudits", "dimension", "records")

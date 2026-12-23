@@ -187,10 +187,15 @@ bool FlatOps::read(PyObject* store, std::int64_t n_, std::int64_t d_, PyObject* 
 
     // The records that the detectors read, after the gates, since only their check can run Python code.
     std::int64_t last_slot = -1, last_need = 0;
+    bool ran_python = false;
     for (const Text& text : texts) {
-        if (!view.read(store) || view.count * static_cast<std::int64_t>(sizeof(StoreRow)) != row_bytes_) {
-            if (PyErr_Occurred()) throw nb::python_error();
-            return false;
+        if (ran_python) {
+            // It may have appended to the store, which moves what the view points to.
+            if (!view.read(store) || view.count * static_cast<std::int64_t>(sizeof(StoreRow)) != row_bytes_) {
+                if (PyErr_Occurred()) throw nb::python_error();
+                return false;
+            }
+            ran_python = false;
         }
         const StoreRow& row = view.rows[text.row];
         if (row.param <= -2) {
@@ -239,6 +244,7 @@ bool FlatOps::read(PyObject* store, std::int64_t n_, std::int64_t d_, PyObject* 
                                         PyUnicode_GET_LENGTH(value));
         if (need < 0) {
             nb::object held = nb::borrow(value);
+            ran_python = true;
             nb::object asked = nb::steal(PyObject_CallOneArg(needed, held.ptr()));
             if (!asked.is_valid()) throw nb::python_error();
             if (!instruction_int64(asked.ptr(), need) || need < 0) return false;
