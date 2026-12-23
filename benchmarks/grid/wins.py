@@ -149,6 +149,10 @@ def table(data, reference: str = REFERENCE) -> list[dict]:
             fired = (_fired(tools[reference]), _fired(rows.get(key, {}).get(tool, {})))
             if None not in fired and abs(fired[0] - fired[1]) > FIRED_APART * max(fired):
                 reason = f"fired detectors per shot differ: {fired[0]:.3g} and {fired[1]:.3g}"
+            shots = [{c["shots_sha"] for c in side.values() if "shots_sha" in c}
+                     for side in (tools[reference], rows.get(key, {}).get(tool, {}))]
+            if all(shots) and shots[0] != shots[1]:
+                reason = "the two sides were handed different shots"
             out.append({"circuit": circuit, "step": step, "batch": batch, "output": output, "mode": mode,
                         "threads": threads, "tool": tool, "verdict": result, "ours": ours, "theirs": theirs,
                         "reason": reason, "ours_median": middle, "theirs_median": other_middle,

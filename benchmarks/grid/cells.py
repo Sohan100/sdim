@@ -145,5 +145,9 @@ def cells(names, *, steps=None, batches=None, outputs=OUTPUTS):
     return out
 
 
+# The circuits that take longest. They run last, so that a run stopped early has the rest.
+LARGE = ("rot-d21", "rot-d5-r1000", "rot-d3-r5000", "rot-d21-q3", "rot-d21-q65537")
+
+
 def circuits_of(set_name: str) -> list[str]:
-    return [name for name, c in CIRCUITS.items() if set_name in c["sets"]]
+    return sorted((name for name, c in CIRCUITS.items() if set_name in c["sets"]), key=LARGE.__contains__)

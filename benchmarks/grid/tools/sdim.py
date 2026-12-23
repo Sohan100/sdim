@@ -137,10 +137,17 @@ class Runner:
 
     def decode(self, batch, output):
         decoder = self._get("decoder", lambda: self._make_decoder(self._dem()))
-        detectors, _ = self._dem().compile_sampler(self.args.seed + 1, dtype="auto").sample(batch)
-        import numpy as np
-        return Case(lambda: decoder.decode_shots(detectors),
-                    info={"fired_per_shot": float(np.count_nonzero(detectors)) / batch})
+        from shots import each_in_turn, info, stim_rows
+        rows = stim_rows(self.ir, batch, self.args.seed + 1)
+        if rows is None:
+            import numpy as np
+            detectors, _ = self._dem().compile_sampler(self.args.seed + 1, dtype="auto").sample(batch)
+            return Case(lambda: decoder.decode_shots(detectors),
+                        info={"fired_per_shot": float(np.count_nonzero(detectors)) / batch})
+        if batch == 1:
+            return Case(each_in_turn(decoder.decode_shots, [rows[i:i + 1] for i in range(len(rows))]),
+                        info=info(rows, batch))
+        return Case(lambda: decoder.decode_shots(rows), info=info(rows, batch))
 
     def _noiseless(self):
         """The circuit without noise and without the resets that act on |0>, which Stim also gets."""

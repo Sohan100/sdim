@@ -39,14 +39,23 @@ class Runner:
 
     def decoder_setup(self, batch, output):
         import pymatching
-        dem = self._dem()
-        return Case(lambda: pymatching.Matching.from_detector_error_model(dem))
+        import stim
+        text = str(self._dem())
+        # A model parsed anew for every call, outside the clock, as sdim's cell gets one.
+        return Case(pymatching.Matching.from_detector_error_model, lambda: stim.DetectorErrorModel(text))
 
     def decode(self, batch, output):
-        import pymatching
-        matching = pymatching.Matching.from_detector_error_model(self._dem())
-        sampler = self._circuit().detector_error_model().compile_sampler(seed=self.args.seed + 1)
-        detectors = sampler.sample(batch, bit_packed=True)[0]
         import numpy as np
-        return Case(lambda: matching.decode_batch(detectors, bit_packed_shots=True, bit_packed_predictions=True),
-                    info={"fired_per_shot": float(np.unpackbits(detectors, axis=1).sum()) / batch})
+        import pymatching
+
+        from shots import each_in_turn, info, stim_rows
+        matching = pymatching.Matching.from_detector_error_model(self._dem())
+        rows = stim_rows(self.ir, batch, self.args.seed + 1)
+
+        def decode(packed):
+            return matching.decode_batch(packed, bit_packed_shots=True, bit_packed_predictions=True)
+
+        packed = np.packbits(rows, axis=1, bitorder="little")
+        if batch == 1:
+            return Case(each_in_turn(decode, [packed[i:i + 1] for i in range(len(packed))]), info=info(rows, batch))
+        return Case(lambda: decode(packed), info=info(rows, batch))

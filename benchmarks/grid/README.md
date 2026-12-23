@@ -45,6 +45,25 @@ A cell is (circuit, step, batch, output).
 - sdim keeps work on its objects, so its setup, error model and one-shot cells build a new input
   before every call. The other tools keep nothing and reuse one input.
 - A call slower than 30 s is sampled once.
+- A repetition may take 60 s (`--rep-limit`) and a cell 5 minutes (`--timeout`), set-up included.
+  A cell whose one call is longer than a repetition, or that is not done in time, is "over the
+  limit", and its record holds the last time. A cell may hold fewer samples or calls to stay
+  inside the limits.
+- The large circuits run last.
+
+## What is built outside the clock
+
+- `dem_setup` and `decoder_setup` get a model made anew before every call. Stim and PyMatching
+  parse it from text, sdim builds it from a circuit.
+- `frame_setup` and `one_shot` get a circuit made anew before every call, parsed from text for Stim
+  and built from the operation list for sdim and QuickQudits.
+- xtim takes text only, so its `frame_setup` and `dem_setup` parse inside the clock. That counts
+  against xtim.
+- The samplers and decoders of `frame_sample`, `measure_sample`, `dem_sample` and `decode`, and
+  the circuit of `one_shot_again`, are made once, before the clock.
+- `decode` gives every tool the same detector rows, drawn by Stim, each in its own format (bytes
+  for sdim, bit-packed for PyMatching). At 1 shot the calls go through 1,024 rows in turn. This
+  needs Stim in sdim's Python. Without it sdim draws its own rows and the win table marks them.
 - A shot step at 1 shot is timed call by call over 20,000 calls (`--one-shot-calls`), because some
   samplers draw ahead. The mean decides the verdict, and the win table marks a row where the
   median call gives another one.

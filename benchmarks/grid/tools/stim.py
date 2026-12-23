@@ -60,9 +60,10 @@ class Runner:
         return Case(lambda: circuit.detector_error_model())
 
     def frame_setup(self, batch, output):
-        circuit, seed = self._circuit(), self.args.seed
-        return Case(lambda: circuit.compile_detector_sampler(seed=seed).sample(1, separate_observables=True,
-                                                                               bit_packed=True))
+        import stim
+        text, seed = self._text(), self.args.seed
+        return Case(lambda circuit: circuit.compile_detector_sampler(seed=seed)
+                    .sample(1, separate_observables=True, bit_packed=True), lambda: stim.Circuit(text))
 
     def frame_sample(self, batch, output):
         sampler = self._circuit().compile_detector_sampler(seed=self.args.seed)
@@ -75,8 +76,10 @@ class Runner:
         return Case(lambda: sampler.sample(batch, bit_packed=packed))
 
     def dem_setup(self, batch, output):
-        dem, seed = self._circuit().detector_error_model(), self.args.seed
-        return Case(lambda: dem.compile_sampler(seed=seed).sample(1, bit_packed=True))
+        import stim
+        text, seed = str(self._circuit().detector_error_model()), self.args.seed
+        return Case(lambda dem: dem.compile_sampler(seed=seed).sample(1, bit_packed=True),
+                    lambda: stim.DetectorErrorModel(text))
 
     def dem_sample(self, batch, output):
         sampler = self._circuit().detector_error_model().compile_sampler(seed=self.args.seed)
@@ -101,5 +104,5 @@ class Runner:
         return Case(run, self._noiseless)
 
     def one_shot_again(self, batch, output):
-        circuit = self._noiseless()
-        return Case(lambda: self.one_shot(batch, output).run(circuit))
+        circuit, run = self._noiseless(), self.one_shot(batch, output).run
+        return Case(lambda: run(circuit))

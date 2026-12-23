@@ -40,6 +40,13 @@ from cells import GROWN, SHOT_STEPS  # noqa: E402
 SAMPLE_SECONDS = 0.02
 # A call slower than this is sampled once, and its record says so.
 SLOW_SECONDS = 30.0
+# The most a repetition and a cell may take (seconds). A call past the first gets no value.
+REP_SECONDS = 60.0
+CELL_SECONDS = 300.0
+
+
+class OverLimit(Exception):
+    """A single call took longer than a repetition may. `args[0]` is its time in seconds."""
 
 
 def load_tool(path):
@@ -100,23 +107,37 @@ def _once(case):
     return _timed(case.run, args)
 
 
-def measure(case, repeats: int, first_only: bool):
+def measure(case, repeats: int, first_only: bool, rep_s: float = REP_SECONDS, cell_s: float = CELL_SECONDS,
+            note=lambda seconds: None):
     """
     Seconds per call, as a list of samples, and the calls in each.
 
     In warm mode the first call is thrown away and a second one sets how many calls a sample
     holds. With `prepare`, the preparation stays outside the timer and a sample holds at most 20.
+    A sample is held to `rep_s` seconds, and no sample starts that would take the cell past
+    `cell_s`. `note` hears the time of every call or sample, for a cell that is stopped later.
     """
+    began = time.perf_counter()
+
+    def once():
+        seconds = _once(case)
+        note(seconds)
+        if seconds > rep_s:
+            raise OverLimit(seconds)
+        return seconds
+
     if first_only:
-        return [_once(case)], 1
-    first = _once(case)
+        return [once()], 1
+    first = once()
     if first > SLOW_SECONDS:
         return [first], 1
-    second = _once(case)
+    second = once()
     limit = 20 if case.prepare is not None else 10000
     calls = max(1, min(limit, math.ceil(SAMPLE_SECONDS / max(second, 1e-9))))
     values = []
     for _ in range(repeats):
+        if values and time.perf_counter() - began + values[-1] * calls > cell_s:
+            break
         if case.prepare is None:
             run = case.run
             t = time.perf_counter()
@@ -125,19 +146,29 @@ def measure(case, repeats: int, first_only: bool):
             values.append((time.perf_counter() - t) / calls)
         else:
             values.append(sum(_once(case) for _ in range(calls)) / calls)
+        note(values[-1])
     return values, calls
 
 
-def measure_each(case, calls: int):
-    """The mean and the median of `calls` single calls, after one that is thrown away."""
-    _once(case)
+def measure_each(case, calls: int, rep_s: float = REP_SECONDS, note=lambda seconds: None):
+    """
+    The mean and the median of `calls` single calls, after one that is thrown away, and how many
+    were made: fewer than `calls` when they reach `rep_s` seconds.
+    """
+    first = _once(case)
+    note(first)
+    if first > rep_s:
+        raise OverLimit(first)
     run, clock = case.run, time.perf_counter
-    times = []
+    times, spent = [], 0.0
     for _ in range(calls):
         t = clock()
         run()
         times.append(clock() - t)
-    return [sum(times) / calls], statistics.median(times)
+        spent += times[-1]
+        if spent > rep_s:
+            break
+    return [spent / len(times)], statistics.median(times), len(times)
 
 
 def main() -> None:
@@ -198,12 +229,16 @@ def main() -> None:
             gc.collect()
             held = reset_peak()
             case = method(size, output)
+            rep_s, cell_s = job.get("rep_limit", REP_SECONDS), job.get("cell_limit", CELL_SECONDS)
+
+            def note(seconds):
+                emit({"event": "last", "seconds": seconds})
+
             if size == 1 and job["mode"] == "warm" and case.prepare is None:
-                values, middle = measure_each(case, job["one_shot_calls"])
-                calls = job["one_shot_calls"]
+                values, middle, calls = measure_each(case, job["one_shot_calls"], rep_s, note)
                 record["call_median"] = middle
             else:
-                values, calls = measure(case, job["repeats"], job["mode"] == "first")
+                values, calls = measure(case, job["repeats"], job["mode"] == "first", rep_s, cell_s, note)
             record.update(case.info or {})
             del case
             if held is not None:
@@ -211,6 +246,9 @@ def main() -> None:
                 record.update(peaks=[peak], added=[peak - held])
             record.update(status="ok", values=[v / (size or 1) for v in values], calls=calls,
                           unit="s/shot" if size else "s/call")
+        except OverLimit as e:
+            record.update(status="over the limit", last=e.args[0],
+                          reason=f"over the limit: one call took {e.args[0]:.3g} s")
         except NotSupported as e:
             record.update(status="not supported", reason=str(e))
         except MemoryError as e:

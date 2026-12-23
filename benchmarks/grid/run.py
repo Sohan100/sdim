@@ -82,7 +82,7 @@ def machine() -> dict:
 def run_worker(python: str, tool_path: Path, job: dict, timeout: float):
     """
     The records of one worker, one per cell of the job, and its hello. A cell that runs past
-    `timeout` seconds gets "timeout", a process that dies gets "crashed", and the cells after
+    `timeout` seconds gets "over the limit", with the last time it gave, a process that dies gets "crashed", and the cells after
     either one run in a new process.
     """
     env = dict(os.environ)
@@ -102,17 +102,24 @@ def run_worker(python: str, tool_path: Path, job: dict, timeout: float):
         drain.start()
         proc.stdin.write(json.dumps({**job, "cells": todo}))
         proc.stdin.close()
-        failed = None
+        failed, last = None, None
+        deadline = time.monotonic() + timeout
         while True:
             try:
-                line = lines.get(timeout=timeout)
+                line = lines.get(timeout=max(deadline - time.monotonic(), 0.001))
             except queue.Empty:
                 proc.kill()
-                failed = ("timeout", f"no result within {timeout:g} s")
+                failed = ("over the limit", f"over the limit: no result within {timeout:g} s")
                 break
             if line is None:
                 break
             event = json.loads(line)
+            if event["event"] == "last":
+                last = event["seconds"]
+                continue
+            if event["event"] == "start":
+                last = None
+            deadline = time.monotonic() + timeout
             if event["event"] == "hello":
                 hello = hello or event
             elif event["event"] == "result":
@@ -126,7 +133,7 @@ def run_worker(python: str, tool_path: Path, job: dict, timeout: float):
             status, reason = failed or ("crashed", f"exit {proc.returncode}: " + "".join(errors[-3:])[-400:])
             step, batch, output = todo.pop(0)
             records.append({"event": "result", "step": step, "batch": batch, "output": output,
-                            "status": status, "reason": reason})
+                            "status": status, "reason": reason, **({} if last is None else {"last": last})})
     return records, hello
 
 
@@ -147,7 +154,8 @@ def parse_args(argv=None):
                     help="calls of a shot step at one shot, each timed by itself")
     ap.add_argument("--seed", type=int, default=12345)
     ap.add_argument("--max-gb", type=float, default=2.0, help="largest output of a call")
-    ap.add_argument("--timeout", type=float, default=900.0, help="seconds for a cell, set-up included")
+    ap.add_argument("--timeout", type=float, default=300.0, help="seconds for a cell, set-up included")
+    ap.add_argument("--rep-limit", type=float, default=60.0, help="seconds for a repetition of a cell")
     ap.add_argument("--sdim-repo", default=str(HERE.parents[1]), help="the sdim checkout to time")
     ap.add_argument("--out", required=True, help="JSON lines file, appended to")
     return ap.parse_args(argv)
@@ -195,7 +203,8 @@ def main(argv=None) -> None:
             todo = [(step, batch, output) for _, step, batch, output in todo]
             job = {"spec": CIRCUITS[circuit]["spec"], "mode": args.mode, "repeats": args.repeats,
                    "seed": args.seed, "threads": threads, "max_gb": args.max_gb, "repo": repo,
-                   "one_shot_calls": args.one_shot_calls}
+                   "one_shot_calls": args.one_shot_calls,
+                   "rep_limit": args.rep_limit, "cell_limit": args.timeout}
             available = [n for n in chosen if python_of(found[n][1], given)]
             for name in chosen:
                 if name not in available:

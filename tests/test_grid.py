@@ -384,3 +384,38 @@ def test_decode_rows_with_different_detectors_are_marked(tmp_path):
     Path(path).write_text("".join(json.dumps(x) + "\n" for x in lines))
     row, = wins.table(results.load(str(path)))
     assert row["verdict"] == "win" and "differ: 10 and 10.5" in row["reason"]
+
+
+def test_a_call_over_the_limit_keeps_its_time(fake_tool):
+    import run
+    steps = [("build", None, None), ("one_shot_again", None, None), ("build", None, None)]
+    fake_tool.write_text(FAKE_TOOL + '''
+    def one_shot_again(self, batch, output):
+        import time
+        return Case(lambda: time.sleep(0.3))
+''')
+    records, _ = run.run_worker(sys.executable, fake_tool, _job(steps, rep_limit=0.1), timeout=60)
+    assert [r["status"] for r in records] == ["ok", "over the limit", "ok"]
+    assert records[1]["last"] > 0.25
+    records, _ = run.run_worker(sys.executable, fake_tool, _job(steps, rep_limit=10.0), timeout=1.0)
+    assert [r["status"] for r in records] == ["ok", "over the limit", "ok"]
+    assert records[1]["last"] > 0.25
+
+
+def test_large_circuits_run_last():
+    names = cells.circuits_of("full")
+    assert [n in cells.LARGE for n in names] == sorted(n in cells.LARGE for n in names)
+    assert set(cells.LARGE) <= set(names)
+
+
+def test_both_decoders_are_handed_the_same_shots():
+    pytest.importorskip("stim")
+    import shots
+    from circuits import build
+    ir = build(Spec(**cells.CIRCUITS["quick-rot-d3"]["spec"]))
+    a, b = shots.stim_rows(ir, 1, 5), shots.stim_rows(ir, 1, 5)
+    assert len(a) == shots.POOL and shots.info(a, 1) == shots.info(b, 1)
+    seen = []
+    call = shots.each_in_turn(seen.append, [1, 2])
+    call(), call(), call()
+    assert seen == [1, 2, 1]
