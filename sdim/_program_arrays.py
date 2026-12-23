@@ -5,10 +5,37 @@ from __future__ import annotations
 import numpy as np
 
 from ._backend import compile_operations, instruction_fields, is_store
+from ._lazy_jit import _kernel
 from .circuit import Circuit
 from .gatedata import _MAGIC_ONLY_GATE_IDS, _magic_gate_name, _non_clifford_gate_error
 
 __all__ = ["program_arrays"]
+
+
+@_kernel
+def _check_qudits(n, gate, qa, qb):
+    """
+    Counts the qudits of the gates from 0, in place.  Returns (-1, 0), or the position of the first
+    bad gate and 0 (qa outside), 1 (qb outside) or 2 (the same qudit twice).
+    """
+    for i in range(gate.shape[0]):
+        g = gate[i]
+        if (g < 5 or g > 16) and g != 22:
+            continue
+        a = qa[i]
+        if a < -n or a >= n:
+            return i, 0
+        if a < 0:
+            qa[i] = a = a + n
+        if 9 <= g <= 13:
+            b = qb[i]
+            if b < -n or b >= n:
+                return i, 1
+            if b < 0:
+                qb[i] = b = b + n
+            if a == b:
+                return i, 2
+    return -1, 0
 
 
 def program_arrays(circuit: Circuit, where: str) -> tuple:
@@ -39,15 +66,12 @@ def program_arrays(circuit: Circuit, where: str) -> tuple:
     refused = np.flatnonzero(np.isin(gate, _MAGIC_ONLY_GATE_IDS))
     if len(refused):
         raise _non_clifford_gate_error(_magic_gate_name(int(gate[refused[0]])), where)
-    used = (gate >= 5) & (gate <= 16) | (gate == 22)
-    two = (gate >= 9) & (gate <= 13)
-    for index, mask in ((qa, used), (qb, two)):
-        bad = np.flatnonzero(mask & ((index < -n) | (index >= n)))
-        if len(bad):
-            raise IndexError(f"a gate acts on qudit {index[bad[0]]}, but the circuit has {n} qudits")
-        index[mask] %= n
-    if np.any(two & (qa == qb)):
-        raise ValueError("a two-qudit gate needs two different qudits")
+    bad, which = _check_qudits(n, gate, qa, qb)
+    if bad >= 0:
+        if which == 2:
+            raise ValueError("a two-qudit gate needs two different qudits")
+        index = (qa, qb)[which][bad]
+        raise IndexError(f"a gate acts on qudit {index}, but the circuit has {n} qudits")
     scalar = np.zeros(len(gate), np.int64)
     positions = np.flatnonzero(gate == 22)
     if len(positions):

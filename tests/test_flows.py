@@ -6,11 +6,11 @@ import numpy as np
 import pytest
 
 from sdim import Circuit
-from sdim._flows import Flow, flow_generators, has_all_flows, has_flow, solve_flow_measurements
+from sdim._flows import Flow, _Program, flow_generators, has_all_flows, has_flow, solve_flow_measurements
 from sdim._pauli import Pauli
 from sdim.unitary import generate_h_matrix, generate_p_matrix, weyl_matrix
 
-from ._clifford_circuits import GATES, ONE_QUDIT, TWO_QUDIT
+from ._clifford_circuits import GATES, ONE_QUDIT, TWO_QUDIT, random_gates
 
 
 def _random_ops(rng, q, n, count, max_records=None):
@@ -267,3 +267,31 @@ def test_text_and_refusals():
         has_flow(circuit, "Z4 -> Z4")
     with pytest.raises(ValueError, match="a flow is written"):
         has_flow(circuit, "Z0")
+
+
+@pytest.mark.parametrize("q", [2, 3])
+def test_many_flows_at_once_agree_with_one_at_a_time(q):
+    rng = np.random.default_rng(q)
+    for _ in range(100):
+        n = int(rng.integers(2, 6))
+        circuit = Circuit(n, q)
+        for name, qudits in random_gates(rng, n, int(rng.integers(1, 25))):
+            circuit.add_gate(name, *qudits)
+            if rng.random() < 0.15:
+                circuit.add_gate(str(rng.choice(["M", "M_X", "RESET"])), int(rng.integers(n)))
+        flows = flow_generators(circuit)
+        flows = flows * (150 // len(flows) + 1)
+        # Spoil some of them, in the output or in the sign.
+        for i in rng.choice(len(flows), 20, replace=False):
+            flow = flows[i]
+            factors = dict(flow.output.factors)
+            phase = flow.output.phase
+            if rng.random() < 0.5:
+                factors[int(rng.integers(n))] = (1, int(rng.integers(q)))
+            else:
+                phase += 1
+            flows[i] = Flow(dimension=q, input=flow.input, output=Pauli(factors, q, phase), records=flow.records)
+        for unsigned in (False, True):
+            single = [has_flow(circuit, flow, unsigned=unsigned) for flow in flows]
+            assert has_all_flows(circuit, flows, unsigned=unsigned) == all(single)
+            assert _Program(circuit).holds(flows, unsigned).tolist() == single

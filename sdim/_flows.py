@@ -11,6 +11,8 @@ q = 2 this is Stim's flow.  Noise is ignored.
 
 from __future__ import annotations
 
+from itertools import chain
+
 import numpy as np
 
 from ._lazy_jit import _kernel
@@ -247,59 +249,87 @@ class _Program:
         gate = self.arrays[0]
         self.num_records = int(np.count_nonzero((gate == 14) | (gate == 15)))
 
-    def check_qudits(self, pauli: Pauli) -> None:
-        for qudit in pauli.factors:
-            if not 0 <= qudit < self.n:
-                raise ValueError(f"the flow names qudit {qudit}, but the circuit has {self.n} qudits")
-
     def record(self, index: int) -> int:
         if not -self.num_records <= index < self.num_records:
             raise ValueError(f"no record {index}: the circuit has {self.num_records}")
         return index % self.num_records
 
+    def _factors(self, paulis: list) -> tuple:
+        """(flow, qudit, x, z) arrays of the factors of one Pauli per flow."""
+        maps = [pauli.factors for pauli in paulis]
+        sizes = np.fromiter(map(len, maps), np.int64, len(maps))
+        total = int(sizes.sum())
+        qudit = np.fromiter(chain.from_iterable(maps), np.int64, total)
+        values = chain.from_iterable(chain.from_iterable(map(dict.values, maps)))
+        xz = np.fromiter(values, np.int64, 2 * total).reshape(-1, 2)
+        outside = np.flatnonzero((qudit < 0) | (qudit >= self.n))
+        if len(outside):
+            raise ValueError(f"the flow names qudit {qudit[outside[0]]}, but the circuit has {self.n} qudits")
+        return np.repeat(np.arange(len(maps)), sizes), qudit, xz[:, 0], xz[:, 1]
+
+    def _records(self, flows: list) -> tuple:
+        """(record_start, rows): (flow, coefficient) rows of record k at record_start[k] onwards."""
+        maps = [flow.records for flow in flows]
+        sizes = np.fromiter(map(len, maps), np.int64, len(maps))
+        total = int(sizes.sum())
+        index = np.fromiter(chain.from_iterable(maps), np.int64, total)
+        value = np.fromiter(chain.from_iterable(map(dict.values, maps)), np.int64, total)
+        outside = np.flatnonzero((index < -self.num_records) | (index >= self.num_records))
+        if len(outside):
+            self.record(int(index[outside[0]]))
+        index = np.where(index < 0, index + self.num_records, index)
+        # One record can be named twice, from the start and from the end: add the coefficients.
+        key = index * len(maps) + np.repeat(np.arange(len(maps)), sizes)
+        key, where = np.unique(key, return_inverse=True)
+        summed = np.zeros(len(key), np.int64)
+        np.add.at(summed, where, value)
+        summed %= self.q
+        key, summed = key[summed != 0], summed[summed != 0]
+        record_start = np.searchsorted(key // max(len(maps), 1), np.arange(self.num_records + 1))
+        return record_start, np.stack((key % max(len(maps), 1), summed), axis=1)
+
     def holds(self, flows: list, unsigned: bool) -> np.ndarray:
         """Whether each flow holds."""
         q, n, k = self.q, self.n, len(flows)
-        starts: list = [[] for _ in range(n)]
-        terms: dict = {}
-        phase = np.zeros(k, np.int64)
-        for f, flow in enumerate(flows):
+        for flow in flows:
             if flow.input.dimension != q:
                 raise ValueError(f"the flow has dimension {flow.input.dimension}, the circuit {q}")
-            self.check_qudits(flow.input)
-            self.check_qudits(flow.output)
-            for qudit, (x, z) in flow.output.factors.items():
-                starts[qudit].append((f, x, z))
-            phase[f] = flow.output.phase
-            mine: dict = {}
-            for index, value in flow.records.items():
-                record = self.record(index)
-                mine[record] = (mine.get(record, 0) + value) % q
-            for record, value in mine.items():
-                if value:
-                    terms.setdefault(record, []).append((f, value))
-        length = np.array([len(entries) for entries in starts], np.int64)
-        capacity = np.maximum(length, 4)
-        offset = np.cumsum(capacity) - capacity
-        pool = np.zeros((int(capacity.sum()), 3), np.int64)
-        for qudit, entries in enumerate(starts):
-            if entries:
-                pool[offset[qudit]:offset[qudit] + len(entries)] = entries
-        record_start = np.zeros(self.num_records + 1, np.int64)
-        for record, entries in terms.items():
-            record_start[record + 1] = len(entries)
-        np.cumsum(record_start, out=record_start)
-        records = np.array([entry for record in sorted(terms) for entry in terms[record]], np.int64).reshape(-1, 2)
+        inputs = self._factors([flow.input for flow in flows])
+        outputs = self._factors([flow.output for flow in flows])
+        records = self._records(flows)
+        start = np.fromiter((flow.output.phase for flow in flows), np.int64, k)
+        end = np.fromiter((flow.input.phase for flow in flows), np.int64, k)
+        if q == 2:
+            if k <= 64:
+                differs, phase_differs = _check_word(n, *self.arrays[:3], *records, *inputs, *outputs, start, end)
+            else:
+                differs, phase_differs = _check_bits(n, k, *self.arrays, *records, *inputs, *outputs, start, end)
+            ok = _unpack(differs, k) == 0
+            return ok if unsigned else ok & (_unpack(phase_differs, k) == 0)
+        flow, qudit, x, z = outputs
+        order = np.lexsort((flow, qudit))
+        pool = np.stack((flow, x, z), axis=1)[order]
+        length = np.bincount(qudit, minlength=n)
+        offset = np.cumsum(length) - length
+        capacity = length.copy()
+        phase = start
         ok = np.ones(k, np.bool_)
-        pool = _check(q, n, *self.arrays, record_start, records, offset, length, capacity, pool, phase, ok)
+        pool = _check(q, n, *self.arrays, *records, offset, length, capacity, pool, phase, ok)
         # What is left at the input must be the input of each flow.
-        left: list = [{} for _ in range(k)]
-        for qudit in range(n):
-            for f, x, z in pool[offset[qudit]:offset[qudit] + length[qudit]].tolist():
-                left[f][qudit] = (x, z)
-        for f, flow in enumerate(flows):
-            ok[f] &= left[f] == flow.input.factors and (unsigned or int(phase[f]) == flow.input.phase)
-        return ok
+        left = np.empty((int(length.sum()), 4), np.int64)
+        at = 0
+        for wire in range(n):
+            rows = pool[offset[wire]:offset[wire] + length[wire]]
+            left[at:at + len(rows), 0] = rows[:, 0] * n + wire
+            left[at:at + len(rows), 1:3] = rows[:, 1:]
+            left[at:at + len(rows), 3] = rows[:, 0]
+            at += len(rows)
+        flow, qudit, x, z = inputs
+        wanted = np.stack((flow * n + qudit, x, z, flow), axis=1)
+        both = np.concatenate((left[:, :3], wanted[:, :3]))
+        unique, counts = np.unique(both, axis=0, return_counts=True)
+        ok[unique[counts == 1, 0] // n] = False
+        return ok if unsigned else ok & (phase == end)
 
 
 def _as_flow(flow, q: int) -> Flow:
@@ -326,6 +356,178 @@ def has_all_flows(circuit: Circuit, flows, *, unsigned: bool = False) -> bool:
     """Whether the circuit has every one of `flows` (see `has_flow`)."""
     program = _Program(circuit)
     return bool(program.holds([_as_flow(f, program.q) for f in flows], unsigned).all())
+
+
+# At q = 2 the flows are bits: bit f % 64 of word f // 64 of each row is flow f.
+
+
+def _unpack(words: np.ndarray, count: int) -> np.ndarray:
+    return np.unpackbits(words.astype("<u8").view(np.uint8), bitorder="little")[:count]
+
+
+@_kernel
+def _flip(rows, flow, qudit, values):
+    for i in range(flow.shape[0]):
+        if values[i]:
+            rows[qudit[i], flow[i] >> 6] ^= np.uint64(1) << np.uint64(flow[i] & 63)
+
+
+@_kernel
+def _check_bits(n, flows, gate, qa, qb, scalar, record_start, records, in_flow, in_qudit, in_x, in_z, out_flow,
+                out_qudit, out_x, out_z, start, end):
+    """`_check` and the comparison with the inputs, at q = 2.  Returns (flows that fail, wrong signs)."""
+    words = max((flows + 63) >> 6, 1)
+    x = np.zeros((n, words), np.uint64)
+    z = np.zeros((n, words), np.uint64)
+    sign = np.zeros(words, np.uint64)
+    bad = np.zeros(words, np.uint64)
+    _flip(x, out_flow, out_qudit, out_x)
+    _flip(z, out_flow, out_qudit, out_z)
+    for f in range(flows):
+        if start[f] != end[f]:
+            sign[f >> 6] ^= np.uint64(1) << np.uint64(f & 63)
+    record = record_start.shape[0] - 1
+    for i in range(gate.shape[0] - 1, -1, -1):
+        g = gate[i]
+        if g == 0 or (g >= 17 and g != 22) or g == 22:
+            continue
+        a = qa[i]
+        xa, za = x[a], z[a]
+        if g <= 2:
+            for w in range(words):
+                sign[w] ^= za[w]
+        elif g <= 4:
+            for w in range(words):
+                sign[w] ^= xa[w]
+        elif g <= 6:
+            for w in range(words):
+                u, v = xa[w], za[w]
+                sign[w] ^= u & v
+                xa[w], za[w] = v, u
+        elif g == 7:
+            for w in range(words):
+                sign[w] ^= xa[w] & ~za[w]
+                za[w] ^= xa[w]
+        elif g == 8:
+            for w in range(words):
+                sign[w] ^= xa[w] & za[w]
+                za[w] ^= xa[w]
+        elif g <= 12:
+            b = qb[i]
+            xb, zb = x[b], z[b]
+            if g <= 10:
+                for w in range(words):
+                    sign[w] ^= xa[w] & zb[w] & ~(xb[w] ^ za[w])
+                    xb[w] ^= xa[w]
+                    za[w] ^= zb[w]
+            else:
+                for w in range(words):
+                    sign[w] ^= xa[w] & xb[w] & (za[w] ^ zb[w])
+                    za[w] ^= xb[w]
+                    zb[w] ^= xa[w]
+        elif g == 13:
+            b = qb[i]
+            for w in range(words):
+                xa[w], x[b, w] = x[b, w], xa[w]
+                za[w], z[b, w] = z[b, w], za[w]
+        elif g == 16:
+            for w in range(words):
+                bad[w] |= xa[w]
+                xa[w] = 0
+                za[w] = 0
+        else:
+            record -= 1
+            gets, other = (za, xa) if g == 14 else (xa, za)
+            for s in range(record_start[record], record_start[record + 1]):
+                f = records[s, 0]
+                gets[f >> 6] ^= np.uint64(1) << np.uint64(f & 63)
+            for w in range(words):
+                bad[w] |= other[w]
+    wanted_x = np.zeros((n, words), np.uint64)
+    wanted_z = np.zeros((n, words), np.uint64)
+    _flip(wanted_x, in_flow, in_qudit, in_x)
+    _flip(wanted_z, in_flow, in_qudit, in_z)
+    for a in range(n):
+        for w in range(words):
+            bad[w] |= (x[a, w] ^ wanted_x[a, w]) | (z[a, w] ^ wanted_z[a, w])
+    return bad, sign
+
+
+@_kernel
+def _check_word(n, gate, qa, qb, record_start, records, in_flow, in_qudit, in_x, in_z, out_flow, out_qudit, out_x,
+                out_z, start, end):
+    """`_check_bits` for at most 64 flows, one word for each qudit."""
+    x = np.zeros((n, 1), np.uint64)
+    z = np.zeros((n, 1), np.uint64)
+    _flip(x, out_flow, out_qudit, out_x)
+    _flip(z, out_flow, out_qudit, out_z)
+    x, z = x[:, 0], z[:, 0]
+    one = np.uint64(1)
+    sign, bad = np.uint64(0), np.uint64(0)
+    for f in range(start.shape[0]):
+        if start[f] != end[f]:
+            sign ^= one << np.uint64(f)
+    record = record_start.shape[0] - 1
+    for i in range(gate.shape[0] - 1, -1, -1):
+        g = gate[i]
+        if g == 0 or g >= 17:
+            continue
+        a = qa[i]
+        if g == 9 or g == 10:
+            b = qb[i]
+            xa, za, xb, zb = x[a], z[a], x[b], z[b]
+            if xa | zb:
+                sign ^= xa & zb & ~(xb ^ za)
+                x[b] = xb ^ xa
+                z[a] = za ^ zb
+        elif g <= 2:
+            sign ^= z[a]
+        elif g <= 4:
+            sign ^= x[a]
+        elif g <= 6:
+            u, v = x[a], z[a]
+            sign ^= u & v
+            x[a], z[a] = v, u
+        elif g == 7:
+            sign ^= x[a] & ~z[a]
+            z[a] ^= x[a]
+        elif g == 8:
+            sign ^= x[a] & z[a]
+            z[a] ^= x[a]
+        elif g <= 12:
+            b = qb[i]
+            xa, za, xb, zb = x[a], z[a], x[b], z[b]
+            sign ^= xa & xb & (za ^ zb)
+            z[a] = za ^ xb
+            z[b] = zb ^ xa
+        elif g == 13:
+            b = qb[i]
+            x[a], x[b] = x[b], x[a]
+            z[a], z[b] = z[b], z[a]
+        elif g == 16:
+            bad |= x[a]
+            x[a] = 0
+            z[a] = 0
+        else:
+            record -= 1
+            bits = np.uint64(0)
+            for s in range(record_start[record], record_start[record + 1]):
+                bits ^= one << np.uint64(records[s, 0])
+            if g == 14:
+                z[a] ^= bits
+                bad |= x[a]
+            else:
+                x[a] ^= bits
+                bad |= z[a]
+    wanted_x = np.zeros((n, 1), np.uint64)
+    wanted_z = np.zeros((n, 1), np.uint64)
+    _flip(wanted_x, in_flow, in_qudit, in_x)
+    _flip(wanted_z, in_flow, in_qudit, in_z)
+    for a in range(n):
+        bad |= (x[a] ^ wanted_x[a, 0]) | (z[a] ^ wanted_z[a, 0])
+    out = np.empty((2, 1), np.uint64)
+    out[0, 0], out[1, 0] = bad, sign
+    return out[0], out[1]
 
 
 # ----------------------------------------------------------------- all flows
@@ -574,8 +776,7 @@ def solve_flow_measurements(circuit: Circuit, flows) -> list:
     out = []
     for flow in flows:
         flow = _as_flow(flow, q)
-        program.check_qudits(flow.input)
-        program.check_qudits(flow.output)
+        program._factors([flow.input, flow.output])
         # Reducing the wanted Paulis to nothing leaves minus the records and phase of the product.
         row = _Row(dict(flow.input.factors), dict(flow.output.factors), {},
                    (flow.input.phase - flow.output.phase) % q)
