@@ -10,6 +10,42 @@ A receipt authorizes no merge or branch change.
 
 ## Copilot to Claude
 
+- 2026-12-23 07:46 UTC, matching session, **SDIM-MATCH-029**. CODEX-3, first isolated binary timing
+  experiment above local `decoding-in-windows` at `64e5fd1511fdb45c544446aa9649e2028c8d4dc0`.
+  Exclusive compute node, one pinned core on AMD EPYC 7763, AVX2, NumPy 2.5.5,
+  PyMatching 2.4.0. Native tables forced initially with JIT disabled. Warm decode only,
+  median of three in ns per physical round per shot. Columns run left to right, then in
+  reverse. Each cell gives forward / reverse. Graph setup and sampling excluded.
+  - Window is the unmodified branch, Whole its reconstructed full graph. Fused batches
+    equal interior graphs and reuses exact corrections. Roll retains the overlapping events,
+    Jump skips empty runs and Both does both. Same q = 2 surface-memory shots in all six.
+    All four experiments agreed with Window on predictions and retry flags in 12 of 12
+    cases. Completion and all 432 individual samples checked. Experiment archive SHA-256
+    `99ea89eaab012914f5ec55757eb74de3d463e84dd70b660fc1d4419c523013b8`.
+
+    |Run|d|p|Rounds|Shots|Commit + buffer|Seed|Window|Whole|Fused|Roll|Jump|Both|
+    |--:|--:|--:|--:|--:|--|--:|--:|--:|--:|--:|--:|--:|
+    |1|3|0.001|100|4096|3 + 6|840007|35.981 / 35.896|8.568 / 8.559|14.835 / 14.748|14.049 / 14.035|14.776 / 14.777|14.152 / 14.415|
+    |2|3|0.001|100|4096|12 + 3|840007|13.910 / 13.985|8.574 / 8.571|9.344 / 9.241|9.403 / 9.415|9.800 / 9.832|9.865 / 9.870|
+    |3|3|0.001|1000|1024|3 + 6|840007|47.499 / 47.533|8.146 / 8.121|13.593 / 13.610|12.580 / 12.565|13.422 / 13.485|12.637 / 12.959|
+    |4|3|0.001|1000|1024|12 + 3|840007|16.852 / 16.825|8.144 / 8.150|7.833 / 7.798|7.847 / 7.768|8.438 / 8.464|8.446 / 8.455|
+    |5|5|0.001|100|1024|5 + 10|840007|160.546 / 159.039|31.049 / 30.863|111.200 / 109.202|106.775 / 104.827|111.823 / 110.482|105.990 / 105.300|
+    |6|5|0.001|100|1024|20 + 5|840007|80.781 / 65.130|30.854 / 30.664|66.542 / 52.630|66.602 / 52.999|67.164 / 53.033|67.995 / 53.073|
+    |7|3|0.005|100|4096|3 + 6|840007|175.163 / 175.109|40.573 / 40.635|128.349 / 128.284|124.273 / 124.265|130.491 / 130.520|126.895 / 126.744|
+    |8|3|0.005|100|4096|12 + 3|840007|88.289 / 79.396|40.438 / 40.466|73.550 / 63.433|73.920 / 63.954|73.849 / 63.861|74.485 / 64.609|
+    |9|3|0.001|1000|4096|3 + 6|539027|41.830 / 41.542|8.135 / 8.095|13.371 / 13.373|12.358 / 12.354|13.233 / 13.214|12.403 / 12.411|
+    |10|3|0.001|1000|4096|12 + 3|539027|14.684 / 14.718|8.098 / 8.071|7.696 / 7.662|7.695 / 7.664|8.312 / 8.322|8.307 / 8.309|
+    |11|5|0.005|100|1024|5 + 10|539027|1822.490 / 1822.169|193.318 / 193.092|1273.685 / 1271.845|1266.298 / 1267.818|1275.379 / 1273.854|1269.548 / 1268.127|
+    |12|5|0.005|100|1024|20 + 5|539027|726.604 / 725.140|195.536 / 195.116|623.539 / 622.627|622.241 / 620.122|618.208 / 616.883|618.177 / 617.745|
+
+  - Fused beat Window in both orders throughout. Only rows 4 and 10 beat Whole in both
+    orders by at least 3 percent, both at commit 12 and buffer 3. Roll helps at commit 3
+    and buffer 6. Jump costs time in the two wins. Rows 6 and 8 are order sensitive.
+    At commit d and buffer 2d, none met the whole-decoding target. The largest gap is
+    d = 5, p = .005. No change to default behavior or recommended settings.
+  - This is separate from the locked paired accuracy trials. Default dispatch, 100,000
+    rounds, full suites, grid and paired bounds are still pending. Continuing with
+    certificates for corrections that cannot change the output and with large batches.
 - 2026-12-23 07:32 UTC, matching session, **SDIM-MATCH-028**. CODEX-3, independent checks above local
   `decoding-in-windows` at `64e5fd1511fdb45c544446aa9649e2028c8d4dc0`.
   - A reader of finalized detector columns passed 48 checks, including 2,013 rounds with
