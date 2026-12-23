@@ -55,6 +55,8 @@ class Rounds:
 
     def __init__(self, items, layout: tuple[int, int, int], num_detectors: int):
         self.layout = first, middle, last = layout
+        if middle < 1 or min(first, last) < 0:
+            raise ValueError("the middle round must be nonempty and detector counts nonnegative")
         between, odd = divmod(num_detectors - first - last, middle)
         if odd or between < 1:
             raise ValueError(f"{num_detectors} detectors are not rounds of {first}, {middle}, ..., {last}")
@@ -121,7 +123,6 @@ class Rounds:
 def edge_rounds(compiled, layout: tuple[int, int, int]) -> Rounds:
     """The `Rounds` of the edges of a compiled matching or union-find decoder."""
     nd = compiled.num_detectors
-    observables = np.asarray(compiled.edge_obs, dtype=np.int64).reshape(-1, compiled.num_observables).tolist()
     if isinstance(compiled, CompiledUnionFind):
         ends = [dict(zip(dets, coefs)) for dets, coefs in zip(compiled.edge_dets, compiled.edge_coefs)]
         values = compiled.edge_prob.tolist()
@@ -130,6 +131,8 @@ def edge_rounds(compiled, layout: tuple[int, int, int]) -> Rounds:
         ends = [{u: cu, v: cv} if v >= 0 else {u: cu}
                 for u, cu, v, cv in zip(*(np.asarray(c).tolist() for c in columns))]
         values = compiled.edge_weight.tolist()
+    rows = np.asarray(compiled.edge_obs, dtype=np.int64)
+    observables = rows.reshape(len(ends), compiled.num_observables).tolist()
     return Rounds(((value, [{**end, **{nd + o: c for o, c in enumerate(row) if c}}])
                    for value, end, row in zip(values, ends, observables)), layout, nd)
 
@@ -137,29 +140,41 @@ def edge_rounds(compiled, layout: tuple[int, int, int]) -> Rounds:
 class _Window:
     """The decoder of rounds [begin, end), and what its edges do outside the window."""
 
-    def __init__(self, like, edges: Rounds, begin: int, end: int, rounds: int):
+    def __init__(self, like, edges: Rounds, begin: int, end: int, rounds: int, keep: int | None = None):
         offset, stop = edges.start(begin, rounds), edges.start(end, rounds)
-        beyond = min(end + edges.span, rounds)
         self.width = stop - offset
-        self.reach = edges.start(beyond, rounds) - offset
+        # The original line-by-line decoder always uses the default tie breaking.
+        whole = keep is None
+        if whole:
+            keep = end - begin
+        self.cut = edges.start(begin + keep, rounds) - offset
         no = like.num_observables
+        matching = isinstance(like, CompiledMatchingDecoder)
         found = defaultdict(list)
         for r, value, (vector,) in edges.items(begin, end, rounds):
             full = [(edges.start(r + dt, rounds) + at - offset, c) for dt, at, c in vector if dt is not None]
+            if matching and len(full) > 2:
+                raise ValueError("matching requires edges with at most two detectors")
             inside = [(t, c) for t, c in full if t < self.width]
             row = [0] * no
             for dt, o, c in vector:
                 if dt is None:
+                    if not 0 <= o < no:
+                        raise ValueError("the graph refers to an unknown observable")
                     row[o] = c
             found[tuple(t for t, _ in inside)].append((value, r - begin, inside, full, row))
         # Edges that the end of the window cut to the same detectors become one.
-        matching = isinstance(like, CompiledMatchingDecoder)
         kept, values = [], []
         for _, same in sorted(found.items()):
             if matching:                       # the values are weights, log((1 - t) / t)
                 kept.append(min(same, key=lambda edge: edge[0]))
                 miss = math.prod(1.0 / (1.0 + math.exp(-edge[0])) for edge in same) if len(same) > 1 else None
-                values.append(same[0][0] if miss is None else max(0.0, math.log(miss / (1.0 - miss))))
+                if miss == 1.0:
+                    # Very rare faults can round every factor above to one.
+                    log_miss = -sum(math.log1p(math.exp(-edge[0])) for edge in same)
+                    values.append(log_miss - math.log(-math.expm1(log_miss)) if log_miss else kept[-1][0])
+                else:
+                    values.append(same[0][0] if miss is None else max(0.0, math.log(miss / (1.0 - miss))))
             else:
                 best = {}
                 for edge in same:              # the same detectors may keep several ratios of coefficients
@@ -169,29 +184,35 @@ class _Window:
                         best[ratio] = edge
                 kept.extend(best.values())
                 values.extend(edge[0] for edge in best.values())
-        self.edge_round = np.array([edge[1] for edge in kept], dtype=np.int64)
-        self.edge_obs = np.array([edge[4] for edge in kept], dtype=np.int64).reshape(len(kept), no)
-        self.full_ptr = np.zeros(len(kept) + 1, dtype=np.int64)
-        np.cumsum([len(edge[3]) for edge in kept], out=self.full_ptr[1:])
-        self.full_det = np.array([t for edge in kept for t, _ in edge[3]], dtype=np.int64)
-        self.full_coef = np.array([c for edge in kept for _, c in edge[3]], dtype=np.int64)
-        common = {"dimension": like.dimension, "num_detectors": self.width, "num_observables": no,
-                  "edge_obs": self.edge_obs}
+        # The contributions of the committed edges are linear in their powers. Make
+        # each detector they can change beyond the cut an extra observable. The ordinary
+        # batch decoder now gives both the prediction and the next window's corrections,
+        # without reconstructing the list of chosen edges for each shot.
+        crossing = sorted({t for _, r, _, full, _ in kept if r < keep for t, _ in full if t >= self.cut})
+        self.carry = np.asarray(crossing, dtype=np.int64) - self.cut
+        self.carry_width = crossing[-1] + 1 - self.cut if crossing else 0
+        column = {t: no + k for k, t in enumerate(crossing)}
+        projected = np.zeros((len(kept), no + len(crossing)), dtype=np.int64)
+        for k, (_, r, _, full, row) in enumerate(kept):
+            if r < keep:
+                projected[k, :no] = row
+                for t, c in full:
+                    if t >= self.cut:
+                        projected[k, column[t]] = c
+        common = {"dimension": like.dimension, "num_detectors": self.width,
+                  "num_observables": projected.shape[1], "edge_obs": projected}
         if matching:
             def side(k, default, part):
                 return np.array([edge[2][k][part] if len(edge[2]) > k else default for edge in kept], dtype=np.int64)
             self.decoder = CompiledMatchingDecoder(
                 **common, edge_u=side(0, -1, 0), edge_cu=side(0, 0, 1), edge_v=side(1, -1, 0),
                 edge_cv=side(1, 0, 1), edge_weight=np.array(values, dtype=np.float64),
-                matching_passes=like.matching_passes, fast=like.fast)
+                matching_passes=like.matching_passes, fast=whole and like.fast)
         else:
             self.decoder = CompiledUnionFind(
                 **common, edge_dets=[tuple(t for t, _ in edge[2]) for edge in kept],
                 edge_coefs=[tuple(c for _, c in edge[2]) for edge in kept],
                 edge_prob=np.array(values, dtype=np.float64), max_cluster_cells=like.max_cluster_cells)
-        # `decode_shots_with_lines` then names the edges themselves.
-        self.decoder.edge_line_scale = np.ones(len(kept), dtype=np.int64)
-        self.decoder.edge_line = np.arange(len(kept), dtype=np.int64)
 
 
 class WindowDecoder:
@@ -203,11 +224,16 @@ class WindowDecoder:
         layout: The number of detectors in its first round, in each round between, and in the last.
         commit: The rounds a window keeps, at least 1.
         buffer: The rounds a window looks ahead, at least the most rounds that one edge spans.
+        graph: Optional repeated edge graph with this layout. When supplied, only the decoder
+            type, dimension, observables and settings are read from `compiled`.
     """
 
-    def __init__(self, compiled, layout: tuple[int, int, int], commit: int, buffer: int):
+    def __init__(self, compiled, layout: tuple[int, int, int], commit: int, buffer: int, *,
+                 graph: Rounds | None = None):
         self.like = compiled
-        self.edges = edge_rounds(compiled, layout)
+        self.edges = edge_rounds(compiled, layout) if graph is None else graph
+        if self.edges.layout != layout:
+            raise ValueError("the graph and detector layout must agree")
         if commit < 1 or buffer < max(1, self.edges.span):
             raise ValueError(f"commit must be at least 1 and buffer at least {max(1, self.edges.span)}")
         self.commit, self.buffer = commit, buffer
@@ -229,37 +255,56 @@ class WindowDecoder:
         key = (tuple(edges.kind(r, rounds) for r in range(begin, end)), min(rounds - end, edges.span + 1), begin == 0)
         found = self._windows.get(key)
         if found is None:
-            found = self._windows[key] = _Window(self.like, edges, begin, end, rounds)
+            keep = self.commit if end < rounds else end - begin
+            found = self._windows[key] = _Window(self.like, edges, begin, end, rounds, keep)
         return found
 
     def decode_shots(self, detections: np.ndarray) -> np.ndarray:
         """Predictions for a (shots, num_detectors) batch, as the decoders' `decode_shots` gives them."""
+        if detections.ndim != 2:
+            raise ValueError("detections must have shape (shots, num_detectors)")
         rounds = self.rounds_of(detections.shape[1])
         q, edges = self.like.dimension, self.edges
-        shots = detections.shape[0]
-        out = np.zeros((shots, self.like.num_observables), dtype=np.int64)
-        carry = np.zeros((shots, 0), dtype=np.int64)      # what the kept edges added past the last commit
+        shots, no = detections.shape[0], self.like.num_observables
+        out = np.zeros((shots, no), dtype=np.int64)
+        carry = np.zeros((shots, 0), dtype=np.int64)
+        scratch = None
         begin = 0
         while begin < rounds:
             end = min(begin + self.commit + self.buffer, rounds)
-            keep = self.commit if end < rounds else end - begin
             window = self.window(begin, end, rounds)
             offset = edges.start(begin, rounds)
-            syndrome = np.zeros((shots, max(window.reach, carry.shape[1])), dtype=np.int64)
-            syndrome[:, :window.width] = detections[:, offset:offset + window.width]
-            syndrome[:, :carry.shape[1]] -= carry
-            syndrome[:, :window.width] %= q
-            _, ptr, edge, power = window.decoder.decode_shots_with_lines(syndrome[:, :window.width])
-            shot = np.repeat(np.arange(shots), np.diff(ptr))
-            kept = window.edge_round[edge] < keep
-            shot, edge, power = shot[kept], edge[kept], power[kept]
-            np.add.at(out, shot, power[:, None] * window.edge_obs[edge] % q)
-            counts = window.full_ptr[edge + 1] - window.full_ptr[edge]
-            at = np.repeat(window.full_ptr[edge] - np.cumsum(counts) + counts, counts) + np.arange(counts.sum())
-            added = np.zeros_like(syndrome)
-            added[:, :carry.shape[1]] = carry
-            np.add.at(added, (np.repeat(shot, counts), window.full_det[at]),
-                      np.repeat(power, counts) * window.full_coef[at] % q)
-            begin += keep
-            carry = added[:, edges.start(begin, rounds) - offset:] % q if begin < rounds else added[:, :0]
+            block = detections[:, offset:offset + window.width]
+            n = carry.shape[1]
+            if q == 2 and block.dtype.kind in "biu":
+                # Only the low bit matters. Never modify a slice of the caller's array.
+                if n:
+                    if scratch is None or scratch.shape != block.shape:
+                        scratch = np.empty(block.shape, dtype=np.uint8)
+                    np.bitwise_xor(block[:, :n], carry, out=scratch[:, :n], dtype=np.uint8, casting="unsafe")
+                    scratch[:, n:] = block[:, n:]
+                    block = scratch
+            elif n or (block.dtype.kind == "u" and block.dtype.itemsize == 8):
+                if block.dtype.kind == "u" and block.dtype.itemsize == 8:
+                    block = np.remainder(block, np.uint64(q), order="C").view(np.int64)
+                else:
+                    block = np.array(block, dtype=np.int64, order="C")
+                    block[:, :n] %= q
+                block[:, :n] -= carry
+            result = window.decoder.decode_shots(block)
+            out += result[:, :no]
+            if end == rounds:
+                break
+            # An earlier correction can survive several cuts when commit < span.
+            left = carry[:, window.cut:]
+            width = window.carry_width
+            if not left.shape[1] and width == window.carry.size:
+                carry = result[:, no:]
+            else:
+                carry = np.zeros((shots, max(width, left.shape[1])), dtype=np.int64)
+                carry[:, :left.shape[1]] = left
+                carry[:, window.carry] += result[:, no:]
+                if left.shape[1]:
+                    carry %= q
+            begin += self.commit
         return out % q

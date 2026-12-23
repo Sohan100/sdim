@@ -2,10 +2,13 @@
 Window decoding (`shepherd.decoders._window`, a prototype) against decoding all rounds at once.
 
     python benchmarks/bench_window_decoding.py time   [--distance 3] [--rounds 100 1000 10000 100000]
+    python benchmarks/bench_window_decoding.py compare --rounds 100 1000 --shots 4096
     python benchmarks/bench_window_decoding.py errors [--distance 3] [--rounds 100] [--shots 100000]
 
-Both modes sample a rotated surface code memory with circuit-level noise. `time` prints the time
-per round and shot of the window decoder and what its first call costs. `errors` decodes the same
+All modes sample a rotated surface code memory with circuit-level noise. `time` prints the time
+per round and shot of the window decoder and what its first call costs. `compare` times both
+decoders on one fixed batch in both orders, excluding setup and sampling. It builds the full graph,
+so use it only for round counts that fit in memory. `errors` decodes the same
 shots both ways and prints both logical error rates with their standard errors, the shots on which
 the two disagree, and the difference of the rates with the standard error of that paired
 difference.
@@ -69,9 +72,9 @@ class Memory:
         for begin in range(0, rounds, BLOCK):
             end = min(begin + BLOCK, rounds)
             key = (begin == 0, min(rounds - end, faults.span + faults.tail + 1), end - begin)
-            if key not in self._samplers:
-                self._samplers[key] = self.model(begin, end, rounds).compile_sampler([seed, *key])
-            fired, moved = self._samplers[key].sample(shots)
+            if (seed, key) not in self._samplers:
+                self._samplers[seed, key] = self.model(begin, end, rounds).compile_sampler([seed, *key])
+            fired, moved = self._samplers[seed, key].sample(shots)
             at = faults.start(begin, rounds)
             part = detections[:, at:at + fired.shape[1]]
             part[:] = (part + fired) % q
@@ -101,6 +104,29 @@ def timing(args, memory: Memory) -> None:
               f"{np.count_nonzero(detections) / shots / r:.3f} |", flush=True)
 
 
+def compare(args, memory: Memory) -> None:
+    print("| rounds | shots | first decoder | window us/round/shot | whole us/round/shot | whole/window |"
+          "\n| --: | --: | :-- | --: | --: | --: |")
+    for r in args.rounds:
+        detections, _ = memory.sample(r + 1, args.shots, args.seed)
+        decoder = decoder_of(memory, args.decoder, args.commit, args.buffer)
+        methods = [decoder.decode_shots, decoder.whole(r + 1).decode_shots]
+        for method in methods:
+            method(detections)
+        for order in ((0, 1), (1, 0)):
+            times = [[], []]
+            for _ in range(5):
+                for i in order:
+                    began = time.perf_counter()
+                    methods[i](detections)
+                    times[i].append(time.perf_counter() - began)
+            window, whole = np.median(times, axis=1) * 1e6 / (r * args.shots)
+            first = "window" if order[0] == 0 else "whole"
+            print(f"| {r:,} | {args.shots:,} | {first} | {window:.5f} | {whole:.5f} | {whole/window:.3f} |",
+                  flush=True)
+        del methods, method
+
+
 def errors(args, memory: Memory) -> None:
     print("| rounds | shots | window | whole | disagree | window - whole |\n| --: | --: | --: | --: | --: | --: |")
     for r in args.rounds:
@@ -111,13 +137,14 @@ def errors(args, memory: Memory) -> None:
         wrong = np.zeros(2, dtype=np.int64)
         gain = square = 0
         while n < args.shots:
-            detections, observables = memory.sample(r + 1, block, args.seed)
+            count = min(block, args.shots - n)
+            detections, observables = memory.sample(r + 1, count, args.seed)
             a, b = decoder.decode_shots(detections), whole.decode_shots(detections)
             bad_a, bad_b = (a != observables).any(axis=1), (b != observables).any(axis=1)
             wrong += bad_a.sum(), bad_b.sum()
             differ += int((a != b).any(axis=1).sum())
             step = bad_a.astype(np.int64) - bad_b
-            gain, square, n = gain + int(step.sum()), square + int((step ** 2).sum()), n + block
+            gain, square, n = gain + int(step.sum()), square + int((step ** 2).sum()), n + count
         rate = wrong / n
         error = np.sqrt(rate * (1 - rate) / n)
         paired = math.sqrt(max(square / n - (gain / n) ** 2, 0) / n)
@@ -127,25 +154,27 @@ def errors(args, memory: Memory) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("mode", choices=("time", "errors"))
+    parser.add_argument("mode", choices=("time", "compare", "errors"))
     parser.add_argument("--decoder", default="pymatching", choices=("pymatching", "union_find"))
     parser.add_argument("--distance", type=int, default=3)
     parser.add_argument("--dimension", type=int, default=2)
     parser.add_argument("--p", type=float, default=0.001)
-    parser.add_argument("--rounds", type=int, nargs="+", default=[100, 1000, 10000, 100000])
-    parser.add_argument("--shots", type=int, help="200 for time and 100,000 for errors by default")
+    parser.add_argument("--rounds", type=int, nargs="+", default=None)
+    parser.add_argument("--shots", type=int, help="defaults to 200 for time, 4096 for compare, 100,000 for errors")
     parser.add_argument("--commit", type=int, help="rounds a window keeps, 4 times the distance by default")
     parser.add_argument("--buffer", type=int, help="rounds a window looks ahead, the distance by default")
     parser.add_argument("--budget", type=int, default=2_000_000, help="the most rounds that errors decodes in one batch")
     parser.add_argument("--seed", type=int, default=1)
     args = parser.parse_args()
+    if args.rounds is None:
+        args.rounds = [100, 1000] if args.mode == "compare" else [100, 1000, 10000, 100000]
     args.commit = 4 * args.distance if args.commit is None else args.commit
     args.buffer = args.distance if args.buffer is None else args.buffer
-    args.shots = args.shots or {"time": 200, "errors": 100_000}[args.mode]
+    args.shots = args.shots or {"time": 200, "compare": 4096, "errors": 100_000}[args.mode]
     memory = Memory(args.distance, args.dimension, args.p)
     print(f"{args.decoder}, distance {args.distance}, q = {args.dimension}, p = {args.p}, windows of "
           f"{args.commit} + {args.buffer} rounds")
-    {"time": timing, "errors": errors}[args.mode](args, memory)
+    {"time": timing, "compare": compare, "errors": errors}[args.mode](args, memory)
 
 
 if __name__ == "__main__":

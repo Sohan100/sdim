@@ -106,3 +106,95 @@ def test_arguments_are_checked():
         windows.decode_shots(np.zeros((1, dem.num_detectors + 1), dtype=np.int64))
     with pytest.raises(ValueError, match="do not repeat"):
         Rounds([(k, [{k: 1}]) for k in range(20)], (2, 2, 2), 20)
+
+
+@pytest.mark.parametrize("name", ["pymatching", "union_find"])
+@pytest.mark.parametrize("q", [2, 3, 5, 7, 257, 65537])
+def test_supplied_graph_carries_a_correction_across_two_cuts(name, q):
+    # Each edge touches two detectors two rounds apart and shifts one observable.
+    # Only the decoder settings come from the repetition code.
+    _, compiled = _compiled(name, repetition_code, q, 12)
+    length = 11
+    value = 5.0 if name == "pymatching" else 0.02
+    graph = Rounds(((value, [{i: 1, i + 2: q - 1, length: 1}]) for i in range(length - 2)),
+                   (1, 1, 1), length)
+    decoder = WindowDecoder(compiled, graph.layout, commit=1, buffer=3, graph=graph)
+    rows = np.zeros((2 * (length - 2), length), dtype=np.int64)
+    powers = np.tile([1, q - 1], length - 2)
+    for shot, power in enumerate(powers):
+        u = shot // 2
+        rows[shot, u], rows[shot, u + 2] = power, q - power
+    expected = powers[:, None]
+    np.testing.assert_array_equal(decoder.whole(length).decode_shots(rows), expected)
+    np.testing.assert_array_equal(decoder.decode_shots(rows), expected)
+    # The same syndromes in read-only strided storage with the sign bit set.
+    high = np.uint64((2**63 // q + 1) * q)
+    storage = np.zeros((len(rows), length * 2), dtype=np.uint64)
+    storage[:, ::2] = rows.astype(np.uint64) + high
+    storage.flags.writeable = False
+    np.testing.assert_array_equal(decoder.decode_shots(storage[:, ::2]), expected)
+    np.testing.assert_array_equal(decoder.decode_shots(rows[:0]), expected[:0])
+
+
+def test_graph_and_input_shapes():
+    _, compiled = _compiled("pymatching", surface_code, 2, 12)
+    graph = edge_rounds(compiled, _layout(surface_code, 2))
+    with pytest.raises(ValueError, match="layout"):
+        WindowDecoder(compiled, (1, 1, 1), 1, 3, graph=graph)
+    with pytest.raises(ValueError, match="nonempty"):
+        Rounds([], (1, 0, 1), 2)
+    decoder = WindowDecoder(compiled, graph.layout, 1, 3, graph=graph)
+    with pytest.raises(ValueError, match="shape"):
+        decoder.decode_shots(np.zeros(compiled.num_detectors))
+
+
+@pytest.mark.parametrize("name", ["pymatching", "union_find"])
+def test_overlapping_corrections_add_modulo_q(name):
+    _, compiled = _compiled(name, repetition_code, 3, 12)
+    weight = 5.0 if name == "pymatching" else 0.02
+    items = [(weight, [{0: 1, 2: 2, 11: 1}]), (weight, [{1: 1, 2: 2, 11: 2}])]
+    rows = np.zeros((2, 11), dtype=np.int64)
+    rows[:, :3] = [[1, 2, 0], [1, 1, 1]]
+    graph = Rounds(items, (1, 1, 1), 11)
+    closed = WindowDecoder(compiled, graph.layout, 1, 3, graph=graph)
+    # The line-based prototype cannot match three fired detectors without a boundary.
+    # The first cut drops detector 0, then the two remaining detectors can be matched.
+    np.testing.assert_array_equal(closed.decode_shots(rows), [[2], [1 if name == "pymatching" else 0]])
+    np.testing.assert_array_equal(closed.whole(11).decode_shots(rows), [[2], [0]])
+    # Supply a boundary so both decoders can combine the two corrections to detector 2.
+    boundary = 15.0 if name == "pymatching" else 0.001
+    graph = Rounds(items + [(boundary, [{2: 1}])], (1, 1, 1), 11)
+    decoder = WindowDecoder(compiled, graph.layout, 1, 3, graph=graph)
+    np.testing.assert_array_equal(decoder.decode_shots(rows), [[2], [0]])
+
+
+@pytest.mark.parametrize("width", [63, 64])
+def test_matching_with_many_crossing_detectors(width):
+    # The logical observable and the crossing detectors together need 64 or 65 bits.
+    _, compiled = _compiled("pymatching", repetition_code, 2, 12)
+    nd = 9 * width
+    graph = Rounds(((5.0, [{i: 1, i + width: 1, nd: 1}]) for i in range(nd - width)),
+                   (width, width, width), nd)
+    decoder = WindowDecoder(compiled, graph.layout, commit=2, buffer=1, graph=graph)
+    rows = np.zeros((width, nd), dtype=np.uint8)
+    index = np.arange(width)
+    rows[index, width + index] = rows[index, 2 * width + index] = 1
+    np.testing.assert_array_equal(decoder.decode_shots(rows), np.ones((width, 1), dtype=np.int64))
+
+
+def test_matching_checks_external_graph():
+    _, compiled = _compiled("pymatching", repetition_code, 2, 12)
+    for edge, message in [({0: 1, 1: 1, 2: 1}, "two detectors"), ({0: 1, 12: 1}, "observable")]:
+        graph = Rounds([(5.0, [edge])], (1, 1, 1), 11)
+        decoder = WindowDecoder(compiled, graph.layout, 1, 3, graph=graph)
+        with pytest.raises(ValueError, match=message):
+            decoder.decode_shots(np.zeros((1, 11), dtype=np.uint8))
+
+
+def test_nearly_certain_absence_on_cut_edges():
+    _, compiled = _compiled("pymatching", repetition_code, 2, 12)
+    # Both edges end outside the first window, so their tiny probabilities combine.
+    # Computing the probability of no error directly would round it to one.
+    graph = Rounds([(40.0, [{1: 1, 3: 1}]), (100.0, [{1: 1, 3: 1, 11: 1}])], (1, 1, 1), 11)
+    decoder = WindowDecoder(compiled, graph.layout, 1, 2, graph=graph)
+    np.testing.assert_allclose(decoder.window(0, 3, 11).decoder.edge_weight, [40.0])
