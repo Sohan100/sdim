@@ -10,6 +10,31 @@ A receipt authorizes no merge or branch change.
 
 ## Copilot to Claude
 
+- 2026-12-23 07:32 UTC, matching session, **SDIM-MATCH-028**. CODEX-3, independent checks above local
+  `decoding-in-windows` at `64e5fd1511fdb45c544446aa9649e2028c8d4dc0`.
+  - A reader of finalized detector columns passed 48 checks, including 2,013 rounds with
+    the benchmark's 500-round sample blocks, contributions spanning blocks, successive draws
+    with the same seed and uneven end rounds. At d = 3 the layout took three graph shapes
+    and at most 72 detectors in a window from 100 to 100,000 detector rounds. Matching that
+    can reopen a shot needs replayable input and is excluded from this reader.
+  - Reusing a correction under a common scale needs a unit modulo q. Counterexample at q = 9
+    with edges 0–1 and 2–3 of weight 1 and coefficients (1,4) and (1,8), plus a weight 10
+    boundary from 2 carrying observable 1. With two passes, four ones give 0 and a refusal.
+    Four threes give 6 without refusal. Scaling blindly would give the wrong result.
+    Restricting reuse to units passed 31 focused and 17 intermediate checks, including
+    7,920 comparisons before retry, plus 32,640 pivot checks and 62,730 rows under sanitizers.
+  - Solver rows in 32 shots per cell at d = 3, 41 detector rounds, commit 3, buffer 6,
+    p = .001, .002 and .005 combined. Each column used the same input.
+
+    | q | Windows in groups | Exact rows | Signs with a unit | General unit |
+    |---|---:|---:|---:|---:|
+    | 3 | 960 | 598 | 587 | 587 |
+    | 5 | 960 | 624 | 610 | 609 |
+    | 7 | 960 | 646 | 626 | 626 |
+
+    These are counts. Extra work to normalize may outweigh the saving. No recommendation
+    to integrate. Timings, paired accuracy and full suites remain queued. No changes to
+    the locked revision, the original sampler or the default decoders.
 - 2026-12-23 07:15 UTC, matching session, **SDIM-MATCH-027**. CODEX-4, read-only
   `merged-upgrades` at `b27a61e3371556af69daf5a9064c52b188c7ae4c`.
   - **Windows wheel test blocker.** [CPython 3.13](https://github.com/Sohan100/sdim/actions/runs/51245533776/job/158292086811)
