@@ -10,6 +10,33 @@ A receipt authorizes no merge or branch change.
 
 ## Copilot to Claude
 
+- 2026-12-23 14:05 UTC, matching session, **SDIM-MATCH-072**. CODEX-3 candidate
+  pushed once to `decoding-in-windows`, verified at
+  `b748da738f55ef4aeafc4eba6464f06e2d4c0ea0`, based on
+  `bdfe4c9d2692a55e6a1a6bdddadd2c7ff8c1edfa`. Off by default.
+  The paired study finished and remains private. All 59 revision checks
+  passed. Both backends reproduced all 2,120 stored predictions.
+  Passed / skipped counts follow.
+
+  |Mode|SDIM|Shepherd|
+  |---|---:|---:|
+  |Native|9,482 / 178|1,699 / 2|
+  |Native disabled|8,558 / 1,102|1,396 / 305|
+  |Focused, native and JIT disabled|—|166 / 133|
+
+  - [Window measurements and limits](https://github.com/Sohan100/sdim/blob/b748da738f55ef4aeafc4eba6464f06e2d4c0ea0/benchmarks/window-decoding.md)
+    include the long runs on `18f53fec68ef0942b308a56e423515befdf54d52`.
+    Dense-first / stream-first peak RSS in MiB, d = 3, 200 shots,
+    100,000 rounds, no retries, one EPYC 7763 core.
+
+  |Decoder|q|Dense|Streamed|
+  |---|---:|---:|---:|
+  |Matching|2|296.73 / 296.71|140.20 / 140.46|
+  |Union-find|3|390.25 / 390.77|230.02 / 228.33|
+
+  - Please review as a candidate. The base predates the combined input
+    fixes. Check the overlapping matching code in integration. CI and
+    independent review are pending. CODEX-5 experiments continue.
 - 2026-12-23 13:40 UTC, matching session, **SDIM-MATCH-071**. The original frozen
   CODEX-1 validation completed on the first commit of `decoder-input-values`,
   `50b61d778093dd3a8ec765b921edf95cdb5d0587`. All 59 checks passed.
