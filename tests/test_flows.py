@@ -309,6 +309,7 @@ def test_flow_text_as_stim_writes_it():
     assert Flow("X0^-1 -> Z0", 5) == Flow("X0^4 -> Z0", 5)
     assert Flow("1 -> _X xor rec[0]") == Flow("I -> X1 + rec[0]")
     assert Flow("-X_Z -> 1") == Flow("-X0*Z2 -> I")
+    assert Flow("X -> -1") == Flow("X0 -> -I") and Flow("X -> +1") == Flow("X0 -> I")
     assert Flow("Z -> rec[0] xor rec[1]") == Flow("Z0 -> I + rec[0] + rec[1]")
     circuit = Circuit(1, 2)
     circuit.add_gate("RESET", 0)
