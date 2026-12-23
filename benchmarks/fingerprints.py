@@ -247,6 +247,7 @@ def to_lines_model(dem) -> tuple:
     group = None if expanded is None else sdim_dem._line_groups(*expanded[1:])
     if group is None or len(group) <= sdim_dem._LINE_BATCH:
         return line_model(dem.to_lines(approximate=True))
+    mechs, pls = dem.mechanisms, list(pls)          # _line_inputs may give the arrays of a model
     batches = sdim_dem._pack_line_batches(group, expanded[0], *expanded[1:])
     del expanded, group
     probabilities, generators, sources = [], _Packed(), _Packed()

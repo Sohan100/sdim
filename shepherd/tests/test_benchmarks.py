@@ -98,10 +98,10 @@ def test_small_sweeps_fill_every_row(tmp_path):
 
 
 def test_parent_stops_a_slow_stage(tmp_path):
-    # dem.to_lines() at q = 65537 runs for tens of seconds in a numba kernel. The parent stops the
+    # dem.to_lines() of a distance-5 code at q = 65537 runs for about ten seconds. The parent stops the
     # process at the time limit, and the next row runs in a new process. The first run fills
     # numba's cache, so that building the DEM fits in the short limit of the second.
-    args = ("--sweeps", "dimension", "--dimensions", "65537", "--dimension-L", "3")
+    args = ("--sweeps", "dimension", "--dimensions", "65537", "--dimension-L", "5")
     assert _run(*args, "--rows", "to_generator_lines", "--time-limit", "300").returncode == 0
     out = tmp_path / "results.json"
     start = time.perf_counter()

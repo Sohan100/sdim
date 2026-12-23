@@ -1252,6 +1252,27 @@ At $q = 2$ two gates with the same sign have $e = 2$ and give $S$, and two with 
 
 All tests are in `tests/test_magic_merge.py`.
 
+#### 17.9 Gates that change no law
+
+With `drop_gates=True`, `sdim.magic.model` and `analyze` leave out some T gates before the commutation test and once more after the merge. We drop gate $g$ in one of two cases:
+
+1. $\kappa_g = 0$, and $Q_g$ commutes with the axis of every earlier gate that stays.
+2. $\mathrm{img}_g = 0$, and $Q_g$ commutes with the axis of every later gate that stays.
+
+We repeat this until no gate goes. Here $\kappa_g$ has all gauge events as its columns, before the compression of section 5.5.
+
+Proposition 17.4. Dropping such a gate changes the joint law of the detectors and observables for no fault set, at every prime $q$.
+
+Proof. We use the normal form of section 1.4, where the records are Clifford gates onto fresh qudits. A rotation $T_{Q}^{w}$ is a function $h(Q)$ of its axis, a unitary with the eigenspaces of $Q$. A Pauli fault $E$ gives $Q E = \omega^{a} E Q$ for some $a$, so $h(Q)E = E\,h(\omega^{a}Q)$, and the gate stays a function of the same Pauli when we move it through a fault. It commutes with every rotation whose axis commutes with $Q$.
+
+In case 1 we move the gate to the start of the circuit. It passes the earlier gates that stay and all faults, and it arrives as a function $h'$ of $B_g = C^{\dagger}Q_gC = \omega^{b_g}\widehat W(x_g, z_g)$. The X part $x_g$ is $-\kappa_g = 0$, so $B_g$ is a product of $Z$'s with a phase and $h'(B_g)\lvert 0\cdots0\rangle$ is $\lvert 0\cdots0\rangle$ times a phase.
+
+In case 2 we move the gate to the end of the circuit. It passes the later gates that stay and all faults, and it arrives as a function of $Q_g$ after the last gate. The detectors and observables are Paulis $O_j$ there, and $\mathrm{img}_{gj} = [o_j, v_g] = 0$ says that each of them commutes with $Q_g$. A unitary that commutes with every $O_j$ changes none of their joint outcome probabilities.
+
+One gate that goes only removes conditions for the others, so we can test all gates at once in each round. The rule asks nothing of $q$. The records that no detector reads can change their law, and the model does not hold them.
+
+The sweep without chains (section 11) gives $\kappa_g$, $\mathrm{img}_g$ and the pairs that do not commute. `drop_gates` is off by default, because a circuit with fewer axes draws other coins, so its rows for a seed change. The operator model, ports and carried states do not use the rule. The tests are in `tests/test_magic_drop_gates.py`. They compare the law of single faults and of random sets of 2 and 3 on random circuits with the statevector at $q = 2, 3, 5$, and check which gates go at $q = 2, 3, 5, 7, 65537$ and $2147483629$.
+
 ### 18. Paulis controlled by measurement records
 
 xtim reads Stim's feedback, `CX rec[-k] q`, `CY rec[-k] q` and `CZ rec[-k] q`, which apply a Pauli to qubit `q` when record `rec[-k]` is 1. This section gives the qudit version, shows that the sweep of section 5 follows it with one change, and shows that every result of sections 2 to 17 holds for circuits with feedback, also when the Pauli of a feedback reaches a T gate. `sdim/_magic_feedback.py` reads the gates, and `_magic_kernel` follows them.
@@ -2401,7 +2422,7 @@ more than 8,192 distinct nonempty sets sends the same draws to the general group
 
 A shot whose fired lines carry no field `x`, `rot` or `late` is the sum of their targets. Every other shot draws from the law of its fired lines (Theorem 19.1), and the sampler computes each law once. The fired lines come from the first child of the seed's `SeedSequence`, and the coins of the shots $256b, \dots, 256b + 255$ from a generator of the seed and $b$ alone. The blocks run on `threads` threads, so the rows do not depend on the thread count. The law of each such shot is computed by a numba kernel (`sdim._magic_xdem_kernel`) on bit sets of 64-bit words, which releases the interpreter lock. It returns the coin space in reduced row echelon form and the offset reduced by it, which are unique, so it gives the law of `law` word for word (`test_compiled_laws_are_the_python_laws`, and a model whose shots rotate more than 64 axes). It keeps the coin space (19.11) and the vector $y$ of (19.12) for each set of odd axes, since both depend on that set only.
 
-On 64-bit platforms with native 128-bit arithmetic, the sampler can draw these block coins
+On 64-bit platforms, the sampler can draw these block coins
 without creating a Python generator per block. For PCG64 with an unspawned integer root of at
 most 128 bits, it extends the four-word pool of child `(1,)` by the block ID. Each block starts
 its own PCG64 stream and takes the high bit of each byte, low byte first, as NumPy does for
@@ -2629,7 +2650,7 @@ A frame sits between the gates of the producer and those of the consumer, so sec
 
 $$\sum_i (x_i s_i + z_i t_i) = 0 \pmod q,$$
 
-where $s_i$ and $t_i$ are the commutators of $W$ with an X and a Z on port $i$, which the sweep of section 17.6 reads for the X and Z fault of every port. A frame that meets every condition commutes with the axis of each merged pair, so it moves past the pair as a fault does in section 17, and the law with this frame is the merged model's at the frame's totals. The test is on the whole frame: two entries that do not commute with $W$ alone can commute with it together. A frame that fails a condition is refused with `FAULT_BETWEEN_MERGED_GATES`, by `law` and by the sampler. A noise gate at the port that can only fire the frame's Pauli is refused in the same way. The two rules differ in one case. When either of two merges across ports is enough, the model does one of them for every frame, and a frame that commutes only with the other one is refused.
+where $s_i$ and $t_i$ are the commutators of $W$ with an X and a Z on port $i$, which the sweep of section 17.6 reads for the X and Z fault of every port. A frame that meets every condition commutes with the axis of each merged pair, so it moves past the pair as a fault does in section 17, and the law with this frame is the merged model's at the frame's totals. The test is on the whole frame: two entries that do not commute with $W$ alone can commute with it together. When either of two merges across ports is enough, a frame can fail the condition of the merge that the model does and commute with the axis of the other one. So for a frame $e$ that fails a condition we build the model again, and now two gates merge across the ports only where $e$ commutes with $W$. Every condition of the new model holds for $e$, and the argument above gives its law. The new model serves $e$ and every other frame that meets its conditions. If the circuit is refused with these merges, no choice of merges serves $e$, and it is refused with `FAULT_BETWEEN_MERGED_GATES`, by `law` and by the sampler. A noise gate at the port that can only fire the Pauli of $e$ blocks the same merges, so it is refused for the same frames. `DecisionModel.for_frame` gives the model of a frame. The sampler draws the shots of each such model on a stream of its own, and the other shots are those it draws without them. The fault tables of two models can differ, so a call that names or returns faults takes the model of the frame.
 
 Two gates that stay apart keep their axis, and a random decision can then read an axis that the composite without ports does not have. At $q = 2$ such a decision is refused (section 24.9). An example is a $T$ in the producer and $T$; $H^\dagger$; $T$; $T$; $M$ in the consumer, with the record as a decision. When a decision is refused for this reason, we build the model again and also merge across the ports the gates whose axes it reads, and at last every gate, each merge with its condition. So a carried state is accepted without a frame whenever the composite without ports is.
 
@@ -2672,6 +2693,7 @@ Pauli expectations at $q = 2$ use a qubit gadget: `H` on the ancilla, `CZ` and `
 | Carried states with frames, every Pauli at every noise place | `tests/test_magic_branches.py::test_carried_state_law_matches_the_statevector` | 3, 5, 7 |
 | Random carried states with frames: the law, and every point of it from the sampler | `tests/test_magic_branches.py::test_random_carried_states_match_the_statevector` | 2, 3, 5 |
 | A frame between two gates that merge across the port is refused when it does not commute with their axis | `tests/test_magic_branches.py::test_a_frame_between_merged_gates_is_refused`, `test_only_frames_that_do_not_commute_with_the_merge_are_refused` | 2, 3, 5, 7 and the three large primes |
+| A frame is served when some choice of merges serves it, with the law of the state vector | `tests/test_magic_branches.py::test_a_frame_is_served_when_some_choice_of_merges_serves_it` | 2 |
 | Decisions of a carried state are accepted when those of the composite are, with the statevector's laws | `tests/test_magic_branches.py::test_carried_decisions_are_accepted_when_the_composite_is` | 2, 3 |
 | Frames in the sampler, IF partitions and their laws | `test_frames_in_the_sampler_follow_the_law`, `test_partitioned_sampler`, `test_partitioned_law_at_large_q` | 3, 5 and the three large primes |
 
@@ -2791,6 +2813,17 @@ We draw a post-selected call as follows:
 3. Otherwise rotate the shot in full and test all of $M$.
 
 Step 2 is there for the stream. The coins of a shot come before the candidates of the next one, so a rejected shot that took no coins would change every later row of its block. Two calls with the same seed, with and without a mask, would then no longer agree. At odd $q$ we draw the coins and drop them, since a draw can be repeated. At $q = 2$ each coin is one number of the stream, so their count is enough. It is the number of gauge columns in the union of the rows $\kappa'$ of the shot's odd terms. The union over two faults is the union of the two when no chain holds a position of both. The extension (`native/src/magic_kept.hpp`) keeps that union for every fault and works it out again only for the shots in which two faults share a chain.
+
+At $q = 2$ the code of `magic_kept.hpp` serves models with at most 128 detectors and observables, 64 gauge columns and 256 axes that a fault can rotate, without general channels. For all other models, and for every odd $q$, the C++ extension has a second walk for calls with and without a mask (`native/src/magic_shots.cpp`). It has no limit on the size. It visits only the shots with a candidate, unless some mechanism fires in every shot. Draws and rows are those of `sdim.dem._sample_chunks_magic`, which runs without the extension. `tests/test_magic_shot_walk.py` compares the two at $q = 2, 3, 5, 7, 65537$ and $2147483629$, and at $q = 2$ just below, at and above each limit. At $q = 2$ this walk also keeps the affine map of section 27 for each generator, for the shots in which no other one reaches a chain.
+
+A masked shot costs about twice as much in the second walk as in the first one, and this factor hardly depends on the size. With 0.6 faults per shot, 20 gauge columns, 80 axes and every detector masked, one core of a busy Xeon takes these times.
+
+| detectors and observables | 128 | 129 | 200 | 300 | 400 | 600 |
+|---|---|---|---|---|---|---|
+| walk | first | second | second | second | second | second |
+| ns per shot | 18.8 | 38.5 | 39.0 | 40.9 | 42.4 | 46.0 |
+
+Wider words in the first walk would therefore move the step to a larger size and not remove it. Two changes of the second walk brought nothing beyond the noise of the timing. One drew eight blocks in turn, so that the wait for a random number of one block overlaps with the work of another. The other flipped the targets of a coin without a branch.
 
 The test of this section is `tests/test_magic_postselect.py`. It compares the kept rows with the filtered full call at $q = 2, 3, 5, 7, 65537$ and $2147483629$, for several masks, split calls, thread counts and instruction sets, and the law of the kept shots with the state vector at $q = 2, 3, 5, 7$.
 

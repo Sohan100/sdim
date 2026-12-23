@@ -22,14 +22,34 @@ struct I64Span {
 inline I64Span span(const DemInt64& a) { return {a.data(), a.shape(0)}; }
 inline I64Span span(const std::vector<int64_t>& v) { return {v.data(), v.size()}; }
 
+// A new dict or list that Python may have had no memory for. nanobind's own constructors do not look.
+template <typename T>
+T made_or_throw(PyObject* made) {
+    if (made == nullptr) throw nanobind::python_error();
+    return nanobind::steal<T>(made);
+}
+
+// sdim.dem._merge_pair: a + b - a b rounded once.  Throws a ValueError outside [0, 1].
+double merge_probabilities(double a, double b);
+
 nanobind::object store_columns(nanobind::list blocks, Py_ssize_t count, std::vector<int64_t>& ends,
                                std::vector<int64_t>& gate_ids, std::vector<int64_t>& kinds,
                                std::vector<int64_t>& qudits, std::vector<int64_t>& targets, bool plain_only);
 
+// The columns of blocks, an _OperationStore without odd rows and loops or a list of tuples of calls, and the
+// params of each block (a list), or None when a value of the params is not plain.  With `indices` a list or
+// tuple of plain values is plain too.
+nanobind::object block_columns(nanobind::handle blocks, std::vector<int64_t>& ends, std::vector<int64_t>& ids,
+                               std::vector<int64_t>& kinds, std::vector<int64_t>& qudits,
+                               std::vector<int64_t>& targets, bool indices = false);
+
+// sdim.dem._pairwise_sum of non-negative numbers: the additions of NumPy's sum, in its order.
+double numpy_sum(const std::vector<double>& x);
+
 nanobind::object mechanisms_core(nanobind::handle cls, nanobind::handle class_names, int64_t d, bool merge,
                                  nanobind::handle codes, nanobind::handle channels, nanobind::handle ir,
                                  nanobind::handle q0, nanobind::handle q1, nanobind::handle prob, nanobind::handle pi,
-                                 I64Span probe_start, I64Span ptr, I64Span tgt, I64Span val);
+                                 I64Span probe_start, I64Span ptr, I64Span tgt, I64Span val, bool arrays);
 
 // store_ir's results (see first_call.cpp): IR rows (4 per row), noise columns, detector positions.
 struct StoreIr {
@@ -92,7 +112,14 @@ int dem_responses_core(I64Span gid, I64Span qa, I64Span qb, I64Span mul_a, I64Sp
 // row. The tuple's last column is then None instead of a list of gate positions.
 struct NoiseRowInts {
     std::vector<int64_t> codes, q0, q1, gate;
+    // With `only`, noise_rows_core makes no lists and also holds each row's probability and its pi.
+    bool only = false;
+    std::vector<double> prob, pi;
 };
+// The columns of a sdim._model_store.ModelStore (as mechanisms_core gives them with `arrays`) from rows
+// read with `only`, whose gate k has the IR index ir_index[k]. None where mechanisms_core gives None.
+nanobind::object model_columns_of_rows(const NoiseRowInts& rows, I64Span ir_index, PyObject* class_names, int64_t d,
+                                       bool merge, I64Span probe_start, I64Span ptr, I64Span tgt, I64Span val);
 // class_rows: None, or sdim.dem._class_rows(d) to read gates of class keys as well (see rows_of).
 nanobind::object noise_rows_core(I64Span gid, I64Span q0s, I64Span q1s, I64Span block_of, PyObject* block_params,
                                  I64Span ir_indices, int64_t n1_id, int64_t n_qudits, double den1, double den2,

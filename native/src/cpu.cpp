@@ -114,7 +114,8 @@ struct X86Features {
 
 // Each set needs every feature that GCC and Clang enable for its kernels' target attributes:
 // "avx2" also enables SSE3, SSSE3, SSE4.1, SSE4.2 and POPCNT (GCC), "avx512f" also FMA and F16C
-// (Clang), and the AVX-512 walk of dem_walk.cpp names BMI1, BMI2 and LZCNT as well.
+// (Clang), and the AVX-512 walk of dem_walk.cpp names BMI1, BMI2 and LZCNT as well. The avx2 set does
+// not ask for those three: a kernel that names them for AVX2 picks itself with x86_bmi_kernel.
 X86Features decide_x86(const X86Words& w) {
     X86Features f;
     if (w.max_leaf < 1) {
@@ -148,7 +149,7 @@ bool isa_supported(Isa isa) {
         return true;
     }
 #if SDIM_X86_64
-    static const X86Features f = decide_x86(read_x86());
+    static const X86Features f = decide_x86(x86_words());
     switch (isa) {
         case Isa::sse2: return f.sse2;
         case Isa::avx2: return f.avx2;
@@ -160,6 +161,23 @@ bool isa_supported(Isa isa) {
 #else
     return false;
 #endif
+}
+
+const X86Words& x86_words() {
+#if SDIM_X86_64
+    static const X86Words words = read_x86();
+#else
+    static const X86Words words;
+#endif
+    return words;
+}
+
+Isa x86_bmi_kernel(std::string_view isa, const X86Words& w) {
+    const X86Features f = decide_x86(w);
+    if (isa == "avx512" && f.avx512) return Isa::avx512;
+    const bool bmi = ((w.leaf7_ebx >> 3) & 1) && ((w.leaf7_ebx >> 8) & 1);
+    const bool lzcnt = w.max_ext_leaf >= 0x80000001u && ((w.ext1_ecx >> 5) & 1);
+    return (isa == "avx2" || isa == "avx512") && f.avx2 && bmi && lzcnt ? Isa::avx2 : Isa::scalar;
 }
 
 std::vector<Isa> x86_isas(const X86Words& w) {

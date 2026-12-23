@@ -844,10 +844,12 @@ struct Gates {
     // Whether the first n gates still have their __dict__ and type (whose version is unchanged).
     bool unchanged(Py_ssize_t n) const {
         if (n > (Py_ssize_t)kept.size() || type == nullptr || type->tp_version_tag != type_version) return false;
-        for (Py_ssize_t i = 0; i < n; ++i) {
-            if (Py_TYPE(kept[i].gate) != type || *kept[i].slot != kept[i].dict) return false;
-        }
-        return true;
+        // Every call reads this, and nearly always all of it, so the differences are gathered.
+        std::uintptr_t changed = 0;
+        const auto bits = [](const void* p) { return reinterpret_cast<std::uintptr_t>(p); };
+        for (const Kept *k = kept.data(), *end = k + n; k != end; ++k)
+            changed |= (bits(Py_TYPE(k->gate)) ^ bits(type)) | (bits(*k->slot) ^ bits(k->dict));
+        return changed == 0;
     }
     // The position of gate, or -1.
     Py_ssize_t find(PyObject* gate) const {

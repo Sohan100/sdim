@@ -83,6 +83,21 @@ def solve(compiled, detections):
     assert np.array_equal(rest[:left], np.flatnonzero(~solved))
     fired = (src & keep.view(np.uint8))[rest[:left]]
     assert np.array_equal(packed[:left].view(np.uint8)[:, :width], np.packbits(fired, axis=1, bitorder="little"))
+
+    # Feed the same events directly. Every prediction and every fallback
+    # syndrome must match, including shots with ambiguous corrections.
+    rows, events = np.nonzero(src & keep.view(np.uint8))
+    ptr = np.zeros(shots + 1, dtype=np.int64)
+    np.cumsum(np.bincount(rows, minlength=shots), out=ptr[1:])
+    sparse_out = np.full_like(out, -1)
+    sparse_rest = np.full_like(rest, -1)
+    sparse_packed = np.full((shots, width), 255, dtype=np.uint8)
+    count = _decoders._sdim_native().decode_match_sparse(
+        near, ptr, events.astype(np.int64), sparse_packed, sparse_out, sparse_rest)
+    assert count == left
+    np.testing.assert_array_equal(sparse_rest[:count], rest[:left])
+    np.testing.assert_array_equal(sparse_packed[:count], packed[:left].view(np.uint8)[:, :width])
+    np.testing.assert_array_equal(sparse_out[solved], out[solved])
     return solved, out, weights
 
 
@@ -172,6 +187,14 @@ def test_a_long_chain_has_more_events_than_presolve_takes():
     assert (fired.sum(axis=1) > 1500).all()
 
 
+def test_sparse_too_many_events_still_packs_the_last_byte():
+    nodes = 8195
+    u = np.arange(nodes)
+    decoder = decoder_of(nodes, u, np.full_like(u, -1), np.ones(nodes), np.ones((nodes, 1), np.int64))
+    solved, _, _ = solve(decoder, np.ones((1, nodes), dtype=np.uint8))
+    assert not solved[0]
+
+
 def test_threads_share_one_set_of_tables():
     compiled, dem = compare_decoder("surface", True, 9, 2, "dep", 0.012)
     detections = np.asarray(dem.sample(2000, seed=3)[0], dtype=np.uint8)
@@ -208,6 +231,22 @@ def test_it_refuses_arrays_that_do_not_fit():
             match(near, *[bad if i == at else a for i, a in enumerate(good)])
 
 
+def test_sparse_solver_checks_offsets_events_and_buffers():
+    decoder, _ = compare_decoder("surface", True, 3, 2, "dep", 0.01)
+    near = _decoders._match_tables(decoder, _decoders._masks_and_tables(decoder)[1])
+    solve_sparse = _decoders._sdim_native().decode_match_sparse
+    packed = np.empty((2, (decoder._num_nodes + 7) // 8), dtype=np.uint8)
+    out = np.empty((2, 1), dtype=np.int64)
+    rest = np.empty(2, dtype=np.int64)
+    args = [np.array([0, 2, 2], np.int64), np.array([0, 1], np.int64), packed, out, rest]
+    solve_sparse(near, *args)
+    for i, bad in [(0, [0, 3, 2]), (0, [0, -1, 2]), (0, [0, 2]), (0, [0, 0, 1]),
+                   (1, [-1, 2]), (1, [2, 2]), (1, [1, decoder._num_nodes]),
+                   (2, packed[:1]), (3, np.empty((2, 65), np.int64)), (4, rest[:1])]:
+        with pytest.raises(ValueError):
+            solve_sparse(near, *args[:i], np.asarray(bad, dtype=args[i].dtype), *args[i + 1:])
+
+
 def test_zero_weights_give_no_tables():
     """An edge of weight 0 could close a cycle that costs nothing; the solver then takes no shot."""
     u, v = np.array([0, 1, 1]), np.array([1, -1, 2])
@@ -217,3 +256,28 @@ def test_zero_weights_give_no_tables():
     assert _decoders._match_tables(compiled, found) is not None
     compiled.edge_weight = np.array([1.0, 0.0, 3.0])
     assert _decoders._match_tables(compiled, found) is None
+
+
+@pytest.mark.parametrize("cycle", [False, True])
+def test_multiple_active_lists_grow(cycle):
+    """Several distant events exhaust their near lists in the same matching search."""
+    nodes = 1025
+    u = np.r_[np.arange(nodes), 0].astype(np.int64)
+    v = np.r_[np.arange(1, nodes), -1, -1].astype(np.int64)
+    weight = np.ones(nodes + 1, dtype=np.float64)
+    obs = np.zeros((nodes + 1, 2), dtype=np.int64)
+    obs[::5, 0] = 1
+    if cycle:
+        # A chord with a different label also exercises the separate mask lists.
+        u = np.append(u, 0)
+        v = np.append(v, 2)
+        weight = np.append(weight, 300.)
+        obs = np.vstack((obs, [0, 1]))
+    compiled = decoder_of(nodes, u, v, weight, obs)
+    fired = np.zeros((8, nodes), dtype=np.uint8)
+    for k in range(len(fired)):
+        fired[k, np.array([110, 215, 420, 525, 750, 855]) + k] = 1
+    weights = assert_exact(compiled, fired)
+    if not cycle:
+        assert (weights >= 0).all()
+    np.testing.assert_array_equal(compiled.decode_shots(fired), per_shot(compiled).decode_shots(fired))

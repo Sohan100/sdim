@@ -14,7 +14,7 @@ from sdim import _backend, magic
 from sdim.stim_io import from_stim
 
 from .test_magic_model import noisy_memory
-from .test_magic_postselect import cultivation
+from .test_magic_postselect import check, cultivation
 from .test_magic_sampler_options import noisy_protocol, spp_circuit
 
 SIZES = (100, 300, 20_000, 1, 257, 9000)
@@ -48,6 +48,27 @@ def wide(n: int, detectors: int):
     return magic.model(from_stim(text), merge=False)
 
 
+def groups(n: int, size: int):
+    """n axes with a gauge each. A fault makes `size` of them odd, another one a single axis."""
+    sites = " ".join(map(str, range(n)))
+    text = "\n".join([f"RX {sites}", f"T {sites}",
+                      *(f"E(0.3) {' '.join(f'X{q}' for q in range(i, i + size))}" for i in range(0, n, size)),
+                      f"X_ERROR(0.02) {sites}", f"T_DAG {sites}", f"MX {sites}",
+                      *(f"DETECTOR rec[-{i + 1}]" for i in range(n - 1)), f"OBSERVABLE_INCLUDE(0) rec[-{n}]"])
+    return magic.model(from_stim(text), merge=False)
+
+
+def cut(n: int):
+    """Two chain positions in a row on each of n Bell pairs, with two faults between them that may cancel there."""
+    sites, others = " ".join(map(str, range(n))), " ".join(map(str, range(n, 2 * n)))
+    links = "CX " + " ".join(f"{q} {q + n}" for q in range(n))
+    text = "\n".join([f"RX {sites}", f"R {others}", links, f"X_ERROR(0.2) {sites}", f"T {sites}", f"X_ERROR(0.2) {sites}",
+                      *(f"E(0.2) X{q} X{q + n}" for q in range(n)), f"T {sites}", f"S_DAG {sites}", links,
+                      f"MX {sites}", f"M {others}", *(f"DETECTOR rec[-{i + 1}]" for i in range(2 * n - 1)),
+                      f"OBSERVABLE_INCLUDE(0) rec[-{2 * n}]"])
+    return magic.model(from_stim(text), merge=False)
+
+
 MODELS = {
     "memory": lambda: magic.model(noisy_memory(2, 5, 4)),
     "protocol": lambda: magic.model(noisy_protocol(2)),
@@ -57,6 +78,9 @@ MODELS = {
     "four words": lambda: chain(100),
     "three gauges": lambda: gauges(3),
     "six gauges": lambda: gauges(6),
+    "10 coins at a time": lambda: groups(40, 10),
+    "20 coins at a time": lambda: groups(60, 20),
+    "faults that cancel in a run": lambda: cut(5),
     "64 detectors": lambda: wide(67, 64),
     "128 detectors": lambda: wide(128, 128),
     "no detectors": lambda: wide(70, 0),
@@ -85,6 +109,7 @@ def lanes(monkeypatch):
 def python_rows(model, dtype, sizes, monkeypatch):
     with monkeypatch.context() as patch:
         patch.setattr(magic, "_native_magic_walk", lambda *args: None)
+        patch.setattr(magic.MagicSampler, "_shot_walk", lambda self: None)
         patch.setattr(magic.MagicSampler, "_lane_plan", lambda self, shots: None)
         sampler = magic.compile_sampler(model, seed=11, dtype=dtype)
         return [sampler.sample(shots) for shots in sizes]
@@ -114,6 +139,17 @@ def test_blocks_are_the_rows_of_the_python_walk(name, isa, lanes, monkeypatch):
                 assert_rows(packed.sample(shots, bit_packed=True, threads=threads), rows, packed=True)
             # The kernel does not take the outcome tables of the protocol.
             assert bool(dense._lanes) == bool(packed._lanes) == (name != "protocol")
+
+
+@pytest.mark.parametrize("isa", ["scalar", "avx2", "avx512"])
+@pytest.mark.parametrize("name", ["six gauges", "10 coins at a time", "20 coins at a time", "faults that cancel in a run"])
+def test_kept_rows_are_the_filtered_rows(name, isa, monkeypatch):
+    if not _backend.native_available():
+        pytest.skip("needs sdim._native")
+    if isa not in _backend.native_supported_isas():
+        pytest.skip(f"this CPU has no {isa}")
+    monkeypatch.setattr(_backend, "native_isa", lambda: isa)
+    assert "native" in check(MODELS[name](), sizes=(100, 9000, 257, 3000))
 
 
 @pytest.mark.parametrize("isa", ["scalar", "avx2", "avx512"])
@@ -166,3 +202,94 @@ def test_the_rows_do_not_depend_on_what_the_memory_held(packed, lanes):
         del rows
         clean.sample(shots, bit_packed=packed)
         assert_rows(used.sample(shots, bit_packed=packed), clean.sample(shots, bit_packed=packed))
+
+
+@pytest.mark.parametrize("text", [
+    "RX 0\nR 1\nT 0\nX_ERROR(0.02) 0\nX_ERROR(0.1) 1\nT_DAG 0\nMX 0\nM 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n",
+    "RX 0\nR 1\nT 0\nZ_ERROR(0.02) 0\nX_ERROR(0.1) 1\nT_DAG 0\nMX 0\nM 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\n"])
+def test_a_used_buffer_does_not_show(text):
+    """The rows come from the output pool, where a buffer still holds what its last user wrote."""
+    from sdim.stim_io import from_stim
+
+    circuit = from_stim(text)
+    for packed in (False, True):
+        sampler, again = (magic.compile_sampler(circuit, seed=4, dtype="auto") for _ in range(2))
+        want = []
+        for _ in range(4):
+            det, obs = sampler.sample(100_000, bit_packed=packed)
+            want.append(det.copy())
+            det[:] = 255
+            del det, obs
+        with _backend._without_pool():
+            for rows in want:
+                assert again.sample(100_000, bit_packed=packed)[0].tobytes() == rows.tobytes()
+
+
+@pytest.mark.parametrize("nd, no", [(31, 2), (32, 1), (33, 5), (40, 88), (63, 65), (64, 64), (65, 3), (96, 1), (100, 28),
+                                    (127, 1), (128, 0)])
+def test_rows_of_every_width(nd, no, monkeypatch):
+    """Every detector and observable is hit, next to a detector that a gauge coin decides."""
+    from sdim.stim_io import from_stim
+
+    if not _backend.native_available():
+        pytest.skip("needs sdim._native")
+    n = nd + no
+    text = (f"RX 0\nR {' '.join(map(str, range(1, n)))}\nT 0\nX_ERROR(0.1) 0\nT_DAG 0\nX_ERROR(0.01) {' '.join(map(str, range(1, n)))}\n"
+            f"MX 0\nM {' '.join(map(str, range(1, n)))}\n"
+            + "".join(f"DETECTOR rec[{t - n}]\n" for t in range(nd))
+            + "".join(f"OBSERVABLE_INCLUDE({t}) rec[{nd + t - n}]\n" for t in range(no)))
+    model = magic.model(from_stim(text))
+    rows = {}
+    for isa in _backend.native_supported_isas():
+        monkeypatch.setattr(_backend, "native_isa", lambda isa=isa: isa)
+        sampler = magic.compile_sampler(model, seed=5, dtype="auto")
+        rows[isa] = sampler.sample(30_000)
+        assert bool(sampler._lanes) == (isa in ("avx2", "avx512"))
+    det, obs = rows.pop("scalar")
+    assert det.any(axis=0).all() and obs.any(axis=0).all()
+    for isa, (d, o) in rows.items():
+        assert d.tobytes() == det.tobytes() and o.tobytes() == obs.tobytes(), isa
+
+
+@pytest.mark.parametrize("word", [0, 1])
+@pytest.mark.parametrize("shift", [0, 16, 32, 48])
+def test_tables_tell_keys_apart_that_differ_in_sixteen_bits(word, shift):
+    """A collision changes no row, only the time. Keys that differed in the top 16 bits alone shared an entry."""
+    native = _backend._native()
+    if native is None:
+        pytest.skip("needs sdim._native")
+    rng = np.random.default_rng(5)
+    base = [int(v) for v in rng.integers(1, 1 << 63, size=2)]
+    keys = []
+    for part in rng.choice(1 << 16, size=2000, replace=False).tolist():
+        key = list(base)
+        key[word] = key[word] & ~(0xFFFF << shift) | part << shift
+        keys.append(native.magic_table_hashes(*key))
+    for hashes in zip(*keys):
+        # 2000 random keys leave about 1970 of the 65536 places of a table taken.
+        assert len({h & 0xFFFF for h in hashes}) > 1900
+
+
+def test_a_small_call_starts_no_threads(monkeypatch):
+    """The estimate of a shot at q = 2 follows its fault candidates, not the size of its rotations."""
+    from pathlib import Path
+
+    from sdim import _magic_sample
+    from sdim.stim_io import from_stim
+    if not _backend.native_available():
+        pytest.skip("needs sdim._native")
+    text = (Path(__file__).parent / "testdata" / "xtim" / "xdem" / "cultivation_d5.stim").read_text()
+    text = "\n".join(line for line in text.splitlines() if not line.startswith("OUTPUT_QUBITS"))
+    sampler, one = [magic.compile_sampler(from_stim(text), seed=2) for _ in range(2)]
+    if sampler._lane_plan(1 << 20) is None:
+        pytest.skip("this CPU has no plan")
+    used, run = [], _magic_sample._run_tasks
+    monkeypatch.setattr(_magic_sample, "_run_tasks", lambda task, n, threads: used.append(threads) or run(task, n, threads))
+    mask = np.arange(sampler.num_detectors)
+    for options in ({}, {"postselect": mask}):
+        for shots, threads in ((1024, 1), (2048, 1), (1 << 18, 4)):
+            used.clear()
+            got = sampler.sample(shots, threads=4, **options)
+            assert max(used, default=1) == threads
+            for a, b in zip(got, one.sample(shots, threads=1, **options), strict=True):
+                np.testing.assert_array_equal(a, b)
