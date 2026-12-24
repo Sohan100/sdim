@@ -4,6 +4,7 @@
 #include "core_errors.hpp"
 
 #include "dem_parts.hpp"
+#include "numpy_out.hpp"
 
 #include <algorithm>
 #include <cstdint>
@@ -193,6 +194,18 @@ public:
         std::vector<std::pair<int32_t, uint32_t>> terms;    // lookback and coefficient
     };
     std::unordered_map<int32_t, Text> texts;
+    // The rows that sdim.dem._noise_rows makes of a noise gate with a table, one for each subgroup of a gate with class keys,
+    // by 2 * slot, plus 1 for two qudits.
+    struct Row {
+        int32_t code = 0;
+        double p = 0.0, pi = 0.0;
+        int32_t table = -1;         // of the PauliTable in a list in Python, -1 for a subgroup
+    };
+    std::unordered_map<int64_t, std::vector<Row>> tables;
+    const int64_t *probe_count = nullptr, *probe_qudit = nullptr, *probe_kind = nullptr;    // sdim.dem._PROBE_*
+    int64_t codes = 0;
+    std::vector<int64_t> table_of;              // of each noise gate
+    bool any_table = false;                     // a gate with a PauliTable, whose mechanisms Python makes
     NoiseRowInts gates;                 // of the noise gates, in the order of the walk
     std::vector<int64_t> ir;
     std::vector<int32_t> det_slots, obs_slots;      // the params slot of each detector and observable, -1 without one; reversed
@@ -211,6 +224,7 @@ public:
         for (size_t m = 1; m < sets_.maps.size(); m += 2)
             if (!sets_.empty(sets_.maps[m])) return false;
         sets_.write(ptr, tgt, val);
+        std::reverse(table_of.begin(), table_of.end());
         std::reverse(gates.codes.begin(), gates.codes.end());
         std::reverse(gates.q0.begin(), gates.q0.end());
         std::reverse(gates.q1.begin(), gates.q1.end());
@@ -314,28 +328,32 @@ private:
         return true;
     }
 
-    void noise(int64_t q0, int64_t q1, int64_t code, double p, double pi) {
-        const Reached* a = sets_.maps.data() + 2 * q0;
-        if (code == 0) {
-            sets_.probes.push_back(a[1]);       // reversed with the gates: X, then Z
-            sets_.probes.push_back(a[0]);
-        } else if (code == 1) {
-            sets_.probes.push_back(a[0]);
-        } else if (code == 2) {
-            sets_.probes.push_back(a[1]);
-        } else {
-            const Reached* b = sets_.maps.data() + 2 * q1;
-            sets_.probes.push_back(b[1]);
-            sets_.probes.push_back(b[0]);
-            sets_.probes.push_back(a[1]);
-            sets_.probes.push_back(a[0]);
+    void noise(int64_t q0, int64_t q1, int64_t code, double p, double pi, int64_t table = -1) {
+        // The probes go in from the last to the first, since `write` turns their order around.
+        for (int64_t k = probe_count[code]; k-- > 0;) {
+            const int64_t q = probe_qudit[4 * code + k] ? q1 : q0;
+            sets_.probes.push_back(sets_.maps[static_cast<size_t>(2 * q + probe_kind[4 * code + k])]);
         }
+        table_of.push_back(table);
+        any_table = any_table || table >= 0;
         gates.codes.push_back(code);
         gates.q0.push_back(q0);
         gates.q1.push_back(q1);
         gates.prob.push_back(p);
         gates.pi.push_back(pi);
         ir.push_back(ir_);
+    }
+
+    // A noise gate with a table. False where Python has no rows for it.
+    bool table_noise(const CoreKind& kind, int qudits, const int32_t* w, int64_t words) {
+        const auto found = tables.find(2 * int64_t{kind.slot} + qudits - 1);
+        if (found == tables.end()) return false;
+        for (int64_t i = words - qudits; i >= 0; i -= qudits) {
+            --ir_;
+            const int64_t q0 = w[i], q1 = qudits == 2 ? w[i + 1] : -1;
+            for (auto it = found->second.rbegin(); it != found->second.rend(); ++it) noise(q0, q1, it->code, it->p, it->pi, it->table);
+        }
+        return true;
     }
 
     bool step(int64_t row) {
@@ -358,6 +376,8 @@ private:
             const int64_t index = --observables_;
             return index >= 0 && sum(row, kind, core_.totals().detectors + index);
         }
+        if (g == kCoreN1 && kind.shape == CoreShape::one && kind.channel == 't') return table_noise(kind, 1, w, words);
+        if (g == kCoreN2 && kind.shape == CoreShape::two && kind.channel == 't') return table_noise(kind, 2, w, words);
         if (kind.shape == CoreShape::one) {
             const bool both = g == kMeasureReset;
             int32_t code = 0;
@@ -395,7 +415,7 @@ private:
         if (kind.shape == CoreShape::two) {
             double pi = 0.0;
             if (g == kCoreN2) {
-                if (kind.channel == 't' || !probability(kind.p, 4, pi)) return false;
+                if (!probability(kind.p, 4, pi)) return false;
             } else if (g < kCoreCnot || g > kCoreSwap) {
                 return false;
             }
@@ -489,26 +509,52 @@ void read_texts(const CircuitCore& core, nb::list objects, nb::handle resolve, W
 }
 
 nb::object core_error_model(std::shared_ptr<const CircuitCore> core, nb::list objects, nb::handle class_names,
-                            nb::handle resolve, bool merge) {
+                            nb::handle resolve, nb::list table_rows, DemInt64 probe_count, DemInt64 probe_qudit,
+                            DemInt64 probe_kind, bool merge) {
     const int64_t d = core->dimension();
     Walk walk(*core);
+    walk.codes = static_cast<int64_t>(probe_count.shape(0));
+    walk.probe_count = probe_count.data();
+    walk.probe_qudit = probe_qudit.data();
+    walk.probe_kind = probe_kind.data();
+    if (walk.codes < 4 || probe_qudit.shape(0) != 4 * probe_count.shape(0) || probe_kind.shape(0) != 4 * probe_count.shape(0))
+        return nb::none();
     read_texts(*core, objects, resolve, walk);
+    for (nb::handle entry : table_rows) {
+        const nb::tuple parts = nb::cast<nb::tuple>(entry);
+        std::vector<Walk::Row>& rows = walk.tables[2 * nb::cast<int64_t>(parts[0]) + nb::cast<int64_t>(parts[1]) - 1];
+        for (nb::handle each : nb::cast<nb::list>(parts[2])) {
+            const nb::tuple row = nb::cast<nb::tuple>(each);
+            Walk::Row made{nb::cast<int32_t>(row[0]), nb::cast<double>(row[1]), nb::cast<double>(row[2]), nb::cast<int32_t>(row[3])};
+            if (made.code < 0 || made.code >= walk.codes) return nb::none();
+            rows.push_back(made);
+        }
+    }
     std::vector<int64_t> ptr, tgt, val, probe_start;
     {
         nb::gil_scoped_release released;
         if (!walk.run(ptr, tgt, val)) return nb::none();
         probe_start.assign(walk.gates.codes.size() + 1, 0);
         for (size_t i = 0; i < walk.gates.codes.size(); ++i) {
-            const int64_t code = walk.gates.codes[i];
-            probe_start[i + 1] = probe_start[i] + (code == 0 ? 2 : code == 3 ? 4 : 1);
+            probe_start[i + 1] = probe_start[i] + walk.probe_count[walk.gates.codes[i]];
         }
     }
     nb::object det = labels(walk.det_slots, objects), obs = labels(walk.obs_slots, objects);
     if (det.is_none() || obs.is_none()) return nb::none();
-    nb::object columns = model_columns_of_rows(walk.gates, span(walk.ir), class_names.ptr(), d, merge, span(probe_start),
-                                               span(ptr), span(tgt), span(val));
-    if (columns.is_none()) return columns;
-    return nb::make_tuple(core->totals().detectors, core->totals().observables, det, obs, columns);
+    nb::object columns;
+    if (walk.any_table) {
+        // The arguments of sdim.dem._Compiled, for the mechanisms to be made as for any circuit with tables.
+        const auto array = [](auto&& values) { return numpy_array<int64_t>(std::move(values)); };
+        columns = nb::make_tuple(array(std::move(walk.ir)), array(std::move(walk.gates.codes)), array(std::move(walk.gates.q0)),
+                                 array(std::move(walk.gates.q1)), numpy_array<double>(std::move(walk.gates.prob)),
+                                 numpy_array<double>(std::move(walk.gates.pi)), array(std::move(walk.table_of)),
+                                 array(std::move(probe_start)), array(std::move(ptr)), array(std::move(tgt)), array(std::move(val)));
+    } else {
+        columns = model_columns_of_rows(walk.gates, span(walk.ir), class_names.ptr(), d, merge, span(probe_start),
+                                        span(ptr), span(tgt), span(val));
+        if (columns.is_none()) return columns;
+    }
+    return nb::make_tuple(core->totals().detectors, core->totals().observables, det, obs, columns, walk.any_table);
 }
 
 }  // namespace sdim_native

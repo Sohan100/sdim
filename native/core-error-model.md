@@ -35,5 +35,8 @@ What the folded form is returned as is still to be agreed, since another branch 
 
 ## Left to `from_circuit`
 
-A dimension that isn't prime, T gates, FEEDBACK, noise with `pauli_probs` or `prob_dist`, heralds, detectors that are not sums of
+A dimension that isn't prime, T gates, FEEDBACK, heralds, detectors that are not sums of
 records counted from their place, and every error.
+
+For a gate with `pauli_probs` or `prob_dist` the tables are read by `sdim.dem._noise_rows` in one call, and `sdim.dem` makes the
+mechanisms from the arrays of the walk.

@@ -435,10 +435,11 @@ void bind_circuit_core(nb::module_& m) {
             }
             return out;
         })
-        .def("error_model", [](const Handle& h, nb::list objects, nb::handle class_names, nb::handle resolve, bool merge) -> nb::object {
+        .def("error_model", [](const Handle& h, nb::list objects, nb::handle class_names, nb::handle resolve, nb::list table_rows,
+                               DemInt64 probe_count, DemInt64 probe_qudit, DemInt64 probe_kind, bool merge) -> nb::object {
             const std::shared_ptr<CircuitCore> held = h.core;
             if (held->in_loop()) return nb::none();
-            return core_error_model(held, objects, class_names, resolve, merge);
+            return core_error_model(held, objects, class_names, resolve, table_rows, probe_count, probe_qudit, probe_kind, merge);
         });
 }
 
