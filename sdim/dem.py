@@ -476,7 +476,9 @@ def _run_tasks(task, n_tasks: int, n_threads: int) -> None:
     Raises:
         BaseException: The first exception a task raised, or one raised in the
             calling thread between its tasks, such as a KeyboardInterrupt. The
-            other threads stop taking tasks, and all of them are waited for first.
+            other threads stop taking tasks, and all of them are waited for
+            first, also after a further interrupt. The wait is at most that of
+            one task.
     """
     n_threads = min(n_threads, n_tasks)
     if n_threads <= 1:
@@ -3252,7 +3254,10 @@ class CompiledDemSampler:
     [5, 0], or child i of `np.random.SeedSequence(5).spawn` and
     [5, 0, 0, 0, i]. A call that raises leaves the stream where it was,
     or, if an interrupt (Ctrl-C) comes just as it returns, skips the
-    call's rows: no row is ever returned twice.
+    call's rows: no row is ever returned twice. A call on several threads
+    raises once the tasks that run have ended, also after a second Ctrl-C:
+    each thread finishes the one task it has, so the wait is at most that
+    of one task and grows with the size of the call.
 
     A call that ends inside a block draws the whole block and keeps the
     rows it does not return for the next call, so between calls a sampler
