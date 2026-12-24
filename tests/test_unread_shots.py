@@ -12,9 +12,10 @@ pytestmark = pytest.mark.skipif(not _backend.native_available(), reason="needs t
 
 @pytest.fixture(autouse=True)
 def every_circuit_is_long(monkeypatch):
-    monkeypatch.setenv("SDIM_FRAME_EVENTS", "1")
+    monkeypatch.setattr("sdim._streams.EVENTS", True)
     monkeypatch.setattr("sdim.circuit_io._SMALL_TEXT", 0)
     monkeypatch.setattr(_circuit_core, "_MOST_WRITTEN_FOR_FEW", 300)
+    monkeypatch.setattr("sdim._frame_forward._LONG", 300)       # above it, records come from the object too
 
 
 def circuit_of(q, loops):

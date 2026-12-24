@@ -539,7 +539,7 @@ def _kept_plan(program, circuits: list, n: int, q: int, initial, reset_columns: 
         # Rows are only added to an open store. A dict of a noise table can be changed by its owner, so it has a copy.
         # So can that of any dict of params that somebody has asked for. The store adds those to its params.
         # The sizes are read before the plan is made, since making it can ask for params too.
-        if store.pending or store.folded or store.unread is not None:
+        if store.unread is not None or store.pending or store.folded:     # the others read a text that is unread
             if frame.is_long(circuits):
                 return None
             store._packed()

@@ -189,7 +189,7 @@ def test_the_private_generator_goes_after_an_exception():
 @pytest.mark.parametrize("shots", [0, 1, 40])
 def test_an_exception_at_any_line_of_a_call(shots, q, loops, monkeypatch):
     # The tableau of the call before, of this call, or of the start of its shot: there is always one.
-    monkeypatch.setenv("SDIM_FRAME_EVENTS", "0")
+    monkeypatch.setattr("sdim._streams.EVENTS", False)
     number, hits = 1, 0
     while True:
         random.seed(7)
