@@ -391,6 +391,21 @@ def test_one_shot_is_the_first_of_many(q, backend):
         assert_same_shot(c, int(rng.integers(2 ** 63)), int(rng.choice([0, 1, 63, 64, 511, 512, 5000])), backend)
 
 
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("q", (2, 3, 131))
+def test_one_shot_with_more_symbols_than_a_block(q, backend):
+    """From shot 64 on, the generators depend on the number of blocks of 1024 symbols."""
+    c = Circuit(4, q)
+    for k in range(2060):
+        c.add_gate("H", k % 4)
+        c.add_gate("M", k % 4)
+        if k == 1023 or k == 1024:      # as many symbols as a block has, and one more
+            for shot in (0, 63, 64, 700):
+                assert_same_shot(c, 5, shot, backend)
+    for shot in (0, 63, 64, 700):
+        assert_same_shot(c, 5, shot, backend)
+
+
 @pytest.mark.skipif("native" not in BACKENDS, reason="needs the extension")
 @pytest.mark.parametrize("q,n", [(2, 700), (3, 300), (5, 90), (131, 70), (65537, 40)])
 def test_one_shot_of_wide_circuits(q, n, monkeypatch):
