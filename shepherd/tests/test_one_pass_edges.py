@@ -257,6 +257,7 @@ def test_dense_first_shots_go_to_pymatching(weights, share, monkeypatch):
 
 @pytest.mark.parametrize("sparse", (False, True))
 def test_a_long_call_makes_the_tables_and_no_graph(sparse, monkeypatch):
+    monkeypatch.setattr(matching, "jit_enabled", lambda: True)    # the native tables need no numba
     dem = _repetition(5, 20, 2, p=0.003)
     lazy, ready = _both(dem, monkeypatch)
     shots = np.asarray(dem.compile_sampler(1).sample(2000)[0])
@@ -486,6 +487,7 @@ import numpy as np
 from sdim import _native
 from shepherd.decoders import pymatching_binarized_qudit_syndromes as matching
 
+matching.jit_enabled = lambda: True    # the native tables need no numba
 new = ctypes.PyDLL(os.environ["LD_PRELOAD"])
 new.arm.argtypes, new.disarm.restype = (ctypes.c_long, ctypes.c_int), ctypes.c_long
 rng = np.random.default_rng(5)
