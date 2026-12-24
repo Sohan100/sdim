@@ -768,3 +768,28 @@ def test_a_factor_changed_in_place_is_seen(shots):
     factor[...] = 3
     for _ in range(2):
         assert (program.sample_measurements(shots) == 3).all()
+
+
+@pytest.mark.parametrize("q", (2, 3))
+def test_a_noisy_circuit_with_many_gates_has_one_plan(q, monkeypatch):
+    """Making the plan does not ask for the params of a noise gate, so the next calls can trust the kept plan."""
+    from sdim import _measurement_records
+
+    circuit = Circuit(2, q)
+    for k in range(4000):
+        circuit.add_gate("N1", k % 2, noise_channel="f", prob=0.001)
+        circuit.add_gate("CNOT", k % 2, 1 - k % 2)
+    circuit.add_gate("M", [0, 1])
+    made = []
+    plan_of = _measurement_records.plan_of
+    monkeypatch.setattr(_measurement_records, "plan_of", lambda *args: made.append(1) or plan_of(*args))
+    program = Program(circuit)
+    store = circuit.__dict__["operations"]
+    before = len(store.params)
+    for shots in (1, 100, 1, 700):
+        program.sample_measurements(shots)
+    assert len(made) == 1 and (_backend._native() is None or len(store.params) == before)
+    # A changed table is still seen.
+    circuit.operations[0].params["prob"] = 1.0
+    program.sample_measurements(1)
+    assert len(made) == 2
