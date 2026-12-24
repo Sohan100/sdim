@@ -236,12 +236,12 @@ def free_module_locks(line):
             lock.release()
 
 
-def _at_line(number, act, work):
+def _at_line(number, act, work, files=(module.__file__,)):
     """Runs work() with act() before the line `number` that circuit.py runs in it.  (the line or None, the result)"""
     seen, line = [0], [None]
 
     def trace(frame, event, _):
-        if frame.f_code.co_filename != module.__file__:
+        if frame.f_code.co_filename not in files:
             return None
         if event == "line":
             seen[0] += 1
@@ -556,6 +556,111 @@ def test_a_circuit_is_used_after_an_exception(mode, change, body):
         assert _calls(circuit) == now + _calls(one) + more and _in_arrays(circuit, _calls(circuit)), number
         assert _calls(circuit * 2) == 2 * _calls(circuit), number
     assert number > 1
+
+
+@pytest.mark.parametrize("change", ["mpp", "wider", "data", "gate", "double"])
+@pytest.mark.parametrize("in_place", [True, False])
+@pytest.mark.parametrize("as_list", [True, False])
+def test_the_mark_of_a_product_while_calls_come(mode, change, in_place, as_list):
+    """A handler adds calls to a circuit with an ancilla while it is repeated: the mark fits the calls."""
+    def make():
+        circuit = from_stim("H 0 1\nMPP X0*X1\nM 0\n")
+        if as_list:
+            circuit.operations
+        return circuit
+
+    def act(circuit):
+        if change == "mpp":
+            circuit += from_stim("MPP Z0*Z1\nM 1\n")
+        elif change == "wider":
+            circuit += _late()
+        elif change == "double":
+            circuit *= 2
+        else:
+            circuit.add_gate("X", 2 if change == "data" else 0)
+
+    def repeat(circuit):
+        if in_place:
+            circuit *= 3
+            return circuit
+        return circuit * 3
+    good, wrong, number, line = set(), [], 0, ""
+    for early in (True, False):
+        circuit = make()
+        if early:
+            act(circuit)
+        made = repeat(circuit)
+        if not early:
+            act(circuit)
+        good.add((_state(circuit), _state(made)))
+    while line is not None:
+        number, circuit = number + 1, make()
+        line, made = _at_line(number, lambda: act(circuit), lambda: repeat(circuit), (module.__file__, _ancilla.__file__))
+        if line is None:
+            break
+        if (_state(circuit), _state(made)) not in good:
+            wrong.append((number, line, _state(circuit)[1:], _state(made)[1:]))
+    assert number > 20 and not wrong
+
+
+@pytest.mark.parametrize("work", ["product", "imul", "sum", "sum_behind", "iadd"])
+@pytest.mark.parametrize("again", [True, False])
+@pytest.mark.parametrize("as_list", [True, False])
+def test_a_handler_takes_the_mark_away(mode, work, again, as_list):
+    """It uses the ancilla as data, joins, and with `again` joins a circuit that brings the next ancilla."""
+    def make():
+        circuit = from_stim("H 0 1\nMPP X0*X1\nM 0\n")
+        if as_list:
+            circuit.operations
+        return circuit
+
+    def act(circuit):
+        circuit.add_gate("X", 2)
+        circuit += _late()
+        if again:
+            circuit += from_stim("MPP Z0*Z1\n")
+
+    def result(circuit):
+        if work == "imul":
+            circuit *= 3
+        elif work == "iadd":
+            circuit += piece
+        else:
+            return {"product": lambda: circuit * 3, "sum": lambda: circuit + piece, "sum_behind": lambda: piece + circuit}[work]()
+        return circuit
+    for piece in (_late(), from_stim("MPP Z0*Z1\nMPP X0*X1\n"))[:1 if work in ("product", "imul") else 2]:
+        good, number, line = set(), 0, ""
+        for early in (True, False):
+            circuit = make()
+            if early:
+                act(circuit)
+            made = result(circuit)
+            if not early:
+                act(circuit)
+            good.add((_state(circuit), _state(made)))
+        while line is not None:
+            number, circuit = number + 1, make()
+            line, made = _at_line(number, lambda: act(circuit), lambda: result(circuit), (module.__file__, _ancilla.__file__))
+            assert line is None or (_state(circuit), _state(made)) in good, (number, line)
+        assert number > 20
+
+
+@pytest.mark.parametrize("handler", ["join", "gate", "list"])
+@pytest.mark.parametrize("loops", [True, False])
+def test_a_snapshot_has_the_calls_of_its_version(mode, loops, handler):
+    for name in ("held", "joined", "stim_nested"):
+        number, line = 0, ""
+        while line is not None:
+            number, circuit = number + 1, CIRCUITS[name]()
+            circuit *= 3
+            store = store_of(circuit)
+            store.block_arrays()                # writes the loops out, and keeps them apart
+            line, made = _at_line(number, lambda: _act(handler, circuit), store.folded_store if loops else store.written_store)
+            assert made.folded <= loops and not made.pending, (number, line)
+            if made.version == store.version:       # calls may have come behind the others since then
+                calls = _written_out(made)
+                assert calls == _written_out(store)[:len(calls)], (number, line)
+        assert number > 5
 
 
 def test_a_read_is_no_change(mode):
