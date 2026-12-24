@@ -2545,6 +2545,8 @@ def _refuse_non_clifford_gates(circuits: list, where: str) -> None:
     _native, compile_operations, is_store, shared_fields = (
         _backend._native, _backend.compile_operations, _backend.is_store, _backend.shared_fields)
     native = _native()
+    if _checked_by_reading(circuits):
+        return
     if type(circuits) is list and len(circuits) == 1 and (native is not None or _frame_events_on()):
         store = _open_store(circuits[0])
         if (store is not None and _frame_events_on() and not store.pending and not store.odd
@@ -2642,6 +2644,8 @@ def _references_in_range(operations: list, positions: np.ndarray, seen: np.ndarr
 
 def _check_simulation(circuits: list) -> None:
     """Validate the gates and records together on a previously checked single store."""
+    if _checked_by_reading(circuits):
+        return
     if type(circuits) is list and len(circuits) == 1 and type(circuits[0]) is Circuit:
         store = _open_store(circuits[0])
         if store is not None and (native := _backend._native()) is not None:
@@ -2690,6 +2694,8 @@ def _check_record_references(circuits: list, *, check_gates: bool = False) -> No
     Each distinct expression is parsed once, so repeated detectors cost a dictionary lookup.
     With check_gates, refuse non-Clifford gates before parsing any detector.
     """
+    if _checked_by_reading(circuits):
+        return
     _native, compile_operations, is_store, shared_fields = (
         _backend._native, _backend.compile_operations, _backend.is_store, _backend.shared_fields)
     if type(circuits) is list and len(circuits) == 1 and type(circuits[0]) is Circuit:
@@ -4467,9 +4473,15 @@ def _open_store(circuit):
         operations = circuit.__dict__.get("operations")
     else:
         operations = getattr(circuit, "__dict__", {}).get("operations")
-    if type(operations) is _OperationStore and not operations.closed and not (operations.nodes and operations.exposed()):
+    if (type(operations) is _OperationStore and not operations.closed
+            and (operations.unread is not None or not (operations.nodes and operations.exposed()))):
         return operations
     return None
+
+
+def _checked_by_reading(circuits) -> bool:
+    """Whether this is one circuit whose text was read as an object, which has only Clifford gates and sums of records that are there."""
+    return type(circuits) is list and len(circuits) == 1 and (store := _open_store(circuits[0])) is not None and store.unread is not None
 
 
 def _store_blocks(store) -> int:
@@ -5430,7 +5442,7 @@ class Program:
         # The native scan of an open store runs no Python code, so it needs no lock.
         native = _backend._native()
         store = None if native is None else _open_store(circuit)
-        if store is None or native.store_has_gate(store, _NON_CLIFFORD_BYTES) is not False:
+        if store is None or store.unread is None and native.store_has_gate(store, _NON_CLIFFORD_BYTES) is not False:
             with _circuit_lock(circuit):
                 _refuse_unknown_gates([circuit])
         if tableau is None and type(self) is Program:

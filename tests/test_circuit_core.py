@@ -75,7 +75,10 @@ def same_frames(core, circuit, shots, seed, objects=()):
             for a, b in zip(frame_shots(core.copy(), shots, seed, dtype, objects), want):
                 assert np.array_equal(a, b)
         _circuit_core._facts.cache_clear()
-    got = frame_shots(core, shots, seed, dtype, objects)
+    if objects:     # that could have changed, so the object keeps nothing
+        for a, b in zip(frame_shots(core, shots, seed, dtype, objects), want):
+            assert np.array_equal(a, b)
+    got = frame_shots(core, shots, seed, dtype, objects, True)
     assert got is not None
     for a, b in zip(got, want):
         assert a.dtype == b.dtype and np.array_equal(a, b)

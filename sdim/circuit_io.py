@@ -500,7 +500,7 @@ def _read_native(native, text: str, filename) -> Circuit:
         if found is not None:
             # The engines run the object. The arrays for all other code are read when it asks for them.
             circuit = Circuit(found[0].num_qudits, dimension)
-            circuit.__dict__["operations"] = _OperationStore.of_text(store_in_full, found)
+            circuit.__dict__["operations"] = _OperationStore.of_text(store_in_full, (*found, {}))
             return circuit
     return in_full()
 

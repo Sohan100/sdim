@@ -17,6 +17,7 @@ import numpy as np
 
 from . import _backend
 from . import _frame_draws as rules
+from . import _frame_forward
 from . import circuit as _circuit
 from ._frame_forward import _GATE_NS, _THREAD_NS, ForwardPlan, _digits, _Kinds, _plain_rate, _slow_count, _Unusual
 from ._lazy_jit import thread_count
@@ -187,14 +188,16 @@ def _facts(q: int, dtype) -> tuple:
     return dtype, dtype.itemsize, (_plain_rate, _slow_count, _share_shots, *_digits(q), rules.MAX_BLOCK_WORK, _MOST_WRITTEN)
 
 
-def frame_shots(core, shots: int, seed: int, dtype="auto", objects=()):
+def frame_shots(core, shots: int, seed: int, dtype="auto", objects=(), fixed: bool = False):
     """
     (detectors, observables) of shots 0 .. shots - 1, the rows of FrameForward for this seed. `objects` are those of the
-    HeldCircuit, for noise with a table. None where FrameForward gives up too, or for a detector that isn't a sum of records.
+    HeldCircuit, for noise with a table, and `fixed` says that nobody can change them. None where FrameForward gives up too, or for a detector that isn't a sum of records.
     """
     if not _is_prime_dimension(core.dimension):
         return None
     facts = _facts(core.dimension, dtype)
+    if objects and not fixed:
+        core = core.copy()      # which keeps the plan of this call, as the tables can be others at the next one
     out = core.frame_shots(shots, seed, *facts, _backend.native_isa(), None, 0.0)
     if out is not False:
         return out
@@ -595,8 +598,8 @@ def core_of_store(store, num_qudits: int, dimension: int):
 
 def held_core(circuit):
     """
-    (core, objects) of core_of_store or core_of_chp for a circuit as it is now, or None. The store keeps it until it changes, and
-    a circuit that has only been read from a text has it already.
+    (core, objects, known) of core_of_store or core_of_chp for a circuit as it is now, or None. The store keeps it until it changes,
+    and a circuit that has only been read from a text has it already. `known` is a dict for what is found out about the object.
     """
     n, q = circuit.num_qudits, circuit.dimension
     while True:
@@ -619,9 +622,80 @@ def held_core(circuit):
             store._pack()
             continue
         found = core_of_store(store, n, q)
+        if found is not None:
+            found = *found, {}
         if seen == (store.version, len(store.rows)) and not store.pending:
             store.kept_core = *seen, found
             return found
+
+
+class PendingShot(_frame_forward.PendingFrame):
+    """The reference shot of a call on an object, which later changes of the circuit don't reach."""
+
+    def __init__(self, core, seed: int):
+        self.core, self.seed, self.initial = core, seed, None
+        self.plan = self
+
+    n = property(lambda self: self.core.num_qudits)
+    q = property(lambda self: self.core.dimension)
+
+    def circuit(self):
+        """The circuit without its noise and its detectors."""
+        core = self.core
+
+        def add(to, first, end):
+            while first < end:
+                gate, *rest = core.row(first)
+                first += 1
+                if gate == -1:
+                    rounds, body, _ = rest
+                    one = _circuit.Circuit(core.num_qudits, core.dimension)
+                    add(one, first, first + body)
+                    for _ in range(rounds):
+                        to += one
+                    first += body
+                elif 1 <= gate <= 16:
+                    words = rest[1]
+                    to.add_gates(_frame_forward._NAMES[gate], *((words[::2], words[1::2]) if 9 <= gate <= 13 else (words,)))
+                elif gate == 22:
+                    to.add_gates("MUL", rest[1], a=rest[4])
+
+        out = _circuit.Circuit(core.num_qudits, core.dimension)
+        add(out, 0, core.rows())
+        return out
+
+
+def takes_few(store) -> bool:
+    """
+    Whether few_detectors is the faster way for an open store. FrameForward reads the arrays about as fast, but it writes loops
+    out, and there are no arrays yet for a text that has only been read as an object.
+    """
+    return store.unread is not None or store.folded and len(store.rows) >= 32 * 512
+
+
+def few_detectors(circuit, shots: int, n: int, dtype, bit_packed: bool):
+    """
+    (detectors, observables, pending reference) of sdim._frame_forward.few_detectors from the object of the circuit, after a draw
+    from NumPy's and from Python's generator. None, with nothing drawn, for a circuit that the object or its frames can't take.
+    """
+    held = held_core(circuit)
+    if held is None:
+        return None
+    core, objects, known = held
+    if core.num_qudits != n:
+        return None
+    # The other way keeps its plan of tables that somebody could change, and compares them.
+    if objects and circuit.__dict__["operations"].unread is None:
+        return None
+    if (ready := known.get("frames")) is None:
+        # Whether the frames can run doesn't depend on the seed. What this shot prepares stays with the object.
+        ready = known["frames"] = frame_shots(core, 1, 0, dtype, objects, True) is not None
+    if not ready:
+        return None
+    rows = frame_shots(core, shots, _frame_forward._draw_seed(), dtype, objects, True)
+    if bit_packed:
+        rows = tuple(np.packbits(part, axis=1, bitorder="little") for part in rows)
+    return *rows, PendingShot(core, random.getrandbits(64))
 
 
 def held_of(circuit):

@@ -819,6 +819,11 @@ def _small_calls():
     return calls
 
 
+def _circuit_core():
+    from . import _circuit_core as module
+    return module
+
+
 def few_detectors(program, shots: int, dtype, bit_packed: bool):
     """
     The caller holds the lock of the program.
@@ -849,10 +854,17 @@ def few_detectors(program, shots: int, dtype, bit_packed: bool):
     plan = found = None
     if type(store) is _OperationStore and not store.closed:
         # The key of _kept_plan. Calls go from the pending ones to the rows, so in this order none is missed.
-        pending = len(store.pending)
+        pending = 0 if store.unread is not None else len(store.pending)
         if kept is not None and kept[0][0] is store:
             # A round more of a loop leaves the number of rows as it was, but then the store is folded again.
             plan = kept[1] if not store.folded and kept[0] == (store, len(store.rows), pending, n, q, False) else None
+        if (plan is None and shots < _TABLE_SHOTS[q > 2] and _circuit_core().takes_few(store)
+                and (made := _circuit_core().few_detectors(circuit, shots, n, dtype, bit_packed))):
+            det, obs, state["_pending_reference"] = made
+            state["_reference_records"] = state["_measurement_results"] = None
+            state.pop("_lazy_tableau", None)
+            state["_stabilizer_tableau"] = None
+            return det, obs
         if plan is None and shots < _TABLE_SHOTS[q > 2] and q < 1 << 31 and (kept is None or kept[0][0] != "copy"):
             if pending or store.folded:
                 store._packed()

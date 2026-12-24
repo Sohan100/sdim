@@ -40,15 +40,20 @@ def add_sums(c, rng, q, seen, loop):
             c.add_gate("LOGICAL_OBSERVABLE", expr=text)
 
 
-def frames_of(circuit, shots, seed, dtype):
-    """The rows of the frame sampler of today, or None if it gives up."""
-    named = Circuit(circuit.num_qudits, circuit.dimension)
+def named(circuit):
+    """The circuit with the factors of its MUL as `a`, the only name that the frame sampler knows here."""
+    out = Circuit(circuit.num_qudits, circuit.dimension)
     for op in circuit.copy().operations:
         params = dict(op.params or {})
         if op.gate_id == 22:
             params = {"a": params.get("a", params.get("scalar"))}
-        named.add_gate(op.gate_name, *(x for x in (op.qudit_index, op.target_index) if x is not None), **params)
-    plan = plan_of([named], circuit.num_qudits, circuit.dimension)
+        out.add_gate(op.gate_name, *(x for x in (op.qudit_index, op.target_index) if x is not None), **params)
+    return out
+
+
+def frames_of(circuit, shots, seed, dtype):
+    """The rows of the frame sampler of today, or None if it gives up."""
+    plan = plan_of([named(circuit)], circuit.num_qudits, circuit.dimension)
     if plan is None:
         return None
     rows = [np.empty((shots, width), dtype=dtype) for width in plan.widths]

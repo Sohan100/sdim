@@ -14,7 +14,7 @@ from sdim.circuit import _READ_SLOTS, _OperationStore
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
 
-from test_core_of_store import add_sums, held_of  # noqa: E402
+from test_core_of_store import add_sums, held_of, named  # noqa: E402
 from test_noisy_core_shot import random_circuit  # noqa: E402
 
 pytestmark = pytest.mark.skipif(not _backend.native_available(), reason="needs the extension")
@@ -32,6 +32,7 @@ def pair(tmp_path, monkeypatch):
         rng = random.Random(seed)
         circuit = random_circuit(rng, q, 4, size, tables)
         add_sums(circuit, rng, q, held_of(circuit).core.totals()[1], False)
+        circuit = named(circuit)
         path = str(tmp_path / "c.chp")
         write_circuit(circuit, path)
         lazy = read_circuit(path)
