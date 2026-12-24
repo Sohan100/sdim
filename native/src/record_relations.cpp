@@ -132,7 +132,7 @@ template <class Loop, class... Args>
 SDIM_ROWS_AVX512 void run_avx512(Args... args) { Loop::run(args...); }
 #endif
 template <class Loop, class... Args>
-auto loop_for(Isa isa) -> void (*)(Args...) {
+auto loop_for([[maybe_unused]] Isa isa) -> void (*)(Args...) {
 #ifdef SDIM_ROWS_AVX2
     if (isa == Isa::avx512) return run_avx512<Loop, Args...>;
     if (isa == Isa::avx2) return run_avx2<Loop, Args...>;
