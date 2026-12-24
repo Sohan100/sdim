@@ -340,3 +340,32 @@ def test_files_and_pickles(tmp_path):
     for again in (read_circuit(str(tmp_path / "c.chp")), pickle.loads(pickle.dumps(c))):
         assert [(op.name, op.qudit_index, op.params) for op in again.operations] == \
             [(op.name, op.qudit_index, op.params) for op in c.operations]
+
+
+@pytest.mark.parametrize("gate", ["SWEEP", "X", "CNOT"])
+@pytest.mark.parametrize("qudit", [2, 5, -3])
+def test_a_gate_outside_the_circuit_is_refused(qudit, gate, monkeypatch):
+    """Also where the SWEEP gates are left out: a detector sampler and the error model see none of them."""
+    monkeypatch.setattr(gatedata, "_SWEEP_VALUES", True)
+
+    def made(at):
+        c = Circuit(2, 3)
+        c.add_gate("SWEEP", at if gate == "SWEEP" else 0, index=0, pauli="X")
+        if gate == "X":
+            c.add_gate("X", at)
+        elif gate == "CNOT":
+            c.add_gate("CNOT", 0, at)
+        c.add_gate("M", [0, 1])
+        c.add_gate("DETECTOR", expr="rec[-1]")
+        return c
+
+    ways = [lambda c: sample_measurements(c, [[1]]), record_map, lambda c: Program(c).sample_detectors(3),
+            lambda c: next(Program(c).iter_detectors(3)), lambda c: Program(c).sample_detectors(3, method="dem"),
+            DetectorErrorModel.from_circuit]
+    for way in ways:
+        way(made(-1))
+        with pytest.raises(IndexError, match=f"acts on qudit {qudit}, but the (program|circuit) has 2 qudits"):
+            way(made(qudit))
+    if gate == "SWEEP":
+        with pytest.raises(IndexError, match="SWEEP acts on qudit"):
+            without_sweep(made(qudit))

@@ -5375,6 +5375,10 @@ class Program:
     """
     __slots__ = ("_lock", "__dict__", "__weakref__")
 
+    # True in a subclass whose frame shots only its own methods make. The streams of sdim._frame_forward and
+    # sdim._measurement_records, which start from the circuit alone, then leave its calls to them.
+    _own_frames = False
+
     def __init__(self, circuit: Circuit, tableau=None):
         self._lock = RLock()
         # Before the tableau is allocated: a circuit with T can never run here (see sdim.magic).
@@ -5934,7 +5938,7 @@ class Program:
         """
         try:
             if (type(shots) is int and 0 < shots <= _FEW_SHOTS and chunk_size is None and method == "frame"
-                    and reference == "tableau" and (forward := _frame_forward()) is not None):
+                    and reference == "tableau" and not self._own_frames and (forward := _frame_forward()) is not None):
                 with self._lock:
                     rows = forward.few_detectors(self, shots, dtype, bool(bit_packed))
                 if rows is not None:
@@ -6155,7 +6159,7 @@ class Program:
                     return row
             records = None
             if (type(shots) is int and 0 < shots <= _FEW_SHOTS and chunk_size is None and method == "frame"
-                    and reference == "tableau" and (records := _record_fills()) is not None):
+                    and reference == "tableau" and not self._own_frames and (records := _record_fills()) is not None):
                 rows = records.same_records(self, shots, dtype, bool(bit_packed))
                 if rows is not None:
                     return rows
@@ -6562,7 +6566,7 @@ class Program:
             if chunk_size < 1:
                 raise ValueError(f"chunk_size must be at least 1, not {chunk_size}.")
         ways = []
-        if engine == "tableau" and shots < _BEYOND_INT64:
+        if engine == "tableau" and shots < _BEYOND_INT64 and not self._own_frames:
             if not detectors and (records := _record_fills()) is not None:
                 ways.append(lambda: records.record_sampler(self, shots, bit_packed))
             if (forward := _frame_forward()) is not None:

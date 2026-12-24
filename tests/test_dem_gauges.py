@@ -97,7 +97,7 @@ def test_sampled_detectors(q):
         assert abs(det[:, 0].mean() - (q - 1) / 2) < 5 * ((q * q - 1) / 12 / 20_000) ** 0.5
     if q <= 5:
         det, obs = dem.sample(200_000, seed=9)
-        chi_square_test(det, obs, detector_law(c))
+        assert chi_square_test(det, obs, detector_law(c)).passed
 
 
 def test_text_and_lines(tmp_path):
