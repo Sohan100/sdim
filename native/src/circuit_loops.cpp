@@ -666,7 +666,7 @@ bool second_round(PyObject* x, PyObject* more) {
     std::int64_t at = 0;
     if (!instruction_int64(PyList_GET_ITEM(starts, count - size), at) || at < 0 || at >= rows || rows >= kMaxRows)
         return false;
-    const nb::object covered = index_object(rows + 1);
+    const nb::object covered = index_object(rows + 1), after = next_version(x);
     if (PyByteArray_Resize(held, static_cast<Py_ssize_t>((rows + 1) * static_cast<std::int64_t>(sizeof(StoreRow)))) < 0)
         throw nb::python_error();
     StoreRow* all = reinterpret_cast<StoreRow*>(PyByteArray_AS_STRING(held));
@@ -682,6 +682,7 @@ bool second_round(PyObject* x, PyObject* more) {
     PyList_SetItem(nodes, count - size, Py_NewRef(node.ptr()));
     cut(nodes, count - size + 1);
     cut(starts, count - size + 1);
+    set_slot(x, store_slots.version, after);
     set_slot(x, store_slots.covered, covered);
     set_slot(x, store_slots.folded, nb::borrow(Py_True));
     return true;
@@ -738,11 +739,16 @@ bool store_again(nb::handle a, nb::handle b, std::int64_t made) {
         return false;
     StoreRow& row = reinterpret_cast<StoreRow*>(PyByteArray_AS_STRING(get(x, store_slots.rows)))[at];
     if (row.gate != kLoopGate || row.param != times) return false;
+    // The number of rows stays as it is, so the version alone says that this is another circuit.
     const nb::object count = index_object(times + 1), held = nb::borrow(body);
     const nb::object longer = take(PyTuple_Pack(2, held.ptr(), count.ptr()));
     // Making them can run a collection, and that Python code.
-    if (rows_of(x) <= at || PyList_GET_SIZE(nodes) != last + 1 || PyList_GET_ITEM(nodes, last) != loop) return false;
+    if (rows_of(x) <= at || PyList_GET_SIZE(nodes) != last + 1 || PyList_GET_ITEM(nodes, last) != loop
+        || number(x, store_slots.readers) != 0)
+        return false;
+    const nb::object after = next_version(x);
     reinterpret_cast<StoreRow*>(PyByteArray_AS_STRING(get(x, store_slots.rows)))[at].param = times + 1;
+    set_slot(x, store_slots.version, after);
     if (PyList_SetItem(nodes, last, Py_NewRef(longer.ptr())) < 0) throw nb::python_error();
     return true;
 }
@@ -893,7 +899,7 @@ bool store_behind(PyObject* x, PyObject* y, std::int64_t made, PyObject* shared)
         calls = nb::borrow(store);
     }
     const nb::object key = take(PyLong_FromVoidPtr(leaf.ptr())), at = index_object(rows[0]);
-    const nb::object count = index_object(made), covered = index_object(rows[0] + rows[1]);
+    const nb::object count = index_object(made), covered = index_object(rows[0] + rows[1]), after = next_version(x);
     // One more round of a loop, or the second one, is store_again's or Python's.
     PyObject* last = PyList_GET_ITEM(store_slot(x, store_slots.nodes), list(x, store_slots.nodes) - 1);
     if (last == leaf.ptr()) return false;
@@ -914,6 +920,7 @@ bool store_behind(PyObject* x, PyObject* y, std::int64_t made, PyObject* shared)
     node.keep();
     set_slot(x, store_slots.covered, covered);
     set_slot(x, store_slots.checked, count);
+    set_slot(x, store_slots.version, after);
     if (PyDict_SetItem(store_slot(x, store_slots.joined), key.ptr(), now.ptr()) < 0) PyErr_Clear();
     // Last, as dropping what they hold can run other code.
     set_slot(x, store_slots.cache, nb::none());
