@@ -38,6 +38,7 @@ The fills use the generators of [frame-events.md](frame-events.md) with the doma
 - The random records have the numbers $f = 0, 1, \ldots, F - 1$ in the order of the circuit. A fill block has 1024 of them, and $B = \lceil F / 1024 \rceil$.
 - The values for the shots $64g .. 64g + 63$ come from the generator with the pair number $gB + \lfloor f / 1024 \rfloor$. The rest of the rule is the one for a fill block in section 5 of that page, with $u = 0$.
 - At q = 2 a fill is one word for 64 shots, so a random outcome costs one random bit for each shot.
+- At q > 2 a call of up to 8 shots computes 1 or 8 columns of the 64 of a group. The values in them do not depend on the others.
 
 The key is that of the events, made from one 64-bit draw of NumPy's global generator. A row depends on the circuit, q, the seed and the number of the shot, and on nothing else.
 

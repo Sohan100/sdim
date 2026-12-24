@@ -337,11 +337,12 @@ SDIM_RR_INLINE void bit_rows(const Plan& p, const Job& job, int64_t done, int64_
     if (!plain) write_columns(out, out_stride, count, 0, n, job.item, job.out + done * n * job.item, job.how, job.isa);
 }
 
-// q > 2, for the shots of `groups` groups of 64.
-template <class T>
+// q > 2, for the shots of `groups` groups of 64. Up to 8 shots take kColumns columns, 1 or 8, in place of the 64 of a group. The
+// first 8 values of a fill are those of the first step of its generators, whatever the others are.
+template <class T, int64_t kColumns = 0>
 SDIM_RR_INLINE void value_rows(const Plan& p, const Job& job, int64_t done, int64_t count, int64_t groups, Scratch& s) {
     constexpr int64_t kSlack = 8 / sizeof(T);
-    const int64_t n = p.size(), S = 64 * groups, width = p.fill_width;
+    const int64_t n = p.size(), S = kColumns ? kColumns : 64 * groups, width = p.fill_width;
     const auto q = static_cast<T>(p.q);
     const auto wide = static_cast<uint64_t>(p.q);
     const auto words = [](int64_t values) { return static_cast<size_t>((values + kSlack - 1) / kSlack); };
@@ -361,6 +362,11 @@ SDIM_RR_INLINE void value_rows(const Plan& p, const Job& job, int64_t done, int6
         const Record& r = p.records[static_cast<size_t>(j)];
         T* v = rec + j * S;
         if (r.detector < 0) {
+            if constexpr (kColumns != 0) {
+                for (int64_t i = 0; i < kColumns; ++i) v[i] = static_cast<T>(high(fill[i], wide));
+                fill += width;
+                continue;
+            }
             for (int64_t g = 0; g < groups; ++g) {
                 for (int64_t i = 0; i < 64; i += width) {
                     for (int64_t w = 0; w < width; ++w) {
@@ -446,10 +452,19 @@ SDIM_RR_INLINE void all_rows(const Plan& p, const Job& job, Scratch& s) {
                 bit_rows<8>(p, job, done, now, s);
             }
         } else {
+            const auto rows = [&]<class T>(T) {
+                if (now == 1) {
+                    value_rows<T, 1>(p, job, done, now, 1, s);
+                } else if (now <= 8) {
+                    value_rows<T, 8>(p, job, done, now, 1, s);
+                } else {
+                    value_rows<T>(p, job, done, now, (now + 63) / 64, s);
+                }
+            };
             switch (value_bytes(p.q)) {
-                case 1: value_rows<uint8_t>(p, job, done, now, (now + 63) / 64, s); break;
-                case 2: value_rows<uint16_t>(p, job, done, now, (now + 63) / 64, s); break;
-                default: value_rows<uint32_t>(p, job, done, now, (now + 63) / 64, s); break;
+                case 1: rows(uint8_t{}); break;
+                case 2: rows(uint16_t{}); break;
+                default: rows(uint32_t{}); break;
             }
         }
         done += now;
