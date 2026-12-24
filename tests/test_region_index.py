@@ -1,5 +1,8 @@
 """`detecting_regions` on the circuit object against the way through Python, which a build without the extension takes."""
 
+import signal
+import time
+
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
@@ -130,3 +133,34 @@ def test_threads():
     with ThreadPoolExecutor(6) as pool:
         assert all(pool.map(lambda _: detecting_regions(circuit) == want, range(12)))
         assert all(pool.map(lambda _: shared == want, range(12)))
+
+
+@pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="needs a timer signal")
+def test_a_signal_stops_the_walk():
+    """Every detector reaches back to the start here, so the walk takes far longer than the timer."""
+    circuit, body = Circuit(3, 3), Circuit(3, 3)
+    circuit.add_gate("RESET", [0, 1, 2])
+    body.add_gate("CNOT", 0, 1)
+    body.add_gate("CNOT_INV", 2, 1)
+    body.add_gate("N1", 0, prob=0.01, noise_channel="f")
+    body.add_gate("M", 1)
+    body.add_gate("RESET", 1)
+    body.add_gate("DETECTOR", expr="rec[-1]")
+    circuit += body * 100_000
+
+    class Stop(Exception):
+        pass
+
+    def stop(*_):
+        raise Stop
+
+    before = signal.signal(signal.SIGALRM, stop)
+    try:
+        signal.setitimer(signal.ITIMER_REAL, 0.3)
+        start = time.monotonic()
+        with pytest.raises(Stop):
+            detecting_regions(circuit)
+        assert time.monotonic() - start < 5
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, before)

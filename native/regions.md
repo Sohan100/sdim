@@ -15,3 +15,6 @@ jumping in front of the next one that is.
 
 With `ignore_anticommutation_errors` the walk drops what a random outcome reaches. Without it the walk gives up there, and
 `sdim._regions` finds the target and words the error.
+
+Ctrl+C ends the walk. It counts the entries of the sets that it goes over and looks for signals after every 65,536 of them. A copy
+of all sets to a larger place isn't interrupted, which can take a second when they fill gigabytes.

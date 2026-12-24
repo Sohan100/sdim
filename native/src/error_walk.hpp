@@ -4,6 +4,7 @@
 
 #include "circuit_core.hpp"
 #include "dem_parts.hpp"
+#include "signals.hpp"
 
 #include <algorithm>
 #include <cstddef>
@@ -42,6 +43,14 @@ public:
     std::vector<Reached> maps;      // X and Z of each qudit
     std::vector<Reached> probes;    // of each noise gate, in the order of the walk
 
+    // Counts work, and lets Ctrl+C through after enough of it. An error of the handler ends the walk.
+    void worked(size_t amount) {
+        work_ += amount;
+        if (work_ < kWork) return;
+        work_ = 0;
+        signals_.check();
+    }
+
     bool empty(const Reached& r) const { return ends_[r.set] == ends_[r.set + 1]; }
     size_t size(const Reached& r) const { return ends_[r.set + 1] - ends_[r.set]; }
 
@@ -54,6 +63,7 @@ public:
     Reached make(const std::vector<std::pair<uint32_t, uint32_t>>& entries) {
         if (entries.empty()) return {};
         Reached none;
+        worked(entries.size());
         room(none, entries.size());
         size_t k = ends_.back();
         for (const auto& [target, coefficient] : entries) {
@@ -81,6 +91,7 @@ public:
             a.scale = static_cast<uint32_t>(both);      // q is prime
             return;
         }
+        worked(size(a) + size(b));
         room(b, size(a) + size(b));
         const size_t old = ends_.back(), i1 = ends_[a.set + 1], j1 = ends_[b.set + 1];
         size_t i = ends_[a.set], j = ends_[b.set], k = old;
@@ -202,6 +213,9 @@ private:
         b.set = moved[b.set];
     }
 
+    static constexpr size_t kWork = size_t{1} << 16;
+    Signals signals_;
+    size_t work_ = 0;                               // since the last look at the signals
     uint64_t d_;
     std::vector<size_t> ends_;                      // set i has the entries ends[i] .. ends[i + 1] - 1
     std::vector<uint32_t> targets_, coefs_;
@@ -519,6 +533,7 @@ private:
             --left;
             if (!look || left == 0) continue;
             ++since;
+            sets_.worked(at.state.size());
             int64_t times = left / since;
             if (at.pending == pending_ && (!still() || (times = passes(at, times)) > 0) && state(at.state, true)) {
                 if (times > 0 && !skip(at, times)) return false;
@@ -721,6 +736,7 @@ private:
         if (g == 0) return true;        // the identity
         // A loop whose rounds are not alike is walked round by round. A circuit too large to write out has to end early.
         steps_ += 1 + words;
+        sets_.worked(static_cast<size_t>(1 + words));
         if (steps_ > kMostSteps && !writable()) return false;
         if (g == kCoreTick) {
             --ir_;
