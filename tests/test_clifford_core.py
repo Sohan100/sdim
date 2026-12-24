@@ -5,6 +5,8 @@ with the data read and written from either side.
 
 import copy
 import pickle
+import subprocess
+import sys
 
 import numpy as np
 import pytest
@@ -52,3 +54,83 @@ def test_changing_a_string_leaves_what_was_read_and_copied(q, n):
         with pytest.raises(error):
             changed[index] = value
     assert changed == want
+
+
+class Named(CliffordString):
+    pass
+
+
+@pytest.mark.parametrize("q", (2, 3, 5))
+def test_a_subclass_keeps_its_own_attributes_and_the_dimension_stays(q):
+    string = Named(70, q)
+    string.name = "mine"
+    string *= string
+    string[0] = "H"
+    for made in (string, copy.copy(string), copy.deepcopy(string), pickle.loads(pickle.dumps(string))):
+        assert type(made) is Named and made.name == "mine" and made == string
+    for one in (string, string * string):
+        with pytest.raises(AttributeError, match="cannot be assigned"):
+            one.dimension = 7
+
+
+@pytest.mark.parametrize("q", PRIMES)
+def test_the_product_in_place_writes_over_memory_that_nothing_else_reads(q):
+    a, b = CliffordString.random(100, q, rng=1), CliffordString.random(100, q, rng=2)
+    held = a * b
+    address = held._data.ctypes.data
+    held *= b
+    assert held == (a * b)._mul_python(b)
+    in_place = hasattr(CliffordString, "_view")         # only the extension holds the memory
+    assert not in_place or held._data.ctypes.data == address
+    read = held._data[..., ::2]          # a part of the memory, which now stays as it is
+    before = read.copy()
+    held *= held
+    assert np.array_equal(read, before)
+    assert not in_place or held._data.ctypes.data != address
+
+
+def test_another_thread_that_changes_a_string_while_it_is_being_held():
+    a = CliffordString.random(130, rng=1)
+    a * a
+
+    class Meddling(CliffordString):
+        def _for_core(self):
+            a._data = a._data.copy()         # the string lets go of what it held
+            return super()._for_core()
+
+    for q_string in (CliffordString.random(130, rng=2),):
+        b = Meddling(q_string)
+        assert a * b == a._mul_python(q_string)
+
+
+@pytest.mark.parametrize("q", (2, 3, 5))
+def test_threads_on_one_string_do_not_crash(q):
+    script = """if True:
+        import sys, threading
+        from sdim._clifford_string import CliffordString
+        sys.setswitchinterval(1e-6)
+        q = %d
+        p = CliffordString.random(300, q, rng=1)
+        other = CliffordString.random(300, q, rng=2)
+
+        def write():
+            for k in range(20000):
+                try:
+                    p[0:2] = other[0:2]
+                    p[k %% 300] = "H"
+                    p.__imul__(other)
+                except Exception:
+                    pass
+
+        thread = threading.Thread(target=write)
+        thread.start()
+        while thread.is_alive():
+            b = CliffordString(other)
+            try:
+                b * (p * b), p * p, p == b, p[5], p.inverse(), p ** 3, p.copy()
+                b *= p
+            except Exception:
+                pass
+        """ % q
+    done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=600)
+    assert done.returncode == 0, done.stderr

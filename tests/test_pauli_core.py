@@ -5,10 +5,13 @@ which arrays of strings still go through, and with the attributes made from eith
 
 import copy
 import pickle
+import subprocess
+import sys
 
 import numpy as np
 import pytest
 
+from sdim import _backend
 from sdim._pauli_string import PauliString
 
 # Both sides of each limit of the words' type, 2**16 where the kernel reduces each product, and the largest prime.
@@ -113,3 +116,125 @@ def test_strings_that_do_not_go_together():
     assert a != "XZ" and a * 1j == 1j * a
     with pytest.raises(TypeError):
         a * "XZ"
+
+
+@pytest.mark.parametrize("q", (2, 5))
+def test_a_string_refuses_to_have_its_parts_assigned(q):
+    p, _ = pair_of(q, 3)
+    before = labels(p * p)
+    for name, way in (("x", "p[k] = v"), ("z", "p[k] = v"), ("phase", "times_phase"), ("dimension", "new string")):
+        for string in (p, p * p, p.times_phase(1)):
+            with pytest.raises(AttributeError, match="cannot be assigned") as error:
+                setattr(string, name, getattr(string, name))
+            assert way in str(error.value)
+    assert labels(p * p) == before
+
+
+@pytest.mark.parametrize("q", (2, 3, 65537))
+def test_a_string_made_again_forgets_what_it_held(q):
+    p, _ = pair_of(q, 5)
+    p * p
+    p.__init__([1, 0], [0, 1], q, 1)
+    assert p == PauliString([1, 0], [0, 1], q, 1) and labels(p * PauliString.identity(2, q)) == labels(p)
+
+
+@pytest.mark.parametrize("q", (2, 3))
+def test_a_bool_is_no_qudit(q):
+    p, _ = pair_of(q, 3)
+    for string in (p, p * p):
+        for index in (True, False, np.bool_(True)):
+            with pytest.raises(TypeError):
+                string[index]
+            with pytest.raises(TypeError):
+                string[index] = "X"
+
+
+class Named(PauliString):
+    pass
+
+
+@pytest.mark.parametrize("q", (2, 3))
+def test_a_subclass_keeps_its_own_attributes(q):
+    p = Named([1, 0, 1], [0, 1, 1], q)
+    p.name = "mine"
+    p * p
+    p[0] = "Z"
+    p *= p
+    p /= 1
+    p[1:] = "X"
+    for made in (p, copy.copy(p), copy.deepcopy(p), pickle.loads(pickle.dumps(p))):
+        assert type(made) is Named and made.name == "mine" and made == p
+
+
+def test_another_thread_that_changes_a_string_while_it_is_being_held():
+    """The second string's preparation runs Python code, in which the first one is let go of."""
+    n = 130
+    p = PauliString([1] * n, [0] * n)
+    p * PauliString.identity(n)
+
+    class Meddling(PauliString):
+        def _for_core(self):
+            p._thaw()
+            return super()._for_core()
+
+    made = p * Meddling([0] * n, [1] * n)
+    assert made == PauliString([1] * n, [0] * n) * PauliString([0] * n, [1] * n)
+    for operator in (lambda a, b: a.commutes(b), lambda a, b: a == b, lambda a, b: a.__imul__(b)):
+        p * p
+        operator(p, Meddling([0] * n, [1] * n))
+
+
+def test_threads_on_one_string_do_not_crash():
+    """In a process of its own.  A read while another thread writes may raise."""
+    script = """if True:
+        import sys, threading, numpy as np
+        from sdim._pauli_string import PauliString
+        sys.setswitchinterval(1e-6)
+        x = np.ones(300, dtype=np.int64)
+        p = PauliString(x, x)
+
+        def write():
+            for k in range(30000):
+                try:
+                    p.__itruediv__(-1)
+                    p[k % 300] = "Y"
+                except Exception:
+                    pass
+
+        thread = threading.Thread(target=write)
+        thread.start()
+        while thread.is_alive():
+            b = PauliString(x, x)
+            try:
+                b * (p * b), p * p, p.commutes(b), p == b, p[5]
+                b *= p
+            except Exception:
+                pass
+        """
+    done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=600)
+    assert done.returncode == 0, done.stderr
+
+
+def test_the_kernels_refuse_arrays_of_the_wrong_type_or_alignment():
+    native = _backend._native()
+    if native is None:
+        pytest.skip("sdim._native is not in use")
+    bits, phases = np.zeros((2, 4, 2), dtype=np.uint64), np.zeros(4, dtype=np.uint8)
+    assert native.pauli_sign_of_row(bits, phases, 1) == 0
+
+    def shifted(like):
+        room = np.zeros(like.nbytes + 1, dtype=np.uint8)
+        return np.ndarray(like.shape, like.dtype, room, 1)
+
+    for wrong in ((bits.astype(np.float64), phases, 1), (bits.astype(">u8"), phases, 1), (shifted(bits), phases, 1),
+                  (bits, phases.astype(np.int8), 1), (bits, phases, 4), (bits[:, :, ::2], phases, 1)):
+        with pytest.raises((ValueError, BufferError)):
+            native.pauli_sign_of_row(*wrong)
+    row = np.zeros(2, dtype=np.uint64)
+    with pytest.raises((ValueError, TypeError)):
+        native.pauli_bits_commutator(shifted(row), row, row, row)
+    with pytest.raises((ValueError, TypeError)):
+        native.pauli_bits_commutator(row.astype(">u8"), row, row, row)
+    planes = np.zeros((6, 2), dtype=np.uint64)
+    with pytest.raises((ValueError, TypeError)):
+        native.clifford_then_qubits(shifted(planes), planes, planes.copy())

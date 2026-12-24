@@ -18,7 +18,7 @@ import numpy as np
 
 from . import _backend
 from ._pauli_direct import through_once
-from ._pauli_items import PauliItems
+from ._pauli_items import _OWN, PauliItems
 from ._pauli_rows import _pack, _state_type, _unpack, run_rows
 from ._pauli_run import PauliRun
 from ._primes import isprime
@@ -54,12 +54,31 @@ class _PlainCore:
     def __eq__(self, other):
         return self._eq_python(other) if isinstance(other, PauliString) else NotImplemented
 
+    def __getitem__(self, index):
+        return self._getitem_python(index)
+
     def __setitem__(self, index, value):
         self._setitem_python(index, value)
 
     def commutes(self, other):
         """Whether the two commute, string by string."""
         return self._commutes_python(other)
+
+    @property
+    def dimension(self) -> int:
+        return self.__dict__["dimension"]
+
+    @dimension.setter
+    def dimension(self, value):
+        raise AttributeError("a PauliString's dimension cannot be assigned; make a new string.")
+
+    @property
+    def phase(self) -> np.ndarray:
+        return self.__dict__["phase"]
+
+    @phase.setter
+    def phase(self, value):
+        raise AttributeError("a PauliString's phase cannot be assigned; use p *= -1 or p /= 1j, or p.times_phase(k).")
 
     def _state(self):
         return None
@@ -152,10 +171,12 @@ class PauliString(_Core, PauliItems):
     """
 
     __array_ufunc__ = None      # so that an array on the left asks for __rmul__
+    _in_extension = _Core is not _PlainCore
 
-    # The operators *, *=, ==, len, p[k] = v and commutes are those of the base class, which takes single strings in
+    # The operators *, *=, ==, len, p[k], p[k] = v and commutes are those of the base class, which takes single strings in
     # the extension and calls the methods _..._python here for the rest.
-    dimension, phase, _ints, _words, _labels_shape, _letters = (_Held() for _ in range(6))
+    # `dimension` and `phase` are properties of the base class, which refuse assignment.
+    _ints, _words, _labels_shape, _letters = (_Held() for _ in range(4))
 
     def __init__(self, x, z, dimension: int = 2, phase=0):
         """
@@ -170,6 +191,7 @@ class PauliString(_Core, PauliItems):
             raise ValueError(f"x and z must have the same shape (..., n), not {x.shape} and {z.shape}.")
         order = 4 if q == 2 else q
         phase = np.broadcast_to(_reduce(phase, order, "phase"), x.shape[:-1])
+        self._forget()      # __init__ may be called again
         self._set(x, z, phase, q)
 
     # A string is `dimension`, `phase`, `_labels_shape` and its labels, as `_ints` (x and z) or `_words` (the form of
@@ -177,6 +199,9 @@ class PauliString(_Core, PauliItems):
     # `_letters` is None or weyl_phase, so it depends on the labels and on `phase`.  Who makes a string from the
     # attributes of another must drop it when either changes.  _set, _of_words and times_phase make strings, and all
     # others go through them.
+    def _set_in_base(self, index, label):
+        _Core.__setitem__(self, index, label)
+
     def _fill(self):
         """The attributes of a string that the extension holds."""
         state = self._state()
@@ -205,14 +230,17 @@ class PauliString(_Core, PauliItems):
         return q, self._labels_shape[0], int(self.phase), *words
 
     def __reduce__(self):
-        return type(self)._of, (np.array(self.x), np.array(self.z), np.array(self.phase), self.dimension)
+        own = {name: value for name, value in self.__dict__.items() if name not in _OWN}
+        parts = np.array(self.x), np.array(self.z), np.array(self.phase), self.dimension
+        return type(self)._of, parts, own or None
 
     def _set(self, x, z, phase, q):
-        self.dimension, self.phase = q, np.asarray(phase).view()
-        self._ints, self._words, self._labels_shape = (x.view(), z.view()), None, x.shape
-        self._letters = None
-        for part in (*self._ints, self.phase):
-            part.flags.writeable = False
+        # Into __dict__ directly, which is quicker than through the class, and `dimension` and `phase` refuse.
+        x, z, phase = x.view(), z.view(), np.asarray(phase).view()
+        made = self.__dict__
+        made["dimension"], made["phase"], made["_labels_shape"] = q, phase, x.shape
+        made["_ints"], made["_words"], made["_letters"] = (x, z), None, None
+        x.flags.writeable = z.flags.writeable = phase.flags.writeable = False
 
     @classmethod
     def _of(cls, x, z, phase, q):
@@ -229,10 +257,11 @@ class PauliString(_Core, PauliItems):
         letters is weyl_phase, if it is known.
         """
         made = cls.__new__(cls)
-        made.dimension, made.phase = q, np.asarray(phase, dtype=np.int64).view()
-        made._ints, made._words, made._labels_shape = None, (x, z), (*made.phase.shape, n)
-        made._letters = letters
-        for part in (x, z, made.phase):
+        phase = np.asarray(phase, dtype=np.int64).view()
+        into = made.__dict__
+        into["dimension"], into["phase"], into["_labels_shape"] = q, phase, (*phase.shape, n)
+        into["_ints"], into["_words"], into["_letters"] = None, (x, z), letters
+        for part in (x, z, phase):
             part.flags.writeable = False
         return made
 
@@ -277,9 +306,17 @@ class PauliString(_Core, PauliItems):
     def x(self) -> np.ndarray:
         return self._labels()[0]
 
+    @x.setter
+    def x(self, value):
+        raise AttributeError("a PauliString's x cannot be assigned; use p[k] = v or make a new string.")
+
     @property
     def z(self) -> np.ndarray:
         return self._labels()[1]
+
+    @z.setter
+    def z(self, value):
+        raise AttributeError("a PauliString's z cannot be assigned; use p[k] = v or make a new string.")
 
     # ----------------------------------------------------------------------------------------
     # Making strings

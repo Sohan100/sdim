@@ -285,6 +285,19 @@ class _Held:
         return string.__dict__[self.name]
 
 
+class _Fixed(_Held):
+    """The dimension, which only this module writes, into the string's __dict__."""
+
+    def __get__(self, string, owner=None):
+        if string is None:
+            return self
+        made = string.__dict__.get(self.name)
+        return made if made is not None else super().__get__(string, owner)
+
+    def __set__(self, string, value):
+        raise AttributeError("a CliffordString's dimension cannot be assigned; make a new string.")
+
+
 class CliffordString(_Core):
     """
     n Clifford operations, one for each qudit, each up to its global phase.
@@ -328,7 +341,7 @@ class CliffordString(_Core):
 
     # The operators *, *=, ==, len, c[k] = name, copy and inverse are those of the base class.  In the extension it
     # holds the data and calls the methods _..._python here for what it does not take.
-    dimension, _n = _Held(), _Held()
+    dimension, _n = _Fixed(), _Held()
 
     @property
     def _data(self) -> np.ndarray:
@@ -354,7 +367,8 @@ class CliffordString(_Core):
         return self.dimension, self._n, self._data
 
     def __reduce__(self):
-        return type(self)._of, (self._data.copy(), self._n, self.dimension)
+        own = {name: value for name, value in self.__dict__.items() if name not in ("dimension", "_n", "_array")}
+        return type(self)._of, (self._data.copy(), self._n, self.dimension), own or None
 
     def _set(self, data, n, q):
         self.__dict__["dimension"], self.__dict__["_n"], self._data = q, n, data

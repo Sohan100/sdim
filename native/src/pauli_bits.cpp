@@ -20,14 +20,18 @@ using Rows = nb::ndarray<U64, nb::shape<2, -1>, nb::c_contig, nb::device::cpu>;
 using Labels = nb::ndarray<const I64, nb::ndim<1>, nb::device::cpu>;
 using LabelsOut = nb::ndarray<I64, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
 
+// NumPy arrays may be misaligned, which the loops over words must not be given.
+bool aligned(const void* at) { return reinterpret_cast<std::uintptr_t>(at) % 8 == 0; }
+
 void need(bool good) {
-    if (!good) throw nb::value_error("the rows of a Pauli string have the wrong lengths");
+    if (!good) throw nb::value_error("the rows of a Pauli string have the wrong lengths or are misaligned");
 }
 
 // 1 if the two strings anticommute.
 int commutator(Words x1, Words z1, Words x2, Words z2) {
     const std::size_t words = x1.shape(0);
-    need(z1.shape(0) == words && x2.shape(0) == words && z2.shape(0) == words);
+    need(z1.shape(0) == words && x2.shape(0) == words && z2.shape(0) == words && aligned(x1.data()) &&
+         aligned(z1.data()) && aligned(x2.data()) && aligned(z2.data()));
     const U64 *a = x1.data(), *b = z1.data(), *c = x2.data(), *d = z2.data();
     U64 all = 0;
     for (std::size_t k = 0; k < words; ++k) all ^= (b[k] & c[k]) ^ (a[k] & d[k]);
@@ -37,7 +41,7 @@ int commutator(Words x1, Words z1, Words x2, Words z2) {
 // The bits of x and z, int64 0 or 1 with any stride.
 void pack(Labels x, Labels z, Rows out) {
     const std::size_t n = x.shape(0), words = out.shape(1);
-    need(z.shape(0) == n && words == (n + 63) / 64);
+    need(z.shape(0) == n && words == (n + 63) / 64 && aligned(x.data()) && aligned(z.data()) && aligned(out.data()));
     const Labels* parts[2] = {&x, &z};
     for (std::size_t part = 0; part < 2; ++part) {
         const I64* from = parts[part]->data();
@@ -63,7 +67,7 @@ void pack(Labels x, Labels z, Rows out) {
 
 void unpack(Words row, LabelsOut out) {
     const std::size_t n = out.shape(0);
-    need(row.shape(0) == (n + 63) / 64);
+    need(row.shape(0) == (n + 63) / 64 && aligned(row.data()) && aligned(out.data()));
     const U64* from = row.data();
     I64* to = out.data();
     for (std::size_t k = 0; k < n; ++k) to[k] = static_cast<I64>((from[k >> 6] >> (k & 63)) & 1);

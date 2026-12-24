@@ -10,7 +10,7 @@ from __future__ import annotations
 import numpy as np
 
 from . import _backend
-from ._pauli_string import PauliString, check_dimension
+from ._pauli_string import PauliString, check_dimension, dot
 
 _CODE = (0, 3, 1, 2)        # by 2 x + z
 _SIGNS = tuple(np.complex128(value) for value in (1, 1j, -1, -1j))
@@ -22,6 +22,11 @@ def _ones(words) -> int:
 
 
 _sign_of_row = getattr(_backend._native(), "pauli_sign_of_row", None)
+
+
+def _odd_sign(x, z, phase, q: int):
+    """PauliString.sign of one string at odd q: w to the exponent in front of the Weyl operator."""
+    return np.exp(2j * np.pi * ((phase - dot(x, z, q) * ((q + 1) // 2)) % q) / q)
 
 
 def _sign(x, z, phase: int):
@@ -81,18 +86,31 @@ class TableauEntries:
         x, z = strings._as_words()
         return x[k], z[k], int(strings.phase[k])
 
+    def _row_of_images(self, kind: int, k: int):
+        """(x, z, phase) of U X_k U^dagger (kind 0) or U Z_k U^dagger (kind 1), for an int k in range."""
+        strings = self._strings()[kind]
+        return strings.x[k], strings.z[k], strings.phase[k]
+
     def x_sign(self, k: int):
         """The sign of x_output(k), PauliString.sign: at q = 2 it is 1 or -1, as in Stim."""
-        if self.dimension != 2:
-            return self.x_output(k).sign
+        q = self.dimension
+        if q != 2:
+            if type(k) is not int or not -self.num_qudits <= k < self.num_qudits:
+                return self.x_output(k).sign
+            x, z, phase = self._row_of_images(0, k)
+            return _odd_sign(x, z, phase, q)
         block, n = self._block, self.num_qudits
         if block is not None and _sign_of_row is not None and -n <= k < n:
             return _SIGNS[_sign_of_row(*block, k % n)]
         return _sign(*self._qubit_image(0, k))
 
     def z_sign(self, k: int):
-        if self.dimension != 2:
-            return self.z_output(k).sign
+        q = self.dimension
+        if q != 2:
+            if type(k) is not int or not -self.num_qudits <= k < self.num_qudits:
+                return self.z_output(k).sign
+            x, z, phase = self._row_of_images(1, k)
+            return _odd_sign(x, z, phase, q)
         block, n = self._block, self.num_qudits
         if block is not None and _sign_of_row is not None and -n <= k < n:
             return _SIGNS[_sign_of_row(*block, n + k % n)]
@@ -102,7 +120,13 @@ class TableauEntries:
         q = self.dimension
         # Y = W(1, 1) is zeta^offset X Z.
         if q != 2:
-            return (self.x_output(k) * self.z_output(k)).times_phase((q + 1) // 2).sign
+            if type(k) is not int or not -self.num_qudits <= k < self.num_qudits:
+                return (self.x_output(k) * self.z_output(k)).times_phase((q + 1) // 2).sign
+            x, z, phase = self._row_of_images(0, k)
+            u, v, second = self._row_of_images(1, k)
+            # The product of the two images, and then times_phase.
+            phase = (phase + second + dot(z, u, q) + (q + 1) // 2) % q
+            return _odd_sign((x + u) % q, (z + v) % q, phase, q)
         x, z, phase = self._qubit_image(0, k)
         u, v, second = self._qubit_image(1, k)
         return _SIGNS[(phase + second + 2 * _ones(z & u) + 1 - _ones((x ^ u) & (z ^ v))) & 3]

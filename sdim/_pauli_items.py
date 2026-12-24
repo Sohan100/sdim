@@ -15,6 +15,8 @@ import numbers
 
 import numpy as np
 
+# The attributes that hold a string, see sdim._pauli_string.  Anything else in its __dict__ is a subclass's own.
+_OWN = ("dimension", "phase", "_ints", "_words", "_labels_shape", "_letters")
 _CODE = np.array([0, 3, 1, 2], dtype=np.int64)          # by 2 x + z
 _CODE_X, _CODE_Z = np.array([0, 1, 1, 0]), np.array([0, 0, 1, 1])
 _LETTER_LABELS = {"I": (0, 0), "_": (0, 0), "X": (1, 0), "Y": (1, 1), "Z": (0, 1)}
@@ -35,9 +37,11 @@ class PauliItems:
     # ----------------------------------------------------------------------------------------
     # One qudit and slices
 
-    def __getitem__(self, index):
+    def _getitem_python(self, index):
         """The Pauli of one qudit (see the module), or a slice of the qudits as a string with no phase."""
         self._single("indexing by qudit")
+        if isinstance(index, (bool, np.bool_)):
+            raise TypeError(f"a qudit index is an int or a slice, not {index!r}.")
         x, z = self.x[index], self.z[index]
         if isinstance(index, slice):
             return self.weyl(x, z, self.dimension)
@@ -52,7 +56,15 @@ class PauliItems:
         weyl_phase, stays.  The string changes, so it must not be the key of a set or dict.
         """
         self._single("setting a qudit")
+        if isinstance(index, (bool, np.bool_)):
+            raise TypeError(f"a qudit index is an int or a slice, not {index!r}.")
         q = self.dimension
+        if isinstance(index, (int, np.integer)) and not isinstance(value, PauliItems) and self._in_extension:
+            label, n = _label(value, q), len(self)
+            if not -n <= index < n:
+                raise IndexError(f"qudit {index} is not one of {n}.")
+            self._set_in_base(int(index), label)    # which takes a label of two ints
+            return
         if q == 2 and isinstance(index, (int, np.integer)) and not isinstance(value, PauliItems):
             self._set_qubit(index, *_label(value, q))
             return
@@ -98,7 +110,7 @@ class PauliItems:
         made = np.array(phase % self.phase_order, dtype=np.int64)
         self._thaw()
         made.flags.writeable = False
-        self.phase, self._letters = made, None
+        self.__dict__["phase"], self._letters = made, None
 
     @classmethod
     def from_codes(cls, codes, dimension: int = 2, phase=0):
@@ -147,9 +159,8 @@ class PauliItems:
 
     def _take(self, other):
         other._thaw()
-        self._forget()
-        self.__dict__.clear()
-        self.__dict__.update(other.__dict__)
+        self._thaw()
+        self.__dict__.update((name, other.__dict__[name]) for name in _OWN)
 
     def _in_place(self, made):
         """
