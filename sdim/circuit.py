@@ -2497,8 +2497,12 @@ class Circuit:
         Adds gate operation(s) to the circuit.
 
         A one-qudit gate takes only control, and a list there adds the gate to each qudit.  The
-        non-Clifford gates T and T_INV (see sdim.gatedata.t_phase_exponent) need an odd prime q;
-        the stabilizer simulators and sdim.dem refuse them, and sdim.magic handles them.  A
+        non-Clifford gates T and T_INV (see sdim.gatedata.t_phase_exponent) need a prime q, and at
+        q = 2 T is the qubit T gate; the stabilizer simulators and sdim.dem refuse them, and
+        sdim.magic handles them.  CCZ takes three qudits, as a list in control or as
+        qudits=(a, b, c).  TPP, SPP and their inverses take a Pauli product such as "X0*Y1", in
+        control or as pauli=.  CNOT, CNOT_INV, CZ, CZ_INV and CY take a measurement record such
+        as "rec[-1]" as their control, for a Pauli controlled by that record.  A
         two-qudit gate (CNOT, CNOT_INV, CZ, CZ_INV, SWAP, N2) takes both control and target.  When
         one of them is a list, the other qudit is paired with each entry; two lists of the same
         length are paired up in order.  DETECTOR, LOGICAL_OBSERVABLE and TICK take no qudits.
@@ -2525,7 +2529,7 @@ class Circuit:
                 twice, None in a list of qudits, an unknown parameter, an invalid parameter value
                 (such as a MUL scalar that is not an integer coprime to q or an invalid pauli_probs),
                 or pauli_probs together with another parameter of the channel.  Also for T or T_INV
-                (alias T_DAG) unless q is an odd prime.
+                (alias T_DAG) unless q is prime.
             TypeError: If a qudit index is not an integer.
         """
         if _append_known(self, gate_name, control, target, kwargs):
