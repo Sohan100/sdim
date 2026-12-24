@@ -21,7 +21,8 @@ For matching the promise is a solution of least weight, always, and the predicti
 wherever the least weight belongs to one class of corrections. Ties take what PyMatching gives on the
 piece. The same row always gets the same prediction, whatever rows come with it.
 
-The kernels keep their lists. The flat path does not change at all.
+The kernels keep their lists. The flat path changes in one place only. Matching on a very long flat graph has a
+guard now against shots that PyMatching never returned from (see [below](#very-long-flat-graphs)).
 
 ## What is built
 
@@ -226,6 +227,66 @@ Our kernel knows both, and we check them before every call of PyMatching:
 A test has events up to 29,000 edges from the only boundary, at q = 2 and 3. With `as_whole` a tie goes to the flat
 graph, after the same check.
 
+### Very long flat graphs
+
+The flat graph has the same problem, and commit 511a4eba (version 2.0.2) has it too. A toric code with d = 4 can hang from
+about 95 rounds on. We counted the shots there that did not return, 5 s for each at 100 rounds and 20 s at 1,000.
+Each row ended after 100,000 shots or 15 minutes. In the last two rows a shot that did return took up to 11.5 s, so a
+few of the others may only have been slow:
+
+| d | q | p | rounds | shots | did not return |
+|---|---|---|---|---|---|
+| 4 | 3 | 0.001 | 100 | 100,000 | 6 |
+| 4 | 5 | 0.001 | 100 | 100,000 | 37 |
+| 4 | 3 | 0.004 | 100 | 100,000 | 20 |
+| 4 | 5 | 0.004 | 100 | 100,000 | 34 |
+| 6 | 3 | 0.001 | 100 | 100,000 | 25 |
+| 6 | 5 | 0.001 | 100 | 100,000 | 112 |
+| 6 | 3 | 0.004 | 100 | 74,805 | 15 |
+| 6 | 5 | 0.004 | 100 | 73,728 | 1 |
+| 4 | 3 | 0.001 | 1,000 | 264 | 44 |
+| 4 | 5 | 0.001 | 1,000 | 189 | 44 |
+| 4 | 3 | 0.004 | 1,000 | 132 | 43 |
+| 4 | 5 | 0.004 | 1,000 | 222 | 41 |
+| 6 | 3 | 0.001 | 1,000 | 119 | 37 |
+| 6 | 5 | 0.001 | 1,000 | 100 | 39 |
+| 6 | 3 | 0.004 | 1,000 | 135 | 28 |
+| 6 | 5 | 0.004 | 1,000 | 387 | 9 |
+
+The time of a shot has a bound. An event without a partner grows until it is done, so it stops at the boundary at
+the latest. Without a boundary two such events always lie in different regions, and these meet after half their distance.
+Only an odd number of events, which has no matching, makes PyMatching grow over the whole graph.
+
+`_clock.py` takes the bound for the whole graph first. When no shot can pass the limit, nothing changes. On the other
+graphs a shot goes through these steps before every pass:
+
+1. An odd number of events in a part without a boundary is refused at once.
+2. A second graph has its weights divided by 64 and an additional boundary edge at every detector, as long as the limit.
+   The first event that comes to the limit takes such an edge. A matching without one stays below the limit, and
+   the shot goes to the flat graph as before.
+3. The other shots go to a graph with weights divided by the smallest power of two for which no shot can pass the limit.
+
+We checked this as follows:
+
+- We compared the matchings of the third graph with an exact solver on 32,299 shots past the limit at q = 2. All of them
+  had exactly the least weight.
+- At q > 2 we compared 1,321 shots past the limit from which PyMatching does return. The predictions were equal.
+- On ordinary shots of 13 toric and planar graphs with 300 and 3,000 rounds the third graph gave the matchings of
+  the flat one, on every one of 4,744,543 shots.
+
+A shot past the limit always ends, but it can take long. The slowest of 12 shots with d = 4, q = 3, p = 0.001 and 10,000
+rounds took about 30 s.
+
+The guard costs time only where it is needed. We decoded 1,000 shots with and without it, one thread, AVX-512, on this branch:
+
+| graph | what the guard does | time |
+|---|---|---|
+| surface codes up to 100 rounds, toric codes with 10 rounds | nothing | the same within the noise of 2 % |
+| toric d = 4 and 6, 100 rounds | step 1 | 0 to 10 % more |
+| toric d = 4 and 6, q = 3, 1,000 rounds | all steps | 2.2 times as long for shots below the limit |
+
+### Models with long ways
+
 One shot can need a longer graph than the piece, up to the whole one. We count 1,000 bytes for each edge
 first and refuse a graph above 4 GiB, with its size in the error.
 
@@ -236,6 +297,10 @@ whole window and then over longer graphs, up to the whole one. A shot of 10,000 
 0.004 then took 4 GiB. Now such an event reaches out in steps, first over four of the largest edges, and it
 takes in what is near before it reaches further. The same shot takes 130 MiB and 0.7 us for each event.
 Union-find did not have this problem.
+
+The short graph can have a path to the boundary that the model does not have. When chains swap from pass to pass,
+the number of passes decides which chain ends at the boundary. So a path counts only when it stays clear of the
+passes that do not repeat, or ends at an end of the model.
 
 On 2,800,000 random shots of 40 to 160 passes, on graphs without a boundary at q = 2, both decoders gave the
 predictions of the flat graph.
