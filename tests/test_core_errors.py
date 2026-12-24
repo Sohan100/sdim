@@ -885,6 +885,26 @@ def test_line_sections_of_errors_that_travel_for_many_rounds():
     assert len(folded.line_sections()[1].lines.mechanisms) > 0
 
 
+@pytest.mark.parametrize("q", [2, 3])
+def test_passes_repeat_beyond_a_span_of_twelve(q):
+    """Sixteen qudits in a chain, so an error reaches further than the passes a folded decoder takes by itself."""
+    _held(Circuit(1, 2))     # skips without the extension
+    head, body, tail = Circuit(16, q), Circuit(16, q), Circuit(16, q)
+    head.add_gate("N1", 7, prob=0.2, channel="f")
+    head.add_gate("M", 0)
+    for qudit in range(15):
+        body.add_gate("SWAP", qudit, qudit + 1)
+    body.add_gate("N1", 0, prob=0.01, channel="f")
+    body.add_gate("M", 0)
+    body.add_gate("RESET", 0)
+    body.add_gate("DETECTOR", expr="rec[-1] + rec[-2]")
+    tail.add_gate("M", 1)
+    folded, repeats = _check_sections(head + body * 100 + tail)
+    span = folded.spans[0]
+    assert repeats and span > 12
+    assert _passes_that_repeat([folded.with_passes(0, span + i) for i in range(4)], folded.blocks[0][1])
+
+
 def _needs_part(part):
     """A loop of 20 rounds that the walk folds wrongly, or refuses, if it leaves `part` of a state uncompared."""
     q = 5
