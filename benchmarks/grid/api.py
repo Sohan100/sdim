@@ -37,6 +37,8 @@ class Case:
     run: Callable
     prepare: Callable | None = None
     info: dict | None = None
+    # False where the call's memory is not this process's, so the cell records none.
+    memory: bool = True
 
 
 @dataclass

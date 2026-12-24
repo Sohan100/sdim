@@ -67,6 +67,11 @@ A cell is (circuit, step, batch, output).
 - A shot step at 1 shot is timed call by call over 20,000 calls (`--one-shot-calls`), because some
   samplers draw ahead. The mean decides the verdict, and the win table marks a row where the
   median call gives another one.
+- A first call is timed with the rival's packages loaded for both sides or for neither. Both
+  `decoder_setup` cells import `pymatching` before the clock.
+- `script` is a whole small script in a new process, timed from outside, Python's start included:
+  the imports, a model from the circuit's text on stdin, the decoder and one decoded shot. Both
+  sides get the same shot. It has no memory row.
 - Peak memory is the resident peak of the process around a cell, on Linux only. Elsewhere it is
   not measured.
 - `--threads 1,4` also times four threads. Each thread count is a run of its own, and Stim and
@@ -84,6 +89,15 @@ output in a table of its own.
 `wins.py --reference sdim_method_phase` (or `sdim_reference_phase`) makes the table of sdim
 with `method="phase_space"` or `reference="phase_space"` at odd q, against every tool, sdim's
 defaults included. The default table leaves those two out.
+
+## Peak memory in stages
+
+    python benchmarks/grid/stages.py first.jsonl --out stages.jsonl
+    python benchmarks/grid/stages.py --table stages.jsonl
+
+For every cell of a first-call run that sdim loses on memory, this starts one process per tool and
+gives what the cell adds (`d`) next to the total, after everything it loads is loaded. The `(+N)`
+of the win table is not `d`, since it also counts what the call itself imports.
 
 ## Slower than a base
 

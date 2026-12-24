@@ -44,6 +44,17 @@ class Runner:
         # A model parsed anew for every call, outside the clock, as sdim's cell gets one.
         return Case(pymatching.Matching.from_detector_error_model, lambda: stim.DetectorErrorModel(text))
 
+    def script(self, batch, output):
+        from shots import script_case
+        return script_case(self.ir, self.args.seed, """
+import sys
+import numpy as np
+import pymatching
+import stim
+dem = stim.Circuit(sys.stdin.read()).detector_error_model(decompose_errors=True)
+pymatching.Matching.from_detector_error_model(dem).decode_batch(np.array([ROW], dtype=np.uint8))
+""")
+
     def decode(self, batch, output):
         import numpy as np
         import pymatching

@@ -408,6 +408,26 @@ def test_large_circuits_run_last():
     assert set(cells.LARGE) <= set(names)
 
 
+def test_decoder_setup_loads_pymatching_before_the_clock_and_the_script_runs():
+    pytest.importorskip("stim")
+    pytest.importorskip("pymatching")
+    from api import Args
+    from circuits import build
+    from worker import load_tool
+    spec = Spec("repetition", 3, noise="dep", p=0.001)
+    args = Args(repo=str(GRID.parents[1]))
+    shas = []
+    for name in ("sdim", "pymatching"):
+        runner = load_tool(GRID / "tools" / f"{name}.py").Runner(build(spec), spec, args)
+        runner.decoder_setup(None, None)
+        assert "pymatching" in sys.modules
+        case = runner.script(None, None)
+        case.run()
+        assert not case.memory
+        shas.append(case.info["shots_sha"])
+    assert shas[0] == shas[1]
+
+
 def test_both_decoders_are_handed_the_same_shots():
     pytest.importorskip("stim")
     import shots

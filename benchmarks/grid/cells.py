@@ -21,6 +21,7 @@ STEPS = {
     "dem_sample": "detector samples from the DEM sampler",
     "decoder_setup": "decoder made, on a fresh model",
     "decode": "decoding sampled detectors",
+    "script": "a new process that imports, sets up the decoder and decodes one shot, timed from outside",
     "one_shot": "one noiseless shot on the tableau, on a fresh circuit",
     "one_shot_again": "the same, on a circuit that has run before",
 }

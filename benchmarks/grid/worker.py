@@ -240,8 +240,9 @@ def main() -> None:
             else:
                 values, calls = measure(case, job["repeats"], job["mode"] == "first", rep_s, cell_s, note)
             record.update(case.info or {})
+            memory = case.memory
             del case
-            if held is not None:
+            if held is not None and memory:
                 peak = _status_mb("VmHWM")
                 record.update(peaks=[peak], added=[peak - held])
             record.update(status="ok", values=[v / (size or 1) for v in values], calls=calls,

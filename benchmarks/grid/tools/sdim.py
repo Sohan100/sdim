@@ -135,6 +135,10 @@ class Runner:
         return Decoder.create("pymatching").compile_decoder_for_dem(dem)
 
     def decoder_setup(self, batch, output):
+        # What the set-up imports is loaded before the clock, as PyMatching's cell loads pymatching.
+        import pymatching  # noqa: F401
+        from shepherd.decoder import Decoder
+        Decoder.lookup("pymatching")
         return Case(self._make_decoder, self._fresh_dem)
 
     def decode(self, batch, output):
@@ -150,6 +154,20 @@ class Runner:
             return Case(each_in_turn(decoder.decode_shots, [rows[i:i + 1] for i in range(len(rows))]),
                         info=info(rows, batch))
         return Case(lambda: decoder.decode_shots(rows), info=info(rows, batch))
+
+    def script(self, batch, output):
+        from shots import script_case
+        repo = str(Path(self.args.repo).resolve())
+        return script_case(self.ir, self.args.seed, f"""
+import sys
+sys.path[:0] = [{repo!r}, {repo + "/shepherd/src"!r}]
+import numpy as np
+from sdim.dem import DetectorErrorModel
+from sdim.stim_io import from_stim
+from shepherd.decoder import Decoder
+dem = DetectorErrorModel.from_circuit(from_stim(sys.stdin.read()))
+Decoder.create("pymatching").compile_decoder_for_dem(dem).decode_shots(np.array([ROW], dtype=np.uint8))
+""")
 
     def _noiseless(self):
         """The circuit without noise and without the resets that act on |0>, which Stim also gets."""
