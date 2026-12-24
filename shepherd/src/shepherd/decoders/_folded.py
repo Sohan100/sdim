@@ -4,23 +4,24 @@ _folded.py -- decoding a model with many equal passes on the graph of a few of t
 Internal: nothing in shepherd calls it yet, and its names may change. The design and its
 measurements are in native/folded-decoder-graph.md.
 
-A long memory experiment repeats one period. `fold` builds the graph of the same model with few
-passes, checks that one more pass adds exactly one period to it, and finds the detectors whose
-edges are those of every pass. `FoldedUnionFind` decodes a shot of the whole model on that short
-graph: a window of events moves through it by whole passes, and clusters of two windows that meet
-are decoded again together (`Slider` in native/src/decode_growth.cpp). A cluster longer than the
-short graph is decoded on one with twice the passes, up to the whole graph. The predictions are
-those of the decoder of the whole graph.
+A long memory experiment repeats one period. We compile the model with a few passes and with one
+more, check that they differ by exactly one period, and find the detectors whose edges are those of
+every pass. A graph of some more passes is then written down from these edges. A shot of the whole
+model is decoded on it: a window of events moves through it by whole passes, and clusters of two
+windows that meet are decoded again together (`Slider` in native/src/decode_growth.cpp and
+`MatchSlider` in native/src/decode_match.cpp). A cluster longer than the graph is decoded on one with
+twice the passes, up to the whole graph.
 """
 
 from __future__ import annotations
 
+import threading
 from typing import NamedTuple
 
 import numpy as np
 
 from shepherd.decoder import checked_sparse_rows
-from shepherd.decoders import union_find
+from shepherd.decoders import _threads, union_find
 from shepherd.decoders._jit import sdim_native
 from shepherd.decoders import pymatching_binarized_qudit_syndromes as matching
 from shepherd.decoders.pymatching_binarized_qudit_syndromes import CompiledMatchingDecoder
@@ -151,136 +152,18 @@ def repeated_detectors(edges: Edges, period: Period, det_ptr: np.ndarray, det_ed
     return lo, end + s
 
 
+# The passes of the graph of `fitted`: this many times the share of the detectors that fire, in these limits.
+_PASSES_PER_SHARE = 1000
+_SHORTEST, _LONGEST = 20, 160
+# The passes before a window whose clusters it can still meet. A shot that needs more begins again.
+_KEEP = 8
+# A call takes a further thread for each of so many events, about 5 ms of decoding.
+_EVENTS_PER_THREAD = 20_000
+
+
 def union_find_edges(compiled: CompiledUnionFind) -> Edges:
     return Edges(compiled._edge_ptr, compiled._edge_det, compiled._edge_coef, compiled._edge_obs,
                  np.asarray(compiled.edge_prob, dtype=np.float64), compiled.num_detectors)
-
-
-class _Level(NamedTuple):
-    compiled: CompiledUnionFind
-    passes: int
-    lo: int
-    hi: int
-
-
-class FoldedUnionFind:
-    """
-    The union-find decoder of a model with many equal passes, with the predictions of the decoder
-    of the whole graph.
-
-    Args:
-        compile_passes: compile_passes(k) gives the `CompiledUnionFind` of the model with k passes.
-        passes: The passes of the whole model.
-        short: The passes of the short graph.
-        margin: The passes before the first event of a window, for clusters that grow backwards. A
-            fifth of the repeated part by default.
-
-    Raises:
-        NotFolded: The model does not repeat as it must, or a kernel that this needs is missing.
-    """
-
-    def __init__(self, compile_passes, passes: int, short: int, margin: int | None = None):
-        if not hasattr(sdim_native(), "decode_growth_folded"):
-            raise NotFolded("sdim's native module is needed")
-        if not 1 <= short < passes:
-            raise NotFolded("the model has too few passes")
-        compiled = compile_passes(short)
-        if compiled._native_growth() is None:
-            raise NotFolded("an edge has more than two detectors")
-        self._edges = union_find_edges(compiled)
-        self.period = find_period(self._edges, union_find_edges(compile_passes(short + 1)))
-        self.passes = passes
-        self.short = short
-        self.dimension, self.num_observables = compiled.dimension, compiled.num_observables
-        self.max_cluster_cells = compiled.max_cluster_cells
-        self.num_detectors = compiled.num_detectors + (passes - short) * self.period.detectors
-        self._levels = [self._level(compiled, short)]
-        ptr, det = self._edges.ptr, self._edges.det
-        pairs = ptr[:-1][np.diff(ptr) == 2]
-        self._reach = int(np.abs(det[pairs] - det[pairs + 1]).max(initial=0))
-        repeated = (self._levels[0].hi - self._levels[0].lo - self._reach) // self.period.detectors
-        self.margin = repeated // 5 if margin is None else margin
-        if repeated < self.margin + 3:
-            raise NotFolded("the passes of the short model do not repeat for long enough")
-        # Of the last call: clusters taken back, windows, and events decoded again.
-        self.last_counts = (0, 0, 0)
-
-    def _level(self, compiled: CompiledUnionFind, passes: int) -> _Level:
-        lo, hi = 0, compiled.num_detectors
-        if passes < self.passes:
-            lo, hi = repeated_detectors(union_find_edges(compiled), self.period, compiled._det_ptr, compiled._det_edge)
-            if hi - lo < 2 * self.period.detectors:
-                raise NotFolded("the detectors of the short model do not repeat")
-        return _Level(compiled, passes, lo, hi)
-
-    def _longer(self) -> None:
-        """Adds a graph with twice the passes of the longest one, or the whole graph."""
-        passes = min(2 * self._levels[-1].passes, self.passes)
-        self._levels.append(self._level(self._compiled(passes), passes))
-
-    def _compiled(self, passes: int) -> CompiledUnionFind:
-        edges = with_more_passes(self._edges, self.period, passes - self.short)
-        det_ptr = np.zeros(edges.num_detectors + 1, dtype=np.int64)
-        np.cumsum(np.bincount(edges.det, minlength=edges.num_detectors), out=det_ptr[1:])
-        owner = np.repeat(np.arange(len(edges)), np.diff(edges.ptr))
-        det_edge = owner[np.argsort(edges.det, kind="stable")]
-        ints = np.concatenate([edges.ptr, edges.det, edges.coef, edges.obs.reshape(-1), det_ptr, det_edge])
-        return CompiledUnionFind._from_arrays(
-            (ints, edges.value, len(edges), edges.det.size, 0, 0), dimension=self.dimension,
-            num_detectors=edges.num_detectors, num_observables=self.num_observables,
-            max_cluster_cells=self.max_cluster_cells)
-
-    def decode_shots(self, detections: np.ndarray) -> np.ndarray:
-        """`CompiledUnionFind.decode_shots` of the whole model."""
-        detections = np.asarray(detections)
-        if detections.ndim != 2 or detections.shape[1] != self.num_detectors:
-            raise ValueError(f"detections must have shape (shots, {self.num_detectors}), not {detections.shape}")
-        return self._decode(*sdim_native().fired_detectors(np.ascontiguousarray(detections), self.dimension))
-
-    def decode_shots_sparse(self, shot_ptr, detectors, values) -> np.ndarray:
-        """`CompiledUnionFind.decode_shots_sparse` of the whole model."""
-        return self._decode(*checked_sparse_rows(shot_ptr, detectors, values, self.num_detectors, self.dimension))
-
-    def _decode(self, ptr, det, val) -> np.ndarray:
-        shots = ptr.size - 1
-        out = np.zeros((shots, self.num_observables), dtype=np.int64)
-        rows = np.arange(shots)
-        counts = np.zeros(3, dtype=np.int64)
-        while rows.size:
-            levels = self._levels
-            part = (ptr, det, val) if rows.size == shots else union_find._take_shots(rows, ptr, det, val)
-            found = np.zeros((rows.size, self.num_observables), dtype=np.int64)
-            status = np.zeros(rows.size, dtype=np.int64)
-            layout = np.array([self.passes, self.period.detectors, self.num_detectors,
-                               self._reach, self.margin], dtype=np.int64)
-            *left, back, moved, again = sdim_native().decode_growth_folded(
-                [level.compiled._native_growth() for level in levels],
-                np.array([level[1:] for level in levels], dtype=np.int64), layout, *part, self.max_cluster_cells,
-                union_find.DENSE_FALLBACK_MAX_CELLS, union_find.ENUM_CAP, found, status)
-            counts += back, moved, again
-            self._decode_left(levels, left, status, found)
-            out[rows[status == 0]] = found[status == 0]
-            other = rows[status == 2]
-            if other.size:                     # a cluster that only the kernels of the whole graph may refuse
-                if levels[-1].passes < self.passes:
-                    levels = [*levels, _Level(self._compiled(self.passes), self.passes, 0, self.num_detectors)]
-                    self._levels = levels
-                out[other] = levels[-1].compiled.decode_shots_sparse(*union_find._take_shots(other, ptr, det, val))
-            rows = rows[status == 1]
-            if rows.size and self._levels is levels:
-                self._longer()
-        self.last_counts = tuple(counts.tolist())
-        return out
-
-    def _decode_left(self, levels, left, status, found) -> None:
-        """Adds the clusters that the native kernel leaves to the numba kernel."""
-        shot, at, ptr, det, val = left
-        for k in np.unique(at).tolist():
-            rows = np.flatnonzero(at == k)
-            moves = levels[k].compiled._decode_sparse(*union_find._take_shots(rows, ptr, det, val))
-            np.add.at(found, shot[rows], moves)
-        if shot.size:
-            found %= self.dimension
 
 
 def matching_edges(compiled: CompiledMatchingDecoder) -> Edges:
@@ -294,7 +177,357 @@ def matching_edges(compiled: CompiledMatchingDecoder) -> Edges:
                  np.asarray(compiled.edge_obs), np.asarray(compiled.edge_weight), compiled.num_detectors)
 
 
-class FoldedMatching:
+def fired_share(edges: Edges, period: Period, probability: np.ndarray, q: int) -> float:
+    """The expected share of the detectors of a pass that fire, when edges fire independently."""
+    first, m, s = period
+    a, b = edges.ptr[first], edges.ptr[first + m]
+    chance = np.minimum(np.repeat(probability[first:first + m], np.diff(edges.ptr[first:first + m + 1])) * q / (q - 1),
+                        1 - 1e-12)
+    quiet = np.zeros(s)
+    np.add.at(quiet, edges.det[a:b] % s, np.log1p(-chance))
+    return float(((1 - 1 / q) * -np.expm1(quiet)).mean())
+
+
+class _Level(NamedTuple):
+    compiled: CompiledUnionFind | CompiledMatchingDecoder
+    passes: int
+    lo: int
+    hi: int
+
+
+class _Folded:
+    """What the two decoders below share: the checks, the graphs, and the ways to call them."""
+
+    _kernel = ""                                # the function of sdim's native module
+    deduplicate_syndromes = True
+
+    def __init__(self, compile_passes, passes: int, short: int, length: int | None = None,
+                 margin: int | None = None):
+        """
+        Args:
+            compile_passes: compile_passes(k) gives the compiled decoder of the model with k passes.
+            passes: The passes of the whole model.
+            short: The passes of the model that is compiled, and compared with the one of short + 1.
+            length: The passes of the graph that windows are decoded on, `short` by default. 0 for as many
+                as the noise needs (`fitted`).
+            margin: The passes before the first event of a window, for clusters that grow backwards. Two
+                by default, or a fifth of the repeated part if that is less.
+
+        Raises:
+            NotFolded: The model does not repeat as it must, or a kernel that this needs is missing.
+        """
+        if not hasattr(sdim_native(), self._kernel):
+            raise NotFolded("sdim's native module is needed")
+        if not 1 <= short < passes:
+            raise NotFolded("the model has too few passes")
+        self._pair = compile_passes(short), compile_passes(short + 1)
+        compiled = self._pair[0]
+        self._edges = self._edges_of(compiled)
+        self.period = find_period(self._edges, self._edges_of(self._pair[1]))
+        self.passes, self.short = passes, short
+        self.dimension, self.num_observables = compiled.dimension, compiled.num_observables
+        self.num_detectors = compiled.num_detectors + (passes - short) * self.period.detectors
+        self._settle(compiled)
+        ptr, det = self._edges.ptr, self._edges.det
+        pairs = ptr[:-1][np.diff(ptr) == 2]
+        self._reach = int(np.abs(det[pairs] - det[pairs + 1]).max(initial=0))
+        if length == 0:
+            length = self._fitting()
+        length = min(max(short, length or short), passes)
+        self._lock = threading.Lock()
+        self._whole = None                      # the decoder of the whole graph, when a shot needs it
+        self._levels = [self._level(compiled if length == short else self._compiled(length), length)]
+        repeated = (self._levels[0].hi - self._levels[0].lo - self._reach) // self.period.detectors
+        self.margin = min(max(repeated // 5, 0), 2) if margin is None else margin
+        if length < passes and repeated < self.margin + 3:
+            raise NotFolded("the passes of the short model do not repeat for long enough")
+        self._ready()
+        # Of the last call: clusters taken back, windows, events decoded again, and shots begun again.
+        self.last_counts = (0, 0, 0, 0)
+
+    @classmethod
+    def fitted(cls, compile_passes, passes: int, short: int = 12):
+        """
+        The decoder with a graph as long as the noise needs. One detector in a hundred that fires asks
+        for ten passes, which came out of runs at d = 5 and 11 (native/folded-decoder-graph.md). It
+        depends on the model only, so equal rows get equal predictions in every batch.
+
+        Raises:
+            NotFolded: As the constructor, and when the graph would have more than a third of the passes.
+        """
+        return cls(compile_passes, passes, short, 0)
+
+    def _fitting(self) -> int:
+        share = fired_share(self._edges, self.period, self._probability(), self.dimension)
+        length = int(min(max(_SHORTEST, np.ceil(_PASSES_PER_SHARE * share)), _LONGEST))
+        if 3 * length > self.passes:
+            raise NotFolded("the whole graph is not much longer than the short one")
+        return length
+
+    def _level(self, compiled, passes: int) -> _Level:
+        lo, hi = 0, compiled.num_detectors
+        if passes < self.passes:
+            lo, hi = repeated_detectors(self._edges_of(compiled), self.period, *self._lists(compiled))
+            if hi - lo < 2 * self.period.detectors:
+                raise NotFolded("the detectors of the short model do not repeat")
+        return _Level(compiled, passes, lo, hi)
+
+    def _longer(self, levels: list) -> bool:
+        """
+        Adds a graph with twice the passes of the longest one, or the whole graph, unless another thread
+        added one to `levels` already. False when there is none.
+        """
+        with self._lock:
+            if self._levels is levels:
+                if levels[-1].passes == self.passes:
+                    return False
+                passes = min(2 * levels[-1].passes, self.passes)
+                self._levels = [*levels, self._level(self._compiled(passes), passes)]
+        return True
+
+    def _decode_whole(self, rows, ptr, det, val) -> np.ndarray:
+        with self._lock:
+            if self._whole is None:
+                last = self._levels[-1]
+                self._whole = last.compiled if last.passes == self.passes else self._compiled(self.passes)
+        return self._whole.decode_shots_sparse(*union_find._take_shots(rows, ptr, det, val))
+
+    def _fired(self, detections) -> tuple:
+        detections = np.asarray(detections)
+        if detections.ndim != 2 or detections.shape[1] != self.num_detectors:
+            raise ValueError(f"detections must have shape (shots, {self.num_detectors}), not {detections.shape}")
+        return sdim_native().fired_detectors(np.ascontiguousarray(detections), self.dimension)
+
+    def decode_shots(self, detections: np.ndarray) -> np.ndarray:
+        """`decode_shots` of the whole model's decoder, as the class says."""
+        return self._decode_shots_threads(detections, 1)
+
+    def decode_shots_sparse(self, shot_ptr, detectors, values) -> np.ndarray:
+        """`decode_shots_sparse` of the whole model's decoder, as the class says."""
+        return self._decode_shots_sparse_threads(shot_ptr, detectors, values, 1)
+
+    def _decode_shots_threads(self, detections, threads: int) -> np.ndarray:
+        return self._run(self._fired(detections), _threads.check_threads(threads))
+
+    def _decode_shots_sparse_threads(self, shot_ptr, detectors, values, threads: int) -> np.ndarray:
+        rows = checked_sparse_rows(shot_ptr, detectors, values, self.num_detectors, self.dimension)
+        return self._run(rows, _threads.check_threads(threads))
+
+    def _run(self, rows: tuple, threads: int) -> np.ndarray:
+        """The predictions of the shots of `rows`, in parts of about as many events on several threads."""
+        ptr, det, val = rows
+        shots = ptr.size - 1
+        threads = min(threads, shots, 1 + int(ptr[-1]) // _EVENTS_PER_THREAD)
+        if threads <= 1 or not self._releases:
+            out, counts = self._decode(ptr, det, val)
+        else:
+            cuts = np.searchsorted(ptr, np.linspace(0, ptr[-1], 4 * threads + 1)[1:-1])
+            cuts = np.unique(np.concatenate([[0], cuts, [shots]]))
+
+            def part(first: int, past: int) -> tuple:
+                low, high = ptr[first], ptr[past]
+                return self._decode(ptr[first:past + 1] - low, det[low:high], val[low:high])
+
+            found = _threads._run(part, list(zip(cuts[:-1].tolist(), cuts[1:].tolist())), threads)
+            out = np.concatenate([o for o, _ in found])
+            counts = sum(c for _, c in found)
+        self.last_counts = tuple(counts.tolist())
+        return out
+
+    def _parts(self, ptr, det, val, every: bool) -> tuple:
+        """
+        (out, whole, parts, counts): the predictions of what the kernel decodes, the shots that need
+        the whole graph's decoder, and (compiled, passes, shots, offsets, ptr, detectors of the level,
+        values) of the clusters that are left. With `every`, all of them are.
+        """
+        shots = ptr.size - 1
+        out = np.zeros((shots, self.num_observables), dtype=np.int64)
+        whole, parts, counts = np.zeros(0, dtype=np.int64), [], np.zeros(4, dtype=np.int64)
+        rows = np.arange(shots)
+        while rows.size:
+            levels = self._levels
+            part = (ptr, det, val) if rows.size == shots else union_find._take_shots(rows, ptr, det, val)
+            found = np.zeros((rows.size, out.shape[1]), dtype=np.int64)
+            status = np.zeros(rows.size, dtype=np.int64)
+            try:
+                shot, at, offset, *left, moved = self._call(levels, part, every, found, status)
+            except NotFolded:                  # a longer graph that the kernel does not take
+                whole = np.concatenate([whole, rows])
+                break
+            counts[:len(moved)] += moved
+            for k in np.unique(at).tolist():
+                these = np.flatnonzero(at == k)
+                parts.append((levels[k].compiled, levels[k].passes, rows[shot[these]], offset[these],
+                              *union_find._take_shots(these, *left)))
+            out[rows[status == 0]] = found[status == 0]
+            whole = np.concatenate([whole, rows[status == 2]])
+            rows = rows[status == 1]
+            if rows.size and not self._longer(levels):
+                whole = np.concatenate([whole, rows])
+                break
+        return out, whole, parts, counts
+
+    def _layout(self) -> np.ndarray:
+        return np.array([self.passes, self.period.detectors, self.num_detectors, self._reach, self.margin, _KEEP],
+                        dtype=np.int64)
+
+    # -- the lines behind a correction ---------------------------------------------------------
+
+    def _find_lines(self) -> None:
+        """
+        Sets `_lines`: the lines of the short model's edges with their scales, and the number of lines
+        that a pass adds. None when the decoder does not know them, and False when the lines of one
+        more pass are not those of a pass moved.
+        """
+        if self._pair is None:
+            return
+        for compiled in self._pair:
+            compiled._find_edge_lines()
+        (line, scale), (more, more_scale) = ((c.edge_line, c.edge_line_scale) for c in self._pair)
+        if line is None or more is None:
+            self._lines = None
+        else:
+            line, more = np.asarray(line, dtype=np.int64), np.asarray(more, dtype=np.int64)
+            first, m, _ = self.period
+            known = line[first:] >= 0
+            step = int((more[first + m:] - line[first:])[known][0]) if known.any() else 0
+            self._lines = line, np.asarray(scale, dtype=np.int64), step
+            moved, scales = self._lines_of(np.arange(more.size), self.short + 1)
+            if not (np.array_equal(moved, more) and np.array_equal(scales, more_scale)):
+                self._lines = False
+        self._pair = None
+
+    def _lines_of(self, edge: np.ndarray, passes: int) -> tuple:
+        """(line, scale) of edges of the model with so many passes, laid out as in `with_more_passes`."""
+        line, scale, step = self._lines
+        first, m, _ = self.period
+        more = np.clip((edge - first) // m, 0, passes - self.short)
+        here = edge - more * m
+        return np.where(line[here] >= 0, line[here] + more * step, -1), scale[here]
+
+    def _named(self, shots: int, record: list) -> tuple:
+        """(shot_ptr, line, power) from rows (shot, edge of the whole graph, power)."""
+        shot, edge, power = (np.concatenate(column) for column in zip(*record))
+        order = np.lexsort((edge, shot))
+        shot, edge, power = shot[order], edge[order], power[order]
+        ptr = np.zeros(shots + 1, dtype=np.int64)
+        np.cumsum(np.bincount(shot, minlength=shots), out=ptr[1:])
+        line, scale = self._lines_of(edge, self.passes)
+        return ptr, line, power % self.dimension * scale % self.dimension
+
+    def decode_shots_with_lines(self, detections: np.ndarray) -> tuple:
+        """
+        (predictions, shot_ptr, line, power) as `decode_shots_with_lines` of the whole model's decoder
+        gives them, with the entries of a shot in the order of the edges.
+
+        Raises:
+            ValueError: The decoder does not know its lines, or those of a pass do not repeat.
+        """
+        self._find_lines()
+        if self._lines is None:
+            raise ValueError("this decoder does not know the lines behind its edges: compile it with "
+                             "compile_decoder_for_dem")
+        if self._lines is False:
+            raise ValueError("the lines of the model do not repeat with its passes")
+        ptr, det, val = self._fired(detections)
+        nothing = np.zeros(0, dtype=np.int64)
+        record = [(nothing, nothing, nothing)]
+        return self._decode(ptr, det, val, record)[0], *self._named(ptr.size - 1, record)
+
+    def __getstate__(self) -> dict:
+        self._find_lines()
+        state = dict(self.__dict__)
+        for name in ("_lock", "_whole", "_tables"):
+            state.pop(name, None)
+        state["_levels"] = self._levels[:1]
+        return state
+
+    def __setstate__(self, state: dict) -> None:
+        self.__dict__.update(state)
+        self._lock = threading.Lock()
+        self._whole = None
+        self._ready()
+
+
+class FoldedUnionFind(_Folded):
+    """
+    The union-find decoder of a model with many equal passes, with the predictions of the decoder
+    of the whole graph.
+    """
+
+    _kernel = "decode_growth_folded"
+    _releases = True
+
+    _edges_of = staticmethod(union_find_edges)
+
+    @staticmethod
+    def _lists(compiled) -> tuple:
+        return compiled._det_ptr, compiled._det_edge
+
+    def _settle(self, compiled) -> None:
+        if compiled._native_growth() is None:
+            raise NotFolded("an edge has more than two detectors")
+        self.max_cluster_cells = compiled.max_cluster_cells
+
+    def _ready(self) -> None:
+        self._levels[0].compiled._native_growth()
+
+    def _probability(self) -> np.ndarray:
+        return self._edges.value
+
+    def _compiled(self, passes: int) -> CompiledUnionFind:
+        edges = with_more_passes(self._edges, self.period, passes - self.short)
+        det_ptr = np.zeros(edges.num_detectors + 1, dtype=np.int64)
+        np.cumsum(np.bincount(edges.det, minlength=edges.num_detectors), out=det_ptr[1:])
+        owner = np.repeat(np.arange(len(edges)), np.diff(edges.ptr))
+        det_edge = owner[np.argsort(edges.det, kind="stable")]
+        ints = np.concatenate([edges.ptr, edges.det, edges.coef, edges.obs.reshape(-1), det_ptr, det_edge])
+        return CompiledUnionFind._from_arrays(
+            (ints, edges.value, len(edges), edges.det.size, 0, 0), dimension=self.dimension,
+            num_detectors=edges.num_detectors, num_observables=self.num_observables,
+            max_cluster_cells=self.max_cluster_cells)
+
+    def _call(self, levels, part, every, found, status) -> tuple:
+        shot, at, offset, ptr, det, val, *moved = sdim_native().decode_growth_folded(
+            [level.compiled._native_growth() for level in levels],
+            np.array([level[1:] for level in levels], dtype=np.int64), self._layout(), *part, self.max_cluster_cells,
+            union_find.DENSE_FALLBACK_MAX_CELLS, union_find.ENUM_CAP, every, found, status)
+        return shot, at, offset, ptr, det, val, moved
+
+    def _decode(self, ptr, det, val, record: list | None = None) -> tuple:
+        out, whole, parts, counts = self._parts(ptr, det, val, record is not None)
+        for compiled, _, shot, offset, *rows in parts:
+            peeled = None if record is None else []
+            np.add.at(out, shot, _solve(compiled, rows, peeled))
+            if record is not None:
+                for part, edge, power in peeled:
+                    record.append((shot[part], edge + offset[part] * self.period.edges, power))
+        if whole.size:                         # a cluster that only the kernels of the whole graph may refuse
+            if record is None:
+                out[whole] = self._decode_whole(whole, ptr, det, val)
+            else:
+                self._decode_whole(whole[:0], ptr, det, val)
+                peeled = []
+                out[whole] = _solve(self._whole, union_find._take_shots(whole, ptr, det, val), peeled)
+                record += [(whole[part], edge, power) for part, edge, power in peeled]
+        return out % self.dimension, counts
+
+
+def _solve(compiled: CompiledUnionFind, rows, record: list | None) -> np.ndarray:
+    """`_decode_sparse`, with rows (shot, edge, power) of the corrections added to `record`."""
+    if record is None:
+        return compiled._decode_sparse(*rows)
+    room = 2 * rows[1].size + 16
+    while True:
+        found, count = np.zeros((room, 3), dtype=np.int64), np.zeros(1, dtype=np.int64)
+        out = compiled._decode_sparse(*rows, (found, count))
+        if count[0] <= room:
+            record.append(tuple(found[:count[0]].T))
+            return out
+        room = int(count[0])
+
+
+class FoldedMatching(_Folded):
     """
     The matching decoder of a model with many equal passes.
 
@@ -304,65 +537,37 @@ class FoldedMatching:
     matching pass cuts the residuals into parts whose matchings of least weight are one of the whole
     shot together, and PyMatching matches and lifts each part on the short graph. The same row
     always gets the same prediction, whatever rows come with it.
-
-    Args and Raises: as `FoldedUnionFind`, with a `CompiledMatchingDecoder` from compile_passes.
     """
 
-    def __init__(self, compile_passes, passes: int, short: int, margin: int | None = None):
-        if not hasattr(sdim_native(), "decode_match_folded"):
-            raise NotFolded("sdim's native module is needed")
-        if not 1 <= short < passes:
-            raise NotFolded("the model has too few passes")
-        compiled = compile_passes(short)
-        self._edges = matching_edges(compiled)
-        self.period = find_period(self._edges, matching_edges(compile_passes(short + 1)))
-        self.passes, self.short = passes, short
-        self.dimension, self.num_observables = compiled.dimension, compiled.num_observables
-        self._lifts = not compiled._batch or compiled.num_observables > 64
-        self.num_detectors = compiled.num_detectors + (passes - short) * self.period.detectors
+    _kernel = "decode_match_folded"
+
+    _edges_of = staticmethod(matching_edges)
+
+    @staticmethod
+    def _lists(compiled) -> tuple:
+        return compiled._adj_start, compiled._adj_edge
+
+    @property
+    def _releases(self) -> bool:
+        return not self._lifts
+
+    def _settle(self, compiled) -> None:
         self._settings = {"matching_passes": compiled.matching_passes, "fast": compiled.fast}
-        ptr, det = self._edges.ptr, self._edges.det
-        pairs = ptr[:-1][np.diff(ptr) == 2]
-        self._reach = int(np.abs(det[pairs] - det[pairs + 1]).max(initial=0))
-        self._levels = [self._level(compiled, short)]
-        repeated = (self._levels[0].hi - self._levels[0].lo - self._reach) // self.period.detectors
-        self.margin = repeated // 5 if margin is None else margin
-        if repeated < self.margin + 3:
-            raise NotFolded("the passes of the short model do not repeat for long enough")
-        self._folded = self._fold(self._levels)
-        self._whole = None                     # the decoder of the whole graph, when a shot needs it
-        # Of the last call: parts taken back, windows, and events solved again.
-        self.last_counts = (0, 0, 0)
+        self._lifts = not compiled._batch or compiled.num_observables > 64
 
-    def _level(self, compiled: CompiledMatchingDecoder, passes: int) -> _Level:
-        lo, hi = 0, compiled.num_detectors
-        if passes < self.passes:
-            lo, hi = repeated_detectors(matching_edges(compiled), self.period, compiled._adj_start, compiled._adj_edge)
-            if hi - lo < 2 * self.period.detectors:
-                raise NotFolded("the detectors of the short model do not repeat")
-        return _Level(compiled, passes, lo, hi)
+    def _ready(self) -> None:
+        self._tables = {}                       # sdim's tables, by the number of graphs
+        self._folded(self._levels)
 
-    def _fold(self, levels: list):
-        tables = [_match_tables(level.compiled, not self._lifts) for level in levels]
-        layout = np.array([self.passes, self.period.detectors, self.num_detectors, self._reach, self.margin],
-                          dtype=np.int64)
-        return sdim_native().folded_match(tables, np.array([level[1:] for level in levels], dtype=np.int64), layout)
+    def _folded(self, levels: list):
+        if len(levels) not in self._tables:
+            tables = [_match_tables(level.compiled, not self._lifts) for level in levels]
+            self._tables[len(levels)] = sdim_native().folded_match(
+                tables, np.array([level[1:] for level in levels], dtype=np.int64), self._layout()[:5])
+        return self._tables[len(levels)]
 
-    def _longer(self) -> bool:
-        """Adds a graph with twice the passes of the longest one, or the whole graph, if it has tables."""
-        passes = min(2 * self._levels[-1].passes, self.passes)
-        levels = [*self._levels, self._level(self._compiled(passes), passes)]
-        try:
-            self._folded = self._fold(levels)
-        except NotFolded:
-            return False
-        self._levels = levels
-        return True
-
-    def _decode_whole(self, rows, ptr, det, val) -> np.ndarray:
-        if self._whole is None:
-            self._whole = self._compiled(self.passes)
-        return self._whole.decode_shots_sparse(*union_find._take_shots(rows, ptr, det, val))
+    def _probability(self) -> np.ndarray:
+        return 1 / (1 + np.exp(self._edges.value))
 
     def _compiled(self, passes: int) -> CompiledMatchingDecoder:
         edges = with_more_passes(self._edges, self.period, passes - self.short)
@@ -374,103 +579,87 @@ class FoldedMatching:
             edge_cv=np.where(inner, edges.coef[second], 0), edge_obs=edges.obs, edge_weight=edges.value,
             **self._settings)
 
-    def decode_shots(self, detections: np.ndarray) -> np.ndarray:
-        """`CompiledMatchingDecoder.decode_shots` of the whole model, but for ties."""
-        detections = np.asarray(detections)
-        if detections.ndim != 2 or detections.shape[1] != self.num_detectors:
-            raise ValueError(f"detections must have shape (shots, {self.num_detectors}), not {detections.shape}")
-        return self._decode(*sdim_native().fired_detectors(np.ascontiguousarray(detections), self.dimension))
+    def _call(self, levels, part, every, found, status) -> tuple:
+        ptr, det, val = part
+        masks = found[:, :0] if self._lifts else found
+        shot, at, offset, left_ptr, left_det, *moved = sdim_native().decode_match_folded(
+            self._folded(levels), ptr, det, every, np.ascontiguousarray(masks), status)
+        # The values of the clusters that are left, whose events are named by shot and detector.
+        size = np.diff(left_ptr)
+        shift = offset * self.period.detectors
+        key = np.repeat(np.arange(ptr.size - 1), np.diff(ptr)) * self.num_detectors + det
+        want = np.repeat(shot * self.num_detectors + shift, size) + left_det
+        return shot, at, offset, left_ptr, left_det, val[np.searchsorted(key, want)], moved
 
-    def decode_shots_sparse(self, shot_ptr, detectors, values) -> np.ndarray:
-        """`CompiledMatchingDecoder.decode_shots_sparse` of the whole model, but for ties."""
-        return self._decode(*checked_sparse_rows(shot_ptr, detectors, values, self.num_detectors, self.dimension))
-
-    def _decode(self, ptr, det, val) -> np.ndarray:
-        self.last_counts = (0, 0, 0)
-        if self._lifts:
-            return self._decode_lifted(ptr, det, val)
-        out, whole, parts = self._parts(ptr, det)
-        for k, shot, _, part_ptr, part_det in parts:
-            np.add.at(out, shot, self._levels[k].compiled.decode_shots_sparse(part_ptr, part_det,
-                                                                              np.ones_like(part_det)))
+    def _decode(self, ptr, det, val, record: list | None = None) -> tuple:
+        if self._lifts or record is not None:
+            return self._decode_lifted(ptr, det, val, record)
+        out, whole, parts, counts = self._parts(ptr, det, val, False)
+        for compiled, _, shot, _, *rows in parts:
+            np.add.at(out, shot, compiled.decode_shots_sparse(*rows))
         out %= 2
         if whole.size:
             out[whole] = self._decode_whole(whole, ptr, det, val)
-        return out
+        return out, counts
 
-    def _parts(self, ptr, det) -> tuple:
-        """
-        (out, whole, parts): the predictions of the parts that the kernel decodes, the shots that need the
-        whole graph's decoder, and (level, shots, offsets, ptr, detectors of the level) of the other parts.
-        """
-        shots = ptr.size - 1
-        out = np.zeros((shots, 0 if self._lifts else self.num_observables), dtype=np.int64)
-        whole, parts = np.zeros(0, dtype=np.int64), []
-        rows = np.arange(shots)
-        while rows.size:
-            levels, folded = self._levels, self._folded
-            part = (ptr, det) if rows.size == shots else union_find._take_shots(rows, ptr, det, det)[:2]
-            found = np.zeros((rows.size, out.shape[1]), dtype=np.int64)
-            status = np.zeros(rows.size, dtype=np.int64)
-            shot, at, offset, left_ptr, left_det, *moved = sdim_native().decode_match_folded(
-                folded, *part, self._lifts, found, status)
-            self.last_counts = tuple(a + b for a, b in zip(self.last_counts, moved))
-            for k in np.unique(at).tolist():
-                these = np.flatnonzero(at == k)
-                parts.append((k, rows[shot[these]], offset[these],
-                              *union_find._take_shots(these, left_ptr, left_det, left_det)[:2]))
-            out[rows[status == 0]] = found[status == 0]
-            whole = np.concatenate([whole, rows[status == 2]])      # duals that the kernel does not find
-            rows = rows[status == 1]
-            if rows.size and self._levels is levels and not self._longer():
-                whole = np.concatenate([whole, rows])
-                break
-        return out, whole, parts
-
-    def _decode_lifted(self, ptr, det, val) -> np.ndarray:
+    def _decode_lifted(self, ptr, det, val, record: list | None) -> tuple:
         """The matching passes of `CompiledMatchingDecoder._match_and_lift`, each on the parts of a shot."""
-        shots, q, s, size = ptr.size - 1, self.dimension, self.period.detectors, self.num_detectors
+        shots, s, size = ptr.size - 1, self.period.detectors, self.num_detectors
         out = np.zeros((shots, self.num_observables), dtype=np.int64)
         done = np.zeros(shots, dtype=bool)
         given = ptr, det, val
-        shot = np.repeat(np.arange(shots), np.diff(ptr))
+        counts = np.zeros(4, dtype=np.int64)
+        peeled = []
         for _ in range(self._settings["matching_passes"]):
             if det.size == 0:
                 break
-            _, whole, parts = self._parts(ptr, det)
-            if whole.size:
-                out[whole] = self._decode_whole(whole, *given)
-                done[whole] = True
-            key = shot * size + det                          # in order, as the shots and their events are
+            _, whole, parts, moved = self._parts(ptr, det, val, True)
+            counts += moved
+            done[whole] = True
             left = []
-            for k, row, offset, part_ptr, part_det in parts:
-                compiled = self._levels[k].compiled
+            for compiled, _, row, offset, *rows in parts:
+                part_ptr, part_det, part_val = rows
                 step = max(1, matching._BLOCK_ENTRIES // compiled.num_detectors)
                 for a in range(0, row.size, step):
                     b = min(a + step, row.size)
-                    part = np.repeat(np.arange(b - a), np.diff(part_ptr[a:b + 1]))
-                    at = part_det[part_ptr[a]:part_ptr[b]]
-                    here, moved = row[a:b], offset[a:b] * s
+                    low, high = part_ptr[a], part_ptr[b]
                     residuals = np.zeros((b - a, compiled.num_detectors), dtype=np.int64)
-                    residuals[part, at] = val[np.searchsorted(key, here[part] * size + at + moved[part])]
+                    residuals[np.repeat(np.arange(b - a), np.diff(part_ptr[a:b + 1])), part_det[low:high]] = (
+                        part_val[low:high])
                     found = np.zeros((b - a, self.num_observables), dtype=np.int64)
-                    compiled._match_and_lift(residuals, found, 1)
-                    np.add.at(out, here, found)
+                    edges = None if record is None else []
+                    compiled._match_and_lift(residuals, found, 1, edges)
+                    np.add.at(out, row[a:b], found)
+                    for part, edge, power in (e.T for e in edges or ()):
+                        peeled.append((row[a:b][part], edge + offset[a:b][part] * self.period.edges, power))
                     part, at = np.nonzero(residuals)
-                    left.append((here[part] * size + at + moved[part], residuals[part, at]))
+                    left.append((row[a:b][part] * size + at + offset[a:b][part] * s, residuals[part, at]))
             if not left:
                 break
             key, back = np.unique(np.concatenate([k for k, _ in left]), return_inverse=True)
             total = np.zeros(key.size, dtype=np.int64)
             np.add.at(total, back, np.concatenate([v for _, v in left]))
-            total %= q
+            total %= self.dimension
             keep = (total != 0) & ~done[key // size]
             key, val = key[keep], total[keep]
-            shot, det = key // size, key % size
+            det = key % size
             ptr = np.zeros(shots + 1, dtype=np.int64)
-            np.cumsum(np.bincount(shot, minlength=shots), out=ptr[1:])
-        out[~done] %= q
-        return out
+            np.cumsum(np.bincount(key // size, minlength=shots), out=ptr[1:])
+        out %= self.dimension
+        whole = np.flatnonzero(done)
+        if whole.size:
+            out[whole] = self._decode_whole(whole, *given)
+        if record is not None:
+            record += [tuple(x[~done[shot]] for x in (shot, edge, power)) for shot, edge, power in peeled]
+            if whole.size:
+                residuals = np.zeros((whole.size, size), dtype=np.int64)
+                part_ptr, part_det, part_val = union_find._take_shots(whole, *given)
+                residuals[np.repeat(np.arange(whole.size), np.diff(part_ptr)), part_det] = part_val
+                found, edges = np.zeros((whole.size, self.num_observables), dtype=np.int64), []
+                self._whole._match_and_lift(residuals, found, self._settings["matching_passes"], edges)
+                out[whole] = found
+                record += [(whole[part], edge, power) for part, edge, power in (e.T for e in edges)]
+        return out, counts
 
 
 def _match_tables(compiled: CompiledMatchingDecoder, predicts: bool = True):

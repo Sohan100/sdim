@@ -174,11 +174,10 @@ def test_lifted(q):
         np.testing.assert_array_equal(folded.decode_shots(det[order]), got[order])
         shots += len(det)
         differ += np.count_nonzero((got != want).any(axis=1))
-        ptr, idx, _ = sdim_native().fired_detectors(det, q)
-        _, left, parts = folded._parts(ptr, idx)
+        rows = sdim_native().fired_detectors(det, q)
+        _, left, parts, _ = folded._parts(*rows, True)
         total = np.zeros(len(det))
-        for k, row, _, part_ptr, part_det in parts:
-            compiled = folded._levels[k].compiled
+        for compiled, _, row, _, part_ptr, part_det, _ in parts:
             weights, call = weight_of_pairs(compiled), matching._edges_call(compiled._matching)
             for i, s in enumerate(row.tolist()):
                 total[s] += matched_weight(weights, part_det[part_ptr[i]:part_ptr[i + 1]], call)

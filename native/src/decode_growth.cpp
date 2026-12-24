@@ -934,6 +934,7 @@ struct Folded {
     int64_t size = 0;         // detectors of the whole model
     int64_t reach = 0;        // the furthest apart that an edge joins two detectors
     int64_t margin = 0;       // passes before the first event of a window
+    int64_t keep = 0;         // and further ones whose clusters a window can still meet
 };
 
 // One shot in windows. Two sets of events that are decoded apart give what they give together when
@@ -949,14 +950,15 @@ class Slider {
         int64_t det;
         uint32_t value;
     };
-    // Clusters left to the other kernel: (shot, level) and events in the detectors of that level.
+    // Clusters left to the other kernel: (shot, level, offset) and events in the detectors of that level.
     struct Pending {
-        std::vector<int64_t> shot, level, ptr{0}, det, val;
+        std::vector<int64_t> shot, level, offset, ptr{0}, det, val;
     };
     enum Status { kDone = 0, kLonger = 1, kOther = 2 };
 
-    Slider(const Folded& folded, const std::vector<Level>& levels, int64_t max_cells, int64_t limit, int64_t cap)
-        : F(folded), levels_(levels), no_(levels[0].tables->observables), q_(levels[0].tables->q),
+    Slider(const Folded& folded, const std::vector<Level>& levels, int64_t max_cells, int64_t limit, int64_t cap,
+           bool every)
+        : every_(every), F(folded), levels_(levels), no_(levels[0].tables->observables), q_(levels[0].tables->q),
           one_(static_cast<std::size_t>(no_)), sum_(static_cast<std::size_t>(no_)) {
         for (const Level& level : levels)
             growers_.push_back(std::make_unique<Grower>(*level.tables, max_cells, limit, cap));
@@ -966,16 +968,27 @@ class Slider {
     // Decodes a shot, kLonger when a cluster fits in no level, kOther for the whole other kernel.
     Status decode(const std::vector<Event>& events, int64_t shot, int64_t* out, Pending& pending) {
         const std::size_t clusters = pending.shot.size(), entries = pending.det.size();
-        for (const bool keep_all : {false, true}) {
+        // Drops the clusters of a run that did not end.
+        const auto undo = [&] {
             pending.shot.resize(clusters);
             pending.level.resize(clusters);
+            pending.offset.resize(clusters);
             pending.ptr.resize(clusters + 1);
             pending.det.resize(entries);
             pending.val.resize(entries);
+        };
+        // How far behind its window a run keeps the clusters. A cluster that reaches further back
+        // starts a run that keeps more.
+        const int64_t longest = 4 * (levels_[0].hi - levels_[0].lo);
+        for (const int64_t keep : {F.keep * F.detectors, std::max(longest, F.keep * F.detectors), kAll}) {
             too_far_ = false;
-            const Status status = run(events, shot, keep_all, pending);
+            const Status status = run(events, shot, keep, pending);
+            if (status != kDone || too_far_) undo();
             if (status != kDone) return status;
-            if (too_far_) continue;
+            if (too_far_) {
+                ++restarts_;
+                continue;
+            }
             for (int64_t o = 0; o < no_; ++o) out[o] = static_cast<int64_t>(sum_[o]);
             return kDone;
         }
@@ -985,6 +998,7 @@ class Slider {
     int64_t taken_back() const { return taken_back_; }
     int64_t windows() const { return windows_; }
     int64_t again() const { return again_; }
+    int64_t restarts() const { return restarts_; }
 
   private:
     struct Record {
@@ -1005,6 +1019,8 @@ class Slider {
         int32_t record = 0;
     };
 
+    static constexpr int64_t kAll = INT64_MAX;
+    const bool every_;                 // leaves every cluster to the other kernel
     const Folded F;
     const std::vector<Level> levels_;
     const int64_t no_;
@@ -1029,7 +1045,7 @@ class Slider {
     int64_t live_ = 0;                 // records that end before it are gone
     int64_t high_ = 0;                 // the largest `high` of any record
     bool too_far_ = false;
-    int64_t taken_back_ = 0, windows_ = 0, again_ = 0;
+    int64_t taken_back_ = 0, windows_ = 0, again_ = 0, restarts_ = 0;
 
     int64_t last_offset(const Level& level) const { return F.passes - level.passes; }
     int64_t low(const Level& level, int64_t offset) const {
@@ -1124,6 +1140,7 @@ class Slider {
         }
         pending.shot.push_back(shot);
         pending.level.push_back(level);
+        pending.offset.push_back(offset);
         pending.ptr.push_back(static_cast<int64_t>(pending.det.size()));
     }
 
@@ -1147,7 +1164,7 @@ class Slider {
             set_owner(t + shift, r);
         });
         high_ = std::max(high_, record.high);
-        if (grower.solve_cluster(cluster, one_.data())) {
+        if (!every_ && grower.solve_cluster(cluster, one_.data())) {
             add_move(moves_.data() + r * no_, one_.data());
             add_move(sum_.data(), one_.data());
         } else {
@@ -1214,7 +1231,8 @@ class Slider {
         }
     }
 
-    Status run(const std::vector<Event>& events, int64_t shot, bool keep_all, Pending& pending) {
+    Status run(const std::vector<Event>& events, int64_t shot, int64_t keep, Pending& pending) {
+        const bool keep_all = keep == kAll;
         const Level& level = levels_[0];
         Grower& grower = *growers_[0];
         std::fill(sum_.begin(), sum_.end(), 0);
@@ -1235,7 +1253,7 @@ class Slider {
             window_.swap(wait_);
             wait_.clear();
             while (next_event < events.size() && events[next_event].det < hi) window_.push_back(events[next_event++]);
-            if (!keep_all) live_ = std::max(live_, lo - F.reach);
+            if (!keep_all) live_ = std::max(live_, lo - F.reach - keep);
             if (high_ + F.reach < live_ && !keep_all && !records_.empty()) {
                 finish(shot, pending);
                 clear();
@@ -1282,12 +1300,12 @@ class Slider {
             const int64_t follow = !wait_.empty() ? wait_.front().det
                                    : next_event < events.size() ? events[next_event].det : INT64_MAX;
             const int64_t next = keep_all ? INT64_MIN
-                                 : follow == INT64_MAX ? INT64_MAX : low(level, offset_of(follow)) - F.reach;
+                                 : follow == INT64_MAX ? INT64_MAX : low(level, offset_of(follow)) - F.reach - keep;
             for (const Found& found : found_) {
                 // A cluster that is decoded again may meet any other one of this window.
                 if (!queue_.empty() || found.top + F.reach >= next) {
                     write(grower, found.root, offset, new_record(0, offset));
-                } else if (grower.solve_cluster(found.root, one_.data())) {
+                } else if (!every_ && grower.solve_cluster(found.root, one_.data())) {
                     add_move(sum_.data(), one_.data());
                 } else {
                     group_.clear();
@@ -1320,18 +1338,19 @@ class Slider {
 };
 
 nb::tuple decode_growth_folded(nb::list tables, I64In2 levels, I64In1 layout, I64In1 shot_ptr, I64In1 defect_det,
-                               I64In1 defect_val, int64_t max_cells, int64_t limit, int64_t cap, I64Out2 out,
+                               I64In1 defect_val, int64_t max_cells, int64_t limit, int64_t cap, bool every, I64Out2 out,
                                I64Out1 status) {
     const int64_t shots = static_cast<int64_t>(shot_ptr.shape(0)) - 1;
     const int64_t size = static_cast<int64_t>(defect_det.shape(0));
-    if (nb::len(tables) == 0 || levels.shape(0) != nb::len(tables) || levels.shape(1) != 3 || layout.shape(0) != 5 ||
+    if (nb::len(tables) == 0 || levels.shape(0) != nb::len(tables) || levels.shape(1) != 3 || layout.shape(0) != 6 ||
         shots < 0 || static_cast<int64_t>(defect_val.shape(0)) != size || static_cast<int64_t>(out.shape(0)) != shots ||
         static_cast<int64_t>(status.shape(0)) != shots)
         throw std::invalid_argument("decode_growth_folded: arrays of the wrong shape");
     Folded folded;
     const int64_t* l = layout.data();
     folded.passes = l[0], folded.detectors = l[1], folded.size = l[2], folded.reach = l[3], folded.margin = l[4];
-    if (folded.passes < 1 || folded.detectors < 1 || folded.reach < 0 || folded.margin < 0 ||
+    folded.keep = l[5];
+    if (folded.passes < 1 || folded.detectors < 1 || folded.reach < 0 || folded.margin < 0 || folded.keep < 0 ||
         folded.passes > (int64_t(1) << 40) || folded.detectors > (int64_t(1) << 31))
         throw std::invalid_argument("decode_growth_folded: a layout that is not valid");
     std::vector<Level> all;
@@ -1359,10 +1378,10 @@ nb::tuple decode_growth_folded(nb::list tables, I64In2 levels, I64In1 layout, I6
                 throw std::invalid_argument("decode_growth_folded: the detectors of a shot must increase");
     }
     Slider::Pending pending;
-    int64_t taken_back = 0, windows = 0, again = 0;
+    int64_t taken_back = 0, windows = 0, again = 0, restarts = 0;
     {
         nb::gil_scoped_release release;
-        Slider slider(folded, all, max_cells, limit, cap);
+        Slider slider(folded, all, max_cells, limit, cap, every);
         const int64_t q = all[0].tables->q;
         std::vector<Slider::Event> events;
         for (int64_t s = 0; s < shots; ++s) {
@@ -1377,9 +1396,11 @@ nb::tuple decode_growth_folded(nb::list tables, I64In2 levels, I64In1 layout, I6
         taken_back = slider.taken_back();
         windows = slider.windows();
         again = slider.again();
+        restarts = slider.restarts();
     }
-    return nb::make_tuple(owned(std::move(pending.shot)), owned(std::move(pending.level)), owned(std::move(pending.ptr)),
-                          owned(std::move(pending.det)), owned(std::move(pending.val)), taken_back, windows, again);
+    return nb::make_tuple(owned(std::move(pending.shot)), owned(std::move(pending.level)), owned(std::move(pending.offset)), owned(std::move(pending.ptr)),
+                          owned(std::move(pending.det)), owned(std::move(pending.val)), taken_back, windows, again,
+                          restarts);
 }
 
 }  // namespace
@@ -1399,7 +1420,7 @@ void bind_decode_growth(nb::module_& m) {
           "left to that kernel.");
     m.def("decode_growth_folded", &decode_growth_folded, "tables"_a, "levels"_a.noconvert(), "layout"_a.noconvert(),
           "shot_ptr"_a.noconvert(), "defect_det"_a.noconvert(), "defect_val"_a.noconvert(), "max_cells"_a, "limit"_a,
-          "cap"_a, "out"_a.noconvert(), "status"_a.noconvert(),
+          "cap"_a, "every"_a, "out"_a.noconvert(), "status"_a.noconvert(),
           "decode_growth for a model with many equal passes, on the tables of models with fewer passes.");
     m.def("fired_detectors", &fired_detectors, "rows"_a.noconvert(), "q"_a,
           "(shot_ptr, detector, value) of the entries of a C-contiguous integer array that are not 0 mod q.");
