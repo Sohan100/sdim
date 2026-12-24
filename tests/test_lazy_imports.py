@@ -581,3 +581,93 @@ def test_import_sdim_initializes_importlib():
             "sorted(m for m in sys.modules if m.startswith('importlib'))")
     out = subprocess.run([sys.executable, "-I", "-S", "-c", code], capture_output=True, text=True, timeout=600)
     assert out.returncode == 0, out.stderr
+
+
+# What `from sdim import Circuit, Program, read_circuit` may load on top of NumPy. A name that appears
+# here or in the set below costs every new process its import, so load it where it is first used
+# instead, unless a start really needs it.
+_START_SDIM = {
+    "sdim", "sdim._ancilla", "sdim._backend", "sdim._class_math", "sdim._extension", "sdim._gc", "sdim._geometric",
+    "sdim._lazy_jit", "sdim._primes", "sdim._program_ir", "sdim._random", "sdim._records", "sdim._sampling",
+    "sdim._tls", "sdim.circuit", "sdim.circuit_io", "sdim.dem_fast", "sdim.frame_packed", "sdim.gatedata",
+    "sdim.pauli_channel", "sdim.program", "sdim.tableau", "sdim.tableau._draws", "sdim.tableau.dataclasses",
+    "sdim.tableau.tableau_composite", "sdim.tableau.tableau_gates", "sdim.tableau.tableau_optimized",
+    "sdim.tableau.tableau_prime", "sdim.tableau.tableau_runner",
+}
+# Standard library modules that sdim itself asks for at the start. Which of the others NumPy has
+# already loaded differs between its releases.
+_START_STDLIB = {
+    "__future__", "_bisect", "_collections", "_functools", "_operator", "_random", "_sre", "_struct",
+    "_thread", "_typing", "_weakrefset", "array", "ast", "atexit", "bisect", "collections", "collections.abc",
+    "contextlib", "copy", "copyreg", "enum", "functools", "gc", "importlib", "itertools", "keyword", "math",
+    "numbers", "operator", "os", "random", "re", "re._casefix", "re._compiler", "re._constants", "re._parser",
+    "reprlib", "shlex", "struct", "typing", "types", "warnings", "weakref",
+}
+
+
+def _loaded_by(statements: str) -> list[str]:
+    return _run("\n".join([
+        "import sys",
+        "import numpy, numpy.random",
+        "before = set(sys.modules)",
+        statements,
+        "print(*sorted(set(sys.modules) - before))",
+    ]))[-1].split()
+
+
+def test_the_start_loads_only_these_modules():
+    loaded = _loaded_by("from sdim import Circuit, Program, read_circuit")
+    assert {m for m in loaded if m.split(".")[0] == "sdim"} == _START_SDIM
+    assert {m for m in loaded if m.split(".")[0] not in ("sdim", "numpy")} <= _START_STDLIB
+
+
+def test_from_stim_adds_only_these_modules():
+    loaded = _loaded_by("\n".join([
+        "from sdim import Circuit, Program, read_circuit",
+        "before = set(sys.modules)",
+        "from sdim.stim_io import from_stim",
+    ]))
+    assert {m for m in loaded if m.split(".")[0] == "sdim"} == {
+        "sdim.stim_io", "sdim._observables", "sdim._sweep", "sdim._tags"}
+    # dataclasses is for StimInfo.
+    assert {m for m in loaded if m.split(".")[0] != "sdim"} <= {"dataclasses", "math", "warnings"} | _START_STDLIB
+
+
+def test_the_modules_left_to_the_first_use_load_from_threads_at_once():
+    _run("\n".join([
+        "import sys, threading",
+        "from sdim.stim_io import from_stim",
+        "from sdim.circuit_io import _split_gate_line",
+        "sys.setswitchinterval(1e-6)",
+        "start = threading.Barrier(12)",
+        "failed = []",
+        "def use(k):",
+        "    start.wait()",
+        "    try:",
+        "        if k % 2:",
+        "            assert _split_gate_line(\"N1 0 noise_channel='f'\")[2] == ('noise_channel', 'f', True)",
+        "        else:",
+        "            from_stim('PAULI_CHANNEL_1(0.1, 0.2, 0.7) 0\\nM 0')",
+        "    except BaseException as error:",
+        "        failed.append(repr(error))",
+        "threads = [threading.Thread(target=use, args=(k,)) for k in range(12)]",
+        "for t in threads: t.start()",
+        "for t in threads: t.join()",
+        "assert not failed, failed",
+    ]))
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs os.fork")
+def test_a_child_forked_right_after_the_import_runs():
+    _run("\n".join([
+        "import os, sys",
+        "from sdim import Circuit, Program",
+        "pid = os.fork()",
+        "if pid == 0:",
+        "    import dataclasses",
+        "    from sdim.stim_io import from_stim",
+        "    shots = Program(from_stim('R 0\\nX_ERROR(0.1) 0\\nM 0\\nDETECTOR rec[-1]')).sample_detectors(4)",
+        "    assert len(dataclasses.fields(Circuit)) == 4",
+        "    os._exit(0)",
+        "assert os.waitpid(pid, 0)[1] == 0",
+    ]))

@@ -14,7 +14,6 @@ different tags are never merged. A model from `DetectorErrorModel.from_circuit` 
 """
 from __future__ import annotations
 
-import json
 import re
 from typing import NamedTuple
 
@@ -92,6 +91,7 @@ class TaggedModel(NamedTuple):
 
     def __str__(self) -> str:
         """The text of `without_tags`, with `TAG "a"` in front of the ERROR lines of tag a."""
+        import json
         text = str(self.without_tags())
         tags = [tag for tag, part in self.parts.items() for _ in part.mechanisms]
         lines, at = text.split("\n"), 0
@@ -105,6 +105,7 @@ class TaggedModel(NamedTuple):
     @classmethod
     def read_from_file(cls, path) -> TaggedModel:
         """Reads the text of a tagged model, or of any error model (UTF-8)."""
+        import json
         import os
         import tempfile
 

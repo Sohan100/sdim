@@ -109,9 +109,7 @@ from __future__ import annotations
 import math
 import re
 import warnings
-from fractions import Fraction
 from dataclasses import dataclass, field
-from pathlib import Path
 
 from . import _ancilla, _tags, gatedata, pauli_channel as _pauli_channel
 from ._gc import _gc_paused
@@ -252,6 +250,7 @@ def _take_rounding(table: dict) -> None:
     Takes from the largest entry, a step at a time, what the rounded probabilities of a table have above 1.
     The caller has checked that this is a rounding. More than 64 steps are taken at once first.
     """
+    from fractions import Fraction
     excess = sum(map(Fraction, table.values())) - 1
     if excess > 0:
         big = max(table, key=table.get)
@@ -534,6 +533,7 @@ class _Reader:
 
     def chain_table(self, support, table, line_no):
         """The disjoint alternatives of a chain on one or two qubits, as one N1 or N2."""
+        from fractions import Fraction
         # p_k prod_{j<k} (1 - p_j) sums to at most 1 in exact arithmetic.
         if sum(map(Fraction, table.values())) > 1 + Fraction(1, 10 ** 12):
             self.fail(line_no, f"the alternatives of this chain sum to {math.fsum(table.values())}, more than 1")
@@ -1317,6 +1317,7 @@ def read_stim(path, dimension: int = 2, *, return_info: bool = False):
     Returns:
         As `from_stim`.
     """
+    from pathlib import Path
     return from_stim(Path(path).read_text(encoding="utf-8"), dimension, return_info=return_info)
 
 
