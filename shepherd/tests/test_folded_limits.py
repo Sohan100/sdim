@@ -348,6 +348,46 @@ def ring(checks, q, seed=None):
     return model
 
 
+FAR_PAIRS = """
+import sys
+import numpy as np
+sys.path.insert(0, sys.argv[1])
+from test_folded_limits import make
+from sdim.dem import DetectorErrorModel, ErrorMechanism
+from shepherd.decoder import Decoder
+
+q, short, passes = (int(x) for x in sys.argv[2:])
+probability = 0.01, 0.022, 0.016, 0.01
+
+def model(k):
+    lines = [(probability[x], {4 * t + x: 1, 4 * t + (x + 1) % 4: q - 1, **({} if x else {4 * k: 1})})
+             for t in range(k) for x in range(4)]
+    lines += [(0.012, {4 * t + x: 1, 4 * t + 4 + x: q - 1}) for t in range(k - 1) for x in range(4)]
+    return DetectorErrorModel(q, 4 * k, 1, [ErrorMechanism(p, [line]) for p, line in lines])
+
+pairs = [(160, 334)] + [(first, first + apart) for first in (100, 160) for apart in range(1, 235, 6)]
+rows = [([4 * a, 4 * b], [1, q - 1]) for a, b in pairs]
+rows += [([4 * a, 4 * b + 1, 4 * b + 12, 4 * b + 13], [1, q - 1, 1, q - 1]) for a, b in pairs]
+det = np.zeros((len(rows), 1600), dtype=np.int64)
+for row, (at, values) in zip(det, rows):
+    row[at] = values
+want = Decoder.create("pymatching").compile_decoder_for_dem(model(400)).decode_shots(det)
+decoder = make(model, passes, short=short, length=short)
+move = 4 * (passes // 2 - 200)                   # the same events in the middle of the model
+for (at, values), best in zip(rows, want):
+    at = np.array(at, dtype=np.int64) + move
+    assert np.array_equal(decoder.decode_shots_sparse(np.array([0, at.size]), at, np.array(values))[0], best), at
+"""
+
+
+@pytest.mark.parametrize("q", (2, 3, 5))
+@pytest.mark.parametrize("short, passes", ((60, 400), (200, 400), (200, 10 ** 6), (200, 2 ** 40)))
+def test_two_events_further_apart_than_the_lists_reach(short, passes, q):
+    """One of them waits for the next window, and the other never reaches it. This once ran without an end."""
+    subprocess.run([sys.executable, "-c", FAR_PAIRS, os.path.dirname(__file__), str(q), str(short), str(passes)],
+                   check=True, timeout=60)
+
+
 def test_an_even_part_with_two_events_left_over():
     """Four events, one in the middle of the others. The way round the ring is part of the best matching."""
     det = np.zeros((1, 60 * 25), dtype=np.int64)
@@ -370,6 +410,36 @@ def test_events_around_one_in_the_middle(checks, q):
         rows.append(det.ravel())
     flat = Decoder.create("pymatching").compile_decoder_for_dem(model(60))
     assert np.array_equal(make(model, 60, length=30).decode_shots(np.array(rows)), flat.decode_shots(np.array(rows)))
+
+
+@pytest.mark.parametrize("q", (2, 3))
+@pytest.mark.parametrize("size", (14, 20))
+def test_events_around_one_in_the_middle_of_a_torus(size, q):
+    """As on the ring, with `size` x `size` detectors a pass."""
+    checks, rng = size * size, np.random.default_rng(size + q)
+    p = 0.01 * (1 + 1e-2 * rng.random((3, checks)))
+
+    def model(k):
+        n, lines = k * checks, []
+        for t in range(k):
+            for x in range(checks):
+                here, right = t * checks + x, t * checks + x - x % size + (x + 1) % size
+                lines.append((p[0, x], {here: 1, right: q - 1, **({} if x % size else {n: 1})}))
+                lines.append((p[1, x], {here: 1, t * checks + (x + size) % checks: q - 1}))
+                if t + 1 < k:
+                    lines.append((p[2, x], {here: 1, here + checks: q - 1}))
+        return DetectorErrorModel(q, n, 1, [ErrorMechanism(w, [line]) for w, line in lines])
+    det = np.zeros((300, 40, size, size), dtype=np.int64)
+    for row in det:
+        middle, steps = np.array([rng.integers(14, 26), *rng.integers(0, size, 2)]), rng.integers(3, 14)
+        row[tuple(middle)] = 1
+        for i in range(rng.choice([3, 5])):
+            t, x, y = middle + rng.multinomial(steps, rng.dirichlet([0.4] * 3)) * rng.choice([-1, 1], 3)
+            row[t, x % size, y % size] = 1 if i % 2 else q - 1
+    det = det.reshape(300, -1)
+    det = det[(np.count_nonzero(det, axis=1) % 2 == 0) & (det.sum(axis=1) % q == 0)]
+    flat = Decoder.create("pymatching").compile_decoder_for_dem(model(40))
+    assert np.array_equal(make(model, 40, length=30).decode_shots(det), flat.decode_shots(det))
 
 
 @pytest.mark.parametrize("checks", (14, 24, 40))

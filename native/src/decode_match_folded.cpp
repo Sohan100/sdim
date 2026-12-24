@@ -372,7 +372,11 @@ class MatchSlider {
         int64_t radius = first_radius();
         int32_t from = 0;
         bool defers = true;
-        while (true) {
+        // Every round adds events, puts some off, doubles the radius, or starts again, once for the events that
+        // wait and once for each longer graph. So this bound is never reached. It is there so that an error in
+        // these rules costs time and does not take forever.
+        const int64_t rounds = 4 * static_cast<int64_t>(det_.size()) + 128 * static_cast<int64_t>(levels_.size() + 1);
+        for (int64_t round = 0; round < rounds; ++round) {
             std::sort(group_.begin(), group_.end());
             again_ += static_cast<int64_t>(group_.size());
             const int64_t first = det_[group_.front()], last = det_[group_.back()];
@@ -422,20 +426,27 @@ class MatchSlider {
                 continue;
             }
             // The partner may be among the events that wait.
-            if (!wait_.empty()) {
+            if (!wait_.empty() && defers) {
                 defers = false;
                 gathers_ = true;
                 radius = first_radius();
                 continue;
             }
-            // An even part has its partners inside, but further apart than the lists reach.
-            for (const Part& part : parts_)
-                if (part.past && part.count % 2 == 0) return kListsEnd;
+            // An open part may have its partner in another one, or among the events that are not in this group,
+            // further away than the lists reach. An even one has its partners inside, but further apart.
+            const auto open_parts = std::count_if(parts_.begin(), parts_.end(), [](const Part& p) { return p.open; });
+            const bool even = std::any_of(parts_.begin(), parts_.end(),
+                                          [](const Part& p) { return p.past && p.count % 2 == 0; });
+            const bool others = !wait_.empty() || read_ < static_cast<int32_t>(det_.size()) ||
+                                std::any_of(again_groups_.begin(), again_groups_.end(),
+                                            [](const std::vector<int32_t>& events) { return !events.empty(); });
+            if (open_parts > 1 || even || others) return kListsEnd;
             // Only an end of the model may join the event to its partner, so a longer graph can help.
             if (levels_[at].passes == F.passes) return kAlone;
             radius = first_radius();
             from = at + 1;
         }
+        return kTooFar;
     }
 
     // Adds the events within `around` of the detectors first .. last that have no record to group_: those that

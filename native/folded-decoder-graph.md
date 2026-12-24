@@ -314,7 +314,14 @@ On a toric code every event needs a partner. An event whose partner had another 
 whole window and then over longer graphs, up to the whole one. A shot of 10,000 rounds at d = 6 and p =
 0.004 then took 4 GiB. Now such an event reaches out in steps, first over four of the largest edges, and it
 takes in what is near before it reaches further. A cluster with an even number of events is not
-always done either. Two of them can be left over when the step ends, and then it reaches further too. The same shot takes 130 MiB and 0.7 us for each event.
+always done either. Two of them can be left over when the step ends, and then it reaches further too.
+
+The steps end where the lists of distances end, at 128 of the largest edges between two events. An event may still be
+without a partner then. If others are too, the partner is one of them and too far away, and the shot goes to rounded
+weights, which reach further. Only when no other event is left can a longer graph help, through an end of the model.
+An earlier version began the steps again for an event that waited, and could run forever with two events some 150 rounds
+apart. Now each round of the search adds events, puts some off, doubles the reach or starts again, once for the events
+that wait and once for each longer graph. A count of the rounds stops it should these rules ever fail. The same shot takes 130 MiB and 0.7 us for each event.
 Union-find did not have this problem.
 
 The short graph can have a path to the boundary that the model does not have. When chains swap from pass to pass,
