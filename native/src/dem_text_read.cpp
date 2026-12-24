@@ -293,6 +293,7 @@ private:
                 if (what == Name::Repeat) {
                     if (at_ == end_ || *at_ != '{') throw Bail{};
                     ++at_;
+                    if (value == 0) ++never_;
                     open_.push_back({value, instructions_, shift_, largest_detector_, rows_.probability.size(),
                                      rows_.target.size(), rows_.labels.size()});
                     // From here the largest detector of the block.
@@ -360,6 +361,7 @@ private:
         open_.pop_back();
         const int64_t written = instructions_ - block.instructions, moved = shift_ - block.shift;
         if (block.count == 0) {
+            --never_;
             instructions_ = block.instructions;
             shift_ = block.shift;
             largest_detector_ = block.largest_detector;
@@ -380,7 +382,8 @@ private:
             }
             instructions_ += more * written;
             shift_ = std::min(limit_, shift_ + more * moved);
-            copy(block, static_cast<std::size_t>(more), moved);
+            // An open block with count 0 drops these rows at its end, so they are only counted.
+            if (never_ == 0) copy(block, static_cast<std::size_t>(more), moved);
         }
         largest_detector_ = std::max(largest_detector_, block.largest_detector);
     }
@@ -420,6 +423,7 @@ private:
     int64_t largest_detector_ = -1;            // of the innermost open block
     int64_t largest_observable_ = -1;          // Stim counts those of blocks that are never run too
     std::vector<Block> open_;
+    std::size_t never_ = 0;  // open blocks with count 0
     std::unordered_map<std::string_view, int32_t> tag_of_;
     XdemProbabilities seen_;
     Signals signals_;

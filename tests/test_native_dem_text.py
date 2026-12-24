@@ -315,6 +315,30 @@ def test_the_listed_differences_from_stim():
 
 
 @needs_native
+def test_a_block_that_never_runs_is_not_written_out():
+    """1,000,000 copies of 1,000 targets need 8 GB, and a block with count 0 around them needs none of it.
+
+    The store holds twice the probability at q = 2.
+    """
+    pytest.importorskip("resource")
+    if not Path("/proc/self/statm").exists():
+        pytest.skip("reads the size of the process from /proc")
+    row = "error(0.1) " + " ".join(f"D{d}" for d in range(1000))
+    text = "error(0.2) D1\nrepeat 0 {\nrepeat 1000000 {\n" + row + "\n}\n}\nrepeat 2 {\nerror(0.3) D0\nshift_detectors 3\n}"
+    code = f"""if True:
+        import resource
+        from sdim import _backend
+        native = _backend._native()
+        size = int(open("/proc/self/statm").read().split()[0]) * resource.getpagesize()
+        resource.setrlimit(resource.RLIMIT_AS, (size + (200 << 20), -1))
+        found = native.read_stim_model({text!r}, 1 << 24)
+        print(found[0], found[1], found[2].tolist(), found[5].tolist())"""
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert done.stdout.strip() == "4 0 [0.4, 0.6, 0.6] [1, 0, 3]", done.stderr
+    compare([text], limit=1 << 24)
+
+
+@needs_native
 def test_the_extension_is_not_needed():
     with _backend._without_native():
         assert _dem_files._read_native("error(0.1) D0") is None
