@@ -1952,7 +1952,7 @@ nb::object magic_sampler(int64_t d, int64_t n_real, Floats probability, In gener
                          In kap_ptr) {
     const size_t n_mech = probability.shape(0), n_pos = position.shape(0);
     const int64_t n_runs = static_cast<int64_t>(img_ptr.shape(0)) - 1;
-    if (generator_ptr.shape(0) != n_mech + 1 || n_runs < 0 || kap_ptr.shape(0) != img_ptr.shape(0) ||
+    if (generator_ptr.shape(0) != n_mech + 1 || table_index.shape(0) < n_mech || n_runs < 0 || kap_ptr.shape(0) != img_ptr.shape(0) ||
         run_of.shape(0) != n_pos || !within(run_of, 0, n_runs) || n_real < 0 ||
         n_real + static_cast<int64_t>(n_pos) > INT32_MAX || !within(f[1], 0, n_real))
         return nb::none();

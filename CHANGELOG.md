@@ -1060,6 +1060,8 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
 
 ### Fixed
 
+- Sampling a magic model whose `table_index` was shortened by hand raises `IndexError`, as the numba
+  path does. The native code used to read past the end of the array.
 - A native xDEM function given a tuple of special lines that is too short raises `ValueError`. It used
   to read past the end of the tuple. Only code that calls `sdim._native` itself could do that.
 - Unpickling a damaged union-find decoder whose dimension is below 2 raises `ValueError`. The numba

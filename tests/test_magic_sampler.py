@@ -629,3 +629,20 @@ def test_api():
     bad.add_gate("DETECTOR", expr="rec[-1]")
     with pytest.raises(magic.MagicCircuitError, match="NONCOMMUTING_T_GATES"):
         magic.compile_sampler(bad)
+
+
+def test_a_table_index_that_is_too_short_raises_and_reads_nothing():
+    circuit = sdim.Circuit(3, 2)
+    for i in range(3):
+        circuit.add_gate("H", i)
+    circuit.add_gate("T", 0)
+    circuit.add_gate("N1", [0, 1, 2], prob=0.1)
+    circuit.add_gate("CNOT", 0, 2)
+    circuit.add_gate("T_INV", 0)
+    for i in range(3):
+        circuit.add_gate("M", i)
+        circuit.add_gate("DETECTOR", records=[-1])
+    model = copy.copy(magic.model(circuit))
+    model.table_index = model.table_index[:0]
+    with pytest.raises(IndexError):
+        magic.compile_sampler(model, seed=1)
