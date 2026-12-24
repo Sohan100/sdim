@@ -71,6 +71,40 @@ The correction it picks has the same total weight. On a shot with two or more mi
 
 The setting changes nothing at q >= 3, where every pass lifts the matched edges to powers in Z_q and only `decode_to_edges_array` returns them. It also changes nothing with more than 64 observables, for a graph with an edge weight that PyMatching rounds to 0, and with `correction="exact"`. Since q >= 3 and more than 64 observables structurally prevent the fast path, those models omit `"fast"` from their resolved `decoder_settings`, so this option does not make their settings conflict with the default. For other cases where decoding falls back to the default, such as a zero-weight edge or `correction="exact"`, the explicitly selected setting remains recorded. Its predictions are deterministic, and a shot's prediction does not depend on the other shots of its block.
 
+## Set-up of large decoders
+With sdim's native module, `pymatching` and `union_find` merge the lines of an error model into edges in one pass over its flat arrays. At q = 2 the first shots of a `pymatching` decoder with more than 4,000 edges are solved without PyMatching's graph. The decoder makes that graph when a shot is left to PyMatching, or once the first shots have taken about as long as making it. The edges, their weights and order, and the predictions are the same as before.
+
+The table gives the time and the peak memory from an error model file (`DetectorErrorModel.read_from_file`) to the prediction of the first shot, on rotated surface code memories at p = 0.001. "Before" is commit 495ad40c. The last column is Stim 1.16.0 with PyMatching 2.4.0 on a circuit with the same distance and rounds: `detector_error_model(decompose_errors=True)`, the matching graph and the first shot. We used one thread of a 2.1 GHz Xeon with AVX-512, a fresh process for every run after a warm-up on a small code, and the median of three runs. The distance-11 row is a single run.
+
+| distance, rounds, q | `pymatching` before | `pymatching` now | `union_find` before | `union_find` now | Stim and PyMatching |
+|---|---|---|---|---|---|
+| 5, 1,000, 2 | 322 ms, 114 MiB | 45 ms, 30 MiB | 152 ms, 53 MiB | 46 ms, 35 MiB | 244 ms, 58 MiB |
+| 5, 10,000, 2 | 3,709 ms, 1,141 MiB | 469 ms, 297 MiB | 1,829 ms, 526 MiB | 485 ms, 354 MiB | 2,570 ms, 578 MiB |
+| 21, 1,000, 2 | 8,069 ms, 2,544 MiB | 1,162 ms, 645 MiB | 3,935 ms, 1,125 MiB | 1,032 ms, 779 MiB | 5,670 ms, 1,275 MiB |
+| 11, 10,000, 2 | 22,966 ms, 6,572 MiB | 2,952 ms, 1,681 MiB | 10,860 ms, 2,898 MiB | 2,773 ms, 2,022 MiB | 14,490 ms, 3,301 MiB |
+| 5, 1,000, 3 | 330 ms, 115 MiB | 209 ms, 112 MiB | 155 ms, 53 MiB | 48 ms, 36 MiB | |
+
+From a circuit, `DetectorErrorModel.from_circuit` takes most of the time and sets the peak memory:
+
+| distance, rounds, q | `pymatching` before | `pymatching` now | `union_find` before | `union_find` now |
+|---|---|---|---|---|
+| 5, 1,000, 2 | 374 ms, 202 MiB | 156 ms, 146 MiB | 215 ms, 147 MiB | 167 ms, 147 MiB |
+| 5, 10,000, 2 | 4,014 ms, 1,320 MiB | 1,746 ms, 1,116 MiB | 2,278 ms, 1,120 MiB | 1,728 ms, 1,119 MiB |
+| 5, 1,000, 3 | 379 ms, 210 MiB | 320 ms, 207 MiB | 208 ms, 155 MiB | 162 ms, 155 MiB |
+
+This is faster than Stim with PyMatching at q = 2, but it needs about two to two and a half times their memory.
+
+At odd q the `pymatching` decoder still makes PyMatching's graphs for its first shot, so it gains time in the set-up only and hardly any memory. Many shots leave a residual after the first matching there, and the correction then depends on the pairs that PyMatching picks.
+
+We compared the predictions of the new first-shot path with those of commit 495ad40c on 605,400 shots at q = 2, and none differs. It leaves a shot to PyMatching when corrections of the same least weight move the observables differently, or when it can't solve the shot:
+
+| model | shots | left to PyMatching |
+|---|---|---|
+| surface codes, distances 3 to 5 | 162,000 | 1,605 |
+| repetition codes, distances 3 to 7 | 162,000 | 516 |
+| toric codes, distances 3 to 5 | 121,500 | 1,949 |
+| random graphs with many ties | 159,900 | 63,567 |
+
 ## Circuits with T gates
 A `Task` whose circuit has a `T` or `T_INV` gate, or any other gate that only `sdim.magic` runs (`CS`, `CS_INV`, `CCZ`, `CH`, `TPP`, `TPP_INV`, and the Clifford gates `SPP`, `SPP_INV` and `FEEDBACK`), is sampled exactly by `sdim.magic` (see [Non-Clifford circuits](t-gates.md)). Below, "T gates" means any of these. `NoiseModel.apply` reads the qudits of `TPP`, `SPP`, their inverses and `CCZ` from their parameters (the Pauli product, or the three qudits): a gate entry for one of them takes a single-qudit channel, which acts on each of its qudits, and those qudits do not idle in its layer. Its `dem()` is the circuit's `MagicDetectorErrorModel`, decoders are compiled from its first-order lines (`to_generator_lines(approximate=True)`), and `postselection` works as for a Clifford task. The lines are built once per model, in the collecting process, and not at all for a decoder with `reads_mechanisms = False` such as `"none"`, which is compiled from the exact model. The exact sampler has no sparse form, so such tasks are sampled in dense batches. A task without T gates gets the model and the id it had before, and a `Study` whose experiment emits T gates gets the same tasks. The exact sampler draws no shots of a fixed fault count, so for a task with T gates `collect` refuses `sampling="fault_count"` with a ValueError before anything is sampled, and `shepherd.debug.failed_shots` refuses the task. A decoder that sets `needs_fired` (the `genie`, below) gets the faults that fired in each shot (`MagicSampler.sample(return_fired=True)`). The genie then predicts the observables that the exact law of those faults gives with the detectors (`MagicSampler.predict_fired`), so it fails exactly where they leave the readout open.
 

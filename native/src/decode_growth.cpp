@@ -35,6 +35,8 @@
 #include <utility>
 #include <vector>
 
+#include "interrupt.hpp"
+
 namespace nb = nanobind;
 using namespace nb::literals;
 
@@ -954,7 +956,9 @@ class Slider {
     struct Pending {
         std::vector<int64_t> shot, level, offset, ptr{0}, det, val;
     };
-    enum Status { kDone = 0, kLonger = 1, kOther = 2 };
+    // What became of a shot. Only kLonger asks for a longer graph, when a cluster fits in no level.
+    // kTooLarge is a cluster with more cells than the limits allow, on any graph.
+    enum Status { kDone = 0, kLonger = 1, kTooLarge = 2 };
 
     Slider(const Folded& folded, const std::vector<Level>& levels, int64_t max_cells, int64_t limit, int64_t cap,
            bool every)
@@ -965,7 +969,7 @@ class Slider {
         slots_.resize(1024);
     }
 
-    // Decodes a shot, kLonger when a cluster fits in no level, kOther for the whole other kernel.
+    // Decodes a shot. The caller decodes one that is not kDone otherwise.
     Status decode(const std::vector<Event>& events, int64_t shot, int64_t* out, Pending& pending) {
         const std::size_t clusters = pending.shot.size(), entries = pending.det.size();
         // Drops the clusters of a run that did not end.
@@ -992,7 +996,7 @@ class Slider {
             for (int64_t o = 0; o < no_; ++o) out[o] = static_cast<int64_t>(sum_[o]);
             return kDone;
         }
-        return kOther;
+        return kTooLarge;  // not reached, as a run that keeps all is never too far
     }
 
     int64_t taken_back() const { return taken_back_; }
@@ -1046,6 +1050,7 @@ class Slider {
     int64_t high_ = 0;                 // the largest `high` of any record
     bool too_far_ = false;
     int64_t taken_back_ = 0, windows_ = 0, again_ = 0, restarts_ = 0;
+    sdim_native::Interrupt interrupt_;
 
     int64_t last_offset(const Level& level) const { return F.passes - level.passes; }
     int64_t low(const Level& level, int64_t offset) const {
@@ -1175,6 +1180,7 @@ class Slider {
     // Decodes `group_` together with every record that it meets, and records the clusters.
     Status settle() {
         while (true) {
+            interrupt_(group_.size());
             std::sort(group_.begin(), group_.end(), [](const Event& a, const Event& b) { return a.det < b.det; });
             again_ += static_cast<int64_t>(group_.size());
             const int64_t first = group_.front().det, last = group_.back().det;
@@ -1190,7 +1196,7 @@ class Slider {
                 if (first < lo || last >= hi) continue;
                 Grower& grower = *growers_[at];
                 load(grower, group_, offset * F.detectors);
-                if (!grower.grow_all()) return kOther;
+                if (!grower.grow_all()) return kTooLarge;
                 bool inside = true;
                 const int64_t shift = offset * F.detectors;
                 int64_t bottom = first;
@@ -1259,8 +1265,9 @@ class Slider {
                 clear();
             }
             ++windows_;
+            interrupt_(window_.size());
             load(grower, window_, shift);
-            if (!grower.grow_to(cut == INT64_MAX ? cut : cut - shift)) return kOther;
+            if (!grower.grow_to(cut == INT64_MAX ? cut : cut - shift)) return kTooLarge;
             queue_.clear();
             found_.clear();
             auto events_in = [&](int32_t c, std::vector<Event>& to) {
