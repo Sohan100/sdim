@@ -19,12 +19,13 @@ from typing import NamedTuple
 
 import numpy as np
 
-from ._shots import FORMATS, ShotFileError, ShotReader, ShotWriter, _output, _same_file
+from ._shots import FORMATS, ShotFileError, ShotReader, ShotWriter, _is_empty_record_file, _output, _same_file
 from ._tags import _unescaped
 
 _CELLS = 1 << 22                   # values of one block
 _MAX_INSTRUCTIONS = 1 << 24        # of a Stim model with its repeat blocks written out
 _LINE = re.compile(r"\s*([A-Za-z_]+)(\[[^\]]*\])?\s*(\([^)]*\))?([^#{}]*)(\{)?\s*(?:#.*)?")
+_EMPTY_REPEAT = re.compile(r"repeat(\[[^\]]*\])?\s+[0-9]+\s*\{\s*\}\s*(?:#.*)?", re.IGNORECASE)
 
 
 class ModelText(NamedTuple):
@@ -89,17 +90,22 @@ def _read_stim(text: str) -> ModelText:
             if not opened:
                 raise ValueError(f"line {number}: '}}' without a repeat block")
             where, count = opened.pop()
-            block = stack.pop()
-            stack[-1].append((where, "repeat", count, block))
+            _close(where, count, stack.pop(), stack[-1])
+            continue
+        if _EMPTY_REPEAT.fullmatch(line):
             continue
         match = _LINE.fullmatch(line)
         if not match:
             raise ValueError(f"line {number}: cannot read {line!r}")
         name, tag, args, targets, brace = match.groups()
         name, targets = name.lower(), targets.split()
-        tag = _unescaped(tag[1:-1]) if tag else None
         try:
-            args = [float(a) for a in args[1:-1].split(",") if a.strip()] if args else []
+            tag = _unescaped(tag[1:-1]) if tag else None
+        except ValueError as error:
+            raise ValueError(f"line {number}: {error}") from None
+        try:
+            inner = args[1:-1] if args else ""
+            args = [float(a) for a in inner.split(",")] if inner.strip() else []
         except ValueError:
             raise ValueError(f"line {number}: cannot read the numbers {args}") from None
         if name == "repeat":
@@ -110,6 +116,7 @@ def _read_stim(text: str) -> ModelText:
             continue
         if brace or name not in ("error", "detector", "logical_observable", "shift_detectors"):
             raise ValueError(f"line {number}: cannot read {line!r}")
+        _check(number, name, args, targets)
         stack[-1].append((number, name, tag or None, args, targets))
     if opened:
         raise ValueError(f"line {opened[-1][0]}: the repeat block has no '}}'")
@@ -124,6 +131,9 @@ def _read_stim(text: str) -> ModelText:
             raise ValueError(f"line {number}: bad target {token!r}")
         index = int(index) + (shift if kind == "D" else 0)
         which = kind == "L"
+        if index >= _MAX_INSTRUCTIONS:
+            raise ValueError(f"line {number}: {token} is beyond the {_MAX_INSTRUCTIONS} detectors or observables "
+                             "that are read")
         counts[which] = max(counts[which], index + 1)
         return which, index
 
@@ -131,9 +141,7 @@ def _read_stim(text: str) -> ModelText:
         nonlocal shift, budget
         for item in block:
             if item[1] == "repeat":
-                _, _, count, inner = item
-                if not inner:
-                    continue
+                _, _, count, inner, _ = item
                 for _ in range(count):
                     run(inner)
                 continue
@@ -143,17 +151,13 @@ def _read_stim(text: str) -> ModelText:
                 raise ValueError(f"line {number}: more than {_MAX_INSTRUCTIONS} instructions with the repeat blocks "
                                  "written out")
             if name == "shift_detectors":
-                if len(targets) != 1 or not _digits(targets[0]):
-                    raise ValueError(f"line {number}: shift_detectors takes one number")
                 shift += int(targets[0])
             elif name == "error":
-                if len(args) != 1 or not 0 <= args[0] <= 1:
-                    raise ValueError(f"line {number}: error takes one probability from 0 to 1")
                 flipped = set()
                 for token in targets:
                     if token != "^":
                         flipped ^= {target(token, number)}
-                errors.append((args[0], sorted(flipped)))
+                errors.append((args[0] if args else 0.0, sorted(flipped)))
                 tags.append(tag)
             else:
                 for token in targets:
@@ -172,6 +176,45 @@ def _read_stim(text: str) -> ModelText:
         mechanisms.append(ErrorMechanism(2.0 * min(p, 1.0 - p), [generator]))
     model = DetectorErrorModel(2, nd, no, mechanisms, [""] * nd, [""] * no)
     return ModelText(model, np.array(invert, dtype=bool), tags, detector_tags, observable_tags)
+
+
+def _check(number: int, name: str, args: list, targets: list):
+    """What Stim refuses in one instruction, apart from the targets' own spelling."""
+    if name == "error":
+        if len(args) > 1 or args and not 0 <= args[0] <= 1:
+            raise ValueError(f"line {number}: error takes one probability from 0 to 1")
+        if targets and (targets[0] == "^" or targets[-1] == "^"
+                        or any(a == b == "^" for a, b in zip(targets, targets[1:]))):
+            raise ValueError(f"line {number}: ^ stands between two targets")
+    elif len(targets) != 1:
+        raise ValueError(f"line {number}: {name} takes one target")
+    elif name == "shift_detectors" and not _digits(targets[0]):
+        raise ValueError(f"line {number}: shift_detectors takes one number")
+    elif name == "logical_observable" and args:
+        raise ValueError(f"line {number}: logical_observable takes no numbers")
+
+
+def _close(number: int, count: int, block: list, parent: list):
+    """
+    Adds the repeat block to parent, so that writing it out costs what its instructions cost: blocks that write
+    nothing are dropped and blocks written once are put in place.
+
+    Raises:
+        ValueError: If it writes out more than _MAX_INSTRUCTIONS instructions.
+    """
+    size = sum(item[4] if item[1] == "repeat" else 1 for item in block)
+    if not count or not size:
+        return
+    total = count * size
+    if total > _MAX_INSTRUCTIONS:
+        raise ValueError(f"line {number}: more than {_MAX_INSTRUCTIONS} instructions with the repeat blocks "
+                         "written out")
+    if count == 1:
+        parent.extend(block)
+        return
+    if len(block) == 1 and block[0][1] == "repeat":
+        count, block = count * block[0][2], block[0][3]
+    parent.append((number, "repeat", count, block, total))
 
 
 def _digits(token: str) -> bool:
@@ -217,6 +260,13 @@ class _Errors:
         self.columns, self.values = columns[order], values[order]
         self.targets, self.starts = np.unique(targets[order], return_index=True)
         self._entries = columns, targets, values
+
+    def flips(self) -> np.ndarray:
+        """For each column, whether its generator flips anything."""
+        columns, _, values = self._entries
+        out = np.zeros(self.count, dtype=bool)
+        out[columns[values != 0]] = True
+        return out
 
     def add_never(self, record: np.ndarray):
         """Reads from the model the generators of the mechanisms that never fire, where a record sets one."""
@@ -311,13 +361,16 @@ def sample_write(sampler, shots: int, *, det_out_file=None, det_out_format: str 
     if flip and replay_err_in_file is None:
         flipped = np.repeat(np.asarray(invert), errors.ranks)
         errors.add_never(flipped[None])          # probability 1 in Stim text is a line that never fires, inverted
+        flipped &= errors.flips()                # the column of an error that flips nothing stays 0
         shift = errors.outputs(flipped[None].astype(np.int64), np.int64)[0]
     dtype = np.dtype(np.uint8 if q <= 256 else np.uint16 if q <= 65536 else np.uint32)
     width = nd + no + (errors.count if errors is not None else 0)
     # Whole blocks of the sampler's stream and of ptb64.
     block = max(256, _CELLS // max(1, width) // 256 * 256)
 
-    replay = None if replay_err_in_file is None else ShotReader(
+    no_bytes = replay_err_in_file is not None and _is_empty_record_file(
+        replay_err_in_file, replay_err_in_format, q, errors.count)
+    replay = None if replay_err_in_file is None or no_bytes else ShotReader(
         replay_err_in_file, replay_err_in_format, num_measurements=errors.count, dimension=q)
     try:
         with _Outputs() as writers:
@@ -330,7 +383,11 @@ def sample_write(sampler, shots: int, *, det_out_file=None, det_out_format: str 
             while done < shots:
                 n = min(block, shots - done)
                 record = None
-                if replay is not None:
+                if no_bytes:
+                    record = np.zeros((n, 0), dtype=dtype)
+                    out = errors.outputs(record, dtype)
+                    detectors, observables = out[:, :nd], out[:, nd:]
+                elif replay is not None:
                     record = replay.read(n)
                     if record.shape[0] != n:
                         raise ShotFileError(f"{replay.path}: the errors end after {done + record.shape[0]} shots, and "
