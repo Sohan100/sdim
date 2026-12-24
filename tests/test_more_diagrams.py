@@ -4,6 +4,7 @@ import base64
 import itertools
 import json
 import math
+import random
 import re
 import shutil
 import struct
@@ -17,7 +18,7 @@ from sdim import Circuit
 from sdim import _diagram_3d as diagram_3d
 from sdim import _diagram_slices as slices
 from sdim import _diagram_stepper as stepper
-from sdim.dem import DetectorErrorModel
+from sdim.dem import DetectorErrorModel, ErrorMechanism
 from sdim.gatedata import parse_pauli_product
 from sdim.stim_io import from_stim
 from tests._statevector import Fault, _product_rotation, detector_law, gate_matrix
@@ -372,7 +373,7 @@ def test_errors_left_out_are_counted():
     model.mechanisms.append(kind(0.1, [{3: 1}]))
     model = DetectorErrorModel(model.dimension, model.num_detectors, 1, model.mechanisms)
     scene, _, _ = graph_of(model)
-    assert "1 errors with more than two detectors and 1 that flip only an observable" in scene.note
+    assert "1 errors can flip more than two detectors and 1 can flip only an observable" in scene.note
 
 
 @pytest.mark.parametrize("q", (2, 3))
@@ -431,10 +432,9 @@ def test_ticks_of_any_integer_type():
 def test_too_large_a_picture_is_refused(monkeypatch):
     monkeypatch.setattr(slices, "_MOST_SVG", 5)
     monkeypatch.setattr(diagram_3d, "_MOST_3D", 5)
-    for call in (slices.timeslice_svg, diagram_3d.timeline_3d_html, diagram_3d.matchgraph_3d_html):
+    for call in (slices.timeslice_svg, diagram_3d.timeline_3d_html):
         with pytest.raises(ValueError, match="ticks"):
-            call(repetition(2, [("f", 0, 0.2), ("f", 1, 0.2), ("f", 2, 0.2)]) if call is diagram_3d.matchgraph_3d_html
-                 else small_circuit(2))
+            call(small_circuit(2))
     with pytest.raises(ValueError, match="ticks"):
         slices.timeslice_svg(small_circuit(2), ticks=0)
 
@@ -471,3 +471,80 @@ def test_a_long_page_of_slices_scrolls():
     least = int(re.search(r"min-width:(\d+)px", page)[1])
     panel = float(re.search(r'<rect x="2" y="2" width="([\d.]+)"', page)[1]) + 4
     assert panel > 200 and least == math.ceil(width * 200 / panel) < width
+
+
+def chances(model):
+    edges, large, only = diagram_3d._chance_edges(model)
+    return {(tuple(sorted(d.items())), tuple(sorted(o.items()))): chance for d, o, chance in edges}, large, only
+
+
+def test_an_error_of_one_power_is_an_edge():
+    circuit = Circuit(1, 3)
+    circuit.add_gate("RESET", 0)
+    circuit.add_gate("N1", 0, pauli_probs={(1, 0): 0.1})
+    circuit.add_gate("M", 0)
+    circuit.add_gate("DETECTOR", expr="rec[-1]")
+    got, _, _ = chances(DetectorErrorModel.from_circuit(circuit))
+    assert got == {(((0, 1),), ()): pytest.approx(0.1)}
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_chances_against_every_outcome(seed):
+    rng = random.Random(seed)
+    q, detectors, observables = rng.choice((2, 3, 5)), rng.randint(1, 4), rng.randint(0, 2)
+    targets = range(detectors + observables)
+    generators = [{t: rng.randrange(1, q) for t in rng.sample(targets, rng.randint(1, min(3, len(targets))))}
+                  for _ in range(rng.randint(1, 3))]
+    probability = rng.random() / 2
+    got, large, only = chances(DetectorErrorModel(q, detectors, observables, [ErrorMechanism(probability, generators)]))
+    outcomes: dict = {}
+    for coefficients in itertools.product(range(q), repeat=len(generators)):
+        flips = {t: sum(a * g.get(t, 0) for a, g in zip(coefficients, generators)) % q for t in targets}
+        key = tuple((t, v) for t, v in flips.items() if v)
+        if key:
+            outcomes[key] = outcomes.get(key, 0.0) + probability / q ** len(generators)
+
+    def degree(key):
+        return sum(t < detectors for t, _ in key)
+
+    assert large == any(degree(key) > 2 for key in outcomes)
+    assert only == any(degree(key) == 0 for key in outcomes)
+    covered = set()
+    for (flipped, observed), chance in got.items():
+        if "*" in dict(flipped).values():
+            match = [key for key in outcomes if {t for t, _ in key if t < detectors} == {t for t, _ in flipped}]
+        else:
+            vector = dict(flipped) | {detectors + k: v for k, v in observed}
+            match = [tuple(sorted((t, v * a % q) for t, v in vector.items())) for a in range(1, q)]
+        assert chance == pytest.approx(sum(outcomes.get(key, 0.0) for key in match))
+        covered.update(match)
+    assert all(key in covered for key in outcomes if 1 <= degree(key) <= 2)
+
+
+def test_an_edge_of_any_powers_and_one_of_one_ratio():
+    q = 3
+    model = DetectorErrorModel(q, 2, 0, [ErrorMechanism(0.1, [{0: 1}, {1: 1}]), ErrorMechanism(0.1, [{0: 1}, {1: 1}]),
+                                         ErrorMechanism(0.3, [{0: 1, 1: 1}])])
+    scene, edges, _ = graph_of(model)
+    names = [name for _, name in edges]
+    # Two errors of one span happen together with the chance 1 - 0.9 * 0.9, and both detectors then
+    # move in 4 of the 9 outcomes.
+    assert f"D0:* D1:* chance={0.19 * 4 / 9:g}" in names
+    assert f"D0:1 D1:1 chance={0.3 * 2 / 3:g}" in names
+    assert "any nonzero power" in scene.note
+
+
+def test_an_error_of_a_large_dimension_needs_no_list():
+    q = 1000003
+    model = DetectorErrorModel(q, 3, 0, [ErrorMechanism(0.1, [{0: 1, 2: 1}, {1: 2, 2: 1}, {0: 1, 1: 5}])])
+    got, large, _ = chances(model)
+    assert large == 1 and got
+    assert all(chance > 0 for chance in got.values())
+
+
+def test_only_the_page_of_a_graph_has_a_size_limit(monkeypatch):
+    monkeypatch.setattr(diagram_3d, "_MOST_3D", 2)
+    circuit = repetition(2, [("f", 0, 0.2), ("f", 1, 0.2)])
+    check_gltf(diagram_3d.matchgraph_3d_gltf(circuit))
+    with pytest.raises(ValueError, match="matchgraph_3d_gltf"):
+        diagram_3d.matchgraph_3d_html(circuit)

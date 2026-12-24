@@ -263,7 +263,7 @@ def _rank(values: list, v: float) -> float:
 
 
 # The most things that a page draws, about what a browser still loads and turns.
-_MOST_SVG, _MOST_3D = 150_000, 60_000
+_MOST_SVG, _MOST_3D = 150_000, 150_000
 
 
 def _chosen(layers: list, ticks) -> list:

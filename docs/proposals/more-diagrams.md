@@ -22,7 +22,8 @@ circuit.add_gate("DETECTOR", expr="rec[-1] - rec[-2]")
 ```
 
 Qudits at one (x, y) are drawn side by side in the order of their third coordinate. A picture with
-more than 150,000 things (SVG) or 60,000 (3D pages) is refused, and `ticks` chooses a part.
+more than 150,000 things (SVG and 3D pages) is refused, and `ticks` chooses a part of a circuit. The
+glTF files have no limit.
 
 ## `sdim.timeslice_svg(circuit, coordinates=None, *, ticks=None, noise=True) -> str`
 

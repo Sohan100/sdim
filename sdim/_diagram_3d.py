@@ -17,9 +17,9 @@ import struct
 from ._diagram_slices import (_FAMILIES, _MOST_3D, _check_size, _chosen, _layers, _page, _point, _positions, _scaled,
                               _used)
 from ._diagrams import _positions as _graph_positions
-from ._error_search import _Errors, _graph_edges
 from .circuit import Circuit
 from .dem import DetectorErrorModel
+from .gatedata import _is_prime_dimension
 
 
 class _Scene:
@@ -67,117 +67,199 @@ def _timeline_scene(circuit: Circuit, coordinates, noise: bool, ticks=None) -> _
     return scene
 
 
-def _flips(generators: list, coefficients, q: int) -> tuple:
-    """The sorted ((target, value), ...) of a sum of multiples of generators."""
-    total: dict = {}
-    for a, generator in zip(coefficients, generators):
-        for target, value in generator.items():
-            total[target] = (total.get(target, 0) + a * value) % q
-    return tuple(sorted((t, v) for t, v in total.items() if v))
+def _without(basis: list, target: int, q: int) -> list:
+    """A basis of the vectors of the span of `basis` that are zero at `target`."""
+    pivot = next((v for v in basis if target in v), None)
+    if pivot is None:
+        return basis
+    inverse = pow(pivot[target], -1, q)
+    made = []
+    for vector in basis:
+        if vector is pivot:
+            continue
+        if target in vector:
+            factor = vector[target] * inverse % q
+            vector = {t: v for t in vector.keys() | pivot.keys()
+                      if (v := (vector.get(t, 0) - factor * pivot.get(t, 0)) % q)}
+        made.append(vector)
+    return made
 
 
-def _line(flips: tuple, q: int) -> tuple:
-    """The flips up to a multiple: the first value made 1."""
-    if not flips:
-        return flips
-    inverse = pow(flips[0][1], -1, q)
-    return tuple((t, v * inverse % q) for t, v in flips)
-
-
-def _rank(vectors: list, q: int) -> int:
-    """The rank over F_q of sparse vectors {target: value}."""
-    pivots: dict = {}
+def _reduced(vectors: list, q: int) -> tuple:
+    """The reduced row echelon basis of sparse vectors, the same for any basis of one span."""
+    rows: dict = {}
     for vector in vectors:
         vector = {t: v % q for t, v in vector.items() if v % q}
-        while vector:
-            t = min(vector)
-            if t not in pivots:
-                pivots[t] = vector
-                break
-            other = pivots[t]
-            factor = vector[t] * pow(other[t], -1, q) % q
-            for k, v in other.items():
-                vector[k] = (vector.get(k, 0) - factor * v) % q
-                if not vector[k]:
-                    del vector[k]
-    return len(pivots)
+        for pivot, row in rows.items():
+            if pivot in vector:
+                vector = _plus(vector, row, -vector[pivot], q)
+        if vector:
+            pivot = min(vector)
+            inverse = pow(vector[pivot], -1, q)
+            vector = {t: v * inverse % q for t, v in vector.items()}
+            rows = {p: _plus(row, vector, -row[pivot], q) if pivot in row else row for p, row in rows.items()}
+            rows[pivot] = vector
+    return tuple(tuple(sorted(rows[p].items())) for p in sorted(rows))
+
+
+def _plus(a: dict, b: dict, factor: int, q: int) -> dict:
+    return {t: v for t in a.keys() | b.keys() if (v := (a.get(t, 0) + factor * b.get(t, 0)) % q)}
+
+
+def _variants(vector: dict, free: list, q: int) -> list:
+    """`vector` plus every sum of the observable flips `free`, or `vector` alone where they are too many."""
+    if q ** len(free) > 4096:
+        return [vector]
+    made = [vector]
+    for other in free:
+        made = [_plus(v, other, a, q) for v in made for a in range(q)]
+    return made
 
 
 def _chance_edges(model: DetectorErrorModel) -> tuple:
     """
-    ([(detectors, observables, chance)], large, only, partial): the edges of the matching graph, each with the
-    chance that the model's errors flip exactly it with a nonzero power, and the numbers of errors
-    that are not in the graph, with more than two detectors or with observables alone.  `partial` is
-    True where there were too many to count them all.
+    ([(detectors, observables, chance)], large, only): the edges of the matching graph and the numbers
+    of errors that can flip more than two detectors, or observables alone, which the graph leaves out.
+
+    An error that happens is a uniform element of the span of its generators, or a row of its table.
+    An edge is one or two detectors with the powers that they flip by, and its chance that of exactly
+    those flips with any nonzero power.  At q > 2 an error that flips two detectors each on its own
+    makes one edge for both with whatever powers, whose powers are "*".
     """
-    errors = _Errors(model, max_degree=2)
-    q, nd = errors.q, errors.num_detectors
-    first, second = _graph_edges(errors)
-    mechanisms = model.mechanisms
-    # The errors of each mechanism up to a multiple, with the chance of each.
-    large, only, chances, partial = set(), set(), {}, False
+    q, nd = int(model.dimension), int(model.num_detectors)
+    if not _is_prime_dimension(q):
+        raise ValueError(f"the matching graph needs a prime dimension, not {q}")
+    large = only = 0
+    spans: dict = {}            # reduced basis -> the chance that an error of this span happens
+    # edge -> the chances of the independent errors that make it
+    chances: dict = {}
 
-    def seen(line, chance):
-        degree = sum(t < nd for t, _ in line)
-        if degree > 2:
-            large.add(line)
-        elif line and not degree:
-            only.add(line)
-        elif line:
-            chances.setdefault(line, []).append(chance)
+    def line(flips: dict):
+        """The flips up to a multiple, as a key."""
+        first = flips[min(flips)]
+        inverse = pow(first, -1, q)
+        return tuple(sorted((t, v * inverse % q) for t, v in flips.items()))
 
-    for mechanism in mechanisms:
+    for mechanism in model.mechanisms:
         if not mechanism.probability:
             continue
-        generators = [{int(t): int(v) for t, v in g.items()} for g in mechanism.generators]
-        total: dict = {}
-        if mechanism.table is not None:
-            for row, p in zip(mechanism.table.coefficients.tolist(), mechanism.table.probabilities.tolist()):
-                line = _line(_flips(generators, row, q), q)
-                total[line] = total.get(line, 0.0) + p
-        else:
-            rank = _rank(generators, q)
-            if q ** len(generators) <= 4096:
-                lines = {_line(_flips(generators, [n // q ** k % q for k in range(len(generators))], q), q)
-                         for n in range(1, q ** len(generators))}
+        generators = [{int(t): int(v) % q for t, v in g.items() if int(v) % q} for g in mechanism.generators]
+        if mechanism.table is None:
+            basis = _reduced(generators, q)
+            if basis:
+                spans[basis] = 1 - (1 - spans.get(basis, 0.0)) * (1 - mechanism.probability)
+            continue
+        rows: dict = {}
+        many = alone = False
+        for coefficients, p in zip(mechanism.table.coefficients.tolist(), mechanism.table.probabilities.tolist()):
+            flips: dict = {}
+            for a, generator in zip(coefficients, generators):
+                flips = _plus(flips, generator, a, q)
+            if not p or not flips:
+                continue
+            degree = sum(t < nd for t in flips)
+            if degree > 2:
+                many = True
+            elif not degree:
+                alone = True
             else:
-                # Too many to list: the generators and their sum, so the errors left out are at least these.
-                partial = True
-                lines = {_line(_flips([g], (1,), q), q) for g in generators}
-                lines.add(_line(_flips(generators, [1] * len(generators), q), q))
-            total = {line: mechanism.probability * (q - 1) / q ** rank for line in lines}
-        for line, chance in total.items():
-            seen(line, chance)
+                key = ("line", line(flips))
+                rows[key] = rows.get(key, 0.0) + p
+        large, only = large + many, only + alone
+        for key, p in rows.items():
+            chances.setdefault(key, []).append(p)
 
-    def combined(line):
-        # Independent errors on one line, each a uniform power of it when it happens.
+    for basis, probability in spans.items():
+        basis = [dict(v) for v in basis]
+        rank = len(basis)
+        if q == 2 and rank <= 8:
+            # Few enough to list, and a line is one vector.
+            vectors = [set()]
+            for vector in basis:
+                vectors += [v ^ vector.keys() for v in vectors]
+            many = alone = False
+            for vector in vectors[1:]:
+                degree = sum(t < nd for t in vector)
+                if degree > 2:
+                    many = True
+                elif not degree:
+                    alone = True
+                else:
+                    key = ("line", tuple((t, 1) for t in sorted(vector)))
+                    chances.setdefault(key, []).append(probability / 2 ** rank)
+            large, only = large + many, only + alone
+            continue
+        support = sorted({t for v in basis for t in v if t < nd})
+
+        def inside(chosen) -> list:
+            """A basis of the span's vectors with no detector but the chosen ones."""
+            made = basis
+            for target in support:
+                if target not in chosen:
+                    made = _without(made, target, q)
+            return made
+
+        nothing = inside(())
+        only += bool(nothing)
+        # The vectors with at most two detectors are fewer than the span: some have more.
+        few = q ** len(nothing)
+        ones = {t: q ** len(inside((t,))) - q ** len(nothing) for t in support}
+        few += sum(ones.values())
+        for chosen in itertools.chain(((t,) for t in support), itertools.combinations(support, 2)):
+            space = inside(chosen)
+            # One vector for each detector that can be set on its own, the value 1 there.
+            own, free = {}, space
+            for t in chosen:
+                pivot = next((v for v in free if t in v), None)
+                if pivot is None:
+                    continue
+                inverse = pow(pivot[t], -1, q)
+                pivot = {k: v * inverse % q for k, v in pivot.items()}
+                free = _without(free, t, q)
+                own = {u: _plus(v, pivot, -v.get(t, 0), q) for u, v in own.items()}
+                own[t] = pivot
+            if len(chosen) == 2:
+                a, b = chosen
+                few += q ** len(space) - q ** len(inside((a,))) - q ** len(inside((b,))) + q ** len(nothing)
+            if len(own) == 2 and q > 2:
+                observables = sorted({k - nd for v in own.values() for k in v if k >= nd}
+                                     | {k - nd for v in free for k in v})
+                key = ("pair", chosen, tuple(observables))
+                chance = probability * (q - 1) ** 2 * q ** (len(space) - 2) / q ** rank
+                chances.setdefault(key, []).append(chance)
+                continue
+            if len(own) == 2:
+                vectors = [_plus(own[chosen[0]], own[chosen[1]], 1, q)]
+            elif len(own) == 1:
+                vectors = list(own.values())
+                # Both detectors in one ratio, or else the edge of one of them.
+                if not all(t in vectors[0] for t in chosen):
+                    continue
+            else:
+                continue
+            for vector in vectors:
+                for flips in _variants(vector, free, q):
+                    key = ("line", line(flips))
+                    chances.setdefault(key, []).append(probability * (q - 1) / q ** rank)
+        large += q ** rank > few
+
+    edges = []
+    for (kind, *what), found in chances.items():
+        # The share of the errors that are this edge when an error of the right span happens.
+        share = (q - 1) / q if kind == "line" else ((q - 1) / q) ** 2
         left = 1.0
-        for chance in chances.get(line, ()):
-            left *= 1 - chance * q / (q - 1)
-        return (q - 1) / q * (1 - left)
-
-    edges, done = [], set()
-    for i, j in zip(first.tolist(), second.tolist()):
-        detectors, observables = errors.flips(i)
-        if j >= 0:
-            more, extra = errors.flips(j)
-            detectors = {**detectors, **more}
-            for k, v in extra.items():
-                observables[k] = (observables.get(k, 0) + v) % q
-        observables = {k: v for k, v in observables.items() if v}
-        line = _line(tuple(sorted(detectors.items())) + tuple(sorted((nd + k, v) for k, v in observables.items())), q)
-        if j < 0:
-            chance = combined(line)
+        for chance in found:
+            left *= 1 - chance / share
+        chance = found[0] if len(found) == 1 else share * (1 - left)
+        if kind == "line":
+            detectors = {t: v for t, v in what[0] if t < nd}
+            observables = {t - nd: v for t, v in what[0] if t >= nd}
         else:
-            # One mechanism that flips the two detectors by powers of its own choosing.
-            mechanism = mechanisms[int(errors.mechanism[i])]
-            rank = _rank([dict(g) for g in mechanism.generators], q)
-            chance = mechanism.probability * (q - 1) ** 2 / q ** rank
-        if (line, j >= 0) not in done:
-            done.add((line, j >= 0))
-            edges.append((detectors, observables, chance))
-    edges.sort(key=lambda edge: (sorted(edge[0].items()), sorted(edge[1].items())))
-    return edges, len(large), len(only), partial
+            detectors = dict.fromkeys(what[0], "*")
+            observables = dict.fromkeys(what[1], "*")
+        edges.append((detectors, observables, chance))
+    edges.sort(key=lambda edge: (sorted(edge[0]), sorted(edge[1]), str(edge)))
+    return edges, large, only
 
 
 def _bends(at: list, ends: list) -> list:
@@ -228,10 +310,8 @@ def _bends(at: list, ends: list) -> list:
 def _matchgraph_scene(model, coordinates) -> _Scene:
     if not isinstance(model, DetectorErrorModel):
         model = DetectorErrorModel.from_circuit(model)
-    edges, large, only, partial = _chance_edges(model)
+    edges, large, only = _chance_edges(model)
     count = model.num_detectors
-    _check_size(count + 2 * len(edges), _MOST_3D,
-                "matchgraph_3d_gltf of fewer rounds is smaller, and `ticks` chooses them in the circuit diagrams.")
     if coordinates is not None:
         given = [_point(coordinates[t], f"Detector {t}") for t in range(count)]
         place = _scaled(sorted({(c[0], c[1]) for c in given}))
@@ -285,9 +365,10 @@ def _matchgraph_scene(model, coordinates) -> _Scene:
         scene.boxes.append((point, 0.18, "#1f77b4", str(t), f"D{t}{where}"))
     scene.legend = [("#1f77b4", "detector"), ("#555555", "edge"), ("#d62728", "edge that flips an observable"),
                     ("#999999", "edge to the boundary, with a mark at its end")]
-    scene.note = ("The chance of an edge is that of its flips, with a nonzero power. "
-                  f"{'At least ' if partial else ''}{large} errors with more than two detectors and {only} "
-                  "that flip only an observable are not shown.")
+    scene.note = ("The chance of an edge is that of its flips, with a nonzero power"
+                  + (", and * is any nonzero power" if any("*" in d.values() for d, _, _ in edges) else "") + ". "
+                  f"{large} errors can flip more than two detectors and {only} can flip only an observable. "
+                  "Those flips are not shown.")
     return scene
 
 
@@ -549,7 +630,8 @@ def matchgraph_3d_gltf(model, coordinates=None) -> str:
 
     Returns:
         str: A glTF 2.0 file.  The chance in the name of an edge is that the model's errors flip
-            exactly its detectors and observables, with a nonzero power when q > 2.  Edges that flip
+            exactly its detectors and observables, with a nonzero power when q > 2.  "D0:* D1:*" is one edge
+            for the errors that move each of two detectors by a power of its own.  Edges that flip
             an observable are red.  Edges to the boundary are
             stubs that end in a small mark, gray unless they flip one.  Errors that flip more than two detectors are not in the graph.
     """
@@ -562,5 +644,10 @@ def matchgraph_3d_html(model, coordinates=None) -> str:
 
     Returns:
         str: The HTML text.  It loads nothing from the network.
+
+    Raises:
+        ValueError: If the page would be too slow to turn (matchgraph_3d_gltf has no such limit).
     """
-    return _view(_matchgraph_scene(model, coordinates), "Matching graph")
+    scene = _matchgraph_scene(model, coordinates)
+    _check_size(len(scene.boxes), _MOST_3D, "matchgraph_3d_gltf writes a graph of any size.")
+    return _view(scene, "Matching graph")
