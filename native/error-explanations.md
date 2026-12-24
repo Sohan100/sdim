@@ -15,6 +15,11 @@ says which rounds can reach it. An observable, or a detector that no round moves
 alike, so the gates are solved once and their locations are written for each round. The memory for locations therefore grows with the
 answer and not with the circuit.
 
+A gate with 32 entries or more also has a sketch, a few random sums mod q of each of its columns. An error that the gate causes is a
+combination of the columns, so its sums are the same combination of theirs. Nearly every gate that doesn't fit fails this, and its
+entries aren't looked at. A gate that passes is solved for as before, so the sketch never decides that a gate fits. Without it,
+errors that flip a detector in every later round took a time that grows with the cube of the rounds.
+
 ## The fault of a gate
 
 At q = 2 without a table, the fault is the first subset of the unit errors, counted in binary, that flips exactly the error. In all

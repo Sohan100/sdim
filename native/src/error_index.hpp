@@ -81,9 +81,52 @@ private:
     std::vector<U32> keys_, gates_;     // no keys: `starts_` has every target from `low_` on
 };
 
+// A few random sums mod q of the entries of a gate, or of an error. An error that a fault of the gate causes is a combination of its
+// columns, so its sums are the same combination of the sums of the columns. This rules a gate out without its entries.
+class Sketches {
+public:
+    static constexpr size_t kLong = 32;         // gates with fewer entries are looked at themselves
+    static constexpr size_t kNone = ~size_t{0};
+
+    explicit Sketches(U64 d) : d_(d) {
+        if (d == 2) return;
+        // Four sums for the unknowns, and more until a wrong gate passes once in 2**16 times.
+        rows_ = 4;
+        for (U64 seen = 1; seen < U64{1} << 16; seen *= d) ++rows_;
+    }
+
+    // 1 at q = 2, where the bits of a word are 64 sums.
+    size_t rows() const { return rows_; }
+
+    // Adds value times what stands for the target to `rows()` sums, each `step` numbers after the last one.
+    void add(U64* sums, size_t step, I64 target, U64 value) const {
+        U64 word = mixed(static_cast<U64>(target) + 1);
+        if (d_ == 2) {
+            if (value & 1) *sums ^= word;
+            return;
+        }
+        for (size_t k = 0; k < rows_; ++k) {
+            if (k && !(k & 1)) word = mixed(word);
+            const U64 factor = ((k & 1 ? word >> 32 : word & 0xFFFFFFFFu) * d_) >> 32;
+            sums[k * step] = (sums[k * step] + value * factor) % d_;
+        }
+    }
+
+private:
+    static U64 mixed(U64 x) {
+        x = (x ^ x >> 30) * 0xBF58476D1CE4E5B9u + 0x9E3779B97F4A7C15u;
+        x = (x ^ x >> 27) * 0x94D049BB133111EBu;
+        return x ^ x >> 31;
+    }
+
+    U64 d_;
+    size_t rows_ = 1;
+};
+
 struct Gate {
     I64 number = 0;             // among the operations without the identity, of the round that was walked
     size_t first = 0, end = 0;  // its entries
+    size_t sketch = Sketches::kNone;    // where its sums start
     double p = 0.0;
     U64 seen = 0;               // bit t % 64 for each target t
     I32 q0 = 0, q1 = -1, code = 0, table = -1;
@@ -120,7 +163,8 @@ struct Span {
 class ErrorIndex {
 public:
     ErrorIndex(std::shared_ptr<const CircuitCore> core, const Walk& walk) : core(std::move(core)), places(*this->core),
-          d(static_cast<U64>(this->core->dimension())), boundary(static_cast<U32>(this->core->totals().detectors)) {
+          d(static_cast<U64>(this->core->dimension())), boundary(static_cast<U32>(this->core->totals().detectors)),
+          sketches(d) {
         read_gates(walk);
     }
 
@@ -132,6 +176,8 @@ public:
     std::vector<U32> targets, coefs;            // of the entries of all gates, 4 coefficients each
     std::vector<Level> levels;                  // the first one is the circuit
     std::vector<Table> tables;
+    Sketches sketches;
+    std::vector<U64> sums;                      // of the gates with many entries, 4 columns in each row
     bool bits = false;          // q = 2 without a table: a fault is found among all sums
 
     void use_tables(const std::unordered_map<I64, I32>& by_kind) {
@@ -144,6 +190,22 @@ public:
             if (found == by_kind.end()) continue;
             gate.table = found->second;
             bits = false;
+        }
+    }
+
+    // The sums of the gates with many entries. For the search of errors, without the GIL.
+    void sketch() {
+        Signals signals;
+        size_t work = 0;
+        for (Gate& gate : gates) {
+            if (gate.end - gate.first < Sketches::kLong) continue;
+            gate.sketch = sums.size();
+            sums.resize(sums.size() + 4 * sketches.rows(), 0);
+            for (size_t e = gate.first; e < gate.end; ++e) {
+                if ((++work & 4095) == 0) signals.check();
+                for (size_t j = 0; j < 4; ++j)
+                    if (const U32 c = coefs[4 * e + j]) sketches.add(sums.data() + gate.sketch + j, 4, targets[e], c);
+            }
         }
     }
 
