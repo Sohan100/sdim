@@ -483,6 +483,7 @@ private:
             ++compared_;
             put(static_cast<uint32_t>(sets_.size(r)));
             if (!equal) return false;
+            compared_ += static_cast<int64_t>(sets_.size(r));
             sets_.each(r, [&](uint32_t target, uint32_t value) {
                 put(relative(target));
                 put(value);
@@ -498,6 +499,7 @@ private:
             entries.clear();
             for (; e >= 0; e = pool_[static_cast<size_t>(e)].next)
                 entries.emplace_back(relative(pool_[static_cast<size_t>(e)].target), pool_[static_cast<size_t>(e)].coefficient);
+            compared_ += static_cast<int64_t>(entries.size());
             std::sort(entries.begin(), entries.end());
             put(static_cast<uint32_t>(back));
             put(static_cast<uint32_t>(entries.size()));
@@ -520,10 +522,11 @@ private:
         m.pending = pending_;
     }
 
-    // A comparison of states reads every map and every record back to the last one that waits, after every round. Where that
-    // is far more than the walk itself does, the rounds are walked.
+    // A comparison of states reads every map and every record back to the last one that waits, with their entries, after every
+    // round. Where that is far more than the walk itself does, in rows and in entries of sets, the rounds are walked.
     bool worth_looking() const {
-        return compared_ <= 8 * steps_ + 64 * (static_cast<int64_t>(sets_.maps.size()) + 1024);
+        const int64_t walked = steps_ + static_cast<int64_t>(sets_.written());
+        return compared_ <= 8 * walked + 64 * (static_cast<int64_t>(sets_.maps.size()) + 1024);
     }
 
     bool loop(int64_t row) {
@@ -864,7 +867,7 @@ private:
     int64_t pending_ = 0;                       // records that wait
     int64_t next_poll_ = 0;                     // the work at which `go_on` asks again
     int64_t steps_ = 0;                         // rows and their words that the walk has gone to
-    mutable int64_t compared_ = 0;              // maps and records that `state` has gone to
+    mutable int64_t compared_ = 0;              // maps, records and their entries that `state` has gone to
     std::vector<Waiting> pool_;
     std::vector<std::pair<uint32_t, uint32_t>> entries_;
     int64_t ir_ = 0, measured_ = 0, detectors_ = 0, observables_ = 0;

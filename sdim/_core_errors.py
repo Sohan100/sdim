@@ -121,7 +121,7 @@ class FoldedErrorModel:
 
     @property
     def search_cost(self) -> tuple:
-        """(maps and records that the search for alike rounds read, rows and words that the walk went to)."""
+        """(maps, records and entries that the search for alike rounds read, rows and words that the walk went to)."""
         return self._walk.search_cost()
 
     @property
