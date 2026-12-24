@@ -776,6 +776,18 @@ def held_of(circuit):
     return held
 
 
+def readable_core(circuit):
+    """
+    (core, objects) of a circuit for code that reads its rows, or None if no object can hold it. It is the one that the circuit
+    keeps, or a new one where its operations are a list.
+    """
+    kept = held_core(circuit)
+    if kept is not None:
+        return kept[:2]
+    held = held_of(circuit)
+    return held and (held.core, held.objects)
+
+
 def _call_at(view, row: int) -> tuple:
     """`_OperationStore._tuples` for one row of a store whose loops stay as they are."""
     if row in view.odd:

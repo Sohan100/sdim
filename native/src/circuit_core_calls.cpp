@@ -1,9 +1,14 @@
 // What Python calls of the circuit object (circuit_core.hpp): the class _CircuitCore, whose methods are one call each. Private.
 #include "compile.hpp"
 #include "core_engines.hpp"
+#include "core_errors.hpp"
+#include "circuit_store.hpp"
+#include "flows.hpp"
+#include "time_reverse.hpp"
 #include "frame_small.hpp"
 #include "noisy_shot.hpp"
 #include "numpy_out.hpp"
+#include "regions.hpp"
 
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
@@ -516,7 +521,27 @@ void bind_circuit_core(nb::module_& m) {
                 if (kind.channel == 't' && (kind.gate == kCoreN1 || kind.gate == kCoreN2)) out.append(nb::make_tuple(kind.slot, kind.gate == kCoreN2 ? 2 : 1));
             }
             return out;
-        });
+        })
+        .def("error_walk", [](const Handle& h, nb::list objects, nb::handle resolve, nb::list table_rows, DemInt64 probe_count,
+                              DemInt64 probe_qudit, DemInt64 probe_kind, bool fold) -> nb::object {
+            const std::shared_ptr<CircuitCore> held = h.core;
+            if (held->in_loop()) return nb::none();
+            return core_error_walk(held, objects, resolve, table_rows, probe_count, probe_qudit, probe_kind, fold);
+        })
+        .def("regions", [](const Handle& h, nb::list objects, nb::handle resolve, nb::object chosen, bool all_detectors,
+                           bool drop_random) -> nb::object {
+            const std::shared_ptr<CircuitCore> held = h.core;
+            if (held->in_loop()) return nb::none();
+            return detecting_regions(held, objects, resolve, chosen, all_detectors, drop_random);
+        }, nb::arg("objects"), nb::arg("resolve"), nb::arg("chosen").none(), nb::arg("all_detectors"), nb::arg("drop_random"))
+        .def("time_reverse", [](const Handle& h, nb::handle store, nb::handle out, nb::handle gate_data, nb::list flows, bool keep, nb::handle copied) {
+            check_store(store);
+            return time_reverse(h.core, store, out, gate_data, flows, keep, copied);
+        })
+        .def("flows_hold", [](const Handle& h, nb::list flows, bool is_unsigned) { return flows_hold(h.core, flows, is_unsigned); })
+        .def("flow_generators", [](const Handle& h, nb::handle flow, nb::handle pauli) { return flow_generators(h.core, flow, pauli); })
+        .def("solve_flows", [](const Handle& h, nb::list flows) { return solve_flows(h.core, flows); });
+    bind_core_errors(m);
 }
 
 }  // namespace sdim_native

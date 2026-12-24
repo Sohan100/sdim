@@ -9,8 +9,11 @@ system with at most four unknowns, at any prime q.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 
+from . import _backend
+from ._observable_sums import repeat
 from ._pauli import Pauli
 from ._primes import isprime
 from .circuit import Circuit
@@ -19,7 +22,7 @@ from .dem import DetectorErrorModel, _gc_paused, compile_unit_responses
 __all__ = ["FaultLocation", "ExplainedError", "explain_errors"]
 
 
-@dataclass
+@dataclass(slots=True)
 class FaultLocation:
     """
     The faults of one noise gate that cause an error.
@@ -30,7 +33,7 @@ class FaultLocation:
         source (str): The gate's name as `ErrorMechanism.source` gives it.
         qudits (tuple[int, ...]): The qudits of the gate.
         pauli (Pauli): One fault of the gate that causes the error.
-        invisible (list[Pauli]): Faults that change no detector and no observable.  Every product of
+        invisible (tuple[Pauli]): Faults that change no detector and no observable.  Every product of
             `pauli` with powers of these causes the same error.  Empty for a gate with a table.
         record (int, optional): The measurement record that the fault flips directly, when the next
             instruction on its qudit is that M or M_X.
@@ -44,7 +47,7 @@ class FaultLocation:
     source: str
     qudits: tuple
     pauli: Pauli
-    invisible: list = field(default_factory=list)
+    invisible: tuple = ()
     record: int | None = None
     probability: float = 0.0
     record_value: int | None = None
@@ -62,7 +65,7 @@ class FaultLocation:
         return f"{text}, flipping rec[{self.record}]" + ("" if self.record_value == 1 else f" by {self.record_value}")
 
 
-@dataclass
+@dataclass(slots=True)
 class ExplainedError:
     """
     An error and the faults that cause it.  `detector_coordinates` has those of the flipped detectors
@@ -284,7 +287,7 @@ def _targets_of(errors, num_detectors: int) -> list:
     return out
 
 
-def explain_errors(circuit: Circuit, errors=None, *, one_location: bool = False, info=None) -> list:
+def explain_errors(circuit: Circuit, errors=None, *, one_location: bool = False, info=None) -> Sequence:
     """
     The faults of `circuit` that cause each error.
 
@@ -298,14 +301,24 @@ def explain_errors(circuit: Circuit, errors=None, *, one_location: bool = False,
             `return_info=True` gives them.
 
     Returns:
-        list[ExplainedError]: One per error, in order.  A location causes the error when some fault
-            of the gate adds exactly its values; for a gate with a table, a nonzero multiple also
-            counts.  An error that no single gate causes has no locations.
+        Sequence[ExplainedError]: One per error, in order.  The extension makes the objects of an error
+            when it is first read.  A location causes the error when some fault of the gate adds
+            exactly its values; for a gate with a table, a nonzero multiple also counts.  An error
+            that no single gate causes has no locations.
     """
     q = int(circuit.dimension)
     if not isprime(q):
         raise ValueError(f"explaining errors needs a prime dimension, not {q}")
+    if errors is not None and not isinstance(errors, DetectorErrorModel):
+        errors = list(errors)
     with _gc_paused():
+        # The object has each line of an observable of joined circuits as one of its own.
+        if _backend._native() is not None and not repeat([circuit]):
+            from ._error_index import explain
+
+            found = explain(circuit, errors, bool(one_location), info)
+            if found is not None:
+                return found
         return _explain(circuit, q, errors, one_location, info)
 
 
@@ -323,7 +336,7 @@ def _location(gate: _Gate, powers: list, basis: list, q: int, at_qudit, paulis: 
         if pauli is None:
             pauli = paulis[key] = _pauli(gate, vector, q)
         made.append(pauli)
-    return FaultLocation(gate.instruction, gate.tick, gate.source, gate.qudits, made[0], made[1:], record,
+    return FaultLocation(gate.instruction, gate.tick, gate.source, gate.qudits, made[0], tuple(made[1:]), record,
                          gate.probability, value, tuple(tuple(at_qudit.get(a, ())) for a in gate.qudits))
 
 

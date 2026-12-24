@@ -532,6 +532,49 @@ def _padded_labels(labels, count) -> list:
     return list(labels) + [""] * missing if missing > 0 else labels
 
 
+class _Unlabelled:
+    """The labels of a model that was given none, not made into a list of "" yet."""
+
+    __slots__ = ("count",)
+
+    def __init__(self, count: int):
+        self.count = count
+
+
+def _unread_labels(labels, count):
+    """`_padded_labels`, but where there are none at all only their number is kept until somebody reads them."""
+    if type(count) is int and count > 0 and (labels is None or type(labels) is list and not labels):
+        return _Unlabelled(count)
+    return _padded_labels(labels, count)
+
+
+def _lazy_labels(name: str) -> property:
+    """The attribute `name` of a model, whose list of "" is made when it is first read."""
+    def get(self):
+        fields = self.__dict__
+        try:
+            labels = fields[name]
+        except KeyError:
+            raise AttributeError(f"'{type(self).__name__}' object has no attribute '{name}'") from None
+        if type(labels) is _Unlabelled:
+            made = [""] * labels.count
+            if fields.get(name) is labels:
+                fields[name] = made
+            labels = fields[name]
+        return labels
+
+    def set_(self, labels):
+        self.__dict__[name] = labels
+
+    def delete(self):
+        try:
+            del self.__dict__[name]
+        except KeyError:
+            raise AttributeError(name) from None
+
+    return property(get, set_, delete)
+
+
 # A high surrogate followed by a low one: JSON decodes their two escapes as one character.
 _SURROGATE_PAIR = re.compile("[\ud800-\udbff][\udc00-\udfff]")
 # The first line of a file written by format v1, which wrote labels verbatim, contains this.
@@ -1263,8 +1306,10 @@ class DetectorErrorModel:
         self.num_detectors = _plain_int(self.num_detectors)
         self.num_observables = _plain_int(self.num_observables)
         _normalize_generators(self.mechanisms)
-        self.detector_labels = _padded_labels(self.detector_labels, self.num_detectors)
-        self.observable_labels = _padded_labels(self.observable_labels, self.num_observables)
+        fields = self.__dict__      # reading the attributes would make the lists
+        for name, count in (("detector_labels", self.num_detectors), ("observable_labels", self.num_observables)):
+            if type(fields.get(name)) is not _Unlabelled:
+                setattr(self, name, _unread_labels(getattr(self, name), count))
 
     # ------------------------------------------------------------------ build
     @classmethod
@@ -1378,8 +1423,9 @@ class DetectorErrorModel:
         return dem
 
     def __getstate__(self):
-        # Pickles and copies hold the list of mechanisms.
+        # Pickles and copies hold the lists of mechanisms and labels.
         self.mechanisms
+        self.detector_labels, self.observable_labels
         # The state of a class without this method: also the slots of a subclass, or what its other base gives.
         return super().__getstate__()
 
@@ -2625,6 +2671,10 @@ def _del_mechanisms(self) -> None:
 DetectorErrorModel.mechanisms = property(_get_mechanisms, _set_mechanisms, _del_mechanisms,
                                          doc=DetectorErrorModel.__doc__ and
                                          "list[ErrorMechanism]: The error mechanisms of the model.")
+
+
+DetectorErrorModel.detector_labels = _lazy_labels("detector_labels")
+DetectorErrorModel.observable_labels = _lazy_labels("observable_labels")
 
 
 def _held_mechanisms(dem):
