@@ -5674,7 +5674,8 @@ class Program:
             if pending.tableau:
                 self._stabilizer_tableau = helper._stabilizer_tableau
             return
-        if cache.fixed and cache.records is not None and (blocks := cache.records.weyl_blocks()) is not None:
+        if (type(pending) is _PendingReference and cache.records is not None
+                and (blocks := cache.records.weyl_blocks()) is not None):
             if pending.results:
                 groups = [[] for _ in range(cache.size[0])]
                 cache.records.results(MeasurementResult, _fast_result_class(MeasurementResult), groups, False)
