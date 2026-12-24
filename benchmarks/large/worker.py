@@ -85,11 +85,24 @@ class Cell:
 # ----------------------------------------------------------------------------------------- sdim
 
 
+def event_samplers(on: bool) -> None:
+    """Turns the event samplers on or off, before sdim is imported."""
+    for name in ("SDIM_DEM_EVENTS", "SDIM_FRAME_EVENTS"):       # the switches up to 2.0.2
+        os.environ[name] = "1" if on else "0"
+    try:
+        from sdim import _streams
+    except ImportError:
+        return
+    if hasattr(_streams, "EVENTS"):
+        _streams.EVENTS = on
+
+
 class Sdim(Cell):
     def __init__(self, job):
         super().__init__(job)
         if job.get("shepherd"):
             sys.path.insert(0, job["shepherd"])
+        event_samplers(job["tool"] == "events")
         import numpy as np
         import sdim
         self.np, self.sdim = np, sdim

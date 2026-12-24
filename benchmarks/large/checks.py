@@ -381,6 +381,10 @@ def decoded_in_parts(q, d):
 
 def main() -> int:
     if len(sys.argv) > 2 and sys.argv[1] == "--one":
+        if os.environ.get("SDIM_FRAME_EVENTS") == "1" or os.environ.get("SDIM_DEM_EVENTS") == "1":
+            from sdim import _streams       # later commits have one switch and don't read the variables
+            if hasattr(_streams, "EVENTS"):
+                _streams.EVENTS = True
         CHECKS[sys.argv[2]]()
         return 0
     wanted = [n for n in CHECKS if not sys.argv[1:] or any(n.startswith(a) for a in sys.argv[1:])]

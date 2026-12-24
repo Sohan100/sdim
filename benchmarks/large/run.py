@@ -72,8 +72,6 @@ def run(python: str, job: dict, limit: float, most_gb: float) -> dict:
     """One cell. The time limit is for the timed calls, and the inputs of the step get as long once more."""
     env = dict(os.environ, NUMBA_NUM_THREADS=str(job["threads"]), OMP_NUM_THREADS=str(job["threads"]),
                OPENBLAS_NUM_THREADS="1")
-    if job["tool"] == "events":
-        env.update(SDIM_DEM_EVENTS="1", SDIM_FRAME_EVENTS="1")
     with tempfile.TemporaryFile("w+") as out, tempfile.TemporaryFile("w+") as err:
         began = time.monotonic()
         cpus = sorted(os.sched_getaffinity(0))[:job["threads"]]
