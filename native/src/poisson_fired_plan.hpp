@@ -3,6 +3,15 @@
 // Model and plan_arrays, which give the ranks, the order of the sources and the blocks.
 #pragma once
 
+#include <algorithm>
+#include <bit>
+#include <cstddef>
+#include <cstdint>
+#include <map>
+#include <tuple>
+#include <utility>
+#include <vector>
+
 namespace sdim_native {
 namespace {
 
