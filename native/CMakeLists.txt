@@ -213,18 +213,16 @@ if(APPLE)
     target_link_options(_native PRIVATE "LINKER:-U,_${sdim_sym}")
   endforeach()
 endif()
-# The DEM walk, the frame sampler's geometric skips and the decoder's certificates must round every
-# binary64 operation on its own, as numba and sdim._geometric do: no fused multiply-add.
+# Every binary64 operation is rounded on its own, in all sources, as numba and Python do: no fused multiply-add.
+# With one, a platform that has it (arm64, or AVX2 code) could draw other rows from the same seed.
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-  set_source_files_properties(src/dem_fast.cpp src/dem_walk.cpp src/dem_chain.cpp src/dem_edges.cpp src/frame_events.cpp src/frame_events_q.cpp src/dem_build.cpp src/dem_core.cpp src/dem_sampler.cpp src/frame_packed_setup.cpp src/frame_packed.cpp src/decode_tables.cpp src/phase_space.cpp src/frame_kernel.cpp src/fault_count.cpp src/magic_shots.cpp src/magic_state.cpp src/fault_checks.cpp src/correlated_match.cpp src/flip_simulator.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+  target_compile_options(_native PRIVATE -ffp-contract=off)
 elseif(MSVC)
-  set_source_files_properties(src/dem_fast.cpp src/dem_walk.cpp src/dem_chain.cpp src/dem_edges.cpp src/frame_events.cpp src/frame_events_q.cpp src/dem_build.cpp src/dem_core.cpp src/dem_sampler.cpp src/frame_packed_setup.cpp src/frame_packed.cpp src/decode_tables.cpp src/phase_space.cpp src/frame_kernel.cpp src/fault_count.cpp src/magic_shots.cpp src/magic_state.cpp src/fault_checks.cpp src/correlated_match.cpp src/flip_simulator.cpp PROPERTIES COMPILE_OPTIONS "/fp:precise")
+  target_compile_options(_native PRIVATE /fp:precise)
 endif()
-# The decoder's exact solver and tables compute in int64 as numba does, where + and * wrap around
-# (APPEND keeps decode_tables.cpp's -ffp-contract=off above).
+# The decoder's exact solver and tables compute in int64 as numba does, where + and * wrap around.
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-  set_source_files_properties(src/decode_presolve.cpp src/decode_lift.cpp PROPERTIES COMPILE_OPTIONS "-fwrapv")
-  set_property(SOURCE src/decode_tables.cpp APPEND PROPERTY COMPILE_OPTIONS "-fwrapv")
+  set_source_files_properties(src/decode_presolve.cpp src/decode_lift.cpp src/decode_tables.cpp PROPERTIES COMPILE_OPTIONS "-fwrapv")
 endif()
 set_target_properties(_native PROPERTIES CXX_EXTENSIONS OFF)
 # No -march: the extension targets the baseline of its architecture, and the kernels choose
