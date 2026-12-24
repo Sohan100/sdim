@@ -56,13 +56,18 @@ struct Generators {
         x = (x ^ (x >> 27)) * 0x94D049BB133111EBull;
         return x ^ (x >> 31);
     }
-    Generators(U64 seed, I64 block) {
+    // Word i of generator j is mix(first(seed, block) + (4 j + i) kGolden).
+    static constexpr U64 kGolden = 0x9E3779B97F4A7C15ull;
+    static U64 first(U64 seed, I64 block) {
         // phase_space.cpp seeds its noise generator with the four words before these.
-        U64 x = mix(mix(seed) + static_cast<U64>(block)) + 4 * 0x9E3779B97F4A7C15ull;
+        return mix(mix(seed) + static_cast<U64>(block)) + 4 * kGolden;
+    }
+    Generators(U64 seed, I64 block) {
+        U64 x = first(seed, block);
         for (int j = 0; j < 8; ++j)
             for (int i = 0; i < 4; ++i) {
                 s[i][j] = mix(x);
-                x += 0x9E3779B97F4A7C15ull;
+                x += kGolden;
             }
     }
     SDIM_FE_INLINE void step(U64* out) {
@@ -367,17 +372,20 @@ struct SymbolDraws::State {
     Generators from;
 };
 
-SymbolDraws::SymbolDraws(U32 q, U64 seed, I64 shot)
-    : state_(new State{q, shot % kShots, Generators(seed, shot / kShots)}) {}
+SymbolDraws::SymbolDraws(U32 q, U64 seed, I64 shot) {
+    const I64 place = shot % kShots;
+    if (q > 2) {
+        state_.reset(new State{q, place, Generators(seed, shot / kShots)});
+        return;
+    }
+    const U64 x = Generators::first(seed, shot / kShots) + 4 * static_cast<U64>(place / 64) * Generators::kGolden;
+    for (U64 i = 0; i < 4; ++i) lane_[i] = Generators::mix(x + i * Generators::kGolden);
+    lane_[4] = 1 + static_cast<U64>(place % 64);
+}
 SymbolDraws::~SymbolDraws() = default;
 
-U32 SymbolDraws::next() {
+U32 SymbolDraws::next_digit() {
     State& s = *state_;
-    if (s.q == 2) {
-        U64 words[kWords];
-        s.from.step(words);
-        return static_cast<U32>(words[s.place / 64] >> (s.place % 64) & 1);
-    }
     // The type of the row does not change what is drawn.
     U32 row[kShots];
     Residues<U32>{s.q}.draw(s.from, row);

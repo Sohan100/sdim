@@ -598,7 +598,8 @@ class _OperationStore:
     kept until the next append), and read an instruction only where they need one (__getitem__).
     """
     __slots__ = ("rows", "qudits", "targets", "heads", "params", "odd", "pending", "terms", "term_ends", "folded", "open_loops", "item_size",
-                 "lock", "readers", "closed", "made", "taken", "_cache", "_derived", "_known_heads")
+                 "lock", "readers", "closed", "made", "taken", "_cache", "_derived", "_known_heads",
+                 "shot_forms")
 
     def __init__(self, blocks=()):
         self.rows = bytearray()
@@ -625,6 +626,7 @@ class _OperationStore:
         # What instructions_at and subset made from the arrays in _cache, kept as long as they are.
         self._derived = {}
         self._known_heads = {}      # _append_block's index of heads
+        self.shot_forms = None      # what sdim._symbol_run.one_shot keeps for later calls
         for block in blocks:
             self._append_block(block)
 

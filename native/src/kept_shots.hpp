@@ -1,0 +1,58 @@
+// The records of a noiseless circuit as sums of its random outcomes, kept small for one shot after the other
+// (sdim._symbol_run.one_shot).
+#pragma once
+
+#include "symbol_draws.hpp"
+
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <memory>
+#include <vector>
+
+namespace sdim_native {
+
+// Record r is constant[r] plus the terms start[r] .. start[r + 1].  coef is empty at q = 2.
+struct KeptShots {
+    std::uint32_t q = 0, symbols = 0;
+    std::vector<std::uint32_t> constant, start, symbol, coef;
+
+    std::size_t records() const { return constant.size(); }
+    std::size_t width() const { return q < 128 ? 1 : q < 32768 ? 2 : 4; }          // bytes a record
+    std::size_t work() const { return records() + symbol.size() + (q == 2 ? 1 : 300) * std::size_t{symbols}; }
+
+    // Writes shot `shot` of the seed, the one of symbol_shots.cpp.
+    void write(std::uint64_t seed, std::int64_t shot, unsigned char* out) const {
+        constexpr std::size_t kFew = 256;
+        std::uint32_t few[kFew];
+        std::unique_ptr<std::uint32_t[]> many;
+        if (symbols > kFew) many.reset(new std::uint32_t[symbols]);
+        std::uint32_t* const value = many ? many.get() : few;
+        SymbolDraws draws(q, seed, shot);
+        for (std::uint32_t s = 0; s < symbols; ++s) value[s] = draws.next();
+        const std::uint32_t* const terms = symbol.data();
+        std::uint32_t k = 0;
+        for (std::size_t r = 0; r < records(); ++r) {
+            const std::uint32_t end = start[r + 1];
+            if (q == 2) {
+                std::uint32_t sum = constant[r];
+                for (; k < end; ++k) sum ^= value[terms[k]];
+                out[r] = static_cast<unsigned char>(sum);
+                continue;
+            }
+            std::uint64_t sum = constant[r];
+            for (; k < end; ++k) sum = (sum + std::uint64_t{coef[k]} * value[terms[k]]) % q;
+            const auto shown = static_cast<std::uint32_t>(sum);
+            if (q < 128) {
+                out[r] = static_cast<unsigned char>(shown);
+            } else if (q < 32768) {
+                const auto half = static_cast<std::uint16_t>(shown);
+                std::memcpy(out + 2 * r, &half, 2);
+            } else {
+                std::memcpy(out + 4 * r, &shown, 4);
+            }
+        }
+    }
+};
+
+}  // namespace sdim_native
