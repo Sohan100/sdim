@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <cstring>
 #include <map>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -131,17 +132,19 @@ void read_tables(nb::handle given, nb::handle ids, Tables& tables) {
 }
 
 // The tables of sdim.stim_io, converted once. They hold every gate name, so a read does not change them.
-Tables& tables_of(nb::handle given, nb::handle ids) {
-    static Tables* kept = nullptr;
+// A read keeps the tables it was given until its end: another thread gets the turn while they are made or
+// read (make_circuit runs Python), and may then put new ones here.
+std::shared_ptr<Tables> tables_of(nb::handle given, nb::handle ids) {
+    static std::shared_ptr<Tables> kept;
     static PyObject* from = nullptr;
     if (from != given.ptr()) {
-        auto* made = new Tables();
+        auto made = std::make_shared<Tables>();
         read_tables(given, ids, *made);
-        delete kept;
         kept = made;
         Py_XSETREF(from, Py_NewRef(given.ptr()));
+        return made;
     }
-    return *kept;
+    return kept;
 }
 
 // ---------------------------------------------------------------------------- text to steps
@@ -1455,7 +1458,8 @@ nb::object read_stim(nb::handle text, std::int64_t d, nb::handle tables_given, n
             return nb::none();
         }
         const std::string_view view(data, static_cast<std::size_t>(size));
-        Tables& tables = tables_of(tables_given, ids);
+        const std::shared_ptr<Tables> held = tables_of(tables_given, ids);
+        Tables& tables = *held;
         Program program;
         {
             const bool braces = view.find_first_of("{}") != std::string_view::npos;
