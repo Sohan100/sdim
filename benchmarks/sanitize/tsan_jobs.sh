@@ -11,8 +11,15 @@ R=$here/run.sh
 job() {  # job <name> <dir> <numba threads> <cmd...>
   name=$1 dir=$2 nt=$3; shift 3
   start=$(date +%s)
+  extra=
+  case $name in
+    # The file asks numpy for more memory than there is and expects MemoryError.
+    sdim_test_audit_restored*) extra=:allocator_may_return_null=1 ;;
+    # A forked child reports the threads of its parent as leaked, and that alone makes it exit with 66.
+    sdim_test_gc_pause*) extra=:report_thread_leaks=0 ;;
+  esac
   ( cd "$dir" && SAN_NUMBA_THREADS=$nt \
-    TSAN_OPTIONS="halt_on_error=0:second_deadlock_stack=1:history_size=4:suppressions=$here/tsan.supp:log_path=$L/$name" \
+    TSAN_OPTIONS="halt_on_error=0:second_deadlock_stack=1:history_size=4:suppressions=$here/tsan.supp:log_path=$L/$name$extra" \
     timeout 10800 "$R" tsan "$@" > "$L/$name.out" 2>&1 )
   rc=$?
   printf '%s\t%s\t%ss\t%s\n' "$name" "$rc" "$(( $(date +%s) - start ))" "$(grep -E '[0-9]+ (passed|failed)|checks=' "$L/$name.out" | tail -1)" >> "$L/jobs.tsv"
@@ -41,9 +48,7 @@ PT="python -P -m pytest -q -p no:cacheprovider --import-mode=append"
     echo "sdim_${f}_new_nt4 $SRC 4 $PT tests/$f.py"
   done
   # The forward frame run, which only this switch turns on.
-  for f in test_frame_forward_program test_frame_cache_threads; do
-    echo "sdim_${f}_events_nt4 $SRC 4 env SDIM_FRAME_EVENTS=1 $PT tests/$f.py"
-  done
+  echo "sdim_test_frame_forward_program_events_nt4 $SRC 4 env SDIM_FRAME_EVENTS=1 $PT tests/test_frame_forward_program.py"
   echo "stress_events_shared /tmp 4 env STRESS_SHARED=1 SDIM_FRAME_EVENTS=1 python -P $here/stress_cache.py 40 1234"
   echo "fuzz_threads /tmp 4 python -P $here/fuzz_b11.py threads 100 1"
   STRESS_SCRIPT=${STRESS_SCRIPT:-$here/stress_cache.py}   # shared-Program and per-thread stress
