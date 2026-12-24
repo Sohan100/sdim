@@ -15,8 +15,14 @@ import sys
 from . import _extension
 from ._shots import _NATIVE_FORMATS, _SHOT_BYTES, ShotReader, ShotWriter, _default_chunk, _output
 
-# Larger inputs go through NumPy, whose import then matters less than its speed.
+# Larger work goes through NumPy, whose import then matters less than its speed: an input of more bytes than
+# _LIMIT, more than _VALUES values in all its shots, shots of more than _ROW bytes, or more than _SPLIT_ROWS
+# shots to take apart into two files, which is done shot by shot. A sparse file of few
+# bytes can hold very many values.
 _LIMIT = 1 << 22
+_VALUES = 1 << 20
+_ROW = 1 << 16
+_SPLIT_ROWS = 1 << 16
 _CODES = {1: "B", 2: "H", 4: "I"}
 _BIT = [bytes((byte >> bit) & 1 for byte in range(256)) for bit in range(8)]
 
@@ -78,6 +84,8 @@ def _blocks(reader: ShotReader, native):
         if len(data) % record:
             raise _GiveUp
         rows = len(data) // record * (64 if format == "ptb64" else 1)
+        if rows * n > _VALUES:
+            raise _GiveUp
         if format == "ptb64":
             values = bytearray(rows * n * width)
             if rows:
@@ -91,7 +99,7 @@ def _blocks(reader: ShotReader, native):
         reader._finish()
         return
     while True:
-        cap = min(len(reader._data) - reader._at + 1, _default_chunk(layout))
+        cap = min(len(reader._data) - reader._at + 1, _default_chunk(layout), _VALUES // n + 1)
         out = bytearray(cap * n * width)
         done, at, code, _, _ = native.shots_decode(_NATIVE_FORMATS[format], layout.q, layout.counts, width,
                                                    reader._data, reader._at, reader._final,
@@ -101,6 +109,8 @@ def _blocks(reader: ShotReader, native):
         moved, reader._at = at != reader._at, at
         if done:
             reader._decoded += done
+            if reader._decoded * n > _VALUES:
+                raise _GiveUp
             yield bytes(memoryview(out)[:done * n * width]), done
         elif reader._final and not moved:
             reader._finish()
@@ -158,7 +168,7 @@ def convert(args, source, counts: tuple, q: int) -> bool:
         return False
     nm, nd, no = counts
     main = nm + nd if split else nm + nd + no
-    if not main or (split and not no):
+    if not main or (split and not no) or (nm + nd + no) * (1 if q <= 256 else 2 if q <= 65536 else 4) > _ROW:
         return False
     try:
         if not os.path.isfile(source) or os.path.getsize(source) > _LIMIT:
@@ -175,6 +185,8 @@ def convert(args, source, counts: tuple, q: int) -> bool:
                     size = reader._layout.width
                     for values, rows in _blocks(reader, native):
                         if split:
+                            if reader._decoded > _SPLIT_ROWS:
+                                raise _GiveUp
                             row = reader._layout.columns * size
                             second.write(_columns_from(values, rows, row, main * size, row), rows)
                             values = _columns_from(values, rows, row, 0, main * size)

@@ -167,3 +167,12 @@ def test_the_command_runs_without_numpy_and_says_every_refusal_as_before(tmp_pat
                 os.remove(tmp_path / "out")
         assert results[0] == results[1], name
         assert (results[0][0] == 0) == (name == "good"), name
+
+
+@pytest.mark.parametrize("in_format", FORMATS)
+def test_much_work_is_left_to_numpy(in_format, tmp_path, monkeypatch):
+    monkeypatch.setattr(_convert, "_VALUES", 1000)
+    monkeypatch.setattr(_convert, "_ROW", 100)
+    for counts, rows, done in (((0, 10, 0), 64, True), ((0, 10, 0), 128, False), ((0, 101, 0), 0, False)):
+        source = _input(tmp_path, in_format, 2, counts, rows)
+        assert _both(tmp_path, source, in_format, "01", counts, 2) == (done, 0), (counts, rows)
