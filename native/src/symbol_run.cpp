@@ -48,9 +48,6 @@
 #include <optional>
 #include <stdexcept>
 #include <type_traits>
-#ifndef _WIN32
-#include <unistd.h>
-#endif
 #include <utility>
 #include <vector>
 
@@ -85,14 +82,6 @@ struct SymbolCircuit {
 
 // Python has a signal to handle, and its exception is set.
 struct Interrupted {};
-
-auto process_id() {
-#ifdef _WIN32
-    return 0;       // no fork there
-#else
-    return getpid();
-#endif
-}
 
 // The records as affine forms: constant, then (symbol, coefficient) for the terms start[r] .. start[r + 1],
 // by symbol.  random[r] is the symbol that record r is, or -1.
@@ -773,6 +762,8 @@ public:
         failed_ = from.failed_;
         keeps_all_ = from.keeps_all_;
         records_before_ = from.records_before_;
+        threads_ = from.threads_;
+        counted_ = std::move(from.counted_);
         team_ = std::move(from.team_);
         looked_ = from.looked_;
         if constexpr (!Row::kQubits) saved_ = std::move(from.saved_);
@@ -807,7 +798,7 @@ public:
                 start = c_.repeated->start(row);
                 if (row == c_.rows) break;
             }
-            if (c_.threads > 1 && row >= alone_until_ && far_apart()) {
+            if (threads_ > 1 && row >= alone_until_ && far_apart()) {
                 now_ = start;
                 if (stops(row)) return SymbolError::none;
                 const I64 to = shared_gates(row, start);
@@ -1371,7 +1362,7 @@ private:
 
     void flush() {
         look_for_signals();
-        if (c_.threads > 1 && pass_time() >= 8 * shared_work_) {
+        if (threads_ > 1 && pass_time() >= 8 * shared_work_ && has_threads()) {
             shared_flush();
         } else if constexpr (kFlat) {
             // A panel is worth its tables once the columns take this many outcomes one by one.
@@ -1429,12 +1420,21 @@ private:
         return shared_work_ == 0 || (kFlat ? n_ * columns_.lines() >= I64{1} << 14 : !Row::kQubits || n_ >= 6000);
     }
 
+    // Whether there is a thread for this run besides the caller.  Runs at the same time get equal parts of the
+    // threads.  A run gives some back when others come, and gets no more when they end.
+    SDIM_APART bool has_threads() {
+        if (!counted_) counted_ = std::make_unique<CountedRun>();
+        threads_ = std::min(threads_, std::max(c_.threads / std::max(CountedRun::count(), 1), 1));
+        if (team_ && team_->size() > threads_) team_.reset();
+        return threads_ > 1;
+    }
+
     // Calls work(hand, i) for i in 0 .. count, on all threads.  work may change columns so that they have up to
     // `lines` more lines.  Only the caller asks for memory, and does so before the threads start with a part.  When
     // there is none left, a new thread could not even throw, since its first exception needs some.
     template <class Work>
     void share(I64 count, I64 step, I64 lines, const Work& work) {
-        if (!team_) team_ = std::make_unique<RunTeam<>>(c_.threads);
+        if (!team_) team_ = std::make_unique<RunTeam<>>(threads_);
         while (hands_.size() < static_cast<std::size_t>(team_->size())) hands_.emplace_back(columns_.view());
         const auto hand = [&](int thread) -> Own& { return hands_[static_cast<std::size_t>(thread)]; };
         if constexpr (kFlat) {
@@ -1491,7 +1491,7 @@ private:
         const auto finish = [&](U32 d) SDIM_LAMBDA_INLINE {
             if (applied_[d] != 0) applied_[d] = 0;
         };
-        const I64 step = std::clamp<I64>(2 * n_ / (16 * c_.threads), 1, 256);
+        const I64 step = std::clamp<I64>(2 * n_ / (16 * threads_), 1, 256);
         if constexpr (kFlat) {
             applies_ = 0;
             const Marks marks = marked_rows();
@@ -1590,6 +1590,7 @@ private:
             alone_until_ = std::max(row, first + 1);
             return first;
         }
+        if (!has_threads()) return first;
         look_for_signals();
         layer_of.resize(gates.size());
         for (std::size_t k = 0; k < gates.size(); ++k) {
@@ -1625,7 +1626,7 @@ private:
             if (cost * static_cast<double>(count) < shared_work_) {
                 for (I64 k = 0; k < count; ++k) run_gate(*this, of[k]);
             } else {
-                share(count, std::clamp<I64>(count / (8 * c_.threads), 1, 64), 8 * columns_.lines(),
+                share(count, std::clamp<I64>(count / (8 * threads_), 1, 64), 8 * columns_.lines(),
                       [&](Own& h, I64 k) SDIM_LAMBDA_INLINE { run_gate(h, of[k]); });
             }
         }
@@ -1642,11 +1643,13 @@ private:
         if (now - looked_ < std::chrono::milliseconds(100)) return;
         looked_ = now;
         const nb::gil_scoped_acquire acquire;
-        const auto process = process_id();
         const bool raised = PyErr_CheckSignals() != 0;
         // A handler may call os.fork().  The new process doesn't have the threads of the team, so nobody can end
         // them there.  It leaves the old team in memory, and share() makes a new one.
-        if (process_id() != process) static_cast<void>(team_.release());
+        if (counted_ && !counted_->at_home()) {
+            static_cast<void>(team_.release());
+            counted_ = std::make_unique<CountedRun>();
+        }
         if (raised) throw Interrupted{};
     }
 
@@ -1939,7 +1942,9 @@ private:
     I64 drawn_ = 0, drawn_before_ = 0;              // values so far, and at the end of the round before
     int failed_ = 0;                // attempts in this stretch, kFailures when there is no other
     bool many_terms_ = false;       // whether add_up() used it for the outcome
-    std::unique_ptr<RunTeam<>> team_;               // from the first work that it can share
+    int threads_ = c_.threads;      // at most this many, fewer when other runs share work too
+    std::unique_ptr<CountedRun> counted_;           // from the first work that it can share, as the team
+    std::unique_ptr<RunTeam<>> team_;
     std::vector<Worker> hands_;     // by thread
     std::unique_ptr<Layers> layered_;
     I64 alone_until_ = 0;           // before this row the gates are too few to share
@@ -2121,6 +2126,8 @@ void bind_symbol_run(nb::module_& m) {
     m.def("symbol_values_of_store", &symbol_values_of_store);
     // For tests: with 0 threads share all that they can.  Returns the number of ns before.
     m.def("symbol_shared_work", [](double ns) { return shared_work.exchange(ns); });
+    // For tests: how many runs of this process share work now.
+    m.def("symbol_counted_runs", [] { return CountedRun::count(); });
 }
 
 }  // namespace sdim_native

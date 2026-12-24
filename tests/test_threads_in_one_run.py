@@ -4,6 +4,7 @@ import signal
 import subprocess
 import sys
 import textwrap
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 import pytest
@@ -196,6 +197,8 @@ if _backend._native():
     _backend._native().symbol_shared_work(1000.0)
 def threads(k):
     _symbol_run.thread_count = lambda: k
+def runs():
+    return _backend._native().symbol_counted_runs()
 def limit(more):
     pages = int(open("/proc/self/statm").read().split()[0]) * resource.getpagesize()
     resource.setrlimit(resource.RLIMIT_AS, (pages + more, resource.RLIM_INFINITY))
@@ -228,7 +231,7 @@ def test_threads_that_do_not_start():
             print("started")
         except RuntimeError:
             print("none")
-        assert np.array_equal(one_shot(c, 3), expected)
+        assert np.array_equal(one_shot(c, 3), expected) and runs() == 0
         print("same")
         """, preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_STACK, (stack, resource.RLIM_INFINITY)),
         env={**os.environ, "OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1"})
@@ -254,6 +257,7 @@ def test_no_memory(q, n):
                 print("same")
             except MemoryError:
                 print("none")
+            assert runs() == 0
             resource.setrlimit(resource.RLIMIT_AS, (resource.RLIM_INFINITY, resource.RLIM_INFINITY))
         assert np.array_equal(one_shot(c, 3), expected)
         """, env={**os.environ, "MALLOC_MMAP_THRESHOLD_": "65536"})        # so that freed memory goes back
@@ -277,6 +281,7 @@ def test_ctrl_c_ends_a_long_run(threads):
             print("finished")
         except KeyboardInterrupt:
             print("stopped")
+        assert runs() == 0
         assert np.array_equal(one_shot(small, 3), expected)
         """)
     assert out == ["stopped"]
@@ -298,7 +303,7 @@ def test_a_forked_process_runs_with_threads_of_its_own():
         for _ in range(3):
             child = os.fork()
             if child == 0:
-                os._exit(0 if np.array_equal(one_shot(c, 3), expected) else 1)
+                os._exit(0 if runs() == 0 and np.array_equal(one_shot(c, 3), expected) and runs() == 0 else 1)
             assert os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]) == 0
         other.join()
         assert np.array_equal(whole[0], one_shot(large, 3))
@@ -333,6 +338,7 @@ def test_a_signal_handler_forks(raises):
         except KeyboardInterrupt:
             code = 0 if {raises} and np.array_equal(one_shot(c, 3), expected) else 1
         finally:
+            code += runs() != 0
             if child == [0]:
                 os._exit(code)
         assert len(child) == 1
@@ -340,3 +346,17 @@ def test_a_signal_handler_forks(raises):
         print("same" if code == {int(raises)} else "other")
         """)
     assert out == ["same"]
+
+
+@needs_native
+def test_several_callers_at_once(share_all, monkeypatch):
+    """They divide the threads, and the count of the runs is 0 again at the end."""
+    circuits = [layers(q, n, 6, q) for q, n in ((2, 700), (3, 300), (5, 150), (2, 500))]
+    expected = with_threads(monkeypatch, 1, lambda: [one_shot(c, 5).tobytes() for c in circuits])
+
+    def call(k):
+        return [one_shot(circuits[k], 5).tobytes() == expected[k] for _ in range(20)]
+
+    with ThreadPoolExecutor(len(circuits)) as pool:
+        assert all(map(all, with_threads(monkeypatch, 4, lambda: list(pool.map(call, range(len(circuits)))))))
+    assert _backend._native().symbol_counted_runs() == 0

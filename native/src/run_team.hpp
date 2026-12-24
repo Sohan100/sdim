@@ -16,6 +16,10 @@
 #include <thread>
 #include <vector>
 
+#ifndef _WIN32
+#include <unistd.h>
+#endif
+
 #if defined(__x86_64__) || defined(_M_X64)
 #include <immintrin.h>
 #endif
@@ -27,6 +31,43 @@ struct StartRunThread {
     void operator()(std::vector<std::thread>& threads, const Work& work) const {
         threads.emplace_back(work);
     }
+};
+
+// A run that shares work, from when it is made until it goes away.  Runs that several callers have at once divide
+// their threads by the number of them.
+//
+// The count is kept with the id of the process.  A process made by os.fork() has none of the runs of other threads, so
+// the first run that is counted there starts from 0.
+class CountedRun {
+public:
+    CountedRun() : process_(id()) {
+        std::uint64_t old = runs_.load(), now;
+        do now = old >> 32 == process_ ? old + 1 : process_ << 32 | 1;
+        while (!runs_.compare_exchange_weak(old, now));
+    }
+    CountedRun(const CountedRun&) = delete;
+    CountedRun& operator=(const CountedRun&) = delete;
+    ~CountedRun() {
+        std::uint64_t old = runs_.load();
+        while (old >> 32 == process_ && !runs_.compare_exchange_weak(old, old - 1)) {}
+    }
+    // Whether this is still the process that the run began in.
+    bool at_home() const { return id() == process_; }
+    static int count() {
+        const std::uint64_t now = runs_.load();
+        return now >> 32 == id() ? static_cast<int>(now & 0xFFFFFFFF) : 0;
+    }
+
+private:
+    static std::uint64_t id() {
+#ifdef _WIN32
+        return 1;       // no fork there
+#else
+        return static_cast<std::uint32_t>(getpid());
+#endif
+    }
+    inline static std::atomic<std::uint64_t> runs_{0};
+    const std::uint64_t process_;
 };
 
 // Made and used by one thread, the caller, without the GIL.  All threads are joined when it goes away, so none lives

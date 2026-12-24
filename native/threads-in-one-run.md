@@ -86,6 +86,11 @@ The caller looks for signals every 0.1 s when n is 1,000 or more, with one threa
 next pass. A Python signal handler can also call `os.fork()` there. The new process doesn't have the threads, so it
 leaves the old team alone and starts its own.
 
+Several callers can each have a run at once. The process counts the runs that share work, and each run takes the number
+of threads divided by this count, at least 1. A run gives threads back when others come and gets no more when they end.
+With 4 threads allowed, 4 callers at once take as long as with 1 thread each, and 2 callers take 0.6 to 0.9 of that.
+`CliffordTableau.from_circuit` and the samplers are not in the count.
+
 A column gets the same changes in the same order from whichever thread has it, and one thread draws all outcomes. So the
 bytes are the same for any number of threads. `tests/test_threads_in_one_run.py` checks this for 1, 2, 3, 4 and 7
 threads. `symbol_shared_work(0)` makes threads share everything there, so that small circuits go this way too.
