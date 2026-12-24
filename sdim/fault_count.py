@@ -489,7 +489,8 @@ class _Groups:
         self.n = np.diff(first, append=len(increasing)).astype(np.int64)
         self.cum_n = np.cumsum(self.n)
         self.start = self.cum_n - self.n
-        self.log_odds = np.log(self.p) - np.log1p(-self.p)
+        with np.errstate(under="ignore"):      # NumPy's log1p can report one below 1e-308, as in frame_events
+            self.log_odds = np.log(self.p) - np.log1p(-self.p)
         self.total = len(counted_prob)
 
     def pmfs(self, shift=None) -> tuple:
@@ -497,7 +498,7 @@ class _Groups:
         if shift is None:
             return _run_group_pmfs(self.n, self.p, self.p / (1.0 - self.p))
         x = shift + self.log_odds
-        with np.errstate(over="ignore"):
+        with np.errstate(over="ignore", under="ignore"):
             return _run_group_pmfs(self.n, 1.0 / (1.0 + np.exp(-x)), np.exp(x))
 
     def tilt(self, mean: float) -> float:
@@ -511,7 +512,7 @@ class _Groups:
         """
         lo = -float(self.log_odds.max()) - 50.0 - math.log(self.total)
         hi = -float(self.log_odds.min()) + 50.0 + math.log(self.total)
-        with np.errstate(over="ignore"):
+        with np.errstate(over="ignore", under="ignore"):
             for _ in range(100):
                 mid = 0.5 * (lo + hi)
                 if float((self.n / (1.0 + np.exp(-(mid + self.log_odds)))).sum()) < mean:
@@ -1217,7 +1218,8 @@ class _FaultCountDraws:
         if count_probability > 0.0:
             # The odds are at most about 9e15 (pi one ulp below 1), so their sum is finite.
             log_sum_odds = math.log(math.fsum((groups.n * (groups.p / (1.0 - groups.p))).tolist()))
-            log_norm = math.fsum((groups.n * np.logaddexp(0.0, shift + groups.log_odds)).tolist())
+            with np.errstate(under="ignore"):
+                log_norm = math.fsum((groups.n * np.logaddexp(0.0, shift + groups.log_odds)).tolist())
             log_value = math.lgamma(k + 1.0) + math.log(count_probability) + log_norm - k * (shift + log_sum_odds)
             acceptance = math.exp(min(log_value, 0.0))
         self._acceptance[k] = acceptance
@@ -1264,7 +1266,7 @@ class _FaultCountDraws:
         acceptance, count_probability = analysis["acceptance"], analysis["count_probability"]
         n_groups = len(groups.n)
         x = shift + groups.log_odds
-        with np.errstate(over="ignore"):
+        with np.errstate(over="ignore", under="ignore"):
             tilted, tilted_keep = 1.0 / (1.0 + np.exp(-x)), 1.0 / (1.0 + np.exp(x))
         keys = tilted.view(np.int64) >> 49
         live = tilted > 0.0
@@ -1299,7 +1301,8 @@ class _FaultCountDraws:
                 if self._alias is None:
                     p = prob[counted]
                     odds = p / (1.0 - p)
-                    self._alias = _run_alias_table(odds / odds.sum())
+                    with np.errstate(under="ignore"):
+                        self._alias = _run_alias_table(odds / odds.sum())
                 return self._alias
             if name == "groups":
                 table = analysis["table"]

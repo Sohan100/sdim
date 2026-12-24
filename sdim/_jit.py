@@ -452,7 +452,8 @@ def _kernel(func=None, **options):
 
     With the JIT switched off (NUMBA_DISABLE_JIT=1) the kernel runs as plain Python on NumPy
     scalars.  Its uint64 arithmetic (the random number generators) wraps around as in compiled
-    code, but NumPy warns about every such overflow, so it runs with overflow warnings off.
+    code, but NumPy warns about every such overflow, so it runs with overflow warnings off. Compiled
+    code reports no underflow either, so a probability near zero raises nothing.
     """
     if func is None:
         return functools.partial(_kernel, **options)
@@ -474,7 +475,7 @@ def _kernel(func=None, **options):
             return func(*args, **kwargs)
         _quiet.on = True
         try:
-            with np.errstate(over="ignore"):
+            with np.errstate(over="ignore", under="ignore"):
                 return func(*args, **kwargs)
         finally:
             _quiet.on = False
