@@ -123,7 +123,9 @@ def main(argv=None) -> None:
     ap.add_argument("--most-gb", type=float, default=10)
     ap.add_argument("--commit", default="", help="written into every line")
     ap.add_argument("--stopped-in", metavar="FILE", help="only the cells that stopped or failed in this file")
+    ap.add_argument("--skip", default="", metavar="TOOL:STEP,...", help="cells to leave out")
     args = ap.parse_args(argv)
+    skip = {tuple(x.split(":", 1)) for x in args.skip.split(",") if x}
     pythons = dict(p.split("=", 1) for p in args.python)
     tools = [t for t in ("sdim", "events", "core", "stim") if (t if t != "events" else "sdim") in pythons]
     pythons["events"] = pythons.get("sdim")
@@ -155,7 +157,7 @@ def main(argv=None) -> None:
                                 line = (tool, which, q, threads, step)
                                 if seen.get(key):       # it hit a limit before the restart
                                     given_up.setdefault(line, seen[key].removeprefix("not run, ").removesuffix(" at a smaller size"))
-                                if (key in seen or only is not None and key not in only
+                                if (key in seen or (tool, step) in skip or only is not None and key not in only
                                         or not takes(tool, family, q, step, threads)):
                                     continue
                                 job = dict(zip(("tool", "family", "d", "rounds", "q", "threads", "step"), key))
