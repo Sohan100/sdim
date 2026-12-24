@@ -909,15 +909,17 @@ nb::object store_tuples(nb::handle store, std::int64_t start, std::int64_t stop)
 }
 
 // The params of one operation of a row marked kOwnValues: a copy of the row's dict and of the dicts in it,
-// and with kOwnLists of the lists in it too.
+// and with kOwnLists of the lists and numpy arrays in it too.
 nb::object own_params(PyObject* params, bool lists) {
     nb::object made = nb::steal(PyDict_Copy(params));
     if (!made.is_valid()) throw nb::python_error();
     PyObject *key, *value;
     Py_ssize_t at = 0;
     while (PyDict_Next(made.ptr(), &at, &key, &value)) {
-        if (lists && PyList_CheckExact(value)) {
-            nb::object copy = nb::steal(PyList_GetSlice(value, 0, PyList_GET_SIZE(value)));
+        const bool array = lists && std::strcmp(Py_TYPE(value)->tp_name, "numpy.ndarray") == 0;
+        if (array || (lists && PyList_CheckExact(value))) {
+            nb::object copy = nb::steal(array ? PyObject_CallMethod(value, "copy", nullptr)
+                                              : PyList_GetSlice(value, 0, PyList_GET_SIZE(value)));
             if (!copy.is_valid() || PyDict_SetItem(made.ptr(), key, copy.ptr()) < 0) throw nb::python_error();
             continue;
         }

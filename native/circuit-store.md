@@ -15,7 +15,7 @@ them through `native/src/circuit_store.hpp`. They are private and may change bet
 | `head` | int32 | index into `heads` | 0 |
 | `end` | int64 | end of the call's entries in `qudits` and `targets` | the end of the row before |
 | `param` | int64 | slot in `params`, -1 for a call without parameters, or `-2 - t` for block `t` of `terms` | the number of repetitions |
-| `kind` | int32 | 1 if it has qudits, 2 if it has targets, 4 for an odd row, 16 for terms that are lookbacks, 32 where each operation gets a params dict of its own, 64 where it gets copies of the lists in it too | 8 if its rounds share their instructions, else 0 |
+| `kind` | int32 | 1 if it has qudits, 2 if it has targets, 4 for an odd row, 16 for terms that are lookbacks, 32 where each operation gets a params dict of its own, 64 where it gets copies of the lists and numpy arrays in it too | 8 if its rounds share their instructions, else 0 |
 | `body` | int32 | 0, or 1 + the Stim index of an observable that `from_stim` read | the number of rows in its body, nested loops included |
 
 The index in `body` goes with the row through every copy and join. An index that occurs more than once in a

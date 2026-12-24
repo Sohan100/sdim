@@ -572,7 +572,7 @@ _RECORD_TERMS = 16
 # Each operation of the row gets a params dict of its own, with its own copies of the dicts in it, when
 # the instructions are made (a row of a reader holds a whole line).
 _OWN_VALUES = 32
-# With _OWN_VALUES: its own copies of the lists in it too. The .chp reader gives several gates one list, without this bit.
+# With _OWN_VALUES: its own copies of the lists and numpy arrays in it too. The .chp reader gives several gates one list, without this bit.
 _OWN_LISTS = 64
 # A loop whose rounds share their instruction objects (see _Shared).
 _SHARED_ROUNDS = 8
@@ -2508,7 +2508,8 @@ def _block_instructions(blocks) -> list:
             # As a call per operation would: its own name, dict, and copies of the dicts in it.
             for i in range(len(controls)):
                 own = {key: {tuple([*word]): p for word, p in value.items()} if type(value) is dict
-                       else [*value] if type(value) is list and kind & _OWN_LISTS else value for key, value in params.items()}
+                       else value.copy() if kind & _OWN_LISTS and (type(value) is list or type(value).__name__ == "ndarray")
+                       else value for key, value in params.items()}
                 made.extend(_new_instructions(head, gate_name.upper(), controls[i:i + 1],
                                               None if targets is None else targets[i:i + 1], own))
         else:
@@ -3880,6 +3881,28 @@ def _del_operations(self) -> None:
 
 Circuit.operations = property(_get_operations, _set_operations, _del_operations, doc=Circuit.__doc__ and
                               "list: The CircuitInstructions of the circuit, in order.")
+
+
+def _has_loops(circuit) -> bool:
+    """Whether `circuit` is a Circuit that keeps loops, which making its list of instructions would end."""
+    if type(circuit) is not Circuit:
+        return False
+    store = circuit.__dict__.get("operations")
+    return type(store) is _OperationStore and (store.folded or store.short is not None)
+
+
+# The repr of a circuit with loops is made from its loops (see sdim._repeat) and leaves it as it is.
+def _repr_keeping_loops(method):
+    @wraps(method)
+    def __repr__(self):
+        if _has_loops(self):
+            from ._repeat import _listed
+            return method(_listed(self))
+        return method(self)
+    return __repr__
+
+
+Circuit.__repr__ = _repr_keeping_loops(Circuit.__repr__)
 
 
 # A forked child has only the thread that called fork, so a lock that another thread held at the
