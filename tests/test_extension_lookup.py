@@ -109,6 +109,26 @@ def rows(sampler, model, program):
 
 @needs_native
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows has no limit on file descriptors to set")
+def test_an_error_is_looked_at_without_a_file_descriptor():
+    """In a process that has not loaded signal, whose import would read a file."""
+    code = """
+import resource
+import sys
+from sdim import Circuit, _extension
+sys.modules.pop("signal", None)
+limits = resource.getrlimit(resource.RLIMIT_NOFILE)
+resource.setrlimit(resource.RLIMIT_NOFILE, (3, limits[1]))
+try:
+    circuit = Circuit(2, 2)
+    circuit.add_gate("H", 0)
+finally:
+    resource.setrlimit(resource.RLIMIT_NOFILE, limits)
+assert len(circuit.operations) == 1
+"""
+    subprocess.run([sys.executable, "-c", code], check=True)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no limit on file descriptors to set")
 @pytest.mark.parametrize("moment", ["no file descriptor", "without native"])
 def test_one_moment_without_the_extension_is_not_kept(moment):
     """What asks for the extension first in such a moment gets it later, with the same rows."""
