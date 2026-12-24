@@ -532,7 +532,7 @@ class _Folded:
     def __getstate__(self) -> dict:
         self._find_lines()
         state = dict(self.__dict__)
-        for name in ("_whole", "_way", "_names", "_tables", "_coarse", "_twins"):
+        for name in ("_whole", "_names", "_tables", "_coarse", "_twins"):
             state.pop(name, None)
         state["_levels"] = self._levels[:1]
         return state
@@ -744,7 +744,6 @@ class FoldedMatching(_Folded):
         if found is None:
             twin = object.__new__(type(self))
             twin.__dict__.update(self.__dict__)
-            twin.__dict__.pop("_way", None)
             twin._pair, twin._as_whole = None, False
             twin._tables, twin._coarse = {}, {}
             twin._round(largest)
@@ -866,8 +865,7 @@ class FoldedMatching(_Folded):
 
     def _decode_whole(self, rows, ptr, det, val, record: list | None = None) -> np.ndarray:
         rows = union_find._take_shots(rows, ptr, det, val)
-        choice = int(self._steps(self._ways()[rows[1]].max(initial=0, keepdims=True))[0])
-        whole = (self._twin(self._coarser()[choice - 1]) if choice else self)._whole_graph()
+        whole = self._whole_graph()
         if record is None:
             return whole.decode_shots_sparse(*rows)
         ptr, det, val = rows
@@ -889,34 +887,6 @@ class FoldedMatching(_Folded):
             v = np.where(whole.edge_v < 0, n, whole.edge_v)
             name = connected_components(csr_matrix((np.ones(u.size), (u, v)), shape=(n + 1, n + 1)), directed=False)[1]
             found = self.__dict__.setdefault("_names", np.where(name == name[n], -1, name)[:n])
-        return found
-
-    def _ways(self) -> np.ndarray:
-        """
-        By detector of the whole graph, what PyMatching's clock shows at most when an event there has a partner:
-        the distance to the boundary, or without one twice the longest from one of its detectors to the others.
-        """
-        found = self.__dict__.get("_way")
-        if found is None:
-            # PyMatching needs scipy, and union-find does not.
-            from scipy.sparse import csr_matrix
-            from scipy.sparse.csgraph import connected_components, dijkstra
-            whole = self._whole_graph()
-            u, v, n = whole.edge_u, whole.edge_v, self.num_detectors
-            size = np.abs(matching.integer_weights(whole.edge_weight)[0]).astype(np.float64)
-            order = np.lexsort((size, np.where(v < 0, n, v), u))    # the lightest of parallel edges
-            a, b = u[order], np.where(v < 0, n, v)[order]
-            first = np.ones(a.size, dtype=bool)
-            first[1:] = (a[1:] != a[:-1]) | (b[1:] != b[:-1])
-            graph = csr_matrix((size[order][first], (a[first], b[first])), shape=(n + 1, n + 1))
-            found = dijkstra(graph, directed=False, indices=n)[:n]
-            _, part = connected_components(graph, directed=False)
-            lost = np.isinf(found)
-            for name in np.unique(part[:n][lost]):
-                here = np.flatnonzero(part[:n] == name)
-                if here.size > 1:
-                    found[here] = 2 * dijkstra(graph, directed=False, indices=here[0])[here].max()
-            found = self.__dict__.setdefault("_way", np.where(np.isinf(found), 0, found))
         return found
 
     def _decode_lifted(self, ptr, det, val, record: list | None) -> tuple:
