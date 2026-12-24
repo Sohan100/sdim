@@ -1039,7 +1039,6 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
 
 - `DetectorErrorModel` makes its lists of empty labels when they are first read, not in the
   constructor. They hold what they held.
-
 - Shepherd workers find distinct uint8 syndromes by comparing each detector row as a single byte string.
   The order of the rows, predictions and error counts stay the same. See `benchmarks/bench_matching_rows.py`.
 - Shepherd's `union_find.decode_shots_sparse` now rejects scalars and nonempty object arrays,
