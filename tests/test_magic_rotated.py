@@ -263,7 +263,8 @@ def _some_law_holds(q, factors) -> bool:
 def test_two_columns_share_their_coins(q, seeds):
     """
     After every single fault, the products of two commuting declarations have the factor that their columns
-    give, unless no law of two columns gives them all. That happens at q = 3 here.
+    give, unless no law of two columns gives them all. That happens at q = 3 here, and `Columns.unheld` then names
+    the two, and only then.
     """
     seen: Counter = Counter()
     w = np.exp(2j * np.pi / q)
@@ -282,6 +283,8 @@ def test_two_columns_share_their_coins(q, seeds):
         first = int(model._axes.num_targets) - 3
         dropped = {i for i, _ in columns.dropped}
         kept = [i for i in range(3) if i not in dropped and not em.value(i).zero]
+        named = {tuple(int(k) for k in re.findall(r"PAULI_EXPECTATION (\d+)", text)) for text in columns.unheld}
+        wrong = set()
         for i, j in itertools.combinations(kept, 2):
             if not _commute(em.paulis[i], em.paulis[j], q):
                 continue
@@ -311,9 +314,11 @@ def test_two_columns_share_their_coins(q, seeds):
                     if mine != true:
                         assert not _some_law_holds(q, true), (seed, i, j, true, mine)
                         seen["no law"] += 1
+                        wrong.add((i, j))
                     elif true[1, 0] is None and true[0, 1] is None:
                         seen["one coin" if any(k is not None for k in true.values()) else "two coins"] += 1
                     seen["one is 0"] += (true[1, 0] is None) != (true[0, 1] is None)
+        assert named == wrong, (seed, columns.unheld)
     assert seen["one coin"] > 10 and seen["one is 0"] > 10, seen
     assert (seen["no law"] > 0) == (q == 3), seen
 
@@ -341,6 +346,43 @@ def test_a_fault_on_two_axes_gives_two_coins(q):
     assert sorted(law.basis, key=min) == [{0: 1, 2: 1}, {1: 1}]
     model = apart.mechanisms()
     assert apart.value(0, [(0, model.table(0).coefficients[0].tolist())]).zero
+
+
+def _related(extra=()):
+    """X0*X1 and X0 at q = 3, where one fault turns X0^2*X1 and keeps the other two."""
+    c = Circuit(2, 3)
+    for name, *on in (("H", 0), ("H", 1), ("T", 0), ("CNOT", 1, 0), ("N1", 0), ("T_INV", 0), ("P", 0), ("T", 1), ("CZ", 1, 0),
+                      ("T_INV", 1), ("CZ", 1, 0), ("T", 1)):
+        c.add_gate(name, *on, **({"prob": 0.01} if name == "N1" else {}))
+    for k, pauli in enumerate(("X0*X1", "X0", *extra)):
+        c.add_gate("PAULI_EXPECTATION", index=k, pauli=pauli)
+    return c
+
+
+def test_a_product_that_two_columns_do_not_hold_is_named():
+    """The line models warn once, with the pair and the product. With every product declared nothing is left to say."""
+    with pytest.warns(magic.DemWarning, match=r"PAULI_EXPECTATION 0 \(X0\*X1\) and PAULI_EXPECTATION 1 \(X0\): .* changes the "
+                                              r"expectation of X0\^2\*X1 .* declare this product") as seen:
+        form = magic.pattern_lines(_related())
+    assert len(seen) == 1 and form.expectation_columns == [0, 1] and seen[0].filename == __file__
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        magic.pattern_lines(_related(["X0^2*X1", "X1"]))
+        magic.pattern_lines(_related(), include_expectations=False)
+
+
+def test_a_product_that_no_column_holds_points_to_the_exact_value():
+    c = Circuit(2, 3)
+    for name, *on in (("H", 0), ("H", 1), ("CNOT", 1, 0), ("CZ", 0, 1), ("T", 1), ("N1", 1), ("T_INV", 1), ("T", 0), ("CNOT", 1, 0),
+                      ("N1", 0), ("T_INV", 0), ("CZ", 1, 0)):
+        c.add_gate(name, *on, **({"prob": 0.01} if name == "N1" else {}))
+    for k, pauli in enumerate(("X1", "X0*X1")):
+        c.add_gate("PAULI_EXPECTATION", index=k, pauli=pauli)
+    with pytest.warns(magic.DemWarning, match=r"two faults together change the expectation of X0\*X1\^2 .*ExpectationModel.value"):
+        magic.pattern_lines(c)
+    c.add_gate("PAULI_EXPECTATION", index=2, pauli="X0*X1^2")
+    with pytest.raises(MagicCircuitError, match="ROTATED_EXPECTATION"):
+        magic.pattern_lines(c)
 
 
 def _cubic(c, a, b, e, inverse=False):

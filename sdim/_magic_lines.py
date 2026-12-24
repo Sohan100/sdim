@@ -848,7 +848,9 @@ class LineForm:
         approximate (bool): Whether some Pauli channel was written as first-order lines.
         circuit (Circuit or None): The circuit it came from, for `absorbed_faults` and `absorbed_mass`.
         expectation_columns (list): The observable index of each `PAULI_EXPECTATION` of the circuit, in
-            circuit order. They follow the circuit's own observables.
+            circuit order. They follow the circuit's own observables. When faults make an expectation 0, the
+            mean of its column is right to first order in the noise: 0.14% too small at p = 0.001 and 17.8% at
+            p = 0.01 on the d = 3 injection circuit. `ExpectationModel.value` is exact.
         dropped_expectation_columns (list): Pairs (i, reason): declaration i, counted from 0 in circuit
             order, has an empty column, and why.
     """
@@ -1432,7 +1434,13 @@ def pattern_lines(source, *, clifford_cutoff=2, max_lines: int = DEFAULT_MAX_LIN
         include_expectations (bool): Give each `PAULI_EXPECTATION` of a circuit a column after its
             observables, in circuit order, as xtim does (`LineForm.expectation_columns`). A declaration whose
             noiseless value changes with the outcomes is left out with a `DemWarning`, and its number stays
-            free. `ExpectationModel.to_dem` numbers the columns it keeps without a gap.
+            free. `ExpectationModel.to_dem` numbers the columns it keeps without a gap. Each column is right by
+            itself. A `DemWarning` names two declarations when the product of their columns is not that of their
+            expectations.
+            Two faults on one T axis can give back the value that each of them alone makes 0. The lines are
+            independent, so the mean of a column holds the expectation to first order in the noise: on the d = 3
+            injection circuit it is 0.14% too small at p = 0.001 and 17.8% at p = 0.01.
+            `ExpectationModel.value` gives the exact expectation of a set of faults.
 
     Returns:
         LineForm: The lines and the records.
@@ -1463,6 +1471,10 @@ def erasure_lines(source, *, clifford_cutoff=2, max_lines: int = DEFAULT_MAX_LIN
     rotating mechanisms, q**r - 1 for one of rank r, and `max_lines` bounds that count.
     `clifford_cutoff` does not apply to erasure lines. It is checked and written in the summary
     line, as xtim does.
+
+    The columns of `PAULI_EXPECTATION` declarations are those of `pattern_lines`, and so is their mean, which is
+    right to first order in the noise when faults make an expectation 0. On the d = 3 injection circuit it is
+    0.14% too small at p = 0.001 and 17.8% at p = 0.01. `ExpectationModel.value` is exact.
     """
     cutoff = _check_cutoff(clifford_cutoff)
     found: list = []
@@ -1482,13 +1494,14 @@ def _attach_columns(form: LineForm, found: list) -> None:
     """Puts the columns of the `PAULI_EXPECTATION` declarations on the form, with a warning for those left out."""
     if not found:
         return
-    from ._magic_columns import warn_dropped
+    from ._magic_columns import warn_dropped, warn_unheld
 
     for columns in found:
         form.expectation_columns = columns.columns
         form.dropped_expectation_columns = columns.dropped
         form._empty_columns = columns.empty
         warn_dropped(columns.dropped, 4)
+        warn_unheld(columns.unheld, 4)
 
 
 def _export_lines(source, cutoff, erasure, max_lines, approximate, expectations=True) -> tuple:
