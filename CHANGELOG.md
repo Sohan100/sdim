@@ -1190,6 +1190,8 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
   always return. PyMatching's 32-bit times could run over on such a shot, so it is matched on rounded weights.
   All other shots keep their predictions. A few shots past the limit did return before, and in our tests
   they kept their predictions as well.
+- `pymatching` and `pymatching_keppens` could give wrong predictions after memory ran out in one of their calls.
+  They make PyMatching's graph again now.
 - `from_stim` refused noise such as `PAULI_CHANNEL_1(0.1, 0.4, 0.5) 0`, whose probabilities add up to 1 only
   up to a rounding. It takes the rounding off the largest one now.
 - Shepherd's `union_find.decode_shots_sparse` reduces unsigned 64-bit detector values modulo the

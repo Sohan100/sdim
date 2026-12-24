@@ -366,14 +366,14 @@ from test_folded_limits import grid, make
 from sdim.dem import DetectorErrorModel, ErrorMechanism
 from shepherd.decoder import Decoder
 
-folded, q, all_later = sys.argv[2] == "folded", int(sys.argv[3]), int(sys.argv[4])
+kind, q, all_later = sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
 new = ctypes.PyDLL(os.environ["LD_PRELOAD"])
 new.arm.argtypes, new.disarm.restype = (ctypes.c_long, ctypes.c_int), ctypes.c_long
 model = lambda k: DetectorErrorModel(q, 4 * k, 1, [ErrorMechanism(m.probability, m.generators) for m in
                                                   grid(k, 4, 0.02).mechanisms])
 det = model(60).compile_sampler(1).sample(30)[0]
-make_one = lambda: (make(model, 60, length=30) if folded else
-                    Decoder.create("pymatching").compile_decoder_for_dem(model(60)))
+make_one = lambda: (make(model, 60, length=30) if kind == "folded" else
+                    Decoder.create(kind).compile_decoder_for_dem(model(60)))
 want = make_one().decode_shots(det)
 failed = at = 0
 decoder = make_one()
@@ -399,7 +399,7 @@ print(failed)
 @pytest.mark.skipif(sys.platform != "linux" or shutil.which("g++") is None, reason="needs LD_PRELOAD and g++")
 @pytest.mark.parametrize("all_later", (0, 1))
 @pytest.mark.parametrize("q", (2, 3))
-@pytest.mark.parametrize("kind", ("flat", "folded"))
+@pytest.mark.parametrize("kind", ("pymatching", "pymatching_keppens", "folded"))
 def test_later_shots_after_pymatching_ran_out_of_memory(kind, q, all_later, tmp_path):
     """PyMatching's graph gives wrong matchings after a request of it failed, so the decoder makes a new one."""
     from test_one_pass_edges import _FAILING_NEW
