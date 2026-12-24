@@ -21,6 +21,7 @@ from ._observables import has_parts, lowered
 from .gatedata import (OBSERVABLE_PART, OBSERVABLE_PART_ID, SWEEP, SWEEP_ID, GateData, _is_prime_dimension,
                        _non_clifford_gate_error)
 from .program import Program, _linear_form
+from ._observable_sums import one_added_up
 
 __all__ = ["GateFacts", "gate_facts", "num_measurements", "reference_values"]
 
@@ -182,6 +183,7 @@ def reference_values(circuit) -> tuple[tuple, tuple]:
         ValueError: For an expression that is not linear in its records, an observable that reads a
             Pauli product, and a SWEEP.
     """
+    circuit = one_added_up(circuit)
     q = circuit.dimension
     if has_parts(circuit, (SWEEP_ID,)):
         raise _non_clifford_gate_error(SWEEP, "reference_values")

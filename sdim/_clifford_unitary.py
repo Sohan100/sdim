@@ -15,6 +15,7 @@ import numpy as np
 
 from ._pauli import Pauli
 from ._primes import isprime
+from ._arrays import same_array
 
 __all__ = ["CliffordTableau", "tableau_from_unitary", "unitary_from_tableau"]
 
@@ -179,7 +180,7 @@ def _check_commutators(tableau: CliffordTableau) -> None:
     want = np.zeros((2 * n, 2 * n), np.int64)
     want[:n, n:] = np.eye(n)
     want[n:, :n] = (q - 1) * np.eye(n)
-    if not np.array_equal(products, want % q):
+    if not same_array(products, want % q):
         raise ValueError("not the tableau of a unitary: its images do not commute as X and Z do")
 
 

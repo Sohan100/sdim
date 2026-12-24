@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <unordered_map>
 #include <vector>
+#include "signals.hpp"
 
 namespace nb = nanobind;
 using namespace nb::literals;
@@ -70,14 +71,14 @@ nb::object linear_rows(nb::list data, nb::list functions, int64_t dimension, Par
         const int is_logical = PyTuple_GET_ITEM(entry, 3) == Py_True;
         PyObject* compiled_from = PyObject_GetAttr(function, compiled_key);
         if (compiled_from == nullptr) {
-            PyErr_Clear();
+            if (!sdim_native::drop_expected_error()) throw nb::python_error();
             return nb::none();
         }
         nb::object compiled = nb::steal(compiled_from);
         if (!PyTuple_CheckExact(compiled_from) || PyTuple_GET_SIZE(compiled_from) != 2) return nb::none();
         const int same = PyObject_RichCompareBool(PyTuple_GET_ITEM(compiled_from, 1), dim.ptr(), Py_EQ);
         if (same <= 0) {
-            PyErr_Clear();
+            if (!sdim_native::drop_expected_error()) throw nb::python_error();
             return nb::none();
         }
         PyObject* source = PyTuple_GET_ITEM(compiled_from, 0);
@@ -90,7 +91,7 @@ nb::object linear_rows(nb::list data, nb::list functions, int64_t dimension, Par
             PyObject* made = PyObject_CallFunctionObjArgs(linear_form.ptr(), source, dim.ptr(), nullptr);
             if (made == nullptr || PyDict_SetItem(forms.ptr(), source, made) < 0) {
                 Py_XDECREF(made);
-                PyErr_Clear();
+                if (!sdim_native::drop_expected_error()) throw nb::python_error();
                 return nb::none();
             }
             Py_DECREF(made);    // forms holds it

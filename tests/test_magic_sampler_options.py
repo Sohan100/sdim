@@ -91,7 +91,7 @@ def test_packed_blocks_are_written_directly_with_threads(rotate, threads, monkey
 
     monkeypatch.setattr(magic, "_bit_packed_rows", counted)
     for n in (300, 20_000, 4353, 100, 256):
-        plan = sampler._lane_plan(sampler._next_block * 256 + n) is not None
+        plan = sampler._lane_plan(n) is not None
         sizes.clear()
         got = sampler.sample(n, bit_packed=True, threads=threads)
         assert not plan or max(sizes, default=0) <= 256
@@ -562,6 +562,28 @@ def test_the_seed_repeats_the_stream(d):
     loop = magic.compile_loop(with_observable(dataclasses.replace(circuits.magic_protocol(5), d=d)))
     repeat = magic.compile_loop(loop.operator_model, seed=loop.seed)
     assert np.array_equal(loop.sample(300)[0], repeat.sample(300)[0])
+
+
+@pytest.mark.parametrize("d", (2, 3, 2147483629))
+@pytest.mark.parametrize("make", (list, np.array))
+def test_the_reported_seed_is_the_one_that_made_the_rows(d, make):
+    """A sampler reports the values its seed had when it was made, whatever the caller does with the object later."""
+    model = magic.model(with_observable(dataclasses.replace(circuits.magic_protocol(5), d=d)))
+    for wrap in (lambda x: x, np.random.SeedSequence, lambda x: np.random.SeedSequence(x, pool_size=8).spawn(2)[1]):
+        held = make([5, 9])
+        sampler = magic.compile_sampler(model, seed=wrap(held))
+        held[0] = 6
+        for _ in range(2):
+            seed = sampler.seed
+            again = magic.compile_sampler(model, seed=seed)
+            entropy = seed.entropy if isinstance(seed, np.random.SeedSequence) else seed
+            assert type(entropy) is type(held) and list(entropy) == [5, 9]
+            entropy[1] = 1  # what the caller gets is a copy
+        for a, b in zip(sampler.sample(700), again.sample(700)):
+            assert np.array_equal(a, b)
+    child = np.random.SeedSequence(5).spawn(1)[0]
+    assert magic.compile_sampler(model, seed=child).seed is child
+    assert magic.compile_sampler(model, seed=range(3, 6)).seed == range(3, 6)
 
 
 def spp_circuit(d: int, n: int = 8, layers: int = 4):

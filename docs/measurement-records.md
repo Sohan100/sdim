@@ -76,10 +76,22 @@ Without noise there is a second way to relations. One run through the circuit ke
 
 We choose as follows:
 
-1. A circuit with noise takes the relations of the search above. At q = 2 we count the entries that the fills clear. For each fill this is the number of other sums that it reaches, times the number of X and Z parts that reach the sum it uses up. The search stops above $2^{22}$ entries and 64 more for each gate that acts, and the circuit takes its forms. A surface code memory clears about 0.2 entries for each gate, and a random circuit with 1,500 qubits and 90,000 gates about 6,000. The work until the stop is lost. In circuits just above the limit the forms do not win it back, which we expect to cost up to about 7 ms with 500 qubits and 20 rounds. If the forms are over a limit, the search runs to its end. At odd q the forms are not faster, so the search has no such limit there.
+1. A circuit with noise takes the relations of the search above, unless it is dense at q > 2, for which there is a rule below. At q = 2 we count the entries that the fills clear. For each fill this is the number of other sums that it reaches, times the number of X and Z parts that reach the sum it uses up. The search stops above $2^{22}$ entries and 64 more for each gate that acts, and the circuit takes its forms. A surface code memory clears about 0.2 entries for each gate, and a random circuit with 1,500 qubits and 90,000 gates about 6,000. The work until the stop is lost. In circuits just above the limit the forms do not win it back, which we expect to cost up to about 7 ms with 500 qubits and 20 rounds. If the forms are over a limit, the search runs to its end. At odd q the forms are not faster, so the search has no such limit there.
 2. A circuit without noise takes its forms, because the run is faster than the search on all but small circuits. A circuit with fewer than 4,096 gate statements at q = 2, or 1,024 at the other q, and at most 256 qudits starts with the search.
 3. The run stops when the forms have more than 4 terms for each record and 1,024 more. This happens in a running parity, where a form has all earlier outcomes. The circuit then takes the relations of the search.
 4. If the relations are over their limit as well, the circuit takes its forms up to the same limit. The default sampler has the rest.
+
+At q > 2 the search is slow for dense circuits with noise. On 900 qudits with ten layers of random gates and q = 3 it takes 124 ms, where a first shot of the default sampler takes 10. So such a circuit keeps the default sampler, by this rule:
+
+1. The circuit has noise, q > 2 and at least 128 qudits.
+2. We take the longest stretch of gates without a measurement, and take Z on 32 of the qudits back through it.
+3. The circuit is dense if these strings then act on 8 qudits or more on average. In a surface code memory the average is about 4.
+
+The later shots of a dense circuit would be faster with the relations. In the same example a second shot takes 0.5 ms with them and 8 ms without. A long ladder of CNOT gates counts as dense too.
+
+The memory of a surface code keeps its relations, also where the search takes longer than a shot of the default sampler. At q = 3 and distance 21 the search takes 28 ms, and a first shot of the default sampler 13. That shot can't stand in for the first one here, because its row is another one. Every later shot is faster with the relations.
+
+Without noise, a first call for one shot at q > 2 does not wait for the forms. From 32 qudits on and up to 4,096 records we run one shot of the tableau, where random outcome f is fill f. The definition of the fills makes this the same row. The next call makes the forms.
 
 The run may keep $2^{28}$ bytes, counted as one number for each qudit and record. A larger circuit takes the search. The number of shots plays no part in these rules, so a seed gives the same rows in every call. `sdim/_form_shots.py` has them.
 
@@ -102,23 +114,29 @@ These are microseconds for a call on one core of a 2.3 GHz Xeon with AVX-512, at
 
 On a new circuit the first shot takes less than half the time of the default sampler and 1.8 to 3.3 times that of Stim. The search takes about 0.4 ms of it at d = 11 and 4 ms at d = 21. A new `Program` of a circuit that was sampled before is a third case. The default sampler keeps a cache for the circuit and takes 0.2 ms at d = 11. This one searches again and takes 0.7 ms.
 
-Large random circuits are the hard case for the search, and there the default sampler is faster. The next table has n qudits with 30n random H, P and CNOT gates and a measurement of all of them, and then the same once more, without noise. The times are milliseconds for the first shot of a new circuit. The two columns come from two checkouts on the same machine, 0e79200a for the fills and 7d4cf1a4 for the default, which has a faster reference shot. Other changes between the two can be part of the difference.
+Large random circuits are the hard case for the search. The next table has n qudits with 30n random H, P and CNOT gates and a measurement of all of them, and then the same once more, without noise. The times are milliseconds for a call for one shot. The first call has a new circuit, and the second and third ones are from the same program.
 
-| Circuit | With fills | Default |
-|---|---:|---:|
-| q = 2, n = 400 | 5.1 | 6.3 |
-| q = 2, n = 900 | 22 | 15 |
-| q = 2, n = 1,500 | 75 | 28 |
-| q = 2, n = 3,000 | 450 | 103 |
-| q = 3, n = 100 | 2.4 | 1.4 |
-| q = 3, n = 400 | 40 | 8.4 |
-| q = 3, n = 900 | 449 | 32 |
-| q = 3, n = 1,500 | 2,032 | 87 |
-| q = 5, n = 400 | 105 | 13 |
-| q = 5, n = 900 | 1,160 | 78 |
-| q = 2147483629, n = 200 | 30 | 6.9 |
+| Circuit | First, with fills | First, default | Second, with fills | Second, default | Third, with fills | Third, default |
+|---|---:|---:|---:|---:|---:|---:|
+| q = 2, n = 100 | 1.2 | 1.5 | 0.02 | 1.0 | 0.01 | 0.6 |
+| q = 2, n = 400 | 5.0 | 6.2 | 0.02 | 2.7 | 0.01 | 2.2 |
+| q = 2, n = 900 | 14 | 15 | 0.03 | 6.6 | 0.01 | 5.7 |
+| q = 2, n = 1,500 | 27 | 30 | 0.04 | 15 | 0.02 | 14 |
+| q = 2, n = 3,000 | 121 | 110 | 0.04 | 86 | 0.03 | 73 |
+| q = 3, n = 100 | 1.3 | 1.8 | 1.5 | 1.2 | 0.03 | 0.8 |
+| q = 3, n = 400 | 8.1 | 8.5 | 19 | 5.2 | 0.08 | 4.9 |
+| q = 3, n = 900 | 26 | 30 | 88 | 23 | 0.13 | 22 |
+| q = 3, n = 1,500 | 74 | 82 | 318 | 68 | 0.22 | 67 |
+| q = 5, n = 100 | 1.2 | 1.8 | 1.5 | 1.2 | 0.02 | 0.9 |
+| q = 5, n = 400 | 9.9 | 11 | 17 | 8.1 | 0.06 | 7.9 |
+| q = 5, n = 900 | 71 | 74 | 123 | 67 | 0.20 | 67 |
+| q = 5, n = 1,500 | 293 | 298 | 445 | 281 | 0.44 | 280 |
 
-The same two checkouts on rotated surface code memories with noise of 0.1 percent, for one shot, in milliseconds.
+At q = 3 and q = 5 the first call runs one shot of the tableau, and the second call makes the forms. So the second call is slower than with the default, and all later ones are faster. At q = 2 the first call makes the forms, which takes 1.1 times as long as the default at n = 3,000.
+
+We also took random circuits with 3, 10 and 30 gates for each qudit, of which 1, 10, 30 and 50 percent are measurements. At q = 2, for 60 circuits of 30 to 1,500 qubits, the first call took 0.29 to 1.84 times as long as with the default, and 18 of them were slower. The slowest have 1,000 and 1,500 qubits and 30 gates for each. The first two calls together took 0.18 to 1.09 times as long. At q = 3 and q = 5, for 120 circuits of 30 to 200 qudits, the first call took 0.31 to 1.04 times as long, and the first two together 0.20 to 1.77 times.
+
+Rotated surface code memories with noise of 0.1 percent, for one shot, in milliseconds. The two samplers come from two checkouts on the same machine, 0e79200a for the fills and 7d4cf1a4 for the default, which has a faster reference shot than the one in the first table. Other changes between the two can be part of the difference.
 
 | Circuit | New, with fills | New, default | Again, with fills | Again, default |
 |---|---:|---:|---:|---:|
@@ -129,7 +147,7 @@ The same two checkouts on rotated surface code memories with noise of 0.1 percen
 | q = 5, d = 11 | 2.2 | 3.4 | 0.038 | 0.51 |
 | q = 5, d = 21 | 31.3 | 23.7 | 0.33 | 5.0 |
 
-So the fills help for calls on a program that has run before, and for new memory circuits at q = 2. The default columns of the first table are from before the faster reference shot.
+So the fills help for calls on a program that has run before, and for new memory circuits at q = 2.
 
 At composite q an outcome can be uniform on a part of $\mathbb{Z}_q$. The default sampler runs these circuits.
 

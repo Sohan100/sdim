@@ -6,6 +6,9 @@
 // only, and it is the shot that record_rows.cpp gives.  At q = 2 a row of symbols is a bit per shot, otherwise an
 // integer per shot.  Up to kWords groups go through the records at once.
 #include "frame_events_shared.hpp"
+#include "frame_small.hpp"
+#include "symbol_draws.hpp"
+#include "lengths.hpp"
 
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
@@ -340,6 +343,7 @@ void symbol_shots(I64 q, U64 key, U64 gamma, I64 digit_words, I64 first, I64 las
         (symbol.shape(0) != coef.shape(0) && !(q == 2 && coef.shape(0) == 0)) ||
         static_cast<I64>(out.shape(0)) != last - first || static_cast<I64>(out.shape(1)) != width)
         throw std::invalid_argument("the arrays do not belong together");
+    require(len_of(symbol) >= start.data()[records], "symbol_shots: symbol has the wrong length");
     const ShotJob job{static_cast<U32>(q), key, gamma, digit_words, first, last, records, symbols, constant.data(), start.data(),
                       symbol.data(), coef.data(), out.data(), width, packed};
     if (records == 0) return;
@@ -387,6 +391,50 @@ void forms_as_relations(I64 q, In<I64> constant, In<I64> start, In<std::int32_t>
 }
 
 }  // namespace
+
+// The words that hold 64 values of a symbol, _digit_words of sdim/_symbol_run.py.
+static I64 digit_words_of(U32 q) {
+    if (q == 2) return 1;
+    I64 values = 1, words = 8;
+    for (U64 x = U64{q} * q; x <= U64{1} << 32; x *= q) ++values;
+    while (64 / words > values) words *= 2;
+    return words;
+}
+
+struct SymbolDraws::State {
+    ShotJob job{};
+    I64 group, place;       // of the shot
+    I64 count = 0;
+    Generators from;
+    U64 words[8];           // at q = 2, those of eight symbols
+};
+
+SymbolDraws::SymbolDraws(U32 q, U64 seed, I64 shot, I64 blocks) : state_(new State) {
+    State& s = *state_;
+    s.job.q = q;
+    stream_key_of(seed, s.job.key, s.job.gamma);
+    s.job.digit_words = digit_words_of(q);
+    s.job.symbols = blocks * kFillBlock;
+    s.group = shot / 64;
+    s.place = shot % 64;
+}
+SymbolDraws::~SymbolDraws() = default;
+
+I64 SymbolDraws::blocks() const { return (state_->count + kFillBlock - 1) / kFillBlock; }
+
+U32 SymbolDraws::next() {
+    State& s = *state_;
+    const I64 symbol = s.count++;
+    if (symbol % kFillBlock == 0) s.from.seed(s.job, s.group, symbol);
+    if (s.job.q == 2) {
+        if (symbol % 8 == 0) s.from.step(s.words);
+        return static_cast<U32>(s.words[symbol % 8] >> s.place & 1);
+    }
+    // The type of the row does not change what is drawn.
+    U32 value;
+    Residues<U32>{s.job.q}.draw(s.from, s.job.digit_words, s.place, s.place + 1, &value);
+    return value;
+}
 
 void bind_symbol_shots(nb::module_& m) {
     m.def("symbol_shots", &symbol_shots);

@@ -24,6 +24,7 @@ import numpy as np
 import pytest
 
 from sdim import _backend
+from tests._jit_mode import sized
 
 MIN = 1 << 16
 
@@ -510,7 +511,7 @@ def test_warm_detector_writes_preserve_unaligned_edges(pool, monkeypatch):
         assert (buf[:start] == 0xA5).all() and (buf[end:] == 0xA5).all()
 
 
-def _sample_all(q=2, shots=20000):
+def _sample_all(q=2, shots=sized(20000, 2000)):
     """Bytes of every sampler kind on the test circuit at dimension q, under fixed seeds."""
     from sdim import Program
     from sdim.dem import DetectorErrorModel
@@ -521,8 +522,8 @@ def _sample_all(q=2, shots=20000):
     for dtype in ("auto", np.int64):
         out += Program(circuit).sample_detectors(shots, dtype=dtype)
         out += [Program(circuit).sample_measurements(shots + 3, dtype=dtype)]
-        out += [x for chunk in Program(circuit).iter_detectors(shots, chunk_size=3001, dtype=dtype) for x in chunk]
-        out += list(Program(circuit).iter_measurements(shots, chunk_size=2999, dtype=dtype))
+        out += [x for chunk in Program(circuit).iter_detectors(shots, chunk_size=sized(3001, 301), dtype=dtype) for x in chunk]
+        out += list(Program(circuit).iter_measurements(shots, chunk_size=sized(2999, 299), dtype=dtype))
         out += Program(circuit).sample_detectors(shots, method="dem", dtype=dtype)
         dem = DetectorErrorModel.from_circuit(circuit)
         out += dem.sample(shots, seed=4, dtype=dtype)
@@ -561,9 +562,11 @@ def test_poisoned_pool_gives_the_same_bytes(pool, q):
 
 
 # Imports the sdim the tests import (an installed wheel or the checkout), then this file by path.
+# The folder that holds tests comes last, so its sdim never replaces an installed one.
 _SUBPROCESS = """
-import hashlib, importlib.util, sys
+import hashlib, importlib.util, os, sys
 sys.path.insert(0, sys.argv[1])
+sys.path.append(os.path.dirname(os.path.dirname(sys.argv[2])))
 import sdim
 from sdim import _backend
 spec = importlib.util.spec_from_file_location("output_pool_tests", sys.argv[2])

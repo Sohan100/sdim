@@ -158,6 +158,13 @@ struct Generator {
     uint32_t lo, chain, hi;
 };
 
+// Bit-packed rows: eight values a byte.
+struct Packed {
+    uint8_t byte;
+};
+
+inline void flip_bit(Packed* row, int64_t t) { row[t >> 3].byte ^= static_cast<uint8_t>(1u << (t & 7)); }
+
 struct Table {
     int64_t row0, rows, coef0, rank;
     uint64_t thresh;
@@ -178,7 +185,7 @@ struct Alone {
 class ShotWalk {
 public:
     ShotWalk(const nb::tuple& bins, const nb::tuple& walk, const nb::tuple& axes, const nb::tuple& logs, int64_t nd,
-             const std::string& isa) : nd_(nd), batch_(sdim_walk::logs_with(isa)) {
+             const std::string& isa) : isa_(isa), nd_(nd), batch_(sdim_walk::logs_with(isa)) {
         if (!batch_) throw nb::value_error("MagicShotWalk: call dem_walk_tables first");
         if (bins.size() != 6 || walk.size() != 8 || axes.size() != 18 || logs.size() != 7)
             throw nb::value_error("MagicShotWalk: arguments of the wrong form");
@@ -229,17 +236,129 @@ public:
         }
     }
 
+    // Whether the lanes of dem_walk.cpp are faster than `rows`. A shot with a term costs more there, since `rows` keeps the
+    // rotations of single faults, and a candidate costs less. The faults that alone have a term are about 0.02 of the
+    // candidates for surface codes with T gates, and 0.35 for cultivation.
+    bool lanes_pay() const {
+        if (!lanes_fit()) return false;
+        const sdim_walk::WideAxes axes = wide_axes();
+        const auto from = sdim_walk::chain_ends(axes);
+        const double most = candidates_ / kShots / 8;
+        double turning = 0;
+        std::array<std::array<uint64_t, 8>, 64> sums{};
+        for (const Mechanism& m : mechs_) {
+            if (!m.chained) continue;
+            const uint32_t gens = m.gen_hi - m.gen_lo;
+            if (gens > 6) return false;
+            int64_t terms = 0;
+            for (uint32_t g = 0; g < gens; ++g) {
+                std::array<uint64_t, 8> one{};
+                const Generator& e = gens_[m.gen_lo + g];
+                for (uint32_t i = e.chain; i < e.hi; ++i) {
+                    if (!(value_[i] & 1)) continue;
+                    const size_t t = target_[i];
+                    for (size_t w = 0; w < 4; ++w) one[w] ^= from[t][w];
+                    one[4 + (t >> 6)] |= uint64_t{1} << (t & 63);
+                }
+                for (uint32_t b = 0; b < 1u << g; ++b) {
+                    auto& sum = sums[b | 1u << g];
+                    for (size_t w = 0; w < 8; ++w) sum[w] = w < 4 ? sums[b][w] ^ one[w] : sums[b][w] | one[w];
+                    terms += axes.turns(sum.data());
+                }
+            }
+            turning += m.p * static_cast<double>(terms) / (1u << gens);
+            if (turning > most) return false;
+        }
+        return true;
+    }
+
+    // Lets the lanes draw the rows, `plan` being the DemWalkPlan of the same arrays. False when they do not take the model.
+    bool widen(nb::handle plan, const nb::tuple& bins) {
+        if (wide_) return true;
+        if (!lanes_fit()) return false;
+        const auto ptr = nb::cast<I64>(bins[0]);
+        const auto pmax = nb::cast<F64>(bins[1]), keep = nb::cast<F64>(bins[2]);
+        wide_ = sdim_walk::wide_plan(plan, sdim_walk::span_of<const int64_t, 1>(ptr), sdim_walk::span_of<const double, 1>(pmax),
+                                     sdim_walk::span_of<const double, 1>(keep), 0, wide_axes(), nd_, n_real_);
+        return wide_ != nullptr;
+    }
+
+    // `rows` in lanes, also for bit-packed rows (item = 0).
+    void lanes(const uint64_t* states, int64_t n, const sdim_walk::WideRows& rows) const {
+        Scratch at(*this);
+        struct Self {
+            const ShotWalk* walk;
+            Scratch* at;
+        } self{this, &at};
+        const auto turn = [&]<typename T>(T) {
+            return sdim_walk::WideTurn{&self, [](void* s, const uint64_t* active, const uint64_t* touched, void* source,
+                                                 uint64_t (*next)(void*), uint8_t* det, uint8_t* obs) {
+                const Self& me = *static_cast<Self*>(s);
+                struct {
+                    void* source;
+                    uint64_t (*draw)(void*);
+                    uint64_t next() { return draw(source); }
+                } rng{source, next};
+                T* const row[2] = {reinterpret_cast<T*>(det), reinterpret_cast<T*>(obs)};
+                me.walk->template rotate_active<T>(*me.at, rng, row, active, touched);
+            }};
+        };
+        const auto draw = [&](auto zero) { sdim_walk::wide_rows(wide_.get(), states, n, rows, turn(zero), isa_); };
+        switch (rows.item) {
+            case 1: return draw(uint8_t{0});
+            case 2: return draw(uint16_t{0});
+            case 4: return draw(uint32_t{0});
+            case 8: return draw(uint64_t{0});
+            default: return draw(Packed{});
+        }
+    }
+
+    bool has_lanes() const { return wide_ != nullptr; }
+    int64_t num_detectors() const { return nd_; }
+
+    // The kept shots of one whole block, for calls that take parts of it.
+    struct Tail {
+        const ShotWalk* walk;
+        int bits;                     // of a value
+        uint64_t gone[4];             // the shots that are not kept
+        std::vector<int64_t> places;  // of the rows among the kept shots
+        std::vector<uint8_t> rows;    // those that are not zero
+
+        // The number of kept shots before shot s.
+        int64_t before(int64_t s) const {
+            int64_t n = s;
+            for (int w = 0; w < 4 && 64 * w < s; ++w) {
+                const int64_t left = s - 64 * w;
+                n -= std::popcount(left >= 64 ? gone[w] : gone[w] & ((uint64_t{1} << left) - 1));
+            }
+            return n;
+        }
+    };
+
     // The kept shots of blocks lo .. hi - 1: their number, and the places and rows of those that are not zero. It leaves
     // out the first `skip` shots of the first block and the shots from `stop` on of the last one.
     template <typename T>
     int64_t kept(const uint64_t* states, int64_t lo, int64_t hi, const uint8_t* masked, std::vector<int64_t>& places,
-                 std::vector<T>& out, int64_t skip, int64_t stop) const {
+                 std::vector<T>& out, int64_t skip, int64_t stop, const Tail* head, Tail* tail) const {
         Scratch at(*this);
         at.masks(*this, masked);
         const std::shared_ptr<const Keys> keys = keys_of(masked, at, hi - lo);
         std::vector<T> acc(static_cast<size_t>(n_real_));
         int64_t n = 0;
-        for (int64_t c = lo; c < hi; ++c) {
+        const size_t width = static_cast<size_t>(n_real_);
+        if (head) {
+            const int64_t from = head->before(skip), to = head->before(hi - lo == 1 ? stop : kShots);
+            for (size_t i = 0; i < head->places.size(); ++i) {
+                if (head->places[i] < from || head->places[i] >= to) continue;
+                places.push_back(head->places[i] - from);
+                out.resize(out.size() + width);
+                std::memcpy(out.data() + out.size() - width, head->rows.data() + i * width * sizeof(T), width * sizeof(T));
+            }
+            n = to - from;
+        }
+        for (int64_t c = head ? lo + 1 : lo; c < hi; ++c) {
+            Tail* const whole = c == hi - 1 ? tail : nullptr;
+            int64_t stayed = 0, seen = 0;  // of the kept shots of this block, and the shots up to here
             int64_t next = c == lo ? skip : 0;  // the first shot not counted yet
             const int64_t first = next, past = c == hi - 1 ? stop : kShots;
             const auto start = [&](int64_t, T** row) {
@@ -248,6 +367,20 @@ public:
             };
             const auto end = [&](int64_t s, bool stays) {
                 const bool counts = s >= first && s < past;
+                if (whole) {
+                    stayed += s - seen;
+                    seen = s + 1;
+                    if (!stays) {
+                        whole->gone[s >> 6] |= uint64_t{1} << (s & 63);
+                    } else {
+                        if (at.filled) {
+                            whole->places.push_back(stayed);
+                            const auto* const bytes = reinterpret_cast<const uint8_t*>(acc.data());
+                            whole->rows.insert(whole->rows.end(), bytes, bytes + sizeof(T) * width);
+                        }
+                        ++stayed;
+                    }
+                }
                 if (counts) {
                     n += s - next;
                     next = s + 1;
@@ -269,6 +402,8 @@ public:
     }
 
 private:
+    std::string isa_;
+    std::shared_ptr<const void> wide_;  // the lanes, see `widen`
     int64_t q_ = 0, nd_ = 0, n_real_ = 0;
     sdim_walk::Logs batch_;
     uint64_t thresh_ = 0;
@@ -801,9 +936,13 @@ private:
             for (int64_t e = img_ptr_[r]; e < img_ptr_[r + 1]; ++e) {
                 const int64_t t = img_tgt_[e];
                 const int side = t >= nd_;
-                T& to = row[side][t - side * nd_];
-                to ^= T{1};
-                if constexpr (Kept) at.changed(side, t - side * nd_, to ^ T{1}, to);
+                if constexpr (std::is_same_v<T, Packed>) {
+                    flip_bit(row[side], t - side * nd_);
+                } else {
+                    T& to = row[side][t - side * nd_];
+                    to ^= T{1};
+                    if constexpr (Kept) at.changed(side, t - side * nd_, to ^ T{1}, to);
+                }
             }
         };
         size_t n_odd = 0;
@@ -820,6 +959,27 @@ private:
             if (on & 1) flip(r);
         }
         correction_(at.odd.data(), n_odd, at.correction, flip);
+    }
+
+    // The rotation of a shot from the positions where it is active and those that its faults touch, a bit each.
+    template <typename T, typename Source>
+    [[gnu::noinline]] void rotate_active(Scratch& at, Source& rng, T* const* row, const uint64_t* active, const uint64_t* touched) const {
+        ++at.shot;
+        int64_t start = 0;  // of the last chain seen, and its end
+        int64_t stop = 0;
+        const auto on = [&](int64_t i) { return static_cast<int64_t>((active[i >> 6] >> (i & 63)) & 1); };
+        for (int64_t w = 0; w < 4; ++w)
+            for (uint64_t v = touched[w]; v; v &= v - 1) {
+                const int64_t i = 64 * w + std::countr_zero(v);
+                while (stop <= i) {
+                    start = stop;
+                    stop = ch_end_[start];
+                }
+                at.total[i] = on(i) ^ (i > start ? on(i - 1) : 0);
+                at.seen[i] = 1;
+                at.touched[at.n_touched++] = static_cast<uint32_t>(i);
+            }
+        rotate_terms<T, false>(at, rng, row, chain_terms(at));
     }
 
     // sdim.dem._rotate.
@@ -1103,6 +1263,27 @@ private:
         for (const Mechanism& m : mechs_) keyed_ = keyed_ && m.table < 0 && m.gen_hi - m.gen_lo <= kFreeBits;
     }
 
+    bool lanes_fit() const { return q_ == 2 && tables_.empty() && always_.empty() && ch_end_.size() <= 256; }
+
+    sdim_walk::WideAxes wide_axes() const {
+        sdim_walk::WideAxes axes;
+        const auto set = [](uint64_t* to, int64_t i) { to[i >> 6] |= uint64_t{1} << (i & 63); };
+        const int64_t n = static_cast<int64_t>(ch_end_.size());
+        for (int64_t i = 0; i < n; i = ch_end_[i]) set(axes.first, i);
+        for (size_t r = 0; r < run_start_.size(); ++r) {
+            if (!run_live_[r]) continue;
+            const int64_t lo = run_start_[r], hi = std::min(run_end_[r], n);
+            const auto turn = [&](int64_t i) { return (prefix_[i + 1] - prefix_[i]) & 3; };
+            if (hi - lo == 2 && turn(lo) && !((turn(lo) + turn(lo + 1)) & 3)) {
+                set(axes.second, lo + 1);
+                continue;
+            }
+            for (int64_t i = lo; i < hi; ++i)
+                if (turn(i)) set(axes.alone, i);
+        }
+        return axes;
+    }
+
     template <typename V>
     Mechanism mechanism(const V* pack, int64_t size, int64_t at, double p) {
         need(at >= 0 && at < size);
@@ -1175,37 +1356,67 @@ bool walk_rows(const ShotWalk& w, U64_2 states, int64_t lo, int64_t hi, Rows det
     return true;
 }
 
+// walk_rows from the lanes, with bit-packed rows when `packed`.
+bool walk_lanes(const ShotWalk& w, U64_2 states, int64_t lo, int64_t hi, Rows det, Rows obs, bool packed) {
+    check_states(states, lo, hi);
+    const int64_t no = w.num_rows() - w.num_detectors(), ds = static_cast<int64_t>(det.shape(1)), os = static_cast<int64_t>(obs.shape(1));
+    if (packed ? det.dtype() != nb::dtype<uint8_t>() || obs.dtype() != nb::dtype<uint8_t>() || ds != (w.num_detectors() + 7) / 8 ||
+                     os != (no + 7) / 8 || static_cast<int64_t>(det.shape(0)) < hi * kShots || static_cast<int64_t>(obs.shape(0)) < hi * kShots
+               : !w.fits(det, obs, hi))
+        return false;
+    if (!w.has_lanes()) return false;
+    const int size = det.dtype().bits / 8;
+    const sdim_walk::WideRows rows{static_cast<uint8_t*>(det.data()) + lo * kShots * ds * size,
+                                   static_cast<uint8_t*>(obs.data()) + lo * kShots * os * size, ds * size, os * size, packed ? 0 : size};
+    nb::gil_scoped_release release;
+    if (hi > lo) w.lanes(states.data() + 4 * lo, hi - lo, rows);
+    return true;
+}
+
 nb::object walk_kept(const ShotWalk& w, U64_2 states, int64_t lo, int64_t hi,
                     nb::ndarray<const uint8_t, nb::ndim<1>, nb::c_contig, nb::device::cpu> masked, int64_t nd, int bits,
-                    int64_t skip, int64_t stop) {
+                    int64_t skip, int64_t stop, const ShotWalk::Tail* head, bool keep) {
     check_states(states, lo, hi);
     if (skip < 0 || skip >= kShots || stop < 1 || stop > kShots || (hi - lo < 2 && skip >= stop))
         throw nb::value_error("MagicShotWalk: wrong shots of a block");
     if (static_cast<int64_t>(masked.shape(0)) != nd) throw nb::value_error("MagicShotWalk: a mask of the wrong size");
+    if (head && (head->walk != &w || head->bits != bits || lo == hi))
+        throw nb::value_error("MagicShotWalk: a tail of another walk");
     return with_type(bits, [&](auto zero) -> nb::object {
         using T = decltype(zero);
+        const bool cut = keep && stop < kShots && lo < hi && !(head && hi - lo == 1);
+        ShotWalk::Tail tail{&w, bits, {}, {}, {}};
         std::vector<int64_t> places;
         std::vector<T> rows;
         int64_t kept;
         {
             nb::gil_scoped_release release;
-            kept = w.kept<T>(states.data(), lo, hi, masked.data(), places, rows, skip, stop);
+            kept = w.kept<T>(states.data(), lo, hi, masked.data(), places, rows, skip, stop, head, cut ? &tail : nullptr);
         }
         const size_t n = places.size();
-        return nb::make_tuple(kept, sdim_native::numpy_array<int64_t>(std::move(places)),
-                              sdim_native::numpy_array<T>(std::move(rows), n, static_cast<size_t>(w.num_rows())));
+        nb::object at = sdim_native::numpy_array<int64_t>(std::move(places));
+        nb::object values = sdim_native::numpy_array<T>(std::move(rows), n, static_cast<size_t>(w.num_rows()));
+        if (!keep) return nb::make_tuple(kept, at, values);
+        return nb::make_tuple(kept, at, values, cut ? nb::cast(std::move(tail)) : nb::none());
     });
 }
 
 }  // namespace
 
 void sdim_native::register_magic_shots(nb::module_& m) {
+    nb::class_<ShotWalk::Tail>(m, "MagicWalkTail", "The kept shots of the last block of a MagicShotWalk.kept, for the next one.");
     nb::class_<ShotWalk>(m, "MagicShotWalk", "What the walk of a magic model reads: its mechanisms and axes.")
         .def(nb::init<const nb::tuple&, const nb::tuple&, const nb::tuple&, const nb::tuple&, int64_t, const std::string&>(),
              "bins"_a, "walk"_a, "axes"_a, "logs"_a, "nd"_a, "isa"_a)
         .def("rows", &walk_rows, "states"_a.noconvert(), "lo"_a, "hi"_a, "det"_a.noconvert(), "obs"_a.noconvert(),
              "Writes blocks lo .. hi - 1 of 256 shots into rows 256 * lo onwards. False if the arrays do not fit.")
-        .def("kept", &walk_kept, "states"_a.noconvert(), "lo"_a, "hi"_a, "masked"_a.noconvert(), "nd"_a, "bits"_a, "skip"_a = 0, "stop"_a = kShots,
+        .def("widen", &ShotWalk::widen, "plan"_a, "bins"_a,
+             "Lets `lanes` draw, from the DemWalkPlan of the same arrays. False when they do not take the model.")
+        .def("lanes_pay", &ShotWalk::lanes_pay, "Whether `lanes` would be faster than `rows`.")
+        .def("lanes", &walk_lanes, "states"_a.noconvert(), "lo"_a, "hi"_a, "det"_a.noconvert(), "obs"_a.noconvert(), "packed"_a = false,
+             "`rows` with several blocks at a time, also into bit-packed rows.")
+        .def("kept", &walk_kept, "states"_a.noconvert(), "lo"_a, "hi"_a, "masked"_a.noconvert(), "nd"_a, "bits"_a, "skip"_a = 0, "stop"_a = kShots, "head"_a = nb::none(), "keep"_a = false,
              "The shots of blocks lo .. hi - 1, from shot `skip` of the first to shot `stop` - 1 of the last, in which every masked detector is 0: (their number, the places among "
-             "them of those that are not zero, the rows of these).");
+             "them of those that are not zero, the rows of these). With `keep` a fourth item is the last block as a "
+             "MagicWalkTail, which a call with the same mask that starts in it takes as `head`, or None when `stop` is its end.");
 }

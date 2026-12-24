@@ -2,7 +2,7 @@
 Stim circuit text in and out of sdim.
 
 `from_stim` reads the circuit language of Stim, with the extra instructions of xtim (`T`, `T_DAG`, `CS`,
-`CS_DAG`, `CCZ`, `CH`, `TPP`, `TPP_DAG`, `OUTPUT_QUBITS`, `DECISION`), into an sdim `Circuit` at q = 2.
+`CS_DAG`, `CCZ`, `CH`, `TPP`, `TPP_DAG`, `OUTPUT_QUBITS`, `DECISION`, `PAULI_EXPECTATION`), into an sdim `Circuit` at q = 2.
 `to_stim` writes an sdim circuit at q = 2 as Stim text. Together they let one circuit run in sdim, Stim
 and xtim.
 
@@ -46,7 +46,7 @@ the same measurement records in the same order:
 - `TPP P` and `SPP P` (and `_DAG`) are sdim's gates `TPP`, `SPP` (and `_INV`) about the same product,
   `!` included, so `to_stim` writes them back as they were read and `sdim.magic` names them in its
   refusals.
-- `DETECTOR`, `OBSERVABLE_INCLUDE`, `DECISION` and Pauli feedback keep their records as Stim writes
+- `DETECTOR`, `OBSERVABLE_INCLUDE`, `DECISION`, `PAULI_EXPECTATION` and Pauli feedback keep their records as Stim writes
   them, `rec[-k]` counted back from the place of the instruction. Each detector is written where it
   stands. The observables are written at the end, observable k as the sum of every record any of its
   `OBSERVABLE_INCLUDE(k)` lines lists (a record listed twice cancels at q = 2), and an observable no
@@ -54,7 +54,8 @@ the same measurement records in the same order:
 - `REPEAT` blocks are unrolled. Coordinates (`QUBIT_COORDS`, `SHIFT_COORDS`, the arguments of
   `DETECTOR`) go to the `StimInfo` that `from_stim(..., return_info=True)` returns. xtim's
   `OUTPUT_QUBITS` and `DECISION` become sdim's annotations of the same names and are also listed in the
-  `StimInfo`, there with the decision's record as an absolute index. `TICK` is kept.
+  `StimInfo`, there with the decision's record as an absolute index. xtim's `PAULI_EXPECTATION` becomes the
+  annotation of the same name, with the records of its frame as an expression. `TICK` is kept.
 - `I_ERROR` and `II_ERROR` have no effect. Their probabilities and qubits are checked, and the qubits
   count as qubits of the circuit, as in Stim.
 - A tag, as in `H[tag] 0`, has no effect in Stim. The reader checks it and leaves it out, so
@@ -63,7 +64,7 @@ the same measurement records in the same order:
   `R_Z(`, `R_PAULI(` or `U3(`. Write a T gate as `T`, `T_DAG`, `TPP` or `TPP_DAG`.
 
 Refused by name, with a `ValueError` that gives the line: `sweep[k]` targets, `IF`
-blocks, `INPUT_QUBITS`, `PAULI_EXPECTATION`, Pauli targets of `OBSERVABLE_INCLUDE`, a measurement-record
+blocks, `INPUT_QUBITS`, Pauli targets of `OBSERVABLE_INCLUDE`, a measurement-record
 control on anything but a Pauli feedback gate, and an `ELSE_CORRELATED_ERROR` chain on more than two
 qubits with more than 4 independent Paulis, or with 4 that all commute.
 
@@ -90,9 +91,15 @@ Every record is counted back from its own line, so `c * n`, `c1 + c2`, `+=`, `*=
 `Program.append_circuit` keep the detectors, observables, decisions and feedback of each copy on that
 copy's own records.
 
-The observables differ from those of the joined text. Every copy brings its own, so
-`from_stim(text) * 2` with one `OBSERVABLE_INCLUDE(0)` has two observables, while Stim adds both lines to
-observable 0. Write a `REPEAT` block or join the texts to get one observable.
+The circuit also remembers the Stim index of each observable. In a join, equal indices are one observable
+with the records of all of them, as in Stim, so `from_stim(text) * 2` has the observables of
+`from_stim(text + text)`. A `LOGICAL_OBSERVABLE` that you add yourself has no index and is always a new
+observable. The observables of the joined circuit are numbered in the order in which they were first
+written, so a Stim index is the column number only when no other observables come before it.
+`circuit.operations` lists the line of each copy, and whatever samples, analyzes or writes the circuit adds
+them up. The segments of `sdim.magic.BranchedCircuit` keep their observables apart. Copies, pickles,
+`without_noise`, `scale_noise` and shepherd's noise models keep the indices. A circuit that was written to a
+file with `write_circuit` loses them, and so does a pickle from sdim 2.0.2 or before.
 
 The circuit remembers its ancilla. When another circuit that it is joined to has data on that qubit,
 the ancilla moves to a new last qubit. This holds for `+`, `+=`, `Program.append_circuit` and the
@@ -109,14 +116,19 @@ from __future__ import annotations
 import math
 import re
 import warnings
-from fractions import Fraction
-from dataclasses import dataclass, field
-from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
-from . import _ancilla, _tags, gatedata, pauli_channel as _pauli_channel
+from . import _ancilla, _backend, _tags, circuit as circuit_module, gatedata, pauli_channel as _pauli_channel
 from ._gc import _gc_paused
+from ._records import _FACTORY, _as_dataclass, _dataclass_eq, _dataclass_repr
 from ._observables import has_parts, lowered
-from .circuit import Circuit, _identity_error
+from .pauli_channel import _LazyPattern
+from .circuit import Circuit, _identity_error, _instructions_of
+from ._observable_sums import give, one_added_up
+from ._signals import raised_by_signal_handler
+
+if TYPE_CHECKING:
+    from dataclasses import field
 
 __all__ = ["StimInfo", "from_stim", "read_stim", "to_stim"]
 
@@ -186,10 +198,9 @@ _MAGIC_TWO = {"CS": "CS", "CS_INV": "CS_INV", "CH": "CH"}
 # Instructions with a qudit meaning at odd q (see the module docstring).
 _QUDIT_OK = {"H", "S", "S_DAG", "CX", "CZ", "SWAP", "X", "Z", "I", "M", "MX", "R", "RX", "MR", "MRX", "X_ERROR",
              "Z_ERROR", "DEPOLARIZE1", "DEPOLARIZE2", "T", "T_INV", "CS", "CS_INV", "CCZ", "CH", "DETECTOR",
-             "OBSERVABLE_INCLUDE", "REPEAT", "QUBIT_COORDS", "SHIFT_COORDS", "TICK", "I_ERROR", "II_ERROR"}
+             "OBSERVABLE_INCLUDE", "REPEAT", "PAULI_EXPECTATION", "QUBIT_COORDS", "SHIFT_COORDS", "TICK", "I_ERROR", "II_ERROR"}
 _REFUSED = {
     "INPUT_QUBITS": "sdim circuits start in |0...0>",
-    "PAULI_EXPECTATION": "sdim has no expectation columns",
     "IF": "sdim circuits have no IF blocks",
     "ELSE": "sdim circuits have no IF blocks",
 }
@@ -198,7 +209,8 @@ _MAX_QUBIT = 2 ** 24 - 1
 MAX_INSTRUCTIONS = 10 ** 8
 MAX_OBSERVABLES = 10 ** 6
 _PAULI_FACTOR = re.compile(r"(!?)([XYZ])(\d+)$")
-_OBSERVABLE_PAULI = re.compile(r"(!?)([XYZ])(\d+)(?:\^([+-]?\d+))?", re.ASCII)
+_EXPECTATION_FACTOR = re.compile(r"([XYZ])(\d+)$")
+_OBSERVABLE_PAULI = _LazyPattern(globals(), "_OBSERVABLE_PAULI", r"(!?)([XYZ])(\d+)(?:\^([+-]?\d+))?", re.ASCII)
 # Whether from_stim gives every observable its index, so that a circuit repeated or joined after
 # reading keeps one observable per index, as Stim does. False gives the index only to a text whose
 # observables have Pauli targets.
@@ -211,7 +223,7 @@ _HERALDED = {"HERALDED_ERASE": 1, "HERALDED_PAULI_CHANNEL_1": 4}     # the proba
 _MEASUREMENTS = {"M", "MX", "MY", "MR", "MRX", "MRY", "MPP", "MXX", "MYY", "MZZ", "MPAD"}
 # A name with a tag right after it, NAME[tag], and a backslash in a tag that starts none of Stim's escapes.
 _TAGGED = re.compile(r"\s*([A-Za-z_][A-Za-z0-9_]*)\[([^\]]*)(\]?)")
-_BAD_ESCAPE = re.compile(r"(?:[^\\]|\\[BCnr])*\\(?![BCnr])")
+_BAD_ESCAPE = _LazyPattern(globals(), "_BAD_ESCAPE", r"(?:[^\\]|\\[BCnr])*\\(?![BCnr])")
 # The tags with which Tsim writes a gate that isn't Clifford on one of these, and what sdim reads for T.
 _T_NAMES = {"S": "T", "S_DAG": "T_DAG", "SPP": "TPP", "SPP_INV": "TPP_DAG"}
 _ROTATION_TAGS = ("R_X(", "R_Y(", "R_Z(", "R_PAULI(", "U3(")
@@ -252,6 +264,7 @@ def _take_rounding(table: dict) -> None:
     Takes from the largest entry, a step at a time, what the rounded probabilities of a table have above 1.
     The caller has checked that this is a rounding. More than 64 steps are taken at once first.
     """
+    from fractions import Fraction
     excess = sum(map(Fraction, table.values())) - 1
     if excess > 0:
         big = max(table, key=table.get)
@@ -275,7 +288,12 @@ def _multiply(factors):
 
 
 
-@dataclass
+# Not an argument of dataclass, which is what type checkers take _as_dataclass for.
+_STIM_INFO_FACTORIES: Any = {"factories": {"qubit_coords": dict, "detector_coords": list, "output_qubits": dict,
+                                           "decisions": dict}}
+
+
+@_as_dataclass(**_STIM_INFO_FACTORIES)
 class StimInfo:
     """
     What a Stim circuit holds besides the sdim circuit.
@@ -295,13 +313,39 @@ class StimInfo:
     """
     num_qubits: int = 0
     ancilla: int | None = None
-    qubit_coords: dict = field(default_factory=dict)
-    detector_coords: list = field(default_factory=list)
-    output_qubits: dict = field(default_factory=dict)
-    decisions: dict = field(default_factory=dict)
+    if TYPE_CHECKING:
+        qubit_coords: dict = field(default_factory=dict)
+        detector_coords: list = field(default_factory=list)
+        output_qubits: dict = field(default_factory=dict)
+        decisions: dict = field(default_factory=dict)
+    else:
+        qubit_coords: dict
+        detector_coords: list
+        output_qubits: dict
+        decisions: dict
     num_measurements: int = 0
     num_detectors: int = 0
     num_observables: int = 0
+
+    def __init__(self, num_qubits: int = 0, ancilla: int | None = None, qubit_coords: dict = _FACTORY,
+                 detector_coords: list = _FACTORY, output_qubits: dict = _FACTORY, decisions: dict = _FACTORY,
+                 num_measurements: int = 0, num_detectors: int = 0, num_observables: int = 0):
+        self.num_qubits = num_qubits
+        self.ancilla = ancilla
+        self.qubit_coords = {} if qubit_coords is _FACTORY else qubit_coords
+        self.detector_coords = [] if detector_coords is _FACTORY else detector_coords
+        self.output_qubits = {} if output_qubits is _FACTORY else output_qubits
+        self.decisions = {} if decisions is _FACTORY else decisions
+        self.num_measurements = num_measurements
+        self.num_detectors = num_detectors
+        self.num_observables = num_observables
+
+    __init__.__annotations__["return"] = None
+
+    __repr__ = _dataclass_repr("StimInfo", ("num_qubits", "ancilla", "qubit_coords", "detector_coords", "output_qubits",
+                                        "decisions", "num_measurements", "num_detectors", "num_observables"), generated=True)
+    __eq__ = _dataclass_eq("StimInfo", ("num_qubits", "ancilla", "qubit_coords", "detector_coords", "output_qubits",
+                                    "decisions", "num_measurements", "num_detectors", "num_observables"))
 
 
 class _Reader:
@@ -310,6 +354,7 @@ class _Reader:
     def __init__(self, dimension: int):
         self.d = dimension
         self.ops = []                 # (name, control, target, params)
+        self.expectations = set()     # the indices k of the PAULI_EXPECTATION(k)
         self.max_qubit = -1
         self.uses_ancilla = False
         self.tags = {}          # line number -> tag
@@ -534,6 +579,7 @@ class _Reader:
 
     def chain_table(self, support, table, line_no):
         """The disjoint alternatives of a chain on one or two qubits, as one N1 or N2."""
+        from fractions import Fraction
         # p_k prod_{j<k} (1 - p_j) sums to at most 1 in exact arithmetic.
         if sum(map(Fraction, table.values())) > 1 + Fraction(1, 10 ** 12):
             self.fail(line_no, f"the alternatives of this chain sum to {math.fsum(table.values())}, more than 1")
@@ -719,6 +765,25 @@ class _Reader:
             record = self.record(targets[0], line_no)
             self.info.decisions[int(args[0])] = self.records + record
             self.emit("DECISION", index=int(args[0]), rec=record)
+            return
+        if name == "PAULI_EXPECTATION":
+            if len(args) != 1 or args[0] < 0 or not args[0].is_integer():
+                self.fail(line_no, "the Pauli expectation PAULI_EXPECTATION(k) takes one non-negative integer k")
+            k = int(args[0])
+            if k in self.expectations:
+                self.fail(line_no, f"PAULI_EXPECTATION({k}) is declared twice")
+            self.expectations.add(k)
+            factors = [_EXPECTATION_FACTOR.match(f) for f in targets[0].split("*")] if targets else []
+            if not factors or not all(factors) or len({m[2] for m in factors}) != len(factors):
+                self.fail(line_no, "PAULI_EXPECTATION(k) takes a product of Paulis on different qubits, such as "
+                                   "X0*Z1, and then the records of its frame")
+            for m in factors:
+                self.qubit(m[2], line_no)
+            terms = {}
+            for t in targets[1:]:
+                r = self.record(t, line_no)
+                terms[r] = terms.get(r, 0) + 1
+            self.emit("PAULI_EXPECTATION", index=k, pauli=targets[0], expr=_expression(terms, d) if terms else "")
             return
         if name in ("I_ERROR", "II_ERROR"):
             if gatedata._IDENTITY_ERRORS:
@@ -1124,8 +1189,10 @@ def _read_tables() -> list:
         gate_data = GateData(2)
         ids = {name: (gate.gate_id, gate_data.get_gate_name(gate.gate_id)) for name, gate in gate_data.gateMap.items()}
         tables = (ONE_QUBIT, TWO_QUBIT, _ALIASES, _QUDIT_OK, _NO_ARGUMENTS, _REFUSED)
-        _READ_TABLES.extend((tables, ids))
-    return _READ_TABLES
+        # Two threads can both get here. Every caller takes the first pair, for good: the native reader frees its
+        # own tables when it is given another tuple, also while a thread reads them.
+        _READ_TABLES.append((tables, ids))
+    return _READ_TABLES[0]
 
 
 def _from_stim_native(text: str, dimension: int, want_info: bool = True):
@@ -1134,14 +1201,9 @@ def _from_stim_native(text: str, dimension: int, want_info: bool = True):
     or None when the extension is not in use or the text holds anything that reader leaves to
     `_Reader`, such as every text that is refused.
     """
-    from . import _backend
-
     native = _backend._native()
     if native is None or type(text) is not str:
         return None
-    from . import circuit as circuit_module
-    from .gatedata import GateData, parse_pauli_product
-
     # A replaced add_gate, or a replaced part of _Reader, is to be called as the Python reader calls it.
     if _python_reader() != _PYTHON_READER or circuit_module._make_instructions is not circuit_module._new_instructions:
         return None
@@ -1149,7 +1211,7 @@ def _from_stim_native(text: str, dimension: int, want_info: bool = True):
     def make(num_qudits):
         circuit = Circuit(num_qudits, dimension)
         gate_data = circuit.gate_data
-        if type(gate_data) is not GateData or circuit_module._lookups_replaced(gate_data):
+        if type(gate_data) is not gatedata.GateData or circuit_module._lookups_replaced(gate_data):
             return None
         return circuit
 
@@ -1162,9 +1224,11 @@ def _from_stim_native(text: str, dimension: int, want_info: bool = True):
         # off again and again.
         with _gc_paused():
             read = native.read_stim(text, dimension, tables, ids, int(MAX_INSTRUCTIONS), int(MAX_OBSERVABLES), make,
-                                    circuit_module._reuse_or_canonical, parse_pauli_product, want_info)
-    except Exception:
-        # Python reads the text again and raises its own error.
+                                    circuit_module._reuse_or_canonical, gatedata.parse_pauli_product, want_info)
+    except (ValueError, OverflowError) as caught:
+        if raised_by_signal_handler(caught):
+            raise
+        # A circuit that cannot be made. Python reads the text again and raises its own error.
         return None
     if read is None:
         return None
@@ -1198,9 +1262,7 @@ def from_stim(text: str, dimension: int = 2, *, return_info: bool = False):
         ValueError: If the dimension is not a prime, and for a refused or malformed instruction, with
             its line number.
     """
-    from .gatedata import _is_prime_dimension
-
-    if isinstance(dimension, bool) or not _is_prime_dimension(int(dimension)):
+    if isinstance(dimension, bool) or not gatedata._is_prime_dimension(int(dimension)):
         raise ValueError(f"from_stim reads a circuit at a prime dimension q (2, 3, 5, ...), not {dimension!r}")
     read = (None if _INDEX_EVERY_TEXT and gatedata._OBSERVABLE_PARTS
             or gatedata._TAGS and _tags._TAGGED.search(text)
@@ -1283,6 +1345,8 @@ def from_stim(text: str, dimension: int = 2, *, return_info: bool = False):
         circuit.add_gate("LOGICAL_OBSERVABLE", **({"index": k} if indexed else {}),
                          expr=_expression(terms, int(dimension)),
                          **({"tag": tag} if (tag := reader.observable_tags.get(k)) else {}))
+    if reader.observables and not indexed:
+        give(circuit, range(max(reader.observables) + 1))
     info = reader.info
     info.num_qubits = n_stim
     info.ancilla = ancilla
@@ -1315,6 +1379,7 @@ def read_stim(path, dimension: int = 2, *, return_info: bool = False):
     Returns:
         As `from_stim`.
     """
+    from pathlib import Path
     return from_stim(Path(path).read_text(encoding="utf-8"), dimension, return_info=return_info)
 
 
@@ -1333,7 +1398,7 @@ def _coords_text(coords) -> str:
     return ", ".join(str(int(x)) if float(x).is_integer() else repr(float(x)) for x in coords)
 
 
-# What the native writer (native/src/text_write.cpp) does with each instruction name: a kind, the
+# What the native writer (native/src/stim_write.cpp) does with each instruction name: a kind, the
 # gate id the name must carry, and the Stim gate. Built at the first write.
 _NATIVE_GATES: dict = {}
 
@@ -1343,7 +1408,7 @@ def _native_gates() -> dict:
         from .gatedata import GateData
 
         gate_map = GateData(2).gateMap
-        # The kinds are the order of the enum Kind in text_write.cpp.
+        # The kinds are the order of the enum Kind in stim_write.cpp.
         kinds = {"I": (0, ""), "TICK": (1, ""), "DETECTOR": (2, ""), "LOGICAL_OBSERVABLE": (3, ""),
                  "CCZ": (6, ""), "OUTPUT_QUBITS": (8, ""), "DECISION": (9, ""), "FEEDBACK": (10, ""),
                  "N1": (11, ""), "N2": (12, "")}
@@ -1355,24 +1420,38 @@ def _native_gates() -> dict:
     return _NATIVE_GATES
 
 
-def _to_stim_native(circuit: Circuit, info: StimInfo | None) -> str | None:
+def _to_stim_native(circuit: Circuit, info: StimInfo | None, ancilla: int | None = None,
+                    blocks: bool = False) -> tuple | None:
     """
-    `to_stim` in one native pass, or None when the extension is not in use or the circuit holds
-    anything the pass does not read, such as a detector expression of another form than from_stim
-    writes, or an invalid noise gate, so that the Python route below writes or refuses it.
+    `to_stim` in one native pass and the number of detectors, or None when the extension is not in use or the
+    circuit holds anything the pass does not read, such as a detector expression that is no sum of records, or
+    an invalid noise gate, so that the Python route below writes or refuses it. Loops that the circuit keeps
+    are read as loops, and written out, or with `blocks` written as REPEAT blocks.
     """
     from . import _backend
+    from .circuit import _open_store
 
     native = _backend._native()
     if native is None:
         return None
     det_coords = list(info.detector_coords) if info is not None else None
+    head = ""
+    if info is not None:
+        head = "".join(f"QUBIT_COORDS({_coords_text(info.qubit_coords[qubit])}) {qubit}\n"
+                       for qubit in sorted(info.qubit_coords))
+    store = _open_store(circuit)
+    if store is not None:
+        store = store.folded_store()
+        if store.odd or store.open_loops or store.exposed():
+            store = None
     tables = []
     try:
-        body = native.stim_text(circuit.operations, int(circuit.num_qudits), _native_gates(), det_coords, tables)
+        written = native.stim_text(_instructions_of(circuit) if store is None else store, int(circuit.num_qudits),
+                                   _native_gates(), det_coords, tables, -1 if ancilla is None else ancilla, head,
+                                   blocks)
     except (TypeError, OverflowError):
         return None
-    if body is None:
+    if written is None:
         return None
     if tables:
         from .pauli_channel import pauli_table_sampler
@@ -1380,13 +1459,33 @@ def _to_stim_native(circuit: Circuit, info: StimInfo | None) -> str | None:
         try:
             for table, qudits in tables:
                 pauli_table_sampler(table, 2, qudits, f"N{qudits} pauli_probs")
-        except Exception:
+        except Exception as caught:
+            if raised_by_signal_handler(caught):
+                raise
             return None
-    head = ""
-    if info is not None:
-        head = "".join(f"QUBIT_COORDS({_coords_text(info.qubit_coords[qubit])}) {qubit}\n"
-                       for qubit in sorted(info.qubit_coords))
-    return head + body or "\n"
+    return written[0] or "\n", written[1]
+
+
+_FRAME_TERM = re.compile(r"([+-]?)(?:(\d+)\*)?rec\[([+-]?\d+)\]")
+
+
+def _expectation_line(params: dict, records: int, n: int) -> str:
+    """xtim's line of a PAULI_EXPECTATION: X^a Z^b mod 2 per qubit, then the records of its frame with odd coefficients."""
+    from ._magic_expectations import parse_pauli
+
+    text = "".join(params["expr"].split())
+    terms: dict = {}
+    end = 0
+    while end < len(text) and text != "0":
+        m = _FRAME_TERM.match(text, end)
+        if m is None or (end and not m[1]):
+            raise ValueError(f"to_stim: the frame {params['expr']!r} of PAULI_EXPECTATION({params['index']}) is not a sum of records")
+        k = int(m[3])
+        terms[k if k >= 0 else k + records] = terms.get(k if k >= 0 else k + records, 0) + int(m[2] or 1)
+        end = m.end()
+    factors = "*".join("_XZY"[x + 2 * z] + str(q) for q, (x, z) in parse_pauli(params["pauli"], 2, n).items())
+    return " ".join([f"PAULI_EXPECTATION({params['index']})", factors,
+                     *(f"rec[{k - records}]" for k in sorted(terms) if terms[k] % 2)])
 
 
 def _warn_without_coords(detectors: int, det_coords) -> None:
@@ -1433,13 +1532,18 @@ def to_stim(circuit: Circuit, info: StimInfo | None = None) -> str:
     """
     if int(circuit.dimension) != 2:
         raise ValueError(f"to_stim writes circuits of dimension 2, not {circuit.dimension}")
-    tags = [] if gatedata._TAGS and any("tag" in (op.params or ()) for op in circuit.operations) else None
-    written = None if tags is not None or has_parts(circuit) else _to_stim_native(circuit, info)
-    if written is None:
-        written = _to_stim_python(circuit, info, tags)
+    tags = [] if gatedata._TAGS and _tags.has_tags(circuit) else None
+    ancilla = _ancilla.ancilla_of(circuit)
+    read = one_added_up(circuit, places=False)
+    if tags is None and not has_parts(read):
+        written = _to_stim_native(read, info, ancilla)
+        if written is not None:
+            if info is not None:
+                _warn_without_coords(written[1], info.detector_coords)
+            return written[0]
+    written = _to_stim_python(read, info, tags)
     if info is not None:
         _warn_without_coords(("\n" + written).count("\nDETECTOR"), info.detector_coords)
-    ancilla = _ancilla.ancilla_of(circuit)
     if ancilla is not None:
         written = _with_heralds(written, ancilla, tags)
     return written if tags is None else _tags.with_tags(written.split("\n"), tags)
@@ -1465,7 +1569,7 @@ def _to_stim_python(circuit: Circuit, info: StimInfo | None, tags: list | None =
     line_tags = [None] * len(lines)
     observable_tags = {}
     tag = None
-    for instr in circuit.operations:
+    for instr in _instructions_of(circuit):
         name = instr.name
         if tags is not None:
             line_tags += [tag] * (len(lines) - len(line_tags))
@@ -1518,6 +1622,8 @@ def _to_stim_python(circuit: Circuit, info: StimInfo | None, tags: list | None =
         elif name == "DECISION":
             k = int(params["rec"])
             lines.append(f"DECISION({int(params['index'])}) rec[{k if k < 0 else k - records}]")
+        elif name == "PAULI_EXPECTATION":
+            lines.append(_expectation_line(params, records, n))
         elif name == "FEEDBACK":
             k = int(params["rec"])
             rel = k if k < 0 else k - records
@@ -1543,7 +1649,7 @@ def _to_stim_python(circuit: Circuit, info: StimInfo | None, tags: list | None =
 
 # The start of PAULI_CHANNEL_2 when all its Paulis have an X on the first qubit.
 _HERALD_CHANNEL = "PAULI_CHANNEL_2(0.0, 0.0, 0.0, "
-_QUBITS_IN_TARGETS = re.compile(r"(?<![\w.\[-])!?[XYZ]?(\d+)")
+_QUBITS_IN_TARGETS = _LazyPattern(globals(), "_QUBITS_IN_TARGETS", r"(?<![\w.\[-])!?[XYZ]?(\d+)")
 
 
 def _with_heralds(text: str, ancilla: int, tags: list | None = None) -> str:
@@ -1597,7 +1703,7 @@ def _without_magic(circuit: Circuit) -> Circuit:
     # Gates that only sdim.magic runs add no records, so leaving them out keeps every record index.
     magic_only = getattr(gatedata, "_MAGIC_ONLY_GATE_IDS", gatedata.NON_CLIFFORD_GATE_IDS)
     out = copy.copy(circuit)
-    out.operations = [op for op in circuit.operations if op.gate_id not in magic_only]
+    out.operations = [op for op in _instructions_of(circuit) if op.gate_id not in magic_only]
     return out
 
 

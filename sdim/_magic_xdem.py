@@ -25,7 +25,9 @@ from typing import NamedTuple
 
 import numpy as np
 
+from ._arrays import same_array
 from ._backend import _native, native_isa, output_empty
+from ._observable_sums import one_added_up
 
 __all__ = ["XdemModel", "XdemLaw", "XdemAxis", "XdemLine", "read_xdem", "read_provenance"]
 
@@ -116,6 +118,11 @@ class XdemLaw(NamedTuple):
     acceptance: float
     observable_marginals: np.ndarray
     p_observables_all_zero: float
+
+    @property
+    def dim(self) -> int:
+        """The dimension of the coin space, the number of rows of `coins`."""
+        return len(self.coins)
 
 
 def _ordinary_lines(lines):
@@ -1102,10 +1109,10 @@ class XdemModel:
                 if threads is None or threads == 1 or len(keys) < 2:
                     done = [draw(k) for k in keys]
                 else:
-                    from concurrent.futures import ThreadPoolExecutor
+                    from .dem import _run_tasks
 
-                    with ThreadPoolExecutor(max_workers=threads) as pool_ex:
-                        done = list(pool_ex.map(draw, keys))
+                    done = [None] * len(keys)
+                    _run_tasks(lambda k: done.__setitem__(k, draw(k)), len(keys), threads)
             if n and subsets is None:
                 words = shared if shared is not None else np.concatenate(done)
                 data = words.astype("<u8", copy=False).view(np.uint8).reshape(len(rows), -1)
@@ -1132,7 +1139,7 @@ class XdemModel:
         kept = memo.get("shots")
         # The lines of an eager list can change their targets, which `_kernel_tables` reads anew each time.
         if (kept is None or any(a is not b for a, b in zip(kept[0][2:], tables[2:]))
-                or not all(a is b or np.array_equal(a, b) for a, b in zip(kept[0][:2], tables))):
+                or not all(a is b or same_array(a, b) for a, b in zip(kept[0][:2], tables))):
             try:
                 kept = memo["shots"] = tables, make(*tables, nd + no)
             except ValueError:   # an edited model with indices outside its sizes
@@ -1158,10 +1165,9 @@ class XdemModel:
         if workers == 1:
             draw(0)
         else:
-            from concurrent.futures import ThreadPoolExecutor
+            from .dem import _run_tasks
 
-            with ThreadPoolExecutor(max_workers=workers) as pool:
-                list(pool.map(draw, range(workers)))
+            _run_tasks(draw, workers, workers)
         return dets, obs
 
     @staticmethod
@@ -1359,20 +1365,23 @@ def _index_by_shot(shots: int, hits: int) -> bool:
     return shots <= 4 * hits or (shots <= 1 << 17 and shots <= 32 * hits)
 
 
-@lru_cache(maxsize=None)
 def _native_redraw():
     """`xdem_redraw` of sdim._native, or None without it or if NumPy's `Generator.choice` draws otherwise."""
     redraw = getattr(_native(), "xdem_redraw", None)
-    if redraw is None:
-        return None
+    return redraw if redraw is not None and _draws_as_choice(redraw) else None
+
+
+@lru_cache(maxsize=None)
+def _draws_as_choice(redraw) -> bool:
+    """Whether it draws, and leaves the generator, as NumPy's `Generator.choice` without replacement does."""
     for shots, k in ((300, 20), (9, 9), (20000, 15), (20000, 900)):
         ours, theirs = np.random.default_rng(k), np.random.default_rng(k)
         out = np.empty(k, dtype=np.int64)
         redraw(ours.bit_generator.capsule, out, np.array([0, k], dtype=np.int64), np.zeros(1, dtype=np.int64), shots)
-        if (not np.array_equal(out, theirs.choice(shots, size=k, replace=False))
+        if (not same_array(out, theirs.choice(shots, size=k, replace=False))
                 or ours.bit_generator.state != theirs.bit_generator.state):
-            return None
-    return redraw
+            return False
+    return True
 
 
 def _fired(rng, shots: int, p: np.ndarray, *, ranges=False) -> tuple:
@@ -2919,6 +2928,7 @@ def xdem_from_circuit(circuit, *, require_canonical: bool = False, provenance: b
         ValueError: At q > 2 (the qxdem text of `MagicDetectorErrorModel` is the exact file there), for
             a non-canonical circuit with `require_canonical`, and as `operator_model` raises.
     """
+    circuit = one_added_up(circuit)
     from . import magic
     from ._magic_lines import _add, _high_flip, _key, _rref, alternatives, channel_paulis, first_order_lines, solve_channel
     from .dem import line_probability

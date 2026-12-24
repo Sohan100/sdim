@@ -405,6 +405,7 @@ constexpr int64_t kFixMax = 8;
 
 // What `dem_walk_plan` makes of a sampler's arrays, once per sampler.
 struct Plan {
+    sdim_native::Pace pace;  // of a block of magic_walk
     std::vector<uint32_t> meta;
     // Bins whose mechanisms all take the masked fast path with at most 4 probabilities: a byte a
     // mechanism (its number of generators, and the index of its probability in bin_pm[4 b ..]
@@ -2782,6 +2783,7 @@ struct MagicOut {
 };
 
 #include "magic_kept.hpp"
+#include "magic_wide.hpp"
 
 template <typename P, bool Masked, typename Out>
 void walk(const GeoTables& g, const Model<P>& m, Out& out, int64_t shots, int64_t chunk, const uint64_t* states,
@@ -3002,6 +3004,36 @@ bool fill_flips(Plan& plan, const P* pack, const I64_2& tab_info) {
     return true;
 }
 
+// Plan::fix and Plan::fix_len from Plan::flip.
+void fill_fix(Plan& plan) {
+    const size_t n = plan.foff.size();
+    bool fits = true;
+    uint32_t longest = 1;
+    for (size_t k = 0; k < n && fits; ++k) {
+        longest = std::max(longest, plan.flip[plan.foff[k]]);
+        fits = longest <= kFixMax;
+    }
+    if (fits) {
+        plan.fix_len = static_cast<int>(std::bit_ceil(longest));
+        plan.fix.resize(n * kFixMax);
+        for (size_t k = 0; k < n; ++k) {
+            const uint32_t* fl = plan.flip.data() + plan.foff[k];
+            uint32_t* pw = plan.fix.data() + k * kFixMax;
+            // A pad takes the target of the entry kFixMax - n before it rather than of the first, so that
+            // the chains of read-modify-writes of one byte stay short.
+            const int64_t n_fl = fl[0];
+            const int64_t m = std::min<int64_t>(n_fl, kFixMax);
+            for (int64_t j = 0; j < m; ++j) pw[j] = fl[j + 1];
+            // fl[1 + (j - n_fl) % n_fl] for j from n_fl on: the pad n_fl before, itself an entry or a pad.
+            if (n_fl == 0) {
+                for (int64_t j = 0; j < kFixMax; ++j) pw[j] = 31u;
+            } else {
+                for (int64_t j = m; j < kFixMax; ++j) pw[j] = (pw[j - n_fl] & ~31u) | 31u;
+            }
+        }
+    }
+}
+
 // Plan::qfix of the binned mechanisms, or none (left empty) when one does not fit.
 template <typename P>
 void fill_qfix(Plan& plan, const P* pack) {
@@ -3154,34 +3186,7 @@ nb::object plan_of(const I64_2& info, const Pack& pack, const I64_2& tab_info, c
                                  : fill_flips(*plan, static_cast<const int64_t*>(src), tab_info);
         if (!ok_flip) plan->masked = false;
     }
-    if (plan->masked) {
-        const size_t n = plan->foff.size();
-        bool fits = true;
-        uint32_t longest = 1;
-        for (size_t k = 0; k < n && fits; ++k) {
-            longest = std::max(longest, plan->flip[plan->foff[k]]);
-            fits = longest <= kFixMax;
-        }
-        if (fits) {
-            plan->fix_len = static_cast<int>(std::bit_ceil(longest));
-            plan->fix.resize(n * kFixMax);
-            for (size_t k = 0; k < n; ++k) {
-                const uint32_t* fl = plan->flip.data() + plan->foff[k];
-                uint32_t* pw = plan->fix.data() + k * kFixMax;
-                // A pad takes the target of the entry kFixMax - n before it rather than of the first, so that
-                // the chains of read-modify-writes of one byte stay short.
-                const int64_t n_fl = fl[0];
-                const int64_t m = std::min<int64_t>(n_fl, kFixMax);
-                for (int64_t j = 0; j < m; ++j) pw[j] = fl[j + 1];
-                // fl[1 + (j - n_fl) % n_fl] for j from n_fl on: the pad n_fl before, itself an entry or a pad.
-                if (n_fl == 0) {
-                    for (int64_t j = 0; j < kFixMax; ++j) pw[j] = 31u;
-                } else {
-                    for (int64_t j = m; j < kFixMax; ++j) pw[j] = (pw[j - n_fl] & ~31u) | 31u;
-                }
-            }
-        }
-    }
+    if (plan->masked) fill_fix(*plan);
     if (d > 2) {
         if (plan->pack_bits == 32) {
             fill_qfix(*plan, static_cast<const int32_t*>(src));
@@ -3356,6 +3361,27 @@ bool word_lists(const Plan& plan, int64_t nd, int64_t obs_bytes) {
         }
     }
     return plan.words_nd == nd && (!plan.words.empty() || !plan.bytes.empty());
+}
+
+// Calls f with the sink of bit-packed rows that word_lists has made lists for.
+template <typename F>
+void with_word_sink(const Plan& plan, const LaneBitsSink& sink, const F& f) {
+    if (plan.words.empty()) {
+        if (plan.words_obs) f(LaneByteSink<true>{sink, plan.bytes.data()});
+        else f(LaneByteSink<false>{sink, plan.bytes.data()});
+        return;
+    }
+    const auto pick = [&]<int G, int W>() {
+        if (plan.words_obs) f(LaneWordSink<G, W, true>{sink, plan.words.data()});
+        else f(LaneWordSink<G, W, false>{sink, plan.words.data()});
+    };
+    const int gw = plan.words_g * 10 + plan.words_w;
+    if (gw == 21) pick.template operator()<2, 1>();
+    else if (gw == 22) pick.template operator()<2, 2>();
+    else if (gw == 23) pick.template operator()<2, 3>();
+    else if (gw == 41) pick.template operator()<4, 1>();
+    else if (gw == 42) pick.template operator()<4, 2>();
+    else pick.template operator()<4, 3>();
 }
 
 template <typename T>
@@ -3543,7 +3569,7 @@ bool run(const Plan& plan, const Pack& pack_any, int64_t c_lo, int64_t c_hi, con
             const int64_t blocks = c_hi - c_lo, tasks = std::min(blocks, 4 * threads);
             if (threads > 1 && blocks > 1) {
                 nb::gil_scoped_release release;
-                sdim_native::on_team(tasks, threads, [&](int64_t i) {
+                sdim_native::on_team_if_paid(tasks, threads, static_cast<double>(blocks), plan.pace, [&](int64_t i) {
                     MagicOut own = *magic;
                     walk<P, true>(g_tables, m, own, shots, chunk, st, c_lo + blocks * i / tasks,
                                   c_lo + blocks * (i + 1) / tasks, level);
@@ -3584,36 +3610,7 @@ bool run(const Plan& plan, const Pack& pack_any, int64_t c_lo, int64_t c_hi, con
                            fixed_lists(plan), s, shots, chunk, st, c_lo, c_hi, level, plan, used);
             };
             if (word_lists(plan, bits_nd, static_cast<int64_t>(obs.shape(1)))) {
-                if (plan.words.empty()) {
-                    if (plan.words_obs) {
-                        lanes(LaneByteSink<true>{sink, plan.bytes.data()});
-                    } else {
-                        lanes(LaneByteSink<false>{sink, plan.bytes.data()});
-                    }
-                    return true;
-                }
-                const uint64_t* w = plan.words.data();
-                const auto pick = [&]<int G, int W>() {
-                    if (plan.words_obs) {
-                        lanes(LaneWordSink<G, W, true>{sink, w});
-                    } else {
-                        lanes(LaneWordSink<G, W, false>{sink, w});
-                    }
-                };
-                const int gw = plan.words_g * 10 + plan.words_w;
-                if (gw == 21) {
-                    pick.template operator()<2, 1>();
-                } else if (gw == 22) {
-                    pick.template operator()<2, 2>();
-                } else if (gw == 23) {
-                    pick.template operator()<2, 3>();
-                } else if (gw == 41) {
-                    pick.template operator()<4, 1>();
-                } else if (gw == 42) {
-                    pick.template operator()<4, 2>();
-                } else {
-                    pick.template operator()<4, 3>();
-                }
+                with_word_sink(plan, sink, lanes);
                 return true;
             }
             lanes(sink);
@@ -3832,8 +3829,10 @@ nb::object magic_kept_plan(const Plan& plan, ConstI64_1 bin_ptr, ConstF64_1 bin_
 // and those whose row is not zero, in shot order: at[i] the place of the shot among the kept ones, and
 // two words rows[i] (bit t of the row is target t).
 // Of the first block it leaves out the first `skip` shots, and of the last block it takes the shots before `stop`.
+// `head` holds the first block when a call before this one has drawn it, and with `keep` the last one is drawn whole.
+// A fourth item is then that block as a KeptTail, or None where the shots end with it.
 nb::object magic_kept_draw(const KeptPlan& plan, ConstU64_2 states, int64_t c_lo, int64_t c_hi, const std::string& isa,
-                           int64_t skip, int64_t stop) {
+                           int64_t skip, int64_t stop, const KeptTail* head, bool keep) {
     if (!g_tables_set.load()) throw nb::value_error("magic_kept_draw: call dem_walk_tables first");
     if (states.shape(1) != 4 || c_lo < 0 || c_hi < c_lo || static_cast<int64_t>(states.shape(0)) < c_hi)
         throw nb::value_error("magic_kept_draw: the states do not cover the blocks");
@@ -3845,9 +3844,21 @@ nb::object magic_kept_draw(const KeptPlan& plan, ConstU64_2 states, int64_t c_lo
     std::vector<int64_t> at;
     std::vector<uint64_t> images;
     int64_t kept = 0;
+    std::unique_ptr<KeptTail> tail;
     {
         nb::gil_scoped_release release;
         const TurnLease lease(plan);
+        // Appends the kept shots from .. to - 1 of a block that is drawn whole.
+        const auto take = [&](const KeptTail& block, int64_t from, int64_t to) {
+            const int64_t lo = block.before(from), hi = block.before(to);
+            for (const auto& row : block.rows) {
+                if (row.at < lo || row.at >= hi) continue;
+                at.push_back(kept + row.at - lo);
+                images.push_back(row.image.word[0]);
+                images.push_back(row.image.word[1]);
+            }
+            kept += hi - lo;
+        };
         // Appends the kept shots of blocks lo .. hi - 1 before `chunk`, without the first `drop` ones.
         const auto draw = [&](int64_t lo, int64_t hi, int64_t chunk, const KeptBlock& drop) {
             std::vector<KeptRow> rows[kKeptGroups * kKeptLanes];
@@ -3871,18 +3882,32 @@ nb::object magic_kept_draw(const KeptPlan& plan, ConstU64_2 states, int64_t c_lo
             }
         };
         KeptBlock drop{0, 0, 0, 0};
-        if (skip && n) {
+        const int64_t start = head && n > 1 ? 1 : 0;  // the first block to draw
+        if (start) {
+            take(*head, skip, kKeptChunk);
+        } else if (skip && n) {
             std::vector<KeptRow> rows[kKeptGroups * kKeptLanes];
             walk_kept(plan, st, 1, KeptOut{rows, &drop, lease.cache.get()}, level, skip);
             drop.to -= drop.from;
         }
         const int64_t whole = stop < kKeptChunk ? n - 1 : n;
-        if (whole > 0) draw(0, whole, kKeptChunk, drop);
-        if (n && whole < n) draw(whole, n, stop, whole ? KeptBlock{0, 0, 0, 0} : drop);
+        if (whole > start) draw(start, whole, kKeptChunk, drop);
+        if (n && whole < n && whole && keep) {
+            tail = std::make_unique<KeptTail>();
+            std::vector<KeptRow> rows[kKeptLanes];
+            KeptBlock block{};
+            walk_kept(plan, st + 4 * whole, 1, TailOut{{rows, &block, lease.cache.get()}, tail->gone}, level);
+            tail->rows = std::move(rows[0]);
+            take(*tail, 0, stop);
+        } else if (n && whole < n) {
+            draw(whole, n, stop, whole ? KeptBlock{0, 0, 0, 0} : drop);
+        }
     }
     const size_t total = at.size();
-    return nb::make_tuple(kept, sdim_native::numpy_array<int64_t>(std::move(at)),
-                          sdim_native::numpy_array<uint64_t>(std::move(images), total, 2));
+    nb::object places = sdim_native::numpy_array<int64_t>(std::move(at));
+    nb::object rows = sdim_native::numpy_array<uint64_t>(std::move(images), total, 2);
+    if (!keep) return nb::make_tuple(kept, places, rows);
+    return nb::make_tuple(kept, places, rows, tail ? nb::cast(std::move(*tail)) : nb::none());
 }
 
 constexpr int64_t kLaneTask = 4;
@@ -3890,8 +3915,9 @@ constexpr int64_t kLaneTask = 4;
 // Draws n blocks into the rows of `out`, which starts at the first of them. The lanes take blocks side by side, so a
 // task has at least kLaneTask of them. Without the GIL.
 void lane_blocks(const KeptPlan& plan, const uint64_t* st, int64_t n, const RowsOut& out, int level, int64_t threads) {
-    const int64_t tasks = std::clamp<int64_t>(n / kLaneTask, 1, std::max<int64_t>(threads, 1));
-    sdim_native::on_team(tasks, threads, [&](int64_t i) {
+    // Several for each thread only when they are long.
+    const int64_t tasks = threads > 1 ? std::max<int64_t>({1, std::min(n / kLaneTask, threads), std::min(n / (4 * kLaneTask), 4 * threads)}) : 1;
+    sdim_native::on_team_if_paid(tasks, threads, static_cast<double>(n), plan.pace, [&](int64_t i) {
         const int64_t lo = n * i / tasks, hi = n * (i + 1) / tasks;
         const TurnLease lease(plan);
         RowsOut own = out;
@@ -4066,6 +4092,126 @@ nb::object plan(const I64_2& info, const Pack& pack, const I64_2& tab_info, cons
 
 bool tables_set() { return g_tables_set.load(); }
 
+std::shared_ptr<const void> wide_plan(nb::handle dem, const I64_1& bin_ptr, const F64_1& bin_pmax, const F64_1& bin_log_keep,
+                                      int64_t n_always, const WideAxes& axes, int64_t nd, int64_t n_real) {
+    const Plan& plan = nb::cast<const Plan&>(dem);
+    const int64_t n_bins = static_cast<int64_t>(bin_pmax.shape(0));
+    if (!plan.masked || plan.d != 2 || !plan.tab_info.empty() || plan.has_zero_entry || n_bins < 1 || n_bins > kKeptBins ||
+        static_cast<int64_t>(bin_ptr.shape(0)) != n_bins + 1 || static_cast<int64_t>(bin_log_keep.shape(0)) != n_bins ||
+        static_cast<int64_t>(plan.bin_ptr.size()) != n_bins + 1 || plan.max_target >= n_real + 256 ||
+        !std::equal(plan.bin_ptr.begin(), plan.bin_ptr.end(), bin_ptr.data()))
+        return nullptr;
+    for (int64_t b = 0; b < n_bins; ++b) {
+        const double pmax = bin_pmax.data()[b], lk = bin_log_keep.data()[b];
+        if (!(pmax > 0.0 && pmax < 1.0) || !(lk < 0.0) || !std::isfinite(lk)) return nullptr;
+    }
+    auto wide = std::make_shared<WidePlan>();
+    KeptPlan& kept = wide->walk;
+    if (!lane_bins(plan, bin_ptr.data(), bin_pmax.data(), bin_log_keep.data(), n_bins, n_always, kKeptChunk, kept.bins))
+        return nullptr;
+    kept.n_bins = static_cast<int>(n_bins);
+    kept.axes.size = 0;
+    kept.meta8 = plan.meta8;
+    for (int64_t b = 0; b < n_bins; ++b) kept.candidates += bin_pmax.data()[b] * static_cast<double>(kept.bins[b].n_b * kKeptChunk);
+    wide->axes = axes;
+    wide->nd = nd;
+    const size_t n = static_cast<size_t>(plan.n_mech);
+    kept.offsets.resize(n);
+    kept.info.resize(n);
+    wide->flips.foff.resize(n);
+    using Pattern = std::array<uint64_t, 8>;
+    const auto from = chain_ends(axes);
+    struct Hash {
+        size_t operator()(const Pattern& p) const {
+            uint64_t h = 0;
+            for (const uint64_t w : p) h = (std::rotl(h, 29) ^ w) * 0x9E3779B97F4A7C15ull;
+            return static_cast<size_t>(h ^ h >> 32);
+        }
+    };
+    std::vector<Pattern> patterns(1);  // the first one is empty
+    std::unordered_map<Pattern, uint16_t, Hash> known;
+    known.reserve(n);
+    for (int64_t b = 0; b < n_bins; ++b) {
+        for (size_t k = static_cast<size_t>(bin_ptr.data()[b]); k < static_cast<size_t>(bin_ptr.data()[b + 1]); ++k) {
+            const uint32_t gens = plan.meta8[k] & kMetaSlow, cls = plan.meta8[k] >> kMetaShift;
+            if (gens > 6 || wide->which.size() >= (size_t{1} << 31)) return nullptr;
+            kept.offsets[k] = static_cast<uint32_t>(wide->which.size());
+            kept.info[k] = uint64_t{kept.offsets[k]} << 32 | static_cast<uint64_t>(kept.bins[b].coin[cls]) << 16 | cls << 8 | ((1u << gens) - 1);
+            Pattern of[6]{};
+            uint32_t chained = 0;  // the generators that flip a position
+            const size_t count = wide->flips.flip.size();
+            wide->flips.foff[k] = static_cast<uint32_t>(count);
+            wide->flips.flip.push_back(0);
+            const uint32_t* const fl = plan.flip.data() + plan.foff[k];
+            for (uint32_t j = 1; j <= fl[0]; ++j) {
+                const int64_t t = static_cast<int64_t>(fl[j] >> 5) - n_real;
+                if (t < 0) {
+                    wide->flips.flip.push_back(fl[j]);
+                    ++wide->flips.flip[count];
+                    continue;
+                }
+                Pattern& to = of[fl[j] & 31];
+                for (size_t w = 0; w < 4; ++w) to[w] ^= from[static_cast<size_t>(t)][w];
+                to[static_cast<size_t>(4 + (t >> 6))] |= uint64_t{1} << (t & 63);
+                chained |= 1u << (fl[j] & 31);
+            }
+            const size_t first = wide->which.size();
+            wide->which.resize(first + (size_t{1} << gens));
+            if (!chained) continue;
+            std::array<Pattern, 64> sums;
+            sums[0] = {};
+            for (uint32_t m = 1; m < 1u << gens; ++m) {
+                const Pattern &rest = sums[m & (m - 1)], &one = of[std::countr_zero(m)];
+                Pattern& sum = sums[m];
+                for (size_t w = 0; w < 8; ++w) sum[w] = w < 4 ? rest[w] ^ one[w] : rest[w] | one[w];
+                if (!(m & chained)) continue;
+                const auto [found, fresh] = known.try_emplace(sum, static_cast<uint16_t>(patterns.size()));
+                if (fresh) {
+                    if (patterns.size() == size_t{1} << 16) return nullptr;
+                    patterns.push_back(sum);
+                }
+                wide->which[first + m] = found->second;
+            }
+        }
+    }
+    fill_fix(wide->flips);
+    kept.store.resize(8 * patterns.size() + 8);
+    uint64_t* to = kept.store.data();
+    while (reinterpret_cast<uintptr_t>(to) % 64) ++to;
+    kept.words = to;
+    for (const Pattern& p : patterns) to = std::copy(p.begin(), p.end(), to);
+    return wide;
+}
+
+void wide_rows(const void* made, const uint64_t* states, int64_t n, const WideRows& rows, const WideTurn& turn,
+               const std::string& isa) {
+    const WidePlan& plan = *static_cast<const WidePlan*>(made);
+    const int level = walk_level(isa);
+    std::vector<uint64_t> list[kKeptGroups * kKeptLanes];
+    uint64_t* at[kKeptGroups * kKeptLanes];
+    for (int l = 0; l < kKeptGroups * kKeptLanes; ++l) {
+        list[l].resize(plan.walk.info.size() + static_cast<size_t>(2 * plan.walk.candidates) + 64);
+        at[l] = list[l].data();
+    }
+    uint64_t turned[kKeptGroups * kKeptLanes][4];
+    const auto draw = [&](const auto& sink) {
+        walk_kept_words<2>(plan.walk, states, n, WideOut<std::decay_t<decltype(sink)>>{&plan, sink, rows.det, rows.obs, rows.ds, rows.os, &turn, list, at, turned},
+                           level, kKeptChunk);
+    };
+    const auto dense = [&](auto zero) {
+        using T = decltype(zero);
+        const int64_t size = sizeof(T);
+        draw(LaneDenseSink<T>{reinterpret_cast<T*>(rows.det), reinterpret_cast<T*>(rows.obs), rows.ds / size, rows.os / size, plan.nd, plan.flips.fix_len});
+    };
+    if (rows.item == 1) return dense(uint8_t{0});
+    if (rows.item == 2) return dense(uint16_t{0});
+    if (rows.item == 4) return dense(uint32_t{0});
+    if (rows.item == 8) return dense(uint64_t{0});
+    const LaneBitsSink bits{rows.det, rows.obs, rows.ds, rows.os, plan.nd};
+    if (!word_lists(plan.flips, plan.nd, rows.os)) return draw(bits);
+    with_word_sink(plan.flips, bits, draw);
+}
+
 Logs logs_with(const std::string& isa) {
     if (!tables_set()) return nullptr;
 #if SDIM_WALK_X86
@@ -4116,7 +4262,7 @@ std::pair<bool, bool> turn_cache_test() {
     TurnCache cache;
     bool failed = false;
     try {
-        cache.make_tables([] { throw std::bad_alloc(); });
+        cache.make_tables(64, [] { throw std::bad_alloc(); });
     } catch (const std::bad_alloc&) {
         failed = true;
     }
@@ -4148,6 +4294,7 @@ void register_dem_walk(nb::module_& m) {
           "bits_nd"_a = -1, "threads"_a = 1,
           "Draw bounded qubit rotations in shot order, or return False without touching either output.");
     nb::class_<KeptPlan>(m, "MagicKeptPlan", "What magic_kept_draw reads of a sampler's arrays and one mask.");
+    nb::class_<KeptTail>(m, "MagicKeptTail", "The kept shots of the last block of a magic_kept_draw, for the next one.");
     m.def("magic_table_hashes", [](uint64_t low, uint64_t high) {
         const uint64_t odd[2]{low, high};
         EntryView one;
@@ -4159,9 +4306,11 @@ void register_dem_walk(nb::module_& m) {
           "bin_log_keep"_a.noconvert(), "always_off"_a.noconvert(), "axes"_a, "mask"_a.noconvert(),
           "The MagicKeptPlan of the masked detectors, or None when magic_kept_draw does not take the model.");
     m.def("magic_kept_draw", &magic_kept_draw, "plan"_a, "states"_a.noconvert(), "c_lo"_a, "c_hi"_a, "isa"_a,
-          "skip"_a = 0, "stop"_a = kKeptChunk,
+          "skip"_a = 0, "stop"_a = kKeptChunk, "head"_a = nb::none(), "keep"_a = false,
           "The shots of magic_walk on blocks of 256 shots, from shot `skip` of the first to shot `stop` - 1 of the last, in which every masked detector is 0: (their number, "
-          "the places among them of the rows that are not zero, those rows, two words each).");
+          "the places among them of the rows that are not zero, those rows, two words each). With `keep` a fourth item "
+          "is the last block as a MagicKeptTail, which a call that starts in it takes as `head`, or None when `stop` "
+          "is its end or it is the only block.");
     m.def("magic_lane_rows", &magic_lane_rows, "plan"_a, "states"_a.noconvert(), "c_lo"_a, "c_hi"_a, "det"_a.noconvert(),
           "obs"_a.noconvert(), "isa"_a, "bits_nd"_a = -1, "threads"_a = 1,
           "Write the shots of magic_walk on whole blocks of 256 shots into arrays, or return False.");

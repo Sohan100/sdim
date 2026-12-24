@@ -14,7 +14,9 @@
 #include "compile.hpp"
 #include "circuit_store.hpp"
 #include "column_shot.hpp"
+#include "core_engines.hpp"
 #include "flat_ops.hpp"
+#include "noisy_shot.hpp"
 #include "numpy_out.hpp"
 #include "scratch_lease.hpp"
 
@@ -1517,21 +1519,26 @@ nb::list shot_results(Shot& s, Program program, ConstVector codes, nb::handle dr
                      defer ? groups : results, defer);
 }
 
+// Values as a new array of shape (1, values).
+nb::object row_of(const std::vector<I64>& values) {
+    auto* data = new I64[values.size() + 1];
+    nb::capsule free(data, [](void* p) noexcept { delete[] static_cast<I64*>(p); });
+    std::copy(values.begin(), values.end(), data);
+    // numpy_wrap takes 0 columns as one axis.
+    if (values.empty()) return nb::ndarray<nb::numpy, I64, nb::ndim<2>>(data, {1, 0}, free).cast();
+    return numpy_wrap<I64>(data, 1, values.size(), free);
+}
+
 // The records of a shot of FlatOps, and the operations, which know the qudit of each.
 struct FlatRecords {
     nb::object owner;
     const FlatOps* ops;
     std::vector<I64> values;
     std::vector<std::uint8_t> deterministic;
+    I64 work = 0;       // what residue_shot returned, 0 for the other shots
 
     // The outcomes as a new array of shape (1, measurements).
-    nb::object row() const {
-        const size_t size = values.size();
-        auto* data = new I64[size + 1];
-        nb::capsule free(data, [](void* p) noexcept { delete[] static_cast<I64*>(p); });
-        std::copy(values.begin(), values.end(), data);
-        return numpy_wrap<I64>(data, 1, size, free);
-    }
+    nb::object row() const { return row_of(values); }
     // The qudits (int64), outcomes (int64) and flags (bool), in circuit order.
     nb::object arrays() const {
         return nb::make_tuple(numpy_array<I64>(ops->measured()), numpy_array<I64>(std::vector<I64>(values)),
@@ -1569,7 +1576,7 @@ FlatRecords flat_shot(nb::object ops, Shot& shot, nb::handle getrandbits) {
     const FlatOps& flat = nb::cast<const FlatOps&>(ops);
     if (flat.n != shot.t.n || flat.d != shot_dimension(shot)) throw nb::value_error("the shot has another size");
     if (getrandbits.is_none()) throw nb::type_error("a flat shot needs getrandbits");
-    FlatRecords out{ops, &flat, {}, {}};
+    FlatRecords out{ops, &flat, {}, {}, 0};
     out.values.reserve(static_cast<size_t>(flat.measurements));
     out.deterministic.reserve(static_cast<size_t>(flat.measurements));
     ShotCount count(shot.count);
@@ -1618,7 +1625,7 @@ FlatRecords flat_column_shot(nb::object ops, nb::handle getrandbits, const std::
     if (flat.d != 2 && !(flat.d & 1)) throw nb::value_error("column shots need a prime dimension");
     if (getrandbits.is_none()) throw nb::type_error("a flat shot needs getrandbits");
     if (flat.live.empty() && (flat.d != 2 || flat.n > kSmallColumns)) flat.live = column_liveness(flat);
-    FlatRecords out{ops, &flat, {}, {}};
+    FlatRecords out{ops, &flat, {}, {}, 0};
     out.values.reserve(static_cast<size_t>(flat.measurements));
     out.deterministic.reserve(static_cast<size_t>(flat.measurements));
     struct Drawer { Draw draw; I64 d; } drawer{Draw{nb::handle(), getrandbits.ptr()}, flat.d};
@@ -1635,7 +1642,7 @@ FlatRecords flat_column_shot(nb::object ops, nb::handle getrandbits, const std::
     if (flat.d == 2)
         column_shot(flat, flat.live.data(), kind, pext && has_fast_pext(), draw, out.values, out.deterministic);
     else
-        residue_shot(flat, flat.live.data(), kind, draw, out.values, out.deterministic);
+        out.work = residue_shot(flat, flat.live.data(), kind, draw, out.values, out.deterministic);
     return out;
 }
 
@@ -1657,6 +1664,80 @@ void flat_replay(const FlatRecords& records, Shot& shot) {
             throw std::runtime_error("the replay of a shot has other outcomes");
         count.advance();
     });
+}
+
+// The same for a shot of a circuit object, with its errors.
+inline void core_multiply(Bits&, I64, I64, I64) {}
+inline void core_multiply(Dense& t, I64 q, I64 a, I64 b) { t.multiply(q, a, b); }
+
+template <class Shot>
+void core_replay(const CoreRecords& records, Shot& shot) {
+    static constexpr Op kOps[] = {Op::pauli, Op::pauli, Op::pauli, Op::pauli, Op::pauli, Op::h, Op::h_inv, Op::p, Op::p_inv,
+                                  Op::cnot, Op::cnot_inv, Op::cz, Op::cz_inv, Op::swap, Op::measure, Op::measure_x, Op::reset};
+    const CircuitCore& core = *records.core;
+    const I64 q = core.dimension();
+    if (core.qudits() != shot.t.n || q != shot_dimension(shot)) throw nb::value_error("the shot has another size");
+    CoreRuns listed;
+    if (!list_runs(core, CoreList::all, kMostRuns, listed)) throw std::runtime_error("the replay doesn't know the circuit");
+    ShotCount count(shot.count);
+    const auto outcome = [&](I64) {
+        if (count.written >= static_cast<I64>(records.values.size())) throw std::runtime_error("the replay of a shot has more outcomes");
+        return records.values[static_cast<size_t>(count.written)];
+    };
+    const auto check = [&](I64 value, bool deterministic) {
+        const size_t at = static_cast<size_t>(count.written);
+        if (at >= records.values.size() || records.values[at] != value || (records.deterministic[at] != 0) != deterministic)
+            throw std::runtime_error("the replay of a shot has other outcomes");
+        count.advance();
+    };
+    I64 gates = 0;              // noise gates before the run
+    auto error = records.errors.begin();
+    for (const CoreRun& run : listed.runs) {
+        const std::int32_t* const w = run.at;
+        if (run.gate == kCoreN1 || run.gate == kCoreN2) {
+            const I64 size = run.gate == kCoreN2 ? 2 : 1;
+            for (; error != records.errors.end() && error->gate < gates + run.count; ++error) {
+                for (I64 i = 0; i < size; ++i) {
+                    const I64 x = error->error.x[i], z = error->error.z[i];
+                    if (x || z) shot.t.pauli(w[size * (error->gate - gates) + i], x, z);
+                }
+            }
+            gates += run.count;
+        } else if (run.gate == kCoreMul) {
+            const CoreKind& kind = core.kinds()[static_cast<size_t>(run.kind)];
+            for (I64 k = 0; k < run.count; ++k) core_multiply(shot.t, w[k], kind.factor, kind.inverse);
+        } else if (run.gate == kMeasureReset) {
+            for (I64 k = 0; k < run.count; ++k) {
+                flat_measure(shot.t, w[k], Op::measure, outcome, check);
+                flat_measure(shot.t, w[k], Op::reset, outcome, check);
+            }
+        } else if (run.gate >= kCoreM) {
+            for (I64 k = 0; k < run.count; ++k) flat_measure(shot.t, w[k], kOps[run.gate], outcome, check);
+        } else if (run.gate >= kCoreCnot) {
+            for (I64 k = 0; k < run.count; ++k) flat_gate(shot.t, kOps[run.gate], w[2 * k], w[2 * k + 1], 0, 0);
+        } else {
+            const I64 power = run.gate & 1 ? 1 : q - 1;
+            const bool x = run.gate <= 2;
+            for (I64 k = 0; k < run.count; ++k) flat_gate(shot.t, kOps[run.gate], w[k], w[k], x ? power : 0, x ? 0 : power);
+        }
+    }
+    if (count.written != static_cast<I64>(records.values.size())) throw std::runtime_error("the replay of a shot has fewer outcomes");
+}
+
+// The qudit of each record.
+std::vector<I64> measured_of(const CoreRecords& records) {
+    std::vector<I64> out;
+    out.reserve(records.values.size());
+    CoreRuns listed;
+    if (!list_runs(*records.core, CoreList::gates, kMostRuns, listed)) throw std::runtime_error("the replay doesn't know the circuit");
+    for (const CoreRun& run : listed.runs) {
+        if (run.gate < kCoreM || (run.gate > kCoreReset && run.gate != kMeasureReset)) continue;
+        for (I64 k = 0; k < run.count; ++k) {
+            out.push_back(run.at[k]);
+            if (run.gate == kMeasureReset) out.push_back(run.at[k]);
+        }
+    }
+    return out;
 }
 
 // The FlatOps of a store (see flat_ops.hpp), or None where the shot has to go through the runner.
@@ -1865,10 +1946,29 @@ void bind_tableau_run(nb::module_& m) {
         .def_ro("dimension", &FlatOps::d);
     nb::class_<FlatRecords>(m, "FlatRecords", "The records of one shot of FlatOps.")
         .def("row", &FlatRecords::row)
+        .def_ro("work", &FlatRecords::work)
         .def("arrays", &FlatRecords::arrays)
         .def("reference", &FlatRecords::reference, "program"_a.noconvert(), "m"_a, "mx"_a, "reset"_a,
              "qudits"_a.noconvert(), "record_qudit"_a.noconvert())
         .def("results", &FlatRecords::results, "cls"_a, "fast"_a, "groups"_a, "defer"_a);
+    nb::class_<CoreRecords>(m, "_CoreRecords", "The records of one shot of a circuit object, as FlatRecords gives them.")
+        .def("row", [](const CoreRecords& r) { return row_of(r.values); })
+        .def("weyl_blocks", &weyl_blocks)
+        .def("left_out", [](const CoreRecords& r) { return r.left_out; })
+        .def("errors", [](const CoreRecords& r) {
+            nb::list all;
+            for (const CoreRecords::Error& e : r.errors) all.append(nb::make_tuple(e.gate, e.error.x[0], e.error.z[0], e.error.x[1], e.error.z[1]));
+            return all;
+        }, "(noise gate, x, z, x2, z2) for each error, X^x Z^z on its first qudit and its second.")
+        .def("arrays", [](const CoreRecords& r) {
+            return nb::make_tuple(numpy_array<I64>(measured_of(r)), numpy_array<I64>(std::vector<I64>(r.values)),
+                                  numpy_bools(std::vector<std::uint8_t>(r.deterministic)));
+        })
+        .def("results", [](const CoreRecords& r, nb::handle cls, bool fast, nb::list groups, bool defer) {
+            const std::vector<I64> qudits = measured_of(r);
+            return fill_impl(cls, fast, nb::handle(), nb::handle(), qudits.data(), r.values.data(), r.deterministic.data(),
+                             static_cast<I64>(r.values.size()), groups, defer);
+        }, "cls"_a, "fast"_a, "groups"_a, "defer"_a);
     static const auto attributes_are = [](nb::handle expected) {
         if (!PyTuple_CheckExact(expected.ptr())) throw nb::type_error("attributes_are takes a tuple");
         for (Py_ssize_t i = 0; i < PyTuple_GET_SIZE(expected.ptr()); ++i) {
@@ -1906,6 +2006,8 @@ void bind_tableau_run(nb::module_& m) {
     m.def("stock_getrandbits", &stock_getrandbits, "module"_a, "local"_a, "random"_a);
     m.def("flat_replay", &flat_replay<BitsShot>, "records"_a, "shot"_a);
     m.def("flat_replay", &flat_replay<DenseShot>, "records"_a, "shot"_a);
+    m.def("flat_replay", &core_replay<BitsShot>, "records"_a, "shot"_a);
+    m.def("flat_replay", &core_replay<DenseShot>, "records"_a, "shot"_a);
     m.def("extend_results", &extend_results, "cls"_a, "results"_a, "qudits"_a.noconvert(), "rounds"_a.noconvert(),
           "deterministic"_a.noconvert(), "reference"_a.noconvert(), "records"_a.noconvert(), "dimension"_a,
           "Appends the results of the frame shots of Program.simulate to those of its reference shot, and returns whether it "

@@ -25,6 +25,7 @@ from sdim.circuit import Circuit
 from sdim.dem import DetectorErrorModel, compile_unit_responses
 from tests._streams import DEM_CHAIN, own_streams
 from tests.test_dem_gates import random_circuit
+from tests._jit_mode import JIT
 
 
 INVERSE = {"H": "H_INV", "H_INV": "H", "P": "P_INV", "P_INV": "P", "CNOT": "CNOT_INV", "CNOT_INV": "CNOT",
@@ -512,7 +513,7 @@ def test_first_use_compiles_only_two_kernels(tmp_path, no_native):
     assert proc.returncode == 0, proc.stdout + proc.stderr
     native = not no_native and _native() is not None
     walk = "_qn_arrays,_walk_residues" if DEM_CHAIN else "_sample_chunks"
-    expected = "compiled:" if native else f"compiled: _backward_kernel,{walk}"
+    expected = "compiled:" if native or not JIT else f"compiled: _backward_kernel,{walk}"
     assert proc.stdout.strip() == expected, proc.stdout
 
 

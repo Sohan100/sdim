@@ -13,6 +13,8 @@
 #include <utility>
 #include <vector>
 
+#include "lengths.hpp"
+
 namespace nb = nanobind;
 
 namespace sdim_native {
@@ -74,6 +76,9 @@ nb::object feedback_rewrite(In ends_, In gates_, In kinds_, In qudits_, In targe
     const I64 *ends = ends_.data(), *gates = gates_.data(), *kinds = kinds_.data(), *qudits = qudits_.data(),
               *targets = targets_.data();
     const I64 calls = static_cast<I64>(ends_.shape(0)), count = calls ? ends[calls - 1] : 0;
+    require(len_of(gates_) == calls, "feedback_rewrite: gates has the wrong length");
+    require(len_of(kinds_) == calls, "feedback_rewrite: kinds has the wrong length");
+    require(len_of(targets_) == len_of(qudits_), "feedback_rewrite: targets has the wrong length");
     if (static_cast<I64>(params.size()) != calls || count > static_cast<I64>(qudits_.shape(0))) return nb::none();
 
     std::vector<I64> gate(count), call(count), qudit(qudits, qudits + count), target(targets, targets + count);

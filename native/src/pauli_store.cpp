@@ -9,6 +9,7 @@
 // HeldStore), and take it for a moment every few milliseconds to see whether Ctrl-C was pressed.
 #include "circuit_store.hpp"
 #include "frame_events_shared.hpp"
+#include "held_store.hpp"
 #include "numpy_out.hpp"
 #include "pauli_words.hpp"
 
@@ -106,33 +107,6 @@ struct Steps {
     }
 };
 constexpr Steps kSteps;
-
-// A store whose arrays stay where they are while this lives.  An append by another thread then goes into a copy of
-// them (StoreWriter::grow), so they can be read without the GIL.  Made and ended with the GIL.
-class HeldStore {
-public:
-    explicit HeldStore(PyObject* store) {
-        if (!view.read(store)) throw nb::python_error();
-        const Py_ssize_t slots[3] = {store_slots.rows, store_slots.qudits, store_slots.targets};
-        for (; held_ < 3; ++held_)
-            if (PyObject_GetBuffer(store_slot(store, slots[held_]), &buffers_[held_], PyBUF_SIMPLE) < 0) {
-                release();
-                throw nb::python_error();
-            }
-    }
-    ~HeldStore() { release(); }
-    HeldStore(const HeldStore&) = delete;
-    HeldStore& operator=(const HeldStore&) = delete;
-
-    StoreView view;
-
-private:
-    void release() {
-        while (held_ > 0) PyBuffer_Release(&buffers_[--held_]);
-    }
-    Py_buffer buffers_[3];
-    int held_ = 0;
-};
 
 constexpr I64 kTurn = I64{1} << 21;     // operations or rows between two looks at the signals
 
@@ -521,18 +495,28 @@ I64 string_qubits(const StoreView& store, U64 n, U8* const state) {
     return static_cast<I64>(phase & 3);
 }
 
-// One string, x + 2 z of each qubit, through the circuit in place.  After -1 the state is not to be used.
-I64 store_string_qubits(nb::handle circuit, InOut<U8> state, bool inverse) {
+// One string, x + 2 z of each qubit, through the circuit in place.  After -1 the state is not to be used.  With
+// letters the phases are those in front of the letters I, X, Y and Z, where Y = i X Z.
+I64 store_string_qubits(nb::handle circuit, InOut<U8> state, bool inverse, bool letters) {
     const HeldStore held(circuit.ptr());
     const StoreView& store = held.view;
     const U64 n = state.shape(0);
     U8* s = state.data();
-    for (U64 a = 0; a < n; ++a)
-        if (s[a] > 3) throw std::invalid_argument("the state of a qubit is 0, 1, 2 or 3");
+    U8 all = 0;
+    for (U64 a = 0; a < n; ++a) all |= s[a];
+    if (all > 3) throw std::invalid_argument("the state of a qubit is 0, 1, 2 or 3");
     const bool far = static_cast<I64>(n) >= kFarQubits;
     nb::gil_scoped_release release;
-    if (inverse) return far ? string_qubits<true, true>(store, n, s) : string_qubits<true, false>(store, n, s);
-    return far ? string_qubits<false, true>(store, n, s) : string_qubits<false, false>(store, n, s);
+    const auto count_y = [&] {
+        U64 found = 0;
+        for (U64 a = 0; letters && a < n; ++a) found += s[a] == 3;
+        return static_cast<I64>(found);
+    };
+    const I64 before = count_y();
+    const I64 phase =
+        inverse ? far ? string_qubits<true, true>(store, n, s) : string_qubits<true, false>(store, n, s)
+                : far ? string_qubits<false, true>(store, n, s) : string_qubits<false, false>(store, n, s);
+    return phase < 0 ? phase : (phase + before - count_y()) & 3;
 }
 
 // The same at q > 2 for the pairs (x, z), through words that are made a few thousand at a time.

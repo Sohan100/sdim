@@ -61,3 +61,31 @@ def test_model_bytes_count_each_array_once():
     from sdim.reports import _nbytes
     own = sum(int(getattr(m, f).nbytes) for f in m.__dataclass_fields__ if isinstance(getattr(m, f), np.ndarray))
     assert report(m)["memory"]["model_bytes"] == own + _nbytes(m.analysis)
+
+
+@pytest.mark.parametrize("d", (2, 3, 5))
+def test_report_of_a_partitioned_sampler(d):
+    from sdim import Circuit
+    from sdim.magic import BranchedCircuit, compile_partitioned_sampler
+
+    base, block = Circuit(1, d), Circuit(1, d)
+    base.add_gate("H", 0)
+    base.add_gate("M", 0)
+    base.add_gate("DECISION", index=0, rec=-1)
+    block.add_gate("N1", 0, prob=0.1)
+    block.add_gate("M", 0)
+    block.add_gate("DETECTOR", expr=f"rec[-1] + {d - 1}*rec[-2]")
+    branched = BranchedCircuit(1, d, num_inputs=3)
+    branched.add(base)
+    branched.add_if(1, block)
+    sampler = compile_partitioned_sampler(branched, seed=4)
+    assert report(sampler)["patterns"] == [] and report(sampler)["engine"]["engine"] is None
+    inputs = np.zeros((50, 3), dtype=np.int64)
+    inputs[:20, 1] = 1
+    for _ in range(2):
+        sampler.sample(inputs)
+    r = report(sampler)
+    assert r["driving_inputs"] == [1] and r["counters"] == {"shots": 100, "patterns": 2}
+    assert [(p["digits"], p["shots"], p["num_detectors"]) for p in r["patterns"]] == [([1], 40, 1), ([0], 60, 0)]
+    assert all(p["decisions"] == {"deterministic": 0, "coin": 1} for p in r["patterns"])
+    assert r["engine"]["engine"] == "sdim.magic"

@@ -1,13 +1,16 @@
 """Detecting regions, against Stim at q = 2 and against inserted errors at q > 2."""
 
 import math
+import sys
+
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 import pytest
 
 from sdim import Circuit, Program
 from sdim._pauli import Pauli
-from sdim._regions import detecting_regions
+from sdim._regions import _detecting_regions, detecting_regions
 
 from ._clifford_circuits import GATES, random_gates
 
@@ -186,3 +189,25 @@ def test_targets_ticks_and_errors():
         detecting_regions(circuit, "D1")
     assert str(Pauli("w^2*X0*Z1^2*Y2", 5)) == "w^2*X0*Z1^2*Y2"
     assert str(Pauli("-Y0*X1")) == "-Y0*X1" and Pauli("-Y0*X1").phase == 1
+
+
+def test_threads_read_whole_regions():
+    """Threads that read a target of the same regions for the first time all get its finished dict."""
+    circuit = Circuit(3, 3)
+    circuit.add_gate("RESET", [0, 1, 2])
+    for _ in range(300):
+        circuit.add_gate("CNOT", [0, 1], [1, 2])
+        circuit.add_gate("TICK")
+    circuit.add_gate("M", [0, 1, 2])
+    for k in range(1, 4):
+        circuit.add_gate("DETECTOR", expr=f"rec[-{k}]")
+    want = {target: dict(region) for target, region in _detecting_regions(circuit, 3, None, None, False).items()}
+    before = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)
+    try:
+        with ThreadPoolExecutor(6) as pool:
+            for _ in range(20):
+                shared = _detecting_regions(circuit, 3, None, None, False)
+                assert all(pool.map(lambda _: shared == want, range(12)))
+    finally:
+        sys.setswitchinterval(before)

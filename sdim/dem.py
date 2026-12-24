@@ -374,6 +374,7 @@ import opcode
 import operator
 import os as _os
 import re
+import stat
 import threading
 import types
 import warnings
@@ -411,6 +412,9 @@ from .program import (DetectorData, Program, _IR_DTYPE, _detector_mod, _gate_tab
                       _detector_caches, _refuse_non_clifford_gates, _store_detectors,
                       _store_ir)
 from . import program as _program_module
+from ._observable_sums import one_added_up
+from ._signals import raised_by_signal_handler
+from ._arrays import same_array
 
 # NumPy's warning about ragged nested sequences, in np.exceptions from NumPy 1.25 and in np before.
 _VISIBLE_DEPRECATION_WARNING = getattr(np, "exceptions", np).VisibleDeprecationWarning
@@ -462,6 +466,50 @@ def _padded_labels(labels, count) -> list:
     except (TypeError, ValueError):
         return labels
     return list(labels) + [""] * missing if missing > 0 else labels
+
+
+class _Unlabelled:
+    """The labels of a model that was given none, not made into a list of "" yet."""
+
+    __slots__ = ("count", "made")
+
+    def __init__(self, count: int):
+        self.count, self.made = count, {}
+
+
+def _unread_labels(labels, count):
+    """`_padded_labels`, but where there are none at all only their number is kept until somebody reads them."""
+    if type(count) is int and count > 0 and (labels is None or type(labels) is list and not labels):
+        return _Unlabelled(count)
+    return _padded_labels(labels, count)
+
+
+def _lazy_labels(name: str) -> property:
+    """The attribute `name` of a model, whose list of "" is made when it is first read."""
+    def get(self):
+        fields = self.__dict__
+        try:
+            labels = fields[name]
+        except KeyError:
+            raise AttributeError(f"'{type(self).__name__}' object has no attribute '{name}'") from None
+        if type(labels) is _Unlabelled:
+            # One list for all who read it for the first time, also from several threads: setdefault is one step.
+            made = labels.made.setdefault("list", [""] * labels.count)
+            if fields.get(name) is labels:
+                fields[name] = made
+            labels = fields[name]
+        return labels
+
+    def set_(self, labels):
+        self.__dict__[name] = labels
+
+    def delete(self):
+        try:
+            del self.__dict__[name]
+        except KeyError:
+            raise AttributeError(name) from None
+
+    return property(get, set_, delete)
 
 
 # A high surrogate followed by a low one: JSON decodes their two escapes as one character.
@@ -892,8 +940,8 @@ class PauliTable:
         if not isinstance(other, PauliTable):
             return NotImplemented
         return (self.num_coords == other.num_coords
-                and np.array_equal(self.coefficients, other.coefficients)
-                and np.array_equal(self.probabilities.view(np.uint64), other.probabilities.view(np.uint64)))
+                and same_array(self.coefficients, other.coefficients)
+                and same_array(self.probabilities.view(np.uint64), other.probabilities.view(np.uint64)))
 
     def __hash__(self):
         value = self._hash
@@ -956,8 +1004,8 @@ class _MixedPauliTable(PauliTable):
     def __eq__(self, other):
         if type(other) is not _MixedPauliTable:
             return NotImplemented if not isinstance(other, PauliTable) else False
-        return (self.num_coords == other.num_coords and np.array_equal(self.starred_rows, other.starred_rows)
-                and np.array_equal(self.probabilities.view(np.uint64), other.probabilities.view(np.uint64)))
+        return (self.num_coords == other.num_coords and same_array(self.starred_rows, other.starred_rows)
+                and same_array(self.probabilities.view(np.uint64), other.probabilities.view(np.uint64)))
 
     def __hash__(self):
         value = self._hash
@@ -1077,6 +1125,16 @@ def _read_table_line(line: str, number: int, tables: dict, has_mechanisms: bool,
     return fields[1], table, width
 
 
+def _dimension_check(check_dimension_prime: bool, dimension: list):
+    """The extension's callback for a DIMENSION line, which puts the dimension in the list `dimension`."""
+    def on_dimension(number, value):
+        if check_dimension_prime and not _is_prime(value):
+            raise ValueError(f"line {number}: DIMENSION {value} is not prime; compact qudit DEMs "
+                             "require a prime dimension (Z_d must be a field)")
+        dimension.append(value)
+    return on_dimension
+
+
 def _read_dem_native(cls, text: str, check_dimension_prime: bool):
     """
     The model of `text` read by sdim._native's read_dem, or None without the extension or for text
@@ -1089,31 +1147,58 @@ def _read_dem_native(cls, text: str, check_dimension_prime: bool):
     tables: dict = {}
     dimension = []
 
-    def on_dimension(number, value):
-        if check_dimension_prime and not _is_prime(value):
-            raise ValueError(f"line {number}: DIMENSION {value} is not prime; compact qudit DEMs "
-                             "require a prime dimension (Z_d must be a field)")
-        dimension.append(value)
-
     def on_table(number, line, has_mechanisms):
         name, table, width = _read_table_line(line, number, tables, has_mechanisms, dimension[0])
         return name, table, table.probability, width
 
     with _gc_paused():
-        out = native.read_dem(text, ErrorMechanism, on_dimension, on_table, cls is DetectorErrorModel)
-    if out is None:
+        out = native.read_dem(text, ErrorMechanism, _dimension_check(check_dimension_prime, dimension), on_table,
+                              cls is DetectorErrorModel)
+    return None if out is None else _model_read(cls, text.split("\n", 1)[0], out)
+
+
+# A file of at least this many bytes is read block by block (`_read_dem_file`).
+_LARGE_FILE = 1 << 20
+
+
+def _read_dem_file(cls, file, check_dimension_prime: bool):
+    """
+    The model in a large text file, read by sdim._native's read_dem_file without the whole text in
+    memory. None, with nothing read, for a small file, for one that is no regular file, without the
+    extension, for text that reader does not take and for a model it refuses: `read_from_file` then
+    reads the text.
+    """
+    about = _os.fstat(file.fileno())
+    if about.st_size < _LARGE_FILE or not stat.S_ISREG(about.st_mode) or cls is not DetectorErrorModel:
         return None
+    read = getattr(_backend._native(), "read_dem_file", None)
+    if read is None:
+        return None
+    out = None
+    try:
+        with _gc_paused():
+            out = read(file.buffer, _dimension_check(check_dimension_prime, []))
+    except ValueError:                     # the text may have an earlier error
+        pass
+    if out is None:
+        file.seek(0)
+        return None
+    return _model_read(cls, *out)
+
+
+def _model_read(cls, first_line: str, out: tuple):
+    """The model of what sdim._native's read_dem returned for a text with this first line."""
     q, num_detectors, num_observables, approximate, labels, mechanisms = out
     dem = cls(q)
     dem.num_detectors, dem.num_observables, dem.approximate = num_detectors, num_observables, approximate
-    lines = text.split("\n", 1)[0]
-    verbatim = lines.lstrip().startswith("#") and _V1_HEADER_TAG in lines
+    verbatim = first_line.lstrip().startswith("#") and _V1_HEADER_TAG in first_line
     det_labels, obs_labels = {}, {}
     for detector, index, label in labels:
         (det_labels if detector else obs_labels)[index] = label if verbatim or not label else _read_label(label)
     dem.mechanisms = _ModelStore.read(*mechanisms) if type(mechanisms) is tuple else mechanisms
-    dem.detector_labels = [det_labels.get(i, "") for i in range(num_detectors)]
-    dem.observable_labels = [obs_labels.get(i, "") for i in range(num_observables)]
+    dem.detector_labels, dem.observable_labels = (
+        [labels.get(i, "") for i in range(count)] if labels else [""] * count
+        for labels, count in ((det_labels, num_detectors), (obs_labels, num_observables)))
     return dem
 
 
@@ -1184,13 +1269,23 @@ class DetectorErrorModel:
     _approximated_by = "to_lines or to_generator_lines"
 
     def __post_init__(self):
+        if isinstance(self.dimension, (str, bytes)):
+            try:
+                int(self.dimension)
+            except ValueError:
+                raise TypeError(f"the first argument of DetectorErrorModel is the qudit dimension, not {self.dimension!r}. "
+                                "DetectorErrorModel.read_from_file reads a model from a file") from None
         # NumPy integers have no three-argument pow and overflow int64 (q ** k in to_lines, say).
         self.dimension = _plain_int(self.dimension)
         self.num_detectors = _plain_int(self.num_detectors)
         self.num_observables = _plain_int(self.num_observables)
         _normalize_generators(self.mechanisms)
-        self.detector_labels = _padded_labels(self.detector_labels, self.num_detectors)
-        self.observable_labels = _padded_labels(self.observable_labels, self.num_observables)
+        fields = self.__dict__      # reading the attributes would make the lists
+        for name, count in (("detector_labels", self.num_detectors), ("observable_labels", self.num_observables)):
+            held = fields.get(name)
+            # A number that has grown since pads the list as it did before the labels were lazy.
+            if type(held) is not _Unlabelled or type(count) is int and held.count < count:
+                setattr(self, name, _unread_labels(getattr(self, name), count))
 
     # ------------------------------------------------------------------ build
     @classmethod
@@ -1262,6 +1357,7 @@ class DetectorErrorModel:
                 (see above), or is not deterministic without noise.
             IndexError: If a gate acts on a qudit outside the circuit.
         """
+        circuit = one_added_up(circuit)
         d = circuit.dimension
         if check_dimension_prime and not _is_prime(d):
             raise ValueError("Compact qudit DEMs require a prime dimension (Z_d must be a field).")
@@ -1303,8 +1399,9 @@ class DetectorErrorModel:
         return dem
 
     def __getstate__(self):
-        # Pickles and copies hold the list of mechanisms.
+        # Pickles and copies hold the lists of mechanisms and labels.
         self.mechanisms
+        self.detector_labels, self.observable_labels
         # The state of a class without this method: also the slots of a subclass, or what its other base gives.
         return super().__getstate__()
 
@@ -2317,7 +2414,9 @@ class DetectorErrorModel:
         try:
             tables, names = self._tables()
             text = native.dem_text(self.mechanisms, nd, names, ErrorMechanism)
-        except Exception:
+        except (ValueError, OverflowError) as caught:
+            if raised_by_signal_handler(caught):
+                raise
             return None
         return None if text is None else (tables, names, text)
 
@@ -2407,7 +2506,11 @@ class DetectorErrorModel:
         obs_labels: dict = {}
         mechanisms = []
         seen = set()
-        text = Path(path).read_text(encoding="utf-8")
+        with Path(path).open(encoding="utf-8") as file:
+            read = _read_dem_file(cls, file, check_dimension_prime)
+            if read is not None:
+                return read
+            text = file.read()
         read = _read_dem_native(cls, text, check_dimension_prime)
         if read is not None:
             return read
@@ -2551,6 +2654,10 @@ def _del_mechanisms(self) -> None:
 DetectorErrorModel.mechanisms = property(_get_mechanisms, _set_mechanisms, _del_mechanisms,
                                          doc=DetectorErrorModel.__doc__ and
                                          "list[ErrorMechanism]: The error mechanisms of the model.")
+
+
+DetectorErrorModel.detector_labels = _lazy_labels("detector_labels")
+DetectorErrorModel.observable_labels = _lazy_labels("observable_labels")
 
 
 def _held_mechanisms(dem):
@@ -3203,7 +3310,10 @@ class CompiledDemSampler:
     [5, 0], or child i of `np.random.SeedSequence(5).spawn` and
     [5, 0, 0, 0, i]. A call that raises leaves the stream where it was,
     or, if an interrupt (Ctrl-C) comes just as it returns, skips the
-    call's rows: no row is ever returned twice.
+    call's rows: no row is ever returned twice. A call on several threads
+    raises once the tasks that run have ended, also after a second Ctrl-C:
+    each thread finishes the one task it has, so the wait is at most that
+    of one task and grows with the size of the call.
 
     A call that ends inside a block draws the whole block and keeps the
     rows it does not return for the next call, so between calls a sampler
@@ -3239,6 +3349,7 @@ class CompiledDemSampler:
 
     def __init__(self, dem: DetectorErrorModel, seed: int | Sequence[int] | np.random.SeedSequence | None = None,
                  dtype=np.int64, *, fast: bool = False):
+        seed = _own_seed(seed)
         if (_CHAIN_STREAM and type(self) is CompiledDemSampler
                 and not _has_mixed_table(_held_mechanisms(dem))):
             from ._dem_chain_sampler import ChainDemSampler
@@ -3250,6 +3361,7 @@ class CompiledDemSampler:
             if _EVENT_START is None:
                 from ._dem_event_sampler import start as _EVENT_START
             if _EVENT_START(self, dem, seed, dtype, fast):
+                self._model_ref = weakref.ref(dem)
                 return
         self._dtype = _sample_dtype(dtype, dem.dimension)
         # The packed targets are fixed, so the widths of the arrays the kernel writes into must be too.
@@ -3311,6 +3423,9 @@ class CompiledDemSampler:
         self._lock = threading.Lock()
         # Guards the making of `_fault_count` and `_scratch`, which may happen with `_lock` held.
         self._made_lock = threading.Lock()
+        # For `sample_write`, which reads the generators of mechanisms that never fire. Weak, so that the sampler
+        # keeps nothing of the model alive. Set last, as `_native_compiled_sampler` does.
+        self._model_ref = weakref.ref(dem)
 
     @property
     def _fault_count(self):
@@ -3667,6 +3782,47 @@ class CompiledDemSampler:
         detectors.fill(0)
         observables.fill(0)
         self._sample_rows(detectors, observables, None)
+
+    def sample_write(self, shots: int, *, det_out_file=None, det_out_format: str = "01", obs_out_file=None,
+                     obs_out_format: str = "01", err_out_file=None, err_out_format: str = "01",
+                     replay_err_in_file=None, replay_err_in_format: str = "01") -> None:
+        """
+        Samples shots into files, as Stim's `sample_write`, or computes them from the errors of a file.
+
+        The files are those of sdim._shots: Stim's formats 01, b8, r8, hits, dets and ptb64 at q = 2,
+        with a header and an end line at q > 2. They are written in blocks, so they can be larger than
+        memory. Without a replay the rows are the next `shots` rows of the sampler's stream, those of
+        `sample`, however the file formats and options are chosen.
+
+        An error record has one column per generator of each mechanism of the model, in the order of
+        `dem.mechanisms`, holding the coefficient that the shot applied (0 for a mechanism that did not
+        fire). This holds for a mechanism that flips nothing too: its columns are drawn from a separate
+        stream, which needs the model to be alive. dets writes these columns as M0, M1, ...
+
+        Args:
+            shots (int): Number of shots. A multiple of 64 for ptb64.
+            det_out_file, det_out_format: Where to write the detectors, if anywhere.
+            obs_out_file, obs_out_format: Where to write the observables, if anywhere.
+            err_out_file, err_out_format: Where to write the errors, if anywhere.
+            replay_err_in_file, replay_err_in_format: Take the errors from this file instead of sampling.
+                The detectors and observables are computed from the sampler's generators, and the stream
+                does not move. The file may hold more shots than asked for. A mechanism with probability
+                0 has no generators in the sampler, so a replay that sets one needs the model to be alive.
+
+        Each file may also be a binary file object.
+
+        Raises:
+            ValueError: For an unknown format, two outputs in one file, or a sampler with fast=True
+                asked for errors.
+            ShotFileError: If the replayed file is broken or has fewer shots. The outputs are then left
+                as they were, unless they are pipes or file objects.
+        """
+        from ._dem_files import sample_write
+
+        sample_write(self, shots, det_out_file=det_out_file, det_out_format=det_out_format,
+                     obs_out_file=obs_out_file, obs_out_format=obs_out_format, err_out_file=err_out_file,
+                     err_out_format=err_out_format, replay_err_in_file=replay_err_in_file,
+                     replay_err_in_format=replay_err_in_format)
 
     def _sample_rows(self, det, obs, packed) -> None:
         """Fill zeroed output rows, keeping only the unused part of the last block."""
@@ -4644,9 +4800,12 @@ def _native_compiled_sampler(dem: DetectorErrorModel, seed: int, dtype):
             _NATIVE_CHAIN_CONTEXT = ctx
         else:
             _NATIVE_SAMPLER_CONTEXT = ctx
-    return native.dem_sampler_new(ctx, mechs, d, num_detectors, num_observables,
-                                  num_detectors + num_observables <= _INT32_MAX, _MONTGOMERY.get(d) or _montgomery(d),
-                                  seed, dt, chain)
+    sampler = native.dem_sampler_new(ctx, mechs, d, num_detectors, num_observables,
+                                     num_detectors + num_observables <= _INT32_MAX,
+                                     _MONTGOMERY.get(d) or _montgomery(d), seed, dt, chain)
+    if sampler is not None:
+        sampler._model_ref = weakref.ref(dem)
+    return sampler
 
 
 _native_walk_module = None
@@ -4668,7 +4827,9 @@ def _native_walk():
         from . import _geometric
         from .dem_fast import _INV_C, _LN2, _LN_C
         native = _native()
-        if native is None or not hasattr(native, "dem_walk"):
+        if native is None:              # maybe only for now, so a later call asks again
+            return None
+        if not hasattr(native, "dem_walk"):
             _native_walk_module = False
         else:
             native.dem_walk_tables(_LN_C, _geometric._LN_C_LO, _INV_C, _geometric._INV_K_HI, _geometric._INV_K_LO,
@@ -4831,9 +4992,9 @@ def _draw_blocks(arrays: tuple, stream: _BlockStream, first: int, det, obs, axes
     if dirty:
         det.fill(0)
         obs.fill(0)
-    if team > 1 and axes is not None and plan is not None and native.magic_walk(
+    if (team > 1 or n_tasks == 1) and axes is not None and plan is not None and native.magic_walk(
             plan, 0, n_chunks, det, obs, _SAMPLE_CHUNK, states, bin_ptr, bin_pmax, bin_log_keep, always_off, pack, axes,
-            isa, -1 if bits is None else bits, team):
+            isa, -1 if bits is None else bits, *((team,) if team > 1 else ())):
         return first + n_chunks
     bounds = [n_chunks * i // n_tasks for i in range(n_tasks + 1)]
     if native is None and axes is None and bits is None and len(tab_info):
@@ -5407,7 +5568,9 @@ def _symbolic_result(fn, n: int, dimension: int, cache: dict):
                 value = None
                 if _fermat_period(dimension) and not _can_evaluate_everywhere(n, dimension):
                     result = _too_large_to_check(fn, n, dimension)
-            except Exception:
+            except Exception as caught:
+                if raised_by_signal_handler(caught):
+                    raise
                 value = None
             if type(value) is _Polynomial:
                 result = value.coefficients()
@@ -5442,7 +5605,9 @@ def _too_large_to_check(fn, n: int, dimension: int):
     """
     try:
         constant = fn(_ZeroRecords(n, dimension))
-    except Exception:
+    except Exception as caught:
+        if raised_by_signal_handler(caught):
+            raise
         return None
     if type(constant) is _Polynomial:
         constant = constant.k
@@ -5721,7 +5886,9 @@ def _plain_noise_gate(instr) -> bool:
             if params.get("prob_dist", None) is not None:
                 return True
             float(params.get("prob", 0.0))
-    except Exception:
+    except Exception as caught:
+        if raised_by_signal_handler(caught):
+            raise
         return False
     return True
 
@@ -7656,6 +7823,7 @@ def _dem_with_gauges(circuit: Circuit, merge: bool = True) -> DetectorErrorModel
     Raises:
         ValueError: As `from_circuit`, and for a random logical observable or a composite q.
     """
+    circuit = one_added_up(circuit)
     if not _is_prime(circuit.dimension):
         raise ValueError("Compact qudit DEMs require a prime dimension (Z_d must be a field).")
     with _gc_paused():
@@ -7714,7 +7882,9 @@ def _shared_compile(circuit: Circuit, merge: bool | None = None) -> _Compiled | 
     if all(table is None for table in compiled.tables) and _random_states() == before:
         try:
             snapshot = program._FrameCache.snapshot([circuit])
-        except Exception:
+        except Exception as caught:
+            if raised_by_signal_handler(caught):
+                raise
             return compiled             # params that cannot be copied
         _SHARED_COMPILE[0] = (program._DemCache(snapshot, None, None, 0, 0), backward, compiled)
     return compiled
@@ -7758,6 +7928,7 @@ def compile_unit_responses(circuit: Circuit) -> CompiledResponses:
             detector or observable is not deterministic without noise.
         IndexError: If a gate acts on a qudit outside the circuit.
     """
+    circuit = one_added_up(circuit)
     with _gc_paused():
         compiled = _compile_parts(circuit) if has_parts(circuit) else _compile(circuit)
         return CompiledResponses(compiled.num_detectors, compiled.num_observables, compiled.detector_labels,
@@ -8507,6 +8678,21 @@ _SKIP_FREE_BITS = 11
 _MIX_MULT_1 = np.uint64(0xBF58476D1CE4E5B9)
 _MIX_MULT_2 = np.uint64(0x94D049BB133111EB)
 _MIX_SHIFTS = (np.uint64(30), np.uint64(27), np.uint64(31))
+
+
+def _own_seed(seed):
+    """
+    `seed`, or a SeedSequence with copies of what the caller could change later. A SeedSequence keeps the
+    object it was made from as its `entropy`, and the fault-count draws read that on their first call. The
+    copy keeps the pool too. A seed that numpy refuses comes back as it is, for its error in the usual place.
+    """
+    if seed is None or type(seed) is int:
+        return seed
+    try:
+        seq = seed if isinstance(seed, np.random.SeedSequence) else np.random.SeedSequence(seed)
+    except (TypeError, ValueError):
+        return seed
+    return seq if seq.entropy is None or type(seq.entropy) is int else copy.deepcopy(seq)
 
 
 def _block_states(key, first: int, count: int) -> np.ndarray:

@@ -727,6 +727,21 @@ def test_large_d_export_and_lines_run_in_seconds(d):
     assert elapsed < 30.0
 
 
+@pytest.mark.parametrize("axes", (0, 1))
+@pytest.mark.parametrize("gauge", (2 ** 60 - 1, 2 ** 62, 2 ** 63 - 1, 2 ** 63, 2 ** 70))
+def test_too_many_gauge_columns_are_refused_by_name(gauge, axes):
+    """No array can have an entry per gauge column. The error is the same with and without the extension."""
+    text = ("DIMENSION 3\nDETECTORS 2\nOBSERVABLES 0\nAXES 1\nGAUGE 1\nAXIS A0 T 0 D0=1 | K0=1\nERROR(0.1) D1=1\n"
+            if axes else "DIMENSION 3\nDETECTORS 2\nOBSERVABLES 0\nAXES 0\nGAUGE 1\nERROR(0.1) D1=1\n")
+    model = MagicDetectorErrorModel.from_text(text.replace("GAUGE 1\n", f"GAUGE {gauge}\n"))
+    assert model.num_gauge_columns == gauge
+    said = f"the model has {gauge} gauge columns, more than the {2 ** 60 - 2} that a sampler or decoder can take"
+    for build in (magic.compile_sampler, magic.compile_corrector):
+        with pytest.raises(ValueError) as info:
+            build(model)
+        assert str(info.value) == said
+
+
 @pytest.mark.parametrize("gauge", (2 ** 63 - 1, 2 ** 63, 2 ** 70))
 def test_a_count_outside_int64_is_read_and_written(gauge):
     """The extension takes int64 counts, and the Python code the others."""

@@ -10,13 +10,35 @@ import re
 import numpy as np
 import pytest
 
-from sdim import Circuit, Program, _backend
+from sdim import Circuit, Program, _backend, _streams
 from sdim.dem import DetectorErrorModel
 from sdim.stim_io import from_stim
 from sdim._feedback_rewrite import (_REFERENCE_STATE, FeedbackProgram, _rewrite_store, detector_error_model,
                                     rewrite)
 from tests import _statevector
 from tests.test_phase_space_feedback import deferred
+
+
+@pytest.mark.parametrize("q", (2, 3))
+def test_the_streams_leave_the_one_reference_shot(q, monkeypatch):
+    """With and without noise events the state of `random` moves no row and no value of the shot, and nothing is drawn from it."""
+    c = corrected_memory(q)
+    calls = []
+    for on in (False, True):
+        monkeypatch.setattr(_streams, "EVENTS", on)
+        for seed in (1, 2):
+            fed = FeedbackProgram(c)
+            random.seed(seed)
+            state = random.getstate()
+            np.random.seed(5)
+            out = []
+            for shots in (1, 20, 600):
+                out += [fed.sample_measurements(shots), *fed.sample_detectors(shots), *fed.iter_measurements(shots)]
+            assert random.getstate() == state and (on or fed._program.kept)
+            calls.append((out, [[r.measurement_value for rounds in qudit for r in rounds] for qudit in fed.measurement_results]))
+    for (out, shot), (other, again) in zip(calls[::2], calls[1::2], strict=True):
+        assert shot == again and all(map(np.array_equal, out, other))
+
 
 GATES = ("H", "H_INV", "P", "X", "Z", "CNOT", "CZ", "SWAP")
 PAULIS = (("CNOT", "X"), ("CNOT_INV", "X_INV"), ("CZ", "Z"), ("CZ_INV", "Z_INV"))

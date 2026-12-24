@@ -17,7 +17,7 @@ one() {
   if [ "$suite" = sdim ]; then cd "$SRC"; else cd "$SRC/shepherd"; fi
   log=$L/${suite}__$(basename "$f" .py).log
   start=$(date +%s)
-  timeout 7200 "$here/run.sh" "$variant" python -P -m pytest -q -p no:cacheprovider \
+  SAN_LOG=$L/report__${suite}__$(basename "$f" .py) timeout 7200 "$here/run.sh" "$variant" python -P -m pytest -q -p no:cacheprovider \
     --import-mode=append "$f" "$@" > "$log" 2>&1
   rc=$?
   tail=$(grep -E '^(=+ )?[0-9]+ (passed|failed|error)|no tests ran' "$log" | tail -1 | tr -d '=')
@@ -36,4 +36,7 @@ export -f one; export variant D SRC L here
 } | xargs -P "$P" -L 1 bash -c 'one "$0" "$1" '"$*"
 sort "$L/summary.tsv" -o "$L/summary.tsv"
 awk -F'\t' '$3 != 0' "$L/summary.tsv"
+# Reports of every process, children included (SAN_HALT=0 lets a file pass with a report in it).
+grep -hE "ERROR: AddressSanitizer|runtime error:" "$L"/report__* 2>/dev/null | sed -E 's/0x[0-9a-f]+/0x?/g' | sort | uniq -c
+echo "files with reports: $(ls "$L"/report__* 2>/dev/null | wc -l)"
 echo "files: $(wc -l < "$L/summary.tsv"), nonzero rc: $(awk -F'\t' '$3 != 0' "$L/summary.tsv" | wc -l)"

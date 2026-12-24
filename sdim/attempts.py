@@ -94,6 +94,16 @@ ships under a new value of `min_round` (for example "auto2") and never retunes "
 of the samplers is the one the fingerprints of sdim pin. xtim's stream is a different one, so the
 values agree with xtim's in law, not row for row.
 
+## Decisions
+
+`compile_attempts(circuit, stages, decisions=True)` reads the `DECISION` records of the circuit too. The
+program's sampler is then the one of `sdim.magic.compile_decision_sampler`, or a state vector for a circuit with
+a Born decision (`sdim.port` has the same rule), whose `sample` returns
+(detectors, observables, decisions), the decisions as raw values mod q. `sample_until_accept` reads the
+detectors of that stream. The law of the attempts is the same with and without decisions, but the two
+streams differ, so a seed gives other rows. Without `decisions=True` a program ignores `DECISION`
+records and its rows are those of the same circuit without them.
+
 ## Cost
 
 Compiling costs the model and, per mechanism with r rows, an elimination of r vectors on the
@@ -106,6 +116,8 @@ multiplies fractions whose denominators are powers of q and of 2 without a loop 
 
 from __future__ import annotations
 
+import functools
+import hashlib
 import math
 import operator
 from dataclasses import dataclass
@@ -211,13 +223,29 @@ class AttemptProgram:
             above the exact bound. It can underflow to 0.0 although the exact bound is positive.
         log10_accept_lower_bound (float): Its base-10 logarithm, which does not underflow.
         harmless (tuple): h_m of every mechanism, as exact fractions.
+        p_factor (float or None): The factor that the noise was scaled by, None for no scaling.
+        text_sha256 (str or None): The SHA-256 of the source circuit in the .chp format, before
+            `p_factor`, as hexadecimal digits. Two programs with the same value sample the same
+            circuit, so it tells whether a stored result belongs to a circuit. None for a model.
+        decisions: With `decisions=True` the `sdim.magic.DecisionModel` that is sampled, or an object with its
+            `model`, `classes` and `compile_sampler` for a circuit with a Born decision, otherwise None.
     """
 
     __slots__ = ("model", "backend", "dimension", "num_detectors", "stage_of_detector", "num_stages",
-                 "harmless", "accept_lower_bound", "log10_accept_lower_bound", "_order", "_order_stage", "_dtype")
+                 "harmless", "accept_lower_bound", "log10_accept_lower_bound", "_order", "_order_stage", "_dtype",
+                 "decisions", "p_factor", "_circuit", "_digest")
 
     def __init__(self, *args, **kwargs):
         raise TypeError("AttemptProgram has no public constructor: use sdim.attempts.compile_attempts")
+
+    @property
+    def text_sha256(self) -> str | None:
+        """The SHA-256 of the source circuit, see the class. Computed when it is first read."""
+        if self._digest is None and self._circuit is not None:
+            from .circuit_io import _circuit_text
+            text = _circuit_text(self._circuit.circuit())
+            object.__setattr__(self, "_digest", hashlib.sha256(text.encode()).hexdigest())
+        return self._digest
 
     def __setattr__(self, name, value):
         raise AttributeError(f"an AttemptProgram is read-only (cannot set {name!r})")
@@ -238,8 +266,11 @@ class AttemptProgram:
             seed: The seed, as the samplers of `sdim.magic` and `sdim.dem` take it.
 
         Returns:
-            A `MagicSampler` or a `CompiledDemSampler` with the narrowest dtype that holds q - 1.
+            A `MagicSampler`, a `CompiledDemSampler` or, for a program with decisions, a
+                `DecisionSampler`, with the narrowest dtype that holds q - 1.
         """
+        if self.decisions is not None:
+            return self.decisions.compile_sampler(seed, self._dtype)
         if self.backend == "magic":
             from .magic import MagicSampler
             return MagicSampler(self.model, seed, self._dtype)
@@ -357,12 +388,18 @@ def _rank(vectors: list, d: int) -> int:
     return rank
 
 
+@functools.lru_cache(maxsize=1024)
+def _harmless_uniform(p: float, k: int, d: int) -> Fraction:
+    """1 - p + p / d^k. The mechanisms of a circuit share few values of p and k."""
+    p = Fraction(p)
+    return 1 - p + p / Fraction(d) ** k
+
+
 def _harmless(p: float, rows: list, table, d: int) -> Fraction:
     """h of one mechanism: rows are the restricted rows (dicts), one per generator or table coordinate."""
-    p = Fraction(float(p))
     if table is None:
-        k = _rank(rows, d)
-        return 1 - p + p / Fraction(d) ** k
+        return _harmless_uniform(float(p), _rank(rows, d), d)
+    p = Fraction(float(p))
     # The exact sum of the rows, not the float total: the float total can round below the sum, and
     # the ratio good / total would then exceed 1.
     total = Fraction(0)
@@ -443,7 +480,8 @@ def _log10(x: Fraction) -> float:
 
 
 # ------------------------------------------------------------------------------------------------ compile
-def _model_of(source, merge: bool):
+def _model_of(source, merge: bool, names=None):
+    """The exact model of `source` and its backend. `names` is the set of its gate names, where it is known."""
     from .dem import DetectorErrorModel
     from .magic import MagicDetectorErrorModel, MagicModel, model
     if isinstance(source, (MagicModel, MagicDetectorErrorModel)):
@@ -454,7 +492,9 @@ def _model_of(source, merge: bool):
                              "sampled; compile the attempts from the circuit or from the exact model")
         return source, "dem"
     if isinstance(source, Circuit):
-        if any(op.name in _MAGIC_GATES for op in source.operations):
+        if names is None:
+            names = (op.name for op in source.operations)
+        if any(name in _MAGIC_GATES for name in names):
             return model(source, merge=merge), "magic"
         return DetectorErrorModel.from_circuit(source, merge=merge), "dem"
     raise TypeError(f"compile_attempts takes a Circuit, a MagicModel, a MagicDetectorErrorModel or a "
@@ -462,7 +502,7 @@ def _model_of(source, merge: bool):
 
 
 def compile_attempts(source, stage_of_detector, *, num_stages=None, p_factor: float | None = None,
-                     merge: bool = True) -> AttemptProgram:
+                     merge: bool = True, decisions: bool = False) -> AttemptProgram:
     """
     Compiles an attempt circuit with its stage map, and proves P(accept) > 0 or refuses by name.
 
@@ -481,6 +521,9 @@ def compile_attempts(source, stage_of_detector, *, num_stages=None, p_factor: fl
             probabilities. Defaults to None, which leaves the circuit as it is.
         merge (bool): For a circuit, whether the model merges mechanisms on one line. The law is the
             same either way. Defaults to True.
+        decisions (bool): For a circuit, also sample its `DECISION` records: the sampler of the program
+            returns them as a third array. It is another stream, so a seed gives other rows than
+            without them. Defaults to False.
 
     Returns:
         AttemptProgram: The program, with its proof.
@@ -489,17 +532,41 @@ def compile_attempts(source, stage_of_detector, *, num_stages=None, p_factor: fl
         AttemptRefusal: `ATTEMPT_STAGE_MAP` for a stage map that does not fit, and
             `ATTEMPT_ACCEPT_NOT_PROVABLE` when a mechanism gives a harmless fault with probability 0.
         MagicCircuitError: As `sdim.magic.analyze` raises, for a circuit with non-Clifford gates
-            that is refused.
+            that is refused. With `decisions=True` as `sdim.magic.decision_model` raises, except for a Born decision,
+            and `STATE_TOO_LARGE` for one whose shots need too large a state.
         ValueError: As `DetectorErrorModel.from_circuit` raises, for a Clifford circuit with a
             detector that is random without noise.
         TypeError: If `source` is of another type.
     """
+    # The digest's copy and the compile read the same fields. Sharing them costs some 30 us, more than it saves
+    # on a small circuit.
+    if isinstance(source, Circuit) and len(source.__dict__["operations"]) > 2000:
+        from ._backend import shared_instruction_fields
+        with shared_instruction_fields():
+            return _compile_attempts(source, stage_of_detector, num_stages, p_factor, merge, decisions)
+    return _compile_attempts(source, stage_of_detector, num_stages, p_factor, merge, decisions)
+
+
+def _compile_attempts(source, stage_of_detector, num_stages, p_factor, merge: bool, decisions: bool) -> AttemptProgram:
+    kept = names = None
+    if isinstance(source, Circuit):
+        from .circuit_io import Snapshot
+        kept = Snapshot(source)
+        names = kept.names
     if p_factor is not None:
         if not isinstance(source, Circuit):
             raise TypeError("p_factor scales the noise of a circuit; pass a Circuit, or scale the model yourself")
         from ._magic_tools import scale_noise
-        source = scale_noise(source, float(p_factor), 1.0)
-    mdl, backend = _model_of(source, merge)
+        source, names = scale_noise(source, float(p_factor), 1.0), None
+    decided = None
+    if decisions:
+        if not isinstance(source, Circuit):
+            raise TypeError(f"decisions=True reads the DECISION records of a Circuit, not a {type(source).__name__}")
+        from ._born_decisions import port_decisions
+        decided = port_decisions(source, merge=merge)
+        mdl, backend = decided.model, "magic"
+    else:
+        mdl, backend = _model_of(source, merge, names)
     n_det = (mdl._axes.num_detectors if backend == "magic" else int(mdl.num_detectors))
     stage, n_st = _stage_array(stage_of_detector, n_det, num_stages)
     hs = _prove(mdl, backend, stage >= 0)
@@ -515,7 +582,8 @@ def compile_attempts(source, stage_of_detector, *, num_stages=None, p_factor: fl
                         ("stage_of_detector", stage), ("num_stages", n_st), ("harmless", hs),
                         ("accept_lower_bound", _float_down(bound)), ("log10_accept_lower_bound", _log10(bound)),
                         ("_order", order), ("_order_stage", stage[order].astype(np.uint8)),
-                        ("_dtype", _sample_dtype("auto", d))):
+                        ("_dtype", _sample_dtype("auto", d)), ("decisions", decided),
+                        ("p_factor", None if p_factor is None else float(p_factor)), ("_circuit", kept), ("_digest", None)):
         object.__setattr__(prog, name, value)
     return prog
 
@@ -551,6 +619,42 @@ def _check_seed(seed):
     except (TypeError, ValueError) as e:
         raise AttemptRefusal("ATTEMPT_SEED", f"seed {seed!r} is not a valid seed: {e}") from None
     return seed
+
+
+def _splitmix64(x: int) -> int:
+    """The 64-bit finalizer of x + 0x9E3779B97F4A7C15 (Steele, Lea, Flood 2014)."""
+    mask = (1 << 64) - 1
+    z = (x + 0x9E3779B97F4A7C15) & mask
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9 & mask
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EB & mask
+    return z ^ (z >> 31)
+
+
+def _segment_seed(seed: int, segment: int) -> int:
+    """
+    The seed of piece number `segment` of a long run that is split into pieces, each a call of its own.
+
+    It is `seed` for piece 0 and splitmix64(seed ^ splitmix64(segment)) for the others, as xtim's `segment_seed`. The
+    pieces of one seed have different seeds. sdim does not split its own stream, so no call here uses it.
+
+    Args:
+        seed (int): In [0, 2^64). A larger one is refused, since the rule reads 64 bits.
+        segment (int): The number of the piece, in [0, 2^64).
+
+    Raises:
+        AttemptRefusal: `ATTEMPT_SEED` or `ATTEMPT_ARGUMENT`.
+    """
+    values = []
+    for code, name, v in (("ATTEMPT_SEED", "seed", seed), ("ATTEMPT_ARGUMENT", "segment", segment)):
+        try:
+            value = -1 if isinstance(v, (bool, np.bool_)) else operator.index(v)
+        except TypeError:
+            value = -1
+        if not 0 <= value < 1 << 64:
+            raise AttemptRefusal(code, f"{name} must be an int in [0, 2^64), got {v!r}")
+        values.append(value)
+    seed, segment = values
+    return seed if segment == 0 else _splitmix64(seed ^ _splitmix64(segment))
 
 
 def sample_until_accept(program: AttemptProgram, rows: int, seed, *, min_round=1) -> UntilAccept:
@@ -614,7 +718,7 @@ def _run(program, sampler, rows: int, min_round, n_st: int) -> UntilAccept:
         pos = 0
         while pos < n:
             k = min(_DRAW_CHUNK, n - pos)
-            det, _ = sampler.sample(k)
+            det = sampler.sample(k)[0]
             calls += 1
             st[pos:pos + k] = _classify(det, order, order_stage)
             pos += k

@@ -33,6 +33,7 @@
 #include <cstdint>
 #include <new>
 #include <vector>
+#include "signals.hpp"
 
 namespace nb = nanobind;
 
@@ -759,8 +760,7 @@ int emit(PyObject* operations, StoreHint& hint, PyObject* gate_data, PyObject* g
             table = nb::steal(PyObject_Vectorcall(function, args, 4, nullptr));
             if (!table.is_valid()) {
                 // Python checks the call again and raises the error itself.
-                if (!PyErr_ExceptionMatches(PyExc_Exception)) return -1;
-                PyErr_Clear();
+                if (!sdim_native::drop_expected_error()) return -1;
                 return 0;
             }
         }
@@ -1148,7 +1148,6 @@ void keep(std::vector<Resolved>& list, PyObject* gate_name, bool has_control, bo
     r.defaults = Py_NewRef(defaults);
     r.last_given = nullptr;
     ++resolved_generation;
-    list.push_back(r);
 }
 
 // The pristine copy that gate_data is, or nullptr.
@@ -1198,6 +1197,7 @@ int append(PyObject* circuit, PyObject* gate_name, PyObject* control, PyObject* 
     PyObject* operations = PyDict_GetItemWithError(fields, s_operations);
     if (operations == nullptr || (PyObject*)Py_TYPE(operations) != store_type) return PyErr_Occurred() ? -1 : 0;
     if (store_slot(operations, store_slots.closed) != Py_False) return 0;
+    if (store_slot(operations, store_slots.rows) == nullptr) return 0;      // it has only its text yet
     PyObject* gate_data = PyDict_GetItemWithError(fields, s_gate_data);
     if (gate_data == nullptr || (PyObject*)Py_TYPE(gate_data) != gate_data_type) return PyErr_Occurred() ? -1 : 0;
     PyObject* make = PyDict_GetItemWithError(circuit_globals, s_make_instructions);
@@ -1294,35 +1294,6 @@ PyObject* append_known(PyObject*, PyObject* const* args, Py_ssize_t nargs) {
     if (done < 0) return nullptr;
     if (done) Py_RETURN_TRUE;
     Py_RETURN_FALSE;
-}
-
-// append_rows(circuit, rows, start) -> int: append_known for the calls (gate name, control, target, params or
-// None) of the list rows from start on. The index of the first item it leaves to Python, or len(rows).
-PyObject* append_rows(PyObject*, PyObject* const* args, Py_ssize_t nargs) {
-    if (nargs != 3 || !PyList_CheckExact(args[1])) {
-        PyErr_SetString(PyExc_TypeError, "append_rows takes a circuit, a list and an int");
-        return nullptr;
-    }
-    Py_ssize_t at = PyLong_AsSsize_t(args[2]);
-    if (at < 0) {
-        if (!PyErr_Occurred()) PyErr_SetString(PyExc_ValueError, "append_rows starts at 0 or later");
-        return nullptr;
-    }
-    // The size is read each time: a call can run Python code.
-    for (; known_calls != nullptr && at < PyList_GET_SIZE(args[1]); ++at) {
-        nb::object item = nb::borrow(PyList_GET_ITEM(args[1], at));
-        if (!PyTuple_CheckExact(item.ptr()) || PyTuple_GET_SIZE(item.ptr()) != 4) break;
-        PyObject* given = PyTuple_GET_ITEM(item.ptr(), 3);
-        if (given != Py_None && !PyDict_CheckExact(given)) break;
-        // A copy, as the ** of a call makes: the defaults are added to it and the row can keep it.
-        nb::object params = nb::steal(given == Py_None ? PyDict_New() : PyDict_Copy(given));
-        if (!params.is_valid()) return nullptr;
-        const int done = append(args[0], PyTuple_GET_ITEM(item.ptr(), 0), PyTuple_GET_ITEM(item.ptr(), 1),
-                                PyTuple_GET_ITEM(item.ptr(), 2), params.ptr());
-        if (done < 0) return nullptr;
-        if (!done) break;
-    }
-    return PyLong_FromSsize_t(at);
 }
 
 bool intern_names() {
@@ -1533,23 +1504,25 @@ PyObject* gate_table_copy(PyObject*, PyObject* const* args, Py_ssize_t nargs) {
     Py_RETURN_NONE;
 }
 
-// These are plain C functions, which no C++ exception may leave.
-template <PyObject* (*function)(PyObject*, PyObject* const*, Py_ssize_t)>
-PyObject* guarded(PyObject* self, PyObject* const* args, Py_ssize_t nargs) {
+// f as a plain C function, which no C++ exception may leave.
+template <PyObject* (*f)(PyObject*, PyObject* const*, Py_ssize_t)>
+PyObject* guarded(PyObject* self, PyObject* const* args, Py_ssize_t nargs) noexcept {
     try {
-        return function(self, args, nargs);
+        return f(self, args, nargs);
+    } catch (nb::python_error& e) {
+        e.restore();
     } catch (const std::bad_alloc&) {
-        return PyErr_NoMemory();
+        PyErr_NoMemory();
+    } catch (const std::exception& e) {
+        PyErr_SetString(PyExc_RuntimeError, e.what());
     }
+    return nullptr;
 }
 
 PyMethodDef methods[] = {
     {"append_known", (PyCFunction)(void (*)(void))guarded<append_known>, METH_FASTCALL,
      "append_known(circuit, gate_name, control, target, kwargs): the block of a known add_gate or "
      "add_gates call (see sdim.circuit._KNOWN_CALLS), appended; False for a call that Python handles."},
-    {"append_rows", (PyCFunction)(void (*)(void))guarded<append_rows>, METH_FASTCALL,
-     "append_rows(circuit, rows, start): append_known for a list of calls (see sdim.circuit.Circuit._append_rows); "
-     "the index of the first one that Python handles, or the length of the list."},
     {"circuit_append_configure", (PyCFunction)(void (*)(void))guarded<configure>, METH_FASTCALL,
      "Gives append_known _KNOWN_CALLS, GateData, Circuit, _OperationStore, the globals of sdim.circuit "
      "and GateData.get_gate_name (and optionally get_gate_id) as sdim.gatedata defines them."},
@@ -1560,6 +1533,10 @@ PyMethodDef methods[] = {
 };
 
 }  // namespace
+
+int append_call(PyObject* circuit, PyObject* gate_name, PyObject* control, PyObject* target, PyObject* kwargs) {
+    return known_calls == nullptr ? 0 : append(circuit, gate_name, control, target, kwargs);
+}
 
 void bind_circuit_append(nb::module_& m) {
     if (PyModule_AddFunctions(m.ptr(), methods) < 0) throw nb::python_error();

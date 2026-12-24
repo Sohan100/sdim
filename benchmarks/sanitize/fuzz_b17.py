@@ -81,6 +81,13 @@ def model(rng, q):
     return c, DetectorErrorModel.from_circuit(c)
 
 
+def listed(model):
+    """plain() of a line model, with the mechanisms listed: a backend may hold them in a lazy store."""
+    fields = {k: getattr(model, k) for k in vars(model) if not k.startswith("_")}
+    fields["mechanisms"] = list(fields["mechanisms"])
+    return plain(fields)
+
+
 def decoders():
     out = []
     try:
@@ -125,7 +132,7 @@ def run_dem(cases, seed0):
             for k in (0, 1, 2):
                 call(f"{tag} cs.fc{k} {shots}", lambda: s.sample_with_fault_count(k, shots))
         call(f"{tag} to_lines", lambda: dem.to_lines(approximate=True))
-        call(f"{tag} gen_lines", lambda: plain(dem.to_generator_lines(approximate=True)))
+        call(f"{tag} gen_lines", lambda: listed(dem.to_generator_lines(approximate=True)))
         p = Program(c)
         call(f"{tag} prog det {shots}", seeded(i, lambda: p.sample_detectors(shots, bit_packed=q == 2)))
         call(f"{tag} prog meas {shots}", seeded(i, lambda: p.sample_measurements(shots)))

@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <cstring>
 #include <map>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -131,17 +132,19 @@ void read_tables(nb::handle given, nb::handle ids, Tables& tables) {
 }
 
 // The tables of sdim.stim_io, converted once. They hold every gate name, so a read does not change them.
-Tables& tables_of(nb::handle given, nb::handle ids) {
-    static Tables* kept = nullptr;
+// A read keeps the tables it was given until its end: another thread gets the turn while they are made or
+// read (make_circuit runs Python), and may then put new ones here.
+std::shared_ptr<Tables> tables_of(nb::handle given, nb::handle ids) {
+    static std::shared_ptr<Tables> kept;
     static PyObject* from = nullptr;
     if (from != given.ptr()) {
-        auto* made = new Tables();
+        auto made = std::make_shared<Tables>();
         read_tables(given, ids, *made);
-        delete kept;
         kept = made;
         Py_XSETREF(from, Py_NewRef(given.ptr()));
+        return made;
     }
-    return *kept;
+    return kept;
 }
 
 // ---------------------------------------------------------------------------- text to steps
@@ -1045,11 +1048,11 @@ public:
         }
     }
 
-    // LOGICAL_OBSERVABLE k over the records of terms, absolute record numbers.
-    void observable(const std::vector<std::int64_t>& terms, std::int64_t records) {
+    // LOGICAL_OBSERVABLE number `index` over the records of terms, absolute record numbers.
+    void observable(std::int64_t index, const std::vector<std::int64_t>& terms, std::int64_t records) {
         lookbacks_.clear();
         for (std::int64_t r : terms) lookbacks_.push_back(r - records);
-        terms_row("LOGICAL_OBSERVABLE", observable_head_, records);
+        terms_row("LOGICAL_OBSERVABLE", observable_head_, records, static_cast<std::int32_t>(index) + 1);
     }
 
 private:
@@ -1137,12 +1140,12 @@ private:
                                 static_cast<std::int64_t>(ends_.size()), d_, records));
     }
 
-    void terms_row(const char* name, std::int64_t& head, std::int64_t records) {
+    void terms_row(const char* name, std::int64_t& head, std::int64_t records, std::int32_t body = 0) {
         Gate& g = named(name, name[0] == 'D' ? detector_ : observable_);
         terms_head(g, head);
         coefs_.assign(lookbacks_.size(), 1);
         check(store_.terms_row(head, g.number, lookbacks_.data(), coefs_.data(),
-                               static_cast<std::int64_t>(lookbacks_.size()), d_, records));
+                               static_cast<std::int64_t>(lookbacks_.size()), d_, records, body));
     }
 
     void row(const Step& s, std::int64_t& records) {
@@ -1455,7 +1458,8 @@ nb::object read_stim(nb::handle text, std::int64_t d, nb::handle tables_given, n
             return nb::none();
         }
         const std::string_view view(data, static_cast<std::size_t>(size));
-        Tables& tables = tables_of(tables_given, ids);
+        const std::shared_ptr<Tables> held = tables_of(tables_given, ids);
+        Tables& tables = *held;
         Program program;
         {
             const bool braces = view.find_first_of("{}") != std::string_view::npos;
@@ -1489,7 +1493,7 @@ nb::object read_stim(nb::handle text, std::int64_t d, nb::handle tables_given, n
         const std::vector<std::int64_t> none;
         for (std::int64_t k = 0; k < num_observables; ++k) {
             const auto found = info.observables.find(k);
-            writer.observable(found == info.observables.end() ? none : found->second, records);
+            writer.observable(k, found == info.observables.end() ? none : found->second, records);
         }
         nb::object ancilla = program.ancilla ? int_object(n_stim) : nb::none();
         return nb::make_tuple(circuit, info.qubit_coords, info.detector_coords, info.detectors, info.output_qubits,

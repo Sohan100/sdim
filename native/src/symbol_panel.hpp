@@ -24,6 +24,12 @@ public:
         data_ = store_.get() + ((64 - at % 64) % 64) / 8;
     }
     std::uint64_t* data() const { return data_; }
+    // The same words, which have to live longer than the view.
+    LineStore view() const {
+        LineStore made;
+        made.data_ = data_;
+        return made;
+    }
 
 private:
     std::unique_ptr<std::uint64_t[]> store_;
@@ -61,8 +67,10 @@ public:
 
     SymbolPanel() = default;
     SymbolPanel(std::int64_t L, const ColumnKernels& kernels);
-    // The columns of the outcomes, one after the other.
-    void make(const std::uint64_t* noted, const std::vector<Note>& notes);
+    // Takes the columns of the outcomes, one after the other.  Then fill() has to make each of the kGroups tables, in
+    // any order and also at once on several threads.
+    void prepare(const std::uint64_t* noted, const std::vector<Note>& notes);
+    void fill(int t);
     void apply(std::uint64_t* column, std::uint32_t& kappa) const;
 
 private:
@@ -80,6 +88,8 @@ private:
     LineStore tables_, keep_;
     std::vector<Bits4> reads_;
     std::vector<Group> groups_;
+    std::vector<Note> notes_;
+    std::uint64_t rows_of_[kNotes], before_of_[kNotes];     // for each outcome alone, as in Group
 };
 
 }  // namespace sdim_native

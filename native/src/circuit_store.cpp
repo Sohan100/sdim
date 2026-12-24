@@ -117,7 +117,7 @@ const SlotName slot_names[] = {
     {&StoreSlots::checked, "_checked"}, {&StoreSlots::exposed, "_exposed"},
     {&StoreSlots::lock, "lock"}, {&StoreSlots::made, "made"}, {&StoreSlots::taken, "taken"}, {&StoreSlots::bare, "_bare"},
     {&StoreSlots::known_heads, "_known_heads"}, {&StoreSlots::leaves, "leaves"}, {&StoreSlots::joined, "joined"},
-    {&StoreSlots::head_table, "_head_table"},
+    {&StoreSlots::head_table, "_head_table"}, {&StoreSlots::version, "version"}, {&StoreSlots::indexed, "indexed"},
 };
 
 bool find_slots(PyObject* type, StoreSlots& found) {
@@ -155,10 +155,23 @@ void configure_slots() {
     if (!find_store_class()) throw nb::python_error();
 }
 
+nb::object next_version(PyObject* store) {
+    std::int64_t version = 0;
+    PyObject* held = store_slot(store, store_slots.version);
+    if (held == nullptr || !instruction_int64(held, version)) throw nb::type_error("a store has no version");
+    nb::object next = nb::steal(PyLong_FromLongLong(version + 1));
+    if (!next.is_valid()) throw nb::python_error();
+    return next;
+}
+
 bool is_other_store(PyObject* store) {
     PyObject* type = reinterpret_cast<PyObject*>(Py_TYPE(store));
     if (!find_store_class()) return false;
-    if (type == store_class) return true;
+    if (type == store_class) {
+        if (store_slot(store, store_slots.rows) != nullptr) return true;
+        const nb::object held = nb::borrow(store);
+        return nb::steal(PyObject_CallMethod(store, "_read_in", nullptr)).is_valid();
+    }
     // A subclass, or the class of another interpreter: the same slots at the same places.
     StoreSlots found;
     bool same = find_slots(type, found);
@@ -505,7 +518,8 @@ std::int64_t StoreWriter::block(const std::int64_t* pairs, std::int64_t n) {
 }
 
 bool StoreWriter::terms_row(std::int64_t head, std::int32_t gate, const std::int64_t* records,
-                            const std::int64_t* coefs, std::int64_t n, std::int64_t q, std::int64_t records_before) {
+                            const std::int64_t* coefs, std::int64_t n, std::int64_t q, std::int64_t records_before,
+                            std::int32_t body) {
     if (q < 1) {
         PyErr_SetString(PyExc_ValueError, "the dimension of a sum of records is at least 1");
         return false;
@@ -531,7 +545,7 @@ bool StoreWriter::terms_row(std::int64_t head, std::int32_t gate, const std::int
     }
     const std::int64_t param = block(pairs.data(), static_cast<std::int64_t>(used / 2));
     return param != 0
-           && put(StoreRow{gate, static_cast<std::int32_t>(head), 0, param, kRecordTerms, 0}, nullptr, nullptr, 1);
+           && put(StoreRow{gate, static_cast<std::int32_t>(head), 0, param, kRecordTerms, body}, nullptr, nullptr, 1);
 }
 
 bool StoreWriter::terms_rows(std::int64_t head, std::int32_t gate, const std::int64_t* records,
@@ -882,7 +896,7 @@ nb::object store_tuples(nb::handle store, std::int64_t start, std::int64_t stop)
             nb::object targets = row.kind & kHasTargets ? int_list(view.targets, from, row.end) : nb::none();
             nb::object params = row_params(store.ptr(), b);
             nb::object upper = nb::steal(PyObject_CallMethod(PyTuple_GET_ITEM(head.ptr(), 3), "upper", nullptr));
-            nb::object kind = nb::steal(PyLong_FromLong(row.kind & (kHasQudits | kHasTargets | kOwnValues)));
+            nb::object kind = nb::steal(PyLong_FromLong(row.kind & (kHasQudits | kHasTargets | kOwnValues | kOwnLists)));
             if (!controls.is_valid() || !upper.is_valid() || !kind.is_valid()) throw nb::python_error();
             block = nb::steal(PyTuple_Pack(8, controls.ptr(), targets.ptr(), PyTuple_GET_ITEM(head.ptr(), 1), kind.ptr(),
                                            params.ptr(), PyTuple_GET_ITEM(head.ptr(), 0), upper.ptr(),
@@ -894,13 +908,21 @@ nb::object store_tuples(nb::handle store, std::int64_t start, std::int64_t stop)
     return out;
 }
 
-// The params of one operation of a row marked kOwnValues: a copy of the row's dict and of the dicts in it.
-nb::object own_params(PyObject* params) {
+// The params of one operation of a row marked kOwnValues: a copy of the row's dict and of the dicts in it,
+// and with kOwnLists of the lists and numpy arrays in it too.
+nb::object own_params(PyObject* params, bool lists) {
     nb::object made = nb::steal(PyDict_Copy(params));
     if (!made.is_valid()) throw nb::python_error();
     PyObject *key, *value;
     Py_ssize_t at = 0;
     while (PyDict_Next(made.ptr(), &at, &key, &value)) {
+        const bool array = lists && std::strcmp(Py_TYPE(value)->tp_name, "numpy.ndarray") == 0;
+        if (array || (lists && PyList_CheckExact(value))) {
+            nb::object copy = nb::steal(array ? PyObject_CallMethod(value, "copy", nullptr)
+                                              : PyList_GetSlice(value, 0, PyList_GET_SIZE(value)));
+            if (!copy.is_valid() || PyDict_SetItem(made.ptr(), key, copy.ptr()) < 0) throw nb::python_error();
+            continue;
+        }
         if (!PyDict_CheckExact(value)) continue;
         // A table as add_gate makes one for each call: with key tuples of its own too.
         nb::object copy = nb::steal(PyDict_New());
@@ -967,7 +989,7 @@ nb::object store_instructions(nb::handle store, nb::handle cls, std::int64_t sta
                 upper = nb::steal(PyObject_CallMethod(PyTuple_GET_ITEM(head.ptr(), 3), "upper", nullptr));
                 if (!upper.is_valid()) throw nb::python_error();
             }
-            nb::object values_of = own ? own_params(params.ptr()) : params;
+            nb::object values_of = own ? own_params(params.ptr(), row.kind & kOwnLists) : params;
             nb::object made = nb::steal(type->tp_new(type, empty.ptr(), nullptr));
             nb::object q = row.kind & kHasQudits ? nb::steal(PyLong_FromLongLong(qudits[i])) : nb::none();
             nb::object t = row.kind & kHasTargets ? nb::steal(PyLong_FromLongLong(targets[i])) : nb::none();
@@ -976,6 +998,7 @@ nb::object store_instructions(nb::handle store, nb::handle cls, std::int64_t sta
                                    PyTuple_GET_ITEM(head.ptr(), 1), PyTuple_GET_ITEM(head.ptr(), 2), values_of.ptr()};
             for (int f = 0; f < 7; ++f)
                 if (PyObject_SetAttr(made.ptr(), names[f], values[f]) < 0) throw nb::python_error();
+            if (row.body > 0 && !set_stim_index(made.ptr(), row.body - 1)) throw nb::python_error();
             if (PyList_Append(out.ptr(), made.ptr()) < 0) throw nb::python_error();
         }
     }
@@ -1128,11 +1151,13 @@ nb::object store_arrays(nb::handle store, bool sums) {
 // The writer's methods that Python has no other way to reach, for the tests.
 void store_open_loop(nb::handle store, std::int64_t repetitions) {
     check_store(store);
+    nb::setattr(store, "version", next_version(store.ptr()));
     if (!StoreWriter(store.ptr()).open_loop(repetitions)) throw nb::python_error();
 }
 
 void store_close_loop(nb::handle store) {
     check_store(store);
+    nb::setattr(store, "version", next_version(store.ptr()));
     if (!StoreWriter(store.ptr()).close_loop()) throw nb::python_error();
 }
 

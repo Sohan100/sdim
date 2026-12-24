@@ -10,6 +10,8 @@ import re
 
 import numpy as np
 
+from ._observable_sums import one_added_up
+
 _SUM = re.compile(r"\s*rec\[\s*-?\d+\s*\](\s*\+\s*rec\[\s*-?\d+\s*\])*\s*")
 _RECORD = re.compile(r"rec\[\s*(-?\d+)\s*\]")
 
@@ -34,7 +36,7 @@ class _Writer:
         lines, begin, row = [], start, start
         while row < stop:
             gate = self.gates[row]
-            if gate not in (_LOOP_GATE, 19, 20, 33, 35):
+            if gate not in (_LOOP_GATE, 19, 20, 33, 35, 40):
                 if gate == 14 or gate == 15:
                     self.records += self.ends[row] - (self.ends[row - 1] if row else 0)
                 row += 1
@@ -107,14 +109,25 @@ class _Writer:
 def to_stim_loops(circuit) -> str:
     """
     The text of `to_stim(circuit)`, a circuit at q = 2, with the loops that the circuit keeps as `REPEAT` blocks.
-    Reading it gives the same instructions.  It is the text of `to_stim`, written out, when the circuit's
-    list of instructions has been made or a loop doesn't have the same text in each round.
+    Reading it gives the same instructions.  A loop whose text is not the same in each round is written out.  It
+    is the text of `to_stim` when the circuit's list of instructions has been made.
     """
-    from .circuit import _ROW_TYPE, _LOOP_GATE
-    from .program import _circuit_lock, _open_store
-    from .stim_io import to_stim
+    circuit = one_added_up(circuit, places=False)
+    from . import _ancilla, _tags, gatedata
+    from ._observables import has_parts
+    from .stim_io import _to_stim_native, to_stim
     if int(circuit.dimension) != 2:
         return to_stim(circuit)             # which raises
+    if gatedata._TAGS and _tags.has_tags(circuit) or has_parts(circuit):
+        return to_stim(circuit)
+    ancilla = _ancilla.ancilla_of(circuit)
+    written = _to_stim_native(circuit, None, ancilla, blocks=True)
+    if written is not None:
+        return written[0]
+    if ancilla is not None:
+        return to_stim(circuit)
+    from .circuit import _LOOP_GATE, _ROW_TYPE, _open_store
+    from .program import _circuit_lock
     with _circuit_lock(circuit):
         store = _open_store(circuit)
         if store is not None:

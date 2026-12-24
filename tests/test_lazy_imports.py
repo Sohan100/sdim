@@ -585,6 +585,242 @@ def test_import_sdim_initializes_importlib():
     assert out.returncode == 0, out.stderr
 
 
+# What `from sdim import Circuit, Program, read_circuit` may load on top of NumPy. A name that appears
+# here or in the set below costs every new process its import, so load it where it is first used
+# instead, unless a start really needs it. Every sampling call asks sdim._observable_sums whether joined circuits
+# have an observable in common.
+_START_SDIM = {
+    "sdim", "sdim._ancilla", "sdim._backend", "sdim._class_math", "sdim._extension", "sdim._gc", "sdim._geometric",
+    "sdim._lazy_jit", "sdim._observable_sums", "sdim._primes", "sdim._program_ir", "sdim._random", "sdim._records", "sdim._sampling",
+    "sdim._tls", "sdim.circuit", "sdim.circuit_io", "sdim.dem_fast", "sdim.frame_packed", "sdim.gatedata",
+    "sdim.pauli_channel", "sdim.program", "sdim.tableau", "sdim.tableau._draws", "sdim.tableau.dataclasses",
+    "sdim.tableau.tableau_composite", "sdim.tableau.tableau_gates", "sdim.tableau.tableau_optimized",
+    "sdim.tableau.tableau_prime", "sdim.tableau.tableau_runner", "sdim._streams"}
+# Standard library modules that sdim itself asks for at the start. Which of the others NumPy has
+# already loaded differs between its releases.
+_START_STDLIB = {
+    "__future__", "_bisect", "_collections", "_functools", "_operator", "_random", "_sre", "_struct",
+    "_thread", "_typing", "_weakrefset", "array", "ast", "atexit", "bisect", "collections", "collections.abc",
+    "contextlib", "copy", "copyreg", "enum", "functools", "gc", "importlib", "itertools", "keyword", "math",
+    "numbers", "operator", "os", "random", "re", "re._casefix", "re._compiler", "re._constants", "re._parser",
+    "reprlib", "shlex", "struct", "typing", "types", "warnings", "weakref",
+}
+
+
+def _loaded_by(statements: str) -> list[str]:
+    return _run("\n".join([
+        "import sys",
+        "import numpy, numpy.random",
+        "before = set(sys.modules)",
+        statements,
+        "print(*sorted(set(sys.modules) - before))",
+    ]))[-1].split()
+
+
+def test_the_start_loads_only_these_modules():
+    loaded = _loaded_by("from sdim import Circuit, Program, read_circuit")
+    assert {m for m in loaded if m.split(".")[0] == "sdim"} == _START_SDIM
+    assert {m for m in loaded if m.split(".")[0] not in ("sdim", "numpy")} <= _START_STDLIB
+
+
+def test_from_stim_adds_only_these_modules():
+    loaded = _loaded_by("\n".join([
+        "from sdim import Circuit, Program, read_circuit",
+        "before = set(sys.modules)",
+        "from sdim.stim_io import from_stim",
+    ]))
+    assert {m for m in loaded if m.split(".")[0] == "sdim"} == {
+        "sdim.stim_io", "sdim._observables", "sdim._sweep", "sdim._tags"}
+    assert {m for m in loaded if m.split(".")[0] != "sdim"} <= {"math", "warnings"} | _START_STDLIB
+
+
+def test_the_modules_left_to_the_first_use_load_from_threads_at_once():
+    _run("\n".join([
+        "import sys, threading",
+        "from sdim.stim_io import from_stim",
+        "from sdim.circuit_io import _split_gate_line",
+        "sys.setswitchinterval(1e-6)",
+        "start = threading.Barrier(12)",
+        "failed = []",
+        "def use(k):",
+        "    start.wait()",
+        "    try:",
+        "        if k % 2:",
+        "            assert _split_gate_line(\"N1 0 noise_channel='f'\")[2] == ('noise_channel', 'f', True)",
+        "        else:",
+        "            from_stim('PAULI_CHANNEL_1(0.1, 0.2, 0.7) 0\\nM 0')",
+        "    except BaseException as error:",
+        "        failed.append(repr(error))",
+        "threads = [threading.Thread(target=use, args=(k,)) for k in range(12)]",
+        "for t in threads: t.start()",
+        "for t in threads: t.join()",
+        "assert not failed, failed",
+    ]))
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs os.fork")
+def test_a_child_forked_right_after_the_import_runs():
+    _run("\n".join([
+        "import os, sys",
+        "from sdim import Circuit, Program",
+        "pid = os.fork()",
+        "if pid == 0:",
+        "    import dataclasses",
+        "    from sdim.stim_io import from_stim",
+        "    shots = Program(from_stim('R 0\\nX_ERROR(0.1) 0\\nM 0\\nDETECTOR rec[-1]')).sample_detectors(4)",
+        "    assert len(dataclasses.fields(Circuit)) == 4",
+        "    os._exit(0)",
+        "assert os.waitpid(pid, 0)[1] == 0",
+    ]))
+
+
+# A first shot with no seed set draws its seed from the system and leaves numpy.random unloaded. Once it is
+# loaded, every shot draws from NumPy's global generator, as it always did.
+_SHOTS = "\n".join([
+    "import os, sys",
+    "from sdim import Program",
+    "from sdim.stim_io import from_stim",
+    "import numpy as np",
+    "text = 'R 0 1\\nX_ERROR(0.3) 0\\nDEPOLARIZE2(0.2) 0 1\\nM 0 1\\nDETECTOR rec[-1]\\nDETECTOR rec[-2]\\n'",
+    "program = Program(from_stim(text))",
+    "def shot(method, shots):",
+    "    return program.sample_detectors(shots, method=method)[0].tolist()",
+])
+_SWITCHES = [switched(False), switched(True)]
+
+
+def _without_extension() -> bool:
+    return _run("from sdim import _backend; print(_backend._native() is None)") == ["True"]
+
+
+def _numpy_loads_random() -> bool:
+    return _run("import numpy, sys; print('numpy.random' in sys.modules)") == ["True"]
+
+
+@pytest.mark.skipif(_numpy_loads_random(), reason="this NumPy loads numpy.random with `import numpy`")
+@pytest.mark.parametrize("switches", _SWITCHES)
+@pytest.mark.parametrize("method", ["frame", "dem"])
+def test_shots_without_a_seed_do_not_load_numpy_random(switches, method):
+    lines = _run("\n".join([
+        switches, _SHOTS,
+        f"rows = [shot({method!r}, shots) for shots in (1, 64, 64)]",
+        "print('numpy.random' in sys.modules)",
+        "print(rows[1] != rows[2])",
+        "from sdim import _backend",
+        "print(_backend._native() is None)",
+    ]))
+    # sdim.dem loads numpy.random itself, for the draws of a DetectorErrorModel, and without the extension the
+    # frame sampler draws with it too.
+    assert lines[:2] == [str(method == "dem" or lines[2] == "True"), "True"]
+
+
+@pytest.mark.parametrize("switches", _SWITCHES)
+@pytest.mark.parametrize("method", ["frame", "dem"])
+def test_a_numpy_seed_gives_the_same_rows_however_late_numpy_random_loads(switches, method):
+    def rows(load_first: bool, shots_before: int) -> list[str]:
+        return _run("\n".join([
+            "import numpy.random" if load_first else "",
+            switches, _SHOTS,
+            *[f"shot({method!r}, 3)"] * shots_before,
+            "np.random.seed(5)",
+            f"print(shot({method!r}, 1), shot({method!r}, 100))",
+            "print(np.random.randint(10 ** 9))",        # The shots left the generator where they did.
+        ]))
+
+    for shots_before in (0, 1, 2):
+        assert rows(False, shots_before) == rows(True, shots_before), shots_before
+
+
+def test_the_start_leaves_numpy_random_unloaded():
+    if _numpy_loads_random():
+        pytest.skip("this NumPy loads numpy.random with `import numpy`")
+    if _without_extension():
+        pytest.skip("without the extension the start loads numpy.random")
+    assert _run("\n".join([
+        "import sys",
+        "from sdim import Circuit, Program, read_circuit",
+        "from sdim.stim_io import from_stim",
+        "print('numpy.random' in sys.modules)",
+    ])) == ["False"]
+
+# Patterns that a short script needs for nothing, compiled at their first use.
+_PATTERNS_NOT_COMPILED = {
+    "circuit": ("_RECORD",), "circuit_io": ("_PROBABILITY", "_RECORD_WORD"), "gatedata": ("_FACTOR",),
+    "program": ("_RECORD_REFERENCE", "_REC_INDEXING", "_PLAIN_SUM", "_PLAIN_SUM_TERM"), "_tags": ("_TAGGED",),
+    "stim_io": ("_OBSERVABLE_PAULI", "_BAD_ESCAPE", "_QUBITS_IN_TARGETS"),
+}
+
+
+def test_patterns_are_compiled_at_their_first_use():
+    lines = ["import importlib"]
+    for module, names in _PATTERNS_NOT_COMPILED.items():
+        lines.append(f"m = importlib.import_module('sdim.{module}')")
+        for name in names:
+            # The first use answers as the pattern does, also through a reference taken before it.
+            lines.append(f"p = m.{name}; assert type(p).__name__ == '_LazyPattern', '{name}'")
+            lines.append(f"p.search(''); assert type(m.{name}).__name__ == 'Pattern', '{name}'")
+            lines.append(f"assert p.pattern == m.{name}.pattern and p.flags == m.{name}.flags, '{name}'")
+    _run("\n".join(lines))
+
+
+def test_a_first_frame_shot_needs_no_fractions():
+    lines = _run("\n".join([
+        switched(True),
+        "import sys, numpy",
+        "loaded = 'fractions' in sys.modules",
+        "from sdim import Circuit, Program",
+        "c = Circuit(2, 3)",
+        "c.add_gate('N1', 0, prob=0.1)",
+        "c.add_gate('N1', 0, prob=0.9)",       # above the share of a uniform Pauli: first events
+        "c.add_gate('N2', 0, 1, prob=1.0)",
+        "c.add_gate('M', [0, 1])",
+        "c.add_gate('DETECTOR', [-1])",
+        "Program(c).sample_detectors(3)",
+        "print(loaded or 'fractions' not in sys.modules)",
+    ]))
+    assert lines == ["True"]
+
+
+@pytest.mark.skipif(_numpy_loads_random(), reason="this NumPy loads numpy.random with `import numpy`")
+@pytest.mark.parametrize("switches", _SWITCHES)
+def test_a_handler_may_sample_while_numpy_random_is_loading(monkeypatch, switches):
+    # numpy.random is in sys.modules from the start of its load, and an attribute of numpy only at the end.
+    if _without_extension():
+        assert _run("import sys; from sdim import Program; print('numpy.random' in sys.modules)") == ["True"]
+        return
+    assert _run("\n".join([
+        switches, _SHOTS,
+        "done = []",
+        "class Handler:",
+        "    def find_spec(self, name, path=None, target=None):",
+        "        if name.startswith('numpy.random.') and not done:",
+        "            done.append('in the load' if 'numpy.random' in sys.modules else name)",
+        "            done.append(len(shot('frame', 2)))",
+        "sys.meta_path.insert(0, Handler())",
+        "np.random",
+        "print(*done)",
+    ])) == ["in the load 2"]
+
+
+def test_type_checkers_get_every_lazy_name_from_the_module_that_has_it():
+    with open(sdim.__file__, encoding="utf-8") as file:
+        tree = ast.parse(file.read())
+    block = next(n for n in tree.body if isinstance(n, ast.If) and getattr(n.test, "id", None) == "TYPE_CHECKING")
+    found = {}
+    for node in block.body:
+        if isinstance(node, ast.ImportFrom):
+            for alias in node.names:
+                assert alias.asname == alias.name          # the form that checkers take as a re-export
+                found[alias.name] = node.module            # None for `from . import x`
+    public = {name: None for name in sdim._LAZY_SUBMODULES if not name.startswith("_")}
+    assert found == {**public, **sdim._LAZY_NAMES}
+
+
+def test_the_block_for_type_checkers_does_not_run():
+    assert _run("import sys, sdim; print('TYPE_CHECKING' in dir(sdim), "
+                "sorted(m for m in sys.modules if m.startswith('sdim.')))") == ["False []"]
+
+
 @pytest.mark.skipif(_backend._native() is None, reason="without the extension the samplers are numba kernels")
 @pytest.mark.parametrize("call", ("records", "detectors", "model"))
 @pytest.mark.parametrize("q", (2, 3, 4, 5, 7, 9))

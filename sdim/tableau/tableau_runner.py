@@ -59,6 +59,7 @@ from ..circuit import CircuitInstruction, _OperationStore
 from .tableau_optimized import (
     JIT_ENABLED, _exponentiate_kernel, _first_x_kernel, _pauli_kernel, _random_measure_kernel,
 )
+from .._signals import raised_by_signal_handler
 
 # Operation codes of the compiled program.  Gate ids are those of `sdim.gatedata` and
 # `Program`'s GATE_FUNCTIONS; the codes only have to be distinct.
@@ -98,7 +99,7 @@ _ONE_QUDIT = {0: _SKIP, 5: _H, 6: _H_INV, 7: _P, 8: _P_INV, 14: _MEASURE, 15: _M
               16: _RESET, 17: _NOISE, 22: _MULTIPLY}
 _TWO_QUDIT = {9: _CNOT, 10: _CNOT_INV, 11: _CZ, 12: _CZ_INV, 13: _SWAP, 18: _NOISE}
 _PAULI_POWERS = {1: (1, 0), 2: (-1, 0), 3: (0, 1), 4: (0, -1)}
-_ANNOTATIONS = (19, 20, 21, 34, 35)
+_ANNOTATIONS = (19, 20, 21, 34, 35, 40)
 _MEASUREMENTS = (_MEASURE, _MEASURE_X, _RESET)
 
 
@@ -439,7 +440,9 @@ class TableauRunner:
             # Everything else, one at a time.
             try:
                 compiled = _compile_operation(operations[i], d, n, qudit_positions)
-            except Exception:
+            except Exception as caught:
+                if raised_by_signal_handler(caught):
+                    raise
                 # Whatever Program.apply_gate makes of it, the gate-by-gate loop does the same.
                 return None
             if compiled is None:

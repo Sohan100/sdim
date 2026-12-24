@@ -28,6 +28,7 @@ from sdim.circuit import Circuit
 from sdim.program import Program, _rng_fill_below
 from sdim.tableau.tableau_composite import WeylTableau
 from sdim.tableau.tableau_prime import ExtendedTableau
+from tests._jit_mode import sized
 
 ONE_QUDIT = ["X", "X_INV", "Z", "Z_INV", "H", "H_INV", "P", "P_INV", "M", "M_X", "RESET"]
 TWO_QUDIT = ["CNOT", "CNOT_INV", "CZ", "CZ_INV", "SWAP"]
@@ -308,13 +309,13 @@ def test_event_cap_keeps_values(q, cap, sizing, monkeypatch):
         monkeypatch.setattr(frame_packed, "expected_events_per_shot", lambda stream: 0.0)
     built = _spy_packed(monkeypatch)
     wide = _random_circuit(q, 40, 5, length=400, width=WIDE_FRAME)
-    _check(lambda: Program(wide), monkeypatch, 2, shots=1000, chunk_size=130, dtype="auto")
+    _check(lambda: Program(wide), monkeypatch, 2, shots=sized(1000, 300), chunk_size=130, dtype="auto")
     assert built[-1].super_block > built[-1].alignment or sizing == "by events"
     for seed in range(3):
         circuit = _random_circuit(q, 6, seed)
-        _check(lambda: Program(circuit), monkeypatch, seed, "sample_measurements", shots=3000)
+        _check(lambda: Program(circuit), monkeypatch, seed, "sample_measurements", shots=sized(3000, 500))
     dense = _dense_circuit(q, 0.5, cliffords=1)
-    _check(lambda: Program(dense), monkeypatch, 4, shots=5000)
+    _check(lambda: Program(dense), monkeypatch, 4, shots=sized(5000, 800))
 
 
 @pytest.mark.parametrize("q", [2, 3])
@@ -338,7 +339,7 @@ def test_event_buffers_do_not_depend_on_noise(q, monkeypatch):
     built = _spy_packed(monkeypatch)
     sizes = []
     for p in (0.001, 0.5, 1.0):
-        Program(_dense_circuit(q, p, gates=2000)).sample_detectors(20000)
+        Program(_dense_circuit(q, p, gates=2000)).sample_detectors(sized(20000, 500))
         source = built[-1]
         block = source.alignment
         assert source.events.shape == source.order.shape == (frame_packed._EVENT_CAP + block,)

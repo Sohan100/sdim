@@ -7,9 +7,12 @@ milliseconds to import.
 
 from __future__ import annotations
 
-import threading
+from collections import deque
 
 import numpy as np
+
+from ._signals import interrupt_behind
+from ._workers import run_on_threads
 
 
 def _stream_key(seed) -> tuple:
@@ -41,57 +44,48 @@ def _run_tasks(task, n_tasks: int, n_threads: int) -> None:
     the calling thread works too. Every task writes only its own output, so
     the result does not depend on the number of threads or on scheduling.
 
-    These are plain Python threads, started for this call and joined before it
-    returns. numba's `parallel=True` thread pool is not used: under the GNU
+    These are plain Python threads, started for this call. It returns or raises
+    only when none of them runs a task, also when a signal handler raises (see
+    `sdim._workers`). numba's `parallel=True` thread pool is not used: under the GNU
     OpenMP layer it aborts processes forked after it has run, and under the
     workqueue layer it aborts when two Python threads use it at once.
 
     Raises:
-        BaseException: The first exception a task raised. The other threads
-            stop taking tasks, and all of them are joined first.
+        BaseException: The first exception a task raised, or one raised in the
+            calling thread between its tasks, such as a KeyboardInterrupt. The
+            other threads stop taking tasks, and all of them are waited for
+            first, also after a further interrupt. The wait is at most that of
+            one task.
     """
     n_threads = min(n_threads, n_tasks)
     if n_threads <= 1:
-        for i in range(n_tasks):
-            task(i)
+        try:
+            for i in range(n_tasks):
+                task(i)
+        except SystemError as caught:
+            interrupt = interrupt_behind(caught)
+            if interrupt is None:
+                raise
+            raise interrupt from None
         return
-    lock = threading.Lock()
-    next_task = [0]
+    done = bytearray(n_tasks)
+    todo = deque(range(n_tasks))    # popleft and append need no lock, see `sdim._workers`
     failures = []
 
-    def work():
+    def work(ended):
         try:
-            while True:
-                with lock:
-                    i = next_task[0]
-                    if i >= n_tasks or failures:
-                        return
-                    next_task[0] = i + 1
+            while not ended[0] and not failures:
+                try:
+                    i = todo.popleft()
+                except IndexError:
+                    return
                 task(i)
+                done[i] = 1
         except BaseException as e:
-            with lock:
-                failures.append(e)
+            failures.append(e)
 
-    threads = []
-    for _ in range(n_threads - 1):
-        thread = threading.Thread(target=work, name="sdim-dem-worker", daemon=True)
-        try:
-            thread.start()
-        except RuntimeError:
-            # No more threads can be started (for example at interpreter shutdown). The threads
-            # already running and this one share the remaining tasks.
-            break
-        threads.append(thread)
-    try:
-        work()
-    finally:
-        try:
-            for thread in threads:
-                thread.join()
-        except BaseException as e:
-            # Interrupted while waiting: make the workers stop after their current task.
-            with lock:
-                failures.append(e)
-            raise
+    run_on_threads(work, n_threads - 1, failures)
     if failures:
-        raise failures[0]
+        raise interrupt_behind(failures[0]) or failures[0]
+    if done.find(0) >= 0:
+        raise MemoryError("a task of the call did not run, and there was no memory to keep its error")

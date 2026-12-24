@@ -262,26 +262,23 @@ def one(circuit):
     circuit.add_gate("H", 0)
     circuit.add_gate("N1", 1, prob=0.25)
 
-def rows(circuit):
-    circuit._append_rows([("H", 0, None, None), ("N1", 1, None, {"prob": 0.25})])
-
 def read(circuit):
     return [(op.name, op.qudit_index, op.params) for op in circuit.operations]
 
-def child(make, calls, number):
+def child(make, number):
     # The calls that Python has checked once go through the extension. This circuit is freed before the count.
-    calls(Circuit(3, 3))
+    one(Circuit(3, 3))
     want = [("H", 0, {}), ("N1", 1, {"noise_channel": "d", "prob": 0.25})]
     held = make() if make is changed else None
     if make is freed:
         old[:] = [changed(), new()]
         for circuit in old:
-            calls(circuit)
+            one(circuit)
         del circuit
     shim.fail_malloc(number)
     try:
         circuit = make() if held is None else held
-        calls(circuit)
+        one(circuit)
         done = True
     except (MemoryError, RuntimeError) as error:
         # CPython's RLock() says it with a RuntimeError.
@@ -292,31 +289,30 @@ def child(make, calls, number):
         assert [(a, b, c or {}) for a, b, c in read(circuit)] == want
     for build in (new, changed, new):
         again = build()
-        calls(again)
+        one(again)
         assert [(a, b, c or {}) for a, b, c in read(again)] == want
     return 0 if fired else 3
 
 for make in (new, changed, freed):
-    for calls in (one, rows):
-        number, bad = 0, []
-        while True:
-            pid = os.fork()
-            if pid == 0:
-                code = 1
-                try:
-                    code = child(make, calls, number)
-                except BaseException:
-                    import traceback
-                    traceback.print_exc()
-                finally:
-                    os._exit(code)
-            status = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
-            if status == 3:
-                break
-            if status:
-                bad.append((number, status))
-            number += 1
-        print(make.__name__, calls.__name__, number > 0, bad)
+    number, bad = 0, []
+    while True:
+        pid = os.fork()
+        if pid == 0:
+            code = 1
+            try:
+                code = child(make, number)
+            except BaseException:
+                import traceback
+                traceback.print_exc()
+            finally:
+                os._exit(code)
+        status = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
+        if status == 3:
+            break
+        if status:
+            bad.append((number, status))
+        number += 1
+    print(make.__name__, number > 0, bad)
 """
 
 
@@ -338,5 +334,4 @@ def test_the_first_calls_without_memory_do_not_end_the_process(tmp_path):
     done = subprocess.run([sys.executable, "-P", "-c", _FIRST_CALLS_WITHOUT_MEMORY], capture_output=True, text=True,
                           env={**os.environ, "LD_PRELOAD": str(shim)})
     assert done.returncode == 0, done.stderr[-3000:]
-    assert done.stdout.split("\n")[:-1] == [f"{make} {calls} True []" for make in ("new", "changed", "freed")
-                                            for calls in ("one", "rows")], done.stdout + done.stderr[-3000:]
+    assert done.stdout.split("\n")[:-1] == [f"{make} True []" for make in ("new", "changed", "freed")], done.stdout + done.stderr[-3000:]

@@ -26,8 +26,8 @@ namespace {
 class SmallCalls {
 public:
     // rate_of and slow_count: sdim._frame_forward._plain_rate and _slow_count. The three limits are those of
-    // FrameForward.prepare. bit_generator is numpy.random.get_bit_generator, and large(shape, dtype) makes an array of
-    // output_pool::kMinBytes or more.
+    // FrameForward.prepare. bit_generator is sdim._frame_forward._small_generator, and large(shape, dtype) makes an array
+    // of output_pool::kMinBytes or more.
     SmallCalls(const std::string& isa, nb::object rate_of, nb::object slow_count, int64_t least_events, int64_t most_work,
                int64_t most_events, nb::object bit_generator, nb::object large)
         : rate_of_(std::move(rate_of)), slow_count_(std::move(slow_count)), least_events_(least_events), most_work_(most_work),
@@ -148,6 +148,11 @@ private:
             uint64_t (*next_uint64)(void*);
         };
         const nb::object generator = checked(PyObject_CallNoArgs(bit_generator_.ptr()));
+        if (PyLong_Check(generator.ptr())) {        // numpy.random is not loaded: the bits are already drawn
+            const uint64_t given = PyLong_AsUnsignedLongLong(generator.ptr());
+            if (PyErr_Occurred()) throw nb::python_error();
+            return given;
+        }
         const nb::object lock = checked(PyObject_GetAttr(generator.ptr(), lock_.ptr()));
         const nb::object capsule = checked(PyObject_GetAttr(generator.ptr(), capsule_.ptr()));
         const auto* bits = static_cast<const BitGen*>(PyCapsule_GetPointer(capsule.ptr(), "BitGenerator"));

@@ -327,10 +327,12 @@ def _detector_words(det, count, out, block):
 
 
 @_kernel(nogil=True)
-def _bit_records(fixed, ends, rows, constants, fills, det, out):
+def _bit_records(fixed, left_out, ends, rows, constants, fills, det, out):
     f = 0
     d = 0
     for r in range(out.shape[0]):
+        if left_out[r]:
+            continue
         if not fixed[r]:
             for w in range(out.shape[1]):
                 out[r, w] = fills[f, w]
@@ -346,10 +348,12 @@ def _bit_records(fixed, ends, rows, constants, fills, det, out):
 
 
 @_kernel(nogil=True)
-def _value_records(fixed, ends, rows, coefs, constants, fills, det, noisy, q, out):
+def _value_records(fixed, left_out, ends, rows, coefs, constants, fills, det, noisy, q, out):
     f = 0
     d = 0
     for r in range(out.shape[0]):
+        if left_out[r]:
+            continue
         if not fixed[r]:
             for s in range(out.shape[1]):
                 out[r, s] = fills[f, s]
@@ -365,12 +369,50 @@ def _value_records(fixed, ends, rows, coefs, constants, fills, det, noisy, q, ou
         d += 1
 
 
+@_kernel
+def _measured(resets, ends, rows, terms, stays, slots):
+    n = len(resets)
+    fixed = np.zeros(n, dtype=np.bool_)
+    read = np.zeros(n, dtype=np.bool_)
+    for i in range(len(ends) - 2, -1, -1):
+        lead = rows[ends[i + 1] - 1]
+        fixed[lead] = True
+        stays[i] = read[lead] or not resets[lead]
+        terms[ends[i]:ends[i + 1]] = stays[i]
+        if stays[i]:
+            for t in range(ends[i], ends[i + 1] - 1):
+                read[rows[t]] = True
+    column = 0
+    for r in range(n):
+        if not resets[r]:
+            slots[r] = column
+            column += 1
+    slot = column
+    for r in range(n):
+        if resets[r]:
+            slots[r] = slot if read[r] else -2 if fixed[r] else -1
+            slot += read[r]
+    return column
+
+
+def measured_relations(gates, ends, rows) -> tuple:
+    """What native measured_relations gives: masks of the terms and of the relations that stay, the slots and the columns."""
+    codes = gates.reshape(-1, 3)[:, 0]
+    resets = codes[(codes >= 14) & (codes <= 16)] == 16
+    terms, stays = np.empty(len(rows), dtype=np.bool_), np.empty(len(ends) - 1, dtype=np.bool_)
+    slots = np.empty(len(resets), dtype=np.int64)
+    return terms, stays, slots, int(_measured(resets, ends, rows, terms, stays, slots))
+
+
 def record_rows(plan, key: tuple, first: int, det, out, packed: bool) -> None:
     """What RecordRows.sample writes, for a plan of sdim._measurement_records."""
     q, n = plan.q, plan.records
     ends, rows, coefs, constants = plan.relations
     fixed = np.ones(n, dtype=np.bool_)
     fixed[plan.random] = False
+    slots, columns = np.arange(n) if plan.slots is None else plan.slots, plan.columns
+    left_out = slots == -2
+    shown = np.flatnonzero((slots >= 0) & (slots < columns))
     start, gamma = map(np.uint64, key)
     n_fills = len(plan.random)
     for lo in range(0, len(out), _RUN_SHOTS):
@@ -386,11 +428,12 @@ def record_rows(plan, key: tuple, first: int, det, out, packed: bool) -> None:
             if det is not None:
                 _detector_words(det[lo:lo + count], count, found, np.empty(64, dtype=np.uint64))
             made = np.empty((n, size), dtype=np.uint64)
-            _bit_records(fixed, ends, rows, constants, fills, found, made)
-            if n:
-                frame_packed.write(made, made, 2, np.zeros(n, dtype=np.int64), count, part, packed)
+            _bit_records(fixed, left_out, ends, rows, constants, fills, found, made)
+            if columns:
+                made = made if columns == n else made[shown]
+                frame_packed.write(made, made, 2, np.zeros(columns, dtype=np.int64), count, part, packed)
             continue
         made = np.empty((n, count), dtype=np.int64)
         own = np.zeros((0, 0), dtype=np.uint8) if det is None else det[lo:lo + count]
-        _value_records(fixed, ends, rows, coefs, constants, fills, own, det is not None, q, made)
-        part[...] = made.T
+        _value_records(fixed, left_out, ends, rows, coefs, constants, fills, own, det is not None, q, made)
+        part[...] = made[shown].T

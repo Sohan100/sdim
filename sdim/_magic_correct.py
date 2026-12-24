@@ -529,12 +529,15 @@ class R2b(NamedTuple):
         withheld (bool): Whether the hypothesis rotates the late axes but the guard holds the
             Pauli back. A shot whose hypothesis has no late rotation is neither applied nor
             withheld (xtim's action "none").
+        exponent (dict): {late axis: exponent}, the rotation of the hypothesis on the late axes
+            (`eta`): mod q at odd q, mod 4 at q = 2.
     """
 
     late: dict
     applied: bool
     prediction: list
     withheld: bool = False
+    exponent: dict = {}
 
 
 def late_rotation(data: _Data, hyp: Composite, late_axes) -> bool:
@@ -583,7 +586,8 @@ def r2b(data: _Data, hyp: Composite, syndrome, late_axes) -> R2b:
     # hypothesis' observable flips.
     ref = [hyp.F.get(nd + k, 0) for k in range(no)]
     prediction = list(chosen.point) if not chosen.outside and chosen.rank == 0 else ref
-    return R2b(late, applied, prediction, withheld)
+    exponent = eta(data, Composite({}, {g: t for g, t in hyp.T.items() if g in late_axes}, {}))
+    return R2b(late, applied, prediction, withheld, exponent)
 
 
 def score(data: _Data, true: Composite, syndrome, rule: str, hyp: Composite, late_axes=None,

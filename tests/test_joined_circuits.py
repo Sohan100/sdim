@@ -11,7 +11,8 @@ import re
 import numpy as np
 import pytest
 
-from sdim import Circuit, Program, magic
+import sdim.circuit as circuit_module
+from sdim import Circuit, Program, _ancilla, magic
 from sdim.circuit_io import read_circuit, write_circuit
 from sdim.dem import DetectorErrorModel
 from sdim.stim_io import from_stim, to_stim
@@ -57,16 +58,6 @@ def random_piece(rng: random.Random, q: int, n: int, feedback: bool) -> str:
     return "\n".join(lines) + "\n"
 
 
-def numbered(texts: list) -> str:
-    """The texts written out, the observables of each one numbered after those of the texts before it."""
-    out, first = [], 0
-    for text in texts:
-        used = [int(k) for k in re.findall(r"OBSERVABLE_INCLUDE\((\d+)\)", text)]
-        out.append(re.sub(r"OBSERVABLE_INCLUDE\((\d+)\)", lambda m: f"OBSERVABLE_INCLUDE({first + int(m[1])})", text))
-        first += max(used, default=-1) + 1
-    return "".join(out)
-
-
 def join(rng: random.Random, q: int, texts: list) -> tuple:
     """(circuit, texts in the order they were joined): the circuits of the texts joined in a random way."""
     way = rng.randrange(7)
@@ -110,8 +101,8 @@ def mechanisms_of(circuit: Circuit) -> tuple:
                                                         for m in model.mechanisms]
 
 
-def flips(circuit: Circuit, observable_of: list) -> dict:
-    """{symptom: probability} of independent flips at q = 2, observable i counted as L observable_of[i]."""
+def flips(circuit: Circuit) -> dict:
+    """{symptom: probability} of independent flips at q = 2."""
     detectors, _, mechanisms = mechanisms_of(circuit)
     found: dict = {}
     for probability, rows in mechanisms:
@@ -120,7 +111,7 @@ def flips(circuit: Circuit, observable_of: list) -> dict:
             symptom: set = set()
             for j, c in row:
                 if c % 2:
-                    symptom ^= {j if j < detectors else ("L", observable_of[j - detectors])}
+                    symptom ^= {j if j < detectors else ("L", j - detectors)}
             symptoms.append(symptom)
         # A uniform combination of k rows with probability P is the same as independent flips by each
         # of the 2^k - 1 sums of rows, with (1 - 2 p)^(2^(k - 1)) = 1 - P.
@@ -155,14 +146,10 @@ def check_join(rng: random.Random, q: int, n: int, feedback: bool, other: int | 
     returns that text.
     """
     circuit, texts = join(rng, q, [random_piece(rng, q, k, feedback) for k in (n, other or n)])
-    text = numbered(texts)
+    text = "".join(texts)
     assert mechanisms_of(circuit) == mechanisms_of(from_stim(text, q)), text
     if q == 2:
-        observable_of = []
-        for t in texts:
-            used = [int(k) for k in re.findall(r"OBSERVABLE_INCLUDE\((\d+)\)", t)]
-            observable_of += range(max(used, default=-1) + 1)
-        ours, theirs = flips(circuit, observable_of), stim_flips("".join(texts))
+        ours, theirs = flips(circuit), stim_flips(text)
         assert ours.keys() == theirs.keys(), text
         assert all(abs(p - theirs[key]) < 1e-9 for key, p in ours.items()), text
     return text
@@ -270,12 +257,12 @@ def test_a_lookback_of_zero_is_record_0_in_every_copy(q, zero, plain):
         assert all(np.array_equal(x, y) for x, y in zip(*rows))
 
 
-def test_each_copy_adds_its_own_observables():
-    """A LOGICAL_OBSERVABLE is a new observable, so the copies' observables sum to Stim's one."""
+def test_the_copies_add_to_one_observable():
+    """Equal Stim indices are one observable, as in Stim."""
     text = "X_ERROR(0.1) 0\nM 0\nOBSERVABLE_INCLUDE(0) rec[-1]\nR 0\n"
     twice = from_stim(text) * 2
-    assert mechanisms_of(twice)[1] == 2 and mechanisms_of(from_stim(text * 2))[1] == 1
-    assert flips(twice, [0, 0]) == pytest.approx(stim_flips(text * 2))
+    assert mechanisms_of(twice)[1] == mechanisms_of(from_stim(text * 2))[1] == 1
+    assert flips(twice) == pytest.approx(stim_flips(text * 2))
 
 
 # The ancilla of a circuit from text, the qudit after the last one of that text.
@@ -363,6 +350,42 @@ def test_copies_and_noise_keep_the_ancilla():
         assert (made + data)._ancilla == 2
 
 
+@pytest.mark.parametrize("q", [2, 3, 5, 65537])
+@pytest.mark.parametrize("in_place", [False, True])
+def test_a_repeated_circuit_with_an_ancilla_keeps_its_loops(q, in_place):
+    pauli, last = ("MPP Z0*Z1", "MZZ 0 1") if q == 2 else ("M(0.02) 1", "M(0.02) 2")
+    text = f"X 0\nREPEAT 4 {{\n{pauli}\nREPEAT 2 {{\nM(0.01) 0\nCX 0 2\n}}\nDETECTOR rec[-1]\n}}\n{last}\n"
+    circuit, listed = from_stim(text, dimension=q), from_stim(text, dimension=q)
+    listed.operations                           # the lists are repeated here
+    made, want = circuit, listed
+    for times in (3, 1, 2):
+        if in_place:
+            made *= times
+            want *= times
+        else:
+            made, want = made * times, want * times
+        assert type(made.__dict__["operations"]) is not list and type(want.__dict__["operations"]) is list
+        assert made._ancilla == want._ancilla == 3 and made._ancilla_uses[0] == want._ancilla_uses[0]
+    assert made.__dict__["operations"].folded_store().folded
+    assert len(made.__dict__["operations"].folded_store().rows) >> 5 < len(want.operations) // 4
+    assert str(DetectorErrorModel.from_circuit(made)) == str(DetectorErrorModel.from_circuit(want))
+    assert instructions(made) == instructions(want)
+    data = from_stim("M 3", dimension=q)
+    assert instructions(made + data) == instructions(want + data) and (made + data)._ancilla == 4
+
+
+@pytest.mark.parametrize("gate", [("X", 3, None), ("CNOT", 0, -1), ("H", 2, None)])
+def test_a_repeated_circuit_whose_ancilla_a_user_changed(gate):
+    text = "X 0\nREPEAT 4 {\nMPP Z0*Z1\nCX 0 2\nDETECTOR rec[-1]\n}\nMZZ 0 1\n"
+    circuit, listed = from_stim(text), from_stim(text)
+    listed.operations
+    for c in (circuit, listed):
+        c.add_gate(*[x for x in gate if x is not None])
+    made, want = circuit * 3, listed * 3
+    assert instructions(made) == instructions(want) and hasattr(made, "_ancilla") == hasattr(want, "_ancilla")
+    assert hasattr(made, "_ancilla") == (gate[0] == "H")
+
+
 def test_other_circuits_carry_no_mark():
     plain = from_stim("H 0\nCX 0 1\nM 0 1")
     built = Circuit(2, 3)
@@ -421,8 +444,8 @@ def test_negative_indices_mean_the_same_qudits():
 def test_a_loop_of_additions_reads_the_sum_once(monkeypatch):
     from sdim import _ancilla
     read = []
-    uses = _ancilla.uses
-    monkeypatch.setattr(_ancilla, "uses", lambda ops, *a: read.append(len(ops)) or uses(ops, *a))
+    uses = _ancilla._acting
+    monkeypatch.setattr(_ancilla, "_acting", lambda ops, *a: read.append(len(ops)) or uses(ops, *a))
     piece = from_stim("M(0.1) 0 1")
     total = from_stim("M(0.1) 0 1")
     for _ in range(50):
@@ -472,6 +495,65 @@ def test_to_stim_warns_of_detectors_without_coordinates():
         to_stim(circuit * 2)
         to_stim(circuit * 2, plain)
 
+
+@pytest.mark.parametrize("times", [1, 2])
+def test_a_part_that_has_grown_widens_the_sum(times, monkeypatch):
+    """Also where the part becomes a loop, or one more round of it."""
+    monkeypatch.setattr(circuit_module, "_SMALL_CALLS", -1)
+    part, total = Circuit(3, 3), Circuit(3, 3)
+    for k in range(60):
+        part.add_gate("H", k % 3)
+    total.add_gate("X", 0)
+    for _ in range(times):
+        total += part
+    part.num_qudits = 9
+    total += part
+    assert total.num_qudits == 9 and len(total.operations) == 1 + 60 * (times + 1)
+
+
+# The last one has its ancilla at index 0, which the arrays also hold for a call without a qudit.
+UNNAMED = ("MPP X0*X1\nTICK\nDETECTOR rec[-1]\n", "MPAD 0\nTICK\nDETECTOR rec[-1]\n")
+
+
+@pytest.mark.parametrize("text", UNNAMED)
+def test_a_product_keeps_the_ancilla(text):
+    circuit = from_stim(text)
+    index, (uses, _) = circuit._ancilla, circuit._ancilla_uses
+    made = circuit * 3
+    assert made._ancilla == index and made._ancilla_uses[0] == 3 * uses
+    assert type(made.__dict__["operations"]) is circuit_module._OperationStore
+    assert _ancilla.ancilla_of(made) == index
+
+
+@pytest.mark.parametrize("name, given", [
+    ("CCZ", {"qudits": (0, 1, 2)}), ("OUTPUT_QUBITS", {"name": "out", "qudits": (0, 2)}),
+    ("TPP", {"pauli": "Z0*Z2"}), ("TPP_INV", {"pauli": "Z0*Z2"}), ("SPP", {"pauli": "Z0*Z2"}), ("SPP_INV", {"pauli": "Z0*Z2"}),
+    ("I_ERROR", {"qudits": (2,)}), ("II_ERROR", {"qudits": (0, 2)}),
+    ("LOGICAL_OBSERVABLE_PART", {"index": 0, "pauli": "Z0*Z2", "expr": ""})])
+def test_a_gate_that_names_the_ancilla_makes_it_data(name, given, monkeypatch):
+    """The qudits in the parameters of a gate count, and a product then has no ancilla."""
+    from sdim import gatedata
+    monkeypatch.setattr(gatedata, "_IDENTITY_ERRORS", True)
+    monkeypatch.setattr(gatedata, "_OBSERVABLE_PARTS", True)
+    circuit = from_stim("H 0 1\nMPP X0*X1\n")
+    assert circuit._ancilla == 2 and circuit.num_qudits == 3
+    circuit.add_gate(name, **given)
+    assert name in _ancilla._NAMING_GATES and "_ancilla" in circuit.__dict__
+    made = circuit * 2
+    assert "_ancilla" not in made.__dict__ and _ancilla.ancilla_of(circuit) is None
+
+
+@pytest.mark.parametrize("small", [0, 40])
+def test_the_sum_with_an_empty_circuit(small):
+    """Both orders, small enough for lists or not, and with a mark of an ancilla."""
+    piece = Circuit(3, 2)
+    for k in range(1 + small):
+        piece.add_gate("P", k % 3)
+    for other in (piece, from_stim("MPP X0*X1\nM 0\n" * (1 + small))):
+        for joined in (Circuit(2, 2) + other, other + Circuit(2, 2)):
+            assert joined.num_qudits == 3
+            assert [str(op) for op in joined.operations] == [str(op) for op in other.copy().operations]
+            assert joined.__dict__.get("_ancilla") == other.__dict__.get("_ancilla")
 
 HERALDED = "HERALDED_ERASE(0.3) 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\nMPP(0.1) X0*X1\nM 0\n"
 
