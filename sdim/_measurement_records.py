@@ -339,7 +339,7 @@ class _Pending(frame.PendingFrame):
 def _leave(program, plan: RecordPlan, initial) -> None:
     """Makes a shot without noise the program's last one, which waits until it is read."""
     state = program.__dict__
-    state["_pending_reference"] = _Pending(plan, random.getrandbits(64), initial)
+    state["_pending_reference"] = _Pending(plan, program._reference_seed(), initial)
     state["_reference_records"] = state["_measurement_results"] = None
     state.pop("_lazy_tableau", None)
     state["_stabilizer_tableau"] = None
@@ -371,7 +371,7 @@ def same_records(program, shots: int, dtype, bit_packed: bool):
         if plan._calls < 2:
             plan.expect(shots)
         start, gamma = native.seed_stream_key(frame._draw_seed())
-        state["_pending_reference"] = _Pending(plan, random.getrandbits(64), None)
+        state["_pending_reference"] = _Pending(plan, program._reference_seed(), None)
         out = np.empty((shots, plan.packed_width), np.uint8) if bit_packed else np.empty((shots, plan.records), dtype)
         isa, det = _backend.native_isa(), None
         if plan.noisy:

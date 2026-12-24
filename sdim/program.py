@@ -1001,9 +1001,14 @@ def _frame_forward():
     return _SDIM_MODULES.get("_frame_forward") or _sdim_module("_frame_forward")
 
 
-def _record_fills():
-    """sdim._measurement_records when the records of a call need no reference shot (SDIM_RECORD_FILLS=1), else None."""
-    return _sdim_module("_measurement_records") if _switched_on("SDIM_RECORD_FILLS") else None
+def _record_fills(program=None):
+    """
+    sdim._measurement_records when the records of a call need no reference shot (SDIM_RECORD_FILLS=1), else None. None too for
+    a program that makes its own shots (see _own_shots).
+    """
+    if not _switched_on("SDIM_RECORD_FILLS") or program is not None and _own_shots(program):
+        return None
+    return _sdim_module("_measurement_records")
 
 
 def _frame_block_size(n_qudits: int, z_used: bool) -> int:
@@ -5397,6 +5402,10 @@ class Program:
     """
     __slots__ = ("_lock", "__dict__", "__weakref__")
 
+    # Whether a class makes the shots of its reference and its frames itself, so that no event sampler takes them. None for
+    # one that _own_shots decides about.
+    _own_frames = None
+
     def __init__(self, circuit: Circuit, tableau=None):
         self._lock = RLock()
         # Before the tableau is allocated: a circuit with T can never run here (see sdim.magic).
@@ -5969,7 +5978,7 @@ class Program:
         try:
             if (type(shots) is int and 0 < shots <= _FEW_SHOTS and chunk_size is None and method == "frame"
                     and reference == "tableau" and self.__dict__.get("_event_sums") is None
-                    and (forward := _frame_forward()) is not None):
+                    and (forward := _frame_forward()) is not None and not _own_shots(self)):
                 with self._lock:
                     rows = forward.few_detectors(self, shots, dtype, bool(bit_packed))
                 if rows is not None:
@@ -6194,7 +6203,7 @@ class Program:
                     return row
             records = None
             if (type(shots) is int and 0 < shots <= _FEW_SHOTS and chunk_size is None and method == "frame"
-                    and reference == "tableau" and (records := _record_fills()) is not None):
+                    and reference == "tableau" and (records := _record_fills(self)) is not None):
                 rows = records.same_records(self, shots, dtype, bool(bit_packed))
                 if rows is not None:
                     return rows
@@ -6601,7 +6610,7 @@ class Program:
             if chunk_size < 1:
                 raise ValueError(f"chunk_size must be at least 1, not {chunk_size}.")
         ways = []
-        if engine == "tableau" and shots < _BEYOND_INT64:
+        if engine == "tableau" and shots < _BEYOND_INT64 and not _own_shots(self):
             if not detectors:
                 ways.append(lambda: self._event_records(shots, bit_packed))
             elif (forward := _frame_forward()) is not None:
@@ -6712,12 +6721,17 @@ class Program:
         sampler.chunk_size = chunk_size
         return sampler
 
+    @staticmethod
+    def _reference_seed() -> int:
+        """The seed of the reference shot that a call of an event sampler leaves."""
+        return random.getrandbits(64)
+
     def _event_records(self, shots: int, bit_packed: bool = False):
         """
         The (source, compute, widths) of sample_measurements on an event sampler, or None if none is on or none takes the
         program. Then nothing has been drawn.
         """
-        if (records := _record_fills()) is not None:
+        if (records := _record_fills(self)) is not None:
             made = records.record_sampler(self, shots, bit_packed)
             if made is not None:
                 return made
@@ -6798,7 +6812,7 @@ class Program:
         None as in _event_records. records() gives the records, a row for each shot. pending is the reference shot of the
         call, and it has run already if self._pending_reference is None.
         """
-        if _frame_forward() is None or not isinstance(shots, int) or shots >= _BEYOND_INT64:
+        if _frame_forward() is None or not isinstance(shots, int) or shots >= _BEYOND_INT64 or _own_shots(self):
             return None
         made = self._event_records(shots)
         if made is None:
@@ -8222,7 +8236,31 @@ class Program:
         return str(self.stabilizer_tableau)
 
 
+def _own_shots(program: Program) -> bool:
+    """
+    Whether the shots of a program have to be made by its own methods: those of a subclass that overrides one that makes them,
+    or an apply_gate that somebody has replaced. The look at a class is made once.
+    """
+    if "apply_gate" in program.__dict__ or Program.apply_gate is not _PROGRAM_APPLY_GATE:
+        return True
+    kind = type(program)
+    if kind is Program:
+        return False
+    if kind._own_frames is not None:
+        return kind._own_frames
+    own = _OWN_SHOTS.get(kind)
+    if own is None:
+        before = kind.__mro__[:kind.__mro__.index(Program)]
+        own = _OWN_SHOTS[kind] = any(not vars(one).keys().isdisjoint(_MAKE_SHOTS) for one in before)
+    return own
+
+
 _PROGRAM_APPLY_GATE = Program.apply_gate
+# Every name of Program that is not a call of the user or a field of any class.
+_MAKE_SHOTS = frozenset(name for name in vars(Program) if not name.startswith("__")) - {
+    "simulate", "sample_detectors", "sample_measurements", "iter_detectors", "iter_measurements", "append_circuit", "_lock",
+    "_own_frames"} | {"__getattribute__", "__getattr__", "__setattr__"}
+_OWN_SHOTS = weakref.WeakKeyDictionary()
 _PROGRAM_PAULI_TABLE = Program._apply_pauli_table
 _NOISE_GATES = (apply_single_qudit_noise, apply_two_qudit_noise)
 _PROGRAM_RESULTS = Program.measurement_results

@@ -907,7 +907,7 @@ def few_detectors(program, shots: int, dtype, bit_packed: bool):
         if plan is None or plan.native is None:
             return None
         det, obs = calls.again(plan.native, shots, dtype, bit_packed, plan.takes_table(shots))
-    state["_pending_reference"] = PendingFrame(plan, random.getrandbits(64), None)
+    state["_pending_reference"] = PendingFrame(plan, program._reference_seed(), None)
     state["_reference_records"] = state["_measurement_results"] = None
     state.pop("_lazy_tableau", None)
     state["_stabilizer_tableau"] = None
@@ -930,7 +930,7 @@ def frame_sampler(program, shots: int, detectors: bool, bit_packed: bool):
         return None
     initial = program._shot_initial()
     seed = _draw_seed()
-    pending = PendingFrame(plan, random.getrandbits(64), None if type(initial) is PendingIdentity else copy.deepcopy(initial))
+    pending = PendingFrame(plan, program._reference_seed(), None if type(initial) is PendingIdentity else copy.deepcopy(initial))
     source = ForwardShots(plan, seed, shots)
     source.pending = program._pending_reference = pending
     program._measurement_results = program._stabilizer_tableau = None
