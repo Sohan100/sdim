@@ -205,6 +205,26 @@ def test_a_string_takes_the_object_that_a_circuit_has():
     assert ready_core(c) is None and string_through(c, start.copy()) is None
 
 
+def test_one_more_round_of_a_loop_is_seen():
+    rng = np.random.default_rng(11)
+    body = circuit_of(5, draw_rows(rng, 5, 60, 2))
+    c = body * 3
+    core = held_core(c)[0]
+    rows = len(c.__dict__["operations"].rows)
+    c += body
+    # The loop has four rounds now, in as many rows as before.
+    assert len(c.__dict__["operations"].rows) == rows and ready_core(c) is not core
+    start = rng.integers(4, size=5).astype(np.uint8)
+    for made in (False, True):
+        if made:
+            core = held_core(c)[0]
+            assert ready_core(c) is core
+        for inverse in (False, True):
+            state, expected = start.copy(), start.copy()
+            phase = string_through(c, state, inverse=inverse)
+            assert PauliRun(body * 4).run(expected, inverse=inverse) == phase and np.array_equal(state, expected)
+
+
 def test_a_circuit_from_a_chp_file_is_not_read_again(tmp_path, monkeypatch):
     from sdim.circuit_io import read_circuit, write_circuit
 
