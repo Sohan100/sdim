@@ -330,6 +330,47 @@ def test_a_second_loop_of_constant_length(name, fixed_first):
     assert np.array_equal(short.decode_shots(det), flat.decode_shots(det))
 
 
+def ring(checks, q, seed=None):
+    """`checks` detectors a pass in a ring, without a boundary. Slightly different weights with a `seed`."""
+    p = np.full((2, checks), 0.01)
+    if seed is not None:
+        p *= 1 + 1e-3 * np.random.default_rng(seed).random(p.shape)
+
+    def model(k):
+        n, lines = k * checks, []
+        for t in range(k):
+            lines += [(p[0, x], {t * checks + x: 1, t * checks + (x + 1) % checks: q - 1, **({} if x else {n: 1})})
+                      for x in range(checks)]
+            if t + 1 < k:
+                lines += [(p[1, x], {t * checks + x: 1, (t + 1) * checks + x: q - 1}) for x in range(checks)]
+        return DetectorErrorModel(q, n, 1, [ErrorMechanism(x, [line]) for x, line in lines])
+    return model
+
+
+def test_an_even_part_with_two_events_left_over():
+    """Four events, one in the middle of the others. The way round the ring is part of the best matching."""
+    det = np.zeros((1, 60 * 25), dtype=np.int64)
+    det[0, [33 * 25 + 16, 41 * 25 + 8, 41 * 25 + 16, 41 * 25 + 24]] = 1
+    flat = Decoder.create("pymatching").compile_decoder_for_dem(ring(25, 2)(60))
+    assert flat.decode_shots(det).tolist() == make(ring(25, 2), 60, length=30).decode_shots(det).tolist() == [[1]]
+
+
+@pytest.mark.parametrize("q", (2, 3))
+@pytest.mark.parametrize("checks", (14, 25))
+def test_events_around_one_in_the_middle(checks, q):
+    model, rng, rows = ring(checks, q, 5), np.random.default_rng(checks + q), []
+    while len(rows) < 1500:
+        t, x, steps = rng.integers(15, 45), rng.integers(checks), rng.integers(3, 15)
+        det = np.zeros((60, checks), dtype=np.int64)
+        det[t, x] = 1
+        for i in range(rng.choice([3, 5])):
+            a = rng.choice([0, steps, rng.integers(steps + 1)])
+            det[t + a * rng.choice([-1, 1]), (x + (steps - a) * rng.choice([-1, 1])) % checks] = 1 if i % 2 else q - 1
+        rows.append(det.ravel())
+    flat = Decoder.create("pymatching").compile_decoder_for_dem(model(60))
+    assert np.array_equal(make(model, 60, length=30).decode_shots(np.array(rows)), flat.decode_shots(np.array(rows)))
+
+
 def test_the_passes_are_integers():
     model = lambda k: grid(k, 4, 0.02)
     for passes, short, length in ((200.5, 12, 40), (200.0, 12, 40), (200, 12.0, 40), (200, 12, 40.5), ("200", 12, 40)):
