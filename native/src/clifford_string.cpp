@@ -150,6 +150,10 @@ nb::object value_of(nb::handle, const Clifford& c) {
 
 nb::object value(nb::handle self) { return read<Clifford>(self, value_of); }
 
+// Lets go of the array made of the held string, so that a write need not copy the memory.  This can run Python code,
+// so it comes first, before the string is looked at.
+void release(nb::handle self) { const nb::object old = std::move(nb::inst_ptr<Held<Clifford>>(self)->value); }
+
 // Holds the string of self.  No Python code runs.
 void hold(nb::handle self) {
     Object& object = *nb::inst_ptr<Object>(self);
@@ -266,10 +270,13 @@ nb::object product_in_place(nb::object self, nb::handle other) {
     Clifford a, b;
     if (!both(self, other, a, b)) return self.attr("_imul_python")(other);
     Object& object = *nb::inst_ptr<Object>(self);
+    a = b = Clifford{};
+    release(self);
+    if (!both(self, other, a, b)) return self.attr("_imul_python")(other);      // changed meanwhile
     a = Clifford{};                             // so that only b may share the memory, where other is self
-    written(object);                            // drops the array made of the string
     writable(object.core.data);
     compose(object.core, b, object.core);
+    const nb::object old = written(object);
     return self;
 }
 
@@ -317,6 +324,7 @@ long long position(nb::handle index, std::size_t n) {
 // else goes to Python.
 void set_item(nb::handle self, nb::handle index, nb::handle value, nb::handle bits_of, nb::handle codes_of) {
     if (PyLong_CheckExact(index.ptr()) && PyUnicode_CheckExact(value.ptr())) {
+        release(self);
         hold(self);
         Object& object = *nb::inst_ptr<Object>(self);
         Clifford& c = object.core;                  // no Python code from here on
@@ -324,8 +332,8 @@ void set_item(nb::handle self, nb::handle index, nb::handle value, nb::handle bi
         const long long k = found ? position(index, c.n) : -1;
         if (k >= 0) {
             const long given = PyLong_AsLong(found);
-            written(object);
             writable(c.data);
+            const nb::object old = written(object);     // let go of when the write is done
             if (c.q == 3) {
                 c.codes()[k] = static_cast<U8>(given);
                 return;
@@ -347,12 +355,13 @@ void write_part(nb::handle self, std::size_t k, nb::tuple part) {
     const std::size_t count = part.size();
     need(count <= 6);
     for (std::size_t row = 0; row < count; ++row) six[row] = nb::cast<U64>(part[row]);
+    release(self);
     hold(self);
     Object& object = *nb::inst_ptr<Object>(self);
     Clifford& c = object.core;                      // no Python code from here on
     need(k < c.n && count == (c.q == 3 ? 1 : 6));
-    written(object);
     writable(c.data);
+    const nb::object old = written(object);
     if (c.q == 3) {
         need(six[0] < 216);
         c.codes()[k] = static_cast<U8>(six[0]);
@@ -439,6 +448,9 @@ void bind_clifford_string(nb::module_& m) {
             return std::move(made);
         })
         .def("_write_part", &write_part)
+        .def("_replace", [](nb::handle self, nb::handle old, nb::handle made) {
+            return replace<Clifford>(self, old, made);
+        })
         // A new string that shares the memory of this one, which either copies before it writes.
         .def("_shared", [](nb::handle self) {
             const nb::object made = blank<Clifford>(self.type());

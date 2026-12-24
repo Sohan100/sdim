@@ -117,6 +117,19 @@ class _PlainCore:
     def _put(self, value):
         self.__dict__["_value"] = value
 
+    def _replace(self, old, value):
+        """
+        Puts value in place if old is still there.  Without the extension, two writers at the same moment may still
+        lose one of the two writes, but the string is always one of the values as a whole.
+        """
+        if self.__dict__.get("_value") is not old:
+            return False
+        self.__dict__["_value"] = value
+        return True
+
+    def _weyl(self):
+        return None
+
     def _add_phase(self, exponent):
         return False
 
@@ -262,12 +275,19 @@ class PauliString(_Core, PauliItems):
         _Core.__setitem__(self, index, label)
 
     @staticmethod
+    def _phase_of(q, phase):
+        """The phase array of a string that the extension holds."""
+        if q == 2:
+            return _PHASES[phase]
+        made = np.array(phase, dtype=np.int64)
+        made.flags.writeable = False
+        return made
+
+    @staticmethod
     def _value_of(q, n, phase, x, z):
         """The value of a string that the extension holds, from bytes of its words."""
         words = tuple(np.frombuffer(part, dtype=_state_type(q)) for part in (x, z))
-        phase = _PHASES[phase] if q == 2 else np.array(phase, dtype=np.int64)
-        phase.flags.writeable = False
-        return _Value(q, phase, (n,), None, words)
+        return _Value(q, PauliString._phase_of(q, phase), (n,), None, words)
 
     def __reduce__(self):
         v = self._read()
@@ -282,6 +302,13 @@ class PauliString(_Core, PauliItems):
         x, z, phase = x.view(), z.view(), np.asarray(phase).view()
         x.flags.writeable = z.flags.writeable = phase.flags.writeable = False
         self._put(_Value(q, phase, x.shape, (x, z), None, None))
+
+    @classmethod
+    def _holding(cls, value):
+        """A new string of this value, without __new__ and __init__ of a subclass, which may need arguments."""
+        made = _Core.__new__(cls)
+        made.__dict__["_value"] = value
+        return made
 
     @classmethod
     def _of(cls, x, z, phase, q):
@@ -488,7 +515,8 @@ class PauliString(_Core, PauliItems):
     @property
     def weyl_phase(self) -> np.ndarray:
         """The exponent of zeta in front of the Weyl operator, at q = 2 of i in front of the letters."""
-        return self._read().weyl_phase()
+        made = self._weyl()         # of a held string, without a value of the whole of it
+        return self._read().weyl_phase() if made is None else np.int64(made)
 
     @property
     def exponent(self):

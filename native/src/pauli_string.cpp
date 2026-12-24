@@ -258,9 +258,9 @@ nb::object multiply_in_place(nb::object self, nb::handle other) {
     if (!pair(self, other, a, b)) return self.attr("_imul_python")(other);
     Object& object = *nb::inst_ptr<Object>(self);
     a = Core{};                                 // so that only b may share the memory, where other is self
-    written(object);
     writable(object.core.d);
     product(object.core, b, object.core);
+    const nb::object old = written(object);
     return self;
 }
 
@@ -269,7 +269,7 @@ bool add_phase(nb::handle self, U64 k) {
     if (!hold(self)) return false;
     Object& object = *nb::inst_ptr<Object>(self);
     object.core.phase = (object.core.phase + k) % (object.core.q == 2 ? 4 : object.core.q);
-    written(object);
+    const nb::object old = written(object);
     return true;
 }
 
@@ -324,7 +324,6 @@ void set_item(nb::handle self, nb::handle index, nb::handle value) {
         U64 x, z;
         const long long k = factor(value, c.q, x, z) ? position(index, c.n) : -1;
         if (k >= 0) {
-            written(object);
             writable(c.d);
             U64* d = c.d->data();
             const std::size_t len = c.half();
@@ -342,6 +341,7 @@ void set_item(nb::handle self, nb::handle index, nb::handle value) {
                 d[k] = x, d[len + k] = z;
                 c.phase = (c.phase + (x * z + q - before) % q * ((q + 1) / 2)) % q;
             }
+            const nb::object old = written(object);
             return;
         }
     }
@@ -384,6 +384,26 @@ nb::object get_item(nb::handle self, nb::handle index) {
         if (q) return nb::make_tuple(x, z);
     }
     return self.attr("_getitem_python")(index);
+}
+
+// The exponent in front of the Weyl operator of a held string, or None.
+nb::object weyl(nb::handle self) {
+    const Core c = nb::inst_ptr<Object>(self)->core;
+    if (!c.d) return nb::none();
+    const std::size_t len = c.half();
+    const U64 *x = c.d->data(), *z = x + len, q = c.q;
+    U64 sum = 0;
+    if (q == 2) {
+        for (std::size_t k = 0; k < len; ++k) sum += std::popcount(x[k] & z[k]);
+        return nb::int_((c.phase + 4 - (sum & 3)) & 3);
+    }
+    // As in product: below 2**16 one reduction at the end does, and above it the reduced products cannot overflow.
+    if (q < (1u << 16)) {
+        for (std::size_t k = 0; k < len; ++k) sum += x[k] * z[k];
+    } else {
+        for (std::size_t k = 0; k < len; ++k) sum += x[k] * z[k] % q;
+    }
+    return nb::int_((c.phase + q - sum % q * ((q + 1) / 2) % q) % q);
 }
 
 [[noreturn]] void refuse(const char* name, const char* way) {
@@ -489,13 +509,22 @@ void bind_pauli_string(nb::module_& m) {
                      },
                      [](nb::handle, nb::handle) { refuse("dimension", "make a new string"); },
                      nb::for_setter(nb::arg("value").none()))
-        .def_prop_rw("phase", [](nb::handle self) { return get(value(self), kPhase); },
+        .def_prop_rw("phase", [](nb::handle self) -> nb::object {
+                         const Object& object = *nb::inst_ptr<Object>(self);
+                         if (object.core.d && !object.value.is_valid())          // without a value of the whole string
+                             return self.attr("_phase_of")(object.core.q, object.core.phase);
+                         return get(value(self), kPhase);
+                     },
                      [](nb::handle, nb::handle) { refuse("phase", "use p *= -1 or p /= 1j, or p.times_phase(k)"); },
                      nb::for_setter(nb::arg("value").none()))
         .def("__getitem__", &get_item, nb::arg("index").none())
         .def("__setitem__", &set_item, nb::arg("index").none(), nb::arg("value").none())
         .def("_read", &value)
         .def("_put", [](nb::handle self, nb::handle made) { put<Core>(self, made); })
+        .def("_replace", [](nb::handle self, nb::handle old, nb::handle made) {
+            return replace<Core>(self, old, made);
+        })
+        .def("_weyl", &weyl)
         .def("_add_phase", &add_phase)
         // Whether the string is here, and so a single one.
         .def("_held", [](nb::handle self) { return nb::inst_ptr<Object>(self)->core.holds(); })

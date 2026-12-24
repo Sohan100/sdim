@@ -7,6 +7,7 @@
 // string.  So
 // - moving a string from its __dict__ to here, and every write, calls nothing that may run Python code,
 // - a write drops the value that was made of the held string and counts up `version`,
+// - a value made in Python is put in place only if the value it was made from is still the string's,
 // - a read hands out a value made of copies, which is kept only if `version` is still the one it began with,
 // - memory is shared between snapshots and copied before a write while a snapshot has it.
 #pragma once
@@ -50,12 +51,14 @@ inline void writable(std::shared_ptr<std::vector<std::uint64_t>>& d) {
     if (d.use_count() > 1) d = std::make_shared<std::vector<std::uint64_t>>(*d);
 }
 
-// After a write.
+// After a write.  Gives the value made of the string before it, which the caller lets go of when it is done, as that
+// can run Python code (a weak reference's callback).
 template <class Core>
-void written(Held<Core>& held) {
+[[nodiscard]] nb::object written(Held<Core>& held) {
     ++held.version;
-    const nb::object old = std::move(held.value);
+    nb::object old = std::move(held.value);
     held.value = nb::object();
+    return old;
 }
 
 // value becomes the string, which Python's object then holds.
@@ -63,9 +66,24 @@ template <class Core>
 void put(nb::handle self, nb::handle value) {
     const Dict dict(self);
     Held<Core>& held = *nb::inst_ptr<Held<Core>>(self);
+    const nb::object before = python_value(dict);       // let go of at the end
     if (PyDict_SetItem(dict.object, value_key(), value.ptr()) != 0) throw nb::python_error();
     held.core = Core{};
-    written(held);
+    const nb::object made = written(held);
+}
+
+// put, if old is still the value of the string, else false.  No Python code runs between the two.
+template <class Core>
+bool replace(nb::handle self, nb::handle old, nb::handle value) {
+    Held<Core>& held = *nb::inst_ptr<Held<Core>>(self);
+    if (held.core.holds()) {
+        if (held.value.ptr() != old.ptr()) return false;
+    } else {
+        const Dict dict(self);
+        if (python_value(dict).ptr() != old.ptr()) return false;
+    }
+    put<Core>(self, value);
+    return true;
 }
 
 // The value of the string as it is now.  make(self, core) makes one of a held string.

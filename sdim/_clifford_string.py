@@ -235,6 +235,16 @@ class _PlainCore:
     def _put(self, value):
         self.__dict__["_value"] = value
 
+    def _replace(self, old, value):
+        """
+        Puts value in place if old is still there.  Without the extension, two writers at the same moment may still
+        lose one of the two writes, but the string is always one of the values as a whole.
+        """
+        if self.__dict__.get("_value") is not old:
+            return False
+        self.__dict__["_value"] = value
+        return True
+
     def _shared(self):
         made = _PlainCore.__new__(type(self))
         made.__dict__["_value"] = self._read()
@@ -469,7 +479,15 @@ class CliffordString(_Core):
             k = self._index(index)
             self._write_part(k, (int(_codes3()[1][_numbers(np.array(part), q)]),) if q == 3 else part)
             return
-        q, n, data = self._read()
+        while True:
+            v = self._read()
+            if self._replace(v, self._with_set(v, index, value)._read()):
+                return
+
+    def _with_set(self, v, index, value):
+        """The string of the value v = (q, n, data) after self[index] = value."""
+        q, n, data = v
+        single = not isinstance(index, slice)
         if isinstance(value, str) or isinstance(value, CliffordTableau):
             part = _one(value, q)
             if single:
@@ -483,8 +501,7 @@ class CliffordString(_Core):
                     data[k] = _codes3()[1][_numbers(np.array(part), q)]
                 else:
                     data[:, k] = part
-                self._set(data, n, q)
-                return
+                return self._of(data, n, q)
             count = len(range(n)[index])
             new = np.repeat(np.array(part, dtype=np.int64)[:, None], count, axis=1)
         elif isinstance(value, (CliffordString, PauliString)):
@@ -499,7 +516,7 @@ class CliffordString(_Core):
             raise TypeError(f"an operation is a name, a tableau or a string, not {type(value).__name__}.")
         parts = _decode(data, n, q).copy()
         parts[:, np.arange(n)[index] if not single else [self._index(index)]] = new
-        self._set(_encode(parts, q), n, q)
+        return self._of(_encode(parts, q), n, q)
 
     def __add__(self, other) -> CliffordString:
         """The operations of self and then those of other, on the qudits after."""
@@ -548,18 +565,30 @@ class CliffordString(_Core):
         return self * times if isinstance(times, (int, np.integer)) else NotImplemented
 
     def __iadd__(self, other):
-        return self._become(self + other) if isinstance(other, CliffordString) else NotImplemented
+        if not isinstance(other, CliffordString):
+            return NotImplemented
+        return self._in_place(lambda string, by: string + by, other)
 
     def _imul_python(self, other):
-        made = self._mul_python(other)
-        return made if made is NotImplemented else self._become(made)
+        return self._in_place(lambda string, by: string._mul_python(by), other)
 
     def __ipow__(self, exponent):
-        return self._become(self ** exponent)
+        return self._in_place(lambda string, by: string ** by, exponent)
 
-    def _become(self, other):
-        self._put(other._read())
-        return self
+    def _in_place(self, operation, other):
+        """
+        self becomes operation(self, other), computed from one value of self and put in place only if the string
+        still has that value.
+        """
+        while True:
+            v = self._read()
+            was = _Core.__new__(type(self))
+            was._put(v)
+            made = operation(was, was if other is self else other)
+            if made is NotImplemented:
+                return made
+            if self._replace(v, made._read()):
+                return self
 
     def _inverse_python(self) -> CliffordString:
         q, n, data = self._read()

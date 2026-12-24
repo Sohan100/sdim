@@ -8,6 +8,7 @@ import sys
 
 import pytest
 
+from sdim import _backend
 from sdim._clifford_string import CliffordString
 from sdim._pauli_string import PauliString
 
@@ -159,4 +160,102 @@ THREADS = """if True:
 def test_threads_read_a_string_while_one_writes_it(kind, q):
     """In a process of its own.  The reads hold the string while it is written, and none of them may fail."""
     done = subprocess.run([sys.executable, "-c", THREADS % (kind, q)], capture_output=True, text=True, timeout=600)
+    assert done.returncode == 0, done.stderr
+
+
+@pytest.mark.parametrize("q", (2, 3, 65537))
+def test_an_array_that_was_read_is_read_only_and_keeps_its_content(q):
+    for held in (False, True):
+        p, o = pair("Pauli", q, held)
+        arrays = [p.x, p.z, p.phase]
+        c, d = pair("Clifford", q, held)
+        arrays.append(c._data)
+        before = [array.copy() for array in arrays]
+        for array in arrays:
+            with pytest.raises(ValueError):
+                array[...] = 0
+        for string, other in ((p, o), (c, d)):
+            string[1] = "X"
+            string *= other
+        p /= -1 if q == 2 else 1
+        for array, was in zip(arrays, before):
+            assert array.tolist() == was.tolist()
+
+
+@pytest.mark.parametrize("q", (2, 3, 5))
+@pytest.mark.parametrize("kind", ("Pauli", "Clifford"))
+def test_a_write_from_the_string_itself_is_as_from_a_copy(kind, q):
+    for held in (False, True):
+        for write in (lambda s, by: s.__imul__(by), lambda s, by: s.__setitem__(slice(0, 3), by[1:4]),
+                      lambda s, by: s.__setitem__(slice(None), by), lambda s, by: s.__iadd__(by),
+                      lambda s, by: s.__setitem__(slice(0, 2), by[::-1][:2])):
+            string, want = pair(kind, q, held)[0], pair(kind, q, held)[0]
+            write(want, pair(kind, q, held)[0])
+            write(string, string)
+            assert state(string) == state(want)
+
+
+TWO_WRITERS = """if True:
+    import sys, threading
+    import numpy as np
+    from sdim._clifford_string import CliffordString
+    from sdim._pauli_string import PauliString
+    sys.setswitchinterval(1e-6)
+    kind, q, n = %r, %d, 70
+
+    def new():
+        if kind == "Pauli":
+            x = np.ones(n, dtype=np.int64)
+            return PauliString(x, x, q)
+        return CliffordString.random(n, q, rng=1)
+
+    # The two writers change different qudits, or the phase, so that there is one answer.  Some of the writes are
+    # one call of the extension and some put a new value made in Python in place of the old one.
+    def first(s):
+        for k in range(1500):
+            if kind == "Pauli":
+                s /= -1 if q == 2 else np.exp(2j * np.pi / q)
+                s[k %% 30] = "Y" if k %% 3 else "Z"
+            else:
+                s[k %% 30] = "H" if k %% 3 else "X"
+
+    def second(s):
+        for k in range(1500):
+            a = 30 + k %% 30
+            s[a:a + 2] = "X" if k %% 2 else "Z"
+            s[65] = "Z"
+
+    def read(s, done):
+        while not done.is_set():
+            s * s, s == s, s[5], s[1:3], repr(s), len(s)
+
+    want = new()
+    first(want)
+    second(want)
+    s = new()
+    done = threading.Event()
+    failed = []
+    threading.excepthook = lambda error: failed.append(error.exc_value)
+    readers = [threading.Thread(target=read, args=(s, done)) for _ in range(2)]
+    writers = [threading.Thread(target=write, args=(s,)) for write in (first, second)]
+    for thread in readers + writers:
+        thread.start()
+    for thread in writers:
+        thread.join()
+    done.set()
+    for thread in readers:
+        thread.join()
+    assert not failed, failed
+    assert s == want, (s, want)
+"""
+
+
+@pytest.mark.parametrize("q", (2, 3, 5))
+@pytest.mark.parametrize("kind", ("Pauli", "Clifford"))
+def test_two_threads_write_a_string_while_two_read_it(kind, q):
+    """Without the extension a write may be lost, so only that nothing fails is asked."""
+    script = TWO_WRITERS % (kind, q)
+    if _backend._native() is None:
+        script = script.replace("    assert s == want, (s, want)\n", "")
+    done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=600)
     assert done.returncode == 0, done.stderr

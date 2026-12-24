@@ -67,7 +67,14 @@ class PauliItems:
         if q == 2 and isinstance(index, (int, np.integer)) and not isinstance(value, PauliItems):
             self._set_qubit(index, *_label(value, q))
             return
-        v = self._read()
+        while True:
+            v = self._read()
+            if self._replace(v, self._with_set(v, index, value)._read()):
+                return
+
+    def _with_set(self, v, index, value):
+        """The string of the value v after self[index] = value."""
+        q = v.dimension
         x, z = (part.copy() for part in v.labels())
         if isinstance(index, (int, np.integer)):
             if isinstance(value, PauliItems):
@@ -77,8 +84,7 @@ class PauliItems:
             half = 1 if q == 2 else (q + 1) // 2
             change = (a * b - int(x[index]) * int(z[index])) * half
             x[index], z[index] = a, b
-            self._take(self._of(x, z, np.int64((int(v.phase) + change) % (4 if q == 2 else q)), q))
-            return
+            return self._of(x, z, np.int64((int(v.phase) + change) % (4 if q == 2 else q)), q)
         if not isinstance(index, slice):
             raise TypeError(f"a qudit index is an int or a slice, not {index!r}.")
         if isinstance(value, PauliItems):
@@ -88,34 +94,38 @@ class PauliItems:
             x[index], z[index] = value.x, value.z
         else:
             x[index], z[index] = _label(value, q)
-        self._take(self.weyl(x, z, q, v.weyl_phase()))
+        return self.weyl(x, z, q, v.weyl_phase())
 
     def _set_qubit(self, index, a, b):
         """One qubit on the rows of bits, without the extension.  The rows are copied, which others may share."""
-        v = self._read()
-        n = v.shape[-1]
-        if not -n <= index < n:
-            raise IndexError(f"qudit {index} is not one of {n}.")
-        word, bit = divmod(int(index) % n, 64)
-        x, z = (row.copy() for row in v.as_words())
-        was = (int(x[word]) >> bit & 1) & (int(z[word]) >> bit & 1)
-        mask = np.uint64(1 << bit)
-        for row, one in ((x, a), (z, b)):
-            row[word] = row[word] | mask if one else row[word] & ~mask
-            row.flags.writeable = False
-        phase = np.array((int(v.phase) + (a & b) - was) % 4, dtype=np.int64)
-        phase.flags.writeable = False
-        self._put(type(v)(2, phase, v.shape, None, (x, z), None))
+        while True:
+            v = self._read()
+            n = v.shape[-1]
+            if not -n <= index < n:
+                raise IndexError(f"qudit {index} is not one of {n}.")
+            word, bit = divmod(int(index) % n, 64)
+            x, z = (row.copy() for row in v.as_words())
+            was = (int(x[word]) >> bit & 1) & (int(z[word]) >> bit & 1)
+            mask = np.uint64(1 << bit)
+            for row, one in ((x, a), (z, b)):
+                row[word] = row[word] | mask if one else row[word] & ~mask
+                row.flags.writeable = False
+            phase = np.array((int(v.phase) + (a & b) - was) % 4, dtype=np.int64)
+            phase.flags.writeable = False
+            if self._replace(v, type(v)(2, phase, v.shape, None, (x, z), None)):
+                return
 
     def _turn(self, exponent):
         """zeta^exponent times this single string, in place."""
         exponent %= self.phase_order
         if self._add_phase(exponent):
             return
-        v = self._read()
-        phase = np.array((int(v.phase) + exponent) % self.phase_order, dtype=np.int64)
-        phase.flags.writeable = False
-        self._put(type(v)(v.dimension, phase, v.shape, v.ints, v.words, None))
+        while True:
+            v = self._read()
+            phase = np.array((int(v.phase) + exponent) % self.phase_order, dtype=np.int64)
+            phase.flags.writeable = False
+            if self._replace(v, type(v)(v.dimension, phase, v.shape, v.ints, v.words, None)):
+                return
 
     @classmethod
     def from_codes(cls, codes, dimension: int = 2, phase=0):
@@ -162,30 +172,34 @@ class PauliItems:
             return NotImplemented
         return self.times_phase(-phase_exponent(value, self.phase_order))
 
-    def _take(self, other):
-        self._put(other._read())
-
-    def _in_place(self, made):
+    def _in_place(self, operation, other):
         """
         A single string changes, as in Stim.  An array is not changed (the images of a tableau are such arrays):
-        the name is bound to the new one.
+        the name is bound to the new one.  operation(string, other) is computed from one value of self, and put in
+        place only if the string still has that value.
         """
-        if made is NotImplemented or self.shape or made.shape:
-            return made
-        self._take(made)
-        return self
+        if self.shape:
+            return operation(self, other)
+        while True:
+            v = self._read()
+            was = self._holding(v)
+            made = operation(was, was if other is self else other)
+            if made is NotImplemented or made.shape:
+                return made
+            if self._replace(v, made._read()):
+                return self
 
     def _imul_python(self, other):
-        return self._in_place(self._mul_python(other))
+        return self._in_place(lambda string, by: string._mul_python(by), other)
 
     def __itruediv__(self, value):
         if self.shape or not isinstance(value, numbers.Complex):
-            return self._in_place(self.__truediv__(value))
+            return self._in_place(lambda string, by: string.__truediv__(by), value)
         self._turn(-phase_exponent(value, self.phase_order))
         return self
 
     def __iadd__(self, other):
-        return self._in_place(self.__add__(other))
+        return self._in_place(lambda string, by: string.__add__(by), other)
 
     def extended_product(self, other):
         """(1, self * other), as in Stim 1.16: the product has the whole phase."""
