@@ -36,6 +36,8 @@ public:
     // |j> to |k j>, for k mod 2 p^e at p = 2 and mod p^e else, with its inverse there.
     virtual void multiply(std::int64_t a, std::uint64_t k, std::uint64_t inverse) = 0;
 
+    // The qudits of the measurements that come next, with nothing but Paulis between them. It only saves time.
+    virtual void expect(const std::int64_t* qudits, std::int64_t count) = 0;
     virtual Values values(std::int64_t a) = 0;
     // After values(a) with s > 1: the state for the outcome m, one of the allowed ones.
     virtual void collapse(std::int64_t a, std::uint64_t m) = 0;

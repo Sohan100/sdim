@@ -431,7 +431,15 @@ public:
         scale(strings_[n_ + a], inverse);
     }
 
+    void expect(const I64* qudits, I64 count) override { expected_.assign(qudits, qudits + count), done_ = 0; }
+
     Values values(I64 a) override {
+        // The strings that are read next take a few changes at a time together, which stay in the cache.
+        if (changes_.size() >= together_ + kTogether) {
+            for (std::size_t i = done_; i < expected_.size(); ++i) read(expected_[i]);
+            together_ = changes_.size();
+        }
+        if (done_ < expected_.size() && expected_[done_] == a) ++done_;
         const String& s = read(a);
         const T *z = s.z, *x = s.z + stride_;
         // The power p^sig of M is the least one that is fixed on each qudit.
@@ -514,16 +522,20 @@ public:
         }
         bytes_ += change.bytes();
         changes_.push_back(std::move(change));
-        // The list takes no more memory than the strings, or a little.
-        if (bytes_ > sizeof(T) * cells_.size() + (std::size_t{1} << 16)) {
-            for (String& each : strings_) bring(each, changes_.size());
+        // The list takes at most twice the memory of the strings, and a little.
+        if (bytes_ > 2 * sizeof(T) * cells_.size() + (std::size_t{1} << 16)) {
+            for (std::size_t to = 0; to < changes_.size();) {
+                to = std::min(to + kTogether, changes_.size());
+                for (String& each : strings_) bring(each, to);
+            }
             for (String& each : strings_) each.at = 0;
             changes_.clear();
-            bytes_ = 0;
+            bytes_ = together_ = 0;
         }
     }
 
 private:
+    static constexpr std::size_t kTogether = 32;
     static constexpr I64 kPad = 64 / static_cast<I64>(sizeof(T));
     struct String {
         T* z = nullptr;         // z, and x stride_ after it
@@ -667,6 +679,9 @@ private:
     I64 typed_ = 0;                     // how many types are not 0
     std::vector<Change> changes_;
     std::size_t bytes_ = 0;             // of changes_
+    std::vector<I64> expected_;         // and how many of them are done
+    std::size_t done_ = 0;
+    std::size_t together_ = 0;          // the changes that the expected strings have
     std::vector<T> left_;
 };
 
@@ -709,7 +724,8 @@ struct TestFrame {
         if (ops.ndim() != 2 || ops.shape(1) != 3 || draws.ndim() != 1) throw nb::value_error("the arrays have other shapes");
         const I64 rows = static_cast<I64>(ops.shape(0)), most = static_cast<I64>(draws.shape(0));
         const I64 *op = ops.data(), *drawn = draws.data();
-        std::vector<I64> s, kappa, outcome;
+        std::vector<I64> s, kappa, outcome, next;
+        I64 known = 0;          // the measurements before this row have been announced
         {
             nb::gil_scoped_release release;
             for (I64 i = 0; i < rows; ++i, op += 3) {
@@ -726,6 +742,15 @@ struct TestFrame {
                     case 7: frame->pauli(a, 0, static_cast<U64>(b) % q); break;
                     case 8: frame->multiply(a, static_cast<U64>(b) % D, inverse_mod(static_cast<U64>(b), D)); break;
                     case 9: case 10: {
+                        if (i >= known) {
+                            next.clear();
+                            for (known = i; known < rows && (op[3 * (known - i)] == 9 || op[3 * (known - i)] == 10); ++known) {
+                                const I64 b = op[3 * (known - i) + 1];
+                                if (b < 0 || b >= n) throw std::invalid_argument("an operand is out of range");
+                                next.push_back(b);
+                            }
+                            frame->expect(next.data(), static_cast<I64>(next.size()));
+                        }
                         const PrimePowerFrame::Values v = frame->values(a);
                         U64 m = v.kappa;
                         if (v.s > 1) {

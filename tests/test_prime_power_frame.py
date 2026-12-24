@@ -127,3 +127,17 @@ def test_records_of_a_long_circuit(q):
         a, b = rng.sample(range(n), 2)
         ops += [(CODE["H"], a, 0), (CODE["CNOT"], a, b), (CODE["P"], b, 0), (CODE["M"], rng.randrange(n), 0)]
     check(n, q, ops, rng, ISAS[-1:])
+
+
+@pytest.mark.parametrize("q", [4, 9, 2 ** 17, 3 ** 10])
+def test_records_of_many_measurements_in_a_row(q):
+    """The strings of the measurements that come next take their changes together."""
+    rng = random.Random(q)
+    n, ops = 72, []
+    for _ in range(3):
+        for _ in range(3):
+            ops += [(CODE[rng.choice("HP")], a, 0) for a in range(n)]
+            order = rng.sample(range(n), n)
+            ops += [(CODE["CNOT"], a, b) for a, b in zip(order[::2], order[1::2])]
+        ops += [(CODE[rng.choice(["M", "RESET"])], a, 0) for a in rng.choices(range(n), k=n)]
+    check(n, q, ops, rng, ISAS)
