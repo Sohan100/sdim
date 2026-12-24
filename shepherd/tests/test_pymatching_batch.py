@@ -683,7 +683,8 @@ def certify_both(found: tuple, words: np.ndarray, weights: np.ndarray, native, t
 def pymatching_certify_shots(compiled, detections: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """`certify`'s words and weights as `_decode_certified` makes them for `detections`: the
     shots `presolve` leaves, bit-packed, and the weights of PyMatching's matchings of them."""
-    masks, found, _, stats, keep = _decoders._masks_and_tables(compiled)
+    _, found, _, stats, keep = _decoders._masks_and_tables(compiled)
+    masks = _decoders._masks_graph(compiled)
     width = keep.shape[0]
     packed = np.zeros((len(detections), (width + 7) // 8), dtype=np.uint64)
     left = presolve(_presolve_rows(detections, width, pad=0), keep, packed, *found[2:12],

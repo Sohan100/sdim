@@ -38,7 +38,6 @@ def every_model_is_large(monkeypatch):
     monkeypatch.setattr(union_find, "_FEWEST_ONE_PASS", 0)
     monkeypatch.setattr(matching, "_DENSEST_FIRST", 1)
     monkeypatch.setattr(matching, "_DENSEST_TIED", 1)
-    monkeypatch.setattr(matching, "_DEEPEST_FIRST", np.inf)
 
 
 def _model(rng, q):
@@ -196,7 +195,10 @@ def test_no_graph_is_made_while_the_answers_are_certain(monkeypatch):
     assert "_matching" not in lazy.__dict__
     again = pickle.loads(pickle.dumps(lazy))
     assert np.array_equal(again.decode_shots(shots), ready.decode_shots(shots))
-    # Once the shots have taken as long as the graph would, PyMatching decodes them.
+    # A `fast` decoder makes no tables. Once its shots have taken as long as the graph would, PyMatching decodes them.
+    lazy, ready = _both(dem, monkeypatch, fast=True)
+    assert np.array_equal(lazy.decode_shots(shots), ready.decode_shots(shots))
+    assert "_matching" not in lazy.__dict__
     monkeypatch.setattr(matching, "_GRAPH_SECONDS_PER_EDGE", 0.0)
     assert np.array_equal(lazy.decode_shots(shots), ready.decode_shots(shots))
     assert "_matching" in lazy.__dict__ and lazy._first[0] is False
@@ -260,19 +262,89 @@ def test_dense_first_shots_go_to_pymatching(weights, share, monkeypatch):
         assert ("_matching" not in lazy.__dict__) == (lazy._first[1] > 0) == first
 
 
-@pytest.mark.parametrize("n, ends, depth", ((81, (0, 80), 41), (81, (0,), 81), (81, (), np.inf), (101, (0, 100), 51)))
-def test_wide_graphs_start_with_pymatching(n, ends, depth, monkeypatch):
-    monkeypatch.setattr(matching, "_DEEPEST_FIRST", 45.0)
+@pytest.mark.parametrize("sparse", (False, True))
+def test_a_long_call_makes_the_tables_and_no_graph(sparse, monkeypatch):
+    monkeypatch.setattr(matching, "jit_enabled", lambda: True)    # the native tables need no numba
+    dem = _repetition(5, 20, 2, p=0.003)
+    lazy, ready = _both(dem, monkeypatch)
+    shots = np.asarray(dem.compile_sampler(1).sample(2000)[0])
+    # The shots with events and without a tie.
+    shots = shots[shots.any(axis=1)][:400]
+    shots = shots[[r for r in range(len(shots)) if "_matching" not in _after(dem, shots[r:r + 1], monkeypatch).__dict__]]
+    want = ready.decode_shots(shots)
+    assert len(shots) > 300
+
+    def decode(decoder, rows):
+        if not sparse:
+            return decoder.decode_shots(rows)
+        shot, detector = np.nonzero(rows)
+        offsets = np.r_[0, np.cumsum(np.bincount(shot, minlength=len(rows)))]
+        return decoder.decode_shots_sparse(offsets, detector, rows[shot, detector])
+
+    # Calls of up to 4096 shots have a way of their own.
+    monkeypatch.setattr(matching, "_FEW_SHOTS", 0)
+    monkeypatch.setattr(matching, "_MORE_SHOTS", 0)
+    monkeypatch.setattr(matching, "_BLOCK_ENTRIES", 64 * lazy._num_nodes)
+    monkeypatch.setattr(matching, "_NATIVE_BUILD_SECONDS_PER_EDGE", (0.0, 0.0))
+    # Known before the first shot, from the least time per shot.
+    monkeypatch.setattr(matching, "_NATIVE_BUILD_SECONDS", 1e-9)
+    assert np.array_equal(decode(lazy, shots), want)
+    assert lazy._certified and lazy._first == [False, 0.0, 0] and "_matching" not in lazy.__dict__
+    # Known from the time of the first block, in the middle of a call.
+    lazy = _both(dem, monkeypatch)[0]
+    monkeypatch.setattr(matching, "_FIRST_SECONDS_PER_EDGE", 0.0)
+    assert np.array_equal(decode(lazy, shots), want)
+    assert lazy._certified and lazy._first[0] is False and lazy._first[2] == 1 and "_matching" not in lazy.__dict__
+    # Known from the calls before this one.
+    lazy = _both(dem, monkeypatch)[0]
+    monkeypatch.setattr(matching, "_NATIVE_BUILD_SECONDS", 1.0)
+    assert np.array_equal(decode(lazy, shots[:1]), want[:1]) and lazy._certified is None
+    lazy._first[1] = 1.0
+    assert np.array_equal(decode(lazy, shots[1:2]), want[1:2]) and lazy._certified
+    assert "_matching" not in lazy.__dict__
+
+
+def _after(dem, shots, monkeypatch):
+    decoder = _both(dem, monkeypatch)[0]
+    decoder.decode_shots(shots)
+    return decoder
+
+
+def _chain(n, ends):
     # Detector n has no edge, which does not count.
-    dem = DetectorErrorModel(2, n + 1, 1, [ErrorMechanism(0.01, [{i: 1, i + 1: 1, n + 1: i % 2}]) for i in range(n - 1)]
-                             + [ErrorMechanism(0.01, [{i: 1}]) for i in ends])
+    return DetectorErrorModel(2, n + 1, 1, [ErrorMechanism(0.01, [{i: 1, i + 1: 1}]) for i in range(n - 1)]
+                              + [ErrorMechanism(0.01, [{i: 1, **({n + 1: 1} if i else {})}]) for i in ends])
+
+
+@pytest.mark.parametrize("n, ends, depth", ((81, (0, 80), 41), (81, (0,), 81), (81, (), np.inf), (1201, (0, 1200), 601),
+                                            (1201, (0,), 1201)))
+def test_deep_graphs_start_without_pymatching(n, ends, depth, monkeypatch):
+    dem = _chain(n, ends)
     shots = np.zeros((1, n + 1), dtype=np.uint8)
-    shots[0, 5:7] = 1
+    shots[0, 5:7] = shots[0, n // 2:n // 2 + 2] = 1
     lazy, ready = _both(dem, monkeypatch)
     tables = _backend._native().match_tables_local(n, lazy.edge_u, lazy.edge_v, lazy.edge_weight, lazy.edge_obs)
     assert tables.depth == pytest.approx(depth) and tables.weights == 1
     assert np.array_equal(lazy.decode_shots(shots), ready.decode_shots(shots))
-    assert ("_matching" in lazy.__dict__) == (depth > 45)
+    assert ("_matching" in lazy.__dict__) == (depth == np.inf)
+
+
+def test_a_shot_that_takes_too_much_work_goes_to_pymatching(monkeypatch):
+    # Two events in the middle of a wide grid are far from each other and from the boundary.
+    W = 120
+    at = np.arange(W * W).reshape(W, W)
+    rng = np.random.default_rng(1)
+    pairs = [*zip(at[:, :-1].ravel(), at[:, 1:].ravel()), *zip(at[:-1].ravel(), at[1:].ravel())]
+    dem = DetectorErrorModel(2, W * W, 1, [ErrorMechanism(float(rng.uniform(0.001, 0.02)), [{int(a): 1, int(b): 1}]) for a, b in pairs]
+                             + [ErrorMechanism(0.01, [{int(a): 1, W * W: 1}]) for a in at[:, 0]]
+                             + [ErrorMechanism(0.01, [{int(a): 1}]) for a in at[:, -1]])
+    shots = np.zeros((2, W * W), dtype=np.uint8)
+    shots[0, [at[60, 60], at[60, 61]]] = 1
+    shots[1, [at[30, 45], at[90, 75], at[60, 60]]] = 1
+    lazy, ready = _both(dem, monkeypatch)
+    for shot, graph in zip(shots, (False, True)):
+        assert np.array_equal(lazy.decode_shots(shot[None]), ready.decode_shots(shot[None]))
+        assert ("_matching" in lazy.__dict__) == graph
 
 
 @pytest.mark.parametrize("q", (2, 3))
@@ -425,6 +497,7 @@ import numpy as np
 from sdim import _native
 from shepherd.decoders import pymatching_binarized_qudit_syndromes as matching
 
+matching.jit_enabled = lambda: True    # the native tables need no numba
 new = ctypes.PyDLL(os.environ["LD_PRELOAD"])
 new.arm.argtypes, new.disarm.restype = (ctypes.c_long, ctypes.c_int), ctypes.c_long
 rng = np.random.default_rng(5)
@@ -452,10 +525,24 @@ def decode(tables, events):
     left = _native.decode_match_sparse(tables, np.array([0, len(events)]), events, packed, out, rest)
     return -1 if left else int(out[0, 0])
 
-# Few events far apart need the longer lists of the certified tables.
-count = (5, 12) if certified else (20, 80)
-shots = [np.sort(rng.choice(n, int(rng.integers(*count)), replace=False)) for _ in range(31)]
+def drawn():
+    if certified:
+        # Few events far apart need the longer lists.
+        return np.sort(rng.choice(n, int(rng.integers(5, 12)), replace=False))
+    fired = np.zeros(n + 1, dtype=np.int64)
+    edges = rng.random(len(u)) < 0.06
+    np.add.at(fired, u[edges], 1)
+    np.add.at(fired, v[edges], 1)
+    return np.flatnonzero(fired[:n] & 1)
+
+shots = [drawn() for _ in range(31)]
 want = [decode(fresh(), events) for events in shots]
+assert sum(w >= 0 for w in want) > 20
+
+def agree(a, b):
+    # Tables that have lists already may solve a shot that new ones leave to PyMatching.
+    return a == b or a < 0 or b < 0
+
 seen = collections.Counter()
 for first in range(2):
     new.arm(10 ** 9, 0)
@@ -476,7 +563,8 @@ for first in range(2):
                 except MemoryError:
                     failed = True
                 new.disarm()
-                right = (failed or got == want[first]) and [decode(tables, events) for events in shots] == want
+                right = ((failed or agree(got, want[first]))
+                         and all(agree(decode(tables, events), w) for events, w in zip(shots, want)))
                 os._exit(1 if not right else 0 if failed else 2)
             status = os.waitpid(pid, 0)[1]
             seen["signal" if os.WIFSIGNALED(status) else ("failed", "WRONG", "no failure")[os.WEXITSTATUS(status)]] += 1

@@ -122,7 +122,8 @@ def _compile_dimension(q: int) -> None:
     try:
         # The matching decoder runs other kernels while pymatching is not loaded.
         importlib.import_module("pymatching")
-    except ImportError:
+    except Exception:
+        # Missing, or built for another NumPy (a ValueError). The decoder then raises an ImportError below.
         pass
     models = [(dem, ("auto",)), (hyperedge, ("auto", "lines", "generators"))]
     for name in _DECODERS:

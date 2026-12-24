@@ -166,6 +166,7 @@ MatchTables* make_local_tables(int64_t n, I64In1 edge_u, I64In1 edge_v, F64In1 w
     out->n = n;
     out->coboundary = false;
     out->size = 3;
+    out->local = true;
     out->levels = 5;
     if (n >= (int64_t(1) << 31)) return out.release();
     // PyMatching's integers, as `_certify.integer_weights` has them.
@@ -352,6 +353,8 @@ int64_t decode_match(const MatchTables& tables, U64In2 src, U64In1 keep, U64Out2
 // in order. Only unresolved shots need a bit-packed row for PyMatching.
 using U8Out2 = nb::ndarray<uint8_t, nb::ndim<2>, nb::c_contig, nb::device::cpu>;
 
+constexpr int64_t kNodesPerEdge = 10, kLinksPerEdge = 200;
+
 int64_t decode_match_sparse(const MatchTables& tables, I64In1 offsets, I64In1 events, U8Out2 packed,
                             I64Out2 out, I64Out1 rest) {
     const auto shots = out.shape(0);
@@ -364,6 +367,13 @@ int64_t decode_match_sparse(const MatchTables& tables, I64In1 offsets, I64In1 ev
         throw std::invalid_argument("decode_match_sparse: invalid tables or array shapes");
     nb::gil_scoped_release release;
     Matcher matcher(tables);
+    if (tables.local) {
+        // PyMatching would first make its graph for the shot, in about 1.5 us per edge. A node of a new
+        // list takes some 0.1 to 0.2 us and a link some 5 ns, so a shot that is left after all this work
+        // takes about twice as long as with PyMatching alone, on a graph of any size and shape.
+        const auto edges = static_cast<int64_t>(tables.arcs.size() / 2);
+        matcher.bound(kNodesPerEdge * edges, kLinksPerEdge * edges);
+    }
     std::vector<int32_t> ev(static_cast<std::size_t>(std::min(count, kMaxEvents)));
     int64_t left = 0;
     int64_t begin = 0;
@@ -406,10 +416,11 @@ int64_t decode_match_sparse(const MatchTables& tables, I64In1 offsets, I64In1 ev
 // `matching.decode_batch`.  None, with nothing done, for rows that Python must look at (see DetectorRows).
 class MatchRows {
   public:
-    // most: the tables leave the shots with more events than this.
-    MatchRows(nb::object tables, U8In1 matchable, int64_t detectors, int64_t observables, int64_t most)
+    // most: the tables leave the shots with more events than this. graph: whether PyMatching's graph is
+    // there already. Until then a shot may take more work, as in `decode_match_sparse`.
+    MatchRows(nb::object tables, U8In1 matchable, int64_t detectors, int64_t observables, int64_t most, bool graph)
         : held_(std::move(tables)), T(held_.is_none() ? nullptr : nb::cast<const MatchTables*>(held_)),
-          matchable_(matchable.data(), matchable.data() + matchable.shape(0)), detectors_(detectors),
+          graph_(graph), matchable_(matchable.data(), matchable.data() + matchable.shape(0)), detectors_(detectors),
           observables_(static_cast<std::size_t>(observables)), most_(std::min(most, kMaxEvents)), name_(nb::steal(PyUnicode_InternFromString("decode_batch"))),
           keywords_(nb::make_tuple("bit_packed_shots")) {
         const auto n = static_cast<int64_t>(matchable_.size());
@@ -429,13 +440,18 @@ class MatchRows {
         auto* predicted = static_cast<int64_t*>(data);
         std::unique_ptr<Work> work = pool_.take();
         if (!work) work = std::make_unique<Work>(T);
+        work->bound(graph_.load(std::memory_order_relaxed));
         if (rows.bytes() <= sdim_native::kKeepGilBytes) {
             solve(rows, *work, predicted);
         } else {
             nb::gil_scoped_release release;
             solve(rows, *work, predicted);
         }
-        const bool done = work->left.empty() || ask(owner.attr("_matching"), *work, predicted);
+        bool done = true;
+        if (!work->left.empty()) {
+            done = ask(owner.attr("_matching"), *work, predicted);
+            graph_.store(true, std::memory_order_relaxed);
+        }
         pool_.give_back(std::move(work));
         return done ? out : nb::none();
     }
@@ -455,10 +471,15 @@ class MatchRows {
 
     struct Work {
         explicit Work(const MatchTables* tables) {
-            if (tables == nullptr) return;
-            matcher.emplace(*tables);
-            matcher->bound();
+            if (tables != nullptr) matcher.emplace(*tables);
         }
+        void bound(bool graph) {
+            if (!matcher || bounded == (graph ? 1 : 2)) return;
+            const auto edges = graph ? 0 : static_cast<int64_t>(matcher->tables().arcs.size() / 2);
+            matcher->bound(kNodesPerEdge * edges, kLinksPerEdge * edges);
+            bounded = graph ? 1 : 2;
+        }
+        int bounded = 0;                // 1 with the graph, 2 without it
         std::optional<Matcher> matcher;
         std::vector<int32_t> events;
         std::vector<int64_t> left;      // the shots for PyMatching
@@ -533,6 +554,7 @@ class MatchRows {
 
     nb::object held_;
     const MatchTables* T;
+    std::atomic<bool> graph_;
     std::vector<uint8_t> matchable_;
     int64_t detectors_;
     std::size_t observables_;
@@ -552,8 +574,8 @@ void bind_decode_match(nb::module_& m) {
         .def_ro("weights", &MatchTables::weights, "The number of different edge weights, at most 5.")
         .def_prop_ro("entries", [](const MatchTables& t) { return t.near.size(); }, "The length of all lists.");
     nb::class_<MatchRows>(m, "MatchRows")
-        .def(nb::init<nb::object, U8In1, int64_t, int64_t, int64_t>(), "tables"_a.none(), "matchable"_a.noconvert(),
-             "num_detectors"_a, "num_observables"_a, "most"_a = kMaxEvents)
+        .def(nb::init<nb::object, U8In1, int64_t, int64_t, int64_t, bool>(), "tables"_a.none(), "matchable"_a.noconvert(),
+             "num_detectors"_a, "num_observables"_a, "most"_a = kMaxEvents, "graph"_a = true)
         .def_prop_ro("leaves", &MatchRows::leaves, "Whether the last shots were all left to PyMatching.")
         .def("__call__", &MatchRows::decode, "detections"_a.none(), "owner"_a,
              "The predictions of a few shots from their dense detector values, or None when Python must decode them.");

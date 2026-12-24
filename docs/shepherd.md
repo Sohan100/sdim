@@ -89,9 +89,24 @@ The table is for q = 2 and p = 0.001 on one core of a 2.8 GHz Xeon, with one sho
 The sum of the times from the first shot on is below PyMatching's at 1, 10, 100, 1,000 and 4,000 shots for each of these circuits. Single early calls can still be slower, mostly at distance 11 and 21, because they make the lists of new nodes. sdim counts its own work on each shot. A shot that takes much more of it than the shots of a noise model do goes to PyMatching. After three shots in a row that went there, the next ones go there at once and one shot of 32 is tried. The counts don't depend on the machine or the clock, and no prediction depends on them. This is for syndromes with fired detectors at random places, for example ones that don't come from the model. With 0.5 to 50 percent of the detectors fired at random on square grids of 30 to 70 by as many detectors and on cubic ones of 6 to 18 to a side, set-up and 200 single shots took at most 1.07 times as long as in sdim 2.0.2, and most took less time. The first 10 shots took up to 1.75 times as long. With shots sampled from the error model, at error probabilities up to 0.08, set-up and 200 shots took at most 0.84 of the time of 2.0.2 on every one of these grids. The first 1 and 10 shots took less time too, but only by a few percent on some grids with equal weights. The one call that makes the full tables is slower too, by about 10 ms at distance 11 and 46 ms at distance 11 with biased noise.
 
 ## Set-up of large decoders
-With sdim's native module, `pymatching` and `union_find` merge the lines of an error model into edges in one pass over its flat arrays. At q = 2 the first shots of a `pymatching` decoder with more than 4,000 edges are solved without PyMatching's graph. The decoder makes that graph when a shot is left to PyMatching, when more than an eighth of a shot's detectors fired (a fiftieth on a graph with only one or two edge weights), or, for calls of more than 4,096 shots or 2^20 detector values, once the first shots have taken about as long as making it. Graphs without a boundary, such as those of toric codes, and very wide ones use PyMatching from the first shot. The edges, their weights and order, and the predictions are the same as before.
+With sdim's native module, `pymatching` and `union_find` merge the lines of an error model into edges in one pass over its flat arrays. At q = 2 the first shots of a `pymatching` decoder with more than 4,000 edges are solved without PyMatching's graph. The decoder makes that graph when a shot is left to PyMatching, when more than an eighth of a shot's detectors fired (a fiftieth on a graph with only one or two edge weights). A shot is also left to PyMatching when it takes much more work per event than the shots of a noise model do, for instance with a few events far apart on a wide grid. Graphs without a boundary, such as those of toric codes, use PyMatching from the first shot. A longer call, or many short ones, make sdim's own matching tables, which take about as long as PyMatching's graph and less memory. On the rotated surface codes of distance 11 to 71 and the repetition codes of distance 41 to 201 that we tried, with p from 0.0003 to 0.01, no shot needed PyMatching. The edges, their weights and order, and the predictions are the same as before.
 
-While a process hasn't loaded PyMatching, a decoder of any size starts this way, since loading PyMatching with networkx, scipy and matplotlib takes about 0.3 s. A shot with corrections of the same least weight that move the observables differently loads it, and so does a call with many shots. Calls of up to 4,096 shots load it only for such a shot, or for one that takes too much work (see [Calls with few shots](#calls-with-few-shots)).
+While a process hasn't loaded PyMatching, a decoder of any size starts this way, since loading PyMatching with networkx, scipy and matplotlib takes about 0.3 s. A shot with corrections of the same least weight that move the observables differently loads it, and so does one that takes too much work.
+
+One call on a new decoder, with its set-up from the error model, on rotated surface codes with d rounds at p = 0.001 and q = 2 (medians, one thread of the same machine, PyMatching already loaded):
+
+| distance | shots | 495ad40c | now |
+|---|---|---|---|
+| 21 | 1 | 91 ms | 9 ms |
+| 21 | 1,000 | 185 ms | 106 ms |
+| 21 | 10,000 | 504 ms | 391 ms |
+| 51 | 1 | 1.82 s | 0.17 s |
+| 51 | 1,000 | 3.72 s | 2.06 s |
+| 51 | 10,000 | 12.7 s | 11.0 s |
+| 71 | 1 | 5.84 s | 0.51 s |
+| 71 | 1,000 | 11.9 s | 6.4 s |
+
+At distance 101 the process holds 1.5 GB after set-up and 3.2 GB after 500 shots (495ad40c: 2.7 and 10.2 GB), without the shots themselves.
 
 The table gives the time and the peak memory from an error model file (`DetectorErrorModel.read_from_file`) to the prediction of the first shot, on rotated surface code memories at p = 0.001. "Before" is commit 495ad40c. The last column is Stim 1.16.0 with PyMatching 2.4.0 on a circuit with the same distance and rounds: `detector_error_model(decompose_errors=True)`, the matching graph and the first shot. We used one thread of a 2.1 GHz Xeon with AVX-512, a fresh process for every run after a warm-up on a small code, and the median of three runs. The distance-11 row is a single run.
 

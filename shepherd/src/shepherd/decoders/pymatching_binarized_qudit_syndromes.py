@@ -31,9 +31,9 @@ how much. Compiling and decoding go like this:
    prediction is the one `_decode_batch` gives; the shots it cannot prove are decoded again by
    `_decode_batch`'s graph (see `CompiledMatchingDecoder._decode_certified`). The first shots of a
    decoder with more than `_matching_edges._MOST_COLUMNS` edges are solved with `decode_match` too,
-   and PyMatching's graph is made when a shot is left to it or once those shots have taken about as
-   long (see `CompiledMatchingDecoder._decode_first`). Calls with few shots keep to `decode_match` until
-   its full tables pay (see `CompiledMatchingDecoder._decode_few`). The `fast` setting, off by
+   and so are all shots while the process has not loaded PyMatching. PyMatching's graphs are made
+   when a shot is left to them (see `CompiledMatchingDecoder._decode_first`). Calls with few shots go to
+   `decode_match` in one call (see `CompiledMatchingDecoder._decode_few`). The `fast` setting, off by
    default, makes that call cheaper, and can then change the prediction of a shot that has two
    or more corrections of minimum weight (see `MatchingDecoder`).
 5. Binarizing loses the syndrome values while matching. For q > 2 the detectors that fired need
@@ -327,11 +327,11 @@ class CompiledMatchingDecoder(CompiledDecoder):
         if name == "_matching" and "_num_nodes" in self.__dict__:
             return self._load_matching()
         if name in _LIFT:
-            self._build_lift()
-            return self.__dict__[name]
+            # Not from the attributes, which `_certifies` may drop on another thread.
+            return self._build_lift()[name]
         raise AttributeError(f"{type(self).__name__!r} object has no attribute {name!r}")
 
-    def _build_lift(self) -> None:
+    def _build_lift(self) -> dict:
         """
         The arrays the lifting kernel and `_certify.tables` read (`_LIFT`). At q = 2 most decoders
         decode every block with `decode_batch`, so they are made on first use, not by `_build`.
@@ -366,7 +366,7 @@ class CompiledMatchingDecoder(CompiledDecoder):
         # Every array is finished before any is published, and all are published by one
         # dict update, so a thread that reads them sees none of them or all of them, complete.
         adj_start, adj_other, adj_edge, coef_u, coef_v, inv_u, inv_v, obs = lift
-        self.__dict__.update({
+        arrays = {
             "_adj_other": adj_other,
             "_adj_edge": adj_edge,
             "_adj_start": adj_start,
@@ -377,7 +377,9 @@ class CompiledMatchingDecoder(CompiledDecoder):
             "_inv_u": inv_u,
             "_inv_v": inv_v,
             "_obs": obs,
-        })
+        }
+        self.__dict__.update(arrays)
+        return arrays
 
     def _native_lift(self, edge_u: np.ndarray, edge_v: np.ndarray):
         """
@@ -480,12 +482,14 @@ class CompiledMatchingDecoder(CompiledDecoder):
         start = 0
         while start < shots:
             # Only the dense certificates interpret detector bytes as little-endian words.
-            alone = self._batch and self._starts_alone(shots - start)
-            certified = (self._batch and np.little_endian and not alone
+            certified = (self._batch and np.little_endian
                          and self._certifies(shots - start, start == 0))
-            size = wide if certified else self._block_shots(step, shots - start)
-            if alone:
-                size = min(size, _ALONE_SHOTS[self._first[2] > 0])
+            if certified:
+                size = wide
+            elif self._first_tables() is not None:
+                size = self._first_block(step)
+            else:
+                size = self._block_shots(step, shots - start)
             stop = start + size
             block = detections[start:stop]
             begin, start = start, stop
@@ -543,7 +547,7 @@ class CompiledMatchingDecoder(CompiledDecoder):
         costs = self._costs
         if (self._certified is None and (shots > _FEW_SHOTS or costs[5] >= self._few_due) and np.little_endian
                 and not packed.leaves):      # better tables would leave such shots too
-            if self._certifies(shots, True):
+            if self._certifies(shots, True, few=True):
                 return self._decode_few(detections)
             # The calls before this one must pay for them, as the shots of one call are too few.
             self._few_due = max(_AMORTIZE * self._build_cost(costs[6] is not False), _SHORT_RUN_SECONDS)
@@ -560,7 +564,7 @@ class CompiledMatchingDecoder(CompiledDecoder):
     def _few_local(self):
         """
         `_local_tables` for `_decode_few`, or None where PyMatching takes less time for the first
-        shots, without a boundary and on very wide graphs. With one or two edge weights it gets the
+        shots, without a boundary. With one or two edge weights it gets the
         dense shots too (`_DENSEST_TIED`), since ties leave many of them to it anyway. Other graphs
         keep their dense shots here, unlike in `_decode_first`. On rotated
         surface codes of distance 3 to 21 and repetition codes of distance 9 to 81, the first 200
@@ -568,7 +572,7 @@ class CompiledMatchingDecoder(CompiledDecoder):
         A small decoder (`_is_small`) keeps all of its shots here while PyMatching is not loaded.
         """
         tables = None if self.fast else self._local_tables()
-        if tables is None or tables.depth > _DEEPEST_FIRST and (_is_loaded() or not self._is_small()):
+        if tables is None or tables.depth == math.inf and (_is_loaded() or not self._is_small()):
             return None
         return tables
 
@@ -634,16 +638,16 @@ class CompiledMatchingDecoder(CompiledDecoder):
         match = getattr(_sdim_native(), "decode_match_sparse", None)
         stop = 0
         while stop < shots:
-            alone = self._starts_alone(shots - stop)
-            start, stop = stop, min(stop + (min(step, _ALONE_SHOTS[self._first[2] > 0]) if alone else step), shots)
+            use_solver = (match is not None and self._certifies(shots - stop, stop == 0)
+                          and self._near is not None)
+            size = step if use_solver or self._first_tables() is None else self._first_block(step)
+            start, stop = stop, min(stop + size, shots)
             lo, hi = ptr[start], ptr[stop]
             if lo == hi:
                 continue
             offsets = ptr[start:stop + 1] - lo
             events = idx[lo:hi]
             target = out[start:stop]
-            use_solver = (match is not None and not alone
-                          and self._certifies(shots - start, start == 0) and self._near is not None)
             began = time.perf_counter()
             if use_solver:
                 packed = np.empty((len(target), width), dtype=np.uint8)
@@ -697,34 +701,32 @@ class CompiledMatchingDecoder(CompiledDecoder):
                     pass
             return predictions
 
-    def _starts_alone(self, remaining: int) -> bool:
+    def _first_block(self, step: int) -> int:
         """
-        Whether `_decode_first` may still save the process from loading PyMatching. A call whose
-        `remaining` shots would take it longer than `_ALONE_SECONDS` loads PyMatching at once.
+        The most shots of the next block while `_decode_first` may take it: a few for the first one,
+        which tells `_worth_building` the time per shot, then `step`.
         """
-        first = self._first
-        if first[0] is False or _is_loaded():
-            return False
-        if first[2] and remaining * first[1] > _ALONE_SECONDS * first[2]:
-            first[0] = False
-        return first[0] is not False
+        return step if self._first[2] else min(step, max(1, _BLOCK_ENTRIES // (64 * self._num_nodes)))
 
     def _first_tables(self):
         """
         The tables with which `_decode_first` may take the next block, or None. It takes blocks
         while no shot has needed PyMatching's graph, which a large decoder makes when it is first
-        read, and until the shots have taken about as long as that graph would. Another thread may
+        read, and until `_certifies` has made its tables. Where it makes none, it takes them until
+        the shots have taken about as long as the graph would. Another thread may
         end this at any time, so the caller uses the tables it got and does not read `_first` again.
         """
         tables = self._first[0]
         if tables is False or not self._batch:
             return None
-        cost = _GRAPH_SECONDS_PER_EDGE * len(self.edge_u) + (0.0 if _is_loaded() else _LOAD_SECONDS)
-        if "_matching" in self.__dict__ or self._first[1] > cost:
+        if "_matching" in self.__dict__ or self._certified or (
+                (self.fast or self._certified is False or not np.little_endian) and self._first[1]
+                > _GRAPH_SECONDS_PER_EDGE * len(self.edge_u) + (0.0 if _is_loaded() else _LOAD_SECONDS)):
             self._first[0] = tables = False
         elif tables is None:
             made = self._local_tables()
-            self._first[0] = tables = (made if made is not None and (self._is_small() or made.depth <= _DEEPEST_FIRST)
+            # Without a way to the boundary nearly every shot is left to PyMatching.
+            self._first[0] = tables = (made if made is not None and (self._is_small() or made.depth < math.inf)
                                        else False)
         return None if tables is False else tables
 
@@ -854,7 +856,7 @@ class CompiledMatchingDecoder(CompiledDecoder):
         out[:] = predictions[:, :no]
         return True
 
-    def _certifies(self, remaining: int = 0, first: bool = False) -> bool:
+    def _certifies(self, remaining: int = 0, first: bool = False, few: bool = False) -> bool:
         """
         Whether `decode_shots` decodes its next block with `_decode_certified` rather than
         `_decode_batch`. Both give the same predictions, so this only weighs their speed: not
@@ -866,17 +868,24 @@ class CompiledMatchingDecoder(CompiledDecoder):
         Args:
             remaining: The shots of this `decode_shots` call from the next block on.
             first: Whether the next block is the first of its call.
+            few: Whether `_decode_few` asks, whose own seconds then count.
         """
         if self.fast or not self._batch:
             return False
         if self._certified is None:
-            if not self._worth_building(remaining, first):
+            if not self._worth_building(remaining, first, few):
                 return False
             made = _masks_and_tables(self)
             if made:
                 self._near = _match_tables(self, made[1])
                 self._few = _few_rows(self, self._near) if self._near is not None else None
             self._certified = made
+            if made:
+                self._first[0] = False
+                if not self._is_small():
+                    # On a large graph these take a third of what the tables do. The lift makes them again.
+                    for name in _LIFT:
+                        self.__dict__.pop(name, None)
         if self._certified is False:
             return False
         certified, exact, blocks = self._costs[:3]
@@ -886,7 +895,7 @@ class CompiledMatchingDecoder(CompiledDecoder):
             return self._certified[2] <= _RETRY_FRACTION
         return certified <= exact
 
-    def _worth_building(self, remaining: int, first: bool) -> bool:
+    def _worth_building(self, remaining: int, first: bool, few: bool = False) -> bool:
         """
         Whether to make `_decode_certified`'s tables before the next block, which costs about
         `_BUILD_SECONDS` once per process (loading the kernels) and `_BUILD_SECONDS_PER_EDGE`
@@ -902,6 +911,10 @@ class CompiledMatchingDecoder(CompiledDecoder):
         `_SHORT_RUN_SECONDS`, which the tables of a small decoder would make slower if it ended
         soon after them. The estimates are those of a slow shared machine; they change only
         when the tables are made.
+        While `_decode_first` takes the blocks, its time per shot is weighed instead, and the tables
+        are made at the start of a call once its shots have taken as long as they do. PyMatching's
+        graph takes about as long as the tables and much more memory, and on surface and repetition
+        codes with a flat noise model no shot needed it once they were there.
         """
         if not jit_enabled() or self.num_observables > 64:
             self._certified = False
@@ -910,6 +923,10 @@ class CompiledMatchingDecoder(CompiledDecoder):
         per_shot = costs[1]
         if _BUILD_SCALE == 0:
             return True
+        seconds, shots = self._first[1:]
+        first_way = remaining > 0 and not few and self._first_tables() is not None
+        if first_way:
+            per_shot = max(seconds / shots if shots else 0.0, _FIRST_SECONDS_PER_EDGE * len(self.edge_u))
         if per_shot is None:
             if not first or costs[5] == 0:
                 return False
@@ -917,8 +934,11 @@ class CompiledMatchingDecoder(CompiledDecoder):
 
         def pays(cob: bool) -> bool:
             cost = self._build_cost(cob)
+            if first_way:
+                return remaining * per_shot * _gain(cob) >= cost or (first and seconds + costs[5] >= cost)
             # A caller of batches goes on for longer than the short run that `_SHORT_RUN_SECONDS` is for.
-            least = cost if self._packed and self._packed[1] and remaining > _FEW_SHOTS else max(_AMORTIZE * cost, _SHORT_RUN_SECONDS)
+            local = few and self._packed and self._packed[1] and remaining > _FEW_SHOTS
+            least = cost if local else max(_AMORTIZE * cost, _SHORT_RUN_SECONDS)
             return remaining * per_shot * _gain(cob) >= cost or (first and costs[5] >= least)
 
         if not pays(True):
@@ -1065,12 +1085,18 @@ class CompiledMatchingDecoder(CompiledDecoder):
         else:
             left = presolve(src, keep, packed, head, wide, shift, ball_ptr, ball_node, ball_dist, radius, cycle,
                             p, to_boundary, predicted, rest, stats)
-        again = 0
+        again = few = 0
+        if left and masks is None:
+            if self._near is not None and left <= _RETRY_FRACTION * shots:
+                # A few shots that `decode_match` left, mostly for their ties, are not worth that graph.
+                rows = packed[:left].view(np.uint8)[:, :(self._num_nodes + 7) // 8]
+                predicted[rest[:left]] = self._predict_packed(np.ascontiguousarray(rows))
+                few, left = left, 0
+            else:
+                masks = self._certified[0] = _masks_graph(self)
         if left:
             # The same detection events, in the same order, as the uint8 syndromes would give.
             matched = packed[:left].view(np.uint8)[:, :width]
-            if masks is None:
-                masks = self._certified[0] = _masks_graph(self)
             try:
                 predictions, weights = masks.decode_batch(matched, return_weights=True, bit_packed_shots=True)
             except ValueError:
@@ -1087,7 +1113,7 @@ class CompiledMatchingDecoder(CompiledDecoder):
             if again:
                 predictions[redo] = self._matching.decode_batch(matched[redo], bit_packed_shots=True)[:, :no]
             predicted[rest[:left]] = predictions[:, :no]
-        self._certified[2] = again / max(1, shots)
+        self._certified[2] = max(again, few) / max(1, shots)
         out[:] = predicted
         return True
 
@@ -1348,8 +1374,8 @@ def _batch_edges(cu, v, cv, w):
 
 def _masks_and_tables(decoder: CompiledMatchingDecoder):
     """
-    What `_decode_certified` needs: [the graph of `_matching_graph` with the observables as its
-    only fault ids, or None until a shot needs it while PyMatching is not loaded, `certify`'s tables, the fraction of shots the last block decoded again,
+    What `_decode_certified` needs: [None, for the graph of `_matching_graph` with the observables
+    as its only fault ids, which it makes when it needs it, `certify`'s tables, the fraction of shots the last block decoded again,
     `presolve`'s counts, the uint64 words of bytes that are 1 at the matchable nodes], or
     False when it cannot certify anything (more than 64 observables, observables that are not
     a coboundary with a negative weight, an edge heavier than _MAX_EDGE_WEIGHT, which PyMatching
@@ -1380,7 +1406,7 @@ def _masks_and_tables(decoder: CompiledMatchingDecoder):
     stats = np.zeros((_MAX_PRESOLVED // _BUCKET + 1, 3), dtype=np.int64)
     global _LOADED
     _LOADED = True
-    return [_masks_graph(decoder) if _is_loaded() else None, found, 0.0, stats, keep]
+    return [None, found, 0.0, stats, keep]
 
 
 def _masks_graph(decoder: CompiledMatchingDecoder) -> pymatching.Matching:
@@ -1700,7 +1726,8 @@ def _few_rows(decoder: CompiledMatchingDecoder, tables=None, *most):
         return None
     if tables is not None and _native_match() is None:
         return None         # the tables are of no use without `decode_match`
-    return make(tables, decoder._matchable.astype(np.uint8), decoder.num_detectors, decoder.num_observables, *most)
+    return make(tables, decoder._matchable.astype(np.uint8), decoder.num_detectors, decoder.num_observables, *most,
+                graph="_matching" in decoder.__dict__)
 
 
 def _lift_rows(decoder: CompiledMatchingDecoder):
@@ -1785,27 +1812,24 @@ def _csc(data, indices, indptr, shape):
 
 # What PyMatching's graph takes per edge, with its first shot (`_first_tables`).
 _GRAPH_SECONDS_PER_EDGE = 1.5e-6
+# About the least that a shot takes `decode_match` per edge of the graph, with the tables of `_first_tables`.
+_FIRST_SECONDS_PER_EDGE = 3e-9
 # What loading PyMatching takes, with the packages it loads.
 _LOAD_SECONDS = 0.2
-# While PyMatching is not loaded: the shots of a decoder's first block and the most of a later one, and
-# the longest that `decode_match` may take for the rest of a call. A longer call most likely has a shot
-# that needs PyMatching, and is about twice as fast with the tables of `_decode_certified`.
-_ALONE_SHOTS = (256, 4096)
-_ALONE_SECONDS = 0.05
 # When `_decode_first` leaves a block to PyMatching. We measured the mean time of a first shot with
 # `decode_match`, and with PyMatching where that leaves it the shot, over the time with PyMatching
 # alone, on 6,000 to 180,000 edges:
 # - Rotated surface codes of distance 3 to 31: 0.03 to 0.30 with up to a quarter of the nodes fired.
-# - Grids 10 to 70 wide between two boundaries, with random weights: 0.04 to 0.8 with up to an eighth
-#   fired, up to 1.5 with half and 4.4 with all of them.
-# - Grids 100 to 300 wide: up to 1.1 with equal weights, up to 1.6 at 200 and 2.4 at 300 with random
-#   ones, with up to an eighth fired. A search goes further there.
+#   Distance 101: 0.04 with a fiftieth.
+# - Grids 10 to 100 wide between two boundaries, with random weights: 0.04 to 0.8 with a fiftieth to an
+#   eighth fired. With fewer events most shots are left to PyMatching, after a tenth of its time.
+# - Grids 200 and 300 wide: 0.7 to 1.2 with a fiftieth to a twentieth fired, up to 2.1 with an eighth. The
+#   kernel bounds its work there (`kNodesPerEdge` in native/src/decode_match.cpp).
 # - Toric codes, without a boundary: 0.8 to 2.1, since nearly every shot is left to PyMatching.
-# - Grids with one or two weights: up to 1.1 with a fiftieth fired and 1.3 with an eighth. Most of the
+# - Grids with one or two weights: up to 1.7 with a fiftieth fired. Most of the
 #   denser shots have ties, which are PyMatching's.
 _DENSEST_FIRST = 1 / 8     # the largest share of the nodes that fired in a shot
 _DENSEST_TIED = 1 / 50     # the same for a graph with one or two different weights
-_DEEPEST_FIRST = 45.0      # the longest distance from the boundary, in mean edge weights
 
 # The fewest edges for which `_matching_graph` builds from a check matrix, made in numba
 # (`_graph_from_columns`) or with numpy (`_graph_from_check_matrix`).
