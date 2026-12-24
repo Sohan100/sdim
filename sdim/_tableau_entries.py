@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from . import _backend
 from ._pauli_string import PauliString, check_dimension
 
 _CODE = (0, 3, 1, 2)        # by 2 x + z
@@ -18,6 +19,14 @@ _SIGNS = tuple(np.complex128(value) for value in (1, 1j, -1, -1j))
 def _ones(words) -> int:
     """The number of bits that are set."""
     return int.from_bytes(words.tobytes(), "little").bit_count()
+
+
+_sign_of_row = getattr(_backend._native(), "pauli_sign_of_row", None)
+
+
+def _sign(x, z, phase: int):
+    """The sign in front of the letters of i^phase X^x Z^z, x and z as rows of bits."""
+    return _SIGNS[(phase - _ones(x & z)) & 3]
 
 
 class TableauEntries:
@@ -76,14 +85,18 @@ class TableauEntries:
         """The sign of x_output(k), PauliString.sign: at q = 2 it is 1 or -1, as in Stim."""
         if self.dimension != 2:
             return self.x_output(k).sign
-        x, z, phase = self._qubit_image(0, k)
-        return _SIGNS[(phase - _ones(x & z)) & 3]
+        block, n = self._block, self.num_qudits
+        if block is not None and _sign_of_row is not None and -n <= k < n:
+            return _SIGNS[_sign_of_row(*block, k % n)]
+        return _sign(*self._qubit_image(0, k))
 
     def z_sign(self, k: int):
         if self.dimension != 2:
             return self.z_output(k).sign
-        x, z, phase = self._qubit_image(1, k)
-        return _SIGNS[(phase - _ones(x & z)) & 3]
+        block, n = self._block, self.num_qudits
+        if block is not None and _sign_of_row is not None and -n <= k < n:
+            return _SIGNS[_sign_of_row(*block, n + k % n)]
+        return _sign(*self._qubit_image(1, k))
 
     def y_sign(self, k: int):
         q = self.dimension

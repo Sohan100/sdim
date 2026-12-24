@@ -45,7 +45,7 @@ class PauliItems:
             raise TypeError(f"a qudit index is an int or a slice, not {index!r}.")
         return int(_CODE[2 * x + z]) if self.dimension == 2 else (int(x), int(z))
 
-    def __setitem__(self, index, value):
+    def _setitem_python(self, index, value):
         """
         Sets the Pauli of one qudit, or of a slice.  value is a letter of "I_XYZ", a label (x, z), at q = 2 a code,
         or for a slice a string of that many qudits, whose phase is ignored.  The sign in front of the letters, the
@@ -96,6 +96,7 @@ class PauliItems:
     def _set_phase(self, phase):
         """A new phase for this string.  The old array, which other strings may share, stays."""
         made = np.array(phase % self.phase_order, dtype=np.int64)
+        self._thaw()
         made.flags.writeable = False
         self.phase, self._letters = made, None
 
@@ -145,6 +146,8 @@ class PauliItems:
         return self.times_phase(-phase_exponent(value, self.phase_order))
 
     def _take(self, other):
+        other._thaw()
+        self._forget()
         self.__dict__.clear()
         self.__dict__.update(other.__dict__)
 
@@ -158,8 +161,8 @@ class PauliItems:
         self._take(made)
         return self
 
-    def __imul__(self, other):
-        return self._in_place(self.__mul__(other))
+    def _imul_python(self, other):
+        return self._in_place(self._mul_python(other))
 
     def __itruediv__(self, value):
         if self.shape or not isinstance(value, numbers.Complex):

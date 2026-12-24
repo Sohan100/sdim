@@ -1,0 +1,115 @@
+"""
+The operators of one PauliString that the extension's base class takes: against the methods of the Python class,
+which arrays of strings still go through, and with the attributes made from either side.
+"""
+
+import copy
+import pickle
+
+import numpy as np
+import pytest
+
+from sdim._pauli_string import PauliString
+
+# Both sides of each limit of the words' type, 2**16 where the kernel reduces each product, and the largest prime.
+PRIMES = (2, 3, 127, 131, 32749, 32771, 65521, 65537, 2147483629)
+SIZES = (0, 1, 63, 64, 65, 200)
+
+
+def labels(string):
+    return string.dimension, string.x.tolist(), string.z.tolist(), int(string.phase)
+
+
+def pair_of(q, n):
+    rng = np.random.default_rng(1000 * n + q % 997)
+    made = []
+    for _ in range(2):
+        x, z = rng.integers(q, size=(2, n))
+        if n:
+            x[-1] = z[-1] = q - 1
+        made.append(PauliString(x, z, q, int(rng.integers(4 if q == 2 else q))))
+    return made
+
+
+def as_rows(string):
+    """The same string as an array of one, which takes the way of arrays."""
+    return PauliString(string.x[None], string.z[None], string.dimension, string.phase[None])
+
+
+@pytest.mark.parametrize("n", SIZES)
+@pytest.mark.parametrize("q", PRIMES)
+def test_products_and_commutation_are_those_of_arrays(q, n):
+    a, b = pair_of(q, n)
+    want = (as_rows(a) * as_rows(b)).row(0)
+    made = a * b
+    assert type(made) is PauliString and labels(made) == labels(want)
+    assert made == want and want == made and len(made) == n and made.shape == ()
+    assert a.commutes(b) == bool(as_rows(a).commutes(as_rows(b))[0])
+    assert labels(made * b) == labels((as_rows(want) * as_rows(b)).row(0))        # of a product that is not read
+    twice = a * b
+    twice *= twice
+    assert labels(twice) == labels((as_rows(want) * as_rows(want)).row(0))
+    for x, y in zip(made._as_words(), want._as_words()):
+        assert x.dtype == y.dtype and np.array_equal(x, y) and not x.flags.writeable
+    assert made.phase.dtype == np.int64 and not made.phase.flags.writeable
+
+
+@pytest.mark.parametrize("q", PRIMES)
+def test_changing_a_string_leaves_those_made_from_it(q):
+    a, b = pair_of(q, 70)
+    a = a * b                   # held by the extension only, where it is there
+    before = labels(a)
+    others = [a.times_phase(0), copy.copy(a), copy.deepcopy(a), pickle.loads(pickle.dumps(a)), a * PauliString.identity(70, q)]
+    words = a._as_words()
+    a *= b
+    a[0] = "Y"
+    a[-1] = (0, 1)
+    a /= np.exp(2j * np.pi / (4 if q == 2 else q))
+    for other in others:
+        assert labels(other) == before
+    assert np.array_equal(words[0], others[0]._as_words()[0])
+    want = (as_rows(others[0]) * as_rows(b)).row(0)
+    want._thaw()
+    want._setitem_python(0, "Y")
+    want._setitem_python(-1, (0, 1))
+    assert labels(a) == labels(want.times_phase(-1))
+    assert hash(a) == hash(want.times_phase(-1))
+
+
+@pytest.mark.parametrize("q", (2, 3, 65537))
+def test_one_qudit_at_a_time(q):
+    a, _ = pair_of(q, 66)
+    values = ["I", "_", "X", "Y", "Z", (1, q - 1), np.array([0, 1])] + ([0, 1, 2, 3, np.int64(2)] if q == 2 else [])
+    for k in (0, 63, 64, 65, -1, -66, np.int64(5)):
+        for value in values:
+            mine, theirs = a * a, a * a
+            mine[k] = value
+            theirs._thaw()
+            theirs._setitem_python(k, value)
+            assert labels(mine) == labels(theirs), (k, value)
+    for k, value, error in ((66, "X", IndexError), (-67, "X", IndexError), (10 ** 30, "X", IndexError),
+                            (0, "W", ValueError), (0, 4, ValueError), (0, "XX", ValueError)):
+        with pytest.raises(error):
+            a[k] = value
+
+
+@pytest.mark.parametrize("text", ("", "X", "+XYZ_I", "-YY", "iZ", "+iXXXY", "-i" + "Y" * 65, "_" * 64 + "Y"))
+def test_the_dense_form_is_read_as_with_a_number_of_qubits(text):
+    made = PauliString.from_text(text)
+    want = PauliString.from_text(text, num_qudits=len(made))      # this goes through the general reading
+    assert type(made) is PauliString and labels(made) == labels(want) and str(made) == str(want)
+
+
+def test_strings_that_do_not_go_together():
+    a, b, c = PauliString.from_text("XZ"), PauliString.from_text("X"), PauliString([1, 0], [0, 1], 3)
+    for other in (b, c):
+        assert a != other
+        with pytest.raises(ValueError, match="do not go together"):
+            a * other
+        with pytest.raises(ValueError, match="do not go together"):
+            a.commutes(other)
+        with pytest.raises(ValueError, match="do not go together"):
+            a *= other
+    assert a != "XZ" and a * 1j == 1j * a
+    with pytest.raises(TypeError):
+        a * "XZ"
