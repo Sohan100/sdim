@@ -136,7 +136,8 @@ set(SDIM_SOURCES src/module.cpp src/cpu.cpp src/axpy_mod.cpp src/tableau_run.cpp
     src/record_relations.cpp src/record_rows.cpp
     src/m2d.cpp src/shot_text.cpp
     src/graphlike_split.cpp
-    src/poisson_sparse.cpp src/poisson_marks.cpp)
+    src/poisson_sparse.cpp src/poisson_marks.cpp
+    src/worker_wait.cpp)
 
 # A build that fails is retried without CMake (pyproject.toml), and for an editable install that
 # retry has no .pth file, so it falls back to scikit-build-core's own import hook, which imports

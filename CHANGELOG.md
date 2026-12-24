@@ -1186,7 +1186,8 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
 - Ctrl+C, or another signal handler that raises, during a call that uses several threads is no longer lost,
   and the call returns or raises only when its threads have stopped. Before, the exception could be dropped,
   leaving a result that was not filled in, or threads could still write into the caller's arrays afterwards.
-  Also in 2.0.0 to 2.0.2.
+  Also in 2.0.0 to 2.0.2. This holds for further interrupts too, except without the C++ extension, where a
+  second one within microseconds of the first can still leave a thread running.
 - What a signal handler raises, such as the `TimeoutError` of an alarm, is no longer caught by a fallback
   to the slower way of doing the work, after which the call went on as if nothing had happened. When an error
   model was built, or a shot file written, Ctrl+C could be lost the same way.

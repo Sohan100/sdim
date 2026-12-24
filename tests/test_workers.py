@@ -5,17 +5,25 @@ interrupt is not lost. Interrupts are planted right after a thread is started, w
 """
 
 import pathlib
+import random
 import signal
+import sys
 import threading
 import time
 import types
 
+import numpy as np
 import pytest
 
-from sdim import _magic_engine, _workers
+from sdim import _backend, _magic_engine, _workers, dem, magic
 from sdim.dem import _run_tasks
+from sdim.stim_io import from_stim
 
 _start = _workers._start
+
+# Only the extension can wait for the threads where no signal handler runs.
+needs_last_wait = pytest.mark.skipif(_backend._native() is None or not hasattr(signal, "setitimer"),
+                                     reason="needs the extension and a timer signal")
 
 
 class Tasks:
@@ -225,6 +233,148 @@ def test_an_interrupt_that_cuts_the_end_of_a_call_short(monkeypatch):
     with pytest.raises(KeyboardInterrupt):
         _run_tasks(tasks, 40, 2)
     check_nothing_runs(tasks)
+
+
+def interrupt_twice(monkeypatch, second):
+    """The first interrupt comes when a thread has started, `second()` when the caller has just caught it."""
+    def start(number, function, args):
+        handle = _start(function, args)
+        time.sleep(0.005)
+        raise KeyboardInterrupt
+
+    def finish(self, *args):
+        second()
+        raise KeyboardInterrupt
+
+    plant(monkeypatch, start)
+    monkeypatch.setattr(_workers._Finish, "__init__", finish)
+
+
+@needs_last_wait
+@pytest.mark.parametrize("run", RUNNERS)
+def test_a_second_interrupt_before_the_wait(monkeypatch, run):
+    tasks = Tasks(0.1)
+    interrupt_twice(monkeypatch, lambda: None)
+    with pytest.raises(KeyboardInterrupt):
+        run(tasks, 40, 2)
+    check_nothing_runs(tasks)
+
+
+@needs_last_wait
+def test_signals_faster_than_the_clock_do_not_hold_the_last_wait(monkeypatch):
+    """A sleep that starts over with what is left after each signal would never end."""
+    tasks = Tasks(0.1)
+    old = signal.signal(signal.SIGALRM, lambda *_: None)
+    try:
+        interrupt_twice(monkeypatch, lambda: signal.setitimer(signal.ITIMER_REAL, 5e-6, 5e-6))
+        began = time.monotonic()
+        with pytest.raises(KeyboardInterrupt):
+            _run_tasks(tasks, 40, 2)
+        assert time.monotonic() - began < 5
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, old)
+    check_nothing_runs(tasks)
+
+
+@needs_last_wait
+@pytest.mark.parametrize("kind", ["faults", "state"])
+def test_interrupted_calls_of_a_sampler_that_keeps_a_block(monkeypatch, kind):
+    """
+    One to three signals in each call, microseconds apart. No thread runs a task when a call has ended, and the
+    rows are those of a sampler that nothing interrupted.
+    """
+    path = pathlib.Path(__file__).parent / "testdata" / "xtim" / "xdem" / "distillation_15_1_3_gatenoise.stim"
+    lines = path.read_text().splitlines(True)
+    circuit = from_stim("".join(line for line in lines if not line.startswith("OUTPUT_QUBITS")))
+    monkeypatch.setattr(dem, "_SAMPLE_PARALLEL_WORK", 0)        # threads for small calls too
+    if kind == "faults":
+        made = magic.model(circuit)
+
+        def make():
+            return magic.MagicSampler(made, seed=3, dtype="auto")
+
+        sizes = [1000, 100, 700, 37]
+    else:
+        def make():
+            return _magic_engine.StateSampler(circuit, seed=3, strict=True)
+
+        sizes = [2000, 100, 1700, 37]
+
+    def running():
+        for frame in sys._current_frames().values():
+            top = frame
+            while frame is not None and frame.f_code is not _workers._Team._run.__code__:
+                frame = frame.f_back
+            if frame is not None and top is not frame:
+                return True
+        return False
+
+    class Alarm(BaseException):
+        pass
+
+    armed, left, raised = [False], [0], [0]
+
+    def handler(signum, frame):
+        if armed[0] and left[0]:
+            left[0] -= 1
+            raised[0] += 1
+            raise Alarm
+
+    def arm(signals, after, then):
+        left[0], armed[0] = signals, True
+        signal.setitimer(signal.ITIMER_REAL, after, then)
+
+    def disarm():
+        armed[0] = False
+        signal.setitimer(signal.ITIMER_REAL, 0)
+
+    rng = random.Random(1)
+    plain, sampler = make(), make()
+    for n in sizes:
+        plain.sample(n, threads=4)
+    took = {}
+    for n in sizes:
+        began = time.perf_counter()
+        plain.sample(n, threads=4)
+        took[n] = time.perf_counter() - began
+    reference = make().sample(400 * max(sizes), threads=1)[:2]
+    old = signal.signal(signal.SIGALRM, handler)
+    position, calls = 0, 0
+    try:
+        until = time.monotonic() + 30
+        while raised[0] < 400 and time.monotonic() < until:
+            n = sizes[calls % len(sizes)]
+            calls += 1
+            failed, out = 0, None
+            while out is None:
+                try:
+                    try:
+                        # After four tries the call runs through, also one that the signals slow down.
+                        signals = rng.choice((1, 2, 3)) if failed < 4 else 0
+                        arm(signals, rng.uniform(1e-6, 1.2 * took[n]), rng.uniform(5e-6, 3e-5))
+                        out = sampler.sample(n, threads=4)[:2]
+                        armed[0] = False
+                    finally:
+                        disarm()
+                except Alarm:
+                    armed[0] = False
+                    failed += 1
+                assert not running()
+            # A call that raised has left the stream where it was, or had drawn its rows already.
+            for j in range(failed + 1):
+                at = position + j * n
+                if at + n <= len(reference[0]) and all(np.array_equal(a, b[at:at + n]) for a, b in zip(out, reference)):
+                    position = at + n
+                    break
+            else:
+                pytest.fail(f"call {calls} returned other rows")
+            if position > len(reference[0]) - 10 * max(sizes):
+                sampler, position = make(), 0
+    finally:
+        disarm()
+        signal.signal(signal.SIGALRM, old)
+    assert raised[0] >= 100
 
 
 @pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="needs a timer signal")

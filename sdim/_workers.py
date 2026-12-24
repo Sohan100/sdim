@@ -12,17 +12,24 @@ A `try` does not cover every step of its block: an interrupt at the jump of a lo
 So the loops are in functions of their own, and the `try` around such a function holds only the
 call. For the same reason no lock is taken here in code that the calling thread runs, `work`
 included: an interrupt can leave a lock held.
+
+A second interrupt can still pass by the handling of the first. So everything runs inside a `with`
+block whose exit, in the extension, waits for the threads where no signal handler runs. Without the
+extension that last wait is missing: two interrupts within microseconds of each other can then
+leave the call while a thread still runs.
 """
 
 from __future__ import annotations
 
 import _thread
+import contextlib
 import time
 
 # What a start raises when there are no more threads. Any other error of it is raised.
 _NO_MORE_THREADS = ("can't start new thread", "can't create new thread at interpreter shutdown")
 _STARTING = 0.1    # seconds for a thread whose start raised to show that it was created
 _POLL = 0.001      # seconds between two looks at a worker
+_STARTING_UP, _STARTED = 1, 2    # `_Team.state` of a thread whose start was called, and returned
 
 
 def _start(function, args):
@@ -55,21 +62,32 @@ def run_on_threads(work, more: int, failures, stop=None, step=None) -> None:
             there are several.
     """
     team = _Team(work, more)
-    error = None
-    try:
-        team.start_and_work(step)
-    except BaseException as caught:
-        error = caught
-    finish = _Finish(team, failures, stop, error)
-    try:
-        finish.until_done()
-    finally:
-        team.wait()         # at once, unless an interrupt cut `until_done` itself short
-    if finish.error is not None:
+    with _last_wait(team, failures, stop):
+        error = None
         try:
-            raise finish.error
+            team.start_and_work(step)
+        except BaseException as caught:
+            error = caught
+        finish = _Finish(team, failures, stop, error)
+        try:
+            finish.until_done()
         finally:
-            finish.error = error = None
+            team.wait()         # at once, unless an interrupt cut `until_done` itself short
+        if finish.error is not None:
+            try:
+                raise finish.error
+            finally:
+                finish.error = error = None
+
+
+def _last_wait(team, failures, stop):
+    """A context whose exit returns only when no thread of `team` runs, however many interrupts come."""
+    from ._backend import _native
+
+    native = _native()
+    if native is None:
+        return contextlib.nullcontext()
+    return native.WorkerWait(team.ended, team.state, team.begun, team.finished, failures, stop)
 
 
 class _Team:
@@ -80,7 +98,7 @@ class _Team:
         self.ended = bytearray(1)
         self.begun, self.finished = bytearray(more), bytearray(more)
         self.locks, self.handles = [], []   # one of each for every thread; a lock is held until its thread ends
-        self.started = 0                    # threads whose start returned
+        self.state = bytearray(more)        # 0, _STARTING_UP or _STARTED for each thread
 
     def _run(self, k):
         self.begun[k] = 1
@@ -96,16 +114,17 @@ class _Team:
             lock = _thread.allocate_lock()
             lock.acquire()
             self.locks.append(lock)
+            self.state[k] = _STARTING_UP
             try:
                 self.handles.append(_start(self._run, (k,)))
             except RuntimeError as refused:
                 if str(refused) not in _NO_MORE_THREADS:
                     raise
-                self.locks.pop()            # this thread and the ones that run share the tasks
+                self.state[k] = 0           # this thread and the ones that run share the tasks
                 break
-            self.started += 1
+            self.state[k] = _STARTED
         self.work(self.ended)
-        for k in range(self.started):
+        for k in range(self.state.count(_STARTED)):
             # The lock only wakes the caller. After an interrupt here the bytes are read instead.
             while not self.finished[k] and not (self.ended[0] and step is not None):
                 if self.locks[k].acquire(True, -1 if step is None else step):
@@ -113,8 +132,10 @@ class _Team:
 
     def wait(self) -> None:
         self.ended[0] = 1
-        for k in range(len(self.locks)):
-            if k >= self.started:           # its start raised: it may or may not exist
+        for k in range(len(self.state)):
+            if not self.state[k]:
+                continue
+            if self.state[k] != _STARTED:   # its start raised: it may or may not exist
                 until = time.monotonic() + _STARTING
                 while not self.begun[k] and time.monotonic() < until:
                     time.sleep(_POLL)
