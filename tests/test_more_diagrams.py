@@ -647,13 +647,71 @@ def test_two_errors_of_one_power(p, want):
     assert got == {(((0, 1),), ()): pytest.approx(want)}
 
 
-def test_too_many_powers_to_add():
+def test_many_powers_are_still_added():
     q = 10007
     powers = random.Random(0).sample(range(1, q), 100)
     table = PauliTable(2, [[a, 0] for a in powers], [0.001] * 100)
-    model = DetectorErrorModel(q, 1, 0, [ErrorMechanism(table.probability, [{0: 1}, {}], table=table)] * 3)
-    scene, edges, _ = graph_of(model)
-    assert "chance=about " in edges[0][1] and '"About"' in scene.note
+    model = DetectorErrorModel(q, 1, 0, [ErrorMechanism(table.probability, [{0: 1}, {}], table=table)] * 2)
+    got, _, _ = chances(model)
+    # The two cancel where one has the negative of the other's power.
+    cancelled = sum((q - a) in powers for a in powers) * 0.001 ** 2
+    assert got[((0, 1),), ()] == pytest.approx(1 - 0.9 ** 2 - cancelled, rel=1e-12)
+
+
+def graph_words(line):
+    """The words of an edge in a text line, an SVG tooltip or a name on the page, the chance apart."""
+    words = line.replace("chance=", "p=").split()
+    flips = tuple(sorted(w for w in words if w[0] in "DL"))
+    return flips, next(w for w in words if w.startswith("p="))
+
+
+@pytest.mark.parametrize("q", (2, 3, 5, 7))
+def test_text_svg_and_page_have_the_same_edges(q):
+    for seed in range(15):
+        rng = random.Random(seed)
+        circuit = Circuit(3, q)
+        circuit.add_gate("RESET", [0, 1, 2])
+        for _ in range(8):
+            a, b = rng.sample(range(3), 2)
+            kind = rng.choice(("CNOT", "N1", "N2", "table"))
+            if kind == "CNOT":
+                circuit.add_gate("CNOT", a, b)
+            elif kind == "table":
+                circuit.add_gate("N1", a, pauli_probs={(rng.randrange(1, q), rng.randrange(q)): rng.random() / 3})
+            else:
+                circuit.add_gate(kind, *([a] if kind == "N1" else [a, b]), prob=rng.random() / 4)
+        circuit.add_gate("M", [0, 1, 2])
+        circuit.add_gate("DETECTOR", expr="rec[-3]")
+        circuit.add_gate("DETECTOR", expr="rec[-2] - rec[-3]")
+        circuit.add_gate("LOGICAL_OBSERVABLE", expr="rec[-1]")
+        text = sorted(graph_words(line) for line in diagrams.matchgraph_text(circuit).splitlines())
+        root = ElementTree.fromstring(diagrams.matchgraph_svg(circuit))
+        svg = sorted(graph_words(line.find(f"{SVG}title").text) for line in root.iter(f"{SVG}line"))
+        _, edges, _ = graph_of(circuit)
+        assert text == svg == sorted(graph_words(name) for _, name in edges), seed
+
+
+def test_an_error_that_can_flip_an_observable_alone_keeps_its_edges():
+    circuit = Circuit(2, 3)
+    circuit.add_gate("RESET", [0, 1])
+    circuit.add_gate("N2", 0, 1, prob=0.1)
+    circuit.add_gate("M", [0, 1])
+    circuit.add_gate("DETECTOR", expr="rec[-2]")
+    circuit.add_gate("LOGICAL_OBSERVABLE", expr="rec[-1]")
+    lines = diagrams.matchgraph_text(circuit).splitlines()
+    assert [line.split("  p=")[0] for line in lines] == [
+        "D0:1 boundary", "D0:1 boundary  L0:1", "D0:1 boundary  L0:2"]
+
+
+@pytest.mark.parametrize("p, want", ((0.9, 0.99), (0.01, 0.0199)))
+def test_two_tables_of_one_power_in_the_text(p, want):
+    circuit = Circuit(1, 3)
+    circuit.add_gate("RESET", 0)
+    for _ in range(2):
+        circuit.add_gate("N1", 0, pauli_probs={(1, 0): p})
+    circuit.add_gate("M", 0)
+    circuit.add_gate("DETECTOR", expr="rec[-1]")
+    assert diagrams.matchgraph_text(circuit) == f"D0:1 boundary  p={want:g}"
 
 
 @pytest.mark.parametrize("q", (5, 4099))
