@@ -330,6 +330,14 @@ def test_a_second_loop_of_constant_length(name, fixed_first):
     assert np.array_equal(short.decode_shots(det), flat.decode_shots(det))
 
 
+def test_the_passes_are_integers():
+    model = lambda k: grid(k, 4, 0.02)
+    for passes, short, length in ((200.5, 12, 40), (200.0, 12, 40), (200, 12.0, 40), (200, 12, 40.5), ("200", 12, 40)):
+        with pytest.raises(TypeError):
+            make(model, passes, short, length)
+    assert make(model, np.int32(200), np.int64(12), np.uint8(40)).passes == 200
+
+
 ONE_REQUEST = """
 import ctypes, os, sys
 import numpy as np

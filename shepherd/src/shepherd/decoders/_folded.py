@@ -15,6 +15,7 @@ twice the passes, up to the whole graph.
 
 from __future__ import annotations
 
+from operator import index
 from typing import NamedTuple
 
 import numpy as np
@@ -261,6 +262,8 @@ class _Folded:
         """
         if not hasattr(sdim_native(), self._kernel):
             raise NotFolded("sdim's native module is needed")
+        fits = length is not None and index(length) == 0
+        passes, short, length = (index(x) for x in (passes, short, length or 0))
         if not 1 <= short < passes:
             raise NotFolded("the model has too few passes")
         self._pair = compile_passes(short), compile_passes(short + 1)
@@ -275,7 +278,7 @@ class _Folded:
         ptr, det = self._edges.ptr, self._edges.det
         pairs = ptr[:-1][np.diff(ptr) == 2]
         self._reach = int(np.abs(det[pairs] - det[pairs + 1]).max(initial=0))
-        if length == 0:
+        if fits:
             length = self._fitting()
         length = min(max(short, length or short), passes)
         self._whole = None                      # the decoder of the whole graph, when a shot needs it
