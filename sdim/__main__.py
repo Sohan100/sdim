@@ -118,7 +118,12 @@ def _read(path: str, stim_text: bool, dimension):
 def _has_magic(circuit) -> bool:
     from .gatedata import _MAGIC_ONLY_GATE_IDS
 
+    from .circuit import _open_store
+
     # SPP and record-controlled Paulis are Clifford, but only sdim.magic samples them.
+    store = _open_store(circuit)
+    if store is not None:
+        return store.runs_gate(_MAGIC_ONLY_GATE_IDS)
     return any(instr.gate_id in _MAGIC_ONLY_GATE_IDS for instr in circuit.operations)
 
 

@@ -2,7 +2,7 @@
 import pytest
 
 import sdim.gatedata as gatedata
-from sdim import Circuit, read_circuit, write_circuit
+from sdim import Circuit, _backend, circuit_io, read_circuit, write_circuit
 
 TAGS = ('a b', 'say "hi"', 'x]y', 'tag="q" # \\ é', '[', '')
 
@@ -93,3 +93,34 @@ def test_a_line_break_in_a_tag_is_refused(name, args, tmp_path):
     circuit.add_gate(name, *args, tag="two\nlines")
     with pytest.raises(ValueError, match="line break"):
         write_circuit(circuit, "c.chp", directory=str(tmp_path))
+
+
+@pytest.mark.parametrize("q", [2, 3, 2147483629])
+def test_every_tag_is_written_from_the_arrays_and_their_loops(q, tmp_path, monkeypatch):
+    """Without a read of `operations`, so that the writer gets the arrays, and as the writer in Python does it."""
+    def made(times):
+        circuit = Circuit(3, q)
+        circuit.add_gate("M", 0)
+        for name, (args, kwargs) in _takes_a_tag(q).items():
+            for tag in TAGS:
+                circuit.add_gate(name, *args, tag=tag, **dict(kwargs))
+        return circuit * times
+
+    written = []
+    write_native = circuit_io._write_native
+    monkeypatch.setattr(circuit_io, "_write_native", lambda *args: written.append(write_native(*args)) or written[-1])
+    for times in (1, 60):
+        circuit = made(times)
+        path = write_circuit(circuit, "c.chp", directory=str(tmp_path))
+        if _backend._native() is not None:
+            assert type(circuit.__dict__["operations"]) is not list
+        assert (written[-1] is None) == (_backend._native() is None)
+        text = open(path, encoding="utf-8").read()
+        again = read_circuit(path)
+        listed = made(times)
+        want = [(op.name, op.tag) for op in listed.operations]
+        assert [(op.name, op.tag) for op in again.operations] == want
+        with monkeypatch.context() as patch:
+            patch.setattr(circuit_io, "_write_native", lambda *args: None)
+            assert open(write_circuit(listed, "l.chp", directory=str(tmp_path)), encoding="utf-8").read() == text
+        assert _facts(again) == _facts(listed)

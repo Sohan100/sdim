@@ -15,6 +15,8 @@ ancilla, so joined circuits can share one.
 """
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 
 # The gates that name qudits in their parameters: in "qudits", or in the Pauli product "pauli".
 _LISTING_GATES = frozenset(("CCZ", "OUTPUT_QUBITS", "I_ERROR", "II_ERROR"))
@@ -54,14 +56,13 @@ def _uses_in_rows(circuit, index: int) -> int | None:
     """
     from .circuit import _LOOP_GATE, _ROW_TYPE, _OperationStore
     store = circuit.__dict__.get("operations")
-    if type(store) is not _OperationStore or store.closed:
+    if type(store) is not _OperationStore or store.closed or store.exposed():
         return None
     from ._tls import np
     store = store.folded_store()
-    names = {name for head in store.heads for name in head[2:4]}
-    if store.odd or store.open_loops or any(str(name).upper() in _NAMING_GATES for name in names):
+    if store.odd or store.open_loops:
         return None
-    rows = np.frombuffer(store.rows, dtype=_ROW_TYPE)
+    rows = np.frombuffer(bytes(store.rows), dtype=_ROW_TYPE)
     if not len(rows):
         return 0
     times = np.ones(len(rows))
@@ -73,6 +74,13 @@ def _uses_in_rows(circuit, index: int) -> int | None:
     for values, bit in ((store.qudits, 1), (store.targets, 2)):
         values = np.frombuffer(values, dtype=np.int64, count=size)
         hit |= ((values == index) | (values == index - circuit.num_qudits)) & ((rows["kind"][row_of] & bit) != 0)
+    # The gates that name their qudits in their parameters have no others.
+    naming = [i for i, head in enumerate(store.heads) if head[2] in _NAMING_GATES]
+    places = (index, index - circuit.num_qudits)
+    for row in np.flatnonzero(np.isin(rows["head"], naming) & (rows["gate"] >= 0)).tolist() if naming else ():
+        named = SimpleNamespace(name=store.heads[int(rows["head"][row])][2], params=store._params(row))
+        if any(k in places for k in _named_qudits(named, circuit.dimension)):
+            hit[int(rows["end"][row]) - 1] = True
     count = float(times[row_of[hit]].sum())
     return int(count) if count < 2 ** 53 else None
 
@@ -104,6 +112,11 @@ def ancilla_of(circuit, grown: bool = False):
     if index is None or known is None:          # a signal handler can take the mark away between the two
         return None
     count, length = known
+    if not grown or length is None:
+        # From the rows, where the instructions have not been made.
+        found = _uses_in_rows(circuit, index)
+        if found is not None:
+            return index if found == count else None
     operations = circuit.operations
     if grown and length == len(operations):
         return index

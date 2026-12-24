@@ -107,7 +107,7 @@ def apart(circuit):
 
 def carry(source, target) -> None:
     """Gives the indices of a circuit to `target`, a new copy of it with other noise."""
-    found = [getattr(op, "_stim_index", None) for op in source.operations if op.gate_id == _OBSERVABLE]
+    found = [getattr(op, "_stim_index", None) for op in _circuit._instructions_of(source) if op.gate_id == _OBSERVABLE]
     if any([k is not None for k in found]):
         give(target, found)
 

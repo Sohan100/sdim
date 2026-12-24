@@ -1134,6 +1134,7 @@ NB_MODULE(_native, m) {
     sdim_native::bind_state_values(m);
     sdim_native::bind_output_pool(m);
     sdim_native::bind_text_write(m);
+    sdim_native::bind_stim_write(m);
     sdim_native::bind_periods(m);
     sdim_native::bind_text_read(m);
     sdim_native::bind_stim_read(m);

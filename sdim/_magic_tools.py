@@ -16,8 +16,9 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from . import _ancilla
-from .circuit import Circuit
 from . import _observable_sums
+from ._circuit_noise import rebuilt
+from .circuit import Circuit, _instructions_of
 
 _NOISE = ("N1", "N2")
 _DEFAULT_P0 = 1e-3
@@ -44,13 +45,20 @@ def _scaled_params(params: dict, factor: float, cache: dict) -> dict:
     return out
 
 
-def _rebuild(circuit: Circuit, change) -> Circuit:
-    """A new circuit with each instruction passed through change(instr) -> params, or None to drop it."""
+def _rebuild(circuit: Circuit, scaled) -> Circuit:
+    """A new circuit with the params of each noise gate passed through scaled(params), or without them if it is None."""
+    out = rebuilt(circuit, _NOISE, scaled)
+    if out is not None:
+        if "_ancilla" in getattr(circuit, "__dict__", ()):
+            _ancilla.carry(circuit, out)
+        return out
     out = Circuit(circuit.num_qudits, circuit.dimension)
-    for instr in circuit.operations:
-        params = change(instr)
-        if params is None:
-            continue
+    for instr in _instructions_of(circuit):
+        params = dict(instr.params or {})
+        if instr.name in _NOISE:
+            if scaled is None:
+                continue
+            params = scaled(params)
         name = instr.name
         q, t = instr.qudit_index, instr.target_index
         if q is None and t is None:
@@ -74,6 +82,8 @@ def scale_noise(circuit: Circuit, p: float, p0: float = _DEFAULT_P0) -> Circuit:
     `prob_dist` scaled (the identity entry of a `prob_dist` is then 1 minus the others). This is xtim's
     `scale_noise(text, p, p0)` for sdim circuits. `p = 0` gives probabilities 0, which `add_gate`
     keeps. The cost is linear in the instructions and table entries, and does not depend on q.
+    Repeated rounds are scaled once and stay repeated. Without the C++ extension they can be written
+    out, and the cost then grows with the number of rounds.
 
     Args:
         circuit (Circuit): The circuit, at any dimension.
@@ -96,13 +106,7 @@ def scale_noise(circuit: Circuit, p: float, p0: float = _DEFAULT_P0) -> Circuit:
     factor = p / p0
     cache: dict = {}
 
-    def change(instr):
-        params = dict(instr.params or {})
-        if instr.name in _NOISE:
-            return _scaled_params(params, factor, cache)
-        return params
-
-    return _rebuild(circuit, change)
+    return _rebuild(circuit, lambda params: _scaled_params(params, factor, cache))
 
 
 def without_noise(circuit: Circuit) -> Circuit:
@@ -115,7 +119,7 @@ def without_noise(circuit: Circuit) -> Circuit:
     Returns:
         Circuit: A new circuit with every other instruction, in order.
     """
-    return _rebuild(circuit, lambda instr: None if instr.name in _NOISE else dict(instr.params or {}))
+    return _rebuild(circuit, None)
 
 
 def _has_noise(circuit: Circuit) -> bool:

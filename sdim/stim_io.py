@@ -122,7 +122,7 @@ from pathlib import Path
 from . import _ancilla, _backend, _tags, circuit as circuit_module, gatedata, pauli_channel as _pauli_channel
 from ._gc import _gc_paused
 from ._observables import has_parts, lowered
-from .circuit import Circuit, _identity_error
+from .circuit import Circuit, _identity_error, _instructions_of
 from ._observable_sums import give, one_added_up
 
 __all__ = ["StimInfo", "from_stim", "read_stim", "to_stim"]
@@ -1167,8 +1167,8 @@ def _from_stim_native(text: str, dimension: int, want_info: bool = True):
         with _gc_paused():
             read = native.read_stim(text, dimension, tables, ids, int(MAX_INSTRUCTIONS), int(MAX_OBSERVABLES), make,
                                     circuit_module._reuse_or_canonical, gatedata.parse_pauli_product, want_info)
-    except Exception:
-        # Python reads the text again and raises its own error.
+    except (ValueError, OverflowError):
+        # A circuit that cannot be made. Python reads the text again and raises its own error.
         return None
     if read is None:
         return None
@@ -1337,7 +1337,7 @@ def _coords_text(coords) -> str:
     return ", ".join(str(int(x)) if float(x).is_integer() else repr(float(x)) for x in coords)
 
 
-# What the native writer (native/src/text_write.cpp) does with each instruction name: a kind, the
+# What the native writer (native/src/stim_write.cpp) does with each instruction name: a kind, the
 # gate id the name must carry, and the Stim gate. Built at the first write.
 _NATIVE_GATES: dict = {}
 
@@ -1347,7 +1347,7 @@ def _native_gates() -> dict:
         from .gatedata import GateData
 
         gate_map = GateData(2).gateMap
-        # The kinds are the order of the enum Kind in text_write.cpp.
+        # The kinds are the order of the enum Kind in stim_write.cpp.
         kinds = {"I": (0, ""), "TICK": (1, ""), "DETECTOR": (2, ""), "LOGICAL_OBSERVABLE": (3, ""),
                  "CCZ": (6, ""), "OUTPUT_QUBITS": (8, ""), "DECISION": (9, ""), "FEEDBACK": (10, ""),
                  "N1": (11, ""), "N2": (12, "")}
@@ -1359,24 +1359,38 @@ def _native_gates() -> dict:
     return _NATIVE_GATES
 
 
-def _to_stim_native(circuit: Circuit, info: StimInfo | None) -> str | None:
+def _to_stim_native(circuit: Circuit, info: StimInfo | None, ancilla: int | None = None,
+                    blocks: bool = False) -> tuple | None:
     """
-    `to_stim` in one native pass, or None when the extension is not in use or the circuit holds
-    anything the pass does not read, such as a detector expression of another form than from_stim
-    writes, or an invalid noise gate, so that the Python route below writes or refuses it.
+    `to_stim` in one native pass and the number of detectors, or None when the extension is not in use or the
+    circuit holds anything the pass does not read, such as a detector expression that is no sum of records, or
+    an invalid noise gate, so that the Python route below writes or refuses it. Loops that the circuit keeps
+    are read as loops, and written out, or with `blocks` written as REPEAT blocks.
     """
     from . import _backend
+    from .circuit import _open_store
 
     native = _backend._native()
     if native is None:
         return None
     det_coords = list(info.detector_coords) if info is not None else None
+    head = ""
+    if info is not None:
+        head = "".join(f"QUBIT_COORDS({_coords_text(info.qubit_coords[qubit])}) {qubit}\n"
+                       for qubit in sorted(info.qubit_coords))
+    store = _open_store(circuit)
+    if store is not None:
+        store = store.folded_store()
+        if store.odd or store.open_loops or store.exposed():
+            store = None
     tables = []
     try:
-        body = native.stim_text(circuit.operations, int(circuit.num_qudits), _native_gates(), det_coords, tables)
+        written = native.stim_text(_instructions_of(circuit) if store is None else store, int(circuit.num_qudits),
+                                   _native_gates(), det_coords, tables, -1 if ancilla is None else ancilla, head,
+                                   blocks)
     except (TypeError, OverflowError):
         return None
-    if body is None:
+    if written is None:
         return None
     if tables:
         from .pauli_channel import pauli_table_sampler
@@ -1386,11 +1400,7 @@ def _to_stim_native(circuit: Circuit, info: StimInfo | None) -> str | None:
                 pauli_table_sampler(table, 2, qudits, f"N{qudits} pauli_probs")
         except Exception:
             return None
-    head = ""
-    if info is not None:
-        head = "".join(f"QUBIT_COORDS({_coords_text(info.qubit_coords[qubit])}) {qubit}\n"
-                       for qubit in sorted(info.qubit_coords))
-    return head + body or "\n"
+    return written[0] or "\n", written[1]
 
 
 def _warn_without_coords(detectors: int, det_coords) -> None:
@@ -1437,14 +1447,18 @@ def to_stim(circuit: Circuit, info: StimInfo | None = None) -> str:
     """
     if int(circuit.dimension) != 2:
         raise ValueError(f"to_stim writes circuits of dimension 2, not {circuit.dimension}")
-    tags = [] if gatedata._TAGS and any("tag" in (op.params or ()) for op in circuit.operations) else None
+    tags = [] if gatedata._TAGS and _tags.has_tags(circuit) else None
+    ancilla = _ancilla.ancilla_of(circuit)
     read = one_added_up(circuit, places=False)
-    written = None if tags is not None or has_parts(read) else _to_stim_native(read, info)
-    if written is None:
-        written = _to_stim_python(read, info, tags)
+    if tags is None and not has_parts(read):
+        written = _to_stim_native(read, info, ancilla)
+        if written is not None:
+            if info is not None:
+                _warn_without_coords(written[1], info.detector_coords)
+            return written[0]
+    written = _to_stim_python(read, info, tags)
     if info is not None:
         _warn_without_coords(("\n" + written).count("\nDETECTOR"), info.detector_coords)
-    ancilla = _ancilla.ancilla_of(circuit)
     if ancilla is not None:
         written = _with_heralds(written, ancilla, tags)
     return written if tags is None else _tags.with_tags(written.split("\n"), tags)
@@ -1470,7 +1484,7 @@ def _to_stim_python(circuit: Circuit, info: StimInfo | None, tags: list | None =
     line_tags = [None] * len(lines)
     observable_tags = {}
     tag = None
-    for instr in circuit.operations:
+    for instr in _instructions_of(circuit):
         name = instr.name
         if tags is not None:
             line_tags += [tag] * (len(lines) - len(line_tags))
@@ -1602,7 +1616,7 @@ def _without_magic(circuit: Circuit) -> Circuit:
     # Gates that only sdim.magic runs add no records, so leaving them out keeps every record index.
     magic_only = getattr(gatedata, "_MAGIC_ONLY_GATE_IDS", gatedata.NON_CLIFFORD_GATE_IDS)
     out = copy.copy(circuit)
-    out.operations = [op for op in circuit.operations if op.gate_id not in magic_only]
+    out.operations = [op for op in _instructions_of(circuit) if op.gate_id not in magic_only]
     return out
 
 

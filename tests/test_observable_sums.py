@@ -11,8 +11,9 @@ import sys
 import numpy as np
 import pytest
 
-from sdim import Circuit, Program, _observable_sums, magic
+from sdim import Circuit, Program, _circuit, _circuit_pickle, _observable_sums, magic
 from sdim.dem import DetectorErrorModel
+from sdim.magic import scale_noise
 from sdim.program import _linear_form, _resolve_record_references
 from sdim.stim_io import from_stim, to_stim
 from tests.test_observable_parts import _switch_on
@@ -534,3 +535,36 @@ def test_random_chains(q):
     for _ in range(60):
         circuit, model = random_chain(rng, q, 4)
         assert columns(circuit) == model_columns(model)
+
+
+LONG = ("M 0\nREPEAT 40000 {\nX_ERROR(0.1) 0 1\nM 0 1\nDETECTOR rec[-1] rec[-2]\n}\nOBSERVABLE_INCLUDE(0) rec[-1]\n"
+        "OBSERVABLE_INCLUDE(3) rec[-2]\n")
+
+
+@pytest.mark.parametrize("q", (2, 5))
+@pytest.mark.parametrize("change", ("pickle", "deepcopy", "copy", "scale_noise", "without_noise"))
+def test_large_circuits_with_loops_keep_the_indices(q, change):
+    """The rows of a large circuit are pickled and changed without its instructions."""
+    def noise(p):
+        return from_stim(LONG.replace("0.1", str(p)), q)
+    made = {"pickle": lambda c: pickle.loads(pickle.dumps(c)), "deepcopy": copy.deepcopy, "copy": copy.copy,
+            "scale_noise": lambda c: scale_noise(c, 0.05, 0.1), "without_noise": lambda c: c.without_noise()}[change]
+    one, other = made(noise(0.1)), noise(0.1)
+    for circuit in one + other, other + one, one * 2:
+        assert _observable_sums.repeat([circuit])
+        rows = Program(circuit.without_noise()).sample_detectors(2)
+        assert rows[0].shape == (2, 80000) and rows[1].shape == (2, 4)
+    assert pickle.loads(pickle.dumps(one + other)) == one + other
+    for circuit in one, other:
+        assert [op._stim_index for op in circuit.operations if op.gate_id == 20] == [0, 1, 2, 3]
+
+
+@pytest.mark.parametrize("row, number", ((0, 1), (-1, -1)))
+def test_a_pickle_with_an_index_at_another_gate_or_below_0_is_refused(row, number):
+    circuit = from_stim(LONG)
+    form = _circuit_pickle.form_of(circuit.__dict__["operations"])
+    assert form is not None and _circuit_pickle.store_of(form, 2) is not None
+    rows = np.frombuffer(form[1], dtype=np.dtype(_circuit._ROW_TYPE).newbyteorder("<")).copy()
+    rows["body"][row] = number
+    with pytest.raises(ValueError, match="index of another gate"):
+        _circuit_pickle.store_of((form[0], rows.tobytes(), *form[2:]), 2)

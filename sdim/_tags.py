@@ -61,6 +61,19 @@ def split_tags(text: str) -> tuple:
     return "\n".join(lines), tags
 
 
+def has_tags(circuit) -> bool:
+    """Whether an instruction of the circuit has a tag, from its rows where the instructions have not been made."""
+    from .circuit import _open_store
+
+    store = _open_store(circuit)
+    if store is not None:
+        store = store.folded_store()
+        if not store.odd:
+            return (any("tag" in head[4] for head in store.heads)
+                    or any(type(value) is dict and "tag" in value for value in store.params))
+    return any("tag" in (op.params or ()) for op in circuit.operations)
+
+
 def with_tags(lines: list, tags: list) -> str:
     """Stim text from lines without tags and the tag of each line, or None."""
     return "\n".join(line if tag is None else re.sub(r"^\w+", lambda m, tag=tag: f"{m[0]}[{escaped(tag)}]", line)

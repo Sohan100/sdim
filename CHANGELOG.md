@@ -1064,6 +1064,19 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
 
 ### Changed
 
+- Large circuits with loops are written, read, pickled, copied and compared from their stored arrays, and no list of
+  instructions is made. The texts, circuits and errors are the same, and the circuit keeps its loops afterwards. On a
+  surface code of distance 71 with 71 rounds at q = 2, on one core of a 2.3 GHz Xeon:
+  - `to_stim` takes 0.03 s and 108 MB instead of 34.7 s and 2.1 GB.
+  - `write_circuit` takes 0.11 s and 8 MB instead of 10 s and 1.3 GB.
+  - `read_circuit` takes 0.12 s and 143 MB instead of 11 s and 5.3 GB. It stores text that repeats as a loop.
+  - `pickle.dumps` and `loads` together take 0.02 s and 13 MB instead of 14.7 s and 4.8 GB, and `copy.deepcopy` 0.04 s.
+  - `==` takes 0.03 s, also between circuits whose loops are cut in different ways, and `without_noise` 0.02 s. At
+    distance 51 they took 22.5 s and 1.2 s.
+- sdim 2.0.2 and older cannot load the new pickle of a large circuit. They stop with an AttributeError that names
+  `_circuit_saved_by_sdim_2_1`. It is used for circuits of at least 65,536 operations whose `operations` have not
+  been read. To give such a circuit to an older version, use the text of `to_stim` or `write_circuit`. All other pickles
+  have the same bytes as before, and pickles of 2.0.0 to 2.0.2 still load.
 - With the compiled part, the fast walk of the detector error model sampler (`compile_sampler(..., fast=True)` and `Program.sample_detectors(method="dem")`) is in C++, so a first call in a new process loads no numba. The rows of a seed do not change. On one core of a 2.3 GHz Xeon, a first `sample_detectors(1000, method="dem")` on surface code memories of distance 5 and 11 (q = 2, 3 and 65537) fell from 190-220 ms to 20-42 ms and its peak memory from 134-156 MiB to 45-73 MiB. Later calls take 0.97 to 1.08 times as long as before
 - `read_circuit` reads a `.chp` file in C++ without making Python objects for each gate: `sdim._native.ChpScan` keeps the plain lines as records and appends them as `add_gate`'s C++ path does, and every other line, every parameter value and every error message stay in Python (`read_chp_lines` is gone). The circuit and the errors are the same. On one core of a 2.3 GHz Xeon, reading a surface code memory fell from 40 ms to 9 ms at d = 11, from 310-350 ms to 61-67 ms at d = 21 and from 1.0-1.1 s to 0.21-0.24 s at d = 31 (q = 2 and 3), and the memory it adds from 18, 135 and 440 MiB to 5, 34 and 111 MiB. `from_stim` of the same circuit at q = 2 is still 6 times faster, since a Stim file names many qudits on a line.
 - shepherd: the two numba kernels of the `pymatching` decoder's matching passes, `_distinct_events` and `_lift_pass`, have C++ versions, `sdim._native.decode_distinct_events` and `decode_lift_pass`, so a first decode at q > 2 imports no numba. Predictions, residuals and errors are the same, and the numba kernels stay the fallback (no extension, an older one, or `SDIM_NO_NATIVE=1`). On one core of a 2.3 GHz Xeon with AVX-512, decoder set-up and first call at q = 3, d = 5 fell from 125 ms to 2.7 ms, and the process's peak memory from 163 MiB to 83 MiB. Long batches take 2 to 7% less time per shot. Tested against the numba kernels at q = 2, 3, 5, 7, 65537 and 2147483629 in `shepherd/tests/test_lift_kernels.py`.
@@ -1203,6 +1216,8 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
 
 - The truncated shortest error search with `max_degree` 2 at odd q finds sets that use one outcome of a mechanism adding up several of its generators, which it could miss, returning a larger set or none
 - With limits above 2 the truncated search at odd q now tries every sum of a mechanism's effects, and stops with an error after `max_states` partial sets
+- `DetectorErrorModel.sample(fast=True)` in C++ read the entry `*` of a `pauli_probs` table that mixes `*` with exponents
+  as the exponent q - 1, which gave wrong samples at q > 2. Only the private switch for such tables could make one.
 - `from_stim` refused noise such as `PAULI_CHANNEL_1(0.1, 0.4, 0.5) 0`, whose probabilities add up to 1 only
   up to a rounding. It takes the rounding off the largest one now.
 - Shepherd's `union_find.decode_shots_sparse` reduces unsigned 64-bit detector values modulo the
