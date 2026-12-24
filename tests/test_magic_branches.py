@@ -806,7 +806,7 @@ def test_a_partitioned_sampler_keeps_the_seed_it_was_given(d, kind):
 @pytest.mark.parametrize("kind", _SEEDS)
 def test_the_samplers_of_later_frames_keep_the_seed(kind):
     """A frame that another choice of merges serves gets its sampler at its first use, from the seed as it was."""
-    state, c, _ = _choice("CNOT", [("N1", 0, 0.2), ("N1", 1, 0.2)])
+    state, c = _choice("CNOT", [("N1", 0, 0.2), ("N1", 1, 0.2)])
     model = carried_model(c, state, [0, 1], decisions=[-2, -1])
     frames = _choice_frames(model, 500, 1)
     held, seed, same = _seeds(kind, [5, 9])
