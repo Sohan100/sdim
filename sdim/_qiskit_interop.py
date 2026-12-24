@@ -12,6 +12,8 @@ letter.
 
 from __future__ import annotations
 
+import importlib
+
 from .circuit import Circuit
 from . import _circuit_utilities as utilities
 
@@ -48,12 +50,12 @@ _TO_QISKIT = {
 _SIGNS = ("", "i", "-", "-i")
 
 
-def _qiskit():
+def _qiskit(module: str = "qiskit"):
+    """A module of Qiskit.  Not an import statement, since Qiskit is no dependency of sdim."""
     try:
-        import qiskit
+        return importlib.import_module(module)
     except ImportError as error:
         raise ImportError("Converting from or to Qiskit needs Qiskit: pip install qiskit") from error
-    return qiskit
 
 
 def _qubits_only(dimension: int) -> None:
@@ -109,21 +111,19 @@ def to_qiskit(value):
     from ._pauli_string import PauliString
     if isinstance(value, PauliString):
         _qubits_only(value.dimension)
-        _qiskit()
-        from qiskit.quantum_info import Pauli, PauliList
+        info = _qiskit("qiskit.quantum_info")
         if not value.shape:
-            return Pauli(to_qiskit_label(value))
+            return info.Pauli(to_qiskit_label(value))
         if len(value.shape) != 1:
             raise ValueError(f"A PauliList has one axis, and these strings have the shape {value.shape}.")
-        return PauliList([to_qiskit_label(string) for string in value])
+        return info.PauliList([to_qiskit_label(string) for string in value])
     if isinstance(value, CliffordTableau):
         _qubits_only(value.dimension)
-        _qiskit()
         import numpy as np
-        from qiskit.quantum_info import Clifford
+        clifford = _qiskit("qiskit.quantum_info").Clifford
         blocks = [np.concatenate([images.x, images.z, images.weyl_phase[:, None] // 2], axis=1)
                   for images in (value.xs, value.zs)]
-        return Clifford(np.concatenate(blocks).astype(bool))
+        return clifford(np.concatenate(blocks).astype(bool))
     raise TypeError(f"to_qiskit takes a Circuit, PauliString or CliffordTableau, not {type(value).__name__}.")
 
 
@@ -190,19 +190,16 @@ def from_qiskit(value):
             conditional block, naming it.
         ImportError: If Qiskit is not installed.
     """
-    _qiskit()
-    from qiskit import QuantumCircuit
-    from qiskit.quantum_info import Clifford, Pauli, PauliList
-
-    if isinstance(value, QuantumCircuit):
+    qiskit, info = _qiskit(), _qiskit("qiskit.quantum_info")
+    if isinstance(value, qiskit.QuantumCircuit):
         return _circuit_from_qiskit(value)
     from ._pauli_string import PauliString
-    if isinstance(value, Pauli):
+    if isinstance(value, info.Pauli):
         return _string_from_label(value.to_label())
-    if isinstance(value, PauliList):
+    if isinstance(value, info.PauliList):
         return PauliString.stack([_string_from_label(label) for label in value.to_labels()], dimension=2,
                                  num_qudits=value.num_qubits)
-    if isinstance(value, Clifford):
+    if isinstance(value, info.Clifford):
         from ._clifford_tableau import CliffordTableau
         n, table = value.num_qubits, value.tableau.astype("int64")
         xs, zs = (PauliString.weyl(part[:, :n], part[:, n:2 * n], 2, 2 * part[:, 2 * n])
@@ -220,9 +217,8 @@ def _string_from_label(label: str):
 
 
 def _circuit_from_qiskit(source) -> Circuit:
-    from qiskit.circuit.library import get_standard_gate_name_mapping
-
-    standard = {name: gate.base_class for name, gate in get_standard_gate_name_mapping().items()}
+    library = _qiskit("qiskit.circuit.library")
+    standard = {name: gate.base_class for name, gate in library.get_standard_gate_name_mapping().items()}
     made = Circuit(source.num_qubits, 2)
     index = {qubit: k for k, qubit in enumerate(source.qubits)}
     for i, instruction in enumerate(source.data):
