@@ -5273,8 +5273,7 @@ class MagicSampler:
                 "fired_shots" (shots drawn with fired lists), "postselected" (attempted shots of
                 calls with a mask) and "discarded" (shots those calls discarded).
         """
-        with self._lock:
-            return dict(self._counters)
+        return self._or_go_back(dict, self._counters)
 
     def _fired_arrays(self) -> tuple:
         """(info_mech, always_mech, num_draws) of the walk and the layout of the coefficients per row, built once."""
@@ -5336,24 +5335,28 @@ class MagicSampler:
         """
         `draw(*args)` under the lock. When it raises, also after it has moved the stream, the stream is where it was.
 
-        No method that it calls takes the lock with a `with` of its own, whose end can run out of memory too.
+        There is no `with` here and none in the methods below, since its end needs memory and leaves the lock held without.
         """
-        lock, drawn = self._lock, False
+        lock = self._lock
+        outer = lock._is_owned()        # a call inside a call: the outer one gives the lock back
         try:
-            with lock:
-                before = self._next_block, self._rest, self._rest_fired
+            if not outer:
+                lock.acquire()          # in the `try`, for a signal handler that raises right after it
+            block, rest, rest_fired = self._next_block, self._rest, self._rest_fired
+            try:
+                return draw(*args)
+            except BaseException:
+                # One by one, which needs no memory. To unpack a tuple can take an iterator.
+                self._next_block = block
+                self._rest = rest
+                self._rest_fired = rest_fired
+                raise
+        finally:
+            if not outer:
                 try:
-                    rows = draw(*args)
-                    drawn = True
-                    return rows
-                except BaseException:
-                    self._next_block, self._rest, self._rest_fired = before  # needs no memory
-                    raise
-        except MemoryError:
-            if drawn:       # `with` had no memory to call the release, so this thread still holds the lock
-                self._next_block, self._rest, self._rest_fired = before
-                lock.release()
-            raise
+                    lock.release()      # needs no memory
+                except RuntimeError:    # the lock was not taken, since `acquire` was interrupted
+                    pass
 
     def _draw_rows(self, shots: int, fired: bool, threads, packed):
         """`_draw` without the way back."""

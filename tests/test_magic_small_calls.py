@@ -5,6 +5,7 @@ No row may depend on either. Every test compares with the rows of one thread and
 """
 
 import os
+import signal
 import subprocess
 import sys
 import threading
@@ -12,7 +13,7 @@ import threading
 import numpy as np
 import pytest
 
-from sdim import _backend, _magic_sample, magic
+from sdim import _backend, _magic_sample, dem, magic
 from sdim.stim_io import from_stim
 
 from .test_magic_blocks import MODELS, cultivation
@@ -120,6 +121,7 @@ def test_a_call_with_a_partial_block_draws_it_with_the_others(monkeypatch):
         def magic_walk(self, *args):
             calls.append((args[2] - args[1], args[15] if len(args) > 15 else 1))
             return native.magic_walk(*args)
+    dem._native_walk()          # gives the extension its tables
     monkeypatch.setattr("sdim.dem._native_walk", lambda: Counted())
     monkeypatch.setattr(_magic_sample, "_TEAM_NS", (0.0, 1e30))
     sampler = magic.MagicSampler(made, seed=1)
@@ -268,61 +270,106 @@ def test_a_call_that_raises_after_its_draws_leaves_the_stream(model, name, monke
 
 
 class _LockWithoutMemory:
-    """An RLock where the `with` statement number `at` to end has no memory for the arguments of `__exit__`."""
+    """An RLock whose `with` statements have no memory for the arguments of `__exit__` and so leave it held."""
 
-    def __init__(self, at):
-        self.lock, self.at, self.ends = threading.RLock(), at, 0
-        self.acquire, self.release = self.lock.acquire, self.lock.release
+    def __init__(self):
+        self.lock = threading.RLock()
+        self.acquire, self.release, self._is_owned = self.lock.acquire, self.lock.release, self.lock._is_owned
 
     def __enter__(self):
         return self.lock.__enter__()
 
     def __exit__(self, *error):
-        self.ends += 1
-        if self.ends == self.at:
-            raise MemoryError
-        self.lock.release()
+        raise MemoryError
 
-    def free(self) -> bool:
-        """Whether another thread gets the lock."""
-        got = []
-        thread = threading.Thread(target=lambda: got.append(self.lock.acquire(blocking=False)))
-        thread.start()
-        thread.join()
-        return got[0]
+
+def _free(lock) -> bool:
+    """Whether another thread gets the lock."""
+    got = []
+
+    def take():
+        got.append(lock.acquire(blocking=False))
+        if got[0]:
+            lock.release()
+
+    thread = threading.Thread(target=take)
+    thread.start()
+    thread.join()
+    return got[0]
+
+
+def _distillation():
+    text = (XDEM / "distillation_15_1_3_gatenoise.stim").read_text().splitlines(keepends=True)
+    return magic.model(from_stim("".join(line for line in text if not line.startswith("OUTPUT_QUBITS"))))
 
 
 @pytest.mark.parametrize("lanes", [False, True])
 @pytest.mark.parametrize("name", [None, "threads", "postselect", "bit_packed", "counts", "return_fired", "both"])
-def test_a_lock_that_is_not_released_for_lack_of_memory(name, lanes, monkeypatch):
-    """`with lock:` leaves the lock held when it has no memory to call `__exit__`. The call then releases it, and the
-    stream is where it was."""
+def test_a_call_gives_the_lock_back_without_memory(name, lanes, monkeypatch):
+    """`with lock:` leaves the lock held when it has no memory to call `__exit__`, so no call uses it. A call that raises
+    gives the lock back too, with the stream where it was."""
     monkeypatch.setattr(magic, "_LANE_BUILD", (0.0 if lanes else float(1 << 40), 0.0, 0.0))
-    text = (XDEM / "distillation_15_1_3_gatenoise.stim").read_text().splitlines(keepends=True)
-    model = magic.model(from_stim("".join(line for line in text if not line.startswith("OUTPUT_QUBITS"))))
+    model = _distillation()
     mask = np.arange(magic.MagicSampler(model).num_detectors) == 0
     call = {None: {}, "threads": {"threads": 1}, "postselect": {"postselect": mask}, "both": {"postselect": mask, "threads": 1}}.get(
         name, {name: True})
-    want = magic.MagicSampler(model, seed=3)
-    want.sample(1000, **call)
-    want = want.sample(1000, **call)[:2]
-    for at in range(1, 20):
-        sampler = magic.MagicSampler(model, seed=3)
-        sampler.sample(1000, **call)
-        sampler._lock = lock = _LockWithoutMemory(at)
-        try:
-            sampler.sample(1000, **call)
-        except MemoryError:
-            assert lock.free(), at
-            sampler._lock = threading.RLock()
-            assert all(map(np.array_equal, sampler.sample(1000, **call), want)), at
-        else:
-            break
-    assert 1 < at < 19
+    a, b = magic.MagicSampler(model, seed=3), magic.MagicSampler(model, seed=3)
+    a._lock = lock = _LockWithoutMemory()
+    rows = type(a)._draw_rows, type(a)._draw_kept
+
+    def fail_after(draw):
+        def failing(self, *args):
+            draw(self, *args)
+            raise ValueError("after the draw")
+        return failing
+
+    for shots in (1000, 700, 1000):
+        with monkeypatch.context() as patch:
+            for method in rows:
+                patch.setattr(magic.MagicSampler, method.__name__, fail_after(method))
+            with pytest.raises(ValueError, match="after the draw"):
+                a.sample(shots, **call)
+        assert _free(lock)
+        assert all(map(np.array_equal, a.sample(shots, **call)[:2], b.sample(shots, **call)[:2]))
+        assert _free(lock)
+        assert a.counters() == b.counters() and _free(lock)
+
+
+@pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="needs setitimer")
+@pytest.mark.parametrize("name", [None, "postselect", "threads"])
+def test_a_call_gives_the_lock_back_after_an_interrupt(name):
+    """Wherever in a call a signal handler raises."""
+    sampler = magic.MagicSampler(_distillation(), seed=3)
+    call = {None: {}, "postselect": {"postselect": np.arange(sampler.num_detectors) == 0}, "threads": {"threads": 1}}[name]
+    sampler.sample(300, **call)
+    calls = []
+
+    def interrupt(*args):
+        calls.append(None)
+        raise KeyboardInterrupt
+
+    def draw_until(count):
+        while len(calls) < count:
+            sampler.sample(300, **call)
+            sampler.counters()
+
+    old = signal.signal(signal.SIGALRM, interrupt)
+    try:
+        for k in range(1000):
+            try:
+                signal.setitimer(signal.ITIMER_REAL, 2e-5 + k % 100 * 1e-6)
+                draw_until(k + 1)
+            except KeyboardInterrupt:
+                pass
+            assert not sampler._lock._is_owned(), k
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, old)
+    assert len(calls) == 1000 and _free(sampler._lock)
 
 
 NO_MEMORY = """
-import faulthandler, os, re, resource, signal, sys, tempfile, threading
+import faulthandler, gc, os, re, resource, signal, sys, tempfile, threading, types
 import _testcapi
 import numpy as np
 from sdim import magic
@@ -332,21 +379,26 @@ resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 magic._LANE_BUILD = float(sys.argv[1]), 0.0, 0.0
 made = magic.model(from_stim("".join(x for x in sys.stdin.readlines() if not x.startswith("OUTPUT_QUBITS"))))
 raised = 0
+# Python 3.13 gives back a code object twice when a `def` finds no memory for its function. The next call then crashes.
+codes = [f.__code__ for f in gc.get_objects() if isinstance(f, types.FunctionType)]
+codes = [c for code in codes for c in code.co_consts if isinstance(c, types.CodeType)] * 100
 mask = np.arange(magic.MagicSampler(made).num_detectors) == 0
 for call in (dict(), dict(threads=1), dict(postselect=mask), dict(bit_packed=True)):
     a, b = magic.MagicSampler(made, seed=3), magic.MagicSampler(made, seed=3)
     a.sample(1000, **call)
     b.sample(1000, **call)
     want = b.sample(1000, **call)
-    for k in range(1, 260):
+    for k, stop in [(k, k + 1) for k in range(1, 260)] + [(k, 0) for k in range(1, 260, 5)]:     # 0: all from k on
         said = tempfile.TemporaryFile()
         child = os.fork()
         if child == 0:
             os.dup2(said.fileno(), 2)
             faulthandler.enable(said.fileno(), all_threads=False)
+            signal.signal(signal.SIGALRM, signal.SIG_DFL)
+            signal.alarm(60)        # ends a child that waits for a lock
             # The end of a `with` makes a tuple of three. Without spare ones it allocates.
             spare = [(i, i, i) for i in range(5000)]
-            _testcapi.set_nomemory(k, k + 1)
+            _testcapi.set_nomemory(k, stop)
             try:
                 a.sample(1000, **call)
                 code = 0
@@ -366,6 +418,7 @@ for call in (dict(), dict(threads=1), dict(postselect=mask), dict(bit_packed=Tru
             os._exit(code)
         status = os.waitpid(child, 0)[1]
         if os.WIFSIGNALED(status):
+            assert os.WTERMSIG(status) != signal.SIGALRM, (call, k, stop)
             # nanobind ends the process, with a message, when it has no memory for the arguments of a call, and NumPy
             # 1.23 does not check every allocation of its own. Every other signal would be a fault of sdim.
             said.seek(0)
@@ -375,10 +428,10 @@ for call in (dict(), dict(threads=1), dict(postselect=mask), dict(bit_packed=Tru
                 known = "Critical nanobind error" in said or "could not allocate" in said
             else:
                 known = top is not None and "/numpy/" in top[1]
-            assert known, (call, k, status, said[-1500:])
+            assert known, (call, k, stop, status, said[-1500:])
             continue
         code = os.WEXITSTATUS(status)
-        assert code < 2, (call, k, code)
+        assert code < 2, (call, k, stop, code)
         raised += code
 print(raised)
 """
