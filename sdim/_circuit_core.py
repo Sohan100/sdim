@@ -200,12 +200,14 @@ def _plan_of(core, objects, frames: bool):
 def in_blocks(circuit, shots: int, bit_packed: bool, table: bool) -> bool:
     """
     Whether the detectors of a call come from object_plan, in blocks of columns. `table` says whether the call has enough shots for the
-    table of the arrays, which is faster for circuits that it can be made for.
+    table of the arrays, which is faster for circuits that it can be made for. But a long text that nobody has read into arrays stays
+    unread, as reading it takes longer than the shots.
     """
     store = _circuit.operations_of(circuit)
     if type(store) is not _circuit._OperationStore or store.closed:
         return False
-    if store.unread is None:
+    unread = store.unread is not None
+    if not unread:
         if not store.folded:
             return False            # its loops, if it had any, are written out
         # The length costs less than the object, which few_detectors takes only for many rows.
@@ -218,8 +220,10 @@ def in_blocks(circuit, shots: int, bit_packed: bool, table: bool) -> bool:
     operations, _, _, detectors, observables = held[0].totals()
     if operations > _MOST_WRITTEN:
         return True
+    if operations > _MOST_WRITTEN_FOR_FEW and (unread or not table):
+        return True
     # Few shots are packed here in place of an array of whole numbers.
-    return not table and (operations > _MOST_WRITTEN_FOR_FEW or bit_packed and shots * (detectors + observables) > _MOST_UNPACKED)
+    return not table and bit_packed and shots * (detectors + observables) > _MOST_UNPACKED
 
 
 def object_plan(circuit, n: int, detectors: bool, blocks: bool = False):

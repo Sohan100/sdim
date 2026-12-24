@@ -5584,8 +5584,23 @@ class Program:
 
     @_stabilizer_tableau.setter
     def _stabilizer_tableau(self, value):
-        self.__dict__.pop("_lazy_tableau", None)
+        # In this order, as a signal handler that raises between the lines leaves the tableau that was there.
         self.__dict__["_stabilizer_tableau"] = value
+        self.__dict__.pop("_lazy_tableau", None)
+
+    def _leave_lazy(self, lazy) -> None:
+        """Makes a LazyTableau the tableau of the last shot, with one there at every moment (a signal handler can raise)."""
+        if type(self).stabilizer_tableau is not _PROGRAM_TABLEAU:
+            self.stabilizer_tableau = None
+            self.__dict__["_lazy_tableau"] = lazy
+            return
+        state = self.__dict__
+        state["_lazy_tableau"] = lazy       # before the tableau and the shot that waits, in whose place it is read
+        if (pending := state.get("_pending_reference")) is not None:
+            pending.tableau = False
+            if not pending.results:
+                state["_pending_reference"] = None
+        state["_stabilizer_tableau"] = None
 
     # The initial tableau.  The default one, and the tableau that starts as its copy, are made when
     # one of them is first read (a PendingIdentity under both names until then; see _make_identity).
@@ -6391,8 +6406,7 @@ class Program:
             return None
         # From here as _run_tableau's lazy branch, which runs no code of others before the shot, so
         # the generator `bits` came from is the one the shot reads.
-        self._stabilizer_tableau = None
-        self.__dict__["_lazy_tableau"] = lazy
+        self._leave_lazy(lazy)
         arrays = runner.record_arrays()
         try:
             self._pauli_samplers = {}
@@ -7064,8 +7078,7 @@ class Program:
         num_qudits = self._tableau_size()[0]
         self.measurement_results = [[] for _ in range(num_qudits)]
         if lazy is not None:
-            self.stabilizer_tableau = None
-            self.__dict__["_lazy_tableau"] = lazy
+            self._leave_lazy(lazy)
             if flat is not None:
                 ops, values, deterministic, slots, qudit_of, reference = flat[1].reference(
                     program, *runner._MEASUREMENTS, arrays[5], out[8])
@@ -7123,8 +7136,7 @@ class Program:
         values, deterministic, lazy.shot = reference.drawn_shot(parts, n, d, num_records, draw,
                                                                 runner.stock_getrandbits(draw))
         self.measurement_results = [[] for _ in range(num_qudits)]
-        self.stabilizer_tableau = None
-        self.__dict__["_lazy_tableau"] = lazy
+        self._leave_lazy(lazy)
         records = _ReferenceRecords(num_qudits, None, out[8], None, values, deterministic, out[8])
         return (records, *self._fused_plan(circuit, n, d, shots, records, fast, gate_ids, out, z_used, tables,
                                            detectors), values.copy())
@@ -7454,12 +7466,7 @@ class Program:
         if options.shots == 1 and not records and runner is not None:
             lazy = runner.lazy_shot(self._shot_initial(), self._tableau_noise_enabled, noise)
             if lazy is not None:
-                if (type(self) is Program and self._pending_reference is None
-                        and Program.stabilizer_tableau is _PROGRAM_TABLEAU):
-                    self._stabilizer_tableau = None
-                else:
-                    self.stabilizer_tableau = None
-                self.__dict__["_lazy_tableau"] = lazy
+                self._leave_lazy(lazy)
                 if array:
                     arrays = runner.record_arrays()
                     try:

@@ -948,7 +948,9 @@ void count_reader(PyObject* store, long by) {
 // The `with` of _OperationStore and of sdim.program._CircuitLocks: all locks and readers in one call, between whose
 // steps no signal handler of Python runs.
 void take_locks(const nb::tuple& stores, const nb::tuple& locks) {
-    for (const nb::handle store : stores) check_store(store);
+    // check_store would read the arrays of a store that has only its text, and the locks and readers don't need them.
+    for (const nb::handle store : stores)
+        if (reinterpret_cast<PyObject*>(Py_TYPE(store.ptr())) != store_class) check_store(store);
     const std::size_t count = nb::len(locks);
     for (std::size_t i = 0; i < count; ++i) {
         PyObject* got = PyObject_CallMethodNoArgs(locks[i].ptr(), names_of_locks.acquire);

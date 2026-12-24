@@ -1194,7 +1194,7 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
 
 ### Fixed
 
-- Ctrl+C or a `MemoryError` while a `Program` ran the reference shot that a sampling call had left for later lost that shot: `measurement_results` and `stabilizer_tableau` were `None` afterwards, and the next `sample_measurements` raised an `AttributeError`. The shot now stays until its values are there, and reading them again gives what they would have been
+- Ctrl+C or a `MemoryError` while a `Program` ran the reference shot that a sampling call had left for later lost that shot: `measurement_results` and `stabilizer_tableau` were `None` afterwards, and the next `sample_measurements` raised an `AttributeError`. The shot now stays until its values are there, and reading them again gives what they would have been. A `sample_measurements` or `sample_detectors` call that Ctrl+C stopped could leave a program without a tableau, whose next use raised an `AttributeError` too. It always has one now
 - `from_stim` refused noise such as `PAULI_CHANNEL_1(0.1, 0.4, 0.5) 0`, whose probabilities add up to 1 only
   up to a rounding. It takes the rounding off the largest one now.
 - Shepherd's `union_find.decode_shots_sparse` reduces unsigned 64-bit detector values modulo the
