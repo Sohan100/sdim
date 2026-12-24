@@ -118,6 +118,8 @@ None of `SDIM_DEM_EVENTS`, `SDIM_FRAME_EVENTS`, `SDIM_DEM_CHAIN`, `SDIM_FRAME_CH
 | Without the extension, first and single shots at $q > 2$ | 1.01 to 1.45 | accept |
 | `return_fired`, one shot | 63 to 238 us against 7 to 43 us | has to come down before the default changes |
 
+Small calls for records make the table of the noise in the fourth call, since it costs about what it saves in three. In a repetition code with 1,999 qudits this takes about 1 ms from the first two calls together at $q = 3$, and four or more small calls take about 1 ms more in all than with the table from the second call on.
+
 Raw records must not take the events of the frame sampler alone. On the grid that was 4.5 times slower on average and up to 24 times. A circuit that has no relations goes back to the 2.0 sampler for this reason.
 
 ## Order of work

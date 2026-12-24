@@ -117,17 +117,21 @@ def _reduce(work, high, q, inverse, solved, pivot, begin, end):
                 work[i, t] = work[i, t] * back % q
 
 
+_ANY_CLEARING = 2 ** 63 - 1
+
+
 class _Search:
     """The sums of records of record_relations.cpp, with a dict of factors for each. The last record of a sum leads it."""
 
-    def __init__(self, n: int, q: int, most_solving: int):
+    def __init__(self, n: int, q: int, most_solving: int, most_clearing: int = _ANY_CLEARING):
         self.n, self.q, self.most_solving = n, q, most_solving
         self.rows = np.zeros((2 * n, 64), dtype=np.int64)
         self.terms: list = [None] * 64
         self.dirty: set = set()
         self.done: list = []
         self.fresh: dict = {}       # the newest sum of a qudit, if it was made since the last gate
-        self.added = self.size = 0
+        self.most_clearing = most_clearing
+        self.added = self.size = self.clearing = 0
 
     def used(self) -> list:
         """The sums by their leading record."""
@@ -163,6 +167,7 @@ class _Search:
                 factors[s] = c = -int(self.rows[row, s]) * back % q
                 self.add(self.terms[s], self.terms[p], c)
                 self.dirty.add(s)
+        self.clearing += (len(hit) - 1) * int(np.count_nonzero(self.rows[:, p]))
         _add_column(self.rows, p, factors, q)
         self.rows[:, p] = 0
         self.terms[p] = None
@@ -248,9 +253,13 @@ class _Search:
             self.finish(order[i])
 
 
-def record_relations(n: int, q: int, gates: np.ndarray, factors: np.ndarray, most: int, most_solving: int):
-    """What sdim._native.record_relations gives: columns (ends, records, factors), or None with more than `most` terms."""
-    return _relations(_Search(n, q, most_solving), gates, factors, most)
+def record_relations(n: int, q: int, gates: np.ndarray, factors: np.ndarray, most: int, most_solving: int,
+                     most_clearing: int = _ANY_CLEARING):
+    """
+    What sdim._native.record_relations gives: columns (ends, records, factors), None with more than `most` terms, or () if
+    the fills clear more than `most_clearing` entries.
+    """
+    return _relations(_Search(n, q, most_solving, most_clearing), gates, factors, most)
 
 
 def _relations(search: _Search, gates: np.ndarray, factors: np.ndarray, most: int):
@@ -264,6 +273,8 @@ def _relations(search: _Search, gates: np.ndarray, factors: np.ndarray, most: in
             search.pause()
             search.back(gates, at + 1, end, factors)
         search.measure(int(gates[at, 0]), int(gates[at, 1]), record)
+        if search.clearing > search.most_clearing:
+            return ()
         if search.size > most:
             return None
         end = at

@@ -11,8 +11,9 @@ from itertools import product
 import numpy as np
 import pytest
 
-from sdim import Circuit, Program, _backend, _streams
+from sdim import Circuit, Program, _backend, _form_shots, _frame_forward, _streams
 from sdim import _measurement_records as records
+from sdim._frame_forward import _NAMES
 from sdim.tableau.tableau_prime import ExtendedTableau
 
 from ._record_reference import Records, one_shot
@@ -189,7 +190,8 @@ def test_every_kernel_type_and_size_gives_the_same_rows(q, noisy):
             if table and not own.from_table:
                 own.expect(2100)
                 assert own.from_table
-            for first, count in ((0, 1), (0, 3), (64, 5), (128, 64), (0, 65), (512, 512), (1024, 700), (0, 2100)):
+            for first, count in ((0, 1), (64, 1), (0, 2), (0, 3), (64, 5), (0, 7), (64, 8), (0, 9), (128, 64), (0, 65),
+                                 (512, 512), (1024, 700), (0, 2100)):
                 for dtype in (np.uint8, np.uint16, np.uint32, np.int64):
                     if np.iinfo(dtype).max < q - 1 or (dtype != np.int64 and count > 700):
                         continue
@@ -249,6 +251,26 @@ def test_rows_do_not_depend_on_chunks_threads_or_earlier_calls(q, monkeypatch):
 
 
 @pytest.mark.skipif(not NATIVE, reason="the search in C++ finds the constants")
+@pytest.mark.parametrize("q", (2, 3, 65537))
+@pytest.mark.parametrize("shots", (1, 100))
+def test_the_table_of_the_noise_comes_after_a_few_calls(q, shots, monkeypatch):
+    made = []
+    make_table = _frame_forward.ForwardPlan.make_table
+    monkeypatch.setattr(_frame_forward.ForwardPlan, "make_table", lambda self, *a: made.append(call) or make_table(self, *a))
+    circuit = surface_like(q, 5, 3)
+    program = Program(circuit)
+    seeded(4)
+    rows = []
+    for call in range(1, 9):
+        rows.append(program.sample_measurements(shots))
+    assert made == [records._TABLE_CALLS]
+    # The rows are those of new programs, which never get that far.
+    seeded(4)
+    for own in rows:
+        np.testing.assert_array_equal(Program(circuit).sample_measurements(shots), own)
+    assert made == [records._TABLE_CALLS]
+
+
 @pytest.mark.parametrize("q", PRIMES)
 def test_constants_are_those_of_the_tableau(q):
     """The constants that the search takes from phases, against a shot on the tableau, which also has the same random outcomes."""
@@ -261,6 +283,32 @@ def test_constants_are_those_of_the_tableau(q):
         found += constants.tolist()
         long += int((np.diff(ends) > 3).sum())
     assert sum(map(bool, found)) > 200 and long > 100
+
+
+@pytest.mark.skipif(not NATIVE, reason="the search in C++ finds the constants")
+@pytest.mark.parametrize("q", (2, 3, 7))
+def test_constants_of_many_small_blocks_are_those_of_the_tableau(q):
+    """As in a code, each product reaches few of the qudits. The search keeps such products as lists at q = 2."""
+    signs = 0
+    for seed in range(40):
+        rng = np.random.default_rng(seed)
+        # Or a few larger blocks and qudits without a gate, where one block has several relations that mix many sums.
+        blocks, most, gates = (70, 5, 3000) if seed < 12 else (3, 14, 1500)
+        starts = np.append(0, np.cumsum(rng.integers(most // 2, most + 1, blocks)))
+        circuit = Circuit(int(starts[-1]) + 600 * (seed >= 12), q)
+        for _ in range(gates):
+            block = int(rng.integers(blocks))
+            size = int(starts[block + 1] - starts[block])
+            a = int(rng.integers(size))
+            gate = ("H", "P", "X", "Z", "CNOT", "CZ", "CNOT", "M", "M_X", "RESET")[rng.integers(10)]
+            two = [int(starts[block] + (a + rng.integers(1, size)) % size)] if gate in ("CNOT", "CZ") and size > 1 else []
+            if two or gate not in ("CNOT", "CZ"):
+                circuit.add_gate(gate, int(starts[block]) + a, *two)
+        circuit.add_gates("M", list(range(circuit.num_qudits)))
+        ends, rows, factors, constants = records.plan_of([circuit], circuit.num_qudits, q).relations
+        assert (constants == records._shot_constants([circuit], None, q, (ends, rows, factors))).all(), seed
+        signs += int((constants[np.diff(ends) > 2] > 0).sum())
+    assert signs > 100
 
 
 def forward():
@@ -416,6 +464,97 @@ def test_both_searches_leave_out_the_same_circuits(q, monkeypatch):
             assert (one is None) == (other is None), (seed, most)
             left.append(one is None)
     assert 10 < sum(left) < len(left) - 10
+
+
+def forms_only(native, n, q, gates, factors, most):
+    return _form_shots.relations_of_gates(n, q, gates, factors, most)
+
+
+@pytest.mark.parametrize("q", (2, 3, 5, LARGE))
+def test_forms_give_the_rows_of_the_search(q, monkeypatch):
+    """A row depends on the noise and the fills, and not on the relations. So circuits with noise can take the forms."""
+    own = records._relations
+    other = 0
+    for seed in range(16):
+        circuit = random_circuit(q, seed) if seed % 4 else surface_like(q, 5, 2 + seed)
+        n = circuit.num_qudits
+        for a in range(n - 1):
+            circuit.add_gate("H", a)
+            circuit.add_gate("CNOT", a, a + 1)
+            if q > 2:
+                circuit.add_gate("MUL", a + 1, a=2 + a % (q - 2))
+            circuit.add_gate("CNOT", a, a + 1)
+        circuit.add_gate("N1", list(range(n)), prob=0.1, noise_channel="d")
+        circuit.add_gate("M", list(range(n)))
+        found = []
+        for relations in (own, forms_only):
+            monkeypatch.setattr(records, "_relations", relations)
+            program = Program(circuit)
+            seeded(seed)
+            rows = [program.sample_measurements(130), program.sample_measurements(1), program.sample_measurements(70, dtype="auto")]
+            rows += [program.sample_measurements(70, bit_packed=True)] if q == 2 else []
+            rows += program.sample_detectors(40)
+            found.append((rows, program._record_plan[1].relations))
+        for one, two in zip(found[0][0], found[1][0], strict=True):
+            np.testing.assert_array_equal(np.asarray(one), np.asarray(two))
+        other += len(found[0][1][1]) != len(found[1][1][1]) or not np.array_equal(found[0][1][1], found[1][1][1])
+    assert other > 4
+
+
+@pytest.mark.parametrize("q", (2, 3, 7, LARGE))
+def test_the_limit_on_clearing_is_exact(q):
+    """With and without the extension, the search stops from the same number of cleared entries on."""
+    from sdim._measurement_records_kernel import record_relations
+
+    both = ([_backend._native().record_relations] if NATIVE else []) + [record_relations]
+    rng, cleared = np.random.default_rng(q), 0
+    for n, per in ((3, 20), (12, 60), (40, 400), (90, 1800)):
+        gates = []
+        for _ in range(3):
+            a, b = np.array([rng.choice(n, 2, replace=False) for _ in range(per)]).T
+            code = rng.choice([5, 7, 9, 11, 13], per)
+            gates.append(np.stack([code, a, np.where(code >= 9, b, 0)], axis=1))
+            own = rng.permutation(n)[:n // 2 + 1]
+            gates.append(np.stack([rng.choice([14, 15, 16], len(own)), own, 0 * own], axis=1))
+        arguments = n, q, np.concatenate(gates).astype(np.int64).reshape(-1), np.zeros(0, np.int64), 1 << 40, 1 << 28
+        low, high = -1, 1 << 30        # stops at low, not at high
+        while high - low > 1:
+            middle = (low + high) // 2
+            low, high = (middle, high) if both[-1](*arguments, middle) == () else (low, middle)
+        cleared += high
+        for search in both:
+            if high:
+                assert search(*arguments, high - 1) == ()
+            assert len(search(*arguments, high)) >= 3
+    assert cleared > 1000
+
+
+def test_a_costly_search_leaves_the_circuit_to_the_forms(monkeypatch):
+    circuit = dense_circuit(2, 60, (MIXING, 0.05), (MIXING, 0.0))
+    memory = surface_like(2, 7, 9)
+    taken = []
+    run = _form_shots.relations_of_gates
+
+    def count(*arguments):
+        found = run(*arguments)
+        taken.append(found is not None)
+        return found
+
+    monkeypatch.setattr(_form_shots, "relations_of_gates", count)
+    usual = [plan and plan[0].tolist() for plan in searches(circuit, 2)]
+    assert not taken
+    monkeypatch.setattr(records, "_MOST_CLEARING", (0, 1))      # a memory clears less than an entry for each gate
+    searches(memory, 2)
+    assert not taken
+    monkeypatch.setattr(records, "_MOST_CLEARING", (0, 0))
+    forms = searches(circuit, 2)
+    assert taken == [True] * len(forms)
+    for columns in forms[1:]:
+        assert all(np.array_equal(x, y) for x, y in zip(columns, forms[0], strict=True))
+    # Forms that would take too much room leave it to the search again, without a limit.
+    monkeypatch.setattr(_form_shots, "MOST_WORK", 0)
+    assert [plan[0].tolist() for plan in searches(circuit, 2)] == usual
+    assert taken == [True] * len(forms) + [False] * len(forms)
 
 
 @pytest.mark.skipif(not NATIVE or not hasattr(signal, "setitimer"), reason="needs the search in C++ and a timer")
@@ -822,7 +961,7 @@ def test_ends_of_packed_rows():
                 assert (out[count] == 0xA5).all()
 
 
-@pytest.mark.parametrize("q", (2, 3, 7, 127, 131, 32749, 32771, 2147483629))
+@pytest.mark.parametrize("q", (2, 3, 5, 7, 11, 41, 127, 131, 257, 32749, 32771, 65537, 536870923, 2147483629))
 def test_every_form_of_the_table_gives_the_same_relations(q):
     """The search holds a large table as lists of entries. A limit of 0 bytes makes it do so for these circuits, and rows that fill
     up get all of their columns, so both forms and the changes between them come up. The entries take one bit, two, 8, 16 or 32,
@@ -833,17 +972,24 @@ def test_every_form_of_the_table_gives_the_same_relations(q):
     if native is None:
         pytest.skip("needs the extension")
     rng = np.random.default_rng(q)
-    longest = count = 0
-    for n, rounds, per in ((1, 3, 4), (5, 4, 10), (40, 6, 40), (90, 4, 400), (200, 3, 1200), (300, 5, 300)):
+    longest = count = long = 0
+    # Fills that reach most sums wait for each other at odd q. The last three circuits have such fills, and with few H gates
+    # also many relations with long sums.
+    for n, rounds, per, few in ((1, 3, 4, 0), (5, 4, 10, 0), (40, 6, 40, 0), (90, 4, 400, 0), (200, 3, 1200, 0), (300, 5, 300, 0),
+                                (70, 5, 1400, 0), (50, 12, 700, .02), (110, 7, 2200, .05)):
         gates = []
         for _ in range(rounds):
             code = rng.integers(1, 14, per)
+            if few:
+                code = np.where(rng.random(per) < few, 5, rng.choice([7, 9, 9, 10, 11], per))
             a = rng.integers(0, n, per)
             b = (a + 1 + rng.integers(0, max(n - 1, 1), per)) % n
             two = (code >= 9) & (code <= 13)
             keep = ~two | (a != b)
             gates.append(np.stack([code, a, np.where(two, b, 0)], axis=1)[keep])
             own = rng.permutation(n)[:max(1, n // 2)]
+            if few:         # some twice in a row
+                own = np.concatenate([rng.permutation(n), own[:n // 8]])
             gates.append(np.stack([rng.choice([14, 15, 16], len(own), p=[.7, .15, .15]), own, 0 * own], axis=1))
         arguments = n, q, np.concatenate(gates).astype(np.int64).reshape(-1), np.zeros(0, np.int64), 1 << 40, 1 << 28
         small = native.record_relations(*arguments)
@@ -852,8 +998,14 @@ def test_every_form_of_the_table_gives_the_same_relations(q):
                 made = native.record_relations(*arguments, large=large, isa=isa)
                 assert all(np.array_equal(x, y) for x, y in zip(small, made, strict=True)), (n, isa, large)
         assert all(np.array_equal(x, y) for x, y in zip(small[:3], record_relations(*arguments), strict=True))
+        if few:
+            circuit = Circuit(n, q)
+            for gate, a, b in np.concatenate(gates).tolist():
+                circuit.add_gate(_NAMES[gate], a, *([b] if 9 <= gate <= 13 else []))
+            assert np.array_equal(small[3], records._shot_constants([circuit], None, q, small[:3]))
+            long += np.count_nonzero(np.diff(small[0]) > 20)
         longest = max(longest, int(np.diff(small[0]).max(initial=0)))
         count += len(small[0]) - 1
-    assert longest > 4 and count > 100
+    assert longest > 4 and count > 100 and long > 50
     with pytest.raises(ValueError, match="instruction set"):
         native.record_relations(*arguments, isa="mmx")

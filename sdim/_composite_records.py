@@ -59,12 +59,12 @@ def join(q: int, records: int, parts: list) -> tuple:
 
 def relations_of(q: int, gates, factors, most: int, search) -> tuple | None:
     """
-    The relations mod q, or None if there are more than `most` terms. search(p, e, gates, factors) gives the columns for a prime
+    The relations mod q, or None if there are more than `most` terms. search(p, e, gates, factors, most) gives the columns for a prime
     power p**e, or None.
     """
     parts = []
     for p, e in prime_powers(q):
-        found = search(p, e, gates, factors % p ** e)
+        found = search(p, e, gates, factors % p ** e, most)
         if found is None:
             return None
         parts.append((p ** e, *found[:3]))

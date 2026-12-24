@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 
 from sdim import Circuit, Program, _backend, program
+from sdim import _form_shots
 from sdim import _measurement_records as records
 from sdim import _measurement_records_kernel as kernels
 from sdim._prime_powers import prime_powers
@@ -99,9 +100,17 @@ def test_a_record_that_is_random_in_part(q, k):
     assert_close(*chi_squared(counts, 20_000 * law))
 
 
-@pytest.mark.parametrize("q", (4, 6, 8, 9, 10, 12, 16, 36))
-def test_whole_records_have_the_exact_law(q):
-    """With noise and resets. At composite q no gate of a circuit depends on a record."""
+@pytest.mark.parametrize("q, forms", (*((q, False) for q in (4, 6, 8, 9, 10, 12, 16, 36)), (6, True), (10, True)))
+def test_whole_records_have_the_exact_law(q, forms, monkeypatch):
+    """
+    With noise and resets. With `forms` the part for 2 comes from the symbolic run.
+    At composite q no gate of a circuit depends on a record.
+    """
+    runs = []
+    if forms:
+        monkeypatch.setattr(records, "_MOST_CLEARING", (0, 0))
+        made = _form_shots.relations_of_gates
+        monkeypatch.setattr(_form_shots, "relations_of_gates", lambda *own: runs.append(made(*own)) or runs[-1])
     shots, total, freedom, parts, noisy = 20_000, 0.0, 0, 0, 0
     for seed in range(60):
         circuit, twin = small_circuit(q, seed)
@@ -125,6 +134,7 @@ def test_whole_records_have_the_exact_law(q):
         total, freedom = total + one, freedom + own
         parts += bool(((radix > 1) & (radix < q)).any())
         noisy += any(op.name == "N1" for op in circuit.operations)
+    assert sum(run is not None for run in runs) >= (5 if forms else 0)
     assert freedom > 200 and parts >= 5 and noisy >= 5, (freedom, parts, noisy)
     assert_close(total, freedom)
 

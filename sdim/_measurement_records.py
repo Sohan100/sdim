@@ -12,6 +12,7 @@ from __future__ import annotations
 import copy
 import random
 import threading
+from functools import partial
 
 import numpy as np
 
@@ -29,10 +30,16 @@ from .tableau.tableau_prime import PendingIdentity
 _MOST_TERMS = 1 << 22, 64
 # The most entries that the search for relations of more than two sums writes, at q = 2 and at the others.
 _MOST_SOLVING = 1 << 28, 1 << 22
+# At q = 2 the search stops once its fills have cleared this many entries, and this many more for each gate, and the circuit
+# takes its forms (sdim._form_shots), which give the same rows. A memory experiment clears less than one entry for each gate,
+# and a random circuit with thousands of qudits clears thousands.
+_MOST_CLEARING = 1 << 22, 64
 # The rows of detectors between the two samplers have about this many bytes, and at least this many shots.
 _PIECE_BYTES, _PIECE_SHOTS = 1 << 18, 1024
 # The first call of a plan makes the table of the noise from this many shots on.
 _TABLE_SHOTS = 256
+# or for small calls from this one on, since it takes about as long as it saves in three of them
+_TABLE_CALLS = 4
 _DETECTORS = np.dtype(np.uint8), np.dtype(np.uint16), np.dtype(np.uint32)
 
 
@@ -112,10 +119,10 @@ class RecordPlan:
     def expect(self, shots: int) -> None:
         """
         Says that a call of this many shots comes. A table of what each noise gate reaches is worth it for many shots, or
-        from the second call on. The rows are the same with and without it.
+        after a few calls. The rows are the same with and without it.
         """
         self._calls += 1
-        if not self.from_table and self.noisy and (self._calls == 2 or shots >= _TABLE_SHOTS):
+        if not self.from_table and self.noisy and (self._calls == _TABLE_CALLS or shots >= _TABLE_SHOTS):
             self.from_table = self.noise.make_table()
 
     def det_rows(self, count: int) -> tuple:
@@ -198,28 +205,17 @@ def _plan_of(circuits: list, n: int, q: int, initial, use_native: bool, sums: bo
     else:
         gates, factors = arrays[:2]
     most = _MOST_TERMS[0] + _MOST_TERMS[1] * (len(gates) // 3)
-    constants = None
-    if native is not None:
-        searches = native
-    else:
-        from . import _measurement_records_kernel as searches
-
-    def search(p, e, gates, factors):
-        if e == 1:
-            return searches.record_relations(n, p, gates, factors, most, _MOST_SOLVING[p > 2])
-        return searches.power_relations(n, p, e, gates, factors, most, _MOST_SOLVING[1])
-
     if prime:
-        relations = search(q, 1, gates, factors)
-        if native is not None and relations is not None:
-            *relations, constants = relations
+        relations = _relations(native, n, q, gates, factors, most)
     else:
-        relations = _composite_records.relations_of(q, gates, factors, most, search)
+        relations = _composite_records.relations_of(q, gates, factors, most, partial(_part_relations, native, n))
     if relations is None:
         return None
-    if not prime:
+    if prime:
+        *relations, constants = relations
+    else:
         constants = _composite_records.constants_of(circuits, initial, q, relations)
-    elif constants is None or initial is not None:
+    if prime and (constants is None or initial is not None):
         constants = _shot_constants(circuits, initial, q, relations)
     if made is not None:
         made.take_relations(*relations)
@@ -229,6 +225,38 @@ def _plan_of(circuits: list, n: int, q: int, initial, use_native: bool, sums: bo
         noise = frame.ForwardPlan(n, q, None, (*arrays[:3], *relations, len(constants)), kinds, counts)
     tables = [] if made is not None and kinds is None else getattr(kinds, "tables", None)
     return RecordPlan(n, q, noise, relations, constants, tables)
+
+
+def _relations(native, n: int, q: int, gates, factors, most: int) -> tuple | None:
+    """
+    The relations between the records of the gates as (ends, records, factors, constants), or None if they have more than
+    `most` terms. Without the extension the constants of the search are None.
+    """
+    if native is not None:
+        search = native.record_relations
+    else:
+        from ._measurement_records_kernel import record_relations as search
+
+    arguments = n, q, gates, factors, most, _MOST_SOLVING[q > 2]
+    found = search(*arguments, _MOST_CLEARING[0] + _MOST_CLEARING[1] * (len(gates) // 3)) if q == 2 else search(*arguments)
+    if found == ():
+        from ._form_shots import relations_of_gates
+
+        found = relations_of_gates(n, q, gates, factors, most) or search(*arguments)
+    if found is None or native is not None:
+        return found
+    return found if len(found) == 4 else (*found, None)
+
+
+def _part_relations(native, n: int, p: int, e: int, gates, factors, most: int) -> tuple | None:
+    """What `_relations` gives mod the prime power p**e, for sdim._composite_records.relations_of."""
+    if e == 1:
+        return _relations(native, n, p, gates, factors, most)
+    if native is not None:
+        search = native.power_relations
+    else:
+        from ._measurement_records_kernel import power_relations as search
+    return search(n, p, e, gates, factors, most, _MOST_SOLVING[1])
 
 
 def _read_store(native, circuit, n: int, q: int, sums: bool = True) -> tuple:
@@ -389,7 +417,7 @@ def same_records(program, shots: int, dtype, bit_packed: bool):
         if native is None or plan.rows is None or plan.piece < shots:
             return None
         dtype = _sample_dtype(dtype, plan.q)
-        if plan._calls < 2:
+        if plan._calls < _TABLE_CALLS:
             plan.expect(shots)
         start, gamma = native.seed_stream_key(frame._draw_seed())
         state["_pending_reference"] = _Pending(plan, program._reference_seed(), None)

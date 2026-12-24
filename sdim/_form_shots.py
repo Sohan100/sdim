@@ -25,7 +25,7 @@ from . import _frame_forward as frame
 from . import _measurement_records as records
 from ._pauli_run import _operations
 from ._primes import isprime
-from ._symbol_run import _N1, _N2, SymbolRun, _digit_words, circuit_arrays
+from ._symbol_run import _N1, _N2, SymbolRun, TooManyTerms, _digit_words, circuit_arrays
 from .circuit import operations_of
 
 # The run keeps up to one number for each qudit and record.  This is the most that they may take, in bytes.  The most
@@ -112,6 +112,34 @@ def as_relations(run: SymbolRun) -> tuple:
     return ends, rows, factors, constants
 
 
+def _too_wide(n: int, q: int, count: int) -> bool:
+    """Whether the run of `count` records on n qudits would take more than MOST_WORK bytes."""
+    bits = 1 if q == 2 else 2 if q == 3 else 8 if q < 128 else 16 if q < 32768 else 32
+    return n * count * bits > 8 * MOST_WORK
+
+
+def relations_of_gates(n: int, q: int, gates, factors, most: int) -> tuple | None:
+    """
+    `as_relations` for the gate rows and factors of sdim._frame_forward, which leave the noise out, or None above the limits.
+    The forms do not depend on the noise, since a relation holds for the rows of every fault.
+    """
+    code, qudits, targets = np.asarray(gates).reshape(-1, 3).T.astype(np.int64)
+    if _too_wide(n, q, int(np.count_nonzero((code >= 14) & (code <= 16)))):
+        return None
+    first, second = np.zeros((2, len(code)), dtype=np.int64)
+    scaled = code == _MUL
+    if scaled.any():
+        first[scaled], second[scaled] = np.asarray(factors).reshape(-1, 2)[targets[scaled]].T
+        targets[scaled] = 0
+    # The rows are checked, so the run has no use for the names of the gates.
+    try:
+        run = SymbolRun._of_arrays(n, q, (np.arange(1, len(code) + 1), code, qudits, targets, first, second), None,
+                                   most_terms=most)
+    except TooManyTerms:
+        return None
+    return as_relations(run)
+
+
 def _joined(circuits: list, q: int) -> tuple | None:
     """The arrays of circuit_arrays for circuits one after the other, or None if one has something else than gates."""
     parts = []
@@ -156,8 +184,7 @@ def form_plan(circuits: list, n: int, q: int, short: bool = False) -> FormPlan |
         if ((on < -n) | (on >= n)).any():
             return None
     count = int(sizes[(gates >= 14) & (gates <= 16)].sum())
-    bits = 1 if q == 2 else 2 if q == 3 else 8 if q < 128 else 16 if q < 32768 else 32
-    if n * count * bits > 8 * MOST_WORK:
+    if _too_wide(n, q, count):
         return None
     acting = int(sizes[(gates >= 1) & (gates <= 16) | (gates == _MUL)].sum())
     most = records._MOST_TERMS[0] + records._MOST_TERMS[1] * acting
