@@ -4,8 +4,9 @@ The time reverse of a circuit, keeping its detectors, observables and chosen flo
 
 Gates are inverted and their order reversed, so a Pauli that travelled forwards travels back.  A
 reset becomes a measurement.  A measurement becomes a reset where something is sensitive to the
-qudit before it and nothing is after it, and stays a measurement otherwise.  Which records each
-detector and flow then needs follows from how its Pauli changes at the collapse.  Signs are not
+qudit before it and nothing is after it, and stays a measurement otherwise.  It becomes a reset too
+where a detector names its record more than once and the coefficients cancel, as in Stim.  Which
+records each detector and flow then needs follows from how its Pauli changes at the collapse.  Signs are not
 tracked.
 """
 
@@ -20,6 +21,7 @@ from ._pauli import Pauli
 from ._program_arrays import program_arrays
 from ._regions import _record_terms
 from .circuit import Circuit
+from .dem import _LINEAR_PART, _LINEAR_SOURCE
 
 __all__ = ["time_reversed_for_flows"]
 
@@ -70,6 +72,25 @@ def _add(entries: dict, target: int, x: int, z: int, q: int) -> None:
         entries.pop(target, None)
     else:
         entries[target] = new
+
+
+def _named_records(gate, operations, q: int) -> set:
+    """
+    The records with a coefficient other than 0 in a term of a detector or observable, also where the terms of a record
+    cancel. Texts that aren't a plain sum of records are left out.
+    """
+    named, measured = set(), 0
+    for g, op in zip(gate.tolist(), operations):
+        if g in (14, 15):
+            measured += 1
+        elif g in (19, 20):
+            text = op.params.get("expr")
+            if isinstance(text, str) and _LINEAR_SOURCE.fullmatch(text):
+                for _, left, sign, record, right in _LINEAR_PART.findall(text):
+                    if int(left or 1) * int(right or 1) % q:
+                        k = int(sign + record)
+                        named.add(measured + k if k < 0 else k)
+    return named
 
 
 def _read(circuit: Circuit):
@@ -178,6 +199,7 @@ def _reversed_in_python(circuit: Circuit, flows: list, dont_turn_measurements_in
             _add(state[a], first_flow + k, x, z, q)
 
     operations = circuit.operations
+    named = _named_records(gate, operations, q)
     out = Circuit(circuit.num_qudits, q)
     new_terms: list = [{} for _ in range(first_flow + len(flows))]
     made = 0                        # records of the reversed circuit so far
@@ -224,7 +246,7 @@ def _reversed_in_python(circuit: Circuit, flows: list, dont_turn_measurements_in
                     raise ValueError(f"{name_of(target)} does not hold: it anticommutes with "
                                      f"instruction {position}")
             used = [(target, value) for target, value in terms.get(record, ()) if value % q]
-            reset = used and not here and not dont_turn_measurements_into_resets
+            reset = (used or record in named) and not here and not dont_turn_measurements_into_resets
             for target, value in used:
                 _add(here, target, 0, value, q) if g == 14 else _add(here, target, -value, 0, q)
             if reset:
