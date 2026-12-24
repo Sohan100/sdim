@@ -368,6 +368,9 @@ def append_repeat(circuit: Circuit, block: CircuitRepeatBlock) -> None:
     whose list has been made already gets the rounds written into it. A record rec[-k] of the body may
     reach back before the loop, as in Stim.
 
+    A block with a tag is refused, although Stim takes a tag on REPEAT: the row of a loop in the circuit's
+    store has no field for it (see native/circuit-store.md), so it would be lost without a word.
+
     Raises:
         TypeError: If the arguments are not a Circuit and a CircuitRepeatBlock.
         ValueError: For a body of another dimension, a block with a tag, which a circuit has no place

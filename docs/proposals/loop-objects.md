@@ -23,8 +23,11 @@ private until the owner has seen them.
 - `circuit.operations` afterwards holds every round, each with its own instructions.
 - A circuit whose list was already read gets the rounds written into the list.
 - A record `rec[-k]` in the body may reach back before the loop, as in Stim.
-- Other dimensions are a `ValueError`. So is a tag, since the store has no place for it yet and dropping it silently
-  would be wrong.
+- Other dimensions are a `ValueError`.
+- Tags on a loop are refused on append, although Stim takes them on `REPEAT`. The store can't hold one. The row of a
+  loop has no field for a tag, and its unused `head` field has to be 0 (large pickles check that). Dropping the tag
+  silently would be wrong. Keeping it needs a change of the store, decided together with the names.
+  `from_stim` drops a tag on `REPEAT` while tags are off.
 
 **Error model block**, on the folded model of `error-model-from-circuit-core`.
 `DemRepeatBlock(repeat_count, body, shift_detectors)` with `type` `"repeat"`, `body_copy()`, `==` and `repr`. `body` is a
