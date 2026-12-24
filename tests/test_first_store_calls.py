@@ -85,7 +85,7 @@ CALLS = {
     "flat_store_shot": lambda s, c: (s, {}, 2, 3, {}, False, (1, 1), "scalar"),
     "loop_reference_prep": lambda s, c: (s, 2, 2, 2, "", flags, table, table, flags, flags, table, table, 0, flags, flags,
                                          None, False, {}),
-    "pauli_store_string_qubits": lambda s, c: (s, bits, False),
+    "pauli_store_string_qubits": lambda s, c: (s, bits, False, True),
     "pauli_store_string_qudits": lambda s, c: (s, wide, 3, False),
     "pauli_store_words_qubits": lambda s, c: (s, bits),
     "pauli_store_words_qudits": lambda s, c: (s, 2, 3),
@@ -110,7 +110,7 @@ CALLS = {
     "store_terms_rows": lambda s, c: (s, (), none, none, none, 2, 0),
     "store_tuples": lambda s, c: (s, 0, 0),
     "store_unfold": lambda s, c: (s, 0, 0),
-    "write_chp": lambda s, c: (s, str),
+    "write_chp": lambda s, c: (s, [], str, str),
 }
 
 def case(name, make):
