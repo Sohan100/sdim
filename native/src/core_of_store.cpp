@@ -1,5 +1,6 @@
 // Reads the calls of a store (circuit_store.hpp) into a circuit object that the engines run. sdim/_circuit_core.py calls it for
-// circuits that add_gate has built. The object is only for running: it doesn't keep what the instructions need besides.
+// circuits that add_gate has built. The object is only for running: it doesn't keep what the instructions need besides. It has every
+// gate that an object can hold, also those that an engine refuses then, such as T gates.
 #include "circuit_core.hpp"
 #include "circuit_store.hpp"
 #include "core_engines.hpp"
@@ -9,7 +10,9 @@
 #include <nanobind/nanobind.h>
 #include <nanobind/stl/string_view.h>
 
+#include <algorithm>
 #include <cstring>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <string_view>
@@ -55,7 +58,9 @@ bool from_start(std::string_view text) {
 
 class Reader {
 public:
-    Reader(nb::handle store, CircuitCore& core, nb::handle kind_of) : store_(store), core_(core), kind_of_(kind_of) {}
+    Reader(nb::handle store, CircuitCore& core, nb::handle kind_of) : store_(store), core_(core), kind_of_(kind_of) {
+        std::fill(std::begin(plain_), std::end(plain_), -1);
+    }
 
     bool read() {
         if (!view_.read(store_.ptr())) throw nb::python_error();
@@ -90,13 +95,22 @@ public:
 private:
     bool take(const StoreRow& r, I64 from) {
         const I32 g = r.gate;
-        if (g < 0 || g > kCoreMul || (r.kind & kOddRow)) return false;
+        if (g < 0 || g > kCoreDecision || (r.kind & kOddRow)) return false;
         if (g == kCoreDetector || g == kCoreObservable) return sum(r, r.end - from);
-        if (g == kCoreTick) return true;        // no engine reads it
-        const bool two = (g >= kCoreCnot && g <= kCoreSwap) || g == kCoreN2;
+        if (g == kCoreTick) {                   // no engine reads it, but it counts as an instruction
+            flush();
+            CoreKind tick;
+            tick.gate = g;
+            const I32 index = core_.kind_index(tick);
+            for (I64 i = from; i < r.end; ++i) core_.append(index, nullptr, 0);
+            return true;
+        }
+        const bool plain = r.param < 0 && !(r.kind & kRecordTerms);
+        if (g == kCoreCCZ || g >= kCoreTPP) return other(r, from);
+        const bool two = (g >= kCoreCnot && g <= kCoreSwap) || g == kCoreN2 || g == kCoreCS || g == kCoreCSInv || g == kCoreCH;
         if (!(r.kind & kHasQudits) || two != ((r.kind & kHasTargets) != 0)) return false;
         I32 kind;
-        if (g == kCoreN1 || g == kCoreN2 || g == kCoreMul) {
+        if (g == kCoreN1 || g == kCoreN2 || g == kCoreMul || !plain) {
             kind = kind_with_params(r);
             if (kind < 0) return false;
         } else {
@@ -172,7 +186,7 @@ private:
         PyObject* text = nullptr;
         U64 bits = 0;
         PyObject* keys = PyTuple_GET_ITEM(head(r), 4);
-        const bool number = r.gate != kCoreMul && r.param >= 0 &&
+        const bool number = (r.gate == kCoreN1 || r.gate == kCoreN2) && r.param >= 0 &&
                             (PyTuple_GET_SIZE(keys) == 0 && PyDict_CheckExact(value) ? read_dict(value, text, bits)
                                                                                      : sum_texts::read_value(keys, value, text, bits));
         const I64 slot = number ? -1 : r.param;
@@ -183,7 +197,7 @@ private:
         if (made.is_none()) return -1;
         CoreKind kind;
         kind.gate = r.gate;
-        kind.shape = r.gate == kCoreN2 ? CoreShape::two : CoreShape::one;
+        kind.shape = r.kind & kHasTargets ? CoreShape::two : CoreShape::one;
         const std::string_view channel = nb::cast<std::string_view>(made[0]);
         if (channel.size() > 1) return -1;
         kind.channel = channel.empty() ? 0 : channel[0];
@@ -191,15 +205,77 @@ private:
         kind.factor = nb::cast<std::uint32_t>(made[2]);
         kind.inverse = nb::cast<std::uint32_t>(made[3]);
         kind.slot = nb::cast<I32>(made[4]);
-        // Python code has run, so the arrays can have moved.
-        const I64 count = view_.count;
-        if (!view_.read(store_.ptr())) throw nb::python_error();
-        if (view_.count != count) return -1;
+        if (!read_again()) return -1;
         const I32 index = core_.kind_index(kind);
         // Where each gate has params of its own, only the last ones are looked through.
         if (room_->seen.size() >= 32) room_->seen.erase(room_->seen.begin(), room_->seen.begin() + 16);
         room_->seen.push_back({r.head, index, slot, text, bits});
         return index;
+    }
+
+    // After Python code has run, as the arrays can have moved. False if the circuit has changed.
+    bool read_again() {
+        const I64 count = view_.count;
+        if (!view_.read(store_.ptr())) throw nb::python_error();
+        return view_.count == count;
+    }
+
+    // Gates whose operands are in their params: feedback, CCZ, products, OUTPUT_QUBITS and DECISION.
+    bool other(const StoreRow& r, I64 from) {
+        const bool feedback = r.gate == kCoreFeedback;
+        if (feedback != ((r.kind & kHasQudits) != 0) || (r.kind & kHasTargets)) return false;
+        std::vector<I32>& words = room_->words;
+        CoreKind kind;
+        kind.gate = r.gate;
+        const I64 count = r.end - from;
+        if (feedback && r.param <= -2) {        // CX rec[-1] 1 of a text: the record is a term, and the head has the Pauli
+            const I64 t = -2 - r.param;
+            if (!(r.kind & kRecordTerms) || t >= view_.term_blocks) return false;
+            const I64 at = t ? view_.term_ends[t - 1] : 0, record = view_.terms[2 * at];
+            PyObject* values = PyTuple_GET_ITEM(head(r), 5);
+            if (view_.term_ends[t] != at + 1 || PyTuple_GET_SIZE(values) != 2) return false;
+            PyObject* pauli = PyTuple_GET_ITEM(values, 1);
+            kind.channel = is(pauli, "X") ? 'X' : is(pauli, "Z") ? 'Z' : is(pauli, "Y") ? 'Y' : 0;
+            if (!kind.channel || record < std::numeric_limits<I32>::min() || record > std::numeric_limits<I32>::max()) return false;
+            kind.shape = CoreShape::feedback;
+            return feedback_words(core_.kind_index(kind), static_cast<I32>(record), from, r.end);
+        }
+        if (r.param < 0) return false;
+        // (channel, p, factor, inverse, slot, shape, words, tag)
+        const nb::object made = kind_of_(r.gate, nb::handle(head(r)), nb::handle(PyList_GET_ITEM(view_.params, r.param)));
+        if (made.is_none()) return false;
+        const std::string_view channel = nb::cast<std::string_view>(made[0]);
+        kind.channel = channel.empty() ? 0 : channel[0];
+        kind.slot = nb::cast<I32>(made[4]);
+        kind.shape = static_cast<CoreShape>(nb::cast<int>(made[5]));
+        if (!nb::cast<std::string_view>(made[7]).empty()) kind.tag = core_.tag_index(nb::cast<std::string_view>(made[7]));
+        if (!read_again()) return false;
+        const I32 index = core_.kind_index(kind);
+        if (feedback) return feedback_words(index, nb::cast<I32>(made[6][0]), from, r.end);
+        // CCZ gates next to each other are one row, and each of the others has its own.
+        if (index != kind_ || kind.shape != CoreShape::three) flush();
+        kind_ = index;
+        const std::size_t old = words.size();
+        for (nb::handle x : nb::object(made[6])) words.push_back(nb::cast<I32>(x));
+        if (kind.shape == CoreShape::three && count == 1) return true;
+        const std::vector<I32> one(words.begin() + static_cast<std::ptrdiff_t>(old), words.end());
+        flush();
+        for (I64 i = 1; i < count; ++i) core_.append(index, one.data(), static_cast<I64>(one.size()));
+        return true;
+    }
+
+    bool feedback_words(I32 index, I32 record, I64 from, I64 end) {
+        if (index != kind_) {
+            flush();
+            kind_ = index;
+        }
+        for (I64 i = from; i < end; ++i) {
+            const I64 qudit = view_.qudits.at(i);
+            if (qudit < 0 || qudit > std::numeric_limits<I32>::max()) return false;
+            room_->words.push_back(record);
+            room_->words.push_back(static_cast<I32>(qudit));
+        }
+        return true;
     }
 
     // A detector or observable. One whose text isn't a sum gets no words, and the frames leave the circuit to Python then.
@@ -251,6 +327,11 @@ private:
                 if (!ones) words.push_back(t.coef);
             }
             kind.shape = ones ? CoreShape::records : CoreShape::terms;
+        } else if (r.param >= 0) {
+            // Whoever needs the text finds it at the slot.
+            const nb::object made = kind_of_(r.gate, nb::handle(head(r)), nb::handle(PyList_GET_ITEM(view_.params, r.param)));
+            if (made.is_none() || !read_again()) return false;
+            kind.slot = nb::cast<I32>(made[4]);
         }
         const I32 index = core_.kind_index(kind);
         for (I64 i = 0; i < count; ++i) core_.append(index, words.data(), static_cast<I64>(words.size()));
@@ -264,7 +345,7 @@ private:
     StoreView view_;
     ScratchLease<Room> room_;
     I32 kind_ = -1;                 // of the words that wait for flush()
-    I32 plain_[kCoreMul + 1] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};
+    I32 plain_[kCoreFeedback];      // the kinds of gates without params, or -1
 };
 
 }  // namespace

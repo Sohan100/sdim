@@ -225,6 +225,9 @@ def test_held_core(pair):
         c.add_gates("M", [0, 1])
         assert _circuit_core.held_core(c)[0].totals()[1] == before + 3
         c.add_gate("T", 0)
+        core, objects, _ = _circuit_core.held_core(c)       # which no engine runs
+        assert _circuit_core.noiseless_shot(core, 1) is None and _circuit_core.noisy_records(core, objects) is None
+        c.operations[-1].params = {"tag": 5}
         assert _circuit_core.held_core(c) is None
     a, _ = pair()
     a.num_qudits = 9

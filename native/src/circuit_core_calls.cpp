@@ -387,10 +387,21 @@ nb::object core_object(std::shared_ptr<CircuitCore> core) {
     return nb::cast(Handle{std::move(core)});
 }
 
+HeldCore held_core(nb::handle circuit) {
+    const nb::object found = nb::module_::import_("sdim._circuit_core").attr("held_core")(circuit);
+    if (found.is_none()) return {};
+    return {nb::cast<const Handle&>(nb::object(found[0])).core, nb::object(found[1])};
+}
+
 void bind_circuit_core(nb::module_& m) {
     nb::class_<Handle>(m, "_CircuitCore")
         .def("__init__", [](Handle* at, I64 n, I64 q) { new (at) Handle{std::make_shared<CircuitCore>(n, q)}; })
         .def_static("from_text", &from_text)
+        .def_static("of_circuit", [](nb::handle circuit) -> nb::object {      // held_core for the tests
+            const HeldCore held = held_core(circuit);
+            if (!held.core) return nb::none();
+            return nb::make_tuple(core_object(std::const_pointer_cast<CircuitCore>(held.core)), held.objects);
+        })
         .def_static("from_store", &from_store)
         .def_static("from_chp", &core_of_chp)
         .def_prop_ro("num_qudits", [](const Handle& h) { return h.core->qudits(); })

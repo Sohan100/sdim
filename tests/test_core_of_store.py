@@ -6,8 +6,8 @@ import sys
 import numpy as np
 import pytest
 
-from sdim import Circuit, _backend
-from sdim._circuit_core import core_of_store, counted_shot, frame_shots, held_of, noiseless_shot
+from sdim import Circuit, _backend, _circuit_core
+from sdim._circuit_core import core_of_store, counted_shot, frame_shots, held_of, noiseless_shot, noisy_shot
 from sdim._frame_forward import ForwardShots, plan_of
 from sdim.stim_io import from_stim
 
@@ -63,10 +63,10 @@ def frames_of(circuit, shots, seed, dtype):
 
 
 def equal(circuit):
-    """The runs of both objects. The arrays and totals too, but for TICK and the names, which the one of a store leaves out."""
+    """The runs of both objects. The totals too."""
     core, objects = found = core_of(circuit)
     held = held_of(circuit)
-    assert core.totals()[1:] == held.core.totals()[1:]
+    assert core.totals() == held.core.totals()
     for seed in 1, 2 ** 64 - 1:
         got, want = noiseless_shot(core, seed), noiseless_shot(held.core, seed)
         assert (got is None) == (want is None)
@@ -148,7 +148,8 @@ def test_what_the_other_ways_take():
         c.add_gate(gate, *args, **params)
         return core_of(c)
     assert made("H", 0) is not None
-    assert made("T", 0) is None
+    core, objects = made("T", 0)
+    assert core.rows() == 2 and noiseless_shot(core, 1) is None
     assert made("H", -1) is None
     # Another sum still runs without the frames.
     core, _ = made("DETECTOR", expr="rec[-1] * rec[-1]")
@@ -177,3 +178,149 @@ def test_sums_that_name_a_record_twice(q):
     x, y, z = values
     assert det[0].tolist() == [2 * z % q, y, 0, (x + z) % q, (2 * z - y) % q]
     assert len(np.unique(det, axis=0)) >= q
+
+
+def test_the_object_of_a_circuit_from_cpp(tmp_path):
+    from sdim import read_circuit, write_circuit
+
+    of_circuit = _backend._native()._CircuitCore.of_circuit
+    made = Circuit(2, 3)
+    made.add_gate("H", 0)
+    made.add_gate("N1", 0, pauli_probs={(1, 0): 0.5})
+    made.add_gate("M", [0, 1])
+    write_circuit(made, str(tmp_path / "c.chp"))
+    for c in (made, from_stim("H 0\nX_ERROR(0.1) 0\nREPEAT 5 {\n    M 0 1\n}\n", 3), read_circuit(str(tmp_path / "c.chp"))):
+        core, objects = of_circuit(c)
+        kept, slots, _ = _circuit_core.held_core(c)
+        assert objects is slots and [core.row(i) for i in range(core.rows())] == [kept.row(i) for i in range(kept.rows())]
+        rows = core.rows()
+        c.add_gate("M", 0)
+        assert core.rows() == rows and of_circuit(c)[0].totals()[1] == core.totals()[1] + 1
+    kept = _circuit_core.held_core(made)[0]
+    core = of_circuit(made)[0]
+    core.append_row(5, 1, [0], "", 0.0, 0, 0, -1, -1, False, "")        # a copy, as the circuit still has the other one
+    assert kept.rows() == core.rows() - 1
+    broken = Circuit(1, 2)
+    broken.add_gate("M", 0)
+    broken.operations[0].params = {"tag": 5}
+    assert of_circuit(broken) is None
+
+
+EVERY = ["H", "P_INV", "X", "T", "T_INV", "M", "M_X", "RESET", "CNOT", "CZ_INV", "SWAP", "CS", "CS_INV", "CH", "CCZ", "TPP", "TPP_INV", "SPP",
+         "SPP_INV", "TICK", "I", "N1", "N2", "MUL", "FEEDBACK", "OUTPUT_QUBITS", "DECISION", "DETECTOR", "LOGICAL_OBSERVABLE"]
+
+
+def any_gate(c, rng, q):
+    """Appends a call of any gate that has rows, as far as the dimension allows it."""
+    name, (a, b, d) = rng.choice(EVERY), rng.sample(range(c.num_qudits), 3)
+    weight = {"weight": rng.randrange(1, q)} if q > 2 and rng.random() < 0.3 else {}
+    try:
+        if name in ("CNOT", "CZ_INV", "SWAP"):
+            c.add_gate(name, a, b)
+        elif name in ("CS", "CS_INV", "CH"):
+            c.add_gate(name, a, b, **weight)
+        elif name in ("T", "T_INV"):
+            c.add_gate(name, [a, b], **weight)
+        elif name == "CCZ":
+            c.add_gate(name, [a, b, d], **weight)
+        elif name[1:3] == "PP":
+            c.add_gate(name, pauli=rng.choice([f"X{a}*Z{b}", f"!Z{a}*Z{b}*X{d}", f"Z{d}"]), **weight)
+        elif name == "FEEDBACK":
+            c.add_gate(rng.choice(["CNOT", "CZ"]), f"rec[{rng.choice([-1, -2])}]", a)
+        elif name == "OUTPUT_QUBITS":
+            c.add_gate(name, name=rng.choice("ab"), qudits=(a, d))
+        elif name == "DECISION":
+            c.add_gate(name, index=rng.randrange(3), rec=-1)
+        elif name in ("DETECTOR", "LOGICAL_OBSERVABLE"):
+            c.add_gate(name, expr=rng.choice(["rec[-1]", "rec[-1] + rec[-2]", "rec[-1]*rec[-2]"]))
+        elif name == "N1":
+            c.add_gate(name, a, **rng.choice([dict(prob=0.1, noise_channel="f"), dict(pauli_probs={(1, 0): 0.5})]))
+        elif name == "N2":
+            c.add_gate(name, a, b, prob=0.1)
+        elif name == "MUL":
+            c.add_gate(name, a, scalar=rng.randrange(1, q))
+        elif name == "TICK":
+            c.add_gate(name)
+        else:
+            c.add_gate(name, a)
+    except (ValueError, TypeError):
+        return None         # not at this dimension
+    return name
+
+
+def calls_of(core, objects):
+    """The calls that the rows of an object stand for, with the loops written out: (gate, qudits, params)."""
+    out = []
+
+    def run(first, end):
+        while first < end:
+            gate, *rest = core.row(first)
+            first += 1
+            if gate == -1:
+                for _ in range(rest[0]):
+                    run(first, first + rest[1])
+                first += rest[1]
+                continue
+            shape, words, channel, p, factor, slot, _, _, tag = rest
+            width = {1: 1, 2: 2, 6: 3, 8: 2}.get(shape)
+            for part in [words[i:i + width] for i in range(0, len(words), width)] if width else [words]:
+                params = objects[slot] if slot >= 0 else _circuit_core._params_of(gate, shape, part, channel, p, factor, tag, core.dimension)
+                out.append((gate, part if shape in (1, 2) else part[1:] if shape == 8 else [], params))
+
+    run(0, core.rows())
+    return out
+
+
+@pytest.mark.parametrize("q", [2, 3, 5, 7, 2147483629])
+def test_every_gate_that_an_object_holds(q):
+    rng, seen = random.Random(q), set()
+    for k in range(40):
+        c = Circuit(4, q)
+        for a in range(4):
+            c.add_gate("M", a)
+        seen |= {any_gate(c, rng, q) for _ in range(60)}
+        if k % 3 == 0:
+            c = c * 3
+        found = core_of(c)
+        assert found is not None
+        got, want = calls_of(*found), c.operations
+        assert len(got) == len(want)
+        for (gate, qudits, params), op in zip(got, want):
+            assert (gate, qudits) == (op.gate_id, [x for x in (op.qudit_index, op.target_index) if x is not None])
+            given = dict(op.params or {})
+            if gate == 22:
+                assert params["a"] == given.get("a", given.get("scalar"))
+            elif gate in (19, 20) and params != given:
+                assert _circuit_core._sum_words(params["expr"], q) == _circuit_core._sum_words(given["expr"], q)
+            elif gate != 21:
+                assert params == given
+    missing = set(EVERY) - seen
+    assert not missing & {"FEEDBACK", "TICK", "MUL", "DETECTOR", "OUTPUT_QUBITS", "DECISION"} and (q != 2 or not missing)
+
+
+@pytest.mark.parametrize("q", [2, 3])
+def test_feedback_and_magic_of_a_text(q):
+    text = "H 0\nT 0\nM 0 1\nCX rec[-1] 1 rec[-2] 0\nCZ rec[-1] 0\nTICK\nREPEAT 5 {\n    T 1\n    M 1\n    CX rec[-1] 0\n}\nM 0\nDETECTOR rec[-1]\n"
+    c = from_stim(text, q)
+    core, objects = core_of(c)
+    assert not objects and core.rows() < 16
+    assert [(g, w) for g, w, _ in calls_of(core, objects)] == [
+        (x.gate_id, [y for y in (x.qudit_index, x.target_index) if y is not None]) for x in c.operations]
+
+
+@pytest.mark.parametrize("q", [2, 3])
+@pytest.mark.parametrize("gate", ["T", "CCZ", "CNOT", "SPP"])
+def test_the_engines_refuse_what_they_do_not_know(q, gate):
+    c = Circuit(3, q)
+    c.add_gate("M", 0)
+    options = {"T": ((0,), {}), "CCZ": (([0, 1, 2],), {}), "CNOT": (("rec[-1]", 0), {}),
+               "SPP": ((), dict(pauli="X0*Z1"))}[gate]
+    try:
+        c.add_gate(gate, *options[0], **options[1])
+    except ValueError:
+        pytest.skip("not at this dimension")
+    c.add_gate("M", 1)
+    core, objects = core_of(c)
+    state = random.getstate()
+    assert noiseless_shot(core, 1) is None and counted_shot(core, 1, objects) is None and frame_shots(core, 3, 1, "auto", objects) is None
+    assert noisy_shot(core, objects) is None and random.getstate() == state

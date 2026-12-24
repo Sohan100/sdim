@@ -557,8 +557,30 @@ def _engine_kind(gate: int, params: dict, q: int, objects: list):
     if params.get("pauli_probs") is not None or params.get("prob_dist") is not None:
         objects.append(params)
         return "t", 0.0, 0, 0, len(objects) - 1
+    if gate not in (17, 18):
+        return _other_kind(gate, params, q, objects)
     p, channel = params["prob"], params["noise_channel"] if gate == 17 else ""
     return (channel, float(p), 0, 0, -1) if type(p) in (int, float) and type(channel) is str else None
+
+
+def _other_kind(gate: int, params: dict, q: int, objects: list):
+    """
+    _engine_kind and (shape, words, tag) for a gate that no engine runs and for a detector whose text isn't a sum. The params go
+    to `objects` where the rest doesn't say them. The words of a gate with qudits of its own aren't these.
+    """
+    two = gate in (25, 26, 28)
+    if gate in (19, 20):
+        row = _NONE, [], "", 0.0, 0, 0, ""
+    else:
+        row = _row_of(gate, (0,) if two or gate in (23, 24, 33) else (None,), (0,) if two else None, params, q)
+    if row is None:
+        return None
+    shape, words, channel, p, factor, inverse, tag = row
+    slot = -1
+    if gate in (19, 20) or not _same(params, _params_of(gate, shape, words, channel, p, factor, tag, q)):
+        objects.append(params)
+        slot = len(objects) - 1
+    return channel, p, factor, inverse, slot, shape, words, tag
 
 
 _ENGINE_PARAMS = {"prob", "noise_channel", "pauli_probs", "prob_dist", "a", "scalar", "expr"}
@@ -605,8 +627,9 @@ def core_of_chp(text: str, skip: int, declared: int, dimension: int, read_line):
 
 def core_of_store(store, num_qudits: int, dimension: int):
     """
-    (core, objects) of an open store for the engines, or None if they can't run it. `objects` has the params of noise gates with a
-    table, which are the ones of the store, so a call sees a change of them. The object has nothing else for the instructions.
+    (core, objects) of an open store, or None if an object can't hold it. `objects` has the params that the fields of a row don't
+    say, such as those of noise gates with a table. They are the ones of the store, so a call sees a change of them. The object
+    has nothing else for the instructions. An engine refuses an object with gates that it doesn't know, such as T.
     """
     native = _backend._native()
     if native is None or type(num_qudits) is not int or type(dimension) is not int:

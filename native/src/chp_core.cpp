@@ -207,7 +207,12 @@ std::shared_ptr<CircuitCore> read(const char* p, const char* end, I64 n, I64 q, 
                 open = entry.kind;
             }
             words.insert(words.end(), line.qudit, line.qudit + line.qudits);
-        } else if (entry.kind != Kinds::kNothing) {
+        } else if (entry.kind == Kinds::kNothing) {      // a TICK, which no engine reads, but it counts as an instruction
+            flush();
+            CoreKind tick;
+            tick.gate = kCoreTick;
+            core->append(core->kind_index(tick), nullptr, 0);
+        } else {
             flush();
             const I64 seen = core->totals().measured;
             if (seen > CircuitCore::kMostQudits) return nullptr;
