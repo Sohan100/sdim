@@ -333,3 +333,21 @@ def test_the_switch_of_composite_dimensions(monkeypatch):
         rows.append(p.sample_measurements(50))
         assert p.__dict__.get("_record_plan") is None
     assert np.array_equal(*rows)
+
+
+@pytest.mark.parametrize("fills", ("0", "1"))
+@pytest.mark.parametrize("q", (4, 6, 9, 12))
+def test_detectors_are_those_of_simulate(q, fills, monkeypatch):
+    """simulate(shots=n + 1) has the detectors of sample_detectors(n) under the same seeds, on a new program and on a kept one."""
+    monkeypatch.setenv("SDIM_RECORD_FILLS", fills)
+    for seed, circuit in enumerate([*(random_circuit(q, s) for s in range(6)), surface_like(q, 4, 3)]):
+        kept = Program(circuit)
+        kept.sample_measurements(5)
+        kept.sample_detectors(5)
+        for n in (1, 100):
+            seeded(seed)
+            _, (detectors, observables) = Program(circuit).simulate(shots=n + 1, raw_detector_output=True)
+            for p in (Program(circuit), kept):
+                seeded(seed)
+                got = p.sample_detectors(n)
+                assert np.array_equal(got[0], detectors.T) and np.array_equal(got[1], observables.T)
