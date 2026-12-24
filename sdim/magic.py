@@ -5008,7 +5008,7 @@ class MagicSampler:
         self._model = model
         self._fired_layout = None
         self._counters = {"shots": 0, "fired_shots": 0, "postselected": 0, "discarded": 0}
-        self._lock = threading.RLock()  # `_draw_kept` holds it over its calls of `_draw`
+        self._lock = threading.RLock()  # `_or_go_back` takes it, also inside itself, and nothing below that does
 
     @staticmethod
     def _keep_rows(model):
@@ -5220,13 +5220,12 @@ class MagicSampler:
                 result = (_pack_magic_rows(result[0]),) + result[1:]
         elif bit_packed and not packed:
             result = (_pack_magic_rows(result[0]), _pack_magic_rows(result[1])) + tuple(result[2:])
-        with self._lock:
-            self._counters["shots"] += shots
-            if return_fired:
-                self._counters["fired_shots"] += shots
-            if mask is not None:
-                self._counters["postselected"] += shots
-                self._counters["discarded"] += shots - len(result[0])
+        self._counters["shots"] += shots
+        if return_fired:
+            self._counters["fired_shots"] += shots
+        if mask is not None:
+            self._counters["postselected"] += shots
+            self._counters["discarded"] += shots - len(result[0])
         return result
 
     def predict_fired(self, detectors, fired):
@@ -5334,14 +5333,27 @@ class MagicSampler:
         return self._or_go_back(self._draw_rows, shots, fired, threads, packed)
 
     def _or_go_back(self, draw, *args):
-        """`draw(*args)` under the lock. When it raises, also after it has moved the stream, the stream is where it was."""
-        with self._lock:
-            before = self._next_block, self._rest, self._rest_fired
-            try:
-                return draw(*args)
-            except BaseException:
-                self._next_block, self._rest, self._rest_fired = before  # needs no memory
-                raise
+        """
+        `draw(*args)` under the lock. When it raises, also after it has moved the stream, the stream is where it was.
+
+        No method that it calls takes the lock with a `with` of its own, whose end can run out of memory too.
+        """
+        lock, drawn = self._lock, False
+        try:
+            with lock:
+                before = self._next_block, self._rest, self._rest_fired
+                try:
+                    rows = draw(*args)
+                    drawn = True
+                    return rows
+                except BaseException:
+                    self._next_block, self._rest, self._rest_fired = before  # needs no memory
+                    raise
+        except MemoryError:
+            if drawn:       # `with` had no memory to call the release, so this thread still holds the lock
+                self._next_block, self._rest, self._rest_fired = before
+                lock.release()
+            raise
 
     def _draw_rows(self, shots: int, fired: bool, threads, packed):
         """`_draw` without the way back."""
@@ -5430,49 +5442,48 @@ class MagicSampler:
             return _bit_packed_rows(rows[lo:hi]) if packed else rows[lo:hi]
 
         parts = []
-        with self._lock:
-            self._make_rest()
-            block, rest, rest_fired = self._next_block, self._rest, self._rest_fired
-            done = 0
-            if rest is not None:
-                rest_det, rest_obs, used = rest
-                done = min(shots, _SAMPLE_CHUNK - used)
-                det[:done] = partial(rest_det, used, used + done)
-                obs[:done] = partial(rest_obs, used, used + done)
-                if fired:
-                    if rest_fired is None or rest_fired[0] != block - 1:
-                        again_det = np.zeros((_SAMPLE_CHUNK, self._num_detectors), dtype=self._dtype)
-                        again_obs = np.zeros((_SAMPLE_CHUNK, self._num_observables), dtype=self._dtype)
-                        rest_fired = (block - 1, blocks(block - 1, again_det, again_obs)[1])
-                    parts.append(rows_of(rest_fired[1], used, used + done))
-                rest = (rest_det, rest_obs, used + done) if used + done < _SAMPLE_CHUNK else None
-            whole = (shots - done) // _SAMPLE_CHUNK * _SAMPLE_CHUNK
-            if together and whole and done + whole < shots:
-                last = done + whole
-                block = blocks(block, det[done:last + _SAMPLE_CHUNK], obs[done:last + _SAMPLE_CHUNK])[0]
-                rest = (det[last:last + _SAMPLE_CHUNK].copy(), obs[last:last + _SAMPLE_CHUNK].copy(), shots - last)
-                done = shots
-            elif whole:
-                block, lists = blocks(block, det[done:done + whole], obs[done:done + whole], packed)
-                if fired:
-                    parts.append(lists)
-                done += whole
-            if done < shots:
-                rest_det = np.zeros((_SAMPLE_CHUNK, self._num_detectors), dtype=self._dtype)
-                rest_obs = np.zeros((_SAMPLE_CHUNK, self._num_observables), dtype=self._dtype)
-                block, lists = blocks(block, rest_det, rest_obs)
-                det[done:shots] = partial(rest_det, 0, shots - done)
-                obs[done:shots] = partial(rest_obs, 0, shots - done)
-                if fired:
-                    rest_fired = (block - 1, lists)
-                    parts.append(rows_of(lists, 0, shots - done))
-                rest = (rest_det, rest_obs, shots - done)
-            # The stream moves on only here, so a call that raised above left it as it was.
-            self._next_block, self._rest = block, rest
-            if rest is None:
-                self._rest_fired = None
-            elif fired:
-                self._rest_fired = rest_fired
+        self._make_rest()
+        block, rest, rest_fired = self._next_block, self._rest, self._rest_fired
+        done = 0
+        if rest is not None:
+            rest_det, rest_obs, used = rest
+            done = min(shots, _SAMPLE_CHUNK - used)
+            det[:done] = partial(rest_det, used, used + done)
+            obs[:done] = partial(rest_obs, used, used + done)
+            if fired:
+                if rest_fired is None or rest_fired[0] != block - 1:
+                    again_det = np.zeros((_SAMPLE_CHUNK, self._num_detectors), dtype=self._dtype)
+                    again_obs = np.zeros((_SAMPLE_CHUNK, self._num_observables), dtype=self._dtype)
+                    rest_fired = (block - 1, blocks(block - 1, again_det, again_obs)[1])
+                parts.append(rows_of(rest_fired[1], used, used + done))
+            rest = (rest_det, rest_obs, used + done) if used + done < _SAMPLE_CHUNK else None
+        whole = (shots - done) // _SAMPLE_CHUNK * _SAMPLE_CHUNK
+        if together and whole and done + whole < shots:
+            last = done + whole
+            block = blocks(block, det[done:last + _SAMPLE_CHUNK], obs[done:last + _SAMPLE_CHUNK])[0]
+            rest = (det[last:last + _SAMPLE_CHUNK].copy(), obs[last:last + _SAMPLE_CHUNK].copy(), shots - last)
+            done = shots
+        elif whole:
+            block, lists = blocks(block, det[done:done + whole], obs[done:done + whole], packed)
+            if fired:
+                parts.append(lists)
+            done += whole
+        if done < shots:
+            rest_det = np.zeros((_SAMPLE_CHUNK, self._num_detectors), dtype=self._dtype)
+            rest_obs = np.zeros((_SAMPLE_CHUNK, self._num_observables), dtype=self._dtype)
+            block, lists = blocks(block, rest_det, rest_obs)
+            det[done:shots] = partial(rest_det, 0, shots - done)
+            obs[done:shots] = partial(rest_obs, 0, shots - done)
+            if fired:
+                rest_fired = (block - 1, lists)
+                parts.append(rows_of(lists, 0, shots - done))
+            rest = (rest_det, rest_obs, shots - done)
+        # The stream moves on only here, so a call that raised above left it as it was.
+        self._next_block, self._rest = block, rest
+        if rest is None:
+            self._rest_fired = None
+        elif fired:
+            self._rest_fired = rest_fired
         if together:
             det, obs = _first_rows(det, shots), _first_rows(obs, shots)
         if fired:
@@ -5484,33 +5495,32 @@ class MagicSampler:
         native = _backend._native()
         if native is None:
             return None
-        with self._lock:
-            self._make_rest()
-            block, rest, used = self._next_block, None, 0
-            if self._rest is not None:
-                rest_det, rest_obs, used = self._rest
-                rest = rest_det, rest_obs
-            n = (shots + used - 1) // _SAMPLE_CHUNK if used else -(-shots // _SAMPLE_CHUNK)
-            ns, team = self._lane_ns, 1
-            if n * _SAMPLE_CHUNK * ns > 5e5:
-                from ._magic_sample import _TEAM_NS, team_size
-                if n * _SAMPLE_CHUNK * ns > _TEAM_NS[1]:
-                    return None  # `draw_lanes` takes long calls apart
-                team = team_size(n, ns, threads)
-            det, obs, last = native.magic_lane_call(self._lanes, self._stream.states(block, n), shots, rest, used,
-                                                    self._num_detectors, self._lane_item, _backend.native_isa(), team)
-            if obs is None:
-                obs = np.empty((len(det), 0), dtype=self._dtype)
-                if last is not None:
-                    last = last[0], np.empty((_SAMPLE_CHUNK, 0), dtype=self._dtype)
-            # The stream moves on only here, as in `_draw`.
-            self._next_block = block + n
+        self._make_rest()
+        block, rest, used = self._next_block, None, 0
+        if self._rest is not None:
+            rest_det, rest_obs, used = self._rest
+            rest = rest_det, rest_obs
+        n = (shots + used - 1) // _SAMPLE_CHUNK if used else -(-shots // _SAMPLE_CHUNK)
+        ns, team = self._lane_ns, 1
+        if n * _SAMPLE_CHUNK * ns > 5e5:
+            from ._magic_sample import _TEAM_NS, team_size
+            if n * _SAMPLE_CHUNK * ns > _TEAM_NS[1]:
+                return None  # `draw_lanes` takes long calls apart
+            team = team_size(n, ns, threads)
+        det, obs, last = native.magic_lane_call(self._lanes, self._stream.states(block, n), shots, rest, used,
+                                                self._num_detectors, self._lane_item, _backend.native_isa(), team)
+        if obs is None:
+            obs = np.empty((len(det), 0), dtype=self._dtype)
             if last is not None:
-                self._rest = (*last, (shots + used) % _SAMPLE_CHUNK)
-            elif n == 0 and used + shots < _SAMPLE_CHUNK:
-                self._rest = rest_det, rest_obs, used + shots
-            else:
-                self._rest = self._rest_fired = None
+                last = last[0], np.empty((_SAMPLE_CHUNK, 0), dtype=self._dtype)
+        # The stream moves on only here, as in `_draw`.
+        self._next_block = block + n
+        if last is not None:
+            self._rest = (*last, (shots + used) % _SAMPLE_CHUNK)
+        elif n == 0 and used + shots < _SAMPLE_CHUNK:
+            self._rest = rest_det, rest_obs, used + shots
+        else:
+            self._rest = self._rest_fired = None
         return (det, obs) if len(det) == shots else (det[:shots], obs[:shots])
 
     def _draws_in_pieces(self, shots: int, threads) -> bool:
@@ -5625,16 +5635,15 @@ class MagicSampler:
         Its tables are made once the calls so far and this one have enough candidates to pay for them. No row
         depends on it.
         """
-        with self._lock:
-            work = self._wide_candidates(shots)
-            if self._wide is None and work and self._wide_work + work >= _WIDE_BUILD[packed] * self._model.num_mechanisms:
-                walk, a = self._shot_walk(), self._arrays
-                self._wide = False
-                if walk is not None and walk.lanes_pay():
-                    bin_ptr, _, _, info, _, always_off = a.bins
-                    plan = _native_walk_plan(_backend._native(), info, a.walk[0], a.walk[4], always_off, bin_ptr, 2, False)
-                    self._wide = plan is not None and walk.widen(plan, a.bins)
-            return bool(self._wide and work)
+        work = self._wide_candidates(shots)
+        if self._wide is None and work and self._wide_work + work >= _WIDE_BUILD[packed] * self._model.num_mechanisms:
+            walk, a = self._shot_walk(), self._arrays
+            self._wide = False
+            if walk is not None and walk.lanes_pay():
+                bin_ptr, _, _, info, _, always_off = a.bins
+                plan = _native_walk_plan(_backend._native(), info, a.walk[0], a.walk[4], always_off, bin_ptr, 2, False)
+                self._wide = plan is not None and walk.widen(plan, a.bins)
+        return bool(self._wide and work)
 
     def _free_walk(self, shots: int):
         """
@@ -5693,45 +5702,44 @@ class MagicSampler:
         """
         from ._backend import _native
         from ._magic_sample import draw_kept, draw_walk_kept
-        with self._lock:
-            used = self._rest[2] if self._rest is not None else _SAMPLE_CHUNK
-            whole = (shots - (_SAMPLE_CHUNK - used)) // _SAMPLE_CHUNK
-            if whole < 1 or not len(mask):
-                return None
-            walk = self._shot_walk()
-            plan = self._kept_plan(mask) if walk is None else walk
-            if plan is None:
-                plan = walk = self._free_walk(whole * _SAMPLE_CHUNK)
-            if plan is None:
-                return None
-            if isinstance(plan, np.ndarray):
-                return self._draw_kept_blocks(shots, mask, plan, used, whole, threads)
-            # The C++ walks take the parts of blocks as well. A block is a function of its state, so the walk starts again
-            # in the block of `_rest` unless `_kept_tail` has it. No shot depends on how the calls are cut.
-            skip = used % _SAMPLE_CHUNK
-            first = self._next_block - (skip > 0)
-            n = -(-(skip + shots) // _SAMPLE_CHUNK)
-            stop = skip + shots - (n - 1) * _SAMPLE_CHUNK
-            states = self._stream.states(first, n)
-            key = mask.tobytes()
-            head = self._kept_tail
-            head = head[3] if skip and head is not None and head[:3] == (plan, key, first) else None
-            if walk is not None:
-                det, obs, tail = draw_walk_kept(walk, self._draw_cost(), states, mask,
-                                                (n, self._num_detectors, self._num_observables), self._dtype, threads,
-                                                (skip, stop), head)
-            else:
-                # A call that starts inside a block is one of several, so it leaves its last block to the next one.
-                kept, at, rows, tail = draw_kept(plan, self._draw_cost() / 2, states, n, threads, (skip, stop), head,
-                                                 skip > 0)
-                det = np.zeros((kept, self._num_detectors), dtype=self._dtype)
-                obs = np.zeros((kept, self._num_observables), dtype=self._dtype)
-                if not _native().magic_kept_rows(at, rows, det, obs):
-                    raise RuntimeError("the kept rows do not fit the sampler's arrays")
-            # The stream moves on only here, as in `_draw`.
-            self._kept_tail = None if tail is None else (plan, key, first + n - 1, tail)
-            self._next_block, self._rest_fired = first + n, None
-            self._rest = (None, None, stop) if stop < _SAMPLE_CHUNK else None
+        used = self._rest[2] if self._rest is not None else _SAMPLE_CHUNK
+        whole = (shots - (_SAMPLE_CHUNK - used)) // _SAMPLE_CHUNK
+        if whole < 1 or not len(mask):
+            return None
+        walk = self._shot_walk()
+        plan = self._kept_plan(mask) if walk is None else walk
+        if plan is None:
+            plan = walk = self._free_walk(whole * _SAMPLE_CHUNK)
+        if plan is None:
+            return None
+        if isinstance(plan, np.ndarray):
+            return self._draw_kept_blocks(shots, mask, plan, used, whole, threads)
+        # The C++ walks take the parts of blocks as well. A block is a function of its state, so the walk starts again
+        # in the block of `_rest` unless `_kept_tail` has it. No shot depends on how the calls are cut.
+        skip = used % _SAMPLE_CHUNK
+        first = self._next_block - (skip > 0)
+        n = -(-(skip + shots) // _SAMPLE_CHUNK)
+        stop = skip + shots - (n - 1) * _SAMPLE_CHUNK
+        states = self._stream.states(first, n)
+        key = mask.tobytes()
+        head = self._kept_tail
+        head = head[3] if skip and head is not None and head[:3] == (plan, key, first) else None
+        if walk is not None:
+            det, obs, tail = draw_walk_kept(walk, self._draw_cost(), states, mask,
+                                            (n, self._num_detectors, self._num_observables), self._dtype, threads,
+                                            (skip, stop), head)
+        else:
+            # A call that starts inside a block is one of several, so it leaves its last block to the next one.
+            kept, at, rows, tail = draw_kept(plan, self._draw_cost() / 2, states, n, threads, (skip, stop), head,
+                                             skip > 0)
+            det = np.zeros((kept, self._num_detectors), dtype=self._dtype)
+            obs = np.zeros((kept, self._num_observables), dtype=self._dtype)
+            if not _native().magic_kept_rows(at, rows, det, obs):
+                raise RuntimeError("the kept rows do not fit the sampler's arrays")
+        # The stream moves on only here, as in `_draw`.
+        self._kept_tail = None if tail is None else (plan, key, first + n - 1, tail)
+        self._next_block, self._rest_fired = first + n, None
+        self._rest = (None, None, stop) if stop < _SAMPLE_CHUNK else None
         return det, obs, shots - len(det)
 
     def _draw_kept_blocks(self, shots: int, mask, fixed, used: int, whole: int, threads):

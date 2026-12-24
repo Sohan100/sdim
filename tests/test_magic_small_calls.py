@@ -267,8 +267,62 @@ def test_a_call_that_raises_after_its_draws_leaves_the_stream(model, name, monke
         assert same(a.sample(700), b.sample(700)), call
 
 
+class _LockWithoutMemory:
+    """An RLock where the `with` statement number `at` to end has no memory for the arguments of `__exit__`."""
+
+    def __init__(self, at):
+        self.lock, self.at, self.ends = threading.RLock(), at, 0
+        self.acquire, self.release = self.lock.acquire, self.lock.release
+
+    def __enter__(self):
+        return self.lock.__enter__()
+
+    def __exit__(self, *error):
+        self.ends += 1
+        if self.ends == self.at:
+            raise MemoryError
+        self.lock.release()
+
+    def free(self) -> bool:
+        """Whether another thread gets the lock."""
+        got = []
+        thread = threading.Thread(target=lambda: got.append(self.lock.acquire(blocking=False)))
+        thread.start()
+        thread.join()
+        return got[0]
+
+
+@pytest.mark.parametrize("lanes", [False, True])
+@pytest.mark.parametrize("name", [None, "threads", "postselect", "bit_packed", "counts", "return_fired", "both"])
+def test_a_lock_that_is_not_released_for_lack_of_memory(name, lanes, monkeypatch):
+    """`with lock:` leaves the lock held when it has no memory to call `__exit__`. The call then releases it, and the
+    stream is where it was."""
+    monkeypatch.setattr(magic, "_LANE_BUILD", (0.0 if lanes else float(1 << 40), 0.0, 0.0))
+    text = (XDEM / "distillation_15_1_3_gatenoise.stim").read_text().splitlines(keepends=True)
+    model = magic.model(from_stim("".join(line for line in text if not line.startswith("OUTPUT_QUBITS"))))
+    mask = np.arange(magic.MagicSampler(model).num_detectors) == 0
+    call = {None: {}, "threads": {"threads": 1}, "postselect": {"postselect": mask}, "both": {"postselect": mask, "threads": 1}}.get(
+        name, {name: True})
+    want = magic.MagicSampler(model, seed=3)
+    want.sample(1000, **call)
+    want = want.sample(1000, **call)[:2]
+    for at in range(1, 20):
+        sampler = magic.MagicSampler(model, seed=3)
+        sampler.sample(1000, **call)
+        sampler._lock = lock = _LockWithoutMemory(at)
+        try:
+            sampler.sample(1000, **call)
+        except MemoryError:
+            assert lock.free(), at
+            sampler._lock = threading.RLock()
+            assert all(map(np.array_equal, sampler.sample(1000, **call), want)), at
+        else:
+            break
+    assert 1 < at < 19
+
+
 NO_MEMORY = """
-import faulthandler, os, re, resource, signal, sys, tempfile
+import faulthandler, os, re, resource, signal, sys, tempfile, threading
 import _testcapi
 import numpy as np
 from sdim import magic
@@ -284,12 +338,14 @@ for call in (dict(), dict(threads=1), dict(postselect=mask), dict(bit_packed=Tru
     a.sample(1000, **call)
     b.sample(1000, **call)
     want = b.sample(1000, **call)
-    for k in range(1, 260, 2):
+    for k in range(1, 260):
         said = tempfile.TemporaryFile()
         child = os.fork()
         if child == 0:
             os.dup2(said.fileno(), 2)
             faulthandler.enable(said.fileno(), all_threads=False)
+            # The end of a `with` makes a tuple of three. Without spare ones it allocates.
+            spare = [(i, i, i) for i in range(5000)]
             _testcapi.set_nomemory(k, k + 1)
             try:
                 a.sample(1000, **call)
@@ -297,7 +353,14 @@ for call in (dict(), dict(threads=1), dict(postselect=mask), dict(bit_packed=Tru
             except MemoryError:
                 code = 1
             _testcapi.remove_mem_hooks()
-            if code:
+            free = []
+            other = threading.Thread(target=lambda: free.append(a._lock.acquire(blocking=False)))
+            other.start()
+            other.join()
+            if free != [True]:
+                code = 3  # another thread would wait for ever
+            elif code:
+                a._lock = threading.RLock()  # the thread above holds the old one
                 got = a.sample(1000, **call)
                 code = 1 if all(np.array_equal(x, y) for x, y in zip(got[:2], want)) else 2
             os._exit(code)
@@ -315,7 +378,7 @@ for call in (dict(), dict(threads=1), dict(postselect=mask), dict(bit_packed=Tru
             assert known, (call, k, status, said[-1500:])
             continue
         code = os.WEXITSTATUS(status)
-        assert code < 2, (call, k)
+        assert code < 2, (call, k, code)
         raised += code
 print(raised)
 """
