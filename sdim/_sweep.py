@@ -175,7 +175,7 @@ def sample_measurements(circuit, sweep, *, dtype=np.int64, bit_packed: bool = Fa
     d = int(circuit.dimension)
     if bit_packed and d != 2:
         raise ValueError("bit_packed=True needs q = 2")
-    moved = apply_map(record_map(circuit, True), sweep, d)
+    moved = apply_map(record_map(circuit, options.get("_reset_columns", True)), sweep, d)
     records = Program(without_sweep(circuit)).sample_measurements(len(moved), **options)
     moved += records
     moved %= d

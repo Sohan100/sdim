@@ -4141,6 +4141,21 @@ def _small_without_numba(plan) -> bool:
             and plan.op.shape[0] * plan.shots <= _SMALL_FRAME_WORK)
 
 
+def _measured_rows(circuits: list) -> np.ndarray:
+    """The places of the M and M_X records among the records of the circuits, which RESET has too."""
+    forward = _sdim_module("_frame_forward")
+    kinds = []
+    for circuit in circuits:
+        try:
+            fields = forward._store_fields(circuit)
+        except forward._Unusual:
+            fields = None
+        gates = (np.array([op.gate_id for op in circuit.operations], dtype=np.int64) if fields is None
+                 else np.asarray(fields[0]))
+        kinds.append(gates[(gates >= 14) & (gates <= 16)])
+    return np.flatnonzero(np.concatenate(kinds) != 16) if kinds else np.zeros(0, dtype=np.int64)
+
+
 def _bit_packed_compute(compute, widths):
     """
     A compute function of _ArraySampler that writes the rows of `compute` (0 or 1 per entry, as
@@ -6153,7 +6168,7 @@ class Program:
 
     def sample_measurements(self, shots: int, *, chunk_size: int | None = None, dtype=np.int64,
                             bit_packed: bool = False, method: str = "frame",
-                            reference: str = "tableau") -> np.ndarray:
+                            reference: str = "tableau", _reset_columns: bool = True) -> np.ndarray:
         """
         Samples measurement outcomes with the Pauli frame simulator, as one array.
 
@@ -6282,39 +6297,41 @@ class Program:
         """
         try:
             if (method == "tableau" and dtype is np.int64 and type(shots) is int and shots == 1 and chunk_size is None
-                    and bit_packed is False and reference == "tableau"):
+                    and bit_packed is False and reference == "tableau" and _reset_columns is True):
                 row = self._one_shot_row()
                 if row is not None:
                     return row
             records = None
             if (type(shots) is int and 0 < shots <= _FEW_SHOTS and chunk_size is None and method == "frame"
                     and reference == "tableau" and not self._own_frames and (records := _record_fills()) is not None):
-                rows = records.same_records(self, shots, dtype, bool(bit_packed))
+                rows = records.same_records(self, shots, dtype, bool(bit_packed), bool(_reset_columns))
                 if rows is not None:
                     return rows
             with self._lock, _circuit_locks(self.circuits):
                 if reference != "tableau":
                     _check_reference(reference, method)
                 if method == "tableau":
-                    return self._tableau_measurements(shots, chunk_size, dtype, bool(bit_packed))
+                    return self._tableau_measurements(shots, chunk_size, dtype, bool(bit_packed), bool(_reset_columns))
                 if method == "phase_space":
                     return _sdim_module("_phase_shots").sample_measurements(self, shots, chunk_size, dtype,
-                                                                            bool(bit_packed))
+                                                                            bool(bit_packed), bool(_reset_columns))
                 if method != "frame":
                     raise ValueError(f'method must be "frame", "tableau" or "phase_space", not {method!r}.')
                 if records is not None:
-                    rows = records.few_records(self, shots, dtype, bool(bit_packed))
+                    rows = records.few_records(self, shots, dtype, bool(bit_packed), bool(_reset_columns))
                     if rows is not None:
                         return rows
                 sampler = self._array_sampler(shots, chunk_size, dtype, detectors=False, bit_packed=bool(bit_packed),
-                                              reference=reference)
+                                              reference=reference, reset_columns=bool(_reset_columns))
                 return sampler.take(sampler.shots)[0]
         except ObservablePartsError:
             pass
         return self._run_with_parts("sample_measurements", shots, chunk_size=chunk_size, dtype=dtype,
-                                    bit_packed=bit_packed, method=method, reference=reference)
+                                    bit_packed=bit_packed, method=method, reference=reference,
+                                    **({} if _reset_columns else {"_reset_columns": False}))
 
-    def _tableau_measurements(self, shots, chunk_size, dtype, bit_packed: bool, *, tried: bool = False) -> np.ndarray:
+    def _tableau_measurements(self, shots, chunk_size, dtype, bit_packed: bool, reset_columns: bool = True, *,
+                              tried: bool = False) -> np.ndarray:
         """
         sample_measurements(method="tableau"): `shots` shots of simulate(shots=1), as one array.  `tried`:
         _lazy_array_shot has just returned None for this call.
@@ -6335,16 +6352,19 @@ class Program:
         if shots == 1 and dtype is np.int64 and not bit_packed and type(dimension) is int:
             values = None if tried else self._lazy_array_shot()    # makes simulate's checks
             if values is not None:
-                return values
+                return values if reset_columns else values[:, _measured_rows(self.circuits)]
         else:
             # simulate's checks, up front.
             _check_simulation(self.circuits)
+        shown = None if reset_columns else _measured_rows(self.circuits)
         out = None
         options = SimulationOptions(shots=1)
         single = shots == 1 and dtype is np.int64 and not bit_packed and type(dimension) is int
         qubits = type(dimension) is int and dimension == 2
         for shot in range(shots):
             values = self._simulate_tableau(options, array=True)
+            if shown is not None:
+                values = values[shown]
             if single:
                 # Reduce the row view directly into an independent (1, count) array.
                 values = values[None, :]
@@ -6355,7 +6375,7 @@ class Program:
         if out is None:
             count = sum(instruction.gate_id in (14, 15, 16)
                         for circuit in self.circuits for instruction in circuit.operations)
-            out = np.empty((0, count), dtype=dtype)
+            out = np.empty((0, count if shown is None else shown.shape[0]), dtype=dtype)
         return _bit_packed_rows(out.astype(np.uint8)) if bit_packed else out
 
     def _one_shot_row(self):
@@ -6526,7 +6546,7 @@ class Program:
         return values
 
     def iter_measurements(self, shots: int, *, chunk_size: int | None = None, dtype=np.int64,
-                          bit_packed: bool = False, reference: str = "tableau"):
+                          bit_packed: bool = False, reference: str = "tableau", _reset_columns: bool = True):
         """
         Samples measurement outcomes like `sample_measurements`, one chunk at a time.
 
@@ -6577,12 +6597,13 @@ class Program:
         try:
             with self._lock, _circuit_locks(self.circuits):
                 sampler = self._array_sampler(shots, chunk_size, dtype, detectors=False, bit_packed=bool(bit_packed),
-                                              reference=reference)
+                                              reference=reference, reset_columns=bool(_reset_columns))
             return sampler.chunks(sampler.chunk_size)
         except ObservablePartsError:
             pass
         return self._run_with_parts("iter_measurements", shots, chunk_size=chunk_size, dtype=dtype,
-                                        bit_packed=bit_packed, reference=reference)
+                                        bit_packed=bit_packed, reference=reference,
+                                        **({} if _reset_columns else {"_reset_columns": False}))
 
     def _detector_sampler(self, shots, chunk_size, dtype, bit_packed: bool, method, reference,
                           forward: bool = True) -> _ArraySampler:
@@ -6703,7 +6724,8 @@ class Program:
         return cache
 
     def _array_sampler(self, shots, chunk_size, dtype, detectors: bool, bit_packed: bool = False,
-                       reference: str = "tableau", forward: bool = True) -> _ArraySampler:
+                       reference: str = "tableau", forward: bool = True,
+                       reset_columns: bool = True) -> _ArraySampler:
         if type(reference) is not str or reference != "tableau":
             _check_reference(reference, "frame")
         # The checks, the reference shot and the IR all read the circuits' fields: once is enough.
@@ -6711,16 +6733,17 @@ class Program:
             shots = operator.index(shots)
             if shots < _BEYOND_INT64 or _native_seeded_int64:
                 return self._frame_array_sampler(shots, chunk_size, dtype, detectors, bit_packed,
-                                                 engine=reference, forward=forward)
+                                                 engine=reference, forward=forward, reset_columns=reset_columns)
             # Without an earlier signed specialisation (or with the JIT off), numba can
             # accept an unsigned count and fail later. Let the fallback decide where and how.
             with _backend._without_native():
                 return self._frame_array_sampler(shots, chunk_size, dtype, detectors, bit_packed,
-                                                 _FallbackArraySampler, engine=reference, forward=forward)
+                                                 _FallbackArraySampler, engine=reference, forward=forward,
+                                                 reset_columns=reset_columns)
 
     def _frame_array_sampler(self, shots, chunk_size, dtype, detectors: bool, bit_packed: bool,
                              sampler_type=_ArraySampler, engine: str = "tableau",
-                             forward: bool = True) -> _ArraySampler:
+                             forward: bool = True, reset_columns: bool = True) -> _ArraySampler:
         """
         Checks the arguments of the array samplers, runs the reference shot and prepares the
         noisy shots, with the random draws of `simulate(shots=shots + 1)` up to its frame run.
@@ -6743,9 +6766,9 @@ class Program:
         ways = []
         if engine == "tableau" and shots < _BEYOND_INT64 and not self._own_frames:
             if not detectors and (records := _record_fills()) is not None:
-                ways.append(lambda: records.record_sampler(self, shots, bit_packed))
+                ways.append(lambda: records.record_sampler(self, shots, bit_packed, reset_columns))
             if forward and (events := _frame_forward()) is not None:
-                ways.append(lambda: events.frame_sampler(self, shots, detectors, bit_packed))
+                ways.append(lambda: events.frame_sampler(self, shots, detectors, bit_packed, reset_columns))
         for make in ways:
             sampler = self._forward_sampler(make, chunk_size, dtype, bit_packed)
             if sampler is not None:
@@ -6789,7 +6812,9 @@ class Program:
                     cache.detector_program = program
             widths = (program.num_detectors, program.num_observables)
         else:
-            widths = (source.num_records,)
+            # The records that have a column, or None for all.
+            shown = None if reset_columns else source.measurement_rows
+            widths = (source.num_records if shown is None else shown.shape[0],)
         events = None
         # Counts beyond int64 fail (or, without the JIT, run) in the frame kernels as before the event sampler.
         if (_EVENT_FRAME and program is not None and type(source) is _FrameShots and source.dimension >= 2
@@ -6815,17 +6840,20 @@ class Program:
         if events is not None:
             source, compute = events
         elif native_packed:
-            source, compute = self._packed_compute(*native_packed, source, widths, bit_packed)
+            source, compute = self._packed_compute(*native_packed, source, widths, bit_packed,
+                                                   None if detectors else shown)
         elif packed:
-            source, compute = self._packed_frame(source, program, widths, bit_packed, kept)
+            source, compute = self._packed_frame(source, program, widths, bit_packed, kept, None if detectors else shown)
         elif detectors:
             def compute(records, outs):
                 program.fill(records, *outs)
         else:
-            reference, d = source.reference, source.dimension
+            reference, d = source.reference if shown is None else source.reference[shown], source.dimension
 
             def compute(records, outs):
                 if outs[0].size:
+                    if shown is not None:
+                        records = records[shown]
                     _records_by_shot_run(records, reference, d, outs[0])
         if bit_packed and not packed and events is None:
             compute = _bit_packed_compute(compute, widths)
@@ -6884,7 +6912,7 @@ class Program:
         return packed, targets
 
     @staticmethod
-    def _packed_frame(source: _FrameShots, program, widths, bit_packed: bool, cache=None) -> tuple:
+    def _packed_frame(source: _FrameShots, program, widths, bit_packed: bool, cache=None, shown=None) -> tuple:
         """
         The packed frame source (see sdim.frame_packed) of a frame source at a packed dimension,
         and the compute function of _ArraySampler on its words, for detectors (program) or
@@ -6908,7 +6936,7 @@ class Program:
                 if cache is not None and cache.detector_program is program:
                     cache.packed_targets = targets
                     targets = tuple(target.fresh() for target in targets)
-        return Program._packed_compute(packed, targets, source, widths, bit_packed)
+        return Program._packed_compute(packed, targets, source, widths, bit_packed, shown)
 
     @staticmethod
     def _native_fills(frame_packed, targets):
@@ -6935,8 +6963,11 @@ class Program:
         return args, call
 
     @staticmethod
-    def _packed_compute(packed, targets, source: _FrameShots, widths, bit_packed: bool) -> tuple:
-        """_packed_frame's result from its packed source and its targets (None for measurements)."""
+    def _packed_compute(packed, targets, source: _FrameShots, widths, bit_packed: bool, shown=None) -> tuple:
+        """
+        _packed_frame's result from its packed source and its targets (None for measurements).  `shown`
+        has the records that get a column, None for all.
+        """
         frame_packed = _sdim_module("frame_packed")
         q = packed.dimension
         if targets is not None:
@@ -6964,11 +6995,15 @@ class Program:
                 for target, out in zip(targets, outs):
                     target.fill(rec_lo, rec_hi, count, out, bit_packed)
         else:
-            flip = np.ascontiguousarray(source.reference, dtype=np.int64)
+            flip = np.ascontiguousarray(source.reference if shown is None else source.reference[shown],
+                                        dtype=np.int64)
 
             def compute(records, outs):
                 rec_lo, rec_hi, count = records
                 if count and widths[0]:
+                    if shown is not None:
+                        # A piece of words is in cache, so its rows are copied and not picked by the kernel.
+                        rec_lo, rec_hi = rec_lo[shown], rec_hi[shown] if q == 3 else rec_hi
                     frame_packed.write(rec_lo, rec_hi, q, flip, count, outs[0], bit_packed)
         return packed, compute
 

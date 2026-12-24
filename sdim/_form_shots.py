@@ -99,9 +99,26 @@ class _Quiet:
 class FormPlan(records.RecordPlan):
     """A RecordPlan whose relations are forms."""
 
-    def __init__(self, n: int, q: int, arrays: tuple, run: SymbolRun, tables: list | None):
-        *relations, constants = as_relations(run)
-        super().__init__(n, q, _Quiet(n, q, arrays, run.num_records), tuple(relations), constants, tables)
+    def __init__(self, n: int, q: int, arrays: tuple, run: SymbolRun, tables: list | None, constants=None,
+                 reset_columns: bool = True):
+        """`constants` takes the relations and gives their constants, for another start than |0>."""
+        *relations, own = as_relations(run)
+        relations = tuple(relations)
+        own = own if constants is None else constants(relations)
+        slots, columns = None, 0
+        if not reset_columns:
+            relations, own, slots, columns = records._measured_only(_record_gates(arrays), relations, own, _backend._native())
+        super().__init__(n, q, _Quiet(n, q, arrays, run.num_records), relations, own, tables, slots, columns)
+
+
+def _record_gates(arrays: tuple) -> np.ndarray:
+    """The records of circuit_arrays as the rows (gate id, 0, 0) of one array, as `_measured_only` takes gates."""
+    ends, gates = arrays[:2]
+    records_of = np.repeat(gates, np.diff(ends, prepend=0))
+    records_of = records_of[(records_of >= 14) & (records_of <= 16)]
+    rows = np.zeros((len(records_of), 3), dtype=np.int64)
+    rows[:, 0] = records_of
+    return rows.reshape(-1)
 
 
 def as_relations(run: SymbolRun) -> tuple:
@@ -152,11 +169,12 @@ def _scalar_can_change(circuit) -> bool:
     return any(frame._can_change(params(int(row))) for row in np.flatnonzero(gates == _MUL))
 
 
-def form_plan(circuits: list, n: int, q: int, short: bool = False) -> FormPlan | None:
+def form_plan(circuits: list, n: int, q: int, short: bool = False, initial=None,
+              reset_columns: bool = True) -> FormPlan | None:
     """
-    The plan of circuits run one after the other on n qudits in |0>, from their forms, or None if they don't serve
+    The plan of circuits run one after the other on n qudits, from their forms, or None if they don't serve
     the circuits: at composite q, with noise, or above the limits, which are lower with short=True.  The answer does
-    not depend on the extension.
+    not depend on the extension.  They start in |0> or in the computational basis state `initial`.
     """
     from .program import _check_simulation
 
@@ -183,7 +201,8 @@ def form_plan(circuits: list, n: int, q: int, short: bool = False) -> FormPlan |
         _check_simulation(circuits)
     # The owner of an array with one number could change the scalar of a MUL in place.
     tables = None if (gates == _MUL).any() and any(map(_scalar_can_change, circuits)) else []
-    return FormPlan(n, q, tuple(part.copy() for part in arrays[:5]), run, tables)
+    constants = None if initial is None else lambda relations: records._shot_constants(circuits, initial, q, relations)
+    return FormPlan(n, q, tuple(part.copy() for part in arrays[:5]), run, tables, constants, reset_columns)
 
 
 def spread(n: int, q: int, arrays: tuple) -> int:
@@ -307,7 +326,7 @@ def dense_for(program, circuits: list, n: int, q: int) -> bool:
     return is_dense(circuits, n, q) if program is None else _known_dense(program, circuits, n, q)
 
 
-def first_plan(circuits: list, n: int, q: int, program=None) -> records.RecordPlan | None:
+def first_plan(circuits: list, n: int, q: int, program=None, reset_columns: bool = True) -> records.RecordPlan | None:
     """
     The plan of circuits in |0>, or None for those that neither forms nor relations serve.  The Program of the circuits
     keeps that they are dense.
@@ -323,5 +342,6 @@ def first_plan(circuits: list, n: int, q: int, program=None) -> records.RecordPl
         else:
             size += len(circuit.operations)
     small = size < _SMALL[q > 2] and n <= _FEW_QUDITS
-    return (None if small else form_plan(circuits, n, q, short=True)) or records.plan_of(circuits, n, q) \
-        or form_plan(circuits, n, q)
+    return ((None if small else form_plan(circuits, n, q, short=True, reset_columns=reset_columns))
+            or records.plan_of(circuits, n, q, reset_columns=reset_columns)
+            or form_plan(circuits, n, q, reset_columns=reset_columns))
