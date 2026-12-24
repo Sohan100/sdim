@@ -361,6 +361,41 @@ def _value_records(fixed, left_out, ends, rows, coefs, constants, fills, det, no
         d += 1
 
 
+@_kernel
+def _measured(resets, ends, rows, terms, stays, slots):
+    n = len(resets)
+    fixed = np.zeros(n, dtype=np.bool_)
+    read = np.zeros(n, dtype=np.bool_)
+    for i in range(len(ends) - 2, -1, -1):
+        lead = rows[ends[i + 1] - 1]
+        fixed[lead] = True
+        stays[i] = read[lead] or not resets[lead]
+        terms[ends[i]:ends[i + 1]] = stays[i]
+        if stays[i]:
+            for t in range(ends[i], ends[i + 1] - 1):
+                read[rows[t]] = True
+    column = 0
+    for r in range(n):
+        if not resets[r]:
+            slots[r] = column
+            column += 1
+    slot = column
+    for r in range(n):
+        if resets[r]:
+            slots[r] = slot if read[r] else -2 if fixed[r] else -1
+            slot += read[r]
+    return column
+
+
+def measured_relations(gates, ends, rows) -> tuple:
+    """What native measured_relations gives: masks of the terms and of the relations that stay, the slots and the columns."""
+    codes = gates.reshape(-1, 3)[:, 0]
+    resets = codes[(codes >= 14) & (codes <= 16)] == 16
+    terms, stays = np.empty(len(rows), dtype=np.bool_), np.empty(len(ends) - 1, dtype=np.bool_)
+    slots = np.empty(len(resets), dtype=np.int64)
+    return terms, stays, slots, int(_measured(resets, ends, rows, terms, stays, slots))
+
+
 def record_rows(plan, key: tuple, first: int, det, out, packed: bool) -> None:
     """What RecordRows.sample writes, for a plan of sdim._measurement_records."""
     q, n = plan.q, plan.records
