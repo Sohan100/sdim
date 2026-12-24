@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 import sdim
-from sdim import Circuit, Program, _backend, _streams, circuit as circuit_module
+from sdim import Circuit, Program, _backend, _streams, circuit as circuit_module, program as program_module
 from sdim.tableau import _draws
 
 SDIM = str(pathlib.Path(sdim.__file__).parent) + os.sep
@@ -119,6 +119,26 @@ def test_an_exception_at_any_line_of_the_shot(call, q, loops, read, monkeypatch)
     assert hits > 10
     READS[read](program)
     assert _both(program) == want
+
+
+@pytest.mark.parametrize("read", READS)
+@pytest.mark.parametrize("call", ["frames again", "few detectors", "many detectors"])
+@pytest.mark.parametrize("q", [4, 6])
+def test_an_exception_in_a_shot_with_fixed_outcomes(call, q, read, monkeypatch):
+    """At composite q the results can be there before the tableau, and what is missing still comes."""
+    monkeypatch.setattr(program_module, "_FIXED_REFERENCE", True)
+    monkeypatch.setattr(_streams, "EVENTS", CALLS[call][-1] == "1")
+    program = _waiting(call, q, False)
+    assert program.__dict__["_pending_reference"] is not None
+    want = _both(program)
+    number = 1
+    while _interrupted(lambda: READS[read](_waiting(call, q, False)), number, KeyboardInterrupt):
+        number += 1
+        program = _waiting(call, q, False)
+        _interrupted(lambda: READS[read](program), number, KeyboardInterrupt)
+        assert _both(program) == want, number
+        number += number // 20
+    assert number > 10
 
 
 @pytest.mark.parametrize("call", CALLS)

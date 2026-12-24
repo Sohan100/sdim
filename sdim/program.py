@@ -5776,21 +5776,24 @@ class Program:
         pending = self._pending_reference
         cache = pending.cache
         records = getattr(pending, "fixed_records", None)
-        if records is not None and pending.results:
-            groups = [[] for _ in range(cache.size[0])]
-            records.results(MeasurementResult, _fast_result_class(MeasurementResult), groups, False)
-            self._measurement_results = groups
-            pending.results = False
-        if records is not None and pending.tableau and not tableau:
-            return
-        self._pending_reference = None
         if records is not None:
+            state = self.__dict__
+            if pending.results:
+                groups = [[] for _ in range(cache.size[0])]
+                records.results(MeasurementResult, _fast_result_class(MeasurementResult), groups, False)
+                # As in _take_reference. An exception between the two lines leaves results that the next read makes again.
+                if state["_pending_reference"] is pending and pending.results: state.update(_reference_records=None, _measurement_results=groups)      # noqa: E701
+                pending.results = False
             if not pending.tableau:
+                if state["_pending_reference"] is pending: state["_pending_reference"] = None      # noqa: E701
+                return
+            if not tableau:
                 return
             if (blocks := records.weyl_blocks()) is not None:
                 made = pending.default_tableau()
                 made.z_block, made.x_block, made.phase_vector = blocks
-                self._stabilizer_tableau = made
+                if state["_pending_reference"] is pending: state.pop("_lazy_tableau", None)      # noqa: E701
+                if state["_pending_reference"] is pending: state.update(_stabilizer_tableau=made, _pending_reference=None)      # noqa: E701
                 return
         if (shot := getattr(pending, "shot", None)) is not None:
             # The forward frame sampler has the gates of the call (see sdim._frame_forward.PendingFrame).
@@ -6944,10 +6947,12 @@ class Program:
             made = records.record_sampler(self, shots, bit_packed, reset_columns)
             if made is not None:
                 return made
-            # The forward run spreads the noise over as many qudits, so it's slower than the default sampler here too.
-            if _sdim_module("_form_shots").dense_for(self, self.circuits, *self._tableau_size()):
-                return None
         if (forward := _frame_forward(self)) is not None:
+            # The forward run spreads the noise over as many qudits, so it's slower than the default sampler for a dense circuit
+            # too, but for a long one, which it runs without writing the loops out.
+            if (records is not None and not forward.is_long(self.circuits)
+                    and _sdim_module("_form_shots").dense_for(self, self.circuits, *self._tableau_size())):
+                return None
             return forward.frame_sampler(self, shots, False, bit_packed, reset_columns)
         return None
 
