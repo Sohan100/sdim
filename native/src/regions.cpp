@@ -1,6 +1,7 @@
 // The detecting regions of a circuit, for sdim._regions. The walk of error_walk.hpp keeps what an X and a Z at each TICK flip,
 // with alike rounds of a loop once, and error_index.hpp lists the qudits at the TICKs by target. native/regions.md describes it.
 #include "regions.hpp"
+#include "signals.hpp"
 
 #include "core_errors.hpp"
 #include "error_index.hpp"
@@ -164,10 +165,17 @@ nb::object detecting_regions(std::shared_ptr<const CircuitCore> core, nb::list o
         for (nb::handle target : nb::cast<nb::list>(chosen)) walk.chosen.push_back(nb::cast<uint32_t>(target));
     }
     read_texts(*core, objects, resolve, walk);
+    walk.interrupted = signalled;
     auto out = std::make_unique<Regions>();
+    bool ran = false;
     {
         nb::gil_scoped_release released;
-        if (!walk.run()) return nb::none();
+        ran = walk.run();
+    }
+    if (walk.stopped) throw nb::python_error();
+    if (!ran) return nb::none();
+    {
+        nb::gil_scoped_release released;
         out->ticks = count_ticks(*core, 0, core->rows());
         out->index = std::make_unique<ErrorIndex>(std::move(core), walk);
     }

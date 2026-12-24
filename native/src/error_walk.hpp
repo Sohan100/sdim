@@ -4,7 +4,6 @@
 
 #include "circuit_core.hpp"
 #include "dem_parts.hpp"
-#include "signals.hpp"
 
 #include <algorithm>
 #include <cstddef>
@@ -43,14 +42,7 @@ public:
     std::vector<Reached> maps;      // X and Z of each qudit
     std::vector<Reached> probes;    // of each noise gate, in the order of the walk
 
-    // Counts work, and lets Ctrl+C through after enough of it. An error of the handler ends the walk.
-    void worked(size_t amount) {
-        work_ += amount;
-        if (work_ < kWork) return;
-        work_ = 0;
-        signals_.check();
-    }
-
+    size_t written() const { return written_; }
     bool empty(const Reached& r) const { return ends_[r.set] == ends_[r.set + 1]; }
     size_t size(const Reached& r) const { return ends_[r.set + 1] - ends_[r.set]; }
 
@@ -63,7 +55,6 @@ public:
     Reached make(const std::vector<std::pair<uint32_t, uint32_t>>& entries) {
         if (entries.empty()) return {};
         Reached none;
-        worked(entries.size());
         room(none, entries.size());
         size_t k = ends_.back();
         for (const auto& [target, coefficient] : entries) {
@@ -71,6 +62,7 @@ public:
             coefs_[k++] = coefficient;
         }
         ends_.push_back(k);
+        written_ += entries.size();
         return {static_cast<uint32_t>(ends_.size() - 2), 1};
     }
 
@@ -91,7 +83,6 @@ public:
             a.scale = static_cast<uint32_t>(both);      // q is prime
             return;
         }
-        worked(size(a) + size(b));
         room(b, size(a) + size(b));
         const size_t old = ends_.back(), i1 = ends_[a.set + 1], j1 = ends_[b.set + 1];
         size_t i = ends_[a.set], j = ends_[b.set], k = old;
@@ -111,6 +102,7 @@ public:
             return;
         }
         ends_.push_back(k);
+        written_ += k - old;
         a = {static_cast<uint32_t>(ends_.size() - 2), 1};
     }
 
@@ -213,9 +205,7 @@ private:
         b.set = moved[b.set];
     }
 
-    static constexpr size_t kWork = size_t{1} << 16;
-    Signals signals_;
-    size_t work_ = 0;                               // since the last look at the signals
+    size_t written_ = 0;                            // entries that have been made
     uint64_t d_;
     std::vector<size_t> ends_;                      // set i has the entries ends[i] .. ends[i + 1] - 1
     std::vector<uint32_t> targets_, coefs_;
@@ -286,6 +276,11 @@ public:
     std::vector<int32_t> det_slots, obs_slots;      // the params slot of each detector and observable, -1 without one; reversed
     std::vector<Block> blocks;                      // in the order of the walk, none inside another of this list
     bool fold = true;                               // false walks every round
+    // What the search for alike rounds has read, and what the walk has done.
+    std::pair<int64_t, int64_t> search_cost() const { return {compared_, steps_}; }
+    // Asked now and then by the walk and `write`, which stop when it says yes. A walk that was stopped has `stopped` set.
+    bool (*interrupted)() = nullptr;
+    bool stopped = false;
     int64_t operations = 0;                         // that run, with the rounds of all loops
 
     // Whether the model is small enough to write out.
@@ -324,6 +319,7 @@ public:
         NoiseRowInts gates;
         std::vector<int64_t> ir, table_of, probe_start, ptr, tgt, val;
         std::vector<int32_t> det_slots, obs_slots;
+        bool stopped = false;       // by `interrupted`, and then the rest is not filled
     };
 
     Written write() const {
@@ -349,7 +345,12 @@ public:
         out.ptr.assign(1, 0);
         out.ptr.reserve(static_cast<size_t>(out.probe_start[n]) + 1);
         const auto boundary = static_cast<uint32_t>(core_.totals().detectors);
+        size_t done = 0;
         for (const Copy& copy : order) {
+            if (++done % (1 << 16) == 0 && interrupted != nullptr && interrupted()) {
+                out.stopped = true;
+                return out;
+            }
             const size_t g = copy.gate;
             // The probes of a gate went in from its last to its first.
             for (size_t p = first_probe[g + 1]; p-- > first_probe[g];) {
@@ -479,6 +480,7 @@ private:
         };
         if (!same) out.clear();
         for (const Reached& r : sets_.maps) {
+            ++compared_;
             put(static_cast<uint32_t>(sets_.size(r)));
             if (!equal) return false;
             sets_.each(r, [&](uint32_t target, uint32_t value) {
@@ -489,6 +491,7 @@ private:
         int64_t left = pending_;
         std::vector<std::pair<uint32_t, uint32_t>> entries;
         for (int64_t back = 1; left > 0 && equal; ++back) {
+            ++compared_;
             int32_t e = head_[static_cast<size_t>(measured_ - back) & (head_.size() - 1)];
             if (e < 0) continue;
             --left;
@@ -517,6 +520,12 @@ private:
         m.pending = pending_;
     }
 
+    // A comparison of states reads every map and every record back to the last one that waits, after every round. Where that
+    // is far more than the walk itself does, the rounds are walked.
+    bool worth_looking() const {
+        return compared_ <= 8 * steps_ + 64 * (static_cast<int64_t>(sets_.maps.size()) + 1024);
+    }
+
     bool loop(int64_t row) {
         const int64_t body = core_.body(row), first = row + 1, end = row + 1 + body;
         int64_t each = 0;
@@ -526,14 +535,18 @@ private:
         // Brent's cycle search: the state after each round against that of one mark, which moves at 1, 2, 4, ... rounds.
         Mark at;
         int64_t power = 1, since = 0;
-        bool look = fold && left >= kFewestRounds && shifts(first, end);
+        bool look = fold && left >= kFewestRounds && shifts(first, end) && worth_looking();
         if (look) mark(at);
         while (left > 0) {
             if (!walk(first, end)) return false;
             --left;
+            if (!go_on()) return false;
             if (!look || left == 0) continue;
             ++since;
-            sets_.worked(at.state.size());
+            if (!worth_looking()) {
+                look = false;
+                continue;
+            }
             int64_t times = left / since;
             if (at.pending == pending_ && (!still() || (times = passes(at, times)) > 0) && state(at.state, true)) {
                 if (times > 0 && !skip(at, times)) return false;
@@ -658,6 +671,8 @@ private:
     }
 
     bool wait(int64_t lookback, uint32_t coefficient, int64_t target) {
+        // The ring of waiting records is as long as the farthest lookback. A circuit too large to write out has a short one.
+        if (-lookback > kMostSteps && !writable()) return false;
         const int64_t record = measured_ + lookback;
         if (some && record >= 0 && record < measured_ && !std::binary_search(chosen.begin(), chosen.end(), static_cast<uint32_t>(target)))
             return true;
@@ -728,6 +743,15 @@ private:
         return true;
     }
 
+    // Asks `interrupted` once in every so much work, which takes a few milliseconds. False once it has said yes.
+    bool go_on() {
+        const int64_t work = steps_ + compared_ + static_cast<int64_t>(sets_.written());
+        if (work < next_poll_ || interrupted == nullptr) return !stopped;
+        next_poll_ = work + (int64_t{1} << 20);
+        stopped = stopped || interrupted();
+        return !stopped;
+    }
+
     bool step(int64_t row) {
         const CoreKind& kind = core_.kind(row);
         const int32_t g = kind.gate;
@@ -736,8 +760,8 @@ private:
         if (g == 0) return true;        // the identity
         // A loop whose rounds are not alike is walked round by round. A circuit too large to write out has to end early.
         steps_ += 1 + words;
-        sets_.worked(static_cast<size_t>(1 + words));
         if (steps_ > kMostSteps && !writable()) return false;
+        if (!go_on()) return false;
         if (g == kCoreTick) {
             --ir_;
             if (ticks) keep_tick();
@@ -838,7 +862,9 @@ private:
     Sets sets_;
     std::vector<int32_t> head_;                 // by record mod its size, the last entry of `pool_` that reads it, -1 without
     int64_t pending_ = 0;                       // records that wait
+    int64_t next_poll_ = 0;                     // the work at which `go_on` asks again
     int64_t steps_ = 0;                         // rows and their words that the walk has gone to
+    mutable int64_t compared_ = 0;              // maps and records that `state` has gone to
     std::vector<Waiting> pool_;
     std::vector<std::pair<uint32_t, uint32_t>> entries_;
     int64_t ir_ = 0, measured_ = 0, detectors_ = 0, observables_ = 0;

@@ -2,6 +2,8 @@
 import copy
 import dataclasses
 import pickle
+import sys
+import threading
 
 import pytest
 
@@ -41,3 +43,32 @@ def test_given_labels_are_padded_as_before():
     assert model.detector_labels == ["a", "", ""] and model.observable_labels == ["", ""]
     none = DetectorErrorModel(2, 0, 0, [])
     assert none.detector_labels == [] and none.observable_labels == []
+
+
+def test_threads_that_read_first_get_one_list():
+    interval = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)
+    try:
+        for _ in range(2000):
+            model = DetectorErrorModel(2, 3, 0)
+            start, found = threading.Barrier(2), []
+
+            def read():
+                start.wait()
+                found.append(model.detector_labels)
+
+            threads = [threading.Thread(target=read) for _ in range(2)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+            assert found[0] is found[1]
+    finally:
+        sys.setswitchinterval(interval)
+
+
+def test_a_number_that_grows_is_padded_again():
+    model = DetectorErrorModel(2, 3, 0)
+    model.num_detectors = 5
+    model.__post_init__()
+    assert model.detector_labels == [""] * 5

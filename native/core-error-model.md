@@ -1,6 +1,6 @@
 # The error model from the circuit object
 
-`native/src/core_errors.cpp` makes the model of `DetectorErrorModel.from_circuit` from the circuit object (circuit-core.md), with
+`native/src/core_errors.cpp` with `error_walk.hpp` makes the model of `DetectorErrorModel.from_circuit` from the circuit object (circuit-core.md), with
 `sdim/_core_errors.py` as its private call. It never raises for a circuit. For anything it doesn't cover, errors included, it
 gives None, and `sdim.dem` runs as before and words the error.
 
@@ -30,6 +30,10 @@ the place of the walk. When the two are equal, the rounds between them repeat: t
 number of passes and the shift of its detectors, and the walk jumps over the rest and goes on with what is left. Loops inside the
 body do the same for themselves. A body with an observable or with a detector of canceled records is walked round by round.
 
+Comparing states reads every map and every record back to the last one that waits, after every round. The walk counts that, and
+when it is far more than the walk's own steps it stops looking and walks the rounds. The walk and `unroll()` run without the GIL
+and ask for pending signals every few milliseconds, so Ctrl+C stops them.
+
 `FoldedErrorModel` keeps the walk in that form, and `unroll()` writes it out. What it keeps are noise gates with their responses,
 not lines: a line can merge gates of different rounds, and one that names only observables merges all of them.
 
@@ -37,6 +41,9 @@ not lines: a line can merge gates of different rounds, and one that names only o
 
 A dimension that isn't prime, T gates, FEEDBACK, heralds, detectors that are not sums of
 records counted from their place, and every error.
+
+Lines that share a Stim observable index are one observable, and the circuit object does not hold the index yet.
+`FoldedErrorModel.from_circuit` refuses such a circuit. `from_core` can't tell, so its caller has to.
 
 For a gate with `pauli_probs` or `prob_dist` the tables are read by `sdim.dem._noise_rows` in one call, and `sdim.dem` makes the
 mechanisms from the arrays of the walk.
