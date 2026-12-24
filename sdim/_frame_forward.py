@@ -923,7 +923,9 @@ def frame_sampler(program, shots: int, detectors: bool, bit_packed: bool):
             source.fill(records, outs, bit_packed)
         return source, compute, plan.widths
     # The records themselves need the reference shot at once.
-    reference = pending.values(program.measurement_results)
+    reference = _reference_of(circuits, plan, pending)
+    if reference is None:
+        reference = pending.values(program.measurement_results)
     packed = np.packbits(reference.astype(np.uint8), bitorder="little") if bit_packed else None
 
     def compute(records, outs):
@@ -936,6 +938,22 @@ def frame_sampler(program, shots: int, detectors: bool, bit_packed: bool):
             part = out[lo:lo + 1024]
             part[...] = (part.astype(np.int64) + reference) % q
     return source, compute, plan.widths[:1]
+
+
+def _reference_of(circuits: list, plan: ForwardPlan, pending: PendingFrame):
+    """The outcomes that `pending` gives, from the object of the circuit, or None. The results and the tableau then still wait."""
+    if _backend._native() is None or len(circuits) != 1 or pending.initial is not None:
+        return None
+    from .tableau import tableau_runner
+
+    if not (tableau_runner._NATIVE_RUN and tableau_runner.JIT_ENABLED):
+        return None
+    core = _circuit_core()
+    held = core.held_core(circuits[0])
+    # The circuit can have grown since the plan was made. Without another outcome that changes nothing here.
+    if held is None or held[0].num_qudits != plan.n or held[0].totals()[2] != plan.records:
+        return None
+    return core.reference_records(held[0], pending.seed)
 
 
 def _snapshot(circuits: list):

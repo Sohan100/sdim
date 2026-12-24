@@ -24,7 +24,7 @@ from ._sampling import _sample_dtype
 from .pauli_channel import pauli_table_sampler
 from .gatedata import GateData, _held_params, _is_prime_dimension, _pauli_product, parse_pauli_product
 from .tableau import tableau_runner
-from .tableau._draws import measurement_outcome, outcome_generator, stock_getrandbits
+from .tableau._draws import measurement_outcome, outcome_generator, private_draws, stock_getrandbits
 
 _GATE_IDS = {"I": 0, "X": 1, "X_INV": 2, "Z": 3, "Z_INV": 4, "H": 5, "H_INV": 6, "P": 7, "P_INV": 8, "CNOT": 9, "CNOT_INV": 10,
              "CZ": 11, "CZ_INV": 12, "SWAP": 13, "M": 14, "M_X": 15, "RESET": 16, "N1": 17, "N2": 18, "TICK": 21}
@@ -119,6 +119,19 @@ def noisy_records(core, objects=()):
         for slot, qudits in core.tables():
             tables[slot] = _table_of(objects[slot], qudits, core.dimension)
     return core.noisy_shot(_PYTHON_BYTES, _NUMPY_BYTES, tables, _backend.native_isa())
+
+
+def reference_records(core, seed: int):
+    """
+    The outcomes of every M, M_X and RESET, in the order of the circuit, of the shot without noise that a tableau gives when its outcomes
+    are drawn from random.Random(seed) (private_draws of sdim.tableau._draws). None where the older ways have to run.
+    """
+    rng = random.Random(seed)
+    with private_draws(rng):
+        if not _is_prime_dimension(core.dimension) or stock_getrandbits(measurement_outcome) is None:
+            return None
+    records = core.noisy_shot(rng.randbytes, rng.randbytes, [], _backend.native_isa(), noise=False)
+    return None if records is None else records.row()[0]
 
 
 def tableau_shot(circuit, initial):
