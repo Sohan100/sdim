@@ -1,0 +1,66 @@
+// The engines that run a circuit object (circuit_core.hpp) as it is, without arrays of its operations. Private.
+#pragma once
+
+#include "circuit_core.hpp"
+#include "cpu.hpp"
+#include "noisy_shot.hpp"
+
+#include <nanobind/nanobind.h>
+
+#include <cstdint>
+#include <memory>
+#include <vector>
+
+namespace sdim_native {
+
+constexpr std::int64_t kMostRuns = std::int64_t{1} << 26;       // rows that run, the rounds of loops counted
+
+// symbol_run.cpp: the records of shot `shot` of the noiseless circuit, noise left out, as symbol_values gives them. False for a
+// circuit that the other ways have to take. Needs no GIL.
+bool core_shot(const CircuitCore& core, bool resets, Isa isa, std::uint64_t seed, std::int64_t shot, std::vector<std::uint8_t>& bytes);
+
+// Where the random outcomes of a noiseless run come from, in the order of the circuit.
+class OutcomeSource {
+public:
+    virtual ~OutcomeSource() = default;
+    // The value in [0, q) of record `record`, with those of RESET counted, whose outcome is random.
+    virtual std::uint32_t outcome(std::int64_t record) = 0;
+};
+// The records of the noiseless circuit, those of RESET too, for these random outcomes, and how many operations did not run
+// since their rounds repeat earlier ones. False as in core_shot.
+bool core_records(const CircuitCore& core, Isa isa, OutcomeSource& source, std::vector<std::uint32_t>& records, std::int64_t& left_out);
+
+// frame_forward.cpp: a circuit ready for its detectors and observables. It holds the circuit, and never changes, so threads can
+// share it. rate_of and slow_count are sdim._frame_forward._plain_rate and _slow_count. With `table` it writes the loops out for the
+// table of a call of many shots, if that is at most `most_written` operations and the table isn't too large. Null for noise that
+// needs a plan, see core_frame_of, or a circuit that the other ways have to take. The caller holds the GIL here and when it lets go of one.
+struct CoreFrame;
+std::shared_ptr<const CoreFrame> make_core_frame(std::shared_ptr<const CircuitCore> core, nanobind::handle rate_of,
+                                                 nanobind::object slow_count, std::int64_t per_word, std::int64_t fill_width,
+                                                 std::int64_t most_work, std::int64_t most_written, bool table);
+// The same from the FrameForward of a ForwardPlan, which core_read_kinds has filled. It takes noise of every kind. `expected` are the
+// events in a shot. Null if it has read another circuit.
+std::shared_ptr<const CoreFrame> core_frame_of(std::shared_ptr<const CircuitCore> core, nanobind::object plan, double expected,
+                                               std::int64_t most_written, bool table);
+// Fills an empty FrameForward with the sizes and noise of a circuit, whose detectors come too with `frames`.
+// sdim._circuit_core._plan_of makes the plan from it. False for a circuit that the other ways have to take.
+bool core_read_kinds(std::shared_ptr<const CircuitCore> core, nanobind::handle frame, bool frames, nanobind::handle kind_of);
+// Whether a call of so many shots is worth the table.
+bool wants_table(const CircuitCore& core, std::int64_t shots);
+std::size_t core_frame_bytes(const CoreFrame& frame);
+// Shots 0 .. count - 1, the rows that FrameForward gives for this key, the same with and without the table. The rows have `item`
+// bytes for a value, or packed bits with item = 0. share is sdim._circuit_core._share_shots, which spreads a large call over
+// threads. The caller holds the GIL.
+void draw_core_frame(const CoreFrame& frame, nanobind::handle share, std::uint64_t start, std::uint64_t gamma, std::int64_t count,
+                     std::uint8_t* det, std::uint8_t* obs, int item, Isa isa);
+
+// frame_forward.cpp: the errors of shot 0 of FrameForward for this key, by the number of their noise gate, and the `noise` runs of
+// the circuit. The arguments after `runs` are those of make_core_frame. False for noise that needs a plan,
+// from which core_events_of draws. That is false for the plan of another circuit. The caller holds the GIL.
+bool core_events(const CircuitCore& core, CoreRuns& runs, nanobind::handle rate_of, nanobind::object slow_count, std::int64_t per_word,
+                 std::int64_t fill_width, std::int64_t most_work, std::uint64_t start, std::uint64_t gamma,
+                 std::vector<CoreRecords::Error>& out);
+bool core_events_of(const CircuitCore& core, nanobind::handle frame, CoreRuns& runs, std::uint64_t start, std::uint64_t gamma,
+                    std::vector<CoreRecords::Error>& out);
+
+}  // namespace sdim_native
