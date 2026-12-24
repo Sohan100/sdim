@@ -209,6 +209,34 @@ def test_many_short_edges_around_the_limit(edges):
         assert made.decode_shots(shot(edges + 1, [x])).tolist() == [[1, 1, 1, 1]]
 
 
+def test_the_quick_check_clears_no_graph_with_a_guard(monkeypatch):
+    """`match_stays_near` against the distances, on graphs around the limit and on others."""
+    near = getattr(_backend._native(), "match_stays_near", None)
+    if near is None:
+        pytest.skip("sdim._native has no match_stays_near")
+    rng = np.random.default_rng(5)
+    graphs = [chain(n, ends, weight) for n in (5, 30, 62, 63, 64, 65, 66, 126, 127, 128, 129, 200) for ends in (0, 1, 2)
+              for weight in (1.1, 1.0, 3e8, rng.uniform(0.1, 5, n + 2))]
+    graphs += [chain(60, 0, ring=True), chain(300, 0, ring=True)]
+    graphs += [grid(length, 2, equal, closed=closed) for length in (10, 100, 130, 300) for equal in (False, True)
+               for closed in (False, True)]
+    seen = set()
+    for made in graphs:
+        args = made.num_detectors, made.edge_u, made.edge_v, made.edge_weight
+        quick = near(*args, _clock.LIMIT)
+        with monkeypatch.context() as without:
+            without.setattr(matching, "_sdim_native", lambda: None)
+            exact = _clock.guard(*args) is None
+        assert exact or not quick
+        assert (_clock.guard(*args) is None) == exact
+        seen.add((quick, exact))
+    assert seen == {(True, True), (False, True), (False, False)}
+    # A node without an edge is no way past the limit, and a part without a boundary is not decided here.
+    u, v, w = np.array([0]), np.array([-1]), np.array([1.5])
+    assert near(3, u, v, w, _clock.LIMIT) and not near(3, np.array([0, 1]), np.array([-1, 2]), np.array([1.5, 1.5]), _clock.LIMIT)
+    assert not near(1, u, v, np.array([np.nan]), _clock.LIMIT)
+
+
 def test_the_bound_without_the_native_kernel():
     for made in (grid(100, 2), grid(300, 2), grid(200, 2, closed=True), chain(300, 0), chain(300, 0, ring=True),
                  chain(90, 1), chain(90, 2)):

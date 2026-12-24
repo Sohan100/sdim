@@ -84,6 +84,11 @@ def guard(n: int, u: np.ndarray, v: np.ndarray, weight: np.ndarray):
     """
     if len(u) == 0:
         return None
+    from shepherd.decoders.pymatching_binarized_qudit_syndromes import _sdim_native
+    near = getattr(_sdim_native(), "match_stays_near", None)
+    if near is not None and near(n, np.ascontiguousarray(u, dtype=np.int64), np.ascontiguousarray(v, dtype=np.int64),
+                                 np.ascontiguousarray(weight, dtype=np.float64), LIMIT):
+        return None
     size = integer_weights(np.asarray(weight, dtype=np.float64))[0]
     reach, half, part, closed = _reach(n, u, v, np.abs(size), LIMIT)
     return None if max(reach, 2 * half) <= LIMIT else Guard(n, u, v, size // 2, max(reach, half), part, closed)

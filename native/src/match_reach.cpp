@@ -14,6 +14,7 @@
 // too long does it search for the distances.
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <functional>
 #include <queue>
@@ -31,6 +32,7 @@ namespace sdim_native {
 namespace {
 
 using I64In1 = nb::ndarray<const int64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
+using F64In1 = nb::ndarray<const double, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
 
 template <typename T>
 nb::ndarray<nb::numpy, T, nb::ndim<1>> owned(std::vector<T>&& v) {
@@ -153,9 +155,60 @@ nb::tuple match_reach(int64_t n, I64In1 edge_u, I64In1 edge_v, I64In1 length, in
     return nb::make_tuple(reach, half, owned(std::move(part)), owned(std::move(closed)));
 }
 
+// Whether at most limit / heaviest edges lead from every node to the boundary, where heaviest bounds
+// PyMatching's integer weights. Then no shot can pass the limit. One pass, for the graphs of most codes.
+bool match_stays_near(int64_t n, I64In1 edge_u, I64In1 edge_v, F64In1 weight, int64_t limit) {
+    const auto m = static_cast<int64_t>(edge_u.shape(0));
+    if (n < 0 || n > (int64_t(1) << 30) || m > (int64_t(1) << 30) || static_cast<int64_t>(edge_v.shape(0)) != m ||
+        static_cast<int64_t>(weight.shape(0)) != m)
+        return false;
+    const int64_t *u = edge_u.data(), *v = edge_v.data();
+    nb::gil_scoped_release released;
+    // PyMatching doubles its weights. It scales them to at most 2**24 - 1 unless all are integers.
+    double heaviest = 0x1p25;
+    std::vector<int32_t> start(static_cast<std::size_t>(n) + 2, 0);
+    for (int64_t e = 0; e < m; ++e) {
+        if (u[e] < 0 || u[e] >= n || v[e] >= n || !std::isfinite(weight.data()[e])) return false;
+        heaviest = std::max(heaviest, 2 * std::fabs(weight.data()[e]));
+        if (v[e] >= 0) ++start[u[e] + 2], ++start[v[e] + 2];
+    }
+    const auto most = static_cast<int64_t>(static_cast<double>(limit) / heaviest);
+    std::vector<int32_t> steps(static_cast<std::size_t>(n), 0), nodes;
+    nodes.reserve(static_cast<std::size_t>(n));
+    for (int64_t e = 0; e < m; ++e)
+        if (v[e] < 0 && steps[u[e]] == 0) {
+            steps[u[e]] = 1;
+            nodes.push_back(static_cast<int32_t>(u[e]));
+        }
+    int64_t bare = 0;       // nodes without an edge, which no shot matches
+    for (int64_t x = 0; x < n; ++x) {
+        if (start[x + 2] == 0 && steps[x] == 0) ++bare;
+        start[x + 2] += start[x + 1];
+    }
+    std::vector<int32_t> other(static_cast<std::size_t>(start[n + 1]));
+    for (int64_t e = 0; e < m; ++e) {
+        if (v[e] < 0) continue;
+        other[start[u[e] + 1]++] = static_cast<int32_t>(v[e]);
+        other[start[v[e] + 1]++] = static_cast<int32_t>(u[e]);
+    }
+    for (std::size_t i = 0; i < nodes.size(); ++i) {
+        const int32_t x = nodes[i];
+        if (steps[x] > most) return false;
+        for (int32_t k = start[x]; k < start[x + 1]; ++k)
+            if (steps[other[k]] == 0) {
+                steps[other[k]] = steps[x] + 1;
+                nodes.push_back(other[k]);
+            }
+    }
+    return static_cast<int64_t>(nodes.size()) + bare == n;
+}
+
 }  // namespace
 
 void bind_match_reach(nb::module_& m) {
+    m.def("match_stays_near", &match_stays_near, "n"_a, "edge_u"_a.noconvert(), "edge_v"_a.noconvert(),
+          "weight"_a.noconvert(), "limit"_a,
+          "True when every node is so few edges from the boundary that no shot can pass the limit.");
     m.def("match_reach", &match_reach, "n"_a, "edge_u"_a.noconvert(), "edge_v"_a.noconvert(), "length"_a.noconvert(),
           "limit"_a,
           "(the longest distance to a boundary, a bound on half the longest distance in a component without one, the "
