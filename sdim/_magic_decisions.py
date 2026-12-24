@@ -1312,6 +1312,18 @@ def _add_frame_shifts(det, obs, frame, dense, d):
                     obs[s, t - nd] = (np.int64(obs[s, t - nd]) + inc) % d
 
 
+def _read_frame(input_frame, shots: int, width: int, d: int):
+    """A frame as residues mod d in int64, or None if it is zero."""
+    frame = np.asarray(input_frame)
+    if frame.ndim != 2 or frame.shape != (shots, width) or not np.issubdtype(frame.dtype, np.integer):
+        raise ValueError(f"input_frame must be an integer array of shape ({shots}, {width}), not "
+                         f"{frame.shape} of {frame.dtype}")
+    # The dimension may not fit the frame's dtype (int8 at q = 131), so the residues are taken in 64 bits.
+    wide = np.uint64 if frame.dtype.kind == "u" else np.int64
+    frame = np.ascontiguousarray(frame.astype(wide) % wide(d), dtype=np.int64)
+    return frame if frame.any() else None
+
+
 class DecisionSampler:
     """
     Draws detectors, observables and decisions of a noisy Clifford+T circuit, exactly.
@@ -1495,16 +1507,8 @@ class DecisionSampler:
         n_dec = self._model.num_decisions
         frame = None
         if input_frame is not None:
-            frame = np.asarray(input_frame)
-            if frame.ndim != 2 or frame.shape != (shots, self._n_ports) or not np.issubdtype(frame.dtype, np.integer):
-                raise ValueError(f"input_frame must be an integer array of shape ({shots}, {self._n_ports}), not "
-                                 f"{frame.shape} of {frame.dtype}")
-            # The dimension may not fit the frame's dtype (int8 at q = 131), so the residues are taken in 64 bits.
-            wide = np.uint64 if frame.dtype.kind == "u" else np.int64
-            frame = np.ascontiguousarray(frame.astype(wide) % wide(d), dtype=np.int64)
-            if not frame.any():
-                frame = None
-            else:
+            frame = _read_frame(input_frame, shots, self._n_ports, d)
+            if frame is not None:
                 served = self._route(frame, return_fired or return_coins)
                 if served is not None:
                     return self._sample_routed(shots, frame, served)

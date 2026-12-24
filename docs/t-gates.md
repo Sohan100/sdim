@@ -173,7 +173,7 @@ shepherd samples tasks with T gates in dense batches, since the exact sampler ha
 
 xtim's twirl sampler samples a detector that is random without noise as a gauge detector, and its `detector_error_model()` refuses it (`XtimDemError`). sdim refuses it in every function of `sdim.magic` (`NONDETERMINISTIC_DETECTOR`, `err.twirl_class` is None).
 
-`decision_model` and `compile_decision_sampler` do not cover decisions on a T axis whose law is not uniform on a coset, xtim's `BORN` columns. They refuse them with `QUBIT_ROTATED_DECISION` at q = 2 and `BORN_DECISION` at odd q (sections 24.4 and 24.9 of `MAGIC.md`). `sdim.port` and `sdim.attempts` draw them.
+`decision_model` and `compile_decision_sampler` do not cover decisions on a T axis whose law is not uniform on a coset, xtim's `BORN` columns. They refuse them with `QUBIT_ROTATED_DECISION` at q = 2 and `BORN_DECISION` at odd q (sections 24.4 and 24.9 of `MAGIC.md`). `sdim.port`, `sdim.attempts`, `compile_sampler_from_carried_state` and `compile_partitioned_sampler` draw them.
 
 ## Merged rotations
 
@@ -872,6 +872,8 @@ Five things differ from xtim's columns at q = 2. Nothing warns about them, and o
 ### IF blocks and carried states
 
 A `BranchedCircuit` holds segments, some guarded by `input[i] == v` on digits of Z_q that the caller gives per shot (xtim's `IF b[i]` is `v = 1` at q = 2). `compile_partitioned_sampler(branched, seed=...)` samples each pattern of digits with the exact sampler of the circuit it selects and returns the detectors over all segments with a live mask, as xtim's `PartitionedTwirlSampler`.
+
+Both samplers of this section draw decisions with any law, xtim's `BORN` columns too. For these a state vector gives the shots, with the cost and the limit of a Born decision in `sdim.port`. A pattern or a carried state without one keeps its sampler and its rows. With one, every frame is served, `sample` refuses `return_fired` and `return_coins`, and `carried_model` and `model_for_pattern` refuse the circuit as `decision_model` does.
 
 `input_state_of(producer, output_qudits)` is the noiseless state that a producer leaves on its output qudits, and `compile_sampler_from_carried_state(consumer, state, input_qudits)` samples a consumer that starts in it, xtim's `INPUT_QUBITS` with an ideal state. `sample(shots, input_frame=...)` adds a Pauli on the port per shot, the X powers of the port qudits and then their Z powers, the layout of xtim's `input_pauli`. A circuit whose axes commute only after gates of the producer and the consumer merge across the port is sampled exactly without a frame and with every frame that commutes with the axis of those gates. When there is a choice of gates to merge, each frame that commutes with some choice is served, and `DecisionModel.for_frame(frame)` is the model that serves it. A frame that commutes with none is refused with `FAULT_BETWEEN_MERGED_GATES`. A consumer may reset an input qudit before any other use. That part of the state is then lost, and a frame on it does nothing.
 

@@ -1005,6 +1005,10 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
   decisions the rows come from another stream. Without them nothing changes.
 - `compile_sampler_from_carried_state` and `carried_model` accept a consumer that resets an input qudit before any other
   use, as xtim does. They raised a ValueError before.
+- `compile_sampler_from_carried_state` and `compile_partitioned_sampler` draw decisions with any law, xtim's `BORN` columns, at
+  every q, with the state vector that `sdim.port` uses for them. They refused them before with `QUBIT_ROTATED_DECISION` or
+  `BORN_DECISION`, as `carried_model`, `model_for_pattern` and `decision_model` still do. Every input frame of such a
+  sampler is served.
 - `CliffordCorrection.arrays(q)` gives the correction of each shot as flat arrays under the names of xtim's
   `XdemCorrection` (`axes`, `pivots`, `y`, `frame`, `lossy`, `late`, `late_tau`, `applied`, `c`), with coefficients
   mod q. `MagicStatus.spaces()` gives the distinct coin spaces and the index of each shot's

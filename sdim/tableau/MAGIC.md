@@ -2733,6 +2733,8 @@ Two gates that stay apart keep their axis, and a random decision can then read a
 
 An output qudit that is measured after its last gate is refused by name, as in xtim (`RF_OUTPUT_MEASURED`). An input qudit that the consumer resets before any other use is accepted. The reset throws that part of the state away, the other ports keep the mixture over it, and a frame on it does nothing. A producer and consumer whose axes do not commute in the composite are refused as section 8 refuses any circuit, with `NONCOMMUTING_T_GATES` naming the two gates. This is the qudit form of xtim's `LAW_LIMITATION_CARRIED_AXIS`. `bare_state_of` is `input_state_of` on every qudit that is not measured last.
 
+*Born decisions.* When the composite has a decision whose law is not uniform on a coset, `compile_sampler_from_carried_state` draws its shots with the state engine of section 25.5. The X and the Z of each port are two more unit faults of the engine, without a probability. The powers in a shot's frame multiply their rows, and the sum adds to the digits of the faults that fired. The engine merges two rotations only when no unit fault between them, those of the ports included, fails to commute with their axis. The others stay apart in its state, so it serves every frame. `PartitionedSampler` does the same for a pattern whose circuit has such a decision. There is no model of them, so `carried_model` and `model_for_pattern` refuse the circuit.
+
 #### 24.9 What holds at q = 2
 
 The definitions of 24.1, 24.6, 24.7 and 24.8 are stated for every prime and reduce to xtim's at $q = 2$: raw decision bits, the $\pm 1$ expectation with its frame sign, `IF b[i]` as the condition digit $= 1$, and `input_pauli` as the X powers of the port qudits followed by their Z powers. With section 19 in place, `sdim.magic` serves the following at $q = 2$.
@@ -2805,6 +2807,8 @@ Pauli expectations at $q = 2$ use a qubit gadget: `H` on the ancilla, `CZ` and `
 | Carried states with frames, every Pauli at every noise place | `tests/test_magic_branches.py::test_carried_state_law_matches_the_statevector` | 3, 5, 7 |
 | Random carried states with frames: the law, and every point of it from the sampler | `tests/test_magic_branches.py::test_random_carried_states_match_the_statevector` | 2, 3, 5 |
 | A frame between two gates that merge across the port is refused when it does not commute with their axis | `tests/test_magic_branches.py::test_a_frame_between_merged_gates_is_refused`, `test_only_frames_that_do_not_commute_with_the_merge_are_refused` | 2, 3, 5, 7 and the three large primes |
+| Born decisions on carried states with frames and in IF blocks: the exact law of the engine, samples with noise, and xtim at $q = 2$ | `tests/test_born_parts.py` | 2, 3, 5 |
+| An input qudit that is reset first, with frames, and xtim at $q = 2$ | `tests/test_carried_resets.py` | 2, 3, 5 |
 | A frame is served when some choice of merges serves it, with the law of the state vector | `tests/test_magic_branches.py::test_a_frame_is_served_when_some_choice_of_merges_serves_it` | 2 |
 | Theorem 24.5 on random circuits with every Pauli at every noise place, and every refusal on them | `tests/test_magic_decisions_q2.py::test_random_circuits_match_the_statevector` | 2 |
 | The samples of tied decisions, the noiseless prefix, the ties by name, and the joint counts against xtim's (live run) | `tests/test_magic_decisions_q2.py` | 2 |
@@ -2820,7 +2824,7 @@ Pauli expectations at $q = 2$ use a qubit gadget: `H` on the ancilla, `CZ` and `
 #### 24.11 Open points
 
 1. At $q = 3$ the offset of a fault set is solved from the exact phase (24.9), one evaluation per non-pivot decision, in Python. The sampler does it once per distinct set of chain totals of the shots with a term. A closed form, linear in $J$ as at $q \ge 5$, would remove that step. It does not exist on $W_T^{\perp} \cup W_0^{\perp}$ in general (section 24.3), and whether a fixed reference per set of totals has a short formula is not worked out.
-2. `decision_model` refuses Born decisions, since their law is no coset. `sdim.port` and `sdim.attempts` draw them with a state vector, at a cost that grows with q (section 25.5). No model gives their law as an object.
+2. `decision_model` refuses Born decisions, since their law is no coset. `sdim.port`, `sdim.attempts`, carried states and IF blocks draw them with a state vector, at a cost that grows with q (section 25.5). No model gives their law as an object.
 3. The expectation of 24.6 averages over the outcomes. The value in one branch, given the detector outcomes, is a conditional law that is not worked out for gauge and Born declarations.
 4. At $q = 2$ the characteristic values of Born decisions are $\mathbb{Z}_4$ Gauss sums with a closed form, and their law is a sum over their Born directions at a cost of $2^k$, as in xtim. sdim draws them with the state engine and has no function for this law.
 5. The tests of sections 24.4 and 24.9 ask for every set of totals $T$, also for those that the noise of a circuit cannot give. So `decision_model` refuses a few noisy circuits whose laws are all uniform on cosets.

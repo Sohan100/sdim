@@ -1,5 +1,6 @@
 """
-Decisions whose law is no uniform law on a coset, for `sdim.port` and `sdim.attempts` (section 25.5 of `MAGIC.md`).
+Decisions whose law is no uniform law on a coset, for `sdim.port`, `sdim.attempts`, carried states and `IF` blocks
+(sections 24.8 and 25.5 of `MAGIC.md`).
 
 `decision_model` refuses such a decision, since the law of the records then has no short form. The state engine
 draws it. The totals (F, T) of a shot depend on its faults alone, so the groups, the proof of the attempts and the
@@ -10,6 +11,7 @@ reads and the totals.
 from __future__ import annotations
 
 import copy
+import operator
 
 import numpy as np
 
@@ -21,17 +23,24 @@ CODES = ("QUBIT_ROTATED_DECISION", "BORN_DECISION")
 _CHUNK = 16     # blocks per task of the record route
 
 
-def port_decisions(circuit, merge: bool):
-    """`decision_model(circuit, merge=merge)`, or a `BornDecisions` where it refuses a decision for its law."""
-    from .magic import MagicCircuitError, decision_model
+def port_decisions(circuit, merge: bool, decisions=None, ports: tuple = ()):
+    """
+    `decision_model(circuit, decisions, merge=merge)`, or a `BornDecisions` where it refuses a decision for its law.
 
+    `ports` are `N1` gates of the circuit that take a frame, as for `_magic_decisions._decision_model`.
+    """
+    from ._magic_decisions import _decision_model
+    from .magic import MagicCircuitError, _gc_paused
+
+    decisions = None if decisions is None else tuple(decisions)
     try:
-        return decision_model(circuit, merge=merge)
+        with _gc_paused():
+            return _decision_model(circuit, decisions, merge, ports)
     except MagicCircuitError as error:
         if error.code not in CODES:
             raise
-        refused = error
-    return BornDecisions(circuit, merge, refused)
+        refused = error.with_traceback(None)
+    return BornDecisions(circuit, merge, refused, decisions, ports)
 
 
 def _owners(ptr) -> np.ndarray:
@@ -68,17 +77,18 @@ class BornDecisions:
             joint law that `decision_model` gives.
         reference (np.ndarray), coin_rows (list): As in `DecisionModel`, and 0 and {} for a "born" decision.
         width (int): The most open qudits of the state of one shot.
+        refused (MagicCircuitError): Why there is no `DecisionModel`.
     """
 
-    def __init__(self, circuit, merge: bool, refused):
+    def __init__(self, circuit, merge: bool, refused, decisions=None, ports: tuple = ()):
         from ._magic_decisions import _decision_expressions, _with_targets
         from .magic import MagicCircuitError, _analyze, _build_model, _gc_paused, decision_model
 
         with _gc_paused():
-            plain, exprs = _decision_expressions(circuit, None)
+            plain, exprs = _decision_expressions(circuit, decisions)
             an, self._faults = _analyze(_with_targets(plain, exprs), True, check=False, noise=True)
             self.model = _build_model(an, self._faults, merge)
-        self.expressions = exprs
+        self.expressions, self.refused = exprs, refused
         self.dimension = int(an.dimension)
         self.num_decisions = len(exprs)
         self.num_detectors = int(an.num_detectors)
@@ -101,7 +111,10 @@ class BornDecisions:
                 self.classes[k], self.reference[k], self.coin_rows[k] = rest.classes[i], rest.reference[i], rest.coin_rows[i]
             break
         n_real = self.num_detectors + self.num_observables
-        self._sampler = StateSampler(plain, 0, decisions=exprs, _reference=an.reference[:n_real])
+        places = {id(op): i for i, op in enumerate(plain.operations)} if ports else {}
+        self.num_ports = 2 * len(ports)
+        self._sampler = StateSampler(plain, 0, decisions=exprs, _reference=an.reference[:n_real],
+                                     _ports=[(places[id(op)], op.qudit_index) for op in ports])
         self.width = self._sampler.width
 
     def compile_sampler(self, seed=None, dtype=np.int64) -> StateSampler:
@@ -193,3 +206,45 @@ class BornDecisions:
         order = np.argsort(shot * size + key, kind="stable")
         ptr = np.concatenate(([0], np.cumsum(np.bincount(shot, minlength=shots)))).astype(np.int64)
         return np.concatenate((det, rest), axis=1).astype(np.int64), ptr, key[order], value[order]
+
+
+class BornSampler:
+    """
+    What `compile_sampler_from_carried_state` and a `PartitionedSampler` give where `decision_model` refuses a decision
+    for its law: the calls of a `DecisionSampler`, with the shots of the state engine.
+
+    A seed gives the same rows however the shots are split between calls and whatever the number of threads. Every frame
+    is served, also one that does not commute with gates that merge across a port. No short law stands behind a shot, so
+    `return_fired` and `return_coins` raise a ValueError.
+    """
+
+    def __init__(self, model: BornDecisions, seed=None, dtype=np.int64):
+        self._model, self._sampler = model, model.compile_sampler(seed, dtype)
+
+    def __reduce_ex__(self, protocol):
+        raise TypeError("a BornSampler cannot be copied or pickled, since the copy would return the same rows as the original")
+
+    @property
+    def num_detectors(self) -> int:
+        return self._model.num_detectors
+
+    @property
+    def num_observables(self) -> int:
+        return self._model.num_observables
+
+    @property
+    def num_decisions(self) -> int:
+        return self._model.num_decisions
+
+    def sample(self, shots: int, input_frame=None, *, return_fired: bool = False, return_coins: bool = False) -> tuple:
+        """The next `shots` shots as (detectors, observables, decisions), see `DecisionSampler.sample`."""
+        from ._magic_decisions import _read_frame
+
+        if return_fired or return_coins:
+            raise ValueError("return_fired and return_coins need decisions whose law with the detectors is uniform on a coset, "
+                             f"and this circuit has others: {self._model.refused}")
+        frame = None
+        if input_frame is not None:
+            shots = operator.index(shots)
+            frame = _read_frame(input_frame, shots, self._model.num_ports, self._model.dimension)
+        return self._sampler.sample(shots, _frame=frame)

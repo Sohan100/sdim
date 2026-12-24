@@ -1149,7 +1149,7 @@ class StateSampler:
     """
 
     def __init__(self, circuit, seed=None, dtype=np.int64, limit: int = _LIMIT, decisions=None,
-                 strict: bool = False, _sweep=None, _quiet=None, _reference=None):
+                 strict: bool = False, _sweep=None, _quiet=None, _reference=None, _ports=()):
         from . import dem
         from .magic import _Sweep
 
@@ -1164,16 +1164,29 @@ class StateSampler:
             gates = _fault_block.fault_gates(circuit, sweep)
             # A gate can hold the same unit fault twice, and each has a column of its own.
             faults = np.stack([gates.instruction, gates.qudit, gates.kind == 0, gates.kind != 0], axis=1).astype(np.int64)
+        count = len(faults)
+        if len(_ports):
+            # A frame gives the powers of an X on each of these places (instruction, qudit), and then of a Z.
+            frame = [(at, qudit, 1 - kind, kind) for kind in (0, 1) for at, qudit in _ports]
+            faults = np.concatenate([np.reshape(faults, (-1, 4)), frame]).astype(np.int64)
         self.dimension = q = circuit.dimension
         self._limit = limit
         prepared = prepare(circuit, faults, limit, reference=True if _reference is None else _reference, sweep=sweep, raw=len(decisions or ()),
                            strict=strict, quiet=_quiet)
         self._clean = 1.0           # about the share of the shots without a fault
         self._engine, self.width, self._cost = prepared.engine, prepared.width, max(1, prepared.cost)
+        self._frame = None          # what each coordinate of a frame adds to the digits
         if len(faults):
-            self._clean = float(np.prod(1 - np.minimum(np.asarray(gates.walk[1]), 1)))
             columns = self._engine.fault_columns()
-            self._rows, self._gates = columns[0], gates.walk
+            self._rows = columns[0]
+            if len(_ports):
+                self._rows, ptr, row, value = columns
+                self._frame = np.zeros((len(faults) - count, self._rows), dtype=np.int64)
+                self._frame[np.repeat(np.arange(len(self._frame)), np.diff(ptr[count:])), row[ptr[count]:]] = value[ptr[count]:]
+                columns = (self._rows, ptr[:count + 1], row[:ptr[count]], value[:ptr[count]])
+        if count:
+            self._clean = float(np.prod(1 - np.minimum(np.asarray(gates.walk[1]), 1)))
+            self._gates = gates.walk
             self._walk = self._walk_over(columns)
         self.dtype = dem._sample_dtype(dtype, q)
         self.num_detectors, self.num_observables = sweep.num_detectors, sweep.num_observables - len(decisions or ())
@@ -1192,21 +1205,41 @@ class StateSampler:
             return _PythonWalk(self._gates, columns)
         return _backend._native().FaultWalk(self._gates, columns, _fault_block.skip_tables())
 
+    def _drawn(self, states) -> tuple:
+        """(states after the faults, faults) of whole blocks."""
+        if self._walk is None:
+            return states, None
+        after = np.empty((len(states), 4), dtype=np.uint64)
+        shape = (4, np.uint64) if self.dimension == 2 else (_SHOTS, np.uint32)
+        faults = np.empty((len(states), self._rows, shape[0]), dtype=shape[1])
+        self._walk.blocks(states, faults, after)
+        return after, faults
+
+    def _framed(self, faults, frame, first: int, blocks: int) -> np.ndarray:
+        """The faults of whole blocks with the Pauli of each shot, the shots of `frame` starting at `first`."""
+        q = self.dimension
+        digits = np.zeros((blocks * _SHOTS, self._rows), dtype=np.int64)
+        digits[first:first + len(frame)] = frame @ self._frame % q
+        digits = digits.reshape(blocks, _SHOTS, self._rows).transpose(0, 2, 1)
+        if q == 2:
+            bits = np.packbits(np.ascontiguousarray(digits, dtype=np.uint8), axis=2, bitorder="little")
+            words = bits.view("<u8").astype(np.uint64)
+            return np.ascontiguousarray(words if faults is None else words ^ faults)
+        return np.ascontiguousarray(digits if faults is None else (digits + faults) % q, dtype=np.uint32)
+
     def _whole(self, number: int) -> tuple:
         """(state after the faults, faults) of one block, kept from the last call when that ended inside it."""
         if self._block is not None and self._block[0] == number:
             return self._block[1:]
         states = np.ascontiguousarray(self._stream.states(number, 1))
-        if self._walk is None:
-            return states, None
-        after = np.empty((1, 4), dtype=np.uint64)
-        shape = (4, np.uint64) if self.dimension == 2 else (_SHOTS, np.uint32)
-        faults = np.empty((1, self._rows, shape[0]), dtype=shape[1])
-        self._walk.blocks(states, faults, after)
-        return after, faults
+        return self._drawn(states)
 
-    def sample(self, shots: int, threads: int | None = None) -> tuple:
-        """The next `shots` rows of the stream: (detectors, observables), and the decisions if there are any to give."""
+    def sample(self, shots: int, threads: int | None = None, _frame=None) -> tuple:
+        """
+        The next `shots` rows of the stream: (detectors, observables), and the decisions if there are any to give.
+
+        `_frame` is int64[shots, 2 * ports] with entries mod q, or None.
+        """
         from . import dem
         from ._magic_sample import check_threads
 
@@ -1223,15 +1256,18 @@ class StateSampler:
             if shots:
                 if threads is None:
                     threads = dem._thread_count() if high - low > 4 else 1
-                threads, keep, tight = _room(self.dimension, self.width, high - low, threads, self._limit,
-                                             self._clean)
+                clean = self._clean if _frame is None else self._clean * float((~_frame.any(axis=1)).mean())
+                threads, keep, tight = _room(self.dimension, self.width, high - low, threads, self._limit, clean)
                 block = None
 
                 def part(number):
                     # The shots of a block that this call or the next one splits.
                     kept = self._whole(number)
                     lo, hi = max(first, number * _SHOTS), min(last, (number + 1) * _SHOTS)
-                    self._engine.rows(kept[0], lo - number * _SHOTS, hi - number * _SHOTS, kept[1],
+                    faults = kept[1]
+                    if _frame is not None:
+                        faults = self._framed(faults, _frame[lo - first:hi - first], lo - number * _SHOTS, 1)
+                    self._engine.rows(kept[0], lo - number * _SHOTS, hi - number * _SHOTS, faults,
                                       detectors[lo - first:hi - first], keep, tight, observables[lo - first:hi - first])
                     return (number, *kept)
 
@@ -1249,7 +1285,11 @@ class StateSampler:
                         a, b = i * size, min((i + 1) * size, high - low)
                         at = (low + a) * _SHOTS - first
                         end = at + (b - a) * _SHOTS
-                        self._engine.rows(states[a:b], 0, end - at, self._walk, detectors[at:end], keep, tight,
+                        after, faults = states[a:b], self._walk
+                        if _frame is not None:
+                            after, faults = self._drawn(after)
+                            faults = self._framed(faults, _frame[at:end], 0, b - a)
+                        self._engine.rows(after, 0, end - at, faults, detectors[at:end], keep, tight,
                                           observables[at:end])
 
                     _run(task, -(-(high - low) // size), threads, getattr(self._engine, "stop", None))
