@@ -6,12 +6,14 @@ decoders of the same circuits with all rounds: predictions, lines, threads and p
 from __future__ import annotations
 
 import pickle
+import subprocess
+import sys
 
 import numpy as np
 import pytest
 
 pytest.importorskip("sdim.dem")
-from sdim.dem import DetectorErrorModel  # noqa: E402
+from sdim.dem import DetectorErrorModel, ErrorMechanism  # noqa: E402
 
 from shepherd.benchmarking.ler import z_memory_circuit  # noqa: E402
 from shepherd.codes.css import repetition_code, surface_code  # noqa: E402
@@ -134,3 +136,83 @@ def test_the_length_follows_the_noise(name, q):
         cls.fitted(lambda k: decoder.compile_decoder_for_dem(memory("surface", 3, q, k, 0.03)), 1000)
 
 
+
+
+def equal_weights(code, d, q, passes):
+    """The model with every mechanism at one probability, so that many shots have a tie."""
+    dem = memory(code, d, q, passes, 0.01)
+    return DetectorErrorModel(q, dem.num_detectors, dem.num_observables,
+                              [ErrorMechanism(0.004, m.generators) for m in dem.mechanisms])
+
+
+@pytest.mark.parametrize("code, d", (("surface", 3), ("surface", 5), ("repetition", 4)))
+def test_ties_as_on_the_whole_graph(code, d):
+    """With `as_whole` a tie gets the whole graph's answer, and every prediction is the one of today."""
+    decoder = Decoder.create("pymatching")
+    compile_passes = lambda k: decoder.compile_decoder_for_dem(equal_weights(code, d, 2, k))  # noqa: E731
+    short = FoldedMatching(compile_passes, 40, 8, 18, as_whole=True)
+    detections = equal_weights(code, d, 2, 40).compile_sampler(5).sample(3000)[0]
+    out, whole, parts, _ = short._parts(*sdim_native().fired_detectors(np.ascontiguousarray(detections), 2), False)
+    assert parts, "no shot has a tie"
+    np.testing.assert_array_equal(short.decode_shots(detections), compile_passes(40).decode_shots(detections))
+    with pytest.raises(NotFolded, match="q > 2"):
+        FoldedMatching(lambda k: decoder.compile_decoder_for_dem(equal_weights(code, 3, 3, k)), 40, 8, 18,
+                       as_whole=True)
+
+
+def test_always():
+    """A model that is folded already gets the short graph, whatever the whole one would cost."""
+    for name, cls in (("union_find", FoldedUnionFind), ("pymatching", FoldedMatching)):
+        decoder = Decoder.create(name)
+        compile_passes = lambda k: decoder.compile_decoder_for_dem(memory("surface", 3, 3, k, 0.01))  # noqa: E731
+        with pytest.raises(NotFolded):
+            cls.fitted(compile_passes, 60)
+        assert cls.fitted(compile_passes, 60, always=True)._levels[0].passes < 60
+
+
+LONG = """
+import numpy as np
+from sdim.dem import DetectorErrorModel, ErrorMechanism
+from shepherd.decoder import Decoder
+from shepherd.decoders._folded import FoldedMatching
+
+Q, WIDTH, PASSES = {q}, 3, 500
+
+
+def model(passes):
+    \"\"\"A ring of detectors in every pass, whose only boundary is before the first pass.\"\"\"
+    n, lines = WIDTH * passes, []
+    lines += [(0.011, {{x: 1, n: 1}}) for x in range(WIDTH)]
+    for t in range(passes):
+        for x in range(WIDTH):
+            a, b = t * WIDTH + x, t * WIDTH + (x + 1) % WIDTH
+            lines.append((0.013, {{a: 1, b: Q - 1, **({{n: 1}} if x == 0 else {{}})}}))
+            if t + 1 < passes:
+                lines.append((0.011 + 0.001 * x, {{a: 1, a + WIDTH: Q - 1}}))
+    return DetectorErrorModel(Q, n, 1, [ErrorMechanism(p, [line]) for p, line in lines])
+
+
+decoder = Decoder.create("pymatching")
+folded = FoldedMatching(lambda k: decoder.compile_decoder_for_dem(model(k)), PASSES, 12, 24)
+rows = np.zeros((6, WIDTH * PASSES), dtype=np.int64)
+for row, events in zip(rows, ({far}, (30, 750), (30, 33), (600, 900, 1200), (0,), ())):
+    row[list(events)] = 1
+    if len(events) == 2:
+        row[events[1]] = Q - 1
+got = folded.decode_shots(rows)
+assert np.array_equal(folded.decode_shots(rows[::-1]), got[::-1])
+# The paths along the passes cost least: from the boundary, which moves the observable, or between events.
+print(got[:, 0].tolist())
+"""
+
+
+@pytest.mark.parametrize("q, want", ((2, [1, 0, 0, 1, 1, 0]), (3, [1, 0, 0, 0, 1, 0])))
+def test_clusters_longer_than_the_integers_of_pymatching(q, want):
+    """
+    PyMatching 2.4.0 does not return for an event 65 of the heaviest edges from the boundary. The short graph
+    does not ask it to: the first event here is 401 edges away.
+    """
+    run = subprocess.run([sys.executable, "-c", LONG.format(q=q, far="(1200,)")], capture_output=True, text=True,
+                         timeout=60)
+    assert run.returncode == 0, run.stderr
+    assert run.stdout.split() == str(want).split()

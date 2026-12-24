@@ -177,8 +177,10 @@ def test_lifted(q):
         rows = sdim_native().fired_detectors(det, q)
         _, left, parts, _ = folded._parts(*rows, True)
         total = np.zeros(len(det))
-        for compiled, _, row, _, part_ptr, part_det, _ in parts:
-            weights, call = weight_of_pairs(compiled), matching._edges_call(compiled._matching)
+        for compiled, passes, row, _, part_ptr, part_det, _ in parts:
+            # Heavy parts are matched with rounded weights. These are the true ones of the same edges.
+            true = next((level.compiled for level in folded._levels if level.passes == passes), compiled)
+            weights, call = weight_of_pairs(true), matching._edges_call(compiled._matching)
             for i, s in enumerate(row.tolist()):
                 total[s] += matched_weight(weights, part_det[part_ptr[i]:part_ptr[i + 1]], call)
         weights, call = weight_of_pairs(whole), matching._edges_call(whole._matching)

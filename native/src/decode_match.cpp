@@ -1319,9 +1319,10 @@ struct MatchFold {
 
 class MatchSlider {
   public:
-    // Parts left to PyMatching: (shot, level, offset) and events in the detectors of that level.
+    // Parts left to PyMatching: (shot, level, offset), the sum of the duals, which is at least the weight
+    // of the matching, and events in the detectors of that level.
     struct Pending {
-        std::vector<int64_t> shot, level, offset, ptr{0}, det;
+        std::vector<int64_t> shot, level, offset, weight, ptr{0}, det;
     };
     enum Status { kDone = 0, kLongerGraph = 1, kOther = 2 };
 
@@ -1631,7 +1632,12 @@ class MatchSlider {
             offset = place;
             break;
         }
-        for (const int32_t e : events) pending.det.push_back(det_[e] - offset * F.detectors);
+        int64_t weight = 0;
+        for (const int32_t e : events) {
+            pending.det.push_back(det_[e] - offset * F.detectors);
+            weight += dual_[e];
+        }
+        pending.weight.push_back(weight);
         pending.shot.push_back(shot);
         pending.level.push_back(to);
         pending.offset.push_back(offset);
@@ -1711,7 +1717,7 @@ nb::tuple decode_match_folded(const FoldedMatch& folded, I64In1 shot_ptr, I64In1
         again = slider.again();
     }
     return nb::make_tuple(owned_match(std::move(pending.shot)), owned_match(std::move(pending.level)),
-                          owned_match(std::move(pending.offset)),
+                          owned_match(std::move(pending.offset)), owned_match(std::move(pending.weight)),
                           owned_match(std::move(pending.ptr)), owned_match(std::move(pending.det)), taken_back, windows,
                           again);
 }
