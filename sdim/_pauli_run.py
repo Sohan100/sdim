@@ -370,7 +370,14 @@ class PauliRun:
                 reset, noise or a gate that the tableau cannot run, a qudit index is out of range, or
                 there are more than MAX_QUBITS qubits (MAX_QUDITS qudits at q > 2).
         """
-        n, q = int(circuit.num_qudits), int(circuit.dimension)
+        n, q = self._start(int(circuit.num_qudits), int(circuit.dimension), backend)
+        made = store_words(circuit, n, q, backend)
+        if made is not None:
+            self.words, self.count, self.last, self.scalars = made
+            return
+        self._pack(*_operations(circuit), circuit)
+
+    def _start(self, n, q, backend):
         if not (2 <= q < 2 ** 31 and isprime(q)):
             raise ValueError(f"A Pauli string needs a prime dimension below 2**31 here, not {q}.")
         limit = MAX_QUBITS if q == 2 else MAX_QUDITS
@@ -379,11 +386,19 @@ class PauliRun:
         self.num_qudits, self.dimension = n, q
         self.phase_order = 4 if q == 2 else q
         self._backend = backend
-        made = store_words(circuit, n, q, backend)
-        if made is not None:
-            self.words, self.count, self.last, self.scalars = made
-            return
-        ends, gates, qudits, targets, params = _operations(circuit)
+        return n, q
+
+    @classmethod
+    def _of_gates(cls, n, q, gates, qudits, targets):
+        """From int64 arrays of gate ids 1 to 13 and of valid qudits, one gate each, without a Circuit."""
+        made = object.__new__(cls)
+        made._start(n, q, "auto")
+        made._pack(np.arange(1, len(gates) + 1, dtype=np.int64), gates, qudits, targets, None, None)
+        return made
+
+    def _pack(self, ends, gates, qudits, targets, params, circuit):
+        """words, count, last and scalars from the arrays of _operations."""
+        n, q = self.num_qudits, self.dimension
         self._check_gates(gates, circuit)
         sizes = np.diff(ends, prepend=np.int64(0))
         kernels = self._kernels()

@@ -58,6 +58,9 @@ using sdim_native::xdem_index;
 using sdim_native::xdem_probability;
 
 namespace sdim_native {
+void bind_clifford_string(nb::module_& m);  // clifford_string.cpp
+void bind_pauli_bits(nb::module_& m);   // pauli_bits.cpp
+void bind_pauli_string(nb::module_& m);  // pauli_string.cpp
 void bind_pauli_digits(nb::module_& m); // pauli_digits.cpp
 void bind_pauli_run(nb::module_& m);    // pauli_run.cpp
 void bind_pauli_rows(nb::module_& m);   // pauli_rows.cpp
@@ -1088,6 +1091,9 @@ NB_MODULE(_native, m) {
     sdim_native::bind_frame_prep(m);
     sdim_native::bind_first_call(m);
     sdim_native::bind_circuit_append(m);
+    sdim_native::bind_clifford_string(m);
+    sdim_native::bind_pauli_bits(m);
+    sdim_native::bind_pauli_string(m);
     sdim_native::bind_circuit_store(m);
     sdim_native::bind_circuit_loops(m);
     sdim_native::bind_state_echelon(m);

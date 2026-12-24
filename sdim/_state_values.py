@@ -312,13 +312,23 @@ class StateValues:
 
     def phases(self, observables: PauliString) -> np.ndarray:
         """What sdim._expectation.expectation_phases gives."""
-        n, q, shape = self.num_qudits, self.dimension, observables.shape
-        if observables.dimension != q or len(observables) != n:
-            raise ValueError(f"The strings have {len(observables)} qudits of dimension {observables.dimension}, and "
+        return self._phases_of(observables, observables._read())
+
+    def _phases_of(self, observables, v):
+        """`phases` of the value v of observables."""
+        n, q, shape = self.num_qudits, self.dimension, v.shape[:-1]
+        if v.dimension != q or v.shape[-1] != n:
+            raise ValueError(f"The strings have {v.shape[-1]} qudits of dimension {v.dimension}, and "
                              f"the state {n} of dimension {q}.")
         x, z = (np.ascontiguousarray(part).reshape(-1, self._rows.shape[1] if n else 0)
-                for part in observables._as_words())
-        phase = np.array(observables.phase if q == 2 else observables.weyl_phase, dtype=np.int64).reshape(-1)
+                for part in v.as_words())
+        if q == 2:
+            phase = v.phase
+        else:
+            now, phase = observables._value_and_weyl()
+            if now is not v:            # written meanwhile: the sign of v itself
+                phase = v.weyl_phase()
+        phase = np.array(phase, dtype=np.int64).reshape(-1)
         out = np.empty(phase.shape, dtype=np.int64)
         if n == 0:
             return phase.reshape(shape)

@@ -23,6 +23,7 @@ from . import _backend
 from ._pauli_direct import generators
 from ._pauli_run import PauliRun
 from ._pauli_string import PauliString, check_dimension, dot, matmul
+from ._tableau_entries import TableauEntries
 from .circuit import Circuit
 from .tableau.tableau_prime import ExtendedTableau
 
@@ -139,7 +140,7 @@ class _Elimination:
         return circuit
 
 
-class CliffordTableau:
+class CliffordTableau(TableauEntries):
     """
     A Clifford operation U on n qudits, up to its global phase.
 
@@ -413,40 +414,43 @@ class CliffordTableau:
 
     def __call__(self, strings: PauliString) -> PauliString:
         """U P U^dagger for a string or an array of them."""
-        strings._match(self.xs)
+        v = strings._read()
+        if v.dimension != self.dimension or v.shape[-1] != len(self):
+            PauliString._holding(v)._match(self.xs)         # which names what differs
         q, n = self.dimension, len(self)
         if q > 2:
             # Weyl operators go to Weyl operators, and their phases are linear in the labels.
-            m = np.concatenate([strings.x, strings.z], axis=-1).reshape(math.prod(strings.shape), 2 * n)
+            m = np.concatenate([v.x, v.z], axis=-1).reshape(math.prod(v.shape[:-1]), 2 * n)
             labels = matmul(m, np.block([[self.xs.x, self.xs.z], [self.zs.x, self.zs.z]]), q)
             phase = dot(m, np.concatenate([self.xs.weyl_phase, self.zs.weyl_phase]), q)
-            x, z = (part.reshape(strings.shape + (n,)) for part in (labels[:, :n], labels[:, n:]))
-            bare = PauliString._of(x, z, np.zeros(strings.shape, dtype=np.int64), q)
-            return bare.times_phase(bare._weyl_offset() + strings.weyl_phase + phase.reshape(strings.shape))
+            x, z = (part.reshape(v.shape[:-1] + (n,)) for part in (labels[:, :n], labels[:, n:]))
+            bare = PauliString._of(x, z, np.zeros(v.shape[:-1], dtype=np.int64), q)
+            return bare.times_phase(bare._weyl_offset() + v.weyl_phase() + phase.reshape(v.shape[:-1]))
         module = _backend._choose(_BACKEND)
         if module is not None:
-            rows = strings if len(strings.shape) == 1 else PauliString._of(
-                *(part.reshape(math.prod(strings.shape), n) for part in (strings.x, strings.z)),
-                strings.phase.reshape(-1), 2)
+            rows = v if len(v.shape) == 2 else PauliString._of(
+                *(part.reshape(math.prod(v.shape[:-1]), n) for part in (v.x, v.z)),
+                v.phase.reshape(-1), 2)._read()
             made = self._products_native(module, rows)
-            return made if rows is strings else PauliString._of(
-                made.x.reshape(strings.x.shape), made.z.reshape(strings.x.shape), made.phase.reshape(strings.shape), 2)
-        order = strings.phase_order
+            return made if rows is v else PauliString._of(
+                made.x.reshape(v.x.shape), made.z.reshape(v.x.shape), made.phase.reshape(v.shape[:-1]), 2)
+        order = v.phase_order
         rows_x, rows_z = np.concatenate([self.xs.x, self.zs.x]), np.concatenate([self.xs.z, self.zs.z])
         phases = np.concatenate([self.xs.phase, self.zs.phase])
-        m = np.concatenate([strings.x, strings.z], axis=-1).reshape(math.prod(strings.shape), 2 * n)
+        m = np.concatenate([v.x, v.z], axis=-1).reshape(math.prod(v.shape[:-1]), 2 * n)
         # The product of R_0^m0 R_1^m1 ... for the rows R: each power, and w^(z x) for each pair in order.
         pairs = np.triu(matmul(rows_z, rows_x.T, q), 1)
         phase = m * phases % order
         phase = phase.sum(axis=1) + order // q * (dot(matmul(m, pairs, q), m, q)
                                                   + dot(m * (m - 1) // 2 % q, dot(rows_x, rows_z, q), q))
-        phase = (strings.phase.reshape(-1) + phase) % order
+        phase = (v.phase.reshape(-1) + phase) % order
         x, z = matmul(m, rows_x, q), matmul(m, rows_z, q)
-        return PauliString._of(x.reshape(strings.x.shape), z.reshape(strings.x.shape), phase.reshape(strings.shape), q)
+        return PauliString._of(x.reshape(v.x.shape), z.reshape(v.x.shape), phase.reshape(v.shape[:-1]), q)
 
-    def _products_native(self, module, strings):
+    def _products_native(self, module, rows):
+        """__call__ of the value of a one-axis array of strings at q = 2, in the extension."""
         images, phases = self._as_block()
-        (mx, mz), phase = strings._as_words(), strings.phase.astype(np.uint8)
+        (mx, mz), phase = rows.as_words(), rows.phase.astype(np.uint8)
         x, z = np.empty((2, *mx.shape), dtype=np.uint64)
         module.pauli_products_qubits(mx, mz, images[0], images[1], phases, len(self), x, z, phase, _backend.native_isa())
         return PauliString._of_words(x, z, phase, len(self))
@@ -758,6 +762,7 @@ def postselect_observable(state: ExtendedTableau, observable: PauliString, value
     Raises:
         ValueError: If the state gives another value for certain, or value or observable are not allowed.
     """
+    observable = observable._now()
     observable._single("postselect_observable")
     q, value = state.dimension, int(value)
     if not 0 <= value < q:

@@ -68,6 +68,7 @@ def _powers(q: int, slot: list, gates: tuple, power: np.ndarray, helper: int, qu
 
 def _with_measurements(arrays: tuple, strings: PauliString) -> tuple:
     """circuit_arrays of a circuit on n qudits, with a measurement of each string on qudit n and a RESET after it."""
+    strings = strings._now()
     n, q, count = strings.num_qudits, strings.dimension, len(strings.x)
     x, z = strings.x.astype(np.int64), strings.z.astype(np.int64)
     row, qudit = np.nonzero(x | z)
