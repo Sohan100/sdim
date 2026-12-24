@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from .circuit import Circuit
+from .circuit import Circuit, _instructions_of, _open_store
 from .gatedata import FEEDBACK_GATE_OF_PAULI, FEEDBACK_PAULIS, SWEEP_ID, _non_clifford_gate_error
 
 # The largest number of sweep values that indices may ask for, that of Stim's text.
@@ -29,7 +29,10 @@ MAX_SWEEP = 1 << 24
 
 def num_sweep_values(circuit) -> int:
     """One more than the largest index of a SWEEP gate, 0 without one."""
-    return max((op.params["index"] for op in circuit.operations if op.gate_id == SWEEP_ID), default=-1) + 1
+    store = _open_store(circuit)
+    if store is not None and not store.runs_gate((SWEEP_ID,)):
+        return 0
+    return max((op.params["index"] for op in _instructions_of(circuit) if op.gate_id == SWEEP_ID), default=-1) + 1
 
 
 def without_sweep(circuit) -> Circuit:
@@ -53,11 +56,15 @@ def _scaled(row: dict, factor: int, d: int) -> dict:
     return dict(row) if factor == 1 else {r: v * factor % d for r, v in row.items()} if factor else {}
 
 
-def record_map(circuit, resets: bool = False) -> tuple:
+def record_map(circuit, resets: bool = False, *, of_feedback: bool = False) -> tuple:
     """
     How the sweep values move the records, as the entries of a sparse matrix over Z_q. Records are numbered as in
     rec[k], M and M_X only. With `resets` they are the columns of `Program.sample_measurements`, which also
     has one for the value that each RESET found.
+
+    With `of_feedback` the map is that of the FEEDBACK gates instead, and the SWEEP gates are left out. The first
+    index is then a record: s times value[i] is what a recorded s adds directly to record[i], by the gates that
+    read it. record[i] is later than the record that is read.
 
     Returns:
         tuple: (sweep, record, value, shape), three int64 arrays and (num_sweep_values, num_records). The value s
@@ -72,7 +79,7 @@ def record_map(circuit, resets: bool = False) -> tuple:
     operations = circuit.operations
     records = sum(op.gate_id in (14, 15) for op in operations)
     column = records + (sum(op.gate_id == 16 for op in operations) if resets else 0)
-    shape = (num_sweep_values(circuit), column)
+    shape = (records if of_feedback else num_sweep_values(circuit), column)
     fed = {}                    # what a record adds to later records through FEEDBACK
     at = records
     out = {}
@@ -111,10 +118,15 @@ def record_map(circuit, resets: bool = False) -> tuple:
             c = int(op.params.get("a", op.params.get("scalar"))) % d
             xs[a], zs[a] = _scaled(xs[a], c, d), _scaled(zs[a], pow(c, -1, d), d)
         elif g == 33 or g == SWEEP_ID:
+            if of_feedback and g == SWEEP_ID:
+                continue
             x, z = FEEDBACK_PAULIS[FEEDBACK_GATE_OF_PAULI[op.params["pauli"]]]
             # A negative record counts back from the `at` records before the gate.
-            into = (fed.setdefault(op.params["rec"] + (at if op.params["rec"] < 0 else 0), {}) if g == 33
-                    else out.setdefault(op.params["index"], {}))
+            if g == 33:
+                read = op.params["rec"] + (at if op.params["rec"] < 0 else 0)
+                into = (out if of_feedback else fed).setdefault(read, {})
+            else:
+                into = out.setdefault(op.params["index"], {})
             _add(into, xs[a], x, d)
             _add(into, zs[a], z, d)
         else:

@@ -61,6 +61,7 @@ import sys
 
 import numpy as np
 
+from . import _backend
 from ._lazy_jit import _kernel
 
 # The shots of a block, as in sdim.dem (_SAMPLE_CHUNK), so the blocks have the same states.
@@ -920,14 +921,29 @@ class FastWalk:
                          and obs.flags.c_contiguous)
             tab_info, tab_keep, tab_alias, tab_coef = self.tables
 
+            walk = getattr(_backend._native(), "dem_fast_bits", None)
+
             def task(i):
+                if walk is not None and walk(bounds[i], bounds[i + 1], states, self.bin_ptr, self.bin_inv,
+                                             self.bin_kind, self.bin_rank, self.thr, self.ent_ptr, self.ent,
+                                             self.gshift, self.tab_of, tab_info, tab_keep, tab_alias, tab_coef, nd,
+                                             no, det, obs, bool(bit_packed), _LN_C, _INV_C, _backend.native_isa()):
+                    return
                 _walk_bits(bounds[i], bounds[i + 1], states, self.bin_ptr, self.bin_inv, self.bin_kind,
                            self.bin_rank, self.thr, self.ent_ptr, self.ent, self.gshift, self.tab_of, tab_info,
                            tab_keep, tab_alias, tab_coef, nd, no, det, obs, bool(bit_packed), little, byte_rows)
         else:
             tab_info, tab_keep, tab_alias, tab_coef = self.tables
 
+            walk = getattr(_backend._native(), "dem_fast_residues", None)
+
             def task(i):
+                if walk is not None and walk(bounds[i], bounds[i + 1], states, self.bin_ptr, self.bin_inv,
+                                             self.bin_kind, self.bin_rank, self.thr, self.gen_ptr, self.ent_ptr,
+                                             self.ent_tgt, self.ent_val, self.tab_of, tab_info, tab_keep, tab_alias,
+                                             tab_coef, self.dimension, self.nprime, nd, det, obs, _LN_C, _INV_C,
+                                             _backend.native_isa()):
+                    return
                 buf = np.zeros((_BLOCK, nd + no), dtype=self.work_dtype)
                 _walk_residues(bounds[i], bounds[i + 1], states, self.bin_ptr, self.bin_inv, self.bin_kind,
                                self.bin_rank, self.thr, self.gen_ptr, self.ent_ptr, self.ent_tgt, self.ent_val,

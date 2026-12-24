@@ -14,8 +14,8 @@ private until the owner has seen them.
 - Written out, the walk is `circuit.operations` item by item, also after an instruction was changed in place.
 - Reading `circuit.operations` ends the loops of the circuit, and of circuits that share its instructions (`copy()`,
   `+`), except the loops of `c * n`. `CircuitRepeatBlock(1, circuit)` holds a copy that shares nothing.
-- `repr`, `==`, `copy()`, `+`, `*`, `without_noise`, sampling and error models keep the loops. `pickle`,
-  `copy.copy`, `copy.deepcopy`, `to_stim` and `write_circuit` end them.
+- `repr`, `==`, `copy()`, `copy.copy`, `+`, `*`, `without_noise`, `to_stim`, `write_circuit`, sampling and error models
+  keep the loops. `pickle` and `copy.deepcopy` keep them for a circuit of many operations only.
 - Without the C++ extension `from_stim` unrolls `REPEAT`, and sdim writes out `c * n` of a small circuit (at most
   64 operations), so there is no loop to show.
 
