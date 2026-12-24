@@ -408,8 +408,8 @@ def _native(circuit: Circuit, name: str, *arguments):
     """What a method of the circuit object gives (native/flows.md), or None where Python has to answer, errors included."""
     if _backend._native() is None or type(circuit.num_qudits) is not int or not isprime(int(circuit.dimension)):
         return None
-    held = _circuit_core.held_of(circuit)
-    return None if held is None else getattr(held.core, name)(*arguments)
+    held = _circuit_core.readable_core(circuit)
+    return None if held is None else getattr(held[0], name)(*arguments)
 
 
 def _read_flows(circuit: Circuit, flows: list) -> list | None:

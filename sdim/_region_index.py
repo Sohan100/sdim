@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from functools import partial
 
-from ._circuit_core import held_of
+from ._circuit_core import readable_core
 from ._core_errors import _text_terms
 from ._pauli import Pauli
 from ._regions import Regions, _wanted
@@ -65,10 +65,11 @@ def regions(circuit, targets, ticks: list | None, drop_random: bool) -> FoldedRe
     """
     if type(circuit.num_qudits) is not int or ticks is not None and any(type(t) is not int for t in ticks):
         return None
-    held = held_of(circuit)
+    held = readable_core(circuit)
     if held is None:
         return None
-    _, _, _, num_detectors, num_observables = held.core.totals()
+    core, objects = held
+    _, _, _, num_detectors, num_observables = core.totals()
     total = num_detectors + num_observables
     try:
         wanted = range(total) if targets is None else _wanted(targets, num_detectors, num_observables)
@@ -76,5 +77,5 @@ def regions(circuit, targets, ticks: list | None, drop_random: bool) -> FoldedRe
         return None
     chosen = None if len(wanted) == total else wanted
     whole = chosen is not None and len(chosen) >= num_detectors and (not num_detectors or chosen[num_detectors - 1] == num_detectors - 1)
-    native = held.core.regions(held.objects, partial(_text_terms, held.core.dimension), chosen, whole, drop_random)
+    native = core.regions(objects, partial(_text_terms, core.dimension), chosen, whole, drop_random)
     return None if native is None else FoldedRegions(native, wanted, num_detectors, None if ticks is None else set(ticks))

@@ -65,7 +65,9 @@ round then has rows and params dicts of its own. Writing out refuses more than 2
 OverflowError and leaves the store as it was. `folded` tells whether there is a loop to write out.
 
 The arrays with the loops stay in `short` when they are written out. Code that reads loops asks
-`folded_store()` for a store that has them, and the rows appended since. All other code gets the
+`folded_store()` for a store that has them, and the rows appended since. What it returns is the state of
+that moment, which later changes do not reach. `written_store()` returns the same with the loops written out. The store itself is still in that state while its `version` and
+the length of its `rows` are the same. All other code gets the
 written-out rows and never sees a loop. `runs_gate()` looks for gate ids without writing anything out,
 which is all that `Program(circuit)` does.
 
@@ -79,7 +81,8 @@ Four readers in C++ take the rows with their loops:
 
 - `store_length` counts the operations as they would be written out. `len()` of a store uses it.
 - `store_sums_in_range` checks the records of the detectors. It reads each row once, since a later round has
-  at least the records of the first one before it.
+  at least the records of the first one before it. In rounds that share their instructions a lookback may not
+  leave the round.
 - `store_sums` (without loops) and `loop_reference_prep` give the detectors as offsets, records and
   coefficients. No text is made of a row that holds its terms as numbers. A text that was given is
   parsed once per row.
@@ -127,6 +130,8 @@ Circuits of a few operations are joined as lists all the same, since that takes 
   loop with `kind` bit 8 the check counts from the first record of the round, and the nearest such loop
   around a row is the one that counts. A joined store wraps the rows of a text with loops in one with 1
   repetition where records can come before them.
+- The ancilla that `from_stim` measures through stays the same in all rounds of `c * n`. `sdim._ancilla.repeat`
+  counts its uses from the rows and keeps the loop.
 - Rows of one shared call can have one slot of `params` in common, also where it holds a dict.
 
 ## Rules for code that appends or reads

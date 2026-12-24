@@ -252,14 +252,17 @@ def test_matches_gate_loop_at_large_dimension(always_compile, d, mode):
 
 
 @pytest.mark.parametrize("d", [2, 3] + LARGE_PRIMES)
-def test_memory_circuit_matches_gate_loop(d):
+@pytest.mark.parametrize("on_object", [False, True])
+def test_memory_circuit_matches_gate_loop(d, on_object, monkeypatch):
+    if not on_object:
+        monkeypatch.setattr("sdim._circuit_core.tableau_shot", lambda *_: None)
     # Large enough for the compiled loop without lowering its thresholds.
     circuit = memory_circuit(d, 25, 6)
     for mode in (dict(shots=1), dict(shots=20, raw_detector_output=True),
                  dict(shots=2, force_tableau=True)):
         with counting_runs() as runs:
             new = _simulate(circuit, 7, True, **mode)
-        assert runs[0] > 0
+        assert runs[0] > 0 or on_object and mode["shots"] == 1
         assert new == _simulate(circuit, 7, False, **mode)
 
 
@@ -342,8 +345,9 @@ def test_det_phase_shortcut_matches_the_kernel(d):
     assert checked > 50
 
 
-def test_counts_follow_every_gate(always_compile):
-    # After each shot, the X counts the runner kept must equal a fresh count.
+def test_counts_follow_every_gate(always_compile, monkeypatch):
+    # After each shot of the numba loop, the X counts the runner kept must equal a fresh count.
+    monkeypatch.setattr(tableau_runner, "_NATIVE_RUN", False)
     kept = []
     original = TableauRunner.run
 

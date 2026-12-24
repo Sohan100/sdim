@@ -61,6 +61,7 @@ import sys
 
 import numpy as np
 
+from . import _backend
 from ._lazy_jit import _kernel
 
 # The shots of a block, as in sdim.dem (_SAMPLE_CHUNK), so the blocks have the same states.
@@ -217,6 +218,8 @@ _SUB_MANY = 5    # q > 2, two generators or more: each a_g in [0, q), not all 0
 
 # A thinning threshold that means "keep every candidate" (p' equals the bin's largest).
 _KEEP_ALL = np.uint64(1 << 63)
+# A * in tab_coef (`sdim.dem._PACKED_STAR`).
+_STAR = np.uint64(0xFFFFFFFFFFFFFFFF)
 
 
 def _clz64(x):
@@ -677,7 +680,16 @@ def _walk_residues(c_lo, c_hi, states, bin_ptr, bin_inv, bin_kind, bin_rank, thr
                     alt, s0, s1, s2, s3 = _table_row(tab_info, tab_keep, tab_alias, tb, s0, s1, s2, s3)
                     base = tab_info[tb, 2] + alt * n_gen
                     for g in range(n_gen):
-                        coef[g] = tab_coef[base + g]
+                        a = tab_coef[base + g]
+                        if a == _STAR:
+                            # A * of the row: a number of its own, uniform on 1 .. q - 1.
+                            while True:
+                                r, s0, s1, s2, s3 = _next(s0, s1, s2, s3)
+                                prod = (r >> np.uint64(32)) * one_less
+                                if (prod & low32) >= thresh1:
+                                    break
+                            a = (prod >> np.uint64(32)) + np.uint64(1)
+                        coef[g] = a
                 g0 = gen_ptr[j]
                 for g in range(n_gen):
                     a = coef[g]
@@ -778,7 +790,7 @@ class FastWalk:
         mech_prob, n_gens, sizes, ent_tgt, ent_val = dem._flatten()
         if np.isnan(mech_prob).any():
             raise ValueError("a mechanism probability is NaN")
-        tables = dem._table_arrays()
+        tables = dem._table_arrays(mixed=True)
         n_mech = len(n_gens)
         mech_table = tables[0] if tables is not None else np.full(n_mech, -1, dtype=np.int64)
         gen_ptr = np.zeros(n_mech + 1, dtype=np.int64)
@@ -909,14 +921,29 @@ class FastWalk:
                          and obs.flags.c_contiguous)
             tab_info, tab_keep, tab_alias, tab_coef = self.tables
 
+            walk = getattr(_backend._native(), "dem_fast_bits", None)
+
             def task(i):
+                if walk is not None and walk(bounds[i], bounds[i + 1], states, self.bin_ptr, self.bin_inv,
+                                             self.bin_kind, self.bin_rank, self.thr, self.ent_ptr, self.ent,
+                                             self.gshift, self.tab_of, tab_info, tab_keep, tab_alias, tab_coef, nd,
+                                             no, det, obs, bool(bit_packed), _LN_C, _INV_C, _backend.native_isa()):
+                    return
                 _walk_bits(bounds[i], bounds[i + 1], states, self.bin_ptr, self.bin_inv, self.bin_kind,
                            self.bin_rank, self.thr, self.ent_ptr, self.ent, self.gshift, self.tab_of, tab_info,
                            tab_keep, tab_alias, tab_coef, nd, no, det, obs, bool(bit_packed), little, byte_rows)
         else:
             tab_info, tab_keep, tab_alias, tab_coef = self.tables
 
+            walk = getattr(_backend._native(), "dem_fast_residues", None)
+
             def task(i):
+                if walk is not None and walk(bounds[i], bounds[i + 1], states, self.bin_ptr, self.bin_inv,
+                                             self.bin_kind, self.bin_rank, self.thr, self.gen_ptr, self.ent_ptr,
+                                             self.ent_tgt, self.ent_val, self.tab_of, tab_info, tab_keep, tab_alias,
+                                             tab_coef, self.dimension, self.nprime, nd, det, obs, _LN_C, _INV_C,
+                                             _backend.native_isa()):
+                    return
                 buf = np.zeros((_BLOCK, nd + no), dtype=self.work_dtype)
                 _walk_residues(bounds[i], bounds[i + 1], states, self.bin_ptr, self.bin_inv, self.bin_kind,
                                self.bin_rank, self.thr, self.gen_ptr, self.ent_ptr, self.ent_tgt, self.ent_val,

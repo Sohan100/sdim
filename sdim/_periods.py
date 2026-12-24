@@ -643,17 +643,14 @@ def find_periods(circuit, min_saved: int = 8, min_rows: int | None = None) -> tu
         min_rows = _MIN_ROWS
     if type(operations) is not _OperationStore:
         return () if len(operations) < min_rows else _search_tuples(_from_list, operations, min_saved)
-    # The lock is held for the whole search: the exact columns are read from the store when needed.
-    with operations:
-        if operations.folded or (len(operations.rows) >> 5) + len(operations.pending) < min_rows:
-            return ()
-        if native is None:
-            # The calls are read as they are: packing them would cost more than the search.
-            return _search_tuples(_from_tuples, operations._tuples(), min_saved)
-        if operations.pending:
-            operations._pack()          # appended before the extension was loaded
-        if operations.odd:
-            return _search_tuples(_from_tuples, operations._tuples(), min_saved)
-        if not native.periods_maybe(operations, min_saved, _OBSERVABLE, _RECORD_GATES):
-            return ()
-        return _search(_from_arrays(operations), min_saved)
+    if operations.folded or (len(operations.rows) >> 5) + len(operations.pending) < min_rows:
+        return ()
+    if native is None or operations.odd:
+        # The calls are read as they are: packing them would cost more than the search.
+        return _search_tuples(_from_tuples, operations._tuples(), min_saved)
+    store = operations.written_store()      # the exact columns are read from it when needed
+    if store.odd:
+        return _search_tuples(_from_tuples, store._tuples(), min_saved)
+    if not native.periods_maybe(store, min_saved, _OBSERVABLE, _RECORD_GATES):
+        return ()
+    return _search(_from_arrays(store), min_saved)

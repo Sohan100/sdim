@@ -218,9 +218,9 @@ import numpy as np
 
 from ._lazy_jit import _kernel, njit
 from ._random import unread_draws
-from . import _magic_qubit
+from . import _backend, _magic_qubit
 from ._magic_gates import DECOMPOSITIONS, decompose
-from .gatedata import signed_t_weight, t_phase_order
+from .gatedata import OBSERVABLE_PART, SWEEP, ObservablePartsError, SweepError, _non_clifford_gate_error, signed_t_weight, t_phase_order
 from .circuit import Circuit, CircuitInstruction, operations_of
 from .dem import (_CODE_TABLE, _LINE_BATCH, _M, _M_X, _MUL, _N1, _N2, _NO_TABLES, _PROBE_COUNT, _PROBE_KIND_FLAT,
                   _PROBE_QUDIT_FLAT, _RESET, _SAMPLE_CHUNK,
@@ -260,6 +260,8 @@ _PAIR_CHUNK = 1 << 22
 _LANE_SHOTS = 100
 # `MagicSampler._draw_in_pieces` clears about this many bytes of rows at a time, which fit in the second-level cache.
 _PIECE_BYTES = 1 << 19
+# Up to this many shots `MagicSampler._draw` draws the block of its last rows together with the whole blocks.
+_TOGETHER_SHOTS = 1 << 14
 _MAX_DIMENSION = 2 ** 31 - 1
 
 
@@ -602,6 +604,10 @@ def _store_expander(d: int, gate_id):
             except KeyError:
                 return None
         qudits = pauli = None
+        # The undo of a fidelity writes a rotation as one TPP with its weight (see _magic_gates.tpp).
+        weight = params.get("_weight", 1)
+        if type(weight) is not int:
+            return None
         if gate == _CCZ:
             qudits = tuple(params["qudits"])
         elif gate in _TWO_QUDIT_MAGIC:
@@ -612,7 +618,7 @@ def _store_expander(d: int, gate_id):
                 return None
         if qudits is not None and (len(set(qudits)) != len(qudits) or any(type(q) is not int for q in qudits)):
             return None
-        key = gate, d, pauli
+        key = gate, d, pauli, weight
         ops = _EXPANSIONS.get(key)
         if ops is None:
             try:
@@ -628,10 +634,12 @@ def _store_expander(d: int, gate_id):
 
 def _parse_store(circuit: Circuit, d: int, n_qudits: int):
     """
-    `_Sweep._parse` of a circuit that still holds its gates in flat arrays, without making its instructions.
+    `_Sweep._parse` of a circuit in the C++ extension.
 
-    The C++ extension reads the arrays. The result is None when there are none, for noise with a table of
-    Pauli keys, and wherever `_parse` would raise. `_parse` then reads the circuit and raises its own errors.
+    It reads the flat arrays of the circuit, without making its instructions, or the list of instructions once there
+    is one. The result is None for noise with a table of Pauli keys, for instructions that `Circuit` would not make
+    (another class, say, or an index that is not an int), and wherever `_parse` would raise. `_parse` then reads
+    the circuit and raises its own errors.
     """
     args = _store_arguments(circuit, d, n_qudits)
     found = None if args is None else _native_stage("magic_store", *args)
@@ -639,14 +647,19 @@ def _parse_store(circuit: Circuit, d: int, n_qudits: int):
 
 
 def _store_arguments(circuit: Circuit, d: int, n_qudits: int):
-    """The arguments of magic_store for a circuit, or None if it does not hold its gates in flat arrays."""
+    """The arguments of magic_store for a circuit, or None if it holds its gates in another way than `Circuit` does."""
     # The list, not the store, when another circuit has handed out instructions that this one shares.
     operations = operations_of(circuit) if isinstance(circuit, Circuit) else None
-    if not is_store(operations) or type(circuit.dimension) is not int or type(n_qudits) is not int:
+    if type(circuit.dimension) is not int or type(n_qudits) is not int or not 0 < n_qudits < 2 ** 31:
         return None
-    if not 0 < n_qudits < 2 ** 31:
+    if is_store(operations):
+        gates = operations.flat()
+    elif type(operations) is list and circuit.operations is operations:
+        # Code that reads `Circuit.operations` turns the flat arrays into this list.
+        gates = operations, CircuitInstruction, _DECOMPOSED_NAMES
+    else:
         return None
-    return (operations.flat(), n_qudits, circuit.dimension, d, _store_resolver(d), _STORE_REFUSED, _N1,
+    return (gates, n_qudits, circuit.dimension, d, _store_resolver(d), _STORE_REFUSED, _N1,
             *(1.0 - 1 / d ** k for k in (1, 2, 4)), _class_rows(d), _store_expander(d, circuit.gate_data.get_gate_id),
             (_rotation_name(1, d), _rotation_name(-1, d)))
 
@@ -823,7 +836,11 @@ class _Sweep:
         stripped = copy.copy(circuit)
         stripped.operations = kept
         # _build_ir also draws one noise sample, which is not used.
-        ir_array, _, detector_info = Program._build_ir([stripped], 1, rng=unread_draws())
+        try:
+            ir_array, _, detector_info = Program._build_ir([stripped], 1, rng=unread_draws())
+        except ObservablePartsError as error:
+            raise _non_clifford_gate_error(SWEEP if isinstance(error, SweepError) else OBSERVABLE_PART,
+                                           "sdim.magic") from None
         gid = np.ascontiguousarray(ir_array["gate_id"], dtype=np.int64)
         qa = np.ascontiguousarray(ir_array["qudit_index"], dtype=np.int64)
         qb = np.ascontiguousarray(ir_array["target_index"], dtype=np.int64)
@@ -3624,14 +3641,14 @@ def _model_of(analysis: MagicAnalysis, merge: bool, arrays: tuple, tables: list,
 
 def _native_model(circuit: Circuit, compress: bool, merge: bool) -> tuple:
     """
-    `model` of a circuit that holds its gates in flat arrays, from one call of the C++ extension.
+    `model` of a circuit from one call of the C++ extension.
 
     Returns:
         tuple: (model, written, clash). The model is None where the Python code has to go on or to raise. `written`
             is then the `_Sweep._parse` of the circuit, or None, and `clash` says that two of its T gates do not
             commute as written, so that `_analyze` can start with `merge=True`.
     """
-    if not isinstance(circuit, Circuit) or not is_store(operations_of(circuit)):
+    if not isinstance(circuit, Circuit):
         return None, None, False
     d, n_qudits = getattr(circuit, "dimension", None), getattr(circuit, "num_qudits", None)
     if type(d) is not int:
@@ -4823,6 +4840,14 @@ def _pack_magic_rows(rows):
     return out
 
 
+def _first_rows(rows: np.ndarray, n: int) -> np.ndarray:
+    """The first n rows of an array that nothing else reads: the array itself, shorter, when it owns its data."""
+    if rows.flags.owndata:
+        rows.resize((n, rows.shape[1]), refcheck=False)
+        return rows
+    return rows[:n]
+
+
 class MagicSampler:
     """
     Draws batches of detector and observable values of a noisy Clifford+T circuit, exactly.
@@ -4934,14 +4959,16 @@ class MagicSampler:
         self._seed_sequence = seed
         self._stream = _BlockStream(seed, ahead=64)
         self._next_block = 0
-        # The last block drawn, while the calls have returned only its first rows: (det, obs, rows returned).
+        # The last block drawn, while the calls have returned only its first rows: (det, obs, rows returned), with
+        # None for the arrays where a call with a mask has not made them (`_make_rest`).
         self._rest = None
+        self._lane_item, self._lane_ns = 0, 0.0  # of `_lane_call`, set with the plan
         # (block, fired lists of the whole block) for the block of `_rest`, when a call with return_fired drew it.
         self._rest_fired = None
         self._model = model
         self._fired_layout = None
         self._counters = {"shots": 0, "fired_shots": 0, "postselected": 0, "discarded": 0}
-        self._lock = threading.RLock()  # `_draw_kept` holds it over its calls of `_draw`
+        self._lock = threading.RLock()  # `_or_go_back` takes it, also inside itself, and nothing below that does
 
     @staticmethod
     def _keep_rows(model):
@@ -5092,12 +5119,19 @@ class MagicSampler:
         shots = operator.index(shots)
         if shots < 0:
             raise ValueError(f"cannot draw {shots} shots")
-        if not (return_fired or counts or threads is not None or bit_packed or return_coins or append_observables):
-            if postselect is not None:
-                mask = _postselect_indices(postselect, self._num_detectors)
-                kept = self._draw_kept(shots, mask, None)
-                return _postselected(self.sample(shots), mask) if kept is None else kept
+        plain = not (return_fired or counts or threads is not None or bit_packed or return_coins or append_observables)
+        if plain and postselect is None:
             return self._draw(shots, False, None)
+        return self._or_go_back(self._sample, shots, postselect, return_fired, counts, threads, bit_packed, return_coins,
+                                append_observables, plain)
+
+    def _sample(self, shots: int, postselect, return_fired: bool, counts: bool, threads, bit_packed: bool,
+                return_coins: bool, append_observables: bool, plain: bool):
+        """`sample` with an option other than the default. `plain` says that the only one is `postselect`."""
+        if plain:
+            mask = _postselect_indices(postselect, self._num_detectors)
+            kept = self._draw_kept(shots, mask, None)
+            return _postselected(self._draw(shots, False, None), mask) if kept is None else kept
         from ._magic_sample import check_threads
         threads = check_threads(threads)
         if bit_packed and self._dimension != 2:
@@ -5140,19 +5174,18 @@ class MagicSampler:
         if return_coins:
             at = 3 if return_fired else 2
             result = result[:at] + (coins,) + result[at:]
-        with self._lock:
-            self._counters["shots"] += shots
-            if return_fired:
-                self._counters["fired_shots"] += shots
-            if mask is not None:
-                self._counters["postselected"] += shots
-                self._counters["discarded"] += shots - len(result[0])
         if append_observables:
             result = (np.concatenate((result[0], result[1]), axis=1),) + tuple(result[2:])
             if bit_packed:
                 result = (_pack_magic_rows(result[0]),) + result[1:]
         elif bit_packed and not packed:
             result = (_pack_magic_rows(result[0]), _pack_magic_rows(result[1])) + tuple(result[2:])
+        self._counters["shots"] += shots
+        if return_fired:
+            self._counters["fired_shots"] += shots
+        if mask is not None:
+            self._counters["postselected"] += shots
+            self._counters["discarded"] += shots - len(result[0])
         return result
 
     def predict_fired(self, detectors, fired):
@@ -5200,8 +5233,7 @@ class MagicSampler:
                 "fired_shots" (shots drawn with fired lists), "postselected" (attempted shots of
                 calls with a mask) and "discarded" (shots those calls discarded).
         """
-        with self._lock:
-            return dict(self._counters)
+        return self._or_go_back(dict, self._counters)
 
     def _fired_arrays(self) -> tuple:
         """(info_mech, always_mech, num_draws) of the walk and the layout of the coefficients per row, built once."""
@@ -5257,14 +5289,55 @@ class MagicSampler:
 
     def _draw(self, shots: int, fired: bool, threads, packed=False):
         """The next `shots` rows of the stream, (det, obs) or with `fired` (det, obs, FiredMechanisms, MagicCoins)."""
-        from ._magic_sample import coin_rows, coins_of, draw, draw_lanes, draw_walk, fired_lists, join_coins, no_coins
+        return self._or_go_back(self._draw_rows, shots, fired, threads, packed)
+
+    def _or_go_back(self, draw, *args):
+        """
+        `draw(*args)` under the lock. When it raises, also after it has moved the stream, the stream is where it was.
+
+        There is no `with` here and none in the methods below, since its end needs memory and leaves the lock held without.
+        """
+        lock = self._lock
+        outer = lock._is_owned()        # a call inside a call: the outer one gives the lock back
+        try:
+            if not outer:
+                lock.acquire()          # in the `try`, for a signal handler that raises right after it
+            block, rest, rest_fired = self._next_block, self._rest, self._rest_fired
+            try:
+                return draw(*args)
+            except BaseException:
+                # One by one, which needs no memory. To unpack a tuple can take an iterator.
+                self._next_block = block
+                self._rest = rest
+                self._rest_fired = rest_fired
+                raise
+        finally:
+            if not outer:
+                try:
+                    lock.release()      # needs no memory
+                except RuntimeError:    # the lock was not taken, since `acquire` was interrupted
+                    pass
+
+    def _draw_rows(self, shots: int, fired: bool, threads, packed):
+        """`_draw` without the way back."""
+        if self._lanes and self._lane_item and shots and not fired and not packed:
+            rows = self._lane_call(shots, threads)
+            if rows is not None:
+                return rows
+        from ._magic_sample import (coin_rows, coins_of, draw, draw_lanes, draw_walk, fired_lists, join_coins, no_coins,
+                                    team_size)
         rows = np.zeros
         if not fired and self._has_mechanisms and self._lane_plan(self._next_block * _SAMPLE_CHUNK + shots) is not None:
             # The plan clears the rows of its blocks, and the others are written whole. A plan once made is kept.
             from ._backend import output_empty as rows
         elif not fired and (self._draws_in_pieces(shots, threads) or self._shot_walk() is not None):
             from ._backend import output_empty as rows
-        if packed:
+        # A small call draws the block of its last rows together with its whole blocks, in rows past the end.
+        together = self._has_mechanisms and not fired and not packed and _SAMPLE_CHUNK < shots <= _TOGETHER_SHOTS
+        if together:
+            det = rows((shots + _SAMPLE_CHUNK, self._num_detectors), dtype=self._dtype)
+            obs = rows((shots + _SAMPLE_CHUNK, self._num_observables), dtype=self._dtype)
+        elif packed:
             det = rows((shots, (self._num_detectors + 7) // 8), dtype=np.uint8)
             obs = rows((shots, (self._num_observables + 7) // 8), dtype=np.uint8)
         else:
@@ -5297,60 +5370,105 @@ class MagicSampler:
             if fired:
                 block, raw = draw(a, self._stream, first, rows_det, rows_obs, threads, walk_arrays)
                 return block, (fired_lists(raw[:3], walk_arrays[2], layout), coins_of(raw[3:]))
-            if threads is None:
+            native = not self._axis_free and _native_magic_walk(a.axes, a.walk[0], a.walk[1], a.walk[4]) is not None
+            if threads is None or native:
                 bits = self._num_detectors if bit_packed else None
+                # The time of `magic_walk` on the circuits of the grid is within a third of this.
+                ns = 10.0 * self._draw_cost() + 3.0 * a.cost
+                team = team_size(-(-len(rows_det) // _SAMPLE_CHUNK), ns, threads) if native else 1
                 if self._draws_in_pieces(shots, threads):
-                    return self._draw_in_pieces(first, rows_det, rows_obs, bits), None
+                    return self._draw_in_pieces(first, rows_det, rows_obs, bits, team), None
                 if self._axis_free:
                     return _draw_blocks((a.cost, a.bins + a.walk), self._stream, first, rows_det, rows_obs,
                                         bits=bits, walk=self._walk_plan), None
-                return _draw_blocks((a.cost, a.bins + a.walk), self._stream, first, rows_det, rows_obs, a.axes, bits), None
+                return _draw_blocks((a.cost, a.bins + a.walk), self._stream, first, rows_det, rows_obs, a.axes, bits,
+                                    team=team, threads=threads), None
             return draw(a, self._stream, first, rows_det, rows_obs, threads), None
 
         def partial(rows, lo, hi):
             return _bit_packed_rows(rows[lo:hi]) if packed else rows[lo:hi]
 
         parts = []
-        with self._lock:
-            block, rest, rest_fired = self._next_block, self._rest, self._rest_fired
-            done = 0
-            if rest is not None:
-                rest_det, rest_obs, used = rest
-                done = min(shots, _SAMPLE_CHUNK - used)
-                det[:done] = partial(rest_det, used, used + done)
-                obs[:done] = partial(rest_obs, used, used + done)
-                if fired:
-                    if rest_fired is None or rest_fired[0] != block - 1:
-                        again_det = np.zeros((_SAMPLE_CHUNK, self._num_detectors), dtype=self._dtype)
-                        again_obs = np.zeros((_SAMPLE_CHUNK, self._num_observables), dtype=self._dtype)
-                        rest_fired = (block - 1, blocks(block - 1, again_det, again_obs)[1])
-                    parts.append(rows_of(rest_fired[1], used, used + done))
-                rest = (rest_det, rest_obs, used + done) if used + done < _SAMPLE_CHUNK else None
-            whole = (shots - done) // _SAMPLE_CHUNK * _SAMPLE_CHUNK
-            if whole:
-                block, lists = blocks(block, det[done:done + whole], obs[done:done + whole], packed)
-                if fired:
-                    parts.append(lists)
-                done += whole
-            if done < shots:
-                rest_det = np.zeros((_SAMPLE_CHUNK, self._num_detectors), dtype=self._dtype)
-                rest_obs = np.zeros((_SAMPLE_CHUNK, self._num_observables), dtype=self._dtype)
-                block, lists = blocks(block, rest_det, rest_obs)
-                det[done:] = partial(rest_det, 0, shots - done)
-                obs[done:] = partial(rest_obs, 0, shots - done)
-                if fired:
-                    rest_fired = (block - 1, lists)
-                    parts.append(rows_of(lists, 0, shots - done))
-                rest = (rest_det, rest_obs, shots - done)
-            # The stream moves on only here, so a call that raised above left it as it was.
-            self._next_block, self._rest = block, rest
-            if rest is None:
-                self._rest_fired = None
-            elif fired:
-                self._rest_fired = rest_fired
+        self._make_rest()
+        block, rest, rest_fired = self._next_block, self._rest, self._rest_fired
+        done = 0
+        if rest is not None:
+            rest_det, rest_obs, used = rest
+            done = min(shots, _SAMPLE_CHUNK - used)
+            det[:done] = partial(rest_det, used, used + done)
+            obs[:done] = partial(rest_obs, used, used + done)
+            if fired:
+                if rest_fired is None or rest_fired[0] != block - 1:
+                    again_det = np.zeros((_SAMPLE_CHUNK, self._num_detectors), dtype=self._dtype)
+                    again_obs = np.zeros((_SAMPLE_CHUNK, self._num_observables), dtype=self._dtype)
+                    rest_fired = (block - 1, blocks(block - 1, again_det, again_obs)[1])
+                parts.append(rows_of(rest_fired[1], used, used + done))
+            rest = (rest_det, rest_obs, used + done) if used + done < _SAMPLE_CHUNK else None
+        whole = (shots - done) // _SAMPLE_CHUNK * _SAMPLE_CHUNK
+        if together and whole and done + whole < shots:
+            last = done + whole
+            block = blocks(block, det[done:last + _SAMPLE_CHUNK], obs[done:last + _SAMPLE_CHUNK])[0]
+            rest = (det[last:last + _SAMPLE_CHUNK].copy(), obs[last:last + _SAMPLE_CHUNK].copy(), shots - last)
+            done = shots
+        elif whole:
+            block, lists = blocks(block, det[done:done + whole], obs[done:done + whole], packed)
+            if fired:
+                parts.append(lists)
+            done += whole
+        if done < shots:
+            rest_det = np.zeros((_SAMPLE_CHUNK, self._num_detectors), dtype=self._dtype)
+            rest_obs = np.zeros((_SAMPLE_CHUNK, self._num_observables), dtype=self._dtype)
+            block, lists = blocks(block, rest_det, rest_obs)
+            det[done:shots] = partial(rest_det, 0, shots - done)
+            obs[done:shots] = partial(rest_obs, 0, shots - done)
+            if fired:
+                rest_fired = (block - 1, lists)
+                parts.append(rows_of(lists, 0, shots - done))
+            rest = (rest_det, rest_obs, shots - done)
+        # The stream moves on only here, so a call that raised above left it as it was.
+        self._next_block, self._rest = block, rest
+        if rest is None:
+            self._rest_fired = None
+        elif fired:
+            self._rest_fired = rest_fired
+        if together:
+            det, obs = _first_rows(det, shots), _first_rows(obs, shots)
         if fired:
             return det, obs, _join_fired([p[0] for p in parts]), join_coins([p[1] for p in parts])
         return det, obs
+
+    def _lane_call(self, shots: int, threads):
+        """`_draw` of rows from the plan in one call of the extension, or None without it."""
+        native = _backend._native()
+        if native is None:
+            return None
+        self._make_rest()
+        block, rest, used = self._next_block, None, 0
+        if self._rest is not None:
+            rest_det, rest_obs, used = self._rest
+            rest = rest_det, rest_obs
+        n = (shots + used - 1) // _SAMPLE_CHUNK if used else -(-shots // _SAMPLE_CHUNK)
+        ns, team = self._lane_ns, 1
+        if n * _SAMPLE_CHUNK * ns > 5e5:
+            from ._magic_sample import _TEAM_NS, team_size
+            if n * _SAMPLE_CHUNK * ns > _TEAM_NS[1]:
+                return None  # `draw_lanes` takes long calls apart
+            team = team_size(n, ns, threads)
+        det, obs, last = native.magic_lane_call(self._lanes, self._stream.states(block, n), shots, rest, used,
+                                                self._num_detectors, self._lane_item, _backend.native_isa(), team)
+        if obs is None:
+            obs = np.empty((len(det), 0), dtype=self._dtype)
+            if last is not None:
+                last = last[0], np.empty((_SAMPLE_CHUNK, 0), dtype=self._dtype)
+        # The stream moves on only here, as in `_draw`.
+        self._next_block = block + n
+        if last is not None:
+            self._rest = (*last, (shots + used) % _SAMPLE_CHUNK)
+        elif n == 0 and used + shots < _SAMPLE_CHUNK:
+            self._rest = rest_det, rest_obs, used + shots
+        else:
+            self._rest = self._rest_fired = None
+        return (det, obs) if len(det) == shots else (det[:shots], obs[:shots])
 
     def _draws_in_pieces(self, shots: int, threads) -> bool:
         """Whether `_draw` makes these shots with `_draw_in_pieces`: one thread draws them."""
@@ -5370,7 +5488,7 @@ class MagicSampler:
         bin_ptr, bin_pmax = a.bins[:2]
         return 8.0 * (float(np.dot(bin_pmax, np.diff(bin_ptr))) + len(a.bins[5]))
 
-    def _draw_in_pieces(self, first: int, det, obs, bits) -> int:
+    def _draw_in_pieces(self, first: int, det, obs, bits, team: int = 1) -> int:
         """
         `_draw_blocks` into rows that may hold anything, a few blocks at a time.
 
@@ -5386,7 +5504,7 @@ class MagicSampler:
         for lo in range(0, len(det), step):
             piece = det[lo:lo + step], obs[lo:lo + step]
             first = _draw_blocks(arrays, self._stream, first, *piece, axes, bits,
-                                 self._walk_plan if self._axis_free else None, dirty=True)
+                                 self._walk_plan if self._axis_free else None, dirty=True, team=team)
         return first
 
     def _lane_plan(self, shots: int):
@@ -5409,6 +5527,10 @@ class MagicSampler:
             elif isa != "avx512":
                 fits = False
             plan = self._make_kept_plan(np.zeros(0, dtype=np.int64)) if fits else None
+            self._lane_ns = 10.0 * self._draw_cost()
+            self._lane_item = {np.dtype(np.uint8): 1, np.dtype(np.int64): 8}.get(np.dtype(self._dtype), 0)
+            if not self._num_detectors:
+                self._lane_item = 0
             self._lanes = False if plan is None else plan
         return self._lanes or None
 
@@ -5477,63 +5599,77 @@ class MagicSampler:
 
     def _draw_kept(self, shots: int, mask, threads):
         """
-        `_postselected(self._draw(shots, False, threads), mask)`, with the rejected shots of whole blocks not made.
+        `_postselected(self._draw(shots, False, threads), mask)`, with the rejected shots not made.
 
         Returns None, with the stream where it was, when `_kept_plan` is None or there is no whole block
         to draw.
         """
         from ._backend import _native
-        from ._magic_sample import draw_kept, draw_kept_rows, draw_walk_kept
-        with self._lock:
-            used = self._rest[2] if self._rest is not None else _SAMPLE_CHUNK
-            whole = (shots - (_SAMPLE_CHUNK - used)) // _SAMPLE_CHUNK
-            if whole < 1 or not len(mask):
-                return None
-            walk = self._shot_walk()
-            plan = self._kept_plan(mask) if walk is None else walk
-            if plan is None:
-                plan = walk = self._free_walk(whole * _SAMPLE_CHUNK)
-            if plan is None:
-                return None
-            before = self._next_block, self._rest, self._rest_fired
-            try:
-                head = self._draw(_SAMPLE_CHUNK - used, False, threads) if used < _SAMPLE_CHUNK else None
-                first = self._next_block
-                shape = whole, self._num_detectors, self._num_observables
-                if walk is not None:
-                    middle = draw_walk_kept(walk, self._draw_cost(), self._stream.states(first, whole), mask, shape,
-                                           self._dtype, threads)
-                    inner = len(middle[0])
-                elif isinstance(plan, np.ndarray):
-                    middle = draw_kept_rows(self._arrays, self._stream, first, plan, mask.astype(np.int64),
-                                            shape, self._dtype, threads)
-                    inner = len(middle[0])
-                else:
-                    middle = None
-                    inner, at, rows = draw_kept(plan, self._draw_cost() / 2, self._stream.states(first, whole), whole,
-                                                threads)
-                self._next_block = first + whole
-                left = shots - whole * _SAMPLE_CHUNK - (_SAMPLE_CHUNK - used)
-                tail = self._draw(left, False, threads) if left else None
-            except BaseException:
-                self._next_block, self._rest, self._rest_fired = before
-                raise
+        from ._magic_sample import draw_kept, draw_walk_kept
+        used = self._rest[2] if self._rest is not None else _SAMPLE_CHUNK
+        whole = (shots - (_SAMPLE_CHUNK - used)) // _SAMPLE_CHUNK
+        if whole < 1 or not len(mask):
+            return None
+        walk = self._shot_walk()
+        plan = self._kept_plan(mask) if walk is None else walk
+        if plan is None:
+            plan = walk = self._free_walk(whole * _SAMPLE_CHUNK)
+        if plan is None:
+            return None
+        if isinstance(plan, np.ndarray):
+            return self._draw_kept_blocks(shots, mask, plan, used, whole, threads)
+        # The C++ walks take the parts of blocks as well. A block is a function of its state, so the walk starts again
+        # in the block of `_rest`, and the last block is not made in full before a call needs its other shots.
+        skip = used % _SAMPLE_CHUNK
+        first = self._next_block - (skip > 0)
+        n = -(-(skip + shots) // _SAMPLE_CHUNK)
+        stop = skip + shots - (n - 1) * _SAMPLE_CHUNK
+        states = self._stream.states(first, n)
+        if walk is not None:
+            det, obs = draw_walk_kept(walk, self._draw_cost(), states, mask, (n, self._num_detectors, self._num_observables),
+                                      self._dtype, threads, (skip, stop))
+        else:
+            kept, at, rows = draw_kept(plan, self._draw_cost() / 2, states, n, threads, (skip, stop))
+            det = np.zeros((kept, self._num_detectors), dtype=self._dtype)
+            obs = np.zeros((kept, self._num_observables), dtype=self._dtype)
+            if not _native().magic_kept_rows(at, rows, det, obs):
+                raise RuntimeError("the kept rows do not fit the sampler's arrays")
+        # The stream moves on only here, as in `_draw`.
+        self._next_block, self._rest_fired = first + n, None
+        self._rest = (None, None, stop) if stop < _SAMPLE_CHUNK else None
+        return det, obs, shots - len(det)
+
+    def _draw_kept_blocks(self, shots: int, mask, fixed, used: int, whole: int, threads):
+        """`_draw_kept` with the compiled Python walk, which draws the parts of blocks at both ends in full."""
+        from ._magic_sample import draw_kept_rows
+        before = self._next_block, self._rest, self._rest_fired
+        try:
+            head = self._draw(_SAMPLE_CHUNK - used, False, threads) if used < _SAMPLE_CHUNK else None
+            first = self._next_block
+            middle = draw_kept_rows(self._arrays, self._stream, first, fixed, mask.astype(np.int64),
+                                    (whole, self._num_detectors, self._num_observables), self._dtype, threads)
+            self._next_block = first + whole
+            left = shots - whole * _SAMPLE_CHUNK - (_SAMPLE_CHUNK - used)
+            tail = self._draw(left, False, threads) if left else None
+        except BaseException:
+            self._next_block, self._rest, self._rest_fired = before
+            raise
         ends = [None if part is None else _postselected(part, mask) for part in (head, tail)]
-        n_head, n_tail = (0 if part is None else len(part[0]) for part in ends)
-        kept = n_head + inner + n_tail
-        if middle is not None:
-            parts = [part[:2] for part in (ends[0], middle, ends[1]) if part is not None]
-            det, obs = parts[0] if len(parts) == 1 else (np.concatenate(rows) for rows in zip(*parts))
-            return det, obs, shots - kept
-        det = np.zeros((kept, self._num_detectors), dtype=self._dtype)
-        obs = np.zeros((kept, self._num_observables), dtype=self._dtype)
-        for part, lo in ((ends[0], 0), (ends[1], kept - n_tail)):
-            if part is not None:
-                det[lo:lo + len(part[0])] = part[0]
-                obs[lo:lo + len(part[1])] = part[1]
-        if not _native().magic_kept_rows(at + n_head, rows, det, obs):
-            raise RuntimeError("the kept rows do not fit the sampler's arrays")
-        return det, obs, shots - kept
+        parts = [part[:2] for part in (ends[0], middle, ends[1]) if part is not None]
+        det, obs = parts[0] if len(parts) == 1 else (np.concatenate(rows) for rows in zip(*parts))
+        return det, obs, shots - len(det)
+
+    def _make_rest(self) -> None:
+        """Draws the block of `_rest` where a call with a mask has left it undrawn. The caller holds the lock."""
+        if self._rest is None or self._rest[0] is not None:
+            return
+        block, rest = self._next_block, self._rest
+        try:
+            self._next_block, self._rest = block - 1, None
+            det, obs = self._draw_rows(_SAMPLE_CHUNK, False, 1, False)
+            rest = det, obs, rest[2]
+        finally:
+            self._next_block, self._rest = block, rest
 
     def _fault_rows(self, faults) -> tuple:
         """The rows and coefficients of fault pairs (mechanism, coefficients), as `MagicModel.fault` reads them."""
@@ -5586,7 +5722,7 @@ class MagicSampler:
 
 
 def compile_sampler(source, seed: int | Sequence[int] | np.random.SeedSequence | None = None, dtype=np.int64, *,
-                    merge: bool = True, p_factor: float | None = None) -> MagicSampler:
+                    merge: bool = True, p_factor: float | None = None, _state: bool = False) -> MagicSampler:
     """
     Compiles an exact sampler of the detectors and observables of a noisy Clifford+T circuit.
 
@@ -5654,7 +5790,24 @@ def compile_sampler(source, seed: int | Sequence[int] | np.random.SeedSequence |
         raise TypeError(f"compile_sampler takes a Circuit or a MagicModel, or the MagicDetectorErrorModel of one, "
                         f"not {type(source).__name__}")
     _sample_dtype(dtype, source.dimension)
-    return MagicSampler(model(source, merge=merge), seed, dtype)
+    made = None
+    if _state:
+        # When two T gates do not commute even after every merge, `model` refuses the circuit for sure.
+        from . import _magic_engine
+        with _gc_paused():
+            made, written, clash = _native_model(source, True, merge)
+            sweep = _Sweep(source, written=written) if clash else None
+            quiet = _magic_engine.clashing(sweep) if clash else None
+        if quiet is not None:
+            return _magic_engine.StateSampler(source, seed, dtype, strict=True, _sweep=sweep, _quiet=quiet)
+    try:
+        return MagicSampler(model(source, merge=merge) if made is None else made, seed, dtype)
+    except MagicCircuitError as error:
+        # `_state` is private: circuits whose T gates do not commute then go to the state engine.
+        from . import _magic_engine
+        if not _state or error.code not in _magic_engine.CODES:
+            raise
+    return _magic_engine.StateSampler(source, seed, dtype, strict=True)
 
 
 # ------------------------------------------------------------------------------ exact correction after decoding

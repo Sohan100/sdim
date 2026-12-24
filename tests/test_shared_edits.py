@@ -2,17 +2,34 @@
 An instruction that is changed after its circuit was copied or joined counts in every circuit that shares it, in
 every way sdim compiles a circuit.
 """
+import os
 import random
+import tempfile
 
 import numpy as np
 import pytest
 
 import sdim.circuit as module
-from sdim import Circuit, Program, _backend, _frame_forward, magic
+from sdim import Circuit, Program, _backend, _circuit_core, _frame_forward, magic, read_circuit, write_circuit
+from sdim._clifford_tableau import CliffordTableau
+from sdim._diagrams import circuit_text
+from sdim._feedback_rewrite import rewrite
+from sdim._loop_text import to_stim_loops
+from sdim._observables import has_parts
 from sdim._pauli_run import _operations
+from sdim._pauli_string import PauliString
 from sdim._periods import find_periods
+from sdim._symbol_run import SymbolRun, one_shot
 from sdim.dem import DetectorErrorModel
+from sdim.program import _sample_row
 from sdim.stim_io import from_stim, to_stim
+
+
+@pytest.fixture(autouse=True)
+def short_texts_too(monkeypatch):
+    """Files of any length are read into an object, as long ones are."""
+    monkeypatch.setattr("sdim.circuit_io._SMALL_TEXT", 0)
+
 
 NATIVE = _backend._native() is not None
 NOISE, FLIP = 1, 2      # the places of the N1 and the X in _body
@@ -75,6 +92,27 @@ def _model(circuit):
             [np.asarray(x).tolist() for x in model.compile_sampler(seed=7).sample(40)])
 
 
+def _file(circuit):
+    with tempfile.TemporaryDirectory() as folder:
+        write_circuit(circuit, "c.chp", directory=folder)
+        with open(os.path.join(folder, "c.chp")) as file:
+            return file.read()
+
+
+def _object(circuit):
+    """Frames of the circuit object, for the extension."""
+    held = _circuit_core.held_of(circuit) if NATIVE else None
+    return held and [np.asarray(x).tolist() for x in _circuit_core.frame_shots(held.core, 30, 5, np.int64, held.objects)]
+
+
+def _held(circuit):
+    """Frames of the object that a store keeps, or of the list if it can't answer any more."""
+    held = _circuit_core.held_core(circuit) if NATIVE else None
+    if held is None:
+        return _object(circuit)
+    return [np.asarray(x).tolist() for x in _circuit_core.frame_shots(held[0], 30, 5, np.int64, held[1])]
+
+
 PATHS = {
     "detectors": lambda c: _seeded(lambda: Program(c).sample_detectors(30)),
     "many detectors": lambda c: _seeded(lambda: Program(c).sample_detectors(700)),
@@ -86,8 +124,68 @@ PATHS = {
     "magic": _model,
     "pauli run": lambda c: [x.tolist() for x in _operations(c)[1:4]],
     "text": lambda c: (str(c), to_stim(c) if c.dimension == 2 else None),
+    "one detector shot": lambda c: _seeded(lambda: Program(c).sample_detectors(1)),
+    "one record": lambda c: _seeded(lambda: Program(c).sample_measurements(1)),
+    "diagram": lambda c: str(circuit_text(c)),
+    "file": _file,
+    "feedback": lambda c: str(rewrite(c).circuit),
+    "observables": lambda c: has_parts(c),
+    "object": lambda c: _object(c),
+    "held object": lambda c: _held(c),
     "periods": lambda c: find_periods(c, 2, 1) and None,
 }
+
+
+def _bare(q, first="X", ends=()):
+    """Without noise. The first gate decides the record of an M."""
+    circuit = Circuit(2, q)
+    for name in (first, *ends, *["H", "P"] * 7):
+        circuit.add_gate(name, 0)
+    return circuit
+
+
+def _through(circuit):
+    """What Pauli strings and a tableau become in a circuit."""
+    q = circuit.dimension
+    strings = [PauliString.weyl(x, z, q) for x, z in (([1, 0], [0, 0]), ([0, 0], [1, 0]), ([1, 1], [1, 1]))]
+    tableau = CliffordTableau.from_circuit(circuit)
+    return [str(s.after(circuit)) for s in strings], [str(s.before(circuit)) for s in strings], str(tableau)
+
+
+# Noiseless shots. Each gets circuits of its own, since one that makes the instructions would hide the arrays from the next.
+SHOTS = {
+    "one shot": lambda c: one_shot(c, 1).tolist(),
+    "symbols": lambda c: SymbolRun(c).sample(3, 1).tolist(),
+    "records": lambda c: _seeded(lambda: Program(c).sample_measurements(5)),
+    "record": lambda c: _seeded(lambda: Program(c).sample_measurements(1)),
+    "tableau": lambda c: _seeded(lambda: Program(c).sample_measurements(1, method="tableau")),
+    "simulate": lambda c: _seeded(lambda: [r.measurement_value for r in Program(c).simulate(1)]),
+    # None from _sample_row leaves the shot to the Program, which gives the same row.
+    "row": lambda c: _seeded(lambda: row if (row := _sample_row(c)) is not None else
+                             Program(c).sample_measurements(1, method="tableau")),
+    "loops": lambda c: to_stim_loops(c) if c.dimension == 2 else None,
+}
+
+
+@pytest.mark.parametrize("path", ("strings", *SHOTS))
+@pytest.mark.parametrize("join", JOINS)
+@pytest.mark.parametrize("q", (2, 3, 7))
+def test_a_changed_gate_without_noise(q, join, path, monkeypatch):
+    run, ends = (_through, ()) if path == "strings" else (SHOTS[path], ("M", "RESET"))
+    # "add other" joins with a _body.
+    monkeypatch.setitem(globals(), "_body", lambda q: _bare(q, "X", ends))
+    names = _bare(q, "Z").operations[0]
+    for compiled_before in (False, True):
+        for first in (0, 1):
+            pair = JOINS[join](_bare(q, "X", ends))
+            before = run(pair[1 - first])
+            if not compiled_before:
+                pair = JOINS[join](_bare(q, "X", ends))
+            op = pair[first].operations[0]
+            op.gate_id, op.gate_name, op.name = names.gate_id, names.gate_name, names.name
+            for circuit in (pair[1 - first], pair[first]):
+                assert run(circuit) == run(_listed(circuit)), (compiled_before, first)
+            assert run(pair[first]) != before or path == "loops" and q > 2
 
 
 def _change(circuit, what, q):
@@ -206,8 +304,19 @@ def test_the_magic_arrays_of_a_shared_circuit():
     x = _body(3, t_gate=True) * 5
     y = x * 1
     x.operations[NOISE].params["prob"] = 0.4
-    assert magic._store_arguments(y, 3, 2) is None
-    assert magic._native_model(y, True, False) == (None, None, False)
+    gates = magic._store_arguments(y, 3, 2)[0]
+    assert type(gates) is tuple and gates[0] is y.operations        # the list that has the change, not the arrays
+    made, _, clash = magic._native_model(y, True, False)
+    assert not clash and (made is not None) == NATIVE
+    if NATIVE:
+        with _backend._without_native():
+            want = magic.model(_listed(y), merge=False)
+            old = magic.model(_listed(_body(3, t_gate=True) * 5), merge=False)
+        assert want.probability.tolist() != old.probability.tolist()
+        names = [name for name, value in vars(want).items() if type(value) is np.ndarray]
+        assert "probability" in names
+        for name in names:
+            assert np.array_equal(getattr(made, name), getattr(want, name)), name
 
 
 def _state(circuit):
@@ -232,3 +341,28 @@ def test_the_ancilla_of_circuits_that_could_share_their_arrays(monkeypatch):
         assert found[0] == found[1]
         assert found[0][0] == found[0][1]
         assert found[0][0] == _state(from_stim("\n".join(texts)))
+
+
+@pytest.mark.parametrize("used", (False, True))
+@pytest.mark.parametrize("join", JOINS)
+@pytest.mark.parametrize("q", (2, 3))
+def test_a_circuit_from_a_file(q, join, used, monkeypatch, tmp_path):
+    """Its detector shots run on the object of the store, which has read no gates before the change."""
+    monkeypatch.setenv("SDIM_FRAME_EVENTS", "1")
+    monkeypatch.setattr(_frame_forward, "takes_few", lambda store: True)
+    write_circuit(_body(q), "c.chp", directory=str(tmp_path))
+    for what in ("prob", "qudit"):
+        for first in (0, 1):
+            read = read_circuit(str(tmp_path / "c.chp"))
+            assert read.__dict__["operations"].unread is not None or not NATIVE
+            if used:
+                PATHS["one detector shot"](read)
+            pair = JOINS[join](read)
+            if used:
+                for circuit in pair:
+                    PATHS["one detector shot"](circuit)
+            _change(pair[first], what, q)
+            for circuit in (pair[1 - first], pair[first]):
+                plain = _listed(circuit)
+                for name in ("one detector shot", "detectors", "held object"):
+                    assert PATHS[name](circuit) == PATHS[name](plain), (what, first, name)

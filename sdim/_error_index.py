@@ -13,7 +13,7 @@ from collections.abc import Sequence
 
 import numpy as np
 
-from ._circuit_core import held_of
+from ._circuit_core import readable_core
 from ._core_errors import FoldedErrorModel, _table_rows
 from ._model_store import ModelStore as _ModelStore
 from ._gc import _gc_paused
@@ -54,19 +54,19 @@ def _table_kinds(core, objects, q: int):
 
 def error_walk(circuit):
     """The FoldedErrorModel of a circuit and its tables for the extension, or None if Python has to take the circuit."""
-    held = held_of(circuit)
+    held = readable_core(circuit)
     if held is None:
         return None
-    objects = held.objects
+    core, objects = held
     if objects:
         # A gate whose table has no rows is a gate without responses, which `sdim._explain` refuses.
-        read = _table_rows(held.core, objects, held.core.dimension)
+        read = _table_rows(core, objects, core.dimension)
         if read is None or not all(rows for _, _, rows in read[0]):
             return None
-    folded = FoldedErrorModel.from_core(held.core, objects)
+    folded = FoldedErrorModel.from_core(core, objects)
     if folded is None:
         return None
-    kinds = _table_kinds(held.core, objects, folded.dimension) if objects else []
+    kinds = _table_kinds(core, objects, folded.dimension) if objects else []
     return None if kinds is None else (folded, kinds)
 
 

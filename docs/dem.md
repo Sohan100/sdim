@@ -231,6 +231,24 @@ outcomes = Program(circuit).sample_measurements(1000, method='phase_space')
 assert (outcomes[:, 0] == outcomes[:, 1]).all()
 ```
 
+## Observables with a number and Pauli products
+
+This form is internal and off for now (`sdim.gatedata._OBSERVABLE_PARTS`), so its names can still change. A `LOGICAL_OBSERVABLE` can have an `index`, and lines with the same index add up over the whole circuit, also when circuits are joined or repeated. Lines without an index follow after the largest index, in their order. A line with an index can also read a Pauli product at its place in the circuit, without measuring it.
+
+A product $\prod_j X_j^{a_j} Z_j^{b_j}$ has the eigenvalues $\omega^s$. An error $\prod_j X_j^{x_j} Z_j^{z_j}$ moves $s$ by $\sum_j (b_j x_j - a_j z_j)$ mod $q$, and the line adds this shift. The signs match the records as follows.
+
+| Line | It adds |
+|---|---|
+| `expr="rec[-1]"` after `M` on qudit 0 | the shift of the record |
+| `expr="rec[-1]"` after `M_X` on qudit 0 | the shift of the record |
+| `pauli="Z0"` | the shift that the record of `M` would have |
+| `pauli="X0"` | minus the shift that the record of `M_X` would have |
+| `pauli="X0*Z1"` | the sum of the lines `X0` and `Z1` |
+
+At $q = 2$ the signs vanish. For the difference of end and start, a memory experiment reads the inverse product at the start, such as `X0^-1`.
+
+The detector samplers and the error model read these lines. Measurement samplers leave a Pauli product out, since it moves no record. Every other part of sdim refuses the lines by name.
+
 ## Threads, forks and iterators
 Threads sharing a `Program` take turns running it and reading its results or tableau. Each read sees the last completed state, not necessarily the reading thread's own shot. Calls to `Circuit.add_gate` and `add_gates` on a program's circuits can run between simulations, not midway through a run. Programs using the same circuit also take turns. For parallel simulations use separate circuits and programs. Python and NumPy still use their process-wide random streams: thread scheduling determines draw order, so serialize calls and seeding for reproducibility.
 

@@ -44,7 +44,7 @@ public:
     // meaning of FrameForward.read_plain, or -1 for a store that has changed. Nothing has been drawn then.
     nb::object first(nb::handle store, int64_t n, int64_t q, int64_t per_word, int64_t fill_width, nb::handle factor_of,
                      int64_t shots, nb::handle dtype, bool packed) const {
-        if (store_slots.rows < 0) return nb::int_(0);       // no gate has been added to any circuit yet
+        check_store(store);
         SmallFrame* frame = nullptr;
         nb::object plan = new_small_frame(n, q, frame);
         int64_t rows = 0;

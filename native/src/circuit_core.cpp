@@ -484,7 +484,8 @@ const Name& name_of(std::string_view s) {
 
 class TextReader {
 public:
-    TextReader(std::string_view text, CircuitCore& out) : p_(text.data()), end_(p_ + text.size()), c_(out), q_(out.dimension()) {}
+    TextReader(std::string_view text, CircuitCore& out, I64 most)
+        : p_(text.data()), end_(p_ + text.size()), c_(out), q_(out.dimension()), most_(most) {}
 
     void read() {
         while (true) {
@@ -732,10 +733,9 @@ private:
         const auto [rounds, inside] = lines_.back();
         lines_.pop_back();
         const I64 all = std::max<I64>(inside, 1);
-        if (rounds > kMostOperations / all) throw Leave{};
+        if (rounds > most_ / all) throw Leave{};
         lines_.back().second += rounds * all - 1;       // without the line of the REPEAT
-        if (lines_.back().second > kMostOperations) throw Leave{};
-        if (c_.totals().operations > kMostOperations) throw Leave{};
+        if (lines_.back().second > most_) throw Leave{};
     }
 
     void instruction() {
@@ -863,11 +863,10 @@ private:
         }
     }
 
-    static constexpr I64 kMostOperations = 100000000;
     static constexpr double kMostObservables = 4096;
     const char *p_, *end_;
     CircuitCore& c_;
-    I64 q_;
+    I64 q_, most_;
     std::vector<I32> words_;
     std::vector<std::pair<I64, I64>> lines_{{1, 0}};        // of the circuit and the open loops: rounds, and lines so far
     std::vector<std::vector<I64>> observables_;     // records from the start
@@ -875,10 +874,10 @@ private:
 
 }  // namespace
 
-std::shared_ptr<CircuitCore> read_core(std::string_view text, I64 q) {
+std::shared_ptr<CircuitCore> read_core(std::string_view text, I64 q, I64 most) {
     auto core = std::make_shared<CircuitCore>(0, q);
     try {
-        TextReader(text, *core).read();
+        TextReader(text, *core, std::clamp<I64>(most, 0, I64{1} << 61)).read();
     } catch (const Leave&) {
         return nullptr;
     } catch (const std::logic_error&) {     // a pair that isn't one, or a qudit twice in it

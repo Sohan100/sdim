@@ -5,7 +5,7 @@ from itertools import product
 import numpy as np
 import pytest
 
-from sdim import Circuit
+from sdim import Circuit, gatedata
 from sdim._flows import Flow, _Program, flow_generators, has_all_flows, has_flow, solve_flow_measurements
 from sdim._pauli import Pauli
 from sdim.unitary import generate_h_matrix, generate_p_matrix, weyl_matrix
@@ -316,3 +316,16 @@ def test_flow_text_as_stim_writes_it():
     circuit.add_gate("X", 0)
     circuit.add_gate("M", 0)
     assert has_flow(circuit, "1 -> -rec[0]") and not has_flow(circuit, "1 -> rec[0]")
+
+
+def test_sweeps_and_numbered_observables_are_refused(monkeypatch):
+    monkeypatch.setattr(gatedata, "_SWEEP_VALUES", True)
+    monkeypatch.setattr(gatedata, "_OBSERVABLE_PARTS", True)
+    swept, numbered = Circuit(1, 3), Circuit(1, 3)
+    swept.add_gate("SWEEP", 0, index=0, pauli="X")
+    numbered.add_gate("LOGICAL_OBSERVABLE", index=0, pauli="Z0")
+    for circuit, words in ((swept, "flows does not support SWEEP"), (numbered, "flows does not support LOGICAL_OBS")):
+        with pytest.raises(ValueError, match=words):
+            flow_generators(circuit)
+        with pytest.raises(ValueError, match=words):
+            has_flow(circuit, "Z0 -> Z0")
