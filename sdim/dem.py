@@ -374,6 +374,7 @@ import opcode
 import operator
 import os as _os
 import re
+import stat
 import threading
 import types
 import warnings
@@ -1142,6 +1143,16 @@ def _read_table_line(line: str, number: int, tables: dict, has_mechanisms: bool,
     return fields[1], table, width
 
 
+def _dimension_check(check_dimension_prime: bool, dimension: list):
+    """The extension's callback for a DIMENSION line, which puts the dimension in the list `dimension`."""
+    def on_dimension(number, value):
+        if check_dimension_prime and not _is_prime(value):
+            raise ValueError(f"line {number}: DIMENSION {value} is not prime; compact qudit DEMs "
+                             "require a prime dimension (Z_d must be a field)")
+        dimension.append(value)
+    return on_dimension
+
+
 def _read_dem_native(cls, text: str, check_dimension_prime: bool):
     """
     The model of `text` read by sdim._native's read_dem, or None without the extension or for text
@@ -1154,31 +1165,55 @@ def _read_dem_native(cls, text: str, check_dimension_prime: bool):
     tables: dict = {}
     dimension = []
 
-    def on_dimension(number, value):
-        if check_dimension_prime and not _is_prime(value):
-            raise ValueError(f"line {number}: DIMENSION {value} is not prime; compact qudit DEMs "
-                             "require a prime dimension (Z_d must be a field)")
-        dimension.append(value)
-
     def on_table(number, line, has_mechanisms):
         name, table, width = _read_table_line(line, number, tables, has_mechanisms, dimension[0])
         return name, table, table.probability, width
 
     with _gc_paused():
-        out = native.read_dem(text, ErrorMechanism, on_dimension, on_table, cls is DetectorErrorModel)
-    if out is None:
+        out = native.read_dem(text, ErrorMechanism, _dimension_check(check_dimension_prime, dimension), on_table,
+                              cls is DetectorErrorModel)
+    return None if out is None else _model_read(cls, text.split("\n", 1)[0], out)
+
+
+# A file of at least this many bytes is read block by block (`_read_dem_file`).
+_LARGE_FILE = 1 << 20
+
+
+def _read_dem_file(cls, path, check_dimension_prime: bool):
+    """
+    The model in a large file, read by sdim._native's read_dem_file without the whole text in memory.
+    None for a small file, for a path that is no regular file, without the extension, for text that
+    reader does not take and for a model it refuses: `read_from_file` then reads the text.
+    """
+    native = _backend._native()
+    read = getattr(native, "read_dem_file", None)
+    if read is None or cls is not DetectorErrorModel:
         return None
+    with open(path, "rb", buffering=0) as file:
+        about = _os.fstat(file.fileno())
+        if not stat.S_ISREG(about.st_mode) or about.st_size < _LARGE_FILE:
+            return None
+        try:
+            with _gc_paused():
+                out = read(file, _dimension_check(check_dimension_prime, []))
+        except ValueError:                 # the text may have an earlier error
+            return None
+    return None if out is None else _model_read(cls, *out)
+
+
+def _model_read(cls, first_line: str, out: tuple):
+    """The model of what sdim._native's read_dem returned for a text with this first line."""
     q, num_detectors, num_observables, approximate, labels, mechanisms = out
     dem = cls(q)
     dem.num_detectors, dem.num_observables, dem.approximate = num_detectors, num_observables, approximate
-    lines = text.split("\n", 1)[0]
-    verbatim = lines.lstrip().startswith("#") and _V1_HEADER_TAG in lines
+    verbatim = first_line.lstrip().startswith("#") and _V1_HEADER_TAG in first_line
     det_labels, obs_labels = {}, {}
     for detector, index, label in labels:
         (det_labels if detector else obs_labels)[index] = label if verbatim or not label else _read_label(label)
     dem.mechanisms = _ModelStore.read(*mechanisms) if type(mechanisms) is tuple else mechanisms
-    dem.detector_labels = [det_labels.get(i, "") for i in range(num_detectors)]
-    dem.observable_labels = [obs_labels.get(i, "") for i in range(num_observables)]
+    dem.detector_labels, dem.observable_labels = (
+        [labels.get(i, "") for i in range(count)] if labels else [""] * count
+        for labels, count in ((det_labels, num_detectors), (obs_labels, num_observables)))
     return dem
 
 
@@ -2471,6 +2506,9 @@ class DetectorErrorModel:
         obs_labels: dict = {}
         mechanisms = []
         seen = set()
+        read = _read_dem_file(cls, Path(path), check_dimension_prime)
+        if read is not None:
+            return read
         text = Path(path).read_text(encoding="utf-8")
         read = _read_dem_native(cls, text, check_dimension_prime)
         if read is not None:
