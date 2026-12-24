@@ -11,7 +11,7 @@ we choose between forms and relations by what they cost:
    more than about LONG terms for each record, and the circuit takes relations.
 3. If the relations have too many terms as well, we take the long forms, up to the same number of terms.
 
-4. A circuit with noise takes relations.  At q > 2 and from _DENSE_QUDITS qudits on, the search is slower than several
+4. A circuit with noise takes relations.  At q > 2 and from DENSE_QUDITS qudits on, the search is slower than several
    shots of the default sampler if the sums of records reach many qudits.  `is_dense` finds this from a
    few strings, and the default sampler has the circuit.
 
@@ -34,7 +34,7 @@ from ._measurement_records_kernel import _transposed_gates
 from ._pauli_run import _operations
 from ._primes import isprime
 from ._symbol_run import _N1, _N2, SymbolRun, _digit_words, circuit_arrays
-from .circuit import _ROW_TYPE, _OperationStore, operations_of
+from .circuit import operations_of
 
 # The run keeps up to one number for each qudit and record.  This is the most that they may take, in bytes.  The most
 # terms are those of the relations, _MOST_TERMS in sdim._measurement_records, and take 12 bytes each.
@@ -47,9 +47,9 @@ _SMALL, _FEW_QUDITS = (4096, 1024), 256
 # At q > 2, the qudits from which on a first shot comes from the tableau, and the records up to which some plan is sure to
 # serve the circuit later.  The forms of r records have at most (r / 2)^2 terms, and r / 2 more for the random ones.
 _SHOT_QUDITS, _SHOT_RECORDS = 32, 1 << 12
-# A circuit with noise on so many qudits is dense if a single Z goes to _DENSE_SPREAD qudits on average.  In the memory
-# of a surface code it goes to about 4.
-_DENSE_QUDITS, _DENSE_SPREAD = 128, 8
+# A circuit with noise on records.DENSE_QUDITS qudits or more is dense if a single Z goes to _DENSE_SPREAD qudits on
+# average.  In the memory of a surface code it goes to about 4.
+_DENSE_SPREAD = 8
 _STRINGS = 32
 
 _MUL = 22
@@ -145,28 +145,11 @@ def as_relations(run: SymbolRun) -> tuple:
     return ends, rows, factors, constants
 
 
-def _has_noise(circuit) -> bool:
-    """
-    Whether an open store without loops has a noise gate. Reading its gates in the usual way makes a dict for each noise
-    gate, which the store then lists as given out, so a kept plan would not be trusted. False for anything else, whose
-    gates are read.
-    """
-    store = operations_of(circuit)
-    if type(store) is not _OperationStore or store.closed or store.odd:
-        return False
-    with store:
-        store._packed()
-        if store.folded or store.closed:
-            return False
-        gates = np.frombuffer(bytes(store.rows), dtype=_ROW_TYPE)["gate"]
-        return bool(((gates == _N1) | (gates == _N2)).any())
-
-
 def _joined(circuits: list, q: int) -> tuple | None:
     """The arrays of circuit_arrays for circuits one after the other, or None if one has something else than gates."""
     parts = []
     for circuit in circuits:
-        if circuit.dimension != q or _has_noise(circuit):
+        if circuit.dimension != q or records.has_noise(circuit):
             return None
         try:
             parts.append(circuit_arrays(circuit))
@@ -344,7 +327,7 @@ def _known_dense(program, circuits: list, n: int, q: int) -> bool:
 
 def dense_for(program, circuits: list, n: int, q: int) -> bool:
     """Whether the default sampler serves circuits because they are dense, whatever basis state they start in."""
-    if q == 2 or n < _DENSE_QUDITS:
+    if q == 2 or n < records.DENSE_QUDITS:
         return False
     return is_dense(circuits, n, q) if program is None else _known_dense(program, circuits, n, q)
 

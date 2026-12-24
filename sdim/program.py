@@ -979,18 +979,14 @@ def _chain():
 _FEW_SHOTS = 512
 
 
-def _events_at(dimension: int) -> bool:
-    """Whether the frame shots of this dimension draw noise events when sdim._streams.EVENTS is on."""
-    return isprime(dimension) or _FIXED_REFERENCE
-
-
 def _frame_forward(program):
     """
     sdim._frame_forward when the frame shots of a program draw noise events, else None. None too for a program that makes its
     own shots (see _own_shots), and at composite q without _FIXED_REFERENCE: its records come from the frames of sdim 2.0, which are faster there, and
     the detectors of a seed are those of its records.
     """
-    if not _streams.EVENTS or _chain() is not None or _own_shots(program) or not _events_at(program._tableau_size()[1]):
+    if (not _streams.EVENTS or _chain() is not None or _own_shots(program)
+            or not (_streams.events_at(program._tableau_size()[1]) or _FIXED_REFERENCE)):
         return None
     return _SDIM_MODULES.get("_frame_forward") or _sdim_module("_frame_forward")
 
@@ -6756,7 +6752,7 @@ class Program:
             if chain:
                 from .dem_chain import ChainWalk
                 arrays = ChainWalk.of_model(dem)
-            elif _streams.EVENTS and not _CHAIN_STREAM:
+            elif _streams.EVENTS and not _CHAIN_STREAM and _streams.events_at(dimension):
                 from ._dem_event_sampler import ModelEvents
                 arrays = ModelEvents.of_model(dem)
             if arrays is None:
@@ -6950,8 +6946,9 @@ class Program:
         if (forward := _frame_forward(self)) is not None:
             # The forward run spreads the noise over as many qudits, so it's slower than the default sampler for a dense circuit
             # too, but for a long one, which it runs without writing the loops out.
-            if (records is not None and not forward.is_long(self.circuits)
-                    and _sdim_module("_form_shots").dense_for(self, self.circuits, *self._tableau_size())):
+            n, q = self._tableau_size()
+            if (records is not None and q != 2 and n >= records.DENSE_QUDITS and not forward.is_long(self.circuits)
+                    and _sdim_module("_form_shots").dense_for(self, self.circuits, n, q)):
                 return None
             return forward.frame_sampler(self, shots, False, bit_packed, reset_columns)
         return None

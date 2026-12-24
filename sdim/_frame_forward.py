@@ -26,7 +26,6 @@ from . import _backend
 from . import _frame_draws as rules
 from . import _poisson_plan as events
 from ._poisson_rates import RATE_BITS, neg_log_ratio, subgroup_rate
-from ._poisson_tables import choice_table, count_table
 from ._random import draw_seed
 from ._sampling import _check_bit_packed, _sample_dtype
 from .circuit import _OperationStore, operations_of
@@ -223,12 +222,16 @@ def kind_of(params: dict, two: bool, q: int) -> Kind | None:
 
 @lru_cache(maxsize=256)
 def _choice_cells(weights: tuple) -> tuple:
+    from ._poisson_tables import choice_table
+
     table = choice_table(list(weights))
     return table.bits, np.stack((table.threshold, table.alias.astype(np.uint64)), axis=1).reshape(-1)
 
 
 @lru_cache(maxsize=1024)
 def _counts(mean: int):
+    from ._poisson_tables import count_table
+
     return count_table(mean)
 
 
@@ -1038,7 +1041,7 @@ class ForwardShots:
 
     def __init__(self, plan: ForwardPlan, seed, shots: int, isa: str | None = None,
                  from_table: bool | None = None):
-        from .dem import _stream_key
+        from ._tasks import _stream_key
 
         shots = operator.index(shots)       # a NumPy integer would wrap in the sums below
         self.plan, self.shots, self.dimension = plan, shots, plan.q
@@ -1117,7 +1120,7 @@ class ForwardShots:
         if parts == 1:
             task(0, count)
             return
-        from .dem import _run_tasks
+        from ._tasks import _run_tasks
 
         # The parts meet at multiples of `size` in the stream.
         groups = -(-(first % size + count) // size)

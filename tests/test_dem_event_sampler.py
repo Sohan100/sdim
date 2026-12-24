@@ -82,7 +82,8 @@ def _equal(a, b):
 
 @pytest.mark.parametrize("native", [True, False])
 @pytest.mark.parametrize("q", [2, 3, 5, 6, 257, 65537, 2147483629])
-def test_every_output_has_the_rows_of_the_stream(q, native):
+def test_every_output_has_the_rows_of_the_stream(q, native, monkeypatch):
+    monkeypatch.setattr("sdim._streams.events_at", lambda q: True)      # at q = 6 too
     dem = vectors.mixed_model(q)
     want = _expected(dem, 5, 2500)
     with _without_native() if not native else contextlib.nullcontext():

@@ -19,7 +19,7 @@ from . import _backend
 from . import _frame_forward as frame
 from ._primes import isprime
 from ._sampling import _check_bit_packed, _sample_dtype
-from .circuit import _OperationStore, operations_of
+from .circuit import _ROW_TYPE, _OperationStore, operations_of
 from .tableau.tableau_prime import PendingIdentity
 
 # The relations of a circuit have at most this many terms, and this many more for each gate. A circuit with more is left to
@@ -347,7 +347,7 @@ class RecordShots:
             work = count * (plan.records / 32 + 20 * plan.noise.expected)
             threads = min(thread_count() if threads is None else threads, max(1, int(work / frame._THREAD_NS)))
             if threads > 1:
-                from .dem import _run_tasks
+                from ._tasks import _run_tasks
 
                 parts = min(4 * threads, -(-count // size))
                 edges = [min(count, -(-count // size) * i // parts * size) for i in range(parts + 1)]
@@ -358,7 +358,7 @@ class RecordShots:
 
 
 def _seed_key() -> tuple:
-    from .dem import _stream_key
+    from ._tasks import _stream_key
 
     seed = frame._draw_seed()
     native = _backend._native()
@@ -488,15 +488,47 @@ def record_sampler(program, shots: int, bit_packed: bool, reset_columns: bool = 
     return source, compute, (plan.columns,)
 
 
+# The gate ids of the noise channels (sdim._symbol_run).
+_N1, _N2 = 17, 18
+# Noise on fewer qudits than this is never dense (sdim._form_shots.dense_for).
+DENSE_QUDITS = 128
+
+
+def has_noise(circuit) -> bool:
+    """
+    Whether an open store without loops has a noise gate. Reading its gates in the usual way makes a dict for each noise
+    gate, which the store then lists as given out, so a kept plan would not be trusted. False for anything else, whose
+    gates are read.
+    """
+    store = operations_of(circuit)
+    if type(store) is not _OperationStore or store.closed or store.odd:
+        return False
+    with store:
+        store._packed()
+        if store.folded or store.closed:
+            return False
+        gates = np.frombuffer(bytes(store.rows), dtype=_ROW_TYPE)["gate"]
+        return bool(((gates == _N1) | (gates == _N2)).any())
+
+
+def _first_plan(circuits: list, n: int, q: int, program, reset_columns: bool) -> RecordPlan | None:
+    """`first_plan` of sdim._form_shots, which is only loaded for circuits that forms can serve or that can be dense."""
+    if (q == 2 or n < DENSE_QUDITS) and any(map(has_noise, circuits)):
+        return plan_of(circuits, n, q, reset_columns=reset_columns)
+    from ._form_shots import first_plan
+
+    return first_plan(circuits, n, q, program, reset_columns)
+
+
 def _kept_plan(program, circuits: list, n: int, q: int, initial, reset_columns: bool = True) -> RecordPlan | None:
     """`plan_of` for a call, or the plan of the call before it if nothing can have changed since."""
-    from ._form_shots import dense_for, first_plan, form_plan
-
     store = operations_of(circuits[0]) if len(circuits) == 1 else None
     kept = program.__dict__.get("_record_plan")
     if kept is not None and (kept[1].slots is None) is not reset_columns:
         kept = None
     if initial is not None:
+        from ._form_shots import dense_for, form_plan
+
         # The same choice as first_plan's, so that a copy of a program, which has its start as a tableau, gives its rows.
         if frame.is_long(circuits) or dense_for(program, circuits, n, q):
             return None
@@ -518,7 +550,7 @@ def _kept_plan(program, circuits: list, n: int, q: int, initial, reset_columns: 
         if frame.is_long(circuits):
             return None
         if not store.odd and dict not in map(type, store.params):
-            plan = first_plan(circuits, n, q, program, reset_columns)
+            plan = _first_plan(circuits, n, q, program, reset_columns)
             if plan is not None and plan.tables is not None and not store.closed:
                 program.__dict__["_record_plan"] = key, plan
                 return plan
@@ -527,7 +559,7 @@ def _kept_plan(program, circuits: list, n: int, q: int, initial, reset_columns: 
     if frame.is_long(circuits):
         return None
     copy_of = frame._snapshot(circuits)
-    plan = first_plan(circuits, n, q, program, reset_columns)
+    plan = _first_plan(circuits, n, q, program, reset_columns)
     program.__dict__["_record_plan"] = None if plan is None else (("copy", n, q), plan, copy_of)
     return plan
 

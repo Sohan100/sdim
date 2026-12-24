@@ -12,7 +12,7 @@ import sys
 import pytest
 
 import sdim
-
+from sdim import _backend
 from ._streams import switched
 
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(sdim.__file__)))
@@ -819,3 +819,34 @@ def test_type_checkers_get_every_lazy_name_from_the_module_that_has_it():
 def test_the_block_for_type_checkers_does_not_run():
     assert _run("import sys, sdim; print('TYPE_CHECKING' in dir(sdim), "
                 "sorted(m for m in sys.modules if m.startswith('sdim.')))") == ["False []"]
+
+
+@pytest.mark.skipif(_backend._native() is None, reason="without the extension the samplers are numba kernels")
+@pytest.mark.parametrize("call", ("records", "detectors", "model"))
+@pytest.mark.parametrize("q", (2, 3, 4, 5, 7, 9))
+def test_first_shots_on_events_do_not_import_numba(q, call):
+    """Nor sdim.dem for the shots of a circuit, which takes longer to import than a few shots to draw."""
+    code = switched(True) + f"""
+import sys
+from sdim.circuit import Circuit
+from sdim.program import Program
+c = Circuit(3, {q})
+for _ in range(3):
+    c.add_gate("H", 0)
+    c.add_gate("CNOT", 0, 1)
+    c.add_gate("N1", [0, 1, 2], prob=0.05, noise_channel="d")
+    c.add_gate("M", [0, 1, 2])
+    c.add_gate("RESET", [0, 1, 2])
+    c.add_gate("DETECTOR", expr="rec[-3] - rec[-2]")
+    c.add_gate("DETECTOR", expr="rec[-1]")
+if {call!r} == "model":
+    from sdim.dem import DetectorErrorModel
+    DetectorErrorModel.from_circuit(c, check_dimension_prime=False).sample(SHOTS)
+elif {call!r} == "records":
+    Program(c).sample_measurements(SHOTS)
+else:
+    Program(c).sample_detectors(SHOTS)
+print("numba" in sys.modules, "sdim.dem" in sys.modules)
+"""
+    for shots in (1, 1024, 100_000):
+        assert _run(code.replace("SHOTS", str(shots))) == [f"False {call == 'model'}"], shots
