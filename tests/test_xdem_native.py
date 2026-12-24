@@ -486,3 +486,13 @@ def test_an_edited_model_is_not_answered_from_the_file(tmp_path):
     model = mx.XdemModel.from_file(path)
     model.num_detectors = 3
     assert model.sample(1, seed=0)[0].shape == (1, 3) and len(model.law([0]).offset) == 3
+
+
+@pytest.mark.parametrize("length", [0, 3, 6, 8])
+def test_special_arrays_of_another_count_are_refused(length):
+    special = (np.zeros(2, np.int64),) * length
+    with pytest.raises(ValueError, match="seven arrays"):
+        _backend._native().xdem_rotating(special)
+    none = np.zeros(1, np.int64)
+    with pytest.raises(ValueError, match="seven arrays"):
+        _backend._native().xdem_law([], np.zeros(0), none, none[:0], special, b"", 1, 0)

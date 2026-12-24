@@ -190,6 +190,7 @@ struct File {
         if (ptr.shape(0) != lines + 1) throw nb::value_error("xdem: inconsistent buffer sizes");
         if (special.is_none()) return;
         nb::tuple row = nb::cast<nb::tuple>(special);
+        if (row.size() != 7) throw nb::value_error("xdem: the special lines are seven arrays");
         where = nb::cast<Indices>(row[0]);
         x_ptr = nb::cast<Indices>(row[1]);
         x = nb::cast<Indices>(row[2]);
@@ -439,6 +440,7 @@ nb::tuple u128_ops(uint64_t a_hi, uint64_t a_lo, uint64_t b_hi, uint64_t b_lo, i
 
 // The number of lines with a rot or late field.
 size_t xdem_rotating(nb::tuple special) {
+    if (special.size() != 7) throw nb::value_error("xdem_rotating: the special lines are seven arrays");
     const Indices rot_ptr = nb::cast<Indices>(special[3]), late_ptr = nb::cast<Indices>(special[5]);
     if (rot_ptr.shape(0) != late_ptr.shape(0) || !rot_ptr.shape(0)) throw nb::value_error("xdem_rotating: sizes");
     size_t count = 0;

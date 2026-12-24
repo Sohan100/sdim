@@ -1060,6 +1060,8 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
 
 ### Fixed
 
+- A native xDEM function given a tuple of special lines that is too short raises `ValueError`. It used
+  to read past the end of the tuple. Only code that calls `sdim._native` itself could do that.
 - Unpickling a damaged union-find decoder whose dimension is below 2 raises `ValueError`. The numba
   path used to load it, and the native one raised another message.
 - Shepherd's `union_find.decode_shots_sparse` reduces unsigned 64-bit detector values modulo the
