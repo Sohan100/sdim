@@ -20,7 +20,7 @@ from typing import NamedTuple
 
 import numpy as np
 
-from shepherd.decoder import checked_sparse_rows
+from shepherd.decoder import _reduce_uint64, checked_sparse_rows
 from shepherd.decoders import _threads, union_find
 from shepherd.decoders._certify import _INF
 from shepherd.decoders._jit import sdim_native
@@ -378,6 +378,11 @@ class _Folded:
         detections = np.asarray(detections)
         if detections.ndim != 2 or detections.shape[1] != self.num_detectors:
             raise ValueError(f"detections must have shape (shots, {self.num_detectors}), not {detections.shape}")
+        # As the whole model's decoder reads them: other values than integers are cut to int64.
+        if detections.dtype.kind in "biu" and detections.dtype.isnative:
+            detections = _reduce_uint64(detections, self.dimension)
+        else:
+            detections = detections.astype(np.int64)
         return sdim_native().fired_detectors(np.ascontiguousarray(detections), self.dimension)
 
     def decode_shots(self, detections: np.ndarray) -> np.ndarray:

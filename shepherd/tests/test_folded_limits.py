@@ -338,6 +338,26 @@ def test_the_passes_are_integers():
     assert make(model, np.int32(200), np.int64(12), np.uint8(40)).passes == 200
 
 
+@pytest.mark.parametrize("name", ("pymatching", "union_find"))
+@pytest.mark.parametrize("q", (2, 3))
+def test_rows_of_other_types(name, q):
+    """Every type of row gives what it gives on the whole graph, or the same type of error."""
+    model = swapping_chains(q, 1, (0,))
+    short, flat = make(model, 100, length=20, name=name), Decoder.create(name).compile_decoder_for_dem(model(100))
+    det = np.random.default_rng(2).integers(0, 2 * q, (20, 100)) * (np.random.default_rng(3).random((20, 100)) < 0.1)
+    rows = [det.astype(t) for t in (np.float32, np.float64, object, np.uint64, np.int16, bool, ">i4")]
+    rows += [-det, det + 0.7, (det + 0.5).astype(object), np.asfortranarray(det), det + 2 ** 40 * q]
+    for row in rows:
+        assert np.array_equal(short.decode_shots(row), flat.decode_shots(row))
+    for row in (det.astype(str)[:, :50], np.full((2, 100), "a"), np.full((2, 100), None), det[0], det[:, 1:]):
+        errors = []
+        for decoder in (short, flat):
+            with pytest.raises((ValueError, TypeError)) as error:
+                decoder.decode_shots(row)
+            errors.append(error.type)
+        assert errors[0] is errors[1]
+
+
 ONE_REQUEST = """
 import ctypes, os, sys
 import numpy as np
