@@ -393,14 +393,17 @@ def test_noise_above_full_mixing(probability):
     assert check(circuit) is None
 
 
-@pytest.mark.parametrize("join", [lambda c: c + c, lambda c: c * 3, lambda c: c + c.copy()])
-def test_lines_of_one_stim_observable(join):
+@pytest.mark.parametrize("join", [lambda c: c + c, lambda c: c * 100, lambda c: c + c.copy()])
+@pytest.mark.parametrize("arrays", [False, True])
+def test_lines_of_one_stim_observable(join, arrays, monkeypatch):
     """
     Joined circuits from Stim text can write one observable in several lines. The object does not hold their index, so
     the model of the circuit is either refused or that of `from_circuit`, which has one column for the observable.
     """
+    _held(Circuit(1, 2))     # skips without the extension
+    if arrays:
+        monkeypatch.setattr(sdim_circuit, "_SMALL_CALLS", -1)    # joins of small circuits share arrays too
     circuit = join(from_stim("X_ERROR(0.1) 0\nM 0\nOBSERVABLE_INCLUDE(0) rec[-1]\nDETECTOR rec[-1]"))
-    _held(circuit)
     folded = FoldedErrorModel.from_circuit(circuit)
     expected = DetectorErrorModel.from_circuit(circuit)
     if folded is not None:
