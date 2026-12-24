@@ -664,6 +664,32 @@ def _parse_store(circuit: Circuit, d: int, n_qudits: int):
     return None if found is None else _written(found, d, n_qudits)
 
 
+class _NoiseGate(NamedTuple):
+    """What `sdim.dem._noise_rows` reads of an N1 or N2 gate."""
+
+    gate_id: int
+    qudit_index: int
+    target_index: int
+    params: dict
+
+
+def _table_rows(d: int, n_qudits: int, gate_ids: list, q0: list, q1: list, block_of: list, params: list, ir_index: list):
+    """
+    `sdim.dem._noise_rows` for `_native_compile`, whose C++ reader does not read a table of Pauli keys or a `prob_dist`.
+
+    Gate i has the params `params[block_of[i]]`. The result is None where `_parse` would raise, and it then does.
+    """
+    try:
+        noise = tuple([(_NoiseGate(g, a, b, params[k]), index)
+                       for g, a, b, k, index in zip(gate_ids, q0, q1, block_of, ir_index, strict=True)])
+        first = dict(zip(zip(gate_ids, block_of), [gate for gate, _ in noise]))
+        return _noise_rows(noise, d, n_qudits) if all(map(_plain_noise_gate, first.values())) else None
+    except MemoryError:
+        raise
+    except Exception:
+        return None
+
+
 def _store_gates(circuit: Circuit):
     """The gates of a circuit for the C++ reader of stores, or None if it holds them in another way than `Circuit` does."""
     # The list, not the store, when another circuit has handed out instructions that this one shares.
@@ -3727,7 +3753,9 @@ class _CompiledCircuit:
         analysis = _analysis_of(sweep, b, (img_ptr, img_tgt, img_val), zeta_kappa, target_phase, reference,
                                 (gauge_kind, gauge_instruction, gauge_qudit), num_events, self.compress,
                                 sweep.axis_parent, _Chains(*chains))
-        return _model_of(analysis, self.merge, arrays, [], faults), written, False
+        gates = arrays[3].tolist()      # the first gate of each table
+        tables = [written[14][8][i] for i in gates] if gates else []
+        return _model_of(analysis, self.merge, arrays, tables, faults), written, False
 
     def arrays(self) -> "_SamplerArrays":
         """The `_SamplerArrays` of the model, after `prepare`."""

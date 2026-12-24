@@ -1064,6 +1064,74 @@ def test_channels_with_a_table_read_like_python(native, monkeypatch, d):
     assert all(np.array_equal(a, b) for a, b in zip(rows, want.sample(3000)))
 
 
+def _with_tables(rng, q: int, bad: int | None = None) -> Circuit:
+    """A random circuit with a T gate and its inverse on some qudits and noise of every kind. Gate `bad` has no split."""
+    def pauli(width):
+        while True:
+            x = rng.integers(0, min(q, 4), 2 * width)
+            if x.any():
+                return tuple(x.tolist())
+
+    def table(width):
+        return {pauli(width): float(rng.choice([0.01, 0.002])) for _ in range(rng.integers(1, 5))}
+
+    shared = [table(1), table(2)]
+    wide = np.zeros(q**4 if q < 6 else 0)
+    if len(wide):
+        wide[rng.integers(1, len(wide), 6)] = 0.01
+        wide[0] = 1 - wide[1:].sum()
+    c, open_, count = Circuit(4, q), [], 0
+    c.add_gate("H", [0, 1])
+    for _ in range(int(rng.integers(3, 14))):
+        a, b = rng.choice(4, 2, replace=False).tolist()
+        kind = int(rng.integers(9))
+        if count == bad:
+            c.add_gate("N1", a, pauli_probs={"X*": 0.03, "Z*": 0.01})
+        elif kind == 0:
+            c.add_gate("T", a)
+            open_.append(a)
+        elif kind == 1:
+            c.add_gate("N1", a, pauli_probs=shared[0] if rng.random() < 0.5 else table(1))
+        elif kind == 2:
+            c.add_gate("N2", a, b, pauli_probs=shared[1] if rng.random() < 0.5 else table(2))
+        elif kind == 3 and len(wide):
+            c.add_gate("N2", a, b, prob_dist=wide)
+        elif kind == 4:
+            c.add_gate("N1", a, noise_channel=str(rng.choice(["d", "f", "p"])), prob=0.02)
+        elif kind == 5:
+            c.add_gate("N1", a, pauli_probs={"X*": 0.03})
+        elif kind == 6:
+            c.add_gate("N2", a, b, prob=0.03)
+        elif not open_:
+            c.add_gate("CNOT", 2, 3)
+        else:
+            c.add_gate("N1", b, pauli_probs={(0, 1): 0.0})
+        count += 1
+    for a in reversed(open_):
+        c.add_gate("T_INV", a)
+    c.add_gate("M", [0, 1, 2, 3])
+    c.add_gate("H_INV", [0, 1])
+    c.add_gate("DETECTOR", expr="rec[-1]")
+    c.add_gate("DETECTOR", expr="rec[-2]")
+    return c
+
+
+@pytest.mark.parametrize("d", PRIMES)
+def test_noise_tables_compile_in_one_call(d, native, monkeypatch):
+    """Tables of Pauli keys and a `prob_dist` give the model and the rows of the Python code, and bad ones its errors."""
+    done = 0
+    for seed in range(40):
+        def make(bad=None, seed=seed):
+            return _with_tables(np.random.default_rng([d, seed]), d, bad)
+        done += both_ways(monkeypatch, make)
+        both_ways(monkeypatch, lambda make=make: make(bad=2))
+        assert magic._native_compile(make(), True, True) is not None
+        assert magic._native_compile(make(bad=2), True, True) is None
+        with pytest.raises(ValueError, match="N1@"):
+            magic.model(make(bad=2))
+    assert done >= 20
+
+
 def test_a_changed_circuit_is_read_again(native):
     """The object that a circuit keeps goes with its first call, not with a later change."""
     circuit = noisy_memory(2, 3, 2)

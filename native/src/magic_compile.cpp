@@ -1391,21 +1391,40 @@ std::vector<double> list_doubles(const nb::object& list) {
     return out;
 }
 
+// sdim.magic._table_rows of noise gates, whose params are at block_of in `params`.
+nb::object python_noise_rows(int64_t d, int64_t n_qudits, const I64& gate, const I64& q0, const I64& q1, const I64& block_of,
+                             const nb::object& params, const I64& ir_index) {
+    const auto list = [](const I64& a) {
+        nb::list out = nb::steal<nb::list>(PyList_New(static_cast<Py_ssize_t>(a.size())));
+        if (!out.is_valid()) throw nb::python_error();
+        for (size_t i = 0; i < a.size(); ++i) {
+            PyObject* const x = PyLong_FromLongLong(a[i]);
+            if (x == nullptr) throw nb::python_error();
+            PyList_SET_ITEM(out.ptr(), static_cast<Py_ssize_t>(i), x);
+        }
+        return out;
+    };
+    return nb::module_::import_("sdim.magic").attr("_table_rows")(d, n_qudits, list(gate), list(q0), list(q1), list(block_of), params,
+                                                                  list(ir_index));
+}
+
 // The rows of sdim.dem._noise_rows, a gate in each.
 struct Noise {
     NoiseRowInts row;
     I64 gate_id, ir_index;      // of each gate
-    nb::object lists;           // the rows themselves when a gate has class keys
+    nb::object lists;           // the rows themselves when a gate has class keys or a table
 
     // The lists for Python, made once.  The numbers go then.
     nb::object python();
-    // `noise_rows` calls noise_rows_core for the gates.  False where sdim.dem has to read them.
-    template <class Rows>
-    bool read(Rows&& noise_rows) {
+    // `noise_rows` calls noise_rows_core for the gates, and `table_rows` has sdim.magic._table_rows read them when one has a table.
+    // False where a gate has to raise.
+    template <class Rows, class Tables>
+    bool read(Rows&& noise_rows, Tables&& table_rows) {
         row.only = true;
         const bool plain = !noise_rows(&row).is_none();
-        if (!row.classes) return plain;
-        lists = noise_rows(nullptr);
+        if (plain && !row.classes) return true;
+        lists = row.classes ? noise_rows(nullptr) : nb::object(nb::none());
+        if (lists.is_none()) lists = table_rows();
         if (lists.is_none()) return false;
         row.q0 = list_ints(lists[2]);
         row.q1 = list_ints(lists[3]);
@@ -1504,7 +1523,7 @@ Parts parts_of(nb::object key) {
 // 25 on that are not annotations (see sdim.magic._store_expander), and names holds the names of T and T_INV.
 std::optional<Store> read_store(nb::handle blocks, int64_t n_qudits, nb::handle dimension, int64_t d, nb::handle resolve,
                        Flags refused, int64_t n1_id, double den1, double den2, double den4, nb::handle class_rows,
-                       nb::handle expand, nb::tuple names) {
+                       nb::handle expand, nb::tuple names, bool tables) {
     I64 ends, ids, kinds, qudits, targets;
     // The operations of a circuit as (list, class, names), see instruction_columns, or its store.
     const bool listed = PyTuple_CheckExact(blocks.ptr()) && PyTuple_GET_SIZE(blocks.ptr()) == 3;
@@ -1550,7 +1569,10 @@ std::optional<Store> read_store(nb::handle blocks, int64_t n_qudits, nb::handle 
         return noise_rows_core(span(noise_gid), span(noise_q), span(noise_t), span(block_of), params.ptr(),
                                span(split.ir_index), n1_id, n_qudits, den1, den2, den4, numbers, class_rows.ptr());
     };
-    if (!rows.read(noise_rows)) return {};
+    const auto table_rows = [&] {
+        return !tables ? nb::object(nb::none()) : python_noise_rows(d, n_qudits, noise_gid, noise_q, noise_t, block_of, params, split.ir_index);
+    };
+    if (!rows.read(noise_rows, table_rows)) return {};
     rows.gate_id = std::move(noise_gid);
     rows.ir_index = std::move(split.ir_index);
     StoreIr ir;
@@ -1674,7 +1696,7 @@ std::optional<Store> read_store(nb::handle blocks, int64_t n_qudits, nb::handle 
 // The same of the circuit object, which needs no params for most gates.  Nothing where read_store has to take the circuit, or
 // where that would pass on its noise too, and then `passed` is set.
 std::optional<Store> read_circuit_core(const HeldCore& held, int64_t n_qudits, int64_t d, nb::handle resolve, int64_t n1_id, double den1,
-                                       double den2, double den4, nb::handle class_rows, nb::handle expand, nb::tuple names,
+                                       double den2, double den4, nb::handle class_rows, nb::handle expand, nb::tuple names, bool tables,
                                        bool& passed) {
     const CircuitCore& core = *held.core;
     if (core.qudits() != n_qudits || core.dimension() != d || core.totals().operations >= kMostRuns) return {};
@@ -2007,7 +2029,11 @@ std::optional<Store> read_circuit_core(const HeldCore& held, int64_t n_qudits, i
         return noise_rows_core(span(noise_gid), span(noise_q), span(noise_t), span(block_of), noise_params.ptr(), span(ir_index), n1_id,
                                n_qudits, den1, den2, den4, numbers, class_rows.ptr());
     };
-    if (!rows.read(noise_rows)) {
+    const auto table_rows = [&] {
+        return !tables ? nb::object(nb::none())
+                       : python_noise_rows(d, n_qudits, noise_gid, noise_q, noise_t, block_of, noise_params, ir_index);
+    };
+    if (!rows.read(noise_rows, table_rows)) {
         passed = true;
         return {};
     }
@@ -2022,9 +2048,10 @@ std::optional<Store> read_circuit_core(const HeldCore& held, int64_t n_qudits, i
 constexpr Py_ssize_t kReadStores = 2000;
 
 // The store of `blocks` as read_store takes them, or of a Circuit, from the circuit object that it keeps when that can hold it.
+// Without `tables`, nothing for a circuit with a noise table.
 std::optional<Store> read_circuit(nb::handle blocks, int64_t n_qudits, nb::handle dimension, int64_t d, nb::handle resolve,
                                   Flags refused, int64_t n1_id, double den1, double den2, double den4, nb::handle class_rows,
-                                  nb::handle expand, nb::tuple names) {
+                                  nb::handle expand, nb::tuple names, bool tables) {
     nb::object gates = nb::borrow(blocks);
     if (nb::hasattr(blocks, "num_qudits")) {
         // The first object of a process loads modules for .35 ms.  It saves about .2 us for each call of a circuit, so the calls of
@@ -2038,17 +2065,21 @@ std::optional<Store> read_circuit(nb::handle blocks, int64_t n_qudits, nb::handl
             read += static_cast<Py_ssize_t>(nb::len(calls));
             store = read < kReadStores;
         }
-        if (store) return read_store(gates, n_qudits, dimension, d, resolve, refused, n1_id, den1, den2, den4, class_rows, expand, names);
+        if (store) {
+            std::optional<Store> made = read_store(gates, n_qudits, dimension, d, resolve, refused, n1_id, den1, den2, den4, class_rows,
+                                                   expand, names, tables);
+            if (made) return made;      // the object can hold noise that this passes on
+        }
         if (const HeldCore held = held_core(blocks); held.core) {
             bool passed = false;
-            std::optional<Store> made = read_circuit_core(held, n_qudits, d, resolve, n1_id, den1, den2, den4, class_rows, expand, names,
+            std::optional<Store> made = read_circuit_core(held, n_qudits, d, resolve, n1_id, den1, den2, den4, class_rows, expand, names, tables,
                                                           passed);
             if (made || passed) return made;
         }
         gates = nb::module_::import_("sdim.magic").attr("_store_gates")(blocks);
         if (gates.is_none()) return {};
     }
-    return read_store(gates, n_qudits, dimension, d, resolve, refused, n1_id, den1, den2, den4, class_rows, expand, names);
+    return read_store(gates, n_qudits, dimension, d, resolve, refused, n1_id, den1, den2, den4, class_rows, expand, names, tables);
 }
 
 // The arrays of a store in the order of sdim.magic._written.
@@ -2063,7 +2094,7 @@ nb::object magic_store(nb::handle blocks, int64_t n_qudits, nb::handle dimension
                        Flags refused, int64_t n1_id, double den1, double den2, double den4, nb::handle class_rows,
                        nb::handle expand, nb::tuple names) {
     std::optional<Store> made = read_circuit(blocks, n_qudits, dimension, d, resolve, refused, n1_id, den1, den2, den4, class_rows,
-                                             expand, names);
+                                             expand, names, false);
     if (!made) return nb::none();
     auto kept = std::make_unique<Store>(std::move(*made));
     Store& store = *kept;
@@ -2352,7 +2383,7 @@ std::unique_ptr<Compiled> compile_circuit(nb::handle blocks, int64_t n_qudits, n
                          nb::handle expand, nb::tuple names, In probe_count, In probe_qudit, In probe_kind,
                          std::array<int64_t, 3> kinds, bool compress, bool merge) {
     std::optional<Store> read = read_circuit(blocks, n_qudits, dimension, d, resolve, refused, n1_id, den1, den2, den4,
-                                             class_rows, expand, names);
+                                             class_rows, expand, names, true);
     if (!read) return nullptr;
     auto made = std::make_unique<Compiled>();
     made->d = d;
@@ -2392,7 +2423,7 @@ std::unique_ptr<Compiled> compile_circuit(nb::handle blocks, int64_t n_qudits, n
     const size_t gauge_end = op.size();
     I64 probe_start(1, 0);
     for (size_t i = 0; i < n_gates; ++i) {
-        if (code[i] < 0 || at(code[i]) >= n_kinds || code[i] == 4 || code[i] == 5) return leave(false);
+        if (code[i] < 0 || at(code[i]) >= n_kinds) return leave(false);
         const int64_t probes = probe_count(at(code[i]));
         if (probes < 0 || at(probes) > wide) return leave(false);
         for (size_t k = 0; k < at(probes); ++k) {
@@ -2497,15 +2528,31 @@ std::unique_ptr<Compiled> compile_circuit(nb::handle blocks, int64_t n_qudits, n
     if (!shifted) return leave(false);
     int64_t n_shifts = 0;
     Flag8 live(n_probes);
-    const Flag8 unread(n_probes);
     for (size_t k = 0; k < n_probes; ++k) {
         n_shifts += (*shifted)[k];
         live[k] = row_ptr[k + 1] > row_ptr[k] && !(*shifted)[k];
     }
     look_for_signals();
-    const I64 table(n_gates, -1);
+    // The tables get numbers in the order of their first gates, as in sdim.magic._build_model.
+    I64 table(n_gates, -1);
+    Flag8 table_reads(n_probes);
+    if (store.rows.lists.is_valid()) {
+        const nb::object tables = store.rows.lists[8];
+        std::unordered_map<PyObject*, std::pair<int64_t, std::vector<uint8_t>>> number;
+        for (size_t i = 0; i < n_gates; ++i) {
+            const nb::handle one = PyList_GET_ITEM(tables.ptr(), static_cast<Py_ssize_t>(i));
+            if (one.is_none()) continue;
+            const auto known = number.try_emplace(one.ptr(), static_cast<int64_t>(number.size()), std::vector<uint8_t>());
+            std::vector<uint8_t>& reads = known.first->second.second;
+            if (known.second)
+                for (nb::handle column : one.attr("coefficients").attr("any")(0).attr("tolist")()) reads.push_back(nb::cast<bool>(column));
+            table[i] = known.first->second.first;
+            if (at(probe_start[i + 1] - probe_start[i]) != reads.size()) return leave(false);
+            std::copy(reads.begin(), reads.end(), table_reads.data() + probe_start[i]);
+        }
+    }
     std::optional<Model> model = magic_model(d, n_real, probe_start, row_ptr, row_tgt, row_val, live, *shifted, rows.prob, rows.pi, table,
-                                             unread, merge, from, INT64_MAX);
+                                             table_reads, merge, from, INT64_MAX);
     if (!model) return leave(false);
     look_for_signals();
     const I64& row_probe = std::get<10>(*model);
