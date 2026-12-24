@@ -4,11 +4,16 @@ signal handler can.  Each circuit must have the calls of the one or the other or
 
     python tests/test_store_changes.py          every operation on every circuit, some minutes
     python tests/test_store_changes.py 0 4      the first of four parts of that
+
+A test run takes each line of each operation, but with some of the handlers and on some of the circuits.  With
+SDIM_STORE_CHANGES_FULL=1 it takes far more of them, about half an hour on one core.
 """
 import dis
+import functools
 import inspect
 import itertools
 import linecache
+import os
 import random
 import signal
 import sys
@@ -199,6 +204,16 @@ OF_A_STORE = ("cover", "join", "count", "text", "arrays", "runs_gate")
 HANDLERS = ("read", "copy", "join", "gate", "list", "arrays", "product")
 # The same with an exception of its own afterwards, and one that only raises.
 RAISING = ("raise", *[name + " raise" for name in HANDLERS])
+FULL = os.environ.get("SDIM_STORE_CHANGES_FULL", "0") != "0"
+# In the short form a handler has one of so many lines, at most as many as there are handlers, which have the rest.
+EVERY = {"native": 3, "python": 7}
+# And where a test goes on from line to line, it takes so many at a time.
+STEP = 1 if FULL else 3
+
+
+def _before_first(*case):
+    """What a test's line number starts from, so that with STEP added its cases begin at different lines."""
+    return 1 - STEP + sum(len(str(part)) for part in case) % STEP
 
 
 class _Stop(Exception):
@@ -281,10 +296,11 @@ def _at_line(number, act, work, files=(module.__file__,)):
     return line[0], made
 
 
-def _check(make, operation, handler, step=1, first=1, viewed=False):
+def _check(make, operation, handler, step=1, first=1, viewed=False, numbers=None):
     """
     The number of lines, and those before which `handler` gave a circuit other calls than it should have.  With
-    `viewed` something views the rows meanwhile, so that they can't grow in their place.
+    `viewed` something views the rows meanwhile, so that they can't grow in their place.  With `numbers` only the
+    lines of these numbers, where one behind the last line is no error.
     """
     raises = handler.endswith("raise")
     handler = handler.removesuffix("raise").strip()
@@ -335,7 +351,7 @@ def _check(make, operation, handler, step=1, first=1, viewed=False):
         results = {calls for calls, _, _ in made_states} if result else None
     # What the handler can find: the circuit before or after the operation, or its list without all of its calls.
     wrong, number = [], first
-    while True:
+    for number in itertools.count(first, step) if numbers is None else numbers:
         circuit, taken = make(), []
         _piece_of[0] = _piece()
         view = memoryview(store_of(circuit).rows) if viewed else None
@@ -352,7 +368,7 @@ def _check(make, operation, handler, step=1, first=1, viewed=False):
         if view is not None:
             view.release()
         if line is None:
-            return number - 1, wrong
+            break
         now = _calls(circuit)
         # An exception comes out, and leaves the calls as they were before or after the operation.
         good = (now in finals or raised and now == base + more) and raises == raised and _in_arrays(circuit, now)
@@ -370,7 +386,53 @@ def _check(make, operation, handler, step=1, first=1, viewed=False):
             good = good and _state(made) in made_states
         if not good:
             wrong.append((number, line, len(base), len(now)))
-        number += step
+    return number - 1, wrong
+
+
+@functools.cache
+def _places(python, operation, names):
+    """
+    For each line of circuit.py that an operation runs, in order, where: the circuit and the number of the line there,
+    of the first and of the last time in each circuit.  `python` is only for the cache.
+    """
+    places = {}
+    for name in names:
+        circuit, first, last, number = CIRCUITS[name](), {}, {}, 0
+        _piece_of[0] = _piece()
+
+        def trace(frame, event, _):
+            nonlocal number
+            if frame.f_code.co_filename != module.__file__:
+                return None
+            if event == "line" and not _catches(frame):
+                number += 1
+                first.setdefault(frame.f_lineno, number)
+                last[frame.f_lineno] = number
+            return trace
+        old = sys.gettrace()
+        sys.settrace(trace)
+        try:
+            OPERATIONS[operation][0](circuit)
+        finally:
+            sys.settrace(old)
+        for line in first:
+            places.setdefault(line, []).extend((name, number) for number in sorted({first[line], last[line]}))
+    return [places[line] for line in sorted(places)]
+
+
+def _check_some(mode, operation, handler, names=tuple(CIRCUITS), viewed=False):
+    """
+    _check before some of the lines.  The handlers share the lines of an operation, so that all of them together have
+    each line that it runs, and change the circuit from line to line.
+    """
+    every, turn, chosen = EVERY[mode], (HANDLERS + RAISING).index(handler), {}
+    for k, places in enumerate(_places(mode == "python", operation, names)):
+        if k % every == turn % every:
+            name, number = places[(k // every + turn) % len(places)]
+            chosen.setdefault(name, []).append(number)
+    for name, numbers in chosen.items():
+        lines, wrong = _check(CIRCUITS[name], operation, handler, viewed=viewed, numbers=numbers)
+        assert not wrong, name
 
 
 def _line_of(error):
@@ -404,6 +466,8 @@ def mode(request, monkeypatch):
 @pytest.mark.parametrize("handler", RAISING)
 @pytest.mark.parametrize("operation", OPERATIONS)
 def test_an_exception_at_every_line_goes_out(mode, operation, handler):
+    if not FULL:
+        return _check_some(mode, operation, handler)
     names = list(CIRCUITS)
     for k, name in enumerate(names):
         lines, wrong = _check(CIRCUITS[name], operation, handler, 11, 1 + (3 * k + len(operation) + len(handler)) % 11)
@@ -413,6 +477,8 @@ def test_an_exception_at_every_line_goes_out(mode, operation, handler):
 @pytest.mark.parametrize("handler", HANDLERS + ("raise", "gate raise"))
 @pytest.mark.parametrize("operation", ["join", "iadd", "gate"])
 def test_rows_that_something_views(mode, operation, handler):
+    if not FULL:
+        return _check_some(mode, operation, handler, ("plain", "held", "joined"), viewed=True)
     for name in ("plain", "held", "joined"):
         lines, wrong = _check(CIRCUITS[name], operation, handler, viewed=True)
         assert not wrong, name
@@ -713,7 +779,7 @@ def test_a_circuit_is_used_after_an_exception(mode, change, body):
 
     def stop():
         raise _Stop
-    start, late, number, line = CIRCUITS[body]() * 3, gates(7, 1), 0, ""
+    start, late, number, line = CIRCUITS[body]() * 3, gates(7, 1), _before_first(mode, change, body), ""
     before, more = _calls(start), _calls(late)
     one = Circuit(2, 2)
     one.add_gate("X", 1)
@@ -722,7 +788,7 @@ def test_a_circuit_is_used_after_an_exception(mode, change, body):
     work()
     done = _calls(done)
     while line is not None:
-        number += 1
+        number += STEP
         circuit, other = start.copy(), gates(16, 0)
         str(store_of(circuit))
         try:
@@ -765,7 +831,7 @@ def test_the_mark_of_a_product_while_calls_come(mode, change, in_place, as_list)
             circuit *= 3
             return circuit
         return circuit * 3
-    good, wrong, number, line = set(), [], 0, ""
+    good, wrong, number, line = set(), [], _before_first(change, in_place, as_list), ""
     for early in (True, False):
         circuit = make()
         if early:
@@ -775,7 +841,7 @@ def test_the_mark_of_a_product_while_calls_come(mode, change, in_place, as_list)
             act(circuit)
         good.add((_state(circuit), _state(made)))
     while line is not None:
-        number, circuit = number + 1, make()
+        number, circuit = number + STEP, make()
         line, made = _at_line(number, lambda: act(circuit), lambda: repeat(circuit), (module.__file__, _ancilla.__file__))
         if line is None:
             break
@@ -810,7 +876,7 @@ def test_a_handler_takes_the_mark_away(mode, work, again, as_list):
             return {"product": lambda: circuit * 3, "sum": lambda: circuit + piece, "sum_behind": lambda: piece + circuit}[work]()
         return circuit
     for piece in (_late(), from_stim("MPP Z0*Z1\nMPP X0*X1\n"))[:1 if work in ("product", "imul") else 2]:
-        good, number, line = set(), 0, ""
+        good, number, line = set(), _before_first(work, again, as_list), ""
         for early in (True, False):
             circuit = make()
             if early:
@@ -820,7 +886,7 @@ def test_a_handler_takes_the_mark_away(mode, work, again, as_list):
                 act(circuit)
             good.add((_state(circuit), _state(made)))
         while line is not None:
-            number, circuit = number + 1, make()
+            number, circuit = number + STEP, make()
             line, made = _at_line(number, lambda: act(circuit), lambda: result(circuit), (module.__file__, _ancilla.__file__))
             assert line is None or (_state(circuit), _state(made)) in good, (number, line)
         assert number > 20
@@ -877,6 +943,8 @@ def test_reads_do_not_hold_up_a_product(mode, monkeypatch):
 @pytest.mark.parametrize("handler", HANDLERS)
 @pytest.mark.parametrize("operation", OPERATIONS)
 def test_a_circuit_is_used_at_every_line(mode, operation, handler):
+    if not FULL:
+        return _check_some(mode, operation, handler)
     names = list(CIRCUITS)
     # Every third line of each circuit, another third for the next one: all are run by the main program below.
     for k, name in enumerate(names):
@@ -975,7 +1043,7 @@ def test_a_count_that_no_list_takes(mode, read):
 def test_has_gate_while_a_handler_uses_the_circuit(mode, name, handler):
     """The handler can move the calls from where they wait to the arrays, between the reads of the two."""
     for gate, wanted in (("T", True), ("CCZ", False)):
-        for number in itertools.count(1):
+        for number in itertools.count(1 if FULL else 1 + (len(name) + len(handler)) % 5, 1 if FULL else 5):
             circuit = CIRCUITS[name]()
             circuit.add_gate("T", 0)
             line, found = _at_line(number, lambda: _act(handler, circuit), lambda: module.has_gate(circuit, frozenset([gate])))
