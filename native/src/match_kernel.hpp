@@ -136,6 +136,12 @@ struct MatchTables {
     // A longer list of level 1, 2 .. levels has up to size * 4^level nodes.
     int32_t levels = 3;
     int64_t size = 48;
+    // Of `make_local_tables` only: the longest distance of a node from the boundary, in edges of mean
+    // weight (infinite when a node with an edge has no way there), and the number of different edge
+    // weights, counted up to kWeights.
+    static constexpr int32_t kWeights = 5;
+    double depth = 0.0;
+    int32_t weights = 0;
     std::vector<Correction> small;
     std::vector<Node> nodes;
     std::vector<Entry> near;

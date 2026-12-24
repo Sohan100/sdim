@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <stdexcept>
 #include <vector>
@@ -174,11 +175,16 @@ MatchTables* make_local_tables(int64_t n, I64In1 edge_u, I64In1 edge_v, F64In1 w
     if (!(top * scale < static_cast<double>(1 << 28))) return out.release();
     std::vector<uint32_t> w(static_cast<std::size_t>(m));
     int64_t least = kFarthest, most = 0;
+    uint32_t seen[MatchTables::kWeights];
+    double sum = 0.0;
     for (int64_t e = 0; e < m; ++e) {
         w[e] = 2 * static_cast<uint32_t>(std::round(weight.data()[e] * scale));
         if (w[e] == 0) return out.release();
         least = std::min<int64_t>(least, w[e]);
         most = std::max<int64_t>(most, w[e]);
+        sum += w[e];
+        if (out->weights < MatchTables::kWeights && std::find(seen, seen + out->weights, w[e]) == seen + out->weights)
+            seen[out->weights++] = w[e];
     }
     if (most / least > (int64_t(1) << 16)) return out.release();       // too many buckets
 
@@ -247,7 +253,15 @@ MatchTables* make_local_tables(int64_t n, I64In1 edge_u, I64In1 edge_v, F64In1 w
             }
         }
     }
-    for (Node& x : out->nodes) x.size = 0;
+    int64_t deepest = 0;
+    for (int64_t x = 0; x < n; ++x) {
+        out->nodes[x].size = 0;
+        if (out->nodes[x].m1 < kFar || start[x] < start[x + 1]) deepest = std::max(deepest, out->nodes[x].m1);
+    }
+    if (deepest >= kFar)
+        out->depth = std::numeric_limits<double>::infinity();
+    else if (m > 0)
+        out->depth = static_cast<double>(deepest) * static_cast<double>(m) / (2 * sum);
     out->usable = true;
     return out.release();
 }
@@ -386,6 +400,8 @@ namespace sdim_native {
 void bind_decode_match(nb::module_& m) {
     nb::class_<MatchTables>(m, "MatchTables")
         .def_ro("usable", &MatchTables::usable, "Whether decode_match tries any shot with these tables.")
+        .def_ro("depth", &MatchTables::depth, "The longest distance from the boundary, in mean edge weights, inf without a way there.")
+        .def_ro("weights", &MatchTables::weights, "The number of different edge weights, at most 5.")
         .def_prop_ro("entries", [](const MatchTables& t) { return t.near.size(); }, "The length of all lists.");
     m.def("match_tables", &make_tables, "n"_a, "wide"_a.noconvert(), "ball_ptr"_a.noconvert(),
           "ball_node"_a.noconvert(), "ball_dist"_a.noconvert(), "radius"_a.noconvert(), "cycle"_a, "p"_a.noconvert(),
