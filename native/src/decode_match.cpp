@@ -417,15 +417,20 @@ int64_t decode_match_sparse(const MatchTables& tables, I64In1 offsets, I64In1 ev
 class MatchRows {
   public:
     // most: the tables leave the shots with more events than this. graph: whether PyMatching's graph is
-    // there already. Until then a shot may take more work, as in `decode_match_sparse`.
+    // there already. If not, the shots together may take as much more work as making it would.
     MatchRows(nb::object tables, U8In1 matchable, int64_t detectors, int64_t observables, int64_t most, bool graph)
         : held_(std::move(tables)), T(held_.is_none() ? nullptr : nb::cast<const MatchTables*>(held_)),
-          graph_(graph), matchable_(matchable.data(), matchable.data() + matchable.shape(0)), detectors_(detectors),
+          matchable_(matchable.data(), matchable.data() + matchable.shape(0)), detectors_(detectors),
           observables_(static_cast<std::size_t>(observables)), most_(std::min(most, kMaxEvents)), name_(nb::steal(PyUnicode_InternFromString("decode_batch"))),
           keywords_(nb::make_tuple("bit_packed_shots")) {
         const auto n = static_cast<int64_t>(matchable_.size());
         if (n == 0 || detectors < n || observables < 1 || (T != nullptr && (!T->usable || T->n != n || observables > 64)))
             throw std::invalid_argument("MatchRows: tables that cannot be used, or sizes that do not match");
+        if (T != nullptr && !graph) {
+            const auto edges = static_cast<int64_t>(T->arcs.size() / 2);
+            more_nodes_ = kNodesPerEdge * edges;
+            more_links_ = kLinksPerEdge * edges;
+        }
     }
 
     // `owner` is the decoder. Its `_matching` is read only when a shot is left.
@@ -440,7 +445,6 @@ class MatchRows {
         auto* predicted = static_cast<int64_t*>(data);
         std::unique_ptr<Work> work = pool_.take();
         if (!work) work = std::make_unique<Work>(T);
-        work->bound(graph_.load(std::memory_order_relaxed));
         if (rows.bytes() <= sdim_native::kKeepGilBytes) {
             solve(rows, *work, predicted);
         } else {
@@ -450,7 +454,8 @@ class MatchRows {
         bool done = true;
         if (!work->left.empty()) {
             done = ask(owner.attr("_matching"), *work, predicted);
-            graph_.store(true, std::memory_order_relaxed);
+            more_nodes_.store(0, std::memory_order_relaxed);
+            more_links_.store(0, std::memory_order_relaxed);
         }
         pool_.give_back(std::move(work));
         return done ? out : nb::none();
@@ -466,20 +471,17 @@ class MatchRows {
     static constexpr uint32_t kEvery = 32;
     mutable std::atomic<int32_t> in_a_row_{0};
     mutable std::atomic<uint32_t> passed_{0};
+    // What is left of the work that PyMatching's graph is worth, for the shots that pass their own bounds.
+    mutable std::atomic<int64_t> more_nodes_{0}, more_links_{0};
 
     bool tries() const { return !leaves() || passed_.fetch_add(1, std::memory_order_relaxed) % kEvery == kEvery - 1; }
 
     struct Work {
         explicit Work(const MatchTables* tables) {
-            if (tables != nullptr) matcher.emplace(*tables);
+            if (tables == nullptr) return;
+            matcher.emplace(*tables);
+            matcher->bound();
         }
-        void bound(bool graph) {
-            if (!matcher || bounded == (graph ? 1 : 2)) return;
-            const auto edges = graph ? 0 : static_cast<int64_t>(matcher->tables().arcs.size() / 2);
-            matcher->bound(kNodesPerEdge * edges, kLinksPerEdge * edges);
-            bounded = graph ? 1 : 2;
-        }
-        int bounded = 0;                // 1 with the graph, 2 without it
         std::optional<Matcher> matcher;
         std::vector<int32_t> events;
         std::vector<int64_t> left;      // the shots for PyMatching
@@ -503,7 +505,14 @@ class MatchRows {
             const auto k = static_cast<int64_t>(work.events.size());
             bool solved = k == 0;
             if (!solved && T != nullptr && k <= most_ && tries()) {
+                const int64_t nodes = more_nodes_.load(std::memory_order_relaxed), links = more_links_.load(std::memory_order_relaxed);
+                work.matcher->allow(nodes, links);
                 solved = work.matcher->solve(static_cast<int32_t>(k), work.events.data(), mask, weight);
+                if ((nodes | links) != 0) {
+                    const auto [node_left, link_left] = work.matcher->allowed();
+                    if (node_left < nodes) more_nodes_.store(node_left, std::memory_order_relaxed);
+                    if (link_left < links) more_links_.store(link_left, std::memory_order_relaxed);
+                }
                 if (!solved)
                     in_a_row_.fetch_add(1, std::memory_order_relaxed);
                 else if (in_a_row_.load(std::memory_order_relaxed) != 0)
@@ -554,7 +563,6 @@ class MatchRows {
 
     nb::object held_;
     const MatchTables* T;
-    std::atomic<bool> graph_;
     std::vector<uint8_t> matchable_;
     int64_t detectors_;
     std::size_t observables_;

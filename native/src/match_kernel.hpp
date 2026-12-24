@@ -209,7 +209,14 @@ class Matcher {
     Matcher(const Matcher&) = delete;
     Matcher& operator=(const Matcher&) = delete;
 
-    const MatchTables& tables() const { return T; }
+    void allow(int64_t nodes, int64_t links) {
+        more_nodes_ = nodes;
+        more_links_ = links;
+    }
+    // What the last shot left of them. It takes its own bounds first.
+    std::pair<int64_t, int64_t> allowed() const {
+        return {std::clamp<int64_t>(nodes_, 0, more_nodes_), std::clamp<int64_t>(scans_, 0, more_links_)};
+    }
 
     // From now on a shot is left to PyMatching once it has taken much more work than the shots of a noise
     // model do. On surface and repetition codes, and on square and cubic grids, new lists took those at most
@@ -220,8 +227,7 @@ class Matcher {
     // `nodes` and `links` are added to the bounds of each shot, for a shot that is worth more work.
     void bound(int64_t nodes = 0, int64_t links = 0) {
         bounded_ = true;
-        more_nodes_ = nodes;
-        more_links_ = links;
+        allow(nodes, links);
         links_per_event_ = 150 * static_cast<int64_t>(T.arcs.size()) / std::max<int64_t>(T.n, 1);
     }
 

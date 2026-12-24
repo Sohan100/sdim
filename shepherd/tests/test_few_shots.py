@@ -474,3 +474,19 @@ def test_shots_that_take_too_much_work_go_to_pymatching(equal, tables):
         for s in range(150):
             decoder.decode_shots(near[s:s + 1])
         assert equal or not (decoder._few or decoder._packed[0]).leaves
+
+
+@pytest.mark.skipif(not native_rows(), reason="sdim._native has no MatchRows")
+def test_the_first_shots_share_the_work_that_pymatchings_graph_is_worth():
+    """Shots that take too much work get the graph made soon, though none of the first takes as much as the graph."""
+    dem = _open_grid(70, False)
+    far = (np.random.default_rng(4).random((100, 4900)) < 0.02).astype(np.uint8)
+    reference = _matching.MatchingDecoder().compile_decoder_for_dem(dem)
+    reference._certified = False
+    want = general(reference, far)
+    decoder = _matching.MatchingDecoder().compile_decoder_for_dem(dem)
+    made = []
+    for s in range(100):
+        same(decoder.decode_shots(far[s:s + 1]), want[s:s + 1])
+        made.append("_matching" in decoder.__dict__)
+    assert not made[0] and made[40]
