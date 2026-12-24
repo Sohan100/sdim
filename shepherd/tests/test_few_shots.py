@@ -356,8 +356,9 @@ def test_pymatching_is_not_asked_when_the_tables_settle_every_shot():
 
 
 @pytest.mark.skipif(not native_rows(), reason="sdim._native has no MatchRows")
-def test_first_shots_do_not_make_pymatchings_graph_or_the_full_tables():
+def test_first_shots_do_not_make_pymatchings_graph_or_the_full_tables(monkeypatch):
     """A new decoder decodes them with `_local_tables`. The graph of a large one is made when it is first read."""
+    monkeypatch.setattr(_matching, "jit_enabled", lambda: True)
     decoder, detections = make("pymatching", 2, L=11, p=0.001)
     assert "_matching" not in decoder.__dict__
     got = [decoder.decode_shots(detections[s:s + 1]) for s in range(20)]

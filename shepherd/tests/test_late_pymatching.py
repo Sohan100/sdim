@@ -65,6 +65,7 @@ def test_many_single_shots_do_not_load_it():
     _run("""
 from shepherd.decoders import pymatching_binarized_qudit_syndromes as matching
 matching._SHORT_RUN_SECONDS = 0.0
+matching.jit_enabled = lambda: True      # the full tables are for it alone
 for weights, n in (((0.01, 0.013, 0.017), 12), ((0.01,), 12), ((0.01, 0.013, 0.017), 400)):
     decoder = compiled(model(2, weights, n))
     shot = np.zeros((1, n), dtype=np.uint8)
