@@ -40,9 +40,12 @@ for f in tests/test_*.py shepherd/tests/test_*.py; do
   case " $left_out " in *" $f "*) continue ;; esac
   case $f in shepherd/*) echo "shepherd ${f#shepherd/}" ;; *) echo "sdim $f" ;; esac
 done > "$SAN_DIR/ci.list"
-# The deselected test measures resident memory, which ASan's redzones and quarantine inflate.
+# Two tests are deselected. The one in test_dem_postselect.py measures resident memory, which ASan's
+# redzones and quarantine inflate. The one in test_lift_kernels.py makes an allocation fail under
+# RLIMIT_AS, where ASan's operator new stops the process and a release build raises MemoryError.
 SAN_HALT=0 LIST=$SAN_DIR/ci.list LOG_TAG=ci "$here/suite.sh" asan "$P" \
-  --deselect tests/test_dem_postselect.py::test_peak_memory_stays_at_one_call_of_rows
+  --deselect tests/test_dem_postselect.py::test_peak_memory_stays_at_one_call_of_rows \
+  --deselect tests/test_lift_kernels.py::test_a_failing_allocation_is_a_memory_error_and_writes_nothing
 L=$SAN_DIR/logs/ci
 # rc 5: the whole file was skipped or deselected.
 awk -F'\t' '$3 != 0 && $3 != 5 {print $2}' "$L/summary.tsv" | while read -r f; do
