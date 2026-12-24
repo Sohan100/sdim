@@ -3,6 +3,8 @@ The error model made from the circuit object (sdim._core_errors), against Detect
 in the same order, with the same probabilities bit for bit, and None wherever from_circuit raises.
 """
 import random
+import signal
+import time
 
 import pytest
 
@@ -367,6 +369,107 @@ def test_a_loop_too_long_to_write_out_is_still_folded():
     folded = FoldedErrorModel.from_core(held.core, held.objects)
     assert folded.walked < 10 and folded.unroll() is None
     assert FoldedErrorModel.from_core(held.core, held.objects, fold=False) is None
+
+
+def _far_observable(rounds):
+    """An observable behind the loop that names a record in front of it, which waits through every round."""
+    circuit, body, tail = Circuit(1, 2), Circuit(1, 2), Circuit(1, 2)
+    circuit.add_gate("M", 0)
+    body.add_gate("N1", 0, prob=0.001, noise_channel="f")
+    body.add_gate("M", 0)
+    body.add_gate("DETECTOR", expr="rec[-1] + rec[-2]")
+    tail.add_gate("M", 0)
+    tail.add_gate("LOGICAL_OBSERVABLE", expr=f"rec[-1] + rec[-{rounds + 2}]")
+    return circuit + body * rounds + tail
+
+
+def _many_qudits(rounds, n=20000):
+    """A loop whose rounds differ only at the last of many qudits."""
+    circuit, body = Circuit(n, 2), Circuit(n, 2)
+    body.add_gate("N1", n - 1, prob=0.001, noise_channel="f")
+    body.add_gate("M", n - 1)
+    body.add_gate("DETECTOR", expr="rec[-1] + rec[-2]")
+    circuit.add_gate("M", n - 1)
+    circuit = circuit + body * rounds
+    circuit.add_gate("M", n - 1)
+    circuit.add_gate("DETECTOR", expr="rec[-1]")
+    return circuit
+
+
+@pytest.mark.parametrize("build", [_far_observable, _many_qudits])
+def test_the_search_for_alike_rounds_is_bounded_by_the_walk(build):
+    """Where comparing states costs far more than walking, the walk stops comparing."""
+    circuit = build(20000)
+    held = _held(circuit)
+    folded = FoldedErrorModel.from_core(held.core, held.objects)
+    compared, steps = folded.search_cost
+    assert compared <= 8 * steps + 64 * (2 * circuit.num_qudits + 1024) + 2 * circuit.num_qudits + 20004
+    _same_mechanisms(folded.unroll(), DetectorErrorModel.from_circuit(circuit))
+
+
+@pytest.mark.parametrize("lookback", [3 * 10 ** 9, 10 ** 23])
+def test_a_far_lookback_is_refused_without_an_error(lookback):
+    circuit = Circuit(1, 2)
+    circuit.add_gate("M", 0)
+    circuit.add_gate("DETECTOR", expr=f"rec[-{lookback}]")
+    assert check(circuit) is None
+
+
+_FAR = [2 ** 31 - 1, 2 ** 31, 2 ** 32 + 1, 2 ** 63 - 1, 2 ** 63, 2 ** 64 + 1]
+_TEXTS = ([f"rec[-{k}]" for k in _FAR] + [f"rec[{k}]" for k in _FAR] + [f"{k}*rec[-1]" for k in _FAR] +
+          [f"rec[-1] + rec[-{k}] + rec[-{k}]" for k in _FAR] + [f"rec[-{k}] - rec[-{k}]" for k in _FAR] +
+          ["rec[-0]", "rec[0] + rec[0]", "rec[-1] - rec[-1]", "-rec[-1]", "- 3*rec[-1] + rec[-1]*3", "rec[--1]", "rec[+1]",
+           "rec[-1] + rec[0]", "-1*rec[-2]", "rec[-1]*-1", "1" * 5000 + "*rec[-1]", "rec[-" + "1" * 5000 + "]"])
+
+
+@pytest.mark.parametrize("q", [2, 3])
+@pytest.mark.parametrize("expr", _TEXTS, ids=lambda t: t[:40])
+def test_awkward_detector_texts(expr, q):
+    """Numbers past the ends of 32 and 64 bits and odd signs: the model of `from_circuit`, or None where that raises."""
+    circuit = Circuit(1, q)
+    circuit.add_gate("N1", 0, prob=0.01, noise_channel="f")
+    circuit.add_gate("M", 0)
+    circuit.add_gate("M", 0)
+    try:
+        circuit.add_gate("DETECTOR", expr=expr)
+    except (ValueError, IndexError, OverflowError):
+        return
+    held = _held(circuit)
+    made = error_model(held.core, held.objects)
+    try:
+        expected = DetectorErrorModel.from_circuit(circuit)
+    except Exception:       # whatever from_circuit raises, the walk gives None
+        assert made is None
+        return
+    if made is not None:
+        _same_mechanisms(made, expected)
+
+
+@pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="needs setitimer")
+def test_a_signal_stops_the_walk():
+    """A handler that raises, as Ctrl+C does, is seen while the walk runs and not only after it."""
+    held = _held(_long_loop(2 ** 21, {"prob": 0.001, "noise_channel": "f"}))
+
+    def walk():
+        start = time.perf_counter()
+        FoldedErrorModel.from_core(held.core, held.objects, fold=False)
+        return time.perf_counter() - start
+
+    whole = walk()
+
+    def stop(*_):
+        raise KeyboardInterrupt
+
+    before = signal.signal(signal.SIGALRM, stop)
+    try:
+        start = time.perf_counter()
+        signal.setitimer(signal.ITIMER_REAL, whole / 10)
+        with pytest.raises(KeyboardInterrupt):
+            walk()
+        assert time.perf_counter() - start < whole / 2
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, before)
 
 
 _CODES = [("repetition_code:memory", 9, 25), ("surface_code:rotated_memory_x", 3, 3), ("surface_code:rotated_memory_z", 5, 7),

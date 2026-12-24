@@ -32,8 +32,12 @@ def _text_terms(q: int, params):
     expr = params.get("expr") if type(params) is dict else None
     if type(expr) is not str or _LINEAR_SOURCE.fullmatch(expr) is None:
         return None
-    terms = _linear_terms(expr, q)
-    if terms is None or not terms[1]:
+    try:
+        terms = _linear_terms(expr, q)
+    except ValueError:      # a number with more digits than Python reads
+        return None
+    # The extension holds lookbacks in 32 bits. No circuit has 2**31 records, so `from_circuit` refuses such a text.
+    if terms is None or not terms[1] or terms[0] >= 2 ** 31:
         return None
     needed, _, records, coefficients = terms
     return needed, tuple((record - needed, coefficient) for record, coefficient in zip(records, coefficients))
@@ -114,6 +118,11 @@ class FoldedErrorModel:
     def blocks(self) -> tuple:
         """(passes, detectors in a pass, noise gates in a pass, inner blocks) of each block, in the order of the circuit."""
         return self._walk.blocks()
+
+    @property
+    def search_cost(self) -> tuple:
+        """(maps and records that the search for alike rounds read, rows and words that the walk went to)."""
+        return self._walk.search_cost()
 
     @property
     def nbytes(self) -> int:

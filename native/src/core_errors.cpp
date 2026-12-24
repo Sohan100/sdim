@@ -83,6 +83,16 @@ nb::tuple block_tuple(const std::vector<Block>& blocks) {
 
 }  // namespace
 
+namespace {
+
+// Whether a signal handler has raised, asked from the walk, which runs without the GIL.
+bool signalled() {
+    nb::gil_scoped_acquire acquired;
+    return PyErr_CheckSignals() != 0;
+}
+
+}  // namespace
+
 // The walk of one circuit object, folded as it was walked.
 struct CoreErrorWalk {
     std::shared_ptr<const CircuitCore> core;
@@ -97,6 +107,7 @@ struct CoreErrorWalk {
             nb::gil_scoped_release released;
             out = walk.write();
         }
+        if (out.stopped) throw nb::python_error();
         nb::object det = labels(out.det_slots, objects), obs = labels(out.obs_slots, objects);
         if (det.is_none() || obs.is_none()) return nb::none();
         nb::object made;
@@ -138,11 +149,15 @@ nb::object core_error_walk(std::shared_ptr<const CircuitCore> core, nb::list obj
             rows.push_back(made);
         }
     }
+    walk.interrupted = signalled;
+    bool ran = false;
     {
         nb::gil_scoped_release released;
-        if (!walk.run()) return nb::none();
-        walk.finish();
+        ran = walk.run();
+        if (ran) walk.finish();
     }
+    if (walk.stopped) throw nb::python_error();
+    if (!ran) return nb::none();
     return nb::cast(std::move(held));
 }
 
@@ -151,7 +166,11 @@ void bind_core_errors(nb::module_& m) {
         .def("columns", &CoreErrorWalk::columns)
         .def("walked", [](const CoreErrorWalk& self) { return self.walk.gates.codes.size(); })
         .def("blocks", [](const CoreErrorWalk& self) { return block_tuple(self.walk.blocks); })
-        .def("nbytes", [](const CoreErrorWalk& self) { return self.walk.bytes(); });
+        .def("nbytes", [](const CoreErrorWalk& self) { return self.walk.bytes(); })
+        .def("search_cost", [](const CoreErrorWalk& self) {
+            const auto [compared, steps] = self.walk.search_cost();
+            return nb::make_tuple(compared, steps);
+        });
 }
 
 }  // namespace sdim_native
