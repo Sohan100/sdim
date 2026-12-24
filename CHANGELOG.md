@@ -1201,9 +1201,11 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
   as an integer mod q, so 2 counted as 0 at q = 2. Integer arrays count mod q as before.
 - `pymatching` and `pymatching_keppens` could run forever on some shots of long codes without a boundary,
   such as a toric code memory with d = 4 and more than about 95 rounds. Version 2.0.2 does this too. Now they
-  always return. PyMatching's 32-bit times could run over on such a shot, so it is matched on rounded weights.
-  All other shots keep their predictions. A few shots past the limit did return before, and in our tests
-  they kept their predictions as well.
+  always return. PyMatching's 32-bit times could run over on such a shot, so it is matched on rounded weights,
+  whatever was decoded before it. All other shots keep their predictions. A few shots past the limit did
+  return before, and in our tests nearly all of them kept their predictions as well. Only one of two
+  corrections whose weights differ by about 1e-7 can change. Without the native module, long strips with
+  1,000 and 3,000 rounds took up to 5 % longer than with the unrounded weights.
 - `pymatching` and `pymatching_keppens` could give wrong predictions after memory ran out in one of their calls.
   They make PyMatching's graph again now.
 - `from_stim` refused noise such as `PAULI_CHANNEL_1(0.1, 0.4, 0.5) 0`, whose probabilities add up to 1 only
