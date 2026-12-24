@@ -89,9 +89,10 @@ class PauliItems:
             raise TypeError(f"a qudit index is an int or a slice, not {index!r}.")
         if isinstance(value, PauliItems):
             count = len(range(v.shape[-1])[index])
-            if value.dimension != q or value.shape or len(value) != count:
+            w = value._read()
+            if w.dimension != q or w.shape != (count,):
                 raise ValueError(f"the slice takes a string of {count} qudits of dimension {q}.")
-            x[index], z[index] = value.x, value.z
+            x[index], z[index] = w.x, w.z
         else:
             x[index], z[index] = _label(value, q)
         return self.weyl(x, z, q, v.weyl_phase())
@@ -155,12 +156,13 @@ class PauliItems:
         """self * value for a phase or a number of copies, NotImplemented for anything else."""
         if not isinstance(value, numbers.Complex):
             return NotImplemented
-        order = self.phase_order
+        v = self._read()
+        order = v.phase_order
         if isinstance(value, (int, np.integer)) and value >= 0:
             copies = int(value)
-            tiles = (*(1,) * len(self.shape), copies)
-            phase = self.phase * (copies % order) % order
-            return self._of(np.tile(self.x, tiles), np.tile(self.z, tiles), phase, self.dimension)
+            tiles = (*(1,) * (len(v.shape) - 1), copies)
+            phase = v.phase * (copies % order) % order
+            return self._of(np.tile(v.x, tiles), np.tile(v.z, tiles), phase, v.dimension)
         return self.times_phase(phase_exponent(value, order))
 
     def __rmul__(self, value):

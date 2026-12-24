@@ -270,7 +270,8 @@ class _PlainCore:
     def __eq__(self, other):
         if not isinstance(other, CliffordString):
             return NotImplemented
-        (q, n, data), (other_q, other_n, other_data) = self._read(), other._read()
+        mine = self._read()
+        (q, n, data), (other_q, other_n, other_data) = mine, mine if other is self else other._read()
         return q == other_q and n == other_n and np.array_equal(data, other_data)
 
     def __setitem__(self, index, value) -> None:
@@ -341,7 +342,8 @@ class CliffordString(_Core):
             self._put(operations._read())
         elif isinstance(operations, PauliString):
             operations._single("CliffordString")
-            q, x, z = operations.dimension, operations.x, operations.z
+            v = operations._read()
+            q, x, z = v.dimension, v.x, v.z
             one, none = np.ones_like(x), np.zeros_like(x)
             # X^x Z^z takes X to w^z X and Z to w^-x Z.
             self._from_parts(np.stack([one, none, none, one, z, -x % q]), q)
@@ -512,6 +514,8 @@ class CliffordString(_Core):
             if len(made) != count:
                 raise ValueError(f"{count} operations cannot be set to {len(made)}.")
             new = made._parts()
+            if new.shape[1] != count:
+                raise ValueError(f"{count} operations cannot be set to {new.shape[1]}.")
         else:
             raise TypeError(f"an operation is a name, a tableau or a string, not {type(value).__name__}.")
         parts = _decode(data, n, q).copy()
@@ -529,7 +533,8 @@ class CliffordString(_Core):
         q = strings[0].dimension
         if any(string.dimension != q for string in strings):
             raise ValueError("the strings have different dimensions.")
-        values = [string._read() for string in strings]
+        first = strings[0]._read()          # a string that is there again is not read again
+        values = [first if s is strings[0] else s._read() for s in strings]
         n = sum(length for _, length, _ in values)
         if q > 2:
             return cls._of(np.concatenate([data for _, _, data in values], axis=-1), n, q)
@@ -545,16 +550,19 @@ class CliffordString(_Core):
         return second * self
 
     def _match(self, other):
-        if self.dimension != other.dimension or self._n != other._n:
-            raise ValueError(f"{self._n} operations of dimension {self.dimension} and {len(other)} of dimension "
-                             f"{other.dimension} do not go together.")
+        """The values of the two, one value where other is self."""
+        mine = self._read()
+        theirs = mine if other is self else other._read()
+        if mine[:2] != theirs[:2]:
+            raise ValueError(f"{mine[1]} operations of dimension {mine[0]} and {theirs[1]} of dimension "
+                             f"{theirs[0]} do not go together.")
+        return mine, theirs
 
     def _mul_python(self, other) -> CliffordString:
         """With a CliffordString the operator products, self after other, and with an int that many repetitions."""
         if type(other) is CliffordString or isinstance(other, CliffordString):
-            self._match(other)
-            q, n, data = self._read()
-            return self._of(_then(data, other._data, q), n, q)
+            (q, n, data), (_, _, theirs) = self._match(other)
+            return self._of(_then(data, theirs, q), n, q)
         if isinstance(other, (int, np.integer)):
             if other < 0:
                 raise ValueError(f"a string cannot be repeated {other} times.")
@@ -623,13 +631,14 @@ class CliffordString(_Core):
     def __call__(self, strings: PauliString) -> PauliString:
         """U P U^dagger for a string or an array of them, and U all operations together."""
         q, n, data = self._read()
-        if strings.dimension != q or strings.num_qudits != n:
+        v, weyl_phase = strings._value_and_weyl()
+        if v.dimension != q or v.shape[-1] != n:
             raise ValueError(f"{n} operations of dimension {q} do not act on strings of "
-                             f"{strings.num_qudits} qudits of dimension {strings.dimension}.")
-        x, z, phase = _image(_decode(data, n, q), strings.x, strings.z, q)
-        made = PauliString._of(x, z, np.zeros(strings.shape, dtype=np.int64), q)
+                             f"{v.shape[-1]} qudits of dimension {v.dimension}.")
+        x, z, phase = _image(_decode(data, n, q), v.x, v.z, q)
+        made = PauliString._of(x, z, np.zeros(v.shape[:-1], dtype=np.int64), q)
         unit = 2 if q == 2 else 1
-        return made.times_phase(made._weyl_offset() + strings.weyl_phase + unit * (phase.sum(axis=-1) % q))
+        return made.times_phase(made._weyl_offset() + weyl_phase + unit * (phase.sum(axis=-1) % q))
 
     def _outputs(self, x, z):
         """The images of W(x, z) as one Weyl operator over all qudits, and the power of w that each has too."""

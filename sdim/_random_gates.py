@@ -90,6 +90,7 @@ class RandomGates:
         memory of the strings and one block.
         """
         n, q = self.num_qudits, self.dimension
+        strings = strings._now()
         if len(strings) != n or strings.dimension != q:
             raise ValueError(f"the gates act on {n} qudits of dimension {q}, not on strings of {len(strings)} of "
                              f"dimension {strings.dimension}.")

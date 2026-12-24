@@ -38,6 +38,7 @@ def outcome_probabilities(state, observables: PauliString, values=0) -> np.ndarr
     Returns:
         np.ndarray: float64, 0, 1 / q or 1.
     """
+    observables = observables._now()        # both readings below are of one string
     values = _checked(observables, values)
     q = observables.dimension
     phases = expectation_phases(state, observables)
@@ -56,6 +57,7 @@ def joint_probability(state, observables: PauliString, values=0) -> float:
     """
     if isinstance(state, StateValues):
         raise TypeError("joint_probability takes an ExtendedTableau or a CliffordTableau.")
+    observables = observables._now()
     values = _checked(observables, values)
     strings = observables if observables.shape else PauliString.stack([observables])
     if len(strings.shape) != 1:

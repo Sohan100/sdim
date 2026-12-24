@@ -6,10 +6,13 @@ the write alone does: one run for every line of sdim at which the other can come
 import subprocess
 import sys
 
+import numpy as np
 import pytest
 
 from sdim import _backend
 from sdim._clifford_string import CliffordString
+from sdim._clifford_tableau import CliffordTableau
+from sdim._expectation import expectation_phases
 from sdim._pauli_string import PauliString
 
 
@@ -259,3 +262,82 @@ def test_two_threads_write_a_string_while_two_read_it(kind, q):
         script = script.replace("    assert s == want, (s, want)\n", "")
     done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=600)
     assert done.returncode == 0, done.stderr
+
+
+def shown(result):
+    """What a read gave, in a form that can be compared."""
+    if isinstance(result, PauliString):
+        return result.shape, result.x.tolist(), result.z.tolist(), result.phase.tolist()
+    if isinstance(result, CliffordString):
+        return result._parts().tolist()
+    if isinstance(result, CliffordTableau):
+        return shown(result.xs), shown(result.zs)
+    if isinstance(result, (tuple, list)):
+        return [shown(one) for one in result]
+    if isinstance(result, np.ndarray):
+        return result.tolist()
+    return result
+
+
+def results(kind, q):
+    """(the two strings, {name: a read of them}, {name: a write to either})."""
+    if kind == "Pauli":
+        def new():
+            return PauliString([1, 0, 1], [0, 1, 1], q), PauliString([1, 1, 0], [1, 0, 1], q)
+
+        tableau = CliffordTableau.random(3, q, rng=1)
+        reads = {"p*o": lambda p, o: p * o, "o*p": lambda p, o: o * p, "p*p": lambda p, o: p * p,
+                 "p+o": lambda p, o: p + o, "p+p": lambda p, o: p + p, "p*2": lambda p, o: p * 2,
+                 "p*1": lambda p, o: p * 1, "-": lambda p, o: p.times_phase(1), "p**3": lambda p, o: p ** 3,
+                 "==": lambda p, o: (p == o, p == p), "commutes": lambda p, o: p.commutes(o),
+                 "commutator": lambda p, o: p.commutator(o), "extended": lambda p, o: p.extended_product(o),
+                 "factors": lambda p, o: p.factors, "indices": lambda p, o: p.pauli_indices(),
+                 "sign": lambda p, o: p.sign, "hermitian": lambda p, o: p.is_hermitian, "weight": lambda p, o: p.weight,
+                 "hash": lambda p, o: hash(p), "repr": lambda p, o: repr(p), "str": lambda p, o: str(p),
+                 "stack": lambda p, o: PauliString.stack([p, o]), "slice": lambda p, o: p[0:2],
+                 "o[:]=p": lambda p, o: (o.__setitem__(slice(None), p), o)[1].x,
+                 "clifford": lambda p, o: CliffordString(p), "c(p)": lambda p, o: CliffordString.random(3, q, rng=1)(p),
+                 "tableau(p)": lambda p, o: tableau(p), "matrix": lambda p, o: p.to_unitary_matrix(endian="big"),
+                 "expectation": lambda p, o: expectation_phases(tableau, p),
+                 "state": lambda p, o: p.__reduce__()[1]}
+        writes = {"item": lambda s: s.__setitem__(0, "Z"), "slice": lambda s: s.__setitem__(slice(0, 2), "Y")}
+    else:
+        def new():
+            return CliffordString("H,P,I", q), CliffordString.random(3, q, rng=2)
+
+        reads = {"p*o": lambda p, o: p * o, "o*p": lambda p, o: o * p, "p*p": lambda p, o: p * p,
+                 "p+o": lambda p, o: p + o, "p*2": lambda p, o: p * 2, "==": lambda p, o: (p == o, p == p),
+                 "p**3": lambda p, o: p ** 3, "inverse": lambda p, o: p.inverse(), "get": lambda p, o: p[0],
+                 "slice": lambda p, o: p[0:2], "repr": lambda p, o: repr(p), "outputs": lambda p, o: p.x_outputs(),
+                 "tableau": lambda p, o: p.to_tableau(), "o[:]=p": lambda p, o: (o.__setitem__(slice(None), p), o)[1],
+                 "copy": lambda p, o: CliffordString(p)}
+        writes = {"item": lambda s: s.__setitem__(0, "X"), "slice": lambda s: s.__setitem__(slice(0, 2), "H")}
+    return new, reads, writes
+
+
+@pytest.mark.parametrize("q", (2, 5))
+@pytest.mark.parametrize("kind", ("Pauli", "Clifford"))
+def test_a_read_gives_what_it_gives_before_the_write_or_after_it(kind, q):
+    new, reads, writes = results(kind, q)
+    for held in (False, True):
+        def pair_of():
+            p, o = new()
+            if held:        # by the extension, where it is there
+                p * o
+                p == o
+            return p, o
+
+        for read_name, read in reads.items():
+            for write_name, write in writes.items():
+                # A write to o may come between o[:] = p and the read of o, and then o has it.
+                for which in (0,) if read_name == "o[:]=p" else (0, 1):
+                    before = shown(read(*pair_of()))
+                    strings = pair_of()
+                    write(strings[which])
+                    after = shown(read(*strings))
+                    for k in range(1, 600):
+                        strings = pair_of()
+                        got = []
+                        if not at_line(lambda: got.append(read(*strings)), k, lambda: write(strings[which])):
+                            break
+                        assert shown(got[0]) in (before, after), (held, read_name, write_name, which, k)
