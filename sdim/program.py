@@ -4,7 +4,7 @@ from typing import Tuple, Optional, Callable
 from _thread import RLock
 import weakref
 from .circuit import CircuitInstruction, Circuit, _OperationStore, _ROW_TYPE, _block_instructions, _run_lock_of
-from .circuit import _fork_locks_of, _FORK_MODULE_LOCKS
+from .circuit import _fork_locks_of, _FORK_MODULE_LOCKS, _NATIVE_STORE, _load_store
 from .gatedata import OBSERVABLE_PART_ID, SWEEP_ID, _REFUSED_GATE_IDS, ObservablePartsError, _magic_gate_name, _non_clifford_gate_error, _dataclass_eq, _dataclass_repr
 from .tableau.tableau_composite import WeylTableau
 from .tableau.tableau_prime import ExtendedTableau, PendingIdentity
@@ -1885,10 +1885,11 @@ def _sum_rows(operations, detector_at: np.ndarray, detector_seen: np.ndarray, co
     """
     if not (hasattr(native := _backend._native(), "store_sums") and dimension < 2 ** 31):
         return None
-    with operations:
-        if operations.folded or operations.pending or operations.odd:
-            return None
-        sums = native.store_sums(operations, detector_at, detector_seen)
+
+    def read():
+        if not (operations.folded or operations.pending or operations.odd):
+            return native.store_sums(operations, detector_at, detector_seen)
+    sums = operations.held(read)
     return None if sums is None else _linear_sums(sums, compiled_detectors, dimension, rows)
 
 
@@ -2671,8 +2672,8 @@ def _sums_in_range(store):
     native = _backend._native()
     if not hasattr(native, "store_sums_in_range"):
         return None
-    with store:
-        return None if store.pending or store.odd else native.store_sums_in_range(store, _params_need)
+    store = store.folded_store()
+    return None if store.odd else native.store_sums_in_range(store, _params_need)
 
 
 def _params_need(params: dict) -> int | None:
@@ -5313,13 +5314,39 @@ def _sample_row(circuit, seed=None):
     return None if records is None else records.row()
 
 
+class _CircuitLocks:
+    """The locks of some circuits, as _circuit_lock has the one of a circuit, taken and given back in one C++ call."""
+    __slots__ = ("stores", "locks")
+
+    def __init__(self, held):
+        self.stores = tuple([one for one in held if type(one) is _OperationStore])
+        self.locks = tuple([one.lock if type(one) is _OperationStore else one for one in held])
+
+    # Properties for the reason that _OperationStore.__enter__ is one.
+    @property
+    def __enter__(self):
+        return functools.partial(_NATIVE_STORE[0].take_locks, self.stores, self.locks)
+
+    @property
+    def __exit__(self):
+        return functools.partial(_NATIVE_STORE[0].release_locks, self.stores, self.locks)
+
+
 @contextlib.contextmanager
+def _one_by_one(held):
+    """The same without the extension.  An exception of a signal handler as it ends keeps the locks while its traceback lives."""
+    if held:
+        with held[0], _one_by_one(held[1:]):
+            yield
+    else:
+        yield
+
+
 def _multiple_circuit_locks(circuits):
     # Two Programs may run the same circuits in opposite orders.
-    with contextlib.ExitStack() as stack:
-        for circuit in sorted(circuits, key=id):
-            stack.enter_context(_circuit_lock(circuit))
-        yield
+    held = [_circuit_lock(circuit) for circuit in sorted(circuits, key=id)]
+    held = [one for one in held if one is not _NO_LOCK]
+    return _CircuitLocks(held) if _load_store() else _one_by_one(held)
 
 
 def _circuit_locks(circuits):
@@ -6258,15 +6285,11 @@ class Program:
             store = _open_store(circuits[0]) if type(circuits) is list and len(circuits) == 1 else None
             if store is None or type(self.__dict__.get("initial_tableau")) is not PendingIdentity:
                 return None
-            # `with store`, without its two calls.
-            store.lock.acquire()
-            store.readers += 1
-            try:
-                row = self._lazy_array_shot()
-                return self._tableau_measurements(1, None, np.int64, False, tried=True) if row is None else row
-            finally:
-                store.readers -= 1
-                store.lock.release()
+            return store.held(self._one_shot_row_now)
+
+    def _one_shot_row_now(self):
+        row = self._lazy_array_shot()
+        return self._tableau_measurements(1, None, np.int64, False, tried=True) if row is None else row
 
     def _flat_shot(self):
         """

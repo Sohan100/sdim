@@ -1,7 +1,6 @@
 from dataclasses import dataclass
 import functools
 import operator
-import os
 import re
 import reprlib
 import sys as _sys
@@ -775,23 +774,20 @@ def _copy_default_table(gate_data: GateData) -> None:
 
 def _first_copy_table(*args):
     """
-    The first call of _copy_table: looks up sdim._native.gate_table_copy, which does what the
-    Python code above does (the four fields of each gate in the same order), puts it or
-    _no_copy_table in _copy_table, and runs it.  From Python 3.12 the C++ version also watches
-    the dicts of the table it fills, so that sdim.Circuit.add_gate reuses the lookups of a call
-    across such tables while none has changed (see native/src/circuit_append.cpp).  As in sdim.circuit._first_append_known, the
-    extension is not loaded when SDIM_NO_NATIVE is set.
+    _copy_table until the extension has been looked up: puts sdim._native.gate_table_copy, which does what
+    the Python code above does (the four fields of each gate in the same order), or _no_copy_table in
+    _copy_table, and runs it.  From Python 3.12 the C++ version also watches the dicts of the table it fills,
+    so that sdim.Circuit.add_gate reuses the lookups of a call across such tables while none has changed (see
+    native/src/circuit_append.cpp).  After an error that can pass (see sdim._extension) it stays there for a
+    later table, and Python copies this one.
     """
     global _copy_table
-    found = _no_copy_table
-    if os.environ.get("SDIM_NO_NATIVE", "").strip().lower() not in ("1", "true", "yes", "on"):
-        try:
-            from . import _native
-            found = _native.gate_table_copy
-        except (ImportError, AttributeError):
-            pass
-    _copy_table = found
-    return found(*args)
+    from . import _extension
+    native = _extension.load()
+    if native is None:
+        return False
+    _copy_table = getattr(native, "gate_table_copy", _no_copy_table)
+    return _copy_table(*args)
 
 
 def _no_copy_table(*args) -> bool:

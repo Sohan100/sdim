@@ -188,3 +188,24 @@ def test_coefficients(dimension):
                     circuit.add_gate("DETECTOR", expr=text)
             made.append(_shots(circuit))
         _same(*made)
+
+
+@needs_native
+@pytest.mark.parametrize("before, text", [
+    ("M 0 1\n", "X 1\nM 1\nX_ERROR(0.1) 0\nM 0\nDETECTOR rec[-1] rec[-2]\n"),
+    ("", "H 0\nM 0\nX_ERROR(0.1) 1\nM 1\nDETECTOR rec[-1]\nCX 0 1\nMR 1\nMR 0\nDETECTOR rec[-1] rec[-3]\n"),
+    ("", "MPP Z0*Z1 Z1*Z2\nX_ERROR(0.1) 0 1 2\nREPEAT 3 {\nM 2\nDETECTOR rec[-1] rec[-2]\n}\n")])
+def test_a_product_is_sampled_with_its_loop(before, text, monkeypatch):
+    def made():
+        circuit = from_stim(text)
+        return from_stim(before) + circuit * 2000 if before else circuit * 2000
+    listed = made()
+    listed.operations
+    want, circuit = _shots(listed), made()
+
+    def unfold(self):
+        raise AssertionError("the loops are written out")
+    monkeypatch.setattr(_OperationStore, "_unfold", unfold)
+    assert circuit.__dict__["operations"].folded
+    found = _shots(circuit)
+    assert all(np.array_equal(a, b) for a, b in zip(found[0], want[0])) and found[1:] == want[1:]

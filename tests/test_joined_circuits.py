@@ -363,6 +363,42 @@ def test_copies_and_noise_keep_the_ancilla():
         assert (made + data)._ancilla == 2
 
 
+@pytest.mark.parametrize("q", [2, 3, 5, 65537])
+@pytest.mark.parametrize("in_place", [False, True])
+def test_a_repeated_circuit_with_an_ancilla_keeps_its_loops(q, in_place):
+    pauli, last = ("MPP Z0*Z1", "MZZ 0 1") if q == 2 else ("M(0.02) 1", "M(0.02) 2")
+    text = f"X 0\nREPEAT 4 {{\n{pauli}\nREPEAT 2 {{\nM(0.01) 0\nCX 0 2\n}}\nDETECTOR rec[-1]\n}}\n{last}\n"
+    circuit, listed = from_stim(text, dimension=q), from_stim(text, dimension=q)
+    listed.operations                           # the lists are repeated here
+    made, want = circuit, listed
+    for times in (3, 1, 2):
+        if in_place:
+            made *= times
+            want *= times
+        else:
+            made, want = made * times, want * times
+        assert type(made.__dict__["operations"]) is not list and type(want.__dict__["operations"]) is list
+        assert made._ancilla == want._ancilla == 3 and made._ancilla_uses[0] == want._ancilla_uses[0]
+    assert made.__dict__["operations"].folded_store().folded
+    assert len(made.__dict__["operations"].folded_store().rows) >> 5 < len(want.operations) // 4
+    assert str(DetectorErrorModel.from_circuit(made)) == str(DetectorErrorModel.from_circuit(want))
+    assert instructions(made) == instructions(want)
+    data = from_stim("M 3", dimension=q)
+    assert instructions(made + data) == instructions(want + data) and (made + data)._ancilla == 4
+
+
+@pytest.mark.parametrize("gate", [("X", 3, None), ("CNOT", 0, -1), ("H", 2, None)])
+def test_a_repeated_circuit_whose_ancilla_a_user_changed(gate):
+    text = "X 0\nREPEAT 4 {\nMPP Z0*Z1\nCX 0 2\nDETECTOR rec[-1]\n}\nMZZ 0 1\n"
+    circuit, listed = from_stim(text), from_stim(text)
+    listed.operations
+    for c in (circuit, listed):
+        c.add_gate(*[x for x in gate if x is not None])
+    made, want = circuit * 3, listed * 3
+    assert instructions(made) == instructions(want) and hasattr(made, "_ancilla") == hasattr(want, "_ancilla")
+    assert hasattr(made, "_ancilla") == (gate[0] == "H")
+
+
 def test_other_circuits_carry_no_mark():
     plain = from_stim("H 0\nCX 0 1\nM 0 1")
     built = Circuit(2, 3)
@@ -472,6 +508,18 @@ def test_to_stim_warns_of_detectors_without_coordinates():
         to_stim(circuit * 2)
         to_stim(circuit * 2, plain)
 
+
+@pytest.mark.parametrize("small", [0, 40])
+def test_the_sum_with_an_empty_circuit(small):
+    """Both orders, small enough for lists or not, and with a mark of an ancilla."""
+    piece = Circuit(3, 2)
+    for k in range(1 + small):
+        piece.add_gate("P", k % 3)
+    for other in (piece, from_stim("MPP X0*X1\nM 0\n" * (1 + small))):
+        for joined in (Circuit(2, 2) + other, other + Circuit(2, 2)):
+            assert joined.num_qudits == 3
+            assert [str(op) for op in joined.operations] == [str(op) for op in other.copy().operations]
+            assert joined.__dict__.get("_ancilla") == other.__dict__.get("_ancilla")
 
 HERALDED = "HERALDED_ERASE(0.3) 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\nMPP(0.1) X0*X1\nM 0\n"
 
