@@ -258,15 +258,18 @@ class Regions(Mapping):
         if made is None:
             hi = self._spans[target][1]
             starts, ticks, qudits, pairs, first = self._columns or self._split()
-            made = self._made[target] = {}
+            made = {}
             run = first[target]
             i = starts[run]
             while i < hi:
                 j = starts[run + 1]
-                pauli = made[ticks[run]] = object.__new__(Pauli)
+                pauli = object.__new__(Pauli)
                 pauli.dimension, pauli.phase = self._dimension, 0
                 pauli.factors = dict(zip(qudits[i:j], pairs[i:j]))
+                made[ticks[run]] = pauli
                 run, i = run + 1, j
+            # Stored when it is whole, as other threads may read it.  They all get the same dict.
+            made = self._made.setdefault(target, made)
         return made
 
     def __iter__(self):
