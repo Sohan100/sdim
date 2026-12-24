@@ -34,8 +34,8 @@ def outcome_generator():
 def private_draws(rng: random.Random):
     """Makes `measurement_outcome` draw from `rng` on this thread while the block runs."""
     previous = getattr(_local, "rng", None)
-    _local.rng = rng
     try:
+        _local.rng = rng
         yield
     finally:
         _local.rng = previous
@@ -54,8 +54,8 @@ def chosen_outcomes(chooser):
     with eta = q / s and 0 <= kappa < eta.  Deterministic measurements don't ask.
     """
     previous = outcome_chooser()
-    _local.chooser = chooser
     try:
+        _local.chooser = chooser
         yield
     finally:
         _local.chooser = previous

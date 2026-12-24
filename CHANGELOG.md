@@ -1198,6 +1198,8 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
 ### Fixed
 
 - After an interrupt or a failed allocation while `Program.stabilizer_tableau` or `Program.measurement_results` was read, the next read gave `None`. It now makes the shot again and gives the same values as without the error.
+- An exception at the moment when a reference shot takes a generator of its own can no longer leave this generator to the later
+  shots of the thread.
 - `from_stim` refused noise such as `PAULI_CHANNEL_1(0.1, 0.4, 0.5) 0`, whose probabilities add up to 1 only
   up to a rounding. It takes the rounding off the largest one now.
 - Shepherd's `union_find.decode_shots_sparse` reduces unsigned 64-bit detector values modulo the

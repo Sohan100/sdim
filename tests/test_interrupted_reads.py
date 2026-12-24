@@ -1,5 +1,6 @@
 """A reference shot that waits, after its read was interrupted or refused memory: the next read gives what the first one would have given."""
 import gc
+import linecache
 import os
 import random
 import signal
@@ -13,6 +14,7 @@ import pytest
 import sdim
 from sdim import Circuit, Program, _backend, program
 from sdim.circuit_io import read_circuit, write_circuit
+from sdim.tableau import _draws
 
 HERE = os.path.dirname(os.path.abspath(sdim.__file__))
 needs_native = pytest.mark.skipif(not _backend.native_available(), reason="needs the extension")
@@ -79,7 +81,10 @@ def equal(one, two):
 
 
 def read_until(p, name, stop, error):
-    """Reads p.name, with `error` raised at the line number `stop` that runs in sdim. False if the read ends before."""
+    """
+    Reads p.name, with `error` raised at the line number `stop` that runs in sdim, or at the next one if that line gives a
+    thread its generator back, where Python handles no signal. False if the read ends before.
+    """
     lines = 0
 
     def trace(frame, event, arg):
@@ -88,7 +93,7 @@ def read_until(p, name, stop, error):
             return None
         if event == "line":
             lines += 1
-            if lines == stop:
+            if lines >= stop and not linecache.getline(frame.f_code.co_filename, frame.f_lineno).endswith("= previous\n"):
                 raise error
         return trace
 
@@ -97,6 +102,7 @@ def read_until(p, name, stop, error):
     try:
         getattr(p, name)
     except error:
+        assert _draws.outcome_generator() is random and _draws.outcome_chooser() is None
         return True
     finally:
         sys.settrace(before)
