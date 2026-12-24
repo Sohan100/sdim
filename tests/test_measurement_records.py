@@ -18,6 +18,7 @@ from sdim.tableau.tableau_prime import ExtendedTableau
 
 from ._record_reference import Records, one_shot
 from ._statevector import record_law
+from ._timing import cpu_clock, time_budget
 from .test_frame_draws import LARGE, random_circuit
 from .test_frame_forward import surface_like
 
@@ -441,11 +442,11 @@ def test_the_limit_on_terms_is_exact(q, monkeypatch):
     long, helped = parity_circuit(90, q), parity_circuit(90, q, helpers=True)
     for circuit in (long, helped, quiet_circuit(q, 20, 200), surface_like(q, 7, 9)):
         terms = len(searches(circuit, q)[0][1])
-        gates = sum(1 <= operation.gate_id <= 16 or operation.gate_id == 22 for operation in circuit.operations)
+        count = sum(14 <= operation.gate_id <= 16 for operation in circuit.operations)
         for each in (0, 1):
             for spare in (0, 1, -1):
-                monkeypatch.setattr(records, "_MOST_TERMS", (terms - each * gates + spare, each))
-                if terms - each * gates + spare >= 0:
+                monkeypatch.setattr(records, "_MOST_TERMS", (terms - each * count + spare, each))
+                if terms - each * count + spare >= 0:
                     assert [found is not None for found in searches(circuit, q)] == [spare >= 0] * (1 + NATIVE)
         monkeypatch.setattr(records, "_MOST_TERMS", usual)
     assert len(searches(long, q)[0][1]) > 90 ** 2 // 2 > len(searches(helped, q)[0][1])
@@ -510,7 +511,8 @@ def test_a_stopped_search_is_not_repeated(q, kind, monkeypatch):
         if kind == "table":
             circuit.add_gate("N1", 0, pauli_probs=canonical_pauli_probs({"X": 0.1}, q, 1))
         else:
-            circuit.add_gate("N1", 0, noise_channel="d", prob=0.1)
+            for i in range(4):      # today's sampler asks for the params of each
+                circuit.add_gate("N1", 0, noise_channel="d", prob=0.1 + 0.01 * i)
         circuit.add_gate("M", 0)
         if kind == "list":
             circuit.operations
@@ -537,6 +539,73 @@ def test_a_stopped_search_is_not_repeated(q, kind, monkeypatch):
     circuit.add_gate("M", 2)
     assert program.sample_measurements(5).shape == (5, 44)
     assert len(searched) == 3
+
+
+
+@pytest.mark.parametrize("q", (2, 3, 5, 257))
+def test_a_circuit_with_long_relations_keeps_the_other_sampler(q, tmp_path, monkeypatch):
+    """Each call gives the rows of the sampler with a reference shot, whatever was called before and wherever the circuit is from."""
+    from sdim.circuit_io import read_circuit, write_circuit
+
+    n, count = 300, 1500
+    circuit = ladder_circuit(q, n, 5)
+    write_circuit(circuit, tmp_path / "ladder.chp")
+    calls = {
+        "one": lambda program: program.sample_measurements(1),
+        "few": lambda program: program.sample_measurements(9),
+        "many": lambda program: program.sample_measurements(300, dtype=np.uint16),
+        "chunks": lambda program: np.concatenate(list(program.iter_measurements(200, chunk_size=64))),
+        "simulated": lambda program: np.array([[[one.measurement_value for one in shots] for shots in rounds]
+                                               for rounds in program.simulate(shots=4)[0]]),
+    }
+
+    def rows(name, program):
+        seeded(7)
+        return calls[name](program)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(_streams, "EVENTS", False)
+        wanted = {name: rows(name, Program(circuit)) for name in calls}
+    assert wanted["few"].shape == (9, count)
+    ours, read = Program(circuit), Program(read_circuit(tmp_path / "ladder.chp"))
+    for name in ("few", "one", "many", "simulated", "chunks", "one", "many"):
+        for program in (Program(circuit), ours, read, copy.deepcopy(ours), pickle.loads(pickle.dumps(ours))):
+            assert np.array_equal(rows(name, program), wanted[name]), name
+    # A search that was broken off is made again.
+    program, search = Program(circuit), records._relations
+    with monkeypatch.context() as patch:
+        def interrupted(*args):
+            raise KeyboardInterrupt
+        patch.setattr(records, "_relations", interrupted)
+        if q == 2:      # at the others, sdim._form_shots knows these circuits
+            with pytest.raises(KeyboardInterrupt):
+                program.sample_measurements(1)
+    assert records._relations is search
+    assert np.array_equal(rows("one", program), wanted["one"])
+
+
+@pytest.mark.skipif(not NATIVE, reason="the times are those of the extension")
+@pytest.mark.parametrize("q, n", ((2, 1000), (2, 2000), (3, 1000), (3, 2000), (5, 1000)))
+def test_the_search_of_a_ladder_costs_little(q, n, monkeypatch):
+    """The search stops soon and only once. It would take 0.2 s to its end at 1,000 qudits and more than 1 s at 2,000."""
+    circuit = ladder_circuit(q, n, 10)
+
+    def times():
+        best = np.full(4, np.inf)
+        for _ in range(3):
+            program, taken = Program(circuit.copy()), []
+            for _ in range(4):
+                start = cpu_clock()
+                program.sample_measurements(1)
+                taken.append(cpu_clock() - start)
+            best = np.minimum(best, taken)
+        return best
+
+    ours = times()
+    monkeypatch.setattr(_streams, "EVENTS", False)
+    other = times()
+    assert ours[0] < 4 * other[0] + time_budget(0.03)
+    assert ours[1:].sum() < 2 * other[1:].sum() + time_budget(0.01)
 
 
 def forms_only(native, n, q, gates, factors, most):

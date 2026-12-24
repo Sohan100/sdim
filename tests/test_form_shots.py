@@ -114,7 +114,7 @@ def test_the_shot_that_a_call_leaves():
             for forms in (True, False):
                 with pytest.MonkeyPatch.context() as patch:
                     if not forms:
-                        patch.setattr(_form_shots, "first_plan", lambda circuits, n, q, *_: records.plan_of(circuits, n, q))
+                        patch.setattr(_form_shots, "first_plan", lambda circuits, n, q, *_, **__: records.plan_of(circuits, n, q))
                     program = Program(circuit)
                     random.seed(case)
                     np.random.seed(case)
@@ -290,7 +290,7 @@ def test_the_choice_between_forms_and_relations(q, native, monkeypatch):
     for most in ((terms, 0), (terms - 160, 1), (terms - 1, 0), (terms - 161, 1)):
         with monkeypatch.context() as patch:
             patch.setattr(records, "plan_of", lambda *args, **kwargs: None)
-            patch.setattr(records, "_MOST_TERMS", most)
+            patch.setattr(_form_shots, "_MOST_TERMS", most)
             if most[0] + 160 * most[1] >= terms:
                 assert takes_forms()
             else:

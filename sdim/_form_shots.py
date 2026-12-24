@@ -36,9 +36,10 @@ from ._primes import isprime
 from ._symbol_run import _N1, _N2, SymbolRun, TooManyTerms, _digit_words, circuit_arrays
 from .circuit import operations_of
 
-# The run keeps up to one number for each qudit and record.  This is the most that they may take, in bytes.  The most
-# terms are those of the relations, _MOST_TERMS in sdim._measurement_records, and take 12 bytes each.
+# The run keeps up to one number for each qudit and record.  This is the most that they may take, in bytes.
 MOST_WORK = 1 << 28
+# The forms have at most this many terms, and this many more for each gate.  A term takes 12 bytes.
+_MOST_TERMS = 1 << 22, 64
 # Relations have one to three terms for each record on codes.
 LONG = 4
 # A circuit with fewer gates than this, at q = 2 and above, and at most that many qudits looks for relations first.
@@ -221,7 +222,7 @@ def form_plan(circuits: list, n: int, q: int, short: bool = False, initial=None,
     if _too_wide(n, q, count):
         return None
     acting = int(sizes[(gates >= 1) & (gates <= 16) | (gates == _MUL)].sum())
-    most = records._MOST_TERMS[0] + records._MOST_TERMS[1] * acting
+    most = _MOST_TERMS[0] + _MOST_TERMS[1] * acting
     if short:
         most = min(most, int(LONG * count) + 1024)
     try:
@@ -359,7 +360,8 @@ def dense_for(program, circuits: list, n: int, q: int) -> bool:
     return is_dense(circuits, n, q) if program is None else _known_dense(program, circuits, n, q)
 
 
-def first_plan(circuits: list, n: int, q: int, program=None, reset_columns: bool = True) -> records.RecordPlan | None:
+def first_plan(circuits: list, n: int, q: int, program=None, reset_columns: bool = True,
+               tell: bool = False) -> records.RecordPlan | None:
     """
     The plan of circuits in |0>, or None for those that neither forms nor relations serve.  The Program of the circuits
     keeps that they are dense.
@@ -375,6 +377,9 @@ def first_plan(circuits: list, n: int, q: int, program=None, reset_columns: bool
         else:
             size += len(circuit.operations)
     small = size < _SMALL[q > 2] and n <= _FEW_QUDITS
-    return ((None if small else form_plan(circuits, n, q, short=True, reset_columns=reset_columns))
-            or records.plan_of(circuits, n, q, reset_columns=reset_columns)
-            or form_plan(circuits, n, q, reset_columns=reset_columns))
+    plan = None if small else form_plan(circuits, n, q, short=True, reset_columns=reset_columns)
+    if plan is None:
+        plan = records.plan_of(circuits, n, q, reset_columns=reset_columns, tell=True)
+    if plan is None or plan is records.STOPPED:
+        plan = form_plan(circuits, n, q, reset_columns=reset_columns) or (plan if tell else None)
+    return plan

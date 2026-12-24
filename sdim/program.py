@@ -4166,10 +4166,11 @@ _SMALL_FRAME_WORK = 1 << 20
 def _small_without_numba(plan) -> bool:
     """
     Whether to run a q = 3 frame with the int64 kernel of sdim._native rather than the packed one,
-    which is numba's and would cost more to load than the whole run.  The records are the same.
+    which is numba's and would cost more to load than the whole run.  The records are the same.  With the samplers of
+    sdim._streams few circuits come here, and those run about as fast on either, at any number of shots.
     """
     return (plan.dimension == 3 and "numba" not in _sys.modules and _backend._native() is not None
-            and plan.op.shape[0] * plan.shots <= _SMALL_FRAME_WORK)
+            and (_streams.EVENTS or plan.op.shape[0] * plan.shots <= _SMALL_FRAME_WORK))
 
 
 def _measured_rows(circuits: list) -> np.ndarray:
@@ -6990,6 +6991,8 @@ class Program:
             made = records.record_sampler(self, shots, bit_packed, reset_columns)
             if made is not None:
                 return made
+            if records.is_refused(self, self.circuits, *self._tableau_size()):
+                return None     # its relations are long, and the forward run is slower on such a circuit too
         if (forward := _frame_forward(self)) is not None:
             # The forward run spreads the noise over as many qudits, so it's slower than the default sampler for a dense circuit
             # too, but for a long one, which it runs without writing the loops out.
