@@ -5,6 +5,7 @@ The numbers are those that the rows of the CPU give. The kernels are in native/s
 """
 
 import ctypes
+import functools
 
 import numpy as np
 
@@ -91,6 +92,28 @@ def _places(*sizes) -> tuple:
     for size in sizes:
         at.append(at[-1] + -(-size // 8) * 8)
     return at
+
+
+def _in_smaller_pieces(method):
+    """Runs method(self, first, shots, ...) again with half the tiles in a piece while its arrays do not fit next to the rows."""
+    @functools.wraps(method)
+    def call(self, first, shots, *arguments):
+        tiles = self.tiles
+        usual, most = tiles.piece_tiles, -(-shots // tiles.plan.shots) + 1
+        try:
+            while True:
+                try:
+                    return method(self, first, shots, *arguments)
+                except _gpu.GpuMemoryError:
+                    now = min(most, tiles.piece_tiles, tiles._pieces[0] if tiles._pieces else 1)
+                    self.close()
+                    if now == 1:
+                        raise
+                    tiles.drop_pieces()
+                    tiles.piece_tiles = now // 2
+        finally:
+            tiles.piece_tiles = usual
+    return call
 
 
 class Results:
@@ -187,6 +210,7 @@ class Results:
         tiles.each(begin, -(-(first + shots) // size) - begin, use)
         return out
 
+    @_in_smaller_pieces
     def totals(self, first: int, shots: int) -> tuple:
         columns = self.detectors + self.n_observables
         out = np.zeros(columns, np.int64)
@@ -216,6 +240,7 @@ class Results:
         word = np.flatnonzero(mask)
         return np.stack([word.astype(np.uint32), mask[word].astype(np.uint32)], axis=1)
 
+    @_in_smaller_pieces
     def observables(self, first: int, shots: int, drop=None) -> tuple:
         chosen, dtype = self._chosen(drop), self.tiles._dtype
         bits = self.n_observables * self.unit
@@ -249,6 +274,7 @@ class Results:
         out = out[0] if len(out) == 1 else np.concatenate(out)
         return out, len(out)
 
+    @_in_smaller_pieces
     def fired(self, first: int, shots: int) -> tuple:
         dtype, values = self.tiles._dtype, self.unit > 1
         offsets = np.zeros(shots + 1, np.int64)

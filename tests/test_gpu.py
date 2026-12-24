@@ -28,7 +28,7 @@ from sdim._gpu_results import ResultArgs
 from sdim._poisson_build import build_plan
 from sdim._poisson_kernel import EventStream
 from sdim._poisson_rates import ONCE
-from sdim.dem import DetectorErrorModel, _stream_key
+from sdim.dem import DetectorErrorModel, ErrorMechanism, _stream_key
 
 from .gpu.ptx_to_c import translate
 from .test_frame_draws import random_circuit
@@ -350,6 +350,78 @@ def test_an_interrupt_waits_for_the_gpu(gpu):
         drawn.each(0, 6, stop)
     assert np.array_equal(drawn.tiles(0, 6), EventStream(dem, 4).tiles(0, 6))
     drawn.close()
+
+
+def dense_model(q):
+    """Lists of fired detectors that need far more room than the rows at q = 2."""
+    return DetectorErrorModel(q, 2000, 1, [ErrorMechanism(0.4, [{i: 1}]) for i in range(2001)])
+
+
+@needs_compiler
+@pytest.mark.parametrize("q", (2, 3))
+def test_results_that_do_not_fit_take_smaller_pieces(gpu, monkeypatch, q):
+    dem = dense_model(q)
+    shots = 40000
+    with monkeypatch.context() as m:
+        m.setenv("SDIM_TEST_GPU_MEMORY", str(16 << 20))
+        ours, sizes = GpuEventStream(dem, 3, gpu), []
+        make = ours.tiles._make_pieces
+        m.setattr(ours.tiles, "_make_pieces", lambda n: sizes.append(make(n)) or sizes[-1])
+        got = ours.fired(shots)
+        assert len(sizes) > 1 or q > 2
+        assert ours.tiles.piece_tiles == GpuEventStream(dem, 3, gpu).tiles.piece_tiles
+        ours.close()
+    ours = GpuEventStream(dem, 3, gpu)
+    for a, b in zip(got, ours.fired(shots), strict=True):
+        assert (a is b is None) or np.array_equal(a, b)
+    ours.close()
+    det = EventStream(dem, 3).sample(shots, np.uint32)[0]
+    assert np.array_equal(got[1], np.nonzero(det)[1])
+    # One tile that is too large still raises, and the stream has not moved.
+    monkeypatch.setenv("SDIM_TEST_GPU_MEMORY", str(3 << 20))
+    ours = GpuEventStream(dem, 3, gpu)
+    if q == 2:
+        with pytest.raises(_gpu.GpuMemoryError):
+            ours.fired(shots)
+        assert ours._next == 0
+    ours.close()
+
+
+@needs_compiler
+@pytest.mark.parametrize("name", ("cuMemAlloc_v2", "cuMemAllocHost_v2", "cuStreamCreate"))
+def test_an_interrupt_after_an_allocation_loses_nothing(gpu, monkeypatch, name):
+    call = getattr(gpu.driver, name)
+
+    def interrupted(*arguments):
+        call(*arguments)
+        raise KeyboardInterrupt
+
+    drawn = on_gpu(vectors.mixed_model(3), 4, gpu)
+    with monkeypatch.context() as m:
+        m.setattr(gpu.driver, name, interrupted)
+        with pytest.raises(KeyboardInterrupt):
+            drawn.tiles(0, 3)
+    drawn.close()       # the fixture sees whether something is still held
+
+
+@needs_compiler
+def test_a_second_interrupt_still_waits_for_every_stream(gpu, monkeypatch):
+    waited, end = [], gpu.driver.close
+
+    def close(name, *arguments):
+        waited.append(arguments[0])
+        if len(waited) == 1:
+            raise KeyboardInterrupt
+        end(name, *arguments)
+
+    memory = _gpu.Memory(gpu)
+    with gpu.current(), monkeypatch.context() as m:
+        streams = [memory.stream(), memory.stream()]
+        m.setattr(gpu.driver, "close", close)
+        with pytest.raises(KeyboardInterrupt):
+            _gpu.wait(gpu, streams)
+        assert waited == [streams[0], *streams]
+    memory.close()
 
 
 @needs_compiler

@@ -183,14 +183,17 @@ class Memory:
         self.close = weakref.finalize(self, _give_back, gpu, self._held)
         self.close.atexit = False       # the process gives it back
 
-    def _hold(self, end: str, handle: int) -> int:
+    def _new(self, end: str, kind, make, *arguments) -> int:
+        """What make(address, *arguments) writes to the address. The driver's function `end` gives it back."""
+        # Ctrl+C can come right after the call, so the place of the handle is held before it.
+        handle = kind()
         self._held.append((end, handle))
-        return handle
+        make(ctypes.byref(handle), *arguments)
+        return handle.value
 
     def room(self, size: int) -> int:
         """The address of `size` bytes on the GPU, with any content."""
-        driver = self.gpu.driver
-        return self._hold("cuMemFree_v2", driver.number(driver.cuMemAlloc_v2, c_uint64, max(8, size)))
+        return self._new("cuMemFree_v2", c_uint64, self.gpu.driver.cuMemAlloc_v2, max(8, size))
 
     def copy_of(self, array: np.ndarray) -> int:
         """The address of a copy of a C-contiguous array on the GPU."""
@@ -202,13 +205,25 @@ class Memory:
 
     def pinned(self, size: int) -> np.ndarray:
         """Bytes of the host that the GPU copies to at full speed. They live as long as this object."""
-        driver = self.gpu.driver
-        at = self._hold("cuMemFreeHost", driver.number(driver.cuMemAllocHost_v2, c_void_p, max(1, size)))
+        at = self._new("cuMemFreeHost", c_void_p, self.gpu.driver.cuMemAllocHost_v2, max(1, size))
         return np.ctypeslib.as_array(ctypes.cast(at, ctypes.POINTER(ctypes.c_ubyte)), (size,))
 
     def stream(self) -> int:
-        driver = self.gpu.driver
-        return self._hold("cuStreamDestroy_v2", driver.number(driver.cuStreamCreate, c_void_p, 0))
+        return self._new("cuStreamDestroy_v2", c_void_p, self.gpu.driver.cuStreamCreate, 0)
+
+
+def wait(gpu: Device, streams) -> None:
+    """Waits for all the streams, also when Ctrl+C comes in between, which it raises after that."""
+    stopped = None
+    for stream in streams:
+        while True:
+            try:
+                gpu.driver.close("cuStreamSynchronize", stream)
+                break
+            except KeyboardInterrupt as error:
+                stopped = error
+    if stopped is not None:
+        raise stopped
 
 
 def _give_back(gpu: Device, held: list) -> None:
@@ -216,11 +231,12 @@ def _give_back(gpu: Device, held: list) -> None:
         return      # they belong to the process that this one was forked from
     try:
         with gpu.current():
-            for end, handle in held:
-                if end == "cuStreamDestroy_v2":
-                    gpu.driver.close("cuStreamSynchronize", handle)
-            for end, handle in reversed(held):
-                gpu.driver.close(end, handle)
+            made = [(end, handle.value) for end, handle in held if handle.value]    # not those of a call that failed
+            try:
+                wait(gpu, [handle for end, handle in made if end == "cuStreamDestroy_v2"])
+            finally:
+                for end, handle in reversed(made):
+                    gpu.driver.close(end, handle)
     except GpuError:
         pass
     held.clear()

@@ -42,7 +42,7 @@ SIZES = [10 ** k for k in range(3, 9)]
 CASES = [(q, d) for qs in ((2, 3), (5, 257)) for d in (3, 11, 21, 31, 51) for q in qs]
 CALL_BYTES = 1 << 32        # the most output of one call, so larger numbers of shots take several calls
 # What the CPU gave on another machine, x86-64 with AVX-512.
-EXPECTED = {"Random models": "c3f9d8c02fb0f455", "Surface codes": "00e9879094fec09c", "Circuits": "110e3a58c94f0352"}
+EXPECTED = {"Random models": "daa4e9d266434629", "Surface codes": "00e9879094fec09c", "Circuits": "110e3a58c94f0352"}
 LONGEST = 2.0               # seconds: a size that should take longer is left out
 
 
@@ -103,14 +103,14 @@ def surface(q, d, p=1e-3):
     return DetectorErrorModel.from_circuit(surface_circuit(q, d, p))
 
 
-def random_model(q, width, mechanisms, seed):
+def random_model(q, width, mechanisms, seed, observables=1):
     """Mechanisms of one to five generators, with probabilities 0 and 1 among them."""
     rng = random.Random(seed)
     out = []
     for _ in range(mechanisms):
         generators = [{t: rng.randrange(1, q) for t in rng.sample(range(width), rng.randint(1, 4))} for _ in range(rng.randint(1, 5))]
         out.append(ErrorMechanism(rng.choice((0.0, 1e-40, 0.001, 0.02, 0.3, 1.0)), generators))
-    return DetectorErrorModel(q, width - 1, 1, out)
+    return DetectorErrorModel(q, width - observables, observables, out)
 
 
 def tables_model(q):
@@ -498,8 +498,10 @@ def main():
     say()
 
     quick = options.quick
-    qs = (2, 3, 257, BIG) if quick else (2, 3, 4, 5, 6, 7, 9, 16, 251, 255, 256, 257, 1009, 65535, 65536, 65537, BIG)
+    qs = (2, 3, 257, BIG, BIG - 1) if quick else (2, 3, 4, 5, 6, 7, 9, 16, 251, 255, 256, 257, 1009, 65535, 65536, 65537, BIG, BIG - 1)
     models = [(f"random model of {width} columns", q, random_model(q, width, 80, width)) for q in qs for width in (9, 60, 700)]
+    # Observables that start inside a byte and end in another one.
+    models += [("random model with 9 observables", q, random_model(q, 22, 80, 22, 9)) for q in qs]
     models += [("model with tables", q, tables_model(q)) for q in qs]
     part(compare, "Random models", models, range(2 if quick else 4), quick)
     ds, ps = ((3,), (1e-3,)) if quick else ((3, 5, 9, 15), (1e-4, 1e-3, 1e-2))

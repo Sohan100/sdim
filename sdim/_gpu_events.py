@@ -121,11 +121,14 @@ class EventTiles:
 
     def close(self) -> None:
         """Gives the memory of the GPU back, which also happens when the object goes away."""
+        self.drop_pieces()
+        if self._memory is not None:
+            self._memory.close()
+
+    def drop_pieces(self) -> None:
         if self._pieces is not None:
             self._pieces[1].close()
             self._pieces = None
-        if self._memory is not None:
-            self._memory.close()
 
     def _make_pieces(self, tiles: int) -> int:
         """The arrays for pieces of up to `tiles` tiles, or fewer if the memory is short. Returns the tiles of a piece."""
@@ -137,8 +140,7 @@ class EventTiles:
         if self._pieces is not None:
             if self._pieces[0] * 2 * each > _PIECE_BYTES:
                 return self._pieces[0]
-            self._pieces[1].close()
-            self._pieces = None
+            self.drop_pieces()
         tiles = max(1, min(tiles, min(_PIECE_BYTES, self.gpu.free_memory() // _PIECE_PART) // each))
         while True:
             memory = _gpu.Memory(self.gpu)
@@ -151,7 +153,7 @@ class EventTiles:
             except _gpu.GpuMemoryError as error:
                 memory.close()
                 if tiles == 1:
-                    raise _gpu.GpuMemoryError(f"a tile of {each} bytes does not fit in the memory of {self.gpu!r}: {error}") from None
+                    raise _gpu.GpuMemoryError(f"room for {_PIECES} tiles of {each} bytes does not fit in the memory of {self.gpu!r}: {error}") from None
                 tiles //= 2
         self._pieces = tiles, memory, pieces
         return tiles
@@ -213,8 +215,7 @@ class EventTiles:
                     del waiting[0]
             finally:
                 # After an error or Ctrl+C the arrays are free again only when the GPU is done with them.
-                for piece, _, _ in waiting:
-                    self.gpu.driver.close("cuStreamSynchronize", piece.stream)
+                _gpu.wait(self.gpu, [piece.stream for piece, _, _ in waiting])
 
     def tiles(self, first: int, n_tiles: int) -> np.ndarray:
         """The rows of `EventStream.tiles`."""

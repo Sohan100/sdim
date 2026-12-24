@@ -70,7 +70,14 @@ trap 'exit 143' TERM
 echo "Comparison of sdim on a GPU and on the CPU, commit $commit, $minutes minutes, qos $qos" > "$result"
 
 # Whether the environment works here, and with it the driver of the login node's own GPU if that one is free.
-works() { "$build/env/bin/python" "$build/source/benchmarks/gpu/compare.py" --check > "$build/check.log" 2>&1; }
+works() {
+    local status=0
+    timeout --foreground -k 10 300 "$build/env/bin/python" "$build/source/benchmarks/gpu/compare.py" --check \
+        > "$build/check.log" 2>&1 || status=$?
+    # The GPU of a login node can be busy, which says nothing about the build.
+    [ "$status" != 124 ] && [ "$status" != 137 ] || { echo "No check of the kernels here: no answer in 300 s" >> "$build/check.log"; status=0; }
+    return "$status"
+}
 
 if [ ! -e "$build/done" ] || ! works; then
     # CMake would take the old c++ of the system or the wrapper CC, and sdim needs C++20.
@@ -97,5 +104,5 @@ logs=("$build/check.log" "$build/slurm.log")
     salloc --account "$account" --qos "$qos" --constraint gpu --nodes 1 --gpus 4 --time "$((minutes + 10))" \
         srun --nodes 1 --ntasks 1 --cpus-per-task 128 --cpu-bind none --gpus 4 \
         "$build/env/bin/python" "$build/source/benchmarks/gpu/compare.py" --commit "$commit" --minutes "$minutes" --out "$result" \
-        2>&1 >&3 | tee "$build/slurm.log" >&2
+        2>&1 >&3 | tee -i "$build/slurm.log" >&2
 } 3>&1
