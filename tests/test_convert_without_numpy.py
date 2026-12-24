@@ -181,7 +181,9 @@ def test_much_work_is_left_to_numpy(in_format, tmp_path, monkeypatch):
 @pytest.mark.parametrize("argv, code", [(["sample", "--shots", "-1", "--in", "t.stim"], 1),
                                         (["sample", "--shots", "1", "--in", "t.stim"], 3),
                                         (["convert", "--in", "a", "--in_format", "01", "--out_format", "b8",
-                                          "--bits_per_shot", "4", "--out", "a"], 1)])
+                                          "--bits_per_shot", "4", "--out", "a"], 1),
+                                        (["sample_dem", "--shots", "1", "--in", "a"], 2),
+                                        (["m2d", "--circuit", "t.stim", "--in", "a", "--out_format", "01"], 3)])
 def test_a_refusal_of_python_m_sdim_is_one_line(argv, code, tmp_path):
     (tmp_path / "t.stim").write_text("R 0\nT 0\nM 0\n")
     (tmp_path / "a").write_text("0101\n")
@@ -190,3 +192,8 @@ def test_a_refusal_of_python_m_sdim_is_one_line(argv, code, tmp_path):
     done = subprocess.run([sys.executable, "-m", "sdim", *argv], cwd=tmp_path, env=env, capture_output=True,
                           text=True, timeout=600)
     assert (done.returncode, len(done.stderr.splitlines())) == (code, 1), done.stderr
+
+
+def test_a_small_file_that_holds_many_values_is_left_to_numpy(tmp_path):
+    (tmp_path / "in").write_bytes(b"\n" * 1000)          # 1000 shots of nothing but zeros in 2000 columns
+    assert _both(tmp_path, tmp_path / "in", "hits", "b8", (0, 2000, 0), 2) == (False, 0)
