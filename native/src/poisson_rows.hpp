@@ -1,4 +1,4 @@
-// The event sampler of docs/noise-events.md at prime q, the native twin of sdim/_poisson_kernel.py.
+// The event sampler of docs/design/noise-events.md at prime q, the native twin of sdim/_poisson_kernel.py.
 #pragma once
 
 #include <nanobind/nanobind.h>

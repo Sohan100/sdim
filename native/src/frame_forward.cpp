@@ -1,4 +1,4 @@
-// The frame sampler of docs/frame-events.md, forwards through the gates of a circuit.
+// The frame sampler of docs/design/frame-events.md, forwards through the gates of a circuit.
 //
 // FrameForward reads the operations of a circuit once, from the flat arrays of its store or from the arrays that
 // sdim._frame_forward makes of any circuit. It keeps a list of gates of 8 bytes each, the noise gates that can fire and

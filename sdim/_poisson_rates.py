@@ -2,7 +2,7 @@
 Rates of the noise events of a detector error model, as exact integers.
 
 A mechanism that adds a uniform element of a group H with probability pi has the law of a Poisson
-number of events with mean -ln(1 - pi), each adding its own uniform element of H. `docs/noise-events.md` has
+number of events with mean -ln(1 - pi), each adding its own uniform element of H. `docs/design/noise-events.md` has
 the proof, the rate of every noise channel and the channels without a rate.
 
 `event_sources` turns a model into a list of `Source`s, in most cases one for each mechanism. A rate is an

@@ -1,5 +1,5 @@
 """
-The forward frame sampler: detector samples of a circuit from the draws of `docs/frame-events.md`, gate by gate.
+The forward frame sampler: detector samples of a circuit from the draws of `docs/design/frame-events.md`, gate by gate.
 
 `plan_of` reads the circuits once and looks at nothing backwards, so the first shot is ready at once. The native class
 FrameForward (native/src/frame_forward.cpp) reads the arrays of a circuit and runs the shots. Python reads what it leaves,

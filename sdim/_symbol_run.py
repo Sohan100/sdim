@@ -8,7 +8,7 @@ Every record of a noiseless circuit is an affine form mod q in the records that 
 The symbols u[0], u[1], ... are independent and uniform in [0, q), and each is a random record,
 in the order of the records.  random[r] is the symbol of record r, or -1 when the records before it
 fix it.  `SymbolRun` finds the forms in one run, and `sample` draws the symbols and adds up the forms.
-The symbols of the shots are the fills of docs/measurement-records.md, so that the shots are those that
+The symbols of the shots are the fills of docs/design/measurement-records.md, so that the shots are those that
 `sdim._measurement_records` has under the same key.
 sdim/tableau/SYMBOLIC.md has the method.
 

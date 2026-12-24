@@ -2,7 +2,7 @@
 The numba kernels of the event sampler, and the stream of rows that they draw. At prime q the native kernels draw the
 same bytes: native/src/poisson_rows.cpp at q = 2 and native/src/poisson_rows_q.cpp above.
 
-`docs/noise-events.md` has the rules that fix every bit. A tile of shots is drawn block by block into packed
+`docs/design/noise-events.md` has the rules that fix every bit. A tile of shots is drawn block by block into packed
 rows: bits at q = 2, the smallest unsigned integers that hold a residue otherwise. Each pair of a tile and a
 block has its own generator, so tiles can be drawn on any thread.
 """

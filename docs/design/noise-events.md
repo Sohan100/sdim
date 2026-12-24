@@ -1,6 +1,6 @@
 # Noise events
 
-Part of the [sdim documentation](../README.md).
+Part of the [sdim documentation](../../README.md).
 
 This page has the theory and the random streams of a sampler that draws noise events directly. `sdim/_poisson_rates.py` holds the rates, `sdim/_poisson_tables.py` the tables and `sdim/_poisson_plan.py` every constant of the rules. `tests/_poisson_reference.py` is the whole sampler in plain Python. The DEM samplers draw from it when `sdim._streams.EVENTS` is true (`sdim/_dem_event_sampler.py`). That is a switch for tests, off by default, and without it their seeded output is that of 2.0.
 

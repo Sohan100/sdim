@@ -1,5 +1,5 @@
 """
-The event sampler of docs/noise-events.md in plain Python, small and slow: the reference of its kernels.
+The event sampler of docs/design/noise-events.md in plain Python, small and slow: the reference of its kernels.
 
 It follows the text rule by rule, with Python integers, and shares with the kernels only the rates, the tables
 (both tested on their own) and the constants. `rows(dem, seed, shots)` gives the first rows of the stream of a

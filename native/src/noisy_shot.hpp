@@ -139,7 +139,7 @@ private:
 };
 
 // Numbers that depend on a key and their place only: the errors of shot 0 of the forward frame sampler, which come here ready,
-// and for random outcome f of the circuit fill f of docs/measurement-records.md. So the shot is row 0 of a batch with this key.
+// and for random outcome f of the circuit fill f of docs/design/measurement-records.md. So the shot is row 0 of a batch with this key.
 class CounterDraws {
 public:
     // `words` hold the 64 values of a fill at q > 2.

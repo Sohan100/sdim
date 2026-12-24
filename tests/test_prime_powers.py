@@ -127,7 +127,7 @@ def test_a_value_that_is_not_allowed_is_refused_and_the_chooser_ends_with_its_bl
 
 @pytest.mark.parametrize("q", [2, 3, 5, 7, 97, 65537, 2147483629])
 def test_at_a_prime_the_outcomes_are_those_of_the_record_fills(q, monkeypatch):
-    """Row 0 of the sampler of docs/measurement-records.md, on more random outcomes than a block has."""
+    """Row 0 of the sampler of docs/design/measurement-records.md, on more random outcomes than a block has."""
     n = 40
     c = Circuit(n, q)
     for _ in range(30):

@@ -1,4 +1,4 @@
-// Rows of measurement records from their relations (docs/measurement-records.md).
+// Rows of measurement records from their relations (docs/design/measurement-records.md).
 //
 // RecordRows has the records of a circuit in order. A random one is a fill, and any other is a constant plus earlier records
 // plus a detector, whose values come in as rows of another sampler. The kernel turns those rows into one row for each
@@ -50,7 +50,7 @@ inline uint64_t high(uint64_t x, uint64_t y) {      // floor(x * y / 2**64) for 
     return ((x >> 32) * y + ((x & 0xFFFFFFFFu) * y >> 32)) >> 32;
 }
 
-// `steps` steps of the generator of a pair of the stream D = 2, as in docs/noise-events.md.
+// `steps` steps of the generator of a pair of the stream D = 2, as in docs/design/noise-events.md.
 SDIM_RR_INLINE void draw_words(uint64_t start, uint64_t gamma, uint64_t pair, int64_t steps, uint64_t* out) {
     uint64_t s[4][kLanes];
     const uint64_t first = (uint64_t{6} << 61) + 32 * pair;

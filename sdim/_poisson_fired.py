@@ -1,7 +1,7 @@
 """
 The mechanisms that fired behind the rows of the event sampler, and what each of them drew.
 
-`docs/noise-events.md` has the law and the draws. The rows come from the events of `sdim._poisson_kernel`. `FiredLists`
+`docs/design/noise-events.md` has the law and the draws. The rows come from the events of `sdim._poisson_kernel`. `FiredLists`
 reads the same events again and draws the rest from a stream of its own, so a row is the same with and without lists.
 Internal: no public sampler uses it.
 """

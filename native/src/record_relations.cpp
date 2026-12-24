@@ -1,4 +1,4 @@
-// The relations between the records of a circuit without noise, for docs/measurement-records.md.
+// The relations between the records of a circuit without noise, for docs/design/measurement-records.md.
 //
 // The search goes backwards through the gates. It holds a set of sums of records. For each sum it keeps the factors with
 // which the X and Z parts of the frame at this place reach it, as the transposed frame rules give them. A fill must not

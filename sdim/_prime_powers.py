@@ -83,7 +83,7 @@ def part_seeds(q: int, seed: int) -> List[int]:
 
 def _fills(part: int, seed: int) -> Iterator[int]:
     """
-    Shot 0 of the fills of docs/measurement-records.md at q = part: a number for each random outcome.
+    Shot 0 of the fills of docs/design/measurement-records.md at q = part: a number for each random outcome.
 
     At odd q it is floor(w q / 2^64) for a uniform word w.  So a value has a probability within
     2^-64 of 1 / q, and within q / 2^64 < 2^-33 of it relative to 1 / q.  At q = 2^e it is exact.

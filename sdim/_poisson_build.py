@@ -2,7 +2,7 @@
 From a detector error model to the arrays that the kernels of the event sampler read.
 
 `build_plan` gives the sources of `_poisson_rates.event_sources`, sorted into the blocks of
-`docs/noise-events.md`, with their tables. At prime q native/src/poisson_build.cpp makes the arrays of a model
+`docs/design/noise-events.md`, with their tables. At prime q native/src/poisson_build.cpp makes the arrays of a model
 without tables, and numba those of any other model and without the extension. All of it is exact, so the arrays are
 the same everywhere.
 

@@ -163,7 +163,7 @@ def noisy_shot(core, objects=()):
 def counted_records(core, seed: int, objects=()):
     """
     `noisy_records` with the counter based numbers of a 64-bit seed, and nothing drawn from a generator. The errors are those of
-    shot 0 of the forward frame sampler, and the random outcomes shot 0 of the fills of docs/measurement-records.md.
+    shot 0 of the forward frame sampler, and the random outcomes shot 0 of the fills of docs/design/measurement-records.md.
     """
     if not _is_prime_dimension(core.dimension):
         return None

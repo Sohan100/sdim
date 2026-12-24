@@ -41,7 +41,7 @@ Seeded output changes once. So each part is in before the default changes, or it
 | Rate classes, block sizes and tiles of the error model events | done | in, and fixed from then on |
 | Forward run for first shots on the circuit object | same rows as the present forward run | can come at any time |
 | Relations and forms for records | done, both give the same rows | in |
-| Fired lists on the events | rules in [noise-events.md](../noise-events.md), code not merged | in, once one shot is as fast as in 2.0 |
+| Fired lists on the events | rules in [noise-events.md](../design/noise-events.md), code not merged | in, once one shot is as fast as in 2.0 |
 | `simulate` with several shots | done | in |
 | Events for T gate circuits | an option that is not pushed, from 7.3 times faster to 3.6 times slower | open. They need a rule on the circuit alone that picks the winner. Without one before the release, these circuits keep the 2.0 stream |
 | A counter based source for the noisy tableau shot | planned | in |
@@ -86,7 +86,7 @@ One key has $2^{64}$ words. With everything on they are used as follows.
 | $2^{63} + 2^{62}$ on, $D = 2$ | fills of the records |
 | $2^{63} + 3 \cdot 2^{61}$ on, $D = 3$ | fired lists |
 
-[noise-events.md](../noise-events.md) names $D = 2$ for circuits with T gates. The records use it now. If T gate events come later, they get the words from $2^{62} + 2^{61}$ on, and the tableau rows keep the half below.
+[noise-events.md](../design/noise-events.md) names $D = 2$ for circuits with T gates. The records use it now. If T gate events come later, they get the words from $2^{62} + 2^{61}$ on, and the tableau rows keep the half below.
 
 ## The way back
 

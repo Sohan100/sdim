@@ -1,4 +1,4 @@
-// The lists of fired mechanisms of the event sampler, the native twin of sdim/_poisson_fired.py. docs/noise-events.md has
+// The lists of fired mechanisms of the event sampler, the native twin of sdim/_poisson_fired.py. docs/design/noise-events.md has
 // the law and the draws.
 //
 // A tile makes a record for each event of the first draw and for each zero event: its shot, its mechanism and its numbers.

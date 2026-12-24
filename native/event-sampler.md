@@ -1,6 +1,6 @@
 # The native event sampler
 
-This page is for work on the native code of the event sampler. The law and the random streams are in `docs/noise-events.md`, and that page decides when the two differ. The DEM samplers use it when `sdim._streams.EVENTS` is true, through `sdim/_dem_event_sampler.py`.
+This page is for work on the native code of the event sampler. The law and the random streams are in `docs/design/noise-events.md`, and that page decides when the two differ. The DEM samplers use it when `sdim._streams.EVENTS` is true, through `sdim/_dem_event_sampler.py`.
 
 | File | What it does |
 |---|---|
@@ -91,7 +91,7 @@ A thread that writes the cells may not hold the GIL, so it cannot call Python fo
 
 The first 4 tiles that `EventRows.sample` draws whole do not use count tables either, since the tables of a small model take longer to make than its rows. `draw_event_rows` then gets a plan with a null guide. It gives false if a number of events needs a table. `sample` makes the tables in that case, after it has let go of its lock, and writes the whole call again. `draw` always makes them.
 
-`draw_few_rows` needs no count tables. `quick_count(mean, u)` finds the number of events from a sum in doubles, or gives -1 if the word is too close to a threshold. Lemma 1a in `docs/noise-events.md` proves that the number is the one of the table. Its margin of 1e-10 covers every rounding mode and fused multiply-add. A change of the order of its operations needs a new look at the proof. The compiler must not use `-ffast-math`.
+`draw_few_rows` needs no count tables. `quick_count(mean, u)` finds the number of events from a sum in doubles, or gives -1 if the word is too close to a threshold. Lemma 1a in `docs/design/noise-events.md` proves that the number is the one of the table. Its margin of 1e-10 covers every rounding mode and fused multiply-add. A change of the order of its operations needs a new look at the proof. The compiler must not use `-ffast-math`.
 
 After a -1, and before the first whole tile, `make_counts` makes the tables and the guide. This happens while the caller holds the GIL. Other threads can be inside `draw_few_rows` at that time, so it must read the arrays of the constructor only. The test `test_a_few_shots_next_to_whole_tiles_on_other_threads` finds a mistake here when it runs with the address sanitizer.
 

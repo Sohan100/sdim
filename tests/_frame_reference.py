@@ -1,5 +1,5 @@
 """
-The draws of docs/frame-events.md in plain Python, small and slow: the reference of the frame kernels.
+The draws of docs/design/frame-events.md in plain Python, small and slow: the reference of the frame kernels.
 
 It follows the text rule by rule and shares with the kernels only the rates, the tables and the constants.
 `forward` runs the frame through the gates, one shot at a time. `backward` pulls the detectors back through the

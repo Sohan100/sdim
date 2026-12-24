@@ -35,8 +35,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PAGES = ["README.md", "docs/dem.md", "docs/noise.md", "docs/phase-space.md", "docs/shepherd.md",
          "docs/proposed-analysis-names.md", "docs/stim-circuits.md"]
 # Pages with no python block. A new block in one of them fails test_every_page_with_python_is_run.
-OTHER_PAGES = ["shepherd/README.md", "docs/installation.md", "docs/frame-events.md",
-               "docs/measurement-records.md", "docs/noise-events.md", "docs/shot-files.md",
+OTHER_PAGES = ["shepherd/README.md", "docs/installation.md", "docs/shot-files.md",
                "docs/xtim-features.md", "docs/proposed-sweep-interface.md"]
 SOURCES = [Path(sdim.__file__).parent, ROOT / "shepherd" / "src" / "shepherd"]
 _FENCE = re.compile(r"^(?:[ \t]*<!-- needs: ([\w, ]+) -->\n)?([ \t]*)```(\w*)\n(.*?)^[ \t]*```",

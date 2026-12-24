@@ -754,7 +754,7 @@ def test_the_native_writer_checks_its_arrays():
 @pytest.mark.parametrize("mean", [1e-300, 1e-30, 1e-13, 1e-6, 0.01, 0.3, 0.999999, 1.0, 1.5, 7.0, 63.99, 700.2, 9000.0,
                                   16383.99, 16384.0, 65535.5, 65536.0])
 def test_a_count_in_doubles_is_the_count_of_the_table(mean):
-    # docs/noise-events.md, Lemma 1a.
+    # docs/design/noise-events.md, Lemma 1a.
     if _native() is None:
         return
     count, rng = _native().poisson_quick_count, random.Random(8)

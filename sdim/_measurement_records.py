@@ -1,5 +1,5 @@
 """
-Measurement records from one fill for each random outcome, by the rules of `docs/measurement-records.md`.
+Measurement records from one fill for each random outcome, by the rules of `docs/design/measurement-records.md`.
 
 `plan_of` reads the circuits and finds the relations between the records with their constants
 (native/src/record_relations.cpp). The detectors of the relations come from the plan of `sdim._frame_forward`, and

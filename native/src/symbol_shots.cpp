@@ -1,7 +1,7 @@
 // Shots of a circuit from its records as affine forms of uniform symbols (symbol_run.cpp): a block of shots
 // draws the symbols, and each record is a sum of a few of them.  sdim/_symbol_run.py has the numba twin.
 //
-// The symbols are the fills of docs/measurement-records.md: symbol f belongs to random record f, and a group of 64
+// The symbols are the fills of docs/design/measurement-records.md: symbol f belongs to random record f, and a group of 64
 // shots takes it from the generator with the number group * blocks + f / 1024.  So shot s depends on the key and s
 // only, and it is the shot that record_rows.cpp gives.  At q = 2 a row of symbols is a bit per shot, otherwise an
 // integer per shot.  Up to kWords groups go through the records at once.

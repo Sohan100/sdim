@@ -1,5 +1,5 @@
 """
-The lists of fired mechanisms of docs/noise-events.md in plain Python, small and slow: the reference of the kernels.
+The lists of fired mechanisms of docs/design/noise-events.md in plain Python, small and slow: the reference of the kernels.
 
 `lists(dem, seed, shots)` gives for each shot the pairs (mechanism, numbers) of `FiredMechanisms`, in the order of the
 model. It reads the events of `_poisson_reference` and draws what they leave open from the stream of the lists.

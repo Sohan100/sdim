@@ -18,7 +18,7 @@ MASK = (1 << 64) - 1
 
 
 def fills(q, seed, count):
-    """Values 0 .. count - 1 of shot 0 by docs/measurement-records.md, in plain Python."""
+    """Values 0 .. count - 1 of shot 0 by docs/design/measurement-records.md, in plain Python."""
     start, gamma = map(int, _stream_key(seed))
     per_word = 1
     while q ** (per_word + 1) <= 1 << 32:
