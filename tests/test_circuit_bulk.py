@@ -1392,19 +1392,17 @@ for _ in range(5):      # a later call keeps a frame cache and leaves its refere
     if program.__dict__["_pending_reference"] is not None:
         break
 assert program.__dict__["_pending_reference"] is not None
-draws = module.private_draws
+draws = module.with_private_draws
 
 
-@contextlib.contextmanager
-def slow(rng):
+def slow(rng, work):
     if blocking[0]:
         entered.set()
         release.wait()
-    with draws(rng):
-        yield
+    return draws(rng, work)
 
 
-module.private_draws = slow
+module.with_private_draws = slow
 blocking[0] = True
 thread = threading.Thread(target=lambda: program.measurement_results)
 thread.start()

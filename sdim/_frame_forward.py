@@ -37,8 +37,6 @@ _DETECTOR, _OBSERVABLE = 19, 20
 # Outputs of this size are written around the caches.
 # A run of raw records takes fewer shots together when they have more events than this.
 _MOST_EVENTS = 1 << 22
-# A looped circuit with more operations than this isn't written out for a few shots.
-_MOST_WRITTEN_FOR_FEW = 1 << 20
 _STREAM_BYTES = 1 << 22
 _ONE = 1 << RATE_BITS      # the rate 1
 _NO_CELLS, _NO_CHOICES = np.empty(0, dtype=np.uint64), np.empty(0, dtype=np.int64)
@@ -845,10 +843,8 @@ def takes_few(store) -> bool:
         return True
     if not store.folded:
         return False
-    # Written out, a long circuit takes more memory than time.
-    if len(store.rows) >= 32 * 512:
-        return True
-    return not store.odd and not store.pending and not 0 <= _backend._native().store_length(store) <= _MOST_WRITTEN_FOR_FEW
+    # Written out, a long circuit takes more memory than time. Those with more operations don't come here (see in_blocks).
+    return len(store.rows) >= 32 * 512
 
 
 def few_detectors(program, shots: int, dtype, bit_packed: bool):
@@ -885,6 +881,8 @@ def few_detectors(program, shots: int, dtype, bit_packed: bool):
         if kept is not None and kept[0][0] is store:
             # A round more of a loop leaves the number of rows as it was, but then the store is folded again.
             plan = kept[1] if not store.folded and kept[0] == (store, len(store.rows), pending, n, q, False) else None
+        if plan is None and _runs_objects() and _circuit_core().in_blocks(circuit, shots, bit_packed, shots >= _TABLE_SHOTS[q > 2]):
+            return None             # frame_sampler asks the same
         if (plan is None and shots < _TABLE_SHOTS[q > 2] and takes_few(store)
                 and (made := _circuit_core().few_detectors(circuit, shots, n, dtype, bit_packed))):
             det, obs, state["_pending_reference"] = made
@@ -933,7 +931,9 @@ def frame_sampler(program, shots: int, detectors: bool, bit_packed: bool):
     initial = program._shot_initial()
     made = None
     if len(circuits) == 1 and type(initial) is PendingIdentity and _runs_objects():
-        made = _circuit_core().object_plan(circuits[0], n, detectors)
+        core = _circuit_core()
+        blocks = detectors and core.in_blocks(circuits[0], shots, bit_packed, shots >= _TABLE_SHOTS[q > 2])
+        made = core.object_plan(circuits[0], n, detectors, blocks)
     if made is not None:
         core, plan = made
         seed = _draw_seed()

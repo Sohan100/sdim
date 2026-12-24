@@ -4,11 +4,13 @@ import pathlib
 import random
 import subprocess
 import sys
+import tracemalloc
 
 import numpy as np
 import pytest
 
 from sdim import Circuit, Program, _backend, _circuit_core, _core_reference, _frame_forward, write_circuit
+from sdim.circuit import _OperationStore
 from sdim.stim_io import from_stim
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
@@ -202,18 +204,78 @@ def test_calls_of_many_shots(q, monkeypatch):
     assert results[0] == results[1]
 
 
-def test_a_few_shots_of_a_long_circuit(monkeypatch):
+LONG = "R 0\nREPEAT %d {\nDEPOLARIZE1(0.01) 0\nMR 0\nDETECTOR rec[-1]\n}\n"
+
+
+def no_arrays(monkeypatch):
+    """Whatever writes the loops of a circuit out for the frames raises an error."""
+    def written(*args, **kwargs):
+        raise AssertionError("the loops are written out")
+    monkeypatch.setattr(_frame_forward, "plan_of", written)
+    monkeypatch.setattr(_OperationStore, "_packed", written)
+
+
+@pytest.mark.parametrize("q, shots", [(2, (1, 63, 255, 256, 511, 512, 513)), (3, (1, 63, 64, 255, 512, 513))])
+def test_the_loops_of_a_long_circuit_are_never_written_out(q, shots, monkeypatch):
     monkeypatch.setenv("SDIM_FRAME_EVENTS", "1")
-    circuit = from_stim("R 0\nREPEAT 600000 {\nDEPOLARIZE1(0.001) 0\nMR 0\nDETECTOR rec[-1]\n}\n", 2)
-    store = circuit.__dict__["operations"]
-    assert store.unread is None and _frame_forward.takes_few(store)
-    assert Program(circuit).sample_detectors(1, bit_packed=True)[0].shape == (1, 75000)
-    short = from_stim("R 0\nREPEAT 600 {\nMR 0\n}\n", 2)
-    assert not _frame_forward.takes_few(short.__dict__["operations"])
+    calls = [(count, {"bit_packed": packed}) for count in shots for packed in (False, True)[:1 + (q == 2)]]
+    want = [told(Program(from_stim(LONG % 600, q)), [call] * 2) for call in calls]
+    monkeypatch.setattr(_circuit_core, "_MOST_WRITTEN", 1000)
+    monkeypatch.setattr(_circuit_core, "_MOST_WRITTEN_FOR_FEW", 1000)
+    for call, rows in zip(calls, want):
+        program = Program(from_stim(LONG % 600, q))
+        with monkeypatch.context() as patch:
+            no_arrays(patch)
+            for _ in range(2):
+                random.seed(call[0])
+                np.random.seed(call[0])
+                got = program.sample_detectors(call[0], **call[1])
+                assert [(x.dtype, x.shape, x.tolist()) for x in got] == rows[0]
+        assert told(program, [call] * 2) == rows        # with the results, whose lists have every round
+
+
+def test_a_circuit_above_the_border(monkeypatch):
+    """2 ** 26 + 2 operations, with the borders as they are."""
+    monkeypatch.setenv("SDIM_FRAME_EVENTS", "1")
+    no_arrays(monkeypatch)
+    text = f"R 0\nREPEAT {2 ** 13} {{\nREPEAT {2 ** 12} {{\nX 0 0\n}}\n}}\nDEPOLARIZE1(0.5) 0\nM 0\nDETECTOR rec[-1]\n"
+    circuit = from_stim(text, 3)
+    assert _circuit_core.held_core(circuit)[0].totals()[0] > 1 << 26
+    for shots in 63, 64, 512:
+        assert Program(circuit).sample_detectors(shots)[0].shape == (shots, 1)
+
+
+def test_packed_rows_of_few_shots(monkeypatch):
+    """They are the rows of the arrays, and are not drawn as whole numbers first."""
+    monkeypatch.setenv("SDIM_FRAME_EVENTS", "1")
+    rounds, shots, few = 30000, 100, _circuit_core.few_detectors
+    results, peaks = [], []
+    for way in "object", "arrays":
+        with monkeypatch.context() as patch:
+            patch.setattr(_circuit_core, "few_detectors", lambda *args: pytest.fail("whole numbers") if way == "object" else few(*args))
+            if way == "arrays":
+                patch.setattr(_circuit_core, "in_blocks", lambda *args: False)
+                patch.setattr(_frame_forward, "takes_few", lambda store: False)
+            program = Program(from_stim(LONG % rounds, 2))
+            if way == "object":
+                # A looped circuit with many rows is one that few_detectors would take.
+                patch.setattr(_circuit_core, "_MOST_WRITTEN_FOR_FEW", 1000)
+            random.seed(5)
+            np.random.seed(5)
+            tracemalloc.start()
+            results.append([x.tobytes() for x in program.sample_detectors(shots, bit_packed=True)] + [random.random(), np.random.random()])
+            peaks.append(tracemalloc.get_traced_memory()[1])
+            tracemalloc.stop()
+    assert results[0] == results[1]
+    assert peaks[0] < 2 * rounds * shots / 8 + (1 << 20)
 
 
 def test_loops_stay_loops():
     """The runs of a round are held once, however many rounds there are."""
-    circuit = from_stim("R 0\nREPEAT 4000000 {\nDEPOLARIZE1(0.001) 0\nMR 0\n}\n", 2)
-    core, plan = _circuit_core.object_plan(circuit, 1, False)
-    assert plan.records == 8000001 and plan.native.bytes() < 1 << 20
+    size = 0        # of the plan of a few rounds, which can have got the larger memory of an earlier plan
+    for rounds in 40, 4000000:
+        circuit = from_stim("R 0\nREPEAT %d {\nDEPOLARIZE1(0.001) 0\nMR 0\n}\n" % rounds, 2)
+        core, plan = _circuit_core.object_plan(circuit, 1, False)
+        assert plan.records == 2 * rounds + 1 and plan.native.bytes() < size + (1 << 20) or rounds == 40
+        size = plan.native.bytes()
+        del plan, core, circuit

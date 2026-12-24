@@ -197,11 +197,36 @@ def _plan_of(core, objects, frames: bool):
     return ForwardPlan(core.num_qudits, core.dimension, native, None, kinds, native.counts(len(kinds.kinds)))
 
 
-def object_plan(circuit, n: int, detectors: bool):
+def in_blocks(circuit, shots: int, bit_packed: bool, table: bool) -> bool:
+    """
+    Whether the detectors of a call come from object_plan, in blocks of columns. `table` says whether the call has enough shots for the
+    table of the arrays, which is faster for circuits that it can be made for.
+    """
+    store = _circuit.operations_of(circuit)
+    if type(store) is not _circuit._OperationStore or store.closed:
+        return False
+    if store.unread is None:
+        if not store.folded:
+            return False            # its loops, if it had any, are written out
+        # The length costs less than the object, which few_detectors takes only for many rows.
+        if (not (bit_packed and len(store.rows) >= 32 * 512) and not store.odd and not store.pending
+                and 0 <= _backend._native().store_length(store) <= _MOST_WRITTEN_FOR_FEW):
+            return False
+    held = held_core(circuit)
+    if held is None:
+        return False
+    operations, _, _, detectors, observables = held[0].totals()
+    if operations > _MOST_WRITTEN:
+        return True
+    # Few shots are packed here in place of an array of whole numbers.
+    return not table and (operations > _MOST_WRITTEN_FOR_FEW or bit_packed and shots * (detectors + observables) > _MOST_UNPACKED)
+
+
+def object_plan(circuit, n: int, detectors: bool, blocks: bool = False):
     """
     (core, ForwardPlan) for the shots of a circuit with n qudits, or None for a circuit that the object or its frames can't take. The
     columns are the detectors and observables, or else the M, M_X and RESET outcomes. The plan stays with the object. Detectors are left
-    to the arrays and their table unless the circuit is too long to write its loops out.
+    to the arrays and their table unless the circuit is too long to write its loops out, or `blocks` (see in_blocks).
     """
     held = held_core(circuit)
     if held is None or stock_getrandbits(measurement_outcome) is None:
@@ -212,7 +237,7 @@ def object_plan(circuit, n: int, detectors: bool):
     # The other way compares its plan with tables that somebody could change.
     if objects and circuit.__dict__["operations"].unread is None:
         return None
-    if detectors and core.totals()[0] <= _MOST_WRITTEN:
+    if detectors and not blocks and core.totals()[0] <= _MOST_WRITTEN:
         return None
     if "plans" not in known:
         plan = _plan_of(core, objects, True)
@@ -233,6 +258,9 @@ def counted_shot(core, seed: int, objects=()):
 
 # A call of many shots writes the loops of at most this many operations out. Longer circuits run as they are.
 _MOST_WRITTEN = 1 << 26
+# The same for a call of few shots, and the most entries that such a call draws before it packs them.
+_MOST_WRITTEN_FOR_FEW = 1 << 20
+_MOST_UNPACKED = 1 << 20
 
 
 def _share_shots(draw, count: int, size: int, columns: int, events: float) -> None:
