@@ -82,6 +82,7 @@ void bind_phase_space(nanobind::module_& m);     // phase_space.cpp
 void bind_frame_forward(nanobind::module_& m);   // frame_forward.cpp
 void bind_periods(nanobind::module_& m);  // periods.cpp
 void bind_frame_small(nanobind::module_& m);     // frame_small.cpp
+void bind_circuit_core(nanobind::module_& m);    // circuit_core_calls.cpp
 void bind_kept_rows(nanobind::module_& m);       // kept_rows.cpp
 void bind_record_relations(nanobind::module_& m);  // record_relations.cpp
 void bind_record_rows(nanobind::module_& m);     // record_rows.cpp

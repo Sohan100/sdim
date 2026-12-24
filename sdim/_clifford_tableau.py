@@ -18,6 +18,7 @@ import math
 import numpy as np
 
 from . import _backend
+from ._pauli_direct import generators
 from ._pauli_run import PauliRun
 from ._pauli_string import PauliString, check_dimension, dot, matmul
 from .circuit import Circuit
@@ -150,6 +151,8 @@ class CliffordTableau:
         eye = np.eye(num_qudits, dtype=np.int64)
         self._set(PauliString(eye, 0 * eye, dimension), PauliString(0 * eye, eye, dimension))
 
+    # A tableau is `_images`, the strings xs and zs, or `_block`, their bits and phases at q = 2.  Each is made from the
+    # other when it is first read.  The strings know their own letter signs, and nothing else is derived.
     def _set(self, xs, zs):
         self.num_qudits, self.dimension, self._images, self._block = len(xs), xs.dimension, (xs, zs), None
 
@@ -216,8 +219,12 @@ class CliffordTableau:
     def from_circuit(cls, circuit) -> CliffordTableau:
         """The operation of a circuit of Clifford gates (or of its PauliRun)."""
         run = circuit if isinstance(circuit, PauliRun) else PauliRun(circuit)
-        start = cls(run.num_qudits, run.dimension)
-        return cls._of(start.xs.after(run), start.zs.after(run))
+        n, q = run.num_qudits, run.dimension
+        parts = []
+        for kind in "XZ":
+            letters = np.empty(n, dtype=np.int64) if _backend._choose(run._backend) is not None else None
+            parts.append(PauliString._of_words(*generators(run, kind, letters=letters), n, q, letters))
+        return cls._of(*parts)
 
     @classmethod
     def from_conjugated_generators(cls, *, xs, zs) -> CliffordTableau:
