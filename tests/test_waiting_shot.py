@@ -182,3 +182,31 @@ def test_the_private_generator_goes_after_an_exception():
     assert _draws.outcome_generator() is random and kept.value is not None
     assert _draws.with_private_draws(rng, lambda: _draws.with_private_draws(random, _draws.outcome_generator)) is random
     assert _draws.with_private_draws(rng, _draws.outcome_generator) is rng
+
+
+@pytest.mark.parametrize("loops", [False, True])
+@pytest.mark.parametrize("q", [2, 3])
+@pytest.mark.parametrize("shots", [0, 1, 40])
+def test_an_exception_at_any_line_of_a_call(shots, q, loops, monkeypatch):
+    # The tableau of the call before, of this call, or of the start of its shot: there is always one.
+    monkeypatch.setenv("SDIM_FRAME_EVENTS", "0")
+    number, hits = 1, 0
+    while True:
+        random.seed(7)
+        np.random.seed(7)
+        program = Program(_circuit(q, loops))
+        program.sample_detectors(5)
+
+        def call():
+            if shots:
+                program.circuits[0].add_gate("X", 0)
+                program.sample_measurements(shots)
+            else:
+                program.simulate(1)
+        if not _interrupted(call, number, KeyboardInterrupt):
+            break
+        hits += 1
+        assert program.stabilizer_tableau.num_qudits == 3 and len(program.measurement_results) == 3, number
+        assert program.sample_measurements(4).shape[0] == 4
+        number += 1 + hits // 150
+    assert hits > 20

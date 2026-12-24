@@ -72,7 +72,7 @@ The shot keeps its outcomes and errors, 24 bytes for an error, and shares the ob
 
 ## Running first, analysing later
 
-The first shots run through the gates. A call of at least 256 shots at q = 2, or 64 above, makes the table of the frame sampler from the circuit with its loops written out. That takes the memory of `FrameForward`, so a circuit with more than 2^26 operations runs through the gates in every call, with its loops as blocks. Both ways use the same draws, so the rows agree. A large call is spread over threads by the rule of `ForwardShots.fill`.
+The first shots run through the gates. A call of at least 256 shots at q = 2, or 64 above, makes the table of the frame sampler from the circuit with its loops written out. That takes the memory of `FrameForward`, so a circuit with more than 2^26 operations runs through the gates in every call, with its loops as blocks. Both ways use the same draws, so the rows agree. A large call is spread over threads by the rule of `ForwardShots.fill`. A text that nobody has read into arrays and that has more than 2^20 operations stays on the object at any number of shots, since reading it takes longer than the shots.
 
 The object keeps its table, and copies share it until one of them changes. Any change of the circuit drops it. Calls with few shots keep their plan without a table, and the object counts their shots. The call in which the sum since the last change passes the limit makes the table. `table_bytes()` says how much memory plan and table take. A second call of 1,024 shots then takes as long as one with a kept `ForwardPlan`:
 
