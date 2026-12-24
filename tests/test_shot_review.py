@@ -176,7 +176,7 @@ def test_every_short_form_of_2_0_2_keeps_its_meaning(verb, monkeypatch, capsys):
     "}", "repeat 2 {", "repeat {\n}", "detector[t] D0",
     "repeat 2 { error(0.1) D0 }", "repeat 2 {error(0.1) D0\n}", "repeat 2 {\nerror(0.1) D0\n} error(0.2) D1",
     "repeat 2{\n}", "repeat 2 {} error(0.1) D0", "error(0.1) D0 {", "} error(0.1) D0", "error (0.1) D0",
-    "error[a] (0.1) D0", "detector [a] D0", "detector (1) D0", "repeat[t] 2 {\n}",
+    "detector [a] D0", "detector (1) D0", "repeat[t] 2 {\n}",
     "repeat 0 {\nerror(0.1) L1 D5\n}", "repeat 0 {\nlogical_observable L3\ndetector D9\n}",
 ])
 def test_the_reader_takes_what_stim_takes(text):
@@ -194,6 +194,12 @@ def test_the_reader_takes_what_stim_takes(text):
         theirs, mine = stim.DetectorErrorModel(text), read_model(text).model
         assert (mine.num_detectors, mine.num_observables) == (theirs.num_detectors, theirs.num_observables)
         assert len(mine.mechanisms) == theirs.num_errors
+
+
+def test_a_space_between_a_tag_and_the_numbers_is_accepted():
+    """Stim refuses it. The reader keeps taking it."""
+    model = read_model("error[a] (0.1) D0\n")
+    assert model.tags == ["a"] and model.model.mechanisms[0].probability == 0.2
 
 
 def test_one_line_for_a_wrong_input(tmp_path, capsys):

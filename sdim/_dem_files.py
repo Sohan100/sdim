@@ -26,8 +26,9 @@ _CELLS = 1 << 22                   # values of one block
 _MAX_INSTRUCTIONS = 1 << 24        # of a Stim model with its repeat blocks written out
 # The spawn key of the stream for the errors that flip nothing.
 _QUIET_STREAM = 0x517
-# One instruction: name, tag and numbers with nothing between them, then the targets, then maybe a brace.
-_LINE = re.compile(r"([A-Za-z_]+)(\[[^\]]*\])?(\([^)]*\))?([^#{}]*)(\{)?")
+# One instruction: name, tag and numbers, then the targets, then maybe a brace. Spaces may stand between a tag
+# and the numbers.
+_LINE = re.compile(r"([A-Za-z_]+)(\[[^\]]*\])?(?:(?<=\])\s+(?=\())?(\([^)]*\))?([^#{}]*)(\{)?")
 
 
 class ModelText(NamedTuple):
