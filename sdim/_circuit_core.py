@@ -401,8 +401,9 @@ def _row_of(gate_id: int, controls, targets, params: dict, q: int):
 def _params_of(gate_id: int, shape: int, words, channel: str, p: float, factor: int, tag: str, q: int) -> dict:
     """The params that a row without a slot stands for."""
     if gate_id == 17:
-        # Before Python 3.12 a letter made in C++ isn't the object of the literal, and a pickle would write it again.
-        return {"noise_channel": sys.intern(channel), "prob": p}
+        # Before Python 3.12 a letter made in C++ isn't the object of the literal, and a pickle would write it again. The caller
+        # can have given a string of another class, such as np.str_, which can't be interned.
+        return {"noise_channel": sys.intern(channel) if type(channel) is str else channel, "prob": p}
     if gate_id == 18:
         return {"prob": p}
     if gate_id == 22:
