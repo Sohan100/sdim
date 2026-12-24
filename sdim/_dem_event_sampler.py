@@ -1,7 +1,7 @@
 """
-The DEM sampler on the noise events of `sdim._poisson_kernel`, which SDIM_DEM_EVENTS=1 turns on.
+The DEM sampler on the noise events of `sdim._poisson_kernel`, which `sdim._streams.EVENTS` turns on.
 
-`sdim.dem` hands over here when `sdim.dem._EVENT_STREAM` is true and the chain walk is off: `DetectorErrorModel.sample`
+`sdim.dem` hands over here when that is true and the chain walk is off: `DetectorErrorModel.sample`
 calls `sample_model`, a `CompiledDemSampler` becomes an `EventDemSampler`, and `Program` keeps a `ModelEvents` for
 `method="dem"`. The rows have the law of the default walk
 and come from another random stream, so a seed gives other rows. `docs/noise-events.md` has the law and the streams.

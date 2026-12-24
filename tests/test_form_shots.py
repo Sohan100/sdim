@@ -6,7 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 import pytest
 
-from sdim import Circuit, Program, _backend, _form_shots
+from sdim import Circuit, Program, _backend, _form_shots, _streams
 from sdim import _measurement_records as records
 from sdim._form_shots import FormPlan, first_plan, form_plan
 from sdim._symbol_run import SymbolRun, stream_key
@@ -18,7 +18,7 @@ from tests.test_symbol_run import values
 
 @pytest.fixture(autouse=True)
 def switch(monkeypatch):
-    monkeypatch.setenv("SDIM_RECORD_FILLS", "1")
+    monkeypatch.setattr(_streams, "EVENTS", True)
     # Forms come first for circuits of any size.
     monkeypatch.setattr(_form_shots, "_SMALL", (0, 0))
 
@@ -26,7 +26,7 @@ def switch(monkeypatch):
 def without_switch(program, shots):
     """Shots of the default sampler."""
     with pytest.MonkeyPatch.context() as patch:
-        patch.delenv("SDIM_RECORD_FILLS")
+        patch.setattr(_streams, "EVENTS", False)
         return program.sample_measurements(shots)
 
 

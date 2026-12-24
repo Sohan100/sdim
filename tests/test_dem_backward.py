@@ -23,7 +23,7 @@ from ._timing import cpu_clock, growth_exponent
 import sdim.dem as dem_module
 from sdim.circuit import Circuit
 from sdim.dem import DetectorErrorModel, compile_unit_responses
-from tests._streams import DEM_CHAIN
+from tests._streams import DEM_CHAIN, own_streams
 from tests.test_dem_gates import random_circuit
 
 
@@ -501,7 +501,7 @@ def test_first_use_compiles_only_two_kernels(tmp_path, no_native):
     if not no_native and _native() is None:
         pytest.skip("sdim._native is not available")
     script = tmp_path / "kernels.py"
-    script.write_text(_COMPILED_KERNELS_SCRIPT)
+    script.write_text(own_streams() + _COMPILED_KERNELS_SCRIPT)
     env = dict(os.environ)
     env["PYTHONPATH"] = os.pathsep.join([os.path.dirname(os.path.dirname(dem_module.__file__)),
                                          env.get("PYTHONPATH", "")])

@@ -14,8 +14,9 @@ import numpy as np
 import pytest
 
 import sdim
-from sdim import Circuit, Program
+from sdim import Circuit, Program, _streams
 from sdim.circuit_io import write_circuit
+from ._streams import switched
 
 FIRST = """
 import sys
@@ -72,10 +73,10 @@ CALLS = ("detectors", "detectors, many", "detectors, chunks", "detectors, packed
 
 def started(folder, events, code, *arguments):
     """What a new process prints."""
-    env = {**os.environ, "SDIM_FRAME_EVENTS": events}
+    env = dict(os.environ)
     # The package under test, wherever it is, and not one in the working directory.
     env["PYTHONPATH"] = os.pathsep.join([str(Path(sdim.__file__).parents[1]), *filter(None, [env.get("PYTHONPATH")])])
-    out = subprocess.run([sys.executable, "-c", code, *arguments], env=env, cwd=folder, capture_output=True, text=True, timeout=600)
+    out = subprocess.run([sys.executable, "-c", switched(events == "1") + code, *arguments], env=env, cwd=folder, capture_output=True, text=True, timeout=600)
     assert out.returncode == 0, (out.returncode, out.stderr[-2000:])
     return out.stdout
 
@@ -133,7 +134,7 @@ def test_a_circuit_that_the_process_did_not_build(how, empty, tmp_path):
     printed = {events: started(tmp_path, events, READ, how, str(path), sdim.__file__) for events in ("1", "0")}
     for events, out in printed.items():     # here the same circuit is built in the process
         with pytest.MonkeyPatch.context() as patch:
-            patch.setenv("SDIM_FRAME_EVENTS", events)
+            patch.setattr(_streams, "EVENTS", events == "1")
             np.random.seed(1), random.seed(1)
             detectors, observables = Program(circuit).sample_detectors(300)
             assert out == f"{detectors.tolist()} {observables.tolist()} {Program(circuit).sample_measurements(300).tolist()}\n"

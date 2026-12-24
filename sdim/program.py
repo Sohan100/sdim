@@ -22,7 +22,7 @@ from . import _lazy_jit
 from ._lazy_jit import _kernel
 from ._random import randint as _randint
 from ._sampling import _bit_packed_rows, _check_bit_packed, _sample_dtype
-from . import _ancilla, _backend
+from . import _ancilla, _backend, _streams
 from itertools import chain, product, repeat
 from ._primes import isprime
 from ._gc import _gc_paused
@@ -951,27 +951,12 @@ def _run_frame_ops(*args):
     _frame_ops(*args)
 
 
-def _switched_on(name: str) -> bool:
-    """Whether the environment variable is 1."""
-    environ = _os.environ
-    try:
-        # os.environ raises and catches two errors for a variable that is not set, which takes microseconds.
-        return environ._data.get(_ENCODED[name]) in ("1", b"1")
-    except (AttributeError, KeyError):
-        return environ.get(name, "") == "1"
-
-
-_ENCODED = {name: _os.environ.encodekey(name) if hasattr(_os.environ, "encodekey") else name
-            for name in ("SDIM_FRAME_CHAIN", "SDIM_FRAME_EVENTS", "SDIM_RECORD_FILLS")}
-_CHAIN_NAME, _EVENTS_NAME = _ENCODED["SDIM_FRAME_CHAIN"], _ENCODED["SDIM_FRAME_EVENTS"]
-
-
 def _chain():
-    """sdim.frame_chain when the frame samplers draw its chain stream (SDIM_FRAME_CHAIN=1), else None."""
-    # Not loaded for the default stream. The import, unlike sys.modules, waits for another thread's.
-    if "sdim.frame_chain" not in _sys.modules and not _switched_on("SDIM_FRAME_CHAIN"):
+    """sdim.frame_chain when the frame samplers draw its chain stream (sdim.frame_chain.ENABLED), else None."""
+    # Not loaded for the other streams. Nobody can have turned it on before it is.
+    if "sdim.frame_chain" not in _sys.modules:
         return None
-    from . import frame_chain
+    from . import frame_chain       # this waits for another thread's import
     return frame_chain if frame_chain.ENABLED else None
 
 
@@ -979,36 +964,25 @@ def _chain():
 _FEW_SHOTS = 512
 
 
-def _frame_events_on() -> bool:
-    # _switched_on("SDIM_FRAME_EVENTS") without its call. Every Program asks.
-    try:
-        return _os.environ._data.get(_EVENTS_NAME) in ("1", b"1")
-    except AttributeError:
-        return _switched_on("SDIM_FRAME_EVENTS")
+def _events_at(dimension: int) -> bool:
+    """Whether the frame shots of this dimension draw noise events when sdim._streams.EVENTS is on."""
+    return isprime(dimension)
 
 
-def _frame_forward():
-    """sdim._frame_forward when the frame samplers draw noise events (SDIM_FRAME_EVENTS=1), else None."""
-    if not _frame_events_on():
-        return None
-    try:
-        # What _chain() looks at first.
-        chain = "sdim.frame_chain" in _sys.modules or _os.environ._data.get(_CHAIN_NAME) in ("1", b"1")
-    except AttributeError:
-        chain = True
-    if chain and _chain() is not None:
+def _frame_forward(program):
+    """
+    sdim._frame_forward when the frame shots of a program draw noise events, else None. None too for a program that makes its
+    own shots (see _own_shots), and at composite q: its records come from the frames of sdim 2.0, which are faster there, and
+    the detectors of a seed are those of its records.
+    """
+    if not _streams.EVENTS or _chain() is not None or _own_shots(program) or not _events_at(program._tableau_size()[1]):
         return None
     return _SDIM_MODULES.get("_frame_forward") or _sdim_module("_frame_forward")
 
 
-def _record_fills(program=None):
-    """
-    sdim._measurement_records when the records of a call need no reference shot (SDIM_RECORD_FILLS=1), else None. None too for
-    a program that makes its own shots (see _own_shots).
-    """
-    if not _switched_on("SDIM_RECORD_FILLS") or program is not None and _own_shots(program):
-        return None
-    return _sdim_module("_measurement_records")
+def _record_fills(program):
+    """sdim._measurement_records when the records of a program need no reference shot, else None, as in _frame_forward."""
+    return None if _frame_forward(program) is None else _sdim_module("_measurement_records")
 
 
 def _frame_block_size(n_qudits: int, z_used: bool) -> int:
@@ -2568,9 +2542,9 @@ def _refuse_non_clifford_gates(circuits: list, where: str) -> None:
     _native, compile_operations, is_store, shared_fields = (
         _backend._native, _backend.compile_operations, _backend.is_store, _backend.shared_fields)
     native = _native()
-    if type(circuits) is list and len(circuits) == 1 and (native is not None or _frame_events_on()):
+    if type(circuits) is list and len(circuits) == 1 and (native is not None or _streams.EVENTS):
         store = _open_store(circuits[0])
-        if (store is not None and _frame_events_on() and not store.pending and not store.odd
+        if (store is not None and _streams.EVENTS and not store.pending and not store.odd
                 and _NON_CLIFFORD_ID_SET.isdisjoint([head[1] for head in store.heads])):
             # Every call has its gate id in one of the few heads. block_arrays would make a dict for each call,
             # which the forward frame sampler does not need.
@@ -5230,9 +5204,9 @@ class _DemCache(_FrameCache):
     qudits and dimension of the program stay unchanged, and builds the model again otherwise.
     The model does not depend on the initial tableau, which these calls only check to be a
     computational basis state.  Memory: the snapshot, a tuple of fields per operation, and the
-    fast walk's arrays (`sdim.dem_fast.FastWalk`), a few bytes per entry of the model. With
-    SDIM_DEM_CHAIN=1 they are those of the chain walk (`sdim.dem_chain.ChainWalk`), and with
-    SDIM_DEM_EVENTS=1 the model and its plan of noise events (`sdim._dem_event_sampler.ModelEvents`).
+    fast walk's arrays (`sdim.dem_fast.FastWalk`), a few bytes per entry of the model. On the
+    chain stream they are those of the chain walk (`sdim.dem_chain.ChainWalk`), and with
+    `sdim._streams.EVENTS` the model and its plan of noise events (`sdim._dem_event_sampler.ModelEvents`).
     """
 
     def __init__(self, snapshot, size, arrays, num_detectors: int, num_observables: int, chain: bool = False,
@@ -5979,7 +5953,7 @@ class Program:
             rows = None
             if (type(shots) is int and 0 < shots <= _FEW_SHOTS and chunk_size is None and method == "frame"
                     and reference == "tableau" and self.__dict__.get("_event_sums") is None
-                    and (forward := _frame_forward()) is not None and not _own_shots(self)):
+                    and (forward := _frame_forward(self)) is not None):
                 with self._lock:
                     rows = forward.few_detectors(self, shots, dtype, bool(bit_packed))
                 if rows:
@@ -6499,7 +6473,7 @@ class Program:
             chunk_size = operator.index(chunk_size)
             if chunk_size < 1:
                 raise ValueError(f"chunk_size must be at least 1, not {chunk_size}.")
-        from .dem import _CHAIN_STREAM, _EVENT_STREAM, _SAMPLE_CHUNK, _BlockStream
+        from .dem import _CHAIN_STREAM, _SAMPLE_CHUNK, _BlockStream
         size = self._tableau_size()
         dtype = _sample_dtype(dtype, size[1])
         if bit_packed:
@@ -6508,7 +6482,7 @@ class Program:
             raise ValueError('method="dem" needs an initial tableau that is a computational basis state, the '
                              'state a detector error model starts from; method="frame" samples any initial state.')
         cache = self._dem_cache
-        if cache is None or cache.switched != (_CHAIN_STREAM, _EVENT_STREAM) or not cache.matches(self):
+        if cache is None or cache.switched != (_CHAIN_STREAM, _streams.EVENTS) or not cache.matches(self):
             self._dem_cache = None
             cache = self._new_dem_cache(size)
         seed = int(np.random.randint(0, 2 ** 64, dtype=np.uint64))
@@ -6551,7 +6525,7 @@ class Program:
             ValueError: If `DetectorErrorModel.from_circuit` or `_sampler_arrays` refuses the circuits.
             IndexError: If a gate acts on a qudit outside the program.
         """
-        from .dem import _CHAIN_STREAM, _EVENT_STREAM, DetectorErrorModel, _has_mixed_table, _held_mechanisms
+        from .dem import _CHAIN_STREAM, DetectorErrorModel, _has_mixed_table, _held_mechanisms
         num_qudits, dimension = size
         circuits = self.circuits
         if len(circuits) == 1 and (circuits[0].num_qudits, circuits[0].dimension) == (num_qudits, dimension):
@@ -6568,7 +6542,7 @@ class Program:
             if chain:
                 from .dem_chain import ChainWalk
                 arrays = ChainWalk.of_model(dem)
-            elif _EVENT_STREAM and not _CHAIN_STREAM:
+            elif _streams.EVENTS and not _CHAIN_STREAM:
                 from ._dem_event_sampler import ModelEvents
                 arrays = ModelEvents.of_model(dem)
             if arrays is None:
@@ -6582,7 +6556,7 @@ class Program:
         except Exception:
             snapshot = None                 # params that cannot be copied: nothing is kept
         cache = _DemCache(snapshot or ([], [], [], []), size, arrays, dem.num_detectors, dem.num_observables,
-                          chain, (_CHAIN_STREAM, _EVENT_STREAM))
+                          chain, (_CHAIN_STREAM, _streams.EVENTS))
         if snapshot is not None:
             self._dem_cache = cache
         return cache
@@ -6618,14 +6592,13 @@ class Program:
             if chunk_size < 1:
                 raise ValueError(f"chunk_size must be at least 1, not {chunk_size}.")
         ways = []
-        if engine == "tableau" and shots < _BEYOND_INT64 and not _own_shots(self):
+        if engine == "tableau" and shots < _BEYOND_INT64:
             if not detectors:
                 ways.append(lambda: self._event_records(shots, bit_packed))
-            elif (events := _frame_forward()) is not None:
+            elif (events := _frame_forward(self)) is not None:
                 if forward:
                     ways.append(lambda: events.frame_sampler(self, shots, True, bit_packed))
-                if _record_fills() is not None:     # else the records are those that the forward frames left out
-                    ways.append(lambda: self._event_detectors(shots, bit_packed))
+                ways.append(lambda: self._event_detectors(shots, bit_packed))
                 if forward and self.__dict__.get("_event_sums") is not None and self._kept_sums() is not None:
                     del ways[0]     # it left out these detectors in the call before
         for make in ways:
@@ -6745,7 +6718,7 @@ class Program:
             made = records.record_sampler(self, shots, bit_packed)
             if made is not None:
                 return made
-        if (forward := _frame_forward()) is not None:
+        if (forward := _frame_forward(self)) is not None:
             return forward.frame_sampler(self, shots, False, bit_packed)
         return None
 
@@ -6822,7 +6795,7 @@ class Program:
         None as in _event_records. records() gives the records, a row for each shot. pending is the reference shot of the
         call, and it has run already if self._pending_reference is None.
         """
-        if _frame_forward() is None or not isinstance(shots, int) or shots >= _BEYOND_INT64 or _own_shots(self):
+        if not isinstance(shots, int) or shots >= _BEYOND_INT64 or _frame_forward(self) is None:
             return None
         made = self._event_records(shots)
         if made is None:

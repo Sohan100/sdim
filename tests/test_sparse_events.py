@@ -14,7 +14,7 @@ from sdim._backend import _native, _without_native, native_supported_isas
 from sdim._poisson_kernel import EventStream
 from sdim.dem import DetectorErrorModel, ErrorMechanism, PauliTable, _sparsify
 
-from ._streams import DEM_CHAIN
+from ._streams import DEM_CHAIN, switched
 
 DIMENSIONS = (2, 3, 5, 7, 65537, 2147483629)
 
@@ -175,7 +175,7 @@ def test_shot_counts_are_integers(q):
 
 @pytest.mark.parametrize("q", DIMENSIONS)
 def test_sampler_rows_are_the_dense_rows(q):
-    """`CompiledDemSampler.sample_sparse` against `sample`, on the stream of this run (SDIM_DEM_CHAIN or not)."""
+    """`CompiledDemSampler.sample_sparse` against `sample`, on the stream of this run (the chain or not)."""
     dem = MODELS["wide"](q)
     for dtype in (None, "auto"):
         kwargs = {} if dtype is None else {"dtype": dtype}
@@ -219,7 +219,7 @@ def test_short_calls_that_change_dtype_and_start_inside_a_tile(q):
 
 def test_dense_rows_of_the_chain_walk_are_made_sparse_without_nonzero(monkeypatch):
     if not DEM_CHAIN or _native() is None:
-        pytest.skip("the native route of the chain stream, SDIM_DEM_CHAIN=1")
+        pytest.skip("the native route of the chain stream")
     dem = MODELS["wide"](3)
     sampler = dem.compile_sampler(4, dtype="auto")
 
@@ -316,7 +316,7 @@ def test_a_call_after_one_without_memory(q, way, tmp_path):
         pytest.skip("a sanitizer replaces operator new itself")
     (tmp_path / "new.cpp").write_text(_FAILING_NEW)
     subprocess.run([compiler, "-shared", "-fPIC", "-O1", "-o", str(tmp_path / "new.so"), str(tmp_path / "new.cpp")], check=True)
-    done = subprocess.run([sys.executable, "-c", _NO_MEMORY, str(tmp_path / "new.so"), str(q), str(way)], capture_output=True,
-                          text=True, timeout=300, env=dict(os.environ, LD_PRELOAD=str(tmp_path / "new.so"), SDIM_DEM_EVENTS="1"))
+    done = subprocess.run([sys.executable, "-c", switched(True) + _NO_MEMORY, str(tmp_path / "new.so"), str(q), str(way)], capture_output=True,
+                          text=True, timeout=300, env=dict(os.environ, LD_PRELOAD=str(tmp_path / "new.so")))
     assert done.returncode == 0, (done.returncode, done.stderr[-2000:])
     assert int(done.stdout.split()[1]) >= (5 if way == 1 else 1), done.stdout

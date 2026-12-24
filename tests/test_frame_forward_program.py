@@ -1,4 +1,4 @@
-"""Program's frame samplers with SDIM_FRAME_EVENTS=1: their rows, their draws, and the reference shot that waits."""
+"""Program's frame samplers with sdim._streams.EVENTS: their rows, their draws, and the reference shot that waits."""
 
 import contextlib
 import copy
@@ -13,7 +13,7 @@ from ._frame_reference import Frame
 from .test_frame_draws import DIMENSIONS, random_circuit
 from .test_frame_forward import surface_like
 
-from sdim import Circuit, Program, _backend
+from sdim import Circuit, Program, _backend, _frame_forward, _streams
 from sdim._frame_forward import ForwardShots, plan_of
 from sdim.circuit import _GATE_PARAMS, operations_of
 from sdim.gatedata import GateData
@@ -22,8 +22,7 @@ from sdim.tableau.tableau_prime import ExtendedTableau
 
 @pytest.fixture(autouse=True)
 def frame_events(monkeypatch):
-    monkeypatch.setenv("SDIM_FRAME_EVENTS", "1")
-    monkeypatch.delenv("SDIM_FRAME_CHAIN", raising=False)
+    monkeypatch.setattr(_streams, "EVENTS", True)
 
 
 def seeded(seed):
@@ -36,13 +35,25 @@ def seeded(seed):
     return numbers
 
 
+@pytest.fixture
+def every_dimension(monkeypatch):
+    """The forward frames at composite q too, where Program keeps the frames of sdim 2.0."""
+    monkeypatch.setattr("sdim.program._events_at", lambda q: True)
+
+
+@pytest.fixture
+def records_of_frames(monkeypatch):
+    """Records from the forward frames, which Program takes only for a circuit that the record sampler leaves out."""
+    monkeypatch.setattr("sdim.program._record_fills", lambda program: None)
+
+
 def outcomes(program):
     return [[(shot.measurement_value, shot.deterministic) for rounds in qudit for shot in rounds]
             for qudit in program.measurement_results]
 
 
 @pytest.mark.parametrize("q", DIMENSIONS)
-def test_detectors_are_those_of_the_reference(q):
+def test_detectors_are_those_of_the_reference(q, every_dimension):
     for seed in range(6):
         number, _ = seeded(seed)
         det, obs = Program(random_circuit(q, seed)).sample_detectors(70)
@@ -51,7 +62,7 @@ def test_detectors_are_those_of_the_reference(q):
 
 
 @pytest.mark.parametrize("q", (2, 3, 5, 6, 2147483629))
-def test_records_are_the_reference_shot_plus_the_frame(q):
+def test_records_are_the_reference_shot_plus_the_frame(q, every_dimension, records_of_frames):
     for seed in range(6):
         number, _ = seeded(seed)
         program = Program(random_circuit(q, seed))
@@ -261,7 +272,7 @@ def test_functions_of_records_belong_to_the_linear_columns_of_their_shot(q, nati
 
 
 @pytest.mark.parametrize("expr", ("rec[0]) + (rec[1]",))
-def test_other_detectors_keep_the_other_sampler(expr, monkeypatch):
+def test_other_detectors_are_those_of_the_records(expr):
     circuit = Circuit(2, 3)
     circuit.add_gates("N1", [0, 1], noise_channel="d", prob=0.4)
     circuit.add_gates("M", [0, 1])
@@ -271,10 +282,27 @@ def test_other_detectors_keep_the_other_sampler(expr, monkeypatch):
         seeded(1)
         return np.concatenate(Program(circuit).sample_detectors(500), axis=1), random.getstate()
 
+    detectors, state = rows()
+    seeded(1)
+    records = Program(circuit).sample_measurements(500)
+    # The text is put into parentheses, so only its last term is reduced mod 3, as in the sampler of sdim 2.0.
+    assert (detectors[:, 0] == records.sum(axis=1)).all() and detectors.any() and state == random.getstate()
+
+
+@pytest.mark.parametrize("q", (4, 6, 9))
+def test_composite_dimensions_keep_the_other_sampler(q, monkeypatch):
+    """There the frames of sdim 2.0 are faster for records, and the detectors of a seed are those of its records."""
+    def rows():
+        seeded(4)
+        program = Program(random_circuit(q, 2))
+        found = [program.sample_detectors(n)[0].tolist() for n in (1, 40, 700)]
+        found += [program.sample_measurements(n).tolist() for n in (1, 40, 700)]
+        found += [part[0].tolist() for part in program.iter_detectors(300, chunk_size=128)]
+        return found, random.getstate(), np.random.get_state()[1].tolist()
+
     on = rows()
-    monkeypatch.delenv("SDIM_FRAME_EVENTS")
-    off = rows()
-    assert (on[0] == off[0]).all() and on[1] == off[1]
+    monkeypatch.setattr(_streams, "EVENTS", False)
+    assert on == rows()
 
 
 @pytest.mark.parametrize("q", (2, 3, 5))
@@ -456,7 +484,7 @@ def test_what_the_other_sampler_refuses_is_refused_the_same_way(monkeypatch):
     for make in (outside, no_record, magic, bad_table):
         messages = []
         for on in ("1", "0"):
-            monkeypatch.setenv("SDIM_FRAME_EVENTS", on)
+            monkeypatch.setattr(_streams, "EVENTS", on == "1")
             with pytest.raises((ValueError, IndexError)) as error:
                 Program(make()).sample_detectors(3)
             messages.append((error.type, str(error.value)))
@@ -510,12 +538,13 @@ def test_several_circuits_and_negative_qudits():
     assert (Program(joined).sample_detectors(300)[0] == got).all() and got.any()
 
 
-def test_the_option_is_off_by_default(monkeypatch):
-    monkeypatch.delenv("SDIM_FRAME_EVENTS")
+def test_the_switch_is_read_at_each_call(monkeypatch):
+    monkeypatch.setattr(_streams, "EVENTS", False)
     from sdim.program import _frame_forward
-    assert _frame_forward() is None
-    monkeypatch.setenv("SDIM_FRAME_EVENTS", "0")
-    assert _frame_forward() is None
+    program = Program(random_circuit(3, 1))
+    assert _frame_forward(program) is None
+    monkeypatch.setattr(_streams, "EVENTS", True)
+    assert _frame_forward(program) is not None
 
 
 def test_a_call_for_a_few_shots_gives_what_a_long_way_gives(monkeypatch):
@@ -755,7 +784,7 @@ def test_every_name_of_a_gate_and_of_a_parameter(as_list, monkeypatch):
             quiet = [one_gate(written, way, gate.arg_count, as_list, False) for written in names for way in WAYS.get(name, [[{}]])[0]]
             with monkeypatch.context() as patch:
                 rows = [Program(circuit).sample_measurements(5)[:, :2].tolist() for circuit in quiet]
-                patch.delenv("SDIM_FRAME_EVENTS")
+                patch.setattr(_streams, "EVENTS", False)
                 assert rows == [Program(circuit).sample_measurements(5)[:, :2].tolist() for circuit in quiet]
 
 
@@ -763,7 +792,7 @@ def test_every_name_of_a_gate_and_of_a_parameter(as_list, monkeypatch):
 def test_a_scalar_changed_by_hand_gets_the_message_of_the_default_sampler(params, monkeypatch):
     messages = []
     for switch in ("1", "0"):
-        monkeypatch.setenv("SDIM_FRAME_EVENTS", switch)
+        monkeypatch.setattr(_streams, "EVENTS", switch == "1")
         circuit = one_gate("MUL", dict(a=2), 1, True)
         circuit.operations[6].params = params
         with pytest.raises((ValueError, OverflowError)) as error:
@@ -777,7 +806,7 @@ def test_a_scalar_changed_by_hand_gets_the_message_of_the_default_sampler(params
 def test_a_channel_changed_by_hand_is_treated_as_by_the_default_sampler(name, channel, monkeypatch):
     answers = []
     for switch in ("1", "0"):
-        monkeypatch.setenv("SDIM_FRAME_EVENTS", switch)
+        monkeypatch.setattr(_streams, "EVENTS", switch == "1")
         circuit = one_gate(name, dict(prob=0.5), 1 if name == "N1" else 2, True)
         circuit.operations[6].params["noise_channel"] = channel
         try:
@@ -890,9 +919,10 @@ def test_a_refusal_is_kept(q, native, as_list, shots, other, monkeypatch):
                 seeded(5)
                 return program.sample_detectors(shots)[0]
             before = [rows() for _ in range(3)]
-            monkeypatch.setenv("SDIM_FRAME_EVENTS", "0")
-            assert all((own == rows(Program(circuit))).all() for own in before)     # the default stream
-            monkeypatch.setenv("SDIM_FRAME_EVENTS", "1")
+            seeded(5)
+            record = Program(circuit).sample_measurements(shots)
+            want = record * record % q if "*" in other else record + record     # only the last term is reduced
+            assert all((own == want).all() for own in before)
             assert read and left(read[-1])
             read.clear()
             assert (rows() == before[0]).all() and not read
@@ -943,7 +973,7 @@ def test_identity_outside_the_qudits(q, native, as_list):
 @pytest.mark.parametrize("method", ("sample_detectors", "sample_measurements"))
 @pytest.mark.parametrize("as_list", (False, True))
 @pytest.mark.parametrize("after", (False, True))
-def test_a_gate_added_while_the_plan_is_made(method, as_list, after, monkeypatch):
+def test_a_gate_added_while_the_plan_is_made(method, as_list, after, monkeypatch, records_of_frames):
     """The next call has the gate that came just before or just after the circuit was read."""
     circuit = changing_circuit(3)
     if as_list:
@@ -960,8 +990,7 @@ def test_a_gate_added_while_the_plan_is_made(method, as_list, after, monkeypatch
 
     def read(*args, **kwargs):
         reads.append(1)
-        monkeypatch.undo()
-        monkeypatch.setenv("SDIM_FRAME_EVENTS", "1")
+        monkeypatch.setattr("sdim._frame_forward.plan_of", plan_of)
         if not after:
             add()
         plan = plan_of(*args, **kwargs)
@@ -1003,7 +1032,7 @@ def test_the_law_of_products_that_are_random_without_noise(q, way, monkeypatch):
         third = (first + x2) % q
         noisy = (first + x0) % q
         law[third * second % q, (noisy * noisy + second) % q, (third - noisy) % q] += one[x0] * one[x2] / q ** 2
-    monkeypatch.setenv("SDIM_FRAME_EVENTS", "0" if way == "simulate" else "1")
+    monkeypatch.setattr(_streams, "EVENTS", way != "simulate")
     with _backend._without_native() if way == "without the extension" else contextlib.nullcontext():
         seeded(12)
         if way == "simulate":
@@ -1066,12 +1095,12 @@ def test_products_have_the_joint_law_of_the_other_samplers(q, monkeypatch):
         return parts @ [25, 5, 1]
     seen = 0
     for number, circuit in enumerate((*hand_made(q), *(random_products(q, seed) for seed in range(30)))):
-        monkeypatch.setenv("SDIM_FRAME_EVENTS", "1")
+        monkeypatch.setattr(_streams, "EVENTS", True)
         plan = plan_of([circuit], circuit.num_qudits, q)
         seen += plan is not None and bool(plan.odd)
         seeded(100 + number)
         counts = [np.bincount(cells(Program(circuit).sample_detectors(shots)[0]), minlength=125)]
-        monkeypatch.setenv("SDIM_FRAME_EVENTS", "0")
+        monkeypatch.setattr(_streams, "EVENTS", False)
         seeded(200 + number)
         counts.append(np.bincount(cells(Program(circuit).sample_detectors(shots)[0]), minlength=125))
         seeded(300 + number)
@@ -1106,3 +1135,45 @@ def test_other_functions_beside_many_constants(q, dtype, shots):
     constants = np.arange(60) % q
     assert (det[:, :60] == (a[:, None] + constants) % q).all() and (obs[:, :60] == (b[:, None] + constants) % q).all()
     assert (det[:, 60] == (a // 2 + 9 * b) % q).all() and (obs[:, 60] == (a // 2 - 4) % q).all()
+
+
+@pytest.mark.parametrize("q", (2, 3, 7))
+def test_equal_tables_share_their_kind_and_a_changed_one_is_read_again(q, monkeypatch):
+    """The kind of a table is kept by its contents, with the types of its entries."""
+    made = []
+    new = _frame_forward._new_table
+
+    def count(*args):
+        made.append(args)
+        return new(*args)
+    monkeypatch.setattr(_frame_forward, "_new_table", count)
+    _frame_forward._known_table.cache_clear()
+
+    def circuit(p):
+        c = Circuit(1, q)
+        for _ in range(20):
+            c.add_gate("N1", 0, pauli_probs={"X": p, "Z": 0.25})
+        c.add_gate("M", 0)
+        c.add_gate("DETECTOR", expr="rec[-1]")
+        return c
+    changed = circuit(0.125)
+    Program(changed).sample_detectors(3)
+    assert len(made) == 1
+    for op in changed.operations[:20]:
+        op.params["pauli_probs"][1, 0] = 0.5
+    seeded(1)
+    got = Program(changed).sample_detectors(300)[0]
+    seeded(1)
+    assert (got == Program(circuit(0.5)).sample_detectors(300)[0]).all() and len(made) == 2
+    # 1 and True are equal keys and equal values of a dict, but what the table check says of them can differ.
+    answers = []
+    for one in (1, True):
+        for cleared in (False, True):
+            if cleared:
+                _frame_forward._known_table.cache_clear()
+            table = {(one, 0): 0.5}
+            try:
+                answers.append(_frame_forward.kind_of({"pauli_probs": table}, False, q))
+            except ValueError as error:
+                answers.append(str(error))
+    assert answers[0] == answers[1] and answers[2] == answers[3]

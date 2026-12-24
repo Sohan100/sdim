@@ -8,7 +8,7 @@ import random
 import numpy as np
 import pytest
 
-from sdim import Circuit, Program
+from sdim import Circuit, Program, _streams
 from sdim._feedback_rewrite import FeedbackProgram
 
 from .test_feedback_rewrite import test_no_spare_qudit_shows as _no_spare_qudit_shows
@@ -30,8 +30,7 @@ def switched_on(monkeypatch):
 
 
 def switch(patch, on: bool) -> None:
-    for name in ("SDIM_FRAME_EVENTS", "SDIM_RECORD_FILLS"):
-        patch.setenv(name, "1") if on else patch.delenv(name, raising=False)
+    patch.setattr(_streams, "EVENTS", on)
 
 
 def seeded(numbers: int, others: int = 1) -> None:

@@ -15,6 +15,7 @@ import sys
 
 import sdim
 import pytest
+from ._streams import switched
 
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(sdim.__file__)))
 
@@ -77,8 +78,7 @@ print(json.dumps(out))
 
 def _run(threads: bool, *, legacy: bool, eager: bool = False) -> dict:
     env = dict(os.environ, PYTHONPATH=os.pathsep.join([_ROOT] + [p for p in [os.environ.get("PYTHONPATH")] if p]))
-    env["SDIM_FRAME_CHAIN"] = "0" if legacy else "1"
-    probe = f"THREADS = {threads}\nEAGER = {eager}\n" + _PROBE
+    probe = switched(False, frame_chain=not legacy) + f"THREADS = {threads}\nEAGER = {eager}\n" + _PROBE
     out = subprocess.run([sys.executable, "-c", probe], env=env, capture_output=True,
                          text=True, cwd=os.path.dirname(_ROOT), timeout=600)
     assert out.returncode == 0, out.stderr

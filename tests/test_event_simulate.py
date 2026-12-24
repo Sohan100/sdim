@@ -8,7 +8,7 @@ import random
 import numpy as np
 import pytest
 
-from sdim import Circuit, Program
+from sdim import Circuit, Program, _streams
 from sdim.tableau.tableau_prime import ExtendedTableau
 
 PRIMES = (2, 3, 5, 7, 65537, 2147483629)
@@ -16,11 +16,11 @@ PRIMES = (2, 3, 5, 7, 65537, 2147483629)
 
 @pytest.fixture(autouse=True, params=("events", "events and fills"))
 def switched_on(request, monkeypatch):
-    monkeypatch.setenv("SDIM_FRAME_EVENTS", "1")
+    monkeypatch.setattr(_streams, "EVENTS", True)
     if request.param == "events":
-        monkeypatch.delenv("SDIM_RECORD_FILLS", raising=False)
+        monkeypatch.setattr(_streams, "EVENTS", False)
     else:
-        monkeypatch.setenv("SDIM_RECORD_FILLS", "1")
+        monkeypatch.setattr(_streams, "EVENTS", True)
 
 
 def seeded(seed: int) -> None:

@@ -803,7 +803,7 @@ _NO_TABLE_PREDICTIONS = {
     ("pymatching", "generators"): "4b37181a79ea0c6f",
     ("pymatching_keppens", None): "6502ff0bb4c4713c",
 }
-if dem_module._CHAIN_STREAM:                                # SDIM_DEM_CHAIN=1: other shots for the seed
+if dem_module._CHAIN_STREAM:                                # other shots for the seed
     _NO_TABLE_PREDICTIONS = {
         ("union_find", "auto"): "e5fceda8ee360165",
         ("union_find", "lines"): "0b3e795b448bdd15",

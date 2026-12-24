@@ -18,7 +18,7 @@ fill (and no initial Z row) reaches any column, the columns of a shot are their 
 effects of its noise events, which `_analyze` lists at every noise gate (one sparse column list per
 X and Z part of each of its qudits).  Otherwise the program keeps the frame kernels.
 
-Random numbers.  On the chain stream of `sdim.frame_chain` (SDIM_FRAME_CHAIN=1), each group of equal noise
+Random numbers.  On the chain stream of `sdim.frame_chain` (`frame_chain.ENABLED`), each group of equal noise
 mechanisms draws from its own generators, keyed by the stream's seed and the block, and no fill
 draws from them, so this sampler walks only the groups with a mechanism that reaches a column
 (`frame_chain.visible_groups`) and never draws a fill: sdim._native's ChainRunner (q = 2) and

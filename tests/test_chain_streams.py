@@ -1,7 +1,7 @@
 """
 The tests of the chain streams in the default suite: the files whose tests depend on the stream of
-the DEM sampler (`tests/_streams.py`), run again in new processes with SDIM_FRAME_CHAIN=1 and
-SDIM_DEM_CHAIN=1. The switches are read when sdim loads, so they need a process of their own.
+the DEM sampler (`tests/_streams.py`), run again in new processes with both chain
+streams on. The marks of the tests are read when a file loads, so they need a process of their own.
 """
 
 import glob
@@ -13,10 +13,11 @@ import pytest
 
 import sdim
 from sdim import _backend
-from tests._streams import DEM_CHAIN
+from tests._streams import DEM_CHAIN, switched
 
 _TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.path.dirname(_TESTS_DIR)
+_RUN = "import sys, pytest; sys.exit(pytest.main(sys.argv[1:]))"
 _MARK = ("from tests._streams import", "from ._streams import")
 
 
@@ -24,14 +25,15 @@ def _files():
     names = []
     for path in sorted(glob.glob(os.path.join(_TESTS_DIR, "test_*.py"))):
         with open(path, encoding="utf-8") as f:
-            if any(line.startswith(_MARK) for line in f) and path != os.path.abspath(__file__):
+            # Those that import a mark or the state of the DEM stream, and not only switched().
+            if any(line.startswith(_MARK) and "dem_" in line.lower() for line in f) and path != os.path.abspath(__file__):
                 names.append(os.path.basename(path))
     return names
 
 
-def _environment(frame: str, dem: str) -> dict:
-    """The environment of a process with the two switches, which imports the sdim that this one does."""
-    env = dict(os.environ, SDIM_FRAME_CHAIN=frame, SDIM_DEM_CHAIN=dem)
+def _environment() -> dict:
+    """The environment of a process that imports the sdim that this one does."""
+    env = dict(os.environ)
     source = os.path.dirname(os.path.dirname(os.path.abspath(sdim.__file__)))
     env["PYTHONPATH"] = os.pathsep.join([source] + [p for p in [env.get("PYTHONPATH")] if p])
     for name in ("PYTEST_ADDOPTS", "PYTEST_XDIST_WORKER", "PYTEST_XDIST_WORKER_COUNT"):
@@ -42,9 +44,9 @@ def _environment(frame: str, dem: str) -> dict:
 @pytest.mark.skipif(DEM_CHAIN, reason="this run has the chain stream on")
 @pytest.mark.parametrize("name", _files())
 def test_file_passes_on_the_chain_streams(name):
-    result = subprocess.run([sys.executable, "-P", "-m", "pytest", "-q", "-p", "no:cacheprovider",
+    result = subprocess.run([sys.executable, "-P", "-c", switched(frame_chain=True, dem_chain=True) + _RUN, "-q", "-p", "no:cacheprovider",
                              "--import-mode=append", os.path.join(_TESTS_DIR, name)],
-                            env=_environment("1", "1"), cwd=_ROOT, capture_output=True, text=True, timeout=1800)
+                            env=_environment(), cwd=_ROOT, capture_output=True, text=True, timeout=1800)
     assert result.returncode == 0, result.stdout[-6000:] + result.stderr[-2000:]
     if _backend._native() is not None:     # without the extension a whole file may be skipped
         assert " passed" in result.stdout
@@ -74,7 +76,8 @@ def test_each_switch_changes_its_own_stream_only():
     out = {}
     for frame in ("0", "1"):
         for dem in ("0", "1"):
-            result = subprocess.run([sys.executable, "-P", "-c", _SEEDED], env=_environment(frame, dem), cwd=_ROOT,
+            result = subprocess.run([sys.executable, "-P", "-c", switched(False, frame == "1", dem == "1") + _SEEDED],
+                                    env=_environment(), cwd=_ROOT,
                                     capture_output=True, text=True, timeout=600)
             assert result.returncode == 0, result.stderr
             out[frame + dem] = result.stdout.split()

@@ -45,7 +45,7 @@ The key is that of the events, made from one 64-bit draw of NumPy's global gener
 
 The same law comes out of two other forms, and both also need one reference only.
 
-1. **Frames with fills.** Every fill goes through the gates to the records that it reaches. That is the sampler of `SDIM_FRAME_EVENTS=1` for records. It draws a fill for each qudit and each measurement, though most of them reach no record.
+1. **Frames with fills.** Every fill goes through the gates to the records that it reaches. The frame sampler of [frame-events.md](frame-events.md) can do that for records. It draws a fill for each qudit and each measurement, though most of them reach no record.
 2. **A product.** Give every random outcome a symbol. Then $m = S C^T + b + F$, with fresh random symbols $S$ for each shot, a fixed matrix $C$, and the flips $F$ that the noise makes in each record.
 
 The relations are this product with the substitution left undone. A fixed record is written with earlier records and not with symbols, and so its noise part is a detector and not a flip. A fault flips every later record of a check but only one or two detectors, so the noise part stays short in a long memory. In the table, a term is one row of bits added to another.
@@ -84,7 +84,7 @@ The run may keep $2^{28}$ bytes, counted as one number for each qudit and record
 
 ## The switch
 
-`SDIM_RECORD_FILLS=1` turns the sampler on. It is off by default, and sdim reads it at every call. It works with and without `SDIM_FRAME_EVENTS`, and comes before it for records. A call takes one 64-bit draw from NumPy's global generator and one from `random`, which `measurement_results` uses when it is read.
+`Program` uses the sampler when `sdim._streams.EVENTS` is true. That is a switch for tests, off by default. sdim reads it at every call. A call takes one 64-bit draw from NumPy's global generator and one from `random`, which `measurement_results` uses when it is read.
 
 A program keeps its plan until its circuits change. The first call for less than 256 shots takes the noise through the gates, and later calls look up what each noise gate reaches. The rows are the same.
 

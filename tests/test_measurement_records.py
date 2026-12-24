@@ -1,4 +1,4 @@
-"""Program.sample_measurements with SDIM_RECORD_FILLS=1: the law of whole records, the rows of the plain Python reference, and
+"""Program.sample_measurements with sdim._streams.EVENTS: the law of whole records, the rows of the plain Python reference, and
 what a call leaves behind."""
 
 import copy
@@ -11,7 +11,7 @@ from itertools import product
 import numpy as np
 import pytest
 
-from sdim import Circuit, Program, _backend
+from sdim import Circuit, Program, _backend, _streams
 from sdim import _measurement_records as records
 from sdim.tableau.tableau_prime import ExtendedTableau
 
@@ -27,9 +27,7 @@ PRIMES = (2, 3, 5, 7, 257, 65537, LARGE)
 
 @pytest.fixture(autouse=True)
 def record_fills(monkeypatch):
-    monkeypatch.setenv("SDIM_RECORD_FILLS", "1")
-    monkeypatch.delenv("SDIM_FRAME_CHAIN", raising=False)
-    monkeypatch.delenv("SDIM_FRAME_EVENTS", raising=False)
+    monkeypatch.setattr(_streams, "EVENTS", True)
 
 
 def seeded(seed):
@@ -133,10 +131,10 @@ def test_records_have_the_law_of_the_other_sampler(q, monkeypatch):
     for circuit in (random_circuit(q, 1, n=5, length=60), surface_like(q, 5, 3, 0.03)):
         seeded(5)
         rows = Program(circuit).sample_measurements(shots)
-        monkeypatch.delenv("SDIM_RECORD_FILLS")
+        monkeypatch.setattr(_streams, "EVENTS", False)
         seeded(6)
         other = Program(circuit).sample_measurements(shots)
-        monkeypatch.setenv("SDIM_RECORD_FILLS", "1")
+        monkeypatch.setattr(_streams, "EVENTS", True)
         n = rows.shape[1]
 
         def compare(a, b, where):
@@ -566,7 +564,7 @@ def test_circuits_that_keep_the_other_sampler(monkeypatch):
 
     circuit = random_circuit(6, 1)
     found = rows(circuit)
-    monkeypatch.delenv("SDIM_RECORD_FILLS")
+    monkeypatch.setattr(_streams, "EVENTS", False)
     assert found == rows(circuit)
 
 
@@ -598,7 +596,7 @@ def test_a_wrong_detector_raises_as_with_the_other_sampler(expr, monkeypatch):
     found = []
     for fills in (True, False):
         if not fills:
-            monkeypatch.delenv("SDIM_RECORD_FILLS")
+            monkeypatch.setattr(_streams, "EVENTS", False)
         circuit = random_circuit(3, 1)
         try:
             circuit.add_gate("DETECTOR", expr=expr)
@@ -612,7 +610,7 @@ def test_a_wrong_detector_raises_as_with_the_other_sampler(expr, monkeypatch):
 
 @pytest.mark.parametrize("switch", ("0", "1"))
 def test_errors_are_those_of_the_other_sampler(switch, monkeypatch):
-    monkeypatch.setenv("SDIM_RECORD_FILLS", switch)
+    monkeypatch.setattr(_streams, "EVENTS", switch == "1")
     circuit = Circuit(1, 2)
     circuit.add_gate("M", 0)
     circuit.add_gate("DETECTOR", expr="rec[-2]")
@@ -627,7 +625,7 @@ def test_errors_are_those_of_the_other_sampler(switch, monkeypatch):
 
 
 def test_the_option_is_off_by_default(monkeypatch):
-    monkeypatch.delenv("SDIM_RECORD_FILLS")
+    monkeypatch.setattr(_streams, "EVENTS", False)
     program = Program(random_circuit(2, 1))
     program.sample_measurements(3)
     assert "_record_plan" not in program.__dict__

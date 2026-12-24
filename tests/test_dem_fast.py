@@ -25,7 +25,7 @@ import sdim.dem_fast as fast_module
 from sdim.tableau.tableau_optimized import JIT_ENABLED
 
 from . import _law as law
-from tests._streams import dem_chain_only, dem_default_only
+from tests._streams import dem_chain_only, dem_default_only, own_streams
 
 LARGE_PRIMES = [65537, 1000003, 2147483629]
 _TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -486,7 +486,7 @@ def test_without_the_jit_the_rows_are_the_same(tmp_path):
     env["PYTHONPATH"] = os.pathsep.join([p for p in [env.get("PYTHONPATH")] if p] + [os.path.dirname(_TESTS_DIR)])
     script = ("import sys, warnings\n"
               "import numpy as np\n"
-              "warnings.simplefilter('error')\n"
+              "warnings.simplefilter('error')\n" + own_streams() +
               "from tests import test_dem_fast as t\n"
               "np.savez(sys.argv[1], **t._jit_cases())\n")
     result = subprocess.run([sys.executable, "-c", script, str(out)], env=env, cwd=str(tmp_path),

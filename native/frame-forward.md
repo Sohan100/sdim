@@ -1,6 +1,6 @@
 # The forward frame sampler
 
-This page is for work on the native code of the forward frame sampler. The law and the random draws are in `docs/frame-events.md`, and that page decides when the two differ. `Program` uses the sampler with `SDIM_FRAME_EVENTS=1`.
+This page is for work on the native code of the forward frame sampler. The law and the random draws are in `docs/frame-events.md`, and that page decides when the two differ. `Program` uses the sampler when `sdim._streams.EVENTS` is true.
 
 | File | Contents |
 |---|---|

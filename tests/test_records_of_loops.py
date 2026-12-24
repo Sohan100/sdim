@@ -5,14 +5,14 @@ import random
 import numpy as np
 import pytest
 
-from sdim import Circuit, Program
+from sdim import Circuit, Program, _streams
 from sdim import _measurement_records as records
 from sdim._pauli_direct import store_words
 
 
 @pytest.fixture(autouse=True)
 def switch(monkeypatch):
-    monkeypatch.setenv("SDIM_RECORD_FILLS", "1")
+    monkeypatch.setattr(_streams, "EVENTS", True)
 
 
 def body(q):

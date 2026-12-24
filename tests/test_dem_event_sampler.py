@@ -1,4 +1,4 @@
-"""The DEM sampler on noise events (SDIM_DEM_EVENTS=1): its rows, the calls on one stream and what keeps the default walk."""
+"""The DEM sampler on noise events (sdim._streams.EVENTS): its rows, the calls on one stream and what keeps the default walk."""
 
 import contextlib
 import gc
@@ -13,7 +13,7 @@ import numpy as np
 import pytest
 
 import sdim
-from sdim import _backend
+from sdim import _backend, _streams
 from sdim import _poisson_build as build
 from sdim import _dem_event_sampler as events_module
 from sdim import dem as dem_module
@@ -27,6 +27,7 @@ from sdim._poisson_plan import value_bytes as plan_value_bytes
 from sdim.circuit import Circuit
 from sdim.dem import CompiledDemSampler, DetectorErrorModel, ErrorMechanism, PauliTable
 from sdim.program import Program
+from ._streams import switched
 
 from . import _law
 from .testdata import make_event_vectors as vectors
@@ -36,7 +37,7 @@ _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 @pytest.fixture(autouse=True)
 def _events_on(monkeypatch):
-    monkeypatch.setattr(dem_module, "_EVENT_STREAM", True)
+    monkeypatch.setattr(_streams, "EVENTS", True)
     monkeypatch.setattr(dem_module, "_CHAIN_STREAM", False)
 
 
@@ -56,11 +57,11 @@ def _circuit(q, rounds=3):
 
 
 def _default(dem, seed, dtype=np.int64):
-    saved, dem_module._EVENT_STREAM = dem_module._EVENT_STREAM, False
+    saved, _streams.EVENTS = _streams.EVENTS, False
     try:
         sampler = dem.compile_sampler(seed, dtype)
     finally:
-        dem_module._EVENT_STREAM = saved
+        _streams.EVENTS = saved
     assert type(sampler) is CompiledDemSampler
     return sampler
 
@@ -423,7 +424,7 @@ def test_a_wrong_seed_gives_the_error_of_the_default_walk(monkeypatch, seed, fas
     dem = vectors.mixed_model(2)
     errors = []
     for switch in (False, True):
-        monkeypatch.setattr(dem_module, "_EVENT_STREAM", switch)
+        monkeypatch.setattr(_streams, "EVENTS", switch)
         with pytest.raises((TypeError, ValueError)) as error:
             dem.compile_sampler(seed, fast=fast)
         errors.append((error.type, str(error.value)))
@@ -446,13 +447,13 @@ def test_a_probability_that_is_no_number(q):
     dem = DetectorErrorModel(q, 3, 1, [ErrorMechanism(None, [{0: 1}]), ErrorMechanism(0.2, [{1: 1}])])
     for shots in (0, 5):
         def result(events, call):
-            saved, dem_module._EVENT_STREAM = dem_module._EVENT_STREAM, events
+            saved, _streams.EVENTS = _streams.EVENTS, events
             try:
                 return [a.shape for a in call()]
             except Exception as error:
                 return type(error), str(error)
             finally:
-                dem_module._EVENT_STREAM = saved
+                _streams.EVENTS = saved
         for call in (lambda: dem.sample(shots, 3), lambda: dem.compile_sampler(3).sample(shots)):
             assert result(True, call) == result(False, call)
 
@@ -572,9 +573,9 @@ def test_both_routes_refuse_the_same_models(monkeypatch, name, q):
                 found.append((type(error), str(error).replace(repr(q), "q")))
         return found
 
-    monkeypatch.setattr(dem_module, "_EVENT_STREAM", False)
+    monkeypatch.setattr(_streams, "EVENTS", False)
     default = errors()
-    monkeypatch.setattr(dem_module, "_EVENT_STREAM", True)
+    monkeypatch.setattr(_streams, "EVENTS", True)
     events = errors()
     assert default[0][0] is ValueError and default[2][0] is ValueError
     # Without shots the default walk of `sample` does not read the mechanisms.
@@ -862,9 +863,9 @@ def test_the_switch_is_off_by_default_and_the_chain_goes_first():
     out = {}
     source = os.path.dirname(os.path.dirname(os.path.abspath(sdim.__file__)))
     for events, chain in (("", ""), ("1", ""), ("1", "1"), ("", "1")):
-        env = dict(os.environ, SDIM_DEM_EVENTS=events, SDIM_DEM_CHAIN=chain)
+        env = dict(os.environ)
         env["PYTHONPATH"] = os.pathsep.join([source] + [p for p in [env.get("PYTHONPATH")] if p])
-        result = subprocess.run([sys.executable, "-P", "-c", _SEEDED], env=env, cwd=_ROOT, capture_output=True,
+        result = subprocess.run([sys.executable, "-P", "-c", switched(events == "1" or None, dem_chain=chain == "1") + _SEEDED], env=env, cwd=_ROOT, capture_output=True,
                                 text=True, timeout=600)
         assert result.returncode == 0, result.stderr
         out[events + "/" + chain] = result.stdout.split()
@@ -906,12 +907,12 @@ def test_a_program_makes_its_model_again_when_the_switch_changes(monkeypatch):
     kept = program._dem_cache
     _equal(rows(), events)
     assert program._dem_cache is kept
-    monkeypatch.setattr(dem_module, "_EVENT_STREAM", False)
+    monkeypatch.setattr(_streams, "EVENTS", False)
     default = rows()
     np.random.seed(4)
     _equal(Program(_circuit(2)).sample_detectors(900, method="dem"), default)
     assert not np.array_equal(default[0], events[0])
-    monkeypatch.setattr(dem_module, "_EVENT_STREAM", True)
+    monkeypatch.setattr(_streams, "EVENTS", True)
     _equal(rows(), events)
 
 
@@ -919,7 +920,7 @@ def test_a_program_whose_model_the_events_refuse_keeps_the_default_walk(monkeypa
     monkeypatch.setattr(events_module.ModelEvents, "of_model", classmethod(lambda cls, dem: None))
     np.random.seed(4)
     got = Program(_circuit(3)).sample_detectors(600, method="dem")
-    monkeypatch.setattr(dem_module, "_EVENT_STREAM", False)
+    monkeypatch.setattr(_streams, "EVENTS", False)
     np.random.seed(4)
     _equal(got, Program(_circuit(3)).sample_detectors(600, method="dem"))
 
@@ -1057,7 +1058,7 @@ def test_probabilities_outside_the_range_keep_the_rows_of_the_default_walk(monke
         monkeypatch.setattr(_backend, "_native", lambda: None)
     for generators in ([{0: 1}], [{0: 1, 2: 1}, {1: 1}], []):
         def rows(probability, events, fast):
-            monkeypatch.setattr(dem_module, "_EVENT_STREAM", events)
+            monkeypatch.setattr(_streams, "EVENTS", events)
             dem = DetectorErrorModel(q, 2, 1, [ErrorMechanism(0.2, [{1: 1}]), ErrorMechanism(probability, generators),
                                                ErrorMechanism(0.3, [{1: 1, 2: 1}])])
             sampler = dem.compile_sampler(5, fast=fast)
