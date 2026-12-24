@@ -1,5 +1,5 @@
 """
-Whole tiles of the event sampler on a GPU, with the bytes of `EventStream.tiles`. Internal.
+The event sampler of error models on a GPU, with the bytes of `EventStream`. Internal: nothing in sdim calls it yet.
 
 The kernels are in native/src/gpu/events.cpp. `docs/design/gpu.md` has the plan and `docs/design/noise-events.md` the rules
 that fix every bit.
@@ -9,13 +9,17 @@ from __future__ import annotations
 
 import ctypes
 import operator
+import threading
 
 import numpy as np
 
-from . import _gpu
+from . import _backend, _gpu
+from . import _poisson_kernel as kernel
 from . import _poisson_plan as rules
-from ._poisson_build import B_EVERY, B_KIND, B_ROOM, B_WIDTH, EventPlan
+from ._lazy_jit import thread_count
+from ._poisson_build import B_EVERY, B_KIND, B_ROOM, B_WIDTH, EventPlan, build_plan
 from ._poisson_rates import ONCE
+from ._tasks import _run_tasks, _stream_key
 
 # A piece has at most this many bytes of rows and of its other arrays, and at most this part of the free memory.
 _PIECE_BYTES, _PIECE_PART = 1 << 28, 8
@@ -196,3 +200,74 @@ class EventTiles:
 
         self.each(first, n_tiles, use)
         return out
+
+
+class GpuEventStream:
+    """
+    `EventStream.sample` with its whole tiles from a GPU. The CPU draws a tile that a call takes in part, at its start or end,
+    so a call without a whole tile does not use the GPU at all. One thread at a time draws.
+    """
+
+    def __init__(self, dem, seed, gpu: _gpu.Device | None = None, stream: int = rules.DEM_STREAM):
+        gpu = _gpu.device() if gpu is None else gpu
+        # The numba kernel of the CPU reads count tables too, so both take one plan.
+        plan = build_plan(dem)
+        self._cpu = kernel.EventStream(dem, seed, stream, plan)
+        self._lock = threading.Lock()
+        self._next = 0
+        self.columns = dem.num_detectors, dem.num_observables
+        self.tiles = EventTiles(plan, _stream_key(seed), stream, gpu)
+
+    def sample(self, shots: int, dtype=np.int64, bit_packed: bool = False) -> tuple:
+        """The next `shots` rows as two arrays, the detectors and the observables, as `EventStream.sample` gives them."""
+        shots = kernel._checked_shots(shots)
+        size, dtype = self.tiles.plan.shots, np.dtype(np.uint8 if bit_packed else dtype)
+        with self._lock:
+            first, stop = self._next, self._next + shots
+            self._cpu._check(-(-stop // size))
+            begin, end = -(-first // size), stop // size
+            if begin >= end:
+                det, obs = self._on_cpu(first, shots, dtype, bit_packed)
+            else:
+                nd, no = ((n + 7) // 8 if bit_packed else n for n in self.columns)
+                det, warm = _backend.output_empty_warm((shots, nd), dtype)
+                obs = _backend.output_empty((shots, no), dtype)
+                head = begin * size - first
+                around = warm and _backend.streams(det.strides[0], det.nbytes)
+
+                def use(at, rows):
+                    self._write(rows, det[head + at:head + at + len(rows)], obs[head + at:head + at + len(rows)], bit_packed, around)
+
+                self.tiles.each(begin, end - begin, use)
+                for lo, hi in ((0, head), (end * size - first, shots)):
+                    if lo < hi:
+                        det[lo:hi], obs[lo:hi] = self._on_cpu(first + lo, hi - lo, dtype, bit_packed)
+            # Only here, so a call that raised leaves the stream as it was.
+            self._next = stop
+        return det, obs
+
+    def _on_cpu(self, first: int, shots: int, dtype, bit_packed: bool) -> tuple:
+        self._cpu._next = first
+        return self._cpu.sample(shots, dtype, bit_packed)
+
+    def _write(self, rows, det, obs, bit_packed: bool, around: bool) -> None:
+        """Turns packed rows into the values of the caller, on as many threads as that is worth."""
+        native, plan, item = _backend._native(), self.tiles.plan, rows.dtype.itemsize
+        dtype, bits = det.dtype, plan.dimension == 2
+        if (native is None or dtype.kind not in "biu" or not dtype.isnative
+                or not bits and (bit_packed or dtype.kind == "b" or dtype.itemsize < item)):
+            det[...], obs[...] = self._cpu._split(rows, self.columns, dtype, bit_packed)
+            return
+        raw, isa = rows.view(np.uint8).reshape(len(rows), -1), _backend.native_isa()
+
+        def task(lo, hi):
+            native.write_event_rows(raw[lo:hi], 0 if bits else item, det[lo:hi], obs[lo:hi], *self.columns, bit_packed, around, isa)
+
+        threads = max(1, min(thread_count(), int(kernel._BYTE_NS * (det.nbytes + obs.nbytes) / kernel._THREAD_NS)))
+        # The parts meet at multiples of 64 rows.
+        parts = max(1, min(4 * threads, len(rows) // 64)) if threads > 1 else 1
+        edges = [len(rows) // 64 * i // parts * 64 for i in range(parts)] + [len(rows)]
+        _run_tasks(lambda i: task(edges[i], edges[i + 1]), parts, threads)
+
+    def close(self) -> None:
+        self.tiles.close()

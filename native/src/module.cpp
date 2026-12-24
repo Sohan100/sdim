@@ -53,6 +53,7 @@
 #include "text_write.hpp"
 #include "poisson_rows.hpp"
 #include "poisson_sparse.hpp"
+#include "gpu_out.hpp"
 
 namespace sdim_native {
 void bind_magic_compile(nanobind::module_& m);   // magic_compile.cpp
@@ -1171,6 +1172,7 @@ NB_MODULE(_native, m) {
     sdim_native::bind_m2d(m);
     sdim_native::bind_shot_text(m);
     sdim_native::bind_poisson_sparse(m);
+    sdim_native::bind_gpu_out(m);
     sdim_native::bind_poisson_marks(m);
     sdim_native::bind_poisson_fired(m);
 

@@ -11,6 +11,7 @@ import os
 import shutil
 import subprocess
 import sys
+from contextlib import nullcontext
 from pathlib import Path
 
 import numpy as np
@@ -18,7 +19,8 @@ import pytest
 
 from sdim import _gpu
 from sdim import _poisson_plan as rules
-from sdim._gpu_events import EventArgs, EventTiles
+from sdim._backend import _without_native
+from sdim._gpu_events import EventArgs, EventTiles, GpuEventStream
 from sdim._poisson_build import build_plan
 from sdim._poisson_kernel import EventStream
 from sdim.dem import DetectorErrorModel, _stream_key
@@ -130,6 +132,38 @@ def test_the_pieces_of_a_call_do_not_show(gpu, monkeypatch):
         drawn.piece_tiles = tiles
         assert np.array_equal(drawn.tiles(2, 11), expected)
         drawn.close()
+
+
+@needs_compiler
+@pytest.mark.parametrize("native", [True, False])
+@pytest.mark.parametrize("q", [2, 3, 257, 65537])
+def test_calls_of_any_size_go_on_in_one_stream(gpu, q, native):
+    """Parts of tiles from the CPU and whole ones from the GPU, in every type, with and without the extension."""
+    dem = _random_model(q, 40, 60, 2, tables=True)
+    size = rules.tile_shots(40, q)
+    types = [(np.int64, False), (np.uint32, False)] + [(np.uint8, True), (np.uint8, False), (bool, False)] * (q == 2)
+    with nullcontext() if native else _without_native():
+        for dtype, packed in types:
+            ours, expected = GpuEventStream(dem, 6, gpu), EventStream(dem, 6)
+            for shots in (3, size - 3, 2 * size, 5 * size + 7, 0, size - 8, 1, 3 * size):
+                for a, b in zip(ours.sample(shots, dtype, packed), expected.sample(shots, dtype, packed), strict=True):
+                    assert a.dtype == b.dtype and a.shape == b.shape and np.array_equal(a, b)
+            ours.close()
+
+
+@needs_compiler
+def test_a_call_that_raises_leaves_the_stream(driver):
+    dem = vectors.mixed_model(3)
+    ours = GpuEventStream(dem, 6)
+    ours.sample(100)
+    driver.setenv("SDIM_TEST_GPU_FAIL", "cuLaunchKernel")
+    with pytest.raises(_gpu.GpuError):
+        ours.sample(5000)
+    driver.delenv("SDIM_TEST_GPU_FAIL")
+    expected = EventStream(dem, 6)
+    expected.sample(100)
+    assert np.array_equal(ours.sample(5000)[0], expected.sample(5000)[0])
+    ours.close()
 
 
 @needs_compiler
