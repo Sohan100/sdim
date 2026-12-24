@@ -121,6 +121,7 @@ def load_results(*paths: str | Path) -> list[dict]:
 
 
 def group_rows(rows: Iterable[dict], keys: Sequence[str] = GROUP_KEYS) -> dict[tuple, list[dict]]:
+    """The rows grouped by their values under `keys`, as {values: rows}, in sorted order."""
     groups: dict[tuple, list[dict]] = defaultdict(list)
     for r in rows:
         groups[tuple(r.get(k) for k in keys)].append(r)
@@ -360,6 +361,7 @@ def write_csv(rows: Sequence[dict], path: str | Path) -> None:
 
 
 def format_table(rows: Sequence[dict], columns: Sequence[str]) -> str:
+    """A plain text table of the named columns of the rows, with a header line."""
     def fmt(v):
         if isinstance(v, float):
             return f"{v:.4g}"

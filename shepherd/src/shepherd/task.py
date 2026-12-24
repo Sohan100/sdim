@@ -271,6 +271,7 @@ class Task:
 
     @property
     def dimension(self) -> int:
+        """The qudit dimension q of the task's circuit."""
         return self.circuit.dimension
 
     def operator_model(self) -> Any:

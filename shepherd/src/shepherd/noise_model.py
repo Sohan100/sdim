@@ -188,6 +188,18 @@ class Channel:
     @classmethod
     def from_dict(cls, obj: Any, where: str, *, extra_keys: Iterable[str] = (),
                   two_qudit: bool = False) -> Channel:
+        """
+        The channel of a JSON object with "channel" and "p", or "channel": "pauli" and "pauli_probs".
+
+        Args:
+            obj: The object.
+            where (str): The place in the model, for error messages.
+            extra_keys: Other keys that the object may have.
+            two_qudit (bool): Whether the channel acts on both qudits.
+
+        Raises:
+            NoiseModelError: If the object is not such a channel.
+        """
         kind = obj.get("channel") if isinstance(obj, Mapping) else None
         if kind == "pauli":
             _check_keys(obj, allowed={"channel", "pauli_probs", *extra_keys},
@@ -209,6 +221,7 @@ class Channel:
         return cls(kind, _check_probability(obj["p"], where), two_qudit)
 
     def to_dict(self) -> dict:
+        """The channel as a JSON object, as from_dict reads it."""
         if self.kind == "pauli":
             return {"channel": self.kind, "pauli_probs": _pauli_json(self.pauli_probs)}
         return {"channel": self.kind, "p": self.p}
@@ -296,10 +309,22 @@ class GateNoise:
 
     @property
     def is_two_qudit_gate(self) -> bool:
+        """Whether the entry is for a two-qudit gate."""
         return self.channel.two_qudit or self.target is not None
 
     @classmethod
     def from_dict(cls, obj: Any, gate_name: str, where: str) -> GateNoise:
+        """
+        The noise of one gate from its JSON entry.
+
+        Args:
+            obj: The entry.
+            gate_name (str): The gate it is for.
+            where (str): The place in the model, for error messages.
+
+        Raises:
+            NoiseModelError: If the entry is not valid for the gate.
+        """
         _check_keys(obj, allowed={"channel", "p", "pauli_probs", "when", TWO_QUDIT_KEY, TARGET_KEY},
                     required={"channel"}, where=where)
         gate_arity = KNOWN_GATE_ARITY.get(gate_name)
@@ -322,6 +347,7 @@ class GateNoise:
         return cls(channel, obj.get("when", "after"), target)
 
     def to_dict(self) -> dict:
+        """The entry as a JSON object, as from_dict reads it."""
         out: dict[str, Any] = {"channel": self.channel.kind, "when": self.when}
         if self.is_two_qudit_gate:
             out[TWO_QUDIT_KEY] = self.channel.two_qudit
@@ -334,6 +360,12 @@ class GateNoise:
         return out
 
     def validate(self, gate_name: str, where: str) -> None:
+        """
+        Checks the entry for the gate `gate_name`.
+
+        Raises:
+            NoiseModelError: If it is not valid, naming `where`.
+        """
         if self.when not in WHEN_VALUES:
             raise NoiseModelError(f"{where}: 'when' must be one of {WHEN_VALUES}, got {self.when!r}")
         if self.target is not None and self.target not in TARGET_VALUES:
@@ -365,6 +397,7 @@ class IdleNoise:
     contexts: dict[str, Channel] = field(default_factory=dict)
 
     def channel_for(self, context: str = "default") -> Channel | None:
+        """The idle channel of a context, else the default one, else None."""
         return self.contexts.get(context, self.contexts.get("default"))
 
 
@@ -581,6 +614,16 @@ def _biased_class_weights(d: int, p: float, bias: float, num_qudits: int, axis: 
 
 @dataclass
 class NoiseModel:
+    """
+    Noise for the gates and idle qudits of a circuit, as data that JSON can hold.
+
+    Args:
+        dimension (int): The qudit dimension q.
+        gates (dict): Gate name to GateNoise.
+        idle (IdleNoise): The noise of idle qudits.
+        name (str): A name, kept in task metadata.
+        description (str): Free text.
+    """
     dimension: int
     gates: dict[str, GateNoise] = field(default_factory=dict)
     idle: IdleNoise = field(default_factory=IdleNoise)
@@ -638,11 +681,18 @@ class NoiseModel:
                           self.name, self.description)
 
     def idle_channel(self, context: str = "default") -> Channel | None:
+        """The idle channel of a context, else the default one, else None."""
         return self.idle.channel_for(context)
 
     # -- validation -------------------------------------------------------------
 
     def validate(self) -> None:
+        """
+        Checks the model.
+
+        Raises:
+            NoiseModelError: If the dimension, a gate entry or an idle entry is not valid.
+        """
         if not _is_int(self.dimension) or self.dimension < 2:
             raise NoiseModelError(f"dimension must be an integer >= 2, got {self.dimension!r}")
         for name, g in self.gates.items():
@@ -750,6 +800,13 @@ class NoiseModel:
 
     @classmethod
     def from_dict(cls, obj: Any) -> NoiseModel:
+        """
+        The model of a JSON object with "dimension" and optionally "schema_version", "name",
+        "description", "gates" and "idle".
+
+        Raises:
+            NoiseModelError: If the object is not a valid model.
+        """
         _check_keys(obj, allowed={"schema_version", "name", "description", "dimension",
                                   "gates", "idle"},
                     required={"dimension"}, where="noise model")
@@ -771,6 +828,12 @@ class NoiseModel:
         )
 
     def to_dict(self) -> dict:
+        """
+        The model as a JSON object, as from_dict reads it.
+
+        Raises:
+            NoiseModelError: If the model is not valid.
+        """
         self.validate()
         out: dict[str, Any] = {"schema_version": SCHEMA_VERSION, "name": self.name}
         if self.description:
@@ -782,6 +845,12 @@ class NoiseModel:
 
     @classmethod
     def loads(cls, text: str) -> NoiseModel:
+        """
+        The model of JSON text.
+
+        Raises:
+            NoiseModelError: If the text is not JSON or not a valid model.
+        """
         try:
             obj = json.loads(text)
         except json.JSONDecodeError as e:
@@ -789,10 +858,18 @@ class NoiseModel:
         return cls.from_dict(obj)
 
     def dumps(self, indent: int | None = 2) -> str:
+        """The model as JSON text."""
         return json.dumps(self.to_dict(), indent=indent)
 
     @classmethod
     def load(cls, path: str | Path) -> NoiseModel:
+        """
+        The model of a UTF-8 JSON file.
+
+        Raises:
+            OSError: If the file cannot be read.
+            NoiseModelError: If it does not hold a valid model, naming the file.
+        """
         path = Path(path)
         try:
             return cls.loads(path.read_text(encoding="utf-8"))
@@ -800,6 +877,7 @@ class NoiseModel:
             raise NoiseModelError(f"{path}: {e}") from None
 
     def save(self, path: str | Path) -> None:
+        """Writes the model to a JSON file."""
         Path(path).write_text(self.dumps() + "\n", encoding="utf-8", newline="\n")
 
     # -- identity and metadata -----------------------------------------------

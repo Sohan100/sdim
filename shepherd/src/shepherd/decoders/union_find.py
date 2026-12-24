@@ -1427,6 +1427,7 @@ class CompiledUnionFind(CompiledDecoder):
 
     @property
     def num_edges(self) -> int:
+        """The number of edges of the decoding graph."""
         return len(self._edge_ptr) - 1
 
     # -- decoding -------------------------------------------------------------------------------
@@ -1916,6 +1917,7 @@ class QuditUnionFindDecoder(Decoder, name="union_find"):
         return "generators" if self.edges == "auto" else self.edges
 
     def compile_decoder_for_dem(self, dem: DetectorErrorModel) -> CompiledUnionFind:
+        """The union-find decoder of a detector error model, with the edges that `edges` picks."""
         q, nd, no = dem.dimension, dem.num_detectors, dem.num_observables
         resolved = self.resolved_edges()
         found = _native_edges(dem, resolved)

@@ -37,10 +37,12 @@ class PauliString:
 
     @property
     def num_qudits(self) -> int:
+        """The number of qudits."""
         return len(self.x_powers)
 
     @classmethod
     def identity(cls, dimension: int, num_qudits: int) -> PauliString:
+        """The identity on `num_qudits` qudits of dimension `dimension`."""
         return cls(dimension, 0, [0] * num_qudits, [0] * num_qudits)
 
     def __mul__(self, other: PauliString) -> PauliString:
@@ -125,6 +127,13 @@ class QECC(ABC):
 
     @classmethod
     def lookup(cls, name: str) -> type[QECC]:
+        """
+        The code class registered under `name`, importing its module on the first use.
+
+        Raises:
+            KeyError: If no code has that name.
+            RuntimeError: If its module does not register it.
+        """
         if name not in cls.registry:
             module_path = cls._lazy.get(name)
             if module_path is None:
@@ -136,10 +145,21 @@ class QECC(ABC):
 
     @classmethod
     def create(cls, name: str, dimension: int, **params) -> QECC:
+        """
+        A new code of the class registered under `name`.
+
+        Args:
+            name (str): The registered name.
+            dimension (int), **params: What the class's constructor takes.
+
+        Raises:
+            KeyError: If no code has that name.
+        """
         return cls.lookup(name)(dimension, **params)
 
     @classmethod
     def available(cls) -> list[str]:
+        """The names of the registered codes, sorted."""
         return sorted(set(cls.registry) | set(cls._lazy))
 
     @classmethod
@@ -216,6 +236,7 @@ class QECC(ABC):
 
     @property
     def num_logical_qudits(self) -> int:
+        """The number of logical qudits, the number of logical X operators."""
         return len(self.logical_operators()[0])
 
     def logical_paulis(self, k: int, j: int, qudit: int = 0) -> PauliString:

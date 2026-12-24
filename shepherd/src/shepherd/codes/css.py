@@ -123,10 +123,12 @@ class CSSCode(QECC, name="css"):
 
     @property
     def n(self) -> int:
+        """The number of data qudits."""
         return self.H_X_sparse.shape[1]
 
     @property
     def k(self) -> int:
+        """The number of logical qudits."""
         return self.n - len(self._pivot_columns("X")) - len(self._pivot_columns("Z"))
 
     def metadata(self) -> dict:
@@ -206,12 +208,14 @@ class CSSCode(QECC, name="css"):
         return self._logicals
 
     def stabilizers(self) -> list[PauliString]:
+        """The stabilizers as PauliStrings, the X checks first."""
         q, n = self.dimension, self.n
         zeros = [0] * n
         return ([PauliString(q, 0, row.tolist(), zeros) for row in self.H_X]
                 + [PauliString(q, 0, zeros, row.tolist()) for row in self.H_Z])
 
     def logical_operators(self) -> tuple[list[PauliString], list[PauliString]]:
+        """The logical operators as (X PauliStrings, Z PauliStrings)."""
         q, n = self.dimension, self.n
         lx, lz = self.logical_matrices()
         zeros = [0] * n
@@ -323,16 +327,27 @@ def hgp(H1, H2, q: int, *, label: str = "hgp", family: str = "hgp",
 # -- named families ------------------------------------------------------------------------------
 
 def repetition_code(L: int, q: int) -> CSSCode:
+    """The repetition code on L qudits of dimension q, with Z checks only and distance L."""
     return CSSCode(q, np.zeros((0, L), dtype=np.int64), repetition_checks(L, q), distance=L,
                    label=f"repetition_L{L}", family="repetition")
 
 
 def surface_code(L: int, q: int) -> CSSCode:
+    """The planar surface code of distance L, the hypergraph product of two repetition codes."""
     h = repetition_checks(L, q)
     return hgp(h, h, q, label=f"surface_L{L}", family="surface", distance=L)
 
 
 def lacross_code(n: int, ell: int, q: int, periodic: bool = False) -> CSSCode:
+    """
+    The LaCross code, the hypergraph product of the checks of 1 + x + x^ell on n bits with themselves.
+
+    Args:
+        n (int): The length of the classical code.
+        ell (int): The long range of its checks.
+        q (int): The qudit dimension.
+        periodic (bool): Periodic instead of open boundaries.
+    """
     h = lacross_checks(n, ell, periodic)
     bc = "periodic" if periodic else "open"
     return hgp(h, h, q, label=f"lacross_n{n}_l{ell}_{bc}", family=f"lacross_{bc}")

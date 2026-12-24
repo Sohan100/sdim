@@ -59,6 +59,7 @@ class Point:
 
     @property
     def metadata(self) -> dict:
+        """The task's json_metadata."""
         return self.task.json_metadata
 
 
@@ -86,6 +87,7 @@ class Study:
     max_errors: int | None | Callable[[CSSCode, float], int | None] = 300
 
     def results_path(self, results_dir: str | Path) -> Path:
+        """The study's results file, <results_dir>/<name>.jsonl."""
         return Path(results_dir) / f"{self.name}.jsonl"
 
     def points(self, *, where: Mapping[str, Iterable[Any]] | None = None,

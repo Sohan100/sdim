@@ -79,6 +79,7 @@ def cache_key(decoder: Any, dem: DetectorErrorModel) -> str:
 
 
 def entry_path(cache_dir: str | Path, decoder: Any, key: str) -> Path:
+    """The directory of a decoder's cache entry under `cache_dir`."""
     return Path(cache_dir) / f"{type(decoder).__name__}-{key}"
 
 
