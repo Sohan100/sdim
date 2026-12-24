@@ -108,7 +108,7 @@ class Results:
                 room.close()
 
     def _empty(self, shots: int) -> bool:
-        return not shots or not len(self.tiles.plan.blocks) or not self.tiles._stride
+        return not shots or self.tiles.empty
 
     def _launch(self, name: str, args: ResultArgs, items: int, piece) -> None:
         gpu = self.tiles.gpu

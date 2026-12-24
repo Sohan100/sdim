@@ -15,14 +15,14 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 OUT = HERE.parents[2] / "sdim" / "_gpu_ptx"
-MODULES = ("events", "results")
+MODULES = ("events", "frames", "results")
 FLAGS = ("-std=c++20", "-O3", "--target=nvptx64-nvidia-cuda", "-march=sm_75", "-Xclang", "-target-feature", "-Xclang", "+ptx70",
          "-ffreestanding", "-nostdlib", "-Wall", "-Wextra", "-Werror", "-S", "-o", "-")
 
 
 def source_hash(module: str) -> str:
-    """The hash of the sources of a module, with the line ends of any checkout."""
-    texts = [(HERE / name).read_bytes().replace(b"\r\n", b"\n") for name in ("device.hpp", f"{module}.cpp")]
+    """The hash of a module and all headers, with the line ends of any checkout."""
+    texts = [(HERE / name).read_bytes().replace(b"\r\n", b"\n") for name in (*sorted(p.name for p in HERE.glob("*.hpp")), f"{module}.cpp")]
     return hashlib.sha256(b"\0".join(texts) + b"\0" + " ".join(FLAGS).encode()).hexdigest()
 
 

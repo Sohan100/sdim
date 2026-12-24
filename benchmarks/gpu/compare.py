@@ -26,7 +26,9 @@ import sdim
 from sdim import _backend, _gpu, _gpu_events
 from sdim import _poisson_plan as rules
 from sdim._codes import generated
+from sdim._frame_forward import ForwardShots, plan_of
 from sdim._gpu_events import GpuEventStream
+from sdim._gpu_frames import GpuFrameStream, frame_plan
 from sdim._poisson_build import build_plan
 from sdim._poisson_kernel import EventStream
 from sdim._sparse_events import SparseEventStream
@@ -36,7 +38,7 @@ SIZES = [10 ** k for k in range(3, 9)]
 CASES = [(q, d) for qs in ((2, 3), (5, 257)) for d in (3, 11, 21, 31, 51) for q in qs]
 CALL_BYTES = 1 << 32        # the most output of one call, so larger numbers of shots take several calls
 # What the CPU gave on another machine, x86-64 with AVX-512.
-EXPECTED = {"Random models": "c71c7160eb296c9a", "Surface codes": "00e9879094fec09c"}
+EXPECTED = {"Random models": "c71c7160eb296c9a", "Surface codes": "00e9879094fec09c", "Circuits": "b15de07eecc1d2bb"}
 LONGEST = 2.0               # seconds: a size that should take longer is left out
 
 
@@ -52,10 +54,13 @@ class Report:
             self.file.flush()
 
 
-def surface(q, d, p=1e-3):
-    circuit = generated("surface_code:rotated_memory_z", distance=d, rounds=d, dimension=q, after_clifford_depolarization=p,
+def surface_circuit(q, d, p=1e-3):
+    return generated("surface_code:rotated_memory_z", distance=d, rounds=d, dimension=q, after_clifford_depolarization=p,
                         before_round_data_depolarization=p, before_measure_flip_probability=p, after_reset_flip_probability=p)
-    return DetectorErrorModel.from_circuit(circuit)
+
+
+def surface(q, d, p=1e-3):
+    return DetectorErrorModel.from_circuit(surface_circuit(q, d, p))
 
 
 def random_model(q, width, mechanisms, seed):
@@ -146,6 +151,47 @@ def compare(say, name, models, seeds, quick):
     say(f"{name}: {calls} calls, {size / 1e6:.0f} MB, EQUAL, sha256 {digest.hexdigest()[:16]}")
     if not quick and digest.hexdigest()[:16] != EXPECTED[name]:
         raise Difference(f"the CPU gave the sha256 {EXPECTED[name]} on another machine")
+
+
+class CpuFrames:
+    """The shots of a circuit from the CPU, with the calls of an `EventStream`."""
+
+    def __init__(self, circuit, seed):
+        self.plan, self.seed, self._next = plan_of([circuit], circuit.num_qudits, circuit.dimension), seed, 0
+
+    def sample(self, shots, dtype, packed=False):
+        shown = ForwardShots(self.plan, self.seed, self._next + shots)
+        outs = [np.empty((shots, (n + 7) // 8 if packed else n), dtype) for n in self.plan.widths]
+        shown.fill((self._next, shots), outs, packed)
+        self._next += shots
+        return outs
+
+
+def compare_circuits(say, quick):
+    """Detector samples from circuits, with calls that cut tiles. One larger call for each circuit is timed."""
+    digest, calls, lines = hashlib.sha256(), 0, []
+    for q in (2, 3, 5, 257):
+        for d in (3,) if quick else (3, 9, 21):
+            circuit = surface_circuit(q, d)
+            plan = frame_plan([circuit], circuit.num_qudits, q)
+            dtype, packed = output(q)
+            for seed in range(2):
+                gpu, cpu = GpuFrameStream([circuit], circuit.num_qudits, q, seed, plan=plan), CpuFrames(circuit, seed)
+                for shots in (3 * plan.shots + 5, 6 * plan.shots, 1 << (18 if d == 3 else 15 if d == 9 else 12)):
+                    first = cpu._next
+                    ours, wanted = [], []
+                    now = [seconds(lambda: wanted.extend(cpu.sample(shots, dtype, packed))),
+                           seconds(lambda: ours.extend(gpu.sample(shots, dtype, packed)))]
+                    for kind, a, b in zip(("detectors", "observables"), ours, wanted, strict=True):
+                        same(f"circuit of the surface code d={d}, q={q}, seed {seed}, {kind}", first, a, b, plan.shots)
+                        digest.update(b.tobytes())
+                    calls += 1
+                gpu.close()
+            lines.append(f"  q={q} d={d}, {shots} shots: cpu {text(now[0])}, gpu {text(now[1])}")
+    say(f"Circuits: {calls} calls, EQUAL, sha256 {digest.hexdigest()[:16]}")
+    say("Seconds for the last call of each circuit, all threads of the CPU against arrays from the GPU:\n" + "\n".join(lines))
+    if not quick and digest.hexdigest()[:16] != EXPECTED["Circuits"]:
+        raise Difference(f"the CPU gave the sha256 {EXPECTED['Circuits']} on another machine")
 
 
 def seconds(call):
@@ -330,6 +376,7 @@ def main():
     ds, ps = ((3,), (1e-3,)) if quick else ((3, 5, 9, 15), (1e-4, 1e-3, 1e-2))
     models = [(f"surface code d={d} p={p}", q, surface(q, d, p)) for q in (2, 3, 5, 257) for d in ds for p in ps]
     part(compare, "Surface codes", models, range(2 if quick else 3), quick)
+    part(compare_circuits, quick)
     if not quick:
         say()
         part(pieces)

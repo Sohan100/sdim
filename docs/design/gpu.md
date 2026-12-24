@@ -18,7 +18,7 @@ No kernel has floating point. `quick_count` uses doubles, so it stays on the CPU
 
 An event at $q = 2$ is an atomic XOR of a 32-bit word. At $q > 2$ it is an addition mod $q$ with compare and swap, and a row has its final 1, 2 or 4 bytes for each value. Both commute, so the order of the work items does not show (Lemma 6 of [frame-events.md](frame-events.md)). A first event needs the smallest candidate number of its source and shot. One launch writes the numbers to a hash table with an atomic minimum, and the next launch reads it.
 
-Detectors of circuits take the table that `make_table` makes, with the same blocks and lanes and $D = 1$. For records, one work item takes 64 shots through the relations in order, with the fills of $D = 2$. Circuits without a table stay on the CPU.
+`sdim/_gpu_frames.py` turns the table of a circuit into the arrays of an error model, where a noise gate is a source and its rows are what the X and Z of its qudits reach. So circuits take the same kernels with $D = 1$, and three more in `frames.cpp` for first events, fills and constants. The table comes from the numba twin of the frame sampler, which has it as arrays. Circuits with a detector that is not linear in the records stay on the CPU. For records, one work item takes 64 shots through the relations in order, with the fills of $D = 2$. Records are not written yet.
 
 ## Calls, memory and errors
 
@@ -34,7 +34,7 @@ Detectors of circuits take the table that `make_table` makes, with the same bloc
 
 `sdim/_gpu.py` loads `libcuda.so.1` or `nvcuda.dll` with `ctypes` when it is first asked. The driver has a C interface, so this needs no toolkit, no dependency and no code in the extension. Kernels are PTX text in `sdim/_gpu_ptx`, which the driver compiles for its GPU. `native/src/gpu/build.py` makes it with clang from the C++ in `native/src/gpu`, and it is in the repository, so no build of sdim needs clang or `nvcc`.
 
-clang writes PTX 7.0, which drivers from r445 on accept. `nvcc` 13.5 writes PTX 9.5, which needs r620. The target is sm_75, and `ptxas` 13.5 accepts both files for sm_75, sm_80, sm_90 and sm_120.
+clang writes PTX 7.0, which drivers from r445 on accept. `nvcc` 13.5 writes PTX 9.5, which needs r620. The target is sm_75, and `ptxas` 13.5 accepts the files for sm_75, sm_80, sm_90 and sm_120.
 
 The tests need no GPU. A test without clang compares the hash of the C++ sources with the one in the first line of each PTX file. `tests/gpu/driver.cpp` is a stand-in for the driver that runs the kernels in loops, in order or shuffled, on one or several threads. The kernels come from two places: the C++ source, and the PTX file itself, which `tests/gpu/ptx_to_c.py` turns into C. Both give the stored rows of `event_vectors.json` and those of the CPU on random models at 13 values of $q$ from 2 to 2147483629. A real GPU still has to show that its driver takes the PTX, that the bytes are equal there, and how fast it is.
 

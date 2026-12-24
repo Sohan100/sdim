@@ -29,21 +29,26 @@ _PIECES = 2
 
 
 class EventArgs(ctypes.Structure):
-    """EventArgs of native/src/gpu/events.cpp. Every field has 8 bytes."""
+    """EventArgs of native/src/gpu/events.hpp. Every field has 8 bytes."""
 
     _fields_ = [(name, ctypes.c_uint64) for name in (
         "items first_block blocks cells counts guide entries entry choice choices factors number seen seen_at rows wide "
         "first_tile tiles all_blocks shots stride start gamma stream q nprime per_word value_bytes").split()]
 
 
-def _steps(plan: EventPlan) -> list:
-    """The launches after the counts, as (kernel, first block, blocks): neighbours that take the same kernel."""
+def _steps(plan, first_events: str) -> list:
+    """
+    The launches after the counts, as (kernel, first block, blocks): neighbours that take the same kernel. `first_events` is
+    the kernel for the sources of kind ONCE.
+    """
     names = []
     for b in plan.blocks:
         if plan.dimension == 2 and b[B_WIDTH]:
             names.append("sdim_event_masks")
+        elif b[B_KIND] == ONCE:
+            names.append(first_events if b[B_EVERY] else "sdim_event_firsts")
         else:
-            names.append("sdim_event_firsts" if b[B_KIND] == ONCE and not b[B_EVERY] else "sdim_event_lists")
+            names.append("sdim_event_lists")
     steps = []
     for b, name in enumerate(names):
         if steps and steps[-1][0] == name:
@@ -52,7 +57,7 @@ def _steps(plan: EventPlan) -> list:
             steps.append([name, b, 1])
     # The table of first events is read by the launch after the one that fills it.
     return [step for name, first, n in steps
-            for step in ([(name, first, n), ("sdim_event_lists", first, n)] if name == "sdim_event_firsts" else [(name, first, n)])]
+            for step in ([(name, first, n), (first_events, first, n)] if name == "sdim_event_firsts" else [(name, first, n)])]
 
 
 class _Piece:
@@ -71,7 +76,10 @@ class _Piece:
 class EventTiles:
     """The tiles of a plan with count tables and a key, on one GPU. One thread at a time."""
 
-    def __init__(self, plan: EventPlan, key: tuple, stream: int = rules.DEM_STREAM, gpu: _gpu.Device | None = None):
+    _FIRST_EVENTS = "sdim_event_lists"      # the kernel that adds what first events reach
+    _MODULE = "events"                      # that has it
+
+    def __init__(self, plan, key: tuple, stream: int = rules.DEM_STREAM, gpu: _gpu.Device | None = None):
         gpu = _gpu.device() if gpu is None else gpu
         q = plan.dimension
         self.gpu, self.plan = gpu, plan
@@ -81,10 +89,14 @@ class EventTiles:
         self.piece_tiles = rules.MAX_PAIRS
         self._pieces: tuple | None = None
         self._memory: _gpu.Memory | None = None
-        self._steps = _steps(plan)
-        if not len(plan.blocks) or not self._stride:
+        self._steps = _steps(plan, self._FIRST_EVENTS)
+        # The pair numbers of a tile. Those of a circuit have more than its blocks of events.
+        self.pairs = getattr(plan, "pairs", len(plan.blocks))
+        # Whether every row is zero.
+        self.empty = not self._stride or not self._draws()
+        if self.empty:
             return
-        if not plan.guide.size:
+        if len(plan.blocks) and not plan.guide.size:
             raise ValueError("a GPU needs a plan with its count tables")
         # The slots of a table of first events: a power of two, and twice the most events that the block can have.
         many = np.array([1 << (2 * int(b[B_ROOM])).bit_length() if b[B_KIND] == ONCE and not b[B_EVERY] else 0
@@ -92,16 +104,20 @@ class EventTiles:
         self._slots = int(many.sum())
         self._slot_sizes = many
         with gpu.current():
-            self._kernels = {name: gpu.kernel("events", name) for name in ("sdim_event_counts", *(s[0] for s in self._steps))}
+            self._kernels = {name: gpu.kernel(self._MODULE if name == self._FIRST_EVENTS else "events", name)
+                             for name in ("sdim_event_counts", *(s[0] for s in self._steps))}
             self._memory = _gpu.Memory(gpu)
             copy = self._memory.copy_of
             self._args = EventArgs(
                 blocks=copy(plan.blocks), cells=copy(plan.cells), counts=copy(plan.counts), guide=copy(plan.guide),
                 entries=copy(plan.entries), entry=copy(plan.entry), choice=copy(plan.choice), choices=copy(plan.choices),
-                factors=copy(plan.factors), wide=plan.entry.dtype.itemsize == 8, all_blocks=len(plan.blocks),
+                factors=copy(plan.factors), wide=plan.entry.dtype.itemsize == 8, all_blocks=self.pairs,
                 shots=plan.shots, stride=self._stride, start=int(key[0]), gamma=int(key[1]), stream=stream, q=q,
                 nprime=(-pow(q, -1, 1 << 32)) % (1 << 32) if q % 2 else 0, per_word=rules.values_per_word(q),
                 value_bytes=self._dtype.itemsize)
+
+    def _draws(self) -> bool:
+        return len(self.plan.blocks) > 0
 
     def close(self) -> None:
         """Gives the memory of the GPU back, which also happens when the object goes away."""
@@ -129,7 +145,7 @@ class EventTiles:
             try:
                 pieces = [_Piece(memory, tiles, tile_bytes, blocks, self._slots) for _ in range(_PIECES)]
                 for piece in pieces:
-                    first = np.concatenate([[0], np.cumsum(self._slot_sizes)[:-1]]).astype(np.uint64) * np.uint64(tiles)
+                    first = (np.cumsum(self._slot_sizes, dtype=np.uint64) - self._slot_sizes) * np.uint64(tiles)
                     piece.seen_at = memory.copy_of(np.stack([first, self._slot_sizes], axis=1))
                 break
             except _gpu.GpuMemoryError as error:
@@ -203,11 +219,10 @@ class EventTiles:
     def tiles(self, first: int, n_tiles: int) -> np.ndarray:
         """The rows of `EventStream.tiles`."""
         first, n_tiles = operator.index(first), operator.index(n_tiles)
-        blocks = len(self.plan.blocks)
-        if first < 0 or n_tiles < 0 or (first + n_tiles) * max(1, blocks) > rules.MAX_PAIRS:
+        if first < 0 or n_tiles < 0 or (first + n_tiles) * max(1, self.pairs) > rules.MAX_PAIRS:
             raise ValueError(f"Cannot draw {n_tiles} tiles from tile {first} on.")
         shape = n_tiles * self.plan.shots, self._stride // self._dtype.itemsize
-        if not n_tiles or not blocks or not self._stride:
+        if not n_tiles or self.empty:
             return np.zeros(shape, dtype=self._dtype)
         out = np.empty(shape, dtype=self._dtype)
 
@@ -218,56 +233,48 @@ class EventTiles:
         return out
 
 
-class GpuEventStream:
-    """
-    `EventStream.sample` with its whole tiles from a GPU. The CPU draws a tile that a call takes in part, at its start or end,
-    so a call without a whole tile does not use the GPU at all. One thread at a time draws.
-    """
+class GpuStream:
+    """The shots of an `EventTiles` in order. One thread at a time draws, and a call that raises leaves the stream as it was."""
 
-    def __init__(self, dem, seed, gpu: _gpu.Device | None = None, stream: int = rules.DEM_STREAM, plan: EventPlan | None = None):
-        gpu = _gpu.device() if gpu is None else gpu
-        # The numba kernel of the CPU reads count tables too, so both take one plan.
-        plan = build_plan(dem) if plan is None else plan
-        self._cpu = kernel.EventStream(dem, seed, stream, plan)
+    def __init__(self, tiles: EventTiles, columns: tuple):
+        self.tiles, self.columns = tiles, columns
+        self.results = Results(tiles, *columns)
         self._lock = threading.Lock()
         self._next = 0
-        self.columns = dem.num_detectors, dem.num_observables
-        self.tiles = EventTiles(plan, _stream_key(seed), stream, gpu)
-        self.results = Results(self.tiles, *self.columns)
+
+    def _arrays(self, first: int, shots: int, dtype, bit_packed: bool) -> tuple:
+        """The shots first .. first + shots - 1 as two arrays, with tiles from the GPU also where the call cuts them."""
+        size = self.tiles.plan.shots
+        nd, no = ((n + 7) // 8 if bit_packed else n for n in self.columns)
+        det, warm = _backend.output_empty_warm((shots, nd), dtype)
+        obs = _backend.output_empty((shots, no), dtype)
+        around = warm and _backend.streams(det.strides[0], det.nbytes)
+        begin = first // size
+        lead = first - begin * size
+
+        def use(at, rows):
+            lo = max(lead - at, 0)
+            rows = rows[lo:lead + shots - at]
+            to = slice(at + lo - lead, at + lo - lead + len(rows))
+            self._write(rows, det[to], obs[to], bit_packed, around)
+
+        if self.tiles.empty:
+            det[...], obs[...] = 0, 0
+        elif shots:
+            self.tiles.each(begin, -(-(first + shots) // size) - begin, use)
+        return det, obs
 
     def sample(self, shots: int, dtype=np.int64, bit_packed: bool = False) -> tuple:
         """The next `shots` rows as two arrays, the detectors and the observables, as `EventStream.sample` gives them."""
-        shots = kernel._checked_shots(shots)
-        size, dtype = self.tiles.plan.shots, np.dtype(np.uint8 if bit_packed else dtype)
-        with self._lock:
-            first, stop = self._next, self._next + shots
-            self._cpu._check(-(-stop // size))
-            begin, end = -(-first // size), stop // size
-            if begin >= end:
-                det, obs = self._on_cpu(first, shots, dtype, bit_packed)
-            else:
-                nd, no = ((n + 7) // 8 if bit_packed else n for n in self.columns)
-                det, warm = _backend.output_empty_warm((shots, nd), dtype)
-                obs = _backend.output_empty((shots, no), dtype)
-                head = begin * size - first
-                around = warm and _backend.streams(det.strides[0], det.nbytes)
-
-                def use(at, rows):
-                    self._write(rows, det[head + at:head + at + len(rows)], obs[head + at:head + at + len(rows)], bit_packed, around)
-
-                self.tiles.each(begin, end - begin, use)
-                for lo, hi in ((0, head), (end * size - first, shots)):
-                    if lo < hi:
-                        det[lo:hi], obs[lo:hi] = self._on_cpu(first + lo, hi - lo, dtype, bit_packed)
-            # Only here, so a call that raised leaves the stream as it was.
-            self._next = stop
-        return det, obs
+        dtype = np.dtype(np.uint8 if bit_packed else dtype)
+        return self._taken(shots, lambda first, n: self._arrays(first, n, dtype, bit_packed))
 
     def _taken(self, shots: int, draw):
         """draw(first, shots) for the next shots of the stream, which moves on only when that has succeeded."""
         shots = kernel._checked_shots(shots)
         with self._lock:
-            self._cpu._check(-(-(self._next + shots) // self.tiles.plan.shots))
+            if -(-(self._next + shots) // self.tiles.plan.shots) * max(1, self.tiles.pairs) > rules.MAX_PAIRS:
+                raise ValueError("the stream of this seed has no more shots")
             out = draw(self._next, shots)
             self._next += shots
         return out
@@ -295,17 +302,17 @@ class GpuEventStream:
         """The detectors that are not zero, by shot: offsets, detectors in rising order, and values, which are None at q = 2."""
         return self._taken(shots, self.results.fired)
 
-    def _on_cpu(self, first: int, shots: int, dtype, bit_packed: bool) -> tuple:
-        self._cpu._next = first
-        return self._cpu.sample(shots, dtype, bit_packed)
-
     def _write(self, rows, det, obs, bit_packed: bool, around: bool) -> None:
         """Turns packed rows into the values of the caller, on as many threads as that is worth."""
         native, plan, item = _backend._native(), self.tiles.plan, rows.dtype.itemsize
         dtype, bits = det.dtype, plan.dimension == 2
         if (native is None or dtype.kind not in "biu" or not dtype.isnative
                 or not bits and (bit_packed or dtype.kind == "b" or dtype.itemsize < item)):
-            det[...], obs[...] = self._cpu._split(rows, self.columns, dtype, bit_packed)
+            if bits:
+                rows = np.unpackbits(rows, axis=1, count=sum(self.columns), bitorder="little")
+            det_rows, obs_rows = rows[:, :self.columns[0]], rows[:, self.columns[0]:]
+            for out, part in ((det, det_rows), (obs, obs_rows)):
+                out[...] = np.packbits(part, axis=1, bitorder="little") if bit_packed else part
             return
         raw, isa = rows.view(np.uint8).reshape(len(rows), -1), _backend.native_isa()
 
@@ -321,3 +328,42 @@ class GpuEventStream:
     def close(self) -> None:
         self.results.close()
         self.tiles.close()
+
+
+class GpuEventStream(GpuStream):
+    """
+    The shots of an `EventStream`, with its whole tiles from a GPU. For arrays the CPU draws a tile that a call takes in part,
+    at its start or end, so a call without a whole tile does not use the GPU at all.
+    """
+
+    def __init__(self, dem, seed, gpu: _gpu.Device | None = None, stream: int = rules.DEM_STREAM, plan: EventPlan | None = None):
+        gpu = _gpu.device() if gpu is None else gpu
+        # The numba kernel of the CPU reads count tables too, so both take one plan.
+        plan = build_plan(dem) if plan is None else plan
+        self._cpu = kernel.EventStream(dem, seed, stream, plan)
+        super().__init__(EventTiles(plan, _stream_key(seed), stream, gpu), (dem.num_detectors, dem.num_observables))
+
+    def _arrays(self, first: int, shots: int, dtype, bit_packed: bool) -> tuple:
+        size, stop = self.tiles.plan.shots, first + shots
+        begin, end = -(-first // size), stop // size
+        if begin >= end or self.tiles.empty:
+            return self._on_cpu(first, shots, dtype, bit_packed)
+        nd, no = ((n + 7) // 8 if bit_packed else n for n in self.columns)
+        det, warm = _backend.output_empty_warm((shots, nd), dtype)
+        obs = _backend.output_empty((shots, no), dtype)
+        head = begin * size - first
+        around = warm and _backend.streams(det.strides[0], det.nbytes)
+
+        def use(at, rows):
+            to = slice(head + at, head + at + len(rows))
+            self._write(rows, det[to], obs[to], bit_packed, around)
+
+        self.tiles.each(begin, end - begin, use)
+        for lo, hi in ((0, head), (end * size - first, shots)):
+            if lo < hi:
+                det[lo:hi], obs[lo:hi] = self._on_cpu(first + lo, hi - lo, dtype, bit_packed)
+        return det, obs
+
+    def _on_cpu(self, first: int, shots: int, dtype, bit_packed: bool) -> tuple:
+        self._cpu._next = first
+        return self._cpu.sample(shots, dtype, bit_packed)

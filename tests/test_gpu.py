@@ -17,20 +17,26 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from sdim import _gpu
+from sdim import Circuit, _gpu
 from sdim import _poisson_plan as rules
 from sdim._backend import _without_native
+from sdim._frame_forward import ForwardShots, plan_of
 from sdim._gpu_events import EventArgs, EventTiles, GpuEventStream
+from sdim._gpu_frames import GpuFrameStream, frame_plan
+from sdim._gpu_results import ResultArgs
 from sdim._poisson_build import build_plan
 from sdim._poisson_kernel import EventStream
+from sdim._poisson_rates import ONCE
 from sdim.dem import DetectorErrorModel, _stream_key
 
 from .gpu.ptx_to_c import translate
+from .test_frame_draws import random_circuit
+from .test_frame_forward import surface_like
 from .test_event_sampler import _random_model
 from .testdata import make_event_vectors as vectors
 
 ROOT = Path(__file__).resolve().parents[1]
-MODULES = ("events", "results")
+MODULES = ("events", "frames", "results")
 CXX = shutil.which("g++") or shutil.which("clang++")
 CASES = json.loads(vectors.PATH.read_text(encoding="utf-8"))
 needs_compiler = pytest.mark.skipif(CXX is None or not sys.platform.startswith("linux"), reason="needs g++ or clang++ on Linux")
@@ -202,6 +208,73 @@ def test_results_from_the_gpu_are_those_of_the_rows_of_the_cpu(gpu, q, observabl
         ours.close()
 
 
+def _frames(circuit, n, q, seed, shots, dtype=np.int64, packed=False):
+    """The first rows of the frame sampler on the CPU."""
+    plan = plan_of([circuit], n, q)
+    source = ForwardShots(plan, seed, shots)
+    outs = [np.empty((shots, (w + 7) // 8 if packed else w), np.uint8 if packed else dtype) for w in plan.widths]
+    source.fill(source.next(shots), outs, packed)
+    return outs
+
+
+def _with_constants(q, p):
+    """A detector whose value is random without noise, and constants on detectors and observables."""
+    circuit = Circuit(3, q)
+    circuit.add_gate("H", 0)
+    for r in range(4):
+        circuit.add_gate("CNOT", 0, 1)
+        if p:
+            circuit.add_gate("N2", 1, 2, prob=p)
+        circuit.add_gates("M", [1, 2])
+        circuit.add_gate("DETECTOR", expr=f"rec[-1] + {1 + r % (q - 1)}")
+        circuit.add_gate("DETECTOR", expr="rec[-2]")
+    circuit.add_gate("LOGICAL_OBSERVABLE", expr=f"rec[-1] + {q - 1}")
+    return circuit
+
+
+@needs_compiler
+def test_a_circuit_that_is_not_linear_is_refused(gpu):
+    circuit = Circuit(1, 3)
+    circuit.add_gate("M", 0)
+    circuit.add_gate("DETECTOR", expr="rec[-1]*rec[-1]")
+    with pytest.raises(ValueError, match="not linear"):
+        GpuFrameStream([circuit], 1, 3, 0, gpu)
+
+
+@needs_compiler
+@pytest.mark.parametrize("q", [2, 3, 4, 5, 6, 257, 65537])
+def test_circuits_give_the_rows_of_the_cpu(gpu, q, monkeypatch):
+    """Every kind of noise, unequal rates, fills that reach a detector, and constants."""
+    monkeypatch.setenv("SDIM_TEST_GPU_ORDER", "7")
+    monkeypatch.setenv("SDIM_TEST_GPU_THREADS", "3")
+    circuits = [(random_circuit(q, seed), 4) for seed in range(8)]
+    circuits += [(surface_like(q, 12, 3, own_rates=own), 24) for own in (False, True)]
+    circuits += [(_with_constants(q, p), 3) for p in (0, 0.01)]
+    fills = first_events = unequal = constants = 0
+    for seed, (circuit, n) in enumerate(circuits):
+        made = frame_plan([circuit], n, q)
+        fills += len(made.fill_blocks)
+        first_events += int((made.blocks[:, 0] == ONCE).sum())
+        unequal += int((made.blocks[:, 5] >= 0).sum())
+        constants += made.constants >= 0
+        shots = 5 * made.shots + 70
+        for dtype, packed in [(np.int64, False), (np.uint32, False)] + [(np.uint8, True)] * (q == 2):
+            ours, wanted = GpuFrameStream([circuit], n, q, seed, gpu, made), _frames(circuit, n, q, seed, shots, dtype, packed)
+            ours.tiles.piece_tiles = 2
+            at = 0
+            for some in (made.shots - 9, 3 * made.shots, 1, shots - 4 * made.shots + 8):
+                for a, b in zip(ours.sample(some, dtype, packed), wanted, strict=True):
+                    assert a.dtype == b.dtype and np.array_equal(a, b[at:at + some])
+                at += some
+            ours.close()
+        det, obs = _frames(circuit, n, q, seed, shots)
+        ours = GpuFrameStream([circuit], n, q, seed, gpu, made)
+        totals = ours.totals(shots)
+        assert np.array_equal(totals[0], np.count_nonzero(det, axis=0)) and np.array_equal(totals[1], np.count_nonzero(obs, axis=0))
+        ours.close()
+    assert fills and first_events and unequal and constants == 2
+
+
 @needs_compiler
 def test_results_of_a_model_without_errors(gpu):
     ours = GpuEventStream(DetectorErrorModel(3, 4, 1, []), 6, gpu)
@@ -349,15 +422,16 @@ def test_the_ptx_is_made_from_the_sources():
     assert made.returncode == 0, made.stdout
 
 
-def test_the_arguments_have_the_same_fields_on_both_sides():
-    text = (ROOT / "native/src/gpu/events.cpp").read_text(encoding="utf-8")
-    body = text.split("struct EventArgs {")[1].split("};")[0]
+@pytest.mark.parametrize("file, arguments", [("events.hpp", EventArgs), ("results.cpp", ResultArgs)])
+def test_the_arguments_have_the_same_fields_on_both_sides(file, arguments):
+    text = (ROOT / "native/src/gpu" / file).read_text(encoding="utf-8")
+    body = text.split(f"struct {arguments.__name__} {{")[1].split("};")[0]
     names = []
     for line in body.splitlines():
         for part in line.split("//")[0].strip().rstrip(";").split(","):
             if part.strip():
                 names.append(part.split()[-1].lstrip("*"))
-    assert names == [name for name, _ in EventArgs._fields_]
+    assert names == [name for name, _ in arguments._fields_]
 
 
 def test_importing_sdim_does_not_load_the_gpu():
