@@ -3985,7 +3985,10 @@ class MagicDetectorErrorModel(_FaultTable):
             self.axis_parent = np.full(len(self.axis_sign), -1, dtype=np.int64)
         self.axis_parent = _int_array(self.axis_parent, "axis_parent")
         self.tables = list(self.tables)
-        if not _native_stage("magic_check_model", d, self.num_targets, self.num_gauge_columns, _weight_modulus(d),
+        # A text can name more gauge columns than an int64 holds. What passes with fewer passes with all of them, and
+        # `_check_arrays` settles the rest.
+        columns = min(self.num_gauge_columns, 2 ** 63 - 1)
+        if not _native_stage("magic_check_model", d, self.num_targets, columns, _weight_modulus(d),
                              self.axis_sign, self.axis_phase, self.axis_parent, *self._csr("img", "kappa"), probability,
                              self.table_index, len(self.tables), self.generator_ptr, *self._csr("f", "tau")):
             self._check_arrays()
@@ -4869,7 +4872,7 @@ def _kept_seed(seed) -> np.random.SeedSequence:
     """
     seq = seed if isinstance(seed, np.random.SeedSequence) else np.random.SeedSequence(seed)
     entropy = seq.entropy
-    if entropy is None or isinstance(entropy, (int, np.integer, tuple)):
+    if entropy is None or isinstance(entropy, (int, np.integer, tuple, range)):
         return seq
     own = entropy.copy() if isinstance(entropy, np.ndarray) else list(entropy)
     return np.random.SeedSequence(own, spawn_key=seq.spawn_key, pool_size=seq.pool_size,

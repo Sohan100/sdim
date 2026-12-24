@@ -583,6 +583,7 @@ def test_the_reported_seed_is_the_one_that_made_the_rows(d, make):
             assert np.array_equal(a, b)
     child = np.random.SeedSequence(5).spawn(1)[0]
     assert magic.compile_sampler(model, seed=child).seed is child
+    assert magic.compile_sampler(model, seed=range(3, 6)).seed == range(3, 6)
 
 
 def spp_circuit(d: int, n: int = 8, layers: int = 4):
