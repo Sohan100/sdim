@@ -501,7 +501,7 @@ def _read_native(native, data: bytes, filename) -> Circuit:
         return 1 if gate_id in measurements else 2 if gate_data.get_gate_name(gate_id) in _ONCE else 0
 
     scan = native.ChpScan(data, skip, declared_qudits > 0, params_of, other, kind_of, _LOOPS_FROM)
-    circuit = Circuit(max(scan.qudits, _num_qudits(scan.others, declared_qudits)), dimension)
+    circuit = Circuit(max(scan.qudits, _num_qudits(scan.others, declared_qudits)), dimension, None, gate_data)
     if circuit_module._append_known is circuit_module._first_append_known:
         # The first append sets up the store's C++ side.
         circuit_module._first_append_known(Circuit(1), "H", 0, None, {})
