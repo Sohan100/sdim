@@ -8,7 +8,7 @@ import pytest
 
 from sdim import Circuit
 from sdim._circuit_core import held_of
-from sdim._core_errors import error_model
+from sdim._core_errors import FoldedErrorModel, error_model
 from sdim.dem import DetectorErrorModel, _held_mechanisms
 from sdim.stim_io import from_stim
 
@@ -332,6 +332,30 @@ def test_folded_stim_codes(task, d):
         walked.append(check_loops(from_stim(str(circuit))))
     assert walked[0][0] == walked[1][0] > 0
     assert walked[1][1] > 3 * walked[1][0]
+
+
+def _long_loop(rounds, table):
+    circuit = Circuit(1, 2)
+    body = Circuit(1, 2)
+    body.add_gate("N1", 0, **table)
+    body.add_gate("M", 0)
+    body.add_gate("DETECTOR", expr="rec[-1] + rec[-2]")
+    circuit.add_gate("M", 0)
+    return circuit + body * rounds
+
+
+@pytest.mark.parametrize("table", [{"pauli_probs": {"X": 0.001}}, {"prob": 0.001, "noise_channel": "f"}])
+def test_folded_model_of_a_long_loop_is_small(table):
+    """A loop of 2**24 rounds, with a table or without, is walked and kept in a few passes."""
+    held = _held(_long_loop(2 ** 24, table))
+    folded = FoldedErrorModel.from_core(held.core, held.objects)
+    assert folded.walked < 10 and folded.nbytes < 65536
+    (passes, detectors, gates, inner), = folded.blocks
+    assert passes * detectors >= 2 ** 24 - 10 and gates >= 1 and inner == ()
+    short = _held(_long_loop(100, table))
+    small = FoldedErrorModel.from_core(short.core, short.objects)
+    assert small.walked == folded.walked
+    _same_mechanisms(small.unroll(), DetectorErrorModel.from_circuit(_long_loop(100, table)))
 
 
 _CODES = [("repetition_code:memory", 9, 25), ("surface_code:rotated_memory_x", 3, 3), ("surface_code:rotated_memory_z", 5, 7),

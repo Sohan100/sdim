@@ -6,10 +6,13 @@
 #include "dem_parts.hpp"
 #include "numpy_out.hpp"
 
+#include <nanobind/stl/unique_ptr.h>
+
 #include <algorithm>
 #include <cstdint>
 #include <iterator>
 #include <limits>
+#include <memory>
 #include <numeric>
 #include <unordered_map>
 #include <utility>
@@ -138,6 +141,35 @@ public:
         }
     }
 
+    // Drops the maps and every set that no noise gate holds.
+    void trim() {
+        maps.clear();
+        maps.shrink_to_fit();
+        probes.shrink_to_fit();
+        std::vector<uint32_t> moved(ends_.size() - 1, 0), targets, coefs;
+        std::vector<size_t> ends{0};
+        moved[0] = 1;
+        for (const Reached& r : probes) moved[r.set] = 1;
+        for (size_t i = 0; i < moved.size(); ++i) {
+            if (!moved[i]) continue;
+            targets.insert(targets.end(), targets_.begin() + static_cast<std::ptrdiff_t>(ends_[i]),
+                           targets_.begin() + static_cast<std::ptrdiff_t>(ends_[i + 1]));
+            coefs.insert(coefs.end(), coefs_.begin() + static_cast<std::ptrdiff_t>(ends_[i]),
+                         coefs_.begin() + static_cast<std::ptrdiff_t>(ends_[i + 1]));
+            moved[i] = static_cast<uint32_t>(ends.size() - 1);
+            ends.push_back(targets.size());
+        }
+        targets_ = targets;
+        coefs_ = coefs;
+        ends_ = ends;
+        for (Reached& r : probes) r.set = moved[r.set];
+    }
+
+    size_t bytes() const {
+        return probes.capacity() * sizeof(Reached) + (targets_.capacity() + coefs_.capacity()) * sizeof(uint32_t) +
+               ends_.capacity() * sizeof(size_t);
+    }
+
 private:
     // Room for `need` entries more, keeping every set.
     void grow(size_t need) {
@@ -236,8 +268,7 @@ public:
         int32_t table = -1;         // of the PauliTable in a list in Python, -1 for a subgroup
     };
     std::unordered_map<int64_t, std::vector<Row>> tables;
-    const int64_t *probe_count = nullptr, *probe_qudit = nullptr, *probe_kind = nullptr;    // sdim.dem._PROBE_*
-    int64_t codes = 0;
+    std::vector<int64_t> probe_count, probe_qudit, probe_kind;     // sdim.dem._PROBE_*
     std::vector<int64_t> table_of;              // of each noise gate
     bool any_table = false;                     // a gate with a PauliTable, whose mechanisms Python makes
     NoiseRowInts gates;                 // of the noise gates, in the order of the walk
@@ -263,53 +294,79 @@ public:
     }
 
     // The noise gates and detectors with every block written out, in the order of the circuit.
-    void write(std::vector<int64_t>& probe_start, std::vector<int64_t>& ptr, std::vector<int64_t>& tgt, std::vector<int64_t>& val) {
+    struct Written {
+        NoiseRowInts gates;
+        std::vector<int64_t> ir, table_of, probe_start, ptr, tgt, val;
+        std::vector<int32_t> det_slots, obs_slots;
+    };
+
+    Written write() const {
         struct Copy {
             size_t gate;
             int64_t det, ir;
         };
+        Written out;
         std::vector<Copy> order;
-        std::vector<int32_t> slots;
         expand(blocks, 0, gates.codes.size(), 0, 0, [&](size_t g, int64_t det, int64_t op) { order.push_back({g, det, op}); });
-        expand_labels(blocks, 0, det_slots.size(), slots);
+        expand_labels(blocks, 0, det_slots.size(), out.det_slots);
         std::reverse(order.begin(), order.end());
-        std::reverse(slots.begin(), slots.end());
-        det_slots.swap(slots);
-        std::reverse(obs_slots.begin(), obs_slots.end());
+        std::reverse(out.det_slots.begin(), out.det_slots.end());
+        out.obs_slots.assign(obs_slots.rbegin(), obs_slots.rend());
 
         const size_t n = order.size();
         std::vector<size_t> first_probe(gates.codes.size() + 1, 0);
-        for (size_t g = 0; g < gates.codes.size(); ++g) first_probe[g + 1] = first_probe[g] + static_cast<size_t>(probe_count[gates.codes[g]]);
-        probe_start.assign(n + 1, 0);
-        for (size_t i = 0; i < n; ++i) probe_start[i + 1] = probe_start[i] + probe_count[gates.codes[order[i].gate]];
-        ptr.assign(1, 0);
-        ptr.reserve(static_cast<size_t>(probe_start[n]) + 1);
+        for (size_t g = 0; g < gates.codes.size(); ++g)
+            first_probe[g + 1] = first_probe[g] + static_cast<size_t>(probe_count[static_cast<size_t>(gates.codes[g])]);
+        out.probe_start.assign(n + 1, 0);
+        for (size_t i = 0; i < n; ++i)
+            out.probe_start[i + 1] = out.probe_start[i] + probe_count[static_cast<size_t>(gates.codes[order[i].gate])];
+        out.ptr.assign(1, 0);
+        out.ptr.reserve(static_cast<size_t>(out.probe_start[n]) + 1);
         const auto boundary = static_cast<uint32_t>(core_.totals().detectors);
-        NoiseRowInts out;
-        std::vector<int64_t> out_ir, out_table;
         for (const Copy& copy : order) {
             const size_t g = copy.gate;
             // The probes of a gate went in from its last to its first.
             for (size_t p = first_probe[g + 1]; p-- > first_probe[g];) {
                 sets_.each(sets_.probes[p], [&](uint32_t target, uint32_t value) {
-                    tgt.push_back(target < boundary ? static_cast<int64_t>(target) + copy.det : static_cast<int64_t>(target));
-                    val.push_back(value);
+                    out.tgt.push_back(target < boundary ? static_cast<int64_t>(target) + copy.det : static_cast<int64_t>(target));
+                    out.val.push_back(value);
                 });
-                ptr.push_back(static_cast<int64_t>(tgt.size()));
+                out.ptr.push_back(static_cast<int64_t>(out.tgt.size()));
             }
-            out.codes.push_back(gates.codes[g]);
-            out.q0.push_back(gates.q0[g]);
-            out.q1.push_back(gates.q1[g]);
-            out.prob.push_back(gates.prob[g]);
-            out.pi.push_back(gates.pi[g]);
-            out_ir.push_back(ir[g] + copy.ir);
-            out_table.push_back(table_of[g]);
+            out.gates.codes.push_back(gates.codes[g]);
+            out.gates.q0.push_back(gates.q0[g]);
+            out.gates.q1.push_back(gates.q1[g]);
+            out.gates.prob.push_back(gates.prob[g]);
+            out.gates.pi.push_back(gates.pi[g]);
+            out.ir.push_back(ir[g] + copy.ir);
+            out.table_of.push_back(table_of[g]);
         }
-        out.gate.resize(n);
-        std::iota(out.gate.begin(), out.gate.end(), int64_t{0});
-        gates = std::move(out);
-        ir = std::move(out_ir);
-        table_of = std::move(out_table);
+        out.gates.gate.resize(n);
+        std::iota(out.gates.gate.begin(), out.gates.gate.end(), int64_t{0});
+        return out;
+    }
+
+    // Lets go of what only the walk needed.
+    void finish() {
+        sets_.trim();
+        std::vector<int32_t>().swap(head_);
+        std::vector<Waiting>().swap(pool_);
+        std::vector<std::pair<uint32_t, uint32_t>>().swap(entries_);
+        texts.clear();
+        tables.clear();
+    }
+
+    // The memory of what `write` reads, in bytes.
+    size_t bytes() const {
+        return sets_.bytes() + (det_slots.capacity() + obs_slots.capacity()) * sizeof(int32_t) +
+               (gates.codes.capacity() + gates.q0.capacity() + gates.q1.capacity() + ir.capacity() + table_of.capacity()) * 8 +
+               (gates.prob.capacity() + gates.pi.capacity()) * 8 + bytes(blocks);
+    }
+
+    static size_t bytes(const std::vector<Block>& list) {
+        size_t out = list.capacity() * sizeof(Block);
+        for (const Block& block : list) out += bytes(block.inner);
+        return out;
     }
 
 private:
@@ -590,9 +647,9 @@ private:
 
     void noise(int64_t q0, int64_t q1, int64_t code, double p, double pi, int64_t table = -1) {
         // The probes go in from the last to the first, since `write` turns their order around.
-        for (int64_t k = probe_count[code]; k-- > 0;) {
-            const int64_t q = probe_qudit[4 * code + k] ? q1 : q0;
-            sets_.probes.push_back(sets_.maps[static_cast<size_t>(2 * q + probe_kind[4 * code + k])]);
+        for (int64_t k = probe_count[static_cast<size_t>(code)]; k-- > 0;) {
+            const int64_t q = probe_qudit[static_cast<size_t>(4 * code + k)] ? q1 : q0;
+            sets_.probes.push_back(sets_.maps[static_cast<size_t>(2 * q + probe_kind[static_cast<size_t>(4 * code + k)])]);
         }
         table_of.push_back(table);
         any_table = any_table || table >= 0;
@@ -769,53 +826,86 @@ void read_texts(const CircuitCore& core, nb::list objects, nb::handle resolve, W
     }
 }
 
-nb::object core_error_model(std::shared_ptr<const CircuitCore> core, nb::list objects, nb::handle class_names,
-                            nb::handle resolve, nb::list table_rows, DemInt64 probe_count, DemInt64 probe_qudit,
-                            DemInt64 probe_kind, bool merge, bool fold) {
-    const int64_t d = core->dimension();
-    Walk walk(*core);
+namespace {
+
+// The blocks as (passes, detectors in a pass, noise gates walked in a pass, inner blocks), in the order of the circuit.
+nb::tuple block_tuple(const std::vector<Block>& blocks) {
+    nb::list out;
+    for (auto block = blocks.rbegin(); block != blocks.rend(); ++block)
+        out.append(nb::make_tuple(block->copies + 1, -block->det_shift, block->end - block->first, block_tuple(block->inner)));
+    return nb::tuple(out);
+}
+
+}  // namespace
+
+// The walk of one circuit object, folded as it was walked.
+struct CoreErrorWalk {
+    std::shared_ptr<const CircuitCore> core;
+    Walk walk;
+    explicit CoreErrorWalk(std::shared_ptr<const CircuitCore> held) : core(std::move(held)), walk(*core) {}
+
+    // (detectors, observables, detector labels, observable labels, columns, any_table), or None.
+    nb::object columns(nb::list objects, nb::handle class_names, bool merge) const {
+        Walk::Written out;
+        {
+            nb::gil_scoped_release released;
+            out = walk.write();
+        }
+        nb::object det = labels(out.det_slots, objects), obs = labels(out.obs_slots, objects);
+        if (det.is_none() || obs.is_none()) return nb::none();
+        nb::object made;
+        if (walk.any_table) {
+            // The arguments of sdim.dem._Compiled, for the mechanisms to be made as for any circuit with tables.
+            const auto array = [](auto&& values) { return numpy_array<int64_t>(std::move(values)); };
+            made = nb::make_tuple(array(std::move(out.ir)), array(std::move(out.gates.codes)), array(std::move(out.gates.q0)),
+                                  array(std::move(out.gates.q1)), numpy_array<double>(std::move(out.gates.prob)),
+                                  numpy_array<double>(std::move(out.gates.pi)), array(std::move(out.table_of)),
+                                  array(std::move(out.probe_start)), array(std::move(out.ptr)), array(std::move(out.tgt)),
+                                  array(std::move(out.val)));
+        } else {
+            made = model_columns_of_rows(out.gates, span(out.ir), class_names.ptr(), core->dimension(), merge,
+                                         span(out.probe_start), span(out.ptr), span(out.tgt), span(out.val));
+            if (made.is_none()) return made;
+        }
+        return nb::make_tuple(core->totals().detectors, core->totals().observables, det, obs, made, walk.any_table);
+    }
+};
+
+nb::object core_error_walk(std::shared_ptr<const CircuitCore> core, nb::list objects, nb::handle resolve, nb::list table_rows,
+                           DemInt64 probe_count, DemInt64 probe_qudit, DemInt64 probe_kind, bool fold) {
+    const size_t codes = probe_count.shape(0);
+    if (codes < 4 || probe_qudit.shape(0) != 4 * codes || probe_kind.shape(0) != 4 * codes) return nb::none();
+    auto held = std::make_unique<CoreErrorWalk>(std::move(core));
+    Walk& walk = held->walk;
     walk.fold = fold;
-    walk.codes = static_cast<int64_t>(probe_count.shape(0));
-    walk.probe_count = probe_count.data();
-    walk.probe_qudit = probe_qudit.data();
-    walk.probe_kind = probe_kind.data();
-    if (walk.codes < 4 || probe_qudit.shape(0) != 4 * probe_count.shape(0) || probe_kind.shape(0) != 4 * probe_count.shape(0))
-        return nb::none();
-    read_texts(*core, objects, resolve, walk);
+    walk.probe_count.assign(probe_count.data(), probe_count.data() + codes);
+    walk.probe_qudit.assign(probe_qudit.data(), probe_qudit.data() + 4 * codes);
+    walk.probe_kind.assign(probe_kind.data(), probe_kind.data() + 4 * codes);
+    read_texts(*held->core, objects, resolve, walk);
     for (nb::handle entry : table_rows) {
         const nb::tuple parts = nb::cast<nb::tuple>(entry);
         std::vector<Walk::Row>& rows = walk.tables[2 * nb::cast<int64_t>(parts[0]) + nb::cast<int64_t>(parts[1]) - 1];
         for (nb::handle each : nb::cast<nb::list>(parts[2])) {
             const nb::tuple row = nb::cast<nb::tuple>(each);
             Walk::Row made{nb::cast<int32_t>(row[0]), nb::cast<double>(row[1]), nb::cast<double>(row[2]), nb::cast<int32_t>(row[3])};
-            if (made.code < 0 || made.code >= walk.codes) return nb::none();
+            if (made.code < 0 || made.code >= static_cast<int64_t>(codes)) return nb::none();
             rows.push_back(made);
         }
     }
-    std::vector<int64_t> ptr, tgt, val, probe_start;
-    int64_t walked = 0;
     {
         nb::gil_scoped_release released;
         if (!walk.run()) return nb::none();
-        walked = static_cast<int64_t>(walk.gates.codes.size());
-        walk.write(probe_start, ptr, tgt, val);
+        walk.finish();
     }
-    nb::object det = labels(walk.det_slots, objects), obs = labels(walk.obs_slots, objects);
-    if (det.is_none() || obs.is_none()) return nb::none();
-    nb::object columns;
-    if (walk.any_table) {
-        // The arguments of sdim.dem._Compiled, for the mechanisms to be made as for any circuit with tables.
-        const auto array = [](auto&& values) { return numpy_array<int64_t>(std::move(values)); };
-        columns = nb::make_tuple(array(std::move(walk.ir)), array(std::move(walk.gates.codes)), array(std::move(walk.gates.q0)),
-                                 array(std::move(walk.gates.q1)), numpy_array<double>(std::move(walk.gates.prob)),
-                                 numpy_array<double>(std::move(walk.gates.pi)), array(std::move(walk.table_of)),
-                                 array(std::move(probe_start)), array(std::move(ptr)), array(std::move(tgt)), array(std::move(val)));
-    } else {
-        columns = model_columns_of_rows(walk.gates, span(walk.ir), class_names.ptr(), d, merge, span(probe_start),
-                                        span(ptr), span(tgt), span(val));
-        if (columns.is_none()) return columns;
-    }
-    return nb::make_tuple(core->totals().detectors, core->totals().observables, det, obs, columns, walk.any_table, walked);
+    return nb::cast(std::move(held));
+}
+
+void bind_core_errors(nb::module_& m) {
+    nb::class_<CoreErrorWalk>(m, "_CoreErrorWalk")
+        .def("columns", &CoreErrorWalk::columns)
+        .def("walked", [](const CoreErrorWalk& self) { return self.walk.gates.codes.size(); })
+        .def("blocks", [](const CoreErrorWalk& self) { return block_tuple(self.walk.blocks); })
+        .def("nbytes", [](const CoreErrorWalk& self) { return self.walk.bytes(); });
 }
 
 }  // namespace sdim_native

@@ -24,14 +24,14 @@ From `dem_walk.cpp` nothing is reused, since that file is the walk of the sample
 
 ## Loops
 
-Not folded yet. The walk goes through every round.
+The state of the walk is what is listed above without the noise gates. After each round of a loop of 8 rounds or more, it is
+compared with the state at a mark, which moves at 1, 2, 4, 8, ... rounds (Brent's cycle search). Detector numbers are taken from
+the place of the walk. When the two are equal, the rounds between them repeat: they are written down once as a block, with its
+number of passes and the shift of its detectors, and the walk jumps over the rest and goes on with what is left. Loops inside the
+body do the same for themselves. A body with an observable or with a detector of canceled records is walked round by round.
 
-A repeat will be found between rounds of a loop. The state is what is listed above without the noise gates. Two rounds repeat when
-their states are equal after the targets are moved by the detectors of the rounds between them. A hash of the state picks the
-candidates, and the states are compared in full. From then on the rounds give the same mechanisms with moved targets until the walk
-is near the start of the loop, where a detector or a record of the rounds before changes the state.
-
-What the folded form is returned as is still to be agreed, since another branch has a `FoldedErrorModel` of its own.
+`FoldedErrorModel` keeps the walk in that form, and `unroll()` writes it out. What it keeps are noise gates with their responses,
+not lines: a line can merge gates of different rounds, and one that names only observables merges all of them.
 
 ## Left to `from_circuit`
 

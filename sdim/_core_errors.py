@@ -52,51 +52,88 @@ def _table_rows(core, objects, q: int):
     return rows, found
 
 
+class FoldedErrorModel:
+    """
+    The model that `DetectorErrorModel.from_circuit` gives, held as the walk over the circuit object left it: rounds of a
+    loop that are alike are kept once, with their number and the shift of their detectors. `unroll` writes it out.
+
+    What is kept are noise gates with the detectors and observables that each of their unit errors flips, not lines, which
+    merge gates of different rounds.
+    """
+
+    def __init__(self, walk, q: int, objects: list, tables: list):
+        self._walk, self._objects, self._tables = walk, objects, tables
+        self.dimension = q
+
+    @classmethod
+    def from_core(cls, core, objects=(), fold: bool = True) -> FoldedErrorModel | None:
+        """
+        The folded model of a circuit object with all its loops closed, or None for a circuit that `from_circuit` has to
+        read: a dimension that isn't prime, a gate or a noise table that the walk doesn't know, and everything that
+        `from_circuit` raises for. `objects` are `HeldCircuit.objects`. `fold=False` walks every round.
+        """
+        q = core.dimension
+        if not _is_prime_dimension(q):
+            return None
+        objects = list(objects)
+        read = _table_rows(core, objects, q)
+        if read is None:
+            return None
+        table_rows, tables = read
+        walk = core.error_walk(objects, partial(_text_terms, q), table_rows, _PROBE_COUNT, _PROBE_QUDIT_FLAT,
+                               _PROBE_KIND_FLAT, fold)
+        return None if walk is None else cls(walk, q, objects, tables)
+
+    @property
+    def walked(self) -> int:
+        """The noise gates that the walk went to."""
+        return self._walk.walked()
+
+    @property
+    def blocks(self) -> tuple:
+        """(passes, detectors in a pass, noise gates in a pass, inner blocks) of each block, in the order of the circuit."""
+        return self._walk.blocks()
+
+    @property
+    def nbytes(self) -> int:
+        """The memory of the folded walk, without the circuit and its tables."""
+        return self._walk.nbytes()
+
+    def unroll(self, merge: bool = True) -> DetectorErrorModel | None:
+        """The written-out model, or None where `from_circuit` has to make it."""
+        out = self._walk.columns(self._objects, _CLASS_NAME_LIST, merge)
+        if out is None:
+            return None
+        detectors, observables, detector_labels, observable_labels, columns, any_table = out
+        q = self.dimension
+        model = object.__new__(DetectorErrorModel)
+        model.dimension = q
+        if any_table:
+            ir, codes, q0, q1, prob, pi, table_of, *responses = columns
+            codes = codes.tolist()
+            compiled = _Compiled(q, detectors, observables, detector_labels, observable_labels, ir.tolist(),
+                                 [_N2 if code == 3 or code == _N2_TABLE or code > 8 else _N1 for code in codes], codes,
+                                 [{0: "d", 1: "f", 2: "p"}.get(code, "") for code in codes], q0.tolist(), q1.tolist(),
+                                 prob.tolist(), pi.tolist(), [None if i < 0 else self._tables[i] for i in table_of.tolist()],
+                                 *responses)
+            model.mechanisms = compiled.mechanisms(merge, True)
+        else:
+            model.mechanisms = _ModelStore.built(*columns)
+        model.num_detectors, model.num_observables = detectors, observables
+        model.detector_labels = _padded_labels(detector_labels, detectors)
+        model.observable_labels = _padded_labels(observable_labels, observables)
+        model.approximate = False
+        return model
+
+
 def error_model(core, objects=(), merge: bool = True, fold: bool = True, stats: dict | None = None) -> DetectorErrorModel | None:
     """
-    The model that `DetectorErrorModel.from_circuit(circuit, merge)` gives, made from the circuit object.
-
-    Args:
-        core: A circuit object with all its loops closed.
-        objects (list): The params that the object's rows don't hold, `HeldCircuit.objects`.
-        merge (bool): As for `from_circuit`.
-        fold (bool): Walk alike rounds of a loop once. False walks every round; the model is the same.
-        stats (dict): Gets "walked", the number of noise gates that the walk went to.
-
-    Returns:
-        DetectorErrorModel: The model, or None for a circuit that `from_circuit` has to read: a dimension that isn't prime, a
-            gate or a noise table that the walk doesn't know, and everything that `from_circuit` raises for.
+    `FoldedErrorModel.from_core(core, objects, fold).unroll(merge)`, or None where either gives None. `stats` gets "walked",
+    the number of noise gates that the walk went to.
     """
-    q = core.dimension
-    if not _is_prime_dimension(q):
+    folded = FoldedErrorModel.from_core(core, objects, fold)
+    if folded is None:
         return None
-    objects = list(objects)
-    read = _table_rows(core, objects, q)
-    if read is None:
-        return None
-    table_rows, tables = read
-    out = core.error_model(objects, _CLASS_NAME_LIST, partial(_text_terms, q), table_rows, _PROBE_COUNT,
-                           _PROBE_QUDIT_FLAT, _PROBE_KIND_FLAT, merge, fold)
-    if out is None:
-        return None
-    detectors, observables, detector_labels, observable_labels, columns, any_table, walked = out
     if stats is not None:
-        stats["walked"] = walked
-    model = object.__new__(DetectorErrorModel)
-    model.dimension = q
-    if any_table:
-        ir, codes, q0, q1, prob, pi, table_of, *responses = columns
-        codes = codes.tolist()
-        compiled = _Compiled(q, detectors, observables, detector_labels, observable_labels, ir.tolist(),
-                             [_N2 if code == 3 or code == _N2_TABLE or code > 8 else _N1 for code in codes], codes,
-                             [{0: "d", 1: "f", 2: "p"}.get(code, "") for code in codes], q0.tolist(), q1.tolist(),
-                             prob.tolist(), pi.tolist(), [None if i < 0 else tables[i] for i in table_of.tolist()],
-                             *responses)
-        model.mechanisms = compiled.mechanisms(merge, True)
-    else:
-        model.mechanisms = _ModelStore.built(*columns)
-    model.num_detectors, model.num_observables = detectors, observables
-    model.detector_labels = _padded_labels(detector_labels, detectors)
-    model.observable_labels = _padded_labels(observable_labels, observables)
-    model.approximate = False
-    return model
+        stats["walked"] = folded.walked
+    return folded.unroll(merge)
