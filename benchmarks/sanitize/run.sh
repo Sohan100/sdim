@@ -18,7 +18,13 @@ case $variant in
     # stderr, which pytest captures and shows for failed tests only.
     # allocator_may_return_null: a test that asks numpy for more memory than there is expects MemoryError.
     log=${SAN_LOG:+:log_path=$SAN_LOG}
-    export ASAN_OPTIONS=${ASAN_OPTIONS:-detect_leaks=0:halt_on_error=${SAN_HALT:-1}:abort_on_error=0:symbolize=1:detect_odr_violation=0:allocator_may_return_null=1$log}
+    # At the AVX-512 level GCC 13.3 makes aligned 64-byte stores to frames that ASan's fake stack puts 32 bytes
+    # off, so the check for use of a returned frame is off there and stays on in a run at a narrower level.
+    stack=
+    if [ "${SDIM_NATIVE_ISA:-avx512}" = avx512 ] && grep -qw avx512f /proc/cpuinfo 2>/dev/null; then
+      stack=:detect_stack_use_after_return=0
+    fi
+    export ASAN_OPTIONS=${ASAN_OPTIONS:-detect_leaks=0:halt_on_error=${SAN_HALT:-1}:abort_on_error=0:symbolize=1:detect_odr_violation=0:allocator_may_return_null=1$stack$log}
     export UBSAN_OPTIONS=${UBSAN_OPTIONS:-print_stacktrace=1:halt_on_error=${SAN_HALT:-1}$log} ;;
   tsan)
     export LD_PRELOAD="$(gcc -print-file-name=libtsan.so)"

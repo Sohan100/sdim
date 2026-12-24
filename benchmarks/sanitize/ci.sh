@@ -40,12 +40,14 @@ for f in tests/test_*.py shepherd/tests/test_*.py; do
   case " $left_out " in *" $f "*) continue ;; esac
   case $f in shepherd/*) echo "shepherd ${f#shepherd/}" ;; *) echo "sdim $f" ;; esac
 done > "$SAN_DIR/ci.list"
-# Two tests are deselected. The one in test_dem_postselect.py measures resident memory, which ASan's
+# Three tests are deselected. The one in test_dem_postselect.py measures resident memory, which ASan's
 # redzones and quarantine inflate. The one in test_lift_kernels.py makes an allocation fail under
-# RLIMIT_AS, where ASan's operator new stops the process and a release build raises MemoryError.
+# RLIMIT_AS, where ASan's operator new stops the process and a release build raises MemoryError. The one
+# in test_correlated_matching.py runs under an RLIMIT_AS of 3 GiB, where ASan cannot map its shadow memory.
 SAN_HALT=0 LIST=$SAN_DIR/ci.list LOG_TAG=ci "$here/suite.sh" asan "$P" \
   --deselect tests/test_dem_postselect.py::test_peak_memory_stays_at_one_call_of_rows \
-  --deselect tests/test_lift_kernels.py::test_a_failing_allocation_is_a_memory_error_and_writes_nothing
+  --deselect tests/test_lift_kernels.py::test_a_failing_allocation_is_a_memory_error_and_writes_nothing \
+  --deselect tests/test_correlated_matching.py::test_a_large_shot_takes_little_memory
 L=$SAN_DIR/logs/ci
 # rc 5: the whole file was skipped or deselected.
 awk -F'\t' '$3 != 0 && $3 != 5 {print $2}' "$L/summary.tsv" | while read -r f; do
@@ -56,6 +58,21 @@ done
 if grep -lE "ERROR: AddressSanitizer|runtime error:" "$L"/report__* "$L"/*.log 2>/dev/null; then
   cat "$L"/report__* 2>/dev/null | head -200
   failed+=("sanitizer report in the test files")
+fi
+
+# run.sh turns the check for use of a returned frame off at the AVX-512 level, so where the CPU has that level
+# the files that name an instruction set or a backend run a second time at AVX2 with the check on.
+if grep -qw avx512f /proc/cpuinfo 2>/dev/null; then
+  echo "== test files at AVX2"
+  grep -E 'native_supported_isas|BACKENDS|SDIM_NATIVE_ISA|_supported_isas' tests/test_*.py -l |
+    sed 's/^/sdim /' > "$SAN_DIR/avx2.list"
+  SDIM_NATIVE_ISA=avx2 SAN_HALT=0 LIST=$SAN_DIR/avx2.list LOG_TAG=avx2 "$here/suite.sh" asan "$P"
+  A=$SAN_DIR/logs/avx2
+  [ "$(wc -l < "$A/summary.tsv")" -eq "$(wc -l < "$SAN_DIR/avx2.list")" ] &&
+    ! awk -F'\t' '$3 != 0 && $3 != 5' "$A/summary.tsv" | grep -q . || failed+=("test files at AVX2")
+  if grep -lE "ERROR: AddressSanitizer|runtime error:" "$A"/report__* "$A"/*.log 2>/dev/null; then
+    failed+=("sanitizer report in the test files at AVX2")
+  fi
 fi
 
 echo "== fuzzers"
