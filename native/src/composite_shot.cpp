@@ -104,12 +104,49 @@ void run_part(const CircuitCore& core, const std::vector<CoreRun>& runs, const s
     if (error != errors.size()) throw std::logic_error("an error has no gate");
 }
 
+// The outcomes 0 of a shot without errors.
+class Zeros final : public OutcomeSource {
+public:
+    explicit Zeros(std::vector<std::uint8_t>& fixed) : fixed_(fixed) {}
+    U32 outcome(I64 record) override {
+        fixed_.at(static_cast<std::size_t>(record)) = 0;
+        return 0;
+    }
+
+private:
+    std::vector<std::uint8_t>& fixed_;
+};
+
+// The same for a part p, on the columns of the prime tableau. False for a circuit that the other ways have to take.
+bool run_prime(const std::shared_ptr<const CircuitCore>& core, const std::vector<CoreRecords::Error>& errors, const CompositePart& part,
+               Isa isa, std::vector<U32>& values, std::vector<std::uint8_t>& fixed) {
+    if (!part.words) {
+        if (!errors.empty()) throw std::logic_error("a shot with errors draws its outcomes");
+        Zeros zeros(fixed);
+        I64 left_out = 0;
+        return core_records(*core, isa, zeros, values, left_out, part.p);
+    }
+    std::vector<CoreRecords::Error> own = errors;
+    for (CoreRecords::Error& e : own) {
+        for (int i = 0; i < 2; ++i) {
+            e.error.x[i] %= part.p;
+            e.error.z[i] %= part.p;
+        }
+    }
+    CounterDraws draws(std::move(own), part.start, part.gamma, part.words);
+    CoreRecords out;
+    out.core = core;
+    if (!noisy_records(isa, draws, out, nullptr, part.p)) return false;
+    values.assign(out.values.begin(), out.values.end());
+    for (std::size_t i = 0; i < fixed.size(); ++i) fixed[i] &= out.deterministic.at(i);
+    return true;
+}
+
 }  // namespace
 
 bool composite_records(Isa isa, const std::vector<CompositePart>& parts, CoreRecords& out) {
     const CircuitCore& core = *out.core;
     CoreRuns listed;
-    if (!list_runs(core, CoreList::all, kMostRuns, listed)) return false;
     const U64 q = static_cast<U64>(core.dimension());
     const auto records = static_cast<std::size_t>(core.totals().records);
     out.values.assign(records, 0);
@@ -121,7 +158,12 @@ bool composite_records(Isa isa, const std::vector<CompositePart>& parts, CoreRec
         product *= size;
         if (q % size) throw std::invalid_argument("a part does not divide q");
         std::vector<U32> values;
-        run_part(core, listed.runs, out.errors, part, isa, values, out.deterministic);
+        if (part.e == 1) {
+            if (!run_prime(out.core, out.errors, part, isa, values, out.deterministic)) return false;
+        } else {
+            if (listed.runs.empty() && !list_runs(core, CoreList::all, kMostRuns, listed)) return false;
+            run_part(core, listed.runs, out.errors, part, isa, values, out.deterministic);
+        }
         if (values.size() != records) throw std::logic_error("a part has another number of records");
         // 1 mod this part and 0 mod the others.
         const U64 rest = q / size, unit = size == q ? 1 : rest * inverse_mod(rest % size, size) % q;

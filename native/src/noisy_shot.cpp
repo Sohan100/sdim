@@ -183,8 +183,8 @@ class Errors final : public OutcomeSource {
     using T = typename R::T;
 
 public:
-    Errors(const CircuitCore& core, const std::vector<CoreRun>& runs, Draws& draws, CoreRecords& out)
-        : kinds_(core.kinds()), runs_(runs), draws_(draws), out_(out), r_{static_cast<U32>(core.dimension())},
+    Errors(const CircuitCore& core, const std::vector<CoreRun>& runs, Draws& draws, CoreRecords& out, U32 q)
+        : kinds_(core.kinds()), runs_(runs), draws_(draws), out_(out), r_{q},
           f_(static_cast<std::size_t>(2 * core.qudits())), rates_(kinds_.size()) {
         shifts_.reserve(static_cast<std::size_t>(core.totals().records));
         out_.deterministic.assign(static_cast<std::size_t>(core.totals().records), 1);
@@ -293,16 +293,16 @@ private:
 };
 
 template <bool kQubits, class Draws>
-void shot(const std::vector<CoreRun>& runs, Isa isa, Draws& draws, CoreRecords& out) {
+void shot(const std::vector<CoreRun>& runs, Isa isa, Draws& draws, CoreRecords& out, U32 part) {
     const CircuitCore& core = *out.core;
     I64 noise[2] = {};
     for (const CoreRun& run : runs) {
         if (run.gate == kCoreN1 || run.gate == kCoreN2) noise[run.gate == kCoreN2] += run.count;
     }
     draws.begin(noise[0], noise[1]);
-    Errors<Draws, kQubits> errors(core, runs, draws, out);
+    Errors<Draws, kQubits> errors(core, runs, draws, out, part ? part : static_cast<U32>(core.dimension()));
     std::vector<U32> noiseless;
-    if (!core_records(core, isa, errors, noiseless, out.left_out)) throw std::logic_error("the noiseless run stopped");
+    if (!core_records(core, isa, errors, noiseless, out.left_out, part)) throw std::logic_error("the noiseless run stopped");
     errors.finish(noiseless);
     draws.end();
 }
@@ -310,7 +310,7 @@ void shot(const std::vector<CoreRun>& runs, Isa isa, Draws& draws, CoreRecords& 
 }  // namespace
 
 template <class Draws>
-bool noisy_records(Isa isa, Draws& draws, CoreRecords& out, const CoreRuns* runs) {
+bool noisy_records(Isa isa, Draws& draws, CoreRecords& out, const CoreRuns* runs, U32 part) {
     CoreRuns listed;
     if (!runs) {
         if (!list_runs(*out.core, CoreList::noise, kMostRuns, listed)) return false;
@@ -319,11 +319,11 @@ bool noisy_records(Isa isa, Draws& draws, CoreRecords& out, const CoreRuns* runs
     for (const CoreKind& kind : out.core->kinds()) {
         if ((kind.gate == kCoreN1 || kind.gate == kCoreN2) && !draws.knows(kind)) return false;
     }
-    if (out.core->dimension() == 2) shot<true>(runs->runs, isa, draws, out);
-    else shot<false>(runs->runs, isa, draws, out);
+    if ((part ? part : out.core->dimension()) == 2) shot<true>(runs->runs, isa, draws, out, part);
+    else shot<false>(runs->runs, isa, draws, out, part);
     return true;
 }
-template bool noisy_records<ShotDraws>(Isa, ShotDraws&, CoreRecords&, const CoreRuns*);
-template bool noisy_records<CounterDraws>(Isa, CounterDraws&, CoreRecords&, const CoreRuns*);
+template bool noisy_records<ShotDraws>(Isa, ShotDraws&, CoreRecords&, const CoreRuns*, U32);
+template bool noisy_records<CounterDraws>(Isa, CounterDraws&, CoreRecords&, const CoreRuns*, U32);
 
 }  // namespace sdim_native

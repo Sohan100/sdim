@@ -74,6 +74,7 @@ struct SymbolCircuit {
     const CoreRun* runs = nullptr;
     const CoreKind* kinds = nullptr;
     OutcomeSource* source = nullptr;        // in place of draws, which then only has to be there
+    bool weyl = false;      // whether P is |k> to tau^(k^2) |k>, with a phase less at odd q
 };
 
 // The operation k of a run: its gate, and its qudits. An M and a RESET take turns in a kMeasureReset.
@@ -772,7 +773,7 @@ public:
                         // X Z^-1 = omega^(1/2) W(1, -1), and -i X Z at q = 2.
                         if constexpr (Row::kQubits)
                             kappa_[slot_[x]] = (kappa_[slot_[x]] + (g == 7 ? 3 : 1)) & 3;
-                        else
+                        else if (!c_.weyl)      // Z^((q + 1) / 2) after the P takes this phase away
                             turn(slot_[x], g == 7 ? (q_ + 1) / 2 : (q_ - 1) / 2);
                         break;
                     case 9:
@@ -806,8 +807,8 @@ public:
                         shift(slot_[x], q_ - 1);
                         break;
                     case 22:
-                        power(slot_[z], c_.runs ? c_.kinds[c_.runs[row].kind].factor : static_cast<U32>(c_.first[row]));
-                        power(slot_[x], c_.runs ? c_.kinds[c_.runs[row].kind].inverse : static_cast<U32>(c_.second[row]));
+                        power(slot_[z], c_.runs ? c_.kinds[c_.runs[row].kind].factor % q_ : static_cast<U32>(c_.first[row]));
+                        power(slot_[x], c_.runs ? c_.kinds[c_.runs[row].kind].inverse % q_ : static_cast<U32>(c_.second[row]));
                         break;
                     default: {
                         const I64 k = c_.targets.at(i);
@@ -1816,22 +1817,25 @@ nb::object symbol_values_of_store(nb::handle store, I64 n, I64 q, bool resets, c
 }  // namespace
 
 // The constants of the forms of a run with values. False for a circuit that the other ways have to take.
-static bool core_values(const CircuitCore& core, bool resets, Isa isa, SymbolDraws& draws, OutcomeSource* source, SymbolForms& out) {
+static bool core_values(const CircuitCore& core, bool resets, Isa isa, SymbolDraws& draws, OutcomeSource* source, SymbolForms& out,
+                        U32 part = 0) {
+    const I64 q = part ? I64{part} : core.dimension();
     CoreRuns listed;
     std::vector<I64> ends;
     if (!list_runs(core, CoreList::gates, kMostRuns, listed)) return false;
     ends.reserve(listed.runs.size());
     I64 end = 0;
     for (const CoreRun& run : listed.runs) ends.push_back(end += run.gate == kMeasureReset ? 2 * run.count : run.count);
-    SymbolCircuit circuit{core.qudits(), core.dimension(), RowList(ends.data(), nullptr), {}, {}, nullptr, nullptr,
+    SymbolCircuit circuit{core.qudits(), q, RowList(ends.data(), nullptr), {}, {}, nullptr, nullptr,
                           static_cast<I64>(listed.runs.size()), resets, std::numeric_limits<I64>::max()};
     circuit.runs = listed.runs.data();
     circuit.kinds = core.kinds().data();
     circuit.draws = &draws;
     circuit.source = source;
+    circuit.weyl = part != 0;
     const RepeatedRows repeated(listed, ends.data());
     // At odd q the search keeps all columns up to date and starts after two equal rounds, which so few rounds don't pay for.
-    const I64 least = core.dimension() == 2 ? 0 : 6;
+    const I64 least = q == 2 ? 0 : 6;
     for (const RepeatedRows::Stretch& s : repeated.stretches())
         if (s.end - s.first >= least * s.period) circuit.repeated = &repeated;
     I64 where = 0;
@@ -1849,10 +1853,10 @@ bool core_shot(const CircuitCore& core, bool resets, Isa isa, U64 seed, I64 shot
     return true;
 }
 
-bool core_records(const CircuitCore& core, Isa isa, OutcomeSource& source, std::vector<U32>& records, I64& left_out) {
-    SymbolDraws unread(static_cast<U32>(core.dimension()), 0, 0);
+bool core_records(const CircuitCore& core, Isa isa, OutcomeSource& source, std::vector<U32>& records, I64& left_out, U32 part) {
+    SymbolDraws unread(part ? part : static_cast<U32>(core.dimension()), 0, 0);
     SymbolForms out;
-    if (!core_values(core, true, isa, unread, &source, out)) return false;
+    if (!core_values(core, true, isa, unread, &source, out, part)) return false;
     records = std::move(out.constant);
     left_out = out.left_out;
     return true;
