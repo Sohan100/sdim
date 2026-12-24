@@ -320,6 +320,7 @@ public:
     // and says whether it is a measurement.
     void append(nb::handle circuit, nb::handle is_measurement, nb::handle apply) {
         std::vector<signed char> measures(names_.size(), -1);
+        const nb::str table("pauli_probs");
         std::int64_t measured = 0;
         for (const Record& r : records_) {
             if (r.name < 0) {
@@ -332,7 +333,9 @@ public:
             nb::object second = r.qudits > 1 ? take(PyLong_FromLongLong(r.qudit[1])) : nb::none();
             int done = 0;
             // A pauli_probs table is shared by its gates, which Python sees to.
-            if (params == nullptr || PyDict_GetItemString(params, "pauli_probs") == nullptr) {
+            const bool shared = params != nullptr && PyDict_GetItemWithError(params, table.ptr()) != nullptr;
+            if (PyErr_Occurred()) throw nb::python_error();
+            if (!shared) {
                 nb::object kwargs = take(params == nullptr ? PyDict_New() : PyDict_Copy(params));
                 done = append_call(circuit.ptr(), name, first.ptr(), second.ptr(), kwargs.ptr());
                 if (done < 0) {

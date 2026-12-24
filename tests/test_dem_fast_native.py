@@ -138,3 +138,10 @@ def test_every_instruction_set_gives_the_same_rows(q, isa, monkeypatch):
             patch.setattr(native, "dem_fast_residues", None)
             want = model.compile_sampler(8, dtype=dtype, fast=True).sample(700)
         assert all(np.array_equal(a, b) for a, b in zip(rows, want))
+
+
+# At 1500000001 three draws of ten are rejected and repeated, and 300 needs two bytes.
+@pytest.mark.parametrize("q", (300, 511, 1500000001))
+def test_dimensions_with_repeated_draws_and_two_bytes(q, monkeypatch):
+    model = _model(q, 40, 3, 6)
+    _both(monkeypatch, lambda: model.compile_sampler(3, dtype=np.uint32, fast=True).sample(1000))

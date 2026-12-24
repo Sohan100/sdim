@@ -167,6 +167,13 @@ def test_errors_are_the_same_and_name_their_line(lines, message, tmp_path):
     assert outcome[0] == "error" and message in outcome[2] and "gate line" in outcome[2]
 
 
+@pytest.mark.parametrize("header, qudits", (("d 3 qudits=2", 2), ("d 3", 3)))
+def test_a_negative_index_is_read_as_it_is(header, qudits, tmp_path):
+    # add_gate takes it: -1 to -n count from the end, and a lower one raises where the circuit is used.
+    outcome = _read_both(tmp_path / "a.chp", f"#\n{header}\nH 0\nH -3\n".encode())
+    assert outcome[0] == "value" and outcome[1][0] == qudits and "qudit_index=-3" in outcome[1][2]
+
+
 def test_lines_with_one_table_share_it(tmp_path):
     lines = 'N1 0 pauli_probs="X:0.01"\nN1 1 pauli_probs="X:0.01"\nN1 2 pauli_probs="Z:0.01"\nM 0\n'
     outcome = _read_both(tmp_path / "a.chp", f"#\nd 5\n{lines}".encode())
