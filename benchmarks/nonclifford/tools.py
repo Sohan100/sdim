@@ -82,6 +82,16 @@ class SdimState(Sdim):
         return sampler
 
 
+class SdimForced(Sdim):
+    """The state engine for any circuit, without the check on random detectors."""
+
+    name = "sdim_forced"
+
+    def compile(self, text, postselect=False):
+        from sdim import _magic_engine
+        return _magic_engine.StateSampler(self.from_stim(text), self.seed, "auto")
+
+
 class Clifft:
     name = "clifft"
     records_only = False
@@ -192,4 +202,4 @@ class Xtim:
         return det[keep], obs[keep]
 
 
-ADAPTERS = {a.name: a for a in (Sdim, SdimState, Clifft, ClifftShare, ClifftRecon, Tsim, Xtim)}
+ADAPTERS = {a.name: a for a in (Sdim, SdimState, SdimForced, Clifft, ClifftShare, ClifftRecon, Tsim, Xtim)}
