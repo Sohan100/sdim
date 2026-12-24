@@ -37,7 +37,9 @@ def _model(q, nd, no, seed):
             mechanisms.append(ErrorMechanism(p, [generator() for _ in range(r)]))
     table = PauliTable(2, [[1, 0], [0, 1], [1, q - 1]], [0.1, 0.05, 0.02])
     wide = PauliTable(4, [[1, 1, 0, 1]], [0.2])
-    for t in (table, wide, table):
+    # A * is a number of its own in every shot, uniform on 1 .. q - 1.
+    starred = dem_module._MixedPauliTable(2, [["*", 0], [1, "*"], ["*", "*"]], [0.1, 0.05, 0.1])
+    for t in (table, wide, table, starred, starred):
         mechanisms.append(ErrorMechanism(t.probability, [generator() for _ in range(t.num_coords)], table=t))
     return DetectorErrorModel(q, nd, no, mechanisms)
 

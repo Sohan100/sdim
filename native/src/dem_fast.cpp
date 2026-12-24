@@ -37,6 +37,8 @@ using Out = nb::ndarray<nb::ndim<2>, nb::c_contig, nb::device::cpu>;
 constexpr int64_t kLine = 0, kSubWord = 1, kTable = 3, kSubOne = 4, kSubMany = 5;
 constexpr uint64_t kKeepAll = uint64_t(1) << 63;
 constexpr uint64_t kLow32 = 0xFFFFFFFFull;
+// A * in tab_coef (sdim.dem._PACKED_STAR). Its lowest bit is 1, which is what the walk at q = 2 reads.
+constexpr uint64_t kStar = ~uint64_t(0);
 
 // xoshiro256**, as sdim.dem._next_u64.
 struct Rng {
@@ -378,7 +380,16 @@ void walk_residues(const Model& m, int64_t c_lo, int64_t c_hi, const uint64_t* s
                 } else {
                     const int64_t tb = m.tab_of[j];
                     const int64_t base = m.tab_info[5 * tb + 2] + table_row(m, tb, rng) * n_gen;
-                    for (int64_t g = 0; g < n_gen; ++g) coef[g] = m.tab_coef[base + g];
+                    for (int64_t g = 0; g < n_gen; ++g) {
+                        coef[g] = m.tab_coef[base + g];
+                        if (coef[g] != kStar) continue;
+                        // A * of the row: a number of its own, uniform on 1 .. q - 1.
+                        uint64_t prod;
+                        do {
+                            prod = (rng.next() >> 32) * one_less;
+                        } while ((prod & kLow32) < thresh1);
+                        coef[g] = (prod >> 32) + 1;
+                    }
                 }
                 Work* row = buf + s * width;
                 for (int64_t g = 0; g < n_gen; ++g) {
