@@ -2781,7 +2781,9 @@ class Circuit:
     _eq_of_lists = _dataclass_eq("Circuit", ("num_qudits", "dimension", "operations", "gate_data"))
 
     def __eq__(self, other):
-        if self is not other and other.__class__ is self.__class__ and type(self).operations is Circuit.operations:
+        if other.__class__ is self.__class__ and type(self).operations is Circuit.operations:
+            if self is other:
+                return True         # before Python 3.13 _eq_of_lists would write the loops out first
             # Large circuits and those with loops are compared without their instructions, and keep their loops.
             large = [_is_large(_open_store(circuit)) for circuit in (self, other)]
             if any(large):
