@@ -32,7 +32,8 @@ how much. Compiling and decoding go like this:
    `_decode_batch`'s graph (see `CompiledMatchingDecoder._decode_certified`). The first shots of a
    decoder with more than `_matching_edges._MOST_COLUMNS` edges are solved with `decode_match` too,
    and PyMatching's graph is made when a shot is left to it or once those shots have taken about as
-   long (see `CompiledMatchingDecoder._decode_first`). The `fast` setting, off by
+   long (see `CompiledMatchingDecoder._decode_first`). Calls with few shots keep to `decode_match` until
+   its full tables pay (see `CompiledMatchingDecoder._decode_few`). The `fast` setting, off by
    default, makes that call cheaper, and can then change the prediction of a shot that has two
    or more corrections of minimum weight (see `MatchingDecoder`).
 5. Binarizing loses the syndrome values while matching. For q > 2 the detectors that fired need

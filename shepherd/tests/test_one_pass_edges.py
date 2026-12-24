@@ -179,6 +179,9 @@ def test_first_shots_are_those_of_pymatching(n, p, fast, monkeypatch):
 
 
 def test_no_graph_is_made_while_the_answers_are_certain(monkeypatch):
+    # By blocks of shots. Small calls keep their tables until better ones pay (test_few_shots.py).
+    monkeypatch.setattr(matching, "_FEW_SHOTS", 0)
+    monkeypatch.setattr(matching, "_MORE_SHOTS", 0)
     dem = _repetition(5, 40, p=0.001)
     shots = np.zeros((3, dem.num_detectors), dtype=np.uint8)
     shots[1, 7] = shots[2, 20] = shots[2, 24] = 1
