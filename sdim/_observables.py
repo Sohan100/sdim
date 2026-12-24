@@ -35,6 +35,7 @@ from typing import NamedTuple
 
 import numpy as np
 
+from . import _sweep
 from .circuit import Circuit, CircuitInstruction, _OperationStore, operations_of
 from .gatedata import OBSERVABLE_PART, OBSERVABLE_PART_ID, SWEEP, SWEEP_ID, _non_clifford_gate_error, parse_pauli_product
 
@@ -156,6 +157,7 @@ def lowered(circuit, reads: bool = True) -> Lowered:
 
     Raises:
         ValueError: For an expression that is not a sum of records with coefficients.
+        IndexError: For a SWEEP on a qudit outside the circuit.
     """
     d = int(circuit.dimension)
     n = circuit.num_qudits
@@ -180,6 +182,7 @@ def lowered(circuit, reads: bool = True) -> Lowered:
         g = op.gate_id
         place += g != 0
         if g == SWEEP_ID:
+            _sweep.check_qudits(op, n)
             continue
         if g == 19 and reads:
             # The records of the reads come in between, so the detectors are written with their own numbers.
@@ -262,8 +265,7 @@ def _frame_program(circuit: Lowered):
     from .program import Program, _FrameShots, _FrameStream, _prepare_frame
 
     class _Reads(Program):
-        def _forward_sampler(self, *args):
-            return None
+        _own_frames = True
 
         def _frame_shots(self, shots):
             ir, _, detector_info, noise_model = self._build_ir(self.circuits, shots, sample_noise=False,

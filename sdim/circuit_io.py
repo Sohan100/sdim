@@ -517,8 +517,8 @@ def _read_circuit(filename) -> Circuit:
                      + [qudit + 1 for name, _, params, _ in gates
                         if name in _PAULI_PRODUCT_NAMES and params and isinstance(params.get("pauli"), str)
                         for qudit in _pauli_qudits(params["pauli"])]
-                     + [qudit + 1 for name, _, params, _ in gates if name in IDENTITY_ERRORS
-                        for qudit in params["qudits"]])
+                     + [qudit + 1 for name, _, params, _ in gates
+                        if name in IDENTITY_ERRORS and gatedata._IDENTITY_ERRORS for qudit in params["qudits"]])
     circuit = Circuit(num_qudits, dimension)
 
     # Append the gates to the circuit.  The gates whose pauli_probs have the same text share one

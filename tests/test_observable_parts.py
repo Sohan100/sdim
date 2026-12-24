@@ -253,7 +253,7 @@ def test_exact_laws_against_state_vectors(q):
         np.testing.assert_allclose(dem_law(dem), law, atol=1e-9, err_msg=str(seed))
         np.random.seed(seed)
         for det, values in (Program(c).sample_detectors(60_000), dem.sample(60_000, seed=seed)):
-            chi_square_test(det, values, law)
+            assert chi_square_test(det, values, law).passed, seed
 
 
 @pytest.mark.parametrize("q", [2, 3, 5, BIG])
@@ -285,6 +285,26 @@ def test_a_read_leaves_the_state_alone():
         DetectorErrorModel.from_circuit(c)
 
 
+@pytest.mark.parametrize("names", [("SDIM_FRAME_EVENTS",), ("SDIM_RECORD_FILLS",), ("SDIM_FRAME_EVENTS", "SDIM_RECORD_FILLS"),
+                                   ("SDIM_FRAME_CHAIN", "SDIM_FRAME_EVENTS")])
+@pytest.mark.parametrize("q", [2, 3, 5])
+def test_a_read_leaves_the_state_alone_in_every_stream(q, names, monkeypatch):
+    """The short ways for few shots start from the circuit alone and would give the ancilla of the reads a random Z."""
+    for name in names:
+        _switch_on(monkeypatch, name)
+    c = _circuit(q, 1, obs(index=0, pauli="X0"), ("M", 0), ("DETECTOR", {"expr": "rec[-1]"}))
+    program = Program(c)
+    for shots in (1, 20, 512, 513):
+        values = []
+        for _ in range(-(-60 // shots)):
+            for p in (program, Program(c)):
+                for det, obs_values in (p.sample_detectors(shots), *p.iter_detectors(shots)):
+                    assert det.shape == (shots, 1) and not det.any()
+                    values.append(obs_values)
+                assert not p.sample_measurements(shots).any()
+        assert len(np.unique(np.concatenate(values))) == q         # X0 itself is random
+
+
 @pytest.mark.parametrize("q", [2, 3])
 def test_chunks_dtypes_and_streams(q, monkeypatch):
     c = _circuit(q, 2, obs(index=0, pauli="X0^-1*Z1^-1"), ("N1", [0, 1], {"prob": 0.3}), obs(index=0, pauli="X0*Z1"),
@@ -302,7 +322,9 @@ def test_chunks_dtypes_and_streams(q, monkeypatch):
     for name in ("SDIM_FRAME_CHAIN", "SDIM_FRAME_EVENTS"):
         with monkeypatch.context() as patch:
             _switch_on(patch, name)
-            chi_square_test(*Program(c).sample_detectors(60_000), law)
+            assert chi_square_test(*Program(c).sample_detectors(60_000), law).passed, name
+            few = [Program(c).sample_detectors(20) for _ in range(1000)]
+            assert chi_square_test(*map(np.concatenate, zip(*few, strict=True)), law).passed, name
     monkeypatch.setattr(dem_module, "_BACKWARD", False)
     np.testing.assert_allclose(dem_law(DetectorErrorModel.from_circuit(c)), law, atol=1e-12)
 
@@ -526,9 +548,9 @@ def test_samples_follow_stims_law():
     law = dem_law(DetectorErrorModel.from_circuit(c))
     shots = 300_000
     np.random.seed(2)
-    chi_square_test(*Program(c).sample_detectors(shots), law)
+    assert chi_square_test(*Program(c).sample_detectors(shots), law).passed
     det, values = stim.Circuit(text).compile_detector_sampler(seed=2).sample(shots, separate_observables=True)
-    chi_square_test(det.astype(np.int64), values.astype(np.int64), law)
+    assert chi_square_test(det.astype(np.int64), values.astype(np.int64), law).passed
 
 
 def test_text_both_ways():
