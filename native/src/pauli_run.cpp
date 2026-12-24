@@ -1,6 +1,8 @@
 // One Pauli string through the gates of a circuit, the native twin of sdim/_pauli_run.py: the same words
 // and the same results.  That file describes the words.
 
+#include "pauli_words.hpp"
+
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
 
@@ -319,16 +321,20 @@ U64 run_qudits(In<U64> words_, I64 count, Pairs scalars_, State state_, I64 q_, 
     const U32 q = static_cast<U32>(q_);
     if (count < 0 || static_cast<std::size_t>(count + kAhead) > words_.shape(0))
         throw nb::value_error("arrays of the wrong size");
-    const bool far = static_cast<I64>(state_.shape(0)) >= kPrefetchQudits;
     nb::gil_scoped_release release;
+    return run_qudit_words(words, count, scalars, state, static_cast<I64>(state_.shape(0)), q, inverse);
+}
+
+}  // namespace
+
+U64 run_qudit_words(const U64* words, I64 count, const I64* scalars, U32* state, I64 n, U32 q, bool inverse) {
+    const bool far = n >= kPrefetchQudits;
     if (inverse)
         return far ? qudit_words<true, true>(words, count, scalars, state, q)
                    : qudit_words<true, false>(words, count, scalars, state, q);
     return far ? qudit_words<false, true>(words, count, scalars, state, q)
                : qudit_words<false, false>(words, count, scalars, state, q);
 }
-
-}  // namespace
 
 void bind_pauli_run(nb::module_& m) {
     m.def("pauli_pack_qubits", &pack_qubits);

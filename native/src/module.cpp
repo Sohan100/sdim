@@ -57,8 +57,11 @@ using sdim_native::xdem_index;
 using sdim_native::xdem_probability;
 
 namespace sdim_native {
+void bind_pauli_digits(nb::module_& m); // pauli_digits.cpp
 void bind_pauli_run(nb::module_& m);    // pauli_run.cpp
 void bind_pauli_rows(nb::module_& m);   // pauli_rows.cpp
+void bind_pauli_store(nb::module_& m);  // pauli_store.cpp
+void bind_pauli_tiles(nb::module_& m);  // pauli_tiles.cpp
 void bind_symbol_run(nb::module_& m);   // symbol_run.cpp
 void bind_prime_power_frame(nb::module_& m);     // prime_power_frame.cpp
 void bind_symbol_shots(nb::module_& m); // symbol_shots.cpp
@@ -1043,6 +1046,7 @@ void xor_xdem_ranges(PackedRows det, PackedRows obs, size_t nd, ConstInt64Vector
 NB_MODULE(_native, m) {
     sdim_native::bind_qubit_sweep(m);
     sdim_native::bind_magic_compile(m);
+    (void)sdim_native::best_isa();       // asks the CPU now, not in the first call of a kernel
     tls_generation_touch = 1;
     m.doc() = "The optional C++ kernels of sdim. Use them through sdim._backend.";
     m.def("plain_xdem", &plain_xdem<false>);
@@ -1106,8 +1110,11 @@ NB_MODULE(_native, m) {
     sdim_native::bind_decode_presolve(m);
     sdim_native::bind_decode_tables(m);
     sdim_native::bind_phase_space(m);
+    sdim_native::bind_pauli_digits(m);
     sdim_native::bind_pauli_run(m);
     sdim_native::bind_pauli_rows(m);
+    sdim_native::bind_pauli_store(m);
+    sdim_native::bind_pauli_tiles(m);
     sdim_native::bind_symbol_run(m);
     sdim_native::bind_prime_power_frame(m);
     sdim_native::bind_symbol_shots(m);
@@ -1129,6 +1136,7 @@ NB_MODULE(_native, m) {
     sdim_native::bind_frame_forward(m);
     sdim_native::bind_poisson_new(m);
     sdim_native::bind_frame_small(m);
+    sdim_native::bind_circuit_core(m);
     sdim_native::bind_kept_rows(m);
     sdim_native::bind_record_relations(m);
     sdim_native::bind_record_rows(m);
