@@ -108,3 +108,39 @@ def test_calls_that_the_tableau_keeps(monkeypatch):
     program = Program(make())
     program.simulate(shots=1)
     Program(make(), program.stabilizer_tableau).sample_measurements(3)
+
+
+@pytest.mark.parametrize("q", [2, 3, 7, 127, 251, 256, 257, 65521, 2147483629])
+def test_a_reference_is_added_in_every_type(q):
+    rng = np.random.default_rng(q)
+    reference = rng.integers(0, q, 67)
+    reference[:3] = 0, q - 1, 0
+    for dtype in (np.uint8, np.int8, np.uint16, np.int16, np.uint32, np.int32, np.uint64, np.int64):
+        if q - 1 > np.iinfo(dtype).max:
+            continue
+        for isa in _backend.native_supported_isas():
+            rows = rng.integers(0, q, (9, 67)).astype(dtype)
+            rows[0], rows[1] = 0, q - 1
+            want = ((rows.astype(np.int64) + reference) % q).astype(dtype)
+            _backend._native().add_reference(rows, reference, q, isa)
+            assert (rows == want).all()
+
+
+def test_a_reference_that_does_not_fit():
+    add = _backend._native().add_reference
+    rows, isa = np.zeros((2, 3), np.uint8), _backend.native_isa()
+    for args in ((rows, np.zeros(2, np.int64), 3, isa), (rows, np.full(3, 3), 3, isa), (rows, np.full(3, -1), 3, isa), (rows, np.zeros(3, np.int64), 257, isa),
+                 (rows, np.zeros(3, np.int64), 0, isa), (rows, np.zeros(3, np.int64), 3, "none"), (rows[0], np.zeros(3, np.int64), 3, isa)):
+        with pytest.raises(ValueError, match="add_reference"):
+            add(*args)
+    assert not rows.any()
+
+
+@pytest.mark.parametrize("dtype", [np.uint8, np.int8, np.uint16, np.int32, np.int64])
+def test_records_of_every_type(dtype, monkeypatch):
+    make = lambda: random_circuit(random.Random(2), 5, 4, 60)      # noqa: E731
+    want = told(make, 1300, {"dtype": np.int64})[0][2]
+    random.seed(1300)
+    np.random.seed(1300)
+    rows = Program(make()).sample_measurements(1300, dtype=dtype)
+    assert rows.dtype == dtype and rows.astype(np.int64).tobytes() == want

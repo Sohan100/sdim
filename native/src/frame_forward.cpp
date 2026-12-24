@@ -2005,11 +2005,15 @@ SDIM_FF_INLINE void write_rows(const Run<R>& run, int64_t from, int64_t to, cons
                               out.item, out.data[part], out.how, isa);
             }
         } else {
-            for (int64_t c = 0; c < width; ++c) {
-                Unit column[W * R::kUnits];
-                run.template column<W>(base + c, column);
+            // A few columns at a time, since the rows of one column are far from each other.
+            constexpr int64_t kTogether = 16;
+            for (int64_t c0 = 0; c0 < width; c0 += kTogether) {
+                Unit columns[kTogether][W * R::kUnits];
+                const int64_t now = std::min(width - c0, kTogether);
+                for (int64_t k = 0; k < now; ++k) run.template column<W>(base + c0 + k, columns[k]);
                 for (int64_t s = from; s < to; ++s) {
-                    put(out.data[part] + (s - from) * width * out.item, out.item, c, R::value(column, s));
+                    uint8_t* const row = out.data[part] + (s - from) * width * out.item;
+                    for (int64_t k = 0; k < now; ++k) put(row, out.item, c0 + k, R::value(columns[k], s));
                 }
             }
         }

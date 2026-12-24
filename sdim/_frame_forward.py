@@ -745,12 +745,15 @@ class ForwardShots:
             self.position += count
         return first, count
 
-    def fill(self, records: tuple, outs, packed: bool, threads: int | None = None) -> None:
-        """Writes the rows of the shots (first, count) to the arrays of the detectors and the observables."""
+    def fill(self, records: tuple, outs, packed: bool, threads: int | None = None, reference=None) -> None:
+        """
+        Writes the rows of the shots (first, count) to the arrays of the detectors and the observables. With the extension it adds
+        `reference` to each row of the first one.
+        """
         first, count = records
         plan = self.plan
         det, obs = outs
-        stream = det.nbytes + obs.nbytes >= _STREAM_BYTES
+        stream = reference is None and det.nbytes + obs.nbytes >= _STREAM_BYTES
 
         def task(lo, hi):
             if plan.native is None:
@@ -759,6 +762,8 @@ class ForwardShots:
                 write_rows(plan, self.key, first + lo, hi - lo, det[lo:hi], obs[lo:hi], packed, self.from_table)
                 return
             plan.native.sample(*self.key, first + lo, hi - lo, det[lo:hi], obs[lo:hi], packed, self.isa, self.from_table, stream)
+            if reference is not None:
+                _backend._native().add_reference(det[lo:hi], reference, plan.q, self.isa)
 
         size = self.alignment
         parts = 1
@@ -930,9 +935,11 @@ def frame_sampler(program, shots: int, detectors: bool, bit_packed: bool):
 
     def compute(records, outs):
         out, = outs
-        source.fill(records, (out, out[:, :0]), bit_packed)
+        source.fill(records, (out, out[:, :0]), bit_packed, reference=None if bit_packed else reference)
         if bit_packed:
             out ^= packed
+            return
+        if plan.native is not None:
             return
         for lo in range(0, len(out), 1024):
             part = out[lo:lo + 1024]
