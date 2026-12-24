@@ -1090,8 +1090,8 @@ def test_products_have_the_joint_law_of_the_other_samplers(q, monkeypatch):
 @pytest.mark.parametrize("q", (3, 5, 65537))
 @pytest.mark.parametrize("dtype", (np.int64, np.int32))
 @pytest.mark.parametrize("shots", (1, 5000))
-def test_values_above_q_stay_beside_many_constants(q, dtype, shots):
-    """A floor division is not reduced mod q. Its column must not take part in the sums with the constants."""
+def test_other_functions_beside_many_constants(q, dtype, shots):
+    """A column with a floor division, whose value is taken mod q at the end, next to columns that get a constant."""
     circuit = Circuit(2, q)
     circuit.add_gates("H", [0, 1])
     circuit.add_gates("M", [0, 1])
@@ -1105,4 +1105,4 @@ def test_values_above_q_stay_beside_many_constants(q, dtype, shots):
     a, b = det[:, 0].astype(np.int64), obs[:, 0].astype(np.int64)
     constants = np.arange(60) % q
     assert (det[:, :60] == (a[:, None] + constants) % q).all() and (obs[:, :60] == (b[:, None] + constants) % q).all()
-    assert (det[:, 60] == a // 2 + 9 * b).all() and (obs[:, 60] == a // 2 - 4).all()
+    assert (det[:, 60] == (a // 2 + 9 * b) % q).all() and (obs[:, 60] == (a // 2 - 4) % q).all()

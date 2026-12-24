@@ -539,7 +539,7 @@ class ForwardPlan:
     def fill_odd(self, shifts, det, obs, packed: bool) -> None:
         """
         Writes the values of the detectors and observables that are not linear in the records. They are functions of the
-        shifts, as in simulate. They come after the constants, since they can have values above q - 1.
+        shifts, as in simulate.
         """
         from .program import _detector_value
 
