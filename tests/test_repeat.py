@@ -1,0 +1,420 @@
+"""The loops of a circuit as objects (sdim._repeat): walking them, appending them and their equality."""
+import copy
+import pickle
+import random
+import time
+
+import numpy as np
+import pytest
+
+from sdim import Circuit, Program
+from sdim._backend import _native
+from sdim._repeat import CircuitRepeatBlock, append_repeat, walk
+from sdim.circuit import CircuitInstruction, operations_of
+from sdim.stim_io import from_stim
+
+LARGE = 2 ** 31 - 1
+DIMENSIONS = (2, 3, 4, LARGE)
+
+
+def calls(operations):
+    return [(op.name, op.qudit_index, op.target_index,
+             {k: v.tolist() if isinstance(v, np.ndarray) else v for k, v in (op.params or {}).items()})
+            for op in operations]
+
+
+def expanded(circuit):
+    """The instructions of walk, with every block written out."""
+    out = []
+    for item in walk(circuit):
+        if type(item) is CircuitRepeatBlock:
+            out += expanded(item.body_copy()) * item.repeat_count
+        else:
+            out.append(item)
+    return out
+
+
+class Case:
+    """One random circuit, built with loops and written out."""
+
+    def __init__(self, seed, q, noise=True):
+        self.rng, self.q, self.noise = random.Random(seed), q, noise
+        self.records = 0
+        self.loops, self.flat = Circuit(3, q), Circuit(3, q)
+        self.blocks = 0
+        self.fill(self.loops, [self.flat], 0, 6)
+
+    def gate(self, circuits, *args, **kwargs):
+        for circuit in circuits:
+            circuit.add_gate(*args, **kwargs)
+
+    def step(self):
+        """A call of add_gate, as (arguments, keywords)."""
+        rng = self.rng
+        kind = rng.choice(["H", "P", "CNOT", "M", "M", "M_X", "DETECTOR", "RESET", "N1"])
+        if kind == "CNOT":
+            return (kind, *rng.sample(range(3), 2)), {}
+        if kind in ("M", "M_X"):
+            self.records += 1
+        if kind == "DETECTOR":
+            if not self.records:
+                return ("TICK",), {}
+            return (kind,), {"expr": f"rec[-{rng.randint(1, min(self.records, 4))}]"}
+        if kind == "N1":
+            return ((kind, rng.randrange(3)), {"prob": 0.2}) if self.noise else (("TICK",), {})
+        return (kind, rng.randrange(3)), {}
+
+    def fill(self, loops, flats, depth, length):
+        """Appends the same program to `loops`, with blocks, and to the written-out circuits `flats`."""
+        for _ in range(length):
+            if depth < 3 and self.rng.random() < 0.25:
+                times = self.rng.choice([1, 2, 3, 5])
+                body = Circuit(3, self.q)
+                written = Circuit(3, self.q)
+                before = self.records
+                self.fill(body, [written], depth + 1, self.rng.randint(0, 4))
+                self.records = before + times * (self.records - before)
+                append_repeat(loops, CircuitRepeatBlock(times, body))
+                self.blocks += 1
+                for flat in flats:
+                    for _ in range(times):
+                        for op in written.operations:
+                            flat.add_gate(op.gate_name, op.qudit_index, op.target_index, **op.params)
+            else:
+                args, kwargs = self.step()
+                self.gate([loops, *flats], *args, **kwargs)
+
+
+@pytest.mark.parametrize("q", DIMENSIONS)
+def test_nested_blocks_are_the_written_out_circuit(q):
+    blocks = 0
+    for seed in range(60):
+        case = Case(seed, q)
+        blocks += case.blocks
+        want = calls(case.flat.operations)
+        assert calls(expanded(case.loops)) == want, seed
+        copied = Circuit(3, q)
+        for item in walk(case.loops):
+            if type(item) is CircuitRepeatBlock:
+                append_repeat(copied, item)
+            else:
+                copied.add_gate(item.gate_name, item.qudit_index, item.target_index, **item.params)
+        assert list(walk(copied)) == list(walk(case.loops)), seed
+        assert calls(copied.operations) == want, seed
+        assert calls(case.loops.operations) == want, seed
+        assert calls(walk(case.loops)) == want, seed       # once the list is made, no loops are left
+    assert blocks > 30
+
+
+@pytest.mark.parametrize("q", (2, 3, LARGE))
+def test_samples_of_appended_blocks(q):
+    for seed in range(12):
+        case = Case(seed, q)
+        case.gate([case.loops, case.flat], "M", 0)
+        rows = []
+        for circuit in (case.loops, case.flat):
+            random.seed(seed)
+            np.random.seed(seed)
+            rows.append(Program(circuit).sample_measurements(8))
+        assert np.array_equal(*rows), seed
+
+
+def test_samples_of_appended_blocks_composite():
+    for seed in range(20):
+        case = Case(seed, 4, noise=False)
+        case.gate([case.loops, case.flat], "M", 0)
+        random.seed(seed)
+        got = Program(case.loops).simulate(show_measurement=False)
+        random.seed(seed)
+        assert str(got) == str(Program(case.flat).simulate(show_measurement=False)), seed
+
+
+@pytest.mark.parametrize("q", DIMENSIONS)
+def test_walk_of_joined_and_repeated_circuits(q):
+    for seed in range(40):
+        def made():
+            a, b = Case(seed, q), Case(seed + 1000, q)
+            a.gate([a.loops], "M", 0)
+            x = a.loops * (2 + seed % 3 * 20)
+            x += b.loops
+            x += b.loops
+            x = (b.loops + x) * 3
+            return x
+        assert calls(expanded(made())) == calls(made().operations), seed
+
+
+@pytest.mark.parametrize("q", (2, 3, LARGE))
+def test_lookbacks_that_reach_before_a_block(q):
+    def built(loop):
+        first, body = Circuit(2, q), Circuit(2, q)
+        first.add_gate("M", [0, 1])
+        body.add_gate("N1", 0, prob=0.3)
+        body.add_gate("M", [0, 1])
+        body.add_gate("DETECTOR", expr="rec[-2] - rec[-4]")
+        if loop:
+            append_repeat(first, CircuitRepeatBlock(5, body))
+        else:
+            for op in [*body.operations] * 5:
+                first.add_gate(op.gate_name, op.qudit_index, op.target_index, **op.params)
+        return first
+    rows = []
+    for loop in (True, False):
+        random.seed(1)
+        np.random.seed(1)
+        rows.append(Program(built(loop)).sample_detectors(200)[0])
+    assert rows[0].any() and np.array_equal(*rows)
+
+
+MEMORY = """R 0 1 2
+M 1
+REPEAT 6 {
+    X_ERROR(0.1) 0 2
+    CX 0 1 2 1
+    MR 1
+    DETECTOR rec[-1] rec[-2]
+}
+M 0 2
+DETECTOR rec[-1] rec[-2] rec[-3]
+OBSERVABLE_INCLUDE(0) rec[-1]
+"""
+
+
+def test_rebuilt_from_the_walk_of_a_stim_circuit():
+    read = from_stim(MEMORY)
+    built = Circuit(read.num_qudits, 2)
+    for item in walk(read):
+        if type(item) is CircuitRepeatBlock:
+            append_repeat(built, item)
+        else:
+            built.add_gate(item.gate_name, item.qudit_index, item.target_index, **item.params)
+    rows = []
+    for circuit in (built, from_stim(MEMORY)):
+        random.seed(2)
+        np.random.seed(2)
+        rows.append(Program(circuit).sample_detectors(500))
+    assert rows[0][0].any()
+    assert all(np.array_equal(a, b) for a, b in zip(*rows))
+    assert calls(built.operations) == calls(read.operations)
+
+
+def round_of(q=3):
+    body = Circuit(2, q)
+    body.add_gate("H", 0)
+    body.add_gate("CNOT", 0, 1)
+    body.add_gate("M", [0, 1])
+    body.add_gate("DETECTOR", expr="rec[-1] + rec[-3]")
+    return body
+
+
+@pytest.mark.parametrize("q", DIMENSIONS)
+def test_a_billion_rounds(q):
+    appended = Circuit(2, q)
+    appended.add_gate("M", [0, 1])
+    append_repeat(appended, CircuitRepeatBlock(10 ** 9, round_of(q)))
+    circuits = [appended]
+    if _native() is not None:       # without it sdim writes out c * n of a circuit this small
+        circuits.append(round_of(q) * 10 ** 9)
+    for circuit in circuits:
+        list(walk(circuit))
+        took = []
+        for _ in range(5):
+            start = time.perf_counter()
+            items = list(walk(circuit))
+            took.append(time.perf_counter() - start)
+        assert min(took) < 1e-3, took
+        block = items[-1]
+        assert block.repeat_count == 10 ** 9 and block.num_measurements == 2 * 10 ** 9
+        assert calls(walk(block.body_copy())) == calls(round_of(q).operations)
+        assert operations_of(circuit).folded       # nothing was written out
+    nested = CircuitRepeatBlock(10 ** 9, appended)
+    assert nested.num_measurements == 10 ** 9 * (2 + 2 * 10 ** 9)
+    assert nested == pickle.loads(pickle.dumps(nested)) == copy.deepcopy(nested)
+    assert "repeat_count=1000000000" in repr(nested)
+
+
+def test_a_block_is_a_value():
+    body = round_of()
+    block = CircuitRepeatBlock(4, body)
+    assert (block.name, block.tag, block.repeat_count, block.num_measurements) == ("REPEAT", "", 4, 8)
+    assert block == CircuitRepeatBlock(4, round_of())
+    assert block != CircuitRepeatBlock(5, round_of()) and block != CircuitRepeatBlock(4, round_of(), "a")
+    assert block != CircuitRepeatBlock(4, round_of(5))
+    # A loop is not equal to its rounds written out.
+    twice = Circuit(2, 3)
+    append_repeat(twice, CircuitRepeatBlock(2, body))
+    assert CircuitRepeatBlock(1, twice) != CircuitRepeatBlock(1, body + body)
+    # Neither a change of what it was made of nor of what it gave out reaches it.
+    body.add_gate("X", 0)
+    body.operations[0].qudit_index = 1
+    given = block.body_copy()
+    given.add_gate("X", 0)
+    given.operations[-2].params["expr"] = "rec[-2]"
+    assert block == CircuitRepeatBlock(4, round_of())
+    items = list(walk(twice))
+    items[0].body_copy().operations[0].qudit_index = 1
+    assert list(walk(twice)) == items
+
+
+def test_what_walk_yields_are_copies():
+    circuit = round_of()
+    for item in walk(circuit):
+        item.qudit_index, item.params["new"] = 7, 1
+    assert circuit == round_of()
+    for item in walk(circuit):          # from the list
+        item.qudit_index, item.params["new"] = 7, 1
+    assert circuit == round_of()
+
+
+def test_walk_leaves_the_circuit_as_it_was():
+    def made():
+        circuit = round_of()
+        append_repeat(circuit, CircuitRepeatBlock(3, round_of()))
+        return circuit
+    walked, fresh = made(), made()
+    list(walk(walked))
+    assert str(walked) == str(fresh)
+    assert pickle.dumps(walked) == pickle.dumps(fresh)
+    assert calls(walked.operations) == calls(fresh.operations)
+
+
+@pytest.mark.skipif(_native() is None, reason="without the extension sdim writes out c * n of a small circuit")
+def test_changed_instructions_of_shared_rounds():
+    body = round_of()
+    repeated = body * 10 ** 9
+    body.operations[0].qudit_index = 1          # repeated shares this instruction
+    start = time.perf_counter()
+    (block,) = walk(repeated)
+    assert time.perf_counter() - start < 1
+    assert block.repeat_count == 10 ** 9
+    assert next(walk(block.body_copy())).qudit_index == 1
+    assert CircuitRepeatBlock(1, repeated) != CircuitRepeatBlock(1, round_of() * 10 ** 9)
+
+
+def test_append_to_a_made_list():
+    circuit = round_of()
+    operations = circuit.operations
+    append_repeat(circuit, CircuitRepeatBlock(3, round_of()))
+    assert circuit.operations is operations and calls(operations) == calls(round_of().operations) * 4
+    assert len({id(op) for op in operations}) == len(operations)
+    rounds = [{id(op.params) for op in operations[at:at + 5]} for at in range(0, 20, 5)]
+    assert not any(a & b for i, a in enumerate(rounds) for b in rounds[:i])
+    with pytest.raises(OverflowError):
+        append_repeat(circuit, CircuitRepeatBlock(10 ** 12, round_of()))
+    assert len(circuit.operations) == 20
+
+
+def test_widths_empty_bodies_and_hand_built_lists():
+    narrow = Circuit(1, 3)
+    append_repeat(narrow, CircuitRepeatBlock(2, round_of()))
+    assert narrow.num_qudits == 2
+    append_repeat(narrow, CircuitRepeatBlock(10 ** 9, Circuit(1, 3)))
+    assert len(narrow.operations) == 10
+    made = Circuit(1, 3, [CircuitInstruction(narrow.gate_data, "H", 0)])
+    assert calls(walk(CircuitRepeatBlock(2, made).body_copy())) == [("H", 0, None, {})]
+
+
+def test_refusals():
+    body = round_of()
+    for count in (0, -1, 2 ** 63):
+        with pytest.raises(ValueError):
+            CircuitRepeatBlock(count, body)
+    for count, what, tag in ((1.5, body, ""), (True, body, ""), (1, [], ""), (1, body, None)):
+        with pytest.raises(TypeError):
+            CircuitRepeatBlock(count, what, tag)
+    with pytest.raises(TypeError):
+        walk(CircuitRepeatBlock(1, body))
+    with pytest.raises(TypeError):
+        append_repeat(body, body)
+    with pytest.raises(ValueError, match="dimension"):
+        append_repeat(Circuit(2, 5), CircuitRepeatBlock(1, body))
+    with pytest.raises(ValueError, match="tag"):
+        append_repeat(body, CircuitRepeatBlock(1, round_of(), "a"))
+    assert body == round_of()
+
+
+def test_ancilla_of_a_stim_circuit():
+    text = "M 0 1\nREPEAT 3 {\n MPP X0*X1\n}\n"
+    read = from_stim(text)
+    mark = read._ancilla
+    built = Circuit(1, 2)
+    for item in walk(read):
+        if type(item) is CircuitRepeatBlock:
+            append_repeat(built, item)
+        else:
+            built.add_gate(item.gate_name, item.qudit_index, item.target_index, **item.params)
+    assert calls(built.operations) == calls(read.operations)
+    if _native() is not None:           # the Python reader unrolls, and then there is no block
+        assert built._ancilla == mark
+        # The ancilla is a data qudit of a wider circuit that uses it.
+        wide = Circuit(mark + 1, 2)
+        wide.add_gate("H", mark)
+        (block,) = [item for item in walk(from_stim(text)) if type(item) is CircuitRepeatBlock]
+        with pytest.raises(ValueError, match="ancilla"):
+            append_repeat(wide, block)
+
+
+# Stim agreement.
+
+GATES = {"H": "H", "S": "P", "CX": "CNOT", "CZ": "CZ", "M": "M", "TICK": "TICK", "DETECTOR": "DETECTOR"}
+
+
+def stim_text(rng, depth, records):
+    lines = []
+    for _ in range(rng.randint(1, 5)):
+        kind = rng.choice([*GATES, "REPEAT"])
+        if kind == "REPEAT":
+            if depth == 3:
+                continue
+            count = rng.choice([1, 2, 7])
+            body, after = stim_text(rng, depth + 1, records)
+            records += count * (after - records)
+            lines.append(f"REPEAT {count} {{\n{body}\n}}")
+        elif kind in ("CX", "CZ"):
+            lines.append(f"{kind} " + " ".join(map(str, rng.sample(range(4), 4))))
+        elif kind == "DETECTOR":
+            if records:
+                lines.append(f"DETECTOR rec[-{rng.randint(1, min(records, 3))}]")
+        elif kind == "TICK":
+            lines.append(kind)
+        else:
+            qubits = rng.sample(range(4), rng.randint(1, 3))
+            records += len(qubits) * (kind == "M")
+            lines.append(f"{kind} " + " ".join(map(str, qubits)))
+    return "\n".join(lines) or "TICK", records
+
+
+def stim_tree(circuit, stim):
+    out = []
+    for op in circuit:
+        if isinstance(op, stim.CircuitRepeatBlock):
+            out.append((op.repeat_count, op.num_measurements, stim_tree(op.body_copy(), stim)))
+        elif op.name in ("TICK", "DETECTOR"):
+            out.append((GATES[op.name],))
+        else:
+            pair = op.name in ("CX", "CZ")
+            qubits = [t.value for t in op.targets_copy()]
+            for at in range(0, len(qubits), 1 + pair):
+                out.append((GATES[op.name], *qubits[at:at + 1 + pair]))
+    return out
+
+
+def sdim_tree(circuit):
+    out = []
+    for item in walk(circuit):
+        if type(item) is CircuitRepeatBlock:
+            out.append((item.repeat_count, item.num_measurements, sdim_tree(item.body_copy())))
+        else:
+            out.append((item.name, *(q for q in (item.qudit_index, item.target_index) if q is not None)))
+    return out
+
+
+@pytest.mark.skipif(_native() is None, reason="the Python reader unrolls REPEAT blocks")
+def test_walk_agrees_with_stim():
+    stim = pytest.importorskip("stim")
+    blocks = 0
+    for seed in range(300):
+        text, _ = stim_text(random.Random(seed), 0, 0)
+        theirs = stim.Circuit(text)
+        blocks += str(theirs).count("REPEAT")
+        assert sdim_tree(from_stim(text)) == stim_tree(theirs, stim), text
+    assert blocks > 100
