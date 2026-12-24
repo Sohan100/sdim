@@ -112,6 +112,25 @@ def carry(source, target) -> None:
         give(target, found)
 
 
+def carry_from_store(store, source, target) -> None:
+    """
+    carry() for the store that has the operations of `source`, which is read as arrays unless an observable is in a loop.
+    """
+    from ._tls import np
+    rows = np.frombuffer(bytes(store.rows), dtype=_circuit._ROW_TYPE)
+    gates = rows["gate"]
+    lines = np.flatnonzero(gates == _OBSERVABLE)
+    if not rows["body"][lines].any():
+        return
+    for loop in np.flatnonzero(gates == _circuit._LOOP_GATE).tolist():
+        first, end = np.searchsorted(lines, (loop + 1, loop + 1 + int(rows["body"][loop])))
+        if first < end:
+            carry(source, target)
+            return
+    size = np.diff(rows["end"], prepend=0)[lines]
+    give(target, [None if number == 0 else number - 1 for number in np.repeat(rows["body"][lines], size).tolist()])
+
+
 def refuse(circuits: list, where: str) -> None:
     """Raises the error of code that would read each line of an observable as an observable."""
     if repeat(circuits):

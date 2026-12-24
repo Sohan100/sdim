@@ -16,7 +16,7 @@ import copy
 from . import _backend, _circuit_core
 from . import circuit as _circuit
 from ._flows import Flow, _require_prime
-from ._observable_sums import one_added_up
+from ._observable_sums import carry_from_store, one_added_up
 from ._pauli import Pauli
 from ._program_arrays import program_arrays
 from ._regions import _record_terms
@@ -79,8 +79,11 @@ def _read(circuit: Circuit):
     for _ in range(4):
         store = _circuit.operations_of(circuit)
         if type(store) is not _circuit._OperationStore:
-            calls = [((None,), *call[1:]) if not call[3] else call for call in _circuit_core._calls_of(store)]
-            made = _circuit._OperationStore(calls).folded_store()
+            found = _circuit_core._calls_of(store)
+            made = _circuit._OperationStore([((None,), *call[1:]) if not call[3] else call for call, _ in found])
+            made._packed()
+            made._number({row: number for row, (_, number) in enumerate(found) if number})
+            made = made.folded_store()
             found = _circuit_core.core_of_store(made, n, q)
             return found and (found[0], made)
         if store.closed:
@@ -112,6 +115,7 @@ def _time_reversed(circuit: Circuit, flows: list, keep_measurements: bool):
     records = core.time_reverse(store, out.__dict__["operations"], out.gate_data, flows, keep_measurements, _copied)
     if records is None:
         return None
+    carry_from_store(store, circuit, out)
     return out, [Flow(dimension=q, input=Pauli(flow.output.factors, q), output=Pauli(flow.input.factors, q), records=needed)
                  for flow, needed in zip(flows, records)]
 
