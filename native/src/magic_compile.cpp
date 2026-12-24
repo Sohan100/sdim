@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <iterator>
@@ -37,6 +38,11 @@ namespace {
 
 using In = View<int64_t>;
 using I64 = std::vector<int64_t>;
+
+// Runs the handlers of signals that wait, so that Ctrl+C ends a long compile. Needs the GIL.
+void look_for_signals() {
+    if (PyErr_CheckSignals() != 0) throw nb::python_error();
+}
 
 // Arithmetic mod d < 2^31.  A product of two residues plus a residue is below 2^63.
 class Mod {
@@ -290,8 +296,15 @@ Made<I64, I64, I64, I64, I64> magic_sweep(In gid, In qa, In qb, In mul_a, In mul
     };
     {
         nb::gil_scoped_release release;
+        using Clock = std::chrono::steady_clock;
+        Clock::time_point looked = Clock::now();
         size_t v = 0;
         for (int64_t op = static_cast<int64_t>(n_ops) - 1;; --op) {
+            if ((op & 1023) == 1023 && Clock::now() - looked > std::chrono::milliseconds(100)) {
+                nb::gil_scoped_acquire gil;
+                look_for_signals();
+                looked = Clock::now();
+            }
             bool stopped = false;
             while (!stopped && v < n_probes && probe_op(visit(v)) >= op) stopped = read(visit(v++));
             if (op < 0 || stopped) break;
@@ -1948,6 +1961,7 @@ std::shared_ptr<Compiled> compile_circuit(nb::handle blocks, int64_t n_qudits, n
     const size_t n_ops = gid.shape(0), n_axes = t_op.shape(0);
     const int64_t axes = static_cast<int64_t>(n_axes);
 
+    look_for_signals();
     auto records = record_rows(gid, n_real, store.record, store.target, store.coef, t_parent, d);
     if (!records) return leave(false);
     const In rec_of_op = std::get<0>(*records);
@@ -2004,6 +2018,7 @@ std::shared_ptr<Compiled> compile_circuit(nb::handle blocks, int64_t n_qudits, n
     const auto piece = [](const I64& a, size_t lo, size_t hi) { return I64(a.data() + lo, a.data() + hi); };
     I64 img_ptr = piece(ptr, 0, n_axes + 1), img_tgt = piece(tgt, 0, end), img_val = piece(val, 0, end);
 
+    look_for_signals();
     std::optional<GaugeRows> gauge = magic_gauge_rows(d, n_real, axes, n_qudits, static_cast<int64_t>(gauge_end), compress, ptr,
                                                       tgt, val, rep, events, gid, qa, store.instruction, kinds);
     if (!gauge) return leave(false);
@@ -2036,14 +2051,17 @@ std::shared_ptr<Compiled> compile_circuit(nb::handle blocks, int64_t n_qudits, n
             }
         }
     }
+    look_for_signals();
     std::optional<I64> b = magic_chain_sums(d, sign, t_parent);
     if (!b) return leave(false);
     std::optional<Chains> chains = magic_chains(d, t_sign, *b, img_ptr, img_tgt, img_val, kap_ptr, kap_col, kap_val, t_parent,
                                                 n_cols);
     if (!chains) return leave(false);
     const Chains& ch = *chains;
+    look_for_signals();
     const auto net = magic_net_kappas(d, ch[0], ch[3], ch[4], ch[5], ch[8], kap_ptr, kap_col, kap_val, n_cols);
     if (!net) return leave(false);
+    look_for_signals();
     auto test = magic_determinism(d, t_sign, *b, d == 2 ? value : phase, img_ptr, img_tgt, img_val, zeta_ptr, zeta_col, zeta_val,
                                   ch[0], ch[7], ch[5], ch[6], ch[11], ch[8], ch[12], ch[13], ch[14], std::get<0>(*net),
                                   std::get<1>(*net), std::get<2>(*net), some_cols);
@@ -2051,6 +2069,7 @@ std::shared_ptr<Compiled> compile_circuit(nb::handle blocks, int64_t n_qudits, n
     for (uint8_t random : std::get<0>(*test))
         if (random) return leave(false);
 
+    look_for_signals();
     // The fault table and the mechanisms, as in sdim.magic._build_model without a table gate.
     const size_t n_probes = probe_gate.size();
     I64 row_ptr(n_probes + 1);
@@ -2066,10 +2085,12 @@ std::shared_ptr<Compiled> compile_circuit(nb::handle blocks, int64_t n_qudits, n
         n_shifts += (*shifted)[k];
         live[k] = row_ptr[k + 1] > row_ptr[k] && !(*shifted)[k];
     }
+    look_for_signals();
     const I64 table(n_gates, -1);
     std::optional<Model> model = magic_model(d, n_real, probe_start, row_ptr, row_tgt, row_val, live, *shifted, rows.prob, rows.pi, table,
                                              unread, merge, from, INT64_MAX);
     if (!model) return leave(false);
+    look_for_signals();
     const I64& row_probe = std::get<10>(*model);
     const auto taken = [&](const I64& a) {
         I64 out(row_probe.size());
@@ -2108,7 +2129,7 @@ std::optional<Layout> sampler_layout(int64_t d, int64_t n_real, Floats probabili
                          In kap_ptr) {
     const size_t n_mech = probability.shape(0), n_pos = position.shape(0);
     const int64_t n_runs = static_cast<int64_t>(img_ptr.shape(0)) - 1;
-    if (generator_ptr.shape(0) != n_mech + 1 || n_runs < 0 || kap_ptr.shape(0) != img_ptr.shape(0) ||
+    if (generator_ptr.shape(0) != n_mech + 1 || table_index.shape(0) < n_mech || n_runs < 0 || kap_ptr.shape(0) != img_ptr.shape(0) ||
         run_of.shape(0) != n_pos || !within(run_of, 0, n_runs) || n_real < 0 ||
         n_real + static_cast<int64_t>(n_pos) > INT32_MAX || !within(f[1], 0, n_real))
         return {};
@@ -2215,6 +2236,7 @@ bool Compiled::prepare(nb::handle cache, nb::handle log_keep) {
     std::optional<Layout> made = sampler_layout(d, n_real(), probability, generator_ptr, table_index, {f_ptr, f_target, f_value},
                                                 {tau_ptr, tau_axis, tau_value}, ch[1], ch[3], ch[19], ch[18], ch[4], ch[12], ch[15]);
     if (!made) return false;
+    look_for_signals();
     keep = bins_keep(made->bin_pmax.data(), made->bin_pmax.size(), cache, log_keep);
     cost = static_cast<double>(made->always_work) + made->binned + made->turns;
     layout = std::move(made);

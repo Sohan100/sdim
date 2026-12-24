@@ -6,7 +6,10 @@ counterpart takes, and a new process must not load numba for them.
 """
 from __future__ import annotations
 
+import collections
 import dataclasses
+import itertools
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -907,3 +910,45 @@ def test_arrays_out_of_range_are_left_to_python(native, monkeypatch):
     for count in (-1, 5, 1000):
         args[at] = np.full_like(magic._PROBE_COUNT, count)
         assert not native.magic_compile(*args).complete
+
+
+def test_a_model_with_too_few_table_indices_raises(native):
+    model = magic.model(noisy_memory(2, 3, 2))
+    assert model.num_mechanisms
+    model.table_index = model.table_index[:0]
+    with pytest.raises(IndexError):
+        magic.compile_sampler(model)
+
+
+@pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="needs timers")
+def test_a_signal_ends_the_compile(native, monkeypatch):
+    """Ctrl+C has to end a long compile between two stages or inside the sweep, and the next one is whole."""
+    circuit = noisy_memory(2, 15, 200)
+
+    class Stop(Exception):
+        pass
+
+    def stop(*_):
+        raise Stop
+
+    calls = []
+    stage = magic._native_stage
+    monkeypatch.setattr(magic, "_native_stage", lambda *args: calls.append(args) or stage(*args))
+    magic._native_compile(circuit, True, True)
+    name, *args = calls[0]
+    assert name == "magic_compile"
+    # No Python code runs between these calls, so only the extension can see the signal before the last one ends.
+    left = itertools.repeat(args, 300)
+    old = signal.signal(signal.SIGALRM, stop)
+    try:
+        signal.setitimer(signal.ITIMER_REAL, 0.05)
+        with pytest.raises(Stop):
+            collections.deque(itertools.starmap(native.magic_compile, left), maxlen=0)
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, old)
+    assert next(left, None) is not None
+    got = magic.compile_sampler(circuit, seed=1).sample(500)
+    monkeypatch.setattr(magic, "_native_stage", lambda *args: None)
+    want = magic.compile_sampler(circuit, seed=1).sample(500)
+    assert all(np.array_equal(a, b) for a, b in zip(got, want))
