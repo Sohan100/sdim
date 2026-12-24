@@ -28,7 +28,7 @@ static_assert(sizeof(StoreRow) == 32 && alignof(StoreRow) == 8, "sdim.circuit._R
 constexpr std::int32_t kLoopGate = -1, kNoGate = -2;
 constexpr std::int64_t kNoParams = -1;
 constexpr std::int32_t kHasQudits = 1, kHasTargets = 2, kOddRow = 4, kRecordTerms = 16,
-                       kSharedRounds = 8, kOwnValues = 32;
+                       kSharedRounds = 8, kOwnValues = 32, kOwnLists = 64;
 constexpr std::int64_t kMaxRows = 2147483647;      // a body's size is an int32
 
 // Sets store_slots and store_class from sdim.circuit._OperationStore, if they are not set. Raises when that fails.

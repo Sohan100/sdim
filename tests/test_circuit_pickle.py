@@ -10,7 +10,7 @@ import threading
 import numpy as np
 import pytest
 
-from sdim import Circuit, Program, _circuit_equal, _circuit_pickle, circuit
+from sdim import Circuit, Program, _circuit_equal, _circuit_pickle, circuit, read_circuit
 from sdim._magic_tools import scale_noise
 from sdim.stim_io import from_stim, to_stim
 
@@ -497,13 +497,42 @@ def test_loops_out_of_step_are_compared_once(monkeypatch):
     assert len(taken) < 100
 
 
-@pytest.mark.parametrize("loops", [False, True])
-def test_scaled_gates_have_a_prob_dist_each(arrays, loops):
-    c = Circuit(4, 2)
-    c.add_gate("N2", [0, 2], [1, 3], prob_dist=[0.9] + [0.0] * 14 + [0.1])
-    scaled = scale_noise(c * 5 if loops else c, 1e-3).operations
-    scaled[0].params["prob_dist"][1] = 5.0
-    assert [op.params["prob_dist"][1] for op in scaled[1:]] == [0.0] * (len(scaled) - 1)
+@pytest.mark.parametrize("q", [2, 3, 4])
+@pytest.mark.parametrize("times", [1, 5])
+def test_scaled_gates_have_a_prob_dist_each(arrays, q, times):
+    def made():
+        c = Circuit(5, q)
+        c.add_gate("H", 0)
+        c.add_gate("N2", [0, 2], [1, 3], prob_dist=[0.9] + [0.0] * (q ** 4 - 2) + [0.1])
+        c.add_gate("N2", 1, 4, prob_dist=[0.8, 0.2] + [0.0] * (q ** 4 - 2))
+        return scale_noise(c * times, 5e-4)
+
+    scaled = made()
+    assert times == 1 or scaled.__dict__["operations"].folded
+    # The circuit itself, and what a pickle, both copies, * and + make of it. The last two are read from the source.
+    joined = Circuit(5, q)
+    joined += made()
+    for c in (scaled, pickle.loads(pickle.dumps(made())), copy.deepcopy(made()), copy.copy(made()), joined, made() * 1):
+        gates = [op for op in c.operations if op.name == "N2"]
+        assert len(gates) == 3 * times
+        assert len({id(op.params["prob_dist"]) for op in gates}) == len({id(op.params) for op in gates}) == 3 * times
+        before = [[*op.params["prob_dist"]] for op in gates]
+        gates[-3].params["prob_dist"][1] = 5.0
+        before[-3][1] = 5.0
+        assert [op.params["prob_dist"] for op in gates] == before
+
+
+def test_a_list_that_gates_share_stays_shared(arrays, tmp_path):
+    path = tmp_path / "shared.chp"
+    path.write_text("c\n#\nd 2\n" + "".join(f'N2 {i} {i + 4} prob_dist="0.9{" 0" * 14} 0.1"\n' for i in range(4)))
+
+    def groups(c):
+        ids = [id(op.params["prob_dist"]) for op in c.operations]
+        return [ids.index(i) for i in ids]
+
+    expected = groups(read_circuit(str(path)))
+    assert groups(pickle.loads(pickle.dumps(read_circuit(str(path))))) == expected
+    assert groups(copy.deepcopy(read_circuit(str(path)))) == expected
 
 
 def test_a_form_that_is_none_is_refused(arrays):

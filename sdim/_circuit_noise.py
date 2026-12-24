@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import sys
 
-from .circuit import (_LOOP_GATE, _NO_PARAMS, _OWN_VALUES, _RECORD_TERMS, _ROW_TYPE, Circuit, _is_large,
+from .circuit import (_LOOP_GATE, _NO_PARAMS, _OWN_LISTS, _OWN_VALUES, _RECORD_TERMS, _ROW_TYPE, Circuit, _is_large,
                       _open_store, _terms_params)
 
 
@@ -74,6 +74,7 @@ def rebuilt(circuit, noise: tuple, scaled):
     uses = np.bincount(number, weights=(_rounds(rows, loops) * size)[calls], minlength=len(added)) if len(calls) else []
     # The params as values with their names in the head, so that each gate gets a dict of its own.
     heads, slots, known = [], [], {}
+    lists = np.zeros(len(added), dtype=bool)        # each gate gets copies of the lists in its params
     new_head, new_param = np.zeros(len(added), dtype=np.int64), np.full(len(added), _NO_PARAMS, dtype=np.int64)
     for at, (old, param) in enumerate(zip(pairs[0].tolist(), pairs[1].tolist())):
         table = made.heads[int(added["head"][at])][:4]
@@ -88,10 +89,11 @@ def rebuilt(circuit, noise: tuple, scaled):
                 if type(value) is dict and value == before.get(name):
                     # The store holds equal tables once, but two tables stay two.
                     params[name] = before[name]
-                elif uses[at] > 1:
-                    return None         # each gate gets a list of its own, and those that share a slot cannot
                 else:
                     params[name] = type(value)(value)
+                    lists[at] |= type(value) is list and uses[at] > 1
+            if lists[at] and any([type(value) is list and not any([value is own for own in fresh]) for value in given[at][0].values()]):
+                return None         # one list that all gates share next to one that each gate has for itself
             names, fixed = tuple(map(sys.intern, params)), ()
             if names:
                 value = tuple(params.values())
@@ -104,14 +106,14 @@ def rebuilt(circuit, noise: tuple, scaled):
     tables = np.array([param >= 0 and _holds_table(slots[param]) for param in new_param.tolist()] or [False])
     copies = np.ones(len(rows), dtype=np.int64)
     # A row of the Stim reader gives each gate a copy of the table, also when it has only one gate.
-    own = rows["kind"][calls] & _OWN_VALUES != 0
+    own = (rows["kind"][calls] & _OWN_VALUES != 0) | lists[number]
     copies[calls] = np.where(tables[number] & ~own, size[calls], 1) if len(calls) else 1
     rows["head"][calls] = new_head[number]
     rows["gate"][calls] = added["gate"][number]
     rows["param"][calls] = np.where(terms, rows["param"][calls], new_param[number])
     # Each operation is a gate added by itself, with params of its own.
     rows["kind"][loops] = 0
-    rows["kind"][calls] = (rows["kind"][calls] & (3 | _RECORD_TERMS)) | np.where(own | (size[calls] > 1) & (copies[calls] == 1), _OWN_VALUES, 0)
+    rows["kind"][calls] = (rows["kind"][calls] & (3 | _RECORD_TERMS)) | np.where(own | (size[calls] > 1) & (copies[calls] == 1), _OWN_VALUES, 0) | np.where(lists[number], _OWN_LISTS, 0)
     before = np.concatenate(([0], np.cumsum(np.where(kept, copies, 0))))
     places = np.flatnonzero(loops)
     rows["body"][loops] = before[places + 1 + rows["body"][loops]] - before[places + 1]

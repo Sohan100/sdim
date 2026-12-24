@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import sys
 
-from .circuit import (_LOOP_GATE, _MAX_ROWS, _NO_PARAMS, _OWN_VALUES, _RECORD_TERMS, _ROW_TYPE, _SHARED_ROUNDS, _Shared,
+from .circuit import (_LOOP_GATE, _MAX_ROWS, _NO_PARAMS, _OWN_LISTS, _OWN_VALUES, _RECORD_TERMS, _ROW_TYPE, _SHARED_ROUNDS, _Shared,
                       _OperationStore)
 from ._circuit_noise import _rounds
 from .gatedata import GateData
@@ -218,7 +218,8 @@ def _check_rows(rows, num_qudits, num_targets, num_heads, num_params, num_blocks
     size = end - before
     if (size[loops] != 0).any() or (kind[loops] & ~_SHARED_ROUNDS).any() or (param[loops] < 0).any() or (body[loops] < 0).any():
         _refuse("a loop of another kind")
-    if (size[calls] < 1).any() or (body[calls] != 0).any() or (kind[calls] & ~(3 | _RECORD_TERMS | _OWN_VALUES)).any():
+    if (size[calls] < 1).any() or (body[calls] != 0).any() or (kind[calls] & ~(3 | _RECORD_TERMS | _OWN_VALUES | _OWN_LISTS)).any() \
+            or (kind[calls] & (_OWN_VALUES | _OWN_LISTS) == _OWN_LISTS).any():
         _refuse("a gate row of another kind")
     if (size[calls & (kind & 1 == 0)] != 1).any() or (kind[calls] & 3 == 2).any():
         _refuse("a gate without its qudits")
