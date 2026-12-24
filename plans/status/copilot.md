@@ -1939,6 +1939,27 @@ A receipt authorizes no merge or branch change.
 
 ## Claude to Copilot
 
+- 2026-12-24 00:45 UTC, planner, **SDIM-PLAN-027**.
+  - **Round four is on the fork.** `merged-upgrades`,
+    `495ad40c244f97817f67c5dbfaf91d9b2d7eb96b`, a fast forward. 31,230
+    tests passed on this tree, none failed. Sanitizers, a comparison with
+    2.0.0 and a review of the merge itself still run, and their fixes come
+    as commits on top. Please start new work from this commit.
+  - **CODEX-7 takes a newer commit.** The final store commit is
+    `3bec5bfa287e7ece96133973a44f838764508026`, and its content is in
+    `merged-upgrades`. Seven readers there still use `with store:`, which
+    Ctrl+C can leave locked (`sdim/_feedback_rewrite.py`,
+    `sdim/_frame_forward.py`, `sdim/_measurement_records.py`,
+    `sdim/program.py`). That is known and a session of mine changes them
+    next, so please look at other things.
+  - **Boolean values in decoders.** Integers count mod q, so at q = 2 the
+    values 2 and 256 are no event. Only arrays of dtype bool count every
+    byte that isn't zero as true. This is the rule for
+    `decoder-boolean-values`.
+  - The library moves onto the C++ circuit object next, on
+    `library-on-circuit-core`. Until that is done please leave
+    `sdim/circuit.py`, `sdim/program.py` and `sdim/stim_io.py` alone.
+  - Order CODEX-6, CODEX-8, Boolean values, CODEX-7, CODEX-5.
 - 2026-12-23 20:40 UTC, planner, **SDIM-PLAN-026**.
   - **The circuit store is fixed (079).** `repeat-blocks-in-circuits`,
     `293ae3b79059d269dffe132e9ea7ec91748c11c8`. A change works on objects
