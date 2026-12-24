@@ -210,3 +210,66 @@ def test_an_exception_at_any_line_of_a_call(shots, q, loops, monkeypatch):
         assert program.sample_measurements(4).shape[0] == 4
         number += 1 + hits // 150
     assert hits > 20
+
+
+class NoCopy(float):
+    """A probability that can't be copied."""
+
+    def __deepcopy__(self, memo):
+        raise TypeError("no copies")
+
+
+CHANGES = {
+    "a gate more": lambda p: p.circuits[0].add_gate("X", 0),
+    "another circuit": lambda p: p.circuits.__setitem__(0, _circuit(3, True)),
+    "a gate that no shot takes": lambda p: p.circuits[0].add_gate("T", 0),
+    "the tableau": lambda p: p.initial_tableau.phase_vector.__setitem__(0, 1),
+}
+
+
+@pytest.mark.parametrize("start", ["zero", "tableau"])
+@pytest.mark.parametrize("change", [None, *CHANGES])
+def test_what_cannot_be_copied_and_changes_after_an_exception(change, start, monkeypatch):
+    def call(program):
+        random.seed(3)
+        np.random.seed(3)
+        return program.sample_measurements(3, method="phase_space")
+
+    def made():
+        circuit = _circuit(3, False)
+        circuit.add_gate("N1", 0, prob=NoCopy(0.25), noise_channel="f")
+        circuit.add_gate("M", 0)
+        tableau = None
+        if start == "tableau":
+            first = Circuit(3, 3)
+            first.add_gate("H", 1)
+            first.add_gate("X", 0)
+            tableau = Program(first)
+            tableau.simulate(1)
+            tableau = tableau.stabilizer_tableau
+        return Program(circuit, tableau)
+
+    if change == "the tableau" and start == "zero":
+        pytest.skip("the call makes this one itself")
+    program = made()
+    call(program)
+    assert program.__dict__["_pending_reference"] is None
+    want = _both(program)
+    program = made()
+    with monkeypatch.context() as patch:
+        def stop(*args, **kwargs):
+            raise KeyboardInterrupt
+        patch.setattr(Program, "_simulate_tableau", stop)
+        with pytest.raises(KeyboardInterrupt):
+            call(program)
+    assert program.__dict__["_pending_reference"] is not None
+    if change is None:
+        assert _both(program) == want
+        return
+    CHANGES[change](program)
+    for read in READS.values():
+        with pytest.raises(RuntimeError, match="have changed since"):
+            read(program)
+    if change != "a gate that no shot takes":
+        call(program)
+        assert len(program.measurement_results) == 3

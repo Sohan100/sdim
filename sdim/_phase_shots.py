@@ -20,7 +20,7 @@ import numpy as np
 
 from . import _backend, _phase_feedback, _phase_space
 from .program import (Program, _check_bit_packed, _check_simulation, _compact_tableau, _FrameCache, _FramePlan,
-                      _FrameShots, _FrameStream, _prepare_frame, _sample_dtype, _tableau_arrays)
+                      _FrameShots, _FrameStream, _prepare_frame, _same_tableau, _sample_dtype, _tableau_arrays)
 from .tableau import tableau_prime
 from .tableau.tableau_composite import WeylTableau
 from .tableau.tableau_prime import ExtendedTableau, PendingIdentity
@@ -41,7 +41,7 @@ class PointCache(_FrameCache):
                 program's size, it is neither |0...0> nor an ExtendedTableau whose destabilizers
                 pair with its stabilizers, or Program._build_ir refuses the circuits.
         """
-        circuits, feedback = _checked(program)
+        circuits, feedback = _checked(program.circuits, program._tableau_size()[0])
         size = n, q = program._tableau_size()
         if q % 2 == 0 or q >= 2 ** 31:
             raise ValueError(f"The phase space method needs an odd dimension below 2**31, not {q}.  At even "
@@ -65,11 +65,8 @@ class PointCache(_FrameCache):
                 raise ValueError("The phase space method starts a WeylTableau, the tableau of composite dimensions, "
                                  "from |0...0> only (see sdim/tableau/PHASE_SPACE.md, section 6).")
             self.start = _phase_space.tableau_points(initial)
-        ir_array, _, detector_info, noise_model = program._build_ir(circuits, 1, sample_noise=False,
-                                                                    num_qudits=n)
+        ir_array, detector_info, noise_model = _rows_of(circuits, feedback, n)
         self.feedback = bool(feedback)
-        if feedback:
-            ir_array = _phase_feedback.add_rows(ir_array, feedback)
         try:
             *snapshot, plain, store_params = _FrameCache.snapshot_and_kind(program.circuits, True)
             kept = None if pending else _tableau_copy(initial)
@@ -78,8 +75,12 @@ class PointCache(_FrameCache):
             if raised_by_signal_handler(caught):
                 raise
             # Params or a tableau that can't be copied: the cache serves this call only, and the call
-            # settles its shot at once, on the circuits and the tableau themselves.
-            snapshot, plain, store_params, kept = ([], [], [], []), None, (), (initial, None)
+            # settles its shot at once, on the circuits and the tableau themselves.  An exception can stop
+            # that shot, and then `frozen_circuits` sees whether they have changed since.
+            arrays = None if pending else _tableau_arrays(initial)
+            if arrays is not None:
+                arrays = arrays[:3] + (tuple(x.copy() if type(x) is np.ndarray else x for x in arrays[3]),)
+            snapshot, plain, store_params, kept = ([], [], [], []), None, (), (initial, arrays)
             self.kept = False
         super().__init__(*snapshot, kept, size, ir_array, detector_info, noise_model, None, None, None, None, plain)
         self.store_params = store_params
@@ -90,7 +91,24 @@ class PointCache(_FrameCache):
         self.points = [None, None]
 
     def frozen_circuits(self) -> list:
-        return super().frozen_circuits() if self.kept else self.live
+        """
+        Raises:
+            RuntimeError: If the call couldn't copy the circuits and the tableau, an exception stopped
+                its shot, and one of them has changed since.
+        """
+        if self.kept:
+            return super().frozen_circuits()
+        try:
+            rows = _rows_of(*_checked(self.live, self.size[0]), self.size[0])[0]
+            same = np.array_equal(rows, self.ir_array)
+        except ValueError:          # a gate that no shot takes
+            same = False
+        initial, arrays = self.initial
+        if not same or (arrays is not None and not _same_tableau(_tableau_arrays(initial), arrays)):
+            raise RuntimeError("An exception stopped the shot of the last call before its measurement results and tableau "
+                               "were there, and the circuits or the initial tableau have changed since.  Sample again to "
+                               "get new ones.")
+        return self.live
 
     def point_plan(self, noisy: bool) -> _phase_space.PointPlan:
         """The compiled circuit, with or without its noise gates."""
@@ -159,12 +177,19 @@ def feedback_program(circuit, tableau=None) -> Program:
     return program
 
 
-def _checked(program) -> tuple:
+def _rows_of(circuits, feedback, num_qudits: int) -> tuple:
+    """(IR, detectors, noise model) of the circuits and FEEDBACK gates that `_checked` returns."""
+    ir_array, _, detector_info, noise_model = Program._build_ir(circuits, 1, sample_noise=False, num_qudits=num_qudits)
+    if feedback:
+        ir_array = _phase_feedback.add_rows(ir_array, feedback)
+    return ir_array, detector_info, noise_model
+
+
+def _checked(circuits, num_qudits: int) -> tuple:
     """
     simulate's checks of the circuits, which pass FEEDBACK here: (the circuits to build the IR of,
     their FEEDBACK gates) as _phase_feedback.without_feedback returns them.
     """
-    circuits = program.circuits
     try:
         _check_simulation(circuits)
         return circuits, []
@@ -172,7 +197,7 @@ def _checked(program) -> tuple:
         # Only a refused program is searched for FEEDBACK.
         if not _phase_feedback.has_feedback(circuits):
             raise
-    stripped, rows = _phase_feedback.without_feedback(circuits, program._tableau_size()[0])
+    stripped, rows = _phase_feedback.without_feedback(circuits, num_qudits)
     _check_simulation(stripped)
     return stripped, rows
 
