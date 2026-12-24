@@ -6,6 +6,7 @@ model that it does not take, and threads or processes that meet while it is made
 from __future__ import annotations
 
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -283,3 +284,68 @@ def test_a_dense_spot_does_not_build_the_whole_graph(rate):
     row[0, 30_000:31_800] = np.random.default_rng(1).random(1800) < rate
     short.decode_shots(row)
     assert short._whole is None and short._levels[-1].passes <= 320
+
+
+ONE_REQUEST = """
+import ctypes, os, sys
+import numpy as np
+sys.path.insert(0, sys.argv[1])
+from sdim import _native
+from test_folded_limits import grid, make
+from shepherd.decoders import _folded
+
+name, all_later = sys.argv[2], int(sys.argv[3])
+new = ctypes.PyDLL(os.environ["LD_PRELOAD"])
+new.arm.argtypes, new.disarm.restype = (ctypes.c_long, ctypes.c_int), ctypes.c_long
+model = lambda k: grid(k, 8, 0.02)
+det = model(120).compile_sampler(1).sample(6)[0]
+kernel = "decode_match_folded" if name == "pymatching" else "decode_growth_folded"
+real, armed = getattr(_native, kernel), None
+
+def call(*args):
+    # Only the kernel's own requests are counted, and not those of numpy or of the set-up.
+    if armed is None:
+        return real(*args)
+    new.arm(armed, all_later)
+    try:
+        return real(*args)
+    finally:
+        counts.append(new.disarm())
+
+setattr(_native, kernel, call)
+want = make(model, 120, length=40, name=name).decode_shots(det)
+counts, failed, at = [], 0, 0
+while at < 3000:
+    short = make(model, 120, length=40, name=name)      # its longer lists are not made yet
+    armed = at
+    try:
+        short.decode_shots(det)
+    except MemoryError:
+        failed += 1
+        done = False
+    else:
+        done = max(counts) <= at
+    armed = None
+    counts.clear()
+    for _ in range(2):
+        assert np.array_equal(short.decode_shots(det), want), at
+    if done:
+        break
+    at += 1 if at < 150 else 7
+print(failed)
+"""
+
+
+@pytest.mark.skipif(sys.platform != "linux" or shutil.which("g++") is None, reason="needs LD_PRELOAD and g++")
+@pytest.mark.parametrize("all_later", (0, 1))
+@pytest.mark.parametrize("name", ("pymatching", "union_find"))
+def test_later_shots_after_a_memory_error(name, all_later, tmp_path):
+    """One request of the kernel fails, each in turn, and the decoder's later calls give the same predictions."""
+    from test_one_pass_edges import _FAILING_NEW
+    source, library = tmp_path / "new.cpp", tmp_path / "new.so"
+    source.write_text(_FAILING_NEW)
+    subprocess.run(["g++", "-O1", "-shared", "-fPIC", "-o", str(library), str(source)], check=True)
+    run = subprocess.run([sys.executable, "-c", ONE_REQUEST, os.path.dirname(__file__), name, str(all_later)],
+                         capture_output=True, text=True, timeout=110, env={**os.environ, "LD_PRELOAD": str(library)})
+    assert run.returncode == 0, run.stderr[-2000:]
+    assert int(run.stdout) > 20
