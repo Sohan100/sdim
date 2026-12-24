@@ -4707,6 +4707,10 @@ class _FrameCache:
         # the groups of equal records at q > 2, None until counted (see _model_is_due).
         self.replays = 0
         self.record_groups = None
+        # The blocks of 64 bytes that such a run adds up at q > 2 (native residue_shot), None until one ran.
+        self.shot_work = None
+        # The replays before which the model is not due at q > 2 (see _odd_model_is_due).
+        self.wait = 0
         # Whether the last try to run the shot for its records only did not run it.
         self.no_replay = False
         # (num_qudits, dimension) of the PendingIdentity the initial tableau was when the cache was
@@ -4964,28 +4968,50 @@ def _odd_model_is_due(cache: _FrameCache) -> bool:
 
     The model runs m = k + 16 noiseless frame shots, O((G + R) m), and eliminates them, O(k m g) steps for the g
     groups of equal records. A call on it takes O(k g + R). Where the shot runs for its records only, it takes
-    O(G + n k), and what a call saves is the difference. Where it does not (cache.no_replay), the shot runs on
-    the tableau, O(n (G + n + k)). It is then so much slower that the count also has the cached shot and the one
-    this call would run, and a small circuit gets its model at the first call that needs one. The factors were
-    fitted on 25 circuits of 17 to 1,921 qudits, and most estimates are within a factor of two to three. A dense tableau
-    makes the shot up to eight times slower than its estimate, which delays the model.
+    O(G + n k) and the additions of strings, which it counts (cache.shot_work, O(n^2 k / 32) at worst), and what a call
+    saves is the difference. Where it does not (cache.no_replay), the shot runs on the tableau, O(n (G + n + k)). It is
+    then so much slower that the count also has the cached shot and the one this call would run, and a small circuit gets
+    its model at the first call that needs one. The factors were fitted for the C++ kernels on 27 circuits of 17 to 1,921
+    qudits, dense tableaus among them, at q = 3, 7, 65537 and 2147483629. There the estimates were 0.5 to 2.1 times the
+    measured times for the model, 0.4 to 1.7 times for the shot and 0.3 to 1.5 times for a call on the model.
+    cache.wait keeps the number of replays that the model takes, so that most calls compare two numbers only.
     """
+    if cache.replays < cache.wait and not cache.no_replay:
+        return False
     from ._lazy_jit import jit_enabled
     n, d = cache.size
     operations, records, k = cache.plan.op.shape[0], cache.plan.num_records, cache.draws
     if k == 0 or not jit_enabled():
         return True                 # the model costs nothing, or build says at once that there is none
     m = k + 16
-    small = d < 1 << 16
+    small = d < 1 << 15
+    native = _backend._native() is not None
+    work = cache.shot_work
+    if work is None:
+        shot = 0                    # every shot ran on the tableau
+    elif d == 3:
+        shot = 2_300 + operations + 3 * n * k // 2 + 18 * work
+    elif small:
+        shot = 1_800 + 13 * operations + 5 * n * k // 2 + 4 * work
+    else:
+        shot = 2_600 + 6 * operations + 5 * n * k // 2 + 9 * work
 
+    # A call on the model makes its draws in Python, 10 to 30 us.
     def due(groups):
-        model = 115_000 + (4 * m // 5 + 20) * (operations + records) + (14 if small else 27) * k * m * groups // 10
+        if native:
+            short = d <= 8191       # the elimination has 16-bit entries
+            model = (20_000 + (5_900 if short else 8_100) * k + (10 if short else 14) * (operations + records) * m // 10
+                     + (10 if short else 32) * k * m * (groups - k // 2) // 100)
+        else:
+            model = 115_000 + (4 * m // 5 + 20) * (operations + records) + (14 if small else 27) * k * m * groups // 10
         if cache.no_replay:
             return (cache.replays + 2) * (75_000 + n * (12 * operations + 120 * n + 830 * k) // 10) >= model
-        shot = 7_000 + 14 * operations + (18 if small else 30) * n * k // 10 + 270 * k
-        call = 7_000 + (13 if small else 19) * k * groups // 10 + records + 140 * k
-        return shot > call and cache.replays * (shot - call) >= model
+        call = 10_000 + 20 * k + (5 if small else 7) * k * groups // 10 + 13 * records // 10
+        cache.wait = -(-model // (shot - call)) if shot > call else float("inf")
+        return cache.replays >= cache.wait
 
+    if not cache.replays and not cache.no_replay:
+        return False                # no shot ran for its records yet, so there is nothing to compare
     # There are at least k groups and at most one per record. They are counted, once, only where that decides.
     if due(records):
         return True
@@ -5009,8 +5035,8 @@ def _affine_reference(cache: _FrameCache, state, reference: np.ndarray):
         from ._reference_affine import build
         try:
             model = build(cache.plan, noise, rows, cache.reference)
-        except Exception:
-            model = None
+        except MemoryError:
+            model = None        # anything else, such as the exception of a signal handler, is the caller's
     if model is None:
         return False
     rng = random.Random()
@@ -7263,6 +7289,7 @@ class Program:
         records = _sdim_module("tableau.tableau_runner").flat_reference(store, *cache.size, _records_needed_cached)
         if records is None:
             return None
+        cache.shot_work = records.work
         cache.replays += 1      # racing threads may miscount, which only moves the change to the model
         return records.row()[0]
 

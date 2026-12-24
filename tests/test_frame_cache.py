@@ -269,6 +269,8 @@ def test_when_the_model_is_due_at_odd_q():
     class Counts:
         def __init__(self, n, d, operations, records, draws, groups, no_replay, replays):
             self.size, self.draws, self.replays, self.record_groups = (n, d), draws, replays, groups
+            self.wait = 0
+            self.shot_work = None if no_replay else n * draws // 2
             self.plan = type("Plan", (), {"op": np.zeros(operations), "num_records": records})
             self.no_replay = no_replay
 
@@ -281,19 +283,19 @@ def test_when_the_model_is_due_at_odd_q():
         assert on_tableau == sorted(on_tableau) and on_tableau[0] <= 1 and on_tableau[-1] <= most, (d, on_tableau)
         for_records = [replays(n, d, *rest, False) for n, *rest in codes]
         assert all(10 <= k <= 3_000 for k in for_records), (d, for_records)
-    # 100 qudits measured at random five times, and 100 random records that cost a call on the model as much.
-    assert replays(100, 3, 1_000, 500, 500, 500, True) > 20
+    # 10 qudits measured at random 100 times, and 100 random records that cost a call on the model as much.
+    assert replays(10, 3, 2_000, 1_000, 1_000, 1_000, True) > 20
     assert replays(10, 3, 100, 1_000, 100, 900, False) is None
 
 
 @_needs_model
 @pytest.mark.parametrize("d", (3, 2147483629))
 def test_a_model_that_costs_many_shots_waits(d):
-    """100 qudits measured at random five times: the model costs more than 100 reference shots."""
-    c = Circuit(100, d)
-    for _ in range(5):
-        c.add_gates("H", list(range(100)))
-        c.add_gates("M", list(range(100)))
+    """10 qudits measured at random 100 times: the model costs dozens of reference shots."""
+    c = Circuit(10, d)
+    for _ in range(100):
+        c.add_gates("H", list(range(10)))
+        c.add_gates("M", list(range(10)))
     program = Program(c)
     with _unshared():
         _calls_like_fresh(program, c, range(6))
@@ -332,6 +334,77 @@ def test_no_model_above_the_memory_limit(d, monkeypatch):
 
 
 @_needs_model
+@pytest.mark.parametrize("d", (2, 3))
+@pytest.mark.parametrize("inside", (False, True))
+def test_an_exception_of_a_signal_handler_leaves_the_making_of_the_model(d, inside, monkeypatch):
+    """The call raises what the handler raised and draws nothing, and the next call makes the model."""
+    import signal
+    from sdim import _reference_affine
+
+    class Timeout(Exception):
+        pass
+
+    def handler(*_):
+        raise Timeout
+
+    where = "build" if not inside else "_noiseless_shifts_packed" if d == 2 else "_noiseless_shifts"
+    kept, armed = getattr(_reference_affine, where), [True]
+
+    def interrupted(*args):
+        if armed:
+            armed.clear()
+            signal.raise_signal(signal.SIGINT)
+        return kept(*args)
+
+    monkeypatch.setattr(_reference_affine, where, interrupted)
+    monkeypatch.setattr(sdim_program, "_model_is_due", lambda cache: cache.replays >= 1 or cache.no_replay)
+    c = _surface_memory(d, 3)
+    program = Program(c)
+    before = signal.signal(signal.SIGINT, handler)
+    try:
+        with _unshared():
+            raised = 0
+            for call in range(1, 9):
+                random.seed(call)
+                np.random.seed(call)
+                state = random.getstate()
+                want = Program(c).sample_measurements(3)
+                after = random.getstate()
+                for _ in range(2):
+                    random.setstate(state)
+                    np.random.seed(call)
+                    try:
+                        got = program.sample_measurements(3)
+                    except Timeout:
+                        raised += 1
+                        assert random.getstate() == state and program._frame_cache.affine is None
+                    else:
+                        break
+                assert random.getstate() == after and _same_arrays(got, want)
+            _calls_like_fresh(program, c, range(9, 13))
+    finally:
+        signal.signal(signal.SIGINT, before)
+    assert raised == 1 and not armed and program._frame_cache.affine
+
+
+@pytest.mark.parametrize("d", (2, 3))
+def test_a_model_without_memory_is_not_tried_again(d, monkeypatch):
+    from sdim import _reference_affine
+    tries = []
+
+    def build(*_):
+        tries.append(1)
+        raise MemoryError
+
+    monkeypatch.setattr(_reference_affine, "build", build)
+    monkeypatch.setattr(sdim_program, "_model_is_due", lambda cache: True)
+    c = _surface_memory(d, 3)
+    program = Program(c)
+    with _unshared():
+        _calls_like_fresh(program, c, range(6))
+    assert program._frame_cache.affine is False and len(tries) == 1
+
+
 @pytest.mark.parametrize("d", (2, 3))
 def test_threads_that_need_the_model_together_make_it_once(d, monkeypatch):
     """Calls on one circuit take turns, so four threads that all want the model cause one build. Two of them call
