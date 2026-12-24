@@ -572,6 +572,10 @@ class ForwardPlan:
             self._rows[key] = made
         return made
 
+    def few_constants(self, itemsize: int, packed: bool) -> bool:
+        """Whether the constants touch so few values of this size that the rows are written as without them."""
+        return len(self.constants) * (16 if packed else 100) <= sum(self.widths) * (1 / 8 if packed else itemsize)
+
     def with_constants(self, draw, outs: tuple, packed: bool) -> None:
         """
         draw(outs), which writes rows without constants, and the constants. Rows with many constants are made in the
@@ -579,7 +583,7 @@ class ForwardPlan:
         """
         small = np.min_scalar_type(2 * self.q - 1)
         count, size = len(outs[0]), outs[0].itemsize
-        if packed or size <= small.itemsize or 100 * len(self.constants) <= sum(self.widths) * size:
+        if packed or size <= small.itemsize or self.few_constants(size, False):
             draw(outs)
             self.add_constants(outs, packed)
             return
@@ -607,14 +611,15 @@ class ForwardPlan:
             # Unsigned sums and differences wrap at a power of two, so a sum that does not fit is right again after - q.
             values = out.view(f"u{out.itemsize}")
             q = np.array(self.q % (1 << 8 * out.itemsize), dtype=values.dtype)
+            # If 2 q fits, a sum below q gets very large with - q, so the smaller one of the two is right.
+            fits = 2 * self.q <= 1 << 8 * out.itemsize
             if by_rows:
                 row, last = self._constant_rows(observable, values.dtype)
                 step = max(1, _ROWS_BYTES // (out.shape[1] * out.itemsize))
-                fits = 2 * self.q <= 1 << 8 * out.itemsize
                 spare = np.empty((min(step, len(out)), out.shape[1]), dtype=values.dtype) if fits else None
                 for lo in range(0, len(out), step):
                     part = values[lo:lo + step]
-                    if fits:        # a sum below q gets very large with - q, so the smaller one of the two is right
+                    if fits:
                         part += row
                         less = np.subtract(part, q, out=spare[:len(part)])
                         np.minimum(part, less, out=part)
@@ -625,6 +630,10 @@ class ForwardPlan:
                 continue
             for column, constant in own:
                 part = values[:, column]
+                if fits:
+                    total = part + values.dtype.type(constant)
+                    np.minimum(total, total - q, out=part)
+                    continue
                 wraps = part > values.dtype.type(self.q - 1 - constant)
                 part += values.dtype.type(constant)
                 part -= wraps * q
@@ -960,10 +969,12 @@ class ForwardShots:
             if not plan.constants and not plan.odd:
                 draw(lo, hi, (det[lo:hi], obs[lo:hi]), stream)
                 return
-            # In steps that stay in the caches, which meet at multiples of the alignment in the stream.
+            # In steps that stay in the caches, which meet at multiples of the alignment in the stream. Many constants, and
+            # detectors that are not linear, read the rows again, so those are not written around the caches.
+            around = stream and not plan.odd and plan.few_constants(det.itemsize, packed)
             while lo < hi:
                 to = min(hi, lo + _CONSTANT_SHOTS - (first + lo) % self.alignment)
-                plan.write(partial(draw, lo, to, stream=False), det[lo:to], obs[lo:to], packed)
+                plan.write(partial(draw, lo, to, stream=around), det[lo:to], obs[lo:to], packed)
                 lo = to
 
         size = self.alignment
