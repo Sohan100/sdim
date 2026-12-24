@@ -20,6 +20,7 @@ from sdim.dem import DetectorErrorModel, ErrorMechanism  # noqa: E402
 
 from shepherd.decoder import Decoder  # noqa: E402
 from shepherd.decoders import _folded  # noqa: E402
+from shepherd.decoders import pymatching_binarized_qudit_syndromes as matching  # noqa: E402
 from shepherd.decoders._folded import FoldedMatching, FoldedUnionFind, NotFolded, TooLong  # noqa: E402
 from shepherd.decoders._jit import sdim_native  # noqa: E402
 
@@ -371,21 +372,34 @@ def test_events_around_one_in_the_middle(checks, q):
     assert np.array_equal(make(model, 60, length=30).decode_shots(np.array(rows)), flat.decode_shots(np.array(rows)))
 
 
-def test_no_rounded_weights_on_a_graph_that_is_short_enough():
-    """The bound of the kernel is far above the weight of these clusters, but no shot on this graph can be too long."""
-    model, rng = ring(14, 3, 5), np.random.default_rng(4)
-    rows = np.zeros((200, 60, 14), dtype=np.int64)
+@pytest.mark.parametrize("checks", (14, 24, 40))
+def test_clusters_with_a_loose_bound_get_the_least_weight(checks):
+    """The bound of the kernel allows more than PyMatching's times hold, but the matchings are far shorter."""
+    model, rng = ring(checks, 3, 5), np.random.default_rng(checks)
+    rows = np.zeros((300, 60, checks), dtype=np.int64)
     for row in rows:
-        row[rng.integers(16, 44, 10), rng.integers(0, 14, 10)] = rng.integers(1, 3, 10)
-    rows = rows.reshape(200, -1)
+        row[rng.integers(16, 44, 10), rng.integers(0, checks, 10)] = rng.integers(1, 3, 10)
+    rows = rows.reshape(300, -1)
     rows = rows[np.count_nonzero(rows, axis=1) % 2 == 0]
-    short = make(model, 60, length=40)
+    short, flat = make(model, 60, length=40), Decoder.create("pymatching").compile_decoder_for_dem(model(60))
+    name = {(min(a, b), max(a, b)): i for i, (a, b) in enumerate(zip(flat.edge_u.tolist(), flat.edge_v.tolist()))}
+
+    def weight(pairs, shift=0):
+        return sum(flat.edge_weight[name[min(a, b) + shift, max(a, b) + shift]] for a, b in np.asarray(pairs).tolist())
     ptr, det, val = short._fired(rows)
-    weights = []
-    steps = short._steps
-    short._steps = lambda weight: weights.append(weight) or steps(weight)
-    short._parts(ptr, det, val, True)
-    assert not short._twins and np.concatenate(weights).size
+    found, heavies = np.zeros(len(rows)), 0
+    _, whole, _, parts, _ = short._parts(ptr, det, val, True)
+    for compiled, heavy, shot, offset, at, events, _ in parts:
+        own = matching._edges_call(compiled._matching)
+        guard = compiled._guard()
+        heavies += heavy * len(shot)
+        for i, row in enumerate(shot):
+            these = events[at[i]:at[i + 1]]
+            pairs = guard.decode(these, own) if heavy and guard else own(these)
+            found[row] += weight(pairs, offset[i] * checks)
+    assert heavies and not whole.size and not short._twins
+    best = [weight(matching._edges_call(flat._matching)(det[ptr[i]:ptr[i + 1]])) for i in range(len(rows))]
+    assert np.allclose(found, best, rtol=1e-9)
 
 
 def test_the_passes_are_integers():
