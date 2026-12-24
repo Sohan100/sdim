@@ -591,3 +591,80 @@ def test_chances_at_the_largest_dimension():
     model = DetectorErrorModel(q, 1, 1, [ErrorMechanism(p, [{0: 1}, {1: 1}])])
     got, large, only = chances(model)
     assert got == {(((0, 1),), ((0, "*"),)): pytest.approx(p * share)} and (large, only) == (0, 1)
+
+
+def every_outcome(model):
+    """{flips: chance} of the sum of one outcome of every mechanism."""
+    q = model.dimension
+    total = {(0,) * (model.num_detectors + model.num_observables): 1.0}
+    for m in model.mechanisms:
+        if m.table is None:
+            listed = [(c, m.probability / q ** len(m.generators))
+                      for c in itertools.product(range(q), repeat=len(m.generators))]
+        else:
+            listed = list(zip(m.table.coefficients.tolist(), m.table.probabilities.tolist()))
+        rest = 1 - sum(p for _, p in listed)
+        made: dict = {}
+        for flips, chance in total.items():
+            made[flips] = made.get(flips, 0.0) + chance * rest
+            for coefficients, p in listed:
+                key = tuple((v + sum(a * g.get(t, 0) for a, g in zip(coefficients, m.generators))) % q
+                            for t, v in enumerate(flips))
+                made[key] = made.get(key, 0.0) + chance * p
+        total = made
+    return total
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_several_errors_on_one_edge(seed):
+    """Tables and uniform errors that all move D0 and L0 by powers of one vector."""
+    rng = random.Random(seed)
+    q = rng.choice((3, 5, 7))
+    mechanisms = []
+    for _ in range(rng.randint(2, 4)):
+        if rng.random() < 0.7:
+            powers = rng.sample(range(1, q), rng.randint(1, q - 1))
+            chances_of = [rng.random() / q for _ in powers]
+            table = PauliTable(2, [[a, 0] for a in powers], chances_of)
+            mechanisms.append(ErrorMechanism(table.probability, [{0: 1, 1: 2}, {}], table=table))
+        else:
+            mechanisms.append(ErrorMechanism(rng.random() / 2, [{0: 1, 1: 2}]))
+    model = DetectorErrorModel(q, 1, 1, mechanisms)
+    got, _, _ = chances(model)
+    assert list(got) == [(((0, 1),), ((0, 2),))]
+    assert got[((0, 1),), ((0, 2),)] == pytest.approx(1 - every_outcome(model)[0, 0])
+
+
+@pytest.mark.parametrize("p, want", ((0.9, 0.99), (0.3, 0.51)))
+def test_two_errors_of_one_power(p, want):
+    circuit = Circuit(1, 3)
+    circuit.add_gate("RESET", 0)
+    for _ in range(2):
+        circuit.add_gate("N1", 0, pauli_probs={(1, 0): p})
+    circuit.add_gate("M", 0)
+    circuit.add_gate("DETECTOR", expr="rec[-1]")
+    got, _, _ = chances(DetectorErrorModel.from_circuit(circuit))
+    assert got == {(((0, 1),), ()): pytest.approx(want)}
+
+
+def test_too_many_powers_to_add():
+    q = 10007
+    powers = random.Random(0).sample(range(1, q), 100)
+    table = PauliTable(2, [[a, 0] for a in powers], [0.001] * 100)
+    model = DetectorErrorModel(q, 1, 0, [ErrorMechanism(table.probability, [{0: 1}, {}], table=table)] * 3)
+    scene, edges, _ = graph_of(model)
+    assert "chance=about " in edges[0][1] and '"About"' in scene.note
+
+
+@pytest.mark.parametrize("q", (5, 4099))
+def test_an_observable_of_its_own(q):
+    model = DetectorErrorModel(q, 1, 1, [ErrorMechanism(0.1, [{0: 1}, {1: 1}])])
+    got, _, only = chances(model)
+    assert only == 1
+    # The detector moves whatever the observable does, with all of this chance.
+    assert sum(got.values()) == pytest.approx(0.1 * (q - 1) / q)
+    if q <= 4096:
+        assert len(got) == q
+    else:
+        scene, edges, _ = graph_of(model)
+        assert edges[0][1].startswith("boundary D0:1 L0:*") and "zero included" in scene.note
