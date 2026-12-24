@@ -1462,7 +1462,7 @@ nb::object magic_store(nb::handle blocks, int64_t n_qudits, nb::handle dimension
         } else if (g == kT || g == kTInv) {
             if (!inside) return nb::none();
             push_t(q, g == kT ? 1 : -1, names[g == kT ? 0 : 1], i);
-        } else if (g <= kTInv || g == 34 || g == 35) {
+        } else if (g <= kTInv || g == 34 || g == 35 || g == 37 || g == 38) {
             if (g == kReset) {
                 if (!inside) return nb::none();
                 last[at(q)] = -1;

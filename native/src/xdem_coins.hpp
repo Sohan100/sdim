@@ -6,8 +6,9 @@
 #include <cstdint>
 
 #include "seed_mixer.hpp"
+#include "u128.hpp"
 
-#if defined(__SIZEOF_INT128__) && SIZE_MAX == UINT64_MAX
+#if SIZE_MAX == UINT64_MAX
 namespace sdim_native {
 
 // The coins of a block of 256 shots: PCG64 seeded by the child (1, block) of a SeedSequence whose
@@ -37,7 +38,8 @@ public:
     // The next eight coins, the first in the lowest bit.
     uint64_t eight() {
         state_ = state_ * kMultiplier + inc_;
-        const auto bits = std::rotr(static_cast<uint64_t>(state_ ^ (state_ >> 64)), static_cast<int>(state_ >> 122));
+        const auto bits = std::rotr(static_cast<uint64_t>(state_ ^ (state_ >> 64)),
+                                    static_cast<int>(static_cast<uint64_t>(state_ >> 122)));
         return (((bits >> 7) & 0x0101010101010101ull) * 0x0102040810204080ull) >> 56;
     }
 
@@ -54,7 +56,6 @@ public:
     }
 
 private:
-    using U128 = unsigned __int128;
     static constexpr U128 kMultiplier = (U128{0x2360ed051fc65da4ULL} << 64) | 0x4385df649fccf645ULL;
     static constexpr uint32_t kAfterTwenty = [] {
         uint32_t h = SeedMixer{}.hash_const;

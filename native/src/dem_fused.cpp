@@ -40,7 +40,8 @@ struct FusedScratch {
     void trim() {
         trim_vectors(kScratchBound, gid, noise_gid, noise_q, noise_t, block_of, op_gid, op_qa, op_qb, op_scalar,
                      order, rptr, rtgt, rcoef, gate_op, recs, tgts, coefs, split.noise_at, split.ir_index,
-                     split.kept_before, row_ints.codes, row_ints.q0, row_ints.q1, row_ints.gate, ir.ir,
+                     split.kept_before, row_ints.codes, row_ints.q0, row_ints.q1, row_ints.gate,
+                     row_ints.prob, row_ints.pi, ir.ir,
                      ir.noise_kind, ir.noise_mode, ir.detector_at, ir.detector_seen, ir.noise_log_q, prep.qb,
                      prep.mul_a, prep.mul_inv, prep.rec_of_op, drop);
         if (none_size > kScratchBound) {
@@ -71,7 +72,7 @@ nb::object dem_compile_store(const Column& ends, const Column& gate_ids, const C
                              int64_t n1_id, double den1,
                              double den2, double den4, DemInt64 probe_count, DemInt64 probe_qudit,
                              DemInt64 probe_kind, DemInt64 code_two_qudit, nb::handle class_rows,
-                             nb::handle cls, nb::handle names, bool merge) {
+                             nb::handle names, bool merge) {
     const size_t blocks = ends.size();
     const size_t count = qudits.size();
     if (gate_ids.size() != blocks || kinds.size() != blocks || targets.size() != count ||
@@ -128,6 +129,7 @@ nb::object dem_compile_store(const Column& ends, const Column& gate_ids, const C
         block_of[k] = std::upper_bound(ends.data(), ends.data() + blocks, at) - ends.data();
     }
     NoiseRowInts& row_ints = sc.row_ints;
+    row_ints.only = !names.is_none();
     nb::object rows = noise_rows_core(span(noise_gid), span(noise_q), span(noise_t), span(block_of), params.ptr(),
                                       span(ir_index), n1_id, n_qudits, den1, den2, den4, &row_ints,
                                       class_rows.ptr());
@@ -225,12 +227,11 @@ nb::object dem_compile_store(const Column& ends, const Column& gate_ids, const C
                            span(row_ints.q0), span(row_ints.q1), span(gate_op), span(probe_count), span(probe_qudit),
                            span(probe_kind), span(code_two_qudit), d, n_qudits, out) != 0)
         return nb::none();
-    if (!cls.is_none()) {
-        nb::object mechanisms = mechanisms_core(cls, names, d, merge, rows[5], rows[4], rows[0], rows[2], rows[3],
-                                                rows[6], rows[7], span(out.probe_start), span(out.ptr),
-                                                span(out.tgt), span(out.val));
-        if (!mechanisms.is_none())
-            return nb::make_tuple(terms.n_det, terms.n_obs, terms.det_labels, terms.obs_labels, mechanisms);
+    if (row_ints.only) {
+        nb::object columns = model_columns_of_rows(row_ints, span(ir_index), names.ptr(), d, merge,
+                                                   span(out.probe_start), span(out.ptr), span(out.tgt), span(out.val));
+        if (columns.is_none()) return columns;
+        return nb::make_tuple(terms.n_det, terms.n_obs, terms.det_labels, terms.obs_labels, columns);
     }
     return nb::make_tuple(n_det_obj(terms.n_det), n_det_obj(terms.n_obs), terms.det_labels, terms.obs_labels,
                           rows[0], rows[1], rows[5], rows[4], rows[2], rows[3], rows[6], rows[7], rows[8],
@@ -348,7 +349,7 @@ namespace {
 nb::object dem_from_blocks(nb::handle blocks, int64_t n_qudits, nb::handle dimension, int64_t d, nb::handle resolve,
                            int64_t n1_id, double den1, double den2, double den4, DemInt64 probe_count,
                            DemInt64 probe_qudit, DemInt64 probe_kind, DemInt64 code_two_qudit, nb::handle class_rows,
-                           nb::handle cls, nb::handle names, bool merge, DemBool forbidden) {
+                           nb::handle names, bool merge, DemBool forbidden) {
     std::vector<int64_t> ends, ids, kinds, qudits, targets;
     nb::object params = block_columns(blocks, ends, ids, kinds, qudits, targets);
     if (params.is_none()) return params;
@@ -356,7 +357,7 @@ nb::object dem_from_blocks(nb::handle blocks, int64_t n_qudits, nb::handle dimen
         if (static_cast<size_t>(id) >= forbidden.shape(0) || forbidden.data()[id]) return nb::none();
     return dem_compile_store(ends, ids, kinds, nb::borrow<nb::list>(params), qudits, targets, n_qudits, dimension,
                              d, resolve, n1_id, den1, den2, den4, probe_count, probe_qudit, probe_kind, code_two_qudit,
-                             class_rows, cls, names, merge);
+                             class_rows, names, merge);
 }
 
 }  // namespace
@@ -369,7 +370,7 @@ void bind_dem_fused(nb::module_& m) {
           "dimension"_a, "d"_a, "resolve"_a, "n1_id"_a, "den1"_a, "den2"_a, "den4"_a,
           "probe_count"_a.noconvert(), "probe_qudit"_a.noconvert(), "probe_kind"_a.noconvert(),
           "code_two_qudit"_a.noconvert(), "class_rows"_a = nb::none(),
-          "cls"_a = nb::none(), "names"_a = nb::none(), "merge"_a = true,
+          "names"_a = nb::none(), "merge"_a = true,
           "The arguments of sdim.dem._Compiled after the dimension for a circuit held as a store, from its block "
           "arrays in one call, or None where sdim.dem._compile takes another path or raises.");
 }

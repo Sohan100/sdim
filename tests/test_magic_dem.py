@@ -740,3 +740,12 @@ def test_too_many_gauge_columns_are_refused_by_name(gauge, axes):
         with pytest.raises(ValueError) as info:
             build(model)
         assert str(info.value) == said
+
+
+@pytest.mark.parametrize("gauge", (2 ** 63 - 1, 2 ** 63, 2 ** 70))
+def test_a_count_outside_int64_is_read_and_written(gauge):
+    """The extension takes int64 counts, and the Python code the others."""
+    text = f"DIMENSION 3\nDETECTORS 2\nOBSERVABLES 0\nAXES 0\nGAUGE {gauge}\n"
+    model = MagicDetectorErrorModel.from_text(text)
+    assert model.num_gauge_columns == gauge and str(model) == text
+    assert MagicDetectorErrorModel.from_text(str(model)) == model

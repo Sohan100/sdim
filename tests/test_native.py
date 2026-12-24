@@ -8,6 +8,7 @@ wheel builds in CI), where they fail instead.
 """
 
 import os
+import re
 import subprocess
 import sys
 
@@ -63,7 +64,9 @@ def test_numba_twin_against_python_integers(q):
 def test_native_gives_the_bytes_of_numba_for_every_isa(q):
     _require_native()
     isas = _backend.native_supported_isas()
-    assert isas[0] == "scalar" and _backend.native_isa() == isas[-1]
+    # The set that SDIM_NATIVE_ISA names, else the widest that the CPU supports.
+    in_use = os.environ.get("SDIM_NATIVE_ISA", "").strip().lower() or isas[-1]
+    assert isas[0] == "scalar" and _backend.native_isa() == in_use
     for n in LENGTHS:
         for seed in range(2):
             x, y, c = _inputs(q, n, seed)
@@ -184,12 +187,16 @@ _AVX2_NEEDS = {"sse3", "ssse3", "sse4.1", "sse4.2", "popcnt", "osxsave", "avx", 
 def _x86_isas(drop=(), xcr0=0xE7, max_leaf=13, max_ext_leaf=0x80000008, os_zmm=False):
     """The x86-64 sets of a CPU with every feature above but `drop`, from mocked CPUID words."""
     from sdim import _native
+    return list(_native.x86_isas_from_cpuid(*_x86_words(drop, xcr0, max_leaf, max_ext_leaf, os_zmm)))
+
+
+def _x86_words(drop=(), xcr0=0xE7, max_leaf=13, max_ext_leaf=0x80000008, os_zmm=False):
     words = {"leaf1_ecx": 0, "leaf7_ebx": 0, "ext1_ecx": 0}
     for feature, (word, bit) in _X86_BITS.items():
         if feature not in drop:
             words[word] |= 1 << bit
-    return list(_native.x86_isas_from_cpuid(max_leaf, words["leaf1_ecx"], 1 << 26, words["leaf7_ebx"],
-                                            max_ext_leaf, words["ext1_ecx"], xcr0, os_zmm))
+    return (max_leaf, words["leaf1_ecx"], 1 << 26, words["leaf7_ebx"], max_ext_leaf, words["ext1_ecx"], xcr0,
+            os_zmm)
 
 
 def test_x86_isas_need_every_feature_their_kernels_are_compiled_for():
@@ -211,6 +218,89 @@ def test_x86_isas_need_every_feature_their_kernels_are_compiled_for():
     assert _x86_isas(xcr0=0x3) == ["sse2"]
     assert _x86_isas(xcr0=0x3, os_zmm=True) == ["sse2"]
     assert list(_backend._native().x86_isas_from_cpuid(0, 0, 0, 0, 0, 0, 0, False)) == []
+
+
+def test_the_avx2_kernel_of_the_chain_needs_bmi_and_lzcnt():
+    """
+    The chain's AVX2 kernels use BMI1, BMI2 and LZCNT, which the avx2 level does not ask for. A virtual
+    machine can hide them, and LZCNT then runs as BSR and gives another number without an error.
+    """
+    _require_native()
+    from sdim import _native
+
+    def kernels(**cpu):
+        return [_native.chain_kernel_from_cpuid(isa, *_x86_words(**cpu)) for isa in ("avx512", "avx2", "sse2", "scalar")]
+
+    assert kernels() == ["avx512", "avx2", "scalar", "scalar"]
+    assert kernels(drop={"avx512f"}) == ["avx2", "avx2", "scalar", "scalar"]
+    for feature in _AVX2_NEEDS | {"bmi1", "bmi2", "lzcnt"}:
+        assert kernels(drop={feature}) == ["scalar"] * 4, feature
+    # Only the chain loses its AVX2 kernel there. The other kernels keep the avx2 level.
+    for feature in ("bmi1", "bmi2", "lzcnt"):
+        assert _x86_isas(drop={feature}) == ["sse2", "avx2"], feature
+    assert kernels(max_ext_leaf=0x80000000) == ["scalar"] * 4
+    assert kernels(xcr0=0x3) == ["scalar"] * 4
+    # No words at all, as on another architecture.
+    assert _native.chain_kernel_from_cpuid("avx2", 0, 0, 0, 0, 0, 0, 0, False) == "scalar"
+
+
+def test_the_avx2_kernel_of_the_forward_frame_needs_bmi():
+    """The AVX2 kernel of FrameForward uses BMI1 and BMI2, which the avx2 level does not ask for."""
+    _require_native()
+    from sdim import _native
+
+    def kernels(**cpu):
+        return [_native.forward_kernel_from_cpuid(isa, *_x86_words(**cpu)) for isa in ("avx512", "avx2", "sse2", "scalar")]
+
+    if kernels() == ["scalar"] * 4:
+        assert set(_backend.native_supported_isas()) <= {"scalar", "neon"} or sys.platform == "win32"
+        pytest.skip("this build has the plain kernel only")
+    assert kernels() == ["avx512", "avx2", "scalar", "scalar"]
+    assert kernels(drop={"avx512f"}) == ["avx2", "avx2", "scalar", "scalar"]
+    for feature in _AVX2_NEEDS | {"bmi1", "bmi2"}:
+        assert kernels(drop={feature}) == ["scalar"] * 4, feature
+    assert _x86_isas(drop={"bmi2"}) == ["sse2", "avx2"]
+
+
+def test_kernels_with_bmi_below_avx512_are_picked_by_their_own_check():
+    """A file with an AVX2 kernel compiled for BMI1, BMI2 or LZCNT must ask x86_bmi_kernel: avx2 promises none of them."""
+    src = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "native", "src")
+    if not os.path.isdir(src):
+        pytest.skip("needs the native/ sources")
+    found = set()
+    for name in sorted(os.listdir(src)):
+        if name.endswith((".cpp", ".hpp", ".h")):
+            with open(os.path.join(src, name), encoding="utf-8") as f:
+                text = f.read()
+            for features in re.findall(r'"([a-z0-9.,=-]+)"', text):
+                names = set(features.split(","))
+                if names & {"bmi", "bmi2", "lzcnt"} and len(names) > 1 and "avx512f" not in names:
+                    found.add(name)
+                    # column_shot takes the answer of has_fast_pext, which asks for the three too, from its caller.
+                    assert "x86_bmi_kernel(" in text or name == "column_shot.cpp", (name, features)
+    assert found == {"column_shot.cpp", "dem_chain.cpp", "frame_forward.cpp", "record_rows.cpp"}
+    with open(os.path.join(src, "column_shot.cpp"), encoding="utf-8") as f:
+        assert "pext ? run_avx2_pext<Bmi> : run_avx2<State>;" in f.read()
+    calls = []
+    for name in sorted(os.listdir(src)):
+        if name.endswith(".cpp") and name != "column_shot.cpp":
+            with open(os.path.join(src, name), encoding="utf-8") as f:
+                calls += re.findall(r"\bcolumn_shot\(.*", f.read())
+    assert calls and all("pext && has_fast_pext()" in call for call in calls)
+
+
+def test_pext_is_used_only_where_it_is_fast():
+    """PEXT needs BMI1, BMI2 and LZCNT, and is slow on AMD's CPUs before family 19h (Zen 3) and on Hygon's."""
+    _require_native()
+    native, bmi = _backend._native(), 1 << 3 | 1 << 8
+    signatures = {0x000806F8: 6, 0x00A20F10: 0x19, 0x00870F10: 0x17, 0x00900F02: 0x18, 0x00B40F40: 0x1A}
+    for eax, family in signatures.items():
+        assert native.x86_fast_pext_from_cpuid(13, eax, bmi, 0x80000008, 1 << 5, True) == (family >= 0x19)
+        assert native.x86_fast_pext_from_cpuid(13, eax, bmi, 0x80000008, 1 << 5, False)
+    for words in ((6, bmi, 0x80000008, 1 << 5), (13, 1 << 3, 0x80000008, 1 << 5), (13, 1 << 8, 0x80000008, 1 << 5),
+                  (13, bmi, 0x80000000, 1 << 5), (13, bmi, 0x80000008, 0)):
+        assert not native.x86_fast_pext_from_cpuid(words[0], 0x000806F8, *words[1:], False)
+    assert not native.has_fast_pext() or "avx2" in native.supported_isas()
 
 
 def test_the_extension_module_checks_its_own_arguments():
@@ -750,7 +840,7 @@ def test_native_objects_need_classes_that_object_new_makes():
     c = sdim.Circuit(1, 3)
     c.add_gate("N1", 0, prob=0.1)
     c.add_gate("M", 0)
-    c.add_gate("DETECTOR", 0, params={"expr": "rec[-1]"})
+    c.add_gate("DETECTOR", expr="rec[-1]")
     model = m.DetectorErrorModel.from_circuit(c)
     d = model.dimension
     ctx = (m.CompiledDemSampler, m._BlockStream, (0, m._NO_STATES), m.ErrorMechanism, m._LOG_KEEP_CACHE, m._log_keep,
@@ -1068,7 +1158,6 @@ def test_native_sources_keep_gnu_extensions_to_gnu_branches():
     defined(__SIZEOF_INT128__), or after the branch of defined(_MSC_VER) && !defined(__clang__).
     benchmarks/xplat/windows/msvc_lint.sh checks more.
     """
-    import re
     src = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "native", "src")
     if not os.path.isdir(src):
         pytest.skip("needs the native/ sources")
@@ -1322,3 +1411,90 @@ def test_dem_mechanisms_takes_int64_arrays_only(place):
         arrays[place] = arrays[place].astype(dtype)
         with pytest.raises(TypeError):
             made()
+
+
+def test_portable_128_bit_integer_against_python_integers():
+    """The type that stands for unsigned __int128 where the compiler has none, on every compiler."""
+    _require_native()
+    u128_ops = _backend._native().u128_ops
+    words = (0, 1, 2, 3, 2 ** 31 - 1, 2 ** 31, 2 ** 32 - 1, 2 ** 32, 2 ** 63 - 1, 2 ** 63, 2 ** 64 - 2, 2 ** 64 - 1)
+    rng = np.random.default_rng(128)
+
+    def word():
+        kind = rng.integers(3)
+        if kind == 0:
+            return words[rng.integers(len(words))]
+        return int(rng.integers(0, 2 ** 64, dtype=np.uint64)) >> (int(rng.integers(64)) if kind == 1 else 0)
+
+    def pair(v):
+        v %= 2 ** 128
+        return v >> 64, v & (2 ** 64 - 1)
+
+    for trial in range(20000):
+        parts = [word() for _ in range(4)]
+        if trial % 10 == 0:
+            parts[2:] = parts[:2]
+        a, b = parts[0] << 64 | parts[1], parts[2] << 64 | parts[3]
+        shift = trial % 128
+        want = (pair(a + b), pair(a * b), pair(a | b), pair(a ^ b), pair(a & b), pair(a << shift), pair(a >> shift),
+                a == b, a < b, pair(parts[1] * parts[3]))
+        assert u128_ops(*parts, shift) == want, (parts, shift)
+
+
+def test_coin_bits_and_one_shot_exist_on_every_64_bit_build():
+    """The routes that need 128-bit integers, against NumPy and against the Python code."""
+    _require_native()
+    if sys.maxsize < 2 ** 32:
+        pytest.skip("a 32-bit build has neither route")
+    native = _backend._native()
+    for seed in (0, 1, 2 ** 32, 2 ** 64 - 1, 2 ** 100 + 7):
+        prefix = np.random.SeedSequence(seed, spawn_key=(1,)).pool
+        blocks = np.array([0, 1, 7, 2 ** 32 - 1], dtype=np.int64)
+        ptr = np.array([0, 3, 40, 41, 200], dtype=np.int64)
+        want = [np.random.default_rng(np.random.SeedSequence(seed, spawn_key=(1, int(block)))).integers(
+            0, 2, size=int(size), dtype=np.uint8) for block, size in zip(blocks, np.diff(ptr))]
+        np.testing.assert_array_equal(native.xdem_coin_bits(prefix, blocks, ptr), np.concatenate(want))
+
+    from sdim import _magic_xdem as mx
+
+    path = os.path.join(os.path.dirname(__file__), "testdata", "xtim", "xdem", "cultivation_d5.xdem")
+    with open(path, encoding="utf-8") as handle:
+        text = handle.read().replace("\r\n", "\n")
+    fast = mx._from_bytes(native.xdem_read, text.encode(), False)
+    slow = mx.read_xdem(text)
+    slow.lines, slow.axes   # made: answered by the Python code
+    assert fast._as_read("xdem_one") is not None
+    for seed in (*range(200), 2 ** 64 - 1):
+        for got, want in zip(fast.sample(1, seed=seed, bit_packed=True), slow.sample(1, seed=seed, bit_packed=True)):
+            np.testing.assert_array_equal(got, want)
+    for first in range(0, 200, 7):
+        chosen = list(range(first, first + 9))
+        got, want = fast.law(chosen), slow.law(chosen)
+        np.testing.assert_array_equal(got.offset, want.offset)
+        np.testing.assert_array_equal(got.coins, want.coins)
+
+
+def test_the_sources_include_the_header_of_the_algorithms_they_use():
+    """GCC and Clang get std::sort and the like from other headers too. MSVC doesn't, and its build stops."""
+    src = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "native", "src")
+    if not os.path.isdir(src):
+        pytest.skip("needs the C++ sources")
+    names = ("sort|stable_sort|nth_element|min|max|minmax|clamp|fill|fill_n|copy|copy_n|swap_ranges|reverse|rotate|unique|"
+             "lower_bound|upper_bound|binary_search|find|find_if|any_of|all_of|none_of|count|equal|max_element|min_element")
+
+    def text(name):
+        with open(os.path.join(src, name), encoding="utf-8") as f:
+            return f.read()
+
+    def included(name, seen):
+        """Whether the file or a header of sdim that it includes has <algorithm>."""
+        if name in seen or not os.path.isfile(os.path.join(src, name)):
+            return False
+        seen.add(name)
+        return "#include <algorithm>" in text(name) or any(
+            included(other, seen) for other in re.findall(r'#include "([^"]+)"', text(name)))
+
+    users = [name for name in sorted(os.listdir(src)) if name.endswith((".cpp", ".hpp"))
+             and re.search(rf"\bstd::(?:{names})\b\s*[(<]", re.sub(r"//.*", "", text(name)))]
+    assert "state_echelon.cpp" in users
+    assert [name for name in users if not included(name, set())] == []

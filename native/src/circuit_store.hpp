@@ -6,7 +6,7 @@
 // that can do either.
 #pragma once
 
-#include <Python.h>
+#include <nanobind/nanobind.h>
 
 #include <cstdint>
 #include <vector>
@@ -27,19 +27,50 @@ static_assert(sizeof(StoreRow) == 32 && alignof(StoreRow) == 8, "sdim.circuit._R
 
 constexpr std::int32_t kLoopGate = -1, kNoGate = -2;
 constexpr std::int64_t kNoParams = -1;
-constexpr std::int32_t kHasQudits = 1, kHasTargets = 2, kOddRow = 4, kAbsoluteTerms = 16;    // 8 is reserved
+constexpr std::int32_t kHasQudits = 1, kHasTargets = 2, kOddRow = 4, kRecordTerms = 16,
+                       kSharedRounds = 8, kOwnValues = 32;
 constexpr std::int64_t kMaxRows = 2147483647;      // a body's size is an int32
 
-// The offsets of the store's slots, set by circuit_append_configure.
+// Sets store_slots and store_class from sdim.circuit._OperationStore, if they are not set. Raises when that fails.
+void configure_slots();
+
+// The offset of a slot of the store. The first one that is read sets all of them, so no code can use one that is not
+// set, whichever function a process calls first. That raises when it cannot.
+class SlotOffset {
+public:
+    operator Py_ssize_t() const {
+        if (offset_ < 0) [[unlikely]] configure_slots();
+        return offset_;
+    }
+    void set(Py_ssize_t offset) { offset_ = offset; }
+    bool same(const SlotOffset& other) const { return offset_ == other.offset_; }
+
+private:
+    Py_ssize_t offset_ = -1;
+};
+
 struct StoreSlots {
-    Py_ssize_t rows = -1, qudits = -1, targets = -1, heads = -1, params = -1, odd = -1, pending = -1, terms = -1,
-               term_ends = -1, folded = -1,
-               open_loops = -1, item_size = -1, closed = -1, readers = -1;
+    SlotOffset rows, qudits, targets, heads, params, odd, pending, terms, term_ends, folded, open_loops, item_size, closed,
+        readers, nodes, starts, covered, short_form, cache, derived, checked, exposed, lock, made, taken, bare, known_heads,
+        leaves, joined, head_table;
 };
 extern StoreSlots store_slots;
+extern PyObject* store_class;       // the type _OperationStore, once store_slots is set
 
 // Sets store_slots from the type _OperationStore. False with a TypeError when a slot is missing.
 bool configure_store(PyObject* type);
+
+// The offset of a slot of a Python class, or -1 where it has none of that name.
+Py_ssize_t slot_offset(PyObject* type, const char* name);
+
+// Whether this is a store, else false with a TypeError set. It sets store_slots.
+bool is_other_store(PyObject* store);
+inline bool is_store(PyObject* store) {
+    return reinterpret_cast<PyObject*>(Py_TYPE(store)) == store_class || is_other_store(store);
+}
+
+// Raises a TypeError for anything that is not a store. Every function that Python calls with a store begins with it.
+void check_store(nanobind::handle store);
 
 inline PyObject*& store_slot(PyObject* store, Py_ssize_t offset) {
     return *reinterpret_cast<PyObject**>(reinterpret_cast<char*>(store) + offset);
@@ -112,6 +143,17 @@ public:
     bool row(std::int64_t head, std::int32_t gate, const std::int64_t* qudits, const std::int64_t* targets,
              std::int64_t n, std::int64_t param);
 
+    // n rows of one operand each, rows[i] with end = 1 and entry i of qudits and targets, 0 where the row has
+    // none. What n calls of row with n = 1 give.
+    bool append_rows(StoreRow* rows, std::int64_t n, const std::int64_t* qudits, const std::int64_t* targets,
+                     std::int64_t operands);
+
+    // One row of a reader's source line: n operations, each of which gets a params dict of its own when
+    // the instructions are made, as n calls of add_gate would give. table: the slot holds a dict (a Pauli
+    // table), which each of them gets a copy of too. targets is nullptr for a gate without them.
+    bool line_row(std::int64_t head, std::int32_t gate, const std::int64_t* qudits, const std::int64_t* targets,
+                  std::int64_t n, std::int64_t param, bool table = false);
+
     // The row of an add_gate or add_gates call: the arguments of head, params an exact dict with str keys
     // and the operands of row. Keeps the dict itself only when it cannot be made again from its values.
     bool call(PyObject* gate_data, PyObject* id, std::int32_t gate, PyObject* name, PyObject* given, PyObject* params,
@@ -124,13 +166,20 @@ public:
     // A DETECTOR or LOGICAL_OBSERVABLE: the sum of coefs[i] * rec[records[i]] mod q, in any order, with
     // repeated records, zero sums and n = 0 allowed. Its head has the keys ("expr",) and fixed (None,).
     // records are lookbacks (negative). records_before is the number of measurements (M and M_X) before
-    // the row, which is not read inside a loop. The params give the text that sdim.stim_io writes, with
-    // absolute record numbers, in every round of a loop its own.
+    // the row, only to refuse a record that does not exist, and is not read inside a loop. The params give
+    // the text that sdim.stim_io writes, with the same lookbacks.
     bool terms_row(std::int64_t head, std::int32_t gate, const std::int64_t* records, const std::int64_t* coefs,
                    std::int64_t n, std::int64_t q, std::int64_t records_before);
 
+    // count rows of terms_row, one after another and with the same head, gate and records_before: row i
+    // sums the lookbacks records[ends[i - 1]] to records[ends[i] - 1], with the coefficients at the same
+    // places of coefs, or 1 where coefs is null.
+    bool terms_rows(std::int64_t head, std::int32_t gate, const std::int64_t* records, const std::int64_t* ends,
+                    std::int64_t count, std::int64_t q, std::int64_t records_before,
+                    const std::int64_t* coefs = nullptr);
+
     // A row with one record as a parameter, the None in the head's fixed: FEEDBACK or DECISION, with the
-    // operands of row. The params give the absolute record number, as sdim.stim_io does.
+    // operands of row. The params give the lookback, as sdim.stim_io does.
     bool record_row(std::int64_t head, std::int32_t gate, const std::int64_t* qudits, const std::int64_t* targets,
                     std::int64_t n, std::int64_t record, std::int64_t records_before);
 
@@ -140,10 +189,11 @@ public:
 
 private:
     char* grow(Py_ssize_t offset, Py_ssize_t old_size, Py_ssize_t added);
+    char* grow_slowly(Py_ssize_t offset, Py_ssize_t old_size, Py_ssize_t added);
     std::int64_t block(const std::int64_t* pairs, std::int64_t n);
     template <class Holds>
     std::int64_t recent_slot(std::int64_t head, std::int32_t gate, Holds holds) const;
-    bool lookback(std::int64_t& record, std::int64_t records_before) const;
+    bool lookback(std::int64_t record, std::int64_t records_before) const;
     bool put(const StoreRow& row, const std::int64_t* qudits, const std::int64_t* targets, std::int64_t n);
     PyObject* store_;
 };

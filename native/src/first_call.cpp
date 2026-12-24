@@ -134,7 +134,7 @@ nb::object store_columns(nb::list blocks, Py_ssize_t count, std::vector<int64_t>
         if (!as_int64(PyTuple_GET_ITEM(block, 2), gate_id) || !as_int64(PyTuple_GET_ITEM(block, 3), kind))
             return nb::none();
         gate_ids.push_back(gate_id);
-        kinds.push_back(kind);
+        kinds.push_back(kind & 3);      // bit 32 marks a row whose operations get dicts of their own
         PyObject* param = PyTuple_GET_ITEM(block, 4);
         if (plain_only) {
             // Parameter lookup and table conversion can run user code. Do
