@@ -24,7 +24,7 @@ One thread, both orders, three rounds. Times are medians. Builds: A is `19c0a72f
 | miniature_oracle, whole 20,000 | 512 us | 517 us | 533 us | 544 us | 832 us |
 
 The "engine only" rows time `StateSampler` from the text in every build. The tdag_cycle rows come from a
-second run of five alternated processes per build, with a spread under 7 %.
+second run of five alternated processes per build, with a spread under 9 %.
 
 ## The two commits
 
