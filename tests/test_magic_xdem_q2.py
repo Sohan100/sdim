@@ -1398,7 +1398,8 @@ def test_sparse_blocks_keep_their_own_coins_across_empty_blocks(monkeypatch, nat
 
     # Blocks 0, 2 and 4 draw coins. Block 1 has a fixed shift and block 3 has no hits.
     def fired(rng, shots, p, ranges=False):
-        return np.array([0, 7, 512, 1025, 260]), np.array([0, 4, 5] if ranges else [0, 0, 0, 0, 1])
+        return (np.array([0, 7, 512, 1025, 260], dtype=np.int64),
+                np.array([0, 4, 5] if ranges else [0, 0, 0, 0, 1], dtype=np.int64))
 
     monkeypatch.setattr(mx, "_fired", fired)
     expected = np.zeros(1026, dtype=np.uint8)
@@ -1423,7 +1424,7 @@ def test_short_law_batches_keep_each_physical_blocks_coin_stream(monkeypatch, na
     shots = 4099
     rows = np.arange(0, shots, 7, dtype=np.int64)
     monkeypatch.setattr(mx, "_fired", lambda rng, count, p, ranges=False: (
-        rows, np.array([0, len(rows)]) if ranges else np.zeros_like(rows)))
+        rows, np.array([0, len(rows)], dtype=np.int64) if ranges else np.zeros_like(rows)))
     expected = np.zeros(shots, dtype=np.uint8)
     for block in np.unique(rows // 256):
         hits = rows[rows // 256 == block]

@@ -692,9 +692,25 @@ def test_kernel_equals_the_reference_at_the_limit(limit, whole, monkeypatch):
     assert ways[2] > 10 and (limit == 0 or ways[1] > 100)
 
 
+# The fired detectors of eight shots that a search decides and of four that need the third pass, which few shots
+# do. They are written out because Stim can give other shots for a seed on another machine.
+_SEARCHED = [
+    [26, 27, 32, 40, 57, 63, 67, 68], [1, 4, 20, 63, 69, 70, 78, 101], [54, 69, 72, 86, 87, 89, 92, 106],
+    [35, 52, 56, 71, 74, 75, 88, 92, 94], [16, 22, 26, 39, 41, 45, 57, 65, 105],
+    [25, 26, 37, 48, 61, 65, 71, 72, 107], [37, 40, 44, 61, 68, 69, 72, 73, 77, 92],
+    [4, 8, 10, 24, 43, 73, 77, 90, 97, 116], [4, 26, 27, 41, 50, 51, 57, 64, 80, 81, 89, 92, 95, 113],
+    [6, 31, 39, 40, 43, 44, 52, 55, 63, 69, 76, 77, 79, 86, 87],
+    [2, 23, 30, 31, 40, 46, 50, 54, 56, 63, 66, 71, 81, 83, 85, 88, 111],
+    [14, 18, 30, 42, 43, 44, 48, 60, 65, 69, 71, 72, 73, 81, 84, 94, 100],
+]
+
+
 def test_kernel_equals_the_reference_on_noisy_codes():
     """Many searches, some of them cut off."""
     circuit, events = _generated("surface_code:rotated_memory_z", 5, 5, 0.012, 250)
+    for shot, fired in zip(events, _SEARCHED):
+        shot[:] = 0
+        shot[fired] = 1
     graph = _correlated_graph(split_circuit(circuit))
     assert _check_kernel(graph, events) < 3
     decoder = _kernel(graph)

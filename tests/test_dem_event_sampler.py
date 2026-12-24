@@ -1003,10 +1003,11 @@ def test_the_native_call_refuses_one_wrong_number(q):
     # At each place of the last mechanisms, of 1 to 8 entries. Some lie at the end of the arrays.
     if _backend._native() is None:
         pytest.skip("a call of the extension")
-    sizes = np.tile(np.arange(1, 9), 5)
-    offset = np.concatenate(([0], np.cumsum(sizes)))
+    sizes = np.tile(np.arange(1, 9, dtype=np.int64), 5)
+    offset = np.concatenate(([0], np.cumsum(sizes)), dtype=np.int64)
     n, entries = len(sizes), offset[-1]
-    columns = [np.full(n, 0.01), np.arange(n + 1), offset, np.arange(entries) % 60, np.ones(entries, dtype=np.int64)]
+    columns = [np.full(n, 0.01), np.arange(n + 1, dtype=np.int64), offset, np.arange(entries, dtype=np.int64) % 60,
+               np.ones(entries, dtype=np.int64)]
     call = _backend._native().event_rows_of_model
     shots, limits, stride, nprime = build._row_rules(q, 60)
     rest = [shots, *limits, build._rate_words, build._slow_counts, stride, 1, 3, 0, nprime]

@@ -340,8 +340,8 @@ print(CALL)
 
 @pytest.mark.parametrize("call", [
     # m * no wraps to 8 == obs.size: find_columns would read obs past its 8 entries.
-    "N.graph_columns(np.arange(m), np.ones(m, np.int64), np.full(m, -1), np.ones(m, np.int64), np.ones(m), "
-    "np.zeros((m, 1), np.int64), m, 2 ** 61 + 1, True, 2.0 ** 24)",
+    "N.graph_columns(np.arange(m, dtype=np.int64), np.ones(m, np.int64), np.full(m, -1, np.int64), np.ones(m, np.int64), "
+    "np.ones(m), np.zeros((m, 1), np.int64), m, 2 ** 61 + 1, True, 2.0 ** 24)",
     # (3**40 - 1) / 2 lines: the hash table's size doubled past 2**63 and the call never returned.
     "N.matching_edges([Mech([{j: 1} for j in range(40)])], 3, 40, 0, 2 ** 63 - 1, lp, 0, 1e-300)",
     # A line of probability 0 got weight inf where _pair_edges raises ZeroDivisionError.
