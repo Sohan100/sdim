@@ -1158,6 +1158,7 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
   give incorrect predictions at odd dimensions.
 - The event samplers ask for the rows of a round of events before they use them when a block of noise sources is larger than the caches. Packed samples at q = 2 of error models with 360,000 to 1,200,000 detectors take 0.4 to 0.6 times as long, and the rows are the same
 - The event samplers at q > 2 make the matrices of the noise sources after fewer shots when a model has many of them. The first 3,000 shots of a rotated surface code of distance 51 at q = 3 take 0.2 instead of 0.5 seconds, and the rows are the same
+- The event samplers prepare an error model at composite q in the native extension, as at prime q. The first samples of a model without tables need no numba then. A model with 20,000 mechanisms takes about 3 ms instead of about 0.1 seconds, and the rows are the same
 - Shepherd's matching and union-find decoders now reduce dense unsigned 64-bit detector values
   before signed conversion too. At odd q, values from `2**63` through `2**64 - 1` now give the
   same predictions as their residues modulo q.

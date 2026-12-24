@@ -385,6 +385,10 @@ if _backend.native_available():
     assert 'sdim.dem' not in sys.modules
     model = sdim.dem.DetectorErrorModel.from_circuit(c)
     assert model.compile_sampler(1).sample(16)[0].shape == (16, 8)
+    for q in (4, 6, 9):
+        model = sdim.dem.DetectorErrorModel(q, 3, 1, [
+            sdim.dem.ErrorMechanism(0.3, [{0: 2, 3: 1}, {1: q - 1}]), sdim.dem.ErrorMechanism(0.1, [{2: 2}])])
+        assert model.compile_sampler(1).sample(16)[0].shape == (16, 3)
     assert not {'numba', 'sdim._jit'} & sys.modules.keys()
     assert ma_loaded or 'numpy.ma' not in sys.modules
 """)

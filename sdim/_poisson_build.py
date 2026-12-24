@@ -2,9 +2,8 @@
 From a detector error model to the arrays that the kernels of the event sampler read.
 
 `build_plan` gives the sources of `_poisson_rates.event_sources`, sorted into the blocks of
-`docs/noise-events.md`, with their tables. At prime q native/src/poisson_build.cpp makes the arrays of a model
-without tables, and numba those of any other model and without the extension. All of it is exact, so the arrays are
-the same everywhere.
+`docs/noise-events.md`, with their tables. native/src/poisson_build.cpp makes the arrays, and numba those of a model
+that it leaves to Python and without the extension. All of it is exact, so the arrays are the same everywhere.
 
 A rate is held as three uint64 limbs, lowest first, in units of 2**-RATE_BITS.
 """
@@ -1063,13 +1062,22 @@ class _Tables:
         self.q = q
         self.numbers: dict = {}
         self.sets: list = []
+        # At composite q sources with equal choices share a set, as in `_listed_sources`.
+        self.shared: dict | None = None if isprime(q) else {}
 
     def index(self, table) -> int:
         return self.numbers.setdefault(table, len(self.numbers))
 
     def parts(self, number: int, rank: int, responses: list) -> list:
-        return [(kind, rate is None, element, *_limbs(rate or 0), chosen) for kind, element, rate, chosen
-                in _table_parts(list(self.numbers)[number], responses, self.q, self.sets)]
+        parts = [(kind, rate is None, element, *_limbs(rate or 0), chosen) for kind, element, rate, chosen
+                 in _table_parts(list(self.numbers)[number], responses, self.q, self.sets)]
+        if self.shared is None or not parts:
+            return parts
+        new = len(self.sets) - 1    # of the only source
+        chosen = self.shared.setdefault(tuple(map(tuple, self.sets[new])), new)
+        if chosen != new:
+            self.sets.pop()
+        return [(*parts[0][:-1], chosen)]
 
 
 def _native_plan(mechanisms, q: int, width: int, shots: int, counts: bool = True) -> EventPlan | None:
@@ -1092,10 +1100,10 @@ def _native_plan(mechanisms, q: int, width: int, shots: int, counts: bool = True
 @functools.lru_cache(maxsize=64)
 def _row_rules(q: int, width: int) -> tuple | None:
     """What the native EventRows of a model needs besides its mechanisms and its seed, or None for a size without one."""
-    if not 0 < width <= 1 << 32 or not isprime(q):
+    if not 0 < width <= 1 << 32 or not 1 < q < 1 << 31:
         return None
     shots = rules.tile_shots(width, q)
-    return shots, _plan_rules(q, shots), rules.row_bytes(width, q), -pow(q, -1, 1 << 32) % (1 << 32) if q > 2 else 0
+    return shots, _plan_rules(q, shots), rules.row_bytes(width, q), -pow(q, -1, 1 << 32) % (1 << 32) if q % 2 else 0
 
 
 def native_rows(dem, start: int, gamma: int, stream: int):
@@ -1148,8 +1156,8 @@ def build_plan(dem, counts: bool = True) -> EventPlan:
     prime = isprime(q)
     held = dem.__dict__.get("mechanisms")
     # The arrays of a model that has them, without its list of mechanisms. Such a model has no tables.
-    mechanisms = (*held.columns(), None, []) if type(held) is ModelStore else dem.mechanisms if prime else None
-    plan = _native_plan(mechanisms, q, width, shots, counts) if prime else None
+    mechanisms = (*held.columns(), None, []) if type(held) is ModelStore else dem.mechanisms
+    plan = _native_plan(mechanisms, q, width, shots, counts)
     if plan is not None:
         return plan
     if prime:
