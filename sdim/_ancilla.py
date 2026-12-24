@@ -16,8 +16,10 @@ ancilla, so joined circuits can share one.
 from __future__ import annotations
 
 
-# The gates that name qudits in their parameters.
-_NAMING_GATES = frozenset(("CCZ", "OUTPUT_QUBITS", "TPP", "TPP_INV", "SPP", "SPP_INV"))
+# The gates that name qudits in their parameters: in "qudits", or in the Pauli product "pauli".
+_LISTING_GATES = frozenset(("CCZ", "OUTPUT_QUBITS", "I_ERROR", "II_ERROR"))
+_PRODUCT_GATES = frozenset(("TPP", "TPP_INV", "SPP", "SPP_INV", "LOGICAL_OBSERVABLE_PART"))
+_NAMING_GATES = _LISTING_GATES | _PRODUCT_GATES
 
 
 def _named_qudits(op, q: int) -> tuple:
@@ -25,9 +27,9 @@ def _named_qudits(op, q: int) -> tuple:
     params = op.params
     if not params:
         return ()
-    if op.name in ("CCZ", "OUTPUT_QUBITS", "I_ERROR", "II_ERROR"):
+    if op.name in _LISTING_GATES:
         return tuple(params["qudits"])
-    if op.name in ("TPP", "TPP_INV", "SPP", "SPP_INV", "LOGICAL_OBSERVABLE_PART") and "pauli" in params:
+    if op.name in _PRODUCT_GATES and "pauli" in params:
         from .gatedata import parse_pauli_product
         return tuple(qudit for qudit, _, _ in parse_pauli_product(params["pauli"], q)[0])
     return ()
@@ -98,10 +100,10 @@ def ancilla_of(circuit, grown: bool = False):
     between is then not noticed.
     """
     fields = getattr(circuit, "__dict__", {})
-    index = fields.get("_ancilla")
-    if index is None:
+    index, known = fields.get("_ancilla"), fields.get("_ancilla_uses")
+    if index is None or known is None:          # a signal handler can take the mark away between the two
         return None
-    count, length = fields["_ancilla_uses"]
+    count, length = known
     operations = circuit.operations
     if grown and length == len(operations):
         return index
@@ -115,17 +117,30 @@ def repeat(circuit, times: int, in_place: bool):
     """
     from .circuit import _copy_of, _OperationStore
     made = circuit if in_place else _copy_of(circuit, circuit.gate_data)
-    store = None if made is None else made.__dict__["operations"]
-    if type(store) is not _OperationStore:
+    if made is None:
         return None
-    count, marks = _uses_in_rows(made, made._ancilla), None
-    if not count:
-        return None
-    if count != made._ancilla_uses[0]:
-        unmark(made)            # it is a data qudit already
-    else:
-        marks = {"_ancilla_uses": (count * times, None)}
-    return made if store.repeat(times, made.__dict__, marks) else None
+    fields = made.__dict__
+    while True:
+        store, marks = fields["operations"], None
+        if type(store) is not _OperationStore:
+            return None
+        # The store as it is now.  Whatever a signal handler or another thread adds from here on starts this again.
+        since = store.version, len(store.rows)
+        index, known = fields.get("_ancilla"), fields.get("_ancilla_uses")
+        if index is not None:
+            count = _uses_in_rows(made, index)
+            if not count:
+                return None
+            rows = len(store.rows)
+            if (store.version, rows) != since:
+                continue
+            if count != known[0]:
+                del fields["_ancilla"], fields["_ancilla_uses"]         # it is a data qudit already
+                continue
+            marks = {"_ancilla_uses": (count * times, None)}
+        done = store.repeat(times, fields, marks, since)
+        if done is not None:
+            return made if done else None
 
 
 def carry(source, target) -> None:
@@ -184,6 +199,8 @@ def place(circuits, strict: int, width: int = 0, grown: bool = False):
     """
     if not any("_ancilla" in getattr(c, "__dict__", ()) for c in circuits):
         return None
+    # Read once, as a signal handler can take a mark away.
+    noted = [getattr(c, "__dict__", {}).get("_ancilla_uses") or (0, None) for c in circuits]
     marks = [ancilla_of(c, grown and i == 0) for i, c in enumerate(circuits)]
     if all(m is None for m in marks):
         return None
@@ -191,12 +208,12 @@ def place(circuits, strict: int, width: int = 0, grown: bool = False):
     index = max(m for m in marks if m is not None)
     count, free = 0, True
     for i, (c, m) in enumerate(zip(circuits, marks)):
-        known = 0 if m is None else c._ancilla_uses[0]
+        known = 0 if m is None else noted[i][0]
         count += known
         if m != index and c.num_qudits > index + (i >= strict):
             free = False
         elif not (grown and i == 0 and m == index and total == c.num_qudits
-                  and c._ancilla_uses[1] == len(c.operations)):
+                  and noted[i][1] == len(c.operations)):
             free = uses(c.operations, index, total, c.dimension) == (known if m == index else 0)
         if not free:
             break
@@ -204,7 +221,7 @@ def place(circuits, strict: int, width: int = 0, grown: bool = False):
         moved = [_moved(c.operations, m, index, None) if m is not None and m != index else {}
                  for c, m in zip(circuits, marks)]
     else:
-        count = sum(c._ancilla_uses[0] for c, m in zip(circuits, marks) if m is not None)
+        count = sum(uses[0] for uses, m in zip(noted, marks) if m is not None)
         # The new qudit is no longer among those that a negative index counts.
         moved = [_moved(c.operations, m, total, total) for c, m in zip(circuits, marks)]
         index, total = total, total + 1
