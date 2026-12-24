@@ -250,7 +250,18 @@ def _sweep_round(gid, qa, qb, mul_a, mul_inv, d, n_qudits, noise_before, sites: 
     fail to commute (`_needed` reads them), and it is swept in full also when the axes commute.
     """
     from .dem import _line_groups, _scale_lines
-    from .magic import _magic_kernel
+    from .magic import _magic_kernel, _native_stage
+
+    if not every and not sites.combos and sites.direct.all() and not sites.port.any():
+        site_op = noise_before[sites.gate] - 1 if len(sites.gate) else np.zeros(0, dtype=np.int64)
+        found = _native_stage("magic_round", gid, qa, qb, mul_a, mul_inv, d, n_qudits, site_op, sites.gate, sites.qudit,
+                              sites.kind, _DEPTH)
+        if found is not None:
+            any_anti, axis_op, group, lead, phase, last_anti, last_op, last_gate, anti_ptr, anti_src, anti_full = found
+            if not any_anti:
+                return _Round(axis_op, group, lead, phase, last_anti, last_op, last_gate, False)
+            return _Round(axis_op, group, lead, phase, last_anti, last_op, last_gate, True, anti_ptr, anti_src, anti_full,
+                          site_op)
 
     is_t = (gid == _T) | (gid == _T_INV)
     axis_op = np.flatnonzero(is_t)
@@ -450,7 +461,7 @@ def _runs(rnd: _Round, block: bool):
     to commute with j and no fault between them does. A run is a maximal chain of links.
     """
     n = len(rnd.group)
-    if n < 2:
+    if n < 2 or len(set(rnd.group.tolist())) == n:
         return [], []
     _, first, inverse = np.unique(rnd.group, return_index=True, return_inverse=True)
     label = first[inverse.reshape(-1)]
@@ -490,9 +501,9 @@ def _t_parents(gid, qa) -> list:
     """The previous T gate of the same qudit since its last RESET, per T gate (section 15.1)."""
     last: dict = {}
     parent = []
-    for op in np.flatnonzero((gid == _T) | (gid == _T_INV) | (gid == _RESET)).tolist():
-        q = int(qa[op])
-        if gid[op] == _RESET:
+    ops = np.flatnonzero((gid == _T) | (gid == _T_INV) | (gid == _RESET))
+    for q, reset in zip(qa[ops].tolist(), (gid[ops] == _RESET).tolist()):
+        if reset:
             last.pop(q, None)
             continue
         parent.append(last.get(q, -1))

@@ -2336,8 +2336,17 @@ def _analyze(circuit: Circuit, compress: bool, check: bool = True, noise: bool =
             if report is not None:
                 last.merge_report = last.merge_report._replace(folded=report.folded + last.merge_report.folded)
             return found
-    parsed = _read_noise(circuit, sweep) if noise else None
     d = sweep.dimension
+    if sweep.merge_report is not None and not sweep.merge_report.commutes:
+        # The merge pass has found a pair that does not commute. The probes at the T gates name it, and it has read
+        # the noise, so nothing else can raise first.
+        ones, n_real = np.ones(sweep.num_axes, dtype=np.int64), sweep.num_detectors + sweep.num_observables
+        run = functools.partial(_magic_qubit.run_sweep, sweep) if d == 2 else sweep.run
+        ptr, tgt, _, _, _ = run(sweep.axis_op, sweep.axis_qudit, ones, 0 * ones, chains=chains)
+        clash = np.flatnonzero(tgt >= n_real)
+        if len(clash):
+            _refuse_noncommuting(circuit, sweep, ptr, tgt, n_real, sweep.num_axes, int(clash[0]))
+    parsed = _read_noise(circuit, sweep) if noise else None
     n_qudits = sweep.num_qudits
     n_axes = sweep.num_axes
     n_det = sweep.num_detectors

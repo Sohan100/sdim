@@ -2306,24 +2306,162 @@ nb::object magic_text(int64_t n_det, int64_t n_real, In sign, In phase, In paren
     return made;
 }
 
+// The ops of a sweep.
+struct Ops {
+    In gid, qa, qb, mul_a, mul_inv;
+    Ops(In gid, In qa, In qb, In mul_a, In mul_inv) : gid(gid), qa(qa), qb(qb), mul_a(mul_a), mul_inv(mul_inv) {}
+    explicit Ops(const Store& s) : Ops(s.gid, s.qa, s.qb, s.mul_a, s.mul_inv) {}
+};
+
 // One backward sweep in the order of _Sweep.run and _magic_qubit.run_sweep, or nothing.
-Made<I64, I64, I64, I64, I64> run_sweep(int64_t d, const Store& store, const In& rec_of_op, const In& rptr, const In& rtgt,
+Made<I64, I64, I64, I64, I64> run_sweep(int64_t d, const Ops& ops, const In& rec_of_op, const In& rptr, const In& rtgt,
                                         const In& rcoef, const I64& probe_op, const I64& probe_qudit, const I64& probe_kind,
                                         const I64& dedupe, int64_t n_qudits, int64_t n_targets, int64_t stop_probes,
-                                        int64_t stop_target) {
-    const size_t n_ops = store.gid.size(), n_probes = probe_op.size();
+                                        int64_t stop_target, int64_t class_limit = 1) {
+    const size_t n_ops = ops.gid.shape(0), n_probes = probe_op.size();
     // The probes from the last op to the first, those of one op in their order.
     I64 start(n_ops + 2, 0), visit(n_probes);
     for (int64_t op : probe_op) ++start[n_ops - at(op + 1) + 1];
     for (size_t i = 0; i <= n_ops; ++i) start[i + 1] += start[i];
     for (size_t k = 0; k < n_probes; ++k) visit[at(start[n_ops - at(probe_op[k] + 1)]++)] = static_cast<int64_t>(k);
     if (d != 2)
-        return magic_sweep(store.gid, store.qa, store.qb, store.mul_a, store.mul_inv, rec_of_op, rptr, rtgt, rcoef, visit,
-                           probe_op, probe_qudit, probe_kind, dedupe, d, n_qudits, n_targets, stop_probes, stop_target, 1);
+        return magic_sweep(ops.gid, ops.qa, ops.qb, ops.mul_a, ops.mul_inv, rec_of_op, rptr, rtgt, rcoef, visit,
+                           probe_op, probe_qudit, probe_kind, dedupe, d, n_qudits, n_targets, stop_probes, stop_target, class_limit);
     const bool narrow = n_targets <= 256 && n_qudits <= 128 && n_ops <= 4096 && n_probes <= 8192;
     const auto sweep = !narrow ? &qubit_small::sweep<0> : n_targets <= 64 ? &qubit_small::sweep<1> : &qubit_small::sweep<4>;
-    return sweep(store.gid, store.qa, store.qb, store.mul_a, store.mul_inv, rec_of_op, rptr, rtgt, rcoef, visit, probe_op,
-                 probe_qudit, probe_kind, dedupe, n_qudits, n_targets, stop_probes, stop_target, 1);
+    return sweep(ops.gid, ops.qa, ops.qb, ops.mul_a, ops.mul_inv, rec_of_op, rptr, rtgt, rcoef, visit, probe_op,
+                 probe_qudit, probe_kind, dedupe, n_qudits, n_targets, stop_probes, stop_target, class_limit);
+}
+
+// sdim._magic_merge._sweep_round without open ports, for faults that are all direct: whether the axes fail to commute, axis_op,
+// group, lead, phase, last_anti, last_noise_op, last_noise_gate, anti_ptr, anti_src and anti_full.  Where they commute, the arrays
+// after axis_op are empty.
+Made<bool, I64, I64, I64, I64, I64, I64, I64, I64, I64, Flag8> magic_round(
+    In gid, In qa, In qb, In mul_a, In mul_inv, int64_t d, int64_t n_qudits, In site_op, In site_gate, In site_qudit, In site_kind,
+    int64_t depth) {
+    const size_t n_ops = gid.shape(0), n_sites = site_op.shape(0);
+    const auto ops = static_cast<int64_t>(n_ops);
+    if (d < 2 || d >= int64_t{1} << 31 || n_qudits < 1 || n_qudits >= int64_t{1} << 29 || qa.shape(0) != n_ops || qb.shape(0) != n_ops ||
+        mul_a.shape(0) != n_ops || mul_inv.shape(0) != n_ops || site_gate.shape(0) != n_sites || site_qudit.shape(0) != n_sites ||
+        site_kind.shape(0) != n_sites || !within(site_op, -1, ops) || depth < 1)
+        return {};
+    look_for_signals();
+    I64 axis_op, resets, meas, rec_of_op(n_ops, -1);
+    for (size_t i = 0; i < n_ops; ++i) {
+        if (gid(i) == kT || gid(i) == kTInv) axis_op.push_back(static_cast<int64_t>(i));
+        else if (gid(i) == kReset) resets.push_back(static_cast<int64_t>(i));
+        else if (gid(i) == kM || gid(i) == kMX) {
+            rec_of_op[i] = static_cast<int64_t>(meas.size());
+            meas.push_back(static_cast<int64_t>(i));
+        }
+    }
+    const size_t n_axes = axis_op.size(), n_recs = meas.size();
+    const auto axes = static_cast<int64_t>(n_axes);
+    I64 rptr(n_recs + n_axes + 1, 0), rtgt(n_axes);
+    const I64 rcoef(n_axes, 1);
+    for (size_t g = 0; g < n_axes; ++g) {
+        rec_of_op[at(axis_op[g])] = static_cast<int64_t>(n_recs + g);
+        rptr[n_recs + 1 + g] = static_cast<int64_t>(g) + 1;
+        rtgt[g] = static_cast<int64_t>(g);
+    }
+    const Ops all(gid, qa, qb, mul_a, mul_inv);
+    I64 op(axis_op), qudit, kind(n_axes, 1);
+    for (int64_t i : axis_op) qudit.push_back(qa(at(i)));
+    // A round whose axes commute needs nothing else.
+    const auto first = run_sweep(d, all, rec_of_op, rptr, rtgt, rcoef, op, qudit, kind, I64(n_axes, 0), n_qudits, axes, axes, 0, depth);
+    if (!first) return {};
+    if (std::get<0>(*first).back() == 0) return {{false, std::move(axis_op), {}, {}, {}, {}, {}, {}, {}, {}, {}}};
+
+    // The probes of sdim._magic_merge._sweep_round, in its order.
+    const auto probe = [&](int64_t o, int64_t q, int64_t k) {
+        op.push_back(o);
+        qudit.push_back(q);
+        kind.push_back(k);
+    };
+    for (int64_t k = 0; k < 2; ++k)
+        for (int64_t q = 0; q < n_qudits; ++q) probe(-1, q, k);
+    for (int64_t k = 0; k < 2; ++k)
+        for (int64_t i : resets) probe(i, qa(at(i)), k);
+    for (int64_t i : meas) probe(i, qa(at(i)), gid(at(i)) == kM);
+    for (int64_t i : meas)
+        if (qb(at(i)) >= 0) probe(i, n_qudits + qb(at(i)) / 2, qb(at(i)) % 2);
+    const size_t sites = op.size();
+    for (size_t k = 0; k < n_sites; ++k) probe(site_op(k), site_qudit(k), site_kind(k));
+    I64 classes(op.size(), 0);
+    std::fill(classes.begin(), classes.begin() + static_cast<std::ptrdiff_t>(n_axes), 2);
+    std::fill(classes.begin() + static_cast<std::ptrdiff_t>(sites), classes.end(), 3);
+    look_for_signals();
+    const auto swept = run_sweep(d, all, rec_of_op, rptr, rtgt, rcoef, op, qudit, kind, classes, n_qudits, axes, 0, 0, depth);
+    if (!swept) return {};
+    const auto& [ptr, tgt, val, phase, rep] = *swept;
+    look_for_signals();
+
+    // The rows of the probes [from, to) by target, each target's entries in the order of the probes.
+    const auto by_target = [&](size_t from, size_t to, auto&& take) {
+        I64 start(n_axes + 1, 0);
+        const size_t lo = at(ptr[from]), hi = at(ptr[to]);
+        for (size_t e = lo; e < hi; ++e) ++start[at(tgt[e]) + 1];
+        for (size_t g = 0; g < n_axes; ++g) start[g + 1] += start[g];
+        I64 next(start);
+        for (size_t p = from; p < to; ++p)
+            for (size_t e = at(ptr[p]); e < at(ptr[p + 1]); ++e) take(at(next[at(tgt[e])]++), static_cast<int64_t>(p), val[e]);
+        return start;
+    };
+    // The earlier axes that fail to commute with each one, the latest first.
+    I64 anti_src(at(ptr[n_axes])), last_anti(n_axes, -1);
+    I64 anti_ptr = by_target(0, n_axes, [&](size_t place, int64_t p, int64_t) { anti_src[place] = p; });
+    Flag8 anti_full(n_axes);
+    for (size_t g = 0; g < n_axes; ++g) {
+        std::reverse(anti_src.begin() + anti_ptr[g], anti_src.begin() + anti_ptr[g + 1]);
+        if (anti_ptr[g] < anti_ptr[g + 1]) last_anti[g] = anti_src[at(anti_ptr[g])];
+        anti_full[g] = anti_ptr[g + 1] - anti_ptr[g] >= depth;
+    }
+    // The labels, scaled to a leading 1, get numbers in the order of their first axes.
+    I64 where(at(ptr[sites] - ptr[n_axes])), value(where.size()), group(n_axes), lead(n_axes);
+    const I64 row = by_target(n_axes, sites, [&](size_t place, int64_t p, int64_t v) {
+        where[place] = p;
+        value[place] = v;
+    });
+    const Mod mod(static_cast<uint64_t>(d));
+    std::unordered_multimap<uint64_t, size_t> known;
+    int64_t groups = 0;
+    for (size_t g = 0; g < n_axes; ++g) {
+        const size_t a = at(row[g]), b = at(row[g + 1]);
+        if (a == b) return {};      // no axis is the identity
+        lead[g] = value[a];
+        const uint32_t scale = lead[g] == 1 ? 1 : mod.inverse(static_cast<uint32_t>(lead[g]));
+        uint64_t key = b - a;
+        for (size_t e = a; e < b; ++e) {
+            if (scale != 1) value[e] = mod.mul(static_cast<uint64_t>(value[e]), scale);
+            key = (key ^ (static_cast<uint64_t>(where[e]) << 32 | static_cast<uint64_t>(value[e]))) * 0x9e3779b97f4a7c15ull;
+            key ^= key >> 29;
+        }
+        const auto same = known.equal_range(key);
+        auto found = same.first;
+        const auto equal = [&](size_t h) {
+            const size_t c = at(row[h]), size = b - a;
+            return at(row[h + 1]) - c == size && std::equal(&where[a], &where[a] + size, &where[c]) &&
+                   std::equal(&value[a], &value[a] + size, &value[c]);
+        };
+        while (found != same.second && !equal(found->second)) ++found;
+        if (found != same.second) {
+            group[g] = group[found->second];
+        } else {
+            group[g] = groups++;
+            known.emplace(key, g);
+        }
+    }
+    // The latest fault that fails to commute with each axis.
+    I64 last_op(n_axes, -1), last_gate(n_axes, -1);
+    for (size_t p = sites; p < op.size(); ++p)
+        for (size_t e = at(ptr[p]); e < at(ptr[p + 1]); ++e) {
+            const size_t g = at(tgt[e]), k = p - sites;
+            if (site_op(k) < last_op[g]) continue;
+            last_op[g] = site_op(k);
+            last_gate[g] = site_gate(k);
+        }
+    return {{true, std::move(axis_op), std::move(group), std::move(lead), I64(phase), std::move(last_anti), std::move(last_op),
+             std::move(last_gate), std::move(anti_ptr), std::move(anti_src), std::move(anti_full)}};
 }
 
 // What sdim.magic._sampler_arrays makes of a model without tables: the rows of magic_chain_rows, the rows that are
@@ -2438,7 +2576,7 @@ std::unique_ptr<Compiled> compile_circuit(nb::handle blocks, int64_t n_qudits, n
     // The probes are those of sdim.magic._analyze: the T gates, the starts of the qudits, the events and the noise.
     I64 dedupe(op.size(), 0);
     if (compress) std::fill(dedupe.begin() + static_cast<std::ptrdiff_t>(n_axes), dedupe.begin() + static_cast<std::ptrdiff_t>(gauge_end), 1);
-    auto swept = run_sweep(d, store, rec_of_op, std::get<4>(*records), std::get<5>(*records), std::get<6>(*records), op, qudit,
+    auto swept = run_sweep(d, Ops(store), rec_of_op, std::get<4>(*records), std::get<5>(*records), std::get<6>(*records), op, qudit,
                            kind, dedupe, n_qudits, n_real + axes, axes, n_real);
     if (!swept) return leave(false);
     const auto cut = [](I64& a, size_t lo, size_t hi) {
@@ -2477,7 +2615,7 @@ std::unique_ptr<Compiled> compile_circuit(nb::handle blocks, int64_t n_qudits, n
         const auto& [index, detector, rptr, rtgt, rcoef] = *asked;
         if (!index.empty()) {
             const I64 no;
-            const auto answer = run_sweep(d, store, rec_of_op, rptr, rtgt, rcoef, no, no, no, no, n_qudits,
+            const auto answer = run_sweep(d, Ops(store), rec_of_op, rptr, rtgt, rcoef, no, no, no, no, n_qudits,
                                           static_cast<int64_t>(index.size()), 0, 0);
             if (!answer) return leave(false);
             const I64& found = std::get<3>(*answer);
@@ -2778,6 +2916,7 @@ void bind_magic_compile(nb::module_& m) {
     m.def("magic_sign_queries", bound<&magic_sign_queries>);
     m.def("magic_determinism", bound<&magic_determinism>);
     m.def("magic_model", bound<&magic_model>);
+    m.def("magic_round", bound<&magic_round>);
     m.def("magic_chain_rows", bound<&magic_chain_rows>);
     m.def("magic_generators", bound<&magic_generators>);
 }

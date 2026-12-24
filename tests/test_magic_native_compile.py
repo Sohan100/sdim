@@ -19,7 +19,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from sdim import Circuit, _backend, _magic_qubit, magic
+from sdim import Circuit, _backend, _magic_merge, _magic_qubit, magic
 from sdim.circuit import CircuitInstruction
 from sdim import dem as dem_module
 from sdim.dem import is_store
@@ -1130,6 +1130,32 @@ def test_noise_tables_compile_in_one_call(d, native, monkeypatch):
         with pytest.raises(ValueError, match="N1@"):
             magic.model(make(bad=2))
     assert done >= 20
+
+
+@pytest.mark.parametrize("d", PRIMES)
+def test_a_round_of_the_merge_pass_is_the_same_in_the_extension(d, native, monkeypatch):
+    """`magic_round` gives the arrays that `_sweep_round` reads from its sweep, also after gates have merged."""
+    sweep_round, stage, seen = _magic_merge._sweep_round, magic._native_stage, collections.Counter()
+
+    def both(*args, **kwargs):
+        got = sweep_round(*args, **kwargs)
+        with monkeypatch.context() as patch:
+            patch.setattr(magic, "_native_stage", lambda name, *a: None if name == "magic_round" else stage(name, *a))
+            want = sweep_round(*args, **kwargs)
+        for name in want._fields:
+            if name != "anti":      # a round that `_needed` reads never comes from the extension
+                assert_same(getattr(got, name), getattr(want, name), name)
+        seen[want.any_anti] += 1
+        return got
+    monkeypatch.setattr(_magic_merge, "_sweep_round", both)
+    rng = np.random.default_rng(d)
+    for seed in range(60):
+        base = from_stim(random_qubit_text(rng)) if d == 2 else noisy(random_circuit(d, seed), rng, kinds=("d", "f", "p", "d2"))[0]
+        try:
+            magic.model(base)
+        except (magic.MagicCircuitError, ValueError):
+            pass
+    assert seen[True] >= 10
 
 
 def test_a_changed_circuit_is_read_again(native):
