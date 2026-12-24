@@ -1,0 +1,148 @@
+"""
+What a signal handler raises reaches the caller, also where a fallback catches errors.
+
+The handler runs at chosen Python lines of a call, so also inside the functions that sdim._native
+calls back into, without depending on timing.
+"""
+import signal
+import sys
+
+import numpy as np
+import pytest
+
+from sdim import Circuit, Program
+from sdim._arrays import same_array
+from sdim._signals import raised_by_signal_handler
+from sdim.dem import DetectorErrorModel
+from sdim.stim_io import from_stim, to_stim
+
+SIGNAL = signal.SIGINT
+
+
+class Timeout(TimeoutError):
+    """An Exception, as an alarm's: `except Exception` catches it."""
+
+
+@pytest.fixture
+def handler():
+    raises = [Timeout]
+
+    def raising(signum, frame):
+        raise raises[0]
+
+    old = signal.signal(SIGNAL, raising)
+    yield raises
+    signal.signal(SIGNAL, old)
+
+
+def _at_line(call, k):
+    """Runs call() with the signal at the k-th line it reaches. Returns (reached it, lines seen)."""
+    seen, sent = [0], [False]
+
+    def trace(frame, event, arg):
+        if event in ("call", "line"):
+            seen[0] += 1
+            if seen[0] == k:
+                sent[0] = True
+                signal.raise_signal(SIGNAL)
+        return trace
+
+    old = sys.gettrace()
+    sys.settrace(trace)
+    try:
+        call()
+    finally:
+        sys.settrace(old)
+    return sent[0], seen[0]
+
+
+def _lost(make, raised, points=250):
+    """The line numbers, of `points` spread over the call, at which the signal did not reach the caller."""
+    make()()                                        # what a process does once
+    _, total = _at_line(make(), 0)
+    lost = []
+    for k in sorted({1 + i * total // points for i in range(points)}):
+        try:
+            sent, _ = _at_line(make(), k)
+        except raised:
+            continue
+        if sent:
+            lost.append(k)
+    return lost
+
+
+def _circuit(q):
+    circuit = Circuit(4, q)
+    for round_ in range(2):
+        circuit.add_gate("H", 0)
+        circuit.add_gate("SUM", 0, 1)
+        circuit.add_gate("N1", 0, prob=0.02, noise_channel="f")
+        circuit.add_gate("N1", 2, pauli_probs={"X": 0.01, "Z": 0.02})
+        circuit.add_gate("MR", 0)
+        circuit.add_gate("M", 2)
+        circuit.add_gate("DETECTOR", records=[-2], coefficients=[1], coords=[round_, 0])
+    circuit.add_gate("LOGICAL_OBSERVABLE", records=[-1], coefficients=[1], observable_index=0)
+    return circuit
+
+
+def _reads_stim():
+    text = to_stim(_circuit(2))
+    return lambda: from_stim(text)
+
+
+def _builds_a_model():
+    circuit = _circuit(3)                           # its pauli_probs go through a call from C++
+    return lambda: DetectorErrorModel.from_circuit(circuit)
+
+
+def _samples_again():
+    program = Program(_circuit(3))
+    program.sample_detectors(3)
+    program.sample_measurements(3)
+    return lambda: (program.sample_detectors(8), program.sample_measurements(8))
+
+
+def _samples_first():
+    circuit = _circuit(2)
+    return lambda: Program(circuit).sample_detectors(8)
+
+
+@pytest.mark.parametrize("raised", [Timeout, KeyboardInterrupt])
+@pytest.mark.parametrize("make", [_reads_stim, _builds_a_model, _samples_again, _samples_first])
+def test_a_signal_at_any_line_reaches_the_caller(handler, make, raised):
+    handler[0] = raised
+    assert _lost(make, raised) == []
+
+
+def test_raised_by_signal_handler(handler):
+    try:
+        signal.raise_signal(SIGNAL)
+    except Timeout as error:
+        assert raised_by_signal_handler(error)
+    try:
+        raise Timeout
+    except Timeout as error:
+        assert not raised_by_signal_handler(error)
+    assert not raised_by_signal_handler(Timeout())
+
+
+def test_raised_by_signal_handler_of_a_method(handler):
+    class Alarm:
+        def __call__(self, signum, frame):
+            raise Timeout
+
+        def method(self, signum, frame):
+            raise Timeout
+
+    for function in (Alarm(), Alarm().method):
+        signal.signal(SIGNAL, function)
+        with pytest.raises(Timeout) as caught:
+            signal.raise_signal(SIGNAL)
+        assert raised_by_signal_handler(caught.value)
+
+
+def test_same_array():
+    a = np.arange(6).reshape(2, 3)
+    assert same_array(a, a.copy()) and same_array([1, 2], np.array([1, 2], dtype=np.uint8))
+    assert not same_array(a, a.T) and not same_array(a, a + 1) and not same_array([1], [1, 1])
+    assert same_array([], []) and not same_array(["a"], [1])

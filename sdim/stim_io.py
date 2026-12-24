@@ -117,6 +117,7 @@ from . import _ancilla, _tags, gatedata, pauli_channel as _pauli_channel
 from ._gc import _gc_paused
 from ._observables import has_parts, lowered
 from .circuit import Circuit, _identity_error
+from ._signals import raised_by_signal_handler
 
 __all__ = ["StimInfo", "from_stim", "read_stim", "to_stim"]
 
@@ -1163,7 +1164,9 @@ def _from_stim_native(text: str, dimension: int, want_info: bool = True):
         with _gc_paused():
             read = native.read_stim(text, dimension, tables, ids, int(MAX_INSTRUCTIONS), int(MAX_OBSERVABLES), make,
                                     circuit_module._reuse_or_canonical, parse_pauli_product, want_info)
-    except Exception:
+    except Exception as caught:
+        if raised_by_signal_handler(caught):
+            raise
         # Python reads the text again and raises its own error.
         return None
     if read is None:
@@ -1380,7 +1383,9 @@ def _to_stim_native(circuit: Circuit, info: StimInfo | None) -> str | None:
         try:
             for table, qudits in tables:
                 pauli_table_sampler(table, 2, qudits, f"N{qudits} pauli_probs")
-        except Exception:
+        except Exception as caught:
+            if raised_by_signal_handler(caught):
+                raise
             return None
     head = ""
     if info is not None:

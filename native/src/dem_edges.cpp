@@ -36,6 +36,7 @@
 #include "compile.hpp"
 #include "model_store.hpp"
 #include "numpy_out.hpp"
+#include "signals.hpp"
 
 namespace nb = nanobind;
 using namespace nb::literals;
@@ -261,13 +262,13 @@ bool read_mechanisms(PyObject* mechs, int64_t d, int64_t max_lines, PyObject* li
         nb::object mech = nb::borrow(PyList_GET_ITEM(mechs, i));
         nb::object table = nb::steal(PyObject_GetAttr(mech.ptr(), names[2]));
         if (!table.is_valid()) {
-            PyErr_Clear();
+            if (!sdim_native::drop_expected_error()) throw nb::python_error();
             return false;
         }
         if (table.ptr() != Py_None) return false;
         nb::object prob = nb::steal(PyObject_GetAttr(mech.ptr(), names[1]));
         if (!prob.is_valid()) {
-            PyErr_Clear();
+            if (!sdim_native::drop_expected_error()) throw nb::python_error();
             return false;
         }
         if (!PyFloat_CheckExact(prob.ptr())) return false;
@@ -275,7 +276,7 @@ bool read_mechanisms(PyObject* mechs, int64_t d, int64_t max_lines, PyObject* li
         if (!(p >= 0.0 && p <= 1.0)) return false;
         nb::object gens = nb::steal(PyObject_GetAttr(mech.ptr(), names[0]));
         if (!gens.is_valid()) {
-            PyErr_Clear();
+            if (!sdim_native::drop_expected_error()) throw nb::python_error();
             return false;
         }
         if (!PyList_CheckExact(gens.ptr())) return false;
@@ -345,7 +346,7 @@ bool find_line_probabilities(int64_t d, PyObject* line_probability, Mechanisms& 
                     nb::object r = nb::steal(PyObject_CallFunction(line_probability, "dLn", p, static_cast<long long>(d),
                                                                    static_cast<Py_ssize_t>(k)));
                     if (!r.is_valid()) {
-                        PyErr_Clear();
+                        if (!sdim_native::drop_expected_error()) throw nb::python_error();
                         return false;
                     }
                     if (!PyFloat_CheckExact(r.ptr())) return false;

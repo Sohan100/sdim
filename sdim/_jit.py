@@ -28,6 +28,7 @@ from numba.core.dispatcher import Dispatcher
 from numba.core.typing.templates import Signature
 
 from . import _jit_words  # Register overloads before compiling any sampler.
+from ._signals import raised_by_signal_handler
 
 try:
     from numba.core.runtime import rtsys as _rtsys
@@ -229,7 +230,9 @@ class _CheckedCacheFile(IndexDataCacheFile):
             return super()._load_index()
         except OSError:
             raise
-        except Exception:
+        except Exception as caught:
+            if raised_by_signal_handler(caught):
+                raise
             return {}
 
     def load(self, key):
@@ -237,7 +240,9 @@ class _CheckedCacheFile(IndexDataCacheFile):
             data = super().load(key)
         except OSError:
             raise
-        except Exception:
+        except Exception as caught:
+            if raised_by_signal_handler(caught):
+                raise
             return None
         if data is not None and not _holds_overload_of(data, key[0]):
             return None

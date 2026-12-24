@@ -65,6 +65,7 @@ import numpy as np
 
 from . import _backend
 from .program import _NOISE_ALWAYS, _NOISE_GEOMETRIC, _NOISE_PER_SHOT, _Z_A
+from ._arrays import same_array
 
 # Ops of the packed frame kernel at q = 2 (see sdim.frame_packed._packed_apply2).
 _CNOT, _CNOT_INV, _NOISE1, _NOISE2 = 9, 10, 17, 18
@@ -250,7 +251,7 @@ class EventModel:
                     return None
                 continue
             offsets, rows, coefs, cs, cols = form
-            if not np.array_equal(cols, np.arange(width)):
+            if not same_array(cols, np.arange(width)):
                 return None
             # The packed kernels XOR the records of a column and add its constant as 0 or 1.
             if np.any((coefs % 2) != 1) or np.any((cs != 0) & (cs != 1)):
@@ -283,7 +284,7 @@ class EventModel:
         num_records = plan.num_records
         noise_ops = plan.noise_ops
         num_gates = int(noise_ops.shape[0])
-        if num_gates and not np.array_equal(plan.pa[noise_ops], np.arange(num_gates)):
+        if num_gates and not same_array(plan.pa[noise_ops], np.arange(num_gates)):
             return None
         ncols_words = (ncols + 63) >> 6
         n_qudits = int(plan.n_qudits)
@@ -336,7 +337,7 @@ class EventModel:
                np.asarray(stream.cdf_data).copy())
         last = self._layout
         if last is not None and last.key[0] == key[0] and all(
-                a.shape == b.shape and np.array_equal(a, b) for a, b in zip(last.key[1:], key[1:])):
+                a.shape == b.shape and same_array(a, b) for a, b in zip(last.key[1:], key[1:])):
             return last
         self._layout = _Layout(stream, self, g, key)
         return self._layout
@@ -691,7 +692,7 @@ class EventModelQ:
                     return None
                 continue
             offsets, rows, coefs, cs, cols = form
-            if not np.array_equal(cols, np.arange(width)):
+            if not same_array(cols, np.arange(width)):
                 return None
             # _linear_targets keeps values in [0, q) only from constants and coefficients there.
             if np.any((cs < 0) | (cs >= q)) or np.any((coefs < 0) | (coefs >= q)):
@@ -720,7 +721,7 @@ class EventModelQ:
         np.cumsum(np.bincount(rec_rows, minlength=num_records), out=rec_off[1:])
         noise_ops = plan.noise_ops
         num_gates = int(noise_ops.shape[0])
-        if num_gates and not np.array_equal(plan.pa[noise_ops], np.arange(num_gates)):
+        if num_gates and not same_array(plan.pa[noise_ops], np.arange(num_gates)):
             return None
         i64 = lambda a: np.ascontiguousarray(a, dtype=np.int64)  # noqa: E731
         # The analysis gives up past about this many list entries touched.
@@ -777,7 +778,7 @@ class EventModelQ:
                                            stream.table_exponents))
         last = self._runner
         if last is not None and last[0][:2] == key[:2] and all(
-                a.shape == b.shape and a.dtype == b.dtype and np.array_equal(a, b)
+                a.shape == b.shape and a.dtype == b.dtype and same_array(a, b)
                 for a, b in zip(last[0][2:], key[2:])):
             return last[1]
         from . import _geometric as geo

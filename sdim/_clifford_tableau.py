@@ -22,6 +22,7 @@ from ._pauli_run import PauliRun
 from ._pauli_string import PauliString, check_dimension, dot, matmul
 from .circuit import Circuit
 from .tableau.tableau_prime import ExtendedTableau
+from ._arrays import same_array
 
 _BACKEND = "auto"       # of the kernels in native/src/tableau_algebra.cpp, without them NumPy gives the same
 
@@ -204,7 +205,7 @@ class CliffordTableau:
         if not isinstance(other, CliffordTableau):
             return NotImplemented
         if self._block is not None and other._block is not None:
-            return self.num_qudits == other.num_qudits and all(map(np.array_equal, self._block, other._block))
+            return self.num_qudits == other.num_qudits and all(map(same_array, self._block, other._block))
         return self.xs == other.xs and self.zs == other.zs
 
     __hash__ = None
@@ -324,7 +325,7 @@ class CliffordTableau:
             none = np.zeros(len(others), dtype=np.int64)
             powers = PauliString._of_words(np.zeros_like(z[others]), z[others], none, n) if q == 2 else \
                 PauliString._of(np.zeros((len(others), n), dtype=np.int64), z[others].astype(np.int64), none, q)
-            if not np.array_equal(made(powers).phase, strings.phase[others]):
+            if not same_array(made(powers).phase, strings.phase[others]):
                 return None
         return made
 
@@ -558,7 +559,7 @@ def _state_circuit(strings, allow_redundant, allow_underconstrained):
         used = np.flatnonzero(powers)
         product = (strings.row(np.array(kept, dtype=np.int64)[used]) ** powers[used]).product()
         names = " * ".join(f"{kept[a]}" + (f"^{powers[a]}" if powers[a] != 1 else "") for a in used.tolist())
-        if not np.array_equal(product.phase, strings.phase[k]):
+        if not same_array(product.phase, strings.phase[k]):
             what = f"the product of stabilizers {names} is {product}" if len(used) else "the identity has no other sign"
             raise ValueError(f"no state has all these stabilizers: stabilizer {k} is {strings.row(k)}, and {what}.")
         if not allow_redundant:

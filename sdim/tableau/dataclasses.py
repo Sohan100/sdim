@@ -6,6 +6,7 @@ import numpy as np
 from .. import _tls  # noqa: F401  (right after NumPy loads; see sdim/_tls.py)
 from math import gcd
 from .._primes import isprime
+from .._arrays import same_array
 
 @dataclass
 class Tableau:
@@ -60,7 +61,7 @@ class Tableau:
             return NotImplemented
         if self is other:
             return True
-        return all(np.array_equal(getattr(self, f.name), getattr(other, f.name)) for f in _fields(self))
+        return all(same_array(getattr(self, f.name), getattr(other, f.name)) for f in _fields(self))
 
     def modulo(self):
         """

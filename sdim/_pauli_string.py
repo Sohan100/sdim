@@ -19,6 +19,7 @@ from ._pauli_rows import _pack, rows_after, rows_before
 from ._pauli_run import PauliRun
 from ._primes import isprime
 from .gatedata import parse_pauli_product
+from ._arrays import same_array
 
 _LETTERS = "_XZY"
 _SIGNS = {"": 0, "+": 0, "-": 2, "i": 1, "+i": 1, "-i": 3}
@@ -358,10 +359,10 @@ class PauliString:
         if not isinstance(other, PauliString):
             return NotImplemented
         if self._words is not None and other._words is not None:
-            return (self._labels_shape == other._labels_shape and np.array_equal(self.phase, other.phase)
-                    and all(map(np.array_equal, self._words, other._words)))
-        return (self.dimension == other.dimension and np.array_equal(self.x, other.x)
-                and np.array_equal(self.z, other.z) and np.array_equal(self.phase, other.phase))
+            return (self._labels_shape == other._labels_shape and same_array(self.phase, other.phase)
+                    and all(map(same_array, self._words, other._words)))
+        return (self.dimension == other.dimension and same_array(self.x, other.x)
+                and same_array(self.z, other.z) and same_array(self.phase, other.phase))
 
     def __hash__(self):
         return hash((self.dimension, self.x.shape, self.x.tobytes(), self.z.tobytes(), self.phase.tobytes()))
