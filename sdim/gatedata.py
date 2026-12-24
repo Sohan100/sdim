@@ -193,6 +193,14 @@ def _is_odd_prime(n: int) -> bool:
     return True
 
 
+def _held_params(head: tuple, value) -> dict:
+    """The params of a call from the head and the value that a store keeps for it."""
+    if type(value) is dict:
+        return value
+    keys = head[4]
+    return dict(zip(keys, value)) if type(value) is tuple else {keys[0]: value} if keys else {}
+
+
 def _is_prime_dimension(n: int) -> bool:
     """Whether n is a prime, 2 included (see _is_odd_prime)."""
     return n == 2 or _is_odd_prime(n)

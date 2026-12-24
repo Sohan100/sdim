@@ -8,7 +8,7 @@ import sys
 import numpy as np
 import pytest
 
-from sdim import Circuit, Program, _backend, _circuit_core, _core_reference, write_circuit
+from sdim import Circuit, Program, _backend, _circuit_core, _core_reference, _frame_forward, write_circuit
 from sdim.stim_io import from_stim
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
@@ -53,7 +53,7 @@ def both(make, calls, monkeypatch):
         with monkeypatch.context() as patch:
             patch.setenv("SDIM_FRAME_EVENTS", "1")
             patch.setattr(_circuit_core, "few_detectors", way)
-            patch.setattr(_circuit_core, "takes_few", lambda store: True)
+            patch.setattr(_frame_forward, "takes_few", lambda store: True)
             results.append(told(Program(make()), calls))
     assert results[0] == results[1]
     return sum(used)
@@ -103,7 +103,7 @@ def test_the_circuit_of_the_reference_shot():
 
 
 def test_a_change_after_the_call(monkeypatch):
-    monkeypatch.setattr(_circuit_core, "takes_few", lambda store: True)
+    monkeypatch.setattr(_frame_forward, "takes_few", lambda store: True)
     monkeypatch.setenv("SDIM_FRAME_EVENTS", "1")
     c = Circuit(1, 3)
     c.add_gate("X", 0)
@@ -120,7 +120,7 @@ def test_a_change_after_the_call(monkeypatch):
 
 
 def test_tables_that_change(monkeypatch):
-    monkeypatch.setattr(_circuit_core, "takes_few", lambda store: True)
+    monkeypatch.setattr(_frame_forward, "takes_few", lambda store: True)
     monkeypatch.setenv("SDIM_FRAME_EVENTS", "1")
     c = Circuit(1, 3)
     c.add_gate("N1", 0, pauli_probs={(1, 0): 1.0})

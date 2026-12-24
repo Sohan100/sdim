@@ -28,6 +28,7 @@ from ._poisson_rates import RATE_BITS, neg_log_ratio, subgroup_rate
 from ._poisson_tables import choice_table, count_table
 from ._sampling import _check_bit_packed, _sample_dtype
 from .circuit import _OperationStore, operations_of
+from .gatedata import _held_params
 from .tableau.tableau_prime import PendingIdentity
 
 _N2 = 18
@@ -231,10 +232,7 @@ class _Kinds:
 
     @staticmethod
     def params(head: tuple, value) -> dict:
-        if type(value) is dict:
-            return value
-        keys = head[4]
-        return dict(zip(keys, value)) if type(value) is tuple else {keys[0]: value} if keys else {}
+        return _held_params(head, value)
 
     def store_row(self, head: tuple, value, gate: int):
         return self.noise(self.params(head, value), gate == _N2)
@@ -824,6 +822,14 @@ def _circuit_core():
     return module
 
 
+def takes_few(store) -> bool:
+    """
+    Whether few_detectors of _circuit_core is the faster way for an open store. FrameForward reads the arrays about as fast, but it writes loops
+    out, and there are no arrays yet for a text that has only been read as an object.
+    """
+    return store.unread is not None or store.folded and len(store.rows) >= 32 * 512
+
+
 def few_detectors(program, shots: int, dtype, bit_packed: bool):
     """
     The caller holds the lock of the program.
@@ -858,7 +864,7 @@ def few_detectors(program, shots: int, dtype, bit_packed: bool):
         if kept is not None and kept[0][0] is store:
             # A round more of a loop leaves the number of rows as it was, but then the store is folded again.
             plan = kept[1] if not store.folded and kept[0] == (store, len(store.rows), pending, n, q, False) else None
-        if (plan is None and shots < _TABLE_SHOTS[q > 2] and _circuit_core().takes_few(store)
+        if (plan is None and shots < _TABLE_SHOTS[q > 2] and takes_few(store)
                 and (made := _circuit_core().few_detectors(circuit, shots, n, dtype, bit_packed))):
             det, obs, state["_pending_reference"] = made
             state["_reference_records"] = state["_measurement_results"] = None

@@ -349,7 +349,7 @@ def test_the_ancilla_of_circuits_that_could_share_their_arrays(monkeypatch):
 def test_a_circuit_from_a_file(q, join, used, monkeypatch, tmp_path):
     """Its detector shots run on the object of the store, which has read no gates before the change."""
     monkeypatch.setenv("SDIM_FRAME_EVENTS", "1")
-    monkeypatch.setattr(_circuit_core, "takes_few", lambda store: True)
+    monkeypatch.setattr(_frame_forward, "takes_few", lambda store: True)
     write_circuit(_body(q), "c.chp", directory=str(tmp_path))
     for what in ("prob", "qudit"):
         for first in (0, 1):

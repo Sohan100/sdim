@@ -6320,8 +6320,7 @@ class Program:
                 changed and nothing was drawn.
         """
         circuits = self.circuits
-        if (type(self) is not Program or self._pending_reference is not None
-                or Program.measurement_results is not _PROGRAM_RESULTS
+        if (type(self) is not Program or Program.measurement_results is not _PROGRAM_RESULTS
                 or Program.stabilizer_tableau is not _PROGRAM_TABLEAU
                 or type(circuits) is not list or len(circuits) != 1 or type(circuits[0]) is not Circuit):
             return None
@@ -6340,7 +6339,8 @@ class Program:
         if ran is None:
             return None
         state = self.__dict__
-        state["_stabilizer_tableau"] = None
+        # The results and the tableau of an earlier reference shot that nobody has read are replaced too.
+        state["_pending_reference"] = state["_stabilizer_tableau"] = None
         state["_lazy_tableau"], records = ran
         state["_measurement_results"] = None
         state["_reference_records"] = _FlatShotRecords(initial.num_qudits, records)

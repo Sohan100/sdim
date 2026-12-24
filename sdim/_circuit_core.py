@@ -22,7 +22,7 @@ from . import gatedata
 from ._lazy_jit import thread_count
 from ._sampling import _sample_dtype
 from .pauli_channel import pauli_table_sampler
-from .gatedata import GateData, _is_prime_dimension, _pauli_product, parse_pauli_product
+from .gatedata import GateData, _held_params, _is_prime_dimension, _pauli_product, parse_pauli_product
 from .tableau import tableau_runner
 from .tableau._draws import measurement_outcome, outcome_generator, stock_getrandbits
 
@@ -611,12 +611,10 @@ def core_of_store(store, num_qudits: int, dimension: int):
     native = _backend._native()
     if native is None or type(num_qudits) is not int or type(dimension) is not int:
         return None
-    from ._frame_forward import _Kinds      # which takes long to import, and reading a file doesn't need it
-
     objects: list = []
 
     def kind_of(gate, head, value):
-        return _engine_kind(gate, _Kinds.params(head, value), dimension, objects)
+        return _engine_kind(gate, _held_params(head, value), dimension, objects)
 
     try:
         core = native._CircuitCore.from_store(store.folded_store(), num_qudits, dimension, kind_of)
@@ -656,14 +654,6 @@ def held_core(circuit):
         if seen == (store.version, len(store.rows)) and not store.pending:
             store.kept_core = *seen, found
             return found
-
-
-def takes_few(store) -> bool:
-    """
-    Whether few_detectors is the faster way for an open store. FrameForward reads the arrays about as fast, but it writes loops
-    out, and there are no arrays yet for a text that has only been read as an object.
-    """
-    return store.unread is not None or store.folded and len(store.rows) >= 32 * 512
 
 
 def few_detectors(circuit, shots: int, n: int, dtype, bit_packed: bool):
