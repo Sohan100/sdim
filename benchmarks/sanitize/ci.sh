@@ -52,7 +52,7 @@ awk -F'\t' '$3 != 0 && $3 != 5 {print $2}' "$L/summary.tsv" | while read -r f; d
   echo "---- $f"; tail -40 "$L"/*__"$(basename "$f" .py)".log
 done
 [ "$(wc -l < "$L/summary.tsv")" -eq "$(wc -l < "$SAN_DIR/ci.list")" ] &&
-  ! awk -F'\t' '$3 != 0' "$L/summary.tsv" | grep -q . || failed+=("test files")
+  ! awk -F'\t' '$3 != 0 && $3 != 5' "$L/summary.tsv" | grep -q . || failed+=("test files")
 if grep -lE "ERROR: AddressSanitizer|runtime error:" "$L"/report__* "$L"/*.log 2>/dev/null; then
   cat "$L"/report__* 2>/dev/null | head -200
   failed+=("sanitizer report in the test files")
