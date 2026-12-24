@@ -1351,10 +1351,10 @@ def frame_sampler(program, shots: int, detectors: bool, bit_packed: bool, reset_
 
 
 # Raw records of circuits with more operations than this come from the forward run here, and shorter ones from the tables of
-# sdim._measurement_records. The forward run doesn't write loops out: its first call is faster and takes less memory. The
-# tables are faster for later calls and for many shots of a short circuit. The two draw other rows for a seed, so the rule
+# sdim._measurement_records. The forward run doesn't write loops out: its first call is faster on codes and takes less memory.
+# The tables are faster for later calls, and for all calls of a random circuit. The two draw other rows for a seed, so the rule
 # only counts operations, which are as many in every form of a circuit.
-_LONG = 1 << 20
+_LONG = 1 << 22
 
 
 def is_long(circuits: list) -> bool:
