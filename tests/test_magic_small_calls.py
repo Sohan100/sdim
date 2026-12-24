@@ -631,3 +631,16 @@ def test_threads_that_share_a_new_sampler_get_each_row_once():
         t.join()
     got = np.concatenate([np.concatenate(p, axis=1) for p in parts])
     assert np.array_equal(got[np.lexsort(got.T)], whole[np.lexsort(whole.T)])
+
+
+def test_the_model_and_arrays_of_a_compiled_circuit_are_made_once():
+    """`_model` and `_arrays` are made at the first read, and no `__getattr__` slows the other attributes down."""
+    circuit = from_stim("H 0\nT 0\nDEPOLARIZE1(0.1) 0\nT_DAG 0\nH 0\nM 0\nDETECTOR rec[-1]\n")
+    assert not hasattr(magic.MagicSampler, "__getattr__")
+    sampler = magic.compile_sampler(circuit, seed=1)
+    if sampler._compiled is not None:
+        assert "_model" not in sampler.__dict__ and "_arrays" not in sampler.__dict__
+    assert sampler._model is sampler._model and sampler._arrays is sampler._arrays
+    assert "_model" in sampler.__dict__ and "_arrays" in sampler.__dict__
+    with pytest.raises(AttributeError):
+        sampler._no_such_name

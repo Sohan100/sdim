@@ -4993,6 +4993,25 @@ def _kept_seed(seed) -> np.random.SeedSequence:
                                   n_children_spawned=seq.n_children_spawned)
 
 
+class _Later:
+    """
+    An attribute of a `MagicSampler` that is made from its `_CompiledCircuit` when somebody reads it before it is set.
+
+    A `__getattr__` of the class would do the same, but it makes every read of an attribute slower, about 0.5 us in a call.
+    """
+
+    def __init__(self, make):
+        self._make = make
+
+    def __set_name__(self, owner, name):
+        self._name = name
+
+    def __get__(self, sampler, owner=None):
+        if sampler is None:
+            return self
+        return sampler.__dict__.setdefault(self._name, self._make(sampler._compiled))
+
+
 class MagicSampler:
     """
     Draws batches of detector and observable values of a noisy Clifford+T circuit, exactly.
@@ -5079,7 +5098,7 @@ class MagicSampler:
     def __init__(self, model: MagicModel, seed: int | Sequence[int] | np.random.SeedSequence | None = None,
                  dtype=np.int64):
         # The `_CompiledCircuit` that draws the first small calls, with `_model` and `_arrays` made when somebody
-        # reads them (`__getattr__`).
+        # reads them (`_Later`).
         self._compiled = compiled = model if type(model) is _CompiledCircuit and model.prepare() else None
         if compiled is not None:
             self._dimension = compiled.dimension
@@ -5155,16 +5174,8 @@ class MagicSampler:
         self._counters = {"shots": 0, "fired_shots": 0, "postselected": 0, "discarded": 0}
         self._lock = threading.RLock()  # `_or_go_back` takes it, also inside itself, and nothing below that does
 
-    def __getattr__(self, name):
-        # Only for what `__init__` has not set: the model and the arrays of a circuit that C++ holds.
-        if name == "_model":
-            value = self._compiled.parts()[0]
-        elif name == "_arrays":
-            value = self._compiled.arrays()
-        else:
-            raise AttributeError(f"{type(self).__name__!r} object has no attribute {name!r}", name=name, obj=self)
-        self.__dict__[name] = value
-        return value
+    _model = _Later(lambda compiled: compiled.parts()[0])
+    _arrays = _Later(lambda compiled: compiled.arrays())
 
     @staticmethod
     def _keep_rows(model):
