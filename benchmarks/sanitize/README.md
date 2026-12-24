@@ -39,3 +39,24 @@ Some failures under the sanitizers are expected:
 These tests pass on the uninstrumented `fortify` build.
 
 The build always passes `-fno-stack-protector`, because nanobind's `nanobind_add_module` adds it in optimized builds. ASan covers stack overflows instead. `PROTECT_STACK` alone would not change that with this GCC, whose stack protector is off by default; it needs `-fstack-protector-strong` as well. The cost of both, measured on b11 with `protect_stack_*`, is within ±1% (`RESULTS-b11.md`). The product build is unchanged.
+
+## Known gaps in the kernels' argument checks
+
+The native kernels check the lengths and shapes that they can check in constant time. They do not read elements to check arguments. The inputs below can still make a kernel read or write out of bounds. They can be passed only by calling `sdim._native` directly, and they stay open for 2.1. Argument numbers count from 0. The list comes from replaying recorded calls with one argument damaged, so it covers only the kernels that the recordings called.
+
+Lengths that follow from the contents of other arrays:
+
+- `dem_fast_bits`, arguments 12 and 15
+- `fire_listed`, `block_of` and `pack`
+- `flip_run_bits` and `flip_run_mod`, `flips`, `rates` and `total`
+- `pack_sizes`, arguments 0 and 4
+- `pauli_pack_qubits` and `pauli_pack_qudits`, `words`
+- `pauli_rows_qubits` and `pauli_rows_qudits`, argument 2
+- `pauli_run_qudits`, arguments 2 and 3
+- `pauli_tiles_digits`, argument 2
+- `point_compile`, `records`
+- `poisson_marks`, `cells`, `counts` and `entry`
+
+Element values, also after a conversion of the dtype: `replay_fired` and `point_run`.
+
+Reversed or strided views also fail in some kernels.
