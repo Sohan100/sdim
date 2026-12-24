@@ -103,8 +103,8 @@ def _same(a, b):
 
 @pytest.mark.parametrize("d", (2, 3, 5))
 def test_operators_give_the_law_of_the_decisions(d):
-    """Without noise, for every circuit whose T gates commute, those included whose decisions sdim refuses."""
-    refused = served = axes = 0
+    """Without noise, for every circuit whose T gates commute, those included whose decisions the state engine draws."""
+    born = coset = axes = 0
     for seed in range({2: 500, 3: 250, 5: 120}[d]):
         c, records = _random(d, seed, 4 if d == 2 else 3 if d == 3 else 2, fault=False)
         plain, exprs = _decision_expressions(c, list(range(records)))
@@ -120,13 +120,12 @@ def test_operators_give_the_law_of_the_decisions(d):
         assert table.decisions.tolist() == [k for k in range(records) if not single[k]]
         _same(_law_of(table, an.axis_weight, {}, {}, d), _record_law(c, table.decisions, False))
         axes += len(table.axes) > 0 and len(table.decisions) > 0
-        try:
-            c2 = _declared(c, records)
-            compile_segment(c2, Consume(decisions=True))
-            served += 1
-        except MagicCircuitError as error:
-            refused += error.code in ("BORN_DECISION", "QUBIT_ROTATED_DECISION")
-    assert served > 20 and refused > 10 and axes > 20, (served, refused, axes)
+        segment = compile_segment(_declared(c, records), Consume(decisions=True))
+        kinds = [row.kind for row in segment.decision_table]
+        assert [kind == "deterministic" for kind in kinds] == single
+        born += "born" in kinds
+        coset += "born" not in kinds
+    assert coset > 20 and born > 10 and axes > 20, (coset, born, axes)
 
 
 def _declared(c, records):
@@ -140,7 +139,7 @@ def _declared(c, records):
 @pytest.mark.parametrize("d", (2, 3, 5))
 def test_operators_and_totals_give_the_law_of_a_group(d):
     """With sure faults: the totals of the group turn the axes and shift the values."""
-    seen = turned = 0
+    seen = turned = born = 0
     for seed in range({2: 700, 3: 400, 5: 250}[d]):
         c, records = _random(d, seed, 4 if d == 2 else 3 if d == 3 else 2)
         try:
@@ -150,7 +149,7 @@ def test_operators_and_totals_give_the_law_of_a_group(d):
         table = segment._decision_operators
         assert table is segment._decision_operators
         kinds = [row.kind for row in segment.decision_table]
-        assert table.decisions.tolist() == [k for k, kind in enumerate(kinds) if kind == "coin"]
+        assert table.decisions.tolist() == [k for k, kind in enumerate(kinds) if kind != "deterministic"]
         if table.axes.shape[1] // 2 > {2: 9, 3: 6, 5: 4}[d] or not len(table.decisions):
             continue
         r = segment.run(3, seed=1)
@@ -159,7 +158,8 @@ def test_operators_and_totals_give_the_law_of_a_group(d):
         _same(_law_of(table, segment._model._axes.axis_weight, T, F, d), _record_law(c, table.decisions, True))
         seen += 1
         turned += bool(T)
-    assert seen > 40 and turned > 10, (seen, turned)
+        born += "born" in kinds
+    assert seen > 40 and turned > 10 and born > 10, (seen, turned, born)
 
 
 @pytest.mark.parametrize("d", (2, 3, 65537, 2147483629))
@@ -256,8 +256,11 @@ def test_live_random_decisions_and_contents_are_xtims():
         except MagicCircuitError:
             continue
         runs = [s.run(1, seed=1) for s in segments]
+        # A coset has one coin space for a set of faults. A Born decision has none, and there only the operators count.
+        coset = all(row.kind != "born" for row in segments[0].decision_table)
         mine.append((segments[0]._decision_operators.decisions.tolist(),
-                     [str(sorted(r.group_law(0).basis, key=str)) for r in runs], [r._group_plans[0][0] for r in runs]))
+                     [str(sorted(r.group_law(0).basis, key=str)) for r in runs] if coset else None,
+                     [r._group_plans[0][0] for r in runs]))
         texts.append([to_stim(copy) for copy in copies])
     theirs = run_xtim("""
         import xtim.port as port
@@ -276,19 +279,22 @@ def test_live_random_decisions_and_contents_are_xtims():
                 out.append(None)
         _out(out)
     """, texts=texts)
-    served = equal = split = 0
+    served = equal = split = born = 0
     for (random, laws, contents), found in zip(mine, theirs):
         if found is None:
             continue
         served += 1
         assert random == found[0]
+        if laws is None:
+            born += 1
+            continue
         pairs = list(itertools.combinations(range(len(laws)), 2))
         for a, b in pairs:
             if laws[a] != laws[b]:
                 split += 1
                 assert contents[a] != contents[b] and found[1][a] != found[1][b]
         equal += all((contents[a] == contents[b]) == (found[1][a] == found[1][b]) for a, b in pairs)
-    assert served > 200 and split > 10 and equal > 0.7 * served, (served, split, equal)
+    assert served - born > 200 and born > 20 and split > 10 and equal > 0.7 * (served - born), (served, born, split, equal)
 
 
 def test_live_operators_and_law_of_born_decisions():

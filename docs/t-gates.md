@@ -173,7 +173,7 @@ shepherd samples tasks with T gates in dense batches, since the exact sampler ha
 
 xtim's twirl sampler samples a detector that is random without noise as a gauge detector, and its `detector_error_model()` refuses it (`XtimDemError`). sdim refuses it in every function of `sdim.magic` (`NONDETERMINISTIC_DETECTOR`, `err.twirl_class` is None).
 
-Not covered, so not offered: at q = 2, decisions on a T axis whose law is not uniform on a coset (`QUBIT_ROTATED_DECISION`, section 24.9 of `MAGIC.md`), which xtim samples as its `BORN` columns, and at every q, decisions whose law is a cubic exponential sum (`BORN_DECISION`, section 24.4).
+`decision_model` and `compile_decision_sampler` do not cover decisions on a T axis whose law is not uniform on a coset, xtim's `BORN` columns. They refuse them with `QUBIT_ROTATED_DECISION` at q = 2 and `BORN_DECISION` at odd q (sections 24.4 and 24.9 of `MAGIC.md`). `sdim.port` and `sdim.attempts` draw them.
 
 ## Merged rotations
 
@@ -826,7 +826,7 @@ sampler = compile_decision_sampler(c, ["rec[0]"], seed=1)
 detectors, observables, decisions = sampler.sample(10_000)
 ```
 
-What is accepted: everything `sdim.magic` accepts, plus decisions that pass condition (D1) of section 7. Their law with the detectors is uniform on a coset for every fault set (Theorem 24.1), so the sampler is exact. A decision that reads a T-rotated axis in a way that fails (D1), such as `H; T; H_INV; M`, has Born probabilities given by cubic exponential sums with no closed form, and is refused with `BORN_DECISION`. xtim samples the q = 2 case of such records as its `BORN` columns, and sdim refuses it with `QUBIT_ROTATED_DECISION`. At q = 2 a record on a T axis can still be a plain coin, or a coin tied to other records and detectors, and those are sampled exactly (Theorem 24.5). For a small circuit with Born records a state vector gives the law. sdim has no public function for that.
+What is accepted: everything `sdim.magic` accepts, plus decisions whose law with the detectors is uniform on a coset for every fault set. These are the ones that pass condition (D1) of section 7 (Theorem 24.1), and records on a T axis that are plain coins, or coins tied to other records and detectors (Theorem 24.5 at q = 2 and Theorem 24.6 at odd q). The sampler is exact. A record such as that of `H; T; H_INV; M` has Born probabilities, at odd q cubic exponential sums with no closed form, and is refused with `BORN_DECISION`, at q = 2 with `QUBIT_ROTATED_DECISION`. `sdim.port.compile_segment(circuit, Consume(decisions=True))` and `compile_attempts(circuit, stages, decisions=True)` draw these too, xtim's `BORN` columns, with a state vector of the qudits that have to stay open. Its size grows as a power of q, and a circuit that needs too much is refused with `STATE_TOO_LARGE`.
 
 `sdim.port` and `sdim.attempts` return the decisions too: `compile_segment(c, Consume(detectors=True, decisions=True)).run(shots, seed).decisions`, and `compile_attempts(c, stages, decisions=True)`, whose `compile_sampler(seed).sample(shots)` gives them as its third array. The values are raw residues mod q, xtim's bits at q = 2. With decisions the detectors come from another stream, so a seed gives other rows than without them. `Segment.decision_table` lists what each decision is without noise: its kind, its record expression, its value with all coins 0, and the coins it reads.
 
@@ -879,7 +879,7 @@ A `BranchedCircuit` holds segments, some guarded by `input[i] == v` on digits of
 | `port.Consume(decisions=True)`, `Result.decisions` | `sdim.port.Consume(decisions=True)`, `Result.decisions`, `Result.group_decisions` |
 | `Result.signs`, `Result.group_signs`, `Result.group_prefix`, `Segment.plan_structure` | the same names, with `Consume(output=True)` |
 | `Result.group_outcomes` | `Result.group_outcomes(g)`, per shot of the group |
-| `Segment.born_dec` | `Segment.decision_table` (sdim refuses the Born ones, so its rows are deterministic or coins). The operators are in the internal `Segment._decision_operators` |
+| `Segment.born_dec` | `Segment.decision_table`, whose rows are of the kind `deterministic`, `coin` or `born`. The operators are in the internal `Segment._decision_operators` |
 | `Result.group_plan_content` | the internal `Result._group_plans`, per group the totals of its axes as bytes and their digest |
 | `record_report()["classes"]` | `DecisionModel.classes` (`deterministic`, `coin`) and `ExpectationModel.classes` |
 | `NOISELESS_PREFIX_CONTRACT` | `compile_decision_sampler(..., compress=False)` on a noiseless circuit |

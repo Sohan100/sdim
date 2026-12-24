@@ -55,15 +55,19 @@ def _random(d, seed, noise=True, measure=True):
         c.add_gate(("M", "M_X")[int(rng.integers(2))], q)
     if not records:
         return c, n_out, []
-    classes = decision_model(c, list(range(records))).classes
+    copy = Circuit(n, d)
+    copy.operations.extend(c.operations)
+    for k in range(records):
+        copy.add_gate("DECISION", index=k, rec=k - records)
+    classes = [row.kind for row in compile_segment(copy, Consume(decisions=True)).decision_table]
     declared = []
     for k, name in enumerate(classes):
         if name == "deterministic":
             c.add_gate("DETECTOR", expr=f"rec[{k}]")
             declared.append(k)
     for k, name in enumerate(classes):
-        if name == "coin" and rng.random() < 0.8:
-            c.add_gate("DECISION", index=len([x for x in declared if classes[x] == "coin"]), rec=k - records)
+        if name != "deterministic" and rng.random() < 0.8:
+            c.add_gate("DECISION", index=len([x for x in declared if classes[x] != "deterministic"]), rec=k - records)
             declared.append(k)
     return c, n_out, declared
 
@@ -129,7 +133,7 @@ def test_signs_are_those_of_the_state_vector(d, part):
             c, n_out, declared = _random(d, seed)
             segment = compile_segment(c, Consume(detectors=True, decisions=True, groups=True, output=True))
         except MagicCircuitError as error:
-            assert error.code in ("NONCOMMUTING_T_GATES", "BORN_DECISION", "QUBIT_ROTATED_DECISION",
+            assert error.code in ("NONCOMMUTING_T_GATES",
                                   "FAULT_BETWEEN_MERGED_GATES", "NONDETERMINISTIC_DETECTOR"), (seed, error)
             continue
         served += 1

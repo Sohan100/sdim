@@ -97,7 +97,8 @@ values agree with xtim's in law, not row for row.
 ## Decisions
 
 `compile_attempts(circuit, stages, decisions=True)` reads the `DECISION` records of the circuit too. The
-program's sampler is then the one of `sdim.magic.compile_decision_sampler`, whose `sample` returns
+program's sampler is then the one of `sdim.magic.compile_decision_sampler`, or a state vector for a circuit with
+a Born decision (`sdim.port` has the same rule), whose `sample` returns
 (detectors, observables, decisions), the decisions as raw values mod q. `sample_until_accept` reads the
 detectors of that stream. The law of the attempts is the same with and without decisions, but the two
 streams differ, so a seed gives other rows. Without `decisions=True` a program ignores `DECISION`
@@ -226,7 +227,8 @@ class AttemptProgram:
         text_sha256 (str or None): The SHA-256 of the source circuit in the .chp format, before
             `p_factor`, as hexadecimal digits. Two programs with the same value sample the same
             circuit, so it tells whether a stored result belongs to a circuit. None for a model.
-        decisions: With `decisions=True` the `sdim.magic.DecisionModel` that is sampled, otherwise None.
+        decisions: With `decisions=True` the `sdim.magic.DecisionModel` that is sampled, or an object with its
+            `model`, `classes` and `compile_sampler` for a circuit with a Born decision, otherwise None.
     """
 
     __slots__ = ("model", "backend", "dimension", "num_detectors", "stage_of_detector", "num_stages",
@@ -530,7 +532,8 @@ def compile_attempts(source, stage_of_detector, *, num_stages=None, p_factor: fl
         AttemptRefusal: `ATTEMPT_STAGE_MAP` for a stage map that does not fit, and
             `ATTEMPT_ACCEPT_NOT_PROVABLE` when a mechanism gives a harmless fault with probability 0.
         MagicCircuitError: As `sdim.magic.analyze` raises, for a circuit with non-Clifford gates
-            that is refused, and as `sdim.magic.decision_model` raises with `decisions=True`.
+            that is refused. With `decisions=True` as `sdim.magic.decision_model` raises, except for a Born decision,
+            and `STATE_TOO_LARGE` for one whose shots need too large a state.
         ValueError: As `DetectorErrorModel.from_circuit` raises, for a Clifford circuit with a
             detector that is random without noise.
         TypeError: If `source` is of another type.
@@ -559,8 +562,8 @@ def _compile_attempts(source, stage_of_detector, num_stages, p_factor, merge: bo
     if decisions:
         if not isinstance(source, Circuit):
             raise TypeError(f"decisions=True reads the DECISION records of a Circuit, not a {type(source).__name__}")
-        from .magic import decision_model
-        decided = decision_model(source, merge=merge)
+        from ._born_decisions import port_decisions
+        decided = port_decisions(source, merge=merge)
         mdl, backend = decided.model, "magic"
     else:
         mdl, backend = _model_of(source, merge, names)

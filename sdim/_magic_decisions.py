@@ -8,12 +8,12 @@ detectors and observables. sdim takes the decisions as expressions over the reco
 their raw values in Z_q: the values the records combine to, not shifts from a reference shot.
 
 What is accepted. The circuit must be accepted by `sdim.magic` (the T gates commute and every
-detector and observable is deterministic without noise). Each decision must pass condition (D1)
-of section 7 of the note. Its noiseless value is then a uniform coin on a coset over F_q (or a
-constant), and with noise the joint law of the detectors, observables and decisions is uniform on
-a coset for every fault set (Theorem 24.1). A decision that fails (D1) reads a T-rotated axis with
-a law that is not uniform: its Born probabilities are exponential sums of a cubic phase, which
-have no closed form over F_q at q >= 3, and it is refused by name (`BORN_DECISION`).
+detector and observable is deterministic without noise). The joint law of the detectors, observables
+and decisions must be uniform on a coset for every fault set. It is when each decision passes
+condition (D1) of section 7 of the note (Theorem 24.1), and also for some decisions that fail it and
+read a T-rotated axis (Theorem 24.5 at q = 2 and Theorem 24.6 at odd q). Other decisions have Born
+probabilities, at q >= 3 exponential sums of a cubic phase with no closed form over F_q, and are refused
+by name (`BORN_DECISION`, at q = 2 `QUBIT_ROTATED_DECISION`). `sdim.port` draws them with a state vector.
 
 How it works. The decisions are appended to a copy of the circuit as extra observables, and the
 sweep of `sdim.magic` gives their rows img, zeta and c with no determinism test on them. The coin
@@ -34,6 +34,7 @@ no table is indexed by a residue.
 
 from __future__ import annotations
 
+import itertools
 import operator
 import re
 from collections.abc import Sequence
@@ -50,6 +51,10 @@ from .magic import (CosetLaw, MagicCircuitError, MagicSampler, _add_row, _analyz
                     _terms, _true_kappa)
 
 __all__ = ["DecisionModel", "DecisionSampler", "compile_decision_sampler", "decision_model"]
+
+# The Born test at odd q looks at no more than so many combinations of decisions, each up to a factor. A circuit with
+# more is refused without it.
+MAX_SEARCH = 4096
 
 _REC = re.compile(r"\brec\s*\[\s*([+-]?)\s*(\d+)\s*\]")
 _NUM = re.compile(r"^\s*([+-]?\s*\d+)\s*(?:\*\s*)?$")
@@ -246,7 +251,8 @@ class DecisionModel:
         reference (np.ndarray): r_k, a point of the noiseless law of the decisions (equal to
             the decision when it is deterministic).
         coin_rows (list[dict]): zeta'_k, the coin row of each decision over the gauge columns
-            of `model.analysis`. At q = 2 it is f_0 of (24.16), or the gauge row zeta_k for a
+            of `model.analysis`. At odd q the columns `num_gauge_columns` + k after them are the coins of
+            the decisions that fail (D1) and are coins all the same (Theorem 24.6). At q = 2 it is f_0 of (24.16), or the gauge row zeta_k for a
             decision that fails (D1) and is a coin all the same.
     """
 
@@ -552,8 +558,9 @@ def _decision_rows(an, n_real: int, n_dec: int) -> tuple:
     gauge rows kappa_g of `sdim.magic._net_run_kappas`, as in the determinism test.
 
     Returns:
-        tuple: (coin_rows, born, reference): zeta'_k as dicts, the decisions that fail (D1), and
-            r_k (q >= 5) or None (q = 3, where `_reference_q3` computes it).
+        tuple: (coin_rows, forms, reference): zeta'_k as dicts, the quadratic form of (24.1) per decision as
+            {(column, column): value}, which is empty for one that passes (D1), and r_k (q >= 5) or None (q = 3,
+            where `_reference_q3` computes it).
     """
     d = int(an.dimension)
     lam = int(an.lam)
@@ -589,8 +596,103 @@ def _decision_rows(an, n_real: int, n_dec: int) -> tuple:
                         quad[k][key] = v
                     else:
                         quad[k].pop(key, None)
-    born = [k for k in range(n_dec) if quad[k]]
-    return coin, born, (np.array(ref, dtype=np.int64) if d > 3 else None)
+    return coin, quad, (np.array(ref, dtype=np.int64) if d > 3 else None)
+
+
+def _is_in_span(row: dict, basis: list, d: int) -> bool:
+    """Whether a row is in the span of the rows of `_row_reduce`."""
+    row = dict(row)
+    for vector in basis:
+        pivot = min(vector)
+        if row.get(pivot):
+            _add_row(row, vector, -row[pivot], d)
+    return not row
+
+
+def _born_decisions(an, n_real: int, coin: list, forms: list, noise: bool) -> list:
+    """
+    The decisions of the combinations c with A_c != 0 whose characteristic function (24.7) can be nonzero (Theorem 24.6).
+
+    With noise this asks for every set of faults, also for those that the noise of the circuit cannot give. Then c is one
+    of them when zeta'_c is in the span of the rows kappa_g of the axes that c or some detector reads. Without
+    noise zeta'_c has to be in the image of A_c.
+    """
+    d, n_dec = int(an.dimension), len(coin)
+    if not any(forms):
+        return []
+    ptr, target, value = an.img_ptr.tolist(), an.img_target.tolist(), an.img_value.tolist()
+    reads: list = [[] for _ in range(n_dec)]
+    checked, kappa = set(), {}
+    for g in range(len(ptr) - 1):
+        for e in range(ptr[g], ptr[g + 1]):
+            if target[e] < n_real:
+                checked.add(g)
+            else:
+                reads[target[e] - n_real].append((g, value[e]))
+            kappa[g] = None
+    for g in kappa:
+        kappa[g] = _true_kappa(an, g)
+    # The combinations with zeta'_c in the span of all rows kappa.
+    width = int(an.num_gauge_columns)
+    rows = _row_reduce(kappa.values(), d)
+    found = _row_reduce([*rows, *({**coin[k], width + k: 1} for k in range(n_dec))], d)
+    kernel = [{t - width: y for t, y in row.items()} for row in found if min(row) >= width]
+
+    def combined(c: dict, parts: list) -> dict:
+        out: dict = {}
+        for k, y in c.items():
+            _add_row(out, parts[k], y, d)
+        return out
+
+    if not any(combined(c, forms) for c in kernel):
+        return []
+    if sum(d ** i for i in range(len(kernel))) > MAX_SEARCH:
+        return sorted({k for c in kernel for k in c if forms[k]})
+    fixed = _row_reduce([kappa[g] for g in checked], d)
+    born: set = set()
+    for n in range(len(kernel)):
+        # One combination of each line, with the coefficient 1 on the first vector that it holds.
+        for rest in itertools.product(range(d), repeat=len(kernel) - n - 1):
+            c = combined(dict(enumerate((1, *rest))), kernel[n:])
+            form = combined(c, forms)
+            if not form:
+                continue
+            if noise:
+                axes = combined(c, [dict(r) for r in reads])
+                span = _row_reduce([*fixed, *(kappa[g] for g in axes)], d)
+            else:
+                image: dict = {}
+                for (a, b), y in form.items():
+                    # The form counts a pair of columns once, so its matrix has half of y there.
+                    y = y if a == b else y * ((d + 1) // 2) % d
+                    image.setdefault(a, {})[b] = y
+                    image.setdefault(b, {})[a] = y
+                span = _row_reduce(image.values(), d)
+            if _is_in_span(combined(c, coin), span, d):
+                born.update(k for k in c if forms[k])
+    return sorted(born)
+
+
+def _free_columns(forms: list, first: int, d: int) -> list:
+    """
+    The coins of the decisions that fail (D1), as rows over the columns `first` + k (Theorem 24.6).
+
+    The entries of the forms A_k are coordinates of a linear map on the combinations of decisions, and a few of them
+    have the rank of all. Each is named by the first decision that needs it, so it does not depend on later ones.
+    """
+    taken: list = []
+    rows: list = []
+    for k, form in enumerate(forms):
+        rest = dict(form)
+        for _, pivot, vector in taken:
+            if rest.get(pivot):
+                _add_row(rest, vector, -rest[pivot], d)
+        if rest:
+            pivot = min(rest)
+            inverse = pow(rest[pivot], -1, d)
+            taken.append((k, pivot, {t: y * inverse % d for t, y in rest.items()}))
+        rows.append({first + i: form[pivot] for i, pivot, _ in taken if form.get(pivot)})
+    return rows
 
 
 def _reference_q3(an, n_real: int, coin: list) -> np.ndarray:
@@ -661,9 +763,10 @@ def decision_model(circuit: Circuit, decisions=None, *, merge: bool = True, comp
         DecisionModel: The model.
 
     Raises:
-        MagicCircuitError: The refusals of `sdim.magic.model`, and `BORN_DECISION` for a
-            decision that fails (D1): its noiseless law is not uniform on a coset and has no
-            closed form over F_q (section 24.4 of `MAGIC.md`). The message names the decisions.
+        MagicCircuitError: The refusals of `sdim.magic.model`, and `BORN_DECISION` (at q = 2
+            `QUBIT_ROTATED_DECISION`) for decisions whose law is not uniform on a coset for some set of
+            faults. It has no closed form over F_q (section 24.4 of `MAGIC.md`). The message names the
+            decisions. `sdim.port` and `sdim.attempts` draw them all the same.
         ValueError: If a decision expression refers to a record that does not exist.
     """
     with _gc_paused():
@@ -753,17 +856,20 @@ def _build_decision_model(circuit, decisions, merge, ports, compress, across, fr
         dm = _qubit_decision_model(plain, exprs, an, faults, merge, n_det, n_real, n_dec, port_rows, tied)
         dm._frame_checks = frame_checks
         return dm
-    coin, born, ref = _decision_rows(an, n_real, n_dec)
+    coin, forms, ref = _decision_rows(an, n_real, n_dec)
+    born = _born_decisions(an, n_real, coin, forms, bool(port_rows) or len(faults[1]) > 1)
     if born:
         names = [f"C{k}" for k in born]
         raise MagicCircuitError(
             "BORN_DECISION",
-            f"These decisions read a T-rotated axis with a law that is not uniform on a coset: "
+            "These decisions read a T-rotated axis with a law that is not uniform on a coset: "
             f"{', '.join(names[:20])}" + (" ..." if len(names) > 20 else "")
             + f". At q = {d} their Born probabilities are exponential sums of a cubic phase, which have no closed "
             "form over F_q, so sdim refuses them rather than loop over residues (section 24.4 of MAGIC.md). "
             "Undo the rotation before the measurement, or measure a Pauli that commutes with the T axes.",
             targets=tuple(names))
+    if any(forms):
+        coin = [{**row, **more} for row, more in zip(coin, _free_columns(forms, int(an.num_gauge_columns), d))]
     if ref is None:
         ref = _reference_q3(an, n_real, coin)
     chain_coin = _to_chain_coordinates(coin, _restart_rows(an), d)
@@ -1304,6 +1410,12 @@ class DecisionSampler:
         kinds = np.asarray(an.gauge_kind, dtype=np.int64)
         self._col_key = ((np.asarray(an.gauge_instruction, dtype=np.int64) + 1) * (1 << 34)
                          + np.asarray(an.gauge_qudit, dtype=np.int64) * 4 + kinds).astype(np.uint64)
+        extra = [k for k in cols if k >= self._n_cols]
+        if extra:
+            # A column of `_free_columns` is named by its decision, and no gauge event has such a key.
+            more = extra[-1] + 1 - self._n_cols
+            self._col_key = np.concatenate((self._col_key, np.arange(more, dtype=np.uint64) + np.uint64(1 << 63)))
+            self._n_cols += more
         if not len(self._col_key):
             self._col_key = np.zeros(1, dtype=np.uint64)
         self._lam = int(an.lam)

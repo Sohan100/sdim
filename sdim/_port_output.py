@@ -106,6 +106,7 @@ class OutputTable:
         analyses = [(an, (*faults[:4], np.zeros_like(faults[4]))) for an, faults in analyses]
         seen = np.logical_or.reduce([np.diff(faults[1]) > 0 for _, faults in analyses])
         z, x = (_build_model(an, faults, False, seen=seen) for an, faults in analyses)
+        self._faults = [faults[1:4] for _, faults in analyses]
         self.analysis = z._axes
         self._z, self.dimension = z, int(z.dimension)
         self._n_decisions = len(decisions)
@@ -129,6 +130,19 @@ class OutputTable:
             axis = np.repeat(np.arange(len(an.img_ptr) - 1), np.diff(an.img_ptr))
             self.paulis[axis[hit], np.asarray(an.img_target)[hit] - self.n_records + shift] = \
                 np.asarray(an.img_value)[hit] % self.dimension
+
+    def fault_entries(self) -> tuple:
+        """(unit fault, row, value, number of rows) of every total of a unit fault, the reads of the register included."""
+        parts, n = [], len(self.output)
+        for (ptr, target, value), second in zip(self._faults, (False, True)):
+            unit, target, value = np.repeat(np.arange(len(ptr) - 1), np.diff(ptr)), np.asarray(target), np.asarray(value)
+            read = (target >= self.n_records) & (target < self.n_records + n)
+            if second:
+                parts.append((unit[read], target[read] + n, value[read]))
+            else:
+                parts.append((unit, np.where(target >= self.n_records + n, target + n, target), value))
+        size = self.n_records + 2 * n + int(self.analysis.num_axes)
+        return (*(np.concatenate(p) for p in zip(*parts)), size)
 
     @property
     def num_mechanisms(self) -> int:

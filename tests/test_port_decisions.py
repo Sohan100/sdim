@@ -115,12 +115,14 @@ def test_what_is_not_declared_is_refused_and_stays_as_it_was():
     with pytest.raises(TypeError, match="DECISION records of a Circuit"):
         compile_segment(decision_model(c).model, Consume(decisions=True))
     assert compile_segment(_plain(c), Consume(decisions=True)).run(7, seed=0).decisions.shape == (7, 0)
-    born = Circuit(1, 2)
+    # Only a circuit with a random detector is refused for its law, and there the decision does not help.
+    bad = Circuit(1, 2)
     for name in ("H", "T", "H", "M"):
-        born.add_gate(name, 0)
-    born.add_gate("DECISION", index=0, rec=-1)
-    with pytest.raises(MagicCircuitError):
-        compile_segment(born, Consume(decisions=True))
+        bad.add_gate(name, 0)
+    bad.add_gate("DETECTOR", expr="rec[-1]")
+    bad.add_gate("DECISION", index=0, rec=-1)
+    with pytest.raises(MagicCircuitError, match="NONDETERMINISTIC_DETECTOR"):
+        compile_segment(bad, Consume(decisions=True))
 
 
 @pytest.mark.parametrize("d", (2, 3, 5))

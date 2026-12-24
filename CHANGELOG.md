@@ -991,6 +991,13 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
   accept them too, and more input frames of a carried state are served. Circuits that were accepted
   before give the same rows for a seed. Decisions with another law (xtim's `BORN`) are still refused
   with `QUBIT_ROTATED_DECISION`.
+- At odd q the same holds for decisions that read a rotated T axis and are coins all the same, for example a Born value
+  plus an independent uniform digit. They were refused with `BORN_DECISION` before (Theorem 24.6 of `MAGIC.md`).
+- `sdim.port` with `Consume(decisions=True)` and `compile_attempts(..., decisions=True)` take decisions with any
+  other law too, xtim's `BORN` columns, at every q. A state vector draws their shots, and its size grows as a power of q.
+  `Segment.decision_table` calls them `"born"`, and `Result.counters` gives the size of the state as `state_qudits`
+  and `state_bytes`. `group_law` and `group_outcomes` raise a ValueError for such a segment, since the law of a
+  group is no coset there. `decision_model` and `compile_decision_sampler` refuse these decisions as before.
 - `sdim.port.Consume(decisions=True)` returns the raw values of the `DECISION` records per shot in
   `Result.decisions` and for the first shot of each group in `Result.group_decisions`, and
   `Segment.decision_table` says what each decision is without noise. `compile_attempts(...,

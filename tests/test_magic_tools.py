@@ -171,6 +171,7 @@ def test_mode_and_strength_of_the_run():
 
 
 def test_text_plus_circuit():
+    from sdim._magic_decisions import _absolute
     from sdim.stim_io import from_stim, to_stim
 
     for d in (2, 5):
@@ -180,8 +181,13 @@ def test_text_plus_circuit():
         assert c.operations == before
         # The ancilla of the noisy measurement is a new qudit, and the records of c keep their meaning.
         assert joined.num_qudits == 3 and {op.qudit_index for op in joined.operations if op.name == "N1"} == {2}
-        assert [op.params["expr"] for op in joined.operations if op.name in ("DETECTOR", "LOGICAL_OBSERVABLE")] == [
-            "rec[0]", "rec[1]", "rec[2]"]
+        # `from_stim` counts records back from their own line, so compare the places that they mean.
+        places, count = [], 0
+        for op in joined.operations:
+            count += op.name == "M"
+            if op.name in ("DETECTOR", "LOGICAL_OBSERVABLE"):
+                places.append(_absolute(op.params["expr"], count, op.name))
+        assert places == ["rec[0]", "rec[1]", "rec[2]"]
         assert ("H 0" + c).operations[0].name == "H"
         with pytest.raises(TypeError):
             3 + c
