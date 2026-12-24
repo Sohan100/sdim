@@ -29,6 +29,10 @@ private until the owner has seen them.
   silently would be wrong. Keeping it needs a change of the store, decided together with the names.
   `from_stim` drops a tag on `REPEAT` while tags are off.
 
+**One item.** `sdim._repeat.append(circuit, item)` appends an instruction or block of a walk, so that
+`for item in walk(c): append(new, item)` gives the same circuit, the ancilla of Stim text included. A block whose
+ancilla collides moves it as `+=` does. The proposed public name is `Circuit.append`.
+
 **Error model block**, on the folded model of `error-model-from-circuit-core`.
 `DemRepeatBlock(repeat_count, body, shift_detectors)` with `type` `"repeat"`, `body_copy()`, `==` and `repr`. `body` is a
 model, and round i adds `i * shift_detectors` to its detectors. Walking the folded model yields mechanisms and blocks.
@@ -37,5 +41,5 @@ model, and round i adds `i * shift_detectors` to its detectors. Walking the fold
 `repeat n {`, the body with `error(p) D0 ...`, `shift_detectors k`, `}`. Without the flag the output is unchanged byte for byte. The text is
 fixed after the folded model's interface is known.
 
-**Public names to decide.** `sdim.CircuitRepeatBlock`, `Circuit.walk`, `Circuit.append_repeat` (or `Circuit.append`),
+**Public names to decide.** `sdim.CircuitRepeatBlock`, `Circuit.walk`, `Circuit.append_repeat`, `Circuit.append`,
 `DemRepeatBlock`, and whether tags on `REPEAT` should be kept and read from Stim text.

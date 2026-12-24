@@ -9,9 +9,9 @@ import pytest
 
 from sdim import Circuit, Program
 from sdim._backend import _native
-from sdim._repeat import CircuitRepeatBlock, append_repeat, walk
+from sdim._repeat import CircuitRepeatBlock, append, append_repeat, walk
 from sdim.circuit import CircuitInstruction, operations_of
-from sdim.stim_io import from_stim
+from sdim.stim_io import from_stim, to_stim
 
 LARGE = 2 ** 31 - 1
 DIMENSIONS = (2, 3, 4, LARGE)
@@ -461,25 +461,97 @@ def test_refusals():
     assert body == round_of()
 
 
-def test_ancilla_of_a_stim_circuit():
-    text = "M 0 1\nREPEAT 3 {\n MPP X0*X1\n}\n"
-    read = from_stim(text)
+def rebuilt(circuit, inside=False):
+    """The circuit made again from its walk, with `append`."""
+    made = Circuit(circuit.num_qudits, circuit.dimension)
+    for item in walk(circuit):
+        if inside and type(item) is CircuitRepeatBlock:
+            item = CircuitRepeatBlock(item.repeat_count, rebuilt(item.body_copy(), True))
+        append(made, item)
+    return made
+
+
+def same_circuit(a, b):
+    assert calls(a.operations) == calls(b.operations)
+    assert a.num_qudits == b.num_qudits
+    assert to_stim(a) == to_stim(b)
+
+
+def stim_lines(rng, width, records, depth):
+    """Stim lines that use the ancilla in several ways, and the records before and after them."""
+    out = []
+    for _ in range(rng.randrange(1, 5)):
+        if depth and rng.random() < 0.4:
+            before, count = records, rng.choice([1, 2, 3, 7])
+            inner, records = stim_lines(rng, width, records, depth - 1)
+            records = before + (records - before) * count
+            out += ["REPEAT %d {" % count, *inner, "}"]
+            continue
+        one, two = rng.randrange(width), rng.sample(range(width), 2)
+        with_record = ["HERALDED_ERASE(0.1) %d" % one, "M(0.1) %d" % one, "MXX(0.1) %d %d" % tuple(two),
+                       "MPP X%d*Z%d" % tuple(two), "MPAD 0", "MR %d" % one, "M %d" % one]
+        without = ["R %d" % one, "R %d" % width, "H %d" % one, "CX %d %d" % tuple(two),
+                   "CORRELATED_ERROR(0.1) X%d Y%d" % tuple(two)]
+        line = rng.choice(with_record if rng.random() < 0.3 else without)
+        records += line in with_record
+        out.append(line)
+    return out, records
+
+
+@pytest.mark.parametrize("text", ["M 0 1 2\nHERALDED_ERASE(0.1) 1", "M 0 1 2 3\nMXX(0.1) 3 0\nREPEAT 5 {\n MPAD 0\n}"])
+def test_walk_and_append_keep_the_ancilla(text):
+    circuit = from_stim(text)
+    same_circuit(rebuilt(circuit), circuit)
+
+
+def test_walk_and_append_of_random_stim_circuits():
+    for seed in range(300):
+        rng = random.Random(seed)
+        width, count = rng.choice([3, 4]), rng.choice([1, 2, 5, 30])
+        first = "\n".join(["M " + " ".join(map(str, range(width))), *stim_lines(rng, width, width, 1)[0]])
+        body = "\n".join(stim_lines(rng, width, 0, 1)[0])
+        circuit = from_stim(f"{first}\nREPEAT {count} {{\n{body}\n}}")
+        same_circuit(rebuilt(circuit), circuit)
+        same_circuit(rebuilt(circuit, inside=True), circuit)
+        # A body read on its own behind another circuit, with the ancilla where `+=` puts it.
+        appended, joined = from_stim(first), from_stim(first)
+        append(appended, CircuitRepeatBlock(count, from_stim(body)))
+        joined += from_stim(body) * count
+        same_circuit(appended, joined)
+
+
+def test_an_ancilla_that_is_used_moves():
+    read = from_stim("MPP X0*X1\n")
     mark = read._ancilla
-    built = Circuit(1, 2)
-    for item in walk(read):
-        if type(item) is CircuitRepeatBlock:
-            append_repeat(built, item)
-        else:
-            built.add_gate(item.gate_name, item.qudit_index, item.target_index, **item.params)
-    assert calls(built.operations) == calls(read.operations)
-    if _native() is not None:           # the Python reader unrolls, and then there is no block
-        assert built._ancilla == mark
-        # The ancilla is a data qudit of a wider circuit that uses it.
-        wide = Circuit(mark + 1, 2)
-        wide.add_gate("H", mark)
-        (block,) = [item for item in walk(from_stim(text)) if type(item) is CircuitRepeatBlock]
-        with pytest.raises(ValueError, match="ancilla"):
-            append_repeat(wide, block)
+    wide = Circuit(mark + 1, 2)
+    wide.add_gate("H", mark)
+    append(wide, CircuitRepeatBlock(3, read))
+    assert wide._ancilla == mark + 1 and wide.num_qudits == mark + 2
+    assert wide.operations[0].qudit_index == mark
+    assert all(mark not in (op.qudit_index, op.target_index) for op in wide.operations[1:])
+
+
+def test_the_attribute_of_the_ancilla_stays_out_of_circuits():
+    read = from_stim("MPP X0*X1\n")
+    for made in (rebuilt(read), Circuit(1, 2, [CircuitInstruction(read.gate_data, "H", 0)])):
+        append(made, CircuitRepeatBlock(2, read))
+        assert not any("_ancilla" in vars(op) for op in made.operations)
+    with pytest.raises(TypeError):
+        append(Circuit(1, 2), "H 0")
+
+
+class Box:
+    def __init__(self):
+        self.held = [1]
+
+
+def test_other_values_in_params_are_copied():
+    circuit = Circuit(1, 3)
+    circuit.add_gate("H", 0)
+    circuit.operations[0].params.update(box=Box(), seen={1})
+    next(walk(circuit)).params["box"].held.append(2)
+    next(walk(circuit)).params["seen"].add(2)
+    assert circuit.operations[0].params["box"].held == [1] and circuit.operations[0].params["seen"] == {1}
 
 
 # Stim agreement.
