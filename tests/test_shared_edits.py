@@ -2,19 +2,26 @@
 An instruction that is changed after its circuit was copied or joined counts in every circuit that shares it, in
 every way sdim compiles a circuit.
 """
+import os
 import random
+import tempfile
 
 import numpy as np
 import pytest
 
 import sdim.circuit as module
-from sdim import Circuit, Program, _backend, _frame_forward, magic
+from sdim import Circuit, Program, _backend, _circuit_core, _frame_forward, magic, write_circuit
 from sdim._clifford_tableau import CliffordTableau
+from sdim._diagrams import circuit_text
+from sdim._feedback_rewrite import rewrite
+from sdim._loop_text import to_stim_loops
+from sdim._observables import has_parts
 from sdim._pauli_run import _operations
 from sdim._pauli_string import PauliString
 from sdim._periods import find_periods
 from sdim._symbol_run import SymbolRun, one_shot
 from sdim.dem import DetectorErrorModel
+from sdim.program import _sample_row
 from sdim.stim_io import from_stim, to_stim
 
 NATIVE = _backend._native() is not None
@@ -78,6 +85,19 @@ def _model(circuit):
             [np.asarray(x).tolist() for x in model.compile_sampler(seed=7).sample(40)])
 
 
+def _file(circuit):
+    with tempfile.TemporaryDirectory() as folder:
+        write_circuit(circuit, "c.chp", directory=folder)
+        with open(os.path.join(folder, "c.chp")) as file:
+            return file.read()
+
+
+def _object(circuit):
+    """Frames of the circuit object, for the extension."""
+    held = _circuit_core.held_of(circuit) if NATIVE else None
+    return held and [np.asarray(x).tolist() for x in _circuit_core.frame_shots(held.core, 30, 5, np.int64, held.objects)]
+
+
 PATHS = {
     "detectors": lambda c: _seeded(lambda: Program(c).sample_detectors(30)),
     "many detectors": lambda c: _seeded(lambda: Program(c).sample_detectors(700)),
@@ -89,6 +109,13 @@ PATHS = {
     "magic": _model,
     "pauli run": lambda c: [x.tolist() for x in _operations(c)[1:4]],
     "text": lambda c: (str(c), to_stim(c) if c.dimension == 2 else None),
+    "one detector shot": lambda c: _seeded(lambda: Program(c).sample_detectors(1)),
+    "one record": lambda c: _seeded(lambda: Program(c).sample_measurements(1)),
+    "diagram": lambda c: str(circuit_text(c)),
+    "file": _file,
+    "feedback": lambda c: str(rewrite(c).circuit),
+    "observables": lambda c: has_parts(c),
+    "object": lambda c: _object(c),
     "periods": lambda c: find_periods(c, 2, 1) and None,
 }
 
@@ -109,15 +136,26 @@ def _through(circuit):
     return [str(s.after(circuit)) for s in strings], [str(s.before(circuit)) for s in strings], str(tableau)
 
 
-def _shots(circuit):
-    """The records of runs with symbols. The first one makes no instructions, which would hide the arrays from the second."""
-    return one_shot(circuit, 1).tolist(), SymbolRun(circuit).sample(3, 1).tolist()
+# Noiseless shots. Each gets circuits of its own, since one that makes the instructions would hide the arrays from the next.
+SHOTS = {
+    "one shot": lambda c: one_shot(c, 1).tolist(),
+    "symbols": lambda c: SymbolRun(c).sample(3, 1).tolist(),
+    "records": lambda c: _seeded(lambda: Program(c).sample_measurements(5)),
+    "record": lambda c: _seeded(lambda: Program(c).sample_measurements(1)),
+    "tableau": lambda c: _seeded(lambda: Program(c).sample_measurements(1, method="tableau")),
+    "simulate": lambda c: _seeded(lambda: [r.measurement_value for r in Program(c).simulate(1)]),
+    # None from _sample_row leaves the shot to the Program, which gives the same row.
+    "row": lambda c: _seeded(lambda: row if (row := _sample_row(c)) is not None else
+                             Program(c).sample_measurements(1, method="tableau")),
+    "loops": lambda c: to_stim_loops(c) if c.dimension == 2 else None,
+}
 
 
-@pytest.mark.parametrize("run,ends", ((_through, ()), (_shots, ("M", "RESET"))))
+@pytest.mark.parametrize("path", ("strings", *SHOTS))
 @pytest.mark.parametrize("join", JOINS)
 @pytest.mark.parametrize("q", (2, 3, 7))
-def test_a_changed_gate_without_noise(q, join, run, ends, monkeypatch):
+def test_a_changed_gate_without_noise(q, join, path, monkeypatch):
+    run, ends = (_through, ()) if path == "strings" else (SHOTS[path], ("M", "RESET"))
     # "add other" joins with a _body.
     monkeypatch.setitem(globals(), "_body", lambda q: _bare(q, "X", ends))
     names = _bare(q, "Z").operations[0]
@@ -131,7 +169,7 @@ def test_a_changed_gate_without_noise(q, join, run, ends, monkeypatch):
             op.gate_id, op.gate_name, op.name = names.gate_id, names.gate_name, names.name
             for circuit in (pair[1 - first], pair[first]):
                 assert run(circuit) == run(_listed(circuit)), (compiled_before, first)
-            assert run(pair[first]) != before
+            assert run(pair[first]) != before or path == "loops" and q > 2
 
 
 def _change(circuit, what, q):
