@@ -13,7 +13,7 @@ from ._frame_reference import Frame
 from .test_frame_draws import DIMENSIONS, random_circuit
 from .test_frame_forward import surface_like
 
-from sdim import Circuit, Program, _backend, _frame_forward, _streams
+from sdim import Circuit, Program, _backend, _circuit_core, _frame_forward, _streams
 from sdim._frame_forward import ForwardShots, plan_of
 from sdim.circuit import _GATE_PARAMS, operations_of
 from sdim.gatedata import GateData
@@ -1004,19 +1004,24 @@ def test_a_gate_added_while_the_plan_is_made(method, as_list, after, monkeypatch
     reads = []
     shots = 3000 if method == "sample_detectors" else 50        # small calls for detectors have another way to a plan
 
+    # Records of a circuit that is a store come from its object, whose plan is that of the circuit it was read from.
+    of_object = method == "sample_measurements" and not as_list and _backend._native() is not None
+    name = "sdim._circuit_core.held_core" if of_object else "sdim._frame_forward.plan_of"
+    make = _circuit_core.held_core if of_object else plan_of
+
     def read(*args, **kwargs):
         reads.append(1)
-        monkeypatch.setattr("sdim._frame_forward.plan_of", plan_of)
+        monkeypatch.setattr(name, make)
         if not after:
             add()
-        plan = plan_of(*args, **kwargs)
+        made = make(*args, **kwargs)
         if after:
             add()
-        return plan
+        return made
     for _ in range(2):
         getattr(program, method)(shots)
     circuit.add_gate("X", 1)
-    monkeypatch.setattr("sdim._frame_forward.plan_of", read)
+    monkeypatch.setattr(name, read)
     rows = getattr(program, method)(shots)
     if method == "sample_measurements":
         assert rows.shape == (shots, 2 if after else 3)
