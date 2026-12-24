@@ -1112,3 +1112,66 @@ def test_a_child_forked_during_a_call_can_draw():
         sampler._engine.stop()
         thread.join(0.05)
     assert status == 0 and ended == [1]
+
+
+@pytest.mark.parametrize("q", [2, 3, 5, 7, 65537, 2147483629])
+def test_a_team_of_the_extension_draws_the_rows_of_one_thread(q):
+    """Whatever part of the blocks a call takes, and for more threads than blocks too."""
+    native = _backend._native()
+    if native is None:
+        pytest.skip("needs the extension")
+    if q < 11:
+        circuit = _open_layers(q, 3, 0.02)
+    else:                                   # no state fits, so these have none
+        circuit = Circuit(2, q)
+        for name, a, b in (("CNOT", 0, 1), ("T", 0, None), ("CNOT", 1, 0)):
+            circuit.add_gate("N1", 0, prob=0.3, noise_channel="d")
+            circuit.add_gate(name, *(x for x in (a, b) if x is not None))
+        for a in range(2):
+            circuit.add_gate("M", a)
+            circuit.add_gate("DETECTOR", expr="rec[-1]")
+    sampler = engine.StateSampler(circuit, seed=4)
+    made, walk = sampler._engine, sampler._walk
+    states = np.ascontiguousarray(sampler._stream.states(0, 9))
+    kind, width = np.uint8 if q == 2 else np.uint32, sampler.num_detectors + sampler.num_observables
+    for split in (width, width // 2):
+        def rows(first, last, threads):
+            det, obs = np.zeros((last - first, split), dtype=kind), np.zeros((last - first, width - split), dtype=kind)
+            spent = made.rows(states, first, last, walk, det, 1 << 21, False, obs, threads)
+            assert spent >= 0
+            return np.hstack([det, obs])
+
+        want = rows(0, 9 * 256, 1)
+        for first, last in ((0, 9 * 256), (255, 257), (3, 2100), (256, 512), (700, 700)):
+            for threads in (1, 2, 3, 4, 40):
+                np.testing.assert_array_equal(rows(first, last, threads), want[first:last])
+
+
+def test_a_call_takes_the_threads_that_its_work_pays_for():
+    pace = engine._Pace(1000)
+    pace.add(256, 256 * 40, 1)
+    assert pace.team(1024, 4) == 1                  # 40 us
+    assert pace.team(1 << 20, 4) == 4               # 40 ms
+    assert pace.team(1 << 20, 1) == 1
+    assert pace.team(8 * 256, 64) == 1
+    many = engine._Pace(1000)
+    many.add(256, 10**8, 1)                         # the states of one thread take 0.1 s
+    many.add(256, 256 * 40, 1)
+    assert many.team(1 << 20, 4) == 1               # each other thread would make them again
+    many.add(256, 256 * 40, 4)
+    assert many.team(1 << 20, 4) == 4               # now they have them
+    slow = engine._Pace(10**6)
+    slow.add(1, 10**6, 1)
+    assert slow.team(512, 2) == 2
+
+
+@pytest.mark.parametrize("team", [1, 2, 4])
+def test_rows_do_not_depend_on_the_team(team, monkeypatch):
+    circuit = _open_layers(3, 3, 0.02)
+    want = np.hstack(engine.StateSampler(circuit, seed=8).sample(9000, threads=1))
+    for most in (0, 1 << 60):                       # threads of Python, threads of the extension
+        monkeypatch.setattr(engine, "_TEAM_MOST", most)
+        monkeypatch.setattr(engine._Pace, "team", lambda self, shots, threads: min(team, threads))
+        sampler = engine.StateSampler(circuit, seed=8)
+        rows = [np.hstack(sampler.sample(n, threads=4)) for n in (1, 300, 3000, 0, 5699)]
+        np.testing.assert_array_equal(np.vstack(rows), want)

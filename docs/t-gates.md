@@ -634,15 +634,15 @@ The laws of sdim equal xtim's `XdemSampler.law` on every line set of ten stored 
 
 Sampling time per shot, the median of four interleaved runs of 100,000 shots, each the best of three calls, on one pinned core of a Xeon at 2.1 GHz with AVX-512. The surface memories have d rounds at p = 0.001 with a layer of `T`, a depolarizing gate and `T_DAG` on the data qubits halfway.
 
-| Circuit | sdim `compile_sampler` | xtim `compile_twirl_sampler` | xtim `XdemSampler` |
-|---|---|---|---|
-| `cultivation_d3_faithful` | 0.023 us | 0.046 us | 0.036 us |
-| surface memory, d = 3 | 0.011 us | 0.026 us | 0.016 us |
-| surface memory, d = 5 | 0.048 us | 0.075 us | 0.049 us |
-| surface memory, d = 7 | 0.24 us | 0.16 us | 0.11 us |
-| surface memory, d = 11 | 0.95 us | 2.2 us | 0.38 us |
+| Circuit | sdim `compile_sampler` | sdim, `bit_packed=True` | xtim `compile_twirl_sampler` | xtim `XdemSampler` |
+|---|---|---|---|---|
+| `cultivation_d3_faithful` | 0.023 us | 0.028 us | 0.045 us | 0.036 us |
+| surface memory, d = 3 | 0.011 us | 0.013 us | 0.027 us | 0.016 us |
+| surface memory, d = 5 | 0.047 us | 0.049 us | 0.069 us | 0.047 us |
+| surface memory, d = 7 | 0.13 us | 0.088 us | 0.17 us | 0.11 us |
+| surface memory, d = 11 | 0.63 us | 0.32 us | 2.3 us | 0.39 us |
 
-sdim is faster than `XdemSampler` on the first two circuits, equal at d = 5, and 2 to 2.6 times slower at d = 7 and 11. The models of the last two have more than 128 detectors and observables and go to a slower walk. `MagicSampler` returns one byte per detector and xtim bit-packed rows. With `bit_packed=True` sdim takes 0.28 us at d = 7 and 1.1 us at d = 11.
+`compile_sampler` returns one byte per detector and xtim bit-packed rows. With packed rows sdim is faster than `XdemSampler` on four of the circuits and about equal at d = 5.
 
 ## Exact output fidelity
 
@@ -793,7 +793,7 @@ print(int(result.applied.sum()), int(result.lossy.any(axis=1).sum()))  # 1026 0
 
 A shot in which neither the faults nor the hypothesis rotate an axis that reaches a detector or an observable is scored on arrays. The others run the per-shot code of section 20, whose cost follows the rotated axes and does not depend on q. shepherd runs the same loop: `Task(circuit, decoder, correction="r2b")` or `"optimal"` samples the operator model in its workers, decodes on its first-order lines (the genie takes the fired faults), and draws whether each kept shot fails from its pass (see [Circuits with T gates](shepherd.md#circuits-with-t-gates)).
 
-`MagicSampler.sample` also takes `return_fired=True` (the fired faults of each shot), `return_coins=True` (the coins each shot drew for its rotation terms, a `MagicCoins` of gauge columns in the coordinates of section 15.4 of `MAGIC.md` and their values, which with the fired faults give the shot's values exactly), `counts=True` with `postselect` (the dict of attempted, passed and discarded shots and those whose faults alone rejected them, xtim's `early`), `threads` (the rows do not depend on it), `append_observables=True` (one array with the observables after the detectors, Stim's layout) and, at q = 2, `bit_packed`. With the extension the other calls draw their shots in C++ at every q. At q = 2 a model with at most 128 detectors and observables, 64 gauge columns and 256 axes that a fault can rotate, and without general channels (`pauli_probs`, `prob_dist`), takes a faster walk that draws several blocks at a time. Just above 128 detectors and observables a shot takes 1.1 times as long at a noise of 0.001 per qudit and 1.4 times as long at 0.005. With every detector masked it takes 1.4 and 2 times as long. The other limits cost at most 1.3 times at 0.001. Calls with `return_fired` or `return_coins`, and those with `counts` and a mask, run the numba walk at every q and take longer. Their rows are the same. `MagicSampler.seed` and `MagicLoop.seed` report the seed of the stream, also one drawn from the operating system with `seed=None`, so that a run can be repeated. `law(faults, postselect=mask)` adds the acceptance of the mask, the probability that each observable is not 0 given acceptance and the probability that all are 0, as xtim's `XdemLaw`.
+`MagicSampler.sample` also takes `return_fired=True` (the fired faults of each shot), `return_coins=True` (the coins each shot drew for its rotation terms, a `MagicCoins` of gauge columns in the coordinates of section 15.4 of `MAGIC.md` and their values, which with the fired faults give the shot's values exactly), `counts=True` with `postselect` (the dict of attempted, passed and discarded shots and those whose faults alone rejected them, xtim's `early`), `threads` (the rows do not depend on it), `append_observables=True` (one array with the observables after the detectors, Stim's layout) and, at q = 2, `bit_packed`. With the extension the other calls draw their shots in C++ at every q. At q = 2 a model with at most 128 detectors and observables, 64 gauge columns and 256 axes that a fault can rotate, and without general channels (`pauli_probs`, `prob_dist`), takes a faster walk that draws several blocks at a time. Larger models take a second walk. It also draws several blocks at a time when at most 256 axes can be rotated and few faults rotate one. On a repetition memory with T gates, going from 128 to 129 detectors and observables makes a shot take 1.1 times as long, 0.9 times as long with `bit_packed=True`, and twice as long with every detector masked. The other limits cost at most 1.3 times at 0.001. Calls with `return_fired` or `return_coins`, and those with `counts` and a mask, run the numba walk at every q and take longer. Their rows are the same. `MagicSampler.seed` and `MagicLoop.seed` report the seed of the stream, also one drawn from the operating system with `seed=None`, so that a run can be repeated. `law(faults, postselect=mask)` adds the acceptance of the mask, the probability that each observable is not 0 given acceptance and the probability that all are 0, as xtim's `XdemLaw`.
 
 ## Decisions, expectations and partitioned circuits
 

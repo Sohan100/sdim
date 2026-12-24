@@ -47,7 +47,7 @@ from ._lazy_jit import _kernel
 from .circuit import Circuit
 from .dem import (DetectorErrorModel, ErrorMechanism, _gc_paused, _hypothesis_terms, _sample_dtype)
 from .magic import (CosetLaw, MagicCircuitError, MagicSampler, _add_row, _analyze, _build_model, _chain_lists,
-                    _chain_rows, _chains_of, _expand, _law_chain, _determinism, _net_run_kappas, _restarts, _row_reduce, _run_table, _target_name,
+                    _chain_rows, _chains_of, _expand, _law_chain, _determinism, _kept_seed, _net_run_kappas, _restarts, _row_reduce, _run_table, _target_name,
                     _terms, _true_kappa)
 from ._observable_sums import one_added_up
 
@@ -1348,10 +1348,7 @@ class DecisionSampler:
         self._dimension = model.dimension
         self._dtype = _sample_dtype(dtype, self._dimension)
         # Spawn from a snapshot, including any children already drawn by the caller.
-        if isinstance(seed, np.random.SeedSequence):
-            seq = np.random.SeedSequence(**seed.state)
-        else:
-            seq = np.random.SeedSequence(seed)
+        seq = np.random.SeedSequence(**_kept_seed(seed).state)
         walk_seed, coin_seed = seq.spawn(2)
         self._seq = seq
         self._others = []  # the samplers of the frames that the model does not serve

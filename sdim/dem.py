@@ -5006,9 +5006,9 @@ def _draw_blocks(arrays: tuple, stream: _BlockStream, first: int, det, obs, axes
     if dirty:
         det.fill(0)
         obs.fill(0)
-    if team > 1 and axes is not None and plan is not None and native.magic_walk(
+    if (team > 1 or n_tasks == 1) and axes is not None and plan is not None and native.magic_walk(
             plan, 0, n_chunks, det, obs, _SAMPLE_CHUNK, states, bin_ptr, bin_pmax, bin_log_keep, always_off, pack, axes,
-            isa, -1 if bits is None else bits, team):
+            isa, -1 if bits is None else bits, *((team,) if team > 1 else ())):
         return first + n_chunks
     bounds = [n_chunks * i // n_tasks for i in range(n_tasks + 1)]
     if native is None and axes is None and bits is None and len(tab_info):

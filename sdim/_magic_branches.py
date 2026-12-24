@@ -44,6 +44,7 @@ from .circuit_io import Snapshot
 from .dem import _gc_paused
 from .gatedata import IDENTITY_ERRORS, PAULI_PRODUCT_GATES, _pauli_product, parse_pauli_product
 from ._observable_sums import apart
+from .magic import _kept_seed
 
 _RECORD_TARGETS = ("DETECTOR", "LOGICAL_OBSERVABLE", "DECISION", "PAULI_EXPECTATION")
 _OUTPUTS = _RECORD_TARGETS + ("OUTPUT_QUBITS", *IDENTITY_ERRORS)
@@ -214,7 +215,7 @@ class PartitionedSampler:
         self._kept = kept = BranchedCircuit(branched.num_qudits, branched.dimension, branched.num_inputs)
         kept.segments = [(cond, Snapshot(segment)) for cond, segment in branched.segments]
         self._decisions = decisions
-        self._seed = seed if isinstance(seed, np.random.SeedSequence) else np.random.SeedSequence(seed)
+        self._seed = _kept_seed(seed)
         self._dtype = dtype
         self._cache: dict = {}
         self._shots: dict = {}
