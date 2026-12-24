@@ -5,6 +5,7 @@
 
 #include "dem_parts.hpp"
 #include "error_explain.hpp"
+#include "regions.hpp"
 #include "error_walk.hpp"
 #include "numpy_out.hpp"
 
@@ -154,6 +155,7 @@ void bind_core_errors(nb::module_& m) {
         .def("blocks", [](const CoreErrorWalk& self) { return block_tuple(self.walk.blocks); })
         .def("nbytes", [](const CoreErrorWalk& self) { return self.walk.bytes(); });
     bind_error_explain(m);
+    bind_regions(m);
 }
 
 }  // namespace sdim_native

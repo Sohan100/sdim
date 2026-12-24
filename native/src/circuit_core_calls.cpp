@@ -5,6 +5,7 @@
 #include "frame_small.hpp"
 #include "noisy_shot.hpp"
 #include "numpy_out.hpp"
+#include "regions.hpp"
 
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
@@ -440,7 +441,13 @@ void bind_circuit_core(nb::module_& m) {
             const std::shared_ptr<CircuitCore> held = h.core;
             if (held->in_loop()) return nb::none();
             return core_error_walk(held, objects, resolve, table_rows, probe_count, probe_qudit, probe_kind, fold);
-        });
+        })
+        .def("regions", [](const Handle& h, nb::list objects, nb::handle resolve, nb::object chosen, bool all_detectors,
+                           bool drop_random) -> nb::object {
+            const std::shared_ptr<CircuitCore> held = h.core;
+            if (held->in_loop()) return nb::none();
+            return detecting_regions(held, objects, resolve, chosen, all_detectors, drop_random);
+        }, nb::arg("objects"), nb::arg("resolve"), nb::arg("chosen").none(), nb::arg("all_detectors"), nb::arg("drop_random"));
     bind_core_errors(m);
 }
 

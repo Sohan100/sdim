@@ -13,6 +13,7 @@ from collections.abc import Mapping
 
 import numpy as np
 
+from . import _backend
 from ._lazy_jit import _kernel
 from .circuit import Circuit
 from .dem import _detector_coefficients, _split_build
@@ -302,6 +303,20 @@ def detecting_regions(circuit: Circuit, targets=None, ticks=None, *,
     q = int(circuit.dimension)
     if not isprime(q):
         raise ValueError(f"detecting regions need a prime dimension, not {q}")
+    if targets is not None and not isinstance(targets, str):
+        targets = list(targets)
+    if ticks is not None:
+        ticks = list(ticks)
+    if _backend._native() is not None:
+        from ._region_index import regions
+
+        found = regions(circuit, targets, ticks, bool(ignore_anticommutation_errors))
+        if found is not None:
+            return found
+    return _detecting_regions(circuit, q, targets, ticks, ignore_anticommutation_errors)
+
+
+def _detecting_regions(circuit: Circuit, q: int, targets, ticks, ignore_anticommutation_errors: bool) -> Regions:
     n = circuit.num_qudits
     terms, num_detectors, num_observables = _record_terms(circuit)
     wanted = _wanted(targets, num_detectors, num_observables)

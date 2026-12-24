@@ -3,6 +3,7 @@
 
 #include "circuit_core.hpp"
 #include "dem_parts.hpp"
+#include "error_walk.hpp"
 
 #include <nanobind/nanobind.h>
 
@@ -19,6 +20,9 @@ namespace sdim_native {
 nanobind::object core_error_walk(std::shared_ptr<const CircuitCore> core, nanobind::list objects, nanobind::handle resolve,
                                  nanobind::list table_rows, DemInt64 probe_count, DemInt64 probe_qudit, DemInt64 probe_kind,
                                  bool fold);
+
+// Fills Walk::texts: the texts of detectors and observables that have no words in the object, read by `resolve`.
+void read_texts(const CircuitCore& core, nanobind::list objects, nanobind::handle resolve, Walk& walk);
 
 void bind_core_errors(nanobind::module_& m);
 

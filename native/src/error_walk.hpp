@@ -271,6 +271,15 @@ public:
     std::vector<Block> blocks;                      // in the order of the walk, none inside another of this list
     bool fold = true;                               // false walks every round
 
+    // For detecting regions (regions.cpp). The qudits that something reaches at each TICK take the place of the noise gates, each
+    // as one of code 0, whose unit errors are X and Z.
+    bool ticks = false;
+    bool drop_random = false;                       // leaves out what a random outcome reaches, where the walk gives up else
+    // With `some` only the targets of `chosen`, in rising order. The detectors don't move with the rounds then: rounds are
+    // alike if none of the detectors in them is chosen. With `whole` all detectors are chosen, and move as they do else.
+    bool some = false, whole = false;
+    std::vector<uint32_t> chosen;
+
     bool run() {
         const CoreTotals& totals = core_.totals();
         if (totals.detectors + totals.observables > kMostDetectors) return false;
@@ -283,7 +292,7 @@ public:
         if (!walk(0, core_.rows())) return false;
         // The Z of every qudit is random at the start.
         for (size_t m = 1; m < sets_.maps.size(); m += 2)
-            if (!sets_.empty(sets_.maps[m])) return false;
+            if (!fixed(sets_.maps[m])) return false;
         return pending_ == 0;
     }
 
@@ -442,6 +451,7 @@ private:
             ++at;
         };
         const auto relative = [&](uint32_t target) {
+            if (still()) return target;
             return target < boundary ? target - front : (uint32_t{1} << 30) + (target - boundary);
         };
         if (!same) out.clear();
@@ -500,11 +510,14 @@ private:
             --left;
             if (!look || left == 0) continue;
             ++since;
-            if (at.pending == pending_ && state(at.state, true)) {
-                const int64_t times = left / since;
+            int64_t times = left / since;
+            if (at.pending == pending_ && (!still() || (times = passes(at, times)) > 0) && state(at.state, true)) {
                 if (times > 0 && !skip(at, times)) return false;
                 left -= times * since;
-                look = false;
+                look = still() && left >= kFewestRounds;       // rounds after a chosen detector can be alike again
+                if (look) mark(at);
+                power = 1;
+                since = 0;
             } else if (since == power) {
                 mark(at);
                 power *= 2;
@@ -513,6 +526,17 @@ private:
             }
         }
         return true;
+    }
+
+    bool still() const { return some && !whole; }
+
+    // How many more times, at most `times`, the rounds since `from` can come without a chosen detector. 0 if they have one.
+    int64_t passes(const Mark& from, int64_t times) const {
+        const int64_t detectors = from.detectors - detectors_;
+        const auto next = std::lower_bound(chosen.begin(), chosen.end(), static_cast<uint32_t>(detectors_));
+        if (next != chosen.end() && *next < from.detectors) return 0;
+        if (next == chosen.begin() || !detectors) return times;
+        return std::min(times, (detectors_ - 1 - int64_t{*std::prev(next)}) / detectors);
     }
 
     // The rounds since `from` come `times` more.
@@ -524,7 +548,7 @@ private:
         block.det_first = from.label;
         block.det_end = det_slots.size();
         block.copies = times;
-        block.det_shift = -detectors;
+        block.det_shift = still() ? 0 : -detectors;
         block.ir_shift = -operations;
         block.inner.assign(std::make_move_iterator(blocks.begin() + static_cast<std::ptrdiff_t>(from.block)),
                            std::make_move_iterator(blocks.end()));
@@ -541,10 +565,10 @@ private:
             waiting.emplace_back(measured_ - back, head);
             head = -1;
         }
-        const int64_t record_shift = times * records, detector_shift = times * detectors;
+        const int64_t record_shift = times * records, detector_shift = still() ? 0 : times * detectors;
         const auto boundary = static_cast<uint32_t>(core_.totals().detectors);
         measured_ -= record_shift;
-        detectors_ -= detector_shift;
+        detectors_ -= times * detectors;
         ir_ -= times * operations;
         if (measured_ < 0 || detectors_ < 0) return false;
         for (const auto& [record, head] : waiting) {
@@ -555,12 +579,12 @@ private:
                 if (target < boundary) target = static_cast<uint32_t>(target - detector_shift);
             }
         }
-        sets_.shift_maps(boundary, -detector_shift);
+        if (detector_shift) sets_.shift_maps(boundary, -detector_shift);
         return true;
     }
 
     // What is random without noise has to reach no detector.
-    bool fixed(const Reached& r) const { return sets_.empty(r); }
+    bool fixed(const Reached& r) const { return drop_random || sets_.empty(r); }
 
     bool measure(int64_t qudit, bool x_basis) {
         Reached* a = sets_.maps.data() + 2 * qudit;
@@ -611,6 +635,8 @@ private:
 
     bool wait(int64_t lookback, uint32_t coefficient, int64_t target) {
         const int64_t record = measured_ + lookback;
+        if (some && record >= 0 && record < measured_ && !std::binary_search(chosen.begin(), chosen.end(), static_cast<uint32_t>(target)))
+            return true;
         if (record < 0 || record >= measured_ || pool_.size() >= static_cast<size_t>(std::numeric_limits<int32_t>::max()))
             return false;
         if (static_cast<size_t>(-lookback) > head_.size()) widen(static_cast<size_t>(-lookback));
@@ -658,6 +684,14 @@ private:
         ir.push_back(ir_);
     }
 
+    // What reaches each qudit at a TICK.
+    void keep_tick() {
+        for (int64_t q = core_.qudits(); q-- > 0;) {
+            const size_t at = static_cast<size_t>(2 * q);
+            if (!sets_.empty(sets_.maps[at]) || !sets_.empty(sets_.maps[at + 1])) noise(q, -1, 0, 0.0, 0.0);
+        }
+    }
+
     // A noise gate with a table. False where Python has no rows for it.
     bool table_noise(const CoreKind& kind, int qudits, const int32_t* w, int64_t words) {
         const auto found = tables.find(2 * int64_t{kind.slot} + qudits - 1);
@@ -678,6 +712,11 @@ private:
         if (g == 0) return true;        // the identity
         if (g == kCoreTick) {
             --ir_;
+            if (ticks) keep_tick();
+            return true;
+        }
+        if (ticks && (g == kCoreN1 || g == kCoreN2)) {
+            ir_ -= words / core_step(kind.shape);
             return true;
         }
         if (g == kCoreDetector || g == kCoreObservable) {
