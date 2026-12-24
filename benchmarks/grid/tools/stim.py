@@ -65,6 +65,12 @@ class Runner:
         return Case(lambda circuit: circuit.compile_detector_sampler(seed=seed)
                     .sample(1, separate_observables=True, bit_packed=True), lambda: stim.Circuit(text))
 
+    def frame_first(self, batch, output):
+        import stim
+        text, seed = self._text(), self.args.seed
+        return Case(lambda circuit: circuit.compile_detector_sampler(seed=seed)
+                    .sample(batch, separate_observables=True, bit_packed=True), lambda: stim.Circuit(text))
+
     def frame_sample(self, batch, output):
         sampler = self._circuit().compile_detector_sampler(seed=self.args.seed)
         packed = output == "packed"
@@ -79,6 +85,12 @@ class Runner:
         import stim
         text, seed = str(self._circuit().detector_error_model()), self.args.seed
         return Case(lambda dem: dem.compile_sampler(seed=seed).sample(1, bit_packed=True),
+                    lambda: stim.DetectorErrorModel(text))
+
+    def dem_first(self, batch, output):
+        import stim
+        text, seed = str(self._circuit().detector_error_model()), self.args.seed
+        return Case(lambda dem: dem.compile_sampler(seed=seed).sample(batch, bit_packed=True),
                     lambda: stim.DetectorErrorModel(text))
 
     def dem_sample(self, batch, output):

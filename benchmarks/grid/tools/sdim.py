@@ -107,6 +107,17 @@ class Runner:
         from sdim import Program
         return Case(lambda c: Program(c).sample_detectors(1, dtype="auto"), lambda: self.to_sdim(self.ir))
 
+    def frame_first(self, batch, output):
+        from sdim import Program
+        packed = self._packed(output)
+        return Case(lambda c: Program(c).sample_detectors(batch, dtype="auto", bit_packed=packed),
+                    lambda: self.to_sdim(self.ir))
+
+    def dem_first(self, batch, output):
+        packed, seed = self._packed(output), self.args.seed
+        return Case(lambda dem: dem.compile_sampler(seed, dtype="auto").sample(batch, bit_packed=packed),
+                    self._fresh_dem)
+
     def _dtype(self, output):
         """dtype="auto", the smallest type, except in the cells of sdim's own default."""
         return "int64" if output == "int64" else "auto"

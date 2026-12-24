@@ -25,10 +25,15 @@ it there and pass `--sdim-repo`.
 A cell is (circuit, step, batch, output).
 
 - Steps: `build` (operation list to circuit object), `read` and `loop_dem` (text that keeps
-  `REPEAT`), `dem`, `frame_setup`, `frame_sample`, `measure_sample`, `dem_setup`, `dem_sample`,
+  `REPEAT`), `dem`, `frame_setup`, `frame_first`, `frame_sample`, `measure_sample`, `dem_setup`,
+  `dem_first`, `dem_sample`,
   `decoder_setup`, `decode`, `one_shot` and `one_shot_again`.
 - Batches of the shot steps: 1, 64, 1,024, 65,536 and 1,048,576 shots, or `--batches grown`, the
   batch of the first 2.1 measurements.
+- `frame_first` and `dem_first` time compiling a sampler and drawing its first batch together, from
+  the circuit or model object, at 1, 1,024 and 65,536 shots, bit-packed only. One tool may compile
+  less and leave that work to the first sample, and only the sum compares them. They are shot steps,
+  so the time is per shot. Run them with `--mode first` for a new process each time.
 - Output: `default` is one value per detector in the smallest type the tool has (sdim's
   `dtype="auto"`, Stim's bool), `packed` is bit-packed. `int64` is what sdim returns when asked
   for nothing. Only sdim runs it.

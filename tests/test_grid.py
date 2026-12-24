@@ -34,8 +34,10 @@ def test_cells_cover_every_step_batch_and_output_once():
     assert set(steps) == set(cells.STEPS) - set(cells.LOOP_STEPS)
     for step in cells.SHOT_STEPS:
         sizes = {b for _, s, b, _ in got if s == step}
-        assert sizes == set(cells.BATCHES)
-    for step in cells.OUTPUT_STEPS:
+        assert sizes == set(cells.FIRST_BATCHES if step in cells.FIRST_STEPS else cells.BATCHES)
+    for step in cells.FIRST_STEPS:
+        assert {o for _, s, _, o in got if s == step} == {"packed"}
+    for step in set(cells.OUTPUT_STEPS) - set(cells.FIRST_STEPS):
         assert [o for _, s, b, o in got if s == step and b == 1] == ["packed", "default"]
     every = cells.cells(["rot-d5"], outputs=("default", "packed", "int64"))
     assert [o for _, s, b, o in every if s == "dem_sample" and b == 1] == ["packed", "default", "int64"]
@@ -484,3 +486,18 @@ def test_the_equal_columns_tool_asks_for_no_reset_columns(monkeypatch):
     monkeypatch.setattr(sdim.Program, "sample_measurements", lambda self, shots, **kw: None)
     with pytest.raises(NotSupported):
         tool.Runner(build(spec), spec, args)
+
+
+@pytest.mark.parametrize("name", ["sdim", "stim", "xtim"])
+def test_compile_and_first_sample_run_for_the_circuit_and_the_model(name):
+    if name != "sdim":
+        pytest.importorskip(name)
+    import run
+    steps = [(step, batch, "packed") for step in cells.FIRST_STEPS for batch in (1, 1024)]
+    for mode in ("warm", "first"):
+        jobs = [steps] if mode == "warm" else [[cell] for cell in steps]
+        for job in jobs:
+            records, _ = run.run_worker(sys.executable, GRID / "tools" / f"{name}.py",
+                                        _job(job, mode=mode, repeats=1), timeout=300)
+            assert [r["status"] for r in records] == ["ok"] * len(job), records
+            assert [r["shots"] for r in records] == [batch for _, batch, _ in job]

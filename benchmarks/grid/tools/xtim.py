@@ -71,6 +71,13 @@ class Runner:
         return Case(lambda: xtim.compile_twirl_sampler(text, selfcheck=0, decisions=False)
                     .sample(1, seed=self._next_seed(), threads=t))
 
+    def frame_first(self, batch, output):
+        import xtim
+        _packed_only(output)
+        text, t = self._text(), self.args.threads
+        return Case(lambda: xtim.compile_twirl_sampler(text, selfcheck=0, decisions=False)
+                    .sample(batch, seed=self._next_seed(), threads=t))
+
     def frame_sample(self, batch, output):
         import xtim
         _packed_only(output)
@@ -81,6 +88,13 @@ class Runner:
         import xtim
         text, t = self._dem_text(), self.args.threads
         return Case(lambda: xtim.XdemSampler(text).sample(1, seed=self._next_seed(), threads=t, status=False,
+                                                          compute_cspace=False))
+
+    def dem_first(self, batch, output):
+        import xtim
+        _packed_only(output)
+        text, t = self._dem_text(), self.args.threads
+        return Case(lambda: xtim.XdemSampler(text).sample(batch, seed=self._next_seed(), threads=t, status=False,
                                                           compute_cspace=False))
 
     def dem_sample(self, batch, output):

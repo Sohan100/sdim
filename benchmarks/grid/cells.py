@@ -15,9 +15,11 @@ STEPS = {
     "loop_dem": "text that keeps REPEAT to a detector error model",
     "dem": "detector error model from the built circuit",
     "frame_setup": "frame sampler made and one shot drawn, on a fresh circuit",
+    "frame_first": "detector sampler compiled and its first packed batch drawn, on a fresh circuit",
     "frame_sample": "detector samples from the frame sampler",
     "measure_sample": "measurement samples from the frame sampler",
     "dem_setup": "DEM sampler made and one shot drawn, on a fresh model",
+    "dem_first": "DEM sampler compiled and its first packed batch drawn, on a fresh model",
     "dem_sample": "detector samples from the DEM sampler",
     "decoder_setup": "decoder made, on a fresh model",
     "decode": "decoding sampled detectors",
@@ -25,10 +27,14 @@ STEPS = {
     "one_shot": "one noiseless shot on the tableau, on a fresh circuit",
     "one_shot_again": "the same, on a circuit that has run before",
 }
-SHOT_STEPS = ("frame_sample", "measure_sample", "dem_sample", "decode")
+# Compile and first sample together, so that work a tool moves between the two is in the time. Bit-packed
+# only, at these of a circuit's batches, and seconds per shot like the other shot steps.
+FIRST_STEPS = ("frame_first", "dem_first")
+FIRST_BATCHES = (1, 1024, 65536)
+SHOT_STEPS = FIRST_STEPS + ("frame_sample", "measure_sample", "dem_sample", "decode")
 # Steps whose output form matters. "default" is one value per detector (or qubit) in the smallest
 # type the tool has: sdim's dtype="auto", Stim's bool. "packed" is eight of them per byte.
-OUTPUT_STEPS = ("frame_sample", "measure_sample", "dem_sample")
+OUTPUT_STEPS = FIRST_STEPS + ("frame_sample", "measure_sample", "dem_sample")
 OUTPUTS = ("default", "packed")
 # What sdim returns when asked for nothing. Only the reference tool runs it, and it is not held
 # against the other tools: the win table lists it apart.
@@ -59,7 +65,7 @@ def _rep(d_code: int, **kw) -> dict:
 
 
 # Steps of a circuit that QuickQudits runs: it has no DEM, detectors or decoder.
-_RECORDS = ("build", "frame_setup", "frame_sample", "measure_sample", "one_shot", "one_shot_again")
+_RECORDS = ("build", "frame_setup", "frame_first", "frame_sample", "measure_sample", "one_shot", "one_shot_again")
 
 CIRCUITS = {
     "rot-d3": _c(_surface(3), sets=("full",)),
@@ -140,6 +146,9 @@ def cells(names, *, steps=None, batches=None, outputs=OUTPUTS):
                 continue
             forms = tuple(o for o in ("packed", "default", INT64) if o in outputs) if step in OUTPUT_STEPS else (None,)
             sizes = tuple(batches or c["batches"]) if step in SHOT_STEPS else (None,)
+            if step in FIRST_STEPS:
+                forms = tuple(o for o in forms if o == "packed")
+                sizes = tuple(batches or (b for b in c["batches"] if b in FIRST_BATCHES))
             for output in forms:
                 for batch in sizes:
                     out.append((name, step, batch, output))
