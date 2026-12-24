@@ -31,8 +31,11 @@ number of passes and the shift of its detectors, and the walk jumps over the res
 body do the same for themselves. A body with an observable or with a detector of canceled records is walked round by round.
 
 Comparing states reads every map and every record back to the last one that waits, after every round. The walk counts that, and
-when it is far more than the walk's own steps it stops looking and walks the rounds. The walk and `unroll()` run without the GIL
-and ask for pending signals every few milliseconds, so Ctrl+C stops them.
+when it is far more than the walk's own steps and set entries it stops looking and walks the rounds.
+
+The walk and `unroll()` run without the GIL. The walk and the writing out of its gates ask for pending signals every few
+milliseconds, so Ctrl+C stops them. Merging them into lines afterwards, in `model_columns_of_rows` as for `from_circuit`, does not
+ask, and a signal that comes then is heard when the model is made.
 
 `FoldedErrorModel` keeps the walk in that form, and `unroll()` writes it out. What it keeps are noise gates with their responses,
 not lines: a line can merge gates of different rounds, and one that names only observables merges all of them.
