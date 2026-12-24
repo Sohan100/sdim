@@ -1088,6 +1088,12 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
   have the same bytes as before, and pickles of 2.0.0 to 2.0.2 still load.
 - `DetectorErrorModel` makes its lists of empty labels when they are first read, not in the
   constructor. They hold what they held.
+- With the compiled part, `python -m sdim sample_dem` and `convert --dem` read Stim's error model text in
+  C++, straight into the arrays of the model. The model, the tags and the text of every error stay the same.
+  Any text that the C++ reader is not sure of goes to the Python reader. On one core of a 2.6 GHz Xeon with
+  AVX-512, reading the model of a rotated surface code memory with d rounds takes 2.0 ms instead of 193 at
+  d = 11, 13 ms instead of 1,670 at d = 21 and 41 ms instead of 5,970 at d = 31. The whole `sample_dem` call
+  for 100 shots takes 157 ms instead of 374, 192 ms instead of 2,130 and 313 ms instead of 7,410.
 - With the compiled part, the fast walk of the detector error model sampler (`compile_sampler(..., fast=True)` and `Program.sample_detectors(method="dem")`) is in C++, so a first call in a new process loads no numba. The rows of a seed do not change. On one core of a 2.3 GHz Xeon, a first `sample_detectors(1000, method="dem")` on surface code memories of distance 5 and 11 (q = 2, 3 and 65537) fell from 190-220 ms to 20-42 ms and its peak memory from 134-156 MiB to 45-73 MiB. Later calls take 0.97 to 1.08 times as long as before
 - `read_circuit` reads a `.chp` file in C++ without making Python objects for each gate: `sdim._native.ChpScan` keeps the plain lines as records and appends them as `add_gate`'s C++ path does, and every other line, every parameter value and every error message stay in Python (`read_chp_lines` is gone). The circuit and the errors are the same. On one core of a 2.3 GHz Xeon, reading a surface code memory fell from 40 ms to 9 ms at d = 11, from 310-350 ms to 61-67 ms at d = 21 and from 1.0-1.1 s to 0.21-0.24 s at d = 31 (q = 2 and 3), and the memory it adds from 18, 135 and 440 MiB to 5, 34 and 111 MiB. `from_stim` of the same circuit at q = 2 is still 6 times faster, since a Stim file names many qudits on a line.
 - `Program` at composite q makes its default tableau when a shot or the caller first needs it, as at prime q. A program of 5,000 qudits no longer takes 400 MB when it is made.

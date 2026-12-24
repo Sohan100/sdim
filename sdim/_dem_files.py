@@ -57,6 +57,9 @@ def read_model(text: str) -> ModelText:
     Raises:
         ValueError: Naming the line.
     """
+    read = _read_native(text)
+    if read is not None:
+        return read
     for line in text.split("\n"):
         line = line.strip()
         if line and not line.startswith("#"):
@@ -64,6 +67,31 @@ def read_model(text: str) -> ModelText:
                 return _read_sdim(text)
             break
     return _read_stim(text)
+
+
+def _read_native(text: str) -> ModelText | None:
+    """
+    What `_read_stim` returns, read by the extension, with the mechanisms as a ModelStore. None without the
+    extension and for a text that its reader leaves to Python, such as every text that is refused.
+    """
+    from . import _backend
+
+    native = _backend._native()
+    if native is None or not hasattr(native, "read_stim_model"):
+        return None
+    found = native.read_stim_model(text, _MAX_INSTRUCTIONS)
+    if found is None:
+        return None
+    from ._model_store import ModelStore
+    from .dem import DetectorErrorModel
+
+    nd, no, probability, first, offset, target, invert, tags, detector_tags, observable_tags = found
+    count = len(probability)
+    model = DetectorErrorModel(2, nd, no, [], [""] * nd, [""] * no)
+    # One generator per mechanism, every coefficient 1 and every source empty.
+    model.mechanisms = ModelStore.read(probability, first, offset, target, np.ones(len(target), dtype=np.int64),
+                                       np.zeros(count + 1, dtype=np.int64), np.zeros(0, dtype=np.uint8))
+    return ModelText(model, invert, [None] * count if tags is None else tags, detector_tags, observable_tags)
 
 
 def _read_sdim(text: str) -> ModelText:

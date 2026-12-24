@@ -124,7 +124,7 @@ set(SDIM_SOURCES src/module.cpp src/cpu.cpp src/axpy_mod.cpp src/tableau_run.cpp
     src/magic_order.cpp src/magic_state.cpp
     src/text_write.cpp
     src/circuit_text.cpp src/stim_write.cpp
-    src/text_read.cpp
+    src/text_read.cpp src/dem_text_read.cpp
     src/stim_read.cpp
     src/tableau_gates.cpp
     src/flat_ops.cpp
