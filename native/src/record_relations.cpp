@@ -33,6 +33,7 @@
 #include <bit>
 #include <chrono>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <numeric>
 #include <span>
@@ -441,8 +442,10 @@ public:
     // that more than one other sum clears may write. sdim/_measurement_records_kernel.py goes through the same steps and
     // counts the same, so the relations and the choice to stop are the same there.
     // A table of more than `large` bytes has lists for its rows. That changes how long the search takes and nothing else.
-    Search(int64_t n, int64_t q, size_t most_terms, size_t most_solving, size_t large = kLarge, Isa isa = best_isa())
-        : n_(static_cast<size_t>(n)), q_(q), ring_(q, isa), most_terms_(most_terms), most_solving_(most_solving), large_(large) {
+    Search(int64_t n, int64_t q, size_t most_terms, size_t most_solving, size_t most_clearing, size_t large = kLarge,
+           Isa isa = best_isa())
+        : n_(static_cast<size_t>(n)), q_(q), ring_(q, isa), most_terms_(most_terms), most_solving_(most_solving),
+          most_clearing_(most_clearing), large_(large) {
         grow(std::clamp<size_t>(n_, 64, 4096));
         if constexpr (kBits) {
             keys_.resize(2 * n_);
@@ -461,7 +464,7 @@ public:
                 seen_ = records_ - --records;
                 measure(code, static_cast<size_t>(a), records);
                 measuring = true;
-                if (done_terms_.size() > most_terms_) return false;
+                if (done_terms_.size() > most_terms_ || costly()) return false;
                 continue;
             }
             if (measuring) {
@@ -483,6 +486,9 @@ public:
         solve(n_, 2 * n_);
         return done_terms_.size() <= most_terms_;
     }
+
+    // Whether the run stopped since its fills cleared more than `most_clearing` entries.
+    bool costly() const { return clearing_ > most_clearing_; }
 
     struct Relation {
         int64_t lead, constant;
@@ -856,6 +862,7 @@ private:
         [[maybe_unused]] const Unit* mask = mask_.data();
         // The rows with an entry of p, in order.
         const size_t reached = find_reached(p);
+        clearing_ += (hit_.size() - 1) * reached;
         multiples_.start(mask_.data(), units_, reached, q_);
         const auto add_mask = [&](Unit* to, int64_t c) {
             over(others, [&](size_t i, size_t size) { multiples_.add(ring_, to + i, i, size, c); });
@@ -931,6 +938,7 @@ private:
         }
         Ring::set(phase_.data(), p, 0);
         const size_t reached = find_reached(p);
+        clearing_ += others_.size() * reached;
         signals_.work(reached * others_.size() + n_);
         if constexpr (kBits) {
             // As in clear_fill, with a counter for each of the other sums.
@@ -1408,7 +1416,8 @@ private:
     size_t n_;
     int64_t q_, records_ = 0, seen_ = 0;        // the records, and those that the search has come to
     Ring ring_;
-    size_t most_terms_, most_solving_, large_;
+    size_t most_terms_, most_solving_, most_clearing_, large_;
+    size_t clearing_ = 0;       // for each fill, the other sums that it reaches times the rows that reach the sum it uses up
     size_t block_ = 1, units_ = 0, live_ = 0, added_ = 0;
     std::vector<Unit> rows_, mask_;             // the X parts, then the Z parts
     // The table instead of rows_ when that would take more than large_ bytes. A row with more than most_items_ entries gets
@@ -1447,14 +1456,16 @@ nb::object as_array(std::vector<int64_t>& v) {
 }
 
 // The relations as columns (ends, records, factors, constants), each with its leading record last and the factor 1 there,
-// for qudits that start in |0>. Or None if they have more than `most_terms` terms. `gates` and `factors` are those of FrameForward.load.
+// for qudits that start in |0>. Or None if they have more than `most_terms` terms, and an
+// empty tuple if the fills clear more than `most_clearing` entries, which the numba kernel counts too. `gates` and `factors` are
+// those of FrameForward.load.
 // `large` and `isa` are for tests, see Search. Neither changes the relations.
-nb::object record_relations(int64_t n, int64_t q, I64 gates, I64 factors, int64_t most_terms, int64_t most_solving, int64_t large,
-                            const std::string& isa_text) {
+nb::object record_relations(int64_t n, int64_t q, I64 gates, I64 factors, int64_t most_terms, int64_t most_solving,
+                            int64_t most_clearing, int64_t large, const std::string& isa_text) {
     const size_t count = gates.shape(0) / 3;
     const auto inside = [](int64_t v, int64_t end) { return v >= 0 && v < end; };
     bool good = n >= 0 && n < int64_t{1} << 31 && q >= 2 && q < int64_t{1} << 31 && gates.shape(0) % 3 == 0 &&
-                factors.shape(0) % 2 == 0 && most_terms >= 0 && most_solving >= 0 && large >= 0;
+                factors.shape(0) % 2 == 0 && most_terms >= 0 && most_solving >= 0 && most_clearing >= 0 && large >= 0;
     int64_t records = 0;
     for (size_t i = 0; good && i < count; ++i) {
         const int64_t* g = gates.data() + 3 * i;
@@ -1470,13 +1481,14 @@ nb::object record_relations(int64_t n, int64_t q, I64 gates, I64 factors, int64_
         throw nb::value_error("record_relations: this machine has no such instruction set");
     }
     std::vector<int64_t> ends{0}, rows, coefs, constants;
-    bool found = false;
+    bool found = false, costly = false;
     try {
         nb::gil_scoped_release unlocked;
         const auto search = [&]<class Ring>(std::type_identity<Ring>) {
             Search<Ring> s(n, q, static_cast<size_t>(most_terms), static_cast<size_t>(most_solving),
-                           static_cast<size_t>(large), isa);
+                           static_cast<size_t>(most_clearing), static_cast<size_t>(large), isa);
             found = s.run(gates.data(), count, factors.data(), records);
+            costly = !found && s.costly();
             if (!found) return;
             // The leading records are different, so each has a place.
             std::vector<int64_t> place(static_cast<size_t>(records), -1);
@@ -1512,6 +1524,7 @@ nb::object record_relations(int64_t n, int64_t q, I64 gates, I64 factors, int64_
     } catch (const Raised&) {
         throw nb::python_error();
     }
+    if (costly) return nb::make_tuple();
     if (!found) return nb::none();
     return nb::make_tuple(as_array(ends), as_array(rows), as_array(coefs), as_array(constants));
 }
@@ -1520,7 +1533,7 @@ nb::object record_relations(int64_t n, int64_t q, I64 gates, I64 factors, int64_
 
 void bind_record_relations(nb::module_& m) {
     m.def("record_relations", &record_relations, "n"_a, "q"_a, "gates"_a, "factors"_a, "most_terms"_a, "most_solving"_a,
-          "large"_a = static_cast<int64_t>(kLarge), "isa"_a = "");
+          "most_clearing"_a = std::numeric_limits<int64_t>::max(), "large"_a = static_cast<int64_t>(kLarge), "isa"_a = "");
 }
 
 }  // namespace sdim_native

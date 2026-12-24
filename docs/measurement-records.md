@@ -65,9 +65,9 @@ The search goes backwards through the gates (`native/src/record_relations.cpp`).
 
 The factors of a sum are also a product of Pauli operators. Its phase gives the constant $c_j$, so no shot has to run on the tableau. All sums commute, since each one was cleared at every later measurement.
 
-In a large random circuit a fill reaches about half of the sums, and each of them has many records. So the search in C++ keeps a long sum as a row with an entry for each record, which is one bit at q = 2 and 32 bits at the other q. The search for sums that more than one other sum clears stops after $2^{28}$ entries at q = 2 and $2^{22}$ at the other q. In the memory circuits above, relations do not get shorter with more.
+In a large random circuit a fill reaches about half of the sums, and each of them has many records. So the search in C++ keeps a long sum as a row with an entry for each record, which is one bit at q = 2, two at q = 3, and 8, 16 or 32 at larger q. The search for sums that more than one other sum clears stops after $2^{28}$ entries at q = 2 and $2^{22}$ at the other q. In the memory circuits above, relations do not get shorter with more.
 
-A circuit with noise keeps the default sampler if its relations have more than $2^{22}$ terms and 64 more for each gate that acts, where a measurement counts as a gate. There is no other limit on the work. The search in C++ and the one in numba take the same steps in the same order, so they find the same relations and count the same terms. A seed then gives the same rows with and without the extension, also for circuits near the limit.
+A circuit with noise keeps the default sampler if its relations have more than $2^{22}$ terms and 64 more for each gate that acts, where a measurement counts as a gate. There is one other limit on the work, at q = 2, which the next section gives. The search in C++ and the one in numba take the same steps in the same order, so they find the same relations and count the same terms. A seed then gives the same rows with and without the extension, also for circuits near the limit.
 
 ## Relations with random records only
 
@@ -75,7 +75,7 @@ Without noise there is a second way to relations. One run through the circuit ke
 
 We choose as follows:
 
-1. A circuit with noise takes the relations of the search above.
+1. A circuit with noise takes the relations of the search above. At q = 2 we count the entries that the fills clear. For each fill this is the number of other sums that it reaches, times the number of X and Z parts that reach the sum it uses up. The search stops above $2^{22}$ entries and 64 more for each gate that acts, and the circuit takes its forms. A surface code memory clears about 0.2 entries for each gate, and a random circuit with 1,500 qubits and 90,000 gates about 6,000. If the forms are over a limit, the search runs to its end. At odd q the forms are not faster, so the search has no such limit there.
 2. A circuit without noise takes its forms, because the run is faster than the search on all but small circuits. A circuit with fewer than 4,096 gate statements at q = 2, or 1,024 at the other q, and at most 256 qudits starts with the search.
 3. The run stops when the forms have more than 4 terms for each record and 1,024 more. This happens in a running parity, where a form has all earlier outcomes. The circuit then takes the relations of the search.
 4. If the relations are over their limit as well, the circuit takes its forms up to the same limit. The default sampler has the rest.

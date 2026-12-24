@@ -120,14 +120,15 @@ def _reduce(work, high, q, inverse, solved, pivot, begin, end):
 class _Search:
     """The sums of records of record_relations.cpp, with a dict of factors for each. The last record of a sum leads it."""
 
-    def __init__(self, n: int, q: int, most_solving: int):
+    def __init__(self, n: int, q: int, most_solving: int, most_clearing: int):
         self.n, self.q, self.most_solving = n, q, most_solving
         self.rows = np.zeros((2 * n, 64), dtype=np.int64)
         self.terms: list = [None] * 64
         self.dirty: set = set()
         self.done: list = []
         self.fresh: dict = {}       # the newest sum of a qudit, if it was made since the last gate
-        self.added = self.size = 0
+        self.most_clearing = most_clearing
+        self.added = self.size = self.clearing = 0
 
     def used(self) -> list:
         """The sums by their leading record."""
@@ -163,6 +164,7 @@ class _Search:
                 factors[s] = c = -int(self.rows[row, s]) * back % q
                 self.add(self.terms[s], self.terms[p], c)
                 self.dirty.add(s)
+        self.clearing += (len(hit) - 1) * int(np.count_nonzero(self.rows[:, p]))
         _add_column(self.rows, p, factors, q)
         self.rows[:, p] = 0
         self.terms[p] = None
@@ -244,10 +246,14 @@ class _Search:
             self.finish(order[i])
 
 
-def record_relations(n: int, q: int, gates: np.ndarray, factors: np.ndarray, most: int, most_solving: int):
-    """What sdim._native.record_relations gives: columns (ends, records, factors), or None with more than `most` terms."""
+def record_relations(n: int, q: int, gates: np.ndarray, factors: np.ndarray, most: int, most_solving: int,
+                     most_clearing: int = 2 ** 63 - 1):
+    """
+    What sdim._native.record_relations gives: columns (ends, records, factors), None with more than `most` terms, or () if
+    the fills clear more than `most_clearing` entries.
+    """
     gates = gates.reshape(-1, 3)
-    search = _Search(n, q, most_solving)
+    search = _Search(n, q, most_solving, most_clearing)
     measured = np.flatnonzero((gates[:, 0] >= 14) & (gates[:, 0] <= 16))
     end = len(gates)
     for record in range(len(measured) - 1, -1, -1):
@@ -256,6 +262,8 @@ def record_relations(n: int, q: int, gates: np.ndarray, factors: np.ndarray, mos
             search.pause()
             search.back(gates, at + 1, end, factors)
         search.measure(int(gates[at, 0]), int(gates[at, 1]), record)
+        if search.clearing > most_clearing:
+            return ()
         if search.size > most:
             return None
         end = at

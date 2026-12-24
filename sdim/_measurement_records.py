@@ -28,6 +28,10 @@ from .tableau.tableau_prime import PendingIdentity
 _MOST_TERMS = 1 << 22, 64
 # The most entries that the search for relations of more than two sums writes, at q = 2 and at the others.
 _MOST_SOLVING = 1 << 28, 1 << 22
+# At q = 2 the search stops once its fills have cleared this many entries, and this many more for each gate, and the circuit
+# takes its forms (sdim._form_shots), which give the same rows. A memory experiment clears less than one entry for each gate,
+# and a random circuit with thousands of qudits clears thousands.
+_MOST_CLEARING = 1 << 22, 64
 # The rows of detectors between the two samplers have about this many bytes, and at least this many shots.
 _PIECE_BYTES, _PIECE_SHOTS = 1 << 18, 1024
 # The first call of a plan makes the table of the noise from this many shots on.
@@ -196,17 +200,10 @@ def _plan_of(circuits: list, n: int, q: int, initial, use_native: bool, sums: bo
     else:
         gates, factors = arrays[:2]
     most = _MOST_TERMS[0] + _MOST_TERMS[1] * (len(gates) // 3)
-    constants = None
-    if native is not None:
-        relations = native.record_relations(n, q, gates, factors, most, _MOST_SOLVING[q > 2])
-        if relations is not None:
-            *relations, constants = relations
-    else:
-        from ._measurement_records_kernel import record_relations
-
-        relations = record_relations(n, q, gates, factors, most, _MOST_SOLVING[q > 2])
+    relations = _relations(native, n, q, gates, factors, most)
     if relations is None:
         return None
+    *relations, constants = relations
     if constants is None or initial is not None:
         constants = _shot_constants(circuits, initial, q, relations)
     if made is not None:
@@ -217,6 +214,27 @@ def _plan_of(circuits: list, n: int, q: int, initial, use_native: bool, sums: bo
         noise = frame.ForwardPlan(n, q, None, (*arrays[:3], *relations, len(constants)), kinds, counts)
     tables = [] if made is not None and kinds is None else getattr(kinds, "tables", None)
     return RecordPlan(n, q, noise, relations, constants, tables)
+
+
+def _relations(native, n: int, q: int, gates, factors, most: int) -> tuple | None:
+    """
+    The relations between the records of the gates as (ends, records, factors, constants), or None if they have more than
+    `most` terms. Without the extension the constants of the search are None.
+    """
+    if native is not None:
+        search = native.record_relations
+    else:
+        from ._measurement_records_kernel import record_relations as search
+
+    arguments = n, q, gates, factors, most, _MOST_SOLVING[q > 2]
+    found = search(*arguments, _MOST_CLEARING[0] + _MOST_CLEARING[1] * (len(gates) // 3)) if q == 2 else search(*arguments)
+    if found == ():
+        from ._form_shots import relations_of_gates
+
+        found = relations_of_gates(n, q, gates, factors, most) or search(*arguments)
+    if found is None or native is not None:
+        return found
+    return found if len(found) == 4 else (*found, None)
 
 
 def _read_store(native, circuit, n: int, q: int, sums: bool = True) -> tuple:

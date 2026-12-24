@@ -11,7 +11,7 @@ from itertools import product
 import numpy as np
 import pytest
 
-from sdim import Circuit, Program, _backend, _streams
+from sdim import Circuit, Program, _backend, _form_shots, _streams
 from sdim import _measurement_records as records
 from sdim.tableau.tableau_prime import ExtendedTableau
 
@@ -416,6 +416,97 @@ def test_both_searches_leave_out_the_same_circuits(q, monkeypatch):
             assert (one is None) == (other is None), (seed, most)
             left.append(one is None)
     assert 10 < sum(left) < len(left) - 10
+
+
+def forms_only(native, n, q, gates, factors, most):
+    return _form_shots.relations_of_gates(n, q, gates, factors, most)
+
+
+@pytest.mark.parametrize("q", (2, 3, 5, LARGE))
+def test_forms_give_the_rows_of_the_search(q, monkeypatch):
+    """A row depends on the noise and the fills, and not on the relations. So circuits with noise can take the forms."""
+    own = records._relations
+    other = 0
+    for seed in range(16):
+        circuit = random_circuit(q, seed) if seed % 4 else surface_like(q, 5, 2 + seed)
+        n = circuit.num_qudits
+        for a in range(n - 1):
+            circuit.add_gate("H", a)
+            circuit.add_gate("CNOT", a, a + 1)
+            if q > 2:
+                circuit.add_gate("MUL", a + 1, a=2 + a % (q - 2))
+            circuit.add_gate("CNOT", a, a + 1)
+        circuit.add_gate("N1", list(range(n)), prob=0.1, noise_channel="d")
+        circuit.add_gate("M", list(range(n)))
+        found = []
+        for relations in (own, forms_only):
+            monkeypatch.setattr(records, "_relations", relations)
+            program = Program(circuit)
+            seeded(seed)
+            rows = [program.sample_measurements(130), program.sample_measurements(1), program.sample_measurements(70, dtype="auto")]
+            rows += [program.sample_measurements(70, bit_packed=True)] if q == 2 else []
+            rows += program.sample_detectors(40)
+            found.append((rows, program._record_plan[1].relations))
+        for one, two in zip(found[0][0], found[1][0], strict=True):
+            np.testing.assert_array_equal(np.asarray(one), np.asarray(two))
+        other += len(found[0][1][1]) != len(found[1][1][1]) or not np.array_equal(found[0][1][1], found[1][1][1])
+    assert other > 4
+
+
+@pytest.mark.parametrize("q", (2, 3, 7, LARGE))
+def test_the_limit_on_clearing_is_exact(q):
+    """With and without the extension, the search stops from the same number of cleared entries on."""
+    from sdim._measurement_records_kernel import record_relations
+
+    both = ([_backend._native().record_relations] if NATIVE else []) + [record_relations]
+    rng, cleared = np.random.default_rng(q), 0
+    for n, per in ((3, 20), (12, 60), (40, 400)):
+        gates = []
+        for _ in range(3):
+            a, b = np.array([rng.choice(n, 2, replace=False) for _ in range(per)]).T
+            code = rng.choice([5, 7, 9, 11, 13], per)
+            gates.append(np.stack([code, a, np.where(code >= 9, b, 0)], axis=1))
+            own = rng.permutation(n)[:n // 2 + 1]
+            gates.append(np.stack([rng.choice([14, 15, 16], len(own)), own, 0 * own], axis=1))
+        arguments = n, q, np.concatenate(gates).astype(np.int64).reshape(-1), np.zeros(0, np.int64), 1 << 40, 1 << 28
+        low, high = -1, 1 << 30        # stops at low, not at high
+        while high - low > 1:
+            middle = (low + high) // 2
+            low, high = (middle, high) if both[-1](*arguments, middle) == () else (low, middle)
+        cleared += high
+        for search in both:
+            if high:
+                assert search(*arguments, high - 1) == ()
+            assert len(search(*arguments, high)) >= 3
+    assert cleared > 1000
+
+
+def test_a_costly_search_leaves_the_circuit_to_the_forms(monkeypatch):
+    circuit = dense_circuit(2, 60, (MIXING, 0.05), (MIXING, 0.0))
+    memory = surface_like(2, 7, 9)
+    taken = []
+    run = _form_shots.relations_of_gates
+
+    def count(*arguments):
+        found = run(*arguments)
+        taken.append(found is not None)
+        return found
+
+    monkeypatch.setattr(_form_shots, "relations_of_gates", count)
+    usual = [plan and plan[0].tolist() for plan in searches(circuit, 2)]
+    assert not taken
+    monkeypatch.setattr(records, "_MOST_CLEARING", (0, 1))      # a memory clears less than an entry for each gate
+    searches(memory, 2)
+    assert not taken
+    monkeypatch.setattr(records, "_MOST_CLEARING", (0, 0))
+    forms = searches(circuit, 2)
+    assert taken == [True] * len(forms)
+    for columns in forms[1:]:
+        assert all(np.array_equal(x, y) for x, y in zip(columns, forms[0], strict=True))
+    # Forms that would take too much room leave it to the search again, without a limit.
+    monkeypatch.setattr(_form_shots, "MOST_WORK", 0)
+    assert [plan[0].tolist() for plan in searches(circuit, 2)] == usual
+    assert taken == [True] * len(forms) + [False] * len(forms)
 
 
 @pytest.mark.skipif(not NATIVE or not hasattr(signal, "setitimer"), reason="needs the search in C++ and a timer")
