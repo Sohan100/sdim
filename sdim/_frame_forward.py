@@ -128,12 +128,14 @@ def _digits(q: int) -> tuple:
 
 
 def _table_kind(params: dict, two: bool, q: int) -> Kind | None:
-    from .pauli_channel import pauli_table_sampler
+    from .pauli_channel import MixedTableError, pauli_table_sampler
 
     stars = False
     total = Fraction(1)
     if params.get("pauli_probs") is not None:
         table = pauli_table_sampler(params["pauli_probs"], q, 1 + two)
+        if table.mixed:
+            raise MixedTableError("The forward frame sampler")      # left to the other sampler, which takes it
         stars = bool(table.uniform)
         rows = [tuple(row) + (0,) * (0 if two else 2) for row in table.exponents.tolist()]
         weights = [Fraction(float(p)) for p in table.probabilities]

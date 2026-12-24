@@ -351,7 +351,7 @@ private:
         }
         return 2 * parity(fold(acc));
     }
-    void clear(std::int32_t i) {
+    SDIM_INLINE void clear(std::int32_t i) {
         for (U64 m = mask_[i]; m; m &= m - 1) {
             const I64 at = std::countr_zero(m) * tile_, size = std::min(tile_, half_ - at);
             std::fill_n(x(i) + at, size, 0);
@@ -402,7 +402,7 @@ private:
     static U64 between(int from, int to) { return below(to) & ~below(from); }
 
     // Adds the collapse with string (gx, gz) and pivot p, which has had all the earlier ones.
-    void append(const U64* gx, const U64* gz, I64 p) {
+    SDIM_INLINE void append(const U64* gx, const U64* gz, I64 p) {
         const int j = count_++;
         // c_j = b_j + the c_l of the earlier l whose g_l has the x bit p. to_c_[l] are the c that b_l enters.
         U64 users = 0;
@@ -487,7 +487,7 @@ private:
     // For a whole pass, choice and write_pivots with the pivots in the order of their positions: the pivots of
     // word group_word_[g] are then the bits from place_[g] on, and tables by bytes do the rest. late_[k] has the
     // pivots of the collapses [k, count_), in that order.
-    void make_pivot_tables() {
+    SDIM_INLINE void make_pivot_tables() {
         std::array<int, kBatch> bit_of{};
         for (int g = 0, at = 0; g < groups_; ++g) {
             place_[g] = at;
@@ -922,44 +922,51 @@ SDIM_INLINE void run_on(State& t, const FlatOps& ops, const std::uint8_t* live, 
     }
 }
 
-template <bool kBmi2>
-SDIM_INLINE void run(const FlatOps& ops, const std::uint8_t* live, const ColumnDraw& draw, std::vector<I64>& values,
-                     std::vector<std::uint8_t>& deterministic) {
-    if (ops.n <= 64) {
-        SmallColumns<1> t(ops.n);
-        run_on(t, ops, live, draw, values, deterministic);
-    } else if (ops.n <= kSmallColumns) {
-        SmallColumns<2> t(ops.n);
-        run_on(t, ops, live, draw, values, deterministic);
-    } else {
-        Columns<kBmi2> t(ops.n);
-        run_on(t, ops, live, draw, values, deterministic);
-    }
-}
-
 using Run = void (*)(const FlatOps&, const std::uint8_t*, const ColumnDraw&, std::vector<I64>&, std::vector<std::uint8_t>&);
 
+// One function per state and instruction set. What they call in a loop is SDIM_INLINE: a member that is left out
+// of line is compiled for the base instruction set.
+template <class State>
 void run_base(const FlatOps& ops, const std::uint8_t* live, const ColumnDraw& draw, std::vector<I64>& values,
               std::vector<std::uint8_t>& deterministic) {
-    run<false>(ops, live, draw, values, deterministic);
+    State t(ops.n);
+    run_on(t, ops, live, draw, values, deterministic);
 }
 #if defined(SDIM_COLUMN_X86) && (defined(__GNUC__) || defined(__clang__))
+template <class State>
 __attribute__((target("avx2,popcnt")))
 void run_avx2(const FlatOps& ops, const std::uint8_t* live, const ColumnDraw& draw, std::vector<I64>& values,
               std::vector<std::uint8_t>& deterministic) {
-    run<false>(ops, live, draw, values, deterministic);
+    State t(ops.n);
+    run_on(t, ops, live, draw, values, deterministic);
 }
+template <class State>
 __attribute__((target("avx2,bmi,bmi2,popcnt,lzcnt")))
 void run_avx2_pext(const FlatOps& ops, const std::uint8_t* live, const ColumnDraw& draw, std::vector<I64>& values,
               std::vector<std::uint8_t>& deterministic) {
-    run<true>(ops, live, draw, values, deterministic);
+    State t(ops.n);
+    run_on(t, ops, live, draw, values, deterministic);
 }
+template <class State>
 __attribute__((target("avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi,bmi2,popcnt,lzcnt,prefer-vector-width=512")))
 void run_avx512(const FlatOps& ops, const std::uint8_t* live, const ColumnDraw& draw, std::vector<I64>& values,
                 std::vector<std::uint8_t>& deterministic) {
-    run<true>(ops, live, draw, values, deterministic);
+    State t(ops.n);
+    run_on(t, ops, live, draw, values, deterministic);
 }
 #endif
+
+// The function for an instruction set. Bmi is the state to use where PEXT and the like are.
+template <class State, class Bmi>
+Run choose(Isa isa, bool pext) {
+#if defined(SDIM_COLUMN_X86)
+    if (isa == Isa::avx512) return run_avx512<Bmi>;
+    if (isa == Isa::avx2) return pext ? run_avx2_pext<Bmi> : run_avx2<State>;
+#endif
+    (void)isa;
+    (void)pext;
+    return run_base<State>;
+}
 
 }  // namespace
 
@@ -1002,13 +1009,9 @@ std::vector<std::uint8_t> column_liveness(const FlatOps& ops) {
 
 void column_shot(const FlatOps& ops, const std::uint8_t* live, Isa isa, bool pext, ColumnDraw draw,
                  std::vector<I64>& values, std::vector<std::uint8_t>& deterministic) {
-    Run call = run_base;
-#if defined(SDIM_COLUMN_X86)
-    if (isa == Isa::avx512) call = run_avx512;
-    else if (isa == Isa::avx2) call = pext ? run_avx2_pext : run_avx2;
-#endif
-    (void)isa;
-    (void)pext;
+    const Run call = ops.n <= 64              ? choose<SmallColumns<1>, SmallColumns<1>>(isa, pext)
+                     : ops.n <= kSmallColumns ? choose<SmallColumns<2>, SmallColumns<2>>(isa, pext)
+                                              : choose<Columns<false>, Columns<true>>(isa, pext);
     call(ops, live, draw, values, deterministic);
 }
 

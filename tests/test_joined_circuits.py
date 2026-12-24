@@ -471,3 +471,57 @@ def test_to_stim_warns_of_detectors_without_coordinates():
         to_stim(circuit, info)
         to_stim(circuit * 2)
         to_stim(circuit * 2, plain)
+
+
+HERALDED = "HERALDED_ERASE(0.3) 0 1\nDETECTOR rec[-2]\nDETECTOR rec[-1]\nMPP(0.1) X0*X1\nM 0\n"
+
+
+@pytest.mark.parametrize("native", [True, False])
+def test_joined_heralds_keep_their_ancilla(native, monkeypatch):
+    """A herald moves with the ancilla, stays a herald in to_stim, and keeps its law."""
+    import re
+
+    from sdim import _backend
+    from sdim.dem import DetectorErrorModel
+    from sdim.stim_io import to_stim
+    if not native:
+        monkeypatch.setattr(_backend, "_native", lambda *args: None)
+    wide = "HERALDED_PAULI_CHANNEL_1(0.1, 0.2, 0.3, 0.4) 4\nDETECTOR rec[-1]\nM 4\nDETECTOR rec[-1]\nM 2\n"
+    plain = "H 2\nM 2 3\nDETECTOR rec[-1]\n"
+    for texts in ((HERALDED, wide), (wide, HERALDED), (HERALDED, plain), (plain, HERALDED), (HERALDED, plain, wide),
+                  (HERALDED,) * 3):
+        circuits = [from_stim(t) for t in texts]
+        joined = circuits[0]
+        for c in circuits[1:]:
+            joined = joined + c
+        grown = circuits[0] * 1
+        for c in circuits[1:]:
+            grown += c
+        whole = from_stim("".join(texts))
+        for c in (joined, grown):
+            assert c._ancilla == whole._ancilla == whole.num_qudits - 1 and c._ancilla_uses[0] == whole._ancilla_uses[0]
+            assert to_stim(c) == to_stim(whole)
+            assert len(re.findall("^HERALDED", to_stim(c), re.M)) == "".join(texts).count("HERALDED") + sum(
+                "ERASE" in t for t in texts)        # one line per qubit
+            assert str(DetectorErrorModel.from_circuit(c)) == str(DetectorErrorModel.from_circuit(whole))
+        random.seed(3)
+        np.random.seed(3)
+        rows = Program(joined).sample_detectors(200)[0]
+        random.seed(3)
+        np.random.seed(3)
+        assert np.array_equal(rows, Program(whole).sample_detectors(200)[0])
+
+
+def test_the_ancilla_of_a_herald_that_a_user_measures_is_data():
+    from sdim.stim_io import to_stim
+    c = from_stim("HERALDED_ERASE(0.25) 0\nM 0\n")
+    c.add_gate("M", 1)
+    assert "HERALDED" not in to_stim(c) and (c + from_stim("H 1\n")).num_qudits == 2
+
+
+def test_loops_count_the_uses_of_the_ancilla():
+    text = "REPEAT 3 {\n" + HERALDED + "E(0.1) X0 X1\nREPEAT 2 {\nMPAD 1\n}\n}\n"
+    c, info = from_stim(text, return_info=True)
+    ancilla = info.ancilla
+    assert from_stim(text)._ancilla_uses == c._ancilla_uses
+    assert c._ancilla_uses[0] == sum(ancilla in (op.qudit_index, op.target_index) for op in c.operations)

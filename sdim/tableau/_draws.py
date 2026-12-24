@@ -13,6 +13,8 @@ import contextlib
 import random
 import threading
 
+from .. import _backend
+
 _local = threading.local()
 
 
@@ -39,7 +41,7 @@ def private_draws(rng: random.Random):
         _local.rng = previous
 
 
-_STOCK = (random.Random.choice, random.Random._randbelow_with_getrandbits, random.Random.getrandbits)
+_STOCK = (random.Random, random.Random.choice, random.Random._randbelow_with_getrandbits, random.Random.getrandbits)
 
 
 def stock_getrandbits(draw):
@@ -52,6 +54,9 @@ def stock_getrandbits(draw):
     """
     if draw is not measurement_outcome:
         return None
+    native = _backend._native()
+    if native is not None:
+        return native.stock_getrandbits(random, _local, _STOCK)
     # The thread's own attributes, as getattr(_local, "rng", None) reads them, without raising and
     # catching an AttributeError when no private generator is set.
     rng = _local.__dict__.get("rng")
@@ -61,8 +66,8 @@ def stock_getrandbits(draw):
         if getattr(choice, "__func__", None) is not random.Random.choice:
             return None
     kind = type(rng)
-    if (not isinstance(rng, random.Random) or kind.choice is not _STOCK[0] or kind._randbelow is not _STOCK[1]
-            or kind.getrandbits is not _STOCK[2]):
+    if (not isinstance(rng, random.Random) or kind.choice is not _STOCK[1] or kind._randbelow is not _STOCK[2]
+            or kind.getrandbits is not _STOCK[3]):
         return None
     attributes = getattr(rng, "__dict__", None)
     if attributes and ("choice" in attributes or "_randbelow" in attributes or "getrandbits" in attributes):

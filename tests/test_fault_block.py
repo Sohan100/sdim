@@ -72,6 +72,57 @@ def states_of(seed, count, first=0):
     return _BlockStream(seed).states(first, count)
 
 
+def assert_same_gates(circuit, tables):
+    """`fault_gates` from the extension and from Python, array by array, and whether the extension read it."""
+    calls = []
+
+    class Counted:
+        def __getattr__(self, name):
+            return getattr(native, name)
+
+        def fault_gates(self, *args):
+            calls.append(native.fault_gates(*args))
+            return calls[-1]
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(_backend, "_native", lambda: Counted())
+        fast = fault_gates(circuit)
+        patch.setattr(_backend, "_native", lambda: None)
+        slow = fault_gates(circuit)
+    assert len(calls) == 1 and (calls[0] is None) == tables
+    assert fast.dimension == slow.dimension and fast.walk[0] == slow.walk[0] and len(fast.walk) == len(slow.walk)
+    for a, b in zip((fast.instruction, fast.qudit, fast.kind) + fast.walk[1:],
+                    (slow.instruction, slow.qudit, slow.kind) + slow.walk[1:]):
+        assert a.dtype == b.dtype and a.shape == b.shape and a.tobytes() == b.tobytes()
+
+
+@needs_extension
+@pytest.mark.parametrize("d", PRIMES)
+def test_gates_from_the_extension_equal_those_from_python(d):
+    for seed in range(12):
+        rng = np.random.default_rng(seed)
+        assert_same_gates(noisy(d, rng), True)
+        plain = Circuit(4, d)
+        for _ in range(int(rng.integers(1, 60))):
+            a, b = rng.choice(4, 2, replace=False).tolist()
+            p = float(rng.choice([0.0, 1e-300, 1e-4, 1.1e-4, 0.01, 0.0113, 0.3, 1.0, rng.random()]))
+            kind = int(rng.integers(6))
+            if kind == 0:
+                plain.add_gate("N2", a, b, prob=min(p, 0.5))
+            elif kind == 1:
+                plain.add_gate("N1", a, pauli_probs={"X*": 0.02, "Z*": 0.01, "X*Z*": 0.004})
+            elif kind == 2:
+                plain.add_gate("N2", a, b, pauli_probs={"X*,I": 0.02, "I,Z*": 0.01, "X*,Z*": 0.004})
+            else:
+                plain.add_gate("N1", a, noise_channel="dfp"[kind - 3], prob=min(p, 0.5))
+            plain.add_gate("T" if seed % 2 else "H", b)
+        plain.add_gate("M", 0)
+        assert_same_gates(plain, False)
+    empty = Circuit(1, d)
+    empty.add_gate("M", 0)
+    assert_same_gates(empty, False)
+
+
 @needs_extension
 @pytest.mark.parametrize("d", PRIMES)
 def test_blocks_equal_the_walk_in_python(d):

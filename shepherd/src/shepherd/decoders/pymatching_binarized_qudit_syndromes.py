@@ -912,11 +912,15 @@ class CompiledMatchingDecoder(CompiledDecoder):
             ValueError: an edge coefficient has no inverse mod q (q is not prime).
         """
         decode = _edges_call(self._matching)
+        # sdim._native's kernels where it has them, else numba's (the same results).
+        native = _sdim_native()
+        distinct_events = getattr(native, "decode_distinct_events", None) or _distinct_events
+        lift_pass = getattr(native, "decode_lift_pass", None) or _lift_pass
         active = np.arange(residuals.shape[0], dtype=np.int64)
         for _ in range(passes):
             # PyMatching is deterministic, so each distinct set of events is decoded once and
             # its edges are reused for every row that has it.
-            active, ptr, events, rep = _distinct_events(residuals, active, self._matchable)
+            active, ptr, events, rep = distinct_events(residuals, active, self._matchable)
             if len(active) == 0:
                 return
             found = []
@@ -940,7 +944,7 @@ class CompiledMatchingDecoder(CompiledDecoder):
             if record is not None:
                 # A pass peels each matched pair once at most, so a row per pair is room enough.
                 extra = (np.zeros((len(pairs), 3), dtype=np.int64), np.zeros(1, dtype=np.int64))
-            status, x, y = _lift_pass(
+            status, x, y = lift_pass(
                 residuals, out, active, pairs, starts, self._adj_start,
                 self._adj_other, self._adj_edge, self._edge_u, self._edge_v, self._coef_u,
                 self._coef_v, self._inv_u, self._inv_v, self._obs, self.dimension, *extra)
