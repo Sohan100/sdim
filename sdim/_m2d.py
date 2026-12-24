@@ -10,6 +10,10 @@ gives it.  One that is random without noise can differ from Stim's at q = 2: fro
 inverted result such as `MPP !Z0` as Paulis around the measurement, so a random outcome of the
 reference is 0 here, where Stim takes 0 and then inverts it.
 
+A SWEEP gate adds a multiple of its sweep value to some records (sdim._sweep.record_map), which the converter
+takes out of each shot's records before it forms the detectors.  With ran_without_feedback=True the records come
+from a device that skipped the FEEDBACK gates, and the converter first adds what those gates would have added.
+
 Input rows hold one value per M and M_X, in circuit order (rec[0], rec[1], ...).  With
 reset_columns=True they also hold a column per RESET, the layout of `Program.sample_measurements`.
 
@@ -21,13 +25,16 @@ into the constant and the kernel reads the records as they are.  sdim._native ru
 from __future__ import annotations
 
 import copy
+import operator
 import random
 
 import numpy as np
 
 from . import _backend
-from .circuit import Circuit
-from .gatedata import _MAGIC_ONLY_GATE_IDS, _is_prime_dimension, _magic_gate_name, _non_clifford_gate_error
+from ._shots import ShotFileError, ShotReader, ShotWriter, _output, _same_file
+from ._sweep import apply_map, num_sweep_values, record_map, without_sweep
+from .circuit import Circuit, _own_operations
+from .gatedata import SWEEP_ID, _MAGIC_ONLY_GATE_IDS, _is_prime_dimension, _magic_gate_name, _non_clifford_gate_error
 from .program import (DetectorData, Program, _add_detector_entry, _bulk_ir_fields, _detector_batch, _detector_caches,
                       _detector_value, _DetectorProgram)
 from ._sampling import _check_bit_packed, _sample_dtype
@@ -39,6 +46,7 @@ __all__ = ["M2DConverter", "compile_m2d_converter"]
 _M, _M_X, _RESET, _DETECTOR, _OBSERVABLE, _FEEDBACK = 14, 15, 16, 19, 20, 33
 # Gates that change no state in a noiseless run: N1, N2, DETECTOR, LOGICAL_OBSERVABLE, TICK and annotations.
 _NO_EFFECT = frozenset((17, 18, 19, 20, 21, 34, 35))
+_FILE_CELLS = 1 << 22          # values of one block of convert_file
 
 
 class _Zero(random.Random):
@@ -51,7 +59,8 @@ class _Zero(random.Random):
         return a
 
 
-def compile_m2d_converter(circuit, *, skip_reference_sample: bool = False) -> "M2DConverter":
+def compile_m2d_converter(circuit, *, skip_reference_sample: bool = False,
+                          ran_without_feedback: bool = False) -> "M2DConverter":
     """
     A converter from measurement records to detectors and observables.
 
@@ -60,12 +69,28 @@ def compile_m2d_converter(circuit, *, skip_reference_sample: bool = False) -> "M
         skip_reference_sample (bool): Take every noiseless record to be 0 instead of simulating one.
             Right only for detectors whose noiseless value does not depend on that.  It also
             allows circuits that the tableau cannot run, such as those with T gates.
+        ran_without_feedback (bool): The records are those of the circuit without its FEEDBACK gates, as
+            from a device that leaves them to the decoder.  This is Stim's
+            `with_inlined_feedback().compile_m2d_converter()`.
 
     Raises:
         ValueError: If a detector reads a record that is missing, or the reference sample needs a
             gate that is not Clifford.
     """
-    return M2DConverter(circuit, skip_reference_sample=skip_reference_sample)
+    return M2DConverter(circuit, skip_reference_sample=skip_reference_sample,
+                        ran_without_feedback=ran_without_feedback)
+
+
+class _NoWriter:
+    def __enter__(self):
+        return None
+
+    def __exit__(self, *args):
+        pass
+
+
+def _optional_output(path):
+    return _NoWriter() if path is None else _output(path)
 
 
 def _walk(circuits, q):
@@ -153,10 +178,11 @@ class M2DConverter:
         num_measurements (int): Columns of an input row: one per M and M_X.
         num_resets (int): The number of RESETs, which adds columns with reset_columns=True.
         num_detectors, num_observables (int): Columns of the outputs.
+        num_sweep_bits (int): Columns of a row of sweep values, one more than the largest sweep index.
         reference_sample (np.ndarray): The noiseless records used, int64, one per M and M_X.
     """
 
-    def __init__(self, circuit, *, skip_reference_sample: bool = False):
+    def __init__(self, circuit, *, skip_reference_sample: bool = False, ran_without_feedback: bool = False):
         if isinstance(circuit, Program):
             circuits = list(circuit.circuits)
             initial = circuit.initial_tableau
@@ -171,6 +197,22 @@ class M2DConverter:
         if initial is not None:
             num_qudits = max(num_qudits, int(initial.num_qudits))
         self.dimension = q
+        self._skip_reference = bool(skip_reference_sample)
+        self._ran_without_feedback = bool(ran_without_feedback)
+
+        # What the sweep values add to the records, and what records add through FEEDBACK that did not run.
+        self.num_sweep_bits, self._sweep_map, self._feedback_map = 0, None, None
+        swept = any(op.gate_id == SWEEP_ID for part in circuits for op in part.operations)
+        if swept or ran_without_feedback:
+            whole = Circuit(num_qudits, q)
+            whole.operations = [op for part in circuits for op in _own_operations(part)]
+            if swept:
+                self.num_sweep_bits = num_sweep_values(whole)
+                self._sweep_map = record_map(whole)
+            if ran_without_feedback:
+                self._feedback_map = record_map(whole, of_feedback=True)
+            if swept:                  # the noiseless shot that detectors compare with has no sweep values
+                circuits = [without_sweep(whole)]
 
         walked = _walk_batched(circuits, q) or _walk(circuits, q)
         detector_list, detector_data, groups, records, columns, detectors, observables, record_columns, \
@@ -198,9 +240,13 @@ class M2DConverter:
             info._groups = groups
         program = _DetectorProgram(info, np.arange(records, dtype=np.int64), q)
         self._compile_targets(program, reference)
-        # What one step of each sweep bit adds to each detector and observable, (sweep bits, detectors +
-        # observables).  No gate of sdim reads sweep bits yet, so it has no rows.
-        self._sweep_matrix = np.zeros((0, detectors + observables), dtype=np.int64)
+
+    def __repr__(self) -> str:
+        options = "".join(f", {name}=True" for name, on in (("skip_reference_sample", self._skip_reference),
+                                                             ("ran_without_feedback", self._ran_without_feedback)) if on)
+        return (f"M2DConverter(dimension={self.dimension}, num_measurements={self.num_measurements}, "
+                f"num_sweep_bits={self.num_sweep_bits}, num_detectors={self.num_detectors}, "
+                f"num_observables={self.num_observables}{options})")
 
     def _compile_targets(self, program, reference):
         """The linear targets as one CSR over records, the reference folded into the constants."""
@@ -244,9 +290,8 @@ class M2DConverter:
                 byte c // 8 (Stim's layout).  The bits past the last column are not read.
             append_observables (bool): One array with the observables after the detectors.
             reset_columns (bool): The rows also hold a column per RESET, which no detector reads.
-            sweep_bits (optional): A residue per shot and sweep bit, (shots, sweep bits), bit-packed
-                with input_bit_packed.  The circuits of sdim have no sweep-controlled gate yet, so
-                the only table that fits has no columns.
+            sweep_bits (optional): A residue per shot and sweep bit, (shots, num_sweep_bits), bit-packed
+                with input_bit_packed.  None takes every sweep value to be 0.
 
         Returns:
             tuple[np.ndarray, np.ndarray]: detectors and observables, or one array with
@@ -275,10 +320,12 @@ class M2DConverter:
         shots = data.shape[0]
         sweep = None if sweep_bits is None else self._sweep_table(sweep_bits, shots, input_bit_packed)
         dtype = _sample_dtype(dtype, q)
+        if sweep is not None or self._feedback_map is not None:
+            data, input_bit_packed = self._records_as_run(data, input_bit_packed, columns, reset_columns, sweep), False
         rows = self._record_columns[self._rows] if reset_columns else self._rows
         nd, no = self.num_detectors, self.num_observables
         widths = (nd + no, 0) if append_observables else (nd, no)
-        packed_out = bit_packed and not self._other and sweep is None
+        packed_out = bit_packed and not self._other
         out_dtype = np.dtype(np.uint8) if packed_out else dtype
         outs = [(np.zeros if self._other else np.empty)((shots, (w + 7) // 8 if packed_out else w), dtype=out_dtype)
                 for w in widths]
@@ -292,15 +339,13 @@ class M2DConverter:
                              f"which is not a residue mod {q}.")
         if self._other:
             self._fill_other(data, outs, widths, columns, input_bit_packed, reset_columns)
-        if sweep is not None:
-            self._add_sweep(sweep, outs, widths)
         if bit_packed and not packed_out:
             outs = [np.packbits(out.astype(np.uint8), axis=1, bitorder="little") for out in outs]
         return outs[0] if append_observables else (outs[0], outs[1])
 
     def _sweep_table(self, sweep_bits, shots, packed):
         """The sweep bits as (shots, sweep bits) residues, or None where they change nothing."""
-        q, count = self.dimension, self._sweep_matrix.shape[0]
+        q, count = self.dimension, self.num_sweep_bits
         table = np.asarray(sweep_bits)
         width = (count + 7) // 8 if packed else count
         if table.dtype.kind not in "biu" or table.shape != (shots, width) or (packed and table.dtype != np.uint8):
@@ -310,28 +355,104 @@ class M2DConverter:
             table = np.unpackbits(table, axis=1, count=count, bitorder="little")
         if table.size and table.dtype != bool and (int(table.min()) < 0 or int(table.max()) >= q):
             raise ValueError(f"sweep_bits holds a value that is not a residue mod {q}.")
-        if not count:
-            return None
-        if self._other:
-            raise ValueError("Sweep bits need every detector and observable to be a linear expression.")
-        return table.astype(np.int64)
+        return table if count else None
 
-    def _add_sweep(self, sweep, outs, widths):
-        """Adds (sweep @ matrix) mod q to the outputs."""
-        q, matrix = self.dimension, self._sweep_matrix % self.dimension
-        first = 0
-        for out, width in zip(outs, widths):
-            part = matrix[:, first:first + width]
-            first += width
-            piece = max(1, (1 << 20) // max(width, 1))
-            for start in range(0, sweep.shape[0], piece):
-                total = out[start:start + piece].astype(np.int64)
-                if sweep.shape[1] * (q - 1) ** 2 < 2 ** 62:
-                    total = (total + sweep[start:start + piece] @ part) % q
-                else:                              # one term at a time, each below 2**62
-                    for j in range(sweep.shape[1]):
-                        total = (total + sweep[start:start + piece, j, None] * part[j]) % q
-                out[start:start + piece] = total
+    def _records_as_run(self, data, packed, columns, reset_columns, sweep):
+        """
+        A copy of the input rows as the circuit without SWEEP gates, but with its FEEDBACK, would have recorded
+        them: the rows the detectors are formed from.
+        """
+        q = self.dimension
+        if packed:
+            data = np.unpackbits(data, axis=1, count=columns, bitorder="little")
+        bad = (data < 0) | (data >= q)
+        if bad.any():
+            shot, column = divmod(int(np.argmax(bad)), columns)
+            raise ValueError(f"measurements[{shot}, {column}] is {data[shot, column]}, "
+                             f"which is not a residue mod {q}.")
+        out = np.array(data, dtype=_sample_dtype("auto", q), order="C")
+        at = self._record_columns if reset_columns else np.arange(self.num_measurements)
+        if self._feedback_map is not None:
+            read, record, value, _ = self._feedback_map
+            # Sorted by the record read, which is earlier than the record it moves, so each is final when read.
+            for r, j, v in zip(at[read].tolist(), at[record].tolist(), value.tolist()):
+                out[:, j] = (out[:, j] + out[:, r].astype(np.int64) * v) % q
+        if sweep is not None:
+            piece = max(1, (1 << 20) // max(1, self.num_measurements))
+            for start in range(0, out.shape[0], piece):
+                moved = apply_map(self._sweep_map, sweep[start:start + piece], q)
+                out[start:start + piece, at] = (out[start:start + piece, at].astype(np.int64) - moved) % q
+        return out
+
+    def convert_file(self, *, measurements_filepath, measurements_format: str = "01", sweep_bits_filepath=None,
+                     sweep_bits_format: str = "01", detection_events_filepath, detection_events_format: str = "01",
+                     append_observables: bool = False, obs_out_filepath=None, obs_out_format: str = "01") -> None:
+        """
+        `convert` from file to file, as Stim's `convert_file`, in blocks, so the files can be larger than memory.
+
+        The files are those of sdim._shots: Stim's formats at q = 2, with a header and an end line at q > 2.
+        Each path may also be a binary file object.
+
+        Args:
+            measurements_filepath, measurements_format: num_measurements columns per shot.
+            sweep_bits_filepath, sweep_bits_format: num_sweep_bits columns per shot, as many shots as the
+                measurements.  Without the file every sweep value is 0.
+            detection_events_filepath, detection_events_format: The detectors.
+            append_observables (bool): Write the observables after the detectors.
+            obs_out_filepath, obs_out_format: Where to write the observables, if anywhere.
+
+        Raises:
+            ShotFileError: If a file is broken, or the two inputs differ in their number of shots.  The
+                outputs are then left as they were, unless they are pipes or file objects.
+        """
+        q, nd, no = self.dimension, self.num_detectors, self.num_observables
+        outputs = [detection_events_filepath] + ([obs_out_filepath] if obs_out_filepath is not None else [])
+        inputs = [p for p in (measurements_filepath, sweep_bits_filepath) if p is not None]
+        if len(outputs) == 2 and _same_file(*outputs):
+            raise ValueError("The detection events and the observables need two files.")
+        if any(_same_file(a, b) for a in inputs for b in outputs):
+            raise ValueError("convert_file cannot write over its input.")
+        width = max(1, self.num_measurements + self.num_sweep_bits + nd + no)
+        block = operator.index(max(64, _FILE_CELLS // width // 64 * 64))
+        with ShotReader(measurements_filepath, measurements_format, num_measurements=self.num_measurements,
+                        dimension=q) as reader:
+            sweeps = None if sweep_bits_filepath is None else ShotReader(
+                sweep_bits_filepath, sweep_bits_format, num_measurements=self.num_sweep_bits, dimension=q)
+            try:
+                with _output(detection_events_filepath) as detection_path, _optional_output(obs_out_filepath) as \
+                        obs_path:
+                    observables = None if obs_path is None else ShotWriter(
+                        obs_path, obs_out_format, num_observables=no, dimension=q)
+                    with observables or _NoWriter(), ShotWriter(
+                            detection_path, detection_events_format, num_detectors=nd,
+                            num_observables=no if append_observables else 0, dimension=q) as writer:
+                        self._convert_blocks(reader, sweeps, writer, observables, append_observables, block)
+            finally:
+                if sweeps is not None:
+                    sweeps.close()
+
+    def _convert_blocks(self, reader, sweeps, writer, observables, append_observables, block):
+        done = 0
+        while True:
+            records = reader.read(block)
+            sweep = None
+            if sweeps is not None:
+                # One more than the last records, to see a sweep file that goes on.
+                sweep = sweeps.read(records.shape[0] or 1)
+                if sweep.shape[0] != records.shape[0]:
+                    more = "more" if sweep.shape[0] > records.shape[0] else "fewer"
+                    raise ShotFileError(f"{sweeps.path}: the sweep values have {more} shots than the measurements, "
+                                        f"which {'end' if not records.shape[0] else 'go on'} at shot "
+                                        f"{done + records.shape[0]}.")
+            if not records.shape[0]:
+                return
+            done += records.shape[0]
+            detectors, logicals = self.convert(records, dtype="auto", sweep_bits=sweep)
+            if observables is not None:
+                observables.write(logicals)
+            if append_observables:
+                detectors = np.concatenate((detectors, logicals), axis=1)
+            writer.write(detectors)
 
     def _fill_other(self, data, outs, widths, columns, input_bit_packed, reset_columns):
         """The expressions that are not linear, by their compiled functions, as the frame sampler runs them."""
