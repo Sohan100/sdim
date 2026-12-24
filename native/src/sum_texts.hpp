@@ -157,7 +157,7 @@ private:
 
     bool same(int32_t i, const char* text, int64_t length) const {
         const Entry& entry = entries_[static_cast<size_t>(i)];
-        return entry.length == length && std::memcmp(entry.text, text, static_cast<size_t>(length)) == 0;
+        return entry.length == length && (length == 0 || std::memcmp(entry.text, text, static_cast<size_t>(length)) == 0);
     }
     uint64_t hash(const char* text, int64_t length) const {
         uint64_t h = static_cast<uint64_t>(length), part = 0;
@@ -167,7 +167,7 @@ private:
             h = mix(h ^ part);
         }
         part = 0;
-        std::memcpy(&part, text + i, static_cast<size_t>(length - i));
+        if (i < length) std::memcpy(&part, text + i, static_cast<size_t>(length - i));     // an empty text can be null
         return mix(h ^ part) >> (64 - slot_bits_);
     }
 

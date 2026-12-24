@@ -839,7 +839,13 @@ struct Gates {
             PyErr_Clear();
             return false;
         }
-        kept.push_back({gate, slot, Py_NewRef(dict)});
+        try {
+            if (kept.empty()) kept.reserve(64);     // for the usual table
+            kept.push_back({gate, slot, dict});
+        } catch (const std::bad_alloc&) {
+            return false;       // the table is then not kept
+        }
+        Py_INCREF(dict);
         return true;
     }
     // Whether the first n gates still have their __dict__ and type (whose version is unchanged).
@@ -864,8 +870,12 @@ struct Gates {
 // Dicts no longer held by a Gates, released outside the watcher callback (where nothing is freed).
 std::vector<PyObject*> to_release;
 
-void retire(Gates& g) {
-    for (const Gates::Kept& k : g.kept) to_release.push_back(k.dict);
+// on_dict_event calls this too, so no exception may go out. Without memory for the list the dicts are never freed.
+void retire(Gates& g) noexcept {
+    try {
+        for (const Gates::Kept& k : g.kept) to_release.push_back(k.dict);
+    } catch (const std::bad_alloc&) {
+    }
     g = Gates();
 }
 
@@ -1112,7 +1122,8 @@ void keep(std::vector<Resolved>& list, PyObject* gate_name, bool has_control, bo
     Py_ssize_t position = gates.find(f.gate.ptr());
     if (position < 0 || !gates.unchanged(position + 1)) return;
     if (list.size() >= 64) drop_list(list);
-    Resolved r;
+    list.emplace_back();        // first, as it is all that can fail
+    Resolved& r = list.back();
     r.gate_name = Py_NewRef(gate_name);
     r.has_control = has_control;
     r.has_target = has_target;
@@ -1124,7 +1135,6 @@ void keep(std::vector<Resolved>& list, PyObject* gate_name, bool has_control, bo
     r.defaults = Py_NewRef(defaults);
     r.last_given = nullptr;
     ++resolved_generation;
-    list.push_back(r);
 }
 
 // The pristine copy that gate_data is, or nullptr.
@@ -1377,7 +1387,6 @@ void register_copy(PyObject* gate_data, PyObject* gate_map, PyObject* alias_map,
     Gates gates;
     gates.type = gate_type;
     gates.type_version = version_of(gate_type);
-    gates.kept.reserve(PyDict_GET_SIZE(gate_map));
     Py_ssize_t pos = 0;
     PyObject *k, *gate;
     while (ok && PyDict_Next(gate_map, &pos, &k, &gate)) {
@@ -1477,14 +1486,29 @@ PyObject* gate_table_copy(PyObject*, PyObject* const* args, Py_ssize_t nargs) {
     Py_RETURN_NONE;
 }
 
+// f as a plain C function, which no C++ exception may leave.
+template <PyObject* (*f)(PyObject*, PyObject* const*, Py_ssize_t)>
+PyObject* guarded(PyObject* self, PyObject* const* args, Py_ssize_t nargs) noexcept {
+    try {
+        return f(self, args, nargs);
+    } catch (nb::python_error& e) {
+        e.restore();
+    } catch (const std::bad_alloc&) {
+        PyErr_NoMemory();
+    } catch (const std::exception& e) {
+        PyErr_SetString(PyExc_RuntimeError, e.what());
+    }
+    return nullptr;
+}
+
 PyMethodDef methods[] = {
-    {"append_known", (PyCFunction)(void (*)(void))append_known, METH_FASTCALL,
+    {"append_known", (PyCFunction)(void (*)(void))guarded<append_known>, METH_FASTCALL,
      "append_known(circuit, gate_name, control, target, kwargs): the block of a known add_gate or "
      "add_gates call (see sdim.circuit._KNOWN_CALLS), appended; False for a call that Python handles."},
-    {"circuit_append_configure", (PyCFunction)(void (*)(void))configure, METH_FASTCALL,
+    {"circuit_append_configure", (PyCFunction)(void (*)(void))guarded<configure>, METH_FASTCALL,
      "Gives append_known _KNOWN_CALLS, GateData, Circuit, _OperationStore, the globals of sdim.circuit "
      "and GateData.get_gate_name (and optionally get_gate_id) as sdim.gatedata defines them."},
-    {"gate_table_copy", (PyCFunction)(void (*)(void))gate_table_copy, METH_FASTCALL,
+    {"gate_table_copy", (PyCFunction)(void (*)(void))guarded<gate_table_copy>, METH_FASTCALL,
      "gate_table_copy(gate_data, Gate, templates, aliases, num_gates): fills a new GateData with a copy of "
      "a gate table (see sdim.gatedata._copy_default_table)."},
     {nullptr, nullptr, 0, nullptr},

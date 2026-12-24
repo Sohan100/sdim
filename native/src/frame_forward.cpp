@@ -455,7 +455,11 @@ public:
     }
     static void give(Circuit&& c) {
         if (c.bytes() > kMost || c.bytes() < kept().bytes()) return;
-        c.clear();
+        try {
+            c.clear();
+        } catch (const std::bad_alloc&) {       // a destructor calls this, and the memory is only kept to save time
+            return;
+        }
         kept() = std::move(c);
     }
 
