@@ -8,6 +8,9 @@ the normal path (`MagicSampler`). clifft_best is, for each cell, the fastest of 
 `sharing=True` and `reconstruction=True`. A whole call is compile and N shots from the text. A prepared
 call is the second call of a compiled sampler, warm. No sampler post-selects here.
 
+A whole call of a "not strict" row also pays for the `compile_sampler` call that refuses the circuit,
+about 3.6 ms for random_n12_t40_m60_2, so sdim's time there is too high by that much.
+
 
 ## One thread
 

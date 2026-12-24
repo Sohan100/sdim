@@ -1,0 +1,92 @@
+# Cells slower than at `19c0a72f` across two days
+
+From `calls.jsonl` and `merged_calls_1.jsonl`, over 3 % in both orders. `builds.md` shows that most of these
+do not repeat when the builds run alternately, and that the random whole calls include a refused
+`compile_sampler` call.
+
+| times | circuit | call | shots | before | after |
+|---:|---|---|---:|---:|---:|
+| 1.62 | tdag_cycle | whole | 1 | 331 us | 535 us |
+| 1.56 | random_n12_t40_m60_2 | whole | 1 | 4.67 ms | 7.28 ms |
+| 1.55 | mirror_n12_t8 | whole | 20000 | 1.91 ms | 2.97 ms |
+| 1.46 | tdag_cycle | whole | 1000 | 396 us | 579 us |
+| 1.45 | random_n12_t40_m60_1 | whole | 1 | 5.05 ms | 7.34 ms |
+| 1.44 | random_n12_t40_m60_2 | whole | 1000 | 6.58 ms | 9.46 ms |
+| 1.40 | random_n12_t40_m60_0 | whole | 1000 | 7.42 ms | 10.4 ms |
+| 1.40 | random_n12_t40_m60_0 | whole | 1 | 4.87 ms | 6.8 ms |
+| 1.39 | random_n12_t40_m60_1 | whole | 1000 | 8.9 ms | 12.3 ms |
+| 1.38 | random_n12_t40_m60_2 | prepared | 1024 | 917 us | 1.26 ms |
+| 1.37 | random_n12_t40_m60_2 | prepared | 65536 | 53.1 ms | 73 ms |
+| 1.36 | random_n12_t40_m60_2 | whole | 20000 | 24.1 ms | 32.7 ms |
+| 1.36 | cultivation_d3_faithful | whole | 20000 | 2.11 ms | 2.86 ms |
+| 1.35 | cultivation_d3_rate | whole | 20000 | 1.81 ms | 2.45 ms |
+| 1.33 | mirror_n20_t12 | whole | 20000 | 3.54 ms | 4.7 ms |
+| 1.30 | surface_d5_no_t | whole | 20000 | 2.43 ms | 3.16 ms |
+| 1.29 | surface_d11_no_t | whole | 20000 | 26.9 ms | 34.8 ms |
+| 1.27 | color5_cultivation | prepared | 65536 | 15.1 ms | 19.2 ms |
+| 1.26 | miniature_oracle | whole | 20000 | 502 us | 633 us |
+| 1.25 | surface_d11_no_t | prepared | 65536 | 37 ms | 46.4 ms |
+| 1.25 | cultivation_d5_p0.0005 | prepared | 65536 | 8.8 ms | 11 ms |
+| 1.25 | cultivation_d3_rate | whole | 1 | 947 us | 1.18 ms |
+| 1.24 | cultivation_d5 | prepared | 65536 | 16.5 ms | 20.4 ms |
+| 1.24 | built_cultivation_d5_fixed | prepared | 65536 | 4.84 ms | 5.98 ms |
+| 1.21 | cultivation_d3_rate | whole | 1000 | 1 ms | 1.21 ms |
+| 1.20 | mirror_n20_t12 | whole | 1000 | 1.82 ms | 2.2 ms |
+| 1.20 | cultivation_d5_p0.0005 | whole | 1 | 6.39 ms | 7.67 ms |
+| 1.20 | cultivation_d5_p0.0005 | whole | 1000 | 6.72 ms | 8.06 ms |
+| 1.20 | code_switching_faithful_noobs | whole | 20000 | 1.53 ms | 1.84 ms |
+| 1.17 | random_n12_t40_m60_1 | whole | 20000 | 40.5 ms | 47.5 ms |
+| 1.17 | random_n12_t40_m60_0 | whole | 20000 | 24.1 ms | 28.2 ms |
+| 1.17 | color5_cultivation | whole | 1000 | 6.86 ms | 8.04 ms |
+| 1.17 | color5_cultivation | whole | 1 | 6.24 ms | 7.27 ms |
+| 1.17 | surface_d11_no_t | whole | 1 | 15.9 ms | 18.6 ms |
+| 1.16 | mirror_n12_t8 | whole | 1 | 817 us | 951 us |
+| 1.16 | mirror_n20_t12 | whole | 1 | 1.69 ms | 1.97 ms |
+| 1.16 | cultivation_d3_p0.0005 | whole | 20000 | 1.77 ms | 2.05 ms |
+| 1.16 | random_n6_t12_m12_0 | prepared | 1024 | 41 us | 47.5 us |
+| 1.16 | random_n6_t12_m12_2 | prepared | 1024 | 33.6 us | 38.9 us |
+| 1.16 | cultivation_d5_p0.0005 | whole | 20000 | 14 ms | 16.2 ms |
+| 1.16 | miniature_oracle | whole | 1 | 417 us | 482 us |
+| 1.15 | built_cultivation_d3_fixed | whole | 20000 | 1.6 ms | 1.84 ms |
+| 1.14 | ch_cultivation | whole | 1 | 360 us | 410 us |
+| 1.14 | random_n8_t24_m24_2 | prepared | 1024 | 52 us | 59 us |
+| 1.14 | miniature_oracle | whole | 1000 | 435 us | 493 us |
+| 1.13 | cultivation_d5 | whole | 1 | 6.34 ms | 7.19 ms |
+| 1.13 | random_n8_t24_m24_1 | prepared | 1024 | 51.4 us | 58.1 us |
+| 1.13 | random_n20_t12 | prepared | 1024 | 78.9 us | 89.1 us |
+| 1.12 | tdag_cycle | whole | 20000 | 1.13 ms | 1.27 ms |
+| 1.12 | random_n8_t24_m24_2 | whole | 1000 | 2.56 ms | 2.86 ms |
+| 1.12 | surface_d11_no_t | whole | 1000 | 17.3 ms | 19.4 ms |
+| 1.12 | rm15rep | whole | 1 | 593 us | 662 us |
+| 1.11 | toy2obs | whole | 1000 | 476 us | 530 us |
+| 1.11 | cultivation_d3_no_t | whole | 1 | 982 us | 1.09 ms |
+| 1.10 | toy2obs | whole | 1 | 425 us | 469 us |
+| 1.10 | toy2obs | whole | 20000 | 901 us | 994 us |
+| 1.10 | built_distillation_15_to_1_fixed | whole | 1 | 414 us | 457 us |
+| 1.10 | cultivation_d3_faithful | whole | 1 | 1.18 ms | 1.31 ms |
+| 1.10 | cultivation_d5 | whole | 20000 | 20.5 ms | 22.6 ms |
+| 1.10 | random_n8_t24_m24_2 | whole | 20000 | 3.63 ms | 3.99 ms |
+| 1.10 | random_n12_t40_m60_1 | prepared | 65536 | 56.5 ms | 62 ms |
+| 1.10 | cultivation_d5 | whole | 1000 | 7.11 ms | 7.81 ms |
+| 1.09 | mirror_n12_t8 | whole | 1000 | 847 us | 926 us |
+| 1.09 | rm15rep | whole | 1000 | 663 us | 723 us |
+| 1.09 | ex422_obs | whole | 20000 | 473 us | 515 us |
+| 1.09 | code_switching_rate_noobs | prepared | 65536 | 728 us | 794 us |
+| 1.09 | random_n12_t40_m60_1 | prepared | 1024 | 1.05 ms | 1.15 ms |
+| 1.09 | random_n8_t24_m24_2 | whole | 1 | 2.31 ms | 2.51 ms |
+| 1.08 | built_cultivation_d3_fixed | whole | 1000 | 968 us | 1.05 ms |
+| 1.08 | distillation_15_1_3_gatenoise | whole | 20000 | 850 us | 914 us |
+| 1.08 | color5_cultivation | whole | 20000 | 19.9 ms | 21.4 ms |
+| 1.07 | random_n8_t24_m24_2 | prepared | 65536 | 1.66 ms | 1.77 ms |
+| 1.07 | ch_cultivation | whole | 1000 | 388 us | 415 us |
+| 1.07 | surface_d5_no_t | whole | 1 | 1.44 ms | 1.53 ms |
+| 1.07 | code_switching_faithful_noobs | whole | 1 | 883 us | 941 us |
+| 1.07 | rm15rep | whole | 20000 | 1.16 ms | 1.24 ms |
+| 1.06 | cultivation_d3_faithful | whole | 1000 | 1.29 ms | 1.37 ms |
+| 1.06 | distillation_15_1_3 | whole | 1000 | 445 us | 472 us |
+| 1.06 | code_switching_rate_noobs | whole | 1 | 778 us | 822 us |
+| 1.05 | cultivation_d3_no_t | whole | 20000 | 1.87 ms | 1.97 ms |
+| 1.05 | code_switching_faithful_noobs | whole | 1000 | 930 us | 980 us |
+| 1.05 | memory_d5_t5 | whole | 1000 | 1.7 ms | 1.78 ms |
+| 1.04 | code_switching_rate_noobs | whole | 1000 | 806 us | 836 us |
+| 1.02 | memory_d5_t5 | whole | 1 | 1.62 ms | 1.66 ms |
