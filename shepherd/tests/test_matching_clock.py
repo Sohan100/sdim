@@ -14,7 +14,7 @@ from sdim.dem import DetectorErrorModel, ErrorMechanism
 
 from sdim import _backend
 from shepherd.decoder import Decoder
-from shepherd.decoders import _clock
+from shepherd.decoders import _clock, _threads
 from shepherd.decoders import pymatching_binarized_qudit_syndromes as matching
 
 NAMES = ("pymatching", "pymatching_keppens")
@@ -352,3 +352,105 @@ def test_pickle_and_threads():
         with ThreadPoolExecutor(4) as pool:
             for got in pool.map(lambda _: fresh.decode_shots(det), range(8)):
                 assert np.array_equal(got, want)
+
+
+def far_ring(seed, passes=130, checks=4, p=0.02):
+    """
+    A ring with `passes` layers and one end, whose ways round differ by 1e-7 of a weight. The rounded weights
+    of the guard give another class than the full ones for some single events far from the end.
+    """
+    off = 1 + np.random.default_rng(seed).uniform(-1e-7, 1e-7, 2 * checks)
+    n, lines = passes * checks, [(p, {0: 1})]
+    for t in range(passes):
+        for a in range(checks):
+            here = t * checks + a
+            lines.append((p * off[a], {here: 1, t * checks + (a + 1) % checks: 1, **({n: 1} if a == 0 else {})}))
+            if t + 1 < passes:
+                lines.append((p * off[checks + a], {here: 1, here + checks: 1}))
+    return Decoder.create("pymatching").compile_decoder_for_dem(
+        DetectorErrorModel(2, n, 1, [ErrorMechanism(p, [line]) for p, line in lines]))
+
+
+def by_every_way(make, rows, others):
+    """
+    The predictions of `rows` alone, in tens, after as many `others`, with the tables made, reversed, and on
+    threads. The others are single events near the end.
+    """
+    def tables(decoder):
+        decoder._costs[5] = 1e6         # as if decoding had taken long
+        return decoder
+
+    def loaded(decoder):
+        decoder._matching
+        return decoder
+
+    def parts(decoder, size):
+        return np.concatenate([decoder.decode_shots(rows[i:i + size]) for i in range(0, len(rows), size)])
+    many = np.concatenate([np.eye(rows.shape[1], dtype=np.int64)[np.arange(others) % 40], rows])
+    yield "one call", make().decode_shots(rows)
+    yield "graph first", loaded(make()).decode_shots(rows)
+    for size in (1, 10):
+        yield f"by {size}", parts(make(), size)
+        yield f"by {size}, graph first", parts(loaded(make()), size)
+        yield f"by {size}, tables", parts(tables(make()), size)
+    decoder = make()
+    yield "after others in a call", decoder.decode_shots(many)[others:]
+    yield "after others", decoder.decode_shots(rows)
+    yield "reversed", make().decode_shots(rows[::-1])[::-1]
+    yield "reversed, tables", tables(make()).decode_shots(rows[::-1])[::-1]
+    for threads in (1, 4):
+        yield f"{threads} threads", _threads.decode_matching(tables(make()), many, threads)[others:]
+    shots, events = np.nonzero(rows)
+    ptr = np.concatenate([[0], np.cumsum(np.bincount(shots, minlength=len(rows)))])
+    yield "sparse", make().decode_shots_sparse(ptr, events, np.ones(len(events), dtype=np.int64))
+    yield "sparse, tables", tables(make()).decode_shots_sparse(ptr, events, np.ones(len(events), dtype=np.int64))
+
+
+@pytest.mark.parametrize("seed", (2, 10))
+def test_a_shot_past_the_limit_has_one_answer(seed, monkeypatch):
+    """The answer depends on the graph and the shot, and not on the shots before it or on what is made already."""
+    made = far_ring(seed)
+    rows = np.eye(made.num_detectors, dtype=np.int64)[56 * 4:69 * 4]
+    kinds = made._guard().rows(rows)[0]
+    assert set(kinds.tolist()) == {_clock.RETURNS, _clock.PAST}
+    numbers = made._guard().rows(rows)[1]
+    want = np.zeros((len(rows), 1), dtype=np.int64)
+    want[kinds == _clock.RETURNS] = made._matching.decode_batch(rows[kinds == _clock.RETURNS])[:, :1]
+    for row, edges in numbers.items():
+        want[row] = np.asarray(made.edge_obs)[edges].sum(axis=0) % 2
+    monkeypatch.setattr(_threads, "_MIN_ENTRIES", 0)
+    monkeypatch.setattr(_threads, "_SECONDS_PER_THREAD", 0.0)
+    for name, got in by_every_way(lambda: far_ring(seed), rows, 20800):
+        assert np.array_equal(got, want), name
+    monkeypatch.setattr(matching, "_sdim_native", lambda: None)
+    for name, got in by_every_way(lambda: far_ring(seed), rows, 2080):
+        assert np.array_equal(got, want), "without the extension, " + name
+
+
+def test_the_kernel_predicts_no_shot_past_the_limit():
+    """`clock_bound`: the guard finds that PyMatching returns from every shot that the kernel solves."""
+    native = _backend._native()
+    if not hasattr(native, "match_tables_local"):
+        pytest.skip("sdim._native has no match_tables_local")
+    rng, seen = np.random.default_rng(11), set()
+    for made in (chain(200, 1), chain(200, 1, weight=rng.uniform(1, 5, 202)), chain(400, 0, ring=True), grid(300, 2),
+                 grid(300, 2, equal=True), grid(400, 2, closed=True), far_ring(2, 200)):
+        guard, n = made._guard(), made.num_detectors
+        assert guard
+        rows = np.zeros((400, n), dtype=np.uint8)
+        for row in rows:
+            row[rng.choice(n, rng.choice([1, 2, 2, 3, 4, 6, 12, 30]), replace=False)] = 1
+        shots, events = map(np.ascontiguousarray, np.nonzero(rows))
+        ptr = np.concatenate([[0], np.cumsum(np.bincount(shots, minlength=len(rows)))])
+        kinds = guard.rows(rows)[0]
+        full = matching._masks_and_tables(made)
+        for tables in (made._local_tables(), full and matching._match_tables(made, full[1])):
+            if not tables:
+                continue
+            rest = np.empty(len(rows), dtype=np.int64)
+            left = native.decode_match_sparse(tables, ptr, events, np.empty((len(rows), (n + 7) // 8), dtype=np.uint8),
+                                              np.zeros((len(rows), made.num_observables), dtype=np.int64), rest)
+            solved = np.setdiff1d(np.arange(len(rows)), rest[:left])
+            assert np.all(kinds[solved] == _clock.RETURNS)
+            seen.add((len(solved) > 0, bool((kinds == _clock.PAST).any())))
+    assert (True, True) in seen

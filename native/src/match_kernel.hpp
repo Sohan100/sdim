@@ -50,6 +50,22 @@ constexpr int64_t kNoPartner = -1;    // an event without a boundary or a partne
 constexpr int64_t kPastLists = -2;    // a dual that reaches past the longest lists
 constexpr int64_t kAmbiguous = -3;    // tight edges whose observables do not agree
 constexpr int64_t kTooLarge = -4;     // too many events, or tables that cannot be used
+constexpr int64_t kPastClock = -5;    // a dual so long that PyMatching's 32-bit times may run over
+
+// With no dual as long as this, `Guard` of shepherd's _clock.py finds that PyMatching returns, on a graph
+// with n nodes. The guard adds an edge of the length limit = max(2^24 - 1 - n, 2^23 - 1) from each node to the
+// boundary, on weights over 2^7 in PyMatching's integers (2^8 in the units here), and looks for one in the
+// matching. Take a matching with k > 0 of these edges. The duals are feasible, so its other edges weigh at
+// least the least weight without such edges less k times the largest dual. Rounding moves an edge by at most
+// one step, and a matching has fewer than n edges, so with a largest dual below limit - 2 n steps it is
+// heavier than the matching without them. A shot of a smaller least weight has such duals too.
+//
+// The guard decides about every other shot, and it takes rounded weights for some. So a shot gets the same
+// answer from any tables, before and after they are made.
+constexpr int64_t clock_bound(int64_t n) {
+    constexpr int64_t longest = (int64_t(1) << 24) - 1;
+    return std::max<int64_t>(0, std::max(longest - n, longest / 2) - 2 * n) << 8;
+}
 
 struct Entry {
     uint32_t node : 31;   // usable tables have fewer than 2**31 nodes
@@ -137,6 +153,7 @@ struct MatchTables {
     int32_t levels = 3;
     int64_t size = 48;
     bool local = false;    // from `make_local_tables`
+    bool guarded = true;   // whether to leave shots for `clock_bound`, false when the graph needs no guard
     // Of `make_local_tables` only: the longest distance of a node from the boundary, in edges of mean
     // weight (infinite when a node with an edge has no way there), and the number of different edge
     // weights, counted up to kWeights.
@@ -252,12 +269,12 @@ class Matcher {
         if (k <= 4) {
             if (!T.small.empty()) {
                 const Correction result = small(k, ev);
-                if (result.weight >= 0) {
+                if (result.weight >= 0 && result.weight < clock_) {
                     weight = result.weight;
                     mask = result.mask;
                     return true;
                 }
-            } else if (k <= 2 && few(k, ev, mask, weight)) {
+            } else if (k <= 2 && few(k, ev, mask, weight) && weight < clock_) {
                 return true;
             }
         }
@@ -405,6 +422,7 @@ class Matcher {
     static constexpr int64_t kUnbounded = int64_t(1) << 62;
     int64_t nodes_ = kUnbounded, scans_ = kUnbounded;
     int64_t links_per_event_ = 0, more_nodes_ = 0, more_links_ = 0;
+    const int64_t clock_ = T.guarded ? clock_bound(T.n) : kUnbounded;
     bool bounded_ = false;
     std::vector<uint64_t> part_mask_;
     std::vector<uint8_t> part_sure_;
@@ -484,6 +502,9 @@ class Matcher {
             const int64_t failed = search(i);
             if (failed != 0) return failed;
         }
+        if (total_ >= clock_)
+            for (int32_t i = 0; i < k_; ++i)
+                if (vertices_[i].y >= clock_) return kPastClock;
         if (T.coboundary) return boundary_prediction(mask);
         // A pair at the distance 2 * y may be tight as well.
         for (int32_t i = 0; i < k_; ++i)

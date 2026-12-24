@@ -821,9 +821,18 @@ class CompiledMatchingDecoder(CompiledDecoder):
                     and all(isinstance(a, np.ndarray) and a.flags.c_contiguous and a.flags.aligned and a.dtype == t
                             for a, t in zip(edges, (np.int64, np.int64, np.float64, np.int64)))
                     and self.edge_obs.shape == (len(self.edge_u), self.num_observables)):
-                made = make(self._num_nodes, *edges)
+                made = self._without_guard(make(self._num_nodes, *edges))
             self._local = made if made is not None and made.usable else None
         return self._local
+
+    def _without_guard(self, tables):
+        """
+        `tables`, told when no shot of a very large graph needs the guard. The bound of `clock_bound` in
+        native/src/match_kernel.hpp falls with the nodes, and there it would leave ordinary shots.
+        """
+        if self._num_nodes > _MANY_NODES and not self._guard():
+            tables.guarded = False
+        return tables
 
     def _is_small(self) -> bool:
         """
@@ -959,6 +968,11 @@ class CompiledMatchingDecoder(CompiledDecoder):
             made = _masks_and_tables(self)
             if made:
                 self._near = _match_tables(self, made[1])
+                if self._near is None and self._guard() and not self._guard().parity_only:
+                    # `presolve` keeps the full weights where the guard rounds them, and does not know which
+                    # shots these are. So the guard gets them all, and a shot has one answer.
+                    made = False
+            if made:
                 self._few = _few_rows(self, self._near) if self._near is not None else None
             self._certified = made
             if made:
@@ -1801,7 +1815,7 @@ def _match_tables(decoder: CompiledMatchingDecoder, found: tuple):
                 integer_weights(decoder.edge_weight)[0],
                 _masks(decoder.edge_obs, len(decoder._edge_u), decoder.num_observables),
                 decoder._adj_start, decoder._adj_other, decoder._adj_edge)
-    return made if made.usable else None
+    return decoder._without_guard(made) if made.usable else None
 
 
 def _few_rows(decoder: CompiledMatchingDecoder, tables=None, *most):
@@ -1965,6 +1979,8 @@ _GAIN = (0.12, 0.25)
 # The same share with `decode_match`: 0.6 to 0.8 on the circuits of benchmarks/bench_decoder_stages.py.
 _MATCH_GAIN = (0.5, 0.5)
 _AMORTIZE = 3
+# From this many nodes on `_without_guard` looks whether the graph needs a guard.
+_MANY_NODES = 1 << 20
 # The same for `_decode_few` with `_local_tables`. On surface codes of distance 3 to 21 at p = 0.001 to
 # 0.008, with 1 or 10 shots a call, the time from the set-up on was lower than with 3 and a minimum by
 # 7 percent over 400 to 5,000 calls. With 1 it is lower still in the end, but higher around the call

@@ -578,6 +578,7 @@ namespace sdim_native {
 void bind_decode_match(nb::module_& m) {
     nb::class_<MatchTables>(m, "MatchTables")
         .def_ro("usable", &MatchTables::usable, "Whether decode_match tries any shot with these tables.")
+        .def_rw("guarded", &MatchTables::guarded, "Whether shots that PyMatching may not return from are left. Set it before the first shot.")
         .def_ro("depth", &MatchTables::depth, "The longest distance from the boundary, in mean edge weights, inf without a way there.")
         .def_ro("weights", &MatchTables::weights, "The number of different edge weights, at most 5.")
         .def_prop_ro("entries", [](const MatchTables& t) { return t.near.size(); }, "The length of all lists.");
