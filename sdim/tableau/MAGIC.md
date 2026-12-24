@@ -2819,6 +2819,7 @@ Pauli expectations at $q = 2$ use a qubit gadget: `H` on the ancilla, `CZ` and `
 3. The expectation of 24.6 averages over the outcomes. The value in one branch, given the detector outcomes, is a conditional law that is not worked out for gauge and Born declarations.
 4. At $q = 2$ the characteristic values of Born decisions are $\mathbb{Z}_4$ Gauss sums with a closed form, and their law is a sum over their Born directions at a cost of $2^k$, as in xtim. sdim draws them with the state engine and has no function for this law.
 5. The tests of sections 24.4 and 24.9 ask for every set of totals $T$, also for those that the noise of a circuit cannot give. So `decision_model` refuses a few noisy circuits whose laws are all uniform on cosets.
+6. For $q > 31$ the products of linked declarations are compared for a few powers only (24.6), and a `DemWarning` says so. A linear condition from the radicals of the declarations could decide all powers at once. It is not worked out for more than two declarations.
 
 ### 25. Sampling until accept, and the segment port
 
