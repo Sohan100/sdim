@@ -5092,7 +5092,8 @@ def _choice_draws(rng, d: int, count: int) -> np.ndarray:
 
 # How the cached frame sampler calls compare the state of `random` with the cached one without
 # random.getstate(), which copies 625 ints: None until checked, then (sdim._native, _random.Random)
-# where sdim._native reads CPython's Mersenne Twister in place as getstate() reads it, else False.
+# where sdim._native reads CPython's Mersenne Twister in place as getstate() reads it, else False, or ()
+# where there was no sdim._native, which is looked for again.
 _MT_READER = None
 _RANDOM_GETSTATE = random.Random.getstate
 
@@ -5101,26 +5102,28 @@ def _mt_reader():
     """_MT_READER, checked on first use against getstate() of generators in several states."""
     global _MT_READER
     reader = _MT_READER
-    if reader is None:
+    if reader is None or reader == ():
         reader = False
         from ._backend import _native
         native = _native()
-        if native is not None:
-            try:
-                import _random
-                import struct
-                base = _random.Random
-                same = True
-                for seed, draws in ((0, 0), (1, 1), (2 ** 70 + 5, 623), (12345, 625), (7, 2000)):
-                    generator = random.Random(seed)
-                    for _ in range(draws):
-                        generator.getrandbits(32)
-                    internal = generator.getstate()[1]
-                    same &= native.mt_state(base, generator) == struct.pack("=i624I", internal[-1], *internal[:-1])
-                if same:
-                    reader = (native, base)
-            except Exception:
-                reader = False
+        if native is None:              # maybe only for now, so () has a later call ask again
+            _MT_READER = ()
+            return False
+        try:
+            import _random
+            import struct
+            base = _random.Random
+            same = True
+            for seed, draws in ((0, 0), (1, 1), (2 ** 70 + 5, 623), (12345, 625), (7, 2000)):
+                generator = random.Random(seed)
+                for _ in range(draws):
+                    generator.getrandbits(32)
+                internal = generator.getstate()[1]
+                same &= native.mt_state(base, generator) == struct.pack("=i624I", internal[-1], *internal[:-1])
+            if same:
+                reader = (native, base)
+        except Exception:
+            reader = False
         _MT_READER = reader
     return reader
 

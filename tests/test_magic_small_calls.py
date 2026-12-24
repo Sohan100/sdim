@@ -13,6 +13,7 @@ import numpy as np
 import pytest
 
 from sdim import _backend, _magic_sample, magic
+from sdim.dem import _native_walk
 
 from .test_magic_blocks import MODELS, cultivation
 from .test_magic_postselect import XDEM
@@ -119,6 +120,7 @@ def test_a_call_with_a_partial_block_draws_it_with_the_others(monkeypatch):
         def magic_walk(self, *args):
             calls.append((args[2] - args[1], args[15] if len(args) > 15 else 1))
             return native.magic_walk(*args)
+    _native_walk()          # hands over the tables
     monkeypatch.setattr("sdim.dem._native_walk", lambda: Counted())
     monkeypatch.setattr(_magic_sample, "_TEAM_NS", (0.0, 1e30))
     sampler = magic.MagicSampler(made, seed=1)

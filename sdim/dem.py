@@ -4730,7 +4730,9 @@ def _native_walk():
         from . import _geometric
         from .dem_fast import _INV_C, _LN2, _LN_C
         native = _native()
-        if native is None or not hasattr(native, "dem_walk"):
+        if native is None:              # maybe only for now, so a later call asks again
+            return None
+        if not hasattr(native, "dem_walk"):
             _native_walk_module = False
         else:
             native.dem_walk_tables(_LN_C, _geometric._LN_C_LO, _INV_C, _geometric._INV_K_HI, _geometric._INV_K_LO,
