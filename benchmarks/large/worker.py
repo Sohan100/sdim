@@ -388,7 +388,8 @@ class Stim(Cell):
 
     def dem_sample(self, shots):
         dem = self.dem()
-        return self._parts(lambda c: dem.compile_sampler(seed=3), shots, self.columns())
+        # Stim holds the errors of a batch as well as its rows, so it gets smaller batches.
+        return self._parts(lambda c: dem.compile_sampler(seed=3), shots, max(self.columns(), MOST_BYTES * 8 // 10_000))
 
     def matching_setup(self):
         import pymatching
@@ -408,6 +409,8 @@ TOOLS = {"sdim": Sdim, "events": Sdim, "core": Core, "stim": Stim}
 
 def main() -> None:
     job = json.loads(sys.argv[1])
+    with contextlib.suppress(OSError), open("/proc/self/oom_score_adj", "w") as f:
+        f.write("1000")         # a machine that runs out of memory ends this process and nothing else
     cell = TOOLS[job["tool"]](job)
     name, _, shots = job["step"].rpartition("_")
     if shots.isdigit():
