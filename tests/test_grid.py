@@ -449,3 +449,38 @@ def test_a_row_too_large_in_bytes_says_whether_packed_runs(tmp_path):
                     + _both("stim", "dem_sample", [2.0], batch=64, output="packed"))
     row = next(r for r in wins.table(results.load(str(path))) if r["output"] == "default")
     assert row["verdict"] == "failed" and row["reason"].endswith("packed output runs here")
+
+
+def test_the_page_cache_is_dropped_or_the_reason_is_given(tmp_path):
+    import run
+    control = tmp_path / "drop_caches"
+    assert run.drop_page_cache(str(control)) == "dropped"
+    assert control.read_text() == "3\n"
+    assert run.drop_page_cache(str(tmp_path / "no" / "such")) == "kept: FileNotFoundError"
+
+
+def test_the_equal_columns_tool_asks_for_no_reset_columns(monkeypatch):
+    import inspect
+
+    import sdim
+    from circuits import build
+    from worker import load_tool
+    seen = []
+
+    def sample_measurements(self, shots, *, dtype=None, bit_packed=False, method="frame", reset_columns=True):
+        seen.append(reset_columns)
+
+    monkeypatch.setattr(sdim.Program, "sample_measurements", sample_measurements)
+    tool = load_tool(GRID / "tools" / "sdim_measured.py")
+    from api import Args, NotSupported
+    spec = Spec.from_dict(cells.CIRCUITS["quick-rot-d3"]["spec"])
+    args = Args(repo=str(GRID.parents[1]))
+    runner = tool.Runner(build(spec), spec, args)
+    runner.measure_sample(4, "default").run()
+    runner.one_shot_again(None, None).run()
+    case = runner.one_shot(None, None)
+    case.run(case.prepare())
+    assert seen == [False, False, False]
+    monkeypatch.setattr(sdim.Program, "sample_measurements", lambda self, shots, **kw: None)
+    with pytest.raises(NotSupported):
+        tool.Runner(build(spec), spec, args)

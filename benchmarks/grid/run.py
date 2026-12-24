@@ -79,6 +79,21 @@ def machine() -> dict:
     return {"simd": _simd(), "cpu": cpu, "cores": os.cpu_count(), "platform": platform.platform(), "load": load}
 
 
+def drop_page_cache(control: str = "/proc/sys/vm/drop_caches") -> str:
+    """
+    Empties the page cache, and says whether it did. A first call's peak memory and time depend on
+    how the cache holds the libraries it loads: two copies of the same numpy were 10 MiB apart
+    until the cache was dropped. It needs root on Linux, and changes nothing on disk.
+    """
+    try:
+        os.sync()
+        with open(control, "w") as f:
+            f.write("3\n")
+    except (AttributeError, OSError) as e:
+        return f"kept: {type(e).__name__}"
+    return "dropped"
+
+
 def run_worker(python: str, tool_path: Path, job: dict, timeout: float):
     """
     The records of one worker, one per cell of the job, and its hello. A cell that runs past
@@ -183,8 +198,18 @@ def main(argv=None) -> None:
         out.write(json.dumps(obj) + "\n")
         out.flush()
 
-    write({"event": "header", "protocol": PROTOCOL, "machine": machine(), "mode": args.mode,
-           "argv": sys.argv[1:], "time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())})
+    header = {"event": "header", "protocol": PROTOCOL, "machine": machine(), "mode": args.mode,
+              "argv": sys.argv[1:], "time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+    if args.mode == "first":
+        header["page_cache"] = drop_page_cache()
+        # Each tool's package is read back once, so that no timed process is the one that reads the disk.
+        for name in chosen:
+            path, module = found[name]
+            if python_of(module, given):
+                run_worker(python_of(module, given), path,
+                           {"spec": CIRCUITS[names[0]]["spec"], "mode": "warm", "repeats": 1, "seed": args.seed,
+                            "threads": 1, "max_gb": args.max_gb, "repo": repo, "cells": []}, args.timeout)
+    write(header)
 
     def store(tool, circuit, order, threads, records, hello):
         if hello and tool not in hellos:

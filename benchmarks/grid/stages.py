@@ -89,7 +89,8 @@ def lost_cells(path: str) -> dict:
 
 
 def measure(args) -> None:
-    from run import python_of, tools
+    from run import drop_page_cache, python_of, tools
+    print("page cache " + drop_page_cache(), file=sys.stderr)
     found = tools()
     given = dict(item.split("=", 1) for item in args.python)
     with open(args.out, "w") as out:

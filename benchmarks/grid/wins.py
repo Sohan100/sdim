@@ -273,7 +273,7 @@ RESET_NOTE = ("In the measure_sample and one_shot rows the outputs are not equal
               "RESET as well as for every M, where Stim returns one for every M only (rot-d21: 19,362 columns "
               "against 9,681 from measure_sample). QuickQudits also returns one per M, on the circuit checked "
               "(fresh-rot-d5). xtim has no rows for these steps. Time and memory of these rows compare unequal "
-              "outputs.")
+              "outputs. `wins.py --reference sdim_measured` compares equal columns.")
 
 
 def report(data, *, every_row: bool = False, reference: str = REFERENCE) -> str:

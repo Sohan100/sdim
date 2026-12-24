@@ -42,6 +42,9 @@ A cell is (circuit, step, batch, output).
   calls to last 20 ms. Times are seconds per call, or per shot for shot steps.
 - Mode `first`: each sample is the only call of a new process, after its imports and the inputs of
   the step were made. Compiled numba code cached on disk stays between processes.
+  The run starts by dropping the page cache and importing each tool once, since a first call's
+  memory and time depend on how the cache holds the libraries. That needs root on Linux. The header
+  of the results says `page_cache` "dropped" or why it was kept.
 - sdim keeps work on its objects, so its setup, error model and one-shot cells build a new input
   before every call. The other tools keep nothing and reuse one input.
 - A call slower than 30 s is sampled once.
@@ -71,6 +74,8 @@ A cell is (circuit, step, batch, output).
   `decoder_setup` cells import `pymatching` before the clock.
 - `measure_sample` and `one_shot` do not hand back equal outputs. sdim writes a column for every
   RESET as well as every M, Stim for every M only.
+  `wins.py --reference sdim_measured` makes the table of sdim without the RESET columns, where the
+  commit has that option, beside the default table with every column.
 - `script` is a whole small script in a new process, timed from outside, Python's start included:
   the imports, a model from the circuit's text on stdin, the decoder and one decoded shot. Both
   sides get the same shot. It has no memory row.
