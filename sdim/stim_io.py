@@ -1124,7 +1124,7 @@ def _read_tables() -> list:
         gate_data = GateData(2)
         ids = {name: (gate.gate_id, gate_data.get_gate_name(gate.gate_id)) for name, gate in gate_data.gateMap.items()}
         tables = (ONE_QUBIT, TWO_QUBIT, _ALIASES, _QUDIT_OK, _NO_ARGUMENTS, _REFUSED)
-        _READ_TABLES.extend((tables, ids))
+        _READ_TABLES[:] = (tables, ids)     # One step, since two threads can both get here.
     return _READ_TABLES
 
 
