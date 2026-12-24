@@ -2546,6 +2546,8 @@ def _refuse_non_clifford_gates(circuits: list, where: str) -> None:
     _native, compile_operations, is_store, shared_fields = (
         _backend._native, _backend.compile_operations, _backend.is_store, _backend.shared_fields)
     native = _native()
+    if _checked_by_reading(circuits):
+        return
     if type(circuits) is list and len(circuits) == 1 and (native is not None or _frame_events_on()):
         store = _open_store(circuits[0])
         if (store is not None and _frame_events_on() and not store.pending and not store.odd
@@ -2643,6 +2645,8 @@ def _references_in_range(operations: list, positions: np.ndarray, seen: np.ndarr
 
 def _check_simulation(circuits: list) -> None:
     """Validate the gates and records together on a previously checked single store."""
+    if _checked_by_reading(circuits):
+        return
     if type(circuits) is list and len(circuits) == 1 and type(circuits[0]) is Circuit:
         store = _open_store(circuits[0])
         if store is not None and (native := _backend._native()) is not None:
@@ -2691,6 +2695,8 @@ def _check_record_references(circuits: list, *, check_gates: bool = False) -> No
     Each distinct expression is parsed once, so repeated detectors cost a dictionary lookup.
     With check_gates, refuse non-Clifford gates before parsing any detector.
     """
+    if _checked_by_reading(circuits):
+        return
     _native, compile_operations, is_store, shared_fields = (
         _backend._native, _backend.compile_operations, _backend.is_store, _backend.shared_fields)
     if type(circuits) is list and len(circuits) == 1 and type(circuits[0]) is Circuit:
@@ -4468,9 +4474,15 @@ def _open_store(circuit):
         operations = circuit.__dict__.get("operations")
     else:
         operations = getattr(circuit, "__dict__", {}).get("operations")
-    if type(operations) is _OperationStore and not operations.closed and not (operations.nodes and operations.exposed()):
+    if (type(operations) is _OperationStore and not operations.closed
+            and (operations.unread is not None or not (operations.nodes and operations.exposed()))):
         return operations
     return None
+
+
+def _checked_by_reading(circuits) -> bool:
+    """Whether this is one circuit whose text was read as an object, which has only Clifford gates and sums of records that are there."""
+    return type(circuits) is list and len(circuits) == 1 and (store := _open_store(circuits[0])) is not None and store.unread is not None
 
 
 def _store_blocks(store) -> int:
@@ -5435,7 +5447,7 @@ class Program:
         # The native scan of an open store runs no Python code, so it needs no lock.
         native = _backend._native()
         store = None if native is None else _open_store(circuit)
-        if store is None or native.store_has_gate(store, _NON_CLIFFORD_BYTES) is not False:
+        if store is None or store.unread is None and native.store_has_gate(store, _NON_CLIFFORD_BYTES) is not False:
             with _circuit_lock(circuit):
                 _refuse_unknown_gates([circuit])
         if tableau is None and type(self) is Program:
@@ -6308,18 +6320,18 @@ class Program:
 
     def _flat_shot(self):
         """
-        One tableau shot from the default tableau, run by sdim._native straight from the arrays that
-        hold the operations of the program's one circuit (see tableau_runner.flat_shot).  It makes the
-        checks of _check_simulation first and then the same draws, and leaves the same tableau and
-        measurement_results behind as _run_tableau, both made when they are read.
+        One tableau shot from the default tableau, run by sdim._native on the object of the program's one
+        circuit (see _circuit_core.tableau_shot) or straight from the arrays that hold its operations
+        (tableau_runner.flat_shot).  It makes the checks of _check_simulation first and then the same draws,
+        and leaves the same tableau and measurement_results behind as _run_tableau, both made when they are read.
 
         Returns:
-            sdim._native.FlatRecords | None: The records, or None where the shot does not run that way,
-                also where a check fails.  Then nothing has changed and nothing was drawn.
+            sdim._native.CoreRecords | sdim._native.FlatRecords | None: The records, or None where the shot does
+                not run that way, also where a check fails, unless it raises the error itself.  Then nothing has
+                changed and nothing was drawn.
         """
         circuits = self.circuits
-        if (type(self) is not Program or self._pending_reference is not None
-                or Program.measurement_results is not _PROGRAM_RESULTS
+        if (type(self) is not Program or Program.measurement_results is not _PROGRAM_RESULTS
                 or Program.stabilizer_tableau is not _PROGRAM_TABLEAU
                 or type(circuits) is not list or len(circuits) != 1 or type(circuits[0]) is not Circuit):
             return None
@@ -6327,12 +6339,19 @@ class Program:
         initial = self.__dict__.get("initial_tableau")
         if store is None or type(initial) is not PendingIdentity:
             return None
-        ran = _sdim_module("tableau.tableau_runner").flat_shot(store, initial, self._tableau_noise_enabled,
-                                                               _records_needed_cached)
+        runner = _sdim_module("tableau.tableau_runner")
+        ran = None
+        if (store.unread is not None or store.folded or runner._has_noise_gate(store)) and self._native_noise():
+            if store.unread is None:
+                _check_simulation(circuits)
+            ran = _sdim_module("_circuit_core").tableau_shot(circuits[0], initial)
+        if ran is None:
+            ran = runner.flat_shot(store, initial, self._tableau_noise_enabled, _records_needed_cached)
         if ran is None:
             return None
         state = self.__dict__
-        state["_stabilizer_tableau"] = None
+        # The results and the tableau of an earlier reference shot that nobody has read are replaced too.
+        state["_pending_reference"] = state["_stabilizer_tableau"] = None
         state["_lazy_tableau"], records = ran
         state["_measurement_results"] = None
         state["_reference_records"] = _FlatShotRecords(initial.num_qudits, records)

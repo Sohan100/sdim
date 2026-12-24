@@ -4,11 +4,12 @@ from .circuit import Circuit, _OperationStore
 from ._gc import _gc_paused
 from .pauli_channel import canonical_pauli_probs as _canonical_pauli_probs
 from .pauli_channel import format_pauli_key as _format_pauli_key
-from .gatedata import IDENTITY_ERRORS, OBSERVABLE_PART, OBSERVABLE_PART_ID, _check_t_dimension, PAULI_PRODUCT_GATES, FEEDBACK_GATE_OF_PAULI
+from .gatedata import GateData, IDENTITY_ERRORS, OBSERVABLE_PART, OBSERVABLE_PART_ID, _check_t_dimension, PAULI_PRODUCT_GATES, FEEDBACK_GATE_OF_PAULI
 import numpy as np
 from . import _tls  # noqa: F401  (right after NumPy loads; see sdim/_tls.py)
 from ._observable_sums import one_added_up
 import ast
+from functools import partial
 import os
 import re
 import shlex
@@ -399,6 +400,9 @@ def read_circuit(filename):
         return _read_circuit(filename)
 
 
+_ADD_GATE = Circuit.add_gate
+
+
 def _read_circuit(filename) -> Circuit:
     """read_circuit, with the collector paused."""
     path = filename
@@ -442,6 +446,11 @@ def _read_circuit(filename) -> Circuit:
     return circuit
 
 
+# A shorter text goes into the arrays of the store at once, unless the frames that run on an object are switched on. The default
+# sampler reads the arrays for its first shot, and up to here two readings and one more module take longer than they save.
+_SMALL_TEXT = 12_000
+
+
 def _read_native(native, text: str, filename) -> Circuit:
     """
     read_circuit's work on the text of a file, with sdim.native holding the plain lines as records and
@@ -477,14 +486,37 @@ def _read_native(native, text: str, filename) -> Circuit:
     def other(line):
         return _read_gate_line(line, filename, prob_dist_cache) if _is_gate_line(line) else None
 
-    scan = native.ChpScan(text, skip, declared_qudits > 0, params_of, other)
-    circuit = Circuit(max(scan.qudits, _num_qudits(scan.others, declared_qudits)), dimension)
-    if circuit_module._append_known is circuit_module._first_append_known:
-        # The first append sets up the store's C++ side.
-        circuit_module._first_append_known(Circuit(1), "H", 0, None, {})
-    adder = _GateAdder(circuit, filename)
-    scan.append(circuit, adder.is_measurement, adder.add)
-    return circuit
+    def in_full(gate_data=None) -> Circuit:
+        scan = native.ChpScan(text, skip, declared_qudits > 0, params_of, other)
+        circuit = Circuit(max(scan.qudits, _num_qudits(scan.others, declared_qudits)), dimension, None, gate_data)
+        if circuit_module._append_known is circuit_module._first_append_known:
+            # The first append sets up the store's C++ side.
+            circuit_module._first_append_known(Circuit(1), "H", 0, None, {})
+        adder = _GateAdder(circuit, filename)
+        scan.append(circuit, adder.is_measurement, adder.add)
+        return circuit
+
+    def store_in_full(gate_data) -> _OperationStore:
+        """The store of the circuit whose gate table is `gate_data`, which its instructions have too."""
+        with _gc_paused():
+            fresh = GateData(dimension)
+            if gate_data == fresh:
+                return in_full(gate_data).__dict__["operations"]
+            # Somebody has changed the table since. The text is read as it was read then.
+            store = in_full(fresh).__dict__["operations"]
+            return store._with_table(fresh, gate_data)
+
+    if ((len(text) >= _SMALL_TEXT or os.environ.get("SDIM_FRAME_EVENTS") == "1") and Circuit.add_gate is _ADD_GATE
+            and circuit_module._make_instructions is circuit_module._new_instructions):
+        from ._circuit_core import core_of_chp
+
+        found = core_of_chp(text, skip, declared_qudits, dimension, lambda line: _read_gate_line(line, filename, prob_dist_cache))
+        if found is not None:
+            # The engines run the object. The arrays for all other code are read when it asks for them.
+            circuit = Circuit(found[0].num_qudits, dimension)
+            circuit.__dict__["operations"] = _OperationStore.of_text(partial(store_in_full, circuit.gate_data), (*found, {}))
+            return circuit
+    return in_full()
 
 
 def _no_hash_line(filename) -> ValueError:

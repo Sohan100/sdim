@@ -64,18 +64,20 @@ bool configure_store(PyObject* type);
 // The offset of a slot of a Python class, or -1 where it has none of that name.
 Py_ssize_t slot_offset(PyObject* type, const char* name);
 
-// Whether this is a store, else false with a TypeError set. It sets store_slots.
+inline PyObject*& store_slot(PyObject* store, Py_ssize_t offset) {
+    return *reinterpret_cast<PyObject**>(reinterpret_cast<char*>(store) + offset);
+}
+
+// Whether this is a store, else false with an error set. It sets store_slots, and reads the text of a store that has only that
+// (_OperationStore._read_in), so the slots have their objects after it. Python code can run in it then.
 bool is_other_store(PyObject* store);
 inline bool is_store(PyObject* store) {
-    return reinterpret_cast<PyObject*>(Py_TYPE(store)) == store_class || is_other_store(store);
+    return (reinterpret_cast<PyObject*>(Py_TYPE(store)) == store_class && store_slot(store, store_slots.rows) != nullptr)
+           || is_other_store(store);
 }
 
 // Raises a TypeError for anything that is not a store. Every function that Python calls with a store begins with it.
 void check_store(nanobind::handle store);
-
-inline PyObject*& store_slot(PyObject* store, Py_ssize_t offset) {
-    return *reinterpret_cast<PyObject**>(reinterpret_cast<char*>(store) + offset);
-}
 
 // The entries of qudits or targets. Read them only through at(), so that an entry of another size
 // needs no change in the code that reads them.

@@ -150,6 +150,10 @@ nb::object indices_repeat(nb::handle circuits) {
             if (PyList_CheckExact(operations.ptr())) {
                 Seen own;
                 state = scan_list(operations.ptr(), pass || alone ? common : own);
+            } else if ((PyObject*)Py_TYPE(operations.ptr()) == store_class
+                       && store_slot(operations.ptr(), store_slots.rows) == nullptr) {
+                // It has only the text of a .chp file yet (_OperationStore.of_text), whose lines have no index.
+                state = kNone;
             } else if (is_store(operations.ptr())) {
                 state = pass ? scan_rows(operations.ptr(), common) : store_state(operations.ptr());
             } else {
