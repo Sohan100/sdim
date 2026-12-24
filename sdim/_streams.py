@@ -14,7 +14,7 @@ from ._primes import isprime
 EVENTS = False
 
 # Whether composite dimensions draw streams of their own as well. The frame shots then have one fixed reference shot (see
-# `sdim.program.Program._composite_frame_shots`), a tableau shot runs by the prime powers of q (`Program._parted_shot`), and
+# `sdim.program.Program._composite_frame_shots`), a tableau shot runs by the prime powers of q (`Program._parted_shots`), and
 # with EVENTS the samplers of noise events and records take composite q too. Off by default and internal, as EVENTS is.
 COMPOSITE = False
 

@@ -4021,7 +4021,7 @@ class _FlatShotRecords:
 
 
 class _LazyWeyl:
-    """The tableau after a shot of Program._parted_shot, made from its records when it is first read."""
+    """The tableau after a shot of Program._parted_shots, made from its records when it is first read."""
 
     __slots__ = ("num_qudits", "dimension", "records")
 
@@ -5475,6 +5475,8 @@ class Program:
     # Whether a class makes the shots of its reference and its frames itself, so that no event sampler takes them. None for
     # one that _own_shots decides about.
     _own_frames = None
+    # In a shot of _parted_shots on the tableau, the error or None of each noise gate that is still to come.
+    _given_errors = None
 
     def __init__(self, circuit: Circuit, tableau=None):
         self._lock = RLock()
@@ -5895,12 +5897,11 @@ class Program:
         # built) and checks the detector record references up front, before simulating anything.
         if (type(options) is _SIMULATION_OPTIONS and type(options.shots) is int and options.shots == 1
                 and not (options.verbose or options.show_gate or options.record_tableau or options.show_measurement)):
-            records = self._flat_shot() or self._parted_shot()
+            records = self._flat_shot()
             if records is not None:
-                groups = [[] for _ in range(self.__dict__["initial_tableau"].num_qudits)]
-                flat = records.results(MeasurementResult, _fast_result_class(MeasurementResult), groups, True)
-                self.__dict__["_reference_records"] = _SingleShotResults(groups)
-                return flat
+                return self._flat_results(records)
+        if _streams.COMPOSITE and options.shots == 1 and (parted := self._parted_shots()) is not None:
+            return parted(options, False)
         _check_simulation(self.circuits)
         if options.shots > 1 and not options.record_tableau and not options.force_tableau:
             if not self._starts_in_basis_state():
@@ -6368,8 +6369,9 @@ class Program:
         options = SimulationOptions(shots=1)
         single = shots == 1 and dtype is np.int64 and not bit_packed and type(dimension) is int
         qubits = type(dimension) is int and dimension == 2
+        parted = self._parted_shots() if _streams.COMPOSITE and not single else None
         for shot in range(shots):
-            values = self._simulate_tableau(options, array=True)
+            values = self._simulate_tableau(options, array=True) if parted is None else parted(options, True)[0]
             if single:
                 # Reduce the row view directly into an independent (1, count) array.
                 values = values[None, :]
@@ -6439,34 +6441,67 @@ class Program:
         state["_reference_records"] = _FlatShotRecords(initial.num_qudits, records)
         return records
 
-    def _parted_shot(self):
+    def _parted_shots(self):
         """
-        _flat_shot at composite q, by the prime powers of q (sdim._circuit_core.composite_records), while _streams.COMPOSITE is
-        set. The shot takes one draw of 64 bits from `random` as the key of its noise and its outcomes, and none from NumPy.
-        None for a circuit or a program that the tableau has to run. After the checks of the circuit, that can be after the draw.
+        The tableau shots of a program at composite q, by the prime powers of q, while _streams.COMPOSITE is set. Each takes one
+        draw of 64 bits from `random` as the key of its noise and its outcomes, and none from NumPy.
+
+        Returns:
+            Callable | None: run(options, array) makes one shot. It gives what _simulate_tableau does, with the outcomes mod q in
+                a row of an array of shape (1, count) for `array`. sdim._native runs it (sdim._circuit_core.composite_records),
+                or else the tableau with the same errors and outcomes. Noise that the samplers of noise events refuse is drawn by
+                the tableau. None for a program that keeps the stream of 2.0, with nothing drawn. Neither depends on the extension.
         """
         initial, circuits = self.__dict__.get("initial_tableau"), self.circuits
-        if (not _streams.COMPOSITE or type(initial) not in (PendingWeyl, WeylTableau) or type(self) is not Program or not self._tableau_noise_enabled
+        if (not _streams.COMPOSITE or type(initial) not in (PendingWeyl, WeylTableau) or type(self) is not Program
+                or not self._tableau_noise_enabled
                 or Program.measurement_results is not _PROGRAM_RESULTS or Program.stabilizer_tableau is not _PROGRAM_TABLEAU
-                or type(circuits) is not list or len(circuits) != 1 or type(circuits[0]) is not Circuit
-                or (circuits[0].num_qudits, circuits[0].dimension) != (initial.num_qudits, initial.dimension)
-                or _backend._native() is None
+                or type(circuits) is not list or not circuits or any(type(circuit) is not Circuit for circuit in circuits)
+                or any((circuit.num_qudits, circuit.dimension) != (initial.num_qudits, initial.dimension) for circuit in circuits)
                 or type(initial) is WeylTableau and not _sdim_module("_frame_forward")._is_default(initial)):
             return None
-        if (store := _open_store(circuits[0])) is None or store.unread is None:
+        if len(circuits) > 1 or (store := _open_store(circuits[0])) is None or store.unread is None:
             _check_simulation(circuits)
-        cores = _sdim_module("_circuit_core")
-        if (found := cores.any_core(circuits[0])) is None:
-            return None
-        core, objects = found
-        records = cores.composite_records(core, random.getrandbits(64), objects)
-        if records is None:
-            return None
-        state = self.__dict__
-        state["_pending_reference"] = state["_stabilizer_tableau"] = state["_measurement_results"] = None
-        state["_lazy_tableau"] = _LazyWeyl(initial.num_qudits, initial.dimension, records)
-        state["_reference_records"] = _FlatShotRecords(initial.num_qudits, records)
-        return records
+        n, q = initial.num_qudits, initial.dimension
+        found = errors = None
+        if _backend._native() is not None:
+            cores = _sdim_module("_circuit_core")
+            if len(circuits) == 1:
+                found = cores.any_core(circuits[0])
+            if found is None:
+                found = cores.any_core(_sdim_module("_composite_shot").joined(circuits, n, q))
+
+        def run(options, array: bool):
+            nonlocal errors
+            key = random.getrandbits(64)
+            if found is not None and not (options.verbose or options.show_gate or options.record_tableau or options.show_measurement):
+                records = _sdim_module("_circuit_core").composite_records(found[0], key, found[1])
+                if records is not None:
+                    state = self.__dict__
+                    state["_pending_reference"] = state["_stabilizer_tableau"] = state["_measurement_results"] = None
+                    state["_lazy_tableau"] = _LazyWeyl(n, q, records)
+                    state["_reference_records"] = _FlatShotRecords(n, records)
+                    return records.row() if array else self._flat_results(records)
+            if errors is None:
+                errors = _sdim_module("_composite_shot").errors_of(circuits, n, q) or False
+            if not errors:              # the tableau draws the shot itself, after the key
+                made = self._simulate_tableau(options, array=array)
+                return made[None, :] % q if array else made
+            self._given_errors = iter(errors(key))
+            try:
+                with chosen_outcomes(_sdim_module("_prime_powers").seeded_outcomes(q, key)):
+                    made = self._simulate_tableau(options, array=array)
+            finally:
+                del self._given_errors
+            return made[None, :] % q if array else made
+        return run
+
+    def _flat_results(self, records) -> list:
+        """The results of a shot that _flat_shot or _parted_shots ran in sdim._native, which the program keeps too."""
+        groups = [[] for _ in range(self.__dict__["initial_tableau"].num_qudits)]
+        flat = records.results(MeasurementResult, _fast_result_class(MeasurementResult), groups, True)
+        self.__dict__["_reference_records"] = _SingleShotResults(groups)
+        return flat
 
     def _lazy_array_shot(self):
         """
@@ -6484,9 +6519,11 @@ class Program:
         first, and the caller runs _simulate_tableau, which does the same steps again and
         compiles as before.
         """
-        records = self._flat_shot() or self._parted_shot()
+        records = self._flat_shot()
         if records is not None:
             return records.row()
+        if _streams.COMPOSITE and (parted := self._parted_shots()) is not None:
+            return parted(SimulationOptions(shots=1), True)
         _check_simulation(self.circuits)
         if (type(self) is not Program or self._pending_reference is not None
                 or Program.measurement_results is not _PROGRAM_RESULTS
@@ -8072,6 +8109,12 @@ class Program:
             qudit_index, target_index = self._qudit_positions(instruc, n)
         if instruc.gate_id == 17 or instruc.gate_id == 18:
             if not self._tableau_noise_enabled:
+                return None
+            if self._given_errors is not None:
+                if (error := next(self._given_errors)) is not None:
+                    _apply_pauli_powers(tableau, qudit_index, *error[:2])
+                    if instruc.gate_id == 18:
+                        _apply_pauli_powers(tableau, target_index, *error[2:])
                 return None
             params = instruc.params
             if params and params.get('pauli_probs') is not None:

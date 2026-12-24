@@ -1,4 +1,4 @@
-"""One shot of Program.simulate at composite q by the prime powers of q (Program._parted_shot), which sdim._streams.COMPOSITE turns on."""
+"""One shot of Program.simulate at composite q by the prime powers of q (Program._parted_shots), which sdim._streams.COMPOSITE turns on."""
 import copy
 import math
 import pickle
