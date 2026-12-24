@@ -16,6 +16,7 @@
 #include <bit>
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <string>
 #include <type_traits>
 #include <vector>
@@ -591,9 +592,65 @@ private:
     Plan plan_;
 };
 
+template <class T>
+nb::object as_array(std::vector<T>&& values) {
+    auto kept = std::make_unique<std::vector<T>>(std::move(values));
+    T* data = kept->data();
+    const size_t size = kept->size();
+    nb::capsule owner(kept.release(), [](void* p) noexcept { delete static_cast<std::vector<T>*>(p); });
+    return nb::cast(nb::ndarray<nb::numpy, T, nb::ndim<1>>(data, {size}, owner));
+}
+
+// For rows with the M and M_X records alone, from the gates as rows (code, a, b) and the relations: the masks of the terms and
+// of the relations that stay, the slot of each record for RecordRows, and the number of columns. A record reads earlier ones
+// only, so one way back through the relations finds the RESET records that something reads.
+nb::tuple measured_relations(I64 gates, I64 ends, I64 rows) {
+    std::vector<uint8_t> resets;
+    for (size_t g = 0; g + 2 < gates.shape(0); g += 3) {
+        const int64_t code = gates.data()[g];
+        if (code >= 14 && code <= 16) resets.push_back(code == 16);
+    }
+    const size_t n = resets.size(), terms = rows.shape(0);
+    const auto invalid = [] { return nb::value_error("measured_relations: the relations are not valid"); };
+    if (ends.shape(0) == 0 || ends.data()[0] != 0 || ends.data()[ends.shape(0) - 1] != static_cast<int64_t>(terms)) throw invalid();
+    for (size_t t = 0; t < terms; ++t) {
+        if (rows.data()[t] < 0 || rows.data()[t] >= static_cast<int64_t>(n)) throw invalid();
+    }
+    const size_t relations = ends.shape(0) - 1;
+    for (size_t i = 0; i < relations; ++i) {
+        if (ends.data()[i] >= ends.data()[i + 1]) throw invalid();
+    }
+    std::vector<uint8_t> fixed(n, 0), read(n, 0);
+    auto kept_terms = std::make_unique<bool[]>(terms), stays = std::make_unique<bool[]>(relations);
+    for (size_t i = relations; i-- > 0;) {
+        const int64_t from = ends.data()[i], last = ends.data()[i + 1] - 1;
+        const auto lead = static_cast<size_t>(rows.data()[last]);
+        fixed[lead] = 1;
+        stays[i] = read[lead] || !resets[lead];
+        std::fill(kept_terms.get() + from, kept_terms.get() + last + 1, stays[i]);
+        for (int64_t t = from; stays[i] && t < last; ++t) read[static_cast<size_t>(rows.data()[t])] = 1;
+    }
+    std::vector<int64_t> slots(n);
+    int64_t columns = 0;
+    for (size_t r = 0; r < n; ++r) {
+        if (!resets[r]) slots[r] = columns++;
+    }
+    int64_t slot = columns;
+    for (size_t r = 0; r < n; ++r) {
+        if (resets[r]) slots[r] = read[r] ? slot++ : fixed[r] ? -2 : -1;
+    }
+    const auto mask = [](std::unique_ptr<bool[]> values, size_t size) {
+        bool* data = values.release();
+        nb::capsule owner(data, [](void* p) noexcept { delete[] static_cast<bool*>(p); });
+        return nb::cast(nb::ndarray<nb::numpy, bool, nb::ndim<1>>(data, {size}, owner));
+    };
+    return nb::make_tuple(mask(std::move(kept_terms), terms), mask(std::move(stays), relations), as_array(std::move(slots)), columns);
+}
+
 }  // namespace
 
 void bind_record_rows(nb::module_& m) {
+    m.def("measured_relations", &measured_relations, "gates"_a, "ends"_a, "rows"_a);
     nb::class_<RecordRows>(m, "RecordRows")
         .def(nb::init<int64_t, int64_t, int64_t, I64, I64, I64, I64, nb::object, int64_t>(), "q"_a, "records"_a, "fill_width"_a,
              "ends"_a, "rows"_a, "factors"_a, "constants"_a, "slots"_a = nb::none(), "columns"_a = 0)

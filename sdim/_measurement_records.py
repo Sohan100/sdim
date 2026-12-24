@@ -153,42 +153,23 @@ class RecordPlan:
                 record_rows(self, key, first + lo, det, rows, packed)
 
 
-# The slots of records that have none: a random one still has its fill, and a fixed one is gone with its relation.
-_NO_SLOT, _LEFT_OUT = -1, -2
+# The slot of a record that is gone with its relation. A random record without a slot has -1, and still has its fill.
+_LEFT_OUT = -2
 
 
-def _measured_only(gates: np.ndarray, relations: tuple, constants: np.ndarray) -> tuple:
+def _measured_only(gates: np.ndarray, relations: tuple, constants: np.ndarray, native) -> tuple:
     """
     What a plan needs for the M and M_X records alone: the relations and constants, the slots of the records and the number of
     columns. A RESET record stays, without a column, if a record that stays reads it. The fills are those of all records.
     """
-    codes = gates.reshape(-1, 3)[:, 0]
-    resets = codes[(codes >= 14) & (codes <= 16)] == 16
+    if native is None:
+        from ._measurement_records_kernel import measured_relations
+    else:
+        measured_relations = native.measured_relations
     ends, rows, coefs = relations
-    lengths, leads = np.diff(ends), rows[ends[1:] - 1]
-    stays = np.ones(len(leads), dtype=bool)
-    fixed = np.zeros(len(resets), dtype=bool)
-    fixed[leads] = True
-    inner = np.ones(len(rows), dtype=bool)
-    inner[ends[1:] - 1] = False
-    # Each pass leaves out the resets that only those of the pass before have read. More passes would change no value.
-    for _ in range(8):
-        read = np.zeros(len(resets), dtype=bool)
-        read[rows[inner & np.repeat(stays, lengths)]] = True
-        left = stays & ~(resets[leads] & ~read[leads])
-        if (left == stays).all():
-            break
-        stays = left
-    slots = np.full(len(resets), _NO_SLOT, dtype=np.int64)
-    slots[fixed] = _LEFT_OUT
-    columns = len(resets) - int(np.count_nonzero(resets))
-    slots[~resets] = np.arange(columns)
-    others = resets & read
-    others[leads[stays & resets[leads]]] = True
-    slots[others] = np.arange(columns, columns + int(np.count_nonzero(others)))
-    terms = np.repeat(stays, lengths)
-    ends = np.concatenate(([0], np.cumsum(lengths[stays]))).astype(np.int64)
-    return (ends, rows[terms], coefs[terms]), constants[stays], slots, columns
+    terms, stays, slots, columns = measured_relations(gates, ends, rows)
+    lengths = np.diff(ends)[stays]
+    return (np.concatenate(([0], np.cumsum(lengths))), rows[terms], coefs[terms]), constants[stays], slots, columns
 
 
 def plan_of(circuits: list, n: int, q: int, initial=None, use_native: bool = True, reset_columns: bool = True) -> RecordPlan | None:
@@ -239,7 +220,7 @@ def plan_of(circuits: list, n: int, q: int, initial=None, use_native: bool = Tru
         constants = _shot_constants(circuits, initial, q, relations)
     slots, columns = None, 0
     if not reset_columns:
-        relations, constants, slots, columns = _measured_only(gates, relations, constants)
+        relations, constants, slots, columns = _measured_only(gates, relations, constants, native)
     if made is not None:
         made.take_relations(*relations)
         noise = frame.ForwardPlan(n, q, made, None, kinds, None if kinds is None else made.counts(len(kinds.kinds)))
