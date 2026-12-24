@@ -257,7 +257,7 @@ def min_weight_solution(x0: np.ndarray, kernel: np.ndarray, q: int,
     if m == 0:
         return x0
     if q ** m <= cap:
-        coeffs = np.stack(np.meshgrid(*([np.arange(q)] * m), indexing="ij"), axis=-1).reshape(-1, m)
+        coeffs = np.stack(np.meshgrid(*([np.arange(q, dtype=np.int64)] * m), indexing="ij"), axis=-1).reshape(-1, m)
         candidates = (x0 + coeffs @ kernel) % q
         return candidates[int(np.argmin(np.count_nonzero(candidates, axis=1)))]
     x = np.asarray(x0, dtype=np.int64) % q

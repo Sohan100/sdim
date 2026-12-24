@@ -375,7 +375,7 @@ def test_the_native_builder_checks_flat_arrays():
         ErrorMechanism(0.1, [{0: 1, 1: 1}, {2: 1}]), ErrorMechanism(0.2, [{1: 1}])]))
     good = (probability, first, offset, target, value)
     assert _native_plan((*good, None, []), 2, 3) is not None
-    assert _native_plan((*good, np.array([-1, -1]), []), 2, 3) is not None
+    assert _native_plan((*good, np.array([-1, -1], dtype=np.int64), []), 2, 3) is not None
     for bad in ((probability, first[:-1], offset, target, value), (probability, first + 1, offset, target, value),
                 (probability, first, offset[::-1].copy(), target, value), (probability, first, offset, target[:-1], value),
                 (probability, first, offset[:0], target, value), (probability, first, offset, target, value[:-1])):
@@ -383,7 +383,7 @@ def test_the_native_builder_checks_flat_arrays():
             _native_plan((*bad, None, []), 2, 3)
     for table in ([-1, 0], [-1], [-1, -1, -1]):
         with pytest.raises(ValueError):
-            _native_plan((*good, np.array(table), []), 2, 3)
+            _native_plan((*good, np.array(table, dtype=np.int64), []), 2, 3)
     # What Python has to refuse.
     assert _native_plan((*good, None, []), 2, 2) is None
     assert _native_plan((probability + 1, *good[1:], None, []), 2, 3) is None

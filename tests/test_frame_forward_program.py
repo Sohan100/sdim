@@ -73,7 +73,7 @@ def test_records_are_the_reference_shot_plus_the_frame(q, every_dimension, recor
         circuit = random_circuit(q, seed)
         reference = [next(rounds[op.qudit_index])[0].measurement_value for op in circuit.operations
                      if op.gate_id in (14, 15, 16)]
-        assert ((np.array(shifts) + reference) % q == records).all()
+        assert ((np.array(shifts, dtype=np.int64) + reference) % q == records).all()
         if q == 2:
             seeded(seed)
             packed = Program(random_circuit(q, seed)).sample_measurements(70, bit_packed=True)

@@ -231,7 +231,7 @@ def spread(n: int, q: int, arrays: tuple) -> int:
     longest = acts & (stretch == counts.argmax())
     code, a, b = code[longest], qudits[longest], np.where(code == _MUL, block, targets)[longest]
     rows = np.zeros((2 * n, _STRINGS), dtype=np.int64)
-    rows[np.arange(_STRINGS) * n // _STRINGS, np.arange(_STRINGS)] = 1
+    rows[np.arange(_STRINGS, dtype=np.int64) * n // _STRINGS, np.arange(_STRINGS, dtype=np.int64)] = 1
     factors = np.stack((first, second), axis=1).reshape(-1)
     _transposed_gates(rows, np.stack((code, a, b), axis=1), 0, len(code), factors, q)
     return int(((rows[:n] != 0) | (rows[n:] != 0)).sum())

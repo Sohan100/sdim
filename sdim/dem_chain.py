@@ -433,6 +433,8 @@ def _skip_rest(n, x, lk, inv, limit):
     """The rest of `_next_skip` and `_chain_skip`: sdim._geometric._skip given x = ln(u) * inv."""
     if lk == _NEG_INF:
         return 0.0
+    if inv < -1e300:     # as in sdim._geometric._skip
+        return _skip_exact(n, lk)
     delta = (x - inv) * _MARGIN
     if x - delta >= limit:
         return x
@@ -460,10 +462,11 @@ def _chain_skip(d, ln, lk, inv, total, dmax, limit):
     when no integer is within dmax of x its floor is the skip; otherwise `_skip` decides.
     """
     x = ln * inv
-    f = np.floor(x)
-    lo = x - f
-    if x <= total and min(lo, 1.0 - lo) > dmax:
-        return f
+    if x <= total:     # false where x is infinite
+        f = np.floor(x)
+        lo = x - f
+        if min(lo, 1.0 - lo) > dmax:
+            return f
     return _skip_rest(((d >> _U11) << _U1) | _U1, x, lk, inv, limit)
 
 

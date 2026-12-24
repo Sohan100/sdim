@@ -94,7 +94,7 @@ def _moved(edges: Edges, other: Edges, m: int, s: int) -> np.ndarray:
     sizes, to = np.diff(edges.ptr)[:n], slice(m, m + n)
     good[:n] = ((np.diff(other.ptr)[to] == sizes) & (other.obs[to] == edges.obs[:n]).all(axis=1)
                 & (other.value[to] == edges.value[:n]))
-    e = np.repeat(np.arange(n), sizes)
+    e = np.repeat(np.arange(n, dtype=np.int64), sizes)
     inside = good[e]
     e = e[inside]
     here = np.flatnonzero(inside)
@@ -151,7 +151,7 @@ def repeated_detectors(edges: Edges, period: Period, det_ptr: np.ndarray, det_ed
     sizes = np.diff(det_ptr)
     good = np.zeros(nd, dtype=bool)
     good[:-s] = sizes[s:] == sizes[:-s]
-    t = np.repeat(np.arange(nd), sizes)
+    t = np.repeat(np.arange(nd, dtype=np.int64), sizes)
     inside = good[t]
     t = t[inside]
     here = np.flatnonzero(inside)
@@ -159,7 +159,7 @@ def repeated_detectors(edges: Edges, period: Period, det_ptr: np.ndarray, det_ed
     bad = (det_edge[there] != det_edge[here] + m) | ~good_edge[det_edge[here]]
     good[t[bad]] = False
     # Detectors without edges all have the same lists, so the longest stretch may be one of these.
-    amount = np.concatenate([[0], np.cumsum(sizes)])
+    amount = np.concatenate([[0], np.cumsum(sizes, dtype=np.int64)])
     for lo, end in sorted(_runs(good), key=lambda run: amount[run[0]] - amount[run[1]]):
         if amount[lo] < amount[end] and certified(edges, period, lo, end + s):
             return lo, end + s
@@ -170,7 +170,7 @@ def _lines_by_detector(edges: Edges) -> tuple[np.ndarray, np.ndarray]:
     """(ptr, edge): the edges of detector t are edge[ptr[t]:ptr[t + 1]], in their order."""
     ptr = np.zeros(edges.num_detectors + 1, dtype=np.int64)
     np.cumsum(np.bincount(edges.det, minlength=edges.num_detectors), out=ptr[1:])
-    return ptr, np.repeat(np.arange(len(edges)), np.diff(edges.ptr))[np.argsort(edges.det, kind="stable")]
+    return ptr, np.repeat(np.arange(len(edges), dtype=np.int64), np.diff(edges.ptr))[np.argsort(edges.det, kind="stable")]
 
 
 def certified(edges: Edges, period: Period, lo: int, hi: int) -> bool:
@@ -263,7 +263,7 @@ def fired_share(dem, first: int, detectors: int) -> float:
     powers of its generators uniformly, so it leaves a detector that it touches alone in 1 / q of the draws.
     """
     probability, generators, sizes, target, _ = dem._flatten()
-    mechanism = np.repeat(np.repeat(np.arange(probability.size), generators), sizes)
+    mechanism = np.repeat(np.repeat(np.arange(probability.size, dtype=np.int64), generators), sizes)
     here = (target >= first) & (target < first + detectors)
     pair = np.unique(mechanism[here] * detectors + target[here] - first)
     quiet = np.zeros(detectors)
@@ -475,7 +475,7 @@ class _Folded:
         out = np.zeros((shots, self.num_observables), dtype=np.int64)
         whole, far = np.zeros(0, dtype=np.int64), np.zeros(shots, dtype=bool)
         parts, counts = [], np.zeros(4, dtype=np.int64)
-        rows = np.arange(shots)
+        rows = np.arange(shots, dtype=np.int64)
         while rows.size:
             levels = self._levels
             part = (ptr, det, val) if rows.size == shots else union_find._take_shots(rows, ptr, det, val)
@@ -528,7 +528,7 @@ class _Folded:
             known = line[first:] >= 0
             step = int((more[first + m:] - line[first:])[known][0]) if known.any() else 0
             lines = line, np.asarray(scale, dtype=np.int64), step
-            moved, scales = self._lines_of(np.arange(more.size), self.short + 1, lines)
+            moved, scales = self._lines_of(np.arange(more.size, dtype=np.int64), self.short + 1, lines)
             same = same_array(moved, more) and same_array(scales, more_scale)
             self._lines = lines if same else False
         self._pair = None
@@ -613,7 +613,7 @@ class FoldedUnionFind(_Folded):
         edges = with_more_passes(self._edges, self.period, passes - self.short)
         det_ptr = np.zeros(edges.num_detectors + 1, dtype=np.int64)
         np.cumsum(np.bincount(edges.det, minlength=edges.num_detectors), out=det_ptr[1:])
-        owner = np.repeat(np.arange(len(edges)), np.diff(edges.ptr))
+        owner = np.repeat(np.arange(len(edges), dtype=np.int64), np.diff(edges.ptr))
         det_edge = owner[np.argsort(edges.det, kind="stable")]
         ints = np.concatenate([edges.ptr, edges.det, edges.coef, edges.obs.reshape(-1), det_ptr, det_edge])
         return CompiledUnionFind._from_arrays(
@@ -837,7 +837,7 @@ class FoldedMatching(_Folded):
         # The values of the clusters that are left, whose events are named by shot and detector.
         size = np.diff(left_ptr)
         shift = offset * self.period.detectors
-        key = np.repeat(np.arange(ptr.size - 1), np.diff(ptr)) * self.num_detectors + det
+        key = np.repeat(np.arange(ptr.size - 1, dtype=np.int64), np.diff(ptr)) * self.num_detectors + det
         want = np.repeat(shot * self.num_detectors + shift, size) + left_det
         # The weight is a bound of PyMatching's time. The parts above the limit are the levels after `levels`.
         at = at + len(levels) * (weight >= self._heaviest)
@@ -905,7 +905,7 @@ class FoldedMatching(_Folded):
         ptr, det, val = rows
         shots = ptr.size - 1
         residuals = np.zeros((shots, self.num_detectors), dtype=np.int64)
-        residuals[np.repeat(np.arange(shots), np.diff(ptr)), det] = val
+        residuals[np.repeat(np.arange(shots, dtype=np.int64), np.diff(ptr)), det] = val
         out, edges = np.zeros((shots, self.num_observables), dtype=np.int64), []
         whole._match_and_lift(residuals, out, self._settings["matching_passes"], edges)
         record += [tuple(e.T) for e in edges]
@@ -990,12 +990,12 @@ def _lift_parts(compiled: CompiledMatchingDecoder, heavy: bool, ptr, det, val, r
         b = min(a + step, count)
         bounds = ptr[a:b + 1] - ptr[a]
         events, values = det[ptr[a]:ptr[b]], val[ptr[a]:ptr[b]]
-        part = np.repeat(np.arange(b - a), np.diff(bounds))
+        part = np.repeat(np.arange(b - a, dtype=np.int64), np.diff(bounds))
         use = matchable[events]
         fired, ends = events, bounds.tolist()
         if not use.all():
             fired = events[use]
-            ends = np.concatenate([[0], np.cumsum(use)])[bounds].tolist()
+            ends = np.concatenate([[0], np.cumsum(use, dtype=np.int64)])[bounds].tolist()
         found = []
         for low, high in zip(ends[:-1], ends[1:]):
             these = fired[low:high]
@@ -1016,7 +1016,7 @@ def _lift_parts(compiled: CompiledMatchingDecoder, heavy: bool, ptr, det, val, r
         residuals[part, events] = values
         extra = (np.zeros((len(pairs), 3), dtype=np.int64), np.zeros(1, dtype=np.int64)) if records else ()
         status, x, y = lift(
-            residuals, out[a:b], np.arange(b - a), pairs, starts, compiled._adj_start, compiled._adj_other,
+            residuals, out[a:b], np.arange(b - a, dtype=np.int64), pairs, starts, compiled._adj_start, compiled._adj_other,
             compiled._adj_edge, compiled._edge_u, compiled._edge_v, compiled._coef_u, compiled._coef_v,
             compiled._inv_u, compiled._inv_v, compiled._obs, compiled.dimension, *extra)
         if status == matching._NO_EDGE:
@@ -1027,7 +1027,7 @@ def _lift_parts(compiled: CompiledMatchingDecoder, heavy: bool, ptr, det, val, r
             edges.append(extra[0][:extra[1][0]] + [a, 0, 0])
         # What is left is at the events and the ends of the matched edges.
         inner = (pairs >= 0) & (pairs < nd)
-        at = np.repeat(np.arange(b - a), np.diff(starts))
+        at = np.repeat(np.arange(b - a, dtype=np.int64), np.diff(starts))
         place = np.concatenate([part * nd + events, (at[:, None] * nd + pairs)[inner]])
         value = residuals.reshape(-1)[place]
         place = np.unique(place[value != 0])

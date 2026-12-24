@@ -1910,7 +1910,7 @@ class _OperationStore:
             step = int(copies.max()) + 1
             copies = np.tile(copies, times)
             if not shared:
-                copies += np.repeat(np.arange(times) * step, number)
+                copies += np.repeat(np.arange(times, dtype=np.int64) * step, number)
         return order, copies, before
 
     def _check_lookbacks(self, rows, before, terms, term_ends) -> None:

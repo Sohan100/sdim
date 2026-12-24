@@ -72,6 +72,22 @@ def test_matching(code, d, q, settings):
         np.testing.assert_array_equal(short.decode_shots(detections[50:90]), got[50:90])
 
 
+class WindowsNumPy:
+    """NumPy before 2 as on Windows, where np.arange gives 32-bit integers."""
+
+    def __getattr__(self, name):
+        return getattr(np, name)
+
+    @staticmethod
+    def arange(*args, dtype=np.int32):
+        return np.arange(*args, dtype=dtype)
+
+
+def test_matching_with_32_bit_ranges(monkeypatch):
+    monkeypatch.setattr(_folded, "np", WindowsNumPy())
+    test_matching("surface", 3, 3, {})
+
+
 def entries(ptr, line, power) -> list:
     return [sorted(zip(line[a:b].tolist(), power[a:b].tolist())) for a, b in zip(ptr[:-1], ptr[1:])]
 

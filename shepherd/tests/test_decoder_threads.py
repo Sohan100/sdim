@@ -9,6 +9,7 @@ import pytest
 from sdim.dem import DetectorErrorModel, ErrorMechanism
 
 import shepherd.decoders._threads as threading_
+import shepherd.decoders.pymatching_binarized_qudit_syndromes as matching
 import shepherd.decoders.union_find as uf
 from shepherd.benchmarking.ler import z_memory_circuit
 from shepherd.codes.css import repetition_code, surface_code
@@ -201,6 +202,7 @@ def test_threads_really_run_and_ties_reach_pymatching(monkeypatch):
         leftovers.append(len(rows))
         return packed(rows)
 
+    monkeypatch.setattr(matching, "_BUILD_SCALE", 0)   # the tables are made however fast the decoding is
     monkeypatch.setattr(threading_, "_run", counted_run)
     monkeypatch.setattr(decoder, "_predict_packed", counted_packed)
     expected = decoder.decode_shots(detections)

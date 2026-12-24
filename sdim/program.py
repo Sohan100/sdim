@@ -3713,7 +3713,7 @@ _FIRST = operator.itemgetter(0)
 
 def _detector_columns(logical: np.ndarray) -> np.ndarray:
     """Each detector's column among the detectors, or among the observables where logical."""
-    return np.where(logical, np.cumsum(logical) - 1, np.cumsum(~logical) - 1)
+    return np.where(logical, np.cumsum(logical, dtype=np.int64) - 1, np.cumsum(~logical, dtype=np.int64) - 1)
 
 
 class _DetectorProgram:

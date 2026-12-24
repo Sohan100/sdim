@@ -237,7 +237,7 @@ class PauliItems:
             raise refusal
         if size > 4096:
             raise ValueError(f"a matrix of {size} rows is too large.")
-        strides = q ** np.arange(n)[::-1 if endian == "big" else 1]
+        strides = q ** np.arange(n, dtype=np.int64)[::-1 if endian == "big" else 1]
         row = int(np.argmax(np.abs(matrix[:, 0])))
         x = row // strides % q
         value = matrix[row, 0]

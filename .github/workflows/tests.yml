@@ -105,13 +105,15 @@ jobs:
 
   # The dependency floors on Windows. NumPy before 2.0 has a default integer of 32 bits there and of
   # 64 bits elsewhere, so an array or a random draw without a dtype can overflow on Windows alone.
-  # Every other Windows job installs the newest NumPy. The wheel is built once, and the samplers,
-  # the circuit and model stores, the error models and shepherd's decoders are tested with it.
+  # Every other Windows job installs the newest NumPy. The wheel is built once, and sdim and
+  # shepherd are tested with it.
   windows-floors:
     runs-on: windows-latest
     timeout-minutes: 360
     env:
       SDIM_REQUIRE_NATIVE: "1"
+      # For the processes that tests start: they do not inherit -P, and must not import the checkout either.
+      PYTHONSAFEPATH: "1"
     defaults:
       run:
         shell: bash
@@ -138,9 +140,7 @@ jobs:
       # -P and --import-mode=append import the installed wheel, not the checkout.
       - run: >-
           python -P -m pytest -q -p no:cacheprovider --import-mode=append --durations=10
-          tests/test_*sampler*.py tests/test_*store*.py tests/test_*dem*.py tests/test_*frame*.py
-          tests/test_*program*.py tests/test_*poisson*.py tests/test_native*.py
-          tests/test_xdem_native.py tests/test_xdem_shots.py
+          --ignore=tests/test_tomography.py tests
       - if: always()
         run: python -P -m pytest -q -p no:cacheprovider --import-mode=append --durations=10 shepherd/tests
 
@@ -184,6 +184,7 @@ jobs:
     # The build fails rather than fall back to pure Python, and test_native.py requires the extension.
     env:
       SDIM_REQUIRE_NATIVE: "1"
+      PYTHONSAFEPATH: "1"   # as in windows-floors
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:

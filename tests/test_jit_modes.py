@@ -832,18 +832,49 @@ from sdim.program import _NOISE_GEOMETRIC as G
 for modes in ([G] * 3, [G, G, -1]):
     with np.errstate(all="raise"):
         stream = SimpleNamespace(modes=np.array(modes), log_q=np.array([-5e-324, -1e-310, -1e-3]))
-        print(frame_packed._expected_events_per_shot(stream))
+        print(f"{frame_packed._expected_events_per_shot(stream):.12g}")   # expm1 may differ in the last digit
+# With these rates ln(u) / lk is too large for a float.
+from sdim._geometric import _skip
+with np.errstate(all="raise"):
+    print([_skip(np.uint64(1), lk, 5.0) >= 5.0 for lk in (-1e-307, -2.0 ** -1022)])
 """
 
 
-@pytest.mark.parametrize("switch", ["", "sdim.frame_chain.ENABLED", "sdim._streams.EVENTS"])
-def test_tiny_probabilities_raise_no_numpy_error_without_vector_loops(switch):
+# The samplers of an error model and its fault counts. NumPy is meant to report a product of a probability that underflows
+# (see test_dem_chain.py), so those near zero are powers of two in flips at d = 2, whose products are exact.
+_TINY_MODELS = """
+import random
+from sdim.dem import DetectorErrorModel
+random.seed(5)
+for d in (2, 3):
+    for p in (*((2.0 ** -1074, 2.0 ** -1040, 2.0 ** -1023) if d == 2 else ()), 5e-308, 1e-300, 1e-160, 1e-3):
+        c = Circuit(2, d)
+        c.add_gate("N1", [0, 1], noise_channel="f" if d == 2 else "d", prob=p)
+        c.add_gate("N1", 0, noise_channel="f", prob=1e-3)
+        c.add_gate("M", [0, 1])
+        c.add_gate("DETECTOR", expr="rec[-1]")
+        c.add_gate("DETECTOR", expr="rec[-2]")
+        with np.errstate(all="raise"):
+            model = DetectorErrorModel.from_circuit(c)
+            print(Program(c).sample_detectors(2000, method="dem")[0].sum())
+            print([model.compile_sampler(seed=1).sample(n)[0].sum() for n in (1, 300, 5000)])
+            print(model.compile_sampler(seed=1).sample_with_fault_count(1, 100)[0].sum())
+            print(model.compile_sampler(seed=1).sample_with_fault_count(2, 100)[0].sum())
+            print(model.fault_count_distribution(kmax=2))
+            if d == 3:
+                print(Program(c).sample_measurements(50, method="phase_space").sum())
+"""
+
+
+@pytest.mark.parametrize("disabled_jit", ["0", "1"])
+@pytest.mark.parametrize("switches", [(), ("sdim.frame_chain.ENABLED", "sdim.dem._CHAIN_STREAM"), ("sdim._streams.EVENTS",)])
+def test_tiny_probabilities_raise_no_numpy_error_without_vector_loops(switches, disabled_jit):
     out = []
     for off in ("", _numpy_vector_features()):
-        env = dict(os.environ, SDIM_NO_NATIVE="1", NPY_DISABLE_CPU_FEATURES=off)
+        env = dict(os.environ, SDIM_NO_NATIVE="1", NPY_DISABLE_CPU_FEATURES=off, NUMBA_DISABLE_JIT=disabled_jit)
         env["PYTHONPATH"] = os.pathsep.join([os.path.dirname(_SDIM_DIR)] + [p for p in [env.get("PYTHONPATH")] if p])
-        start = f"import sdim._streams, sdim.frame_chain\n{switch} = True\n" if switch else ""
-        result = subprocess.run([sys.executable, "-c", start + _TINY_PROBABILITIES + _TINY_COUNTS], env=env,
+        start = "import sdim._streams, sdim.dem, sdim.frame_chain\n" + "".join(f"{switch} = True\n" for switch in switches)
+        result = subprocess.run([sys.executable, "-c", start + _TINY_PROBABILITIES + _TINY_COUNTS + _TINY_MODELS], env=env,
                                 capture_output=True, text=True, timeout=600)
         assert result.returncode == 0, result.stderr
         out.append(result.stdout)

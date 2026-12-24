@@ -141,7 +141,7 @@ def test_first_binary_row_is_independent_and_continues_the_stream(nd, no, rank):
 def test_sample_into_validates_before_writing_or_drawing():
     model = _model(3, 1, 1, 8, _MIXED)
     sampler = model.compile_sampler(seed=11)
-    det = np.full((256, 1), 4)
+    det = np.full((256, 1), 4, dtype=np.int64)
     obs = np.empty_like(det)
     obs.flags.writeable = False
     for bad in (obs, det, det[:-1], det.astype(np.uint8), det[:, 0], det[::-1]):
