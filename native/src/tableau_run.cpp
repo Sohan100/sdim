@@ -1741,10 +1741,10 @@ std::vector<I64> measured_of(const CoreRecords& records) {
 }
 
 // The FlatOps of a store (see flat_ops.hpp), or None where the shot has to go through the runner.
-nb::object flat_ops(nb::handle store, I64 n, I64 d, nb::handle needed) {
+nb::object flat_ops(nb::handle store, I64 n, I64 d, nb::handle needed, bool noiseless) {
     check_store(store);
     auto made = std::make_unique<FlatOps>();
-    if (n < 1 || d < 2 || d >= (I64{1} << 31) || !made->read(store.ptr(), n, d, needed.ptr())) return nb::none();
+    if (n < 1 || d < 2 || d >= (I64{1} << 31) || !made->read(store.ptr(), n, d, needed.ptr(), noiseless)) return nb::none();
     return nb::cast(made.release(), nb::rv_policy::take_ownership);
 }
 
@@ -1759,7 +1759,7 @@ nb::object flat_store_shot(nb::handle store, nb::dict derived, I64 n, I64 d, nb:
     if (!ops.is_valid() && PyErr_Occurred()) throw nb::python_error();
     const FlatOps* flat = nullptr;
     if (!ops.is_valid() || !nb::try_cast(ops, flat) || !flat || flat->n != n || flat->d != d || !flat->current(store.ptr())) {
-        ops = flat_ops(store, n, d, needed);
+        ops = flat_ops(store, n, d, needed, noise_on);
         if (ops.is_none()) return ops;
         flat = nb::cast<const FlatOps*>(ops);
         if (PyDict_SetItem(derived.ptr(), key, ops.ptr()) < 0) throw nb::python_error();
@@ -1997,7 +1997,7 @@ void bind_tableau_run(nb::module_& m) {
         const int found = store_has_gate(store.ptr(), static_cast<const bool*>(gates.data()), static_cast<I64>(gates.size()));
         return found < 0 ? nb::none() : nb::object(nb::bool_(found == 1));
     }, "store"_a, "gates"_a.noconvert(), "Whether a store has a call of one of the gates, or None where its arrays do not hold every call.");
-    m.def("flat_ops", &flat_ops, "store"_a, "n"_a, "d"_a, "needed"_a);
+    m.def("flat_ops", &flat_ops, "store"_a, "n"_a, "d"_a, "needed"_a, "noiseless"_a = false);
     m.def("flat_shot", &flat_shot<BitsShot>, "ops"_a, "shot"_a, "getrandbits"_a);
     m.def("flat_shot", &flat_shot<DenseShot>, "ops"_a, "shot"_a, "getrandbits"_a);
     m.def("flat_column_shot", &flat_column_shot, "ops"_a, "getrandbits"_a, "isa"_a = "", "pext"_a = true);

@@ -117,7 +117,7 @@ bool FlatOps::current(PyObject* store) const {
     return true;
 }
 
-bool FlatOps::read(PyObject* store, std::int64_t n_, std::int64_t d_, PyObject* needed) {
+bool FlatOps::read(PyObject* store, std::int64_t n_, std::int64_t d_, PyObject* needed, bool noiseless) {
     PyObject* const key = expr_key();
     n = n_;
     d = d_;
@@ -182,6 +182,7 @@ bool FlatOps::read(PyObject* store, std::int64_t n_, std::int64_t d_, PyObject* 
                 continue;
             default: return false;
         }
+        if (noiseless && (row.gate == kN1 || row.gate == kN2)) return false;
         if (end == at) continue;
         if (!on_qudits || on_targets != pair || !in_range(qudits, at, end, n)) return false;
         if (pair) {
