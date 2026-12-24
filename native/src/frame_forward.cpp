@@ -1471,6 +1471,53 @@ public:
         }
     }
 
+    // An event that scatter() has drawn and not yet added: the start of its shot's row, and the sets, scales and values of its
+    // source.
+    struct Waiting {
+        int64_t at;
+        const uint32_t *sets, *scales;
+        uint32_t v[4];
+    };
+    static constexpr int kWaiting = 64;
+    static constexpr int64_t kNearBytes = 1 << 20;     // of the rows of a call
+    static constexpr int64_t kFarBytes = 1 << 20;      // of the rows of a tile, at q = 2
+
+    // Adds the first `held` events of sources with `rank` values to their rows. Each step fetches what the next one reads, for
+    // all events. The order of the events does not matter. Returns 0, the number that waits now.
+    SDIM_FF_INLINE int add_waiting(const Table& table, const Waiting* waiting, int held, int rank, typename R::Value* rows) const {
+        const uint32_t *ends = table.ends.data(), *places = table.places.data(), *coefs = table.coefs.data();
+        const uint64_t q = r_.q;
+        // The values that reach something, one after the other.
+        typename R::Value* row[4 * kWaiting + 1];
+        uint32_t set[4 * kWaiting + 1], by[4 * kWaiting + 1];
+        int n = 0;
+        for (int i = 0; i < held; ++i) {
+            const Waiting& one = waiting[i];
+            for (int k = 0; k < rank; ++k) {
+                row[n] = rows + one.at;
+                set[n] = one.sets[k];
+                by[n] = static_cast<uint32_t>(uint64_t{one.v[k]} * one.scales[k] % q);
+                __builtin_prefetch(ends + set[n]);
+                n += (one.v[k] != 0) & (set[n] != 0);
+            }
+        }
+        for (int i = 0; i < n; ++i) {
+            __builtin_prefetch(places + ends[set[i]]);
+            __builtin_prefetch(coefs + ends[set[i]]);
+        }
+        for (int i = 0; i < n; ++i) {
+            for (uint32_t k = ends[set[i]]; k < ends[set[i] + 1]; ++k) __builtin_prefetch(row[i] + places[k], 1);
+        }
+        for (int i = 0; i < n; ++i) {
+            const uint64_t v = by[i];
+            for (uint32_t k = ends[set[i]]; k < ends[set[i] + 1]; ++k) {
+                const uint64_t t = row[i][places[k]] + (coefs[k] == 1 ? v : v * coefs[k] % q);
+                row[i][places[k]] = static_cast<typename R::Value>(t >= q ? t - q : t);
+            }
+        }
+        return 0;
+    }
+
     // The rows of the tiles first .. first + tiles - 1 from a table, `stride` words or values for each shot. rows is the
     // row of shot `from`.
     SDIM_FF_INLINE void scatter(const Table& table, int64_t first, int64_t tiles, int64_t from, int64_t to,
@@ -1495,14 +1542,31 @@ public:
                 }
             }
         };
+        // Rows beyond the caches: the places of many events are fetched before the first is written.
+        [[maybe_unused]] const bool ahead = (to - from) * stride * static_cast<int64_t>(sizeof(typename R::Value)) > kNearBytes;
+        [[maybe_unused]] Waiting waiting[kWaiting];
+        [[maybe_unused]] int held = 0, rank = 0;
         draw_events(first, tiles, from, to, [&](const Block& block, const Group::Run&, const Group::Pair&, uint64_t source,
                                                 int64_t shot, const uint32_t* v) {
             const Table::Sources& s = table.groups[static_cast<size_t>(block.group)];
             const size_t at = source * static_cast<size_t>(s.rank);
+            if constexpr (R::kUnits != 1) {
+                if (ahead && s.rank <= 4) {
+                    if (held == kWaiting || held && s.rank != rank) held = add_waiting(table, waiting, held, rank, rows);
+                    rank = s.rank;
+                    Waiting& one = waiting[held++];
+                    one.at = (shot - from) * stride, one.sets = s.sets.data() + at, one.scales = s.scales.data() + at;
+                    for (int k = 0; k < rank; ++k) one.v[k] = v[k];
+                    __builtin_prefetch(one.sets);
+                    __builtin_prefetch(one.scales);
+                    return;
+                }
+            }
             for (int k = 0; k < s.rank; ++k) {
                 const uint32_t set = s.sets[at + static_cast<size_t>(k)];
                 if (!v[k] || !set) continue;
-                add(shot, set, R::kUnits == 1 ? 1 : uint64_t{v[k]} * s.scales[at + static_cast<size_t>(k)] % q);
+                const uint64_t by = R::kUnits == 1 ? 1 : uint64_t{v[k]} * s.scales[at + static_cast<size_t>(k)] % q;
+                add(shot, set, by);
             }
         }, [&](const Block& block, int64_t base, int64_t events, Lanes& lanes) SDIM_FF_INLINE_LAMBDA {
             if constexpr (R::kUnits == 1) {
@@ -1519,6 +1583,7 @@ public:
                 return false;
             }
         });
+        if constexpr (R::kUnits != 1) add_waiting(table, waiting, held, rank, rows);
         if (table.fills.empty()) return;
         const int units = static_cast<int>(tiles * p_.shots / 64) * R::kUnits;
         fills_.resize(static_cast<size_t>(kFillBlock) * static_cast<size_t>(units));
@@ -1774,6 +1839,12 @@ private:
                 n += static_cast<size_t>((own[k] != 0) & (bits[i] >> k));
             }
         }
+        // For rows or tables beyond the caches each step fetches what the next one reads, for all events.
+        const bool ahead = !table.words && p_.shots * stride * 8 > kFarBytes;
+        if (ahead) {
+            for (size_t i = 0; i < n; ++i) __builtin_prefetch(ends + set[i]);
+            for (size_t i = 0; i < n; ++i) __builtin_prefetch(places + ends[set[i]]);
+        }
         if (table.words) {
             for (size_t i = 0; i < n; ++i) {
                 uint64_t* row = rows + (set_at[i] >> 6);
@@ -1795,6 +1866,9 @@ private:
             m += size;
         }
         const uint64_t* to = targets_.data();
+        if (ahead) {
+            for (size_t i = 0; i < m; ++i) __builtin_prefetch(rows + (to[i] >> 6), 1);
+        }
         for (size_t i = 0; i < m; ++i) rows[to[i] >> 6] ^= uint64_t{1} << (to[i] & 63);
     }
 

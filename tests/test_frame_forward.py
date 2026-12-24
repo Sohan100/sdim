@@ -415,3 +415,32 @@ def test_unequal_pauli_rates_give_the_same_rows_from_a_table(noise):
                 for a, b in zip(rows(plan, 9, first, shots, isa, table=table), expected, strict=True):
                     np.testing.assert_array_equal(a, b)
                 assert expected[0].any()
+
+
+@pytest.mark.skipif(not NATIVE, reason="the loops are those of the extension")
+@pytest.mark.parametrize("q", (2, 3, 5, 257, 2147483629))
+def test_rows_beyond_the_caches_are_those_of_the_gates(q):
+    """The table adds its events to long rows in steps that fetch ahead: above 1 MiB for a tile at q = 2, else for a call."""
+    qudits, rounds = 100, 1400 if q == 2 else 40
+    circuit = Circuit(qudits, q)
+    everyone, pairs = list(range(qudits)), (list(range(0, qudits, 2)), list(range(1, qudits, 2)))
+    for k in range(rounds):
+        circuit.add_gates("RESET", everyone)
+        circuit.add_gates("N1", everyone, noise_channel="d" if k % 3 else "f", prob=0.004 * (1 + k % 2))
+        circuit.add_gates("CNOT", *pairs)
+        circuit.add_gates("N2", *pairs, prob=0.003)
+        circuit.add_gates("M", everyone)
+        for a in range(0, qudits, 2):
+            circuit.add_gate("DETECTOR", expr=f"rec[{a - qudits}]")
+            circuit.add_gate("DETECTOR", expr=f"rec[{a - qudits}] - rec[{a + 1 - qudits}]")
+    circuit.add_gate("LOGICAL_OBSERVABLE", expr="rec[-1]")
+    plan = plan_of([circuit], qudits, q)
+    value = 1 / 8 if q == 2 else 4 if q > 2**16 else 2 if q > 2**8 else 1
+    assert plan.widths[0] * (plan.shots if q == 2 else 512) * value > 1 << 20
+    dtype = np.uint8 if q <= 256 else np.int64
+    for first, shots in (0, 64), (0, 700), (37, 600):
+        expected = rows(plan, 5, first, shots, dtype=dtype)
+        assert expected[0].any()
+        for isa in ISAS:
+            for one, other in zip(rows(plan, 5, first, shots, isa, dtype, table="places"), expected):
+                np.testing.assert_array_equal(one, other)
