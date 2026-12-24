@@ -62,6 +62,7 @@ enum { kH = 5, kHInv, kP, kPInv, kCnot, kCnotInv, kCz, kCzInv, kSwap, kM, kMX, k
 constexpr int kLanes = 8, kBatches = 4, kGroups = 8, kCoefficientBit = 12;
 constexpr int kEvents = kGroups * kBatches * kLanes;    // of one round
 constexpr int64_t kFillBlock = 1024;
+constexpr int64_t kWindow = 4096;       // raw records that are written together, a multiple of 64
 constexpr int64_t kFewShots = 8;     // up to here a fill is drawn for each shot alone
 constexpr int64_t kMaxIndex = int64_t{1} << 29;
 
@@ -1193,6 +1194,26 @@ private:
     size_t words_ = 1;
 };
 
+struct Target {
+    uint8_t* data[2];       // the row of the first wanted shot
+    int64_t width[2];       // columns
+    int item;
+    Write how = Write::all;
+    int most_words = 0;     // if not 0, at most this many words of shots together, but whole tiles
+    bool raw = false;       // the columns are the M, M_X and RESET outcomes of a circuit object, all in data[0]
+};
+
+inline void put(uint8_t* out, int item, int64_t i, uint64_t v) {
+    switch (item) {
+        case 1: out[i] = static_cast<uint8_t>(v); break;
+        case 2: reinterpret_cast<uint16_t*>(out)[i] = static_cast<uint16_t>(v); break;
+        case 4: reinterpret_cast<uint32_t*>(out)[i] = static_cast<uint32_t>(v); break;
+        default: reinterpret_cast<uint64_t*>(out)[i] = v; break;
+    }
+}
+
+void transpose64(uint64_t* block);
+
 // The arrays that a run fills before it reads them. A thread keeps them for its next call, since the pages of new ones cost
 // a small circuit more than its shots do.
 template <class Unit>
@@ -1329,9 +1350,9 @@ public:
         std::erase_if(out, [](const CoreRecords::Error& e) { return !(e.error.x[0] | e.error.z[0] | e.error.x[1] | e.error.z[1]); });
     }
 
-    // The same for a circuit object, whose columns are ready then.
+    // The same for a circuit object, whose columns are ready then, or with out.raw in `out`.
     template <int W>
-    SDIM_FF_INLINE void go_core(int64_t first, int64_t tiles, int64_t low, int64_t from, int64_t to) {
+    SDIM_FF_INLINE void go_core(int64_t first, int64_t tiles, int64_t low, int64_t from, int64_t to, const Target& out, Isa isa) {
         const Circuit& c = p_.circuit;
         const CircuitCore& core = *p_.core;
         constexpr int U = W * R::kUnits;
@@ -1364,16 +1385,34 @@ public:
         }
         const auto n = static_cast<size_t>(c.n);
         frame_.assign(2 * n * U, Unit{0});
-        if (const size_t need = static_cast<size_t>(core.totals().measured) * U; need > room_) {
+        size_t kept = static_cast<size_t>(core.totals().measured);
+        if (out.raw) {      // which needs those of one run
+            kept = 0;
+            for (const CoreRun& run : p_.runs.runs) {
+                if (run.gate == kM || run.gate == kMX) kept = std::max(kept, static_cast<size_t>(run.count));
+            }
+        }
+        if (const size_t need = kept * U; need > room_) {
             records_.reset(new Unit[need]);
             room_ = need;
         }
         const int64_t detectors = core.totals().detectors;
-        columns_.resize(static_cast<size_t>(detectors + core.totals().observables) * U);
+        columns_.resize(out.raw ? static_cast<size_t>(kWindow) * U : static_cast<size_t>(detectors + core.totals().observables) * U);
         fills_.resize(static_cast<size_t>(kFillBlock) * U);
         Unit* f = frame_.data();
         for (size_t a = 0; a < n; ++a) std::memcpy(f + (2 * a + 1) * U, fill(static_cast<int64_t>(a), U), U * sizeof(Unit));
         int64_t record = 0, measured = 0;
+        // Up to kWindow raw records wait in columns_ for their place in the rows.
+        int64_t written = 0, waiting = 0;
+        const auto write = [&] {
+            write_window<W>(written, waiting, from - 64 * low, to - 64 * low, out, isa);
+            written += waiting;
+            waiting = 0;
+        };
+        const auto keep = [&](const Unit* row) {
+            std::memcpy(columns_.data() + waiting * U, row, U * sizeof(Unit));
+            if (++waiting == kWindow) write();
+        };
         Unit* next[2] = {columns_.data(), columns_.data() + detectors * U};
         for (const CoreRun& run : p_.runs.runs) {
             const auto* words = reinterpret_cast<const uint32_t*>(run.at);
@@ -1398,6 +1437,7 @@ public:
                     if (v.v[3]) r_.add_at(f + (size_t{2} * at[step - 1] + 1) * U, v.shot, v.v[3]);
                 }
             } else if (code == kDetector || code == kObservable) {
+                if (out.raw) continue;
                 Unit*& out = next[code == kObservable];
                 const Unit* now = records_.get() + measured * U;
                 for (int64_t row = run.row; row < run.row + run.count; ++row, out += U) {
@@ -1414,10 +1454,16 @@ public:
                 const auto* g = reinterpret_cast<const Group::Pair*>(words);
                 gates_of<W>(static_cast<uint32_t>(code), g, g + run.count, f, record, measured);
             } else if (code == kMeasureReset) {
-                Unit* out = records_.get() + measured * U;
-                for (int64_t k = 0; k < run.count; ++k, out += U) {
+                Unit* to_record = out.raw ? nullptr : records_.get() + measured * U;
+                for (int64_t k = 0; k < run.count; ++k) {
                     Unit* a = f + size_t{2} * words[k] * U;
-                    std::memcpy(out, a, U * sizeof(Unit));
+                    if (out.raw) {
+                        keep(a);
+                        keep(a);
+                    } else {
+                        std::memcpy(to_record, a, U * sizeof(Unit));
+                        to_record += U;
+                    }
                     std::memset(a, 0, U * sizeof(Unit));
                     std::memcpy(a + U, fill(c.n + record + 1, U), U * sizeof(Unit));
                     record += 2;
@@ -1432,7 +1478,56 @@ public:
                 }
             } else {
                 const auto* g = reinterpret_cast<const Single*>(words);
+                if (out.raw) {
+                    measured = 0;
+                    if (code == kReset) {       // a qudit that comes twice is 0 the second time
+                        for (int64_t k = 0; k < run.count; ++k) {
+                            keep(f + size_t{2} * words[k] * U);
+                            gates_of<W>(static_cast<uint32_t>(code), g + k, g + k + 1, f, record, measured);
+                        }
+                        continue;
+                    }
+                }
                 gates_of<W>(static_cast<uint32_t>(code), g, g + run.count, f, record, measured);
+                if (out.raw) {
+                    for (int64_t k = 0; k < measured; ++k) keep(records_.get() + k * U);
+                }
+            }
+        }
+        if (waiting) write();
+    }
+
+    // The first `count` rows of columns_ as the columns first .. first + count - 1 of the shots from .. to - 1.
+    template <int W>
+    SDIM_FF_INLINE void write_window(int64_t first, int64_t count, int64_t from, int64_t to, const Target& out, Isa isa) {
+        constexpr int U = W * R::kUnits;
+        const Unit* columns = columns_.data();
+        const int64_t bytes = out.item ? out.width[0] * out.item : (out.width[0] + 7) / 8;
+        if constexpr (R::kUnits == 1) {
+            const int64_t stride = (count + 63) / 64;
+            std::vector<uint64_t>& rows = work_->rows;
+            rows.resize(static_cast<size_t>(stride * 64 * W));
+            for (int64_t c0 = 0; c0 < count; c0 += 64) {
+                const int64_t now = std::min<int64_t>(count - c0, 64);
+                for (int64_t w = from / 64; w < (to + 63) / 64; ++w) {
+                    uint64_t square[64] = {};
+                    for (int64_t c = 0; c < now; ++c) square[c] = columns[(c0 + c) * U + w];
+                    transpose64(square);
+                    for (int64_t s = 0; s < 64; ++s) rows[static_cast<size_t>((64 * w + s) * stride + c0 / 64)] = square[s];
+                }
+            }
+            for (int64_t s = from; s < to; ++s) {
+                write_columns(reinterpret_cast<const uint8_t*>(rows.data() + s * stride), 8 * stride, 1, 0, count, out.item,
+                              out.data[0] + (s - from) * bytes + (out.item ? first * out.item : first / 8), Write::all, isa);
+            }
+        } else {
+            constexpr int64_t kTogether = 16;
+            for (int64_t c0 = 0; c0 < count; c0 += kTogether) {
+                const int64_t now = std::min(count - c0, kTogether);
+                for (int64_t s = from; s < to; ++s) {
+                    uint8_t* const row = out.data[0] + (s - from) * bytes;
+                    for (int64_t k = 0; k < now; ++k) put(row, out.item, first + c0 + k, R::value(columns + (c0 + k) * U, s));
+                }
             }
         }
     }
@@ -1945,22 +2040,6 @@ void transpose64(uint64_t* block) {
 }
 
 // Where the rows of a run go: values of `item` bytes, or packed bits with item 0.
-struct Target {
-    uint8_t* data[2];       // the row of the first wanted shot
-    int64_t width[2];       // columns
-    int item;
-    Write how = Write::all;
-};
-
-inline void put(uint8_t* out, int item, int64_t i, uint64_t v) {
-    switch (item) {
-        case 1: out[i] = static_cast<uint8_t>(v); break;
-        case 2: reinterpret_cast<uint16_t*>(out)[i] = static_cast<uint16_t>(v); break;
-        case 4: reinterpret_cast<uint32_t*>(out)[i] = static_cast<uint32_t>(v); break;
-        default: reinterpret_cast<uint64_t*>(out)[i] = v; break;
-    }
-}
-
 // Shots from .. to - 1 of a run of W words, one part (detectors or observables) after the other.
 template <class R, int W>
 SDIM_FF_INLINE void write_rows(const Run<R>& run, int64_t from, int64_t to, const Target& out, Isa isa,
@@ -2057,7 +2136,8 @@ SDIM_FF_INLINE void run_shots(const Plan& p, Run<R>& run, int64_t first, int64_t
     const int64_t tile = first / p.shots, from = first - tile * p.shots;
     const int64_t tiles = W * 64 / p.shots, low = tiles ? 0 : from / 64 / W * W;
     if (p.core) {
-        run.template go_core<W>(tile, tiles, low, from, from + count);
+        run.template go_core<W>(tile, tiles, low, from, from + count, out, isa);
+        if (out.raw) return;
     } else {
         run.template go<W>(tile, tiles, low, from, from + count);
     }
@@ -2123,7 +2203,7 @@ void sample_as(const Plan& p, const Table* table, R ring, uint64_t start, uint64
     Run<R> run(p, ring, start, gamma, slow_count);
     std::vector<uint64_t>& rows = run.rows();
     [[maybe_unused]] const Isa kernel = kernel_of(isa, x86_words());
-    const int least = static_cast<int>(p.shots / 64), most = std::max(least, 8);
+    const int least = static_cast<int>(p.shots / 64), most = std::max(least, out.most_words ? std::min(out.most_words, 8) : 8);
     while (count > 0) {
         const int64_t skip = first % p.shots;
         // Fewer words than a tile has are enough for a few shots in the gates.
@@ -2708,6 +2788,34 @@ public:
         run(start, gamma, from, to - from, out, isa, from_table);
     }
 
+    // Shots first .. first + count - 1 of a circuit object, whose columns are the M, M_X and RESET outcomes as shifts from the
+    // reference shot.
+    void sample_records(uint64_t start, uint64_t gamma, int64_t first, int64_t count, nb::handle rows, bool packed, int most_words,
+                        const std::string& isa_text) const {
+        Isa isa;
+        if (!ready_ || !plan_.core || !isa_from_name(isa_text, isa) || !isa_supported(isa) || first < 0 || count < 0 || (packed && plan_.circuit.q != 2)) {
+            throw nb::value_error("FrameForward: the arguments of a draw are not valid");
+        }
+        Py_buffer view;
+        if (PyObject_GetBuffer(rows.ptr(), &view, PyBUF_WRITABLE | PyBUF_C_CONTIGUOUS) != 0) throw nb::python_error();
+        struct Release {
+            Py_buffer* view;
+            ~Release() { PyBuffer_Release(view); }
+        } release{&view};
+        Target out{};
+        out.width[0] = plan_.circuit.records;
+        out.raw = true;
+        out.most_words = std::max(most_words, 1);
+        const auto item = static_cast<int>(view.itemsize);
+        if (view.ndim != 2 || view.shape[0] < count || view.shape[1] != (packed ? (out.width[0] + 7) / 8 : out.width[0]) ||
+            !(item == 1 || (!packed && (item == 2 || item == 4 || item == 8)))) {
+            throw nb::value_error("FrameForward: an array has the wrong shape or type");
+        }
+        out.item = packed ? 0 : item;
+        out.data[0] = static_cast<uint8_t*>(view.buf);
+        run(start, gamma, first, count, out, isa, false);
+    }
+
     int64_t shots() const { return plan_.shots; }
     int64_t records() const { return plan_.circuit.records; }
     nb::tuple widths() const {
@@ -2940,6 +3048,7 @@ void bind_frame_forward(nb::module_& m) {
         .def("gates", &FrameForward::gates)
         .def("factors", &FrameForward::factors)
         .def("take_records", &FrameForward::take_records)
+        .def("sample_records", &FrameForward::sample_records)
         .def("gate_rows", &FrameForward::gate_rows)
         .def("take_relations", &FrameForward::take_relations)
         .def("finish", &FrameForward::finish, "shots"_a, "fill_width"_a, "per_word"_a, "blocks"_a, "kinds"_a, "cells"_a,

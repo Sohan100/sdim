@@ -196,6 +196,30 @@ def _plan_of(core, objects, frames: bool):
     return ForwardPlan(core.num_qudits, core.dimension, native, None, kinds, native.counts(len(kinds.kinds)))
 
 
+def record_plan(circuit, n: int):
+    """
+    (core, ForwardPlan) for the raw records of a circuit with n qudits, whose columns are the M, M_X and RESET outcomes, or None for a
+    circuit that the object or its frames can't take. The plan stays with the object.
+    """
+    held = held_core(circuit)
+    if held is None or stock_getrandbits(measurement_outcome) is None:
+        return None
+    core, objects, known = held
+    if core.num_qudits != n or not _is_prime_dimension(core.dimension):
+        return None
+    # The other way compares its plan with tables that somebody could change.
+    if objects and circuit.__dict__["operations"].unread is None:
+        return None
+    if "records" not in known:
+        plan = _plan_of(core, objects, True)
+        if plan is not None:
+            plan.of_records = plan.of_core = True
+            plan.widths = plan.records, 0
+        known["records"] = plan
+    plan = known["records"]
+    return None if plan is None else (core, plan)
+
+
 def counted_shot(core, seed: int, objects=()):
     records = counted_records(core, seed, objects)
     return None if records is None else records.row()

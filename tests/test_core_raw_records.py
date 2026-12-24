@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 
 from sdim import Circuit, Program, _backend, _circuit_core, _frame_forward, read_circuit, write_circuit
+from sdim._core_reference import PendingShot
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
 
@@ -39,19 +40,22 @@ def told(make, shots, options):
 
 
 def both(make, shots, options, monkeypatch):
-    """`told` with the object and without it, and how many reference shots the object gave."""
-    given, kept = [], _circuit_core.reference_records
+    """`told` with the object, with its reference shot alone and without it, and how many calls it took."""
+    given, kept = [], _circuit_core.record_plan
 
     def counted(*args):
         given.append(kept(*args))
         return given[-1]
 
     with monkeypatch.context() as m:
-        m.setattr(_circuit_core, "reference_records", counted)
+        m.setattr(_circuit_core, "record_plan", counted)
         new = told(make, shots, options)
     with monkeypatch.context() as m:
+        m.setattr(_circuit_core, "record_plan", lambda *_: None)
+        half = told(make, shots, options)
         m.setattr(_frame_forward, "_reference_of", lambda *_: None)
         old = told(make, shots, options)
+    assert half == old
     return new, old, sum(x is not None for x in given)
 
 
@@ -65,7 +69,7 @@ def test_the_same_rows(q, monkeypatch, tmp_path):
 
         path = str(tmp_path / f"{seed}.chp")
         write_circuit(make(), path)
-        for shots, options in ((1, {}), (70, {"bit_packed": True} if q == 2 else {})):
+        for shots, options in ((1, {}), (70, {"bit_packed": True} if q == 2 else {}), (1500, {"dtype": np.int64})):
             for one in make, lambda path=path: read_circuit(path):
                 new, old, count = both(one, shots, options, monkeypatch)
                 assert new == old
@@ -79,10 +83,13 @@ def test_the_results_wait(monkeypatch):
     program = Program(circuit)
     program.sample_measurements(2)
     pending = program._pending_reference
-    assert type(pending) is _frame_forward.PendingFrame and program._measurement_results is None
+    assert type(pending) is PendingShot and program._measurement_results is None
     reference = _circuit_core.reference_records(_circuit_core.held_core(circuit)[0], pending.seed)
     circuit.add_gate("X", 0)            # which the shot doesn't have
-    assert reference.tolist() == pending.values(program.measurement_results).tolist()
+    circuit.add_gate("M", 0)
+    results = [x.measurement_value for one in program.measurement_results for rounds in one for x in rounds]
+    assert sorted(results) == sorted(reference.tolist())
+    assert program.sample_measurements(2).shape == (2, len(reference) + 1)
 
 
 def test_calls_that_the_tableau_keeps(monkeypatch):
@@ -144,3 +151,53 @@ def test_records_of_every_type(dtype, monkeypatch):
     np.random.seed(1300)
     rows = Program(make()).sample_measurements(1300, dtype=dtype)
     assert rows.dtype == dtype and rows.astype(np.int64).tobytes() == want
+
+
+def test_every_width_of_a_run(monkeypatch, tmp_path):
+    """The rows don't depend on where a call begins, on the shots taken together, or on the threads."""
+    for q in 2, 3, 7, 257, 65537:
+        monkeypatch.setattr("sdim.circuit_io._SMALL_TEXT", 0)
+        write_circuit(random_circuit(random.Random(q), q, 6, 400, True), str(tmp_path / "c.chp"))
+        circuit = read_circuit(str(tmp_path / "c.chp"))         # whose tables nobody can change
+        core, plan = _circuit_core.record_plan(circuit, 6)
+        old = _frame_forward.plan_of([circuit], 6, q, records=True)
+        assert plan.of_core and plan.shots == old.shots and plan.records == old.records
+        want = np.empty((2100, plan.records), np.uint32)
+        source = _frame_forward.ForwardShots(old, 11, 2100)
+        source.fill((0, 2100), (want, want[:, :0]), False)
+        for isa in _backend.native_supported_isas():
+            for most in 1, 1 << 40:
+                monkeypatch.setattr(_frame_forward, "_MOST_EVENTS", most)
+                for first, count, threads in (0, 2100, 1), (0, 2100, 3), (5, 3, 1), (63, 130, 1), (512, 1000, 2), (1999, 101, 1):
+                    rows = np.full((count, plan.records), 77, np.uint32)
+                    source = _frame_forward.ForwardShots(plan, 11, 2100, isa=isa)
+                    source.fill((first, count), (rows, rows[:, :0]), False, threads)
+                    assert (rows == want[first:first + count]).all()
+                    if q == 2:
+                        packed = np.full((count, (plan.records + 7) // 8), 77, np.uint8)
+                        source.fill((first, count), (packed, packed[:, :0]), True, threads)
+                        assert (packed == np.packbits(want[first:first + count].astype(np.uint8), axis=1, bitorder="little")).all()
+
+
+def test_more_records_than_one_window(monkeypatch):
+    for q in 2, 5:
+        def make(q=q):
+            circuit = Circuit(4, q)
+            for k in range(5000):
+                circuit.add_gate("H", k % 4)
+                circuit.add_gate("N1", k % 4, prob=0.1, noise_channel="d")
+                circuit.add_gate(("M", "M_X", "RESET")[k % 3], [k % 4, (k + 1) % 4])
+            return circuit
+
+        for shots, options in ((3, {}), (600, {"bit_packed": True} if q == 2 else {})):
+            new, old, used = both(make, shots, options, monkeypatch)
+            assert new[:2] == old[:2] and used
+
+
+def test_long_loops_do_not_fill_the_arrays():
+    from sdim.stim_io import from_stim
+
+    circuit = from_stim("R 0 1 2\nREPEAT 200000 {\n    CX 0 1 1 2\n    DEPOLARIZE1(0.001) 0 1 2\n    MR 1\n}\nM 0 2\n")
+    rows = Program(circuit).sample_measurements(4, bit_packed=True)
+    store = circuit.__dict__["operations"]
+    assert rows.shape == (4, 50001) and store.folded and len(store.rows) < 32 * 20
