@@ -29,7 +29,10 @@ how much. Compiling and decoding go like this:
    the shots whose matching is provably unique, and only those matched wholly to the boundary when
    the edges' observables are not a coboundary.) The others are matched on a cheaper graph, and a certificate (`_certify.py`) proves per shot that the
    prediction is the one `_decode_batch` gives; the shots it cannot prove are decoded again by
-   `_decode_batch`'s graph (see `CompiledMatchingDecoder._decode_certified`). The `fast` setting, off by
+   `_decode_batch`'s graph (see `CompiledMatchingDecoder._decode_certified`). The first shots of a
+   decoder with more than `_matching_edges._MOST_COLUMNS` edges are solved with `decode_match` too,
+   and PyMatching's graph is made when a shot is left to it or once those shots have taken about as
+   long (see `CompiledMatchingDecoder._decode_first`). The `fast` setting, off by
    default, makes that call cheaper, and can then change the prediction of a shot that has two
    or more corrections of minimum weight (see `MatchingDecoder`).
 5. Binarizing loses the syndrome values while matching. For q > 2 the detectors that fired need
