@@ -1,4 +1,4 @@
-"""one_shot keeps the forms with a circuit from its fourth call on, and the shots stay the same."""
+"""one_shot keeps the forms with a circuit from its fourth call on, or a frame from the eighth, and the shots stay the same."""
 import copy
 import pickle
 from concurrent.futures import ThreadPoolExecutor
@@ -107,6 +107,82 @@ def test_forms_with_many_terms_are_not_kept(monkeypatch):
         assert (forms(c) is None) == more
 
 
+def kept_frame(c, resets, most_bytes=1 << 22, most_work=1 << 30, isa="scalar"):
+    store = _symbol_run._store(c, "auto")[1]
+    return _backend._native().symbol_kept_frame(store, c.num_qudits, resets, isa, most_bytes, most_work, 1)
+
+
+def test_the_shots_of_a_frame_are_those_of_a_run():
+    module, rng, none = _backend._native(), np.random.default_rng(4), 0
+    for k in range(400):
+        n = int(rng.choice([1, 2, 3, 5, 8, 17, 63, 64, 65, 130]))
+        c = plain_circuit(2, n, int(rng.integers(0, 12 * n + 20)), rng)
+        resets = bool(k % 2)
+        frame, run = kept_frame(c, resets), SymbolRun(c, resets=resets)
+        if frame is None:       # a random RESET without a record
+            assert not resets
+            none += 1
+            continue
+        for shot in (0, 1, 63, 64, 512, 2 ** 40):
+            seed = int(rng.integers(2 ** 63))
+            assert bytes(module.symbol_kept_shot(frame, seed, shot)) == run.sample(1, seed, first=shot).tobytes()
+    assert 0 < none < 200
+
+
+def test_a_frame_with_short_and_long_strings():
+    # The outcomes of the first layer turn over chains of very different length.
+    n = 200
+    c = Circuit(n, 2)
+    c.add_gate("H", 0)
+    for a in range(n - 3):
+        c.add_gate("CNOT", a, a + 1)
+    c.add_gate("H", [n - 1, n - 2])
+    c.add_gate("M", [n - 1, n - 2, 5])
+    c.add_gate("M_X", list(range(n)))
+    c.add_gate("M", list(range(n)))
+    c.add_gate("RESET", list(range(0, n, 3)))
+    for a, b in ((-1, 3), (4, -2)):
+        c.add_gate("CZ", a % n, b % n)
+    c.add_gate("M", list(range(n)))
+    frame, run = kept_frame(c, True), SymbolRun(c)
+    for seed in range(20):
+        assert bytes(_backend._native().symbol_kept_shot(frame, seed, 3)) == run.sample(1, seed, first=3).tobytes()
+
+
+def test_a_frame_within_its_limits():
+    c = Circuit(100, 2)
+    c.add_gate("H", 0)
+    for a in range(99):
+        c.add_gate("CNOT", a, a + 1)
+    c.add_gate("M", list(range(100)))
+    assert kept_frame(c, True) is not None
+    assert kept_frame(c, True, most_bytes=1000) is None and kept_frame(c, True, most_work=100) is None
+    c.add_gate("X", 99)
+    assert kept_frame(c, True) is not None
+    wide = Circuit((1 << 14) + 1, 2)
+    wide.add_gate("M", 0)
+    assert kept_frame(wide, True) is None
+    c.add_gate("MUL", 0, a=1)
+    assert kept_frame(c, True) is None
+
+
+def test_the_eighth_call_keeps_a_frame(monkeypatch):
+    monkeypatch.setattr(_symbol_run, "_KEPT_TERMS", 0)
+    monkeypatch.setattr(_symbol_run, "_KEPT_TERMS_PER_GATE", 0)
+    rng = np.random.default_rng(6)
+    for q in (2, 3):
+        c = plain_circuit(q, 6, 150, rng)
+        c.add_gate("H", [0, 1])
+        c.add_gate("M", [0, 1])
+        for call in range(12):
+            assert (forms(c) is not None) == (q == 2 and call >= 8)
+            assert np.array_equal(one_shot(c, call, shot=7), SymbolRun(c).sample(1, call, first=7))
+        c.add_gate("H", 1)
+        c.add_gate("M", 1)
+        for call in range(12):
+            assert np.array_equal(one_shot(c, call, bit_packed=q == 2), SymbolRun(c).sample(1, call, bit_packed=q == 2))
+
+
 def test_errors_stay_the_same_after_the_fourth_call():
     c = Circuit(2, 3)
     c.add_gate("M", [0, 1])
@@ -130,11 +206,13 @@ def test_no_memory_for_the_forms(monkeypatch):
         def symbol_kept_shots(self, *args):
             raise MemoryError
 
+        symbol_kept_frame = symbol_kept_shots
+
     monkeypatch.setattr(_backend, "_choose", lambda backend: NoRoom())
     c = Circuit(1, 2)
     c.add_gate("H", 0)
     c.add_gate("M", 0)
-    assert all(np.array_equal(one_shot(c, k), SymbolRun(c).sample(1, k)) for k in range(7)) and forms(c) is None
+    assert all(np.array_equal(one_shot(c, k), SymbolRun(c).sample(1, k)) for k in range(12)) and forms(c) is None
 
 
 def test_several_threads_and_a_growing_circuit():

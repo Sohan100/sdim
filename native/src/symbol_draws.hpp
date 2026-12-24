@@ -10,6 +10,8 @@ namespace sdim_native {
 class SymbolDraws {
 public:
     SymbolDraws(std::uint32_t q, std::uint64_t seed, std::int64_t shot);
+    // 0 for every symbol, at q = 2.
+    SymbolDraws();
     ~SymbolDraws();
     // The value of the next symbol, from symbol 0 on.
     std::uint32_t next() { return lane_[4] ? next_bit() : next_digit(); }

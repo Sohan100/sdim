@@ -1,0 +1,55 @@
+// A noiseless qubit circuit made ready for one shot after the other, where its records have too many terms to keep them as sums
+// (kept_shots.hpp).
+//
+// It keeps the records of one shot whose random outcomes are all 0, and for each random outcome a Pauli string that commutes with
+// the state before it and turns the outcome over. A shot takes a Pauli frame, the difference to that shot, through all gates.
+// A random outcome is drawn. If the frame gives the other value, it takes in the string. All other records follow from the frame.
+#pragma once
+
+#include "circuit_store.hpp"
+#include "kept_shots.hpp"
+
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+
+namespace sdim_native {
+
+class KeptFrame final : public KeptShot {
+public:
+    // Reads the rows, whose gates are those of plain_rows() in symbol_run.cpp and whose qubits are in range. `reference` has the
+    // records with all outcomes 0. False for a random RESET that leaves no record, and if it takes more than `most_bytes` of
+    // memory or `most_work` operations on 64 bits.
+    bool read(const StoreView& store, std::int64_t n, bool resets, std::vector<std::uint8_t> reference, std::size_t most_bytes,
+              std::int64_t most_work);
+
+    std::size_t records() const override { return reference_.size(); }
+    std::size_t width() const override { return 1; }
+    std::size_t work() const override { return gates_.size() + qubits_.size() + strings_.size() + dense_.size(); }
+    void write(std::uint64_t seed, std::int64_t shot, unsigned char* out) const override;
+
+private:
+    enum Kind : std::uint32_t { kGate, kMeasure, kRandom, kReset, kResetRecord, kResetRandom };
+    struct Run {
+        std::uint32_t kind, count;
+    };
+    struct String {
+        std::uint64_t first;        // in strings_, or in dense_
+        std::uint32_t size;         // entries, or kDense
+    };
+    static constexpr std::uint32_t kDense = 0xFFFFFFFF;
+
+    void add(Kind kind);
+    void turn(std::uint8_t* frame, const String& string) const;
+
+    std::int64_t n_ = 0;
+    std::vector<std::uint8_t> reference_;
+    std::vector<Run> runs_;                 // steps of one kind after each other
+    std::vector<std::uint64_t> gates_;      // qubit a, the gate from bit 29 on, and qubit b from bit 32 on
+    std::vector<std::uint32_t> qubits_;     // of the other steps
+    std::vector<String> flips_;             // of the random outcomes
+    std::vector<std::uint32_t> strings_;    // 4 times a qubit, and x + 2 z
+    std::vector<std::uint8_t> dense_;       // x + 2 z of four qubits in a byte
+};
+
+}  // namespace sdim_native

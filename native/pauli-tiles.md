@@ -59,6 +59,14 @@ more than 65,536 terms and more than 4 for each gate. Later calls draw the symbo
 records. A change of the circuit ends that, and a copy starts without forms. For the surface codes with d = 5 and 9 a
 later call takes 1.7 and 3.2 us in place of 24 and 92.
 
+At q = 2 a circuit whose forms are too large gets a frame at the eighth call (`kept_frame.cpp`), up to 16,384 qubits. The
+frame has the records of one shot whose random outcomes are all 0. For each random outcome it has a stabilizer of the state
+before it that does not commute with the measured Z. This string turns the outcome over and changes nothing else. A later
+call takes a Pauli frame through all gates, draws each random outcome, and multiplies the frame by the string when the
+outcome has to change. The records are the same bytes again. A circuit with a random RESET that leaves no record has no
+frame. A repetition code with 3,000 data qubits takes 2.2 ms in place of 17, and a random circuit with 3,000 qubits and
+690,000 gates 1.7 ms in place of 61.
+
 Such a run leaves out repeated rounds. `repeated_rows.cpp` looks at the row where each layer of measurements
 begins, and guesses a period from layers with the same rows before them. After the first round the run saves
 the state, and compares it after one round more and after two. If it is the same and no outcome in between was
@@ -104,6 +112,6 @@ the kernel copies it.
 | one shot | the same shot from the forms, all q | `test_symbol_run.py::test_one_shot_is_the_first_of_many`, `test_one_shot_of_wide_circuits` |
 | repeated rounds | the same, with rounds that differ in one gate, target, phase or record | `test_symbol_run.py::test_repeated_rounds_are_left_out` and the tests after it |
 | repeated rounds after qudits drop out | the first shot of many | `test_symbol_run.py::test_rounds_after_random_qudits_drop_out` |
-| kept forms of a circuit | the shots of a run, all q, also after a change, in copies and with several threads | `test_kept_shots.py` |
+| kept forms or frame of a circuit | the shots of a run, forms at all q and frames at q = 2, also after a change, in copies and with several threads | `test_kept_shots.py` |
 | one run on several threads | the same run on one thread, bytes, for 1, 2, 3, 4 and 7 threads | `test_threads_in_one_run.py` |
 | tableaus from stabilizers | the Python elimination, and Stim at q = 2 | `test_clifford_tableau.py::test_kernels_give_what_numpy_gives`, `test_the_same_states_as_stim` |

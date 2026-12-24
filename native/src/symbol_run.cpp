@@ -24,6 +24,7 @@
 // symbol of its own, so any correct run gives the same arrays.
 #include "frame_events_shared.hpp"
 #include "held_store.hpp"
+#include "kept_frame.hpp"
 #include "kept_shots.hpp"
 #include "numpy_out.hpp"
 #include "repeated_rows.hpp"
@@ -2049,9 +2050,10 @@ struct ShotValues {
     I64 left_out = 0;
 
     // Runs without the GIL.
-    ShotValues(SymbolCircuit circuit, Isa isa, U64 seed, I64 shot) {
+    ShotValues(SymbolCircuit circuit, Isa isa, U64 seed, I64 shot)
+        : ShotValues(circuit, isa, SymbolDraws(static_cast<U32>(circuit.q), seed, shot)) {}
+    ShotValues(SymbolCircuit circuit, Isa isa, SymbolDraws draws) {
         const I64 q = circuit.q;
-        SymbolDraws draws(static_cast<U32>(q), seed, shot);
         circuit.draws = &draws;
         const RepeatedRows repeated({circuit.list, circuit.qudits, circuit.targets, circuit.first,
                                      circuit.second, circuit.rows});
@@ -2096,6 +2098,12 @@ bool plain_rows(const StoreView& view) {
     return plain;
 }
 
+nb::object in_capsule(std::unique_ptr<KeptShot> kept) {
+    nb::capsule made(kept.get(), "sdim kept shots", [](void* p) noexcept { delete static_cast<KeptShot*>(p); });
+    static_cast<void>(kept.release());
+    return made;
+}
+
 // The forms of a circuit's records in a capsule for symbol_kept_shot, or None for a circuit that
 // symbol_values_of_store does not take and for records with more terms than most_terms.
 nb::object symbol_kept_shots(nb::handle store, I64 n, I64 q, bool resets, const char* isa_name, I64 most_terms,
@@ -2123,15 +2131,34 @@ nb::object symbol_kept_shots(nb::handle store, I64 n, I64 q, bool resets, const 
         for (const auto s : out.random) kept->symbols += s >= 0;
         good = true;
     });
-    if (!good) return nb::none();
-    nb::capsule made(kept.get(), "sdim kept shots", [](void* p) noexcept { delete static_cast<KeptShots*>(p); });
-    static_cast<void>(kept.release());
-    return made;
+    return good ? in_capsule(std::move(kept)) : nb::none();
 }
 
-// The records of symbol_values, from the forms.
-nb::object symbol_kept_shot(nb::capsule forms, U64 seed, I64 shot) {
-    const auto* kept = static_cast<const KeptShots*>(PyCapsule_GetPointer(forms.ptr(), "sdim kept shots"));
+// The same with a KeptFrame, at q = 2. None for a circuit that it does not take, or not within the limits.
+nb::object symbol_kept_frame(nb::handle store, I64 n, bool resets, const char* isa_name, U64 most_bytes, I64 most_work,
+                             int threads) {
+    const Isa isa = checked_isa(n, 2, isa_name);
+    threads = checked_threads(threads);
+    const HeldStore held(store.ptr());
+    const StoreView& view = held.view;
+    auto kept = std::make_unique<KeptFrame>();
+    bool good = false;
+    unless_interrupted([&] {
+        nb::gil_scoped_release release;
+        if (!plain_rows(view)) return;
+        SymbolCircuit circuit{n, 2, RowList(view.rows), view.qudits, view.targets, nullptr, nullptr,
+                              view.count, resets, std::numeric_limits<I64>::max()};
+        circuit.threads = threads;
+        const ShotValues reference(circuit, isa, SymbolDraws());
+        good = reference.error == SymbolError::none &&
+               kept->read(view, n, resets, reference.bytes, static_cast<std::size_t>(most_bytes), most_work);
+    });
+    return good ? in_capsule(std::move(kept)) : nb::none();
+}
+
+// The records of symbol_values, from what is kept.
+nb::object symbol_kept_shot(nb::capsule from, U64 seed, I64 shot) {
+    const auto* kept = static_cast<const KeptShot*>(PyCapsule_GetPointer(from.ptr(), "sdim kept shots"));
     if (kept == nullptr) throw nb::python_error();
     if (shot < 0) throw nb::value_error("shot out of range");
     PyObject* bytes = PyByteArray_FromStringAndSize(nullptr, static_cast<Py_ssize_t>(kept->records() * kept->width()));
@@ -2181,6 +2208,7 @@ void bind_symbol_run(nb::module_& m) {
     m.def("symbol_values", &symbol_values);
     m.def("symbol_values_of_store", &symbol_values_of_store);
     m.def("symbol_kept_shots", &symbol_kept_shots);
+    m.def("symbol_kept_frame", &symbol_kept_frame);
     m.def("symbol_kept_shot", &symbol_kept_shot);
     // For tests: with 0 threads share all that they can.  Returns the number of ns before.
     m.def("symbol_shared_work", [](double ns) { return shared_work.exchange(ns); });

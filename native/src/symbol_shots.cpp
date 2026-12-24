@@ -382,6 +382,9 @@ SymbolDraws::SymbolDraws(U32 q, U64 seed, I64 shot) {
     for (U64 i = 0; i < 4; ++i) lane_[i] = Generators::mix(x + i * Generators::kGolden);
     lane_[4] = 1 + static_cast<U64>(place % 64);
 }
+// The generator stays at 0.
+SymbolDraws::SymbolDraws() { lane_[4] = 1; }
+
 SymbolDraws::~SymbolDraws() = default;
 
 U32 SymbolDraws::next_digit() {
