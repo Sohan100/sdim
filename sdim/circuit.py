@@ -2388,6 +2388,17 @@ def operations_of(circuit):
     return operations
 
 
+def _open_store(circuit):
+    """The circuit's _OperationStore while its instructions have not been made, else None."""
+    if type(circuit) is Circuit:
+        operations = circuit.__dict__.get("operations")
+    else:
+        operations = getattr(circuit, "__dict__", {}).get("operations")
+    if type(operations) is _OperationStore and not operations.closed and not (operations.nodes and operations.exposed()):
+        return operations
+    return None
+
+
 def _is_small(circuit) -> bool:
     """Whether a Circuit has at most _SMALL_CALLS operations, and no list or loops yet."""
     store = circuit.__dict__.get("operations")

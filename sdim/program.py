@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Tuple, Optional, Callable
 from _thread import RLock
 import weakref
-from .circuit import CircuitInstruction, Circuit, _OperationStore, _ROW_TYPE, _block_instructions, _run_lock_of
+from .circuit import _open_store, CircuitInstruction, Circuit, _OperationStore, _ROW_TYPE, _block_instructions, _run_lock_of
 from .circuit import _fork_locks_of, _FORK_MODULE_LOCKS, _NATIVE_STORE, _load_store
 from .gatedata import OBSERVABLE_PART_ID, SWEEP_ID, _REFUSED_GATE_IDS, ObservablePartsError, _magic_gate_name, _non_clifford_gate_error, _dataclass_eq, _dataclass_repr
 from .tableau.tableau_composite import WeylTableau
@@ -4459,17 +4459,6 @@ def _same_tableau(a: tuple, b: tuple) -> bool:
         elif not np.array_equal(x, y):
             return False
     return True
-
-
-def _open_store(circuit):
-    """The circuit's _OperationStore while its instructions have not been made (see sdim.circuit), else None."""
-    if type(circuit) is Circuit:
-        operations = circuit.__dict__.get("operations")
-    else:
-        operations = getattr(circuit, "__dict__", {}).get("operations")
-    if type(operations) is _OperationStore and not operations.closed and not (operations.nodes and operations.exposed()):
-        return operations
-    return None
 
 
 def _store_blocks(store) -> int:
