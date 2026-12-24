@@ -531,7 +531,7 @@ private:
     } place_ = {};
 };
 
-constexpr size_t kLarge = size_t{8} << 20;
+constexpr size_t kLarge = size_t{2} << 20;
 
 template <class Ring>
 class Search {
@@ -558,6 +558,10 @@ public:
     // False if it stopped at a limit.
     bool run(const int64_t* gates, size_t count, const int64_t* factors, int64_t records) {
         records_ = records;
+        // Most relations of a code have a few terms. A list that grows would take new memory several times.
+        const auto room = static_cast<size_t>(std::min(records, int64_t{1} << 20));
+        done_.reserve(room);
+        done_terms_.reserve(std::min(4 * room, most_terms_));
         bool measuring = false;
         for (size_t i = count; i-- > 0;) {
             const int64_t code = gates[3 * i], a = gates[3 * i + 1], b = gates[3 * i + 2];
@@ -1234,26 +1238,65 @@ private:
         }
     }
 
-    // Keeps the products of all sums, as n bits of X and n of Z for each slot.
+    // Keeps the products of all sums, as n bits of X and n of Z for each slot, or as lists of the qudits with a part if those
+    // take less room, as in a code.
     void gather() {
         span_ = (n_ + 63) / 64;
+        size_t entries = 0;
+        starts_.assign(slots() + 1, 0);
+        for (size_t r = 0; r < 2 * n_; ++r) {
+            each_in(r, [&](size_t s, int64_t) {
+                ++starts_[s + 1];
+                ++entries;
+            });
+        }
+        listed_ = entries < 2 * span_ * slots();
+        made_bits_.assign(2 * span_, 0);
+        if (listed_) {
+            for (size_t s = 0; s < slots(); ++s) starts_[s + 1] += starts_[s];
+            columns_.resize(entries);
+            for (size_t r = 0; r < 2 * n_; ++r) {
+                each_in(r, [&](size_t s, int64_t) { columns_[starts_[s]++] = r; });
+            }
+            for (size_t s = slots(); s > 0; --s) starts_[s] = starts_[s - 1];
+            starts_[0] = 0;
+            return;
+        }
         columns_.assign(2 * span_ * slots(), 0);
         for (size_t r = 0; r < 2 * n_; ++r) {
-            const size_t a = r % std::max<size_t>(n_, 1), at = (r < n_ ? span_ : 0) + a / 64;
-            each_in(r, [&](size_t s, int64_t) { columns_[2 * span_ * s + at] |= uint64_t{1} << (a % 64); });
+            const size_t at = place_of(r);
+            each_in(r, [&](size_t s, int64_t) { columns_[2 * span_ * s + at] |= uint64_t{1} << (r % n_ % 64); });
         }
     }
+    // The word of row r in a product. A row of the X parts is a Z, and one of the Z parts an X.
+    size_t place_of(size_t r) const { return (r < n_ ? span_ : 0) + r % n_ / 64; }
 
-    // Multiplies the kept product of `other`, with its phase, into `made` and `power`, a product and its power of i.
-    void multiply(std::vector<uint64_t>& made, int& power, size_t other) {
-        const uint64_t* own = columns_.data() + 2 * span_ * other;
+    // The numbers of the rows that reach sum s, first those of the X parts.
+    std::span<const uint64_t> list_of(size_t s) const { return {columns_.data() + starts_[s], starts_[s + 1] - starts_[s]}; }
+
+    // Multiplies the kept product of `other`, with its phase, into made_bits_ and `power`, a product and its power of i.
+    void multiply(int& power, size_t other) {
         int more = 0, less = 0;
-        for (size_t i = 0; i < span_; ++i) {
-            const uint64_t x1 = made[i], z1 = made[span_ + i], x2 = own[i], z2 = own[span_ + i];
+        const auto word = [&](size_t i, uint64_t x2, uint64_t z2) {
+            const uint64_t x1 = made_bits_[i], z1 = made_bits_[span_ + i];
             more += std::popcount((x1 & z1 & z2 & ~x2) | (x1 & ~z1 & z2 & x2) | (~x1 & z1 & x2 & ~z2));
             less += std::popcount((x1 & z1 & x2 & ~z2) | (x1 & ~z1 & z2 & ~x2) | (~x1 & z1 & x2 & z2));
-            made[i] ^= x2;
-            made[span_ + i] ^= z2;
+            made_bits_[i] ^= x2;
+            made_bits_[span_ + i] ^= z2;
+        };
+        if (listed_) {
+            const auto rows = list_of(other);
+            const size_t middle = static_cast<size_t>(std::lower_bound(rows.begin(), rows.end(), n_) - rows.begin());
+            for (size_t i = 0, k = middle; i < middle || k < rows.size();) {     // qudit by qudit
+                const size_t z = i < middle ? rows[i] : n_, x = k < rows.size() ? rows[k] - n_ : n_, a = std::min(x, z);
+                const uint64_t bit = uint64_t{1} << (a % 64);
+                word(a / 64, x == a ? bit : 0, z == a ? bit : 0);
+                i += z == a;
+                k += x == a;
+            }
+        } else {
+            const uint64_t* own = columns_.data() + 2 * span_ * other;
+            for (size_t i = 0; i < span_; ++i) word(i, own[i], own[span_ + i]);
         }
         power += more - less + 2 * static_cast<int>(Ring::get(phase_.data(), other));
     }
@@ -1261,11 +1304,19 @@ private:
     // Adds the phases of sums (slot, factor) to that of sum s.
     void add_phases(size_t s, const std::vector<std::pair<size_t, int64_t>>& others) {
         if constexpr (kBits) {
-            std::vector<uint64_t> made(columns_.begin() + static_cast<ptrdiff_t>(2 * span_ * s),
-                                       columns_.begin() + static_cast<ptrdiff_t>(2 * span_ * (s + 1)));
-            int power = 2 * static_cast<int>(Ring::get(phase_.data(), s));
-            for (const auto& [k, c] : others) multiply(made, power, k);
+            int power = 0;
+            multiply(power, s);
+            for (const auto& [k, c] : others) multiply(power, k);
             Ring::set(phase_.data(), s, power >> 1 & 1);
+            // made_bits_ is 0 between the calls.
+            if (listed_) {
+                for (const uint64_t r : list_of(s)) made_bits_[place_of(r)] = 0;
+                for (const auto& [k, c] : others) {
+                    for (const uint64_t r : list_of(k)) made_bits_[place_of(r)] = 0;
+                }
+            } else {
+                std::fill(made_bits_.begin(), made_bits_.end(), 0);
+            }
         } else {
             int64_t sum = Ring::get(phase_.data(), s);
             for (const auto& [k, c] : others) sum = plus(sum, times(c, Ring::get(phase_.data(), k)));
@@ -1842,7 +1893,10 @@ private:
     std::vector<Unit> combined_;
     std::vector<uint64_t> blocks_;              // of each row, see over()
     std::vector<uint64_t> columns_;             // of gather()
+    std::vector<size_t> starts_;                // of the list of each slot in columns_, if it is listed
+    std::vector<uint64_t> made_bits_;           // of multiply()
     size_t span_ = 0;
+    bool listed_ = false;
     bool final_ = false;
     std::vector<Sum> sums_;
     std::vector<size_t> free_;

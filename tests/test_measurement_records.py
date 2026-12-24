@@ -11,7 +11,7 @@ from itertools import product
 import numpy as np
 import pytest
 
-from sdim import Circuit, Program, _backend, _form_shots, _streams
+from sdim import Circuit, Program, _backend, _form_shots, _frame_forward, _streams
 from sdim import _measurement_records as records
 from sdim._frame_forward import _NAMES
 from sdim.tableau.tableau_prime import ExtendedTableau
@@ -190,7 +190,8 @@ def test_every_kernel_type_and_size_gives_the_same_rows(q, noisy):
             if table and not own.from_table:
                 own.expect(2100)
                 assert own.from_table
-            for first, count in ((0, 1), (0, 3), (64, 5), (128, 64), (0, 65), (512, 512), (1024, 700), (0, 2100)):
+            for first, count in ((0, 1), (64, 1), (0, 2), (0, 3), (64, 5), (0, 7), (64, 8), (0, 9), (128, 64), (0, 65),
+                                 (512, 512), (1024, 700), (0, 2100)):
                 for dtype in (np.uint8, np.uint16, np.uint32, np.int64):
                     if np.iinfo(dtype).max < q - 1 or (dtype != np.int64 and count > 700):
                         continue
@@ -250,6 +251,26 @@ def test_rows_do_not_depend_on_chunks_threads_or_earlier_calls(q, monkeypatch):
 
 
 @pytest.mark.skipif(not NATIVE, reason="the search in C++ finds the constants")
+@pytest.mark.parametrize("q", (2, 3, 65537))
+@pytest.mark.parametrize("shots", (1, 100))
+def test_the_table_of_the_noise_comes_after_a_few_calls(q, shots, monkeypatch):
+    made = []
+    make_table = _frame_forward.ForwardPlan.make_table
+    monkeypatch.setattr(_frame_forward.ForwardPlan, "make_table", lambda self, *a: made.append(call) or make_table(self, *a))
+    circuit = surface_like(q, 5, 3)
+    program = Program(circuit)
+    seeded(4)
+    rows = []
+    for call in range(1, 9):
+        rows.append(program.sample_measurements(shots))
+    assert made == [records._TABLE_CALLS]
+    # The rows are those of new programs, which never get that far.
+    seeded(4)
+    for own in rows:
+        np.testing.assert_array_equal(Program(circuit).sample_measurements(shots), own)
+    assert made == [records._TABLE_CALLS]
+
+
 @pytest.mark.parametrize("q", PRIMES)
 def test_constants_are_those_of_the_tableau(q):
     """The constants that the search takes from phases, against a shot on the tableau, which also has the same random outcomes."""
@@ -262,6 +283,32 @@ def test_constants_are_those_of_the_tableau(q):
         found += constants.tolist()
         long += int((np.diff(ends) > 3).sum())
     assert sum(map(bool, found)) > 200 and long > 100
+
+
+@pytest.mark.skipif(not NATIVE, reason="the search in C++ finds the constants")
+@pytest.mark.parametrize("q", (2, 3, 7))
+def test_constants_of_many_small_blocks_are_those_of_the_tableau(q):
+    """As in a code, each product reaches few of the qudits. The search keeps such products as lists at q = 2."""
+    signs = 0
+    for seed in range(40):
+        rng = np.random.default_rng(seed)
+        # Or a few larger blocks and qudits without a gate, where one block has several relations that mix many sums.
+        blocks, most, gates = (70, 5, 3000) if seed < 12 else (3, 14, 1500)
+        starts = np.append(0, np.cumsum(rng.integers(most // 2, most + 1, blocks)))
+        circuit = Circuit(int(starts[-1]) + 600 * (seed >= 12), q)
+        for _ in range(gates):
+            block = int(rng.integers(blocks))
+            size = int(starts[block + 1] - starts[block])
+            a = int(rng.integers(size))
+            gate = ("H", "P", "X", "Z", "CNOT", "CZ", "CNOT", "M", "M_X", "RESET")[rng.integers(10)]
+            two = [int(starts[block] + (a + rng.integers(1, size)) % size)] if gate in ("CNOT", "CZ") and size > 1 else []
+            if two or gate not in ("CNOT", "CZ"):
+                circuit.add_gate(gate, int(starts[block]) + a, *two)
+        circuit.add_gates("M", list(range(circuit.num_qudits)))
+        ends, rows, factors, constants = records.plan_of([circuit], circuit.num_qudits, q).relations
+        assert (constants == records._shot_constants([circuit], None, q, (ends, rows, factors))).all(), seed
+        signs += int((constants[np.diff(ends) > 2] > 0).sum())
+    assert signs > 100
 
 
 def forward():

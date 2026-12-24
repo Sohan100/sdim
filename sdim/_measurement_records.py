@@ -36,6 +36,8 @@ _MOST_CLEARING = 1 << 22, 64
 _PIECE_BYTES, _PIECE_SHOTS = 1 << 18, 1024
 # The first call of a plan makes the table of the noise from this many shots on.
 _TABLE_SHOTS = 256
+# or for small calls from this one on, since it takes about as long as it saves in three of them
+_TABLE_CALLS = 4
 _DETECTORS = np.dtype(np.uint8), np.dtype(np.uint16), np.dtype(np.uint32)
 
 
@@ -115,10 +117,10 @@ class RecordPlan:
     def expect(self, shots: int) -> None:
         """
         Says that a call of this many shots comes. A table of what each noise gate reaches is worth it for many shots, or
-        from the second call on. The rows are the same with and without it.
+        after a few calls. The rows are the same with and without it.
         """
         self._calls += 1
-        if not self.from_table and self.noisy and (self._calls == 2 or shots >= _TABLE_SHOTS):
+        if not self.from_table and self.noisy and (self._calls == _TABLE_CALLS or shots >= _TABLE_SHOTS):
             self.from_table = self.noise.make_table()
 
     def det_rows(self, count: int) -> tuple:
@@ -387,7 +389,7 @@ def same_records(program, shots: int, dtype, bit_packed: bool):
         if native is None or plan.rows is None or plan.piece < shots:
             return None
         dtype = _sample_dtype(dtype, plan.q)
-        if plan._calls < 2:
+        if plan._calls < _TABLE_CALLS:
             plan.expect(shots)
         start, gamma = native.seed_stream_key(frame._draw_seed())
         state["_pending_reference"] = _Pending(plan, program._reference_seed(), None)
