@@ -677,21 +677,24 @@ def _free_columns(forms: list, first: int, d: int) -> list:
     """
     The coins of the decisions that fail (D1), as rows over the columns `first` + k (Theorem 24.6).
 
-    The entries of the forms A_k are coordinates of a linear map on the combinations of decisions, and a few of them
-    have the rank of all. Each is named by the first decision that needs it, so it does not depend on later ones.
+    Row k holds the coefficients of A_k in a basis of the forms, so a combination of rows is 0 exactly when the same
+    combination of forms is. Each basis form is named by the first decision that needs it, and row k reads the
+    decisions up to k only.
     """
     taken: list = []
     rows: list = []
     for k, form in enumerate(forms):
-        rest = dict(form)
-        for _, pivot, vector in taken:
+        rest, row = dict(form), {}
+        for i, pivot, vector in taken:
             if rest.get(pivot):
+                row[first + i] = rest[pivot]
                 _add_row(rest, vector, -rest[pivot], d)
         if rest:
             pivot = min(rest)
             inverse = pow(rest[pivot], -1, d)
+            row[first + k] = rest[pivot]
             taken.append((k, pivot, {t: y * inverse % d for t, y in rest.items()}))
-        rows.append({first + i: form[pivot] for i, pivot, _ in taken if form.get(pivot)})
+        rows.append(row)
     return rows
 
 
