@@ -9,7 +9,7 @@ more, check that they differ by exactly one period, and find the detectors whose
 every pass. A graph of some more passes is then written down from these edges. A shot of the whole
 model is decoded on it: a window of events moves through it by whole passes, and clusters of two
 windows that meet are decoded again together (`Slider` in native/src/decode_growth.cpp and
-`MatchSlider` in native/src/decode_match.cpp). A cluster longer than the graph is decoded on one with
+`MatchSlider` in native/src/decode_match_folded.cpp). A cluster longer than the graph is decoded on one with
 twice the passes, up to the whole graph.
 """
 
@@ -31,6 +31,10 @@ from shepherd.decoders.union_find import CompiledUnionFind
 
 class NotFolded(ValueError):
     """The model has no graph that one more pass extends by one period: use the whole graph."""
+
+
+class TooLong(ValueError):
+    """Matching at q > 2 would take too long or too much memory for this model, on any graph."""
 
 
 class Edges(NamedTuple):
@@ -153,18 +157,32 @@ def repeated_detectors(edges: Edges, period: Period, det_ptr: np.ndarray, det_ed
     return lo, end + s
 
 
-# The passes of the graph of `fitted`: this many times the share of the detectors that fire, at least
-# those of `_room`, and at most `_LONGEST`.
+# The passes of the graph of `fitted`. Three things ask for a longer window.
+# Every window costs as much as decoding some 16 passes: the passes that two windows share, and the call.
+# With this many passes that is a quarter, and longer graphs lose in the cache what they save here.
+_SHORTEST = 64
+# When more detectors fire the clusters reach further, and more of them meet the end of a window and are
+# decoded again. The passes per share of the detectors that fire.
 _PASSES_PER_SHARE = 1000
+# A small code has few events per pass, and its tables fit in the cache at any length. So many edges.
+_SMALLEST_GRAPH = 5000
+# No cell got faster by more than a few per cent beyond this, and the set-up grows with it.
 _LONGEST = 160
-# A code with few edges per pass gets a graph of so many. Longer windows cost nothing there.
-_SMALLEST_GRAPH = 3500
 # The largest weight of a graph with rounded weights.
 _ROUNDED = 2 ** 18
 # `fitted` leaves smaller graphs than this whole. A whole graph decodes faster while it fits in a core's cache,
 # and the short one is behind up to ten times that size when more than this share of the detectors fire.
 _FEWEST_EDGES = 100_000
 _DENSE_SHARE = 0.11
+# Matching at q > 2 on a short graph is up to ten times slower than on the whole one, so `fitted` leaves a
+# model to the whole graph while that takes less memory than this. PyMatching's graph and the decoder's
+# arrays take about 1,000 bytes per edge.
+_LIFTED_MEMORY = 2 ** 30
+_BYTES_PER_EDGE = 1000
+# An event that lifting leaves over goes to the boundary, or as far to another one. sdim's kernel adds up to
+# 32 edges, so 16 to the boundary leave room for both ends of a path. Beyond them a shot takes a time
+# that grows faster than its rounds.
+_MOST_HOPS = 16
 # The passes before a window whose clusters it can still meet. A shot that needs more begins again.
 _KEEP = 32
 # A call takes a further thread for each of so many events, about 5 ms of decoding.
@@ -267,11 +285,13 @@ class _Folded:
     def fitted(cls, compile_passes, passes: int, short: int = 12, always: bool = False, as_whole: bool = False):
         """
         The decoder with a graph as long as the noise needs. One detector in a hundred that fires asks
-        for ten passes, which came out of runs at d = 5 and 11 (native/folded-decoder-graph.md). It
+        for ten passes, and no graph has fewer than 64 (native/folded-decoder-graph.md has the runs). It
         depends on the model only, so equal rows get equal predictions in every batch.
 
         Raises:
-            NotFolded: As the constructor, and when the whole graph is so small that it decodes as fast.
+            NotFolded: As the constructor, and when the whole graph is so small that it decodes as fast. For
+                matching at q > 2 that is while it fits in 1 GiB, with `always` too.
+            TooLong: Matching at q > 2 with `always`, when neither graph will do.
         """
         return cls(compile_passes, passes, short, 0, always=always, as_whole=as_whole)
 
@@ -284,15 +304,19 @@ class _Folded:
         share = fired_share(dem, first, self.period.detectors)
         # Rounded first, so that the last digits of a platform's logarithm do not choose the length.
         length = int(min(max(self._room(), np.ceil(round(self._passes_per_share * share, 6))), _LONGEST))
+        self._check_size()
         dense = share > _DENSE_SHARE
         few = _FEWEST_EDGES * (10 if dense else 1)
         if not self._always and (3 * length > self.passes or self.passes * self.period.edges < few):
             raise NotFolded("the whole graph is small enough to decode as fast")
         return length
 
+    def _check_size(self) -> None:
+        """Raises where the short graph is not for this model, `always` or not."""
+
     def _room(self) -> int:
         """The fewest passes, however little noise there is."""
-        return max(self._shortest, -(-_SMALLEST_GRAPH // self.period.edges))
+        return max(_SHORTEST, -(-_SMALLEST_GRAPH // self.period.edges))
 
     def _level(self, compiled, passes: int) -> _Level:
         lo, hi = 0, compiled.num_detectors
@@ -390,8 +414,9 @@ class _Folded:
                 level = levels[k] if k < len(levels) else self._rounded_level(levels[k - len(levels)])
                 parts.append((level.compiled, level.passes, rows[shot[these]], offset[these],
                               *union_find._take_shots(these, *left)))
+            # 0 is decoded, 1 asks for a longer graph, and no graph helps with the others.
             out[rows[status == 0]] = found[status == 0]
-            whole = np.concatenate([whole, rows[status == 2]])
+            whole = np.concatenate([whole, rows[status > 1]])
             rows = rows[status == 1]
             if rows.size and not self._longer(levels):
                 whole = np.concatenate([whole, rows])
@@ -487,7 +512,6 @@ class FoldedUnionFind(_Folded):
     """
 
     _kernel = "decode_growth_folded"
-    _shortest = 40
     _releases = True
 
     _edges_of = staticmethod(union_find_edges)
@@ -569,7 +593,6 @@ class FoldedMatching(_Folded):
     """
 
     _kernel = "decode_match_folded"
-    _shortest = 56
 
     _edges_of = staticmethod(matching_edges)
 
@@ -592,8 +615,10 @@ class FoldedMatching(_Folded):
 
     def _room(self) -> int:
         """Where parts are lifted alone, twelve passes for each edge between a detector and the boundary."""
-        if not self._lifts:
-            return super()._room()
+        return max(20, 12 * (self._hops() or 1)) if self._lifts else super()._room()
+
+    def _hops(self) -> int | None:
+        """The most edges between a detector and the boundary, or None when one cannot reach it."""
         u, v = self._pair[0].edge_u, self._pair[0].edge_v
         inner = v >= 0
         near = np.zeros(self._edges.num_detectors, dtype=bool)
@@ -604,8 +629,25 @@ class FoldedMatching(_Folded):
             more[u[near[v]]] = True
             more[v[near[u]]] = True
             if np.array_equal(more, near):
-                return max(20, 12 * hops)
+                return hops if near[u].all() and near[v].all() else None
             near, hops = more, hops + 1
+
+    def _check_size(self) -> None:
+        if not self._lifts:
+            return
+        size = self.passes * self.period.edges * _BYTES_PER_EDGE
+        if size < _LIFTED_MEMORY:
+            raise NotFolded("at q > 2 matching is faster on the whole graph, which fits in memory")
+        hops = self._hops()
+        if hops is not None and hops <= _MOST_HOPS:
+            return
+        if not self._always:
+            raise NotFolded("at q > 2 matching on a short graph is too slow for this model")
+        why = "has detectors without a path to the boundary" if hops is None else (
+            f"has detectors {hops} edges from the boundary, and {_MOST_HOPS} are the most that it takes here")
+        raise TooLong(f"matching at q > 2 is not for this model: it {why}, and the graph of all {self.passes} "
+                      f"rounds would take about {size / 2 ** 30:.1f} GiB. Use the union_find decoder, or write "
+                      "the circuit out if you have that memory.")
 
     def _ready(self) -> None:
         self._tables = {}                       # sdim's tables, by the number of graphs

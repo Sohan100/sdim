@@ -17,13 +17,14 @@ import pytest
 pytest.importorskip("sdim.dem")
 from sdim.dem import DetectorErrorModel, ErrorMechanism  # noqa: E402
 
-from shepherd.benchmarking.ler import z_memory_circuit  # noqa: E402
-from shepherd.codes.css import repetition_code, surface_code  # noqa: E402
+from shepherd.benchmarking.ler import LogicalErrorRate, z_memory_circuit  # noqa: E402
+from shepherd.codes.css import hgp, repetition_code, surface_code  # noqa: E402
 from shepherd.decoder import Decoder  # noqa: E402
 from shepherd.decoders import _folded  # noqa: E402
 from shepherd.decoders import pymatching_binarized_qudit_syndromes as matching  # noqa: E402
-from shepherd.decoders._folded import FoldedMatching, FoldedUnionFind, NotFolded, fired_share  # noqa: E402
+from shepherd.decoders._folded import FoldedMatching, FoldedUnionFind, NotFolded, TooLong, fired_share  # noqa: E402
 from shepherd.decoders._jit import sdim_native  # noqa: E402
+from shepherd.noise_model import NoiseModel  # noqa: E402
 
 pytestmark = pytest.mark.skipif(not hasattr(sdim_native(), "decode_match_folded"),
                                 reason="sdim._native without decode_match_folded")
@@ -135,11 +136,10 @@ def test_the_length_follows_the_noise(name, q):
         fired = np.count_nonzero(dem.compile_sampler(3).sample(4000)[0][:, 84:-84]) / (4000 * (dem.num_detectors - 168))
         assert share == pytest.approx(fired, rel=0.1)
         lengths.append(short._levels[0].passes)
-    assert lengths[0] == cls._shortest or name == "pymatching" and q > 2
+    assert lengths[0] == _folded._SHORTEST or name == "pymatching" and q > 2
     assert lengths[1] > lengths[0]
-    with pytest.raises(NotFolded, match="small enough"):
+    with pytest.raises(NotFolded, match="whole graph"):
         cls.fitted(lambda k: decoder.compile_decoder_for_dem(memory("surface", 7, q, k, 0.05)), 400)
-
 
 
 
@@ -167,12 +167,97 @@ def test_ties_as_on_the_whole_graph(code, d):
 
 def test_always():
     """A model that is folded already gets the short graph, whatever the whole one would cost."""
-    for name, cls in (("union_find", FoldedUnionFind), ("pymatching", FoldedMatching)):
+    for name, cls, q in (("union_find", FoldedUnionFind, 3), ("pymatching", FoldedMatching, 2)):
         decoder = Decoder.create(name)
-        compile_passes = lambda k: decoder.compile_decoder_for_dem(memory("surface", 3, 3, k, 0.01))  # noqa: E731
+        compile_passes = lambda k: decoder.compile_decoder_for_dem(memory("surface", 3, q, k, 0.01))  # noqa: E731
         with pytest.raises(NotFolded):
-            cls.fitted(compile_passes, 200)
-        assert cls.fitted(compile_passes, 200, always=True)._levels[0].passes < 200
+            cls.fitted(compile_passes, 300)
+        assert cls.fitted(compile_passes, 300, always=True)._levels[0].passes < 300
+
+
+def test_lifted_matching_takes_the_whole_graph_while_it_fits():
+    """At q > 2 matching takes the whole graph below 1 GiB, and says early when neither graph will do."""
+    decoder = Decoder.create("pymatching")
+
+    def fitted(code, d, passes, always=True):
+        return FoldedMatching.fitted(lambda k: decoder.compile_decoder_for_dem(memory(code, d, 3, k, 0.001)), passes,
+                                     always=always)
+
+    for always in (True, False):
+        with pytest.raises(NotFolded, match="fits in memory"):
+            fitted("surface", 5, 5000, always)
+    assert fitted("surface", 5, 10 ** 6)._levels[0].passes < 100
+    with pytest.raises(TooLong, match="40 edges from the boundary.*GiB. Use the union_find decoder"):
+        fitted("repetition", 81, 10 ** 6)
+    with pytest.raises(NotFolded, match="too slow"):
+        fitted("repetition", 81, 10 ** 6, False)
+
+
+@pytest.mark.parametrize("name", ("union_find", "pymatching"))
+def test_a_code_without_a_boundary(name):
+    """The toric code with circuit-level noise, where every event needs a partner."""
+    q, passes = 2, 60
+    ring = (np.eye(4, dtype=np.int64) + np.roll(np.eye(4, dtype=np.int64), 1, axis=1)) % q
+
+    def model(rounds):
+        code, experiment = hgp(ring, ring, q, distance=4), LogicalErrorRate(q, rounds=rounds)
+        noise = NoiseModel.circuit_level(q, 0.002)
+        return DetectorErrorModel.from_circuit(experiment.noise_model(noise).apply(experiment.build(code)))
+
+    decoder = Decoder.create(name)
+    compile_passes = lambda k: decoder.compile_decoder_for_dem(model(k))  # noqa: E731
+    cls = FoldedUnionFind if name == "union_find" else FoldedMatching
+    settings = {} if name == "union_find" else {"as_whole": True}
+    short = cls(compile_passes, passes, 8, 20, **settings)
+    detections = model(passes).compile_sampler(4).sample(400)[0]
+    np.testing.assert_array_equal(short.decode_shots(detections), compile_passes(passes).decode_shots(detections))
+    # An odd event once grew over the whole graph before it met its partner.
+    assert [level.passes for level in short._levels] == [20]
+    if name == "pymatching":
+        with pytest.raises(TooLong, match="without a path to the boundary"):
+            whole = Decoder.create("pymatching")
+            FoldedMatching.fitted(lambda k: whole.compile_decoder_for_dem(ring_model(k)), 10 ** 8, always=True)
+
+
+def ring_model(passes):
+    """Four detectors a pass on a ring at q = 3, each joined to the next one and to the next pass."""
+    lines = [{4 * r + i: 1, 4 * r + (i + 1) % 4: 2} for r in range(passes) for i in range(4)]
+    lines += [{4 * r + i: 1, 4 * r + 4 + i: 2} for r in range(passes - 1) for i in range(4)]
+    return DetectorErrorModel(3, 4 * passes, 1, [ErrorMechanism(0.01, [line]) for line in lines])
+
+
+INTERRUPTED = """
+import signal, sys, time
+import numpy as np
+sys.path.insert(0, sys.argv[1])
+from test_folded_codes import memory
+from shepherd.decoder import Decoder
+from shepherd.decoders._folded import FoldedMatching, FoldedUnionFind
+name, q, d = sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
+cls = FoldedMatching if name == "pymatching" else FoldedUnionFind
+decoder = Decoder.create(name)
+short = cls(lambda k: decoder.compile_decoder_for_dem(memory("repetition", d, q, k, 0.02)), 10 ** 6, 8, 80)
+rng = np.random.default_rng(1)
+det = np.flatnonzero(rng.random(short.num_detectors) < 0.05)
+ptr = np.arange(201) * det.size
+rows = ptr, np.tile(det, 200), np.ones(200 * det.size, dtype=np.int64)
+signal.signal(signal.SIGALRM, signal.default_int_handler)
+signal.setitimer(signal.ITIMER_REAL, 0.5)
+began = time.perf_counter()
+try:
+    short.decode_shots_sparse(*rows)
+except KeyboardInterrupt:
+    print("stopped", time.perf_counter() - began)
+"""
+
+
+@pytest.mark.parametrize("name, q, d", (("union_find", 2, 5), ("pymatching", 2, 5), ("pymatching", 3, 41)))
+def test_ctrl_c(name, q, d):
+    """A signal stops a call that would take minutes."""
+    out = subprocess.run([sys.executable, "-c", INTERRUPTED, str(pathlib.Path(__file__).parent), name, str(q), str(d)],
+                         capture_output=True, text=True, timeout=60)
+    assert out.stdout.startswith("stopped"), out.stderr
+    assert float(out.stdout.split()[1]) < 10
 
 
 LONG = """
@@ -233,12 +318,13 @@ def pass_weight(compiled, detections) -> np.ndarray:
 
 
 @pytest.mark.parametrize("cell", json.loads(TIES.read_text()), ids=lambda c: f"d{c['d']}-q{c['q']}")
-def test_shots_that_differ(cell):
+def test_shots_that_differ(monkeypatch, cell):
     """
     Shots of 60 rounds on which the short graph once gave another prediction than the whole one (17 and 2 at
     q = 3 with the circuit's weights, 60 at q = 2 with equal weights). The first matching pass has the weight
     of the whole graph's all the same.
     """
+    monkeypatch.setattr(_folded, "_LIFTED_MEMORY", 0)
     d, q, p = cell["d"], cell["q"], cell["p"]
     decoder = Decoder.create("pymatching")
 
@@ -270,8 +356,9 @@ def test_shots_that_differ(cell):
 
 @pytest.mark.parametrize("name, q, p, want", (("union_find", 2, 0.002, 160), ("union_find", 2, 0.03, None),
                                               ("pymatching", 2, 0.03, None), ("pymatching", 3, 0.03, None)))
-def test_the_choice_of_graph_is_fixed_by_the_model(name, q, p, want):
+def test_the_choice_of_graph_is_fixed_by_the_model(monkeypatch, name, q, p, want):
     """No call changes the length: not its shots, their number or order, the threads or a pickle."""
+    monkeypatch.setattr(_folded, "_LIFTED_MEMORY", 0)
     decoder = Decoder.create(name)
     cls = FoldedUnionFind if name == "union_find" else FoldedMatching
 
@@ -297,9 +384,9 @@ def test_a_solve_that_fails_does_not_ask_for_longer_graphs():
     here 20 to the boundary. Its list of near detectors once ended too early, and every longer graph up to the
     whole one was built in vain.
     """
-    short = FoldedMatching.fitted(
+    short = FoldedMatching(
         lambda k: Decoder.create("pymatching").compile_decoder_for_dem(memory("repetition", 81, 3, k, 0.001)),
-        5000, always=True)
+        5000, 12, 160)
     s = short.period.detectors
     rows = np.zeros((2, short.num_detectors), dtype=np.int64)
     rows[0, 2500 * s + 40] = 1
