@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <iterator>
 #include <limits>
 #include <numeric>
 #include <unordered_map>
@@ -103,25 +104,47 @@ public:
         a = {static_cast<uint32_t>(ends_.size() - 2), 1};
     }
 
-    // (probe_start, ptr, tgt, val) of the noise gates, in the order of the circuit: gate i has the responses of codes[i].
-    void write(std::vector<int64_t>& ptr, std::vector<int64_t>& tgt, std::vector<int64_t>& val) const {
-        const size_t n = probes.size();
-        ptr.resize(n + 1);
-        ptr[0] = 0;
-        for (size_t i = 0; i < n; ++i) ptr[i + 1] = ptr[i] + static_cast<int64_t>(size(probes[n - 1 - i]));
-        tgt.resize(static_cast<size_t>(ptr[n]));
-        val.resize(tgt.size());
-        int64_t *t = tgt.data(), *y = val.data();
-        for (size_t p = n; p-- > 0;) {
-            const Reached& r = probes[p];
-            for (size_t i = ends_[r.set]; i < ends_[r.set + 1]; ++i) {
-                *t++ = targets_[i];
-                *y++ = static_cast<int64_t>(uint64_t{r.scale} * coefs_[i] % d_);
+    // The entries of a set as they are, one target and coefficient after another.
+    template <typename Each>
+    void each(const Reached& r, Each&& f) const {
+        for (size_t i = ends_[r.set]; i < ends_[r.set + 1]; ++i)
+            f(targets_[i], static_cast<uint32_t>(uint64_t{r.scale} * coefs_[i] % d_));
+    }
+
+    // Moves the detectors, the targets below `detectors`, of every map by `by`.
+    void shift_maps(uint32_t detectors, int64_t by) {
+        std::unordered_map<uint32_t, uint32_t> made;
+        std::vector<std::pair<uint32_t, uint32_t>> entries;
+        for (size_t m = 0; m < maps.size(); ++m) {
+            const uint32_t set = maps[m].set;
+            if (!set) continue;
+            const auto found = made.find(set);
+            if (found != made.end()) {
+                maps[m].set = found->second;
+                continue;
             }
+            entries.clear();
+            for (size_t i = ends_[set]; i < ends_[set + 1]; ++i) {
+                const uint32_t target = targets_[i];
+                entries.emplace_back(target < detectors ? static_cast<uint32_t>(target + by) : target, coefs_[i]);
+            }
+            // Growing first keeps the numbers of the sets, so `made` stays right.
+            const uint32_t scale = maps[m].scale;
+            maps[m] = {};
+            if (ends_.back() + entries.size() > targets_.size()) grow(entries.size());
+            const Reached now = make(entries);
+            maps[m] = {now.set, scale};
+            made.emplace(set, now.set);
         }
     }
 
 private:
+    // Room for `need` entries more, keeping every set.
+    void grow(size_t need) {
+        targets_.resize(2 * (ends_.back() + need));
+        coefs_.resize(targets_.size());
+    }
+
     // Room for `need` entries more. Leaves out the sets that neither the roots nor `b` hold.
     void room(Reached& b, size_t need) {
         if (ends_.back() + need <= targets_.size()) return;
@@ -183,6 +206,17 @@ bool count_operations(const CircuitCore& core, int64_t first, int64_t end, int64
     return true;
 }
 
+// Rounds of a loop that are alike. The noise gates and detectors of [first, end) and [det_first, det_end), in the order of the
+// walk, come `copies` more times, each with the detectors and operations moved by `det_shift` and `ir_shift` more.
+struct Block {
+    size_t first = 0, end = 0, det_first = 0, det_end = 0;
+    int64_t copies = 0, det_shift = 0, ir_shift = 0;
+    std::vector<Block> inner;
+};
+
+// Loops of fewer rounds are walked round by round.
+constexpr int64_t kFewestRounds = 8;
+
 class Walk {
 public:
     explicit Walk(const CircuitCore& core) : core_(core), d_(static_cast<uint64_t>(core.dimension())), sets_(d_) {}
@@ -209,13 +243,15 @@ public:
     NoiseRowInts gates;                 // of the noise gates, in the order of the walk
     std::vector<int64_t> ir;
     std::vector<int32_t> det_slots, obs_slots;      // the params slot of each detector and observable, -1 without one; reversed
+    std::vector<Block> blocks;                      // in the order of the walk, none inside another of this list
+    bool fold = true;                               // false walks every round
 
-    bool run(std::vector<int64_t>& ptr, std::vector<int64_t>& tgt, std::vector<int64_t>& val) {
+    bool run() {
         const CoreTotals& totals = core_.totals();
-        if (totals.detectors + totals.observables > kMostDetectors || totals.measured > kMostOperations) return false;
+        if (totals.detectors + totals.observables > kMostDetectors) return false;
         if (!count_operations(core_, 0, core_.rows(), ir_)) return false;
         sets_.maps.assign(2 * static_cast<size_t>(core_.qudits()), Reached{});
-        head_.assign(static_cast<size_t>(totals.measured), -1);
+        head_.assign(64, -1);
         measured_ = totals.measured;
         detectors_ = totals.detectors;
         observables_ = totals.observables;
@@ -223,22 +259,84 @@ public:
         // The Z of every qudit is random at the start.
         for (size_t m = 1; m < sets_.maps.size(); m += 2)
             if (!sets_.empty(sets_.maps[m])) return false;
-        sets_.write(ptr, tgt, val);
-        std::reverse(table_of.begin(), table_of.end());
-        std::reverse(gates.codes.begin(), gates.codes.end());
-        std::reverse(gates.q0.begin(), gates.q0.end());
-        std::reverse(gates.q1.begin(), gates.q1.end());
-        std::reverse(gates.prob.begin(), gates.prob.end());
-        std::reverse(gates.pi.begin(), gates.pi.end());
-        std::reverse(ir.begin(), ir.end());
-        gates.gate.resize(gates.codes.size());
-        std::iota(gates.gate.begin(), gates.gate.end(), int64_t{0});
-        std::reverse(det_slots.begin(), det_slots.end());
+        return pending_ == 0;
+    }
+
+    // The noise gates and detectors with every block written out, in the order of the circuit.
+    void write(std::vector<int64_t>& probe_start, std::vector<int64_t>& ptr, std::vector<int64_t>& tgt, std::vector<int64_t>& val) {
+        struct Copy {
+            size_t gate;
+            int64_t det, ir;
+        };
+        std::vector<Copy> order;
+        std::vector<int32_t> slots;
+        expand(blocks, 0, gates.codes.size(), 0, 0, [&](size_t g, int64_t det, int64_t op) { order.push_back({g, det, op}); });
+        expand_labels(blocks, 0, det_slots.size(), slots);
+        std::reverse(order.begin(), order.end());
+        std::reverse(slots.begin(), slots.end());
+        det_slots.swap(slots);
         std::reverse(obs_slots.begin(), obs_slots.end());
-        return true;
+
+        const size_t n = order.size();
+        std::vector<size_t> first_probe(gates.codes.size() + 1, 0);
+        for (size_t g = 0; g < gates.codes.size(); ++g) first_probe[g + 1] = first_probe[g] + static_cast<size_t>(probe_count[gates.codes[g]]);
+        probe_start.assign(n + 1, 0);
+        for (size_t i = 0; i < n; ++i) probe_start[i + 1] = probe_start[i] + probe_count[gates.codes[order[i].gate]];
+        ptr.assign(1, 0);
+        ptr.reserve(static_cast<size_t>(probe_start[n]) + 1);
+        const auto boundary = static_cast<uint32_t>(core_.totals().detectors);
+        NoiseRowInts out;
+        std::vector<int64_t> out_ir, out_table;
+        for (const Copy& copy : order) {
+            const size_t g = copy.gate;
+            // The probes of a gate went in from its last to its first.
+            for (size_t p = first_probe[g + 1]; p-- > first_probe[g];) {
+                sets_.each(sets_.probes[p], [&](uint32_t target, uint32_t value) {
+                    tgt.push_back(target < boundary ? static_cast<int64_t>(target) + copy.det : static_cast<int64_t>(target));
+                    val.push_back(value);
+                });
+                ptr.push_back(static_cast<int64_t>(tgt.size()));
+            }
+            out.codes.push_back(gates.codes[g]);
+            out.q0.push_back(gates.q0[g]);
+            out.q1.push_back(gates.q1[g]);
+            out.prob.push_back(gates.prob[g]);
+            out.pi.push_back(gates.pi[g]);
+            out_ir.push_back(ir[g] + copy.ir);
+            out_table.push_back(table_of[g]);
+        }
+        out.gate.resize(n);
+        std::iota(out.gate.begin(), out.gate.end(), int64_t{0});
+        gates = std::move(out);
+        ir = std::move(out_ir);
+        table_of = std::move(out_table);
     }
 
 private:
+    // Calls f(gate, detector shift, operation shift) for the noise gates of [first, end), blocks written out.
+    template <typename F>
+    static void expand(const std::vector<Block>& inside, size_t first, size_t end, int64_t det, int64_t op, F&& f) {
+        size_t at = first;
+        for (const Block& block : inside) {
+            for (; at < block.first; ++at) f(at, det, op);
+            for (int64_t i = 0; i <= block.copies; ++i)
+                expand(block.inner, block.first, block.end, det + i * block.det_shift, op + i * block.ir_shift, f);
+            at = block.end;
+        }
+        for (; at < end; ++at) f(at, det, op);
+    }
+
+    void expand_labels(const std::vector<Block>& inside, size_t first, size_t end, std::vector<int32_t>& out) const {
+        size_t at = first;
+        for (const Block& block : inside) {
+            out.insert(out.end(), det_slots.begin() + static_cast<std::ptrdiff_t>(at),
+                       det_slots.begin() + static_cast<std::ptrdiff_t>(block.det_first));
+            for (int64_t i = 0; i <= block.copies; ++i) expand_labels(block.inner, block.det_first, block.det_end, out);
+            at = block.det_end;
+        }
+        out.insert(out.end(), det_slots.begin() + static_cast<std::ptrdiff_t>(at), det_slots.begin() + static_cast<std::ptrdiff_t>(end));
+    }
+
     bool walk(int64_t first, int64_t end) {
         // The rows of this level: a loop stands for itself and its body.
         std::vector<int64_t> rows;
@@ -251,15 +349,159 @@ private:
             const int64_t row = *it;
             if (core_.kind(row).shape != CoreShape::loop) {
                 if (!step(row)) return false;
-                continue;
+            } else if (!loop(row)) {
+                return false;
             }
-            const int64_t body = core_.body(row);
-            int64_t each = 0;
-            if (!count_operations(core_, row + 1, row + 1 + body, each)) return false;
-            if (!each) continue;        // only the identity, which does nothing
-            for (int64_t k = core_.rounds(row); k-- > 0;)
-                if (!walk(row + 1, row + 1 + body)) return false;
         }
+        return true;
+    }
+
+    // Whether rounds of these rows can be alike up to a shift of the detectors: an observable is a new target each round, and a
+    // text without words has to be checked against the records in front of it every time.
+    bool shifts(int64_t first, int64_t end) const {
+        for (int64_t row = first; row < end; ++row) {
+            const CoreKind& kind = core_.kind(row);
+            if (kind.gate == kCoreObservable) return false;
+            if (kind.gate == kCoreDetector && kind.shape != CoreShape::records && kind.shape != CoreShape::terms) return false;
+        }
+        return true;
+    }
+
+    // A walk position, and the state there: all that the rows in front can see, with detectors and records counted from here.
+    struct Mark {
+        std::vector<uint32_t> state;
+        size_t gate = 0, label = 0, block = 0;
+        int64_t ir = 0, measured = 0, detectors = 0, pending = 0;
+    };
+
+    // Writes the state to `out`, or with `same` compares it and stops at the first difference.
+    bool state(std::vector<uint32_t>& out, bool same) const {
+        const auto boundary = static_cast<uint32_t>(core_.totals().detectors);
+        const auto front = static_cast<uint32_t>(detectors_);
+        size_t at = 0;
+        bool equal = true;
+        const auto put = [&](uint32_t value) {
+            if (!same)
+                out.push_back(value);
+            else if (equal && (at >= out.size() || out[at] != value))
+                equal = false;
+            ++at;
+        };
+        const auto relative = [&](uint32_t target) {
+            return target < boundary ? target - front : (uint32_t{1} << 30) + (target - boundary);
+        };
+        if (!same) out.clear();
+        for (const Reached& r : sets_.maps) {
+            put(static_cast<uint32_t>(sets_.size(r)));
+            if (!equal) return false;
+            sets_.each(r, [&](uint32_t target, uint32_t value) {
+                put(relative(target));
+                put(value);
+            });
+        }
+        int64_t left = pending_;
+        std::vector<std::pair<uint32_t, uint32_t>> entries;
+        for (int64_t back = 1; left > 0 && equal; ++back) {
+            int32_t e = head_[static_cast<size_t>(measured_ - back) & (head_.size() - 1)];
+            if (e < 0) continue;
+            --left;
+            entries.clear();
+            for (; e >= 0; e = pool_[static_cast<size_t>(e)].next)
+                entries.emplace_back(relative(pool_[static_cast<size_t>(e)].target), pool_[static_cast<size_t>(e)].coefficient);
+            std::sort(entries.begin(), entries.end());
+            put(static_cast<uint32_t>(back));
+            put(static_cast<uint32_t>(entries.size()));
+            for (const auto& [target, coefficient] : entries) {
+                put(target);
+                put(coefficient);
+            }
+        }
+        return equal && (!same || at == out.size());
+    }
+
+    void mark(Mark& m) {
+        state(m.state, false);
+        m.gate = gates.codes.size();
+        m.label = det_slots.size();
+        m.block = blocks.size();
+        m.ir = ir_;
+        m.measured = measured_;
+        m.detectors = detectors_;
+        m.pending = pending_;
+    }
+
+    bool loop(int64_t row) {
+        const int64_t body = core_.body(row), first = row + 1, end = row + 1 + body;
+        int64_t each = 0;
+        if (!count_operations(core_, first, end, each)) return false;
+        if (!each) return true;         // only the identity, which does nothing
+        int64_t left = core_.rounds(row);
+        // Brent's cycle search: the state after each round against that of one mark, which moves at 1, 2, 4, ... rounds.
+        Mark at;
+        int64_t power = 1, since = 0;
+        bool look = fold && left >= kFewestRounds && shifts(first, end);
+        if (look) mark(at);
+        while (left > 0) {
+            if (!walk(first, end)) return false;
+            --left;
+            if (!look || left == 0) continue;
+            ++since;
+            if (at.pending == pending_ && state(at.state, true)) {
+                const int64_t times = left / since;
+                if (times > 0 && !skip(at, times)) return false;
+                left -= times * since;
+                look = false;
+            } else if (since == power) {
+                mark(at);
+                power *= 2;
+                since = 0;
+                look = power < left;
+            }
+        }
+        return true;
+    }
+
+    // The rounds since `from` come `times` more.
+    bool skip(const Mark& from, int64_t times) {
+        const int64_t detectors = from.detectors - detectors_, records = from.measured - measured_, operations = from.ir - ir_;
+        Block block;
+        block.first = from.gate;
+        block.end = gates.codes.size();
+        block.det_first = from.label;
+        block.det_end = det_slots.size();
+        block.copies = times;
+        block.det_shift = -detectors;
+        block.ir_shift = -operations;
+        block.inner.assign(std::make_move_iterator(blocks.begin() + static_cast<std::ptrdiff_t>(from.block)),
+                           std::make_move_iterator(blocks.end()));
+        blocks.resize(from.block);
+        if (block.first != block.end || block.det_first != block.det_end) blocks.push_back(std::move(block));
+
+        // The records that wait move back with the rounds, and their detectors with them.
+        std::vector<std::pair<int64_t, int32_t>> waiting;
+        int64_t left = pending_;
+        for (int64_t back = 1; left > 0; ++back) {
+            int32_t& head = head_[static_cast<size_t>(measured_ - back) & (head_.size() - 1)];
+            if (head < 0) continue;
+            --left;
+            waiting.emplace_back(measured_ - back, head);
+            head = -1;
+        }
+        const int64_t record_shift = times * records, detector_shift = times * detectors;
+        const auto boundary = static_cast<uint32_t>(core_.totals().detectors);
+        measured_ -= record_shift;
+        detectors_ -= detector_shift;
+        ir_ -= times * operations;
+        if (measured_ < 0 || detectors_ < 0) return false;
+        for (const auto& [record, head] : waiting) {
+            if (record - record_shift < 0) return false;        // a detector that names a record before the circuit
+            head_[static_cast<size_t>(record - record_shift) & (head_.size() - 1)] = head;
+            for (int32_t e = head; e >= 0; e = pool_[static_cast<size_t>(e)].next) {
+                uint32_t& target = pool_[static_cast<size_t>(e)].target;
+                if (target < boundary) target = static_cast<uint32_t>(target - detector_shift);
+            }
+        }
+        sets_.shift_maps(boundary, -detector_shift);
         return true;
     }
 
@@ -273,8 +515,11 @@ private:
         random = {};
         const int64_t record = --measured_;
         if (record < 0) return false;
-        int32_t at = head_[static_cast<size_t>(record)];
+        int32_t& slot = head_[static_cast<size_t>(record) & (head_.size() - 1)];
+        int32_t at = slot;
         if (at < 0) return true;
+        slot = -1;
+        --pending_;
         entries_.clear();
         for (; at >= 0; at = pool_[static_cast<size_t>(at)].next)
             entries_.emplace_back(pool_[static_cast<size_t>(at)].target, pool_[static_cast<size_t>(at)].coefficient);
@@ -314,9 +559,24 @@ private:
         const int64_t record = measured_ + lookback;
         if (record < 0 || record >= measured_ || pool_.size() >= static_cast<size_t>(std::numeric_limits<int32_t>::max()))
             return false;
-        pool_.push_back({head_[static_cast<size_t>(record)], static_cast<uint32_t>(target), coefficient});
-        head_[static_cast<size_t>(record)] = static_cast<int32_t>(pool_.size() - 1);
+        if (static_cast<size_t>(-lookback) > head_.size()) widen(static_cast<size_t>(-lookback));
+        int32_t& head = head_[static_cast<size_t>(record) & (head_.size() - 1)];
+        pending_ += head < 0;
+        pool_.push_back({head, static_cast<uint32_t>(target), coefficient});
+        head = static_cast<int32_t>(pool_.size() - 1);
         return true;
+    }
+
+    // Makes the ring of waiting records hold `span` records back from here.
+    void widen(size_t span) {
+        size_t size = head_.size();
+        while (size < span) size *= 2;
+        std::vector<int32_t> wider(size, -1);
+        for (int64_t back = 1; back <= static_cast<int64_t>(head_.size()); ++back) {
+            const int64_t record = measured_ - back;
+            wider[static_cast<size_t>(record) & (size - 1)] = head_[static_cast<size_t>(record) & (head_.size() - 1)];
+        }
+        head_.swap(wider);
     }
 
     bool sum(int64_t row, const CoreKind& kind, int64_t target) {
@@ -455,7 +715,8 @@ private:
     const CircuitCore& core_;
     uint64_t d_;
     Sets sets_;
-    std::vector<int32_t> head_;                 // of each record, the last entry of `pool_` that reads it
+    std::vector<int32_t> head_;                 // by record mod its size, the last entry of `pool_` that reads it, -1 without
+    int64_t pending_ = 0;                       // records that wait
     std::vector<Waiting> pool_;
     std::vector<std::pair<uint32_t, uint32_t>> entries_;
     int64_t ir_ = 0, measured_ = 0, detectors_ = 0, observables_ = 0;
@@ -510,9 +771,10 @@ void read_texts(const CircuitCore& core, nb::list objects, nb::handle resolve, W
 
 nb::object core_error_model(std::shared_ptr<const CircuitCore> core, nb::list objects, nb::handle class_names,
                             nb::handle resolve, nb::list table_rows, DemInt64 probe_count, DemInt64 probe_qudit,
-                            DemInt64 probe_kind, bool merge) {
+                            DemInt64 probe_kind, bool merge, bool fold) {
     const int64_t d = core->dimension();
     Walk walk(*core);
+    walk.fold = fold;
     walk.codes = static_cast<int64_t>(probe_count.shape(0));
     walk.probe_count = probe_count.data();
     walk.probe_qudit = probe_qudit.data();
@@ -531,13 +793,12 @@ nb::object core_error_model(std::shared_ptr<const CircuitCore> core, nb::list ob
         }
     }
     std::vector<int64_t> ptr, tgt, val, probe_start;
+    int64_t walked = 0;
     {
         nb::gil_scoped_release released;
-        if (!walk.run(ptr, tgt, val)) return nb::none();
-        probe_start.assign(walk.gates.codes.size() + 1, 0);
-        for (size_t i = 0; i < walk.gates.codes.size(); ++i) {
-            probe_start[i + 1] = probe_start[i] + walk.probe_count[walk.gates.codes[i]];
-        }
+        if (!walk.run()) return nb::none();
+        walked = static_cast<int64_t>(walk.gates.codes.size());
+        walk.write(probe_start, ptr, tgt, val);
     }
     nb::object det = labels(walk.det_slots, objects), obs = labels(walk.obs_slots, objects);
     if (det.is_none() || obs.is_none()) return nb::none();
@@ -554,7 +815,7 @@ nb::object core_error_model(std::shared_ptr<const CircuitCore> core, nb::list ob
                                         span(ptr), span(tgt), span(val));
         if (columns.is_none()) return columns;
     }
-    return nb::make_tuple(core->totals().detectors, core->totals().observables, det, obs, columns, walk.any_table);
+    return nb::make_tuple(core->totals().detectors, core->totals().observables, det, obs, columns, walk.any_table, walked);
 }
 
 }  // namespace sdim_native

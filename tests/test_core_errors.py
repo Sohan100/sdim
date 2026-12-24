@@ -32,10 +32,10 @@ def _same_mechanisms(made, expected):
     assert [repr(m) for m in made.mechanisms] == [repr(m) for m in expected.mechanisms]
 
 
-def check(circuit, merge=True):
+def check(circuit, merge=True, fold=True):
     """Both ways on the circuit. Returns the model, or None where both refuse it."""
     held = _held(circuit)
-    made = error_model(held.core, held.objects, merge)
+    made = error_model(held.core, held.objects, merge, fold)
     try:
         expected = DetectorErrorModel.from_circuit(circuit, merge)
     except (ValueError, IndexError):
@@ -208,6 +208,130 @@ def test_anything(q, seed):
         else:
             circuit.add_gate(rng.choice(_ONE)[0], rng.randrange(3))
     check(circuit)
+
+
+def _carried(rng, circuit, n, q):
+    """One gate that leaves every qudit in a state of the computational basis, or noise."""
+    pick = rng.randrange(7)
+    if pick <= 2:
+        _noise(rng, circuit, n)
+    elif pick == 3 and n > 1:
+        circuit.add_gate(rng.choice(("CNOT", "CNOT_INV", "SWAP", "CZ")), *rng.sample(range(n), 2))
+    elif pick == 4 and q > 2:
+        circuit.add_gate("MUL", rng.randrange(n), a=rng.randrange(1, q))
+    elif pick == 5:
+        circuit.add_gate("TICK")
+    else:
+        circuit.add_gate(rng.choice(("X", "Z", "P", "I")), rng.randrange(n))
+
+
+def loop_circuit(seed, q, nested=False):
+    """
+    Loops whose errors carry over from round to round: qudits that are never reset, and detectors that name records of
+    earlier rounds with any coefficient. No state is ever random, so every detector is fixed without noise.
+    """
+    rng = random.Random(seed)
+    n = rng.randint(1, 4)
+
+    def part(records_before, at_least=0, observables=False):
+        circuit = Circuit(n, q)
+        records = records_before
+        measured = 0
+        for _ in range(rng.randrange(1, 10)):
+            pick = rng.randrange(4)
+            if pick == 0 or measured < at_least:
+                if rng.random() < 0.3:
+                    circuit.add_gate("RESET", rng.randrange(n))
+                circuit.add_gate("M", rng.randrange(n))
+                records += 1
+                measured += 1
+            else:
+                _carried(rng, circuit, n, q)
+            if records and rng.random() < 0.4:
+                reach = min(records, rng.choice((1, 3, 8)))
+                expr = " + ".join(f"{rng.randrange(1, q)}*rec[-{rng.randint(1, reach)}]" for _ in range(rng.randint(1, 3)))
+                circuit.add_gate("LOGICAL_OBSERVABLE" if observables and rng.random() < 0.2 else "DETECTOR", expr=expr)
+        return circuit, records - records_before
+
+    head, before = part(0, at_least=8, observables=True)
+    body, per_round = part(before)
+    if nested:
+        inner, inside = part(before)
+        times = rng.randint(2, 40)
+        body = body + inner * times
+        per_round += inside * times
+    rounds = rng.randint(8, 70)
+    tail, _ = part(before + per_round * rounds, observables=True)
+    circuit = head + body * rounds
+    if rng.random() < 0.3:
+        second, _ = part(before + per_round * rounds)
+        circuit = circuit + second * rng.randint(8, 40)
+    return circuit + tail
+
+
+def check_loops(circuit):
+    """check() on the folded walk and the walk of every round. Returns the noise gates that each went to."""
+    check(circuit)
+    check(circuit, merge=False)
+    held = _held(circuit)
+    walked = []
+    for fold in (True, False):
+        stats = {}
+        error_model(held.core, held.objects, fold=fold, stats=stats)
+        walked.append(stats.get("walked", 0))
+    return walked
+
+
+@pytest.mark.parametrize("nested", [False, True])
+@pytest.mark.parametrize("q", [2, 3, 5, 65537])
+@pytest.mark.parametrize("seed", range(60))
+def test_folded_loops(q, seed, nested):
+    check_loops(loop_circuit(seed, q, nested))
+
+
+def compared_circuit(seed, q):
+    """A memory circuit: every round measures the same qudits, and each detector takes a record minus the one a round back."""
+    rng = random.Random(seed)
+    n = rng.randint(1, 4)
+    measured = [rng.randrange(n) for _ in range(rng.randint(1, 4))]
+    m = len(measured)
+    head, body = Circuit(n, q), Circuit(n, q)
+    for qudit in measured:
+        head.add_gate("M", qudit)
+    for qudit in measured:
+        for _ in range(rng.randrange(4)):
+            _carried(rng, body, n, q)
+        body.add_gate("RESET", qudit) if rng.random() < 0.3 else None
+        body.add_gate("M", qudit)
+    for i in range(m):
+        body.add_gate("DETECTOR", expr=f"rec[-{i + 1}] + {q - 1}*rec[-{i + 1 + m}]")
+    tail = Circuit(n, q)
+    for qudit in measured:
+        tail.add_gate("M", qudit)
+    tail.add_gate("LOGICAL_OBSERVABLE", expr=f"rec[-1] + rec[-{m + 1}]")
+    return head + body * rng.randint(8, 200) + tail
+
+
+@pytest.mark.parametrize("q", [2, 3, 5, 2147483629])
+def test_loops_are_folded(q):
+    folded = 0
+    for seed in range(100):
+        walked = check_loops(compared_circuit(seed, q))
+        folded += walked[0] < walked[1] or walked[1] == 0
+    assert folded >= 80
+
+
+@pytest.mark.parametrize("task, d", [("repetition_code:memory", 5), ("surface_code:rotated_memory_x", 3),
+                                     ("surface_code:unrotated_memory_z", 3), ("color_code:memory_xyz", 3)])
+def test_folded_stim_codes(task, d):
+    stim = pytest.importorskip("stim")
+    walked = []
+    for rounds in (50, 200):
+        circuit = stim.Circuit.generated(task, distance=d, rounds=rounds, after_clifford_depolarization=0.001,
+                                         before_measure_flip_probability=0.003)
+        walked.append(check_loops(from_stim(str(circuit))))
+    assert walked[0][0] == walked[1][0] > 0
+    assert walked[1][1] > 3 * walked[1][0]
 
 
 _CODES = [("repetition_code:memory", 9, 25), ("surface_code:rotated_memory_x", 3, 3), ("surface_code:rotated_memory_z", 5, 7),

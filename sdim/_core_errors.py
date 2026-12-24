@@ -52,7 +52,7 @@ def _table_rows(core, objects, q: int):
     return rows, found
 
 
-def error_model(core, objects=(), merge: bool = True) -> DetectorErrorModel | None:
+def error_model(core, objects=(), merge: bool = True, fold: bool = True, stats: dict | None = None) -> DetectorErrorModel | None:
     """
     The model that `DetectorErrorModel.from_circuit(circuit, merge)` gives, made from the circuit object.
 
@@ -60,6 +60,8 @@ def error_model(core, objects=(), merge: bool = True) -> DetectorErrorModel | No
         core: A circuit object with all its loops closed.
         objects (list): The params that the object's rows don't hold, `HeldCircuit.objects`.
         merge (bool): As for `from_circuit`.
+        fold (bool): Walk alike rounds of a loop once. False walks every round; the model is the same.
+        stats (dict): Gets "walked", the number of noise gates that the walk went to.
 
     Returns:
         DetectorErrorModel: The model, or None for a circuit that `from_circuit` has to read: a dimension that isn't prime, a
@@ -74,10 +76,12 @@ def error_model(core, objects=(), merge: bool = True) -> DetectorErrorModel | No
         return None
     table_rows, tables = read
     out = core.error_model(objects, _CLASS_NAME_LIST, partial(_text_terms, q), table_rows, _PROBE_COUNT,
-                           _PROBE_QUDIT_FLAT, _PROBE_KIND_FLAT, merge)
+                           _PROBE_QUDIT_FLAT, _PROBE_KIND_FLAT, merge, fold)
     if out is None:
         return None
-    detectors, observables, detector_labels, observable_labels, columns, any_table = out
+    detectors, observables, detector_labels, observable_labels, columns, any_table, walked = out
+    if stats is not None:
+        stats["walked"] = walked
     model = object.__new__(DetectorErrorModel)
     model.dimension = q
     if any_table:

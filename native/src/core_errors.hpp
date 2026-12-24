@@ -17,6 +17,6 @@ namespace sdim_native {
 // PauliTable, and then the columns are the arrays of its rows and responses instead. The caller holds the GIL.
 nanobind::object core_error_model(std::shared_ptr<const CircuitCore> core, nanobind::list objects, nanobind::handle class_names,
                                   nanobind::handle resolve, nanobind::list table_rows, DemInt64 probe_count,
-                                  DemInt64 probe_qudit, DemInt64 probe_kind, bool merge);
+                                  DemInt64 probe_qudit, DemInt64 probe_kind, bool merge, bool fold);
 
 }  // namespace sdim_native
