@@ -115,11 +115,12 @@ _MIN_Q = 1e-300
 
 
 def _pymatching():
-    """The pymatching package."""
+    """The pymatching package. It was found when this module was loaded, so an error here is one of its own."""
     try:
         import pymatching
-    except ImportError as e:
-        raise ImportError(_NEEDS_PYMATCHING) from e
+    except Exception as e:
+        raise ImportError("The 'pymatching' decoder needs PyMatching, which is installed but failed to load: "
+                          f"{type(e).__name__}: {e}") from e
     return pymatching
 
 
@@ -1492,12 +1493,13 @@ def _check_columns(u, v, w, obs, max_weight):
 def _load_columns(check, faults, w) -> pymatching.Matching:
     """The graph of PyMatching's check-matrix loader on these matrices and weights."""
     m = w.shape[0]
+    pymatching = _pymatching()
     global _LOADER
     if _LOADER is None:
         _LOADER = getattr(_cpp_pymatching(), "sparse_column_check_matrix_to_matching_graph", False)
     loader = _LOADER
     if not loader:
-        matching = _pymatching().Matching()
+        matching = pymatching.Matching()
         matching.load_from_check_matrix(check, weights=w, faults_matrix=faults, merge_strategy="disallow",
                                         use_virtual_boundary_node=True)
     else:
@@ -1505,8 +1507,7 @@ def _load_columns(check, faults, w) -> pymatching.Matching:
         # matrices to csc_matrix, dropping stored zeros, error probabilities of -1, no
         # repetitions) change nothing here. Matching() would make an empty graph only to drop it:
         # its __init__ sets nothing but the graph.
-        kind = _pymatching().Matching
-        matching = kind.__new__(kind)
+        matching = pymatching.Matching.__new__(pymatching.Matching)
         matching._matching_graph = loader(check, w, _no_probabilities(m), "disallow", True, 1, None, None, faults)
     return matching
 

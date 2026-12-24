@@ -104,3 +104,132 @@ except ImportError as e:
 else:
     raise AssertionError("no error")
 """)
+
+
+@native
+@pytest.mark.parametrize("error", ("ImportError('libfoo.so is missing')", "ValueError('numpy.dtype size changed')"))
+def test_a_broken_package_says_what_is_wrong(error, tmp_path):
+    (tmp_path / "pymatching").mkdir()
+    (tmp_path / "pymatching" / "__init__.py").write_text(f"raise {error}\n")
+    _run(f"""
+sys.path.insert(0, {str(tmp_path)!r})
+decoder = compiled(model(2, (0.01,), 11))
+sure, tie = np.zeros((2, 1, 11), dtype=np.uint8)
+sure[0, 0] = tie[0, 5] = 1
+assert decoder.decode_shots(sure)[0, 0] == 1
+for _ in range(2):
+    try:
+        decoder.decode_shots(tie)
+    except ImportError as e:
+        cause = {error}
+        assert "installed but failed to load: " + type(cause).__name__ + ": " + str(cause) in str(e), e
+        assert type(e.__cause__) is type(cause) and str(e.__cause__) == str(cause)
+    else:
+        raise AssertionError("no error")
+assert decoder.decode_shots(sure)[0, 0] == 1
+""")
+
+
+_COMPARED = """
+import os, threading
+from shepherd.decoders import _threads
+from shepherd.decoders import pymatching_binarized_qudit_syndromes as matching
+
+dem = model(Q, WEIGHTS, 40)
+rng = np.random.default_rng(3)
+fired = rng.random((1200, 40)) < rng.choice([0.02, 0.1, 0.3], (1200, 1))
+shots = (rng.integers(1, Q, (1200, 40)) * fired).astype(np.uint8)
+late = [compiled(dem) for _ in range(8)]
+packed = [pickle.dumps(d) for d in late[:2]]
+
+def split(decoder, order, size, call=lambda d, s: d.decode_shots(s)):
+    out = np.empty((len(shots), 1), dtype=np.int64)
+    for at in range(0, len(order), size):
+        rows = order[at:at + size]
+        out[rows] = call(decoder, shots[rows])
+    return out
+
+def orders():
+    forward = np.arange(len(shots))
+    yield from (forward, forward[::-1], rng.permutation(len(shots)), np.argsort(fired.sum(axis=1), kind="stable"))
+
+def fresh(f):
+    # f() in a forked child that has not loaded PyMatching, as bytes.
+    r, w = os.pipe()
+    pid = os.fork()
+    if pid == 0:
+        os.close(r)
+        try:
+            assert not loaded()
+            data = f().tobytes()
+            assert loaded()
+            with os.fdopen(w, "wb") as to:
+                to.write(data)
+        except BaseException:
+            import traceback
+            traceback.print_exc()
+            os._exit(1)
+        os._exit(0)
+    os.close(w)
+    with os.fdopen(r, "rb") as out:
+        data = out.read()
+    assert os.waitpid(pid, 0)[1] == 0
+    return np.frombuffer(data, dtype=np.int64).reshape(-1, 1)
+
+def on_threads():
+    decoder = late[2]
+    out = np.empty((len(shots), 1), dtype=np.int64)
+    errors = []
+    def run(k):
+        try:
+            for at in range(k * 7, len(shots), 42):
+                out[at:at + 7] = decoder.decode_shots(shots[at:at + 7])
+        except BaseException as e:
+            errors.append(e)
+    workers = [threading.Thread(target=run, args=(k,)) for k in range(6)]
+    sys.setswitchinterval(1e-5)
+    [t.start() for t in workers]
+    [t.join() for t in workers]
+    assert not errors, errors
+    return out
+
+def own_threads():
+    _threads._SECONDS_PER_THREAD = 0
+    return late[3]._decode_shots_threads(shots, 3)
+
+found = []
+for order in orders():
+    for size in (1, 7, 300, 1200):
+        found.append(fresh(lambda: split(late[4], order, size)))
+    found.append(fresh(lambda: split(late[4], order, 300, sparse)))
+found.append(fresh(on_threads))
+found.append(fresh(own_threads))
+found.append(fresh(lambda: split(pickle.loads(packed[0]), np.arange(len(shots)), 50)))
+
+def after_a_few():
+    # A decoder that is pickled between its first shots and PyMatching's.
+    decoder = late[5]
+    few = np.argsort(fired.sum(axis=1), kind="stable")[:20]
+    decoder.decode_shots(shots[few])
+    return split(pickle.loads(pickle.dumps(decoder)), np.arange(len(shots)), 50)
+found.append(fresh(after_a_few))
+
+assert not loaded()
+import pymatching
+start = compiled(dem)
+assert "_matching" in start.__dict__
+want = start.decode_shots(shots)
+assert 0 < want.astype(bool).mean() < 1
+assert np.array_equal(split(start, np.arange(len(shots)), 1), want)
+for k, f in enumerate(found):
+    assert np.array_equal(f, want), k
+# A decoder that was made before the package was loaded and used after.
+assert np.array_equal(late[6].decode_shots(shots), want)
+"""
+
+
+@native
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="forks")
+@pytest.mark.parametrize("q, weights", ((2, "(0.01, 0.013, 0.017)"), (2, "(0.01,)"), (3, "(0.01, 0.013)")))
+def test_a_late_package_changes_no_prediction(q, weights):
+    _run(_COMPARED.replace("Q", str(q)).replace("WEIGHTS", weights))
