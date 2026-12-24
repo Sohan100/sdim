@@ -209,6 +209,40 @@ Each step can be merged alone.
 
 Step 4 has to fold joins as the store does. `c += c` forty times is one loop there, but the object copies the rows each time.
 
+## Circuits with T gates
+
+This comes after `Program` has moved to the object, and nothing of it is built. The reader today is `magic_store` in `native/src/magic_compile.cpp`. It runs once for each model and took about 111 of 290 µs for a plain distillation circuit when it was last timed in parts, more than any other part.
+
+It reads the operations in the order of the circuit, with loops written out. Each one needs the gate, the qudit, the target or none, the parameters of its row, and its instruction number. That number counts all operations with the identity, and it is in messages and in the names of mechanisms. A noise gate also needs the number of operations before it without the identity.
+
+| Kind | What the reader takes |
+| --- | --- |
+| Clifford gates and MUL | qudit, target, scalar |
+| M, M_X, RESET | the qudit. The order of M and M_X gives the records their numbers |
+| T, T_INV | the qudit, and the T gate before it on the same qudit since the last RESET |
+| CS, CS_INV, CH, CCZ, TPP and others that split | the gate, all qudits (three for a CCZ), the Pauli string, and the weight, which is 1 if absent |
+| FEEDBACK | the record as written, where a negative one counts back from the records so far, and the powers of X and Z mod q |
+| noise | the gate, qudit and target, its channel as `sdim.dem._noise_rows` gives it for a row, and so the row of each operation |
+| DETECTOR, OBSERVABLE_INCLUDE | the records with coefficients mod q, the index and the label |
+
+Gates that split go through the Python function `expand` today. The object can do without it.
+
+The reader gives these arrays, and with them the rest of `magic_compile` stays as it is.
+
+- The gate, both qudits, the scalar, its inverse and the instruction number as int64, one for each operation that acts.
+- The T gates with their operation, sign, name, qudit and the T gate before.
+- The noise rows with their instruction, the operations before them and their index, and the channels.
+- The counts and labels of the detectors and observables, and their (record, target, coefficient), sorted by target with a stable sort.
+
+Python takes over in these cases today and raises. The new reader has to leave them to Python too, or raise with the same text.
+
+- A noise table with Paulis as keys.
+- A gate in `_STORE_REFUSED`.
+- A qudit out of range.
+- A noise gate on two qudits that names one qudit twice.
+- A FEEDBACK on a record that isn't measured yet.
+- A parameter of another type.
+
 ## Where it gains nothing
 
 - Samplers and models that are prepared, and calls with many shots. Their time is in the kernels.
