@@ -718,6 +718,73 @@ class PendingFrame:
                          for code, own, _ in self.plan.gates() if 14 <= code <= 16 for a in own], dtype=np.int64)
 
 
+class FixedFrame(PendingFrame):
+    """
+    A PendingFrame at composite q whose random outcomes are the least allowed ones of each prime power of q, as those of
+    `Program._composite_frame_shots`, which says why one such shot is enough. The plan keeps the outcomes for later calls.
+    """
+
+    def __init__(self, plan: ForwardPlan, initial):
+        super().__init__(plan, 0, None if _is_default(initial) else initial)
+
+    @property
+    def fixed_records(self):
+        """The records from sdim._native, or None if the tableau has to run the shot."""
+        kept = self.plan.__dict__
+        if self.initial is not None:
+            return None
+        if "_fixed_records" not in kept:
+            from ._circuit_core import composite_reference
+
+            kept["_fixed_records"] = composite_reference(self.plan.circuit())
+        return kept["_fixed_records"]
+
+    def default_tableau(self):
+        """A tableau of |0...0>, for the final blocks of the shot."""
+        from .tableau.tableau_composite import WeylTableau
+
+        return WeylTableau(self.plan.n, self.plan.q)
+
+    def shot(self):
+        from .program import Program
+
+        helper = Program(self.plan.circuit(), self.default_tableau() if self.initial is None else self.initial)
+        helper._run_fixed_reference()
+        return helper
+
+    def outcomes(self) -> np.ndarray:
+        """The outcomes of M, M_X and RESET in the order of the circuit, as an int64 array that is not to be changed."""
+        kept = self.plan.__dict__
+        if self.initial is None and "_fixed_outcomes" in kept:
+            return kept["_fixed_outcomes"]
+        records = self.fixed_records
+        out = self.values(self.shot()._measurement_results) if records is None else np.asarray(records.arrays()[1], np.int64)
+        if self.initial is None:
+            kept["_fixed_outcomes"] = out
+        return out
+
+
+def _is_default(tableau) -> bool:
+    """Whether a tableau is that of |0...0> with the Z of each qudit as its generators."""
+    return not (tableau.x_block.any() or tableau.phase_vector.any()) and np.array_equal(
+        tableau.z_block, np.eye(tableau.num_qudits, dtype=tableau.z_block.dtype))
+
+
+def _pending(plan: ForwardPlan, initial) -> PendingFrame:
+    """The reference shot of a call that starts in `initial`. It takes one draw of 64 bits from `random` in any case."""
+    from . import program
+    from .tableau.tableau_composite import WeylTableau
+
+    seed = random.getrandbits(64)
+    if type(initial) is PendingIdentity:
+        return PendingFrame(plan, seed, None)
+    if program._FIXED_REFERENCE and type(initial) is WeylTableau:
+        made = FixedFrame(plan, initial)
+        made.initial = copy.deepcopy(made.initial)
+        return made
+    return PendingFrame(plan, seed, copy.deepcopy(initial))
+
+
 class ForwardShots:
     """The shots of a plan and a seed, in order, as a source of `sdim.program._ArraySampler`."""
 
@@ -898,7 +965,7 @@ def frame_sampler(program, shots: int, detectors: bool, bit_packed: bool):
         return None
     initial = program._shot_initial()
     seed = _draw_seed()
-    pending = PendingFrame(plan, random.getrandbits(64), None if type(initial) is PendingIdentity else copy.deepcopy(initial))
+    pending = _pending(plan, initial)
     source = ForwardShots(plan, seed, shots)
     program._pending_reference = pending
     program._measurement_results = program._stabilizer_tableau = None
@@ -907,7 +974,7 @@ def frame_sampler(program, shots: int, detectors: bool, bit_packed: bool):
             source.fill(records, outs, bit_packed)
         return source, compute, plan.widths
     # The records themselves need the reference shot at once.
-    reference = pending.values(program.measurement_results)
+    reference = pending.outcomes() if type(pending) is FixedFrame else pending.values(program.measurement_results)
     packed = np.packbits(reference.astype(np.uint8), bitorder="little") if bit_packed else None
 
     def compute(records, outs):

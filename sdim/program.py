@@ -5210,6 +5210,15 @@ class _PendingReference:
         self.results = results            # whether measurement_results still waits for it
         self.tableau = tableau            # whether stabilizer_tableau still waits for it
 
+    @property
+    def fixed_records(self):
+        """The records of a shot with fixed outcomes from sdim._native (see Program._composite_frame_shots), or None."""
+        return self.cache.records
+
+    def default_tableau(self):
+        """A tableau of the cache's initial state, for the final blocks of the shot."""
+        return copy.copy(self.cache.initial[0])
+
 
 def _check_reference(reference, method: str) -> None:
     """The array samplers' argument `reference`: the frame simulator's reference shot."""
@@ -5501,7 +5510,7 @@ class Program:
         with self._lock:
             pending = self.__dict__.get("_pending_reference")
             if pending is not None and pending.results:
-                self._settle_reference()
+                self._settle_reference(tableau=False)
             return self._measurement_results
 
     @measurement_results.setter
@@ -5654,7 +5663,7 @@ class Program:
             tableau = self._stabilizer_tableau
         return tableau.num_qudits, tableau.dimension
 
-    def _settle_reference(self) -> None:
+    def _settle_reference(self, tableau: bool = True) -> None:
         """
         Runs the reference shot that a cached frame sampler call left out (see _FrameCache), from
         the state of `random` before that call, and keeps its results and final tableau where they
@@ -5662,10 +5671,28 @@ class Program:
         (sdim.tableau._draws.private_draws), so the module's generator is not touched.  The shot
         runs on the circuits and initial tableau of the call: the program's circuits when they are
         unchanged, else the cache's snapshot of them, and the cache's copy of the initial tableau.
+
+        Without `tableau`, a shot with fixed outcomes leaves the tableau for later, which takes much longer than the results.
         """
         pending = self._pending_reference
-        self._pending_reference = None
         cache = pending.cache
+        records = getattr(pending, "fixed_records", None)
+        if records is not None and pending.results:
+            groups = [[] for _ in range(cache.size[0])]
+            records.results(MeasurementResult, _fast_result_class(MeasurementResult), groups, False)
+            self._measurement_results = groups
+            pending.results = False
+        if records is not None and pending.tableau and not tableau:
+            return
+        self._pending_reference = None
+        if records is not None:
+            if not pending.tableau:
+                return
+            if (blocks := records.weyl_blocks()) is not None:
+                made = pending.default_tableau()
+                made.z_block, made.x_block, made.phase_vector = blocks
+                self._stabilizer_tableau = made
+                return
         if (shot := getattr(pending, "shot", None)) is not None:
             # The forward frame sampler has the gates of the call (see sdim._frame_forward.PendingFrame).
             helper = shot()
@@ -5673,17 +5700,6 @@ class Program:
                 self._measurement_results = helper._measurement_results
             if pending.tableau:
                 self._stabilizer_tableau = helper._stabilizer_tableau
-            return
-        if (type(pending) is _PendingReference and cache.records is not None
-                and (blocks := cache.records.weyl_blocks()) is not None):
-            if pending.results:
-                groups = [[] for _ in range(cache.size[0])]
-                cache.records.results(MeasurementResult, _fast_result_class(MeasurementResult), groups, False)
-                self._measurement_results = groups
-            if pending.tableau:
-                tableau = copy.copy(cache.initial[0])
-                tableau.z_block, tableau.x_block, tableau.phase_vector = blocks
-                self._stabilizer_tableau = tableau
             return
         # A shot of the phase space engine (sdim._phase_shots.PendingShot) gives the values itself.
         # The flags and the X and Z blocks come from the shot below, with any draws.
