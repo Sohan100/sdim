@@ -4,8 +4,6 @@ What a signal handler raises reaches the caller, also where a fallback catches e
 The handler runs at chosen Python lines of a call, so also inside the functions that sdim._native
 calls back into, without depending on timing.
 """
-import time
-from sdim._signals import interrupt_behind, raised_by_signal_handler
 import gc
 import linecache
 import os
@@ -13,13 +11,14 @@ import pathlib
 import signal
 import subprocess
 import sys
+import time
 
 import numpy as np
 import pytest
 
 from sdim import Circuit, Program
 from sdim._arrays import same_array
-from sdim._signals import raised_by_signal_handler
+from sdim._signals import interrupt_behind, raised_by_signal_handler
 from sdim.dem import DetectorErrorModel
 from sdim.stim_io import from_stim, to_stim
 
@@ -243,3 +242,36 @@ def test_an_error_raised_while_the_caller_handles_a_handlers_error_is_not_one():
                 assert not raised_by_signal_handler(error)
     finally:
         signal.signal(signal.SIGALRM, old)
+
+
+# The first use of sdim inside an except clause for what a handler raised, where every error that sdim expects
+# carries that exception as its context.
+_FIRST_USE_IN_AN_EXCEPT_CLAUSE = """
+import signal, sys, time
+
+if sys.argv[1] == "missing":
+    sys.modules["sdim._native"] = None      # its import raises ImportError, as when it was not built
+
+def handler(number, frame):
+    raise TimeoutError
+
+signal.signal(signal.SIGALRM, handler)
+try:
+    signal.raise_signal(signal.SIGALRM)
+    time.sleep(0.01)
+except TimeoutError:
+    from sdim.stim_io import from_stim
+    circuit = from_stim("X_ERROR(0.1) 0\\nM 0\\nDETECTOR rec[-1]")
+    from sdim.dem import DetectorErrorModel
+    rows = DetectorErrorModel.from_circuit(circuit).compile_sampler(seed=1).sample(10)[0]
+    assert rows.shape == (10, 1)
+    print("sampled")
+"""
+
+
+@pytest.mark.parametrize("extension", ["as it is", "switched off", "missing"])
+def test_the_first_use_while_a_handlers_error_is_handled(extension):
+    env = {**os.environ, "SDIM_NO_NATIVE": "1"} if extension == "switched off" else None
+    done = subprocess.run([sys.executable, "-c", _FIRST_USE_IN_AN_EXCEPT_CLAUSE, extension], capture_output=True,
+                          text=True, env=env, timeout=600)
+    assert done.stdout.strip() == "sampled", done.stderr
