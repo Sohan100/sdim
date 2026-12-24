@@ -382,7 +382,7 @@ function fit() {
     const top = document.getElementById("bar").offsetHeight + 16;
     const width = canvas.clientWidth, height = canvas.clientHeight - top;
     // The 0.4 is for the boxes, which reach beyond their centres.
-    base = Math.max(1, Math.min((width - 60) / (u1 - u0 + 0.4), (height - 40) / (v1 - v0 + 0.4)));
+    base = Math.min(Math.max(1, width - 60) / (u1 - u0 + 0.4), Math.max(1, height - 40) / (v1 - v0 + 0.4));
     panX = -((u0 + u1) / 2 - width / 2) * base;
     panY = top / 2 - ((v0 + v1) / 2 - canvas.clientHeight / 2) * base;
   }
@@ -436,21 +436,21 @@ function draw() {
     drawn.push(item);
   }
 }
-// The name of the box under the pointer, or of the line nearest to it, "" for neither.
+// The name of the box under the pointer or, off every box, the names of all the lines near it, the
+// line painted last first.  "" for neither.
 function under(e) {
   const box = canvas.getBoundingClientRect(), x = e.clientX - box.left, y = e.clientY - box.top;
   let found = "";
   for (const item of drawn)
     if (Math.abs(item.p[0] - x) <= item.half + 2 && Math.abs(item.p[1] - y) <= item.half + 2) found = item.name;
   if (found) return found;
-  let best = 6;
-  for (const {p, q, name} of edges) {
-    const dx = q[0] - p[0], dy = q[1] - p[1];
+  const near = new Set();
+  for (let i = edges.length - 1; i >= 0; i--) {
+    const {p, q, name} = edges[i], dx = q[0] - p[0], dy = q[1] - p[1];
     const t = Math.max(0, Math.min(1, ((x - p[0]) * dx + (y - p[1]) * dy) / (dx * dx + dy * dy || 1)));
-    const distance = Math.hypot(x - p[0] - t * dx, y - p[1] - t * dy);
-    if (distance < best) { best = distance; found = name; }
+    if (Math.hypot(x - p[0] - t * dx, y - p[1] - t * dy) < 6) near.add(name);
   }
-  return found;
+  return [...near].join("\n");
 }
 let last = null, start = null;
 canvas.addEventListener("pointerdown", e => {
@@ -486,7 +486,7 @@ reset();
 
 _STYLE = ("canvas{display:block;width:100vw;height:100vh;touch-action:none;cursor:grab}"
           "#bar{position:fixed;left:8px;top:8px;background:#ffffffd0;padding:4px 8px;border:1px solid #ccc;"
-          "font-size:13px}#tip{font-family:monospace;min-height:1.2em}#legend span{display:inline-block;margin-right:12px}"
+          "font-size:13px}#tip{font-family:monospace;min-height:1.2em;white-space:pre}#legend span{display:inline-block;margin-right:12px}"
           "#legend i{display:inline-block;width:10px;height:10px;margin-right:4px;border:1px solid #333}")
 
 

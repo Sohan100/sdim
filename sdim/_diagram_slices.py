@@ -353,6 +353,11 @@ def timeslice_svg(circuit: Circuit, coordinates=None, *, ticks=None, noise: bool
         ValueError: If an operation names a qudit that the circuit does not have, a coordinate is
             not finite, or the picture would be too large to open (then choose `ticks`).
     """
+    return _slices(circuit, coordinates, ticks, noise)[0]
+
+
+def _slices(circuit: Circuit, coordinates, ticks, noise: bool) -> tuple:
+    """(the SVG of `timeslice_svg`, its width, the width of one panel)."""
     layers = _layers(circuit, noise)
     used = _used(layers)
     layers = _chosen(layers, ticks)
@@ -383,7 +388,7 @@ def timeslice_svg(circuit: Circuit, coordinates=None, *, ticks=None, noise: bool
                     f'<text x="{wide / 2:g}" y="14" fill="#555">tick {layer.tick}{part}</text>'
                     f'{dots}{_panel(layer, at)}</g>')
     body.append("</svg>\n")
-    return "\n".join(body)
+    return "\n".join(body), width, wide
 
 
 def _page(title: str, body: str, style: str = "") -> str:
@@ -397,10 +402,14 @@ def _page(title: str, body: str, style: str = "") -> str:
 
 def timeslice_html(circuit: Circuit, coordinates=None, *, ticks=None, noise: bool = True) -> str:
     """
-    `timeslice_svg` in an HTML page that scrolls, no wider than the window.  The arguments are the same.
+    `timeslice_svg` in an HTML page that scrolls.  The arguments are the same.
+
+    A picture wider than the window is scaled down, but not so far that a panel is narrower than
+    200 pixels.  Beyond that the page scrolls sideways.
 
     Returns:
         str: The HTML text.  It loads nothing from the network.
     """
-    return _page("Time slices", timeslice_svg(circuit, coordinates, ticks=ticks, noise=noise),
-                 "svg{max-width:100%;height:auto}")
+    svg, width, wide = _slices(circuit, coordinates, ticks, noise)
+    least = math.ceil(width * min(1.0, 200 / wide))
+    return _page("Time slices", svg, f"svg{{max-width:100%;min-width:{least}px;height:auto}}")

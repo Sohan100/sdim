@@ -156,6 +156,8 @@ const spacing = 64, margin = 44;
 const at = data.at.map(p => p && [p[0] * spacing + margin, p[1] * spacing + margin]);
 const marks = data.marks.map(p => p && [p[0] * spacing + margin, p[1] * spacing + margin]);
 const shown = at.concat(marks).filter(Boolean);
+// A loop, since Math.max(...list) runs out of stack on a long list.
+const most = (axis, sign) => shown.reduce((a, p) => Math.max(a, sign * p[axis]), 0);
 function element(parent, name, attributes, text) {
   const made = document.createElementNS(NS, name);
   for (const [key, value] of Object.entries(attributes)) made.setAttribute(key, value);
@@ -173,9 +175,9 @@ function show() {
   const result = propagate(data, errors), [x, z] = result.frames[step], view = byId("view");
   view.replaceChildren();
   // A detector can lie left of or above every qudit.
-  const left = Math.min(0, ...shown.map(p => p[0] - margin)), top = Math.min(0, ...shown.map(p => p[1] - margin));
-  const width = Math.max(0, ...shown.map(p => p[0])) + margin + 40 - left;
-  const height = Math.max(0, ...shown.map(p => p[1])) + margin - top;
+  const left = Math.min(0, -most(0, -1) - margin), top = Math.min(0, -most(1, -1) - margin);
+  const width = most(0, 1) + margin + 40 - left;
+  const height = most(1, 1) + margin - top;
   view.setAttribute("width", width);
   view.setAttribute("height", height);
   view.setAttribute("viewBox", `${left} ${top} ${width} ${height}`);
@@ -213,7 +215,8 @@ function show() {
   result.detectors.forEach((value, i) => {
     if (!value || !marks[i]) return;
     const key = marks[i].join();
-    lit.set(key, [...(lit.get(key) || []), i]);
+    if (!lit.has(key)) lit.set(key, []);
+    lit.get(key).push(i);
   });
   for (const list of lit.values()) {
     const [u, v] = marks[list[0]];
