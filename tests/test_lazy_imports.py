@@ -440,7 +440,7 @@ def test_missing_names_raise_attribute_error_as_before():
 def test_native_pymatching_decoding_does_not_initialize_numba():
     """
     The shepherd kernels are made on first use, so a native PyMatching decode of a qubit DEM needs
-    no numba. A qudit decode lifts the matching with a numba kernel, which then compiles as before.
+    no numba, and neither does a qudit decode, whose matching passes sdim._native runs too.
     """
     lines = _run("""
 import importlib.util, sys
@@ -483,7 +483,7 @@ if _backend.native_available() and importlib.util.find_spec('pymatching'):
 else:
     print('no native decoder')
 """)
-    assert lines in (["checked True"], ["no native decoder"])
+    assert lines in (["checked False"], ["no native decoder"])
 
 
 def test_jit_enabled_answers_as_numba_config_without_importing_numba():

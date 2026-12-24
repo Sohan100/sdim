@@ -95,6 +95,10 @@ nb::object plan(const I64_2& info, const Pack& pack, const I64_2& tab_info, cons
                 const I64_1& bin_ptr, int64_t d);
 // Whether dem_walk_tables has been called.
 bool tables_set();
+// The function (r, out, count) that sets out[j] to ln_fast of the skip draw r[j] with an instruction set, for any
+// count. Null before dem_walk_tables.
+using Logs = void (*)(const uint64_t*, double*, int64_t);
+Logs logs_with(const std::string& isa);
 // dem_walk, `plan` being a DemWalkPlan.
 bool walk(nb::handle plan, int64_t c_lo, int64_t c_hi, const Rows& det, const Rows& obs, int64_t chunk,
           const U64_2& states, const I64_1& bin_ptr, const F64_1& bin_pmax, const F64_1& bin_log_keep,

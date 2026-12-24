@@ -642,3 +642,76 @@ def test_circuits_without_measurements():
     program = Program(Circuit(2, 2))
     assert program.sample_measurements(3).shape == (3, 0)
     assert program.sample_measurements(3, bit_packed=True).shape == (3, 0)
+
+
+@pytest.fixture
+def shared_arrays(monkeypatch):
+    """Circuits of a few calls share their arrays when they are joined, too."""
+    monkeypatch.setattr("sdim.circuit._SMALL_CALLS", -1)
+
+
+def measured_flip(q):
+    circuit = Circuit(2, q)
+    circuit.add_gate("N1", 0, prob=1.0, noise_channel="f")
+    circuit.add_gate("X", 0)
+    circuit.add_gate("M", 0)
+    circuit.add_gate("RESET", 0)
+    return circuit
+
+
+@pytest.mark.parametrize("q", (2, 3))
+@pytest.mark.parametrize("shots", (1, 9, 600))
+@pytest.mark.parametrize("kept", (False, True))
+def test_a_change_through_a_circuit_that_shares_its_calls_is_seen(q, shots, kept, shared_arrays):
+    a = measured_flip(q) * 5
+    b = a * 1
+    program = Program(b)
+    if kept:
+        for _ in range(3):
+            program.sample_measurements(shots)
+    a.operations[0].params["prob"] = 0.0
+    a.operations[1].qudit_index = 1
+    rows = program.sample_measurements(shots)
+    assert not rows[:, 0].any()             # this M has neither the noise nor the X now
+
+
+@pytest.mark.parametrize("q", (2, 3))
+def test_a_plan_sees_a_change_through_a_circuit_that_shares_its_calls(q, shared_arrays):
+    """`plan_of` by itself, since `_kept_plan` has asked for the operations before it."""
+    a = measured_flip(q) * 5
+    b = a * 1
+    a.operations[0].params["prob"] = 0.0
+    assert records.plan_of([b], 2, q).noise.expected < records.plan_of([measured_flip(q) * 5], 2, q).noise.expected
+
+
+@pytest.mark.parametrize("q", (2, 3))
+@pytest.mark.parametrize("shots", (1, 9, 600))
+def test_a_repeated_circuit_is_seen(q, shots, shared_arrays):
+    """`*=` and one more round change the count of a loop and no number of rows."""
+    one = Circuit(1, q)
+    one.add_gate("N1", 0, prob=0.3, noise_channel="f")
+    one.add_gate("M", 0)
+    whole = one * 2
+    program, rounds = Program(whole), 2
+    for _ in range(3):
+        for _ in range(3):
+            assert program.sample_measurements(shots).shape == (shots, rounds)
+        whole *= 2
+        assert program.sample_measurements(shots).shape == (shots, 2 * rounds)
+        whole += one
+        rounds = 2 * rounds + 1
+
+
+@pytest.mark.parametrize("shots", (1, 9, 600))
+def test_a_factor_changed_in_place_is_seen(shots):
+    factor = np.array(1)
+    circuit = Circuit(1, 5)
+    circuit.add_gate("X", 0)
+    circuit.add_gate("MUL", 0, a=factor)
+    circuit.add_gate("M", 0)
+    program = Program(circuit)
+    for _ in range(3):
+        assert (program.sample_measurements(shots) == 1).all()
+    factor[...] = 3
+    for _ in range(2):
+        assert (program.sample_measurements(shots) == 3).all()

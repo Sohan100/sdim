@@ -31,27 +31,45 @@ constexpr std::int32_t kHasQudits = 1, kHasTargets = 2, kOddRow = 4, kRecordTerm
                        kSharedRounds = 8, kOwnValues = 32;
 constexpr std::int64_t kMaxRows = 2147483647;      // a body's size is an int32
 
-// The offsets of the store's slots, set by circuit_append_configure.
+// Sets store_slots and store_class from sdim.circuit._OperationStore, if they are not set. Raises when that fails.
+void configure_slots();
+
+// The offset of a slot of the store. The first one that is read sets all of them, so no code can use one that is not
+// set, whichever function a process calls first. That raises when it cannot.
+class SlotOffset {
+public:
+    operator Py_ssize_t() const {
+        if (offset_ < 0) [[unlikely]] configure_slots();
+        return offset_;
+    }
+    void set(Py_ssize_t offset) { offset_ = offset; }
+    bool same(const SlotOffset& other) const { return offset_ == other.offset_; }
+
+private:
+    Py_ssize_t offset_ = -1;
+};
+
 struct StoreSlots {
-    Py_ssize_t rows = -1, qudits = -1, targets = -1, heads = -1, params = -1, odd = -1, pending = -1, terms = -1,
-               term_ends = -1, folded = -1,
-               open_loops = -1, item_size = -1, closed = -1, readers = -1, nodes = -1, starts = -1, covered = -1,
-               short_form = -1, cache = -1, derived = -1, checked = -1, exposed = -1, lock = -1, made = -1, taken = -1,
-               bare = -1, known_heads = -1, leaves = -1, joined = -1, head_table = -1;
+    SlotOffset rows, qudits, targets, heads, params, odd, pending, terms, term_ends, folded, open_loops, item_size, closed,
+        readers, nodes, starts, covered, short_form, cache, derived, checked, exposed, lock, made, taken, bare, known_heads,
+        leaves, joined, head_table;
 };
 extern StoreSlots store_slots;
-extern PyObject* store_class;       // the type _OperationStore, once it is configured
+extern PyObject* store_class;       // the type _OperationStore, once store_slots is set
 
 // Sets store_slots from the type _OperationStore. False with a TypeError when a slot is missing.
 bool configure_store(PyObject* type);
-// Whether store_slots is set. The first append of a process sets it, and before that a store without calls can be read, so this
-// sets it from the type of the store. False with a TypeError for something that is not a store.
-bool store_known(PyObject* store);
 
 // The offset of a slot of a Python class, or -1 where it has none of that name.
 Py_ssize_t slot_offset(PyObject* type, const char* name);
 
-// Raises a TypeError for anything that is not a store.
+// Whether this is a store, else false with a TypeError set. It sets store_slots.
+bool is_other_store(PyObject* store);
+inline bool is_store(PyObject* store) {
+    return reinterpret_cast<PyObject*>(Py_TYPE(store)) == store_class || is_other_store(store);
+}
+
+// Raises a TypeError for anything that is not a store. Every function that Python calls with a store begins with it.
 void check_store(nanobind::handle store);
 
 inline PyObject*& store_slot(PyObject* store, Py_ssize_t offset) {

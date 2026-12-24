@@ -275,7 +275,9 @@ def test_collect_runs_post_selected_magic_tasks(q):
     rate = np.count_nonzero(obs[:, 0]) / det.shape[0]
     kept = post.shots - post.discards
     assert abs(post.errors / kept - rate) < 5 * np.sqrt(rate * (1 - rate) / kept) + 1e-3
-    assert abs(post.discards / post.shots - discarded / 200_000) < 0.01
+    pooled = (post.discards + discarded) / (post.shots + 200_000)
+    sigma = np.sqrt(pooled * (1 - pooled) * (1 / post.shots + 1 / 200_000))
+    assert abs(post.discards / post.shots - discarded / 200_000) < 5 * sigma
 
 
 @pytest.fixture

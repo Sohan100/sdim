@@ -15,7 +15,9 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from .dem import _CODE_TABLE, _cached_log_keep
+from . import _backend
+from .dem import (_CODE_TABLE, _N1_TABLE, _N2_TABLE, _PROBE_COUNT, _PROBE_KIND_FLAT, _PROBE_QUDIT_FLAT,
+                  _cached_log_keep)
 
 
 @dataclass(frozen=True, eq=False)
@@ -51,8 +53,21 @@ def fault_gates(circuit, sweep=None) -> FaultGates:
         ValueError: As `sdim.magic.model` raises for the noise gates of the circuit.
     """
     from . import magic
-    noise = magic._read_noise(circuit, magic._Sweep(circuit) if sweep is None else sweep)
+    if sweep is None:
+        sweep = magic._Sweep(circuit)
     d = int(circuit.dimension)
+    native = _backend._native()
+    if native is not None:
+        rows = getattr(sweep, "noise_rows", None)
+        if rows is None:
+            rows = magic._read_noise_rows(circuit, sweep)
+        made = native.fault_gates(rows[5], rows[2], rows[3], rows[7], rows[9],
+                                  np.asarray(sweep.noise, dtype=np.int64).reshape(-1, 3), d, _PROBE_COUNT,
+                                  _PROBE_QUDIT_FLAT, _PROBE_KIND_FLAT, _N1_TABLE, _N2_TABLE, _cached_log_keep)
+        if made is not None:
+            walk, instruction, qudit, kind = made
+            return FaultGates(d, instruction, qudit, kind, walk)
+    noise = magic._read_noise(circuit, sweep)
     p = np.array(noise.pi, dtype=np.float64).reshape(-1)
     if np.isnan(p).any():
         raise ValueError("the probability of a noise gate is NaN")

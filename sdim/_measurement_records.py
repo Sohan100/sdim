@@ -333,7 +333,7 @@ class _Pending(frame.PendingFrame):
     """The shot without noise that a call leaves."""
 
     def __init__(self, plan: RecordPlan, seed: int, initial):
-        self.plan, self.seed, self.initial = plan.noise, seed, initial
+        super().__init__(plan.noise, seed, initial)
 
 
 def _leave(program, plan: RecordPlan, initial) -> None:
@@ -446,6 +446,7 @@ def _kept_plan(program, circuits: list, n: int, q: int, initial) -> RecordPlan |
     if type(store) is _OperationStore and not store.closed:
         # Rows are only added to an open store. A dict of a noise table can be changed by its owner, so it has a copy.
         key = store, len(store.rows), len(store.pending), n, q
+        # A round more of a loop leaves the number of rows as it was, but then the store is folded again.
         if (kept is not None and kept[0][0] is store and not store.folded and kept[0][1:] == key[1:]
                 and kept[1].same_noise()):
             return kept[1]

@@ -100,40 +100,76 @@ bool too_many_rows() {
 
 PyObject* store_class = nullptr;
 
-bool configure_store(PyObject* type) {
-    struct { Py_ssize_t StoreSlots::*field; const char* name; } names[] = {
-        {&StoreSlots::rows, "rows"}, {&StoreSlots::qudits, "qudits"}, {&StoreSlots::targets, "targets"},
-        {&StoreSlots::heads, "heads"}, {&StoreSlots::params, "params"}, {&StoreSlots::odd, "odd"}, {&StoreSlots::pending, "pending"},
-        {&StoreSlots::terms, "terms"}, {&StoreSlots::term_ends, "term_ends"},
-        {&StoreSlots::folded, "folded"}, {&StoreSlots::open_loops, "open_loops"},
-        {&StoreSlots::item_size, "item_size"}, {&StoreSlots::closed, "closed"}, {&StoreSlots::readers, "readers"},
-        {&StoreSlots::nodes, "nodes"}, {&StoreSlots::starts, "starts"}, {&StoreSlots::covered, "covered"},
-        {&StoreSlots::short_form, "short"}, {&StoreSlots::cache, "_cache"}, {&StoreSlots::derived, "_derived"},
-        {&StoreSlots::checked, "_checked"}, {&StoreSlots::exposed, "_exposed"},
-        {&StoreSlots::lock, "lock"}, {&StoreSlots::made, "made"}, {&StoreSlots::taken, "taken"}, {&StoreSlots::bare, "_bare"},
-        {&StoreSlots::known_heads, "_known_heads"}, {&StoreSlots::leaves, "leaves"}, {&StoreSlots::joined, "joined"},
-        {&StoreSlots::head_table, "_head_table"},
-    };
-    StoreSlots found;
-    for (auto& n : names) {
-        found.*n.field = slot_offset(type, n.name);
-        if (found.*n.field < 0) {
+namespace {
+
+struct SlotName {
+    SlotOffset StoreSlots::*field;
+    const char* name;
+};
+const SlotName slot_names[] = {
+    {&StoreSlots::rows, "rows"}, {&StoreSlots::qudits, "qudits"}, {&StoreSlots::targets, "targets"},
+    {&StoreSlots::heads, "heads"}, {&StoreSlots::params, "params"}, {&StoreSlots::odd, "odd"}, {&StoreSlots::pending, "pending"},
+    {&StoreSlots::terms, "terms"}, {&StoreSlots::term_ends, "term_ends"},
+    {&StoreSlots::folded, "folded"}, {&StoreSlots::open_loops, "open_loops"},
+    {&StoreSlots::item_size, "item_size"}, {&StoreSlots::closed, "closed"}, {&StoreSlots::readers, "readers"},
+    {&StoreSlots::nodes, "nodes"}, {&StoreSlots::starts, "starts"}, {&StoreSlots::covered, "covered"},
+    {&StoreSlots::short_form, "short"}, {&StoreSlots::cache, "_cache"}, {&StoreSlots::derived, "_derived"},
+    {&StoreSlots::checked, "_checked"}, {&StoreSlots::exposed, "_exposed"},
+    {&StoreSlots::lock, "lock"}, {&StoreSlots::made, "made"}, {&StoreSlots::taken, "taken"}, {&StoreSlots::bare, "_bare"},
+    {&StoreSlots::known_heads, "_known_heads"}, {&StoreSlots::leaves, "leaves"}, {&StoreSlots::joined, "joined"},
+    {&StoreSlots::head_table, "_head_table"},
+};
+
+bool find_slots(PyObject* type, StoreSlots& found) {
+    for (const SlotName& n : slot_names) {
+        const Py_ssize_t offset = slot_offset(type, n.name);
+        if (offset < 0) {
             if (!PyErr_Occurred()) PyErr_Format(PyExc_TypeError, "_OperationStore has no %s slot", n.name);
             return false;
         }
+        (found.*n.field).set(offset);
     }
+    return true;
+}
+
+}  // namespace
+
+bool configure_store(PyObject* type) {
+    StoreSlots found;
+    if (!find_slots(type, found)) return false;
     store_slots = found;
     Py_INCREF(type);
     Py_XSETREF(store_class, type);
     return true;
 }
 
-bool store_known(PyObject* store) {
-    return store_slots.rows >= 0 || configure_store(reinterpret_cast<PyObject*>(Py_TYPE(store)));
+static bool find_store_class() {
+    if (store_class != nullptr) return true;
+    nb::object module = nb::steal(PyImport_ImportModule("sdim.circuit"));
+    if (!module.is_valid()) return false;
+    nb::object type = nb::steal(PyObject_GetAttrString(module.ptr(), "_OperationStore"));
+    return type.is_valid() && configure_store(type.ptr());
+}
+
+void configure_slots() {
+    if (!find_store_class()) throw nb::python_error();
+}
+
+bool is_other_store(PyObject* store) {
+    PyObject* type = reinterpret_cast<PyObject*>(Py_TYPE(store));
+    if (!find_store_class()) return false;
+    if (type == store_class) return true;
+    // A subclass, or the class of another interpreter: the same slots at the same places.
+    StoreSlots found;
+    bool same = find_slots(type, found);
+    for (const SlotName& n : slot_names) same = same && (found.*n.field).same(store_slots.*n.field);
+    if (same) return true;
+    PyErr_SetString(PyExc_TypeError, "not an _OperationStore");
+    return false;
 }
 
 bool StoreView::read(PyObject* store) {
-    if (!store_known(store)) return false;
+    if (!is_store(store)) return false;
     PyObject* r = store_slot(store, store_slots.rows);
     PyObject* q = store_slot(store, store_slots.qudits);
     PyObject* t = store_slot(store, store_slots.targets);
@@ -169,7 +205,10 @@ bool StoreView::read(PyObject* store) {
 }
 
 bool StoreWriter::ready() const {
-    if (store_slots.rows < 0) return false;     // before circuit_append_configure
+    if (!is_store(store_)) {
+        PyErr_Clear();
+        return false;
+    }
     PyObject* readers = store_slot(store_, store_slots.readers);
     PyObject* rows = store_slot(store_, store_slots.rows);
     PyObject* qudits = store_slot(store_, store_slots.qudits);
@@ -647,13 +686,7 @@ nb::object numpy_vector(std::vector<T>&& values) {
 }  // namespace
 
 void check_store(nb::handle store) {
-    if (!store_known(store.ptr())) throw nb::python_error();
-    PyTypeObject* type = Py_TYPE(store.ptr());
-    if (reinterpret_cast<PyObject*>(type) == store_class) return;
-    if (slot_offset(reinterpret_cast<PyObject*>(type), "open_loops") != store_slots.open_loops) {
-        PyErr_Clear();
-        throw nb::type_error("not an _OperationStore");
-    }
+    if (!is_store(store.ptr())) throw nb::python_error();
 }
 
 namespace {

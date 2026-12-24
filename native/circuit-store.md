@@ -65,7 +65,9 @@ round then has rows and params dicts of its own. Writing out refuses more than 2
 OverflowError and leaves the store as it was. `folded` tells whether there is a loop to write out.
 
 The arrays with the loops stay in `short` when they are written out. Code that reads loops asks
-`folded_store()` for a store that has them, and the rows appended since. All other code gets the
+`folded_store()` for a store that has them, and the rows appended since. What it returns is the state of
+that moment, which later changes do not reach. The store itself is still in that state while its `version` and
+the length of its `rows` are the same. All other code gets the
 written-out rows and never sees a loop. `runs_gate()` looks for gate ids without writing anything out,
 which is all that `Program(circuit)` does.
 

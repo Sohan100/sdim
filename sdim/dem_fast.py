@@ -217,6 +217,8 @@ _SUB_MANY = 5    # q > 2, two generators or more: each a_g in [0, q), not all 0
 
 # A thinning threshold that means "keep every candidate" (p' equals the bin's largest).
 _KEEP_ALL = np.uint64(1 << 63)
+# A * in tab_coef (`sdim.dem._PACKED_STAR`).
+_STAR = np.uint64(0xFFFFFFFFFFFFFFFF)
 
 
 def _clz64(x):
@@ -677,7 +679,16 @@ def _walk_residues(c_lo, c_hi, states, bin_ptr, bin_inv, bin_kind, bin_rank, thr
                     alt, s0, s1, s2, s3 = _table_row(tab_info, tab_keep, tab_alias, tb, s0, s1, s2, s3)
                     base = tab_info[tb, 2] + alt * n_gen
                     for g in range(n_gen):
-                        coef[g] = tab_coef[base + g]
+                        a = tab_coef[base + g]
+                        if a == _STAR:
+                            # A * of the row: a number of its own, uniform on 1 .. q - 1.
+                            while True:
+                                r, s0, s1, s2, s3 = _next(s0, s1, s2, s3)
+                                prod = (r >> np.uint64(32)) * one_less
+                                if (prod & low32) >= thresh1:
+                                    break
+                            a = (prod >> np.uint64(32)) + np.uint64(1)
+                        coef[g] = a
                 g0 = gen_ptr[j]
                 for g in range(n_gen):
                     a = coef[g]
@@ -778,7 +789,7 @@ class FastWalk:
         mech_prob, n_gens, sizes, ent_tgt, ent_val = dem._flatten()
         if np.isnan(mech_prob).any():
             raise ValueError("a mechanism probability is NaN")
-        tables = dem._table_arrays()
+        tables = dem._table_arrays(mixed=True)
         n_mech = len(n_gens)
         mech_table = tables[0] if tables is not None else np.full(n_mech, -1, dtype=np.int64)
         gen_ptr = np.zeros(n_mech + 1, dtype=np.int64)

@@ -75,6 +75,18 @@ Proof. A shot has at least one event with probability $1 - e^{\ln(1-s)} = s$, an
 
 So every model that `sdim.dem` accepts can be sampled from events, and only gates that the model refuses need the present route.
 
+### Rows with a star
+
+A table may hold rows such as $X, X^*$, which fix some exponents and leave others open. This form is internal and off for now. Row $k$ with $m$ stars stands for $(q-1)^m$ Paulis, each with probability $p_k / (q-1)^m$. Every star draws a number of its own, so $X, X^* Z^*$ has two independent ones. A heralded erasure needs such rows, since its Paulis with the ancilla are not a class.
+
+**Lemma 3a.** Let the first event of a channel choose row $k$ with probability $p_k / s$ as in Lemma 3, and let it then draw one number for each star of the row, independent and uniform on $1, \dots, q-1$. This is the law of the channel.
+
+Proof. A Pauli $P$ of row $k$ is chosen with probability $(p_k / s) (q-1)^{-m}$ given an event, and rows add up for a Pauli that is in several. So this is Lemma 3 for the table with every Pauli written out. $\square$
+
+The cost has no $q$ in it. For the events, the word that picks the row comes first, and the stars take the value words after it, in the order $x_1, z_1, x_2, z_2$ of the coordinates. A block reserves as many value words as its row with the most stars needs, so that the place of a word does not depend on the row.
+
+The event samplers do not draw these rows yet. The chain walk and the event frame decline a model or circuit with one, and the default walk, the fast walk and the plain frame kernel draw it by Lemma 3a. In a list of fired mechanisms, a table with a star gives its row and then one number per coordinate, 0 where the row has no star.
+
 ## How exact the rates are
 
 `event_sources` works in integers in units of $2^{-128}$. A logarithm is the floor of the exact value, decided by an enclosure that is refined until it is certain, so every platform finds the same integer. The native builder has its own logarithm with 192 bits after the point and a proven error, and it asks the Python code when that does not settle the floor. The rate of a source is within 2 units of the exact one. In a table at $q = 2$ a rate within $2^{-128}$ of 0 counts as 0, and any rate below that makes the table use first events.

@@ -101,23 +101,34 @@ These are microseconds for a call on one core of a 2.3 GHz Xeon with AVX-512, at
 
 On a new circuit the first shot takes less than half the time of the default sampler and 1.8 to 3.3 times that of Stim. The search takes about 0.4 ms of it at d = 11 and 4 ms at d = 21. A new `Program` of a circuit that was sampled before is a third case. The default sampler keeps a cache for the circuit and takes 0.2 ms at d = 11. This one searches again and takes 0.7 ms.
 
-Large random circuits are the hard case for the search. The next table has n qudits with 30n random H, P and CNOT gates and a measurement of all of them, and then the same once more, without noise. The times are milliseconds for the first shot of a new circuit.
+Large random circuits are the hard case for the search, and there the default sampler is faster. The next table has n qudits with 30n random H, P and CNOT gates and a measurement of all of them, and then the same once more, without noise. The times are milliseconds for the first shot of a new circuit. The two columns come from two checkouts on the same machine, 0e79200a for the fills and 7d4cf1a4 for the default, which has a faster reference shot. Other changes between the two can be part of the difference.
 
 | Circuit | With fills | Default |
 |---|---:|---:|
-| q = 2, n = 100 | 0.7 | 1.3 |
-| q = 2, n = 400 | 4.8 | 20 |
-| q = 2, n = 900 | 22 | 145 |
-| q = 2, n = 1,500 | 70 | 607 |
-| q = 2, n = 3,000 | 451 | 4,722 |
-| q = 3, n = 400 | 39 | 598 |
-| q = 3, n = 900 | 364 | 6,565 |
-| q = 3, n = 1,500 | 1,438 | 40,628 |
-| q = 5, n = 400 | 104 | 820 |
-| q = 5, n = 900 | 1,078 | 9,550 |
-| q = 5, n = 1,500 | 4,808 | 54,527 |
+| q = 2, n = 400 | 5.1 | 6.3 |
+| q = 2, n = 900 | 22 | 15 |
+| q = 2, n = 1,500 | 75 | 28 |
+| q = 2, n = 3,000 | 450 | 103 |
+| q = 3, n = 100 | 2.4 | 1.4 |
+| q = 3, n = 400 | 40 | 8.4 |
+| q = 3, n = 900 | 449 | 32 |
+| q = 3, n = 1,500 | 2,032 | 87 |
+| q = 5, n = 400 | 105 | 13 |
+| q = 5, n = 900 | 1,160 | 78 |
+| q = 2147483629, n = 200 | 30 | 6.9 |
 
-On other random circuits with few and many measurements, the first shot at q = 2 took 0.06 to 1.18 times as long as with the default, for 144 circuits of 30 to 1,500 qubits. The slowest of them have 100 qubits and a measurement after every gate. At q = 3 and q = 5 it took 0.08 to 0.75 times as long, for 216 circuits of 30 to 200 qudits.
+The same two checkouts on rotated surface code memories with noise of 0.1 percent, for one shot, in milliseconds.
+
+| Circuit | New, with fills | New, default | Again, with fills | Again, default |
+|---|---:|---:|---:|---:|
+| q = 2, d = 11 | 0.94 | 3.1 | 0.016 | 0.33 |
+| q = 2, d = 21 | 7.4 | 25.5 | 0.10 | 3.7 |
+| q = 3, d = 11 | 2.2 | 3.6 | 0.038 | 0.56 |
+| q = 3, d = 21 | 31.6 | 23.5 | 0.30 | 4.9 |
+| q = 5, d = 11 | 2.2 | 3.4 | 0.038 | 0.51 |
+| q = 5, d = 21 | 31.3 | 23.7 | 0.33 | 5.0 |
+
+So the fills help for calls on a program that has run before, and for new memory circuits at q = 2. The default columns of the first table are from before the faster reference shot.
 
 At composite q an outcome can be uniform on a part of $\mathbb{Z}_q$. The default sampler runs these circuits.
 

@@ -816,7 +816,7 @@ enum class Reading { left_to_python, done, needs_kinds };
 Reading read_store(nb::handle store, Circuit& c, nb::handle kind_of, nb::handle factor_of, std::vector<Plain>* plain,
                    bool sums = true) {
     constexpr Reading kNo = Reading::left_to_python;
-    if (store_slots.rows < 0) return kNo;       // no gate has been added to any circuit yet
+    check_store(store);
     StoreView view;
     if (!view.read(store.ptr())) throw nb::python_error();
     const int64_t n = c.n, q = c.q;
