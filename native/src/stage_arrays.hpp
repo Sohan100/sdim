@@ -68,13 +68,20 @@ nanobind::object python_value(std::optional<T>&& x) {
     return x ? python_value(std::move(*x)) : nanobind::none();
 }
 
+// A Python object that deletes *x with itself.
+template <typename T>
+nanobind::object owned_by_python(std::unique_ptr<T> x) {
+    nanobind::capsule owner(x.get(), [](void* p) noexcept { delete static_cast<T*>(p); });
+    x.release();
+    return owner;
+}
+
 // The arrays of an object that C++ keeps, for Python: a copy of a small one, and a large one itself, which then
 // keeps the object.
 class Lent {
 public:
-    explicit Lent(std::shared_ptr<const void> all)
-        : owner_(new std::shared_ptr<const void>(std::move(all)),
-                 [](void* p) noexcept { delete static_cast<std::shared_ptr<const void>*>(p); }) {}
+    // `owner` is the Python object that holds what the arrays show.
+    explicit Lent(nanobind::object owner) : owner_(std::move(owner)) {}
 
     template <typename T>
     nanobind::object operator()(const std::vector<T>& x, size_t rows, size_t cols = 0) const {
@@ -97,7 +104,7 @@ public:
     }
 
 private:
-    nanobind::capsule owner_;
+    nanobind::object owner_;
 };
 
 template <auto Stage>

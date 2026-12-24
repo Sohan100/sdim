@@ -8,8 +8,8 @@
 #include "stage_arrays.hpp"
 
 #include <nanobind/stl/array.h>
-#include <nanobind/stl/shared_ptr.h>
 #include <nanobind/stl/string.h>
+#include <nanobind/stl/unique_ptr.h>
 #include <nanobind/stl/unordered_map.h>
 #include <nanobind/stl/vector.h>
 
@@ -1660,8 +1660,9 @@ nb::object magic_store(nb::handle blocks, int64_t n_qudits, nb::handle dimension
     std::optional<Store> made = read_store(blocks, n_qudits, dimension, d, resolve, refused, n1_id, den1, den2, den4, class_rows,
                                            expand, names);
     if (!made) return nb::none();
-    const auto kept = std::make_shared<const Store>(std::move(*made));
-    return python_store(*kept, Lent(kept));
+    auto kept = std::make_unique<Store>(std::move(*made));
+    const Store& store = *kept;
+    return python_store(store, Lent(owned_by_python(std::move(kept))));
 }
 
 void append(std::string& out, int64_t x) {
@@ -1941,20 +1942,20 @@ struct Compiled {
 // sdim.magic.model of a circuit held as an _OperationStore.  The first arguments are those of magic_store, and
 // probe_count, probe_qudit and probe_kind are the tables of sdim.dem._noise_probes, the last two flat.  Nothing
 // where magic_store gives None.
-std::shared_ptr<Compiled> compile_circuit(nb::handle blocks, int64_t n_qudits, nb::handle dimension, int64_t d, nb::handle resolve,
+std::unique_ptr<Compiled> compile_circuit(nb::handle blocks, int64_t n_qudits, nb::handle dimension, int64_t d, nb::handle resolve,
                          Flags refused, int64_t n1_id, double den1, double den2, double den4, nb::handle class_rows,
                          nb::handle expand, nb::tuple names, In probe_count, In probe_qudit, In probe_kind,
                          std::array<int64_t, 3> kinds, bool compress, bool merge) {
     std::optional<Store> read = read_store(blocks, n_qudits, dimension, d, resolve, refused, n1_id, den1, den2, den4,
                                            class_rows, expand, names);
     if (!read) return nullptr;
-    auto made = std::make_shared<Compiled>();
+    auto made = std::make_unique<Compiled>();
     made->d = d;
     made->store = std::move(*read);
     const Store& store = made->store;
     const auto leave = [&](bool clash) {
         made->clash = clash;
-        return made;
+        return std::move(made);
     };
     const In gid = store.gid, qa = store.qa, t_op = store.t_op, t_sign = store.t_sign, t_parent = store.t_parent;
     const int64_t n_real = store.n_det + store.n_obs;
@@ -2011,7 +2012,8 @@ std::shared_ptr<Compiled> compile_circuit(nb::handle blocks, int64_t n_qudits, n
     auto swept = run_sweep(d, store, rec_of_op, std::get<4>(*records), std::get<5>(*records), std::get<6>(*records), op, qudit,
                            kind, dedupe, n_qudits, n_real + axes, axes, n_real);
     if (!swept) return leave(false);
-    const auto& [ptr, tgt, val, phase, rep] = *swept;
+    for (I64* done : {&op, &qudit, &kind, &dedupe, &noise_op}) I64().swap(*done);     // the next stages need the memory
+    auto& [ptr, tgt, val, phase, rep] = *swept;
     const size_t end = at(ptr[n_axes]), gauge_stop = at(ptr[gauge_end]);
     for (size_t e = 0; e < end; ++e)
         if (tgt[e] >= n_real) return leave(true);
@@ -2022,6 +2024,8 @@ std::shared_ptr<Compiled> compile_circuit(nb::handle blocks, int64_t n_qudits, n
     std::optional<GaugeRows> gauge = magic_gauge_rows(d, n_real, axes, n_qudits, static_cast<int64_t>(gauge_end), compress, ptr,
                                                       tgt, val, rep, events, gid, qa, store.instruction, kinds);
     if (!gauge) return leave(false);
+    I64().swap(rep);
+    I64().swap(events);
     const auto& [col_ptr, col_tgt, col_val, n_found, zeta_ptr, zeta_col, zeta_val, kap_ptr, kap_col, kap_val, gauge_kind,
                  gauge_from, gauge_qudit] = *gauge;
     const int64_t n_cols = static_cast<int64_t>(gauge_kind.size()), some_cols = std::max<int64_t>(n_cols, 1);
@@ -2109,8 +2113,9 @@ std::shared_ptr<Compiled> compile_circuit(nb::handle blocks, int64_t n_qudits, n
 
 // The arrays of a compiled circuit for sdim.magic._native_model: (those of the store, whether two T gates do not
 // commute, the rest or None).
-nb::object python_compiled(const std::shared_ptr<Compiled>& made) {
-    const Lent lent(made);
+nb::object python_compiled(nb::object self) {
+    const Compiled* const made = nb::cast<const Compiled*>(self);
+    const Lent lent(std::move(self));
     nb::object rest = nb::none();
     if (made->rest) {
         const Compiled::Rest& r = *made->rest;
@@ -2224,8 +2229,9 @@ nb::object magic_sampler(int64_t d, int64_t n_real, Floats probability, In gener
     auto made = sampler_layout(d, n_real, probability, generator_ptr, table_index, f, tau, position, ch_end, useful_end, live_prefix,
                                run_of, img_ptr, kap_ptr);
     if (!made) return nb::none();
-    const auto kept = std::make_shared<const Layout>(std::move(*made));
-    return python_layout(*kept, Lent(kept));
+    auto kept = std::make_unique<Layout>(std::move(*made));
+    const Layout& layout = *kept;
+    return python_layout(layout, Lent(owned_by_python(std::move(kept))));
 }
 
 bool Compiled::prepare(nb::handle cache, nb::handle log_keep) {
@@ -2285,7 +2291,7 @@ void bind_magic_compile(nb::module_& m) {
     nb::class_<Compiled>(m, "MagicCompiled")
         .def("arrays", &python_compiled)
         .def("prepare", &Compiled::prepare)
-        .def("layout", [](const std::shared_ptr<Compiled>& c) { return python_layout(*c->layout, Lent(c)); })
+        .def("layout", [](nb::object c) { return python_layout(*nb::cast<const Compiled&>(c).layout, Lent(c)); })
         .def("call", &Compiled::call, "states"_a.noconvert(), "shots"_a, "rest"_a.none(), "used"_a, "item"_a, "isa"_a)
         .def("sizes", [](const Compiled& c) {
             // (detectors, observables, mechanisms, work per shot, bins, whether a row reaches a chain, rows of the fault

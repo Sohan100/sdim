@@ -232,7 +232,7 @@ nb::object numpy_output(size_t rows, size_t cols, bool zeroed, bool* warm = null
 // The values at data (owned by `owner`) as a NumPy array of shape (rows,) or (rows, cols):
 // a copy when small, else the buffer itself, kept alive by owner.
 template <typename T>
-nb::object numpy_wrap(T* data, size_t rows, size_t cols, nb::capsule owner) {
+nb::object numpy_wrap(T* data, size_t rows, size_t cols, nb::handle owner) {
     const size_t count = rows * (cols == 0 ? 1 : cols);
     if (count * sizeof(T) <= numpy_out_detail::kCopyBytes) {
         nb::object made = numpy_copy<T>(data, rows, cols);
