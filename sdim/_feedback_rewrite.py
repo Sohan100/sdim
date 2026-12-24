@@ -394,6 +394,7 @@ class _OneReference(Program):
     circuit for changes: FeedbackProgram makes a new one where the original changes.
     """
 
+    _own_frames = True
     kept = None                         # whether the frame cache is kept, None before it is built
 
     def keep(self) -> bool:
