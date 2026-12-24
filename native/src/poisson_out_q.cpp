@@ -132,7 +132,7 @@ void widen_rows(const uint8_t* rows, int64_t stride, int64_t n, int64_t begin, i
         stream = how == Write::stream;
     }
     const int64_t row_bytes = width * static_cast<int64_t>(sizeof(T));
-    if (stream && row_bytes <= kSharedRow) {
+    if (stream && shares_lines(row_bytes, out)) {
         return stream_rows(n, row_bytes, out, isa, [&](int64_t i, int64_t count, uint8_t* to) {
             widen_rows<From, T>(rows + i * stride, stride, count, begin, width, to, Write::all, isa);
         });

@@ -295,8 +295,13 @@ void write_columns(const uint8_t* rows, int64_t stride, int64_t n, int64_t begin
 void write_fence();
 
 // Rows of up to kSharedRow bytes go around the caches many at a time, through a block of kBlock bytes that stays in L1. A
-// line that two rows share would be read from memory if each wrote its part. Longer rows go one by one.
-constexpr int64_t kSharedRow = 4096, kBlock = 16384;
+// line that two rows share would be read from memory if each wrote its part. Longer rows go one by one, and so do rows of
+// whole lines above kShortRow bytes.
+constexpr int64_t kSharedRow = 4096, kShortRow = 512, kBlock = 16384;
+inline bool shares_lines(int64_t row_bytes, const uint8_t* out) {
+    const bool apart = row_bytes > kShortRow && row_bytes % 64 == 0 && reinterpret_cast<uintptr_t>(out) % 64 == 0;
+    return row_bytes <= kSharedRow && !apart;
+}
 
 // Copies n bytes around the caches, and the parts of a vector at the two ends through them. `from` and `to` have the same
 // place in a line of 64 bytes, and isa is avx2 or avx512.

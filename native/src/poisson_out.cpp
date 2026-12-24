@@ -127,13 +127,13 @@ inline __m512i values_avx512(uint64_t w) {
 }
 
 // Rows of up to this many bytes are written in whole vectors, past their end. The next row overwrites that part.
-constexpr int64_t kShortRow = 512;
+constexpr int64_t kOverRow = 512;
 
 // The number of rows, from the first on, whose bits can be read 9 bytes at a time and whose values can be written in
 // whole vectors of `values`, all inside the arrays.
 template <class T>
 int64_t rows_with_room(int64_t stride, int64_t n, int64_t begin, int64_t width, int64_t values) {
-    if (width * static_cast<int64_t>(sizeof(T)) > kShortRow) {
+    if (width * static_cast<int64_t>(sizeof(T)) > kOverRow) {
         return 0;
     }
     const int64_t read = ((begin + (width - 1) / 64 * 64) >> 3) + 9, write = (width + values - 1) / values * values;
@@ -294,7 +294,7 @@ void spread_rows(const uint8_t* rows, int64_t stride, int64_t n, int64_t begin, 
     }
     stream = stream && (isa == Isa::avx512 || isa == Isa::avx2);
     const int64_t row_bytes = width * static_cast<int64_t>(sizeof(T));
-    if (stream && width > 1 && row_bytes <= kSharedRow) {
+    if (stream && width > 1 && shares_lines(row_bytes, out)) {
         return stream_rows(n, row_bytes, out, isa, [&](int64_t i, int64_t count, uint8_t* to) {
             spread_rows<T>(rows + i * stride, stride, count, begin, width, to, Write::all, isa);
         });
