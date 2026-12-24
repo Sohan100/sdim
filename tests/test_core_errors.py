@@ -719,6 +719,7 @@ def test_with_passes(q):
 
 
 def test_with_passes_refuses_what_is_no_block():
+    _held(Circuit(1, 2))     # skips without the extension
     folded = FoldedErrorModel.from_circuit(compared_circuit(1, 3))
     with pytest.raises(IndexError):
         folded.with_passes(len(folded.blocks), 2)
