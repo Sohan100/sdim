@@ -66,13 +66,15 @@ def _same(a: Edges, b: Edges) -> bool:
     return a.num_detectors == b.num_detectors and all(np.array_equal(x, y) for x, y in zip(a[:5], b[:5]))
 
 
-def _longest_run(good: np.ndarray) -> tuple[int, int]:
-    """The longest stretch [begin, end) of True."""
+def _runs(good: np.ndarray) -> list[tuple[int, int]]:
+    """The stretches [begin, end) of True, the longest first."""
     change = np.flatnonzero(np.diff(np.concatenate([[False], good, [False]]).astype(np.int8)))
-    if change.size == 0:
-        return 0, 0
-    longest = np.argmax(change[1::2] - change[::2])
-    return int(change[2 * longest]), int(change[2 * longest + 1])
+    order = np.argsort(change[::2] - change[1::2], kind="stable")
+    return [(int(change[2 * k]), int(change[2 * k + 1])) for k in order]
+
+
+def _longest_run(good: np.ndarray) -> tuple[int, int]:
+    return next(iter(_runs(good)), (0, 0))
 
 
 class Period(NamedTuple):
@@ -114,13 +116,14 @@ def find_period(short: Edges, longer: Edges) -> Period:
     m, s = len(longer) - len(short), longer.num_detectors - short.num_detectors
     if m <= 0 or s <= 0:
         raise NotFolded("one more pass adds no edges or no detectors")
-    first, end = _longest_run(_repeats(short, m, s))
-    if end - first < m:
+    # A loop with a fixed number of passes may repeat as well, and even for longer.
+    periods = [Period(first, m, s) for first, end in _runs(_repeats(short, m, s)) if end - first >= m]
+    if not periods:
         raise NotFolded("the passes of the short model do not repeat")
-    period = Period(first, m, s)
-    if not _same(with_more_passes(short, period, 1), longer):
-        raise NotFolded("one more pass adds more than one period")
-    return period
+    for period in periods:
+        if _same(with_more_passes(short, period, 1), longer):
+            return period
+    raise NotFolded("one more pass adds more than one period")
 
 
 def with_more_passes(edges: Edges, period: Period, more: int) -> Edges:
@@ -137,10 +140,10 @@ def repeated_detectors(edges: Edges, period: Period, det_ptr: np.ndarray, det_ed
     The detectors [lo, hi) whose lists of edges are those of the detectors of one pass, moved. In
     a model with more passes these lists are the same for every pass.
     """
-    _, m, s = period
+    begin, m, s = period
     nd = edges.num_detectors
     good_edge = _repeats(edges, m, s)
-    first, end = _longest_run(good_edge)       # the stretch that `find_period` repeats
+    first, end = next(run for run in _runs(good_edge) if run[0] <= begin < run[1])
     good_edge[:first] = good_edge[end:] = False
     sizes = np.diff(det_ptr)
     good = np.zeros(nd, dtype=bool)

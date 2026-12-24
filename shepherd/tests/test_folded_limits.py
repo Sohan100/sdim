@@ -313,6 +313,23 @@ def test_chains_whose_boundary_is_at_another_place_in_the_short_graph(name, q, s
         assert np.array_equal(short.decode_shots(det), flat.decode_shots(det))
 
 
+@pytest.mark.parametrize("name", ("pymatching", "union_find"))
+@pytest.mark.parametrize("fixed_first", (True, False))
+def test_a_second_loop_of_constant_length(name, fixed_first):
+    """The model has another loop with as many lines and detectors a pass, and more passes than the short one."""
+    def model(k):
+        n, lines = k + 40, []
+        for start, passes in ((0, 40), (40, k)) if fixed_first else ((k, 40), (0, k)):
+            part = [ErrorMechanism(0.01, [{start: 1, n: 1}])]
+            part += [ErrorMechanism(0.01 if passes == k else 0.02, [{start + t: 1, start + t + 1: 1}])
+                     for t in range(passes - 1)]
+            lines = lines + part if fixed_first else part + lines
+        return DetectorErrorModel(2, n, 1, lines)
+    short, flat = make(model, 200, length=20, name=name), Decoder.create(name).compile_decoder_for_dem(model(200))
+    det = (np.random.default_rng(1).random((300, 240)) < 0.03).astype(np.int64)
+    assert np.array_equal(short.decode_shots(det), flat.decode_shots(det))
+
+
 ONE_REQUEST = """
 import ctypes, os, sys
 import numpy as np
