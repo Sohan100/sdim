@@ -103,25 +103,153 @@ def test_an_error_before_an_outcome_that_is_random_in_part(q):
     assert len(seen) > (q - 1) * (q // p) / 2
 
 
+def with_other_phase(c):
+    """
+    `c` with Z^k, k = (q + 1) / 2, after each P, for the counted shot at odd q, whose P has another phase.  Z^k is one Z
+    between a multiplication by k and its inverse.
+    """
+    q, k = c.dimension, (c.dimension + 1) // 2
+    other = Circuit(c.num_qudits, q)
+    for op in c.operations:
+        other.operations.append(op)
+        if q > 2 and op.name in ("P", "P_INV"):
+            other.add_gate("MUL", op.qudit_index, a=k)
+            other.add_gate("Z" if op.name == "P" else "Z_INV", op.qudit_index)
+            other.add_gate("MUL", op.qudit_index, a=pow(k, -1, q))
+    return other
+
+
 @pytest.mark.parametrize("q", [2, 3, 5, 7, 131, 65537, 2147483629])
 def test_at_a_prime_it_is_the_counted_shot(q):
-    """With Z^((q + 1) / 2) after each P for the counted shot at odd q, whose P has another phase."""
     for seed in range(20):
-        rng = random.Random(seed)
-        c = random_circuit(q, 1 + seed % 6, 60, rng)
-        other = Circuit(c.num_qudits, q)
-        if q < 200:
-            for op in c.operations:
-                other.operations.append(op)
-                if q > 2 and op.name in ("P", "P_INV"):
-                    for _ in range((q + 1) // 2):
-                        other.add_gate("Z" if op.name == "P" else "Z_INV", op.qudit_index)
-        else:
-            other.operations = [op for op in c.operations if op.name not in ("P", "P_INV")]
-            c = other
-        one, two = composite_records(held_of(c).core, seed), counted_records(held_of(other).core, seed)
+        c = random_circuit(q, 1 + seed % 6, 60, random.Random(seed))
+        one, two = composite_records(held_of(c).core, seed), counted_records(held_of(with_other_phase(c)).core, seed)
         assert one.errors() == two.errors()
         assert all(np.array_equal(a, b) for a, b in zip(one.arrays(), two.arrays()))
+
+
+@pytest.mark.parametrize("q", [3, 5, 7, 131, 65537, 2147483629])
+def test_the_phase_of_p_at_every_prime(q):
+    """
+    H^2 takes k to -k.  So P H^2 P^-1 H^2 is 1 for P = tau^(k^2), and a power of Z for the P of the prime tableau.  Between
+    a Clifford V and V^-1, with an X before it, that gives outcomes which are fixed at any q and depend on the phase of P, as few
+    outcomes of a random circuit do.
+    """
+    changed = 0
+    for seed in range(30):
+        rng, n = random.Random(seed), 1 + seed % 4
+        gates = []
+        for _ in range(12):
+            name, a = rng.choice(["H", "P", "P", "CNOT", "CZ"]), rng.randrange(n)
+            if name in ("H", "P"):
+                gates.append((name, a))
+            elif n > 1:
+                gates.append((name, a, rng.choice([i for i in range(n) if i != a])))
+        c = Circuit(n, q)
+        c.add_gate("X", 0)
+        for gate in gates:
+            c.add_gate(*gate)
+        for name in ("P", "H", "H", "P_INV", "H", "H"):
+            c.add_gate(name, 0)
+        for name, *at in reversed(gates):
+            c.add_gate(name + "_INV", *at)
+        c.add_gate("M", list(range(n)))
+        _, values, fixed = composite_records(held_of(c).core, seed).arrays()
+        assert fixed.all() and values.tolist() == [1] + [0] * (n - 1) == composite_shot(c, seed)[0]
+        assert np.array_equal(values, counted_records(held_of(with_other_phase(c)).core, seed).arrays()[1])
+        changed += not np.array_equal(values, counted_records(held_of(c).core, seed).arrays()[1])
+    assert changed >= 10
+
+
+def dense_state(c):
+    """The state of a circuit of gates from |0...0>, with P = tau^(k^2)."""
+    n, q = c.num_qudits, c.dimension
+    j = np.arange(q)
+    fourier = np.exp(2j * np.pi / q * (np.outer(j, j) % q)) / np.sqrt(q)
+    phases = {"P": np.exp(1j * np.pi * (q * q + 1) / q * (j * j % (2 * q))), "Z": np.exp(2j * np.pi / q * j)}
+    v = np.zeros((q,) * n, complex)
+    v[(0,) * n] = 1
+    for op in c.operations:
+        name, a, b, back = op.name.removesuffix("_INV"), op.qudit_index, op.target_index, op.name.endswith("_INV")
+        v = np.moveaxis(v, (a,) if b is None else (a, b), range(1 if b is None else 2))
+        if name == "H":
+            v = np.tensordot(fourier.conj() if back else fourier, v, (1, 0))
+        elif name in phases:
+            d = phases[name].conj() if back else phases[name]
+            v = v * d.reshape((q,) + (1,) * (n - 1))
+        elif name == "X":
+            v = np.roll(v, -1 if back else 1, 0)
+        elif name == "MUL":
+            v = v[pow(op.params["a"], -1, q) * j % q]
+        elif name == "SWAP":
+            v = np.swapaxes(v, 0, 1)
+        elif name == "CNOT":
+            v = np.stack([np.roll(v[k], -k if back else k, 0) for k in range(q)])
+        else:
+            assert name == "CZ"
+            d = np.exp(2j * np.pi / q * (np.outer(j, j) % q))
+            v = v * (d.conj() if back else d).reshape((q, q) + (1,) * (n - 2))
+        v = np.moveaxis(v, range(1 if b is None else 2), (a,) if b is None else (a, b))
+    return v
+
+
+def stabilizers(v, rng, count):
+    """(x, z, t) for some Paulis X^x Z^z with X^x Z^z v = exp(2 pi i t / q) v, t in halves at even q."""
+    q, n, found = v.shape[0], v.ndim, []
+    for x in np.ndindex(v.shape):
+        # The sum over k of conj(v[k + x]) v[k] w^(z k), for all z.
+        means = np.fft.ifftn(np.roll(v, [-s for s in x], range(n)).conj() * v) * v.size
+        for z in np.argwhere(abs(means) > 1 - 1e-6).tolist():
+            found.append((x, z, np.angle(means[tuple(z)]) * q / (2 * np.pi)))
+    assert len(found) == q ** n         # a stabilizer state
+    return rng.sample(found, min(count, len(found)))
+
+
+@pytest.mark.parametrize("q", [2, 3, 5, 7, 4, 6, 8, 9, 12, 15])
+def test_the_state_is_exact(q):
+    """
+    Paulis of the stabilizer group that the dense state gives, measured by an extra qudit in the Fourier basis.  Their
+    outcomes are the phases of the state, which the support of a measurement of all qudits doesn't show.
+
+    With the control at k the gates give X^(k x) Z^(k z), which is (X^x Z^z)^k without w^(s k (k - 1) / 2) for s = x z.  So the
+    control gets w^(s k^2 / 2), from CZ with a copy of itself, and the outcome is t + s / 2.  At odd q no P does this, since a
+    wrong one could hide the error that the test looks for.
+    """
+    rng, phased = random.Random(q), 0
+    for trial in range(24):
+        n = 1 + trial % (3 if q < 8 else 2)
+        gates = Circuit(n, q)
+        for _ in range(12):
+            name, a = rng.choice(ONE + ["P", "H"] + TWO + ["MUL"]), rng.randrange(n)
+            if name in ONE:
+                gates.add_gate(name, a)
+            elif name == "MUL":
+                gates.add_gate(name, a, a=rng.choice([k for k in range(1, q) if gcd(k, q) == 1]))
+            elif n > 1:
+                gates.add_gate(name, a, rng.choice([i for i in range(n) if i != a]))
+        for x, z, t in stabilizers(dense_state(gates), rng, 4 * n):
+            s = sum(a * b for a, b in zip(x, z)) % (2 * q)
+            c = Circuit(n + 2, q)
+            for op in gates.operations:
+                c.operations.append(op)
+            c.add_gate("H", n)
+            for name, powers in (("CZ", z), ("CNOT", x)):
+                for a, k in enumerate(powers):
+                    for _ in range(k):
+                        c.add_gate(name, n, a)
+            c.add_gate("CNOT", n, n + 1)
+            for _ in range(s * (q + 1) // 2 % q if q % 2 else s // 2):
+                c.add_gate("CZ", n, n + 1)
+            c.add_gate("CNOT_INV", n, n + 1)
+            if q % 2 == 0 and s % 2:
+                c.add_gate("P", n)
+            c.add_gate("H_INV", n)
+            c.add_gate("M", n)
+            t += s * (q + 1) // 2 if q % 2 else s / 2
+            _, value, fixed = composite_records(held_of(c).core, trial).arrays()
+            assert abs(t - round(t)) < 1e-6 and fixed.all() and value.tolist() == [round(t) % q]
+            phased += round(t) % q != 0
+    assert phased > 20
 
 
 def test_a_loop_runs_its_rounds():
