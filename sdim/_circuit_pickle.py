@@ -11,6 +11,7 @@ import sys
 
 from .circuit import (_LOOP_GATE, _MAX_ROWS, _NO_PARAMS, _OWN_VALUES, _RECORD_TERMS, _ROW_TYPE, _SHARED_ROUNDS, _Shared,
                       _OperationStore)
+from ._circuit_noise import _rounds
 from .gatedata import GateData
 
 FORM = 1
@@ -88,9 +89,7 @@ def form_of(store) -> tuple | None:
 def _operations(rows) -> float:
     """The number of operations of all rounds."""
     from ._tls import np
-    times = np.ones(len(rows))
-    for row in np.flatnonzero(rows["gate"] == _LOOP_GATE).tolist():
-        times[row + 1:row + 1 + int(rows["body"][row])] *= float(rows["param"][row])
+    times = _rounds(rows, rows["gate"] == _LOOP_GATE)
     return float((np.diff(rows["end"], prepend=0) * times).sum())
 
 
@@ -321,8 +320,10 @@ def _check_loops(rows, heads, terms, ends):
         while open_loops and open_loops[-1][0] <= row:
             close()
         end = row + 1 + body
-        if end > (open_loops[-1][0] if open_loops else count) or len(open_loops) >= MOST_DEEP:
+        if end > (open_loops[-1][0] if open_loops else count):
             _refuse("a loop that ends outside of the one around it")
+        if len(open_loops) >= MOST_DEEP:
+            _refuse(f"more than {MOST_DEEP} loops inside each other")
         now = records[row] + more_records
         open_loops.append((end, times, now, entries[row] + more_entries, first[-1]))
         if kind & _SHARED_ROUNDS:

@@ -141,7 +141,7 @@ class _Place:
         return _Place(self.calls, [[*part] for part in self.parts])
 
     def first(self):
-        """The part that comes next: (operations of a round, rounds, whether it starts at a round), or None at the end."""
+        """The part that comes next: (operations of a round, rounds, operations of the first round that are behind), or None."""
         parts = self.parts
         while parts:
             start, stop, times, skipped = parts[-1]
@@ -149,7 +149,7 @@ class _Place:
             if not size or not times:
                 parts.pop()
                 continue
-            return size, times, not skipped
+            return size, times, skipped
         return None
 
     def skip(self, count):
@@ -201,8 +201,8 @@ def _loop_first(place):
         found = place.first()
         if found is None:
             return None
-        size, times, whole = found
-        if times > 1 or size <= _PIECE or not whole:
+        size, times, skipped = found
+        if times > 1 or size <= _PIECE or skipped:
             return found
         start, stop, _, _ = place.parts[-1]
         loop = place.calls.next_loop(start, stop)
@@ -217,9 +217,10 @@ def _same(a, b, count) -> bool:
     """Whether the next `count` operations at two places are equal.  Moves both on by them."""
     while count:
         x, y = _loop_first(a), _loop_first(b)
-        if x[2] and y[2] and x[1] > 1 and y[1] > 1:
-            both = min(x[0] * x[1], y[0] * y[1], count)
-            # Two sequences that repeat after m and n operations are the same if they agree on the first m + n - gcd(m, n).
+        if x[1] > 1 and y[1] > 1:
+            both = min(x[0] * x[1] - x[2], y[0] * y[1] - y[2], count)
+            # Two sequences that repeat after m and n operations are the same if they agree on the first m + n - gcd(m, n),
+            # and a loop repeats so from any place in a round on.
             enough = x[0] if x[0] == y[0] else x[0] + y[0] - gcd(x[0], y[0])
             if enough < both and both > _PIECE:
                 if not _same(_Place(a.calls, [[*a.parts[-1]]]), _Place(b.calls, [[*b.parts[-1]]]), enough):

@@ -2643,7 +2643,8 @@ class Circuit:
 
     def __setstate__(self, state):
         operations = state.get("operations")
-        if type(operations) is tuple and operations and type(operations[0]) is int:
+        if self.__dict__.get("operations") is _ARRAYS_FOLLOW or (
+                type(operations) is tuple and operations and not isinstance(operations[0], CircuitInstruction)):
             from . import _circuit_pickle
 
             _circuit_pickle.check_circuit(state)
@@ -3595,6 +3596,10 @@ class Circuit:
 _OWN_STATE = (Circuit.__getstate__, Circuit.__setstate__)
 
 
+# In place of the operations of a circuit that a pickle has started to load, until __setstate__ gets its arrays.
+_ARRAYS_FOLLOW = object()
+
+
 def _circuit_saved_by_sdim_2_1(cls):
     """
     The circuit that a pickle then fills with __setstate__.  Older versions of sdim do not have this function, so they
@@ -3602,7 +3607,9 @@ def _circuit_saved_by_sdim_2_1(cls):
     """
     if not (isinstance(cls, type) and issubclass(cls, Circuit)):
         raise ValueError("the pickle of a circuit is damaged: it is of another class")
-    return object.__new__(cls)
+    made = object.__new__(cls)
+    made.__dict__["operations"] = _ARRAYS_FOLLOW
+    return made
 
 
 def _get_operations(self) -> list:

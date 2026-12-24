@@ -194,7 +194,7 @@ children`, and its children follow it. So the circuit that is loaded shares inst
 The loader does not trust the file. Before it makes a store it checks the sizes, that `end` grows and stops at the
 last operand, that heads, slots and terms exist and fit each other, that a gate id is the one in its gate table, that a
 loop ends inside the loop around it, that no lookback goes past the first record, and that nodes lie on
-equal rows. It refuses unknown bits of `kind` and other form numbers. The error is a ValueError.
+equal rows. It refuses unknown bits of `kind`, other form numbers and more than 256 loops inside each other. The error is a ValueError.
 
 ## Comparing and changing without a list
 
@@ -204,7 +204,7 @@ whose loops are cut in different ways are compared without writing the rounds ou
 rounds written out has no loops, and the comparison reads all its operations.
 
 `without_noise` and `scale_noise` change the rows (`sdim/_circuit_noise.py`). Each different gate and parameter goes
-through `add_gate` once.
+through `add_gate` once. Gates that would then share a list, such as a `prob_dist` in a loop, are added one by one instead.
 
 `copy.copy` gives a circuit with the same store, since both have one list. The circuit that is read first
 makes the list, and the other takes it from `made`. Appends to either go to the same store.
