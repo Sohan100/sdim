@@ -247,6 +247,8 @@ def ultsim() -> list:
 def main() -> None:
     rows = json.loads((HERE / "results.json").read_text())
     for row in rows:
+        if row["status"] == "missing" and held.not_wanted(row["id"]):
+            row.update(status="unwanted", note=held.SHAPE_REASON)
         row["task_name"] = task_name(row)
     versions = {t: json.loads((HERE / "inventory" / f"{t}.json").read_text())["version"] for t in ("stim", "xtim")}
     served = [r for r in rows if r["status"] in ("same", "diff")]

@@ -104,6 +104,19 @@ ULTSIM = {
 }
 
 
+# Stim's own object shapes, which have no meaning of their own in sdim: not wanted.
+_SHAPES = (r"stim\.GateData\.(num_parens_arguments_range|takes_measurement_record_targets|takes_pauli_targets)$",
+           r"stim\.GateTarget\.(is_combiner|is_inverted_result_target|is_measurement_record_target|is_qubit_target|"
+           r"is_x_target|is_y_target|is_z_target|pauli_type)$",
+           r"stim\.DemTarget\.(__init__|__repr__)$", r"stim\.DemInstruction\.type$",
+           r"stim\.Compiled(Detector|Measurement)Sampler\.__repr__$", r"sample\.--skip_reference_sample$")
+SHAPE_REASON = "Stim's own object shape. sdim writes targets as integers and text."
+
+
+def not_wanted(ident: str) -> bool:
+    return any(re.search(pattern, ident) for pattern in _SHAPES)
+
+
 def held(ident: str):
     """(branch, visibility) of an entry, or None where no branch holds it."""
     for pattern, branch, _, _, visibility in RULES:

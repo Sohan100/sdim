@@ -30,9 +30,9 @@ The xtim and sdim environments also hold Stim, since some of their calls return 
 
 | tool | entries | same | differs | missing | not wanted |
 |---|---|---|---|---|---|
-| stim | 670 | 120 | 261 | 283 | 6 |
+| stim | 670 | 120 | 261 | 266 | 23 |
 | xtim | 503 | 206 | 124 | 34 | 139 |
-| both | 1173 | 326 | 385 | 317 | 145 |
+| both | 1173 | 326 | 385 | 300 | 162 |
 
 ## What is missing
 
@@ -51,15 +51,15 @@ Grouped by feature, the most useful first. Use and work are the largest among a 
 | Loops kept folded | 2 | L | loops kept folded | 17 | `stim-command.analyze_errors.--fold_loops`, `stim.CircuitRepeatBlock`, `stim.CircuitRepeatBlock.__init__` and 4 more |
 | Stabilizer flows | 2 | L | error search, regions and flows | 16 | `stim.Circuit.flow_generators`, `stim.Circuit.has_all_flows`, `stim.Circuit.has_flow` and 10 more |
 | Explaining errors | 2 | S | error search, regions and flows, loops kept folded | 15 | `stim-command.explain_errors.--dem_filter`, `stim.CircuitErrorLocation.tick_offset` |
-| Other circuit and model methods | 2 | M | error search, regions and flows, gate and target data, heralded noise, record feedback | 9 | `stim-syntax.pauli-observable`, `stim.Circuit.inverse` |
 | Interactive frame simulator | 2 | M | error search, regions and flows | 7 | `stim.FlipSimulator.broadcast_pauli_errors`, `stim.FlipSimulator.peek_pauli_flips`, `stim.FlipSimulator.set_pauli_flip` |
+| Other circuit and model methods | 2 | M | error search, regions and flows, gate and target data, heralded noise, record feedback | 7 | `stim-syntax.pauli-observable`, `stim.Circuit.inverse` |
 | Post-selection and state set-up in the interactive simulator | 2 | M | Pauli strings and symbolic outcomes | 6 | `stim.TableauSimulator.postselect_observable`, `stim.TableauSimulator.postselect_x`, `stim.TableauSimulator.postselect_y` and 2 more |
-| Command line | 2 | M | gate and target data, heralded noise, missing-xtim-features | 3 | `stim-command.analyze_errors.--allow_gauge_detectors` |
 | Conjugate a Pauli string by a circuit or tableau | 2 | M | one Pauli string through a circuit | 3 | `stim.PauliString.after`, `stim.PauliString.before`, `stim.Tableau.__call__` |
 | GPU sampling | 2 | L | not planned for now | 3 | `xtim.XdemSampler.device`, `xtim.gpu.available`, `xtim.gpu.supports` |
+| Command line | 2 | M | heralded noise, missing-xtim-features | 2 | `stim-command.analyze_errors.--allow_gauge_detectors` |
 | Heralded noise | 2 | L | heralded noise | 2 | `stim-gate.HERALDED_ERASE`, `stim-gate.HERALDED_PAULI_CHANNEL_1` |
 | Detectors found without annotations | 2 | M | detectors found without annotations | 1 | `stim.Circuit.missing_detectors` |
-| Fields of gate, instruction and target objects | 1 | M | gate and target data, heralded noise | 46 | `stim-syntax.sweep-target`, `stim-syntax.tag`, `stim.Circuit.num_sweep_bits` and 43 more |
+| Fields of gate, instruction and target objects | 1 | M | gate and target data, heralded noise | 32 | `stim-syntax.sweep-target`, `stim-syntax.tag`, `stim.Circuit.num_sweep_bits` and 29 more |
 | Smaller xtim result fields and reports | 1 | L | missing-xtim-features, not planned for now | 30 | `xtim.Circuit.__radd__`, `xtim.Circuit.expectation_columns`, `xtim.Consume.decisions` and 27 more |
 | Clifford string type | 1 | S | Pauli strings and symbolic outcomes | 21 | `stim.CliffordString`, `stim.CliffordString.__add__`, `stim.CliffordString.__eq__` and 18 more |
 | Interactive tableau simulator | 1 | M | Pauli strings and symbolic outcomes | 4 | `stim.TableauSimulator.current_inverse_tableau`, `stim.TableauSimulator.do_tableau`, `stim.TableauSimulator.measure_kickback` and 1 more |
@@ -72,8 +72,8 @@ These entries are missing here and are not merged. `held.py` says which branch h
 |---|---|---|---|---|
 | Pauli strings and symbolic outcomes | 72 | 18 | 54 | pauli-strings-through-circuits |
 | error search, regions and flows | 66 | 32 | 34 | error-search-and-flows, feature-comparison, pauli-strings-through-circuits |
-| gate and target data | 44 | 12 | 32 | feature-comparison, graphlike-error-splitting |
 | loops kept folded | 23 | 0 | 23 | none |
+| gate and target data | 27 | 12 | 15 | feature-comparison, graphlike-error-splitting |
 | shot files and detection events | 44 | 32 | 12 | shot-files-and-conversion |
 | missing-xtim-features | 30 | 19 | 11 | missing-xtim-features |
 | heralded noise | 14 | 4 | 10 | heralded-noise |
@@ -83,7 +83,7 @@ These entries are missing here and are not merged. `held.py` says which branch h
 | detectors found without annotations | 1 | 1 | 0 | pauli-strings-through-circuits |
 | graphlike splitting | 5 | 5 | 0 | graphlike-error-splitting |
 | one Pauli string through a circuit | 3 | 3 | 0 | pauli-strings-through-circuits |
-| all | 317 | 136 | 181 | all above |
+| all | 300 | 136 | 164 | all above |
 
 ## stim: missing entries
 
@@ -206,7 +206,6 @@ These entries are missing here and are not merged. `held.py` says which branch h
 | `stim-command.m2d.--skip_reference_sample` | 1 | S | shot-files-and-conversion (private, no command) | none | none | Part of the missing m2d command (--skip_reference_sample). |
 | `stim-command.m2d.--sweep` | 1 | S | heralded noise | none | none | Part of the missing m2d command (--sweep). |
 | `stim-command.m2d.--sweep_format` | 1 | S | heralded noise | none | none | Part of the missing m2d command (--sweep_format). |
-| `stim-command.sample.--skip_reference_sample` | 1 | S | gate and target data | none | none | Skip the noiseless reference shot and report flips relative to it (cheap for large circuits); sample_measurements always runs it. |
 | `stim-command.sample_dem.--err_out_format` | 1 | S | shot files and detection events | none | none | File output/input of sample_dem (--err_out_format); sdim returns arrays and has no file writer for DEM samples. |
 | `stim-command.sample_dem.--obs_out_format` | 1 | S | shot files and detection events | none | none | File output/input of sample_dem (--obs_out_format); sdim returns arrays and has no file writer for DEM samples. |
 | `stim-command.sample_dem.--out_format` | 1 | S | shot files and detection events | none | none | File output/input of sample_dem (--out_format); sdim returns arrays and has no file writer for DEM samples. |
@@ -278,20 +277,15 @@ These entries are missing here and are not merged. `held.py` says which branch h
 | `stim.CliffordString.x_outputs` | 1 | S | Pauli strings and symbolic outcomes | none | none | With stim.CliffordString. Images of X on every qudit. |
 | `stim.CliffordString.y_outputs` | 1 | S | Pauli strings and symbolic outcomes | none | none | With stim.CliffordString. Images of Y on every qudit. |
 | `stim.CliffordString.z_outputs` | 1 | S | Pauli strings and symbolic outcomes | none | none | With stim.CliffordString. Images of Z on every qudit. |
-| `stim.CompiledDetectorSampler.__repr__` | 1 | S | gate and target data | none | none | repr of the sampler object; sdim has no detector sampler object for a circuit. |
-| `stim.CompiledMeasurementSampler.__repr__` | 1 | S | gate and target data | none | none | repr of the sampler object; sdim has no measurement sampler object. |
 | `stim.CompiledMeasurementSampler.sample_write` | 1 | S | shot-files-and-conversion (private) | none | none | Writes measurement records to a file (01, b8, r8, ...). For qudits a values-mod-q format is needed. |
 | `stim.CompiledMeasurementsToDetectionEventsConverter.__repr__` | 1 | S | shot files and detection events | none | none | repr of the converter object. |
 | `stim.CompiledMeasurementsToDetectionEventsConverter.convert_file` | 1 | S | shot files and detection events | none | none | The same conversion from file to file, with sweep bits and observable files. |
 | `stim.DemInstruction.tag` | 1 | S | heralded noise | none | none | A user string on each instruction; source is a comment that names the noise gate. |
-| `stim.DemInstruction.type` | 1 | S | gate and target data | none | none | The instruction kind; sdim has only errors, so there is nothing to tell apart. |
 | `stim.DemRepeatBlock.__eq__` | 1 | S | loops kept folded | none | none | Equality of repeat blocks; sdim models are flat lists (read_xdem unrolls repeat blocks). Same for qudits. |
 | `stim.DemRepeatBlock.__init__` | 1 | S | loops kept folded | none | none | Builds a repeat block; sdim models are flat lists (read_xdem unrolls repeat blocks). Same for qudits. |
 | `stim.DemRepeatBlock.__repr__` | 1 | S | loops kept folded | none | none | repr of a repeat block; sdim models are flat lists (read_xdem unrolls repeat blocks). Same for qudits. |
 | `stim.DemRepeatBlock.body_copy` | 1 | S | loops kept folded | none | none | The block's body as a model; sdim models are flat lists (read_xdem unrolls repeat blocks). Same for qudits. |
 | `stim.DemRepeatBlock.type` | 1 | S | loops kept folded | none | none | The kind 'repeat'; sdim models are flat lists (read_xdem unrolls repeat blocks). Same for qudits. |
-| `stim.DemTarget.__init__` | 1 | S | gate and target data | none | none | Parses 'D3', 'L0' or '^' into a target; sdim has only ints, whose meaning depends on num_detectors. |
-| `stim.DemTarget.__repr__` | 1 | S | gate and target data | none | none | repr of a typed target; an int does not say detector or observable. |
 | `stim.DemTarget.is_separator` | 1 | M | graphlike-error-splitting (private) | none | none | Tells the ^ separator apart; sdim keeps no decompositions. |
 | `stim.DemTarget.separator` | 1 | M | graphlike-error-splitting (private) | none | none | The ^ target of a decomposed error; sdim keeps no decompositions. |
 | `stim.DemTargetWithCoords` | 1 | S | gate and target data | none | none | A target with its coordinates, as error explanations report it. sdim has the coordinates only as StimInfo.detector_coords[i] and no error explanation that pairs them. Same for qudits. |
@@ -316,19 +310,8 @@ These entries are missing here and are not merged. `held.py` says which branch h
 | `stim.GateData.is_reset` | 1 | S | feature-comparison (private) | none | none | Flag: resets its targets. |
 | `stim.GateData.is_symmetric_gate` | 1 | S | feature-comparison (private) | none | none | Flag: swapping the two targets changes nothing. |
 | `stim.GateData.is_unitary` | 1 | S | feature-comparison (private) | none | none | Flag: a unitary gate. |
-| `stim.GateData.num_parens_arguments_range` | 1 | S | gate and target data | none | none | How many numeric arguments the gate takes. |
 | `stim.GateData.produces_measurements` | 1 | S | feature-comparison (private) | none | none | Flag: appends measurement records. |
-| `stim.GateData.takes_measurement_record_targets` | 1 | S | gate and target data | none | none | Flag: accepts rec[-k] targets. |
-| `stim.GateData.takes_pauli_targets` | 1 | S | gate and target data | none | none | Flag: takes Pauli-product targets. |
-| `stim.GateTarget.is_combiner` | 1 | S | gate and target data | none | none | sdim has no target objects: code that walks a circuit must tell target kinds apart from the gate name and params. |
-| `stim.GateTarget.is_inverted_result_target` | 1 | S | gate and target data | none | none | sdim has no target objects: code that walks a circuit must tell target kinds apart from the gate name and params. |
-| `stim.GateTarget.is_measurement_record_target` | 1 | S | gate and target data | none | none | sdim has no target objects: code that walks a circuit must tell target kinds apart from the gate name and params. |
-| `stim.GateTarget.is_qubit_target` | 1 | S | gate and target data | none | none | sdim has no target objects: code that walks a circuit must tell target kinds apart from the gate name and params. |
 | `stim.GateTarget.is_sweep_bit_target` | 1 | S | heralded noise | none | none | sdim has no target objects: code that walks a circuit must tell target kinds apart from the gate name and params. |
-| `stim.GateTarget.is_x_target` | 1 | S | gate and target data | none | none | sdim has no target objects: code that walks a circuit must tell target kinds apart from the gate name and params. |
-| `stim.GateTarget.is_y_target` | 1 | S | gate and target data | none | none | sdim has no target objects: code that walks a circuit must tell target kinds apart from the gate name and params. |
-| `stim.GateTarget.is_z_target` | 1 | S | gate and target data | none | none | sdim has no target objects: code that walks a circuit must tell target kinds apart from the gate name and params. |
-| `stim.GateTarget.pauli_type` | 1 | S | gate and target data | none | none | sdim has no target objects: code that walks a circuit must tell target kinds apart from the gate name and params. |
 | `stim.GateTargetWithCoords` | 1 | S | gate and target data | none | none | sdim has no such object. A target with its qubit coordinates. |
 | `stim.GateTargetWithCoords.__init__` | 1 | S | gate and target data | none | none | sdim has no such object. Construct one. |
 | `stim.GateTargetWithCoords.coords` | 1 | S | gate and target data | none | none | sdim has no such object. Coordinates of a fault's qubit; sdim has StimInfo.qubit_coords to look up by hand. |
@@ -769,11 +752,28 @@ These entries are missing here and are not merged. `held.py` says which branch h
 | entry | sdim | q | test | grid | reason |
 |---|---|---|---|---|---|
 | `stim-command.sample.--skip_loop_folding` | none | no sdim equal | none | none | Turns off Stim's loop folding; sdim unrolls REPEAT and folds nothing, so there is nothing to turn off. |
+| `stim-command.sample.--skip_reference_sample` | none | no sdim equal | none | none | Stim's own object shape. sdim writes targets as integers and text. |
 | `stim.Circuit.append_operation` | none | no sdim equal | none | none | A deprecated alias of append, kept by Stim for old code; sdim has add_gate. |
 | `stim.Circuit.to_crumble_url` | none | no sdim equal | none | none | A link to Crumble, a browser tool that simulates qubits only: a qudit circuit has no form there. A q = 2 circuit can be pasted there as the text of sdim.stim_io.to_stim. |
 | `stim.Circuit.to_quirk_url` | none | no sdim equal | none | none | A link to Quirk, a browser tool that simulates qubits only: a qudit circuit has no form there. A q = 2 circuit can be pasted there as the text of sdim.stim_io.to_stim. |
 | `stim.Circuit.without_tags` | none | no sdim equal | none | none | sdim instructions carry no tags (from_stim refuses them), so there is nothing to strip; it would come with tag support. |
+| `stim.CompiledDetectorSampler.__repr__` | none | no sdim equal | none | none | Stim's own object shape. sdim writes targets as integers and text. |
+| `stim.CompiledMeasurementSampler.__repr__` | none | no sdim equal | none | none | Stim's own object shape. sdim writes targets as integers and text. |
+| `stim.DemInstruction.type` | none | no sdim equal | none | none | Stim's own object shape. sdim writes targets as integers and text. |
+| `stim.DemTarget.__init__` | none | no sdim equal | none | none | Stim's own object shape. sdim writes targets as integers and text. |
+| `stim.DemTarget.__repr__` | none | no sdim equal | none | none | Stim's own object shape. sdim writes targets as integers and text. |
 | `stim.FlipSimulator.generate_bernoulli_samples` | none | no sdim equal | none | none | A random-bit utility unrelated to simulating: numpy.random.Generator.random(n) < p is the same thing for anyone writing custom masks. |
+| `stim.GateData.num_parens_arguments_range` | none | no sdim equal | none | none | Stim's own object shape. sdim writes targets as integers and text. |
+| `stim.GateData.takes_measurement_record_targets` | none | no sdim equal | none | none | Stim's own object shape. sdim writes targets as integers and text. |
+| `stim.GateData.takes_pauli_targets` | none | no sdim equal | none | none | Stim's own object shape. sdim writes targets as integers and text. |
+| `stim.GateTarget.is_combiner` | none | no sdim equal | none | none | Stim's own object shape. sdim writes targets as integers and text. |
+| `stim.GateTarget.is_inverted_result_target` | none | no sdim equal | none | none | Stim's own object shape. sdim writes targets as integers and text. |
+| `stim.GateTarget.is_measurement_record_target` | none | no sdim equal | none | none | Stim's own object shape. sdim writes targets as integers and text. |
+| `stim.GateTarget.is_qubit_target` | none | no sdim equal | none | none | Stim's own object shape. sdim writes targets as integers and text. |
+| `stim.GateTarget.is_x_target` | none | no sdim equal | none | none | Stim's own object shape. sdim writes targets as integers and text. |
+| `stim.GateTarget.is_y_target` | none | no sdim equal | none | none | Stim's own object shape. sdim writes targets as integers and text. |
+| `stim.GateTarget.is_z_target` | none | no sdim equal | none | none | Stim's own object shape. sdim writes targets as integers and text. |
+| `stim.GateTarget.pauli_type` | none | no sdim equal | none | none | Stim's own object shape. sdim writes targets as integers and text. |
 
 ## xtim: missing entries
 
