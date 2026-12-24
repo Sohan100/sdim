@@ -22,6 +22,7 @@
 #include <utility>
 #include <vector>
 
+#include "flip_simulator.hpp"
 #include "axpy_mod.hpp"
 #include "numpy_out.hpp"
 #include "qubit_sweep.hpp"
@@ -66,6 +67,7 @@ void bind_symbol_run(nb::module_& m);   // symbol_run.cpp
 void bind_symbol_shots(nb::module_& m); // symbol_shots.cpp
 void bind_feedback_rewrite(nb::module_& m); // feedback_rewrite.cpp
 void bind_tableau_algebra(nb::module_& m);  // tableau_algebra.cpp
+void bind_state_values(nb::module_& m);  // state_values.cpp
 }
 
 namespace {
@@ -1102,6 +1104,7 @@ NB_MODULE(_native, m) {
     sdim_native::bind_fault_checks(m);
     sdim_native::bind_dem_edges(m);
     sdim_native::bind_graphlike_split(m);
+    sdim_native::bind_correlated_match(m);
     sdim_native::bind_frame_first(m);
     sdim_native::bind_decode_growth(m);
     sdim_native::bind_decode_lift(m);
@@ -1119,6 +1122,7 @@ NB_MODULE(_native, m) {
     sdim_native::bind_symbol_shots(m);
     sdim_native::bind_feedback_rewrite(m);
     sdim_native::bind_tableau_algebra(m);
+    sdim_native::bind_state_values(m);
     sdim_native::bind_output_pool(m);
     sdim_native::bind_text_write(m);
     sdim_native::bind_periods(m);
@@ -1128,6 +1132,7 @@ NB_MODULE(_native, m) {
     sdim_native::bind_fault_count(m);
     sdim_native::bind_chp_text(m);
     sdim_native::bind_tableau_gates(m);
+    sdim_native::bind_flip_simulator(m);
 
     sdim_native::bind_frame_events(m);
     sdim_native::bind_poisson_rows(m);
@@ -1139,6 +1144,7 @@ NB_MODULE(_native, m) {
     sdim_native::bind_kept_rows(m);
     sdim_native::bind_record_relations(m);
     sdim_native::bind_record_rows(m);
+    sdim_native::bind_record_spread(m);
     sdim_native::bind_m2d(m);
     sdim_native::bind_shot_text(m);
     sdim_native::bind_poisson_sparse(m);

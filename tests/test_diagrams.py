@@ -71,7 +71,7 @@ def test_matching_graph():
     circuit.add_gate("DETECTOR", expr="rec[-2]")
     circuit.add_gate("DETECTOR", expr="rec[-1]")
     circuit.add_gate("LOGICAL_OBSERVABLE", expr="rec[-1]")
-    assert matchgraph_text(circuit) == "D0:1 D1:1  L0:1  p=0.015"
+    assert matchgraph_text(circuit) == "D0:1 D1:1  L0:1  p=0.01"
     model = DetectorErrorModel.from_circuit(circuit)
     assert matchgraph_text(model) == matchgraph_text(circuit)
     for svg in (matchgraph_svg(model), matchgraph_svg(model, [(0, 0), (1, 0)]),

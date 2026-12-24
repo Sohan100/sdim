@@ -399,6 +399,13 @@ class CircuitInstruction:
     __eq__ = _dataclass_eq("CircuitInstruction", ("gate_data", "gate_name", "qudit_index", "target_index",
                                                   "gate_id", "name", "params"))
 
+    @property
+    def tag(self) -> str:
+        """The tag of the instruction, as in Stim's `X[tag] 0`, "" without one. It is params["tag"]."""
+        tag = (self.params or {}).get("tag", "")
+        # With tags off (gatedata._TAGS) some gates store any tag= unread.
+        return tag if isinstance(tag, str) else ""
+
     def __post_init__(self):
         self.gate_id = self.gate_data.get_gate_id(self.gate_name)
         if self.gate_id is None:
@@ -1354,14 +1361,16 @@ class _OperationStore:
         return self._change(self._snapshot_now, False)
 
     def _snapshot_now(self, seen, loops):
+        # Read before `view`, which may be another store with the calls of that version.
+        seen = self.version
         if loops:
             view = self._folded()
         else:
             self._packed()
             view = self
-        store, seen = _OperationStore(), self.version
+        store = _OperationStore()
         store.rows, store.qudits, store.targets, store.heads, store.params, store.terms, store.term_ends, store.odd, store.nodes, store.starts, store.leaves, store.covered, store.folded, store.open_loops, store.layout, store.version = view.rows[:], view.qudits, view.targets, view.heads, view.params, view.terms, view.term_ends, {**view.odd}, view.nodes[:], view.starts[:], {**view.leaves}, view.covered, view.folded, view.open_loops, self.layout, self.version      # noqa: E701, E702
-        return store if store.version == seen and store.folded <= loops and not self.pending else _AGAIN
+        return store if store.version == seen else _AGAIN
 
     def held(self, work, *args):
         """
@@ -1603,15 +1612,16 @@ class _OperationStore:
         if self.version == seen: self.rows, self.odd, self.qudits, self.targets, self.heads, self.params, self.terms, self.term_ends, self.joined, self.nodes, self.starts, self.leaves, self.covered, self.folded, self._cache, self._bare, self._derived, self._checked, self.layout, self.version = rows, odd, qudits, targets, heads, params, terms, term_ends, joined, nodes, starts, leaves, covered, folded, None, None, derived, made, layout, after; fields["num_qudits"] = wide; return True      # noqa: E701, E702
         return _AGAIN
 
-    def repeat(self, times: int, fields=None, marks=None) -> bool:
+    def repeat(self, times: int, fields=None, marks=None, since=None):
         """
         Repeats the calls of this store `times` >= 1 times, in its place.  False, with no change, if the
         list has been made or the calls would be too many for a loop.  `fields`, the __dict__ of a circuit, takes
-        `marks`, new values of keys that it has, in the same step.
+        `marks`, new values of keys that it has, in the same step.  With `since`, a pair (version, length of `rows`),
+        None if the store is another one by now, as when this has to change it first.
         """
-        return self._change(self._repeat_now, times, {} if fields is None else fields, {} if marks is None else marks)
+        return self._change(self._repeat_now, times, {} if fields is None else fields, {} if marks is None else marks, since)
 
-    def _repeat_now(self, seen, times, fields, marks):
+    def _repeat_now(self, seen, times, fields, marks, since):
         made = _SHARED_MADE[0]
         if not self._cover():
             return False
@@ -1620,6 +1630,8 @@ class _OperationStore:
         count = len(rows) >> 5
         if self.closed or self.pending or self.short is not None or self.covered != count:
             return _AGAIN
+        if since is not None and since != (seen, len(rows)):
+            return None
         if times == 1 or not nodes:
             return True
         if count >= _MAX_ROWS or times * _node_rows(nodes) >= 2 ** 62:
@@ -2480,6 +2492,32 @@ def _times(repetitions):
     return repetitions, repetitions if 1 <= repetitions <= sys.maxsize else None
 
 
+def has_gate(circuit, names) -> bool:
+    """
+    Whether an operation of the circuit has one of these gate names (`CircuitInstruction.name`).
+
+    A circuit whose list of operations has not been made yet keeps it unmade if the answer is no: its
+    store has each gate name once for all calls that share it, however many calls and loops there are.
+    """
+    operations = getattr(circuit, "__dict__", {}).get("operations")
+    if type(operations) is _OperationStore:
+        with operations:
+            while True:
+                seen, held = operations.version, [None]
+                # An instruction that joined circuits share can have another name by now, which its object alone has.
+                if not operations.closed and not operations.exposed():
+                    held = [head[2] for head in operations.heads]
+                    for block in (*operations.odd.values(), *operations.pending):
+                        held.append(block[7] if type(block) is tuple and len(block) == 8 else None)
+                # A signal handler can move the waiting calls to the arrays between two of these reads.
+                if operations.version == seen:
+                    break
+            if all(type(name) is str and name not in names for name in held):
+                return False
+    # Also after a match in the store, which can be in a loop of no rounds.
+    return any(op.name in names for op in circuit.operations)
+
+
 # Attribute lookups can re-enter here.  A fork releases it in the child (see _after_fork_in_child).
 _RUN_LOCK_MADE = RLock()
 
@@ -2529,6 +2567,13 @@ class Circuit:
     dimension: int = 2
     operations: list = None
     gate_data: GateData = None
+
+    @property
+    def num_sweep_bits(self) -> int:
+        """The sweep values a shot of the circuit takes: one more than the largest index of a SWEEP gate."""
+        from ._sweep import num_sweep_values
+
+        return num_sweep_values(self)
 
     # The methods @dataclass made (see sdim._records).
     def __init__(self, num_qudits: int, dimension: int = 2, operations: list = None, gate_data: GateData = None) -> None:
@@ -3315,11 +3360,15 @@ class Circuit:
             new = None if times is None or type(self) is not Circuit else _ancilla.repeat(self, times, False)
             if new is not None:
                 return new
-            operations = self.operations
-            calls, width = operations * repetitions, self.num_qudits
+            fields = self.__dict__
+            while True:
+                operations, known = self.operations, fields.get("_ancilla_uses")
+                length, index = len(operations), _ancilla.ancilla_of(self)
+                # In one line, and only if no signal handler or thread has added calls since the uses were counted.
+                if fields.get("_ancilla_uses") is known and not operations[length:]: calls, width = operations * repetitions, self.num_qudits; break      # noqa: E701, E702
             new = Circuit(width, self.dimension, calls, self.gate_data)
-            if new.operations and _ancilla.ancilla_of(self) is not None:
-                _ancilla.mark(new, self._ancilla, self._ancilla_uses[0] * repetitions)
+            if new.operations and index is not None:
+                _ancilla.mark(new, index, known[0] * repetitions)
             return new
         few = times is not None and (times * _SMALL_CALLS <= _SMALL_JOIN or _NATIVE_STORE[0] is None)
         made = None if times is None or few and _is_small(self) else _copy_of(self, self.gate_data)
@@ -3346,13 +3395,16 @@ class Circuit:
         if "_ancilla" in self.__dict__:
             if times is not None and type(self) is Circuit and _ancilla.repeat(self, times, True) is not None:
                 return self
-            if _ancilla.ancilla_of(self, grown=True) is None:
+            fields = self.__dict__
+            while True:
+                operations, known, marks = self.operations, fields.get("_ancilla_uses"), {}
+                length, index = len(operations), _ancilla.ancilla_of(self, grown=True)
+                if index is not None and type(repetitions) is int:
+                    marks = {"_ancilla_uses": (known[0] * repetitions, length * repetitions)}
+                # In one line, so that no signal handler finds the one without the other, and only if none has added calls.
+                if fields.get("_ancilla_uses") is known and not operations[length:]: operations *= repetitions; fields |= marks; break      # noqa: E701, E702
+            if index is None:
                 _ancilla.unmark(self)
-            operations, fields, marks = self.operations, self.__dict__, {}
-            if "_ancilla" in fields and type(repetitions) is int:
-                marks = {"_ancilla_uses": (fields["_ancilla_uses"][0] * repetitions, len(operations) * repetitions)}
-            # In one line, so that no signal handler finds the one without the other.
-            operations *= repetitions; fields |= marks      # noqa: E702
             if type(operations) is not list:
                 self.operations = operations
             if not operations:

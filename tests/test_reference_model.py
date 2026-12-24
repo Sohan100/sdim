@@ -194,6 +194,14 @@ def test_the_native_groups_are_those_of_the_numba_kernel():
             assert first.tolist() == [index.index(g) for g in range(len(seen))]
 
 
+def test_equal_records_of_different_old_groups_stay_apart():
+    """Equal records of 700 old groups, enough that some of them meet in one slot of the hash table."""
+    records = np.zeros((1000, 64), dtype=np.int32)
+    old = np.arange(1000, dtype=np.int64) % 700
+    first, index = native.reference_groups(records, old)
+    assert np.array_equal(first, np.arange(700)) and np.array_equal(index, old)
+
+
 def test_arrays_that_do_not_fit_are_refused_mod_q():
     ok = np.eye(3, dtype=np.int64)
     rows, base = np.arange(3), np.zeros(4, dtype=np.int64)
@@ -203,6 +211,9 @@ def test_arrays_that_do_not_fit_are_refused_mod_q():
             native.reference_model_mod(shots.copy(), at, q)
     with pytest.raises(ValueError):
         native.reference_model_mod(ok, rows, 5, "nothing")
+    for entry in (-2 ** 63, 2 ** 63 - 1):
+        with pytest.raises(ValueError):
+            native.reference_model_mod(np.full((3, 3), entry, dtype=np.int64), rows, 5)
     assert native.reference_model_mod(ok, np.zeros(3, dtype=np.int64), 5) is None
     index = np.array([0, 1, 2, 0])
     for columns, i, b, draws, q in ((ok, index + 1, base, rows, 5), (ok, index - 1, base, rows, 5), (ok, index, base[1:], rows, 5),
@@ -212,6 +223,12 @@ def test_arrays_that_do_not_fit_are_refused_mod_q():
             native.reference_model_outcomes_mod(columns.copy(), i, b.copy(), draws.copy(), q)
     with pytest.raises(ValueError):
         native.reference_groups(np.zeros((3, 2), dtype=np.int32), base)
+
+
+def in_a_child(code):
+    """The words that `code` prints in a new process, with the JIT on, since no model is made without it."""
+    env = {name: value for name, value in os.environ.items() if name != "NUMBA_DISABLE_JIT"}
+    return subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True, env=env).stdout.split()
 
 
 @pytest.mark.parametrize("q", (2, 3, 2147483629))
@@ -234,9 +251,7 @@ for k in range(5):
     assert np.array_equal(got, Program(copy.deepcopy(c)).sample_measurements(7))
 print(bool(p._frame_cache.affine), "numba" in sys.modules)
 """
-    # There is no model with numba's compiler off, so the child does not take that from a run without it.
-    env = {name: value for name, value in os.environ.items() if name != "NUMBA_DISABLE_JIT"}
-    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True, env=env).stdout.split()
+    out = in_a_child(code)
     assert out == ["True", "False"]
 
 
@@ -268,5 +283,5 @@ for call in range(1, 60):
         came = call
 print(came, "numba" in sys.modules)
 """
-    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True).stdout.split()
+    out = in_a_child(code)
     assert out[1] == "False" and int(out[0]) <= (3 if read else 30)

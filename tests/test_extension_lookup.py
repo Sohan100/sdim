@@ -90,6 +90,28 @@ assert _backend.backend() == "numba" and "undefined symbol" in _backend.report()
 """, SDIM_NO_NATIVE="")
 
 
+def test_the_tries_get_rarer():
+    """At the first question, and at the 2nd, 4th, 8th, ... one, as each try costs a search of the folders."""
+    _run("""
+import importlib
+import sdim._extension as extension
+import_module = importlib.import_module
+def failing(name, *args):
+    if name != "._native":
+        return import_module(name, *args)
+    raise OSError("too many open files")
+importlib.import_module = failing
+extension._module, extension._tries, extension._asked = None, 0, 0
+at = []
+for question in range(1, 101):
+    before = extension._tries
+    assert extension.load() is None
+    if extension._tries != before:
+        at.append(question)
+assert at == [1, 2, 4, 8, 16, 32, 64], at
+""", SDIM_NO_NATIVE="")
+
+
 @pytest.mark.parametrize("missing", [True, False])
 def test_a_missing_extension_and_the_switch_are_for_good(missing):
     _run(f"""

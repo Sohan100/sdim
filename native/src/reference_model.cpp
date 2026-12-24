@@ -283,7 +283,7 @@ nb::object record_groups(Records records, std::optional<ConstInts> old) {
 void check_entries(const I64* values, std::size_t n, I64 q) {
     if (q < 2 || q >= (I64{1} << 31)) throw nb::value_error("q must be in 2 .. 2**31 - 1");
     U64 bad = 0;
-    for (std::size_t i = 0; i < n; ++i) bad |= static_cast<U64>(values[i]) | static_cast<U64>(q - 1 - values[i]);
+    for (std::size_t i = 0; i < n; ++i) bad |= static_cast<U64>(values[i]) | (static_cast<U64>(q - 1) - static_cast<U64>(values[i]));
     if (bad >> 63) throw nb::value_error("every entry must be in [0, q)");
 }
 

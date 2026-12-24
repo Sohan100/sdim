@@ -5063,8 +5063,8 @@ def _affine_reference(cache: _FrameCache, state, reference: np.ndarray):
         from ._reference_affine import build
         try:
             model = build(cache.plan, noise, rows, cache.reference)
-        except Exception:
-            model = None
+        except MemoryError:
+            model = None        # anything else, such as the exception of a signal handler, is the caller's
     if model is None:
         return False
     rng = random.Random()
@@ -5670,7 +5670,8 @@ class Program:
             if "_" + name in state:
                 state[name] = state.pop("_" + name)
         for name in ("_pending_reference", "_frame_cache", "_frame_signature", "_dem_cache", "_point_cache",
-                     "_forward_plan", "_record_plan"):
+                     "_forward_plan", "_record_plan", "_record_shot",
+                     "_record_dense"):
             state.pop(name, None)
         return state
 

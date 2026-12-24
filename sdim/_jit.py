@@ -13,8 +13,10 @@ they need, kernels load numba's own way.  The machine code is the same either wa
 """
 
 import functools
+import hashlib
 import os as _os
 import re
+import sys
 import threading
 
 import numba
@@ -39,6 +41,119 @@ try:
     _JITCodeLibrary = _codegen.JITCodeLibrary
 except (ImportError, AttributeError):  # a numba without this JIT code library loads kernels the usual way
     _JITCodeLibrary = None
+
+# The sdim release that saves a kernel, part of the mark of its numba cache (see `_cache_marks`).
+# numba reads a saved kernel as current from its own source file alone: its time and size before
+# numba 0.68, its contents from 0.68 on.  A function of another file that was compiled into the
+# kernel can change while that file does not.  bump_version.sh writes the release here.
+_CACHE_MARK = "2.0.1"
+
+
+def _sources_unchanged(package: str) -> bool:
+    """Whether the source files of an imported package are those that `package._SOURCES` recorded."""
+    module = sys.modules.get(package)
+    sources = getattr(module, "_SOURCES", None)
+    if sources is None or sources is False:
+        return sources is None
+    return module._snapshot(_os.path.dirname(module.__file__)) == sources
+
+
+@functools.cache
+def _source_digest(package: str):
+    """
+    A digest of the names and contents of the source files of an imported package, so that two states
+    of a checkout with one version number do not share saved kernels.  "" for a module without
+    `_SOURCES`, and for a package that cannot be listed (a zip), whose release is then its only mark.
+    None if a file cannot be looked at or is not the one the import found: the modules in memory may
+    hold the code from before, which must not be saved under the mark of the new files.
+    """
+    module = sys.modules.get(package)
+    sources = getattr(module, "_SOURCES", None)
+    if sources is None:
+        return ""
+    if sources is False:
+        return None
+    root = _os.path.dirname(module.__file__)
+    # A copy with only .pyc files has no sources to list, so such copies of one release share a mark.
+    digest = hashlib.sha256()
+    for path, size, *_ in sources:
+        try:
+            with open(path, "rb") as source:
+                contents = source.read()
+        except FileNotFoundError:
+            return None
+        digest.update(f"{_os.path.relpath(path, root)}\0{len(contents)}\0".encode())
+        digest.update(contents)
+    # Looked at after the reading, so that a change during it is seen too.
+    return digest.hexdigest()[:16] if _sources_unchanged(package) else None
+
+
+def _packages(module: str) -> tuple:
+    """The packages whose sources a kernel of `module` depends on."""
+    package = module.partition(".")[0]
+    return ("sdim",) if package == "sdim" else ("sdim", package)
+
+
+def _modules_match_sources(module: str) -> bool:
+    """False once a module with kernels was found to be read from a changed file (see _lazy_jit)."""
+    return all(getattr(sys.modules.get(package), "_SOURCES", None) is not False for package in _packages(module))
+
+
+def _cache_marks(module: str) -> tuple:
+    """
+    What a saved kernel of `module` must have been saved under: sdim's release and files, and for a
+    kernel of another package (shepherd) that package's release (its `_CACHE_MARK`) and files.
+    Raises OSError if a source file has changed since the import.
+    """
+    marks = ()
+    for package in _packages(module):
+        digest = _source_digest(package)
+        if digest is None:
+            raise OSError(f"a source file of {package} changed after its import")
+        release = _CACHE_MARK if package == "sdim" else getattr(sys.modules.get(package), "_CACHE_MARK", "")
+        marks += (release, digest)
+    return marks
+
+
+def _mark_cache_file(cache_file, module: str) -> bool:
+    """
+    Puts the marks of `module` into numba's cache file of one of its kernels: into the stamp of the
+    index, and into the names of the data files.  numba writes the index first and the data file
+    after it, so with the old name the new index would for a moment, or for good if the process
+    ends there, name the kernel that another release left.  Returns False where numba's object is
+    not as expected, and the kernel must then go without the cache.
+    """
+    pattern = getattr(cache_file, "_data_name_pattern", None)
+    if not (isinstance(pattern, str) and pattern.endswith(".{number:d}.nbc") and hasattr(cache_file, "_source_stamp")):
+        return False
+    try:
+        marks = _cache_marks(module)
+    except OSError:
+        return False
+    tag = hashlib.sha256(repr(marks).encode()).hexdigest()[:16]
+    cache_file._data_name_pattern = pattern.replace(".{number:d}.nbc", f".{tag}.{{number:d}}.nbc")
+    name = getattr(cache_file, "_data_name", None)
+    if not (callable(name) and f".{tag}." in name(1)):
+        return False
+    cache_file._source_stamp = (cache_file._source_stamp, marks)
+    return True
+
+
+def _drop_other_marks(cache_file) -> None:
+    """
+    Removes the data files of this kernel that were saved under other marks, which the index no
+    longer names: without this a checkout would keep one set for every state it has had.
+    """
+    pattern = cache_file._data_name_pattern
+    current = pattern[:-len("{number:d}.nbc")]
+    base = current.rstrip(".").rpartition(".")[0]
+    data = re.compile(re.escape(base) + r"\.(?:[0-9a-f]{16}\.)?[0-9]+\.nbc")
+    try:
+        for name in _os.listdir(cache_file._cache_path):
+            if data.fullmatch(name) and not name.startswith(current):
+                _os.unlink(_os.path.join(cache_file._cache_path, name))
+    except (OSError, AttributeError):  # another process removed one, or the folder cannot be written
+        pass
 
 # Whether a kernel without the JIT is running on this thread, with overflow warnings off.
 _quiet = threading.local()
@@ -259,6 +374,12 @@ class _QuickLoadCache(FunctionCache):
     if a kernel compiled later links it.  The cache reads its files through `_CheckedCacheFile`,
     which compiles the kernel again in place of an entry that it cannot use.
 
+    Its index and the names of its data files hold the marks of `_cache_marks`, so a kernel that
+    another sdim release or another state of the sources saved reads as missing.  They are made
+    when the cache is first asked.  Where numba's cache file cannot take them, or a source file
+    has changed since the import, nothing is loaded or saved, and no kernel is saved after a later
+    change either.
+
     It saves only kernels whose functions all have random ids (`_RandomIds`), so no name in a saved
     kernel is the name of another function in the process that loads it.  A kernel that links a
     helper compiled before sdim's first kernel is not saved, and compiles again in each such process.
@@ -266,14 +387,26 @@ class _QuickLoadCache(FunctionCache):
 
     def __init__(self, py_func):
         super().__init__(py_func)
+        self._module = py_func.__module__
+        self._marked = None
         if _CHECKED_FILES and type(getattr(self, "_cache_file", None)) is IndexDataCacheFile:
             self._cache_file.__class__ = _CheckedCacheFile
 
+    def _usable(self) -> bool:
+        if self._marked is None:
+            self._marked = _mark_cache_file(getattr(self, "_cache_file", None), self._module)
+        return self._marked
+
     def save_overload(self, sig, data):
-        if _has_only_random_ids(data.library):
+        # The sources once more: a module read after the first use of the cache holds the code of then.
+        if (self._usable() and all(map(_sources_unchanged, _packages(self._module)))
+                and _has_only_random_ids(data.library)):
             super().save_overload(sig, data)
+            _drop_other_marks(self._cache_file)
 
     def load_overload(self, sig, target_context):
+        if not (self._usable() and _modules_match_sources(self._module)):
+            return None
         if not _QUICK_LOAD:
             return super().load_overload(sig, target_context)
         _rtsys.initialize(target_context)

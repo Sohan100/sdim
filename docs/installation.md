@@ -12,7 +12,7 @@ With the extension, large sampler outputs reuse memory. An array of 64 KiB or mo
 
 ## Experimental sampler streams
 
-Five environment variables turn on other random streams in the samplers. They are experimental and off by default, and a later release may remove them or make a stream the default. sdim reads the first three when it loads, so set them before the first import. It reads the last two at every call.
+Five environment variables turn on other random streams in the samplers. They are experimental and off by default, and a later release may remove them or make a stream the default. sdim reads the first three when it loads, so set them before the first import. It reads `SDIM_FRAME_EVENTS` and `SDIM_RECORD_FILLS` at every call.
 
 - `SDIM_FRAME_CHAIN=1` changes the stream of the frame samplers (`Program.sample_detectors`, `iter_detectors`, `sample_measurements`, `iter_measurements` and the frame shots of `simulate`).
 - `SDIM_DEM_CHAIN=1` changes the stream of the DEM samplers (`DetectorErrorModel.sample`, `CompiledDemSampler` and `method="dem"`), and of `sdim.attempts`, `sdim.port` and the samplers of magic decisions, which draw their faults with one.

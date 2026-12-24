@@ -5,8 +5,8 @@ None of this is public yet. The code is in modules whose names start with an und
 the private modules, so they run today.
 
 In all of it q is the prime qudit dimension, and records count the measurements M and M_X from 0, or
-from the end when negative. A composite q is refused with a `ValueError` by everything here except the
-diagrams without regions.
+from the end when negative. A composite q is refused with a `ValueError` by everything here except
+`inverse`, `approx_equals` of circuits and the diagrams without regions.
 
 ## Paulis
 
@@ -29,7 +29,7 @@ assert Pauli({0: (1, 0), 2: (0, 2)}, 3) == Pauli("X0*Z2^2", 3)
 
 `DetectorErrorModel.shortest_graphlike_error(max_size=None)` and
 `DetectorErrorModel.shortest_error(max_size, *, max_detectors=None, max_degree=None,
-no_degree_increase=False)`, with the same two methods on `Circuit`.
+no_degree_increase=False, max_states=10_000_000)`, with the same two methods on `Circuit`.
 
 Both return an `ErrorSet` (a list of `ModelError`) or `None`. A `ModelError` has `mechanism`,
 `coefficients`, `detectors`, `observables`, `probability` and `source`, and prints as one line.
@@ -46,7 +46,10 @@ Stim does, each part flipping at most two detectors. So its size can differ from
 `shortest_error` without `max_detectors` is exact and takes time exponential in `max_size`. With
 `max_detectors` it is Stim's truncated search, which explores no partial set flipping more detectors
 than that and can miss a set. At odd q its size is an upper bound only, however large `max_detectors`
-is, since each step must cancel a detector. `max_degree` leaves out effects that flip more detectors
+is, since each step must cancel a detector with one listed effect, and `None` can mean only that no set
+was found within the limits. The search without `max_detectors` is the way to be sure. The truncated
+search raises `ValueError` after `max_states` partial sets (about 170 bytes each), so limits above 2 on a
+large model end with an error. `max_degree` leaves out effects that flip more detectors
 than it, and the limit is on the whole effect of a mechanism. `no_degree_increase` (only with
 `max_detectors`) never adds an error that raises the number of flipped detectors. The `probability` of
 a `ModelError` is that of its whole mechanism, not of the one effect.
@@ -177,6 +180,9 @@ diagram and unitary rows.
 | graphlike search | surface d = 21 | 8100 | 250 |
 | truncated search, limit 4 | surface d = 7 | 89000 | 17000 |
 | truncated search, limit 2 | surface d = 11 | 380 | 250 |
+| truncated search, limits 2 and 2 | surface d = 21 | 8600 | 400 |
+| `explain_errors`, the 190,173 errors Stim explains | surface d = 21 | 1070 | 4200 |
+| `explain_errors`, default (the 50,628 errors of the model's generators) | surface d = 21 | | 3000 |
 | `has_all_flows` on all generators | surface d = 21 | 24 | 21 |
 | `has_flow`, unsigned | surface d = 21 | 0.6 | 1.4 |
 | all region Paulis read | surface d = 11 | 27 | 39 |
@@ -185,6 +191,30 @@ diagram and unitary rows.
 | circuit diagram, SVG | surface d = 21 | 65 | 148 |
 | `tableau_from_unitary` | 1 to 4 qubits | 0.02 to 0.19 | 0.13 to 0.56 |
 | `unitary_from_tableau` | 1 and 2 qubits | 0.02 | 0.07 to 0.08 |
+
+An earlier comparison of `explain_errors` with Stim compared different amounts of work, since the
+sdim default explains fewer errors. The first of the two rows asks both for the same errors.
+
+Truncated search with limits above 2, rotated surface code, `max_detectors` and `max_degree` as listed,
+one run each. "Stops" means that 10,000,000 partial sets (1.7 GB) did not reach an answer.
+
+| q | d | limits | sdim | Stim |
+|---|---|---|---|---|
+| 2 | 5 | 3, 3 | 0.20 s | 0.06 s |
+| 2 | 5 | 4, 4 | 0.34 s | 0.73 s |
+| 2 | 5 | 6, 4 | 1.3 s | |
+| 2 | 7 | 3, 3 | 0.70 s | |
+| 2 | 7 | 4, 4 | 19 s | |
+| 2 | 11 | 3, 3 and above | stops (24 s) | |
+| 3 | 5 | 3, 3 | 0.60 s | |
+| 3 | 5 | 4, 4 | 7.7 s | |
+| 3 | 7 | 3, 3 | 12 s | |
+| 3 | 11 | 3, 3 and above | stops (28 to 33 s) | |
+| 5 | 5 | 3, 3 | 5.1 s | |
+| 5 | 5 | 4, 4 and above | stops (21 to 43 s) | |
+| 5 | 11 | 3, 3 | stops (33 s) | |
+
+At d = 11 the graphlike search and limits of 2 still answer.
 
 sdim is also slower for every repetition code case with flows, regions or diagrams, where both take
 under 6 ms. A reviewer measured regions at d = 5 at 1.8 ms against 1.6 ms for Stim.

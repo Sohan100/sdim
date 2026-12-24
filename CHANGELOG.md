@@ -1128,6 +1128,8 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
   tableaus, whose shot is slow, now get one. 300 calls of `sample_measurements(1)` take 3 s instead of 5 s at q = 3
   and 4 s instead of 13 s at q = 2147483629 on that circuit, and 1.1 s instead of 60 s on a scrambled one of 1,000
   qudits at q = 2147483629. The call that makes the model is slower than its neighbours, by up to 0.5 s there.
+- An exception that a signal handler raises while a `Program` makes the model of its reference shot, such as the one
+  of a timeout, now leaves the call. It was lost before. The call has drawn nothing by then and can be repeated.
 - A tableau shot of a circuit whose `REPEAT` blocks are still loops, as `sdim.stim_io` reads them, runs straight
   from the circuit's arrays like any other. The first shot of a d = 21 surface code over 21 rounds takes 6 ms
   instead of 56 ms, and a later one 1.6 ms instead of 4.2 ms.
@@ -1162,6 +1164,10 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
   distance-5 surface code takes 2.5 us instead of 5.1, and 64 rows take 13 us instead of 17. The sampler keeps two blocks of
   256 shots and copies rows out of them, so a call allocates only the arrays it returns until it needs a new block. The rows
   for a seed stay the same.
+- `CompiledDemSampler.sample_with_fault_count` no longer depends on what happens to the seed after the sampler is made. A
+  sampler made with a list or an array as its seed, or with a SeedSequence made from one, kept the caller's object, and
+  a change to it before the first such call changed the rows. The sampler now keeps a copy. The rows for a seed that
+  nobody changes stay the same.
 - `Program.sample_measurements` at q > 2 makes its model of the reference shot once the shots that ran for a circuit have
   cost about as much as making it, and the model has a limit on memory only. A rotated surface code at q = 3 had none from
   distance 16 on. Calls from new states of `random` that run the shot for its records only get the model after about 110
@@ -1184,6 +1190,7 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
 - `Circuit` keeps `REPEAT` blocks of a Stim text, and the rounds of `circuit * n`, as one stored body with a count, and joins circuits (`+`, `+=`, `*=`, `copy`) without making their instructions. `Program` checks such a circuit without writing it out. `Circuit.operations`, and everything that needs every instruction, writes the rounds out as before, and the instructions that `circuit * n` shares with `circuit` are the same objects as before. With the C++ extension, reading the text of a rotated surface code of distance 5 and making a `Program` takes 0.1 ms at 1,000 and at 10,000 rounds, instead of 25 and 321 ms. With the extension `c * n` takes 7 to 10 us from 1 to 100 calls, instead of 3 to 73, and also keeps the loops of a circuit from a text with `MPP`, `MZZ` or `M(p)`, and `+=` of a new circuit takes 1.5 to 3 us in a circuit of 1,000 to 40,000 pieces, instead of 3 to 3.5. `c = c + p` copies all calls of `c` each time, as it does for lists, so use `c += p` to build a long circuit. Reading `Circuit.operations` right after joining many different small circuits takes up to about twice as long as before. Circuits of at most 8 operations are joined as lists, as before
 - An exception of a signal handler (Ctrl-C) during `+=` or `*=` of a `Circuit` leaves it as it was before or after, with the number of qudits and the ancilla that belong to its operations. Before, `a += b` could have the qudits of both and the operations of `a` alone
 - An exception of a signal handler (Ctrl-C) just as a `Program` takes or gives back the lock of its circuit no longer leaves the circuit locked. Another thread that used it then waited forever. Without the C++ extension, a `Program` of several circuits can keep the locks until the exception's traceback is gone.
+- A `Circuit` from `from_stim` keeps the mark of its ancilla when a signal handler or another thread adds calls to it, or repeats it, during `*` or `*=`. Before, the ancilla could become a data qudit, so a later join gave the circuit one qudit more than it needs. The detectors were right. Such a join, sum or product no longer raises a `KeyError` or an `AttributeError` when the handler has made the ancilla a data qudit.
 - A C++ extension that is there but could not be loaded, for example while the process has too many files open, is tried again at later calls, up to 16 times. Before, the process used numba until its end. `sdim._backend.backend()` says what circuits use as well
 - With the C++ extension, the first `sample_detectors` or `sample_measurements` of a circuit with `REPEAT` blocks, or with `circuit * n`, reads the stored rounds instead of writing them out. The reference shot stops at the round where the state repeats, where looking for that round costs less than running the rounds, and the rounds that draw random outcomes are run. The detectors of a Stim text are read as numbers and not as text. For the rotated surface code of distance 5 with 1,000 rounds the first call for one shot in a new process takes about 20 ms instead of 190. Samples, the draws from `random` and the tableau after the call are the same as before. The tableau is computed when it is first read. The calls after it keep the loops too, and compare the stored rounds to see whether the circuit has changed
 - shepherd: the default `pymatching` decoder is faster at q = 2 with sdim's native module, and predicts the same as before. A new kernel, `sdim._native.decode_match`, solves the minimum-weight matching of a shot's fired detectors exactly, blossoms included, in PyMatching's integer weights. It predicts a shot only when every correction of least weight moves the same observables. Any other shot is decoded by PyMatching as before. It also takes shots of more than 256 fired detectors and circuits whose observables are not a coboundary (biased noise), which the old solver left to PyMatching. On the rotated surface code, per shot and against PyMatching on bit-packed rows on the same core: d = 5 with 1,000 rounds 41 us against 150 (194 before), d = 3 with 5,000 rounds 52 against 240 (297 before), d = 11 with biased noise 2.7 against 6.5 (8.0 before), d = 11 at p = 0.01 52 against 129 (134 before) and d = 21 20 against 53 (41 before). Without the native module nothing changes. Tests are in `shepherd/tests/test_match_kernel.py`, and `benchmarks/bench_decoder_stages.py` gives the timings
@@ -1200,15 +1207,21 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
 - With the C++ extension, a first frame sample in a process where `numpy.random` is not loaded no
   longer loads it. Nobody can have seeded NumPy's generator then, so the seed of the sample comes from
   the system. `np.random.seed` works as before and gives the same rows.
+- shepherd: a task no longer makes the list `Circuit.operations` of its circuit to see whether it has a T gate, so the model of a circuit that `read_circuit` or `add_gate` made is built from the circuit's arrays.
 
 ### Fixed
 
+- The truncated shortest error search with `max_degree` 2 at odd q finds sets that use one outcome of a mechanism adding up several of its generators, which it could miss, returning a larger set or none
+- With limits above 2 the truncated search at odd q now tries every sum of a mechanism's effects, and stops with an error after `max_states` partial sets
 - `from_stim` refused noise such as `PAULI_CHANNEL_1(0.1, 0.4, 0.5) 0`, whose probabilities add up to 1 only
   up to a rounding. It takes the rounding off the largest one now.
 - Shepherd's `union_find.decode_shots_sparse` reduces unsigned 64-bit detector values modulo the
   qudit dimension before converting to signed integers. Values above `2**63 - 1` could previously
   give incorrect predictions at odd dimensions.
 - The opt-in chain walk of the DEM sampler (`SDIM_DEM_CHAIN=1`) runs its AVX2 kernels only on a CPU that shows BMI1, BMI2 and LZCNT, which they use, and the portable kernel otherwise. A virtual machine that hides LZCNT could give wrong samples without an error. The default samplers are not affected
+- With numba's JIT switched off (`NUMBA_DISABLE_JIT=1`), sampling at a probability below about 1e-308 no longer warns "invalid value encountered in scalar subtract". The values do not change
+- On Python 3.13 the documentation and `inspect.getsource` no longer show lines of other code as the source of the Cirq gates of `sdim.circuit_io`
+- sdim no longer loads a numba kernel that another sdim release, or another state of the source files of a checkout, saved. numba checks only the kernel's own source file, so a kernel could keep the old code of a function from another file that was compiled into it. The same holds for shepherd's kernels. Saved kernels that are no longer used are removed
 - The opt-in frame sampler (`SDIM_FRAME_EVENTS=1`) runs its AVX2 kernel under the same condition. It uses BMI1 and BMI2, so a CPU or virtual machine with AVX2 that hides them stopped with an illegal instruction. Rows do not change
 - Shepherd's matching and union-find decoders now reduce dense unsigned 64-bit detector values
   before signed conversion too. At odd q, values from `2**63` through `2**64 - 1` now give the

@@ -166,7 +166,8 @@ def test_an_exception_of_the_body_goes_out(mode):
 def test_an_append_of_another_thread_waits(mode):
     circuit = _circuit()
     store, done = _after_store(circuit), threading.Event()
-    thread = threading.Thread(target=lambda: (circuit.add_gate("X", 0), done.set()))
+    # A gate that the circuit has already: C++ appends it, unless it sees that something reads the store.
+    thread = threading.Thread(target=lambda: (circuit.add_gate("H", 0), done.set()))
     if mode == "python":        # its append takes the lock itself
         with store:
             store._pack()

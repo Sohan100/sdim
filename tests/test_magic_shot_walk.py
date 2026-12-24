@@ -19,6 +19,7 @@ from sdim import _backend, magic
 from sdim._magic_sample import shot_walk
 
 from . import _magic_circuits as circuits
+from ._jit_mode import sized
 from .test_magic_blocks import MODELS
 from .test_magic_model import noisy, noisy_memory
 from .test_magic_sampler import noisy_law
@@ -224,12 +225,13 @@ def test_qubit_models_on_both_sides_of_each_limit(circuit, want, p):
     assert (new._shot_walk() is not None) == large
     with _backend._without_native():
         assert old._shot_walk() is None
-        rows = [old.sample(n) for n in (700, 3000)]
-        kept = [old.sample(3000, postselect=mask) for mask in masks(old)]
-    for got, wanted in zip([new.sample(n) for n in (700, 3000)], rows):
+        sizes = (700, sized(3000, 900))
+        rows = [old.sample(n) for n in sizes]
+        kept = [old.sample(sizes[1], postselect=mask) for mask in masks(old)]
+    for got, wanted in zip([new.sample(n) for n in sizes], rows):
         assert_same(got, wanted)
     for mask, wanted in zip(masks(new), kept):
-        assert_same(new.sample(3000, postselect=mask, threads=2), wanted)
+        assert_same(new.sample(sizes[1], postselect=mask, threads=2), wanted)
 
 
 @pytest.mark.parametrize("p", (0.01, 0.4))
@@ -237,7 +239,7 @@ def test_qubit_models_on_both_sides_of_each_limit(circuit, want, p):
 def test_qubit_models_with_general_channels(circuit, p):
     model = magic.model(ring(*circuit, p=p, table=True))
     assert (model.table_index >= 0).any()
-    check(model, np.int64)
+    check(model, np.int64, sized(SIZES, (100, 700, 256, 1, 37, 0, 500)))
 
 
 def test_qubit_memories():
