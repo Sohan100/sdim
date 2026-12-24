@@ -464,3 +464,4 @@
 {"tool": "qq", "circuit": "rot-5", "q": 4, "step": "s1024", "first": 9.488462239, "rss_mb": 235.08984375, "second": 9.86481605500012, "warm": 11.551153340999917, "calls": 6, "status": "ok", "wall": 87.81, "pass": 0}
 {"tool": "qq", "circuit": "rot-5", "q": 4, "step": "s100k", "first": 19.185641161999683, "rss_mb": 678.48828125, "second": 25.31378380499973, "warm": 24.54673753399993, "calls": 3, "status": "ok", "wall": 120.17, "pass": 0}
 {"tool": "sdim", "circuit": "rot-5", "q": 4, "step": "s100k", "first": 0.583714554999915, "rss_mb": 276.265625, "second": 0.5394748869998693, "warm": 0.5322961339998074, "calls": 7, "status": "ok", "wall": 4.94, "pass": 0}
+{"tool": "sdim", "circuit": "rot-5", "q": 4, "step": "det1024", "first": 0.4574599760003366, "rss_mb": 54.62109375, "second": 0.3725413869997283, "warm": 0.3686118890000216, "calls": 7, "status": "ok", "wall": 3.54, "pass": 0}

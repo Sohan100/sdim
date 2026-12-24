@@ -44,6 +44,7 @@ SHOTS = {"s1": 1, "s64": 64, "s1024": 1024, "s100k": 100_000}
 STEPS = ["build", "read", "one", "s1", "s64", "s1024", "s100k", "det1024", "det100k"]
 TIMEOUT = 300
 MEMORY = 12 * 10**9
+SLOW = 60   # a cell whose pass 0 process took longer gets no first-call passes
 ONE_QUDIT = ("H", "H_INV", "S", "X", "Z")
 TWO_QUDIT = ("CX", "CX_INV", "CZ")
 
@@ -251,12 +252,14 @@ def steps_for(circuit: str, q: int, wanted) -> list[str]:
 
 
 def run(args) -> None:
-    done, dead = set(), {}
+    done, dead, slow = set(), {}, set()
     if os.path.exists(args.out):
         for line in open(args.out):
             r = json.loads(line)
             done.add((r["tool"], r["circuit"], r["q"], r["step"], r["pass"]))
             note_dead(dead, r)
+            if r["pass"] == 0 and r.get("wall", 0) > SLOW:
+                slow.add((r["tool"], r["circuit"], r["q"], r["step"]))
     pythons = {"sdim": args.sdim, "qq": args.qq}
     env = dict(os.environ, OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1", MKL_NUM_THREADS="1",
                NUMBA_NUM_THREADS="1")
@@ -271,7 +274,7 @@ def run(args) -> None:
                         if step == "one_sample" and tool == "sdim":
                             continue
                         key = (tool, circuit, q, step, pass_)
-                        if key in done:
+                        if key in done or pass_ and key[:4] in slow:
                             continue
                         row = dict(tool=tool, circuit=circuit, q=q, step=step)
                         why = blocked(dead, row)
@@ -301,6 +304,8 @@ def run(args) -> None:
                             row["wall"] = round(time.time() - start, 2)
                         row["pass"] = pass_
                         note_dead(dead, row)
+                        if pass_ == 0 and row.get("wall", 0) > SLOW:
+                            slow.add(key[:4])
                         out.write(json.dumps(row) + "\n")
                         out.flush()
 
