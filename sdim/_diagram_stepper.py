@@ -156,7 +156,7 @@ const spacing = 64, margin = 44;
 const at = data.at.map(p => p && [p[0] * spacing + margin, p[1] * spacing + margin]);
 const marks = data.marks.map(p => p && [p[0] * spacing + margin, p[1] * spacing + margin]);
 const shown = at.concat(marks).filter(Boolean);
-// A loop, since Math.max(...list) runs out of stack on a long list.
+// A loop, since spreading a long list into Math.max runs out of stack.
 const most = (axis, sign) => shown.reduce((a, p) => Math.max(a, sign * p[axis]), 0);
 function element(parent, name, attributes, text) {
   const made = document.createElementNS(NS, name);
@@ -300,6 +300,10 @@ def stepper_html(circuit: Circuit, coordinates=None, *, noise: bool = True, dete
 
     The page does not edit the circuit.  The noise gates show where noise is: the reader chooses
     the errors.
+
+    The page has no size limit of its own, since it draws one layer at a time.  A step carries the
+    errors through the whole circuit, about 0.1 s for a distance 31 surface code of 31 rounds (380,000
+    operations, a page of 21 MB).
 
     Args:
         circuit (Circuit): A circuit of Clifford gates.

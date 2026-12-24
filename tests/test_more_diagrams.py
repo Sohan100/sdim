@@ -437,3 +437,37 @@ def test_too_large_a_picture_is_refused(monkeypatch):
                  else small_circuit(2))
     with pytest.raises(ValueError, match="ticks"):
         slices.timeslice_svg(small_circuit(2), ticks=0)
+
+
+def test_the_viewer_names_every_line_near_the_pointer():
+    if shutil.which("node") is None:
+        pytest.skip("needs node")
+    start = diagram_3d._VIEWER.index("function under(e)")
+    under = diagram_3d._VIEWER[start:diagram_3d._VIEWER.index("let last = null", start)]
+    script = ("const canvas = {getBoundingClientRect: () => ({left: 0, top: 0})}, drawn = [];\n"
+              "const edges = [['a', 0], ['b', 3], ['c', 40]].map(([name, y]) => ({p: [0, y], q: [100, y], name}));\n"
+              f"{under}process.stdout.write(JSON.stringify(under({{clientX: 50, clientY: 1}})));")
+    got = json.loads(subprocess.run(["node", "-"], input=script, capture_output=True, text=True, check=True).stdout)
+    # The one painted last comes first.
+    assert got == "b\na"
+
+
+def test_pages_take_long_lists_and_long_circuits():
+    for page in pages(small_circuit(2)):
+        # A spread of a long list into a call overflows the stack.
+        assert not re.search(r"Math\.(?:max|min)\([^()]*\.\.\.", page.replace("Math.hypot", ""))
+    # The scale that fits the window has no lower limit.
+    assert "base = Math.min(" in diagram_3d._VIEWER
+
+
+def test_a_long_page_of_slices_scrolls():
+    circuit = Circuit(8, 2)
+    for _ in range(60):
+        circuit.add_gate("H", list(range(8)))
+        circuit.add_gate("TICK")
+    coordinates = {i: (i, 0) for i in range(8)}
+    page = slices.timeslice_html(circuit, coordinates)
+    width = int(re.search(r'<svg [^>]*width="(\d+)"', page)[1])
+    least = int(re.search(r"min-width:(\d+)px", page)[1])
+    panel = float(re.search(r'<rect x="2" y="2" width="([\d.]+)"', page)[1]) + 4
+    assert panel > 200 and least == math.ceil(width * 200 / panel) < width
