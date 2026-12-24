@@ -419,3 +419,13 @@ def test_both_decoders_are_handed_the_same_shots():
     call = shots.each_in_turn(seen.append, [1, 2])
     call(), call(), call()
     assert seen == [1, 2, 1]
+
+
+def test_a_row_too_large_in_bytes_says_whether_packed_runs(tmp_path):
+    import results
+    import wins
+    path = _results(tmp_path / "r.jsonl", _both("sdim", "dem_sample", "too large", batch=64, output="default")
+                    + _both("sdim", "dem_sample", [1.0], batch=64, output="packed")
+                    + _both("stim", "dem_sample", [2.0], batch=64, output="packed"))
+    row = next(r for r in wins.table(results.load(str(path))) if r["output"] == "default")
+    assert row["verdict"] == "failed" and row["reason"].endswith("packed output runs here")

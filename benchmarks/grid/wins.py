@@ -146,6 +146,11 @@ def table(data, reference: str = REFERENCE) -> list[dict]:
             if result == "failed":
                 reason = next((f"{c['status']}: {c.get('reason', '')}" for c in tools[reference].values()
                                if c.get("status") != "ok"), "")
+                if reason.startswith("too large") and output == "default":
+                    # A limit of the byte output, not a crash. Say whether the bit-packed cell runs.
+                    packed = rows.get((circuit, step, batch, "packed", mode, threads), {}).get(reference, {})
+                    runs = any(c.get("status") == "ok" for c in packed.values())
+                    reason += ", packed output runs here" if runs else ", no packed output here either"
             fired = (_fired(tools[reference]), _fired(rows.get(key, {}).get(tool, {})))
             if None not in fired and abs(fired[0] - fired[1]) > FIRED_APART * max(fired):
                 reason = f"fired detectors per shot differ: {fired[0]:.3g} and {fired[1]:.3g}"

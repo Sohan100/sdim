@@ -38,7 +38,9 @@ def versions(args) -> dict:
                            capture_output=True, text=True).stdout.strip()
     return {"sdim": getattr(sdim, "__version__", None), "commit": commit, "dirty": bool(dirty),
             "backend": backend.report(), "isa": backend.native_isa() or "numba",
-            "file": sdim.__file__, "numpy": numpy.__version__}
+            "file": sdim.__file__, "numpy": numpy.__version__,
+            # The SDIM_ variables of the run, which choose samplers and instruction sets.
+            "switches": " ".join(f"{k}={v}" for k, v in sorted(os.environ.items()) if k.startswith("SDIM_")) or "none"}
 
 
 class Runner:
