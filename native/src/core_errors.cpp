@@ -4,6 +4,7 @@
 #include "core_errors.hpp"
 
 #include "dem_parts.hpp"
+#include "error_explain.hpp"
 #include "error_walk.hpp"
 #include "numpy_out.hpp"
 
@@ -148,9 +149,11 @@ nb::object core_error_walk(std::shared_ptr<const CircuitCore> core, nb::list obj
 void bind_core_errors(nb::module_& m) {
     nb::class_<CoreErrorWalk>(m, "_CoreErrorWalk")
         .def("columns", &CoreErrorWalk::columns)
+        .def("error_index", [](const CoreErrorWalk& self, nb::list tables) { return error_index(self.core, self.walk, tables); })
         .def("walked", [](const CoreErrorWalk& self) { return self.walk.gates.codes.size(); })
         .def("blocks", [](const CoreErrorWalk& self) { return block_tuple(self.walk.blocks); })
         .def("nbytes", [](const CoreErrorWalk& self) { return self.walk.bytes(); });
+    bind_error_explain(m);
 }
 
 }  // namespace sdim_native

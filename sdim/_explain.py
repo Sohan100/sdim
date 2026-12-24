@@ -9,8 +9,10 @@ system with at most four unknowns, at any prime q.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 
+from . import _backend
 from ._pauli import Pauli
 from ._primes import isprime
 from .circuit import Circuit
@@ -284,7 +286,7 @@ def _targets_of(errors, num_detectors: int) -> list:
     return out
 
 
-def explain_errors(circuit: Circuit, errors=None, *, one_location: bool = False, info=None) -> list:
+def explain_errors(circuit: Circuit, errors=None, *, one_location: bool = False, info=None) -> Sequence:
     """
     The faults of `circuit` that cause each error.
 
@@ -298,14 +300,22 @@ def explain_errors(circuit: Circuit, errors=None, *, one_location: bool = False,
             `return_info=True` gives them.
 
     Returns:
-        list[ExplainedError]: One per error, in order.  A location causes the error when some fault
+        Sequence[ExplainedError]: One per error, in order, made when it is first read.  A location causes the error when some fault
             of the gate adds exactly its values; for a gate with a table, a nonzero multiple also
             counts.  An error that no single gate causes has no locations.
     """
     q = int(circuit.dimension)
     if not isprime(q):
         raise ValueError(f"explaining errors needs a prime dimension, not {q}")
+    if errors is not None and not isinstance(errors, DetectorErrorModel):
+        errors = list(errors)
     with _gc_paused():
+        if _backend._native() is not None:
+            from ._error_index import explain
+
+            found = explain(circuit, errors, bool(one_location), info)
+            if found is not None:
+                return found
         return _explain(circuit, q, errors, one_location, info)
 
 

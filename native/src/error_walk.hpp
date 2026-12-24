@@ -340,6 +340,9 @@ public:
         return out;
     }
 
+    // The sets that `probes` of the noise gates name.
+    const Sets& sets() const { return sets_; }
+
     // Lets go of what only the walk needed.
     void finish() {
         sets_.trim();
