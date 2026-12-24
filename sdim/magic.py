@@ -49,7 +49,7 @@ circuit.add_gate("DETECTOR", expr="rec[1]")
 
 analysis = analyze(circuit)
 print(analysis.num_axes, analysis.reference.tolist())   # 4 [0, 0]
-print(analysis.img(0), analysis.kappa(0))               # {0: 2, 1: 1} and one gauge entry
+print(analysis.img(0), analysis.kappa(0))               # {0: 2, 1: 1} {0: 2}: the image and one gauge entry
 ```
 
 ## How it works
@@ -6749,9 +6749,9 @@ def exact_correction(model, syndromes, hypothesis: Hypothesis, *, first_order=No
     import numpy as np
     from sdim.magic import Hypothesis, exact_correction, to_dem
 
-    dem = to_dem(circuit)
+    dem = to_dem(circuit)                   # the circuit of the example in compile_sampler
     detectors, observables = dem.sample(1, seed=1)
-    hypothesis = Hypothesis(np.array([0, 1]), np.array([3]), np.array([1]))   # row 3, once
+    hypothesis = Hypothesis(np.array([0, 1]), np.array([1]), np.array([1]))   # row 1, once
     result = exact_correction(dem, detectors, hypothesis)
     ```
 
