@@ -562,9 +562,11 @@ def test_poisoned_pool_gives_the_same_bytes(pool, q):
 
 
 # Imports the sdim the tests import (an installed wheel or the checkout), then this file by path.
+# The folder that holds tests comes last, so its sdim never replaces an installed one.
 _SUBPROCESS = """
-import hashlib, importlib.util, sys
+import hashlib, importlib.util, os, sys
 sys.path.insert(0, sys.argv[1])
+sys.path.append(os.path.dirname(os.path.dirname(sys.argv[2])))
 import sdim
 from sdim import _backend
 spec = importlib.util.spec_from_file_location("output_pool_tests", sys.argv[2])

@@ -437,8 +437,10 @@ def test_frame_kernels_compile_once_without_literal_specializations(tmp_path):
     sdim_root = os.path.dirname(os.path.dirname(os.path.abspath(program_module.__file__)))
     env = dict(os.environ)
     env["NUMBA_CACHE_DIR"] = str(tmp_path / "numba_cache")
+    here = os.path.dirname(os.path.abspath(__file__))
+    # The folder that holds tests comes last, so its sdim never replaces an installed one.
     env["PYTHONPATH"] = os.pathsep.join(
-        [os.path.dirname(os.path.abspath(__file__)), sdim_root] + [p for p in [env.get("PYTHONPATH")] if p])
+        [here, sdim_root] + [p for p in [env.get("PYTHONPATH")] if p] + [os.path.dirname(here)])
     script = ("import sdim.program, test_simulator_plumbing as t\n"
               f"assert sdim.program.__file__ == {program_module.__file__!r}, sdim.program.__file__\n"
               "t._check_frame_kernel_signatures()\n")
