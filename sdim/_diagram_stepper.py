@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from ._diagram_3d import _json
 from ._diagram_slices import _FAMILIES, _frame, _layers, _page, _point, _positions, _used
+from ._observable_sums import one_added_up
 from ._regions import _record_terms
 from .circuit import Circuit
 from .gatedata import feedback_label, parse_pauli_product
@@ -82,7 +83,7 @@ def _data(circuit: Circuit, coordinates, noise: bool, detector_coordinates=None)
     bare = Circuit(circuit.num_qudits, q, None, circuit.gate_data)
     bare.operations.extend(op for op in operations
                            if op.name in ("M", "M_X", "DETECTOR", "LOGICAL_OBSERVABLE"))
-    terms, detectors, observables = _record_terms(bare)
+    terms, detectors, observables = _record_terms(one_added_up(bare, places=False))
     return {"q": q, "at": _positions(circuit.num_qudits, coordinates, _used(layers)), "steps": steps, "records": total,
             "detectors": detectors, "observables": observables, "terms": {str(k): v for k, v in terms.items()},
             "fill": _FAMILIES, "marks": _marks(circuit, coordinates, detector_coordinates, detectors)}

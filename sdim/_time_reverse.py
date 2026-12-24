@@ -14,6 +14,7 @@ from __future__ import annotations
 import copy
 
 from ._flows import Flow, _require_prime
+from ._observable_sums import one_added_up
 from ._pauli import Pauli
 from ._program_arrays import program_arrays
 from ._regions import _record_terms
@@ -91,6 +92,7 @@ def time_reversed_for_flows(circuit: Circuit, flows=(), *, dont_turn_measurement
     """
     q = int(circuit.dimension)
     _require_prime(q)
+    circuit = one_added_up(circuit, places=False)
     gate, qa, qb, scalar = program_arrays(circuit, "time_reversed_for_flows")
     terms, num_detectors, num_observables = _record_terms(circuit)
     flows = [f if isinstance(f, Flow) else Flow(f, q) for f in flows]

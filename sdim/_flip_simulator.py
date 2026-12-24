@@ -18,6 +18,7 @@ import numpy as np
 
 from ._backend import _native, compile_operations, instruction_fields, is_store
 from ._lazy_jit import _kernel
+from ._observable_sums import one_added_up
 from ._pauli import Pauli
 from ._primes import isprime
 from ._program_arrays import program_arrays
@@ -755,6 +756,7 @@ class FlipSimulator:
         q = self.dimension
         if int(obj.dimension) != q:
             raise ValueError(f"the circuit has dimension {obj.dimension}, the simulator {q}")
+        obj = one_added_up(obj, places=False)
         made = _compiled(obj)
         self._grow(obj.num_qudits)
         width, word = self._width(), self._word()

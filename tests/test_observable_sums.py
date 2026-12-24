@@ -329,7 +329,7 @@ OUTPUTS = {
     "magic.output_state": lambda c: text_of(magic.output_state(c, [1])),
 }
 # These don't read observables, or give a circuit back whose instructions keep their indices.
-OTHERS = {"circuit.operations_of", "circuit_io.circuit_to_cirq_circuit", "circuit_io.cirq_statevector_from_circuit",
+OTHERS = {"circuit.has_gate", "circuit.operations_of", "circuit_io.circuit_to_cirq_circuit", "circuit_io.cirq_statevector_from_circuit",
           "examples.example_stages", "magic.without_noise", "magic.scale_noise", "magic.extract_frame",
           "magic.output_candidates", "magic.output_is_deterministic"}
 # `source`, `program` or `circuit` is something else here.
@@ -436,6 +436,14 @@ def internal(module: str, call):
     return lambda c, path: call(importlib.import_module(f"sdim.{module}"), c)
 
 
+def flips(circuit, path):
+    from sdim._flip_simulator import FlipSimulator
+    made = FlipSimulator(batch_size=64, num_qubits=3, seed=5, dimension=int(circuit.dimension))
+    made.do(circuit)
+    made.do(circuit)        # its lines are new observables
+    return made.num_observables, made.num_detectors, *arrays(made.get_observable_flips(), made.get_detector_flips())
+
+
 INTERNAL = {
     "loops": internal("_loop_text", lambda m, c: columns(from_stim(m.to_stim_loops(c))) if c.dimension == 2 else None),
     "regions": internal("_regions", lambda m, c: text_of(dict(m.detecting_regions(c, ignore_anticommutation_errors=True)))),
@@ -446,6 +454,10 @@ INTERNAL = {
     "converter": converted,
     "values": internal("_gate_facts", lambda m, c: text_of(m.reference_values(c))),
     "missing": internal("_fixed_records", lambda m, c: columns(m.missing_detectors(c))),
+    "flips": flips,
+    "reversed": internal("_time_reverse", lambda m, c: columns(m.time_reversed_for_flows(c)[0])),
+    "steps": internal("_diagram_stepper", lambda m, c: m.stepper_html(c)),
+    "generators": internal("_circuit_utilities", lambda m, c: columns(m.expand_to_generators(c))),
     "declared": internal("_fixed_records", lambda m, c: m.declared_detectors(c)),
 }
 
