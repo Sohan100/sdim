@@ -1217,7 +1217,7 @@ class StateSampler:
         self._next = 0
         self._pace = _Pace(self._cost)
         self._block = None  # (number, state after the faults, faults) of the last block with shots left
-        self._lock = threading.RLock()
+        self._lock = threading.RLock()      # for `under_lock`
         _samplers.add(self)
 
     def _walk_over(self, columns):
@@ -1279,8 +1279,7 @@ class StateSampler:
 
     def sample(self, shots: int, threads: int | None = None) -> tuple:
         """The next `shots` rows of the stream: (detectors, observables), and the decisions if there are any to give."""
-        from . import dem
-        from ._magic_sample import check_threads
+        from ._magic_sample import check_threads, under_lock
 
         threads = check_threads(threads)
         shots = operator.index(shots)
@@ -1289,51 +1288,46 @@ class StateSampler:
         kind = np.uint8 if self.dimension == 2 else np.uint32
         detectors = np.empty((shots, self.num_detectors), dtype=kind)
         observables = np.empty((shots, self.num_observables + (self.num_decisions or 0)), dtype=kind)
-        # No `with`: from Python 3.14 a signal handler can run between its __enter__ and its block, and the lock
-        # would stay held.
-        lock = self._lock
-        outer = lock._is_owned()        # a call inside a call: the outer one gives the lock back
-        try:
-            if not outer:
-                lock.acquire()          # in the `try`, for a signal handler that raises right after it
-            first, last = self._next, self._next + shots
-            low, high = first // _SHOTS, -(-last // _SHOTS)
-            if shots:
-                if threads is None:
-                    threads = dem._thread_count() if high - low > 1 else 1
-                threads, keep, tight = _room(self.dimension, self.width, high - low, threads, self._limit,
-                                             self._clean)
-                block = None
-
-                def part(number):
-                    # The shots of a block that this call or the next one splits.
-                    kept = self._whole(number)
-                    lo, hi = max(first, number * _SHOTS), min(last, (number + 1) * _SHOTS)
-                    self._engine.rows(kept[0], lo - number * _SHOTS, hi - number * _SHOTS, kept[1],
-                                      detectors[lo - first:hi - first], keep, tight, observables[lo - first:hi - first])
-                    return (number, *kept)
-
-                if first % _SHOTS:
-                    block = part(low)
-                    low += 1
-                if last % _SHOTS and low < high:
-                    high -= 1
-                    block = part(high)
-                if high > low:
-                    self._draw_whole(low, high, threads, keep, tight, detectors[low * _SHOTS - first:],
-                                     observables[low * _SHOTS - first:])
-            detectors, observables = (a.astype(self.dtype, copy=False) for a in (detectors, observables))
-            if shots and tight and hasattr(self._engine, "trim"):
-                self._engine.trim(1 << 23)
-            if shots:
-                # The last step, so a call that raised leaves the stream as it was.
-                self._next, self._block = last, block if last % _SHOTS else None
-        finally:
-            if not outer:
-                try:
-                    lock.release()
-                except RuntimeError:    # the lock was not taken, since `acquire` was interrupted
-                    pass
+        detectors, observables = under_lock(self._lock, self._fill, detectors, observables, threads)
         if self.num_decisions is None:
             return detectors, observables
         return detectors, observables[:, :self.num_observables], observables[:, self.num_observables:]
+
+    def _fill(self, detectors, observables, threads: int | None) -> tuple:
+        """The two arrays with the next rows of the stream, in the dtype of the sampler. The caller holds the lock."""
+        from . import dem
+
+        shots = len(detectors)
+        first, last = self._next, self._next + shots
+        low, high = first // _SHOTS, -(-last // _SHOTS)
+        if shots:
+            if threads is None:
+                threads = dem._thread_count() if high - low > 1 else 1
+            threads, keep, tight = _room(self.dimension, self.width, high - low, threads, self._limit,
+                                         self._clean)
+            block = None
+
+            def part(number):
+                # The shots of a block that this call or the next one splits.
+                kept = self._whole(number)
+                lo, hi = max(first, number * _SHOTS), min(last, (number + 1) * _SHOTS)
+                self._engine.rows(kept[0], lo - number * _SHOTS, hi - number * _SHOTS, kept[1],
+                                  detectors[lo - first:hi - first], keep, tight, observables[lo - first:hi - first])
+                return (number, *kept)
+
+            if first % _SHOTS:
+                block = part(low)
+                low += 1
+            if last % _SHOTS and low < high:
+                high -= 1
+                block = part(high)
+            if high > low:
+                self._draw_whole(low, high, threads, keep, tight, detectors[low * _SHOTS - first:],
+                                 observables[low * _SHOTS - first:])
+        detectors, observables = (a.astype(self.dtype, copy=False) for a in (detectors, observables))
+        if shots and tight and hasattr(self._engine, "trim"):
+            self._engine.trim(1 << 23)
+        if shots:
+            # The last step, so a call that raised leaves the stream as it was.
+            self._next, self._block = last, block if last % _SHOTS else None
+        return detectors, observables
