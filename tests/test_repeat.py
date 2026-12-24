@@ -346,6 +346,54 @@ def test_what_walk_yields_are_copies():
     assert circuit == round_of()
 
 
+def with_arrays():
+    table = np.zeros(16)
+    table[0], table[3] = 0.9, 0.1
+    circuit = Circuit(2, 2)
+    circuit.add_gate("N2", 0, 1, prob_dist=table)
+    circuit.add_gate("N1", 0, pauli_probs={"Z": 0.1})
+    append_repeat(circuit, CircuitRepeatBlock(2, round_of(2)))
+    return circuit, table
+
+
+@pytest.mark.parametrize("made", (False, True))
+def test_arrays_in_params_are_copied(made):
+    circuit, table = with_arrays()
+    block = CircuitRepeatBlock(2, circuit)
+    assert block == block and block == CircuitRepeatBlock(2, with_arrays()[0])
+    if made:
+        circuit.operations
+    for item in walk(circuit):
+        if type(item) is not CircuitRepeatBlock and "prob_dist" in item.params:
+            item.params["prob_dist"][3] = 0.7
+    assert table[3] == 0.1
+    circuit.operations[0].params["prob_dist"][3] = 0.5
+    assert next(walk(block.body_copy())).params["prob_dist"][3] == 0.1
+    assert block != CircuitRepeatBlock(2, circuit)
+
+
+@pytest.mark.parametrize("shared", (False, True))
+def test_walk_shows_the_circuit_of_the_call(shared):
+    circuit, _ = with_arrays()
+    other = circuit.copy() if shared else None
+    if shared:
+        other.operations
+    before = list(walk(circuit))
+    items = walk(circuit)
+    operations = circuit.operations if not shared else other.operations
+    operations[1].params["new"] = 1
+    operations[1].params["pauli_probs"].clear()
+    operations[0].params["prob_dist"][3] = 0.7
+    circuit.add_gate("H", 0)
+    got = list(items)
+    assert len(got) == len(before)
+    for a, b in zip(got, before):
+        if type(a) is CircuitRepeatBlock:
+            assert a == b
+        else:
+            assert str(a.params) == str(b.params)
+
+
 def test_walk_leaves_the_circuit_as_it_was():
     def made():
         circuit = round_of()

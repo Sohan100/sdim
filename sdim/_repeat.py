@@ -14,10 +14,31 @@ from __future__ import annotations
 import operator
 import sys
 
+import numpy as np
+
 from . import _ancilla
 from .circuit import (_LOOP_GATE, _MAX_ROWS, _ROW, _SHARED_ROUNDS, _AGAIN, Circuit, CircuitInstruction,
                       _OperationStore, _Shared)
 from .program import _circuit_lock
+
+
+def _same_value(a, b) -> bool:
+    """a == b for parameter values, of which some are arrays."""
+    if isinstance(a, np.ndarray) or isinstance(b, np.ndarray):
+        return np.array_equal(a, b)
+    if type(a) is dict and type(b) is dict:
+        return a.keys() == b.keys() and all(_same_value(a[key], b[key]) for key in a)
+    if type(a) in (list, tuple) and type(b) is type(a):
+        return len(a) == len(b) and all(map(_same_value, a, b))
+    return a is b or a == b
+
+
+def _same_item(a, b) -> bool:
+    """a == b for two items of a walk."""
+    if type(a) is CircuitInstruction and type(b) is CircuitInstruction:
+        x, y = a.__dict__, b.__dict__
+        return x.keys() == y.keys() and all(_same_value(x[key], y[key]) for key in x)
+    return a == b
 
 
 def _own(value):
@@ -28,7 +49,7 @@ def _own(value):
         return [_own(v) for v in value]
     if type(value) is tuple:
         return tuple(_own(v) for v in value)
-    return value
+    return value.copy() if isinstance(value, np.ndarray) else value
 
 
 def _copy_instruction(op) -> CircuitInstruction:
@@ -137,6 +158,10 @@ def _copy_circuit(circuit: Circuit) -> Circuit:
     return made
 
 
+def _same_items(a: list, b: list) -> bool:
+    return len(a) == len(b) and all(map(_same_item, a, b))
+
+
 class CircuitRepeatBlock:
     """
     A loop of a circuit: `body` run `repeat_count` times, as Stim's `CircuitRepeatBlock`.
@@ -195,7 +220,7 @@ class CircuitRepeatBlock:
             return NotImplemented
         a, b = self._body, other._body
         return ((self._count, self._tag, a.num_qudits, a.dimension)
-                == (other._count, other._tag, b.num_qudits, b.dimension) and self._items() == other._items())
+                == (other._count, other._tag, b.num_qudits, b.dimension) and _same_items(self._items(), other._items()))
 
     __hash__ = None
 
@@ -290,19 +315,18 @@ class _Walk:
 
 
 def _walk(circuit: Circuit):
+    # All that a later change in place can reach is copied here, before the first item is asked for.
     with _circuit_lock(circuit):
         source = circuit.__dict__.get("operations")
         walker = _Walk(circuit)
         if type(source) is _OperationStore and not source.closed:
             view = source.folded_store()
+            _private_params(view)
             if not (source.nodes and source.exposed()):
                 return walker.rows(view, 0, len(view.rows) >> 5)
-
-            def shared(nodes=tuple(view.nodes), covered=view.covered):
-                yield from walker.nodes(nodes)
-                yield from walker.rows(view, covered, len(view.rows) >> 5)
-            return shared()
-        return map(_copy_instruction, list(circuit.operations))
+            # The instructions that are shared can change at any time, so their items are made now.
+            return iter([*walker.nodes(tuple(view.nodes)), *walker.rows(view, view.covered, len(view.rows) >> 5)])
+        return iter([_copy_instruction(op) for op in circuit.operations])
 
 
 def walk(circuit: Circuit):
