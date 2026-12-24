@@ -198,6 +198,12 @@ def test_every_kernel_type_and_size_gives_the_same_rows(q, noisy):
                     out = np.full((count, plan.records), 77 % q, dtype=dtype)
                     own.fill(key, first, out, False, count == 700, isa)
                     assert (out == expected[first:first + count]).all(), (use_native, isa, first, count, dtype)
+                    if count in (65, 512):
+                        # Around the caches, into rows that begin at any value.
+                        room = np.full(out.size + 3, 77 % q, dtype=dtype)
+                        own.fill(key, first, room[3:].reshape(out.shape), False, True, isa)
+                        assert (room[3:].reshape(out.shape) == out).all(), (use_native, isa, first, count, dtype)
+                        assert (room[:3] == 77 % q).all()
                 if q == 2:
                     out = np.full((count, (plan.records + 7) // 8), 255, dtype=np.uint8)
                     own.fill(key, first, out, True, False, isa)

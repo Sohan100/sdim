@@ -390,6 +390,19 @@ SDIM_RR_INLINE void value_rows(const Plan& p, const Job& job, int64_t done, int6
             }
         }
     }
+    if (job.how == Write::stream) {
+        // A transposition into the output would read each of its lines from memory first.
+        s.rows.resize(words(n * 64));
+        auto* rows = reinterpret_cast<T*>(s.rows.data());
+        const auto size = static_cast<int64_t>(sizeof(T));
+        for (int64_t at = 0; at < count; at += 64) {
+            const int64_t now = std::min<int64_t>(count - at, 64);
+            transpose_rows(rec + at, S, n, now, rows, n);
+            write_residues(reinterpret_cast<const uint8_t*>(rows), static_cast<int>(size), n * size, now, 0, n, job.item, job.out + (done + at) * n * job.item,
+                           job.how, job.isa);
+        }
+        return;
+    }
     if (job.item == static_cast<int>(sizeof(T))) {
         transpose_rows(rec, S, n, count, reinterpret_cast<T*>(job.out) + done * n, n);
         return;
