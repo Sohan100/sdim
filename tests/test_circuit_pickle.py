@@ -376,7 +376,9 @@ def test_loops_cut_in_other_ways_are_equal_without_writing_them_out(monkeypatch)
 
 
 @pytest.mark.parametrize("seed", range(200))
-def test_noise_changes_are_those_of_the_lists(arrays, seed):
+@pytest.mark.parametrize("few", [0, 10 ** 9])
+def test_noise_changes_are_those_of_the_lists(arrays, monkeypatch, seed, few):
+    monkeypatch.setattr(circuit, "_FEW_CALLS", few)
     kept, read = _circuit(seed), _circuit(seed)
     loops = _loops(kept)
     read.operations
@@ -621,3 +623,88 @@ def test_both_ways_are_the_same_at_the_borders(monkeypatch, tmp_path, q, border,
         assert as_arrays == arrays_expected
         for name in taken:
             assert one_way[name] == taken[name], name
+
+
+def _nested(q, rounds, extra=0):
+    """10 operations in each round of loops in each other, with tags, tables, a sum of records and a detector."""
+    inner = Circuit(4, q)
+    inner.add_gate("H", 0, tag="a")
+    inner.add_gate("N1", [0, 1], pauli_probs={"X": 0.02})
+    inner.add_gate("N2", 0, 2, prob_dist=[0.9] + [0.0] * (q ** 4 - 2) + [0.1])
+    part = inner * 2
+    part.add_gate("M", 3)
+    part.add_gate("DETECTOR", rec="rec[-1]")
+    c = part * rounds
+    for _ in range(extra):
+        c.add_gate("X", 3)
+    return c
+
+
+CALLS = {
+    "scale_noise": lambda c: scale_noise(c, 5e-4), "without_noise": lambda c: c.without_noise(), "copy": copy.copy,
+    "deepcopy": copy.deepcopy, "dumps": lambda c: pickle.loads(pickle.dumps(c)), "==": lambda c: c == _nested(3, 1),
+    "to_stim": lambda c: to_stim(c) if c.dimension == 2 else None,
+}
+
+
+@pytest.mark.parametrize("q", [2, 3])
+@pytest.mark.parametrize("count", [40, 295, 300, 305, 65530, 65540])
+@pytest.mark.parametrize("name", CALLS)
+def test_a_call_leaves_the_circuit_it_reads_as_it_is(monkeypatch, name, count, q):
+    monkeypatch.setattr(circuit, "_SMALL_CALLS", -1)
+
+    def held(c):
+        store = c.__dict__["operations"]
+        made = [node.made is not None for node in store.leaves.values()]
+        return type(store), store.folded, store.exposed(), store.made is None, made, len(store.rows), len(store.qudits)
+
+    source, listed = _nested(q, count // 10, count % 10), _nested(q, count // 10, count % 10)
+    assert source.__dict__["operations"].folded
+    CALLS[name](_nested(q, 2))
+    source.__dict__["operations"].folded_store()        # packs the calls that wait
+    before = held(source)
+    result = CALLS[name](source)
+    assert held(source) == before and before[1:4] == (True, False, True)
+    assert len(listed.operations) == count
+    expected = CALLS[name](listed)
+    if name in ("scale_noise", "without_noise"):
+        assert result.__dict__["operations"].folded
+    if isinstance(result, Circuit):
+        assert _all(result) == _all(expected)
+    else:
+        assert result == expected
+    assert _all(source) == _all(listed)
+
+
+@pytest.mark.parametrize("seed", range(120))
+def test_the_list_that_is_not_kept(monkeypatch, seed):
+    """It has the same instructions as Circuit.operations, and the same of them are one object."""
+    monkeypatch.setattr(circuit, "_SMALL_CALLS", -1)
+    c = _circuit(seed)
+    store = c.__dict__["operations"]
+    fresh = Circuit(1, 2)
+    fresh.operations = store.listed()
+    assert c.__dict__["operations"] is store and not store.exposed()
+    other, loops = pickle.dumps(c), store.folded
+    # Without loops pickle makes the list of the circuit, as it always has.
+    assert not loops or c.__dict__["operations"] is store and store.folded and not store.exposed()
+    assert _all(fresh) == _all(c)
+    assert not {*map(id, fresh.operations)} & {*map(id, c.operations)}
+    assert pickle.dumps(c) == other
+
+
+def test_a_change_of_one_round_of_a_result_stays_there():
+    def text(times):
+        return from_stim(f"REPEAT {times} {{\nH 0\nPAULI_CHANNEL_1(0.1, 0, 0) 0 1\nM 0\n}}")
+
+    for times in (20, 200):
+        for made in (text, lambda times: _nested(2, times)):
+            for call in ("scale_noise", "deepcopy", "dumps"):
+                result, listed = CALLS[call](made(times)), made(times)
+                listed.operations
+                expected = CALLS[call](listed)
+                for c in (result, expected):
+                    changed = [op for op in c.operations if (op.params or {}).get("pauli_probs")]
+                    changed[0].params["tag"] = "new"
+                    changed[0].params["pauli_probs"][(1, 0)] = 0.5
+                assert _all(result) == _all(expected)
