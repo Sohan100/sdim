@@ -63,6 +63,15 @@ def test_a_born_difference_of_two_coins_at_q3(names):
     assert np.abs(shift - 1 / 3).max() > 0.1
 
 
+def test_a_born_record_at_q5():
+    """One record with a law that is not uniform, whose form has an entry off the diagonal as well."""
+    c = Circuit(1, 5)
+    for name in "H T M_X T T T X T_INV H M".split():
+        c.add_gate(name, 0)
+    law = joint_law(c, ["rec[1]"])
+    assert max(law.values()) > 0.3 and compare(c, ["rec[1]"], 1, 20_000)[0] == "born"
+
+
 def test_the_noiseless_test_is_exact():
     """A circuit without noise is refused exactly when its law is not uniform on a coset, and `compare` asks for both."""
     refused = 0
