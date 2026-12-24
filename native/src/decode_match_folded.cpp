@@ -47,10 +47,14 @@ struct MatchLevel {
     std::vector<int64_t> below;     // twice the distance to the detectors before lo
     std::vector<int64_t> above;     // and to those from hi on
     int64_t least = kInf;           // twice the least weight
+    int64_t most = 0;               // and twice the largest
 
     MatchLevel(const MatchTables& t, int64_t k, int64_t from, int64_t to)
         : tables(&t), passes(k), lo(from), hi(to), below(away(t, 0, from)), above(away(t, to, t.n)) {
-        for (const Arc& arc : t.arcs) least = std::min<int64_t>(least, arc.dist);
+        for (const Arc& arc : t.arcs) {
+            least = std::min<int64_t>(least, arc.dist);
+            most = std::max<int64_t>(most, arc.dist);
+        }
     }
 
     static std::vector<int64_t> away(const MatchTables& t, int64_t begin, int64_t end) {
@@ -141,6 +145,7 @@ class MatchSlider {
     struct Part {
         bool low, high;          // whether it keeps away from the detectors that do not repeat
         bool meets;
+        bool past;               // whether a dual got as far as the lists go
         std::vector<int32_t> events;
     };
 
@@ -154,10 +159,12 @@ class MatchSlider {
     std::vector<Record> records_;
     std::vector<int32_t> held_;
     std::vector<int32_t> group_, wait_, node_, name_;
+    std::vector<std::vector<int32_t>> again_groups_;    // of this window, still to be decoded again
     std::vector<int64_t> cap_;
     std::vector<Part> parts_;
     int64_t highest_ = -1;       // the last detector of any record
     int64_t largest_ = 0;        // the largest dual of any record
+    bool gathers_ = true;        // whether `gather` may take the events that wait
     int32_t read_ = 0;           // the events before it have been in a window
     int64_t taken_back_ = 0, windows_ = 0, again_ = 0;
     Interrupt interrupt_;
@@ -192,7 +199,8 @@ class MatchSlider {
 
     // Solves the events of group_ at one place of a level, and gives parts_ and dual_. No failure of it
     // would end on a longer graph, whose ends the duals do not reach here either.
-    Status solve(int32_t at, int64_t offset) {
+    // No dual grows above `radius`.
+    Status solve(int32_t at, int64_t offset, int64_t radius = kFarthest) {
         parts_.clear();
         if (group_.size() > static_cast<std::size_t>(kMaxEvents)) return kTooManyEvents;
         interrupt_(group_.size());
@@ -207,7 +215,7 @@ class MatchSlider {
             // A dual of half the way to the detectors that do not repeat is not used anyway.
             const int64_t half = std::min(offset == 0 ? kInf : level.below[node],
                                           offset == last_offset(level) ? kInf : level.above[node]) / 2;
-            cap_.push_back(half + (half & 1));
+            cap_.push_back(std::min(half + (half & 1), radius));
         }
         const int32_t k = static_cast<int32_t>(group_.size());
         const int64_t failed = matcher.solve_parts(k, node_.data(), cap_.data());
@@ -217,14 +225,15 @@ class MatchSlider {
             int32_t& name = name_[matcher.part(i)];
             if (name < 0) {
                 name = static_cast<int32_t>(parts_.size());
-                parts_.push_back({true, true, false, {}});
+                parts_.push_back({true, true, false, false, {}});
             }
             Part& part = parts_[name];
             part.events.push_back(i);
             const int64_t dual = matcher.dual(i);
             dual_[group_[i]] = dual;
-            part.low = part.low && clear_below(level, offset, node_[i], 2 * dual);
-            part.high = part.high && clear_above(level, offset, node_[i], 2 * dual);
+            part.past = part.past || dual >= kFarthest;
+            part.low = part.low && !part.past && clear_below(level, offset, node_[i], 2 * dual);
+            part.high = part.high && !part.past && clear_above(level, offset, node_[i], 2 * dual);
         }
         return kDone;
     }
@@ -310,6 +319,19 @@ class MatchSlider {
         records_.push_back(record);
     }
 
+    // Takes back the records that group_ meets and adds their events to it. False when it meets none.
+    bool take_back(int32_t at, int64_t offset) {
+        std::vector<int32_t> met;
+        each_meeting(at, offset, [&](int32_t, int32_t r) { met.push_back(r); });
+        for (const int32_t r : met) {
+            if (!records_[r].alive) continue;
+            records_[r].alive = false;
+            ++taken_back_;
+            group_.insert(group_.end(), held_.begin() + records_[r].begin, held_.begin() + records_[r].end);
+        }
+        return !met.empty();
+    }
+
     // Solves group_ together with every record that it meets, and keeps the parts.
     Status settle() {
         while (true) {
@@ -327,22 +349,91 @@ class MatchSlider {
                 const Status status = solve(at, offset);
                 if (status != kDone) return status;
                 bool inside = true;
-                for (const Part& part : parts_) inside = inside && part.low && part.high;
+                for (const Part& part : parts_) {
+                    if (part.past) return kListsEnd;
+                    inside = inside && part.low && part.high;
+                }
                 if (inside) break;
             }
-            std::vector<int32_t> met;
-            each_meeting(at, offset, [&](int32_t, int32_t r) { met.push_back(r); });
-            if (met.empty()) {
+            if (take_back(at, offset)) continue;
+            for (const Part& part : parts_) keep(part, at, offset);
+            return kDone;
+        }
+    }
+
+    // `settle` for events without a path to a boundary. An odd part of them has its partner elsewhere, and
+    // its duals would grow until they reach the ends of the graph. So the duals stop at a radius. If a part
+    // is odd then, it takes in what is near, and only if that is nothing the radius grows. `late(det)` says
+    // whether a part that starts at a detector may wait for the next window.
+    template <class L>
+    Status settle_without_boundary(L&& late) {
+        int64_t radius = std::min(4 * levels_[0].most, kFarthest);
+        while (true) {
+            std::sort(group_.begin(), group_.end());
+            again_ += static_cast<int64_t>(group_.size());
+            const int64_t first = det_[group_.front()], last = det_[group_.back()];
+            int32_t at = 0;
+            int64_t offset = 0;
+            bool odd = false;
+            for (;; ++at) {
+                if (at == static_cast<int32_t>(levels_.size())) return kLongerGraph;
+                const MatchLevel& level = levels_[at];
+                offset = middle(level, first, last);
+                if (first < low(level, offset) || last >= high(level, offset)) continue;
+                const Status status = solve(at, offset, radius);
+                if (status != kDone) return status;
+                bool inside = true;
+                odd = false;
+                for (const Part& part : parts_) {
+                    inside = inside && (part.past || (part.low && part.high));
+                    odd = odd || part.events.size() % 2 == 1;
+                }
+                if (inside) break;
+            }
+            if (take_back(at, offset)) continue;
+            if (!odd) {
                 for (const Part& part : parts_) keep(part, at, offset);
                 return kDone;
             }
-            for (const int32_t r : met) {
-                if (!records_[r].alive) continue;
-                records_[r].alive = false;
-                ++taken_back_;
-                group_.insert(group_.end(), held_.begin() + records_[r].begin, held_.begin() + records_[r].end);
+            if (gather(first, last, span(2 * radius))) continue;
+            // An odd part that starts late waits for events that have not been read.
+            std::vector<int32_t> left;
+            bool waits = false;
+            for (const Part& part : parts_) {
+                const bool goes = read_ < static_cast<int32_t>(det_.size()) && part.events.size() % 2 == 1 &&
+                                  late(det_[group_[part.events.front()]]);
+                for (const int32_t i : part.events) (goes ? wait_ : left).push_back(group_[i]);
+                waits = waits || goes;
             }
+            if (waits) {
+                std::sort(wait_.begin(), wait_.end());
+                group_.swap(left);
+                if (group_.empty()) return kDone;
+                gathers_ = false;
+                continue;
+            }
+            if (radius == kFarthest) return kListsEnd;
+            radius = std::min(2 * radius, kFarthest);
         }
+    }
+
+    // Adds the events within `around` of the detectors first .. last that have no record to group_: those that
+    // wait, those of the other groups of this window, and the next ones. False when there are none.
+    bool gather(int64_t first, int64_t last, int64_t around) {
+        const std::size_t before = group_.size();
+        const auto take = [&](std::vector<int32_t>& events) {
+            const bool near = std::any_of(events.begin(), events.end(), [&](int32_t e) {
+                return det_[e] >= first - around && det_[e] <= last + around;
+            });
+            if (!near) return;
+            group_.insert(group_.end(), events.begin(), events.end());
+            events.clear();
+        };
+        if (gathers_) take(wait_);
+        for (std::vector<int32_t>& events : again_groups_) take(events);
+        const int32_t count = static_cast<int32_t>(det_.size());
+        while (read_ < count && det_[read_] <= last + around) group_.push_back(read_++);
+        return group_.size() > before;
     }
 
     Status run() {
@@ -352,7 +443,6 @@ class MatchSlider {
             const int64_t at = (u - level.lo) / F.detectors - F.margin;
             return std::max<int64_t>(0, std::min(at, last_offset(level)));
         };
-        std::vector<std::vector<int32_t>> again;
         read_ = 0;
         wait_.clear();
         while (read_ < count || !wait_.empty()) {
@@ -360,12 +450,16 @@ class MatchSlider {
             const int64_t hi = high(level, offset);
             group_.swap(wait_);
             wait_.clear();
+            // `gather` may have read events behind this window.
+            const auto behind = std::find_if(group_.begin(), group_.end(), [&](int32_t e) { return det_[e] >= hi; });
+            wait_.assign(behind, group_.end());
+            group_.erase(behind, group_.end());
             while (read_ < count && det_[read_] < hi) group_.push_back(read_++);
             ++windows_;
             const Status solved = solve(0, offset);
             if (solved != kDone) return solved;
             each_meeting(0, offset, [&](int32_t i, int32_t) { parts_[name_[matchers_[0]->part(i)]].meets = true; });
-            again.clear();
+            again_groups_.clear();
             for (const Part& part : parts_) {
                 // The next window has to start later than this one.
                 const bool waits = !part.high && offset_of(det_[group_[part.events.front()]]) > offset;
@@ -373,14 +467,21 @@ class MatchSlider {
                     keep(part, 0, offset);
                     continue;
                 }
-                if (!waits) again.emplace_back();
-                std::vector<int32_t>& to = waits ? wait_ : again.back();
+                if (!waits) again_groups_.emplace_back();
+                std::vector<int32_t>& to = waits ? wait_ : again_groups_.back();
                 for (const int32_t i : part.events) to.push_back(group_[i]);
             }
             std::sort(wait_.begin(), wait_.end());
-            for (const std::vector<int32_t>& events : again) {
-                group_ = events;
-                const Status status = settle();
+            for (std::size_t i = 0; i < again_groups_.size(); ++i) {
+                if (again_groups_[i].empty()) continue;    // another group took its events
+                group_.swap(again_groups_[i]);
+                again_groups_[i].clear();
+                gathers_ = true;
+                const int64_t node = det_[group_[0]] - middle(level, det_[group_[0]], det_[group_[0]]) * F.detectors;
+                const Status status =
+                    level.tables->nodes[node].m1 < kFar
+                        ? settle()
+                        : settle_without_boundary([&](int64_t u) { return offset_of(u) > offset; });
                 if (status != kDone) return status;
             }
         }
