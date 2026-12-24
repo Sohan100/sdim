@@ -264,6 +264,7 @@ def run(args) -> None:
             note_dead(dead, r)
             if r["pass"] == 0 and r.get("wall", 0) > SLOW:
                 slow.add((r["tool"], r["circuit"], r["q"], r["step"]))
+    ahead = set() if args.ahead is None else decided(args.out, args.ahead)
     pythons = {"sdim": args.sdim, "qq": args.qq}
     env = dict(os.environ, OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1", MKL_NUM_THREADS="1",
                NUMBA_NUM_THREADS="1")
@@ -278,7 +279,7 @@ def run(args) -> None:
                         if step == "one_sample" and tool == "sdim":
                             continue
                         key = (tool, circuit, q, step, pass_)
-                        if key in done or pass_ and key[:4] in slow:
+                        if key in done or pass_ and key[:4] in slow or pass_ > 1 and key[1:4] in ahead:
                             continue
                         row = dict(tool=tool, circuit=circuit, q=q, step=step)
                         why = blocked(dead, row)
@@ -328,6 +329,28 @@ def blocked(dead, row) -> str | None:
     return None
 
 
+def decided(path, factor) -> set:
+    """Cells (circuit, q, step) where one tool's warm time in pass 0 is at least `factor` times the
+    other's, or only one tool finished. One repeat pass is enough for those."""
+    warm, cells = {}, set()
+    for line in open(path):
+        r = json.loads(line)
+        if r["pass"]:
+            continue
+        step = "one" if r["step"] == "one_sample" else r["step"]
+        cell = (r["circuit"], r["q"], step)
+        cells.add(cell)
+        if r.get("status") == "ok" and "warm" in r:
+            key = (r["tool"], cell)
+            warm[key] = min(r["warm"], warm.get(key, r["warm"]))
+    out = set()
+    for cell in cells:
+        a, b = warm.get(("sdim", cell)), warm.get(("qq", cell))
+        if a is None or b is None or max(a, b) >= factor * min(a, b):
+            out.add(cell)
+    return out
+
+
 def main() -> None:
     if len(sys.argv) > 1 and sys.argv[1] == "worker":
         tool, circuit, q, step, pass_ = sys.argv[2:7]
@@ -343,6 +366,7 @@ def main() -> None:
     ap.add_argument("--steps", nargs="+", default=STEPS)
     ap.add_argument("--passes", type=int, nargs="+", default=[0])
     ap.add_argument("--cpu", type=int, default=2)
+    ap.add_argument("--ahead", type=float, help="from pass 2 on, leave out cells decided by this factor")
     run(ap.parse_args())
 
 
