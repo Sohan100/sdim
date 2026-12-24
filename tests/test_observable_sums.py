@@ -11,7 +11,7 @@ import sys
 import numpy as np
 import pytest
 
-from sdim import Circuit, Program, _circuit_pickle, _observable_sums, magic, _streams
+from sdim import Circuit, Program, _circuit_pickle, _observable_sums, _streams, circuit_io, magic
 from sdim import circuit as _circuit
 from sdim.dem import DetectorErrorModel
 from sdim.magic import scale_noise
@@ -332,12 +332,12 @@ OUTPUTS = {
 }
 # These don't read observables, or give a circuit back whose instructions keep their indices.
 OTHERS = {"circuit.has_gate", "circuit.operations_of", "circuit_io.circuit_to_cirq_circuit", "circuit_io.cirq_statevector_from_circuit",
-          "examples.example_stages", "magic.without_noise", "magic.scale_noise", "magic.extract_frame",
+          "circuit_io.Snapshot", "examples.example_stages", "magic.without_noise", "magic.scale_noise", "magic.extract_frame",
           "magic.output_candidates", "magic.output_is_deterministic"}
 # `source`, `program` or `circuit` is something else here.
 NOT_CIRCUITS = {"attempts.sample_until_accept", "dem.ErrorMechanism", "dem.NoiseLocation", "dem_chain.ChainWalk.from_core",
                 "frame_events.event_frame", "frame_packed.native_setup", "magic.CliffordRecord", "magic.LineForm",
-                "magic.ErrorMechanism", "port.Result"}
+                "magic.ErrorMechanism", "port.Result", "port.Segment"}
 
 
 # Prints module.name of every public function of sdim with an argument that can be a circuit, under its first name.
@@ -378,6 +378,17 @@ def test_the_table_has_every_public_function_that_takes_a_circuit():
     # In a process of its own, since an import of sdim.frame_chain switches a sampler on.
     out = subprocess.run([sys.executable, "-c", PUBLIC], check=True, capture_output=True, text=True, timeout=300).stdout
     assert "dem.compile_unit_responses" in out.split() and set(out.split()) <= known
+
+
+@pytest.mark.parametrize("listed", (False, True))
+@pytest.mark.parametrize("q", QS)
+def test_a_snapshot_keeps_the_indices(q, listed):
+    text = "R 0 1\nM 0 1\nOBSERVABLE_INCLUDE(0) rec[-1]\nOBSERVABLE_INCLUDE(1) rec[-2]\n"
+    circuit = from_stim(text, q) + from_stim(text, q)
+    if listed:
+        assert circuit.operations
+    found = [op._stim_index for op in circuit_io.Snapshot(circuit).circuit().operations if op.name == "LOGICAL_OBSERVABLE"]
+    assert found == [0, 1, 0, 1]
 
 
 def answer(call, circuit, *more):

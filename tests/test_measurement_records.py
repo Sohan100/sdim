@@ -798,7 +798,7 @@ def test_a_noisy_circuit_with_many_gates_has_one_plan(q, monkeypatch):
     circuit.add_gate("M", [0, 1])
     made = []
     plan_of = _measurement_records.plan_of
-    monkeypatch.setattr(_measurement_records, "plan_of", lambda *args: made.append(1) or plan_of(*args))
+    monkeypatch.setattr(_measurement_records, "plan_of", lambda *args, **options: made.append(1) or plan_of(*args, **options))
     program = Program(circuit)
     # A list without the extension.
     store = circuit.__dict__["operations"] if _backend._native() is not None else None
