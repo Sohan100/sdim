@@ -2,7 +2,7 @@
 
 Part of the [sdim documentation](../README.md).
 
-This page fixes the random draws of a frame sampler that draws noise events, as [noise-events.md](noise-events.md) does for a detector error model. Lemmas, tables and the generator are those of that page. The draws depend on the circuit, q and the seed only. They never depend on which detectors a fault reaches. So a run forwards through the gates and a table made backwards from the detectors use the same draws and give the same rows. The frame samplers of `Program` use these rules with `SDIM_FRAME_EVENTS=1`, see [installation.md](installation.md). Without it seeded output is what it was.
+This page fixes the random draws of a frame sampler that draws noise events, as [noise-events.md](noise-events.md) does for a detector error model. Lemmas, tables and the generator are those of that page. The draws depend on the circuit, q and the seed only. They never depend on which detectors a fault reaches. So a run forwards through the gates and a table made backwards from the detectors use the same draws and give the same rows. The frame samplers of `Program` use these rules with `SDIM_FRAME_EVENTS=1`. Without it seeded output is what it was.
 
 ## What is drawn
 
