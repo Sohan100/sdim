@@ -15,7 +15,7 @@ per word (an XOR at q = 2) instead of a modular add per shot.  Measurement recor
 same way, one word per 64 shots per record, and the detectors are XORs (q = 2) or bit-sliced sums
 (q = 3) of record words, so a detector costs a few operations per 64 shots per term.
 
-Random numbers.  With SDIM_FRAME_CHAIN=1 every frame kernel draws the chain stream of `sdim.frame_chain`: each
+Random numbers.  With `frame_chain.ENABLED` every frame kernel draws the chain stream of `sdim.frame_chain`: each
 block of `_frame_block_size` shots draws its fills, in op order, from its own fill generator and
 the noise of each group of equal mechanisms from that group's own generators, all keyed by the
 stream's seed and the block.  The packed kernels draw the fills into their words and the noise

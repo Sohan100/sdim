@@ -30,6 +30,7 @@
 #include "dem_walk.hpp"
 #include "dem_chain.hpp"
 #include "frame_events.hpp"
+#include "poisson_rate.hpp"
 #include "xdem_one.hpp"
 #include "magic_plan.hpp"
 #include "magic_shots.hpp"
@@ -67,6 +68,7 @@ void bind_prime_power_frame(nb::module_& m);     // prime_power_frame.cpp
 void bind_symbol_shots(nb::module_& m); // symbol_shots.cpp
 void bind_feedback_rewrite(nb::module_& m); // feedback_rewrite.cpp
 void bind_tableau_algebra(nb::module_& m);  // tableau_algebra.cpp
+void bind_state_values(nb::module_& m);  // state_values.cpp
 }
 
 namespace {
@@ -1121,6 +1123,7 @@ NB_MODULE(_native, m) {
     sdim_native::bind_symbol_shots(m);
     sdim_native::bind_feedback_rewrite(m);
     sdim_native::bind_tableau_algebra(m);
+    sdim_native::bind_state_values(m);
     sdim_native::bind_output_pool(m);
     sdim_native::bind_text_write(m);
     sdim_native::bind_periods(m);
@@ -1134,6 +1137,7 @@ NB_MODULE(_native, m) {
     sdim_native::bind_frame_events(m);
     sdim_native::bind_poisson_rows(m);
     sdim_native::bind_poisson_build(m);
+    sdim_native::bind_poisson_rate(m);
     sdim_native::bind_frame_forward(m);
     sdim_native::bind_poisson_new(m);
     sdim_native::bind_frame_small(m);

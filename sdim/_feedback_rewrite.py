@@ -384,6 +384,9 @@ def rewrite(circuit: Circuit) -> Rewritten:
 
 # The state of `random` for the one reference shot of the frame sampler.
 _REFERENCE_STATE = random.Random(0).getstate()
+# What a Program draws from that state for the shot that a sampler of noise events leaves, and the state of its shot.
+_EVENTS_SEED = random.Random(0).getrandbits(64)
+_EVENTS_STATE = random.Random(_EVENTS_SEED).getstate()
 
 
 class _OneReference(Program):
@@ -392,10 +395,18 @@ class _OneReference(Program):
     fixed state of `random`, and keeps what it built: the frame simulator randomizes the outcomes
     around any one shot.  Later calls draw nothing from `random`, and do not check the rewritten
     circuit for changes: FeedbackProgram makes a new one where the original changes.
+
+    The samplers of noise events may draw its shots (`_own_frames`). They need no reference shot, and the
+    seed of the one that they leave is fixed here, so they too draw nothing from `random`.
     """
 
-    _own_frames = True
+    _own_frames = False
     kept = None                         # whether the frame cache is kept, None before it is built
+    events = False                      # whether an event sampler answered the call that checks the circuit
+
+    @staticmethod
+    def _reference_seed() -> int:
+        return _EVENTS_SEED
 
     def keep(self) -> bool:
         if self.kept is None:
@@ -411,10 +422,23 @@ class _OneReference(Program):
                 random.setstate(state)
                 np.random.set_state(noise_state)
             cache = self._frame_cache
-            self.kept = cache is not None
-            if self.kept:
+            state = self.__dict__
+            self.events = cache is None and (state.get("_record_plan") or state.get("_forward_plan")) is not None
+            self.kept = cache is not None or self.events
+            if cache is not None:
                 cache.matches = lambda program: True
         return self.kept
+
+    def _frame_shots(self, shots: int) -> tuple:
+        if not self.events:
+            return super()._frame_shots(shots)
+        # The frame simulator after a call with events, with the reference shot that keep() gives it.
+        state = random.getstate()
+        random.setstate(_REFERENCE_STATE)
+        try:
+            return super()._frame_shots(shots)
+        finally:
+            random.setstate(state)
 
     def _cached_frame_shots(self, cache, shots: int, detectors: bool) -> tuple:
         if not self.kept:
@@ -477,7 +501,7 @@ class FeedbackProgram:
             return                      # no reference shot: the last one stays, as with Program
         kept = (options.get("method", "frame") == "frame" and options.get("reference", "tableau") == "tableau"
                 and self._program.keep())
-        state = _REFERENCE_STATE if kept else random.getstate()
+        state = random.getstate() if not kept else _EVENTS_STATE if self._program.events else _REFERENCE_STATE
         if state != self._state or self._replayed is not self._frozen or not kept:
             self._state, self._replayed, self._shot = state, self._frozen, None
 

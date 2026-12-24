@@ -1,4 +1,4 @@
-"""Program.sample_measurements with SDIM_RECORD_FILLS=1: the law of whole records, the rows of the plain Python reference, and
+"""Program.sample_measurements with sdim._streams.EVENTS: the law of whole records, the rows of the plain Python reference, and
 what a call leaves behind."""
 
 import copy
@@ -11,7 +11,7 @@ from itertools import product
 import numpy as np
 import pytest
 
-from sdim import Circuit, Program, _backend
+from sdim import Circuit, Program, _backend, _streams
 from sdim import _measurement_records as records
 from sdim.tableau.tableau_prime import ExtendedTableau
 
@@ -27,9 +27,7 @@ PRIMES = (2, 3, 5, 7, 257, 65537, LARGE)
 
 @pytest.fixture(autouse=True)
 def record_fills(monkeypatch):
-    monkeypatch.setenv("SDIM_RECORD_FILLS", "1")
-    monkeypatch.delenv("SDIM_FRAME_CHAIN", raising=False)
-    monkeypatch.delenv("SDIM_FRAME_EVENTS", raising=False)
+    monkeypatch.setattr(_streams, "EVENTS", True)
 
 
 def seeded(seed):
@@ -133,10 +131,10 @@ def test_records_have_the_law_of_the_other_sampler(q, monkeypatch):
     for circuit in (random_circuit(q, 1, n=5, length=60), surface_like(q, 5, 3, 0.03)):
         seeded(5)
         rows = Program(circuit).sample_measurements(shots)
-        monkeypatch.delenv("SDIM_RECORD_FILLS")
+        monkeypatch.setattr(_streams, "EVENTS", False)
         seeded(6)
         other = Program(circuit).sample_measurements(shots)
-        monkeypatch.setenv("SDIM_RECORD_FILLS", "1")
+        monkeypatch.setattr(_streams, "EVENTS", True)
         n = rows.shape[1]
 
         def compare(a, b, where):
@@ -198,6 +196,12 @@ def test_every_kernel_type_and_size_gives_the_same_rows(q, noisy):
                     out = np.full((count, plan.records), 77 % q, dtype=dtype)
                     own.fill(key, first, out, False, count == 700, isa)
                     assert (out == expected[first:first + count]).all(), (use_native, isa, first, count, dtype)
+                    if count in (65, 512):
+                        # Around the caches, into rows that begin at any value.
+                        room = np.full(out.size + 3, 77 % q, dtype=dtype)
+                        own.fill(key, first, room[3:].reshape(out.shape), False, True, isa)
+                        assert (room[3:].reshape(out.shape) == out).all(), (use_native, isa, first, count, dtype)
+                        assert (room[:3] == 77 % q).all()
                 if q == 2:
                     out = np.full((count, (plan.records + 7) // 8), 255, dtype=np.uint8)
                     own.fill(key, first, out, True, False, isa)
@@ -416,7 +420,7 @@ def test_both_searches_leave_out_the_same_circuits(q, monkeypatch):
 
 @pytest.mark.skipif(not NATIVE or not hasattr(signal, "setitimer"), reason="needs the search in C++ and a timer")
 def test_signals_are_handled_during_the_search():
-    n = 600
+    n = 1000
     circuit = dense_circuit(LARGE, n, (MIXING, 0.0), (MIXING, 0.0))
     calls = []
 
@@ -558,16 +562,55 @@ def test_circuits_that_keep_the_other_sampler(monkeypatch):
         seeded(4)
         return Program(circuit).sample_measurements(50).tolist()
 
-    circuits = random_circuit(6, 1), random_circuit(2, 1)
-    circuits[1].add_gate("DETECTOR", expr="rec[-1]*rec[-2]")
-    found = [rows(circuit) for circuit in circuits]
-    monkeypatch.delenv("SDIM_RECORD_FILLS")
-    assert found == [rows(circuit) for circuit in circuits]
+    circuit = random_circuit(6, 1)
+    found = rows(circuit)
+    monkeypatch.setattr(_streams, "EVENTS", False)
+    assert found == rows(circuit)
+
+
+@pytest.mark.parametrize("q", (2, 3, 65537))
+@pytest.mark.parametrize("as_list", (False, True))
+@pytest.mark.parametrize("expr", ("rec[-1]*rec[-2]", "1 + rec[-1]", "rec[-1] // 2"))
+def test_the_records_do_not_depend_on_the_detectors(q, as_list, expr):
+    plain, other = random_circuit(q, 1), random_circuit(q, 1)
+    other.add_gate("DETECTOR", expr=expr)
+    other.add_gate("LOGICAL_OBSERVABLE", expr=expr)
+    if as_list:
+        assert plain.operations and other.operations
+    programs = Program(plain), Program(other)
+    for shots in (1, 50, 2000, 1):
+        rows = []
+        for program in programs:
+            seeded(4)
+            rows.append(program.sample_measurements(shots))
+        assert (rows[0] == rows[1]).all()
+        assert "_record_plan" in programs[1].__dict__
+    if not as_list and NATIVE:
+        plan = programs[1].__dict__["_record_plan"][1]
+        programs[1].sample_measurements(5)
+        assert programs[1].__dict__["_record_plan"][1] is plan
+
+
+@pytest.mark.parametrize("expr", ("rec[-90]", "rec[-1] +* 2", "nothing"))
+def test_a_wrong_detector_raises_as_with_the_other_sampler(expr, monkeypatch):
+    found = []
+    for fills in (True, False):
+        if not fills:
+            monkeypatch.setattr(_streams, "EVENTS", False)
+        circuit = random_circuit(3, 1)
+        try:
+            circuit.add_gate("DETECTOR", expr=expr)
+            Program(circuit).sample_measurements(4)
+        except Exception as error:
+            found.append((type(error), str(error)))
+        else:
+            found.append(None)
+    assert found[0] == found[1]
 
 
 @pytest.mark.parametrize("switch", ("0", "1"))
 def test_errors_are_those_of_the_other_sampler(switch, monkeypatch):
-    monkeypatch.setenv("SDIM_RECORD_FILLS", switch)
+    monkeypatch.setattr(_streams, "EVENTS", switch == "1")
     circuit = Circuit(1, 2)
     circuit.add_gate("M", 0)
     circuit.add_gate("DETECTOR", expr="rec[-2]")
@@ -582,7 +625,7 @@ def test_errors_are_those_of_the_other_sampler(switch, monkeypatch):
 
 
 def test_the_option_is_off_by_default(monkeypatch):
-    monkeypatch.delenv("SDIM_RECORD_FILLS")
+    monkeypatch.setattr(_streams, "EVENTS", False)
     program = Program(random_circuit(2, 1))
     program.sample_measurements(3)
     assert "_record_plan" not in program.__dict__
@@ -663,6 +706,53 @@ def test_a_repeated_circuit_is_seen(q, shots, shared_arrays):
         rounds = 2 * rounds + 1
 
 
+@pytest.mark.parametrize("q", (2, 3))
+@pytest.mark.parametrize("asked", ("before", "between", "after"))
+@pytest.mark.parametrize("shots", (1, 50, 1500))
+def test_params_that_somebody_asked_for_are_seen(q, asked, shots):
+    """The owner of a circuit can change a dict of params that its store has given out, at any time."""
+    circuit = Circuit(2, q)
+    circuit.add_gate("N1", 0, noise_channel="f", prob=0.3)
+    circuit.add_gate("M", [0, 1])
+    program = Program(circuit)
+
+    def same():
+        seeded(3)
+        rows = program.sample_measurements(shots)
+        seeded(3)
+        assert (rows == Program(circuit).sample_measurements(shots)).all()
+        return rows
+
+    def ask():
+        with _backend.shared_instruction_fields():
+            store = circuit.__dict__["operations"]
+            return next(block[4] for block in store.blocks if block[2] == 17) if _backend.is_store(store) else store[0].params
+    noise = ask() if asked == "before" else None
+    same()
+    if asked == "between":
+        noise = ask()
+    for _ in range(2):
+        same()
+    noise = noise or ask()
+    for prob in (1.0, 0.0, 1.0):
+        noise["prob"] = prob
+        for _ in range(3):
+            assert same()[:, 0].all() == (prob == 1.0)
+
+
+@pytest.mark.parametrize("noise", (False, True))
+@pytest.mark.parametrize("qudit", (7, 3, -4))
+def test_an_identity_outside_the_qudits_is_refused(noise, qudit):
+    circuit = Circuit(3, 3)
+    if noise:
+        circuit.add_gate("N1", 0, noise_channel="d", prob=0.1)
+    circuit.add_gate("I", qudit)
+    circuit.add_gate("M", 0)
+    for shots in (1, 600):
+        with pytest.raises(IndexError, match=f"I acts on qudit {qudit}, but the program has 3 qudits"):
+            Program(circuit).sample_measurements(shots)
+
+
 @pytest.mark.parametrize("shots", (1, 9, 600))
 def test_a_factor_changed_in_place_is_seen(shots):
     factor = np.array(1)
@@ -676,3 +766,94 @@ def test_a_factor_changed_in_place_is_seen(shots):
     factor[...] = 3
     for _ in range(2):
         assert (program.sample_measurements(shots) == 3).all()
+
+
+@pytest.mark.parametrize("q", (2, 3))
+def test_a_noisy_circuit_with_many_gates_has_one_plan(q, monkeypatch):
+    """Making the plan does not ask for the params of a noise gate, so the next calls can trust the kept plan."""
+    from sdim import _measurement_records
+
+    circuit = Circuit(2, q)
+    for k in range(4000):
+        circuit.add_gate("N1", k % 2, noise_channel="f", prob=0.001)
+        circuit.add_gate("CNOT", k % 2, 1 - k % 2)
+    circuit.add_gate("M", [0, 1])
+    made = []
+    plan_of = _measurement_records.plan_of
+    monkeypatch.setattr(_measurement_records, "plan_of", lambda *args: made.append(1) or plan_of(*args))
+    program = Program(circuit)
+    # A list without the extension.
+    store = circuit.__dict__["operations"] if _backend._native() is not None else None
+    before = None if store is None else len(store.params)
+    for shots in (1, 100, 1, 700):
+        program.sample_measurements(shots)
+    assert len(made) == 1 and (store is None or len(store.params) == before)
+    # A changed table is still seen.
+    circuit.operations[0].params["prob"] = 1.0
+    program.sample_measurements(1)
+    assert len(made) == 2
+
+
+@pytest.mark.skipif(_backend._native() is None, reason="the loops are those of the extension")
+def test_ends_of_packed_rows():
+    """Rows of every length up to nine bytes and around a cache line, and no byte after the last one."""
+    from sdim import _measurement_records_kernel as twin
+    from sdim._measurement_records import plan_of
+
+    for records in (*range(1, 73), 503, 512, 513, 520, 577, 641):
+        circuit = Circuit(2, 2)
+        for k in range(records):
+            circuit.add_gate("N1", 0, noise_channel="f", prob=0.4)
+            if k % 3 == 0:
+                circuit.add_gate("H", 0)
+            circuit.add_gate("M", 0)
+        plan = plan_of([circuit], 2, 2)
+        width, rng = plan.packed_width, np.random.default_rng(records)
+        for count in (5, 8, 9, 64, 70, 200):
+            det = rng.integers(0, 256, (count, (plan.rows.detectors() + 7) // 8), np.uint8)
+            if plan.rows.detectors() % 8:
+                det[:, -1] &= (1 << plan.rows.detectors() % 8) - 1
+            expected = np.empty((count, width), np.uint8)
+            twin.record_rows(plan, (3, 5), 0, det, expected, True)
+            for isa in _backend.native_supported_isas():
+                out = np.full((count + 1, width), 0xA5, np.uint8)
+                plan.rows.sample(3, 5, 0, count, det, out, True, isa, False)
+                np.testing.assert_array_equal(out[:count], expected)
+                assert (out[count] == 0xA5).all()
+
+
+@pytest.mark.parametrize("q", (2, 3, 7, 127, 131, 32749, 32771, 2147483629))
+def test_every_form_of_the_table_gives_the_same_relations(q):
+    """The search holds a large table as lists of entries. A limit of 0 bytes makes it do so for these circuits, and rows that fill
+    up get all of their columns, so both forms and the changes between them come up. The entries take one bit, two, 8, 16 or 32,
+    with loops for each instruction set. The numba kernel has a dict for each row."""
+    from sdim._measurement_records_kernel import record_relations
+
+    native = _backend._native()
+    if native is None:
+        pytest.skip("needs the extension")
+    rng = np.random.default_rng(q)
+    longest = count = 0
+    for n, rounds, per in ((1, 3, 4), (5, 4, 10), (40, 6, 40), (90, 4, 400), (200, 3, 1200), (300, 5, 300)):
+        gates = []
+        for _ in range(rounds):
+            code = rng.integers(1, 14, per)
+            a = rng.integers(0, n, per)
+            b = (a + 1 + rng.integers(0, max(n - 1, 1), per)) % n
+            two = (code >= 9) & (code <= 13)
+            keep = ~two | (a != b)
+            gates.append(np.stack([code, a, np.where(two, b, 0)], axis=1)[keep])
+            own = rng.permutation(n)[:max(1, n // 2)]
+            gates.append(np.stack([rng.choice([14, 15, 16], len(own), p=[.7, .15, .15]), own, 0 * own], axis=1))
+        arguments = n, q, np.concatenate(gates).astype(np.int64).reshape(-1), np.zeros(0, np.int64), 1 << 40, 1 << 28
+        small = native.record_relations(*arguments)
+        for isa in _backend.native_supported_isas():
+            for large in (0, 1 << 23):
+                made = native.record_relations(*arguments, large=large, isa=isa)
+                assert all(np.array_equal(x, y) for x, y in zip(small, made, strict=True)), (n, isa, large)
+        assert all(np.array_equal(x, y) for x, y in zip(small[:3], record_relations(*arguments), strict=True))
+        longest = max(longest, int(np.diff(small[0]).max(initial=0)))
+        count += len(small[0]) - 1
+    assert longest > 4 and count > 100
+    with pytest.raises(ValueError, match="instruction set"):
+        native.record_relations(*arguments, isa="mmx")

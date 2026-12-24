@@ -1,0 +1,27 @@
+"""
+Which random numbers the samplers draw.
+
+With EVENTS the samplers of `sdim.dem` and `sdim.program` draw noise events (docs/noise-events.md, docs/frame-events.md) and
+the records of `sdim._measurement_records`. Without it they draw the streams of sdim 2.0, so a seed gives the rows of 2.0.2.
+The law of a shot is the same either way. sdim reads EVENTS at every call. It is for the tests and for comparisons with 2.0.2,
+and no part of the public interface.
+
+The chain streams of `sdim.frame_chain.ENABLED` and `sdim.dem._CHAIN_STREAM`, which are off, go first.
+"""
+
+from ._primes import isprime
+
+EVENTS = False
+
+# Whether composite dimensions draw streams of their own as well. The frame shots then have one fixed reference shot (see
+# `sdim.program.Program._composite_frame_shots`), a tableau shot runs by the prime powers of q (`Program._parted_shot`), and
+# with EVENTS the samplers of noise events and records take composite q too. Off by default and internal, as EVENTS is.
+COMPOSITE = False
+
+
+def events_at(dimension: int) -> bool:
+    """
+    Whether shots of this dimension draw noise events when EVENTS is on. The records, the detectors and the error models of
+    a composite q change together, by COMPOSITE, so the detectors of a seed are always those of its records.
+    """
+    return COMPOSITE or isprime(int(dimension))

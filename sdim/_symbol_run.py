@@ -8,6 +8,8 @@ Every record of a noiseless circuit is an affine form mod q in the records that 
 The symbols u[0], u[1], ... are independent and uniform in [0, q), and each is a random record,
 in the order of the records.  random[r] is the symbol of record r, or -1 when the records before it
 fix it.  `SymbolRun` finds the forms in one run, and `sample` draws the symbols and adds up the forms.
+The symbols of the shots are the fills of docs/measurement-records.md, so that the shots are those that
+`sdim._measurement_records` has under the same key.
 sdim/tableau/SYMBOLIC.md has the method.
 
 sdim._native has the same kernels (native/src/symbol_run.cpp and symbol_shots.cpp), with equal results.
@@ -22,14 +24,12 @@ from . import _backend
 from ._lazy_jit import _kernel
 from ._pauli_direct import _store
 from ._pauli_run import _MUL, _SKIPPED, _GATE_IDS, _operations, mul_scalar
-from ._phase_space import _draw_ints, _fill_step, _seed_block
 from ._primes import isprime
 from .gatedata import feedback_label
 
 _M, _M_X, _RESET, _N1, _N2, _FEEDBACK = 14, 15, 16, 17, 18, 33
 # Shots per block, which shares its generators.
 BLOCK = 512
-_WORDS = BLOCK // 64
 _ERRORS = ("", "acts on qudit {a}{b}, which a circuit of {n} qudits does not allow",
            "acts on qudit {a} twice", "reads a record that is not there yet")
 
@@ -383,55 +383,62 @@ def _run(ends, gates, qudits, targets, first, second, n, q, resets, a, b, record
 
 
 # --------------------------------------------------------------------------
-# Shots.  Block k draws a row of BLOCK entries per symbol from generators seeded from (seed, k).
+# Shots.
+
+def _shots(q, key, first, last, symbols, constant, start, symbol, coef, out, packed):
+    """The numba twin of symbol_shots.cpp."""
+    from ._measurement_records_kernel import _fills
+    from .frame_packed import write
+
+    for at in range(first // 64 * 64, last, BLOCK):
+        lo, hi = max(first, at), min(last, at + BLOCK)
+        groups = (hi - at + 63) // 64
+        drawn = np.empty((symbols, groups if q == 2 else 64 * groups), dtype=np.uint64 if q == 2 else np.int64)
+        _fills(*map(np.uint64, key), at // 64, np.full(symbols, q, dtype=np.int64), _digit_words(q), q, drawn)
+        made = np.empty((len(constant), drawn.shape[1]), dtype=drawn.dtype)
+        if q == 2:
+            _bit_sums(constant, start, symbol, drawn, made)
+            rows = np.empty((hi - at, out.shape[1]), dtype=out.dtype)
+            write(made, made, 2, np.zeros(len(constant), dtype=np.int64), hi - at, rows, packed)
+            out[lo - first:hi - first] = rows[lo - at:]
+        else:
+            _value_sums(constant, start, symbol, coef, drawn, q, made)
+            out[lo - first:hi - first] = made[:, lo - at:hi - at].T
 
 
 @_kernel(nogil=True)
-def _shots(q, seed, first, last, symbols, constant, start, symbol, coef, out, packed):
-    records = constant.shape[0]
-    noise = np.zeros(4, dtype=np.uint64)
-    fill = np.zeros((4, 8), dtype=np.uint64)
-    buffer = np.zeros(8, dtype=np.uint64)
-    used = np.zeros(1, dtype=np.int64)
-    bits = np.zeros((symbols if q == 2 else 0, _WORDS), dtype=np.uint64)
-    # Only the entries of a block that are asked for stay in memory.
-    width = min(BLOCK, last - first)
-    ints = np.zeros((0 if q == 2 else symbols, width), dtype=np.uint32)
-    drawn = np.zeros(BLOCK, dtype=np.int64)
-    word = np.zeros(_WORDS, dtype=np.uint64)
-    total = np.zeros(width, dtype=np.int64)
-    for block in range(first // BLOCK, (last + BLOCK - 1) // BLOCK):
-        _seed_block(seed, block, noise, fill)
-        used[0] = 8
-        lo = max(first, block * BLOCK)
-        hi = min(last, (block + 1) * BLOCK)
-        if q == 2:
-            for s in range(symbols):
-                _fill_step(fill, bits[s])
-        else:
-            for s in range(symbols):
-                _draw_ints(fill, buffer, used, q, drawn)
-                for i in range(hi - lo):
-                    ints[s, i] = drawn[lo - block * BLOCK + i]
-        for r in range(records):
-            if q == 2:
-                word[:] = ~np.uint64(0) if constant[r] else np.uint64(0)
-                for k in range(start[r], start[r + 1]):
-                    for w in range(_WORDS):
-                        word[w] ^= bits[symbol[k], w]
-                for s in range(lo, hi):
-                    i = s - block * BLOCK
-                    bit = (word[i >> 6] >> np.uint64(i & 63)) & np.uint64(1)
-                    if packed:
-                        out[s - first, r >> 3] |= bit << np.uint64(r & 7)
-                    else:
-                        out[s - first, r] = bit
-                continue
-            total[:] = constant[r]
-            for k in range(start[r], start[r + 1]):
-                _add_row(total, ints[symbol[k]], coef[k], q)
-            for s in range(lo, hi):
-                out[s - first, r] = total[s - lo]
+def _bit_sums(constant, start, symbol, drawn, made):
+    for r in range(made.shape[0]):
+        made[r] = ~np.uint64(0) if constant[r] else np.uint64(0)
+        for k in range(start[r], start[r + 1]):
+            for w in range(made.shape[1]):
+                made[r, w] ^= drawn[symbol[k], w]
+
+
+@_kernel(nogil=True)
+def _value_sums(constant, start, symbol, coef, drawn, q, made):
+    for r in range(made.shape[0]):
+        made[r] = constant[r]
+        for k in range(start[r], start[r + 1]):
+            _add_row(made[r], drawn[symbol[k]], coef[k], q)
+
+
+def _digit_words(q):
+    """The words that hold the values of a symbol for 64 shots."""
+    from ._frame_draws import fill_words
+    from ._poisson_plan import values_per_word
+
+    return 1 if q == 2 else fill_words(values_per_word(q))
+
+
+def stream_key(seed: int) -> tuple:
+    """The two words that the generators of the shots start from, as sdim._measurement_records makes them."""
+    module = _backend._native()
+    if module is not None:
+        return module.seed_stream_key(seed)
+    from ._tasks import _stream_key
+
+    return _stream_key(seed)
 
 
 def circuit_arrays(circuit, *, noise: bool = True) -> tuple:
@@ -575,17 +582,17 @@ class SymbolRun:
             raise ValueError("seed must be in [0, 2**64).")
         if bit_packed and self.dimension != 2:
             raise ValueError("bit_packed needs dimension 2.")
-        module = _backend._choose(self._backend)
+        module, key = _backend._choose(self._backend), stream_key(seed)
         forms = self.constant, self.start, self.symbol, self._coef if module is not None else self.coef
         shape = shots, (self.num_records + 7) // 8 if bit_packed else self.num_records
         if module is not None:
             out = np.empty(shape, dtype=self.dtype)
             view = out.view(np.uint8) if out.size else np.empty((shots, shape[1] * out.itemsize), dtype=np.uint8)
-            module.symbol_shots(self.dimension, seed, first, first + shots, self.num_symbols, *forms, view,
+            module.symbol_shots(self.dimension, *key, _digit_words(self.dimension), first, first + shots, self.num_symbols, *forms, view,
                                 bool(bit_packed))
             return out
         out = np.zeros(shape, dtype=self.dtype)
-        _shots(self.dimension, np.uint64(seed), first, first + shots, self.num_symbols, *forms, out, bool(bit_packed))
+        _shots(self.dimension, key, first, first + shots, self.num_symbols, *forms, out, bool(bit_packed))
         return out
 
 

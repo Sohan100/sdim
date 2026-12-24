@@ -15,11 +15,11 @@ import threading
 
 import numpy as np
 
-from . import _backend, _composite_records
+from . import _backend, _composite_records, _streams
 from . import _frame_forward as frame
 from ._primes import isprime
 from ._sampling import _check_bit_packed, _sample_dtype
-from .circuit import _OperationStore, operations_of
+from .circuit import _ROW_TYPE, _OperationStore, operations_of
 from .tableau.tableau_composite import PendingWeyl, WeylTableau
 from .tableau.tableau_prime import PendingIdentity
 
@@ -53,11 +53,10 @@ class _Kinds(frame._Kinds):
                 self.tables = None      # nothing says when it changes
         return self.noise(params, gate == frame._N2)
 
-    def store_factor(self, head: tuple, value) -> tuple:
-        params = self.params(head, value)
+    def factor(self, params: dict) -> tuple:
         if frame._can_change(params):
-            self.tables = None
-        return self.factor(params)
+            self.tables = None          # as above, for the scalar of a MUL
+        return super().factor(params)
 
 
 class RecordPlan:
@@ -150,6 +149,23 @@ class RecordPlan:
 
 def plan_of(circuits: list, n: int, q: int, initial=None, use_native: bool = True) -> RecordPlan | None:
     """
+    `_plan_of` with the detectors read too, which finds what is wrong with them, and else without them. The records do not
+    depend on the detectors, so these can be any expressions.
+    """
+    plan = _plan_of(circuits, n, q, initial, use_native, True)
+    if plan is None and 2 <= q < 1 << 31 and isprime(q):
+        plan = _plan_of(circuits, n, q, initial, use_native, False)
+        if plan is not None:
+            from .program import Program, _check_record_references
+
+            # What the default sampler does before it draws, for its errors.
+            _check_record_references(circuits)
+            Program._build_ir(circuits, 1, sample_noise=False, num_qudits=n)
+    return plan
+
+
+def _plan_of(circuits: list, n: int, q: int, initial, use_native: bool, sums: bool) -> RecordPlan | None:
+    """
     The plan of circuits run one after the other on n qudits, or None for circuits that are left to the sampler with a
     reference shot: with something that `sdim._frame_forward` leaves out, or with very long relations.
 
@@ -159,6 +175,7 @@ def plan_of(circuits: list, n: int, q: int, initial=None, use_native: bool = Tru
         q (int): The dimension.
         initial: The initial tableau, a computational basis state, or None for all qudits in |0>.
         use_native (bool): False leaves out the extension.
+        sums (bool): Whether to read the detectors and observables, whose values the plan does not have.
     """
     if not 2 <= q < 1 << 31:
         return None
@@ -166,11 +183,11 @@ def plan_of(circuits: list, n: int, q: int, initial=None, use_native: bool = Tru
     native = _backend._native() if use_native else None
     kinds = arrays = made = None
     if native is not None and len(circuits) == 1:
-        made, kinds = _read_store(native, circuits[0], n, q)
+        made, kinds = _read_store(native, circuits[0], n, q, sums)
     if made is None:
         kinds = frame._Kinds(q)
         try:
-            arrays = frame._read_operations(circuits, n, q, kinds, use_native)
+            arrays = frame._read_operations(circuits, n, q, kinds, use_native, sums)
         except frame._Unusual:
             return None
         if native is not None:
@@ -214,7 +231,7 @@ def plan_of(circuits: list, n: int, q: int, initial=None, use_native: bool = Tru
     return RecordPlan(n, q, noise, relations, constants, tables)
 
 
-def _read_store(native, circuit, n: int, q: int) -> tuple:
+def _read_store(native, circuit, n: int, q: int, sums: bool = True) -> tuple:
     """
     A FrameForward that has read the store of a circuit, and its kinds, or None for those that `prepare` makes. (None, None)
     for a circuit that is a list, or that it leaves to `_read_operations`.
@@ -226,11 +243,15 @@ def _read_store(native, circuit, n: int, q: int) -> tuple:
         with store:
             store._packed()
             made, kinds = native.FrameForward(n, q), _Kinds(q)
+            if not sums:
+                made.leave_sums()
             found = made.read_plain(store, frame._plain_rate, kinds.fixed_factor)
             if found == 1:
                 return made, None
             if found == 2:
                 made = native.FrameForward(n, q)
+                if not sums:
+                    made.leave_sums()
                 if made.read(store, kinds.store_row, kinds.store_factor):
                     return made, kinds
     except frame._Unusual:
@@ -293,7 +314,7 @@ class RecordShots:
         """Writes the rows of the shots (first, count)."""
         first, count = records
         plan = self.plan
-        stream = out.nbytes >= frame._STREAM_BYTES
+        stream = _backend.streams(out.strides[0], out.nbytes)
         size = plan.piece
         if count > size:
             from ._lazy_jit import thread_count
@@ -301,7 +322,7 @@ class RecordShots:
             work = count * (plan.records / 32 + 20 * plan.noise.expected)
             threads = min(thread_count() if threads is None else threads, max(1, int(work / frame._THREAD_NS)))
             if threads > 1:
-                from .dem import _run_tasks
+                from ._tasks import _run_tasks
 
                 parts = min(4 * threads, -(-count // size))
                 edges = [min(count, -(-count // size) * i // parts * size) for i in range(parts + 1)]
@@ -312,7 +333,7 @@ class RecordShots:
 
 
 def _seed_key() -> tuple:
-    from .dem import _stream_key
+    from ._tasks import _stream_key
 
     seed = frame._draw_seed()
     native = _backend._native()
@@ -329,18 +350,16 @@ class _Pending(frame.PendingFrame):
 
 def _takes(q: int) -> bool:
     """Whether a Program takes its records from here. At composite q all samplers change together, with one switch."""
-    from . import program
-
-    return isprime(q) or program._FIXED_REFERENCE
+    return _streams.COMPOSITE or isprime(q)
 
 
 def _leave(program, plan: RecordPlan, initial) -> None:
     """Makes a shot without noise the program's last one, which waits until it is read."""
     state = program.__dict__
     if isprime(plan.q):
-        state["_pending_reference"] = _Pending(plan, random.getrandbits(64), initial)
+        state["_pending_reference"] = _Pending(plan, program._reference_seed(), initial)
     else:
-        state["_pending_reference"] = frame._pending(plan.noise, state["initial_tableau"])
+        state["_pending_reference"] = frame._pending(program, plan.noise, state["initial_tableau"])
     state["_reference_records"] = state["_measurement_results"] = None
     state.pop("_lazy_tableau", None)
     state["_stabilizer_tableau"] = None
@@ -360,8 +379,10 @@ def same_records(program, shots: int, dtype, bit_packed: bool):
         store = key[0]
         if (pending.plan is not plan.noise or pending.initial is not None or not pending.results or not pending.tableau
                 or type(state.get("initial_tableau")) is not PendingIdentity or type(store) is not _OperationStore
-                or operations_of(circuit) is not store or store.closed or store.folded
-                or len(store.rows) != key[1] or len(store.pending) != key[2] or circuit.dimension != plan.q
+                or circuit.__dict__.get("operations") is not store or store.closed
+                or store.folded or store.nodes and store.exposed()
+                or len(store.rows) != key[1] or len(store.pending) != key[2] or len(store.params) != key[3]
+                or circuit.dimension != plan.q
                 or bit_packed and plan.q != 2 or plan.tables and not plan.same_noise()):
             return None
         native = _backend._native()
@@ -371,7 +392,7 @@ def same_records(program, shots: int, dtype, bit_packed: bool):
         if plan._calls < 2:
             plan.expect(shots)
         start, gamma = native.seed_stream_key(frame._draw_seed())
-        state["_pending_reference"] = _Pending(plan, random.getrandbits(64), None)
+        state["_pending_reference"] = _Pending(plan, program._reference_seed(), None)
         out = np.empty((shots, plan.packed_width), np.uint8) if bit_packed else np.empty((shots, plan.records), dtype)
         isa, det = _backend.native_isa(), None
         if plan.noisy:
@@ -434,10 +455,41 @@ def record_sampler(program, shots: int, bit_packed: bool):
     plan.expect(shots)
     source = RecordShots(plan, _seed_key(), shots)
     _leave(program, plan, initial)
+    source.pending = program._pending_reference
 
     def compute(records, outs):
         source.fill(records, outs[0], bit_packed)
     return source, compute, (plan.records,)
+
+
+# The gate ids of the noise channels (sdim._symbol_run).
+_N1, _N2 = 17, 18
+
+
+def has_noise(circuit) -> bool:
+    """
+    Whether an open store without loops has a noise gate. Reading its gates in the usual way makes a dict for each noise
+    gate, which the store then lists as given out, so a kept plan would not be trusted. False for anything else, whose
+    gates are read.
+    """
+    store = operations_of(circuit)
+    if type(store) is not _OperationStore or store.closed or store.odd:
+        return False
+    with store:
+        store._packed()
+        if store.folded or store.closed:
+            return False
+        gates = np.frombuffer(bytes(store.rows), dtype=_ROW_TYPE)["gate"]
+        return bool(((gates == _N1) | (gates == _N2)).any())
+
+
+def _first_plan(circuits: list, n: int, q: int) -> RecordPlan | None:
+    """`first_plan` of sdim._form_shots, which is only loaded for circuits without noise, those that forms can serve."""
+    if any(map(has_noise, circuits)):
+        return plan_of(circuits, n, q)
+    from ._form_shots import first_plan
+
+    return first_plan(circuits, n, q)
 
 
 def _kept_plan(program, circuits: list, n: int, q: int, initial) -> RecordPlan | None:
@@ -448,18 +500,25 @@ def _kept_plan(program, circuits: list, n: int, q: int, initial) -> RecordPlan |
         return plan_of(circuits, n, q, initial)
     if type(store) is _OperationStore and not store.closed:
         # Rows are only added to an open store. A dict of a noise table can be changed by its owner, so it has a copy.
-        key = store, len(store.rows), len(store.pending), n, q
+        # So can that of any dict of params that somebody has asked for. The store adds those to its params.
+        # The sizes are read before the plan is made, since making it can ask for params too.
+        if store.pending:
+            with store:
+                store._packed()
+        key = store, len(store.rows), len(store.pending), len(store.params), n, q
         # A round more of a loop leaves the number of rows as it was, but then the store is folded again.
-        if kept is not None and kept[0][0] is store and not store.folded and kept[0][1:] == key[1:] and kept[1].same_noise():
+        if (kept is not None and kept[0][0] is store and not store.folded and kept[0][1:] == key[1:]
+                and kept[1].same_noise()):
             return kept[1]
-        plan = plan_of(circuits, n, q)
-        if plan is not None and plan.tables is not None and not store.closed:
-            program.__dict__["_record_plan"] = (store, len(store.rows), len(store.pending), n, q), plan
-            return plan
-    elif kept is not None and kept[0] == ("copy", n, q) and kept[2].same_circuits(circuits):
+        if not store.odd and dict not in map(type, store.params):
+            plan = _first_plan(circuits, n, q)
+            if plan is not None and plan.tables is not None and not store.closed:
+                program.__dict__["_record_plan"] = key, plan
+                return plan
+    if kept is not None and kept[0] == ("copy", n, q) and kept[2].same_circuits(circuits):
         return kept[1]
-    else:
-        plan = plan_of(circuits, n, q)
-    program.__dict__["_record_plan"] = None if plan is None else (("copy", n, q), plan, frame._snapshot(circuits))
+    copy_of = frame._snapshot(circuits)
+    plan = _first_plan(circuits, n, q)
+    program.__dict__["_record_plan"] = None if plan is None else (("copy", n, q), plan, copy_of)
     return plan
 

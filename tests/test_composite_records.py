@@ -26,10 +26,8 @@ DIMENSIONS = 4, 6, 8, 9, 12, 15, 16, 30, 36, 1000, 1000006, 2 ** 30, 46337 ** 2,
 
 @pytest.fixture(autouse=True)
 def composite_fills(monkeypatch):
-    monkeypatch.setenv("SDIM_RECORD_FILLS", "1")
-    monkeypatch.setattr(program, "_FIXED_REFERENCE", True)
-    monkeypatch.delenv("SDIM_FRAME_CHAIN", raising=False)
-    monkeypatch.delenv("SDIM_FRAME_EVENTS", raising=False)
+    monkeypatch.setattr("sdim._streams.EVENTS", True)
+    monkeypatch.setattr("sdim._streams.COMPOSITE", True)
 
 
 def divisors(q):
@@ -139,8 +137,8 @@ def test_records_have_the_law_of_the_default_sampler(q, monkeypatch):
         seeded(5)
         rows = Program(circuit).sample_measurements(shots)
         with monkeypatch.context() as patch:
-            patch.setenv("SDIM_RECORD_FILLS", "0")
-            patch.setattr(program, "_FIXED_REFERENCE", False)
+            patch.setattr("sdim._streams.EVENTS", False)
+            patch.setattr("sdim._streams.COMPOSITE", False)
             seeded(6)
             other = Program(circuit).sample_measurements(shots)
 
@@ -322,12 +320,12 @@ def test_wrong_arguments_are_refused():
 
 
 def test_the_switch_of_composite_dimensions(monkeypatch):
-    """Without it SDIM_RECORD_FILLS changes nothing at composite q."""
+    """Without it sdim._streams.EVENTS changes nothing at composite q."""
     c = random_circuit(6, 1)
-    monkeypatch.setattr(program, "_FIXED_REFERENCE", False)
+    monkeypatch.setattr("sdim._streams.COMPOSITE", False)
     rows = []
     for switch in "01":
-        monkeypatch.setenv("SDIM_RECORD_FILLS", switch)
+        monkeypatch.setattr("sdim._streams.EVENTS", switch == "1")
         seeded(4)
         p = Program(c)
         rows.append(p.sample_measurements(50))
@@ -338,9 +336,18 @@ def test_the_switch_of_composite_dimensions(monkeypatch):
 @pytest.mark.parametrize("fills", ("0", "1"))
 @pytest.mark.parametrize("q", (4, 6, 9, 12))
 def test_detectors_are_those_of_simulate(q, fills, monkeypatch):
-    """simulate(shots=n + 1) has the detectors of sample_detectors(n) under the same seeds, on a new program and on a kept one."""
-    monkeypatch.setenv("SDIM_RECORD_FILLS", fills)
-    for seed, circuit in enumerate([*(random_circuit(q, s) for s in range(6)), surface_like(q, 4, 3)]):
+    """
+    simulate(shots=n + 1) has the detectors of sample_detectors(n) under the same seeds, on a new program and on a kept one.
+    With the noise events a detector that is random without noise has other values, at a prime q too.
+    """
+    monkeypatch.setattr("sdim._streams.EVENTS", fills == "1")
+    compared = 0
+    for seed, circuit in enumerate([*(random_circuit(q, s) for s in range(20)), surface_like(q, 4, 3)]):
+        clean = Circuit(circuit.num_qudits, q)
+        clean.operations = [op for op in circuit.operations if op.gate_id not in (17, 18)]
+        same = [np.ones(rows.shape[1], bool) if fills == "0" else (rows == rows[0]).all(0)
+                for rows in Program(clean).sample_detectors(200)]
+        compared += sum(int(kept.sum()) for kept in same)
         kept = Program(circuit)
         kept.sample_measurements(5)
         kept.sample_detectors(5)
@@ -350,4 +357,20 @@ def test_detectors_are_those_of_simulate(q, fills, monkeypatch):
             for p in (Program(circuit), kept):
                 seeded(seed)
                 got = p.sample_detectors(n)
-                assert np.array_equal(got[0], detectors.T) and np.array_equal(got[1], observables.T)
+                for rows, want, columns in zip(got, (detectors, observables), same, strict=True):
+                    assert rows.shape == want.T.shape and np.array_equal(rows[:, columns], want.T[:, columns])
+    assert compared > 10
+
+
+@pytest.mark.parametrize("q", (4, 6, 9, 12))
+def test_the_first_shot_of_simulate_is_drawn(q, monkeypatch):
+    """It is one of the results, so it can't be the shot with fixed outcomes that the array calls leave."""
+    monkeypatch.setattr("sdim._streams.EVENTS", True)
+    c = Circuit(1, q)
+    c.add_gate("H", 0)
+    c.add_gate("M", 0)
+    seeded(0)
+    seen = np.zeros(q, dtype=int)
+    for _ in range(100 * q):
+        seen[Program(c).simulate(shots=2)[0][0][0][0].measurement_value] += 1
+    assert (abs(seen - 100) < 60).all()

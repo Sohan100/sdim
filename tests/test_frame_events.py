@@ -24,7 +24,7 @@ from .test_frame_packed import _noise, _random_circuit
 
 @pytest.fixture
 def previous_stream(monkeypatch):
-    """The stream before sdim.frame_chain's (SDIM_FRAME_CHAIN=0), whose runners EventRunner and
+    """The stream before sdim.frame_chain's (ENABLED = False), whose runners EventRunner and
     EventRunnerQ draw it: the tests of those runners run on it."""
     from sdim import frame_chain
     monkeypatch.setattr(frame_chain, "ENABLED", False)

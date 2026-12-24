@@ -18,15 +18,13 @@ from sdim._feedback_rewrite import (_REFERENCE_STATE, FeedbackProgram, _rewrite_
 from tests import _statevector
 from tests.test_phase_space_feedback import deferred
 
-@pytest.mark.parametrize("names", [("SDIM_FRAME_EVENTS",), ("SDIM_RECORD_FILLS",), ("SDIM_FRAME_EVENTS", "SDIM_RECORD_FILLS")])
 @pytest.mark.parametrize("q", (2, 3))
-def test_the_streams_leave_the_one_reference_shot(q, names, monkeypatch):
-    """Rows and shot are those of the default stream, so the state of `random` moves no row."""
+def test_the_streams_leave_the_one_reference_shot(q, monkeypatch):
+    """The state of `random` moves neither a row nor the shot, with the default stream and with the noise events."""
     c = corrected_memory(q)
-    calls = []
-    for on in ("0", "1"):
-        for name in names:
-            monkeypatch.setenv(name, on)
+    for on in (False, True):
+        calls = []
+        monkeypatch.setattr("sdim._streams.EVENTS", on)
         for seed in (1, 2):
             fed = FeedbackProgram(c)
             random.seed(seed)
@@ -37,8 +35,7 @@ def test_the_streams_leave_the_one_reference_shot(q, names, monkeypatch):
                 out += [fed.sample_measurements(shots), *fed.sample_detectors(shots), *fed.iter_measurements(shots)]
             assert random.getstate() == state and fed._program.kept
             calls.append((out, [[r.measurement_value for rounds in qudit for r in rounds] for qudit in fed.measurement_results]))
-    for out, shot in calls[1:]:
-        assert shot == calls[0][1] and all(map(np.array_equal, out, calls[0][0]))
+        assert calls[1][1] == calls[0][1] and all(map(np.array_equal, calls[1][0], calls[0][0]))
 
 
 GATES = ("H", "H_INV", "P", "X", "Z", "CNOT", "CZ", "SWAP")

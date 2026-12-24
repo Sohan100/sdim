@@ -132,7 +132,7 @@ def told(program, seed):
 
 def run(seed, edits, events, monkeypatch):
     rng = random.Random(seed)
-    monkeypatch.setenv("SDIM_FRAME_EVENTS", events)
+    monkeypatch.setattr("sdim._streams.EVENTS", events == "1")
     monkeypatch.setattr("sdim._frame_forward.takes_few", lambda store: True)
     done, objects = 0, 0
     while done < edits:

@@ -220,11 +220,12 @@ def counted_shot(core, seed: int, objects=()):
 _MOST_WRITTEN = 1 << 26
 
 
-def _share_shots(draw, count: int, size: int, columns: int, events: float) -> None:
-    """Calls draw(first, end) for `count` shots on some threads, by the rule of ForwardShots.fill."""
-    from ._frame_forward import _GATE_NS, _THREAD_NS
+def _share_shots(draw, count: int, size: int, columns: int, events: float, large: bool) -> None:
+    """Calls draw(first, end) for `count` shots on some threads, by the rule of ForwardShots.fill. `large` is q > 2."""
+    from ._frame_forward import _EVENT_NS, _ROW_NS, _THREAD_NS
 
-    threads = min(thread_count(), max(1, int((count / 64 * _GATE_NS * columns + 20 * count * events) / _THREAD_NS)))
+    work = count * events * _EVENT_NS[large] + count / 64 * columns * _ROW_NS[large]
+    threads = min(thread_count(), max(1, int(work / _THREAD_NS)))
     if threads <= 1:
         draw(0, count)
         return
@@ -240,7 +241,11 @@ def _facts(q: int, dtype) -> tuple:
     from ._frame_forward import _digits, _plain_rate, _slow_count
 
     dtype = _sample_dtype(dtype, q)
-    return dtype, dtype.itemsize, (_plain_rate, _slow_count, _share_shots, *_digits(q), rules.MAX_BLOCK_WORK, _MOST_WRITTEN)
+    share, large = _share_shots, q > 2
+
+    def shared(*args):
+        share(*args, large)
+    return dtype, dtype.itemsize, (_plain_rate, _slow_count, shared, *_digits(q), rules.MAX_BLOCK_WORK, _MOST_WRITTEN)
 
 
 def frame_shots(core, shots: int, seed: int, dtype="auto", objects=(), fixed: bool = False):
@@ -715,10 +720,10 @@ def any_core(circuit):
     return None if held is None else (held.core, held.objects)
 
 
-def few_detectors(circuit, shots: int, n: int, dtype, bit_packed: bool):
+def few_detectors(circuit, shots: int, n: int, dtype, bit_packed: bool, reference_seed=lambda: random.getrandbits(64)):
     """
     (detectors, observables, pending reference) of sdim._frame_forward.few_detectors from the object of the circuit, after a draw
-    from NumPy's and from Python's generator. None, with nothing drawn, for a circuit that the object or its frames can't take.
+    from NumPy's generator and the one of `reference_seed`. None, with nothing drawn, for a circuit that the object or its frames can't take.
     """
     held = held_core(circuit)
     if held is None:
@@ -740,7 +745,7 @@ def few_detectors(circuit, shots: int, n: int, dtype, bit_packed: bool):
     rows = frame_shots(core, shots, _draw_seed(), dtype, objects, True)
     if bit_packed:
         rows = tuple(np.packbits(part, axis=1, bitorder="little") for part in rows)
-    return *rows, PendingShot(core, random.getrandbits(64))
+    return *rows, PendingShot(core, reference_seed())
 
 
 def held_of(circuit):

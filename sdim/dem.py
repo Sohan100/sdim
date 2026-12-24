@@ -395,9 +395,10 @@ from ._gc import _gc_paused
 from ._model_store import ModelStore as _ModelStore
 from ._geometric import _skip_unit, log_keep as _log_keep
 from .dem_fast import _table_row
-from . import _backend
+from . import _backend, _streams
 from ._lazy_jit import _kernel, njit, thread_count as _thread_count
 from ._random import unread_draws
+from ._tasks import _run_tasks, _stream_key
 from ._sampling import (_MAX_SAMPLE_DIMENSION, _SAMPLE_DTYPES, _bit_packed_rows, _check_bit_packed,
                         _check_sample_dtype, _sample_dtype as _cached_sample_dtype)
 from .circuit import Circuit, _OperationStore
@@ -443,80 +444,14 @@ _MAX_PROB_DIST_ENTRIES = 10 ** 7
 _BACKWARD = True
 
 # Whether the samplers draw with the chain walk of `sdim.dem_chain`: another random stream of the
-# same law. Off unless SDIM_DEM_CHAIN is 1 when this module loads.
-_CHAIN_STREAM = _os.environ.get("SDIM_DEM_CHAIN", "") == "1"
-# Whether the DEM samplers draw noise events (`sdim._dem_event_sampler`), another random stream for the same
-# law. Off unless SDIM_DEM_EVENTS is 1 when this module loads. The chain walk goes first.
-_EVENT_STREAM = _os.environ.get("SDIM_DEM_EVENTS", "") == "1"
+# same law, which only tests turn on. It goes before the noise events of `sdim._streams.EVENTS`.
+_CHAIN_STREAM = False
+# `sdim._dem_event_sampler.start`, set on the first use, since that module imports this one.
+_EVENT_START = None
 
 
 def _sample_threads(blocks: int, shots: int, cost: float) -> int:
     return _thread_count() if blocks > 1 and shots * cost > _SAMPLE_PARALLEL_WORK else 1
-
-
-def _run_tasks(task, n_tasks: int, n_threads: int) -> None:
-    """
-    Calls task(i) for every i in range(n_tasks), on up to n_threads threads.
-
-    Each task should spend its time in a `nogil` numba kernel so the threads
-    run at the same time. Threads take the next task as they finish one, and
-    the calling thread works too. Every task writes only its own output, so
-    the result does not depend on the number of threads or on scheduling.
-
-    These are plain Python threads, started for this call and joined before it
-    returns. numba's `parallel=True` thread pool is not used: under the GNU
-    OpenMP layer it aborts processes forked after it has run, and under the
-    workqueue layer it aborts when two Python threads use it at once.
-
-    Raises:
-        BaseException: The first exception a task raised. The other threads
-            stop taking tasks, and all of them are joined first.
-    """
-    n_threads = min(n_threads, n_tasks)
-    if n_threads <= 1:
-        for i in range(n_tasks):
-            task(i)
-        return
-    lock = threading.Lock()
-    next_task = [0]
-    failures = []
-
-    def work():
-        try:
-            while True:
-                with lock:
-                    i = next_task[0]
-                    if i >= n_tasks or failures:
-                        return
-                    next_task[0] = i + 1
-                task(i)
-        except BaseException as e:
-            with lock:
-                failures.append(e)
-
-    threads = []
-    for _ in range(n_threads - 1):
-        thread = threading.Thread(target=work, name="sdim-dem-worker", daemon=True)
-        try:
-            thread.start()
-        except RuntimeError:
-            # No more threads can be started (for example at interpreter shutdown). The threads
-            # already running and this one share the remaining tasks.
-            break
-        threads.append(thread)
-    try:
-        work()
-    finally:
-        try:
-            for thread in threads:
-                thread.join()
-        except BaseException as e:
-            # Interrupted while waiting: make the workers stop after their current task.
-            with lock:
-                failures.append(e)
-            raise
-    if failures:
-        raise failures[0]
 
 
 def _padded_labels(labels, count) -> list:
@@ -2091,7 +2026,7 @@ class DetectorErrorModel:
                 _check_bit_packed(self.dimension)
             from ._dem_chain_sampler import sample_model
             return sample_model(self, shots, seed, dtype, postselect, bit_packed)
-        if _EVENT_STREAM:
+        if _streams.EVENTS and _streams.events_at(self.dimension):
             if bit_packed:
                 _check_bit_packed(self.dimension)
             from ._dem_event_sampler import sample_model
@@ -2291,7 +2226,8 @@ class DetectorErrorModel:
                 cannot be sampled.
         """
         self._refuse_sampling("compile_sampler")
-        if (not fast or _CHAIN_STREAM) and (_CHAIN_STREAM or not _EVENT_STREAM) and type(seed) is int and 0 <= seed < 1 << 64:
+        events = not _CHAIN_STREAM and _streams.EVENTS and _streams.events_at(self.dimension)
+        if (not fast or _CHAIN_STREAM) and not events and type(seed) is int and 0 <= seed < 1 << 64:
             sampler = _native_compiled_sampler(self, seed, dtype)
             if sampler is not None:
                 if fast:
@@ -3309,9 +3245,11 @@ class CompiledDemSampler:
             self.__class__ = ChainDemSampler
             self.__init__(dem, seed, dtype, fast=fast)
             return
-        if _EVENT_STREAM and not _CHAIN_STREAM and type(self) is CompiledDemSampler:
-            from ._dem_event_sampler import start
-            if start(self, dem, seed, dtype, fast):
+        if _streams.EVENTS and not _CHAIN_STREAM and type(self) is CompiledDemSampler and _streams.events_at(dem.dimension):
+            global _EVENT_START
+            if _EVENT_START is None:
+                from ._dem_event_sampler import start as _EVENT_START
+            if _EVENT_START(self, dem, seed, dtype, fast):
                 return
         self._dtype = _sample_dtype(dtype, dem.dimension)
         # The packed targets are fixed, so the widths of the arrays the kernel writes into must be too.
@@ -8569,26 +8507,6 @@ _SKIP_FREE_BITS = 11
 _MIX_MULT_1 = np.uint64(0xBF58476D1CE4E5B9)
 _MIX_MULT_2 = np.uint64(0x94D049BB133111EB)
 _MIX_SHIFTS = (np.uint64(30), np.uint64(27), np.uint64(31))
-
-
-def _stream_key(seed) -> tuple:
-    """
-    The SplitMix64 seed and gamma of a sampler stream, as Python ints below 2**64.
-
-    They come from the first 128 bits of the pool, the hashed entropy, of
-    the SeedSequence `seed` (made from `seed` unless it is one already): its
-    32-bit words 0 and 1 give the seed, low word first, and words 2 and 3
-    the gamma, made odd. As in Java's SplittableRandom, a gamma with fewer
-    than 24 changes between neighbouring bits, which mixes poorly, gets
-    every other bit flipped.
-    """
-    seq = seed if isinstance(seed, np.random.SeedSequence) else np.random.SeedSequence(seed)
-    # A SeedSequence with a larger pool_size mixes all its entropy into every pool word.
-    p0, p1, p2, p3 = seq.pool.tolist()[:4]
-    start, gamma = p0 | p1 << 32, p2 | p3 << 32 | 1
-    if (gamma ^ (gamma >> 1)).bit_count() < 24:
-        gamma ^= 0xAAAAAAAAAAAAAAAA
-    return start, gamma
 
 
 def _block_states(key, first: int, count: int) -> np.ndarray:

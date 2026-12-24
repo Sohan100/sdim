@@ -33,6 +33,7 @@ struct Numpy {
     PyObject* u64 = nullptr;
     PyObject* u8 = nullptr;
     PyObject* boolean = nullptr;
+    PyObject* dtype_name = nullptr;
     PyObject* u16 = nullptr;
     PyObject* u32 = nullptr;
     bool failed = false;
@@ -154,9 +155,28 @@ struct Numpy {
             return false;
         }
         f64 = got[0], i64 = got[1], i32 = got[2], u64 = got[3], u8 = got[4], boolean = got[5], u16 = got[6], u32 = got[7];
+        dtype_name = PyUnicode_InternFromString("dtype");
+        if (dtype_name == nullptr) {
+            PyErr_Clear();
+            Py_DECREF(fn);
+            failed = true;
+            return false;
+        }
         load_api();
         empty_fn = fn;     // last: set once everything it needs is in place
         return true;
+    }
+
+    // Whether `array` is an exact ndarray of float64 (`real`) or of int64, by its dtype object. False can be wrong.
+    bool has_dtype(PyObject* array, bool real) {
+        if (!ok() || array_type == nullptr || Py_TYPE(array) != array_type) return false;
+        PyObject* got = PyObject_GetAttr(array, dtype_name);
+        if (got == nullptr) {
+            PyErr_Clear();
+            return false;
+        }
+        Py_DECREF(got);
+        return got == (real ? f64 : i64);
     }
 
     template <typename T>

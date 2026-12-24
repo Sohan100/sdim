@@ -54,8 +54,8 @@ CALLS = {
 
 def ready(q, call, monkeypatch, fixed, make=circuit):
     run, events = CALLS[call]
-    monkeypatch.setenv("SDIM_FRAME_EVENTS", events)
-    monkeypatch.setattr(program, "_FIXED_REFERENCE", fixed)
+    monkeypatch.setattr("sdim._streams.EVENTS", events == "1")
+    monkeypatch.setattr("sdim._streams.COMPOSITE", fixed)
     random.seed(3)
     np.random.seed(4)
     p = Program(make(q))
@@ -168,7 +168,7 @@ def test_a_read_after_a_signal_in_the_shot(q, fixed, monkeypatch):
 
 def test_a_handler_that_uses_the_program(monkeypatch):
     """What is set or run in the middle of a read is newer than the shot, so it stays."""
-    p = ready(6, "detectors", monkeypatch, False)
+    p = ready(5, "detectors", monkeypatch, False)
     kept = p._pending_reference
     mine = object()
     shot = type(kept).shot
@@ -188,8 +188,8 @@ def test_a_handler_that_uses_the_program(monkeypatch):
 @pytest.mark.parametrize("q", [2, 3, 4, 6])
 def test_a_circuit_goes_with_its_program(q, events, fixed, monkeypatch, tmp_path):
     """After one call on a small circuit nobody else keeps it."""
-    monkeypatch.setenv("SDIM_FRAME_EVENTS", events)
-    monkeypatch.setattr(program, "_FIXED_REFERENCE", fixed)
+    monkeypatch.setattr("sdim._streams.EVENTS", events == "1")
+    monkeypatch.setattr("sdim._streams.COMPOSITE", fixed)
     write_circuit(circuit(q), "c.chp", directory=str(tmp_path))
     calls = [lambda p: p.sample_detectors(1), lambda p: p.sample_measurements(3), lambda p: p.simulate(),
              lambda p: (p.sample_detectors(2), p.stabilizer_tableau, p.measurement_results)]
@@ -212,8 +212,8 @@ def test_a_circuit_goes_with_its_program(q, events, fixed, monkeypatch, tmp_path
 @pytest.mark.parametrize("q", [4, 6, 9])
 def test_the_fixed_reference_of_a_circuit_from_text(q, monkeypatch, tmp_path):
     """A circuit that has only been read as an object leaves the shot that its instructions leave."""
-    monkeypatch.setenv("SDIM_FRAME_EVENTS", "1")
-    monkeypatch.setattr(program, "_FIXED_REFERENCE", True)
+    monkeypatch.setattr("sdim._streams.EVENTS", True)
+    monkeypatch.setattr("sdim._streams.COMPOSITE", True)
     write_circuit(circuit(q, 4, 5, expr=True), "c.chp", directory=str(tmp_path))
     names = ["stabilizer_tableau", "measurement_results"]
     seen = []

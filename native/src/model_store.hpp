@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "dem_parts.hpp"
+#include "numpy_out.hpp"
 
 // The arrays of a sdim._model_store.ModelStore, as the native code that makes its list or its text
 // reads them.
@@ -45,9 +46,13 @@ inline void write_chars(char*& at, const char* text, std::size_t size) {
 // Whether `first` (n + 1 numbers) splits `size` things into n ranges.
 inline bool splits(I64Span first, std::size_t n, std::size_t size) {
     if (first.n != n + 1 || first.p[0] != 0 || first.p[n] != static_cast<int64_t>(size)) return false;
-    for (std::size_t i = 0; i < n; ++i)
-        if (first.p[i + 1] < first.p[i]) return false;
-    return true;
+    // The sign bits of the numbers and of their differences, which do not overflow if no number is negative.
+    uint64_t wrong = 0;
+    for (std::size_t i = 0; i < n; ++i) {
+        const auto a = static_cast<uint64_t>(first.p[i]), b = static_cast<uint64_t>(first.p[i + 1]);
+        wrong |= a | (b - a);
+    }
+    return wrong >> 63 == 0;
 }
 
 // The mechanisms of a sdim._model_store.ModelStore: its columns (probability, first, offset, target,
@@ -65,12 +70,16 @@ struct ModelColumnsView {
         for (Py_ssize_t k = 0; k < 5; ++k) {
             // The buffer protocol, which costs a fraction of a cast to nb::ndarray.
             Py_buffer view;
-            if (PyObject_GetBuffer(PyTuple_GET_ITEM(columns, k), &view, PyBUF_C_CONTIGUOUS | PyBUF_FORMAT) != 0) {
+            PyObject* array = PyTuple_GET_ITEM(columns, k);
+            // NumPy writes a new format string for each array, so the usual types are told by their dtype object.
+            const bool known = numpy_out_detail::numpy().has_dtype(array, k == 0);
+            if (PyObject_GetBuffer(array, &view, PyBUF_C_CONTIGUOUS | (known ? 0 : PyBUF_FORMAT)) != 0) {
                 PyErr_Clear();
                 return false;
             }
-            const char kind = view.format != nullptr && view.format[0] != 0 && view.format[1] == 0 ? view.format[0] : 0;
-            const bool good = view.ndim == 1 && view.itemsize == 8 && (k == 0 ? kind == 'd' : kind == 'l' || kind == 'q') &&
+            const char kind = known ? 0 : view.format != nullptr && view.format[0] != 0 && view.format[1] == 0 ? view.format[0] : 0;
+            const bool good = view.ndim == 1 && view.itemsize == 8 &&
+                              (known || (k == 0 ? kind == 'd' : kind == 'l' || kind == 'q')) &&
                               reinterpret_cast<uintptr_t>(view.buf) % alignof(int64_t) == 0;
             data[k] = view.buf;
             n[k] = static_cast<std::size_t>(view.len) / 8;
@@ -89,10 +98,7 @@ struct ModelColumnsView {
 
     // Whether the `count` numbers at `ptr` split `size` things into n ranges.
     static bool splits(const int64_t* ptr, std::size_t count, std::size_t n, std::size_t size) {
-        if (count != n + 1 || ptr[0] != 0 || ptr[n] != static_cast<int64_t>(size)) return false;
-        for (std::size_t i = 0; i < n; ++i)
-            if (ptr[i + 1] < ptr[i]) return false;
-        return true;
+        return sdim_native::splits(I64Span{ptr, count}, n, size);
     }
 };
 

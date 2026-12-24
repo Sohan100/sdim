@@ -5,7 +5,7 @@ measurement outcomes.
 Every frame sampler (simulate's frame run, `Program.sample_measurements`, `sample_detectors`,
 `iter_detectors`, in numba and in sdim._native, at every q) draws the same numbers this way, so
 they give the same values, and `sample_detectors(shots)` the frame values of `simulate(shots + 1)`.
-The stream is experimental and used when `ENABLED` is true, which only SDIM_FRAME_CHAIN=1 sets. The
+The stream is experimental and used when `ENABLED` is true, which only tests set. The
 rows for a seed then differ. By default, and for a shot count beyond int64, the samplers draw the
 stream of `sdim.program._frame_ops`. A later release may remove the switch.
 
@@ -68,7 +68,6 @@ each gate's events at its op, and a detector sampler can XOR their detector mask
 
 from __future__ import annotations
 
-import os
 import struct
 
 import numpy as np
@@ -87,7 +86,7 @@ from .program import (
 )
 
 # Whether the frame samplers draw this stream (read when a _FrameStream is made).
-ENABLED = os.environ.get("SDIM_FRAME_CHAIN", "") == "1"
+ENABLED = False
 
 _GOLDEN = np.uint64(0x9E3779B97F4A7C15)
 _MIX1 = np.uint64(0xBF58476D1CE4E5B9)

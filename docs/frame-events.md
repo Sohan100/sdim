@@ -2,7 +2,7 @@
 
 Part of the [sdim documentation](../README.md).
 
-This page fixes the random draws of a frame sampler that draws noise events, as [noise-events.md](noise-events.md) does for a detector error model. Lemmas, tables and the generator are those of that page. The draws depend on the circuit, q and the seed only. They never depend on which detectors a fault reaches. So a run forwards through the gates and a table made backwards from the detectors use the same draws and give the same rows. The frame samplers of `Program` use these rules with `SDIM_FRAME_EVENTS=1`, see [installation.md](installation.md). Without it seeded output is what it was.
+This page fixes the random draws of a frame sampler that draws noise events, as [noise-events.md](noise-events.md) does for a detector error model. Lemmas, tables and the generator are those of that page. The draws depend on the circuit, q and the seed only. They never depend on which detectors a fault reaches. So a run forwards through the gates and a table made backwards from the detectors use the same draws and give the same rows. The detector samplers of `Program` use these rules when `sdim._streams.EVENTS` is true. That is a switch for tests, off by default, and without it seeded output is that of 2.0. These calls keep the sampler of 2.0 at composite q, for initial tableaus that are not a computational basis state, and with `reference="phase_space"`. A detector that is random without noise, linear or not, has other values in `sample_detectors` than in `simulate`, with the same law.
 
 ## What is drawn
 

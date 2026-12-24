@@ -1,5 +1,5 @@
 # Fingerprint keys changed by the chain walk of the DEM sampler (sdim/dem_chain.py), which is on only
-# with SDIM_DEM_CHAIN=1. The values are in fingerprints-chains.json. The list is that of the 1726 keys
+# with sdim.dem._CHAIN_STREAM on. The values are in fingerprints-chains.json. The list is that of the 1726 keys
 # of its time. Later keys of sdim.attempts, sdim.port and the magic decisions that draw their faults
 # with a CompiledDemSampler change too.
 # One walk then draws the rows of DetectorErrorModel.sample, CompiledDemSampler (every call and form,

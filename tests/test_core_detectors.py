@@ -51,7 +51,7 @@ def both(make, calls, monkeypatch):
     results = []
     for way in counted, lambda *args: None:
         with monkeypatch.context() as patch:
-            patch.setenv("SDIM_FRAME_EVENTS", "1")
+            patch.setattr("sdim._streams.EVENTS", True)
             patch.setattr(_circuit_core, "few_detectors", way)
             patch.setattr(_frame_forward, "takes_few", lambda store: True)
             results.append(told(Program(make()), calls))
@@ -104,7 +104,7 @@ def test_the_circuit_of_the_reference_shot():
 
 def test_a_change_after_the_call(monkeypatch):
     monkeypatch.setattr(_frame_forward, "takes_few", lambda store: True)
-    monkeypatch.setenv("SDIM_FRAME_EVENTS", "1")
+    monkeypatch.setattr("sdim._streams.EVENTS", True)
     c = Circuit(1, 3)
     c.add_gate("X", 0)
     c.add_gate("M", 0)
@@ -121,7 +121,7 @@ def test_a_change_after_the_call(monkeypatch):
 
 def test_tables_that_change(monkeypatch):
     monkeypatch.setattr(_frame_forward, "takes_few", lambda store: True)
-    monkeypatch.setenv("SDIM_FRAME_EVENTS", "1")
+    monkeypatch.setattr("sdim._streams.EVENTS", True)
     c = Circuit(1, 3)
     c.add_gate("N1", 0, pauli_probs={(1, 0): 1.0})
     c.add_gate("M", 0)
@@ -142,10 +142,10 @@ def test_the_first_shot_imports_no_error_model(tmp_path):
     circuit.add_gate("M", 0)
     circuit.add_gate("DETECTOR", expr="rec[-1]")
     write_circuit(circuit, str(path))
-    code = ("import sys; from sdim import Program, read_circuit; "
+    code = ("import sys; import sdim._streams; sdim._streams.EVENTS = True; from sdim import Program, read_circuit; "
             f"circuit = read_circuit({str(path)!r}); assert 'sdim._frame_forward' not in sys.modules; "
             "Program(circuit).sample_detectors(1); "
             "assert 'sdim._circuit_core' in sys.modules; assert 'sdim.dem' not in sys.modules")
     root = str(pathlib.Path(_backend.__file__).parents[1])
-    env = {**os.environ, "SDIM_FRAME_EVENTS": "1", "PYTHONPATH": root}
+    env = {**os.environ, "PYTHONPATH": root}
     subprocess.run([sys.executable, "-c", code], check=True, env=env)

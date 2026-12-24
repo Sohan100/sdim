@@ -1748,12 +1748,21 @@ struct ShotValues {
     // Runs without the GIL.
     ShotValues(SymbolCircuit circuit, Isa isa, U64 seed, I64 shot) {
         const I64 q = circuit.q;
-        SymbolDraws draws(static_cast<U32>(q), seed, shot);
-        circuit.draws = &draws;
         const RepeatedRows repeated({circuit.list, circuit.qudits, circuit.targets, circuit.first,
                                      circuit.second, circuit.rows});
         if (!repeated.stretches().empty()) circuit.repeated = &repeated;
         SymbolForms out;
+        I64 symbols = 0;
+        if (shot >= 64) {       // the first run counts them
+            SymbolDraws draws(static_cast<U32>(q), seed, 0);
+            circuit.draws = &draws;
+            error = run_circuit(circuit, out, where, isa);
+            if (error != SymbolError::none) return;
+            symbols = draws.count();
+            out = SymbolForms();
+        }
+        SymbolDraws draws(static_cast<U32>(q), seed, shot, symbols);
+        circuit.draws = &draws;
         error = run_circuit(circuit, out, where, isa);
         bytes = q < 128     ? bytes_of<std::uint8_t>(out.constant)
                 : q < 32768 ? bytes_of<std::uint16_t>(out.constant)
@@ -1844,7 +1853,14 @@ static bool core_values(const CircuitCore& core, bool resets, Isa isa, SymbolDra
 
 bool core_shot(const CircuitCore& core, bool resets, Isa isa, U64 seed, I64 shot, std::vector<U8>& bytes) {
     const I64 q = core.dimension();
-    SymbolDraws draws(static_cast<U32>(q), seed, shot);
+    I64 symbols = 0;
+    if (shot >= 64) {       // the first run counts them
+        SymbolDraws draws(static_cast<U32>(q), seed, 0);
+        SymbolForms unused;
+        if (!core_values(core, resets, isa, draws, nullptr, unused)) return false;
+        symbols = draws.count();
+    }
+    SymbolDraws draws(static_cast<U32>(q), seed, shot, symbols);
     SymbolForms out;
     if (!core_values(core, resets, isa, draws, nullptr, out)) return false;
     bytes = q < 128     ? bytes_of<std::uint8_t>(out.constant)

@@ -819,6 +819,11 @@ struct Resolved {
     StoreHint hint;           // where the last row of the call has its head and params
 };
 
+// Dicts no longer held by a Gates, released outside the watcher callback (where nothing is freed). It always has
+// room for the held_dicts dicts that all Gates hold, so that to give one up takes no memory.
+std::vector<PyObject*> to_release;
+std::size_t held_dicts = 0;
+
 // The gates of a gate map, in its order, as they were when watched: a gate's __dict__ can be
 // replaced (gate.__dict__ = ...) and its class changed (gate.__class__ = ...) without an event
 // from any watched dict, so kept lookups are used only while the gates they read have the same
@@ -833,19 +838,18 @@ struct Gates {
     PyTypeObject* type = nullptr;         // borrowed: of every gate
     unsigned int type_version = 0;
 
+    // Can raise std::bad_alloc, with no change.
     bool add(PyObject* gate, PyObject* dict) {
         PyObject** slot = _PyObject_GetDictPtr(gate);
         if (slot == nullptr || *slot != dict) {
             PyErr_Clear();
             return false;
         }
-        try {
-            if (kept.empty()) kept.reserve(64);     // for the usual table
-            kept.push_back({gate, slot, dict});
-        } catch (const std::bad_alloc&) {
-            return false;       // the table is then not kept
-        }
+        const std::size_t room = to_release.size() + held_dicts + 1;
+        if (to_release.capacity() < room) to_release.reserve(2 * room);
+        kept.push_back({gate, slot, dict});
         Py_INCREF(dict);
+        ++held_dicts;
         return true;
     }
     // Whether the first n gates still have their __dict__ and type (whose version is unchanged).
@@ -867,23 +871,19 @@ struct Gates {
     }
 };
 
-// Dicts no longer held by a Gates, released outside the watcher callback (where nothing is freed).
-std::vector<PyObject*> to_release;
-
-// on_dict_event calls this too, so no exception may go out. Without memory for the list the dicts are never freed.
 void retire(Gates& g) noexcept {
-    try {
-        for (const Gates::Kept& k : g.kept) to_release.push_back(k.dict);
-    } catch (const std::bad_alloc&) {
-    }
+    for (const Gates::Kept& k : g.kept) to_release.push_back(k.dict);   // it has the room (see add)
+    held_dicts -= g.kept.size();
     g = Gates();
 }
 
 void release_retired() {
-    if (to_release.empty()) return;
-    std::vector<PyObject*> old;
-    old.swap(to_release);
-    for (PyObject* d : old) Py_DECREF(d);
+    // One by one, as a release can retire more. The room stays.
+    while (!to_release.empty()) {
+        PyObject* dict = to_release.back();
+        to_release.pop_back();
+        Py_DECREF(dict);
+    }
 }
 
 struct Table {
@@ -1008,15 +1008,14 @@ bool watch(PyObject* dict) {
     }
     try {
         table.watched.push_back(dict);
-    } catch (const std::bad_alloc&) {   // the callers are plain C functions
+    } catch (const std::bad_alloc&) {
         PyDict_Unwatch(watcher, dict);
         return false;
     }
     return true;
 }
 
-// Watches the gate table of gate_data: valid when every gate is plain with int id and arity.
-void build_table(PyObject* gate_data) {
+void watch_table(PyObject* gate_data) {
     drop_table();
     if (watcher < 0) return;
     Py_INCREF(gate_data);
@@ -1078,6 +1077,16 @@ void build_table(PyObject* gate_data) {
             table.valid = false;
             return;
         }
+    }
+}
+
+// Watches the gate table of gate_data: valid when every gate is plain with int id and arity, and there is the
+// memory for it.
+void build_table(PyObject* gate_data) {
+    try {
+        watch_table(gate_data);
+    } catch (const std::bad_alloc&) {
+        table.valid = false;    // calls go on without it, and drop_table clears what it has
     }
 }
 
@@ -1283,6 +1292,35 @@ PyObject* append_known(PyObject*, PyObject* const* args, Py_ssize_t nargs) {
     Py_RETURN_FALSE;
 }
 
+// append_rows(circuit, rows, start) -> int: append_known for the calls (gate name, control, target, params or
+// None) of the list rows from start on. The index of the first item it leaves to Python, or len(rows).
+PyObject* append_rows(PyObject*, PyObject* const* args, Py_ssize_t nargs) {
+    if (nargs != 3 || !PyList_CheckExact(args[1])) {
+        PyErr_SetString(PyExc_TypeError, "append_rows takes a circuit, a list and an int");
+        return nullptr;
+    }
+    Py_ssize_t at = PyLong_AsSsize_t(args[2]);
+    if (at < 0) {
+        if (!PyErr_Occurred()) PyErr_SetString(PyExc_ValueError, "append_rows starts at 0 or later");
+        return nullptr;
+    }
+    // The size is read each time: a call can run Python code.
+    for (; known_calls != nullptr && at < PyList_GET_SIZE(args[1]); ++at) {
+        nb::object item = nb::borrow(PyList_GET_ITEM(args[1], at));
+        if (!PyTuple_CheckExact(item.ptr()) || PyTuple_GET_SIZE(item.ptr()) != 4) break;
+        PyObject* given = PyTuple_GET_ITEM(item.ptr(), 3);
+        if (given != Py_None && !PyDict_CheckExact(given)) break;
+        // A copy, as the ** of a call makes: the defaults are added to it and the row can keep it.
+        nb::object params = nb::steal(given == Py_None ? PyDict_New() : PyDict_Copy(given));
+        if (!params.is_valid()) return nullptr;
+        const int done = append(args[0], PyTuple_GET_ITEM(item.ptr(), 0), PyTuple_GET_ITEM(item.ptr(), 1),
+                                PyTuple_GET_ITEM(item.ptr(), 2), params.ptr());
+        if (done < 0) return nullptr;
+        if (!done) break;
+    }
+    return PyLong_FromSsize_t(at);
+}
+
 bool intern_names() {
     if (s_gate_map != nullptr) return true;
     struct { PyObject** slot; const char* text; } names[] = {
@@ -1389,15 +1427,20 @@ void register_copy(PyObject* gate_data, PyObject* gate_map, PyObject* alias_map,
     gates.type_version = version_of(gate_type);
     Py_ssize_t pos = 0;
     PyObject *k, *gate;
-    while (ok && PyDict_Next(gate_map, &pos, &k, &gate)) {
-        PyObject* gate_fields = Py_TYPE(gate) == gate_type ? dict_of(gate) : nullptr;
-        ok = gate_fields != nullptr && PyDict_CheckExact(gate_fields) && PyDict_Watch(watcher, gate_fields) == 0
-             && gates.add(gate, gate_fields);
-        if (ok) {
-            PyObject* defaults = PyDict_GetItemWithError(gate_fields, s_defaults);
-            ok = defaults != nullptr
-                 && (defaults == Py_None || (PyDict_CheckExact(defaults) && PyDict_Watch(watcher, defaults) == 0));
+    try {
+        gates.kept.reserve(PyDict_GET_SIZE(gate_map));
+        while (ok && PyDict_Next(gate_map, &pos, &k, &gate)) {
+            PyObject* gate_fields = Py_TYPE(gate) == gate_type ? dict_of(gate) : nullptr;
+            ok = gate_fields != nullptr && PyDict_CheckExact(gate_fields) && PyDict_Watch(watcher, gate_fields) == 0
+                 && gates.add(gate, gate_fields);
+            if (ok) {
+                PyObject* defaults = PyDict_GetItemWithError(gate_fields, s_defaults);
+                ok = defaults != nullptr
+                     && (defaults == Py_None || (PyDict_CheckExact(defaults) && PyDict_Watch(watcher, defaults) == 0));
+            }
         }
+    } catch (const std::bad_alloc&) {
+        ok = false;
     }
     if (!ok) {
         PyErr_Clear();
@@ -1505,6 +1548,9 @@ PyMethodDef methods[] = {
     {"append_known", (PyCFunction)(void (*)(void))guarded<append_known>, METH_FASTCALL,
      "append_known(circuit, gate_name, control, target, kwargs): the block of a known add_gate or "
      "add_gates call (see sdim.circuit._KNOWN_CALLS), appended; False for a call that Python handles."},
+    {"append_rows", (PyCFunction)(void (*)(void))guarded<append_rows>, METH_FASTCALL,
+     "append_rows(circuit, rows, start): append_known for a list of calls (see sdim.circuit.Circuit._append_rows); "
+     "the index of the first one that Python handles, or the length of the list."},
     {"circuit_append_configure", (PyCFunction)(void (*)(void))guarded<configure>, METH_FASTCALL,
      "Gives append_known _KNOWN_CALLS, GateData, Circuit, _OperationStore, the globals of sdim.circuit "
      "and GateData.get_gate_name (and optionally get_gate_id) as sdim.gatedata defines them."},

@@ -45,7 +45,7 @@ The key is that of the events, made from one 64-bit draw of NumPy's global gener
 
 The same law comes out of two other forms, and both also need one reference only.
 
-1. **Frames with fills.** Every fill goes through the gates to the records that it reaches. That is the sampler of `SDIM_FRAME_EVENTS=1` for records. It draws a fill for each qudit and each measurement, though most of them reach no record.
+1. **Frames with fills.** Every fill goes through the gates to the records that it reaches. The frame sampler of [frame-events.md](frame-events.md) can do that for records. It draws a fill for each qudit and each measurement, though most of them reach no record.
 2. **A product.** Give every random outcome a symbol. Then $m = S C^T + b + F$, with fresh random symbols $S$ for each shot, a fixed matrix $C$, and the flips $F$ that the noise makes in each record.
 
 The relations are this product with the substitution left undone. A fixed record is written with earlier records and not with symbols, and so its noise part is a detector and not a flip. A fault flips every later record of a check but only one or two detectors, so the noise part stays short in a long memory. In the table, a term is one row of bits added to another.
@@ -67,11 +67,24 @@ The factors of a sum are also a product of Pauli operators. Its phase gives the 
 
 In a large random circuit a fill reaches about half of the sums, and each of them has many records. So the search in C++ keeps a long sum as a row with an entry for each record, which is one bit at q = 2 and 32 bits at the other q. The search for sums that more than one other sum clears stops after $2^{28}$ entries at q = 2 and $2^{22}$ at the other q. In the memory circuits above, relations do not get shorter with more.
 
-A circuit keeps the default sampler if its relations have more than $2^{22}$ terms and 64 more for each gate that acts, where a measurement counts as a gate. There is no other limit on the work. The search in C++ and the one in numba take the same steps in the same order, so they find the same relations and count the same terms. A seed then gives the same rows with and without the extension, also for circuits near the limit.
+A circuit with noise keeps the default sampler if its relations have more than $2^{22}$ terms and 64 more for each gate that acts, where a measurement counts as a gate. There is no other limit on the work. The search in C++ and the one in numba take the same steps in the same order, so they find the same relations and count the same terms. A seed then gives the same rows with and without the extension, also for circuits near the limit.
+
+## Relations with random records only
+
+Without noise there is a second way to relations. One run through the circuit keeps each random outcome as a symbol ([SYMBOLIC.md](../sdim/tableau/SYMBOLIC.md)), and gives every fixed record as a constant plus random records. We call this the form of the record. A form is a relation too, and it uses the same fills. A row depends on the fills only, so both ways give the same bytes. `tests/test_same_records.py` compares them.
+
+We choose as follows:
+
+1. A circuit with noise takes the relations of the search above.
+2. A circuit without noise takes its forms, because the run is faster than the search on all but small circuits. A circuit with fewer than 4,096 gate statements at q = 2, or 1,024 at the other q, and at most 256 qudits starts with the search.
+3. The run stops when the forms have more than 4 terms for each record and 1,024 more. This happens in a running parity, where a form has all earlier outcomes. The circuit then takes the relations of the search.
+4. If the relations are over their limit as well, the circuit takes its forms up to the same limit. The default sampler has the rest.
+
+The run may keep $2^{28}$ bytes, counted as one number for each qudit and record. A larger circuit takes the search. The number of shots plays no part in these rules, so a seed gives the same rows in every call. `sdim/_form_shots.py` has them.
 
 ## The switch
 
-`SDIM_RECORD_FILLS=1` turns the sampler on. It is off by default, and sdim reads it at every call. It works with and without `SDIM_FRAME_EVENTS`, and comes before it for records. A call takes one 64-bit draw from NumPy's global generator and one from `random`, which `measurement_results` uses when it is read.
+`Program` uses the sampler when `sdim._streams.EVENTS` is true. That is a switch for tests, off by default. sdim reads it at every call. A call takes one 64-bit draw from NumPy's global generator and one from `random`, which `measurement_results` uses when it is read.
 
 A program keeps its plan until its circuits change. The first call for less than 256 shots takes the noise through the gates, and later calls look up what each noise gate reaches. The rows are the same.
 
@@ -142,8 +155,9 @@ This part is behind an internal switch until all samplers change at composite q 
 ## What it changes
 
 - **Seeds.** `Program` has no argument for a seed. Its calls draw from the global generators of NumPy and `random`, and it cannot know whether somebody has seeded them. So the rows under a seed change for every caller, and the sampler needs a switch.
-- **`measurement_results`.** They are still a possible shot without noise, drawn from `random` when they are read, but the rows are no longer shifts from it. Code that subtracts them from the rows gets another shot's difference.
+- **`measurement_results`.** They are still a possible shot without noise, drawn from `random` when they are read, but the rows are no longer shifts from it. The difference of a row and `measurement_results` still satisfies every linear relation of the outcomes, so detectors computed from it are right.
 - **`deterministic` flags.** They stay as they are. They come from the tableau, and say the same as the split above.
-- **Detectors.** Their values are shifts and never needed the reference.
+- **Detectors.** Their values are shifts and never needed the reference. An expression is evaluated on the shifts of its records, not on the records, in `simulate` and in `sample_detectors` alike, so with a record that is always 1 and a random one `rec[-1] * rec[-2]` is always 0, because the shift of the fixed record is 0. The records do not depend on them, so a circuit may have detectors of any form.
+- **`simulate` with several shots.** Its records are the rows of `sample_measurements(n)` for the same seeds, after the reference shot. Its detectors are computed from these records. They are the values of `sample_detectors(n)`, except for a linear detector that is random without noise, whose values come from other fills there. Both are uniform.
 - **Feedback.** `RESET` is a measurement with a correction, and the frame has it. `Program` refuses `FEEDBACK` and T gates. `sdim.magic` runs them with its own samplers, which this page leaves alone.
 - **Initial tableaus** that are not a computational basis state keep the shots on the tableau.

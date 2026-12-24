@@ -196,7 +196,7 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
 
 - `sdim.wide.compile_sampler` samples Clifford detector shifts from signed circuit templates at arbitrary integer dimensions with Python integers. The fixed-width circuit and DEM APIs keep their existing dimension checks. As with `sdim.dem`'s compiled sampler, calls from several threads take turns, a sampler cannot be copied or pickled, and N1 and N2 probabilities above full mixing are refused. `iter_sparse` checks its shot count when it is called, not at the first `next()`.
 - `CompiledDemSampler.sample_into(detectors, observables)` reuses dense output buffers across batches without changing the seeded stream.
-- With the C++ extension, sampler outputs of 64 KiB or more reuse the buffers of outputs that were released, so their pages need not be faulted in again: `Program.sample_detectors`, `sample_measurements`, their iterators, `DetectorErrorModel.sample` and `CompiledDemSampler.sample`. The pool keeps at most one buffer per size class and 512 MiB in all, and a pooled array does not own its data, so `ndarray.resize` refuses it. `SDIM_OUTPUT_POOL=0` turns it off and `SDIM_OUTPUT_POOL=fresh` maps fresh pages on every call for benchmarks (see docs/installation.md). The values are unchanged.
+- With the C++ extension, sampler outputs of 64 KiB or more reuse the buffers of outputs that were released, so their pages need not be faulted in again: `Program.sample_detectors`, `sample_measurements`, their iterators, `DetectorErrorModel.sample` and `CompiledDemSampler.sample`. The pool keeps at most one buffer per size class and 512 MiB in all. On Linux it also keeps the last released buffer above that, up to 2 GiB and at most a quarter of the memory and of the address space that the process may use. It stays until the kernel takes its pages because memory is short, another large output replaces it, or an allocation of an output fails. A pooled array does not own its data, so `ndarray.resize` refuses it. `SDIM_OUTPUT_POOL=0` turns it off and `SDIM_OUTPUT_POOL=fresh` maps fresh pages on every call for benchmarks (see docs/installation.md). The values are unchanged.
 - Documentation notation: q is now the qudit dimension and d the code distance
   (previously d and L). Parameter names, CLI options, error messages, benchmark and
   fingerprint keys and earlier changelog entries are unchanged. Python docstrings and
@@ -994,53 +994,7 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
 - Shepherd's `pymatching` decoder accepts the output of `sample_sparse` through
   `decode_shots_sparse(*rows)`. For qubit graphs that support batch matching the decoder works
   directly with event lists and packed bits. Predictions agree with dense input.
-- Two experimental sampler streams, both off by default. Each has the exact law of the default
-  stream, and the rows for a seed differ when it is on. With both off, every seeded output is that of
-  2.0.0. A later release may remove the switches or make a stream the default. The
-  switches are environment variables that sdim reads when it loads. Native and numba kernels give
-  the same bytes on every instruction set.
-  - `SDIM_FRAME_CHAIN=1` turns on the chain stream of the frame samplers (`sdim.frame_chain`):
-    `Program.sample_detectors` and `iter_detectors`, `sample_measurements` and `iter_measurements`,
-    and the frame shots of `simulate`. Each block of frame shots draws from generators keyed by the
-    stream's seed and the block, one set for each group of equal noise, so the detector samplers walk
-    only the groups that reach a detector or an observable. A one-qudit `pauli_probs` table is split
-    into independent mechanisms where it has such a split. `NoiseModel.table_probs` holds the
-    probabilities this needs. The native runners are `ChainRunner` (q = 2) and `ChainRunnerQ` (q > 2).
-  - `SDIM_DEM_CHAIN=1` turns on the chain walk of the DEM samplers (`sdim.dem_chain`):
-    `DetectorErrorModel.sample`, `CompiledDemSampler` and `sample_detectors` and `iter_detectors`
-    with `method="dem"`. Mechanisms of one kind, number of generators and probability form a chain,
-    and one geometric skip walks all mechanisms of a chain and all shots of a block. The first 256
-    shots of a stream come in blocks of 1, 1, 2, 4, ..., 128 shots, so a small first call walks only
-    its own shots. `fast=True` then draws the same rows as `fast=False` and offers every call.
-    `sdim.magic.MagicSampler` keeps its stream. `sdim.attempts`, `sdim.port` and the samplers of
-    magic decisions draw their faults with a `CompiledDemSampler`, so their rows follow the switch.
-  - `SDIM_DEM_EVENTS=1` draws the rows of the DEM samplers and of `Program.sample_detectors(method="dem")` from noise events (`docs/noise-events.md`). Calls with `return_fired` keep the rows of the default walk. The option is experimental, and its seeded rows can change in any release
-- `SDIM_FRAME_EVENTS=1` turns on a third experimental stream, off by default, for
-  `Program.sample_detectors`, `iter_detectors`, `sample_measurements` and `iter_measurements`. The
-  frame goes forwards through the gates and draws noise events, so nothing has to be known about the
-  detectors before the first shot. From 256 shots on (64 at q > 2) the extension first finds what
-  each noise gate reaches, with the same rows. A new circuit of distance 5 gives its first shot in
-  0.02 ms, one of distance 21 in 0.8 ms. One more shot of that program takes 0.007 ms. The rows have the exact law of the default stream. They depend on
-  the circuit, q and the seed only, not on earlier calls, the chunk size or the number of threads.
-  With the option on, the reference shot runs only when `measurement_results` or
-  `stabilizer_tableau` is read. `docs/frame-events.md` has the rules. Native and numba kernels give
-  the same rows. Without the extension most calls are faster than with the default stream too, and
-  one shot at q > 2 takes up to 1.5 times as long.
-- `SDIM_RECORD_FILLS=1` turns on another experimental stream, off by default, for
-  `Program.sample_measurements` and `iter_measurements` at prime q. One value is drawn for each random
-  outcome, and the other records follow from relations between the records and from the noise events.
-  The relations come from one run back through the gates, so no reference shot runs before the rows.
-  On one core at q = 2, one shot from a prepared `Program` took 5 us at d = 3 and 16 us at d = 11, where the
-  default stream took 68 us and 204 us. At 65,536 shots a call took from 0.1 times as long as before to
-  as long as before. The first shot of a new circuit took 1.0 ms at d = 11 where the
-  default takes 2.7 ms. A new `Program` of a circuit that was sampled before is slower than with the
-  default stream at that size, 0.7 ms against 0.2 ms, which keeps a cache for the circuit.
-  On large random circuits the default is faster. On 1,500 qudits with two rounds of 45,000 random gates and
-  a measurement of all, the first shot took 75 ms at q = 2 and 2.0 s at q = 3, where the default takes 28 ms
-  and 87 ms. These times are from two checkouts, 0e79200a for this stream and 7d4cf1a4 for the default.
-  The rows have the exact law of the default stream, and native and numba kernels give the same rows. They
-  depend on the circuit, q and the seed only. With the option on, `measurement_results` holds a possible
-  shot without noise, and the rows are not shifts from it. `docs/measurement-records.md` has the rules.
+- New samplers of noise events for detector error models and for `Program` (`docs/noise-events.md`, `docs/frame-events.md`), and a sampler of measurement records without a reference shot (`docs/measurement-records.md`). They draw the exact law of the samplers of 2.0 from other random numbers. They are not in use yet, so every seeded output is that of 2.0
 - `benchmarks/fingerprints.py --chains` turns both streams on. The 670 keys whose values they change
   are in `benchmarks/fingerprints-chains.json`, and `--check --chains` checks them and that every
   other key keeps its value.
@@ -1156,10 +1110,6 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
 - With the C++ extension, `XdemModel.from_file` and `read_xdem` read a file natively and make its axes and lines when they are first looked at, `to_text` writes them natively, and one shot with an int seed, the law of a list of lines and `num_rotating` of a model that was just read take one native call. Files, returned objects, error texts and seeded rows are the same as before. On a 4-core AVX-512 machine, on one core, for a 291-byte file, a 456 kB cultivation circuit of distance 5 and a 10 MB surface code of distance 11: a read takes 0.005, 1.0 and 16 ms instead of 0.013, 7.7 and 269 ms; a write takes 0.009, 3.9 and 158 ms instead of 0.013, 18 and 429 ms; a read and one shot take 0.008, 1.1 and 19 ms instead of 0.068, 23 and 413 ms; a read and one law take 0.008, 1.0 and 16 ms instead of 0.022, 9.8 and 290 ms
 - With the C++ extension, a build made by MSVC, which has no 128-bit integer, takes the same native routes as other builds and draws the same bytes: the one-call shot and law above, the coins of `XdemModel.sample` and its one call for a file with axes
 - `XdemModel.sample` of an xdem file with axes takes one native call after the lines that fire are drawn, for up to 256 detectors and observables, 256 axes, 64 gauges and 65,536 lines and an int seed. Lines whose draw repeats a shot are drawn again natively too, with the numbers of `numpy.random.Generator.choice`. On 15 of xtim's 17 example files, 100,000 packed shots on one core take 0.43 to 0.91 times as long as before, and as long as before on `distillation_15_1_3` and `tdag_cycle`. The rows of a seed do not change
-- `sample_sparse` with `SDIM_DEM_CHAIN=1` is faster for large calls. It draws its dense pieces in
-  the narrowest type that holds the residues and finds their nonzeros without `np.nonzero`. Calls of
-  65,536 shots on surface codes took 0.06 to 0.51 times as long as before (4-core x86-64). The rows
-  for a seed do not change.
 - The numba kernels of the frame samplers load only when a draw needs them.
 - Small calls of a sampler from `DetectorErrorModel.compile_sampler` take less time with the C++ extension. The next row of a
   distance-5 surface code takes 2.5 us instead of 5.1, and 64 rows take 13 us instead of 17. The sampler keeps two blocks of
@@ -1194,6 +1144,7 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
 - shepherd: the `pymatching` and `union_find` decoders are set up from the flat arrays of a model with sdim's native module, and no longer make its list of mechanisms. Edges and predictions are the same as before. A pickle holds the same content as before, but for a `union_find` decoder with many edges not the same bytes. `union_find` finds its edges in a native call instead of a Python loop. `CompiledUnionFind.edge_dets` and `edge_coefs` are made when they are first read. For the rotated surface code of distance 21 with 21 rounds at q = 2 (54,182 mechanisms), the set-up of `pymatching` takes 29 ms instead of 61, and that of `union_find` 23 ms instead of 745. A model whose `mechanisms` have been read is set up from the list, as before
 - shepherd: the `mwpm` extra asks for PyMatching 2.1 or newer. The decoders call `decode_batch` and `decode_to_edges_array`, which 2.0 does not have.
 - shepherd: the `union_find` decoder is about 3 times faster with sdim's native module where every edge touches at most two detectors, as generator edges on surface and repetition codes do, and predicts the same as before. A new kernel, `sdim._native.decode_growth`, grows the same clusters in the same order, but tests and solves each one on its spanning forest instead of eliminating a matrix mod q. On the rotated surface code at p = 0.001 and d = 11 a shot takes 7.0 us at q = 3 (23.4 before), 10.1 us at q = 7 (34.4) and 10.5 us at q = 2147483629 (31.8), and the differences between the q follow the number of fired detectors. At p = 0.01, where most shots have a cluster above `max_cluster_cells`, it takes 318 us at q = 3 and d = 11 (1,920 before). `last_sparse_rows` and the `sparse_path_shots` of the results keep their values, and `last_sparse_fill` and `last_dense_fallbacks` are worked out when they are read. Edges on three or more detectors, `decode_shots_with_lines` and clusters above `DENSE_FALLBACK_MAX_CELLS` still use the numba kernel, as does everything without the native module. Tests are in `shepherd/tests/test_growth_kernel.py`, and `benchmarks/bench_union_find_kernels.py` gives the timings
+- shepherd: a task no longer makes the list `Circuit.operations` of its circuit to see whether it has a T gate, so the model of a circuit that `read_circuit` or `add_gate` made is built from the circuit's arrays.
 
 ### Fixed
 
@@ -1205,8 +1156,8 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
 - Shepherd's `union_find.decode_shots_sparse` reduces unsigned 64-bit detector values modulo the
   qudit dimension before converting to signed integers. Values above `2**63 - 1` could previously
   give incorrect predictions at odd dimensions.
-- The opt-in chain walk of the DEM sampler (`SDIM_DEM_CHAIN=1`) runs its AVX2 kernels only on a CPU that shows BMI1, BMI2 and LZCNT, which they use, and the portable kernel otherwise. A virtual machine that hides LZCNT could give wrong samples without an error. The default samplers are not affected
-- The opt-in frame sampler (`SDIM_FRAME_EVENTS=1`) runs its AVX2 kernel under the same condition. It uses BMI1 and BMI2, so a CPU or virtual machine with AVX2 that hides them stopped with an illegal instruction. Rows do not change
+- The event samplers ask for the rows of a round of events before they use them when a block of noise sources is larger than the caches. Packed samples at q = 2 of error models with 360,000 to 1,200,000 detectors take 0.4 to 0.6 times as long, and the rows are the same
+- The event samplers at q > 2 make the matrices of the noise sources after fewer shots when a model has many of them. The first 3,000 shots of a rotated surface code of distance 51 at q = 3 take 0.2 instead of 0.5 seconds, and the rows are the same
 - Shepherd's matching and union-find decoders now reduce dense unsigned 64-bit detector values
   before signed conversion too. At odd q, values from `2**63` through `2**64 - 1` now give the
   same predictions as their residues modulo q.

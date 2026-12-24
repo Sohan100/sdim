@@ -1,4 +1,4 @@
-"""One shot of Program.simulate at composite q by the prime powers of q (Program._parted_shot), which _FIXED_REFERENCE turns on."""
+"""One shot of Program.simulate at composite q by the prime powers of q (Program._parted_shot), which sdim._streams.COMPOSITE turns on."""
 import copy
 import math
 import pickle
@@ -22,7 +22,7 @@ BLOCKS = "z_block", "x_block", "phase_vector"
 
 @pytest.fixture(autouse=True)
 def parted(monkeypatch):
-    monkeypatch.setattr(program, "_FIXED_REFERENCE", True)
+    monkeypatch.setattr("sdim._streams.COMPOSITE", True)
 
 
 def random_circuit(q, n, gates, rng, noise=True):
@@ -85,7 +85,7 @@ def test_the_form_is_that_of_the_default(q, monkeypatch):
     c = random_circuit(q, 3, 20, random.Random(q), noise=False)
     forms = []
     for fixed in (True, False):
-        monkeypatch.setattr(program, "_FIXED_REFERENCE", fixed)
+        monkeypatch.setattr("sdim._streams.COMPOSITE", fixed)
         p = Program(c)
         flat = p.simulate()
         made = p.measurement_results
@@ -129,7 +129,7 @@ def test_errors_are_those_of_the_default(monkeypatch):
     c.add_gate("M", 0)
     c.add_gate("DETECTOR", expr="rec[-2]")
     for fixed in (True, False):
-        monkeypatch.setattr(program, "_FIXED_REFERENCE", fixed)
+        monkeypatch.setattr("sdim._streams.COMPOSITE", fixed)
         random.seed(1)
         with pytest.raises(ValueError) as error:
             Program(c).simulate()
@@ -143,7 +143,7 @@ def test_noisy_shots_have_the_law_of_the_default(q, monkeypatch):
     for k in range(10):
         c, count = random_circuit(q, 2, 7, rng), []
         for fixed in (True, False):
-            monkeypatch.setattr(program, "_FIXED_REFERENCE", fixed)
+            monkeypatch.setattr("sdim._streams.COMPOSITE", fixed)
             random.seed(k)
             np.random.seed(k)
             p = Program(c)
@@ -162,8 +162,8 @@ def test_noisy_shots_have_the_law_of_the_default(q, monkeypatch):
 def test_a_first_shot_does_not_import_the_error_model():
     code = """if True:
         import sys
-        from sdim import Circuit, Program, program
-        program._FIXED_REFERENCE = True
+        from sdim import Circuit, Program, _streams
+        _streams.COMPOSITE = True
         c = Circuit(2, 6)
         c.add_gate("H", 0)
         c.add_gate("M", [0, 1])

@@ -364,7 +364,7 @@ def test_the_kept_object_follows_every_change():
 
 @pytest.mark.parametrize("q", [2, 3])
 def test_one_more_round_is_another_object(q, monkeypatch):
-    monkeypatch.setenv("SDIM_FRAME_EVENTS", "1")
+    monkeypatch.setattr("sdim._streams.EVENTS", True)
     monkeypatch.setattr("sdim._frame_forward.takes_few", lambda store: True)
     one = Circuit(1, q)
     one.add_gate("M", 0)

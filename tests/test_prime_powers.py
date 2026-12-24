@@ -133,7 +133,7 @@ def test_at_a_prime_the_outcomes_are_those_of_the_record_fills(q, monkeypatch):
     for _ in range(30):
         c.add_gate("H", list(range(n)))
         c.add_gate("M", list(range(n)))
-    monkeypatch.setenv("SDIM_RECORD_FILLS", "1")
+    monkeypatch.setattr("sdim._streams.EVENTS", True)
     np.random.seed(5)
     row = np.asarray(Program(c).sample_measurements(1)).reshape(-1).tolist()
     np.random.seed(5)

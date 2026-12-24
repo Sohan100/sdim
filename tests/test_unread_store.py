@@ -116,7 +116,7 @@ USES = {
 @pytest.mark.parametrize("events", ["0", "1"])
 @pytest.mark.parametrize("name", USES)
 def test_uses(name, events, pair, monkeypatch):
-    monkeypatch.setenv("SDIM_FRAME_EVENTS", events)
+    monkeypatch.setattr("sdim._streams.EVENTS", events == "1")
     for seed, q in (1, 2), (2, 3), (3, 5), (4, 3):
         results = []
         for circuit in pair(seed, q, tables=seed == 4):
@@ -257,7 +257,6 @@ def test_other_files_are_read_at_once(tmp_path, monkeypatch):
 
 def test_a_short_file_goes_into_the_arrays(monkeypatch, tmp_path):
     monkeypatch.undo()
-    monkeypatch.delenv("SDIM_FRAME_EVENTS", raising=False)
     path = tmp_path / "c.chp"
 
     def unread(lines):
@@ -266,7 +265,7 @@ def test_a_short_file_goes_into_the_arrays(monkeypatch, tmp_path):
 
     enough = circuit_io._SMALL_TEXT // 4 + 1
     assert not unread(5) and unread(enough)
-    monkeypatch.setenv("SDIM_FRAME_EVENTS", "1")
+    monkeypatch.setattr("sdim._streams.EVENTS", True)
     assert unread(5) and unread(enough)
 
 
