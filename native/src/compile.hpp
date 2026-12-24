@@ -50,6 +50,8 @@ void bind_dem_core(nanobind::module_& m);  // dem_core.cpp
 void bind_frame_prep(nanobind::module_& m);  // frame_prep.cpp
 void bind_first_call(nanobind::module_& m);  // first_call.cpp
 void bind_circuit_append(nanobind::module_& m);  // circuit_append.cpp
+// append_known of circuit_append.cpp for C++ callers: 1 appended, 0 Python is to handle it, -1 an error.
+int append_call(PyObject* circuit, PyObject* gate_name, PyObject* control, PyObject* target, PyObject* kwargs);
 // The columns of sdim._native's store_arrays, and its list of params: circuit_store.cpp. With texts, the
 // list is for the caller alone: a detector without other parameters has its text there instead of a dict.
 nanobind::object flat_columns(nanobind::handle store, std::vector<int64_t>& ends, std::vector<int64_t>& gates,
@@ -75,6 +77,7 @@ void bind_dem_edges(nanobind::module_& m);  // dem_edges.cpp
 void bind_frame_first(nanobind::module_& m);  // frame_first.cpp
 void bind_decode_growth(nanobind::module_& m);    // decode_growth.cpp
 void bind_decode_lift(nanobind::module_& m);      // decode_lift.cpp
+void bind_dem_fast(nanobind::module_& m);         // dem_fast.cpp
 void bind_decode_match(nanobind::module_& m);     // decode_match.cpp
 void bind_decode_presolve(nanobind::module_& m);  // decode_presolve.cpp
 void bind_decode_tables(nanobind::module_& m);    // decode_tables.cpp
